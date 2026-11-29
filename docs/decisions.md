@@ -70,6 +70,15 @@ checked by mutation testing.
   hash-locked file that is itself hashed; Ollama from a pinned archive checked before extracting; all in a fresh
   virtualenv with no build scripts. The token sits in Colab Secrets and reaches only the worker process, never
   `os.environ` or the installers (Q98-Q101, Q103, Q104). [0030](adr/0030-colab-notebook-workers.md)
+- **What may the Cloud Run job see, and how does the kill switch stop it?** Chosen:
+  - **Data scope:** `open` jobs only, with its own `gpujob` token. Only the job's account can read that token's
+    secret, and the account has no project roles.
+  - **The kill switch:** reaches the job through the worker. Removing public access makes every worker request a
+    403, and the worker treats it as fatal and exits, which ends the task. A test makes the 403 exit a contract,
+    checked by mutation.
+
+  Rejected: letting the kill switch cancel executions. It needs a new IAM permission and more code, to save at most
+  one task timeout, about $1 on an L4 (Q107, Q110, Q113). [0033](adr/0033-cloud-run-job-backend.md)
 - **How do secrets stay out of state and git?** Chosen: login-based AWS access (no access keys), a local vault, sops
   plus age for anything committed, and Terraform containers whose secret versions the maintainer adds by hand.
   [0017](adr/0017-terraform-aws-layout-and-state.md), [0027](adr/0027-telemetry-destination.md)
@@ -105,6 +114,21 @@ checked by mutation testing.
   about 22 for a forgotten tab) and `--stop-claiming-after 11h` (finishes inside the 12 h runtime cap), plus releasing
   the runtime when the worker exits: the first real run showed Colab bills the connected runtime, not the process
   (Q105). [0030](adr/0030-colab-notebook-workers.md), [0031](adr/0031-fleet-enqueue-upload-inputs.md)
+- **When does a Cloud Run job stop paying?** Chosen: three exits per task:
+  - `--idle-exit 2m`
+  - `--stop-claiming-after 50m`
+  - a 1 h timeout, the only exit that does not depend on the worker behaving
+
+  One task at a time, with no Cloud Run retries, since the broker already retries jobs. Zonal redundancy is off.
+  The plan itself refuses a GPU for a runner that cannot use it, and a stop-claiming value past the timeout. The first
+  execution did 20 jobs and exited after 2 minutes idle: 3.4 minutes, under a cent (Q109, Q111).
+  [0033](adr/0033-cloud-run-job-backend.md)
+- **What if the GPU is refused?** Chosen: CPU first. Google refused a request for 1 L4 on a new account, so the job
+  runs `echo` on 1 vCPU, and the GPU is one variable to flip. The quota is to be asked for again with billing history.
+  The model-in-the-job step (how the weights get in) waits for the GPU as step 6b, since its answer depends on GPU
+  cold starts. Rejected: Compute Engine GPU VMs (also 0 quota, and they don't exit by themselves) and asking for 3
+  GPUs (less likely to be approved; a quota of 1 also refuses a second execution started by mistake) (Q112, Q114).
+  [0033](adr/0033-cloud-run-job-backend.md)
 
 ## Data
 
@@ -178,6 +202,10 @@ checked by mutation testing.
 - **How is a worker token revoked?** Chosen: a new registry version, then a revision roll, because Cloud Run resolves
   secret environment variables when an instance starts; then the old version is disabled and destroyed. Drilled
   2026-11-29 ([runbook.md](runbook.md)). [0029](adr/0029-named-worker-tokens.md)
+- **How is a Cloud Run job started?** Chosen: by hand, `gcloud run jobs execute fleet-job`, once per batch, like an
+  attended Colab run. The job's definition is in Terraform, applied in two reviewed plans, so the token's secret is
+  filled before the job that reads it exists. Rejected: starting jobs from the backlog (Scheduler or Eventarc), which
+  is phase 7's autoscaling (Q108). [0033](adr/0033-cloud-run-job-backend.md)
 
 ## Tooling
 

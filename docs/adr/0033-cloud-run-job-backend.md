@@ -1,6 +1,6 @@
 # 0033. A Cloud Run job backend, CPU first; the kill switch stops it through the worker
 
-**Status:** Accepted (maintainer, 2026-11-29, Q107-Q113)
+**Status:** Accepted (maintainer, 2026-11-29, Q107-Q114)
 **Date:** 2026-11-29
 **Builds on:** [0002](0002-pull-based-broker.md), [0024](0024-budget-kill-switch.md), [0029](0029-named-worker-tokens.md),
 [0030](0030-colab-notebook-workers.md).
@@ -37,6 +37,9 @@ Facts checked on 2026-11-29:
 - **CPU first (Q112).** The job runs the `echo` runner on 1 vCPU and 512 MiB. `job_gpu` gives each task an L4 once
   quota exists, and `job_region` moves the job if quota is granted elsewhere. The quota is to be asked for again two to
   four weeks later, with real executions behind the request.
+- **The model in the job waits for the GPU (Q114).** How the weights get into a task (baked into the image, a
+  Cloud Storage volume, or pulled at start) depends on GPU cold starts, which CPU cannot measure. It becomes step 6b
+  once quota is granted; phase 6 closes on the CPU pipeline.
 - **The kill switch reaches the job through the worker, not through Cloud Run (Q113; this replaces Q110's "cancel
   running executions").** The chain:
   1. The switch removes public access.
@@ -68,3 +71,7 @@ Facts checked on 2026-11-29:
 - **Asking for 3 GPUs:** a larger request is less likely to be approved. A quota of 1 is also a hard guard: Google
   refuses a second execution started by mistake.
 - **Starting jobs from the backlog (Scheduler or Eventarc):** autoscaling belongs to phase 7.
+
+## Outcome (2026-11-29)
+Applied in two reviewed plans. The first execution did 20 of 20 `echo` jobs. It took 54 s to start, exited after
+2 minutes idle (`exit(0)`), ran 3.4 minutes in all, and cost under a cent.

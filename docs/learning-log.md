@@ -301,3 +301,49 @@ lost. Units used per batch were not measured (next: record the balance before an
 roll would do); why the idle exit alone saved almost no units (re-taught: billing follows the connected runtime;
 `runtime.unassign()`); and what makes re-running the enqueue safe (answered "the same SHA": right for re-leased jobs,
 completed with inputs keyed by hash plus HEAD-skip, and fixed job IDs).
+
+## Phase 6: a Cloud Run job backend, CPU first (2026-11-29)
+
+**Built:** ADR 0033.
+- `fleet-job` (`infra/gcp/fleet/job.tf`) is a Cloud Run job that runs the worker image as one more pull worker.
+  - It has its own `gpujob` token, cleared for `open`. Its account has no project roles: only read access to that
+    token's secret.
+  - Three exits: idle 2m, stop claiming at 50m, a 1 h timeout. One task, no retries.
+  - Two plan-time preconditions: no GPU for `echo`, and stop-claiming before the timeout.
+- `worker/tests/test_killswitch_exit.py`: a 403 from the broker stops the worker when idle, mid-job and on complete.
+- Applied in two plans, each reviewed by the infra-reviewer; first execution run.
+
+**Learned:**
+- A Cloud Run job is the pull model's best case. A task is just a worker that exits when the queue is empty, and
+  billing ends with the container. The broker did not change at all.
+- The kill switch already stops every backend: removing public access turns every worker request into a 403, and
+  the worker's "stop loudly" rule exits. Cancelling executions from the switch would have been a second mechanism for
+  about $1 of risk. The real gap was that the exit was never tested: it fell out of `raise_for_status()`.
+- Of the three exits, only the timeout does not depend on the worker behaving. A hung worker holds a lease, so it is
+  never idle, and stop-claiming only refuses new jobs.
+- Apply A and apply B are about order: the secret must exist before the token goes in, and the token must be in it
+  before the job that reads it.
+
+**Surprises:**
+- The docs say a project's first L4 deploy gets 3 GPUs automatically. This account got none, and Google then refused
+  a request for 1. On a new account, GPU capacity is a provider's approval, not a setting.
+- The welcome credit expires 2026-12-25, and it probably does not cover GPUs at all: the leftover trial credit covers
+  only services the trial covered, and GPUs were blocked in the trial.
+- The Quotas page lists every region for every quota. Filtering by "without zonal redundancy" and the region was
+  what found the right row.
+
+**Numbers:**
+- First execution: 20 of 20 `echo` jobs, 54 s to start (task set-up and image pull), seconds of work, exit after
+  2 minutes idle, 3.4 minutes in all.
+- Cost: under a cent (1 vCPU for about 200 s).
+- Worst case: one hung task costs about $0.07 on CPU, about $1 on an L4.
+- Napkin cost on an L4 (unconfirmed rates): about $0.17 for a 10-minute task, about $0.002 a description.
+
+**Checkpoint (2026-11-29, re-taught):** four questions:
+- which exit ends a hung task (the timeout)
+- how the kill switch stops a job it has no rights on (the 403 chain)
+- the token's path from the vault to the worker, and why there were two applies
+- GPU containers on AWS (not Fargate: Batch or ECS on EC2 GPU instances)
+
+The first answer named the idle exit; the other three were not known. All four were taught, and the recheck was
+skipped at the maintainer's request. Worth revisiting in phase 7.
