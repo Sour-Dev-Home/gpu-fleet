@@ -6,6 +6,9 @@ Prices, quotas and free-tier limits not stated in the linked ADR come from the
 [phase research notes](research/phase-4.md) or the code's constants, checked on the date noted there; some vendor
 rates are still marked UNVERIFIED in those notes.
 
+To check a claim rather than read about it: [evidence.md](evidence.md) (claim, proof, date, how to re-check),
+[runbook.md](runbook.md) (operations and their last drill) and [workstation.md](workstation.md) (what lives outside the repo).
+
 ## How decisions are made here
 
 A decision starts as a numbered question (the Q-numbers below) put to the maintainer in a "grill round": a short

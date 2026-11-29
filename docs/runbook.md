@@ -1,0 +1,174 @@
+# Runbook
+
+One section per operation: when to do it, the steps, what you should see, and when it was last drilled. Long
+procedures are linked, not copied, so there is one place to fix. `tf` means
+`../../../scripts/with-secrets.ps1 -Names TF_VAR_project_id,TF_VAR_alert_email,TF_VAR_billing_account -- terraform`, run from
+`infra/gcp/fleet` as in its [README](../infra/gcp/fleet/README.md). `$url` is `tf output -raw service_url`. Secrets are
+never typed on a command line: use the vault ([secrets.md](secrets.md)). "PR #58 (pending)" is an open pull request that
+is not yet on `main`.
+
+## The kill switch: budget drill, flood drill, restore
+
+**When.** After the first deploy, after any change to the switch, its IAM or its ingress (it cuts public access for a
+minute or more, so do it when nobody depends on the broker). Also to restore after a real trip.
+
+**Steps.** The full text is in [infra/gcp/fleet/README.md](../infra/gcp/fleet/README.md), "Kill switch" and "Flood alert".
+- *Budget drill:* `gcloud pubsub topics publish fleet-budget --message='{"costAmount": 21, "budgetAmount": 20}'`
+- *Flood drill:* publish to `fleet-flood` an open incident for the 4xx policy with `started_at` set to the current epoch
+  seconds (the README has the exact lines; an older or undated message is ignored on purpose, ADR 0028).
+- Wait up to a minute, then check from outside (a GET, not a bodyless POST, which Google answers with 411 before IAM).
+- *Restore:* find and fix the cause first (a flood? the bill), then `tf plan` (expect only the public binding
+  `google_cloud_run_v2_service_iam_member.public` to add), have the plan reviewed (`infra-reviewer`, then the
+  maintainer), then `tf apply`. Any apply restores access, even an unrelated one: stop and look if you did not intend it.
+
+**Expected.** `curl.exe -i "$url/nope"` answers Google's HTML `403` instead of the broker's JSON `404`; the killswitch logs
+(`gcloud run services logs read fleet-killswitch --region us-central1`) say `budget reached: public access removed` or
+`flood alert: public access removed`; an email arrives for the IAM change. "Removed" in the log is not "enforced at the
+edge": allow about 90 seconds more (ADR 0024). After the restore the edge answers the broker's `404` JSON on `/nope`.
+
+**Last drilled.** Budget path: 2026-11-26, a real billing notification, passed (published 19:34:21 UTC, edge 403 at
+19:36:39, restored 19:41:21). Flood path: 2026-11-26, a fake incident, passed (edge 403 in about 90 s). Both in
+[ADR 0024](adr/0024-budget-kill-switch.md). Not re-run since later changes to the broker's image and registry.
+
+## Revoking a worker token
+
+**When.** A token leaked, a worker is retired, or a volunteer leaves.
+
+**Steps.** Registry procedure: [secrets.md](secrets.md) "Named worker tokens" and the GCP README "Revoke one token".
+1. Delete the worker's entry from the registry JSON (`FLEET_WORKER_TOKENS` in the vault).
+2. Add the new registry as a version of the secret `fleet-worker-tokens`, using the same Python command as step 4 of the
+   GCP README (the value reaches `gcloud` through stdin, never the command line).
+3. Roll the revision, because Cloud Run reads `latest` only when a revision starts:
+   `gcloud run services update fleet-broker --region us-central1`.
+4. Disable then destroy the old secret versions, and `Remove-Secret -Vault fleet -Name FLEET_WORKER_TOKEN_<NAME>`.
+If the leaked token's clearance included footage, also check the broker logs and the bucket for what it leased.
+
+**Expected.** The next request with the old token gets `401 bad or missing worker token`; other workers keep working.
+
+**Last drilled.** Never against the live broker. The behaviour is covered by `test_a_revoked_entry_gets_401` in
+`broker/tests/test_token_registry.py` (CI, 2026-11-29).
+
+## Rotating admin and worker tokens
+
+**When.** Routine (notebook tokens after each run, per [secrets.md](secrets.md) "Notebooks"), or a suspected exposure.
+
+**Steps.**
+- *Named worker token (the normal case now):* make a second entry (`new-worker-token.ps1 -Name pc2 ...`), add it to the
+  registry, move the worker to it, then revoke the old one (section above).
+- *Admin token:* the `-previous` overlap in the GCP README "Rotating the broker's tokens": put the current value in
+  `fleet-admin-token-previous`, add the new value to `fleet-admin-token`, apply with
+  `TF_VAR_rotation_in_progress=true`, switch the callers, set it back to false and apply, then disable and destroy the
+  superseded versions (the free tier holds 6 active versions).
+- *Leaked, not routine:* skip the overlap and replace at once ([secrets.md](secrets.md) "Rotating broker tokens").
+- *Grafana tokens* (90-day expiry): GCP README "Rotating the Grafana tokens".
+
+**Expected.** During the overlap both tokens work; afterwards only the new one does. Check stored secret bytes as in
+step 4 of the GCP README (`44 True`): a stray newline makes the broker reject its own workers.
+
+**Last drilled.** Never against the live broker; the overlap logic is unit tested. Local rotation steps are in
+[secrets.md](secrets.md) and were not drilled either.
+
+## Cloud Run rollback
+
+**When.** A new revision misbehaves.
+
+**Steps.** Roll forward to the old image, do not route traffic to an old revision:
+1. List the previous images in the registry (`gcloud artifacts docker images list <registry path>`; the path is
+   `tf output -raw registry_path`) and pick the last good digest.
+2. Read the live digest first (next section) so the plan shows exactly the line you mean to change.
+3. `$env:TF_VAR_broker_image = "<registry path>/broker@sha256:<old digest>"`, then `tf plan "-out=tfplan"`, review, `tf apply tfplan`
+   (README step 8). Terraform makes a new revision from the old image.
+4. Smoke test (README step 9): `/health` 204, `/nope` 404 JSON, `/lease` without a token 401.
+
+**Post-#58 note (PR #58 (pending)).** Once `worker_token_registry` is true, Terraform destroys the legacy single-token
+secrets, so pre-registry revisions cannot start (their environment references destroyed secrets). Going back then means a
+new revision with the flag set to false and the legacy secrets and their versions re-created first, not routing traffic to an
+old revision. The text is in that PR's `infra/gcp/fleet/README.md`. Also never roll an image under a mismatched startup
+probe (the old image has no `/health`, the new one no `/healthz`); both change in one apply (ADR 0029).
+
+**Expected.** `tf plan` shows only the image (and its revision); the smoke test passes.
+
+**Last drilled.** Never.
+
+## Reading live image digests before an apply
+
+**When.** Before any apply that is not about an image, so the plan does not roll an image back by accident.
+
+**Steps.** Read the digest from the running service, never from a file you saved earlier:
+
+```powershell
+$live = gcloud run services describe fleet-broker --region us-central1 --format='value(spec.template.spec.containers[0].image)'
+$env:TF_VAR_broker_image = $live
+```
+
+Do the same for the kill switch's own service (`fleet-killswitch`) and `TF_VAR_killswitch_image`. Then read `tf plan` for
+any image line it changes. The passage is in the GCP README under step 8 in PR #58 (pending).
+
+**Expected.** The plan shows no image change.
+
+**Last drilled.** 2026-11-28: a stale saved digest file would have rolled the kill switch back to its pre-flood image; plan
+review caught it (PR #58 (pending), `docs/research/phase-5.md`).
+
+## Restoring a file after a killed `mutate.py`
+
+**When.** `scripts/mutate.py` was killed or crashed (Ctrl+C, closed terminal, a hung or runaway mutant). It restores the
+file in a `finally` block, which a hard kill skips, so the mutant can stay on disk.
+
+**Steps.**
+1. `git status --short` and `git diff --stat`: the file you mutated shows as modified.
+2. `git checkout -- <the file>` (this discards every uncommitted change in that file, so commit or stash real work first).
+3. Check nothing is left running: a mutant can leave a test process loop (`Get-Process python,uv` in PowerShell).
+
+**Expected.** `git status --short` is clean for that file. A per-run `--timeout` (default 300 s) that kills the process tree
+arrives with PR #58 (pending).
+
+**Last drilled.** Never as a drill; see [ADR 0013](adr/0013-dev-tooling-scripts.md) for the script's contract.
+
+## A Colab run, start to finish
+
+**When.** A batch of jobs should run on a Colab GPU. It is an attended batch: keep the tab open.
+
+**Steps.** The notebook's first cell and [ADR 0030](adr/0030-colab-notebook-workers.md) are the source of truth.
+1. On the PC: confirm there is a release wheel (`gh release list -R <repo>`), then `gh attestation verify <wheel> -R <repo>`
+   and `sha256sum <wheel>`; the hash goes into the notebook's `WHEEL_SHA256` (not copied from the release page).
+2. In Colab (Pro, positive unit balance): open your private copy of `notebooks/fleet-worker.ipynb`, runtime type GPU (T4).
+3. Secrets panel: `FLEET_WORKER_TOKEN` (the `colab` named token) and `FLEET_BROKER_URL`, Notebook access on for both
+   ([workstation.md](workstation.md)).
+4. Enqueue jobs from the PC with the admin token: `fleet-enqueue` against the cloud broker, `--data-class` given
+   (`--upload-inputs` arrives with PR #58 (pending): until then the inputs must already be in the bucket).
+5. Fill the config cell, run the cells in order, watch the worker's start line and its lease lines.
+6. It exits by itself after 15 minutes without a job (`--idle-exit`) and stops claiming after 11 hours. Then disconnect the
+   runtime and rotate the notebook token if the session was shared or long-lived.
+
+**Expected.** The start line states the worker's declared capabilities and models; jobs go leased to done in seconds
+(about 1.5-3 s warm for `smoke-v1`); results appear under `results/<data class>/` in the bucket; the worker ends with
+"idle for 15m" and status 0. Jobs sitting queued with no lease means no worker declares their model or prompt version
+(ADR 0015, the `fleet.jobs.unclaimable` gauge).
+
+**Last drilled.** 2026-11-29: a T4 worker ran 5 `smoke-v1` jobs from the Cloud Run broker, passed; it waited about 2.5 minutes
+at the start for an earlier killed session's leases to expire, and idle exit took 15m07s. Four defects found are fixed in
+PR #58 (pending), `docs/research/phase-5.md`.
+
+## A stuck or dead job
+
+**When.** The "Oldest queued job waiting over 10 minutes", "Queued jobs nobody has asked for" or "Dead letters" alert fires
+(`observability/grafana/alerts.yaml`), or a job never finishes.
+
+**Steps.**
+1. Tell the three states apart in Grafana (`fleet.jobs{state=...}`): *queued but unclaimable* (no worker declares its model
+   or prompt version: start the right worker, or cancel), *leased* (a worker is on it, or died: the lease expires on its own
+   and the job is re-offered, up to 3 attempts), *dead* (3 attempts used).
+2. A dead job cannot be revived and no route lists dead jobs: find its ID in the broker logs, fix the cause, and enqueue it
+   again under a new `--run` label. Finished work is reused because results are content addressed.
+3. Cancel a queued or leased job (admin token, in a Python call so the token stays off the command line):
+
+```powershell
+../../../scripts/with-secrets.ps1 -Names FLEET_CLOUD_ADMIN_TOKEN -- python -c "import http.client,os,sys,urllib.parse as p; u=p.urlparse(sys.argv[1]); c=http.client.HTTPSConnection(u.netloc); c.request('POST','/jobs/'+sys.argv[2]+'/cancel',headers={'Authorization':'Bearer '+os.environ['FLEET_CLOUD_ADMIN_TOKEN']}); r=c.getresponse(); print(r.status, r.read().decode())" $url <job_id>
+```
+
+**Expected.** `200 {"job_id": ..., "state": "cancelled"}`, the same again on a repeat; `409 job_finished` for a done or dead
+job; `404 job_not_found` for an unknown ID. A job cancelled while leased may still finish on its worker (ADR 0026).
+
+**Last drilled.** Dead-letter alert: fired on its first evaluation in the local stack, 2026-11-25
+([learning-log.md](learning-log.md) phase 3b). Cancel: unit tests only, never against the live broker. Lease expiry
+recovering a dead worker: live on 2026-11-29 (Colab run above).
