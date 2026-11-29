@@ -176,3 +176,54 @@ variable "rotation_in_progress" {
   type        = bool
   default     = false
 }
+
+variable "job_image" {
+  description = <<-EOT
+    The worker image for the fleet-job Cloud Run job (job.tf, ADR 0033), pinned by digest
+    (<registry path>/worker@sha256:...). Null: no job. Like broker_image, read it from the live job before an
+    apply that is not about the image (README).
+  EOT
+  type        = string
+  default     = null
+  nullable    = true
+
+  validation {
+    condition     = var.job_image == null ? true : can(regex("@sha256:[0-9a-f]{64}$", var.job_image))
+    error_message = "job_image must end in @sha256: followed by 64 hex digits (a digest, not a tag)."
+  }
+}
+
+variable "job_gpu" {
+  description = "Give each fleet-job task one NVIDIA L4 (4 vCPU, 16 GiB). Needs Cloud Run L4 quota without zonal redundancy in job_region; Google refused it on 2026-11-29 (Q112), so the job runs CPU-only until then."
+  type        = bool
+  default     = false
+}
+
+variable "job_region" {
+  description = "Region of the fleet-job Cloud Run job. Null means var.region. Set it if GPU quota is granted in another region (the worker reaches the broker over HTTPS, so the job need not sit next to it)."
+  type        = string
+  default     = null
+  nullable    = true
+}
+
+variable "job_idle_exit" {
+  description = "FLEET_IDLE_EXIT for fleet-job: exit after this long with no lease (Q109). The first of three exits."
+  type        = string
+  default     = "2m"
+
+  validation {
+    condition     = can(regex("^[0-9]+[smh]$", var.job_idle_exit))
+    error_message = "job_idle_exit must be a duration like 90s, 2m or 1h."
+  }
+}
+
+variable "job_stop_claiming_after" {
+  description = "FLEET_STOP_CLAIMING_AFTER for fleet-job: take no new lease after this much uptime (Q109). Keep it under the 1 h task timeout, so the job in hand can finish."
+  type        = string
+  default     = "50m"
+
+  validation {
+    condition     = can(regex("^[0-9]+[smh]$", var.job_stop_claiming_after))
+    error_message = "job_stop_claiming_after must be a duration like 90s, 50m or 1h."
+  }
+}

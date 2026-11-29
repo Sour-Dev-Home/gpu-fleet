@@ -265,6 +265,56 @@ makes no revision and does not revoke; then plan and apply to remove `ROLLED_AT`
 (`gcloud secrets versions disable N --secret=fleet-worker-tokens`, then `destroy`) and `Remove-Secret -Vault fleet
 -Name FLEET_WORKER_TOKEN_<NAME>`. Cloud Run reads `latest` when a revision starts, so a new version alone changes nothing.
 
+## Cloud Run job (ADR 0033)
+
+`fleet-job` is one more worker: start it by hand, and it leases `open` jobs until the queue is empty, then exits.
+It runs CPU-only with the `echo` runner until L4 quota exists (`job_gpu`). Its token is `gpujob`, cleared for `open`.
+Its own secret, `fleet-worker-token-gpujob`, is readable only by the job's account. Work from this folder with the `tf`
+wrapper and `$repo` from step 7.
+
+1. Make the token and register it. This is the same registry change as a revocation, with an entry added instead of
+   removed:
+   ```powershell
+   ../../../scripts/new-worker-token.ps1 -Name gpujob -Clearance open
+   ```
+   Add the printed entry to `FLEET_WORKER_TOKENS` in the vault. Add the new registry as a version of
+   `fleet-worker-tokens` (Named worker tokens, step 2), then roll the broker and plan away the roll's `ROLLED_AT`, as
+   under **Revoke one token**.
+2. Apply A, without `job_image`: it creates the job's account, its secret (no version) and the read grant. The plan
+   shows 3 to add and nothing else.
+3. Put the token into its secret from the vault (`$add` as in Named worker tokens, step 2):
+   ```powershell
+   ../../../scripts/with-secrets.ps1 -Names FLEET_WORKER_TOKEN_GPUJOB -- python -c $add FLEET_WORKER_TOKEN_GPUJOB fleet-worker-token-gpujob
+   ```
+4. Build and push the worker image (step 7 with `worker`), and read its digest:
+   ```powershell
+   docker build --platform linux/amd64 -t "$repo/worker:$sha" ../../../worker
+   docker push "$repo/worker:$sha"
+   docker buildx imagetools inspect "$repo/worker:$sha" | Select-String Digest
+   ```
+5. Apply B: `$env:TF_VAR_job_image = "$repo/worker@sha256:<digest>"`, then plan. It shows 1 to add (the job). Then
+   apply.
+6. Run a batch:
+   - Enqueue `echo` jobs: `fleet-enqueue --demo 20 --data-class open --upload-inputs`, as in the runbook.
+   - Then: `$jr = tf output -raw job_region; gcloud run jobs execute fleet-job --region $jr --wait`.
+   - The execution ends about 2 minutes after the queue is empty (`--idle-exit`). The execution's logs show
+     `worker started`, the jobs and `idle`.
+   - **One execution at a time.** Parallelism 1 holds only within an execution, so a second `execute` starts a
+     second paid task, which shares the `fleet-job` metrics series. Check `gcloud run jobs executions list --job
+     fleet-job --region $jr` first. On a GPU, the quota of 1 refuses the second one.
+
+**Before any apply that is not about the job's image**, read the live digest, as for the broker (step 8):
+```powershell
+$env:TF_VAR_job_image = gcloud run jobs describe fleet-job --region (tf output -raw job_region) --format='value(spec.template.spec.template.spec.containers[0].image)'
+```
+Without it, the plan removes the job. That is harmless (the job is stateless), but don't apply it by accident.
+
+**GPU later:** `TF_VAR_job_gpu=true` once Cloud Run L4 quota exists (Q112). Also set `TF_VAR_job_region` if quota
+was granted in another region; an image in that region's registry pulls faster.
+- The plan refuses `job_gpu` while the runner is still `echo`, which would pay for an L4 and use none of it. Round 2
+  brings the model server first.
+- If Cloud Run rejects the GPU job's create, add `launch_stage = "BETA"` to the job, and check the plan for it.
+
 ## Kill switch (ADR 0024)
 
 At 100% of the $20 monthly budget (`budget_usd`) a private Cloud Run service, pushed by Pub/Sub, removes `allUsers`
