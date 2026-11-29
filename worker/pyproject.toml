@@ -20,7 +20,7 @@ otel = [
 ]
 
 [project.scripts]
-fleet-worker = "fleet_worker.cli:main"
+fleet-worker = "fleet_worker.cli:entry"
 
 [dependency-groups]
 dev = ["fleet-worker[otel]", "pytest>=8"]

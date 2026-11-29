@@ -17,22 +17,31 @@
   FLEET_ALLOW_HTTP    1 to allow plain http to a non-loopback host, e.g. the broker's
                       service name on a private Docker network. Never on a public network.
 
+  FLEET_IDLE_EXIT     same as --idle-exit DURATION: exit 0 after this long with no lease (e.g. 15m)
+  FLEET_STOP_CLAIMING_AFTER
+                      same as --stop-claiming-after DURATION: after this much uptime (e.g. 11h) take
+                      no new lease, finish the job in hand (heartbeats continue), exit 0
+  Durations are 90s, 15m, 11h. Both are off by default; a flag wins over its variable (ADR 0030).
+
 The same image runs locally, in Compose, on Cloud Run or on Kubernetes: only these change.
 """
 
+import argparse
 import logging
 import os
 import re
 import signal
 import sys
 import threading
-from collections.abc import Callable, Mapping
+import time
+from collections.abc import Callable, Mapping, Sequence
 from typing import Self
 
 import httpx
 
 from . import identity, jsonlog, telemetry
 from .dir_store import DirStore
+from .exit_policy import ExitPolicy, parse_duration
 from .http_broker import HttpBroker
 from .loop import Runner, Worker
 from .protocol import Job
@@ -69,8 +78,30 @@ RUNNERS: dict[str, Callable[["Config"], Runner]] = {
 NEEDS_MODEL_SERVER = {"smoke"}
 
 
+def _parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="fleet-worker", description="Fleet worker")
+    p.add_argument("--idle-exit", metavar="DURATION", help="exit 0 after this long with no lease")
+    p.add_argument(
+        "--stop-claiming-after",
+        metavar="DURATION",
+        help="after this much uptime take no new lease, finish the job in hand, exit 0",
+    )
+    return p
+
+
+def _duration(flag: str, given: str | None, from_env: str | None) -> float | None:
+    """The flag if given, else its environment variable, else None (off)."""
+    text = given if given is not None else (from_env or "").strip() or None
+    if text is None:
+        return None
+    try:
+        return parse_duration(text)
+    except ValueError as e:
+        raise SystemExit(f"fleet-worker: {flag}: {e}") from None
+
+
 class Config:
-    def __init__(self, env: Mapping[str, str]) -> None:
+    def __init__(self, env: Mapping[str, str], argv: Sequence[str] = ()) -> None:
         runner = env.get("FLEET_RUNNER", "echo")
         required = ["FLEET_BROKER_URL", "FLEET_WORKER_TOKEN"]
         if runner in NEEDS_MODEL_SERVER:
@@ -93,6 +124,12 @@ class Config:
         self.results_host = env.get("FLEET_RESULTS_HOST", "").strip().lower()
         if self.results_host and not _HOST.match(self.results_host):
             raise SystemExit("fleet-worker: FLEET_RESULTS_HOST must be a bare host name")
+
+        args = _parser().parse_args(list(argv))
+        self.idle_exit = _duration("--idle-exit", args.idle_exit, env.get("FLEET_IDLE_EXIT"))
+        self.stop_claiming_after = _duration(
+            "--stop-claiming-after", args.stop_claiming_after, env.get("FLEET_STOP_CLAIMING_AFTER")
+        )
 
     @property
     def results_mode(self) -> str:
@@ -174,9 +211,9 @@ def build(config: Config, metrics: telemetry.Metrics | None = None) -> tuple[Wor
     return worker, _Clients(client, transfers)
 
 
-def main(env: Mapping[str, str] = os.environ) -> int:
+def main(env: Mapping[str, str] = os.environ, argv: Sequence[str] = ()) -> int:
     jsonlog.setup()  # one JSON object per line on stdout (ADR 0018)
-    config = Config(env)
+    config = Config(env, argv)
     # One ID per install, for traces and metrics: so only a worker that exports them makes one.
     # Otherwise nothing is read or written (a notebook, a test, a worker with nowhere to send it).
     exporting = bool(env.get("OTEL_EXPORTER_OTLP_ENDPOINT")) and (
@@ -193,6 +230,7 @@ def main(env: Mapping[str, str] = os.environ) -> int:
     worker, client = build(config, metrics)
     stopper = Stopper()
     stopper.install()
+    policy = ExitPolicy(config.idle_exit, config.stop_claiming_after, time.monotonic)
     flush_traces = telemetry.setup(env, instance_id)
     # Labels only (ADR 0026, Q85): no token, and no URL with credentials (the broker URL has none
     # by check; a presigned URL never appears here, only the bucket's host).
@@ -205,13 +243,22 @@ def main(env: Mapping[str, str] = os.environ) -> int:
     )
     try:
         with client:
-            worker.run(should_stop=stopper.should_stop, sleep=stopper.sleep)
+            worker.run(
+                should_stop=lambda: stopper.should_stop() or policy.should_stop(),
+                sleep=stopper.sleep,
+                on_outcome=policy.record,
+            )
     finally:
         flush_traces()  # the last job's spans, before the process exits
         flush_metrics()  # and the last metrics window
-    log.info("worker stopped")
+    log.info("worker stopped; exiting: %s", policy.reason or "signal")
     return 0
 
 
+def entry() -> int:
+    """The `fleet-worker` console script: the command-line flags, then main()."""
+    return main(os.environ, sys.argv[1:])
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(entry())

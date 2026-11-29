@@ -354,12 +354,13 @@ class Worker:
         should_stop: Callable[[], bool] = lambda: False,
         sleep: Callable[[float], None] = time.sleep,
         backoff: Backoff | None = None,
+        on_outcome: Callable[[Outcome | None], None] = lambda outcome: None,
     ) -> None:
         """Process jobs until should_stop() is true. Back off with jitter while the queue is
         empty or the broker is failing (ADR 0008); ask again at once after real work.
 
         Anything else (a 401, a bug) propagates: a misconfigured worker should stop loudly,
-        not retry forever.
+        not retry forever. on_outcome(outcome) runs after every poll that did not raise.
         """
         backoff = backoff or Backoff()
         while not should_stop():
@@ -380,6 +381,7 @@ class Worker:
                 log.warning("broker unavailable: %s", e)
                 sleep(backoff.next_delay())
                 continue
+            on_outcome(outcome)  # e.g. the idle clock (exit_policy)
             if outcome is None:
                 sleep(backoff.next_delay())
             else:
