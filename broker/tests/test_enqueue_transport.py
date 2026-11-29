@@ -1,10 +1,12 @@
 """fleet-enqueue sends the admin token: never in cleartext to a remote host, never onto a redirect."""
 
+import hashlib
 import http.server
 import threading
 
 import pytest
-from fleet_broker import enqueue
+from botocore.exceptions import ClientError
+from fleet_broker import enqueue, s3
 from fleet_broker.enqueue import main
 from tokens import ADMIN
 
@@ -162,3 +164,73 @@ def test_a_redirect_is_reported_not_followed(monkeypatch):
             s.server_close()
     assert status == 302
     assert seen == {"target": [], "origin": 1}
+
+
+class _FakeS3:
+    """A stub boto3 client; every call is appended to a log shared with the HTTP stub."""
+
+    def __init__(self, log, existing=(), fail_on=None):
+        self.log, self.existing, self.fail_on = log, set(existing), fail_on
+
+    def head_object(self, Bucket, Key):
+        self.log.append(("head", Key))
+        if Key in self.existing:
+            return {}
+        raise ClientError({"Error": {"Code": "404"}, "ResponseMetadata": {}}, "HeadObject")
+
+    def put_object(self, Bucket, Key, Body, **kw):
+        self.log.append(("put", Key, Body))
+        if Key == self.fail_on:
+            raise RuntimeError("upload failed")
+
+
+def _setup(monkeypatch, s3):
+    monkeypatch.setattr(enqueue, "_open", lambda req, timeout: s3.log.append(("post",)) or _Resp())
+    monkeypatch.setattr(enqueue, "_s3_client", lambda: s3)
+    return {"FLEET_ADMIN_TOKEN": ADMIN, "FLEET_BROKER_URL": "https://example.com"}
+
+
+def _key(i, data_class="open"):
+    return s3.input_key(data_class, hashlib.sha256(f"demo-input-{i}".encode()).hexdigest())
+
+
+def test_inputs_are_uploaded_before_any_job_is_registered(monkeypatch):
+    log = []
+    env = _setup(monkeypatch, _FakeS3(log))
+    assert main(["--demo", "2", "--data-class", "open", "--upload-inputs", "b"], env=env) == 0
+    kinds = [e[0] for e in log]
+    assert kinds.index("post") > max(i for i, k in enumerate(kinds) if k == "put")
+    assert [e for e in log if e[0] == "put"] == [
+        ("put", _key(0), b"demo-input-0"),
+        ("put", _key(1), b"demo-input-1"),
+    ]
+
+
+def test_an_input_that_already_exists_is_not_uploaded_again(monkeypatch, capsys):
+    log = []
+    env = _setup(monkeypatch, _FakeS3(log, existing={_key(0)}))
+    assert main(["--demo", "2", "--data-class", "open", "--upload-inputs", "b"], env=env) == 0
+    assert [e[1] for e in log if e[0] == "put"] == [_key(1)]
+    assert "1/2 inputs uploaded" in capsys.readouterr().out
+
+
+def test_a_failed_upload_registers_no_job(monkeypatch, capsys):
+    log = []
+    env = _setup(monkeypatch, _FakeS3(log, fail_on=_key(1)))
+    assert main(["--demo", "2", "--data-class", "open", "--upload-inputs", "b"], env=env) == 1
+    assert ("post",) not in log
+    assert "upload" in capsys.readouterr().err
+
+
+def test_the_bucket_may_come_from_the_environment(monkeypatch):
+    log = []
+    env = _setup(monkeypatch, _FakeS3(log)) | {"FLEET_INPUTS_BUCKET": "b"}
+    assert main(["--demo", "1", "--data-class", "open"], env=env) == 0
+    assert any(e[0] == "put" for e in log)
+
+
+def test_without_a_bucket_nothing_is_uploaded(monkeypatch):
+    log = []
+    env = _setup(monkeypatch, _FakeS3(log))
+    assert main(["--demo", "1", "--data-class", "open"], env=env) == 0
+    assert log == [("post",)]
