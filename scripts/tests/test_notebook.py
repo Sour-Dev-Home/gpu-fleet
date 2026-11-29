@@ -132,6 +132,18 @@ def test_a_grant_access_timeout_is_reported_specifically():
     assert "{e}" not in cell and "str(e)" not in cell  # still only the exception type
 
 
+def test_the_runtime_is_released_after_the_worker_exits():
+    # The worker exiting does not stop billing; the connected runtime does (about 1.87 units/h idle).
+    cfg = next(c for c in CODE if "WHEEL_URL" in c and "=" in c)
+    assert re.search(r"^RELEASE_RUNTIME_ON_EXIT\s*=\s*True\b", cfg, re.MULTILINE)
+    last = CODE[-1]
+    assert "from google.colab import runtime" in last and "runtime.unassign()" in last
+    status = last.index('print(f"worker exited with status')
+    guard = last.index("if RELEASE_RUNTIME_ON_EXIT:")
+    assert status < guard < last.index("runtime.unassign()")  # status printed first, then released
+    assert last.rstrip().endswith("runtime.unassign()")  # nothing runs after the release
+
+
 def test_the_interrupted_worker_keeps_being_drained():
     last = CODE[-1]
     handler = last[last.index("except KeyboardInterrupt") :]

@@ -70,6 +70,11 @@ generation 128 s wall of which 55 s was model load, then 37.7 tokens/s, 6.8 GB V
   secrets cell reports a Grant access pop-up timeout specifically. **`worker-v0.0.2` carries these notebook fixes**
   (the worker package is bumped to 0.0.2 although its code is unchanged: the release is what the notebook pins).
   Research and numbers: `docs/research/phase-5.md`.
+- **The notebook releases the runtime when the worker exits** (`RELEASE_RUNTIME_ON_EXIT = True`, then
+  `runtime.unassign()` after the exit status is printed). The worker exiting does not stop billing; the connected
+  runtime does. Napkin math at about 1.87 units/h: a 15 minute idle exit followed by a release costs about 0.47
+  units (0.25 h), while a forgotten tab left running to the 12 h cap costs up to about 22 units, nearly 50 times
+  more. Nothing in `/content` is needed afterwards: results are already in S3.
 - UNVERIFIED: that the workload is allowed on Colab Pro (the maintainer relies on the FAQ's wording).
 
 ## Alternatives considered
