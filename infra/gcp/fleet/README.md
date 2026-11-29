@@ -150,6 +150,18 @@ tf plan "-out=tfplan"; tf apply tfplan
 
 (Not a secret, so it can live in the shell. A tag is refused by the variable's validation.)
 
+**An apply that is not about an image keeps the image that is running.** Read that digest from the live service, never
+from a file you saved earlier (not a `%TEMP%` file, not a note):
+
+```powershell
+$region = "us-central1"
+$live = gcloud run services describe <svc> --region $region --format='value(spec.template.spec.containers[0].image)'
+$env:TF_VAR_broker_image = $live      # <svc> is the broker; the kill switch has its own service and variable
+```
+
+Why: a stale file nearly rolled the kill switch back to the pre-flood image (caught in plan review, 2026-11-28). The
+service is the only source of truth for what runs now, and `tf plan` is read for any image line it changes.
+
 ## 9. Smoke test
 
 The health route is `/health`, not `/healthz`: Google's front end reserves some paths ending in "z" on run.app URLs and
@@ -222,6 +234,10 @@ Colab is yours, Q96); volunteer tokens (phase 10) get `open` only. Footage stays
 3. Apply with `TF_VAR_worker_token_registry=true`: the new revision reads `latest` of the secret and gets neither
    `FLEET_WORKER_TOKEN` nor `FLEET_WORKER_CLEARANCE` (both set is a startup error). A malformed registry stops the
    revision from starting (the log names the entry and the rule, never the text): the previous revision keeps serving.
+   With the flag true, Terraform also stops managing the legacy single-token secrets: this apply (and any later one)
+   destroys `fleet-worker-token` and `fleet-worker-token-previous` and the broker's access to them. That is intended,
+   the registry replaces them (the plan shows them as `will be destroyed`; any other destroy is a stop). A local or
+   legacy setup with the flag false keeps them. `fleet-worker-tokens` itself has `deletion_protection = true`.
 4. Give each worker its own token: `with-secrets.ps1 -Names FLEET_WORKER_TOKEN_PC -- <worker command>`
    (the worker reads it as `FLEET_WORKER_TOKEN`; map the name in the command, as for the other secrets).
 

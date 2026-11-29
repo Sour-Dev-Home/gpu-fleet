@@ -109,21 +109,29 @@ resource "google_project_iam_member" "sql_instance_user" {
 # The two "-previous" secrets always exist (an empty secret costs nothing) so a rotation can add their versions
 # BEFORE the broker is pointed at them; only the broker's env refs wait for var.rotation_in_progress (README).
 locals {
-  secret_ids = toset([
-    "fleet-worker-token",
+  secret_ids_always = [
     "fleet-admin-token",
-    "fleet-worker-token-previous",
     "fleet-admin-token-previous",
     # The named worker tokens (ADR 0029): JSON of SHA-256 hashes. Exists empty; the broker reads it only once
     # var.worker_token_registry is true, after a version is added (README, "Named worker tokens").
     "fleet-worker-tokens",
-  ])
+  ]
+  # The legacy single worker token and its rotation twin exist only while the registry is off: once it is
+  # live they are unused, and the next apply destroys them (intended, README). Local and legacy setups keep them.
+  secret_ids = toset(concat(
+    local.secret_ids_always,
+    var.worker_token_registry ? [] : ["fleet-worker-token", "fleet-worker-token-previous"],
+  ))
 }
 
 resource "google_secret_manager_secret" "token" {
   for_each = local.secret_ids
 
   secret_id = each.key
+
+  # The live registry is the one secret whose loss would lock every worker out: a destroy must fail first.
+  # The legacy secrets stay unprotected, so turning the registry on can remove them.
+  deletion_protection = each.key == "fleet-worker-tokens"
 
   replication {
     auto {}

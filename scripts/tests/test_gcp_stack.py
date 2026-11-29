@@ -280,6 +280,37 @@ def test_named_worker_tokens_come_from_a_secret_container_and_a_flag():
     assert re.search(r'FLEET_WORKER_TOKEN\s*=\s*"fleet-worker-token"', run)
 
 
+def test_the_registry_secret_is_protected_from_deletion():
+    secret = block("main.tf", 'resource "google_secret_manager_secret" "token"')
+    assert re.search(r'deletion_protection\s*=\s*each\.key\s*==\s*"fleet-worker-tokens"', secret)
+
+
+def test_legacy_worker_token_secrets_exist_only_without_the_registry():
+    # Once the registry is live the single-token secrets are unused: the next apply destroys them,
+    # but a local or legacy setup (flag false) keeps them.
+    main = code("main.tf")
+    legacy = re.search(r"worker_token_registry\s*\?\s*\[\]\s*:\s*\[([^\]]*)\]", main)
+    assert legacy, "legacy secrets must be conditional on var.worker_token_registry"
+    assert '"fleet-worker-token"' in legacy.group(1)
+    assert '"fleet-worker-token-previous"' in legacy.group(1)
+    always = main[main.index("secret_ids_always") :].split("]")[0]
+    for name in ("fleet-admin-token", "fleet-admin-token-previous", "fleet-worker-tokens"):
+        assert f'"{name}"' in always
+    assert '"fleet-worker-token"' not in always and '"fleet-worker-token-previous"' not in always
+
+
+def test_readme_says_the_next_apply_destroys_the_legacy_secrets():
+    text = " ".join((STACK / "README.md").read_text(encoding="utf-8").split())
+    assert "destroys `fleet-worker-token` and `fleet-worker-token-previous`" in text
+    assert "intended" in text
+
+
+def test_readme_reads_the_live_digest_not_a_temp_file():
+    text = (STACK / "README.md").read_text(encoding="utf-8")
+    assert "image.txt" not in text and not re.search(r"Get-Content.*TEMP", text)
+    assert "containers[0].image" in text and "stale file" in " ".join(text.split())
+
+
 def test_the_probe_path_does_not_end_in_z():
     # Google's front end reserves some paths ending in "z" on run.app URLs (Q106)
     run = block("cloudrun.tf", 'resource "google_cloud_run_v2_service" "broker"')
