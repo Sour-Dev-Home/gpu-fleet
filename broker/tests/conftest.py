@@ -63,6 +63,23 @@ def db_url(admin_url, monkeypatch) -> str:
             admin.execute(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
 
 
+@pytest.fixture(autouse=True)
+def isolated_aws_config(monkeypatch, tmp_path):
+    """boto3 must not read the developer's real AWS config or credentials (an `aws login` profile
+    needs botocore[crt], and a real key would leak into tests)."""
+    missing = str(tmp_path / "no-aws")
+    monkeypatch.setenv("AWS_CONFIG_FILE", missing)
+    monkeypatch.setenv("AWS_SHARED_CREDENTIALS_FILE", missing)
+    for name in (
+        "AWS_PROFILE",
+        "AWS_DEFAULT_PROFILE",
+        "AWS_ACCESS_KEY_ID",
+        "AWS_SECRET_ACCESS_KEY",
+        "AWS_SESSION_TOKEN",
+    ):
+        monkeypatch.delenv(name, raising=False)
+
+
 @pytest.fixture
 def open_store(db_url):
     """A factory for JobStores on the test's database, each with its own pool."""
