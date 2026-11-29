@@ -262,9 +262,40 @@ def test_backend_key_is_the_gcp_stack():
 
 def test_broker_is_cleared_for_open_data_only():
     run = block("cloudrun.tf", 'resource "google_cloud_run_v2_service" "broker"')
-    assert re.search(r'name\s*=\s*"FLEET_WORKER_CLEARANCE"\s*value\s*=\s*"open"', run)
+    # the legacy single token (var.worker_token_registry false) is cleared for open data only
+    assert re.search(
+        r'for_each\s*=\s*var\.worker_token_registry \? \{\} : \{ FLEET_WORKER_CLEARANCE = "open" \}',
+        run,
+    )
+
+
+def test_named_worker_tokens_come_from_a_secret_container_and_a_flag():
+    # ADR 0029 (Q102): Terraform creates the container and the broker's accessor only; the registry is read
+    # from the secret once the flag is set, and then replaces the single token and the global clearance.
+    assert '"fleet-worker-tokens"' in code("main.tf")
+    var = block("variables.tf", 'variable "worker_token_registry"')
+    assert re.search(r"default\s*=\s*false", var) and "bool" in var
+    run = block("cloudrun.tf", 'resource "google_cloud_run_v2_service" "broker"')
+    assert "FLEET_WORKER_TOKENS" in run and "var.worker_token_registry" in run
+    assert re.search(r'FLEET_WORKER_TOKEN\s*=\s*"fleet-worker-token"', run)
+
+
+def test_the_probe_path_does_not_end_in_z():
+    # Google's front end reserves some paths ending in "z" on run.app URLs (Q106)
+    run = block("cloudrun.tf", 'resource "google_cloud_run_v2_service" "broker"')
+    assert re.search(r'path\s*=\s*"/health"', run) and "healthz" not in run
 
 
 def test_no_tfvars_or_state_files_in_the_stack():
     names = [p.name for p in STACK.iterdir()]
     assert not [n for n in names if n.endswith((".tfvars", ".tfstate"))]
+
+
+def test_readme_pins_the_two_apply_order_and_colab_clearance():
+    text = (STACK / "README.md").read_text(encoding="utf-8")
+    section = " ".join(text[text.index("## Named worker tokens") :].split())
+    assert section.index("Apply A") < section.index("Apply B")
+    assert "never roll the new image with `gcloud`" in section
+    assert "worker_token_registry` still false" in section
+    assert "-Name colab -Clearance footage,derived,open" in section
+    assert "-Name colab -Clearance open" not in section

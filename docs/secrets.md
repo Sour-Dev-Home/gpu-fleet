@@ -70,6 +70,22 @@ time. The same steps work for `FLEET_ADMIN_TOKEN` (with `FLEET_ADMIN_TOKEN_PREVI
 For a **leaked** token, skip the overlap: replace it and restart everything at once, so the leaked value stops
 working immediately. On Cloud Run (phase 4) the tokens live in Secret Manager, and step 2 is a new revision.
 
+### Named worker tokens (ADR 0029)
+One token per worker, each with its own clearance, so one can be revoked alone. The broker never holds the tokens,
+only their SHA-256 hashes, in a JSON registry (`FLEET_WORKER_TOKENS`). Setting it together with `FLEET_WORKER_TOKEN`,
+`_PREVIOUS` or `FLEET_WORKER_CLEARANCE` is an error; without it the single-token setup above still works.
+1. `./scripts/new-worker-token.ps1 -Name pc -Clearance footage,derived,open` makes 32 random bytes, stores the token as
+   `FLEET_WORKER_TOKEN_PC` in the vault and prints only the entry: `{"name":"pc","sha256":"...","clearance":[...]}`.
+   Names are `[a-z0-9-]{1,32}`. The hash is not secret; the token never appears on screen.
+2. Registry = `{"tokens": [<entry>, <entry>]}`. Locally, put it in the vault (`Set-Secret -Vault fleet -Name
+   FLEET_WORKER_TOKENS`) and run the broker with `-Names FLEET_WORKER_TOKENS,FLEET_ADMIN_TOKEN,...` (no
+   `FLEET_WORKER_TOKEN`, no `FLEET_WORKER_CLEARANCE`). On Cloud Run: the secret `fleet-worker-tokens`
+   (`infra/gcp/fleet/README.md`, "Named worker tokens").
+3. A worker uses its own token: `with-secrets.ps1 -Names FLEET_WORKER_TOKEN_PC -- <worker command>`.
+4. **Revoke:** delete the entry, update the registry (vault, then a new Secret Manager version), roll the revision;
+   the token then gets 401. Disable the old secret versions and `Remove-Secret` the vault entry.
+   **Rotate one worker:** make a second entry (`-Name pc2`), move the worker, then revoke `pc`.
+
 ## sops + age (step 3)
 - Your age private key: `%APPDATA%\sops\age\keys.txt` (only your user can read it). **Back it up** in a password
   manager: lose it and every encrypted file is unreadable. The public key is in `.sops.yaml` (safe to commit).

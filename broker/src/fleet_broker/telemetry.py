@@ -43,10 +43,12 @@ TURNAROUND_BUCKETS = (1, 5, 15, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200)
 class Metrics:
     """No-op: what the broker calls when telemetry is off."""
 
-    def leased(self, claim: Claim) -> None:
+    # `token` is the worker token's registry name (ADR 0029): at most as many values as the
+    # registry has entries, so a safe metric label.
+    def leased(self, claim: Claim, token: str = "") -> None:
         pass
 
-    def completed(self, done: Completion) -> None:
+    def completed(self, done: Completion, token: str = "") -> None:
         pass
 
     def result_rejected(self) -> None:
@@ -55,7 +57,7 @@ class Metrics:
     def busy(self) -> None:
         pass
 
-    def limited(self) -> None:
+    def limited(self, token: str = "") -> None:
         pass
 
     def flush(self, timeout_millis: int) -> bool:
@@ -157,17 +159,18 @@ class OtelMetrics(Metrics):
             "fleet.http.limited", unit="{response}", description="429s from the worker rate limit"
         )
 
-    def leased(self, claim: Claim) -> None:
+    def leased(self, claim: Claim, token: str = "") -> None:
         if claim.attempts > 1:  # leased before, never completed: that lease ran out
-            self._reissued.add(1)
+            self._reissued.add(1, {"token": token})
 
-    def completed(self, done: Completion) -> None:
+    def completed(self, done: Completion, token: str = "") -> None:
         if not done.first:  # a retried completion: already counted
             return
         labels = {
             "model": done.model,
             "prompt_version": done.prompt_version,
             "data_class": done.data_class,
+            "token": token,
         }
         self._completed.add(1, labels)
         if done.enqueued_at is not None and done.done_at is not None:
@@ -179,8 +182,8 @@ class OtelMetrics(Metrics):
     def busy(self) -> None:
         self._busy.add(1)
 
-    def limited(self) -> None:
-        self._limited.add(1)
+    def limited(self, token: str = "") -> None:
+        self._limited.add(1, {"token": token})
 
     def flush(self, timeout_millis: int) -> bool:
         # The periodic reader's force_flush collects first (the gauge callbacks read the database once)
@@ -239,7 +242,18 @@ def check_endpoint(env: Mapping[str, str]) -> str:
     )
 
 
-def _authenticated_propagator(worker_tokens: Collection[str]):
+def tag_span(token: str) -> None:
+    """Name the worker token on the request's span, when it is recording (inside a worker's trace)."""
+    try:
+        from opentelemetry import trace
+    except ImportError:
+        return
+    span = trace.get_current_span()
+    if span.is_recording():
+        span.set_attribute("token", token)
+
+
+def _authenticated_propagator(is_worker: Callable[[str], bool]):
     """W3C trace context, honoured only on requests that carry a worker token.
 
     Request spans start in middleware, before the route checks the token, so without this a
@@ -247,13 +261,11 @@ def _authenticated_propagator(worker_tokens: Collection[str]):
     request: a cheap way to burn the telemetry budget and bury real traces."""
     from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
 
-    from .auth import bearer_matches
-
     class WorkerOnly(TraceContextTextMapPropagator):
         def extract(self, carrier, context=None, getter=None):
             kwargs = {} if getter is None else {"getter": getter}
             values = (getter.get(carrier, "authorization") if getter else None) or [""]
-            if not bearer_matches(values[0], worker_tokens):
+            if not is_worker(values[0]):
                 return context if context is not None else _empty_context()
             return super().extract(carrier, context, **kwargs)
 
@@ -316,6 +328,7 @@ def trace_app(
     env: Mapping[str, str] = os.environ,
     exporter=None,
     worker_tokens: Collection[str] = (),
+    is_worker: Callable[[str], bool] | None = None,
 ) -> Callable[[], None]:
     """Record request spans, but only inside a trace a worker started (ADR 0018).
 
@@ -331,10 +344,17 @@ def trace_app(
     for name in HEADER_CAPTURE_VARIABLES:
         if os.environ.get(name) or env.get(name):
             raise ValueError(f"{name} would record request headers (the bearer token): unset it")
-    if not worker_tokens or not all(worker_tokens):
-        raise ValueError(
-            "trace_app needs the worker tokens to tell workers' traces from strangers'"
-        )
+    if (
+        is_worker is None
+    ):  # plaintext tokens (tests, legacy callers); the broker passes the registry
+        if not worker_tokens or not all(worker_tokens):
+            raise ValueError(
+                "trace_app needs the worker tokens to tell workers' traces from strangers'"
+            )
+        from .auth import bearer_matches
+
+        tokens = tuple(worker_tokens)
+        is_worker = lambda authorization: bearer_matches(authorization, tokens)
     try:
         from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
         from opentelemetry.propagate import set_global_textmap
@@ -347,7 +367,7 @@ def trace_app(
 
     # The ASGI middleware extracts with the global propagator. It's process-wide: one broker app
     # per process (a second trace_app call replaces the first's tokens). It also drops `baggage`.
-    set_global_textmap(_authenticated_propagator(tuple(worker_tokens)))
+    set_global_textmap(_authenticated_propagator(is_worker))
     provider = TracerProvider(
         sampler=ParentBased(root=ALWAYS_OFF),
         resource=Resource.create(

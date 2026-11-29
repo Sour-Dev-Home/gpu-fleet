@@ -82,18 +82,37 @@ resource "google_cloud_run_v2_service" "broker" {
         # No password: the proxy logs in with the service account's token. "@" in the user name is "%40".
         value = "postgresql://${urlencode(local.db_user)}@127.0.0.1:5432/fleet"
       }
-      env {
-        # Cloud workers are volunteers' stand-ins: open data only (ADR 0015, ADR 0019). Footage and derived
-        # text stay on the maintainer's own backends, which use a different token and broker.
-        name  = "FLEET_WORKER_CLEARANCE"
-        value = "open"
+      # Legacy single worker token: one token, one global clearance. Cloud workers are volunteers' stand-ins:
+      # open data only (ADR 0015, ADR 0019). Footage and derived text stay on the maintainer's own backends.
+      dynamic "env" {
+        for_each = var.worker_token_registry ? {} : { FLEET_WORKER_CLEARANCE = "open" }
+        content {
+          name  = env.key
+          value = env.value
+        }
       }
-      env {
-        name = "FLEET_WORKER_TOKEN"
-        value_source {
-          secret_key_ref {
-            secret  = google_secret_manager_secret.token["fleet-worker-token"].secret_id
-            version = "latest"
+      dynamic "env" {
+        for_each = var.worker_token_registry ? {} : { FLEET_WORKER_TOKEN = "fleet-worker-token" }
+        content {
+          name = env.key
+          value_source {
+            secret_key_ref {
+              secret  = google_secret_manager_secret.token[env.value].secret_id
+              version = "latest"
+            }
+          }
+        }
+      }
+      # Named worker tokens (ADR 0029): each entry carries its own clearance, so there is no global one.
+      dynamic "env" {
+        for_each = var.worker_token_registry ? { FLEET_WORKER_TOKENS = "fleet-worker-tokens" } : {}
+        content {
+          name = env.key
+          value_source {
+            secret_key_ref {
+              secret  = google_secret_manager_secret.token[env.value].secret_id
+              version = "latest"
+            }
           }
         }
       }
@@ -165,12 +184,13 @@ resource "google_cloud_run_v2_service" "broker" {
         }
       }
 
-      # Only during a token rotation (README): the broker also accepts the previous tokens.
+      # Only during a token rotation (README): the broker also accepts the previous tokens. With the registry
+      # the worker side rotates by entry (README), so only the admin token has a previous one.
       dynamic "env" {
-        for_each = var.rotation_in_progress ? {
-          FLEET_WORKER_TOKEN_PREVIOUS = "fleet-worker-token-previous"
-          FLEET_ADMIN_TOKEN_PREVIOUS  = "fleet-admin-token-previous"
-        } : {}
+        for_each = var.rotation_in_progress ? merge(
+          var.worker_token_registry ? {} : { FLEET_WORKER_TOKEN_PREVIOUS = "fleet-worker-token-previous" },
+          { FLEET_ADMIN_TOKEN_PREVIOUS = "fleet-admin-token-previous" },
+        ) : {}
         content {
           name = env.key
           value_source {
@@ -184,7 +204,7 @@ resource "google_cloud_run_v2_service" "broker" {
 
       startup_probe {
         http_get {
-          path = "/healthz"
+          path = "/health" # not /healthz: Google's front end reserves paths ending in "z" (Q106)
           port = 8000
         }
         period_seconds    = 2

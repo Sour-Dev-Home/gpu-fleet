@@ -30,12 +30,13 @@ def test_one_json_object_per_line_with_cloud_logging_names(capture):
 def test_allowed_extras_are_kept_and_others_dropped(capture):
     # An accidental `extra={"input": ...}` must not put job content in the logs.
     logging.getLogger("t").info(
-        "done", extra={"job_id": "j1", "data_class": "open", "input": "secret text", "token": "x"}
+        "done",
+        extra={"job_id": "j1", "data_class": "open", "input": "secret text", "password": "x"},
     )
     (entry,) = capture()
     assert entry["job_id"] == "j1"
     assert entry["data_class"] == "open"
-    assert "input" not in entry and "token" not in entry
+    assert "input" not in entry and "password" not in entry
 
 
 def test_exceptions_are_one_line_of_json(capture):

@@ -41,7 +41,7 @@ docs/research/phase-4.md.
   here needs generation 2). Concurrency 40: Little's law with 3 ms of SQL per request gives 40 x 0.003 = 0.12
   connections busy per instance, so the pool of 4 (ADR 0020) is ample even if every request hits the database;
   and `max_connections` on `db-f1-micro` is 25 (measured): 1 instance x 4 = 4 now, 3 x 4 = 12 at most.
-  Startup probes on `/healthz` and on the proxy's `/startup`; the broker starts after the proxy is ready.
+  Startup probes on `/health` (renamed from `/healthz`, ADR 0029) and on the proxy's `/startup`; the broker starts after the proxy is ready.
   From outside, `/healthz` is reserved by Google's front end on run.app URLs, which answers with its own HTML 404
   (measured; startup probes bypass it), so the smoke test uses an unknown path and `/lease` instead. The cloud broker runs with
   `FLEET_WORKER_CLEARANCE=open` (ADR 0015): cloud workers are volunteers' stand-ins, and footage or derived

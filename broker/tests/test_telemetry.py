@@ -168,7 +168,12 @@ def test_completion_counts_once_and_records_turnaround(db_url):
     p = points(reader)
     (done,) = p["fleet.jobs.completed"]
     assert done.value == 1
-    assert dict(done.attributes) == {"model": "m", "prompt_version": "v1", "data_class": "open"}
+    assert dict(done.attributes) == {
+        "model": "m",
+        "prompt_version": "v1",
+        "data_class": "open",
+        "token": "default",
+    }
     (turnaround,) = p["fleet.job.turnaround"]
     assert turnaround.count == 1 and turnaround.sum == 42
 
@@ -196,9 +201,11 @@ def test_gauge_labels_cover_every_state_and_data_class():
 
 def test_traceparent_is_honoured_for_every_current_worker_token():
     # During a token rotation both worker tokens are valid, so both may join traces.
+    from fleet_broker.auth import bearer_matches
     from opentelemetry import trace
 
-    propagator = telemetry._authenticated_propagator(("token-new-" * 4, "token-old-" * 4))
+    tokens = ("token-new-" * 4, "token-old-" * 4)
+    propagator = telemetry._authenticated_propagator(lambda a: bearer_matches(a, tokens))
     parent = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"
 
     def joined(auth: str) -> bool:

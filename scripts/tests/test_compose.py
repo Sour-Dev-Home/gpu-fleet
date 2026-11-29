@@ -31,6 +31,11 @@ def test_broker_clearance_is_explicit_config():
     assert "FLEET_WORKER_CLEARANCE: footage,derived,open" in service("broker")
 
 
+def test_healthcheck_uses_the_health_route():
+    # /health, not /healthz: Cloud Run's front end reserves paths ending in "z" (Q106)
+    assert any("127.0.0.1:8000/health'" in line for line in service("broker"))
+
+
 def test_broker_and_worker_are_locked_down():
     # Read-only root, no capabilities, no privilege gain: a compromised process can't write
     # outside /tmp (tmpfs) and the worker's results volume, or escalate.

@@ -315,8 +315,8 @@ def test_context_must_be_a_sha256_when_given(db_url):
     assert c.post("/jobs", json=JOB | {"context_sha256": "c" * 64}).status_code == 201
 
 
-def test_healthz_needs_no_token_and_reveals_nothing(db_url):
-    r = as_(None, db_url).get("/healthz")
+def test_health_needs_no_token_and_reveals_nothing(db_url):
+    r = as_(None, db_url).get("/health")
     assert r.status_code == 204
     assert r.content == b""
 
