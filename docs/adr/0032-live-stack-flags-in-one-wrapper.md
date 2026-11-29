@@ -1,6 +1,6 @@
 # 0032. The live stack's flags live in one wrapper
 
-**Status:** Proposed
+**Status:** Accepted (maintainer, 2026-11-29)
 **Date:** 2026-11-29
 **Builds on:** [0027](0027-telemetry-destination.md), [0029](0029-named-worker-tokens.md).
 

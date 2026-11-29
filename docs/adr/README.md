@@ -37,7 +37,7 @@ updated to point to it.
 | [0029](0029-named-worker-tokens.md) | Named worker tokens: a hashed registry, one clearance per token, `token=<name>` in telemetry; the health route is `/health` (Q106) | Accepted (maintainer, 2026-11-28, Q102, Q106) |
 | [0030](0030-colab-notebook-workers.md) | Colab notebook workers: Colab only with a unit balance, attended batches, a hashed release wheel, pinned Ollama, `--idle-exit` and `--stop-claiming-after` | Accepted (maintainer, 2026-11-28, Q96-Q101, Q103-Q105) |
 | [0031](0031-fleet-enqueue-upload-inputs.md) | `fleet-enqueue --upload-inputs`: upload before register, fail closed, HEAD-skip, the caller's own credentials | Accepted (maintainer, 2026-11-29) |
-| [0032](0032-live-stack-flags-in-one-wrapper.md) | The live stack's flags live in one wrapper (`scripts/tf-fleet.ps1`); a bare plan plans a teardown | Proposed |
+| [0032](0032-live-stack-flags-in-one-wrapper.md) | The live stack's flags live in one wrapper (`scripts/tf-fleet.ps1`); a bare plan plans a teardown | Accepted (maintainer, 2026-11-29) |
 
 The decisions by theme, with the reasoning in short form, are in [docs/decisions.md](../decisions.md).
 
