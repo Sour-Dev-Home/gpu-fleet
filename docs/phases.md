@@ -13,7 +13,8 @@
       Compose override (compose.obs.yaml); dashboard, two alerts and an SLO as code
 - [x] 4. Terraform for Google Cloud: Cloud Run broker, budget alert, presigned URLs; close the "before phase 4"
       items in docs/security.md and re-run the security review first
-- [ ] 5. Notebook workers (Colab only; Kaggle dropped, it needs photo ID) with the pip package (ADR 0030)
+- [x] 5. Notebook workers (Colab only; Kaggle dropped, it needs photo ID) with the pip package (ADR 0030); named
+      worker tokens (ADR 0029), revocation drilled on the live broker
 - [ ] 6. Cloud Run Jobs GPU backend + workload identity federation to AWS
 - [ ] 7. Kubernetes: kind locally, then GKE Autopilot + KEDA on backlog
 - [ ] 8. Ansible roles deploying workers to homelab VMs (from WSL)

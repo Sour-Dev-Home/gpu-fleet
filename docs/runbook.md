@@ -36,18 +36,32 @@ edge": allow about 90 seconds more (ADR 0024). After the restore the edge answer
 **When.** A token leaked, a worker is retired, or a volunteer leaves.
 
 **Steps.** Registry procedure: [secrets.md](secrets.md) "Named worker tokens" and the GCP README "Revoke one token".
-1. Delete the worker's entry from the registry JSON (`FLEET_WORKER_TOKENS` in the vault).
+1. Delete the worker's entry from the registry JSON (`FLEET_WORKER_TOKENS` in the vault). To replace the device's
+   token in the same step, make the new one first (`scripts/new-worker-token.ps1`) and add its entry: one version,
+   one roll, and the device is never without a valid token for its next run.
 2. Add the new registry as a version of the secret `fleet-worker-tokens`, using the same Python command as step 4 of the
    GCP README (the value reaches `gcloud` through stdin, never the command line).
-3. Roll the revision, because Cloud Run reads `latest` only when a revision starts:
-   `gcloud run services update fleet-broker --region us-central1`.
+3. Roll the revision. Cloud Run resolves a secret environment variable when an instance starts, so running instances
+   keep trusting the old registry until they are replaced. A bare `gcloud run services update` is refused ("No
+   configuration change requested"), so change something harmless:
+   `gcloud run services update fleet-broker --region us-central1 --update-env-vars "ROLLED_AT=$((Get-Date).ToUniversalTime().ToString('yyyyMMddTHHmmssZ'))"`.
+   This is the fast path, a live change outside plan review (the trade-off: ADR 0029, amendment).
+   Then bring the service back under Terraform: `scripts/tf-fleet.ps1 plan "-out=tfplan"`; the only change should
+   be removing `ROLLED_AT` (and any `client` fields gcloud set). Review it, then `scripts/tf-fleet.ps1 apply tfplan`.
+   That apply makes one more revision, which re-reads the registry again: harmless.
 4. Disable then destroy the old secret versions, and `Remove-Secret -Vault fleet -Name FLEET_WORKER_TOKEN_<NAME>`.
 If the leaked token's clearance included footage, also check the broker logs and the bucket for what it leased.
 
-**Expected.** The next request with the old token gets `401 bad or missing worker token`; other workers keep working.
+**Expected.** Within seconds of the new revision serving, requests with the old token get `401 bad or missing worker
+token` and that worker stops (by design, ADR 0007: a 401 stops it loudly); other workers keep working.
 
-**Last drilled.** Never against the live broker. The behaviour is covered by `test_a_revoked_entry_gets_401` in
-`broker/tests/test_token_registry.py` (CI, 2026-11-29).
+**Last drilled.** 2026-11-29, passed. 300 `smoke-v1` jobs, two workers on the PC: one with the `pc` token, one with
+the `colab` token (Colab had no GPU free, and the token, not the platform, is under test). Registry version 2
+(`pc` + `colab2`) added 18:30:30 UTC; the colab token kept working until the roll; new revision serving 18:31:14;
+the colab-token worker got 401 at 18:31:30 (16 s) and exited; the `pc` worker kept polling with no 401; 300 of 300
+jobs done, none lost. Old version disabled, then destroyed. Found: the bare `services update` refusal (step 3, fixed
+here) and `--upload-inputs` failing with `aws login` credentials (ADR 0031 amendment). Not yet seen: the Colab
+notebook's own reaction to a 401.
 
 ## Rotating admin and worker tokens
 
@@ -133,7 +147,7 @@ arrives with PR #58.
 1. On the PC: confirm there is a release wheel (`gh release list -R <repo>`), then `gh attestation verify <wheel> -R <repo>`
    and `sha256sum <wheel>`; the hash goes into the notebook's `WHEEL_SHA256` (not copied from the release page).
 2. In Colab (Pro, positive unit balance): open your private copy of `notebooks/fleet-worker.ipynb`, runtime type GPU (T4).
-3. Secrets panel: `FLEET_WORKER_TOKEN` (the `colab` named token) and `FLEET_BROKER_URL`, Notebook access on for both
+3. Secrets panel: `FLEET_WORKER_TOKEN` (the `colab2` named token) and `FLEET_BROKER_URL`, Notebook access on for both
    ([workstation.md](workstation.md)).
 4. Enqueue jobs from the PC with the admin token: `fleet-enqueue` against the cloud broker, `--data-class` given
    (`fleet-enqueue --upload-inputs <bucket>` puts the inputs there first, ADR 0031).
