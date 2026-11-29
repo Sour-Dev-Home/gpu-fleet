@@ -11,10 +11,13 @@ Why: the live stack is applied with grafana_export=true and worker_token_registr
 export and of the token registry. This wrapper is the one place the live flags are written down.
 
 The -var flags go only on plan, apply, destroy and import; other subcommands (output, state, init, ...) get none.
-Your own arguments are passed through. Quote -flag=name.ext arguments (PowerShell splits at the dot).
+Your own arguments are passed through (`plan -out tfplan` works). `apply <planfile>` (an existing file in the stack
+directory) gets no -var, since a saved plan carries its variables. `destroy -auto-approve` is refused. Quote -flag=name.ext arguments (PowerShell splits at the dot).
 Secrets come from the `fleet` vault via with-secrets.ps1 and exist only as environment variables for that process.
 #>
-param([Parameter(ValueFromRemainingArguments)][string[]]$TfArgs)
+# No param() block on purpose: with one, PowerShell binds `-out` to its common parameters -OutVariable/-OutBuffer
+# ("parameter 'out' is ambiguous"). The automatic $args passes every argument through untouched.
+$TfArgs = [string[]]@($args)
 $ErrorActionPreference = 'Stop'
 
 # The live flags: single source of truth. Change them here when the live stack changes.
@@ -39,8 +42,23 @@ if (-not (Test-Path (Join-Path $stack 'main.tf')) -or
 if (-not $TfArgs -or $TfArgs.Count -eq 0) { throw 'usage: tf-fleet.ps1 <terraform subcommand> [args]' }
 
 $tf = @("-chdir=$stack") + @($TfArgs)
-# `apply <planfile>`: Terraform refuses -var with a saved plan, which already carries the variables.
-$savedPlan = $TfArgs[0] -eq 'apply' -and @($TfArgs | Select-Object -Skip 1 | Where-Object { -not $_.StartsWith('-') }).Count -gt 0
+if ($TfArgs[0] -eq 'destroy' -and ($TfArgs -contains '-auto-approve')) {
+  throw 'tf-fleet.ps1 refuses destroy -auto-approve: a destroy must show Terraform''s yes prompt.'
+}
+# `apply <planfile>`: Terraform refuses -var with a saved plan, which already carries the variables. It is a saved
+# plan only when the subcommand is apply, exactly one argument is not a flag and it is the last one, the argument
+# before it is not a flag that takes a value, and that file exists in the stack directory.
+$ValueFlags = @('-var', '-var-file', '-target', '-replace', '-lock-timeout', '-parallelism')
+$savedPlan = $false
+if ($TfArgs[0] -eq 'apply' -and $TfArgs.Count -ge 2) {
+  $rest = @($TfArgs | Select-Object -Skip 1)
+  $plain = @($rest | Where-Object { -not $_.StartsWith('-') })
+  $last = $rest[-1]
+  $before = if ($rest.Count -ge 2) { $rest[-2] } else { '' }
+  $takesValue = ($ValueFlags -contains $before) -or ($before -like '-state*' -and -not $before.Contains('='))
+  $savedPlan = $plain.Count -eq 1 -and $plain[0] -eq $last -and -not $takesValue -and
+    (Test-Path (Join-Path $stack $last) -PathType Leaf)
+}
 if ($VarSubcommands -contains $TfArgs[0] -and -not $savedPlan) {
   $tf += @($LiveVars | ForEach-Object { '-var'; $_ })
 }

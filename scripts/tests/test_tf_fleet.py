@@ -78,10 +78,48 @@ def test_plan_gets_the_live_flags_and_all_five_secrets(repo: Path) -> None:
 
 def test_apply_of_a_saved_plan_gets_no_var(repo: Path) -> None:
     # Terraform refuses -var with a saved plan: the plan already carries the variables.
+    (repo / "infra" / "gcp" / "fleet" / "tfplan").write_text("", encoding="utf-8")
     r = run(repo, "apply", "tfplan")
     assert r.returncode == 0, r.stderr
     args = terraform_args(r.stdout)
     assert args[1:] == ["apply", "tfplan"]
+
+
+def test_apply_of_a_missing_plan_file_gets_the_flags(repo: Path) -> None:
+    # No such file: not a saved plan; Terraform then reports the missing file itself.
+    r = run(repo, "apply", "tfplan")
+    assert r.returncode == 0, r.stderr
+    assert terraform_args(r.stdout)[-4:] == LIVE
+
+
+def test_apply_with_a_var_value_still_gets_the_live_flags(repo: Path) -> None:
+    r = run(repo, "apply", "-var", "s3_mode=false")
+    assert r.returncode == 0, r.stderr
+    args = terraform_args(r.stdout)
+    assert args[1:4] == ["apply", "-var", "s3_mode=false"]
+    assert args[-4:] == LIVE
+
+
+def test_a_flag_value_that_names_a_file_is_not_a_saved_plan(repo: Path) -> None:
+    (repo / "infra" / "gcp" / "fleet" / "tfplan").write_text("", encoding="utf-8")
+    r = run(repo, "apply", "-target", "tfplan")
+    assert r.returncode == 0, r.stderr
+    assert terraform_args(r.stdout)[-4:] == LIVE
+
+
+def test_plan_out_with_a_space_passes_through(repo: Path) -> None:
+    # `-out` would bind to PowerShell's -OutVariable/-OutBuffer if the script declared parameters.
+    r = run(repo, "plan", "-out", "tfplan")
+    assert r.returncode == 0, r.stderr
+    args = terraform_args(r.stdout)
+    assert args[1:4] == ["plan", "-out", "tfplan"]
+    assert args[-4:] == LIVE
+
+
+def test_destroy_auto_approve_is_refused(repo: Path) -> None:
+    r = run(repo, "destroy", "-auto-approve")
+    assert r.returncode != 0
+    assert "ARG terraform" not in r.stdout
 
 
 def test_apply_without_a_plan_file_gets_the_live_flags(repo: Path) -> None:
