@@ -112,6 +112,38 @@ def test_pip_installs_wheels_only():
             assert c.count('"--only-binary=:all:"') == 1  # the one shared pip command line
 
 
+def test_venv_is_made_without_pip_because_colab_has_no_ensurepip():
+    # First real Colab run, 2026-11-29: Python 3.13 there has no ensurepip, so `venv` failed.
+    cell = next(c for c in CODE if "--require-hashes" in c)
+    assert '"--without-pip"' in cell and "python3-venv" not in cell
+    assert "shutil.rmtree" in cell and cell.index("shutil.rmtree") < cell.index('"venv"')
+    assert '"--python"' in cell and '"/content/fleet-venv/bin/python"' in cell
+    assert (
+        '"/content/fleet-venv/bin/python",\n    "-m",\n    "pip"' not in cell
+    )  # the venv has no pip
+
+
+def test_a_grant_access_timeout_is_reported_specifically():
+    # Under "Run all" the pop-up times out; the message must not blame the secret.
+    cell = CODE[-1]
+    assert "TimeoutException" in cell
+    assert "click Grant access in the pop-up, or re-run this cell" in cell
+    assert cell.index("TimeoutException") < cell.index("is missing or Notebook access is off")
+    assert "{e}" not in cell and "str(e)" not in cell  # still only the exception type
+
+
+def test_the_runtime_is_released_after_the_worker_exits():
+    # The worker exiting does not stop billing; the connected runtime does (about 1.87 units/h idle).
+    cfg = next(c for c in CODE if "WHEEL_URL" in c and "=" in c)
+    assert re.search(r"^RELEASE_RUNTIME_ON_EXIT\s*=\s*True\b", cfg, re.MULTILINE)
+    last = CODE[-1]
+    assert "from google.colab import runtime" in last and "runtime.unassign()" in last
+    status = last.index('print(f"worker exited with status')
+    guard = last.index("if RELEASE_RUNTIME_ON_EXIT:")
+    assert status < guard < last.index("runtime.unassign()")  # status printed first, then released
+    assert last.rstrip().endswith("runtime.unassign()")  # nothing runs after the release
+
+
 def test_the_interrupted_worker_keeps_being_drained():
     last = CODE[-1]
     handler = last[last.index("except KeyboardInterrupt") :]

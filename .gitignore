@@ -267,3 +267,6 @@ credentials.json
 *-key.json
 application_default_credentials.json
 *.json.key
+
+# scripts/mutate.py backup of a file under mutation (restore with git checkout -- <file>)
+*.mutate-orig
