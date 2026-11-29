@@ -177,11 +177,12 @@ curl.exe -i -X POST -H "Content-Type: application/json" -d "@body.json" "$url/le
 Remove-Item body.json
 ```
 
-Then `/lease` with the worker token. Python reads the token from Secret Manager itself, so it is never on a command
-line; expect `204` (an empty queue, or nothing matching):
+Then `/lease` with a named worker token (the registry, below; the single legacy secret `fleet-worker-token` is
+destroyed once `worker_token_registry` is true, so never read it here). The vault hands the token to Python as an
+environment variable, so it is never on a command line; expect `204` (an empty queue, or nothing matching):
 
 ```powershell
-python -c "import http.client,json,shutil,subprocess,sys,urllib.parse as p; t=subprocess.run([shutil.which('gcloud'),'secrets','versions','access','latest','--secret=fleet-worker-token'],capture_output=True,text=True,check=True).stdout.strip(); c=http.client.HTTPSConnection(p.urlparse(sys.argv[1]).netloc); c.request('POST','/lease',json.dumps({'capabilities':['smoke'],'models':['smoke']}),{'Authorization':'Bearer '+t,'Content-Type':'application/json'}); print(c.getresponse().status)" $url
+../../../scripts/with-secrets.ps1 -Names FLEET_WORKER_TOKEN_PC -- python -c "import http.client,json,os,sys,urllib.parse as p; t=os.environ['FLEET_WORKER_TOKEN_PC']; c=http.client.HTTPSConnection(p.urlparse(sys.argv[1]).netloc); c.request('POST','/lease',json.dumps({'capabilities':['smoke'],'models':['smoke']}),{'Authorization':'Bearer '+t,'Content-Type':'application/json'}); print(c.getresponse().status)" $url
 ```
 
 The unknown-path 404 as JSON proves the request reached the container; a revision that never started means the grant
@@ -191,8 +192,11 @@ The unknown-path 404 as JSON proves the request reached the container; a revisio
 
 Steps follow docs/secrets.md; the Cloud Run parts:
 
-The `-previous` secrets always exist, empty. A revision that references one with no version can't start, so versions
-come first, then the flag.
+With `worker_token_registry` false (the legacy setup), both `-previous` secrets exist, empty; with it true, only
+`fleet-admin-token-previous` does, and worker tokens rotate per registry entry instead (revoke or replace one entry in
+`fleet-worker-tokens`, see "Revoke one token" below). A revision that references a secret with no version can't
+start, so versions come first, then the flag. The steps below apply to the admin token, and to the worker token only in
+the legacy setup.
 1. Copy the current values into versions of `fleet-worker-token-previous` and `fleet-admin-token-previous` (the step 4
    commands, reading the current token from the vault, e.g. a `..._PREVIOUS` vault entry as in docs/secrets.md).
 2. Add the NEW tokens as new versions of `fleet-worker-token` and `fleet-admin-token` (step 4 commands).
@@ -238,6 +242,9 @@ Colab is yours, Q96); volunteer tokens (phase 10) get `open` only. Footage stays
    destroys `fleet-worker-token` and `fleet-worker-token-previous` and the broker's access to them. That is intended,
    the registry replaces them (the plan shows them as `will be destroyed`; any other destroy is a stop). A local or
    legacy setup with the flag false keeps them. `fleet-worker-tokens` itself has `deletion_protection = true`.
+   **Rollback after this apply:** pre-registry revisions can't start (their env refs point at the destroyed secrets),
+   so going back means deploying a new revision (set `worker_token_registry` false, re-create the legacy secrets and
+   their versions first, then apply), not by routing traffic to an old revision.
 4. Give each worker its own token: `with-secrets.ps1 -Names FLEET_WORKER_TOKEN_PC -- <worker command>`
    (the worker reads it as `FLEET_WORKER_TOKEN`; map the name in the command, as for the other secrets).
 

@@ -106,7 +106,8 @@ resource "google_project_iam_member" "sql_instance_user" {
 }
 
 # Containers only: the maintainer adds the values with gcloud (Q59), so no secret ever enters Terraform state.
-# The two "-previous" secrets always exist (an empty secret costs nothing) so a rotation can add their versions
+# The "-previous" secrets exist (an empty secret costs nothing; the worker one only while the registry is off,
+# because with the registry a worker token rotates per registry entry) so a rotation can add their versions
 # BEFORE the broker is pointed at them; only the broker's env refs wait for var.rotation_in_progress (README).
 locals {
   secret_ids_always = [

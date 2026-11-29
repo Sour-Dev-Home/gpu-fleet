@@ -305,6 +305,29 @@ def test_readme_says_the_next_apply_destroys_the_legacy_secrets():
     assert "intended" in text
 
 
+def test_the_smoke_test_does_not_read_the_destroyed_legacy_secret():
+    text = (STACK / "README.md").read_text(encoding="utf-8")
+    smoke = text[text.index("## 9. Smoke test") : text.index("## Rotating the broker")]
+    assert "--secret=fleet-worker-token'" not in smoke
+    assert "FLEET_WORKER_TOKEN_PC" in smoke and "with-secrets.ps1" in smoke
+
+
+def test_the_always_exist_claim_is_scoped_to_the_legacy_setup():
+    text = " ".join((STACK / "README.md").read_text(encoding="utf-8").split())
+    assert "The `-previous` secrets always exist" not in text
+    assert "With `worker_token_registry` false" in text and "per registry entry" in text
+    assert 'The two "-previous" secrets always exist' not in (STACK / "main.tf").read_text(
+        encoding="utf-8"
+    )
+    assert "(which always exist, empty)" not in (STACK / "variables.tf").read_text(encoding="utf-8")
+
+
+def test_readme_says_a_rollback_after_the_registry_is_a_new_revision():
+    text = " ".join((STACK / "README.md").read_text(encoding="utf-8").split())
+    assert "pre-registry revisions can't start" in text
+    assert "new revision" in text and "not by routing traffic" in text
+
+
 def test_readme_reads_the_live_digest_not_a_temp_file():
     text = (STACK / "README.md").read_text(encoding="utf-8")
     assert "image.txt" not in text and not re.search(r"Get-Content.*TEMP", text)
