@@ -42,6 +42,11 @@ each would work but doubles the infrastructure for a difference that is only a n
   new revision). The next request carrying that token gets 401. A leaked token is therefore revoked by name, with
   no effect on the others.
 
+## Clearance of the maintainer's own tokens
+Full clearance (`footage,derived,open`) on the maintainer's own tokens, `pc` and `colab` (the private Colab, Q96), is the
+maintainer's choice, consistent with the data rule: footage goes only to the maintainer's own backends. Volunteer
+tokens (phase 10) get `open` only.
+
 ## Q106: the health route is `/health`
 Cloud Run's front end reserves some paths ending in "z" on run.app URLs: `GET /healthz` on the public URL
 returns Google's HTML 404 (verified 2026-11-28). The route is now `/health` (204, unauthenticated, no body) in the

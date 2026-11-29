@@ -132,7 +132,7 @@ resource "google_secret_manager_secret" "token" {
   depends_on = [google_project_service.api]
 }
 
-# Per secret, not per project: the broker can read these two and nothing else in Secret Manager.
+# Per secret, not per project: the broker can read the secrets above and nothing else in Secret Manager.
 resource "google_secret_manager_secret_iam_member" "broker_reads" {
   for_each = google_secret_manager_secret.token
 

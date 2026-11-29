@@ -289,3 +289,13 @@ def test_the_probe_path_does_not_end_in_z():
 def test_no_tfvars_or_state_files_in_the_stack():
     names = [p.name for p in STACK.iterdir()]
     assert not [n for n in names if n.endswith((".tfvars", ".tfstate"))]
+
+
+def test_readme_pins_the_two_apply_order_and_colab_clearance():
+    text = (STACK / "README.md").read_text(encoding="utf-8")
+    section = " ".join(text[text.index("## Named worker tokens") :].split())
+    assert section.index("Apply A") < section.index("Apply B")
+    assert "never roll the new image with `gcloud`" in section
+    assert "worker_token_registry` still false" in section
+    assert "-Name colab -Clearance footage,derived,open" in section
+    assert "-Name colab -Clearance open" not in section

@@ -36,6 +36,11 @@ def digest_of(token: str) -> bytes:
 
 def legacy_entries(tokens: Sequence[str], clearance: Collection[str]) -> list[WorkerToken]:
     """FLEET_WORKER_TOKEN (+ _PREVIOUS) with the one global clearance: entries named "default"."""
+    for (
+        t
+    ) in tokens:  # presented tokens are latin-1 header text; a configured one must be plain ASCII
+        if not t.isascii():
+            raise ValueError("worker token must be ASCII")
     return [WorkerToken(LEGACY_NAME, digest_of(t), frozenset(clearance)) for t in tokens]
 
 

@@ -354,3 +354,12 @@ def test_no_route_path_ends_in_z(db_url):
     assert [r.path for r in app.routes if r.path.endswith("z")] == []
     assert TestClient(app).get("/health").status_code == 204
     assert TestClient(app).get("/healthz").status_code == 404
+
+
+@pytest.mark.parametrize(
+    "kw", [{"worker_token": "café" + "x" * 40}, {"previous_worker_token": "é" * 40}]
+)
+def test_a_non_ascii_legacy_worker_token_stops_startup(db_url, kw):
+    kw = {"worker_token": WORKER, **kw}
+    with pytest.raises(ValueError, match="ASCII"):
+        create_app(db_url, kw.pop("worker_token"), ADMIN, ALL, **kw)

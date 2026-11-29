@@ -196,10 +196,21 @@ broker keeps only SHA-256 hashes. Terraform creates the secret `fleet-worker-tok
 read access, never a version) and the flag `worker_token_registry` (default false) decides whether the broker reads it.
 Until the flag is set, nothing changes: one worker token, cleared for `open`.
 
+**Deploy order (two applies, never combined):**
+- Apply A, first: build and push the broker image from this branch (steps 7 and 8), then ONE apply that sets
+  `broker_image` to the new digest, together with the `/health` startup probe, with `worker_token_registry` still false.
+  The image and the probe change in the same revision: the old image has no `/health`, the new one no `/healthz`, so never
+  roll the new image with `gcloud` under the old probe.
+- Apply B, later: add a version to `fleet-worker-tokens` (step 2 below), then a separate apply with
+  `worker_token_registry=true`.
+
+Clearance is the maintainer's choice per token: your own tokens (`pc`, `colab`) get full clearance (the private
+Colab is yours, Q96); volunteer tokens (phase 10) get `open` only. Footage stays on the maintainer's own backends.
+
 1. Make a token per worker. The script stores it in the vault and prints only the registry entry:
    ```powershell
    ../../../scripts/new-worker-token.ps1 -Name pc -Clearance footage,derived,open
-   ../../../scripts/new-worker-token.ps1 -Name colab -Clearance open
+   ../../../scripts/new-worker-token.ps1 -Name colab -Clearance footage,derived,open
    ```
 2. Assemble the registry: `{"tokens": [<entry>, <entry>]}` (the printed entries, comma-separated). Put that JSON in the
    vault as `FLEET_WORKER_TOKENS` (`Set-Secret -Vault fleet -Name FLEET_WORKER_TOKENS`, it prompts), then add it as a
