@@ -1,6 +1,6 @@
 # 0031. `fleet-enqueue --upload-inputs`: inputs reach S3 before their jobs exist
 
-**Status:** Proposed
+**Status:** Accepted (maintainer, 2026-11-29)
 **Date:** 2026-11-29
 **Builds on:** [0002](0002-pull-based-broker.md), [0029](0029-named-worker-tokens.md),
 [0030](0030-colab-notebook-workers.md).
