@@ -18,13 +18,22 @@ generation 128 s wall of which 55 s was model load, then 37.7 tokens/s, 6.8 GB V
 ## Decision
 1. **Colab only (Q96, Q97).** Kaggle is dropped. Colab Pro with a unit balance only, never a free runtime.
 2. **Attended batches (Q99).** Pro has no background execution, so a session is a batch the maintainer starts and
-   watches with the tab open, in a private notebook. The token lives in Colab Secrets (read by
-   `google.colab.userdata` into the process environment, never printed); a shared notebook never holds one.
-3. **Hashed wheel (Q98).** Tag `worker-vX.Y.Z` runs `.github/workflows/release-worker.yml`: tests, `uv build`, a
-   SHA-256 file, and a GitHub release with both. The tag must equal `worker/pyproject.toml`'s version. The same job
-   attests build provenance with `actions/attest-build-provenance` (pinned by SHA). It needs `id-token: write`
-   (the signature uses the job's OIDC identity) and `attestations: write`, plus `contents: write` for the release;
-   these are on the one job only, the workflow default is `contents: read`.
+   watches with the tab open, in a private notebook. The token lives in Colab Secrets. The last cell reads it with
+   `google.colab.userdata` into a `worker_env` dict that only the worker process gets: never `os.environ`, never
+   printed. `apt-get`, `pip`, `ollama pull` and `ollama serve` run with an environment holding no `FLEET_*`
+   variable, and pip runs with `--only-binary=:all:` (no package build script runs). A shared notebook never holds
+   a secret.
+3. **Hashed wheel (Q98).** Tag `worker-vX.Y.Z` runs `.github/workflows/release-worker.yml`, two jobs.
+   `build` (`contents: read` only) checks out with full history, requires the tag to equal
+   `worker/pyproject.toml`'s version and the tagged commit to be an ancestor of `origin/main`, runs the tests, builds
+   the wheel with a hash-pinned build backend (`uv build --require-hashes --build-constraint
+   .github/ci/build-constraints.txt`), writes the `.sha256` file and uploads both as an artifact. `release`
+   (`needs: build`; `contents: write`, `id-token: write`, `attestations: write`) downloads the artifact, attests it
+   with `actions/attest-build-provenance` and creates the release. It runs no `uv`, `pip` or repository code, so
+   the write permissions are never available to code that fetches packages. `id-token: write` is for the keyless
+   signature (the job's OIDC identity), `attestations: write` stores it. Every action is pinned by SHA.
+   `WHEEL_SHA256` is not copied from the release page's text: download the wheel, run
+   `gh attestation verify <wheel> -R Sour-Dev-Home/gpu-fleet`, then `sha256sum` it locally.
 4. **Notebook installs only pinned bytes (Q100, Q104).** `notebooks/fleet-worker.ipynb` is committed without
    outputs (nbstripout, pinned by SHA in pre-commit; a test checks for outputs, execution counts and token-like
    literals). The maintainer fills `WHEEL_URL`, `WHEEL_SHA256`, `OLLAMA_VERSION`, `OLLAMA_SHA256` and the
@@ -40,12 +49,20 @@ generation 128 s wall of which 55 s was model load, then 37.7 tokens/s, 6.8 GB V
    `--stop-claiming-after DURATION` (`FLEET_STOP_CLAIMING_AFTER`) stops asking for leases after that much uptime,
    finishes the job in hand (heartbeats continue), then exits 0. Durations are `90s`, `15m`, `11h`. Both are off by
    default and generic: phase 6's Cloud Run Jobs reuse them. The notebook uses `15m` and `11h` (the runtime cap is
-   12 h). The check runs between jobs on an injected clock; one log line names the reason.
+   12 h). The check runs between jobs on an injected clock; one log line names the reason. A lease that arrives
+   counts as activity even if the job then fails (lease lost, invalid result), so a long failing job does not make
+   the worker exit as idle.
 
 ## Consequences
 - A tampered wheel, dependency or Ollama archive fails a hash check before it runs. A compromised GitHub release
   of Ollama is detected only if the maintainer's recorded digest came from a trusted source.
 - The maintainer updates the notebook's four hashes (and the lock) on every release; a mismatch fails loudly.
+- **Maintainer action: a tag ruleset for `worker-v*`** (the workflow cannot restrict who creates tags, and a tag
+  triggers a release). In the repository on GitHub: Settings, Rules, Rulesets, New ruleset, New tag ruleset. Name
+  it `worker release tags`; Enforcement status: Active; Bypass list: empty, or only the Repository admin role;
+  Target tags: Include by pattern `worker-v*`; tick Restrict creations, Restrict updates and Restrict deletions
+  (this keeps only bypass actors, i.e. admins, able to create a tag, and nobody able to move or delete one). Save.
+  Then check: a non-admin pushing `worker-v9.9.9` is rejected.
 - Idle exit can overshoot by one backoff sleep (at most 60 s).
 - Cost: the unit balance is the only spend; 11 h is about 20 units.
 - UNVERIFIED: that `python3-venv` installs cleanly on the current Colab image; that the workload is allowed on

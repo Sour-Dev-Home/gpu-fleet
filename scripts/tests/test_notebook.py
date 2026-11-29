@@ -1,6 +1,7 @@
 """The Colab notebook (Q100/Q104, ADR 0030): committed clean, with no secrets, installing only
 hash-verified bytes. Generated lock file must match worker/uv.lock."""
 
+import ast
 import json
 import re
 import shutil
@@ -60,6 +61,61 @@ def test_secrets_come_from_colab_userdata_and_are_never_printed():
         for line in c.splitlines():
             if "print(" in line:
                 assert "environ" not in line and "token" not in line.lower(), line
+
+
+def _calls(code: str, suffix: str):
+    return [
+        n
+        for n in ast.walk(ast.parse(code))
+        if isinstance(n, ast.Call) and ast.unparse(n.func).endswith(suffix)
+    ]
+
+
+def test_secrets_are_read_in_the_last_cell_only_and_never_enter_os_environ():
+    assert sum("userdata" in c for c in CODE) == 1
+    assert "userdata" in CODE[-1] and "fleet-worker" in CODE[-1]  # just before the worker starts
+    for c in CODE:
+        tree = ast.parse(c)
+        for n in ast.walk(tree):
+            targets = n.targets if isinstance(n, ast.Assign) else []
+            for t in targets:
+                assert "os.environ" not in ast.unparse(t), ast.unparse(n)
+        assert "putenv" not in c and "environ.update" not in c and "environ.setdefault" not in c
+    # the secret values land in worker_env, and nowhere else
+    gets = [n for c in CODE for n in _calls(c, "userdata.get")]
+    assert len(gets) == 1
+    assert "worker_env[name] = userdata.get(name)" in CODE[-1]
+
+
+def test_every_subprocess_but_the_worker_runs_without_fleet_variables():
+    calls = [n for c in CODE for n in _calls(c, "subprocess.run") + _calls(c, "subprocess.Popen")]
+    assert len(calls) >= 8, len(calls)
+    envs = []
+    for n in calls:
+        env = [kw.value for kw in n.keywords if kw.arg == "env"]
+        assert env, f"a subprocess without an explicit env: {ast.unparse(n)[:60]}"
+        text = ast.unparse(env[0])
+        envs.append(text)
+        if "fleet-worker" in ast.unparse(n) and "Popen" in ast.unparse(n.func):
+            assert text == "worker_env"
+        else:
+            assert text in {"clean_env", "serve_env"}, ast.unparse(n)[:60]
+    assert envs.count("worker_env") == 1
+    # clean_env, and serve_env built from it, hold no FLEET_* variable
+    assert any('startswith("FLEET_")' in c and "clean_env" in c for c in CODE)
+    assert any("serve_env = {**clean_env" in c for c in CODE)
+
+
+def test_pip_installs_wheels_only():
+    for c in CODE:
+        if "--require-hashes" in c:
+            assert c.count('"--only-binary=:all:"') == 1  # the one shared pip command line
+
+
+def test_the_interrupted_worker_keeps_being_drained():
+    last = CODE[-1]
+    handler = last[last.index("except KeyboardInterrupt") :]
+    assert handler.index("terminate()") < handler.index("for line in worker.stdout")
 
 
 def test_ollama_archive_is_hashed_before_it_is_extracted_and_binds_to_loopback():

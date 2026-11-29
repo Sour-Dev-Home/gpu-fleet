@@ -140,6 +140,31 @@ def test_job_in_progress_at_the_deadline_completes_and_is_reported():
     assert policy.reason == "stop-claiming-after 1h reached"
 
 
+@pytest.mark.parametrize("failure", ["invalid_result", "lease_lost", "invalid_input"])
+def test_a_long_job_that_fails_does_not_make_the_worker_idle(failure):
+    from fleet_worker.loop import InvalidInput, LeaseLost
+
+    clock_box = {}
+
+    def runner(job, keepalive):
+        clock_box["clock"].advance(1800)  # longer than --idle-exit
+        if failure == "lease_lost":
+            raise LeaseLost(job.job_id)
+        if failure == "invalid_input":
+            raise InvalidInput(job.job_id)
+        return b""  # InvalidResult: empty output
+
+    worker, broker, clock, policy = make([lease_for(1)], runner, {"idle_exit": 900})
+    clock_box["clock"] = clock
+    sleeps: list[float] = []
+    run(worker, policy, clock, sleeps)
+    assert broker.completed == []
+    # a lease arrived: idle counts from then on, not from before the job
+    assert sum(sleeps) >= 900 - 60
+    assert policy.reason == "idle for 15m"
+    assert clock.now - 1000.0 >= 1800 + 900 - 60
+
+
 def test_a_long_job_does_not_count_as_idle():
     clock_box = {}
 
@@ -204,3 +229,18 @@ def test_main_logs_the_exit_reason(monkeypatch, caplog):
         assert cli.main(ENV, ["--idle-exit", "1m"]) == 0
     assert seen["stop_at_start"] is True
     assert any("exiting: idle for 1m" in r.getMessage() for r in caplog.records)
+
+
+def test_entry_passes_sys_argv_flags_to_main(monkeypatch):
+    seen = {}
+
+    def fake_main(env, argv):
+        seen["argv"] = list(argv)
+        seen["cfg"] = cli.Config(ENV, argv)
+        return 0
+
+    monkeypatch.setattr(cli, "main", fake_main)
+    monkeypatch.setattr(cli.sys, "argv", ["fleet-worker", "--idle-exit", "15m"])
+    assert cli.entry() == 0
+    assert seen["argv"] == ["--idle-exit", "15m"]
+    assert seen["cfg"].idle_exit == 900
