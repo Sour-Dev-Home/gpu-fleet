@@ -210,6 +210,7 @@ class Worker:
         self.heartbeat_poll_seconds = heartbeat_poll_seconds
         # the current lease; keepalive() replaces it on renewal
         self.lease: Lease | None = None
+        self.leased = False  # did the last run_once() get a lease (even one that then failed)?
         # keepalive() runs on two threads (the runner's and the heartbeat's): one at a time
         self._lease_lock = threading.Lock()
 
@@ -283,9 +284,11 @@ class Worker:
     def run_once(self) -> Outcome | None:
         """Lease and process one job. Returns None when the broker has no work."""
         asked = time.time_ns()
+        self.leased = False
         self.lease = self.broker.lease()
         if self.lease is None:
             return None  # no trace for an empty poll: an idle fleet would bury the real ones
+        self.leased = True  # a lease arrived, whatever happens to the job (read by run())
         job = self.lease.job
         started, outcome = self.clock(), "error"  # error: anything not named below
         try:
@@ -354,19 +357,27 @@ class Worker:
         should_stop: Callable[[], bool] = lambda: False,
         sleep: Callable[[float], None] = time.sleep,
         backoff: Backoff | None = None,
+        on_outcome: Callable[[Outcome | None], None] = lambda outcome: None,
     ) -> None:
         """Process jobs until should_stop() is true. Back off with jitter while the queue is
         empty or the broker is failing (ADR 0008); ask again at once after real work.
 
         Anything else (a 401, a bug) propagates: a misconfigured worker should stop loudly,
-        not retry forever.
+        not retry forever. on_outcome(outcome) runs after every poll that did not raise.
         """
         backoff = backoff or Backoff()
         while not should_stop():
+            # A lease that arrived is activity even when the job then fails: "idle" means no lease
+            # (Q105), so a long job that ends in an error must not look like an idle worker.
+            def leased() -> None:
+                if self.leased:
+                    on_outcome("ran")
+
             try:
                 outcome = self.run_once()
             except LeaseLost as e:
                 log.warning("lease lost on %s; moving on", e)
+                leased()
                 backoff.reset()
                 continue
             except ResultRejected as e:
@@ -374,12 +385,15 @@ class Worker:
                 raise  # not retried and not skipped: see the class docstring
             except (InvalidResult, InvalidInput, UploadRefused, ResultNotAccepted) as e:
                 log.warning("job not completed, lease left to expire: %s", e)
+                leased()
                 sleep(backoff.next_delay())  # a runner that always fails must not spin
                 continue
             except TransientError as e:
                 log.warning("broker unavailable: %s", e)
+                leased()
                 sleep(backoff.next_delay())
                 continue
+            on_outcome(outcome)  # e.g. the idle clock (exit_policy)
             if outcome is None:
                 sleep(backoff.next_delay())
             else:

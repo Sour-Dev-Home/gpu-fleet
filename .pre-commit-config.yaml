@@ -22,6 +22,12 @@ repos:
         # The hook still fails when it changed a file, so CI never passes unfixed code.
         args: [--fix]
       - id: ruff-format
+  - repo: https://github.com/kynan/nbstripout
+    rev: 512fa4ac6e4674f3a748e7dd5a546c037ec39edf # frozen: 0.9.2
+    hooks:
+      # Notebooks are committed without outputs or execution counts (ADR 0030): an output can
+      # carry a log line, a path or a value. The hook rewrites the file, then fails once, like ruff.
+      - id: nbstripout
   - repo: local
     hooks:
       - id: private-info
