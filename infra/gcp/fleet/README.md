@@ -281,7 +281,7 @@ wrapper and `$repo` from step 7.
    `fleet-worker-tokens` (Named worker tokens, step 2), then roll the broker and plan away the roll's `ROLLED_AT`, as
    under **Revoke one token**.
 2. Apply A, without `job_image`: it creates the job's account, its secret (no version) and the read grant. The plan
-   shows 3 to add and nothing else.
+   shows 3 to add, 1 to change (the broker loses step 1's `ROLLED_AT` and gcloud's client fields), and 0 to destroy.
 3. Put the token into its secret from the vault (`$add` as in Named worker tokens, step 2):
    ```powershell
    ../../../scripts/with-secrets.ps1 -Names FLEET_WORKER_TOKEN_GPUJOB -- python -c $add FLEET_WORKER_TOKEN_GPUJOB fleet-worker-token-gpujob
@@ -292,8 +292,10 @@ wrapper and `$repo` from step 7.
    docker push "$repo/worker:$sha"
    docker buildx imagetools inspect "$repo/worker:$sha" | Select-String Digest
    ```
-5. Apply B: `$env:TF_VAR_job_image = "$repo/worker@sha256:<digest>"`, then plan. It shows 1 to add (the job). Then
-   apply.
+5. Apply B, only after step 3: a job whose token secret has no version cannot start. Set
+   `$env:TF_VAR_job_image = "$repo/worker@sha256:<digest>"`, then plan. It shows 1 to add (the job). Then apply.
+   - **Rotating `gpujob` later needs no apply.** Add a new version of its secret. The job reads `latest` when each
+     task starts, so the next execution uses it; a running one keeps the old token.
 6. Run a batch:
    - Enqueue `echo` jobs: `fleet-enqueue --demo 20 --data-class open --upload-inputs`, as in the runbook.
    - Then: `$jr = tf output -raw job_region; gcloud run jobs execute fleet-job --region $jr --wait`.

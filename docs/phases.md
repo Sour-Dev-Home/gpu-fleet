@@ -15,7 +15,8 @@
       items in docs/security.md and re-run the security review first
 - [x] 5. Notebook workers (Colab only; Kaggle dropped, it needs photo ID) with the pip package (ADR 0030); named
       worker tokens (ADR 0029), revocation drilled on the live broker
-- [ ] 6. Cloud Run Jobs GPU backend + workload identity federation to AWS
+- [x] 6. Cloud Run job backend (ADR 0033), CPU first: Google refused L4 quota; federation to AWS was done in phase 4.
+      6b (later, once quota is granted): the model in the job (the weights: image, volume or pulled at start), then GPU
 - [ ] 7. Kubernetes: kind locally, then GKE Autopilot + KEDA on backlog
 - [ ] 8. Ansible roles deploying workers to homelab VMs (from WSL)
 - [ ] 9. Progress view, then Metaphor #1013's real run through the fleet
