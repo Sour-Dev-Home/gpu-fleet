@@ -39,7 +39,9 @@ if (-not (Test-Path (Join-Path $stack 'main.tf')) -or
 if (-not $TfArgs -or $TfArgs.Count -eq 0) { throw 'usage: tf-fleet.ps1 <terraform subcommand> [args]' }
 
 $tf = @("-chdir=$stack") + @($TfArgs)
-if ($VarSubcommands -contains $TfArgs[0]) {
+# `apply <planfile>`: Terraform refuses -var with a saved plan, which already carries the variables.
+$savedPlan = $TfArgs[0] -eq 'apply' -and @($TfArgs | Select-Object -Skip 1 | Where-Object { -not $_.StartsWith('-') }).Count -gt 0
+if ($VarSubcommands -contains $TfArgs[0] -and -not $savedPlan) {
   $tf += @($LiveVars | ForEach-Object { '-var'; $_ })
 }
 & (Join-Path $PSScriptRoot 'with-secrets.ps1') -Names $SecretNames -- terraform @tf

@@ -1,43 +1,110 @@
-"""scripts/tf-fleet.ps1 (ADR 0032): the live stack's flags live in one wrapper, so a plan cannot omit them."""
+"""scripts/tf-fleet.ps1 (ADR 0032): the live stack's flags live in one wrapper, so a plan cannot omit them.
 
-import re
+The script runs for real: a copy sits in a fake repo next to a fake with-secrets.ps1 that prints what it was
+given instead of calling Terraform.
+"""
+
+import shutil
+import subprocess
 from pathlib import Path
+
+import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts" / "tf-fleet.ps1"
+PWSH = shutil.which("pwsh")
+pytestmark = pytest.mark.skipif(PWSH is None, reason="needs PowerShell 7 (pwsh)")
+
+LIVE = ["-var", "grafana_export=true", "-var", "worker_token_registry=true"]
+NAMES = (
+    "TF_VAR_project_id",
+    "TF_VAR_alert_email",
+    "TF_VAR_billing_account",
+    "TF_VAR_grafana_otlp_endpoint",
+    "TF_VAR_grafana_instance_id",
+)
+
+FAKE_WITH_SECRETS = """
+param([string[]]$Names, [Parameter(ValueFromRemainingArguments)][string[]]$Rest)
+Write-Output ("NAMES " + ($Names -join ','))
+foreach ($a in $Rest) { Write-Output ("ARG " + $a) }
+"""
 
 
-def text() -> str:
-    return SCRIPT.read_text(encoding="utf-8")
+@pytest.fixture
+def repo(tmp_path: Path) -> Path:
+    (tmp_path / "scripts").mkdir()
+    shutil.copy(SCRIPT, tmp_path / "scripts" / "tf-fleet.ps1")
+    (tmp_path / "scripts" / "with-secrets.ps1").write_text(FAKE_WITH_SECRETS, encoding="utf-8")
+    stack = tmp_path / "infra" / "gcp" / "fleet"
+    stack.mkdir(parents=True)
+    (stack / "main.tf").write_text("", encoding="utf-8")
+    return tmp_path
 
 
-def test_both_live_flags_are_set():
-    t = text()
-    assert re.search(r"grafana_export\s*=\s*true", t)
-    assert re.search(r"worker_token_registry\s*=\s*true", t)
+def run(repo: Path, *args: str, cwd: Path | None = None) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [PWSH, "-NoProfile", "-File", str(repo / "scripts" / "tf-fleet.ps1"), *args],
+        check=False,  # the tests assert on the exit code
+        cwd=cwd or repo,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
 
 
-def test_all_five_secret_names_are_passed():
-    t = text()
-    for name in (
-        "TF_VAR_project_id",
-        "TF_VAR_alert_email",
-        "TF_VAR_billing_account",
-        "TF_VAR_grafana_otlp_endpoint",
-        "TF_VAR_grafana_instance_id",
-    ):
-        assert name in t
+def terraform_args(out: str) -> list[str]:
+    args = [line[4:] for line in out.splitlines() if line.startswith("ARG ")]
+    if args[:1] == ["--"]:  # PowerShell usually consumes the end-of-parameters marker itself
+        args = args[1:]
+    assert args[:1] == ["terraform"], args
+    return args[1:]
 
 
-def test_var_flags_only_go_on_plan_apply_destroy_import():
-    t = text()
-    for sub in ("plan", "apply", "destroy", "import"):
-        assert f"'{sub}'" in t
-    assert "-var" in t and "-chdir" in t
+def names(out: str) -> list[str]:
+    line = next(line for line in out.splitlines() if line.startswith("NAMES "))
+    return line[6:].split(",")
 
 
-def test_it_fails_outside_the_repo_and_passes_args_through():
-    t = text()
-    assert "infra/gcp/fleet" in t.replace("\\", "/")
-    assert "throw" in t or "exit 1" in t
-    assert "@($TfArgs)" in t
+def test_plan_gets_the_live_flags_and_all_five_secrets(repo: Path) -> None:
+    r = run(repo, "plan", "-out=tfplan")
+    assert r.returncode == 0, r.stderr
+    args = terraform_args(r.stdout)
+    assert args[0].startswith("-chdir=")
+    assert args[1:3] == ["plan", "-out=tfplan"]
+    assert args[-4:] == LIVE
+    assert sorted(names(r.stdout)) == sorted(NAMES)
+
+
+def test_apply_of_a_saved_plan_gets_no_var(repo: Path) -> None:
+    # Terraform refuses -var with a saved plan: the plan already carries the variables.
+    r = run(repo, "apply", "tfplan")
+    assert r.returncode == 0, r.stderr
+    args = terraform_args(r.stdout)
+    assert args[1:] == ["apply", "tfplan"]
+
+
+def test_apply_without_a_plan_file_gets_the_live_flags(repo: Path) -> None:
+    r = run(repo, "apply")
+    assert r.returncode == 0, r.stderr
+    assert terraform_args(r.stdout)[-4:] == LIVE
+
+
+def test_other_subcommands_get_no_var(repo: Path) -> None:
+    r = run(repo, "output", "-raw", "service_url")
+    assert r.returncode == 0, r.stderr
+    assert terraform_args(r.stdout)[1:] == ["output", "-raw", "service_url"]
+
+
+def test_it_refuses_to_run_outside_the_repo(
+    repo: Path, tmp_path_factory: pytest.TempPathFactory
+) -> None:
+    r = run(repo, "plan", cwd=tmp_path_factory.mktemp("elsewhere"))
+    assert r.returncode != 0
+    assert "ARG terraform" not in r.stdout
+
+
+def test_no_arguments_is_a_usage_error(repo: Path) -> None:
+    r = run(repo)
+    assert r.returncode != 0
+    assert "ARG terraform" not in r.stdout
