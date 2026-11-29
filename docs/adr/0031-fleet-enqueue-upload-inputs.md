@@ -39,7 +39,7 @@ and a retry doing so.
 - Register first, upload after: rejected, workers can lease a job whose input is not there yet.
 - A separate upload script: rejected, the hash used for the key and for the job must come from the same code.
 
-## Amendment (2026-11-29, Proposed): the login credential provider
+## Amendment (2026-11-29, Accepted by the maintainer): the login credential provider
 The revocation drill ran `--upload-inputs` with `aws login` credentials for the first time (the first Colab run's
 inputs were uploaded by hand, and the tests use a fake S3 client). `boto3.client("s3")` raised
 `MissingDependencyException`: botocore reads `aws login` sessions only with its CRT extra. `botocore[crt]` is now in
