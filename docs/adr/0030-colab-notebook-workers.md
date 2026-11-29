@@ -65,8 +65,12 @@ generation 128 s wall of which 55 s was model load, then 37.7 tokens/s, 6.8 GB V
   Then check: a non-admin pushing `worker-v9.9.9` is rejected.
 - Idle exit can overshoot by one backoff sleep (at most 60 s).
 - Cost: the unit balance is the only spend; 11 h is about 20 units.
-- UNVERIFIED: that `python3-venv` installs cleanly on the current Colab image; that the workload is allowed on
-  Colab Pro (the maintainer relies on the FAQ's wording); the provenance step has not yet run (no tag pushed).
+- First real run, 2026-11-29: `python3-venv` did NOT work on the current Colab image (Python 3.13 has no `ensurepip`).
+  The notebook now makes the venv with `--without-pip` and installs with `python3 -m pip --python <venv>`, and the
+  secrets cell reports a Grant access pop-up timeout specifically. **`worker-v0.0.2` carries these notebook fixes**
+  (the worker package is bumped to 0.0.2 although its code is unchanged: the release is what the notebook pins).
+  Research and numbers: `docs/research/phase-5.md`.
+- UNVERIFIED: that the workload is allowed on Colab Pro (the maintainer relies on the FAQ's wording).
 
 ## Alternatives considered
 - Kaggle as a second backend: dropped, photo-ID verification.
