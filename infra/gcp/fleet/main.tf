@@ -114,6 +114,9 @@ locals {
     "fleet-admin-token",
     "fleet-worker-token-previous",
     "fleet-admin-token-previous",
+    # The named worker tokens (ADR 0029): JSON of SHA-256 hashes. Exists empty; the broker reads it only once
+    # var.worker_token_registry is true, after a version is added (README, "Named worker tokens").
+    "fleet-worker-tokens",
   ])
 }
 

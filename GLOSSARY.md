@@ -18,8 +18,13 @@ that may be shared). Every **Job** states one.
 _Avoid_: Job class, sensitivity, tier
 
 **Clearance**:
-The **Data classes** a worker token may receive, decided by the **Broker**, never declared by the **Worker**.
+The **Data classes** a **Worker token** may receive, decided by the **Broker**, never declared by the **Worker**.
 _Avoid_: Permission, access level, scope
+
+**Worker token**:
+A secret a **Worker** presents to the **Broker**. Named, stored by the broker only as a SHA-256 hash in the token
+registry, and carrying its own **Clearance** (ADR 0029). The name, never the token, appears in logs, traces and metrics.
+_Avoid_: API key, password
 
 **Capability**:
 A prompt version a **Worker**'s **Runner** implements, declared by the **Worker** when it asks for a **Lease**,

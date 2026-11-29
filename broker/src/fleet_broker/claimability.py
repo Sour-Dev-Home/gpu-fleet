@@ -12,9 +12,10 @@ instance would call jobs unclaimable that a worker polling its sibling can take:
 worst after a scale-up. What changes then: keep the declarations in the database (a small table
 of (models, capabilities, last_seen), written on lease) so every instance reads the same set.
 
-Clearance is broker-wide: it comes from the broker's configuration, not from the request, and
-every instance of one deployment has the same value. So a job whose class is outside it can never
-be leased by anyone who reaches this broker, whatever workers declare: unclaimable, always.
+Clearance comes from the broker's configuration, never from the request body: each declaration is
+remembered with the clearance of the token that made it (ADR 0029; in legacy mode the one global
+value). A job is claimable only if some remembered declaration covers its model, its prompt
+version AND its data class. A class no registered token holds is unclaimable, always.
 """
 
 import threading
@@ -40,13 +41,20 @@ class Claimability:
         self._window = window
         # (models, capabilities) -> when a request last declared them. Written by request
         # threads, read by the metrics export thread.
-        self._seen: dict[tuple[frozenset[str], frozenset[str]], float] = {}
+        self._seen: dict[tuple[frozenset[str], frozenset[str], frozenset[str]], float] = {}
         self._lock = threading.Lock()
 
-    def record(self, models: Iterable[str], capabilities: Iterable[str]) -> None:
+    def record(
+        self,
+        models: Iterable[str],
+        capabilities: Iterable[str],
+        clearance: Collection[str] | None = None,
+    ) -> None:
         """Called for every lease request that passed authentication, answered or not: an empty
-        poll is exactly the evidence that a worker is there."""
-        key = (frozenset(models), frozenset(capabilities))
+        poll is exactly the evidence that a worker is there. `clearance` is the presenting
+        token's (ADR 0029); without one, the broker-wide default."""
+        cleared = self._clearance if clearance is None else frozenset(clearance)
+        key = (frozenset(models), frozenset(capabilities), cleared)
         now = self._clock()
         with self._lock:
             self._seen.pop(key, None)  # re-insert last: dict order is then oldest first
@@ -59,11 +67,14 @@ class Claimability:
         for key in [k for k, t in self._seen.items() if now - t > self._window]:
             del self._seen[key]
 
-    def _declared(self, model: str, prompt_version: str) -> bool:
+    def _declared(self, model: str, prompt_version: str, data_class: str) -> bool:
         now = self._clock()
         with self._lock:
             self._prune(now)
-            return any(model in m and prompt_version in c for m, c in self._seen)
+            return any(
+                model in m and prompt_version in c and data_class in cleared
+                for m, c, cleared in self._seen
+            )
 
     def unclaimable(
         self, waiting: Mapping[tuple[str, str, str], int]
@@ -77,7 +88,7 @@ class Claimability:
         versions come from admin-enqueued jobs, so this is a guard, not an expected case."""
         counts: dict[tuple[str, str], int] = {}
         for (model, version, data_class), n in waiting.items():
-            blocked = data_class not in self._clearance or not self._declared(model, version)
+            blocked = not self._declared(model, version, data_class)
             counts[(model, version)] = counts.get((model, version), 0) + (n if blocked else 0)
         if len(counts) <= MAX_SERIES:
             return counts

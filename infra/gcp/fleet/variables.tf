@@ -156,6 +156,17 @@ variable "grafana_instance_id" {
   }
 }
 
+variable "worker_token_registry" {
+  description = <<-EOT
+    True once the secret fleet-worker-tokens has a version (README, "Named worker tokens", ADR 0029): the broker then
+    reads its worker tokens and their clearances from that registry and gets neither FLEET_WORKER_TOKEN nor
+    FLEET_WORKER_CLEARANCE (setting both is a startup error). False keeps the single worker token, cleared for open
+    data. A revision that references the secret before it has a version can't start.
+  EOT
+  type        = bool
+  default     = false
+}
+
 variable "rotation_in_progress" {
   description = <<-EOT
     True only while rotating the broker's tokens: passes the two "-previous" secrets (which always exist, empty)

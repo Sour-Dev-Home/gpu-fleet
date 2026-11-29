@@ -152,12 +152,14 @@ tf plan "-out=tfplan"; tf apply tfplan
 
 ## 9. Smoke test
 
-Don't use `/healthz` from outside: Google's front end reserves it on run.app URLs and answers with its own HTML 404
-(measured); startup probes bypass it. Three checks instead (the first call is a cold start: a few seconds):
+The health route is `/health`, not `/healthz`: Google's front end reserves some paths ending in "z" on run.app URLs and
+answers `/healthz` with its own HTML 404 (measured 2026-11-28; ADR 0029, Q106). Three checks (the first call is a cold
+start: a few seconds):
 
 ```powershell
 $url = tf output -raw service_url
 Set-Content body.json '{"capabilities":["smoke"],"models":["smoke"]}'     # no secret in it
+curl.exe -i "$url/health"                                                  # 204 no body: the broker is up
 curl.exe -i "$url/nope"                                                    # 404 {"detail":"Not Found"}: the broker answered
 curl.exe -i -X POST -H "Content-Type: application/json" -d "@body.json" "$url/lease"      # 401: no token
 Remove-Item body.json
@@ -186,6 +188,37 @@ come first, then the flag.
    Both old and new tokens now work. Switch the workers.
 4. Set `rotation_in_progress` back to false and apply (the env refs go). Then disable and destroy superseded versions
    (`gcloud secrets versions disable N --secret=...`, then `gcloud secrets versions destroy N --secret=...`): the free tier is 6 active versions.
+
+## Named worker tokens (ADR 0029)
+
+Each worker (your PC, Colab, a volunteer) gets its own token with its own clearance, and can be revoked alone. The
+broker keeps only SHA-256 hashes. Terraform creates the secret `fleet-worker-tokens` (a container, plus the broker's
+read access, never a version) and the flag `worker_token_registry` (default false) decides whether the broker reads it.
+Until the flag is set, nothing changes: one worker token, cleared for `open`.
+
+1. Make a token per worker. The script stores it in the vault and prints only the registry entry:
+   ```powershell
+   ../../../scripts/new-worker-token.ps1 -Name pc -Clearance footage,derived,open
+   ../../../scripts/new-worker-token.ps1 -Name colab -Clearance open
+   ```
+2. Assemble the registry: `{"tokens": [<entry>, <entry>]}` (the printed entries, comma-separated). Put that JSON in the
+   vault as `FLEET_WORKER_TOKENS` (`Set-Secret -Vault fleet -Name FLEET_WORKER_TOKENS`, it prompts), then add it as a
+   version with the same Python command as step 4:
+   ```powershell
+   $add = "import os,shutil,subprocess,sys; subprocess.run([shutil.which('gcloud'),'secrets','versions','add',sys.argv[2],'--data-file=-'],input=os.environ[sys.argv[1]].encode(),check=True)"
+   ../../../scripts/with-secrets.ps1 -Names FLEET_WORKER_TOKENS -- python -c $add FLEET_WORKER_TOKENS fleet-worker-tokens
+   ```
+3. Apply with `TF_VAR_worker_token_registry=true`: the new revision reads `latest` of the secret and gets neither
+   `FLEET_WORKER_TOKEN` nor `FLEET_WORKER_CLEARANCE` (both set is a startup error). A malformed registry stops the
+   revision from starting (the log names the entry and the rule, never the text): the previous revision keeps serving.
+4. Give each worker its own token: `with-secrets.ps1 -Names FLEET_WORKER_TOKEN_PC -- <worker command>`
+   (the worker reads it as `FLEET_WORKER_TOKEN`; map the name in the command, as for the other secrets).
+
+**Revoke one token:** delete its entry from the JSON, update the vault entry, add a new version of
+`fleet-worker-tokens`, and roll the revision (`gcloud run services update <service> --region <region>` with no changes
+creates one, or re-apply); the next request with that token gets 401. Then disable and destroy the old versions
+(`gcloud secrets versions disable N --secret=fleet-worker-tokens`, then `destroy`) and `Remove-Secret -Vault fleet
+-Name FLEET_WORKER_TOKEN_<NAME>`. Cloud Run reads `latest` when a revision starts, so a new version alone changes nothing.
 
 ## Kill switch (ADR 0024)
 

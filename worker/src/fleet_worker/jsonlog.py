@@ -19,7 +19,17 @@ from datetime import UTC, datetime
 EXPORT_TIMEOUT_SECONDS = 5.0
 
 ALLOWED_EXTRAS = frozenset(
-    {"job_id", "attempt", "data_class", "model", "prompt_version", "status", "method", "path"}
+    {
+        "job_id",
+        "attempt",
+        "data_class",
+        "model",
+        "prompt_version",
+        "status",
+        "method",
+        "path",
+        "token",  # a worker token's registry name (ADR 0029), never the token
+    }
 )
 
 try:  # with the [otel] extra, each line names the trace it belongs to

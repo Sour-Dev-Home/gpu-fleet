@@ -37,7 +37,7 @@ ROCm image needs native-Linux `/dev/kfd`, which WSL2 lacks.
 - **`smoke` runner:** one fixed tiny prompt to the model server (temperature 0, seed 0, `use_mmap=false`,
   `num_ctx` 2048, `think` off), built only from what the **Result key** covers. A startup check exits with an
   actionable message if the model server or model is missing.
-- **`GET /healthz`:** unauthenticated, 204, no body, for Compose, Cloud Run and Kubernetes probes.
+- **`GET /health` (was `/healthz`, renamed by ADR 0029, Q106):** unauthenticated, 204, no body, for Compose, Cloud Run and Kubernetes probes.
 
 ## Amendment (2026-11-25)
 Approved by the maintainer after the phase 2b-2 review.

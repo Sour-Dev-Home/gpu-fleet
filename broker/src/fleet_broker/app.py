@@ -19,7 +19,7 @@ import hmac
 import logging
 import os
 import time
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Sequence
 from contextlib import asynccontextmanager
 from typing import Annotated, Literal, get_args
 
@@ -35,6 +35,7 @@ from .bodylimit import BodyLimit
 from .claimability import Claimability
 from .oidc import OidcVerifier
 from .ratelimit import TokenBucket, retry_after
+from .registry import Registry, WorkerToken, digest_of, legacy_entries, parse_registry
 from .s3 import ResultBucket
 from .store import (
     POOL_TIMEOUT,
@@ -151,6 +152,30 @@ def _bearer_checker(
     return check
 
 
+def _worker_checker(
+    registry: Registry, bucket: TokenBucket, on_limited: Callable[[str], None]
+) -> Callable[..., None]:
+    """Identify the worker token (ADR 0029) and leave its entry on the request: the route reads the
+    clearance from there, not from any global. 401 for no match, an unknown name never leaks."""
+
+    def check(request: Request, authorization: Annotated[str, Header()] = "") -> None:
+        entry = registry.identify(authorization)
+        if entry is None:
+            raise HTTPException(status_code=401, detail="bad or missing worker token")
+        request.state.worker = entry
+        telemetry.tag_span(entry.name)
+        # After authentication, so strangers can't use up the workers' allowance.
+        wait = bucket.take()
+        if wait:
+            on_limited(entry.name)
+            log.warning("rate limited", extra={"token": entry.name})
+            raise HTTPException(
+                status_code=429, detail="rate limited", headers={"Retry-After": retry_after(wait)}
+            )
+
+    return check
+
+
 def _flush_checker(
     admin_tokens: Collection[str], verify: Callable[[str], bool] | None
 ) -> Callable[..., None]:
@@ -206,6 +231,7 @@ def create_app(
     max_result_bytes: int = s3.DEFAULT_MAX_RESULT_BYTES,
     claimability: Claimability | None = None,
     flush_oidc: Callable[[str], bool] | None = None,
+    registry: Sequence[WorkerToken] | None = None,
 ) -> FastAPI:
     """`database`: the PostgreSQL URL, or an open pool made by store.make_pool. The app owns the
     pool either way: its lifespan closes it, so shutdown (SIGTERM) releases the connections.
@@ -221,18 +247,35 @@ def create_app(
     `claimability`: remembers what lease requests declared, for fleet.jobs.unclaimable; pass the
     same object to telemetry.setup so the gauge reads what /lease records (ADR 0026).
     `flush_oidc`: accepts a Google ID token (oidc.OidcVerifier) on POST /telemetry/flush as well as
-    the admin token; None means the admin token only (ADR 0027)."""
+    the admin token; None means the admin token only (ADR 0027).
+    `registry`: named worker tokens, each with its own clearance (registry.parse_registry, ADR 0029).
+    Then `worker_token`, `previous_worker_token` and `clearance` must be empty: setting both is an
+    error. Without it, the legacy tokens plus the one global clearance are a single entry
+    named "default"."""
     worker_tokens, admin_tokens = _token_sets(
         worker_token, admin_token, previous_worker_token, previous_admin_token
     )
     clearance = frozenset(clearance)
+    if registry is not None:
+        if worker_tokens or clearance:
+            raise ValueError("a token registry and legacy worker tokens or clearance are both set")
+        if not registry:
+            raise ValueError("the worker token registry is empty")
+        entries = list(registry)
+        # The union: Claimability's default for a record() without a clearance (never used here).
+        clearance = frozenset().union(*(e.clearance for e in entries))
+        if any(hmac.compare_digest(digest_of(a), e.digest) for a in admin_tokens for e in entries):
+            raise ValueError("worker and admin tokens must differ")
+    else:
+        if not clearance or not clearance <= DATA_CLASSES:
+            raise ValueError(
+                f"worker clearance must be a non-empty subset of {sorted(DATA_CLASSES)}, "
+                f"got {sorted(clearance)}"
+            )
+        entries = legacy_entries(worker_tokens, clearance)
+    worker_registry = Registry(entries)
     metrics = metrics or Metrics()
     claimability = claimability or Claimability(clock, clearance)
-    if not clearance or not clearance <= DATA_CLASSES:
-        raise ValueError(
-            f"worker clearance must be a non-empty subset of {sorted(DATA_CLASSES)}, "
-            f"got {sorted(clearance)}"
-        )
 
     # Opened here, at startup (a bad URL or an unreachable database stops the broker before it
     # takes traffic); closed by the lifespan below. Created after the checks above, so a refused
@@ -260,6 +303,7 @@ def create_app(
         openapi_url="/openapi.json" if docs else None,
     )
     app.state.pool = pool  # tests look at it; nothing else should
+    app.state.worker_registry = worker_registry  # the tracing propagator asks it who is a worker
     # Create the schema once at startup (under an advisory lock: instances starting together
     # take turns). If it fails the broker doesn't start, and the pool doesn't leak.
     try:
@@ -323,8 +367,8 @@ def create_app(
     # token) can't make the other workers' heartbeats fail and cost them their running jobs.
     polls = TokenBucket(worker_rate, worker_burst, clock)
     beats = TokenBucket(worker_rate, worker_burst, clock)
-    worker = [Depends(_bearer_checker(worker_tokens, "worker", polls, metrics.limited))]
-    heartbeater = [Depends(_bearer_checker(worker_tokens, "worker", beats, metrics.limited))]
+    worker = [Depends(_worker_checker(worker_registry, polls, metrics.limited))]
+    heartbeater = [Depends(_worker_checker(worker_registry, beats, metrics.limited))]
     admin = [Depends(_bearer_checker(admin_tokens, "admin"))]
     flusher = [Depends(_flush_checker(admin_tokens, flush_oidc))]
 
@@ -353,10 +397,11 @@ def create_app(
             )
         return Response(status_code=204)
 
-    @app.get("/healthz", status_code=204)
-    def healthz() -> Response:
+    @app.get("/health", status_code=204)
+    def health() -> Response:
         # For Compose, Cloud Run and Kubernetes probes: "the process is up", nothing more.
         # No auth, so it must reveal nothing: no body, no version, no database status (ADR 0014).
+        # Not /healthz: Cloud Run's front end reserves paths ending in "z" on run.app URLs (Q106).
         return Response(status_code=204)
 
     @app.post("/jobs", status_code=201, dependencies=admin)
@@ -394,18 +439,19 @@ def create_app(
     # response_model=None: one declared model would cut the S3 lease's extra fields; both are
     # built as models (validated) and sent as their dicts.
     @app.post("/lease", response_model=None, dependencies=worker)
-    def lease(want: LeaseIn, s: Store):
+    def lease(want: LeaseIn, request: Request, s: Store):
+        who: WorkerToken = request.state.worker
         # First, before anything can fail: even a request answered 204 or 503 shows a worker is
         # there and what it runs (fleet.jobs.unclaimable). Only requests that passed the token.
-        claimability.record(want.models, want.capabilities)
+        claimability.record(want.models, want.capabilities, who.clearance)
         if bucket is not None:
             # Before the claim, which counts an attempt: an STS or metadata outage must not
             # walk every job toward the dead-letter limit.
             bucket.check()
-        claim = s.claim(clock(), ttl_seconds, clearance, want.capabilities, want.models)
+        claim = s.claim(clock(), ttl_seconds, who.clearance, want.capabilities, want.models)
         if claim is None:
             return Response(status_code=204)
-        metrics.leased(claim)
+        metrics.leased(claim, who.name)
         fields = {
             "job_id": claim.job_id,
             "input_sha256": claim.input_sha256,
@@ -420,8 +466,8 @@ def create_app(
             return JSONResponse(LeaseOut(**fields).model_dump())
         # Signed locally, for this job's own objects only. The claim's clearance filter already
         # decided that this worker may hold the lease; the key's class is the job's own (Q82).
-        if not _signable(claim.data_class):
-            return _not_signable(claim.job_id)
+        if not _signable(claim.data_class, who):
+            return _not_signable(claim.job_id, who)
         out = S3LeaseOut(
             **fields,
             input_url=bucket.get_url(s3.input_key(claim.data_class, claim.input_sha256)),
@@ -434,7 +480,8 @@ def create_app(
         return JSONResponse(out.model_dump(exclude_none=False))
 
     @app.post("/upload-url", dependencies=worker)
-    def upload_url(up: UploadIn, s: Store):
+    def upload_url(up: UploadIn, request: Request, s: Store):
+        who: WorkerToken = request.state.worker
         if bucket is None:
             # 404, not 409: 409 means "lease lost" to a worker (ADR 0007) and it would move on to
             # the next job; this broker simply has no such endpoint, which is a configuration fact.
@@ -452,13 +499,13 @@ def create_app(
             held = s.holder_key(up.job_id, up.lease_token, up.result_key)
         except ResultKeyMismatch:
             return _refuse(
-                "result_key_mismatch", "result_key is not this job's content address", up
+                "result_key_mismatch", "result_key is not this job's content address", up, who
             )
         if held is None:
             raise HTTPException(status_code=409, detail="lease lost")
         key, data_class = held
-        if not _signable(data_class):
-            return _not_signable(up.job_id)
+        if not _signable(data_class, who):
+            return _not_signable(up.job_id, who)
         # The key is the one the broker recomputed from the job's row, not the caller's string.
         object_key = s3.result_object_key(data_class, key)
         # A result is already stored (an earlier attempt of this job, or a rerun after a crash):
@@ -485,9 +532,10 @@ def create_app(
         return HeartbeatOut(ttl_seconds=ttl_seconds)
 
     @app.post("/complete", status_code=204, dependencies=worker)
-    def complete(done: Completion, s: Store):
+    def complete(done: Completion, request: Request, s: Store):
+        who: WorkerToken = request.state.worker
         if bucket is not None:
-            refused = _check_stored_result(done, s)
+            refused = _check_stored_result(done, s, who)
             if refused is not None:
                 return refused
         try:
@@ -497,20 +545,20 @@ def create_app(
             # worker must not read this as "someone else has it", and it is not transient.
             # The job id only: the key is the client's claim, not ours to log.
             return _refuse(
-                "result_key_mismatch", "result_key is not this job's content address", done
+                "result_key_mismatch", "result_key is not this job's content address", done, who
             )
         if accepted is None:
             raise HTTPException(status_code=409, detail="lease lost")
-        metrics.completed(accepted)
+        metrics.completed(accepted, who.name)
         return None
 
-    def _signable(data_class: str) -> bool:
-        # Second guard (Q82), behind the AWS role's own scope: a broker not cleared for a class
+    def _signable(data_class: str, who: WorkerToken) -> bool:
+        # Second guard (Q82), behind the AWS role's own scope: a token not cleared for a class
         # touches none of its objects, even for a lease it somehow holds.
-        return data_class in clearance
+        return data_class in who.clearance
 
-    def _not_signable(job_id: str) -> Response:
-        log.error("data_class_not_signable for job %s", job_id)
+    def _not_signable(job_id: str, who: WorkerToken) -> Response:
+        log.error("data_class_not_signable for job %s", job_id, extra={"token": who.name})
         return JSONResponse(
             status_code=403,
             content={
@@ -519,14 +567,14 @@ def create_app(
             },
         )
 
-    def _refuse(code: str, detail: str, ref: LeaseRef) -> Response:
+    def _refuse(code: str, detail: str, ref: LeaseRef, who: WorkerToken) -> Response:
         # The job id only: the key and the hashes are the client's claims, not ours to log.
-        log.warning("%s for job %s", code, ref.job_id)
+        log.warning("%s for job %s", code, ref.job_id, extra={"token": who.name})
         metrics.result_rejected()
         # "code" is for the worker: FastAPI's own 422s (a malformed body) carry none.
         return JSONResponse(status_code=422, content={"detail": detail, "code": code})
 
-    def _check_stored_result(done: Completion, s: JobStore) -> Response | None:
+    def _check_stored_result(done: Completion, s: JobStore, who: WorkerToken) -> Response | None:
         """S3 mode: before the job is recorded done, the object must be there and be what
         /upload-url signed for (ADR 0025). None means "go on to the store's own checks"."""
         facts = s.upload_facts(done.job_id, done.lease_token)
@@ -534,11 +582,11 @@ def create_app(
             return None  # not the holder (409 below), or a repeat of an already verified result
         if result_key_for(facts) != done.result_key:
             return None  # the store refuses it with the ADR 0023 code, before S3 is asked
-        if not _signable(facts["data_class"]):
-            return _not_signable(done.job_id)
+        if not _signable(facts["data_class"], who):
+            return _not_signable(done.job_id, who)
         head = bucket.head(s3.result_object_key(facts["data_class"], done.result_key))
         if head is None:
-            return _refuse("result_missing", "no result object is stored for this job", done)
+            return _refuse("result_missing", "no result object is stored for this job", done, who)
         declared = (facts["result_sha256"], facts["result_size"])
         if (
             declared[0] is None
@@ -546,7 +594,9 @@ def create_app(
             or head.size != declared[1]
             or head.checksum_sha256 != s3.b64_digest(declared[0])
         ):
-            return _refuse("result_mismatch", "the stored result is not what was declared", done)
+            return _refuse(
+                "result_mismatch", "the stored result is not what was declared", done, who
+            )
         return None
 
     stop_tracing = tracing(app) if tracing else (lambda: None)
@@ -557,20 +607,33 @@ def _from_env() -> FastAPI | None:
     # Stripped: a secret store often returns "token\n", which no HTTP header can carry.
     worker_token = os.environ.get("FLEET_WORKER_TOKEN", "").strip()
     admin_token = os.environ.get("FLEET_ADMIN_TOKEN", "").strip()
-    if not (worker_token and admin_token):
+    # The named-token registry (ADR 0029): JSON of hashes, from a secret store.
+    raw_registry = os.environ.get("FLEET_WORKER_TOKENS", "").strip()
+    if not ((worker_token or raw_registry) and admin_token):
         return None  # imported by tests or tools: no app without both tokens
     # A real broker process: uvicorn has set up its loggers by now, so replace them with JSON.
     jsonlog.setup()
     # uvicorn's access log is one line per request with the caller's IP: personal data for every
     # volunteer, and nothing the request spans and metrics don't already say (ADR 0018).
     logging.getLogger("uvicorn.access").disabled = True
-    # Required, no default: a forgotten setting must stop the broker, not widen access (ADR 0015).
-    raw = os.environ.get("FLEET_WORKER_CLEARANCE", "")
-    clearance = {c.strip() for c in raw.split(",") if c.strip()}
-    if not clearance or not clearance <= DATA_CLASSES:
-        raise ValueError(
-            f"FLEET_WORKER_CLEARANCE must be a comma list from {sorted(DATA_CLASSES)}, got {raw!r}"
-        )
+    registry: list[WorkerToken] | None = None
+    clearance: set[str] = set()
+    if raw_registry:
+        legacy = ("FLEET_WORKER_TOKEN", "FLEET_WORKER_TOKEN_PREVIOUS", "FLEET_WORKER_CLEARANCE")
+        if any(os.environ.get(name, "").strip() for name in legacy):
+            raise ValueError(
+                "FLEET_WORKER_TOKENS and the legacy worker token settings are both set"
+            )
+        registry = parse_registry(raw_registry, DATA_CLASSES)
+    else:
+        # Required, no default: a forgotten setting must stop the broker, not widen access (ADR 0015).
+        raw = os.environ.get("FLEET_WORKER_CLEARANCE", "")
+        clearance = {c.strip() for c in raw.split(",") if c.strip()}
+        if not clearance or not clearance <= DATA_CLASSES:
+            raise ValueError(
+                f"FLEET_WORKER_CLEARANCE must be a comma list from {sorted(DATA_CLASSES)}, "
+                f"got {raw!r}"
+            )
     # Required too (ADR 0020). Never echoed: it holds the database password.
     database_url = os.environ.get("FLEET_DATABASE_URL", "")
     if not database_url:
@@ -591,10 +654,12 @@ def _from_env() -> FastAPI | None:
     # Set only while a rotation is under way (docs/secrets.md "Rotating broker tokens").
     previous_worker = os.environ.get("FLEET_WORKER_TOKEN_PREVIOUS", "").strip()
     previous_admin = os.environ.get("FLEET_ADMIN_TOKEN_PREVIOUS", "").strip()
-    worker_tokens = tuple(t for t in (worker_token, previous_worker) if t)
 
     def tracing(a: FastAPI) -> Callable[[], None]:
-        stop_traces = telemetry.trace_app(a, worker_tokens=worker_tokens)
+        # The app's own registry decides who is a worker: no plaintext token is kept for this.
+        stop_traces = telemetry.trace_app(
+            a, is_worker=lambda auth: a.state.worker_registry.identify(auth) is not None
+        )
 
         def stop() -> None:  # on shutdown: the last spans, then the last log records
             stop_traces()
@@ -602,13 +667,17 @@ def _from_env() -> FastAPI | None:
 
         return stop
 
-    claimability = Claimability(time.time, clearance)  # shared: /lease records, the gauge reads
+    # shared: /lease records, the gauge reads (each declaration with its token's clearance)
+    claimability = Claimability(
+        time.time, clearance or frozenset().union(*(e.clearance for e in registry or ()))
+    )
     try:
         return create_app(
             pool,
-            worker_token,
+            "" if registry else worker_token,
             admin_token,
             clearance,
+            registry=registry,
             docs=os.environ.get("FLEET_DOCS") == "1",
             # The metrics thread reads the gauges through the app's own pool (the schema is made
             # by create_app before the first export).
