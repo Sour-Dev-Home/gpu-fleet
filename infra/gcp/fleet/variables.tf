@@ -169,7 +169,8 @@ variable "worker_token_registry" {
 
 variable "rotation_in_progress" {
   description = <<-EOT
-    True only while rotating the broker's tokens: passes the two "-previous" secrets (which always exist, empty)
+    True only while rotating the broker's tokens: passes the "-previous" secrets (empty until you add a version; the
+    worker one exists only while worker_token_registry is false, since registry worker tokens rotate per entry)
     to the broker as FLEET_*_TOKEN_PREVIOUS. Add a version to each first (README), or the revision can't start.
   EOT
   type        = bool

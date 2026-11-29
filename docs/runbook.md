@@ -6,8 +6,7 @@ procedures are linked, not copied, so there is one place to fix. `tf` means `./s
 `grafana_export=true` and `worker_token_registry=true` ([ADR 0032](adr/0032-live-stack-flags-in-one-wrapper.md)).
 **Never run a bare `terraform plan` or `apply` in `infra/gcp/fleet`: the flags default to false, so it plans a teardown
 of the Grafana export and the token registry.** See the stack's [README](../infra/gcp/fleet/README.md). `$url` is `tf output -raw service_url`. Secrets are
-never typed on a command line: use the vault ([secrets.md](secrets.md)). "PR #58 (pending)" is an open pull request that
-is not yet on `main`.
+never typed on a command line: use the vault ([secrets.md](secrets.md)).
 
 ## The kill switch: budget drill, flood drill, restore
 
@@ -82,7 +81,7 @@ step 4 of the GCP README (`44 True`): a stray newline makes the broker reject it
    (README step 8). Terraform makes a new revision from the old image.
 4. Smoke test (README step 9): `/health` 204, `/nope` 404 JSON, `/lease` without a token 401.
 
-**Post-#58 note (PR #58 (pending)).** Once `worker_token_registry` is true, Terraform destroys the legacy single-token
+**Since PR #58 (applied 2026-11-29).** With `worker_token_registry` true, Terraform destroyed the legacy single-token
 secrets, so pre-registry revisions cannot start (their environment references destroyed secrets). Going back then means a
 new revision with the flag set to false and the legacy secrets and their versions re-created first, not routing traffic to an
 old revision. The text is in that PR's `infra/gcp/fleet/README.md`. Also never roll an image under a mismatched startup
@@ -104,12 +103,12 @@ $env:TF_VAR_broker_image = $live
 ```
 
 Do the same for the kill switch's own service (`fleet-killswitch`) and `TF_VAR_killswitch_image`. Then read `tf plan` for
-any image line it changes. The passage is in the GCP README under step 8 in PR #58 (pending).
+any image line it changes. The passage is in the GCP README under step 8 in PR #58.
 
 **Expected.** The plan shows no image change.
 
 **Last drilled.** 2026-11-28: a stale saved digest file would have rolled the kill switch back to its pre-flood image; plan
-review caught it (PR #58 (pending), `docs/research/phase-5.md`).
+review caught it (PR #58, `docs/research/phase-5.md`).
 
 ## Restoring a file after a killed `mutate.py`
 
@@ -122,7 +121,7 @@ file in a `finally` block, which a hard kill skips, so the mutant can stay on di
 3. Check nothing is left running: a mutant can leave a test process loop (`Get-Process python,uv` in PowerShell).
 
 **Expected.** `git status --short` is clean for that file. A per-run `--timeout` (default 300 s) that kills the process tree
-arrives with PR #58 (pending).
+arrives with PR #58.
 
 **Last drilled.** Never as a drill; see [ADR 0013](adr/0013-dev-tooling-scripts.md) for the script's contract.
 
@@ -137,7 +136,7 @@ arrives with PR #58 (pending).
 3. Secrets panel: `FLEET_WORKER_TOKEN` (the `colab` named token) and `FLEET_BROKER_URL`, Notebook access on for both
    ([workstation.md](workstation.md)).
 4. Enqueue jobs from the PC with the admin token: `fleet-enqueue` against the cloud broker, `--data-class` given
-   (`--upload-inputs` arrives with PR #58 (pending): until then the inputs must already be in the bucket).
+   (`fleet-enqueue --upload-inputs <bucket>` puts the inputs there first, ADR 0031).
 5. Fill the config cell, run the cells in order, watch the worker's start line and its lease lines.
 6. It exits by itself after 15 minutes without a job (`--idle-exit`) and stops claiming after 11 hours. Then disconnect the
    runtime and rotate the notebook token if the session was shared or long-lived.
@@ -149,7 +148,7 @@ arrives with PR #58 (pending).
 
 **Last drilled.** 2026-11-29: a T4 worker ran 5 `smoke-v1` jobs from the Cloud Run broker, passed; it waited about 2.5 minutes
 at the start for an earlier killed session's leases to expire, and idle exit took 15m07s. Four defects found are fixed in
-PR #58 (pending), `docs/research/phase-5.md`.
+PR #58, `docs/research/phase-5.md`.
 
 ## A stuck or dead job
 

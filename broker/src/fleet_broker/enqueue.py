@@ -13,6 +13,11 @@ refused unless the host is loopback or FLEET_ALLOW_HTTP=1; redirects are never f
 runs inside the broker container, which already holds the admin token (ADR 0014):
   docker compose run --rm broker fleet-enqueue --demo 20 --data-class open
 
+S3 mode: --upload-inputs BUCKET (or FLEET_INPUTS_BUCKET) first puts each demo input at
+inputs/<data class>/<sha256> with boto3 and the caller's own AWS credentials (HEAD first: an
+existing object is skipped). If any upload fails, no job is registered. Without it the
+HTTP path stays standard library only.
+
 Demo inputs are numbered, so input i always hashes the same: a second run under a new label
 gets new jobs whose Results already exist, and workers complete them as "cached".
 Standard library only, so the broker image needs no HTTP client for it.
@@ -56,13 +61,73 @@ def demo_jobs(
     return [
         {
             "job_id": f"demo-{run}-{i}",
-            "input_sha256": hashlib.sha256(f"demo-input-{i}".encode()).hexdigest(),
+            "input_sha256": hashlib.sha256(demo_input(i)).hexdigest(),
             "model": model,
             "prompt_version": prompt_version,
             "data_class": data_class,
         }
         for i in range(count)
     ]
+
+
+def demo_input(i: int) -> bytes:
+    """The bytes input i hashes to (see demo_jobs)."""
+    return f"demo-input-{i}".encode()
+
+
+def _s3_client():  # patched in tests; boto3 is imported here so the HTTP path stays stdlib-only
+    import boto3
+
+    return boto3.client("s3")  # the caller's own AWS credentials
+
+
+class UploadFailed(Exception):
+    """An input could not be stored; no job may be registered."""
+
+
+def upload_inputs(client, bucket: str, count: int, data_class: str) -> int:
+    """Put each demo input at s3.input_key(data_class, sha256), skipping objects that exist
+    (HEAD). Returns how many were uploaded. Raises UploadFailed on any other error, so the
+    caller registers nothing (fail closed)."""
+    from . import s3
+
+    uploaded = 0
+    for i in range(count):
+        body = demo_input(i)
+        key = s3.input_key(data_class, hashlib.sha256(body).hexdigest())
+        try:
+            client.head_object(Bucket=bucket, Key=key)
+            continue
+        except Exception as e:  # noqa: BLE001
+            # Only "not found" means "upload it": a 403 says nothing about whether it exists.
+            if _s3_error(e)[1] not in _MISSING:
+                raise UploadFailed(_failure("HEAD", i, e)) from None
+        try:
+            client.put_object(Bucket=bucket, Key=key, Body=body)
+        except Exception as e:  # noqa: BLE001
+            raise UploadFailed(_failure("PUT", i, e)) from None
+        uploaded += 1
+    return uploaded
+
+
+_MISSING = ("404", "NoSuchKey", "NotFound")
+
+
+def _s3_error(e: Exception) -> tuple[str, str]:
+    """(HTTP status, error code) of a botocore ClientError, empty strings otherwise."""
+    response = getattr(e, "response", None) or {}
+    status = str(response.get("ResponseMetadata", {}).get("HTTPStatusCode", ""))
+    return status, str(response.get("Error", {}).get("Code", ""))
+
+
+def _failure(step: str, i: int, e: Exception) -> str:
+    """The failing step and the S3 error code; never the exception text (it may hold credentials)."""
+    status, code = _s3_error(e)
+    what = " ".join(dict.fromkeys(p for p in (status, code) if p)) or type(e).__name__
+    hint = ""
+    if status == "403" or code in ("AccessDenied", "403"):
+        hint = " (is your principal in the bucket's data-plane allow list?)"
+    return f"{step} input {i}: {what}{hint}"
 
 
 MAX_ATTEMPTS = 5
@@ -201,6 +266,13 @@ def main(argv: list[str] | None = None, env: dict[str, str] | None = None) -> in
         required=True,  # no default: a forgotten flag must not publish footage as "open" (fail closed)
         help="who may see the inputs (required); the demo's made-up numbers are safe as open",
     )
+    p.add_argument(
+        "--upload-inputs",
+        metavar="BUCKET",
+        help="S3 mode: first put each demo input at inputs/<data class>/<sha256> in BUCKET "
+        "(default: FLEET_INPUTS_BUCKET), with your own AWS credentials; existing objects are "
+        "skipped; if an upload fails no job is registered",
+    )
     args = p.parse_args(argv)
     model = args.model or default_model(args.prompt_version)
 
@@ -216,12 +288,19 @@ def main(argv: list[str] | None = None, env: dict[str, str] | None = None) -> in
     allow_http = env.get("FLEET_ALLOW_HTTP") == "1"  # the one place the opt-in is read
     try:
         check_url(base_url, allow_http)
+        bucket = args.upload_inputs or env.get("FLEET_INPUTS_BUCKET", "").strip()
+        if bucket:  # before registering: a job whose input is missing would only fail with a 404
+            uploaded = upload_inputs(_s3_client(), bucket, args.demo, args.data_class)
+            print(f"fleet-enqueue: {uploaded}/{args.demo} inputs uploaded, the rest already there")
         statuses = [
             post_job_with_retries(base_url, token, job, allow_http)
             for job in demo_jobs(
                 args.demo, args.run, model, args.prompt_version, data_class=args.data_class
             )
         ]
+    except UploadFailed as e:
+        print(f"fleet-enqueue: upload failed, no job registered: {e}", file=sys.stderr)
+        return 1
     except ValueError as e:  # messages here never contain the token
         print(f"fleet-enqueue: {e}", file=sys.stderr)
         return 2

@@ -38,7 +38,7 @@ Compute is $0 by choice: a local GPU, free or already-paid notebooks, Google Clo
 ## What runs today, and what is planned
 
 Live: the broker on Cloud Run with Cloud SQL, S3 in Terraform, the kill switch, Grafana Cloud telemetry, named worker
-tokens, and a Colab worker (the first real run is documented in PR #58, pending). Planned: Cloud Run Jobs GPU workers,
+tokens, and a Colab worker (the first real run is documented in PR #58). Planned: Cloud Run Jobs GPU workers,
 Kubernetes (kind, then GKE Autopilot with KEDA), Ansible roles, the Metaphor run, and volunteer mode. See
 [docs/phases.md](docs/phases.md).
 
