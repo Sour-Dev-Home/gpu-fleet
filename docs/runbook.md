@@ -1,9 +1,11 @@
 # Runbook
 
 One section per operation: when to do it, the steps, what you should see, and when it was last drilled. Long
-procedures are linked, not copied, so there is one place to fix. `tf` means
-`../../../scripts/with-secrets.ps1 -Names TF_VAR_project_id,TF_VAR_alert_email,TF_VAR_billing_account -- terraform`, run from
-`infra/gcp/fleet` as in its [README](../infra/gcp/fleet/README.md). `$url` is `tf output -raw service_url`. Secrets are
+procedures are linked, not copied, so there is one place to fix. `tf` means `./scripts/tf-fleet.ps1` (from the repo root; or
+`../../../scripts/tf-fleet.ps1` from `infra/gcp/fleet`), which adds the vault secrets and the live flags
+`grafana_export=true` and `worker_token_registry=true` ([ADR 0032](adr/0032-live-stack-flags-in-one-wrapper.md)).
+**Never run a bare `terraform plan` or `apply` in `infra/gcp/fleet`: the flags default to false, so it plans a teardown
+of the Grafana export and the token registry.** See the stack's [README](../infra/gcp/fleet/README.md). `$url` is `tf output -raw service_url`. Secrets are
 never typed on a command line: use the vault ([secrets.md](secrets.md)). "PR #58 (pending)" is an open pull request that
 is not yet on `main`.
 

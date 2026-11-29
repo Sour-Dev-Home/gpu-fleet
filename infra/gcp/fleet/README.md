@@ -33,8 +33,12 @@ cd infra/gcp/fleet
 ```
 
 (The quota project makes Application Default Credentials bill API calls to this project, not a Google default.)
-Every Terraform command below runs as `../../../scripts/with-secrets.ps1 -Names TF_VAR_project_id,TF_VAR_alert_email,TF_VAR_billing_account -- terraform ...`,
-shortened to `tf`. `gcloud` commands that need the ID run under `with-secrets` too, or use `gcloud config set project` once.
+**A bare `terraform plan` here plans a teardown of the live Grafana export and token registry** (the live stack is applied
+with `grafana_export=true` and `worker_token_registry=true`, both defaulting to false; ADR 0032). Every Terraform command
+below runs through the wrapper `../../../scripts/tf-fleet.ps1 <subcommand> ...` (it adds the live flags and the five vault
+secrets to plan, apply, destroy and import), shortened to `tf`. Rebuilding from scratch, before those features exist, use
+`../../../scripts/with-secrets.ps1 -Names TF_VAR_project_id,TF_VAR_alert_email,TF_VAR_billing_account -- terraform ...`
+for steps 3 to 8 and switch to `tf` once the Grafana secrets and the registry exist. `gcloud` commands that need the ID run under `with-secrets` too, or use `gcloud config set project` once.
 
 ## 3. First apply (no image)
 
