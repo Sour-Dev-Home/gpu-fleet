@@ -1,9 +1,73 @@
+import os
 import sys
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+import mutate
+import pytest
 from mutate import classify, pytest_env
+
+LOOP_FOREVER = "def f():\n    return 1\n"
+
+
+def _package(tmp_path):
+    """A tiny package whose 'test run' is a python one-liner: it calls mod.f() once."""
+    (tmp_path / "pyproject.toml").write_text("[project]\nname='x'\n")
+    mod = tmp_path / "mod.py"
+    mod.write_bytes(LOOP_FOREVER.encode())
+    return mod
+
+
+def _use_command(monkeypatch, code):
+    monkeypatch.setattr(mutate, "test_command", lambda extra: [sys.executable, "-c", code])
+
+
+def test_a_mutant_that_loops_forever_is_a_timeout_counted_as_caught(tmp_path, monkeypatch, capsys):
+    mod = _package(tmp_path)
+    _use_command(monkeypatch, "import mod; mod.f()")
+    rc = mutate.main([str(mod), "return 1", "while True: pass", "--timeout", "2"])
+    out = capsys.readouterr().out
+    assert rc == 0 and out.startswith("TIMEOUT")
+    assert "caught" in out.lower()
+    assert mod.read_bytes() == LOOP_FOREVER.encode()  # restored
+
+
+def test_the_default_timeout_is_300_seconds():
+    assert mutate.DEFAULT_TIMEOUT == 300
+
+
+def test_a_timeout_kills_the_whole_process_tree(tmp_path):
+    beat = tmp_path / "beat"
+    grandchild = (
+        f"import time, pathlib\n"
+        f"while True:\n"
+        f"    pathlib.Path({str(beat)!r}).write_text(str(time.time()))\n"
+        f"    time.sleep(0.05)\n"
+    )
+    child = (
+        "import subprocess, sys, time\n"
+        f"subprocess.Popen([sys.executable, '-c', {grandchild!r}])\n"
+        "time.sleep(600)\n"
+    )
+    result = mutate.run_tree([sys.executable, "-c", child], tmp_path, {**os.environ}, timeout=2)
+    assert result is None  # timed out
+    stamp = beat.read_text()
+    time.sleep(0.5)
+    assert beat.read_text() == stamp, "the grandchild is still running"
+
+
+def test_the_file_is_restored_on_keyboard_interrupt(tmp_path, monkeypatch):
+    mod = _package(tmp_path)
+
+    def interrupted(*a, **k):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(mutate, "run_tree", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        mutate.main([str(mod), "return 1", "return 2"])
+    assert mod.read_bytes() == LOOP_FOREVER.encode()
 
 
 def test_all_tests_passing_means_the_mutant_survived():
