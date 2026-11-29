@@ -69,3 +69,14 @@ It supersedes the route name in 0014 and 0021.
 - Per-token clearance claimed by the worker: rejected, clearance is decided by the broker (0015).
 - Signed tokens (JWT) carrying the clearance: rejected for now, revocation needs a deny list anyway and the key
   becomes the thing to protect.
+
+## Amendment (2026-11-29, Proposed): how a revocation reaches the running broker
+Cloud Run resolves a secret environment variable pinned to `latest` when an instance starts, so a new registry version
+does nothing until a new revision runs. Measured in the live drill: version added 18:30:30 UTC, the old token still
+accepted until the roll, 401 at 18:31:30, 16 s after the new revision served. Decision: revocation is a fast,
+out-of-band roll, `gcloud run services update ... --update-env-vars ROLLED_AT=<UTC timestamp>` (a bare update is
+refused), followed by a reviewed `tf-fleet.ps1` plan and apply that removes the variable. The drill itself used the
+name `REGISTRY_ROLLED_AT`; the same follow-up plan removes it. Trade-off: for a few minutes the live service differs
+from Terraform. Rejected for now: pinning the registry's version number in Terraform (as `grafana.tf` pins its
+secrets), which makes every revocation a reviewed plan with no drift and makes "which registry is live" explicit, but
+puts a plan and apply between a leaked token and its 401. Revisit when volunteers (phase 10) make revocations routine.

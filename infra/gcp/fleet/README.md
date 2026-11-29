@@ -82,7 +82,9 @@ try {
 
 A different number (45 or 46) means a stray newline got in, and the broker would reject its own workers.
 `version = "latest"` is read when an instance starts: after adding a version, a new revision is needed
-(change nothing but redeploy: `gcloud run services update fleet-broker --region us-central1`).
+(`gcloud run services update fleet-broker --region us-central1 --update-env-vars "ROLLED_AT=$((Get-Date).ToUniversalTime().ToString('yyyyMMddTHHmmssZ'))"`;
+a bare `services update` is refused as "No configuration change requested"). Then plan and apply with
+`scripts/tf-fleet.ps1`, whose only change should be removing `ROLLED_AT`, so the service is back under reviewed state.
 
 ## 5. The `postgres` password (never in Terraform, never on a command line)
 
@@ -257,8 +259,9 @@ Colab is yours, Q96); volunteer tokens (phase 10) get `open` only. Footage stays
    (the worker reads it as `FLEET_WORKER_TOKEN`; map the name in the command, as for the other secrets).
 
 **Revoke one token:** delete its entry from the JSON, update the vault entry, add a new version of
-`fleet-worker-tokens`, and roll the revision (`gcloud run services update <service> --region <region>` with no changes
-creates one, or re-apply); the next request with that token gets 401. Then disable and destroy the old versions
+`fleet-worker-tokens`, and roll the revision (`gcloud run services update <service> --region <region> --update-env-vars
+"ROLLED_AT=<UTC timestamp>"` as above, since an update with no change is refused; a re-apply with no Terraform change
+makes no revision and does not revoke; then plan and apply to remove `ROLLED_AT`); the next request with that token gets 401. Then disable and destroy the old versions
 (`gcloud secrets versions disable N --secret=fleet-worker-tokens`, then `destroy`) and `Remove-Secret -Vault fleet
 -Name FLEET_WORKER_TOKEN_<NAME>`. Cloud Run reads `latest` when a revision starts, so a new version alone changes nothing.
 
@@ -452,7 +455,8 @@ Put the expiry date in the vault entry's metadata or your calendar; a token that
 In every case: create the NEW token first, switch the consumer, then delete the old token in the console.
 - **Broker** (`FLEET_GRAFANA_TOKEN_BROKER`): Grafana console, add a token to the `fleet-broker` policy; `Set-Secret -Vault
   fleet -Name FLEET_GRAFANA_TOKEN_BROKER` (prompts); add the Secret Manager version with the command above; start a
-  new revision (`gcloud run services update fleet-broker --region us-central1`); then delete the old token in the
+  new revision (`gcloud run services update fleet-broker --region us-central1 --update-env-vars
+  "ROLLED_AT=<UTC timestamp>"`, as above, then plan and apply to remove it); then delete the old token in the
   console and disable and destroy the old secret version.
 - **Alloy on the PC** (`FLEET_GRAFANA_TOKEN_PC_ALLOY`): new token on the `pc-alloy` policy; `Set-Secret`; run
   `scripts/setup-alloy.ps1` again (it rewrites the ACL-protected token file and restarts the service); delete the old token.

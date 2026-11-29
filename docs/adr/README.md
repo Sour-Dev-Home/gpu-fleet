@@ -34,9 +34,9 @@ updated to point to it.
 | [0026](0026-telemetry-signals.md) | Telemetry signals: `fleet.jobs.unclaimable` and its alert, `POST /jobs/{id}/cancel`, the worker's start line, install ID and metrics | Accepted (maintainer, 2026-11-26, Q84-Q87) |
 | [0027](0027-telemetry-destination.md) | Telemetry destination: Grafana Cloud Free over OTLP, one write-only token per source, a Scheduler-driven flush under request-based billing | Accepted (maintainer, 2026-11-26, Q88-Q92) |
 | [0028](0028-phase4-security-review.md) | Phase 4 security review: a flood alert trips the kill switch, a data-plane lock on the results bucket, small fixes | Accepted (Q93-Q95) |
-| [0029](0029-named-worker-tokens.md) | Named worker tokens: a hashed registry, one clearance per token, `token=<name>` in telemetry; the health route is `/health` (Q106) | Accepted (maintainer, 2026-11-28, Q102, Q106) |
+| [0029](0029-named-worker-tokens.md) | Named worker tokens: a hashed registry, one clearance per token, `token=<name>` in telemetry; the health route is `/health` (Q106) | Accepted (maintainer, 2026-11-28, Q102, Q106); amendment Proposed (revocation = out-of-band roll, then plan) |
 | [0030](0030-colab-notebook-workers.md) | Colab notebook workers: Colab only with a unit balance, attended batches, a hashed release wheel, pinned Ollama, `--idle-exit` and `--stop-claiming-after` | Accepted (maintainer, 2026-11-28, Q96-Q101, Q103-Q105) |
-| [0031](0031-fleet-enqueue-upload-inputs.md) | `fleet-enqueue --upload-inputs`: upload before register, fail closed, HEAD-skip, the caller's own credentials | Accepted (maintainer, 2026-11-29) |
+| [0031](0031-fleet-enqueue-upload-inputs.md) | `fleet-enqueue --upload-inputs`: upload before register, fail closed, HEAD-skip, the caller's own credentials | Accepted (maintainer, 2026-11-29); amendment Proposed (`aws login` needs `botocore[crt]`) |
 | [0032](0032-live-stack-flags-in-one-wrapper.md) | The live stack's flags live in one wrapper (`scripts/tf-fleet.ps1`); a bare plan plans a teardown | Accepted (maintainer, 2026-11-29) |
 
 The decisions by theme, with the reasoning in short form, are in [docs/decisions.md](../decisions.md).

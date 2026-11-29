@@ -260,3 +260,44 @@ notification): published 19:34:21 UTC, fired 19:34:54, 403 at the edge 19:36:39,
 SHA-256 makes S3 refuse a different file; why the budget path stays next to the flood alert; and request- vs
 instance-based billing at 50 req/s (about 130M requests a month, about $52 in request fees alone). One was re-taught: a
 leaked token making valid 200s is caught by the budget path, not the 4xx alert.
+
+## Phase 5: Colab notebook workers, named tokens, a live revocation drill (2026-11-29)
+
+**Built:** ADRs 0029-0032. Named worker tokens: a registry of SHA-256 hashes, one clearance per token, `token=<name>`
+in telemetry, revocable per device; the health route moved to `/health` (0029). The Colab notebook worker: Colab Pro
+with a unit balance only, attended batches, a release wheel built and attested by CI and pinned by hash, dependencies
+and Ollama pinned by hash, `--idle-exit` and `--stop-claiming-after` (0030). `fleet-enqueue --upload-inputs`: inputs
+in S3 before any job is registered (0031). `scripts/tf-fleet.ps1`, the one place the live stack's flags live (0032).
+Releases `worker-v0.0.1` and `worker-v0.0.2`; the reviewer docs (evidence, runbook, workstation).
+
+**Learned:**
+- Colab bills the connected runtime, not the worker. The idle exit worked on the first run, but on its own it saved
+  almost nothing; the notebook now releases the runtime when the worker exits.
+- Cloud Run resolves a secret environment variable when an instance starts. Adding a registry version changed nothing
+  until the revision rolled, and without the roll, instances would have disagreed about the token for as long as they
+  lived. Revocation is "version plus roll", and it took 16 s.
+- A drill tests one thing. Colab had no GPU free, so the `colab` token ran from a second worker on the PC: the token,
+  not the platform, was under test.
+- Unit tests stop at the edges they fake. The S3 fake hid that boto3 cannot read `aws login` sessions without
+  `botocore[crt]`; the first real run with real credentials found it.
+
+**Surprises:**
+- The first Colab run leased jobs whose inputs did not exist (the demo registered jobs without uploading), which is
+  where `--upload-inputs` came from.
+- A plan without the two live flags showed 8 resources to destroy, the telemetry secrets among them; plan review caught
+  it, and the flags now live in one wrapper.
+- `gcloud run services update` with no change is refused, so the documented revision roll needed a harmless change.
+- "No backend with GPU available": a paid Colab plan does not guarantee a T4.
+
+**Numbers:** Colab T4 smoke test: Ollama install 27 s, model pull 37 s, 37.7 tokens/s once loaded, 6.8 GB VRAM; about
+1.87 units an hour (600 units, about 320 T4-hours). First Colab run: 5 jobs from the public broker to S3, about 1.5-3 s
+each warm; a restarted session's leases expired after about 2.5 minutes and the jobs finished, none lost; idle exit at
+15m07s. Revocation drill: 300 `smoke-v1` jobs on the PC's GPU (two workers, about one job a second each), registry
+version added 18:30:30 UTC, new revision serving 18:31:14, the revoked token's 401 at 18:31:30; 300 of 300 done, none
+lost. Units used per batch were not measured (next: record the balance before and after). Compute cost about $0.
+
+**Checkpoint (passed 2026-11-29):** three questions: why adding a registry version did not revoke the token at once
+(answered "it had the previous token cached": right, completed with instance-start resolution and what skipping the
+roll would do); why the idle exit alone saved almost no units (re-taught: billing follows the connected runtime;
+`runtime.unassign()`); and what makes re-running the enqueue safe (answered "the same SHA": right for re-leased jobs,
+completed with inputs keyed by hash plus HEAD-skip, and fixed job IDs).

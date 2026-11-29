@@ -31,6 +31,9 @@ fleet-enqueue = "fleet_broker.enqueue:main"
 dev = [
     "fleet-broker[otel]", # tests cover the telemetry code too
     "fleet-worker",
+    # fleet-enqueue --upload-inputs runs on the PC with `aws login` credentials, which botocore reads only with
+    # its CRT extra (ADR 0031, amendment). Dev group: the image builds with --no-dev and never needs it.
+    "botocore[crt]",
     "httpx>=0.28.1",
     "pytest>=8",
 ]

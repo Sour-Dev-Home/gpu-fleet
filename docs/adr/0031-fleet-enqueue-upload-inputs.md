@@ -38,3 +38,13 @@ and a retry doing so.
   write access to `inputs/`.
 - Register first, upload after: rejected, workers can lease a job whose input is not there yet.
 - A separate upload script: rejected, the hash used for the key and for the job must come from the same code.
+
+## Amendment (2026-11-29, Proposed): the login credential provider
+The revocation drill ran `--upload-inputs` with `aws login` credentials for the first time (the first Colab run's
+inputs were uploaded by hand, and the tests use a fake S3 client). `boto3.client("s3")` raised
+`MissingDependencyException`: botocore reads `aws login` sessions only with its CRT extra. `botocore[crt]` is now in
+the broker's `dev` dependency group, which `uv run` on the PC installs and the image (`--no-dev`) does not, so
+Cloud Run gains nothing. A test fails if `awscrt` is missing; a real `aws login` session resolved with
+`method: login` after the change. Rejected: a main dependency (adds the CRT to the broker image for a PC-only
+path), and exporting the session as environment variables (works, `aws configure export-credentials`, but puts
+keys in a process environment for every run).

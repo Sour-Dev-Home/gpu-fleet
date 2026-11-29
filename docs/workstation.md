@@ -75,7 +75,7 @@ GitHub: `gh auth login`. Credentials live in the CLI caches and Windows Credenti
 
 `notebooks/fleet-worker.ipynb` is committed clean (outputs stripped). The maintainer runs a private copy in their own
 Colab account (private on purpose: ADR 0030, Q96 and Q99). Colab's Secrets panel (the key icon) holds two entries, both
-with Notebook access on: `FLEET_WORKER_TOKEN` (the value of the `colab` named token) and `FLEET_BROKER_URL` (the
+with Notebook access on: `FLEET_WORKER_TOKEN` (the value of the `colab2` named token; `colab` was revoked in the 2026-11-29 drill) and `FLEET_BROKER_URL` (the
 broker's base URL). The notebook reads them in memory and never prints them. Where the private copy sits in Drive is not
 documented in the repo. Steps: [runbook.md](runbook.md) "A Colab run".
 

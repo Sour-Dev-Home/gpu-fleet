@@ -59,6 +59,17 @@ checked by mutation testing.
   CI tools installed by hash; actions pinned to SHAs; 7-day Dependabot cooldown; `pip-audit` on every lockfile.
   [0009](adr/0009-ci-supply-chain.md), [0022](adr/0022-container-hardening-and-pinned-ci-tools.md),
   [0028](adr/0028-phase4-security-review.md)
+- **One worker token for every machine, or one per machine?** Chosen: named tokens in a registry of SHA-256 hashes,
+  each with its own clearance, compared in constant time; telemetry carries `token=<name>`. One device can be revoked
+  without touching the others: drilled live, the revoked token got 401 16 s after the revision roll while the other
+  kept working. Rejected: one broker per clearance (double the infrastructure), plaintext tokens, worker-declared
+  clearance, and JWTs (still need a deny list; the signing key becomes the target) (Q102).
+  [0029](adr/0029-named-worker-tokens.md)
+- **What may a notebook install, and where does its token live?** Chosen: only pinned bytes. A wheel built and
+  attested by CI from a tag only an admin can create, verified locally and pinned by SHA-256; dependencies from a
+  hash-locked file that is itself hashed; Ollama from a pinned archive checked before extracting; all in a fresh
+  virtualenv with no build scripts. The token sits in Colab Secrets and reaches only the worker process, never
+  `os.environ` or the installers (Q98-Q101, Q103, Q104). [0030](adr/0030-colab-notebook-workers.md)
 - **How do secrets stay out of state and git?** Chosen: login-based AWS access (no access keys), a local vault, sops
   plus age for anything committed, and Terraform containers whose secret versions the maintainer adds by hand.
   [0017](adr/0017-terraform-aws-layout-and-state.md), [0027](adr/0027-telemetry-destination.md)
@@ -86,6 +97,14 @@ checked by mutation testing.
 - **Always-on CPU for telemetry export?** Rejected: about 5M vCPU-seconds a month against 180k free. Chosen: a
   Scheduler call each minute (43,200 requests, about 26k vCPU-seconds napkin, inside the free tier). Secret Manager
   adds about $0.06 a month (7 versions against 6 free). [0027](adr/0027-telemetry-destination.md)
+- **Which notebook GPUs?** Chosen: Colab Pro with a unit balance only, in a private notebook, as attended batches (Pro
+  has no background execution). 600 units at about 1.87 an hour is about 320 T4-hours. Rejected: Colab's free
+  runtimes (their FAQ rules out workers without a unit balance) and Kaggle (GPU access needs photo-ID verification,
+  a privacy cost the maintainer declined) (Q96, Q97, Q99). [0030](adr/0030-colab-notebook-workers.md)
+- **When does a notebook worker stop paying?** Chosen: `--idle-exit 15m` (about 0.47 units of waiting, against up to
+  about 22 for a forgotten tab) and `--stop-claiming-after 11h` (finishes inside the 12 h runtime cap), plus releasing
+  the runtime when the worker exits: the first real run showed Colab bills the connected runtime, not the process
+  (Q105). [0030](adr/0030-colab-notebook-workers.md), [0031](adr/0031-fleet-enqueue-upload-inputs.md)
 
 ## Data
 
@@ -102,6 +121,11 @@ checked by mutation testing.
   (10 min), the result URL comes from `/upload-url` (5 min, lease token required), 10 MB cap. S3 was measured
   enforcing the signed length, SHA-256 and no-overwrite (403, 400, 412); `/complete` HEADs the object before accepting.
   [0025](adr/0025-presigned-urls-and-aws-federation.md)
+- **Who puts a job's input in S3, and when?** Chosen: `fleet-enqueue --upload-inputs`, with the caller's own
+  credentials, before any job is registered; existing inputs are skipped, and if any upload fails nothing is
+  registered. Rejected: uploading through the broker (bulk bytes and write access on the public service) and
+  registering first (a worker can lease a job whose input is missing, which happened on the first Colab run).
+  [0031](adr/0031-fleet-enqueue-upload-inputs.md)
 - **How does Terraform state stay safe?** Chosen: two AWS stacks (bootstrap and fleet), S3 state with native locking
   (no DynamoDB), versioned with 90-day expiry, and the Google stack's state in the same bucket.
   [0017](adr/0017-terraform-aws-layout-and-state.md), [0019](adr/0019-public-broker-on-cloud-run.md)
@@ -144,6 +168,16 @@ checked by mutation testing.
 - **How is service restored after a kill-switch trip?** Chosen: a reviewed `terraform apply`; the plan showing the
   public binding "to add" is the signal. A `check` warns at plan time. Drilled: 404 again about 5 minutes after the
   budget drill's 403, with a flood-path drill showing about 90 s of IAM propagation. [0024](adr/0024-budget-kill-switch.md)
+- **What is the health route called?** Chosen: `/health`. Cloud Run's front end reserves some paths ending in "z", so
+  `/healthz` on the public URL returned Google's 404; a test now asserts no route ends in "z" (Q106).
+  [0029](adr/0029-named-worker-tokens.md)
+- **How does a plan of the live stack get the right flags?** Chosen: one wrapper, `scripts/tf-fleet.ps1`, that always
+  passes them, never on a saved plan, and refuses `destroy -auto-approve`. Two flags default to off so a fresh clone
+  can plan; a plan that forgot them showed 8 destroys, caught in review. Rejected: defaults of true, a committed
+  `.tfvars`, and `prevent_destroy` (blocks deliberate teardowns). [0032](adr/0032-live-stack-flags-in-one-wrapper.md)
+- **How is a worker token revoked?** Chosen: a new registry version, then a revision roll, because Cloud Run resolves
+  secret environment variables when an instance starts; then the old version is disabled and destroyed. Drilled
+  2026-11-29 ([runbook.md](runbook.md)). [0029](adr/0029-named-worker-tokens.md)
 
 ## Tooling
 

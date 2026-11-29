@@ -276,3 +276,12 @@ def test_without_a_bucket_nothing_is_uploaded(monkeypatch):
     env = _setup(monkeypatch, _FakeS3(log))
     assert main(["--demo", "1", "--data-class", "open"], env=env) == 0
     assert log == [("post",)]
+
+
+def test_the_aws_login_credential_provider_can_load():
+    # `--upload-inputs` uses the caller's own credentials, and docs/workstation.md signs in with `aws login`.
+    # botocore reads those sessions only with its CRT extra; without it boto3.client("s3") raised
+    # MissingDependencyException in the 2026-11-29 revocation drill (ADR 0031, amendment).
+    from botocore.compat import HAS_CRT
+
+    assert HAS_CRT
