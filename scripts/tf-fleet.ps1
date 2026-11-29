@@ -1,0 +1,66 @@
+<#
+Runs Terraform on the live Google Cloud stack (infra/gcp/fleet) with the flags the live deployment needs (ADR 0032).
+
+  ./scripts/tf-fleet.ps1 plan "-out=tfplan"
+  ./scripts/tf-fleet.ps1 apply tfplan
+  ./scripts/tf-fleet.ps1 plan "-out=tfplan" -var "broker_image=<registry>/broker@sha256:<digest>"
+  ./scripts/tf-fleet.ps1 output -raw service_url
+
+Why: the live stack is applied with grafana_export=true and worker_token_registry=true, but both default to false
+(a fresh clone must plan without Grafana values). A bare `terraform plan` here therefore plans a TEARDOWN of the Grafana
+export and of the token registry. This wrapper is the one place the live flags are written down.
+
+The -var flags go only on plan, apply, destroy and import; other subcommands (output, state, init, ...) get none.
+Your own arguments are passed through (`plan -out tfplan` works). `apply <planfile>` (an existing file in the stack
+directory) gets no -var, since a saved plan carries its variables. `destroy -auto-approve` is refused. Quote -flag=name.ext arguments (PowerShell splits at the dot).
+Secrets come from the `fleet` vault via with-secrets.ps1 and exist only as environment variables for that process.
+#>
+# No param() block on purpose: with one, PowerShell binds `-out` to its common parameters -OutVariable/-OutBuffer
+# ("parameter 'out' is ambiguous"). The automatic $args passes every argument through untouched.
+$TfArgs = [string[]]@($args)
+$ErrorActionPreference = 'Stop'
+
+# The live flags: single source of truth. Change them here when the live stack changes.
+$LiveVars = @(
+  'grafana_export=true',
+  'worker_token_registry=true'
+)
+# Vault entries the stack's variables read.
+$SecretNames = @(
+  'TF_VAR_project_id', 'TF_VAR_alert_email', 'TF_VAR_billing_account',
+  'TF_VAR_grafana_otlp_endpoint', 'TF_VAR_grafana_instance_id'
+)
+$VarSubcommands = @('plan', 'apply', 'destroy', 'import')
+
+$repo = Split-Path -Parent $PSScriptRoot
+$stack = Join-Path $repo 'infra/gcp/fleet'
+$here = (Get-Location).ProviderPath
+if (-not (Test-Path (Join-Path $stack 'main.tf')) -or
+    -not ($here + [IO.Path]::DirectorySeparatorChar).StartsWith($repo + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) {
+  throw "tf-fleet.ps1 must run from inside the gpu-fleet repository (infra/gcp/fleet not found under the current directory's repo)."
+}
+if (-not $TfArgs -or $TfArgs.Count -eq 0) { throw 'usage: tf-fleet.ps1 <terraform subcommand> [args]' }
+
+$tf = @("-chdir=$stack") + @($TfArgs)
+if ($TfArgs[0] -eq 'destroy' -and ($TfArgs -contains '-auto-approve')) {
+  throw 'tf-fleet.ps1 refuses destroy -auto-approve: a destroy must show Terraform''s yes prompt.'
+}
+# `apply <planfile>`: Terraform refuses -var with a saved plan, which already carries the variables. It is a saved
+# plan only when the subcommand is apply, exactly one argument is not a flag and it is the last one, the argument
+# before it is not a flag that takes a value, and that file exists in the stack directory.
+$ValueFlags = @('-var', '-var-file', '-target', '-replace', '-lock-timeout', '-parallelism')
+$savedPlan = $false
+if ($TfArgs[0] -eq 'apply' -and $TfArgs.Count -ge 2) {
+  $rest = @($TfArgs | Select-Object -Skip 1)
+  $plain = @($rest | Where-Object { -not $_.StartsWith('-') })
+  $last = $rest[-1]
+  $before = if ($rest.Count -ge 2) { $rest[-2] } else { '' }
+  $takesValue = ($ValueFlags -contains $before) -or ($before -like '-state*' -and -not $before.Contains('='))
+  $savedPlan = $plain.Count -eq 1 -and $plain[0] -eq $last -and -not $takesValue -and
+    (Test-Path (Join-Path $stack $last) -PathType Leaf)
+}
+if ($VarSubcommands -contains $TfArgs[0] -and -not $savedPlan) {
+  $tf += @($LiveVars | ForEach-Object { '-var'; $_ })
+}
+& (Join-Path $PSScriptRoot 'with-secrets.ps1') -Names $SecretNames -- terraform @tf
+exit $LASTEXITCODE

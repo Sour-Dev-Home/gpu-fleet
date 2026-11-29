@@ -33,14 +33,20 @@ cd infra/gcp/fleet
 ```
 
 (The quota project makes Application Default Credentials bill API calls to this project, not a Google default.)
-Every Terraform command below runs as `../../../scripts/with-secrets.ps1 -Names TF_VAR_project_id,TF_VAR_alert_email,TF_VAR_billing_account -- terraform ...`,
-shortened to `tf`. `gcloud` commands that need the ID run under `with-secrets` too, or use `gcloud config set project` once.
+**A bare `terraform plan` here plans a teardown of the live Grafana export and token registry** (the live stack is applied
+with `grafana_export=true` and `worker_token_registry=true`, both defaulting to false; ADR 0032). Every Terraform command
+below runs through the wrapper `../../../scripts/tf-fleet.ps1 <subcommand> ...` (it adds the live flags and the five vault
+secrets to plan, apply, destroy and import), shortened to `tf`. Steps 3 and 8 of a from-scratch build can't use it: the
+Grafana vault entries and the registry don't exist yet, so those blocks use the bare three-name `with-secrets.ps1` form.
+Switch to `tf` once they exist. `gcloud` commands that need the ID run under `with-secrets` too, or use `gcloud config set project` once.
 
 ## 3. First apply (no image)
 
 ```powershell
-tf plan "-out=tfplan"      # review: the infra-reviewer agent, then you (CLAUDE.md)
-tf apply tfplan            # about 10 minutes: the Cloud SQL instance is the slow part
+# bare form, not `tf`: the wrapper's live flags need the Grafana vault entries and the registry, which don't exist yet
+$names = "TF_VAR_project_id,TF_VAR_alert_email,TF_VAR_billing_account"
+../../../scripts/with-secrets.ps1 -Names $names -- terraform plan "-out=tfplan"   # review: the infra-reviewer agent, then you (CLAUDE.md)
+../../../scripts/with-secrets.ps1 -Names $names -- terraform apply tfplan         # about 10 minutes: the Cloud SQL instance is the slow part
 ```
 
 This makes everything except the Cloud Run service (`broker_image` is null).
@@ -145,7 +151,9 @@ Old tagged images are never deleted automatically. When the registry nears 0.5 G
 
 ```powershell
 $env:TF_VAR_broker_image = "$repo/broker@sha256:<digest from step 7>"
-tf plan "-out=tfplan"; tf apply tfplan
+# bare form again (same reason as step 3); `$names` is defined there
+../../../scripts/with-secrets.ps1 -Names $names -- terraform plan "-out=tfplan"
+../../../scripts/with-secrets.ps1 -Names $names -- terraform apply tfplan
 ```
 
 (Not a secret, so it can live in the shell. A tag is refused by the variable's validation.)
@@ -407,7 +415,7 @@ Set-Secret -Vault fleet -Name TF_VAR_grafana_instance_id       # the same ID as 
 $add = "import os,shutil,subprocess,sys; subprocess.run([shutil.which('gcloud'),'secrets','versions','add',sys.argv[2],'--data-file=-'],input=os.environ[sys.argv[1]].encode(),check=True)"
 ../../../scripts/with-secrets.ps1 -Names FLEET_GRAFANA_TOKEN_BROKER -- python -c $add FLEET_GRAFANA_TOKEN_BROKER fleet-grafana-token-broker
 # check the stored bytes as in step 4 (no trailing newline), then:
-../../../scripts/with-secrets.ps1 -Names TF_VAR_project_id,TF_VAR_alert_email,TF_VAR_billing_account,TF_VAR_grafana_otlp_endpoint,TF_VAR_grafana_instance_id -- terraform apply -var grafana_export=true
+tf apply        # the wrapper already sets grafana_export=true (and worker_token_registry=true); review the plan first
 ```
 
 (Python hands the exact bytes to gcloud, as in step 4: no `\r\n`.) With `grafana_export = false` (the default) the broker's
@@ -455,7 +463,7 @@ In every case: create the NEW token first, switch the consumer, then delete the 
 
 Deletion protection is on at three levels. Set `deletion_protection = false` on the instance AND
 `deletion_protection_enabled = false` in its `settings`, and `deletion_protection = false` on the Cloud Run
-service; `terraform apply`; then `terraform destroy`. The APIs are left enabled (`disable_on_destroy = false`).
+service; `tf apply`; then `tf destroy` (the wrapper refuses `-auto-approve`, so Terraform's yes prompt always shows). The APIs are left enabled (`disable_on_destroy = false`).
 Stopping the instance instead (`gcloud sql instances patch fleet --activation-policy=NEVER`) stops compute charges
 but keeps the disk (about $1.70/month).
 
