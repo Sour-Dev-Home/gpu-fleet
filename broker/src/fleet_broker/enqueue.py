@@ -96,18 +96,38 @@ def upload_inputs(client, bucket: str, count: int, data_class: str) -> int:
         body = demo_input(i)
         key = s3.input_key(data_class, hashlib.sha256(body).hexdigest())
         try:
-            try:
-                client.head_object(Bucket=bucket, Key=key)
-                continue
-            except Exception as e:
-                code = str(getattr(e, "response", {}).get("Error", {}).get("Code", ""))
-                if code not in ("404", "NoSuchKey", "NotFound"):
-                    raise
+            client.head_object(Bucket=bucket, Key=key)
+            continue
+        except Exception as e:  # noqa: BLE001
+            # Only "not found" means "upload it": a 403 says nothing about whether it exists.
+            if _s3_error(e)[1] not in _MISSING:
+                raise UploadFailed(_failure("HEAD", i, e)) from None
+        try:
             client.put_object(Bucket=bucket, Key=key, Body=body)
-            uploaded += 1
-        except Exception as e:  # noqa: BLE001 (message names the type only, never credentials)
-            raise UploadFailed(f"input {i} could not be uploaded ({type(e).__name__})") from None
+        except Exception as e:  # noqa: BLE001
+            raise UploadFailed(_failure("PUT", i, e)) from None
+        uploaded += 1
     return uploaded
+
+
+_MISSING = ("404", "NoSuchKey", "NotFound")
+
+
+def _s3_error(e: Exception) -> tuple[str, str]:
+    """(HTTP status, error code) of a botocore ClientError, empty strings otherwise."""
+    response = getattr(e, "response", None) or {}
+    status = str(response.get("ResponseMetadata", {}).get("HTTPStatusCode", ""))
+    return status, str(response.get("Error", {}).get("Code", ""))
+
+
+def _failure(step: str, i: int, e: Exception) -> str:
+    """The failing step and the S3 error code; never the exception text (it may hold credentials)."""
+    status, code = _s3_error(e)
+    what = " ".join(dict.fromkeys(p for p in (status, code) if p)) or type(e).__name__
+    hint = ""
+    if status == "403" or code in ("AccessDenied", "403"):
+        hint = " (is your principal in the bucket's data-plane allow list?)"
+    return f"{step} input {i}: {what}{hint}"
 
 
 MAX_ATTEMPTS = 5

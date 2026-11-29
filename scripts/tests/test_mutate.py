@@ -1,4 +1,5 @@
 import os
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -29,9 +30,47 @@ def test_a_mutant_that_loops_forever_is_a_timeout_counted_as_caught(tmp_path, mo
     _use_command(monkeypatch, "import mod; mod.f()")
     rc = mutate.main([str(mod), "return 1", "while True: pass", "--timeout", "2"])
     out = capsys.readouterr().out
-    assert rc == 0 and out.startswith("TIMEOUT")
-    assert "caught" in out.lower()
+    assert rc == 3 and out.startswith("TIMEOUT")  # its own status: not CAUGHT (0), not an assertion
+    assert "counted as caught" in out.lower()
     assert mod.read_bytes() == LOOP_FOREVER.encode()  # restored
+    assert not (tmp_path / "mod.py.mutate-orig").exists()
+
+
+def test_the_original_is_kept_beside_the_file_during_the_run(tmp_path, monkeypatch):
+    mod = _package(tmp_path)
+    code = "import os, sys; sys.exit(0 if os.path.exists('mod.py.mutate-orig') else 1)"
+    _use_command(monkeypatch, code)
+    assert mutate.main([str(mod), "return 1", "return 2"]) == 1  # the run passed: SURVIVED
+    assert not (tmp_path / "mod.py.mutate-orig").exists()  # deleted after restoring
+
+
+def test_a_leftover_original_refuses_the_run_and_says_how_to_restore(tmp_path, monkeypatch, capsys):
+    # A hard kill (power loss, taskkill) skips the finally: the mutant would stay in the file.
+    mod = _package(tmp_path)
+    (tmp_path / "mod.py.mutate-orig").write_bytes(b"left over")
+    monkeypatch.setattr(mutate, "run_tree", lambda *a, **k: pytest.fail("tests were run"))
+    assert mutate.main([str(mod), "return 1", "return 2"]) == 2
+    assert "git checkout -- " in capsys.readouterr().err
+    assert mod.read_bytes() == LOOP_FOREVER.encode()  # untouched
+
+
+def test_a_process_that_will_not_die_does_not_hang_the_run(monkeypatch):
+    calls = []
+
+    class Stuck:
+        pid = 0
+
+        def communicate(self, timeout=None):
+            calls.append(timeout)
+            raise subprocess.TimeoutExpired("x", timeout)
+
+        def kill(self):
+            pass
+
+    monkeypatch.setattr(mutate.subprocess, "Popen", lambda *a, **k: Stuck())
+    monkeypatch.setattr(mutate, "kill_tree", lambda proc: None)
+    assert mutate.run_tree(["x"], None, {}, timeout=1) is None
+    assert calls == [1, 10]
 
 
 def test_the_default_timeout_is_300_seconds():
