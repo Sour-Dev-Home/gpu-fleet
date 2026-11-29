@@ -22,6 +22,16 @@ locals {
     cpu    = "1"
     memory = "512Mi"
   }
+
+  # echo until round 2 brings a model server. A GPU task running echo would pay for an L4 and use none of it.
+  job_runner = "echo"
+
+  # The hard timeout, and the stop-claiming value in seconds: claims must stop before the timeout (Q109).
+  job_timeout_s = 3600
+  job_stop_claiming_s = (
+    tonumber(regex("^([0-9]+)[smh]$", var.job_stop_claiming_after)[0]) *
+    { s = 1, m = 60, h = 3600 }[regex("^[0-9]+([smh])$", var.job_stop_claiming_after)[0]]
+  )
 }
 
 # The job's identity: it reads its own token and nothing else. No project roles. Pulling the image from this
@@ -63,8 +73,8 @@ resource "google_cloud_run_v2_job" "worker" {
 
     template {
       service_account = google_service_account.job.email
-      timeout         = "3600s" # Q109: the backstop for a worker that hangs inside a call
-      max_retries     = 0       # the broker already retries a job whose lease expires
+      timeout         = "${local.job_timeout_s}s" # Q109: the backstop for a worker that hangs inside a call
+      max_retries     = 0                         # the broker already retries a job whose lease expires
 
       # Q111: zonal redundancy off (cheaper, and the only quota the L4 request asked for). GPU tasks only.
       gpu_zonal_redundancy_disabled = var.job_gpu ? true : null
@@ -98,12 +108,17 @@ resource "google_cloud_run_v2_job" "worker" {
         }
         env {
           name  = "FLEET_RUNNER"
-          value = "echo" # CPU first (Q112); the model server comes with round 2
+          value = local.job_runner # CPU first (Q112); the model server comes with round 2
         }
         env {
           # The worker refuses a presigned URL for any other host (SSRF guard, cli.py).
           name  = "FLEET_RESULTS_HOST"
           value = "${data.terraform_remote_state.aws[0].outputs.results_bucket}.s3.amazonaws.com"
+        }
+        env {
+          # One metrics series for the job, not a new install ID per task (the container keeps no files).
+          name  = "FLEET_WORKER_ID"
+          value = "fleet-job"
         }
         env {
           name  = "FLEET_IDLE_EXIT"
@@ -114,6 +129,17 @@ resource "google_cloud_run_v2_job" "worker" {
           value = var.job_stop_claiming_after
         }
       }
+    }
+  }
+
+  lifecycle {
+    precondition {
+      condition     = !var.job_gpu || local.job_runner != "echo"
+      error_message = "job_gpu needs a runner that uses the GPU: echo would pay for an L4 and use none of it (round 2)."
+    }
+    precondition {
+      condition     = local.job_stop_claiming_s < local.job_timeout_s
+      error_message = "job_stop_claiming_after must be shorter than the task timeout, so the job in hand can finish."
     }
   }
 

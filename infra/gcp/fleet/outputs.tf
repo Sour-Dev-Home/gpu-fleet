@@ -28,3 +28,8 @@ output "iam_database_user" {
   description = "The Cloud SQL user the broker logs in as (the GRANT in the README names it)."
   value       = local.db_user
 }
+
+output "job_region" {
+  description = "Where the fleet-job Cloud Run job runs (job_region, else region): for `gcloud run jobs execute --region`."
+  value       = local.job_region
+}

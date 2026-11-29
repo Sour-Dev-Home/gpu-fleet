@@ -22,7 +22,8 @@ def seconds(duration: str) -> int:
 
 def test_every_task_has_three_exits():
     j = job()
-    timeout = re.search(r'timeout\s*=\s*"(\d+)s"', j).group(1)
+    assert re.search(r'timeout\s*=\s*"\$\{local\.job_timeout_s\}s"', j)
+    timeout = re.search(r"job_timeout_s\s*=\s*(\d+)", block("job.tf", "locals {")).group(1)
     assert int(timeout) == 3600
     assert re.search(r'name\s*=\s*"FLEET_IDLE_EXIT"\s*value\s*=\s*var\.job_idle_exit', j)
     assert re.search(
@@ -92,4 +93,14 @@ def test_results_host_comes_from_the_aws_state():
 
 
 def test_the_job_runs_the_echo_runner_until_round_2():
-    assert re.search(r'name\s*=\s*"FLEET_RUNNER"\s*value\s*=\s*"echo"', job())
+    assert re.search(r'name\s*=\s*"FLEET_RUNNER"\s*value\s*=\s*local\.job_runner\b', job())
+    assert re.search(r'job_runner\s*=\s*"echo"', block("job.tf", "locals {"))
+
+
+def test_plan_refuses_a_gpu_for_echo_and_a_late_stop_claiming():
+    # Variables a reviewer might set by hand: the plan fails instead of paying for an idle L4 or a useless exit.
+    j = job()
+    assert 'condition     = !var.job_gpu || local.job_runner != "echo"' in j
+    assert "condition     = local.job_stop_claiming_s < local.job_timeout_s" in j
+    local = block("job.tf", "locals {")
+    assert "var.job_stop_claiming_after" in local.split("job_stop_claiming_s", 1)[1]
