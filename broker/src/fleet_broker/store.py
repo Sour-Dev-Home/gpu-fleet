@@ -84,17 +84,23 @@ INDEXES = [
     "CREATE INDEX IF NOT EXISTS jobs_open_seq_idx ON jobs (seq) WHERE state IN ('queued', 'leased')",
 ]
 
-# The claim: ONE statement. The CTE picks the oldest available job that matches and locks it;
-# SKIP LOCKED passes over rows another claim holds instead of waiting, so concurrent workers
-# take different jobs. The UPDATE then leases the locked row.
-CLAIM_SQL = """
-WITH candidate AS (
-    SELECT job_id FROM jobs
-    WHERE (state = 'queued' OR (state = 'leased' AND lease_expires_at <= %(now)s))
+# Which jobs a caller may and can take now. One text, used by the claim and by the count that
+# GET /queue reports (Q119), so "N waiting" always means "N leases would succeed".
+AVAILABLE_SQL = """
+    (state = 'queued' OR (state = 'leased' AND lease_expires_at <= %(now)s))
       AND attempts < %(max_attempts)s
       AND COALESCE(data_class, 'footage') = ANY(%(clearance)s)
       AND prompt_version = ANY(%(capabilities)s)
       AND model = ANY(%(models)s)
+"""
+
+# The claim: ONE statement. The CTE picks the oldest available job that matches and locks it;
+# SKIP LOCKED passes over rows another claim holds instead of waiting, so concurrent workers
+# take different jobs. The UPDATE then leases the locked row.
+CLAIM_SQL = f"""
+WITH candidate AS (
+    SELECT job_id FROM jobs
+    WHERE {AVAILABLE_SQL}
     ORDER BY seq
     LIMIT 1
     FOR UPDATE SKIP LOCKED
@@ -344,6 +350,30 @@ class JobStore:
         if row is None:
             return None
         return Claim(**row, lease_token=token)  # the only place the token itself goes
+
+    def claimable(
+        self,
+        now: float,
+        clearance: Collection[str],
+        capabilities: Collection[str],
+        models: Collection[str],
+    ) -> int:
+        """How many jobs claim() would hand this caller now. Read-only, one COUNT (Q119)."""
+        clearance, capabilities, models = list(clearance), list(capabilities), list(models)
+        if not (clearance and capabilities and models):
+            return 0
+        with self.pool.connection() as conn:
+            row = conn.execute(
+                f"SELECT COUNT(*) AS n FROM jobs WHERE {AVAILABLE_SQL}",
+                {
+                    "now": now,
+                    "max_attempts": self.max_attempts,
+                    "clearance": clearance,
+                    "capabilities": capabilities,
+                    "models": models,
+                },
+            ).fetchone()
+        return row["n"]
 
     def heartbeat(
         self, job_id: str, lease_token: str, now: float, ttl_seconds: float

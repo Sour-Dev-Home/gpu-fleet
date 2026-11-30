@@ -333,7 +333,7 @@ def test_spans_in_a_workers_trace_carry_the_token_name(db_url):
             a,
             {"OTEL_EXPORTER_OTLP_ENDPOINT": "http://127.0.0.1:1"},
             exporter=spans,
-            is_worker=lambda auth: a.state.worker_registry.identify(auth) is not None,
+            is_worker=lambda auth: a.state.worker_registry.is_worker(auth),
         ),
     )
     traceparent = "00-" + "ab" * 16 + "-" + "cd" * 8 + "-01"

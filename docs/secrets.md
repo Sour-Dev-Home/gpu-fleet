@@ -85,6 +85,9 @@ only their SHA-256 hashes, in a JSON registry (`FLEET_WORKER_TOKENS`). Setting i
 4. **Revoke:** delete the entry, update the registry (vault, then a new Secret Manager version), roll the revision;
    the token then gets 401. Disable the old secret versions and `Remove-Secret` the vault entry.
    **Rotate one worker:** make a second entry (`-Name pc2`), move the worker, then revoke `pc`.
+5. **Scaler tokens (ADR 0034):** `-Role scaler` adds `"role":"scaler"` to the entry. Such a token reads only
+   `GET /queue` (counted with its own clearance), and every worker route refuses it. KEDA holds one in its cluster,
+   so a leaked scaler token reveals a job count and nothing else. It is revoked like any entry.
 
 ## sops + age (step 3)
 - Your age private key: `%APPDATA%\sops\age\keys.txt` (only your user can read it). **Back it up** in a password
