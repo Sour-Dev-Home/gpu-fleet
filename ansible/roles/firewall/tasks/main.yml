@@ -45,3 +45,9 @@
     name: nftables
     enabled: true
     state: started
+  # On a fresh VM, --check never really installs the package, so the unit does not exist yet. Only that error, and
+  # only in check mode, is let through; a real run, or any other error, still fails.
+  register: firewall_service
+  failed_when:
+    - firewall_service is failed
+    - not (ansible_check_mode and 'Could not find the requested service' in (firewall_service.msg | default('')))

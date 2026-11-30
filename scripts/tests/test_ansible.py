@@ -171,6 +171,33 @@ def test_a_restart_first_clears_a_hit_start_limit():
     )
 
 
+def test_every_service_action_tolerates_check_mode_only():
+    # A fresh VM in --check has no nftables or fleet-worker unit yet (nothing was really installed). Errors are
+    # ignored in check mode only: a real run still fails on a missing or broken unit.
+    files = [
+        ROLES / "firewall" / "tasks" / "main.yml",
+        ROLES / "firewall" / "handlers" / "main.yml",
+        ROLES / "fleet_worker" / "tasks" / "main.yml",
+        ROLES / "fleet_worker" / "handlers" / "main.yml",
+    ]
+    blocks = []
+    for f in files:
+        text = f.read_text(encoding="utf-8")
+        blocks += [
+            b for b in re.split(r"\n(?=- name: )", text) if "ansible.builtin.systemd_service:" in b
+        ]
+    assert len(blocks) == 4
+    for b in blocks:
+        reg = re.search(r"register: (\w+)", b).group(1)
+        assert f"- {reg} is failed" in b, b.splitlines()[0]
+        # Only the missing-unit error, only in check mode: a typo'd or deleted unit still fails --check.
+        assert (
+            f"not (ansible_check_mode and 'Could not find the requested service' in ({reg}.msg" in b
+        )
+    every = "\n".join(f.read_text(encoding="utf-8") for f in ROLES.glob("*/*/main.yml"))
+    assert "ignore_errors" not in every
+
+
 def test_handlers_run_even_when_a_later_task_fails():
     assert "force_handlers = True" in read("ansible.cfg")
 
