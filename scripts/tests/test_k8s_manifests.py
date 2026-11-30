@@ -132,3 +132,37 @@ def test_workers_reach_only_dns_and_https():
     assert "policyTypes: [Ingress, Egress]" in policy and "ingress: []" in policy
     ports = re.findall(r"protocol: (\w+), port: (\d+)", policy)
     assert sorted(set(ports)) == [("TCP", "443"), ("TCP", "53"), ("UDP", "53")]
+
+
+GKE = (K8S / "gke" / "kustomization.yaml").read_text(encoding="utf-8")
+GKE_AUTH = (K8S / "gke" / "cluster-trigger-auth.yaml").read_text(encoding="utf-8")
+
+
+def test_on_gke_keda_reads_the_scaler_token_from_its_own_namespace_only():
+    # the namespaced TriggerAuthentication (its Secret beside the workers' token) is deleted, not left beside
+    assert re.search(
+        r"\$patch: delete\s+apiVersion: keda\.sh/v1alpha1\s+kind: TriggerAuthentication\b", GKE
+    )
+    # the ScaledJob points at the cluster-scoped one, whose Secret lives in the keda namespace
+    assert re.search(
+        r"op: replace\s+path: /spec/triggers/0/authenticationRef\s+value:\s+name: fleet-scaler\s+"
+        r"kind: ClusterTriggerAuthentication\b",
+        GKE,
+    )
+    assert value(GKE_AUTH, "kind") == "ClusterTriggerAuthentication"
+    assert re.search(r"^metadata:\s+name: fleet-scaler$", GKE_AUTH, re.MULTILINE)
+    assert re.search(r"- parameter: token\s+name: fleet-scaler-token\s+key: token", GKE_AUTH)
+
+
+def test_on_gke_the_workers_run_on_spot_and_stop_inside_its_reclaim_notice():
+    assert re.search(
+        r"path: /spec/jobTargetRef/template/spec/nodeSelector\s+value:\s+cloud\.google\.com/gke-spot: \"true\"",
+        GKE,
+    )
+    grace = re.search(
+        r"path: /spec/jobTargetRef/template/spec/terminationGracePeriodSeconds\s+value: (\d+)", GKE
+    )
+    assert grace and int(grace.group(1)) <= 25  # of the 30 s Spot notice, the pods get at most 25 s
+    assert re.search(
+        r"^resources:\s+- \.\./worker\s+- cluster-trigger-auth\.yaml", GKE, re.MULTILINE
+    )

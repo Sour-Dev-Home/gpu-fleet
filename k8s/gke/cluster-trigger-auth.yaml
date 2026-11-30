@@ -1,0 +1,11 @@
+# How KEDA authenticates to GET /queue on GKE: the cluster's scaler token (`gke-scaler`, role "scaler", ADR 0034).
+# Cluster-scoped, so its Secret lives in KEDA's own namespace (`keda`), the only one KEDA may read Secrets in here.
+apiVersion: keda.sh/v1alpha1
+kind: ClusterTriggerAuthentication
+metadata:
+  name: fleet-scaler
+spec:
+  secretTargetRef:
+    - parameter: token
+      name: fleet-scaler-token
+      key: token

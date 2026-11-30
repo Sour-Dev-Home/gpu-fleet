@@ -1,0 +1,38 @@
+# The workers on GKE Autopilot (ADR 0035): k8s/worker, with three changes for a shared cloud cluster.
+#   - The scaler token moves out of the workers' namespace into KEDA's own (`keda`), read through a
+#     ClusterTriggerAuthentication. KEDA is installed so that its code reads Secrets only there and cannot list
+#     Secrets elsewhere (its RBAC still allows a GET by name: accepted in ADR 0035).
+#   - Spot pods: a fraction of the price. A reclaimed worker's lease expires and the job goes to the next one.
+#   - A grace period inside Spot's short reclaim notice.
+# Rendered with `kubectl kustomize k8s/gke`; scripts/gke-up.ps1 fills in the placeholders.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../worker
+  - cluster-trigger-auth.yaml
+patches:
+  - target:
+      kind: TriggerAuthentication
+      name: fleet-scaler
+    patch: |-
+      $patch: delete
+      apiVersion: keda.sh/v1alpha1
+      kind: TriggerAuthentication
+      metadata:
+        name: fleet-scaler
+  - target:
+      kind: ScaledJob
+      name: fleet-worker
+    patch: |-
+      - op: replace
+        path: /spec/triggers/0/authenticationRef
+        value:
+          name: fleet-scaler
+          kind: ClusterTriggerAuthentication
+      - op: add
+        path: /spec/jobTargetRef/template/spec/nodeSelector
+        value:
+          cloud.google.com/gke-spot: "true"
+      - op: add
+        path: /spec/jobTargetRef/template/spec/terminationGracePeriodSeconds
+        value: 25
