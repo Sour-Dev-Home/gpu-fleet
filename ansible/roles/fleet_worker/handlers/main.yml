@@ -1,0 +1,15 @@
+---
+# A changed unit, environment or install restarts the worker. If it hit its start limit (5 failed starts in 10
+# minutes, e.g. a revoked token), systemd refuses a restart until the failure is cleared, so clear it first.
+- name: Clear a hit start limit
+  ansible.builtin.command: systemctl reset-failed fleet-worker
+  listen: Restart the worker
+  changed_when: false
+  failed_when: false # with force_handlers it can run before the unit exists; the restart below reports real errors
+
+- name: Restart the worker now
+  ansible.builtin.systemd_service:
+    name: fleet-worker
+    state: restarted
+    daemon_reload: true
+  listen: Restart the worker

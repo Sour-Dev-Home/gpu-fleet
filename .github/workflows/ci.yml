@@ -90,3 +90,27 @@ jobs:
           docker build -t fleet-worker:ci worker
           docker build -t fleet-broker:ci broker
           docker build -t fleet-killswitch:ci killswitch
+
+  # The homelab playbook (ADR 0036). Its own job: ansible-core 2.22 needs Python 3.13, the checks job runs 3.11/3.12.
+  ansible:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - name: ansible-core and ansible-lint (hash-pinned)
+        run: pip install --require-hashes -r .github/ci/ansible-requirements.txt
+      - name: Syntax check and ansible-lint (production profile)
+        working-directory: ansible
+        env:
+          ANSIBLE_CONFIG: ${{ github.workspace }}/ansible/ansible.cfg
+          # A placeholder inventory: nothing connects to a host here.
+          FLEET_HOMELAB_WORKERS: '{"fleet-hl-1": "10.0.0.1"}'
+        run: |
+          ansible-inventory --list | python3 -c 'import json,sys; assert json.load(sys.stdin)["homelab"]["hosts"] == ["fleet-hl-1"]'
+          ansible-playbook site.yml --syntax-check
+          ansible-lint --offline --profile production site.yml roles

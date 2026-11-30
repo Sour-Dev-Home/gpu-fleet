@@ -53,12 +53,36 @@ showed that:
 - **Nothing about the LAN is committed.** The endpoint, the token, the two addresses and the gateway come from the
   `fleet` vault through `scripts/tf-homelab.ps1`. The SSH key's public half is read from WSL Debian, and its private
   half never leaves WSL (Q129). A test fails on an IPv4 literal or a concrete API URL in the stack.
-- **The workers** (Q124-Q126, built in the Ansible PR):
-  - the pip package in a venv, run as a systemd service under an unprivileged user
-  - the named `homelab` token with `open` clearance, passed into WSL for one run and written to a root-only
-    EnvironmentFile
-  - nftables `inet` rules (IPv4 and IPv6) that allow only SSH from the LAN in (Q130)
-  - ansible-core and pinned collections in WSL, with ansible-lint in CI
+- **Ansible configures the workers** (`ansible/site.yml`: the roles `base`, `firewall`, then `fleet_worker`, so a worker
+  never runs on an open or unpatched VM). A second run must report `changed=0`.
+  - **Tooling (Q126):** ansible-core 2.22.1 in WSL, installed with Debian's `pipx` (not uv's install script piped to a
+    shell), replacing an older install of the full `ansible` bundle. Every module the roles use is built in, so no
+    collection is installed and there is no `requirements.yml`. CI runs a syntax check and ansible-lint's production
+    profile in its own job, from hash-pinned requirements, because ansible-core 2.22 needs Python 3.13.
+  - **Install (Q124, Q136):**
+    - The VM downloads the `worker-v0.0.2` wheel from the GitHub release, and `get_url` checks its SHA-256. That hash
+      was taken from a wheel that passed `gh attestation verify` (signed by `release-worker.yml` at the tag).
+    - The dependencies come from `worker/uv.lock` at the tag, installed with `--require-hashes`.
+    - Everything goes into a root-owned venv at `/opt/fleet-worker`.
+  - **Service (Q137):**
+    - `fleet-worker.service` runs as the system user `fleet` (no shell, no password), hardened: a read-only system,
+      no capabilities, no new privileges, network sockets only, 512 MB.
+    - `Restart=on-failure` every 30 s, with a start limit of 5 in 10 minutes. A crash restarts; a revoked token (the
+      worker exits 1 on a 401/403) gives up and shows as failed. No idle exit: the worker's backoff keeps polling
+      cheap.
+  - **Inputs (Q125, Q138, Q139):**
+    - `scripts/ansible-fleet.ps1` reads the VMs' addresses from Terraform's `workers` output and the broker URL from
+      the fleet stack's output.
+    - With `with-secrets.ps1`, it adds the `homelab` token (open clearance) and the results host from the vault.
+    - It passes all of these into WSL for one run (`WSLENV`, Windows to WSL only).
+    - `ansible/inventory/homelab.py` turns the addresses into the `homelab` group. It refuses a name other than
+      `fleet-hl-<n>` and a non-private address.
+    - The token is written only to `/etc/fleet-worker/env` (root, `0600`), by a task with `no_log` and no diff.
+    - `FLEET_WORKER_ID` is the VM's name, so each result records which VM did it.
+  - **Firewall (Q130):** one nftables `inet` table drops inbound traffic by default. It allows SSH and ping from the
+    LAN over IPv4, and only the ICMPv6 that IPv6 needs to work; SSH over IPv6 stays closed. The LAN comes from the VM's
+    own facts (its default route's network, refused if wider than a /16), and `nft -c` checks the rules before they
+    replace the file.
 
 - **TLS is verified, at 1.3 or above, through a Tailscale certificate** (Q135, option b). Proxmox signs its own
   certificate with a private CA. Trusting that CA on Windows would let whoever controls the host mint certificates
@@ -85,9 +109,12 @@ showed that:
 - A human runs two privileged steps, rarely: `bootstrap.sh` (the pool, the roles, the token) and the image download.
 - Planning the homelab needs the AWS login (the state) and the LAN (the API). Neither is in CI, which only runs
   `terraform validate` and these tests.
-- The role was derived from Proxmox's source, not yet proven by a live apply. If an apply or destroy fails with a
-  403, only the named privilege is added, on the narrowest path (never `/` or `/nodes`), and recorded here. If the
-  destroy fails on purging job configuration, `purge_on_destroy = false` is the fix, not more privilege.
+- The role was derived from Proxmox's source and **proven by the first apply on 2026-11-30**: both VMs were created
+  in 8-9 s each with no permission error. A destroy has not run yet. If one fails with a 403, only the named
+  privilege is added, on the narrowest path (never `/` or `/nodes`), and recorded here. If it fails on purging job
+  configuration, `purge_on_destroy = false` is the fix, not more privilege.
+- A saved `tfplan` holds the API token in plain text (Terraform stores input variables in saved plans, sensitive
+  ones too). It is git-ignored and deleted right after the apply.
 - **Accepted risk: the thin pool.** `Datastore.AllocateSpace` on `local-lvm` lets the token allocate volumes for any VM
   ID through the storage API, not only for pool VMs. A leaked token could fill the thin pool the host's other VMs
   share. That is a denial of service, not a way out of the pool. The token never leaves the vault and expires after

@@ -1,0 +1,47 @@
+---
+# The LAN comes from the VM's own facts (its default route's network), so no address is written in the repository.
+- name: Work out the LAN the VM is on
+  ansible.builtin.set_fact:
+    firewall_lan_cidr: "{{ ansible_facts['default_ipv4']['network'] }}/{{ ansible_facts['default_ipv4']['prefix'] }}"
+
+- name: Refuse a LAN wider than a /16 (a fact gone wrong would open SSH far too widely)
+  ansible.builtin.assert:
+    that:
+      - (ansible_facts['default_ipv4']['prefix'] | int) >= 16
+    fail_msg: "default route network {{ firewall_lan_cidr }} is wider than a /16"
+    quiet: true
+
+# The rules allow SSH only from the LAN, so this run must come from inside it, or the next run is locked out and
+# only the Proxmox console gets back in. $SSH_CONNECTION on the VM starts with this connection's source address.
+# Python's ipaddress on the VM, not the ansible.utils collection: the roles use built-in modules only.
+- name: Refuse to apply rules that would lock out this control node
+  ansible.builtin.command:
+    argv:
+      - python3
+      - -c
+      - |
+        import ipaddress, os, sys
+        src = os.environ["SSH_CONNECTION"].split()[0]
+        if ipaddress.ip_address(src) not in ipaddress.ip_network(sys.argv[1], strict=False):
+            sys.exit(f"this run connects from {src}, outside {sys.argv[1]}: the new rules would lock it out")
+      - "{{ firewall_lan_cidr }}"
+  become: false # sudo would drop SSH_CONNECTION
+  changed_when: false
+
+# `nft -c` checks the new rules before they replace the file, so a typo never reaches the running firewall. The
+# rules keep established connections, so the SSH session running this play survives the reload.
+- name: Write the firewall rules
+  ansible.builtin.template:
+    src: nftables.conf.j2
+    dest: /etc/nftables.conf
+    owner: root
+    group: root
+    mode: "0644"
+    validate: nft -c -f %s
+  notify: Reload nftables
+
+- name: Load the firewall at boot and now
+  ansible.builtin.systemd_service:
+    name: nftables
+    enabled: true
+    state: started

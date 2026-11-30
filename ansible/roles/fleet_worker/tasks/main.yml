@@ -1,0 +1,100 @@
+---
+- name: Check the run brought the broker URL, the results host and the token
+  ansible.builtin.assert:
+    that:
+      - fleet_worker_broker_url is match('^https://[A-Za-z0-9.-]+(:[0-9]+)?$')
+      - fleet_worker_results_host is match('^[A-Za-z0-9.-]+$')
+      # new-worker-token.ps1 makes 43 URL-safe characters; anything else (a newline, quote, $ or \) would be
+      # reinterpreted by systemd's EnvironmentFile parser.
+      - fleet_worker_token is match('^[A-Za-z0-9_-]{32,128}$')
+    fail_msg: Run through scripts/ansible-fleet.ps1, which passes FLEET_BROKER_URL, FLEET_RESULTS_HOST and FLEET_WORKER_TOKEN.
+    quiet: true
+  no_log: true # the values include the token
+
+- name: Create the worker's system user (no shell, no password, no sudo)
+  ansible.builtin.user:
+    name: "{{ fleet_worker_user }}"
+    system: true
+    shell: /usr/sbin/nologin
+    home: /var/lib/fleet-worker
+    create_home: false
+    password: "!"
+
+- name: Create the install directory, root-owned so the worker cannot change its own code
+  ansible.builtin.file:
+    path: "{{ fleet_worker_home }}/{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop: ["", dist]
+
+- name: Copy the dependency pins (versions and hashes from worker/uv.lock at the release)
+  ansible.builtin.copy:
+    src: requirements.txt
+    dest: "{{ fleet_worker_home }}/requirements.txt"
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Install the dependencies, hash-checked
+  ansible.builtin.pip:
+    requirements: "{{ fleet_worker_home }}/requirements.txt"
+    virtualenv: "{{ fleet_worker_home }}/venv"
+    virtualenv_command: python3 -m venv
+    extra_args: --require-hashes --no-deps
+  notify: Restart the worker
+
+# The wheel's hash is checked before it is used; `gh attestation verify` proved where that hash came from (Q136).
+- name: Download the worker wheel
+  ansible.builtin.get_url:
+    url: "{{ fleet_worker_wheel_url }}"
+    dest: "{{ fleet_worker_home }}/dist/{{ fleet_worker_wheel }}"
+    checksum: "sha256:{{ fleet_worker_wheel_sha256 }}"
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Install the worker from the checked wheel
+  ansible.builtin.pip:
+    name: "{{ fleet_worker_home }}/dist/{{ fleet_worker_wheel }}"
+    virtualenv: "{{ fleet_worker_home }}/venv"
+    extra_args: --no-deps
+  notify: Restart the worker
+
+- name: Create the configuration directory
+  ansible.builtin.file:
+    path: /etc/fleet-worker
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+
+# systemd reads the EnvironmentFile as root before it drops to the worker's user, so the token file stays
+# root-only. no_log and diff: false keep the token out of the output, even with --diff.
+- name: Write the worker's environment (the token included)
+  ansible.builtin.template:
+    src: env.j2
+    dest: /etc/fleet-worker/env
+    owner: root
+    group: root
+    mode: "0600"
+  no_log: true
+  diff: false
+  notify: Restart the worker
+
+- name: Write the systemd unit
+  ansible.builtin.template:
+    src: fleet-worker.service.j2
+    dest: /etc/systemd/system/fleet-worker.service
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart the worker
+
+- name: Start the worker now and at boot
+  ansible.builtin.systemd_service:
+    name: fleet-worker
+    enabled: true
+    state: started
+    daemon_reload: true

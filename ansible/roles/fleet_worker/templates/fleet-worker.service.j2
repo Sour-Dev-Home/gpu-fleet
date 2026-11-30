@@ -1,0 +1,46 @@
+# {{ ansible_managed }}
+# A homelab worker (ADR 0036, Q137). systemd does on a VM what KEDA does in Kubernetes: it keeps a worker running.
+[Unit]
+Description=gpu-fleet worker ({{ inventory_hostname }})
+Wants=network-online.target
+After=network-online.target nftables.service
+# A worker that fails at every start (a revoked token exits 1) stops after 5 tries in 10 minutes, rather than
+# asking the broker forever; `systemctl status fleet-worker` then shows it failed.
+StartLimitIntervalSec=600
+StartLimitBurst=5
+
+[Service]
+Type=exec
+User={{ fleet_worker_user }}
+Group={{ fleet_worker_user }}
+EnvironmentFile=/etc/fleet-worker/env
+ExecStart={{ fleet_worker_home }}/venv/bin/fleet-worker
+Restart=on-failure
+RestartSec=30
+StateDirectory=fleet-worker
+Environment=HOME=/var/lib/fleet-worker
+MemoryMax=512M
+
+# Hardening: a read-only system, no privileges to gain, no devices, only network sockets.
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+ProtectProc=invisible
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
