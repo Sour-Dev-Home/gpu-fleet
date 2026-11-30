@@ -18,6 +18,7 @@
 - [x] 6. Cloud Run job backend (ADR 0033), CPU first: Google refused L4 quota; federation to AWS was done in phase 4.
       6b (later, once quota is granted): the model in the job (the weights: image, volume or pulled at start), then GPU
 - [x] 7. Kubernetes: KEDA-scaled workers on kind, then on GKE Autopilot created per session (ADR 0034, ADR 0035)
-- [ ] 8. Ansible roles deploying workers to homelab VMs (from WSL)
+- [x] 8. Ansible roles deploying workers to homelab VMs (from WSL): two Proxmox VMs by Terraform, configured by
+      Ansible (ADR 0036)
 - [ ] 9. Progress view, then Metaphor #1013's real run through the fleet
 - [ ] 10. Contributor mode: tokens, trust rules, docs; close the "before phase 10" items in docs/security.md

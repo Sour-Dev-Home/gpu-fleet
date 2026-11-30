@@ -236,6 +236,22 @@ checked by mutation testing.
   gives the cluster database access and bypasses the broker) (Q117). [0034](adr/0034-kubernetes-workers-scaled-by-keda.md)
 - **Which GKE release channel?** Chosen: Stable (Kubernetes 1.35), because KEDA 2.21 is tested on 1.34-1.36 and Regular
   was already on 1.37. Rejected: Regular for its newer features (Q120). [0035](adr/0035-gke-autopilot-per-session.md)
+- **Where do the always-on workers run?** Chosen: two small VMs (1 GB, 1 vCPU) on the maintainer's Proxmox host,
+  created by Terraform (bpg/proxmox, API only) after one VM by hand. Rejected: Hyper-V on the desktop (it competes
+  with daily work) (Q123, Q127, Q128). [0036](adr/0036-homelab-workers-on-proxmox.md)
+- **How much can the Proxmox token do?** Chosen: a privilege-separated token for a `terraform@pve` user, with a
+  custom role on one pool, two storages and the bridge, no Sys.Modify, and an expiry of one year. The VMs are proven
+  by a live apply with no 403 (Q131). [0036](adr/0036-homelab-workers-on-proxmox.md)
+- **How do the workers get onto the VMs?** Chosen: Ansible from WSL. The pip package goes in a venv, under a
+  hardened systemd unit, from the attested release wheel pinned by SHA-256 with hash-pinned dependencies. The unit
+  uses Restart=on-failure with a start limit (5 in 10 minutes). The inventory comes from Terraform's output, never a
+  file (Q124, Q136-Q138). [0036](adr/0036-homelab-workers-on-proxmox.md)
+- **What may reach the VMs?** Chosen: nftables (`inet`), inbound traffic dropped except SSH and ping from the LAN
+  over IPv4, and a guard that refuses to apply the rules from outside that LAN (Q130).
+  [0036](adr/0036-homelab-workers-on-proxmox.md)
+- **Which token, and where does it live?** Chosen: their own named `homelab` token (open clearance), read from the
+  vault at run time into one root-only 0600 file. No Ansible Vault file is committed (Q125, Q139).
+  [0036](adr/0036-homelab-workers-on-proxmox.md)
 
 ## Tooling
 

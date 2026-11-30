@@ -400,3 +400,58 @@ skipped at the maintainer's request. Worth revisiting in phase 7.
 - the phase 6 revisit, Cloud Run Job or Kubernetes (not known; taught: serverless by default, a cluster for control)
 
 Worth revisiting: who can see what, the token roles and Terraform's state boundary.
+
+## Phase 8: Ansible configures workers on homelab VMs (2026-11-30)
+
+**Built:** ADR 0036.
+- `infra/homelab`: two Debian 13 VMs on the maintainer's Proxmox host (bpg/proxmox, API only), created from a
+  cloud image with cloud-init: the fleet key, no password, a static address. A token scoped to one pool
+  (`bootstrap.sh`), with no host-level rights. `scripts/tf-homelab.ps1` keeps the endpoint and addresses in the
+  vault.
+- `ansible/`: three roles. `base` installs packages and sets up security updates (with reboots). `firewall` sets
+  nftables: inbound traffic dropped except SSH and ping from the LAN, and a guard that refuses to run from outside
+  the LAN. `fleet_worker` installs the attested wheel by SHA-256 with hash-pinned dependencies, plus a hardened
+  systemd unit with a start limit and the token in a root-only env file.
+- `scripts/ansible-fleet.ps1` passes Terraform's addresses, the broker URL and two vault values into WSL for one
+  run. A dynamic inventory reads them, so no host list is committed. A CI job runs the syntax check, the inventory
+  and ansible-lint at the production profile.
+- The workers have their own `homelab` token with open clearance (Q139).
+
+**Learned:**
+- Ansible describes a state, not steps: a second run that reports `changed=0` proves every task checks before it
+  acts. A task that is always "changed" hides real drift and fires handlers every run.
+- Handlers run once, at the end, in the order they are defined. "Clear a hit start limit" comes before "Restart",
+  because systemd refuses a start after 5 failures in 10 minutes.
+- Check mode can only simulate one step at a time: on a fresh host it cannot start a service whose package it
+  never really installed. It is for spotting drift on built hosts; a new host is proven by the real run, twice.
+- An unset value is still a choice; someone else makes it. With no nameserver, Proxmox handed the VMs the host's
+  Tailscale resolver, which only the tailnet can reach.
+- Hardening turns hidden assumptions into errors: under `ProtectSystem=strict`, a relative `results` directory in
+  `/` failed at once instead of quietly writing somewhere odd.
+
+**Surprises (each found on the real hosts, after the text-only tests passed):**
+- The cloud image ships with empty apt lists, and a refresh inside the install task does not run in `--check`.
+- apt with an unreachable resolver hung for over 15 minutes instead of failing. The fix is a `getent` check and a
+  task timeout.
+- `wsl.exe -e bash` is not a login shell, so pipx's `~/.local/bin` is not on PATH (caught in review).
+- Git Bash rewrites `x=/path` arguments into Windows paths; `MSYS_NO_PATHCONV=1` turns that off.
+- A saved `tfplan` holds sensitive inputs (the Proxmox token) in plain text, so it is deleted right after the apply.
+
+**Numbers:**
+- Terraform: 8-9 s per VM to create or replace; the DNS fix rebuilt both in under 20 s.
+- Ansible: the first converge was 16 changes per host, and the second was `changed=0`.
+- End to end: 6 echo jobs queued on the live broker, all completed by the homelab workers (5 and 1) within
+  about 2 s. All six showed "result already stored", because the inputs matched an earlier run's (content
+  addressing).
+- Cost: $0 in cloud. The VMs use 1 GB of RAM and 1 vCPU each on hardware already running.
+
+**Checkpoint (2026-11-30):** four questions, none known; each was taught:
+- why `changed=0` matters, and what an always-changed task costs
+- an unset value filled in for you (the DNS here; the default VPC and security group in AWS)
+- the handler order after a start-limit hit
+- the token's path from the vault to the worker, and where it lands on disk (only `/etc/fleet-worker/env`, root 0600)
+
+A short recheck (two questions) was also not known.
+
+Worth revisiting: idempotency and handlers, and the token's path. Repeat both as a short drill at the start of
+phase 9.
