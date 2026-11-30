@@ -51,13 +51,22 @@ walkthrough on 2026-11-29 found:
   and S3. Private nodes would need Cloud NAT (about $0.0014 per VM-hour plus $0.045 per GB) for no gain while
   nothing listens on the nodes. Autopilot blocks SSH to its nodes.
 - **A forgotten cluster keeps billing,** and the kill switch does not stop it: it removes the broker's public
-  invoker, but KEDA's own pods keep running (very roughly $1 a day). The session script ends with the destroy.
+  invoker, but KEDA's own pods keep running: three pods at 100m and 100Mi each, about $0.015 an hour (about
+  $0.36 a day, $11 a month). `scripts/gke-up.ps1` ends with the destroy, and says the cluster still bills when it
+  stops before it.
 - **Logs and metrics are Autopilot's defaults.** A session's worker logs are megabytes, inside Cloud Logging's free
   50 GiB a month, and Managed Prometheus collects nothing billable without PodMonitoring resources.
-- **Still to do for the GKE run** (k8s/README "Before GKE Autopilot"):
-  - KEDA with access to its own Secret only, and the scaler token in a ClusterTriggerAuthentication
-  - Spot pods
-  - the session script refuses a worker image that is not pinned by digest (no Binary Authorization)
+- **The session (`k8s/gke`, `scripts/gke-up.ps1`):** the cluster's own tokens, `gke` and `gke-scaler` (Q122), so it
+  is revoked without touching kind; Spot pods; the worker image fleet-job runs, pinned by digest (there is no Binary
+  Authorization); KEDA's chart and images pinned by digest.
+- **What KEDA can still read (accepted).** KEDA is installed with `permissions.operator.restrict.secret=true`, and the
+  scaler token is in its own namespace, read through a ClusterTriggerAuthentication. That stops KEDA's code reading
+  any other Secret and removes its list and watch on Secrets. Its RBAC still allows a GET on any object by name,
+  cluster-wide, and it can create Jobs, so a compromised KEDA could still reach the workers' token. Accepted: the
+  cluster has one tenant, lives for a session, and that token is open-clearance only.
+- **The ClusterTriggerAuthentication is usable from any namespace (accepted).** Anyone who can create a ScaledJob
+  could point it at their own URL and receive the scaler token. Only the maintainer can create anything here, and
+  the token reads `GET /queue` and nothing else.
 
 ## Alternatives considered
 - **Regular channel (1.37):** newer features (the default compute class, scale-to-zero), but outside KEDA's tested

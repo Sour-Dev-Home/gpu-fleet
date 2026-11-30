@@ -47,12 +47,20 @@ running.
 - **Revoking the cluster:** remove its two registry entries and roll the broker (docs/secrets.md). Its workers then
   get 401 and exit, and KEDA's polls fail, so no new pods start.
 
-## Before GKE Autopilot (infra-reviewer notes, 2026-11-29)
-- **Least privilege for KEDA:** the Helm chart's operator can read Secrets in every namespace, including
-  `fleet-worker-token`. On GKE, install with `permissions.operator.restrict.secret=true` and move the scaler token to
-  a ClusterTriggerAuthentication whose Secret lives in the `keda` namespace.
-- **Spot:** add the nodeSelector `cloud.google.com/gke-spot: "true"` (ADR 0034).
+## GKE Autopilot (`k8s/gke`, `scripts/gke-up.ps1`)
+The overlay is `k8s/worker` with three changes, and `gke-up.ps1` runs a session end to end and destroys the
+cluster at the end (`-KeepCluster` to keep it; it bills while it exists). The cluster has its own tokens, `gke` and
+`gke-scaler` (Q122), so it can be revoked without touching kind.
+- **Least privilege for KEDA:** the chart's operator otherwise lists and reads Secrets in every namespace, including
+  `fleet-worker-token`. KEDA is installed with `permissions.operator.restrict.secret=true`, and the scaler token is
+  read through a ClusterTriggerAuthentication whose Secret lives in the `keda` namespace. KEDA's code then reads
+  no other Secret and cannot list them; its RBAC still allows a GET by name (accepted in ADR 0035).
+- **Spot:** the nodeSelector `cloud.google.com/gke-spot: "true"` (ADR 0034), with a 25 s grace period inside Spot's
+  reclaim notice. A reclaimed worker's lease expires and the job goes to the next one.
+- **Image:** the one `fleet-job` runs, pinned by digest; the script refuses anything else.
+
+Notes kept from the review before GKE (2026-11-29):
 - **Size:** 100m / 128Mi is above Autopilot's minimums. Without bursting, Autopilot sets limits equal to requests, so
   measure the worker's memory on kind first. Three pods for an hour cost about 1.5 cents.
-- **Always-on cost:** KEDA's own pods bill while the cluster exists (roughly $7-11 a month), which is one more reason
+- **Always-on cost:** KEDA's own pods bill while the cluster exists (about $0.015 an hour, $11 a month; ADR 0035), which is one more reason
   to create the cluster per session and destroy it afterwards.
