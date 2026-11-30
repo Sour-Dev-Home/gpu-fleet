@@ -1,0 +1,12 @@
+# Workers as a KEDA ScaledJob (ADR 0034). Rendered with `kubectl kustomize k8s/worker`; the run script fills in
+# ${FLEET_BROKER_URL} (a live URL, never committed) and ${FLEET_WORKER_IMAGE} before `kubectl apply -f -`.
+# Not here, made by the run script from the vault: the Secrets fleet-worker-token and fleet-scaler-token, and the
+# ConfigMap fleet-worker (FLEET_BROKER_URL, FLEET_RESULTS_HOST).
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: fleet
+resources:
+  - namespace.yaml
+  - trigger-auth.yaml
+  - networkpolicy.yaml
+  - scaledjob.yaml

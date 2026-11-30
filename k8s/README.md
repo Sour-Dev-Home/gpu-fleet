@@ -1,3 +1,51 @@
 # k8s
 
-Built in its phase: see docs/phases.md.
+Kubernetes as a worker backend (phase 7, [ADR 0034](../docs/adr/0034-kubernetes-workers-scaled-by-keda.md)). The
+broker stays on Cloud Run: pods are pull workers, like a volunteer's machine, each cluster with its own named token.
+
+```
+KEDA --GET /queue (scaler token, every 30 s)--> broker <--lease/heartbeat/complete (worker token)-- worker pods
+  \--creates up to 3 Jobs while claimable > 0 --------------------------------------------------------^
+```
+
+- `kind/cluster.yaml`: the local cluster, pinned to Kubernetes 1.36 by digest (KEDA 2.21 is tested on 1.34-1.36).
+- `worker/`: a kustomization with the `fleet` namespace (restricted Pod Security), the TriggerAuthentication and the
+  ScaledJob. Render it with `kubectl kustomize k8s/worker`.
+
+## What is not in git
+The broker URL is live, so the ScaledJob holds `${FLEET_BROKER_URL}` and `${FLEET_WORKER_IMAGE}`, and the run script
+fills them in before `kubectl apply -f -`. The run script also makes these from the vault, passing the tokens through
+stdin, never on a command line:
+- the Secret `fleet-worker-token`: the cluster's worker token (`kind`, cleared for `open`)
+- the Secret `fleet-scaler-token`: its scaler token (`kind-scaler`, role `scaler`), read by KEDA only
+- the ConfigMap `fleet-worker`: `FLEET_BROKER_URL` and `FLEET_RESULTS_HOST`
+
+The run script is a session script for now (phase 7's hands-on). It is committed under `scripts/` when phase 7
+closes, with its own infra review. Its order matters: the namespace, then the Secrets and ConfigMap, then the
+ScaledJob. A pod without its Secret waits in CreateContainerConfigError, and KEDA counts it as running.
+
+## Behaviour
+- **Scaling:** every 30 s, with the `accurate` strategy, KEDA starts about `ceil(claimable / 5)` Jobs, never more
+  than 3 running. `claimable` counts only jobs a worker running `echo-v1` / `echo` could lease now, within the
+  scaler token's clearance. It already leaves out leased jobs, so the default strategy, which also subtracts the
+  running Jobs, would count the busy workers twice.
+- **Changes:** `rollout: gradual`. Re-applying the ScaledJob, for example with a new image, keeps running Jobs. The
+  default would delete them mid-job.
+- **Network:** a NetworkPolicy allows only DNS and TCP 443 out (the broker and S3), and nothing in.
+- **No writable `/results`:** the root filesystem is read-only on purpose. A worker that got a lease without
+  presigned URLs (a broker misconfiguration) fails loudly instead of writing results into a pod that vanishes.
+- **Exits:** a worker exits 60 s after its last lease (plus one poll back-off). It stops claiming after 50 minutes,
+  and Kubernetes kills it at 60 (`activeDeadlineSeconds`), the bound for a hung worker. `backoffLimit: 0`: retries
+  belong to the broker's lease and attempt limit, not to Kubernetes.
+- **Revoking the cluster:** remove its two registry entries and roll the broker (docs/secrets.md). Its workers then
+  get 401 and exit, and KEDA's polls fail, so no new pods start.
+
+## Before GKE Autopilot (infra-reviewer notes, 2026-11-29)
+- **Least privilege for KEDA:** the Helm chart's operator can read Secrets in every namespace, including
+  `fleet-worker-token`. On GKE, install with `permissions.operator.restrict.secret=true` and move the scaler token to
+  a ClusterTriggerAuthentication whose Secret lives in the `keda` namespace.
+- **Spot:** add the nodeSelector `cloud.google.com/gke-spot: "true"` (ADR 0034).
+- **Size:** 100m / 128Mi is above Autopilot's minimums. Without bursting, Autopilot sets limits equal to requests, so
+  measure the worker's memory on kind first. Three pods for an hour cost about 1.5 cents.
+- **Always-on cost:** KEDA's own pods bill while the cluster exists (roughly $7-11 a month), which is one more reason
+  to create the cluster per session and destroy it afterwards.

@@ -1,0 +1,12 @@
+# How KEDA authenticates to GET /queue: the scaler token (role "scaler", ADR 0034), sent as a bearer token.
+# A namespaced TriggerAuthentication reads its Secret from its own namespace. Only KEDA reads this Secret: the worker
+# pods never mount it, so a worker cannot read the queue and the scaler cannot lease.
+apiVersion: keda.sh/v1alpha1
+kind: TriggerAuthentication
+metadata:
+  name: fleet-scaler
+spec:
+  secretTargetRef:
+    - parameter: token
+      name: fleet-scaler-token
+      key: token

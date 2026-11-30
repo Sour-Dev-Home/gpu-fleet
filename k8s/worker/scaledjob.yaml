@@ -1,0 +1,78 @@
+# KEDA starts worker Jobs while the broker has claimable jobs (Q117), checked every 30 s.
+# Each worker drains the queue and exits on its own idle exit, so no pod is killed mid-job by a scale-down.
+apiVersion: keda.sh/v1alpha1
+kind: ScaledJob
+metadata:
+  name: fleet-worker
+spec:
+  pollingInterval: 30
+  maxReplicaCount: 3
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  # "accurate": for a count that leaves out work already taken, as `claimable` leaves out leased jobs. The default
+  # strategy subtracts the running Jobs again: 1 busy worker and 5 claimable would start no one.
+  scalingStrategy:
+    strategy: accurate
+  # On a change to this ScaledJob (a new image), keep running Jobs: the default deletes them, killing jobs mid-run.
+  rollout:
+    strategy: gradual
+  jobTargetRef:
+    # 0: a failed worker is not restarted by Kubernetes. Its lease expires and the broker hands the job to the
+    # next worker, which counts the attempt (the broker owns retries, as with fleet-job, ADR 0033).
+    backoffLimit: 0
+    # The bound for a hung worker, which neither exit catches (Q109): kill it after an hour.
+    activeDeadlineSeconds: 3600
+    template:
+      metadata:
+        labels:
+          app: fleet-worker
+      spec:
+        restartPolicy: Never
+        automountServiceAccountToken: false # the worker never talks to the Kubernetes API
+        securityContext:
+          runAsNonRoot: true
+          runAsUser: 10001 # the image's USER (worker/Dockerfile); stated, so a named USER cannot break the start
+          runAsGroup: 10001
+          seccompProfile: { type: RuntimeDefault }
+        containers:
+          - name: worker
+            image: ${FLEET_WORKER_IMAGE}
+            imagePullPolicy: IfNotPresent # kind: the image is loaded into the node, never pulled
+            envFrom:
+              - configMapRef:
+                  name: fleet-worker # FLEET_BROKER_URL, FLEET_RESULTS_HOST
+            env:
+              - name: FLEET_WORKER_TOKEN
+                valueFrom:
+                  secretKeyRef:
+                    name: fleet-worker-token
+                    key: token
+              - name: FLEET_RUNNER
+                value: echo
+              - name: FLEET_IDLE_EXIT
+                value: 60s
+              - name: FLEET_STOP_CLAIMING_AFTER
+                value: 50m # before activeDeadlineSeconds, so a busy worker finishes its job and exits on its own
+              - name: FLEET_WORKER_ID
+                valueFrom:
+                  fieldRef:
+                    fieldPath: metadata.name
+            resources:
+              requests: { cpu: 100m, memory: 128Mi }
+              limits: { cpu: 500m, memory: 256Mi }
+            securityContext:
+              allowPrivilegeEscalation: false
+              readOnlyRootFilesystem: true
+              capabilities: { drop: [ALL] }
+  triggers:
+    - type: metrics-api
+      authenticationRef:
+        name: fleet-scaler
+      metadata:
+        # Must name what the worker runs: the echo runner's prompt version and model (worker cli.py).
+        url: "${FLEET_BROKER_URL}/queue?capability=echo-v1&model=echo"
+        format: json
+        valueLocation: claimable
+        targetValue: "5" # one worker per 5 waiting jobs, at most 3
+        activationTargetValue: "0" # above 0 claimable: start a worker
+        authMode: bearer
