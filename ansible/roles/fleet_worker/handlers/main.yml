@@ -13,3 +13,7 @@
     state: restarted
     daemon_reload: true
   listen: Restart the worker
+  register: fleet_worker_restart # no unit yet on a fresh VM in --check: only that is let through, only then
+  failed_when:
+    - fleet_worker_restart is failed
+    - not (ansible_check_mode and 'Could not find the requested service' in (fleet_worker_restart.msg | default('')))

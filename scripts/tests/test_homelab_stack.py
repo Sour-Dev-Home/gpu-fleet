@@ -141,6 +141,13 @@ def test_cloud_init_sets_the_key_and_no_password():
     assert "password" not in account
 
 
+def test_the_disk_is_left_out_of_backups_and_cloud_init_is_pinned():
+    assert "backup = false" in block(
+        VM, "disk {"
+    )  # cattle; and the disk holds the token's env file
+    assert 'interface    = "ide2"' in block(VM, "initialization {")
+
+
 def test_cloud_init_gives_the_static_address_a_dns_server():
     # Without it the VMs could not resolve the mirrors and the first apt refresh hung (2026-11-30).
     assert "servers = [var.ipv4_gateway]" in block(VM, "dns {")
@@ -196,6 +203,31 @@ def test_the_token_is_privilege_separated_and_granted_too():
 
 def test_bootstrap_stops_on_errors():
     assert "set -euo pipefail" in BOOTSTRAP
+
+
+RENEW = (STACK / "cert-renew.sh").read_text(encoding="utf-8")
+
+
+def test_cert_renewal_runs_weekly_and_restarts_only_on_a_new_cert():
+    assert "set -euo pipefail" in RENEW
+    assert "OnCalendar=weekly" in RENEW and "Persistent=true" in RENEW
+    # pveproxy restarts only when the certificate changed.
+    assert RENEW.index('if [[ $new == "$(cat "$DIR/installed.sha256"') < RENEW.index(
+        "pvenode cert set"
+    )
+    assert 'install -d -m 0700 "$DIR"' in RENEW  # the private key's directory is root-only
+    # A mismatched pair would stop pveproxy at the restart: checked first.
+    assert RENEW.index("openssl pkey -pubout") < RENEW.index("pvenode cert set")
+    # Installs from the file itself, never $0 (through a pipe, $0 is bash).
+    assert 'install -m 0755 "$src" "$TARGET"' in RENEW and '"$0" "$TARGET"' not in RENEW
+    assert not re.search(
+        r"[a-z0-9-]+\.ts\.net\b", RENEW.replace("*.ts.net", "")
+    )  # no tailnet name committed
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+def test_cert_renewal_parses():
+    subprocess.run(["bash", "-n", "cert-renew.sh"], check=True, timeout=30, cwd=STACK)
 
 
 @pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")

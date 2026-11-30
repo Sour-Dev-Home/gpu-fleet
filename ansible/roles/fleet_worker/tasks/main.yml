@@ -98,3 +98,8 @@
     enabled: true
     state: started
     daemon_reload: true
+  # On a fresh VM, --check never really writes the unit. Only that error, and only in check mode, is let through.
+  register: fleet_worker_service
+  failed_when:
+    - fleet_worker_service is failed
+    - not (ansible_check_mode and 'Could not find the requested service' in (fleet_worker_service.msg | default('')))

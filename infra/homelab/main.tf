@@ -46,11 +46,15 @@ resource "proxmox_virtual_environment_vm" "worker" {
     interface    = "scsi0"
     size         = 8
     discard      = "on"
+    # The VMs are cattle: Terraform and Ansible rebuild one in under a minute, so a Proxmox backup job would only
+    # copy an OS image (and the token's env file) to backup storage.
+    backup = false
   }
   boot_order = ["scsi0"]
 
   initialization {
     datastore_id = var.datastore_id
+    interface    = "ide2" # pinned, so a provider default change cannot move the cloud-init drive
 
     ip_config {
       ipv4 {

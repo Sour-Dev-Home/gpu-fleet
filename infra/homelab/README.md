@@ -14,6 +14,9 @@ Terraform creates them over the Proxmox API; Ansible (`ansible/`) configures the
    - `TF_VAR_ipv4_addresses`: `["<a>/24","<b>/24"]`, two free addresses outside the router's DHCP range
    - `TF_VAR_ipv4_gateway`: the router
 4. In WSL Debian: `ssh-keygen -t ed25519 -f ~/.ssh/fleet_ed25519 -C fleet` (with a passphrase).
+5. Copy `cert-renew.sh` to the Proxmox host and run `bash cert-renew.sh --install` as root. A weekly timer keeps
+   the Tailscale certificate on pveproxy fresh, since it expires after 90 days. Check it with
+   `systemctl list-timers fleet-tailscale-cert.timer`.
 
 ## Each change
 ```powershell
