@@ -22,6 +22,9 @@ resource "google_project_iam_member" "nodes" {
   member  = "serviceAccount:${google_service_account.nodes.email}"
 }
 
+# Accepted finding (ADR 0035, Q121): "no master authorized networks". There is no IP endpoint to put an allowlist
+# on (ip_endpoints_config.enabled = false); the only way in is the DNS endpoint, where IAM checks every request.
+#trivy:ignore:GCP-0061
 resource "google_container_cluster" "fleet" {
   name     = var.cluster_name
   location = var.region # regional: Autopilot clusters always are
