@@ -55,6 +55,9 @@ jobs:
         run: tflint --recursive --config "$PWD/.tflint.hcl" --format compact
       - name: Trivy config scan (Terraform, Dockerfiles, Kubernetes)
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        env:
+          # Trivy reads this itself; the one per-file exception (the e2e target runs systemd as root) is in it.
+          TRIVY_IGNOREFILE: .trivyignore.yaml
         with:
           version: v0.76.2
           scan-type: config
@@ -115,7 +118,7 @@ jobs:
           ansible-playbook site.yml --syntax-check
           ansible-lint --offline --profile production site.yml roles
 
-  # The playbook for real: site.yml twice against a Debian 13 container running systemd (ADR 0036). Three bugs on
+  # The playbook for real: site.yml twice against a Debian 13 container running systemd (ADR 0037). Three bugs on
   # the real VMs passed every text-only test (PRs #74-#76: empty apt lists, a read-only results dir, a missing
   # python3-packaging). Needs the network: apt, PyPI and the worker wheel on GitHub releases.
   ansible-e2e:
