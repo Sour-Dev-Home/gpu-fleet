@@ -329,3 +329,55 @@ def test_new_host_keys_are_accepted_changed_ones_refused():
     assert "StrictHostKeyChecking=accept-new" in cfg
     assert "host_key_checking = False" not in cfg
     assert "interpreter_python = /usr/bin/python3" in cfg
+
+
+# --- the end-to-end job: the real playbook, twice, on a Debian 13 systemd target ---
+
+E2E = read("ci/e2e.sh")
+TARGET = read("ci/target.Dockerfile")
+CI = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+E2E_JOB = CI[CI.index("\n  ansible-e2e:") :]
+
+
+def test_the_e2e_job_runs_the_real_files_with_pinned_actions():
+    assert "bash ansible/ci/e2e.sh" in E2E_JOB
+    assert "pip install --require-hashes -r .github/ci/ansible-requirements.txt" in E2E_JOB
+    assert E2E_JOB.count("persist-credentials: false") == 1
+    assert "contents: read" in E2E_JOB
+    assert not re.search(r"uses: [^@\s]+@(?![0-9a-f]{40}\b)", E2E_JOB)  # every action by full SHA
+    # The inventory script rejects loopback: the target is reached on its bridge address.
+    assert "127.0.0.1" not in E2E_JOB and "FLEET_HOMELAB_WORKERS=" in E2E_JOB
+    assert "--privileged" in E2E_JOB  # systemd as PID 1, nftables: see the comment in the job
+
+
+def test_the_e2e_target_is_debian_13_with_systemd_and_a_pinned_digest():
+    assert re.search(r"^FROM debian:trixie@sha256:[0-9a-f]{64}$", TARGET, re.MULTILINE)
+    for pkg in ("systemd", "systemd-sysv", "openssh-server", "python3", "sudo"):
+        assert pkg in TARGET
+    assert 'CMD ["/sbin/init"]' in TARGET
+    assert "NOPASSWD:ALL" in TARGET
+    assert (
+        "ssh-ed25519" not in TARGET and "PRIVATE KEY" not in TARGET
+    )  # the key arrives at run time
+
+
+def test_the_e2e_runs_the_playbook_twice_and_judges_each_run():
+    assert E2E.count("ansible-playbook site.yml") == 1 and E2E.count("\nplay\n") == 2
+    assert "unreachable=0 +failed=0 " in E2E  # run 1: failed=0
+    assert "changed=0 +unreachable=0 +failed=0 " in E2E  # run 2: nothing changed
+    assert E2E.index("changed=0 +unreachable=0") > E2E.index("run 2")
+
+
+def test_the_e2e_checks_the_worker_stays_up_after_the_second_run():
+    assert "sleep 15" in E2E and E2E.index("sleep 15") > E2E.index("run 2")
+    assert "grep -qx 'ActiveState=active'" in E2E and "grep -qx 'NRestarts=0'" in E2E
+    assert "grep -q 'worker started'" in E2E and "journalctl -u fleet-worker" in E2E
+
+
+def test_the_e2e_uses_only_dummy_inputs_and_the_maintainers_config():
+    assert 'export ANSIBLE_CONFIG="$PWD/ansible.cfg"' in E2E
+    assert (
+        "https://broker.invalid" in E2E
+    )  # the worker backs off and retries (TransientError), it does not exit
+    assert "set -euo pipefail" in E2E
+    assert not re.search(r"\b(?:\d{1,3}\.){3}\d{1,3}\b", E2E + TARGET)
