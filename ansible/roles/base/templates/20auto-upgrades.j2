@@ -1,0 +1,7 @@
+# {{ ansible_managed }}
+APT::Periodic::Update-Package-Lists "1";
+APT::Periodic::Unattended-Upgrade "1";
+// A kernel fix only takes effect after a reboot. Jobs are leased and idempotent, so a reboot costs at most one
+// job's work, which the broker hands out again.
+Unattended-Upgrade::Automatic-Reboot "true";
+Unattended-Upgrade::Automatic-Reboot-Time "04:30";

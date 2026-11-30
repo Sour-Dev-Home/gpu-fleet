@@ -1,0 +1,10 @@
+---
+# The homelab workers (ADR 0036): `base` and `firewall` first, so the worker never runs on an unpatched or open VM.
+# Run twice: the second run must report changed=0.
+- name: Homelab workers
+  hosts: homelab
+  become: true
+  roles:
+    - base
+    - firewall
+    - fleet_worker

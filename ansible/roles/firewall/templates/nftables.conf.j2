@@ -1,0 +1,29 @@
+#!/usr/sbin/nft -f
+# {{ ansible_managed }}
+# Inbound: SSH from the LAN over IPv4 only; nothing else starts a connection to a worker (ADR 0036, Q130).
+# One `inet` table filters IPv4 and IPv6 together, so IPv6 (taken from the router's announcements) is not a gap.
+flush ruleset
+
+table inet filter {
+  chain input {
+    type filter hook input priority filter; policy drop;
+
+    iif "lo" accept
+    ct state established,related accept
+    ct state invalid drop
+
+    ip saddr {{ firewall_lan_cidr }} tcp dport 22 accept
+    ip saddr {{ firewall_lan_cidr }} icmp type echo-request accept
+
+    # IPv6 needs ICMPv6 neighbour discovery to work at all; SSH over IPv6 stays closed.
+    icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert, nd-router-advert, packet-too-big, destination-unreachable, time-exceeded, parameter-problem } accept
+  }
+
+  chain forward {
+    type filter hook forward priority filter; policy drop;
+  }
+
+  chain output {
+    type filter hook output priority filter; policy accept;
+  }
+}

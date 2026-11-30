@@ -1,0 +1,17 @@
+---
+# The worker release (Q136). To bump it: `gh attestation verify <wheel> -R Sour-Dev-Home/gpu-fleet`, then
+# `sha256sum <wheel>` for the hash, and re-export files/requirements.txt from worker/uv.lock at that tag:
+#   uv export --frozen --no-dev --no-emit-project --no-header --format requirements-txt
+fleet_worker_version: "0.0.2"
+fleet_worker_wheel: "fleet_worker-{{ fleet_worker_version }}-py3-none-any.whl"
+fleet_worker_wheel_url: "https://github.com/Sour-Dev-Home/gpu-fleet/releases/download/worker-v{{ fleet_worker_version }}/{{ fleet_worker_wheel }}"
+fleet_worker_wheel_sha256: "3febec0196efab7d01a0c2742d1cca2982a53b6e84064021ec1971ac06e28bd3"
+
+fleet_worker_user: fleet
+fleet_worker_home: /opt/fleet-worker
+fleet_worker_runner: echo
+
+# From the environment of the run (scripts/ansible-fleet.ps1), never from a file in the repository.
+fleet_worker_broker_url: "{{ lookup('ansible.builtin.env', 'FLEET_BROKER_URL') }}"
+fleet_worker_results_host: "{{ lookup('ansible.builtin.env', 'FLEET_RESULTS_HOST') }}"
+fleet_worker_token: "{{ lookup('ansible.builtin.env', 'FLEET_WORKER_TOKEN') }}"
