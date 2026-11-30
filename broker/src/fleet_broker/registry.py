@@ -7,6 +7,9 @@ logging in. The broker hashes the presented bearer token and compares it with ev
     {"tokens": [{"name": "pc", "sha256": "<64 hex>", "clearance": ["footage", "derived"]}]}
 
 `scripts/new-worker-token.ps1` makes the token and prints its entry.
+
+An entry may add `"role": "scaler"` (Q116): a token that can read `GET /queue` for its own clearance and do
+nothing else. KEDA uses one to scale Kubernetes workers. Without `role`, an entry is a worker.
 """
 
 import hashlib
@@ -21,6 +24,8 @@ DIGEST = re.compile(r"[0-9a-f]{64}")
 LEGACY_NAME = "default"
 MAX_ENTRIES = 64  # a sanity bound: every request is compared with every entry
 _ENTRY_KEYS = {"name", "sha256", "clearance"}
+WORKER, SCALER = "worker", "scaler"
+ROLES = frozenset({WORKER, SCALER})
 
 
 @dataclass(frozen=True)
@@ -28,6 +33,7 @@ class WorkerToken:
     name: str
     digest: bytes  # SHA-256 of the token, 32 bytes
     clearance: frozenset[str]
+    role: str = WORKER  # a scaler token reads GET /queue and nothing else
 
 
 def digest_of(token: str) -> bytes:
@@ -61,8 +67,10 @@ def parse_registry(raw: str, data_classes: Collection[str]) -> list[WorkerToken]
     entries: list[WorkerToken] = []
     for i, item in enumerate(items):
         where = f"worker token #{i}"
-        if not isinstance(item, dict) or set(item) != _ENTRY_KEYS:
-            raise ValueError(f"{where}: needs exactly name, sha256 and clearance")
+        if not isinstance(item, dict) or set(item) - {"role"} != _ENTRY_KEYS:
+            raise ValueError(
+                f"{where}: needs exactly name, sha256 and clearance (and optionally role)"
+            )
         name, digest, clearance = item["name"], item["sha256"], item["clearance"]
         if not isinstance(name, str) or not NAME.fullmatch(name):
             raise ValueError(f"{where}: name must match [a-z0-9-]{{1,32}}")
@@ -82,7 +90,10 @@ def parse_registry(raw: str, data_classes: Collection[str]) -> list[WorkerToken]
             raise ValueError(
                 f"{where}: clearance must be a non-empty subset of {sorted(data_classes)}"
             )
-        entries.append(WorkerToken(name, bytes.fromhex(digest), frozenset(clearance)))
+        role = item.get("role", WORKER)
+        if not isinstance(role, str) or role not in ROLES:
+            raise ValueError(f"{where}: role must be one of {sorted(ROLES)}")
+        entries.append(WorkerToken(name, bytes.fromhex(digest), frozenset(clearance), role))
     return entries
 
 
@@ -106,3 +117,8 @@ class Registry:
             if hmac.compare_digest(given, entry.digest) and well_formed:
                 found = entry
         return found
+
+    def is_worker(self, authorization: str) -> bool:
+        """A worker token, not a scaler: whose trace context the broker accepts (ADR 0018)."""
+        entry = self.identify(authorization)
+        return entry is not None and entry.role == WORKER

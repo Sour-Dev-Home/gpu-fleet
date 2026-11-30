@@ -3,6 +3,10 @@ Makes one named worker token for the broker's token registry (ADR 0029, docs/sec
 
   ./scripts/new-worker-token.ps1 -Name pc -Clearance footage,derived,open
   ./scripts/new-worker-token.ps1 -Name colab -Clearance open
+  ./scripts/new-worker-token.ps1 -Name kind-scaler -Clearance open -Role scaler
+
+`-Role scaler` (Q116) makes a token that can only read GET /queue, counted with its clearance: KEDA uses one to
+scale Kubernetes workers. The entry then carries "role": "scaler"; a worker entry carries no role.
 
 It generates 32 random bytes (43 URL-safe characters), stores the token in the local `fleet` vault as
 FLEET_WORKER_TOKEN_<NAME> (upper case, "-" becomes "_"), and prints ONLY the registry entry: the name, the
@@ -16,7 +20,8 @@ It refuses to overwrite an existing vault entry: a second token for the same nam
 #>
 param(
   [Parameter(Mandatory)][ValidatePattern('^[a-z0-9-]{1,32}$')][string]$Name,
-  [Parameter(Mandatory)][ValidateSet('footage', 'derived', 'open')][string[]]$Clearance
+  [Parameter(Mandatory)][ValidateSet('footage', 'derived', 'open')][string[]]$Clearance,
+  [ValidateSet('worker', 'scaler')][string]$Role = 'worker'
 )
 $ErrorActionPreference = 'Stop'
 
@@ -39,5 +44,7 @@ try {
 $token = $null
 
 # Order and spelling as the broker's registry documents them; -Compress: one line, easy to paste.
-[ordered]@{ name = $Name; sha256 = $digest; clearance = @($Clearance | Select-Object -Unique) } | ConvertTo-Json -Compress
+$entry = [ordered]@{ name = $Name; sha256 = $digest; clearance = @($Clearance | Select-Object -Unique) }
+if ($Role -ne 'worker') { $entry.role = $Role }
+$entry | ConvertTo-Json -Compress
 [Console]::Error.WriteLine("Stored the token as $secretName in the fleet vault. Add the line above to the registry (docs/secrets.md).")

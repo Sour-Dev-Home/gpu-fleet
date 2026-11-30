@@ -78,3 +78,24 @@ def test_the_printed_entry_is_what_the_broker_accepts(tmp_path):
         json.dumps({"tokens": [json.loads(proc.stdout)]}), {"footage", "derived", "open"}
     )
     assert entry.name == "pc" and entry.clearance == {"open"}
+
+
+def test_a_scaler_entry_carries_its_role_and_a_worker_entry_none(tmp_path):
+    # Q116: `-Role scaler` makes a token that can read GET /queue and nothing else.
+    spec = importlib.util.spec_from_file_location(
+        "registry", ROOT / "broker" / "src" / "fleet_broker" / "registry.py"
+    )
+    registry = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(registry)
+    scaler, _ = run(tmp_path, "-Name kind-scaler -Clearance open -Role scaler")
+    worker, _ = run(tmp_path, "-Name kind -Clearance open")
+    assert scaler.returncode == 0 and worker.returncode == 0, scaler.stderr + worker.stderr
+    assert json.loads(scaler.stdout)["role"] == "scaler"
+    assert "role" not in json.loads(worker.stdout)  # the printed worker entry is unchanged
+    entries = registry.parse_registry(
+        json.dumps({"tokens": [json.loads(scaler.stdout), json.loads(worker.stdout)]}),
+        {"footage", "derived", "open"},
+    )
+    assert [e.role for e in entries] == ["scaler", "worker"]
+    bad, _ = run(tmp_path, "-Name x -Clearance open -Role admin")
+    assert bad.returncode != 0

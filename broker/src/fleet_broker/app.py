@@ -24,7 +24,7 @@ from contextlib import asynccontextmanager
 from typing import Annotated, Literal, get_args
 
 import psycopg
-from fastapi import Depends, FastAPI, Header, HTTPException, Path, Request, Response
+from fastapi import Depends, FastAPI, Header, HTTPException, Path, Query, Request, Response
 from fastapi.responses import JSONResponse
 from psycopg_pool import ConnectionPool
 from pydantic import BaseModel, ConfigDict, Field
@@ -35,7 +35,15 @@ from .bodylimit import BodyLimit
 from .claimability import Claimability
 from .oidc import OidcVerifier
 from .ratelimit import TokenBucket, retry_after
-from .registry import Registry, WorkerToken, digest_of, legacy_entries, parse_registry
+from .registry import (
+    SCALER,
+    WORKER,
+    Registry,
+    WorkerToken,
+    digest_of,
+    legacy_entries,
+    parse_registry,
+)
 from .s3 import ResultBucket
 from .store import (
     POOL_TIMEOUT,
@@ -153,15 +161,21 @@ def _bearer_checker(
 
 
 def _worker_checker(
-    registry: Registry, bucket: TokenBucket, on_limited: Callable[[str], None]
+    registry: Registry,
+    bucket: TokenBucket,
+    on_limited: Callable[[str], None],
+    role: str = WORKER,
 ) -> Callable[..., None]:
-    """Identify the worker token (ADR 0029) and leave its entry on the request: the route reads the
-    clearance from there, not from any global. 401 for no match, an unknown name never leaks."""
+    """Identify the registry token (ADR 0029) and leave its entry on the request: the route reads the
+    clearance from there, not from any global. 401 for no match, an unknown name never leaks.
+
+    `role`: a scaler token is refused on the worker routes and a worker token on GET /queue, with
+    the same 401 as an unknown token (Q116)."""
 
     def check(request: Request, authorization: Annotated[str, Header()] = "") -> None:
         entry = registry.identify(authorization)
-        if entry is None:
-            raise HTTPException(status_code=401, detail="bad or missing worker token")
+        if entry is None or entry.role != role:
+            raise HTTPException(status_code=401, detail=f"bad or missing {role} token")
         request.state.worker = entry
         telemetry.tag_span(entry.name)
         # After authentication, so strangers can't use up the workers' allowance.
@@ -369,6 +383,10 @@ def create_app(
     beats = TokenBucket(worker_rate, worker_burst, clock)
     worker = [Depends(_worker_checker(worker_registry, polls, metrics.limited))]
     heartbeater = [Depends(_worker_checker(worker_registry, beats, metrics.limited))]
+    # KEDA polls every 30 s; 1 a second with a burst of 10 is plenty, and a leaked scaler token can
+    # only spend this bucket, never the workers' (Q116).
+    reads = TokenBucket(1.0, 10, clock)
+    scaler = [Depends(_worker_checker(worker_registry, reads, metrics.limited, role=SCALER))]
     admin = [Depends(_bearer_checker(admin_tokens, "admin"))]
     flusher = [Depends(_flush_checker(admin_tokens, flush_oidc))]
 
@@ -403,6 +421,18 @@ def create_app(
         # No auth, so it must reveal nothing: no body, no version, no database status (ADR 0014).
         # Not /healthz: Cloud Run's front end reserves paths ending in "z" on run.app URLs (Q106).
         return Response(status_code=204)
+
+    @app.get("/queue", dependencies=scaler)
+    def queue(
+        request: Request,
+        s: Store,
+        capability: Annotated[list[Name], Query(min_length=1, max_length=MAX_LIST)],
+        model: Annotated[list[Name], Query(min_length=1, max_length=MAX_LIST)],
+    ) -> dict[str, int]:
+        """How many jobs a worker running these prompt versions and models could lease now (Q119).
+        The clearance is the scaler token's own: a scaler cannot ask about any other data class."""
+        who: WorkerToken = request.state.worker
+        return {"claimable": s.claimable(clock(), who.clearance, capability, model)}
 
     @app.post("/jobs", status_code=201, dependencies=admin)
     def add_job(job: NewJob, s: Store) -> None:
@@ -658,7 +688,7 @@ def _from_env() -> FastAPI | None:
     def tracing(a: FastAPI) -> Callable[[], None]:
         # The app's own registry decides who is a worker: no plaintext token is kept for this.
         stop_traces = telemetry.trace_app(
-            a, is_worker=lambda auth: a.state.worker_registry.identify(auth) is not None
+            a, is_worker=lambda auth: a.state.worker_registry.is_worker(auth)
         )
 
         def stop() -> None:  # on shutdown: the last spans, then the last log records
