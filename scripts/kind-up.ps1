@@ -131,12 +131,15 @@ try {
       Assert-Ok 'Reading the AWS login (run: aws login --profile fleet)'
       $env:AWS_ACCESS_KEY_ID, $env:AWS_SECRET_ACCESS_KEY, $env:AWS_SESSION_TOKEN =
         $aws.AccessKeyId, $aws.SecretAccessKey, $aws.SessionToken
+      # botocore pairs the env credentials with this; one left from an earlier session makes the fresh keys look
+      # expired ("refreshed credentials are still expired", a RuntimeError on the first S3 call).
+      Remove-Item env:AWS_CREDENTIAL_EXPIRATION -ErrorAction SilentlyContinue
       $aws = $null
       uv run --project broker fleet-enqueue --demo $Jobs --run $Run --data-class open --upload-inputs $bucket
       Assert-Ok 'fleet-enqueue'
     } finally {
       Remove-Item env:FLEET_BROKER_URL, env:FLEET_ADMIN_TOKEN, env:AWS_ACCESS_KEY_ID, env:AWS_SECRET_ACCESS_KEY, `
-        env:AWS_SESSION_TOKEN -ErrorAction SilentlyContinue
+        env:AWS_SESSION_TOKEN, env:AWS_CREDENTIAL_EXPIRATION -ErrorAction SilentlyContinue
     }
   }
   $start = Get-Date
