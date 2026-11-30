@@ -175,6 +175,20 @@ def test_handlers_run_even_when_a_later_task_fails():
     assert "force_handlers = True" in read("ansible.cfg")
 
 
+def test_package_lists_are_refreshed_first_even_in_check_mode():
+    # The cloud image has empty lists: without a refresh, --check (and a run that trusts a fresh-looking
+    # but empty cache) fails with "No package matching 'nftables' is available".
+    base = (ROLES / "base" / "tasks" / "main.yml").read_text(encoding="utf-8")
+    refresh = task(base, "Refresh the package lists")
+    assert "update_cache: true" in refresh
+    assert "check_mode: false" in refresh
+    assert "changed_when: false" in refresh
+    assert "cache_valid_time" not in re.sub(
+        r"#.*", "", base
+    )  # comments may explain it; no task may use it
+    assert base.index("Refresh the package lists") < base.index("Install the packages")
+
+
 def test_the_target_can_run_the_pip_module():
     assert "python3-packaging" in (ROLES / "base" / "tasks" / "main.yml").read_text(
         encoding="utf-8"

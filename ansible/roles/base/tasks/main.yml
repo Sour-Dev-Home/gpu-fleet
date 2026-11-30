@@ -1,4 +1,13 @@
 ---
+# Debian's cloud image ships with empty package lists. A refresh in its own task runs even in --check (it installs
+# nothing), and on every run: cache_valid_time could skip it when an empty list directory merely looks recent.
+# Refreshing the index is not a change to the host, so it never reports one and a re-run stays changed=0.
+- name: Refresh the package lists
+  ansible.builtin.apt:
+    update_cache: true
+  check_mode: false
+  changed_when: false
+
 - name: Install the packages every worker VM needs
   ansible.builtin.apt:
     name:
@@ -7,8 +16,6 @@
       - python3-venv
       - unattended-upgrades
     state: present
-    update_cache: true
-    cache_valid_time: 3600 # an apt update at most hourly, so a re-run stays changed=0
 
 - name: Turn on daily security updates
   ansible.builtin.template:
