@@ -59,6 +59,13 @@ resource "proxmox_virtual_environment_vm" "worker" {
       }
     }
 
+    # Without a nameserver, Proxmox hands the VM the host's DNS settings. The host is on Tailscale, so those point
+    # at a resolver only the tailnet can reach, and every lookup times out. Setting one stops the inheritance
+    # (search domain included). The home router answers DNS on its gateway address.
+    dns {
+      servers = [var.ipv4_gateway]
+    }
+
     # Only the fleet key, and no password: cloud-init leaves password login off.
     user_account {
       username = "ansible"

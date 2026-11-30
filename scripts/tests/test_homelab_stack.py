@@ -141,6 +141,11 @@ def test_cloud_init_sets_the_key_and_no_password():
     assert "password" not in account
 
 
+def test_cloud_init_gives_the_static_address_a_dns_server():
+    # Without it the VMs could not resolve the mirrors and the first apt refresh hung (2026-11-30).
+    assert "servers = [var.ipv4_gateway]" in block(VM, "dns {")
+
+
 # --- bootstrap.sh: the token's role ---
 
 VM_PRIVS = set(re.search(r'VM_PRIVS="([^"]+)"', BOOTSTRAP).group(1).split(","))
