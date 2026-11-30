@@ -18,7 +18,11 @@ ExecStart={{ fleet_worker_home }}/venv/bin/fleet-worker
 Restart=on-failure
 RestartSec=30
 StateDirectory=fleet-worker
+# ProtectSystem=strict leaves only the StateDirectory writable. The worker writes results under a relative
+# "results" by default, and without a WorkingDirectory that is "/" (read-only): it exited in 0.1 s (2026-11-30).
+WorkingDirectory=/var/lib/fleet-worker
 Environment=HOME=/var/lib/fleet-worker
+Environment=FLEET_RESULTS_DIR=/var/lib/fleet-worker/results
 MemoryMax=512M
 
 # Hardening: a read-only system, no privileges to gain, no devices, only network sockets.

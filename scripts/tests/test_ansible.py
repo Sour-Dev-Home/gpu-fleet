@@ -236,6 +236,18 @@ def unit_section(name: str) -> str:
     return re.search(rf"\[{name}\]\n(.*?)(?=\n\[|\Z)", UNIT, re.DOTALL).group(1)
 
 
+def test_the_worker_writes_only_inside_its_state_directory():
+    # ProtectSystem=strict makes "/" read-only; the worker's default results dir is relative ("results").
+    service = unit_section("Service")
+    state = re.search(r"^StateDirectory=(\S+)$", service, re.MULTILINE).group(1)
+    assert re.search(rf"^WorkingDirectory=/var/lib/{state}$", service, re.MULTILINE)
+    results = re.search(r"^Environment=FLEET_RESULTS_DIR=(\S+)$", service, re.MULTILINE).group(1)
+    assert results.startswith(f"/var/lib/{state}/")
+    # EnvironmentFile= beats Environment=, so setting it in env.j2 would silently undo this.
+    env = (ROLES / "fleet_worker" / "templates" / "env.j2").read_text(encoding="utf-8")
+    assert "FLEET_RESULTS_DIR" not in env
+
+
 def test_restart_on_failure_with_a_start_limit():
     service, unit = unit_section("Service"), unit_section("Unit")
     assert re.search(r"^Restart=on-failure$", service, re.MULTILINE)
