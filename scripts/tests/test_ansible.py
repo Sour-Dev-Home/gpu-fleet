@@ -183,6 +183,10 @@ def test_package_lists_are_refreshed_first_even_in_check_mode():
     assert "update_cache: true" in refresh
     assert "check_mode: false" in refresh
     assert "changed_when: false" in refresh
+    assert "timeout: 300" in refresh  # no DNS or internet fails in minutes, not a silent hang
+    dns = task(base, "Check the VM can resolve")
+    assert "getent hosts deb.debian.org" in dns and "check_mode: false" in dns
+    assert base.index("Check the VM can resolve") < base.index("Refresh the package lists")
     assert "cache_valid_time" not in re.sub(
         r"#.*", "", base
     )  # comments may explain it; no task may use it
