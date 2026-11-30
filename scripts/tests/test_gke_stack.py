@@ -114,11 +114,34 @@ def test_the_nodes_run_as_their_own_minimal_service_account():
     assert re.search(r'role\s*=\s*"roles/container\.defaultNodeServiceAccount"', binding)
     assert "google_service_account.nodes.email" in binding
     assert sa  # the account exists in this stack
-    # the only project role this stack grants: nothing broader can creep in beside it
-    assert re.findall(r'role\s*=\s*"([^"]+)"', live(MAIN)) == [
-        "roles/container.defaultNodeServiceAccount"
+    # the only roles this stack grants: nothing broader can creep in beside them
+    assert sorted(re.findall(r'role\s*=\s*"([^"]+)"', live(MAIN))) == [
+        "roles/artifactregistry.reader",
+        "roles/container.defaultNodeServiceAccount",
     ]
+    assert (
+        len(re.findall(r'resource "google_project_iam_member"', MAIN)) == 1
+    )  # one project-wide grant only
     defaults = block(block(CLUSTER, "cluster_autoscaling"), "auto_provisioning_defaults")
     assert re.search(r"service_account\s*=\s*google_service_account\.nodes\.email", defaults)
     # granted before the cluster creates nodes that use it
     assert re.search(r"depends_on\s*=\s*\[[^\]]*google_project_iam_member\.nodes", CLUSTER)
+
+
+def test_the_nodes_can_pull_from_the_fleet_repository_only():
+    # roles/container.defaultNodeServiceAccount has no Artifact Registry permission: without this the worker pods
+    # sit in ImagePullBackOff. Granted on the one repository, never on the project.
+    pull = live(
+        block(MAIN, 'resource "google_artifact_registry_repository_iam_member" "nodes_pull"')
+    )
+    assert re.search(r'repository\s*=\s*"fleet"', pull)
+    assert re.search(r'role\s*=\s*"roles/artifactregistry\.reader"', pull)
+    assert "google_service_account.nodes.email" in pull
+    fleet_main = (ROOT / "infra" / "gcp" / "fleet" / "main.tf").read_text(encoding="utf-8")
+    assert re.search(
+        r'repository_id\s*=\s*"fleet"', fleet_main
+    )  # the repository the broker stack owns
+    assert re.search(
+        r"depends_on\s*=\s*\[[^\]]*google_artifact_registry_repository_iam_member\.nodes_pull",
+        CLUSTER,
+    )
