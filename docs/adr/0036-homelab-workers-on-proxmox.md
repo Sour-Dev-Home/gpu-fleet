@@ -50,6 +50,8 @@ showed that:
   range. The stack outputs them and the Ansible inventory reads them. With the agent enabled the provider waits for
   it after every start, so it is off, and `stop_on_destroy` forces a VM off when a destroy needs it.
   - This revises Q133's "Ansible installs the agent". Nothing needs the agent: Proxmox shuts the VM down by ACPI.
+  - The router is the VMs' DNS server. Without a nameserver, Proxmox hands a VM the host's DNS settings, which on a
+    host in a tailnet point at a resolver the VMs cannot reach (found live 2026-11-30, PR #75).
 - **Nothing about the LAN is committed.** The endpoint, the token, the two addresses and the gateway come from the
   `fleet` vault through `scripts/tf-homelab.ps1`. The SSH key's public half is read from WSL Debian, and its private
   half never leaves WSL (Q129). A test fails on an IPv4 literal or a concrete API URL in the stack.
@@ -82,7 +84,8 @@ showed that:
   - **Firewall (Q130):** one nftables `inet` table drops inbound traffic by default. It allows SSH and ping from the
     LAN over IPv4, and only the ICMPv6 that IPv6 needs to work; SSH over IPv6 stays closed. The LAN comes from the VM's
     own facts (its default route's network, refused if wider than a /16), and `nft -c` checks the rules before they
-    replace the file.
+    replace the file. The role refuses to run when the SSH connection it arrives on comes from outside that LAN,
+    since the new rules would lock the next run out.
 
 - **TLS is verified, at 1.3 or above, through a Tailscale certificate** (Q135, option b). Proxmox signs its own
   certificate with a private CA. Trusting that CA on Windows would let whoever controls the host mint certificates

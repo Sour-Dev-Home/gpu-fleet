@@ -97,6 +97,14 @@ checked by mutation testing.
   `kind-scaler`, `gke`, `gke-scaler`), so one is revoked without touching the other and the broker's metrics tell
   them apart. Rejected: reusing kind's tokens on GKE (one leak exposes both; every job looks like kind's) (Q122).
   [0035](adr/0035-gke-autopilot-per-session.md)
+- **How does Ansible log in to the homelab VMs?** Chosen: one ed25519 key with a passphrase, made for the fleet and
+  kept in WSL, and an `ansible` user with sudo that cloud-init creates with that key and no password. Host keys are
+  trusted on first contact and refused if they change. The private half never leaves WSL (Q129). [0036](adr/0036-homelab-workers-on-proxmox.md)
+- **How does Terraform trust the Proxmox API?** Chosen: TLS verified at 1.3 or above, through a free Tailscale (Let's
+  Encrypt) certificate for the host's tailnet name, which a weekly timer renews. Rejected: trusting Proxmox's CA on
+  Windows (a compromised host could then impersonate any site to the PC), and `insecure = true` (anyone on the LAN
+  could read the token in transit) (Q135).
+  [0036](adr/0036-homelab-workers-on-proxmox.md)
 
 ## Cost
 
@@ -174,6 +182,8 @@ checked by mutation testing.
 - **How does Terraform state stay safe?** Chosen: two AWS stacks (bootstrap and fleet), S3 state with native locking
   (no DynamoDB), versioned with 90-day expiry, and the Google stack's state in the same bucket.
   [0017](adr/0017-terraform-aws-layout-and-state.md), [0019](adr/0019-public-broker-on-cloud-run.md)
+  The homelab stack has its own key in the same bucket (`homelab/fleet/terraform.tfstate`), so a mistake there
+  cannot lock or overwrite the cloud stacks (Q132). [0036](adr/0036-homelab-workers-on-proxmox.md)
 
 ## Observability
 
@@ -237,8 +247,8 @@ checked by mutation testing.
 - **Which GKE release channel?** Chosen: Stable (Kubernetes 1.35), because KEDA 2.21 is tested on 1.34-1.36 and Regular
   was already on 1.37. Rejected: Regular for its newer features (Q120). [0035](adr/0035-gke-autopilot-per-session.md)
 - **Where do the always-on workers run?** Chosen: two small VMs (1 GB, 1 vCPU) on the maintainer's Proxmox host,
-  created by Terraform (bpg/proxmox, API only) after one VM by hand. Rejected: Hyper-V on the desktop (it competes
-  with daily work) (Q123, Q127, Q128). [0036](adr/0036-homelab-workers-on-proxmox.md)
+  created by Terraform (bpg/proxmox, API only) after one VM by hand. Rejected: Hyper-V on the desktop (the
+  maintainer already runs Proxmox, and Hyper-V VMs sit on a different virtual switch from WSL) (Q123, Q127, Q128). [0036](adr/0036-homelab-workers-on-proxmox.md)
 - **How much can the Proxmox token do?** Chosen: a privilege-separated token for a `terraform@pve` user, with a
   custom role on one pool, two storages and the bridge, no Sys.Modify, and an expiry of one year. The VMs are proven
   by a live apply with no 403 (Q131). [0036](adr/0036-homelab-workers-on-proxmox.md)
@@ -252,6 +262,12 @@ checked by mutation testing.
 - **Which token, and where does it live?** Chosen: their own named `homelab` token (open clearance), read from the
   vault at run time into one root-only 0600 file. No Ansible Vault file is committed (Q125, Q139).
   [0036](adr/0036-homelab-workers-on-proxmox.md)
+- **How are the VMs laid out and addressed?** Chosen: IDs 810-811 named `fleet-hl-1/2` on `local-lvm` (never the
+  data pool), static addresses outside the router's DHCP range set by cloud-init, the router as their DNS server,
+  and no guest agent (the provider would wait for it after every start; this revises Q133's plan to install it)
+  (Q128, Q133). Rejected: cloud-init snippets to install the agent, which need SFTP and a sudo rule on the Proxmox
+  host, far more access than creating VMs. Found live: without a nameserver, Proxmox hands the VMs the host's
+  Tailscale resolver, which they cannot reach. [0036](adr/0036-homelab-workers-on-proxmox.md)
 
 ## Tooling
 
@@ -263,3 +279,11 @@ checked by mutation testing.
 - **How is the supply chain pinned?** See Security: SHA-pinned actions and hooks, hash-pinned CI tools, locked installs,
   Dependabot with a cooldown, and the oldest supported Python in CI. [0009](adr/0009-ci-supply-chain.md),
   [0022](adr/0022-container-hardening-and-pinned-ci-tools.md)
+- **Which Ansible, and how is it checked?** Chosen: ansible-core 2.22.1 in WSL Debian from Debian's `pipx` (not an
+  install script piped to a shell), built-in modules only, so no collections. CI runs a syntax check and
+  ansible-lint's production profile from hash-pinned requirements (Q126).
+  [0036](adr/0036-homelab-workers-on-proxmox.md)
+- **How do Windows-held secrets reach Terraform and Ansible?** Chosen: Terraform for the homelab runs on Windows
+  through `scripts/tf-homelab.ps1`, which reads the vault. `scripts/ansible-fleet.ps1` passes Terraform's outputs and
+  two vault values into WSL for one run through `WSLENV` (Windows to WSL only), and restores the environment
+  afterwards (Q134). [0036](adr/0036-homelab-workers-on-proxmox.md)
