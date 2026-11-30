@@ -50,6 +50,7 @@ function aws { Write-Call aws $args ''
   '{"Version":1,"AccessKeyId":"AKIATEST","SecretAccessKey":"aws-secret-key-test","SessionToken":"' + $env:FLEET_TEST_AWS_SESSION + '"}' }
 function uv { Write-Call uv $args ''
   if ($env:FLEET_ADMIN_TOKEN -and $env:AWS_SESSION_TOKEN) { Add-Content $env:FLEET_TEST_LOG '{"cmd":"uv-env","args":[],"stdin":"set"}' }
+  if ($env:AWS_CREDENTIAL_EXPIRATION) { Add-Content $env:FLEET_TEST_LOG '{"cmd":"uv-stale-expiry","args":[],"stdin":""}' }
   if ($env:FLEET_TEST_UV_FAILS) { $global:LASTEXITCODE = 1 } }
 function git { Write-Call git $args ''
   if ($args[0] -eq 'status') { $env:FLEET_TEST_DIRTY } else { 'abc1234' } }
@@ -77,6 +78,7 @@ def run(
     vault=None,
     dirty="",
     uv_fails=False,
+    stale_expiry=False,
 ):
     log = tmp_path / "calls.jsonl"
     log.unlink(missing_ok=True)
@@ -90,7 +92,8 @@ def run(
     quoted = url.replace("'", "''")
     command = (
         f". '{stand_ins}'; try {{ & '{SCRIPT}' -BrokerUrl '{quoted}' {arguments} }} finally "
-        '{ "LEFT=[$env:FLEET_ADMIN_TOKEN$env:AWS_SESSION_TOKEN$env:AWS_ACCESS_KEY_ID$env:FLEET_BROKER_URL]" }'
+        '{ "LEFT=[$env:FLEET_ADMIN_TOKEN$env:AWS_SESSION_TOKEN$env:AWS_ACCESS_KEY_ID$env:FLEET_BROKER_URL'
+        '$env:AWS_CREDENTIAL_EXPIRATION]" }'
     )
     env = {
         **os.environ,
@@ -103,8 +106,18 @@ def run(
         "FLEET_TEST_AWS_SESSION": AWS_SESSION,
         "NO_COLOR": "1",
     }
-    for k in ("FLEET_ADMIN_TOKEN", "AWS_SESSION_TOKEN", "AWS_ACCESS_KEY_ID", "FLEET_BROKER_URL"):
+    for k in (
+        "FLEET_ADMIN_TOKEN",
+        "AWS_SESSION_TOKEN",
+        "AWS_ACCESS_KEY_ID",
+        "FLEET_BROKER_URL",
+        "AWS_CREDENTIAL_EXPIRATION",
+    ):
         env.pop(k, None)
+    if (
+        stale_expiry
+    ):  # what an earlier `--format powershell | Invoke-Expression` leaves in the shell
+        env["AWS_CREDENTIAL_EXPIRATION"] = "2026-01-01T00:00:00Z"
     if uv_fails:
         env["FLEET_TEST_UV_FAILS"] = "1"
     proc = subprocess.run(
@@ -294,3 +307,13 @@ def test_a_results_host_that_is_not_a_host_is_refused(tmp_path):
     )
     assert proc.returncode != 0 and "FLEET_RESULTS_HOST" in proc.stderr
     assert applies(calls) == []
+
+
+def test_a_stale_credential_expiry_in_the_shell_is_cleared_for_the_enqueue(tmp_path):
+    # botocore reads AWS_CREDENTIAL_EXPIRATION with the env credentials: a past one makes it raise
+    # "refreshed credentials are still expired" (RuntimeError) on the first S3 call.
+    proc, calls = run(tmp_path, "-Jobs 3 -WatchSeconds 0", stale_expiry=True)
+    assert proc.returncode == 0, proc.stderr
+    assert any(c["cmd"] == "uv-env" for c in calls)
+    assert not any(c["cmd"] == "uv-stale-expiry" for c in calls)
+    assert "LEFT=[]" in proc.stdout
