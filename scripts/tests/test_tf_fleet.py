@@ -71,8 +71,7 @@ def test_plan_gets_the_live_flags_and_all_five_secrets(repo: Path) -> None:
     assert r.returncode == 0, r.stderr
     args = terraform_args(r.stdout)
     assert args[0].startswith("-chdir=")
-    assert args[1:3] == ["plan", "-out=tfplan"]
-    assert args[-4:] == LIVE
+    assert args[1:] == ["plan", *LIVE, "-out=tfplan"]
     assert sorted(names(r.stdout)) == sorted(NAMES)
 
 
@@ -85,35 +84,32 @@ def test_apply_of_a_saved_plan_gets_no_var(repo: Path) -> None:
     assert args[1:] == ["apply", "tfplan"]
 
 
-def test_apply_of_a_missing_plan_file_gets_the_flags(repo: Path) -> None:
-    # No such file: not a saved plan; Terraform then reports the missing file itself.
+def test_apply_of_a_missing_plan_file_gets_the_flags_before_it(repo: Path) -> None:
+    # No such file: not a saved plan. Terraform stops reading flags at the first positional argument, so flags
+    # after `tfplan` were "Too many command line arguments"; before it, Terraform reports the missing plan file.
     r = run(repo, "apply", "tfplan")
     assert r.returncode == 0, r.stderr
-    assert terraform_args(r.stdout)[-4:] == LIVE
+    assert terraform_args(r.stdout)[1:] == ["apply", *LIVE, "tfplan"]
 
 
 def test_apply_with_a_var_value_still_gets_the_live_flags(repo: Path) -> None:
     r = run(repo, "apply", "-var", "s3_mode=false")
     assert r.returncode == 0, r.stderr
-    args = terraform_args(r.stdout)
-    assert args[1:4] == ["apply", "-var", "s3_mode=false"]
-    assert args[-4:] == LIVE
+    assert terraform_args(r.stdout)[1:] == ["apply", *LIVE, "-var", "s3_mode=false"]
 
 
 def test_a_flag_value_that_names_a_file_is_not_a_saved_plan(repo: Path) -> None:
     (repo / "infra" / "gcp" / "fleet" / "tfplan").write_text("", encoding="utf-8")
     r = run(repo, "apply", "-target", "tfplan")
     assert r.returncode == 0, r.stderr
-    assert terraform_args(r.stdout)[-4:] == LIVE
+    assert terraform_args(r.stdout)[1:] == ["apply", *LIVE, "-target", "tfplan"]
 
 
 def test_plan_out_with_a_space_passes_through(repo: Path) -> None:
     # `-out` would bind to PowerShell's -OutVariable/-OutBuffer if the script declared parameters.
     r = run(repo, "plan", "-out", "tfplan")
     assert r.returncode == 0, r.stderr
-    args = terraform_args(r.stdout)
-    assert args[1:4] == ["plan", "-out", "tfplan"]
-    assert args[-4:] == LIVE
+    assert terraform_args(r.stdout)[1:] == ["plan", *LIVE, "-out", "tfplan"]
 
 
 def test_destroy_auto_approve_is_refused(repo: Path) -> None:
@@ -125,7 +121,7 @@ def test_destroy_auto_approve_is_refused(repo: Path) -> None:
 def test_apply_without_a_plan_file_gets_the_live_flags(repo: Path) -> None:
     r = run(repo, "apply")
     assert r.returncode == 0, r.stderr
-    assert terraform_args(r.stdout)[-4:] == LIVE
+    assert terraform_args(r.stdout)[1:] == ["apply", *LIVE]
 
 
 def test_other_subcommands_get_no_var(repo: Path) -> None:

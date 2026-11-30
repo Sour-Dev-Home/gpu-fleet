@@ -41,7 +41,6 @@ if (-not (Test-Path (Join-Path $stack 'main.tf')) -or
 }
 if (-not $TfArgs -or $TfArgs.Count -eq 0) { throw 'usage: tf-fleet.ps1 <terraform subcommand> [args]' }
 
-$tf = @("-chdir=$stack") + @($TfArgs)
 if ($TfArgs[0] -eq 'destroy' -and ($TfArgs -contains '-auto-approve')) {
   throw 'tf-fleet.ps1 refuses destroy -auto-approve: a destroy must show Terraform''s yes prompt.'
 }
@@ -59,8 +58,12 @@ if ($TfArgs[0] -eq 'apply' -and $TfArgs.Count -ge 2) {
   $savedPlan = $plain.Count -eq 1 -and $plain[0] -eq $last -and -not $takesValue -and
     (Test-Path (Join-Path $stack $last) -PathType Leaf)
 }
+# The flags go right after the subcommand: Terraform stops reading flags at the first positional argument, so a flag
+# after one (`apply tfplan -var ...`) fails as "Too many command line arguments".
+$live = @()
 if ($VarSubcommands -contains $TfArgs[0] -and -not $savedPlan) {
-  $tf += @($LiveVars | ForEach-Object { '-var'; $_ })
+  $live = @($LiveVars | ForEach-Object { '-var'; $_ })
 }
+$tf = @("-chdir=$stack", $TfArgs[0]) + $live + @($TfArgs | Select-Object -Skip 1)
 & (Join-Path $PSScriptRoot 'with-secrets.ps1') -Names $SecretNames -- terraform @tf
 exit $LASTEXITCODE
