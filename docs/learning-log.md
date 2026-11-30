@@ -347,3 +347,56 @@ completed with inputs keyed by hash plus HEAD-skip, and fixed job IDs).
 
 The first answer named the idle exit; the other three were not known. All four were taught, and the recheck was
 skipped at the maintainer's request. Worth revisiting in phase 7.
+
+## Phase 7: KEDA-scaled workers on kind, then on GKE Autopilot (2026-11-30)
+
+**Built:** ADR 0034, ADR 0035.
+- The broker's `GET /queue` returns the jobs a token could claim, behind a new `scaler` token role. It shares one SQL
+  fragment with the claim, so the count and the claim cannot drift apart.
+- `k8s/worker`: a KEDA ScaledJob (at most 3 workers, one Kubernetes Job each), restricted Pod Security, an egress
+  NetworkPolicy. `scripts/kind-up.ps1` runs it on a pinned kind cluster.
+- `infra/gcp/gke`: a GKE Autopilot cluster on the Stable channel, reachable only through its IAM-checked DNS
+  endpoint. The nodes run as their own account, with read access to the one image repository.
+- `k8s/gke` and `scripts/gke-up.ps1`: the same workers on Spot pods; KEDA reads only its own namespace's Secret;
+  everything pinned by digest. The session ends in the destroy, which is refused while a load balancer or disk would
+  outlive the cluster.
+- Each cluster has its own worker and scaler tokens (Q122).
+
+**Learned:**
+- Scaling on the queue, not CPU, is what lets the cluster sit at zero pods: KEDA reads a number from outside, and a
+  CPU-based autoscaler has nothing to measure until a pod exists.
+- A scaler token that can only count is worth almost nothing to a thief. That matters more once the token lives in a
+  cloud cluster beside third-party code.
+- A role's name is not its permission list. GKE's default node role cannot pull images; reading the permissions with
+  `gcloud iam roles describe` found that before the first run would have failed.
+- Terraform destroys only what its state holds. Load balancers and disks that Kubernetes creates are invisible to it
+  and keep billing after "Destroy complete", so the check runs before the destroy, while the cluster can still list
+  them.
+- A check that cannot answer must count as "stop". `2>$null` plus an unchecked exit code had turned an expired login
+  into "nothing left, go ahead and destroy".
+
+**Surprises:**
+- gcloud refuses to install components non-interactively with its bundled Python, so the first GKE `kubectl` call
+  failed for want of `gke-gcloud-auth-plugin`.
+- `aws configure export-credentials --format powershell` leaves `AWS_CREDENTIAL_EXPIRATION` behind, and botocore then
+  treats fresh credentials as expired.
+- In PowerShell, an unquoted `svc,pvc` is a two-item array, not one argument.
+- KEDA's `restrict.secret=true` stops KEDA's code reading other Secrets, but its RBAC still allows a GET by name
+  (accepted in ADR 0035).
+
+**Numbers:**
+- kind (12 echo jobs): 3 pods within about 20-40 s of the enqueue, 4 jobs each, back to zero pods after about 140 s.
+- GKE (12 echo jobs, run `gke-202611300541`): 3 pods Pending at 43 s, Running at 126 s (a new Spot node, then the
+  image pull), Completed at 210 s. The destroy removed 5 resources, and nothing was left in the project afterwards.
+- Cost (napkin, billing not yet in): workers about 3 Spot pod-minutes, KEDA about 10 minutes at about $0.015 an
+  hour, so well under a cent. The cluster fee (about $0.10 an hour for about 7 hours) falls inside GKE's monthly
+  free-tier credit.
+
+**Checkpoint (2026-11-30):** five questions:
+- why the queue rather than CPU (partly known: one job per pod; taught: scaling from zero)
+- what a stolen worker token could do that a scaler token cannot (not known; taught)
+- the two steps in GKE's 126 s, and one fix (known: the node and the image pull; trimming the image)
+- why a resource can outlive `terraform destroy`, and why the check runs first (not known; taught)
+- the phase 6 revisit, Cloud Run Job or Kubernetes (not known; taught: serverless by default, a cluster for control)
+
+Worth revisiting: who can see what, the token roles and Terraform's state boundary.

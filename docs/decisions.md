@@ -82,6 +82,21 @@ checked by mutation testing.
 - **How do secrets stay out of state and git?** Chosen: login-based AWS access (no access keys), a local vault, sops
   plus age for anything committed, and Terraform containers whose secret versions the maintainer adds by hand.
   [0017](adr/0017-terraform-aws-layout-and-state.md), [0027](adr/0027-telemetry-destination.md)
+- **What may the autoscaler see?** Chosen: a `scaler` token role that reads `GET /queue` and nothing else, counting
+  only what the token's own clearance could claim. Scaler tokens get 401 on worker routes, and worker tokens get 401
+  on `/queue`. Rejected: giving KEDA a worker token (a leak would let a thief lease jobs and read their inputs) and a
+  `?clearance=` parameter (a scaler could probe other data classes) (Q116, Q119).
+  [0034](adr/0034-kubernetes-workers-scaled-by-keda.md)
+- **How is the GKE control plane reached?** Chosen: only through its DNS endpoint, which IAM checks on every request;
+  the IP endpoint is off, so there is no allow-list to keep current. Nodes run as their own account with the minimal
+  node role plus read access to the one image repository. Rejected: a public IP with authorized networks (it breaks
+  when the home IP changes, and leaves an API server on the internet behind an allowlist) and a public IP open to all
+  with IAM only (the whole internet can reach the API server) (Q121).
+  [0035](adr/0035-gke-autopilot-per-session.md)
+- **One token per backend, or shared?** Chosen: each cluster gets its own worker and scaler tokens (`kind`,
+  `kind-scaler`, `gke`, `gke-scaler`), so one is revoked without touching the other and the broker's metrics tell
+  them apart. Rejected: reusing kind's tokens on GKE (one leak exposes both; every job looks like kind's) (Q122).
+  [0035](adr/0035-gke-autopilot-per-session.md)
 
 ## Cost
 
@@ -129,6 +144,12 @@ checked by mutation testing.
   cold starts. Rejected: Compute Engine GPU VMs (also 0 quota, and they don't exit by themselves) and asking for 3
   GPUs (less likely to be approved; a quota of 1 also refuses a second execution started by mistake) (Q112, Q114).
   [0033](adr/0033-cloud-run-job-backend.md)
+- **Keep a GKE cluster, or create one per session?** Chosen: Terraform creates it for a session and
+  `scripts/gke-up.ps1` destroys it at the end. The first session's workers were Spot pods for about 3 minutes, a
+  fraction of a cent; KEDA's own pods cost about $0.015 an hour while the cluster exists, and the cluster fee falls
+  inside GKE's monthly free-tier credit. The destroy is refused while a load balancer or disk would outlive the
+  cluster, since Terraform never sees those. Rejected: a standing cluster (about $11 a month in KEDA alone, plus the
+  fee past the free tier) (Q118). [0035](adr/0035-gke-autopilot-per-session.md)
 
 ## Data
 
@@ -206,6 +227,15 @@ checked by mutation testing.
   attended Colab run. The job's definition is in Terraform, applied in two reviewed plans, so the token's secret is
   filled before the job that reads it exists. Rejected: starting jobs from the backlog (Scheduler or Eventarc), which
   is phase 7's autoscaling (Q108). [0033](adr/0033-cloud-run-job-backend.md)
+- **How do Kubernetes workers find the queue?** Chosen: the pods use the cloud broker over HTTPS like any other
+  worker; Kubernetes is one more backend, not the control layer (Q115).
+  [0034](adr/0034-kubernetes-workers-scaled-by-keda.md)
+- **What scales them?** Chosen: a KEDA ScaledJob on `GET /queue`: one Kubernetes Job per worker, at most 3, which
+  exits when the queue is empty, so the cluster goes back to zero pods. Rejected: a ScaledObject over a Deployment
+  (it restarts a worker that exits when idle, and a scale-down kills a pod mid-job), and KEDA's Postgres scaler (it
+  gives the cluster database access and bypasses the broker) (Q117). [0034](adr/0034-kubernetes-workers-scaled-by-keda.md)
+- **Which GKE release channel?** Chosen: Stable (Kubernetes 1.35), because KEDA 2.21 is tested on 1.34-1.36 and Regular
+  was already on 1.37. Rejected: Regular for its newer features (Q120). [0035](adr/0035-gke-autopilot-per-session.md)
 
 ## Tooling
 
