@@ -1,0 +1,68 @@
+# 0035. GKE Autopilot per session: Stable channel, DNS-only control plane, its own state
+
+**Status:** Accepted (maintainer, 2026-11-29, Q120-Q121)
+**Date:** 2026-11-29
+**Builds on:** [0034](0034-kubernetes-workers-scaled-by-keda.md) (Q118: GKE Autopilot in Terraform, created per session),
+[0017](0017-terraform-aws-layout-and-state.md) and [0019](0019-public-broker-on-cloud-run.md) (Q41: the Google Cloud
+state in the S3 state bucket).
+
+## Context
+The KEDA-scaled workers run in kind (ADR 0034). The cloud step is the same workers on GKE Autopilot. The console
+walkthrough on 2026-11-29 found:
+- **Version:** new Autopilot clusters on the Regular channel get Kubernetes 1.37, outside KEDA 2.21's tested range
+  (1.34-1.36). Stable gives 1.35.8, which drops the 1.37-only "default compute class" mode but keeps classic Autopilot.
+- **Control plane access:** the create form recommends DNS-based access, where each request is checked against IAM,
+  over IP-based access with authorized networks.
+- **Cost:** the cluster fee is $0.10 an hour ($73 a month). Google's free tier covers one Autopilot cluster per
+  billing account, and only the cluster fee. Pods, KEDA's own pods and networking bill as used.
+
+## Decision
+- **Its own stack and state** (`infra/gcp/gke`, state key `gcp/gke/terraform.tfstate`).
+  - It is created at the start of a session and destroyed at the end. A destroy here can never reach the broker
+    stack's state.
+  - `deletion_protection = false`, because the provider defaults to true and would block every destroy.
+  - The Kubernetes Engine API is enabled by this stack and kept on when it is destroyed.
+- **Classic Autopilot on the Stable channel (Q120).** KEDA's tested range decides the channel. When KEDA supports
+  1.37, the channel is a one-line change.
+- **The control plane only through its DNS endpoint (Q121).** The IP endpoint is off, so there are no authorized
+  networks to keep current. `kubectl` reaches it with `gcloud container clusters get-credentials --dns-endpoint`,
+  using the maintainer's own Google identity.
+  Kubernetes tokens and client certificates are refused there too, so access is IAM only.
+- **The nodes run as their own service account,** `fleet-gke-nodes`, with only
+  `roles/container.defaultNodeServiceAccount`. Without it, Autopilot uses the Compute Engine default service
+  account, which usually holds project Editor. Pods never see the node's identity, so this guards against a
+  container escape. The account is created and destroyed with the cluster.
+- **The workers stay keyless.** They hold a broker token and presigned S3 URLs, never a Google or AWS credential,
+  so Workload Identity is not needed for them.
+- **Wrapper:** `scripts/tf-gke.ps1` reads the project ID from the vault and refuses `destroy -auto-approve`, like
+  `tf-fleet.ps1`.
+
+## Consequences
+- A session costs about the cluster's lifetime in KEDA's pods plus a few pod-minutes of workers. The fee is free
+  under the free tier. The real figure goes into the learning log after the first run; per-pod prices were not
+  confirmed before the decision.
+- Creating a cluster takes several minutes (Google's guides say five to ten). The session script waits for it.
+- Google upgrades a cluster within its channel over time. A cluster that lives for one session never sees that.
+- **Who can connect:** anyone with `container.clusters.connect` in the project, meaning Owner, Editor and the
+  `container.*` roles. The project's IAM policy is checked once before the first apply.
+- **Public nodes on the default network.** The nodes have external IPs, which is how the workers reach the broker
+  and S3. Private nodes would need Cloud NAT (about $0.0014 per VM-hour plus $0.045 per GB) for no gain while
+  nothing listens on the nodes. Autopilot blocks SSH to its nodes.
+- **A forgotten cluster keeps billing,** and the kill switch does not stop it: it removes the broker's public
+  invoker, but KEDA's own pods keep running (very roughly $1 a day). The session script ends with the destroy.
+- **Logs and metrics are Autopilot's defaults.** A session's worker logs are megabytes, inside Cloud Logging's free
+  50 GiB a month, and Managed Prometheus collects nothing billable without PodMonitoring resources.
+- **Still to do for the GKE run** (k8s/README "Before GKE Autopilot"):
+  - KEDA with access to its own Secret only, and the scaler token in a ClusterTriggerAuthentication
+  - Spot pods
+  - the session script refuses a worker image that is not pinned by digest (no Binary Authorization)
+
+## Alternatives considered
+- **Regular channel (1.37):** newer features (the default compute class, scale-to-zero), but outside KEDA's tested
+  range, which adds an unknown to the first run.
+- **Public IP with authorized networks:** the classic setup. It breaks when the maintainer's home IP changes, and it
+  puts an API server on the internet behind an IP allowlist.
+- **A public IP open to all, with IAM only:** the simplest, but the API server is reachable by the whole internet.
+- **The cluster inside the broker stack:** one state, but every per-session destroy would have to be targeted, and a
+  mistake would reach the broker, Cloud SQL and the secrets.
+- **GKE Standard:** node pools to size and patch, and the nodes bill even when no pod runs.
