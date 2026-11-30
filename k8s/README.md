@@ -12,17 +12,24 @@ KEDA --GET /queue (scaler token, every 30 s)--> broker <--lease/heartbeat/comple
 - `worker/`: a kustomization with the `fleet` namespace (restricted Pod Security), the TriggerAuthentication and the
   ScaledJob. Render it with `kubectl kustomize k8s/worker`.
 
+## Run it
+```powershell
+aws login --profile fleet          # only if enqueuing (the default: 12 echo jobs)
+./scripts/kind-up.ps1              # reuse the cluster; -Recreate rebuilds it; -Jobs 0 -WatchSeconds 0 sets up only
+kind delete cluster --name fleet   # when done: nothing in the cluster is needed again
+```
+
 ## What is not in git
-The broker URL is live, so the ScaledJob holds `${FLEET_BROKER_URL}` and `${FLEET_WORKER_IMAGE}`, and the run script
-fills them in before `kubectl apply -f -`. The run script also makes these from the vault, passing the tokens through
-stdin, never on a command line:
+The broker URL is live, so the ScaledJob holds `${FLEET_BROKER_URL}` and `${FLEET_WORKER_IMAGE}`, and
+`scripts/kind-up.ps1` fills them in before `kubectl apply -f -`. It also makes these from the vault, passing the
+tokens through stdin, never on a command line:
 - the Secret `fleet-worker-token`: the cluster's worker token (`kind`, cleared for `open`)
 - the Secret `fleet-scaler-token`: its scaler token (`kind-scaler`, role `scaler`), read by KEDA only
 - the ConfigMap `fleet-worker`: `FLEET_BROKER_URL` and `FLEET_RESULTS_HOST`
 
-The run script is a session script for now (phase 7's hands-on). It is committed under `scripts/` when phase 7
-closes, with its own infra review. Its order matters: the namespace, then the Secrets and ConfigMap, then the
-ScaledJob. A pod without its Secret waits in CreateContainerConfigError, and KEDA counts it as running.
+Its order matters, and its tests (`scripts/tests/test_kind_up.py`) hold it: the namespace, then the Secrets and the
+ConfigMap, then the ScaledJob. A pod without its Secret waits in CreateContainerConfigError, and KEDA counts it as
+running.
 
 ## Behaviour
 - **Scaling:** every 30 s, with the `accurate` strategy, KEDA starts about `ceil(claimable / 5)` Jobs, never more
