@@ -39,7 +39,7 @@ updated to point to it.
 | [0031](0031-fleet-enqueue-upload-inputs.md) | `fleet-enqueue --upload-inputs`: upload before register, fail closed, HEAD-skip, the caller's own credentials | Accepted (maintainer, 2026-11-29); amendment accepted 2026-11-29 (`aws login` needs `botocore[crt]`) |
 | [0032](0032-live-stack-flags-in-one-wrapper.md) | The live stack's flags live in one wrapper (`scripts/tf-fleet.ps1`); a bare plan plans a teardown | Accepted (maintainer, 2026-11-29) |
 | [0033](0033-cloud-run-job-backend.md) | A Cloud Run job backend: `open` only, started by hand, three exits, CPU first until L4 quota exists; the kill switch stops it through the worker's 403 exit | Accepted (maintainer, 2026-11-29, Q107-Q114) |
-| [0034](0034-kubernetes-workers-scaled-by-keda.md) | Kubernetes workers scaled by KEDA: pods use the cloud broker with named tokens; `GET /queue` behind a read-only `scaler` registry token; ScaledJob; GKE Autopilot per session | Accepted (maintainer, 2026-11-29, Q115-Q119); token-clearance detail Proposed |
+| [0034](0034-kubernetes-workers-scaled-by-keda.md) | Kubernetes workers scaled by KEDA: pods use the cloud broker with named tokens; `GET /queue` behind a read-only `scaler` registry token; ScaledJob; GKE Autopilot per session | Accepted (maintainer, 2026-11-29, Q115-Q119) |
 
 The decisions by theme, with the reasoning in short form, are in [docs/decisions.md](../decisions.md).
 

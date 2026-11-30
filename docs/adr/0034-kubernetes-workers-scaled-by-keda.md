@@ -1,7 +1,7 @@
 # 0034. Kubernetes workers scaled by KEDA from the broker's queue; a read-only scaler token
 
-**Status:** Accepted (maintainer, 2026-11-29, Q115-Q119). One detail of Q119 is Proposed: the count uses the scaler
-token's own clearance rather than a `clearance` query parameter.
+**Status:** Accepted (maintainer, 2026-11-29, Q115-Q119, including the detail that the count uses the scaler
+token's own clearance rather than a `clearance` query parameter).
 **Date:** 2026-11-29
 **Builds on:** [0002](0002-pull-based-broker.md), [0008](0008-short-polling-with-backoff.md),
 [0029](0029-named-worker-tokens.md), [0033](0033-cloud-run-job-backend.md).
