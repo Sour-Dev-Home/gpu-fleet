@@ -18,7 +18,6 @@
   ansible.builtin.apt:
     name:
       - nftables
-      - python3-packaging # ansible.builtin.pip imports it on the target
       - python3-venv
       - unattended-upgrades
     state: present
