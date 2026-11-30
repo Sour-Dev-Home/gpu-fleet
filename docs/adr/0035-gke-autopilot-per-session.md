@@ -31,7 +31,9 @@ walkthrough on 2026-11-29 found:
 - **The nodes run as their own service account,** `fleet-gke-nodes`, with only
   `roles/container.defaultNodeServiceAccount`. Without it, Autopilot uses the Compute Engine default service
   account, which usually holds project Editor. Pods never see the node's identity, so this guards against a
-  container escape. The account is created and destroyed with the cluster.
+  container escape. The account is created and destroyed with the cluster. That role holds no Artifact Registry
+  permission, so the account also gets `roles/artifactregistry.reader` on the one `fleet` repository, never on the
+  project (found before the first GKE run: the pods would otherwise sit in ImagePullBackOff).
 - **The workers stay keyless.** They hold a broker token and presigned S3 URLs, never a Google or AWS credential,
   so Workload Identity is not needed for them.
 - **Wrapper:** `scripts/tf-gke.ps1` reads the project ID from the vault and refuses `destroy -auto-approve`, like

@@ -22,6 +22,15 @@ resource "google_project_iam_member" "nodes" {
   member  = "serviceAccount:${google_service_account.nodes.email}"
 }
 
+# The node role holds no Artifact Registry permission: without this the worker pods sit in ImagePullBackOff. Read
+# access to the one repository the broker stack owns (infra/gcp/fleet, "fleet"), never to the project's others.
+resource "google_artifact_registry_repository_iam_member" "nodes_pull" {
+  location   = var.region
+  repository = "fleet"
+  role       = "roles/artifactregistry.reader"
+  member     = "serviceAccount:${google_service_account.nodes.email}"
+}
+
 # Accepted finding (ADR 0035, Q121): "no master authorized networks". There is no IP endpoint to put an allowlist
 # on (ip_endpoints_config.enabled = false); the only way in is the DNS endpoint, where IAM checks every request.
 #trivy:ignore:GCP-0061
@@ -65,6 +74,10 @@ resource "google_container_cluster" "fleet" {
     purpose = "fleet-workers"
   }
 
-  # The role is granted before the cluster creates nodes that use it.
-  depends_on = [google_project_service.container, google_project_iam_member.nodes]
+  # The roles are granted before the cluster creates nodes that use them.
+  depends_on = [
+    google_project_service.container,
+    google_project_iam_member.nodes,
+    google_artifact_registry_repository_iam_member.nodes_pull,
+  ]
 }
