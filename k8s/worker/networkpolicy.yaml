@@ -1,0 +1,22 @@
+# Workers talk to two HTTPS endpoints (the broker and S3's presigned URLs) and to DNS. Nothing else, and nothing in.
+# kind's kindnet and GKE Autopilot's Dataplane V2 both enforce NetworkPolicy.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: fleet-worker
+spec:
+  podSelector:
+    matchLabels:
+      app: fleet-worker
+  policyTypes: [Ingress, Egress]
+  ingress: []
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+      ports:
+        - { protocol: UDP, port: 53 }
+        - { protocol: TCP, port: 53 }
+    - ports:
+        - { protocol: TCP, port: 443 }
