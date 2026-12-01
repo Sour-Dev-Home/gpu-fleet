@@ -96,10 +96,24 @@ MIGRATIONS = [
 
 # Serves the claim: the oldest available job, in FIFO order, without sorting. Done and dead
 # jobs (the bulk of a long-lived table) are not in it.
+# (name, SQL): migrate() checks the name before running the SQL, so a start never takes the SHARE
+# lock CREATE INDEX holds even when the index exists. A test checks each name is in its SQL.
 INDEXES = [
-    "CREATE INDEX IF NOT EXISTS jobs_open_seq_idx ON jobs (seq) WHERE state IN ('queued', 'leased')",
+    (
+        "jobs_open_seq_idx",
+        (
+            "CREATE INDEX IF NOT EXISTS jobs_open_seq_idx ON jobs (seq)"
+            " WHERE state IN ('queued', 'leased')"
+        ),
+    ),
     # The progress view reads one batch by state (ADR 0038); jobs without a batch stay out of it.
-    "CREATE INDEX IF NOT EXISTS jobs_batch_state_idx ON jobs (batch, state) WHERE batch IS NOT NULL",
+    (
+        "jobs_batch_state_idx",
+        (
+            "CREATE INDEX IF NOT EXISTS jobs_batch_state_idx ON jobs (batch, state)"
+            " WHERE batch IS NOT NULL"
+        ),
+    ),
 ]
 
 # Which jobs a caller may and can take now. One text, used by the claim and by the count that
@@ -298,12 +312,32 @@ class JobStore:
             # xact lock: released at commit or rollback, so a crash can't leave it held
             conn.execute("SELECT pg_advisory_xact_lock(%s)", (MIGRATION_LOCK_KEY,))
             conn.execute(SCHEMA)
+            # ALTER TABLE takes ACCESS EXCLUSIVE even when IF NOT EXISTS finds the column, and
+            # CREATE INDEX takes SHARE even when the index exists. Either would queue behind a
+            # read or write of the old revision (and block every claim behind it) on each start,
+            # so look first and run only what is missing.
+            have = {
+                r["column_name"]
+                for r in conn.execute(
+                    "SELECT column_name FROM information_schema.columns"
+                    " WHERE table_schema = current_schema() AND table_name = 'jobs'"
+                )
+            }
             for name, sql_type in MIGRATIONS:
-                # name and type come from the constant above, never from input
-                conn.execute(f"ALTER TABLE jobs ADD COLUMN IF NOT EXISTS {name} {sql_type}")
+                if name not in have:
+                    # name and type come from the constant above, never from input
+                    conn.execute(f"ALTER TABLE jobs ADD COLUMN IF NOT EXISTS {name} {sql_type}")
             self._widen_state_check(conn)
-            for index in INDEXES:
-                conn.execute(index)
+            indexes = {
+                r["indexname"]
+                for r in conn.execute(
+                    "SELECT indexname FROM pg_indexes"
+                    " WHERE schemaname = current_schema() AND tablename = 'jobs'"
+                )
+            }
+            for name, sql in INDEXES:
+                if name not in indexes:
+                    conn.execute(sql)
 
     @staticmethod
     def _widen_state_check(conn: Connection) -> None:
