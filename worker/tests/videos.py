@@ -1,5 +1,6 @@
 """Tiny synthetic mp4 shots for the pass 1 tests: PyAV encodes them, no ffmpeg binary, no footage."""
 
+from fractions import Fraction
 from pathlib import Path
 
 import av
@@ -18,15 +19,28 @@ def jpeg_size(data: bytes) -> tuple[int, int]:
     raise ValueError("no frame header")
 
 
-def make_mp4(path: Path, seconds: float = 6, width: int = 320, height: int = 240, fps: int = 10):
-    """A moving-colour clip: every frame differs, so a frame is told apart by its colour."""
+def make_mp4(
+    path: Path,
+    seconds: float = 6,
+    width: int = 320,
+    height: int = 240,
+    fps: int = 10,
+    start_seconds: int = 0,
+):
+    """A moving-colour clip: every frame differs, so a frame is told apart by its colour.
+    start_seconds: the first timestamp (a cut from a longer file keeps the original's clock)."""
     container = av.open(str(path), "w")
     stream = container.add_stream("libx264", rate=fps)
     stream.width, stream.height, stream.pix_fmt = width, height, "yuv420p"
+    if start_seconds:
+        stream.codec_context.options = {"bf": "0"}  # no B-frames: the first pts is the start
     for i in range(int(seconds * fps)):
         frame = av.VideoFrame(width, height, "rgb24")
         frame.planes[0].update(bytes([(i * 3) % 256, 80, 160]) * (width * height))
-        for packet in stream.encode(frame.reformat(format="yuv420p")):
+        frame = frame.reformat(format="yuv420p")
+        if start_seconds:
+            frame.pts, frame.time_base = start_seconds * fps + i, Fraction(1, fps)
+        for packet in stream.encode(frame):
             container.mux(packet)
     for packet in stream.encode():
         container.mux(packet)

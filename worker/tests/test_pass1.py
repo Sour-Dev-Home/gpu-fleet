@@ -4,10 +4,15 @@ No GPU and no model: a fake Ollama behind httpx.MockTransport, and synthetic mp4
 import itertools
 import json
 import logging
+import os
 import shutil
 import tempfile
+import time
+from fractions import Fraction
 from pathlib import Path
+from types import SimpleNamespace
 
+import av
 import httpx
 import pytest
 from fleet_worker import pass1
@@ -54,8 +59,50 @@ def test_frames_are_evenly_spaced_inside_0_2_and_duration_minus_0_2():
     assert len(gaps) == 1
 
 
-def test_a_very_short_shot_still_gets_times_inside_it():
-    assert all(0 <= t <= 0.3 for t in pass1.plan_frame_times(0.3, CFG))
+@pytest.mark.parametrize("duration", [0.05, 0.1, 0.3, 0.39, 0.4, 0.7])
+def test_a_very_short_shot_still_gets_two_distinct_times_inside_it(duration):
+    times = pass1.plan_frame_times(duration, CFG)
+    assert len(times) == 2 and times[0] < times[1]
+    assert all(0 < t < duration for t in times)
+
+
+def test_a_short_clip_still_yields_two_distinct_frames(tmp_path):
+    clip = make_mp4(tmp_path / "short.mp4", seconds=0.3, fps=10)  # 3 frames
+    frames = pass1.extract_frames(clip, CFG)
+    assert len(frames) == 2 and frames[0].time < frames[1].time
+
+
+def test_frame_times_are_relative_to_the_streams_start_time(tmp_path):
+    clip = make_mp4(tmp_path / "late.mp4", seconds=6, start_seconds=5)  # the clock starts at 5 s
+    frames = pass1.extract_frames(clip, CFG)
+    assert len(frames) == 3
+    for frame, t in zip(frames, pass1.plan_frame_times(6, CFG), strict=True):
+        assert t <= frame.time < t + 0.25
+
+
+def fake_container(duration=None, stream_duration=None, frames=0, rate=None):
+    stream = SimpleNamespace(
+        duration=stream_duration, time_base=Fraction(1, 1000), frames=frames, average_rate=rate
+    )
+    return SimpleNamespace(duration=duration), stream
+
+
+def test_duration_comes_from_the_container_then_the_stream_then_frames_over_rate():
+    c, s = fake_container(duration=2_000_000, stream_duration=9000, frames=90, rate=Fraction(30))
+    assert pass1._duration_seconds(c, s) == pytest.approx(2.0)
+    c, s = fake_container(duration=None, stream_duration=9000, frames=90, rate=Fraction(30))
+    assert pass1._duration_seconds(c, s) == pytest.approx(9.0)
+    c, s = fake_container(duration=None, stream_duration=None, frames=90, rate=Fraction(30))
+    assert pass1._duration_seconds(c, s) == pytest.approx(3.0)
+    c, s = fake_container()
+    assert pass1._duration_seconds(c, s) == 0
+
+
+def test_a_clip_with_no_duration_metadata_is_sampled_from_frames_over_rate(tmp_path, monkeypatch):
+    clip = make_mp4(tmp_path / "x.mp4", seconds=6)
+    monkeypatch.setattr(pass1, "_container_seconds", lambda c: None)  # as if the header had none
+    monkeypatch.setattr(pass1, "_stream_seconds", lambda s: None)
+    assert len(pass1.extract_frames(clip, CFG)) == 3
 
 
 def test_the_extracted_frames_are_jpegs_at_the_planned_times(shot):
@@ -123,6 +170,60 @@ def test_a_truncated_mp4_is_bad_input(shot, tmp_path):
     with pytest.raises(JobFailed) as e:
         pass1.extract_frames(cut, CFG)
     assert e.value.reason == "bad_input"
+
+
+# --- FFmpeg hardening: the input is untrusted bytes ---
+
+
+def test_the_file_is_opened_as_an_mp4_that_may_read_only_local_files(shot, monkeypatch):
+    calls = []
+    real = av.open
+
+    def spy(*args, **kwargs):
+        calls.append(kwargs)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(pass1.av, "open", spy)
+    pass1.extract_frames(shot, CFG)
+    assert calls == [{"format": "mp4", "options": {"protocol_whitelist": "file"}}]
+
+
+def test_a_frame_larger_than_4k_is_bad_input_before_any_decoding(tmp_path):
+    big = make_mp4(tmp_path / "big.mp4", seconds=1, width=3904, height=2176, fps=1)
+    with pytest.raises(JobFailed) as e:
+        pass1.extract_frames(big, CFG)
+    assert (e.value.reason, e.value.retryable) == ("bad_input", False)
+    assert "resolution" in e.value.detail
+
+
+def test_exactly_4k_is_accepted(tmp_path):
+    ok = make_mp4(tmp_path / "uhd.mp4", seconds=1, width=3840, height=2160, fps=1)
+    (frame, *_) = pass1.extract_frames(ok, CFG)
+    assert frame.width == 1280
+
+
+def test_a_shot_longer_than_120_seconds_is_bad_input(tmp_path):
+    long = make_mp4(tmp_path / "long.mp4", seconds=121, width=64, height=64, fps=1)
+    with pytest.raises(JobFailed) as e:
+        pass1.extract_frames(long, CFG)
+    assert (e.value.reason, e.value.retryable) == ("bad_input", False)
+    assert "duration" in e.value.detail
+
+
+def test_a_file_with_more_than_four_streams_is_bad_input():
+    container = SimpleNamespace(streams=[object()] * 5)
+    with pytest.raises(JobFailed) as e:
+        pass1._check_caps(
+            container, SimpleNamespace(codec_context=SimpleNamespace(width=1, height=1)), 5.0
+        )
+    assert (e.value.reason, e.value.retryable) == ("bad_input", False)
+    assert "streams" in e.value.detail
+
+
+def test_the_job_deadline_covers_the_decode_loop(shot):
+    with pytest.raises(JobFailed) as e:
+        pass1.extract_frames(shot, CFG, expired=lambda: True)
+    assert (e.value.reason, e.value.retryable) == ("timeout", True)
 
 
 # --- the validator: Q152 ---
@@ -218,7 +319,10 @@ def chat_stream(*texts: str, extra: dict | None = None) -> httpx.Response:
     lines = [
         json.dumps({"message": {"role": "assistant", "content": t}, "done": False}) for t in texts
     ]
-    lines.append(json.dumps({"message": {"content": ""}, "done": True, **(extra or {})}))
+    # what a healthy Ollama ends with: the images were read (thousands of prompt tokens) and the
+    # answer ended by itself
+    done = {"done_reason": "stop", "prompt_eval_count": 5000, **(extra or {})}
+    lines.append(json.dumps({"message": {"content": ""}, "done": True, **done}))
     return httpx.Response(200, content="\n".join(lines).encode())
 
 
@@ -256,11 +360,13 @@ def test_a_valid_answer_becomes_the_result_with_the_codes_envelope(shot):
     assert doc["observation"] == GOOD  # the model's JSON, untouched
     assert doc["prompt_version"] == "pass1-v1" and doc["model"] == MODEL
     assert doc["model_digest"] == DIGEST and doc["frame_count"] == 3
+    assert doc["input_sha256"] == JOB.input_sha256
     assert len(doc["frame_times"]) == 3 and doc["frame_times"] == sorted(doc["frame_times"])
     assert set(doc) == {
         "prompt_version",
         "model",
         "model_digest",
+        "input_sha256",
         "frame_count",
         "frame_times",
         "observation",
@@ -302,19 +408,71 @@ def test_an_invalid_answer_gets_one_repair_with_only_the_path_and_message(shot):
     out = run(shot, ollama)
     assert json.loads(out)["observation"] == GOOD
     first, second = ollama.requests
-    assert len(second["messages"]) == 3  # the original, the bad answer, the repair request
-    assert second["messages"][1] == {"role": "assistant", "content": bad}
-    repair = second["messages"][2]
-    assert repair["role"] == "user"
-    assert repair["content"].startswith("your JSON failed validation: ")
+    # The repair re-asks from scratch: one message with the same images and the prompt plus a
+    # note. The bad answer is not sent back (it costs context, and context overflow is what drops
+    # the images).
+    (repair,) = second["messages"]
+    assert repair["images"] == first["messages"][0]["images"]
+    assert repair["content"].startswith(first["messages"][0]["content"])
+    assert "your previous output was invalid" in repair["content"]
     assert "confidence" in repair["content"] and secret not in repair["content"]
+    assert bad not in json.dumps(second["messages"])
     assert second["options"] == first["options"] and second["format"] == first["format"]
 
 
 def test_text_that_is_not_json_is_repaired_too(shot):
     ollama = FakeOllama("Sure! Here you go", json.dumps(GOOD))
     assert json.loads(run(shot, ollama))["observation"] == GOOD
-    assert "not valid JSON" in ollama.requests[1]["messages"][2]["content"]
+    assert "not valid JSON" in ollama.requests[1]["messages"][0]["content"]
+
+
+# --- the model may not have seen the images (context overflow) ---
+
+
+def test_an_answer_cut_off_by_the_length_limit_fails_without_a_repair(shot):
+    ollama = FakeOllama(chat_stream(json.dumps(GOOD), extra={"done_reason": "length"}))
+    with pytest.raises(JobFailed) as e:
+        run(shot, ollama)
+    assert e.value.reason == "bad_output" and "length" in e.value.detail
+    assert len(ollama.requests) == 1  # a repair would only overflow again
+
+
+def test_a_repair_that_ends_on_the_length_limit_fails_even_if_it_parses(shot):
+    bad = json.dumps({**GOOD, "confidence": "nope"})
+    ollama = FakeOllama(bad, chat_stream(json.dumps(GOOD), extra={"done_reason": "length"}))
+    with pytest.raises(JobFailed) as e:
+        run(shot, ollama)
+    assert e.value.reason == "bad_output"
+
+
+def test_a_prompt_too_small_to_hold_the_images_is_a_failure_not_a_result(shot):
+    # 3 frames of 320x240 need at least 3 * 37 tokens; 10 means Ollama dropped the images
+    ollama = FakeOllama(chat_stream(json.dumps(GOOD), extra={"prompt_eval_count": 10}))
+    with pytest.raises(JobFailed) as e:
+        run(shot, ollama)
+    assert (e.value.reason, e.value.retryable) == ("model_error", True)
+    assert "prompt_tokens=10" in e.value.detail
+
+
+def test_the_repair_call_is_checked_for_dropped_images_too(shot):
+    bad = json.dumps({**GOOD, "confidence": "nope"})
+    ollama = FakeOllama(bad, chat_stream(json.dumps(GOOD), extra={"prompt_eval_count": 10}))
+    with pytest.raises(JobFailed) as e:  # invented-but-valid JSON must not pass
+        run(shot, ollama)
+    assert e.value.reason == "model_error"
+
+
+def test_a_missing_prompt_token_count_is_a_failure(shot):
+    ollama = FakeOllama(chat_stream(json.dumps(GOOD), extra={"prompt_eval_count": None}))
+    with pytest.raises(JobFailed) as e:
+        run(shot, ollama)
+    assert e.value.reason == "model_error"
+
+
+def test_the_token_floor_scales_with_the_frames_not_a_fixed_number(shot):
+    floor = pass1.image_token_floor([pass1.Frame(0.0, b"", 1280, 720)] * 8)
+    assert floor > 8 * 300  # real cost is about 900 tokens a 1280x720 frame
+    assert floor < 8 * 920  # and the floor stays below it, or good runs would fail
 
 
 def test_invalid_twice_is_bad_output_retryable_and_quotes_no_model_text(shot):
@@ -347,6 +505,8 @@ def test_a_connection_error_is_model_error_retryable(shot):
         httpx.Response(500, json={"error": "llama runner process: CUDA out of memory"}),
         httpx.Response(500, json={"error": "model requires more system memory (12 GiB)"}),
         httpx.Response(200, content=json.dumps({"error": "hipMalloc failed: out of memory"})),
+        httpx.Response(500, json={"error": "llama runner process has terminated: exit status 2"}),
+        httpx.Response(200, content=json.dumps({"error": "llama runner process has terminated"})),
     ],
 )
 def test_an_out_of_memory_message_is_oom_retryable(shot, reply):
@@ -361,6 +521,23 @@ def test_an_error_line_in_the_stream_is_model_error(shot):
         run(shot, FakeOllama(httpx.Response(200, content=json.dumps({"error": "boom"}))))
     assert e.value.reason == "model_error"
     assert "boom" not in e.value.detail
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        b"[1, 2]",
+        b"null",
+        b'"text"',
+        b"42",
+        b'{"message": "x", "done": false}',
+        b'{"message": {"content": 5}, "done": false}',
+    ],
+)
+def test_a_stream_line_that_is_not_the_expected_shape_is_model_error(shot, content):
+    with pytest.raises(JobFailed) as e:  # never an AttributeError that would crash the worker
+        run(shot, FakeOllama(httpx.Response(200, content=content)))
+    assert (e.value.reason, e.value.retryable) == ("model_error", True)
 
 
 def test_a_read_timeout_is_timeout_retryable(shot):
@@ -436,6 +613,73 @@ def test_the_clip_is_gone_even_if_the_download_itself_fails(tmp_root):
     with pytest.raises(RuntimeError):
         runner(JOB, lambda: None, fetch_input=fetch)
     assert list(tmp_root.iterdir()) == []
+
+
+def test_the_temp_dir_ignores_cleanup_errors(shot, monkeypatch):
+    seen = []
+    real = tempfile.TemporaryDirectory
+
+    def spy(*args, **kwargs):
+        seen.append(kwargs)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(pass1.tempfile, "TemporaryDirectory", spy)
+    run(shot, FakeOllama(json.dumps(GOOD)))
+    assert seen and all(k.get("ignore_cleanup_errors") is True for k in seen)
+
+
+def test_a_clip_that_cannot_be_unlinked_does_not_crash_the_job(shot, tmp_root, monkeypatch):
+    def denied(self, *a, **k):  # Windows: a handle still open on the file
+        raise PermissionError("in use")
+
+    monkeypatch.setattr(Path, "unlink", denied)
+    out = run(shot, FakeOllama(json.dumps(GOOD)))
+    assert json.loads(out)["observation"] == GOOD
+
+
+def test_the_clip_is_unlinked_before_the_model_call_not_only_with_the_dir(shot, tmp_root):
+    seen = []
+
+    class Spy(FakeOllama):
+        def __call__(self, request):
+            seen.append([p.name for d in tmp_root.iterdir() for p in d.iterdir()])
+            return super().__call__(request)
+
+    run(shot, Spy(json.dumps(GOOD)))
+    assert seen == [[]]  # the model call happens with no clip on disk
+
+
+def make_stale(root: Path, name: str, age_seconds: float) -> Path:
+    d = root / name
+    d.mkdir()
+    (d / "shot.mp4").write_bytes(b"x")
+    old = time.time() - age_seconds
+    os.utime(d, (old, old))
+    return d
+
+
+def test_startup_sweeps_old_pass1_dirs_and_nothing_else(tmp_root):
+    old = make_stale(tmp_root, "fleet-pass1-abc", 7200)
+    fresh = make_stale(tmp_root, "fleet-pass1-def", 10)  # maybe another worker's live job
+    other = make_stale(tmp_root, "someone-elses-old", 7200)
+    pass1.sweep_stale_temp()
+    assert not old.exists() and fresh.exists() and other.exists()
+
+
+def test_make_pass1_sweeps_at_startup(tmp_root):
+    old = make_stale(tmp_root, "fleet-pass1-abc", 7200)
+    pass1.make_pass1(FakeOllama().client(), {MODEL: DIGEST})
+    assert not old.exists()
+
+
+def test_a_sweep_that_is_denied_never_crashes_the_worker(tmp_root, monkeypatch):
+    make_stale(tmp_root, "fleet-pass1-abc", 7200)
+
+    def denied(*a, **k):
+        raise PermissionError("in use")
+
+    monkeypatch.setattr(shutil, "rmtree", denied)
+    pass1.sweep_stale_temp()  # no exception
 
 
 # --- startup: Q155 ---

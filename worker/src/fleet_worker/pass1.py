@@ -16,9 +16,11 @@ how they were made. A runner failure is a JobFailed (loop.py), which the worker 
 """
 
 import base64
+import contextlib
 import json
 import logging
 import re
+import shutil
 import tempfile
 import time
 from collections.abc import Callable, Mapping
@@ -166,8 +168,10 @@ def plan_frame_times(duration: float, cfg: Pass1Config) -> list[float]:
     min..max frames, evenly spaced from edge to duration - edge (both ends included)."""
     count = int(duration / cfg.seconds_per_frame + 0.5)
     count = max(cfg.min_frames, min(cfg.max_frames, count))
-    lo = min(cfg.edge_seconds, duration / 2)
-    hi = max(duration - cfg.edge_seconds, duration / 2)
+    # A shot under 4 x edge (0.8 s) pulls the edge in to a quarter of its length, so even a
+    # 0.3 s shot gets 2 distinct times inside it (a half-way clamp gave one time twice).
+    edge = min(cfg.edge_seconds, duration / 4)
+    lo, hi = edge, duration - edge
     return [lo + (hi - lo) * i / (count - 1) for i in range(count)]
 
 
@@ -183,7 +187,7 @@ def _even(n: float) -> int:
     return max(2, round(n / 2) * 2)
 
 
-def _to_jpeg(frame: "av.VideoFrame", max_side: int) -> Frame:
+def _to_jpeg(frame: "av.VideoFrame", max_side: int, start: float = 0.0) -> Frame:
     scale = min(1.0, max_side / max(frame.width, frame.height))
     width, height = _even(frame.width * scale), _even(frame.height * scale)
     small = frame.reformat(width=width, height=height, format="yuvj420p")
@@ -192,38 +196,87 @@ def _to_jpeg(frame: "av.VideoFrame", max_side: int) -> Frame:
     codec.time_base = Fraction(1, 25)
     packets = codec.encode(small) + codec.encode(None)
     jpeg = b"".join(bytes(p) for p in packets)
-    return Frame(round(float(frame.time or 0.0), 3), jpeg, width, height)
+    return Frame(round(float(frame.time or 0.0) - start, 3), jpeg, width, height)
 
 
 def _bad_input(detail: str) -> JobFailed:
     return JobFailed("bad_input", detail, retryable=False)  # the same bytes fail the same way
 
 
-def extract_frames(path: Path, cfg: Pass1Config) -> list[Frame]:
-    """Decode the shot and return JPEG frames at (or just after) the planned times, in order.
-    Raises JobFailed(bad_input) for a file PyAV cannot read or a video with no frames."""
+# What a shot may be before it is decoded (the clips are cut at 720p, at most 30 s: this is a
+# fence for a file that is not what the cutter made, not a tuning knob).
+MAX_WIDTH, MAX_HEIGHT = 3840, 2160
+MAX_SHOT_SECONDS = 120.0
+MAX_STREAMS = 4
+
+
+def _container_seconds(container) -> float | None:
+    return container.duration / av.time_base if container.duration else None
+
+
+def _stream_seconds(stream) -> float | None:
+    return float(stream.duration * stream.time_base) if stream.duration else None
+
+
+def _duration_seconds(container, stream) -> float:
+    """The shot's length: the container's, else the stream's, else frames over frame rate (some
+    muxers write no duration). 0.0 when none is known."""
+    for got in (_container_seconds(container), _stream_seconds(stream)):
+        if got:
+            return got
+    if stream.frames and stream.average_rate:
+        return float(stream.frames / stream.average_rate)
+    return 0.0
+
+
+def _start_seconds(container, stream) -> float:
+    """Where the stream's clock starts: a clip cut from a longer file may keep the original's."""
+    if stream.start_time is not None:
+        return float(stream.start_time * stream.time_base)
+    if container.start_time is not None:
+        return container.start_time / av.time_base
+    return 0.0
+
+
+def _check_caps(container, stream, seconds: float) -> None:
+    """Refuse an oversized input from its headers, before a single frame is decoded."""
+    if len(container.streams) > MAX_STREAMS:
+        raise _bad_input(f"too many streams: {len(container.streams)}")
+    width, height = stream.codec_context.width, stream.codec_context.height
+    if width > MAX_WIDTH or height > MAX_HEIGHT:
+        raise _bad_input(f"resolution too large: {width}x{height}")
+    if seconds > MAX_SHOT_SECONDS:
+        raise _bad_input(f"duration too long: {seconds:.0f}s")
+
+
+def extract_frames(
+    path: Path, cfg: Pass1Config, expired: Callable[[], bool] = lambda: False
+) -> list[Frame]:
+    """Decode the shot and return JPEG frames at (or just after) the planned times, in order, with
+    times counted from the shot's own start. Raises JobFailed: bad_input for a file PyAV cannot
+    read, a video with no frames or one over the caps; timeout when `expired()` turns true."""
     try:
-        with av.open(str(path)) as container:
+        # The input is untrusted bytes: only the mp4 demuxer (no sniffing for a playlist), and
+        # only local files (no http(s)/concat/tcp references from inside the file).
+        with av.open(str(path), format="mp4", options={"protocol_whitelist": "file"}) as container:
             if not container.streams.video:
                 raise _bad_input("no video stream")
             stream = container.streams.video[0]
-            seconds = (
-                container.duration / av.time_base
-                if container.duration
-                else float(stream.duration * stream.time_base)
-                if stream.duration
-                else 0.0
-            )
+            seconds = _duration_seconds(container, stream)
             if seconds <= 0:
                 raise _bad_input("zero duration")
+            _check_caps(container, stream, seconds)
+            start = _start_seconds(container, stream)
             targets = plan_frame_times(seconds, cfg)
             picked: list[Frame] = []
             last, done = None, 0  # done: how many targets have been met
             for frame in container.decode(stream):
+                if expired():
+                    raise JobFailed("timeout", "time limit", retryable=True)
                 last = frame
-                t = float(frame.time or 0.0)
+                t = float(frame.time or 0.0) - start
                 if t >= targets[done]:
-                    picked.append(_to_jpeg(frame, cfg.max_side))
+                    picked.append(_to_jpeg(frame, cfg.max_side, start))
                     # two targets can land on one frame of a very short shot: keep it once
                     while done < len(targets) and t >= targets[done]:
                         done += 1
@@ -232,7 +285,7 @@ def extract_frames(path: Path, cfg: Pass1Config) -> list[Frame]:
             if last is None:
                 raise _bad_input("no frames")
             if done < len(targets):  # the file is shorter than it says: use the last frame
-                picked.append(_to_jpeg(last, cfg.max_side))
+                picked.append(_to_jpeg(last, cfg.max_side, start))
             return picked
     except JobFailed:
         raise
@@ -240,11 +293,23 @@ def extract_frames(path: Path, cfg: Pass1Config) -> list[Frame]:
         raise _bad_input(f"cannot decode: {type(e).__name__}") from None
 
 
+IMAGE_PIXELS_PER_TOKEN_CEILING = 2048
+
+
+def image_token_floor(frames: list[Frame]) -> int:
+    """The fewest prompt tokens the images alone can cost. Qwen3-VL reads one token per 32x32
+    pixels (about 900 for a 1280x720 frame); this assumes one per 2048, half that, so a healthy
+    run is never below it, while a prompt that lost its images (about 100 tokens) always is."""
+    return sum(f.width * f.height // IMAGE_PIXELS_PER_TOKEN_CEILING for f in frames)
+
+
 # --- the model call ---
 
 _OOM = re.compile(
     r"out of memory|\boom\b|cudamalloc|hipmalloc|unable to allocate|failed to allocate|"
-    r"insufficient memory|not enough memory|requires more system memory",
+    r"insufficient memory|not enough memory|requires more system memory|"
+    # a runner killed by the kernel or the driver is, in practice, memory
+    r"runner process has terminated|runner process no longer running|exit status",
     re.IGNORECASE,
 )
 
@@ -256,16 +321,29 @@ def _model_failure(status: int, text: str) -> JobFailed:
     return JobFailed("oom" if _OOM.search(text) else "model_error", detail, retryable=True)
 
 
+@dataclass(frozen=True)
+class Answer:
+    text: str
+    done_reason: str | None  # Ollama's: "stop" is a finished answer, "length" a cut-off one
+    prompt_tokens: int | None  # prompt_eval_count: how many prompt tokens the model read
+
+
+def _unreadable() -> JobFailed:
+    return JobFailed("model_error", "unreadable stream", retryable=True)
+
+
 def _chat(
     client: httpx.Client,
     body: dict,
     keepalive: Callable[[], None],
     expired: Callable[[], bool],
-) -> str:
-    """One streamed /api/chat call; returns the answer text. Raises JobFailed on every failure."""
+) -> Answer:
+    """One streamed /api/chat call. Raises JobFailed on every failure, including a stream that is
+    not the shape Ollama documents (nothing here may raise anything else)."""
     if expired():
         raise JobFailed("timeout", "time limit", retryable=True)
     parts: list[str] = []
+    final: dict = {}
     try:
         with client.stream("POST", "/api/chat", json=body) as r:
             if r.status_code != 200:
@@ -276,20 +354,32 @@ def _chat(
                 try:
                     chunk = json.loads(line)
                 except ValueError:
-                    raise JobFailed("model_error", "unreadable stream", retryable=True) from None
-                if isinstance(chunk, dict) and chunk.get("error"):
+                    raise _unreadable() from None
+                if not isinstance(chunk, dict):
+                    raise _unreadable()
+                if chunk.get("error"):
                     raise _model_failure(200, str(chunk["error"]))
-                parts.append((chunk.get("message") or {}).get("content", ""))
+                message = chunk.get("message") or {}
+                content = message.get("content", "") if isinstance(message, dict) else None
+                if not isinstance(content, str):
+                    raise _unreadable()
+                parts.append(content)
                 keepalive()
                 if expired():
                     raise JobFailed("timeout", "time limit", retryable=True)
                 if chunk.get("done"):
+                    final = chunk
                     break
     except httpx.TimeoutException:
         raise JobFailed("timeout", "model read timeout", retryable=True) from None
     except httpx.TransportError as e:
         raise JobFailed("model_error", f"connection: {type(e).__name__}", retryable=True) from None
-    return "".join(parts)
+    tokens, reason = final.get("prompt_eval_count"), final.get("done_reason")
+    return Answer(
+        "".join(parts),
+        reason if isinstance(reason, str) else None,
+        tokens if isinstance(tokens, int) and not isinstance(tokens, bool) else None,
+    )
 
 
 def _problems(text: str) -> tuple[Any, list[str]]:
@@ -331,6 +421,29 @@ def check_models(client: httpx.Client, lock: Mapping[str, str]) -> dict[str, str
     return {name: str(wanted) for name, wanted in lock.items()}
 
 
+# --- temp files (Q157) ---
+
+TEMP_PREFIX = "fleet-pass1-"
+
+
+def sweep_stale_temp(max_age_seconds: float = 2 * JOB_TIME_LIMIT_SECONDS) -> None:
+    """Remove `fleet-pass1-*` dirs in the temp root older than max_age_seconds. Younger ones may
+    belong to another worker on this machine, in the middle of a job. Never raises: a denied
+    delete (Windows) is logged and left for the next start."""
+    try:
+        root = Path(tempfile.gettempdir())
+        cutoff = time.time() - max_age_seconds
+        for d in root.glob(f"{TEMP_PREFIX}*"):
+            try:
+                if d.is_dir() and d.stat().st_mtime < cutoff:
+                    shutil.rmtree(d)
+                    log.info("removed a stale pass1 temp dir")
+            except OSError as e:
+                log.warning("could not remove a stale pass1 temp dir: %s", type(e).__name__)
+    except OSError as e:
+        log.warning("temp sweep skipped: %s", type(e).__name__)
+
+
 # --- the runner ---
 
 
@@ -341,6 +454,7 @@ def make_pass1(
     limit_seconds: float = JOB_TIME_LIMIT_SECONDS,
 ) -> Runner:
     """digests: the models this worker can run, with the digest check_models verified for each."""
+    sweep_stale_temp()  # a crashed run (or a Windows file lock) may have left a clip behind
 
     def pass1(
         job: Job,
@@ -357,37 +471,52 @@ def make_pass1(
 
         # The clip lives in a temp dir only while it is decoded, whatever happens (Q157). The
         # frames stay in memory; nothing but the JSON result ever leaves this function.
-        with tempfile.TemporaryDirectory(prefix="fleet-pass1-") as tmp:
+        # ignore_cleanup_errors: on Windows a handle still open on the clip makes the removal
+        # fail, and that must never turn a finished job into a crashed worker.
+        with tempfile.TemporaryDirectory(prefix=TEMP_PREFIX, ignore_cleanup_errors=True) as tmp:
             clip = Path(tmp) / "shot.mp4"
-            fetch_input(clip)
-            frames = extract_frames(clip, cfg)
+            try:
+                fetch_input(clip)
+                frames = extract_frames(clip, cfg, lambda: clock() > deadline)
+            finally:
+                with contextlib.suppress(OSError):
+                    clip.unlink(missing_ok=True)
 
-        prompt = {
-            "role": "user",
-            "content": load_prompt(job.prompt_version),
-            "images": [base64.b64encode(f.jpeg).decode("ascii") for f in frames],
-        }
+        content = load_prompt(job.prompt_version)
+        images = [base64.b64encode(f.jpeg).decode("ascii") for f in frames]
         schema = load_schema(job.prompt_version)
+        floor = image_token_floor(frames)
 
-        def ask(messages: list[dict]) -> str:
+        def ask(text: str) -> str:
             body = {
                 "model": job.model,  # the job's model: the Result key names it
-                "messages": messages,
+                "messages": [{"role": "user", "content": text, "images": images}],
                 "stream": True,
                 "think": False,  # qwen3 would otherwise spend the tokens on hidden reasoning
                 "format": schema,  # structured outputs
                 "options": cfg.options,
             }
-            return _chat(client, body, keepalive, lambda: clock() > deadline)
+            answer = _chat(client, body, keepalive, lambda: clock() > deadline)
+            # Both guards come before the text is looked at: when the prompt outgrows num_ctx,
+            # Ollama silently drops the oldest messages (the images), and the model then invents
+            # a description that can pass the schema. Such an answer must never become a result.
+            if answer.done_reason == "length":
+                raise JobFailed("bad_output", "output cut off (done_reason=length)", retryable=True)
+            if answer.prompt_tokens is None or answer.prompt_tokens < floor:
+                raise JobFailed(
+                    "model_error",
+                    f"prompt truncated: prompt_tokens={answer.prompt_tokens} floor={floor}",
+                    retryable=True,
+                )
+            return answer.text
 
-        text = ask([prompt])
+        text = ask(content)
         doc, problems = _problems(text)
         if problems:
-            # One repair: the model sees its own answer and where it failed, never more.
-            fix = "your JSON failed validation: " + "; ".join(problems[:5])
-            text = ask(
-                [prompt, {"role": "assistant", "content": text}, {"role": "user", "content": fix}]
-            )
+            # One repair: the same images and prompt again, plus where the answer failed. The bad
+            # answer is not sent back: it would only add context to a window that may be full.
+            note = "\n\nyour previous output was invalid: " + "; ".join(problems[:5])
+            text = ask(content + note)
             doc, problems = _problems(text)
             if problems:
                 raise JobFailed(
@@ -397,6 +526,7 @@ def make_pass1(
             "prompt_version": job.prompt_version,
             "model": job.model,
             "model_digest": digests[job.model],
+            "input_sha256": job.input_sha256,
             "frame_count": len(frames),
             "frame_times": [f.time for f in frames],
             "observation": doc,
