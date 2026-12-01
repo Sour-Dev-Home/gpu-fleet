@@ -1,6 +1,6 @@
 # 0039. Pass 1 footage jobs
 
-**Status:** Proposed (maintainer decisions Q149-Q162, 2026-12-01; to be accepted with the phase 9b trial)
+**Status:** Accepted (maintainer, 2026-12-01; decisions Q149-Q162)
 **Date:** 2026-12-01
 **Builds on:** [0006](0006-lease-lifecycle.md) (leases, lazy expiry), [0012](0012-context-hash-in-result-key.md) (add-only
 schema), [0015](0015-data-class-clearance-capabilities.md) (data class, clearance), [0025](0025-presigned-urls-and-aws-federation.md) (S3
