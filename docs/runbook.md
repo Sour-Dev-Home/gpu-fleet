@@ -211,6 +211,32 @@ the `pass1-v1` draft, so it never claims a `pass1-v2` job, and the job sits as u
 
 **Last drilled.** Unit tests only, never against the live broker (phase 9b trial pending).
 
+## Drawing a batch timeline
+
+**When.** A batch has run (or is running) and you want a picture of which worker did which shot and when, for the
+portfolio site or the learning log. Do it before Grafana Cloud's 14-day metric retention drops the data (ADR 0041).
+
+**Steps.**
+1. Use the viewer token as for "Watching a batch" (its clearance must include the batch's data class).
+2. `fleet-timeline ch1-s007-pass1 -o ch1-s007-pass1.svg --save-json ch1-s007-pass1.json`
+   Add `--label pc="RX 9070 (local)" --label colab2="Colab T4"` for friendlier row names and `--title "..."` for the heading.
+   It refuses to overwrite an existing file unless you add `--force`.
+3. Keep the JSON: the broker only holds the batch while its jobs exist, so save it within the batch's lifetime. Redraw
+   any time, offline and without a token: `fleet-timeline --from-json ch1-s007-pass1.json -o again.svg`
+   The saved file is the broker's answer plus a top-level `drawn_at` (the fetch time). A redraw uses `drawn_at` as "now", so a
+   running or stalled bar looks exactly as it did when you fetched it (same bytes). A file without `drawn_at` (an older save,
+   or one made by hand) falls back to the latest time in the file. `-o` and `--save-json` must be different files.
+4. The JSON holds, per job: id, state, attempts, scene and shot numbers, model, prompt version, data class, worker names and
+   times. Treat it like the batch's data class (footage or derived): keep it out of git and off the public site.
+
+**Expected.** One row per worker with its job count and median seconds per job; bars for done, running, stalled and dead
+jobs, each with its own pattern. Durations are clock style everywhere (`m:ss`, `h:mm:ss` from an hour). A `×N` after a bar
+means the job took N attempts. A dead or stalled bar ends at the lease expiry or now, whichever is earlier: it shows the
+lease, not how long the work ran (the tooltip says so). The footer counts jobs not drawn (queued, cancelled, leased before
+ADR 0041 recorded the lease start, or with times that do not add up) and says `truncated` if the broker cut the list.
+
+**Last drilled.** Unit tests and a synthetic sample only.
+
 ## A stuck or dead job
 
 **When.** The "Oldest queued job waiting over 10 minutes", "Queued jobs nobody has asked for" or "Dead letters" alert fires
