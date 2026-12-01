@@ -189,8 +189,10 @@ worker), or "..., lease expired" for a job whose worker crashed without a word. 
 ## Running a pass 1 batch
 
 **When.** You have cut one cutscene into shot clips (`scripts/cut-clip.ps1`) and want the pass 1 descriptions (ADR 0039).
-Footage goes only to `pc` and `colab2`; nothing else is cleared for it. Both need worker 0.0.4 or later: 0.0.3 runs only
-the `pass1-v1` draft, so it never claims a `pass1-v2` job, and the job sits as unclaimable.
+Footage goes only to `pc` and `colab2`; nothing else is cleared for it. Both need worker 0.0.5 or later and the model
+`qwen3-vl:8b-instruct` pulled (`ollama pull qwen3-vl:8b-instruct`; the Colab notebook pulls it): 0.0.3 runs only the
+`pass1-v1` draft, and 0.0.4 pins the Thinking edition `qwen3-vl:8b` (ADR 0042), so neither claims a
+`qwen3-vl:8b-instruct` / `pass1-v2` job, and the job sits as unclaimable.
 
 **Steps.**
 1. Check the clips: one mp4 per shot, in shot order in the file list (the position becomes `shot`), each under 200 MB.
