@@ -1,0 +1,37 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "pass1-v1",
+  "description": "What a shot shows: appearance only, no names, no story order (Metaphor #1013, Q152).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["setting", "people", "actions", "on_screen_text", "camera", "confidence"],
+  "properties": {
+    "setting": { "type": "string", "minLength": 1, "maxLength": 500 },
+    "people": {
+      "type": "array",
+      "maxItems": 20,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["appearance", "position", "doing"],
+        "properties": {
+          "appearance": { "type": "string", "minLength": 1, "maxLength": 400 },
+          "position": { "type": "string", "minLength": 1, "maxLength": 200 },
+          "doing": { "type": "string", "minLength": 1, "maxLength": 300 }
+        }
+      }
+    },
+    "actions": {
+      "type": "array",
+      "maxItems": 30,
+      "items": { "type": "string", "minLength": 1, "maxLength": 300 }
+    },
+    "on_screen_text": {
+      "type": "array",
+      "maxItems": 30,
+      "items": { "type": "string", "minLength": 1, "maxLength": 300 }
+    },
+    "camera": { "type": "string", "minLength": 1, "maxLength": 300 },
+    "confidence": { "enum": ["low", "medium", "high"] }
+  }
+}

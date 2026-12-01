@@ -25,7 +25,7 @@ the broker logs. "How far along is run X, who is doing it, what is stuck?" canno
   clearance; a batch with no visible job is a 404 and absent from the list, so a viewer cannot learn that hidden
   footage exists.
 - **No `/fail` yet** (Q145): a dead job is shown as "N attempts, last held by X, lease expired". A worker-reported failure
-  route and a `last_error` column are deferred to phase 9b.
+  route and a `last_error` column are deferred to phase 9b (done in [0039](0039-pass-1-footage-jobs.md)).
 - **What the view returns** (Q142; "went quiet" derived from expired leases, no heartbeat table, Q146): `GET /batches` lists up to 50 batches, most recent activity first, with counts by state.
   `GET /batches/{batch}` returns counts by state, data class and model; done in the last 15 minutes, and ETA =
   (queued + leased) / (done per second over those 15 minutes), null when the rate is 0; per worker the jobs done and the

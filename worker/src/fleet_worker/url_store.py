@@ -19,21 +19,44 @@ The HTTP client given here must NOT carry the broker's bearer token: presigned U
 and the token must never leave for another host (cli.build makes a separate client).
 """
 
+import contextlib
 import hashlib
 import logging
 import random
 import time
 from collections.abc import Callable
+from pathlib import Path
 from typing import Protocol
 from urllib.parse import urlsplit
 
 import httpx
 
 from . import telemetry
-from .loop import InputMismatch, InputMissing, TransientError, UploadRefused, retry_transient
+from .loop import (
+    InputMismatch,
+    InputMissing,
+    InvalidInput,
+    JobFailed,
+    TransientError,
+    UploadRefused,
+    retry_transient,
+)
 from .protocol import Lease, UploadTarget
 
 log = logging.getLogger(__name__)
+
+
+# The most an input download may be: the broker's MAX_FOOTAGE_BYTES (it refuses bigger footage at
+# enqueue). A bucket object that is bigger was not put there by the maintainer's tools.
+MAX_INPUT_BYTES = 200 * 1024 * 1024
+
+
+class InputGone(InputMissing):
+    """The input's key does not exist (HTTP 404), as opposed to a URL that no longer works (403)."""
+
+
+class InputTooLarge(InvalidInput):
+    """The input is bigger than MAX_INPUT_BYTES."""
 
 
 class UploadBroker(Protocol):
@@ -92,26 +115,61 @@ class UrlStore:
         self.results_host = results_host.strip().lower()
         self._sleep, self._rng = sleep, rng
 
-    def _download_and_hash(self, url: str, what: str) -> str:
+    def _download_and_hash(
+        self, url: str, what: str, dest: Path | None = None, max_bytes: int | None = None
+    ) -> str:
+        """Stream the object and return its SHA-256; with `dest`, also write it there (restarted
+        from empty on every attempt). With `max_bytes`, stop at the first byte over it."""
         check_url(url, self.results_host)
         digest = hashlib.sha256()
         started = self._clock()
+        total = 0
         try:
-            with self.http.stream("GET", url) as r:
+            with self.http.stream("GET", url) as r, contextlib.ExitStack() as files:
                 _unusable(r, what)
                 if r.status_code != 200:
                     # 404 (the role may list the bucket, so a missing key is a real 404) or 403
                     # (an expired URL): not something a retry fixes
-                    raise InputMissing(
+                    gone = InputGone if r.status_code == 404 else InputMissing
+                    raise gone(
                         f"{self.lease.job.job_id}: {what} not available (HTTP {r.status_code})"
                     )
+                out = files.enter_context(dest.open("wb")) if dest is not None else None
                 for chunk in r.iter_bytes():
+                    total += len(chunk)
+                    if max_bytes is not None and total > max_bytes:
+                        raise InputTooLarge(f"{self.lease.job.job_id}: {what} is over the cap")
                     digest.update(chunk)
+                    if out is not None:
+                        out.write(chunk)
         except httpx.TransportError as e:
             # The type only: an httpx error can quote the URL, which is a credential.
             raise TransientError(f"{what}: {type(e).__name__}") from None
         self.metrics.transfer(self._clock() - started, "download")  # successes only
         return digest.hexdigest()
+
+    def fetch_input_to(self, dest: Path) -> None:
+        """Download the job's input into `dest` and check its hash, for a runner that needs the
+        bytes as a file (it owns `dest` and deletes it). Raises InputMismatch / InputMissing."""
+        job, url = self.lease.job, self.lease.input_url
+        if url is None:
+            raise InputMissing(f"{job.job_id}: the lease has no input URL")
+        try:
+            got = retry_transient(
+                lambda: self._download_and_hash(url, "input", dest, MAX_INPUT_BYTES),
+                self._sleep,
+                self._rng,
+            )
+        except InputGone:
+            # Expired footage (the bucket drops it after 14 days): no retry can bring it back, so
+            # say so now instead of leaving the lease to expire three times.
+            raise JobFailed("bad_input", "input gone (HTTP 404)", retryable=False) from None
+        except InputTooLarge:
+            raise JobFailed("bad_input", "input over the size cap", retryable=False) from None
+        if got != job.input_sha256:
+            raise InputMismatch(
+                f"{job.job_id}: the downloaded input does not hash to the job's input_sha256"
+            )
 
     def fetch_inputs(self) -> None:
         job = self.lease.job

@@ -84,6 +84,33 @@ resource "aws_s3_bucket_lifecycle_configuration" "this" {
       }
     }
   }
+
+  # One rule per prefix in var.expire_prefix_days (none by default): the objects under it are deleted after
+  # that many days (ADR 0039: footage inputs, 14 days). S3 allows rules with a filter to overlap; where two
+  # set the same action on one object, the shorter period wins. With versioning on, `expiration { days }` only
+  # adds a delete marker and the clip itself lives on as a noncurrent version, so the rule also removes
+  # noncurrent versions a day after they stop being current (the whole-bucket rule keeps them for
+  # var.noncurrent_days, too long for copyrighted footage); the whole-bucket rule then clears the marker.
+  dynamic "rule" {
+    for_each = var.expire_prefix_days
+    content {
+      # "." is outside the key regex, so distinct prefixes always get distinct ids ("a-b/" vs "a/b/")
+      id     = "expire-${replace(trim(rule.key, "/"), "/", ".")}"
+      status = "Enabled"
+      filter {
+        prefix = rule.key
+      }
+      expiration {
+        days = rule.value
+      }
+      dynamic "noncurrent_version_expiration" {
+        for_each = var.versioning ? [1] : []
+        content {
+          noncurrent_days = 1
+        }
+      }
+    }
+  }
 }
 
 data "aws_iam_policy_document" "tls_only" {

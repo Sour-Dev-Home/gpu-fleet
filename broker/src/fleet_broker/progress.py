@@ -110,6 +110,9 @@ def render_batch(d: dict) -> str:
             f"  {w['name'].ljust(width)}  {w['done']:>4}  {_ago(w['last_activity'], now)}"
             for w in d["workers"]
         ]
+    if d.get("scenes"):  # done/total per scene (ADR 0039); absent from an older broker
+        lines.append("  scenes")
+        lines += [f"    {s['scene']}  {s['done']}/{s['total']} done" for s in d["scenes"]]
     stuck = d["stuck"]
     if not (stuck["retried"] or stuck["dead"] or stuck["expired_leases"]):
         lines.append("  stuck: nothing")
@@ -117,8 +120,11 @@ def render_batch(d: dict) -> str:
         lines.append(f"  stuck: {stuck['retried']} jobs tried 2 or more times")
         for j in stuck["dead"]:
             who = j["last_leased_by"] or "unknown"
+            # A job that died by /fail has a last_error (absent from an older broker); one with
+            # none ran out of leases without a word from its worker.
+            how = f"failed: {j['last_error']}" if j.get("last_error") else "lease expired"
             lines.append(
-                f"    dead {j['job_id']}: {j['attempts']} attempts, last held by {who}, lease expired"
+                f"    dead {j['job_id']}: {j['attempts']} attempts, last held by {who}, {how}"
             )
         for e in stuck["expired_leases"]:
             n = e["jobs"]

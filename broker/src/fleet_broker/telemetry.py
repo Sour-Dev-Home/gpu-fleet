@@ -51,6 +51,9 @@ class Metrics:
     def completed(self, done: Completion, token: str = "") -> None:
         pass
 
+    def failed(self, reason: str, outcome: str, token: str = "") -> None:
+        pass
+
     def result_rejected(self) -> None:
         pass
 
@@ -141,6 +144,11 @@ class OtelMetrics(Metrics):
         self._completed = meter.create_counter(
             "fleet.jobs.completed", unit="{job}", description="Jobs completed (each once)"
         )
+        self._failed = meter.create_counter(
+            "fleet.jobs.failed",
+            unit="{job}",
+            description="Attempts a worker reported as failed (/fail), by reason and outcome",
+        )
         self._rejected = meter.create_counter(
             "fleet.results.rejected",
             unit="{result}",
@@ -175,6 +183,11 @@ class OtelMetrics(Metrics):
         self._completed.add(1, labels)
         if done.enqueued_at is not None and done.done_at is not None:
             self._turnaround.record(max(0.0, done.done_at - done.enqueued_at), labels)
+
+    def failed(self, reason: str, outcome: str, token: str = "") -> None:
+        # reason: 5 values, outcome: 2 ("requeued", "dead"), token: one per registry entry.
+        # Never the detail or the job id: free text and unbounded values are not labels.
+        self._failed.add(1, {"reason": reason, "outcome": outcome, "token": token})
 
     def result_rejected(self) -> None:
         self._rejected.add(1)

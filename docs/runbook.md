@@ -182,8 +182,33 @@ PR #58, `docs/research/phase-5.md`.
    `fleet-progress` alone lists recent batches. `--watch` redraws every 10 s and exits 0 when done + dead + cancelled equals the total.
 
 **Expected.** A table of states, the completion rate, an ETA (unknown until something finished in the last 15 minutes),
-jobs and last activity per worker, and stuck signals. A "dead" line reads "N attempts, last held by X, lease expired":
-the broker records no failure reason yet (phase 9b). Then follow "A stuck or dead job" below.
+jobs and last activity per worker, and stuck signals. A "dead" line reads "N attempts, last held by X, failed:
+<reason>: <detail>" when the worker reported it with `/fail` (ADR 0039; the detail is kept only from a footage-cleared
+worker), or "..., lease expired" for a job whose worker crashed without a word. Then follow "A stuck or dead job" below.
+
+## Running a pass 1 batch
+
+**When.** You have cut one cutscene into shot clips (`scripts/cut-clip.ps1`) and want the pass 1 descriptions (ADR 0039).
+Footage goes only to `pc` and `colab2`; nothing else is cleared for it.
+
+**Steps.**
+1. Check the clips: one mp4 per shot, in shot order in the file list (the position becomes `shot`), each under 200 MB.
+   Name the scene with a counter id (`ch1-s007`), never a title; the batch the same way (`ch1-s007-pass1`).
+2. Enqueue with your own AWS login (the clips are uploaded to the inputs bucket under `inputs/footage/`, which expires after
+   14 days; set `FLEET_INPUTS_BUCKET` or pass `--upload-inputs BUCKET`), and the admin token from the vault:
+   `fleet-enqueue --files clips/s007-01.mp4 clips/s007-02.mp4 ... --model qwen3-vl:8b --prompt-version pass1-v1 --data-class footage --batch ch1-s007-pass1 --scene ch1-s007`.
+   The order of `--files` is the shot order. Job ids are `<batch>-<16 hex of a hash of the clip, model and prompt version>`, never
+   the file name, so keep your own list of which clip is which shot. Jobs enqueued before this id scheme have other ids:
+   cancel them before enqueueing the same clips again, or the shot runs twice. Enqueue again after the 14 days: the clips are uploaded again, finished
+   results are reused.
+3. Watch it: `fleet-progress ch1-s007-pass1 --watch` (see "Watching a batch" for the viewer token; the viewer's clearance
+   must include `footage`, or the batch shows as missing). The scene line reads `done/total`.
+4. A dead job shows why (`failed: bad_output`, `oom`, ...). Fix the cause, then put it back with
+   `fleet-enqueue --requeue JOB_ID` (attempts reset to 0); re-enqueueing the same files under a new `--prompt-version` makes new jobs.
+
+**Expected.** Every job done, or dead with a reason. One job is a shot, so a 15-shot cutscene is 15 jobs.
+
+**Last drilled.** Unit tests only, never against the live broker (phase 9b trial pending).
 
 **Last drilled.** Unit tests only, never against the live broker.
 
@@ -196,8 +221,9 @@ the broker records no failure reason yet (phase 9b). Then follow "A stuck or dea
 1. Tell the three states apart in Grafana (`fleet.jobs{state=...}`): *queued but unclaimable* (no worker declares its model
    or prompt version: start the right worker, or cancel), *leased* (a worker is on it, or died: the lease expires on its own
    and the job is re-offered, up to 3 attempts), *dead* (3 attempts used).
-2. A dead job cannot be revived and no route lists dead jobs: find its ID in the broker logs, fix the cause, and enqueue it
-   again under a new `--run` label. Finished work is reused because results are content addressed.
+2. A dead job comes back with `fleet-enqueue --requeue JOB_ID` (admin token; attempts reset to 0, `last_error` cleared; 409
+   if the job is not dead). The id is in `fleet-progress BATCH` (up to 20 dead jobs listed). For a demo job you can also
+   enqueue it again under a new `--run` label. Finished work is reused because results are content addressed.
 3. Cancel a queued or leased job (admin token, in a Python call so the token stays off the command line):
 
 ```powershell

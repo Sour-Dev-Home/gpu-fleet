@@ -314,7 +314,9 @@ def test_counts_rate_eta_workers_and_stuck_signals_on_a_seeded_batch(db_url):
     # beta: done j2 at NOW-290; j6 leased at NOW-100-TTL (lease_expires_at - ttl) is the later one
     assert workers["beta"] == {"name": "beta", "done": 1, "last_activity": NOW - 100 - TTL}
     assert d["stuck"]["retried"] == 3  # j3, j6, j9 have attempts >= 2
-    assert d["stuck"]["dead"] == [{"job_id": "j9", "attempts": 3, "last_leased_by": "alpha"}]
+    assert d["stuck"]["dead"] == [
+        {"job_id": "j9", "attempts": 3, "last_leased_by": "alpha", "last_error": None}
+    ]
     assert d["stuck"]["expired_leases"] == [{"worker": "beta", "jobs": 1}]  # j6; j5 (alpha) is live
 
 
@@ -372,7 +374,9 @@ def test_a_lease_expired_at_max_attempts_reads_as_dead_without_a_claim(db_url):
     seed_expired_at_max(store)
     d = detail(app)
     assert d["states"] == {"queued": 0, "leased": 0, "done": 1, "dead": 1, "cancelled": 0}
-    assert d["stuck"]["dead"] == [{"job_id": "z", "attempts": 3, "last_leased_by": "beta"}]
+    assert d["stuck"]["dead"] == [
+        {"job_id": "z", "attempts": 3, "last_leased_by": "beta", "last_error": None}
+    ]
     assert d["stuck"]["expired_leases"] == []
     assert d["eta_seconds"] == 0  # nothing remains: the batch is finished
     listed = as_(app, VIEWER).get("/batches").json()["batches"]

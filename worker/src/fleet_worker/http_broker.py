@@ -1,6 +1,7 @@
 """The worker's side of the broker API: implements the Broker protocol over HTTP."""
 
 import ipaddress
+import logging
 import time
 from collections.abc import Callable, Collection
 from dataclasses import replace
@@ -10,6 +11,8 @@ import httpx
 from . import telemetry
 from .loop import InvalidResult, LeaseLost, ResultNotAccepted, ResultRejected, TransientError
 from .protocol import Job, Lease, UploadTarget
+
+log = logging.getLogger(__name__)
 
 
 def _is_loopback_ip(host: str) -> bool:
@@ -143,6 +146,27 @@ class HttpBroker:
         if body.get("already_stored") is True:
             return None  # a result is stored and the broker adopted it: nothing to upload
         return UploadTarget(body["url"], dict(body["headers"]))
+
+    def fail(self, lease: Lease, reason: str, detail: str, retryable: bool) -> None:
+        """Tell the broker this job failed and why (Q151). `detail` is codes and counts only."""
+        r = self._post(
+            "/fail",
+            json={
+                "job_id": lease.job.job_id,
+                "lease_token": lease.lease_token,
+                "reason": reason,
+                "detail": detail,
+                "retryable": retryable,
+            },
+        )
+        if r.status_code == 409:
+            raise LeaseLost(lease.job.job_id)  # stale or lost lease: refused like /heartbeat
+        if r.status_code == 404:
+            # A broker from before /fail: nothing to report to, and the lease expiring is the
+            # old behaviour, so the job is still retried and counted (backward compatible).
+            log.warning("broker has no /fail route; the lease will expire instead")
+            return
+        r.raise_for_status()
 
     def complete(self, lease: Lease, result_key: str) -> None:
         r = self._post(

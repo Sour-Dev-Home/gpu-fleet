@@ -14,6 +14,17 @@ variable "data_allowed_principal_arns" {
   type        = list(string)
 }
 
+variable "expire_prefix_days" {
+  description = "Optional: delete objects under a key prefix after this many days, as {\"inputs/footage/\" = 14}. Each key is a lowercase folder prefix such as \"inputs/footage/\" (letters, digits, \"-\", ending in \"/\"), each value a whole number of days >= 1. Empty (the default) adds no rule."
+  type        = map(number)
+  default     = {}
+
+  validation {
+    condition     = alltrue([for k, v in var.expire_prefix_days : can(regex("^[a-z0-9-]+(/[a-z0-9-]+)*/$", k)) && v >= 1 && floor(v) == v])
+    error_message = "Each prefix must be lowercase letters, digits and \"-\" in folders ending in \"/\" (such as \"inputs/footage/\"), with no leading \"/\", empty folder or \"..\"; each number of days must be a whole number of at least 1."
+  }
+}
+
 variable "noncurrent_days" {
   description = "Days to keep an old version (only with versioning)."
   type        = number

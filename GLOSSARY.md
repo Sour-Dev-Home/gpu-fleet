@@ -15,6 +15,20 @@ _Avoid_: Task, message
 A named group of **Jobs** enqueued together so their progress can be followed as one. A **Job** belongs to at most one.
 _Avoid_: Run
 
+**Pass 1**:
+The first reading of the game's footage: each **Shot** is described by itself, in any order, caching the result and
+recording only what appears in it. Order, first appearances and names belong to Pass 2.
+_Avoid_: First pass, extraction
+
+**Shot**:
+One continuous take of a cutscene, between two cuts. A **Job** may carry its position (a number from 0) in its **Scene**.
+_Avoid_: Clip, frame, segment
+
+**Scene**:
+A cutscene or other continuous stretch of the game that **Shots** belong to, named by a counter id such as `ch1-s007`,
+never by a title.
+_Avoid_: Level, chapter
+
 **Data class**:
 Who may receive a **Job**'s input: `footage` (video, audio or frames from the game), `derived` (text produced
 from the game or its footage, such as descriptions, the script table or the story bible) or `open` (material

@@ -64,6 +64,15 @@ spec:
               allowPrivilegeEscalation: false
               readOnlyRootFilesystem: true
               capabilities: { drop: [ALL] }
+            volumeMounts:
+              # The root filesystem is read-only; the pass1 runner downloads one shot (at most 200 MiB)
+              # here and deletes it. In memory (never on the node's disk), and capped.
+              # NOTE: a memory-backed emptyDir counts against the container's memory limit, so a
+              # pass1 worker needs that limit raised above the echo runner's 256Mi (clip + decoder).
+              - { name: tmp, mountPath: /tmp }
+        volumes:
+          - name: tmp
+            emptyDir: { medium: Memory, sizeLimit: 256Mi }
   triggers:
     - type: metrics-api
       authenticationRef:
