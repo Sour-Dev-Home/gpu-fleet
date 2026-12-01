@@ -60,7 +60,10 @@ CREATE TABLE IF NOT EXISTS jobs (
     enqueued_at      DOUBLE PRECISION,            -- broker wall clock; NULL for rows before ADR 0018
     done_at          DOUBLE PRECISION,            -- set by the first accepted completion
     result_sha256    TEXT,                        -- hex SHA-256 the worker declared at /upload-url (ADR 0025)
-    result_size      BIGINT                       -- and the length it declared
+    result_size      BIGINT,                      -- and the length it declared
+    batch            TEXT,                        -- label of the batch it belongs to (ADR 0038)
+    leased_by        TEXT,                        -- registry token name of the latest lease
+    done_by          TEXT                         -- registry token name of the first accepted completion
 );
 """
 
@@ -76,12 +79,17 @@ MIGRATIONS = [
     ("done_at", "DOUBLE PRECISION"),
     ("result_sha256", "TEXT"),  # ADR 0025: what /upload-url signed, checked again at /complete
     ("result_size", "BIGINT"),
+    ("batch", "TEXT"),  # ADR 0038: NULL for jobs enqueued without one
+    ("leased_by", "TEXT"),  # the token's name, from the broker's registry, never from the worker
+    ("done_by", "TEXT"),
 ]
 
 # Serves the claim: the oldest available job, in FIFO order, without sorting. Done and dead
 # jobs (the bulk of a long-lived table) are not in it.
 INDEXES = [
     "CREATE INDEX IF NOT EXISTS jobs_open_seq_idx ON jobs (seq) WHERE state IN ('queued', 'leased')",
+    # The progress view reads one batch by state (ADR 0038); jobs without a batch stay out of it.
+    "CREATE INDEX IF NOT EXISTS jobs_batch_state_idx ON jobs (batch, state) WHERE batch IS NOT NULL",
 ]
 
 # Which jobs a caller may and can take now. One text, used by the claim and by the count that
@@ -106,13 +114,34 @@ WITH candidate AS (
     FOR UPDATE SKIP LOCKED
 )
 UPDATE jobs SET state = 'leased', lease_token = %(token)s,
-                lease_expires_at = %(expires)s, attempts = attempts + 1
+                lease_expires_at = %(expires)s, attempts = attempts + 1, leased_by = %(by)s
 FROM candidate
 WHERE jobs.job_id = candidate.job_id
 RETURNING jobs.job_id, input_sha256, model, prompt_version,
           lease_expires_at, attempts, context_sha256,
           COALESCE(data_class, 'footage') AS data_class
 """
+
+
+# The progress view (ADR 0038). The latest thing that happened to a job: enqueued, leased (or
+# heartbeat: lease_expires_at - ttl) or done. GREATEST ignores NULLs.
+ACTIVITY_SQL = "GREATEST(enqueued_at, done_at, lease_expires_at - %(ttl)s)"
+# A lease that ran out at max attempts is dead, but only a claim writes that (lazy expiry); a view
+# read while the queue is idle (KEDA at zero) must not show it as leased forever (ADR 0038).
+EFFECTIVE_STATE_SQL = (
+    "CASE WHEN state = 'leased' AND lease_expires_at <= %(now)s AND attempts >= %(max_attempts)s"
+    " THEN 'dead' ELSE state END"
+)
+VISIBLE_SQL = "COALESCE(data_class, 'footage') = ANY(%(clearance)s)"
+BATCH_LIST_LIMIT = 50
+BATCH_LIST_DAYS = 30  # the batch list only shows batches with activity this recent
+DEAD_LIST_LIMIT = 20
+RATE_WINDOW_SECONDS = 900.0  # "done in the last 15 min": the rate the ETA uses
+STATES = ("queued", "leased", "done", "dead", "cancelled")
+
+
+def _zero_states() -> dict[str, int]:
+    return dict.fromkeys(STATES, 0)
 
 
 def _digest(lease_token: str) -> str:
@@ -288,15 +317,26 @@ class JobStore:
         context_sha256: str | None = None,
         data_class: str | None = None,
         now: float | None = None,
+        batch: str | None = None,
     ) -> None:
         """Queue a job. Adding the same job_id again is a no-op (idempotent enqueue): the
-        first enqueue time stays."""
+        first enqueue time, and the first batch, stay."""
         with self.pool.connection() as conn:
             conn.execute(
                 "INSERT INTO jobs (job_id, input_sha256, model, prompt_version,"
-                " context_sha256, data_class, enqueued_at) VALUES (%s, %s, %s, %s, %s, %s, %s)"
+                " context_sha256, data_class, enqueued_at, batch)"
+                " VALUES (%s, %s, %s, %s, %s, %s, %s, %s)"
                 " ON CONFLICT (job_id) DO NOTHING",
-                (job_id, input_sha256, model, prompt_version, context_sha256, data_class, now),
+                (
+                    job_id,
+                    input_sha256,
+                    model,
+                    prompt_version,
+                    context_sha256,
+                    data_class,
+                    now,
+                    batch,
+                ),
             )
 
     def get(self, job_id: str) -> dict[str, Any] | None:
@@ -310,8 +350,10 @@ class JobStore:
         clearance: Collection[str],
         capabilities: Collection[str],
         models: Collection[str],
+        leased_by: str | None = None,
     ) -> Claim | None:
         """Lease the oldest available job the caller may and can run, or None if there is none.
+        `leased_by` is the caller's registry token name, recorded on the row (ADR 0038).
 
         May: the job's data class (NULL counts as footage) is in `clearance`. Can: its prompt
         version is in `capabilities` and its model in `models` (ADR 0015). Other jobs are
@@ -345,6 +387,7 @@ class JobStore:
                     "models": models,
                     "token": _digest(token),
                     "expires": now + ttl_seconds,
+                    "by": leased_by,
                 },
             ).fetchone()
         if row is None:
@@ -436,7 +479,12 @@ class JobStore:
             ).fetchone()
 
     def complete(
-        self, job_id: str, lease_token: str, result_key: str, now: float | None = None
+        self,
+        job_id: str,
+        lease_token: str,
+        result_key: str,
+        now: float | None = None,
+        done_by: str | None = None,
     ) -> Completion | None:
         """Mark the job done with its result key. A Completion if accepted, else None.
 
@@ -463,10 +511,10 @@ class JobStore:
             # The first completion moves leased -> done, atomically: only one caller can win it.
             # (Telling "first" apart by time would miscount a retry within the same clock tick.)
             row = conn.execute(
-                "UPDATE jobs SET state = 'done', result_key = %s, done_at = %s"
+                "UPDATE jobs SET state = 'done', result_key = %s, done_at = %s, done_by = %s"
                 " WHERE job_id = %s AND lease_token = %s AND state = 'leased'"
                 f" RETURNING {facts}",
-                (result_key, now, job_id, _digest(lease_token)),
+                (result_key, now, done_by, job_id, _digest(lease_token)),
             ).fetchone()
             if row is not None:
                 return Completion(**row, first=True)
@@ -497,6 +545,161 @@ class JobStore:
         if row is None:
             return None
         return "already" if row["state"] == "cancelled" else "finished"
+
+    def batch_list(
+        self,
+        clearance: Collection[str],
+        ttl_seconds: float,
+        now: float,
+        limit: int = BATCH_LIST_LIMIT,
+    ) -> list[dict[str, Any]]:
+        """The most recently active batches, newest first, each with its jobs counted by state.
+        Only jobs whose data class (NULL: footage) is in `clearance` are counted, and a batch with
+        none is absent (ADR 0038). Activity is the latest enqueue, completion or lease time; a
+        lease's time is lease_expires_at - ttl_seconds (the broker doesn't store it: the expiry
+        moves forward on every heartbeat, so this is the last lease or heartbeat). Only batches
+        with activity in the last BATCH_LIST_DAYS days are listed. A lease that ran out at max
+        attempts counts as dead. Read-only."""
+        clearance = list(clearance)
+        if not clearance:
+            return []
+        with self.pool.connection() as conn:
+            rows = conn.execute(
+                f"WITH visible AS (SELECT batch, {EFFECTIVE_STATE_SQL} AS state,"
+                f" {ACTIVITY_SQL} AS at FROM jobs"
+                f" WHERE batch IS NOT NULL AND {VISIBLE_SQL}),"
+                " recent AS (SELECT batch, MAX(at) AS last_activity FROM visible"
+                "   GROUP BY batch HAVING MAX(at) >= %(cutoff)s"
+                "   ORDER BY MAX(at) DESC NULLS LAST, batch DESC LIMIT %(limit)s)"
+                " SELECT recent.batch, recent.last_activity, v.state, COUNT(*) AS n"
+                " FROM recent JOIN visible v USING (batch) GROUP BY 1, 2, 3",
+                {
+                    "clearance": clearance,
+                    "ttl": ttl_seconds,
+                    "now": now,
+                    "max_attempts": self.max_attempts,
+                    "cutoff": now - BATCH_LIST_DAYS * 86400,
+                    "limit": limit,
+                },
+            ).fetchall()
+        batches: dict[str, dict[str, Any]] = {}
+        for r in rows:
+            b = batches.setdefault(
+                r["batch"],
+                {
+                    "batch": r["batch"],
+                    "last_activity": r["last_activity"],
+                    "states": _zero_states(),
+                },
+            )
+            b["states"][r["state"]] = r["n"]
+        for b in batches.values():
+            b["total"] = sum(b["states"].values())
+        return sorted(
+            batches.values(),
+            key=lambda b: (b["last_activity"] is not None, b["last_activity"] or 0.0, b["batch"]),
+            reverse=True,
+        )
+
+    def batch_detail(
+        self,
+        batch: str,
+        now: float,
+        clearance: Collection[str],
+        ttl_seconds: float,
+        window_seconds: float = RATE_WINDOW_SECONDS,
+    ) -> dict[str, Any] | None:
+        """Progress of one batch, counting only jobs within `clearance`; None if none is visible.
+
+        Counts by state, data class and model; the completion rate over the last `window_seconds`
+        and the ETA it implies (remaining = queued + leased; None while the rate is 0); per
+        worker (token name) the jobs done and the last activity; and the stuck signals: jobs
+        tried twice or more, dead jobs (at most DEAD_LIST_LIMIT), and workers holding a lease
+        that ran out. Only counts, names and times: never an input, result key, URL or hash.
+        Read-only; a few aggregate queries that the (batch, state) index serves."""
+        clearance = list(clearance)
+        if not clearance:
+            return None
+        args = {
+            "batch": batch,
+            "clearance": clearance,
+            "ttl": ttl_seconds,
+            "now": now,
+            "since": now - window_seconds,
+            "limit": DEAD_LIST_LIMIT,
+            "max_attempts": self.max_attempts,
+        }
+        where = f"batch = %(batch)s AND {VISIBLE_SQL}"
+        with self.pool.connection() as conn:
+            groups = conn.execute(
+                f"SELECT {EFFECTIVE_STATE_SQL} AS state,"
+                " COALESCE(data_class, 'footage') AS data_class, model, COUNT(*) AS n"
+                f" FROM jobs WHERE {where} GROUP BY 1, 2, 3",
+                args,
+            ).fetchall()
+            if not groups:
+                return None
+            recent = conn.execute(
+                f"SELECT COUNT(*) AS n FROM jobs WHERE {where} AND state = 'done'"
+                " AND done_at >= %(since)s",
+                args,
+            ).fetchone()["n"]
+            done = conn.execute(
+                "SELECT done_by AS name, COUNT(*) AS done, MAX(done_at) AS at FROM jobs"
+                f" WHERE {where} AND state = 'done' AND done_by IS NOT NULL GROUP BY 1",
+                args,
+            ).fetchall()
+            leases = conn.execute(
+                "SELECT leased_by AS name, MAX(lease_expires_at - %(ttl)s) AS at FROM jobs"
+                f" WHERE {where} AND leased_by IS NOT NULL GROUP BY 1",
+                args,
+            ).fetchall()
+            retried = conn.execute(
+                f"SELECT COUNT(*) AS n FROM jobs WHERE {where} AND attempts >= 2", args
+            ).fetchone()["n"]
+            dead = conn.execute(
+                "SELECT job_id, attempts, leased_by AS last_leased_by FROM jobs"
+                f" WHERE {where} AND {EFFECTIVE_STATE_SQL} = 'dead' ORDER BY seq LIMIT %(limit)s",
+                args,
+            ).fetchall()
+            expired = conn.execute(
+                "SELECT COALESCE(leased_by, 'unknown') AS worker, COUNT(*) AS jobs FROM jobs"
+                f" WHERE {where} AND state = 'leased' AND lease_expires_at < %(now)s"
+                " AND attempts < %(max_attempts)s"
+                " GROUP BY 1 ORDER BY 1",
+                args,
+            ).fetchall()
+        states, classes, models = _zero_states(), {}, {}
+        for g in groups:
+            states[g["state"]] += g["n"]
+            classes[g["data_class"]] = classes.get(g["data_class"], 0) + g["n"]
+            models[g["model"]] = models.get(g["model"], 0) + g["n"]
+        workers: dict[str, dict[str, Any]] = {}
+        for r in done:
+            workers[r["name"]] = {"name": r["name"], "done": r["done"], "last_activity": r["at"]}
+        for r in leases:
+            w = workers.setdefault(r["name"], {"name": r["name"], "done": 0, "last_activity": None})
+            times = [t for t in (w["last_activity"], r["at"]) if t is not None]
+            w["last_activity"] = max(times) if times else None
+        rate = recent / window_seconds
+        remaining = states["queued"] + states["leased"]
+        return {
+            "batch": batch,
+            "as_of": now,
+            "total": sum(states.values()),
+            "states": states,
+            "data_classes": classes,
+            "models": models,
+            "done_last_15m": recent,
+            "rate_per_second": rate,
+            "eta_seconds": remaining / rate if rate > 0 else None,
+            "workers": sorted(workers.values(), key=lambda w: w["name"]),
+            "stuck": {
+                "retried": retried,
+                "dead": dead,
+                "expired_leases": expired,
+            },
+        }
 
     def stats(self, now: float) -> QueueStats:
         """Counts by state and data class, and when the oldest available job was enqueued.

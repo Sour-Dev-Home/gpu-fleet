@@ -9,7 +9,9 @@ logging in. The broker hashes the presented bearer token and compares it with ev
 `scripts/new-worker-token.ps1` makes the token and prints its entry.
 
 An entry may add `"role": "scaler"` (Q116): a token that can read `GET /queue` for its own clearance and do
-nothing else. KEDA uses one to scale Kubernetes workers. Without `role`, an entry is a worker.
+nothing else. KEDA uses one to scale Kubernetes workers. `"role": "viewer"` (ADR 0038) is a token that can read
+`GET /batches` and `GET /batches/{batch}` (progress, counted within its clearance) and nothing else.
+Without `role`, an entry is a worker.
 """
 
 import hashlib
@@ -24,8 +26,8 @@ DIGEST = re.compile(r"[0-9a-f]{64}")
 LEGACY_NAME = "default"
 MAX_ENTRIES = 64  # a sanity bound: every request is compared with every entry
 _ENTRY_KEYS = {"name", "sha256", "clearance"}
-WORKER, SCALER = "worker", "scaler"
-ROLES = frozenset({WORKER, SCALER})
+WORKER, SCALER, VIEWER = "worker", "scaler", "viewer"
+ROLES = frozenset({WORKER, SCALER, VIEWER})
 
 
 @dataclass(frozen=True)
@@ -33,7 +35,7 @@ class WorkerToken:
     name: str
     digest: bytes  # SHA-256 of the token, 32 bytes
     clearance: frozenset[str]
-    role: str = WORKER  # a scaler token reads GET /queue and nothing else
+    role: str = WORKER  # a scaler token reads GET /queue, a viewer GET /batches, and nothing else
 
 
 def digest_of(token: str) -> bytes:

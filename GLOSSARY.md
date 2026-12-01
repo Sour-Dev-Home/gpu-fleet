@@ -11,6 +11,10 @@ A volunteer-computing style job system: a **Broker** hands out **Jobs** to **Wor
 One unit of work the **Broker** hands out: an input, a model and a prompt version, plus an optional **Context**.
 _Avoid_: Task, message
 
+**Batch**:
+A named group of **Jobs** enqueued together so their progress can be followed as one. A **Job** belongs to at most one.
+_Avoid_: Run
+
 **Data class**:
 Who may receive a **Job**'s input: `footage` (video, audio or frames from the game), `derived` (text produced
 from the game or its footage, such as descriptions, the script table or the story bible) or `open` (material

@@ -4,9 +4,12 @@ Makes one named worker token for the broker's token registry (ADR 0029, docs/sec
   ./scripts/new-worker-token.ps1 -Name pc -Clearance footage,derived,open
   ./scripts/new-worker-token.ps1 -Name colab -Clearance open
   ./scripts/new-worker-token.ps1 -Name kind-scaler -Clearance open -Role scaler
+  ./scripts/new-worker-token.ps1 -Name viewer -Clearance open,derived -Role viewer
 
 `-Role scaler` (Q116) makes a token that can only read GET /queue, counted with its clearance: KEDA uses one to
 scale Kubernetes workers. The entry then carries "role": "scaler"; a worker entry carries no role.
+`-Role viewer` (ADR 0038) makes a token that can only read GET /batches and GET /batches/{batch}, counting only jobs
+within its clearance: `fleet-progress` uses one (FLEET_VIEWER_TOKEN) to watch a batch.
 
 It generates 32 random bytes (43 URL-safe characters), stores the token in the local `fleet` vault as
 FLEET_WORKER_TOKEN_<NAME> (upper case, "-" becomes "_"), and prints ONLY the registry entry: the name, the
@@ -21,7 +24,7 @@ It refuses to overwrite an existing vault entry: a second token for the same nam
 param(
   [Parameter(Mandatory)][ValidatePattern('^[a-z0-9-]{1,32}$')][string]$Name,
   [Parameter(Mandatory)][ValidateSet('footage', 'derived', 'open')][string[]]$Clearance,
-  [ValidateSet('worker', 'scaler')][string]$Role = 'worker'
+  [ValidateSet('worker', 'scaler', 'viewer')][string]$Role = 'worker'
 )
 $ErrorActionPreference = 'Stop'
 

@@ -139,6 +139,7 @@ def test_the_claim_statement_itself_never_takes_a_job_that_used_up_its_attempts(
         "models": ["qwen3-vl:8b"],
         "token": "t",
         "expires": NOW + 360,
+        "by": "w",
     }
     with store.pool.connection() as conn:  # the claim alone, without the dead-lettering before it
         assert conn.execute(CLAIM_SQL, params).fetchone() is None
@@ -166,6 +167,7 @@ def test_the_claim_is_served_by_the_partial_index(db_url, open_store):
                 "models": ["qwen3-vl:8b"],
                 "token": "t",
                 "expires": NOW + 60,
+                "by": "w",
             }
             cur = psycopg.ClientCursor(conn)  # EXPLAIN with the values inlined
             plan = "\n".join(
