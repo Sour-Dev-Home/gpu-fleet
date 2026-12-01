@@ -14,6 +14,13 @@ refused unless the host is loopback or FLEET_ALLOW_HTTP=1; redirects are never f
 runs inside the broker container, which already holds the admin token (ADR 0014):
   docker compose run --rm broker fleet-enqueue --demo 20 --data-class open
 
+Files mode (real inputs, ADR 0039): fleet-enqueue --files clip1.mp4 clip2.mp4 --model M --prompt-version V
+  --data-class footage --batch ch1-cutscene-3 --scene ch1-s007 --upload-inputs BUCKET
+  One job per file, in the given order (shot = the file's position, from 0). Each file is uploaded under
+  the same input key as a demo input, and its job id is <batch>-<first 16 hex of its SHA-256>: ids are
+  listed by the progress view, so they never carry a file name. A footage file over 200 MB is refused.
+  Without --batch the id prefix is "file". The same file twice in one list is one job (same id).
+
 S3 mode: --upload-inputs BUCKET (or FLEET_INPUTS_BUCKET) first puts each demo input at
 inputs/<data class>/<sha256> with boto3 and the caller's own AWS credentials (HEAD first: an
 existing object is skipped). If any upload fails, no job is registered. Without it the
@@ -37,6 +44,8 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from dataclasses import dataclass
+from pathlib import Path
 
 DEMO_MODEL = "qwen3:8b"
 # echo-v1: matches Compose's default runner (echo), so the default demo just works.
@@ -45,6 +54,8 @@ DEMO_PROMPT_VERSION = "echo-v1"
 ECHO_MODEL = "echo"
 DATA_CLASSES = ("footage", "derived", "open")
 BATCH = re.compile(r"[a-z0-9][a-z0-9-]{0,62}")  # the broker's rule for a batch label (ADR 0038)
+SCENE = BATCH  # and for a scene id (ADR 0039)
+MAX_FOOTAGE_BYTES = 200 * 1024 * 1024  # --files refuses a larger footage file (ADR 0039)
 
 
 def default_model(prompt_version: str) -> str:
@@ -99,19 +110,96 @@ def upload_inputs(client, bucket: str, count: int, data_class: str) -> int:
     for i in range(count):
         body = demo_input(i)
         key = s3.input_key(data_class, hashlib.sha256(body).hexdigest())
-        try:
-            client.head_object(Bucket=bucket, Key=key)
-            continue
-        except Exception as e:  # noqa: BLE001
-            # Only "not found" means "upload it": a 403 says nothing about whether it exists.
-            if _s3_error(e)[1] not in _MISSING:
-                raise UploadFailed(_failure("HEAD", i, e)) from None
-        try:
-            client.put_object(Bucket=bucket, Key=key, Body=body)
-        except Exception as e:  # noqa: BLE001
-            raise UploadFailed(_failure("PUT", i, e)) from None
-        uploaded += 1
+        uploaded += _upload_one(client, bucket, key, i, "input", body)
     return uploaded
+
+
+def _upload_one(client, bucket: str, key: str, i: int, what: str, body: bytes | Path) -> int:
+    """Put one object unless it exists (HEAD first): 1 if uploaded, 0 if it was already there.
+    `body` is bytes, or a file path streamed by the client. Raises UploadFailed on any other error."""
+    try:
+        client.head_object(Bucket=bucket, Key=key)
+        return 0
+    except Exception as e:  # noqa: BLE001
+        # Only "not found" means "upload it": a 403 says nothing about whether it exists.
+        if _s3_error(e)[1] not in _MISSING:
+            raise UploadFailed(_failure("HEAD", what, i, e)) from None
+    try:
+        if isinstance(body, Path):
+            with body.open("rb") as handle:
+                client.put_object(Bucket=bucket, Key=key, Body=handle)
+        else:
+            client.put_object(Bucket=bucket, Key=key, Body=body)
+    except Exception as e:  # noqa: BLE001
+        raise UploadFailed(_failure("PUT", what, i, e)) from None
+    return 1
+
+
+@dataclass(frozen=True)
+class InputFile:
+    path: Path
+    sha256: str  # of the file's bytes: the input key and the job id come from this, never the name
+    position: int  # 0-based place in the --files list: the job's shot
+
+
+def read_files(paths: list[str], data_class: str) -> list[InputFile]:
+    """Hash each file, in the given order. ValueError (a message without file content) for a path
+    that is not a file, and for a footage file over MAX_FOOTAGE_BYTES (a clip is seconds long: a
+    larger file is the wrong one, such as a whole episode). Nothing is uploaded or registered by this."""
+    files = []
+    for i, name in enumerate(paths):
+        path = Path(name)
+        if not path.is_file():
+            raise ValueError(f"--files item {i} is not a file")
+        if data_class == "footage" and path.stat().st_size > MAX_FOOTAGE_BYTES:
+            raise ValueError(
+                f"--files item {i} is over {MAX_FOOTAGE_BYTES // 1024**2} MB: "
+                "cut it to a clip first (scripts/cut-clip.ps1)"
+            )
+        digest = hashlib.sha256()
+        with path.open("rb") as handle:
+            for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                digest.update(chunk)
+        files.append(InputFile(path, digest.hexdigest(), i))
+    return files
+
+
+def file_jobs(
+    files: list[InputFile],
+    model: str,
+    prompt_version: str,
+    *,
+    data_class: str,
+    batch: str | None = None,
+    scene: str | None = None,
+) -> list[dict[str, str | int]]:
+    """One job per file. The id is `<batch>-<first 16 hex of the input hash>`: ids are listed by the
+    progress view, so they carry no content, and never a file name (ADR 0038). `shot` is the file's
+    position in the list."""
+    return [
+        {
+            "job_id": f"{batch or 'file'}-{f.sha256[:16]}",
+            "input_sha256": f.sha256,
+            "model": model,
+            "prompt_version": prompt_version,
+            "data_class": data_class,
+            "shot": f.position,
+            **({"batch": batch} if batch else {}),
+            **({"scene": scene} if scene else {}),
+        }
+        for f in files
+    ]
+
+
+def upload_files(client, bucket: str, files: list[InputFile], data_class: str) -> int:
+    """Like upload_inputs, for real files: each at s3.input_key(data_class, its hash), skipping
+    objects that exist. Returns how many were uploaded; UploadFailed on any other error."""
+    from . import s3
+
+    return sum(
+        _upload_one(client, bucket, s3.input_key(data_class, f.sha256), f.position, "file", f.path)
+        for f in files
+    )
 
 
 _MISSING = ("404", "NoSuchKey", "NotFound")
@@ -124,14 +212,14 @@ def _s3_error(e: Exception) -> tuple[str, str]:
     return status, str(response.get("Error", {}).get("Code", ""))
 
 
-def _failure(step: str, i: int, e: Exception) -> str:
+def _failure(step: str, noun: str, i: int, e: Exception) -> str:
     """The failing step and the S3 error code; never the exception text (it may hold credentials)."""
     status, code = _s3_error(e)
     what = " ".join(dict.fromkeys(p for p in (status, code) if p)) or type(e).__name__
     hint = ""
     if status == "403" or code in ("AccessDenied", "403"):
         hint = " (is your principal in the bucket's data-plane allow list?)"
-    return f"{step} input {i}: {what}{hint}"
+    return f"{step} {noun} {i}: {what}{hint}"
 
 
 MAX_ATTEMPTS = 5
@@ -253,12 +341,27 @@ def parse_retry_after(header: str) -> float | None:
 def main(argv: list[str] | None = None, env: dict[str, str] | None = None) -> int:
     env = dict(os.environ) if env is None else env
     p = argparse.ArgumentParser(prog="fleet-enqueue", description="Add jobs to the broker.")
-    p.add_argument("--demo", type=int, required=True, metavar="N", help="add N demo jobs")
+    what = p.add_mutually_exclusive_group(required=True)
+    what.add_argument("--demo", type=int, metavar="N", help="add N demo jobs")
+    what.add_argument(
+        "--files",
+        nargs="+",
+        metavar="PATH",
+        help="add one job per real input file, in the given order (shot = position, from 0); "
+        "needs --model, --prompt-version and an inputs bucket; job ids come from the file's hash, "
+        "never its name; a footage file over 200 MB is refused",
+    )
+    p.add_argument(
+        "--scene",
+        metavar="ID",
+        help="with --files: the scene the files belong to, a counter id such as ch1-s007 "
+        "(lowercase letters, digits, '-'; never a title)",
+    )
     p.add_argument("--run", default=time.strftime("%Y%m%d-%H%M%S"), help="job id label")
     p.add_argument(
         "--prompt-version",
-        default=DEMO_PROMPT_VERSION,
-        help="must be one the workers' runner implements: echo-v1 (default) or smoke-v1",
+        help="must be one the workers' runner implements: echo-v1 (default for --demo) or smoke-v1; "
+        "required with --files",
     )
     p.add_argument(
         "--model",
@@ -284,11 +387,22 @@ def main(argv: list[str] | None = None, env: dict[str, str] | None = None) -> in
         "most 63); --run still only prefixes the job ids",
     )
     args = p.parse_args(argv)
-    model = args.model or default_model(args.prompt_version)
+    prompt_version = args.prompt_version or DEMO_PROMPT_VERSION
+    model = args.model or default_model(prompt_version)
     if args.batch is not None and not BATCH.fullmatch(args.batch):
         print(
             "fleet-enqueue: --batch is lowercase letters, digits and '-', up to 63", file=sys.stderr
         )
+        return 2
+    if args.scene is not None and not (args.files and SCENE.fullmatch(args.scene)):
+        print(
+            "fleet-enqueue: --scene goes with --files and is lowercase letters, digits and '-', "
+            "up to 63 (a counter id such as ch1-s007, not a title)",
+            file=sys.stderr,
+        )
+        return 2
+    if args.files and not (args.model and args.prompt_version):
+        print("fleet-enqueue: --files needs --model and --prompt-version", file=sys.stderr)
         return 2
 
     token = env.get("FLEET_ADMIN_TOKEN", "").strip()  # a secret store may add "\n"
@@ -304,20 +418,40 @@ def main(argv: list[str] | None = None, env: dict[str, str] | None = None) -> in
     try:
         check_url(base_url, allow_http)
         bucket = args.upload_inputs or env.get("FLEET_INPUTS_BUCKET", "").strip()
-        if bucket:  # before registering: a job whose input is missing would only fail with a 404
-            uploaded = upload_inputs(_s3_client(), bucket, args.demo, args.data_class)
-            print(f"fleet-enqueue: {uploaded}/{args.demo} inputs uploaded, the rest already there")
-        statuses = [
-            post_job_with_retries(base_url, token, job, allow_http)
-            for job in demo_jobs(
+        if args.files:
+            # Every file is checked and hashed before anything is uploaded or registered.
+            files = read_files(args.files, args.data_class)
+            if not bucket:
+                raise ValueError(
+                    "--files needs an inputs bucket (--upload-inputs or FLEET_INPUTS_BUCKET)"
+                )
+            jobs = file_jobs(
+                files,
+                model,
+                prompt_version,
+                data_class=args.data_class,
+                batch=args.batch,
+                scene=args.scene,
+            )
+            uploaded = upload_files(_s3_client(), bucket, files, args.data_class)
+            print(f"fleet-enqueue: {uploaded}/{len(files)} files uploaded, the rest already there")
+        else:
+            jobs = demo_jobs(
                 args.demo,
                 args.run,
                 model,
-                args.prompt_version,
+                prompt_version,
                 data_class=args.data_class,
                 batch=args.batch,
             )
-        ]
+            if (
+                bucket
+            ):  # before registering: a job whose input is missing would only fail with a 404
+                uploaded = upload_inputs(_s3_client(), bucket, args.demo, args.data_class)
+                print(
+                    f"fleet-enqueue: {uploaded}/{args.demo} inputs uploaded, the rest already there"
+                )
+        statuses = [post_job_with_retries(base_url, token, job, allow_http) for job in jobs]
     except UploadFailed as e:
         print(f"fleet-enqueue: upload failed, no job registered: {e}", file=sys.stderr)
         return 1
@@ -325,7 +459,8 @@ def main(argv: list[str] | None = None, env: dict[str, str] | None = None) -> in
         print(f"fleet-enqueue: {e}", file=sys.stderr)
         return 2
     added = statuses.count(201)
-    print(f"fleet-enqueue: {added}/{len(statuses)} jobs added (run {args.run})")
+    label = "" if args.files else f" (run {args.run})"
+    print(f"fleet-enqueue: {added}/{len(statuses)} jobs added{label}")
     if added != len(statuses):
         print(f"fleet-enqueue: unexpected statuses {sorted(set(statuses))}", file=sys.stderr)
         return 1

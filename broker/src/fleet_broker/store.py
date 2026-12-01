@@ -63,7 +63,10 @@ CREATE TABLE IF NOT EXISTS jobs (
     result_size      BIGINT,                      -- and the length it declared
     batch            TEXT,                        -- label of the batch it belongs to (ADR 0038)
     leased_by        TEXT,                        -- registry token name of the latest lease
-    done_by          TEXT                         -- registry token name of the first accepted completion
+    done_by          TEXT,                        -- registry token name of the first accepted completion
+    last_error       TEXT,                        -- "<reason>: <detail>" of the latest /fail (ADR 0039)
+    scene            TEXT,                        -- counter id of the scene a footage job belongs to
+    shot             INTEGER                      -- its position in the scene (ADR 0039)
 );
 """
 
@@ -82,6 +85,9 @@ MIGRATIONS = [
     ("batch", "TEXT"),  # ADR 0038: NULL for jobs enqueued without one
     ("leased_by", "TEXT"),  # the token's name, from the broker's registry, never from the worker
     ("done_by", "TEXT"),
+    ("last_error", "TEXT"),  # ADR 0039: what /fail reported, shown next to a dead job
+    ("scene", "TEXT"),  # ADR 0039: ordering metadata, not part of the result key
+    ("shot", "INTEGER"),
 ]
 
 # Serves the claim: the oldest available job, in FIFO order, without sorting. Done and dead
@@ -136,6 +142,7 @@ VISIBLE_SQL = "COALESCE(data_class, 'footage') = ANY(%(clearance)s)"
 BATCH_LIST_LIMIT = 50
 BATCH_LIST_DAYS = 30  # the batch list only shows batches with activity this recent
 DEAD_LIST_LIMIT = 20
+SCENE_LIST_LIMIT = 200  # scenes counted in the batch view (ADR 0039)
 RATE_WINDOW_SECONDS = 900.0  # "done in the last 15 min": the rate the ETA uses
 STATES = ("queued", "leased", "done", "dead", "cancelled")
 
@@ -318,14 +325,17 @@ class JobStore:
         data_class: str | None = None,
         now: float | None = None,
         batch: str | None = None,
+        scene: str | None = None,
+        shot: int | None = None,
     ) -> None:
         """Queue a job. Adding the same job_id again is a no-op (idempotent enqueue): the
-        first enqueue time, and the first batch, stay."""
+        first enqueue time, and the first batch, scene and shot, stay. `scene` and `shot` order
+        a footage job within its cutscene (ADR 0039); they are not part of the result key."""
         with self.pool.connection() as conn:
             conn.execute(
                 "INSERT INTO jobs (job_id, input_sha256, model, prompt_version,"
-                " context_sha256, data_class, enqueued_at, batch)"
-                " VALUES (%s, %s, %s, %s, %s, %s, %s, %s)"
+                " context_sha256, data_class, enqueued_at, batch, scene, shot)"
+                " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)"
                 " ON CONFLICT (job_id) DO NOTHING",
                 (
                     job_id,
@@ -336,6 +346,8 @@ class JobStore:
                     data_class,
                     now,
                     batch,
+                    scene,
+                    shot,
                 ),
             )
 
@@ -526,6 +538,37 @@ class JobStore:
             ).fetchone()
         return None if row is None else Completion(**row, first=False)
 
+    def fail(
+        self, job_id: str, lease_token: str, last_error: str, retryable: bool
+    ) -> Literal["requeued", "dead"] | None:
+        """The lease holder reports a failed attempt (ADR 0039). The lease ends now: the job goes
+        back to 'queued' if `retryable` and attempts < max_attempts, else to 'dead'. `last_error`
+        is stored as given. None if the caller no longer holds the lease (the usual 409).
+
+        The claim already counted this attempt (attempts + 1 when it leased), so the fail adds
+        nothing: a job that fails max_attempts times retryably is dead, exactly as if every lease
+        had run out. One conditional UPDATE on the lease token and 'leased', so a repeat of the
+        same fail, a fail racing a completion or a cancel, and a fail after a re-lease each find
+        no row. `leased_by` and the other lease columns are left as they were."""
+        with self.pool.connection() as conn:
+            row = conn.execute(
+                "UPDATE jobs SET last_error = %(error)s,"
+                " state = CASE WHEN %(retryable)s AND attempts < %(max_attempts)s"
+                "   THEN 'queued' ELSE 'dead' END"
+                " WHERE job_id = %(job_id)s AND lease_token = %(token)s AND state = 'leased'"
+                " RETURNING state",
+                {
+                    "error": last_error,
+                    "retryable": retryable,
+                    "max_attempts": self.max_attempts,
+                    "job_id": job_id,
+                    "token": _digest(lease_token),
+                },
+            ).fetchone()
+        if row is None:
+            return None
+        return "requeued" if row["state"] == "queued" else "dead"
+
     def cancel(self, job_id: str) -> Literal["cancelled", "already", "finished"] | None:
         """Stop a queued or leased job for good (ADR 0026): it is never leased again, and the
         lease holder's heartbeat and completion find no leased row (the usual 409, ADR 0007).
@@ -627,6 +670,7 @@ class JobStore:
             "now": now,
             "since": now - window_seconds,
             "limit": DEAD_LIST_LIMIT,
+            "scene_limit": SCENE_LIST_LIMIT,
             "max_attempts": self.max_attempts,
         }
         where = f"batch = %(batch)s AND {VISIBLE_SQL}"
@@ -658,8 +702,14 @@ class JobStore:
                 f"SELECT COUNT(*) AS n FROM jobs WHERE {where} AND attempts >= 2", args
             ).fetchone()["n"]
             dead = conn.execute(
-                "SELECT job_id, attempts, leased_by AS last_leased_by FROM jobs"
+                "SELECT job_id, attempts, leased_by AS last_leased_by, last_error FROM jobs"
                 f" WHERE {where} AND {EFFECTIVE_STATE_SQL} = 'dead' ORDER BY seq LIMIT %(limit)s",
+                args,
+            ).fetchall()
+            scenes = conn.execute(
+                "SELECT scene, COUNT(*) FILTER (WHERE state = 'done') AS done, COUNT(*) AS total"
+                f" FROM jobs WHERE {where} AND scene IS NOT NULL GROUP BY scene"
+                " ORDER BY scene LIMIT %(scene_limit)s",
                 args,
             ).fetchall()
             expired = conn.execute(
@@ -694,6 +744,9 @@ class JobStore:
             "rate_per_second": rate,
             "eta_seconds": remaining / rate if rate > 0 else None,
             "workers": sorted(workers.values(), key=lambda w: w["name"]),
+            "scenes": [
+                {"scene": r["scene"], "done": r["done"], "total": r["total"]} for r in scenes
+            ],
             "stuck": {
                 "retried": retried,
                 "dead": dead,

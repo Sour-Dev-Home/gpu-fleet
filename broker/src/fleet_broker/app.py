@@ -3,7 +3,7 @@
 Status codes carry the store's answers (ADR 0007):
 - 200 with a body: done.
 - 204 from /lease: no work right now (normal; the worker backs off).
-- 409 from /heartbeat or /complete: the caller no longer owns this job (stale token).
+- 409 from /heartbeat, /complete or /fail: the caller no longer owns this job (stale token).
 - 401: missing or wrong bearer token. 413: request body too large. 422: malformed fields.
 
 Two tokens (ADR 0011): workers can only lease, heartbeat and complete; only the admin token
@@ -71,6 +71,12 @@ Name = Annotated[str, Field(min_length=1, max_length=200, pattern=NAME)]
 Token = Annotated[str, Field(min_length=1, max_length=128)]
 BATCH = r"^[a-z0-9][a-z0-9-]{0,62}$"  # a label, in a URL path and on a command line (ADR 0038)
 Batch = Annotated[str, Field(pattern=BATCH)]
+# A counter id such as "ch1-s007", never a title; same rule as a batch (ADR 0039, GLOSSARY "Scene")
+Scene = Annotated[str, Field(pattern=BATCH)]
+Shot = Annotated[int, Field(ge=0, le=9999, strict=True)]  # an int, not "3" or true
+FailReason = Literal["bad_output", "bad_input", "model_error", "oom", "timeout"]
+# Printable ASCII only (space to tilde), at most 200 characters, may be empty
+FailDetail = Annotated[str, Field(max_length=200, pattern=r"^[ -~]*$")]
 
 
 DataClass = Literal["footage", "derived", "open"]  # GLOSSARY.md "Data class"
@@ -90,6 +96,8 @@ class NewJob(Strict):
     context_sha256: Sha256Hex | None = None  # pass 2: hash of the story context (ADR 0012)
     data_class: DataClass  # required: who may see this input (ADR 0015)
     batch: Batch | None = None  # optional label for the progress view (ADR 0038)
+    scene: Scene | None = None  # optional ordering metadata, any data class (ADR 0039)
+    shot: Shot | None = None
 
 
 class LeaseIn(Strict):
@@ -142,6 +150,12 @@ class HeartbeatOut(BaseModel):
 
 class Completion(LeaseRef):
     result_key: Sha256Hex
+
+
+class FailIn(LeaseRef):
+    reason: FailReason
+    detail: FailDetail
+    retryable: bool
 
 
 def _bearer_checker(
@@ -473,6 +487,8 @@ def create_app(
             job.data_class,
             now=clock(),
             batch=job.batch,
+            scene=job.scene,
+            shot=job.shot,
         )
 
     @app.post("/jobs/{job_id}/cancel", dependencies=admin)
@@ -614,6 +630,38 @@ def create_app(
             raise HTTPException(status_code=409, detail="lease lost")
         metrics.completed(accepted, who.name)
         return None
+
+    @app.post("/fail", status_code=204, dependencies=worker)
+    def fail(failed: FailIn, request: Request, s: Store):
+        """A worker reports that its attempt failed (ADR 0039). Worker role only, like /complete.
+
+        `reason` is one of bad_output, bad_input, model_error, oom, timeout (422 otherwise).
+        `detail` is a code-plus-counts message such as "json parse failed at char 412": printable
+        ASCII, at most 200 characters, may be empty. It is NEVER model text, a file name or a
+        title; the broker cannot check that beyond length and charset, so the worker must not send
+        any. It is stored as `last_error` = "<reason>: <detail>" and shown next to a dead job.
+
+        `retryable` true ends the lease now: the job returns to 'queued' while attempts <
+        max_attempts, else it is 'dead'. false makes it 'dead' now. The claim already counted this
+        attempt, so a fail does not count again.
+
+        204 on success. 409 "lease lost" (the same answer as /heartbeat and /complete) when the
+        lease is stale, unknown, cancelled or finished; that includes a repeat of a /fail that
+        already took effect, so a retry after a lost response gets 409, and the worker, which
+        has nothing left to do for this job, moves on."""
+        who: WorkerToken = request.state.worker
+        error = f"{failed.reason}: {failed.detail}" if failed.detail else failed.reason
+        outcome = s.fail(failed.job_id, failed.lease_token, error, failed.retryable)
+        if outcome is None:
+            raise HTTPException(status_code=409, detail="lease lost")
+        # The reason and outcome only: the detail is the worker's text, never put in a log line.
+        log.info(
+            "job failed: %s, %s",
+            failed.reason,
+            outcome,
+            extra={"token": who.name, "job_id": failed.job_id},
+        )
+        metrics.failed(failed.reason, outcome, who.name)
 
     def _signable(data_class: str, who: WorkerToken) -> bool:
         # Second guard (Q82), behind the AWS role's own scope: a token not cleared for a class

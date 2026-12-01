@@ -98,6 +98,39 @@ def test_control_characters_from_the_server_never_reach_the_terminal(run):
     assert "\x1b" not in out and "e?[0m" in out
 
 
+def test_a_dead_job_prints_its_last_error_through_clean(run):
+    body = detail()
+    body["stuck"]["dead"][0]["last_error"] = "bad_output: json parse failed at char 412"
+    _, out, _, _, _ = run(["b1"], (200, body))
+    assert "dead j9: 3 attempts" in out
+    assert "bad_output: json parse failed at char 412" in out
+    body["stuck"]["dead"][0]["last_error"] = "oom: \x1b[2Jframes=8\x9b"
+    _, out, _, _, _ = run(["b1"], (200, body))
+    assert "\x1b" not in out and "\x9b" not in out and "oom: ?[2Jframes=8?" in out
+
+
+def test_a_dead_job_without_a_last_error_prints_as_before(run):
+    body = detail()
+    body["stuck"]["dead"][0]["last_error"] = None
+    _, out, _, _, _ = run(["b1"], (200, body))
+    assert "dead j9: 3 attempts, last held by alpha, lease expired" in out
+    assert "error" not in out
+    del body["stuck"]["dead"][0]["last_error"]  # an older broker sends no such field
+    _, out, _, _, _ = run(["b1"], (200, body))
+    assert "dead j9: 3 attempts" in out
+
+
+def test_scene_counts_are_printed(run):
+    body = detail() | {"scenes": [{"scene": "ch1-s007", "done": 3, "total": 15}]}
+    _, out, _, _, _ = run(["b1"], (200, body))
+    assert "ch1-s007" in out and "3/15" in out
+    body["scenes"][0]["scene"] = "s\x1b[31m"
+    _, out, _, _, _ = run(["b1"], (200, body))
+    assert "\x1b" not in out
+    _, out, _, _, _ = run(["b1"], (200, detail()))  # an older broker sends none
+    assert "scene" not in out
+
+
 def test_an_unknown_eta_prints_as_unknown(run):
     _, out, _, _, _ = run(["b1"], (200, detail(eta=None)))
     assert "ETA unknown" in out

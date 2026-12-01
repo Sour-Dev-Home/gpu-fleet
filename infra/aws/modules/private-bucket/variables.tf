@@ -14,6 +14,17 @@ variable "data_allowed_principal_arns" {
   type        = list(string)
 }
 
+variable "expire_prefix_days" {
+  description = "Optional: delete objects under a key prefix after this many days, as {\"inputs/footage/\" = 14}. Each key is a folder prefix ending in \"/\", each value a whole number of days >= 1. Empty (the default) adds no rule."
+  type        = map(number)
+  default     = {}
+
+  validation {
+    condition     = alltrue([for k, v in var.expire_prefix_days : endswith(k, "/") && v >= 1 && floor(v) == v])
+    error_message = "Each prefix must end in \"/\" and each number of days must be a whole number of at least 1."
+  }
+}
+
 variable "noncurrent_days" {
   description = "Days to keep an old version (only with versioning)."
   type        = number
