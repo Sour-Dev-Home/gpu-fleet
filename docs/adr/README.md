@@ -45,6 +45,7 @@ updated to point to it.
 | [0037](0037-ansible-converge-test-in-ci.md) | The Ansible playbook is converged twice in CI against a Debian 13 systemd container: failed=0, then changed=0, worker stays up | Accepted |
 | [0038](0038-batches-and-progress-view.md) | Batches and a read-only progress view: a `batch` label, `leased_by`/`done_by` from the token name, a `viewer` role for `GET /batches`, `fleet-progress`; no `/fail` yet | Accepted |
 | [0039](0039-pass-1-footage-jobs.md) | Pass 1 footage jobs: `POST /fail` and `last_error`, `scene`/`shot`, `fleet-enqueue --files`, footage inputs expire after 14 days, footage only to `pc` and `colab2`, the pass1-v1 schema, frame sampling and model pin, trial plan | Accepted |
+| [0040](0040-final-pass-1-prompt.md) | The final pass 1 prompt is `pass1-v2` (v1, the draft in worker 0.0.3, is no longer run), built from the Metaphor checklist; identity by visible traits only | Accepted |
 
 The decisions by theme, with the reasoning in short form, are in [docs/decisions.md](../decisions.md).
 
