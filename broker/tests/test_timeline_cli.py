@@ -106,7 +106,7 @@ def test_one_row_per_worker_sorted_with_count_and_median(run):
     )
     assert [t.split()[0] for t in texts(svg, "rowname")] == ["alpha", "zed"]
     sub = texts(svg, "rowstat")
-    assert sub == ["3 jobs, median 30s", "1 job, median 10s"]
+    assert sub == ["3 jobs, median 0:30", "1 job, median 0:10"]
     ys = [float(rect(g).get("y")) for g in bars(svg)]
     assert ys[0] == ys[1] == ys[2] < ys[3]  # alpha's three bars share a row above zed's
 
@@ -209,7 +209,7 @@ def test_footer_has_totals_wall_time_and_truncated(run):
     )
     foot = " | ".join(texts(svg, "footer"))
     assert "3 jobs, 2 done" in foot
-    assert "wall time 2m05s" in foot
+    assert "wall time 2:05" in foot
     assert "truncated" in foot
     assert "truncated" not in " | ".join(
         texts(draw(run, job("a", done_at=T0 + 1), out="u.svg"), "footer")
@@ -263,15 +263,27 @@ def test_shot_label_inside_a_bar_only_when_it_fits(run):
         job("a", shot=3, done_at=T0 + 500),
         job("b", shot=4, leased_at=T0 + 500, done_at=T0 + 501),
     )
-    assert texts(svg, "barlabel") == ["s7·3"]
+    assert texts(svg, "barlabel") == ["3"]  # one scene: the shot number alone
+
+
+def test_several_scenes_keep_the_short_scene_in_the_label_and_one_scene_goes_in_the_desc(run):
+    svg = draw(
+        run,
+        job("a", shot=3, done_at=T0 + 500),
+        job("b", shot=4, scene="ch1-s8", leased_at=T0 + 500, done_at=T0 + 1000),
+    )
+    assert texts(svg, "barlabel") == ["s7·3", "s8·4"]
     assert "ch1-s7·" not in "".join(texts(svg, "barlabel"))  # the scene is shortened
+    one = draw(run, job("a", shot=3, done_at=T0 + 500), out="one.svg")
+    assert "scene ch1-s7" in tree(one).find("s:desc", NS).text
+    assert "scene ch1-s7" not in tree(svg).find("s:desc", NS).text
 
 
 def test_a_bar_has_a_hover_title_with_worker_shot_seconds_attempts(run):
     svg = draw(run, job("a", by="pc", shot=3, attempts=2, done_at=T0 + 42))
     (g,) = bars(svg, "done")
     t = g.find("s:title", NS).text
-    assert "pc" in t and "shot 3" in t and "42s" in t and "attempts 2" in t
+    assert "pc" in t and "shot 3" in t and "0:42" in t and "attempt 2" in t
 
 
 def test_svg_is_accessible_and_themed(run):
@@ -283,7 +295,7 @@ def test_svg_is_accessible_and_themed(run):
         ids.split()
     )
     desc = root.find("s:desc", NS).text
-    assert "2 jobs" in desc and "2 workers" in desc and "1m40s" in desc
+    assert "2 jobs" in desc and "2 workers" in desc and "1:40" in desc
     css = root.find("s:style", NS).text
     assert "prefers-color-scheme: dark" in css and "--bg" in css
 
@@ -294,22 +306,37 @@ def test_height_grows_with_the_rows(run):
     assert float(two.get("height")) > float(one.get("height"))
 
 
-def test_ticks_are_nice_and_few():
-    assert [timeline.nice_step(x) for x in (0.2, 1, 3, 7, 12, 180, 4000)] == [
-        1,
-        1,
-        5,
-        10,
-        20,
-        200,
-        5000,
-    ]
-    assert (
-        timeline.fmt_tick(45) == "45s"
-        and timeline.fmt_tick(125) == "2:05"
-        and timeline.fmt_tick(3725) == "1:02:05"
+LADDER = [1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200, 10800, 21600, 43200]
+
+
+@pytest.mark.parametrize("span", [10, 45, 100, 330, 1000, 1500, 5400, 20000, 100000, 300000])
+def test_ticks_are_on_the_time_ladder_and_four_to_eight(span):
+    got = timeline.ticks(span)
+    step = got[1] - got[0]
+    assert step in LADDER and 4 <= len(got) <= 8 and got[0] == 0 and got[-1] <= span
+
+
+def test_a_span_beyond_the_ladder_uses_whole_days_and_still_few_ticks():
+    got = timeline.ticks(10_000_000)
+    assert got[1] % 86400 == 0 and len(got) <= 8
+
+
+def test_ticks_pick_the_smallest_ladder_step():
+    assert timeline.ticks(100) == [0, 15, 30, 45, 60, 75, 90]  # 7 ticks at 15 s, not 2:00 steps
+    assert timeline.ticks(1000) == [0, 300, 600, 900]  # 120 s steps would give 9 ticks
+
+
+def test_one_duration_format_clock_style_everywhere(run):
+    assert timeline.clock(45) == "0:45"
+    assert timeline.clock(125) == "2:05" and timeline.clock(3725) == "1:02:05"
+    assert timeline.clock(5, hours=True) == "0:00:05"
+    svg = draw(run, job("a", done_at=T0 + 105, shot=3))
+    assert "0:15" in texts(svg, "tick") and "time since the first lease (m:ss)" in texts(
+        svg, "tick"
     )
-    assert 2 <= len(timeline.ticks(1000)) <= 7 and timeline.ticks(1000)[:3] == [0, 200, 400]
+    assert "1m" not in " ".join(texts(svg, "tick") + texts(svg, "footer") + texts(svg, "rowstat"))
+    long = draw(run, job("a", done_at=T0 + 100, leased_at=T0 - 4000), out="l.svg")
+    assert "time since the first lease (h:mm:ss)" in texts(long, "tick")
 
 
 def test_nothing_to_draw_still_gives_a_valid_svg(run):
@@ -335,7 +362,11 @@ def test_save_json_then_from_json_redraws_the_same_svg(run, tmp_path, monkeypatc
         ["b1", "-o", "OUT", "--save-json", str(tmp_path / "raw.json")], (200, body(*js))
     )
     assert code == 0 and asked == ["/batches/b1/timeline"], err
-    assert json.loads((tmp_path / "raw.json").read_text(encoding="utf-8")) == body(*js)
+    saved = json.loads((tmp_path / "raw.json").read_text(encoding="utf-8"))
+    assert saved == {
+        **body(*js),
+        "drawn_at": NOW,
+    }  # the broker's fields untouched, plus the fetch time
 
     def boom(*a, **k):
         raise AssertionError("offline means no network")
@@ -419,3 +450,224 @@ def test_from_json_rejects_a_batch_a_missing_file_and_garbage(run, tmp_path):
     p.write_text("[1]", encoding="utf-8")
     assert main(["--from-json", str(p), "-o", out], env={}, now=NOW) == 2
     assert main(["b1", "--from-json", str(p), "-o", out], env={}, now=NOW) == 2
+
+
+# ---- review round: offline redraw, dead/stalled ends, malformed input, safe writes, badges ----
+
+
+def test_save_json_records_when_it_was_fetched_so_a_stalled_job_stays_stalled(
+    tmp_path, monkeypatch
+):
+    """No injected now: the fetch clock is time.time(); a redraw later must not need it."""
+    js = [
+        job("a", done_at=T0 + 100),
+        job("s", "leased", leased_at=T0 + 100, lease_expires_at=T0 + 300),
+    ]
+    monkeypatch.setattr(progress, "fetch", lambda *a, **k: (200, body(*js)))
+    monkeypatch.setattr(timeline, "time", type("T", (), {"time": staticmethod(lambda: NOW)}))
+    raw, first, again = tmp_path / "raw.json", tmp_path / "1.svg", tmp_path / "2.svg"
+    assert main(["b1", "-o", str(first), "--save-json", str(raw)], env=ENV) == 0
+    assert json.loads(raw.read_text(encoding="utf-8"))["drawn_at"] == NOW
+    assert main(["--from-json", str(raw), "-o", str(again)], env={}) == 0
+    assert len(bars(again.read_text(encoding="utf-8"), "stalled")) == 1
+    assert again.read_bytes() == first.read_bytes()
+
+
+def test_a_dead_job_with_a_future_expiry_ends_at_now_and_claims_no_run_time(run):
+    svg = draw(
+        run,
+        job("a", done_at=T0 + 100),
+        job("d", "dead", leased_at=T0 + 100, lease_expires_at=NOW + 5000, done_by=None),
+    )
+    (g,) = bars(svg, "dead")
+    r = rect(g)
+    assert float(r.get("x")) + float(r.get("width")) == pytest.approx(timeline.PLOT_X1)
+    tip = g.find("s:title", NS).text
+    assert "lease from 1:40" in tip and "ended by 16:40 at the latest" in tip
+    assert "(" not in tip.split("dead", 1)[1]  # no "(900s)" run time
+
+
+def test_a_stalled_tooltip_is_just_as_honest_and_the_axis_never_passes_now(run):
+    svg = draw(run, job("s", "leased", leased_at=T0, lease_expires_at=T0 + 300))
+    tip = bars(svg, "stalled")[0].find("s:title", NS).text
+    assert "ended by 5:00 at the latest" in tip
+    far = draw(
+        run,
+        job("d", "dead", leased_at=T0, lease_expires_at=NOW + 99999, done_by=None),
+        job("a", by="z", leased_at=T0, done_at=T0 + 10),
+        out="far.svg",
+    )
+    (g,) = bars(far, "dead")
+    assert float(rect(g).get("width")) == pytest.approx(
+        timeline.PLOT_X1 - timeline.PLOT_X0
+    )  # the whole axis is T0..now, not T0..expiry
+
+
+@pytest.mark.parametrize(
+    "field, bad",
+    [
+        ("leased_at", float("inf")),
+        ("leased_at", float("nan")),
+        ("leased_at", 10**400),
+        ("leased_at", True),
+        ("done_at", float("inf")),
+        ("done_at", float("nan")),
+        ("done_at", 10**400),
+        ("done_at", 2e12),
+        ("done_at", "7"),
+    ],
+)
+def test_malformed_numbers_do_not_traceback(run, field, bad):
+    j = job("a", done_at=T0 + 10)
+    j[field] = bad
+    svg = draw(run, j, job("b", by="z", done_at=T0 + 20))
+    tree(svg)
+    assert "1 without a lease start" in " ".join(texts(svg, "footer"))
+
+
+def test_a_huge_or_infinite_lease_expiry_does_not_traceback(run):
+    for i, bad in enumerate((float("inf"), float("nan"), 10**400)):
+        tree(draw(run, job("s", "leased", lease_expires_at=bad), out=f"{i}.svg"))
+
+
+def test_the_worker_name_counts_only_if_it_is_a_non_empty_string(run):
+    svg = draw(
+        run,
+        job("a", by="pc", done_at=T0 + 10, done_by=5),  # int done_by beside str leased_by
+        job("b", by="pc", done_at=T0 + 10, done_by=["x"]),  # list done_by
+        job("c", by="", done_at=T0 + 10, done_by=""),
+        job("d", "leased", by=7, lease_expires_at=NOW + 5),
+        job("e", "dead", by=None, lease_expires_at=None, done_by=None),
+    )
+    assert texts(svg, "rowname") == ["pc"] and len(bars(svg)) == 2
+    assert "3 without a lease start" in " ".join(texts(svg, "footer"))
+
+
+def test_a_non_string_scene_and_a_non_int_shot_are_absent(run):
+    svg = draw(
+        run,
+        job("a", shot=3, scene=5, done_at=T0 + 500),
+        job("b", shot="x", scene=["s"], leased_at=T0 + 500, done_at=T0 + 1000),
+        job("c", shot=True, scene=None, leased_at=T0 + 1000, done_at=T0 + 1500),
+        job("d", shot=2.5, leased_at=T0 + 100, done_at=T0 + 600),
+    )
+    assert texts(svg, "barlabel") == ["3"]
+
+
+def test_a_broker_answer_of_the_wrong_shape_exits_1(run):
+    for answer in ([1, 2], {"batch": "b1"}, {"jobs": "x"}, {"jobs": [1]}, "text"):
+        got, _, err, _, target = run(["b1", "-o", "OUT"], (200, answer))
+        assert got == 1 and not target.exists() and "Traceback" not in err
+
+
+@pytest.mark.parametrize("text", ["[]", '{"jobs": 3}', '{"jobs": [{"state": NaN}], "x": Infinity}'])
+def test_from_json_with_the_wrong_shape_exits_2_and_odd_numbers_still_draw(tmp_path, text):
+    p = tmp_path / "x.json"
+    p.write_text(text, encoding="utf-8")
+    code = main(["--from-json", str(p), "-o", str(tmp_path / "o.svg")], env={}, now=NOW)
+    assert code == (0 if "NaN" in text else 2)
+
+
+def test_a_drawn_at_that_is_not_a_sane_number_is_ignored(tmp_path):
+    p = tmp_path / "x.json"
+    d = body(job("r", "leased", leased_at=T0, lease_expires_at=T0 + 50))
+    d["drawn_at"] = float("inf")
+    p.write_text(json.dumps(d), encoding="utf-8")
+    out = tmp_path / "o.svg"
+    assert main(["--from-json", str(p), "-o", str(out)], env={}) == 0
+    assert len(bars(out.read_text(encoding="utf-8"), "running")) == 1  # the latest event instead
+
+
+@pytest.mark.parametrize("name", ["p\ud800c", "p￿c", "p￾c", "p\x0bc", "p\x08c"])
+def test_characters_xml_cannot_hold_become_question_marks(run, name):
+    svg = draw(run, job("a", by=name, done_at=T0 + 10), extra=["--title", name])
+    assert "p?c" in "".join(tree(svg).itertext())
+
+
+def test_a_failure_mid_write_leaves_no_file_and_keeps_an_old_one(run, tmp_path, monkeypatch):
+    def boom(src, dst):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(timeline.os, "replace", boom)
+    ans = (200, body(job("a", done_at=T0 + 1)))
+    code, _, err, _, _ = run(["b1", "-o", "OUT"], ans)
+    assert code == 2 and "Traceback" not in err and list(tmp_path.iterdir()) == []
+    (tmp_path / "t.svg").write_text("mine", encoding="utf-8")
+    code, *_ = run(["b1", "-o", "OUT", "--force"], ans)
+    assert code == 2 and [p.name for p in tmp_path.iterdir()] == ["t.svg"]
+    assert (tmp_path / "t.svg").read_text(encoding="utf-8") == "mine"
+
+
+def test_a_file_that_appears_after_the_existence_check_is_still_not_clobbered(
+    run, tmp_path, monkeypatch
+):
+    """The check-then-write race: pretend the pre-check saw nothing, the file is there anyway."""
+    (tmp_path / "t.svg").write_text("mine", encoding="utf-8")
+    monkeypatch.setattr(timeline, "_exists", lambda path: False)
+    code, *_ = run(["b1", "-o", "OUT"], (200, body(job("a", done_at=T0 + 1))))
+    assert code == 2 and (tmp_path / "t.svg").read_text(encoding="utf-8") == "mine"
+    assert [p.name for p in tmp_path.iterdir()] == ["t.svg"]
+
+
+def test_output_and_save_json_may_not_be_the_same_file(run, tmp_path):
+    ans = (200, body(job("a", done_at=T0 + 1)))
+    same = str(tmp_path / "t.svg")
+    code, _, err, asked, target = run(["b1", "-o", "OUT", "--save-json", same, "--force"], ans)
+    assert code == 2 and "same" in err and asked == [] and not target.exists()
+    other_spelling = str(tmp_path / "." / "t.svg")
+    code, _, err, _, target = run(["b1", "-o", "OUT", "--save-json", other_spelling], ans)
+    assert code == 2 and not target.exists()
+
+
+def test_a_done_job_that_finished_before_it_started_is_not_drawn(run):
+    svg = draw(run, job("a", done_at=T0 + 10), job("bad", leased_at=T0 + 50, done_at=T0 + 20))
+    assert len(bars(svg)) == 1 and texts(svg, "rowstat") == ["1 job, median 0:10"]
+    assert "1 without a lease start" in " ".join(texts(svg, "footer"))
+    assert "wall time 0:10" in " ".join(texts(svg, "footer"))
+
+
+def test_one_job_is_not_1_jobs(run):
+    assert texts(draw(run, job("a", done_at=T0 + 10)), "footer")[0].startswith("1 job, 1 done")
+
+
+def test_a_retried_job_gets_a_times_n_badge_and_an_attempt_in_the_tooltip(run):
+    svg = draw(
+        run,
+        job("a", attempts=1, done_at=T0 + 100),
+        job("b", attempts=3, leased_at=T0 + 100, done_at=T0 + 200),
+    )
+    assert texts(svg, "badge") == ["×3"]
+    g = bars(svg, "done")[1]
+    assert "attempt 3" in g.find("s:title", NS).text
+    (badge,) = [t for t in g.iter("{http://www.w3.org/2000/svg}text") if "badge" in t.get("class")]
+    r = rect(g)
+    end = float(r.get("x")) + float(r.get("width"))
+    assert badge.get("text-anchor") == "end" and float(badge.get("x")) == pytest.approx(end - 4)
+
+
+def test_a_badge_that_does_not_fit_inside_goes_just_past_the_bar_end_on_the_canvas(run):
+    svg = draw(
+        run,
+        job("a", attempts=1, leased_at=T0, done_at=T0 + 1000),
+        job("b", attempts=2, by="z", leased_at=T0 + 990, done_at=T0 + 1000),  # a sliver
+        job("c", "dead", attempts=3, by="y", leased_at=T0 + 100, lease_expires_at=T0 + 600),
+    )
+    for g, n in ((bars(svg, "done")[1], "×2"), (bars(svg, "dead")[0], "×3")):
+        (b,) = [t for t in g.iter("{http://www.w3.org/2000/svg}text") if "badge" in t.get("class")]
+        r = rect(g)
+        assert b.text == n and b.get("text-anchor") == "start"
+        assert float(b.get("x")) >= float(r.get("x")) + float(r.get("width"))
+        assert float(b.get("x")) + 20 <= timeline.WIDTH  # still on the canvas
+
+
+def test_a_stalled_label_has_a_solid_backing_in_the_bar_colour(run):
+    svg = draw(
+        run,
+        job("a", shot=3, done_at=T0 + 100),
+        job("s", "leased", shot=9, leased_at=T0 + 100, lease_expires_at=T0 + 900),
+    )
+    g = bars(svg, "stalled")[0]
+    kids = [c.get("class") for c in g]
+    assert kids.index("labelbg") < kids.index("barlabel")
+    css = tree(svg).find("s:style", NS).text
+    assert ".stalled .labelbg{fill:var(--stall-bg)}" in css

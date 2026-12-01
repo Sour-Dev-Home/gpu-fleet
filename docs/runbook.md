@@ -223,12 +223,17 @@ portfolio site or the learning log. Do it before Grafana Cloud's 14-day metric r
    It refuses to overwrite an existing file unless you add `--force`.
 3. Keep the JSON: the broker only holds the batch while its jobs exist, so save it within the batch's lifetime. Redraw
    any time, offline and without a token: `fleet-timeline --from-json ch1-s007-pass1.json -o again.svg`
-   (without a clock a redraw ends a running bar at the latest time in the file).
-4. The JSON holds job ids, scene and shot numbers, worker names and times only, but treat it like the batch: keep it out of git.
+   The saved file is the broker's answer plus a top-level `drawn_at` (the fetch time). A redraw uses `drawn_at` as "now", so a
+   running or stalled bar looks exactly as it did when you fetched it (same bytes). A file without `drawn_at` (an older save,
+   or one made by hand) falls back to the latest time in the file. `-o` and `--save-json` must be different files.
+4. The JSON holds, per job: id, state, attempts, scene and shot numbers, model, prompt version, data class, worker names and
+   times. Treat it like the batch's data class (footage or derived): keep it out of git and off the public site.
 
 **Expected.** One row per worker with its job count and median seconds per job; bars for done, running, stalled and dead
-jobs, each with its own pattern. The footer counts jobs not drawn (queued, cancelled, or leased before ADR 0041 recorded the
-lease start) and says `truncated` if the broker cut the list.
+jobs, each with its own pattern. Durations are clock style everywhere (`m:ss`, `h:mm:ss` from an hour). A `×N` after a bar
+means the job took N attempts. A dead or stalled bar ends at the lease expiry or now, whichever is earlier: it shows the
+lease, not how long the work ran (the tooltip says so). The footer counts jobs not drawn (queued, cancelled, leased before
+ADR 0041 recorded the lease start, or with times that do not add up) and says `truncated` if the broker cut the list.
 
 **Last drilled.** Unit tests and a synthetic sample only.
 
