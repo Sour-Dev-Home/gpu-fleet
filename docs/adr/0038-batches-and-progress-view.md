@@ -1,6 +1,6 @@
 # 0038. Batches and a read-only progress view
 
-**Status:** Proposed (maintainer's decisions Q141-Q148 recorded; awaiting approval of this record)
+**Status:** Accepted (maintainer, 2026-12-01; decisions Q141-Q148)
 **Date:** 2026-11-30
 **Builds on:** [0012](0012-context-hash-in-result-key.md) (add-only schema), [0015](0015-data-class-clearance-capabilities.md)
 (clearance), [0026](0026-telemetry-signals.md) (queue gauges), [0029](0029-named-worker-tokens.md) (named tokens and roles,
