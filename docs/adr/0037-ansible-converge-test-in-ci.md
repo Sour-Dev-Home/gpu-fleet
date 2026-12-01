@@ -1,6 +1,6 @@
 # 0037. The Ansible playbook is converged twice in CI, against a Debian 13 systemd container
 
-**Status:** Proposed
+**Status:** Accepted (maintainer, 2026-11-30)
 **Date:** 2026-11-30
 **Builds on:** [0036](0036-homelab-workers-on-proxmox.md) (the playbook and the VMs it configures).
 
