@@ -72,7 +72,7 @@ that runs out: three attempts and 3 x the lease time are spent before a human se
 - **Sampling (Q154).** 1 frame per 2 s, at least 2 and at most 8, long side at most 1280 px, `num_ctx` 12288. Times count
   from the stream's own start time; a shot under 0.8 s pulls its edge margin in to a quarter of its length, so it still
   gets 2 distinct times; a file with no duration header uses frames over frame rate.
-- **Model (Q155).** `qwen3-vl:8b`, pinned by Ollama digest in the worker's `models.lock`; the runner refuses a mismatch.
+- **Model (Q155).** (superseded by [0042](0042-pass-1-instruct-model.md)) `qwen3-vl:8b`, pinned by Ollama digest in the worker's `models.lock`; the runner refuses a mismatch.
 - **Trial clips (Q156).** Cut at shot boundaries, at most 30 s (a longer shot is split with 1 s of overlap), audio removed,
   720p, by `scripts/cut-clip.ps1`.
 - **Colab (Q157).** Clips go to `/tmp` only, are deleted after each job and never go to Drive. `colab2` gains `footage` and

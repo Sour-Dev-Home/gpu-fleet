@@ -197,7 +197,7 @@ the `pass1-v1` draft, so it never claims a `pass1-v2` job, and the job sits as u
    Name the scene with a counter id (`ch1-s007`), never a title; the batch the same way (`ch1-s007-pass1`).
 2. Enqueue with your own AWS login (the clips are uploaded to the inputs bucket under `inputs/footage/`, which expires after
    14 days; set `FLEET_INPUTS_BUCKET` or pass `--upload-inputs BUCKET`), and the admin token from the vault:
-   `fleet-enqueue --files clips/s007-01.mp4 clips/s007-02.mp4 ... --model qwen3-vl:8b --prompt-version pass1-v2 --data-class footage --batch ch1-s007-pass1 --scene ch1-s007`.
+   `fleet-enqueue --files clips/s007-01.mp4 clips/s007-02.mp4 ... --model qwen3-vl:8b-instruct --prompt-version pass1-v2 --data-class footage --batch ch1-s007-pass1 --scene ch1-s007`.
    The order of `--files` is the shot order. Job ids are `<batch>-<16 hex of a hash of the clip, model and prompt version>`, never
    the file name, so keep your own list of which clip is which shot. Jobs enqueued before this id scheme have other ids:
    cancel them before enqueueing the same clips again, or the shot runs twice. Enqueue again after the 14 days: the clips are uploaded again, finished
