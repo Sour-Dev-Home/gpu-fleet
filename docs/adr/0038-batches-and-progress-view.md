@@ -34,8 +34,22 @@ the broker logs. "How far along is run X, who is doing it, what is stuck?" canno
   hashes or tokens.
 - **Time**: the broker's wall clock like everything else. A lease's time is `lease_expires_at - lease TTL` (the
   broker keeps no lease start; heartbeats move the expiry, so it is the last lease or heartbeat). Lazy expiry (ADR 0006)
-  keeps an expired lease in `leased` until the next claim, so "expired" is derived at read time.
-- **`fleet-progress BATCH [--watch]`**: reads `FLEET_BROKER_URL` and `FLEET_VIEWER_TOKEN`, prints a compact table;
+  keeps an expired lease in `leased` until the next claim, so "expired" is derived at read time. A lease that ran out
+  at max attempts would stay `leased` until a claim dead-letters it, and with KEDA at zero no claim runs, so
+  `--watch` would never end: the view counts such a job as `dead` at read time (in both endpoints' state totals),
+  lists it under `stuck.dead`, and keeps it out of `expired_leases` and the ETA's remaining. It writes nothing; the
+  row itself changes at the next claim.
+- **Bounds**: `GET /batches` lists only batches with activity in the last 30 days (`BATCH_LIST_DAYS`); an older
+  batch is still available by name from `GET /batches/{batch}`. The list is capped at 50. The query still reads the
+  batched rows (the `(batch, state)` index serves the detail view, not the list); at this scale (thousands of rows) that
+  is milliseconds, and a summary table is the fix if it ever is not.
+- **Job ids carry no content.** The view lists dead job ids, so ids must not contain content (scene names, file
+  names, titles). Build them from a hash or a counter (`fleet-enqueue --demo` style: `run-1-000042`, or a hash prefix).
+  Viewer tokens are cleared by data class, but an id is not classified.
+- **Terminal safety**: `fleet-progress` replaces control characters (C0, DEL, C1, so ESC) in every server-provided
+  string with `?` before printing.
+- **`fleet-progress BATCH [--watch]`**: reads `FLEET_BROKER_URL` and `FLEET_VIEWER_TOKEN` (name the registry token
+  `viewer`: `new-worker-token.ps1` then stores it as `FLEET_WORKER_TOKEN_VIEWER`), prints a compact table;
   `--watch` refreshes every 10 s until done + dead + cancelled == total and exits 0. Without a batch it lists batches.
 
 ## Consequences
@@ -44,8 +58,9 @@ the broker logs. "How far along is run X, who is doing it, what is stuck?" canno
 - Per-worker "last activity" is only as fine as the data: a worker that holds a job and heartbeats shows as active; one that
   is idle shows its last lease or completion. There is no heartbeat table, so a worker that died holding nothing is invisible.
 - `leased_by` is overwritten on a re-lease: the history of earlier holders is not kept (the `attempts` count is).
-- An expired lease at the attempt limit counts as `leased` until the next claim dead-letters it; the "expired leases"
-  signal covers that gap.
+- An expired lease at the attempt limit is stored as `leased` until the next claim dead-letters it, but the view reads
+  it as `dead` (see Time), so the totals, `stuck.dead` and `--watch` do not wait on a claim. `stats()` and the metrics
+  still count it as expired until then.
 - Old rows have no batch, so they never appear. There is no backfill.
 
 ## Alternatives considered

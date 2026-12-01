@@ -126,8 +126,15 @@ RETURNING jobs.job_id, input_sha256, model, prompt_version,
 # The progress view (ADR 0038). The latest thing that happened to a job: enqueued, leased (or
 # heartbeat: lease_expires_at - ttl) or done. GREATEST ignores NULLs.
 ACTIVITY_SQL = "GREATEST(enqueued_at, done_at, lease_expires_at - %(ttl)s)"
+# A lease that ran out at max attempts is dead, but only a claim writes that (lazy expiry); a view
+# read while the queue is idle (KEDA at zero) must not show it as leased forever (ADR 0038).
+EFFECTIVE_STATE_SQL = (
+    "CASE WHEN state = 'leased' AND lease_expires_at <= %(now)s AND attempts >= %(max_attempts)s"
+    " THEN 'dead' ELSE state END"
+)
 VISIBLE_SQL = "COALESCE(data_class, 'footage') = ANY(%(clearance)s)"
 BATCH_LIST_LIMIT = 50
+BATCH_LIST_DAYS = 30  # the batch list only shows batches with activity this recent
 DEAD_LIST_LIMIT = 20
 RATE_WINDOW_SECONDS = 900.0  # "done in the last 15 min": the rate the ETA uses
 STATES = ("queued", "leased", "done", "dead", "cancelled")
@@ -540,25 +547,40 @@ class JobStore:
         return "already" if row["state"] == "cancelled" else "finished"
 
     def batch_list(
-        self, clearance: Collection[str], ttl_seconds: float, limit: int = BATCH_LIST_LIMIT
+        self,
+        clearance: Collection[str],
+        ttl_seconds: float,
+        now: float,
+        limit: int = BATCH_LIST_LIMIT,
     ) -> list[dict[str, Any]]:
         """The most recently active batches, newest first, each with its jobs counted by state.
         Only jobs whose data class (NULL: footage) is in `clearance` are counted, and a batch with
         none is absent (ADR 0038). Activity is the latest enqueue, completion or lease time; a
         lease's time is lease_expires_at - ttl_seconds (the broker doesn't store it: the expiry
-        moves forward on every heartbeat, so this is the last lease or heartbeat). Read-only."""
+        moves forward on every heartbeat, so this is the last lease or heartbeat). Only batches
+        with activity in the last BATCH_LIST_DAYS days are listed. A lease that ran out at max
+        attempts counts as dead. Read-only."""
         clearance = list(clearance)
         if not clearance:
             return []
         with self.pool.connection() as conn:
             rows = conn.execute(
-                f"WITH visible AS (SELECT batch, state, {ACTIVITY_SQL} AS at FROM jobs"
+                f"WITH visible AS (SELECT batch, {EFFECTIVE_STATE_SQL} AS state,"
+                f" {ACTIVITY_SQL} AS at FROM jobs"
                 f" WHERE batch IS NOT NULL AND {VISIBLE_SQL}),"
                 " recent AS (SELECT batch, MAX(at) AS last_activity FROM visible"
-                "   GROUP BY batch ORDER BY MAX(at) DESC NULLS LAST, batch DESC LIMIT %(limit)s)"
+                "   GROUP BY batch HAVING MAX(at) >= %(cutoff)s"
+                "   ORDER BY MAX(at) DESC NULLS LAST, batch DESC LIMIT %(limit)s)"
                 " SELECT recent.batch, recent.last_activity, v.state, COUNT(*) AS n"
                 " FROM recent JOIN visible v USING (batch) GROUP BY 1, 2, 3",
-                {"clearance": clearance, "ttl": ttl_seconds, "limit": limit},
+                {
+                    "clearance": clearance,
+                    "ttl": ttl_seconds,
+                    "now": now,
+                    "max_attempts": self.max_attempts,
+                    "cutoff": now - BATCH_LIST_DAYS * 86400,
+                    "limit": limit,
+                },
             ).fetchall()
         batches: dict[str, dict[str, Any]] = {}
         for r in rows:
@@ -605,11 +627,13 @@ class JobStore:
             "now": now,
             "since": now - window_seconds,
             "limit": DEAD_LIST_LIMIT,
+            "max_attempts": self.max_attempts,
         }
         where = f"batch = %(batch)s AND {VISIBLE_SQL}"
         with self.pool.connection() as conn:
             groups = conn.execute(
-                "SELECT state, COALESCE(data_class, 'footage') AS data_class, model, COUNT(*) AS n"
+                f"SELECT {EFFECTIVE_STATE_SQL} AS state,"
+                " COALESCE(data_class, 'footage') AS data_class, model, COUNT(*) AS n"
                 f" FROM jobs WHERE {where} GROUP BY 1, 2, 3",
                 args,
             ).fetchall()
@@ -635,12 +659,13 @@ class JobStore:
             ).fetchone()["n"]
             dead = conn.execute(
                 "SELECT job_id, attempts, leased_by AS last_leased_by FROM jobs"
-                f" WHERE {where} AND state = 'dead' ORDER BY seq LIMIT %(limit)s",
+                f" WHERE {where} AND {EFFECTIVE_STATE_SQL} = 'dead' ORDER BY seq LIMIT %(limit)s",
                 args,
             ).fetchall()
             expired = conn.execute(
                 "SELECT COALESCE(leased_by, 'unknown') AS worker, COUNT(*) AS jobs FROM jobs"
                 f" WHERE {where} AND state = 'leased' AND lease_expires_at < %(now)s"
+                " AND attempts < %(max_attempts)s"
                 " GROUP BY 1 ORDER BY 1",
                 args,
             ).fetchall()

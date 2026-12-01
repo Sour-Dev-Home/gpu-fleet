@@ -444,10 +444,11 @@ def create_app(
 
     @app.get("/batches", dependencies=viewer)
     def batches(request: Request, s: Store) -> dict:
-        """The 50 most recently active batches with their jobs counted by state, within the viewer
-        token's own clearance (ADR 0038). Counts, names and times only."""
+        """The 50 most recently active batches (activity in the last 30 days; older ones are not
+        listed, ask for them by name) with their jobs counted by state, within the viewer token's
+        own clearance (ADR 0038). Counts, names and times only."""
         who: WorkerToken = request.state.worker
-        return {"batches": s.batch_list(who.clearance, ttl_seconds)}
+        return {"batches": s.batch_list(who.clearance, ttl_seconds, clock())}
 
     @app.get("/batches/{batch}", dependencies=viewer)
     def batch_progress(request: Request, s: Store, batch: Annotated[str, Path(pattern=BATCH)]):

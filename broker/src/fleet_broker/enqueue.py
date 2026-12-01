@@ -184,8 +184,8 @@ def _is_loopback_ip(host: str) -> bool:
 _SERVICE_NAME = re.compile(r"[a-z][a-z0-9-]*")  # one DNS label, not an IP in any spelling
 
 
-def check_url(base_url: str, allow_http: bool) -> None:
-    """The admin token rides on every request: never in cleartext to a remote host.
+def check_url(base_url: str, allow_http: bool, token_role: str = "admin") -> None:
+    """The admin token (or the `token_role` named) rides on every request: never in cleartext to a remote host.
     Plain http is fine for loopback, or, with the opt-in, for a single-label name such as
     Compose's http://broker:8000. Userinfo, backslashes and %-escapes are refused: urllib and
     urlsplit disagree about the host in `http://evil.com\\@127.0.0.1`, and the guard must see
@@ -201,7 +201,7 @@ def check_url(base_url: str, allow_http: bool) -> None:
     if url.scheme == "https" or (url.scheme == "http" and (loopback or (allow_http and service))):
         return
     raise ValueError(
-        f"refusing to send the admin token over {url.scheme}://{host} "
+        f"refusing to send the {token_role} token over {url.scheme}://{host} "
         "(use https, or set FLEET_ALLOW_HTTP=1 for a trusted private network)"
     )
 

@@ -32,7 +32,7 @@ def fetch(
     base_url: str, token: str, path: str, allow_http: bool = False
 ) -> tuple[int, dict | None]:
     """GET `path` with the viewer token. (status, parsed JSON body or None); status 0 means no answer."""
-    enqueue.check_url(base_url, allow_http)
+    enqueue.check_url(base_url, allow_http, "viewer")
     req = urllib.request.Request(
         f"{base_url.rstrip('/')}{path}", headers={"Authorization": f"Bearer {token}"}
     )
@@ -69,7 +69,23 @@ def finished(d: dict) -> bool:
     return s["done"] + s["dead"] + s["cancelled"] == d["total"]
 
 
+_CONTROL = re.compile("[\x00-\x1f\x7f-\x9f  ]")
+
+
+def clean(value):
+    """Every string the server sent, control characters (C0, DEL, C1: ESC starts a terminal
+    escape sequence) replaced by '?', so a worker or job name cannot drive the terminal."""
+    if isinstance(value, str):
+        return _CONTROL.sub("?", value)
+    if isinstance(value, list):
+        return [clean(v) for v in value]
+    if isinstance(value, dict):
+        return {clean(k): clean(v) for k, v in value.items()}
+    return value
+
+
 def render_batch(d: dict) -> str:
+    d = clean(d)
     s, now = d["states"], d["as_of"]
     rate = d["rate_per_second"] * 60
     eta = (
@@ -113,7 +129,7 @@ def render_batch(d: dict) -> str:
 
 
 def render_list(d: dict) -> str:
-    rows = d["batches"]
+    rows = clean(d)["batches"]
     if not rows:
         return "no batches"
     width = max(len(b["batch"]) for b in rows)
@@ -153,7 +169,7 @@ def main(argv: list[str] | None = None, env: dict[str, str] | None = None) -> in
     base_url = env.get("FLEET_BROKER_URL", "http://127.0.0.1:8000")
     allow_http = env.get("FLEET_ALLOW_HTTP") == "1"
     try:
-        enqueue.check_url(base_url, allow_http)
+        enqueue.check_url(base_url, allow_http, "viewer")
         while True:
             status, body = fetch(
                 base_url, token, f"/batches/{args.batch}" if args.batch else "/batches", allow_http

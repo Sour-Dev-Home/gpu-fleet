@@ -84,6 +84,20 @@ def test_the_table_shows_states_rate_eta_workers_and_stuck(run):
     assert "beta holds 1 job with an expired lease" in out
 
 
+def test_control_characters_from_the_server_never_reach_the_terminal(run):
+    body = detail()
+    body["workers"][0]["name"] = "al\x1b[2Jpha\x9b"
+    body["stuck"]["dead"][0]["job_id"] = "j\x1b]0;x\x07"
+    body["batch"] = "b\x1b[31m1"
+    _, out, _, _, _ = run(["b1"], (200, body))
+    assert not any(c in out for c in "\x1b\x07\x9b")
+    assert "al?[2Jpha?" in out and "j?]0;x?" in out
+    listing = {"batches": [{"batch": "e\x1b[0m", "total": 1, "last_activity": None,
+                            "states": {"queued": 1, "leased": 0, "done": 0, "dead": 0, "cancelled": 0}}]}  # fmt: skip
+    _, out, _, _, _ = run([], (200, listing))
+    assert "\x1b" not in out and "e?[0m" in out
+
+
 def test_an_unknown_eta_prints_as_unknown(run):
     _, out, _, _, _ = run(["b1"], (200, detail(eta=None)))
     assert "ETA unknown" in out
@@ -156,6 +170,7 @@ def test_a_viewer_token_is_never_sent_over_plain_http_to_a_remote_host(run):
     env = ENV | {"FLEET_BROKER_URL": "http://broker.example.com"}
     code, _, err, net, _ = run(["b1"], (200, detail()), env=env)
     assert code == 2 and net.asked == [] and VTOKEN not in err
+    assert "viewer token" in err and "admin" not in err
 
 
 # --- fleet-enqueue --batch ---

@@ -9,6 +9,7 @@ import psycopg
 import pytest
 from conftest import make_store
 from fastapi.testclient import TestClient
+from fleet_broker import progress
 from fleet_broker.addressing import result_key
 from fleet_broker.app import DATA_CLASSES, create_app
 from fleet_broker.registry import parse_registry
@@ -219,6 +220,10 @@ def test_a_new_lease_changes_leased_by_and_a_repeat_completion_keeps_done_by(db_
     finish(app, BETA, ref)
     finish(app, BETA, ref)  # a retry after a lost response
     assert store.get("j")["done_by"] == "beta"
+    # A repeat under another registry name (same lease token) is accepted but must not take over
+    # done_by: first write wins, so a same-name repeat alone could not tell first from last.
+    finish(app, ALPHA, ref)
+    assert store.get("j")["done_by"] == "beta"
 
 
 # --- the viewer role ---
@@ -354,6 +359,58 @@ def test_the_batch_list_has_totals_most_recent_activity_first(db_url):
         "cancelled": 1,
     }
     assert by_name["other"]["states"]["done"] == 1
+
+
+def seed_expired_at_max(store):
+    """The last job of the batch ran out of lease at max attempts; no claim has dead-lettered it."""
+    seed(store, "a", state="done", done_by="alpha", done_at=NOW - 5)
+    seed(store, "z", state="leased", leased_by="beta", lease_expires_at=NOW - 30, attempts=3)
+
+
+def test_a_lease_expired_at_max_attempts_reads_as_dead_without_a_claim(db_url):
+    app, store, _ = make(db_url)
+    seed_expired_at_max(store)
+    d = detail(app)
+    assert d["states"] == {"queued": 0, "leased": 0, "done": 1, "dead": 1, "cancelled": 0}
+    assert d["stuck"]["dead"] == [{"job_id": "z", "attempts": 3, "last_leased_by": "beta"}]
+    assert d["stuck"]["expired_leases"] == []
+    assert d["eta_seconds"] == 0  # nothing remains: the batch is finished
+    listed = as_(app, VIEWER).get("/batches").json()["batches"]
+    assert listed[0]["states"]["dead"] == 1 and listed[0]["states"]["leased"] == 0
+    assert store.get("z")["state"] == "leased"  # the read wrote nothing
+
+
+def test_a_lease_expired_below_max_attempts_is_still_leased_and_expired(db_url):
+    app, store, _ = make(db_url)
+    seed(store, "z", state="leased", leased_by="beta", lease_expires_at=NOW - 30, attempts=2)
+    d = detail(app)
+    assert d["states"]["leased"] == 1 and d["states"]["dead"] == 0
+    assert d["stuck"]["expired_leases"] == [{"worker": "beta", "jobs": 1}]
+
+
+def test_watch_exits_when_the_last_job_expired_at_max_attempts(db_url, monkeypatch):
+    app, store, _ = make(db_url)
+    seed_expired_at_max(store)
+
+    def no_sleep(_):
+        raise AssertionError("--watch kept waiting on a batch that can never finish")
+
+    monkeypatch.setattr(progress, "_sleep", no_sleep)
+    monkeypatch.setattr(progress, "fetch", lambda *a, **k: (200, detail(app)))
+    env = {"FLEET_VIEWER_TOKEN": VIEWER}
+    assert progress.main(["b1", "--watch"], env) == 0
+
+
+def test_the_batch_list_leaves_out_batches_idle_for_over_thirty_days(db_url):
+    app, store, _ = make(db_url)
+    day = 86400
+    seed(store, "old", state="done", batch="old", done_by="alpha", done_at=NOW - 31 * day,
+         enqueued_at=NOW - 32 * day)  # fmt: skip
+    seed(store, "new", state="done", batch="new", done_by="alpha", done_at=NOW - 29 * day,
+         enqueued_at=NOW - 30 * day)  # fmt: skip
+    listed = as_(app, VIEWER).get("/batches").json()["batches"]
+    assert [b["batch"] for b in listed] == ["new"]
+    assert as_(app, VIEWER).get("/batches/old").status_code == 200  # still asked for by name
 
 
 def test_the_batch_list_shows_at_most_fifty(db_url):

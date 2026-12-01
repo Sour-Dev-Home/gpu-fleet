@@ -4,7 +4,7 @@ Makes one named worker token for the broker's token registry (ADR 0029, docs/sec
   ./scripts/new-worker-token.ps1 -Name pc -Clearance footage,derived,open
   ./scripts/new-worker-token.ps1 -Name colab -Clearance open
   ./scripts/new-worker-token.ps1 -Name kind-scaler -Clearance open -Role scaler
-  ./scripts/new-worker-token.ps1 -Name watch -Clearance open,derived -Role viewer
+  ./scripts/new-worker-token.ps1 -Name viewer -Clearance open,derived -Role viewer
 
 `-Role scaler` (Q116) makes a token that can only read GET /queue, counted with its clearance: KEDA uses one to
 scale Kubernetes workers. The entry then carries "role": "scaler"; a worker entry carries no role.

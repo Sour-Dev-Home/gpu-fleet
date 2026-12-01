@@ -171,12 +171,14 @@ PR #58, `docs/research/phase-5.md`.
 
 **Steps.**
 1. Make a viewer token once (clearance: the data classes you want counted; jobs outside it are invisible to the viewer):
-   `./scripts/new-worker-token.ps1 -Name watch -Clearance open,derived -Role viewer`. Add the printed entry to the registry
+   `./scripts/new-worker-token.ps1 -Name viewer -Clearance open,derived -Role viewer`. Add the printed entry to the registry
    JSON like any other token (docs/secrets.md, "Named worker tokens") and roll the broker's secret version.
 2. Enqueue with a label: `fleet-enqueue --demo 500 --data-class open --batch run-1` (`--run` only changes job ids).
-3. Watch it, with the token read from the vault (the script stored it as `FLEET_WORKER_TOKEN_WATCH`; the tool reads
+   Job ids must not contain content (scene names, file names, titles): the view lists dead job ids, and an id carries
+   no data class. Build ids from a hash or a counter (`run-1-000042`).
+3. Watch it, with the token read from the vault (the script stored it as `FLEET_WORKER_TOKEN_VIEWER`; the tool reads
    `FLEET_VIEWER_TOKEN` and `FLEET_BROKER_URL`, the broker's address):
-   `./scripts/with-secrets.ps1 -Names FLEET_WORKER_TOKEN_WATCH -- pwsh -NoProfile -Command '$env:FLEET_VIEWER_TOKEN = $env:FLEET_WORKER_TOKEN_WATCH; uv run --directory broker fleet-progress run-1 --watch'`.
+   `./scripts/with-secrets.ps1 -Names FLEET_WORKER_TOKEN_VIEWER -- pwsh -NoProfile -Command '$env:FLEET_VIEWER_TOKEN = $env:FLEET_WORKER_TOKEN_VIEWER; uv run --directory broker fleet-progress run-1 --watch'`.
    `fleet-progress` alone lists recent batches. `--watch` redraws every 10 s and exits 0 when done + dead + cancelled equals the total.
 
 **Expected.** A table of states, the completion rate, an ETA (unknown until something finished in the last 15 minutes),
