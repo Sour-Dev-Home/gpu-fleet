@@ -31,7 +31,9 @@ PLOT_X1 = 924.0  # leaves room on the right for a retry badge after the last bar
 SANE = 1e12  # timestamps and counts beyond this are garbage, not data
 # seconds: the tick steps, smallest first
 LADDER = (1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200, 10800, 21600, 43200)
-# anything XML 1.0 cannot hold: lone surrogates, U+FFFE/U+FFFF, C0 except tab, LF, CR
+# anything XML 1.0 cannot hold: lone surrogates, U+FFFE/U+FFFF, C0 except tab, LF, CR.
+# The class keeps \x20-퟿, -� and \U00010000-\U0010FFFF; the formatter wrote the
+# middle range ends as literal (invisible) characters. Tested in test_timeline_cli.py.
 _NOT_XML = re.compile("[^\t\n\r\x20-퟿-�\U00010000-\U0010ffff]")
 TOP = 70
 ROW_H = 38
