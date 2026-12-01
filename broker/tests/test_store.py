@@ -293,7 +293,16 @@ def test_starting_against_an_up_to_date_database_takes_no_strong_lock(
         assert time.monotonic() - started < 2, "the second start waited for the open transaction"
 
 
-def test_an_old_database_gets_only_the_missing_columns(db_url, open_store):
+def test_each_index_name_is_the_one_its_sql_creates():
+    # migrate() skips an index by name; a name that drifted from its SQL would re-run the CREATE
+    # (and its lock) on every start, or skip an index that does not exist.
+    from fleet_broker.store import INDEXES
+
+    for name, sql in INDEXES:
+        assert sql.startswith(f"CREATE INDEX IF NOT EXISTS {name} ON jobs "), name
+
+
+def test_a_partly_migrated_database_gets_the_columns_it_lacks(db_url, open_store):
     with psycopg.connect(db_url, autocommit=True) as db:
         db.execute(OLD_SCHEMA)
         db.execute("ALTER TABLE jobs ADD COLUMN context_sha256 TEXT")  # one is already there

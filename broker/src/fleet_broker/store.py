@@ -96,10 +96,24 @@ MIGRATIONS = [
 
 # Serves the claim: the oldest available job, in FIFO order, without sorting. Done and dead
 # jobs (the bulk of a long-lived table) are not in it.
+# (name, SQL): migrate() checks the name before running the SQL, so a start never takes the SHARE
+# lock CREATE INDEX holds even when the index exists. A test checks each name is in its SQL.
 INDEXES = [
-    "CREATE INDEX IF NOT EXISTS jobs_open_seq_idx ON jobs (seq) WHERE state IN ('queued', 'leased')",
+    (
+        "jobs_open_seq_idx",
+        (
+            "CREATE INDEX IF NOT EXISTS jobs_open_seq_idx ON jobs (seq)"
+            " WHERE state IN ('queued', 'leased')"
+        ),
+    ),
     # The progress view reads one batch by state (ADR 0038); jobs without a batch stay out of it.
-    "CREATE INDEX IF NOT EXISTS jobs_batch_state_idx ON jobs (batch, state) WHERE batch IS NOT NULL",
+    (
+        "jobs_batch_state_idx",
+        (
+            "CREATE INDEX IF NOT EXISTS jobs_batch_state_idx ON jobs (batch, state)"
+            " WHERE batch IS NOT NULL"
+        ),
+    ),
 ]
 
 # Which jobs a caller may and can take now. One text, used by the claim and by the count that
@@ -321,9 +335,9 @@ class JobStore:
                     " WHERE schemaname = current_schema() AND tablename = 'jobs'"
                 )
             }
-            for index in INDEXES:
-                if index.split()[5] not in indexes:  # CREATE INDEX IF NOT EXISTS <name> ...
-                    conn.execute(index)
+            for name, sql in INDEXES:
+                if name not in indexes:
+                    conn.execute(sql)
 
     @staticmethod
     def _widen_state_check(conn: Connection) -> None:
