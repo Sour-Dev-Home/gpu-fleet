@@ -341,6 +341,17 @@ checked by mutation testing.
   install script piped to a shell), built-in modules only, so no collections. CI runs a syntax check and
   ansible-lint's production profile from hash-pinned requirements (Q126).
   [0036](adr/0036-homelab-workers-on-proxmox.md)
+- **How is the playbook proven before it reaches the VMs?** Chosen: a CI job, `ansible-e2e`, that runs
+  `ansible/site.yml` unchanged, twice, over SSH against a Debian 13 container with systemd as PID 1. Run 2 must report
+  `changed=0`, and 15 s later the worker must be active with no restarts, even with the broker unreachable on purpose.
+  The judging lives in shell functions that tests feed canned output, and mutation testing showed each check fails a
+  test when neutralised. The container runs `--privileged` (systemd and nftables need it) on a throwaway
+  GitHub-hosted VM, with no secrets. Why: three phase 8 bugs passed the text tests, lint and syntax check and only
+  showed on a real Debian 13 machine with systemd (#74, #76, and a missing `python3-packaging`). Rejected: text tests
+  and lint only (what the bugs got through), a QEMU VM in CI (no guaranteed nested virtualisation, minutes to boot), a
+  container without systemd (the service and its restart policy are what broke), and Molecule (one more framework
+  for one playbook). Limits: no cloud-init, real boot or Proxmox, so the first VM run after such changes still needs
+  the maintainer. [0037](adr/0037-ansible-converge-test-in-ci.md)
 - **How do Windows-held secrets reach Terraform and Ansible?** Chosen: Terraform for the homelab runs on Windows
   through `scripts/tf-homelab.ps1`, which reads the vault. `scripts/ansible-fleet.ps1` passes Terraform's outputs and
   two vault values into WSL for one run through `WSLENV` (Windows to WSL only), and restores the environment
