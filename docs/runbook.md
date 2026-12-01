@@ -211,6 +211,27 @@ the `pass1-v1` draft, so it never claims a `pass1-v2` job, and the job sits as u
 
 **Last drilled.** Unit tests only, never against the live broker (phase 9b trial pending).
 
+## Drawing a batch timeline
+
+**When.** A batch has run (or is running) and you want a picture of which worker did which shot and when, for the
+portfolio site or the learning log. Do it before Grafana Cloud's 14-day metric retention drops the data (ADR 0041).
+
+**Steps.**
+1. Use the viewer token as for "Watching a batch" (its clearance must include the batch's data class).
+2. `fleet-timeline ch1-s007-pass1 -o ch1-s007-pass1.svg --save-json ch1-s007-pass1.json`
+   Add `--label pc="RX 9070 (local)" --label colab2="Colab T4"` for friendlier row names and `--title "..."` for the heading.
+   It refuses to overwrite an existing file unless you add `--force`.
+3. Keep the JSON: the broker only holds the batch while its jobs exist, so save it within the batch's lifetime. Redraw
+   any time, offline and without a token: `fleet-timeline --from-json ch1-s007-pass1.json -o again.svg`
+   (without a clock a redraw ends a running bar at the latest time in the file).
+4. The JSON holds job ids, scene and shot numbers, worker names and times only, but treat it like the batch: keep it out of git.
+
+**Expected.** One row per worker with its job count and median seconds per job; bars for done, running, stalled and dead
+jobs, each with its own pattern. The footer counts jobs not drawn (queued, cancelled, or leased before ADR 0041 recorded the
+lease start) and says `truncated` if the broker cut the list.
+
+**Last drilled.** Unit tests and a synthetic sample only.
+
 ## A stuck or dead job
 
 **When.** The "Oldest queued job waiting over 10 minutes", "Queued jobs nobody has asked for" or "Dead letters" alert fires

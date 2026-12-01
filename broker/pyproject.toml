@@ -27,6 +27,7 @@ otel = [
 [project.scripts]
 fleet-enqueue = "fleet_broker.enqueue:main"
 fleet-progress = "fleet_broker.progress:main"
+fleet-timeline = "fleet_broker.timeline:main"
 
 [dependency-groups]
 dev = [
