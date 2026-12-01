@@ -33,7 +33,7 @@ def test_the_runner_is_built_for_the_locked_model_when_the_digest_matches(monkey
         cli, "_model_client", lambda config: server([{"name": name, "digest": digest}])
     )
     runner = cli.RUNNERS["pass1"](cli.Config(ENV | {"FLEET_MODEL_URL": "http://model"}))
-    assert runner.models == frozenset({name}) and runner.prompt_versions == {"pass1-v1"}
+    assert runner.models == frozenset({name}) and runner.prompt_versions == {"pass1-v2"}
 
 
 def test_the_worker_refuses_to_start_on_a_digest_mismatch(monkeypatch):

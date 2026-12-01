@@ -6,13 +6,15 @@ no names and no story order, so jobs run in any order and are cached. The runner
   1. downloads the shot (hash-checked) into a temp dir, decodes it with PyAV, keeps a few frames
      in memory as JPEGs, and deletes the clip at once (frames are never stored or uploaded);
   2. sends all frames in one Ollama /api/chat message, with the JSON schema as `format`;
-  3. validates the answer against schemas/pass1-v1.json; one repair retry, then bad_output;
+  3. validates the answer against schemas/pass1-v2.json; one repair retry, then bad_output;
   4. returns the validated JSON inside a small envelope that CODE writes (prompt version, model,
      model digest, frame count and times). Nothing in the envelope comes from model output.
 
-`prompt_version` pass1-v1 covers the prompt file, the schema file AND the sampling constants in
-VERSIONS: changing any of them means a new version (pass1-v2), or cached results would lie about
-how they were made. A runner failure is a JobFailed (loop.py), which the worker reports to /fail.
+`prompt_version` pass1-v2 covers the prompt file, the schema file AND the sampling constants in
+VERSIONS: changing any of them means a new version (pass1-v3), or cached results would lie about
+how they were made. pass1-v1 was the draft prompt (shipped in worker 0.0.3); it is not implemented
+here, so this worker never claims a v1 job and v1 results are never mixed with v2 ones (Q163).
+A runner failure is a JobFailed (loop.py), which the worker reports to /fail.
 """
 
 import base64
@@ -39,7 +41,7 @@ from .smoke import ModelServerUnavailable
 
 log = logging.getLogger(__name__)
 
-PROMPT_VERSION = "pass1-v1"
+PROMPT_VERSION = "pass1-v2"
 # The runner's own wall-clock limit for one job, models included. Operational, not part of the
 # version: it decides when a job is given up, not what a finished result says.
 JOB_TIME_LIMIT_SECONDS = 900.0
@@ -60,7 +62,7 @@ class Pass1Config:
 
 
 VERSIONS: dict[str, Pass1Config] = {
-    "pass1-v1": Pass1Config(
+    "pass1-v2": Pass1Config(  # the same sampling as the pass1-v1 draft; only the prompt changed
         seconds_per_frame=2.0,
         min_frames=2,
         max_frames=8,
@@ -93,7 +95,7 @@ def prompt_path(version: str):
 
 
 def load_prompt(version: str) -> str:
-    """The prompt text without its leading `# ` comment lines (the DRAFT notice)."""
+    """The prompt text without its leading `# ` comment lines (the version and sources header)."""
     lines = prompt_path(version).read_text(encoding="utf-8").splitlines()
     while lines and lines[0].startswith("# "):
         lines.pop(0)
@@ -106,7 +108,7 @@ def load_model_lock() -> dict[str, str]:
 
 
 # --- a small JSON Schema validator ---
-# Enough for pass1-v1.json: type, enum, required, properties, additionalProperties: false,
+# Enough for pass1-v2.json: type, enum, required, properties, additionalProperties: false,
 # items, minLength/maxLength, minItems/maxItems. Hand-written so that a message can never quote
 # what the model wrote (jsonschema's messages do), which must not reach the broker or the logs.
 

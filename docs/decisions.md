@@ -223,6 +223,14 @@ checked by mutation testing.
   part of the result key, and `qwen3-vl:8b` is pinned by Ollama digest in `models.lock` (Q152-Q155). Why one shot per
   job (napkin): 8 frames are about 8K tokens and 1.2 GB of KV cache; a 15-shot cutscene in one request would be about
   120K tokens and 18 GB, more than the 16 GB GPU. [0039](adr/0039-pass-1-footage-jobs.md)
+- **How was the draft prompt replaced?** Chosen: as a new version, `pass1-v2`, with v1 removed from the runner. A worker
+  declares the versions it runs when it asks for a lease, so a 0.0.3 worker (draft only) can never claim a v2 job.
+  The prompt takes the checklist's visual rules (present tense and third person, seen not meant, the general term for
+  what it cannot identify, an altered image described literally, never called a flashback), and leaves sound,
+  dialogue and naming to pass 2. People are described by visible traits; race and ethnicity are never stated, and
+  gender only as "appears to be" when visually clear (Q163, Q164). Rejected: rewriting v1 in place (a 0.0.3 worker would
+  answer v1 jobs with the draft under the same key) and no gender at all (pass 2 loses a cue for matching characters).
+  [0040](adr/0040-final-pass-1-prompt.md)
 - **Where do a shot's scene and order live?** Chosen: optional `scene` (a counter id such as `ch1-s007`, never a title)
   and `shot` columns, outside the result key; a job's first enqueue keeps them. Pass 1 is order-free; first appearance, ordering and names belong to pass 2 (Q158). [0039](adr/0039-pass-1-footage-jobs.md)
 

@@ -23,8 +23,8 @@ from videos import jpeg_size, make_mp4
 
 MODEL = "qwen3-vl:8b"
 DIGEST = "ab" * 32
-JOB = Job("j1", "c" * 64, MODEL, "pass1-v1")
-CFG = pass1.VERSIONS["pass1-v1"]
+JOB = Job("j1", "c" * 64, MODEL, "pass1-v2")
+CFG = pass1.VERSIONS["pass1-v2"]
 GOOD = {
     "setting": "A dim stone hall lit by torches.",
     "people": [
@@ -292,24 +292,51 @@ def test_bool_is_not_a_string_or_a_number():
 
 
 def test_the_schema_file_ships_in_the_package_and_is_what_ollama_is_sent():
-    schema = pass1.load_schema("pass1-v1")
-    assert schema["title"] == "pass1-v1" and "confidence" in schema["properties"]
+    schema = pass1.load_schema("pass1-v2")
+    assert schema["title"] == "pass1-v2" and "confidence" in schema["properties"]
 
 
 # --- the prompt: Q152 ---
 
 
-def test_the_prompt_file_is_marked_draft_and_that_header_is_not_sent():
-    raw = pass1.prompt_path("pass1-v1").read_text(encoding="utf-8")
-    assert raw.splitlines()[0].startswith("# DRAFT")
-    sent = pass1.load_prompt("pass1-v1")
-    assert "DRAFT" not in sent and not sent.startswith("#")
+def test_the_prompt_file_is_final_cites_its_checklist_and_that_header_is_not_sent():
+    raw = pass1.prompt_path("pass1-v2").read_text(encoding="utf-8")
+    header = raw.split("\nYou are")[0]
+    assert header.startswith("# FINAL (pass1-v2)") and "DRAFT" not in raw
+    assert "audio-description-checklist.md at c9f36b16" in header.replace("\n# ", "")
+    sent = pass1.load_prompt("pass1-v2")
+    assert not sent.startswith("#") and "c9f36b16" not in sent and "checklist" not in sent
 
 
 def test_the_prompt_states_the_observation_rules():
-    text = pass1.load_prompt("pass1-v1").lower()
-    for phrase in ("present tense", "never use names", "not what it means", "verbatim"):
-        assert phrase in text
+    text = " ".join(pass1.load_prompt("pass1-v2").lower().split())
+    for phrase in (
+        "present tense and the third person",  # checklist rule 3
+        "not what it means",  # rule 4
+        "time of day, the weather and the lighting",  # rule 8
+        'not by "he", "she" or "they"',  # rule 10
+        "do not call it a flashback",  # rule 11
+        "use the general term",  # rule 12
+        "never use names",
+        "never state race or ethnicity",  # Q164
+        '"appears to be a man" or "appears to be a woman" only when it is visually clear',
+        "do not name the emotion",  # rule 4: the expression, not the emotion read from it
+        "for a creature, its general kind",
+        "there is no sound",
+        "verbatim",
+    ):
+        assert phrase in text, phrase
+    # Phrasings that would undo a rule: an emotion allowed by label, or a gendered example.
+    for phrase in ("only report an emotion", "the man in", "the woman in"):
+        assert phrase not in text, phrase
+
+
+def test_the_draft_prompt_is_not_implemented_so_its_jobs_are_never_claimed():
+    # Q163: worker 0.0.3 shipped the draft as pass1-v1. A worker that still ran it would answer
+    # v1 jobs with a different prompt under the same result key; so v1 is gone, not kept beside v2.
+    assert set(pass1.VERSIONS) == {"pass1-v2"} and pass1.PROMPT_VERSION == "pass1-v2"
+    shipped = {p.name for d in ("prompts", "schemas") for p in pass1._resource(d).iterdir()}
+    assert not {n for n in shipped if n.startswith("pass1-v1")}
 
 
 # --- a fake Ollama ---
@@ -358,7 +385,7 @@ def test_a_valid_answer_becomes_the_result_with_the_codes_envelope(shot):
     out = run(shot, FakeOllama(json.dumps(GOOD)))
     doc = json.loads(out)
     assert doc["observation"] == GOOD  # the model's JSON, untouched
-    assert doc["prompt_version"] == "pass1-v1" and doc["model"] == MODEL
+    assert doc["prompt_version"] == "pass1-v2" and doc["model"] == MODEL
     assert doc["model_digest"] == DIGEST and doc["frame_count"] == 3
     assert doc["input_sha256"] == JOB.input_sha256
     assert len(doc["frame_times"]) == 3 and doc["frame_times"] == sorted(doc["frame_times"])
@@ -388,10 +415,10 @@ def test_one_chat_request_carries_every_frame_and_the_amd_gpu_settings(shot):
     assert body["model"] == MODEL and body["stream"] is True and body["think"] is False
     assert body["options"] == CFG.options
     assert body["options"]["use_mmap"] is False and body["options"]["num_ctx"] == 12288
-    assert body["format"] == pass1.load_schema("pass1-v1")  # structured outputs
+    assert body["format"] == pass1.load_schema("pass1-v2")  # structured outputs
     (message,) = body["messages"]
     assert message["role"] == "user" and len(message["images"]) == 3
-    assert message["content"] == pass1.load_prompt("pass1-v1")
+    assert message["content"] == pass1.load_prompt("pass1-v2")
 
 
 def test_each_chunk_renews_the_lease_through_keepalive(shot):
@@ -478,7 +505,7 @@ def test_the_token_floor_scales_with_the_frames_not_a_fixed_number(shot):
 def test_the_floor_also_counts_the_text_so_small_frames_that_were_dropped_are_caught():
     # Two sub-720p frames cost few image tokens; the prompt text alone (~500 tokens for
     # pass1-v1) must not clear the floor when the images were dropped.
-    text = pass1.load_prompt("pass1-v1")
+    text = pass1.load_prompt("pass1-v2")
     frames = [pass1.Frame(0.0, b"", 854, 480)] * 2
     text_only_tokens = len(text) // 4  # what a prompt with no images costs, roughly
     assert pass1.image_token_floor(frames, text) > text_only_tokens
@@ -754,6 +781,6 @@ def test_an_unreachable_model_server_refuses():
 
 def test_the_runner_declares_its_version_model_and_that_it_wants_the_input():
     runner = pass1.make_pass1(FakeOllama().client(), {MODEL: DIGEST})
-    assert runner.prompt_versions == frozenset({"pass1-v1"})
+    assert runner.prompt_versions == frozenset({"pass1-v2"})
     assert runner.models == frozenset({MODEL})
     assert runner.wants_input is True

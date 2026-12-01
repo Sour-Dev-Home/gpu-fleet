@@ -9,7 +9,7 @@
   FLEET_MODEL_URL     model server base URL, for runners that use one (smoke, pass1)
   FLEET_MODEL         the model the startup check expects on the model server (default: qwen3:8b);
                       each job names the model it is run with
-  Each runner implements fixed prompt versions (echo: echo-v1, smoke: smoke-v1, pass1: pass1-v1); a job with
+  Each runner implements fixed prompt versions (echo: echo-v1, smoke: smoke-v1, pass1: pass1-v2); a job with
   another prompt_version stops the worker (misconfiguration, ADR 0014 amendment).
   FLEET_RESULTS_HOST  the results bucket's host, e.g. <bucket>.s3.amazonaws.com (us-east-1) or
                       <bucket>.s3.<region>.amazonaws.com. Required for S3 mode: the worker refuses a

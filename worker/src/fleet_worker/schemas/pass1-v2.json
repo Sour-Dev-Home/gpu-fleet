@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "pass1-v1",
+  "title": "pass1-v2",
   "description": "What a shot shows: appearance only, no names, no story order (Metaphor #1013, Q152).",
   "type": "object",
   "additionalProperties": false,
