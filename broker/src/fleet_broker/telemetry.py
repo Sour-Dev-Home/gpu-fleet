@@ -38,6 +38,8 @@ DATA_CLASSES = ("footage", "derived", "open")
 STATS_CACHE_SECONDS = 1.0
 
 TURNAROUND_BUCKETS = (1, 5, 15, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200)
+# A job on a worker: seconds to half an hour (the lease TTL and the timeout bound it above).
+SERVICE_TIME_BUCKETS = (1, 2, 5, 10, 20, 30, 45, 60, 90, 120, 180, 300, 600, 900, 1200, 1800)
 
 
 class Metrics:
@@ -160,6 +162,12 @@ class OtelMetrics(Metrics):
             description="Enqueue to first accepted completion",
             explicit_bucket_boundaries_advisory=TURNAROUND_BUCKETS,
         )
+        self._service_time = meter.create_histogram(
+            "fleet.job.service_time",
+            unit="s",
+            description="Latest lease to first accepted completion, by the worker that held it",
+            explicit_bucket_boundaries_advisory=SERVICE_TIME_BUCKETS,
+        )
         self._busy = meter.create_counter(
             "fleet.http.busy", unit="{response}", description="503s for a busy database"
         )
@@ -183,6 +191,10 @@ class OtelMetrics(Metrics):
         self._completed.add(1, labels)
         if done.enqueued_at is not None and done.done_at is not None:
             self._turnaround.record(max(0.0, done.done_at - done.enqueued_at), labels)
+        # leased_at belongs to the latest lessee: a completion credited to anyone else would
+        # measure another worker's lease.
+        if done.leased_by == token and done.leased_at is not None and done.done_at is not None:
+            self._service_time.record(max(0.0, done.done_at - done.leased_at), labels)
 
     def failed(self, reason: str, outcome: str, token: str = "") -> None:
         # reason: 5 values, outcome: 2 ("requeued", "dead"), token: one per registry entry.
