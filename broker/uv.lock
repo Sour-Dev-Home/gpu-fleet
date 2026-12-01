@@ -534,16 +534,17 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
+    { name = "av", marker = "extra == 'pass1'", specifier = ">=18.1.1,<19" },
     { name = "httpx", specifier = ">=0.28.1" },
     { name = "opentelemetry-exporter-otlp-proto-http", marker = "extra == 'otel'", specifier = ">=1.45.2" },
     { name = "opentelemetry-instrumentation-logging", marker = "extra == 'otel'", specifier = ">=0.66b2" },
     { name = "opentelemetry-sdk", marker = "extra == 'otel'", specifier = ">=1.45.2" },
 ]
-provides-extras = ["otel"]
+provides-extras = ["otel", "pass1"]
 
 [package.metadata.requires-dev]
 dev = [
-    { name = "fleet-worker", extras = ["otel"] },
+    { name = "fleet-worker", extras = ["otel", "pass1"] },
     { name = "pytest", specifier = ">=8" },
 ]
 
