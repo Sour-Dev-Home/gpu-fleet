@@ -8,6 +8,7 @@ from fleet_broker.addressing import result_key
 from fleet_broker.store import (
     CLAIM_SQL,
     MIGRATION_LOCK_KEY,
+    MIGRATIONS,
     JobStore,
     make_pool,
 )
@@ -272,6 +273,37 @@ def test_an_older_database_gains_the_columns_and_keeps_its_jobs(db_url, open_sto
     assert claim.context_sha256 is None  # old rows read as "no context"
     assert {"context_sha256", "data_class", "enqueued_at", "done_at"} <= set(s.get("old"))
     open_store()  # a second open must not try to add the columns again
+
+
+@pytest.mark.parametrize(
+    "held_lock", ["ACCESS SHARE", "ROW EXCLUSIVE"], ids=["a-long-read", "an-open-write"]
+)
+def test_starting_against_an_up_to_date_database_takes_no_strong_lock(
+    db_url, open_store, held_lock
+):
+    # A new Cloud Run revision starts while the old one serves: a read (ACCESS SHARE) or a write
+    # (ROW EXCLUSIVE) in an open transaction must not make the migration wait. ALTER TABLE
+    # (even ADD COLUMN IF NOT EXISTS) wants ACCESS EXCLUSIVE and CREATE INDEX (even IF NOT
+    # EXISTS) wants SHARE; either would queue behind the open transaction until lock_timeout.
+    open_store()  # the first start brings the database up to date
+    with psycopg.connect(db_url) as holder:
+        holder.execute(f"LOCK TABLE jobs IN {held_lock} MODE")  # the open transaction keeps it
+        started = time.monotonic()
+        open_store()
+        assert time.monotonic() - started < 2, "the second start waited for the open transaction"
+
+
+def test_an_old_database_gets_only_the_missing_columns(db_url, open_store):
+    with psycopg.connect(db_url, autocommit=True) as db:
+        db.execute(OLD_SCHEMA)
+        db.execute("ALTER TABLE jobs ADD COLUMN context_sha256 TEXT")  # one is already there
+    open_store()
+    with psycopg.connect(db_url) as db:
+        rows = db.execute(
+            "SELECT column_name FROM information_schema.columns WHERE table_name = 'jobs'"
+        )
+        cols = {r[0] for r in rows}
+    assert {name for name, _ in MIGRATIONS} <= cols
 
 
 def test_migrating_creates_the_claim_index(open_store):

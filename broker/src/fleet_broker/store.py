@@ -298,12 +298,32 @@ class JobStore:
             # xact lock: released at commit or rollback, so a crash can't leave it held
             conn.execute("SELECT pg_advisory_xact_lock(%s)", (MIGRATION_LOCK_KEY,))
             conn.execute(SCHEMA)
+            # ALTER TABLE takes ACCESS EXCLUSIVE even when IF NOT EXISTS finds the column, and
+            # CREATE INDEX takes SHARE even when the index exists. Either would queue behind a
+            # read or write of the old revision (and block every claim behind it) on each start,
+            # so look first and run only what is missing.
+            have = {
+                r["column_name"]
+                for r in conn.execute(
+                    "SELECT column_name FROM information_schema.columns"
+                    " WHERE table_schema = current_schema() AND table_name = 'jobs'"
+                )
+            }
             for name, sql_type in MIGRATIONS:
-                # name and type come from the constant above, never from input
-                conn.execute(f"ALTER TABLE jobs ADD COLUMN IF NOT EXISTS {name} {sql_type}")
+                if name not in have:
+                    # name and type come from the constant above, never from input
+                    conn.execute(f"ALTER TABLE jobs ADD COLUMN IF NOT EXISTS {name} {sql_type}")
             self._widen_state_check(conn)
+            indexes = {
+                r["indexname"]
+                for r in conn.execute(
+                    "SELECT indexname FROM pg_indexes"
+                    " WHERE schemaname = current_schema() AND tablename = 'jobs'"
+                )
+            }
             for index in INDEXES:
-                conn.execute(index)
+                if index.split()[5] not in indexes:  # CREATE INDEX IF NOT EXISTS <name> ...
+                    conn.execute(index)
 
     @staticmethod
     def _widen_state_check(conn: Connection) -> None:
