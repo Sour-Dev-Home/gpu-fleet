@@ -197,8 +197,9 @@ Footage goes only to `pc` and `colab2`; nothing else is cleared for it.
 2. Enqueue with your own AWS login (the clips are uploaded to the inputs bucket under `inputs/footage/`, which expires after
    14 days; set `FLEET_INPUTS_BUCKET` or pass `--upload-inputs BUCKET`), and the admin token from the vault:
    `fleet-enqueue --files clips/s007-01.mp4 clips/s007-02.mp4 ... --model qwen3-vl:8b --prompt-version pass1-v1 --data-class footage --batch ch1-s007-pass1 --scene ch1-s007`.
-   The order of `--files` is the shot order. Job ids are `<batch>-<16 hex of the clip's hash>`, never the file name, so keep
-   your own list of which clip is which shot. Enqueue again after the 14 days: the clips are uploaded again, finished
+   The order of `--files` is the shot order. Job ids are `<batch>-<16 hex of a hash of the clip, model and prompt version>`, never
+   the file name, so keep your own list of which clip is which shot. Jobs enqueued before this id scheme have other ids:
+   cancel them before enqueueing the same clips again, or the shot runs twice. Enqueue again after the 14 days: the clips are uploaded again, finished
    results are reused.
 3. Watch it: `fleet-progress ch1-s007-pass1 --watch` (see "Watching a batch" for the viewer token; the viewer's clearance
    must include `footage`, or the batch shows as missing). The scene line reads `done/total`.

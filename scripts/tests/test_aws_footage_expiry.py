@@ -61,6 +61,13 @@ def test_each_prefix_becomes_one_expiration_rule_filtered_by_that_prefix():
     assert re.search(r'id\s*=\s*"expire-\$\{', rule)  # one id per prefix: ids must be unique
 
 
+def test_rule_ids_cannot_collide_for_distinct_prefixes():
+    # "a-b/" and "a/b/" are both valid keys; flattening "/" to "-" would give both "expire-a-b"
+    # and the apply would fail. "." is outside the key regex, so mapping "/" to "." is one-to-one.
+    rule = (AWS / "modules" / "private-bucket" / "main.tf").read_text(encoding="utf-8")
+    assert 'replace(trim(rule.key, "/"), "/", ".")' in rule
+
+
 def test_a_versioned_bucket_also_expires_the_prefixs_old_versions():
     # `expiration { days }` on a versioned bucket only adds a delete marker: the clip itself lives on as
     # a noncurrent version. The prefix rule must remove those too, a day after they stop being current.

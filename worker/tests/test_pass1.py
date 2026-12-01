@@ -470,9 +470,23 @@ def test_a_missing_prompt_token_count_is_a_failure(shot):
 
 
 def test_the_token_floor_scales_with_the_frames_not_a_fixed_number(shot):
-    floor = pass1.image_token_floor([pass1.Frame(0.0, b"", 1280, 720)] * 8)
+    floor = pass1.image_token_floor([pass1.Frame(0.0, b"", 1280, 720)] * 8, "")
     assert floor > 8 * 300  # real cost is about 900 tokens a 1280x720 frame
     assert floor < 8 * 920  # and the floor stays below it, or good runs would fail
+
+
+def test_the_floor_also_counts_the_text_so_small_frames_that_were_dropped_are_caught():
+    # Two sub-720p frames cost few image tokens; the prompt text alone (~500 tokens for
+    # pass1-v1) must not clear the floor when the images were dropped.
+    text = pass1.load_prompt("pass1-v1")
+    frames = [pass1.Frame(0.0, b"", 854, 480)] * 2
+    text_only_tokens = len(text) // 4  # what a prompt with no images costs, roughly
+    assert pass1.image_token_floor(frames, text) > text_only_tokens
+
+
+def test_the_text_part_of_the_floor_stays_below_a_real_prompt():
+    # Measured on qwen3-vl:8b: two 640x360 frames + 900 chars of text = 2323 prompt tokens.
+    assert pass1.image_token_floor([pass1.Frame(0.0, b"", 640, 360)] * 2, "x" * 900) < 2323
 
 
 def test_invalid_twice_is_bad_output_retryable_and_quotes_no_model_text(shot):
@@ -514,6 +528,13 @@ def test_an_out_of_memory_message_is_oom_retryable(shot, reply):
         run(shot, FakeOllama(reply))
     assert (e.value.reason, e.value.retryable) == ("oom", True)
     assert "memory" not in e.value.detail  # codes only, not the server's words
+
+
+def test_an_exit_status_that_is_not_a_dead_runner_is_not_called_oom(shot):
+    reply = httpx.Response(500, json={"error": "unsupported model format: exit status 1"})
+    with pytest.raises(JobFailed) as e:
+        run(shot, FakeOllama(reply))
+    assert e.value.reason == "model_error"
 
 
 def test_an_error_line_in_the_stream_is_model_error(shot):

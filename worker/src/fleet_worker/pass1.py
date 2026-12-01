@@ -294,13 +294,17 @@ def extract_frames(
 
 
 IMAGE_PIXELS_PER_TOKEN_CEILING = 2048
+TEXT_CHARS_PER_TOKEN_CEILING = 8
 
 
-def image_token_floor(frames: list[Frame]) -> int:
-    """The fewest prompt tokens the images alone can cost. Qwen3-VL reads one token per 32x32
-    pixels (about 900 for a 1280x720 frame); this assumes one per 2048, half that, so a healthy
-    run is never below it, while a prompt that lost its images (about 100 tokens) always is."""
-    return sum(f.width * f.height // IMAGE_PIXELS_PER_TOKEN_CEILING for f in frames)
+def image_token_floor(frames: list[Frame], text: str) -> int:
+    """The fewest prompt tokens the images and the text can cost together. Qwen3-VL reads one
+    token per 32x32 pixels (about 900 for a 1280x720 frame); this assumes one per 2048, half
+    that. Text is about 4 characters a token; this assumes 8. A healthy run is never below the
+    sum, while a prompt that lost its images costs the text alone, which is below it however
+    small the frames (measured: 2 frames of 640x360 + 900 chars = 2323 tokens, cached or not)."""
+    images = sum(f.width * f.height // IMAGE_PIXELS_PER_TOKEN_CEILING for f in frames)
+    return images + len(text) // TEXT_CHARS_PER_TOKEN_CEILING
 
 
 # --- the model call ---
@@ -309,7 +313,7 @@ _OOM = re.compile(
     r"out of memory|\boom\b|cudamalloc|hipmalloc|unable to allocate|failed to allocate|"
     r"insufficient memory|not enough memory|requires more system memory|"
     # a runner killed by the kernel or the driver is, in practice, memory
-    r"runner process has terminated|runner process no longer running|exit status",
+    r"runner process has terminated|runner process no longer running",
     re.IGNORECASE,
 )
 
@@ -485,9 +489,9 @@ def make_pass1(
         content = load_prompt(job.prompt_version)
         images = [base64.b64encode(f.jpeg).decode("ascii") for f in frames]
         schema = load_schema(job.prompt_version)
-        floor = image_token_floor(frames)
 
         def ask(text: str) -> str:
+            floor = image_token_floor(frames, text)
             body = {
                 "model": job.model,  # the job's model: the Result key names it
                 "messages": [{"role": "user", "content": text, "images": images}],

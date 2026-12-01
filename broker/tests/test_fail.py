@@ -250,6 +250,21 @@ def test_requeue_refuses_a_job_that_is_not_dead_with_409(db_url, state):
     assert store.get("j")["state"] == state
 
 
+def test_requeue_refuses_a_live_lease_on_its_last_attempt(db_url):
+    # attempts == max_attempts but the lease is still running: the job is alive, not dead.
+    admin, worker, _, _, store = setup(db_url, max_attempts=1)
+    held = lease(worker)
+    r = admin.post("/jobs/j/requeue")
+    assert (r.status_code, r.json()["code"]) == (409, "job_not_dead")
+    assert store.get("j")["state"] == "leased"
+    assert (
+        worker.post(
+            "/heartbeat", json={"job_id": "j", "lease_token": held["lease_token"]}
+        ).status_code
+        == 200
+    )
+
+
 def test_requeue_of_an_unknown_job_is_404(db_url):
     admin, _, _, _, _ = setup(db_url)
     r = admin.post("/jobs/nope/requeue")
