@@ -102,8 +102,9 @@ def test_a_dead_job_prints_its_last_error_through_clean(run):
     body = detail()
     body["stuck"]["dead"][0]["last_error"] = "bad_output: json parse failed at char 412"
     _, out, _, _, _ = run(["b1"], (200, body))
-    assert "dead j9: 3 attempts" in out
+    assert "dead j9: 3 attempts, last held by alpha, failed: bad_output: json parse failed" in out
     assert "bad_output: json parse failed at char 412" in out
+    assert "lease expired" not in out  # it died by /fail, not by a lease running out
     body["stuck"]["dead"][0]["last_error"] = "oom: \x1b[2Jframes=8\x9b"
     _, out, _, _, _ = run(["b1"], (200, body))
     assert "\x1b" not in out and "\x9b" not in out and "oom: ?[2Jframes=8?" in out

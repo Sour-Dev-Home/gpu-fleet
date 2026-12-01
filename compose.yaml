@@ -97,11 +97,12 @@ services:
     restart: on-failure:3
     # Time to finish the job in hand after SIGTERM; a longer job is retried when its lease expires.
     stop_grace_period: 30s
-    # Hardening: the results volume is the only writable path besides /tmp.
+    # Hardening: the results volume is the only writable path besides /tmp. 512m: the pass1 runner
+    # downloads one shot (at most 200 MiB, the broker's footage cap) into /tmp and deletes it.
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
-    tmpfs: ["/tmp:size=64m,mode=1777,noexec,nosuid,nodev"]
+    tmpfs: ["/tmp:size=512m,mode=1777,noexec,nosuid,nodev"]
     deploy:
       replicas: 1 # docker compose up --scale worker=N for more
 

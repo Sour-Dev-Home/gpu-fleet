@@ -569,6 +569,27 @@ class JobStore:
             return None
         return "requeued" if row["state"] == "queued" else "dead"
 
+    def requeue(self, job_id: str, now: float) -> Literal["requeued", "not_dead"] | None:
+        """The admin's way back from dead (ADR 0039, Q161): a dead job, or one that is dead only
+        because its last lease ran out at max attempts and no claim has written that yet, goes to
+        'queued' with attempts 0, last_error and the lease token and expiry cleared (`leased_by`
+        stays: it is history). None: no such job. "not_dead": any other state. One conditional
+        UPDATE, so a claim racing the requeue sees the job either dead or queued, never half."""
+        with self.pool.connection() as conn:
+            row = conn.execute(
+                "UPDATE jobs SET state = 'queued', attempts = 0, last_error = NULL,"
+                " lease_token = NULL, lease_expires_at = NULL"
+                " WHERE job_id = %(job_id)s AND (state = 'dead' OR"
+                "   (state = 'leased' AND lease_expires_at <= %(now)s"
+                "    AND attempts >= %(max_attempts)s))"
+                " RETURNING job_id",
+                {"job_id": job_id, "now": now, "max_attempts": self.max_attempts},
+            ).fetchone()
+            if row is not None:
+                return "requeued"
+            row = conn.execute("SELECT 1 FROM jobs WHERE job_id = %s", (job_id,)).fetchone()
+        return None if row is None else "not_dead"
+
     def cancel(self, job_id: str) -> Literal["cancelled", "already", "finished"] | None:
         """Stop a queued or leased job for good (ADR 0026): it is never leased again, and the
         lease holder's heartbeat and completion find no leased row (the usual 409, ADR 0007).

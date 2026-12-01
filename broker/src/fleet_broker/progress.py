@@ -120,11 +120,12 @@ def render_batch(d: dict) -> str:
         lines.append(f"  stuck: {stuck['retried']} jobs tried 2 or more times")
         for j in stuck["dead"]:
             who = j["last_leased_by"] or "unknown"
+            # A job that died by /fail has a last_error (absent from an older broker); one with
+            # none ran out of leases without a word from its worker.
+            how = f"failed: {j['last_error']}" if j.get("last_error") else "lease expired"
             lines.append(
-                f"    dead {j['job_id']}: {j['attempts']} attempts, last held by {who}, lease expired"
+                f"    dead {j['job_id']}: {j['attempts']} attempts, last held by {who}, {how}"
             )
-            if j.get("last_error"):  # what the worker reported (/fail); absent from an older broker
-                lines.append(f"      last error: {j['last_error']}")
         for e in stuck["expired_leases"]:
             n = e["jobs"]
             lines.append(

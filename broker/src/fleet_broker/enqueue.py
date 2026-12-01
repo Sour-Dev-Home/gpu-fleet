@@ -17,9 +17,13 @@ runs inside the broker container, which already holds the admin token (ADR 0014)
 Files mode (real inputs, ADR 0039): fleet-enqueue --files clip1.mp4 clip2.mp4 --model M --prompt-version V
   --data-class footage --batch ch1-cutscene-3 --scene ch1-s007 --upload-inputs BUCKET
   One job per file, in the given order (shot = the file's position, from 0). Each file is uploaded under
-  the same input key as a demo input, and its job id is <batch>-<first 16 hex of its SHA-256>: ids are
-  listed by the progress view, so they never carry a file name. A footage file over 200 MB is refused.
-  Without --batch the id prefix is "file". The same file twice in one list is one job (same id).
+  the same input key as a demo input (always PUT, which restarts the footage prefix's 14-day expiry),
+  and its job id is <batch>-<first 16 hex of SHA-256("<input hash>|<model>|<prompt version>")>: ids
+  are listed by the progress view, so they never carry a file name, and the same file under another
+  model or prompt version is a new job. A footage file over 200 MB is refused. Without --batch the
+  id prefix is "file". The same content twice in one list is one job (the repeat is left out).
+
+  fleet-enqueue --requeue ID [--requeue ID ...]   admin: a dead job goes back to queued, attempts 0.
 
 S3 mode: --upload-inputs BUCKET (or FLEET_INPUTS_BUCKET) first puts each demo input at
 inputs/<data class>/<sha256> with boto3 and the caller's own AWS credentials (HEAD first: an
@@ -114,16 +118,20 @@ def upload_inputs(client, bucket: str, count: int, data_class: str) -> int:
     return uploaded
 
 
-def _upload_one(client, bucket: str, key: str, i: int, what: str, body: bytes | Path) -> int:
+def _upload_one(
+    client, bucket: str, key: str, i: int, what: str, body: bytes | Path, overwrite: bool = False
+) -> int:
     """Put one object unless it exists (HEAD first): 1 if uploaded, 0 if it was already there.
-    `body` is bytes, or a file path streamed by the client. Raises UploadFailed on any other error."""
-    try:
-        client.head_object(Bucket=bucket, Key=key)
-        return 0
-    except Exception as e:  # noqa: BLE001
-        # Only "not found" means "upload it": a 403 says nothing about whether it exists.
-        if _s3_error(e)[1] not in _MISSING:
-            raise UploadFailed(_failure("HEAD", what, i, e)) from None
+    With `overwrite`, no HEAD: always put. `body` is bytes, or a file path streamed by the client.
+    Raises UploadFailed on any other error."""
+    if not overwrite:
+        try:
+            client.head_object(Bucket=bucket, Key=key)
+            return 0
+        except Exception as e:  # noqa: BLE001
+            # Only "not found" means "upload it": a 403 says nothing about whether it exists.
+            if _s3_error(e)[1] not in _MISSING:
+                raise UploadFailed(_failure("HEAD", what, i, e)) from None
     try:
         if isinstance(body, Path):
             with body.open("rb") as handle:
@@ -142,11 +150,21 @@ class InputFile:
     position: int  # 0-based place in the --files list: the job's shot
 
 
-def read_files(paths: list[str], data_class: str) -> list[InputFile]:
+class DedupedFiles(list):
+    """The files to enqueue, with how many repeats of the same content were left out."""
+
+    duplicates = 0
+
+
+def read_files(paths: list[str], data_class: str) -> DedupedFiles:
     """Hash each file, in the given order. ValueError (a message without file content) for a path
     that is not a file, and for a footage file over MAX_FOOTAGE_BYTES (a clip is seconds long: a
-    larger file is the wrong one, such as a whole episode). Nothing is uploaded or registered by this."""
-    files = []
+    larger file is the wrong one, such as a whole episode). Nothing is uploaded or registered by this.
+
+    The same content twice (under any names) is one file: the first keeps its position, the repeat is
+    dropped (`duplicates` on the returned list says how many), so one job and one upload result."""
+    files = DedupedFiles()
+    seen: set[str] = set()
     for i, name in enumerate(paths):
         path = Path(name)
         if not path.is_file():
@@ -160,8 +178,16 @@ def read_files(paths: list[str], data_class: str) -> list[InputFile]:
         with path.open("rb") as handle:
             for chunk in iter(lambda: handle.read(1024 * 1024), b""):
                 digest.update(chunk)
+        if digest.hexdigest() in seen:
+            files.duplicates += 1
+            continue
+        seen.add(digest.hexdigest())
         files.append(InputFile(path, digest.hexdigest(), i))
     return files
+
+
+def _id_hash(input_sha256: str, model: str, prompt_version: str) -> str:
+    return hashlib.sha256(f"{input_sha256}|{model}|{prompt_version}".encode()).hexdigest()[:16]
 
 
 def file_jobs(
@@ -173,12 +199,14 @@ def file_jobs(
     batch: str | None = None,
     scene: str | None = None,
 ) -> list[dict[str, str | int]]:
-    """One job per file. The id is `<batch>-<first 16 hex of the input hash>`: ids are listed by the
-    progress view, so they carry no content, and never a file name (ADR 0038). `shot` is the file's
-    position in the list."""
+    """One job per file. The id is `<batch>-<first 16 hex of sha256("<input hash>|<model>|<prompt
+    version>")>`: it names the whole content address, so the same shot under another model or prompt
+    version is a new job (an id that was only the input hash would make that insert a silent no-op),
+    and, as ids are listed by the progress view, it carries no file name (ADR 0038). `shot` is the
+    file's position in the list."""
     return [
         {
-            "job_id": f"{batch or 'file'}-{f.sha256[:16]}",
+            "job_id": f"{batch or 'file'}-{_id_hash(f.sha256, model, prompt_version)}",
             "input_sha256": f.sha256,
             "model": model,
             "prompt_version": prompt_version,
@@ -192,12 +220,22 @@ def file_jobs(
 
 
 def upload_files(client, bucket: str, files: list[InputFile], data_class: str) -> int:
-    """Like upload_inputs, for real files: each at s3.input_key(data_class, its hash), skipping
-    objects that exist. Returns how many were uploaded; UploadFailed on any other error."""
+    """Like upload_inputs, for real files: each at s3.input_key(data_class, its hash). Every file is
+    PUT, even when the object exists: footage inputs expire 14 days after they were written (ADR
+    0039), and a skipped upload would leave the old clock running under the new job. Returns how
+    many were uploaded (all of them); UploadFailed on any error."""
     from . import s3
 
     return sum(
-        _upload_one(client, bucket, s3.input_key(data_class, f.sha256), f.position, "file", f.path)
+        _upload_one(
+            client,
+            bucket,
+            s3.input_key(data_class, f.sha256),
+            f.position,
+            "file",
+            f.path,
+            overwrite=True,
+        )
         for f in files
     )
 
@@ -328,6 +366,24 @@ def post_job(base_url: str, token: str, job: dict[str, str], allow_http: bool = 
         raise ValueError("the request could not be sent (invalid header or URL)") from None
 
 
+def post_requeue(base_url: str, token: str, job_id: str, allow_http: bool = False) -> int:
+    """POST /jobs/{id}/requeue (admin): the HTTP status. 200 requeued, 404 unknown job, 409 not
+    dead (ADR 0039, Q161). The id is percent-encoded, so it can never change the path."""
+    check_url(base_url, allow_http)
+    req = urllib.request.Request(
+        f"{base_url.rstrip('/')}/jobs/{urllib.parse.quote(job_id, safe='')}/requeue",
+        headers={"Authorization": f"Bearer {token}"},
+        method="POST",
+    )
+    try:
+        with _open(req, timeout=10) as r:
+            return r.status
+    except urllib.error.HTTPError as e:
+        return e.code
+    except ValueError:
+        raise ValueError("the request could not be sent (invalid header or URL)") from None
+
+
 def parse_retry_after(header: str) -> float | None:
     """Seconds from a Retry-After header, clamped to [0, BACKOFF_CAP]; None when absent,
     an HTTP-date (not parsed: plain backoff applies), or not finite ("inf" would crash sleep)."""
@@ -343,6 +399,13 @@ def main(argv: list[str] | None = None, env: dict[str, str] | None = None) -> in
     p = argparse.ArgumentParser(prog="fleet-enqueue", description="Add jobs to the broker.")
     what = p.add_mutually_exclusive_group(required=True)
     what.add_argument("--demo", type=int, metavar="N", help="add N demo jobs")
+    what.add_argument(
+        "--requeue",
+        action="append",
+        metavar="ID",
+        help="put a dead job back in the queue with attempts 0 and no last error (admin; repeat "
+        "the flag for more than one); 409 means the job is not dead",
+    )
     what.add_argument(
         "--files",
         nargs="+",
@@ -370,8 +433,10 @@ def main(argv: list[str] | None = None, env: dict[str, str] | None = None) -> in
     p.add_argument(
         "--data-class",
         choices=DATA_CLASSES,
-        required=True,  # no default: a forgotten flag must not publish footage as "open" (fail closed)
-        help="who may see the inputs (required); the demo's made-up numbers are safe as open",
+        # No default: a forgotten flag must not publish footage as "open" (fail closed). Required
+        # with --demo and --files, checked below; --requeue adds no job and has no class.
+        help="who may see the inputs (required with --demo and --files); the demo's made-up "
+        "numbers are safe as open",
     )
     p.add_argument(
         "--upload-inputs",
@@ -387,6 +452,8 @@ def main(argv: list[str] | None = None, env: dict[str, str] | None = None) -> in
         "most 63); --run still only prefixes the job ids",
     )
     args = p.parse_args(argv)
+    if args.requeue is None and args.data_class is None:
+        p.error("the following arguments are required: --data-class")
     prompt_version = args.prompt_version or DEMO_PROMPT_VERSION
     model = args.model or default_model(prompt_version)
     if args.batch is not None and not BATCH.fullmatch(args.batch):
@@ -417,10 +484,32 @@ def main(argv: list[str] | None = None, env: dict[str, str] | None = None) -> in
     allow_http = env.get("FLEET_ALLOW_HTTP") == "1"  # the one place the opt-in is read
     try:
         check_url(base_url, allow_http)
+        if args.requeue:
+            statuses = [post_requeue(base_url, token, i, allow_http) for i in args.requeue]
+            for job_id, status in zip(args.requeue, statuses, strict=True):
+                if status != 200:
+                    print(
+                        f"fleet-enqueue: requeue {job_id}: HTTP {status}"
+                        + (
+                            " (no such job)"
+                            if status == 404
+                            else " (not dead)"
+                            if status == 409
+                            else ""
+                        ),
+                        file=sys.stderr,
+                    )
+            ok = statuses.count(200)
+            print(f"fleet-enqueue: {ok}/{len(statuses)} requeued")
+            return 0 if ok == len(statuses) else 1
         bucket = args.upload_inputs or env.get("FLEET_INPUTS_BUCKET", "").strip()
         if args.files:
             # Every file is checked and hashed before anything is uploaded or registered.
             files = read_files(args.files, args.data_class)
+            if files.duplicates:
+                print(
+                    f"fleet-enqueue: {files.duplicates} duplicate file(s) left out (same content)"
+                )
             if not bucket:
                 raise ValueError(
                     "--files needs an inputs bucket (--upload-inputs or FLEET_INPUTS_BUCKET)"
@@ -434,7 +523,7 @@ def main(argv: list[str] | None = None, env: dict[str, str] | None = None) -> in
                 scene=args.scene,
             )
             uploaded = upload_files(_s3_client(), bucket, files, args.data_class)
-            print(f"fleet-enqueue: {uploaded}/{len(files)} files uploaded, the rest already there")
+            print(f"fleet-enqueue: {uploaded} files uploaded")
         else:
             jobs = demo_jobs(
                 args.demo,

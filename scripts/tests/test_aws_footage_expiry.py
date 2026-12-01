@@ -37,8 +37,16 @@ def test_the_module_takes_an_optional_map_of_prefix_to_days_defaulting_to_none()
     assert re.search(
         r"default\s*=\s*\{\}", v
     )  # a caller that does not ask gets exactly the old rules
-    # a prefix is a folder (ends in "/"), and a day count is a whole number of at least 1
-    assert "validation" in v and r'endswith(k, "/")' in v and "v >= 1" in v and "floor(v)" in v
+    # a prefix is lowercase folder names ending in "/" (no leading "/", no "//", no "..", no wildcard
+    # characters), and a day count is a whole number of at least 1
+    assert "validation" in v and "v >= 1" in v and "floor(v)" in v
+    found = re.search(r'regex\("(\^[^"]+\$)", k\)', v)
+    assert found, "the prefix keys are not checked by a regex"
+    pattern = re.compile(found.group(1).replace("\\\\", "\\"))
+    for good in ("inputs/footage/", "a/", "a-b/c-d/e/"):
+        assert pattern.fullmatch(good), good
+    for bad in ("", "/", "/a/", "a", "a//b/", "a/../", "A/", "a b/", "a*/", "inputs/footage", "./"):
+        assert not pattern.fullmatch(bad), bad
 
 
 def test_each_prefix_becomes_one_expiration_rule_filtered_by_that_prefix():
@@ -51,6 +59,22 @@ def test_each_prefix_becomes_one_expiration_rule_filtered_by_that_prefix():
     assert re.search(r"filter\s*\{\s*prefix\s*=\s*rule\.key\s*\}", rule)
     assert re.search(r"expiration\s*\{\s*days\s*=\s*rule\.value\s*\}", rule)
     assert re.search(r'id\s*=\s*"expire-\$\{', rule)  # one id per prefix: ids must be unique
+
+
+def test_a_versioned_bucket_also_expires_the_prefixs_old_versions():
+    # `expiration { days }` on a versioned bucket only adds a delete marker: the clip itself lives on as
+    # a noncurrent version. The prefix rule must remove those too, a day after they stop being current.
+    lc = lifecycle()
+    start = lc.rindex('dynamic "rule"', 0, lc.index("for_each = var.expire_prefix_days"))
+    rule = block(lc[start:], 'dynamic "rule"')
+    nc = block(rule, 'dynamic "noncurrent_version_expiration"')
+    assert "for_each = var.versioning ? [1] : []" in nc
+    assert re.search(r"noncurrent_days\s*=\s*1\b", nc)
+
+
+def test_the_comment_does_not_claim_the_whole_bucket_rule_cleans_the_prefix():
+    text = (AWS / "modules/private-bucket/main.tf").read_text(encoding="utf-8")
+    assert "the empty-filter rule above then removes the old version" not in text
 
 
 def test_the_existing_rules_are_unchanged():

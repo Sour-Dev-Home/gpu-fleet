@@ -491,6 +491,24 @@ def create_app(
             shot=job.shot,
         )
 
+    @app.post("/jobs/{job_id}/requeue", dependencies=admin)
+    def requeue_job(
+        job_id: Annotated[str, Path(min_length=1, max_length=200, pattern=NAME)], s: Store
+    ):
+        """Admin only (ADR 0039, Q161): a dead job, or one dead only by its expired last lease,
+        goes back to 'queued' with attempts 0 and last_error cleared. 200 {"job_id", "state":
+        "queued"}; 404 job_not_found; 409 job_not_dead for any other state."""
+        outcome = s.requeue(job_id, clock())
+        if outcome is None:
+            return JSONResponse(
+                status_code=404, content={"detail": "no such job", "code": "job_not_found"}
+            )
+        if outcome == "not_dead":
+            return JSONResponse(
+                status_code=409, content={"detail": "the job is not dead", "code": "job_not_dead"}
+            )
+        return {"job_id": job_id, "state": "queued"}
+
     @app.post("/jobs/{job_id}/cancel", dependencies=admin)
     def cancel_job(
         job_id: Annotated[str, Path(min_length=1, max_length=200, pattern=NAME)], s: Store
@@ -642,16 +660,23 @@ def create_app(
         any. It is stored as `last_error` = "<reason>: <detail>" and shown next to a dead job.
 
         `retryable` true ends the lease now: the job returns to 'queued' while attempts <
-        max_attempts, else it is 'dead'. false makes it 'dead' now. The claim already counted this
-        attempt, so a fail does not count again.
+        max_attempts, else it is 'dead'. false makes it 'dead' now, but only for reason bad_input
+        from a token with footage clearance (Q161): a machine we do not fully control must not be
+        able to kill jobs, so any other `retryable: false` is treated as true. The claim already
+        counted this attempt, so a fail does not count again. The detail is kept only from a token
+        with footage clearance (Q162); from any other, last_error is the reason code alone.
 
         204 on success. 409 "lease lost" (the same answer as /heartbeat and /complete) when the
         lease is stale, unknown, cancelled or finished; that includes a repeat of a /fail that
         already took effect, so a retry after a lost response gets 409, and the worker, which
         has nothing left to do for this job, moves on."""
         who: WorkerToken = request.state.worker
-        error = f"{failed.reason}: {failed.detail}" if failed.detail else failed.reason
-        outcome = s.fail(failed.job_id, failed.lease_token, error, failed.retryable)
+        trusted = "footage" in who.clearance
+        detail = failed.detail if trusted else ""  # Q162
+        error = f"{failed.reason}: {detail}" if detail else failed.reason
+        # Q161: only a trusted token's bad_input may end a job at once
+        retryable = failed.retryable or not (trusted and failed.reason == "bad_input")
+        outcome = s.fail(failed.job_id, failed.lease_token, error, retryable)
         if outcome is None:
             raise HTTPException(status_code=409, detail="lease lost")
         # The reason and outcome only: the detail is the worker's text, never put in a log line.

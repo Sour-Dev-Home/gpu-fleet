@@ -39,12 +39,20 @@ def test_healthcheck_uses_the_health_route():
 def test_broker_and_worker_are_locked_down():
     # Read-only root, no capabilities, no privilege gain: a compromised process can't write
     # outside /tmp (tmpfs) and the worker's results volume, or escalate.
-    for name in ("broker", "worker"):
+    # The worker's /tmp holds one pass1 shot at a time (200 MiB at most), so it is 512m.
+    for name, size in (("broker", "64m"), ("worker", "512m")):
         block = service(name)
         assert "read_only: true" in block, name
         assert "cap_drop: [ALL]" in block, name
         assert 'security_opt: ["no-new-privileges:true"]' in block, name
-        assert 'tmpfs: ["/tmp:size=64m,mode=1777,noexec,nosuid,nodev"]' in block, name
+        assert f'tmpfs: ["/tmp:size={size},mode=1777,noexec,nosuid,nodev"]' in block, name
+
+
+def test_the_k8s_worker_has_a_capped_memory_backed_tmp():
+    # The root filesystem is read-only; without a volume at /tmp the pass1 runner cannot write.
+    text = (COMPOSE.parent / "k8s" / "worker" / "scaledjob.yaml").read_text(encoding="utf-8")
+    assert "mountPath: /tmp" in text
+    assert "emptyDir: { medium: Memory, sizeLimit: 256Mi }" in text
 
 
 def test_postgres_cannot_gain_privileges():

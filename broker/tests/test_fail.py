@@ -26,6 +26,7 @@ JOB = {
     "batch": "b1",
 }
 VIEWER = "viewer-token-0123456789abcdefghijklmnop"
+VOLUNTEER = "volunteer-token-0123456789abcdefghijkl"
 
 
 class Clock:
@@ -54,6 +55,11 @@ def setup(db_url, max_attempts=3, metrics=None):
                         "name": "pc",
                         "sha256": hashlib.sha256(WORKER.encode()).hexdigest(),
                         "clearance": sorted(ALL),
+                    },
+                    {  # a volunteer's machine: no footage clearance (Q161, Q162)
+                        "name": "vol",
+                        "sha256": hashlib.sha256(VOLUNTEER.encode()).hexdigest(),
+                        "clearance": ["derived", "open"],
                     },
                     {
                         "name": "watch",
@@ -143,7 +149,135 @@ def test_leased_by_is_unchanged_by_a_fail(db_url):
     assert store.get("j")["leased_by"] == "pc"
 
 
+# --- who may declare a job unfixable (Q161) and who may attach a detail (Q162) ---
+
+
+def as_volunteer(worker):
+    return TestClient(worker.app, headers={"Authorization": f"Bearer {VOLUNTEER}"})
+
+
+def test_a_footage_token_may_kill_a_job_with_bad_input_not_retryable(db_url):
+    _, worker, _, _, store = setup(db_url)
+    r = worker.post("/fail", json=body(lease(worker), reason="bad_input", retryable=False))
+    assert r.status_code == 204 and store.get("j")["state"] == "dead"
+
+
+def test_a_token_without_footage_clearance_cannot_kill_a_job(db_url):
+    _, worker, _, _, store = setup(db_url)
+    vol = as_volunteer(worker)
+    r = vol.post("/fail", json=body(lease(vol), reason="bad_input", retryable=False))
+    assert r.status_code == 204
+    row = store.get("j")
+    assert (row["state"], row["attempts"]) == ("queued", 1)  # treated as retryable
+
+
+@pytest.mark.parametrize("reason", ["bad_output", "model_error", "oom", "timeout"])
+def test_non_retryable_is_only_honoured_for_bad_input(db_url, reason):
+    _, worker, _, _, store = setup(db_url)
+    r = worker.post("/fail", json=body(lease(worker), reason=reason, retryable=False))
+    assert r.status_code == 204
+    assert store.get("j")["state"] == "queued"  # even from a footage token
+
+
+def test_a_downgraded_non_retryable_fail_still_counts_its_attempt_and_can_kill(db_url):
+    _, worker, _, _, store = setup(db_url, max_attempts=2)
+    worker.post("/fail", json=body(lease(worker), reason="oom", retryable=False))
+    worker.post("/fail", json=body(lease(worker), reason="oom", retryable=False))
+    row = store.get("j")
+    assert (row["state"], row["attempts"]) == ("dead", 2)  # attempts, not the flag, end it
+
+
+def test_a_retryable_bad_input_is_requeued_for_any_token(db_url):
+    _, worker, _, _, store = setup(db_url)
+    worker.post("/fail", json=body(lease(worker), reason="bad_input", retryable=True))
+    assert store.get("j")["state"] == "queued"
+
+
+def test_the_detail_is_stored_for_a_footage_token(db_url):
+    _, worker, _, _, store = setup(db_url)
+    worker.post("/fail", json=body(lease(worker), detail="frames=8"))
+    assert store.get("j")["last_error"] == "bad_output: frames=8"
+
+
+def test_the_detail_is_dropped_for_a_token_without_footage_clearance(db_url):
+    _, worker, viewer, _, store = setup(db_url, max_attempts=1)
+    vol = as_volunteer(worker)
+    vol.post("/fail", json=body(lease(vol), detail="frames=8 SECRET"))
+    assert store.get("j")["last_error"] == "bad_output"
+    dead = viewer.get("/batches/b1").json()["stuck"]["dead"]
+    assert dead[0]["last_error"] == "bad_output"
+
+
+# --- requeue: the admin's way back from dead (Q161) ---
+
+
+def kill(worker):
+    r = worker.post("/fail", json=body(lease(worker), reason="bad_input", retryable=False))
+    assert r.status_code == 204
+
+
+def test_requeue_makes_a_dead_job_fresh(db_url):
+    admin, worker, _, _, store = setup(db_url)
+    kill(worker)
+    assert store.get("j")["state"] == "dead"
+    r = admin.post("/jobs/j/requeue")
+    assert (r.status_code, r.json()) == (200, {"job_id": "j", "state": "queued"})
+    row = store.get("j")
+    assert (row["state"], row["attempts"], row["last_error"]) == ("queued", 0, None)
+    assert row["lease_token"] is None and row["lease_expires_at"] is None
+    assert lease(worker)["attempts"] == 1  # claimable again, from zero
+
+
+def test_requeue_takes_a_job_that_is_dead_only_by_an_expired_lease(db_url):
+    admin, worker, _, clock, store = setup(db_url, max_attempts=1)
+    lease(worker)
+    clock.now += TTL + 1  # lazily dead: no claim has written it yet
+    assert store.get("j")["state"] == "leased"
+    assert admin.post("/jobs/j/requeue").status_code == 200
+    assert store.get("j")["state"] == "queued"
+
+
+@pytest.mark.parametrize("state", ["queued", "leased", "done", "cancelled"])
+def test_requeue_refuses_a_job_that_is_not_dead_with_409(db_url, state):
+    admin, worker, _, _, store = setup(db_url)
+    if state != "queued":
+        lease(worker)
+    if state in ("done", "cancelled"):
+        with store.pool.connection() as conn:
+            conn.execute("UPDATE jobs SET state = %s WHERE job_id = 'j'", (state,))
+    r = admin.post("/jobs/j/requeue")
+    assert (r.status_code, r.json()["code"]) == (409, "job_not_dead")
+    assert store.get("j")["state"] == state
+
+
+def test_requeue_of_an_unknown_job_is_404(db_url):
+    admin, _, _, _, _ = setup(db_url)
+    r = admin.post("/jobs/nope/requeue")
+    assert (r.status_code, r.json()["code"]) == (404, "job_not_found")
+
+
+@pytest.mark.parametrize("token", [WORKER, VIEWER, VOLUNTEER, ""])
+def test_only_the_admin_may_requeue(db_url, token):
+    _, worker, _, _, store = setup(db_url)
+    kill(worker)
+    headers = {"Authorization": f"Bearer {token}"} if token else {}
+    other = TestClient(worker.app, headers=headers)
+    assert other.post("/jobs/j/requeue").status_code in (401, 403)
+    assert store.get("j")["state"] == "dead"
+
+
 # --- refusals ---
+
+
+def test_a_fail_after_the_lease_expired_but_before_a_re_claim_still_counts(db_url):
+    # Like /heartbeat: an expired lease nobody re-leased yet is still its holder's (store.heartbeat).
+    # The worker that ran out of time but did report is heard; a re-claim ends this (next test).
+    _, worker, _, clock, store = setup(db_url)
+    leased = lease(worker)
+    clock.now += TTL + 1
+    assert worker.post("/fail", json=body(leased)).status_code == 204
+    assert store.get("j")["state"] == "queued"
+    assert store.get("j")["attempts"] == 1  # one attempt, not two
 
 
 def test_a_repeat_fail_with_the_same_lease_is_the_lost_lease_409(db_url):
@@ -299,10 +433,11 @@ def test_the_otel_counter_has_only_low_cardinality_labels():
 
 def test_the_batch_view_shows_last_error_next_to_each_dead_job(db_url):
     _, worker, viewer, _, _ = setup(db_url)
-    worker.post("/fail", json=body(lease(worker), reason="oom", detail="frames=8", retryable=False))
+    fail = body(lease(worker), reason="bad_input", detail="frames=8", retryable=False)
+    worker.post("/fail", json=fail)
     dead = viewer.get("/batches/b1").json()["stuck"]["dead"]
     assert dead == [
-        {"job_id": "j", "attempts": 1, "last_leased_by": "pc", "last_error": "oom: frames=8"}
+        {"job_id": "j", "attempts": 1, "last_leased_by": "pc", "last_error": "bad_input: frames=8"}
     ]
 
 
