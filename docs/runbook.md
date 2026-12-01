@@ -210,8 +210,6 @@ Footage goes only to `pc` and `colab2`; nothing else is cleared for it.
 
 **Last drilled.** Unit tests only, never against the live broker (phase 9b trial pending).
 
-**Last drilled.** Unit tests only, never against the live broker.
-
 ## A stuck or dead job
 
 **When.** The "Oldest queued job waiting over 10 minutes", "Queued jobs nobody has asked for" or "Dead letters" alert fires

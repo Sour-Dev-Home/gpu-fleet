@@ -455,3 +455,48 @@ A short recheck (two questions) was also not known.
 
 Worth revisiting: idempotency and handlers, and the token's path. Repeat both as a short drill at the start of
 phase 9.
+
+## Phase 9 (in progress): a progress view, then pass 1 footage jobs (2026-11-30 to 2026-12-01)
+
+The phase is split in three (Q140): 9a the progress view, 9b the fleet side of Metaphor #1013's pass 1, 9c the full
+run. 9a and 9b are built and deployed; the chapter 1 trial and 9c are still ahead, so the checkpoint is not done yet.
+The maintainer skipped the start-of-phase drill.
+
+**Built:**
+- 9a (ADR 0038, PR #82): a `batch` column, `leased_by` and `done_by`, a read-only `viewer` token role,
+  `GET /batches/{id}` and `fleet-progress BATCH --watch`.
+- 9b (ADR 0039, PR #83, worker 0.0.3 in PR #84): `POST /fail` with reason codes and `last_error`, an admin requeue,
+  `scene` and `shot` on jobs, `fleet-enqueue --files`, a 14-day S3 expiry on footage inputs, and a `pass1` worker
+  runner (PyAV frame sampling, qwen3-vl pinned by digest, schema-checked JSON with one repair retry).
+- Deploy: three reviewed applies (the broker image, the S3 lifecycle rule, the drift a registry roll leaves) and one
+  registry roll that gave `colab2` footage clearance and removed the `kind` tokens.
+
+**Learned:**
+- A dashboard is only as good as its question. Fleet-wide gauges could not answer "how far along is run X"; a
+  per-batch label in Grafana would have been unbounded cardinality, so the answer is a query, not a metric.
+- Clearance applies to what a viewer can *count*, not only to what it can read: a 404 for a batch with no visible job
+  keeps hidden footage from showing up even as a number.
+- A model that loses its images still answers. If the prompt outgrows `num_ctx`, Ollama drops the images and the
+  model invents a description that can pass the schema, so the runner checks `done_reason` and a token floor before
+  reading any answer.
+- A saved plan protects in both directions: an apply of a deleted `tfplan` failed instead of re-planning, and every
+  apply ran exactly the reviewed plan. `+` lines marked "read during apply" are a data source (here a `check` block),
+  not a change.
+- An S3 lifecycle rule with an empty filter applies to the whole bucket; the footage rule's only safety is its
+  `inputs/footage/` prefix, so the review checked that first. With versioning off, expiry is a real delete.
+
+**Surprises:**
+- The first 9a drill showed the phase 7 kind cluster had done 11 of 12 jobs: Docker Desktop restarted it on boot.
+- PowerShell exit codes fail both ways. `terraform ... | Tee-Object` printed success after a failure (d-3), and
+  `docker ... | Select-Object -First 1` reported a failure after a success (the pipe closed early). The fix is to
+  capture the output in a variable, check `$LASTEXITCODE`, then trim.
+- `with-secrets.ps1` exports a secret under its vault name (`FLEET_WORKER_TOKEN_PC`), but the worker reads
+  `FLEET_WORKER_TOKEN`; the pc start command needs the mapping.
+- Ollama reports the full `prompt_eval_count` even when the prompt is cached (2323 both times).
+- The bpg provider download in CI flaked three times (PRs #82 and #84); a provider plugin cache is in the backlog.
+
+**Numbers:**
+- 9a live drill: 12 open echo jobs as one batch; `fleet-progress --watch` exited by itself when all were done.
+- 9b end to end on the PC: an 8-frame shot in 26.6 s cold and 3.6 s with the prompt cached; 13 of 13 mutants caught.
+- Deploy: the S3 lifecycle apply took 58 s for one rule (the provider waits until it reads the rule back).
+- Cost: no new resources (every apply was 0 to add); the deploy changed existing ones only.
