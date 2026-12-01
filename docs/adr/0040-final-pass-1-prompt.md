@@ -1,6 +1,6 @@
 # 0040. The final pass 1 prompt is a new version, pass1-v2
 
-**Status:** Proposed (decisions Q163, Q164 taken by the maintainer 2026-12-01; this text awaits approval)
+**Status:** Accepted (maintainer, 2026-12-01; decisions Q163, Q164)
 **Date:** 2026-12-01
 **Builds on:** [0039](0039-pass-1-footage-jobs.md) (pass 1 jobs; the prompt version is part of the result key; Q160, the
 guides come first).
