@@ -28,6 +28,11 @@ PROMETHEUS_NAMES = {
         "fleet_job_turnaround_seconds_count",
         "fleet_job_turnaround_seconds_sum",
     },
+    "fleet.job.service_time": {
+        "fleet_job_service_time_seconds_bucket",
+        "fleet_job_service_time_seconds_count",
+        "fleet_job_service_time_seconds_sum",
+    },
 }
 GAUGES = ("fleet_jobs", "fleet_jobs_unclaimable", "fleet_queue_oldest_age_seconds")
 DATASOURCES = {"prometheus", "tempo", "loki"}  # the uids otel-lgtm provisions

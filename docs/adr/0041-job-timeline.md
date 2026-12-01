@@ -1,6 +1,6 @@
 # 0041. The broker records when a lease starts, and serves a per-batch timeline
 
-**Status:** Proposed
+**Status:** Accepted (maintainer, 2026-12-01; decision Q165)
 **Date:** 2026-12-01
 **Builds on:** [0018](0018-observability-opentelemetry.md) (enqueue time and the turnaround SLO),
 [0038](0038-batches-and-progress-view.md)
@@ -23,20 +23,24 @@ Grafana Cloud Free keeps data for about 14 days, so the rows have to be readable
 - **`leased_at`**, a nullable column (expand-only, ADR 0012): the broker's clock when the latest lease was granted.
   Heartbeats do not move it; a re-lease overwrites it.
 - **`fleet.job.service_time`**, a histogram of latest lease to first accepted completion, with turnaround's labels
-  (model, prompt version, data class, token). It is recorded only when the token completing the job holds the latest
-  lease: after a re-lease, `leased_at` belongs to another worker and the difference would be meaningless.
+  (model, prompt version, data class, token), recorded once per job at its first accepted completion. A completion
+  needs the current lease token, so the completing worker is always the latest lessee; the broker still records the
+  sample only when the completing name equals `leased_by` and `leased_at` is set, so a lease granted before this
+  change, or any future mismatch, never records another lease's duration.
 - **`GET /batches/{batch}/timeline`**, viewer token: one row per job the viewer is cleared for, in scene and shot
-  order, with state, attempts, model, prompt version, data class, and the enqueue, lease and done times with the
-  token names. Names and times only, like `/batches/{batch}`: no input, URL, hash, result key or error text. At most
+  order, with state, attempts, model, prompt version, data class, the enqueue, lease and done times with the token
+  names, and the lease expiry (while leased, an expiry in the past is a stalled lease waiting to be re-offered). Names and times only, like `/batches/{batch}`: no input, URL, hash, result key or error text. At most
   2000 rows, with a `truncated` flag; the same 404 for a missing batch and one the viewer is not cleared for.
 
 ## Consequences
 - Seconds per shot by worker becomes a Grafana panel without any worker change, Colab included.
-- A swimlane chart (one row per worker, one bar per job, a lease that ran out showing as a bar on another row) can be
-  drawn from the timeline endpoint and kept after Grafana's retention drops the metrics.
+- A swimlane chart (one row per worker, one bar per job; a job re-leased after a lapse shows on its latest lessee's
+  row only) can be drawn from the timeline endpoint and kept after Grafana's retention drops the metrics.
 - Only the latest lease is kept, not every attempt. An attempt that ran out and was re-leased shows only as
   `attempts > 1` and the `fleet.leases.reissued` counter. A lease history table would record every attempt; it is
   not worth a new table until a batch shows retries worth studying.
-- Rows from before this change have `leased_at` NULL; they draw with no bar start.
+- Rows from before this change have `leased_at` NULL; they draw with no bar start. During the deploy itself, an old
+  revision could re-lease a job without writing `leased_at`, leaving the previous start next to a new `leased_by`;
+  deploying with no batch running avoids it.
 - Needs a broker deploy (new image digest; plan reviewed before apply) before the pass 1 trial, or the trial has no
   lease starts.

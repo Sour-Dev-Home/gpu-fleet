@@ -262,6 +262,11 @@ checked by mutation testing.
   expired" (Q145). 9b added `POST /fail` with five reason codes and a `last_error` column, so a `bad_output` frees a
   job in seconds instead of after three lease timeouts, plus a `fleet.jobs.failed` counter labelled by reason, outcome
   and token (Q151). [0038](adr/0038-batches-and-progress-view.md), [0039](adr/0039-pass-1-footage-jobs.md)
+- **How long does a worker take per job, and who ran what when?** Chosen: the broker stores `leased_at` (latest lease
+  start), records a `fleet.job.service_time` histogram (lease to done) labelled by worker token, and serves
+  `GET /batches/{batch}/timeline` (one row per job with names and times) for a swimlane chart. The broker measures it
+  because the Colab worker installs without telemetry, and the rows outlive Grafana's 14-day retention. Rejected: a
+  lease history table (every attempt kept) until retries are worth studying (Q165). [0041](adr/0041-job-timeline.md)
 
 ## Operations
 

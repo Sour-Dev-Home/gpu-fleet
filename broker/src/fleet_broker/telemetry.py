@@ -38,7 +38,8 @@ DATA_CLASSES = ("footage", "derived", "open")
 STATS_CACHE_SECONDS = 1.0
 
 TURNAROUND_BUCKETS = (1, 5, 15, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200)
-# A job on a worker: seconds to half an hour (the lease TTL and the timeout bound it above).
+# A job on a worker: seconds to half an hour. Heartbeats extend a lease without limit, so only the
+# worker's own job timeout bounds it; anything longer lands in +Inf.
 SERVICE_TIME_BUCKETS = (1, 2, 5, 10, 20, 30, 45, 60, 90, 120, 180, 300, 600, 900, 1200, 1800)
 
 
@@ -191,8 +192,10 @@ class OtelMetrics(Metrics):
         self._completed.add(1, labels)
         if done.enqueued_at is not None and done.done_at is not None:
             self._turnaround.record(max(0.0, done.done_at - done.enqueued_at), labels)
-        # leased_at belongs to the latest lessee: a completion credited to anyone else would
-        # measure another worker's lease.
+        # Defence in depth: complete() accepts only the current lease token, so today leased_by is
+        # always the completing token. The check keeps a future mismatch (a completion credited
+        # under another name) from recording another lease's duration. A lease granted before
+        # leased_at existed has it NULL and is skipped too.
         if done.leased_by == token and done.leased_at is not None and done.done_at is not None:
             self._service_time.record(max(0.0, done.done_at - done.leased_at), labels)
 

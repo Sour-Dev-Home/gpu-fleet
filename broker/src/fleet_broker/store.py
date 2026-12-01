@@ -64,10 +64,10 @@ CREATE TABLE IF NOT EXISTS jobs (
     batch            TEXT,                        -- label of the batch it belongs to (ADR 0038)
     leased_by        TEXT,                        -- registry token name of the latest lease
     done_by          TEXT,                        -- registry token name of the first accepted completion
-    leased_at        DOUBLE PRECISION,            -- broker wall clock when the latest lease was granted
-    last_error      TEXT,                        -- "<reason>: <detail>" of the latest /fail (ADR 0039)
+    last_error       TEXT,                        -- "<reason>: <detail>" of the latest /fail (ADR 0039)
     scene            TEXT,                        -- counter id of the scene a footage job belongs to
-    shot             INTEGER                      -- its position in the scene (ADR 0039)
+    shot             INTEGER,                     -- its position in the scene (ADR 0039)
+    leased_at        DOUBLE PRECISION             -- broker wall clock when the latest lease was granted
 );
 """
 
@@ -674,12 +674,13 @@ class JobStore:
         )
 
     def batch_timeline(
-        self, batch: str, now: float, clearance: Collection[str], ttl_seconds: float
+        self, batch: str, now: float, clearance: Collection[str]
     ) -> dict[str, Any] | None:
         """One row per job of the batch within `clearance`, for a per-worker swimlane; None if
         none is visible. In scene, shot, job_id order, at most TIMELINE_LIMIT rows (`truncated`
         says more exist). Names, counts and times only: never an input, result key, URL, hash or
-        error text. `ttl_seconds` is unused today; it keeps the signature of batch_detail."""
+        error text. `lease_expires_at` matters only while the state is `leased`: past `now`, the
+        lease ran out and the job waits to be re-offered (a stalled bar, not a running one)."""
         clearance = list(clearance)
         if not clearance:
             return None
@@ -694,7 +695,7 @@ class JobStore:
             rows = conn.execute(
                 f"SELECT job_id, scene, shot, {EFFECTIVE_STATE_SQL} AS state, attempts, model,"
                 " prompt_version, COALESCE(data_class, 'footage') AS data_class, enqueued_at,"
-                " leased_at, leased_by, done_at, done_by FROM jobs"
+                " leased_at, lease_expires_at, leased_by, done_at, done_by FROM jobs"
                 f" WHERE batch = %(batch)s AND {VISIBLE_SQL}"
                 " ORDER BY scene, shot, job_id LIMIT %(limit)s",
                 args,

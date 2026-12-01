@@ -481,7 +481,7 @@ def create_app(
         """One row per job (scene, shot, state, who leased and finished it, when) for a swimlane
         view, within the viewer's clearance. 404 exactly like GET /batches/{batch}."""
         who: WorkerToken = request.state.worker
-        found = s.batch_timeline(batch, clock(), who.clearance, ttl_seconds)
+        found = s.batch_timeline(batch, clock(), who.clearance)
         if found is None:
             return JSONResponse(
                 status_code=404, content={"detail": "no such batch", "code": "batch_not_found"}

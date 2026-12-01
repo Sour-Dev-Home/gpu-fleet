@@ -56,6 +56,10 @@ def test_requeue_and_cancel_leave_leased_at_alone(open_store):
     store.claim(NOW, TTL, **ANY, leased_by="alpha")
     store.cancel("j")
     assert leased_at(store, "j") == NOW
+    seed(store, "d", state="dead", attempts=3, leased_by="alpha", leased_at=NOW - 50)
+    assert store.requeue("d", NOW) == "requeued"
+    row = store.get("d")
+    assert (row["state"], row["leased_at"]) == ("queued", NOW - 50)
 
 
 OLD_SCHEMA = """
@@ -121,12 +125,13 @@ def test_service_time_is_recorded_for_the_lease_holder(db_url):
     assert turn.sum == 142  # turnaround is still enqueue to done
 
 
-def test_service_time_is_skipped_when_the_completing_token_is_not_the_latest_lessee(db_url):
+def test_service_time_is_skipped_when_the_completion_is_credited_to_another_name(db_url):
+    # Defence in depth: complete() takes only the current lease token, and the app credits the
+    # same registry name it leased under, so this cannot happen through the API today. If it
+    # ever did, leased_at would be another worker's start and must not be recorded.
     store, metrics, reader = metrics_rig(db_url)
     store.add("j", "a" * 64, "m", "v1", data_class="open", now=NOW - 100)
-    store.claim(NOW, TTL, **ANY, leased_by="alpha")  # alpha's lease runs out
-    c = store.claim(NOW + TTL + 5, TTL, **ANY, leased_by="beta")
-    # leased_at (NOW + 65) is beta's start; a completion credited to alpha must not use it.
+    c = store.claim(NOW, TTL, **ANY, leased_by="beta")
     metrics.completed(done_of(store, c.lease_token, NOW + 99, "alpha"), "alpha")
     p = points(reader)
     assert "fleet.job.service_time" not in p
@@ -148,7 +153,7 @@ def seed_timeline(store):
 
 KEYS = {
     "job_id", "scene", "shot", "state", "attempts", "model", "prompt_version", "data_class",
-    "enqueued_at", "leased_at", "leased_by", "done_at", "done_by",
+    "enqueued_at", "leased_at", "lease_expires_at", "leased_by", "done_at", "done_by",
 }  # fmt: skip
 
 
@@ -163,11 +168,13 @@ def test_the_timeline_lists_jobs_in_scene_shot_order_with_exactly_these_fields(d
     assert [j["job_id"] for j in body["jobs"]] == ["a", "b", "c", "z"]  # NULL scene last
     assert all(set(j) == KEYS for j in body["jobs"])
     by_id = {j["job_id"]: j for j in body["jobs"]}
-    assert by_id["c"] | {} == {
+    assert by_id["c"] == {
         "job_id": "c", "scene": "s2", "shot": 1, "state": "done", "attempts": 1, "model": "m",
         "prompt_version": "v1", "data_class": "open", "enqueued_at": NOW - 5000,
-        "leased_at": NOW - 20, "leased_by": "beta", "done_at": NOW - 5, "done_by": "beta",
+        "leased_at": NOW - 20, "lease_expires_at": None, "leased_by": "beta", "done_at": NOW - 5,
+        "done_by": "beta",
     }  # fmt: skip
+    assert by_id["b"]["lease_expires_at"] == NOW + 50  # a live lease: the chart draws it open
     text = r.text
     assert "RESULT-KEY" not in text and "boom" not in text
 
