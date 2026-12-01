@@ -1,0 +1,6 @@
+# Read by the checks job's Trivy config scan (trivyignores: in ci.yml). Per file, never repo-wide.
+misconfigurations:
+  - id: DS-0002
+    paths:
+      - ansible/ci/target.Dockerfile
+    statement: systemd must be PID 1, as root; a throwaway CI target that is never pushed (ADR 0037).

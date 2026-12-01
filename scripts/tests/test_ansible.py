@@ -7,6 +7,9 @@ token stays out of output, the firewall's scope, the service's restart policy an
 import importlib.util
 import json
 import re
+import shlex
+import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -329,3 +332,164 @@ def test_new_host_keys_are_accepted_changed_ones_refused():
     assert "StrictHostKeyChecking=accept-new" in cfg
     assert "host_key_checking = False" not in cfg
     assert "interpreter_python = /usr/bin/python3" in cfg
+
+
+# --- the end-to-end job: the real playbook, twice, on a Debian 13 systemd target ---
+
+E2E = read("ci/e2e.sh")
+TARGET = read("ci/target.Dockerfile")
+CI = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+_job = CI[CI.index("\n  ansible-e2e:") + 1 :]
+_next = re.search(r"\n  [A-Za-z0-9_-]+:\n", _job)
+E2E_JOB = _job[: _next.start()] if _next else _job  # up to the next top-level job key
+
+
+def test_the_e2e_job_runs_the_real_files_with_pinned_actions():
+    assert "bash ansible/ci/e2e.sh" in E2E_JOB
+    assert "pip install --require-hashes -r .github/ci/ansible-requirements.txt" in E2E_JOB
+    assert E2E_JOB.count("persist-credentials: false") == 1
+    assert "contents: read" in E2E_JOB
+    assert not re.search(r"uses: [^@\s]+@(?![0-9a-f]{40}\b)", E2E_JOB)  # every action by full SHA
+    # The inventory script rejects loopback: the target is reached on its bridge address.
+    assert "127.0.0.1" not in E2E_JOB and "FLEET_HOMELAB_WORKERS=" in E2E_JOB
+    assert "--privileged" in E2E_JOB  # systemd as PID 1, nftables: see the comment in the job
+    assert "ansible-lint" not in E2E_JOB  # the slice stops at this job's end
+
+
+def test_the_e2e_target_is_debian_13_with_systemd_and_a_pinned_digest():
+    assert re.search(r"^FROM debian:trixie@sha256:[0-9a-f]{64}$", TARGET, re.MULTILINE)
+    for pkg in ("systemd", "systemd-sysv", "openssh-server", "python3", "sudo"):
+        assert pkg in TARGET
+    assert 'CMD ["/sbin/init"]' in TARGET
+    assert "NOPASSWD:ALL" in TARGET
+    assert (
+        "ssh-ed25519" not in TARGET and "PRIVATE KEY" not in TARGET
+    )  # the key arrives at run time
+    # The checks job's hadolint and Trivy fail on these unless the exceptions are written down.
+    assert "# hadolint ignore=DL3008" in TARGET
+    trivyignore = (ROOT / ".trivyignore.yaml").read_text(encoding="utf-8")
+    assert "DS-0002" in trivyignore and "ansible/ci/target.Dockerfile" in trivyignore
+    assert "TRIVY_IGNOREFILE: .trivyignore.yaml" in CI
+
+
+def test_the_e2e_runs_the_playbook_twice_through_the_judges():
+    assert E2E.count("ansible-playbook site.yml") == 1
+    main = E2E[E2E.index("\nmain() {") :]
+    assert main.count("\n  play\n") == 2
+    assert main.index("judge_recap run1") < main.index("judge_recap run2") < main.index("sleep 15")
+    assert main.index("sleep 15") < main.index("judge_service") < main.index("judge_journal")
+    assert "rc=${PIPESTATUS[0]}" in E2E  # the playbook's own exit code, not tee's
+
+
+def test_the_e2e_uses_only_dummy_inputs_and_the_maintainers_config():
+    assert 'export ANSIBLE_CONFIG="$PWD/ansible.cfg"' in E2E
+    assert "https://broker.invalid" in E2E  # the worker backs off and retries, it does not exit
+    assert "set -euo pipefail" in E2E
+    assert not re.search(r"\b(?:\d{1,3}\.){3}\d{1,3}\b", E2E + TARGET)
+    assert (
+        "not-a-secret" not in E2E and "$(date +%s)" in E2E
+    )  # the dummy token is built at run time
+
+
+# The judging itself: the functions of e2e.sh, sourced without running the job, fed canned output. `bash` may be
+# WSL's, which cannot read a Windows path: a relative script path, with ansible/ as the working directory.
+
+needs_bash = pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+
+
+def judge(fn: str, *args: str) -> subprocess.CompletedProcess:
+    # The script goes in on stdin as bytes: WSL's bash mangles empty and multi-line arguments, and text mode
+    # would turn \n into \r\n on Windows.
+    script = "source ci/e2e.sh && " + " ".join(shlex.quote(a) for a in (fn, *args)) + "\n"
+    return subprocess.run(
+        ["bash", "-s"],
+        check=False,
+        input=script.encode(),
+        cwd=ANSIBLE,
+        capture_output=True,
+        timeout=30,
+    )
+
+
+def recap(changed=0, unreachable=0, failed=0, skipped=2, rescued=0, ignored=0) -> str:
+    return (
+        f"fleet-hl-1                 : ok=41   changed={changed}    unreachable={unreachable}    "
+        f"failed={failed}    skipped={skipped}    rescued={rescued}    ignored={ignored}   "
+    )
+
+
+@needs_bash
+def test_sourcing_e2e_defines_the_judges_and_does_not_run_the_job():
+    out = judge("type", "judge_recap")
+    assert out.returncode == 0, out.stderr
+
+
+@needs_bash
+@pytest.mark.parametrize(
+    "run,line",
+    [("run1", recap(changed=12)), ("run1", recap(changed=0)), ("run2", recap())],
+)
+def test_a_clean_recap_passes(run, line):
+    out = judge("judge_recap", run, "0", line)
+    assert out.returncode == 0, out.stdout + out.stderr
+
+
+@needs_bash
+@pytest.mark.parametrize("run", ["run1", "run2"])
+@pytest.mark.parametrize(
+    "line",
+    [
+        recap(failed=1),
+        recap(unreachable=1),
+        recap(ignored=1),
+        recap(rescued=1),
+        "",  # no recap line at all (the play died before the recap)
+        "fleet-hl-2 : ok=41 changed=0 unreachable=0 failed=0 skipped=2 rescued=0 ignored=0",
+    ],
+)
+def test_a_bad_recap_fails_both_runs(run, line):
+    assert judge("judge_recap", run, "0", line).returncode != 0
+
+
+@needs_bash
+def test_the_second_run_must_change_nothing_the_first_may():
+    assert judge("judge_recap", "run2", "0", recap(changed=3)).returncode != 0
+    assert judge("judge_recap", "run1", "0", recap(changed=3)).returncode == 0
+
+
+@needs_bash
+@pytest.mark.parametrize("run", ["run1", "run2"])
+def test_a_nonzero_playbook_exit_code_fails_even_with_a_clean_recap(run):
+    assert judge("judge_recap", run, "2", recap()).returncode != 0
+
+
+@needs_bash
+def test_an_unknown_run_label_fails():
+    assert judge("judge_recap", "run3", "0", recap()).returncode != 0
+
+
+@needs_bash
+def test_a_running_worker_that_never_restarted_passes():
+    assert judge("judge_service", "ActiveState=active\nNRestarts=0").returncode == 0
+
+
+@needs_bash
+@pytest.mark.parametrize(
+    "state",
+    [
+        "ActiveState=activating\nNRestarts=0",
+        "ActiveState=failed\nNRestarts=0",
+        "ActiveState=active\nNRestarts=1",
+        "ActiveState=inactive\nNRestarts=3",
+        "",
+    ],
+)
+def test_a_worker_that_is_not_active_or_restarted_fails(state):
+    assert judge("judge_service", state).returncode != 0
+
+
+@needs_bash
+def test_the_journal_must_show_the_worker_started():
+    assert judge("judge_journal", "x\nINFO worker started id=fleet-hl-1").returncode == 0
+    assert judge("judge_journal", "Started fleet-worker.service").returncode != 0
+    assert judge("judge_journal", "").returncode != 0

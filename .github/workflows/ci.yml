@@ -55,6 +55,9 @@ jobs:
         run: tflint --recursive --config "$PWD/.tflint.hcl" --format compact
       - name: Trivy config scan (Terraform, Dockerfiles, Kubernetes)
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        env:
+          # Trivy reads this itself; the one per-file exception (the e2e target runs systemd as root) is in it.
+          TRIVY_IGNOREFILE: .trivyignore.yaml
         with:
           version: v0.76.2
           scan-type: config
@@ -114,3 +117,44 @@ jobs:
           ansible-inventory --list | python3 -c 'import json,sys; assert json.load(sys.stdin)["homelab"]["hosts"] == ["fleet-hl-1"]'
           ansible-playbook site.yml --syntax-check
           ansible-lint --offline --profile production site.yml roles
+
+  # The playbook for real: site.yml twice against a Debian 13 container running systemd (ADR 0037). Three bugs on
+  # the real VMs passed every text-only test (PRs #74-#76: empty apt lists, a read-only results dir, a missing
+  # python3-packaging). Needs the network: apt, PyPI and the worker wheel on GitHub releases.
+  ansible-e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - name: ansible-core (hash-pinned)
+        run: pip install --require-hashes -r .github/ci/ansible-requirements.txt
+      - name: Build the target and start it with systemd as PID 1
+        # --privileged on a throwaway container on the default bridge: systemd needs the cgroup tree and mount
+        # namespaces (the unit's ProtectSystem=), and nftables needs CAP_NET_ADMIN. Naming each capability, tmpfs
+        # and AppArmor/seccomp exception would be fragile across runner images and prove nothing more.
+        run: |
+          docker build -q -t fleet-target:ci -f ansible/ci/target.Dockerfile ansible/ci
+          docker run -d --name fleet-target --privileged --cgroupns=host fleet-target:ci
+          ssh-keygen -q -t ed25519 -N '' -f "$RUNNER_TEMP/e2e_key"
+          docker exec -i fleet-target sh -c 'f=~ansible/.ssh/authorized_keys && cat > "$f" && chown ansible:ansible "$f" && chmod 0600 "$f"' < "$RUNNER_TEMP/e2e_key.pub"
+          ip=$(docker inspect -f '{{ range .NetworkSettings.Networks }}{{ .IPAddress }}{{ end }}' fleet-target)
+          echo "FLEET_HOMELAB_WORKERS={\"fleet-hl-1\": \"$ip\"}" >> "$GITHUB_ENV"
+          for i in $(seq 1 30); do
+            ssh -i "$RUNNER_TEMP/e2e_key" -o StrictHostKeyChecking=accept-new -o BatchMode=yes -o ConnectTimeout=3 "ansible@$ip" true && break
+            sleep 2
+          done
+          ssh -i "$RUNNER_TEMP/e2e_key" -o BatchMode=yes "ansible@$ip" true
+      - name: Run the playbook twice, then check the worker
+        env:
+          ANSIBLE_PRIVATE_KEY_FILE: ${{ runner.temp }}/e2e_key
+        run: bash ansible/ci/e2e.sh
+      - name: Target logs on failure
+        if: failure()
+        run: docker exec fleet-target journalctl --no-pager -n 60 -u fleet-worker -u nftables || true

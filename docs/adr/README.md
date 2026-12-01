@@ -42,6 +42,7 @@ updated to point to it.
 | [0034](0034-kubernetes-workers-scaled-by-keda.md) | Kubernetes workers scaled by KEDA: pods use the cloud broker with named tokens; `GET /queue` behind a read-only `scaler` registry token; ScaledJob; GKE Autopilot per session | Accepted (maintainer, 2026-11-29, Q115-Q119) |
 | [0035](0035-gke-autopilot-per-session.md) | GKE Autopilot per session: its own stack and state, Stable channel, DNS-only control plane, keyless workers | Accepted (maintainer, 2026-11-29, Q120-Q121) |
 | [0036](0036-homelab-workers-on-proxmox.md) | Homelab workers on Proxmox: Terraform over the API with a least-privilege token, static addresses, Ansible configures | Accepted (maintainer, 2026-11-30, Q123-Q135) |
+| [0037](0037-ansible-converge-test-in-ci.md) | The Ansible playbook is converged twice in CI against a Debian 13 systemd container: failed=0, then changed=0, worker stays up | Accepted |
 
 The decisions by theme, with the reasoning in short form, are in [docs/decisions.md](../decisions.md).
 
