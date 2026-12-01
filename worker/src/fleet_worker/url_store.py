@@ -19,11 +19,13 @@ The HTTP client given here must NOT carry the broker's bearer token: presigned U
 and the token must never leave for another host (cli.build makes a separate client).
 """
 
+import contextlib
 import hashlib
 import logging
 import random
 import time
 from collections.abc import Callable
+from pathlib import Path
 from typing import Protocol
 from urllib.parse import urlsplit
 
@@ -92,12 +94,14 @@ class UrlStore:
         self.results_host = results_host.strip().lower()
         self._sleep, self._rng = sleep, rng
 
-    def _download_and_hash(self, url: str, what: str) -> str:
+    def _download_and_hash(self, url: str, what: str, dest: Path | None = None) -> str:
+        """Stream the object and return its SHA-256; with `dest`, also write it there (restarted
+        from empty on every attempt)."""
         check_url(url, self.results_host)
         digest = hashlib.sha256()
         started = self._clock()
         try:
-            with self.http.stream("GET", url) as r:
+            with self.http.stream("GET", url) as r, contextlib.ExitStack() as files:
                 _unusable(r, what)
                 if r.status_code != 200:
                     # 404 (the role may list the bucket, so a missing key is a real 404) or 403
@@ -105,13 +109,30 @@ class UrlStore:
                     raise InputMissing(
                         f"{self.lease.job.job_id}: {what} not available (HTTP {r.status_code})"
                     )
+                out = files.enter_context(dest.open("wb")) if dest is not None else None
                 for chunk in r.iter_bytes():
                     digest.update(chunk)
+                    if out is not None:
+                        out.write(chunk)
         except httpx.TransportError as e:
             # The type only: an httpx error can quote the URL, which is a credential.
             raise TransientError(f"{what}: {type(e).__name__}") from None
         self.metrics.transfer(self._clock() - started, "download")  # successes only
         return digest.hexdigest()
+
+    def fetch_input_to(self, dest: Path) -> None:
+        """Download the job's input into `dest` and check its hash, for a runner that needs the
+        bytes as a file (it owns `dest` and deletes it). Raises InputMismatch / InputMissing."""
+        job, url = self.lease.job, self.lease.input_url
+        if url is None:
+            raise InputMissing(f"{job.job_id}: the lease has no input URL")
+        got = retry_transient(
+            lambda: self._download_and_hash(url, "input", dest), self._sleep, self._rng
+        )
+        if got != job.input_sha256:
+            raise InputMismatch(
+                f"{job.job_id}: the downloaded input does not hash to the job's input_sha256"
+            )
 
     def fetch_inputs(self) -> None:
         job = self.lease.job

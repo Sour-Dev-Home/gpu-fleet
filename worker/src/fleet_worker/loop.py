@@ -106,6 +106,26 @@ class InvalidResult(Exception):
     retried and the failure counts toward the dead-letter limit (ADR 0006)."""
 
 
+FAIL_REASONS = frozenset({"bad_output", "bad_input", "model_error", "oom", "timeout"})
+_DETAIL_MAX = 200
+
+
+class JobFailed(Exception):
+    """A runner's way to say "this job failed, and here is why" (Q151). The loop reports it to the
+    broker (POST /fail) and moves on, instead of letting the lease expire in silence.
+
+    reason is one of FAIL_REASONS. detail goes to the broker and its logs: codes and counts only,
+    NEVER text the model wrote or the input held (it is cut to printable ASCII, 200 chars, as a
+    backstop). retryable: whether another attempt could succeed (a corrupt input cannot)."""
+
+    def __init__(self, reason: str, detail: str, retryable: bool) -> None:
+        if reason not in FAIL_REASONS:
+            raise ValueError(f"unknown failure reason {reason!r}; have {sorted(FAIL_REASONS)}")
+        detail = "".join(c if " " <= c <= "~" else "?" for c in detail)[:_DETAIL_MAX]
+        super().__init__(f"{reason}: {detail}")
+        self.reason, self.detail, self.retryable = reason, detail, retryable
+
+
 class UnsupportedPromptVersion(SystemExit):
     """A job asks for a prompt version this worker's runner doesn't implement.
 
@@ -130,6 +150,9 @@ class Broker(Protocol):
 
     def complete(self, lease: Lease, result_key: str) -> None:
         """Report the job done; its result is stored under result_key."""
+
+    def fail(self, lease: Lease, reason: str, detail: str, retryable: bool) -> None:
+        """Report that the runner could not do the job (Q151); raise LeaseLost if refused."""
 
 
 class ResultStore(Protocol):
@@ -173,6 +196,7 @@ _FAILURES = {
     UploadRefused: "upload_refused",
     ResultNotAccepted: "result_not_accepted",
     TransientError: "transient",
+    JobFailed: "job_failed",
 }
 
 
@@ -260,10 +284,18 @@ class Worker:
         thread = threading.Thread(target=beat, name="heartbeat", daemon=True)
         thread.start()
         try:
-            fetch = getattr(store, "fetch_inputs", None)
-            if fetch is not None:
-                fetch()  # raises InvalidInput: the runner never sees unverified bytes
-            result = self.runner(job, self.keepalive)
+            if getattr(self.runner, "wants_input", False):
+                # The runner needs the input as a file (pass 1 decodes an mp4) and owns its
+                # lifetime: it asks for the download, which still checks the hash. None when the
+                # store has no input to give (the local DirStore): the runner then refuses.
+                result = self.runner(
+                    job, self.keepalive, fetch_input=getattr(store, "fetch_input_to", None)
+                )
+            else:
+                fetch = getattr(store, "fetch_inputs", None)
+                if fetch is not None:
+                    fetch()  # raises InvalidInput: the runner never sees unverified bytes
+                result = self.runner(job, self.keepalive)
         finally:
             done.set()
             thread.join()
@@ -280,6 +312,18 @@ class Worker:
         """fn with retry_transient, renewing the lease between attempts (a LeaseLost from that
         renewal ends the retries: the job is no longer ours to finish)."""
         return retry_transient(fn, self._retry_sleep, self._retry_rng, between=self.keepalive)
+
+    def _report_failure(self, e: JobFailed) -> None:
+        """POST /fail for the lease in hand. A refused call (LeaseLost) propagates: the job is no
+        longer ours, and run() handles it like any lost lease."""
+        assert self.lease is not None
+        # IDs and labels only (jsonlog.ALLOWED_EXTRAS): the detail is codes and counts by contract.
+        log.warning(
+            "job failed: %s",
+            e.reason,
+            extra={"job_id": self.lease.job.job_id, "status": e.reason},
+        )
+        self._retry(lambda: self.broker.fail(self.lease, e.reason, e.detail, e.retryable))
 
     def run_once(self) -> Outcome | None:
         """Lease and process one job. Returns None when the broker has no work."""
@@ -341,7 +385,11 @@ class Worker:
             log.info("job completed from a stored result", extra={**fields, "status": "cached"})
             return "cached"
         with telemetry.span("run"):  # the model call: where a slow job spends its time
-            result = self._run_with_heartbeat(self.lease.job, store)
+            try:
+                result = self._run_with_heartbeat(self.lease.job, store)
+            except JobFailed as e:
+                self._report_failure(e)
+                raise
         self.validate(self.lease.job, result)  # raises InvalidResult: nothing stored or completed
         with telemetry.span("store"):
             self._retry(lambda: store.put(key, result))
@@ -387,6 +435,13 @@ class Worker:
                 log.warning("job not completed, lease left to expire: %s", e)
                 leased()
                 sleep(backoff.next_delay())  # a runner that always fails must not spin
+                continue
+            except JobFailed as e:
+                # Already reported to the broker (process). Back off: a model server that is down
+                # fails every job, and must not drain the queue's attempts at full speed.
+                log.warning("job reported failed (%s); moving on", e.reason)
+                leased()
+                sleep(backoff.next_delay())
                 continue
             except TransientError as e:
                 log.warning("broker unavailable: %s", e)

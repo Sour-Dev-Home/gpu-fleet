@@ -3,11 +3,13 @@
   FLEET_BROKER_URL    broker base URL (https, or http to loopback / with FLEET_ALLOW_HTTP=1)
   FLEET_WORKER_TOKEN  bearer token (from the vault or the platform's secret store)
   FLEET_RESULTS_DIR   where results are written (default: results)
-  FLEET_RUNNER        which runner to use: echo (default, no GPU) or smoke (asks the model server)
-  FLEET_MODEL_URL     model server base URL, for runners that use one (smoke)
+  FLEET_RUNNER        which runner to use: echo (default, no GPU), smoke (asks the model server) or
+                      pass1 (describes one mp4 shot; needs the [pass1] extra and S3 mode, and refuses
+                      a model whose digest differs from models.lock)
+  FLEET_MODEL_URL     model server base URL, for runners that use one (smoke, pass1)
   FLEET_MODEL         the model the startup check expects on the model server (default: qwen3:8b);
                       each job names the model it is run with
-  Each runner implements fixed prompt versions (echo: echo-v1, smoke: smoke-v1); a job with
+  Each runner implements fixed prompt versions (echo: echo-v1, smoke: smoke-v1, pass1: pass1-v1); a job with
   another prompt_version stops the worker (misconfiguration, ADR 0014 amendment).
   FLEET_RESULTS_HOST  the results bucket's host, e.g. <bucket>.s3.amazonaws.com (us-east-1) or
                       <bucket>.s3.<region>.amazonaws.com. Required for S3 mode: the worker refuses a
@@ -63,19 +65,38 @@ echo.prompt_versions = frozenset({"echo-v1"})
 echo.models = frozenset({"echo"})
 
 
-def _smoke(config: "Config") -> Runner:
+def _model_client(config: "Config") -> httpx.Client:
     # Generation can take a while on a busy GPU; the heartbeat thread covers the lease.
-    client = httpx.Client(base_url=config.model_url, timeout=httpx.Timeout(10.0, read=300.0))
+    return httpx.Client(base_url=config.model_url, timeout=httpx.Timeout(10.0, read=300.0))
+
+
+def _smoke(config: "Config") -> Runner:
+    client = _model_client(config)
     names = check_model_server(client, config.model)  # the models this worker can run
     return make_smoke(client, names)
+
+
+def _pass1(config: "Config") -> Runner:
+    try:
+        from . import pass1  # PyAV is the [pass1] extra: only this runner needs it
+    except ImportError as e:
+        raise SystemExit(
+            f"fleet-worker: FLEET_RUNNER=pass1 needs the [pass1] extra ({e}); "
+            "install `fleet-worker[pass1]`"
+        ) from None
+    client = _model_client(config)
+    # The models are the ones pinned in models.lock, not FLEET_MODEL: a different build is refused.
+    digests = pass1.check_models(client, pass1.load_model_lock())
+    return pass1.make_pass1(client, digests)
 
 
 # Each entry builds its runner from the config, so runners that need a model server get one.
 RUNNERS: dict[str, Callable[["Config"], Runner]] = {
     "echo": lambda config: echo,
     "smoke": _smoke,
+    "pass1": _pass1,
 }
-NEEDS_MODEL_SERVER = {"smoke"}
+NEEDS_MODEL_SERVER = {"smoke", "pass1"}
 
 
 def _parser() -> argparse.ArgumentParser:

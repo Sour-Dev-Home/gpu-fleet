@@ -46,6 +46,13 @@ class FakeBroker:
         self.heartbeats: list[Lease] = []
         self.completed: list[tuple[Lease, str]] = []
         self.refuse_heartbeats = False
+        self.failed: list[tuple[Lease, str, str, bool]] = []
+        self.refuse_fail = False
+
+    def fail(self, lease: Lease, reason: str, detail: str, retryable: bool) -> None:
+        if self.refuse_fail:
+            raise LeaseLost(lease.job.job_id)
+        self.failed.append((lease, reason, detail, retryable))
 
     def lease(self) -> Lease | None:
         return self.leases.pop(0) if self.leases else None
