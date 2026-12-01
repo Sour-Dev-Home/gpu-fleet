@@ -66,7 +66,8 @@ CREATE TABLE IF NOT EXISTS jobs (
     done_by          TEXT,                        -- registry token name of the first accepted completion
     last_error       TEXT,                        -- "<reason>: <detail>" of the latest /fail (ADR 0039)
     scene            TEXT,                        -- counter id of the scene a footage job belongs to
-    shot             INTEGER                      -- its position in the scene (ADR 0039)
+    shot             INTEGER,                     -- its position in the scene (ADR 0039)
+    leased_at        DOUBLE PRECISION             -- broker wall clock when the latest lease was granted
 );
 """
 
@@ -88,6 +89,9 @@ MIGRATIONS = [
     ("last_error", "TEXT"),  # ADR 0039: what /fail reported, shown next to a dead job
     ("scene", "TEXT"),  # ADR 0039: ordering metadata, not part of the result key
     ("shot", "INTEGER"),
+    # When the latest lease was granted (the claim's `now`); heartbeats do not move it. With
+    # done_at it gives the service time, and the timeline's bars.
+    ("leased_at", "DOUBLE PRECISION"),
 ]
 
 # Serves the claim: the oldest available job, in FIFO order, without sorting. Done and dead
@@ -120,7 +124,8 @@ WITH candidate AS (
     FOR UPDATE SKIP LOCKED
 )
 UPDATE jobs SET state = 'leased', lease_token = %(token)s,
-                lease_expires_at = %(expires)s, attempts = attempts + 1, leased_by = %(by)s
+                lease_expires_at = %(expires)s, attempts = attempts + 1, leased_by = %(by)s,
+                leased_at = %(now)s
 FROM candidate
 WHERE jobs.job_id = candidate.job_id
 RETURNING jobs.job_id, input_sha256, model, prompt_version,
@@ -143,6 +148,7 @@ BATCH_LIST_LIMIT = 50
 BATCH_LIST_DAYS = 30  # the batch list only shows batches with activity this recent
 DEAD_LIST_LIMIT = 20
 SCENE_LIST_LIMIT = 200  # scenes counted in the batch view (ADR 0039)
+TIMELINE_LIMIT = 2000  # jobs in one batch timeline; past it the answer says `truncated`
 RATE_WINDOW_SECONDS = 900.0  # "done in the last 15 min": the rate the ETA uses
 STATES = ("queued", "leased", "done", "dead", "cancelled")
 
@@ -245,6 +251,8 @@ class Completion:
     enqueued_at: float | None
     done_at: float | None
     first: bool
+    leased_at: float | None = None  # when the latest lease began, and whose it was
+    leased_by: str | None = None
 
 
 @dataclass(frozen=True)
@@ -510,7 +518,7 @@ class JobStore:
         """
         facts = (
             "model, prompt_version, COALESCE(data_class, 'footage') AS data_class,"
-            " enqueued_at, done_at"
+            " enqueued_at, done_at, leased_at, leased_by"
         )
         with self.pool.connection() as conn:
             job = conn.execute(
@@ -664,6 +672,41 @@ class JobStore:
             key=lambda b: (b["last_activity"] is not None, b["last_activity"] or 0.0, b["batch"]),
             reverse=True,
         )
+
+    def batch_timeline(
+        self, batch: str, now: float, clearance: Collection[str]
+    ) -> dict[str, Any] | None:
+        """One row per job of the batch within `clearance`, for a per-worker swimlane; None if
+        none is visible. In scene, shot, job_id order, at most TIMELINE_LIMIT rows (`truncated`
+        says more exist). Names, counts and times only: never an input, result key, URL, hash or
+        error text. `lease_expires_at` matters only while the state is `leased`: past `now`, the
+        lease ran out and the job waits to be re-offered (a stalled bar, not a running one)."""
+        clearance = list(clearance)
+        if not clearance:
+            return None
+        args = {
+            "batch": batch,
+            "clearance": clearance,
+            "now": now,
+            "max_attempts": self.max_attempts,
+            "limit": TIMELINE_LIMIT + 1,  # one more than shown: tells "exactly full" from "cut"
+        }
+        with self.pool.connection() as conn:
+            rows = conn.execute(
+                f"SELECT job_id, scene, shot, {EFFECTIVE_STATE_SQL} AS state, attempts, model,"
+                " prompt_version, COALESCE(data_class, 'footage') AS data_class, enqueued_at,"
+                " leased_at, lease_expires_at, leased_by, done_at, done_by FROM jobs"
+                f" WHERE batch = %(batch)s AND {VISIBLE_SQL}"
+                " ORDER BY scene, shot, job_id LIMIT %(limit)s",
+                args,
+            ).fetchall()
+        if not rows:
+            return None
+        return {
+            "batch": batch,
+            "jobs": rows[:TIMELINE_LIMIT],
+            "truncated": len(rows) > TIMELINE_LIMIT,
+        }
 
     def batch_detail(
         self,

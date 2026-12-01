@@ -187,6 +187,17 @@
         "overrides": []
       },
       "options": { "sortBy": [{ "displayName": "Value", "desc": true }] }
+    },
+    {
+      "id": 13, "type": "timeseries", "title": "Seconds per job by worker (lease to done)",
+      "description": "Median service time per worker token: from the latest lease to the first accepted completion, queue wait excluded (ADR 0041). Measured by the broker, so workers without telemetry (Colab) show too. Estimated from histogram buckets.",
+      "gridPos": { "x": 12, "y": 29, "w": 12, "h": 6 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        { "refId": "A", "legendFormat": "{{token}} p50", "expr": "histogram_quantile(0.5, sum by (le, token) (rate(fleet_job_service_time_seconds_bucket[$__rate_interval])))" }
+      ],
+      "fieldConfig": { "defaults": { "unit": "s", "custom": { "lineWidth": 2 } }, "overrides": [] },
+      "options": { "legend": { "displayMode": "list", "placement": "bottom" }, "tooltip": { "mode": "multi" } }
     }
   ]
 }

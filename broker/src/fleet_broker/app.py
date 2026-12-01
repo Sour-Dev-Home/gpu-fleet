@@ -476,6 +476,18 @@ def create_app(
             )
         return found
 
+    @app.get("/batches/{batch}/timeline", dependencies=viewer)
+    def batch_timeline(request: Request, s: Store, batch: Annotated[str, Path(pattern=BATCH)]):
+        """One row per job (scene, shot, state, who leased and finished it, when) for a swimlane
+        view, within the viewer's clearance. 404 exactly like GET /batches/{batch}."""
+        who: WorkerToken = request.state.worker
+        found = s.batch_timeline(batch, clock(), who.clearance)
+        if found is None:
+            return JSONResponse(
+                status_code=404, content={"detail": "no such batch", "code": "batch_not_found"}
+            )
+        return found
+
     @app.post("/jobs", status_code=201, dependencies=admin)
     def add_job(job: NewJob, s: Store) -> None:
         s.add(
