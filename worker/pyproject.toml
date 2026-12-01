@@ -19,11 +19,18 @@ otel = [
     "opentelemetry-instrumentation-logging>=0.66b2",
 ]
 
+# Pass 1 (ADR 0039): decodes the mp4 shot and cuts frames. An extra, not core: its wheel bundles
+# FFmpeg (tens of MB), and echo/smoke workers (notebook smoke runs, CI probes) never decode video.
+# The image and the Colab lock install it. PyAV alone does decode, resize and JPEG (no Pillow, numpy).
+pass1 = [
+    "av>=18.1.1,<19",
+]
+
 [project.scripts]
 fleet-worker = "fleet_worker.cli:entry"
 
 [dependency-groups]
-dev = ["fleet-worker[otel]", "pytest>=8"]
+dev = ["fleet-worker[otel,pass1]", "pytest>=8"]
 
 [build-system]
 requires = ["hatchling"]

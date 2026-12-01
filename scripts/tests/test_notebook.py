@@ -181,14 +181,23 @@ def test_lock_matches_the_workers_uv_lock():
     if uv is None:
         pytest.skip("uv not installed")
     out = subprocess.run(
-        [uv, "export", "--frozen", "--no-dev", "--no-emit-project", "--no-header"],
+        [
+            uv,
+            "export",
+            "--frozen",
+            "--no-dev",
+            "--extra",
+            "pass1",
+            "--no-emit-project",
+            "--no-header",
+        ],
         cwd=ROOT / "worker",
         capture_output=True,
         text=True,
         check=True,
     ).stdout
     assert LOCK.read_text(encoding="utf-8").replace("\r\n", "\n") == out.replace("\r\n", "\n"), (
-        "regenerate: (cd worker && uv export --frozen --no-dev --no-emit-project --no-header "
+        "regenerate: (cd worker && uv export --frozen --no-dev --extra pass1 --no-emit-project --no-header "
         "-o ../notebooks/requirements-colab.txt)"
     )
 
@@ -196,6 +205,37 @@ def test_lock_matches_the_workers_uv_lock():
 def test_lock_has_a_hash_for_every_package_and_no_otel_or_dev_tools():
     text = LOCK.read_text(encoding="utf-8")
     pins = re.findall(r"^([A-Za-z0-9_.-]+)==", text, re.MULTILINE)
-    assert "httpx" in pins and pins
+    assert "httpx" in pins and "av" in pins and pins  # av: the pass1 runner (PyAV)
     assert text.count("--hash=sha256:") >= len(pins)
     assert not {"pytest", "opentelemetry-sdk"} & set(pins)
+
+
+# --- pass 1 on Colab (Q157) ---
+
+
+def test_the_runner_is_a_choice_and_smoke_stays_the_default():
+    cfg = next(c for c in CODE if "WHEEL_URL" in c and "=" in c)
+    assert re.search(r"^RUNNER\s*=\s*\"smoke\"", cfg, re.MULTILINE)
+    assert "pass1" in cfg  # the comment next to it names the other choice
+    last = CODE[-1]
+    assert "FLEET_RUNNER=RUNNER" in last and 'FLEET_RUNNER="smoke"' not in last
+    assert "RUNNER not in" in last  # a typo stops the notebook before anything is pulled
+
+
+def test_pass1_pulls_the_model_pinned_in_models_lock_and_the_worker_checks_its_digest():
+    last = CODE[-1]
+    assert "qwen3-vl:8b" in last
+    lock = json.loads((ROOT / "worker/src/fleet_worker/models.lock").read_text(encoding="utf-8"))
+    assert "qwen3-vl:8b" in lock  # the notebook's name is the lock's name
+
+
+def test_footage_never_touches_drive_and_the_notebook_says_so():
+    assert not re.search(
+        r"drive\.mount|import drive|/content/drive|gdrive", "\n".join(CODE), re.IGNORECASE
+    )
+    prose = "\n".join(source(c) for c in NB["cells"] if c["cell_type"] == "markdown")
+    assert "Drive" in prose and "/tmp" in prose and "deleted" in prose
+
+
+def test_the_worker_writes_clips_under_tmp_only():
+    assert '"TMPDIR": "/tmp"' in CODE[-1] or 'TMPDIR="/tmp"' in CODE[-1]
