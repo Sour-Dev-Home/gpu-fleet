@@ -20,5 +20,6 @@
 - [x] 7. Kubernetes: KEDA-scaled workers on kind, then on GKE Autopilot created per session (ADR 0034, ADR 0035)
 - [x] 8. Ansible roles deploying workers to homelab VMs (from WSL): two Proxmox VMs by Terraform, configured by
       Ansible (ADR 0036)
-- [ ] 9. Progress view, then Metaphor #1013's real run through the fleet
+- [ ] 9. Progress view, then Metaphor #1013's real run through the fleet. 9a progress view (ADR 0038) and 9b pass 1
+      footage jobs (ADR 0039) are deployed; next the chapter 1 trial, then 9c, the full run
 - [ ] 10. Contributor mode: tokens, trust rules, docs; close the "before phase 10" items in docs/security.md

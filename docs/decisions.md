@@ -96,7 +96,8 @@ checked by mutation testing.
 - **One token per backend, or shared?** Chosen: each cluster gets its own worker and scaler tokens (`kind`,
   `kind-scaler`, `gke`, `gke-scaler`), so one is revoked without touching the other and the broker's metrics tell
   them apart. Rejected: reusing kind's tokens on GKE (one leak exposes both; every job looks like kind's) (Q122).
-  [0035](adr/0035-gke-autopilot-per-session.md)
+  [0035](adr/0035-gke-autopilot-per-session.md) The `kind` and `kind-scaler` tokens left the registry on 2026-12-01,
+  after the kind cluster was deleted (a phase 9 drill found it still taking jobs).
 - **How does Ansible log in to the homelab VMs?** Chosen: one ed25519 key with a passphrase, made for the fleet and
   kept in WSL, and an `ansible` user with sudo that cloud-init creates with that key and no password. Host keys are
   trusted on first contact and refused if they change. The private half never leaves WSL (Q129). [0036](adr/0036-homelab-workers-on-proxmox.md)
@@ -105,6 +106,23 @@ checked by mutation testing.
   Windows (a compromised host could then impersonate any site to the PC), and `insecure = true` (anyone on the LAN
   could read the token in transit) (Q135).
   [0036](adr/0036-homelab-workers-on-proxmox.md)
+- **Who may watch a batch?** Chosen: a `viewer` registry role that may call `GET /batches` and `GET /batches/{id}` and
+  nothing else, with its own rate limit. It sees only counts, names and times, and only for jobs inside its clearance: a
+  batch with no visible job is a 404, so a viewer cannot learn that hidden footage exists. Rejected: letting worker or
+  admin tokens read the view (a leaked worker token should not gain a view of the fleet) (Q143, Q148).
+  [0038](adr/0038-batches-and-progress-view.md)
+- **Which machines may receive footage?** Chosen: only `pc` and the maintainer's own Colab session, `colab2`. The rule
+  is who *controls* the machine, not who owns the hardware: a rented GPU or a volunteer's machine gets none (Q150). On
+  Colab, clips go to `/tmp` only, are deleted after each job and never touch Drive; `colab2` got `footage` and
+  `derived` clearance by a registry roll (Q157). [0039](adr/0039-pass-1-footage-jobs.md)
+- **May a worker kill a job?** Chosen: only for `bad_input`, and only from a token with `footage` clearance; any other
+  non-retryable `/fail` is treated as retryable. A machine the maintainer does not fully control must not be able to
+  kill a job, and only a bad input is a verdict a second try cannot change. A dead job comes back with an admin
+  `requeue` that resets its attempts (Q161). [0039](adr/0039-pass-1-footage-jobs.md)
+- **Whose failure text is stored?** Chosen: `/fail` takes a reason code plus up to 200 printable ASCII characters of
+  detail (codes and counts, never model text); the detail is kept only from `footage`-cleared tokens, and any other
+  token's `last_error` is the reason code alone. Rejected: free text truncated, which would print model output about
+  copyrighted footage on a terminal (Q151, Q162). [0039](adr/0039-pass-1-footage-jobs.md)
 
 ## Cost
 
@@ -184,6 +202,29 @@ checked by mutation testing.
   [0017](adr/0017-terraform-aws-layout-and-state.md), [0019](adr/0019-public-broker-on-cloud-run.md)
   The homelab stack has its own key in the same bucket (`homelab/fleet/terraform.tfstate`), so a mistake there
   cannot lock or overwrite the cloud stacks (Q132). [0036](adr/0036-homelab-workers-on-proxmox.md)
+- **How are jobs grouped into a run?** Chosen: a first-class nullable `batch` column (`^[a-z0-9][a-z0-9-]{0,62}$`) with
+  a partial index on `(batch, state)`, set by `fleet-enqueue --batch`; old rows stay NULL, with no backfill. The
+  broker records `leased_by` and `done_by` as registry token names from the authenticated request, never from what
+  the worker sends. Rejected: parsing the job id prefix (a naming habit, not data) (Q141, Q144, Q147).
+  [0038](adr/0038-batches-and-progress-view.md)
+- **Can a job id carry content?** Chosen: no. The view lists dead job ids, so ids come from a counter or a hash, never a
+  scene name, file name or title. A pass 1 id is `<batch>-<16 hex>` of `SHA-256("<input sha256>|<model>|<prompt
+  version>")`: hashing the whole content address means a re-run under a new prompt version gets new ids instead of
+  being silently dropped by the idempotent insert. [0038](adr/0038-batches-and-progress-view.md),
+  [0039](adr/0039-pass-1-footage-jobs.md)
+- **How long does footage stay in S3?** Chosen: objects under `inputs/footage/` expire after 14 days, through a prefix
+  rule on the bucket module; results (the cache) and `derived` and `open` inputs are kept. Every enqueue re-uploads
+  the file, because the expiry counts from the write time. Rejected: an S3 tag or a separate footage bucket (a prefix
+  rule needs no change to keys or broker) (Q149). Applied and checked on the live bucket 2026-12-01.
+  [0039](adr/0039-pass-1-footage-jobs.md)
+- **What is a pass 1 job's input and output?** Chosen: one shot's mp4 per job; the worker samples it with PyAV (1 frame
+  per 2 s, 2 to 8 frames, long side at most 1280 px, `num_ctx` 12288) and returns one schema-checked JSON, with one
+  repair retry before `/fail bad_output`. Prompt, schema and sampling are versioned together as `pass1-v1`, which is
+  part of the result key, and `qwen3-vl:8b` is pinned by Ollama digest in `models.lock` (Q152-Q155). Why one shot per
+  job (napkin): 8 frames are about 8K tokens and 1.2 GB of KV cache; a 15-shot cutscene in one request would be about
+  120K tokens and 18 GB, more than the 16 GB GPU. [0039](adr/0039-pass-1-footage-jobs.md)
+- **Where do a shot's scene and order live?** Chosen: optional `scene` (a counter id such as `ch1-s007`, never a title)
+  and `shot` columns, outside the result key; a job's first enqueue keeps them. Pass 1 is order-free; first appearance, ordering and names belong to pass 2 (Q158). [0039](adr/0039-pass-1-footage-jobs.md)
 
 ## Observability
 
@@ -202,6 +243,17 @@ checked by mutation testing.
   [0027](adr/0027-telemetry-destination.md)
 - **How do the PC's metrics get there?** Chosen: Grafana Alloy as a Windows service with the embedded Windows exporter
   (CPU, memory, disk, network, GPU) and its own token in a protected file (Q91). [0027](adr/0027-telemetry-destination.md)
+- **How far along is a run?** Chosen: `GET /batches/{id}` and `fleet-progress BATCH --watch`: counts by state, data
+  class and model, throughput over 15 minutes with an ETA, jobs done per worker, and stuck signals (2 or more attempts,
+  dead jobs with their last error, workers whose lease ran out). "Went quiet" is derived from expired leases, with no
+  heartbeat table. Rejected: Grafana only (a per-batch label is unbounded cardinality) and a heartbeat table (a write
+  per heartbeat for what lease expiry already shows) (Q142, Q146). A static status page waits until the CLI feels
+  limiting (Q143). [0038](adr/0038-batches-and-progress-view.md) Its first live drill showed the phase 7 kind cluster
+  had done 11 of 12 jobs: it was still running after phase 7 closed, restarted by Docker Desktop on boot.
+- **How does a worker report a failure?** Chosen: in 9a none could; a dead job read "N attempts, last held by X, lease
+  expired" (Q145). 9b added `POST /fail` with five reason codes and a `last_error` column, so a `bad_output` frees a
+  job in seconds instead of after three lease timeouts, plus a `fleet.jobs.failed` counter labelled by reason, outcome
+  and token (Q151). [0038](adr/0038-batches-and-progress-view.md), [0039](adr/0039-pass-1-footage-jobs.md)
 
 ## Operations
 
@@ -268,6 +320,12 @@ checked by mutation testing.
   (Q128, Q133). Rejected: cloud-init snippets to install the agent, which need SFTP and a sudo rule on the Proxmox
   host, far more access than creating VMs. Found live: without a nameserver, Proxmox hands the VMs the host's
   Tailscale resolver, which they cannot reach. [0036](adr/0036-homelab-workers-on-proxmox.md)
+- **How is the real Metaphor run staged?** Chosen: in three parts. 9a the progress view, 9b the fleet side of pass 1
+  proven on hand-cut chapter 1 clips, 9c the full run once the Metaphor pieces (script table, alignment, drafts,
+  reference set) exist (Q140). Trial clips follow shot boundaries, at most 30 s (longer shots split with 1 s of
+  overlap), audio removed, 720p (Q156). The trial is one complete chapter 1 cutscene, then a pass 2 dry run by hand
+  judged against the published audio description guides, whose copies and a cited checklist go into the Metaphor
+  repo before the pass 1 prompt is final (Q159, Q160). [0039](adr/0039-pass-1-footage-jobs.md)
 
 ## Tooling
 
