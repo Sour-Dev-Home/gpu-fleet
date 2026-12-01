@@ -3,6 +3,7 @@
   fleet-enqueue --demo 20 --data-class open         20 demo jobs for the echo runner (echo-v1)
   fleet-enqueue --demo 20 --data-class open --prompt-version smoke-v1   for the smoke runner
   fleet-enqueue --demo 20 --data-class open --run b  the same 20 inputs under new job ids ("b")
+  --batch NAME labels the jobs as one batch; watch it with fleet-progress NAME (ADR 0038).
   --model picks the jobs' model (default "echo" for echo-v1, else qwen3:8b).
   --data-class footage|derived|open is REQUIRED, with no default: who may see the inputs (ADR 0015).
   A job is leased only to a worker whose clearance covers its class and which declared its
@@ -43,6 +44,7 @@ DEMO_PROMPT_VERSION = "echo-v1"
 # The echo runner declares this placeholder model; jobs for it must name it (ADR 0015).
 ECHO_MODEL = "echo"
 DATA_CLASSES = ("footage", "derived", "open")
+BATCH = re.compile(r"[a-z0-9][a-z0-9-]{0,62}")  # the broker's rule for a batch label (ADR 0038)
 
 
 def default_model(prompt_version: str) -> str:
@@ -56,6 +58,7 @@ def demo_jobs(
     prompt_version: str = DEMO_PROMPT_VERSION,
     *,
     data_class: str,
+    batch: str | None = None,
 ) -> list[dict[str, str]]:
     model = model or default_model(prompt_version)
     return [
@@ -65,6 +68,7 @@ def demo_jobs(
             "model": model,
             "prompt_version": prompt_version,
             "data_class": data_class,
+            **({"batch": batch} if batch else {}),  # absent, not null, as before ADR 0038
         }
         for i in range(count)
     ]
@@ -273,8 +277,19 @@ def main(argv: list[str] | None = None, env: dict[str, str] | None = None) -> in
         "(default: FLEET_INPUTS_BUCKET), with your own AWS credentials; existing objects are "
         "skipped; if an upload fails no job is registered",
     )
+    p.add_argument(
+        "--batch",
+        metavar="NAME",
+        help="label the jobs as one batch for fleet-progress (lowercase letters, digits, '-'; at "
+        "most 63); --run still only prefixes the job ids",
+    )
     args = p.parse_args(argv)
     model = args.model or default_model(args.prompt_version)
+    if args.batch is not None and not BATCH.fullmatch(args.batch):
+        print(
+            "fleet-enqueue: --batch is lowercase letters, digits and '-', up to 63", file=sys.stderr
+        )
+        return 2
 
     token = env.get("FLEET_ADMIN_TOKEN", "").strip()  # a secret store may add "\n"
     if not token:
@@ -295,7 +310,12 @@ def main(argv: list[str] | None = None, env: dict[str, str] | None = None) -> in
         statuses = [
             post_job_with_retries(base_url, token, job, allow_http)
             for job in demo_jobs(
-                args.demo, args.run, model, args.prompt_version, data_class=args.data_class
+                args.demo,
+                args.run,
+                model,
+                args.prompt_version,
+                data_class=args.data_class,
+                batch=args.batch,
             )
         ]
     except UploadFailed as e:

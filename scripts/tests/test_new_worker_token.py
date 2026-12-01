@@ -99,3 +99,19 @@ def test_a_scaler_entry_carries_its_role_and_a_worker_entry_none(tmp_path):
     assert [e.role for e in entries] == ["scaler", "worker"]
     bad, _ = run(tmp_path, "-Name x -Clearance open -Role admin")
     assert bad.returncode != 0
+
+
+def test_a_viewer_entry_carries_its_role_and_the_broker_accepts_it(tmp_path):
+    # ADR 0038: `-Role viewer` makes a token that can read GET /batches and nothing else.
+    spec = importlib.util.spec_from_file_location(
+        "registry", ROOT / "broker" / "src" / "fleet_broker" / "registry.py"
+    )
+    registry = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(registry)
+    viewer, _ = run(tmp_path, "-Name watch -Clearance open,derived -Role viewer")
+    assert viewer.returncode == 0, viewer.stderr
+    assert json.loads(viewer.stdout)["role"] == "viewer"
+    (entry,) = registry.parse_registry(
+        json.dumps({"tokens": [json.loads(viewer.stdout)]}), {"footage", "derived", "open"}
+    )
+    assert entry.role == "viewer" and entry.clearance == {"open", "derived"}

@@ -164,6 +164,27 @@ arrives with PR #58.
 at the start for an earlier killed session's leases to expire, and idle exit took 15m07s. Four defects found are fixed in
 PR #58, `docs/research/phase-5.md`.
 
+## Watching a batch
+
+**When.** You enqueued a large run and want to know how far along it is, who is doing it and whether anything is stuck
+(ADR 0038).
+
+**Steps.**
+1. Make a viewer token once (clearance: the data classes you want counted; jobs outside it are invisible to the viewer):
+   `./scripts/new-worker-token.ps1 -Name watch -Clearance open,derived -Role viewer`. Add the printed entry to the registry
+   JSON like any other token (docs/secrets.md, "Named worker tokens") and roll the broker's secret version.
+2. Enqueue with a label: `fleet-enqueue --demo 500 --data-class open --batch run-1` (`--run` only changes job ids).
+3. Watch it, with the token read from the vault (the script stored it as `FLEET_WORKER_TOKEN_WATCH`; the tool reads
+   `FLEET_VIEWER_TOKEN` and `FLEET_BROKER_URL`, the broker's address):
+   `./scripts/with-secrets.ps1 -Names FLEET_WORKER_TOKEN_WATCH -- pwsh -NoProfile -Command '$env:FLEET_VIEWER_TOKEN = $env:FLEET_WORKER_TOKEN_WATCH; uv run --directory broker fleet-progress run-1 --watch'`.
+   `fleet-progress` alone lists recent batches. `--watch` redraws every 10 s and exits 0 when done + dead + cancelled equals the total.
+
+**Expected.** A table of states, the completion rate, an ETA (unknown until something finished in the last 15 minutes),
+jobs and last activity per worker, and stuck signals. A "dead" line reads "N attempts, last held by X, lease expired":
+the broker records no failure reason yet (phase 9b). Then follow "A stuck or dead job" below.
+
+**Last drilled.** Unit tests only, never against the live broker.
+
 ## A stuck or dead job
 
 **When.** The "Oldest queued job waiting over 10 minutes", "Queued jobs nobody has asked for" or "Dead letters" alert fires

@@ -37,6 +37,7 @@ from .oidc import OidcVerifier
 from .ratelimit import TokenBucket, retry_after
 from .registry import (
     SCALER,
+    VIEWER,
     WORKER,
     Registry,
     WorkerToken,
@@ -68,6 +69,8 @@ Sha256Hex = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
 NAME = r"^[A-Za-z0-9._:/+@-]+$"
 Name = Annotated[str, Field(min_length=1, max_length=200, pattern=NAME)]
 Token = Annotated[str, Field(min_length=1, max_length=128)]
+BATCH = r"^[a-z0-9][a-z0-9-]{0,62}$"  # a label, in a URL path and on a command line (ADR 0038)
+Batch = Annotated[str, Field(pattern=BATCH)]
 
 
 DataClass = Literal["footage", "derived", "open"]  # GLOSSARY.md "Data class"
@@ -86,6 +89,7 @@ class NewJob(Strict):
     prompt_version: Name
     context_sha256: Sha256Hex | None = None  # pass 2: hash of the story context (ADR 0012)
     data_class: DataClass  # required: who may see this input (ADR 0015)
+    batch: Batch | None = None  # optional label for the progress view (ADR 0038)
 
 
 class LeaseIn(Strict):
@@ -387,6 +391,10 @@ def create_app(
     # only spend this bucket, never the workers' (Q116).
     reads = TokenBucket(1.0, 10, clock)
     scaler = [Depends(_worker_checker(worker_registry, reads, metrics.limited, role=SCALER))]
+    # The progress view: its own bucket, one request a second with a burst of 10 (`fleet-progress
+    # --watch` asks every 10 s), so a leaked viewer token can spend nothing else (ADR 0038).
+    views = TokenBucket(1.0, 10, clock)
+    viewer = [Depends(_worker_checker(worker_registry, views, metrics.limited, role=VIEWER))]
     admin = [Depends(_bearer_checker(admin_tokens, "admin"))]
     flusher = [Depends(_flush_checker(admin_tokens, flush_oidc))]
 
@@ -434,6 +442,25 @@ def create_app(
         who: WorkerToken = request.state.worker
         return {"claimable": s.claimable(clock(), who.clearance, capability, model)}
 
+    @app.get("/batches", dependencies=viewer)
+    def batches(request: Request, s: Store) -> dict:
+        """The 50 most recently active batches with their jobs counted by state, within the viewer
+        token's own clearance (ADR 0038). Counts, names and times only."""
+        who: WorkerToken = request.state.worker
+        return {"batches": s.batch_list(who.clearance, ttl_seconds)}
+
+    @app.get("/batches/{batch}", dependencies=viewer)
+    def batch_progress(request: Request, s: Store, batch: Annotated[str, Path(pattern=BATCH)]):
+        """Progress of one batch: states, rate, ETA, workers, stuck signals. 404 for a batch that
+        does not exist or has no job the viewer is cleared for (the same answer for both)."""
+        who: WorkerToken = request.state.worker
+        found = s.batch_detail(batch, clock(), who.clearance, ttl_seconds)
+        if found is None:
+            return JSONResponse(
+                status_code=404, content={"detail": "no such batch", "code": "batch_not_found"}
+            )
+        return found
+
     @app.post("/jobs", status_code=201, dependencies=admin)
     def add_job(job: NewJob, s: Store) -> None:
         s.add(
@@ -444,6 +471,7 @@ def create_app(
             job.context_sha256,
             job.data_class,
             now=clock(),
+            batch=job.batch,
         )
 
     @app.post("/jobs/{job_id}/cancel", dependencies=admin)
@@ -478,7 +506,9 @@ def create_app(
             # Before the claim, which counts an attempt: an STS or metadata outage must not
             # walk every job toward the dead-letter limit.
             bucket.check()
-        claim = s.claim(clock(), ttl_seconds, who.clearance, want.capabilities, want.models)
+        claim = s.claim(
+            clock(), ttl_seconds, who.clearance, want.capabilities, want.models, leased_by=who.name
+        )
         if claim is None:
             return Response(status_code=204)
         metrics.leased(claim, who.name)
@@ -569,7 +599,9 @@ def create_app(
             if refused is not None:
                 return refused
         try:
-            accepted = s.complete(done.job_id, done.lease_token, done.result_key, now=clock())
+            accepted = s.complete(
+                done.job_id, done.lease_token, done.result_key, now=clock(), done_by=who.name
+            )
         except ResultKeyMismatch:
             # Not the job's content address (ADR 0023). 422, not the 409 of a lost lease: the
             # worker must not read this as "someone else has it", and it is not transient.
