@@ -13,11 +13,12 @@ the broker logs. "How far along is run X, who is doing it, what is stuck?" canno
 
 ## Decision
 - **A `batch` label on a job**: nullable `TEXT`, matching `^[a-z0-9][a-z0-9-]{0,62}$`, set by `POST /jobs`
-  (422 otherwise) and by `fleet-enqueue --batch NAME`. `--run` keeps only prefixing job ids. Existing rows keep NULL.
+  (422 otherwise) and by `fleet-enqueue --batch NAME`. `--run` keeps only prefixing job ids. Existing rows keep NULL
+  (Q141, Q147).
 - **Who did the work, recorded by the broker**: `leased_by` (set on every lease, so it is the latest holder) and
   `done_by` (set by the first accepted completion), both the registry token's *name* taken from the authenticated request,
-  never from anything the worker sends. Add-only columns (ADR 0012) and a partial index on `(batch, state)`.
-- **A `viewer` registry role** (like `scaler`, Q116): may call `GET /batches` and `GET /batches/{batch}` and nothing
+  never from anything the worker sends (Q144). Add-only columns (ADR 0012) and a partial index on `(batch, state)`.
+- **A `viewer` registry role** (like `scaler`, Q116; Q143, Q148): may call `GET /batches` and `GET /batches/{batch}` and nothing
   else; worker, scaler and admin tokens cannot call them (a leaked worker token should not gain a view of the fleet). Its
   own token bucket (1/s, burst 10), apart from workers' and the scaler's.
 - **Clearance applies to counts**: the viewer counts only jobs whose data class (NULL: footage) is in its
@@ -25,7 +26,7 @@ the broker logs. "How far along is run X, who is doing it, what is stuck?" canno
   footage exists.
 - **No `/fail` yet** (Q145): a dead job is shown as "N attempts, last held by X, lease expired". A worker-reported failure
   route and a `last_error` column are deferred to phase 9b.
-- **What the view returns**: `GET /batches` lists up to 50 batches, most recent activity first, with counts by state.
+- **What the view returns** (Q142; "went quiet" derived from expired leases, no heartbeat table, Q146): `GET /batches` lists up to 50 batches, most recent activity first, with counts by state.
   `GET /batches/{batch}` returns counts by state, data class and model; done in the last 15 minutes, and ETA =
   (queued + leased) / (done per second over those 15 minutes), null when the rate is 0; per worker the jobs done and the
   last activity; stuck signals (jobs with 2 or more attempts, up to 20 dead jobs, workers whose lease on a job of the batch
