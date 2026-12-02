@@ -211,7 +211,9 @@ Footage goes only to `pc` and `colab2`; nothing else is cleared for it. Both nee
 
 **Expected.** Every job done, or dead with a reason. One job is a shot, so a 15-shot cutscene is 15 jobs.
 
-**Last drilled.** Unit tests only, never against the live broker (phase 9b trial pending).
+**Last drilled.** 2026-12-01, passed on the second try. `ch1-s001-pass1` (89 shots) ran on `pc` and `colab2` in 11 min 59 s,
+all done on the first attempt after a requeue. The first attempt died with `input not available (HTTP 403)` on every job
+(the broker role could not sign footage links; fixed in [ADR 0043](adr/0043-broker-role-signs-footage.md)).
 
 ## Drawing a batch timeline
 
