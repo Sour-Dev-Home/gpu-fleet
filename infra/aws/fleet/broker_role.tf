@@ -48,13 +48,17 @@ resource "aws_iam_role" "broker" {
 
 # Presigning is local, but a URL only works if its signer may do the operation. Nothing else: no
 # delete, no ACLs. Inputs are read-only for the broker; results are the only place it may write
-# through a URL.
+# through a URL. Classes: `open`, and `footage` since ADR 0043 (pass 1 on the maintainer's own workers;
+# the broker's clearance and token clearances decide who leases a footage job). `derived` stays out.
 data "aws_iam_policy_document" "broker_permissions" {
   statement {
-    sid       = "ReadInputsAndResults"
-    effect    = "Allow"
-    actions   = ["s3:GetObject"]
-    resources = ["${module.results.arn}/inputs/open/*", "${module.results.arn}/results/open/*"]
+    sid     = "ReadInputsAndResults"
+    effect  = "Allow"
+    actions = ["s3:GetObject"]
+    resources = [
+      "${module.results.arn}/inputs/open/*", "${module.results.arn}/results/open/*",
+      "${module.results.arn}/inputs/footage/*", "${module.results.arn}/results/footage/*",
+    ]
   }
 
   # With ListBucket, S3 answers 404 for a key that does not exist; without it, 403. The broker treats
@@ -71,10 +75,10 @@ data "aws_iam_policy_document" "broker_permissions" {
   }
 
   statement {
-    sid       = "WriteOpenResults"
+    sid       = "WriteResults"
     effect    = "Allow"
     actions   = ["s3:PutObject"]
-    resources = ["${module.results.arn}/results/open/*"]
+    resources = ["${module.results.arn}/results/open/*", "${module.results.arn}/results/footage/*"]
   }
 }
 

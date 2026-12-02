@@ -123,6 +123,12 @@ checked by mutation testing.
   detail (codes and counts, never model text); the detail is kept only from `footage`-cleared tokens, and any other
   token's `last_error` is the reason code alone. Rejected: free text truncated, which would print model output about
   copyrighted footage on a terminal (Q151, Q162). [0039](adr/0039-pass-1-footage-jobs.md)
+- **May the cloud broker's AWS role sign footage links?** Chosen: yes, `footage` only: Get `inputs/footage/*` and
+  `results/footage/*`, Put `results/footage/*`; never `derived`. The first trial's 89 jobs all failed with S3 403,
+  because the role was still `open`-only (Q82) while ADR 0039 routed footage through this broker. Who receives
+  footage stays decided by the broker's clearance and the token registry. Rejected: a separate footage-only role
+  (splits the blast radius, but needs a second federation and broker code) (Q167).
+  [0043](adr/0043-broker-role-signs-footage.md)
 
 ## Cost
 

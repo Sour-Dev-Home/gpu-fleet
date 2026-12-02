@@ -113,23 +113,32 @@ def test_the_permissions_are_exactly_get_on_inputs_and_results_and_put_on_result
         pairs.add(
             (tuple(re.findall(r'"([^"]+)"', actions)), tuple(re.findall(r'"([^"]+)"', resources)))
         )
+    arn = "${module.results.arn}"
     assert pairs == {
         (
             ("s3:GetObject",),
-            ("${module.results.arn}/inputs/open/*", "${module.results.arn}/results/open/*"),
+            (
+                f"{arn}/inputs/open/*",
+                f"{arn}/results/open/*",
+                f"{arn}/inputs/footage/*",
+                f"{arn}/results/footage/*",
+            ),
         ),
-        (("s3:PutObject",), ("${module.results.arn}/results/open/*",)),
+        (("s3:PutObject",), (f"{arn}/results/open/*", f"{arn}/results/footage/*")),
     }
 
 
-def test_the_role_cannot_touch_footage_or_derived_objects():
-    # Q82: the data class is in the key, and this (cloud) role is cleared for `open` only. The
-    # own-backend role of phase 6 is where the other classes get read access.
+def test_the_role_signs_open_and_footage_but_never_derived():
+    # Q82 kept this (cloud) role to `open`; ADR 0043 (Q167) adds `footage` so pass 1 jobs can reach the
+    # maintainer's own workers. `derived` text stays out of reach, and so does any other prefix.
     p = permissions()
-    for other in ("footage", "derived"):
-        assert other not in p
-    for resource in re.findall(r'"\$\{module\.results\.arn\}/([^"]*)"', p):
-        assert resource in ("inputs/open/*", "results/open/*"), resource
+    assert "derived" not in p
+    allowed = {"inputs/open/*", "results/open/*", "inputs/footage/*", "results/footage/*"}
+    found = set(re.findall(r'"\$\{module\.results\.arn\}/([^"]*)"', p))
+    assert found == allowed, found
+    # footage is readable as an input but never writable there: inputs are uploaded by the maintainer
+    put = next(s for s in statements(p) if "s3:PutObject" in s)
+    assert "inputs/" not in put
 
 
 def test_list_bucket_is_on_the_bucket_itself_with_no_condition():

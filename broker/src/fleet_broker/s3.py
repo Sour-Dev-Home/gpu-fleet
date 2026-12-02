@@ -3,7 +3,8 @@
 Layout (one bucket, content-addressed, Q74, Q82):
     inputs/<data class>/<input sha256>    results/<data class>/<result key>
 The data class comes from the job's row, never from the caller. The cloud broker's AWS role
-may read and write only the `open` prefixes (infra/aws/fleet/broker_role.tf).
+may read and write only the `open` and `footage` prefixes, never `derived` (ADR 0043,
+infra/aws/fleet/broker_role.tf).
 
 Workers never hold AWS credentials. The broker signs a URL per object, locally (no network:
 the signature is computed from the credentials), and the worker uses it with plain HTTPS.
