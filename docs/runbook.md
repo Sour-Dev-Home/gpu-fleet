@@ -79,7 +79,8 @@ notebook's own reaction to a 401.
 5. Send the zip and the invite privately (not a shared channel), with the zip's SHA-256; delete your copy of the
    invite. Tell them: unzip, put the invite next to `install.cmd`, double-click it (Windows asks to confirm a
    downloaded file); about 8 GB is downloaded on the first run; "Fleet - contribute GPU" in the Start menu; Ctrl+C
-   to stop. To remove it: "Fleet - uninstall" in the same Start menu folder.
+   to stop (if nothing happens, text in the window is selected and Ctrl+C copied it: press Esc, then Ctrl+C again;
+   Ctrl+C twice stops at once). To remove it: "Fleet - uninstall" in the same Start menu folder.
 6. Have `open` work queued (the Sintel shots, CC-BY) and watch it with `fleet-progress <batch> --watch`.
 
 **Expected.** Their name appears in the batch's worker list holding at most one job at a time. After 20 minutes
@@ -132,7 +133,14 @@ unit tests on a developer PC cannot (no Python, no Ollama, no settings of yours)
 uninstall that did not follow the junction. Failed on Ctrl+C: an idle worker took up to a minute to notice it, the
 window never showed "Finishing the shot", and Ctrl+Break opened PowerShell's debugger. Fixed in worker 0.0.7
 (`Stopper.sleep` waits in 0.5 s slices; `Register-FleetCtrlHandler`); `worker/tests/test_windows_console.py` now
-sends real console events on Windows. Not yet run: a re-drill on 0.0.7, which also covers stderr on 5.1.
+sends console events on Windows (`GenerateConsoleCtrlEvent`, not a keypress: only a person at a real window can
+press one).
+
+Re-drilled 2026-12-02 with worker 0.0.7: passed. Install on 5.1 with native stderr (the ADR's stderr check), 5/5
+jobs (1.8 s cold, then 0.6-0.8 s); Ctrl+C once shows "Finishing the shot in hand" and stops, twice prints "Stopped
+now", Ctrl+Break stops with no debugger. One trap, Windows' own: with text selected in the window (as after copying
+output), Ctrl+C copies it and does not stop Fleet; a second Ctrl+C does. It cost an hour of bisecting here, so step
+5 of "Adding a contributor" now says so.
 
 ## Revoking a contributor
 
