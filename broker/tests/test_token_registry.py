@@ -153,6 +153,16 @@ BAD = {
     "empty clearance": registry_json(entry("a", PC, [])),
     "unknown class": registry_json(entry("a", PC, ["secret"])),
     "clearance not a list": registry_json({**entry("a", PC, ALL), "clearance": "open"}),
+    "max_leases zero": registry_json({**entry("a", PC, ALL), "max_leases": 0}),
+    "max_leases negative": registry_json({**entry("a", PC, ALL), "max_leases": -1}),
+    "max_leases string": registry_json({**entry("a", PC, ALL), "max_leases": "1"}),
+    "max_leases float": registry_json({**entry("a", PC, ALL), "max_leases": 1.0}),
+    "max_leases bool": registry_json({**entry("a", PC, ALL), "max_leases": True}),
+    "max_leases null": registry_json({**entry("a", PC, ALL), "max_leases": None}),
+    "max_leases too big": registry_json({**entry("a", PC, ALL), "max_leases": 1001}),
+    "max_leases on a scaler": registry_json(
+        {**entry("a", PC, ALL), "role": "scaler", "max_leases": 1}
+    ),
 }
 
 
@@ -184,6 +194,15 @@ def test_a_good_registry_parses():
         ("pc", sorted(ALL)),
         ("colab", ["open"]),
     ]
+
+
+def test_max_leases_is_optional_and_parsed():
+    # ADR 0044: a contributor's entry carries "max_leases": 1; the maintainer's own have none.
+    raw = registry_json(
+        {**entry("friend", PC, ["open"]), "max_leases": 1}, entry("colab", COLAB, ["open"])
+    )
+    friend, colab = parse_registry(raw, DATA_CLASSES)
+    assert (friend.max_leases, colab.max_leases) == (1, None)
 
 
 def test_the_admin_token_may_not_also_be_a_registered_worker(db_url):
