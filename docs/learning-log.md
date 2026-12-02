@@ -575,8 +575,8 @@ one-lease invite against the live broker. Safety held; the Ctrl+C experience did
 **Numbers:**
 - Install in the VM: 4 pinned downloads (Ollama 1.6 GB in 3 min 34 s at about 7.6 MB/s), every hash matched.
 - 5 of 5 smoke jobs: 2.6 s cold, then 0.7-0.8 s each on the VM's CPU.
-- Ctrl+C to "stopping": up to 60 s before (observed 3 s to over 20 s); at most 0.5 s after (5.1 s for an event sent
-  at about 5 s in the spike).
+- Ctrl+C to "stopping": up to 60 s before (observed 3 s to over 20 s); at most 0.5 s after (about 0.1 s in the spike:
+  sent at 5.0 s, seen at 5.1 s).
 - Mutation checks: 5 of 5 caught (one long wait; handler off; Break not handled; start.ps1 not registering; old
   exit text).
 - Cost: $0.

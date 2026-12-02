@@ -103,7 +103,8 @@ function Invoke-FleetSession {
     $script:worker = [System.Diagnostics.Process]::Start($psi)
     $psi.EnvironmentVariables.Remove('FLEET_WORKER_TOKEN')
     # From here Ctrl+C belongs to the worker: this window keeps showing its lines until it exits.
-    [void](Register-FleetCtrlHandler)
+    # Best effort: without it (Add-Type refused, say) Fleet still runs, with the old Ctrl+C behaviour.
+    try { [void](Register-FleetCtrlHandler) } catch { }
     $script:errors = $script:worker.StandardError.ReadToEndAsync()  # in the background, or a full pipe stalls the worker
     Read-WorkerOutput -Process $script:worker -State $script:state -Log $script:log
     return $null

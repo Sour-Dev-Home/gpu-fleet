@@ -99,7 +99,9 @@ Sandbox" below.
 
 ## Testing the installer in Windows Sandbox
 
-**When.** Before the first invite of a new worker release, or after any change to `installer/windows/`. Windows
+**When.** Before the first invite of a new worker release, or after any change to `installer/windows/`. First run
+`uv run --directory worker pytest tests/test_windows_console.py` on a Windows PC: CI runs on Ubuntu, where these
+real-console Ctrl+C tests are skipped. Windows
 Sandbox is a disposable Windows VM (wiped on close): it shows what a stranger's clean PC does with the zip, which
 unit tests on a developer PC cannot (no Python, no Ollama, no settings of yours).
 

@@ -70,7 +70,17 @@ SENDER = textwrap.dedent(
     p = subprocess.Popen(argv)
     k.SetConsoleCtrlHandler(None, True)  # this helper ignores Ctrl+C; the harness was started before, unaffected
     signal.signal(signal.SIGBREAK, signal.SIG_IGN)  # and Ctrl+Break, which it sends too
-    time.sleep(4)
+    # Wait for the harness to show the worker's first line: by then the handler is registered (a cold Add-Type
+    # on 5.1 can take seconds). Then a moment more, so the worker is in its idle wait.
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline:
+        try:
+            if "shown: ready" in open(log).read():
+                break
+        except FileNotFoundError:
+            pass
+        time.sleep(0.2)
+    time.sleep(1)
     for ev in events.split(","):
         with open(log, "a") as f:
             f.write(f"send {ev} at {time.monotonic():.1f}\\n")
