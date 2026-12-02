@@ -824,6 +824,9 @@ def test_a_model_without_the_thinking_capability_is_accepted():
         httpx.Response(404, json={"error": "not found"}),  # an Ollama too old for capabilities
         httpx.Response(200, json={"details": {}}),  # no capabilities field
         httpx.Response(200, content=b"not json"),
+        httpx.Response(
+            200, json={"capabilities": "thinking"}
+        ),  # not a list: unknown, not a substring match
     ],
 )
 def test_an_unknown_capability_list_is_allowed_but_logged(show, caplog):

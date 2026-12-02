@@ -10,7 +10,7 @@ before every answer. Ollama's `qwen3-vl:8b` tag is the Thinking one (its model c
 default on; renderer `qwen3-vl-thinking`). The runner sends `"think": false`, which this model does not honour.
 
 The first real footage, 28 shots of the Blender Foundation's Sintel (CC-BY 3.0) cut with `cut-clip.ps1`, ran
-pass1-v2 on the PC: 12 of 28 shots failed with `bad_output: output cut off (done_reason=length)`. Repeating one failing
+pass1-v2 on the PC: 11 of 28 shots failed with `bad_output: output cut off (done_reason=length)`. Repeating one failing
 request unstreamed showed why: `eval_count` 2048 (the whole `num_predict` budget), 8852 characters of reasoning, and
 an empty answer. Shots with 2 or 3 frames finished their reasoning in time; longer ones did not. At temperature 0 a
 retry repeats the same output, so every such job would die after 3 attempts. The synthetic clip used to test pass1-v2
@@ -25,7 +25,9 @@ retry repeats the same output, so every such job would die after 3 attempts. The
   tag or a new family, and it fails only on some inputs.
 - **Clear failure:** when an answer is cut off and the model produced reasoning text, the failure says the budget went
   to reasoning, instead of the generic "output cut off".
-- **Release:** worker 0.0.5. The Colab notebook names the same model (a test checks that its name is the lock's).
+- **Release:** worker 0.0.5: the maintainer pushes the `worker-v0.0.5` tag, then the notebook gets the new wheel's
+  `WHEEL_SHA256` (verified against its build attestation first). The Colab notebook names the same model (a test
+  checks that its name is the lock's). A 0.0.4 worker never claims a `qwen3-vl:8b-instruct` job.
 - **Unknown capabilities:** if `/api/show` fails or lists no capabilities (an older Ollama), the check allows the model
   and logs a warning; only a listed `thinking` refuses.
 

@@ -411,7 +411,9 @@ def _capabilities(client: httpx.Client, name: str) -> list | None:
     """The capabilities Ollama's /api/show lists for a model; None when it cannot be learned (an
     older Ollama, an error, a body of another shape): the caller allows and logs."""
     try:
-        caps = client.post("/api/show", json={"model": name}).raise_for_status().json()
+        # A short timeout: the model client waits minutes for answers, and a hung /api/show must
+        # not hold up startup for that long (it then counts as unknown).
+        caps = client.post("/api/show", json={"model": name}, timeout=10).raise_for_status().json()
         caps = caps.get("capabilities") if isinstance(caps, dict) else None
     except (httpx.HTTPError, ValueError):
         return None
