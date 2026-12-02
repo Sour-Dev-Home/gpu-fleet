@@ -1,4 +1,5 @@
-"""--idle-exit and --stop-claiming-after (Q105): generic exit flags, an injected clock."""
+"""--idle-exit, --stop-claiming-after (Q105) and --max-consecutive-failures (ADR 0044): generic exit
+flags, an injected clock."""
 
 import logging
 
@@ -244,3 +245,142 @@ def test_entry_passes_sys_argv_flags_to_main(monkeypatch):
     assert cli.entry() == 0
     assert seen["argv"] == ["--idle-exit", "15m"]
     assert seen["cfg"].idle_exit == 900
+
+
+# --- the breaker: --max-consecutive-failures (ADR 0044) ---
+
+
+def test_breaker_is_off_by_default():
+    policy = ExitPolicy(clock=FakeClock())
+    for _ in range(100):
+        policy.record("failed")
+    assert not policy.should_stop() and not policy.broken
+
+
+def test_breaker_stops_after_n_failures_in_a_row_and_names_itself():
+    policy = ExitPolicy(clock=FakeClock(), max_consecutive_failures=3)
+    policy.record("failed")
+    policy.record("failed")
+    assert not policy.should_stop()
+    policy.record("failed")
+    assert policy.should_stop() and policy.broken
+    assert policy.reason == "max-consecutive-failures 3 reached: 3 jobs in a row failed"
+
+
+def test_a_finished_job_resets_the_count_and_an_empty_poll_does_not():
+    policy = ExitPolicy(clock=FakeClock(), max_consecutive_failures=3)
+    for outcome in [
+        "failed",
+        "failed",
+        "ran",
+        "failed",
+        "failed",
+        "cached",
+        "failed",
+        None,
+        "failed",
+    ]:
+        policy.record(outcome)
+        assert not policy.should_stop(), outcome
+    policy.record("failed")
+    assert policy.should_stop()
+
+
+# Maintainer decision 1 (plan, 2026-12-01): only a job this worker gives up on counts, i.e. the
+# runner raised JobFailed or the input could not be fetched. A lost lease does not.
+@pytest.mark.parametrize("failure", ["job_failed", "invalid_input"])
+def test_the_loop_stops_after_three_failed_jobs_and_never_leases_the_fourth(failure):
+    from fleet_worker.loop import InvalidInput, JobFailed
+
+    def runner(job, keepalive):
+        if failure == "job_failed":
+            raise JobFailed("bad_output", "x", retryable=True)
+        raise InvalidInput(job.job_id)
+
+    leases = [lease_for(n) for n in range(1, 6)]
+    worker, broker, clock, policy = make(leases, runner, {"max_consecutive_failures": 3})
+    run(worker, policy, clock, [])
+    assert [le.job.job_id for le in broker.leases] == ["j4", "j5"]  # never claimed
+    assert policy.broken
+
+
+class _Unavailable(FakeStore):
+    """The 2026-12-01 case: every presigned input URL answers 403."""
+
+    def fetch_inputs(self) -> None:
+        from fleet_worker.loop import InputMissing
+
+        raise InputMissing("input not available (HTTP 403)")
+
+
+def test_an_unavailable_input_counts_towards_the_breaker():
+    clock = FakeClock()
+    store = _Unavailable()
+    broker = FakeBroker([lease_for(n) for n in range(1, 6)], store, clock)
+    ran = []
+    worker = Worker(broker, store, declares(lambda j, k: ran.append(j) or b"ok", "v1"), clock)
+    policy = ExitPolicy(clock=clock, max_consecutive_failures=3)
+    run(worker, policy, clock, [])
+    assert ran == []  # the runner never saw an input
+    assert [le.job.job_id for le in broker.leases] == ["j4", "j5"]  # never claimed
+    assert policy.broken and policy.failures == 3
+
+
+def test_a_lost_lease_does_not_count_towards_the_breaker():
+    from fleet_worker.loop import LeaseLost
+
+    def runner(job, keepalive):
+        raise LeaseLost(job.job_id)  # the broker refused a heartbeat: not this PC's fault
+
+    leases = [lease_for(n) for n in range(1, 6)]
+    worker, broker, clock, policy = make(
+        leases, runner, {"max_consecutive_failures": 3, "idle_exit": 900}
+    )
+    run(worker, policy, clock, [])
+    assert broker.leases == []  # all five were tried
+    assert not policy.broken and policy.failures == 0
+    assert policy.reason == "idle for 15m"
+
+
+def _stub_main(monkeypatch, fake_run):
+    """main() with the worker loop replaced by fake_run(should_stop, sleep, on_outcome)."""
+    from types import SimpleNamespace
+
+    class Ctx:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return None
+
+    runner = SimpleNamespace(prompt_versions={"echo-v1"}, models={"echo"})
+    fake = SimpleNamespace(runner=runner, run=fake_run)
+    monkeypatch.setattr(cli.jsonlog, "setup", lambda: None)
+    monkeypatch.setattr(cli.Stopper, "install", lambda self: None)
+    monkeypatch.setattr(cli, "build", lambda config, metrics: (fake, Ctx()))
+    monkeypatch.setattr(cli.telemetry, "setup_metrics", lambda e, i: (object(), lambda: None))
+    monkeypatch.setattr(cli.telemetry, "setup", lambda e, i: lambda: None)
+
+
+def test_main_exits_3_when_the_breaker_trips(monkeypatch):
+    def fake_run(should_stop, sleep, on_outcome):
+        for _ in range(3):
+            on_outcome("failed")
+        assert should_stop()
+
+    _stub_main(monkeypatch, fake_run)
+    assert cli.main(ENV, ["--max-consecutive-failures", "3"]) == cli.EXIT_BROKEN == 3
+
+
+def test_cli_reads_the_breaker_from_the_flag_or_the_env():
+    assert cli.Config(ENV, ["--max-consecutive-failures", "3"]).max_consecutive_failures == 3
+    env = ENV | {"FLEET_MAX_CONSECUTIVE_FAILURES": "5"}
+    assert cli.Config(env, []).max_consecutive_failures == 5
+    assert cli.Config(env, ["--max-consecutive-failures", "2"]).max_consecutive_failures == 2
+    assert cli.Config(ENV, []).max_consecutive_failures is None  # off by default
+
+
+@pytest.mark.parametrize("bad", ["0", "-1", "x", "1.5", ""])
+def test_cli_rejects_a_bad_failure_count(bad):
+    with pytest.raises(SystemExit, match="max-consecutive-failures"):
+        cli.Config(ENV, ["--max-consecutive-failures", bad])

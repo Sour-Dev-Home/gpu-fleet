@@ -23,7 +23,12 @@
   FLEET_STOP_CLAIMING_AFTER
                       same as --stop-claiming-after DURATION: after this much uptime (e.g. 11h) take
                       no new lease, finish the job in hand (heartbeats continue), exit 0
-  Durations are 90s, 15m, 11h. Both are off by default; a flag wins over its variable (ADR 0030).
+  FLEET_MAX_CONSECUTIVE_FAILURES
+                      same as --max-consecutive-failures N: take no new lease after N leased jobs in a
+                      row failed here (the runner failed or the input could not be fetched; a lost
+                      lease does not count), and exit with status 3 (ADR 0044)
+  Durations are 90s, 15m, 11h. All three are off by default; a flag wins over its variable
+  (ADR 0030).
 
 The same image runs locally, in Compose, on Cloud Run or on Kubernetes: only these change.
 """
@@ -52,6 +57,7 @@ from .url_store import UrlStore
 
 log = logging.getLogger("fleet_worker")
 _HOST = re.compile(r"^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$")  # a bare DNS name: no scheme, port, path
+EXIT_BROKEN = 3  # --max-consecutive-failures tripped: something is wrong here or in the fleet
 
 
 def echo(job: Job, keepalive: Callable[[], None]) -> bytes:
@@ -107,6 +113,11 @@ def _parser() -> argparse.ArgumentParser:
         metavar="DURATION",
         help="after this much uptime take no new lease, finish the job in hand, exit 0",
     )
+    p.add_argument(
+        "--max-consecutive-failures",
+        metavar="N",
+        help="exit with status 3 after N leased jobs in a row failed here",
+    )
     return p
 
 
@@ -119,6 +130,16 @@ def _duration(flag: str, given: str | None, from_env: str | None) -> float | Non
         return parse_duration(text)
     except ValueError as e:
         raise SystemExit(f"fleet-worker: {flag}: {e}") from None
+
+
+def _count(flag: str, given: str | None, from_env: str | None) -> int | None:
+    """A whole number of 1 or more: the flag if given, else its environment variable, else None."""
+    text = (given if given is not None else (from_env or "")).strip()
+    if given is None and not text:
+        return None
+    if not (text.isascii() and text.isdigit()) or int(text) < 1:
+        raise SystemExit(f"fleet-worker: {flag}: not a whole number of 1 or more: {text!r}")
+    return int(text)
 
 
 class Config:
@@ -150,6 +171,11 @@ class Config:
         self.idle_exit = _duration("--idle-exit", args.idle_exit, env.get("FLEET_IDLE_EXIT"))
         self.stop_claiming_after = _duration(
             "--stop-claiming-after", args.stop_claiming_after, env.get("FLEET_STOP_CLAIMING_AFTER")
+        )
+        self.max_consecutive_failures = _count(
+            "--max-consecutive-failures",
+            args.max_consecutive_failures,
+            env.get("FLEET_MAX_CONSECUTIVE_FAILURES"),
         )
 
     @property
@@ -251,7 +277,12 @@ def main(env: Mapping[str, str] = os.environ, argv: Sequence[str] = ()) -> int:
     worker, client = build(config, metrics)
     stopper = Stopper()
     stopper.install()
-    policy = ExitPolicy(config.idle_exit, config.stop_claiming_after, time.monotonic)
+    policy = ExitPolicy(
+        config.idle_exit,
+        config.stop_claiming_after,
+        time.monotonic,
+        config.max_consecutive_failures,
+    )
     flush_traces = telemetry.setup(env, instance_id)
     # Labels only (ADR 0026, Q85): no token, and no URL with credentials (the broker URL has none
     # by check; a presigned URL never appears here, only the bucket's host).
@@ -273,7 +304,7 @@ def main(env: Mapping[str, str] = os.environ, argv: Sequence[str] = ()) -> int:
         flush_traces()  # the last job's spans, before the process exits
         flush_metrics()  # and the last metrics window
     log.info("worker stopped; exiting: %s", policy.reason or "signal")
-    return 0
+    return EXIT_BROKEN if policy.broken else 0
 
 
 def entry() -> int:

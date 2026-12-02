@@ -185,6 +185,17 @@ class Runner(Protocol):
 
 Outcome = Literal["ran", "cached"]
 
+# What on_outcome sees after each poll (exit_policy): a finished job, a leased job this worker gave
+# up on ("failed", ADR 0044), or None for an empty poll (or a broker outage before any lease).
+Polled = Literal["ran", "cached", "failed"] | None
+
+# The failures that are this worker's own: the runner failed the job (JobFailed), or the input
+# could not be fetched or checked (InvalidInput: e.g. HTTP 403, the 2026-12-01 case). They count
+# towards --max-consecutive-failures. Every other failure after a lease (a lost lease, a broker
+# outage, a refused upload or result, an invalid result) is reported as "ran": activity, not a
+# fault of this PC (maintainer decision 1 of the contributor installer plan, 2026-12-01).
+GAVE_UP = (JobFailed, InvalidInput)
+
 # The `outcome` label of fleet.worker.job.duration for a job that did not finish: one value per
 # kind of failure the loop already tells apart. Anything else is "error".
 _FAILURES = {
@@ -405,27 +416,29 @@ class Worker:
         should_stop: Callable[[], bool] = lambda: False,
         sleep: Callable[[float], None] = time.sleep,
         backoff: Backoff | None = None,
-        on_outcome: Callable[[Outcome | None], None] = lambda outcome: None,
+        on_outcome: Callable[[Polled], None] = lambda outcome: None,
     ) -> None:
         """Process jobs until should_stop() is true. Back off with jitter while the queue is
         empty or the broker is failing (ADR 0008); ask again at once after real work.
 
         Anything else (a 401, a bug) propagates: a misconfigured worker should stop loudly,
-        not retry forever. on_outcome(outcome) runs after every poll that did not raise.
+        not retry forever. on_outcome(outcome) runs after every poll that did not raise:
+        "ran" or "cached" for a finished job, "failed" for a leased job this worker gave up on
+        (GAVE_UP), "ran" for any other leased job that did not finish, None for an empty poll.
         """
         backoff = backoff or Backoff()
         while not should_stop():
             # A lease that arrived is activity even when the job then fails: "idle" means no lease
             # (Q105), so a long job that ends in an error must not look like an idle worker.
-            def leased() -> None:
+            def leased(e: Exception) -> None:
                 if self.leased:
-                    on_outcome("ran")
+                    on_outcome("failed" if isinstance(e, GAVE_UP) else "ran")
 
             try:
                 outcome = self.run_once()
             except LeaseLost as e:
                 log.warning("lease lost on %s; moving on", e)
-                leased()
+                leased(e)
                 backoff.reset()
                 continue
             except ResultRejected as e:
@@ -433,19 +446,19 @@ class Worker:
                 raise  # not retried and not skipped: see the class docstring
             except (InvalidResult, InvalidInput, UploadRefused, ResultNotAccepted) as e:
                 log.warning("job not completed, lease left to expire: %s", e)
-                leased()
+                leased(e)
                 sleep(backoff.next_delay())  # a runner that always fails must not spin
                 continue
             except JobFailed as e:
                 # Already reported to the broker (process). Back off: a model server that is down
                 # fails every job, and must not drain the queue's attempts at full speed.
                 log.warning("job reported failed (%s); moving on", e.reason)
-                leased()
+                leased(e)
                 sleep(backoff.next_delay())
                 continue
             except TransientError as e:
                 log.warning("broker unavailable: %s", e)
-                leased()
+                leased(e)
                 sleep(backoff.next_delay())
                 continue
             on_outcome(outcome)  # e.g. the idle clock (exit_policy)
