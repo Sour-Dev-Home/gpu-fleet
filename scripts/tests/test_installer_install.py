@@ -76,6 +76,13 @@ def test_every_download_is_pinned():
     assert "Test-FileHash -Path $wheel -Sha256 $pins.wheel.sha256" in INSTALL
 
 
+def test_uv_installs_python_only_inside_fleetworker():
+    # By default uv adds ~\.local\bin\python3.12.exe and an HKCU PEP 514 entry, which uninstall would leave behind.
+    calls = [l.strip() for l in INSTALL.splitlines() if re.match(r"\s*& \$uv python install\b", l)]
+    assert calls == ["& $uv python install --no-bin --no-registry $pins.python"]
+    assert INSTALL.index("$env:UV_PYTHON_INSTALL_DIR = ") < INSTALL.index(calls[0])
+
+
 def test_the_invite_is_checked_against_the_pinned_url_before_hardware_and_downloads():
     assert "-BrokerUrl $pins.broker_url" in INSTALL
     assert (

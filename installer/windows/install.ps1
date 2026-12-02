@@ -87,7 +87,8 @@ $env:UV_NO_CONFIG = '1'  # ignore any uv.toml this user has
 $env:UV_PYTHON_INSTALL_DIR = Join-Path $root 'python'
 $env:UV_CACHE_DIR = Join-Path $downloads 'uv-cache'
 Write-Host "Installing Python $($pins.python)..."
-& $uv python install $pins.python
+# No python3.12.exe in ~\.local\bin and no registry entry: nothing outside FleetWorker for uninstall to miss.
+& $uv python install --no-bin --no-registry $pins.python
 Assert-Exit 'Installing Python'
 $venv = Join-Path $root 'venv'
 & $uv venv --clear --python $pins.python $venv
