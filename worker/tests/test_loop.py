@@ -1,3 +1,5 @@
+import logging
+
 import pytest
 from fakes import FakeBroker, FakeClock, FakeStore, declares
 from fleet_worker.loop import LeaseLost, Worker
@@ -82,3 +84,14 @@ def test_lost_lease_stops_without_storing_or_completing():
         worker.run_once()
     assert store.puts == 0
     assert broker.completed == []
+
+
+def test_each_lease_is_logged_before_its_completion(caplog):
+    # ADR 0044: a console (the contributor's start.ps1) times each job from this line.
+    clock, store = FakeClock(), FakeStore()
+    broker = FakeBroker([Lease(Job("j1", "1" * 64, "m", "v1"), "t", 60, 1000.0)], store, clock)
+    worker = Worker(broker, store, declares(lambda job, keepalive: b"ok", "v1"), clock)
+    with caplog.at_level(logging.INFO, logger="fleet_worker"):
+        assert worker.run_once() == "ran"
+    lines = [(r.getMessage(), getattr(r, "job_id", None)) for r in caplog.records]
+    assert lines.index(("job leased", "j1")) < lines.index(("job completed", "j1"))

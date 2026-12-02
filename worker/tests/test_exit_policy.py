@@ -3,6 +3,7 @@ flags, an injected clock."""
 
 import logging
 
+import httpx
 import pytest
 from fakes import FakeBroker, FakeClock, FakeStore, declares
 from fleet_worker import cli
@@ -396,3 +397,29 @@ def test_cli_reads_the_breaker_from_the_flag_or_the_env():
 def test_cli_rejects_a_bad_failure_count(bad):
     with pytest.raises(SystemExit, match="max-consecutive-failures"):
         cli.Config(ENV, ["--max-consecutive-failures", bad])
+
+
+def _http_error(status: int) -> httpx.HTTPStatusError:
+    request = httpx.Request("POST", "http://127.0.0.1:8000/lease")
+    return httpx.HTTPStatusError(
+        str(status), request=request, response=httpx.Response(status, request=request)
+    )
+
+
+def test_a_401_exits_with_its_own_status(monkeypatch, caplog):
+    def fake_run(should_stop, sleep, on_outcome):
+        raise _http_error(401)
+
+    _stub_main(monkeypatch, fake_run)
+    with caplog.at_level(logging.ERROR, logger="fleet_worker"):
+        assert cli.main(ENV) == cli.EXIT_TOKEN_REFUSED == 4
+    assert any("HTTP 401" in r.getMessage() for r in caplog.records)
+
+
+def test_other_http_errors_still_propagate(monkeypatch):
+    def fake_run(should_stop, sleep, on_outcome):
+        raise _http_error(403)
+
+    _stub_main(monkeypatch, fake_run)
+    with pytest.raises(httpx.HTTPStatusError):
+        cli.main(ENV)

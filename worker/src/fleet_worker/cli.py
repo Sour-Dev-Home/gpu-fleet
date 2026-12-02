@@ -32,6 +32,10 @@
   (ADR 0030).
 
 The same image runs locally, in Compose, on Cloud Run or on Kubernetes: only these change.
+
+Exit status: 0 for a stop (a signal, --idle-exit, --stop-claiming-after), 3 when --max-consecutive-failures
+tripped, 4 when the broker refused the token (401), 130 for a second Ctrl+C or a closed console (ADR 0044),
+1 for anything else.
 """
 
 import argparse
@@ -59,6 +63,7 @@ from .url_store import UrlStore
 log = logging.getLogger("fleet_worker")
 _HOST = re.compile(r"^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$")  # a bare DNS name: no scheme, port, path
 EXIT_BROKEN = 3  # --max-consecutive-failures tripped: something is wrong here or in the fleet
+EXIT_TOKEN_REFUSED = 4  # the broker answered 401: the token was revoked or is wrong
 EXIT_INTERRUPTED = 130  # a second Ctrl+C, or the console window closed (128 + SIGINT)
 
 
@@ -320,6 +325,13 @@ def main(env: Mapping[str, str] = os.environ, argv: Sequence[str] = ()) -> int:
                 sleep=stopper.sleep,
                 on_outcome=policy.record,
             )
+    except httpx.HTTPStatusError as e:
+        if e.response.status_code != 401:
+            raise
+        # Still no retry (ADR 0007: a 401 stops the worker), but a plain line and an exit status of
+        # its own, so a launcher can say "this invite is no longer valid" (ADR 0044).
+        log.error("the broker refused this worker's token (HTTP 401): revoked or wrong; exiting")
+        return EXIT_TOKEN_REFUSED
     finally:
         flush_traces()  # the last job's spans, before the process exits
         flush_metrics()  # and the last metrics window

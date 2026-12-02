@@ -346,6 +346,11 @@ class Worker:
             return None  # no trace for an empty poll: an idle fleet would bury the real ones
         self.leased = True  # a lease arrived, whatever happens to the job (read by run())
         job = self.lease.job
+        # One line per lease, so a console can time each job (start.ps1, ADR 0044). Labels only.
+        log.info(
+            "job leased",
+            extra={"job_id": job.job_id, "model": job.model, "prompt_version": job.prompt_version},
+        )
         started, outcome = self.clock(), "error"  # error: anything not named below
         try:
             # One trace per attempt, backdated to when the lease was asked for (ADR 0018).
