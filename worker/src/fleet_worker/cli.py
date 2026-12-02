@@ -59,6 +59,7 @@ from .url_store import UrlStore
 log = logging.getLogger("fleet_worker")
 _HOST = re.compile(r"^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$")  # a bare DNS name: no scheme, port, path
 EXIT_BROKEN = 3  # --max-consecutive-failures tripped: something is wrong here or in the fleet
+EXIT_INTERRUPTED = 130  # a second Ctrl+C, or the console window closed (128 + SIGINT)
 
 
 def echo(job: Job, keepalive: Callable[[], None]) -> bytes:
@@ -192,22 +193,40 @@ class Config:
 
 
 class Stopper:
-    """Turns SIGTERM / SIGINT into a clean stop.
+    """Turns SIGTERM / SIGINT into a clean stop, and on a console a second Ctrl+C into an exit now.
 
     docker stop, Cloud Run scale-in and Kubernetes evictions send SIGTERM, then SIGKILL
     after a grace period (10 s in Docker). The worker finishes the job in hand, takes no
     new lease, and exits. Backoff sleeps wait on an Event, so a stop wakes them at once
     instead of after up to 60 s. A SIGKILL mid-job is still safe: the lease just expires.
+
+    On a console (the contributor installer, ADR 0044) a second Ctrl+C exits at once, and so
+    does SIGBREAK on Windows: Ctrl+Break, or the console window closing (Windows then ends the
+    process within seconds anyway). The unfinished job returns when its lease expires. Python
+    runs the handler when the main thread next runs Python code, so on Windows "at once" can
+    wait for the model request in flight.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, exit_now: Callable[[int], object] = os._exit) -> None:
         self.event = threading.Event()
+        self.exit_now = exit_now  # os._exit: no cleanup, the point is to stop now
 
     def install(self) -> None:
-        for sig in (signal.SIGTERM, signal.SIGINT):
+        signals = [signal.SIGTERM, signal.SIGINT]
+        if hasattr(signal, "SIGBREAK"):  # Windows only
+            signals.append(signal.SIGBREAK)
+        for sig in signals:
             signal.signal(sig, self.handle)
 
     def handle(self, signum: int, frame: object = None) -> None:
+        again = signum == signal.SIGINT and self.event.is_set()
+        if again or signum == getattr(signal, "SIGBREAK", None):
+            log.warning(
+                "received signal %s: exiting now; the job in hand returns when its lease expires",
+                signum,
+            )
+            self.exit_now(EXIT_INTERRUPTED)
+            return
         log.info("received signal %s: stopping after the current job", signum)
         self.event.set()
 

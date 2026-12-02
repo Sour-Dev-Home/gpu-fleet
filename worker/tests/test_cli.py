@@ -1,9 +1,11 @@
 import os
+import signal
 import threading
 import time
 
 import pytest
 from fakes import FakeBroker, FakeClock, FakeStore
+from fleet_worker import cli
 from fleet_worker.backoff import Backoff
 from fleet_worker.cli import Config, Stopper, build, echo
 from fleet_worker.dir_store import DirStore
@@ -205,3 +207,43 @@ def test_with_a_telemetry_endpoint_the_install_id_is_made_and_kept(monkeypatch, 
     stored = list(tmp_path.rglob("worker-id"))
     assert len(stored) == 1 and stored[0].read_text(encoding="utf-8").strip() == first
     assert run_main(monkeypatch, tmp_path, **env) == first
+
+
+# --- Windows stop signals (ADR 0044) ---
+
+
+def test_a_second_ctrl_c_exits_at_once():
+    exits = []
+    stopper = Stopper(exit_now=exits.append)
+    stopper.handle(signal.SIGINT)
+    assert stopper.should_stop() and exits == []  # the first finishes the job in hand
+    stopper.handle(signal.SIGINT)
+    assert exits == [cli.EXIT_INTERRUPTED] == [130]
+
+
+def test_sigterm_twice_still_finishes_the_job():
+    # docker stop, Cloud Run and Kubernetes send SIGTERM, then SIGKILL: no change for them.
+    exits = []
+    stopper = Stopper(exit_now=exits.append)
+    stopper.handle(signal.SIGTERM)
+    stopper.handle(signal.SIGTERM)
+    assert exits == [] and stopper.should_stop()
+
+
+def test_sigbreak_exits_at_once(monkeypatch):
+    monkeypatch.setattr(signal, "SIGBREAK", 21, raising=False)  # Windows' value
+    exits = []
+    Stopper(exit_now=exits.append).handle(21)
+    assert exits == [cli.EXIT_INTERRUPTED]
+
+
+def test_install_adds_sigbreak_only_where_it_exists(monkeypatch):
+    seen = []
+    monkeypatch.setattr(signal, "signal", lambda sig, handler: seen.append(sig))
+    monkeypatch.delattr(signal, "SIGBREAK", raising=False)
+    Stopper().install()
+    assert seen == [signal.SIGTERM, signal.SIGINT]
+    seen.clear()
+    monkeypatch.setattr(signal, "SIGBREAK", 21, raising=False)
+    Stopper().install()
+    assert seen == [signal.SIGTERM, signal.SIGINT, 21]
