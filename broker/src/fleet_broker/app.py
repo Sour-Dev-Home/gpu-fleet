@@ -34,7 +34,7 @@ from .auth import bearer_matches
 from .bodylimit import BodyLimit
 from .claimability import Claimability
 from .oidc import OidcVerifier
-from .ratelimit import TokenBucket, retry_after
+from .ratelimit import PerTokenBuckets, TokenBucket, retry_after
 from .registry import (
     SCALER,
     VIEWER,
@@ -180,7 +180,7 @@ def _bearer_checker(
 
 def _worker_checker(
     registry: Registry,
-    bucket: TokenBucket,
+    buckets: PerTokenBuckets,
     on_limited: Callable[[str], None],
     role: str = WORKER,
 ) -> Callable[..., None]:
@@ -197,7 +197,7 @@ def _worker_checker(
         request.state.worker = entry
         telemetry.tag_span(entry.name)
         # After authentication, so strangers can't use up the workers' allowance.
-        wait = bucket.take()
+        wait = buckets.take(entry.name)
         if wait:
             on_limited(entry.name)
             log.warning("rate limited", extra={"token": entry.name})
@@ -395,19 +395,19 @@ def create_app(
         return store
 
     Store = Annotated[JobStore, Depends(get_store)]
-    # Two buckets: heartbeats get their own, so a worker hot-looping on /lease (a bug, or a leaked
-    # token) can't make the other workers' heartbeats fail and cost them their running jobs.
-    polls = TokenBucket(worker_rate, worker_burst, clock)
-    beats = TokenBucket(worker_rate, worker_burst, clock)
+    # One bucket per token in each group (ADR 0044): a /lease hot loop or a leaked token spends only
+    # its own allowance. Heartbeats keep a group of their own, so polling as fast as possible can't
+    # cost a worker's running jobs their heartbeats.
+    names = [e.name for e in entries]
+    polls = PerTokenBuckets(names, worker_rate, worker_burst, clock)
+    beats = PerTokenBuckets(names, worker_rate, worker_burst, clock)
     worker = [Depends(_worker_checker(worker_registry, polls, metrics.limited))]
     heartbeater = [Depends(_worker_checker(worker_registry, beats, metrics.limited))]
-    # KEDA polls every 30 s; 1 a second with a burst of 10 is plenty, and a leaked scaler token can
-    # only spend this bucket, never the workers' (Q116).
-    reads = TokenBucket(1.0, 10, clock)
+    # KEDA polls every 30 s; 1 a second with a burst of 10 is plenty (Q116).
+    reads = PerTokenBuckets(names, 1.0, 10, clock)
     scaler = [Depends(_worker_checker(worker_registry, reads, metrics.limited, role=SCALER))]
-    # The progress view: its own bucket, one request a second with a burst of 10 (`fleet-progress
-    # --watch` asks every 10 s), so a leaked viewer token can spend nothing else (ADR 0038).
-    views = TokenBucket(1.0, 10, clock)
+    # The progress view: `fleet-progress --watch` asks every 10 s (ADR 0038).
+    views = PerTokenBuckets(names, 1.0, 10, clock)
     viewer = [Depends(_worker_checker(worker_registry, views, metrics.limited, role=VIEWER))]
     admin = [Depends(_bearer_checker(admin_tokens, "admin"))]
     flusher = [Depends(_flush_checker(admin_tokens, flush_oidc))]
@@ -554,7 +554,13 @@ def create_app(
             # walk every job toward the dead-letter limit.
             bucket.check()
         claim = s.claim(
-            clock(), ttl_seconds, who.clearance, want.capabilities, want.models, leased_by=who.name
+            clock(),
+            ttl_seconds,
+            who.clearance,
+            want.capabilities,
+            want.models,
+            leased_by=who.name,
+            max_leases=who.max_leases,
         )
         if claim is None:
             return Response(status_code=204)

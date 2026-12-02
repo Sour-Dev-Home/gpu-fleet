@@ -115,3 +115,9 @@ def test_a_viewer_entry_carries_its_role_and_the_broker_accepts_it(tmp_path):
         json.dumps({"tokens": [json.loads(viewer.stdout)]}), {"footage", "derived", "open"}
     )
     assert entry.role == "viewer" and entry.clearance == {"open", "derived"}
+
+
+def test_an_upper_case_name_is_refused(tmp_path):
+    # ValidatePattern ignores case: "PC" passed it and made an entry the broker refuses at startup.
+    proc, vault = run(tmp_path, "-Name PC -Clearance open")
+    assert proc.returncode != 0 and not vault.exists()

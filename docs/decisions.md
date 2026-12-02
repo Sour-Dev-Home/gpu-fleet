@@ -129,6 +129,13 @@ checked by mutation testing.
   footage stays decided by the broker's clearance and the token registry. Rejected: a separate footage-only role
   (splits the blast radius, but needs a second federation and broker code) (Q167).
   [0043](adr/0043-broker-role-signs-footage.md)
+- **How does someone outside the maintainer's machines contribute a GPU?** Chosen: a small trusted circle, `open`
+  jobs only. An invite file holds an `open`-only token capped at one lease (`max_leases`, counted in the claim's
+  SQL under a per-token lock). A Windows PowerShell installer adds a private, hash-pinned Ollama on loopback.
+  Each token gets its own rate buckets, and the worker stops after 3 failed jobs in a row. The maintainer builds
+  the zip after each release and sends it privately, because it carries the broker URL. Quarantine and
+  second-worker agreement wait for explicit triggers. Rejected: a tray app, an unsigned `.exe`, the contributor's
+  own Ollama, pasted tokens, building the zip in CI (Q168). [0044](adr/0044-contributor-mode.md)
 
 ## Cost
 

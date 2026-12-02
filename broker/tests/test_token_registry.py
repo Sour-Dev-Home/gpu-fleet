@@ -153,6 +153,16 @@ BAD = {
     "empty clearance": registry_json(entry("a", PC, [])),
     "unknown class": registry_json(entry("a", PC, ["secret"])),
     "clearance not a list": registry_json({**entry("a", PC, ALL), "clearance": "open"}),
+    "max_leases zero": registry_json({**entry("a", PC, ALL), "max_leases": 0}),
+    "max_leases negative": registry_json({**entry("a", PC, ALL), "max_leases": -1}),
+    "max_leases string": registry_json({**entry("a", PC, ALL), "max_leases": "1"}),
+    "max_leases float": registry_json({**entry("a", PC, ALL), "max_leases": 1.0}),
+    "max_leases bool": registry_json({**entry("a", PC, ALL), "max_leases": True}),
+    "max_leases null": registry_json({**entry("a", PC, ALL), "max_leases": None}),
+    "max_leases too big": registry_json({**entry("a", PC, ALL), "max_leases": 1001}),
+    "max_leases on a scaler": registry_json(
+        {**entry("a", PC, ALL), "role": "scaler", "max_leases": 1}
+    ),
 }
 
 
@@ -184,6 +194,15 @@ def test_a_good_registry_parses():
         ("pc", sorted(ALL)),
         ("colab", ["open"]),
     ]
+
+
+def test_max_leases_is_optional_and_parsed():
+    # ADR 0044: a contributor's entry carries "max_leases": 1; the maintainer's own have none.
+    raw = registry_json(
+        {**entry("friend", PC, ["open"]), "max_leases": 1}, entry("colab", COLAB, ["open"])
+    )
+    friend, colab = parse_registry(raw, DATA_CLASSES)
+    assert (friend.max_leases, colab.max_leases) == (1, None)
 
 
 def test_the_admin_token_may_not_also_be_a_registered_worker(db_url):
@@ -363,3 +382,10 @@ def test_a_non_ascii_legacy_worker_token_stops_startup(db_url, kw):
     kw = {"worker_token": WORKER, **kw}
     with pytest.raises(ValueError, match="ASCII"):
         create_app(db_url, kw.pop("worker_token"), ADMIN, ALL, **kw)
+
+
+def test_each_token_has_its_own_rate_bucket(db_url):
+    # ADR 0044, docs/security.md: one token hot-looping on /lease empties only its own bucket.
+    app = make(db_url, worker_burst=2, clock=lambda: 1_800_000_000.0)
+    assert [lease(app, PC).status_code for _ in range(3)] == [204, 204, 429]
+    assert lease(app, COLAB).status_code == 204

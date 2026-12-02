@@ -64,10 +64,9 @@ Out of scope everywhere: an attacker on the maintainer's own PC (they would alre
 - [x] Store `sha256(lease_token)` instead of the token, so a read of the store can't take over leases.
       Plain SHA-256: tokens are 128 random bits, so there's nothing to brute-force. (Rows from before the
       change were hashed in place on startup, until the PostgreSQL store, which has no old data.)
-- Accepted until phase 10: workers share one token, so one token holder (a buggy worker of the
-  maintainer's, or a leaked token) can use up the shared poll bucket and slow the others. Heartbeats have
-  their own bucket, so a `/lease` hot loop can't cost running jobs their leases; results are
-  content-addressed, so the worst case is churn, not loss. Per-worker tokens and buckets fix it (below).
+- [x] One rate bucket per token (ADR 0044): a buggy worker or a leaked token can use up only its own poll bucket.
+      Heartbeats have their own group, so a `/lease` hot loop can't cost running jobs their leases. The ceiling
+      per instance is now (worker tokens x 20/s); Cloud Run's max-instances cap still bounds the bill.
 - [x] The broker no longer trusts the `result_key` a worker reports: it recomputes the content address
       from the job's own fields and answers 422 to a mismatch, so a worker can't complete job A with job
       B's result (ADR 0023, Q66). Still open: it does not check that the result is valid (quarantine, below).
@@ -105,11 +104,15 @@ Out of scope everywhere: an attacker on the maintainer's own PC (they would alre
   depend on the broker (phase 5+).
 
 **Before phase 10 (volunteers):**
-- [ ] Per-worker identity: individual hashed tokens, revocation, and every result recording its worker (ADR 0007).
-- [ ] Lease caps per worker, and only count attempts from workers in good standing. Otherwise one bad worker can
-      lease everything and push every job to `dead` in about `max_attempts × TTL`.
-- [ ] Result integrity (the key itself is done, ADR 0023): volunteer results
-      go to a quarantine prefix and are promoted only after a check or after a second worker agrees.
-- [ ] First-stored-wins makes a poisoned result permanent (ADR 0025): the first object stored under a result key
-      is adopted by every later attempt. Needs an admin path to quarantine or delete a result object and reset
-      its job, and a record of which worker token or lease wrote each result.
+- [x] Per-worker identity: individual hashed tokens and revocation (ADR 0029); every lease and result records its
+      token's name (`leased_by`, `done_by`, ADR 0038).
+- [x] Lease caps per worker: a registry entry's `max_leases` (ADR 0044); contributor entries get 1, so one bad worker
+      holds one job at a time instead of leasing everything.
+- [ ] Only count attempts from workers in good standing: deferred with quarantine (below; ADR 0044).
+- [ ] Result integrity (the key itself is done, ADR 0023): contributor results go to a quarantine prefix and are
+      promoted after a check or a second worker's agreement. **Deferred for the trusted circle (ADR 0044).** Any one
+      trigger in section 6 of the [contributor installer spec](superpowers/specs/2026-12-01-contributor-installer-design.md)
+      starts this work first: a contributor the maintainer cannot reach, open results published unread, more than
+      about 5 contributors or any running unattended for days, or a class beyond `open` going to contributors.
+- [ ] First-stored-wins makes a poisoned result permanent (ADR 0025): needs an admin path to quarantine or delete a
+      result object and reset its job. Deferred with the item above; `done_by` already records the writer.

@@ -23,9 +23,19 @@
   FLEET_STOP_CLAIMING_AFTER
                       same as --stop-claiming-after DURATION: after this much uptime (e.g. 11h) take
                       no new lease, finish the job in hand (heartbeats continue), exit 0
-  Durations are 90s, 15m, 11h. Both are off by default; a flag wins over its variable (ADR 0030).
+  FLEET_MAX_CONSECUTIVE_FAILURES
+                      same as --max-consecutive-failures N: take no new lease after N leased jobs
+                      in a row failed here (the runner failed or returned an invalid result, or the input
+                      could not be fetched; a lost lease does not count), and exit with status 3
+                      (ADR 0044)
+  Durations are 90s, 15m, 11h. All three are off by default; a flag wins over its variable
+  (ADR 0030).
 
 The same image runs locally, in Compose, on Cloud Run or on Kubernetes: only these change.
+
+Exit status: 0 for a stop (a signal, --idle-exit, --stop-claiming-after), 3 when --max-consecutive-failures
+tripped, 4 when the broker refused the token (401), 130 for a second Ctrl+C or a closed console (ADR 0044),
+1 for anything else.
 """
 
 import argparse
@@ -52,6 +62,9 @@ from .url_store import UrlStore
 
 log = logging.getLogger("fleet_worker")
 _HOST = re.compile(r"^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$")  # a bare DNS name: no scheme, port, path
+EXIT_BROKEN = 3  # --max-consecutive-failures tripped: something is wrong here or in the fleet
+EXIT_TOKEN_REFUSED = 4  # the broker answered 401: the token was revoked or is wrong
+EXIT_INTERRUPTED = 130  # a second Ctrl+C, or the console window closed (128 + SIGINT)
 
 
 def echo(job: Job, keepalive: Callable[[], None]) -> bytes:
@@ -107,6 +120,11 @@ def _parser() -> argparse.ArgumentParser:
         metavar="DURATION",
         help="after this much uptime take no new lease, finish the job in hand, exit 0",
     )
+    p.add_argument(
+        "--max-consecutive-failures",
+        metavar="N",
+        help="exit with status 3 after N leased jobs in a row failed here",
+    )
     return p
 
 
@@ -119,6 +137,16 @@ def _duration(flag: str, given: str | None, from_env: str | None) -> float | Non
         return parse_duration(text)
     except ValueError as e:
         raise SystemExit(f"fleet-worker: {flag}: {e}") from None
+
+
+def _count(flag: str, given: str | None, from_env: str | None) -> int | None:
+    """A whole number of 1 or more: the flag if given, else its environment variable, else None."""
+    text = (given if given is not None else (from_env or "")).strip()
+    if given is None and not text:
+        return None
+    if not (text.isascii() and text.isdigit()) or int(text) < 1:
+        raise SystemExit(f"fleet-worker: {flag}: not a whole number of 1 or more: {text!r}")
+    return int(text)
 
 
 class Config:
@@ -151,6 +179,11 @@ class Config:
         self.stop_claiming_after = _duration(
             "--stop-claiming-after", args.stop_claiming_after, env.get("FLEET_STOP_CLAIMING_AFTER")
         )
+        self.max_consecutive_failures = _count(
+            "--max-consecutive-failures",
+            args.max_consecutive_failures,
+            env.get("FLEET_MAX_CONSECUTIVE_FAILURES"),
+        )
 
     @property
     def results_mode(self) -> str:
@@ -165,22 +198,40 @@ class Config:
 
 
 class Stopper:
-    """Turns SIGTERM / SIGINT into a clean stop.
+    """Turns SIGTERM / SIGINT into a clean stop, and on a console a second Ctrl+C into an exit now.
 
     docker stop, Cloud Run scale-in and Kubernetes evictions send SIGTERM, then SIGKILL
     after a grace period (10 s in Docker). The worker finishes the job in hand, takes no
     new lease, and exits. Backoff sleeps wait on an Event, so a stop wakes them at once
     instead of after up to 60 s. A SIGKILL mid-job is still safe: the lease just expires.
+
+    On a console (the contributor installer, ADR 0044) a second Ctrl+C exits at once, and so
+    does SIGBREAK on Windows: Ctrl+Break, or the console window closing (Windows then ends the
+    process within seconds anyway). The unfinished job returns when its lease expires. Python
+    runs the handler when the main thread next runs Python code, so on Windows "at once" can
+    wait for the model request in flight.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, exit_now: Callable[[int], object] = os._exit) -> None:
         self.event = threading.Event()
+        self.exit_now = exit_now  # os._exit: no cleanup, the point is to stop now
 
     def install(self) -> None:
-        for sig in (signal.SIGTERM, signal.SIGINT):
+        signals = [signal.SIGTERM, signal.SIGINT]
+        if hasattr(signal, "SIGBREAK"):  # Windows only
+            signals.append(signal.SIGBREAK)
+        for sig in signals:
             signal.signal(sig, self.handle)
 
     def handle(self, signum: int, frame: object = None) -> None:
+        again = signum == signal.SIGINT and self.event.is_set()
+        if again or signum == getattr(signal, "SIGBREAK", None):
+            log.warning(
+                "received signal %s: exiting now; the job in hand returns when its lease expires",
+                signum,
+            )
+            self.exit_now(EXIT_INTERRUPTED)
+            return
         log.info("received signal %s: stopping after the current job", signum)
         self.event.set()
 
@@ -251,7 +302,12 @@ def main(env: Mapping[str, str] = os.environ, argv: Sequence[str] = ()) -> int:
     worker, client = build(config, metrics)
     stopper = Stopper()
     stopper.install()
-    policy = ExitPolicy(config.idle_exit, config.stop_claiming_after, time.monotonic)
+    policy = ExitPolicy(
+        config.idle_exit,
+        config.stop_claiming_after,
+        time.monotonic,
+        config.max_consecutive_failures,
+    )
     flush_traces = telemetry.setup(env, instance_id)
     # Labels only (ADR 0026, Q85): no token, and no URL with credentials (the broker URL has none
     # by check; a presigned URL never appears here, only the bucket's host).
@@ -269,11 +325,18 @@ def main(env: Mapping[str, str] = os.environ, argv: Sequence[str] = ()) -> int:
                 sleep=stopper.sleep,
                 on_outcome=policy.record,
             )
+    except httpx.HTTPStatusError as e:
+        if e.response.status_code != 401:
+            raise
+        # Still no retry (ADR 0007: a 401 stops the worker), but a plain line and an exit status of
+        # its own, so a launcher can say "this invite is no longer valid" (ADR 0044).
+        log.error("the broker refused this worker's token (HTTP 401): revoked or wrong; exiting")
+        return EXIT_TOKEN_REFUSED
     finally:
         flush_traces()  # the last job's spans, before the process exits
         flush_metrics()  # and the last metrics window
     log.info("worker stopped; exiting: %s", policy.reason or "signal")
-    return 0
+    return EXIT_BROKEN if policy.broken else 0
 
 
 def entry() -> int:

@@ -12,6 +12,9 @@ An entry may add `"role": "scaler"` (Q116): a token that can read `GET /queue` f
 nothing else. KEDA uses one to scale Kubernetes workers. `"role": "viewer"` (ADR 0038) is a token that can read
 `GET /batches` and `GET /batches/{batch}` (progress, counted within its clearance) and nothing else.
 Without `role`, an entry is a worker.
+
+An entry may add `"max_leases": N` (ADR 0044): the token holds at most N unexpired leases at once; at the cap
+POST /lease answers 204, as for an empty queue. Contributor entries get 1 (scripts/new-invite.ps1).
 """
 
 import hashlib
@@ -26,6 +29,8 @@ DIGEST = re.compile(r"[0-9a-f]{64}")
 LEGACY_NAME = "default"
 MAX_ENTRIES = 64  # a sanity bound: every request is compared with every entry
 _ENTRY_KEYS = {"name", "sha256", "clearance"}
+_OPTIONAL_KEYS = {"role", "max_leases"}
+MAX_LEASES_LIMIT = 1000  # a sanity bound, far above what one worker can hold
 WORKER, SCALER, VIEWER = "worker", "scaler", "viewer"
 ROLES = frozenset({WORKER, SCALER, VIEWER})
 
@@ -36,6 +41,7 @@ class WorkerToken:
     digest: bytes  # SHA-256 of the token, 32 bytes
     clearance: frozenset[str]
     role: str = WORKER  # a scaler token reads GET /queue, a viewer GET /batches, and nothing else
+    max_leases: int | None = None  # unexpired leases held at once (ADR 0044); None: no cap
 
 
 def digest_of(token: str) -> bytes:
@@ -69,9 +75,10 @@ def parse_registry(raw: str, data_classes: Collection[str]) -> list[WorkerToken]
     entries: list[WorkerToken] = []
     for i, item in enumerate(items):
         where = f"worker token #{i}"
-        if not isinstance(item, dict) or set(item) - {"role"} != _ENTRY_KEYS:
+        if not isinstance(item, dict) or set(item) - _OPTIONAL_KEYS != _ENTRY_KEYS:
             raise ValueError(
-                f"{where}: needs exactly name, sha256 and clearance (and optionally role)"
+                f"{where}: needs exactly name, sha256 and clearance"
+                " (and optionally role and max_leases)"
             )
         name, digest, clearance = item["name"], item["sha256"], item["clearance"]
         if not isinstance(name, str) or not NAME.fullmatch(name):
@@ -95,7 +102,18 @@ def parse_registry(raw: str, data_classes: Collection[str]) -> list[WorkerToken]
         role = item.get("role", WORKER)
         if not isinstance(role, str) or role not in ROLES:
             raise ValueError(f"{where}: role must be one of {sorted(ROLES)}")
-        entries.append(WorkerToken(name, bytes.fromhex(digest), frozenset(clearance), role))
+        max_leases = item.get("max_leases")
+        if "max_leases" in item:
+            # type() is int, not isinstance: True is an int to Python and must not mean 1 here.
+            if type(max_leases) is not int or not 1 <= max_leases <= MAX_LEASES_LIMIT:
+                raise ValueError(
+                    f"{where}: max_leases must be a whole number from 1 to {MAX_LEASES_LIMIT}"
+                )
+            if role != WORKER:
+                raise ValueError(f"{where}: max_leases applies to worker tokens only")
+        entries.append(
+            WorkerToken(name, bytes.fromhex(digest), frozenset(clearance), role, max_leases)
+        )
     return entries
 
 

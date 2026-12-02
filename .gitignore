@@ -270,3 +270,6 @@ application_default_credentials.json
 
 # scripts/mutate.py backup of a file under mutation (restore with git checkout -- <file>)
 *.mutate-orig
+
+# Contributor invites hold a worker token in plain text (scripts/new-invite.ps1)
+*.fleetinvite

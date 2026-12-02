@@ -28,6 +28,9 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 
+# ValidatePattern ignores case, and $ also matches before a trailing newline: check again exactly, as the broker does.
+if ($Name -cnotmatch '^[a-z0-9-]{1,32}\z') { throw "-Name must be 1-32 lower-case letters, digits or '-' (the broker's registry rule)" }
+
 $secretName = 'FLEET_WORKER_TOKEN_' + $Name.ToUpperInvariant().Replace('-', '_')
 if (Get-SecretInfo -Vault fleet -Name $secretName -ErrorAction SilentlyContinue) {
   throw "$secretName already exists in the fleet vault. Remove it first (Remove-Secret -Vault fleet -Name $secretName) if you mean to replace the token."

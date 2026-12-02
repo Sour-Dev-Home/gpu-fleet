@@ -117,7 +117,8 @@ INDEXES = [
 ]
 
 # Which jobs a caller may and can take now. One text, used by the claim and by the count that
-# GET /queue reports (Q119), so "N waiting" always means "N leases would succeed".
+# GET /queue reports (Q119), so "N waiting" means "N leases would succeed" for an uncapped token. A token
+# with max_leases (ADR 0044) gets at most its cap: CAP_SQL below is the claim's alone.
 AVAILABLE_SQL = """
     (state = 'queued' OR (state = 'leased' AND lease_expires_at <= %(now)s))
       AND attempts < %(max_attempts)s
@@ -126,6 +127,21 @@ AVAILABLE_SQL = """
       AND model = ANY(%(models)s)
 """
 
+# The per-token cap (ADR 0044): a token with max_leases holds at most that many unexpired leases.
+# NULL means no cap (the maintainer's own workers). An expired lease does not count: lazy expiry
+# leaves its row 'leased', and AVAILABLE_SQL already treats it as free. At a few thousand rows the
+# count is a scan of well under a millisecond; it runs only for capped tokens' claims.
+CAP_SQL = """
+      AND (%(max_leases)s::integer IS NULL OR (
+          SELECT count(*) FROM jobs AS held
+          WHERE held.state = 'leased' AND held.leased_by = %(by)s
+            AND held.lease_expires_at > %(now)s
+      ) < %(max_leases)s::integer)
+"""
+# Two-int advisory locks: a key space apart from the one-bigint MIGRATION_LOCK_KEY (PostgreSQL keeps
+# the two forms separate). The second int is hashtext(token name): one lock per capped token.
+LEASE_CAP_LOCK_SPACE = 44
+
 # The claim: ONE statement. The CTE picks the oldest available job that matches and locks it;
 # SKIP LOCKED passes over rows another claim holds instead of waiting, so concurrent workers
 # take different jobs. The UPDATE then leases the locked row.
@@ -133,6 +149,7 @@ CLAIM_SQL = f"""
 WITH candidate AS (
     SELECT job_id FROM jobs
     WHERE {AVAILABLE_SQL}
+    {CAP_SQL}
     ORDER BY seq
     LIMIT 1
     FOR UPDATE SKIP LOCKED
@@ -405,6 +422,7 @@ class JobStore:
         capabilities: Collection[str],
         models: Collection[str],
         leased_by: str | None = None,
+        max_leases: int | None = None,
     ) -> Claim | None:
         """Lease the oldest available job the caller may and can run, or None if there is none.
         `leased_by` is the caller's registry token name, recorded on the row (ADR 0038).
@@ -416,7 +434,13 @@ class JobStore:
         Available means queued, or leased with an expired lease (lazy expiry: no reaper
         process). Re-leasing gives a new token, so the old worker's heartbeats now fail.
         The claim itself must be ONE statement, so no other worker can take the same job.
+
+        `max_leases` (ADR 0044): at most this many unexpired leases held by `leased_by` at once; at
+        the cap the answer is None, the same as an empty queue. None: no cap. Capped claims of one
+        token take turns under an advisory lock, so two at once cannot both pass the count.
         """
+        if max_leases is not None and leased_by is None:
+            raise ValueError("a lease cap needs the token's name (leased_by)")
         # unguessable: only the leaseholder can heartbeat or complete
         token = secrets.token_urlsafe(16)
         clearance, capabilities, models = list(clearance), list(capabilities), list(models)
@@ -431,19 +455,26 @@ class JobStore:
                 " WHERE state = 'leased' AND lease_expires_at <= %s AND attempts >= %s",
                 (now, self.max_attempts),
             )
-            row = conn.execute(
-                CLAIM_SQL,
-                {
-                    "now": now,
-                    "max_attempts": self.max_attempts,
-                    "clearance": clearance,
-                    "capabilities": capabilities,
-                    "models": models,
-                    "token": _digest(token),
-                    "expires": now + ttl_seconds,
-                    "by": leased_by,
-                },
-            ).fetchone()
+            with conn.transaction():
+                if max_leases is not None:
+                    conn.execute(
+                        "SELECT pg_advisory_xact_lock(%s::integer, hashtext(%s))",
+                        (LEASE_CAP_LOCK_SPACE, leased_by),
+                    )
+                row = conn.execute(
+                    CLAIM_SQL,
+                    {
+                        "now": now,
+                        "max_attempts": self.max_attempts,
+                        "clearance": clearance,
+                        "capabilities": capabilities,
+                        "models": models,
+                        "token": _digest(token),
+                        "expires": now + ttl_seconds,
+                        "by": leased_by,
+                        "max_leases": max_leases,
+                    },
+                ).fetchone()
         if row is None:
             return None
         return Claim(**row, lease_token=token)  # the only place the token itself goes
