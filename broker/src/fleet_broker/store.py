@@ -117,7 +117,8 @@ INDEXES = [
 ]
 
 # Which jobs a caller may and can take now. One text, used by the claim and by the count that
-# GET /queue reports (Q119), so "N waiting" always means "N leases would succeed".
+# GET /queue reports (Q119), so "N waiting" means "N leases would succeed" for an uncapped token. A token
+# with max_leases (ADR 0044) gets at most its cap: CAP_SQL below is the claim's alone.
 AVAILABLE_SQL = """
     (state = 'queued' OR (state = 'leased' AND lease_expires_at <= %(now)s))
       AND attempts < %(max_attempts)s
