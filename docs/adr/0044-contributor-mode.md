@@ -1,6 +1,6 @@
 # 0044. Contributor mode: invites, a Windows installer, per-token limits
 
-**Status:** Proposed (decision Q168)
+**Status:** Accepted (maintainer, 2026-12-02; decision Q168)
 **Date:** 2026-12-01
 **Spec:** [docs/superpowers/specs/2026-12-01-contributor-installer-design.md](../superpowers/specs/2026-12-01-contributor-installer-design.md)
 
