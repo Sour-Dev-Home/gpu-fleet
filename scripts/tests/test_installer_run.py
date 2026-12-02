@@ -211,6 +211,33 @@ def test_start_runs_ollama_on_loopback_in_its_own_hidden_console():
     assert START.count("Stop-PrivateOllama") == 1  # only in finally, never before the start
 
 
+def test_start_refuses_when_the_port_is_still_busy_after_the_leftover_is_stopped():
+    serve = next(l for l in START.splitlines() if "Start-Process" in l and "serve" in l)
+    check = START.index("if (@(Get-PortListener -Port $ollamaPort).Count -gt 0) {")
+    # Decision 6 stops only Fleet's own Ollama; anything else still listening is refused, never stopped.
+    assert START.index("Stop-Process -Id $id") < check < START.index(serve)
+    refusal = START[check:].splitlines()[1].strip()
+    assert refusal.startswith('return "Another program is using port $ollamaPort')
+
+
+def test_start_refuses_when_its_ollama_exited_during_the_readiness_wait():
+    lines = START.splitlines()
+    wait = next(i for i, l in enumerate(lines) if "Wait-Ollama" in l)
+    # Another program that took the port answers /api/version too; our exited Ollama must not pass for it.
+    assert "-or $script:ollama.HasExited" in lines[wait]
+    assert lines[wait + 1].strip().startswith('return "Ollama did not start.')
+
+
+def test_a_throw_while_draining_the_worker_still_stops_ollama_and_releases_the_lock():
+    fin = START[START.index("} finally {") :]
+    drain = fin.index("Read-WorkerOutput")
+    catch = fin.index("} catch {", drain)
+    assert fin.rindex("try {", 0, drain) < drain < catch
+    assert catch < fin.index("Stop-PrivateOllama") < fin.index("$lock.ReleaseMutex()")
+    body = fin[catch : fin.index("}", catch + len("} catch {"))]
+    assert "throw" not in body and "$message = " in body
+
+
 def test_start_passes_the_token_through_the_workers_environment_only():
     assert "$env:FLEET_WORKER_TOKEN" not in START
     assert "EnvironmentVariables['FLEET_WORKER_TOKEN'] = Unprotect-FleetToken" in START

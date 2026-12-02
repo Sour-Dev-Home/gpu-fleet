@@ -109,10 +109,15 @@ try {
     $message = "Something went wrong: $($_.Exception.Message) The logs are in $root\logs."
 } finally {
     # Ctrl+C lands here too. The worker got the same Ctrl+C and is finishing its shot: keep showing its lines.
+    # Its own try: a throw here must not skip stopping Ollama and releasing the lock below.
     if ($null -ne $script:worker) {
-        Read-WorkerOutput -Process $script:worker -State $script:state -Log $script:log
-        $script:worker.WaitForExit()
-        $message = Get-ExitMessage -Code $script:worker.ExitCode -LogPath $logPath
+        try {
+            Read-WorkerOutput -Process $script:worker -State $script:state -Log $script:log
+            $script:worker.WaitForExit()
+            $message = Get-ExitMessage -Code $script:worker.ExitCode -LogPath $logPath
+        } catch {
+            $message = "Something went wrong while stopping: $($_.Exception.Message) The logs are in $root\logs."
+        }
     }
     if ($null -ne $script:log) {
         if ($null -ne $script:errors) { $script:log.Write($script:errors.Result) }
