@@ -65,6 +65,9 @@ _HOST = re.compile(r"^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$")  # a bare DNS name: no s
 EXIT_BROKEN = 3  # --max-consecutive-failures tripped: something is wrong here or in the fleet
 EXIT_TOKEN_REFUSED = 4  # the broker answered 401: the token was revoked or is wrong
 EXIT_INTERRUPTED = 130  # a second Ctrl+C, or the console window closed (128 + SIGINT)
+STOP_CHECK_SECONDS = (
+    0.5  # the longest an idle worker on Windows takes to notice a Ctrl+C (Stopper.sleep)
+)
 
 
 def echo(job: Job, keepalive: Callable[[], None]) -> bytes:
@@ -209,7 +212,9 @@ class Stopper:
     does SIGBREAK on Windows: Ctrl+Break, or the console window closing (Windows then ends the
     process within seconds anyway). The unfinished job returns when its lease expires. Python
     runs the handler when the main thread next runs Python code, so on Windows "at once" can
-    wait for the model request in flight.
+    wait for the model request in flight. For the same reason sleep() waits in short slices:
+    on Windows an Event.wait does not return for a signal, so one 60 s backoff wait left an
+    idle worker deaf to Ctrl+C for up to a minute (the Windows Sandbox drill).
     """
 
     def __init__(self, exit_now: Callable[[int], object] = os._exit) -> None:
@@ -239,7 +244,10 @@ class Stopper:
         return self.event.is_set()
 
     def sleep(self, seconds: float) -> None:
-        self.event.wait(seconds)
+        deadline = time.monotonic() + seconds
+        while (left := deadline - time.monotonic()) > 0:
+            if self.event.wait(min(left, STOP_CHECK_SECONDS)):
+                return
 
 
 class _Clients:

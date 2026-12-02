@@ -4,6 +4,7 @@ Ollama in its own console, the token only in the worker's environment, and an un
 import ast
 import json
 import re
+import sys
 
 import pytest
 from pwsh import MODULE, ROOT, SHELLS, WIN, ps, run_ps, shell_id
@@ -111,6 +112,30 @@ def test_worker_output_is_logged_whole_and_shown_short(shell, tmp_path):
 def test_exit_messages(shell, code, words):
     message = ps(shell, f"Get-ExitMessage -Code {code} -LogPath 'C:/x/worker.log' | ConvertTo-Json")
     assert words in message
+
+
+@needs_ps
+def test_exit_now_does_not_claim_a_shot_was_running(shell):
+    # 130 also follows a Ctrl+Break or a second Ctrl+C on an idle worker (Windows Sandbox drill).
+    message = ps(shell, "Get-ExitMessage -Code 130 | ConvertTo-Json")
+    assert "If a shot was in progress" in message and "The unfinished shot" not in message
+
+
+def test_start_hands_ctrl_c_to_the_worker_once_it_runs():
+    # Before the worker starts, a Ctrl+C (say, during the model download) must still stop start.ps1; after, the
+    # window must keep reading the worker's lines (worker/tests/test_windows_console.py tests the handler itself).
+    started = START.index("[System.Diagnostics.Process]::Start($psi)")
+    registered = START.index("Register-FleetCtrlHandler")
+    assert started < registered < START.index("Read-WorkerOutput -Process")
+    assert START.count("Register-FleetCtrlHandler") == 2  # the call and the comment in finally
+
+
+@needs_ps
+def test_the_ctrl_handler_is_a_no_op_off_windows(shell):
+    # CI's Ubuntu runners: no kernel32, so no Add-Type of it either.
+    if sys.platform == "win32":
+        pytest.skip("Windows registers it for real: worker/tests/test_windows_console.py")
+    assert ps(shell, "Register-FleetCtrlHandler | ConvertTo-Json") is False
 
 
 def module_function(name):

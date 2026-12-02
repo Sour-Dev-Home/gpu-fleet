@@ -1,6 +1,6 @@
 [project]
 name = "fleet-worker"
-version = "0.0.6"
+version = "0.0.7"
 description = "Fleet worker: leases jobs from the broker, runs them, uploads content-addressed results"
 readme = "README.md"
 license = "GPL-3.0-or-later"
