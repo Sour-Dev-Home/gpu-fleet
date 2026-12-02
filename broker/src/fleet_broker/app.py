@@ -554,7 +554,13 @@ def create_app(
             # walk every job toward the dead-letter limit.
             bucket.check()
         claim = s.claim(
-            clock(), ttl_seconds, who.clearance, want.capabilities, want.models, leased_by=who.name
+            clock(),
+            ttl_seconds,
+            who.clearance,
+            want.capabilities,
+            want.models,
+            leased_by=who.name,
+            max_leases=who.max_leases,
         )
         if claim is None:
             return Response(status_code=204)
