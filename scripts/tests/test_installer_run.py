@@ -231,6 +231,6 @@ def test_uninstall_checks_the_target_before_deleting():
     )
     assert "Stop-PrivateOllama -Root $root" in UNINSTALL and "Remove-FleetShortcuts" in UNINSTALL
     # The process's own current directory (the shortcut starts it in app\) would keep that folder.
-    assert UNINSTALL.index("[Environment]::CurrentDirectory") < UNINSTALL.index(
+    assert UNINSTALL.index("[Environment]::CurrentDirectory = $env:TEMP") < UNINSTALL.index(
         "Remove-Item -LiteralPath $root"
     )
