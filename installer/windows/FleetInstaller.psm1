@@ -266,6 +266,36 @@ function Stop-PrivateOllama {
         Stop-Process -Force -ErrorAction SilentlyContinue
 }
 
+function Register-FleetCtrlHandler {
+    # Call right after the worker starts. Ctrl+C and Ctrl+Break reach every process on the console: the worker
+    # handles its own copy (once: finish the shot; twice or Break: exit now). Without this, PowerShell's copy stops
+    # start.ps1's read loop at once, so the worker's "finishing" lines and the second Ctrl+C go unseen, and
+    # Ctrl+Break opens PowerShell's debugger (both found in the Windows Sandbox drill). Windows calls a process's
+    # handlers newest first and stops at one returning true, so this one, registered last, keeps PowerShell
+    # running; the worker's copy is untouched (each process gets its own). Closing the window still ends
+    # everything. Not before the worker: a Ctrl+C during the model download must still stop this script.
+    # True when registered; false off Windows.
+    if ([Environment]::OSVersion.Platform -ne 'Win32NT') { return $false }
+    if (-not ('FleetConsoleCtrl' -as [type])) {
+        Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class FleetConsoleCtrl {
+    delegate bool HandlerRoutine(uint ctrlType);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool SetConsoleCtrlHandler(HandlerRoutine handler, bool add);
+    static HandlerRoutine handler;  // a field: the delegate must outlive the call, or the GC frees it
+    public static bool Register() {
+        if (handler != null) { return true; }
+        handler = ctrlType => ctrlType <= 1;  // CTRL_C_EVENT (0), CTRL_BREAK_EVENT (1); not close or logoff
+        return SetConsoleCtrlHandler(handler, true);
+    }
+}
+'@
+    }
+    return [FleetConsoleCtrl]::Register()
+}
+
 function Enter-FleetLock {
     # One Fleet window, installer or uninstaller at a time for this Windows user. The held mutex, or $null.
     $created = $false
@@ -363,7 +393,7 @@ function Get-ExitMessage {
         0 { return 'Stopped: no work for 20 minutes, or you pressed Ctrl+C. Start it again any time.' }
         3 { return "Stopped after 3 jobs in a row failed: something is wrong on this PC or in the fleet. Please send the maintainer this log: $LogPath" }
         4 { return 'This invite is no longer valid; ask for a new one.' }
-        130 { return 'Stopped now. The unfinished shot goes back to the queue in about a minute.' }
+        130 { return 'Stopped now. If a shot was in progress, it goes back to the queue in about a minute.' }
         default { return "The worker stopped with an error (code $Code). Please send the maintainer this log: $LogPath" }
     }
 }

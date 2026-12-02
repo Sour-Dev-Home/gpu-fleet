@@ -94,7 +94,45 @@ starts clean.
 **Model updates.** The model is pulled by tag, and `start.ps1` does not pull again a tag it already has. If upstream
 re-publishes the tag, or `models.lock` moves to another model, the contributor must uninstall and reinstall.
 
-**Last drilled.** Never; the Windows Sandbox run (ADR 0044, "Still to check") comes first.
+**Last drilled.** Never with a real contributor. The installer itself: see "Testing the installer in Windows
+Sandbox" below.
+
+## Testing the installer in Windows Sandbox
+
+**When.** Before the first invite of a new worker release, or after any change to `installer/windows/`. First run
+`uv run --directory worker pytest tests/test_windows_console.py` on a Windows PC: CI runs on Ubuntu, where these
+real-console Ctrl+C tests are skipped. Windows
+Sandbox is a disposable Windows VM (wiped on close): it shows what a stranger's clean PC does with the zip, which
+unit tests on a developer PC cannot (no Python, no Ollama, no settings of yours).
+
+**Steps.**
+1. Once per PC: `dism /online /enable-feature /featurename:Containers-DisposableClientVM /all` in an admin
+   terminal, then reboot (Windows 10/11 Pro; `Enable-WindowsOptionalFeature` fails with "Class not registered" in
+   pwsh 7).
+2. A throwaway contributor `sandbox`: "Adding a contributor" steps 2-4, with `-BrokerUrl` read from
+   `gcloud run services describe fleet-broker --region us-central1 --format='value(status.url)'` for both the
+   invite and the zip. The registry entry is `open` only with `"max_leases": 1`.
+3. A `.wsb` file: networking on, vGPU off, 6144 MB, and one writable mapped folder holding the zip and the invite.
+   Writable: the installer deletes the invite after importing it.
+4. Queue 5 open smoke jobs for the Sandbox's tiny model: `fleet-enqueue --demo 5 --data-class open --prompt-version
+   smoke-v1 --model qwen3:0.6b --batch sandbox-drill --upload-inputs <bucket>` with the **cloud** admin token
+   (`FLEET_CLOUD_ADMIN_TOKEN` in the vault; `FLEET_ADMIN_TOKEN` is the local stack's and gets a 401).
+5. In the Sandbox: extract the zip, move the invite next to `install.cmd`, run `install.cmd -TestMode` from a
+   Command Prompt (`-TestMode`: no GPU check, the smoke runner on `qwen3:0.6b`). Then start with
+   `powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%LOCALAPPDATA%\FleetWorker\app\start.ps1" -TestMode`.
+6. The checks: no `.fleetinvite` left; `dir %USERPROFILE%\.local\bin` and `reg query HKCU\Software\Python` find
+   nothing; 5 jobs done; Ctrl+C once shows "Finishing the shot in hand" within a second and stops; Ctrl+C twice,
+   and Ctrl+Break, print "Stopped now"; `tasklist /fi "imagename eq ollama.exe"` finds none after each stop. Then a
+   junction trap: `mklink /J "%LOCALAPPDATA%\FleetWorker\logs\trap" "%USERPROFILE%\canary"` (with a file in
+   `canary`), "Fleet - uninstall" from the Start menu: FleetWorker is gone and the canary file is not.
+7. Revoke `sandbox` ("Revoking a contributor"), and clear the `REGISTRY_ROLLED_AT` drift with a reviewed plan.
+
+**Last drilled.** 2026-12-02 with worker 0.0.6: passed for install (every pin, invite deleted, nothing outside
+`FleetWorker`), 5/5 jobs on the live broker (2.6 s cold, then 0.7 s), Ollama stopped after every exit, and an
+uninstall that did not follow the junction. Failed on Ctrl+C: an idle worker took up to a minute to notice it, the
+window never showed "Finishing the shot", and Ctrl+Break opened PowerShell's debugger. Fixed in worker 0.0.7
+(`Stopper.sleep` waits in 0.5 s slices; `Register-FleetCtrlHandler`); `worker/tests/test_windows_console.py` now
+sends real console events on Windows. Not yet run: a re-drill on 0.0.7, which also covers stderr on 5.1.
 
 ## Revoking a contributor
 

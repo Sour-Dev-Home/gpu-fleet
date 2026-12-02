@@ -230,6 +230,31 @@ def test_sigterm_twice_still_finishes_the_job():
     assert exits == [] and stopper.should_stop()
 
 
+def test_sleep_waits_in_short_slices_so_a_windows_ctrl_c_is_seen():
+    # On Windows a signal handler runs only between Python bytecodes, and Event.wait does not return for one:
+    # a single 60 s wait left an idle worker deaf to Ctrl+C for up to a minute (Windows Sandbox drill).
+    timeouts = []
+
+    class Recording(threading.Event):
+        def wait(self, timeout=None):
+            timeouts.append(timeout)
+            return super().wait(timeout)  # never set: waits the slice out
+
+    stopper = Stopper()
+    stopper.event = Recording()
+    stopper.sleep(1.2)
+    assert len(timeouts) >= 3 and max(timeouts) <= cli.STOP_CHECK_SECONDS == 0.5
+    assert sum(timeouts) == pytest.approx(1.2, abs=0.2)  # the whole sleep, not one slice
+
+
+def test_sleep_ends_at_once_when_stopped():
+    stopper = Stopper()
+    stopper.handle(signal.SIGTERM)
+    started = time.monotonic()
+    stopper.sleep(30)
+    assert time.monotonic() - started < 0.2
+
+
 def test_sigbreak_exits_at_once(monkeypatch):
     monkeypatch.setattr(signal, "SIGBREAK", 21, raising=False)  # Windows' value
     exits = []

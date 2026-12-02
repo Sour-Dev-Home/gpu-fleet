@@ -102,6 +102,9 @@ function Invoke-FleetSession {
     $psi.EnvironmentVariables['FLEET_WORKER_TOKEN'] = Unprotect-FleetToken -Path (Join-Path $root 'token.dpapi')
     $script:worker = [System.Diagnostics.Process]::Start($psi)
     $psi.EnvironmentVariables.Remove('FLEET_WORKER_TOKEN')
+    # From here Ctrl+C belongs to the worker: this window keeps showing its lines until it exits.
+    # Best effort: without it (Add-Type refused, say) Fleet still runs, with the old Ctrl+C behaviour.
+    try { [void](Register-FleetCtrlHandler) } catch { }
     $script:errors = $script:worker.StandardError.ReadToEndAsync()  # in the background, or a full pipe stalls the worker
     Read-WorkerOutput -Process $script:worker -State $script:state -Log $script:log
     return $null
@@ -113,7 +116,8 @@ try {
 } catch {
     $message = "Something went wrong: $($_.Exception.Message) The logs are in $root\logs."
 } finally {
-    # Ctrl+C lands here too. The worker got the same Ctrl+C and is finishing its shot: keep showing its lines.
+    # Reached early by a throw, or by a Ctrl+C before the worker started (after, Register-FleetCtrlHandler keeps
+    # the read loop going). A worker that is still running: keep showing its lines until it exits.
     # Its own try: a throw here must not skip stopping Ollama and releasing the lock below.
     if ($null -ne $script:worker) {
         try {

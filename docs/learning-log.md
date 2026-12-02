@@ -549,3 +549,34 @@ burned-in subtitles, cut into 89 shots. Phase 9 stays open: the pass 2 dry run a
 - Pass 2 dry run by hand: pending.
 - Broker shot numbers are 0-based (`enqueue` uses `f.position`) while the local cut manifest is 001-based. Settle which
   one is the contract before pass 2 reads both.
+
+## Contributor mode: the Windows Sandbox drill and the Ctrl+C fix (2026-12-02)
+
+The installer (ADR 0044, PR #94) ran end to end in Windows Sandbox, a disposable Windows VM, with a throwaway `open`,
+one-lease invite against the live broker. Safety held; the Ctrl+C experience did not.
+
+**Built:**
+- Worker 0.0.7: `Stopper.sleep` waits in 0.5 s slices.
+- `Register-FleetCtrlHandler` in the installer module: once the worker runs, start.ps1's own copy of Ctrl+C and
+  Ctrl+Break is swallowed, so the window keeps showing the worker's lines; the worker still gets its copy.
+- `worker/tests/test_windows_console.py`: real console events in a hidden console (Windows only), through the real
+  `Stopper` and the real module function. A runbook section for the Sandbox drill.
+
+**Learned:**
+- On Windows, CPython runs a signal handler only between bytecodes, and `Event.wait` does not return for a signal: a
+  60 s backoff wait left an idle worker deaf to Ctrl+C for up to 60 s. Linux CI never sees it.
+- A console Ctrl+C goes to every process attached to the console. Console *input mode* (`TreatControlCAsInput`) is
+  shared by all of them, so it would have silenced the worker too; a control *handler* (`SetConsoleCtrlHandler`) is
+  per process, called newest first, and returning true ends the chain in that process only.
+- A process started in a new process group inherits "ignore Ctrl+C", and so do its children: a test runner launched
+  that way must clear it before starting what it tests, or the test proves nothing.
+- Ctrl+Break in Windows PowerShell running a script opens its debugger; a contributor would have landed at `[DBG]`.
+
+**Numbers:**
+- Install in the VM: 4 pinned downloads (Ollama 1.6 GB in 3 min 34 s at about 7.6 MB/s), every hash matched.
+- 5 of 5 smoke jobs: 2.6 s cold, then 0.7-0.8 s each on the VM's CPU.
+- Ctrl+C to "stopping": up to 60 s before (observed 3 s to over 20 s); at most 0.5 s after (about 0.1 s in the spike:
+  sent at 5.0 s, seen at 5.1 s).
+- Mutation checks: 5 of 5 caught (one long wait; handler off; Break not handled; start.ps1 not registering; old
+  exit text).
+- Cost: $0.
