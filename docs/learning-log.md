@@ -571,6 +571,12 @@ one-lease invite against the live broker. Safety held; the Ctrl+C experience did
 - A process started in a new process group inherits "ignore Ctrl+C", and so do its children: a test runner launched
   that way must clear it before starting what it tests, or the test proves nothing.
 - Ctrl+Break in Windows PowerShell running a script opens its debugger; a contributor would have landed at `[DBG]`.
+- The re-drill on 0.0.7 "failed" twice more, and three theories in a row were wrong (the model download, the handler,
+  the console encoding), each built on a single run. The cause was Windows itself: with text selected in a console
+  window, Ctrl+C copies it instead of stopping anything, and the maintainer had been copying output to paste. A
+  fresh window, touched only on its title bar, passed 3/3. Lessons: repeat a surprising result before bisecting on
+  it, and list how a person's hands differ from the test's (a test's `GenerateConsoleCtrlEvent` is not a keypress;
+  injecting the key with `WriteConsoleInput` is not one either: it never becomes a signal).
 
 **Numbers:**
 - Install in the VM: 4 pinned downloads (Ollama 1.6 GB in 3 min 34 s at about 7.6 MB/s), every hash matched.
