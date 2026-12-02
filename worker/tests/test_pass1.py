@@ -21,7 +21,7 @@ from fleet_worker.protocol import Job
 from fleet_worker.smoke import ModelServerUnavailable
 from videos import jpeg_size, make_mp4
 
-MODEL = "qwen3-vl:8b"
+MODEL = "qwen3-vl:8b-instruct"
 DIGEST = "ab" * 32
 JOB = Job("j1", "c" * 64, MODEL, "pass1-v2")
 CFG = pass1.VERSIONS["pass1-v2"]
@@ -464,6 +464,33 @@ def test_an_answer_cut_off_by_the_length_limit_fails_without_a_repair(shot):
     assert len(ollama.requests) == 1  # a repair would only overflow again
 
 
+def thinking_stream(chars: int) -> httpx.Response:
+    lines = [
+        json.dumps(
+            {"message": {"role": "assistant", "content": "", "thinking": "x" * n}, "done": False}
+        )
+        for n in (chars - 10, 10)
+    ]
+    done = {"message": {"content": ""}, "done": True, "done_reason": "length"}
+    return httpx.Response(200, content="\n".join([*lines, json.dumps(done)]).encode())
+
+
+def test_a_cut_off_after_thinking_says_the_budget_went_to_reasoning(shot):
+    ollama = FakeOllama(thinking_stream(8852))
+    with pytest.raises(JobFailed) as e:
+        run(shot, ollama)
+    assert e.value.reason == "bad_output" and e.value.retryable is True
+    assert "reasoning (8852 chars)" in e.value.detail and "non-thinking model" in e.value.detail
+    assert len(ollama.requests) == 1
+
+
+def test_a_cut_off_without_thinking_keeps_the_plain_message(shot):
+    ollama = FakeOllama(chat_stream(json.dumps(GOOD), extra={"done_reason": "length"}))
+    with pytest.raises(JobFailed) as e:
+        run(shot, ollama)
+    assert e.value.detail == "output cut off (done_reason=length)"
+
+
 def test_a_repair_that_ends_on_the_length_limit_fails_even_if_it_parses(shot):
     bad = json.dumps({**GOOD, "confidence": "nope"})
     ollama = FakeOllama(bad, chat_stream(json.dumps(GOOD), extra={"done_reason": "length"}))
@@ -733,11 +760,19 @@ def test_a_sweep_that_is_denied_never_crashes_the_worker(tmp_root, monkeypatch):
 # --- startup: Q155 ---
 
 
-def tags(*models: dict) -> httpx.Client:
-    return httpx.Client(
-        base_url="http://model",
-        transport=httpx.MockTransport(lambda r: httpx.Response(200, json={"models": list(models)})),
-    )
+def tags(*models: dict, show=None) -> httpx.Client:
+    """A fake Ollama: /api/tags lists `models`; /api/show answers `show` (a dict, an httpx.Response,
+    or None for a body without a capabilities field)."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/show":
+            assert request.method == "POST" and json.loads(request.content)["model"]
+            if isinstance(show, httpx.Response):
+                return show
+            return httpx.Response(200, json=show if show is not None else {"details": {}})
+        return httpx.Response(200, json={"models": list(models)})
+
+    return httpx.Client(base_url="http://model", transport=httpx.MockTransport(handler))
 
 
 def entry(name=MODEL, digest=DIGEST, quant="Q4_K_M") -> dict:
@@ -766,8 +801,38 @@ def test_a_digest_mismatch_refuses_with_both_digests_in_the_message():
 
 
 def test_a_missing_model_refuses_and_says_how_to_pull_it():
-    with pytest.raises(ModelServerUnavailable, match="ollama pull qwen3-vl:8b"):
+    with pytest.raises(ModelServerUnavailable, match="ollama pull qwen3-vl:8b-instruct"):
         pass1.check_models(tags(entry(name="other:1b")), {MODEL: DIGEST})
+
+
+def test_a_thinking_edition_is_refused_with_the_instruct_name_and_pull_command():
+    caps = {"capabilities": ["completion", "vision", "tools", "thinking"]}
+    with pytest.raises(ModelServerUnavailable) as e:
+        pass1.check_models(tags(entry(), show=caps), {MODEL: DIGEST})
+    msg = str(e.value)
+    assert "thinking" in msg and "Instruct" in msg and f"ollama pull {MODEL}" in msg
+
+
+def test_a_model_without_the_thinking_capability_is_accepted():
+    caps = {"capabilities": ["completion", "vision", "tools"]}
+    assert pass1.check_models(tags(entry(), show=caps), {MODEL: DIGEST}) == {MODEL: DIGEST}
+
+
+@pytest.mark.parametrize(
+    "show",
+    [
+        httpx.Response(404, json={"error": "not found"}),  # an Ollama too old for capabilities
+        httpx.Response(200, json={"details": {}}),  # no capabilities field
+        httpx.Response(200, content=b"not json"),
+        httpx.Response(
+            200, json={"capabilities": "thinking"}
+        ),  # not a list: unknown, not a substring match
+    ],
+)
+def test_an_unknown_capability_list_is_allowed_but_logged(show, caplog):
+    caplog.set_level(logging.WARNING)
+    assert pass1.check_models(tags(entry(), show=show), {MODEL: DIGEST}) == {MODEL: DIGEST}
+    assert "capabilit" in caplog.text
 
 
 def test_an_unreachable_model_server_refuses():

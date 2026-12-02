@@ -224,9 +224,10 @@ def test_the_runner_is_a_choice_and_smoke_stays_the_default():
 
 def test_pass1_pulls_the_model_pinned_in_models_lock_and_the_worker_checks_its_digest():
     last = CODE[-1]
-    assert "qwen3-vl:8b" in last
     lock = json.loads((ROOT / "worker/src/fleet_worker/models.lock").read_text(encoding="utf-8"))
-    assert "qwen3-vl:8b" in lock  # the notebook's name is the lock's name
+    (name,) = lock  # the notebook's name is the lock's name, exactly (not a prefix of it)
+    assert name == "qwen3-vl:8b-instruct"
+    assert f'pull_model = "{name}"' in last
 
 
 def test_footage_never_touches_drive_and_the_notebook_says_so():

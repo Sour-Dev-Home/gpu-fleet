@@ -189,15 +189,17 @@ worker), or "..., lease expired" for a job whose worker crashed without a word. 
 ## Running a pass 1 batch
 
 **When.** You have cut one cutscene into shot clips (`scripts/cut-clip.ps1`) and want the pass 1 descriptions (ADR 0039).
-Footage goes only to `pc` and `colab2`; nothing else is cleared for it. Both need worker 0.0.4 or later: 0.0.3 runs only
-the `pass1-v1` draft, so it never claims a `pass1-v2` job, and the job sits as unclaimable.
+Footage goes only to `pc` and `colab2`; nothing else is cleared for it. Both need worker 0.0.5 or later and the model
+`qwen3-vl:8b-instruct` pulled (`ollama pull qwen3-vl:8b-instruct`; the Colab notebook pulls it): 0.0.3 runs only the
+`pass1-v1` draft, and 0.0.4 pins the Thinking edition `qwen3-vl:8b` (ADR 0042), so neither claims a
+`qwen3-vl:8b-instruct` / `pass1-v2` job, and the job sits as unclaimable.
 
 **Steps.**
 1. Check the clips: one mp4 per shot, in shot order in the file list (the position becomes `shot`), each under 200 MB.
    Name the scene with a counter id (`ch1-s007`), never a title; the batch the same way (`ch1-s007-pass1`).
 2. Enqueue with your own AWS login (the clips are uploaded to the inputs bucket under `inputs/footage/`, which expires after
    14 days; set `FLEET_INPUTS_BUCKET` or pass `--upload-inputs BUCKET`), and the admin token from the vault:
-   `fleet-enqueue --files clips/s007-01.mp4 clips/s007-02.mp4 ... --model qwen3-vl:8b --prompt-version pass1-v2 --data-class footage --batch ch1-s007-pass1 --scene ch1-s007`.
+   `fleet-enqueue --files clips/s007-01.mp4 clips/s007-02.mp4 ... --model qwen3-vl:8b-instruct --prompt-version pass1-v2 --data-class footage --batch ch1-s007-pass1 --scene ch1-s007`.
    The order of `--files` is the shot order. Job ids are `<batch>-<16 hex of a hash of the clip, model and prompt version>`, never
    the file name, so keep your own list of which clip is which shot. Jobs enqueued before this id scheme have other ids:
    cancel them before enqueueing the same clips again, or the shot runs twice. Enqueue again after the 14 days: the clips are uploaded again, finished

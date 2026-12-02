@@ -233,6 +233,11 @@ checked by mutation testing.
   [0040](adr/0040-final-pass-1-prompt.md)
 - **Where do a shot's scene and order live?** Chosen: optional `scene` (a counter id such as `ch1-s007`, never a title)
   and `shot` columns, outside the result key; a job's first enqueue keeps them. Pass 1 is order-free; first appearance, ordering and names belong to pass 2 (Q158). [0039](adr/0039-pass-1-footage-jobs.md)
+- **Which model runs pass 1?** Chosen: `qwen3-vl:8b-instruct`, pinned by digest; the worker refuses to start on a model
+  whose `/api/show` capabilities list `thinking`. Ollama's `qwen3-vl:8b` is the Thinking edition and ignores
+  `"think": false`: on 28 real shots 11 were cut off with the token budget spent on reasoning, while Instruct finished
+  28 of 28 at a mean of 8.3 s (Q166). Rejected: raising `num_predict` (every shot pays for reasoning). Supersedes the
+  model line of Q155. [0042](adr/0042-pass-1-instruct-model.md)
 
 ## Observability
 

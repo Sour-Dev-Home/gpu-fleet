@@ -17,7 +17,7 @@ def result_key(
     """Return the content address (64 lowercase hex chars) for a job's result.
 
     input_sha256: hex SHA-256 of the job's input bytes (e.g. a clip or a transcript).
-    model: model identifier, e.g. "qwen3-vl:8b".
+    model: model identifier, e.g. "qwen3-vl:8b-instruct".
     prompt_version: version label of the prompt template, e.g. "describe-v3".
     context_sha256: hex SHA-256 of any other text the prompt includes (e.g. Metaphor's
         story bible and earlier descriptions in pass 2), or None when there is none

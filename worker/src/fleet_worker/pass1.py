@@ -332,6 +332,9 @@ class Answer:
     text: str
     done_reason: str | None  # Ollama's: "stop" is a finished answer, "length" a cut-off one
     prompt_tokens: int | None  # prompt_eval_count: how many prompt tokens the model read
+    thinking_chars: int = (
+        0  # message.thinking streamed: reasoning a Thinking edition spent tokens on
+    )
 
 
 def _unreadable() -> JobFailed:
@@ -350,6 +353,7 @@ def _chat(
         raise JobFailed("timeout", "time limit", retryable=True)
     parts: list[str] = []
     final: dict = {}
+    thinking_chars = 0
     try:
         with client.stream("POST", "/api/chat", json=body) as r:
             if r.status_code != 200:
@@ -370,6 +374,9 @@ def _chat(
                 if not isinstance(content, str):
                     raise _unreadable()
                 parts.append(content)
+                thought = message.get("thinking")
+                if isinstance(thought, str):
+                    thinking_chars += len(thought)
                 keepalive()
                 if expired():
                     raise JobFailed("timeout", "time limit", retryable=True)
@@ -385,6 +392,7 @@ def _chat(
         "".join(parts),
         reason if isinstance(reason, str) else None,
         tokens if isinstance(tokens, int) and not isinstance(tokens, bool) else None,
+        thinking_chars,
     )
 
 
@@ -397,6 +405,19 @@ def _problems(text: str) -> tuple[Any, list[str]]:
 
 
 # --- startup check (Q155) ---
+
+
+def _capabilities(client: httpx.Client, name: str) -> list | None:
+    """The capabilities Ollama's /api/show lists for a model; None when it cannot be learned (an
+    older Ollama, an error, a body of another shape): the caller allows and logs."""
+    try:
+        # A short timeout: the model client waits minutes for answers, and a hung /api/show must
+        # not hold up startup for that long (it then counts as unknown).
+        caps = client.post("/api/show", json={"model": name}, timeout=10).raise_for_status().json()
+        caps = caps.get("capabilities") if isinstance(caps, dict) else None
+    except (httpx.HTTPError, ValueError):
+        return None
+    return caps if isinstance(caps, list) else None
 
 
 def check_models(client: httpx.Client, lock: Mapping[str, str]) -> dict[str, str]:
@@ -421,6 +442,18 @@ def check_models(client: httpx.Client, lock: Mapping[str, str]) -> dict[str, str
                 f"but models.lock pins {wanted[:12]}: a different build would give results the "
                 "cache cannot tell apart. Pull the pinned build, or update models.lock in a new "
                 "prompt version."
+            )
+        caps = _capabilities(client, name)
+        if caps is None:
+            log.warning(
+                "model %s: Ollama reported no capabilities list; not checking for thinking", name
+            )
+        elif "thinking" in caps:
+            raise ModelServerUnavailable(
+                f"fleet-worker: model {name!r} is a Thinking edition (capabilities: "
+                f"{', '.join(map(str, caps))}): it spends the token budget on reasoning and cuts "
+                "off the JSON. Pin the Instruct edition in models.lock instead "
+                "(Qwen3-VL: `ollama pull qwen3-vl:8b-instruct`)"
             )
         quant = (have[name].get("details") or {}).get("quantization_level", "unknown")
         log.info("model %s digest %s quantization %s", name, got[:12], quant)
@@ -498,7 +531,7 @@ def make_pass1(
                 "model": job.model,  # the job's model: the Result key names it
                 "messages": [{"role": "user", "content": text, "images": images}],
                 "stream": True,
-                "think": False,  # qwen3 would otherwise spend the tokens on hidden reasoning
+                "think": False,  # a Thinking edition ignores this; check_models refuses those (ADR 0042)
                 "format": schema,  # structured outputs
                 "options": cfg.options,
             }
@@ -507,7 +540,13 @@ def make_pass1(
             # Ollama silently drops the oldest messages (the images), and the model then invents
             # a description that can pass the schema. Such an answer must never become a result.
             if answer.done_reason == "length":
-                raise JobFailed("bad_output", "output cut off (done_reason=length)", retryable=True)
+                detail = "output cut off (done_reason=length)"
+                if answer.thinking_chars:
+                    detail = (
+                        f"output cut off: the model spent its budget reasoning "
+                        f"({answer.thinking_chars} chars); use a non-thinking model"
+                    )
+                raise JobFailed("bad_output", detail, retryable=True)
             if answer.prompt_tokens is None or answer.prompt_tokens < floor:
                 raise JobFailed(
                     "model_error",
