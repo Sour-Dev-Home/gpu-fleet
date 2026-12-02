@@ -1,5 +1,5 @@
 import pytest
-from fleet_broker.ratelimit import TokenBucket, retry_after
+from fleet_broker.ratelimit import PerTokenBuckets, TokenBucket, retry_after
 
 
 class Clock:
@@ -44,3 +44,12 @@ def test_the_wait_is_until_the_next_token():
 def test_nonsense_limits_are_refused(rate, burst):
     with pytest.raises(ValueError):
         TokenBucket(rate, burst, Clock())
+
+
+def test_per_token_buckets_are_independent_and_unknown_names_are_refused():
+    now = [0.0]
+    buckets = PerTokenBuckets(["a", "b"], rate=1, burst=1, clock=lambda: now[0])
+    assert buckets.take("a") == 0 and buckets.take("a") > 0
+    assert buckets.take("b") == 0  # a's empty bucket is not b's
+    with pytest.raises(KeyError):
+        buckets.take("stranger")

@@ -382,3 +382,10 @@ def test_a_non_ascii_legacy_worker_token_stops_startup(db_url, kw):
     kw = {"worker_token": WORKER, **kw}
     with pytest.raises(ValueError, match="ASCII"):
         create_app(db_url, kw.pop("worker_token"), ADMIN, ALL, **kw)
+
+
+def test_each_token_has_its_own_rate_bucket(db_url):
+    # ADR 0044, docs/security.md: one token hot-looping on /lease empties only its own bucket.
+    app = make(db_url, worker_burst=2, clock=lambda: 1_800_000_000.0)
+    assert [lease(app, PC).status_code for _ in range(3)] == [204, 204, 429]
+    assert lease(app, COLAB).status_code == 204
