@@ -43,9 +43,14 @@ function gh {
 function git {
   Add-CallLog 'git' $args
   $global:LASTEXITCODE = 0
+  if ($args -contains 'rev-parse') {
+    if ($env:FAKE_COMMIT) { $env:FAKE_COMMIT } else { $global:LASTEXITCODE = 128 }
+    return
+  }
   $i = [array]::IndexOf($args, '-o'); Copy-Item -LiteralPath $env:FAKE_SRC_ZIP -Destination $args[$i + 1]
 }
 """
+COMMIT = "9" * 40
 
 
 def build(
@@ -57,6 +62,7 @@ def build(
     attest_exit=0,
     sha_file=None,
     tag_files=None,
+    commit=COMMIT,
 ):
     """Runs the script with gh and git stand-ins. `tag_files` replaces files of the tag's installer/windows."""
     tag_files = tag_files or {}
@@ -85,6 +91,7 @@ def build(
         "FAKE_ATTEST_EXIT": str(attest_exit),
         "FAKE_CALLED": str(tmp_path / "called"),
         "FAKE_LOG": str(tmp_path / "calls.jsonl"),
+        "FAKE_COMMIT": commit,  # what the local tag points at; "" when there is no such tag
     }
     args = f"-Version {version} -BrokerUrl {broker} -ResultsHost {results} -OutDir '{out}'"
     proc = subprocess.run(
@@ -128,10 +135,7 @@ def test_builds_a_zip_with_the_release_values_filled_in(tmp_path):
     assert last == f"{hashlib.sha256(zip_path.read_bytes()).hexdigest()}  {zip_path.name}"
 
     # The release, the attestation and the installer files all come from the same tag in the same repository.
-    calls = [
-        json.loads(line)
-        for line in (tmp_path / "calls.jsonl").read_text(encoding="utf-8-sig").splitlines()
-    ]
+    calls = logged_calls(tmp_path)
     download = next(c for c in calls if c[:3] == ["gh", "release", "download"])
     assert download[3] == "worker-v0.0.6" and after(download, "-R") == "owner/repo"
     verify = next(c for c in calls if c[:3] == ["gh", "attestation", "verify"])
@@ -139,12 +143,31 @@ def test_builds_a_zip_with_the_release_values_filled_in(tmp_path):
         Path(verify[3]) == Path(after(download, "-D")) / WHEEL
         and after(verify, "-R") == "owner/repo"
     )
+    # The attestation must name this tag and the commit the local tag points at, and the files come from that
+    # commit: a local tag moved elsewhere fails the verify instead of shipping other installer files.
+    rev_parse = next(c for c in calls if c[0] == "git" and "rev-parse" in c)
+    assert Path(after(rev_parse, "-C")) == ROOT and rev_parse[-1] == "worker-v0.0.6^{commit}"
+    assert after(verify, "--source-ref") == "refs/tags/worker-v0.0.6"
+    assert after(verify, "--source-digest") == COMMIT
+    assert calls.index(rev_parse) < calls.index(verify)
     archive = next(c for c in calls if c[0] == "git" and "archive" in c)
     assert Path(after(archive, "-C")) == ROOT
-    assert archive[-3:] == [
-        "worker-v0.0.6",
-        "installer/windows",
-        "notebooks/requirements-colab.txt",
+    assert archive[-3:] == [COMMIT, "installer/windows", "notebooks/requirements-colab.txt"]
+
+
+def logged_calls(tmp_path):
+    log = tmp_path / "calls.jsonl"
+    if not log.exists():
+        return []
+    return [json.loads(line) for line in log.read_text(encoding="utf-8-sig").splitlines()]
+
+
+def test_a_tag_missing_here_ships_nothing_and_verifies_nothing(tmp_path):
+    proc, zip_path, _ = build(tmp_path, commit="")
+    assert proc.returncode != 0 and not zip_path.exists()
+    assert "worker-v0.0.6 is not a tag here" in proc.stderr
+    assert not [
+        c for c in logged_calls(tmp_path) if c[:2] == ["gh", "attestation"] or "archive" in c
     ]
 
 

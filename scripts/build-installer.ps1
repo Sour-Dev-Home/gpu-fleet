@@ -4,9 +4,10 @@ Builds the contributor installer zip for one worker release (ADR 0044; docs/runb
   ./scripts/build-installer.ps1 -Version 0.0.6 -BrokerUrl https://<broker host> -ResultsHost <bucket>.s3.amazonaws.com
 
 1. Downloads the worker-v<Version> release wheel and its .sha256, checks the wheel with gh attestation verify
-   (built by release-worker.yml from that tag on main, ADR 0030) and against the .sha256 file.
-2. Takes installer/windows and notebooks/requirements-colab.txt from the tag itself (git archive), so the zip
-   installs exactly that release.
+   (built by release-worker.yml from that tag on main, ADR 0030; the attested ref must be that tag and the attested
+   commit the local tag's) and against the .sha256 file.
+2. Takes installer/windows and notebooks/requirements-colab.txt from that attested commit (git archive), so the
+   zip installs exactly that release.
 3. Writes the version, the broker URL, the results host and the wheel's name and SHA-256 into pins.json (uv and
    Ollama are pinned in the committed file), refuses if anything is still unpinned, zips it all into
    <OutDir>/fleet-installer-<Version>.zip and prints the zip's SHA-256.
@@ -44,14 +45,18 @@ try {
   if ($LASTEXITCODE -ne 0) { throw "gh release download $tag failed" }
   $wheel = Join-Path $release $wheelName
   if (-not (Test-Path -LiteralPath $wheel)) { throw "$tag has no $wheelName" }
-  gh attestation verify $wheel -R $repo
-  if ($LASTEXITCODE -ne 0) { throw "gh attestation verify refused ${wheelName}: do not ship it" }
+  # The local tag's commit must be the one the attestation names (built from refs/tags/$tag at that commit): the
+  # installer files below come from this commit, not from whatever the local tag points at.
+  $commit = git -C $repoRoot rev-parse --verify --end-of-options "$tag^{commit}"
+  if ($LASTEXITCODE -ne 0 -or [string]$commit -cnotmatch '^[0-9a-f]{40}\z') { throw "$tag is not a tag here (git fetch --tags first?)" }
+  gh attestation verify $wheel -R $repo --source-ref "refs/tags/$tag" --source-digest $commit
+  if ($LASTEXITCODE -ne 0) { throw "gh attestation verify refused ${wheelName} for $tag at ${commit}: do not ship it" }
   $sha = (Get-FileHash -LiteralPath $wheel -Algorithm SHA256).Hash.ToLowerInvariant()
   $listed = ((Get-Content -LiteralPath "$wheel.sha256" -Raw).Trim() -split '\s+')[0]
   if ($sha -cne $listed) { throw "$wheelName differs from its .sha256 file" }
 
   $src = Join-Path $work 'src.zip'
-  git -C $repoRoot archive --format=zip -o $src $tag installer/windows notebooks/requirements-colab.txt
+  git -C $repoRoot archive --format=zip -o $src $commit installer/windows notebooks/requirements-colab.txt
   if ($LASTEXITCODE -ne 0) { throw "git archive $tag failed (git fetch --tags first?)" }
   $tree = Join-Path $work 'tree'
   Expand-Archive -LiteralPath $src -DestinationPath $tree
