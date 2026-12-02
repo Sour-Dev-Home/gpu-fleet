@@ -459,7 +459,8 @@ phase 9.
 ## Phase 9 (in progress): a progress view, then pass 1 footage jobs (2026-11-30 to 2026-12-01)
 
 The phase is split in three (Q140): 9a the progress view, 9b the fleet side of Metaphor #1013's pass 1, 9c the full
-run. 9a and 9b are built and deployed; the chapter 1 trial and 9c are still ahead, so the checkpoint is not done yet.
+run. 9a and 9b are built and deployed; the chapter 1 trial ran on 2026-12-01 (see "Phase 9b trial" below); its pass 2 dry run and 9c are still ahead,
+so the checkpoint is not done yet.
 The maintainer skipped the start-of-phase drill.
 
 **Built:**
@@ -510,8 +511,9 @@ burned-in subtitles, cut into 89 shots. Phase 9 stays open: the pass 2 dry run a
 - ADR 0042 (PR #91, worker 0.0.5): pass 1 runs on `qwen3-vl:8b-instruct`, and the runner refuses a thinking model.
 - ADR 0043 (PR #92): the broker's AWS role may sign `inputs/footage/*` and `results/footage/*` (Get) and
   `results/footage/*` (Put), never `derived`.
-- A private Sintel demo page: shots 2:30 to 4:30 of the film (CC-BY), 28 shots from PySceneDetect `detect-adaptive`,
-  drawn with `fleet-timeline` (ADR 0041).
+- A private Sintel demo page: 2:30 to 4:30 of the film (CC-BY), 28 shots from PySceneDetect `detect-adaptive`, each
+  still beside its pass 1 description.
+- The trial's swimlane, one lane per worker, drawn with `fleet-timeline` from the saved timeline (ADR 0041).
 
 **Learned:**
 - Run a representative input you may share before the private one. The synthetic test clip never showed that Ollama's
