@@ -8,11 +8,11 @@ without sleeping.
 The policy is only asked before each new lease (`should_stop`), never in the middle of a job:
 a job in hand finishes, its heartbeats continue, and its result is reported before the exit.
 
-The breaker counts leased jobs in a row that this worker gave up on: the runner failed the job, or
-the input could not be fetched (loop.GAVE_UP). A lost lease or a broker outage is not this PC's
-fault and counts like a finished job; the loop's backoff handles outages. A finished job resets
-the count; an empty poll changes nothing. On 2026-12-01 a broken setup cost 3 attempts on each of
-89 jobs; with N = 3 each worker stops after 3.
+The breaker counts leased jobs in a row that this worker gave up on: the runner failed the job or
+returned an invalid result, or the input could not be fetched (loop.GAVE_UP). A lost lease or a
+broker outage is not this PC's fault and counts like a finished job; the loop's backoff handles
+outages. A finished job resets the count; an empty poll changes nothing. On 2026-12-01 a broken
+setup cost 3 attempts on each of 89 jobs; with N = 3 each worker stops after 3.
 """
 
 import re

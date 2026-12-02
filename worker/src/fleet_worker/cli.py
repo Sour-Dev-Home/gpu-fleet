@@ -24,9 +24,10 @@
                       same as --stop-claiming-after DURATION: after this much uptime (e.g. 11h) take
                       no new lease, finish the job in hand (heartbeats continue), exit 0
   FLEET_MAX_CONSECUTIVE_FAILURES
-                      same as --max-consecutive-failures N: take no new lease after N leased jobs in a
-                      row failed here (the runner failed or the input could not be fetched; a lost
-                      lease does not count), and exit with status 3 (ADR 0044)
+                      same as --max-consecutive-failures N: take no new lease after N leased jobs
+                      in a row failed here (the runner failed or returned an invalid result, or the input
+                      could not be fetched; a lost lease does not count), and exit with status 3
+                      (ADR 0044)
   Durations are 90s, 15m, 11h. All three are off by default; a flag wins over its variable
   (ADR 0030).
 

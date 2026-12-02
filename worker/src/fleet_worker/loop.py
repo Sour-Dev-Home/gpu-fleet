@@ -189,12 +189,13 @@ Outcome = Literal["ran", "cached"]
 # up on ("failed", ADR 0044), or None for an empty poll (or a broker outage before any lease).
 Polled = Literal["ran", "cached", "failed"] | None
 
-# The failures that are this worker's own: the runner failed the job (JobFailed), or the input
-# could not be fetched or checked (InvalidInput: e.g. HTTP 403, the 2026-12-01 case). They count
-# towards --max-consecutive-failures. Every other failure after a lease (a lost lease, a broker
-# outage, a refused upload or result, an invalid result) is reported as "ran": activity, not a
-# fault of this PC (maintainer decision 1 of the contributor installer plan, 2026-12-01).
-GAVE_UP = (JobFailed, InvalidInput)
+# The failures that are this worker's own: the runner failed the job (JobFailed) or returned output
+# that fails validation (InvalidResult: e.g. empty bytes from a broken model), or the input could
+# not be fetched or checked (InvalidInput: e.g. HTTP 403, the 2026-12-01 case). They count towards
+# --max-consecutive-failures. Every other failure after a lease (a lost lease, a broker outage, a
+# refused upload or result) is reported as "ran": activity, not a fault of this PC (maintainer
+# decision 1 of the contributor installer plan, 2026-12-01).
+GAVE_UP = (JobFailed, InvalidResult, InvalidInput)
 
 # The `outcome` label of fleet.worker.job.duration for a job that did not finish: one value per
 # kind of failure the loop already tells apart. Anything else is "error".

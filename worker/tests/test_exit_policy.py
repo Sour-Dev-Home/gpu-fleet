@@ -287,7 +287,8 @@ def test_a_finished_job_resets_the_count_and_an_empty_poll_does_not():
 
 
 # Maintainer decision 1 (plan, 2026-12-01): only a job this worker gives up on counts, i.e. the
-# runner raised JobFailed or the input could not be fetched. A lost lease does not.
+# runner raised JobFailed or returned an invalid result, or the input could not be fetched. A lost
+# lease does not.
 @pytest.mark.parametrize("failure", ["job_failed", "invalid_input"])
 def test_the_loop_stops_after_three_failed_jobs_and_never_leases_the_fourth(failure):
     from fleet_worker.loop import InvalidInput, JobFailed
@@ -322,6 +323,17 @@ def test_an_unavailable_input_counts_towards_the_breaker():
     policy = ExitPolicy(clock=clock, max_consecutive_failures=3)
     run(worker, policy, clock, [])
     assert ran == []  # the runner never saw an input
+    assert [le.job.job_id for le in broker.leases] == ["j4", "j5"]  # never claimed
+    assert policy.broken and policy.failures == 3
+
+
+def test_an_invalid_result_counts_towards_the_breaker():
+    # A broken model that answers with empty bytes (InvalidResult): this PC's setup is at fault.
+    worker, broker, clock, policy = make(
+        [lease_for(n) for n in range(1, 6)], lambda j, k: b"", {"max_consecutive_failures": 3}
+    )
+    run(worker, policy, clock, [])
+    assert broker.completed == []
     assert [le.job.job_id for le in broker.leases] == ["j4", "j5"]  # never claimed
     assert policy.broken and policy.failures == 3
 
