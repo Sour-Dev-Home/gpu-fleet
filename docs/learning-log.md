@@ -500,3 +500,50 @@ The maintainer skipped the start-of-phase drill.
 - 9b end to end on the PC: an 8-frame shot in 26.6 s cold and 3.6 s with the prompt cached; 13 of 13 mutants caught.
 - Deploy: the S3 lifecycle apply took 58 s for one rule (the provider waits until it reads the rule back).
 - Cost: no new resources (every apply was 0 to add); the deploy changed existing ones only.
+
+## Phase 9b trial: pass 1 on chapter 1, scene 1 (2026-12-01)
+
+The first real footage through the fleet (Q159): batch `ch1-s001-pass1`, one anime-style 2D cutscene of 2 min 43 s with
+burned-in subtitles, cut into 89 shots. Phase 9 stays open: the pass 2 dry run and the checkpoint questions are ahead.
+
+**Built:**
+- ADR 0042 (PR #91, worker 0.0.5): pass 1 runs on `qwen3-vl:8b-instruct`, and the runner refuses a thinking model.
+- ADR 0043 (PR #92): the broker's AWS role may sign `inputs/footage/*` and `results/footage/*` (Get) and
+  `results/footage/*` (Put), never `derived`.
+- A private Sintel demo page: shots 2:30 to 4:30 of the film (CC-BY), 28 shots from PySceneDetect `detect-adaptive`,
+  drawn with `fleet-timeline` (ADR 0041).
+
+**Learned:**
+- Run a representative input you may share before the private one. The synthetic test clip never showed that Ollama's
+  `qwen3-vl:8b` is the Thinking edition and ignores `"think": false`. On the 28 Sintel shots the Thinking model
+  finished 17 of 28 at a mean of 33.4 s per finished shot; the other 11 were cut off (`eval_count` 2048 =
+  `num_predict`, about 8852 characters of reasoning, empty answer). Instruct finished 28 of 28 valid at a mean of
+  8.3 s (5.1 to 19.9 s).
+- Presigning is a local computation and always succeeds; only S3 checks the signer's permission, when the URL is used.
+  So no unit test could see that the broker role could sign only `open/*` (Q82) while ADR 0039 routed footage through
+  the broker. The test for a permission is a real request, and the IAM policy simulator checks the allow and deny cases.
+- A broken setup kills a batch fast: all 89 jobs died (3 attempts each) within about `max_attempts` x lease TTL. The
+  "Lease caps per worker" item in docs/security.md now has evidence behind it.
+- Pull-based balancing needs no scheduler (ADR 0002): the faster GPU simply asks for work more often and took 70%.
+- A stale secret fails as a 401 at `/lease`, not as a clear message. `colab2`'s Colab secret held an old token; the fix
+  was to copy the vault token after checking its SHA-256 against the registry hash.
+
+**Surprises:**
+- The first attempt failed on both workers with `input not available (HTTP 403)`, the IAM gap above. The fix was
+  reviewed like any IAM change: plan 0 add, 1 change, 0 destroy, applied, then 6 allow/deny cases in the policy
+  simulator.
+- The cut found about 6 near-duplicate shots from flashes and dissolves among the 89 (median shot 1.5 s); pass 2
+  merges them.
+
+**Numbers:**
+- Rerun: 89 jobs requeued, all done on the first attempt. Wall time 11 min 59 s (719 s).
+- `pc` (RX 9070, ROCm, Ollama): 62 shots, median 10.7 s, mean 11.1 s, max 24.9 s.
+- `colab2` (T4): 27 shots, median 17.3 s, mean 26.0 s; its first job took 222 s, a cold model load.
+- `pc` alone would have taken about 16.5 min, so both together gave 1.37x (about 1.6x without the cold start).
+- About 4.4 min of compute per minute of video, so a 2 min 43 s scene is about 12 min on this pair.
+- Cost: $0 compute (the local GPU, and Colab compute units on the maintainer's own account); S3 requests negligible.
+
+**Open:**
+- Pass 2 dry run by hand: pending.
+- Broker shot numbers are 0-based (`enqueue` uses `f.position`) while the local cut manifest is 001-based. Settle which
+  one is the contract before pass 2 reads both.
