@@ -137,6 +137,28 @@ def test_the_token_round_trips_through_dpapi_and_is_not_stored_in_clear(shell, t
     assert got == token and token not in path.read_text(encoding="utf-8")
 
 
+@pytest.mark.skipif(not SHELLS, reason="PowerShell (pwsh or powershell) is not installed")
+@pytest.mark.parametrize("shell", SHELLS, ids=shell_id)
+def test_an_error_stops_the_install_with_a_readable_message(shell, tmp_path):
+    # A copy of the installer with a broken pins.json: Read-Pins throws before any folder or download, and the
+    # trap turns that into Stop-Install's message and exit 1 instead of a raw error and a closing window.
+    for name in ("install.ps1", "FleetInstaller.psm1"):
+        (tmp_path / name).write_bytes((WIN / name).read_bytes())
+    (tmp_path / "pins.json").write_text("{ not json", encoding="ascii")
+    argv, env = ps_command(shell, "")
+    argv = argv[:-2] + ["-File", str(tmp_path / "install.ps1")]
+    proc = subprocess.run(
+        argv, env=env, capture_output=True, encoding="utf-8", stdin=subprocess.DEVNULL, check=False
+    )
+    assert proc.returncode == 1, proc.stdout + proc.stderr
+    assert "The install stopped:" in proc.stdout, proc.stdout + proc.stderr
+    assert "Run install.cmd again" in proc.stdout
+    # No raw error either: without a console Read-Host throws, and Stop-Install must swallow that.
+    assert proc.stderr.strip() == "", proc.stderr
+    assert INSTALL.index("trap {") < INSTALL.index("Import-Module")
+    assert INSTALL.index("function Stop-Install") < INSTALL.index("trap {")
+
+
 def _zip(path, names):
     with zipfile.ZipFile(path, "w") as z:
         for name in names:

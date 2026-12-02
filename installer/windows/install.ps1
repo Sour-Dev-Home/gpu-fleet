@@ -14,7 +14,8 @@ $ProgressPreference = 'SilentlyContinue'
 function Stop-Install([string]$Message) {
     Write-Host ''
     Write-Host $Message -ForegroundColor Yellow
-    [void](Read-Host 'Press Enter to close')
+    # No console (-NonInteractive, redirected input): Read-Host throws, and the trap below would re-enter here.
+    try { [void](Read-Host 'Press Enter to close') } catch { }
     exit 1
 }
 function Assert-Exit([string]$What) {
