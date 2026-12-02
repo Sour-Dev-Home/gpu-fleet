@@ -63,6 +63,51 @@ jobs done, none lost. Old version disabled, then destroyed. Found: the bare `ser
 here) and `--upload-inputs` failing with `aws login` credentials (ADR 0031 amendment). Not yet seen: the Colab
 notebook's own reaction to a 401.
 
+## Adding a contributor
+
+**When.** Someone in the trusted circle offers a Windows 10/11 PC with an NVIDIA or AMD GPU of 8 GB or more
+([ADR 0044](adr/0044-contributor-mode.md)). Only `open` work goes to them (Q150).
+
+**Steps.**
+1. The broker must run the ADR 0044 image or later: an older one refuses a registry with `max_leases` and stops.
+2. Make the invite: `./scripts/new-invite.ps1 -Name <name> -BrokerUrl <broker URL> -OutFile ./<name>.fleetinvite`.
+   It prints the registry entry with `"max_leases": 1`; the token is in the vault as `FLEET_WORKER_TOKEN_<NAME>`.
+3. Add the entry to the registry JSON and roll: steps 2-3 of "Revoking a worker token" (several invites per roll).
+4. Once per worker release, build the installer: `./scripts/build-installer.ps1 -Version <x.y.z> -BrokerUrl <broker
+   URL> -ResultsHost <bucket>.s3.amazonaws.com` (needs `gh auth login`); it prints the zip's SHA-256. The
+   `-BrokerUrl` must be the same text as the invite's: the installer refuses an invite whose URL differs.
+5. Send the zip and the invite privately (not a shared channel), with the zip's SHA-256; delete your copy of the
+   invite. Tell them: unzip, put the invite next to `install.cmd`, double-click it (Windows asks to confirm a
+   downloaded file); about 8 GB is downloaded on the first run; "Fleet - contribute GPU" in the Start menu; Ctrl+C
+   to stop. To remove it: "Fleet - uninstall" in the same Start menu folder.
+6. Have `open` work queued (the Sintel shots, CC-BY) and watch it with `fleet-progress <batch> --watch`.
+
+**Expected.** Their name appears in the batch's worker list holding at most one job at a time. After 20 minutes
+without work their window says it stopped.
+
+**Known limit.** After a closed window, the next start stops Fleet's own leftover Ollama on port 11535, but not its
+runner processes on other ports (decision 6, ADR 0044). If their GPU memory stays used, "Fleet - uninstall" or a
+reboot frees it.
+
+**Last drilled.** Never; the Windows Sandbox run (ADR 0044, "Still to check") comes first.
+
+## Revoking a contributor
+
+**When.** They leave, their invite was forwarded or leaked, or their results look wrong.
+
+**Steps.**
+1. Delete their entry and roll: "Revoking a worker token" above. Then `Remove-Secret -Vault fleet -Name FLEET_WORKER_TOKEN_<NAME>`.
+2. If their results look wrong: list their jobs with `fleet-timeline <batch>` (the bars are per worker) and do not
+   use those results. `fleet-enqueue --requeue JOB_ID` takes back only their dead jobs: a done job's result cannot
+   be replaced yet (first-stored-wins, ADR 0025). There is no quarantine yet (ADR 0044): if this happens, the
+   quarantine work starts (spec section 6).
+
+**Expected.** Within seconds of the new revision serving, their worker exits with status 4 and their window says
+"This invite is no longer valid; ask for a new one." Uninstalling does not revoke: the entry stays live until
+removed.
+
+**Last drilled.** Never with a contributor; the roll itself is drilled under "Revoking a worker token".
+
 ## Rotating admin and worker tokens
 
 **When.** Routine (notebook tokens after each run, per [secrets.md](secrets.md) "Notebooks"), or a suspected exposure.

@@ -109,8 +109,10 @@ Out of scope everywhere: an attacker on the maintainer's own PC (they would alre
 - [x] Lease caps per worker: a registry entry's `max_leases` (ADR 0044); contributor entries get 1, so one bad worker
       holds one job at a time instead of leasing everything.
 - [ ] Only count attempts from workers in good standing: deferred with quarantine (below; ADR 0044).
-- [ ] Result integrity (the key itself is done, ADR 0023): volunteer results
-      go to a quarantine prefix and are promoted only after a check or after a second worker agrees.
-- [ ] First-stored-wins makes a poisoned result permanent (ADR 0025): the first object stored under a result key
-      is adopted by every later attempt. Needs an admin path to quarantine or delete a result object and reset
-      its job, and a record of which worker token or lease wrote each result.
+- [ ] Result integrity (the key itself is done, ADR 0023): contributor results go to a quarantine prefix and are
+      promoted after a check or a second worker's agreement. **Deferred for the trusted circle (ADR 0044).** Any one
+      trigger in section 6 of the [contributor installer spec](superpowers/specs/2026-12-01-contributor-installer-design.md)
+      starts this work first: a contributor the maintainer cannot reach, open results published unread, more than
+      about 5 contributors or any running unattended for days, or a class beyond `open` going to contributors.
+- [ ] First-stored-wins makes a poisoned result permanent (ADR 0025): needs an admin path to quarantine or delete a
+      result object and reset its job. Deferred with the item above; `done_by` already records the writer.
