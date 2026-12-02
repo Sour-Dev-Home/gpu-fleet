@@ -68,6 +68,8 @@ try {
   }
   foreach ($k in $values.Keys) { $text = $text.Replace($k, $values[$k]) }  # every value matched a strict pattern above
   [IO.File]::WriteAllText($pinsPath, $text, (New-Object System.Text.UTF8Encoding $false))
+  # Check with the tag's own module, the one install.ps1 will use next to these pins.
+  Import-Module (Join-Path $stage 'FleetInstaller.psm1') -Force
   $notReady = @(Test-ReleasePins -Pins (Read-Pins -Path $pinsPath))
   if ($notReady.Count -gt 0) { throw "pins.json is not ready: $($notReady -join ', ')" }
 

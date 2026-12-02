@@ -21,7 +21,13 @@ WHEEL = "fleet_worker-0.0.6-py3-none-any.whl"
 pytestmark = pytest.mark.skipif(PWSH is None, reason="pwsh is not installed")
 
 STAND_INS = r"""
+function Add-CallLog {
+  param([string]$Tool, [object[]]$Arguments)
+  $line = ConvertTo-Json -Compress -InputObject (@($Tool) + @($Arguments | ForEach-Object { [string]$_ }))
+  Add-Content -LiteralPath $env:FAKE_LOG -Value $line -Encoding utf8
+}
 function gh {
+  Add-CallLog 'gh' $args
   $global:LASTEXITCODE = 0
   if ($args[0] -eq 'repo') { 'owner/repo'; return }
   if ($args[0] -eq 'release') {
@@ -35,6 +41,7 @@ function gh {
   if ($args[0] -eq 'attestation') { $global:LASTEXITCODE = [int]$env:FAKE_ATTEST_EXIT; return }
 }
 function git {
+  Add-CallLog 'git' $args
   $global:LASTEXITCODE = 0
   $i = [array]::IndexOf($args, '-o'); Copy-Item -LiteralPath $env:FAKE_SRC_ZIP -Destination $args[$i + 1]
 }
@@ -49,8 +56,10 @@ def build(
     version="0.0.6",
     attest_exit=0,
     sha_file=None,
-    pins=None,
+    tag_files=None,
 ):
+    """Runs the script with gh and git stand-ins. `tag_files` replaces files of the tag's installer/windows."""
+    tag_files = tag_files or {}
     wheel = tmp_path / "rel" / WHEEL
     wheel.parent.mkdir()
     wheel.write_bytes(b"not really a wheel")
@@ -61,8 +70,8 @@ def build(
     src = tmp_path / "src.zip"
     with zipfile.ZipFile(src, "w") as z:
         for f in (ROOT / "installer" / "windows").iterdir():
-            if f.name == "pins.json" and pins is not None:
-                z.writestr("installer/windows/pins.json", pins)
+            if f.name in tag_files:
+                z.writestr(f"installer/windows/{f.name}", tag_files[f.name])
             else:
                 z.write(f, f"installer/windows/{f.name}")
         z.write(ROOT / "notebooks" / "requirements-colab.txt", "notebooks/requirements-colab.txt")
@@ -75,6 +84,7 @@ def build(
         "FAKE_SRC_ZIP": str(src),
         "FAKE_ATTEST_EXIT": str(attest_exit),
         "FAKE_CALLED": str(tmp_path / "called"),
+        "FAKE_LOG": str(tmp_path / "calls.jsonl"),
     }
     args = f"-Version {version} -BrokerUrl {broker} -ResultsHost {results} -OutDir '{out}'"
     proc = subprocess.run(
@@ -83,7 +93,7 @@ def build(
             "-NoProfile",
             "-NonInteractive",
             "-Command",
-            f". '{stand_ins}'; & '{SCRIPT}' {args}",
+            f"$PSStyle.OutputRendering = 'PlainText'; . '{stand_ins}'; & '{SCRIPT}' {args}",
         ],
         capture_output=True,
         text=True,
@@ -116,6 +126,31 @@ def test_builds_a_zip_with_the_release_values_filled_in(tmp_path):
     assert pins["wheel"] == {"file": WHEEL, "sha256": digest}
     last = proc.stdout.strip().splitlines()[-1]
     assert last == f"{hashlib.sha256(zip_path.read_bytes()).hexdigest()}  {zip_path.name}"
+
+    # The release, the attestation and the installer files all come from the same tag in the same repository.
+    calls = [
+        json.loads(line)
+        for line in (tmp_path / "calls.jsonl").read_text(encoding="utf-8-sig").splitlines()
+    ]
+    download = next(c for c in calls if c[:3] == ["gh", "release", "download"])
+    assert download[3] == "worker-v0.0.6" and after(download, "-R") == "owner/repo"
+    verify = next(c for c in calls if c[:3] == ["gh", "attestation", "verify"])
+    assert (
+        Path(verify[3]) == Path(after(download, "-D")) / WHEEL
+        and after(verify, "-R") == "owner/repo"
+    )
+    archive = next(c for c in calls if c[0] == "git" and "archive" in c)
+    assert Path(after(archive, "-C")) == ROOT
+    assert archive[-3:] == [
+        "worker-v0.0.6",
+        "installer/windows",
+        "notebooks/requirements-colab.txt",
+    ]
+
+
+def after(call, flag):
+    """The value that follows `flag` in a logged command line."""
+    return call[call.index(flag) + 1]
 
 
 def test_a_failed_attestation_ships_nothing(tmp_path):
@@ -158,6 +193,19 @@ def test_a_tag_whose_pins_are_not_all_pinned_ships_nothing(tmp_path):
     # The tag's pins.json, not the working tree's, goes into the zip; an unpinned download there must stop the build.
     pins = json.loads((ROOT / "installer" / "windows" / "pins.json").read_text(encoding="utf-8"))
     pins["uv"]["sha256"] = "__UV_SHA256__"
-    proc, zip_path, _ = build(tmp_path, pins=json.dumps(pins))
+    proc, zip_path, _ = build(tmp_path, tag_files={"pins.json": json.dumps(pins)})
     assert proc.returncode != 0 and not zip_path.exists()
-    assert "uv" in proc.stderr
+    assert "pins.json is not ready: uv" in proc.stderr
+
+
+def test_the_pins_are_checked_by_the_tags_own_module(tmp_path):
+    # install.ps1 checks the pins with the module shipped next to it, so the build must use that copy too.
+    module = (ROOT / "installer" / "windows" / "FleetInstaller.psm1").read_text(encoding="utf-8")
+    marker = "Export-ModuleMember -Function *-*"
+    assert module.count(marker) == 1
+    stricter = "function Test-ReleasePins { param($Pins) return @('from-the-tag') }\n"
+    proc, zip_path, _ = build(
+        tmp_path, tag_files={"FleetInstaller.psm1": module.replace(marker, stricter + marker)}
+    )
+    assert proc.returncode != 0 and not zip_path.exists()
+    assert "pins.json is not ready: from-the-tag" in proc.stderr
