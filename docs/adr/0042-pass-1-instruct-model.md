@@ -1,6 +1,6 @@
 # 0042. Pass 1 runs on Qwen3-VL Instruct, and a worker refuses a model that reasons first
 
-**Status:** Proposed
+**Status:** Accepted (maintainer, 2026-12-01; decision Q166)
 **Date:** 2026-12-01
 **Supersedes:** the model line of [0039](0039-pass-1-footage-jobs.md) (Q155: `qwen3-vl:8b`, pinned by digest).
 
