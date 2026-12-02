@@ -159,4 +159,120 @@ function Save-PinnedFile {
     Move-Item -LiteralPath $part -Destination $Path -Force
 }
 
+function Read-Pins {
+    param([Parameter(Mandatory)][string]$Path)
+    [System.IO.File]::ReadAllText($Path) | ConvertFrom-Json
+}
+
+function Test-ReleasePins {
+    <# The fields of pins.json that are not ready for release (empty when ready). The repo's copy has
+       placeholders; scripts/build-installer.ps1 fills them for one worker-v* release. #>
+    param([Parameter(Mandatory)][object]$Pins)
+    $notReady = @()
+    if (-not (Test-BrokerUrl $Pins.broker_url)) { $notReady += 'broker_url' }
+    if ([string]$Pins.results_host -cnotmatch $script:HostPattern) { $notReady += 'results_host' }
+    if ([string]$Pins.version -cnotmatch '^\d+\.\d+\.\d+\z') { $notReady += 'version' }
+    if ([string]$Pins.wheel.file -cnotmatch '^fleet_worker-\d+\.\d+\.\d+-py3-none-any\.whl\z') { $notReady += 'wheel.file' }
+    if ([string]$Pins.wheel.sha256 -cnotmatch '^[0-9a-f]{64}\z') { $notReady += 'wheel.sha256' }
+    foreach ($k in 'uv', 'ollama', 'ollama_rocm') {
+        $entry = $Pins.$k
+        if ($null -eq $entry -or [string]$entry.sha256 -cnotmatch '^[0-9a-f]{64}\z' -or
+            [string]$entry.url -cnotmatch '^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/releases/download/') {
+            $notReady += $k
+        }
+    }
+    return $notReady
+}
+
+function Get-GpuInventory {
+    # Win32_VideoController.AdapterRAM is a 32-bit field: it reads 4 GB or less for any bigger card. The display
+    # driver's registry key has the real size as a 64-bit value, readable without admin rights.
+    $class = 'HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}'
+    $sizes = @{}
+    Get-ChildItem -LiteralPath $class -ErrorAction SilentlyContinue | ForEach-Object {
+        $p = Get-ItemProperty -LiteralPath $_.PSPath -ErrorAction SilentlyContinue
+        if ($null -ne $p) {
+            $names = @($p.PSObject.Properties | ForEach-Object { $_.Name })
+            if ($names -ccontains 'DriverDesc' -and $names -ccontains 'HardwareInformation.qwMemorySize') {
+                $sizes[[string]$p.DriverDesc] = ConvertTo-ByteCount $p.'HardwareInformation.qwMemorySize'
+            }
+        }
+    }
+    Get-CimInstance -ClassName Win32_VideoController | ForEach-Object {
+        $name = [string]$_.Name
+        $vram = ConvertTo-ByteCount $_.AdapterRAM
+        if ($sizes.ContainsKey($name)) { $vram = $sizes[$name] }
+        [pscustomobject]@{ Name = $name; AdapterCompatibility = [string]$_.AdapterCompatibility; VramBytes = $vram }
+    }
+}
+
+function Expand-PinnedZip {
+    # tar.exe (bsdtar, Windows 10 1803+) reads zip, refuses absolute and .. paths, and is far faster than
+    # Expand-Archive on 5.1 for Ollama's 1.7 GB. -Keep: extract over what is there (the ROCm part).
+    # Windows' own tar by full path: a GNU tar earlier on PATH (Git's usr\bin) reads C:\ as a remote host.
+    param([Parameter(Mandatory)][string]$Zip, [Parameter(Mandatory)][string]$Destination, [switch]$Keep)
+    if (-not $Keep -and (Test-Path -LiteralPath $Destination)) { Remove-Item -LiteralPath $Destination -Recurse -Force }
+    New-Item -ItemType Directory -Force -Path $Destination | Out-Null
+    & (Join-Path $env:SystemRoot 'System32\tar.exe') -xf $Zip -C $Destination
+    if ($LASTEXITCODE -ne 0) { throw "Could not unpack $Zip (tar exit $LASTEXITCODE)." }
+}
+
+function Protect-FleetToken {
+    # DPAPI for the current Windows user (ConvertFrom-SecureString without -Key): only this user on this PC can
+    # read it back. The plain token never touches the disk.
+    param([Parameter(Mandatory)][string]$Token, [Parameter(Mandatory)][string]$Path)
+    $secure = ConvertTo-SecureString -String $Token -AsPlainText -Force
+    [System.IO.File]::WriteAllText($Path, (ConvertFrom-SecureString -SecureString $secure), (New-Object System.Text.UTF8Encoding $false))
+}
+
+function Unprotect-FleetToken {
+    param([Parameter(Mandatory)][string]$Path)
+    $secure = ConvertTo-SecureString -String ([System.IO.File]::ReadAllText($Path).Trim())
+    $bstr = [System.Runtime.InteropServices.Marshal]::SecureStringToBSTR($secure)
+    try { return [System.Runtime.InteropServices.Marshal]::PtrToStringBSTR($bstr) }
+    finally { [System.Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr) }
+}
+
+function Get-FleetShortcutFolder { Join-Path ([Environment]::GetFolderPath('Programs')) 'Fleet' }
+
+function New-FleetShortcuts {
+    # Start menu, this user only. File names cannot hold ':' on Windows, hence "Fleet - ...".
+    param([Parameter(Mandatory)][string]$AppDir)
+    $folder = Get-FleetShortcutFolder
+    New-Item -ItemType Directory -Force -Path $folder | Out-Null
+    $powershell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    $links = [ordered]@{ 'Fleet - contribute GPU' = 'start.ps1'; 'Fleet - uninstall' = 'uninstall.ps1' }
+    $shell = New-Object -ComObject WScript.Shell
+    foreach ($name in $links.Keys) {
+        $lnk = $shell.CreateShortcut((Join-Path $folder ($name + '.lnk')))
+        $lnk.TargetPath = $powershell
+        $lnk.Arguments = '-NoProfile -ExecutionPolicy Bypass -File "' + (Join-Path $AppDir $links[$name]) + '"'
+        $lnk.WorkingDirectory = $AppDir
+        $lnk.Save()
+    }
+}
+
+function Remove-FleetShortcuts {
+    $folder = Get-FleetShortcutFolder
+    if (Test-Path -LiteralPath $folder) { Remove-Item -LiteralPath $folder -Recurse -Force }
+}
+
+function Stop-PrivateOllama {
+    # Only processes running from FleetWorker\ollama: the contributor's own Ollama, if any, is left alone.
+    param([Parameter(Mandatory)][string]$Root)
+    $dir = (Join-Path $Root 'ollama') + [System.IO.Path]::DirectorySeparatorChar
+    Get-Process -ErrorAction SilentlyContinue |
+        Where-Object { $_.Path -and $_.Path.StartsWith($dir, [System.StringComparison]::OrdinalIgnoreCase) } |
+        Stop-Process -Force -ErrorAction SilentlyContinue
+}
+
+function Enter-FleetLock {
+    # One Fleet window, installer or uninstaller at a time for this Windows user. The held mutex, or $null.
+    $created = $false
+    $mutex = New-Object System.Threading.Mutex($true, 'Local\FleetWorker', [ref]$created)
+    if ($created) { return $mutex }
+    $mutex.Dispose()
+    return $null
+}
+
 Export-ModuleMember -Function *-*

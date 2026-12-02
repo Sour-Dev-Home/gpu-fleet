@@ -26,25 +26,27 @@ def shell_id(path: str) -> str:
     return Path(path).stem.lower()
 
 
-def run_ps(shell: str, script: str, **env: str) -> subprocess.CompletedProcess:
+def ps_command(shell: str, script: str, **env: str) -> tuple[list[str], dict[str, str]]:
+    """The argv and environment that run `script` after the module is imported (for subprocess.Popen too)."""
     environment = {**os.environ, **env}
     if shell_id(shell) == "powershell":
-        environment.pop("PSModulePath", None)
-    return subprocess.run(
-        [
-            shell,
-            "-NoProfile",
-            "-NonInteractive",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-Command",
-            PREAMBLE + script,
-        ],
-        capture_output=True,
-        encoding="utf-8",
-        check=False,
-        env=environment,
-    )
+        # Windows' os.environ spells every name in upper case, so match the name without regard to case.
+        environment = {k: v for k, v in environment.items() if k.upper() != "PSMODULEPATH"}
+    argv = [
+        shell,
+        "-NoProfile",
+        "-NonInteractive",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-Command",
+        PREAMBLE + script,
+    ]
+    return argv, environment
+
+
+def run_ps(shell: str, script: str, **env: str) -> subprocess.CompletedProcess:
+    argv, environment = ps_command(shell, script, **env)
+    return subprocess.run(argv, capture_output=True, encoding="utf-8", check=False, env=environment)
 
 
 def ps(shell: str, script: str, **env: str) -> object:
