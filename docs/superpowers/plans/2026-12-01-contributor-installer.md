@@ -36,6 +36,27 @@
 
 Also pinned by tests: a decimal comma under a German locale (Task 8, `test_format_job_line_ignores_the_locale` in Task 10), and a tampered or partial download (Task 8, `Save-PinnedFile`).
 
+## Maintainer decisions (2026-12-01): these override the task text where they differ
+
+1. **Breaker scope (Task 4).** `"failed"` is recorded only when the worker itself gives up on a job it holds: the
+   runner raised (a job error) or the input could not be fetched (e.g. `input not available`, the 2026-12-01 403
+   case). A lost lease (the broker refused a heartbeat or completion) and a broker outage after the lease are
+   recorded as `"ran"`: activity, not a fault of this PC; the existing backoff handles outages. Add tests
+   `test_a_lost_lease_does_not_count_towards_the_breaker` and `test_an_unavailable_input_counts_towards_the_breaker`,
+   and adjust the closure in Step 4 so only those two paths report `"failed"`.
+2. **GPU offload check (Task 10).** Warn, never refuse: when `size_vram < size`, `start.ps1` prints "the model does
+   not fully fit in this GPU's memory; shots will be slower" and continues. The test row with `size_vram: 60` expects
+   a warning, not a refusal.
+3. **Exit status 4 and the `job leased` line (Task 6):** keep.
+4. **Release step (Task 11):** a script the maintainer runs; `release-worker.yml` stays unchanged.
+5. **Requirements (Task 9):** bundle `notebooks/requirements-colab.txt` as the installer's `requirements.txt`.
+6. **Leftover private Ollama (Task 10).** Before starting its own Ollama, `start.ps1` stops any process listening on
+   `127.0.0.1:11535` whose executable is `FleetWorker\ollama\ollama.exe` (never any other process), so a window
+   closed last time leaves nothing behind for long. Test: a module function `Get-LeftoverOllama` that, given process
+   records, picks only that path on that port.
+7. Items 7-10 of the plan's open questions stand as written (second Ctrl+C waits for the model call; "today" from
+   today's log; test mode `qwen3:0.6b` with the smoke runner; Task 2's tests settle the SQL assumption).
+
 ---
 
 ## File structure
