@@ -45,6 +45,9 @@ function Invoke-FleetSession {
     if (@(Get-PortListener -Port $ollamaPort).Count -gt 0) {
         return "Another program is using port $ollamaPort, which Fleet needs for its own Ollama. Close it, then start again."
     }
+    # A user-wide OLLAMA_* (KV cache type, flash attention, context length...) would change the outputs under the
+    # same model digest: the private Ollama and the pull see only the two set here.
+    foreach ($v in @(Get-ChildItem -Path 'Env:OLLAMA_*')) { Remove-Item -LiteralPath ('Env:' + $v.Name) }
     $env:OLLAMA_HOST = $ollamaHost
     $env:OLLAMA_MODELS = Join-Path $root 'models'
     # Its own hidden console: a Ctrl+C in this window reaches every process attached to it.
@@ -74,7 +77,10 @@ function Invoke-FleetSession {
     $script:log = New-Object System.IO.StreamWriter($logPath, $true)
     $psi = New-Object System.Diagnostics.ProcessStartInfo
     $psi.FileName = Join-Path $root 'venv\Scripts\python.exe'
-    $psi.Arguments = '-m fleet_worker.cli --idle-exit 20m --max-consecutive-failures 3'
+    # -I: isolated, so a user-wide PYTHONHOME or PYTHONPATH cannot break the venv or import unchecked packages
+    # ahead of it (and the working directory is not on the path). -I ignores PYTHONUNBUFFERED and
+    # PYTHONIOENCODING, so -u and -X utf8 do their jobs: every line at once, in UTF-8.
+    $psi.Arguments = '-I -u -X utf8 -m fleet_worker.cli --idle-exit 20m --max-consecutive-failures 3'
     $psi.UseShellExecute = $false
     $psi.RedirectStandardOutput = $true
     $psi.RedirectStandardError = $true
@@ -82,7 +88,8 @@ function Invoke-FleetSession {
     $psi.StandardErrorEncoding = [System.Text.Encoding]::UTF8
     $psi.WorkingDirectory = $root
     foreach ($k in @($psi.EnvironmentVariables.Keys)) {
-        if ($k -like 'FLEET_*' -or $k -like 'OTEL_*') { $psi.EnvironmentVariables.Remove($k) }  # no telemetry, no stray settings
+        # No telemetry, no stray settings. PYTHON*: -I ignores them already; removed as well, so nothing relies on it.
+        if ($k -like 'FLEET_*' -or $k -like 'OTEL_*' -or $k -like 'PYTHON*') { $psi.EnvironmentVariables.Remove($k) }
     }
     $psi.EnvironmentVariables['FLEET_BROKER_URL'] = $pins.broker_url
     $psi.EnvironmentVariables['FLEET_RESULTS_HOST'] = $pins.results_host
@@ -90,8 +97,6 @@ function Invoke-FleetSession {
     $psi.EnvironmentVariables['FLEET_MODEL_URL'] = "http://$ollamaHost"
     $psi.EnvironmentVariables['FLEET_MODEL'] = $model
     $psi.EnvironmentVariables['FLEET_RESULTS_DIR'] = Join-Path $root 'results'
-    $psi.EnvironmentVariables['PYTHONUNBUFFERED'] = '1'
-    $psi.EnvironmentVariables['PYTHONIOENCODING'] = 'utf-8'
     # The token: decrypted into the worker's environment only, never a file, a command line or this window's
     # environment (which Ollama inherits).
     $psi.EnvironmentVariables['FLEET_WORKER_TOKEN'] = Unprotect-FleetToken -Path (Join-Path $root 'token.dpapi')
@@ -117,12 +122,16 @@ try {
             $message = Get-ExitMessage -Code $script:worker.ExitCode -LogPath $logPath
         } catch {
             $message = "Something went wrong while stopping: $($_.Exception.Message) The logs are in $root\logs."
+            # Nothing reads its lines any more: left running, it would hold this window, Ollama and the lock.
+            try { if (-not $script:worker.HasExited) { $script:worker.Kill() } } catch { }
         }
     }
-    if ($null -ne $script:log) {
-        if ($null -ne $script:errors) { $script:log.Write($script:errors.Result) }
-        $script:log.Dispose()
-    }
+    # Each in its own try (a full disk throws on the write): nothing here may skip stopping Ollama and the lock.
+    # A bounded wait, not .Result: a worker that is somehow still running must not hang the window.
+    try {
+        if ($null -ne $script:log -and $null -ne $script:errors -and $script:errors.Wait(5000)) { $script:log.Write($script:errors.Result) }
+    } catch { }
+    try { if ($null -ne $script:log) { $script:log.Dispose() } } catch { }
     if ($null -ne $script:ollama -and -not $script:ollama.HasExited) { Stop-Process -Id $script:ollama.Id -Force -ErrorAction SilentlyContinue }
     Stop-PrivateOllama -Root $root  # its runner processes too: frees the graphics memory
     $lock.ReleaseMutex()

@@ -1,10 +1,12 @@
 """start.ps1 and uninstall.ps1 (ADR 0044, spec section 3): one human line per job, exit messages, the private
 Ollama in its own console, the token only in the worker's environment, and an uninstall that cannot miss."""
 
+import ast
 import json
+import re
 
 import pytest
-from pwsh import SHELLS, WIN, ps, run_ps, shell_id
+from pwsh import MODULE, ROOT, SHELLS, WIN, ps, run_ps, shell_id
 
 START = (WIN / "start.ps1").read_text(encoding="ascii")
 UNINSTALL = (WIN / "uninstall.ps1").read_text(encoding="ascii")
@@ -109,6 +111,57 @@ def test_worker_output_is_logged_whole_and_shown_short(shell, tmp_path):
 def test_exit_messages(shell, code, words):
     message = ps(shell, f"Get-ExitMessage -Code {code} -LogPath 'C:/x/worker.log' | ConvertTo-Json")
     assert words in message
+
+
+def module_function(name):
+    text = MODULE.read_text(encoding="ascii")
+    start = text.index(f"function {name} {{")
+    return text[start : text.index("\nfunction ", start)]
+
+
+def worker_constants():
+    """Every string literal and every EXIT_* value in the worker's loop.py and cli.py."""
+    strings, exits = set(), {}
+    for name in ("loop.py", "cli.py"):
+        tree = ast.parse(
+            (ROOT / "worker" / "src" / "fleet_worker" / name).read_text(encoding="utf-8")
+        )
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Constant) and isinstance(node.value, str):
+                strings.add(node.value)
+            if isinstance(node, ast.Assign) and isinstance(node.value, ast.Constant):
+                for t in node.targets:
+                    if isinstance(t, ast.Name) and t.id.startswith("EXIT_"):
+                        exits[t.id] = node.value.value
+    return strings, exits
+
+
+def test_every_message_format_job_line_matches_is_one_the_worker_logs():
+    # Contract: a renamed worker message must fail here, not silently vanish from the contributor's window.
+    body = module_function("Format-JobLine")
+    exact = re.findall(r"\$msg -ceq '([^']*)'", body)
+    prefixes = re.findall(r"\$msg\.StartsWith\('([^']*)'\)", body)
+    suffixes = re.findall(r"\$msg\.EndsWith\('([^']*)'\)", body)
+    assert len(exact) >= 3 and len(prefixes) >= 6 and suffixes  # the patterns above still find them
+    strings, _ = worker_constants()
+    for s in exact:
+        assert s in strings, s
+    for s in prefixes:
+        assert any(w.startswith(s) for w in strings), s
+    for s in suffixes:
+        assert any(w.endswith(s) for w in strings), s
+
+
+def test_every_exit_code_get_exit_message_handles_is_one_the_worker_returns():
+    handled = {
+        int(c)
+        for c in re.findall(r"^\s*(\d+) \{", module_function("Get-ExitMessage"), re.MULTILINE)
+    }
+    _, exits = worker_constants()
+    assert exits and 0 in handled
+    assert handled - {0} == set(
+        exits.values()
+    )  # 0 is a clean exit; every EXIT_* has its own message
 
 
 @needs_ps
@@ -238,12 +291,79 @@ def test_a_throw_while_draining_the_worker_still_stops_ollama_and_releases_the_l
     assert "throw" not in body and "$message = " in body
 
 
+def in_its_own_try(text, needle):
+    """True when `needle` sits inside a try block of `text` that a catch closes right after it."""
+    at = text.index(needle)
+    opened = text.rindex("try {", 0, at)
+    if "catch" in text[opened:at]:
+        return False  # the nearest try before it is already closed
+    block = text[opened : text.index("catch {", at)]
+    return block.count("{") == block.count("}")
+
+
+def test_a_drain_that_throws_kills_the_worker_and_waits_a_bounded_time():
+    fin = START[START.index("} finally {") :]
+    drain = fin.index("Read-WorkerOutput")
+    catch = fin.index("} catch {", drain)
+    # Left running, the worker would keep its stderr open and the window would wait on it for ever.
+    assert (
+        "if (-not $script:worker.HasExited) { $script:worker.Kill() }"
+        in fin[catch : fin.index("$script:errors")]
+    )
+    results = [l for l in START.splitlines() if "$script:errors.Result" in l]
+    assert (
+        results
+        and all(  # never .Result without a bounded wait before it
+            "$script:errors.Wait(5000)" in l[: l.index("$script:errors.Result")] for l in results
+        )
+    )
+
+
+def test_a_failed_log_write_still_stops_ollama_and_releases_the_lock():
+    fin = START[START.index("} finally {") :]
+    for needle in ("$script:log.Write(", "$script:log.Dispose()"):
+        assert in_its_own_try(fin, needle), needle
+        assert (
+            fin.index(needle) < fin.index("Stop-PrivateOllama") < fin.index("$lock.ReleaseMutex()")
+        )
+
+
+@needs_ps
+def test_start_gives_its_ollama_none_of_the_users_ollama_settings(shell):
+    lines = START.splitlines()
+    strip = next(l.strip() for l in lines if "Env:OLLAMA_*" in l)
+    names = ps(
+        shell,
+        strip + "; ConvertTo-Json -Compress -InputObject @(Get-ChildItem -Path 'Env:' | "
+        "Where-Object { $_.Name -like 'OLLAMA_*' -or $_.Name -eq 'FLEET_TEST_KEEP' } | ForEach-Object { $_.Name })",
+        OLLAMA_KV_CACHE_TYPE="q8_0",
+        OLLAMA_FLASH_ATTENTION="1",
+        OLLAMA_CONTEXT_LENGTH="2048",
+        FLEET_TEST_KEEP="1",
+    )
+    assert [n.upper() for n in names] == ["FLEET_TEST_KEEP"]
+    # Before the two it sets itself, and before both `ollama serve` and `ollama pull` inherit this environment.
+    serve = next(l for l in lines if "Start-Process" in l and "serve" in l)
+    pull = next(l for l in lines if "Start-Process" in l and "'pull'" in l)
+    order = [START.index(strip), START.index("$env:OLLAMA_HOST = $ollamaHost")]
+    order += [START.index("$env:OLLAMA_MODELS = "), START.index(serve), START.index(pull)]
+    assert order == sorted(order)
+
+
+def test_start_runs_the_worker_python_isolated():
+    # A user-wide PYTHONHOME breaks the venv; PYTHONPATH would import unchecked packages ahead of it.
+    assert "$psi.Arguments = '-I -u -X utf8 -m fleet_worker.cli " in START
+    strip = next(l for l in START.splitlines() if "$psi.EnvironmentVariables.Remove($k)" in l)
+    assert all(f"$k -like '{p}'" in strip for p in ("FLEET_*", "OTEL_*", "PYTHON*"))
+    assert "EnvironmentVariables['PYTHON" not in START  # -I would ignore it anyway
+
+
 def test_start_passes_the_token_through_the_workers_environment_only():
     assert "$env:FLEET_WORKER_TOKEN" not in START
     assert "EnvironmentVariables['FLEET_WORKER_TOKEN'] = Unprotect-FleetToken" in START
     assert "EnvironmentVariables.Remove('FLEET_WORKER_TOKEN')" in START
     assert "EnvironmentVariables['FLEET_BROKER_URL'] = $pins.broker_url" in START
-    assert "'-m fleet_worker.cli --idle-exit 20m --max-consecutive-failures 3'" in START
+    assert "fleet_worker.cli --idle-exit 20m --max-consecutive-failures 3'" in START
     assert "$runner = 'pass1'" in START
 
 
