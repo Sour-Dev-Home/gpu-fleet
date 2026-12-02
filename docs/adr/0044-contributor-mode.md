@@ -61,8 +61,9 @@ and buckets per token. On 2026-12-01 one broken setup cost 3 attempts on each of
 - Closing the window can leave the private Ollama idle until the next start or uninstall. It runs in its own
   hidden console so that Ctrl+C cannot stop it mid-shot. Its model unloads after 10 minutes idle.
 - Decision 6 matches path and port only. Ollama's runner processes are the same `ollama.exe` on other ports, so a
-  leftover runner is not stopped at the next start; it holds graphics memory until uninstall or a reboot. Widening
-  the rule to the leftover's child processes is the maintainer's call.
+  leftover runner is not stopped at the next start, and that session may load the model partly on the CPU (slower
+  shots, a warning only). That session's own end (Ctrl+C or idle, not a closed window) frees it:
+  `Stop-PrivateOllama` stops every process running from `FleetWorker\ollama`, runners included. Widening the start-time rule to the leftover's child processes is the maintainer's call.
 - On Windows, a second Ctrl+C takes effect when the model request in flight returns (Python delivers signals to
   the main thread between instructions).
 - A SIGTERM followed by a Ctrl+C also exits at once with 130: the second stop request wins, whatever the first was.
@@ -77,6 +78,8 @@ and buckets per token. On 2026-12-01 one broken setup cost 3 attempts on each of
 - A second Ctrl+C while `start.ps1` runs its `finally` block still stops Ollama and releases the lock.
 - `Remove-Item -Recurse` in the uninstaller does not follow a junction out of `FleetWorker`.
 - Redirecting a native command's stderr with `$ErrorActionPreference = 'Stop'` does not abort the install on 5.1.
+- After an install, `~\.local\bin` has no `python3.12.exe` and `HKCU:\Software\Python` has no entry from uv
+  (`uv python install --no-bin --no-registry`): nothing of Fleet outside `FleetWorker` for uninstall to miss.
 
 **Follow-up.** Add `--signer-workflow` (release-worker.yml) to `gh attestation verify`, in the runbook's Colab step
 and in `scripts/build-installer.ps1`, so only a wheel built by that workflow passes.

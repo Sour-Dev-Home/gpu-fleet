@@ -86,8 +86,13 @@ notebook's own reaction to a 401.
 without work their window says it stopped.
 
 **Known limit.** After a closed window, the next start stops Fleet's own leftover Ollama on port 11535, but not its
-runner processes on other ports (decision 6, ADR 0044). If their GPU memory stays used, "Fleet - uninstall" or a
-reboot frees it.
+runner processes on other ports (decision 6, ADR 0044). That session may then load the model partly on the CPU
+(slower shots; the window shows a warning). When that session ends (Ctrl+C or idle, not a closed window),
+`Stop-PrivateOllama` stops every process running from `FleetWorker\ollama`, runners included, so the next one
+starts clean.
+
+**Model updates.** The model is pulled by tag, and `start.ps1` does not pull again a tag it already has. If upstream
+re-publishes the tag, or `models.lock` moves to another model, the contributor must uninstall and reinstall.
 
 **Last drilled.** Never; the Windows Sandbox run (ADR 0044, "Still to check") comes first.
 
