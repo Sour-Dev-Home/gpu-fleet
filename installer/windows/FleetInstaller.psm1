@@ -275,4 +275,189 @@ function Enter-FleetLock {
     return $null
 }
 
+function New-JobLineState {
+    param([int]$DoneToday = 0)
+    @{ Leased = @{}; DoneToday = $DoneToday }
+}
+
+function ConvertTo-LineTime {
+    # pwsh 7's ConvertFrom-Json already made the ISO text a DateTime; 5.1 leaves it a string.
+    param([AllowNull()][object]$Value)
+    if ($Value -is [datetime]) { return [DateTimeOffset]$Value }
+    if ($Value -is [string]) {
+        $t = [DateTimeOffset]::MinValue
+        if ([DateTimeOffset]::TryParse($Value, $script:Invariant, [System.Globalization.DateTimeStyles]::None, [ref]$t)) { return $t }
+    }
+    return $null
+}
+
+function Format-JobLine {
+    <# One worker JSON log line in, one line for the contributor out, or $null for lines they need not see
+       (spec section 3). $State carries the lease times by job id and the day's count between calls. The worker's
+       messages: worker/src/fleet_worker/loop.py and cli.py. #>
+    param([Parameter(Mandatory)][AllowEmptyString()][string]$Line, [Parameter(Mandatory)][hashtable]$State)
+    if (-not $Line.StartsWith('{')) { return $null }
+    try { $o = $Line | ConvertFrom-Json -ErrorAction Stop } catch { return $null }
+    $names = @($o.PSObject.Properties | ForEach-Object { $_.Name })
+    if ($names -cnotcontains 'message') { return $null }
+    $msg = [string]$o.message
+    $id = ''
+    if ($names -ccontains 'job_id') { $id = [string]$o.job_id }
+    $at = $null
+    if ($names -ccontains 'ts') { $at = ConvertTo-LineTime $o.ts }
+    $done = [string][char]0x2713
+    $failed = [string][char]0x2717
+    if ($msg -ceq 'job leased') {
+        if ($id -and $null -ne $at) { $State.Leased[$id] = $at }
+        return $null
+    }
+    if ($msg -ceq 'job completed' -or $msg -ceq 'job completed from a stored result') {
+        $State.DoneToday++
+        $text = "$done shot done"
+        if ($id -and $null -ne $at -and $State.Leased.ContainsKey($id)) {
+            $text += ' in ' + ($at - $State.Leased[$id]).TotalSeconds.ToString('0.0', $script:Invariant) + ' s'
+            $State.Leased.Remove($id)
+        }
+        return "$text ($($State.DoneToday) today)"
+    }
+    if ($msg.StartsWith('job failed: ')) {
+        if ($id) { $State.Leased.Remove($id) }
+        return "$failed shot failed: " + $msg.Substring(12)
+    }
+    if ($msg.StartsWith('job not completed') -or $msg.StartsWith('lease lost')) { return "$failed shot not finished; it goes back to the queue" }
+    if ($msg.StartsWith('broker unavailable')) { return '! the fleet is not answering; retrying' }
+    if ($msg.StartsWith('worker started')) { return 'Connected. Waiting for work (Ctrl+C to stop).' }
+    if ($msg.StartsWith('received signal') -and $msg.EndsWith('stopping after the current job')) {
+        return 'Finishing the shot in hand. Press Ctrl+C again to stop now.'
+    }
+    return $null
+}
+
+function Get-DoneToday {
+    param([Parameter(Mandatory)][string]$Path)
+    $state = New-JobLineState
+    if (Test-Path -LiteralPath $Path) {
+        foreach ($l in [System.IO.File]::ReadAllLines($Path)) { [void](Format-JobLine -Line $l -State $state) }
+    }
+    return $state.DoneToday
+}
+
+function Read-WorkerOutput {
+    # Every line to the log, the short form to the window. [Console]::WriteLine, not Write-Host: after Ctrl+C this
+    # runs in start.ps1's finally block, where cmdlet output to a stopping pipeline can throw.
+    param([Parameter(Mandatory)][object]$Process, [Parameter(Mandatory)][hashtable]$State, [Parameter(Mandatory)][object]$Log)
+    while ($true) {
+        $l = $Process.StandardOutput.ReadLine()
+        if ($null -eq $l) { return }
+        $Log.WriteLine($l)
+        $Log.Flush()
+        $shown = Format-JobLine -Line $l -State $State
+        if ($null -ne $shown) { [Console]::WriteLine($shown) }
+    }
+}
+
+function Get-ExitMessage {
+    # The worker's exit statuses: worker/src/fleet_worker/cli.py (EXIT_BROKEN, EXIT_TOKEN_REFUSED, EXIT_INTERRUPTED).
+    param([Parameter(Mandatory)][int]$Code, [string]$LogPath)
+    switch ($Code) {
+        0 { return 'Stopped: no work for 20 minutes, or you pressed Ctrl+C. Start it again any time.' }
+        3 { return "Stopped after 3 jobs in a row failed: something is wrong on this PC or in the fleet. Please send the maintainer this log: $LogPath" }
+        4 { return 'This invite is no longer valid; ask for a new one.' }
+        130 { return 'Stopped now. The unfinished shot goes back to the queue in about a minute.' }
+        default { return "The worker stopped with an error (code $Code). Please send the maintainer this log: $LogPath" }
+    }
+}
+
+function Get-OllamaJson {
+    param([Parameter(Mandatory)][string]$Uri)
+    try { return Invoke-RestMethod -Uri $Uri -TimeoutSec 3 -UseBasicParsing } catch { return $null }
+}
+
+function Wait-Ollama {
+    param([Parameter(Mandatory)][string]$Uri, [int]$Seconds = 30)
+    $deadline = (Get-Date).AddSeconds($Seconds)
+    while ((Get-Date) -lt $deadline) {
+        if ($null -ne (Get-OllamaJson -Uri $Uri)) { return $true }
+        Start-Sleep -Milliseconds 500
+    }
+    return $false
+}
+
+function Get-OllamaBusyVerdict {
+    # $Ps: GET http://127.0.0.1:11434/api/ps of the contributor's own Ollama, or $null when nothing answers.
+    param([AllowNull()][object]$Ps)
+    if ($null -eq $Ps) {
+        return New-Verdict $true 'No other Ollama is running.'
+    }
+    $loaded = @($Ps.models | Where-Object { $null -ne $_ })
+    if ($loaded.Count -eq 0) {
+        return New-Verdict $true 'Another Ollama is running, idle; that is fine.'
+    }
+    $names = ($loaded | ForEach-Object { $_.name }) -join ', '
+    New-Verdict $false "Another Ollama on this PC has a model loaded ($names) and would share the graphics memory. Quit it (taskbar), then start again."
+}
+
+function Get-OffloadVerdict {
+    <# After loading the model: is all of it on the graphics card? Part of it on the processor makes every shot
+       slower; that is a warning, never a refusal (maintainer's decision, 2026-12-01). Ok is $false only when the
+       model is not loaded at all. #>
+    param([Parameter(Mandatory)][object]$Ps, [Parameter(Mandatory)][string]$Model)
+    $entry = @($Ps.models | Where-Object { $null -ne $_ -and [string]$_.name -ceq $Model }) | Select-Object -First 1
+    if ($null -eq $entry) {
+        return [pscustomobject]@{ Ok = $false; Warning = $false; Message = 'The model did not load. Start again; if it repeats, tell the maintainer.' }
+    }
+    $size = ConvertTo-ByteCount $entry.size
+    $vram = ConvertTo-ByteCount $entry.size_vram
+    if ($size -le 0 -or $vram -lt $size) {
+        return [pscustomobject]@{ Ok = $true; Warning = $true; Message = "the model does not fully fit in this GPU's memory; shots will be slower" }
+    }
+    [pscustomobject]@{ Ok = $true; Warning = $false; Message = 'The model is on the graphics card.' }
+}
+
+function Get-PortListener {
+    # What listens on a local TCP port: Path, Port and Pid per socket. Empty when nothing does, or when this
+    # Windows has no Get-NetTCPConnection.
+    param([Parameter(Mandatory)][int]$Port)
+    try { $conns = @(Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction Stop) } catch { return }
+    foreach ($c in $conns) {
+        $path = $null
+        $p = Get-Process -Id $c.OwningProcess -ErrorAction SilentlyContinue
+        if ($null -ne $p) { $path = $p.Path }
+        [pscustomobject]@{ Path = $path; Port = [int]$c.LocalPort; Pid = [int]$c.OwningProcess }
+    }
+}
+
+function Get-LeftoverOllama {
+    <# The process ids, from records shaped like Get-PortListener's, of Fleet's own Ollama still listening on its
+       port: one a closed window left behind. Only <Root>\ollama\ollama.exe on that port, never any other process
+       (maintainer's decision, 2026-12-01). #>
+    param(
+        [Parameter(Mandatory)][AllowEmptyCollection()][object[]]$Records,
+        [Parameter(Mandatory)][string]$Root,
+        [Parameter(Mandatory)][int]$Port
+    )
+    $exe = [System.IO.Path]::GetFullPath((Join-Path (Join-Path $Root 'ollama') 'ollama.exe'))
+    $found = @()
+    foreach ($r in $Records) {
+        if ($null -eq $r -or -not $r.Path -or [int]$r.Port -ne $Port) { continue }
+        $path = [System.IO.Path]::GetFullPath([string]$r.Path)
+        if ([string]::Equals($path, $exe, [System.StringComparison]::OrdinalIgnoreCase) -and $found -notcontains [int]$r.Pid) {
+            $found += [int]$r.Pid
+        }
+    }
+    return $found
+}
+
+function Test-UninstallTarget {
+    # Only <LOCALAPPDATA>\FleetWorker, and only when it holds the installer's marker file.
+    param([AllowEmptyString()][string]$Path, [AllowEmptyString()][string]$LocalAppData)
+    if (-not $LocalAppData -or -not [System.IO.Path]::IsPathRooted($LocalAppData)) { return $false }
+    if (-not $Path -or -not [System.IO.Path]::IsPathRooted($Path)) { return $false }
+    $separators = [char[]]@('\', '/')
+    $expected = [System.IO.Path]::GetFullPath((Join-Path $LocalAppData 'FleetWorker')).TrimEnd($separators)
+    $given = [System.IO.Path]::GetFullPath($Path).TrimEnd($separators)
+    if (-not [string]::Equals($given, $expected, [System.StringComparison]::OrdinalIgnoreCase)) { return $false }
+    return (Test-Path -LiteralPath (Join-Path $given '.fleetworker') -PathType Leaf)
+}
+
 Export-ModuleMember -Function *-*
