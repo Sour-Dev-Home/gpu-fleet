@@ -39,7 +39,8 @@ terraform apply tfplan
 The broker runs on Google Cloud and signs S3 URLs, so it needs AWS credentials without a stored key. The role
 `fleet-broker` trusts `accounts.google.com` (built in to AWS: no provider resource) for tokens whose subject is
 one of your service accounts' numeric IDs AND whose audience is `federation_audience`. It may read `inputs/open/*` and
-`results/open/*` and write `results/open/*` of the results bucket (the data class is in the key, Q82), nothing else.
+`results/open/*` and write `results/open/*` of the results bucket, and the same for `footage` (ADR 0043), nothing
+else: never `derived` (the data class is in the key, Q82).
 
 Apply steps (from `infra/aws/fleet`, signed in as above). The unique ID is not the email; it is not secret in
 the way a key is, but it stays out of git:

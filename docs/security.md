@@ -73,8 +73,9 @@ Out of scope everywhere: an attacker on the maintainer's own PC (they would alre
       B's result (ADR 0023, Q66). Still open: it does not check that the result is valid (quarantine, below).
 - [x] Workers hold no cloud keys and the broker stores none: presigned URLs per object (5 and 10 minutes, only
       for the lease holder's own keys), AWS credentials by web identity federation with a role that trusts
-      only the broker's service account and audience, and may only read `inputs/open/*`/`results/open/*` and write
-      `results/open/*`, the data class being in the key (ADR 0025, Q74-Q78, Q82). `/complete` HEADs the stored object and refuses one that is missing,
+      only the broker's service account and audience, and may only read `inputs/<class>/*`/`results/<class>/*` and
+      write `results/<class>/*` for the classes `open` and `footage` (never `derived`), the data class being in the
+      key (ADR 0025, Q74-Q78, Q82; footage since ADR 0043, Q167). `/complete` HEADs the stored object and refuses one that is missing,
       over the size cap, or whose SHA-256 differs from what `/upload-url` signed, so a result is recorded
       only if it exists in storage. Applied (S3 mode); S3 enforcement of the signed length, checksum and
       no-overwrite is measured by `scripts/probe-presign.py`.

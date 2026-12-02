@@ -20,7 +20,8 @@ on Google Cloud (ADR 0019/0021) and S3 is on AWS, so it needs AWS credentials wi
   bug or a stolen broker identity cannot reach footage or derived text. As a second guard the broker refuses to
   sign (403 `data_class_not_signable`) for a job whose class is not in its own clearance; the cloud broker is
   cleared for `open` only, so it cannot lease those jobs anyway. **Phase 6's own-backend role (later)** is where
-  `footage` and `derived` get read (and write) access, for the maintainer's own backends only.
+  `footage` and `derived` get read (and write) access, for the maintainer's own backends only. (`footage`:
+  superseded by [0043](0043-broker-role-signs-footage.md), which lets this role sign footage links.)
 - **`/lease` carries download URLs (Q75).** In S3 mode the response adds `input_url` (and `context_url` when the job
   has a `context_sha256`): presigned GETs, 10 minutes. **`POST /upload-url`** (worker token plus the job's valid
   lease token; body `job_id, lease_token, result_key, sha256, size`) returns `{url, headers, expires_in}`: a
