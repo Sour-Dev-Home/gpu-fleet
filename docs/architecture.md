@@ -27,7 +27,7 @@ flowchart LR
   end
 
   subgraph NB["Zone C: maintainer's own Colab session"]
-    CW["worker 'colab2'<br/>clearance: footage, derived, open<br/>clips in /tmp only"]
+    CW["worker 'colab2'<br/>clearance: footage, derived, open (per ADR 0039, unverified)<br/>clips in /tmp only"]
   end
 
   subgraph GCP["Zone D: Google Cloud (maintainer's project)"]
@@ -58,7 +58,7 @@ flowchart LR
   HW -- "E3" --> BRK
   JOB -- "E3" --> BRK
   GKE -- "E3" --> BRK
-  VW -- "E3" --> BRK
+  VW -. "E3" .-> BRK
   BRK -- "E4 job rows<br/>sidecar proxy, IAM login" --> SQL
   BRK -- "E5 Google ID token<br/>no stored AWS key" --> STS
   STS -. "1 h session" .-> BRK
@@ -67,11 +67,13 @@ flowchart LR
   HW -- "E6 open only" --> S3
   JOB -- "E6 open only" --> S3
   GKE -- "E6 open only" --> S3
-  VW -- "E6 open only" --> S3
+  VW -. "E6 open only" .-> S3
   GKE -- "E7 GET /queue<br/>scaler token, counts only" --> BRK
   KS -- "E8 removes public access" --> BRK
   BRK -- "E9 OTLP write-only token" --> GRAF
   PCW -- "E9" --> GRAF
+  %% edge order (0-based): 0 E1; 1 E2; 2-7 workers to BRK (7 = VW, planned); 8 BRK-SQL; 9 BRK-STS; 10 STS-BRK;
+  %% 11-16 workers to S3 (16 = VW, planned); 17 E7; 18 E8; 19-20 E9; 21 E10; 22 PVE-HW; 23 E11
   TOOLS -- "E10 Proxmox API token<br/>TLS, least privilege" --> PVE
   PVE -. "creates VMs" .-> HW
   TOOLS -- "E11 SSH key" --> HW
@@ -83,9 +85,9 @@ flowchart LR
   linkStyle 0,1,2,3,4,5,6,7,9,11,12,13,14,15,16,19,20,21,23 stroke:#b83a14,stroke-width:1px
 ```
 
-Accent colour (`#b83a14`) marks a boundary crossing that carries authentication; ink lines stay inside a zone or carry
-no job data. A dashed frame is planned, not built (zone F: phase 10, contributor mode, is still unchecked in
-[phases.md](phases.md) (line 25); the design is [0044](adr/0044-contributor-mode.md)).
+Accent colour (`#b83a14`) marks an authenticated call that crosses a trust boundary; ink lines stay inside one zone or
+carry no job data. A dashed frame and dashed arrows are planned, not built (zone F: phase 10, contributor mode, is still
+unchecked in [phases.md](phases.md) (line 25); the design is [0044](adr/0044-contributor-mode.md)).
 
 Every worker edge points outward: a worker opens connections and never accepts one
 ([ADR 0002](adr/0002-pull-based-broker.md)). The presigned links in E6 are signed by the broker (zone D) with its
@@ -94,8 +96,11 @@ drawn; the review app has no network edge at all.
 
 ## Legend
 
-- Solid arrow: a network call, labelled with the edge number used in the table below.
-- Dotted arrow: a consequence (credentials returned, VMs created), not a call that carries job data.
+- Solid arrow: a network call that exists today, labelled with the edge number used in the table below.
+- Dotted arrow: either a planned call (the zone F edges, which are accent too) or a consequence (credentials returned,
+  VMs created) that carries no job data (ink).
+- Accent arrow: an authenticated call that crosses a trust boundary. Ink arrow: a call within one zone, or one that
+  carries no job data. E7 is authenticated but runs inside zone D, so it is ink; E4 and E8 are likewise inside zone D.
 - A zone is where code runs and who controls the machine. The rule for footage is who **controls the machine**, not
   who owns the hardware ([ADR 0039](adr/0039-pass-1-footage-jobs.md), Q150).
 - "Clearance" is what the broker's token registry grants a named token ([ADR 0029](adr/0029-named-worker-tokens.md)).
@@ -105,7 +110,7 @@ drawn; the review app has no network edge at all.
 | Backend (token) | Zone | Clearance | Source |
 |---|---|---|---|
 | `pc` | A | footage, derived, open | [0029](adr/0029-named-worker-tokens.md) "Clearance of the maintainer's own tokens" |
-| `colab2` | C | footage, derived, open | [decisions.md](decisions.md) "Which machines may receive footage?"; [0039](adr/0039-pass-1-footage-jobs.md) |
+| `colab2` | C | footage, derived, open | Per [0039](adr/0039-pass-1-footage-jobs.md) (Q157), line 78-79; [decisions.md](decisions.md) line 116. [NEEDS VERIFICATION]: not pinned in infra or ansible; check the deployed registry |
 | `homelab` | B | open | [0036](adr/0036-homelab-workers-on-proxmox.md) line 78 |
 | `gpujob` (Cloud Run job) | D | open | [0033](adr/0033-cloud-run-job-backend.md) (Q107) |
 | GKE worker token | D | open | [0035](adr/0035-gke-autopilot-per-session.md) line 66 |
@@ -123,14 +128,14 @@ prefixes and has no access to the `derived` prefix ([0043](adr/0043-broker-role-
 |---|---|---|---|---|
 | E1 | PC to broker (internet) | any: the admin registers jobs; the input bytes do not travel here, only a hash | admin bearer token, separate from worker tokens, constant-time compare | [0011](adr/0011-broker-auth-hardening.md); public URL `infra/gcp/fleet/cloudrun.tf:276-288` |
 | E2 | PC to AWS bucket | any (inputs under `inputs/<class>/<sha256>`); footage inputs expire after 14 days | the maintainer's own AWS login (no stored keys); bucket data lock exempts only that principal and the broker role | [0031](adr/0031-fleet-enqueue-upload-inputs.md); [0028](adr/0028-phase4-security-review.md); `infra/aws/fleet/main.tf:14-16`; `infra/aws/modules/private-bucket/main.tf:162` |
-| E3 | any worker to broker (internet) | whatever the token's clearance covers, checked inside the one atomic claim; the worker's own claim of a class is ignored | named worker token, stored as a SHA-256 hash in a registry; lease token (hash stored) proves ownership | [0002](adr/0002-pull-based-broker.md); [0015](adr/0015-data-class-clearance-capabilities.md); [0029](adr/0029-named-worker-tokens.md); [0006](adr/0006-lease-lifecycle.md); `infra/gcp/fleet/cloudrun.tf:88-113` |
+| E3 | any worker to broker (internet) | whatever the token's clearance covers, checked inside the one atomic claim; the worker's own claim of a class is ignored | named worker token, stored as a SHA-256 hash in a registry; lease token (hash stored) proves ownership | [0002](adr/0002-pull-based-broker.md); [0015](adr/0015-data-class-clearance-capabilities.md); [0029](adr/0029-named-worker-tokens.md); [0006](adr/0006-lease-lifecycle.md); checked in `broker/src/fleet_broker/app.py:181-208` (`_worker_checker`) via `broker/src/fleet_broker/registry.py:127-137` (`identify`, SHA-256 digest, constant-time compare); registry wired in by `infra/gcp/fleet/cloudrun.tf:88-113` |
 | E4 | broker to Cloud SQL | job rows, never input or result bytes (those live in S3) | Auth Proxy sidecar with IAM login, no password in a secret | [0021](adr/0021-cloud-run-and-cloud-sql-deployment.md); [0020](adr/0020-postgres-job-store.md) |
 | E5 | broker (Google Cloud) to AWS STS | none: it only obtains a 1 hour role session | Google ID token for a pinned audience, `AssumeRoleWithWebIdentity`; trust checks the service account's unique ID (`sub`, `aud`) and our audience (`oaud`); no stored AWS key | [0025](adr/0025-presigned-urls-and-aws-federation.md); `infra/aws/fleet/broker_role.tf:13-36`; `broker/src/fleet_broker/federation.py:71` |
-| E6 | worker to S3 (internet) | `open` for every backend; `footage` and `derived` only for tokens cleared for them. The broker also refuses to sign for a class outside the requesting token's clearance (403 `data_class_not_signable`) | presigned GET (10 min) and PUT (5 min), signed per lease for that job's own keys; PUT pinned to length, SHA-256 and no-overwrite; `/complete` HEADs the object | [0025](adr/0025-presigned-urls-and-aws-federation.md); [0043](adr/0043-broker-role-signs-footage.md); `broker/src/fleet_broker/s3.py:31-32` |
+| E6 | worker to S3 (internet) | `open` for every backend; `footage` and `derived` only for tokens cleared for them (derived: not signable today, because the broker's role signs footage only, [ADR 0043](adr/0043-broker-role-signs-footage.md)). The broker also refuses to sign for a class outside the requesting token's clearance (403 `data_class_not_signable`) | presigned GET (10 min) and PUT (5 min), signed per lease for that job's own keys; PUT pinned to length, SHA-256 and no-overwrite; `/complete` HEADs the object | [0025](adr/0025-presigned-urls-and-aws-federation.md); [0043](adr/0043-broker-role-signs-footage.md); `broker/src/fleet_broker/s3.py:31-32` |
 | E7 | KEDA (GKE) to broker | none: queue counts for the scaler token's own clearance | `scaler` role token, 401 on worker routes; worker tokens get 401 on `/queue` | [0034](adr/0034-kubernetes-workers-scaled-by-keda.md); `k8s/worker/trigger-auth.yaml:1`, `k8s/worker/scaledjob.yaml:78-79` |
 | E8 | budget alert to broker access | none (control signal) | Pub/Sub push to a private Cloud Run service that removes `allUsers` from the broker's invoker role; reset by `terraform apply` | [0024](adr/0024-budget-kill-switch.md); [0028](adr/0028-phase4-security-review.md); `infra/gcp/fleet/killswitch.tf:1-7` |
 | E9 | broker and PC worker to Grafana Cloud | none: metrics, logs and traces; worker names, never tokens or job content (`detail` strings are code-plus-counts) | write-only token per source, 90-day expiry; broker's read through Secret Manager | [0027](adr/0027-telemetry-destination.md); [0026](adr/0026-telemetry-signals.md); [0039](adr/0039-pass-1-footage-jobs.md) (`/fail` detail) |
-| E10 | PC (Terraform) to Proxmox API | none: infrastructure control | API token with a least-privilege role, TLS 1.3 verified against a real certificate | [0036](adr/0036-homelab-workers-on-proxmox.md); `infra/homelab/main.tf:12` |
+| E10 | PC (Terraform) to Proxmox API | none: infrastructure control | API token with a least-privilege role, TLS 1.3 verified against a real certificate | [0036](adr/0036-homelab-workers-on-proxmox.md); TLS 1.3 minimum: `infra/homelab/versions.tf:28` (`min_tls`); skip-verify is the variable `proxmox_insecure`, `infra/homelab/variables.tf:26-27`, default false per its description and wired at `versions.tf:27` (`infra/homelab/main.tf:12` is only the VM resource) |
 | E11 | PC (Ansible) to homelab VMs | none: configuration, and the worker's token is written to the VM | ed25519 key with a passphrase kept in WSL; firewall rule allows SSH only from the LAN | [0036](adr/0036-homelab-workers-on-proxmox.md); `ansible/roles/fleet_worker/templates/env.j2:4`; `ansible/roles/firewall/tasks/main.yml:14` |
 
 Other facts the diagram relies on:
@@ -145,6 +150,18 @@ Other facts the diagram relies on:
   (`review/src/fleet_review/cli.py:18`, [0046](adr/0046-local-review-app-and-corrections-log.md)).
 - The kill switch stops the Cloud Run job through the worker: a 403 from the broker makes the worker exit
   ([0033](adr/0033-cloud-run-job-backend.md)).
+
+## Crossings not drawn (to keep the figure readable)
+
+These cross a boundary too but are left off the diagram: they carry no job data and no worker is involved.
+
+| Crossing | Authentication | Source |
+|---|---|---|
+| Terraform state in the AWS bucket (PC to AWS, zone A to E), four stacks | the maintainer's own AWS login; no key in the repo | `backend "s3"` at `infra/aws/fleet/versions.tf:17`, `infra/gcp/fleet/versions.tf:13`, `infra/gcp/gke/versions.tf:13`, `infra/homelab/versions.tf:13` |
+| Terraform and the maintainer's tools to Google Cloud and AWS | the maintainer's own logins (the providers read the CLI login) | the same stacks; [NEEDS VERIFICATION]: provider blocks not opened, only the `backend` lines |
+| Image pulls from Artifact Registry: the broker and the Cloud Run job (zone D, same project) and GKE nodes | Cloud Run: the service's image reference, `infra/gcp/fleet/cloudrun.tf:63`, `infra/gcp/fleet/job.tf:90` ([NEEDS VERIFICATION]: which identity pulls, not read); GKE: node service account holds `roles/artifactregistry.reader` on the one repository | repository `infra/gcp/fleet/main.tf:33`; reader grant `infra/gcp/gke/main.tf:27-32` |
+| CI and release workflows (`ci.yml`, `release-worker.yml`) | no cloud: CI has `contents: read` and builds images without pushing (`ci.yml:7-8`, `ci.yml:91`); the release job uses the GitHub token and a Sigstore OIDC token to attest and publish the wheel to GitHub, nothing else | `.github/workflows/ci.yml:7-8,91`; `.github/workflows/release-worker.yml:70-91` |
+| Telemetry flush `POST /telemetry/flush`, Cloud Scheduler to broker (zone D, inside Google Cloud but over the public URL) | Google ID token of the `fleet-scheduler` service account, audience pinned; the broker also accepts the admin token ([ADR 0027](adr/0027-telemetry-destination.md)) | `infra/gcp/fleet/grafana.tf:156-186`; checked at `broker/src/fleet_broker/app.py:211-225` |
 
 ## Trade-offs
 
@@ -181,7 +198,7 @@ boundary crossings that carry authentication (in the Mermaid, E4, E7, E8 and the
 |---|---|---|
 | A | MAINTAINER'S PC · FOOTAGE STAYS HERE | solid |
 | B | HOMELAB · OPEN JOBS ONLY | solid |
-| C | OWN COLAB · FOOTAGE OK | solid |
+| C | OWN COLAB · FOOTAGE OK | solid ([NEEDS VERIFICATION]: footage clearance is per ADR 0039 (Q157), not pinned in infra or ansible; check the deployed registry before printing this kicker) |
 | D | GOOGLE CLOUD · CREDITS | solid |
 | E | AWS · COORDINATION ONLY | solid |
 | F | CONTRIBUTORS · OPEN ONLY | dashed (phase 10) |
