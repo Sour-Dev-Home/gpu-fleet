@@ -1,6 +1,6 @@
 # 0054. A listening room in fleet-review: a scene's recording plus the mod's speech, simulated from a cited player model
 
-**Status:** Proposed
+**Status:** Accepted (maintainer, 2026-12-03)
 **Date:** 2026-12-03
 **Builds on:** [0046](0046-local-review-app-and-corrections-log.md), [0047](0047-review-app-look-demo-and-browser-check.md),
 [0051](0051-chapter-view-and-script-table-contract.md), [0053](0053-pass2-scene-summary-and-line-descriptions.md).

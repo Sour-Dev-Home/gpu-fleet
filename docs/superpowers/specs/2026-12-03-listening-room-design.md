@@ -1,6 +1,6 @@
 # Listening room: hear a scene the way the player would (design)
 
-**Status:** draft for the maintainer's review; ADR 0054 (Proposed).
+**Status:** approved by the maintainer 2026-12-03; ADR 0054 (Accepted).
 **Builds on:** ADR 0046/0047 (fleet-review, the demo and the browser check), 0051 (`lines.json`, the chapter view),
 0053 (pass 2: the summary, line entries, `at`/`gap`, caps, T, the speech rate).
 **Mod side:** metaphor-accessibility ADR 0027 (cutscene descriptions), ADR 0031 (in-engine descriptions on a key,
