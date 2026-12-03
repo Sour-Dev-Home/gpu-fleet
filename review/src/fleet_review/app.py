@@ -54,8 +54,8 @@ def create_app(
 
     @app.get("/", response_class=HTMLResponse)
     def home():
-        scenes, _, ds = state()
-        return pages.queue_page(build_queue(scenes, store, ds))
+        scenes, views, ds = state()
+        return pages.queue_page(build_queue(scenes, store, ds), views)
 
     @app.get("/api/queue")
     def api_queue():
@@ -113,11 +113,12 @@ def create_app(
         out = media.frame(source_of(view), view.borders.source_sha256, t)
         return FileResponse(out, media_type="image/jpeg")
 
-    @app.get("/static/review.js")
-    def script():
-        return Response(
-            pages.script(), media_type="text/javascript", headers={"Cache-Control": "no-cache"}
-        )
+    @app.get("/static/{name:path}")
+    def static(name: str):
+        kind = pages.assets().get(name)  # an allow-list: no path from the request reaches the disk
+        if kind is None:
+            raise HTTPException(404)
+        return Response(pages.asset(name), media_type=kind, headers={"Cache-Control": "no-cache"})
 
     @app.post("/api/scene/{scene}/borders")
     def save_borders(scene: str, body: dict):

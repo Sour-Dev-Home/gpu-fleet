@@ -374,10 +374,21 @@ recovering a dead worker: live on 2026-11-29 (Colab run above).
    `,` and `.` step the video one frame, "Set start here" / "Set end here" put the border at the video's time (a browser extension with
    video shortcuts can steal `,` and `.`: turn it off for 127.0.0.1), "Go to saved start/end" moves the video to the saved
    border's frame (it does not start or stop playback). **Looks right** confirms both;
-   **Save** records what moved. Card: fix the fields, **Accept as is** or **Save**.
-3. Every decision is a row in `<footage folder>\review\corrections.db`; **History** shows them and can revert one.
-   Nothing is ever deleted.
+   **Save** records what moved (it is enabled only when a border moved, and never for an end before the start).
+   The dashed lines on the track are the machine's borders. Card: fix the fields, **Accept as is** or **Save**.
+3. Every decision is a row in `<footage folder>\review\corrections.db`; **History** groups them by border, newest
+   first, and offers Revert on the row in effect. Nothing is ever deleted.
 4. For the pipeline: `uv run --project review fleet-review export --data <footage folder>` writes
    `<chapter>\borders.confirmed.json` and `<scene>\card.json`.
 5. First use on a chapter cut before the segmenter existed: `uv run --project review fleet-review import-manifests --data <footage folder>
    --chapter ch1 --source <longplay file> --confirmed`.
+
+### Demo, browser check and portfolio images (ADR 0047)
+Made-up data only: a 60 fps ffmpeg test pattern and invented scenes, so nothing from the game can appear.
+- `uv run --project review fleet-review demo` serves it (folder `<temp>\fleet-review-demo`; it refuses any folder
+  that is not a demo, and resets the demo's log on each start).
+- `node review/tools/browser-check.mjs` checks the page in headless Edge (frame keys, Set and Go-to buttons, Save,
+  the timeline, History, no off-site requests). Run it after any change to `review.js`, `review.css` or `pages.py`.
+- `node review/tools/capture.mjs [out dir]` writes light and dark PNGs and `fix-a-border.gif`/`.mp4` to
+  `<temp>\fleet-review-captures`. Both tools start their own demo and a throwaway Edge profile (no sign-in, sync
+  or extensions). They need uv, ffmpeg, Node 22+ and Edge.

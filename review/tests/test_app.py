@@ -163,6 +163,35 @@ def test_script_url_changes_with_the_script_and_is_not_cached(client):
     assert r.status_code == 200 and r.headers["cache-control"] == "no-cache"
 
 
+def test_stylesheet_and_fonts_are_served_locally(client):
+    # ADR 0047: one versioned stylesheet; fonts bundled, never fetched from the network.
+    import re
+
+    page = client.get("/").text
+    m = re.search(r"/static/review\.css\?v=([0-9a-f]{12})", page)
+    assert m, "stylesheet URL carries a content version"
+    css = client.get(m.group(0))
+    assert css.status_code == 200 and css.headers["content-type"].startswith("text/css")
+    assert "http" not in css.text, "no network URLs in the stylesheet"
+    for font in re.findall(r"url\(\"?(fonts/[\w.-]+\.woff2)", css.text):
+        r = client.get(f"/static/{font}")
+        assert r.status_code == 200 and r.headers["content-type"] == "font/woff2", font
+    assert "--fleet-scene" in css.text
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/static/nope.css",
+        "/static/fonts/%2e%2e/review.js",  # encoded, so the client cannot tidy it away
+        "/static/fonts/LICENSE-fraunces.txt",
+        "/static/../app.py",
+    ],
+)
+def test_static_serves_only_known_files(client, path):
+    assert client.get(path).status_code == 404
+
+
 @pytest.mark.parametrize("t", ["nan", "inf", "-inf", "-1"])
 def test_frame_refuses_bad_times(client, calls, t):
     r = client.get(f"/media/ch1-s002/frame?t={t}")

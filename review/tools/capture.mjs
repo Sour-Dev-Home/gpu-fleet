@@ -1,0 +1,123 @@
+// Portfolio images of the review app, from `fleet-review demo` data only (ADR 0047): no game footage can appear.
+//   node review/tools/capture.mjs [out dir]     (default: <temp>/fleet-review-captures; needs ffmpeg and Edge)
+// Writes PNG screenshots (light and dark) and a short clip of a border being fixed, as GIF and MP4.
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { click, press, sleep, startDemo, startEdge } from "./cdp.mjs";
+
+const out = resolve(process.argv[2] || join(tmpdir(), "fleet-review-captures"));
+mkdirSync(out, { recursive: true });
+const V = "document.getElementById('video')";
+
+async function shot(b, name) {
+  await sleep(250); // let transitions settle
+  const r = await b.send("Page.captureScreenshot", { format: "png" });
+  writeFileSync(join(out, `${name}.png`), Buffer.from(r.result.data, "base64"));
+  console.log(`  ${name}.png`);
+}
+
+async function seekTo(b, t) {
+  await b.js(`${V}.currentTime = ${t}; 0`);
+  await b.until(`!${V}.seeking && ${V}.readyState >= 3`);
+  await sleep(700); // the browser's own loading spinner fades out after the frame arrives
+}
+
+let demo, b;
+try {
+  demo = await startDemo("fleet-review-capture");
+  console.log(`screenshots -> ${out}`);
+  b = await startEdge({ width: 1280, height: 800, scale: 2 });
+  await b.go(demo.login);
+  for (const dark of [false, true]) {
+    const t = dark ? "dark" : "light";
+    await b.theme(dark);
+    await b.go(`${demo.base}/`);
+    await shot(b, `queue-${t}`);
+    await b.go(`${demo.base}/scene/d1-s006`);
+    await b.until(`${V}.readyState >= 2`, 90000);
+    await seekTo(b, 38.4);
+    await shot(b, `scene-${t}`);
+  }
+  await b.theme(false);
+  await b.go(`${demo.base}/scene/d1-s003`);
+  await b.until(`${V}.readyState >= 2`, 90000);
+  await seekTo(b, 30);
+  await shot(b, "conflict");
+  await b.go(`${demo.base}/history/d1-s003`);
+  await shot(b, "history");
+  await b.go(`${demo.base}/scene/d1-s002`);
+  await b.until("[...document.querySelectorAll('#card img')].every(i => i.complete && i.naturalWidth)", 60000);
+  await b.js("document.getElementById('card').scrollIntoView({block: 'start', behavior: 'instant'})");
+  await shot(b, "card");
+  b.close();
+
+  // The clip: play, pause, step frames, set the end, drag the start, save, move on.
+  console.log("clip: recording");
+  b = await startEdge({ width: 1280, height: 800, scale: 1 });
+  await b.theme(false); // the site's default paper
+  await b.go(demo.login);
+  await b.go(`${demo.base}/scene/d1-s006`);
+  await b.until(`${V}.readyState >= 2`, 90000);
+  await seekTo(b, 45.5); // inside the scene (window from 74 s): the end is pulled in from 128 s to about 121 s
+  const frames = [];
+  b.on(e => {
+    if (e.method !== "Page.screencastFrame") return;
+    frames.push({ data: e.params.data, at: e.params.metadata.timestamp });
+    b.send("Page.screencastFrameAck", { sessionId: e.params.sessionId });
+  });
+  await b.send("Page.startScreencast", { format: "jpeg", quality: 90, maxWidth: 1280, maxHeight: 800 });
+  await sleep(900);
+  await click(b, "#video"); await sleep(1500); await click(b, "#video"); // play 1.5 s, pause
+  await sleep(500);
+  for (let i = 0; i < 4; i++) { await press(b, "."); await sleep(220); }
+  await sleep(400);
+  await click(b, "[data-set=end]");
+  await sleep(900);
+  // drag the start thumb right by about 1.5 s, as a person would
+  const g = await b.js(`(() => { const tl = document.getElementById('timeline').getBoundingClientRect();
+    const s = document.getElementById('borders').dataset; const f = +s.from, t = +s.to;
+    const x = v => tl.x + tl.width * (v - f) / (t - f);
+    return {x0: x(+s.start), x1: x(+s.start + 1.5), y: tl.y + tl.height / 2}; })()`);
+  await b.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: g.x0, y: g.y });
+  await b.send("Input.dispatchMouseEvent", { type: "mousePressed", x: g.x0, y: g.y, button: "left", clickCount: 1 });
+  for (let i = 1; i <= 15; i++) {
+    await b.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: g.x0 + (g.x1 - g.x0) * i / 15, y: g.y, button: "left" });
+    await sleep(45);
+  }
+  await b.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: g.x1, y: g.y, button: "left", clickCount: 1 });
+  await sleep(1000);
+  await click(b, "#save");
+  await sleep(550); // end on the toast (the page moves on to the next item 700 ms after a save)
+  await b.send("Page.stopScreencast");
+  await sleep(200);
+
+  const work = mkdtempSync(join(tmpdir(), "fleet-capture-frames-")); // its own folder: never one inside `out`
+  let list = "";
+  frames.forEach((f, i) => {
+    const name = `f${String(i).padStart(4, "0")}.jpg`;
+    writeFileSync(join(work, name), Buffer.from(f.data, "base64"));
+    const next = frames[i + 1]?.at ?? f.at + 2.0; // hold the last frame
+    list += `file '${name}'\nduration ${Math.max(0.01, next - f.at).toFixed(3)}\n`;
+  });
+  list += `file 'f${String(frames.length - 1).padStart(4, "0")}.jpg'\n`; // concat needs the last file twice
+  writeFileSync(join(work, "list.txt"), list);
+  const ff = args => {
+    const r = spawnSync("ffmpeg", ["-v", "error", "-y", "-f", "concat", "-safe", "0", "-i", join(work, "list.txt"), ...args]);
+    if (r.status !== 0) throw new Error(`ffmpeg: ${r.stderr}`);
+  };
+  ff(["-vf", "fps=30,scale=1280:-2", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "20",
+      "-movflags", "+faststart", join(out, "fix-a-border.mp4")]);
+  ff(["-vf", "fps=12,scale=960:-1:flags=lanczos,split[a][b];[a]palettegen=stats_mode=diff[p];" +
+      "[b][p]paletteuse=dither=bayer:bayer_scale=4", join(out, "fix-a-border.gif")]);
+  rmSync(work, { recursive: true, force: true });
+  console.log(`  fix-a-border.gif, fix-a-border.mp4 (${frames.length} frames)`);
+} catch (e) {
+  console.error(e.stack);
+  process.exitCode = 1;
+} finally {
+  b?.close();
+  demo?.stop();
+  await sleep(600);
+}
