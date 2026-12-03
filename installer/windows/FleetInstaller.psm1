@@ -15,7 +15,9 @@ $script:NamePattern = '^[a-z0-9-]{1,32}\z'
 $script:TokenPattern = '^[A-Za-z0-9_-]{43}\z'
 $script:HostPattern = '^[a-z0-9]([a-z0-9.-]*[a-z0-9])?\z'
 $script:BrokerUrlPattern = '^https://[a-z0-9]([a-z0-9.-]*[a-z0-9])?\z'
-$script:MinVramBytes = 8GB
+# "8 GB" as sold: drivers report a little under 8 GiB (the RTX 4070 Laptop reads 8188 MiB), and the next size down is
+# 6 GB, so 7.5 GiB accepts every 8 GB card and still refuses 6 GB ones.
+$script:MinVramBytes = 7.5GB
 $script:MaxInviteChars = 4096
 $script:Invariant = [System.Globalization.CultureInfo]::InvariantCulture
 

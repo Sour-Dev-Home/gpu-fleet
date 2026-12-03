@@ -155,6 +155,27 @@ GPUS = {
         ],
         "nvidia",
     ),
+    # an "8 GB" card as its driver reports it: the RTX 4070 Laptop reads 8188 MiB, 4 MiB under 8 GiB
+    "8 GB card reporting 8188 MiB": (
+        [
+            {
+                "Name": "NVIDIA GeForce RTX 4070 Laptop GPU",
+                "AdapterCompatibility": "NVIDIA",
+                "VramBytes": 8188 * 1024**2,
+            }
+        ],
+        "nvidia",
+    ),
+    "6 GB": (
+        [
+            {
+                "Name": "NVIDIA GeForce RTX 3060 Laptop GPU",
+                "AdapterCompatibility": "NVIDIA",
+                "VramBytes": 6 * GB,
+            }
+        ],
+        None,
+    ),
     "4 GB": (
         [
             {
