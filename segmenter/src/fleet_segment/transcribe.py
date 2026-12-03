@@ -34,11 +34,46 @@ def cached_chunk(
     if path.is_file():
         try:
             return [Segment(**d) for d in json.loads(path.read_text(encoding="utf-8"))]
-        except (json.JSONDecodeError, TypeError):
+        except (
+            ValueError,
+            TypeError,
+            KeyError,
+        ):  # JSONDecodeError and UnicodeDecodeError are ValueErrors
             pass  # a damaged chunk is transcribed again below
     segments = transcriber(source, start, CHUNK)
     write_atomic(path, json.dumps([asdict(s) for s in segments]))
     return segments
+
+
+def _pcm(source: Path, start: float, length: float, run=subprocess.run) -> bytes:
+    """Mono 16 kHz signed 16-bit audio of one chunk, as raw bytes."""
+    argv = [
+        "ffmpeg",
+        "-v",
+        "error",
+        "-ss",
+        f"{start:.3f}",
+        "-t",
+        f"{length:.3f}",
+        "-i",
+        str(source),
+        "-map",
+        "0:a:0",
+        "-ac",
+        "1",
+        "-ar",
+        "16000",
+        "-f",
+        "s16le",
+        "-",
+    ]
+    try:
+        p = run(argv, capture_output=True, check=False)
+    except FileNotFoundError as e:
+        raise SegmentError("ffmpeg is not on PATH") from e
+    if p.returncode != 0:
+        raise SegmentError(f"ffmpeg could not read the audio of {source.name} at {start:.0f} s")
+    return p.stdout
 
 
 def whisper(model_name: str) -> Transcriber:
@@ -55,30 +90,7 @@ def whisper(model_name: str) -> Transcriber:
             ) from e
         if model is None:
             model = WhisperModel(model_name, device="cpu", compute_type="int8")
-        argv = [
-            "ffmpeg",
-            "-v",
-            "error",
-            "-ss",
-            f"{start:.3f}",
-            "-t",
-            f"{length:.3f}",
-            "-i",
-            str(source),
-            "-map",
-            "0:a:0",
-            "-ac",
-            "1",
-            "-ar",
-            "16000",
-            "-f",
-            "s16le",
-            "-",
-        ]
-        p = subprocess.run(argv, capture_output=True, check=False)
-        if p.returncode != 0:
-            raise SegmentError(f"ffmpeg could not read the audio of {source.name} at {start:.0f} s")
-        audio = np.frombuffer(p.stdout, np.int16).astype(np.float32) / 32768.0
+        audio = np.frombuffer(_pcm(source, start, length), np.int16).astype(np.float32) / 32768.0
         segments, _ = model.transcribe(
             audio, language="en", beam_size=1, vad_filter=True, word_timestamps=True
         )
