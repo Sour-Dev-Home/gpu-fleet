@@ -71,6 +71,9 @@ It supersedes the route name in 0014 and 0021.
   becomes the thing to protect.
 
 ## Amendment (2026-11-29, Accepted by the maintainer): how a revocation reaches the running broker
+(Superseded by [0045](0045-pin-the-worker-registry-version.md), which pins the registry's version in Terraform: the
+revisit this amendment asked for.)
+
 Cloud Run resolves a secret environment variable pinned to `latest` when an instance starts, so a new registry version
 does nothing until a new revision runs. Measured in the live drill: version added 18:30:30 UTC, the old token still
 accepted until the roll, 401 at 18:31:30, 16 s after the new revision served. Decision: revocation is a fast,

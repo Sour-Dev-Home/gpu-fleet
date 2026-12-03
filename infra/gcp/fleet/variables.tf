@@ -167,6 +167,21 @@ variable "worker_token_registry" {
   default     = false
 }
 
+variable "worker_registry_version" {
+  description = <<-EOT
+    The fleet-worker-tokens version the broker serves (ADR 0045). The live stack pins a number in
+    scripts/tf-fleet.ps1, so each revision names its exact registry and a new version reaches the broker only
+    through a reviewed plan, with no drift. "latest" (the default) is for a fresh clone and tests: a bare
+    `terraform plan` on the live stack, without the wrapper (ADR 0032), would unpin the broker.
+  EOT
+  type        = string
+  default     = "latest"
+  validation {
+    condition     = can(regex("^(latest|[1-9][0-9]*)$", var.worker_registry_version))
+    error_message = "worker_registry_version must be \"latest\" or a Secret Manager version number."
+  }
+}
+
 variable "rotation_in_progress" {
   description = <<-EOT
     True only while rotating the broker's tokens: passes the "-previous" secrets (empty until you add a version; the

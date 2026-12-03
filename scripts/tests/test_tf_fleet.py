@@ -4,6 +4,7 @@ The script runs for real: a copy sits in a fake repo next to a fake with-secrets
 given instead of calling Terraform.
 """
 
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -15,7 +16,10 @@ SCRIPT = ROOT / "scripts" / "tf-fleet.ps1"
 PWSH = shutil.which("pwsh")
 pytestmark = pytest.mark.skipif(PWSH is None, reason="needs PowerShell 7 (pwsh)")
 
-LIVE = ["-var", "grafana_export=true", "-var", "worker_token_registry=true"]
+# The registry pin moves with every invite and revocation (ADR 0045): read it from the wrapper, so only the
+# wrapper's one line changes then. test_the_live_registry_is_pinned_to_a_version_number checks what it holds.
+PIN = re.search(r"'(worker_registry_version=[^']*)'", SCRIPT.read_text(encoding="utf-8")).group(1)
+LIVE = ["-var", "grafana_export=true", "-var", "worker_token_registry=true", "-var", PIN]
 NAMES = (
     "TF_VAR_project_id",
     "TF_VAR_alert_email",
@@ -90,6 +94,26 @@ def test_apply_of_a_missing_plan_file_gets_the_flags_before_it(repo: Path) -> No
     r = run(repo, "apply", "tfplan")
     assert r.returncode == 0, r.stderr
     assert terraform_args(r.stdout)[1:] == ["apply", *LIVE, "tfplan"]
+
+
+def test_an_emergency_registry_version_overrides_the_pin(repo: Path) -> None:
+    # ADR 0045: revoking before the pin's PR lands. Terraform takes the last -var for a name, so the operator's own
+    # value must come after the wrapper's.
+    urgent = "worker_registry_version=999999"
+    r = run(repo, "plan", "-out=tfplan", "-var", urgent)
+    assert r.returncode == 0, r.stderr
+    args = terraform_args(r.stdout)
+    assert args.index(PIN) < args.index(urgent)
+
+
+def test_the_live_registry_is_pinned_to_a_version_number() -> None:
+    # ADR 0045: never "latest" on the live stack: a revision names the exact registry it serves.
+    pin = next(a for a in LIVE if a.startswith("worker_registry_version="))
+    assert pin.split("=", 1)[1].isdigit()
+    cloudrun = (ROOT / "infra" / "gcp" / "fleet" / "cloudrun.tf").read_text(encoding="utf-8")
+    block = cloudrun[cloudrun.index('FLEET_WORKER_TOKENS = "fleet-worker-tokens"') :]
+    block = block[: block.index("}\n      }")]
+    assert "version = var.worker_registry_version" in block
 
 
 def test_apply_with_a_var_value_still_gets_the_live_flags(repo: Path) -> None:
