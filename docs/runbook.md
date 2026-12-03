@@ -392,3 +392,26 @@ Made-up data only: a 60 fps ffmpeg test pattern and invented scenes, so nothing 
 - `node review/tools/capture.mjs [out dir]` writes light and dark PNGs and `fix-a-border.gif`/`.mp4` to
   `<temp>\fleet-review-captures`. Both tools start their own demo and a throwaway Edge profile (no sign-in, sync
   or extensions). They need uv, ffmpeg, Node 22+ and Edge.
+
+## Segmenter: scene borders for a chapter
+**When:** a chapter's scene borders are needed for the description pipeline (ADR 0048). Everything it writes stays in the
+footage folder; the script table comes from the mod repo's export.
+1. In fleet-review, confirm the borders you have, then export them: `uv run --project review fleet-review export --data <footage folder>`.
+2. Install the transcription extra once: `uv sync --project segmenter --extra transcribe`.
+3. Calibrate **before** the first run: `uv run --project segmenter fleet-segment calibrate --data <footage folder> --chapter ch1 --source <footage folder>\<video> --table <mod repo>\out\script-table`.
+   It measures the voice delay from the confirmed scenes (the median, once there are three) and writes `<chapter>\calibration.json`.
+4. Run: `uv run --project segmenter fleet-segment run --data <footage folder> --chapter ch1 --source <footage folder>\<video> --table <mod repo>\out\script-table --plot`.
+   It writes `<chapter>\borders.json` and, with `--plot`, `<chapter>\alignment.svg` (a dot plot of the matches; no game text).
+   Then review the queue in fleet-review. The video must be inside `--data` (`borders.json` records its path relative
+   to it). The printed report gives `minutes_transcribed` (fresh) and `minutes_cached` separately, and `vs_confirmed`:
+   for each confirmed EVT scene the run also placed, how many EVT frames its start and end moved (placed minus confirmed).
+- Optional on both commands: `--from <seconds>` starts at that video time, `--max-hours` (default 6) limits how far past it
+  to go, `--model` (default `small`). Transcription stops one chunk after most of the chapter's last scene has been heard
+  (60% of its voiced lines, at least 2). If that scene is badly heard it runs on to `--max-hours`, so set `--max-hours`
+  near the chapter's length.
+- **Stale scenes:** the first run marks earlier confirmations stale once. fleet-review hashes each whole scene entry, and the
+  entry changes from the manifest import's to the segmenter's. Re-confirm them. Stale scenes also leave
+  `borders.confirmed.json`, which is why calibration must come first.
+- **Check:** errors start with `fleet-segment:`. Exit code 2 means the input was rejected, a fixable
+  problem (a bad `--chapter`, a non-positive `--max-hours`, a negative `--from`, or a missing prerequisite the message names); fix it and rerun. `--chapter` must look like
+  `ch1` (`ch` and a number; the prologue would be `ch0`). Any other exit code is a bug: report it with the output.
