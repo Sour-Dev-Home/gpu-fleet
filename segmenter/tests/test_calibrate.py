@@ -1,3 +1,5 @@
+import json
+
 import pytest
 from fleet_segment.align import Match
 from fleet_segment.calibrate import Sample, fit, samples_from
@@ -76,3 +78,17 @@ def test_samples_skip_a_scene_whose_first_box_was_not_heard_clearly():
     # an unvoiced first box (order 1 is not in the voiced lines) also disqualifies the scene
     ms = {"e7": [Match(line2, 785.0, 786.0, 0.9)]}
     assert samples_from(confirmed, {}, ms, {"e7": 1}) == []
+
+
+def test_fit_returns_plain_types_when_the_transcriber_gives_numpy_floats():
+    """The real transcriber's times are numpy floats; calibration.json must still serialise (a chapter 1
+    run crashed with 'Object of type bool is not JSON serializable')."""
+    np = pytest.importorskip("numpy")
+    samples = [
+        Sample(f"s{i}", np.float64(100.0 * i + 0.2 + 6 / 30.0), 6, 100.0 * i) for i in range(1, 4)
+    ]
+    cal, residuals, _ = fit(samples)
+    assert type(cal.fallback) is bool
+    assert type(cal.delay) is float and type(cal.fps) is float
+    assert all(type(v) is float for v in residuals.values())
+    json.dumps({"fallback": cal.fallback, "delay": cal.delay, "residuals": residuals})
