@@ -65,7 +65,9 @@ def create_app(
     @app.get("/", response_class=HTMLResponse)
     def home():
         scenes, views, ds = state()
-        return pages.queue_page(build_queue(scenes, store, ds), views)
+        return pages.queue_page(
+            build_queue(scenes, store, ds), views, list(chapter_dirs(data, scenes))
+        )
 
     @app.get("/api/queue")
     def api_queue():
@@ -78,10 +80,19 @@ def create_app(
         return RedirectResponse(next_url(scenes, ds) or "/", status_code=303)
 
     @app.get("/scene/{scene}", response_class=HTMLResponse)
-    def scene_page(scene: str, widen: int = 0):
+    def scene_page(scene: str, widen: int = 0, at: float | None = None):
+        if at is not None and not isfinite(at):
+            raise HTTPException(400, "at must be a finite number of seconds")
         _, view, ds = view_of(scene)
         d = ds.get(scene)
-        return pages.scene_page(view, card_state(view, d, store) if d else None, bool(widen))
+        return pages.scene_page(view, card_state(view, d, store) if d else None, bool(widen), at)
+
+    @app.get("/chapter/{chapter}", response_class=HTMLResponse)
+    def chapter_page(chapter: str):
+        scenes, _, _ = state()
+        if chapter not in chapter_dirs(data, scenes):
+            raise HTTPException(404, f"no chapter {chapter}")
+        return pages.chapter_page(chapter, table is not None)
 
     @app.get("/history/{scene}", response_class=HTMLResponse)
     def history(scene: str):

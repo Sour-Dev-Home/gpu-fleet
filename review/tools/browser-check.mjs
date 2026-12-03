@@ -29,6 +29,8 @@ try {
   for (const c of ["conflict", "neighbour", "stale", "low", "new"])
     check(`queue shows a '${c}' badge`, q.badges.includes(`badge ${c}`), q.badges.join(","));
   check("queue lists all 8 demo scenes", q.scenes === 8, q.scenes);
+  check("the queue links the chapter view",
+        await b.js("!!document.querySelector(\"a[href='/chapter/d1']\")"), "");
   check("headings use the bundled Fraunces", q.loaded.includes("Fraunces") && /^"?Fraunces/.test(q.font),
         `${q.font} / loaded ${q.loaded}`);
 
@@ -136,6 +138,23 @@ try {
     reverts: document.querySelectorAll('[data-revert]').length})`);
   check("History groups by border", h.groups.join(",") === "Start,End", h.groups.join(","));
   check("History offers Revert once per border in effect", h.reverts === 2, h.reverts);
+
+  // ?at= opens a scene with the video at that moment, clamped into the window (d1-s007's window is 98-180 s)
+  for (const [at, want] of [[140, 140], [20, 98]]) {
+    await b.go(`${demo.base}/scene/d1-s007?at=${at}`);
+    const landed = await b.until(`${V}.readyState >= 1 && !${V}.seeking && Math.abs(` +
+      `+document.getElementById('borders').dataset.from + ${V}.currentTime - ${want}) < 0.05`, 90000);
+    check(`?at=${at} opens the video at ${want} s`, landed,
+          await b.js(`+document.getElementById('borders').dataset.from + ${V}.currentTime`));
+  }
+
+  // The chapter view (ADR 0051)
+  await b.go(`${demo.base}/chapter/d1`);
+  check("the chapter page shows the whole chapter's range",
+        await b.until("document.getElementById('axis-range').textContent === '0:00 – 2:52'", 10000),
+        await b.js("document.getElementById('axis-range').textContent"));
+  check("a chapter with a matching run shows no notes",
+        await b.js("document.querySelectorAll('#notes .note').length") === 0, "");
 
   check("nothing was fetched from outside the app", offsite.length === 0, offsite.join(" ") || "none");
 } catch (e) {

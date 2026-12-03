@@ -304,3 +304,37 @@ def test_a_malformed_lines_file_is_a_500_naming_it(make_client, data):
     (data / "ch1" / "lines.json").write_text("[1", encoding="utf-8")
     r = make_client().get("/api/chapter/ch1")
     assert r.status_code == 500 and "lines.json" in r.text
+
+
+def test_chapter_page_is_served_for_a_loaded_chapter(make_client, data):
+    r = make_client().get("/chapter/ch1")
+    assert r.status_code == 200 and "data-chapter='ch1'" in r.text and "data-table='0'" in r.text
+    assert "data-table='1'" in make_client(write_table(data / "table")).get("/chapter/ch1").text
+
+
+@pytest.mark.parametrize("chapter", ["ch9", "review", "stray", "%2e%2e"])
+def test_chapter_page_is_404_for_an_unknown_chapter(make_client, data, chapter):
+    (data / "stray").mkdir()
+    (data / "stray" / "lines.json").write_text(json.dumps({"lines": LINES}), encoding="utf-8")
+    assert make_client().get(f"/chapter/{chapter}").status_code == 404
+
+
+def test_chapter_page_needs_the_token(data, store):
+    c = TestClient(create_app(data, TOKEN, PORT, store=store), base_url=BASE)
+    assert c.get("/chapter/ch1").status_code == 403
+
+
+def test_queue_links_the_chapter_page(make_client):
+    assert "href='/chapter/ch1'" in make_client().get("/").text
+
+
+def test_scene_page_takes_a_moment_and_refuses_non_finite_ones(make_client):
+    c = make_client()
+    assert "data-at='12.500'" in c.get("/scene/ch1-s002?at=12.5").text
+    for bad in ("nan", "inf", "-inf"):
+        assert c.get(f"/scene/ch1-s002?at={bad}").status_code == 400, bad
+
+
+def test_chapter_script_is_served(make_client):
+    r = make_client().get("/static/chapter.js")
+    assert r.status_code == 200 and r.headers["content-type"].startswith("text/javascript")
