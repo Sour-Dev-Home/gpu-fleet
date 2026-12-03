@@ -1,6 +1,6 @@
 # Pass 2: scene summary and per-line descriptions (design)
 
-**Status:** draft for the maintainer's review and the Metaphor session's contract check; ADR 0053 (Proposed).
+**Status:** approved by the maintainer 2026-12-03 after the Metaphor session's contract check; ADR 0053 (Accepted).
 **Builds on:** ADR 0052 (shots and local pass 1 results), 0051 (`lines.json`, the script table), 0046 (fleet-review),
 0040/0042 (pass 1 prompt and model), 0012 (result keys).
 **Mod side:** metaphor-accessibility ADR 0027 and its amendment (PR #1425), #1018 (layout, length caps), the review
