@@ -21,6 +21,9 @@ class Match:
     start: float
     end: float
     score: float
+    heard: str = (
+        ""  # the transcript text of the 1-3 segments the match spans (derived text: stays local)
+    )
 
 
 def norm(text: str) -> str:
@@ -84,7 +87,11 @@ def align(lines: list[Line], segments: list[Segment]) -> list[Match]:
         else:
             out.append(
                 Match(
-                    lines[i - 1], segments[j - s].start, segments[j - 1].end, round(score[i][j], 3)
+                    lines[i - 1],
+                    segments[j - s].start,
+                    segments[j - 1].end,
+                    round(score[i][j], 3),
+                    " ".join(seg.text.strip() for seg in segments[j - s : j]),
                 )
             )
             i, j = i - 1, j - s
