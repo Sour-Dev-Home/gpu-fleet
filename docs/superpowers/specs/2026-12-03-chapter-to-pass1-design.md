@@ -1,6 +1,6 @@
 # Chapter to pass 1: shots, enqueue and results (design)
 
-**Status:** draft for the maintainer's review; ADR 0052 (Proposed).
+**Status:** approved by the maintainer 2026-12-03; ADR 0052 (Accepted).
 **Builds on:** ADR 0031 (`--upload-inputs`, the caller's own credentials), 0039 (pass 1 footage jobs, `scene`/`shot`),
 0048 (segmenter), 0046/0050 (fleet-review, confirmed borders). Spec B (pass 2) reads what this produces.
 

@@ -1,6 +1,6 @@
 # 0052. From confirmed borders to local pass 1 results: shots, `--manifest` enqueue, `fleet-results fetch`
 
-**Status:** Proposed
+**Status:** Accepted (maintainer, 2026-12-03)
 **Date:** 2026-12-03
 **Builds on:** [0031](0031-fleet-enqueue-upload-inputs.md), [0039](0039-pass-1-footage-jobs.md),
 [0048](0048-segmenter-voice-anchors-evt-timing-picture-snap.md), [0050](0050-review-staleness-from-border-fields.md).
