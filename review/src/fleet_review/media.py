@@ -10,8 +10,16 @@ from pathlib import Path
 MAX_PREVIEW_SECONDS = 600
 
 
+# Ctrl+C goes to every process in the console; ffmpeg gets its own group so only the server stops
+# and a cut in progress finishes instead of failing its request with a traceback.
+if hasattr(subprocess, "CREATE_NEW_PROCESS_GROUP"):  # Windows
+    _DETACH: dict = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
+else:
+    _DETACH = {"start_new_session": True}
+
+
 def _ffmpeg(argv: list[str]) -> None:
-    subprocess.run(argv, check=True, capture_output=True, timeout=900)
+    subprocess.run(argv, check=True, capture_output=True, timeout=900, **_DETACH)
 
 
 class Media:
