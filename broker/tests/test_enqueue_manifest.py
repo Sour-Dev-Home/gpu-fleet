@@ -204,6 +204,41 @@ def test_manifest_and_files_are_mutually_exclusive(scene):
         main([*argv(scene / "manifest.tsv"), "--files", "x"], env={"FLEET_ADMIN_TOKEN": ADMIN})
 
 
+def test_rows_with_the_same_clip_share_one_job_and_are_all_recorded(monkeypatch, scene):
+    """Task 6 review #1: a repeated clip (two identical pieces) is one POST, but every row is in the
+    record, so fetch never calls it "not enqueued"."""
+    manifest = scene / "manifest.tsv"
+    manifest.write_text(
+        manifest.read_text(encoding="utf-8").replace(sha(BODIES[2]), sha(BODIES[1])),
+        encoding="utf-8",
+    )
+    code, _, posted = run(monkeypatch, argv(manifest, "--batch", "a"))
+    assert code == 0 and len(posted) == 2
+    jobs = record(scene)
+    assert [(e["shot"], e["piece"]) for e in jobs] == [(1, 1), (2, 1), (2, 2)]
+    assert jobs[1]["job_id"] == jobs[2]["job_id"] and jobs[1]["result_key"] == jobs[2]["result_key"]
+
+
+def test_the_same_manifest_twice_records_every_row_against_the_real_api(
+    db_url, monkeypatch, scene, capsys
+):
+    """Task 4 review: the real POST /jobs answers 201 for a job it already has (ON CONFLICT DO
+    NOTHING), so a rerun records every row again."""
+    app = create_app(db_url, WORKER, ADMIN, {"footage", "derived", "open"})
+    admin = TestClient(app, headers={"Authorization": f"Bearer {ADMIN}"})
+    env = _setup(monkeypatch, Reading([]))
+    monkeypatch.setattr(
+        enqueue,
+        "post_job_with_retries",
+        lambda url, tok, job, h: admin.post("/jobs", json=job).status_code,
+    )
+    for _ in range(2):
+        (scene / "pass1-jobs.json").unlink(missing_ok=True)
+        assert main(argv(scene / "manifest.tsv", "--batch", "a"), env=env) == 0
+        assert [(e["shot"], e["piece"]) for e in record(scene)] == [(1, 1), (2, 1), (2, 2)]
+    assert "3/3 rows recorded" in capsys.readouterr().out
+
+
 def test_manifest_jobs_are_accepted_by_the_real_api(db_url, scene):
     app = create_app(db_url, WORKER, ADMIN, {"footage", "derived", "open"})
     admin = TestClient(app, headers={"Authorization": f"Bearer {ADMIN}"})

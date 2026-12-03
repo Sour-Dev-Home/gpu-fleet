@@ -3,6 +3,8 @@ error; a result that doesn't belong to its job is never written."""
 
 import io
 import json
+import os
+import sys
 import tomllib
 from pathlib import Path
 
@@ -128,6 +130,153 @@ def test_a_local_result_of_another_job_is_removed(monkeypatch, data):
     stale.write_bytes(body(e1, prompt_version="pass1-v1"))
     fetch(monkeypatch, data, FakeS3())
     assert not stale.exists()
+
+
+def put(data: Path, name: str, raw: bytes, scene: str = "ch1-s007") -> Path:
+    path = data / scene / "pass1" / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(raw)
+    return path
+
+
+def test_a_local_result_of_an_old_clip_is_removed_when_its_row_has_no_entry(
+    monkeypatch, data, capsys
+):
+    """Final review #1: a recut clip (new sha) not enqueued yet; the old clip's result must not count."""
+    jobs = entries(data)
+    old = {**jobs[0], "input_sha256": "1" * 64}
+    old["result_key"] = results.addressing.result_key(old["input_sha256"], MODEL, VERSION)
+    write_job_record(data / "ch1-s007" / "pass1-jobs.json", "ch1-s007", [old, *jobs[1:]])
+    stale = put(data, "001-1.json", body(old))
+    fetch(monkeypatch, data, FakeS3())
+    assert not stale.exists()
+    assert "0 done, 2 pending, 0 mismatched, 1 not enqueued" in capsys.readouterr().out
+
+
+def test_a_local_result_is_removed_when_the_record_key_is_wrong(monkeypatch, data):
+    jobs = entries(data)
+    stale = put(data, "001-1.json", body(jobs[0]))
+    jobs[0]["result_key"] = "e" * 64
+    write_job_record(data / "ch1-s007" / "pass1-jobs.json", "ch1-s007", jobs)
+    fetch(monkeypatch, data, FakeS3())
+    assert not stale.exists()
+
+
+def test_result_files_no_row_names_are_removed_and_nothing_else(monkeypatch, data):
+    e1 = entries(data)[0]
+    orphan = put(data, "009-1.json", body(e1))
+    kept = [put(data, n, b"x") for n in ("notes.txt", "009-1.json.bak", "9-1.json", "009-x.json")]
+    outside = data / "ch1-s007" / "009-1.json"
+    outside.write_bytes(b"x")
+    fetch(monkeypatch, data, FakeS3({key(e1): body(e1)}))
+    assert not orphan.exists()
+    assert all(p.exists() for p in kept) and outside.exists()
+    assert (data / "ch1-s007" / "pass1" / "001-1.json").exists()
+
+
+def _link(link: Path, target: Path) -> None:
+    try:
+        os.symlink(target, link, target_is_directory=True)
+    except OSError:
+        if sys.platform != "win32":
+            raise
+        import _winapi
+
+        _winapi.CreateJunction(str(target), str(link))  # no privilege needed
+
+
+def test_a_pass1_link_is_not_followed(monkeypatch, data, capsys):
+    elsewhere = data / "elsewhere"
+    elsewhere.mkdir()
+    victim = elsewhere / "009-1.json"
+    victim.write_bytes(b"x")
+    _link(data / "ch1-s007" / "pass1", elsewhere)
+    e1 = entries(data)[0]
+    client = FakeS3({key(e1): body(e1)})
+    assert fetch(monkeypatch, data, client) == 1
+    assert victim.exists() and not (elsewhere / "001-1.json").exists()
+    assert client.gets == []
+    out = capsys.readouterr()
+    assert "ch1-s007: not fetched" in out.out and "link" in out.err
+    assert str(data) not in out.err
+
+
+def test_a_result_name_that_is_a_link_is_never_trusted(monkeypatch, data, capsys):
+    e1 = entries(data)[0]
+    elsewhere = data / "elsewhere"
+    elsewhere.mkdir()
+    (data / "ch1-s007" / "pass1").mkdir()
+    _link(data / "ch1-s007" / "pass1" / "001-1.json", elsewhere)
+    assert fetch(monkeypatch, data, FakeS3({key(e1): body(e1)})) == 1
+    assert elsewhere.is_dir()
+    assert "001-1.json is not a plain file" in capsys.readouterr().err
+
+
+def test_an_orphan_result_name_that_is_a_link_is_reported_not_removed(monkeypatch, data, capsys):
+    elsewhere = data / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / "keep.txt").write_bytes(b"x")
+    (data / "ch1-s007" / "pass1").mkdir()
+    link = data / "ch1-s007" / "pass1" / "009-1.json"
+    _link(link, elsewhere)
+    assert fetch(monkeypatch, data, FakeS3()) == 1
+    assert os.path.lexists(link) and (elsewhere / "keep.txt").exists()
+    assert "009-1.json is not a plain file" in capsys.readouterr().err
+
+
+def test_a_local_result_of_another_model_is_downloaded_again(monkeypatch, data):
+    """Final review #2: a model comparison keeps the prompt version; the old model's file isn't done."""
+    e1 = entries(data)[0]
+    local = put(data, "001-1.json", body(e1, model="invented-model:1b"))
+    client = FakeS3({key(e1): body(e1)})
+    fetch(monkeypatch, data, client)
+    assert key(e1) in client.gets
+    assert local.read_bytes() == body(e1)
+
+
+def test_a_local_result_of_another_model_is_removed_while_the_new_one_is_pending(
+    monkeypatch, data, capsys
+):
+    e1 = entries(data)[0]
+    local = put(data, "001-1.json", body(e1, model="invented-model:1b"))
+    fetch(monkeypatch, data, FakeS3())
+    assert not local.exists()
+    assert "0 done, 3 pending" in capsys.readouterr().out
+
+
+def test_a_downloaded_result_of_another_model_is_mismatched(monkeypatch, data, capsys):
+    e1 = entries(data)[0]
+    assert fetch(monkeypatch, data, FakeS3({key(e1): body(e1, model="invented-model:1b")})) == 1
+    assert "001-1.json: model differs" in capsys.readouterr().err
+
+
+def test_a_scene_with_a_manifest_but_no_record_is_reported_not_enqueued(monkeypatch, data, capsys):
+    """Final review #3: a recut scene (record deleted) is a line, not silence; it is pending, exit 0."""
+    other = data / "ch1-s008"
+    other.mkdir()
+    (other / "manifest.tsv").write_text(GOLDEN.read_text(encoding="utf-8"), encoding="utf-8")
+    stale = put(data, "001-1.json", b"{}", scene="ch1-s008")
+    assert fetch(monkeypatch, data, FakeS3()) == 0
+    out = capsys.readouterr().out
+    assert "ch1-s008: not enqueued" in out and "ch1-s007: 0 done, 3 pending" in out
+    assert not stale.exists()
+
+
+@pytest.mark.parametrize(
+    ("patch", "file", "kind"),
+    [
+        ("parse_manifest", "manifest.tsv", "its manifest"),
+        ("read_job_record", "pass1-jobs.json", "its job record"),
+    ],
+)
+def test_a_file_error_names_the_file_kind(monkeypatch, data, capsys, patch, file, kind):
+    def broken(*_a, **_k):
+        raise PermissionError(13, "invented", str(data / "ch1-s007" / file))
+
+    monkeypatch.setattr(results, patch, broken)
+    assert fetch(monkeypatch, data, FakeS3()) == 2
+    err = capsys.readouterr().err
+    assert f"ch1-s007: cannot read or write {kind}" in err and str(data) not in err
 
 
 def test_a_tampered_record_key_is_mismatched_and_not_fetched(monkeypatch, data, capsys):
