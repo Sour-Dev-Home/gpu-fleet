@@ -16,7 +16,7 @@ updates:
     groups:
       actions: { patterns: ["*"] }
   - package-ecosystem: uv
-    directories: [/worker, /broker, /killswitch]
+    directories: [/worker, /broker, /killswitch, /review]
     schedule: { interval: weekly }
     cooldown: { default-days: 7 } # let a fresh release age before a bump is proposed
     groups:

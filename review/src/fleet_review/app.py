@@ -1,0 +1,198 @@
+"""The FastAPI app (spec sections 2 and 3). Files are re-read on each request: they are small, and the pipeline may
+rewrite them while the app runs."""
+
+from math import isfinite
+from pathlib import Path
+
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import (
+    FileResponse,
+    HTMLResponse,
+    JSONResponse,
+    PlainTextResponse,
+    RedirectResponse,
+    Response,
+)
+
+from . import pages
+from .media import Media
+from .security import inside, install_guard
+from .sources import SourceError, load_card_draft, load_scenes, validate_card
+from .state import EPS, build_queue, card_state, scene_views
+from .store import Store
+
+
+def create_app(
+    data: Path, token: str, port: int, *, store: Store | None = None, media: Media | None = None
+) -> FastAPI:
+    data = data.resolve()
+    store = store or Store(data / "review" / "corrections.db")
+    media = media or Media(data)
+    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+    install_guard(app, token, port)
+
+    @app.exception_handler(SourceError)
+    async def source_error(_: Request, e: SourceError):
+        return PlainTextResponse(f"pipeline file problem: {e}", status_code=500)
+
+    def drafts(scenes) -> dict:
+        return {s.scene: d for s in scenes if (d := load_card_draft(data, s.scene)) is not None}
+
+    def state():
+        scenes = load_scenes(data)
+        return scenes, scene_views(scenes, store), drafts(scenes)
+
+    def view_of(scene: str):
+        scenes, views, ds = state()
+        if scene not in views:
+            raise HTTPException(404, f"no scene {scene}")
+        return scenes, views[scene], ds
+
+    def next_url(scenes, ds) -> str | None:
+        q = build_queue(scenes, store, ds)
+        return f"/scene/{q[0].scene}#{q[0].panel}" if q else None
+
+    @app.get("/", response_class=HTMLResponse)
+    def home():
+        scenes, _, ds = state()
+        return pages.queue_page(build_queue(scenes, store, ds))
+
+    @app.get("/api/queue")
+    def api_queue():
+        scenes, _, ds = state()
+        return [i.__dict__ for i in build_queue(scenes, store, ds)]
+
+    @app.get("/next")
+    def next_item():
+        scenes, _, ds = state()
+        return RedirectResponse(next_url(scenes, ds) or "/", status_code=303)
+
+    @app.get("/scene/{scene}", response_class=HTMLResponse)
+    def scene_page(scene: str, widen: int = 0):
+        _, view, ds = view_of(scene)
+        d = ds.get(scene)
+        return pages.scene_page(view, card_state(view, d, store) if d else None, bool(widen))
+
+    @app.get("/history/{scene}", response_class=HTMLResponse)
+    def history(scene: str):
+        return pages.history_page(scene, store.history(scene))
+
+    def source_of(view) -> Path:
+        try:
+            path = inside(data, data / view.borders.source)
+        except PermissionError as e:
+            raise HTTPException(403, str(e)) from e
+        if not path.exists():
+            raise HTTPException(404, f"source video not found: {view.borders.source}")
+        return path
+
+    @app.get("/media/{scene}/preview")
+    def preview(scene: str, request: Request):
+        _, view, _ = view_of(scene)
+        lo, hi = pages.window(view, widen=True)
+        try:
+            raw_start = float(request.query_params.get("from", lo))
+            raw_end = float(request.query_params.get("to", hi))
+        except ValueError as e:
+            raise HTTPException(400, "from and to are seconds") from e
+        if not (isfinite(raw_start) and isfinite(raw_end)):
+            raise HTTPException(400, "from and to must be finite")
+        start, end = max(lo, raw_start), min(hi, raw_end)
+        path = source_of(view)
+        try:
+            out = media.preview(path, view.borders.source_sha256, start, end)
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
+        return FileResponse(out, media_type="video/mp4")
+
+    @app.get("/media/{scene}/frame")
+    def frame(scene: str, t: float):
+        _, view, _ = view_of(scene)
+        if not isfinite(t) or t < 0:
+            raise HTTPException(400, "t must be a finite number of seconds, 0 or more")
+        out = media.frame(source_of(view), view.borders.source_sha256, t)
+        return FileResponse(out, media_type="image/jpeg")
+
+    @app.get("/static/review.js")
+    def script():
+        return Response(
+            pages.script(), media_type="text/javascript", headers={"Cache-Control": "no-cache"}
+        )
+
+    @app.post("/api/scene/{scene}/borders")
+    def save_borders(scene: str, body: dict):
+        scenes, view, ds = view_of(scene)
+        s = view.borders
+        if s.kind != "evt":
+            raise HTTPException(400, "movies are not cut here")
+        action = body.get("action")
+        if action == "confirm":
+            values = {"start": view.start.value, "end": view.end.value}
+        elif action == "save":
+            try:
+                values = {k: round(float(body[k]), 3) for k in ("start", "end")}
+            except (KeyError, TypeError, ValueError) as e:
+                raise HTTPException(400, "save needs start and end in seconds") from e
+            lo, hi = pages.window(view, widen=True)
+            if not lo - EPS <= values["start"] < values["end"] <= hi + EPS:
+                raise HTTPException(400, "start must be before end, inside the ±50 s window")
+        else:
+            raise HTTPException(400, "action must be confirm or save")
+        recorded = []
+        for k in ("start", "end"):
+            shown = view.start.value if k == "start" else view.end.value
+            kind = "confirm" if abs(values[k] - shown) < EPS else "set"
+            c = store.add(
+                scene,
+                f"border.{k}",
+                kind,
+                values[k],
+                based_on=s.sha256,
+                producer=s.producer,
+                reason=body.get("reason"),
+            )
+            recorded.append(c.id)
+        return {"recorded": recorded, "next": next_url(scenes, ds)}
+
+    @app.post("/api/scene/{scene}/card")
+    def save_card(scene: str, body: dict):
+        scenes, view, ds = view_of(scene)
+        d = ds.get(scene)
+        if d is None:
+            raise HTTPException(404, "no card draft for this scene")
+        cs = card_state(view, d, store)
+        if cs.blocked:
+            raise HTTPException(409, "confirm the scene's borders first")
+        action = body.get("action")
+        if action == "accept":
+            kind, value = "confirm", cs.card
+        elif action == "save":
+            try:
+                value = validate_card(body.get("card"))
+            except ValueError as e:
+                raise HTTPException(400, str(e)) from e
+            kind = "confirm" if value == cs.card else "set"
+        else:
+            raise HTTPException(400, "action must be accept or save")
+        c = store.add(
+            scene,
+            "card",
+            kind,
+            value,
+            based_on=d.sha256,
+            producer=d.producer,
+            reason=body.get("reason"),
+        )
+        return {"recorded": [c.id], "next": next_url(scenes, ds)}
+
+    @app.post("/api/correction/{correction_id}/revert")
+    def revert(correction_id: int):
+        try:
+            c = store.revert(correction_id)
+        except KeyError as e:
+            raise HTTPException(404, "no such correction") from e
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
+        return JSONResponse({"recorded": [c.id]})
+
+    return app

@@ -586,3 +586,48 @@ one-lease invite against the live broker. Safety held; the Ctrl+C experience did
 - Mutation checks: 5 of 5 caught (one long wait; handler off; Break not handled; start.ps1 not registering; old
   exit text).
 - Cost: $0.
+
+## Review app: corrections as an append-only log (2026-12-03)
+
+Every human step in the pipeline so far (scene borders, soon the scene card, pass 1 claims, pass 2 lines) is a
+correction of a machine guess. ADR 0046 makes each one a row in a log instead of a file edit; PR #100 builds the app.
+
+**Built:**
+- `review/`: a FastAPI app on 127.0.0.1 with server-rendered pages and one vanilla script (no build step). An
+  append-only SQLite table (`set`, `confirm`, `revert`, each with the hash of the machine output it corrects); the
+  current state is derived, never stored. A queue ranked by reason (conflict, neighbour changed, stale, low
+  confidence, not reviewed). ffmpeg previews served with range requests. `fleet-review serve | import-manifests |
+  export`; the pipeline reads exported files, never the database.
+- Built task by task with a fresh implementer and a fresh reviewer per task (9 tasks, 3 fix rounds), then one review
+  of the whole branch, which found that a scene in conflict was still exported.
+
+**Learned:**
+- A localhost app is reachable by every website open in the same browser. Two attacks matter: a page that posts to
+  `127.0.0.1` (CSRF; stopped by an `Origin` check and a SameSite=Strict cookie) and DNS rebinding, where an attacker's
+  own domain is re-pointed at 127.0.0.1 so the browser treats it as same-origin (stopped by checking `Host`). A random
+  token per start, accepted in the URL only once and then moved to an HttpOnly cookie, closes the rest.
+- Append-only is enforced by the database, not by discipline: SQLite triggers abort UPDATE and DELETE. In PostgreSQL
+  the same rule is a permission, `REVOKE UPDATE, DELETE ON correction FROM app_role`, and the id column would be
+  `bigint GENERATED ALWAYS AS IDENTITY`. An undo is a new row that points at the row it undoes.
+- Unit tests of the HTML passed while the script was wrong: a frame-step key moved a border instead of the video, a
+  restart left the browser on a stale script, and a video-shortcut browser extension took `[`, `]` and sometimes
+  `,`/`.`. Driving headless Edge over the DevTools protocol (Node's built-in WebSocket, no new packages) on a synthetic
+  60 fps clip caught them, and the old script failed 12 of its checks. A headless Edge profile signs in to the Windows
+  account and syncs its extensions unless told not to (`--disable-sync`, implicit sign-in off).
+- A frame step seeks, and the browser decodes from the previous keyframe: x264's default keyframe interval (250
+  frames, 4.2 s at 60 fps) made steps look dead; one keyframe every 30 frames fixed it.
+- The maintainer's acceptance run found seven usability faults the reviews could not: what a reviewer checks is the
+  code against the spec, not how a person's hands use it. The History page listed rows oldest first with a Revert on
+  each, and the import's confirm got reverted instead of the maintainer's own correction; now only the row in effect
+  can be reverted.
+
+**Numbers:**
+- 73 tests in `review/`; 4 of 4 security mutants killed; the throwaway browser check (about 20 checks on a synthetic
+  clip) is not in the repo yet; committing it is part of the polish PR (ADR 0047).
+- First preview of ch1-s001 (223 s window): about 15 s to cut; 50 MB (about 1.8 Mbit/s); later loads are instant.
+- Preview accuracy against the source at 274.043 s: 46.9 dB PSNR at zero offset, 33-34 dB one frame either side, so
+  the preview maps frame for frame.
+- Acceptance: 4 confirms imported; 10 rows after a save, an accidental revert, a revert and a re-confirm; the export
+  reproduced the effective state (ch1-s001 273.000-436.013, ch1-s002 779.333-841.584). Time per scene was not
+  measured: the run was spent fixing the page.
+- Cost: $0.

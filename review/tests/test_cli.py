@@ -1,0 +1,120 @@
+import json
+
+import pytest
+from fleet_review import cli
+from fleet_review.export import export
+from fleet_review.sources import canonical_sha, load_scenes
+
+CARD = {
+    "time_of_day": "day",
+    "setting": "s",
+    "lighting": "l",
+    "recurring_people": [],
+    "recurring_objects": [],
+}
+
+
+def test_export_writes_only_reviewed_items(data, store):
+    scenes = load_scenes(data)
+    for target, value in (("start", 10.0), ("end", 30.0)):
+        store.add("ch1-s002", f"border.{target}", "confirm", value, based_on=scenes[1].sha256)
+    (data / "ch1-s002").mkdir()
+    (data / "ch1-s002" / "card-draft.json").write_text(
+        json.dumps({"producer": "p", "frame_times": [], "card": CARD}), encoding="utf-8"
+    )
+    store.add("ch1-s002", "card", "set", dict(CARD, setting="fixed"), based_on=canonical_sha(CARD))
+    paths = export(data, store)
+    borders = json.loads((data / "ch1" / "borders.confirmed.json").read_text(encoding="utf-8"))
+    assert borders == {
+        "chapter": "ch1",
+        "scenes": [{"scene": "ch1-s002", "event": "e01_007_001", "start": 10.0, "end": 30.0}],
+    }
+    card = json.loads((data / "ch1-s002" / "card.json").read_text(encoding="utf-8"))
+    assert card["setting"] == "fixed" and len(paths) == 2
+
+
+def test_cli_import_and_export(tmp_path, capsys):
+    (tmp_path / "src.mkv").write_bytes(b"v")
+    d = tmp_path / "ch1-s002"
+    d.mkdir()
+    (d / "manifest.tsv").write_text("shot\tstart\tlength\n001\t779.333\t62.250\n", encoding="utf-8")
+    assert (
+        cli.main(
+            [
+                "import-manifests",
+                "--data",
+                str(tmp_path),
+                "--chapter",
+                "ch1",
+                "--source",
+                "src.mkv",
+                "--confirmed",
+            ]
+        )
+        == 0
+    )
+    assert cli.main(["export", "--data", str(tmp_path)]) == 0
+    out = json.loads((tmp_path / "ch1" / "borders.confirmed.json").read_text(encoding="utf-8"))
+    assert out["scenes"][0]["end"] == 841.583
+    assert "1 chapter border file(s), 0 card file(s)" in capsys.readouterr().out
+
+
+def test_serve_refuses_a_missing_data_folder(tmp_path, capsys):
+    assert cli.main(["serve", "--data", str(tmp_path / "nope"), "--no-browser"]) == 2
+
+
+def test_export_failing_mid_write_keeps_the_old_file_and_leaves_no_temp(data, store, monkeypatch):
+    from pathlib import Path
+
+    target = data / "ch1" / "borders.confirmed.json"
+    target.write_text("OLD", encoding="utf-8")
+    before = sorted(p.name for p in (data / "ch1").iterdir())
+    real_write = Path.write_text
+
+    def half_then_fail(self, text, *args, **kwargs):
+        real_write(self, text[: len(text) // 2], *args, **kwargs)
+        raise OSError("disk full mid-write")
+
+    monkeypatch.setattr(Path, "write_text", half_then_fail)
+    with pytest.raises(OSError, match="disk full"):
+        export(data, store)
+    assert target.read_text(encoding="utf-8") == "OLD"
+    assert sorted(p.name for p in (data / "ch1").iterdir()) == before
+
+
+def test_serve_starts_uvicorn_on_loopback_with_a_fresh_token(data, monkeypatch, capsys):
+    import re
+    import webbrowser
+
+    import uvicorn
+
+    runs: list[dict] = []
+    monkeypatch.setattr(uvicorn, "run", lambda app, **kw: runs.append(kw))
+    opened: list[str] = []
+    monkeypatch.setattr(webbrowser, "open", lambda url: opened.append(url))
+
+    for _ in range(2):
+        assert cli.main(["serve", "--data", str(data), "--no-browser"]) == 0
+    out = capsys.readouterr().out
+    urls = re.findall(r"^fleet-review: (\S+)$", out, flags=re.MULTILINE)
+    assert len(urls) == 2
+    for url, kw in zip(urls, runs):
+        assert re.fullmatch(r"http://127\.0\.0\.1:\d+/\?t=[A-Za-z0-9_-]{43}", url)
+        assert kw["host"] == "127.0.0.1" and url.startswith(f"http://127.0.0.1:{kw['port']}/")
+    assert urls[0].split("t=")[1] != urls[1].split("t=")[1]
+    assert opened == []
+
+
+def test_export_skips_a_scene_in_conflict(data, store):
+    scenes = load_scenes(data)
+    sha = {s.scene: s.sha256 for s in scenes}
+    store.add("ch1-s002", "border.start", "confirm", 10.0, based_on=sha["ch1-s002"])
+    store.add("ch1-s002", "border.end", "confirm", 30.0, based_on=sha["ch1-s002"])
+    store.add("ch1-s003", "border.start", "confirm", 30.0, based_on=sha["ch1-s003"])
+    store.add("ch1-s003", "border.end", "confirm", 50.0, based_on=sha["ch1-s003"])
+    # Moving s002's end past s003's start makes s003 the conflicted scene (the older correction).
+    store.add("ch1-s002", "border.end", "set", 32.0, based_on=sha["ch1-s002"])
+    export(data, store)
+    borders = json.loads((data / "ch1" / "borders.confirmed.json").read_text(encoding="utf-8"))
+    assert [s["scene"] for s in borders["scenes"]] == ["ch1-s002"]
+    assert borders["scenes"][0]["end"] == 32.0
