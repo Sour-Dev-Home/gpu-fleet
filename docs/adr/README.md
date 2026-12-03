@@ -55,6 +55,7 @@ updated to point to it.
 | [0047](0047-review-app-look-demo-and-browser-check.md) | The review app's look (portfolio tokens, Night film palette, bundled fonts), a synthetic `fleet-review demo`, and a headless-Edge browser check | Accepted |
 | [0048](0048-segmenter-voice-anchors-evt-timing-picture-snap.md) | The segmenter: voice anchors place scenes, EVT timing predicts starts, the picture snaps borders; chapter 1 first | Accepted |
 | [0049](0049-adr-trade-offs-and-decision-map.md) | Every ADR carries a Trade-offs table; the decision map is generated from the ADRs | Accepted |
+| [0050](0050-review-staleness-from-border-fields.md) | A scene is stale only when its border fields (scene, event, kind, start, end) change, not its explanation text; amends 0046 | Accepted |
 
 The decisions by theme, with the reasoning in short form, are in [docs/decisions.md](../decisions.md).
 

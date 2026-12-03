@@ -28,6 +28,15 @@ def canonical_sha(obj: Any) -> str:
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
+BORDER_KEYS = ("scene", "event", "kind", "start", "end")
+
+
+def border_sha(entry: dict) -> str:
+    """Hash of the fields that define a scene's border (ADR 0050); reasons, explain, cuts and confidence
+    are the producer's explanation and do not make a confirmation stale."""
+    return canonical_sha({k: entry.get(k) for k in BORDER_KEYS})
+
+
 @dataclass(frozen=True)
 class SceneBorders:
     chapter: str
@@ -59,7 +68,7 @@ def _scene(path: Path, doc: dict, raw: dict) -> SceneBorders:
             reasons=tuple(raw.get("reasons", [])),
             cuts=tuple(float(x) for x in raw.get("cuts", [])),
             events=tuple(raw.get("events", [])),
-            sha256=canonical_sha(raw),
+            sha256=border_sha(raw),
             producer=doc["producer"],
             source=doc["source"],
             source_sha256=doc["source_sha256"],
@@ -193,7 +202,7 @@ def import_manifests(data: Path, chapter: str, source: str, store: Store | None)
                     f"border.{target}",
                     "confirm",
                     s[target],
-                    based_on=canonical_sha(s),
+                    based_on=border_sha(s),
                     producer="manifest",
                     reason="confirmed by eye before the review app",
                 )

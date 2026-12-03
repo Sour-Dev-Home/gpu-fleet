@@ -409,8 +409,9 @@ footage folder; the script table comes from the mod repo's export.
   to go, `--model` (default `small`). Transcription stops one chunk after most of the chapter's last scene has been heard
   (60% of its voiced lines, at least 2). If that scene is badly heard it runs on to `--max-hours`, so set `--max-hours`
   near the chapter's length.
-- **Stale scenes:** the first run marks earlier confirmations stale once. fleet-review hashes each whole scene entry, and the
-  entry changes from the manifest import's to the segmenter's. Re-confirm them. Stale scenes also leave
+- **Stale scenes:** fleet-review hashes only a scene's border fields (scene, event, kind, start, end; ADR 0050), so a
+  confirmation goes stale only where the segmenter moved a border or changed the event or kind. New cuts, reasons or
+  confidence do not. Re-confirm the stale ones. Stale scenes also leave
   `borders.confirmed.json`, which is why calibration must come first.
 - **Check:** errors start with `fleet-segment:`. Exit code 2 means the input was rejected, a fixable
   problem (a bad `--chapter`, a non-positive `--max-hours`, a negative `--from`, or a missing prerequisite the message names); fix it and rerun. `--chapter` must look like
