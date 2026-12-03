@@ -2,7 +2,21 @@ import shutil
 import subprocess
 
 import pytest
+from fleet_review import media
 from fleet_review.media import Media
+
+
+def test_ffmpeg_runs_outside_the_consoles_ctrl_c(monkeypatch):
+    # Ctrl+C reaches every process in the console. ffmpeg cutting a clip for an open page would die
+    # with it and its request would print a traceback while the server stops, so ffmpeg gets its own
+    # process group (Windows) or session (POSIX), and only the server sees Ctrl+C.
+    seen = {}
+    monkeypatch.setattr(media.subprocess, "run", lambda argv, **kw: seen.update(kw))
+    media._ffmpeg(["ffmpeg"])
+    if hasattr(subprocess, "CREATE_NEW_PROCESS_GROUP"):
+        assert seen["creationflags"] & subprocess.CREATE_NEW_PROCESS_GROUP
+    else:
+        assert seen["start_new_session"] is True
 
 
 def fake(calls):
