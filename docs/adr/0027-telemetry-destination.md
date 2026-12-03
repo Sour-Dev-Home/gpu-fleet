@@ -57,6 +57,13 @@ the SDK's background exporter between requests.
 - UNVERIFIED until the first apply: Scheduler's OIDC to Cloud Run with the dedicated account, the custom audience
   being accepted by the broker's own verification, and Grafana's free-tier limits under this load.
 
+## Trade-offs
+| Chosen | Rejected | What we give up | Revisit when |
+|---|---|---|---|
+| A Scheduler-driven flush once a minute, with `cpu_idle` left on | `cpu_idle = false` (always-on CPU): about 5M vCPU-seconds a month against 180k free | The broker never scales to zero for long (about 43,200 short requests a month); a failed flush is silent except in logs and dashboard gaps | [NEEDS VERIFICATION] |
+| One write-only token per source; OIDC for Scheduler | One broad token; the admin token in Scheduler | Token expiry is a calendar chore (an expired token looks like "no data") | [NEEDS VERIFICATION] |
+| Grafana Cloud Free over OTLP | Platform metrics through a collector | Free-tier limits under this load were UNVERIFIED at the time | The first apply (stated in the ADR) |
+
 ## Alternatives considered
 - **Keys with broad scopes:** one token for everything. Rejected: a leak from the PC would expose the cloud's too.
 - **`cpu_idle = false` (always-on CPU):** exports on its own timer. Rejected: two containers at 1 vCPU for a month

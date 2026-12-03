@@ -35,6 +35,12 @@ ADR 0003 also warns that changing the key scheme makes every cached result look 
 - `MIGRATIONS` is enough for one SQLite file. The networked store in phase 4 will need a real migration tool
   (for example Alembic), which will get its own ADR.
 
+## Trade-offs
+| Chosen | Rejected | What we give up | Revisit when |
+|---|---|---|---|
+| A separate context hash in the key | Folding context into `prompt_version`; an empty context string for pass 1 | An edit early in the story invalidates every later pass 2 result (cheap: pass 2 is text-only); old workers store pass 2 under the wrong key until upgraded | [NEEDS VERIFICATION] |
+| Add-only `MIGRATIONS` list | A migration framework now | Not enough for the networked store | Phase 4 networked store (see 0020) |
+
 ## Alternatives considered
 - **Fold the context into `prompt_version`:** no schema change, but it mixes "which template" with "which story
   state", and the version labels become meaningless hashes.

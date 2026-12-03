@@ -59,6 +59,13 @@ directory, a default data class on `fleet-enqueue`).
 - The admin must run the probe script and any `aws s3` object command as the admin role; other principals get 403.
 - Old Alloy storage under `%ProgramData%\GrafanaLabs` is abandoned (a few minutes of unsent metrics at most).
 
+## Trade-offs
+| Chosen | Rejected | What we give up | Revisit when |
+|---|---|---|---|
+| A flood alert trips the kill switch through its own topic | One topic for both payloads, told apart by shape | A false trip is possible if legitimate traffic hits the threshold; reset is `terraform apply` | Legitimate traffic hits the threshold: raise the threshold, not the switch's trust |
+| A deny on object actions for every principal except the broker and admin roles (`ArnNotLike`) | An allow-list-only policy (`NotPrincipal`), which misbehaves with role sessions | The admin must run the probe script and any `aws s3` object command as the admin role | [NEEDS VERIFICATION] |
+| Request logs below 500 excluded (privacy over forensics) | Logging every request | Less forensic detail | [NEEDS VERIFICATION] |
+
 ## Alternatives considered
 - One topic for both payloads, told apart by shape: rejected, the two shapes should never share a parser.
 - An allow-list-only bucket policy (`NotPrincipal`): rejected, it misbehaves with role sessions.

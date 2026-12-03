@@ -71,6 +71,12 @@ The broker becomes public in phase 4, so whatever exposes telemetry must not exp
   the service account (no keys); `--no-cpu-throttling` or accept stalled exports between requests; a
   budget alert that covers Cloud Monitoring ingestion. The broker flushes metrics on shutdown.
 
+## Trade-offs
+| Chosen | Rejected | What we give up | Revisit when |
+|---|---|---|---|
+| OpenTelemetry, with push export | A vendor SDK (lock-in, paid past small free tiers); Prometheus scraping (publishes queue sizes on a public broker) | The OTel SDK as a dependency of both packages; gauges are database-wide, so dashboards must take the max across instances, never the sum | [NEEDS VERIFICATION] |
+| Metrics, logs and traces | Logs only (cheapest) | Extra setup and cardinality discipline (`job_id` on spans and logs, never a metric label) | [NEEDS VERIFICATION] |
+
 ## Alternatives considered
 - **A vendor SDK (Datadog, New Relic):** lock-in, and paid beyond small free tiers.
 - **Prometheus scraping a `/metrics` endpoint:** the classic pull model; fine locally, but on a public broker it

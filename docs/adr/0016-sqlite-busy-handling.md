@@ -40,6 +40,13 @@ request at a time, only handed between threads. It's a bug fix, not a decision, 
 - A lock held longer than 5 attempts of backoff (at most 7.5 s of sleeping, 0.5+1+2+4 s; with each attempt's 10 s request timeout, about 58 s in all) still fails the job, loudly:
   `fleet-enqueue` exits non-zero.
 
+## Trade-offs
+Its SQLite parts are superseded by [0020](0020-postgres-job-store.md); the client retry rule remains.
+
+| Chosen | Rejected | What we give up | Revisit when |
+|---|---|---|---|
+| WAL, a retryable 503 with Retry-After, and full-jitter client retries | An in-process write lock; a longer busy timeout | WAL adds `-wal` and `-shm` files that must stay on one local volume, and backups must copy all three; a lock held past 5 attempts still fails the job (`fleet-enqueue` exits non-zero) | SQLite was replaced by PostgreSQL in 0020 |
+
 ## Alternatives considered
 
 - An in-process write lock for fairness: rejected. It is SQLite-specific and does nothing across

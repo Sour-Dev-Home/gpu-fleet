@@ -16,3 +16,8 @@ marked **Proposed** until they are.
 - A few minutes per decision.
 - Reviews can check code against the recorded intent.
 - Superseding is explicit instead of silent.
+
+## Trade-offs
+| Chosen | Rejected | What we give up | Revisit when |
+|---|---|---|---|
+| One ADR per decision, in the same PR as the change | Decisions left in issue comments, PR bodies, commit messages and chat | A few minutes per decision | [NEEDS VERIFICATION] |

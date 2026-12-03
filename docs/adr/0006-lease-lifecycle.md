@@ -27,6 +27,12 @@ run with no background process, so that it can scale to zero.
 - Nothing runs while the broker is idle.
 - Dead jobs need a way to inspect and requeue them later (an admin endpoint, still open).
 
+## Trade-offs
+| Chosen | Rejected | What we give up | Revisit when |
+|---|---|---|---|
+| Lazy expiry (checked on claim) | A background reaper | Dead jobs need a way to inspect and requeue them (admin endpoint still open) | A dead-letter inspection need arises |
+| Token check alone on heartbeat | A strict expiry check on heartbeat | A late renewal nobody competes with is accepted | [NEEDS VERIFICATION] |
+
 ## Alternatives considered
 - **A background reaper:** it needs a long-running process, which defeats scale-to-zero.
 - **A strict expiry check on heartbeat:** it rejects renewals nobody competes with, for no safety gain, since the

@@ -20,3 +20,8 @@ package release can be auto-merged within hours.
 ## Consequences
 - Major-version bumps from Dependabot need a human review before merging.
 - The infra-reviewer agent checks every change under `.github/`.
+
+## Trade-offs
+| Chosen | Rejected | What we give up | Revisit when |
+|---|---|---|---|
+| Actions pinned to full commit SHAs, tools pinned, 7-day Python cooldown | Movable version tags and `:latest` images; instant auto-merge of new releases | Major-version bumps need a human review; new Python releases wait 7 days | [NEEDS VERIFICATION] |

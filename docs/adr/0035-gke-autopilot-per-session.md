@@ -68,6 +68,14 @@ walkthrough on 2026-11-29 found:
   could point it at their own URL and receive the scaler token. Only the maintainer can create anything here, and
   the token reads `GET /queue` and nothing else.
 
+## Trade-offs
+| Chosen | Rejected | What we give up | Revisit when |
+|---|---|---|---|
+| GKE Autopilot, created per session | GKE Standard (node pools to size and patch; nodes bill with no pod running) | A forgotten cluster keeps billing (KEDA's three pods, about $0.36 a day) and the kill switch does not stop it; creating a cluster takes several minutes | [NEEDS VERIFICATION] |
+| DNS-only control plane, public nodes on the default network | Public IP with authorized networks or open to all; private nodes with Cloud NAT | Anyone with `container.clusters.connect` can connect; nodes have external IPs | [NEEDS VERIFICATION] |
+| Stable channel | Regular channel (1.37), outside KEDA's tested range | Newer features (the default compute class, scale-to-zero) | [NEEDS VERIFICATION] |
+| Its own stack and state | The cluster inside the broker stack | A second stack to run | [NEEDS VERIFICATION] |
+
 ## Alternatives considered
 - **Regular channel (1.37):** newer features (the default compute class, scale-to-zero), but outside KEDA's tested
   range, which adds an unknown to the first run.

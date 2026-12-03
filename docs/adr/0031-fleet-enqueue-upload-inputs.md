@@ -33,6 +33,12 @@ and a retry doing so.
 - Inputs are never deleted by this tool; the bucket's lifecycle rules own that.
 - Real footage inputs are not covered: they come from the capture pipeline, with their own upload path (later phase).
 
+## Trade-offs
+| Chosen | Rejected | What we give up | Revisit when |
+|---|---|---|---|
+| The CLI uploads inputs before it registers jobs, with the caller's own credentials | The broker uploads on `POST /jobs` (bulk bytes through the broker, write access to `inputs/`); register first, upload after; a separate upload script | The command needs AWS credentials and `boto3` when the flag is used | [NEEDS VERIFICATION] |
+| `botocore[crt]` in the broker's `dev` group (amendment) | A main dependency (adds the CRT to the broker image); exporting the session as environment variables | The PC path needs the dev group; the image gains nothing | [NEEDS VERIFICATION] |
+
 ## Alternatives considered
 - Have the broker upload inputs on `POST /jobs`: rejected, it would carry bulk bytes through the broker and give it
   write access to `inputs/`.

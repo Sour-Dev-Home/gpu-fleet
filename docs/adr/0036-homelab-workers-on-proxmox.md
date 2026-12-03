@@ -94,6 +94,14 @@ showed that:
   that name. `insecure` stays `false`.
 - **The token expires after a year.** To rotate it, remove it, re-run `bootstrap.sh --token`, and update the vault.
 
+## Trade-offs
+| Chosen | Rejected | What we give up | Revisit when |
+|---|---|---|---|
+| Terraform creates the VMs, Ansible configures them | Creating the VMs only by hand (not recreatable identically) | Planning needs the AWS login (state) and the LAN (API); neither is in CI | [NEEDS VERIFICATION] |
+| A least-privilege API token derived from Proxmox's source | The provider's example role (Permissions.Modify, User.Modify and Sys.Modify: near-admin) | `Datastore.AllocateSpace` lets a leaked token fill the shared thin pool (denial of service only) | A separate thin pool for the fleet, if that ever matters |
+| Proxmox on the maintainer's own host | Hyper-V VMs on the PC (a different virtual switch from WSL) | [NEEDS VERIFICATION] | [NEEDS VERIFICATION] |
+| One secret store (the `fleet` vault) | Ansible's own vault | A saved `tfplan` holds the API token in plain text (git-ignored, deleted after apply) | [NEEDS VERIFICATION] |
+
 ## Considered and rejected
 - **Hyper-V VMs on the maintainer's PC** (Q123, the first proposal). The maintainer has a Proxmox host, and Hyper-V VMs
   sit on a different virtual switch from WSL.
