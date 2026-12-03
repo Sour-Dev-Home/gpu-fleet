@@ -16,7 +16,8 @@ A new `segmenter/` package (`fleet-segment calibrate | run`), on the maintainer'
 built to grow:
 - faster-whisper `small` (CPU, int8) transcribes chunk by chunk, cached; one global, order-keeping alignment places
   the chapter's lines.
-- Start = first line's onset − its EVT offset − a calibrated voice delay, snapped to a fade or cut within ±1 s.
+- Start = first line's onset − its EVT offset − a calibrated voice delay (the median of the confirmed scenes' delays
+  once there are three), snapped to a fade or cut within ±1 s. A cut into a black frame is never a start.
 - End = searched after the last line (EVT tail + 4 s), a fade preferred over a cut.
 - `high` confidence only when lines align well, the start snapped and the end is a fade; everything else goes to
   fleet-review's queue with its reasons. Calibration comes from the borders the maintainer confirmed.
@@ -36,6 +37,7 @@ built to grow:
 | faster-whisper `small` on CPU | `large-v3`; CUDA GPUs | Accuracy on names and over music; no ROCm build, so no local GPU | Alignment scores come out low |
 | ffmpeg `blackdetect`/`scdet` in windows | PySceneDetect on the whole video | Less tunable; may differ from `cut-scene.ps1` by a frame | Snapped borders and shot cuts disagree |
 | Chapter 1, built to grow | Throwaway spike; whole longplay | No scaling proof until chapter 2 | Chapter 1's review score is known |
+| Median of the calibrated voice delays | Mean of the delays | With two confirmed scenes the mean is used, so one bad scene still shifts it | Calibration misses on a third confirmed scene |
 
 Full table: the spec's "Trade-offs" section.
 
