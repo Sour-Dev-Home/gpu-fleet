@@ -11,7 +11,7 @@ from pathlib import Path
 
 from .edges import detect, duration
 from .pipeline import Job, Tools, calibrate, run, sha256_file
-from .table import SegmentError
+from .table import SegmentError, chapter_prefix
 from .transcribe import whisper
 
 
@@ -44,6 +44,15 @@ def main(argv: list[str] | None = None) -> int:
         if name == "run":
             p.add_argument("--plot", action="store_true")
     a = ap.parse_args(argv)
+    try:
+        chapter_prefix(a.chapter)
+        if not a.max_hours > 0:
+            raise SegmentError("--max-hours must be above 0")
+        if not a.start_at >= 0:
+            raise SegmentError("--from must be 0 or more")
+    except SegmentError as e:
+        print(f"fleet-segment: {e}", file=sys.stderr)
+        return 2
     job = Job(a.data, a.chapter, a.source, a.table, a.start_at, a.max_hours, a.model)
     tools = Tools(whisper(a.model), detect, duration, sha256_file, _producer())
     t0 = time.monotonic()

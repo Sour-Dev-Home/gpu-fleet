@@ -39,7 +39,7 @@ def chapter_prefix(chapter: str) -> str:
 def write_atomic(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(text, encoding="utf-8")
+    tmp.write_bytes(text.encode("utf-8"))  # LF on every platform
     os.replace(tmp, path)
 
 

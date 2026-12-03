@@ -180,3 +180,68 @@ def test_calibrate_writes_calibration(job):
 def test_calibrate_without_confirmed_borders_refuses(job):
     with pytest.raises(SegmentError, match="borders.confirmed.json"):
         calibrate(job, make_tools([]))
+
+
+def _confirmed(job, text):
+    (job.data / "ch1" / "borders.confirmed.json").write_text(text, encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    ("text", "match"),
+    [
+        ("[1]", "not a JSON object"),
+        (
+            '{"scenes": [{"scene": "ch1-s001", "end": 5}]}',
+            "borders.confirmed.json has a scene with no start",
+        ),
+        (
+            '{"scenes": [{"scene": "ch1-s001", "start": "x", "end": 5}]}',
+            "borders.confirmed.json start is not a number",
+        ),
+        ('{"scenes": [{"scene": "ch1-s001", "start": true, "end": 5}]}', "is not a number"),
+    ],
+)
+def test_malformed_confirmed_borders_are_segment_errors(job, text, match):
+    _confirmed(job, text)
+    with pytest.raises(SegmentError, match=match):
+        calibrate(job, make_tools([]))
+
+
+def test_undecodable_json_is_a_segment_error(job):
+    (job.data / "ch1" / "borders.confirmed.json").write_bytes(b"\xff\xfe\x00bad")
+    with pytest.raises(SegmentError, match="borders.confirmed.json"):
+        calibrate(job, make_tools([]))
+
+
+@pytest.mark.parametrize(
+    ("body", "match"),
+    [
+        ({"delay": 0, "fallback": False}, "calibration.json has no fps"),
+        ({"fps": 0, "delay": 0, "fallback": False}, "calibration.json fps must be above 0"),
+        ({"fps": 30, "delay": "x", "fallback": False}, "delay is not a number"),
+        ({"fps": 30, "delay": 0, "fallback": "no"}, "fallback is not true or false"),
+    ],
+)
+def test_malformed_calibration_is_a_segment_error(job, body, match):
+    (job.data / "ch1" / "calibration.json").write_text(json.dumps(body))
+    with pytest.raises(SegmentError, match=match):
+        run(job, make_tools([]))
+
+
+def test_old_borders_cannot_reuse_a_confirmed_id(job):
+    write_calibration(job)
+    _confirmed(
+        job,
+        json.dumps(
+            {"scenes": [{"scene": "ch1-s007", "event": "e01_004_001", "start": 1, "end": 2}]}
+        ),
+    )
+    (job.data / "ch1" / "borders.json").write_text(
+        json.dumps(
+            {"scenes": [{"scene": "ch1-s007", "event": "e01_001_001", "start": 1, "end": 2}]}
+        )
+    )
+    run(job, make_tools([]))
+    doc = json.loads((job.data / "ch1" / "borders.json").read_text(encoding="utf-8"))
+    ids = {s["event"]: s["scene"] for s in doc["scenes"]}
+    assert ids["e01_004_001"] == "ch1-s007" and ids["e01_001_001"] == "ch1-s008"

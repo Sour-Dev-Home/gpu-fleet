@@ -49,9 +49,48 @@ def _read_json(path: Path) -> dict | None:
     if not path.is_file():
         return None
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
-    except json.JSONDecodeError as e:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+    except (ValueError, OSError) as e:  # JSONDecodeError and UnicodeDecodeError are ValueErrors
         raise SegmentError(f"{path.name} is not valid JSON") from e
+    if not isinstance(doc, dict):
+        raise SegmentError(f"{path.name} is not a JSON object")
+    return doc
+
+
+def _is_number(x) -> bool:
+    return isinstance(x, (int, float)) and not isinstance(x, bool)
+
+
+def _scenes_of(doc: dict | None, name: str) -> list[dict]:
+    """The scene entries of a borders file, checked so later code can trust them."""
+    scenes = (doc or {}).get("scenes", [])
+    if not isinstance(scenes, list):
+        raise SegmentError(f"{name} has no list of scenes")
+    for s in scenes:
+        if not isinstance(s, dict):
+            raise SegmentError(f"{name} has a scene that is not an object")
+        for key in ("scene", "start", "end"):
+            if key not in s:
+                raise SegmentError(f"{name} has a scene with no {key}")
+        if not isinstance(s["scene"], str):
+            raise SegmentError(f"{name} has a scene id that is not text")
+        for key in ("start", "end"):
+            if not _is_number(s[key]):
+                raise SegmentError(f"{name} {key} is not a number")
+    return scenes
+
+
+def _calibration_of(raw: dict, name: str) -> Calibration:
+    for key in ("fps", "delay", "fallback"):
+        if key not in raw:
+            raise SegmentError(f"{name} has no {key}")
+    if not _is_number(raw["fps"]) or raw["fps"] <= 0:
+        raise SegmentError(f"{name} fps must be above 0")
+    if not _is_number(raw["delay"]):
+        raise SegmentError(f"{name} delay is not a number")
+    if not isinstance(raw["fallback"], bool):
+        raise SegmentError(f"{name} fallback is not true or false")
+    return Calibration(float(raw["fps"]), float(raw["delay"]), raw["fallback"])
 
 
 def _dump(obj) -> str:
@@ -94,9 +133,11 @@ def _known(chapter_dir: Path) -> tuple[dict[str, str], list[dict]]:
     blank: list[dict] = []
     for name in ("borders.confirmed.json", "borders.json"):
         doc = _read_json(chapter_dir / name)
-        for s in (doc or {}).get("scenes", []):
+        for s in _scenes_of(doc, name):
             if s.get("event"):
-                known.setdefault(s["event"], s["scene"])
+                # confirmed ids come first; an old id already taken by another event is dropped
+                if s["event"] not in known and s["scene"] not in known.values():
+                    known[s["event"]] = s["scene"]
             elif s["scene"] not in [b["scene"] for b in blank]:
                 blank.append(
                     {"scene": s["scene"], "start": float(s["start"]), "end": float(s["end"])}
@@ -107,7 +148,7 @@ def _known(chapter_dir: Path) -> tuple[dict[str, str], list[dict]]:
 def calibrate(job: Job, tools: Tools) -> dict:
     chapter_dir = job.data / job.chapter
     confirmed = _read_json(chapter_dir / "borders.confirmed.json")
-    if not confirmed or not confirmed.get("scenes"):
+    if not confirmed or not _scenes_of(confirmed, "borders.confirmed.json"):
         raise SegmentError(
             f"no {job.chapter}/borders.confirmed.json: confirm scenes and run fleet-review export first"
         )
@@ -145,7 +186,7 @@ def run(job: Job, tools: Tools, plot: bool = False) -> dict:
     raw = _read_json(chapter_dir / "calibration.json")
     if raw is None:
         raise SegmentError(f"no {job.chapter}/calibration.json: run fleet-segment calibrate first")
-    cal = Calibration(float(raw["fps"]), float(raw["delay"]), bool(raw["fallback"]))
+    cal = _calibration_of(raw, "calibration.json")
     scenes = load_chapter(job.table, job.chapter)
     sha = tools.sha256(job.source) if job.source.is_file() else ""
     matches, minutes = _hear(job, tools, scenes, sha)

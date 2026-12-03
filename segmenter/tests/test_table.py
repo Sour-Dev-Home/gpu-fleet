@@ -55,3 +55,9 @@ def test_write_atomic_leaves_no_temp_file(tmp_path):
     write_atomic(out, "{}")
     assert out.read_text(encoding="utf-8") == "{}"
     assert [p.name for p in out.parent.iterdir()] == ["x.json"]
+
+
+def test_write_atomic_uses_lf_line_endings(tmp_path):
+    out = tmp_path / "a.json"
+    write_atomic(out, "a\nb\n")
+    assert out.read_bytes() == b"a\nb\n"
