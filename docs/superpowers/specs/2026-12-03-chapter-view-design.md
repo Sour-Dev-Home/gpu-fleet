@@ -26,7 +26,7 @@ landed where it did (which line matched what was heard).
 | `borders.json` | no | unchanged | no |
 | `lines.json` | no | unchanged: `{chapter, lines: [{scene, event, order, t, end, score}]}` | no |
 | `heard.json` | yes | `{chapter, source_sha256, heard: {"<event>:<order>": "<transcript text of the match's span>"}}` | yes, derived: stays local |
-| `report.json` | yes | `{chapter, source_sha256, ...the printed report}` (same keys as stdout, incl. `vs_confirmed`) | no |
+| `report.json` | yes | `{chapter, source_sha256, ...the printed report}` (byte-identical to stdout, incl. `vs_confirmed` and `runtime_s`; written by the CLI) | no |
 
 - `align.Match` gains `heard: str`, the joined text of the 1-3 transcript segments the match spans. `lines.json` keeps
   ignoring it (its no-text test stays).
@@ -50,7 +50,7 @@ landed where it did (which line matched what was heard).
 | Route | Returns |
 |---|---|
 | `GET /chapter/{chapter}` | the page (HTML); 404 for an unknown chapter |
-| `GET /api/chapter/{chapter}` | JSON, no text: `{chapter, duration, scenes: [{scene, kind, start, end, state, reason, confidence, cuts, events}], lines: [{scene, event, order, t, end, score}], acceptance: [{scene, start_frames, end_frames}] or null, notes: [..]}` |
+| `GET /api/chapter/{chapter}` | JSON, no text: `{chapter, duration, scenes: [{scene, kind, start, end, state, reason, confidence, cuts, events}], lines: [{scene, event, order, t, end, score}], acceptance: [{scene, start_frames, end_frames, start_out, end_out}] or null, notes: [..]}` |
 | `GET /api/chapter/{chapter}/line/{event}/{order}` | `{event, order, scene, t, score, script: str or null, heard: str or null}`; 404 when no `lines.json` entry has that event and order |
 
 - `state` and `reason` come from the existing queue logic (`state.scene_views`, `build_queue`, `pages.status_of`), so the
@@ -60,6 +60,9 @@ landed where it did (which line matched what was heard).
   are only ever opened under that folder. `{order}` is an int; `{event}` is a string matched against `lines.json` entries by lookup only, never joined onto a path. The token guard covers every route.
 - The queue page links to each chapter's page.
 - The scene page accepts `?at=<seconds>` and opens its preview with the video at that time (clamped into the window).
+- Added while planning (2026-12-03): `start_out`/`end_out` are true outside ±2 frames, computed on the server so the
+  band test runs under pytest and `scripts/mutate.py`. A line's script text is found by its `lines.json` entry's
+  `event` and `order`, not by the `eNN_` chapter prefix (the demo chapter `d1` has none).
 
 ### The page
 
