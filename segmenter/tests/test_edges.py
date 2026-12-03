@@ -3,7 +3,7 @@ import subprocess
 from types import SimpleNamespace
 
 import pytest
-from fleet_segment.edges import Edges, detect, duration, parse
+from fleet_segment.edges import Edges, detect, duration, fps, parse
 from fleet_segment.table import SegmentError
 
 STDERR = """[blackdetect @ 0000] black_start:0 black_end:1.0333 black_duration:1.0333
@@ -94,3 +94,24 @@ def test_real_clip_window_excludes_outside_edges(clip):
     e = detect(clip, 2.0, 4.0)
     assert e.blacks == ()
     assert any(abs(c - 3.0) <= 1 / FPS for c in e.cuts)
+
+
+def test_fps_reads_ffprobe_fraction():
+    run = lambda *a, **k: SimpleNamespace(returncode=0, stdout="30000/1001\n", stderr="")
+    assert fps("v.mkv", run=run) == pytest.approx(29.97, abs=0.01)
+
+
+@pytest.mark.parametrize("out", ["0/0\n", "\n", "N/A\n"])
+def test_fps_unreadable_is_a_segment_error(out):
+    run = lambda *a, **k: SimpleNamespace(returncode=0, stdout=out, stderr="")
+    with pytest.raises(SegmentError, match="frame rate"):
+        fps("v.mkv", run=run)
+
+
+def test_fps_missing_ffprobe_is_a_segment_error():
+    with pytest.raises(SegmentError, match="ffprobe is not on PATH"):
+        fps("v.mkv", run=_missing)
+
+
+def test_real_clip_fps(clip):
+    assert fps(clip) == FPS

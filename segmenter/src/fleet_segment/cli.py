@@ -1,4 +1,5 @@
-"""fleet-segment calibrate | run. Prints counts and seconds only, never words from the game."""
+"""fleet-segment calibrate | run | shots. Prints counts and
+seconds only, never words from the game."""
 
 from __future__ import annotations
 
@@ -9,7 +10,8 @@ import sys
 import time
 from pathlib import Path
 
-from .edges import detect, duration
+from .cutting import ShotTools, cut_chapter, cut_clip
+from .edges import detect, duration, fps
 from .pipeline import Job, Tools, calibrate, run, sha256_file
 from .table import SegmentError, chapter_prefix, write_atomic
 from .transcribe import whisper
@@ -29,6 +31,21 @@ def _producer() -> str:
         return "segmenter@unknown"
 
 
+def _shots(a: argparse.Namespace) -> int:
+    t0 = time.monotonic()
+    try:
+        chapter_prefix(a.chapter)
+        report = cut_chapter(
+            a.data, a.chapter, a.scene, ShotTools(detect, fps, cut_clip, sha256_file)
+        )
+    except SegmentError as e:
+        print(f"fleet-segment: {e}", file=sys.stderr)
+        return 2
+    report["runtime_s"] = round(time.monotonic() - t0, 1)
+    sys.stdout.write(json.dumps(report, indent=1) + "\n")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="fleet-segment")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -43,7 +60,13 @@ def main(argv: list[str] | None = None) -> int:
         p.add_argument("--model", default="small")
         if name == "run":
             p.add_argument("--plot", action="store_true")
+    p = sub.add_parser("shots", help="cut confirmed scenes into shot clips and write manifest.tsv")
+    p.add_argument("--data", type=Path, required=True)
+    p.add_argument("--chapter", required=True)
+    p.add_argument("--scene", action="append", default=[], help="only this scene (repeatable)")
     a = ap.parse_args(argv)
+    if a.cmd == "shots":
+        return _shots(a)
     try:
         chapter_prefix(a.chapter)
         if not a.max_hours > 0:
