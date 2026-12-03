@@ -59,15 +59,21 @@ def cut_clip(video: Path, start: float, length: float, out_dir: Path, run=subpro
         "-movflags", "+faststart", str(tmp),
     ]  # fmt: skip
     try:
-        p = run(argv, capture_output=True, text=True, encoding="utf-8", errors="replace")
-    except FileNotFoundError as e:
-        raise SegmentError("ffmpeg is not on PATH") from e
-    if p.returncode != 0:
+        try:
+            p = run(argv, capture_output=True, text=True, encoding="utf-8", errors="replace")
+        except FileNotFoundError as e:
+            raise SegmentError("ffmpeg is not on PATH") from e
+        if p.returncode != 0:
+            raise SegmentError(f"ffmpeg could not cut the video at {start:.1f} s")
+        sha = sha256_file(tmp)
+        final = out_dir / f"{sha}.mp4"
+        if final.is_file() and sha256_file(final) == sha:
+            tmp.unlink()  # a healthy clip may be open in a player: replacing it fails on Windows
+        else:
+            os.replace(tmp, final)  # missing, or damaged under the same name
+    except BaseException:  # Ctrl+C during ffmpeg too: no .cut-* file is left behind
         tmp.unlink(missing_ok=True)
-        raise SegmentError(f"ffmpeg could not cut the video at {start:.1f} s")
-    sha = sha256_file(tmp)
-    # replace even when the name exists: a damaged file of that name would otherwise stay damaged
-    os.replace(tmp, out_dir / f"{sha}.mp4")
+        raise
     return sha
 
 
@@ -89,7 +95,7 @@ def _drop_pass1(folder: Path) -> None:
 
 
 def _drop_clips(folder: Path, keep: set[str]) -> None:
-    """After a recut's manifest is written: clips no row names."""
+    """After the manifest is written over one of ours: clips no row names (and leftover .cut-* files)."""
     for clip in (folder / "shots").glob("*.mp4"):
         if f"shots/{clip.name}" not in keep:
             clip.unlink()
@@ -104,7 +110,10 @@ def cut_scene(folder: Path, video: Path, start: float, end: float, tools: ShotTo
         (folder / "pass1", "pass1"),
     ):
         if _is_link(part):
-            raise LinkedFolder(f"{name} is a link: shots are only cut into real folders")
+            raise LinkedFolder(
+                f"{name} is a link or a cloud placeholder (reparse point): "
+                "shots are only cut into real folders"
+            )
     path = folder / MANIFEST
     old: list[Row] | None = None
     if path.is_file():
@@ -130,7 +139,9 @@ def cut_scene(folder: Path, video: Path, start: float, end: float, tools: ShotTo
         sha = tools.cut(video, r.start, r.length, folder / "shots")
         done.append(replace(r, file=f"shots/{sha}.mp4", sha256=sha))
     write_atomic(path, format_manifest(done))
-    if recut:
+    if (
+        old is not None
+    ):  # shots/ is ours once our manifest was there; also sweeps a crashed run's orphans
         _drop_clips(folder, {r.file for r in done})
     return {
         "shots": len({r.shot for r in done}),
@@ -180,5 +191,11 @@ def cut_chapter(data: Path, chapter: str, only: list[str], tools: ShotTools) -> 
             continue
         except SegmentError as e:
             raise SegmentError(f"{sid}: {e}") from None
+        except OSError as e:  # a file held open or read-only; the file's name only, never its path
+            name = Path(e.filename).name if e.filename else "a file"
+            reason = e.strerror or type(e).__name__
+            raise SegmentError(
+                f"{sid}: could not read, write or delete {name} ({reason})"
+            ) from None
         report["scenes"].append({"scene": sid, **counts})
     return report

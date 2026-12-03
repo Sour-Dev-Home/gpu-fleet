@@ -7,6 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 from conftest import CONFIRMED, fake_cut, write_chapter
+from fleet_segment import cutting
 from fleet_segment.cutting import ShotTools, cut_chapter, cut_clip
 from fleet_segment.edges import Edges
 from fleet_segment.pipeline import sha256_file
@@ -154,6 +155,36 @@ def test_a_recut_deletes_only_unnamed_clips_inside_the_scene_folder(tmp_path):
     assert (tmp_path / "v.mkv").is_file()
 
 
+def test_a_rerun_sweeps_clips_its_manifest_does_not_name(tmp_path):
+    # a crash between the manifest write and the clean-up, or a leaked temp file, leaves these
+    write_chapter(tmp_path)
+    cut_chapter(tmp_path, "ch1", [], tools([]))
+    shots = tmp_path / "ch1-s001" / "shots"
+    (shots / ("f" * 64 + ".mp4")).write_bytes(b"orphan")
+    (shots / ".cut-0123.mp4").write_bytes(b"half")
+    cut_chapter(tmp_path, "ch1", [], tools([]))
+    assert sorted(p.name for p in shots.iterdir()) == sorted(
+        r.file.removeprefix("shots/") for r in rows_of(tmp_path)
+    )
+
+
+def test_a_file_system_error_is_one_sentence_naming_the_scene_not_the_path(tmp_path, monkeypatch):
+    write_chapter(tmp_path)
+    cut_chapter(tmp_path, "ch1", [], tools([]))
+    folder = tmp_path / "ch1-s001"
+    (folder / "pass1").mkdir()
+    write_chapter(tmp_path, confirmed=[{**CONFIRMED[0], "end": 40.0}])
+
+    def denied(path, *a, **k):
+        raise PermissionError(13, "Access is denied", str(Path(path) / "001-1.json"))
+
+    monkeypatch.setattr(cutting.shutil, "rmtree", denied)
+    with pytest.raises(SegmentError) as e:
+        cut_chapter(tmp_path, "ch1", [], tools([]))
+    assert str(e.value) == "ch1-s001: could not read, write or delete 001-1.json (Access is denied)"
+    assert str(tmp_path) not in str(e.value)
+
+
 def test_a_hand_cut_manifest_is_left_alone(tmp_path):
     write_chapter(tmp_path)
     folder = tmp_path / "ch1-s001"
@@ -178,6 +209,11 @@ def test_a_hand_cut_scene_keeps_its_clips_and_pass1_state(tmp_path):
     cut_chapter(tmp_path, "ch1", [], tools([]))
     assert (folder / "shots" / "001.mp4").read_bytes() == b"hand cut"
     assert (folder / "pass1-jobs.json").is_file() and (folder / "pass1").is_dir()
+
+
+LINK_REASON = (
+    "is a link or a cloud placeholder (reparse point): shots are only cut into real folders"
+)
 
 
 def _link(link: Path, target: Path) -> None:
@@ -215,7 +251,7 @@ def test_a_linked_shots_or_pass1_folder_is_never_followed(tmp_path, part):
     assert report["scenes"] == [] and calls == []
     assert report["skipped"][0] == {
         "scene": "ch1-s001",
-        "reason": f"{part} is a link: shots are only cut into real folders",
+        "reason": f"{part} {LINK_REASON}",
     }
     assert [p.name for p in outside.iterdir()] == ["1" * 64 + ".mp4"]
 
@@ -230,7 +266,7 @@ def test_a_linked_scene_folder_is_never_followed(tmp_path):
     report = cut_chapter(data, "ch1", [], tools([]))
     assert report["skipped"][0] == {
         "scene": "ch1-s001",
-        "reason": "ch1-s001 is a link: shots are only cut into real folders",
+        "reason": f"ch1-s001 {LINK_REASON}",
     }
     assert list(outside.iterdir()) == []
 
@@ -290,6 +326,35 @@ def test_cut_clip_replaces_a_damaged_file_of_the_same_name(tmp_path):
     assert cut_clip(tmp_path / "v.mkv", 1.0, 1.0, tmp_path / "shots", run=run) == sha
     assert sha256_file(tmp_path / "shots" / f"{sha}.mp4") == sha
     assert [p.name for p in (tmp_path / "shots").iterdir()] == [f"{sha}.mp4"]
+
+
+def test_cut_clip_keeps_a_healthy_clip_that_may_be_open(tmp_path, monkeypatch):
+    def run(argv, **kw):
+        Path(argv[-1]).write_bytes(b"encoded")
+        return SimpleNamespace(returncode=0, stderr="")
+
+    sha = cut_clip(tmp_path / "v.mkv", 1.0, 1.0, tmp_path / "shots", run=run)
+
+    def held_open(src, dst):  # Windows: a player holds the clip
+        raise PermissionError(13, "Access is denied", str(dst))
+
+    monkeypatch.setattr(cutting.os, "replace", held_open)
+    assert cut_clip(tmp_path / "v.mkv", 1.0, 1.0, tmp_path / "shots", run=run) == sha
+    assert [p.name for p in (tmp_path / "shots").iterdir()] == [f"{sha}.mp4"]
+
+
+def test_cut_clip_interrupted_leaves_no_temp_file(tmp_path, monkeypatch):
+    def run(argv, **kw):
+        Path(argv[-1]).write_bytes(b"encoded")
+        return SimpleNamespace(returncode=0, stderr="")
+
+    def interrupted(path):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(cutting, "sha256_file", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        cut_clip(tmp_path / "v.mkv", 1.0, 1.0, tmp_path / "shots", run=run)
+    assert list((tmp_path / "shots").iterdir()) == []
 
 
 def test_cut_clip_failure_leaves_no_temp_file_and_names_no_file(tmp_path):
