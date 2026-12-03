@@ -42,8 +42,8 @@ def test_scene_page_offers_set_border_to_video_time(data, store):
     for needle in [
         "data-set=start",
         "data-set=end",
-        "Set start here [",
-        "Set end here ]",
+        "Set start here (I)",
+        "Set end here (O)",
         "id=playhead",
     ]:
         assert needle in html, needle
