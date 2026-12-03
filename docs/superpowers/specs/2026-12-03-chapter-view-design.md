@@ -25,7 +25,7 @@ landed where it did (which line matched what was heard).
 |---|---|---|---|
 | `borders.json` | no | unchanged | no |
 | `lines.json` | no | unchanged: `{chapter, lines: [{scene, event, order, t, end, score}]}` | no |
-| `heard.json` | yes | `{chapter, source_sha256, heard: {"<order>": "<transcript text of the match's span>"}}` | yes, derived: stays local |
+| `heard.json` | yes | `{chapter, source_sha256, heard: {"<event>:<order>": "<transcript text of the match's span>"}}` | yes, derived: stays local |
 | `report.json` | yes | `{chapter, source_sha256, ...the printed report}` (same keys as stdout, incl. `vs_confirmed`) | no |
 
 - `align.Match` gains `heard: str`, the joined text of the 1-3 transcript segments the match spans. `lines.json` keeps
@@ -38,7 +38,7 @@ landed where it did (which line matched what was heard).
 ### Inputs
 
 - `serve` gains an optional `--table <dir>` (the same folder `fleet-segment` takes). Only `script-table.jsonl` is read,
-  only for `{order -> text}` of the chapter's scenes, and only when a line is requested. Without it the panel's script
+  only for `{(event, order) -> text}` of the chapter's scenes, and only when a line is requested. Without it the panel's script
   row says "start fleet-review with --table to see the script line".
 - `lines.json`, `heard.json` and `report.json` are optional. A chapter without them shows the strip only, with a note
   ("no segmenter run yet").
@@ -50,14 +50,14 @@ landed where it did (which line matched what was heard).
 | Route | Returns |
 |---|---|
 | `GET /chapter/{chapter}` | the page (HTML); 404 for an unknown chapter |
-| `GET /api/chapter/{chapter}` | JSON, no text: `{chapter, duration, scenes: [{scene, kind, start, end, state, reason, confidence, cuts, events}], lines: [{scene, order, t, end, score}], acceptance: [{scene, start_frames, end_frames}] or null, notes: [..]}` |
-| `GET /api/chapter/{chapter}/line/{order}` | `{order, scene, t, score, script: str or null, heard: str or null}`; 404 for an order not in `lines.json` |
+| `GET /api/chapter/{chapter}` | JSON, no text: `{chapter, duration, scenes: [{scene, kind, start, end, state, reason, confidence, cuts, events}], lines: [{scene, event, order, t, end, score}], acceptance: [{scene, start_frames, end_frames}] or null, notes: [..]}` |
+| `GET /api/chapter/{chapter}/line/{event}/{order}` | `{event, order, scene, t, score, script: str or null, heard: str or null}`; 404 when no `lines.json` entry has that event and order |
 
 - `state` and `reason` come from the existing queue logic (`state.scene_views`, `build_queue`, `pages.status_of`), so the
   strip and the queue never disagree. Borders are the effective ones (after corrections), not the machine's.
 - `duration` is the largest scene end or line end.
 - `{chapter}` must be a chapter `load_scenes` found (a folder with a `borders.json`; the demo's is `d1`), else 404; files
-  are only ever opened under that folder. `{order}` is an int. The token guard covers every route.
+  are only ever opened under that folder. `{order}` is an int; `{event}` is a string matched against `lines.json` entries by lookup only, never joined onto a path. The token guard covers every route.
 - The queue page links to each chapter's page.
 - The scene page accepts `?at=<seconds>` and opens its preview with the video at that time (clamped into the window).
 
@@ -99,7 +99,7 @@ The segmenter reads a table folder with two JSONL files (UTF-8, one JSON object 
 - `script-table.jsonl`: one row per text box, in any order.
   - `scene` (str): the scene id. The chapter is taken from its prefix: `ch1` reads scenes starting `e01_`.
   - `source` (`"evt"` or `"movie"`): an in-engine scene or a pre-rendered movie.
-  - `order` (int): the line's position in the game's script; unique; the anchor everything else refers to.
+  - `order` (int): the line's position in the game's script; with the scene id it identifies a line (an order may repeat across scenes).
   - `text` (str): the line as shown.
   - `voice` (bool, evt rows): whether the line is spoken. Unspoken evt lines still count for `first_order`.
   - `startFrame` (int or null): the frame, from the scene's start, at which the line's text box opens (evt rows).

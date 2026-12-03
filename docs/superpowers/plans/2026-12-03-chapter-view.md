@@ -22,12 +22,13 @@ library), pytest, uv; Node 22+ with headless Microsoft Edge over CDP for `browse
 ## Global Constraints
 
 - Routes, verbatim: `GET /chapter/{chapter}` (HTML; 404 unknown chapter), `GET /api/chapter/{chapter}` (JSON, no
-  text), `GET /api/chapter/{chapter}/line/{order}` (`{order, scene, t, score, script, heard}`; 404 for an order not in
-  `lines.json`). `{order}` is an int. The scene page accepts `?at=<seconds>`, clamped into its window.
+  text), `GET /api/chapter/{chapter}/line/{event}/{order}` (`{event, order, scene, t, score, script, heard}`; 404 when
+  no `lines.json` entry has that event and order). `{order}` is an int; `{event}` is a string matched against
+  `lines.json` entries by lookup only, never joined onto a path. The scene page accepts `?at=<seconds>`, clamped into its window.
 - Chapter payload keys, verbatim: `{chapter, duration, scenes: [{scene, kind, start, end, state, reason, confidence,
-  cuts, events}], lines: [{scene, order, t, end, score}], acceptance: [...] or null, notes: [..]}`. Acceptance rows are
+  cuts, events}], lines: [{scene, event, order, t, end, score}], acceptance: [...] or null, notes: [..]}`. Acceptance rows are
   `{scene, start_frames, end_frames}` plus `start_out`, `end_out` (see "Deviations" below).
-- Segmenter files in `<data>/<chapter>/`, verbatim: `heard.json` = `{chapter, source_sha256, heard: {"<order>": text}}`,
+- Segmenter files in `<data>/<chapter>/`, verbatim: `heard.json` = `{chapter, source_sha256, heard: {"<event>:<order>": text}}`,
   `report.json` = `{chapter, source_sha256, ...the printed report}`; both written with `table.write_atomic`.
   `lines.json` and `borders.json` are unchanged; `lines.json` stays text-free.
 - Thresholds, verbatim: the acceptance band is ±2 frames (`fleet_review.chapter.BAND = 2`; outside means `abs(frames) > 2`);
@@ -61,6 +62,9 @@ library), pytest, uv; Node 22+ with headless Microsoft Edge over CDP for `browse
    now also returns `chapter` and `source_sha256`, which therefore appear on stdout too (no text).
 3. fleet-review finds a line's script text by the `lines.json` entry's `event` plus `order`, not by the segmenter's
    `eNN_` chapter prefix (the demo chapter `d1` has no such prefix).
+4. A line is keyed by its game event and order (`heard.json` keys `"<event>:<order>"`, the line route
+   `/line/{event}/{order}`, the payload's `lines` carry `event`), because order may repeat across scenes (the
+   segmenter's `conftest.py` ROWS reuses an order in two scenes).
 
 ## Review Focus
 
@@ -79,8 +83,9 @@ library), pytest, uv; Node 22+ with headless Microsoft Edge over CDP for `browse
 4. **A chapter id that is not a loaded chapter (path traversal):** `ch9`, `review`, a folder with run files but no
    `borders.json`, `..` encoded: 404 on all three chapter routes, and no file outside a chapter folder is opened. Tests:
    Task 2 `test_only_loaded_chapters_are_served`, Task 4 `test_chapter_page_is_404_for_an_unknown_chapter`.
-5. **An order not in `lines.json`:** 404 (and 422 for a non-integer), even when the table has that order. Tests:
-   Task 2 `test_an_order_not_in_lines_json_is_404`, `test_an_order_must_be_a_number`.
+5. **An event+order not in `lines.json`:** 404 (and 422 for a non-integer order), even when the table has that
+   event and order. Tests: Task 2 `test_an_event_and_order_not_in_lines_json_is_404`, `test_an_order_must_be_a_number`,
+   `test_lines_sharing_an_order_in_different_events_each_get_their_own_text`.
 6. **Empty chapter / zero lines:** `lines.json` with `[]` gives an empty plot and a working page (duration from the
    scenes); the JS never divides by a zero span (`Math.max(duration, 1)`, `hi === lo` guard). Test: Task 2
    `test_zero_lines_is_an_empty_plot_not_an_error`. (A `borders.json` with no scenes is not a chapter `load_scenes`
@@ -162,31 +167,26 @@ the heard text too, so `test_fast_path_matches_the_reference_on_a_synthetic_chap
             )
 ```
 
-Append to `segmenter/tests/test_pipeline.py` (add `from conftest import ROWS` to the imports):
+Append to `segmenter/tests/test_pipeline.py`:
 
 ```python
-# The shared fixture reuses an order in two scenes; heard.json is keyed by order, so this table numbers them uniquely
-# (the script-table contract: order is unique).
-UNIQUE = [dict(r, order=n) for n, r in enumerate(ROWS, 1)]
-
-
-def test_run_writes_heard_text_beside_a_text_free_lines_file(job, make_table):
+def test_run_writes_heard_text_beside_a_text_free_lines_file(job):
+    # A line is keyed by its game event and order ("<event>:<order>"): the shared fixture reuses order 1 in two scenes.
     write_calibration(job)
-    job = Job(job.data, "ch1", job.source, make_table(rows=UNIQUE))
     report = run(job, make_tools([]))
     heard = json.loads((job.data / "ch1" / "heard.json").read_text(encoding="utf-8"))
-    assert heard == {
-        "chapter": "ch1",
-        "source_sha256": "ab" * 32,
-        "heard": {
-            "1": "the lantern is lit",
-            "2": "nobody answers the bell",
-            "3": "hold the gate until dawn",
-            "5": "the river is rising fast",
-        },
-    }
-    lines = (job.data / "ch1" / "lines.json").read_text(encoding="utf-8")
-    assert "lantern" not in lines and "heard" not in lines
+    lines = json.loads((job.data / "ch1" / "lines.json").read_text(encoding="utf-8"))["lines"]
+    keys = {f"{l['event']}:{l['order']}" for l in lines}
+    assert (heard["chapter"], heard["source_sha256"]) == ("ch1", "ab" * 32)
+    assert set(heard["heard"]) == keys and len(keys) == 4
+    assert sorted(heard["heard"].values()) == [
+        "hold the gate until dawn",
+        "nobody answers the bell",
+        "the lantern is lit",
+        "the river is rising fast",
+    ]
+    text = (job.data / "ch1" / "lines.json").read_text(encoding="utf-8")
+    assert "lantern" not in text and "heard" not in text
     assert (report["chapter"], report["source_sha256"]) == ("ch1", "ab" * 32)
 ```
 
@@ -277,7 +277,7 @@ and the construction inside `align()` (replace the `out.append(Match(...))` bloc
             {
                 "chapter": job.chapter,
                 "source_sha256": sha,
-                "heard": {str(m.line.order): m.heard for m in matches},
+                "heard": {f"{m.line.event}:{m.line.order}": m.heard for m in matches},
             }
         ),
     )
@@ -329,7 +329,7 @@ Expected: all pass (the earlier count plus the 3 new tests).
 
 ```bash
 uv run --no-project scripts/mutate.py segmenter/src/fleet_segment/align.py 'seg.text.strip() for seg in segments[j - s : j]' 'seg.text.strip() for seg in segments[j - 1 : j]'
-uv run --no-project scripts/mutate.py segmenter/src/fleet_segment/pipeline.py '{str(m.line.order): m.heard for m in matches}' '{str(m.line.order): "" for m in matches}'
+uv run --no-project scripts/mutate.py segmenter/src/fleet_segment/pipeline.py '{f"{m.line.event}:{m.line.order}": m.heard for m in matches}' '{f"{m.line.event}:{m.line.order}": "" for m in matches}'
 uv run --no-project scripts/mutate.py segmenter/src/fleet_segment/cli.py 'write_atomic(a.data / a.chapter / "report.json", text)' 'write_atomic(a.data / a.chapter / "report.json", text.upper())'
 ```
 
@@ -375,7 +375,7 @@ Recommended model: most capable (owns most of the Review Focus).
   - `chapter.acceptance(run: Run) -> list[dict] | None`
   - `chapter.chapter_payload(chapter: str, views: list[SceneView], borders_items: dict[str, QueueItem], run: Run) -> dict`
   - `chapter.script_line(table: Path, event: str, order: int) -> str | None`
-  - `chapter.line_detail(run: Run, order: int, table: Path | None) -> dict | None`
+  - `chapter.line_detail(run: Run, event: str, order: int, table: Path | None) -> dict | None`
   - `app.create_app(data, token, port, *, store=None, media=None, table: Path | None = None)`
   - Test helpers in `review/tests/test_chapter.py`: `LINES`, `write_run(data, *, lines=..., heard=..., vs=..., sha=None)`,
     `write_table(path) -> Path`, fixture `make_client(table=None) -> TestClient` (Task 4 appends tests here).
@@ -416,7 +416,11 @@ LINES = [
     },
     {"scene": "ch1-s003", "event": "e01_008_001", "order": 9, "t": 41.0, "end": 44.0, "score": 0.6},
 ]
-HEARD = {"7": "SECRET heard seven", "8": "SECRET heard eight", "9": "SECRET heard nine"}
+HEARD = {
+    "e01_007_001:7": "SECRET heard seven",
+    "e01_007_001:8": "SECRET heard eight",
+    "e01_008_001:9": "SECRET heard nine",
+}
 VS = [
     {"scene": "ch1-s002", "start_frames": 2, "end_frames": -2},
     {"scene": "ch1-s003", "start_frames": 3, "end_frames": 0},
@@ -485,7 +489,7 @@ def test_chapter_payload_has_the_contract_shape_and_no_text(make_client, data):
     }  # fmt: skip
     assert body["scenes"][1]["cuts"] == [15.0, 20.0]
     assert body["scenes"][1]["events"] == [{"t": 30.0, "code": "Wp__"}]
-    assert [set(x) for x in body["lines"]] == [{"scene", "order", "t", "end", "score"}] * 3
+    assert [set(x) for x in body["lines"]] == [{"scene", "event", "order", "t", "end", "score"}] * 3
     assert "SECRET" not in r.text
 
 
@@ -560,7 +564,7 @@ def test_a_chapter_without_a_run_shows_the_strip_with_a_note(make_client):
     assert len(body["scenes"]) == 3
     assert body["lines"] == [] and body["acceptance"] is None
     assert body["notes"] == ["no segmenter run yet"]
-    assert c.get("/api/chapter/ch1/line/7").status_code == 404
+    assert c.get("/api/chapter/ch1/line/e01_007_001/7").status_code == 404
 
 
 def test_zero_lines_is_an_empty_plot_not_an_error(make_client, data):
@@ -568,7 +572,7 @@ def test_zero_lines_is_an_empty_plot_not_an_error(make_client, data):
     c = make_client()
     body = c.get("/api/chapter/ch1").json()
     assert body["lines"] == [] and body["notes"] == [] and body["duration"] == 50.0
-    assert c.get("/api/chapter/ch1/line/7").status_code == 404
+    assert c.get("/api/chapter/ch1/line/e01_007_001/7").status_code == 404
 
 
 def test_files_from_a_run_on_another_video_are_ignored(make_client, data):
@@ -581,13 +585,14 @@ def test_files_from_a_run_on_another_video_are_ignored(make_client, data):
         "report.json is from a run on another video; ignored",
     ]
     assert len(body["lines"]) == 3  # lines.json has no hash: trusted with borders.json (same run)
-    assert c.get("/api/chapter/ch1/line/7").json()["heard"] is None
+    assert c.get("/api/chapter/ch1/line/e01_007_001/7").json()["heard"] is None
 
 
 def test_line_detail_has_script_and_heard_text(make_client, data):
     write_run(data)
-    r = make_client(write_table(data / "table")).get("/api/chapter/ch1/line/8")
+    r = make_client(write_table(data / "table")).get("/api/chapter/ch1/line/e01_007_001/8")
     assert r.json() == {
+        "event": "e01_007_001",
         "order": 8,
         "scene": "ch1-s002",
         "t": 20.0,
@@ -599,25 +604,70 @@ def test_line_detail_has_script_and_heard_text(make_client, data):
 
 def test_line_without_table_has_no_script(make_client, data):
     write_run(data)
-    body = make_client().get("/api/chapter/ch1/line/7").json()
+    body = make_client().get("/api/chapter/ch1/line/e01_007_001/7").json()
     assert body["script"] is None and body["heard"] == "SECRET heard seven"
 
 
 def test_line_missing_from_the_table_has_no_script(make_client, data):
     write_run(data)
-    body = make_client(write_table(data / "table")).get("/api/chapter/ch1/line/9").json()
+    body = (
+        make_client(write_table(data / "table")).get("/api/chapter/ch1/line/e01_008_001/9").json()
+    )
     assert body["script"] is None and body["heard"] == "SECRET heard nine"
 
 
-@pytest.mark.parametrize("path", ["/api/chapter/ch1/line/99", "/api/chapter/ch1/line/-1"])
-def test_an_order_not_in_lines_json_is_404(make_client, data, path):
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/api/chapter/ch1/line/e01_007_001/99",
+        "/api/chapter/ch1/line/e01_007_001/-1",
+        "/api/chapter/ch1/line/e01_008_001/7",  # order 7 exists, but in another event
+        "/api/chapter/ch1/line/e01_999_001/8",  # the table has this event and order; lines.json does not
+        "/api/chapter/ch1/line/..%2F..%2Fx/7",
+    ],
+)
+def test_an_event_and_order_not_in_lines_json_is_404(make_client, data, path):
     write_run(data)
     assert make_client(write_table(data / "table")).get(path).status_code == 404
 
 
 def test_an_order_must_be_a_number(make_client, data):
     write_run(data)
-    assert make_client().get("/api/chapter/ch1/line/seven").status_code == 422
+    assert make_client().get("/api/chapter/ch1/line/e01_007_001/seven").status_code == 422
+
+
+def test_lines_sharing_an_order_in_different_events_each_get_their_own_text(make_client, data):
+    # the script table's order may repeat across scenes: a line is its event plus its order
+    lines = [
+        {"scene": "ch1-s002", "event": "e01_007_001", "order": 1, "t": 12.0, "end": 13.0, "score": 0.9},
+        {"scene": "ch1-s003", "event": "e01_008_001", "order": 1, "t": 41.0, "end": 42.0, "score": 0.8},
+    ]  # fmt: skip
+    write_run(
+        data,
+        lines=lines,
+        heard={"e01_007_001:1": "SECRET heard first", "e01_008_001:1": "SECRET heard second"},
+    )
+    table = data / "table2"
+    table.mkdir()
+    rows = [
+        {"scene": "e01_007_001", "source": "evt", "order": 1, "text": "SECRET script first",
+         "voice": True, "startFrame": 10},
+        {"scene": "e01_008_001", "source": "evt", "order": 1, "text": "SECRET script second",
+         "voice": True, "startFrame": 10},
+    ]  # fmt: skip
+    (table / "script-table.jsonl").write_text(
+        "\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8"
+    )
+    (table / "evt-timeline.jsonl").write_text("", encoding="utf-8")
+    c = make_client(table)
+    first = c.get("/api/chapter/ch1/line/e01_007_001/1").json()
+    second = c.get("/api/chapter/ch1/line/e01_008_001/1").json()
+    assert (first["script"], first["heard"], first["scene"]) == (
+        "SECRET script first", "SECRET heard first", "ch1-s002",
+    )  # fmt: skip
+    assert (second["script"], second["heard"], second["scene"]) == (
+        "SECRET script second", "SECRET heard second", "ch1-s003",
+    )  # fmt: skip
 
 
 @pytest.mark.parametrize("chapter", ["ch9", "review", "stray", "%2e%2e", "ch1-s002"])
@@ -626,14 +676,14 @@ def test_only_loaded_chapters_are_served(make_client, data, chapter):
     (data / "stray").mkdir()
     (data / "stray" / "lines.json").write_text(json.dumps({"lines": LINES}), encoding="utf-8")
     c = make_client()
-    for path in (f"/api/chapter/{chapter}", f"/api/chapter/{chapter}/line/7"):
+    for path in (f"/api/chapter/{chapter}", f"/api/chapter/{chapter}/line/e01_007_001/7"):
         assert c.get(path).status_code == 404, path
 
 
 def test_chapter_routes_need_the_token(data, store):
     write_run(data)
     c = TestClient(create_app(data, TOKEN, PORT, store=store), base_url=BASE)
-    for path in ("/api/chapter/ch1", "/api/chapter/ch1/line/7"):
+    for path in ("/api/chapter/ch1", "/api/chapter/ch1/line/e01_007_001/7"):
         assert c.get(path).status_code == 403, path
 
 
@@ -836,7 +886,8 @@ def chapter_payload(
                 ],
             }
         )
-    lines = [{k: x[k] for k in ("scene", "order", "t", "end", "score")} for x in run.lines or []]
+    keys = ("scene", "event", "order", "t", "end", "score")
+    lines = [{k: x[k] for k in keys} for x in run.lines or []]
     return {
         "chapter": chapter,
         "duration": max([s["end"] for s in scenes] + [x["end"] for x in lines], default=0.0),
@@ -866,18 +917,20 @@ def script_line(table: Path, event: str, order: int) -> str | None:
     return None
 
 
-def line_detail(run: Run, order: int, table: Path | None) -> dict | None:
-    """GET /api/chapter/{chapter}/line/{order}; None when the order is not in lines.json."""
-    line = next((x for x in run.lines or [] if x["order"] == order), None)
+def line_detail(run: Run, event: str, order: int, table: Path | None) -> dict | None:
+    """GET /api/chapter/{chapter}/line/{event}/{order}; None when no lines.json entry has that event and order.
+    The event is only compared against the entries, never joined onto a path."""
+    line = next((x for x in run.lines or [] if x["event"] == event and x["order"] == order), None)
     if line is None:
         return None
     return {
+        "event": event,
         "order": order,
         "scene": line["scene"],
         "t": line["t"],
         "score": line["score"],
-        "script": script_line(table, line["event"], order) if table is not None else None,
-        "heard": (run.heard or {}).get(str(order)),
+        "script": script_line(table, event, order) if table is not None else None,
+        "heard": (run.heard or {}).get(f"{event}:{order}"),
     }
 ```
 
@@ -927,12 +980,12 @@ def api_chapter(chapter: str):
     return chapter_payload(chapter, mine, items, run)
 
 
-@app.get("/api/chapter/{chapter}/line/{order}")
-def api_line(chapter: str, order: int):
+@app.get("/api/chapter/{chapter}/line/{event}/{order}")
+def api_line(chapter: str, event: str, order: int):
     _, _, run = chapter_of(chapter)
-    out = line_detail(run, order, table)
+    out = line_detail(run, event, order, table)
     if out is None:
-        raise HTTPException(404, f"no line {order} in {chapter}/lines.json")
+        raise HTTPException(404, f"no line {event}:{order} in {chapter}/lines.json")
     return out
 ```
 
@@ -981,6 +1034,8 @@ uv run --no-project scripts/mutate.py review/src/fleet_review/chapter.py '"start
 uv run --no-project scripts/mutate.py review/src/fleet_review/chapter.py '"end_out": abs(end) > BAND' '"end_out": abs(end) >= BAND'
 uv run --no-project scripts/mutate.py review/src/fleet_review/chapter.py 'return BADGES.get(item.rank, "new"), item.reason' 'return "new", item.reason'
 uv run --no-project scripts/mutate.py review/src/fleet_review/chapter.py 'row.get("scene") == event and ' ''
+uv run --no-project scripts/mutate.py review/src/fleet_review/chapter.py 'x["event"] == event and ' ''
+uv run --no-project scripts/mutate.py review/src/fleet_review/chapter.py '.get(f"{event}:{order}")' '.get(str(order))'
 uv run --no-project scripts/mutate.py review/src/fleet_review/chapter.py '"end": v.end.value,' '"end": s.end,'
 ```
 
@@ -1057,8 +1112,11 @@ def test_demo_has_a_chapter_run_with_invented_text_kept_out_of_the_payload(tmp_p
     lines_json = (data / "d1" / "lines.json").read_text(encoding="utf-8")
     for _, order, *_, script, heard in LINES:
         assert script not in r.text and heard not in r.text and script not in lines_json, order
-    line = c.get("/api/chapter/d1/line/3").json()
-    assert (line["scene"], line["t"]) == ("d1-s002", 14.0)
+    event = next(
+        x["event"] for x in body["lines"] if x["order"] == 3
+    )  # a line is its event plus its order
+    line = c.get(f"/api/chapter/d1/line/{event}/3").json()
+    assert (line["event"], line["scene"], line["t"]) == (event, "d1-s002", 14.0)
     assert (line["script"], line["heard"]) == (
         "Morning came late to the square.",
         "morning came late to the square",
@@ -1148,7 +1206,11 @@ def _write_run(data: Path, sha: str) -> None:
     )
     dump(
         data / "d1" / "heard.json",
-        {"chapter": "d1", "source_sha256": sha, "heard": {str(x[1]): x[6] for x in LINES}},
+        {
+            "chapter": "d1",
+            "source_sha256": sha,
+            "heard": {f"{events[x[0]]}:{x[1]}": x[6] for x in LINES},  # keyed by event and order
+        },
     )
     dump(
         data / "d1" / "report.json",
@@ -1720,7 +1782,8 @@ async function chapterView() {
   const clampX = px => Math.min(Math.max(px, PAD), w - PAD);
   const inView = (a, b) => b >= view[0] && a <= view[1];
   const byTime = data.lines.slice().sort((a, b) => a.t - b.t || a.order - b.order);
-  let visible = [], selectedOrder = null, panelOrder = null;
+  let visible = [], selectedKey = null, panelKey = null;
+  const keyOf = l => `${l.event}:${l.order}`; // a line is its game event plus its order (order may repeat)
 
   const notes = document.getElementById("notes");
   for (const n of data.notes) {
@@ -1791,7 +1854,7 @@ async function chapterView() {
     }
     visible = byTime.filter(l => l.t >= view[0] && l.t <= view[1]);
     visible.forEach((l, i) => titled(svgEl("circle", {
-      class: `dot ${l.score >= GOOD ? "good" : "weak"}${l.order === selectedOrder ? " sel" : ""}`,
+      class: `dot ${l.score >= GOOD ? "good" : "weak"}${keyOf(l) === selectedKey ? " sel" : ""}`,
       cx: x(l.t), cy: y(l.order), r: 5, "data-order": l.order, "data-i": i }, s.svg),
       `line ${l.order} · ${l.scene} · score ${l.score.toFixed(2)}`));
   }
@@ -1814,7 +1877,7 @@ async function chapterView() {
   const panel = document.getElementById("panel");
   const set = (id, text) => { document.getElementById(id).textContent = text; };
   async function openPanel(l) {
-    panelOrder = l.order;
+    panelKey = keyOf(l);
     panel.hidden = false;
     set("p-order", String(l.order)); set("p-scene", l.scene); set("p-score", l.score.toFixed(2));
     set("p-time", `${l.t.toFixed(3)} s (${clock(l.t)})`);
@@ -1825,14 +1888,14 @@ async function chapterView() {
     document.getElementById("p-open").href = `/scene/${encodeURIComponent(l.scene)}?at=${l.t.toFixed(3)}`;
     let d;
     try {
-      const res = await fetch(`/api/chapter/${chapter}/line/${l.order}`);
+      const res = await fetch(`/api/chapter/${chapter}/line/${encodeURIComponent(l.event)}/${l.order}`);
       if (!res.ok) throw new Error(String(res.status));
       d = await res.json();
     } catch (e) {
-      if (panelOrder === l.order) { set("p-script", `could not load the line (${e.message})`); set("p-heard", ""); }
+      if (panelKey === keyOf(l)) { set("p-script", `could not load the line (${e.message})`); set("p-heard", ""); }
       return;
     }
-    if (panelOrder !== l.order) return; // a later click won
+    if (panelKey !== keyOf(l)) return; // a later click won
     set("p-script", d.script ?? (sec.dataset.table === "1" ? "not in the script table"
                                                            : "start fleet-review with --table to see the script line"));
     set("p-heard", d.heard ?? "no heard text for this line (heard.json is missing or from another video)");
@@ -1840,12 +1903,12 @@ async function chapterView() {
 
   // The plot is one tab stop; the arrow keys move between the visible dots in time order, Enter opens one.
   const plot = document.getElementById("alignment"), say = document.getElementById("selection");
-  const current = () => visible.findIndex(l => l.order === selectedOrder);
+  const current = () => visible.findIndex(l => keyOf(l) === selectedKey);
   function select(i, open) {
     if (!visible.length) return;
     const l = visible[Math.min(Math.max(i, 0), visible.length - 1)];
-    selectedOrder = l.order;
-    plot.querySelectorAll("circle.dot").forEach(c => c.classList.toggle("sel", +c.dataset.order === l.order));
+    selectedKey = keyOf(l);
+    plot.querySelectorAll("circle.dot").forEach(c => c.classList.toggle("sel", +c.dataset.i === visible.indexOf(l)));
     say.textContent = `line ${l.order}, scene ${l.scene}, score ${l.score.toFixed(2)}, at ${clock(l.t)}`;
     if (open) openPanel(l);
   }
@@ -2205,7 +2268,7 @@ Recommended model: cheap.
 - Create: `docs/script-table.md`
 - Modify: `docs/runbook.md` (sections "Reviewing scenes (fleet-review, ADR 0046)", "Demo, browser check and portfolio
   images (ADR 0047)", "Segmenter: scene borders for a chapter")
-- Modify: `docs/superpowers/specs/2026-12-03-chapter-view-design.md` (record the three deviations)
+- Modify: `docs/superpowers/specs/2026-12-03-chapter-view-design.md` (record the four deviations)
 
 **Interfaces:**
 - Consumes: everything above (wording, file names, flags).
@@ -2228,7 +2291,7 @@ One row per text box, in any order.
 |---|---|---|
 | `scene` | str | The scene id. The chapter is taken from its prefix: `ch1` reads scenes starting `e01_`. |
 | `source` | `"evt"` or `"movie"` | An in-engine scene or a pre-rendered movie. |
-| `order` | int | The line's position in the game's script; unique; the anchor everything else refers to (`lines.json`, `heard.json` and fleet-review key on it). |
+| `order` | int | The line's position in the game's script; with the scene id it identifies a line (an order may repeat across scenes; `heard.json` and fleet-review key on event and order). |
 | `text` | str | The line as shown. Game text: the table folder stays on the maintainer's machine. |
 | `voice` | bool (evt rows) | Whether the line is spoken (any non-empty value counts as spoken). Unspoken evt lines still count for `first_order`. |
 | `startFrame` | int or null | The frame, from the scene's start, at which the line's text box opens (evt rows). |
@@ -2336,7 +2399,6 @@ EOF
 - **Names:** `chapter_dirs`, `load_run`, `Run`, `chapter_payload`, `line_detail`, `script_line`, `scene_state`,
   `acceptance`, `BAND`, `make_client`, `write_run`, `write_table`, `LINES` (test and demo are different modules),
   element ids and `press` keys are used identically across tasks.
-- **Open question:** the shared segmenter test fixture reuses `order` across scenes, while the contract says it is
-  unique. heard.json and the line route key on `order`; if the real export repeats orders within a chapter, a later
-  line's heard text overwrites an earlier one and the line route returns the first. Verify on the real table before
-  the acceptance run.
+- **Resolved (Deviation 4):** the shared segmenter test fixture reuses `order` across scenes, so a line is keyed by its
+  event plus order in `heard.json`, the line route and the payload. Task 2's
+  `test_lines_sharing_an_order_in_different_events_each_get_their_own_text` pins it.
