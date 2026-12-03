@@ -631,3 +631,29 @@ correction of a machine guess. ADR 0046 makes each one a row in a log instead of
   reproduced the effective state (ch1-s001 273.000-436.013, ch1-s002 779.333-841.584). Time per scene was not
   measured: the run was spent fixing the page.
 - Cost: $0.
+
+## Review app: the portfolio look, a demo and a browser check (2026-12-03)
+
+ADR 0047. The review app gets the portfolio site's design (its tokens, fonts and accent; the video stage in the
+"Night film" palette the maintainer picked by eye in a browser palette round), a `fleet-review demo` command on
+made-up data, and two Node tools that drive headless Edge: a behaviour check and a screenshot/clip capture.
+
+**Learned:**
+- Two native range inputs stacked on one track, with only their thumbs taking the pointer
+  (`pointer-events: auto` on the thumb), give a dual-handle timeline without a custom widget; keyboard use and
+  the existing tests are untouched.
+- A check proves something only if it can fail. Mutant 3 (frame keys in the bubble phase) first survived: in a
+  clean browser nothing stops the event. A page script that stops key events at the slider, as the extension did
+  in acceptance, made it fail.
+- Scripting a person's moves for the portfolio clip was itself a usability test: it found an end-before-start
+  that the page offered to save and a refusal shown as raw JSON, after 90 unit tests and 36 browser checks passed.
+- From the independent review: a fixed debugging port lets a tool drive whatever browser already listens there
+  (`--remote-debugging-port=0` plus the profile's `DevToolsActivePort` binds the tool to its own Edge); a demo in a
+  shared temp folder must not follow links (resolving each written path catches symlinks and Windows junctions,
+  which any user can create); cut text before HTML-escaping it, or the cut can split `&amp;`.
+
+**Numbers:**
+- 93 tests in `review/`; the browser check runs 43 checks in about a minute; 4 of 4 script mutants caught.
+- Bundled fonts: about 175 KB. Demo video: 180 s of 960x540 at 60 fps, 40 MB, encoded once and reused.
+- Clip: 12.8 s; GIF 0.95 MB, MP4 0.5 MB. Screenshots: 2560x1600 PNG, 0.1-0.45 MB each.
+- Cost: $0.

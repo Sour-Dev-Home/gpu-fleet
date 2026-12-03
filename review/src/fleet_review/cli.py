@@ -1,12 +1,15 @@
-"""fleet-review serve | import-manifests | export (ADR 0046)."""
+"""fleet-review serve | import-manifests | export (ADR 0046) | demo (ADR 0047)."""
 
 import argparse
 import secrets
 import socket
 import sys
+import tempfile
 import webbrowser
 from pathlib import Path
 
+from .demo import DemoError
+from .demo import build as build_demo
 from .export import export
 from .security import check_bind
 from .sources import import_manifests
@@ -37,9 +40,22 @@ def main(argv: list[str] | None = None) -> int:
     )
     exp = sub.add_parser("export", help="write the effective state for the pipeline")
     exp.add_argument("--data", type=Path, required=True)
+    demo = sub.add_parser("demo", help="serve made-up data (a test pattern) for screenshots")
+    demo.add_argument(
+        "--data", type=Path, default=Path(tempfile.gettempdir()) / "fleet-review-demo"
+    )
+    demo.add_argument("--port", type=int, default=0)
+    demo.add_argument("--no-browser", action="store_true")
     a = p.parse_args(argv)
 
-    if not a.data.is_dir():
+    if a.cmd == "demo":
+        try:
+            build_demo(a.data)
+        except DemoError as e:
+            print(e, file=sys.stderr)
+            return 2
+        print(f"demo data in {a.data} (made up: a test pattern, invented scenes)")
+    elif not a.data.is_dir():
         print(f"no data folder: {a.data}", file=sys.stderr)
         return 2
     store = Store(a.data / "review" / "corrections.db")
