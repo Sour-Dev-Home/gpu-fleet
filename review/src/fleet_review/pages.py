@@ -92,7 +92,7 @@ def scene_page(view: SceneView, card: CardState | None, widen: bool) -> str:
         f"<button data-play=start>Play from saved start</button>"
         f"<button data-set=start>Set start here</button></div>"
         f"<div class=row>End <input type=range id=end> <span id=end-label></span>"
-        f"<button data-play=end>Play to saved end</button>"
+        f"<button data-play=end>Play from saved end</button>"
         f"<button data-set=end>Set end here</button></div>"
         f"<p class=reason>Keys: <kbd>,</kbd> <kbd>.</kbd> step the video one frame; "
         f"the Set buttons put a border at the video's time.</p>"

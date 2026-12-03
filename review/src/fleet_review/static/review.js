@@ -49,13 +49,13 @@ function borders() {
     playhead.textContent = `frame ${frameOf(t)} · ${t.toFixed(3)} s`;
   };
   for (const ev of ["timeupdate", "seeked", "loadedmetadata"]) video.addEventListener(ev, showPlayhead);
-  // Play from the saved start / up to the saved end (3 s), then park on the border frame.
+  // Play 3 s from the saved border's frame, then park on that frame again.
   // The saved border, not an unsaved drag (maintainer's choice, 2026-12-03).
   let parkTimer;
   document.querySelectorAll("[data-play]").forEach(b => b.addEventListener("click", () => {
-    const name = b.dataset.play, at = +sec.dataset[name] - from;
+    const at = +sec.dataset[b.dataset.play] - from;
     clearTimeout(parkTimer);
-    video.currentTime = name === "start" ? at : Math.max(0, at - 3);
+    video.currentTime = at;
     video.play();
     parkTimer = setTimeout(() => { video.pause(); video.currentTime = at; }, 3000);
   }));
