@@ -41,15 +41,17 @@ edge": allow about 90 seconds more (ADR 0024). After the restore the edge answer
    one roll, and the device is never without a valid token for its next run.
 2. Add the new registry as a version of the secret `fleet-worker-tokens`, using the same Python command as step 4 of the
    GCP README (the value reaches `gcloud` through stdin, never the command line).
-3. Roll the revision. Cloud Run resolves a secret environment variable when an instance starts, so running instances
-   keep trusting the old registry until they are replaced. A bare `gcloud run services update` is refused ("No
-   configuration change requested"), so change something harmless:
-   `gcloud run services update fleet-broker --region us-central1 --update-env-vars "ROLLED_AT=$((Get-Date).ToUniversalTime().ToString('yyyyMMddTHHmmssZ'))"`.
-   This is the fast path, a live change outside plan review (the trade-off: ADR 0029, amendment).
-   Then bring the service back under Terraform: `scripts/tf-fleet.ps1 plan "-out=tfplan"`; the only change should
-   be removing `ROLLED_AT` (and any `client` fields gcloud set). Review it, then `scripts/tf-fleet.ps1 apply tfplan`.
-   That apply makes one more revision, which re-reads the registry again: harmless.
-4. Disable then destroy the old secret versions, and `Remove-Secret -Vault fleet -Name FLEET_WORKER_TOKEN_<NAME>`.
+3. Serve the new version ([ADR 0045](adr/0045-pin-the-worker-registry-version.md)): set `worker_registry_version`
+   in `scripts/tf-fleet.ps1` to its number (`gcloud secrets versions list fleet-worker-tokens
+   --filter="state:ENABLED" --sort-by="~createTime" --limit 1 --format="value(name)"`), then
+   `scripts/tf-fleet.ps1 plan "-out=tfplan"`. The only change should be the registry's `version` on `fleet-broker`.
+   Have it reviewed (infra-reviewer), `scripts/tf-fleet.ps1 apply tfplan`, and ship the one-line pin change as a PR.
+   Urgent (a leaked token): plan with `-var worker_registry_version=<n>` before the PR exists (a later `-var` wins),
+   apply, then do step 4 at once: until the pin's PR merges, a plan from `main` still names the old version, and only
+   a disabled old version keeps that plan from trusting the leaked token again. Merge the pin's PR before any other
+   plan.
+4. Disable then destroy the old secret versions, never the pinned one (a pin set back to an old version would trust
+   the revoked token again), and `Remove-Secret -Vault fleet -Name FLEET_WORKER_TOKEN_<NAME>`.
 If the leaked token's clearance included footage, also check the broker logs and the bucket for what it leased.
 
 **Expected.** Within seconds of the new revision serving, requests with the old token get `401 bad or missing worker
@@ -126,7 +128,8 @@ unit tests on a developer PC cannot (no Python, no Ollama, no settings of yours)
    and Ctrl+Break, print "Stopped now"; `tasklist /fi "imagename eq ollama.exe"` finds none after each stop. Then a
    junction trap: `mklink /J "%LOCALAPPDATA%\FleetWorker\logs\trap" "%USERPROFILE%\canary"` (with a file in
    `canary`), "Fleet - uninstall" from the Start menu: FleetWorker is gone and the canary file is not.
-7. Revoke `sandbox` ("Revoking a contributor"), and clear the `REGISTRY_ROLLED_AT` drift with a reviewed plan.
+7. Revoke `sandbox` ("Revoking a contributor"): with ADR 0045, every registry change is a pinned version and a
+   reviewed plan, so there is no drift to clear afterwards.
 
 **Last drilled.** 2026-12-02 with worker 0.0.6: passed for install (every pin, invite deleted, nothing outside
 `FleetWorker`), 5/5 jobs on the live broker (2.6 s cold, then 0.7 s), Ollama stopped after every exit, and an

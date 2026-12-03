@@ -111,7 +111,7 @@ resource "google_cloud_run_v2_service" "broker" {
           value_source {
             secret_key_ref {
               secret  = google_secret_manager_secret.token[env.value].secret_id
-              version = "latest"
+              version = var.worker_registry_version # pinned on the live stack (ADR 0045)
             }
           }
         }
