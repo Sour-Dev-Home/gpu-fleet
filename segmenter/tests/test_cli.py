@@ -1,3 +1,6 @@
+import hashlib
+import json
+
 import pytest
 from fleet_segment import cli
 from fleet_segment.edges import Edges
@@ -50,7 +53,7 @@ def test_malformed_calibration_exits_2(tmp_path, capsys):
     assert capsys.readouterr().err.startswith("fleet-segment: ")
 
 
-def test_success_prints_counts_and_no_game_text(tmp_path, capsys, make_table, monkeypatch):
+def _successful_run(tmp_path, make_table, monkeypatch) -> list[str]:
     (tmp_path / "v.mkv").write_bytes(b"x")
     (tmp_path / "ch1").mkdir()
     (tmp_path / "ch1" / "calibration.json").write_text('{"fps": 30, "delay": 0, "fallback": false}')
@@ -63,6 +66,22 @@ def test_success_prints_counts_and_no_game_text(tmp_path, capsys, make_table, mo
     monkeypatch.setattr(cli, "duration", lambda v: 1300.0)
     a = argv(tmp_path, "run", "ch1", "v.mkv")
     a[a.index("--table") + 1] = str(table)
-    assert cli.main(a) == 0
+    return a
+
+
+def test_success_prints_counts_and_no_game_text(tmp_path, capsys, make_table, monkeypatch):
+    assert cli.main(_successful_run(tmp_path, make_table, monkeypatch)) == 0
     out = capsys.readouterr().out
     assert '"scenes": 2' in out and "SECRET" not in out and "lantern" not in out
+
+
+def test_run_writes_report_json_identical_to_stdout(tmp_path, capsys, make_table, monkeypatch):
+    assert cli.main(_successful_run(tmp_path, make_table, monkeypatch)) == 0
+    out = capsys.readouterr().out
+    text = (tmp_path / "ch1" / "report.json").read_text(encoding="utf-8")
+    assert text == out
+    report = json.loads(text)
+    assert report["chapter"] == "ch1"
+    assert report["source_sha256"] == hashlib.sha256(b"x").hexdigest()
+    assert {"vs_confirmed", "runtime_s", "lines_aligned", "not_found"} <= set(report)
+    assert "SECRET" not in text and "lantern" not in text

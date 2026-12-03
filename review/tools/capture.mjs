@@ -1,6 +1,6 @@
 // Portfolio images of the review app, from `fleet-review demo` data only (ADR 0047): no game footage can appear.
 //   node review/tools/capture.mjs [out dir]     (default: <temp>/fleet-review-captures; needs ffmpeg and Edge)
-// Writes PNG screenshots (light and dark) and a short clip of a border being fixed, as GIF and MP4.
+// Writes PNG screenshots (light and dark, the chapter view included) and a short clip of a border being fixed, as GIF and MP4.
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -39,6 +39,16 @@ try {
     await b.until(`${V}.readyState >= 2`, 90000);
     await seekTo(b, 38.4);
     await shot(b, `scene-${t}`);
+    await b.go(`${demo.base}/chapter/d1`);
+    await b.until("document.querySelectorAll('#alignment circle.dot').length > 0", 15000);
+    await click(b, "#alignment circle.dot[data-order='4']"); // a weak line: the panel shows why
+    await b.until("document.getElementById('p-frame').complete && document.getElementById('p-frame').naturalWidth > 0" +
+                  " && document.getElementById('p-heard').textContent !== 'loading…'", 60000);
+    await b.js("window.scrollTo(0, 0)");
+    // taller viewport for this shot only, so the whole alignment plot and its time axis are in frame
+    await b.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 1100, deviceScaleFactor: 2, mobile: false });
+    await shot(b, `chapter-${t}`);
+    await b.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 2, mobile: false });
   }
   await b.theme(false);
   await b.go(`${demo.base}/scene/d1-s003`);

@@ -11,7 +11,7 @@ from pathlib import Path
 
 from .edges import detect, duration
 from .pipeline import Job, Tools, calibrate, run, sha256_file
-from .table import SegmentError, chapter_prefix
+from .table import SegmentError, chapter_prefix, write_atomic
 from .transcribe import whisper
 
 
@@ -62,7 +62,11 @@ def main(argv: list[str] | None = None) -> int:
         print(f"fleet-segment: {e}", file=sys.stderr)
         return 2
     report["runtime_s"] = round(time.monotonic() - t0, 1)
-    print(json.dumps(report, indent=1))
+    text = json.dumps(report, indent=1) + "\n"
+    if a.cmd == "run":
+        # fleet-review's chapter view reads the same dict (ADR 0051): counts, ids and frames, no game text
+        write_atomic(a.data / a.chapter / "report.json", text)
+    sys.stdout.write(text)
     return 0
 
 

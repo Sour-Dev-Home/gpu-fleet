@@ -1,5 +1,5 @@
 import pytest
-from fleet_review.pages import history_page, queue_page, scene_page, window
+from fleet_review.pages import chapter_page, history_page, queue_page, scene_page, window
 from fleet_review.sources import load_scenes
 from fleet_review.state import QueueItem, scene_views
 
@@ -123,3 +123,64 @@ def test_history_offers_revert_only_on_what_is_in_effect(store):
     assert f"data-revert='{old.id}'" not in html and f"data-revert='{undo.id}'" not in html
     assert f"reverted by #{undo.id}" in html
     assert html.count("in effect") == 2
+
+
+def test_chapter_page_carries_its_rows_and_scripts():
+    html = chapter_page("ch1", has_table=False)
+    for needle in [
+        "data-chapter='ch1'",
+        "data-table='0'",
+        "id=strip",
+        "id=zoom-band",
+        "id=acceptance",
+        "At the run (frames moved from your confirmed borders)",
+        "id=alignment",
+        "tabindex=0",
+        "id=panel",
+        "id=p-script",
+        "id=p-heard",
+        "id=p-frame",
+        "Open scene at this moment",
+        "Whole chapter",
+        "/static/review.js?v=",
+        "/static/chapter.js?v=",
+    ]:
+        assert needle in html, needle
+    assert "data-table='1'" in chapter_page("ch1", has_table=True)
+
+
+def test_chapter_page_escapes_the_chapter_id():
+    html = chapter_page("<b>", has_table=False)
+    assert "<b>" not in html and "&lt;b&gt;" in html
+
+
+def test_queue_page_links_each_chapter():
+    html = queue_page([], {}, ["ch1", "ch2"])
+    assert "href='/chapter/ch1'" in html and "href='/chapter/ch2'" in html
+
+
+@pytest.mark.parametrize(("at", "want"), [(12.5, "12.500"), (-5.0, "0.000"), (999.0, "60.000")])
+def test_scene_page_opens_at_a_moment_clamped_into_the_window(data, store, at, want):
+    v = scene_views(load_scenes(data), store)["ch1-s002"]  # window 0-60 s
+    assert f"data-at='{want}'" in scene_page(v, None, False, at)
+
+
+def test_scene_page_without_at_has_no_moment(data, store):
+    v = scene_views(load_scenes(data), store)["ch1-s002"]
+    assert "data-at" not in scene_page(v, None, False)
+
+
+def test_chapter_js_sets_text_safely_and_shares_the_thresholds():
+    import re
+    from pathlib import Path
+
+    from fleet_review.chapter import BAND
+    from fleet_review.pages import asset
+
+    js = asset("chapter.js").decode("utf-8")
+    for sink in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write"):
+        assert sink not in js, sink  # every string goes in with textContent
+    align = Path(__file__).parents[2] / "segmenter" / "src" / "fleet_segment" / "align.py"
+    good = re.search(r"^GOOD = ([\d.]+)", align.read_text(encoding="utf-8"), re.MULTILINE).group(1)
+    assert re.search(r"^const GOOD = ([\d.]+);", js, re.MULTILINE).group(1) == good
+    assert int(re.search(r"^const BAND = (\d+);", js, re.MULTILINE).group(1)) == BAND

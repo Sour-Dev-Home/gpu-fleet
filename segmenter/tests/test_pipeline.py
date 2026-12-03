@@ -155,6 +155,26 @@ def test_existing_ids_are_kept(job):
     assert [s["scene"] for s in doc["scenes"]] == ["ch1-s008", "ch1-s007"]
 
 
+def test_run_writes_heard_text_beside_a_text_free_lines_file(job):
+    # A line is keyed by its game event and order ("<event>:<order>"): the shared fixture reuses order 1 in two scenes.
+    write_calibration(job)
+    report = run(job, make_tools([]))
+    heard = json.loads((job.data / "ch1" / "heard.json").read_text(encoding="utf-8"))
+    lines = json.loads((job.data / "ch1" / "lines.json").read_text(encoding="utf-8"))["lines"]
+    keys = {f"{l['event']}:{l['order']}" for l in lines}
+    assert (heard["chapter"], heard["source_sha256"]) == ("ch1", "ab" * 32)
+    assert set(heard["heard"]) == keys and len(keys) == 4
+    assert sorted(heard["heard"].values()) == [
+        "hold the gate until dawn",
+        "nobody answers the bell",
+        "the lantern is lit",
+        "the river is rising fast",
+    ]
+    text = (job.data / "ch1" / "lines.json").read_text(encoding="utf-8")
+    assert "lantern" not in text and "heard" not in text
+    assert (report["chapter"], report["source_sha256"]) == ("ch1", "ab" * 32)
+
+
 def test_run_without_calibration_refuses(job):
     with pytest.raises(SegmentError, match="calibrate"):
         run(job, make_tools([]))

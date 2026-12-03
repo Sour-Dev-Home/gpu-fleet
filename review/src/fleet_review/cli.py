@@ -31,6 +31,11 @@ def main(argv: list[str] | None = None) -> int:
     serve.add_argument("--data", type=Path, required=True)
     serve.add_argument("--port", type=int, default=0)
     serve.add_argument("--no-browser", action="store_true")
+    serve.add_argument(
+        "--table",
+        type=Path,
+        help="the script-table folder fleet-segment reads (optional: the chapter view shows the script line)",
+    )
     imp = sub.add_parser("import-manifests", help="borders.json from cut-scene manifests")
     imp.add_argument("--data", type=Path, required=True)
     imp.add_argument("--chapter", required=True)
@@ -58,6 +63,12 @@ def main(argv: list[str] | None = None) -> int:
     elif not a.data.is_dir():
         print(f"no data folder: {a.data}", file=sys.stderr)
         return 2
+    table = (
+        a.data / "table" if a.cmd == "demo" else getattr(a, "table", None)
+    )  # the demo's invented table
+    if table is not None and not table.is_dir():
+        print(f"no table folder: {table}", file=sys.stderr)
+        return 2
     store = Store(a.data / "review" / "corrections.db")
     if a.cmd == "import-manifests":
         out = import_manifests(a.data, a.chapter, a.source, store if a.confirmed else None)
@@ -84,7 +95,10 @@ def main(argv: list[str] | None = None) -> int:
     if not a.no_browser:
         webbrowser.open(url)
     uvicorn.run(
-        create_app(a.data, token, port, store=store), host=HOST, port=port, log_level="warning"
+        create_app(a.data, token, port, store=store, table=table),
+        host=HOST,
+        port=port,
+        log_level="warning",
     )
     return 0
 

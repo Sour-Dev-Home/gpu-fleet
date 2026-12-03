@@ -96,3 +96,63 @@ def test_demo_rebuild_starts_from_a_fresh_log_and_reuses_the_video(tmp_path, fak
     store = Store(data / "review" / "corrections.db")
     assert store.history("d1-s006") == []
     store.close()
+
+
+def test_demo_has_a_chapter_run_with_invented_text_kept_out_of_the_payload(tmp_path, fake_ffmpeg):
+    from conftest import BASE, PORT, TOKEN
+    from fastapi.testclient import TestClient
+    from fleet_review.app import create_app
+    from fleet_review.demo import LINES
+
+    data = tmp_path / "demo"
+    build(data, run=fake_ffmpeg)
+    for name in ("d1/lines.json", "d1/heard.json", "d1/report.json",
+                 "table/script-table.jsonl", "table/evt-timeline.jsonl"):  # fmt: skip
+        assert (data / name).is_file(), name
+    c = TestClient(create_app(data, TOKEN, PORT, table=data / "table"), base_url=BASE)
+    assert c.get(f"/?t={TOKEN}", follow_redirects=False).status_code == 303
+    r = c.get("/api/chapter/d1")
+    body = r.json()
+    assert body["notes"] == [] and len(body["lines"]) == len(LINES) == 17
+    assert body["duration"] == 172.0
+    assert [a for a in body["acceptance"] if a["start_out"] or a["end_out"]] == [
+        {
+            "scene": "d1-s003",
+            "start_frames": -1,
+            "end_frames": 4,
+            "start_out": False,
+            "end_out": True,
+        }
+    ]
+    assert {s["scene"]: s["state"] for s in body["scenes"]} == {
+        "d1-s001": "muted", "d1-s002": "done", "d1-s003": "conflict", "d1-s004": "low",
+        "d1-s005": "stale", "d1-s006": "new", "d1-s007": "neighbour", "d1-s008": "done",
+    }  # fmt: skip
+    assert sum(x["score"] < 0.6 for x in body["lines"]) == 4
+    lines_json = (data / "d1" / "lines.json").read_text(encoding="utf-8")
+    for _, order, *_, script, heard in LINES:
+        assert script not in r.text and heard not in r.text and script not in lines_json, order
+    event = next(
+        x["event"] for x in body["lines"] if x["order"] == 3
+    )  # a line is its event plus its order
+    line = c.get(f"/api/chapter/d1/line/{event}/3").json()
+    assert (line["event"], line["scene"], line["t"]) == (event, "d1-s002", 14.0)
+    assert (line["script"], line["heard"]) == (
+        "Morning came late to the square.",
+        "morning came late to the square",
+    )
+
+
+def test_demo_serves_with_its_invented_table(tmp_path, monkeypatch):
+    import uvicorn
+    from fleet_review import app as app_module
+    from fleet_review import cli
+
+    seen: dict = {}
+    monkeypatch.setattr(
+        cli, "build_demo", lambda d: (d / "table").mkdir(parents=True, exist_ok=True)
+    )
+    monkeypatch.setattr(app_module, "create_app", lambda *a, **kw: seen.update(kw) or object())
+    monkeypatch.setattr(uvicorn, "run", lambda app, **kw: None)
+    assert cli.main(["demo", "--data", str(tmp_path / "demo"), "--no-browser"]) == 0
+    assert seen["table"] == tmp_path / "demo" / "table"

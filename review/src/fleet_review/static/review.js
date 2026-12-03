@@ -34,6 +34,11 @@ function borders() {
   const from = +sec.dataset.from, to = +sec.dataset.to, ticks = JSON.parse(sec.dataset.ticks);
   const pct = t => (100 * (t - from) / (to - from)) + "%"; // a source time's place on the track
   const video = document.getElementById("video");
+  // ?at=<seconds> (the chapter view's "Open scene at this moment"): start there; the server clamped it into the window.
+  if (sec.dataset.at !== undefined) {
+    const seek = () => { video.currentTime = +sec.dataset.at - from; };
+    if (video.readyState >= 1) seek(); else video.addEventListener("loadedmetadata", seek, { once: true });
+  }
   const sliders = {start: document.getElementById("start"), end: document.getElementById("end")};
   for (const [name, el] of Object.entries(sliders)) {
     Object.assign(el, {min: from, max: to, step: 0.001, value: sec.dataset[name]});

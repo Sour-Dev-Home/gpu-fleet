@@ -54,6 +54,14 @@ def test_a_line_split_across_segments():
     assert (m.start, m.end) == (10, 15.0)
 
 
+def test_a_match_keeps_the_heard_text_of_the_segments_it_spans():
+    # heard.json (ADR 0051): the transcript's own words for the 1-3 segments a line took, joined
+    lines = [L("a", 1, "Hold the gate until dawn.")]
+    segs = [S(10, " Hold the gate,"), S(12, "until dawn. ")]
+    (m,) = align(lines, segs)
+    assert (m.start, m.end, m.heard) == (10, 14, "Hold the gate, until dawn.")
+
+
 def test_a_repeated_line_goes_to_its_own_scene():
     lines = [
         L("a", 1, "Stay close to me."),
@@ -111,7 +119,11 @@ def _reference_align(lines, segments):
         else:
             out.append(
                 Match(
-                    lines[i - 1], segments[j - s].start, segments[j - 1].end, round(score[i][j], 3)
+                    lines[i - 1],
+                    segments[j - s].start,
+                    segments[j - 1].end,
+                    round(score[i][j], 3),
+                    " ".join(seg.text.strip() for seg in segments[j - s : j]),
                 )
             )
             i, j = i - 1, j - s

@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+from collections.abc import Sequence
 from functools import cache
 from html import escape as esc
 from importlib import resources
@@ -16,7 +17,7 @@ TYPES = {".js": "text/javascript", ".css": "text/css", ".woff2": "font/woff2"}
 @cache
 def assets() -> dict[str, str]:
     """The files /static/ may serve, by path, with their media types: nothing else is reachable."""
-    names = ["review.js", "review.css"] + [
+    names = ["review.js", "chapter.js", "review.css"] + [
         "fonts/" + f.name for f in _STATIC.joinpath("fonts").iterdir() if f.name.endswith(".woff2")
     ]
     return {n: TYPES[n[n.rindex(".") :]] for n in names}
@@ -38,7 +39,8 @@ TIMES = ("day", "night", "dusk-dawn", "indoors", "unclear")
 BADGES = {1: "conflict", 2: "neighbour", 3: "stale", 4: "low", 5: "new"}
 
 
-def _page(title: str, body: str, crumb: str = "") -> str:
+def _page(title: str, body: str, crumb: str = "", scripts: tuple[str, ...] = ()) -> str:
+    extra = "".join(f"<script src='{asset_url(s)}'></script>" for s in scripts)
     return (
         "<!doctype html><html lang=en><head><meta charset=utf-8>"
         "<meta name=viewport content='width=device-width,initial-scale=1'>"
@@ -48,7 +50,7 @@ def _page(title: str, body: str, crumb: str = "") -> str:
         f"<span class=crumb>{crumb}</span>"
         "<nav><a href='/'>Queue</a><a class=next href='/next'>Next &rarr;</a></nav></header>"
         f"<main>{body}</main><div id=toast role=status aria-live=polite></div>"
-        f"<script src='{asset_url('review.js')}'></script></body></html>"
+        f"<script src='{asset_url('review.js')}'></script>{extra}</body></html>"
     )
 
 
@@ -65,7 +67,9 @@ def status_of(v: SceneView) -> tuple[str, str]:
     return "new", "not reviewed"
 
 
-def queue_page(items: list[QueueItem], views: dict[str, SceneView]) -> str:
+def queue_page(
+    items: list[QueueItem], views: dict[str, SceneView], chapters: Sequence[str] = ()
+) -> str:
     if items:
         rows = "".join(
             f"<li><a href='/scene/{esc(i.scene)}#{esc(i.panel)}'><b>{esc(i.scene)}</b>"
@@ -97,7 +101,14 @@ def queue_page(items: list[QueueItem], views: dict[str, SceneView]) -> str:
         if views
         else ""
     )
-    return _page("Review queue", head + table)
+    links = (
+        "<p class=chapters>Chapter view: "
+        + "".join(f"<a href='/chapter/{esc(c)}'>{esc(c)}</a>" for c in chapters)
+        + "</p>"
+        if chapters
+        else ""
+    )
+    return _page("Review queue", head + links + table)
 
 
 def window(view: SceneView, widen: bool) -> tuple[float, float]:
@@ -110,7 +121,9 @@ def window(view: SceneView, widen: bool) -> tuple[float, float]:
     return max(0.0, lo - pad), hi + pad
 
 
-def scene_page(view: SceneView, card: CardState | None, widen: bool) -> str:
+def scene_page(
+    view: SceneView, card: CardState | None, widen: bool, at: float | None = None
+) -> str:
     s = view.borders
     lo, hi = window(view, widen)
     ticks = [{"t": t, "kind": "cut"} for t in s.cuts] + [
@@ -168,9 +181,11 @@ def scene_page(view: SceneView, card: CardState | None, widen: bool) -> str:
         f"<a href='/history/{esc(s.scene)}'>History</a><a href='/next'>Skip</a></p>"
         "</aside>"
     )
+    # ?at= (the chapter view's "Open scene at this moment"): clamped into the preview's window
+    at_attr = f"data-at='{min(hi, max(lo, at)):.3f}' " if at is not None else ""
     borders = (
         f"<section id=borders data-scene='{esc(s.scene)}' data-start='{view.start.value:.3f}' "
-        f"data-end='{view.end.value:.3f}' data-from='{lo:.3f}' data-to='{hi:.3f}' "
+        f"data-end='{view.end.value:.3f}' data-from='{lo:.3f}' data-to='{hi:.3f}' {at_attr}"
         f"data-machine-start='{s.start:.3f}' data-machine-end='{s.end:.3f}' "
         f"data-ticks='{esc(json.dumps(ticks))}'>"
         f"<h1>Borders <span class=dim>{esc(s.scene)}</span></h1>"
@@ -182,6 +197,49 @@ def scene_page(view: SceneView, card: CardState | None, widen: bool) -> str:
         borders + (_card(s.scene, card) if card else ""),
         crumb=esc(s.scene),
     )
+
+
+def chapter_page(chapter: str, has_table: bool) -> str:
+    """The chapter view's shell (ADR 0051); chapter.js draws the rows from /api/chapter/{chapter}.
+    No text from the game is on this page: the panel fetches one line's text when it opens."""
+    rows = (
+        "<div class=rows>"
+        "<h2 class=row-title id=strip-title>Scenes</h2>"
+        "<div id=strip class=strip aria-labelledby=strip-title>"
+        "<div id=zoom-band class=zoom-band hidden></div></div>"
+        "<h2 class=row-title id=acceptance-title>"
+        "At the run (frames moved from your confirmed borders)</h2>"
+        "<div id=acceptance class=acceptance aria-labelledby=acceptance-title></div>"
+        "<h2 class=row-title id=alignment-title>Alignment <span class=dim>video time against "
+        "table order; filled: aligned, hollow: weak</span></h2>"
+        "<div id=alignment class=alignment tabindex=0 role=application "
+        "aria-labelledby=alignment-title aria-describedby=alignment-keys></div>"
+        "<div id=axis class=axis></div>"
+        "<p id=alignment-keys class=keys>Click a dot, or focus the plot: the arrow keys move "
+        "between lines in time order and Enter opens one.</p>"
+        "<span id=selection class=sr-only aria-live=polite></span>"
+        "</div>"
+    )
+    panel = (
+        "<aside id=panel class='side line-panel' hidden>"
+        "<h2>Line <span id=p-order class=num></span></h2>"
+        "<dl class=meta><dt>Scene</dt><dd id=p-scene></dd><dt>Score</dt>"
+        "<dd id=p-score class=num></dd><dt>Time</dt><dd id=p-time class=num></dd>"
+        "<dt>Script</dt><dd id=p-script></dd><dt>Heard</dt><dd id=p-heard></dd></dl>"
+        "<img id=p-frame alt=''>"
+        "<p class=links><a id=p-open href='#'>Open scene at this moment</a></p></aside>"
+    )
+    body = (
+        f"<section id=chapter data-chapter='{esc(chapter)}' data-table='{int(has_table)}'>"
+        f"<h1>Chapter <span class=dim>{esc(chapter)}</span></h1>"
+        "<p class=sub>Every scene, the acceptance check and every matched line on one time "
+        "axis. Drag across the scenes to zoom.</p>"
+        "<div class=chapter-tools><button id=whole disabled>Whole chapter</button>"
+        "<span id=axis-range class='num dim'></span></div>"
+        "<div id=notes></div>"
+        f"<div class=chapter-grid>{rows}{panel}</div></section>"
+    )
+    return _page(f"Chapter {chapter}", body, crumb=esc(chapter), scripts=("chapter.js",))
 
 
 def _card(scene: str, cs: CardState) -> str:

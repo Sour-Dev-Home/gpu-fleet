@@ -15,6 +15,7 @@ from fastapi.responses import (
 )
 
 from . import pages
+from .chapter import chapter_dirs, chapter_payload, line_detail, load_run
 from .media import Media
 from .security import inside, install_guard
 from .sources import SourceError, load_card_draft, load_scenes, validate_card
@@ -23,9 +24,18 @@ from .store import Store
 
 
 def create_app(
-    data: Path, token: str, port: int, *, store: Store | None = None, media: Media | None = None
+    data: Path,
+    token: str,
+    port: int,
+    *,
+    store: Store | None = None,
+    media: Media | None = None,
+    table: Path | None = None,
 ) -> FastAPI:
     data = data.resolve()
+    table = (
+        table.resolve() if table is not None else None
+    )  # the script table: read per line, on request
     store = store or Store(data / "review" / "corrections.db")
     media = media or Media(data)
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
@@ -55,7 +65,9 @@ def create_app(
     @app.get("/", response_class=HTMLResponse)
     def home():
         scenes, views, ds = state()
-        return pages.queue_page(build_queue(scenes, store, ds), views)
+        return pages.queue_page(
+            build_queue(scenes, store, ds), views, list(chapter_dirs(data, scenes))
+        )
 
     @app.get("/api/queue")
     def api_queue():
@@ -68,10 +80,19 @@ def create_app(
         return RedirectResponse(next_url(scenes, ds) or "/", status_code=303)
 
     @app.get("/scene/{scene}", response_class=HTMLResponse)
-    def scene_page(scene: str, widen: int = 0):
+    def scene_page(scene: str, widen: int = 0, at: float | None = None):
+        if at is not None and not isfinite(at):
+            raise HTTPException(400, "at must be a finite number of seconds")
         _, view, ds = view_of(scene)
         d = ds.get(scene)
-        return pages.scene_page(view, card_state(view, d, store) if d else None, bool(widen))
+        return pages.scene_page(view, card_state(view, d, store) if d else None, bool(widen), at)
+
+    @app.get("/chapter/{chapter}", response_class=HTMLResponse)
+    def chapter_page(chapter: str):
+        scenes, _, _ = state()
+        if chapter not in chapter_dirs(data, scenes):
+            raise HTTPException(404, f"no chapter {chapter}")
+        return pages.chapter_page(chapter, table is not None)
 
     @app.get("/history/{scene}", response_class=HTMLResponse)
     def history(scene: str):
@@ -195,5 +216,28 @@ def create_app(
         except ValueError as e:
             raise HTTPException(400, str(e)) from e
         return JSONResponse({"recorded": [c.id]})
+
+    def chapter_of(chapter: str):
+        """The chapter's scene views, its queue items (borders panel) and its run; 404 if not a loaded chapter."""
+        scenes, views, ds = state()
+        folder = chapter_dirs(data, scenes).get(chapter)
+        if folder is None:
+            raise HTTPException(404, f"no chapter {chapter}")
+        mine = [v for v in views.values() if v.borders.chapter == chapter]
+        items = {i.scene: i for i in build_queue(scenes, store, ds) if i.panel == "borders"}
+        return mine, items, load_run(folder, mine[0].borders.source_sha256)
+
+    @app.get("/api/chapter/{chapter}")
+    def api_chapter(chapter: str):
+        mine, items, run = chapter_of(chapter)
+        return chapter_payload(chapter, mine, items, run)
+
+    @app.get("/api/chapter/{chapter}/line/{event}/{order}")
+    def api_line(chapter: str, event: str, order: int):
+        _, _, run = chapter_of(chapter)
+        out = line_detail(run, event, order, table)
+        if out is None:
+            raise HTTPException(404, f"no line {event}:{order} in {chapter}/lines.json")
+        return out
 
     return app

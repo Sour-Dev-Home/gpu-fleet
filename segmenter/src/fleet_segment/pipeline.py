@@ -281,6 +281,18 @@ def run(job: Job, tools: Tools, plot: bool = False) -> dict:
             }
         ),
     )
+    # What the transcriber heard per matched line (ADR 0051): derived text, so its own file beside the text-free
+    # lines.json; the hash lets fleet-review ignore a heard.json left from a run on another video.
+    write_atomic(
+        chapter_dir / "heard.json",
+        _dump(
+            {
+                "chapter": job.chapter,
+                "source_sha256": sha,
+                "heard": {f"{m.line.event}:{m.line.order}": m.heard for m in matches},
+            }
+        ),
+    )
     if plot:
         write_atomic(chapter_dir / "alignment.svg", svg(entries, matches))
     not_found = [
@@ -303,6 +315,8 @@ def run(job: Job, tools: Tools, plot: bool = False) -> dict:
         if e["kind"] == "evt" and (c := confirmed.get(e["scene"])) is not None
     ]
     return {
+        "chapter": job.chapter,
+        "source_sha256": sha,
         "scenes": len(entries),
         "high": sum(e["confidence"] == "high" for e in entries),
         "low": sum(e["confidence"] == "low" for e in entries),

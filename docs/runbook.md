@@ -378,18 +378,29 @@ recovering a dead worker: live on 2026-11-29 (Colab run above).
    The dashed lines on the track are the machine's borders. Card: fix the fields, **Accept as is** or **Save**.
 3. Every decision is a row in `<footage folder>\review\corrections.db`; **History** groups them by border, newest
    first, and offers Revert on the row in effect. Nothing is ever deleted.
-4. For the pipeline: `uv run --project review fleet-review export --data <footage folder>` writes
+4. **Chapter view** (ADR 0051): the queue links each chapter (`/chapter/<chapter>`). Three rows share one time axis:
+   the scenes in their queue colours (a block opens its scene), the acceptance row (at the segmenter run: how many
+   frames each confirmed scene's start and end moved, against a shaded ±2-frame band; red outside it) and the
+   alignment plot (video time against table order; a dot is filled at a score of 0.6 or more). Drag across the scenes
+   to zoom (a click opens a block; a drag shorter than half a second does nothing), **Whole chapter** resets. Click a dot, or focus the plot and
+   use the arrow keys and Enter: the panel shows the score, a frame, the script line, what was heard and **Open scene
+   at this moment**. The script line needs `serve --table <the folder fleet-segment reads>`; heard text needs the run's
+   `heard.json`. A note says when the chapter has no run yet, or when `heard.json`/`report.json` come from a run on
+   another video (their hash differs from `borders.json`'s); those files are then ignored. A failed chapter load shows
+   an error toast; rows redraw when their width changes.
+5. For the pipeline: `uv run --project review fleet-review export --data <footage folder>` writes
    `<chapter>\borders.confirmed.json` and `<scene>\card.json`.
-5. First use on a chapter cut before the segmenter existed: `uv run --project review fleet-review import-manifests --data <footage folder>
+6. First use on a chapter cut before the segmenter existed: `uv run --project review fleet-review import-manifests --data <footage folder>
    --chapter ch1 --source <longplay file> --confirmed`.
 
 ### Demo, browser check and portfolio images (ADR 0047)
-Made-up data only: a 60 fps ffmpeg test pattern and invented scenes, so nothing from the game can appear.
+Made-up data only: a 60 fps ffmpeg test pattern and invented scenes, so nothing from the game can appear. The demo also serves an invented segmenter run and script table.
 - `uv run --project review fleet-review demo` serves it (folder `<temp>\fleet-review-demo`; it refuses any folder
   that is not a demo, and resets the demo's log on each start).
 - `node review/tools/browser-check.mjs` checks the page in headless Edge (frame keys, Set and Go-to buttons, Save,
-  the timeline, History, no off-site requests). Run it after any change to `review.js`, `review.css` or `pages.py`.
-- `node review/tools/capture.mjs [out dir]` writes light and dark PNGs and `fix-a-border.gif`/`.mp4` to
+  the timeline, History, `?at=`, the chapter view's rows, zoom, panel and keyboard path, no off-site requests). Run it
+  after any change to `review.js`, `chapter.js`, `review.css` or `pages.py`.
+- `node review/tools/capture.mjs [out dir]` writes light and dark PNGs (the chapter view included) and `fix-a-border.gif`/`.mp4` to
   `<temp>\fleet-review-captures`. Both tools start their own demo and a throwaway Edge profile (no sign-in, sync
   or extensions). They need uv, ffmpeg, Node 22+ and Edge.
 
@@ -401,7 +412,10 @@ footage folder; the script table comes from the mod repo's export.
 3. Calibrate **before** the first run: `uv run --project segmenter fleet-segment calibrate --data <footage folder> --chapter ch1 --source <footage folder>\<video> --table <mod repo>\out\script-table`.
    It measures the voice delay from the confirmed scenes (the median, once there are three) and writes `<chapter>\calibration.json`.
 4. Run: `uv run --project segmenter fleet-segment run --data <footage folder> --chapter ch1 --source <footage folder>\<video> --table <mod repo>\out\script-table --plot`.
-   It writes `<chapter>\borders.json` and, with `--plot`, `<chapter>\alignment.svg` (a dot plot of the matches; no game text).
+   It writes `<chapter>\borders.json`, `<chapter>\lines.json` (times and scores, no text), `<chapter>\heard.json` (what
+   the transcriber heard per matched line: derived text, it stays in the footage folder), `<chapter>\report.json` (the
+   printed report, for fleet-review's chapter view) and, with `--plot`, `<chapter>\alignment.svg` (a dot plot of the
+   matches; no game text). The table folder's format is in [script-table.md](script-table.md).
    Then review the queue in fleet-review. The video must be inside `--data` (`borders.json` records its path relative
    to it). The printed report gives `minutes_transcribed` (fresh) and `minutes_cached` separately, and `vs_confirmed`:
    for each confirmed EVT scene the run also placed, how many EVT frames its start and end moved (placed minus confirmed).
