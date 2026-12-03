@@ -1,6 +1,6 @@
 # 0047. The review app's look, a synthetic demo, and a browser check
 
-**Status:** Proposed
+**Status:** Accepted (maintainer, 2026-12-03)
 **Date:** 2026-12-03
 **Builds on:** [0046](0046-local-review-app-and-corrections-log.md)
 
