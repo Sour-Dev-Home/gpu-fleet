@@ -96,6 +96,17 @@ at +1.20 s". `reasons` also records how each border was made, e.g. "start = firs
 - Missing or malformed input → exit 2 with one sentence (the review app's style). Without `calibration.json`, `run`
   refuses and says to run `calibrate`.
 
+## Explaining a border (data for two views)
+Each scene in `borders.json` gains an optional `explain` object next to the human-readable `reasons`:
+`{"start": {"anchor": 812.40, "offset": -2.40, "delay": 0.12, "predicted": 809.88, "snapped": 809.81, "edge": "cut"},
+"end": {"from": 838.10, "to": 845.30, "edge": "fade", "at": 841.58}}` (seconds; `edge` is `fade`, `cut` or
+`none`). fleet-review ignores unknown fields today, so the contract stays compatible.
+- `fleet-segment run --plot` writes `<data>/<chapter>/alignment.svg`: line index (story order) against video time,
+  one dot per aligned line, scene bands and borders. A local debug view; no text, so the made-up-data version can go
+  to the portfolio.
+- A later fleet-review change (its own small design) draws `explain` on the scene page: anchor, offset arrow,
+  search window, snap.
+
 ## Reruns and fleet-review
 Each scene's `based_on` hash covers only that scene's entry in `borders.json`, not the producer or the file. A rerun
 that gives the same borders leaves the maintainer's confirmations valid; only scenes whose borders changed become
@@ -147,4 +158,6 @@ synthetic clip. Nothing is uploaded.
 | Reruns | Per-scene hashes | Invalidate all on rerun | Trusts an unchanged entry to mean an unchanged decision | — |
 | Test data | Synthetic only | Real footage in tests | Tests cannot prove real accuracy | — (footage cannot enter tests or CI) |
 | Pass mark | ±2 frames on 2 scenes, then the review score | A fixed accuracy target | No pass/fail number before the first run | After chapter 1: set a target from the score |
+| Explain data | Structured `explain` beside text `reasons` | Parse the reason strings | A second field to keep in step with `reasons` | — |
+| Alignment plot | SVG written by `--plot` | An interactive page | No zoom or hover; one static image per run | Debugging needs per-line detail |
 | Where it runs | The maintainer's PC | Also CI | CI never sees real alignment | — |
