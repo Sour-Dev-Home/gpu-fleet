@@ -22,6 +22,7 @@ MAX_PIECE = 30.0  # seconds
 OVERLAP = 1.0  # seconds shared by neighbouring pieces of one shot
 COLUMNS = ("shot", "piece", "start", "length", "file", "sha256")
 ROUNDING = 0.001  # times are kept to the millisecond
+_FLOAT = 1e-9  # binary float error in sums of millisecond times
 _HEX = re.compile(r"[0-9a-f]{64}")
 _NUMBER = re.compile(r"[0-9]{1,4}")  # the broker takes shots up to 9999
 
@@ -97,6 +98,7 @@ def parse_manifest(text: str, name: str = "manifest.tsv") -> list[Row]:
     if header is None or tuple(header) != COLUMNS:
         raise SegmentError(f"{name} does not start with the header {' '.join(COLUMNS)}")
     rows: list[Row] = []
+    lines: list[int] = []
     for n, fields in enumerate(reader, 2):
         if not fields:
             continue
@@ -122,9 +124,39 @@ def parse_manifest(text: str, name: str = "manifest.tsv") -> list[Row]:
                 f"{name} line {n} is not a shot row (numbers from 1, a length above 0, shots/<sha256>.mp4)"
             )
         rows.append(row)
+        lines.append(n)
     if not rows:
         raise SegmentError(f"{name} has no rows")
+    _check_tiling(rows, lines, name)
     return rows
+
+
+def _check_tiling(rows: list[Row], lines: list[int], name: str) -> None:
+    """The rows are what plan_rows wrote: shots and pieces counting up from 1 in order, starting at 0 s
+    or later, each shot starting where the one before ends, and the pieces of a shot overlapping by
+    OVERLAP; all within ROUNDING (times are written to the millisecond)."""
+    seen: set[tuple[int, int]] = set()
+    prev: Row | None = None
+    for row, n in zip(rows, lines, strict=True):
+        if (row.shot, row.piece) in seen:
+            raise SegmentError(f"{name} line {n} repeats shot {row.shot} piece {row.piece}")
+        seen.add((row.shot, row.piece))
+        expected = [(1, 1)] if prev is None else [(prev.shot, prev.piece + 1), (prev.shot + 1, 1)]
+        if (row.shot, row.piece) not in expected:
+            raise SegmentError(
+                f"{name} line {n} is out of order (shots and pieces count up from 1)"
+            )
+        if row.start < 0:
+            raise SegmentError(f"{name} line {n} starts before 0 s")
+        if prev is not None:
+            end = prev.start + prev.length
+            should = end - OVERLAP if row.shot == prev.shot else end
+            if abs(row.start - should) > ROUNDING + _FLOAT:
+                raise SegmentError(
+                    f"{name} line {n} leaves a gap or an overlap with the row before "
+                    f"(shots meet; pieces of a shot share {OVERLAP:g} s)"
+                )
+        prev = row
 
 
 def window(rows: list[Row]) -> tuple[float, float]:

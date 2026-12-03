@@ -125,6 +125,43 @@ def test_a_manifest_this_tool_did_not_write_is_refused(text):
         parse_manifest(text)
 
 
+def moved(i: int, **over) -> list[Row]:
+    rows = golden_rows()
+    rows[i] = Row(**{**rows[i].__dict__, **over})
+    return rows
+
+
+@pytest.mark.parametrize(
+    ("rows", "words"),
+    [
+        (golden_rows() + golden_rows()[2:], "line 5 repeats shot 2 piece 2"),
+        ([golden_rows()[i] for i in (0, 2, 1)], "line 3 is out of order"),
+        ([golden_rows()[i] for i in (1, 2, 0)], "line 2 is out of order"),
+        (moved(1, shot=3), "line 3 is out of order"),  # a shot number skipped
+        (moved(2, piece=3), "line 4 is out of order"),  # a piece number skipped
+        (moved(0, start=-1.0, length=15.5), "line 2 starts before 0"),
+        (moved(1, start=14.6, length=29.9), "line 3 leaves a gap or an overlap"),  # 0.1 s gap
+        (moved(1, start=14.4, length=30.1), "line 3 leaves a gap or an overlap"),  # 0.1 s overlap
+        (moved(1, start=14.502, length=29.998), "line 3 leaves a gap or an overlap"),  # 2 ms
+        (moved(2, start=43.0, length=2.5), "line 4 leaves a gap or an overlap"),  # 1.5 s overlap
+        (moved(2, start=44.5, length=1.0), "line 4 leaves a gap or an overlap"),  # pieces abut
+    ],
+)
+def test_rows_that_do_not_tile_the_window_in_order_are_refused(rows, words):
+    with pytest.raises(SegmentError, match=words) as e:
+        parse_manifest(format_manifest(rows))
+    assert "\n" not in str(e.value)
+
+
+def test_rows_within_the_rounding_still_tile():
+    rows = moved(1, start=14.501, length=29.999)  # 1 ms: the writer rounds to the millisecond
+    assert parse_manifest(format_manifest(rows)) == rows
+    # 10.0 + 0.1 is 10.1 plus a binary float error, so 10.101 is 1 ms and a hair away
+    a = Row(1, 1, 10.0, 0.1, f"shots/{SHAS[0]}.mp4", SHAS[0])
+    b = Row(2, 1, 10.101, 1.0, f"shots/{SHAS[1]}.mp4", SHAS[1])
+    assert parse_manifest(format_manifest([a, b])) == [a, b]
+
+
 def test_the_manifest_records_its_window():
     rows = golden_rows()
     assert window(rows) == (10.0, 45.5)
