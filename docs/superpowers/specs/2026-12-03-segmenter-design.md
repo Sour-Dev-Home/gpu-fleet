@@ -68,9 +68,11 @@ delay (seconds from a line's EVT frame to its voice onset), and print the residu
 If neither frame rate predicts a confirmed start within 0.5 s, starts fall back to approach B and every scene is low
 confidence; the command says so.
 
-**Start** (EVT scenes) = first aligned line's onset − (that line's EVT startFrame ÷ fps) − voice delay, then snapped
-to the nearest black-frame end or hard cut within ±1 s. Before the first line nothing waits for the player, so this
-offset is fixed.
+**Start** (EVT scenes) = the first text box's voice onset − (its EVT startFrame ÷ fps) − voice delay, then snapped
+to the nearest black-frame end or hard cut within ±1 s. Before the first text box nothing waits for the player, so this
+offset is fixed. The anchor is the scene's first text box only (unvoiced boxes count), and only when it is voiced and
+aligned well; otherwise the start comes from the picture alone (approach B), with the reason "first line not heard
+clearly". A later line would include the player's reading time and skew the delay.
 
 **End** (EVT scenes): after the first text box the player's clicks stretch the scene (e01_007_001: 37 s of EVT time,
 62 s of video), so the end is searched, not predicted. Window: from the last line's last word to that word + the EVT

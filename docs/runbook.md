@@ -406,7 +406,9 @@ footage folder; the script table comes from the mod repo's export.
    to it). The printed report gives `minutes_transcribed` (fresh) and `minutes_cached` separately, and `vs_confirmed`:
    for each confirmed EVT scene the run also placed, how many EVT frames its start and end moved (placed minus confirmed).
 - Optional on both commands: `--from <seconds>` starts at that video time, `--max-hours` (default 6) limits how far past it
-  to go, `--model` (default `small`).
+  to go, `--model` (default `small`). Transcription stops one chunk after most of the chapter's last scene has been heard
+  (60% of its voiced lines, at least 2). If that scene is badly heard it runs on to `--max-hours`, so set `--max-hours`
+  near the chapter's length.
 - **Stale scenes:** the first run marks earlier confirmations stale once. fleet-review hashes each whole scene entry, and the
   entry changes from the manifest import's to the segmenter's. Re-confirm them. Stale scenes also leave
   `borders.confirmed.json`, which is why calibration must come first.
