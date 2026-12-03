@@ -26,7 +26,7 @@ $LiveVars = @(
   'worker_token_registry=true',
   # The fleet-worker-tokens version the broker serves (ADR 0045): bump it in a PR after adding a version. An urgent
   # revoke can plan first with `-var worker_registry_version=<n>` (a later -var wins), then record it here.
-  'worker_registry_version=12'
+  'worker_registry_version=13'
 )
 # Vault entries the stack's variables read.
 $SecretNames = @(
