@@ -1,6 +1,6 @@
 # 0048. The segmenter places scenes by voice, predicts edges from EVT timing and snaps them to the picture
 
-**Status:** Proposed
+**Status:** Accepted (maintainer, 2026-12-03)
 **Date:** 2026-12-03
 **Spec:** [docs/superpowers/specs/2026-12-03-segmenter-design.md](../superpowers/specs/2026-12-03-segmenter-design.md)
 

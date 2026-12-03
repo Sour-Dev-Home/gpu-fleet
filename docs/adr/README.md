@@ -53,7 +53,7 @@ updated to point to it.
 | [0045](0045-pin-the-worker-registry-version.md) | The live stack pins the worker registry's Secret Manager version in `tf-fleet.ps1`; invites and revocations are a reviewed plan, not a gcloud roll; supersedes 0029's amendment | Accepted |
 | [0046](0046-local-review-app-and-corrections-log.md) | A localhost review app (`review/`, FastAPI) with an append-only SQLite corrections log; data stays off the repo | Accepted |
 | [0047](0047-review-app-look-demo-and-browser-check.md) | The review app's look (portfolio tokens, Night film palette, bundled fonts), a synthetic `fleet-review demo`, and a headless-Edge browser check | Accepted |
-| [0048](0048-segmenter-voice-anchors-evt-timing-picture-snap.md) | The segmenter: voice anchors place scenes, EVT timing predicts starts, the picture snaps borders; chapter 1 first | Proposed |
+| [0048](0048-segmenter-voice-anchors-evt-timing-picture-snap.md) | The segmenter: voice anchors place scenes, EVT timing predicts starts, the picture snaps borders; chapter 1 first | Accepted |
 | [0049](0049-adr-trade-offs-and-decision-map.md) | Every ADR carries a Trade-offs table; the decision map is generated from the ADRs | Accepted |
 
 The decisions by theme, with the reasoning in short form, are in [docs/decisions.md](../decisions.md).
