@@ -1,6 +1,6 @@
 # 0049. Every ADR carries a Trade-offs table; the decision map is generated from the ADRs
 
-**Status:** Proposed
+**Status:** Accepted (2026-12-03)
 **Date:** 2026-12-03
 **Builds on:** [0001](0001-record-decisions.md)
 
