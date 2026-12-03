@@ -245,3 +245,107 @@ def test_old_borders_cannot_reuse_a_confirmed_id(job):
     doc = json.loads((job.data / "ch1" / "borders.json").read_text(encoding="utf-8"))
     ids = {s["event"]: s["scene"] for s in doc["scenes"]}
     assert ids["e01_004_001"] == "ch1-s007" and ids["e01_001_001"] == "ch1-s008"
+
+
+def test_one_stray_match_does_not_stop_the_run(job):
+    write_calibration(job)
+    heard = {
+        0.0: [*HEARD[0.0], Segment(50.0, 53.0, "hold the gate until dawn")],
+        600.0: HEARD[600.0],
+    }
+    calls = []
+    run(job, make_tools(calls, heard=heard))
+    # a stray hit of one of the two target lines in chunk 0 is not enough; both lines are heard in chunk 600
+    assert calls == [0.0, 600.0, 1200.0]
+
+
+def test_stop_needs_the_share_of_distinct_lines_across_chunks(job):
+    write_calibration(job)
+    heard = {
+        0.0: [*HEARD[0.0], Segment(50.0, 53.0, "hold the gate until dawn")],
+        600.0: [Segment(711.0, 714.0, "the river is rising fast")],
+    }
+    calls = []
+    run(job, make_tools(calls, heard=heard))
+    assert calls == [0.0, 600.0, 1200.0]  # line 1 in chunk 0 + line 3 in chunk 600 reach 2 of 2
+
+
+def test_report_splits_fresh_and_cached_minutes(job):
+    write_calibration(job)
+    first = run(job, make_tools([]))
+    assert (first["minutes_transcribed"], first["minutes_cached"]) == (30.0, 0.0)
+    calls = []
+    second = run(job, make_tools(calls))
+    assert calls == []
+    assert (second["minutes_transcribed"], second["minutes_cached"]) == (0.0, 30.0)
+
+
+def test_source_is_recorded_relative_to_data(job):
+    write_calibration(job)
+    sub = job.data / "sub"
+    sub.mkdir()
+    (sub / "v.mkv").write_bytes(b"x")
+    run(Job(job.data, "ch1", sub / "v.mkv", job.table), make_tools([]))
+    doc = json.loads((job.data / "ch1" / "borders.json").read_text(encoding="utf-8"))
+    assert doc["source"] == "sub/v.mkv"
+
+
+def test_source_outside_data_is_refused(job, tmp_path):
+    write_calibration(job)
+    (tmp_path / "other.mkv").write_bytes(b"x")
+    with pytest.raises(SegmentError, match="the video must be inside the --data folder"):
+        run(Job(job.data, "ch1", tmp_path / "other.mkv", job.table), make_tools([]))
+
+
+def test_report_compares_with_confirmed_evt_scenes_in_frames(job):
+    write_calibration(job)
+    _confirmed(
+        job,
+        json.dumps(
+            {
+                "scenes": [
+                    {"scene": "ch1-s002", "event": "e01_004_001", "start": 696.95, "end": 719.0},
+                    {"scene": "ch1-s001", "event": "e01_001_001", "start": 90.0, "end": 111.0},
+                ]
+            }
+        ),
+    )
+    report = run(job, make_tools([]))
+    # only the EVT scene is compared; start 697.95 vs 696.95 is 30 frames at 30 fps
+    assert report["vs_confirmed"] == [{"scene": "ch1-s002", "start_frames": 30, "end_frames": 30}]
+
+
+def test_calibrate_does_not_map_a_blank_scene_onto_a_confirmed_event(job):
+    _confirmed(
+        job,
+        json.dumps(
+            {
+                "scenes": [
+                    {"scene": "ch1-s002", "event": "e01_004_001", "start": 697.95, "end": 720.0},
+                    {"scene": "ch1-s003", "event": "", "start": 690.0, "end": 730.0},
+                ]
+            }
+        ),
+    )
+    report = calibrate(job, make_tools([]))
+    assert report["notes"][0] == "ch1-s003: no aligned scene inside its borders; not carried over"
+
+
+def test_calibrate_maps_a_blank_scene_to_an_evt_event_before_a_movie(job):
+    _confirmed(
+        job,
+        json.dumps({"scenes": [{"scene": "ch1-s001", "event": "", "start": 90.0, "end": 730.0}]}),
+    )
+    report = calibrate(job, make_tools([]))
+    assert report["notes"][0] == "ch1-s001: also contains e01_001_001; mapped to e01_004_001"
+    assert report["samples"] == 1
+
+
+def test_calibrate_reports_cached_minutes(job):
+    _confirmed(
+        job,
+        json.dumps({"scenes": [{"scene": "ch1-s001", "event": "", "start": 90.0, "end": 730.0}]}),
+    )
+    calibrate(job, make_tools([]))
+    again = calibrate(job, make_tools([]))
+    assert (again["minutes_transcribed"], again["minutes_cached"]) == (0.0, 30.0)

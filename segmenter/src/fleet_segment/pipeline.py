@@ -4,12 +4,21 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
 from .align import GOOD, Match, align
-from .borders import Calibration, assign_ids, map_blank, mark_overlaps, place, place_missing
+from .borders import (
+    ALIGNED_SHARE,
+    Calibration,
+    assign_ids,
+    map_blank,
+    mark_overlaps,
+    place,
+    place_missing,
+)
 from .calibrate import fit, samples_from
 from .edges import Edges
 from .plot import svg
@@ -97,28 +106,45 @@ def _dump(obj) -> str:
     return json.dumps(obj, indent=1, ensure_ascii=False) + "\n"
 
 
-def _hear(job: Job, tools: Tools, scenes: list[Scene], sha: str) -> tuple[list[Match], float]:
+def _hear(
+    job: Job, tools: Tools, scenes: list[Scene], sha: str
+) -> tuple[list[Match], float, float]:
+    """Matches, minutes transcribed fresh, minutes read from the cache."""
     if not job.source.is_file():
         raise SegmentError(f"the video {job.source.name} does not exist")
     lines = [line for s in scenes for line in s.lines]
     # The stop check looks only at the last scene's lines and only at each new chunk:
     # a full re-alignment after every chunk would cost minutes over a long cap.
     target_lines = next((s.lines for s in reversed(scenes) if s.lines), [])
+    n = len(target_lines)
+    # one stray hit must not end the run: wait for a share of the distinct target lines
+    need = min(n, max(2, math.ceil(ALIGNED_SHARE * n)))
+    heard_lines: set[int] = set()
     end = min(job.start_at + job.max_hours * 3600, tools.duration(job.source))
     key = cache_key(sha, job.model)
     segments: list[Segment] = []
     t, stop_after = job.start_at, None
+    fresh = cached = 0.0
+    ran: list[bool] = []
+
+    def transcriber(source, start, chunk):
+        ran.append(True)
+        return tools.transcriber(source, start, chunk)
+
     while t < end and (stop_after is None or t < stop_after):
-        new = cached_chunk(job.data / "transcript", key, t, tools.transcriber, job.source)
+        ran.clear()
+        new = cached_chunk(job.data / "transcript", key, t, transcriber, job.source)
+        if ran:
+            fresh += CHUNK
+        else:
+            cached += CHUNK
         segments += new
         t += CHUNK
-        if (
-            stop_after is None
-            and target_lines
-            and any(m.score >= GOOD for m in align(target_lines, new))
-        ):
-            stop_after = t + CHUNK
-    return align(lines, segments), (t - job.start_at) / 60
+        if stop_after is None and target_lines:
+            heard_lines |= {m.line.order for m in align(target_lines, new) if m.score >= GOOD}
+            if len(heard_lines) >= need:
+                stop_after = t + CHUNK
+    return align(lines, segments), fresh / 60, cached / 60
 
 
 def _by_event(matches: list[Match]) -> dict[str, list[Match]]:
@@ -154,16 +180,24 @@ def calibrate(job: Job, tools: Tools) -> dict:
         )
     scenes = load_chapter(job.table, job.chapter)
     sha = tools.sha256(job.source) if job.source.is_file() else ""
-    matches, minutes = _hear(job, tools, scenes, sha)
+    matches, minutes, cached = _hear(job, tools, scenes, sha)
     by_event = _by_event(matches)
+    # events already confirmed keep their scenes: a blank scene may not claim them
     known: dict[str, str] = {}
+    for s in confirmed["scenes"]:
+        if s.get("event") and s["event"] not in known and s["scene"] not in known.values():
+            known[s["event"]] = s["scene"]
     notes = map_blank(
         [s for s in confirmed["scenes"] if not s.get("event")],
         {ev: ms[0].start for ev, ms in by_event.items()},
         known,
+        frozenset(s.event for s in scenes if s.kind == "evt"),
     )
     events_by_scene = {sid: ev for ev, sid in known.items()}
-    cal, residuals, fit_notes = fit(samples_from(confirmed["scenes"], events_by_scene, by_event))
+    first_orders = {s.event: s.first_order for s in scenes}
+    cal, residuals, fit_notes = fit(
+        samples_from(confirmed["scenes"], events_by_scene, by_event, first_orders)
+    )
     write_atomic(
         chapter_dir / "calibration.json",
         _dump(
@@ -177,6 +211,7 @@ def calibrate(job: Job, tools: Tools) -> dict:
         "fallback": cal.fallback,
         "residual_ms": {k: round(v * 1000) for k, v in residuals.items()},
         "minutes_transcribed": round(minutes, 1),
+        "minutes_cached": round(cached, 1),
         "notes": notes + fit_notes,
     }
 
@@ -187,13 +222,22 @@ def run(job: Job, tools: Tools, plot: bool = False) -> dict:
     if raw is None:
         raise SegmentError(f"no {job.chapter}/calibration.json: run fleet-segment calibrate first")
     cal = _calibration_of(raw, "calibration.json")
+    try:
+        source = job.source.resolve().relative_to(job.data.resolve()).as_posix()
+    except ValueError:
+        raise SegmentError("the video must be inside the --data folder") from None
     scenes = load_chapter(job.table, job.chapter)
     sha = tools.sha256(job.source) if job.source.is_file() else ""
-    matches, minutes = _hear(job, tools, scenes, sha)
+    matches, minutes, cached = _hear(job, tools, scenes, sha)
     by_event = _by_event(matches)
     known, blank = _known(chapter_dir)
-    notes = map_blank(blank, {ev: ms[0].start for ev, ms in by_event.items()}, known)
-    ids = assign_ids(job.chapter, [s.event for s in scenes], known)
+    notes = map_blank(
+        blank,
+        {ev: ms[0].start for ev, ms in by_event.items()},
+        known,
+        frozenset(s.event for s in scenes if s.kind == "evt"),
+    )
+    ids = assign_ids(job.chapter, [s.event for s in scenes], known, [b["scene"] for b in blank])
 
     def edges(lo: float, hi: float) -> Edges:
         return tools.edges(job.source, lo, hi)
@@ -212,7 +256,7 @@ def run(job: Job, tools: Tools, plot: bool = False) -> dict:
     mark_overlaps(entries)
     doc = {
         "chapter": job.chapter,
-        "source": job.source.name,
+        "source": source,
         "source_sha256": sha,
         "producer": tools.producer,
         "scenes": entries,
@@ -242,6 +286,22 @@ def run(job: Job, tools: Tools, plot: bool = False) -> dict:
     not_found = [
         s.event for s, e in zip(scenes, entries) if "not found by voice" in " ".join(e["reasons"])
     ]
+    # placed minus confirmed, in EVT frames, for each confirmed EVT scene this run also placed
+    confirmed = {
+        s["scene"]: s
+        for s in _scenes_of(
+            _read_json(chapter_dir / "borders.confirmed.json"), "borders.confirmed.json"
+        )
+    }
+    vs_confirmed = [
+        {
+            "scene": e["scene"],
+            "start_frames": round((e["start"] - c["start"]) * cal.fps),
+            "end_frames": round((e["end"] - c["end"]) * cal.fps),
+        }
+        for e in entries
+        if e["kind"] == "evt" and (c := confirmed.get(e["scene"])) is not None
+    ]
     return {
         "scenes": len(entries),
         "high": sum(e["confidence"] == "high" for e in entries),
@@ -249,6 +309,8 @@ def run(job: Job, tools: Tools, plot: bool = False) -> dict:
         "lines_aligned": sum(m.score >= GOOD for m in matches),
         "lines": sum(len(s.lines) for s in scenes),
         "minutes_transcribed": round(minutes, 1),
+        "minutes_cached": round(cached, 1),
         "not_found": not_found,
+        "vs_confirmed": vs_confirmed,
         "notes": notes,
     }

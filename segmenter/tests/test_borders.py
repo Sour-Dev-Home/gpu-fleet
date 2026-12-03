@@ -25,7 +25,7 @@ def edges(blacks=(), cuts=()):
 
 def evt_scene(n=2):
     lines = (Line("e", 1, "x", 60), Line("e", 3, "y", 90), Line("e", 5, "z", 100))[:n]
-    return Scene("e", "evt", lines, 150)
+    return Scene("e", "evt", lines, 150, first_order=1)
 
 
 def matches(scene, score=0.9):
@@ -44,6 +44,7 @@ def test_start_is_predicted_then_snapped_and_end_takes_the_fade():
     assert "start = first line − 2.10 s (EVT), snapped -0.05 s to a cut" in e["reasons"]
     assert e["explain"]["start"] == {
         "anchor": 12.1,
+        "anchor_order": 1,
         "offset": -2.0,
         "delay": 0.1,
         "predicted": 10.0,
@@ -169,3 +170,55 @@ def test_map_blank_with_nothing_inside():
     notes = map_blank([{"scene": "ch1-s009", "start": 1.0, "end": 2.0}], {"e4": 290.0}, known)
     assert known == {}
     assert notes == ["ch1-s009: no aligned scene inside its borders; not carried over"]
+
+
+def test_anchor_order_is_reported_when_anchored():
+    s = evt_scene()
+    e = place(s, matches(s), CAL, edges(cuts=[9.95]))
+    assert e["explain"]["start"]["anchor_order"] == 1
+
+
+def test_first_line_unmatched_but_second_matches_is_not_anchored():
+    s = evt_scene()
+    ms = matches(s)[1:]  # line order 1 was not heard; order 3 matched at 0.9
+    e = place(s, ms, CAL, edges(blacks=[(9.0, 10.0)], cuts=[]))
+    assert "first line not heard clearly; start from the picture" in e["reasons"]
+    assert "anchor_order" not in e["explain"]["start"]
+    assert (
+        e["start"] == 10.0
+    )  # approach B: the last edge before the first match (18.0 - 10 s window)
+    assert e["confidence"] == "low"
+
+
+def test_low_scored_first_line_is_not_an_anchor():
+    s = evt_scene()
+    ms = matches(s)
+    ms[0] = Match(ms[0].line, ms[0].start, ms[0].end, 0.3)
+    e = place(s, ms, CAL, edges(cuts=[9.95]))
+    assert "first line not heard clearly; start from the picture" in e["reasons"]
+
+
+def test_unvoiced_first_box_means_no_anchor():
+    # the table's first box (order 1) is silent, so the voiced lines start at order 3
+    s = Scene("e", "evt", (Line("e", 3, "y", 90), Line("e", 5, "z", 100)), 150, first_order=1)
+    ms = [Match(s.lines[0], 12.1, 14.0, 0.9), Match(s.lines[1], 18.0, 20.0, 0.9)]
+    e = place(s, ms, CAL, edges(blacks=[(23.0, 24.0)], cuts=[11.0]))
+    assert "first line not heard clearly; start from the picture" in e["reasons"]
+    assert e["start"] == 11.0
+
+
+def test_assign_ids_counts_blank_confirmed_ids_as_taken():
+    ids = assign_ids("ch1", ["e1", "e2"], {"e1": "ch1-s002"}, taken=["ch1-s005"])
+    assert ids == {"e1": "ch1-s002", "e2": "ch1-s006"}
+
+
+def test_map_blank_prefers_an_evt_event_over_an_earlier_movie():
+    known = {}
+    notes = map_blank(
+        [{"scene": "ch1-s001", "start": 273.0, "end": 436.0}],
+        {"m1": 280.0, "e5": 400.0},
+        known,
+        evt=frozenset({"e5"}),
+    )
+    assert known == {"e5": "ch1-s001"}
+    assert notes == ["ch1-s001: also contains m1; mapped to e5"]

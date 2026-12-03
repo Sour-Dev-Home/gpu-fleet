@@ -61,3 +61,16 @@ def test_write_atomic_uses_lf_line_endings(tmp_path):
     out = tmp_path / "a.json"
     write_atomic(out, "a\nb\n")
     assert out.read_bytes() == b"a\nb\n"
+
+
+def test_first_order_is_the_lowest_order_of_all_evt_lines_voiced_or_not(make_table):
+    from conftest import ROWS
+
+    rows = [dict(r) for r in ROWS]
+    for r in rows:
+        if r["scene"] == "e01_004_001" and r["order"] == 1:
+            r["voice"] = None  # the opening box is silent: dropped from lines, still the anchor
+    movie, evt = load_chapter(make_table(rows), "ch1")
+    assert [line.order for line in evt.lines] == [3]
+    assert evt.first_order == 1
+    assert movie.first_order is None

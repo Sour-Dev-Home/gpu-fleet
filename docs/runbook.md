@@ -402,7 +402,9 @@ footage folder; the script table comes from the mod repo's export.
    It measures the voice delay from the confirmed scenes (the median, once there are three) and writes `<chapter>\calibration.json`.
 4. Run: `uv run --project segmenter fleet-segment run --data <footage folder> --chapter ch1 --source <footage folder>\<video> --table <mod repo>\out\script-table --plot`.
    It writes `<chapter>\borders.json` and, with `--plot`, `<chapter>\alignment.svg` (a dot plot of the matches; no game text).
-   Then review the queue in fleet-review.
+   Then review the queue in fleet-review. The video must be inside `--data` (`borders.json` records its path relative
+   to it). The printed report gives `minutes_transcribed` (fresh) and `minutes_cached` separately, and `vs_confirmed`:
+   for each confirmed EVT scene the run also placed, how many EVT frames its start and end moved (placed minus confirmed).
 - Optional on both commands: `--from <seconds>` starts at that video time, `--max-hours` (default 6) limits how far past it
   to go, `--model` (default `small`).
 - **Stale scenes:** the first run marks earlier confirmations stale once. fleet-review hashes each whole scene entry, and the

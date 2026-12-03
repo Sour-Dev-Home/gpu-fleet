@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import itertools
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 
 from .align import GOOD, Match
@@ -66,8 +66,19 @@ def place(scene: Scene, matches: list[Match], cal: Calibration, edges: EdgesFn) 
     reasons: list[str] = []
     explain: dict = {}
     first, last = matches[0], matches[-1]
-    anchor = next((m for m in matches if m.score >= GOOD and m.line.frame is not None), None)
     evt = scene.kind == "evt"
+    # Only the scene's first text box fixes the EVT offset: after it the timeline waits for the player.
+    anchor = next(
+        (
+            m
+            for m in matches
+            if evt
+            and m.line.order == scene.first_order
+            and m.line.frame is not None
+            and m.score >= GOOD
+        ),
+        None,
+    )
 
     if evt and anchor is not None and not cal.fallback:
         offset = anchor.line.frame / cal.fps
@@ -85,6 +96,7 @@ def place(scene: Scene, matches: list[Match], cal: Calibration, edges: EdgesFn) 
             reasons.append("start: no fade or cut within 1 s of the EVT prediction")
         explain["start"] = {
             "anchor": _r(anchor.start),
+            "anchor_order": anchor.line.order,
             "offset": _r(-offset),
             "delay": _r(cal.delay),
             "predicted": _r(predicted),
@@ -95,7 +107,7 @@ def place(scene: Scene, matches: list[Match], cal: Calibration, edges: EdgesFn) 
         if evt and cal.fallback:
             reasons.append("calibration failed: start from the picture only")
         elif evt:
-            reasons.append("start: no line aligned well enough to anchor the EVT offset")
+            reasons.append("first line not heard clearly; start from the picture")
         window = MOVIE_WINDOW if not evt else FALLBACK_WINDOW
         hit = _last_edge_before(first.start, window, edges)
         if hit:
@@ -160,10 +172,16 @@ def mark_overlaps(entries: list[dict]) -> None:
             cur["reasons"].append(f"overlaps the previous scene by {gap:.2f} s")
 
 
-def assign_ids(chapter: str, events: list[str], known: dict[str, str]) -> dict[str, str]:
+def assign_ids(
+    chapter: str, events: list[str], known: dict[str, str], taken: Iterable[str] = ()
+) -> dict[str, str]:
+    """`taken` are ids with no event (blank confirmed scenes): never handed out again."""
     ids = dict(known)
     pattern = re.compile(rf"{re.escape(chapter)}-s(\d{{3}})")
-    n = max((int(m.group(1)) for v in ids.values() if (m := pattern.fullmatch(v))), default=0)
+    n = max(
+        (int(m.group(1)) for v in [*ids.values(), *taken] if (m := pattern.fullmatch(v))),
+        default=0,
+    )
     for ev in events:
         if ev not in ids:
             n += 1
@@ -171,22 +189,30 @@ def assign_ids(chapter: str, events: list[str], known: dict[str, str]) -> dict[s
     return ids
 
 
-def map_blank(blank: list[dict], first_times: dict[str, float], known: dict[str, str]) -> list[str]:
+def map_blank(
+    blank: list[dict],
+    first_times: dict[str, float],
+    known: dict[str, str],
+    evt: frozenset[str] = frozenset(),
+) -> list[str]:
+    """Map blank confirmed scenes to the earliest event inside; an EVT event beats a movie."""
     notes = []
     for b in blank:
         if b["scene"] in known.values():
             continue
         inside = sorted(
-            (t, ev)
-            for ev, t in first_times.items()
-            if b["start"] <= t <= b["end"] and ev not in known
+            (
+                (ev not in evt, t, ev)
+                for ev, t in first_times.items()
+                if b["start"] <= t <= b["end"] and ev not in known
+            )
         )
         if not inside:
             notes.append(f"{b['scene']}: no aligned scene inside its borders; not carried over")
             continue
-        known[inside[0][1]] = b["scene"]
+        known[inside[0][2]] = b["scene"]
         if len(inside) > 1:
             notes.append(
-                f"{b['scene']}: also contains {', '.join(ev for _, ev in inside[1:])}; mapped to {inside[0][1]}"
+                f"{b['scene']}: also contains {', '.join(ev for _, _, ev in inside[1:])}; mapped to {inside[0][2]}"
             )
     return notes

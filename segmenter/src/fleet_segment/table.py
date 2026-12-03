@@ -27,6 +27,9 @@ class Scene:
     kind: str  # "evt" or "movie"
     lines: tuple[Line, ...]  # only lines that can be heard
     last_frame: int | None  # end of the last EVT command
+    # Lowest table order of ALL the scene's EVT lines, voiced or not; None for movies. The EVT
+    # start offset is fixed only up to this first text box (the timeline waits for the player there).
+    first_order: int | None = None
 
 
 def chapter_prefix(chapter: str) -> str:
@@ -73,6 +76,7 @@ def load_chapter(table: Path, chapter: str) -> list[Scene]:
     order: list[str] = []
     kinds: dict[str, str] = {}
     lines: dict[str, list[Line]] = {}
+    firsts: dict[str, int] = {}
     for r in rows:
         try:
             scene, source, text, n = r["scene"], r["source"], r["text"], int(r["order"])
@@ -88,6 +92,8 @@ def load_chapter(table: Path, chapter: str) -> list[Scene]:
             order.append(scene)
             kinds[scene] = source
             lines[scene] = []
+        if source == "evt":
+            firsts[scene] = min(n, firsts.get(scene, n))
         if source == "evt" and not r.get("voice"):
             continue
         frame = r.get("startFrame")
@@ -100,6 +106,7 @@ def load_chapter(table: Path, chapter: str) -> list[Scene]:
             kinds[s],
             tuple(sorted(lines[s], key=lambda x: x.order)),
             last.get(s) if kinds[s] == "evt" else None,
+            firsts.get(s),
         )
         for s in order
     ]

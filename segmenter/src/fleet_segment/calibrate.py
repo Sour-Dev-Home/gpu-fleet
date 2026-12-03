@@ -53,16 +53,24 @@ def fit(samples: list[Sample]) -> tuple[Calibration, dict[str, float], list[str]
 
 
 def samples_from(
-    confirmed: list[dict], events_by_scene: dict[str, str], matches_by_event: dict[str, list[Match]]
+    confirmed: list[dict],
+    events_by_scene: dict[str, str],
+    matches_by_event: dict[str, list[Match]],
+    first_orders: dict[str, int | None],
 ) -> list[Sample]:
+    """Only the scene's first text box anchors the EVT offset (see borders.place)."""
     out = []
     for c in confirmed:
         event = c.get("event") or events_by_scene.get(c["scene"], "")
+        first = first_orders.get(event)
         anchor = next(
             (
                 m
                 for m in matches_by_event.get(event, [])
-                if m.score >= GOOD and m.line.frame is not None
+                if first is not None
+                and m.line.order == first
+                and m.score >= GOOD
+                and m.line.frame is not None
             ),
             None,
         )

@@ -57,12 +57,22 @@ def test_no_samples():
         fit([])
 
 
-def test_samples_use_the_first_well_aligned_line_with_a_frame():
+def test_samples_anchor_on_the_scenes_first_text_box():
     line1, line2 = Line("e7", 1, "x", 75), Line("e7", 2, "y", 120)
-    ms = {"e7": [Match(line1, 781.0, 783.0, 0.5), Match(line2, 785.0, 786.0, 0.9)]}
+    ms = {"e7": [Match(line1, 781.0, 783.0, 0.9), Match(line2, 785.0, 786.0, 0.9)]}
     confirmed = [
         {"scene": "ch1-s002", "event": "e7", "start": 779.333, "end": 841.584},
         {"scene": "ch1-s001", "event": "", "start": 273.0, "end": 436.0},
     ]
-    got = samples_from(confirmed, {"ch1-s002": "e7"}, ms)
-    assert got == [Sample("ch1-s002", 785.0, 120, 779.333)]
+    got = samples_from(confirmed, {"ch1-s002": "e7"}, ms, {"e7": 1})
+    assert got == [Sample("ch1-s002", 781.0, 75, 779.333)]
+
+
+def test_samples_skip_a_scene_whose_first_box_was_not_heard_clearly():
+    line1, line2 = Line("e7", 1, "x", 75), Line("e7", 2, "y", 120)
+    ms = {"e7": [Match(line1, 781.0, 783.0, 0.5), Match(line2, 785.0, 786.0, 0.9)]}
+    confirmed = [{"scene": "ch1-s002", "event": "e7", "start": 779.333, "end": 841.584}]
+    assert samples_from(confirmed, {}, ms, {"e7": 1}) == []
+    # an unvoiced first box (order 1 is not in the voiced lines) also disqualifies the scene
+    ms = {"e7": [Match(line2, 785.0, 786.0, 0.9)]}
+    assert samples_from(confirmed, {}, ms, {"e7": 1}) == []
