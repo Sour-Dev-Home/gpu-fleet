@@ -1,5 +1,6 @@
 import json
 
+import pytest
 from fleet_review import cli
 from fleet_review.export import export
 from fleet_review.sources import canonical_sha, load_scenes
@@ -60,3 +61,45 @@ def test_cli_import_and_export(tmp_path, capsys):
 
 def test_serve_refuses_a_missing_data_folder(tmp_path, capsys):
     assert cli.main(["serve", "--data", str(tmp_path / "nope"), "--no-browser"]) == 2
+
+
+def test_export_failing_mid_write_keeps_the_old_file_and_leaves_no_temp(data, store, monkeypatch):
+    from pathlib import Path
+
+    target = data / "ch1" / "borders.confirmed.json"
+    target.write_text("OLD", encoding="utf-8")
+    before = sorted(p.name for p in (data / "ch1").iterdir())
+    real_write = Path.write_text
+
+    def half_then_fail(self, text, *args, **kwargs):
+        real_write(self, text[: len(text) // 2], *args, **kwargs)
+        raise OSError("disk full mid-write")
+
+    monkeypatch.setattr(Path, "write_text", half_then_fail)
+    with pytest.raises(OSError, match="disk full"):
+        export(data, store)
+    assert target.read_text(encoding="utf-8") == "OLD"
+    assert sorted(p.name for p in (data / "ch1").iterdir()) == before
+
+
+def test_serve_starts_uvicorn_on_loopback_with_a_fresh_token(data, monkeypatch, capsys):
+    import re
+    import webbrowser
+
+    import uvicorn
+
+    runs: list[dict] = []
+    monkeypatch.setattr(uvicorn, "run", lambda app, **kw: runs.append(kw))
+    opened: list[str] = []
+    monkeypatch.setattr(webbrowser, "open", lambda url: opened.append(url))
+
+    for _ in range(2):
+        assert cli.main(["serve", "--data", str(data), "--no-browser"]) == 0
+    out = capsys.readouterr().out
+    urls = re.findall(r"^fleet-review: (\S+)$", out, flags=re.MULTILINE)
+    assert len(urls) == 2
+    for url, kw in zip(urls, runs):
+        assert re.fullmatch(r"http://127\.0\.0\.1:\d+/\?t=[A-Za-z0-9_-]{43}", url)
+        assert kw["host"] == "127.0.0.1" and url.startswith(f"http://127.0.0.1:{kw['port']}/")
+    assert urls[0].split("t=")[1] != urls[1].split("t=")[1]
+    assert opened == []

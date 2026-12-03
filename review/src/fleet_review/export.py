@@ -1,11 +1,26 @@
 """The effective state as files the pipeline reads (spec section 1). The pipeline never opens the database."""
 
 import json
+import os
+import tempfile
 from pathlib import Path
 
 from .sources import load_card_draft, load_scenes
 from .state import card_state, scene_views
 from .store import Store
+
+
+def _write_atomic(target: Path, text: str) -> None:
+    """Write beside the target, then swap it in, so a reader never sees a half-written file."""
+    fd, name = tempfile.mkstemp(dir=target.parent, prefix=f".{target.name}.", suffix=".tmp")
+    os.close(fd)
+    tmp = Path(name)
+    try:
+        tmp.write_text(text, encoding="utf-8")
+        os.replace(tmp, target)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
 
 
 def export(data: Path, store: Store) -> list[Path]:
@@ -34,7 +49,7 @@ def export(data: Path, store: Store) -> list[Path]:
                 for v in sorted(done, key=lambda v: v.start.value)
             ],
         }
-        out.write_text(json.dumps(doc, indent=1), encoding="utf-8")
+        _write_atomic(out, json.dumps(doc, indent=1))
         written.append(out)
     for name, v in views.items():
         d = load_card_draft(data, name)
@@ -43,6 +58,6 @@ def export(data: Path, store: Store) -> list[Path]:
         cs = card_state(v, d, store)
         if cs.reviewed and not cs.blocked:
             out = data / name / "card.json"
-            out.write_text(json.dumps(cs.card, indent=1, ensure_ascii=False), encoding="utf-8")
+            _write_atomic(out, json.dumps(cs.card, indent=1, ensure_ascii=False))
             written.append(out)
     return written
