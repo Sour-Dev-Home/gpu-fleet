@@ -1,6 +1,6 @@
 # 0050. A scene is stale only when its border fields change
 
-**Status:** Proposed (maintainer chose the direction on 2026-12-03; awaiting approval)
+**Status:** Accepted (maintainer, 2026-12-03)
 **Date:** 2026-12-03
 **Amends:** [ADR 0046](0046-local-review-app-and-corrections-log.md) (its staleness rule; 0046 is not superseded)
 
