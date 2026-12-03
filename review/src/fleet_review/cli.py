@@ -1,0 +1,77 @@
+"""fleet-review serve | import-manifests | export (ADR 0046)."""
+
+import argparse
+import secrets
+import socket
+import sys
+import webbrowser
+from pathlib import Path
+
+from .export import export
+from .security import check_bind
+from .sources import import_manifests
+from .store import Store
+
+HOST = "127.0.0.1"
+
+
+def _free_port() -> int:
+    with socket.socket() as s:
+        s.bind((HOST, 0))
+        return s.getsockname()[1]
+
+
+def main(argv: list[str] | None = None) -> int:
+    p = argparse.ArgumentParser(prog="fleet-review")
+    sub = p.add_subparsers(dest="cmd", required=True)
+    serve = sub.add_parser("serve", help="run the review app on 127.0.0.1")
+    serve.add_argument("--data", type=Path, required=True)
+    serve.add_argument("--port", type=int, default=0)
+    serve.add_argument("--no-browser", action="store_true")
+    imp = sub.add_parser("import-manifests", help="borders.json from cut-scene manifests")
+    imp.add_argument("--data", type=Path, required=True)
+    imp.add_argument("--chapter", required=True)
+    imp.add_argument("--source", required=True, help="the source video's file name inside --data")
+    imp.add_argument(
+        "--confirmed", action="store_true", help="record each border as confirmed by eye"
+    )
+    exp = sub.add_parser("export", help="write the effective state for the pipeline")
+    exp.add_argument("--data", type=Path, required=True)
+    a = p.parse_args(argv)
+
+    if not a.data.is_dir():
+        print(f"no data folder: {a.data}", file=sys.stderr)
+        return 2
+    store = Store(a.data / "review" / "corrections.db")
+    if a.cmd == "import-manifests":
+        out = import_manifests(a.data, a.chapter, a.source, store if a.confirmed else None)
+        print(f"wrote {out}")
+        return 0
+    if a.cmd == "export":
+        paths = export(a.data, store)
+        print(f"wrote {len(paths)} file(s)")
+        for path in paths:
+            print(f"  {path}")
+        scenes = sum(1 for path in paths if path.name == "borders.confirmed.json")
+        print(f"{scenes} scene file(s)" if scenes != 1 else "1 scene file")
+        return 0
+
+    import uvicorn
+
+    from .app import create_app
+
+    check_bind(HOST)
+    port = a.port or _free_port()
+    token = secrets.token_urlsafe(32)
+    url = f"http://{HOST}:{port}/?t={token}"
+    print(f"fleet-review: {url}\n(Ctrl+C stops it; the address works only for this run)")
+    if not a.no_browser:
+        webbrowser.open(url)
+    uvicorn.run(
+        create_app(a.data, token, port, store=store), host=HOST, port=port, log_level="warning"
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
