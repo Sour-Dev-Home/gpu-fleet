@@ -6,6 +6,7 @@ import json
 import tomllib
 from pathlib import Path
 
+import botocore.exceptions
 import pytest
 from botocore.exceptions import ClientError
 from fleet_broker import results
@@ -166,6 +167,56 @@ def test_a_403_names_the_allow_list_and_exits_1(monkeypatch, data, capsys):
 def test_an_expired_session_is_exit_2(monkeypatch, data, capsys):
     assert fetch(monkeypatch, data, FakeS3(fail=error(400, "ExpiredToken"))) == 2
     assert "aws login" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "make",
+    [
+        lambda: botocore.exceptions.LoginRefreshRequired(),
+        lambda: botocore.exceptions.LoginTokenLoadError(error_msg="invented"),
+        lambda: botocore.exceptions.SSOTokenLoadError(error_msg="invented"),
+    ],
+)
+def test_an_expired_aws_login_session_is_one_sentence_and_exit_2(monkeypatch, data, capsys, make):
+    # what botocore's `aws login` and SSO providers raise when the session has run out
+    assert fetch(monkeypatch, data, FakeS3(fail=make())) == 2
+    err = capsys.readouterr().err
+    assert "aws login" in err and err.count("\n") == 1
+
+
+@pytest.mark.parametrize("code", ["InvalidAccessKeyId", "SignatureDoesNotMatch", "ExpiredToken"])
+def test_a_403_for_bad_credentials_says_log_in_not_allow_list(monkeypatch, data, capsys, code):
+    assert fetch(monkeypatch, data, FakeS3(fail=error(403, code))) == 2
+    err = capsys.readouterr().err
+    assert "aws login" in err and "allow list" not in err
+
+
+def test_an_unknown_profile_is_one_sentence_and_exit_2(monkeypatch, data, capsys):
+    def client():
+        raise botocore.exceptions.ProfileNotFound(profile="invented-profile")
+
+    monkeypatch.setattr(results, "_s3_client", client)
+    code = main(["fetch", "--data", str(data), "--chapter", "ch1", "--bucket", "b"], env={})
+    err = capsys.readouterr().err
+    assert code == 2 and "aws login" in err and err.count("\n") == 1
+    assert "invented-profile" not in err
+
+
+def test_a_result_over_the_size_cap_is_not_written(monkeypatch, data, capsys):
+    e1 = entries(data)[0]
+    monkeypatch.setattr(results, "DEFAULT_MAX_RESULT_BYTES", len(body(e1)) - 1)
+    assert fetch(monkeypatch, data, FakeS3({key(e1): body(e1)})) == 1
+    assert "001-1.json: the result is over the size cap" in capsys.readouterr().err
+    assert not (data / "ch1-s007" / "pass1" / "001-1.json").exists()
+
+
+def test_a_file_that_cannot_be_written_is_one_sentence_and_exit_2(monkeypatch, data, capsys):
+    e1 = entries(data)[0]
+    (data / "ch1-s007" / "pass1").write_bytes(b"")  # a file where the results folder goes
+    assert fetch(monkeypatch, data, FakeS3({key(e1): body(e1)})) == 2
+    err = capsys.readouterr().err
+    assert "ch1-s007" in err and err.count("\n") == 1
+    assert str(data) not in err
 
 
 def test_no_aws_credentials_is_one_sentence_and_exit_2(monkeypatch, data, capsys):

@@ -40,10 +40,21 @@ _CREDENTIAL_ERRORS = tuple(
         "CredentialRetrievalError",
         "TokenRetrievalError",
         "UnauthorizedSSOTokenError",
+        "LoginError",  # `aws login`: LoginRefreshRequired (expired session), LoginTokenLoadError, ...
+        "SSOError",  # SSOTokenLoadError and the other SSO session failures
+        "ProfileNotFound",  # AWS_PROFILE names a profile that isn't configured (raised at client creation)
     )
     if hasattr(botocore.exceptions, name)
 )
-_EXPIRED = ("ExpiredToken", "ExpiredTokenException", "InvalidToken", "InvalidClientTokenId")
+# S3 codes that mean "your credentials are bad", whatever the status (often 403): log in, not the allow list.
+_EXPIRED = (
+    "ExpiredToken",
+    "ExpiredTokenException",
+    "InvalidToken",
+    "InvalidClientTokenId",
+    "InvalidAccessKeyId",
+    "SignatureDoesNotMatch",
+)
 
 
 class CredentialsMissing(Exception):
@@ -196,9 +207,13 @@ def main(argv: list[str] | None = None, env: dict[str, str] | None = None) -> in
             file=sys.stderr,
         )
         return 2
-    client = _s3_client()
     mismatched = 0
+    folder = None
     try:
+        try:
+            client = _s3_client()
+        except _CREDENTIAL_ERRORS:
+            raise CredentialsMissing from None
         for folder in folders:
             c = fetch_scene(client, bucket, folder)
             for problem in c.problems:
@@ -219,6 +234,13 @@ def main(argv: list[str] | None = None, env: dict[str, str] | None = None) -> in
         return 1
     except ValueError as e:  # a broken manifest or record; messages hold no content
         print(f"fleet-results: {e}", file=sys.stderr)
+        return 2
+    except OSError as e:  # pass1/ unreadable or unwritable (locked, disk full): no path
+        where = folder.name if folder is not None else a.chapter
+        print(
+            f"fleet-results: {where}: cannot read or write its pass1 folder ({type(e).__name__})",
+            file=sys.stderr,
+        )
         return 2
     return 1 if mismatched else 0
 
