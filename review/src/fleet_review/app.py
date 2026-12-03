@@ -15,6 +15,7 @@ from fastapi.responses import (
 )
 
 from . import pages
+from .chapter import chapter_dirs, chapter_payload, line_detail, load_run
 from .media import Media
 from .security import inside, install_guard
 from .sources import SourceError, load_card_draft, load_scenes, validate_card
@@ -23,9 +24,18 @@ from .store import Store
 
 
 def create_app(
-    data: Path, token: str, port: int, *, store: Store | None = None, media: Media | None = None
+    data: Path,
+    token: str,
+    port: int,
+    *,
+    store: Store | None = None,
+    media: Media | None = None,
+    table: Path | None = None,
 ) -> FastAPI:
     data = data.resolve()
+    table = (
+        table.resolve() if table is not None else None
+    )  # the script table: read per line, on request
     store = store or Store(data / "review" / "corrections.db")
     media = media or Media(data)
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
@@ -195,5 +205,28 @@ def create_app(
         except ValueError as e:
             raise HTTPException(400, str(e)) from e
         return JSONResponse({"recorded": [c.id]})
+
+    def chapter_of(chapter: str):
+        """The chapter's scene views, its queue items (borders panel) and its run; 404 if not a loaded chapter."""
+        scenes, views, ds = state()
+        folder = chapter_dirs(data, scenes).get(chapter)
+        if folder is None:
+            raise HTTPException(404, f"no chapter {chapter}")
+        mine = [v for v in views.values() if v.borders.chapter == chapter]
+        items = {i.scene: i for i in build_queue(scenes, store, ds) if i.panel == "borders"}
+        return mine, items, load_run(folder, mine[0].borders.source_sha256)
+
+    @app.get("/api/chapter/{chapter}")
+    def api_chapter(chapter: str):
+        mine, items, run = chapter_of(chapter)
+        return chapter_payload(chapter, mine, items, run)
+
+    @app.get("/api/chapter/{chapter}/line/{event}/{order}")
+    def api_line(chapter: str, event: str, order: int):
+        _, _, run = chapter_of(chapter)
+        out = line_detail(run, event, order, table)
+        if out is None:
+            raise HTTPException(404, f"no line {event}:{order} in {chapter}/lines.json")
+        return out
 
     return app

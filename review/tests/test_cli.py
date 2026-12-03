@@ -118,3 +118,23 @@ def test_export_skips_a_scene_in_conflict(data, store):
     borders = json.loads((data / "ch1" / "borders.confirmed.json").read_text(encoding="utf-8"))
     assert [s["scene"] for s in borders["scenes"]] == ["ch1-s002"]
     assert borders["scenes"][0]["end"] == 32.0
+
+
+def test_serve_passes_the_table_folder_to_the_app(data, tmp_path, monkeypatch):
+    import uvicorn
+    from fleet_review import app as app_module
+
+    seen: dict = {}
+    monkeypatch.setattr(app_module, "create_app", lambda *a, **kw: seen.update(kw) or object())
+    monkeypatch.setattr(uvicorn, "run", lambda app, **kw: None)
+    table = tmp_path / "table"
+    table.mkdir()
+    assert cli.main(["serve", "--data", str(data), "--no-browser", "--table", str(table)]) == 0
+    assert seen["table"] == table
+    assert cli.main(["serve", "--data", str(data), "--no-browser"]) == 0
+    assert seen["table"] is None
+
+
+def test_serve_refuses_a_missing_table_folder(data, tmp_path, capsys):
+    code = cli.main(["serve", "--data", str(data), "--no-browser", "--table", str(tmp_path / "no")])
+    assert code == 2 and "no table folder" in capsys.readouterr().err
