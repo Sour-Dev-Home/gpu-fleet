@@ -62,7 +62,7 @@ function borders() {
   };
   document.querySelectorAll("[data-set]").forEach(b =>
     b.addEventListener("click", () => setHere(b.dataset.set)));
-  // `,`/`.` step the video one frame from where it is, like an editor; I/O set a border there.
+  // `,`/`.` step the video one frame from where it is, like an editor; the "Set ... here" buttons put a border there.
   // Capture phase: runs before a focused <video> or range slider can consume the key.
   window.addEventListener("keydown", e => {
     if (e.target.tagName === "TEXTAREA" || e.target.tagName === "INPUT" && e.target.type === "text") return;
@@ -71,10 +71,6 @@ function borders() {
       video.pause();
       const t = video.currentTime + (e.key === "." ? FRAME : -FRAME);
       video.currentTime = Math.min(to - from, Math.max(0, t));
-    } else if (!e.ctrlKey && !e.altKey && !e.metaKey && (e.code === "KeyI" || e.code === "KeyO")) {
-      // I/O mark in and out, as in video editors; e.code so the keyboard layout does not matter.
-      e.preventDefault();
-      setHere(e.code === "KeyI" ? "start" : "end");
     }
   }, true);
   const status = document.getElementById("status");
