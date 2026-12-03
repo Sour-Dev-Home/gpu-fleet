@@ -41,13 +41,14 @@ def fit(samples: list[Sample]) -> tuple[Calibration, dict[str, float], list[str]
         notes.append(
             "one sample cannot test the frame rate; chose the one with the smaller voice delay"
         )
-    fallback = worst > MAX_RESIDUAL or abs(delay) > MAX_DELAY
+    # plain Python types: the transcriber's times are numpy floats, which json can't write as bools
+    fallback = bool(worst > MAX_RESIDUAL or abs(delay) > MAX_DELAY)
     if fallback:
         scene, value = max(res.items(), key=lambda kv: abs(kv[1]))
         notes.append(f"calibration falls back: worst residual {abs(value):.2f} s at {scene}")
     return (
-        Calibration(fps, round(delay, 3), fallback),
-        {k: round(v, 3) for k, v in res.items()},
+        Calibration(float(fps), round(float(delay), 3), fallback),
+        {k: round(float(v), 3) for k, v in res.items()},
         notes,
     )
 
