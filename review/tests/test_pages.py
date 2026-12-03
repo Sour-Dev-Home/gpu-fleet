@@ -16,6 +16,17 @@ def test_window_is_30_s_or_50_s_and_never_negative(data, store):
     assert window(v, True) == (0.0, 80.0)
 
 
+def test_window_is_anchored_on_the_machine_borders(data, store):
+    # A saved border must look moved: the window stays put when borders move inward,
+    # and grows only to keep a border moved outward on the slider.
+    sha = load_scenes(data)[1].sha256
+    store.add("ch1-s002", "border.start", "set", 12.0, based_on=sha)
+    store.add("ch1-s002", "border.end", "set", 28.0, based_on=sha)
+    assert window(scene_views(load_scenes(data), store)["ch1-s002"], False) == (0.0, 60.0)
+    store.add("ch1-s002", "border.end", "set", 45.0, based_on=sha)
+    assert window(scene_views(load_scenes(data), store)["ch1-s002"], False) == (0.0, 75.0)
+
+
 def test_scene_page_carries_the_slider_data(data, store):
     v = scene_views(load_scenes(data), store)["ch1-s002"]
     html = scene_page(v, None, False)

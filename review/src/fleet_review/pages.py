@@ -57,8 +57,13 @@ def queue_page(items: list[QueueItem]) -> str:
 
 
 def window(view: SceneView, widen: bool) -> tuple[float, float]:
+    """Anchored on the machine borders, so a saved border visibly sits away from where it started
+    (and the cached preview is reused); grows only to keep a border moved outward on the slider."""
     pad = WIDE if widen else WINDOW
-    return max(0.0, view.start.value - pad), view.end.value + pad
+    s = view.borders
+    lo = min(s.start, view.start.value)
+    hi = max(s.end, view.end.value)
+    return max(0.0, lo - pad), hi + pad
 
 
 def scene_page(view: SceneView, card: CardState | None, widen: bool) -> str:
