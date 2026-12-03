@@ -28,10 +28,23 @@ def test_one_sample_picks_the_smaller_delay_and_says_so():
 
 
 def test_large_residual_falls_back():
-    samples = [Sample("a", 102.0, 60, 100.0), Sample("b", 503.5, 60, 500.0)]
+    # |delay| stays under MAX_DELAY, so only the residual clause can trip the fallback
+    samples = [Sample("a", 100.2, 6, 100.0), Sample("b", 502.0, 6, 500.0)]
     cal, res, _ = fit(samples)
     assert cal.fallback is True
+    assert abs(cal.delay) <= 1.0
     assert max(abs(v) for v in res.values()) > 0.5
+
+
+def test_median_delay_resists_one_bad_scene_and_names_it():
+    good = synth(30.0, 0.1, [30, 60], [100.0, 200.0])
+    bad = Sample("e01_007_001", 300.0 + 90 / 30.0 + 0.1 + 0.6, 90, 300.0)
+    samples = [*good, bad]
+    cal, res, notes = fit(samples)
+    assert cal.delay == 0.10
+    assert abs(res["e01_007_001"] - 0.6) < 0.01
+    assert cal.fallback is True
+    assert notes == ["calibration falls back: worst residual 0.60 s at e01_007_001"]
 
 
 def test_implausible_delay_falls_back():

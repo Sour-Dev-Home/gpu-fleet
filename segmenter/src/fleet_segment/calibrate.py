@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import statistics
 from dataclasses import dataclass
 
 from .align import GOOD, Match
@@ -28,7 +29,9 @@ def fit(samples: list[Sample]) -> tuple[Calibration, dict[str, float], list[str]
         )
     options = []
     for fps in FPS_CHOICES:
-        delay = sum(s.anchor - s.frame / fps - s.start for s in samples) / len(samples)
+        raw = [s.anchor - s.frame / fps - s.start for s in samples]
+        # the median survives one bad scene once there are three samples
+        delay = statistics.median(raw) if len(raw) >= 3 else sum(raw) / len(raw)
         res = {s.scene: s.anchor - s.frame / fps - delay - s.start for s in samples}
         worst = max(abs(v) for v in res.values())
         options.append((round(worst, 2), abs(delay), fps, delay, res))
@@ -39,6 +42,9 @@ def fit(samples: list[Sample]) -> tuple[Calibration, dict[str, float], list[str]
             "one sample cannot test the frame rate; chose the one with the smaller voice delay"
         )
     fallback = worst > MAX_RESIDUAL or abs(delay) > MAX_DELAY
+    if fallback:
+        scene, value = max(res.items(), key=lambda kv: abs(kv[1]))
+        notes.append(f"calibration falls back: worst residual {abs(value):.2f} s at {scene}")
     return (
         Calibration(fps, round(delay, 3), fallback),
         {k: round(v, 3) for k, v in res.items()},
