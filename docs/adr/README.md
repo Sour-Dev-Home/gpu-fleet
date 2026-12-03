@@ -50,7 +50,7 @@ updated to point to it.
 | [0042](0042-pass-1-instruct-model.md) | Pass 1 runs on `qwen3-vl:8b-instruct`, and the worker refuses a model whose card lists `thinking` | Accepted |
 | [0043](0043-broker-role-signs-footage.md) | The cloud broker's AWS role also signs `footage` links (not `derived`); supersedes the footage half of Q82 | Accepted |
 | [0044](0044-contributor-mode.md) | Contributor mode: invite files, a Windows PowerShell installer with a private pinned Ollama, `max_leases` and buckets per token, a failure breaker in the worker; quarantine deferred with triggers | Accepted (Q168) |
-| [0045](0045-pin-the-worker-registry-version.md) | The live stack pins the worker registry's Secret Manager version in `tf-fleet.ps1`; invites and revocations are a reviewed plan, not a gcloud roll; supersedes 0029's amendment | Proposed |
+| [0045](0045-pin-the-worker-registry-version.md) | The live stack pins the worker registry's Secret Manager version in `tf-fleet.ps1`; invites and revocations are a reviewed plan, not a gcloud roll; supersedes 0029's amendment | Accepted |
 
 The decisions by theme, with the reasoning in short form, are in [docs/decisions.md](../decisions.md).
 

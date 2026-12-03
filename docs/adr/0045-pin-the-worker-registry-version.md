@@ -1,6 +1,6 @@
 # 0045. Pin the worker registry's version in Terraform
 
-**Status:** Proposed
+**Status:** Accepted (maintainer, 2026-12-03)
 **Date:** 2026-12-02
 **Supersedes:** the amendment to [0029](0029-named-worker-tokens.md) ("how a revocation reaches the running broker"):
 the out-of-band `gcloud ... --update-env-vars ROLLED_AT=...` roll.
