@@ -100,6 +100,12 @@ check also now parses the policy and requires `allUsers` among the members of th
   `billing-budget-alert@system.gserviceaccount.com`. The drill proved the push, token and IAM edit.
 - Drilling makes the broker unreachable for about a minute.
 
+## Trade-offs
+| Chosen | Rejected | What we give up | Revisit when |
+|---|---|---|---|
+| A private Cloud Run service of our own, fed by Pub/Sub push, removes public access at 100% of $20 | Cloud Functions + Cloud Build + Eventarc (three more APIs and service agents for 100 lines of code) | Budget data lags by hours: the switch caps damage but does not stop the first dollar; two more APIs and a billing account variable in the vault | [NEEDS VERIFICATION] |
+| Removing public access | Disabling billing; deleting or scaling the broker to zero | Public requests are cut off, so the broker is unreachable until `terraform apply` restores it (a drill takes it down about a minute) | [NEEDS VERIFICATION] |
+
 ## Alternatives considered
 - A Cloud Function triggered by the topic: see above.
 - Disabling billing on the project: stops everything and is hard to reverse; rejected.

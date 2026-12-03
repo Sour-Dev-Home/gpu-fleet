@@ -26,6 +26,12 @@ on the maintainer's machines (Q150), so the tool cannot be hosted.
 - SQLite, not the broker's PostgreSQL: one person, one machine, data that must not leave it. Moving it later is a
   table copy; the schema maps one to one.
 
+## Trade-offs
+| Chosen | Rejected | What we give up | Revisit when |
+|---|---|---|---|
+| A localhost FastAPI app with an append-only SQLite log | Hosting it on Cloud Run (footage and derived text on a public endpoint); editing files by hand; JSONL | One more package to test and maintain; SQLite rather than the broker's PostgreSQL (moving later is a table copy) | [NEEDS VERIFICATION] |
+| Plain HTML forms, no build step | A React SPA (Node and a second test stack); Gradio (fights the custom slider and localhost token) | A richer UI | A single panel needs a small library |
+
 ## Alternatives considered
 - **Edit files by hand** (today): no history, no queue, corrections lost as knowledge. Rejected.
 - **A React SPA:** richer UI, but adds Node and a second test stack for what are forms around a video. Rejected for

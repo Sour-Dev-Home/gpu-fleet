@@ -28,6 +28,12 @@ jobs. That would let it flood the queue, or reserve a `job_id` so that `INSERT O
 - Still one shared worker token: per-worker identity, lease caps and result integrity are backlog items gated
   on phase 10 (docs/security.md).
 
+## Trade-offs
+| Chosen | Rejected | What we give up | Revisit when |
+|---|---|---|---|
+| Admin route in the same broker, behind a second token | A separate service or IAM-only admin route | Two secrets to supply for every local broker run; admin and worker routes share one service | Phase 4 (e.g. `/jobs` reachable only through IAM-authenticated Cloud Run) |
+| Fix auth now | Leave it for phase 4 | Work before there was any deployment pressure | [NEEDS VERIFICATION] |
+
 ## Alternatives considered
 - **Admin route on a separate service or IAM-only:** cleaner, but it means more infrastructure before there is
   any infrastructure. Revisit in phase 4 (e.g. `/jobs` reachable only through IAM-authenticated Cloud Run).

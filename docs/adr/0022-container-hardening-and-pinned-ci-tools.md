@@ -37,6 +37,13 @@ header, and could print the token in a traceback.
 - Hash-pinned CI installs fail loudly when a package changes; the cost is regenerating the file for each bump.
 - Plain-http enqueue to a dotted hostname needs an https endpoint or a tunnel to loopback.
 
+## Trade-offs
+| Chosen | Rejected | What we give up | Revisit when |
+|---|---|---|---|
+| Read-only, capability-free containers | `cap_drop: ALL` on postgres (breaks its user switch) | Anything new that needs disk must declare a volume or tmpfs; nothing can run from a `noexec` `/tmp` | [NEEDS VERIFICATION] |
+| Hash-pinned CI installs, transitive packages included | Pinning only top-level packages | The pin file must be regenerated for each bump | [NEEDS VERIFICATION] |
+| `FLEET_ALLOW_HTTP` for single-label hostnames only | Allowing any host | Plain-http enqueue to a dotted hostname needs https or a tunnel to loopback | [NEEDS VERIFICATION] |
+
 ## Alternatives considered
 - `cap_drop: ALL` on postgres: breaks the entrypoint's user switch. Rejected.
 - Pinning only the top-level CI packages: leaves the transitive ones unpinned. Rejected.

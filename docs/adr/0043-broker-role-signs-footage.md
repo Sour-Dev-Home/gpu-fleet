@@ -22,6 +22,11 @@ its signer may do the operation, and this signer may not read `inputs/footage/`.
   and `colab2` are cleared for `footage`), and links signed per lease for the lease holder's keys only.
 - Text tests pin the exact resource set (`scripts/tests/test_aws_broker_role.py`).
 
+## Trade-offs
+| Chosen | Rejected | What we give up | Revisit when |
+|---|---|---|---|
+| The one broker role also signs `footage` links (not `derived`) | A separate footage-only AWS role (a second federation, broker code to pick the signer per class, a deploy; the trial would wait a day or more) | Blast radius: a stolen broker identity could read footage clips younger than 14 days and pass 1 results (the maintainer's own copies) | [NEEDS VERIFICATION] |
+
 ## Consequences
 - A stolen broker identity (Google service account plus federation) could read footage clips younger than
   14 days and pass 1 results. Those are the maintainer's own copies, on the maintainer's own backends. Note that

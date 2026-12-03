@@ -24,6 +24,12 @@ reporting lint errors it could have fixed, and a mutant that "died" of a NameErr
 - `mutate.py` uses only the standard library, so it runs with `uv run --no-project` from any package.
 - The scripts are Bash: run them from Git Bash or WSL on Windows (CI is Linux).
 
+## Trade-offs
+| Chosen | Rejected | What we give up | Revisit when |
+|---|---|---|---|
+| Hand-picked mutants in a stdlib-only `mutate.py` | mutmut or cosmic-ray | Automatic coverage of every mutant; the hand-picked list only covers what someone thought of | [NEEDS VERIFICATION] |
+| Bash scripts | A Makefile or justfile | Scripts need Git Bash or WSL on Windows | [NEEDS VERIFICATION] |
+
 ## Alternatives considered
 - **mutmut or cosmic-ray:** automatic mutant generation, but slow on a whole package and noisy. Hand-picked
   mutants against specific behaviours teach more and run in seconds.

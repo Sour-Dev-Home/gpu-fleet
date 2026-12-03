@@ -29,6 +29,12 @@ cloud credentials. The budget is $0 for compute.
 - The broker becomes a dependency every worker needs. It must stay small, stateless per request (state lives in
   its store) and cheap when idle; see [0008](0008-short-polling-with-backoff.md).
 
+## Trade-offs
+| Chosen | Rejected | What we give up | Revisit when |
+|---|---|---|---|
+| Workers pull from a broker over outbound HTTPS | Workers read SQS directly | The broker is a dependency every worker needs; it must stay small and cheap when idle | [NEEDS VERIFICATION] |
+| Pull | Push to workers | [NEEDS VERIFICATION] (push is unreachable behind NAT, so little is lost) | A backend becomes reachable and polling cost matters (see 0008) |
+
 ## Alternatives considered
 - **Workers read SQS directly:** every worker would need AWS credentials. Rejected for notebooks and volunteers.
 - **Push to workers:** unreachable behind NAT.

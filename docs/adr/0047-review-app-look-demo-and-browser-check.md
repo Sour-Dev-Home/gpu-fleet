@@ -35,3 +35,10 @@ caught them once written.
 - Fonts add about 175 KB to the package; their licences travel with them.
 - Rejected: a CSS framework or bundler (a build step, ADR 0046); fonts from a CDN (network, and a third party
   seeing each page load); Playwright (a new dependency the maintainer declined to install, 2026-12-03).
+
+## Trade-offs
+| Chosen | Rejected | What we give up | Revisit when |
+|---|---|---|---|
+| Bundled fonts served from 127.0.0.1 | Fonts from a CDN (network, a third party seeing each page load) | About 175 KB in the package, with licence texts travelling along | [NEEDS VERIFICATION] |
+| A Node-only browser check driving the installed Edge | Playwright (a new dependency the maintainer declined) | It depends on Edge and Node being installed, and runs locally, not in CI | CI gets a browser on the runner (a separate decision) |
+| One stylesheet, no framework | A CSS framework or bundler (a build step) | [NEEDS VERIFICATION] | [NEEDS VERIFICATION] |

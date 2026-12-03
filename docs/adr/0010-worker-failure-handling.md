@@ -31,6 +31,12 @@ content address, and the cache would then serve it forever ([0003](0003-content-
 - An invalid result costs up to one TTL (60 s) before the retry. That's negligible for batch work. An explicit
   `/release` endpoint could make it immediate if that ever matters.
 
+## Trade-offs
+| Chosen | Rejected | What we give up | Revisit when |
+|---|---|---|---|
+| Retry transient errors, stop on fatal ones | Retry on every error | A fatal error stops the worker instead of being retried | [NEEDS VERIFICATION] |
+| Never store invalid output; let the lease expire | Store it with a flag | An invalid result costs up to one TTL (60 s) before the retry | Immediacy matters (an explicit `/release` endpoint could do it) |
+
 ## Alternatives considered
 - **Retry on every error:** a wrong token would hammer the broker forever without anyone noticing.
 - **Store invalid output with a flag:** it pollutes the content-addressed store, and every reader has to check the flag.

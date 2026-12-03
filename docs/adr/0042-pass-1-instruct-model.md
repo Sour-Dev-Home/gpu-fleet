@@ -31,6 +31,11 @@ retry repeats the same output, so every such job would die after 3 attempts. The
 - **Unknown capabilities:** if `/api/show` fails or lists no capabilities (an older Ollama), the check allows the model
   and logs a warning; only a listed `thinking` refuses.
 
+## Trade-offs
+| Chosen | Rejected | What we give up | Revisit when |
+|---|---|---|---|
+| `qwen3-vl:8b-instruct`, and a worker refuses a model whose card lists `thinking` | Keeping the Thinking model with a higher `num_predict` (17 of 28 shots finished, 33.4 s mean, still unbounded); a `/no_think` tag (the Thinking checkpoint has no such mode) | Every pass 1 machine (pc, colab2) pulls about 6 GB; no reasoning before answering | [NEEDS VERIFICATION] |
+
 ## Consequences
 - On the same 28 Sintel shots, pass1-v2 on the PC (RX 9070): the Thinking model finished 17 of 28 at a mean of 33.4 s
   per finished shot; the Instruct model finished 28 of 28, all valid against the schema, at a mean of 8.3 s (5.1 to

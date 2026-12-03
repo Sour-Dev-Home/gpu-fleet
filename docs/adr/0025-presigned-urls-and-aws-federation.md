@@ -133,6 +133,13 @@ end: enqueue 201; lease 200 with an `input_url` on exactly the bucket's host; pr
 SHA-256; `/upload-url` 200; PUT 200; a second PUT refused by S3 (412); `/complete` 204 after the broker's HEAD
 check; test objects deleted.
 
+## Trade-offs
+| Chosen | Rejected | What we give up | Revisit when |
+|---|---|---|---|
+| Presigned S3 URLs; workers move the bytes | The broker proxies every byte; workers with AWS keys | Workers need `FLEET_RESULTS_HOST`; if S3 honours none of the signed constraints a worker could still store a bad object (`/complete` refuses to record it) | Quarantine for volunteers (before phase 10) |
+| Web identity federation | A stored AWS key in Secret Manager; boto3's token-file mode | Logging gap accepted: no S3 data events and no alert on assume-role | A management trail to S3 is a later option |
+| One bucket, data class enforced at lease time | A bucket or prefix per data class | No second storage-policy layer | Volunteers (phase 10) if quarantine needs it |
+
 ## Alternatives considered
 - **Workers with AWS keys, or a shared key in the image:** the thing ADR 0002 exists to avoid; revocation means
   rotating every worker.

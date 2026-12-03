@@ -50,6 +50,12 @@ function of fields the broker already stores: nothing needs trusting.
   formula's, now gets 422. Harmless: production rows always used the formula.
 - Cost: one extra indexed SELECT by primary key per completion.
 
+## Trade-offs
+| Chosen | Rejected | What we give up | Revisit when |
+|---|---|---|---|
+| The broker recomputes the key and answers 422 to a mismatch; the formula lives in two copies | A shared module or package; computing the key in the broker and ignoring the client's | Both copies must change in one PR (a test enforces it); one extra indexed SELECT per completion; a drifted worker fails every job | Change the formula only with a new prompt version or a coordinated release |
+| 422 | 409 with a different detail string | Nothing material: workers would otherwise parse text to tell it from a lost lease | [NEEDS VERIFICATION] |
+
 ## Alternatives considered
 - Shared module or package: rejected for the reason above.
 - Compute the key in the broker and ignore the client's: loses the loud failure that finds a drifted worker.
