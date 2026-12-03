@@ -1,0 +1,182 @@
+import json
+
+import pytest
+from fleet_segment import pipeline
+from fleet_segment.edges import Edges
+from fleet_segment.pipeline import Job, Tools, calibrate, run
+from fleet_segment.table import SegmentError
+from fleet_segment.transcribe import Segment
+
+# Chapter: movie e01_001_001 (2 lines) heard at 100-110 s; evt e01_004_001 (2 voiced lines) at 700-720 s.
+HEARD = {
+    0.0: [
+        Segment(100.0, 103.0, "the lantern is lit"),
+        Segment(106.0, 110.0, "nobody answers the bell"),
+    ],
+    600.0: [
+        Segment(700.0, 703.0, "hold the gate until dawn"),
+        Segment(711.0, 714.0, "the river is rising fast"),
+    ],
+}
+
+
+def make_tools(calls, length=3600.0, heard=HEARD):
+    def transcriber(source, start, chunk):
+        calls.append(start)
+        return heard.get(start, [])
+
+    def edges(video, lo, hi):
+        blacks = [(95.0, 98.0), (111.0, 113.0), (720.0, 722.0)]
+        cuts = [697.95]
+        return Edges(
+            tuple(b for b in blacks if lo <= b[0] <= hi or lo <= b[1] <= hi),
+            tuple(c for c in cuts if lo <= c <= hi),
+        )
+
+    return Tools(transcriber, edges, lambda v: length, lambda p: "ab" * 32, "segmenter@test")
+
+
+@pytest.fixture
+def job(tmp_path, make_table):
+    (tmp_path / "data" / "ch1").mkdir(parents=True)
+    (tmp_path / "data" / "v.mkv").write_bytes(b"x")
+    return Job(tmp_path / "data", "ch1", tmp_path / "data" / "v.mkv", make_table())
+
+
+def write_calibration(job, fps=30.0, delay=0.0, fallback=False):
+    (job.data / "ch1" / "calibration.json").write_text(
+        json.dumps({"fps": fps, "delay": delay, "fallback": fallback})
+    )
+
+
+def test_run_writes_the_contract_and_no_text(job):
+    write_calibration(job)
+    report = run(job, make_tools([]), plot=True)
+    doc = json.loads((job.data / "ch1" / "borders.json").read_text(encoding="utf-8"))
+    assert (
+        doc["chapter"] == "ch1" and doc["producer"] == "segmenter@test" and doc["source"] == "v.mkv"
+    )
+    assert doc["source_sha256"] == "ab" * 32
+    assert [s["event"] for s in doc["scenes"]] == ["e01_001_001", "e01_004_001"]
+    assert [s["scene"] for s in doc["scenes"]] == ["ch1-s001", "ch1-s002"]
+    for s in doc["scenes"]:
+        assert 0 <= s["start"] < s["end"]
+        assert set(s) >= {
+            "scene",
+            "event",
+            "kind",
+            "start",
+            "end",
+            "confidence",
+            "reasons",
+            "cuts",
+            "events",
+        }
+    evt = doc["scenes"][1]
+    assert evt["start"] == 697.95  # 700 - 60/30 = 698.0, snapped to the cut
+    lines = (job.data / "ch1" / "lines.json").read_text(encoding="utf-8")
+    svg = (job.data / "ch1" / "alignment.svg").read_text(encoding="utf-8")
+    for text in ("lantern", "gate", "river"):
+        assert text not in lines and text not in svg
+    assert report["scenes"] == 2 and report["not_found"] == []
+
+
+def test_rerun_is_byte_identical(job):
+    write_calibration(job)
+    run(job, make_tools([]))
+    first = (job.data / "ch1" / "borders.json").read_bytes()
+    run(job, make_tools([]))
+    assert (job.data / "ch1" / "borders.json").read_bytes() == first
+
+
+def test_transcribes_until_the_last_scene_plus_one_chunk(job):
+    write_calibration(job)
+    calls = []
+    run(job, make_tools(calls))
+    assert calls == [0.0, 600.0, 1200.0]
+
+
+def test_stop_check_only_aligns_the_target_scene(job, monkeypatch):
+    write_calibration(job)
+    sizes = []
+    real = pipeline.align
+
+    def counting(lines, segments):
+        sizes.append(len(lines))
+        return real(lines, segments)
+
+    monkeypatch.setattr(pipeline, "align", counting)
+    run(job, make_tools([]))
+    assert len(sizes) >= 2
+    assert all(n == 2 for n in sizes[:-1])  # e01_004_001 has 2 voiced lines
+    assert sizes[-1] == 4  # the final alignment sees every line
+
+
+def test_stops_at_video_end(job):
+    write_calibration(job)
+    calls = []
+    report = run(job, make_tools(calls, length=650.0, heard={0.0: HEARD[0.0]}))
+    assert calls == [0.0, 600.0]
+    assert report["not_found"] == ["e01_004_001"]
+
+
+def test_negative_start_is_clamped_to_zero(job):
+    write_calibration(job)
+    heard = {
+        0.0: [
+            Segment(1.0, 4.0, "hold the gate until dawn"),
+            Segment(12.0, 15.0, "the river is rising fast"),
+        ]
+    }
+    tools = make_tools([], heard=heard)
+    tools = Tools(
+        tools.transcriber, lambda v, lo, hi: Edges((), ()), tools.duration, tools.sha256, "p"
+    )
+    run(job, tools)
+    doc = json.loads((job.data / "ch1" / "borders.json").read_text(encoding="utf-8"))
+    evt = next(s for s in doc["scenes"] if s["event"] == "e01_004_001")
+    assert evt["start"] == 0.0 and "start clamped to 0" in evt["reasons"]
+
+
+def test_existing_ids_are_kept(job):
+    write_calibration(job)
+    (job.data / "ch1" / "borders.confirmed.json").write_text(
+        json.dumps(
+            {
+                "chapter": "ch1",
+                "scenes": [
+                    {"scene": "ch1-s007", "event": "e01_004_001", "start": 697.0, "end": 720.0}
+                ],
+            }
+        )
+    )
+    run(job, make_tools([]))
+    doc = json.loads((job.data / "ch1" / "borders.json").read_text(encoding="utf-8"))
+    assert [s["scene"] for s in doc["scenes"]] == ["ch1-s008", "ch1-s007"]
+
+
+def test_run_without_calibration_refuses(job):
+    with pytest.raises(SegmentError, match="calibrate"):
+        run(job, make_tools([]))
+
+
+def test_calibrate_writes_calibration(job):
+    (job.data / "ch1" / "borders.confirmed.json").write_text(
+        json.dumps(
+            {
+                "chapter": "ch1",
+                "scenes": [
+                    {"scene": "ch1-s002", "event": "e01_004_001", "start": 697.95, "end": 720.0}
+                ],
+            }
+        )
+    )
+    report = calibrate(job, make_tools([]))
+    cal = json.loads((job.data / "ch1" / "calibration.json").read_text(encoding="utf-8"))
+    assert cal["fps"] == 30.0 and abs(cal["delay"] - 0.05) < 0.001 and cal["fallback"] is False
+    assert report["samples"] == 1
+
+
+def test_calibrate_without_confirmed_borders_refuses(job):
+    with pytest.raises(SegmentError, match="borders.confirmed.json"):
+        calibrate(job, make_tools([]))
