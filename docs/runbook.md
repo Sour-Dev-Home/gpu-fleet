@@ -382,7 +382,7 @@ recovering a dead worker: live on 2026-11-29 (Colab run above).
    the scenes in their queue colours (a block opens its scene), the acceptance row (at the segmenter run: how many
    frames each confirmed scene's start and end moved, against a shaded ±2-frame band; red outside it) and the
    alignment plot (video time against table order; a dot is filled at a score of 0.6 or more). Drag across the scenes
-   to zoom (a short drag inside a block just opens it), **Whole chapter** resets. Click a dot, or focus the plot and
+   to zoom (a click opens a block; a drag shorter than half a second does nothing), **Whole chapter** resets. Click a dot, or focus the plot and
    use the arrow keys and Enter: the panel shows the score, a frame, the script line, what was heard and **Open scene
    at this moment**. The script line needs `serve --table <the folder fleet-segment reads>`; heard text needs the run's
    `heard.json`. A note says when the chapter has no run yet, or when `heard.json`/`report.json` come from a run on

@@ -30,7 +30,7 @@ landed where it did (which line matched what was heard).
 
 - `align.Match` gains `heard: str`, the joined text of the 1-3 transcript segments the match spans. `lines.json` keeps
   ignoring it (its no-text test stays).
-- `report.json` and stdout are the same dict; writing it adds no new numbers.
+- The CLI writes `report.json` byte-identical to stdout; `run()` now also returns `chapter` and `source_sha256` (no text).
 - Both new files are written with `write_atomic`, like the others.
 
 ## fleet-review
@@ -62,7 +62,8 @@ landed where it did (which line matched what was heard).
 - The scene page accepts `?at=<seconds>` and opens its preview with the video at that time (clamped into the window).
 - Added while planning (2026-12-03): `start_out`/`end_out` are true outside ±2 frames, computed on the server so the
   band test runs under pytest and `scripts/mutate.py`. A line's script text is found by its `lines.json` entry's
-  `event` and `order`, not by the `eNN_` chapter prefix (the demo chapter `d1` has none).
+  `event` and `order`, not by the `eNN_` chapter prefix (the demo chapter `d1` has none). `run()` also returns
+  `chapter` and `source_sha256` (no text), so the CLI can write `report.json` byte-identical to stdout.
 
 ### The page
 

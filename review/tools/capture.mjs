@@ -45,7 +45,10 @@ try {
     await b.until("document.getElementById('p-frame').complete && document.getElementById('p-frame').naturalWidth > 0" +
                   " && document.getElementById('p-heard').textContent !== 'loading…'", 60000);
     await b.js("window.scrollTo(0, 0)");
+    // taller viewport for this shot only, so the whole alignment plot and its time axis are in frame
+    await b.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 1100, deviceScaleFactor: 2, mobile: false });
     await shot(b, `chapter-${t}`);
+    await b.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 2, mobile: false });
   }
   await b.theme(false);
   await b.go(`${demo.base}/scene/d1-s003`);

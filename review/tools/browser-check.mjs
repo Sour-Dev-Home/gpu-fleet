@@ -233,6 +233,7 @@ try {
     .map(e => e.getBoundingClientRect()).reduce((a, c) => c.width > a.width ? c : a);
     return {x: r.x + r.width / 2, y: r.y + r.height / 2}; })()`);
   const r2 = await b.js("document.getElementById('axis-range').textContent");
+  // 12 px stays under 0.5 s only because the view is ~11 s wide at the 1280 px viewport
   await dragAcross(blk.x, blk.x + 12, blk.y);
   await sleep(700);
   const short = await b.js(`({path: location.pathname, range: document.getElementById('axis-range')?.textContent})`);
