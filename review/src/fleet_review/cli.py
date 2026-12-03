@@ -63,7 +63,9 @@ def main(argv: list[str] | None = None) -> int:
     elif not a.data.is_dir():
         print(f"no data folder: {a.data}", file=sys.stderr)
         return 2
-    table = getattr(a, "table", None)
+    table = (
+        a.data / "table" if a.cmd == "demo" else getattr(a, "table", None)
+    )  # the demo's invented table
     if table is not None and not table.is_dir():
         print(f"no table folder: {table}", file=sys.stderr)
         return 2

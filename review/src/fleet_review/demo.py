@@ -1,7 +1,7 @@
 """`fleet-review demo` (ADR 0047): a made-up data folder for screenshots and the browser check.
 
-A 60 fps ffmpeg test pattern stands in for the footage; scenes, the card and the corrections are invented so that
-every queue reason and status shows. Nothing here comes from the game.
+A 60 fps ffmpeg test pattern stands in for the footage; scenes, the card, the corrections, a segmenter run and a script
+table are invented so that every queue reason, status and chapter-view row shows. Nothing here comes from the game.
 """
 
 import hashlib
@@ -69,6 +69,37 @@ CARD = {
     "recurring_objects": ["the lantern", "a brass pocket watch"],
 }
 
+# Invented lines (from no game), for the chapter view (ADR 0051):
+# (scene, table order, t, end, score, script line, what the "transcriber" heard). Below 0.6 (fleet_segment.align.GOOD)
+# a dot is hollow: orders 4, 7, 9 and 17; order 14 sits exactly on 0.6 and is filled.
+LINES = [
+    ("d1-s001", 1, 3.0, 6.2, 0.91, "The lamps go out one street at a time.", "the lamps go out one street at a time"),
+    ("d1-s001", 2, 7.5, 10.0, 0.84, "Keep walking, and do not look back.", "keep walking and do not look back"),
+    ("d1-s002", 3, 14.0, 17.5, 0.88, "Morning came late to the square.", "morning came late to the square"),
+    ("d1-s002", 4, 21.0, 24.0, 0.47, "Someone left the clock tower open.", "someone left the lock tower over"),
+    ("d1-s002", 5, 28.0, 31.5, 0.93, "Bring the map; we leave at noon.", "bring the map we leave at noon"),
+    ("d1-s003", 6, 37.0, 40.0, 0.79, "The bridge will not hold two carts.", "the bridge will not hold two carts"),
+    ("d1-s003", 7, 45.0, 48.5, 0.55, "Ask the ferryman for his price.", "ask the ferry man for a price"),
+    ("d1-s004", 8, 61.0, 64.0, 0.71, "These walls remember the flood.", "these walls remember the flood"),
+    ("d1-s004", 9, 70.0, 73.0, 0.42, "Quiet now, the guard is turning.", "quiet now regard is turning"),
+    ("d1-s005", 10, 83.0, 86.5, 0.9, "Count the steps down to the cellar.", "count the steps down to the cellar"),
+    ("d1-s005", 11, 95.0, 98.0, 0.86, "Every lantern here burns blue.", "every lantern here burns blue"),
+    ("d1-s006", 12, 107.0, 110.0, 0.82, "The courier is two days late.", "the courier is two days late"),
+    ("d1-s006", 13, 118.0, 121.5, 0.77, "Then we wait one more night.", "then we wait one more night"),
+    ("d1-s007", 14, 131.0, 134.0, 0.6, "Nobody signs the ledger anymore.", "nobody signs the letter anymore"),
+    ("d1-s007", 15, 142.0, 145.0, 0.89, "Write your name in the margin.", "write your name in the margin"),
+    ("d1-s008", 16, 154.0, 157.5, 0.94, "The wheel turns over the square.", "the wheel turns over the square"),
+    ("d1-s008", 17, 164.0, 167.0, 0.58, "Listen, the bells again.", "listen the bells again"),
+]  # fmt: skip
+# The acceptance check at the run, in frames moved from the confirmed borders: d1-s003's end is the one outside ±2.
+VS_CONFIRMED = [
+    {"scene": "d1-s002", "start_frames": 0, "end_frames": 1},
+    {"scene": "d1-s003", "start_frames": -1, "end_frames": 4},
+    {"scene": "d1-s005", "start_frames": 2, "end_frames": -2},
+    {"scene": "d1-s008", "start_frames": -1, "end_frames": 0},
+]
+FPS = 60  # the demo video's rate, for the table's frame numbers
+
 
 def _video_argv(out: Path) -> list[str]:
     return [
@@ -118,6 +149,86 @@ def _seed(store: Store, sha: dict[str, str]) -> None:
     # d1-s004 is low confidence; d1-s006 is not reviewed; d1-s001 is a movie, described by hand.
 
 
+def _write_run(data: Path, sha: str) -> None:
+    """A made-up segmenter run (lines.json without text; heard.json and report.json with borders.json's video hash)
+    and a two-file script table in data/table, the folder `fleet-review demo` serves with --table."""
+    events = {s["scene"]: s["event"] for s in SCENES}
+    kinds = {s["scene"]: s["kind"] for s in SCENES}
+    starts = {s["scene"]: s["start"] for s in SCENES}
+
+    def dump(path: Path, obj) -> None:
+        path.write_text(json.dumps(obj, indent=1) + "\n", encoding="utf-8")
+
+    def jsonl(path: Path, rows: list[dict]) -> None:
+        path.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+
+    dump(
+        data / "d1" / "lines.json",
+        {
+            "chapter": "d1",
+            "lines": [
+                {"scene": sc, "event": events[sc], "order": o, "t": t, "end": e, "score": score}
+                for sc, o, t, e, score, _, _ in LINES
+            ],
+        },
+    )
+    dump(
+        data / "d1" / "heard.json",
+        {
+            "chapter": "d1",
+            "source_sha256": sha,
+            "heard": {f"{events[x[0]]}:{x[1]}": x[6] for x in LINES},  # keyed by event and order
+        },
+    )
+    dump(
+        data / "d1" / "report.json",
+        {
+            "chapter": "d1",
+            "source_sha256": sha,
+            "scenes": len(SCENES),
+            "high": sum(s["confidence"] == "high" for s in SCENES),
+            "low": sum(s["confidence"] == "low" for s in SCENES),
+            "lines_aligned": sum(x[4] >= 0.6 for x in LINES),
+            "lines": len(LINES),
+            "minutes_transcribed": 3.0,
+            "minutes_cached": 0.0,
+            "not_found": [],
+            "vs_confirmed": VS_CONFIRMED,
+            "notes": [],
+            "runtime_s": 4.2,
+        },
+    )
+    table = data / "table"
+    table.mkdir(exist_ok=True)
+    jsonl(
+        table / "script-table.jsonl",
+        [
+            {
+                "scene": events[sc],
+                "source": kinds[sc],
+                "order": o,
+                "text": script,
+                "voice": True if kinds[sc] == "evt" else None,
+                "startFrame": round((t - starts[sc]) * FPS) if kinds[sc] == "evt" else None,
+            }
+            for sc, o, t, _, _, script, _ in LINES
+        ],
+    )
+    jsonl(
+        table / "evt-timeline.jsonl",
+        [
+            {
+                "scene": s["event"],
+                "code": "Msg_",
+                "startFrame": 0,
+                "duration": round((s["end"] - s["start"]) * FPS),
+            }
+            for s in SCENES
+            if s["kind"] == "evt"
+        ],
+    )
+
+
 def _is_link(p: Path) -> bool:
     isjunction = getattr(os.path, "isjunction", None)  # Python 3.12+
     return p.is_symlink() or bool(isjunction and isjunction(p))
@@ -134,8 +245,9 @@ def build(data: Path, run: Callable[[list[str]], None] | None = None) -> Path:
         raise DemoError(f"{data} is a file, not a folder")
     if data.exists() and any(data.iterdir()) and not (data / MARKER).exists():
         raise DemoError(f"{data} has files and is not a demo folder; pick an empty or new one")
-    written = [MARKER, "demo.mp4", "d1", "d1/borders.json", "d1-s002", "d1-s002/card-draft.json", "review",
-               "review/corrections.db"]  # fmt: skip
+    written = [MARKER, "demo.mp4", "d1", "d1/borders.json", "d1/lines.json", "d1/heard.json", "d1/report.json",
+               "d1-s002", "d1-s002/card-draft.json", "review", "review/corrections.db", "table",
+               "table/script-table.jsonl", "table/evt-timeline.jsonl"]  # fmt: skip
     # resolving follows symlinks and junctions alike (os.path.isjunction needs 3.12): a written path must stay put
     if linked := [p for p in written if (data / p).resolve() != data.joinpath(*p.split("/"))]:
         raise DemoError(
@@ -157,6 +269,7 @@ def build(data: Path, run: Callable[[list[str]], None] | None = None) -> Path:
         "scenes": SCENES,
     }
     (data / "d1" / "borders.json").write_text(json.dumps(doc, indent=1), encoding="utf-8")
+    _write_run(data, doc["source_sha256"])
     (data / "d1-s002").mkdir(exist_ok=True)
     (data / "d1-s002" / "card-draft.json").write_text(
         json.dumps(
