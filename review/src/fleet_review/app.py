@@ -2,6 +2,7 @@
 rewrite them while the app runs."""
 
 from importlib import resources
+from math import isfinite
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request
@@ -91,10 +92,13 @@ def create_app(
         _, view, _ = view_of(scene)
         lo, hi = pages.window(view, widen=True)
         try:
-            start = max(lo, float(request.query_params.get("from", lo)))
-            end = min(hi, float(request.query_params.get("to", hi)))
+            raw_start = float(request.query_params.get("from", lo))
+            raw_end = float(request.query_params.get("to", hi))
         except ValueError as e:
             raise HTTPException(400, "from and to are seconds") from e
+        if not (isfinite(raw_start) and isfinite(raw_end)):
+            raise HTTPException(400, "from and to must be finite")
+        start, end = max(lo, raw_start), min(hi, raw_end)
         path = source_of(view)
         try:
             out = media.preview(path, view.borders.source_sha256, start, end)
@@ -105,6 +109,8 @@ def create_app(
     @app.get("/media/{scene}/frame")
     def frame(scene: str, t: float):
         _, view, _ = view_of(scene)
+        if not isfinite(t) or t < 0:
+            raise HTTPException(400, "t must be a finite number of seconds, 0 or more")
         out = media.frame(source_of(view), view.borders.source_sha256, t)
         return FileResponse(out, media_type="image/jpeg")
 

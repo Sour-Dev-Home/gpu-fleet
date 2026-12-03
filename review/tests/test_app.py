@@ -150,3 +150,16 @@ def test_bad_borders_is_a_500_with_the_file(client, data):
 def test_script_is_served(client):
     r = client.get("/static/review.js")
     assert r.status_code == 200 and "function borders" in r.text
+
+
+@pytest.mark.parametrize("t", ["nan", "inf", "-inf", "-1"])
+def test_frame_refuses_bad_times(client, calls, t):
+    r = client.get(f"/media/ch1-s002/frame?t={t}")
+    assert r.status_code == 400
+    assert calls == []
+
+
+@pytest.mark.parametrize("q", ["from=nan&to=60", "from=0&to=nan", "from=-inf&to=60"])
+def test_preview_refuses_non_finite_times(client, calls, q):
+    assert client.get(f"/media/ch1-s002/preview?{q}").status_code == 400
+    assert calls == []
