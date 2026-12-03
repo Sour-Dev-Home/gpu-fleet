@@ -364,3 +364,18 @@ job; `404 job_not_found` for an unknown ID. A job cancelled while leased may sti
 **Last drilled.** Dead-letter alert: fired on its first evaluation in the local stack, 2026-11-25
 ([learning-log.md](learning-log.md) phase 3b). Cancel: unit tests only, never against the live broker. Lease expiry
 recovering a dead worker: live on 2026-11-29 (Colab run above).
+
+## Reviewing scenes (fleet-review, ADR 0046)
+**When:** after a segmenter run or a card job, or to fix a border. All data stays in the footage folder.
+1. Start: `uv run --project review fleet-review serve --data <footage folder>`. It opens the browser at a
+   one-run address (`http://127.0.0.1:<port>/?t=...`); another tab or a restart needs the new address.
+2. **Next** opens the most urgent item; its reason is shown in the queue (conflict, neighbour changed, stale, low
+   confidence, not reviewed). Borders: drag the sliders (snap to the tick marks of shot cuts and game events),
+   `,` and `.` step one frame, "Play around start/end" plays 3 s either side. **Looks right** confirms both;
+   **Save** records what moved. Card: fix the fields, **Accept as is** or **Save**.
+3. Every decision is a row in `<footage folder>\review\corrections.db`; **History** shows them and can revert one.
+   Nothing is ever deleted.
+4. For the pipeline: `uv run --project review fleet-review export --data <footage folder>` writes
+   `<chapter>\borders.confirmed.json` and `<scene>\card.json`.
+5. First use on a chapter cut before the segmenter existed: `fleet-review import-manifests --data <footage folder>
+   --chapter ch1 --source <longplay file> --confirmed`.
