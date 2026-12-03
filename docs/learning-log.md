@@ -547,8 +547,9 @@ burned-in subtitles, cut into 89 shots. Phase 9 stays open: the pass 2 dry run a
 
 **Open:**
 - Pass 2 dry run by hand: pending.
-- Broker shot numbers are 0-based (`enqueue` uses `f.position`) while the local cut manifest is 001-based. Settle which
-  one is the contract before pass 2 reads both.
+- ~~Broker shot numbers are 0-based while the local cut manifest is 001-based.~~ Settled 2026-12-03 by ADR 0052: shots
+  are 1-based per scene in the manifest, the broker's `shot` (`fleet-enqueue --manifest`) and the result files;
+  `--files` keeps 0-based numbering for ad-hoc runs.
 
 ## Contributor mode: the Windows Sandbox drill and the Ctrl+C fix (2026-12-02)
 

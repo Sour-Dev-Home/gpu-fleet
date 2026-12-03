@@ -21,8 +21,14 @@ recording only what appears in it. Order, first appearances and names belong to 
 _Avoid_: First pass, extraction
 
 **Shot**:
-One continuous take of a cutscene, between two cuts. A **Job** may carry its position (a number from 0) in its **Scene**.
+One continuous take of a cutscene, between two cuts. A **Job** may carry its number in its **Scene**: from 1 in a
+chapter run (`manifest.tsv`, `fleet-enqueue --manifest`, ADR 0052); `fleet-enqueue --files` counts from 0.
 _Avoid_: Clip, frame, segment
+
+**Piece**:
+A part of a **Shot** longer than 30 s, cut so a pass 1 job stays small: at most 30 s, overlapping the next piece by
+1 s. Pieces keep the shot's number and count from 1; a shot that isn't split is piece 1.
+_Avoid_: Segment, chunk
 
 **Scene**:
 A cutscene or other continuous stretch of the game that **Shots** belong to, named by a counter id such as `ch1-s007`,

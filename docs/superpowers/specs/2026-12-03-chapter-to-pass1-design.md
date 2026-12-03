@@ -76,7 +76,7 @@ The other flags work as with `--files` (`--batch`, `--model`, `--upload-inputs`)
 `shot` stays as it is for ad-hoc runs, with a sentence in the runbook: use `--manifest` for chapter runs.
 
 After the broker accepts the jobs, it writes `<data>/<scene>/pass1-jobs.json`, holding one entry per row:
-`{shot, piece, job_id, input_sha256, model, prompt_version, result_key}`. The result key is computed with the same
+`{shot, piece, job_id, input_sha256, model, prompt_version, data_class, result_key}`. The result key is computed with the same
 function the broker uses (`fleet_broker.addressing`, ADR 0003/0012). A rerun merges by `job_id`.
 
 ### 3. `fleet-results fetch --data <footage> --chapter ch1`

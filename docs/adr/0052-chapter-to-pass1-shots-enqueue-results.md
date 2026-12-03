@@ -49,3 +49,21 @@ Pass 2 (next ADR) needs each scene's shot list and every shot's pass 1 result on
   needs new auth. Rejected.
 - **Keep cutting by hand:** no build, but about 15 shots per scene times 10 scenes, by hand, with error-prone
   numbering. Rejected.
+
+## Implementation notes (Proposed, 2026-12-03; for the maintainer's approval)
+Choices made while building, inside this decision:
+- `fleet-segment shots` takes the video from `<chapter>/borders.json` `source` (no `--source` flag).
+- The manifest records its window implicitly: the rows tile it (first start to last end); a rerun compares with a
+  1-2 ms tolerance. The six-column header stays exactly as decided, so the old importer keeps reading it.
+- A changed window also deletes the scene's clips no row names, `pass1-jobs.json` and `pass1/`, so pass 2 never
+  reads results of shots that no longer exist. A hand-cut manifest is never overwritten (the scene is skipped).
+- `pass1-jobs.json` is `{scene, jobs: [...]}`; each entry also holds `data_class`, so fetch builds the object key
+  from the record. Fetch uses, per manifest row, the last entry with the same shot, piece and clip hash, and
+  refuses an entry whose stored result key differs from the recomputed one.
+- Result files are `pass1/<shot, 3 digits>-<piece>.json`, the result's exact bytes. `fleet-results` exits 0 with
+  only pending results, 1 on a mismatch or an S3 refusal, 2 on usage problems or missing/expired credentials.
+
+| Chosen | Rejected | What we give up | Revisit when |
+|---|---|---|---|
+| Window implied by the rows | A window column or a comment line | An explicit field; a 1-2 ms tolerance instead | The manifest gets a version field |
+| Delete stale pass 1 state on a recut | Keep it beside the new shots | Old results must be fetched again (they stay in S3) | Never: they describe other shots |
