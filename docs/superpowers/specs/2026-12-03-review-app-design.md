@@ -111,4 +111,7 @@ builds this from `ch1-s001` and `ch1-s002` (both confirmed by eye: 273.000-436.0
 - Panels: API tests with FastAPI's TestClient; one browser smoke test (sliders move, Save records a correction).
 - Media: range requests return 206 with the right bytes; a cached preview is reused.
 - Acceptance: the two confirmed scenes load as confirmed and leave the queue; moving s001's end by hand creates a
-  `set`, puts its neighbour in the queue with the reason, and survives a restart; `review export` reproduces them.
+  `set` that survives a restart and is listed in History; the confirmed neighbour stays out of the queue unless the
+  move makes it overlap (then it is a conflict, section 3); a revert restores the machine value; `review export`
+  reproduces the confirmed borders and leaves out scenes in conflict. (Amended 2026-12-03 by the maintainer: the first
+  wording queued a confirmed, non-overlapping neighbour, which contradicted section 3.)
