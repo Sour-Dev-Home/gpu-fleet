@@ -452,13 +452,22 @@ description on this machine. Everything below writes only into the footage folde
    `fleet-enqueue --manifest <footage folder>\ch1-s007\manifest.tsv --model qwen3-vl:8b-instruct --prompt-version pass1-v2 --data-class footage --batch ch1-s007-pass1 --upload-inputs <bucket>`.
    `scene` is the folder name and `shot` the manifest's number (from 1). It writes `<scene>\pass1-jobs.json` (job id,
    result key and data class per row); a rerun merges by job id. A job the broker already has is still recorded.
+   Rows whose clips are identical share one job, and every row is recorded.
    Watch the batch as in "Watching a batch".
 3. Fetch: `uv run --project broker fleet-results fetch --data <footage folder> --chapter ch1` (bucket from `--bucket`,
    `FLEET_RESULTS_BUCKET` or `FLEET_INPUTS_BUCKET`; your own `aws login --profile fleet` session). It writes
-   `<scene>\pass1\<shot>-<piece>.json` (e.g. `001-1.json`) and prints `done, pending, mismatched` per scene. Pending
-   means not finished yet (the result answers 404): rerun later. Mismatched results are not written; the error lines
-   say which shot and why.
+   `<scene>\pass1\<shot>-<piece>.json` (e.g. `001-1.json`) and prints `done, pending, mismatched` per scene; the line
+   ends `, N not enqueued` when rows have no job yet (a recut clip: enqueue the scene again). Pending means not
+   finished yet (the result answers 404): rerun later. Mismatched results are not written; the error lines say which
+   shot and why.
+   - `pass1\` only ever holds the current clips' results: a file from an older clip, another model or prompt
+     version, a row without a job, or a shot the manifest no longer has is removed (then downloaded again if its
+     result exists). Only plain `<shot>-<piece>.json` files directly in `pass1\` are removed; a scene or `pass1\`
+     that is a link is reported `not fetched`.
+   - A scene with `manifest.tsv` but no `pass1-jobs.json` prints `<scene>: not enqueued`. That is a normal pending
+     state (exit 0): run step 2 for it.
 - **Check:** `fleet-segment:` errors exit 2 (a fixable input, including a file problem: the message is one sentence).
-  `fleet-results` exits 0 (pending is fine), 1 (a mismatch, or S3 refused: a 403 asks whether your login is in the
-  bucket's data-plane allow list), 2 (usage, no `pass1-jobs.json`, or no valid AWS login: an expired `aws login`, bad
-  keys or an unknown profile all say "aws login"; run `aws login --profile fleet`).
+  `fleet-results` exits 0 (pending and not enqueued are fine), 1 (a mismatch, a link, or S3 refused: a 403 asks
+  whether your login is in the bucket's data-plane allow list), 2 (usage, no `pass1-jobs.json` in the whole chapter,
+  or no valid AWS login: an expired `aws login`, bad keys or an unknown profile all say "aws login"; run
+  `aws login --profile fleet`).

@@ -54,14 +54,30 @@ Pass 2 (next ADR) needs each scene's shot list and every shot's pass 1 result on
 Choices made while building, inside this decision:
 - `fleet-segment shots` takes the video from `<chapter>/borders.json` `source` (no `--source` flag).
 - The manifest records its window implicitly: the rows tile it (first start to last end); a rerun compares with a
-  1-2 ms tolerance. The six-column header stays exactly as decided, so the old importer keeps reading it.
-- A changed window also deletes the scene's clips no row names, `pass1-jobs.json` and `pass1/`, so pass 2 never
-  reads results of shots that no longer exist. A hand-cut manifest is never overwritten (the scene is skipped).
+  1-2 ms tolerance. The six-column header stays exactly as decided, so the old importer keeps reading it. The
+  segmenter refuses a manifest whose rows don't tile in order: a repeated or skipped shot or piece, a start before
+  0 s, or a gap or overlap between rows beyond 1 ms (the pieces of one shot overlap by exactly 1 s).
+- Every rerun of `fleet-segment shots` on a scene with one of its manifests removes the clips no row names (not only
+  after a changed window). A changed window also deletes `pass1-jobs.json` and `pass1/`, so pass 2 never reads
+  results of shots that no longer exist. A hand-cut manifest is never overwritten (the scene is skipped), and so is
+  a scene whose folder, `shots/` or `pass1/` is a link or a cloud placeholder (reparse point): never followed.
 - `pass1-jobs.json` is `{scene, jobs: [...]}`; each entry also holds `data_class`, so fetch builds the object key
   from the record. Fetch uses, per manifest row, the last entry with the same shot, piece and clip hash, and
   refuses an entry whose stored result key differs from the recomputed one.
-- Result files are `pass1/<shot, 3 digits>-<piece>.json`, the result's exact bytes. `fleet-results` exits 0 with
-  only pending results, 1 on a mismatch or an S3 refusal, 2 on usage problems or missing/expired credentials.
+- Rows whose clips have the same content (two identical pieces) share one job: one POST, one result, and an entry
+  per row with the same `job_id` and result key.
+- Result files are `pass1/<shot, 3 digits>-<piece>.json`, the result's exact bytes. Fetch keeps a local file only if
+  its `input_sha256`, `model` and `prompt_version` are the row's current entry's; it removes one that isn't (an
+  older clip, another model, a row with no entry or a bad record key) and result files no row names. It deletes only
+  plain files directly in `pass1/` and doesn't fetch a scene whose folder or `pass1/` is a link. A scene with a
+  manifest but no `pass1-jobs.json` prints `<scene>: not enqueued`.
+- `fleet-results` exits 0 with only pending or not-enqueued work, 1 on a mismatch, a link, or an S3 refusal, 2 on
+  usage problems (or no record in the whole chapter) or missing/expired credentials.
+- Accepted limitation: job ids hash the clip, model and prompt version, not the scene. The same clip in two scenes is
+  one broker job, whose `scene` and `shot` are the first scene's (the broker keeps a job's first fields). Results
+  are content-addressed, so fetch is right for both scenes; only the timeline shows the first scene.
+- The broker job has no `piece` field: the pieces of one shot share `shot`, and the timeline orders them by
+  `job_id`. Cosmetic; the record keeps the piece.
 
 | Chosen | Rejected | What we give up | Revisit when |
 |---|---|---|---|
