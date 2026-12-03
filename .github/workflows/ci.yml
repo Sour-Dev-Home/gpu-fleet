@@ -94,6 +94,37 @@ jobs:
           docker build -t fleet-broker:ci broker
           docker build -t fleet-killswitch:ci killswitch
 
+  # Ctrl+C in a real Windows console (ADR 0044; found in the 2026-12-02 Windows Sandbox drill). The tests skip off
+  # Windows, so this job fails if any of them was skipped: green here means they ran. Not a keypress (only a person
+  # can press one): GenerateConsoleCtrlEvent, through the real Stopper and the installer's Register-FleetCtrlHandler.
+  windows-console:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12" # the installer's pinned Python (installer/windows/pins.json)
+      - name: Worker Ctrl+C tests (Windows PowerShell 5.1 and pwsh 7)
+        shell: pwsh
+        env:
+          UV_PYTHON_DOWNLOADS: never # setup-python's 3.12; fail loudly if missing
+        run: |
+          # The tests build one case per shell found: both must be here, or a green run tested only one.
+          Get-Command powershell.exe, pwsh.exe | Out-Null
+          pip install --require-hashes -r .github/ci/requirements.txt
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $out = uv run --frozen --directory worker pytest tests/test_windows_console.py -q -p no:cacheprovider -rs 2>&1
+          $code = $LASTEXITCODE
+          $out
+          if ($code) { exit $code }
+          # pytest's summary line: "6 passed in 31.2s", or "... 6 skipped ..." if they did not run.
+          if ("$($out | Select-Object -Last 1)" -match '\d+ skipped') {
+            throw 'The Windows console tests were skipped: on this runner they must run.'
+          }
+
   # The homelab playbook (ADR 0036). Its own job: ansible-core 2.22 needs Python 3.13, the checks job runs 3.11/3.12.
   ansible:
     runs-on: ubuntu-latest
