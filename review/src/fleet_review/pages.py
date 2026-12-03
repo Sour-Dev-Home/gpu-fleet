@@ -1,0 +1,129 @@
+"""Server-rendered HTML (spec section 3). Every value from a file or the database goes through esc()."""
+
+import json
+from html import escape as esc
+
+from .state import CardState, QueueItem, SceneView
+from .store import Correction
+
+WINDOW = 30.0
+WIDE = 50.0
+TIMES = ("day", "night", "dusk-dawn", "indoors", "unclear")
+
+STYLE = """<style>
+body{font-family:system-ui,sans-serif;max-width:1100px;margin:1rem auto;padding:0 1rem}
+video{width:100%;background:#000} .row{display:flex;gap:.5rem;align-items:center;margin:.4rem 0}
+input[type=range]{flex:1} .ticks{position:relative;height:10px} .tick{position:absolute;width:2px;height:10px;
+background:#888} .tick.evt{background:#c60} .reason{color:#555} textarea{width:100%} .card img{height:90px}
+</style>"""
+
+
+def _page(title: str, body: str) -> str:
+    return (
+        f"<!doctype html><html><head><meta charset=utf-8><title>{esc(title)}</title>{STYLE}</head>"
+        f"<body><p><a href='/'>Queue</a> · <a href='/next'>Next</a></p>{body}"
+        f"<script src='/static/review.js'></script></body></html>"
+    )
+
+
+def queue_page(items: list[QueueItem]) -> str:
+    if not items:
+        return _page("Review queue", "<h1>Nothing to review</h1>")
+    rows = "".join(
+        f"<li><a href='/scene/{esc(i.scene)}#{esc(i.panel)}'>{esc(i.scene)} · {esc(i.panel)}</a> "
+        f"<span class=reason>{esc(i.reason)}</span></li>"
+        for i in items
+    )
+    return _page(
+        "Review queue",
+        f"<h1>Review queue ({len(items)})</h1><ol>{rows}</ol><p><a href='/next'>Next</a></p>",
+    )
+
+
+def window(view: SceneView, widen: bool) -> tuple[float, float]:
+    pad = WIDE if widen else WINDOW
+    return max(0.0, view.start.value - pad), view.end.value + pad
+
+
+def scene_page(view: SceneView, card: CardState | None, widen: bool) -> str:
+    s = view.borders
+    lo, hi = window(view, widen)
+    ticks = [{"t": t, "kind": "cut"} for t in s.cuts] + [
+        {"t": e["t"], "kind": e.get("code", "evt")} for e in s.events if "t" in e
+    ]
+    notes = []
+    if view.conflict:
+        notes.append(f"<p><b>Conflict:</b> {esc(view.conflict)}</p>")
+    if view.stale:
+        notes.append("<p><b>Stale:</b> the machine borders changed since your last correction.</p>")
+    borders = (
+        f"<section id=borders data-scene='{esc(s.scene)}' data-start='{view.start.value:.3f}' "
+        f"data-end='{view.end.value:.3f}' data-from='{lo:.3f}' data-to='{hi:.3f}' "
+        f"data-ticks='{esc(json.dumps(ticks))}'>"
+        f"<h2>Borders · {esc(s.scene)} ({esc(s.event)})</h2>{''.join(notes)}"
+        f"<p class=reason>start: {esc(view.start.origin)} · end: {esc(view.end.origin)} · "
+        f"confidence {esc(s.confidence)}</p>"
+        f"<video id=video controls preload=auto "
+        f"src='/media/{esc(s.scene)}/preview?from={lo:.3f}&to={hi:.3f}'></video>"
+        f"<div class=ticks id=ticks></div>"
+        f"<div class=row>Start <input type=range id=start> <span id=start-label></span>"
+        f"<button data-play=start>Play around start</button></div>"
+        f"<div class=row>End <input type=range id=end> <span id=end-label></span>"
+        f"<button data-play=end>Play around end</button></div>"
+        f"<div class=row><label><input type=checkbox id=snap checked> Snap to ticks</label>"
+        f"<a href='/scene/{esc(s.scene)}?widen=1'>Widen to ±{WIDE:.0f} s</a></div>"
+        f"<div class=row><button id=confirm>Looks right</button><button id=save>Save</button>"
+        f"<a href='/next'>Skip</a> <span id=status></span></div></section>"
+    )
+    return _page(
+        s.scene,
+        borders
+        + (_card(s.scene, card) if card else "")
+        + f"<p><a href='/history/{esc(s.scene)}'>History</a></p>",
+    )
+
+
+def _card(scene: str, cs: CardState) -> str:
+    if cs.blocked:
+        return "<section id=card><h2>Scene card</h2><p>Confirm the borders first.</p></section>"
+    c = cs.card
+    frames = "".join(
+        f"<img src='/media/{esc(scene)}/frame?t={t:.3f}' alt='frame at {t:.1f} s'>"
+        for t in cs.draft.frame_times
+    )
+    times = "".join(
+        f"<option{' selected' if t == c['time_of_day'] else ''}>{t}</option>" for t in TIMES
+    )
+    people = "".join(
+        f"<div class=row><b>{esc(p['label'])}</b><textarea class=person rows=2>"
+        f"{esc(p['appearance'])}</textarea></div>"
+        for p in c["recurring_people"]
+    )
+    objects = esc("\n".join(c["recurring_objects"]))
+    stale = "<p><b>Stale:</b> the draft changed since your correction.</p>" if cs.stale else ""
+    return (
+        f"<section id=card class=card data-scene='{esc(scene)}'><h2>Scene card</h2>{stale}"
+        f"<div>{frames}</div><label>Time of day <select id=time_of_day>{times}</select></label>"
+        f"<label>Setting<textarea id=setting rows=2>{esc(c['setting'])}</textarea></label>"
+        f"<label>Lighting<textarea id=lighting rows=2>{esc(c['lighting'])}</textarea></label>"
+        f"<h3>Recurring people</h3><div id=people>{people}</div>"
+        f"<button id=add-person>Add a person</button>"
+        f"<label>Recurring objects (one per line)<textarea id=objects rows=3>{objects}</textarea></label>"
+        f"<div class=row><button id=card-accept>Accept as is</button><button id=card-save>Save</button>"
+        f"<span id=card-status></span></div></section>"
+    )
+
+
+def history_page(scene: str, corrections: list[Correction]) -> str:
+    rows = "".join(
+        f"<tr><td>{c.id}</td><td>{esc(c.made_at)}</td><td>{esc(c.target)}</td><td>{esc(c.kind)}</td>"
+        f"<td>{esc(json.dumps(c.value))[:200]}</td><td>{esc(c.reason or '')}</td><td>"
+        + ("" if c.kind == "revert" else f"<button data-revert='{c.id}'>Revert</button>")
+        + "</td></tr>"
+        for c in corrections
+    )
+    return _page(
+        f"History {scene}",
+        f"<h1>History · {esc(scene)}</h1><table><tr><th>#</th><th>when</th><th>target</th>"
+        f"<th>kind</th><th>value</th><th>reason</th><th></th></tr>{rows}</table>",
+    )

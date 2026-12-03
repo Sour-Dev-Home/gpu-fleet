@@ -1,0 +1,41 @@
+from fleet_review.pages import history_page, queue_page, scene_page, window
+from fleet_review.sources import load_scenes
+from fleet_review.state import QueueItem, scene_views
+
+
+def test_queue_page_lists_items_with_reasons():
+    html = queue_page([QueueItem("ch1-s003", "borders", 4, "low confidence: <odd>")])
+    assert "href='/scene/ch1-s003#borders'" in html and "low confidence: &lt;odd&gt;" in html
+    assert "href='/next'" in html
+    assert "Nothing to review" in queue_page([])
+
+
+def test_window_is_30_s_or_50_s_and_never_negative(data, store):
+    v = scene_views(load_scenes(data), store)["ch1-s002"]
+    assert window(v, False) == (0.0, 60.0)
+    assert window(v, True) == (0.0, 80.0)
+
+
+def test_scene_page_carries_the_slider_data(data, store):
+    v = scene_views(load_scenes(data), store)["ch1-s002"]
+    html = scene_page(v, None, False)
+    for needle in [
+        "data-scene='ch1-s002'",
+        "data-start='10.000'",
+        "data-end='30.000'",
+        "data-from='0.000'",
+        "data-to='60.000'",
+        "15.0",
+        "Wp__",
+        "/static/review.js",
+        "Looks right",
+        "Save",
+        "Skip",
+    ]:
+        assert needle in html, needle
+
+
+def test_history_page_escapes_and_offers_revert(store):
+    c = store.add("ch1-s002", "border.end", "set", 41.5, reason="<b>early</b>")
+    html = history_page("ch1-s002", [c])
+    assert "&lt;b&gt;early&lt;/b&gt;" in html and f"data-revert='{c.id}'" in html
