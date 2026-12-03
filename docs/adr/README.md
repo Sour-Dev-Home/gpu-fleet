@@ -58,5 +58,5 @@ updated to point to it.
 The decisions by theme, with the reasoning in short form, are in [docs/decisions.md](../decisions.md).
 
 Template: Status, Date, Context, Decision, Consequences, Trade-offs (a table: Chosen, Rejected, What we give up,
-Revisit when), Alternatives considered. Keep each one to a page. [decision-map.html](../decision-map.html) is
-generated from these files (`uv run --no-project python scripts/decision_map.py`).
+Revisit when), Alternatives considered. Keep each one to a page. The decision map (`docs/decision-map.html`) is
+generated from these files on demand and is not committed (`uv run --no-project python scripts/decision_map.py`).

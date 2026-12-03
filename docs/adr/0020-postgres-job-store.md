@@ -79,10 +79,9 @@ more than 60 times the need; the pool is there for bursts and for a slow query, 
 ## Trade-offs
 | Chosen | Rejected | What we give up | Revisit when |
 |---|---|---|---|
-| PostgreSQL (Cloud SQL) with SKIP LOCKED, one store everywhere | Neon; Firestore; DynamoDB; SQLite for local runs | A running Postgres for tests (the broker suite takes about 45 s) and a standing database to run and pay for | [NEEDS VERIFICATION] |
-| Neon rejected | (see above) | Neon's free tier and scale-to-zero, against a roughly 0.5-1 s cold start (UNVERIFIED) and a third vendor holding job data | [NEEDS VERIFICATION] |
+| PostgreSQL (Cloud SQL) with SKIP LOCKED, one store everywhere | Neon; Firestore; DynamoDB; SQLite for local runs | A running Postgres for tests (the broker suite takes about 45 s) and Neon's free tier and scale-to-zero (against a roughly 0.5-1 s cold start (UNVERIFIED) and a third vendor holding job data); [NEEDS VERIFICATION] for the cost of the standing database | [NEEDS VERIFICATION] |
 | No pooler | RDS Proxy or PgBouncer | After an outage the first requests can still get 503 for a second or two | More than 6 instances, or per-worker connections (phase 10) |
-| Pinned `psycopg-binary` | Building against system libpq | Its libpq and OpenSSL fixes arrive only with a new wheel, delayed by the 7-day cooldown | [NEEDS VERIFICATION] |
+| Pinned `psycopg-binary` | [NEEDS VERIFICATION] | Its libpq and OpenSSL fixes arrive only with a new wheel, delayed by the 7-day cooldown | [NEEDS VERIFICATION] |
 
 ## Alternatives considered
 - **Neon (serverless Postgres):** free tier and scale-to-zero suit a hobby project, but a cold start adds

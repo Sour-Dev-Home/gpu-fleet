@@ -34,7 +34,7 @@ Status codes are chosen by what the caller should do:
 ## Trade-offs
 | Chosen | Rejected | What we give up | Revisit when |
 |---|---|---|---|
-| Plain HTTPS/JSON with status codes as the contract | gRPC; errors in a 200 body | Strong typed schemas and streaming that gRPC brings | [NEEDS VERIFICATION] |
+| Plain HTTPS/JSON with status codes as the contract | gRPC; errors in a 200 body | [NEEDS VERIFICATION] (the ADR gives only gRPC's "heavier tooling" as the reason to reject it) | [NEEDS VERIFICATION] |
 | One shared bearer token (interim) | Per-worker tokens now | Cannot tell workers apart or revoke one | Phase 10 (done: 0029) |
 
 ## Alternatives considered

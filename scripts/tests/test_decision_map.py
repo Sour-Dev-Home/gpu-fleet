@@ -1,7 +1,7 @@
 """scripts/decision_map.py (ADR 0049): docs/adr/*.md become one self-contained HTML graph.
 
 The parser, the edge extraction, the escaping and the determinism are tested on small synthetic ADRs; the last
-tests check the real repository (every ADR has a Trade-offs table, and the committed page is the generated one)."""
+test checks the real repository (every ADR has a Trade-offs table). The page itself is not committed."""
 
 import importlib.util
 import random
@@ -253,6 +253,15 @@ def test_render_escapes_adr_text():
     assert "&lt;img src=x onerror=alert(1)&gt;" in html
 
 
+def test_a_placeholder_in_an_adr_title_renders_literally():
+    def page(title):
+        return dm.render(adrs(("0001", adr("0001", title, "Accepted", body=TABLE))), {})
+
+    assert page("Use {{DETAILS}} and {{SVG}}") == page("Use QQQ and WWW").replace(
+        "QQQ", "{{DETAILS}}"
+    ).replace("WWW", "{{SVG}}")
+
+
 def test_render_shows_trade_offs_cells_and_marks_unverified_ones():
     html = dm.render(sample(), {})
     assert "What we give up" in html
@@ -294,8 +303,3 @@ def test_every_adr_in_the_repository_has_a_trade_offs_table():
         ):
             missing.append(path.name)
     assert missing == []
-
-
-def test_the_committed_page_is_the_generated_one():
-    page = ROOT / "docs" / "decision-map.html"
-    assert page.read_text(encoding="utf-8") == dm.build(ROOT)

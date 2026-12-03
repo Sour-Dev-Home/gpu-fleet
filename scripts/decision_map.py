@@ -1,7 +1,6 @@
 """Generate docs/decision-map.html from docs/adr/*.md (ADR 0049).
 
-    uv run --no-project python scripts/decision_map.py          # write the page
-    uv run --no-project python scripts/decision_map.py --check  # exit 1 if the committed page is stale
+    uv run --no-project python scripts/decision_map.py          # write the page (git-ignored, not committed)
 
 One node per ADR (number, title, status, theme from docs/decisions.md); edges for "supersedes", "builds on"
 and links in the text; clicking a node shows its Trade-offs table. Standard library only, no network: the page
@@ -366,18 +365,17 @@ def render(adrs: list[dict], themes: dict[str, str]) -> str:
         f'<label class="key"><input type="checkbox" data-kind="{k}" checked> <i class="ln {k}"></i>{label.lower()}</label>'
         for k, label in KIND_LABEL.items()
     )
-    return (
-        PAGE.replace("{{CSS}}", CSS)
-        .replace("{{JS}}", JS)
-        .replace(
-            "{{SUMMARY}}",
-            f"{len(adrs)} decisions, {len(edges)} links, {rows_total} trade-off rows in {with_table} ADRs; {nv} cells marked [NEEDS VERIFICATION].",
-        )
-        .replace("{{LEGEND}}", legend)
-        .replace("{{FILTERS}}", filters)
-        .replace("{{SVG}}", "\n".join(svg))
-        .replace("{{DETAILS}}", "\n".join(details))
-    )
+    parts = {
+        "CSS": CSS,
+        "JS": JS,
+        "SUMMARY": f"{len(adrs)} decisions, {len(edges)} links, {rows_total} trade-off rows in {with_table} ADRs; {nv} cells marked [NEEDS VERIFICATION].",
+        "LEGEND": legend,
+        "FILTERS": filters,
+        "SVG": "\n".join(svg),
+        "DETAILS": "\n".join(details),
+    }
+    # One pass, so a placeholder inside substituted text (an ADR title) is never expanded.
+    return re.sub(r"\{\{(\w+)\}\}", lambda m: parts.get(m.group(1), m.group(0)), PAGE)
 
 
 def build(root: Path) -> str:
@@ -534,21 +532,10 @@ JS = """(function () {
 
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    p.add_argument(
-        "--check", action="store_true", help="exit 1 if docs/decision-map.html is not up to date"
-    )
-    args = p.parse_args(argv)
+    p.parse_args(argv)
     root = Path(__file__).resolve().parents[1]
     out = root / "docs" / "decision-map.html"
     page = build(root)
-    if args.check:
-        stale = not out.exists() or out.read_text(encoding="utf-8") != page
-        print(
-            "decision map is stale: run scripts/decision_map.py"
-            if stale
-            else "decision map is up to date"
-        )
-        return 1 if stale else 0
     out.write_bytes(page.encode("utf-8"))
     print(f"wrote {out.relative_to(root).as_posix()}")
     return 0

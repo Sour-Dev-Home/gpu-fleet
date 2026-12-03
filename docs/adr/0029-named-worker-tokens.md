@@ -66,7 +66,7 @@ It supersedes the route name in 0014 and 0021.
 ## Trade-offs
 | Chosen | Rejected | What we give up | Revisit when |
 |---|---|---|---|
-| A hashed registry read once at startup | A database table (revocation without a deploy, at a query per request); signed tokens (JWT) | A change needs a new revision; no `_PREVIOUS` in registry mode, so rotation is add, move, delete | Volunteers arrive (phase 10) |
+| A hashed registry read once at startup | A database table (revocation without a deploy, at a query per request); signed tokens (JWT) | A change needs a new revision; no `_PREVIOUS` in registry mode, so rotation is add, move, delete | [NEEDS VERIFICATION] |
 | One broker with a clearance per token | One broker per clearance (double the infrastructure and a second database) | The rate limit is shared by all worker tokens: one noisy token can use the others' allowance | Volunteers arrive: a bucket per name |
 | Hashes in the secret | Plaintext tokens | One SHA-256 and at most 64 constant-time comparisons per request (microseconds) | [NEEDS VERIFICATION] |
 
