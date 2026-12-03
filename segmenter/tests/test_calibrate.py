@@ -1,0 +1,55 @@
+import pytest
+from fleet_segment.align import Match
+from fleet_segment.calibrate import Sample, fit, samples_from
+from fleet_segment.table import Line, SegmentError
+
+
+def synth(fps, delay, frames, starts):
+    return [
+        Sample(f"s{i}", start + f / fps + delay, f, start)
+        for i, (f, start) in enumerate(zip(frames, starts))
+    ]
+
+
+@pytest.mark.parametrize("fps", [30.0, 60.0])
+def test_recovers_fps_and_delay(fps):
+    cal, res, notes = fit(synth(fps, 0.2, [60, 150], [100.0, 500.0]))
+    assert (cal.fps, cal.delay, cal.fallback) == (fps, 0.2, False)
+    assert all(abs(v) < 0.001 for v in res.values())
+    assert notes == []
+
+
+def test_one_sample_picks_the_smaller_delay_and_says_so():
+    cal, _, notes = fit(synth(30.0, 0.1, [75], [779.0]))
+    assert cal.fps == 30.0 and cal.delay == 0.1
+    assert notes == [
+        "one sample cannot test the frame rate; chose the one with the smaller voice delay"
+    ]
+
+
+def test_large_residual_falls_back():
+    samples = [Sample("a", 102.0, 60, 100.0), Sample("b", 503.5, 60, 500.0)]
+    cal, res, _ = fit(samples)
+    assert cal.fallback is True
+    assert max(abs(v) for v in res.values()) > 0.5
+
+
+def test_implausible_delay_falls_back():
+    cal, _, _ = fit(synth(30.0, 3.0, [60, 150], [100.0, 500.0]))
+    assert cal.fallback is True
+
+
+def test_no_samples():
+    with pytest.raises(SegmentError, match="confirm"):
+        fit([])
+
+
+def test_samples_use_the_first_well_aligned_line_with_a_frame():
+    line1, line2 = Line("e7", 1, "x", 75), Line("e7", 2, "y", 120)
+    ms = {"e7": [Match(line1, 781.0, 783.0, 0.5), Match(line2, 785.0, 786.0, 0.9)]}
+    confirmed = [
+        {"scene": "ch1-s002", "event": "e7", "start": 779.333, "end": 841.584},
+        {"scene": "ch1-s001", "event": "", "start": 273.0, "end": 436.0},
+    ]
+    got = samples_from(confirmed, {"ch1-s002": "e7"}, ms)
+    assert got == [Sample("ch1-s002", 785.0, 120, 779.333)]

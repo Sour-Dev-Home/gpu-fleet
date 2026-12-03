@@ -1,0 +1,65 @@
+"""Fit the EVT frame rate and the voice delay on the borders the maintainer confirmed (spec: Calibration)."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+from .align import GOOD, Match
+from .borders import Calibration
+from .table import SegmentError
+
+FPS_CHOICES = (30.0, 60.0)
+MAX_RESIDUAL = 0.5
+MAX_DELAY = 1.0
+
+
+@dataclass(frozen=True)
+class Sample:
+    scene: str
+    anchor: float  # voice onset of the first well-aligned line with an EVT frame
+    frame: int  # that line's EVT start frame
+    start: float  # the confirmed start
+
+
+def fit(samples: list[Sample]) -> tuple[Calibration, dict[str, float], list[str]]:
+    if not samples:
+        raise SegmentError(
+            "no confirmed EVT scene has a well-aligned voiced line: confirm one in fleet-review first"
+        )
+    options = []
+    for fps in FPS_CHOICES:
+        delay = sum(s.anchor - s.frame / fps - s.start for s in samples) / len(samples)
+        res = {s.scene: s.anchor - s.frame / fps - delay - s.start for s in samples}
+        worst = max(abs(v) for v in res.values())
+        options.append((round(worst, 2), abs(delay), fps, delay, res))
+    worst, _, fps, delay, res = min(options)
+    notes = []
+    if len(samples) < 2:
+        notes.append(
+            "one sample cannot test the frame rate; chose the one with the smaller voice delay"
+        )
+    fallback = worst > MAX_RESIDUAL or abs(delay) > MAX_DELAY
+    return (
+        Calibration(fps, round(delay, 3), fallback),
+        {k: round(v, 3) for k, v in res.items()},
+        notes,
+    )
+
+
+def samples_from(
+    confirmed: list[dict], events_by_scene: dict[str, str], matches_by_event: dict[str, list[Match]]
+) -> list[Sample]:
+    out = []
+    for c in confirmed:
+        event = c.get("event") or events_by_scene.get(c["scene"], "")
+        anchor = next(
+            (
+                m
+                for m in matches_by_event.get(event, [])
+                if m.score >= GOOD and m.line.frame is not None
+            ),
+            None,
+        )
+        if anchor is not None:
+            out.append(Sample(c["scene"], anchor.start, anchor.line.frame, float(c["start"])))
+    return out
