@@ -53,22 +53,36 @@ def scene_views(scenes: list[SceneBorders], store: Store) -> dict[str, SceneView
         nxt = scenes[i + 1] if i + 1 < len(scenes) and scenes[i + 1].chapter == s.chapter else None
         start, end = first[s.scene]
         conflicts = []
+        # A conflict needs two corrected borders that overlap; only the older correction is flagged (the newer
+        # one is the fix that contradicted it). A machine border that overlaps yields as "proposed".
         if prev is not None:
-            prev_end = first[prev.scene][1].value
-            if start.origin == "corrected" and prev_end > start.value + EPS:
-                conflicts.append(
-                    f"{prev.scene} now ends at {prev_end:.3f} s, after this start {start.value:.3f} s"
-                )
-            elif start.origin == "machine" and prev_end > start.value + EPS:
-                start = Border(prev_end, "proposed", start.correction, start.stale)
+            prev_b = first[prev.scene][1]
+            prev_end = prev_b.value
+            if prev_end > start.value + EPS:
+                if (
+                    start.origin == "corrected"
+                    and prev_b.origin == "corrected"
+                    and start.correction.id < prev_b.correction.id
+                ):
+                    conflicts.append(
+                        f"{prev.scene} now ends at {prev_end:.3f} s, after this start {start.value:.3f} s"
+                    )
+                elif start.origin == "machine":
+                    start = Border(prev_end, "proposed", start.correction, start.stale)
         if nxt is not None:
-            next_start = first[nxt.scene][0].value
-            if end.origin == "corrected" and next_start < end.value - EPS:
-                conflicts.append(
-                    f"{nxt.scene} now starts at {next_start:.3f} s, before this end {end.value:.3f} s"
-                )
-            elif end.origin == "machine" and next_start < end.value - EPS:
-                end = Border(next_start, "proposed", end.correction, end.stale)
+            next_b = first[nxt.scene][0]
+            next_start = next_b.value
+            if next_start < end.value - EPS:
+                if (
+                    end.origin == "corrected"
+                    and next_b.origin == "corrected"
+                    and end.correction.id < next_b.correction.id
+                ):
+                    conflicts.append(
+                        f"{nxt.scene} now starts at {next_start:.3f} s, before this end {end.value:.3f} s"
+                    )
+                elif end.origin == "machine":
+                    end = Border(next_start, "proposed", end.correction, end.stale)
         stale = start.stale or end.stale
         views[s.scene] = SceneView(
             borders=s,
