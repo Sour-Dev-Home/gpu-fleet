@@ -295,7 +295,9 @@ Footage goes only to `pc` and `colab2`; nothing else is cleared for it. Both nee
 
 **Steps.**
 1. Check the clips: one mp4 per shot, in shot order in the file list (the position becomes `shot`), each under 200 MB.
-   Name the scene with a counter id (`ch1-s007`), never a title; the batch the same way (`ch1-s007-pass1`).
+   Name the scene with a counter id (`ch1-s007`), never a title; the batch the same way (`ch1-s007-pass1`). For a
+   chapter run, use "From confirmed borders to pass 1 results" instead: `--manifest` numbers shots from 1, as the
+   manifest and the result files do; `--files` counts from 0 and stays for ad-hoc runs.
 2. Enqueue with your own AWS login (the clips are uploaded to the inputs bucket under `inputs/footage/`, which expires after
    14 days; set `FLEET_INPUTS_BUCKET` or pass `--upload-inputs BUCKET`), and the admin token from the vault:
    `fleet-enqueue --files clips/s007-01.mp4 clips/s007-02.mp4 ... --model qwen3-vl:8b-instruct --prompt-version pass1-v2 --data-class footage --batch ch1-s007-pass1 --scene ch1-s007`.
@@ -430,3 +432,44 @@ footage folder; the script table comes from the mod repo's export.
 - **Check:** errors start with `fleet-segment:`. Exit code 2 means the input was rejected, a fixable
   problem (a bad `--chapter`, a non-positive `--max-hours`, a negative `--from`, or a missing prerequisite the message names); fix it and rerun. `--chapter` must look like
   `ch1` (`ch` and a number; the prologue would be `ch0`). Any other exit code is a bug: report it with the output.
+
+## From confirmed borders to pass 1 results (ADR 0052)
+**When:** a chapter's borders are confirmed and exported (`borders.confirmed.json`) and you want every shot's pass 1
+description on this machine. Everything below writes only into the footage folder.
+1. Cut the shots: `uv run --project segmenter fleet-segment shots --data <footage folder> --chapter ch1` (add
+   `--scene ch1-s007` to cut one scene; repeatable). For each confirmed scene it re-detects cuts inside the confirmed
+   window, writes `<scene>\shots\<sha256>.mp4` (H.264 crf 23, 720 px high, no audio) and `<scene>\manifest.tsv`
+   (`shot piece start length file sha256`; shots from 1, a shot over 30 s in 30 s pieces with 1 s overlap). A scene
+   that isn't confirmed is listed under `skipped` with the reason. The video is the one `<chapter>\borders.json`
+   names.
+   - Rerun freely. Unchanged windows reuse their clips. A clip that is already there and healthy is kept (it may be
+     open in a player). Clips the manifest doesn't name are removed on every rerun. A changed window cuts the scene
+     again and deletes its old clips, `pass1-jobs.json` and `pass1\`.
+   - A scene folder, `shots\` or `pass1\` that is a link or a cloud placeholder is skipped, not followed.
+   - A hand-cut manifest (the old `shot start length sha256 file` header) is never overwritten: move it aside to cut
+     that scene.
+2. Enqueue each scene with your AWS login and the admin token from the vault:
+   `fleet-enqueue --manifest <footage folder>\ch1-s007\manifest.tsv --model qwen3-vl:8b-instruct --prompt-version pass1-v2 --data-class footage --batch ch1-s007-pass1 --upload-inputs <bucket>`.
+   `scene` is the folder name and `shot` the manifest's number (from 1). It writes `<scene>\pass1-jobs.json` (job id,
+   result key and data class per row); a rerun merges by job id. A job the broker already has is still recorded.
+   Rows whose clips are identical share one job, and every row is recorded.
+   Watch the batch as in "Watching a batch".
+3. Fetch: `uv run --project broker fleet-results fetch --data <footage folder> --chapter ch1` (bucket from `--bucket`,
+   `FLEET_RESULTS_BUCKET` or `FLEET_INPUTS_BUCKET`; your own `aws login --profile fleet` session). It writes
+   `<scene>\pass1\<shot>-<piece>.json` (e.g. `001-1.json`) and prints `done, pending, mismatched` per scene; the line
+   ends `, N not enqueued` when rows have no job yet (a recut clip: enqueue the scene again). Pending means not
+   finished yet (the result answers 404): rerun later. Mismatched results are not written; the error lines say which
+   shot and why.
+   - `pass1\` only ever holds the current clips' results: a file from an older clip, another model or prompt
+     version, a row without a job, or a shot the manifest no longer has is removed (then downloaded again if its
+     result exists). Only plain `<shot>-<piece>.json` files directly in `pass1\` are removed; a scene or `pass1\`
+     that is a link is reported `not fetched`.
+   - A scene with `manifest.tsv` but no `pass1-jobs.json` prints `<scene>: not enqueued`. That is a normal pending
+     state (exit 0): run step 2 for it.
+   - A scene never enqueued whose manifest isn't in the `fleet-segment shots` format (a hand-cut drill scene)
+     prints `<scene>: skipped (not a fleet-segment manifest)`; its files are left alone.
+- **Check:** `fleet-segment:` errors exit 2 (a fixable input, including a file problem: the message is one sentence).
+  `fleet-results` exits 0 (pending and not enqueued are fine), 1 (a mismatch, a link, or S3 refused: a 403 asks
+  whether your login is in the bucket's data-plane allow list), 2 (usage, no `pass1-jobs.json` in the whole chapter,
+  or no valid AWS login: an expired `aws login`, bad keys or an unknown profile all say "aws login"; run
+  `aws login --profile fleet`).

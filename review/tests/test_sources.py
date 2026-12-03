@@ -1,4 +1,5 @@
 import json
+from pathlib import Path
 
 import pytest
 from conftest import SCENES, write_borders
@@ -123,3 +124,18 @@ def test_import_without_store_records_nothing(tmp_path, store):
     (d / "manifest.tsv").write_text("shot\tstart\tlength\n001\t1.000\t2.000\n", encoding="utf-8")
     import_manifests(tmp_path, "ch1", "src.mkv", None)
     assert store.history() == []
+
+
+GOLDEN = Path(__file__).resolve().parents[2] / "segmenter" / "tests" / "golden" / "manifest.tsv"
+
+
+def test_import_reads_a_segmenter_manifest(tmp_path):
+    # ADR 0052: fleet-segment shots writes `shot piece start length file sha256`; the old importer reads only
+    # start and length, so it must keep working on the new file
+    (tmp_path / "src.mkv").write_bytes(b"video")
+    d = tmp_path / "ch1-s001"
+    d.mkdir()
+    (d / "manifest.tsv").write_text(GOLDEN.read_text(encoding="utf-8"), encoding="utf-8")
+    doc = json.loads(import_manifests(tmp_path, "ch1", "src.mkv", None).read_text(encoding="utf-8"))
+    (scene,) = doc["scenes"]
+    assert (scene["scene"], scene["start"], scene["end"]) == ("ch1-s001", 10.0, 45.5)

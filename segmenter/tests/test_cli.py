@@ -2,6 +2,7 @@ import hashlib
 import json
 
 import pytest
+from conftest import fake_cut, write_chapter
 from fleet_segment import cli
 from fleet_segment.edges import Edges
 from fleet_segment.transcribe import Segment
@@ -85,3 +86,37 @@ def test_run_writes_report_json_identical_to_stdout(tmp_path, capsys, make_table
     assert report["source_sha256"] == hashlib.sha256(b"x").hexdigest()
     assert {"vs_confirmed", "runtime_s", "lines_aligned", "not_found"} <= set(report)
     assert "SECRET" not in text and "lantern" not in text
+
+
+def _shots_tools(monkeypatch, calls):
+    monkeypatch.setattr(cli, "detect", lambda v, lo, hi: Edges((), (14.5,)))
+    monkeypatch.setattr(cli, "fps", lambda v: 30.0)
+    monkeypatch.setattr(cli, "cut_clip", fake_cut(calls))
+
+
+def test_shots_prints_counts_and_skips_unconfirmed(tmp_path, capsys, monkeypatch):
+    write_chapter(tmp_path)
+    _shots_tools(monkeypatch, [])
+    assert cli.main(["shots", "--data", str(tmp_path), "--chapter", "ch1"]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["scenes"][0]["scene"] == "ch1-s001" and report["scenes"][0]["pieces"] == 3
+    assert report["skipped"] == [{"scene": "ch1-s002", "reason": "not confirmed in fleet-review"}]
+    assert "runtime_s" in report
+    assert (tmp_path / "ch1-s001" / "manifest.tsv").is_file()
+
+
+def test_shots_scene_flag_limits_the_run(tmp_path, capsys, monkeypatch):
+    write_chapter(tmp_path)
+    _shots_tools(monkeypatch, [])
+    args = ["shots", "--data", str(tmp_path), "--chapter", "ch1", "--scene", "ch1-s002"]
+    assert cli.main(args) == 0
+    assert json.loads(capsys.readouterr().out)["scenes"] == []
+    assert not (tmp_path / "ch1-s001").exists()
+
+
+@pytest.mark.parametrize("chapter", ["one", "ch1"])
+def test_shots_input_problems_exit_2_with_one_sentence(tmp_path, capsys, monkeypatch, chapter):
+    _shots_tools(monkeypatch, [])  # ch1 has no borders files here
+    assert cli.main(["shots", "--data", str(tmp_path), "--chapter", chapter]) == 2
+    err = capsys.readouterr().err
+    assert err.startswith("fleet-segment: ") and err.count("\n") == 1

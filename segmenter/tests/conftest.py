@@ -1,3 +1,4 @@
+import hashlib
 import json
 from pathlib import Path
 
@@ -75,3 +76,36 @@ def make_table(tmp_path):
         return d
 
     return make
+
+
+CONFIRMED = [{"scene": "ch1-s001", "event": "e01_004_001", "start": 10.0, "end": 45.5}]
+PLACED = [
+    {"scene": "ch1-s001", "start": 12.0, "end": 40.0},
+    {"scene": "ch1-s002", "start": 50.0, "end": 60.0},
+]
+
+
+def write_chapter(data: Path, confirmed=CONFIRMED, placed=PLACED, source="v.mkv") -> None:
+    """Invented borders: borders.json (with the video) and borders.confirmed.json for ch1."""
+    (data / "v.mkv").write_bytes(b"not a real video")
+    ch = data / "ch1"
+    ch.mkdir(parents=True, exist_ok=True)
+    doc = {"chapter": "ch1", "scenes": placed, **({"source": source} if source else {})}
+    (ch / "borders.json").write_text(json.dumps(doc), encoding="utf-8")
+    (ch / "borders.confirmed.json").write_text(
+        json.dumps({"chapter": "ch1", "scenes": confirmed}), encoding="utf-8"
+    )
+
+
+def fake_cut(calls: list):
+    """A cut that writes invented bytes named by their hash, as cut_clip does with real ffmpeg."""
+
+    def cut(video, start, length, out_dir):
+        out_dir.mkdir(parents=True, exist_ok=True)
+        body = f"clip {start:.3f} {length:.3f}".encode()
+        sha = hashlib.sha256(body).hexdigest()
+        (out_dir / f"{sha}.mp4").write_bytes(body)
+        calls.append(("cut", start, length))
+        return sha
+
+    return cut

@@ -23,6 +23,14 @@ Files mode (real inputs, ADR 0039): fleet-enqueue --files clip1.mp4 clip2.mp4 --
   model or prompt version is a new job. A footage file over 200 MB is refused. Without --batch the
   id prefix is "file". The same content twice in one list is one job (the repeat is left out).
 
+Manifest mode (chapter runs, ADR 0052): fleet-enqueue --manifest <data>/ch1-s007/manifest.tsv --model M
+  --prompt-version V --data-class footage --batch ch1-s007-pass1 --upload-inputs BUCKET
+  One job per manifest row (fleet-segment shots writes it): scene = the folder name, shot = the row's
+  1-based shot number (--files counts from 0; use --manifest for chapter runs). Each clip is checked
+  against its hash, then uploaded as in files mode. After the broker accepts the jobs, pass1-jobs.json
+  beside the manifest gets one entry per row {shot, piece, job_id, input_sha256, model, prompt_version,
+  data_class, result_key}; a rerun merges by job_id. fleet-results fetch reads it.
+
   fleet-enqueue --requeue ID [--requeue ID ...]   admin: a dead job goes back to queued, attempts 0.
 
 S3 mode: --upload-inputs BUCKET (or FLEET_INPUTS_BUCKET) first puts each demo input at
@@ -50,6 +58,17 @@ import urllib.parse
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
+
+from . import addressing
+from .manifest import (
+    JOB_RECORD,
+    ManifestRow,
+    check_clips,
+    merge_job_record,
+    parse_manifest,
+    read_job_record,
+    write_job_record,
+)
 
 DEMO_MODEL = "qwen3:8b"
 # echo-v1: matches Compose's default runner (echo), so the default demo just works.
@@ -217,6 +236,50 @@ def file_jobs(
         }
         for f in files
     ]
+
+
+def manifest_jobs(
+    rows: list[ManifestRow],
+    scene: str,
+    model: str,
+    prompt_version: str,
+    *,
+    data_class: str,
+    batch: str | None = None,
+) -> tuple[list[dict], list[dict]]:
+    """--manifest (ADR 0052): the jobs to POST, one per distinct clip, with the manifest's 1-based shot;
+    and one pass1-jobs.json entry per row, with the result key the worker will store under (the
+    broker's own addressing.result_key, so the two cannot drift)."""
+    jobs: dict[str, dict] = {}
+    entries = []
+    for r in rows:
+        job_id = f"{batch or 'file'}-{_id_hash(r.sha256, model, prompt_version)}"
+        jobs.setdefault(
+            job_id,
+            {
+                "job_id": job_id,
+                "input_sha256": r.sha256,
+                "model": model,
+                "prompt_version": prompt_version,
+                "data_class": data_class,
+                "shot": r.shot,  # 1-based, from the manifest
+                **({"batch": batch} if batch else {}),
+                "scene": scene,
+            },
+        )
+        entries.append(
+            {
+                "shot": r.shot,
+                "piece": r.piece,
+                "job_id": job_id,
+                "input_sha256": r.sha256,
+                "model": model,
+                "prompt_version": prompt_version,
+                "data_class": data_class,
+                "result_key": addressing.result_key(r.sha256, model, prompt_version),
+            }
+        )
+    return list(jobs.values()), entries
 
 
 def upload_files(client, bucket: str, files: list[InputFile], data_class: str) -> int:
@@ -414,6 +477,14 @@ def main(argv: list[str] | None = None, env: dict[str, str] | None = None) -> in
         "needs --model, --prompt-version and an inputs bucket; job ids come from the file's hash, "
         "never its name; a footage file over 200 MB is refused",
     )
+    what.add_argument(
+        "--manifest",
+        type=Path,
+        metavar="PATH",
+        help="add one job per row of a scene's manifest.tsv (fleet-segment shots): scene = its folder, "
+        "shot = its 1-based shot number; writes pass1-jobs.json beside it; needs --model, "
+        "--prompt-version and an inputs bucket. Use this for chapter runs",
+    )
     p.add_argument(
         "--scene",
         metavar="ID",
@@ -471,6 +542,9 @@ def main(argv: list[str] | None = None, env: dict[str, str] | None = None) -> in
     if args.files and not (args.model and args.prompt_version):
         print("fleet-enqueue: --files needs --model and --prompt-version", file=sys.stderr)
         return 2
+    if args.manifest and not (args.model and args.prompt_version):
+        print("fleet-enqueue: --manifest needs --model and --prompt-version", file=sys.stderr)
+        return 2
 
     token = env.get("FLEET_ADMIN_TOKEN", "").strip()  # a secret store may add "\n"
     if not token:
@@ -503,7 +577,28 @@ def main(argv: list[str] | None = None, env: dict[str, str] | None = None) -> in
             print(f"fleet-enqueue: {ok}/{len(statuses)} requeued")
             return 0 if ok == len(statuses) else 1
         bucket = args.upload_inputs or env.get("FLEET_INPUTS_BUCKET", "").strip()
-        if args.files:
+        if args.manifest:
+            scene = args.manifest.parent.name
+            if not SCENE.fullmatch(scene):
+                raise ValueError(
+                    "the manifest's folder must be a scene id such as ch1-s007 "
+                    "(lowercase letters, digits, '-')"
+                )
+            rows = parse_manifest(args.manifest)
+            check_clips(rows, args.data_class, MAX_FOOTAGE_BYTES)
+            record_path = args.manifest.parent / JOB_RECORD
+            old_record = read_job_record(record_path)  # refuse a broken record before any upload
+            if not bucket:
+                raise ValueError(
+                    "--manifest needs an inputs bucket (--upload-inputs or FLEET_INPUTS_BUCKET)"
+                )
+            jobs, entries = manifest_jobs(
+                rows, scene, model, prompt_version, data_class=args.data_class, batch=args.batch
+            )
+            clips = list({r.sha256: InputFile(r.path, r.sha256, r.shot) for r in rows}.values())
+            uploaded = upload_files(_s3_client(), bucket, clips, args.data_class)
+            print(f"fleet-enqueue: {uploaded} clips uploaded")
+        elif args.files:
             # Every file is checked and hashed before anything is uploaded or registered.
             files = read_files(args.files, args.data_class)
             if files.duplicates:
@@ -541,6 +636,11 @@ def main(argv: list[str] | None = None, env: dict[str, str] | None = None) -> in
                     f"fleet-enqueue: {uploaded}/{args.demo} inputs uploaded, the rest already there"
                 )
         statuses = [post_job_with_retries(base_url, token, job, allow_http) for job in jobs]
+        if args.manifest:
+            accepted = {j["job_id"] for j, s in zip(jobs, statuses, strict=True) if s == 201}
+            kept = [e for e in entries if e["job_id"] in accepted]
+            write_job_record(record_path, scene, merge_job_record(old_record, kept))
+            print(f"fleet-enqueue: {len(kept)}/{len(entries)} rows recorded in {JOB_RECORD}")
     except UploadFailed as e:
         print(f"fleet-enqueue: upload failed, no job registered: {e}", file=sys.stderr)
         return 1
@@ -548,7 +648,7 @@ def main(argv: list[str] | None = None, env: dict[str, str] | None = None) -> in
         print(f"fleet-enqueue: {e}", file=sys.stderr)
         return 2
     added = statuses.count(201)
-    label = "" if args.files else f" (run {args.run})"
+    label = "" if (args.files or args.manifest) else f" (run {args.run})"
     print(f"fleet-enqueue: {added}/{len(statuses)} jobs added{label}")
     if added != len(statuses):
         print(f"fleet-enqueue: unexpected statuses {sorted(set(statuses))}", file=sys.stderr)
