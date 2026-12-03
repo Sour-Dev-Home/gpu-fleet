@@ -1,7 +1,7 @@
 # Review app: a local corrections tool for the description pipeline
 
-**Date:** 2026-12-03. **Status:** design approved section by section in chat; this file awaits the maintainer's
-review. **ADR:** [0046](../../adr/0046-local-review-app-and-corrections-log.md) (Proposed).
+**Date:** 2026-12-03. **Status:** approved by the maintainer (2026-12-03). **ADR:**
+[0046](../../adr/0046-local-review-app-and-corrections-log.md) (Accepted).
 
 ## Why
 Every human step in the Metaphor pipeline so far has been a correction of a machine guess: scene borders (three tries

@@ -1,6 +1,6 @@
 # 0046. A local review app with an append-only corrections log
 
-**Status:** Proposed
+**Status:** Accepted (maintainer, 2026-12-03)
 **Date:** 2026-12-03
 **Spec:** [docs/superpowers/specs/2026-12-03-review-app-design.md](../superpowers/specs/2026-12-03-review-app-design.md)
 
