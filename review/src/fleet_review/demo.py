@@ -11,7 +11,7 @@ import subprocess
 from collections.abc import Callable
 from pathlib import Path
 
-from .sources import canonical_sha
+from .sources import border_sha
 from .store import Store
 
 MARKER = ".fleet-review-demo"
@@ -171,7 +171,7 @@ def build(data: Path, run: Callable[[list[str]], None] | None = None) -> Path:
         raise DemoError(f"{db} is in use; stop the running demo first") from e
     store = Store(db)
     try:
-        _seed(store, {s["scene"]: canonical_sha(s) for s in SCENES})
+        _seed(store, {s["scene"]: border_sha(s) for s in SCENES})
     finally:
         store.close()
     return data
