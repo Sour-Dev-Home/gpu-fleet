@@ -141,12 +141,27 @@ def _card(scene: str, cs: CardState) -> str:
 
 
 def history_page(scene: str, corrections: list[Correction]) -> str:
+    """Newest first. Revert is offered only on the correction each target currently uses (the
+    latest one not reverted, as Store.effective); a reverted row says which revert undid it."""
+    reverted_by = {c.supersedes: c.id for c in corrections if c.kind == "revert"}
+    in_effect: dict[str, int] = {}
+    for c in sorted(corrections, key=lambda c: c.id):
+        if c.kind != "revert" and c.id not in reverted_by:
+            in_effect[c.target] = c.id
+    live = set(in_effect.values())
+
+    def action(c: Correction) -> str:
+        if c.id in live:
+            return f"<b>in effect</b> <button data-revert='{c.id}'>Revert</button>"
+        if c.id in reverted_by:
+            return f"reverted by #{reverted_by[c.id]}"
+        return ""
+
     rows = "".join(
         f"<tr><td>{c.id}</td><td>{esc(c.made_at)}</td><td>{esc(c.target)}</td><td>{esc(c.kind)}</td>"
-        f"<td>{esc(json.dumps(c.value))[:200]}</td><td>{esc(c.reason or '')}</td><td>"
-        + ("" if c.kind == "revert" else f"<button data-revert='{c.id}'>Revert</button>")
-        + "</td></tr>"
-        for c in corrections
+        f"<td>{esc(json.dumps(c.value))[:200]}</td><td>{esc(c.reason or '')}</td>"
+        f"<td>{action(c)}</td></tr>"
+        for c in sorted(corrections, key=lambda c: c.id, reverse=True)
     )
     return _page(
         f"History {scene}",

@@ -68,3 +68,18 @@ def test_history_page_escapes_and_offers_revert(store):
     c = store.add("ch1-s002", "border.end", "set", 41.5, reason="<b>early</b>")
     html = history_page("ch1-s002", [c])
     assert "&lt;b&gt;early&lt;/b&gt;" in html and f"data-revert='{c.id}'" in html
+
+
+def test_history_offers_revert_only_on_what_is_in_effect(store):
+    # Acceptance, 2026-12-03: oldest-first rows with a Revert on each led to reverting the import's
+    # confirm instead of the maintainer's set. Newest first; Revert only where a row is in effect.
+    old = store.add("ch1-s001", "border.start", "confirm", 273.0, producer="manifest")
+    new = store.add("ch1-s001", "border.start", "set", 274.043)
+    end = store.add("ch1-s001", "border.end", "set", 436.013)
+    undo = store.revert(old.id)
+    html = history_page("ch1-s001", store.history("ch1-s001"))
+    assert html.index(f">{undo.id}<") < html.index(f">{old.id}<"), "newest first"
+    assert f"data-revert='{new.id}'" in html and f"data-revert='{end.id}'" in html
+    assert f"data-revert='{old.id}'" not in html and f"data-revert='{undo.id}'" not in html
+    assert f"reverted by #{undo.id}" in html
+    assert html.count("in effect") == 2
