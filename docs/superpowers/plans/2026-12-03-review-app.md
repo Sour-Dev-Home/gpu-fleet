@@ -2539,7 +2539,7 @@ Expected: `pre-commit: ok` and a line `review: N passed` with no failures, plus 
 3. The maintainer opens `/scene/ch1-s001`, drags the end slider, presses **Save**, then restarts the app.
    Expect after restart: the slider position kept, the queue still empty (ch1-s002 is confirmed and does not overlap, so it stays out of the queue, spec section 3), and History lists the `set` row.
 4. The maintainer reverts that correction in **History**. Expect the queue empty again.
-5. `fleet-review export --data D:\fleet-footage`. Expect `ch1\borders.confirmed.json` with ch1-s001 273.0-436.0
+5. `uv run --project review fleet-review export --data D:\fleet-footage`. Expect `ch1\borders.confirmed.json` with ch1-s001 273.0-436.0
    and ch1-s002 779.333-841.583.
 6. Browser smoke (replaces a CI browser test, see Rulings): the preview plays, seeking is instant, the sliders
    move the video, `,`/`.` step a frame.
