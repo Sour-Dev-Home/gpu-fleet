@@ -1,6 +1,6 @@
 # Chapter view: strip, acceptance row and alignment plot (design)
 
-**Status:** approved in conversation 2026-12-03; ADR 0051 (Proposed).
+**Status:** approved by the maintainer 2026-12-03; ADR 0051 (Accepted).
 **Builds on:** ADR 0046 (review app), 0047 (its look, demo, browser check), 0048 (segmenter), 0050 (staleness).
 
 ## Why

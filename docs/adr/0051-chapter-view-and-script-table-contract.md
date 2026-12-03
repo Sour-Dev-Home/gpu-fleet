@@ -1,6 +1,6 @@
 # 0051. A chapter view in fleet-review, two more segmenter files, and the script table as the per-game contract
 
-**Status:** Proposed
+**Status:** Accepted (maintainer, 2026-12-03)
 **Date:** 2026-12-03
 **Builds on:** [ADR 0046](0046-local-review-app-and-corrections-log.md), [0047](0047-review-app-look-demo-and-browser-check.md),
 [0048](0048-segmenter-voice-anchors-evt-timing-picture-snap.md), [0050](0050-review-staleness-from-border-fields.md).
