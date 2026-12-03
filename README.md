@@ -47,6 +47,7 @@ Kubernetes (kind, then GKE Autopilot with KEDA), Ansible roles, the Metaphor run
 - [docs/evidence.md](docs/evidence.md): each claim with its proof, the date it was last checked and one command to re-check it.
 - [docs/runbook.md](docs/runbook.md): every operation (kill switch, token revocation, rollback, a Colab run) with its last drill.
 - [docs/workstation.md](docs/workstation.md): what lives outside the repo (vault entry names, hand-made cloud pieces) and how to rebuild.
+- [docs/architecture.md](docs/architecture.md): the trust-boundary diagram: zones, data classes per crossing, how each crossing is authenticated.
 - [docs/decisions.md](docs/decisions.md): the choices by theme; the [ADRs](docs/adr/README.md) hold the detail.
 - [docs/learning-log.md](docs/learning-log.md): what each phase built, with numbers; [docs/security.md](docs/security.md): threat model and backlog.
 - `scripts/check.sh` runs the same checks as CI (pre-commit, every test suite).
