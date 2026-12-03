@@ -50,7 +50,7 @@ function borders() {
   };
   for (const ev of ["timeupdate", "seeked", "loadedmetadata"]) video.addEventListener(ev, showPlayhead);
   document.querySelectorAll("[data-play]").forEach(b => b.addEventListener("click", () => {
-    const at = +sliders[b.dataset.play].value - from;
+    const at = +sec.dataset[b.dataset.play] - from; // the saved border, not an unsaved drag
     video.currentTime = Math.max(0, at - 3); video.play();
     setTimeout(() => video.pause(), 6000);
   }));
@@ -76,7 +76,10 @@ function borders() {
   const status = document.getElementById("status");
   const send = action => post(`/api/scene/${sec.dataset.scene}/borders`,
                               {action, start: +sliders.start.value, end: +sliders.end.value})
-    .then(r => { status.textContent = "saved"; if (r.next) location.href = r.next; })
+    .then(r => {
+      sec.dataset.start = sliders.start.value; sec.dataset.end = sliders.end.value; // now saved
+      status.textContent = "saved"; if (r.next) location.href = r.next;
+    })
     .catch(e => { status.textContent = e.message; });
   document.getElementById("confirm").addEventListener("click", () => send("confirm"));
   document.getElementById("save").addEventListener("click", () => send("save"));
