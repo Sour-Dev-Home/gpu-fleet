@@ -168,3 +168,19 @@ def test_scene_page_opens_at_a_moment_clamped_into_the_window(data, store, at, w
 def test_scene_page_without_at_has_no_moment(data, store):
     v = scene_views(load_scenes(data), store)["ch1-s002"]
     assert "data-at" not in scene_page(v, None, False)
+
+
+def test_chapter_js_sets_text_safely_and_shares_the_thresholds():
+    import re
+    from pathlib import Path
+
+    from fleet_review.chapter import BAND
+    from fleet_review.pages import asset
+
+    js = asset("chapter.js").decode("utf-8")
+    for sink in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write"):
+        assert sink not in js, sink  # every string goes in with textContent
+    align = Path(__file__).parents[2] / "segmenter" / "src" / "fleet_segment" / "align.py"
+    good = re.search(r"^GOOD = ([\d.]+)", align.read_text(encoding="utf-8"), re.MULTILINE).group(1)
+    assert re.search(r"^const GOOD = ([\d.]+);", js, re.MULTILINE).group(1) == good
+    assert int(re.search(r"^const BAND = (\d+);", js, re.MULTILINE).group(1)) == BAND

@@ -155,6 +155,104 @@ try {
         await b.js("document.getElementById('axis-range').textContent"));
   check("a chapter with a matching run shows no notes",
         await b.js("document.querySelectorAll('#notes .note').length") === 0, "");
+  const payload = await b.js("fetch('/api/chapter/d1').then(r => r.json())");
+  check("one dot per matched line",
+        await b.until(`document.querySelectorAll('#alignment circle.dot').length === ${payload.lines.length}`, 10000),
+        payload.lines.length);
+  const ch = await b.js(`({blocks: [...document.querySelectorAll('#strip a.block')].map(a => a.getAttribute('aria-label')),
+    hrefs: [...document.querySelectorAll('#strip a.block')].map(a => a.getAttribute('href')),
+    good: document.querySelectorAll('#alignment circle.dot.good').length,
+    weak: document.querySelectorAll('#alignment circle.dot.weak').length})`);
+  check("one strip block per scene", ch.blocks.length === payload.scenes.length, ch.blocks.length);
+  check("a block is named by its scene and state", ch.blocks.every(n => /^d1-s00\d: \S/.test(n)), ch.blocks.join(" | "));
+  check("a block links to its scene page", ch.hrefs.every(h => /^\/scene\/d1-s00\d$/.test(h)), ch.hrefs.join(" "));
+  check("Tab can reach a block",
+        await b.js("(() => { const a = document.querySelector('#strip a.block'); a.focus(); return document.activeElement === a; })()"), "");
+  check("a score of 0.6 or more is filled, below is hollow", ch.good === 13 && ch.weak === 4,
+        `good=${ch.good} weak=${ch.weak}`);
+  const acc = await b.js(`(() => { const probe = document.createElement('span'); probe.style.color = 'var(--conflict)';
+    document.body.appendChild(probe); const red = getComputedStyle(probe).color; probe.remove();
+    const marks = [...document.querySelectorAll('#acceptance rect.mark')];
+    return {marks: marks.length, red: marks.filter(m => getComputedStyle(m).fill === red)
+      .map(m => m.dataset.scene + ' ' + m.dataset.which)}; })()`);
+  check("a start and an end mark per confirmed scene the run placed", acc.marks === 8, acc.marks);
+  check("only the mark outside ±2 frames is red", acc.red.length === 1 && acc.red[0] === "d1-s003 end",
+        acc.red.join(",") || "none");
+
+  // the keyboard path: focus the plot (selects the first dot in time), three steps right, Enter
+  await b.js("document.getElementById('alignment').focus()");
+  for (let i = 0; i < 3; i++) await press(b, "ArrowRight");
+  await press(b, "Enter");
+  const byTime = payload.lines.slice().sort((p, q) => p.t - q.t || p.order - q.order);
+  check("the arrow keys and Enter open a line",
+        await b.until(`!document.getElementById('panel').hidden && ` +
+                      `document.getElementById('p-order').textContent === '${byTime[3].order}'`, 5000),
+        await b.js("document.getElementById('p-order').textContent"));
+  // the open panel takes a grid column: the rows redraw narrower instead of running under it
+  const fit = await b.js(`new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => {
+    const p = document.getElementById('panel').getBoundingClientRect().left;
+    r(['strip', 'acceptance', 'alignment', 'axis'].map(id => {
+      const s = document.querySelector('#' + id + ' > svg'); return id + ':' + Math.round(s.getBoundingClientRect().right - p);
+    })); })))`);
+  check("the rows stop short of the open panel", fit.every(s => +s.split(":")[1] < 0), fit.join(" "));
+
+  // a click opens the invented line's script and heard text, a frame and a link to that moment
+  await click(b, "#alignment circle.dot[data-order='3']");
+  check("clicking a dot shows the script and heard text",
+        await b.until("document.getElementById('p-script').textContent === 'Morning came late to the square.' && " +
+                      "document.getElementById('p-heard').textContent === 'morning came late to the square'", 5000),
+        await b.js("document.getElementById('p-script').textContent + ' / ' + document.getElementById('p-heard').textContent"));
+  check("the panel shows a frame",
+        await b.until("document.getElementById('p-frame').complete && document.getElementById('p-frame').naturalWidth > 0", 60000), "");
+  const open = await b.js("document.getElementById('p-open').getAttribute('href')");
+  check("the panel opens the scene at that moment", open === "/scene/d1-s002?at=14.000", open);
+
+  // drag across the strip: every row zooms; Whole chapter restores
+  const r0 = await b.js("document.getElementById('axis-range').textContent");
+  const g = await b.js(`(() => { const s = document.getElementById('strip');
+    s.scrollIntoView({block: 'center', behavior: 'instant'}); const q = s.getBoundingClientRect();
+    return {x0: q.x + q.width * 0.25, x1: q.x + q.width * 0.5, y: q.y + 20}; })()`);
+  const dragAcross = async (x0, x1, y) => {
+    await b.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: x0, y });
+    await b.send("Input.dispatchMouseEvent", { type: "mousePressed", x: x0, y, button: "left", clickCount: 1 });
+    for (let i = 1; i <= 10; i++)
+      await b.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: x0 + (x1 - x0) * i / 10, y, button: "left" });
+    await b.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: x1, y, button: "left", clickCount: 1 });
+    await sleep(300);
+  };
+  await dragAcross(g.x0, g.x1, g.y);
+  const z = await b.js(`({range: document.getElementById('axis-range').textContent,
+    whole: document.getElementById('whole').disabled, path: location.pathname,
+    dots: document.querySelectorAll('#alignment circle.dot').length})`);
+  check("a drag across the strip zooms every row (and opens no scene)",
+        z.range !== r0 && !z.whole && z.dots < payload.lines.length && z.path === "/chapter/d1", JSON.stringify(z));
+  // zoom again (about 11 s across), then drag 12 px inside one block: under 0.5 s, so nothing redraws and the
+  // release lands on the same link; the click that follows must not open the scene
+  await dragAcross(g.x0, g.x1, g.y);
+  const blk = await b.js(`(() => { const r = [...document.querySelectorAll('#strip a.block rect')]
+    .map(e => e.getBoundingClientRect()).reduce((a, c) => c.width > a.width ? c : a);
+    return {x: r.x + r.width / 2, y: r.y + r.height / 2}; })()`);
+  const r2 = await b.js("document.getElementById('axis-range').textContent");
+  await dragAcross(blk.x, blk.x + 12, blk.y);
+  await sleep(700);
+  const short = await b.js(`({path: location.pathname, range: document.getElementById('axis-range')?.textContent})`);
+  check("a short drag on one block opens no scene", short.path === "/chapter/d1" && short.range === r2,
+        JSON.stringify({ r2, ...short }));
+  await click(b, "#whole");
+  const back = await b.js(`({range: document.getElementById('axis-range').textContent,
+    dots: document.querySelectorAll('#alignment circle.dot').length})`);
+  check("Whole chapter restores the axis", back.range === r0 && back.dots === payload.lines.length, JSON.stringify(back));
+
+  // the chapter's request fails at the network: the page says so instead of staying blank
+  await b.send("Fetch.enable", { patterns: [{ urlPattern: "*/api/chapter/d1" }] });
+  b.on(e => { if (e.method === "Fetch.requestPaused")
+    b.send("Fetch.failRequest", { requestId: e.params.requestId, errorReason: "Failed" }); });
+  await b.go(`${demo.base}/chapter/d1`);
+  check("a chapter that cannot load says so",
+        await b.until("document.getElementById('toast').classList.contains('error') && " +
+                      "document.getElementById('toast').textContent.startsWith('could not load the chapter')", 5000),
+        await b.js("document.getElementById('toast').textContent"));
+  await b.send("Fetch.disable");
 
   check("nothing was fetched from outside the app", offsite.length === 0, offsite.join(" ") || "none");
 } catch (e) {

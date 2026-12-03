@@ -101,12 +101,15 @@ export async function startEdge({ width = 1280, height = 800, scale = 1 } = {}) 
 }
 
 // Keys as a person types them (CDP key events reach the page's handlers like a keyboard does).
-const KEYS = { ",": [188, "Comma"], ".": [190, "Period"] };
+// [Windows virtual key, code, text]; keys without text go as rawKeyDown, as a keyboard sends them.
+const KEYS = { ",": [188, "Comma", ","], ".": [190, "Period", "."], ArrowLeft: [37, "ArrowLeft"],
+               ArrowRight: [39, "ArrowRight"], Enter: [13, "Enter", "\r"] };
 export async function press(b, k) {
-  const [vk, code] = KEYS[k];
-  await b.send("Input.dispatchKeyEvent", { type: "keyDown", key: k, code, text: k, windowsVirtualKeyCode: vk });
+  const [vk, code, text] = KEYS[k];
+  await b.send("Input.dispatchKeyEvent", { type: text ? "keyDown" : "rawKeyDown", key: k, code,
+                                           windowsVirtualKeyCode: vk, ...(text ? { text } : {}) });
   await b.send("Input.dispatchKeyEvent", { type: "keyUp", key: k, code, windowsVirtualKeyCode: vk });
-  await b.until("!document.getElementById('video').seeking", 5000);
+  await b.until("!document.getElementById('video')?.seeking", 5000); // the chapter page has no video
   await sleep(120);
 }
 

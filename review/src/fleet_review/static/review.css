@@ -793,3 +793,151 @@ select {
   background: var(--conflict);
   color: #fff;
 }
+
+/* ---- chapter view (ADR 0051): three rows on one time axis, and the line panel ---- */
+.chapters a {
+  margin-left: var(--space-3);
+}
+.chapter-tools {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  margin: var(--space-3) 0;
+}
+.chapter-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 20rem;
+  gap: var(--space-5);
+  align-items: start;
+}
+.chapter-grid:has(> .line-panel[hidden]) {
+  grid-template-columns: minmax(0, 1fr);
+}
+@media (max-width: 60rem) {
+  .chapter-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+.row-title {
+  font-size: var(--step-0);
+  margin: var(--space-4) 0 var(--space-2);
+}
+.row-empty {
+  margin: var(--space-2) 0;
+  font-size: var(--step--1);
+}
+.strip,
+.acceptance,
+.alignment,
+.axis {
+  position: relative;
+}
+.strip svg,
+.acceptance svg,
+.alignment svg,
+.axis svg {
+  display: block;
+}
+.strip {
+  cursor: crosshair;
+  user-select: none;
+}
+.zoom-band {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  background: var(--accent);
+  opacity: 0.18;
+  pointer-events: none;
+}
+.strip .fill {
+  fill: var(--rule-soft);
+}
+.strip .fill.conflict {
+  fill: var(--conflict);
+}
+.strip .fill.neighbour {
+  fill: var(--neighbour);
+}
+.strip .fill.stale {
+  fill: var(--stale);
+}
+.strip .fill.low {
+  fill: var(--low);
+}
+.strip .fill.done {
+  fill: var(--done);
+}
+.strip .fill.muted {
+  fill: var(--muted);
+  opacity: 0.45;
+}
+.strip .block:focus {
+  outline: none;
+}
+.strip .block:focus-visible .fill {
+  stroke: var(--ink);
+  stroke-width: 3;
+}
+.tick-cut {
+  stroke: var(--muted);
+  stroke-width: 1.5;
+}
+.tick-evt {
+  stroke: var(--accent);
+  stroke-width: 2;
+}
+.acceptance .band {
+  fill: var(--done);
+  opacity: 0.16;
+}
+.acceptance .zero {
+  stroke: var(--rule-soft);
+}
+.acceptance .mark {
+  fill: var(--ink-soft);
+}
+.acceptance .mark.out {
+  fill: var(--conflict);
+}
+.alignment {
+  border-radius: var(--radius);
+}
+.alignment:focus-visible {
+  outline: 3px solid var(--accent);
+  outline-offset: 2px;
+}
+.alignment .scene-band {
+  fill: var(--rule-soft);
+  opacity: 0.35;
+}
+.alignment .dot {
+  stroke: var(--ink);
+  stroke-width: 1.5;
+  cursor: pointer;
+}
+.alignment .dot.good {
+  fill: var(--ink);
+}
+.alignment .dot.weak {
+  fill: var(--paper);
+}
+.alignment .dot.sel {
+  stroke: var(--accent);
+  stroke-width: 3.5;
+}
+.axis text {
+  fill: var(--muted);
+  font-family: var(--font-text);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.line-panel dd {
+  overflow-wrap: anywhere;
+}
+.line-panel img {
+  display: block;
+  width: 100%;
+  margin-top: var(--space-3);
+  border-radius: var(--radius);
+}
