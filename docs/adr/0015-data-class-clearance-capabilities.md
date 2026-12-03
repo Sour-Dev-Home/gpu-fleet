@@ -39,6 +39,14 @@ They fail differently: a false capability wastes work; a false clearance leaks f
 - Known limit: one worker token, so one clearance for every worker. Volunteers (`open` only) need per-worker
   tokens, each with its own clearance, before any volunteer joins (the phase 10 gate in docs/security.md).
 
+## Trade-offs
+| Chosen | Rejected | What we give up | Revisit when |
+|---|---|---|---|
+| Enforcement in our own claim query | One queue per data class with IAM (e.g. SQS), where the provider enforces clearance | Stronger isolation: a bug in the claim query could widen access, so the filter carries its own tests and mutation checks | The broker moves to a managed queue |
+| Separate data class and capabilities; clearance held by the server | One `job_class` field; worker-declared clearance | Old workers without capabilities fail with 422 and must be upgraded together | [NEEDS VERIFICATION] |
+| `data_class` required on every job | A default of `open` or `footage` | One more field to supply on every enqueue | [NEEDS VERIFICATION] |
+| One worker token, one clearance (known limit) | Per-worker tokens | Volunteers cannot join | Phase 10 gate (done: 0029) |
+
 ## Alternatives considered
 - **One `job_class` field for both questions:** it can't express "trusted, but only runs smoke-v1", and it makes
   either the server trust clients about security or the client know the security policy.

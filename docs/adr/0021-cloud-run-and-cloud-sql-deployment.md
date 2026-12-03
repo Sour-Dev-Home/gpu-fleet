@@ -78,6 +78,13 @@ docs/research/phase-4.md.
 - The public Cloud SQL IP is a standing finding for scanners (trivy GCP-0017): accepted and annotated.
 - Teardown takes three flags off first (README step 10).
 
+## Trade-offs
+| Chosen | Rejected | What we give up | Revisit when |
+|---|---|---|---|
+| Auth Proxy sidecar with IAM login | The Cloud SQL Python connector; a password in Secret Manager | A second process per instance (256 MiB) and one more image to bump by hand; Cloud SQL costs about $9/month (console, 2026-11-25) | [NEEDS VERIFICATION] |
+| Public IP, connectors required, TLS only | Private IP with Direct VPC egress | A standing scanner finding (trivy GCP-0017), accepted and annotated | Revisit with GKE (stated in the ADR) |
+| Grants by runbook script | The Terraform postgresql provider | A manual first-deploy step | [NEEDS VERIFICATION] |
+
 ## Alternatives considered
 - **Cloud SQL Python connector in the broker:** no sidecar, but a broker code change and a dependency; the proxy
   keeps the broker identical to the local one.

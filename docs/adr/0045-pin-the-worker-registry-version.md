@@ -47,6 +47,11 @@ and in between a live service that differed from Terraform. The infra-reviewer f
 - A bare `terraform` run without the wrapper would plan the default `"latest"`, unpinning the live broker; the
   wrapper is already mandatory for the live stack ([0032](0032-live-stack-flags-in-one-wrapper.md)).
 
+## Trade-offs
+| Chosen | Rejected | What we give up | Revisit when |
+|---|---|---|---|
+| Pin the registry's Secret Manager version in Terraform; invites and revocations are a reviewed plan | The broker re-reading the registry every 60 s (about $0.15/month, new code); `ignore_changes` on the env; keeping 0029's gcloud roll | A revocation takes a plan, a review and an apply (minutes) instead of one gcloud call (about a minute); each invite or revocation is also a PR | Revocations ever need to land in seconds |
+
 ## Alternatives considered
 - **The broker re-reads the registry at runtime** (every ~60 s from Secret Manager, keeping the last good copy on
   error): the fastest revocation and no revision at all, but new broker code, a runtime dependency on Secret Manager

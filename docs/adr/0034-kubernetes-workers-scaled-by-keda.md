@@ -43,6 +43,13 @@ cannot use the Compose broker at `host.docker.internal`. The broker's job counts
   jobs by state and data class, versus what one kind of worker could take now.
 - kind 0.33 defaults to Kubernetes 1.37, while KEDA 2.21 is tested on 1.34-1.36: the kind cluster config pins 1.36.
 
+## Trade-offs
+| Chosen | Rejected | What we give up | Revisit when |
+|---|---|---|---|
+| KEDA polls the broker's `/queue` with a read-only scaler token | KEDA's Prometheus scaler on Grafana Cloud (a read token in the cluster, 60 s or more of delay); its Postgres scaler (bypasses the broker) | 2,880 broker requests a day, which also keeps a broker instance warm | [NEEDS VERIFICATION] |
+| A ScaledJob | A ScaledObject on a Deployment | A Deployment would restart a worker that exits when idle, and a scale-down kills a pod mid-job | [NEEDS VERIFICATION] |
+| The scaler token lives in the registry | A separate scaler secret; a `?clearance=` parameter | The registry schema grows by one optional key | [NEEDS VERIFICATION] |
+
 ## Alternatives considered
 - **KEDA's Prometheus scaler on Grafana Cloud:** it needs a Grafana read token in the cluster, adds 60 s or more of
   delay, and puts a third party in the scaling path.

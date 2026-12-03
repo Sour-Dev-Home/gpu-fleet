@@ -77,6 +77,13 @@ generation 128 s wall of which 55 s was model load, then 37.7 tokens/s, 6.8 GB V
   more. Nothing in `/content` is needed afterwards: results are already in S3.
 - UNVERIFIED: that the workload is allowed on Colab Pro (the maintainer relies on the FAQ's wording).
 
+## Trade-offs
+| Chosen | Rejected | What we give up | Revisit when |
+|---|---|---|---|
+| Hash-checked wheel, dependencies and Ollama archive | `pip install` into Colab's own environment (can break preinstalled packages) | The maintainer updates the notebook's four hashes and the lock on every release | [NEEDS VERIFICATION] |
+| Colab with a unit balance, attended batches | Kaggle as a second backend (dropped: photo-ID verification) | The unit balance is the spend (11 h is about 20 units); the Colab Pro terms were UNVERIFIED | [NEEDS VERIFICATION] |
+| Release the runtime when the worker exits | Leaving the runtime connected | Nothing is kept in `/content` (results are already in S3); the idle exit can overshoot by one backoff sleep (at most 60 s) | [NEEDS VERIFICATION] |
+
 ## Alternatives considered
 - Kaggle as a second backend: dropped, photo-ID verification.
 - `pip install` into Colab's own environment: rejected, it can break its preinstalled packages and a hash-only

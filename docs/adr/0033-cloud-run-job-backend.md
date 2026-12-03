@@ -64,6 +64,13 @@ Facts checked on 2026-11-29:
 - Like `broker_image`, `job_image` lives in the shell. A plan without it plans the job's removal, which is harmless
   (the job is stateless), but the plan must be read for it.
 
+## Trade-offs
+| Chosen | Rejected | What we give up | Revisit when |
+|---|---|---|---|
+| CPU first, a GPU quota of 1 | Asking for 3 GPUs; Compute Engine GPU VMs | GPU capacity depends on a provider's approval, not our configuration | L4 quota exists (see the phase 6b notes) |
+| No cancel in the kill switch; the worker's 403 exit stops it | A cancel of executions from the switch | A runaway execution costs up to about an hour of 1 vCPU (a few cents) on CPU, about $1 on an L4 | Parallelism goes above 1, or a job image runs something other than `fleet-worker` |
+| Started by hand | Starting jobs from the backlog (Scheduler or Eventarc) | No autoscaling | Phase 7 (done: 0034) |
+
 ## Alternatives considered
 - **Compute Engine GPU VMs:** the quota is also 0 for new accounts and harder to get, and a VM does not exit by
   itself.

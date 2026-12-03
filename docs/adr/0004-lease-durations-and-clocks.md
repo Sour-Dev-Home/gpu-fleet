@@ -23,6 +23,12 @@ Wall clocks also jump (NTP, daylight-saving time, laptop sleep).
   latency pins the before-send stamp.
 - About 1.5 heartbeats per minute of work.
 
+## Trade-offs
+| Chosen | Rejected | What we give up | Revisit when |
+|---|---|---|---|
+| Durations, timed by the worker's own clock, stamped before send | Absolute deadlines | Stamping before send is slightly pessimistic (a round trip of remaining time is not counted) | [NEEDS VERIFICATION] |
+| Renew at 2/3 of the TTL | A fixed margin (20 s); renewing at expiry | About 1.5 heartbeats per minute of work | [NEEDS VERIFICATION] |
+
 ## Alternatives considered
 - **Absolute deadlines:** they break with clock skew.
 - **A fixed renewal margin (e.g. 20 s):** it renews constantly on short TTLs.

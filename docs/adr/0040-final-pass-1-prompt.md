@@ -38,6 +38,12 @@ Worker 0.0.3, already released, contains the draft as `pass1-v1`. No `pass1-v1` 
 - The checklist's version is pinned by commit in the prompt header. A later checklist change does not change v2; it is
   a v3 if the prompt follows it.
 
+## Trade-offs
+| Chosen | Rejected | What we give up | Revisit when |
+|---|---|---|---|
+| A new version, `pass1-v2` (v1 no longer run) | Rewriting `pass1-v1` in place; keeping v1 beside v2 in the runner | A v1 job enqueued by mistake shows as unclaimable; both footage workers need 0.0.4 or later; releasing 0.0.4 is a tag push by the maintainer | A checklist change: a v3 |
+| Identity by visible traits only | No gender at all ("person" always); saying nothing (the draft) | Pass 2 keeps a strong cue for matching characters, at the cost of the prompt stating visible traits | The chapter 1 trial judges description quality |
+
 ## Alternatives considered
 - **Rewrite `pass1-v1` in place.** Nothing cached is wrong today, but a 0.0.3 worker would still claim v1 jobs and
   answer them with the draft under the same result key; the safeguard would be a rule to remember, not the protocol.

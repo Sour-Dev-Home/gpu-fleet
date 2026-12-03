@@ -38,6 +38,13 @@ upgraded (decided: upgrade in early January; docs/research/phase-3.md).
 - A Free-plan closure deletes everything after 90 days. Nothing in AWS is the only copy: the code recreates
   the buckets, and results can be recomputed.
 
+## Trade-offs
+| Chosen | Rejected | What we give up | Revisit when |
+|---|---|---|---|
+| Keyless sign-in (`aws login`) | IAM user access keys; IAM Identity Center | Identity Center is the team-grade choice; `aws login` was enough for one person | Anyone else gets access |
+| Two stacks, S3 state with native locking | One stack with local state; DynamoDB locking (deprecated since Terraform 1.11) | If bootstrap's local state is lost, `apply` would create a second bucket; rebuild with `terraform import` | [NEEDS VERIFICATION] |
+| No customer-managed KMS key, no access logging, no versioning on results | KMS (bills per request); a second logging bucket; versioning | Scanner findings accepted | Anyone else gets access |
+
 ## Alternatives considered
 - **Access keys for an IAM user:** the simplest, and the leak the exam warns about. Rejected.
 - **IAM Identity Center (`aws sso login`):** the team-grade choice; more setup than one person needs while
