@@ -2,3 +2,6 @@
 # 100 columns: at 88, ruff format kept wrapping annotations with trailing comments
 # into "x: (\n  float  # comment\n)" blocks.
 line-length = 100
+
+# CI and scripts/check.sh run Python 3.11; flag 3.12-only syntax (PEP 701 f-strings) locally.
+target-version = "py311"
