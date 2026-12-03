@@ -372,8 +372,8 @@ recovering a dead worker: live on 2026-11-29 (Colab run above).
 2. **Next** opens the most urgent item; its reason is shown in the queue (conflict, neighbour changed, stale, low
    confidence, not reviewed). Borders: drag the sliders (snap to the tick marks of shot cuts and game events),
    `,` and `.` step the video one frame, "Set start here" / "Set end here" put the border at the video's time (a browser extension with
-   video shortcuts can steal `,` and `.`: turn it off for 127.0.0.1), "Play from saved start/end" plays 3 s from the saved
-   border's frame and stops back on it. **Looks right** confirms both;
+   video shortcuts can steal `,` and `.`: turn it off for 127.0.0.1), "Go to saved start/end" moves the video to the saved
+   border's frame (it does not start or stop playback). **Looks right** confirms both;
    **Save** records what moved. Card: fix the fields, **Accept as is** or **Save**.
 3. Every decision is a row in `<footage folder>\review\corrections.db`; **History** shows them and can revert one.
    Nothing is ever deleted.
