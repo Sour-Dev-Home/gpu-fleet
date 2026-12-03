@@ -262,6 +262,26 @@ def test_a_scene_with_a_manifest_but_no_record_is_reported_not_enqueued(monkeypa
     assert not stale.exists()
 
 
+def test_a_hand_cut_scene_that_was_never_enqueued_is_skipped_by_name(monkeypatch, data, capsys):
+    """A drill scene with a hand-cut manifest (old header) and no record must not stop the chapter,
+    and its files are left alone."""
+    hand = data / "ch1-s006"
+    hand.mkdir()
+    (hand / "manifest.tsv").write_text("shot\tstart\tlength\n001\t1.000\t2.000\n", encoding="utf-8")
+    kept = put(data, "001-1.json", b"{}", scene="ch1-s006")
+    assert fetch(monkeypatch, data, FakeS3()) == 0
+    out = capsys.readouterr()
+    assert "ch1-s006: skipped (not a fleet-segment manifest)" in out.out
+    assert "ch1-s007: 0 done, 3 pending" in out.out
+    assert kept.read_bytes() == b"{}"
+
+
+def test_an_enqueued_scene_with_a_broken_manifest_names_the_scene(monkeypatch, data, capsys):
+    (data / "ch1-s007" / "manifest.tsv").write_text("shot\tstart\n", encoding="utf-8")
+    assert fetch(monkeypatch, data, FakeS3()) == 2
+    assert "fleet-results: ch1-s007: " in capsys.readouterr().err
+
+
 @pytest.mark.parametrize(
     ("patch", "file", "kind"),
     [

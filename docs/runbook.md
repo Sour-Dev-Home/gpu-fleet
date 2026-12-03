@@ -466,6 +466,8 @@ description on this machine. Everything below writes only into the footage folde
      that is a link is reported `not fetched`.
    - A scene with `manifest.tsv` but no `pass1-jobs.json` prints `<scene>: not enqueued`. That is a normal pending
      state (exit 0): run step 2 for it.
+   - A scene never enqueued whose manifest isn't in the `fleet-segment shots` format (a hand-cut drill scene)
+     prints `<scene>: skipped (not a fleet-segment manifest)`; its files are left alone.
 - **Check:** `fleet-segment:` errors exit 2 (a fixable input, including a file problem: the message is one sentence).
   `fleet-results` exits 0 (pending and not enqueued are fine), 1 (a mismatch, a link, or S3 refused: a 403 asks
   whether your login is in the bucket's data-plane allow list), 2 (usage, no `pass1-jobs.json` in the whole chapter,

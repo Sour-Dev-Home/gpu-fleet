@@ -290,7 +290,16 @@ def main(argv: list[str] | None = None, env: dict[str, str] | None = None) -> in
             raise CredentialsMissing from None
         for folder in folders:
             enqueued = (folder / JOB_RECORD).is_file()
-            c = fetch_scene(client, bucket, folder)  # without a record: no GET, stale files removed
+            try:
+                c = fetch_scene(
+                    client, bucket, folder
+                )  # without a record: no GET, stale files removed
+            except ValueError as e:
+                if enqueued:  # an enqueued scene whose manifest or record broke: name it, stop
+                    raise ValueError(f"{folder.name}: {e}") from None
+                # never enqueued, e.g. a hand-cut drill manifest: skip it whole, touch nothing
+                print(f"{folder.name}: skipped (not a fleet-segment manifest)")
+                continue
             for problem in c.problems:
                 print(f"fleet-results: {folder.name} {problem}", file=sys.stderr)
             failed += c.mismatched + len(c.problems) + c.refused
