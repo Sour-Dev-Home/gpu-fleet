@@ -52,8 +52,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"wrote {len(paths)} file(s)")
         for path in paths:
             print(f"  {path}")
-        scenes = sum(1 for path in paths if path.name == "borders.confirmed.json")
-        print(f"{scenes} scene file(s)" if scenes != 1 else "1 scene file")
+        chapters = sum(1 for path in paths if path.name == "borders.confirmed.json")
+        print(f"{chapters} chapter border file(s), {len(paths) - chapters} card file(s)")
         return 0
 
     import uvicorn

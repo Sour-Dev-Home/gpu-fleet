@@ -56,7 +56,7 @@ def test_cli_import_and_export(tmp_path, capsys):
     assert cli.main(["export", "--data", str(tmp_path)]) == 0
     out = json.loads((tmp_path / "ch1" / "borders.confirmed.json").read_text(encoding="utf-8"))
     assert out["scenes"][0]["end"] == 841.583
-    assert "1 scene" in capsys.readouterr().out
+    assert "1 chapter border file(s), 0 card file(s)" in capsys.readouterr().out
 
 
 def test_serve_refuses_a_missing_data_folder(tmp_path, capsys):
@@ -103,3 +103,18 @@ def test_serve_starts_uvicorn_on_loopback_with_a_fresh_token(data, monkeypatch, 
         assert kw["host"] == "127.0.0.1" and url.startswith(f"http://127.0.0.1:{kw['port']}/")
     assert urls[0].split("t=")[1] != urls[1].split("t=")[1]
     assert opened == []
+
+
+def test_export_skips_a_scene_in_conflict(data, store):
+    scenes = load_scenes(data)
+    sha = {s.scene: s.sha256 for s in scenes}
+    store.add("ch1-s002", "border.start", "confirm", 10.0, based_on=sha["ch1-s002"])
+    store.add("ch1-s002", "border.end", "confirm", 30.0, based_on=sha["ch1-s002"])
+    store.add("ch1-s003", "border.start", "confirm", 30.0, based_on=sha["ch1-s003"])
+    store.add("ch1-s003", "border.end", "confirm", 50.0, based_on=sha["ch1-s003"])
+    # Moving s002's end past s003's start makes s003 the conflicted scene (the older correction).
+    store.add("ch1-s002", "border.end", "set", 32.0, based_on=sha["ch1-s002"])
+    export(data, store)
+    borders = json.loads((data / "ch1" / "borders.confirmed.json").read_text(encoding="utf-8"))
+    assert [s["scene"] for s in borders["scenes"]] == ["ch1-s002"]
+    assert borders["scenes"][0]["end"] == 32.0

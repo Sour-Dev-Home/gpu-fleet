@@ -2537,8 +2537,7 @@ Expected: `pre-commit: ok` and a line `review: N passed` with no failures, plus 
 2. `uv run --project review fleet-review serve --data D:\fleet-footage`. Expect the queue page: "Nothing to
    review" (both scenes confirmed).
 3. The maintainer opens `/scene/ch1-s001`, drags the end slider, presses **Save**, then restarts the app.
-   Expect after restart: ch1-s002 in the queue with "neighbour changed: ch1-s001 border.end moved ..." (if the end
-   moved past s002's start it is a conflict instead), and the slider position kept.
+   Expect after restart: the slider position kept, the queue still empty (ch1-s002 is confirmed and does not overlap, so it stays out of the queue, spec section 3), and History lists the `set` row.
 4. The maintainer reverts that correction in **History**. Expect the queue empty again.
 5. `fleet-review export --data D:\fleet-footage`. Expect `ch1\borders.confirmed.json` with ch1-s001 273.0-436.0
    and ch1-s002 779.333-841.583.

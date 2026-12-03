@@ -377,5 +377,5 @@ recovering a dead worker: live on 2026-11-29 (Colab run above).
    Nothing is ever deleted.
 4. For the pipeline: `uv run --project review fleet-review export --data <footage folder>` writes
    `<chapter>\borders.confirmed.json` and `<scene>\card.json`.
-5. First use on a chapter cut before the segmenter existed: `fleet-review import-manifests --data <footage folder>
+5. First use on a chapter cut before the segmenter existed: `uv run --project review fleet-review import-manifests --data <footage folder>
    --chapter ch1 --source <longplay file> --confirmed`.

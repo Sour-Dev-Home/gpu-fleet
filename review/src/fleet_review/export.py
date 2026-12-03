@@ -34,6 +34,7 @@ def export(data: Path, store: Store) -> list[Path]:
             if v.borders.chapter == chapter
             and v.reviewed
             and not v.stale
+            and v.conflict is None
             and v.borders.kind == "evt"
         ]
         out = data / chapter / "borders.confirmed.json"
@@ -56,7 +57,7 @@ def export(data: Path, store: Store) -> list[Path]:
         if d is None:
             continue
         cs = card_state(v, d, store)
-        if cs.reviewed and not cs.blocked:
+        if cs.reviewed and not cs.blocked and v.conflict is None:
             out = data / name / "card.json"
             _write_atomic(out, json.dumps(cs.card, indent=1, ensure_ascii=False))
             written.append(out)
