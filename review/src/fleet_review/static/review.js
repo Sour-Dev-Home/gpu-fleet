@@ -1,7 +1,9 @@
 // fleet-review's browser side: sliders over the preview, frame steps, and calls to the JSON API.
 // Writes are same-origin POSTs; the HttpOnly cookie carries the token (security.py).
 "use strict";
-const FRAME = 1 / 30;
+const FPS = 60; // the Metaphor longplay and its previews are 60 fps (ffprobe, 2026-12-03)
+const FRAME = 1 / FPS;
+const frameOf = sec => Math.round(sec * FPS); // a source frame number from source seconds
 
 async function post(url, body) {
   const r = await fetch(url, {method: "POST", headers: {"content-type": "application/json"},
@@ -16,7 +18,6 @@ function borders() {
   const from = +sec.dataset.from, to = +sec.dataset.to, ticks = JSON.parse(sec.dataset.ticks);
   const video = document.getElementById("video");
   const sliders = {start: document.getElementById("start"), end: document.getElementById("end")};
-  let active = "start";
   for (const [name, el] of Object.entries(sliders)) {
     Object.assign(el, {min: from, max: to, step: 0.001, value: sec.dataset[name]});
     el.addEventListener("input", () => {
@@ -25,7 +26,7 @@ function borders() {
           .reduce((a, b) => Math.abs(b - el.value) < Math.abs(a - el.value) ? b : a);
         if (Math.abs(near - el.value) < (to - from) / 200) el.value = near;
       }
-      active = name; show(); video.currentTime = el.value - from;
+      show(); video.currentTime = el.value - from;
     });
   }
   const box = document.getElementById("ticks");
@@ -37,20 +38,44 @@ function borders() {
     box.appendChild(d);
   }
   function show() {
-    for (const n of ["start", "end"])
-      document.getElementById(n + "-label").textContent = (+sliders[n].value).toFixed(3) + " s";
+    for (const n of ["start", "end"]) {
+      const t = +sliders[n].value;
+      document.getElementById(n + "-label").textContent = `frame ${frameOf(t)} (${t.toFixed(3)} s)`;
+    }
   }
+  const playhead = document.getElementById("playhead");
+  const showPlayhead = () => {
+    const t = from + video.currentTime;
+    playhead.textContent = `frame ${frameOf(t)} · ${t.toFixed(3)} s`;
+  };
+  for (const ev of ["timeupdate", "seeked", "loadedmetadata"]) video.addEventListener(ev, showPlayhead);
   document.querySelectorAll("[data-play]").forEach(b => b.addEventListener("click", () => {
     const at = +sliders[b.dataset.play].value - from;
     video.currentTime = Math.max(0, at - 3); video.play();
     setTimeout(() => video.pause(), 6000);
   }));
-  document.addEventListener("keydown", e => {
-    if (e.target.tagName === "TEXTAREA" || (e.key !== "," && e.key !== ".")) return;
-    const el = sliders[active];
-    el.value = (+el.value + (e.key === "." ? FRAME : -FRAME)).toFixed(3);
-    show(); video.pause(); video.currentTime = el.value - from;
-  });
+  // A border takes the video's current time (in source seconds), clamped to the window.
+  const setHere = name => {
+    const t = Math.min(to, Math.max(from, from + video.currentTime));
+    sliders[name].value = t.toFixed(3);
+    show();
+  };
+  document.querySelectorAll("[data-set]").forEach(b =>
+    b.addEventListener("click", () => setHere(b.dataset.set)));
+  // `,`/`.` step the video one frame from where it is, like an editor; `[`/`]` set a border there.
+  // Capture phase: runs before a focused <video> or range slider can consume the key.
+  window.addEventListener("keydown", e => {
+    if (e.target.tagName === "TEXTAREA" || e.target.tagName === "INPUT" && e.target.type === "text") return;
+    if (e.key === "," || e.key === ".") {
+      e.preventDefault();
+      video.pause();
+      const t = video.currentTime + (e.key === "." ? FRAME : -FRAME);
+      video.currentTime = Math.min(to - from, Math.max(0, t));
+    } else if (e.key === "[" || e.key === "]") {
+      e.preventDefault();
+      setHere(e.key === "[" ? "start" : "end");
+    }
+  }, true);
   const status = document.getElementById("status");
   const send = action => post(`/api/scene/${sec.dataset.scene}/borders`,
                               {action, start: +sliders.start.value, end: +sliders.end.value})

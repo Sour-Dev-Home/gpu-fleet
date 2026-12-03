@@ -1,10 +1,26 @@
 """Server-rendered HTML (spec section 3). Every value from a file or the database goes through esc()."""
 
+import hashlib
 import json
+from functools import cache
 from html import escape as esc
+from importlib import resources
 
 from .state import CardState, QueueItem, SceneView
 from .store import Correction
+
+
+@cache
+def script() -> str:
+    return (
+        resources.files("fleet_review").joinpath("static", "review.js").read_text(encoding="utf-8")
+    )
+
+
+def script_url() -> str:
+    """The script's URL carries its content hash, so a changed script is never served from cache."""
+    return "/static/review.js?v=" + hashlib.sha256(script().encode()).hexdigest()[:12]
+
 
 WINDOW = 30.0
 WIDE = 50.0
@@ -22,7 +38,7 @@ def _page(title: str, body: str) -> str:
     return (
         f"<!doctype html><html><head><meta charset=utf-8><title>{esc(title)}</title>{STYLE}</head>"
         f"<body><p><a href='/'>Queue</a> · <a href='/next'>Next</a></p>{body}"
-        f"<script src='/static/review.js'></script></body></html>"
+        f"<script src='{script_url()}'></script></body></html>"
     )
 
 
@@ -63,13 +79,18 @@ def scene_page(view: SceneView, card: CardState | None, widen: bool) -> str:
         f"<h2>Borders · {esc(s.scene)} ({esc(s.event)})</h2>{''.join(notes)}"
         f"<p class=reason>start: {esc(view.start.origin)} · end: {esc(view.end.origin)} · "
         f"confidence {esc(s.confidence)}</p>"
+        f"<p><b id=playhead>frame -</b></p>"
         f"<video id=video controls preload=auto "
         f"src='/media/{esc(s.scene)}/preview?from={lo:.3f}&to={hi:.3f}'></video>"
         f"<div class=ticks id=ticks></div>"
         f"<div class=row>Start <input type=range id=start> <span id=start-label></span>"
-        f"<button data-play=start>Play around start</button></div>"
+        f"<button data-play=start>Play around start</button>"
+        f"<button data-set=start>Set start here [</button></div>"
         f"<div class=row>End <input type=range id=end> <span id=end-label></span>"
-        f"<button data-play=end>Play around end</button></div>"
+        f"<button data-play=end>Play around end</button>"
+        f"<button data-set=end>Set end here ]</button></div>"
+        f"<p class=reason>Keys: <kbd>,</kbd> <kbd>.</kbd> step the video one frame; "
+        f"<kbd>[</kbd> <kbd>]</kbd> set start / end to the video's time.</p>"
         f"<div class=row><label><input type=checkbox id=snap checked> Snap to ticks</label>"
         f"<a href='/scene/{esc(s.scene)}?widen=1'>Widen to ±{WIDE:.0f} s</a></div>"
         f"<div class=row><button id=confirm>Looks right</button><button id=save>Save</button>"

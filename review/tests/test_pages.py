@@ -35,6 +35,20 @@ def test_scene_page_carries_the_slider_data(data, store):
         assert needle in html, needle
 
 
+def test_scene_page_offers_set_border_to_video_time(data, store):
+    # `,`/`.` step the video; `[`/`]` (or these buttons) set a border to the video's time.
+    v = scene_views(load_scenes(data), store)["ch1-s002"]
+    html = scene_page(v, None, False)
+    for needle in [
+        "data-set=start",
+        "data-set=end",
+        "Set start here [",
+        "Set end here ]",
+        "id=playhead",
+    ]:
+        assert needle in html, needle
+
+
 def test_history_page_escapes_and_offers_revert(store):
     c = store.add("ch1-s002", "border.end", "set", 41.5, reason="<b>early</b>")
     html = history_page("ch1-s002", [c])

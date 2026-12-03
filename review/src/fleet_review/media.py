@@ -36,7 +36,8 @@ class Media:
         if not (0 <= start < end and end - start <= MAX_PREVIEW_SECONDS):
             raise ValueError(f"bad preview window {start}-{end}")
         return self._cached(
-            f"preview|{source_sha}|{start:.3f}|{end:.3f}",
+            # v2: a keyframe every 30 frames (0.5 s at 60 fps) so one-frame steps seek quickly.
+            f"preview-v2|{source_sha}|{start:.3f}|{end:.3f}",
             ".mp4",
             [
                 "ffmpeg",
@@ -55,6 +56,10 @@ class Media:
                 "veryfast",
                 "-crf",
                 "23",
+                "-g",
+                "30",
+                "-keyint_min",
+                "30",
                 "-c:a",
                 "aac",
                 "-movflags",

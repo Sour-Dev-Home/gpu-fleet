@@ -152,6 +152,17 @@ def test_script_is_served(client):
     assert r.status_code == 200 and "function borders" in r.text
 
 
+def test_script_url_changes_with_the_script_and_is_not_cached(client):
+    # A restart with a new review.js must never leave the browser running the old one.
+    page = client.get("/scene/ch1-s002").text
+    import re
+
+    m = re.search(r"/static/review\.js\?v=([0-9a-f]{12})", page)
+    assert m, "script URL carries a content version"
+    r = client.get(f"/static/review.js?v={m.group(1)}")
+    assert r.status_code == 200 and r.headers["cache-control"] == "no-cache"
+
+
 @pytest.mark.parametrize("t", ["nan", "inf", "-inf", "-1"])
 def test_frame_refuses_bad_times(client, calls, t):
     r = client.get(f"/media/ch1-s002/frame?t={t}")

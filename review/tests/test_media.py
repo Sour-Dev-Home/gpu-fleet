@@ -28,6 +28,14 @@ def test_preview_is_cut_once_and_cached(tmp_path):
     )  # a different window is a different file
 
 
+def test_preview_has_a_keyframe_every_half_second(tmp_path):
+    # Frame steps seek; the browser decodes from the previous keyframe, so keyframes must be dense.
+    calls = []
+    Media(tmp_path, run=fake(calls)).preview(tmp_path / "src.mkv", "abc", 10.0, 20.5)
+    argv = calls[0]
+    assert argv[argv.index("-g") + 1] == "30" and argv[argv.index("-keyint_min") + 1] == "30"
+
+
 def test_bad_windows_are_refused(tmp_path):
     m = Media(tmp_path, run=fake([]))
     for start, end in [(-1.0, 5.0), (5.0, 5.0), (0.0, 601.0)]:

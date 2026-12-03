@@ -1,7 +1,6 @@
 """The FastAPI app (spec sections 2 and 3). Files are re-read on each request: they are small, and the pipeline may
 rewrite them while the app runs."""
 
-from importlib import resources
 from math import isfinite
 from pathlib import Path
 
@@ -116,12 +115,9 @@ def create_app(
 
     @app.get("/static/review.js")
     def script():
-        js = (
-            resources.files("fleet_review")
-            .joinpath("static", "review.js")
-            .read_text(encoding="utf-8")
+        return Response(
+            pages.script(), media_type="text/javascript", headers={"Cache-Control": "no-cache"}
         )
-        return Response(js, media_type="text/javascript")
 
     @app.post("/api/scene/{scene}/borders")
     def save_borders(scene: str, body: dict):
