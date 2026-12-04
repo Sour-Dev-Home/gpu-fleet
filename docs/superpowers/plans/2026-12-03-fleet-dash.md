@@ -39,7 +39,7 @@ and tooling (`review/src/fleet_review/static/review.css`, `review/src/fleet_revi
   `fleet-dash snapshot (<batch> | --from-json PATH | --demo) -o DIR [--label NAME=TEXT]... [--title T] [--caption C]
   [--no-anonymize] [--force]`; `fleet-dash demo [--port N] [--no-browser]`.
 - The local server binds `127.0.0.1` only and prints `fleet-dash: http://127.0.0.1:<port>/?t=<key>`; every request
-  without the key (then its cookie `dash_key`) gets 403. The browser talks only to that server.
+  without the key (then its cookie `dash_key_<port>`) gets 403. The browser talks only to that server.
 - Polling: the server polls the broker every 5 s (`POLL_SECONDS = 5.0`); the page polls `/data` every 5 s
   (`POLL_MS = 5000`). The replay lasts 15 s (`REPLAY_MS = 15000`). The `aria-live` region speaks at most once a
   minute (`ANNOUNCE_MS = 60000`).

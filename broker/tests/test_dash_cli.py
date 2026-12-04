@@ -160,7 +160,7 @@ def test_serve_keeps_the_token_and_url_out_of_the_browser(monkeypatch, broker):
     )
     key = started["url"].split("?t=", 1)[1]
     with TestClient(started["app"], base_url="http://127.0.0.1:8799") as c:
-        c.cookies.set(server.COOKIE, key)
+        c.cookies.set(server.cookie_name(8799), key)
         r = c.get("/data")
     assert r.status_code == 200 and r.json()["view"]["total"] == 24
     assert VTOKEN not in r.text and "broker.example.test" not in r.text

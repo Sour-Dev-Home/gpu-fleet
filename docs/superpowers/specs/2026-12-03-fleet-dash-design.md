@@ -139,3 +139,5 @@ repository (the maintainer, or the portfolio-updater agent, copies the snapshot 
 12. A poll fetches the batch answer and the timeline as a pair; a half-failed poll keeps the previous pair.
 13. The live headline numbers are computed in Python (tested and mutation-checked); the replay's running counters
     are computed in JavaScript from the same view.
+14. The key cookie is named `dash_key_<port>`, not a fixed name: browsers share cookies across ports on one
+    host, so a second instance would overwrite the first one's key and lock it out.

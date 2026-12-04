@@ -17,7 +17,6 @@ from . import page, view
 from .poller import Poller
 
 HOST = "127.0.0.1"
-COOKIE = "dash_key"  # not fleet-review's name: cookies are shared across ports on one host
 CSP = (
     "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; "
     "connect-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
@@ -28,6 +27,12 @@ HEADERS = {
     "X-Content-Type-Options": "nosniff",
     "Referrer-Policy": "no-referrer",
 }
+
+
+def cookie_name(port: int) -> str:
+    """Cookies are shared across ports on one host, so each instance gets its own name; a second
+    fleet-dash would otherwise overwrite the first one's key."""
+    return f"dash_key_{port}"
 
 
 def _same(a: str, b: str) -> bool:
@@ -49,6 +54,7 @@ def create_app(
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
     hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
     origins = {f"http://{h}" for h in hosts}
+    cookie = cookie_name(port)
 
     @app.middleware("http")
     async def guard(request: Request, call_next):
@@ -61,9 +67,9 @@ def create_app(
             if not _same(request.query_params["t"], key):
                 return PlainTextResponse("wrong key", status_code=403)
             response = RedirectResponse("/", status_code=303)  # drops the key from the address bar
-            response.set_cookie(COOKIE, key, httponly=True, samesite="strict", path="/")
+            response.set_cookie(cookie, key, httponly=True, samesite="strict", path="/")
             return response
-        if not _same(request.cookies.get(COOKIE, ""), key):
+        if not _same(request.cookies.get(cookie, ""), key):
             return PlainTextResponse("open the address fleet-dash printed", status_code=403)
         response = await call_next(request)
         response.headers.update(HEADERS)
