@@ -428,9 +428,10 @@ recovering a dead worker: live on 2026-11-29 (Colab run above).
    - **Start a draft** writes `<scene>/pass2-draft.json` from the scene's shots (`manifest.tsv`) and `lines.json`.
      Edits to `pass2.json` go to the corrections log; the file itself is never written.
    - **Save speech rate** writes `<data>/review/speech-rate.json`; **Save T** writes `snap_t` to
-     `<data>/review/pass2-config.json`.
+     `<data>/review/pass2-config.json`. Pass 2 reads `speech-rate.json` and `pass2-config.json` on its next run.
+     Delete `speech-rate.json` to go back to the provisional rate (`fallback_cps`, 15 characters a second), or
+     `pass2-config.json` to go back to the package defaults (T = 1.0 s).
    - Speaker names come from the chapter's `names.json` (pass 2's names page) only; without it no names are said.
-     Pass 2 reads both on its next run. Delete either file to go back to the provisional numbers.
    - **Copy settings** copies the switch values and the measured rate, for the Metaphor session.
    - Box close times are estimates (the next line's start), so window-close cuts are the worst case.
 

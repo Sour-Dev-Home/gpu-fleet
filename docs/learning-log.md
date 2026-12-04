@@ -701,7 +701,8 @@ re-runs pass 2's join in the browser; a measured speech rate.
 - The recording has no box close times, so the room states its estimate on the page rather than hiding it.
 
 **Numbers:**
-- Tests in `review/`: 289 passed; Node rule tests: 27; the listen check: 75 checks in 71 s; mutants caught: 25 of
-  27 (3 of them only after a test was strengthened; the 2 survivors were a weak mutant and an equivalent one).
+- Tests in `review/`: 296 passed; Node rule tests: 27; the listen check: ALL PASS, 88 checks in 83 s; mutants
+  caught: 51 of 54 in the task reports' mutation lists (4 of them only after a test was strengthened or a check
+  slowed down; the 3 survivors were a weak mutant and two equivalent ones).
 - Measured speech rate with the maintainer's voice: not measured yet.
 - Cost: $0.

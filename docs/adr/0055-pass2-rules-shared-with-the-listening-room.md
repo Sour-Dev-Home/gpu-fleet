@@ -56,6 +56,8 @@ gaps between the two specs and the code.
   - The room's join assigns a shot by time order. The golden files pin only cases both copies must agree on, except
     `join-evt-table-order.json`, which records the room's time-order reading for pass 2 to confirm or overturn.
   - The join's time-order check includes lines that own no shots, so pass 2's copy must do the same.
+  - The time-order check compares neighbouring table rows. Any line out of time order makes some neighbouring pair
+    descend, so the join-low flag is always raised, but its reasons may not name every out-of-order pair.
   - The script-run check counts runs across script line ends: the script is one word stream, so a 6-word run may
     span two script lines. The word split removes the straight apostrophe and the curly ones (U+2018, U+2019) so they
     join their word, and Unicode letters stay in the word. The golden cases `validate-script-run-across-lines.json`,
