@@ -28,7 +28,7 @@ WORKER = textwrap.dedent(
     from fleet_worker.cli import Stopper
     s = Stopper()
     s.install()
-    print("ready", flush=True)
+    print(f"ready at {time.monotonic():.3f}", flush=True)
     s.sleep(20)  # idle: the worker's backoff wait between empty polls
     # time.monotonic() is one system-wide clock on Windows, so the sender's "send C at" line is comparable.
     print(f"stopping at {time.monotonic():.3f}", flush=True)
@@ -130,7 +130,12 @@ def test_one_ctrl_c_is_seen_at_once_and_the_window_keeps_showing_the_worker(tmp_
     # Measured from when Ctrl+C was actually sent, not from the worker's start, so a slow runner's startup
     # does not count. Waking on the signal takes about 1 s (Stopper.sleep polls); the old single wait woke
     # on its 20 s timeout, ~16 s after the signal. 8 s separates the two with room for a loaded runner.
-    assert float(stopping.rsplit(" ", 1)[1]) - sent < 8
+    stopped_at = float(stopping.rsplit(" ", 1)[1])
+    assert stopped_at - sent < 8
+    # And the wait itself ended before its 20 s timeout: if the sender saw "ready" late on a loaded runner, the
+    # check above alone would let the old bug through.
+    slept_from = float(next(l for l in log if l.startswith("shown: ready at ")).rsplit(" ", 1)[1])
+    assert stopped_at - slept_from < 19.5
     assert "shown: finished the shot" in log  # PowerShell stayed in its read loop
     assert log[-2:] == ["read loop ended", "exit 0"]
 
