@@ -3,6 +3,7 @@ comes from a saved timeline or the invented demo."""
 
 import json
 import re
+import socket
 from pathlib import Path
 
 import pytest
@@ -164,6 +165,30 @@ def test_serve_keeps_the_token_and_url_out_of_the_browser(monkeypatch, broker):
         r = c.get("/data")
     assert r.status_code == 200 and r.json()["view"]["total"] == 24
     assert VTOKEN not in r.text and "broker.example.test" not in r.text
+
+
+def test_a_port_in_use_exits_2_before_any_address_is_printed(monkeypatch, broker, capsys):
+    called = []
+    monkeypatch.setattr(cli, "_serve", lambda *a, **k: called.append(a))
+    monkeypatch.setattr(cli.webbrowser, "open", lambda url: called.append(url))
+    holder = socket.socket()
+    try:
+        holder.bind(("127.0.0.1", 0))
+        holder.listen()
+        port = holder.getsockname()[1]
+        assert cli.main(["serve", "demo-batch", "--port", str(port)], env=ENV) == 2
+    finally:
+        holder.close()
+    captured = capsys.readouterr()
+    assert f"fleet-dash: port {port} is in use or invalid" in captured.err
+    assert "?t=" not in captured.out and not called
+
+
+@pytest.mark.parametrize("port", ["70000", "-1"])
+def test_an_invalid_port_exits_2_without_a_traceback(monkeypatch, port, capsys):
+    monkeypatch.setattr(cli, "_serve", lambda *a, **k: pytest.fail("must not serve"))
+    assert cli.main(["demo", "--no-browser", "--port", port], env={}) == 2
+    assert f"fleet-dash: port {port} is in use or invalid" in capsys.readouterr().err
 
 
 def test_demo_serves_invented_data(monkeypatch):

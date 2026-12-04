@@ -28,10 +28,16 @@ from .poller import Poller
 from .server import HOST, create_app
 
 
-def _free_port() -> int:
-    with socket.socket() as s:
-        s.bind((HOST, 0))
-        return s.getsockname()[1]
+def _bind(port: int) -> socket.socket:
+    """Bind 127.0.0.1:port now (0 = any free port) and keep the socket, so a busy or invalid port
+    fails before any address is printed and no other program can take a port we only looked up."""
+    sock = socket.socket()
+    try:
+        sock.bind((HOST, port))
+    except BaseException:
+        sock.close()
+        raise
+    return sock
 
 
 def inside_repo(path: Path) -> bool:
@@ -42,7 +48,7 @@ def inside_repo(path: Path) -> bool:
 
 
 def _serve(
-    app, poller: Poller, port: int, url: str, open_browser: bool
+    app, poller: Poller, sock: socket.socket, url: str, open_browser: bool
 ) -> None:  # replaced in tests
     import uvicorn
 
@@ -54,7 +60,7 @@ def _serve(
     if open_browser:
         webbrowser.open(url)
     try:
-        uvicorn.run(app, host=HOST, port=port, log_level="warning")
+        uvicorn.Server(uvicorn.Config(app, log_level="warning")).run(sockets=[sock])
     finally:
         stop.set()
 
@@ -121,18 +127,32 @@ def main(argv: list[str] | None = None, env: dict[str, str] | None = None) -> in
         except ValueError as e:  # messages here never contain the token
             return fail(str(e))
         poller = Poller(batch, lambda path: progress.fetch(base_url, token, path, allow_http))
-    poller.poll_once()
-    error = poller.latest()[3]
-    if error:
+    try:
+        sock = _bind(args.port)
+    except (OSError, OverflowError):
+        return fail(f"port {args.port} is in use or invalid")
+    try:
+        poller.poll_once()
+        error = poller.latest()[3]
+        if error:
+            print(
+                f"fleet-dash: first poll: {error.replace('_', ' ')}; the page keeps trying",
+                file=sys.stderr,
+            )
+    except BaseException:
+        sock.close()
+        raise
+    try:
+        port = sock.getsockname()[1]
+        key = secrets.token_urlsafe(32)
+        url = f"http://{HOST}:{port}/?t={key}"
         print(
-            f"fleet-dash: first poll: {error.replace('_', ' ')}; the page keeps trying",
-            file=sys.stderr,
+            f"fleet-dash: {url}\n(Ctrl+C stops it; the address works only for this run)",
+            flush=True,
         )
-    port = args.port or _free_port()
-    key = secrets.token_urlsafe(32)
-    url = f"http://{HOST}:{port}/?t={key}"
-    print(f"fleet-dash: {url}\n(Ctrl+C stops it; the address works only for this run)", flush=True)
-    _serve(create_app(poller, key, port, labels=labels), poller, port, url, not args.no_browser)
+        _serve(create_app(poller, key, port, labels=labels), poller, sock, url, not args.no_browser)
+    finally:
+        sock.close()
     return 0
 
 
