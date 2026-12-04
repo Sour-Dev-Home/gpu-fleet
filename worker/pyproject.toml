@@ -1,6 +1,6 @@
 [project]
 name = "fleet-worker"
-version = "0.0.8"
+version = "0.0.9"
 description = "Fleet worker: leases jobs from the broker, runs them, uploads content-addressed results"
 readme = "README.md"
 license = "GPL-3.0-or-later"
@@ -28,6 +28,7 @@ pass1 = [
 
 [project.scripts]
 fleet-worker = "fleet_worker.cli:entry"
+fleet-pass2 = "fleet_worker.pass2.cli:entry"
 
 [dependency-groups]
 dev = ["fleet-worker[otel,pass1]", "pytest>=8"]

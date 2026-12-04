@@ -1,0 +1,265 @@
+"""fleet-pass2: pass 2 v2 on the maintainer's backends (ADR 0067). Subcommands:
+  spike check-bundle FILE...            a hand-built bundle against schemas/pass2-bundle-v2.json
+  spike run --bundles DIR --out DIR --model NAME [--ollama-url URL]
+  spike bible --inputs DIR --out DIR --model NAME [--ollama-url URL]
+  spike seal --runs DIR --bundles DIR --models SMALL LARGE --out DIR
+  spike tally --key FILE --scores FILE --incumbent NAME
+  bible --data DIR --chapter ID --table DIR [--ollama-url URL] [--reference PATH]   (Task 5)
+  run --data DIR --chapter ID --table DIR [--scene ID ...] [--ollama-url URL]       (Task 8)
+derived text goes only to the --ollama-url given; never print model text to the console or a log."""
+
+import argparse
+import csv
+import json
+import os
+import random
+import secrets
+import sys
+from pathlib import Path
+
+import httpx
+
+from ..loop import JobFailed
+from ..ollama import validate_doc
+from ..packaged import load_schema
+from . import bible, config, llm, spike
+
+REFERENCE_REFUSED = (
+    "fleet-pass2: --reference is refused: the bible reads game data only, never an external plot reference "
+    "(ADR 0067, 'Game data only', maintainer 2026-12-04)"
+)
+
+
+def _client(url: str) -> httpx.Client:
+    return httpx.Client(base_url=url, timeout=httpx.Timeout(10.0, read=600.0))
+
+
+def _read(path: Path):
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def _write(path: Path, doc) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(json.dumps(doc, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def _tag(model: str) -> str:
+    """The folder a model's runs live in: its name with the tag colon made filesystem-safe."""
+    return model.replace(":", "_")
+
+
+def _check_bundle(a) -> int:
+    bad = 0
+    for f in a.files:
+        problems = validate_doc(_read(Path(f)), load_schema("pass2-bundle-v2"))
+        for p in problems:
+            print(f"{Path(f).name}: {p}")
+        bad += bool(problems)
+    return 1 if bad else 0
+
+
+def _answer(client, model: str, version: str, payload: dict) -> tuple[dict, dict]:
+    """One answer with one repair; returns (answer or {}, record of codes and numbers, never text)."""
+    schema = load_schema(version)
+    rec = {
+        "seconds": 0.0,
+        "prompt_tokens": None,
+        "schema_problems_first": 0,
+        "schema_problems_after": None,
+    }
+    reply = llm.ask(client, model, version, payload)
+    rec["seconds"] += reply.seconds
+    rec["prompt_tokens"] = reply.prompt_tokens
+    try:
+        doc = json.loads(reply.text)
+        problems = validate_doc(doc, schema)
+    except ValueError:
+        doc, problems = None, ["$: not valid JSON"]
+    rec["schema_problems_first"] = len(problems)
+    if problems:
+        reply = llm.ask(
+            client,
+            model,
+            version,
+            payload,
+            note="your previous output was invalid: " + "; ".join(problems[:5]),
+        )
+        rec["seconds"] += reply.seconds
+        try:
+            doc = json.loads(reply.text)
+            problems = validate_doc(doc, schema)
+        except ValueError:
+            doc, problems = None, ["$: not valid JSON"]
+        rec["schema_problems_after"] = len(problems)
+    return (doc if not problems else {}), rec
+
+
+def _spike_run(a) -> int:
+    client = _client(a.ollama_url)
+    digest = llm.served_digest(client, a.model)
+    cfg = config.defaults()
+    cps = config.speech_cps(None, cfg)
+    for f in sorted(Path(a.bundles).glob("*.bundle.json")):
+        scene = f.name.removesuffix(".bundle.json")
+        bundle = _read(f)
+        try:
+            answer, rec = _answer(client, a.model, "pass2-v2", bundle)
+        except JobFailed as e:
+            print(f"{scene}: failed ({e.reason}: {e.detail})")
+            continue
+        rec.update(llm.loaded_vram(client, a.model))
+        rec["code_metrics"] = spike.code_metrics(bundle, answer, cfg, cps)
+        _write(
+            Path(a.out) / _tag(a.model) / f"{scene}.json",
+            {
+                "model": a.model,
+                "model_digest": digest,
+                "scene": scene,
+                "answer": answer,
+                "record": rec,
+            },
+        )
+        print(
+            f"{scene}: {rec['seconds']:.1f} s, schema problems {rec['schema_problems_first']} then "
+            f"{rec['schema_problems_after']}"
+        )
+    return 0
+
+
+def _spike_bible(a) -> int:
+    """Rolling bible over hand-built per-scene inputs ({order, scene, shots, dialogue, speakers}), in order."""
+    client = _client(a.ollama_url)
+    digest = llm.served_digest(client, a.model)
+    entities: list[dict] = []
+    for f in sorted(Path(a.inputs).glob("*.bible-input.json"), key=lambda p: _read(p)["order"]):
+        doc = _read(f)
+        refs = bible.refs_of(doc["shots"])
+        payload = {
+            "refs": refs,
+            "shots": doc["shots"],
+            "dialogue": doc["dialogue"],
+            "bible": [{k: e[k] for k in ("id", "kind", "label", "full")} for e in entities],
+            "speakers": sorted(doc["speakers"]),
+        }
+        answer, rec = _answer(client, a.model, "bible-v1", payload)
+        try:
+            entities = bible.merge_answer(entities, doc["scene"], refs, answer, doc["speakers"])
+        except bible.BibleError as e:
+            print(
+                f"{doc['scene']}: bible answer rejected: {sorted({p['code'] for p in e.problems})}"
+            )
+        print(f"{doc['scene']}: {rec['seconds']:.1f} s, {len(entities)} entities so far")
+    _write(
+        Path(a.out) / f"bible.{_tag(a.model)}.json",
+        {"schema": "bible-v1", "model": a.model, "model_digest": digest, "entities": entities},
+    )
+    return 0
+
+
+def _clips(data: Path, scene: str, out: Path) -> dict[int, str]:
+    """shot -> its first piece's clip, relative to the sheet (manifest.tsv, ADR 0052), so file:// can play it."""
+    path = data / scene / "manifest.tsv"
+    if not path.is_file():
+        return {}
+    with path.open(encoding="utf-8", newline="") as f:
+        rows = sorted(
+            csv.DictReader(f, delimiter="\t"), key=lambda r: (int(r["shot"]), int(r["piece"]))
+        )
+    found: dict[int, str] = {}
+    for r in rows:
+        found.setdefault(
+            int(r["shot"]), os.path.relpath(data / scene / r["file"], out).replace(os.sep, "/")
+        )
+    return found
+
+
+def _spike_seal(a) -> int:
+    small, large = a.models
+    tag = {m: _tag(m) for m in (small, large)}
+    bundles = {
+        f.name.removesuffix(".bundle.json"): _read(f) for f in Path(a.bundles).glob("*.bundle.json")
+    }
+    key = spike.seal(list(bundles), (small, large), random.Random(secrets.randbits(64)))
+    answers = {s: {side: _read(Path(a.runs) / tag[m] / f"{s}.json")["answer"] for side, m in key[s].items()}
+               for s in bundles}  # fmt: skip
+    clips = {s: _clips(a.data, s, Path(a.out)) if a.data else {} for s in bundles}
+    _write(Path(a.out) / "spike-key.json", key)
+    (Path(a.out) / "sheet.html").write_text(
+        spike.render_sheet(bundles, answers, clips), encoding="utf-8"
+    )
+    print(f"sealed {len(key)} scene(s); do not open spike-key.json until scores.json is saved")
+    return 0
+
+
+def _spike_tally(a) -> int:
+    totals = spike.tally(_read(Path(a.key)), _read(Path(a.scores)))
+    d = spike.decide(totals, a.incumbent)
+    for t in totals.values():
+        print(f"{t.model}: {t.entries} entries, {t.wrong} wrong, score {t.score}")
+    print(f"winner: {d.winner} ({d.why})")
+    return 0
+
+
+def _parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="fleet-pass2")
+    sub = p.add_subparsers(dest="cmd", required=True)
+    sp = sub.add_parser("spike").add_subparsers(dest="spike", required=True)
+    c = sp.add_parser("check-bundle")
+    c.add_argument("files", nargs="+")
+    for name in ("run", "bible"):
+        r = sp.add_parser(name)
+        r.add_argument("--bundles" if name == "run" else "--inputs", required=True)
+        r.add_argument("--out", required=True)
+        r.add_argument("--model", required=True)
+        r.add_argument("--ollama-url", default="http://127.0.0.1:11434")
+    s = sp.add_parser("seal")
+    s.add_argument("--runs", required=True)
+    s.add_argument("--bundles", required=True)
+    s.add_argument("--models", nargs=2, required=True, metavar=("INCUMBENT", "CHALLENGER"))
+    s.add_argument("--out", required=True)
+    s.add_argument(
+        "--data",
+        type=Path,
+        default=None,
+        help="footage folder: puts each shot's clip beside its entry",
+    )
+    t = sp.add_parser("tally")
+    t.add_argument("--key", required=True)
+    t.add_argument("--scores", required=True)
+    t.add_argument("--incumbent", required=True)
+    b = sub.add_parser("bible")
+    b.add_argument("--data", required=True, type=Path)
+    b.add_argument("--chapter", required=True)
+    b.add_argument("--table", required=True, type=Path)
+    b.add_argument("--ollama-url", default="http://127.0.0.1:11434")
+    b.add_argument(
+        "--reference",
+        type=Path,
+        default=None,
+        help="refused: the bible reads game data only (ADR 0067)",
+    )
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    a = _parser().parse_args(argv)
+    if a.cmd == "spike":
+        return {"check-bundle": _check_bundle, "run": _spike_run, "bible": _spike_bible, "seal": _spike_seal,
+                "tally": _spike_tally}[a.spike](a)  # fmt: skip
+    if a.cmd == "bible":
+        if a.reference is not None:
+            print(REFERENCE_REFUSED, file=sys.stderr)
+            return 2
+        return _bible(a)
+    return 2
+
+
+def _bible(a) -> int:  # Task 5 replaces this with the rolling step over the chapter's files
+    print("fleet-pass2 bible: built in Task 5", file=sys.stderr)
+    return 2
+
+
+def entry() -> None:
+    raise SystemExit(main())
