@@ -9,7 +9,6 @@
 # by hand) does NOT fail it; that is the IAM-change alert's job. The switch has its own emails (budget, IAM change).
 
 locals {
-  broker_host = var.broker_image == null ? null : trimprefix(google_cloud_run_v2_service.broker[0].uri, "https://")
   # The Monitoring service agent, the identity an OIDC_TOKEN uptime check signs as. It is the same agent that
   # killswitch.tf already uses (gcp-sa-monitoring-notification; the name is historical). Source: Tenable advisory
   # TRA-2026-05 (read 2026-12-03) names it as the uptime-check identity; Google's uptime-check page says only "an
@@ -39,6 +38,10 @@ resource "google_monitoring_uptime_check_config" "broker_health" {
   display_name = "fleet-broker /health"
   timeout      = "10s"
   period       = "300s"
+  checker_type = "STATIC_IP_CHECKERS"
+  # Log each failed probe (status, latency) to Cloud Logging, as the console check does: the first place to look when
+  # broker_down fires.
+  log_check_failures = true
 
   http_check {
     path           = "/health"
@@ -56,11 +59,17 @@ resource "google_monitoring_uptime_check_config" "broker_health" {
     }
   }
 
+  # A Cloud Run resource, not a URL: Google allows service-agent (OIDC) auth only on Cloud Run checks and answers
+  # "not supported for arbitrary URLs" (400) for uptime_url. The labels are exactly what the console stores (read
+  # back with `gcloud monitoring uptime list-configs`, 2026-12-04); labels force a replacement, so keep all five.
   monitored_resource {
-    type = "uptime_url"
+    type = "cloud_run_revision"
     labels = {
-      project_id = var.project_id
-      host       = local.broker_host
+      project_id         = var.project_id
+      service_name       = google_cloud_run_v2_service.broker[0].name
+      location           = google_cloud_run_v2_service.broker[0].location
+      revision_name      = ""
+      configuration_name = ""
     }
   }
 
@@ -77,7 +86,7 @@ resource "google_monitoring_alert_policy" "broker_down" {
     display_name = "uptime check failing for 10 minutes"
 
     condition_threshold {
-      filter          = "metric.type = \"monitoring.googleapis.com/uptime_check/check_passed\" AND metric.labels.check_id = \"${google_monitoring_uptime_check_config.broker_health[0].uptime_check_id}\" AND resource.type = \"uptime_url\""
+      filter          = "metric.type = \"monitoring.googleapis.com/uptime_check/check_passed\" AND metric.labels.check_id = \"${google_monitoring_uptime_check_config.broker_health[0].uptime_check_id}\""
       comparison      = "COMPARISON_GT"
       threshold_value = 1 # failed checks counted across the check's regions
       duration        = "600s"
@@ -86,7 +95,7 @@ resource "google_monitoring_alert_policy" "broker_down" {
         alignment_period     = "600s" # longer than the 300s check period (Google's recipe), so a window always has a result
         per_series_aligner   = "ALIGN_NEXT_OLDER"
         cross_series_reducer = "REDUCE_COUNT_FALSE"
-        group_by_fields      = ["resource.label.host"]
+        group_by_fields      = ["metric.labels.check_id"] # one series per check, whatever resource type it carries
       }
     }
   }
