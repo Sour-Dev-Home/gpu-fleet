@@ -273,8 +273,11 @@ files gain the v2 shape.
   run near 8B speed. [NEEDS VERIFICATION: the Ollama tag name, that its card lists no `thinking`, its ~19 GB Q4 size,
   tokens per second on an L4 and on a T4 with CPU offload.] Fallback if no 24 GB GPU is available: `gemma3:12b`
   (fits a 16 GB T4) [NEEDS VERIFICATION: size, no `thinking`].
-- **Where:** the maintainer's own Colab (`colab2`) or a Google Cloud GPU on the credits (an L4 needs the quota still
-  pending), never the PC (ADR 0063). Bundles are copied to the runtime's `/tmp` and deleted after, as clips are
+- **Where:** the 8B arm and the bible on the maintainer's laptop (RTX 4070 laptop GPU, 8 GB; a maintainer-owned
+  machine, so `derived` data may go there; it ran 20 of chapter 1's 21 pass 1 pieces, docs/learning-log.md:666-684);
+  the 30B arm on the maintainer's own Colab (`colab2`) or a Google Cloud GPU on the credits (an L4 needs the quota
+  still pending), since about 19 GB does not fit 8 GB [NEEDS VERIFICATION: whether CPU offload on the laptop is
+  usable for an MoE with ~3B active parameters]. Never the PC (ADR 0063). Bundles are copied to the runtime's `/tmp` and deleted after, as clips are
   (ADR 0039:78). Code is the same `fleet-pass2 run --ollama-url`.
 - **Scenes:** 2-3 reference scenes: one `evt` with references to things on screen and a choice if one exists, one
   movie, one with a long silent stretch if available. Both contestants also build the bible for those scenes' chapter
@@ -349,11 +352,14 @@ Mutation check with `scripts/mutate.py` on rules 6.1-6.7 once built.
 
 ## 14. Open questions (each with a recommendation)
 
+Answered by the maintainer 2026-12-04: "yes to all" below, adding that the laptop contributes compute too (pass 2
+and the bible run on the laptop when the chosen model fits its 8 GB, otherwise on Colab).
+
 1. **Where do choice points come from?** The table format has no choice field (`docs/script-table.md:13-19`).
    Recommend: an optional `choice` field written by the exporter from the game's event data; until then the
    maintainer marks choice lines in the chapter view, and `choice-unknown` keeps unmarked chapters in the queue.
 2. **Where does pass 2 run after the spike?** v1 said the PC (2026-12-03 spec:32-33); ADR 0063 keeps the PC for
-   other work. Recommend: the same Colab path as the spike, started by hand per chapter, until the broker can sign
+   other work. Decided: the laptop when the chosen model fits its 8 GB, else the Colab path as the spike, started by hand per chapter, until the broker can sign
    `derived` links; the PC only when the maintainer says so.
 3. **`silent_min` and `silent_shot_min`?** Recommend: start at 6.0 s and 2.0 s and tune them on the reference scenes
    in the room, as T was.
