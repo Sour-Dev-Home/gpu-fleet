@@ -671,3 +671,14 @@ def test_a_stalled_label_has_a_solid_backing_in_the_bar_colour(run):
     assert kids.index("labelbg") < kids.index("barlabel")
     css = tree(svg).find("s:style", NS).text
     assert ".stalled .labelbg{fill:var(--stall-bg)}" in css
+
+
+def test_parse_labels():
+    assert timeline.parse_labels(["pc=Maintainer PC", "a=b=c"]) == {
+        "pc": "Maintainer PC",
+        "a": "b=c",
+    }
+    assert timeline.parse_labels([]) == {}
+    for bad in ("nolabel", "=text", "name="):
+        with pytest.raises(ValueError, match="--label wants NAME=TEXT"):
+            timeline.parse_labels([bad])
