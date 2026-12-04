@@ -17,9 +17,11 @@ Secret Manager (`fleet-admin-token`, read by Cloud Run).
   SHA-256 and if-none-match, 1–100 items) and `POST /results/download-urls` (each job's state, and a GET URL only
   for done jobs; `sign: false` for polling). Pending comes from the broker's job state, not S3.
 - **IAM:** the broker role gains `s3:PutObject` on `inputs/open/*` and `inputs/footage/*`; nothing else.
-  Two IAM Deny statements enforce what the app signs: a `PutObject` under `inputs/*` or `results/*` without
-  `If-None-Match` is refused (the bucket is unversioned, so an overwrite is unrecoverable), and so is any non-STANDARD
-  storage class. `scripts/probe-presign.py` checks both after apply.
+  Two statements in the results bucket policy enforce what the app signs: a `PutObject` under `inputs/*` or
+  `results/*` without `If-None-Match` is refused (the bucket is unversioned, so an overwrite is unrecoverable), and so
+  is any non-STANDARD storage class; the bucket policy refuses unconditional and non-STANDARD writes for everyone.
+  `fleet-enqueue` therefore sends `If-None-Match: *` and treats a 412 as "already there".
+  `scripts/probe-presign.py` checks both after apply.
 - **`--via-broker`** on `fleet-enqueue` and `fleet-results fetch`; the AWS-login modes stay.
 - **fleet-review reads the admin token from Secret Manager per run** with the maintainer's gcloud login and passes it
   only to the child process. It is never logged, written or sent to the browser.
@@ -46,6 +48,7 @@ Secret Manager (`fleet-admin-token`, read by Cloud Run).
 | Job state from the admin route | Give the admin token the viewer role for `/batches` | A second way to read progress | The two progress shapes drift |
 | No rate limit on the admin routes | A per-token request or byte cap | One call can sign up to 100 x 200 MB uploads; budgets only alert, they do not stop spend. Accepted: the admin token can already enqueue jobs | The admin token is shared with anyone else |
 | `inputs/open/` never expires | A lifecycle rule on open inputs (footage expires after 14 days) | Open inputs accumulate and are billed forever | Open inputs pass a few GB |
+| Bucket policy refuses unconditional and non-STANDARD writes for everyone | A Deny in the broker role's policy only | The maintainer's own uploads are conditional too: `fleet-enqueue` sends `If-None-Match: *`, and re-enqueuing a footage clip no longer rewrites it, so its 14-day expiry clock is not restarted | A legitimate flow needs an overwrite (then a new key or a scoped exception) |
 | Subprocesses of the existing CLIs | New in-process code paths | Process start-up per step (about a second) and parsing printed counts | A step needs live per-item progress |
 | A job-type contract with pass 1 as its first adapter | A pass-1-only panel, enqueue and fetch | About half a day of generality now, and a preset layer between pass 1's names and the generic ones | Never: pass 2 is next |
 | Job types registered in code | Job types fully in `runner.json` | A new type needs a code change and review | Never: config that names programs to run is a code-execution path |

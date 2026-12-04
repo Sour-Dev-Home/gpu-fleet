@@ -154,10 +154,14 @@ def _upload_one(
     try:
         if isinstance(body, Path):
             with body.open("rb") as handle:
-                client.put_object(Bucket=bucket, Key=key, Body=handle)
+                client.put_object(Bucket=bucket, Key=key, Body=handle, IfNoneMatch="*")
         else:
-            client.put_object(Bucket=bucket, Key=key, Body=body)
+            client.put_object(Bucket=bucket, Key=key, Body=body, IfNoneMatch="*")
     except Exception as e:  # noqa: BLE001
+        # The bucket policy refuses an unconditional PutObject (ADR 0069), so every PUT carries
+        # If-None-Match: *. 412 (or a 409 race) means the key exists: same as the HEAD-found case.
+        if _s3_error(e) in (("412", "PreconditionFailed"), ("409", "ConditionalRequestConflict")):
+            return 0
         raise UploadFailed(_failure("PUT", what, i, e)) from None
     return 1
 
@@ -284,9 +288,9 @@ def manifest_jobs(
 
 def upload_files(client, bucket: str, files: list[InputFile], data_class: str) -> int:
     """Like upload_inputs, for real files: each at s3.input_key(data_class, its hash). Every file is
-    PUT, even when the object exists: footage inputs expire 14 days after they were written (ADR
-    0039), and a skipped upload would leave the old clock running under the new job. Returns how
-    many were uploaded (all of them); UploadFailed on any error."""
+    PUT without a HEAD first; since ADR 0069 the PUT is conditional, so an existing object answers 412
+    and is not rewritten (its 14-day footage clock, ADR 0039, is no longer restarted by a re-enqueue).
+    Returns how many were newly uploaded; UploadFailed on any other error."""
     from . import s3
 
     return sum(

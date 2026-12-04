@@ -177,6 +177,61 @@ data "aws_iam_policy_document" "tls_only" {
       }
     }
   }
+
+  # ADR 0069: the bucket is unversioned, so an overwrite is unrecoverable. AWS documents enforcing
+  # s3:if-none-match in a BUCKET policy ("Enforce conditional writes", S3 user guide). Every principal,
+  # presigned URLs included (evaluated as their signer), so the maintainer's own uploads are conditional too.
+  # Null "true" = the header is absent.
+  dynamic "statement" {
+    for_each = var.require_conditional_standard_writes ? [1] : []
+    content {
+      sid     = "DenyUnconditionalWrites"
+      effect  = "Deny"
+      actions = ["s3:PutObject"]
+      resources = [
+        "${aws_s3_bucket.this.arn}/inputs/*",
+        "${aws_s3_bucket.this.arn}/results/*",
+      ]
+      principals {
+        type        = "*"
+        identifiers = ["*"]
+      }
+      condition {
+        test     = "Null"
+        variable = "s3:if-none-match"
+        values   = ["true"]
+      }
+    }
+  }
+
+  # Lifecycle rules (14-day footage expiry) and the cost model assume STANDARD. An allow-list: deny when the
+  # class header is present AND not STANDARD (the two conditions are ANDed). An absent header is STANDARD.
+  dynamic "statement" {
+    for_each = var.require_conditional_standard_writes ? [1] : []
+    content {
+      sid     = "DenyNonStandardStorageClass"
+      effect  = "Deny"
+      actions = ["s3:PutObject"]
+      resources = [
+        "${aws_s3_bucket.this.arn}/inputs/*",
+        "${aws_s3_bucket.this.arn}/results/*",
+      ]
+      principals {
+        type        = "*"
+        identifiers = ["*"]
+      }
+      condition {
+        test     = "Null"
+        variable = "s3:x-amz-storage-class"
+        values   = ["false"]
+      }
+      condition {
+        test     = "StringNotEquals"
+        variable = "s3:x-amz-storage-class"
+        values   = ["STANDARD"]
+      }
+    }
+  }
 }
 
 resource "aws_s3_bucket_policy" "this" {

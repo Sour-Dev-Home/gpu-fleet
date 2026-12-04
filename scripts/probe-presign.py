@@ -12,6 +12,8 @@ bucket, with your own login (no keys are stored anywhere). From the repo root:
 broker role and the admin role (`admin_principal_arn`, Q94) touch objects, so the login above must be that admin
 role: from any other principal the control upload gets 403 and the probe exits 2. It uses the broker's
 own signing code, writes only under results/probe/<random>/ and deletes everything it wrote.
+After `terraform apply` the maintainer runs it with `aws login --profile fleet`: the bucket policy's refusals of an
+unconditional PUT and of a GLACIER PUT (ADR 0069) cover every principal, so that login is checked too.
 
 Prints one line per question and exits 0 if all are enforced, 1 if any is not, 2 if the
 control upload failed (the probe itself is broken: fix that first, the other answers mean nothing).
@@ -30,10 +32,10 @@ QUESTIONS = {
     "wrong_length": "a body longer than the signed length is refused",
     "wrong_checksum": "a body whose SHA-256 differs from the signed one is refused",
     "overwrite": "a second PUT to an existing key is refused (If-None-Match: *)",
-    # IAM (broker_role.tf Deny statements). Only meaningful when the login is the broker role itself: the
-    # admin role is not subject to its Deny, so run these two with the broker's credentials.
-    "no_if_none_match": "a PUT without If-None-Match to a fresh key is refused (IAM Deny)",
-    "glacier": "a PUT with x-amz-storage-class GLACIER is refused (IAM Deny)",
+    # Bucket policy (private-bucket module, ADR 0069). It denies every principal, so the maintainer's own
+    # login (`aws login --profile fleet`, run after apply) is enough to check both.
+    "no_if_none_match": "a PUT without If-None-Match to a fresh key is refused (bucket policy)",
+    "glacier": "a PUT with x-amz-storage-class GLACIER is refused (bucket policy)",
 }
 
 

@@ -228,6 +228,41 @@ def test_an_input_that_already_exists_is_not_uploaded_again(monkeypatch, capsys)
     assert "1/2 inputs uploaded" in capsys.readouterr().out
 
 
+def _precondition(status: int, code: str):
+    return ClientError(
+        {"Error": {"Code": code}, "ResponseMetadata": {"HTTPStatusCode": status}}, "PutObject"
+    )
+
+
+def test_every_put_sends_if_none_match(monkeypatch):
+    # The bucket policy refuses an unconditional PutObject for everyone, the maintainer's login included.
+    seen = []
+
+    class Recording(_FakeS3):
+        def put_object(self, Bucket, Key, Body, **kw):
+            seen.append(kw)
+            super().put_object(Bucket, Key, Body, **kw)
+
+    env = _setup(monkeypatch, Recording([]))
+    assert main(["--demo", "2", "--data-class", "open", "--upload-inputs", "b"], env=env) == 0
+    assert seen == [{"IfNoneMatch": "*"}] * 2
+
+
+@pytest.mark.parametrize(
+    "status,code", [(412, "PreconditionFailed"), (409, "ConditionalRequestConflict")]
+)
+def test_a_precondition_failure_on_put_counts_as_already_there(monkeypatch, capsys, status, code):
+    class Raced(_FakeS3):
+        def put_object(self, Bucket, Key, Body, **kw):
+            super().put_object(Bucket, Key, Body, **kw)
+            if Key == _key(0):
+                raise _precondition(status, code)
+
+    env = _setup(monkeypatch, Raced([]))
+    assert main(["--demo", "2", "--data-class", "open", "--upload-inputs", "b"], env=env) == 0
+    assert "1/2 inputs uploaded" in capsys.readouterr().out
+
+
 def test_a_failed_upload_registers_no_job(monkeypatch, capsys):
     log = []
     env = _setup(monkeypatch, _FakeS3(log, fail_on=_key(1)))

@@ -87,37 +87,8 @@ data "aws_iam_policy_document" "broker_permissions" {
     ]
   }
 
-  # The bucket is unversioned, so an overwrite is unrecoverable. The app signs If-None-Match: * into every
-  # URL; this makes IAM refuse a PutObject without it (condition key s3:if-none-match, S3 user guide,
-  # "Enforce conditional writes"). A Deny beats the Allow above. Null "true" = the header is absent.
-  statement {
-    sid       = "OnlyConditionalWrites"
-    effect    = "Deny"
-    actions   = ["s3:PutObject"]
-    resources = ["${module.results.arn}/inputs/*", "${module.results.arn}/results/*"]
-    condition {
-      test     = "Null"
-      variable = "s3:if-none-match"
-      values   = ["true"]
-    }
-  }
-
-  # Lifecycle rules (14-day footage expiry) and the cost model assume STANDARD. A positive list, not
-  # StringNotEqualsIfExists: that is true for an absent key, which would deny the broker's own PUTs (no header).
-  statement {
-    sid       = "OnlyStandardStorageClass"
-    effect    = "Deny"
-    actions   = ["s3:PutObject"]
-    resources = ["${module.results.arn}/inputs/*", "${module.results.arn}/results/*"]
-    condition {
-      test     = "StringEquals"
-      variable = "s3:x-amz-storage-class"
-      values = [
-        "STANDARD_IA", "ONEZONE_IA", "INTELLIGENT_TIERING", "GLACIER", "GLACIER_IR",
-        "DEEP_ARCHIVE", "REDUCED_REDUNDANCY", "EXPRESS_ONEZONE",
-      ]
-    }
-  }
+  # The refusal of unconditional and non-STANDARD writes lives in the results BUCKET policy (the bucket
+  # module, require_conditional_standard_writes), where AWS documents it, and covers every principal.
 }
 
 resource "aws_iam_role_policy" "broker" {
