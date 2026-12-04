@@ -134,10 +134,10 @@ function listenPanel(room) {
   // a typed row's label: its place in the history (seq), its type, and where it is anchored
   function typedLabel(e) {
     const box = el("div", "entry-label");
-    box.appendChild(el("strong", "", `${e.seq}. ${e.type}`));
+    box.appendChild(el("strong", "", e.event !== undefined ? `${e.seq}. ${e.type}, line ${e.order}` : `${e.seq}. ${e.type}`));
     const l = e.event !== undefined ? byKey.get(`${e.event}:${e.order}`) : null;
-    if (e.event !== undefined) {
-      box.appendChild(el("div", "dim", `line ${e.order}${l ? ` · ${P.clipOf(data, l.t).toFixed(2)} s${l.speaker ? ` · ${l.speaker}` : ""}` : ""}`));
+    if (l) { // as a v1 row: the box's time in clip seconds, then who speaks
+      box.appendChild(el("div", "dim", `${P.clipOf(data, l.t).toFixed(2)} s${l.speaker ? ` · ${l.speaker}` : ""}`));
     } else if (e.type === "silent") {
       const after = e.after ? `after line ${e.after.split(":").pop()}` : "before line 1";
       box.appendChild(el("div", "dim", `${e.at !== undefined ? `at ${e.at.toFixed(2)} s from the start` : after} · room ${Number(e.room).toFixed(1)} s`));

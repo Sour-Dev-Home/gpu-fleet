@@ -670,10 +670,11 @@ try {
       "document.getElementById('t-out').textContent !== '' && document.getElementById('save-t').disabled"),
       await b.js("document.getElementById('t-out').textContent"));
     await click(b, "#draft-create");
+    // a new draft is pass2-v2 (Task 13): the movie's skeleton is the card, two silent entries and the recap
     check("[panel] Start a draft says so and shows the draft's rows",
           await b.until("document.getElementById('toast').textContent === 'Draft started'", 5000)
           && await b.js("document.getElementById('draft-save') !== null"
-                        + " && document.querySelectorAll('.entry-row[data-key]').length === 3"), await toastText());
+                        + " && document.querySelectorAll('.entry-row[data-key]').length === 4"), await toastText());
   } finally {
     writeFileSync(draftFile, original);
   }

@@ -505,3 +505,13 @@ test("every static script of the room parses (a syntax error would only show in 
   for (const f of ["listen.js", "listen-panel.js", "listen-plan.js", "listen-strip.js"])
     assert.doesNotThrow(() => new vm.Script(readFileSync(join(STATIC, f), "utf8"), { filename: f }), f);
 });
+
+test("v1: speechOf's summary hold is exactly the event's own (the typed derivation never touches a v1 summary)", () => {
+  const said = [];
+  const q = { sw: SW_DEFAULT, entries: ENTRIES, byKey: new Map(EVT.lines.map(l => [LP.keyOf(l), l])), named: new Set(),
+    say: (...a) => said.push(a), cut() {} };
+  LP.speechOf({ at: 0, kind: "summary", key: "summary", hold: true }, q);
+  LP.speechOf({ at: 0, kind: "summary", key: "summary", hold: false }, q);
+  LP.speechOf({ at: 0, kind: "summary", key: "summary" }, q); // a movie's: no hold
+  assert.deepStrictEqual(plain(said.map(a => a[3])), [true, null, null]);
+});
