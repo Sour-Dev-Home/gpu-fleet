@@ -1,12 +1,17 @@
 """The chapter story bible (spec section 3, bible-v1): a rolling step, one call per scene in chapter order.
 The model matches refs to entities or proposes new ones; code checks the structure, assigns ids and records
-appearances. Text rules, files and the step itself are added in Task 5."""
+appearances; the text rules (bible_problems) and the rolling step (run_bible) follow."""
 
 import copy
+import hashlib
 import re
+from collections.abc import Callable
 
+from ..loop import JobFailed
 from ..ollama import validate_doc
 from ..packaged import load_schema
+from .bundle import Skip, canonical, scene_shots
+from .rules import box_text, guarded_names, key_of, names_in, scaffold_hits, script_runs, words
 
 KINDS = {"character": "char", "place": "place"}
 _ID = re.compile(r"(char|place)-(\d+)")
@@ -101,3 +106,113 @@ def merge_answer(
             }
         )
     return out
+
+
+def bible_problems(entities: list[dict], guarded: list[str], script: list[str], literals: list[str],
+                   cfg: dict) -> list[dict]:  # fmt: skip
+    """Spec section 3's text rules: label and full non-empty and within caps, no guarded name (names attach only
+    through speaker), no script run of script_run_words words, no scaffolding, labels unique (case-folded)."""
+    out, labels = [], set()
+    n = int(cfg["script_run_words"])
+    runs = script_runs(script, n)
+    for i, e in enumerate(entities):
+        for k, cap in (("label", cfg["bible_label_cap"]), ("full", cfg["bible_full_cap"])):
+            path, text = f"$.entities[{i}].{k}", e[k].strip()
+            if not text:
+                out.append(_p(path, "empty", f"{e['id']} {k} is empty"))
+                continue
+            if len(text) > cap:
+                out.append(
+                    _p(path, "cap", f"{e['id']} {k} is {len(text)} characters; the cap is {cap}")
+                )
+            if names_in(text, guarded):
+                out.append(_p(path, "name", f"{e['id']} {k} holds a name"))
+            w = words(text)
+            if any(tuple(w[j : j + n]) in runs for j in range(len(w) - n + 1)):
+                out.append(_p(path, "script-run", f"{e['id']} {k} repeats script words"))
+            if scaffold_hits(text, literals, []):
+                out.append(_p(path, "scaffold", f"{e['id']} {k} holds scaffolding"))
+        label = e["label"].strip().casefold()
+        if label and label in labels:
+            out.append(
+                _p(
+                    f"$.entities[{i}].label",
+                    "label-twice",
+                    f"{e['id']}: another entity has this label",
+                )
+            )
+        labels.add(label)
+    return out
+
+
+def scene_payload(ch, data, scene: str) -> tuple[dict, dict[str, int], dict[str, str]] | Skip:
+    """One call's input (spec section 3): shots with people and setting, refs numbered by code, the dialogue with
+    speaker ids (spk-NN, numbered in names.json order, valid for this call only) and the allowed speaker ids."""
+    s = next(x for x in ch.scenes if x["scene"] == scene)
+    shots = scene_shots(data, scene, s["start"])
+    if isinstance(shots, Skip):
+        return shots
+    speakers = {f"spk-{i:02d}": sp["speaker"] for i, sp in enumerate(ch.names, 1)}
+    ids = {v: k for k, v in speakers.items()}
+    order = [x["scene"] for x in ch.scenes]
+    rows = sorted((r for r in ch.rows if r["scene"] == s["event"]), key=lambda r: r["order"])
+    dialogue = [{"key": key_of(s["event"], r["order"]), "speaker": ids.get(r.get("speakerName")),
+                 "speaker_as_shown": box_text(ch.names, order, scene, r.get("speakerName"), r["order"]),
+                 "text": r.get("text") if isinstance(r.get("text"), str) else ""} for r in rows]  # fmt: skip
+    refs = refs_of(shots)
+    payload = {"refs": refs, "shots": [{k: x[k] for k in ("shot", "setting", "people")} for x in shots],
+               "dialogue": dialogue, "speakers": sorted(speakers)}  # fmt: skip
+    return payload, refs, speakers
+
+
+def run_bible(ch, data, ask_fn: Callable[[dict, str], dict], model: str, digest: str, cfg: dict,
+              skipped: list[str] | None = None) -> dict:  # fmt: skip
+    """The rolling bible over the chapter's scenes in time order. ask_fn(payload, note) -> the model's parsed answer
+    ({} when it was not valid JSON). One repair per scene; a scene that still breaks the rules stops the run
+    (BibleError). A scene whose model call fails (JobFailed, e.g. a timeout) is skipped and named in `skipped`
+    ("<scene>: <reason>"): the run keeps the entities so far. A scene without shots input also stops the run."""
+    entities: list[dict] = []
+    inputs = []
+    guarded = guarded_names(
+        [r["speakerName"] for r in ch.rows if isinstance(r.get("speakerName"), str)], ch.names
+    )
+    for s in ch.scenes:
+        got = scene_payload(ch, data, s["scene"])
+        if isinstance(got, Skip):
+            raise BibleError([_p("$", "input", f"{got.scene}: {got.reason}")])
+        payload, refs, speakers = got
+        inputs.append(payload)
+        script = [d["text"] for d in payload["dialogue"] if d["text"]]
+        literals = (
+            [d["key"] for d in payload["dialogue"]] + [s["event"], s["scene"]] + list(speakers)
+        )
+        note = ""
+        for attempt in (1, 2):
+            call = {
+                **payload,
+                "bible": [{k: e[k] for k in ("id", "kind", "label", "full")} for e in entities],
+            }
+            try:
+                answer = ask_fn(call, note)
+            except JobFailed as e:
+                if skipped is not None:
+                    skipped.append(f"{s['scene']}: {e.reason}")
+                break
+            try:
+                merged = merge_answer(entities, s["scene"], refs, answer, speakers)
+                problems = bible_problems(
+                    merged, guarded, script, literals + [x["id"] for x in merged], cfg
+                )
+            except BibleError as e:
+                problems = e.problems
+            if not problems:
+                entities = merged
+                break
+            note = "your previous output was invalid: " + "; ".join(
+                f"{p['path']} {p['code']}" for p in problems[:8]
+            )
+            if attempt == 2:
+                raise BibleError(problems)
+    return {"schema": "bible-v1", "chapter": ch.chapter,
+            "inputs_sha256": hashlib.sha256(canonical({"scenes": inputs, "reference": None})).hexdigest(),
+            "model": model, "model_digest": digest, "reference": None, "entities": entities}  # fmt: skip

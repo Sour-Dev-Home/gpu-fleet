@@ -277,6 +277,7 @@ def _parser() -> argparse.ArgumentParser:
     b.add_argument("--data", required=True, type=Path)
     b.add_argument("--chapter", required=True)
     b.add_argument("--table", required=True, type=Path)
+    b.add_argument("--model", required=True)
     b.add_argument("--ollama-url", default="http://127.0.0.1:11434")
     b.add_argument(
         "--reference",
@@ -304,9 +305,44 @@ def main(argv: list[str] | None = None) -> int:
     return 2
 
 
-def _bible(a) -> int:  # Task 5 replaces this with the rolling step over the chapter's files
-    print("fleet-pass2 bible: built in Task 5", file=sys.stderr)
-    return 2
+def _bible(a) -> int:
+    from .bundle import ChapterError, load_chapter
+    from .config import load_config
+
+    try:
+        ch = load_chapter(a.data, a.chapter, a.table, need_bible=False)
+    except ChapterError as e:
+        print(f"{a.chapter}: skipped: {e}", file=sys.stderr)
+        return 1
+    client = _client(a.ollama_url)
+    digest = llm.served_digest(client, a.model)
+
+    def ask(payload: dict, note: str) -> dict:
+        reply = llm.ask(client, a.model, "bible-v1", payload, note=note)
+        try:
+            return json.loads(reply.text)
+        except ValueError:
+            return {}
+
+    skipped: list[str] = []
+    try:
+        doc = bible.run_bible(
+            ch, a.data, ask, a.model, digest, load_config(a.data), skipped=skipped
+        )
+    except bible.BibleError as e:
+        print(
+            f"{a.chapter}: bible failed: {sorted({p['code'] for p in e.problems})}", file=sys.stderr
+        )
+        return 1
+    for line in (
+        skipped
+    ):  # the draft has no field for these: say them here, the maintainer re-runs or adds by hand
+        print(f"{line.split(': ', 1)[0]}: skipped, {line.split(': ', 1)[1]}", file=sys.stderr)
+    _write(a.data / a.chapter / "bible.draft.json", doc)
+    print(
+        f"{a.chapter}: {len(doc['entities'])} entities in bible.draft.json; confirm them in fleet-review"
+    )
+    return 0
 
 
 def entry() -> None:

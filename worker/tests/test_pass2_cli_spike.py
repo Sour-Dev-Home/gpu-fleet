@@ -67,6 +67,8 @@ def test_bible_reference_is_refused_by_decision(tmp_path, capsys):
                 "ch1",
                 "--table",
                 str(tmp_path),
+                "--model",
+                "m:1",
                 "--reference",
                 str(tmp_path / "wiki.txt"),
             ]
