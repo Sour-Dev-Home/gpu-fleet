@@ -1,0 +1,25 @@
+{
+  "config": {},
+  "cps": 15.0,
+  "kind": "evt",
+  "scene": {"start": 0.0, "end": 20.0},
+  "lines": [],
+  "unplaced": [],
+  "shots": [
+    {"shot": 1, "start": 0.0},
+    {"shot": 2, "start": 5.0},
+    {"shot": 3, "start": 12.0}
+  ],
+  "choices": [],
+  "boxes": null,
+  "expect": {
+    "entries": [
+      {"id": "orientation", "seq": 1, "type": "orientation", "importance": "essential", "shots": [1, 2, 3], "room": 20.0, "fits_chars": 292},
+      {"id": "silent:1", "seq": 2, "type": "silent", "shots": [1], "after": null, "offset": 0.0, "room": 5.0, "fits_chars": 67, "estimated": false},
+      {"id": "silent:2", "seq": 3, "type": "silent", "shots": [2], "after": null, "offset": 5.0, "room": 7.0, "fits_chars": 97, "estimated": false},
+      {"id": "silent:3", "seq": 4, "type": "silent", "shots": [3], "after": null, "offset": 12.0, "room": 8.0, "fits_chars": 112, "estimated": false}
+    ],
+    "flags": [],
+    "firstLineAt": null
+  }
+}
