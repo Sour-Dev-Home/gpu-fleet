@@ -47,9 +47,10 @@ resource "aws_iam_role" "broker" {
 }
 
 # Presigning is local, but a URL only works if its signer may do the operation. Nothing else: no
-# delete, no ACLs. Inputs are read-only for the broker; results are the only place it may write
-# through a URL. Classes: `open`, and `footage` since ADR 0043 (pass 1 on the maintainer's own workers;
-# the broker's clearance and token clearances decide who leases a footage job). `derived` stays out.
+# delete, no ACLs. Workers write results through URLs; the admin writes inputs through URLs (ADR 0069:
+# fleet-review and `fleet-enqueue --via-broker` need no AWS login). Classes: `open`, and `footage` since
+# ADR 0043 (pass 1 on the maintainer's own workers; the broker's clearance and token clearances decide who
+# leases a footage job). `derived` stays out.
 data "aws_iam_policy_document" "broker_permissions" {
   statement {
     sid     = "ReadInputsAndResults"
@@ -74,11 +75,16 @@ data "aws_iam_policy_document" "broker_permissions" {
     resources = [module.results.arn]
   }
 
+  # An input is keyed by its own SHA-256 and its URL is signed with If-None-Match (s3.py put_target), so no
+  # upload can replace another input; inputs/footage/ still expires after 14 days (the bucket's lifecycle).
   statement {
-    sid       = "WriteResults"
-    effect    = "Allow"
-    actions   = ["s3:PutObject"]
-    resources = ["${module.results.arn}/results/open/*", "${module.results.arn}/results/footage/*"]
+    sid     = "WriteResultsAndAdminInputs"
+    effect  = "Allow"
+    actions = ["s3:PutObject"]
+    resources = [
+      "${module.results.arn}/results/open/*", "${module.results.arn}/results/footage/*",
+      "${module.results.arn}/inputs/open/*", "${module.results.arn}/inputs/footage/*",
+    ]
   }
 }
 

@@ -99,7 +99,7 @@ def test_the_role_is_named_fleet_broker_and_lasts_an_hour():
     assert "data.aws_iam_policy_document.broker_trust.json" in role
 
 
-def test_the_permissions_are_exactly_get_on_inputs_and_results_and_put_on_results():
+def test_the_permissions_are_exactly_get_and_put_on_inputs_and_results():
     p = permissions()
     stmts = statements(p)
     assert len(stmts) == 3
@@ -124,7 +124,15 @@ def test_the_permissions_are_exactly_get_on_inputs_and_results_and_put_on_result
                 f"{arn}/results/footage/*",
             ),
         ),
-        (("s3:PutObject",), (f"{arn}/results/open/*", f"{arn}/results/footage/*")),
+        (
+            ("s3:PutObject",),
+            (
+                f"{arn}/results/open/*",
+                f"{arn}/results/footage/*",
+                f"{arn}/inputs/open/*",
+                f"{arn}/inputs/footage/*",
+            ),
+        ),
     }
 
 
@@ -136,9 +144,10 @@ def test_the_role_signs_open_and_footage_but_never_derived():
     allowed = {"inputs/open/*", "results/open/*", "inputs/footage/*", "results/footage/*"}
     found = set(re.findall(r'"\$\{module\.results\.arn\}/([^"]*)"', p))
     assert found == allowed, found
-    # footage is readable as an input but never writable there: inputs are uploaded by the maintainer
+    # ADR 0069: the admin's uploads go through broker-signed PUT URLs, so the role writes inputs/ too, for the
+    # same two classes only.
     put = next(s for s in statements(p) if "s3:PutObject" in s)
-    assert "inputs/" not in put
+    assert set(re.findall(r'"\$\{module\.results\.arn\}/([^"]*)"', put)) == allowed
 
 
 def test_list_bucket_is_on_the_bucket_itself_with_no_condition():
