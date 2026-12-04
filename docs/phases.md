@@ -22,4 +22,11 @@
       Ansible (ADR 0036)
 - [ ] 9. Progress view, then Metaphor #1013's real run through the fleet. 9a progress view (ADR 0038) and 9b pass 1
       footage jobs (ADR 0039) are deployed; next the chapter 1 trial, then 9c, the full run
+  Phase 9 close-out drills (procedures and "Last drilled" lines are in [runbook.md](runbook.md); decided 2026-12-04):
+  - [ ] Kill switch re-drill after 2026-12-25 (last drilled 2026-11-26, before the image and registry changes)
+  - [ ] Cloud SQL point-in-time restore into a scratch instance (never drilled)
+  - [ ] Admin token rotation, with the admin token pinned to a Secret Manager version like the registry (procedure
+        written; the pin itself is a later code change)
+  - [ ] Cloud Run rollback with `gcloud run services update-traffic` (never drilled)
+  - [ ] Terraform state backup: first run, and a restore into a scratch backend (never drilled; ADR 0062)
 - [ ] 10. Contributor mode: tokens, trust rules, docs; close the "before phase 10" items in docs/security.md

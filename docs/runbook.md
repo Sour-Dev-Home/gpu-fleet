@@ -27,6 +27,10 @@ minute or more, so do it when nobody depends on the broker). Also to restore aft
 `flood alert: public access removed`; an email arrives for the IAM change. "Removed" in the log is not "enforced at the
 edge": allow about 90 seconds more (ADR 0024). After the restore the edge answers the broker's `404` JSON on `/nope`.
 
+**Close-out drill (phase 9, decided 2026-12-04).**
+- [ ] Re-drill both paths **after 2026-12-25**: the Google welcome credit ends then, so the budget's numbers change, and
+      the 2026-11-26 drill predates the image and registry changes.
+
 **Last drilled.** Budget path: 2026-11-26, a real billing notification, passed (published 19:34:21 UTC, edge 403 at
 19:36:39, restored 19:41:21). Flood path: 2026-11-26, a fake incident, passed (edge 403 in about 90 s). Both in
 [ADR 0024](adr/0024-budget-kill-switch.md). Not re-run since later changes to the broker's image and registry.
@@ -179,8 +183,20 @@ removed.
 **Expected.** During the overlap both tokens work; afterwards only the new one does. Check stored secret bytes as in
 step 4 of the GCP README (`44 True`): a stray newline makes the broker reject its own workers.
 
+**Admin token pinned to a version (procedure; the pin is a later code change).** Today the admin token is read as
+`latest`, so adding a version changes what a new revision serves without any plan line. The worker registry is pinned
+(ADR 0045); do the same for `fleet-admin-token`, then rotation becomes a reviewed plan:
+1. Generate the new value in the vault (32 random bytes, no newline) and add it as a new version of `fleet-admin-token`
+   (stdin, as for the registry). Note the version number.
+2. Set the admin pin variable (to be added, like `worker_registry_version`) to that number in `scripts/tf-fleet.ps1`;
+   `tf plan "-out=tfplan"` must show only the pin and its new revision. Review (`infra-reviewer`), `tf apply tfplan`.
+3. Move the callers (`FLEET_ADMIN_TOKEN` in the vault, then each tool that uses it); check with an authenticated
+   admin call and `/lease` with the old value (401 once the old version is out).
+4. Disable the old version, wait one day, destroy it. Ship the one-line pin change in a PR the same day.
+Until the pin exists, use the `-previous` overlap above.
+
 **Last drilled.** Never against the live broker; the overlap logic is unit tested. Local rotation steps are in
-[secrets.md](secrets.md) and were not drilled either.
+[secrets.md](secrets.md) and were not drilled either. Admin token pinned to a version: never (pin not written yet).
 
 ## Cloud Run rollback
 
@@ -202,7 +218,89 @@ probe (the old image has no `/health`, the new one no `/healthz`); both change i
 
 **Expected.** `tf plan` shows only the image (and its revision); the smoke test passes.
 
+**Fast path: route traffic back to a previous revision (stop the bleeding first).** Only for a revision that still
+starts (see the PR #58 caveat above), and Terraform will undo it at the next apply, so follow it with the roll-forward:
+1. `gcloud run revisions list --service fleet-broker --region us-central1 --limit 5` and pick the last good one.
+2. `gcloud run services update-traffic fleet-broker --region us-central1 --to-revisions <good-revision>=100`
+3. Smoke test as above. Then do the roll-forward steps 1 to 4 so the state matches reality.
+4. Undo by `--to-latest`.
+Check first that the stack does not pin traffic (`tf plan` after step 2 should show the traffic block as the only drift).
+
+**Last drilled.** Never (neither the roll-forward nor the traffic path). Phase 9 close-out: drill the traffic path
+once on a harmless revision, and write the time to recover here.
+
+## Cloud SQL point-in-time restore (into a scratch instance)
+
+**When.** Never into the live instance first: a restore is drilled into a throwaway clone, and a real recovery clones
+too, then switches the broker over deliberately. Drill after a schema migration lands, and once before relying on it.
+
+**Steps.** The instance is `fleet` (backups daily, 7 retained, point-in-time recovery on, ADR 0021). Set the scratch
+name once in the shell and use only the variable below, so a typo cannot patch or delete `fleet`:
+`$scratch = 'fleet-scratch'`.
+1. Pick a time in the last few days, in UTC, after the WAL covers it
+   (`gcloud sql instances describe fleet --format="value(settings.backupConfiguration.transactionLogRetentionDays)"`).
+2. `gcloud sql instances clone fleet $scratch --point-in-time "<UTC time, RFC 3339>"`. This makes a new
+   instance; the live one is untouched. Takes about 10 to 20 minutes.
+3. Set a password for a scratch user with gcloud (never in a file), connect with the Cloud SQL Auth Proxy
+   (`connector_enforcement` is on, so a plain IP will not work) and compare row counts with the live database:
+   `select count(*) from jobs;` and the same for each table the migrations created (`\dt`). They should match to the
+   second you picked; check the latest `created_at` too.
+4. **Delete the scratch instance at once:** `gcloud sql instances delete $scratch`. It is not in Terraform state,
+   so nothing else will remove it. If the clone carries the API deletion protection flag, turn it off on the clone first
+   (`gcloud sql instances patch $scratch --no-deletion-protection`). [NEEDS VERIFICATION on the first drill]
+
+**Cost.** The clone is another db-f1-micro with 10 GB SSD: about $7.30/month, so $0.25/day, plus disk (about $1.70/month
+for 10 GB, $0.06/day). A one-hour drill is a few cents; forgetting it for a month is about $9. Set a calendar reminder
+for the delete.
+
+**Expected.** The clone starts, row counts match, the delete succeeds. Record the clone time and the instance's size.
+
 **Last drilled.** Never.
+
+## Back up the Terraform state
+
+**When.** Before every `apply` in a remote stack, and weekly until AWS is settled on the paid plan (ADR 0062). The
+state lives in an S3 bucket in the account whose free plan ends about late January 2027.
+
+**Steps.** `./scripts/backup-tf-state.ps1 -OutDir <folder outside the repo>` (or set `FLEET_STATE_BACKUP_DIR`). It runs
+`terraform state pull` (read-only) for each remote stack, encrypts the output with age to the public recipient in
+`.sops.yaml` (the private key is never touched), and writes `<stack>-<UTC timestamp>.tfstate.age`. It refuses a folder
+inside the repository and never writes a plaintext file. It prints the size and SHA-256 of each file: note them, and copy
+the folder to a second place (a USB drive or the cloud drive: the files are encrypted).
+
+**Not covered.** `infra/aws/bootstrap` keeps its state in a local file (it creates the state bucket, so it cannot
+use it) and is not backed up. Its few resources (the bucket and its settings) are recoverable by `terraform import`,
+so a lost file costs an hour, not data.
+
+**Restore (a last resort; drill it on a scratch backend first).** The script decrypts to a temp file outside any git
+working tree, runs `terraform state push`, and deletes the temp file. Bytes are copied raw, so non-ASCII values survive.
+1. Drill, in a scratch copy that cannot reach the live backend. Make a scratch folder outside the repo with
+   `<scratch>/infra/<stack>` and `<scratch>/infra/modules`: copy the stack's `.tf` files and `.terraform.lock.hcl`
+   but **not** its `.terraform/` folder (it still points at the live S3 backend), and copy `infra/modules/`
+   alongside (stacks such as `infra/aws/fleet` use `../modules/private-bucket`, so a lone copy will not init).
+   In the copy, delete the `backend "s3" { ... }` block (a local backend is then the default), then
+   `terraform -chdir=<copy> init`. (Alternative: keep the block and run `init -reconfigure -backend-config="bucket=<a
+   scratch bucket>" -backend-config="key=scratch.tfstate"`. Do not use `init -backend=false`: it keeps the saved
+   backend and does not write local state while a `backend` block remains.) **Gate: `terraform -chdir=<copy> state list`
+   must be empty before the push.** If it lists anything, stop: you are not on a scratch backend. Never the live backend.
+2. `./scripts/backup-tf-state.ps1 -Restore -File <file>.tfstate.age -Stack <the copy> -Identity <your age key file>`.
+   Then `terraform -chdir=<copy> state list` should list the stack's resources.
+3. **Never push to the live backend unless the live state is lost.** `state push` overwrites it, and Terraform refuses
+   a lower serial or different lineage unless forced (do not force it without reading why). If it is lost, run the
+   same command with `-Stack` pointing at the real stack folder (initialised against the live backend), then `plan`:
+   it should show no changes.
+
+**Expected.** One line per stack with a size in the tens of KB.
+
+**Last drilled.** Never (script written 2026-12-04, tests use stand-ins for terraform and age).
+
+## Dated reminders
+
+| Date | What |
+|---|---|
+| 2026-12-25 | The Google welcome credit ends: re-drill the kill switch (above), check the GCP budget numbers |
+| 2027-01-15 | AWS decision deadline: upgrade in early January per [ADR 0062](adr/0062-keep-aws-on-the-paid-plan.md) |
+| about 2027-02-24 | Grafana tokens expire (90 days): GCP README "Rotating the Grafana tokens" |
 
 ## Reading live image digests before an apply
 
