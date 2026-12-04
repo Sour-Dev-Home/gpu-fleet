@@ -29,26 +29,19 @@ function Fail([int]$Code, [string]$Message) {
   exit $Code
 }
 
-# Pure: no scheduler, no filesystem. Everything that varies is escaped for XML.
+Import-Module (Join-Path $PSScriptRoot 'ScheduledTaskXml.psm1') -Force
+
+# Pure: no scheduler, no filesystem. The shared builder (ScheduledTaskXml.psm1) escapes everything that varies.
 function New-BackupTaskXml([string]$Shell, [string]$ScriptPath, [string]$DataPath, [string]$DayName, [datetime]$Time) {
-  $esc = { param($s) [System.Security.SecurityElement]::Escape($s) }
-  $arguments = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$ScriptPath`" -Target all -Data `"$DataPath`""
   $start = (Get-Date -Year 2026 -Month 1 -Day 1 -Hour $Time.Hour -Minute $Time.Minute -Second 0 -Format 's')
-  @"
-<?xml version="1.0" encoding="UTF-16"?>
-<Task version="1.4" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
-  <RegistrationInfo><Description>Weekly restic backup of the review work (gpu-fleet ADR 0060)</Description></RegistrationInfo>
-  <Triggers>
+  $trigger = @"
     <CalendarTrigger>
       <StartBoundary>$start</StartBoundary>
       <Enabled>true</Enabled>
       <ScheduleByWeek><WeeksInterval>1</WeeksInterval><DaysOfWeek><$DayName /></DaysOfWeek></ScheduleByWeek>
     </CalendarTrigger>
-  </Triggers>
-  <Principals>
-    <Principal id="Author"><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal>
-  </Principals>
-  <Settings>
+"@
+  $settings = @"
     <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
     <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
     <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
@@ -56,15 +49,11 @@ function New-BackupTaskXml([string]$Shell, [string]$ScriptPath, [string]$DataPat
     <RunOnlyIfNetworkAvailable>true</RunOnlyIfNetworkAvailable>
     <ExecutionTimeLimit>PT2H</ExecutionTimeLimit>
     <Enabled>true</Enabled>
-  </Settings>
-  <Actions Context="Author">
-    <Exec>
-      <Command>$(& $esc $Shell)</Command>
-      <Arguments>$(& $esc $arguments)</Arguments>
-    </Exec>
-  </Actions>
-</Task>
 "@
+  $after = '-Target all -Data "' + $DataPath + '"'
+  New-FleetTaskXml -Description 'Weekly restic backup of the review work (gpu-fleet ADR 0060)' -Shell $Shell `
+    -ScriptPath $ScriptPath -ArgsBeforeFile '-NoProfile -NonInteractive -ExecutionPolicy Bypass' -ArgsAfterFile $after `
+    -TriggerXml $trigger -SettingsXml $settings -Version '1.4'
 }
 
 if (-not ($Install -or $Uninstall -or $Status -or $PrintXml)) { Fail 2 'say what to do: -Install, -Uninstall, -Status or -PrintXml.' }

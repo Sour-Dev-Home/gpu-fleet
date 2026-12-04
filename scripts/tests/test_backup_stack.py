@@ -396,8 +396,9 @@ def test_the_tailscale_subnet_router_caveat_is_a_stated_trade_off():
     assert "direct LAN" in BACKUP_RUNBOOK
 
 
-def test_the_duplicate_task_xml_builder_is_noted_for_the_merge_after_pr_117():
-    assert "PcWorker.psm1" in ADR and "#117" in ADR
+def test_the_shared_task_xml_builder_is_noted_in_the_adr():
+    assert "New-FleetTaskXml" in ADR and "ScheduledTaskXml.psm1" in ADR
+    assert "duplicat" not in ADR.lower()
 
 
 # --- infra re-review round (ADR 0060) ---

@@ -64,8 +64,8 @@ limits Proxmox access to its HTTPS API, and the worker VMs on the same bridge ru
 
 **Open question for the maintainer:** the ADC file's Owner refresh token. (a) Accept it: the exposure equals any gcloud login on this PC. (b) A separate low-privilege Google identity holding only `serviceAccountTokenCreator` on the writer, logged in for ADC, so a stolen file reaches only the backup bucket. Not implemented; (a) is what is built.
 
-**Known duplication:** `scripts/backup-review-task.ps1`'s `New-BackupTaskXml` duplicates the Scheduled Task XML builder in
-`PcWorker.psm1` (PR #117, still open). They are merged into one module after #117 lands; not done here, on purpose.
+**Shared builder:** `scripts/backup-review-task.ps1` and `scripts/PcWorker.psm1` (ADR 0059) both build their Scheduled Task through
+`New-FleetTaskXml` in `scripts/ScheduledTaskXml.psm1`; each supplies only its trigger, settings and arguments.
 
 ## Alternatives considered
 - **(a) `age` + `scp`:** simple, but no dedup, no snapshots to restore from, and every run re-sends the whole file set.

@@ -87,3 +87,15 @@ def test_install_needs_a_data_folder():
     p = run("-Install")
     assert p.returncode == 2
     assert "-Data" in p.stderr + p.stdout
+
+
+def test_both_task_scripts_use_the_one_shared_xml_builder():
+    root = Path(__file__).resolve().parents[1]
+    shared = (root / "ScheduledTaskXml.psm1").read_text(encoding="utf-8")
+    assert "function New-FleetTaskXml" in shared
+    for name in ("backup-review-task.ps1", "PcWorker.psm1"):
+        text = (root / name).read_text(encoding="utf-8")
+        assert "ScheduledTaskXml.psm1" in text and "New-FleetTaskXml" in text, name
+        assert "<Task version" not in text and "SecurityElement" not in text, (
+            f"{name} has its own XML template"
+        )
