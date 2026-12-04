@@ -203,8 +203,24 @@ def test_no_arguments_is_a_usage_error(repo: Path) -> None:
 
 
 def flat(text: str) -> str:
-    # Console error output is wrapped and coloured; compare without either.
-    return re.sub(chr(27) + r"\[[0-9;]*m|\s+", "", text) if text else text
+    # Console error output is wrapped and coloured; compare without either. pwsh's error view starts each
+    # wrapped line with a "|" border (only visible where the console is narrow, e.g. Linux CI): drop it too.
+    if not text:
+        return text
+    plain = re.sub(chr(27) + r"\[[0-9;]*m", "", text)
+    return re.sub(r"\s+", "", re.sub(r"\n[ \t]*\|", "\n", plain))
+
+
+def test_flat_joins_a_message_that_powershell_wrapped_with_its_border() -> None:
+    # Linux CI's pwsh wraps errors at the console width and starts each continued line with "     | ".
+    esc = chr(27)
+    wrapped = (
+        f"{esc}[31;1mException: {esc}[0m/tmp/x/live-images.ps1:59\n"
+        f"{esc}[31;1m{esc}[36;1mLine |\n"
+        f"{esc}[36;1m     | {esc}[31;1mcould not read the live killswitch image (gcloud exit 3); refusing to\n"
+        f"{esc}[36;1m     | {esc}[31;1mplan, because an empty image variable plans a destroy\n"
+    )
+    assert "refusingtoplan" in flat(wrapped)
 
 
 def envs(out: str) -> dict[str, str]:
