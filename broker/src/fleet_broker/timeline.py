@@ -456,7 +456,15 @@ def _write(path: str, text: str, force: bool) -> None:
     try:
         with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
             f.write(text)
-        os.replace(tmp, path)
+        for attempt in range(5):
+            try:
+                os.replace(tmp, path)
+                break
+            except PermissionError:
+                # Windows: an indexer or scanner briefly holding the destination open. Bounded, then raise.
+                if attempt == 4:
+                    raise
+                time.sleep(0.1 * (attempt + 1))
     except BaseException:
         for leftover in (tmp, path if claimed else None):
             if leftover:

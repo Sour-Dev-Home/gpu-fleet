@@ -212,5 +212,12 @@ def test_only_one_process_holds_the_fleet_lock(shell):
         assert holder.stdout.readline().strip() == "True"
         assert ps(shell, "($null -eq (Enter-FleetLock)) | ConvertTo-Json") is True
     finally:
-        holder.communicate("\n", timeout=30)
+        # Releasing the mutex needs the holder to exit; a cold PowerShell start on a loaded runner can take
+        # well over 30 s, so wait generously, and never leave the holder (and its mutex) running on a timeout.
+        try:
+            holder.communicate("\n", timeout=120)
+        except subprocess.TimeoutExpired:
+            holder.kill()
+            holder.communicate()
+            raise
     assert ps(shell, "$m = Enter-FleetLock; ($null -ne $m) | ConvertTo-Json") is True

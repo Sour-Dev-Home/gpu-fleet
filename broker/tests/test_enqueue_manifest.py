@@ -4,6 +4,7 @@ result keys."""
 
 import hashlib
 import json
+import shutil
 from pathlib import Path
 
 import pytest
@@ -172,7 +173,8 @@ def test_a_hand_cut_manifest_is_refused(monkeypatch, scene, capsys):
 
 def test_a_folder_that_is_not_a_scene_id_is_refused_without_naming_it(monkeypatch, scene, capsys):
     titled = scene.parent / "Secret Title"
-    scene.rename(titled)
+    # Copy, not rename: on Windows a rename fails with PermissionError while a scanner holds a file open.
+    shutil.copytree(scene, titled)
     code, _log, posted = run(monkeypatch, argv(titled / "manifest.tsv"))
     assert code == 2 and posted == []
     assert "Secret" not in capsys.readouterr().err
