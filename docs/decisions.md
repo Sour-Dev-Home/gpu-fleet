@@ -285,6 +285,9 @@ checked by mutation testing.
   `GET /batches/{batch}/timeline` (one row per job with names and times) for a swimlane chart. The broker measures it
   because the Colab worker installs without telemetry, and the rows outlive Grafana's 14-day retention. Rejected: a
   lease history table (every attempt kept) until retries are worth studying (Q165). [0041](adr/0041-job-timeline.md)
+- **How do I watch a batch on a page, or show it on the portfolio?** Chosen: fleet-dash shows a batch live or as a
+  portfolio snapshot; the token stays in a local process and only allow-listed fields leave.
+  [0057](adr/0057-fleet-dash-live-page-and-snapshot.md)
 
 ## Operations
 

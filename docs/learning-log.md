@@ -686,3 +686,25 @@ fleet-review now cuts previews from a per-chapter 540p proxy (ADR 0056, Proposed
 - Preview cuts, 30 s of 1080p60: 4.1 s re-encoded at 1080p, 2.0 s at 540p, 2.2 s on the GPU (decode-bound), 0.06 s
   as a stream copy from the 540p proxy; the proxy builds at about 17x real time (about 190 KB per second of video).
 - Cost: $0.
+
+## fleet-dash: a live page and a portfolio snapshot of a batch (2026-12-04)
+**Built:** `fleet-dash serve` (a local page that polls the broker and redraws every 5 s), `fleet-dash snapshot` (one
+self-contained HTML file of a finished batch, from the broker, a saved timeline JSON, or invented data with `--demo`)
+and `fleet-dash demo`, plus a headless-Edge check (`node broker/tools/dash-check.mjs`). No broker change (ADR 0057).
+
+**Learned:**
+- Allow-list, not deny-list, at a trust boundary: the view copies nine job fields one by one, so a field the broker
+  adds later is dropped until someone chooses to show it. A deny-list leaks the day the schema grows.
+- A token-holding local proxy beats the browser calling the broker: the viewer token stays in a process on the PC
+  and the page only talks to `127.0.0.1` with a per-run key, so no token sits in page source, history or a cache.
+- CSP hashes make a single file safe without allowing all inline script: the snapshot's meta tag lists the sha256 of
+  its one script and one style, with `connect-src 'none'`, so nothing else runs and nothing phones home.
+- Roving tabindex for chart keyboard access: the chart is one tab stop and the arrow keys move between bars, instead
+  of hundreds of tab stops.
+
+**Numbers:**
+- The demo snapshot is 230,637 bytes (about 225 KB), fonts included; the cap for 2000 jobs is 2 MB.
+- The browser check ran in 26.7 s wall time (`ALL PASS (31)`), measured once on the dev PC.
+- Load per open live page: 720 polls an hour to the broker (each poll is a pair of GETs, the batch and its timeline, so
+  1,440 requests) and 720 an hour from the browser to `/data`.
+- Cost: $0.

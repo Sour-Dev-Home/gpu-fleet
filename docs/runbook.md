@@ -435,6 +435,42 @@ jobs and last activity per worker, and stuck signals. A "dead" line reads "N att
 <reason>: <detail>" when the worker reported it with `/fail` (ADR 0039; the detail is kept only from a footage-cleared
 worker), or "..., lease expired" for a job whose worker crashed without a word. Then follow "A stuck or dead job" below.
 
+## Watching a batch on a page (fleet-dash)
+
+**When.** A batch runs and you want to watch it in the browser, or it has finished and you want one picture of it
+for the portfolio (ADR 0057). `fleet-progress` and `fleet-timeline` stay for the terminal and the plain SVG.
+
+**Steps.**
+1. Live page. The token is read from the vault and stays in the local fleet-dash process; the browser gets only the
+   trimmed view. **Name mismatch:** the vault holds the viewer token as `FLEET_WORKER_TOKEN_VIEWER`, while fleet-dash
+   (like fleet-progress) reads `FLEET_VIEWER_TOKEN`; the command maps one to the other until the live-secret-reads
+   change (ADR pending) settles one name. Set `FLEET_BROKER_URL` as in "Watching a batch".
+   `./scripts/with-secrets.ps1 -Names FLEET_WORKER_TOKEN_VIEWER -- pwsh -NoProfile -Command '$env:FLEET_VIEWER_TOKEN = $env:FLEET_WORKER_TOKEN_VIEWER; uv run --directory broker fleet-dash serve ch1-s007-pass1 --label pc="Main PC"'`
+   It prints `fleet-dash: http://127.0.0.1:<port>/?t=<key>` and opens it; the address works only for this run.
+   Ctrl+C stops it; the batch finishing does not.
+2. If the page says "the viewer token was refused": the vault copy is likely stale (a rolled registry entry).
+   Check the registry entry and the vault copy (docs/secrets.md, "Named worker tokens"). "No such batch": the name is
+   wrong, or none of its jobs is within the viewer's clearance. "The broker did not answer": the page keeps the last
+   data and shows its age.
+3. Snapshot of a finished batch, while the broker still has it (same token wrapper as step 1):
+   `uv run --directory broker fleet-dash snapshot ch1-s007-pass1 -o <a folder outside the repo> --title "..." --caption "..."`.
+   Later, offline and without a token, from the JSON `fleet-timeline --save-json` wrote:
+   `uv run --directory broker fleet-dash snapshot --from-json <saved>.json -o <folder>` (`--directory broker` runs
+   from `broker/`, so give absolute paths or paths relative to it). It writes `<folder>/index.html`, one file.
+   Worker names become "GPU 1", "GPU 2"... unless labelled; it holds scene ids, shot numbers, states and relative
+   times only. It refuses an existing file and any folder inside a git working tree unless `--force`.
+   Do not label a worker "GPU <n>" (for example `--label x="GPU 1"`): it would merge with the anonymized lane of
+   that number.
+4. Before the snapshot goes to the portfolio: open it, check the title, caption and labels, and that no worker name
+   you would not publish shows. The maintainer (or the portfolio-updater agent) copies it into the portfolio
+   repository; fleet-dash never writes there.
+5. Check the page itself after changing it: `node broker/tools/dash-check.mjs` (needs uv, Node 22+ and Edge; prints
+   `ALL PASS (n)`); `--shots <dir>` writes light and dark PNGs.
+
+**Expected.** The live page refreshes every 5 s: shots done of total, elapsed, shots per minute over the last 10
+minutes, time left; one lane per worker; a race chart; a per-worker table. The snapshot opens on the finished
+picture; Play replays the batch in about 15 s.
+
 ## Running a pass 1 batch
 
 **When.** You have cut one cutscene into shot clips (`scripts/cut-clip.ps1`) and want the pass 1 descriptions (ADR 0039).
