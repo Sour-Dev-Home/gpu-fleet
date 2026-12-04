@@ -35,7 +35,8 @@ function listenPanel(room) {
     const span = el("span", "gapinfo");
     const update = brief => {
       const need = J.chars(brief) / room.cps();
-      span.textContent = `at ${e.at.toFixed(2)} s · gap ${e.gap.toFixed(2)} s · the brief needs ${need.toFixed(1)} s`;
+      const at = P.clipOf(data, data.start) + e.at; // at counts from the scene's start; the page shows clip seconds
+      span.textContent = `at ${at.toFixed(2)} s · gap ${e.gap.toFixed(2)} s · the brief needs ${need.toFixed(1)} s`;
       span.classList.toggle("over", !!brief && J.overflows(brief, e.gap, room.cps(), data.config.gap_margin));
     };
     return [span, update];

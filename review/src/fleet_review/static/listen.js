@@ -30,8 +30,16 @@ async function listenRoom() {
   const firstOpen = data.lines.length ? P.clipOf(data, Math.min(...data.lines.map(l => l.t))) : Infinity;
   const RESYNC_BACKOFF = 0.001; // seconds
   let events = [], last = 0, resync = true, waiting = null, heldForGap = null, passDone = false;
-  let queue = [], cur = null, audio = null, voices = [], voice = null, rate = 1;
+  let jumped = null, ownSeeks = 0; // A's last jump, {line, to}, kept until any other seek; A's seeks not yet seen
+  let queue = [], cur = null, audio = null, voices = [], voice = null, rate = 1, measuring = 0;
   const named = new Set(), measured = [], samples = [], padDown = new Map();
+  // the speech rate is saved for one voice at one rate setting, so a change of either starts the measurement again
+  // (and an utterance begun before the change is not counted)
+  function setVoiceAndRate(v, r) {
+    if (v?.voiceURI !== voice?.voiceURI || r !== rate) { samples.length = 0; measuring++; }
+    voice = v;
+    rate = r;
+  }
 
   // switches: the model's defaults, then the maintainer's last values for undecided entries
   const sw = Object.fromEntries(Object.entries(model).map(([k, e]) => [k, e.value]));
@@ -105,10 +113,10 @@ async function listenRoom() {
     const u = new SpeechSynthesisUtterance(it.text);
     if (voice) u.voice = voice;
     u.rate = rate;
-    const t0 = performance.now();
+    const t0 = performance.now(), run = measuring;
     u.onend = () => {
       if (cur !== it) return;
-      samples.push({ chars: P.chars(it.text), seconds: (performance.now() - t0) / 1000 });
+      if (run === measuring) samples.push({ chars: P.chars(it.text), seconds: (performance.now() - t0) / 1000 });
       finish(it);
     };
     u.onerror = () => finish(it);
@@ -149,8 +157,9 @@ async function listenRoom() {
       o.textContent = `${v.name} (${v.lang})`;
       return o;
     }));
-    voice = voices.find(v => v.voiceURI === voice?.voiceURI) || voices.find(v => v.default && v.lang.startsWith("en"))
+    const pick = voices.find(v => v.voiceURI === voice?.voiceURI) || voices.find(v => v.default && v.lang.startsWith("en"))
       || voices.find(v => v.lang.startsWith("en")) || voices[0] || null;
+    setVoiceAndRate(pick, rate);
     if (voice) sel.value = voice.voiceURI;
     sel.disabled = !voices.length;
     $("no-voices").hidden = voices.length > 0;
@@ -158,8 +167,11 @@ async function listenRoom() {
   synth?.addEventListener?.("voiceschanged", loadVoices);
   loadVoices();
   if (!voices.length) setTimeout(loadVoices, 1500); // some engines list their voices only after a moment
-  $("voice").addEventListener("change", e => { voice = voices.find(v => v.voiceURI === e.target.value) || voice; });
-  $("rate").addEventListener("input", () => { rate = Number($("rate").value); $("rate-value").textContent = rate.toFixed(1); });
+  $("voice").addEventListener("change", e => setVoiceAndRate(voices.find(v => v.voiceURI === e.target.value) || voice, rate));
+  $("rate").addEventListener("input", () => {
+    setVoiceAndRate(voice, Number($("rate").value));
+    $("rate-value").textContent = rate.toFixed(1);
+  });
 
   const pacing = () => ($("pace-wait").checked && data.kind === "evt" ? "wait" : "recorded");
   if (data.kind !== "evt") {
@@ -173,7 +185,9 @@ async function listenRoom() {
   function fire(e) {
     if (P.speechOf(e, { sw, entries, byKey, named, say, cut })) return;
     if (e.kind === "voice-end") {
-      if (pacing() === "wait") {
+      // after A, a line before the one it jumped to is behind us: its voice may end after the jump's target time
+      // (the lead), and waiting there again would send A back to the same seek for ever
+      if (pacing() === "wait" && !(jumped && byKey.get(e.key).t < jumped.line.t)) {
         video.pause();
         waiting = e.key;
         $("box").textContent = "waiting at the box: A or Enter for the next";
@@ -194,7 +208,11 @@ async function listenRoom() {
     const after = from ? from.t : data.clip_start + clip();
     const next = P.byTime(data.lines).find(l => l.t > after);
     waiting = null;
-    if (next) video.currentTime = Math.max(0, P.clipOf(data, next.t) - model.next_line_lead_s.value);
+    if (next) {
+      jumped = { line: next, to: Math.max(0, P.clipOf(data, next.t) - model.next_line_lead_s.value) };
+      ownSeeks++;
+      video.currentTime = jumped.to;
+    }
     video.play();
   }
 
@@ -246,10 +264,13 @@ async function listenRoom() {
   // (until "seeked"), or it would resync a second time after playback had moved on and drop events at the target.
   let seekSeen = false;
   video.addEventListener("seeking", () => { if (!seekSeen) resync = true; });
+  // any seek but A's own ends A's jump (counted, not compared by time: a "seeking" event may come late, see above)
+  video.addEventListener("seeking", () => { if (ownSeeks > 0) ownSeeks--; else jumped = null; });
   video.addEventListener("seeked", () => { seekSeen = false; });
   video.addEventListener("ended", () => { passDone = true; emit("pass"); });
   function tick() {
     const now = clip();
+    if (jumped && now < jumped.to - 0.05) jumped = null; // back before A's target: the lines before it are ahead again
     if (resync || video.seeking) {
       if (video.seeking) seekSeen = true;
       resync = false;

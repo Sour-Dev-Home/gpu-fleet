@@ -34,7 +34,8 @@ const STUB = `(() => {
   }
   window.SpeechSynthesisUtterance = class { constructor(text) { this.text = text; this.rate = 1; this.voice = null; } };
   const synth = {
-    getVoices: () => noVoices ? [] : [{ name: "Stub voice", lang: "en-US", voiceURI: "stub", default: true, localService: true }],
+    getVoices: () => noVoices ? [] : [{ name: "Stub voice", lang: "en-US", voiceURI: "stub", default: true, localService: true },
+                                      { name: "Stub voice two", lang: "en-GB", voiceURI: "stub2", default: false, localService: true }],
     speak(u) { queue.push(u); next(); },
     cancel() {
       queue = [];
@@ -149,6 +150,22 @@ try {
   const bram = s.find(x => x.text === "Bram");
   check("[A] the next box's speech replaces it: Bram at line 4's start (9.0 s)",
         bram && Math.abs(bram.at - 9.0) < 0.3, JSON.stringify(bram));
+  // A past a line whose voice ends within the lead of the next line's start, or after it: A seeks to 8.7 s, before
+  // that voice's end, and must not wait at the same box again (the page's copy of line 3 is changed: nothing is saved)
+  const line3 = "ListenRoom.data.lines.find(l => l.order === 3)", end3 = await b.js(`${line3}.end`);
+  for (const [end, label] of [[20.9, "0.1 s before line 4's start"], [21.5, "0.5 s after line 4's start"]]) {
+    await b.js(`${line3}.end = ${end}; 0`);
+    await setSwitch("window_close_stops_reading", true); // a switch change rebuilds the schedule
+    await playFrom(8.0);
+    const endClip = end - room.clip_start;
+    const held = await b.until(`${V}.paused && ${V}.currentTime >= ${endClip - 0.05}`, 5000);
+    await press(b, "a");
+    const moved = await b.until(`!${V}.paused && ${V}.currentTime > ${endClip + 0.3}`, 5000);
+    check(`[A] A moves on past a line whose voice ends ${label}`, held && moved,
+          `held ${held}, at ${await b.js(`${V}.currentTime`)}`);
+  }
+  await b.js(`${V}.pause(); ${line3}.end = ${end3}; 0`);
+  await setSwitch("window_close_stops_reading", true);
   await b.js("document.getElementById('pace-recorded').click()");
 
   // F: the description in effect; a second press repeats it; nothing in effect before the first box
@@ -320,6 +337,22 @@ try {
   await b.until("document.getElementById('toast').textContent.startsWith('Speech rate saved')", 5000);
   check("[rate] the rate is saved", /^Speech rate saved: \d+(\.\d+)? characters a second$/.test(await toastText()),
         await toastText());
+  // a rate is saved for one voice at one rate setting, so a change of either starts the measurement again
+  const pickVoice = uri => b.js(`(() => { const s = document.getElementById('voice'); s.value = '${uri}';
+    s.dispatchEvent(new Event('change')); return 0; })()`);
+  const setRate = r => b.js(`(() => { const s = document.getElementById('rate'); s.value = '${r}';
+    s.dispatchEvent(new Event('input')); return 0; })()`);
+  const nSamples = () => b.js("ListenRoom.samples().length");
+  const before = await nSamples();
+  await pickVoice("stub2");
+  check("[rate] another voice starts the measurement again", before > 0 && await nSamples() === 0,
+        `${before} -> ${await nSamples()}`);
+  await b.js("ListenRoom.say('a short line', 'reading'); 0");
+  await b.until("ListenRoom.samples().length === 1", 3000);
+  await setRate(1.5);
+  check("[rate] another rate setting starts the measurement again", await nSamples() === 0, await nSamples());
+  await setRate(1);
+  await pickVoice("stub");
   await click(b, "#copy-settings");
   await sleep(200);
   const settings = await b.js("document.getElementById('settings-text').textContent");
@@ -488,6 +521,7 @@ try {
   // on each line) is written for it; both are taken away after it
   const offDir = join(tmpdir(), "fleet-review-listen-check", "d1-s008"), zero64 = "0".repeat(64);
   try {
+    rmSync(offDir, { recursive: true, force: true }); // a killed run may have left its draft behind
     mkdirSync(offDir, { recursive: true });
     writeFileSync(join(offDir, "manifest.tsv"), ["shot\tpiece\tstart\tlength\tfile\tsha256",
       ...[[151.2, 2.8], [154.0, 10.0], [164.0, 8.0]].map(([t, n], i) =>
@@ -516,6 +550,11 @@ try {
   const gapX = await b.js("document.querySelector('#strip rect.gap[data-key=\"demo_001:1\"]').getAttribute('x')");
   check("[off grid] a movie's gap is drawn at scene start + at, in clip seconds",
         gapX === ((0.3 + gapAt1) * 100).toFixed(1), `${gapX} (wanted ${((0.3 + gapAt1) * 100).toFixed(1)})`);
+  // the panel's gap line says the same clip time (an edit redraws it; the same text is typed back)
+  await type("draft", "demo_001:1", "brief", await b.js(`${ta("draft", "demo_001:1", "brief")}.value`));
+  const gapLine = await b.js(`${ta("draft", "demo_001:1", "brief")}.closest('.field').querySelector('.gapinfo').textContent`);
+  check("[off grid] a movie entry's gap line gives its at in clip seconds",
+        gapLine.startsWith(`at ${(0.3 + gapAt1).toFixed(2)} s`), gapLine);
 
   check("nothing was fetched from outside the app", offsite.length === 0, offsite.join(" ") || "none");
 } catch (e) {

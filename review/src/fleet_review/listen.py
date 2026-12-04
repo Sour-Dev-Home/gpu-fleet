@@ -136,8 +136,8 @@ def save_t(data: Path, t) -> dict:
     if not _number(t) or not T_RANGE[0] <= t <= T_RANGE[1]:
         raise ValueError(f"snap_t (T) is seconds from {T_RANGE[0]:g} to {T_RANGE[1]:g}")
     path = _config_path(data)
+    load_config(data)  # a bad local file raises here and is never written over
     local = _read_json(path) if path.is_file() else {}
-    local = local if isinstance(local, dict) else {}
     local["snap_t"] = round(float(t), 3)
     write_json_atomic(path, local)
     return load_config(data)
@@ -246,9 +246,10 @@ def read_names(folder: Path) -> list[dict] | None:
             isinstance(sp, dict)
             and set(sp) == SPEAKER_KEYS
             and isinstance(sp["speaker"], str)
+            and sp["speaker"].strip() != ""  # an empty guarded name would match every text
             and isinstance(sp["box"], str)
             and isinstance(sp["forms"], list)
-            and all(isinstance(f, str) for f in sp["forms"])
+            and all(isinstance(f, str) and f.strip() != "" for f in sp["forms"])
             and (at is None or (isinstance(at, dict) and set(at) == {"scene", "order"}
                                 and isinstance(at["scene"], str) and isinstance(at["order"], int)))
         )  # fmt: skip

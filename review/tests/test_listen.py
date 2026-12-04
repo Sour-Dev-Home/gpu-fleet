@@ -160,6 +160,22 @@ def test_names_json_is_read_in_pass2s_shape(make_client, room):
     assert r.status_code == 500 and "shown_from" in r.text
 
 
+@pytest.mark.parametrize(
+    "speaker",
+    [
+        {"speaker": "", "box": "???", "forms": [], "shown_from": None},
+        {"speaker": " ", "box": "???", "forms": [], "shown_from": None},
+        {"speaker": "Tam", "box": "???", "forms": [""], "shown_from": None},
+    ],
+)
+def test_names_json_refuses_an_empty_name(make_client, room, speaker):
+    """An empty guarded name would match every text, so the file is malformed, not read."""
+    doc = {"chapter": "ch1", "speakers": [speaker]}
+    (room / "ch1" / "names.json").write_text(json.dumps(doc), encoding="utf-8")
+    r = make_client().get("/api/scene/ch1-s002/listen")
+    assert r.status_code == 500 and "a speaker is" in r.text
+
+
 def test_occurrence_counts_only_the_lines_the_recording_played():
     run = [
         {"scene": "s1", "event": "e1", "order": 1, "t": 1.0, "end": 2.0, "score": 0.9},
@@ -408,6 +424,17 @@ def test_a_local_config_with_an_unknown_key_is_a_pipeline_problem(make_client, r
     assert r.status_code == 500 and "unknown keys: T" in r.text
 
 
+@pytest.mark.parametrize(
+    ("local", "says"), [("[1.0]", "not a JSON object"), ('{"T": 1.0}', "unknown keys: T")]
+)
+def test_save_t_writes_nothing_over_a_bad_local_config(make_client, room, local, says):
+    path = room / "review" / "pass2-config.json"
+    path.write_text(local, encoding="utf-8")
+    r = make_client().post("/api/pass2-config", json={"snap_t": 1.5})
+    assert r.status_code == 500 and says in r.text
+    assert path.read_text(encoding="utf-8") == local
+
+
 def test_a_local_config_may_set_any_known_key_and_save_t_keeps_it(make_client, room):
     path = room / "review" / "pass2-config.json"
     path.write_text('{"low_score": 0.5}', encoding="utf-8")
@@ -459,6 +486,21 @@ def test_accepting_pass2_as_is_records_a_confirm(make_client, room, store):
         "/api/scene/ch1-s002/pass2", json={"action": "save", **listen.texts_of(doc)}
     )
     assert r.status_code == 200 and store.effective("ch1-s002", "pass2").kind == "confirm"
+
+
+def test_a_pass2_edit_keeps_its_reason_in_the_corrections_log(make_client, room, store):
+    write_machine(room)
+    body = {"action": "save", **texts(), "reason": "the cart is a wagon"}
+    assert make_client().post("/api/scene/ch1-s002/pass2", json=body).status_code == 200
+    assert store.effective("ch1-s002", "pass2").reason == "the cart is a wagon"
+
+
+def test_a_pass2_edit_refuses_unknown_keys(make_client, room, store):
+    write_machine(room)
+    body = {"action": "save", **texts(), "note": "x"}
+    r = make_client().post("/api/scene/ch1-s002/pass2", json=body)
+    assert r.status_code == 400 and r.json()["detail"] == "unknown keys: note"
+    assert store.effective("ch1-s002", "pass2") is None
 
 
 def test_pass2_edits_need_pass2_json_and_refuse_empty_text(make_client, room):
