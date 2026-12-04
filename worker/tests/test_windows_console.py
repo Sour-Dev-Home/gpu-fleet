@@ -26,12 +26,12 @@ WORKER = textwrap.dedent(
     """
     import sys, time
     from fleet_worker.cli import Stopper
-    t0 = time.monotonic()
     s = Stopper()
     s.install()
     print("ready", flush=True)
     s.sleep(20)  # idle: the worker's backoff wait between empty polls
-    print(f"stopping at {time.monotonic() - t0:.1f}", flush=True)
+    # time.monotonic() is one system-wide clock on Windows, so the sender's "send C at" line is comparable.
+    print(f"stopping at {time.monotonic():.3f}", flush=True)
     time.sleep(6)  # "the shot in hand": a second Ctrl+C now exits at once (130)
     print("finished the shot", flush=True)
     """
@@ -83,7 +83,7 @@ SENDER = textwrap.dedent(
     time.sleep(1)
     for ev in events.split(","):
         with open(log, "a") as f:
-            f.write(f"send {ev} at {time.monotonic():.1f}\\n")
+            f.write(f"send {ev} at {time.monotonic():.3f}\\n")
         k.GenerateConsoleCtrlEvent(0 if ev == "C" else 1, 0)
         time.sleep(1.5)
     try:
@@ -126,7 +126,11 @@ def run_case(tmp_path: Path, shell: str, events: str) -> list[str]:
 def test_one_ctrl_c_is_seen_at_once_and_the_window_keeps_showing_the_worker(tmp_path, shell):
     log = run_case(tmp_path, shell, "C")
     stopping = next(l for l in log if l.startswith("shown: stopping at "))
-    assert float(stopping.rsplit(" ", 1)[1]) < 7  # Ctrl+C at ~4 s; the old single wait woke at 20 s
+    sent = float(next(l for l in log if l.startswith("send C at ")).rsplit(" ", 1)[1])
+    # Measured from when Ctrl+C was actually sent, not from the worker's start, so a slow runner's startup
+    # does not count. Waking on the signal takes about 1 s (Stopper.sleep polls); the old single wait woke
+    # on its 20 s timeout, ~16 s after the signal. 8 s separates the two with room for a loaded runner.
+    assert float(stopping.rsplit(" ", 1)[1]) - sent < 8
     assert "shown: finished the shot" in log  # PowerShell stayed in its read loop
     assert log[-2:] == ["read loop ended", "exit 0"]
 
