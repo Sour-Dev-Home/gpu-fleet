@@ -10,6 +10,7 @@
     "f_first_text": {"value": "brief", "decided": false, "choices": ["brief", "full", "brief then full"], "source": "mod ADR 0031 (Proposed)", "label": "What F reads"},
     "summary_mode": {"value": "queue", "decided": false, "choices": ["queue", "interrupt"], "source": "mod ADR 0031 (Proposed); speech policy #1326", "label": "The summary"},
     "summary_when": {"value": "before line 1", "decided": true, "choices": ["after line 1's voice", "before line 1"], "source": "maintainer, 2026-12-04 (#123): the summary is the scene's orientation and plays before the first voice (ADR 0066); after line 1's voice it cut into the first box. Waiting before line 1 depends on mod#1424, unverified", "label": "When the summary plays"},
+    "summary_delay_s": {"value": 0.5, "decided": false, "source": "maintainer, 2026-12-04 (#123): a few tenths in, so the fade from black ends and a player with some sight sees the scene; never past line 1's start; tune by ear", "label": "Summary starts this many seconds into the scene"},
     "cue_order": {"value": "before the name", "decided": false, "choices": ["before the name", "after the name"], "source": "mod ADR 0031 (Proposed)", "label": "The cue plays"},
     "cue_sound": {"value": "tone", "decided": false, "choices": ["tone", "cue folder", "off"], "source": "listening-room spec Q9", "label": "The cue"},
     "cue_tone_hz": {"value": 660, "decided": false, "source": "listening-room spec Q9 (a setting)", "label": "Tone pitch (Hz)"},
