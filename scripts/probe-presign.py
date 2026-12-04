@@ -13,7 +13,7 @@ broker role and the admin role (`admin_principal_arn`, Q94) touch objects, so th
 role: from any other principal the control upload gets 403 and the probe exits 2. It uses the broker's
 own signing code, writes only under results/probe/<random>/ and deletes everything it wrote.
 
-Prints one line per question and exits 0 if all three are enforced, 1 if any is not, 2 if the
+Prints one line per question and exits 0 if all are enforced, 1 if any is not, 2 if the
 control upload failed (the probe itself is broken: fix that first, the other answers mean nothing).
 What "not enforced" means for the system: nothing breaks, because /complete HEADs the stored
 object and compares its size and SHA-256 with what /upload-url declared (a weaker guarantee than
@@ -30,6 +30,10 @@ QUESTIONS = {
     "wrong_length": "a body longer than the signed length is refused",
     "wrong_checksum": "a body whose SHA-256 differs from the signed one is refused",
     "overwrite": "a second PUT to an existing key is refused (If-None-Match: *)",
+    # IAM (broker_role.tf Deny statements). Only meaningful when the login is the broker role itself: the
+    # admin role is not subject to its Deny, so run these two with the broker's credentials.
+    "no_if_none_match": "a PUT without If-None-Match to a fresh key is refused (IAM Deny)",
+    "glacier": "a PUT with x-amz-storage-class GLACIER is refused (IAM Deny)",
 }
 
 
@@ -71,6 +75,13 @@ def main(argv: list[str] | None = None) -> int:
         )
         return httpx.put(target.url, content=data, headers=target.headers, timeout=30).status_code
 
+    def put_unsigned(key: str, extra: dict, headers: dict) -> int:
+        """A PUT whose URL the caller signs WITHOUT If-None-Match (what a broker bug would produce)."""
+        url = client.generate_presigned_url(
+            "put_object", Params={"Bucket": args.bucket, "Key": key, **extra}, ExpiresIn=60
+        )
+        return httpx.put(url, content=body, headers=headers, timeout=30).status_code
+
     statuses: dict[str, int] = {}
     try:
         statuses["control"] = put(keys["control"], body, body)
@@ -78,6 +89,12 @@ def main(argv: list[str] | None = None) -> int:
         other = b"x" * len(body)  # same length, different bytes: only the checksum can tell
         statuses["wrong_checksum"] = put(keys["wrong_checksum"], other, body)
         statuses["overwrite"] = put(keys["control"], body, body)  # the control key now exists
+        statuses["no_if_none_match"] = put_unsigned(keys["no_if_none_match"], {}, {})
+        statuses["glacier"] = put_unsigned(
+            keys["glacier"],
+            {"StorageClass": "GLACIER", "IfNoneMatch": "*"},
+            {"x-amz-storage-class": "GLACIER", "If-None-Match": "*"},
+        )
     finally:
         for key in keys.values():
             client.delete_object(

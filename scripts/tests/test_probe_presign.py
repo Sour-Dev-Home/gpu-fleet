@@ -10,13 +10,32 @@ spec = importlib.util.spec_from_file_location(
 probe = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(probe)
 
-ALL_REFUSED = {"control": 200, "wrong_length": 403, "wrong_checksum": 400, "overwrite": 412}
+ALL_REFUSED = {
+    "control": 200,
+    "wrong_length": 403,
+    "wrong_checksum": 400,
+    "overwrite": 412,
+    "no_if_none_match": 403,
+    "glacier": 403,
+}
 
 
-def test_all_three_refused_is_exit_0():
+def test_all_five_refused_is_exit_0():
     code, lines = probe.verdicts(ALL_REFUSED)
     assert code == 0
-    assert all(line.startswith("ENFORCED ") for line in lines) and len(lines) == 3
+    assert all(line.startswith("ENFORCED ") for line in lines) and len(lines) == 5
+
+
+def test_an_accepted_put_without_if_none_match_is_reported():
+    code, lines = probe.verdicts(ALL_REFUSED | {"no_if_none_match": 200})
+    assert code == 1
+    (bad,) = [line for line in lines if line.startswith("NOT ENFORCED")]
+    assert "without If-None-Match" in bad
+
+
+def test_an_accepted_glacier_put_is_reported():
+    code, lines = probe.verdicts(ALL_REFUSED | {"glacier": 200})
+    assert code == 1 and any("GLACIER" in line and "NOT" in line for line in lines)
 
 
 def test_an_accepted_wrong_length_is_reported_and_exit_1():

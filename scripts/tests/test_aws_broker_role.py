@@ -102,11 +102,11 @@ def test_the_role_is_named_fleet_broker_and_lasts_an_hour():
 def test_the_permissions_are_exactly_get_and_put_on_inputs_and_results():
     p = permissions()
     stmts = statements(p)
-    assert len(stmts) == 3
+    assert len(stmts) == 5
     pairs = set()
     for s in stmts:
-        if "s3:ListBucket" in s:
-            continue  # the bucket-level statement has its own test below
+        if "s3:ListBucket" in s or 'effect  = "Deny"' in s or re.search(r'effect\s*=\s*"Deny"', s):
+            continue  # the bucket-level and Deny statements have their own tests
         actions = re.search(r"actions\s*=\s*\[([^\]]*)\]", s).group(1)
         resources = re.search(r"resources\s*=\s*\[([^\]]*)\]", s).group(1)
         assert re.search(r'effect\s*=\s*"Allow"', s) or "effect" not in s  # Allow is the default
@@ -136,13 +136,72 @@ def test_the_permissions_are_exactly_get_and_put_on_inputs_and_results():
     }
 
 
+def _deny(sid: str) -> str:
+    (stmt,) = [s for s in statements(permissions()) if f'"{sid}"' in s]
+    return stmt
+
+
+def _strs(text: str) -> list[str]:
+    return re.findall(r'"([^"]+)"', text)
+
+
+def _condition(stmt: str) -> tuple[str, str, list[str]]:
+    (cond,) = re.findall(r"condition\s*\{(.*?)\n    \}", stmt, flags=re.DOTALL)
+    test = re.search(r'test\s*=\s*"([^"]+)"', cond).group(1)
+    variable = re.search(r'variable\s*=\s*"([^"]+)"', cond).group(1)
+    values = _strs(re.search(r"values\s*=\s*\[([^\]]*)\]", cond).group(1))
+    return test, variable, values
+
+
+WRITE_PREFIXES = {"${module.results.arn}/inputs/*", "${module.results.arn}/results/*"}
+
+
+def _check_deny(sid: str, test: str, variable: str, values: set[str]):
+    stmt = _deny(sid)
+    assert re.search(r'effect\s*=\s*"Deny"', stmt)
+    assert re.search(r'actions\s*=\s*\["s3:PutObject"\]', stmt)
+    assert set(_strs(re.search(r"resources\s*=\s*\[([^\]]*)\]", stmt).group(1))) == WRITE_PREFIXES
+    got_test, got_var, got_values = _condition(stmt)
+    assert (got_test, got_var, set(got_values)) == (test, variable, values)
+
+
+def test_iam_denies_a_put_without_if_none_match():
+    # Overwrite protection must not live only in the app: the bucket is unversioned (ADR 0069).
+    _check_deny("OnlyConditionalWrites", "Null", "s3:if-none-match", {"true"})
+
+
+def test_iam_denies_a_put_into_a_non_standard_storage_class():
+    # Positive list, not StringNotEqualsIfExists: an absent header (the broker signs none) must stay allowed.
+    _check_deny(
+        "OnlyStandardStorageClass",
+        "StringEquals",
+        "s3:x-amz-storage-class",
+        {
+            "STANDARD_IA",
+            "ONEZONE_IA",
+            "INTELLIGENT_TIERING",
+            "GLACIER",
+            "GLACIER_IR",
+            "DEEP_ARCHIVE",
+            "REDUCED_REDUNDANCY",
+            "EXPRESS_ONEZONE",
+        },
+    )
+
+
+def test_no_statement_is_inverted_or_has_principals():
+    for s in statements(permissions()):
+        assert "not_actions" not in s and "not_resources" not in s and "principals" not in s
+
+
 def test_the_role_signs_open_and_footage_but_never_derived():
     # Q82 kept this (cloud) role to `open`; ADR 0043 (Q167) adds `footage` so pass 1 jobs can reach the
     # maintainer's own workers. `derived` text stays out of reach, and so does any other prefix.
     p = permissions()
     assert "derived" not in p
     allowed = {"inputs/open/*", "results/open/*", "inputs/footage/*", "results/footage/*"}
-    found = set(re.findall(r'"\$\{module\.results\.arn\}/([^"]*)"', p))
+    allows = "".join(s for s in statements(p) if not re.search(r'effect\s*=\s*"Deny"', s))
+    found = set(re.findall(r'"\$\{module\.results\.arn\}/([^"]*)"', allows))
     assert found == allowed, found
     # ADR 0069: the admin's uploads go through broker-signed PUT URLs, so the role writes inputs/ too, for the
     # same two classes only.
