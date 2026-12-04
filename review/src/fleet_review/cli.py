@@ -128,7 +128,12 @@ def main(argv: list[str] | None = None) -> int:
         for path in paths:
             print(f"  {path}")
         chapters = sum(1 for path in paths if path.name == "borders.confirmed.json")
-        print(f"{chapters} chapter border file(s), {len(paths) - chapters} card file(s)")
+        scene_cards = sum(1 for path in paths if path.name == "scene-card.json")
+        print(
+            f"{chapters} chapter border file(s), {len(paths) - chapters - scene_cards} card file(s)"
+        )
+        if scene_cards:
+            print(f"{scene_cards} scene card(s) (scene-card-v2)")
         after_export(
             a.data, os.environ
         )  # only when FLEET_REVIEW_BACKUP_SCRIPT is set; warns, never fails

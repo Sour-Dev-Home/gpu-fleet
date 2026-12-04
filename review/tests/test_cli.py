@@ -247,6 +247,77 @@ def test_serve_passes_the_cue_folder_to_the_app(data, tmp_path, monkeypatch):
     assert seen["cues"] is None
 
 
+def _texts():
+    return [
+        {"id": "orientation", "brief": "Morning.", "full": "Morning in a square."},
+        {
+            "id": "box:demo_002:3",
+            "brief": "A satchel.",
+            "full": "A satchel on the cobbles.",
+            "importance": "detail",
+        },
+    ]
+
+
+def test_export_writes_scene_card_v2_only_from_reviewed_state(data, store):
+    from fleet_review import pass2review as pr
+    from test_pass2review import DOC
+
+    d = data / "ch1-s002"
+    d.mkdir(exist_ok=True)
+    (d / "pass2.json").write_text(json.dumps(DOC), encoding="utf-8")
+    assert cli.main(["export", "--data", str(data)]) == 0
+    assert not (d / "scene-card.json").exists()  # not reviewed: nothing written
+    _, sha = pr.load_v2(d)
+    store.add("ch1-s002", pr.TEXTS, "confirm", {"entries": _texts()}, based_on=sha)
+    store.add(
+        "ch1-s002",
+        pr.IMPORTANCE_T,
+        "set",
+        {
+            "model": "m:1",
+            "prompt_version": "pass2-v2",
+            "entries": {"box:demo_002:3": {"model": "detail", "confirmed": "essential"}},
+        },
+        based_on=sha,
+    )
+    assert cli.main(["export", "--data", str(data)]) == 0
+    card = json.loads((d / "scene-card.json").read_text(encoding="utf-8"))
+    assert card["schema"] == "scene-card-v2"
+    box = card["entries"][1]
+    assert box["importance"] == "essential" and "shots" not in box and "model" not in card
+
+
+def test_export_refuses_a_card_with_a_wrong_verdict(data, store, capsys):
+    from fleet_review import pass2review as pr
+    from test_pass2review import DOC
+
+    d = data / "ch1-s002"
+    d.mkdir(exist_ok=True)
+    (d / "pass2.json").write_text(json.dumps(DOC), encoding="utf-8")
+    _, sha = pr.load_v2(d)
+    store.add("ch1-s002", pr.TEXTS, "confirm", {"entries": _texts()}, based_on=sha)
+    store.add(
+        "ch1-s002",
+        pr.VERDICT_T,
+        "set",
+        {"model": "m:1", "prompt_version": "pass2-v2", "entries": {"orientation": "wrong"}},
+        based_on=sha,
+    )
+    assert cli.main(["export", "--data", str(data)]) == 0
+    assert not (d / "scene-card.json").exists()
+    assert "ch1-s002: scene card refused: an entry is marked wrong" in capsys.readouterr().out
+
+
+def test_export_a_corrupt_pass2_json_is_a_message_not_a_traceback(data, store, capsys):
+    d = data / "ch1-s002"
+    d.mkdir(exist_ok=True)
+    (d / "pass2.json").write_text("{not json", encoding="utf-8")
+    assert cli.main(["export", "--data", str(data)]) == 0
+    assert not (d / "scene-card.json").exists()
+    assert "ch1-s002: scene card refused: pass2.json unreadable" in capsys.readouterr().out
+
+
 def test_serve_refuses_a_missing_cue_folder(data, tmp_path, capsys):
     code = cli.main(["serve", "--data", str(data), "--no-browser", "--cues", str(tmp_path / "no")])
     assert code == 2 and "no cue folder" in capsys.readouterr().err

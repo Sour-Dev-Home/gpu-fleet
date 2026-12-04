@@ -773,3 +773,21 @@ re-runs pass 2's join in the browser; a measured speech rate.
   slowed down; the 3 survivors were a weak mutant and two equivalent ones).
 - Measured speech rate with the maintainer's voice: not measured yet.
 - Cost: $0.
+
+## Pass 2 v2 (2026-12-04)
+
+ADR 0067. Pass 2 now writes typed entries (orientation, box, silent, ...) with a brief and a full text each, plus an
+importance the model proposes on box and silent entries. The review app confirms texts and importance, and the export
+writes `scene-card.json` (schema `scene-card-v2`) only from reviewed state.
+
+**Learned:**
+- The export is the one place that decides what the mod may read, so it re-runs pass 2's own validation on the
+  reviewed result instead of trusting each earlier step.
+- A correction is tied to the SHA-256 of the file it reviewed: a rerun makes it stale without deleting history.
+- Agreement (recall of essential entries, kappa) is the evidence for trusting the model's importance; it needs 60
+  confirmed entries before it means anything.
+
+**Numbers:**
+- Spike times and VRAM, the first chapter's run time per scene, and the agreement numbers: not measured yet (they
+  need the spike and 60 confirmed entries).
+- Cost: $0.
