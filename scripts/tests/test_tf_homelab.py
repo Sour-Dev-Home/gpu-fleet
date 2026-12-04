@@ -53,9 +53,15 @@ exit 0  # like wsl.exe, always set $LASTEXITCODE
 
 
 def run(
-    repo: Path, *args: str, key: str | None = KEY, wsl_key: str = KEY
+    repo: Path, *args: str, key: str | None = KEY, wsl_key: str = KEY, backup: bool = False
 ) -> subprocess.CompletedProcess[str]:
-    env = {k: v for k, v in os.environ.items() if k != "TF_VAR_ssh_public_key"}
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if k not in ("TF_VAR_ssh_public_key", "FLEET_HOMELAB_BACKUP")
+    }
+    if backup:  # ADR 0060: the review-backup container's two vault values
+        env["FLEET_HOMELAB_BACKUP"] = "1"
     if key is not None:  # preset: the script must not go to WSL for it
         env["TF_VAR_ssh_public_key"] = key
     fake = repo / "fake-wsl.ps1"
@@ -83,6 +89,16 @@ def terraform_args(out: str) -> list[str]:
         args = args[1:]
     assert args[:1] == ["terraform"], args
     return args[1:]
+
+
+def test_the_backup_container_values_are_asked_for_only_on_request(repo: Path) -> None:
+    r = run(repo, "plan", backup=True)
+    assert r.returncode == 0, r.stderr
+    assert lines(r.stdout, "NAMES ")[0].split(",") == [
+        *NAMES,
+        "TF_VAR_backup_ipv4",
+        "TF_VAR_backup_allowed_source",
+    ]
 
 
 def test_plan_gets_the_four_vault_names_and_the_stack(repo: Path) -> None:

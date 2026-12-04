@@ -18,7 +18,10 @@ $ErrorActionPreference = 'Stop'
 $SecretNames = @(
   'TF_VAR_proxmox_endpoint', 'TF_VAR_proxmox_api_token', 'TF_VAR_ipv4_addresses', 'TF_VAR_ipv4_gateway'
 )
-$KeySubcommands = @('plan', 'apply', 'destroy', 'import', 'console', 'refresh')
+# The review-backup container (ADR 0060) is built only on request: with FLEET_HOMELAB_BACKUP=1 the two backup values
+# come from the vault too. Without it nothing here asks for them, and the vault is never probed.
+if ($env:FLEET_HOMELAB_BACKUP -eq '1') { $SecretNames += @('TF_VAR_backup_ipv4', 'TF_VAR_backup_allowed_source') }
+$KeySubcommands =@('plan', 'apply', 'destroy', 'import', 'console', 'refresh')
 
 $repo = Split-Path -Parent $PSScriptRoot
 $stack = Join-Path $repo 'infra/homelab'

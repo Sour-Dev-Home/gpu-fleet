@@ -430,6 +430,82 @@ Made-up data only: a 60 fps ffmpeg test pattern and invented scenes, so nothing 
   `<temp>\fleet-review-captures`. Both tools start their own demo and a throwaway Edge profile (no sign-in, sync
   or extensions). They need uv, ffmpeg, Node 22+ and Edge.
 
+## Review backups (ADR 0060)
+**What:** the review work (`review\corrections.db`, every `borders.confirmed.json`, the cut manifests, `pass1-jobs.json`,
+the fetched pass 1 results, the card files) is backed up with restic, encrypted on the PC, to a small SFTP-only container
+on the homelab (`tank`) and, as a second copy, to a private GCS bucket. The longplay video goes once, to `tank` only.
+**Last drilled: never.** Do the restore drill below before trusting any of this.
+
+### One-time setup
+1. **Console, Proxmox (as root, the only manual host step).** Create the dataset and let the container's root own it.
+   The container is unprivileged, so its uid N is the host's 100000+N. `<tank>` is your data pool's name.
+   - Shell: `zfs create -o quota=120G -o compression=lz4 <tank>/backup` (about 43 GB of video plus a few hundred MB of
+     small files and their history; raise the quota if the video is ever re-backed up).
+   - Shell: `chown 100000:100000 /<tank>/backup` (root inside the container; sshd requires a root-owned chroot).
+   - Console: Datacenter, Storage, **Container templates**: on `local`, download the Debian 13 standard template; compare
+     its file name with `lxc_template_file_id` (`pveam list local`).
+   - Console: Datacenter, **Firewall, Options**: "Firewall" must be Yes, or no container rule is enforced. Check that
+     your own management access (the API on 8006, SSH) is still allowed before switching it on.
+2. **Vault** (names only here; values are yours): `TF_VAR_backup_ipv4` (`<a.b.c.d>/24`, free, outside DHCP) and
+   `TF_VAR_backup_allowed_source` (the address the PC's connections arrive from: the PC's LAN address; if you reach the
+   host over a Tailscale subnet router it is the router's LAN address unless it is run with SNAT off. After the first
+   connection, `ss -tn sport = :22` inside the container shows the real source; correct the variable if it differs).
+3. **Terraform** (reviewed first, as always: `infra-reviewer`, then the maintainer): with `$env:FLEET_HOMELAB_BACKUP='1'`
+   set (it makes the wrapper read the two backup values from the vault; without it they are never asked for),
+   `./scripts/tf-homelab.ps1 plan -out tfplan`, then `apply tfplan`. It creates the container and its firewall. Keep the
+   variable set for later plans too, or Terraform sees the container as unwanted and proposes to destroy it.
+4. **Bind mount** (Proxmox shell, root; Terraform cannot): `pct set 820 -mp0 /<tank>/backup,mp=/srv/backup,backup=0`,
+   then `pct reboot 820` (`820` is `backup_ct_id`). `backup=0` keeps the dataset out of Proxmox's own container backups.
+5. **The PC's backup key** (PowerShell; a passphrase-less key is what lets the weekly task run, so it is dedicated and
+   can only do SFTP in the chroot): `ssh-keygen -t ed25519 -f $HOME\.ssh\fleet_backup_ed25519 -C fleet-backup -N '""'`.
+6. **Ansible** (WSL Debian, from `ansible/`; the fleet key logs in as root; address from
+   `./scripts/tf-homelab.ps1 output -raw backup`):
+   `FLEET_BACKUP_HOST=<address> FLEET_BACKUP_PUBKEY="$(cat /mnt/<drive>/<path to the .pub file>)" ansible-playbook -i inventory/backup.py backup.yml`.
+   Run it twice: the second must report `changed=0`. Not covered by the CI converge test (ADR 0037) yet.
+7. **GCS bucket:** `gcloud auth application-default login`, then in `infra/gcp/backup` with the vault names
+   `TF_VAR_project_id` and `TF_VAR_backup_bucket_name` (pick a random suffix):
+   `./scripts/with-secrets.ps1 -Names TF_VAR_project_id,TF_VAR_backup_bucket_name -- terraform plan -out tfplan`,
+   reviewed, then apply. `terraform output -raw restic_repository` prints the repository string.
+8. **restic and the password:** `winget install restic.restic`. Make the password straight into the vault, never seen:
+   `Set-Secret -Vault fleet -Name RESTIC_PASSWORD -Secret ([Convert]::ToBase64String([Security.Cryptography.RandomNumberGenerator]::GetBytes(32)))`.
+   **Add it to the paper copy that already holds the vault password, today:** with the PC dead the vault is gone, and
+   without this password the backups cannot be opened. (Do not write where the paper is, in any file.)
+9. **User-level environment variables** (a Scheduled Task does not read your profile):
+   `[Environment]::SetEnvironmentVariable('FLEET_BACKUP_TANK_REPO','sftp:backup@<container address>:/restic','User')`,
+   `FLEET_BACKUP_GCS_REPO` (the Terraform output), `FLEET_BACKUP_SSH_KEY` (the private key's path, no spaces in it),
+   `FLEET_REVIEW_DATA` (the footage folder). Open a new terminal. restic's SFTP backend asks ssh to trust the host key on
+   the first run: `ssh -i <key> backup@<address>` once, accepting it, and let it close (SFTP only: no shell is the proof).
+10. **Create the repositories:** `./scripts/backup-review.ps1 -Init -Target all`, then
+    `./scripts/backup-review.ps1 -Target all` and `./scripts/backup-review.ps1 -Check -Target all`.
+11. **Weekly task:** `./scripts/backup-review-task.ps1 -Install -Data <footage folder>`, `-Status` to check it. Optional hook:
+    set the user variable `FLEET_REVIEW_BACKUP_SCRIPT` to the full path of `scripts\backup-review.ps1`; `fleet-review
+    export` then backs up to the tank after a successful export and only warns if that fails.
+12. **The video, once** (about 43 GB; the hash printed before, after and of a restored copy must match; only the hash goes
+    in notes, never the title): `./scripts/backup-review.ps1 -Video <path to the file>`. It needs 43 GB free in
+    `%LOCALAPPDATA%\fleet-backup` for the restore check (`-SkipRestoreCheck` skips it, and then nothing proves the copy).
+    Record the hash in `docs/learning-log.md` with the date.
+
+### Daily use
+Nothing: the export hook and the weekly task run it. `./scripts/backup-review.ps1` backs up now; `-Check` shows the
+latest snapshot and verifies the repository. Exit codes: 3 restic missing (prints the winget line), 4 a target is
+unreachable (the PC off the network, the container down, a wrong key, or no gcloud login), 2 a missing setting or the
+vault locked. The weekly task fails with the same codes: read them with `backup-review-task.ps1 -Status`.
+
+### Restore drill (do it once now, then every quarter)
+1. `restic -r <the repository string> snapshots` (set `RESTIC_REPOSITORY` and `RESTIC_PASSWORD` in the shell for the drill
+   via `./scripts/with-secrets.ps1 -Names RESTIC_PASSWORD -- pwsh`, and the sftp `-o sftp.args=...` as in the script).
+2. `restic restore latest --tag review --target $env:TEMP\restore-drill`.
+3. Compare: in a fresh `fleet-review backup-stage --data <footage folder> --out $env:TEMP\now`, `fc`/`diff` each
+   `borders.confirmed.json`; for the log, open the restored `review\corrections.db` with
+   `uv run --project review python -c "import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); print(c.execute('select count(*) from sqlite_master').fetchone(), c.execute('pragma integrity_check').fetchone())" <restored db>`
+   and compare the row count of the corrections table with the live one.
+4. Delete `restore-drill`. Repeat steps 1-3 against the GCS repository. Then change "Last drilled" above to the date.
+
+### Losing the password or the key
+No password, no restore: restic cannot be opened by anyone, by design. Rotating it: `restic key add` then `restic key remove`
+on each repository, then `Set-Secret` in the vault and the paper copy. A lost backup key is replaced by
+`ssh-keygen`, a new `FLEET_BACKUP_PUBKEY` and the Ansible run in step 6.
+
 ## Segmenter: scene borders for a chapter
 **When:** a chapter's scene borders are needed for the description pipeline (ADR 0048). Everything it writes stays in the
 footage folder; the script table comes from the mod repo's export.

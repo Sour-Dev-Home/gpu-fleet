@@ -53,6 +53,16 @@ Syncthing-backed folder plus a USB copy (you own the backups).
   volume is first initialised. Rotate with `ALTER ROLE fleet PASSWORD '...'` and then the vault, or `down -v` to start
   empty. Run the broker outside Compose with `FLEET_DATABASE_URL` in the vault (a `postgresql://` URL with the password).
 
+- Review backups (ADR 0060): `RESTIC_PASSWORD`, the password of both restic repositories (the homelab pool and the
+  GCS bucket). Generate it into the vault as in the runbook ("Review backups", step 8); `scripts/backup-review.ps1`
+  reads it into the restic process's environment, never a command line. **It must also be on the paper copy next to the
+  vault password**: the vault lives on the PC being backed up, so without the paper copy a dead PC means unreadable
+  backups. Non-secret settings (`FLEET_BACKUP_TANK_REPO`, `FLEET_BACKUP_GCS_REPO`, `FLEET_BACKUP_SSH_KEY`) are user
+  environment variables; the Terraform inputs `TF_VAR_backup_ipv4`, `TF_VAR_backup_allowed_source` and
+  `TF_VAR_backup_bucket_name` are vault entries too, because they name hosts and buckets. The GCS side uses your own
+  `gcloud auth application-default login`: no service-account key exists or is needed. The PC's backup SSH key
+  (`fleet_backup_ed25519`, no passphrase, SFTP-chroot only) lives in your SSH folder and is never committed.
+
 ### Rotating broker tokens (no downtime)
 The broker accepts a second, previous token per role while a rotation is under way, so workers switch one at a
 time. The same steps work for `FLEET_ADMIN_TOKEN` (with `FLEET_ADMIN_TOKEN_PREVIOUS`).

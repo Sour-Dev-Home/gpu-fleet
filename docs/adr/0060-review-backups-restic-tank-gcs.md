@@ -1,0 +1,65 @@
+# 0060. Review backups: restic over SFTP to the homelab pool, and the small files off-site in GCS
+
+**Status:** Proposed
+**Date:** 2026-12-04
+**Decided by the maintainer 2026-12-04:** Q15b (restic, encrypted on the PC), Q15c (SFTP-only container on Proxmox),
+Q18b (a second, off-site copy of the small files), Q23a (the big video once, to the pool only).
+
+## Context
+The hours of review work live in one place: `<data>/review/corrections.db` (append-only decisions, ADR 0046) and the
+files around it (`borders.confirmed.json`, shot manifests, `pass1-jobs.json`, fetched pass 1 results). They are
+irreplaceable (a person's eye on every border) and small (about 10 MB). The 43 GB longplay video is replaceable only by
+buying and re-capturing it, so it gets one careful copy. Today the PC has no path to the homelab's ZFS data pool, ADR 0036
+limits Proxmox access to its HTTPS API, and the worker VMs on the same bridge run untrusted `open` jobs.
+
+## Decision
+- **restic, encrypting on the PC.** `scripts/backup-review.ps1` stages the files (`fleet-review backup-stage`: an
+  allow-list, and `corrections.db` as an SQLite online-backup snapshot, never a raw copy of a live file) and runs
+  `restic backup`. Retention: `forget --keep-daily 7 --keep-weekly 8 --keep-monthly 12 --prune`, at most weekly, only
+  for `review`-tagged snapshots (the video snapshot is never thinned).
+- **On-site target (tank):** restic over SFTP to a small unprivileged Debian LXC (`fleet-backup`) with a `tank/backup`
+  dataset bind-mounted at `/srv/backup`. One SFTP-only user: chroot, `internal-sftp`, no shell, key-only, the PC's
+  dedicated key (root-owned `AuthorizedKeysFile`, `restrict`). The Proxmox firewall on the container drops all input
+  except tcp/22 from one address (the one the PC's connections arrive from), and names the fleet VMs in explicit drops.
+  Terraform (`infra/homelab/backup.tf`) makes the container; Ansible (`roles/backup_sftp`) configures sshd.
+- **The one manual step is the dataset and the bind mount**, as root in the Proxmox console. The Terraform token is not
+  given the data pool, and only root@pam can create a bind mount anyway. Terraform ignores the mount point.
+- **Off-site (gcs):** a second restic repository in a private bucket (`infra/gcp/backup`, its own state: uniform
+  bucket-level access, public access prevention enforced, versioning, noncurrent versions expire after 30 days,
+  `prevent_destroy`). The PC writes with the maintainer's own `gcloud auth application-default login`: no key. It
+  receives only the staged small files, never the video.
+- **Secrets:** the restic password is `RESTIC_PASSWORD` in the `fleet` vault, read into the restic process's
+  environment only (never argv). A paper copy sits with the vault password: without it the backups cannot be opened.
+- **Hooks:** `fleet-review export` runs the tank backup when `FLEET_REVIEW_BACKUP_SCRIPT` is set, and only warns if it
+  fails. A weekly Scheduled Task (`backup-review-task.ps1`) runs both targets.
+- **Data class:** the files are `derived` text and decisions. They stay on the maintainer's backends (the pool, and a
+  bucket in the maintainer's own project) and are encrypted before they leave the PC. The video is `footage` and goes to
+  the pool only.
+
+## Consequences
+- A PC disk failure costs at most a week of review (the weekly task) or one export (the hook), not the work.
+- One more container and its patching (`unattended-upgrades` through the `base` role), one more bucket, one more secret.
+- Nothing is restore-tested until the drill in the runbook is done: "Last drilled: never" until then.
+- Cost: the bucket holds about 10 MB x (versions kept): under a cent a month; the pool dataset is local disk.
+- The container reaches only what its bind mount holds; a compromise of it yields ciphertext (restic encrypts on the PC),
+  not the corrections or the video.
+
+## Trade-offs
+| Chosen | Rejected | What we give up | Revisit when |
+|---|---|---|---|
+| restic (dedup, snapshots, built-in encryption, SFTP and GCS backends) | `age` + `scp` of a tarball | A new tool to install and learn (`winget install restic.restic`); the repository format is restic's | restic stops being maintained, or a restore needs a tool the PC will not have |
+| An SFTP-only LXC with a bind-mounted dataset | An SMB share mapped on the PC | One more container to patch; a manual dataset step. SMB would give a drive letter, but any malware on the PC could then overwrite or encrypt the backups through it | The PC needs file-level browsing of the pool for other reasons |
+| An SFTP-only LXC | Proxmox Backup Server | PBS's dedup and verification UI; it backs up VMs and hosts, not a Windows folder, and needs its own server | The homelab grows other things worth backing up with it |
+| On-site tank plus off-site GCS (small files only) | On-site only | A second repository and its password sharing; a few cents a month | The video also needs an off-site copy (about 43 GB, roughly a dollar a month in GCS standard) |
+| Video to the pool only, once | The video in GCS as well | A fire or theft of the homelab and the PC together loses the video (re-capture needed) | Re-capturing proves costlier than 43 GB of storage |
+| A bind mount made by hand as root | Terraform creating it with a root@pam token | One console step, documented | Never for the token: a root@pam token on Terraform is the larger risk |
+| Firewall on the container, allow-list of one source | Trusting the LAN | A source address to keep current (a variable) | The PC's address changes, or the PC connects through the tailnet directly |
+| Weekly task + export hook | Continuous sync | Up to a week of loss in the worst case when the hook is off | A single export is not recent enough |
+
+## Alternatives considered
+- **(a) `age` + `scp`:** simple, but no dedup, no snapshots to restore from, and every run re-sends the whole file set.
+- **(b) SMB share:** easiest to browse; the PC would hold a writable mapped drive, which is how ransomware reaches a backup.
+- **(c) Proxmox Backup Server:** solves a different problem (VM and host backups); one more server for ten megabytes.
+- **(d) Tailscale in the container:** would give the container a tailnet address to firewall on, but a container needs
+  a TUN device, which is a privileged setting only root@pam may make. Not done; see the runbook's note on the source
+  address.

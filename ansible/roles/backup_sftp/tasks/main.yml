@@ -1,0 +1,77 @@
+---
+- name: Refuse a missing or malformed backup key (one ssh-ed25519 line)
+  ansible.builtin.assert:
+    that:
+      - backup_sftp_public_key is match('^ssh-ed25519 [A-Za-z0-9+/=]+( [^\\s]+)?$')
+    fail_msg: "FLEET_BACKUP_PUBKEY must be the PC's backup public key: one ssh-ed25519 line (the .pub file's content)"
+    quiet: true
+
+- name: Install the SSH server
+  ansible.builtin.apt:
+    name: openssh-server
+    state: present
+
+- name: The SFTP-only user, with no shell and no password
+  ansible.builtin.user:
+    name: "{{ backup_sftp_user }}"
+    uid: "{{ backup_sftp_uid }}"
+    shell: /usr/sbin/nologin
+    password_lock: true
+    create_home: false
+    home: /
+
+# sshd refuses a chroot that is not root-owned or is writable by anyone else. On the bind mount this is the dataset's
+# root, which the runbook's host step maps to root inside the container (host owner 100000).
+- name: The chroot, owned by root
+  ansible.builtin.file:
+    path: /srv/backup
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: The repositories' folder, writable by the backup user only
+  ansible.builtin.file:
+    path: /srv/backup/restic
+    state: directory
+    owner: "{{ backup_sftp_user }}"
+    group: "{{ backup_sftp_user }}"
+    mode: "0700"
+
+- name: A root-owned folder for the user's key
+  ansible.builtin.file:
+    path: /etc/ssh/backup_authorized_keys
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+# `restrict` switches off forwarding, the agent, X11 and a terminal for this key, a second lock behind sshd's Match.
+- name: The PC's backup key, and only that key
+  ansible.builtin.copy:
+    content: "restrict {{ backup_sftp_public_key }}\n"
+    dest: "/etc/ssh/backup_authorized_keys/{{ backup_sftp_user }}"
+    owner: root
+    group: root
+    mode: "0644"
+  no_log: true # a public key, but the run's output has no use for it
+
+- name: The sshd rules for the backup user
+  ansible.builtin.template:
+    src: sshd-backup.conf.j2
+    dest: /etc/ssh/sshd_config.d/50-backup.conf
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Reload ssh
+
+# Handlers run at the end, so a bad file fails the run here, before sshd is asked to reload it.
+- name: Check the whole sshd configuration parses
+  ansible.builtin.command: /usr/sbin/sshd -t
+  changed_when: false
+
+- name: SSH is on at boot and now
+  ansible.builtin.systemd_service:
+    name: ssh
+    enabled: true
+    state: started

@@ -82,3 +82,43 @@ variable "ssh_public_key" {
     error_message = "ssh_public_key must be one ssh-ed25519 public key line."
   }
 }
+
+# --- review backups (ADR 0060): all optional; the container is built only when backup_ipv4 is set ---
+
+variable "backup_ipv4" {
+  description = "The backup container's static address in CIDR form, outside the router's DHCP range. From the vault; null (default) builds nothing."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.backup_ipv4 == null || can(cidrhost(var.backup_ipv4, 0))
+    error_message = "backup_ipv4 must be one address in CIDR form, e.g. \"<a.b.c.d>/24\", or null."
+  }
+}
+
+variable "backup_allowed_source" {
+  description = <<-EOT
+    The one address the container's firewall accepts SSH from: the address the PC's connections ARRIVE from. On the same
+    LAN that is the PC's LAN address; through a Tailscale subnet router it is the router's LAN address unless SNAT is
+    off (check with `ss -tn` in the container, runbook). From the vault. Required when backup_ipv4 is set.
+  EOT
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.backup_allowed_source == null || can(regex("^(\\d{1,3}\\.){3}\\d{1,3}(/\\d{1,2})?$", var.backup_allowed_source))
+    error_message = "backup_allowed_source must be an IPv4 address (optionally a /prefix)."
+  }
+}
+
+variable "backup_ct_id" {
+  description = "The container's VM ID (the workers are 810 and 811)."
+  type        = number
+  default     = 820
+}
+
+variable "lxc_template_file_id" {
+  description = "The Debian 13 standard LXC template, downloaded by hand into local's CT Templates (the token cannot download). Match `pveam list local`."
+  type        = string
+  default     = "local:vztmpl/debian-13-standard_13.1-2_amd64.tar.zst"
+}
