@@ -199,3 +199,27 @@ def test_serve_deletes_stale_tmp_files_only(data, monkeypatch):
     monkeypatch.setattr(uvicorn, "run", lambda app, **kw: None)
     assert cli.main(["serve", "--data", str(data), "--no-browser"]) == 0
     assert not (cache / "tmp-abc.mp4").exists() and (cache / "keep.mp4").exists()
+
+
+def test_serve_passes_the_cue_folder_to_the_app(data, tmp_path, monkeypatch):
+    import uvicorn
+    from fleet_review import app as app_module
+    from fleet_review.media import Media
+
+    monkeypatch.setattr(
+        Media, "build_proxies_in_background", lambda self, jobs, on_error=None: None
+    )
+    seen: dict = {}
+    monkeypatch.setattr(app_module, "create_app", lambda *a, **kw: seen.update(kw) or object())
+    monkeypatch.setattr(uvicorn, "run", lambda app, **kw: None)
+    cues = tmp_path / "cues"
+    cues.mkdir()
+    assert cli.main(["serve", "--data", str(data), "--no-browser", "--cues", str(cues)]) == 0
+    assert seen["cues"] == cues
+    assert cli.main(["serve", "--data", str(data), "--no-browser"]) == 0
+    assert seen["cues"] is None
+
+
+def test_serve_refuses_a_missing_cue_folder(data, tmp_path, capsys):
+    code = cli.main(["serve", "--data", str(data), "--no-browser", "--cues", str(tmp_path / "no")])
+    assert code == 2 and "no cue folder" in capsys.readouterr().err

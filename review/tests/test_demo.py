@@ -156,3 +156,83 @@ def test_demo_serves_with_its_invented_table(tmp_path, monkeypatch):
     monkeypatch.setattr(uvicorn, "run", lambda app, **kw: None)
     assert cli.main(["demo", "--data", str(tmp_path / "demo"), "--no-browser"]) == 0
     assert seen["table"] == tmp_path / "demo" / "table"
+
+
+def test_demo_video_has_a_tone_at_every_voice_time(tmp_path, fake_ffmpeg, calls):
+    from fleet_review.demo import LINES, VIDEO
+
+    build(tmp_path / "demo", run=fake_ffmpeg)
+    (argv,) = calls
+    assert VIDEO == "demo-tones.mp4" and argv[-1].endswith(VIDEO)
+    assert any(a.startswith("sine=frequency=330") for a in argv)
+    tones = argv[argv.index("-af") + 1]
+    for _, _, t, end, *_ in LINES:
+        assert f"between(t,{t:.3f},{end:.3f})" in tones
+    assert ",0.25,0)'" in tones, "silent outside the voice spans, a tone inside"
+
+
+def test_demo_rooms_follow_pass2s_rules(tmp_path, fake_ffmpeg):
+    from fleet_review import listen, pass2rules
+    from fleet_review.demo import LINES, UNPLACED
+
+    data = tmp_path / "demo"
+    build(data, run=fake_ffmpeg)
+    cfg = pass2rules.defaults()
+    script = [x[5] for x in LINES] + [UNPLACED[2]]
+    for scene, name in (
+        ("d1-s001", "pass2-draft.json"),
+        ("d1-s002", "pass2-draft.json"),
+        ("d1-s002", "pass2.json"),
+    ):
+        doc = listen.load_doc(data / scene / name, machine=name == "pass2.json")
+        problems = pass2rules.validate(
+            pass2rules.as_doc(listen.texts_of(doc)),
+            [pass2rules.key_of(e["event"], e["order"]) for e in doc["lines"]],
+            {},
+            ["Bram", "Ilse"],
+            script,
+            cfg,
+        )
+        assert problems == [], (scene, name, problems)
+    made = listen.load_doc(data / "d1-s002" / "pass2.json", machine=True)
+    assert made["producer"] == "fleet-pass2"  # what pass 2 writes
+    movie = listen.load_doc(data / "d1-s001" / "pass2-draft.json", machine=False)
+    assert [(e["order"], e["at"], e["gap"]) for e in movie["lines"]] == [
+        (1, 6.2, 1.3),
+        (2, 10.0, 2.0),
+    ]
+    over = [f for f in movie["flags"] if f["flag"] == "gap-overflow"]
+    assert len(over) == 1 and len(over[0]["reasons"]) == 1
+    assert over[0]["reasons"][0].startswith("line demo_001:1: ")
+    evt = listen.load_doc(data / "d1-s002" / "pass2-draft.json", machine=False)
+    assert [(e["order"], e["shots"], e["occurrence"]) for e in evt["lines"]] == [
+        (3, [2], 1),
+        (4, [3], 1),
+    ]  # orders 3 and 5 are Ilse's: 3 is her first played line in this event
+
+
+def test_demo_room_has_one_unplaced_unvoiced_line(tmp_path, fake_ffmpeg):
+    from conftest import BASE, PORT, TOKEN
+    from fastapi.testclient import TestClient
+    from fleet_review.app import create_app
+
+    data = tmp_path / "demo"
+    build(data, run=fake_ffmpeg)
+    c = TestClient(create_app(data, TOKEN, PORT, table=data / "table"), base_url=BASE)
+    assert c.get(f"/?t={TOKEN}", follow_redirects=False).status_code == 303
+    p = c.get("/api/scene/d1-s002/listen").json()
+    assert [(u["order"], u["voiced"], u["speaker"]) for u in p["unplaced"]] == [(6, False, "Bram")]
+    assert [x["speaker"] for x in p["lines"]] == ["Ilse", "Bram", "Ilse"]  # from d1/names.json
+    assert [x["occurrence"] for x in p["lines"]] == [1, 1, 2]
+    assert p["draft"]["producer"] == "hand" and p["machine"]["model"] == "demo-model"
+    assert len(p["shots"]) == 3
+
+
+def test_demo_resets_the_tuned_numbers(tmp_path, fake_ffmpeg):
+    data = tmp_path / "demo"
+    build(data, run=fake_ffmpeg)
+    (data / "review" / "pass2-config.json").write_text('{"snap_t": 2.0}', encoding="utf-8")
+    (data / "review" / "speech-rate.json").write_text("{}", encoding="utf-8")
+    build(data, run=fake_ffmpeg)
+    assert not (data / "review" / "pass2-config.json").exists()
+    assert not (data / "review" / "speech-rate.json").exists()

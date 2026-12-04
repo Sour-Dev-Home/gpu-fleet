@@ -75,6 +75,18 @@ async function chapterView() {
     notes.appendChild(p);
   }
 
+  // One text row per scene (the strip's blocks are small): its review page and its listening room.
+  const list = document.getElementById("scene-list");
+  for (const sc of data.scenes) {
+    const li = document.createElement("li"), name = encodeURIComponent(sc.scene);
+    const open = document.createElement("a"), listen = document.createElement("a");
+    open.href = `/scene/${name}`; open.textContent = sc.scene;
+    listen.href = `/scene/${name}/listen`; listen.textContent = "Listen";
+    listen.setAttribute("aria-label", `Listen to ${sc.scene}`);
+    li.append(open, listen);
+    list.appendChild(li);
+  }
+
   function drawStrip() {
     const s = surface("strip"); w = s.w;
     for (const sc of data.scenes) {
@@ -169,6 +181,7 @@ async function chapterView() {
     img.src = `/media/${encodeURIComponent(l.scene)}/frame?t=${l.t.toFixed(3)}`;
     img.alt = `frame at ${l.t.toFixed(1)} s`;
     document.getElementById("p-open").href = `/scene/${encodeURIComponent(l.scene)}?at=${l.t.toFixed(3)}`;
+    document.getElementById("p-listen").href = `/scene/${encodeURIComponent(l.scene)}/listen`;
     let d;
     try {
       const res = await fetch(`/api/chapter/${chapter}/line/${encodeURIComponent(l.event)}/${l.order}`);

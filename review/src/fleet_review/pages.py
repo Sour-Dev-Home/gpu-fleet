@@ -18,7 +18,9 @@ TYPES = {".js": "text/javascript", ".css": "text/css", ".woff2": "font/woff2"}
 @cache
 def assets() -> dict[str, str]:
     """The files /static/ may serve, by path, with their media types: nothing else is reachable."""
-    names = ["review.js", "chapter.js", "review.css"] + [
+    names = ["review.js", "chapter.js", "review.css", "pass2join.js", "listen-plan.js", "listen.js"]
+    names += ["listen-strip.js", "listen-panel.js"]
+    names += [
         "fonts/" + f.name for f in _STATIC.joinpath("fonts").iterdir() if f.name.endswith(".woff2")
     ]
     return {n: TYPES[n[n.rindex(".") :]] for n in names}
@@ -66,6 +68,13 @@ def status_of(v: SceneView) -> tuple[str, str]:
     return "new", "not reviewed"
 
 
+def _listen_link(scene: str) -> str:
+    return (
+        f"<a class='listen-link' href='/scene/{esc(scene)}/listen' "
+        f"aria-label='Listen to {esc(scene)}'>Listen</a>"
+    )
+
+
 def queue_page(
     items: list[QueueItem], views: dict[str, SceneView], chapters: Sequence[str] = ()
 ) -> str:
@@ -73,7 +82,8 @@ def queue_page(
         rows = "".join(
             f"<li><a href='/scene/{esc(i.scene)}#{esc(i.panel)}'><b>{esc(i.scene)}</b>"
             f"<span class=panel>{esc(i.panel)}</span></a>"
-            f"<span class='badge {BADGES.get(i.rank, 'new')}'>{esc(i.reason)}</span></li>"
+            f"<span class='badge {BADGES.get(i.rank, 'new')}'>{esc(i.reason)}</span>"
+            f"{_listen_link(i.scene)}</li>"
             for i in items
         )
         head = (
@@ -91,7 +101,7 @@ def queue_page(
         f"<td class=dim>{esc(v.borders.event)}</td>"
         f"<td class=num>{v.start.value:.3f} &ndash; {v.end.value:.3f} s</td>"
         f"<td><span class='badge {status_of(v)[0]}'>{status_of(v)[1]}</span></td>"
-        f"<td><a class=dim href='/history/{esc(name)}'>history</a></td></tr>"
+        f"<td><a class=dim href='/history/{esc(name)}'>history</a> {_listen_link(name)}</td></tr>"
         for name, v in views.items()
     )
     table = (
@@ -192,6 +202,10 @@ def scene_page(
         f"data-ticks='{esc(json.dumps(ticks))}'>"
         f"<h1>Borders <span class=dim>{esc(s.scene)}</span></h1>"
         f"<p class=sub>{esc(s.event)} &middot; {esc(s.kind)}</p>"
+        f"<p class=title-tools><a id=listen-btn class='btn primary' href='/scene/{esc(s.scene)}/listen'>"
+        "Listen</a>"
+        "<span id=listen-hint class=note role=status hidden>F and A work in the listening room: "
+        f"<a href='/scene/{esc(s.scene)}/listen'>open it</a></span></p>"
         f"<div class=workbench>{stage}{side}</div></section>"
     )
     return _page(
@@ -217,6 +231,8 @@ def chapter_page(chapter: str, has_table: bool) -> str:
         "<div id=alignment class=alignment tabindex=0 role=application "
         "aria-labelledby=alignment-title aria-describedby=alignment-keys></div>"
         "<div id=axis class=axis></div>"
+        "<h2 class=row-title id=scene-list-title>Scenes</h2>"
+        "<ul id=scene-list class=scene-list aria-labelledby=scene-list-title></ul>"
         "<p id=alignment-keys class=keys>Click a dot, or focus the plot: the arrow keys move "
         "between lines in time order and Enter opens one.</p>"
         "<span id=selection class=sr-only aria-live=polite></span>"
@@ -229,7 +245,8 @@ def chapter_page(chapter: str, has_table: bool) -> str:
         "<dd id=p-score class=num></dd><dt>Time</dt><dd id=p-time class=num></dd>"
         "<dt>Script</dt><dd id=p-script></dd><dt>Heard</dt><dd id=p-heard></dd></dl>"
         "<img id=p-frame alt=''>"
-        "<p class=links><a id=p-open href='#'>Open scene at this moment</a></p></aside>"
+        "<p class=links><a id=p-open href='#'>Open scene at this moment</a>"
+        "<a id=p-listen href='#'>Listen to this scene</a></p></aside>"
     )
     body = (
         f"<section id=chapter data-chapter='{esc(chapter)}' data-table='{int(has_table)}'>"
@@ -346,3 +363,94 @@ def history_page(scene: str, corrections: list[Correction]) -> str:
         + (sections or "<p class=dim>No corrections yet.</p>"),
         crumb=esc(scene),
     )
+
+
+CLOSE_NOTE = (
+    "Box close times are estimates: the recording does not mark them, so a box is taken to close when the next "
+    "line starts, the latest it can."
+)  # fmt: skip
+PRESSWAIT_NOTE = (
+    "Holding on A while a description plays (before or after the box) depends on the mod PressWait hook "
+    "(mod issue #1413), which is unverified."
+)  # fmt: skip
+NO_VOICES = (
+    "No speech voices are installed, so nothing is spoken; the log and the strip still show what the mod would "
+    "say. Add a voice in Windows Settings, Time and language, Speech."
+)  # fmt: skip
+RUN_PASS2_WHY = "Pass 2 is not built yet (ADR 0053); this runs it again once it is."
+T_NOTE = "Previews which entries would move to another line. Texts stay with their shots until pass 2 runs again."  # fmt: skip
+LISTEN_SCRIPTS: tuple[str, ...] = (
+    "pass2join.js",
+    "listen-plan.js",
+    "listen.js",
+    "listen-strip.js",
+    "listen-panel.js",
+)
+
+
+def listen_page(view: SceneView) -> str:
+    """The listening room's shell (ADR 0054); its scripts fill it from /api/scene/{scene}/listen.
+    The clip runs from the scene's start snapped down to the proxy's 0.5 s grid (ADR 0056, as the
+    scene page does) to its end, so the video's time is source seconds minus that clip start."""
+    s = view.borders
+    start, hi = view.start.value, view.end.value
+    lo = snap(start)
+    scene = esc(s.scene)
+    stage = (
+        "<div class=stage>"
+        f"<video id=video controls preload=auto src='/media/{scene}/preview?from={lo:.3f}&to={hi:.3f}'></video>"
+        "<div class=readout><span id=clock class=num>0.00 s</span><span id=box class=dim></span></div>"
+        "<h2 class=row-title id=strip-title>Overlap <span id=strip-mode class=dim></span></h2>"
+        "<div id=strip class=overlap role=img aria-labelledby=strip-title></div>"
+        "<div class=legend><span class=k-voice>voice</span><span class=k-speech>the mod's speech</span>"
+        "<span class=k-warn>cut off, or over a voice</span><span class=k-gap>movie gap</span></div>"
+        f"<p id=close-note class=keys>{esc(CLOSE_NOTE)}</p>"
+        "<h2 class=row-title id=unplaced-title>Unplaced lines</h2>"
+        "<ul id=unplaced class=unplaced aria-labelledby=unplaced-title></ul>"
+        "<h2 class=row-title id=log-title>Spoken</h2>"
+        "<ol id=speech-log class=speech-log aria-labelledby=log-title></ol>"
+        "</div>"
+    )  # fmt: skip
+    side = (
+        "<aside class=side>"
+        "<fieldset class=pacing><legend>Pacing</legend>"
+        "<label class=check><input type=radio name=pacing id=pace-recorded value=recorded> "
+        "As recorded</label>"
+        "<label class=check><input type=radio name=pacing id=pace-wait value=wait checked> Wait at boxes</label>"
+        "<p id=pacing-note class=dim hidden></p>"
+        f"<p id=presswait-note class=dim>{esc(PRESSWAIT_NOTE)}</p></fieldset>"
+        "<p class=keys><kbd>F</kbd> detail &middot; <kbd>A</kbd> or <kbd>Enter</kbd> next box &middot; "
+        "<kbd>Space</kbd> play or pause &middot; on a pad, R3 and A</p>"
+        f"<p id=no-voices class='note stale' hidden>{esc(NO_VOICES)}</p>"
+        "<fieldset class=voice><legend>Speech</legend>"
+        "<label>Voice <select id=voice></select></label>"
+        "<label>Rate <input type=range id=rate min=0.5 max=2 step=0.1 value=1>"
+        "<output id=rate-value for=rate>1.0</output></label>"
+        "<p id=rate-out class=dim></p><button id=save-rate disabled>Save speech rate</button></fieldset>"
+        "<fieldset id=switches class=switches><legend>The mod's open choices</legend></fieldset>"
+        "<fieldset class=t-slider><legend>T (snap forward)</legend>"
+        "<input type=range id=t-slider min=0 max=3 step=0.05 aria-describedby=t-note>"
+        "<output id=t-out for=t-slider></output>"
+        f"<p id=t-note class=dim>{esc(T_NOTE)}</p><p id=t-new class=moves></p>"
+        "<button id=save-t>Save T</button></fieldset>"
+        "<div class=actions><button id=copy-settings>Copy settings</button>"
+        "<button id=run-pass2 disabled aria-describedby=run-pass2-why>Run pass 2 again</button></div>"
+        f"<p id=run-pass2-why class=dim>{esc(RUN_PASS2_WHY)}</p>"
+        "<output id=settings-text class=settings-text></output>"
+        f"<p class=links><a href='/scene/{scene}'>Borders</a><a href='/history/{scene}'>History</a></p>"
+        "</aside>"
+    )  # fmt: skip
+    kind = "in-engine scene" if s.kind == "evt" else "movie"
+    body = (
+        f"<section id=listen data-scene='{scene}' data-kind='{esc(s.kind)}' "
+        f"data-start='{start:.3f}' data-clip-start='{lo:.3f}' data-end='{hi:.3f}'>"
+        f"<p><a id=back-review class=back href='/scene/{scene}'>&larr; Review</a></p>"
+        f"<h1>Listen <span class=dim>{scene}</span></h1>"
+        f"<p class=sub>{esc(s.event)} &middot; {kind}</p>"
+        "<div id=notes></div>"
+        f"<div class=workbench>{stage}{side}</div>"
+        "<section id=entries class=entries aria-labelledby=entries-title>"
+        "<h2 id=entries-title>Entries</h2><div id=entries-body></div></section>"
+        "<div id=said class=sr-only aria-live=polite></div></section>"
+    )  # fmt: skip
+    return _page(f"Listen {s.scene}", body, crumb=scene, scripts=LISTEN_SCRIPTS)

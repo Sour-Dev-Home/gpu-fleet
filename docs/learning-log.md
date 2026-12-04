@@ -753,3 +753,23 @@ gives the AWS stack the same apply gates as the Google Cloud one (ADR 0064). The
   "broker down", because the uptime check signs as the monitoring agent, which keeps its own access. Exam parallel:
   an ALB health check from inside the VPC keeps passing after the public security group is locked.
 - Takeaway: plan is intent, apply is reality, and state is the bridge between them.
+
+## Review app: the listening room (2026-12-03)
+
+ADRs 0054 and 0055. A page per scene that plays the recording and speaks what the mod would say, when it would say
+it, from a cited player model; an overlap strip; an entries panel for hand drafts and pass 2's text; a T slider that
+re-runs pass 2's join in the browser; a measured speech rate.
+
+**Learned:**
+- Two implementations of one rule stay in step only when both are tested against the same data: the golden files
+  are the contract, not either implementation.
+- A simulated speech queue (one utterance at a time, cut by source) is enough to reason about overlaps before a
+  voice is involved; the stubbed speech API made the timing rules testable in a browser.
+- The recording has no box close times, so the room states its estimate on the page rather than hiding it.
+
+**Numbers:**
+- Tests in `review/`: 296 passed; Node rule tests: 27; the listen check: ALL PASS, 88 checks in 83 s; mutants
+  caught: 51 of 54 in the task reports' mutation lists (4 of them only after a test was strengthened or a check
+  slowed down; the 3 survivors were a weak mutant and two equivalent ones).
+- Measured speech rate with the maintainer's voice: not measured yet.
+- Cost: $0.

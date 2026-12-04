@@ -941,3 +941,168 @@ select {
   margin-top: var(--space-3);
   border-radius: var(--radius);
 }
+
+/* The listening room (ADR 0054) */
+.overlap {
+  margin: var(--space-2) 0;
+  background: var(--fleet-track);
+  border-radius: 4px;
+}
+.overlap-svg {
+  display: block;
+  width: 100%;
+  height: 4rem;
+}
+.overlap-svg rect.voice {
+  fill: var(--fleet-cut);
+}
+.overlap-svg rect.speech {
+  fill: var(--fleet-scene);
+}
+.overlap-svg rect.speech.warn,
+.overlap-svg rect.overrun {
+  fill: var(--conflict);
+}
+.overlap-svg rect.gap {
+  fill: none;
+  stroke: var(--fleet-event);
+  stroke-width: 1.5;
+  vector-effect: non-scaling-stroke;
+}
+.overlap-svg line.head {
+  stroke: var(--fleet-head);
+  stroke-width: 2;
+  vector-effect: non-scaling-stroke;
+}
+.legend .k-voice::before {
+  background: var(--fleet-cut);
+}
+.legend .k-speech::before {
+  background: var(--fleet-scene);
+}
+.legend .k-warn::before {
+  background: var(--conflict);
+}
+.legend .k-gap::before {
+  border: 1px solid var(--fleet-event);
+}
+.speech-log,
+.unplaced {
+  max-height: 12rem;
+  overflow: auto;
+  margin: 0 0 var(--space-3);
+  padding-left: var(--space-5);
+  font-size: var(--step--1);
+}
+.speech-log li[data-state="cut"],
+.speech-log li[data-state="unspoken"] {
+  color: var(--fleet-dim);
+}
+.side fieldset {
+  border: 0;
+  border-top: 1px solid var(--rule-soft);
+  margin: 0 0 var(--space-3);
+  padding: var(--space-3) 0 0;
+  min-width: 0;
+}
+.side select {
+  max-width: 100%;
+}
+.side fieldset label {
+  display: block;
+  margin-bottom: var(--space-2);
+}
+.switches .source {
+  display: block;
+  color: var(--muted);
+}
+.settings-text {
+  display: block;
+  white-space: pre-wrap;
+  margin-top: var(--space-2);
+}
+.entries {
+  margin-top: var(--space-6);
+}
+.entry-grid {
+  display: grid;
+  gap: var(--space-3);
+}
+.entry-row {
+  display: grid;
+  grid-template-columns: 11rem repeat(var(--cols, 1), minmax(0, 1fr));
+  gap: var(--space-4);
+  padding: var(--space-3);
+  border: 1px solid var(--rule-soft);
+  border-left: 4px solid transparent;
+  border-radius: var(--radius);
+}
+.entry-grid.cols-2 .entry-row {
+  --cols: 2;
+}
+.entry-row.head {
+  /* not the playhead: undo the global .head rule */
+  position: static;
+  width: auto;
+  margin-left: 0;
+  background: none;
+  box-shadow: none;
+  pointer-events: auto;
+  border: 0;
+  padding-block: 0;
+  font-weight: 600;
+}
+.entry-row.open {
+  border-left-color: var(--accent);
+  background: var(--raised);
+}
+.entry-row.moving {
+  border-left-color: var(--neighbour);
+}
+.entry-cell textarea {
+  width: 100%;
+}
+.field {
+  display: block;
+}
+.field-tools {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: var(--space-2);
+  font-size: var(--step--1);
+}
+.counter.over,
+.gapinfo.over {
+  color: var(--conflict);
+  font-weight: 600;
+}
+.moves {
+  color: var(--neighbour);
+  font-size: var(--step--1);
+}
+
+/* ---- links to the listening room ---- */
+.title-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3) var(--space-4);
+}
+.title-tools .note {
+  margin: 0;
+}
+.queue a.listen-link {
+  min-width: 0;
+}
+.scene-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-5);
+  list-style: none;
+  padding: 0;
+}
+.scene-list li {
+  display: flex;
+  gap: var(--space-3);
+}

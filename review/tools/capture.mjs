@@ -49,6 +49,16 @@ try {
     await b.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 1100, deviceScaleFactor: 2, mobile: false });
     await shot(b, `chapter-${t}`);
     await b.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 2, mobile: false });
+    await b.go(`${demo.base}/scene/d1-s002/listen`);
+    await b.until(`document.getElementById('listen').dataset.ready === '1' && ${V}.readyState >= 2`, 90000);
+    await seekTo(b, 3.0);
+    await shot(b, `listen-${t}`);
+    // the entries panel (Draft and Pass 2 side by side, line 3's row open) is below the fold: a taller frame, scrolled to it
+    await b.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 1100, deviceScaleFactor: 2, mobile: false });
+    await b.js("document.getElementById('entries').scrollIntoView({block: 'start', behavior: 'instant'})");
+    await shot(b, `listen-entries-${t}`);
+    await b.js("window.scrollTo(0, 0)");
+    await b.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 2, mobile: false });
   }
   await b.theme(false);
   await b.go(`${demo.base}/scene/d1-s003`);

@@ -1,0 +1,19 @@
+{
+  "config": {},
+  "kind": "evt",
+  "scene": {"start": 9.0, "end": 25.0},
+  "lines": [
+    {"event": "demo_010", "order": 1, "t": 20.0, "end": 21.0, "score": 0.9, "label": "wren", "occurrence": 1},
+    {"event": "demo_010", "order": 2, "t": 10.0, "end": 11.0, "score": 0.9, "label": "wren", "occurrence": 2}
+  ],
+  "shots": [{"shot": 1, "start": 9.5}, {"shot": 2, "start": 19.5}],
+  "expect": {
+    "summary": [],
+    "groups": [
+      {"key": "demo_010:1", "shots": [2], "at": null, "gap": null},
+      {"key": "demo_010:2", "shots": [1], "at": null, "gap": null}
+    ],
+    "firstLineAt": null,
+    "flags": ["join-low"]
+  }
+}
