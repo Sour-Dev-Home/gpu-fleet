@@ -1,6 +1,6 @@
 # 0058. One command for registry changes: `scripts/registry.ps1`
 
-**Status:** Proposed
+**Status:** Accepted (maintainer, 2026-12-04, PR #120)
 **Date:** 2026-12-03
 
 ## Context
