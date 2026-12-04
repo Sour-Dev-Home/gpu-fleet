@@ -2,7 +2,7 @@
 //   node review/tools/listen-check.mjs        (needs uv, ffmpeg, Node 22+ and Microsoft Edge)
 // The speech API is stubbed: it records what is said and when (video time), and "speaks" at __stubCps characters per
 // second, so the checks can assert the mod's rules without a voice. Nothing leaves the machine.
-import { readdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -373,7 +373,7 @@ try {
         (await said()).map(x => x.text).join("|") === `${m4.brief}|${m4.full}`, JSON.stringify(await said()));
   // Play from here: the line's start minus the lead
   await pauseAt(0.5);
-  const want = await b.js("ListenRoom.data.lines.find(l => l.order === 4).t - ListenRoom.data.start"
+  const want = await b.js("ListenRoom.data.lines.find(l => l.order === 4).t - ListenRoom.data.clip_start"
                           + " - ListenRoom.data.model.next_line_lead_s.value");
   await b.js(`${V}.playbackRate = 0.25; 0`); // slow, so the time it takes to click barely moves the clock
   await click(b, '.play[data-key="demo_002:4"]');
@@ -446,6 +446,76 @@ try {
   check("[panel] the movie entry says how long its brief needs", await b.js(
     `${ta("draft", "demo_001:1", "brief")}.closest('.field').querySelector('.gapinfo.over') !== null`), "");
   check("[T] the T preview is off for a movie", await b.js("document.getElementById('t-slider').disabled"), "");
+
+  // -- ADR 0056 off the grid: d1-s008's start is corrected to 151.2, so its clip is cut from snap(151.2) = 151.0 and
+  // clip time = source seconds - 151.0. Line 16 (Bram) is at 154.0 (clip 3.0), line 17 (Ilse) at 164.0 (clip 13.0).
+  // Each check below fails if a conversion counts from the scene start (151.2) or from source seconds.
+  await open("d1-s008");
+  const off = await b.js(`fetch(${V}.src).then(r => { r.body.cancel(); const d = document.getElementById('listen').dataset;
+    return [r.headers.get('X-Preview-Start'), d.clipStart, d.start]; })`);
+  check("[off grid] the preview starts at the snapped clip start, not the scene start",
+        off[0] === "151.000" && off[1] === "151.000" && off[2] === "151.200", JSON.stringify(off));
+  const viewBox = await b.js("document.querySelector('#strip svg').getAttribute('viewBox')");
+  check("[off grid] the strip is the clip's length (172.0 - 151.0 s)", viewBox === "0 0 2100 40", viewBox);
+  // A before the first box: 2.9 s is source 153.9 (line 16 is next); counted from 151.2 it would be 154.1 (line 17)
+  // (slowed to a tenth, so the clock barely moves while press() waits for the seek: 0.2 s off must show)
+  await pauseAt(2.9);
+  await b.js(`${V}.playbackRate = 0.1; 0`);
+  await press(b, "a");
+  const offJump = await b.js(`${V}.currentTime`);
+  await b.js(`${V}.pause(); ${V}.playbackRate = 1; 0`);
+  check("[off grid] A before the first box jumps to line 16's clip start minus 0.3 s (2.7 s)",
+        offJump >= 2.69 && offJump < 2.8, offJump);
+  // a seek before the first box (clip 3.0) forgets who was named; a seek after it does not
+  await setSwitch("name_once_per_scene", true);
+  await playFrom(2.0);
+  await b.until(clipIs(3.3), 5000);
+  await playFrom(2.9);
+  await b.until(clipIs(3.3), 5000);
+  s = await said();
+  check("[off grid] a seek to 2.9 s, before the first box, says the name again", s.some(x => x.text === "Bram"),
+        JSON.stringify(s));
+  await playFrom(12.0);
+  await b.until(clipIs(13.3), 5000);
+  await playFrom(12.5);
+  await b.until(clipIs(13.3), 5000);
+  s = await said();
+  check("[off grid] a seek to 12.5 s, after the first box, does not say a name twice", !s.some(x => x.text === "Ilse"),
+        JSON.stringify(s));
+  await b.js(`${V}.pause(); 0`);
+  await setSwitch("name_once_per_scene", false);
+  // the panel's rows, on a draft started for this check: the demo has no shots for d1-s008, so a shot list (one shot
+  // on each line) is written for it; both are taken away after it
+  const offDir = join(tmpdir(), "fleet-review-listen-check", "d1-s008"), zero64 = "0".repeat(64);
+  try {
+    mkdirSync(offDir, { recursive: true });
+    writeFileSync(join(offDir, "manifest.tsv"), ["shot\tpiece\tstart\tlength\tfile\tsha256",
+      ...[[151.2, 2.8], [154.0, 10.0], [164.0, 8.0]].map(([t, n], i) =>
+        `00${i + 1}\t1\t${t.toFixed(3)}\t${n.toFixed(3)}\tshots/${zero64}.mp4\t${zero64}`)].join("\n") + "\n");
+    await click(b, "#draft-create");
+    await b.until("document.getElementById('toast').textContent === 'Draft started'", 5000);
+    const row16 = await b.js("document.querySelector('.entry-row[data-key$=\":16\"] .entry-label .dim')?.textContent");
+    check("[off grid] a row's time is clip time (line 16 at 3.00 s)", row16?.startsWith("3.00 s"),
+          `${row16} (${await toastText()})`);
+    await pauseAt(0.5);
+    await b.js(`${V}.playbackRate = 0.1; 0`);
+    await click(b, '.play[data-key$=":16"]');
+    const offPlay = await b.js(`${V}.currentTime`);
+    await b.js(`${V}.pause(); ${V}.playbackRate = 1; ListenRoom.cut(ListenPlan.ALL); 0`);
+    check("[off grid] Play from here starts at line 16's clip start minus 0.3 s (2.7 s)",
+          offPlay >= 2.69 && offPlay < 2.8, offPlay);
+  } finally {
+    rmSync(offDir, { recursive: true, force: true });
+  }
+  // a movie's gaps count from its scene start: the page's copy of d1-s001 is given a start of 0.3 s on its 0.0 clip
+  // (snap(0.3) = 0.0), the shape an off-grid movie has; nothing is saved
+  await open("d1-s001");
+  const gapAt1 = await b.js("ListenRoom.data.draft.lines.find(e => e.order === 1).at");
+  await b.js("ListenRoom.data.start = 0.3; 0");
+  await setSwitch("movie_gap_text_auto", true); // a switch change redraws the strip
+  const gapX = await b.js("document.querySelector('#strip rect.gap[data-key=\"demo_001:1\"]').getAttribute('x')");
+  check("[off grid] a movie's gap is drawn at scene start + at, in clip seconds",
+        gapX === ((0.3 + gapAt1) * 100).toFixed(1), `${gapX} (wanted ${((0.3 + gapAt1) * 100).toFixed(1)})`);
 
   check("nothing was fetched from outside the app", offsite.length === 0, offsite.join(" ") || "none");
 } catch (e) {
