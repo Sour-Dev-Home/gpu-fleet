@@ -15,7 +15,7 @@ from fastapi.responses import (
     Response,
 )
 
-from . import pages
+from . import listen, pages, pass2rules
 from .chapter import chapter_dirs, chapter_payload, line_detail, load_run
 from .media import Media, snap
 from .security import inside, install_guard
@@ -63,11 +63,13 @@ def create_app(
     store: Store | None = None,
     media: Media | None = None,
     table: Path | None = None,
+    cues: Path | None = None,
 ) -> FastAPI:
     data = data.resolve()
     table = (
         table.resolve() if table is not None else None
     )  # the script table: read per line, on request
+    cues = cues.resolve() if cues is not None else None  # the mod's cue sounds, local only
     store = store or Store(data / "review" / "corrections.db")
     media = media or Media(data)
 
@@ -124,6 +126,11 @@ def create_app(
         _, view, ds = view_of(scene)
         d = ds.get(scene)
         return pages.scene_page(view, card_state(view, d, store) if d else None, bool(widen), at)
+
+    @app.get("/scene/{scene}/listen", response_class=HTMLResponse)
+    def listen_page(scene: str):
+        _, view, _ = view_of(scene)
+        return pages.listen_page(view)
 
     @app.get("/chapter/{chapter}", response_class=HTMLResponse)
     def chapter_page(chapter: str):
@@ -286,5 +293,117 @@ def create_app(
         if out is None:
             raise HTTPException(404, f"no line {event}:{order} in {chapter}/lines.json")
         return out
+
+    def room(scene: str) -> listen.Context:
+        scenes, view, _ = view_of(scene)
+        folder = chapter_dirs(data, scenes)[view.borders.chapter]
+        try:
+            return listen.context(data, scenes, view, folder, table)
+        except PermissionError as e:
+            raise HTTPException(403, str(e)) from e
+
+    def refuse_extra(body: dict, allowed: set[str]) -> None:
+        extra = sorted(set(body) - allowed)
+        if extra:
+            raise HTTPException(400, f"unknown keys: {', '.join(extra)}")
+
+    def texts_from(body: dict) -> dict:
+        return {"summary": body.get("summary"), "lines": body.get("lines")}
+
+    @app.get("/api/scene/{scene}/listen")
+    def api_listen(scene: str):
+        ctx = room(scene)
+        body = listen.payload(ctx, data, store, list(listen.cue_files(cues)))
+        return JSONResponse(body, headers={"Cache-Control": "no-store"})
+
+    @app.post("/api/scene/{scene}/draft")
+    def save_draft(scene: str, body: dict):
+        ctx = room(scene)
+        path = ctx.scene_dir / listen.DRAFT
+        cfg = listen.load_config(data)
+        action = body.get("action")
+        if action == "create":
+            refuse_extra(body, {"action"})
+            if path.exists():
+                raise HTTPException(409, "this scene already has a draft")
+            try:
+                doc = listen.blank_draft(ctx, cfg)
+            except listen.NotReady as e:
+                raise HTTPException(409, str(e)) from e
+            listen.write_json_atomic(path, doc)
+            return {"draft": doc}
+        if action != "save":
+            raise HTTPException(400, "action must be create or save")
+        refuse_extra(body, {"action", "summary", "lines"})
+        try:
+            doc = listen.load_doc(path, machine=False)
+        except SourceError as e:
+            raise HTTPException(409, f"{e}; fix or delete the draft file") from e
+        if doc is None:
+            raise HTTPException(404, "no draft for this scene")
+        texts = texts_from(body)
+        errors = listen.check(ctx, doc, texts, cfg, allow_empty=True)
+        if errors:
+            raise HTTPException(400, "; ".join(errors))
+        cps = pass2rules.speech_cps(listen.read_rate(data), cfg)
+        new = listen.apply_texts(doc, texts, cfg, cps)
+        listen.write_json_atomic(path, new)
+        return {"draft": new}
+
+    @app.post("/api/scene/{scene}/pass2")
+    def save_pass2(scene: str, body: dict):
+        ctx = room(scene)
+        refuse_extra(body, {"action", "summary", "lines", "reason"})
+        if body.get("action") != "save":
+            raise HTTPException(400, "action must be save")
+        reason = body.get("reason")
+        if reason is not None and not isinstance(reason, str):
+            raise HTTPException(400, "reason is text")
+        try:
+            got = listen.load_machine(ctx.scene_dir)
+        except SourceError as e:
+            raise HTTPException(409, str(e)) from e
+        if got is None:
+            raise HTTPException(404, "no pass2.json for this scene: pass 2 has not run")
+        machine, machine_sha = got
+        texts = texts_from(body)
+        errors = listen.check(ctx, machine, texts, listen.load_config(data), allow_empty=False)
+        if errors:
+            raise HTTPException(400, "; ".join(errors))
+        kind = "confirm" if listen.same_texts(texts, listen.texts_of(machine)) else "set"
+        c = store.add(
+            scene,
+            listen.TARGET,
+            kind,
+            texts,
+            based_on=machine_sha,  # the SHA-256 of pass2.json's bytes, as pass 2's plan expects
+            producer=machine.get("model"),
+            reason=reason,
+        )
+        return {"recorded": [c.id]}
+
+    @app.post("/api/speech-rate")
+    def speech_rate(body: dict):
+        try:
+            return listen.write_rate(data, body)
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
+
+    @app.post("/api/pass2-config")
+    def pass2_config(body: dict):
+        if set(body) != set(pass2rules.TUNABLE):
+            raise HTTPException(400, "send {snap_t}: T, the only value the room may set")
+        try:
+            return listen.save_t(data, body["snap_t"])
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
+
+    @app.get("/media/cue/{name}")
+    def cue(name: str):
+        # looked up in the allow-list, never joined onto a path
+        path = listen.cue_files(cues).get(name)
+        if path is None:
+            raise HTTPException(404)
+        return FileResponse(path, media_type=listen.CUE_TYPES[path.suffix])
 
     return app

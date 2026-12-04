@@ -169,6 +169,7 @@ async function chapterView() {
     img.src = `/media/${encodeURIComponent(l.scene)}/frame?t=${l.t.toFixed(3)}`;
     img.alt = `frame at ${l.t.toFixed(1)} s`;
     document.getElementById("p-open").href = `/scene/${encodeURIComponent(l.scene)}?at=${l.t.toFixed(3)}`;
+    document.getElementById("p-listen").href = `/scene/${encodeURIComponent(l.scene)}/listen`;
     let d;
     try {
       const res = await fetch(`/api/chapter/${chapter}/line/${encodeURIComponent(l.event)}/${l.order}`);

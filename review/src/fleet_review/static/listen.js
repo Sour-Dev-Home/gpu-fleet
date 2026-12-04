@@ -1,0 +1,379 @@
+// The listening room (ADR 0054): the scene's clip plays and the mod's speech is spoken through the browser's speech
+// API when the mod would speak. Rules: the payload's `model` (player-model.json); what is said when: listen-plan.js.
+// One queue, one utterance at a time, so the mod's cut rules can stop one source and keep another.
+// Every string goes in with textContent.
+"use strict";
+
+const LISTEN_SWITCHES = "fleet-listen-switches"; // localStorage: the maintainer's last switch values
+
+async function listenRoom() {
+  const sec = document.getElementById("listen");
+  if (!sec) return;
+  const P = window.ListenPlan;
+  const $ = id => document.getElementById(id);
+  const video = $("video");
+  let data;
+  try {
+    const r = await fetch(`/api/scene/${encodeURIComponent(sec.dataset.scene)}/listen`);
+    if (!r.ok) throw new Error(`${r.status} ${await r.text()}`);
+    data = await r.json();
+  } catch (e) {
+    toast(`could not load the room: ${e.message}`, true);
+    return;
+  }
+  const model = data.model;
+  const clip = () => video.currentTime;
+  const byKey = new Map(data.lines.map(l => [P.keyOf(l), l]));
+  const listeners = { tick: [], change: [], pass: [] };
+  const emit = (name, ...args) => listeners[name].forEach(f => f(...args));
+  const synth = window.speechSynthesis || null;
+  const firstOpen = data.lines.length ? P.clipOf(data, Math.min(...data.lines.map(l => l.t))) : Infinity;
+  const RESYNC_BACKOFF = 0.001; // seconds
+  let events = [], last = 0, resync = true, waiting = null, heldForGap = null, passDone = false;
+  let jumped = null, ownSeeks = 0; // A's last jump, {line, to}, kept until any other seek; A's seeks not yet seen
+  let queue = [], cur = null, audio = null, voices = [], voice = null, rate = 1, measuring = 0;
+  const named = new Set(), measured = [], samples = [], padDown = new Map();
+  // the speech rate is saved for one voice at one rate setting, so a change of either starts the measurement again
+  // (and an utterance begun before the change is not counted)
+  function setVoiceAndRate(v, r) {
+    if (v?.voiceURI !== voice?.voiceURI || r !== rate) { samples.length = 0; measuring++; }
+    voice = v;
+    rate = r;
+  }
+
+  // switches: the model's defaults, then the maintainer's last values for undecided entries
+  const sw = Object.fromEntries(Object.entries(model).map(([k, e]) => [k, e.value]));
+  let saved = {};
+  try { saved = JSON.parse(localStorage.getItem(LISTEN_SWITCHES) || "{}"); } catch { saved = {}; }
+  for (const [k, v] of Object.entries(saved)) {
+    const e = model[k];
+    if (e && !e.decided && typeof v === typeof e.value && (!e.choices || e.choices.includes(v))) sw[k] = v;
+  }
+  const cueFile = data.cues[0] || null;
+
+  // the texts spoken: the hand draft by default, else pass 2's (with the maintainer's corrections)
+  const sources = {};
+  if (data.draft) sources.draft = P.entriesOf(data.draft, null);
+  if (data.machine) sources.machine = P.entriesOf(data.machine, data.corrected);
+  let speaking = sources.draft ? "draft" : sources.machine ? "machine" : null;
+  let entries = speaking ? sources[speaking] : P.emptyEntries();
+  const rebuild = () => { events = P.schedule(data, entries, sw); emit("change"); };
+
+  for (const n of [...data.notes, data.draft_error, data.machine_error].filter(Boolean)) {
+    const p = document.createElement("p");
+    p.className = "note stale";
+    p.textContent = n;
+    $("notes").appendChild(p);
+  }
+
+  // the log of what was said; the live region repeats it for a screen reader
+  const logEl = $("speech-log");
+  function logItem(it, state) {
+    if (!it.li) {
+      it.li = document.createElement("li");
+      logEl.appendChild(it.li);
+      while (logEl.children.length > 200) logEl.firstChild.remove();
+      logEl.scrollTop = logEl.scrollHeight;
+    }
+    Object.assign(it.li.dataset, { source: it.source, key: it.key || "", at: it.from.toFixed(2), state });
+    const tail = state === "cut" ? " (cut)" : state === "unspoken" ? " (not spoken: no voice)" : "";
+    it.li.textContent = `${it.from.toFixed(2)} s · ${it.source} · ${it.source === "cue" ? "(cue)" : it.text}${tail}`;
+  }
+  function note(text) {
+    logItem({ source: "note", key: "", from: clip(), text }, "note");
+    $("said").textContent = text;
+  }
+
+  function playCue() {
+    const ms = Math.max(20, Number(sw.cue_tone_ms) || 120);
+    if (sw.cue_sound === "cue folder" && cueFile) {
+      const a = new Audio(`/media/cue/${encodeURIComponent(cueFile)}`);
+      return new Promise(r => { a.onended = r; a.onerror = r; setTimeout(r, 3000); a.play().catch(r); });
+    }
+    try {
+      audio ||= new AudioContext();
+      const o = audio.createOscillator(), g = audio.createGain();
+      o.frequency.value = Number(sw.cue_tone_hz) || 660;
+      g.gain.value = 0.15;
+      o.connect(g).connect(audio.destination);
+      o.start();
+      o.stop(audio.currentTime + ms / 1000);
+    } catch { /* no audio output: the cue still takes its time */ }
+    return new Promise(r => setTimeout(r, ms));
+  }
+  function startNext() {
+    if (cur || !queue.length) return;
+    const it = (cur = queue.shift());
+    it.from = clip();
+    measured.push(it);
+    if (it.source === "cue") { logItem(it, "said"); playCue().then(() => finish(it)); return; }
+    $("said").textContent = it.text;
+    if (!synth || !voices.length) { logItem(it, "unspoken"); setTimeout(() => finish(it), 0); return; }
+    logItem(it, "said");
+    const u = new SpeechSynthesisUtterance(it.text);
+    if (voice) u.voice = voice;
+    u.rate = rate;
+    const t0 = performance.now(), run = measuring;
+    u.onend = () => {
+      if (cur !== it) return;
+      if (run === measuring) samples.push({ chars: P.chars(it.text), seconds: (performance.now() - t0) / 1000 });
+      finish(it);
+    };
+    u.onerror = () => finish(it);
+    synth.speak(u);
+  }
+  function finish(it) {
+    if (cur !== it) return;
+    it.to = clip();
+    cur = null;
+    if (heldForGap && it.source === "gap" && it.key === heldForGap) { heldForGap = null; video.play(); }
+    startNext();
+  }
+  function say(text, source, key = "") {
+    if (source !== "cue" && !text) return;
+    queue.push({ text, source, key });
+    startNext();
+  }
+  function cut(list) {
+    queue = queue.filter(i => !list.includes(i.source));
+    if (!cur || !list.includes(cur.source)) return;
+    const it = cur;
+    it.to = clip();
+    it.cut = true;
+    cur = null;
+    logItem(it, "cut");
+    if (heldForGap && it.source === "gap") { heldForGap = null; video.play(); }
+    if (synth && it.source !== "cue") synth.cancel();
+    setTimeout(startNext, 0);
+  }
+
+  // voices: the system's, an English one first; none installed is said on the page, and nothing is spoken
+  function loadVoices() {
+    voices = synth ? synth.getVoices() : [];
+    const sel = $("voice");
+    sel.replaceChildren(...voices.map(v => {
+      const o = document.createElement("option");
+      o.value = v.voiceURI;
+      o.textContent = `${v.name} (${v.lang})`;
+      return o;
+    }));
+    const pick = voices.find(v => v.voiceURI === voice?.voiceURI) || voices.find(v => v.default && v.lang.startsWith("en"))
+      || voices.find(v => v.lang.startsWith("en")) || voices[0] || null;
+    setVoiceAndRate(pick, rate);
+    if (voice) sel.value = voice.voiceURI;
+    sel.disabled = !voices.length;
+    $("no-voices").hidden = voices.length > 0;
+  }
+  synth?.addEventListener?.("voiceschanged", loadVoices);
+  loadVoices();
+  if (!voices.length) setTimeout(loadVoices, 1500); // some engines list their voices only after a moment
+  $("voice").addEventListener("change", e => setVoiceAndRate(voices.find(v => v.voiceURI === e.target.value) || voice, rate));
+  $("rate").addEventListener("input", () => {
+    setVoiceAndRate(voice, Number($("rate").value));
+    $("rate-value").textContent = rate.toFixed(1);
+  });
+
+  const pacing = () => ($("pace-wait").checked && data.kind === "evt" ? "wait" : "recorded");
+  if (data.kind !== "evt") {
+    $("pace-wait").disabled = true;
+    $("pacing-note").hidden = false;
+    $("pacing-note").textContent = "Movies have no text boxes: they play as recorded.";
+  }
+
+  // one schedule event: the speech by the mod's rules (listen-plan.js's speechOf, which the estimate shares), then
+  // what only the room does: wait at a box, hold a movie while its gap text runs over
+  function fire(e) {
+    if (P.speechOf(e, { sw, entries, byKey, named, say, cut })) return;
+    if (e.kind === "voice-end") {
+      // after A, a line before the one it jumped to is behind us: its voice may end after the jump's target time
+      // (the lead), and waiting there again would send A back to the same seek for ever
+      if (pacing() === "wait" && !(jumped && byKey.get(e.key).t < jumped.line.t)) {
+        video.pause();
+        waiting = e.key;
+        $("box").textContent = "waiting at the box: A or Enter for the next";
+      }
+    } else if (e.kind === "gap-end") {
+      if (sw.movie_pause_for_overflow && cur && cur.source === "gap" && cur.key === e.key) {
+        heldForGap = e.key;
+        video.pause();
+      }
+    }
+  }
+
+  // A (Enter): stop everything the mod is saying; in an in-engine scene, on to the next box
+  function nextBox() {
+    cut(P.ALL);
+    if (data.kind !== "evt") return;
+    const from = waiting ? byKey.get(waiting) : P.openLine(data, clip());
+    const after = from ? from.t : data.clip_start + clip();
+    const next = P.byTime(data.lines).find(l => l.t > after);
+    waiting = null;
+    if (next) {
+      jumped = { line: next, to: Math.max(0, P.clipOf(data, next.t) - model.next_line_lead_s.value) };
+      ownSeeks++;
+      video.currentTime = jumped.to;
+    }
+    video.play();
+  }
+
+  // F (R3): the description in effect at the open box; a second press repeats it
+  function detail() {
+    if (data.kind === "movie") {
+      if (!sw.movie_f_reads_gap) { note("F: nothing during a movie (switch off)"); return; }
+      const g = P.gapAt(data, entries, clip());
+      if (!g) { note("F: no gap text yet"); return; }
+      cut(["description"]);
+      say(g.brief, "description", P.keyOf(g));
+      return;
+    }
+    const d = P.inEffect(data, entries, clip());
+    if (!d) { note("F: no description in effect at this box"); return; }
+    cut(["description"]);
+    for (const text of P.fTexts(d, sw)) say(text, "description", d.key);
+  }
+
+  const typing = t => t instanceof HTMLTextAreaElement || t instanceof HTMLSelectElement
+    || (t instanceof HTMLInputElement && !["range", "checkbox", "radio"].includes(t.type));
+  const pressable = t => t instanceof HTMLButtonElement || t instanceof HTMLAnchorElement
+    || (t instanceof HTMLInputElement && (t.type === "checkbox" || t.type === "radio"));
+  document.addEventListener("keydown", e => {
+    if (e.ctrlKey || e.altKey || e.metaKey || e.repeat || typing(e.target)) return;
+    const k = e.key.toLowerCase();
+    if (k === "f") { e.preventDefault(); detail(); }
+    else if (k === "a" || (k === "enter" && !pressable(e.target))) { e.preventDefault(); nextBox(); }
+    else if (k === " " && !pressable(e.target)) {
+      e.preventDefault();
+      if (video.paused) { waiting = null; video.play(); } else video.pause();
+    }
+  }, true);
+
+  function pollPad() {
+    const pads = navigator.getGamepads ? [...navigator.getGamepads()] : [];
+    for (const p of pads) {
+      if (!p) continue;
+      for (const [i, act] of [[0, nextBox], [11, detail]]) { // the standard mapping: 0 is A, 11 is R3
+        const id = `${p.index}:${i}`, down = !!p.buttons[i]?.pressed;
+        if (down && !padDown.get(id)) act();
+        padDown.set(id, down);
+      }
+    }
+  }
+
+  // One resync per seek. A seek moves currentTime at once but its "seeking" event comes later, so a tick in between
+  // must not fire every event the jump skipped: it resyncs on video.seeking, and the late event is then ignored
+  // (until "seeked"), or it would resync a second time after playback had moved on and drop events at the target.
+  let seekSeen = false;
+  video.addEventListener("seeking", () => { if (!seekSeen) resync = true; });
+  // any seek but A's own ends A's jump (counted, not compared by time: a "seeking" event may come late, see above)
+  video.addEventListener("seeking", () => { if (ownSeeks > 0) ownSeeks--; else jumped = null; });
+  video.addEventListener("seeked", () => { seekSeen = false; });
+  video.addEventListener("ended", () => { passDone = true; emit("pass"); });
+  function tick() {
+    const now = clip();
+    if (jumped && now < jumped.to - 0.05) jumped = null; // back before A's target: the lines before it are ahead again
+    if (resync || video.seeking) {
+      if (video.seeking) seekSeen = true;
+      resync = false;
+      // back off 1 ms so an event exactly at the new time still fires; enough, as events lead by 0.3 s and a tick is
+      // ~16 ms, so no event sits within 1 ms of a time that another event or tick already passed
+      last = now - RESYNC_BACKOFF;
+      if (now < firstOpen) named.clear();
+      if (now < 0.2) { measured.length = 0; passDone = false; }
+    } else if (!video.paused && now > last) {
+      for (const e of events) if (e.at > last && e.at <= now) fire(e);
+      last = now;
+    }
+    $("clock").textContent = `${now.toFixed(2)} s`;
+    if (!waiting) {
+      const open = P.openLine(data, now);
+      $("box").textContent = open ? `box open: line ${open.order}${open.speaker ? `, ${open.speaker}` : ""}` : "no box open";
+    }
+    pollPad();
+    emit("tick", now);
+    requestAnimationFrame(tick);
+  }
+
+  // the switches: every undecided value of the player model, with its source
+  for (const [k, e] of Object.entries(model)) {
+    if (e.decided) continue;
+    const label = document.createElement("label");
+    let input;
+    if (typeof e.value === "boolean") {
+      input = document.createElement("input");
+      input.type = "checkbox";
+      input.checked = sw[k];
+      label.className = "check";
+      label.append(input, ` ${e.label}`);
+    } else if (e.choices) {
+      input = document.createElement("select");
+      for (const c of e.choices) {
+        const o = document.createElement("option");
+        o.value = c;
+        o.textContent = c;
+        if (k === "cue_sound" && c === "cue folder" && !data.cues.length) {
+          o.disabled = true;
+          o.textContent = "cue folder (start fleet-review with --cues)";
+        }
+        input.appendChild(o);
+      }
+      input.value = sw[k];
+      label.append(`${e.label} `, input);
+    } else {
+      input = document.createElement("input");
+      input.type = "number";
+      input.step = "any";
+      input.value = sw[k];
+      label.append(`${e.label} `, input);
+    }
+    input.id = `sw-${k}`;
+    const src = document.createElement("small");
+    src.className = "source";
+    src.textContent = e.source;
+    label.appendChild(src);
+    input.addEventListener("change", () => {
+      const v = input.type === "checkbox" ? input.checked : input.type === "number" ? Number(input.value) : input.value;
+      if (input.type === "number" && !Number.isFinite(v)) return;
+      sw[k] = v;
+      const keep = {};
+      for (const [n, x] of Object.entries(sw)) if (!model[n].decided && x !== model[n].value) keep[n] = x;
+      localStorage.setItem(LISTEN_SWITCHES, JSON.stringify(keep));
+      rebuild();
+    });
+    $("switches").appendChild(label);
+  }
+
+  // unplaced lines: no time, so not on the timeline; a click speaks them as the mod would read them
+  $("unplaced-title").textContent = `${data.unplaced.length} ${data.unplaced.length === 1 ? "line" : "lines"} unplaced`;
+  for (const u of data.unplaced) {
+    const li = document.createElement("li"), b = document.createElement("button"), span = document.createElement("span");
+    const text = P.unplacedText(u, data.table);
+    b.textContent = "Speak";
+    b.addEventListener("click", () => say(text, "reading", P.keyOf(u)));
+    span.textContent = ` line ${u.order}: ${text}`;
+    li.append(b, span);
+    $("unplaced").appendChild(li);
+  }
+
+  window.ListenRoom = {
+    data, sw, pacing, clip, say, cut, nextBox, detail, sources,
+    entries: () => entries,
+    speaking: () => speaking,
+    setSource(which, e) { sources[which] = e; if (speaking === which) { entries = e; rebuild(); } },
+    speakFrom(which) { if (sources[which]) { speaking = which; entries = sources[which]; rebuild(); } },
+    openLine: () => P.openLine(data, clip()),
+    spans: () => measured.filter(i => i.to !== undefined).map(({ li, ...s }) => s),
+    passDone: () => passDone,
+    samples: () => samples.slice(),
+    cps: () => P.rateOf(samples) ?? data.cps,
+    voiceName: () => (voice ? voice.name : ""),
+    rate: () => rate,
+    hasVoices: () => voices.length > 0,
+    on(name, f) { listeners[name].push(f); },
+  };
+  rebuild();
+  sec.dataset.ready = "1";
+  document.dispatchEvent(new Event("listen-ready"));
+  requestAnimationFrame(tick);
+}
+
+listenRoom();

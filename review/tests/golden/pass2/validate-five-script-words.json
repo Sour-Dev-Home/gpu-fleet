@@ -1,0 +1,18 @@
+{
+  "config": {},
+  "groups": ["demo_002:3", "demo_002:4"],
+  "shown": {"summary": [], "demo_002:3": ["Ilse"], "demo_002:4": ["Ilse"]},
+  "guarded": ["Bram", "Ilse"],
+  "script": ["Morning came late to the square.", "Someone left the clock tower open."],
+  "doc": {
+    "summary": {
+      "brief": "A courier waits in a square of colour bars.",
+      "full": "Morning light over a test-pattern square; a courier in a red scarf waits by a clock tower whose face shows colour bars."
+    },
+    "lines": [
+      {"key": "demo_002:3", "brief": "The courier sets a satchel down.", "full": "It came late to the square."},
+      {"key": "demo_002:4", "brief": "Bars of colour fill the clock face.", "full": "The clock face fills with bars of colour, and its hands stop."}
+    ]
+  },
+  "expect": []
+}

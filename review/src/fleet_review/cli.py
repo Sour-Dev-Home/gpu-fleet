@@ -36,6 +36,11 @@ def main(argv: list[str] | None = None) -> int:
         type=Path,
         help="the script-table folder fleet-segment reads (optional: the chapter view shows the script line)",
     )
+    serve.add_argument(
+        "--cues",
+        type=Path,
+        help="a local folder of the mod's cue sounds for the listening room (optional; never committed)",
+    )
     imp = sub.add_parser("import-manifests", help="borders.json from cut-scene manifests")
     imp.add_argument("--data", type=Path, required=True)
     imp.add_argument("--chapter", required=True)
@@ -68,6 +73,10 @@ def main(argv: list[str] | None = None) -> int:
     )  # the demo's invented table
     if table is not None and not table.is_dir():
         print(f"no table folder: {table}", file=sys.stderr)
+        return 2
+    cues = getattr(a, "cues", None)
+    if cues is not None and not cues.is_dir():
+        print(f"no cue folder: {cues}", file=sys.stderr)
         return 2
     store = Store(a.data / "review" / "corrections.db")
     if a.cmd == "import-manifests":
@@ -108,7 +117,7 @@ def main(argv: list[str] | None = None) -> int:
     if not a.no_browser:
         webbrowser.open(url)
     uvicorn.run(
-        create_app(a.data, token, port, store=store, media=media, table=table),
+        create_app(a.data, token, port, store=store, media=media, table=table, cues=cues),
         host=HOST,
         port=port,
         log_level="warning",

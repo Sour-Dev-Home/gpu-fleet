@@ -1,0 +1,13 @@
+{
+  "snap_t": 1.0,
+  "summary_brief_cap": 120,
+  "summary_full_cap": 400,
+  "line_brief_cap": 120,
+  "line_full_cap": 200,
+  "gap_margin": 0.5,
+  "fallback_cps": 15.0,
+  "low_score": 0.6,
+  "near_boundary": 0.25,
+  "script_run_words": 6,
+  "summary_before_line1": false
+}

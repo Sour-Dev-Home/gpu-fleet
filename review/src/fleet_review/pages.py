@@ -18,7 +18,9 @@ TYPES = {".js": "text/javascript", ".css": "text/css", ".woff2": "font/woff2"}
 @cache
 def assets() -> dict[str, str]:
     """The files /static/ may serve, by path, with their media types: nothing else is reachable."""
-    names = ["review.js", "chapter.js", "review.css"] + [
+    names = ["review.js", "chapter.js", "review.css", "pass2join.js", "listen-plan.js", "listen.js"]
+    names += ["listen-strip.js", "listen-panel.js"]
+    names += [
         "fonts/" + f.name for f in _STATIC.joinpath("fonts").iterdir() if f.name.endswith(".woff2")
     ]
     return {n: TYPES[n[n.rindex(".") :]] for n in names}
@@ -181,7 +183,8 @@ def scene_page(
         "<p class=keys><kbd>,</kbd> <kbd>.</kbd> step one frame &middot; "
         "the Set buttons put a border at the video's frame</p>"
         "<label class=check><input type=checkbox id=snap checked> Snap to cuts and events</label>"
-        f"<p class=links><a href='/scene/{esc(s.scene)}?widen=1'>Widen to &plusmn;{WIDE:.0f} s</a>"
+        f"<p class=links><a href='/scene/{esc(s.scene)}/listen'>Listen</a>"
+        f"<a href='/scene/{esc(s.scene)}?widen=1'>Widen to &plusmn;{WIDE:.0f} s</a>"
         f"<a href='/history/{esc(s.scene)}'>History</a><a href='/next'>Skip</a></p>"
         "</aside>"
     )
@@ -231,7 +234,8 @@ def chapter_page(chapter: str, has_table: bool) -> str:
         "<dd id=p-score class=num></dd><dt>Time</dt><dd id=p-time class=num></dd>"
         "<dt>Script</dt><dd id=p-script></dd><dt>Heard</dt><dd id=p-heard></dd></dl>"
         "<img id=p-frame alt=''>"
-        "<p class=links><a id=p-open href='#'>Open scene at this moment</a></p></aside>"
+        "<p class=links><a id=p-open href='#'>Open scene at this moment</a>"
+        "<a id=p-listen href='#'>Listen to this scene</a></p></aside>"
     )
     body = (
         f"<section id=chapter data-chapter='{esc(chapter)}' data-table='{int(has_table)}'>"
@@ -348,3 +352,88 @@ def history_page(scene: str, corrections: list[Correction]) -> str:
         + (sections or "<p class=dim>No corrections yet.</p>"),
         crumb=esc(scene),
     )
+
+
+CLOSE_NOTE = (
+    "Box close times are estimates: the recording does not mark them, so a box is taken to close when the next "
+    "line starts, the latest it can."
+)  # fmt: skip
+NO_VOICES = (
+    "No speech voices are installed, so nothing is spoken; the log and the strip still show what the mod would "
+    "say. Add a voice in Windows Settings, Time and language, Speech."
+)  # fmt: skip
+RUN_PASS2_WHY = "Pass 2 is not built yet (ADR 0053); this runs it again once it is."
+T_NOTE = "Previews which entries would move to another line. Texts stay with their shots until pass 2 runs again."  # fmt: skip
+LISTEN_SCRIPTS: tuple[str, ...] = (
+    "pass2join.js",
+    "listen-plan.js",
+    "listen.js",
+    "listen-strip.js",
+    "listen-panel.js",
+)
+
+
+def listen_page(view: SceneView) -> str:
+    """The listening room's shell (ADR 0054); its scripts fill it from /api/scene/{scene}/listen.
+    The clip runs from the scene's start snapped down to the proxy's 0.5 s grid (ADR 0056, as the
+    scene page does) to its end, so the video's time is source seconds minus that clip start."""
+    s = view.borders
+    start, hi = view.start.value, view.end.value
+    lo = snap(start)
+    scene = esc(s.scene)
+    stage = (
+        "<div class=stage>"
+        f"<video id=video controls preload=auto src='/media/{scene}/preview?from={lo:.3f}&to={hi:.3f}'></video>"
+        "<div class=readout><span id=clock class=num>0.00 s</span><span id=box class=dim></span></div>"
+        "<h2 class=row-title id=strip-title>Overlap <span id=strip-mode class=dim></span></h2>"
+        "<div id=strip class=overlap role=img aria-labelledby=strip-title></div>"
+        "<div class=legend><span class=k-voice>voice</span><span class=k-speech>the mod's speech</span>"
+        "<span class=k-warn>cut off, or over a voice</span><span class=k-gap>movie gap</span></div>"
+        f"<p id=close-note class=keys>{esc(CLOSE_NOTE)}</p>"
+        "<h2 class=row-title id=unplaced-title>Unplaced lines</h2>"
+        "<ul id=unplaced class=unplaced aria-labelledby=unplaced-title></ul>"
+        "<h2 class=row-title id=log-title>Spoken</h2>"
+        "<ol id=speech-log class=speech-log aria-labelledby=log-title></ol>"
+        "</div>"
+    )  # fmt: skip
+    side = (
+        "<aside class=side>"
+        "<fieldset class=pacing><legend>Pacing</legend>"
+        "<label class=check><input type=radio name=pacing id=pace-recorded value=recorded checked> "
+        "As recorded</label>"
+        "<label class=check><input type=radio name=pacing id=pace-wait value=wait> Wait at boxes</label>"
+        "<p id=pacing-note class=dim hidden></p></fieldset>"
+        "<p class=keys><kbd>F</kbd> detail &middot; <kbd>A</kbd> or <kbd>Enter</kbd> next box &middot; "
+        "<kbd>Space</kbd> play or pause &middot; on a pad, R3 and A</p>"
+        f"<p id=no-voices class='note stale' hidden>{esc(NO_VOICES)}</p>"
+        "<fieldset class=voice><legend>Speech</legend>"
+        "<label>Voice <select id=voice></select></label>"
+        "<label>Rate <input type=range id=rate min=0.5 max=2 step=0.1 value=1>"
+        "<output id=rate-value for=rate>1.0</output></label>"
+        "<p id=rate-out class=dim></p><button id=save-rate disabled>Save speech rate</button></fieldset>"
+        "<fieldset id=switches class=switches><legend>The mod's open choices</legend></fieldset>"
+        "<fieldset class=t-slider><legend>T (snap forward)</legend>"
+        "<input type=range id=t-slider min=0 max=3 step=0.05 aria-describedby=t-note>"
+        "<output id=t-out for=t-slider></output>"
+        f"<p id=t-note class=dim>{esc(T_NOTE)}</p><p id=t-new class=moves></p>"
+        "<button id=save-t>Save T</button></fieldset>"
+        "<div class=actions><button id=copy-settings>Copy settings</button>"
+        "<button id=run-pass2 disabled aria-describedby=run-pass2-why>Run pass 2 again</button></div>"
+        f"<p id=run-pass2-why class=dim>{esc(RUN_PASS2_WHY)}</p>"
+        "<output id=settings-text class=settings-text></output>"
+        f"<p class=links><a href='/scene/{scene}'>Borders</a><a href='/history/{scene}'>History</a></p>"
+        "</aside>"
+    )  # fmt: skip
+    kind = "in-engine scene" if s.kind == "evt" else "movie"
+    body = (
+        f"<section id=listen data-scene='{scene}' data-kind='{esc(s.kind)}' "
+        f"data-start='{start:.3f}' data-clip-start='{lo:.3f}' data-end='{hi:.3f}'>"
+        f"<h1>Listen <span class=dim>{scene}</span></h1>"
+        f"<p class=sub>{esc(s.event)} &middot; {kind}</p>"
+        "<div id=notes></div>"
+        f"<div class=workbench>{stage}{side}</div>"
+        "<section id=entries class=entries aria-labelledby=entries-title>"
+        "<h2 id=entries-title>Entries</h2><div id=entries-body></div></section>"
+        "<div id=said class=sr-only aria-live=polite></div></section>"
+    )  # fmt: skip
+    return _page(f"Listen {s.scene}", body, crumb=scene, scripts=LISTEN_SCRIPTS)

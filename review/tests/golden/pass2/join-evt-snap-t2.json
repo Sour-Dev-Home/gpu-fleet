@@ -1,0 +1,20 @@
+{
+  "config": {"snap_t": 2.0},
+  "kind": "evt",
+  "scene": {"start": 12.0, "end": 34.0},
+  "lines": [
+    {"event": "demo_002", "order": 3, "t": 14.0, "end": 17.5, "score": 0.88, "label": "ilse", "occurrence": 1},
+    {"event": "demo_002", "order": 4, "t": 21.0, "end": 24.0, "score": 0.47, "label": "bram", "occurrence": 1},
+    {"event": "demo_002", "order": 5, "t": 28.0, "end": 31.5, "score": 0.93, "label": "ilse", "occurrence": 2}
+  ],
+  "shots": [{"shot": 1, "start": 12.0}, {"shot": 2, "start": 18.0}, {"shot": 3, "start": 26.5}],
+  "expect": {
+    "summary": [],
+    "groups": [
+      {"key": "demo_002:3", "shots": [1, 2], "at": null, "gap": null},
+      {"key": "demo_002:5", "shots": [3], "at": null, "gap": null}
+    ],
+    "firstLineAt": null,
+    "flags": ["join-low"]
+  }
+}
