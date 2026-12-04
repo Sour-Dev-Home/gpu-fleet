@@ -1037,6 +1037,13 @@ select {
   --cols: 2;
 }
 .entry-row.head {
+  /* not the playhead: undo the global .head rule */
+  position: static;
+  width: auto;
+  margin-left: 0;
+  background: none;
+  box-shadow: none;
+  pointer-events: auto;
   border: 0;
   padding-block: 0;
   font-weight: 600;

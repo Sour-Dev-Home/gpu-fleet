@@ -19,6 +19,7 @@ TYPES = {".js": "text/javascript", ".css": "text/css", ".woff2": "font/woff2"}
 def assets() -> dict[str, str]:
     """The files /static/ may serve, by path, with their media types: nothing else is reachable."""
     names = ["review.js", "chapter.js", "review.css", "pass2join.js", "listen-plan.js", "listen.js"]
+    names += ["listen-strip.js", "listen-panel.js"]
     names += [
         "fonts/" + f.name for f in _STATIC.joinpath("fonts").iterdir() if f.name.endswith(".woff2")
     ]
@@ -363,7 +364,13 @@ NO_VOICES = (
 )  # fmt: skip
 RUN_PASS2_WHY = "Pass 2 is not built yet (ADR 0053); this runs it again once it is."
 T_NOTE = "Previews which entries would move to another line. Texts stay with their shots until pass 2 runs again."  # fmt: skip
-LISTEN_SCRIPTS: tuple[str, ...] = ("pass2join.js", "listen-plan.js", "listen.js")
+LISTEN_SCRIPTS: tuple[str, ...] = (
+    "pass2join.js",
+    "listen-plan.js",
+    "listen.js",
+    "listen-strip.js",
+    "listen-panel.js",
+)
 
 
 def listen_page(view: SceneView) -> str:

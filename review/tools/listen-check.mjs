@@ -79,6 +79,12 @@ try {
   };
   const playFrom = async t => { await pauseAt(t); await b.js(`${V}.play().then(() => 0)`); };
   const clipIs = t => `${V}.currentTime >= ${t}`;
+  const toastText = () => b.js("document.getElementById('toast').textContent");
+  const ta = (col, key, field) => `document.querySelector('textarea[data-col="${col}"][data-key="${key}"][data-field="${field}"]')`;
+  const type = (col, key, field, text) => b.js(`(() => { const t = ${ta(col, key, field)}; t.value = ${JSON.stringify(text)};
+    t.dispatchEvent(new Event('input')); return 0; })()`);
+  const setT = t => b.js(`(() => { const s = document.getElementById('t-slider'); s.value = ${t};
+    s.dispatchEvent(new Event('input')); return 0; })()`);
 
   // the page and the demo media
   check("the room's page loads with the scene's clip", await open("d1-s002"), await b.js(`${V}.src`));
@@ -270,6 +276,96 @@ try {
         JSON.stringify(await log()));
   await b.js(`${V}.pause(); sessionStorage.removeItem('noVoices'); 0`);
   // -- Task 7: strip, entries, T slider --
+  await open("d1-s002");
+  check("[strip] a voice span per placed line", await b.js("document.querySelectorAll('#strip rect.voice').length") === 3,
+        await b.js("document.querySelectorAll('#strip rect.voice').length"));
+  check("[strip] speech is estimated before a first play",
+        (await b.js("document.getElementById('strip-mode').textContent")).startsWith("estimated at"), "");
+  check("[strip] the close times are labelled as estimates",
+        (await b.js("document.getElementById('close-note').textContent")).startsWith("Box close times are estimates"), "");
+  await pauseAt(0);
+  await b.js(`${V}.playbackRate = 4; ${V}.play().then(() => 0)`);
+  await b.until(`${V}.ended`, 30000);
+  check("[strip] after a full play the spans are measured",
+        await b.js("document.getElementById('strip-mode').textContent") === "measured on the last play", "");
+  await b.js(`${V}.playbackRate = 1; 0`);
+
+  // the speech rate and copy settings
+  check("[rate] a play with a voice measures the rate", await b.until("!document.getElementById('save-rate').disabled", 3000),
+        await b.js("document.getElementById('rate-out').textContent"));
+  await click(b, "#save-rate");
+  await b.until("document.getElementById('toast').textContent.startsWith('Speech rate saved')", 5000);
+  check("[rate] the rate is saved", (await toastText()).endsWith("characters a second"), await toastText());
+  await click(b, "#copy-settings");
+  await sleep(200);
+  const settings = await b.js("document.getElementById('settings-text').textContent");
+  check("[copy settings] the summary lists the switches and the pacing",
+        settings.includes("summary_mode = queue") && settings.includes("Pacing: as recorded."), settings);
+
+  // the panel: side by side, the open row, cap refusal, a saved edit that is spoken, a pass 2 correction
+  check("[panel] the draft and pass 2 side by side", await b.js(
+    "document.querySelector('.entry-grid.cols-2') !== null && document.querySelectorAll('.entry-row[data-key]').length === 3"), "");
+  check("[panel] the draft is spoken by default", await b.js("document.getElementById('speak-draft').checked"), "");
+  await pauseAt(3.0);
+  await sleep(200);
+  check("[panel] the open box's entry is highlighted",
+        await b.js("document.querySelector('.entry-row.open')?.dataset.key") === "demo_002:3",
+        await b.js("document.querySelector('.entry-row.open')?.dataset.key"));
+  await type("draft", "demo_002:3", "brief", "x".repeat(121));
+  check("[panel] the counter marks a brief over its cap", await b.js(
+    `${ta("draft", "demo_002:3", "brief")}.closest('.field').querySelector('.counter.over') !== null`), "");
+  await click(b, "#draft-save");
+  // wait for the cap message itself: a headless clipboard refusal (copy settings) may already have left .error
+  const CAP = "line demo_002:3 brief is 121 characters; the cap is 120";
+  await b.until(`document.getElementById('toast').textContent.includes(${JSON.stringify(CAP)})`, 5000);
+  check("[panel] an edit over its cap is refused", (await toastText()).includes(CAP)
+        && await b.js("document.getElementById('toast').classList.contains('error')"), await toastText());
+  const edited = "The courier lifts a satchel from the cobbles.";
+  await type("draft", "demo_002:3", "brief", edited);
+  await press(b, "f");
+  check("[panel] an edit is spoken before it is saved",
+        await b.until(`window.__said.some(x => x.text === ${JSON.stringify(edited)})`, 3000), JSON.stringify(await said()));
+  await click(b, "#draft-save");
+  await b.until("document.getElementById('toast').textContent === 'Draft saved'", 5000);
+  await open("d1-s002");
+  check("[panel] the saved draft is read back", await b.js(`${ta("draft", "demo_002:3", "brief")}.value`) === edited,
+        await b.js(`${ta("draft", "demo_002:3", "brief")}.value`));
+  await click(b, '.use-draft[data-key="demo_002:3"]');
+  check("[panel] 'Use the draft's text' copies it into pass 2's column",
+        await b.js(`${ta("machine", "demo_002:3", "brief")}.value`) === edited, "");
+  await click(b, "#pass2-save");
+  await b.until("document.getElementById('toast').textContent === 'Pass 2 edit recorded in the corrections log'", 5000);
+  await open("d1-s002");
+  check("[panel] a pass 2 edit is shown from the corrections log",
+        await b.js(`${ta("machine", "demo_002:3", "brief")}.value`) === edited, "");
+
+  // T: line 4's shot (26.5 s) moves to line 5 when T reaches 1.5 s (line 5 at 28.0 s)
+  await setT(1.5);
+  check("[T] the slider moves an entry to another line", await b.js(
+    "document.querySelector('.entry-row[data-key=\"demo_002:4\"]').classList.contains('moving')")
+    && (await b.js("document.querySelector('.entry-row[data-key=\"demo_002:4\"] .moves').textContent"))
+      === "shot 3 moves to line 5 at T = 1.50 s",
+    await b.js("document.querySelector('.entry-row[data-key=\"demo_002:4\"] .moves').textContent"));
+  check("[T] new and lost entries are named", await b.js("document.getElementById('t-new').textContent")
+        === "At T = 1.50 s, would get an entry: line 5; would lose its entry: line 4",
+        await b.js("document.getElementById('t-new').textContent"));
+  await click(b, "#save-t");
+  await b.until("document.getElementById('toast').textContent.startsWith('T saved')", 5000);
+  check("[T] Save T", await toastText() === "T saved: 1.50 s; pass 2 reads it on its next run", await toastText());
+  await setT(1.0);
+  await click(b, "#save-t");
+  // the reset must land before the next page load, or a later run of this check starts at T = 1.5
+  await b.until("document.getElementById('toast').textContent.startsWith('T saved: 1.00 s')", 5000);
+
+  // the movie: the overrunning brief is marked
+  await open("d1-s001");
+  check("[strip] a gap per movie entry", await b.js("document.querySelectorAll('#strip rect.gap').length") === 2, "");
+  check("[strip] the overrunning brief is marked", await b.js(
+    "[...document.querySelectorAll('#strip rect.overrun')].map(r => r.dataset.key).join()") === "demo_001:1"
+    && await b.js("document.querySelector('#strip rect.gap[data-overrun]')?.dataset.key") === "demo_001:1", "");
+  check("[panel] the movie entry says how long its brief needs", await b.js(
+    `${ta("draft", "demo_001:1", "brief")}.closest('.field').querySelector('.gapinfo.over') !== null`), "");
+  check("[T] the T preview is off for a movie", await b.js("document.getElementById('t-slider').disabled"), "");
 
   check("nothing was fetched from outside the app", offsite.length === 0, offsite.join(" ") || "none");
 } catch (e) {

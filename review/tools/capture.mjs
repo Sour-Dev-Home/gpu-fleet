@@ -49,6 +49,10 @@ try {
     await b.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 1100, deviceScaleFactor: 2, mobile: false });
     await shot(b, `chapter-${t}`);
     await b.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 2, mobile: false });
+    await b.go(`${demo.base}/scene/d1-s002/listen`);
+    await b.until(`document.getElementById('listen').dataset.ready === '1' && ${V}.readyState >= 2`, 90000);
+    await seekTo(b, 3.0);
+    await shot(b, `listen-${t}`);
   }
   await b.theme(false);
   await b.go(`${demo.base}/scene/d1-s003`);
