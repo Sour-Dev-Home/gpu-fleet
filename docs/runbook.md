@@ -393,20 +393,29 @@ arrives with PR #58.
 at the start for an earlier killed session's leases to expire, and idle exit took 15m07s. Four defects found are fixed in
 PR #58, `docs/research/phase-5.md`.
 
-## PC worker at logon
+## PC worker on demand
 
-**When.** The PC (`pc`, RX 9070) should be polling whenever you are logged on, so a batch never waits for someone to start
-it (2026-12-03: 0 of 21 jobs ran on it). [ADR 0059](adr/0059-pc-worker-at-logon.md).
+**When.** Only for a test or a batch that needs the PC (`pc`, RX 9070): it is the maintainer's everyday machine and its
+compute is needed for other work. The logon task stays installed but disabled. [ADR 0063](adr/0063-pc-worker-on-demand.md)
+(supersedes [0059](adr/0059-pc-worker-at-logon.md), which ran it at every logon).
+
+**On and off.**
+- On: `Enable-ScheduledTask -TaskName 'Fleet PC worker'; Start-ScheduledTask -TaskName 'Fleet PC worker'` (type the vault
+  password in its console).
+- Off when the batch is done: `Stop-ScheduledTask -TaskName 'Fleet PC worker'; Disable-ScheduledTask -TaskName 'Fleet PC worker'`,
+  then check `./scripts/pc-worker-autostart.ps1 -Status` shows no worker process (stopping the task can leave `fleet-worker`
+  running; stop that process too). A job stopped mid-run is taken again by another worker when its lease expires.
 
 **Steps.**
 1. Once: Ollama running natively with `qwen3-vl:8b-instruct` pulled; `FLEET_WORKER_TOKEN_PC` in the `fleet` vault;
    `FLEET_BROKER_URL` and `FLEET_RESULTS_HOST` as environment variables or vault entries of the same names; `uv` on PATH.
-2. Install: `./scripts/pc-worker-autostart.ps1 -Install` (no admin). Try it now: `Start-ScheduledTask -TaskName 'Fleet PC worker'`.
+2. Install once: `./scripts/pc-worker-autostart.ps1 -Install` (no admin), then `Disable-ScheduledTask -TaskName 'Fleet PC worker'`
+   so it does not start at logon (ADR 0063).
 3. Check: `./scripts/pc-worker-autostart.ps1 -Status` (task state, last run, worker process), and the minimized console in the
    taskbar. If the vault is locked, the console pops up and asks for its password: type it (once per logon). "Task running but
    the worker has not started" in `-Status` means it is waiting there. The task runs whatever the main checkout has at logon
    (`uv run --frozen`), so a branch switch or a pull changes the worker.
-4. Turn off for a session: close the console window. Remove for good: `./scripts/pc-worker-autostart.ps1 -Uninstall`.
+4. Stop it at once: close the console window (or "Off" above). Remove for good: `./scripts/pc-worker-autostart.ps1 -Uninstall`.
 
 **Expected.** The console prints "Fleet PC worker: pass 1" and its JSON log lines; `fleet-progress` shows `pc` taking jobs.
 **What it costs.** An idle worker sends one poll when the queue is empty, backing off to one every 60 s (at most about
