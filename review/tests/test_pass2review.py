@@ -389,3 +389,102 @@ def test_a_corrupt_pass2_or_reference_file_never_breaks_sampling(scene, data, st
 
 def test_the_page_badges_sampled_entries(scene, client):
     assert client.get("/scene/ch1-s002/pass2").text.count("class=badge>sampled") == 2
+
+
+@pytest.mark.parametrize(
+    "n, k", [(0, 0), (1, 1), (19, 19), (20, 20), (199, 20), (200, 20), (201, 21)]
+)
+def test_the_sample_size_at_its_boundaries(n, k):
+    assert len(pr.chapter_sample("ch1", docs_with(1, n), set())) == k
+
+
+def put_doc(data, scn, n, tag="a"):
+    d = data / scn
+    d.mkdir(exist_ok=True)
+    doc = {**DOC, "scene": scn, "tag": tag}
+    doc["entries"] = [{**DOC["entries"][1], "id": f"e{j}", "seq": j} for j in range(n)]
+    (d / "pass2.json").write_text(json.dumps(doc), encoding="utf-8")
+    return pr.load_v2(d)[1]
+
+
+def put_verdicts(store, data, scn, entries):
+    _, sha = pr.load_v2(data / scn)
+    store.add(scn, pr.VERDICT_T, "set", {"model": "m:1", "prompt_version": "pass2-v2",
+              "entries": entries}, based_on=sha)  # fmt: skip
+
+
+def chapter_items(data, store):
+    from fleet_review.sources import load_scenes
+
+    return pr.verdict_items(data, load_scenes(data), store)
+
+
+def picks(data, scn):
+    from fleet_review.sources import load_scenes
+
+    return pr.sampled(data, load_scenes(data), scn)
+
+
+def full_review(items):
+    return {i.scene for i in items if i.rank == 2}
+
+
+@pytest.fixture
+def two_scenes(scene, data, store):
+    put_doc(data, "ch1-s001", 30)
+    put_doc(data, "ch1-s003", 30)
+    return data
+
+
+def test_a_wrong_verdict_outside_the_sample_still_sends_the_chapter_to_full_review(
+    two_scenes, data, store
+):
+    outside = next(f"e{j}" for j in range(30) if f"e{j}" not in picks(data, "ch1-s001"))
+    put_verdicts(store, data, "ch1-s001", {outside: "wrong"})
+    assert {"ch1-s001", "ch1-s003"} <= full_review(chapter_items(data, store))
+
+
+def test_rerunning_another_scene_keeps_a_wrong_verdict_on_an_unchanged_scene(
+    two_scenes, data, store
+):
+    put_verdicts(store, data, "ch1-s001", {"e0": "wrong"})
+    put_doc(data, "ch1-s003", 30, tag="b")  # pass 2 ran again on s003 only
+    assert "ch1-s001" in full_review(chapter_items(data, store))
+
+
+def test_rerunning_the_scene_itself_makes_its_wrong_verdict_stale(two_scenes, data, store):
+    put_verdicts(store, data, "ch1-s001", {"e0": "wrong"})
+    put_doc(data, "ch1-s001", 30, tag="b")
+    assert full_review(chapter_items(data, store)) == set()
+
+
+def test_rerunning_one_scene_only_moves_another_scenes_picks_through_the_cutoff(
+    two_scenes, data, store
+):
+    put_doc(data, "ch1-s001", 50)
+    put_doc(data, "ch1-s003", 50)
+    before = picks(data, "ch1-s001"), picks(data, "ch1-s003")
+    put_doc(data, "ch1-s003", 50, tag="b")
+    after = picks(data, "ch1-s001"), picks(data, "ch1-s003")
+    assert sum(map(len, before)) == sum(map(len, after))  # k unchanged
+    gained, lost = after[0] - before[0], before[0] - after[0]
+    assert not (gained and lost)  # s001 only moves one way, with the shared cutoff
+    assert len(gained | lost) <= len(before[1] ^ after[1])
+
+
+def test_a_verdict_outside_correct_wrong_unsure_counts_as_missing(two_scenes, data, store):
+    put_doc(data, "ch1-s001", 3)
+    put_doc(data, "ch1-s003", 0)
+    put_verdicts(store, data, "ch1-s001", {"e0": "bogus", "e1": ["wrong"], "e2": "correct"})
+    (i,) = [x for x in chapter_items(data, store) if x.scene == "ch1-s001"]
+    assert (i.rank, i.reason) == (4, "accuracy: 2 sampled entries need a verdict")
+
+
+def test_unsure_verdicts_are_queued_but_do_not_trigger_full_review(two_scenes, data, store):
+    put_doc(data, "ch1-s001", 3)
+    put_doc(data, "ch1-s003", 0)
+    put_verdicts(store, data, "ch1-s001", {"e0": "unsure", "e1": "correct", "e2": "correct"})
+    items = [x for x in chapter_items(data, store) if x.scene == "ch1-s001"]
+    assert [(i.rank, i.reason) for i in items] == [
+        (4, "accuracy: 1 unsure verdicts need a decision")
+    ]

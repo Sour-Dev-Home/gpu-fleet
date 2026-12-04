@@ -4,7 +4,6 @@ SHA-256 of pass2.json's bytes; a rerun of pass 2 makes them stale (kept in the l
 
 import hashlib
 import json
-import random
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -180,6 +179,7 @@ def queue_items(data: Path, scenes, store: Store) -> list[QueueItem]:
 
 # spec section 8: other scenes, a random 10% of entries per chapter, at least 20
 RATE, MINIMUM = 0.10, 20
+VERDICTS = ("correct", "wrong", "unsure")
 
 
 def _ids(doc: dict) -> list[str]:
@@ -190,13 +190,17 @@ def chapter_sample(
     chapter: str, docs: list[tuple[str, dict, str]], refs: set[str]
 ) -> set[tuple[str, str]]:
     """Reference scenes: every entry. Other scenes: 10% of the chapter's entries, at least 20 (all when fewer).
-    Seeded by the chapter id and the pass2.json hashes: stable until pass 2 reruns, then drawn again."""
+    Entries are ranked by sha256(chapter + scene's pass2 hash + entry id) and the lowest k taken, so a pass 2 rerun
+    on one scene redraws that scene's entries and moves the others' only through the shared cutoff."""
+
+    def rank(scene_sha: str, eid: str) -> str:
+        return hashlib.sha256(f"{chapter}\0{scene_sha}\0{eid}".encode()).hexdigest()
+
     every = {(s, i) for s, d, _ in docs if s in refs for i in _ids(d)}
-    pool = sorted((s, i) for s, d, _ in docs if s not in refs for i in _ids(d))
+    pool = sorted((rank(sha, i), s, i) for s, d, sha in docs if s not in refs for i in _ids(d))
     percent = round(RATE * 100)  # integer counts, no float rounding at the boundary
     k = min(len(pool), max(MINIMUM, -(-len(pool) * percent // 100)))
-    seed = hashlib.sha256((chapter + "".join(sorted(sha for _, _, sha in docs))).encode())
-    return every | set(random.Random(int(seed.hexdigest()[:16], 16)).sample(pool, k))
+    return every | {(s, i) for _, s, i in pool[:k]}
 
 
 def _chapter_docs(data: Path, scenes, chapter: str) -> list[tuple[str, dict, str]]:
@@ -236,25 +240,27 @@ def verdict_items(data: Path, scenes, store: Store) -> list[QueueItem]:
         for scene, _, sha in docs:
             c, _ = effective_on(store, scene, VERDICT_T, sha)
             got = c.value.get("entries") if c and isinstance(c.value, dict) else None
-            verdicts[scene] = got if isinstance(got, dict) else {}
-        wrong = any(verdicts[s].get(eid) == "wrong" for s, eid in picked)
+            # anything but a known verdict counts as missing
+            verdicts[scene] = (
+                {k: v for k, v in got.items() if v in VERDICTS} if isinstance(got, dict) else {}
+            )
+        # any current wrong verdict (sampled or not, on a scene whose pass2.json is unchanged) blocks the chapter
+        wrong = any(v == "wrong" for vs in verdicts.values() for v in vs.values())
         for scene, doc, _ in docs:
             url = f"/scene/{scene}/pass2"
             if wrong:
-                # a wrong entry stays in full review until edited and set to correct (ADR 0046:23-24)
-                if any(verdicts[scene].get(i) in (None, "wrong") for i in _ids(doc)):
+                # an entry stays in full review until edited and set to correct (ADR 0046:23-24)
+                if any(verdicts[scene].get(i) != "correct" for i in _ids(doc)):
                     out.append(QueueItem(scene, "pass2", 2, "full review: a sampled entry in this chapter was wrong",
                                          url=url))  # fmt: skip
                 continue
-            need = sum(1 for s, eid in picked if s == scene and eid not in verdicts[scene])
+            mine = [eid for s, eid in picked if s == scene]
+            need = sum(1 for eid in mine if eid not in verdicts[scene])
+            unsure = sum(1 for eid in mine if verdicts[scene].get(eid) == "unsure")
             if need:
-                out.append(
-                    QueueItem(
-                        scene,
-                        "pass2",
-                        4,
-                        f"accuracy: {need} sampled entries need a verdict",
-                        url=url,
-                    )
-                )
+                reason = f"accuracy: {need} sampled entries need a verdict"
+                out.append(QueueItem(scene, "pass2", 4, reason, url=url))
+            if unsure:
+                reason = f"accuracy: {unsure} unsure verdicts need a decision"
+                out.append(QueueItem(scene, "pass2", 4, reason, url=url))
     return out
