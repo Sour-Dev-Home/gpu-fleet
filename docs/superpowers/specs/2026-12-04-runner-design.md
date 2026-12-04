@@ -31,7 +31,7 @@ that can still be run by hand.
 
 ## 3. Broker routes
 
-Both use the existing admin bearer check (`app.py`, `admin` dependency). Worker and viewer tokens get 403. Both are
+Both use the existing admin bearer check (`app.py`, `admin` dependency). Worker and viewer tokens get 401 (the admin check's answer for any other token, `app.py:169`). Both are
 job-type neutral: nothing in them names shots, scenes or pass 1.
 
 **`POST /inputs/upload-urls`**
@@ -49,13 +49,13 @@ job-type neutral: nothing in them names shots, scenes or pass 1.
 - Answer: `{jobs: [{job_id, state, attempts, url?}]}`; `state` is the broker's job state (queued, leased, done,
   dead, cancelled); an unknown id gives `state: "unknown"`. `url` is present only when `sign` is true and the job is
   done: a GET URL on `results/<data class>/<result key>`, valid 600 s (`GET_SECONDS`).
-- Pending comes from the job state, never from S3: the broker role has no `s3:ListBucket`, so a missing object
-  answers 403, which would look like an access error.
+- Pending comes from the job state, never from S3: the broker's record is authoritative (a result is checked by
+  `/complete` before a job is done) and it saves an S3 request per job per poll.
 
 ## 4. IAM
 
 `infra/aws/fleet/broker_role.tf`: the broker's write statement grows from `results/open/*`, `results/footage/*` to
-also `inputs/open/*`, `inputs/footage/*`. Nothing else: no `ListBucket`, no `DeleteObject`, no new principal. The
+also `inputs/open/*`, `inputs/footage/*`. Nothing else: no new `ListBucket` (the existing `ListForHonest404` stays), no `DeleteObject`, no new principal. The
 `inputs/footage/` 14-day expiry stays. Run infra-reviewer, show the plan, apply only after the maintainer approves.
 
 What this widens: anyone holding the admin token can now place objects under `inputs/` without an AWS login. The
@@ -141,9 +141,9 @@ and the per-scene lock.
 
 | Layer | Pinned |
 |---|---|
-| Broker routes | worker and viewer tokens 403; 101 items 400; bad hash or size 400; unknown data class 400; PUT signed with length, checksum and if-none-match (stub S3 client, as `/upload-url`'s tests); a URL only for done jobs; `sign: false` gives none; unknown id → `unknown` |
+| Broker routes | worker and viewer tokens 401; 101 items 400; bad hash or size 400; unknown data class 400; PUT signed with length, checksum and if-none-match (stub S3 client, as `/upload-url`'s tests); a URL only for done jobs; `sign: false` gives none; unknown id → `unknown` |
 | `fleet-enqueue --via-broker` | URLs requested per chunk just before upload; 412 counts as already there; checksum error stops and records nothing; `pass1-jobs.json` identical to the S3 path's |
-| `fleet-results fetch --via-broker` | the existing fetch tests run against both paths; pending from state, not from a 403 |
+| `fleet-results fetch --via-broker` | the existing fetch tests run against both paths; pending from job state, not from S3 |
 | Contract | a manifest missing `id`, `file` or `sha256`, or with a repeated or unsafe `id`: a clear error; extra columns ignored; the pass 1 preset reads today's `manifest.tsv` and writes today's names byte-for-byte (existing tests unchanged); a test-only second job type with its own names runs through enqueue, wait, fetch and the panel with no type-specific code |
 | Runner | order; a failure stops the rest; one run per scene and type; gcloud failure messages; a planted marker token appears in no log, page, API answer or file |
 | Live | after the IAM apply: ch1-s007 end to end on the real broker and the laptop worker |
