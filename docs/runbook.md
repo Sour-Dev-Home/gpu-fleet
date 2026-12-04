@@ -555,7 +555,8 @@ All alerts email the maintainer (ADR 0061). Cloud alerts use `TF_VAR_alert_email
 `allUsers`, so a fired switch sends no outage email. A budget-triggered kill sends the budget email and the IAM-change
 email; a flood-triggered one sends the 4xx email and the IAM-change email. An outage email means a timeout, a 5xx, or a
 403 (the monitoring agent's own invoker binding removed). Removing public access (`allUsers`) does not fail the check,
-since it signs as the agent; the IAM-change alert reports that instead.
+since it signs as the agent; the IAM-change alert reports it when the kill switch removes it (that alert filters on
+the switch's own account, `monitoring.tf`), and nothing emails when someone removes it by hand.
 
 **One-time setup (console, not Terraform).** Grafana Cloud: Alerting, Contact points, add an Email contact point, then
 Notification policies, set it as the default. Reason: provisioning it by API needs an alerting-write token (ADR 0061).
@@ -563,7 +564,32 @@ Local Grafana sends email only when started with `FLEET_ALERT_EMAIL=... docker c
 -f compose.obs.email.yaml up` and an SMTP server; without the third file there is no contact point (and it starts). Not covered: no worker heartbeat during a batch
 (the broker has no metric for it yet).
 
-**Last drilled.** Not yet: text tests and `terraform validate` only.
+**Last drilled.** Not yet: text tests and `terraform validate` only. Applied and passing since 2026-12-04, but only
+while `allUsers` is on, so the agent's token is not yet proven.
+
+**Uptime drill: the check passes without public access, and fails without its own binding.** About 45 minutes,
+mostly waiting. Workers get 403 while `allUsers` is off (they send the broker's bearer token, not a Google identity
+token), so stop every worker first (PC task disabled, laptop and Colab stopped) and pick a quiet time. Set
+`$SERVICE` (`fleet-broker`), `$REGION` and `$PROJECT` in the shell; nothing here prints secrets.
+
+1. **Baseline.** Console, Monitoring, Uptime checks: the broker check is green in all regions.
+2. **Public access off.**
+   `gcloud run services remove-iam-policy-binding $SERVICE --region=$REGION --project=$PROJECT --member=allUsers --role=roles/run.invoker`
+   Then `curl -s -o /dev/null -w "%{http_code}\n" <broker URL>/health` answers 403 (proves public access is off).
+3. **Wait 15 minutes** (three 5-minute check periods). Expected: the check stays green and no outage email arrives.
+   That proves the check signs as the monitoring agent. If it goes red, the request log's caller says which identity
+   it used: fix `local.uptime_agent` in `alerting.tf` (its comment asks for exactly this).
+4. **Negative half (optional, proves the alert fires).** Also remove the agent's binding:
+   `gcloud run services remove-iam-policy-binding $SERVICE --region=$REGION --project=$PROJECT --member=serviceAccount:service-<project number>@gcp-sa-monitoring-notification.iam.gserviceaccount.com --role=roles/run.invoker`
+   Expected: the check goes red within one period, and the "broker down" email arrives about 10 minutes later.
+5. **Restore** with Terraform, not by hand: `scripts/tf-fleet.ps1 plan -out=tfplan`. The plan must show only
+   `google_cloud_run_v2_service_iam_member.public` (and `.uptime_invokes_broker[0]` if step 4 ran) "to add"; anything
+   else, stop. Review it, apply the saved plan, then plan again for 0 to add, 0 to change, 0 to destroy, and `curl`
+   `/health` answers 204. The broker_down incident closes on its own once the check is green.
+6. **Record** the date, the minutes to red and to email, here under "Last drilled", and in docs/learning-log.md.
+
+Rollback at any point is step 5. Expect no IAM-change email for steps 2 and 4: that alert filters on the kill switch's
+own account (`monitoring.tf`, "SetIamPolicy on the broker by the kill switch account"), not on removals by hand.
 
 ## A stuck or dead job
 
