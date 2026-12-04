@@ -183,6 +183,34 @@ def test_shell_chooser_avoids_the_store_alias(shell):
     assert pick(alias, real)["Note"]
 
 
+@pytest.mark.parametrize("shell", SHELLS)
+def test_shell_chooser_never_pins_the_versioned_store_package_when_a_machine_pwsh_exists(shell):
+    # Run from the Store build, $PSHOME is the versioned package folder: a Store update replaces it and the task
+    # would fail at logon. The machine-wide install keeps its path across updates.
+    alias = r"D:\profile\AppData\Local\Microsoft\WindowsApps\pwsh.exe"
+    package = (
+        r"C:\Program Files\WindowsApps\Microsoft.PowerShell_7.7.0.0_x64__8wekyb3d8bbwe\pwsh.exe"
+    )
+    machine = r"C:\Program Files\PowerShell\7\pwsh.exe"
+
+    def pick(cmd, home, machine_pwsh):
+        return json.loads(
+            run(
+                shell,
+                f"Select-PcWorkerShell -PwshCommand '{cmd}' -PsHomePwsh '{home}' "
+                f"-MachinePwsh '{machine_pwsh}' -WindowsPowerShell 'C:\\ps51.exe' | ConvertTo-Json -Compress",
+            )
+        )
+
+    assert pick(alias, package, machine)["Path"] == machine
+    assert pick("", package, machine)["Path"] == machine
+    # No machine install: the update-stable alias beats the versioned package folder.
+    assert pick(alias, package, "")["Path"] == alias
+    # Only the package is known: still used (it works until the next update), and the note says so.
+    only = pick("", package, "")
+    assert only["Path"] == package and "update" in only["Note"]
+
+
 def test_second_instance_gets_no_mutex_and_exits_cleanly():
     shell = SHELLS[0]
     name = f"Local\\FleetPcWorkerTest{os.getpid()}"

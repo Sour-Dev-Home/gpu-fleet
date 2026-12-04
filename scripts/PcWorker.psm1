@@ -24,12 +24,16 @@ function Get-PcWorkerStatusText {
 }
 
 function Select-PcWorkerShell {
-    <# The shell the task pins: a real pwsh.exe, never the WindowsApps Store alias (a per-user stub that can fail from a task). #>
-    param([string]$PwshCommand, [string]$PsHomePwsh, [string]$WindowsPowerShell)
-    $isAlias = { param($p) $p -and $p -like '*\WindowsApps\*' }
-    if ($PwshCommand -and -not (& $isAlias $PwshCommand)) { return @{ Path = $PwshCommand; Note = 'pwsh found on PATH' } }
-    if ($PsHomePwsh) { return @{ Path = $PsHomePwsh; Note = 'pwsh from the running PowerShell (the PATH entry was a Store alias or missing)' } }
+    <# The shell the task pins: a real pwsh.exe whose path survives updates. Anything under \WindowsApps\ is a last
+       resort: the per-user alias is a stub that can fail from a task, and the Store package folder ($PSHOME when
+       running the Store build) carries the version in its name, so a Store update removes it. #>
+    param([string]$PwshCommand, [string]$PsHomePwsh, [string]$MachinePwsh, [string]$WindowsPowerShell)
+    $isStore = { param($p) $p -and $p -like '*\WindowsApps\*' }
+    if ($PwshCommand -and -not (& $isStore $PwshCommand)) { return @{ Path = $PwshCommand; Note = 'pwsh found on PATH' } }
+    if ($MachinePwsh) { return @{ Path = $MachinePwsh; Note = 'the machine-wide pwsh (Program Files)' } }
+    if ($PsHomePwsh -and -not (& $isStore $PsHomePwsh)) { return @{ Path = $PsHomePwsh; Note = 'pwsh from the running PowerShell' } }
     if ($PwshCommand) { return @{ Path = $PwshCommand; Note = 'pwsh Store alias (no real pwsh.exe found)' } }
+    if ($PsHomePwsh) { return @{ Path = $PsHomePwsh; Note = 'the Store pwsh package folder: a Store update of PowerShell will break the task; run -Install again after one' } }
     @{ Path = $WindowsPowerShell; Note = 'Windows PowerShell 5.1 (pwsh not found; the vault module may be missing)' }
 }
 

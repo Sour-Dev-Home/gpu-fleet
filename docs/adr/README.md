@@ -63,6 +63,8 @@ updated to point to it.
 | [0055](0055-pass2-rules-shared-with-the-listening-room.md) | Pass 2's rules in fleet-review first (Python and the JS join), pinned by shared golden files; the contract pass 2 finds (config keys, golden shapes, `occurrence`, `names.json`, `based_on`); the room's readings of the specs | Proposed |
 | [0056](0056-review-chapter-proxy.md) | fleet-review cuts scene previews from a per-chapter 540p proxy by stream copy (0.06 s), built in the background at `serve` start; amends 0046 | Accepted |
 | [0059](0059-pc-worker-at-logon.md) | The PC worker starts at logon: a per-user Scheduled Task (interactive token, no admin, no stored password), no idle exit, the vault password typed in the window if the vault is locked | Accepted |
+| [0061](0061-alerts-reach-the-maintainer.md) | Alerts email the maintainer: Cloud Monitoring uptime, 5xx and Cloud SQL alerts plus a Grafana contact point and policy (address from the environment, never committed); the uptime check is authenticated and accepts only 2xx | Accepted |
+| [0062](0062-keep-aws-on-the-paid-plan.md) | Keep AWS (state, results, federation): upgrade to the paid plan in early January 2027 with a $5 budget alarm; GCS move rejected | Accepted |
 
 The decisions by theme, with the reasoning in short form, are in [docs/decisions.md](../decisions.md).
 
