@@ -227,7 +227,7 @@ test("simulate: the clock stops during a held description, so later events shift
 });
 
 test("schedule: 'before line 1' moves the summary to the start", () => {
-  const ev = LP.schedule(EVT, ENTRIES, { ...SW, summary_when: "before line 1" });
+  const ev = LP.schedule(EVT, ENTRIES, { ...SW, summary_when: "before line 1", summary_delay_s: 0 });
   assert.equal(`${ev[0].at}:${ev[0].kind}`, "0:summary");
 });
 
@@ -238,8 +238,19 @@ test("summary: the default is before line 1, decided", () => {
   assert.equal(MODEL.summary_when.decided, true);
 });
 
+// maintainer, 2026-12-04: a few tenths past the scene's start, so the fade from black ends and a player with some
+// sight sees the scene as the summary begins
+test("summary: it starts summary_delay_s into the scene, never after line 1 opens", () => {
+  assert.equal(MODEL.summary_delay_s.value, 0.5);
+  const first = (room, sw) => LP.schedule(room, ENTRIES, sw).find(e => e.kind === "summary").at;
+  assert.equal(first(EVT, SW), 0.5);
+  assert.equal(first(EVT, { ...SW, summary_delay_s: 0 }), 0);
+  assert.equal(first(EVT, { ...SW, summary_delay_s: 9 }), 2); // clamped to line 1's start (14 - 12)
+  assert.equal(first(EVT, AFTER), 5.5); // after line 1's voice: the delay does not apply
+});
+
 test("summary: before line 1 the video waits for it, so it never runs over line 1's voice", () => {
-  assert.equal(LP.schedule(EVT, ENTRIES, SW)[0].hold, true);
+  assert.equal(LP.schedule(EVT, ENTRIES, SW).find(e => e.kind === "summary").hold, true);
   assert.notEqual(LP.schedule(EVT, ENTRIES, AFTER).find(e => e.kind === "summary").hold, true);
   const long = { ...NO_LINES, summary: { brief: "x".repeat(60), full: "" } }; // 4 s at 15 cps; line 1 at 2 s
   const spans = LP.simulate(EVT, long, SW, 15);
@@ -327,7 +338,7 @@ test("off-grid start: clip seconds count from clip_start, scene-relative times s
   near(ev.find(e => e.kind === "open").at, 3);
   near(ev.find(e => e.kind === "voice-end").at, 5);
   near(ev.find(e => e.kind === "close").at, 8);
-  near(LP.schedule(evt, ENTRIES, { ...SW, summary_when: "before line 1" })[0].at, 0.3);
+  near(LP.schedule(evt, ENTRIES, { ...SW, summary_when: "before line 1", summary_delay_s: 0 })[0].at, 0.3);
   near(LP.schedule({ ...evt, lines: [] }, ENTRIES, SW)[0].at, 0.3);
   assert.equal(LP.openLine(evt, 2.9), null);
   assert.equal(LP.openLine(evt, 3).order, 3);

@@ -8,7 +8,7 @@ from fleet_review.listen import ModelError, check_model, player_model
 
 def test_every_entry_cites_a_source_and_every_switch_has_a_default():
     entries = player_model()["entries"]
-    assert len(entries) == 25
+    assert len(entries) == 26
     for name, e in entries.items():
         assert e["source"].strip(), name
         assert e["label"].strip(), name
@@ -28,6 +28,7 @@ SPEC = {  # (value, decided), as checked with the Metaphor session on 2026-12-03
     "f_first_text": ("brief", False),
     "summary_mode": ("queue", False),
     "summary_when": ("before line 1", True),
+    "summary_delay_s": (0.5, False),
     "cue_order": ("before the name", False),
     "cue_sound": ("tone", False),
     "cue_tone_hz": (660, False),

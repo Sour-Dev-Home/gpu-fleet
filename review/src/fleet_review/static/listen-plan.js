@@ -65,7 +65,9 @@
       });
       if (entries.summary.brief) {
         const before = sw.summary_when === "before line 1";
-        const at = before || !lines.length ? zero : c(lines[0].end);
+        // a few tenths in, past the fade from black, so a player with some sight sees the scene (never past line 1)
+        const delay = Math.max(0, Number(sw.summary_delay_s) || 0);
+        const at = !lines.length ? zero : before ? Math.min(zero + delay, c(lines[0].t)) : c(lines[0].end);
         // before line 1 the mod waits for the summary (mod#1424, unverified): the video holds until it ends
         ev.push({ at, kind: "summary", key: "summary", hold: before && lines.length > 0 });
       }

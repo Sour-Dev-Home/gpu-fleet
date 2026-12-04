@@ -29,7 +29,9 @@ Plan: `docs/superpowers/plans/2026-12-03-listening-room.md`.
    before the first voice. The room holds the video while it is said, as the mod would wait before line 1 (mod#1424,
    unverified); "after line 1's voice" stays a choice. Trade-off: every in-engine scene starts with a wait the length
    of its summary, and the default depends on a mod hook nobody has tried; if the mod cannot wait there, ADR 0066's
-   "orientation before the first voice" is re-decided and this with it.
+   "orientation before the first voice" is re-decided and this with it. It starts `summary_delay_s` (0.5 s, tuned by
+   ear) into the scene, so the fade from black ends first and a player with some sight sees the scene; never after
+   line 1's start. Trade-off: half a second more of silence at each scene's start.
 3. **No names.json, no names:** the room reads nothing for a line with no speaker (it said "line N"); the cue stays.
 3a. **Speaker names follow the mod (mod#1408; maintainer, 2026-12-04, #123).** In a voiced scene the room names each
    speaker the first time they talk in the scene and never again; in an unvoiced scene it names the speaker only when

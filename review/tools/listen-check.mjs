@@ -159,7 +159,8 @@ try {
   await b.until(`window.__said.some(x => x.text === "Ilse")`, 8000);
   {
     const s0 = await said(), sum0 = s0.find(x => x.text === draft.summary.brief), name0 = s0.find(x => x.text === "Ilse");
-    check("[default] the summary is said before line 1 (0 s)", sum0 && sum0.at < 0.3, JSON.stringify(sum0));
+    check("[default] the summary is said before line 1, 0.5 s in (past the fade from black)",
+          sum0 && Math.abs(sum0.at - 0.5) < 0.15, JSON.stringify(sum0));
     // at and end are clip times: a summary that ends where it began held the video while it spoke
     check("[default] the video waits while the summary is said", sum0 && sum0.end - sum0.at < 0.05,
           JSON.stringify(sum0));
