@@ -315,11 +315,16 @@
 
   function live() {
     $("workers-sec").hidden = false;
-    let last = null, received = 0, localError = false, announced = -Infinity;
+    let last = null, received = 0, localError = null, announced = -Infinity;
+    const LOCAL = {
+      network: "The local fleet-dash server did not answer.",
+      refused: "The local server refused this page; open the address fleet-dash printed again.",
+      draw: "The page could not draw the data.",
+    };
     function status() {
       const p = $("status");
       if (localError) {
-        p.textContent = "The local fleet-dash server did not answer.";
+        p.textContent = LOCAL[localError];
         p.classList.add("problem");
         return;
       }
@@ -331,13 +336,19 @@
       p.classList.toggle("problem", Boolean(last.error));
     }
     async function poll() {
+      let stage = "network";
       try {
         const r = await fetch("/data", { cache: "no-store", credentials: "same-origin" });
+        if (r.status === 403) {
+          stage = "refused";
+          throw new Error("refused");
+        }
         if (!r.ok) throw new Error(`status ${r.status}`);
+        stage = "draw";
         const d = await r.json();
         last = d.poll;
         received = Date.now();
-        localError = false;
+        localError = null;
         if (d.view) {
           setView(d.view);
           draw(d.view.now);
@@ -350,7 +361,7 @@
           document.body.dataset.ready = "1";
         }
       } catch {
-        localError = true;
+        localError = stage;
       }
       status();
       setTimeout(poll, POLL_MS);

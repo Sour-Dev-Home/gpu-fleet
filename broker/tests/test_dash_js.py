@@ -26,6 +26,12 @@ def test_the_spec_constants():
     assert "const ANNOUNCE_MS = 60000;" in JS
 
 
+def test_local_failures_are_told_apart():
+    assert "The local fleet-dash server did not answer." in JS  # network
+    assert "open the address fleet-dash printed again" in JS  # 403: the cookie or key is gone
+    assert "could not draw the data" in JS  # the answer came but drawing it threw
+
+
 def test_every_id_the_script_uses_is_in_the_template():
     template = (page.STATIC / "page.html").read_text(encoding="utf-8")
     ids = set(re.findall(r'\$\("([a-z-]+)"\)', JS)) - {"data"}  # "data": page.snapshot_page adds it
