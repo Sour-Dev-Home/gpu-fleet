@@ -102,9 +102,11 @@ def create_app(
         first = {}
         for s in sorted(scenes, key=lambda s: s.start):
             first.setdefault(s.chapter, s.scene)
-        return bible.queue_items(
-            chapter_dirs(data, scenes), first, store
-        ) + pass2review.queue_items(data, scenes, store)
+        return (
+            bible.queue_items(chapter_dirs(data, scenes), first, store)
+            + pass2review.queue_items(data, scenes, store)
+            + pass2review.verdict_items(data, scenes, store)
+        )
 
     def next_url(scenes, ds) -> str | None:
         q = build_queue(scenes, store, ds, more=extra_items(scenes))
@@ -386,7 +388,7 @@ def create_app(
 
     @app.get("/scene/{scene}/pass2", response_class=HTMLResponse)
     def pass2_page(scene: str):
-        _, view, _ = view_of(scene)
+        scenes, view, _ = view_of(scene)
         got = load_v2(scene)
         if got is None:
             raise HTTPException(404, "no pass2.json (pass2-v2) for this scene: run fleet-pass2 run")
@@ -403,6 +405,7 @@ def create_app(
             ver.value if ver else None,
             shots,
             listen.load_config(data),
+            frozenset(pass2review.sampled(data, scenes, scene)),
         )
 
     @app.post("/api/scene/{scene}/pass2v2")

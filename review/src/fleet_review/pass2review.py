@@ -4,6 +4,7 @@ SHA-256 of pass2.json's bytes; a rerun of pass 2 makes them stale (kept in the l
 
 import hashlib
 import json
+import random
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -174,4 +175,86 @@ def queue_items(data: Path, scenes, store: Store) -> list[QueueItem]:
             out.append(QueueItem(s.scene, "pass2", 5, "pass 2 not reviewed", url=url))
         for f in doc.get("flags", []):
             out.append(QueueItem(s.scene, "pass2", 4, f"pass 2 {f['flag']}", url=url))
+    return out
+
+
+# spec section 8: other scenes, a random 10% of entries per chapter, at least 20
+RATE, MINIMUM = 0.10, 20
+
+
+def _ids(doc: dict) -> list[str]:
+    return [e["id"] for e in doc.get("entries", []) if isinstance(e, dict) and "id" in e]
+
+
+def chapter_sample(
+    chapter: str, docs: list[tuple[str, dict, str]], refs: set[str]
+) -> set[tuple[str, str]]:
+    """Reference scenes: every entry. Other scenes: 10% of the chapter's entries, at least 20 (all when fewer).
+    Seeded by the chapter id and the pass2.json hashes: stable until pass 2 reruns, then drawn again."""
+    every = {(s, i) for s, d, _ in docs if s in refs for i in _ids(d)}
+    pool = sorted((s, i) for s, d, _ in docs if s not in refs for i in _ids(d))
+    percent = round(RATE * 100)  # integer counts, no float rounding at the boundary
+    k = min(len(pool), max(MINIMUM, -(-len(pool) * percent // 100)))
+    seed = hashlib.sha256((chapter + "".join(sorted(sha for _, _, sha in docs))).encode())
+    return every | set(random.Random(int(seed.hexdigest()[:16], 16)).sample(pool, k))
+
+
+def _chapter_docs(data: Path, scenes, chapter: str) -> list[tuple[str, dict, str]]:
+    out = []
+    for s in scenes:
+        if s.chapter != chapter:
+            continue
+        try:
+            got = load_v2(data / s.scene)
+        except Unreadable:
+            continue  # queue_items already carries the "unreadable" reason
+        if got is not None:
+            out.append((s.scene, *got))
+    return out
+
+
+def _refs(data: Path) -> set[str]:
+    try:
+        return reference_scenes(data)
+    except Unreadable:
+        return set()  # queue_items carries the reason
+
+
+def sampled(data: Path, scenes, scene: str) -> set[str]:
+    chapter = next(s.chapter for s in scenes if s.scene == scene)
+    picked = chapter_sample(chapter, _chapter_docs(data, scenes, chapter), _refs(data))
+    return {eid for s, eid in picked if s == scene}
+
+
+def verdict_items(data: Path, scenes, store: Store) -> list[QueueItem]:
+    refs = _refs(data)
+    out = []
+    for chapter in sorted({s.chapter for s in scenes}):
+        docs = _chapter_docs(data, scenes, chapter)
+        picked = chapter_sample(chapter, docs, refs)
+        verdicts = {}
+        for scene, _, sha in docs:
+            c, _ = effective_on(store, scene, VERDICT_T, sha)
+            got = c.value.get("entries") if c and isinstance(c.value, dict) else None
+            verdicts[scene] = got if isinstance(got, dict) else {}
+        wrong = any(verdicts[s].get(eid) == "wrong" for s, eid in picked)
+        for scene, doc, _ in docs:
+            url = f"/scene/{scene}/pass2"
+            if wrong:
+                # a wrong entry stays in full review until edited and set to correct (ADR 0046:23-24)
+                if any(verdicts[scene].get(i) in (None, "wrong") for i in _ids(doc)):
+                    out.append(QueueItem(scene, "pass2", 2, "full review: a sampled entry in this chapter was wrong",
+                                         url=url))  # fmt: skip
+                continue
+            need = sum(1 for s, eid in picked if s == scene and eid not in verdicts[scene])
+            if need:
+                out.append(
+                    QueueItem(
+                        scene,
+                        "pass2",
+                        4,
+                        f"accuracy: {need} sampled entries need a verdict",
+                        url=url,
+                    )
+                )
     return out

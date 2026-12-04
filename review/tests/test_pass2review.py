@@ -330,3 +330,62 @@ def test_importance_value_refuses_a_model_entry_without_importance():
     del doc["entries"][1]["importance"]
     with pytest.raises(ValueError, match="importance"):
         pr.importance_value(doc, {"box:demo_002:3": "detail"})
+
+
+def docs_with(n_scenes, per_scene, sha="a"):
+    return [
+        (f"s{i}", {"entries": [{"id": f"box:e{i}:{j}"} for j in range(per_scene)]}, f"{sha}{i}")
+        for i in range(n_scenes)
+    ]
+
+
+@pytest.mark.parametrize("n_scenes, per_scene, expected", [(10, 30, 30), (10, 10, 20), (3, 5, 15)])
+def test_the_sample_is_ten_percent_at_least_twenty_and_never_more_than_all(
+    n_scenes, per_scene, expected
+):
+    assert len(pr.chapter_sample("ch1", docs_with(n_scenes, per_scene), set())) == expected
+
+
+def test_the_sample_is_stable_until_pass2_reruns():
+    a = pr.chapter_sample("ch1", docs_with(10, 30), set())
+    assert a == pr.chapter_sample("ch1", docs_with(10, 30), set())
+    assert a != pr.chapter_sample("ch1", docs_with(10, 30, sha="b"), set())
+
+
+def test_reference_scenes_are_sampled_whole():
+    got = pr.chapter_sample("ch1", docs_with(3, 5), {"s0"})
+    assert {("s0", f"box:e0:{j}") for j in range(5)} <= got
+
+
+def test_a_wrong_verdict_sends_the_chapter_to_full_review(scene, data, store, client):
+    from fleet_review.sources import load_scenes
+
+    client.post(
+        "/api/scene/ch1-s002/pass2v2",
+        json={"action": "verdicts", "entries": {"orientation": "wrong"}},
+    )
+    reasons = [i for i in pr.verdict_items(data, load_scenes(data), store) if i.scene == "ch1-s002"]
+    assert [(i.rank, i.reason) for i in reasons] == [
+        (2, "full review: a sampled entry in this chapter was wrong")
+    ]
+
+
+def test_missing_verdicts_on_sampled_entries_are_queued(scene, data, store):
+    from fleet_review.sources import load_scenes
+
+    (i,) = [x for x in pr.verdict_items(data, load_scenes(data), store) if x.scene == "ch1-s002"]
+    assert (i.rank, i.reason) == (4, "accuracy: 2 sampled entries need a verdict")
+
+
+def test_a_corrupt_pass2_or_reference_file_never_breaks_sampling(scene, data, store, client):
+    from fleet_review.sources import load_scenes
+
+    (data / "review" / pr.REFERENCE).write_text("{not json", encoding="utf-8")
+    assert pr.verdict_items(data, load_scenes(data), store) is not None
+    (scene / "pass2.json").write_text("{not json", encoding="utf-8")
+    assert pr.verdict_items(data, load_scenes(data), store) == []
+    assert client.get("/").status_code == 200
+
+
+def test_the_page_badges_sampled_entries(scene, client):
+    assert client.get("/scene/ch1-s002/pass2").text.count("class=badge>sampled") == 2
