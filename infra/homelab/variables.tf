@@ -82,3 +82,74 @@ variable "ssh_public_key" {
     error_message = "ssh_public_key must be one ssh-ed25519 public key line."
   }
 }
+
+# --- review backups (ADR 0060): the container exists while backup_enabled is true ---
+
+variable "backup_enabled" {
+  description = <<-EOT
+    Whether the review-backup container should exist. A committed default, not derived from a vault value: a plain plan
+    must never see the container as unwanted and propose to destroy it. While true, backup_ipv4 and backup_allowed_source
+    are required (the container's preconditions fail otherwise) and scripts/tf-homelab.ps1 reads both from the vault on
+    every run. Default false: the runbook flips it to true in a one-line PR once the vault values exist and
+    check-homelab-firewall.ps1 passes (its plan must show only creates). To retire the container: set false, plan, review
+    the destroy.
+  EOT
+  type        = bool
+  default     = false
+}
+
+variable "lan_cidr" {
+  description = "The LAN's network in CIDR form; the backup container's firewall drops its outbound traffic to it (after DNS to the router). Null means the network of backup_ipv4."
+  type        = string
+  default     = null
+
+  validation {
+    # A network address, not a host inside it (a.b.c.50/24 is refused; a.b.c.0/24 is the form).
+    condition     = var.lan_cidr == null || try(cidrsubnet(var.lan_cidr, 0, 0) == var.lan_cidr, false)
+    error_message = "lan_cidr must be a network in CIDR form, e.g. \"<a.b.c.0>/24\", or null."
+  }
+}
+
+variable "backup_ipv4" {
+  description = "The backup container's static address in CIDR form, outside the router's DHCP range. From the vault; required while backup_enabled is true."
+  type        = string
+  default     = null
+
+  validation {
+    # The prefix must describe the LAN (/30 or wider): lan_cidr falls back to this network, and a /32 would make the
+    # container's LAN DROP cover only itself.
+    condition     = var.backup_ipv4 == null || try(can(cidrhost(var.backup_ipv4, 0)) && tonumber(split("/", var.backup_ipv4)[1]) <= 30, false)
+    error_message = "backup_ipv4 must be one address with the LAN's prefix, e.g. \"<a.b.c.d>/24\" (/30 or wider), or null."
+  }
+}
+
+variable "backup_allowed_source" {
+  description = <<-EOT
+    The ONE address the container's firewall accepts SSH from: the address the PC's connections ARRIVE from, a bare IPv4
+    or a /32. A wider range is refused, because the worker VMs share the bridge. Prefer the PC's own LAN address; through
+    a Tailscale subnet router it is the router's LAN address, which then admits every tailnet device the router SNATs
+    (ADR 0060, trade-offs). From the vault. Required while backup_enabled is true.
+  EOT
+  type        = string
+  default     = null
+
+  validation {
+    condition = var.backup_allowed_source == null || (
+      can(regex("^(\\d{1,3}\\.){3}\\d{1,3}(/32)?$", var.backup_allowed_source)) &&
+      can(cidrhost("${split("/", var.backup_allowed_source)[0]}/32", 0))
+    )
+    error_message = "backup_allowed_source must be one IPv4 address (bare, or with /32), not a range."
+  }
+}
+
+variable "backup_ct_id" {
+  description = "The container's VM ID (the workers are 810 and 811)."
+  type        = number
+  default     = 820
+}
+
+variable "lxc_template_file_id" {
+  description = "The Debian 13 standard LXC template, downloaded by hand into local's CT Templates (the token cannot download). Match `pveam list local`."
+  type        = string
+  default     = "local:vztmpl/debian-13-standard_13.1-2_amd64.tar.zst"
+}

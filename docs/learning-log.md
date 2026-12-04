@@ -708,3 +708,48 @@ and `fleet-dash demo`, plus a headless-Edge check (`node broker/tools/dash-check
 - Load per open live page: 720 polls an hour to the broker (each poll is a pair of GETs, the batch and its timeline, so
   1,440 requests) and 720 an hour from the browser to `/data`.
 - Cost: $0.
+
+## Alerts applied, a $5 AWS tripwire, and the PC worker on demand (2026-12-04)
+**Built:** ADR 0061's alerts went live in Google Cloud: an authenticated uptime check on the broker, `broker_down`,
+5xx and Cloud SQL alerts, plus a Grafana contact point (#124, #126, #127). The uptime check, first made in the
+console, was adopted into Terraform with an `import` block, then the block was removed (#130). On AWS, the
+`paid_plan_guard` budget ($5 a month, unblended cost, credits and refunds excluded) was applied. `scripts/tf-aws.ps1`
+gives the AWS stack the same apply gates as the Google Cloud one (ADR 0064). The PC worker became on demand
+(ADR 0063) because the PC's compute is needed for other work. Six load-dependent test flakes were fixed (#125).
+
+**Learned:**
+- Terraform `import` blocks adopt a console-made resource through a reviewed plan ("1 to import"), unlike
+  `terraform import`, which changes state with no plan. Once applied the block does nothing, so it can be deleted.
+- A plan can be valid and still fail at apply: the provider checks the schema, the API checks the rules. Google
+  rejected three applies, each with a rule no plan shows: `validate_ssl` only on URL-type checks (400), an alert
+  filter must name `resource.type` (400), and a saved plan is refused once state moved on ("Saved plan is stale").
+- Applies are not transactions. The rejected apply had already created `broker_down`, so the next plan was smaller
+  than the one before; read the new plan instead of re-applying the old one.
+- Check the live data before writing a filter: the uptime metric's series carry `cloud_run_revision`, one per checker
+  region (6). The reviewer had suggested the resource type; checking the time series settled it.
+- Authenticated uptime checks change what "down" means: signing as the monitoring agent, the check passes even when
+  public access (`allUsers`) is removed, so the kill switch alone sends no outage email. Proving that needs a drill
+  with public access off (runbook, "Uptime drill"); until then the agent's token is unproven.
+- An AWS budget with no actions is free and is a tripwire, not a cap: it emails, it doesn't stop spend.
+
+**Numbers:**
+- Apply attempts on the alerts: 3. Two were rejected with a 400 after applying part of the plan, one was refused as
+  stale; the plan after them was already 0 to add, 0 to change, 0 to destroy (a console-made duplicate alert was
+  deleted by hand).
+- Uptime check: every 300 s from 6 regions; `broker_down` fires after 600 s of failures.
+- Cost: alerts about $2.25 a month for 6 conditions (pricing read 2026-12-03, ADR 0061); the uptime check is inside
+  the free 1M executions; the AWS budget is free. Measured bill: not yet.
+- Time: not recorded.
+
+**Checkpoint (2026-12-04).** The maintainer had Q2 and Q3a mostly right; Q1, Q3b and Q4 were explained.
+- Q1, import block vs recreate: recreating leaves a gap with no monitoring; an `import` block adopts the existing
+  resource into state through a reviewed plan, after which the block has nothing left to do and can be deleted (like
+  adopting a hand-made resource into CloudFormation).
+- Q2, plan vs apply: a plan checks the code against the provider's schema and diffs it against state and the live
+  resources; it cannot check the cloud API's own rules (`validate_ssl` only on URL checks), which surface at apply.
+- Q3, partial applies: an apply is not a transaction; what was created before the failure stays. A saved plan is tied
+  to the state's version, so once a failed apply changed state, the old plan was refused as stale: plan again.
+- Q4, what "down" means: a fired kill switch sends the budget (or 4xx) email and the IAM-change email, but no
+  "broker down", because the uptime check signs as the monitoring agent, which keeps its own access. Exam parallel:
+  an ALB health check from inside the VPC keeps passing after the public security group is locked.
+- Takeaway: plan is intent, apply is reality, and state is the bridge between them.

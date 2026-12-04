@@ -6,7 +6,9 @@
 # UPTIME CHECK: authenticated (OIDC token of Google's monitoring service agent, which is granted run.invoker on the
 # broker below) and accepts only 2xx. /health always answers 204 (broker app.py), so ANY non-2xx is real: an outage,
 # or the agent's own invoker binding removed. Because the check signs as the agent, removing allUsers (kill switch or
-# by hand) does NOT fail it; that is the IAM-change alert's job. The switch has its own emails (budget, IAM change).
+# by hand) does NOT fail it. The switch has its own emails (budget, IAM change); the IAM-change alert filters on the
+# switch's own account (monitoring.tf; filter unverified until drilled), so a removal by hand sends no email at all
+# (runbook, "Uptime drill").
 
 locals {
   # The Monitoring service agent, the identity an OIDC_TOKEN uptime check signs as. It is the same agent that

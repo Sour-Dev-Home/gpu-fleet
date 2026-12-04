@@ -1,6 +1,6 @@
 # 0067. Pass 2 v2: typed entries per moment, dialogue as input, an importance tag, a chapter story bible, the model chosen by a spike
 
-**Status:** Proposed
+**Status:** Accepted (maintainer, 2026-12-04)
 **Date:** 2026-12-04
 **Supersedes (when accepted):** parts of [0053](0053-pass2-scene-summary-and-line-descriptions.md): the output
 shape (`{summary, lines[]}`), "shots before line 1 feed the summary", the prompt `pass2-v1` and its "never includes

@@ -1,0 +1,9 @@
+---
+# The review-backup container (ADR 0060): `base` (patching, resolver check) then the SFTP-chroot role.
+# Run through the runbook's command ("Review backups"), with -i inventory/backup.py. A second run must report changed=0.
+- name: Review-backup SFTP container
+  hosts: backup
+  become: false # the only login is root
+  roles:
+    - base
+    - backup_sftp

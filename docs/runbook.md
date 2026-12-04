@@ -555,7 +555,8 @@ All alerts email the maintainer (ADR 0061). Cloud alerts use `TF_VAR_alert_email
 `allUsers`, so a fired switch sends no outage email. A budget-triggered kill sends the budget email and the IAM-change
 email; a flood-triggered one sends the 4xx email and the IAM-change email. An outage email means a timeout, a 5xx, or a
 403 (the monitoring agent's own invoker binding removed). Removing public access (`allUsers`) does not fail the check,
-since it signs as the agent; the IAM-change alert reports that instead.
+since it signs as the agent; the IAM-change alert reports it when the kill switch removes it (that alert filters on
+the switch's own account, `monitoring.tf`), and nothing emails when someone removes it by hand.
 
 **One-time setup (console, not Terraform).** Grafana Cloud: Alerting, Contact points, add an Email contact point, then
 Notification policies, set it as the default. Reason: provisioning it by API needs an alerting-write token (ADR 0061).
@@ -563,7 +564,32 @@ Local Grafana sends email only when started with `FLEET_ALERT_EMAIL=... docker c
 -f compose.obs.email.yaml up` and an SMTP server; without the third file there is no contact point (and it starts). Not covered: no worker heartbeat during a batch
 (the broker has no metric for it yet).
 
-**Last drilled.** Not yet: text tests and `terraform validate` only.
+**Last drilled.** Not yet: text tests and `terraform validate` only. Applied and passing since 2026-12-04, but only
+while `allUsers` is on, so the agent's token is not yet proven.
+
+**Uptime drill: the check passes without public access, and fails without its own binding.** About 45 minutes,
+mostly waiting. Workers get 403 while `allUsers` is off (they send the broker's bearer token, not a Google identity
+token), so stop every worker first (PC task disabled, laptop and Colab stopped) and pick a quiet time. Set
+`$SERVICE` (`fleet-broker`), `$REGION` and `$PROJECT` in the shell; nothing here prints secrets.
+
+1. **Baseline.** Console, Monitoring, Uptime checks: the broker check is green in all regions.
+2. **Public access off.**
+   `gcloud run services remove-iam-policy-binding $SERVICE --region=$REGION --project=$PROJECT --member=allUsers --role=roles/run.invoker`
+   Then `curl -s -o /dev/null -w "%{http_code}\n" <broker URL>/health` answers 403 (proves public access is off).
+3. **Wait 15 minutes** (three 5-minute check periods). Expected: the check stays green and no outage email arrives.
+   That proves the check signs as the monitoring agent. If it goes red, the request log's caller says which identity
+   it used: fix `local.uptime_agent` in `alerting.tf` (its comment asks for exactly this).
+4. **Negative half (optional, proves the alert fires).** Also remove the agent's binding:
+   `gcloud run services remove-iam-policy-binding $SERVICE --region=$REGION --project=$PROJECT --member=serviceAccount:service-<project number>@gcp-sa-monitoring-notification.iam.gserviceaccount.com --role=roles/run.invoker`
+   Expected: the check goes red within one period, and the "broker down" email arrives about 10 minutes later.
+5. **Restore** with Terraform, not by hand: `scripts/tf-fleet.ps1 plan -out=tfplan`. The plan must show only
+   `google_cloud_run_v2_service_iam_member.public` (and `.uptime_invokes_broker[0]` if step 4 ran) "to add"; anything
+   else, stop. Review it, apply the saved plan, then plan again for 0 to add, 0 to change, 0 to destroy, and `curl`
+   `/health` answers 204. The broker_down incident closes on its own once the check is green.
+6. **Record** the date, the minutes to red and to email, here under "Last drilled", and in docs/learning-log.md.
+
+Rollback at any point is step 5. Expect no IAM-change email for steps 2 and 4: that alert filters on the kill switch's
+own account (`monitoring.tf`, "SetIamPolicy on the broker by the kill switch account"), not on removals by hand.
 
 ## A stuck or dead job
 
@@ -630,6 +656,112 @@ Made-up data only: a 60 fps ffmpeg test pattern and invented scenes, so nothing 
 - `node review/tools/capture.mjs [out dir]` writes light and dark PNGs (the chapter view included) and `fix-a-border.gif`/`.mp4` to
   `<temp>\fleet-review-captures`. Both tools start their own demo and a throwaway Edge profile (no sign-in, sync
   or extensions). They need uv, ffmpeg, Node 22+ and Edge.
+
+## Review backups (ADR 0060)
+**What:** the review work (`review\corrections.db`, every `borders.confirmed.json`, the cut manifests, `pass1-jobs.json`,
+the fetched pass 1 results, the card files) is backed up with restic, encrypted on the PC, to a small SFTP-only container
+on the homelab (`tank`) and, as a second copy, to a private GCS bucket. The longplay video goes once, to `tank` only.
+**Last drilled: never.** Do the restore drill below before trusting any of this. **Last firewall drill: never** (see "Firewall drill").
+
+### One-time setup
+1. **Console, Proxmox (as root, the only manual host step).** Create the dataset and let the container's root own it.
+   The container is unprivileged, so its uid N is the host's 100000+N. `<tank>` is your data pool's name.
+   - Shell: `zfs create -o quota=120G -o compression=lz4 <tank>/backup` (about 43 GB of video plus a few hundred MB of
+     small files and their history; raise the quota if the video is ever re-backed up).
+   - Shell: `chown 100000:100000 /<tank>/backup` (root inside the container; sshd requires a root-owned chroot). The backup user is uid/gid 1000 in the container, so the `restic` folder Ansible creates shows as `101000:101000` on the host: a restore from the host side needs that mapping in mind.
+   - Console: Datacenter, Storage, **Container templates**: on `local`, download the Debian 13 standard template; compare
+     its file name with `lxc_template_file_id` (`pveam list local`).
+   - Console: Datacenter, **Firewall, Options**: "Firewall" must be Yes, or NO container rule is enforced and the container
+     answers the whole LAN, workers included. Check that your own management access (the API on 8006, SSH) is allowed
+     before switching it on.
+   - Shell: a read-only token so the check below can ask the API (the Terraform token has no grant on `/`, by design):
+     `pveum role add FleetFirewallRead --privs Sys.Audit`, `pveum user add audit@pve`,
+     `pveum user token add audit@pve fw --privsep 1` (it prints the secret once), then
+     `pveum acl modify / --roles FleetFirewallRead --tokens 'audit@pve!fw' --propagate 0`. The ACL is on the token (privsep 1), not the user, and not
+     inherited: Sys.Audit on `/` propagates to /access, the nodes and the cluster firewall by default. Then `Set-Secret -Vault fleet -Name PVE_AUDIT_TOKEN -Secret 'audit@pve!fw=<secret>'`.
+   - PC: `./scripts/check-homelab-firewall.ps1` must print "the datacenter firewall is on". Run it again before any apply
+     that touches `backup.tf`, and after a Proxmox upgrade or restore.
+2. **Vault** (names only here; values are yours): `TF_VAR_backup_ipv4` (`<a.b.c.d>/24`, free, outside DHCP) and
+   `TF_VAR_backup_allowed_source`: ONE address, bare or `/32` (a range is refused: the workers share the bridge), the
+   address the PC's connections arrive from. **Prefer a direct LAN source**: the PC on the LAN (or a LAN-side address you
+   control). Through a Tailscale subnet router the source is the router's LAN address, and allowing it admits every tailnet
+   device the router SNATs (ADR 0060, trade-offs); only accept that knowingly, or run the router with SNAT off. After the
+   first connection, `ss -tn sport = :22` inside the container shows the real source; correct the variable if it differs.
+3. **Terraform** (reviewed first, as always: `infra-reviewer`, then the maintainer):
+   first, once the vault values exist and `check-homelab-firewall.ps1` passes, set `backup_enabled = true` in
+   `variables.tf` in a committed one-line PR; its plan must show only creates. Then
+   `./scripts/tf-homelab.ps1 plan -out tfplan`, then `apply tfplan`. It creates the container and its firewall. The
+   container exists while the committed `backup_enabled` (default false until that PR, `variables.tf`) is true, so a plain
+   plan never proposes to destroy it; the wrapper then always reads the two backup values from the vault and stops if one
+   is missing (a failed plan, never a destroy). With the flag false, no vault value is needed and worker plans are unaffected.
+   Once the flag is true on main, a branch cut before that PR still has it false: rebase onto main before planning the
+   homelab from any older branch, and never apply a plan that destroys the backup container unless you are retiring it.
+4. **Bind mount** (Proxmox shell, root; Terraform cannot): `pct set 820 -mp0 /<tank>/backup,mp=/srv/backup,backup=0`,
+   then `pct reboot 820` (`820` is `backup_ct_id`). `backup=0` keeps the dataset out of Proxmox's own container backups.
+5. **The PC's backup key** (PowerShell; a passphrase-less key is what lets the weekly task run, so it is dedicated and
+   can only do SFTP in the chroot): `ssh-keygen -t ed25519 -f $HOME\.ssh\fleet_backup_ed25519 -C fleet-backup -N '""'`.
+6. **Ansible** (WSL Debian, from `ansible/`; the fleet key logs in as root; address from
+   `./scripts/tf-homelab.ps1 output -raw backup`):
+   `FLEET_BACKUP_HOST=<address> FLEET_BACKUP_PUBKEY="$(cat /mnt/<drive>/<path to the .pub file>)" ansible-playbook -i inventory/backup.py backup.yml`.
+   Run it twice: the second must report `changed=0`. Not covered by the CI converge test (ADR 0037) yet.
+7. **GCS bucket and its writer:** `gcloud auth application-default login` (your own login, to apply), then in
+   `infra/gcp/backup` with the vault names `TF_VAR_project_id`, `TF_VAR_backup_bucket_name` (pick a random suffix) and
+   `TF_VAR_maintainer_member` (`user:<your Google account>`):
+   `./scripts/with-secrets.ps1 -Names TF_VAR_project_id,TF_VAR_backup_bucket_name,TF_VAR_maintainer_member -- terraform plan -out tfplan`,
+   reviewed, then apply. `terraform output -raw restic_repository` prints the repository string and
+   `terraform output -raw writer_service_account` the service account `fleet-backup-writer`. It holds object access on this
+   bucket only. Create the repository with your own login first (`./scripts/backup-review.ps1 -Init -Target gcs`: creating
+   needs a bucket metadata read the writer lacks), THEN switch the PC to the writer, with no key anywhere:
+   `gcloud auth application-default login --impersonate-service-account=<that address>`. The weekly task then runs on
+   short-lived tokens for that account, never on your Owner login. If the first `-Check` under impersonation fails with a
+   403 naming `storage.buckets.get`, say so in the ADR and add `roles/storage.legacyBucketReader` for the writer.
+8. **restic and the password:** `winget install restic.restic`. Make the password straight into the vault, never seen:
+   `Set-Secret -Vault fleet -Name RESTIC_PASSWORD -Secret ([Convert]::ToBase64String([Security.Cryptography.RandomNumberGenerator]::GetBytes(32)))`.
+   **Add it to the paper copy that already holds the vault password, today:** with the PC dead the vault is gone, and
+   without this password the backups cannot be opened. (Do not write where the paper is, in any file.)
+9. **User-level environment variables** (a Scheduled Task does not read your profile):
+   `[Environment]::SetEnvironmentVariable('FLEET_BACKUP_TANK_REPO','sftp:restic-sftp@<container address>:/restic','User')`,
+   `FLEET_BACKUP_GCS_REPO` (the Terraform output), `FLEET_BACKUP_SSH_KEY` (the private key's path, no spaces in it),
+   `FLEET_REVIEW_DATA` (the footage folder). Open a new terminal. restic's SFTP backend asks ssh to trust the host key on
+   the first run: `ssh -i <key> restic-sftp@<address>` once, accepting it, and let it close (SFTP only: no shell is the proof).
+10. **Create the repositories:** `./scripts/backup-review.ps1 -Init -Target all`, then
+    `./scripts/backup-review.ps1 -Target all` and `./scripts/backup-review.ps1 -Check -Target all`.
+11. **Weekly task:** `./scripts/backup-review-task.ps1 -Install -Data <footage folder>`, `-Status` to check it. Optional hook:
+    set the user variable `FLEET_REVIEW_BACKUP_SCRIPT` to the full path of `scripts\backup-review.ps1`; `fleet-review
+    export` then backs up to the tank after a successful export and only warns if that fails.
+12. **The video, once** (about 43 GB; the hash printed before, after and of a restored copy must match; only the hash goes
+    in notes, never the title): `./scripts/backup-review.ps1 -Video <path to the file>`. It needs 43 GB free in
+    `%LOCALAPPDATA%\fleet-backup` for the restore check (`-SkipRestoreCheck` skips it, and then nothing proves the copy).
+    Record the hash in `docs/learning-log.md` with the date.
+
+### Daily use
+Nothing: the export hook and the weekly task run it. `./scripts/backup-review.ps1` backs up now; `-Check` shows the
+latest snapshot and verifies the repository. Exit codes: 3 restic missing (prints the winget line), 4 a target is
+unreachable (the PC off the network, the container down, a wrong key, or no gcloud login), 2 a missing setting or the
+vault locked. The weekly task fails with the same codes: read them with `backup-review-task.ps1 -Status`.
+
+### Firewall drill (once after the apply, then after any Proxmox change)
+The container's rules are only worth what this proves. **Last firewall drill: never.**
+1. `./scripts/check-homelab-firewall.ps1` prints that the datacenter firewall is on.
+2. From a worker VM (`ssh` to `fleet-hl-1`, then `fleet-hl-2`): `nc -zw3 <container address> 22` must FAIL (time out). If it
+   connects, the firewall is not enforcing: stop, fix, repeat.
+3. From the PC: the `-Check` run of `backup-review.ps1` works. From any other LAN machine, port 22 must also time out.
+4. Change "Last firewall drill" above to the date.
+
+### Restore drill (do it once now, then every quarter)
+1. `restic -r <the repository string> snapshots` (set `RESTIC_REPOSITORY` and `RESTIC_PASSWORD` in the shell for the drill
+   via `./scripts/with-secrets.ps1 -Names RESTIC_PASSWORD -- pwsh`, and the sftp `-o sftp.args=...` as in the script).
+2. `restic restore latest --tag review --target $env:TEMP\restore-drill`.
+3. Compare: in a fresh `fleet-review backup-stage --data <footage folder> --out $env:TEMP\now`, `fc`/`diff` each
+   `borders.confirmed.json`; for the log, open the restored `review\corrections.db` with
+   `uv run --project review python -c "import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); print(c.execute('select count(*) from sqlite_master').fetchone(), c.execute('pragma integrity_check').fetchone())" <restored db>`
+   and compare the row count of the corrections table with the live one.
+4. Delete `restore-drill`. Repeat steps 1-3 against the GCS repository. Then change "Last drilled" above to the date.
+
+### Losing the password or the key
+No password, no restore: restic cannot be opened by anyone, by design. Rotating it: `restic key add` then `restic key remove`
+on each repository, then `Set-Secret` in the vault and the paper copy. A lost backup key is replaced by
+`ssh-keygen`, a new `FLEET_BACKUP_PUBKEY` and the Ansible run in step 6.
 
 ## Segmenter: scene borders for a chapter
 **When:** a chapter's scene borders are needed for the description pipeline (ADR 0048). Everything it writes stays in the

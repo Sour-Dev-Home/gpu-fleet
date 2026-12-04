@@ -1,6 +1,7 @@
 # 0046. A local review app with an append-only corrections log
 
-**Status:** Accepted (maintainer, 2026-12-03)
+**Status:** Accepted (maintainer, 2026-12-03); its hand-described movies are superseded by
+[0067](0067-pass2-v2-typed-entries-dialogue-importance-bible.md) (2026-12-04: movies go through pass 2).
 **Date:** 2026-12-03
 **Spec:** [docs/superpowers/specs/2026-12-03-review-app-design.md](../superpowers/specs/2026-12-03-review-app-design.md)
 
