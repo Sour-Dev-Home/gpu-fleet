@@ -234,18 +234,20 @@ once on a harmless revision, and write the time to recover here.
 **When.** Never into the live instance first: a restore is drilled into a throwaway clone, and a real recovery clones
 too, then switches the broker over deliberately. Drill after a schema migration lands, and once before relying on it.
 
-**Steps.** The instance is `fleet` (backups daily, 7 retained, point-in-time recovery on, ADR 0021).
+**Steps.** The instance is `fleet` (backups daily, 7 retained, point-in-time recovery on, ADR 0021). Set the scratch
+name once in the shell and use only the variable below, so a typo cannot patch or delete `fleet`:
+`$scratch = 'fleet-scratch'`.
 1. Pick a time in the last few days, in UTC, after the WAL covers it
    (`gcloud sql instances describe fleet --format="value(settings.backupConfiguration.transactionLogRetentionDays)"`).
-2. `gcloud sql instances clone fleet fleet-scratch --point-in-time "<UTC time, RFC 3339>"`. This makes a new
+2. `gcloud sql instances clone fleet $scratch --point-in-time "<UTC time, RFC 3339>"`. This makes a new
    instance; the live one is untouched. Takes about 10 to 20 minutes.
 3. Set a password for a scratch user with gcloud (never in a file), connect with the Cloud SQL Auth Proxy
    (`connector_enforcement` is on, so a plain IP will not work) and compare row counts with the live database:
    `select count(*) from jobs;` and the same for each table the migrations created (`\dt`). They should match to the
    second you picked; check the latest `created_at` too.
-4. **Delete the scratch instance at once:** `gcloud sql instances delete fleet-scratch`. It is not in Terraform state,
+4. **Delete the scratch instance at once:** `gcloud sql instances delete $scratch`. It is not in Terraform state,
    so nothing else will remove it. If the clone carries the API deletion protection flag, turn it off on the clone first
-   (`gcloud sql instances patch fleet-scratch --no-deletion-protection`). [NEEDS VERIFICATION on the first drill]
+   (`gcloud sql instances patch $scratch --no-deletion-protection`). [NEEDS VERIFICATION on the first drill]
 
 **Cost.** The clone is another db-f1-micro with 10 GB SSD: about $7.30/month, so $0.25/day, plus disk (about $1.70/month
 for 10 GB, $0.06/day). A one-hour drill is a few cents; forgetting it for a month is about $9. Set a calendar reminder
@@ -266,10 +268,22 @@ state lives in an S3 bucket in the account whose free plan ends about late Janua
 inside the repository and never writes a plaintext file. It prints the size and SHA-256 of each file: note them, and copy
 the folder to a second place (a USB drive or the cloud drive: the files are encrypted).
 
-**Restore (a last resort).** `age -d -i <your age key file> <file>.tfstate.age | terraform -chdir=<stack> state push -`.
-Warnings: `state push` overwrites the remote state, and Terraform refuses one with a lower serial or a different lineage
-unless forced (do not force it without reading why). Run `plan` right after: it should show no changes. Never decrypt to a
-file in the repo; decrypted state holds secret values. Try the first restore against a scratch backend, not the live one.
+**Not covered.** `infra/aws/bootstrap` keeps its state in a local file (it creates the state bucket, so it cannot
+use it) and is not backed up. Its few resources (the bucket and its settings) are recoverable by `terraform import`,
+so a lost file costs an hour, not data.
+
+**Restore (a last resort; drill it on a scratch backend first).** The script decrypts to a temp file outside any git
+working tree, runs `terraform state push`, and deletes the temp file. Bytes are copied raw, so non-ASCII values survive.
+1. Drill: copy the stack folder to a scratch folder outside the repo, or in a throwaway copy run
+   `terraform -chdir=<copy> init -reconfigure -backend-config="bucket=<a scratch bucket>" -backend-config="key=scratch.tfstate"`
+   (or `init -backend=false`, which makes `state push` write a local `terraform.tfstate` in that copy). Confirm
+   `terraform -chdir=<copy> state list` is empty or scratch, never the live state.
+2. `./scripts/backup-tf-state.ps1 -Restore -File <file>.tfstate.age -Stack <the copy> -Identity <your age key file>`.
+   Then `terraform -chdir=<copy> state list` should list the stack's resources.
+3. **Never push to the live backend unless the live state is lost.** `state push` overwrites it, and Terraform refuses
+   a lower serial or different lineage unless forced (do not force it without reading why). If it is lost, run the
+   same command with `-Stack` pointing at the real stack folder (initialised against the live backend), then `plan`:
+   it should show no changes.
 
 **Expected.** One line per stack with a size in the tens of KB.
 

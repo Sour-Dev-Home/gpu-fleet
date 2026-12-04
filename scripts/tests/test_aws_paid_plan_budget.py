@@ -30,3 +30,15 @@ def test_alerts_on_actual_and_forecast_through_the_variable():
 def test_the_email_variable_is_sensitive():
     v = (FLEET / "variables.tf").read_text(encoding="utf-8")
     assert re.search(r'variable "alert_email" \{[^}]*sensitive\s*=\s*true', v, re.DOTALL)
+
+
+def test_counts_everything_but_credits_and_refunds_like_the_monthly_budget():
+    # A RecordType = Usage filter would hide tax, fees, support and recurring charges.
+    g = guard()
+    assert "cost_filter" not in g and "Usage" not in g
+    assert re.search(r'metrics\s*=\s*\["UnblendedCost"\]', g)
+    assert re.search(
+        r'filter_expression\s*\{\s*not\s*\{\s*dimensions\s*\{\s*key\s*=\s*"RECORD_TYPE"\s*'
+        r'values\s*=\s*\["Credit",\s*"Refund"\]',
+        g,
+    )

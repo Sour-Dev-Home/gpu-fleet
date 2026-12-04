@@ -48,8 +48,8 @@ resource "aws_budgets_budget" "monthly" {
 }
 
 # The paid-plan tripwire (ADR 0062, Q14): once the account leaves the free plan, spend beyond a few dollars is a
-# surprise at this scale (expected bill: cents). New, not imported. Counts usage only, before credits and refunds,
-# like the monthly budget. The address is the same sensitive variable (never committed).
+# surprise at this scale (expected bill: cents). New, not imported. Counts every charge (usage, tax, fees, support,
+# recurring) before credits and refunds, like the monthly budget. The address is the same sensitive variable (never committed).
 resource "aws_budgets_budget" "paid_plan_guard" {
   account_id   = var.account_id
   name         = "fleet-paid-plan-5-usd"
@@ -58,9 +58,15 @@ resource "aws_budgets_budget" "paid_plan_guard" {
   limit_unit   = "USD"
   time_unit    = "MONTHLY"
 
-  cost_filter {
-    name   = "RecordType"
-    values = ["Usage"]
+  metrics = ["UnblendedCost"]
+
+  filter_expression {
+    not {
+      dimensions {
+        key    = "RECORD_TYPE"
+        values = ["Credit", "Refund"]
+      }
+    }
   }
 
   notification {

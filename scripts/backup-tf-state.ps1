@@ -1,53 +1,111 @@
 <#
-Backs up the Terraform state of every remote stack, encrypted (ADR 0062, docs/runbook.md "Back up the Terraform state").
+Backs up (and restores) the Terraform state of the remote stacks, encrypted (ADR 0062, docs/runbook.md "Back up the Terraform state").
 
   ./scripts/backup-tf-state.ps1 -OutDir D:\fleet-backups
   $env:FLEET_STATE_BACKUP_DIR = 'D:\fleet-backups'; ./scripts/backup-tf-state.ps1
+  ./scripts/backup-tf-state.ps1 -Restore -File D:\fleet-backups\aws-fleet-<stamp>.tfstate.age -Stack infra/aws/fleet -Identity <age key file>
 
-For each stack: `terraform -chdir=<stack> state pull` (read-only), encrypted with age to the repo's PUBLIC recipient
-(the `age:` line in .sops.yaml; the private key is never read), written as
-`<stack>-<UTC timestamp>.tfstate.age`. Prints the size and SHA-256 of each encrypted file.
+Backup, for each stack: `terraform -chdir=<stack> state pull` (read-only), encrypted with age to the repo's PUBLIC recipient
+(the `age:` line in .sops.yaml; the private key is never read), written as `<stack>-<UTC timestamp>.tfstate.age`.
+Prints the size and SHA-256 of each encrypted file.
 
 Safety rules, each tested:
-- The folder must be outside this repository's working tree (state can hold secret values; a stray `git add` must
-  not be able to reach it).
-- No plaintext file is ever written: the state goes from terraform's output (held in memory) to age's stdin, and
-  age writes only the encrypted file. A failed run removes its partial file.
-- `terraform state pull` only reads. Restoring is a separate, deliberate act (the runbook has its warnings).
+- The folder must be outside any git working tree (this repository by path, and anything where
+  `git rev-parse --is-inside-work-tree` succeeds: worktrees, junctions, subst drives). State can hold secret values.
+- Byte-exact: terraform's stdout is copied as raw bytes straight into age's stdin (two processes, stream to stream).
+  No PowerShell string is in the path, so no console code page (IBM437 on some PCs) or 5.1 encoding can garble it.
+- No plaintext file is written on backup. A failed run removes its partial file.
+- Restore decrypts to a temp file outside any git working tree, runs `terraform state push <file>`, and deletes the
+  temp file in a finally block. It pushes to whatever backend the stack's folder is initialised with: read the runbook.
 
--StatePull and -Encrypt are script blocks so the tests can stand in for terraform and age.
+-Terraform and -Age name the executables so the tests can stand in for them.
 #>
 param(
   [string]$OutDir = $env:FLEET_STATE_BACKUP_DIR,
-  # The stacks that keep state in a remote backend. infra/aws/bootstrap keeps local state (it creates the bucket).
+  # The stacks that keep state in a remote backend. infra/aws/bootstrap keeps local state (it creates the bucket);
+  # it is not backed up here (runbook says why).
   [string[]]$Stacks = @('infra/aws/fleet', 'infra/gcp/fleet', 'infra/gcp/gke', 'infra/homelab'),
   [string]$Recipient,
-  [scriptblock]$StatePull = {
-    param($Stack)
-    $out = terraform "-chdir=$Stack" state pull
-    if ($LASTEXITCODE -ne 0) { throw "terraform state pull failed for $Stack" }
-    $out
-  },
-  [scriptblock]$Encrypt = {
-    param($Recipient, $OutFile)
-    $input | age -r $Recipient -o $OutFile
-    if ($LASTEXITCODE -ne 0) { throw 'age failed' }
-  }
+  [string]$Terraform = 'terraform',
+  [string]$Age = 'age',
+  [switch]$Restore,
+  [string]$File,
+  [string]$Stack,
+  [string]$Identity
 )
 $ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 
-if (-not $OutDir) { throw 'Give -OutDir or set FLEET_STATE_BACKUP_DIR.' }
-$target = [System.IO.Path]::GetFullPath($OutDir).TrimEnd('\', '/')
-$root = $repo.TrimEnd('\', '/')
-$cmp = if ($IsLinux -or $IsMacOS) { 'Ordinal' } else { 'OrdinalIgnoreCase' }
-$sep = [System.IO.Path]::DirectorySeparatorChar
-if ($target.Equals($root, $cmp) -or $target.StartsWith($root + $sep, $cmp) -or $target.StartsWith($root + '/', $cmp)) {
-  throw "Refusing: $OutDir is inside the repository working tree. Use a folder outside it."
+function Assert-OutsideRepo([string]$Path, [string]$What) {
+  $target = [System.IO.Path]::GetFullPath($Path).TrimEnd('\', '/')
+  $root = $repo.TrimEnd('\', '/')
+  $cmp = if ($IsLinux -or $IsMacOS) { 'Ordinal' } else { 'OrdinalIgnoreCase' }
+  $sep = [System.IO.Path]::DirectorySeparatorChar
+  if ($target.Equals($root, $cmp) -or $target.StartsWith($root + $sep, $cmp) -or $target.StartsWith($root + '/', $cmp)) {
+    throw "Refusing: $What is inside the repository working tree. Use a folder outside it."
+  }
+  # Covers worktrees, junctions and subst drives: ask git, from the nearest folder that exists.
+  $probe = $target
+  while ($probe -and -not (Test-Path -LiteralPath $probe -PathType Container)) { $probe = Split-Path -Parent $probe }
+  if ($probe) {
+    $ErrorActionPreference = 'Continue'  # 5.1 turns git's stderr into a terminating error under 'Stop'
+    $inside = & git -C $probe rev-parse --is-inside-work-tree 2>$null
+    $ErrorActionPreference = 'Stop'
+    $gitOk = ($LASTEXITCODE -eq 0 -and "$inside".Trim() -eq 'true')
+    $global:LASTEXITCODE = 0  # git's 128 ("not a repository") is the good answer here; do not leak it as our exit code
+    if ($gitOk) {
+      throw "Refusing: $What is inside a git working tree. Use a folder outside any repository."
+    }
+  }
+  $target
 }
+
+function Quote([string]$s) { '"' + ($s -replace '"', '\"') + '"' }
+
+function Start-Native([string]$Exe, [string]$ArgString, [bool]$RedirIn, [bool]$RedirOut) {
+  $cmd = Get-Command $Exe -CommandType Application -ErrorAction Stop | Select-Object -First 1
+  $psi = New-Object System.Diagnostics.ProcessStartInfo
+  $psi.FileName = $cmd.Source
+  $psi.Arguments = $ArgString
+  $psi.UseShellExecute = $false
+  $psi.RedirectStandardInput = $RedirIn
+  $psi.RedirectStandardOutput = $RedirOut
+  [System.Diagnostics.Process]::Start($psi)
+}
+
+# Copies raw bytes from one stream to another; returns how many.
+function Copy-Bytes($From, $To) {
+  $buf = New-Object byte[] 65536
+  $total = [long]0
+  while (($n = $From.Read($buf, 0, $buf.Length)) -gt 0) { $To.Write($buf, 0, $n); $total += $n }
+  $To.Flush()
+  $total
+}
+
+if ($Restore) {
+  if (-not $File -or -not $Stack -or -not $Identity) { throw '-Restore needs -File, -Stack and -Identity.' }
+  $tempDir = Assert-OutsideRepo ([System.IO.Path]::GetTempPath()) 'the temp folder'
+  $tmp = Join-Path $tempDir ('fleet-state-restore-' + [guid]::NewGuid().ToString('N') + '.tfstate')
+  try {
+    $pAge = Start-Native $Age ("-d -i $(Quote $Identity) -o $(Quote $tmp) $(Quote $File)") $false $false
+    $pAge.WaitForExit()
+    if ($pAge.ExitCode -ne 0) { throw 'age -d failed' }
+    $tf =Start-Native $Terraform ("`"-chdir=$Stack`" state push $(Quote $tmp)") $false $false
+    $tf.WaitForExit()
+    if ($tf.ExitCode -ne 0) { throw "terraform state push failed for $Stack" }
+  } finally {
+    Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
+  }
+  return
+}
+
+if (-not $OutDir) { throw 'Give -OutDir or set FLEET_STATE_BACKUP_DIR.' }
+$target = Assert-OutsideRepo $OutDir $OutDir
 
 if (-not $Recipient) {
   $sops = Get-Content -Raw (Join-Path $repo '.sops.yaml')
+  # Only the FIRST age1 recipient is used. If .sops.yaml gains more (a second key, a rotation), extend this to
+  # pass every recipient to age with repeated -r flags.
   $m = [regex]::Match($sops, 'age:\s*(age1[a-z0-9]+)')
   if (-not $m.Success) { throw 'No age recipient found in .sops.yaml.' }
   $Recipient = $m.Groups[1].Value
@@ -56,24 +114,26 @@ if ($Recipient -notmatch '^age1[a-z0-9]+$') { throw 'The recipient must be an ag
 
 New-Item -ItemType Directory -Force -Path $target | Out-Null
 $stamp = (Get-Date).ToUniversalTime().ToString('yyyyMMdd\THHmmss\Z')
-# Windows PowerShell 5.1 would otherwise pipe text to age as UTF-16/ANSI.
-$OutputEncoding = New-Object System.Text.UTF8Encoding($false)
 
 foreach ($stack in $Stacks) {
   $name = ($stack -replace '^infra[/\\]', '') -replace '[/\\]', '-'
   $file = Join-Path $target "$name-$stamp.tfstate.age"
-  $state = (& $StatePull $stack | Out-String)
-  if ($state.Trim().Length -eq 0) { throw "Empty state from $stack; nothing was written for it." }
+  $tf = $null; $ag = $null
   try {
-    $state | & $Encrypt $Recipient $file
+    $tf = Start-Native $Terraform ("`"-chdir=$stack`" state pull") $false $true
+    $ag = Start-Native $Age ("-r $Recipient -o $(Quote $file)") $true $false
+    $bytes = Copy-Bytes $tf.StandardOutput.BaseStream $ag.StandardInput.BaseStream
+    $ag.StandardInput.Close()
+    $tf.WaitForExit(); $ag.WaitForExit()
+    if ($tf.ExitCode -ne 0) { throw "terraform state pull failed for $stack" }
+    if ($bytes -eq 0) { throw "Empty state from $stack; nothing was written for it." }
+    if ($ag.ExitCode -ne 0) { throw "age failed for $stack" }
     if (-not (Test-Path -LiteralPath $file) -or (Get-Item -LiteralPath $file).Length -eq 0) {
       throw "No encrypted file was produced for $stack."
     }
   } catch {
     Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue
     throw
-  } finally {
-    $state = $null
   }
   $info = Get-Item -LiteralPath $file
   $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $file).Hash.ToLower()
