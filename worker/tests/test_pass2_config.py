@@ -1,0 +1,36 @@
+import pytest
+from fleet_worker.pass2 import config
+
+
+def test_defaults_hold_every_key_and_the_spec_caps():
+    cfg = config.defaults()
+    assert set(cfg) == set(config.CONFIG_KEYS)
+    assert config.caps_of("orientation", cfg) == (120, 400)
+    assert config.caps_of("box", cfg) == (120, 200)
+    assert config.caps_of("silent", cfg) == (100, 200)
+    assert config.caps_of("choice", cfg) == (120, 200)
+    assert config.caps_of("card", cfg) == (150, 400)
+    assert config.caps_of("recap", cfg) == (200, 600)
+    assert (cfg["silent_min"], cfg["silent_shot_min"]) == (6.0, 2.0)
+    assert (cfg["bible_label_cap"], cfg["bible_full_cap"]) == (40, 200)
+
+
+def test_the_data_folders_file_overrides_only_its_keys(tmp_path):
+    (tmp_path / "review").mkdir()
+    (tmp_path / "review" / "pass2-config.json").write_text('{"snap_t": 1.5}', encoding="utf-8")
+    cfg = config.load_config(tmp_path)
+    assert cfg["snap_t"] == 1.5 and cfg["silent_min"] == 6.0
+
+
+def test_an_unknown_key_is_refused_not_ignored(tmp_path):
+    (tmp_path / "review").mkdir()
+    (tmp_path / "review" / "pass2-config.json").write_text('{"silent_mn": 5}', encoding="utf-8")
+    with pytest.raises(ValueError, match="unknown keys: silent_mn"):
+        config.load_config(tmp_path)
+
+
+def test_speech_rate_falls_back_to_the_provisional_rate():
+    cfg = config.defaults()
+    assert config.speech_cps(None, cfg) == 15.0
+    assert config.speech_cps({"chars_per_s": 21.5}, cfg) == 21.5
+    assert config.speech_cps({"chars_per_s": True}, cfg) == 15.0
