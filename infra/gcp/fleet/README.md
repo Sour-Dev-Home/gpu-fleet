@@ -161,8 +161,11 @@ $env:TF_VAR_broker_image = "$repo/broker@sha256:<digest from step 7>"
 
 (Not a secret, so it can live in the shell. A tag is refused by the variable's validation.)
 
-**An apply that is not about an image keeps the image that is running.** Read that digest from the live service, never
-from a file you saved earlier (not a `%TEMP%` file, not a note):
+**An apply that is not about an image keeps the image that is running.** Since Q16 (ADR 0058) `scripts/tf-fleet.ps1 plan`
+does this itself: it reads the broker's, kill switch's and job's live digests (`scripts/live-images.ps1`) and refuses to
+plan if one cannot be read or is empty. A `TF_VAR_*_image` (or `-var`) you set is kept; set one only to change that image.
+The manual read below is for a plain `terraform` outside the wrapper. Never use a digest from a file you saved earlier
+(not a `%TEMP%` file, not a note):
 
 ```powershell
 $region = "us-central1"
@@ -259,9 +262,13 @@ Colab is yours, Q96); volunteer tokens (phase 10) get `open` only. Footage stays
 4. Give each worker its own token: `with-secrets.ps1 -Names FLEET_WORKER_TOKEN_PC -- <worker command>`
    (the worker reads it as `FLEET_WORKER_TOKEN`; map the name in the command, as for the other secrets).
 
-**Revoke one token:** delete its entry from the JSON, update the vault entry, add a new version of
-`fleet-worker-tokens`, set `worker_registry_version` in `scripts/tf-fleet.ps1` to its number, and plan and apply (as
-above; ADR 0045); the next request with that token gets 401 once the new revision serves. Then disable and destroy the
+**Add or revoke tokens (after the first registry version):** `scripts/registry.ps1 add <name> -Clearance ...` or
+`scripts/registry.ps1 remove <name>` (ADR 0058). It reads the registry the broker serves (the pin in
+`scripts/tf-fleet.ps1`; the vault's `FLEET_WORKER_TOKENS` copy is no longer read), adds the new version through stdin,
+moves the pin, and plans with the live image digests; it first checks that the broker serves the pinned version and that
+no newer enabled version exists, and it refuses unless the only change is the registry version (runbook "If a run is
+refused or interrupted" covers a stop mid-run). Then
+review the plan and `scripts/tf-fleet.ps1 apply tfplan` (ADR 0045); the next request with that token gets 401 once the new revision serves. Then disable and destroy the
 old versions, never the pinned one (`gcloud secrets versions disable N --secret=fleet-worker-tokens`, then `destroy`):
 a pin set back to an old version would trust the revoked token again. Then `Remove-Secret -Vault fleet -Name
 FLEET_WORKER_TOKEN_<NAME>`. A new version alone changes nothing: the broker serves the pinned one.
@@ -307,14 +314,19 @@ wrapper and `$repo` from step 7.
      second paid task, which shares the `fleet-job` metrics series. Check `gcloud run jobs executions list --job
      fleet-job --region $jr` first. On a GPU, the quota of 1 refuses the second one.
 
-**Before any apply that is not about the job's image**, read the live digest, as for the broker (step 8):
+**Before any apply that is not about the job's image**, the wrapper's `plan` reads the live digest for you (step 8). By hand:
 ```powershell
 $env:TF_VAR_job_image = gcloud run jobs describe fleet-job --region (tf output -raw job_region) --format='value(spec.template.spec.template.spec.containers[0].image)'
 ```
-Without it, the plan removes the job. That is harmless (the job is stateless), but don't apply it by accident.
+Without it, the plan removes the job. The job is stateless, but it has `deletion_protection = true` (Q16): a destroy needs
+a deliberate two-step change (set it false, apply, then destroy).
 
 **GPU later:** `TF_VAR_job_gpu=true` once Cloud Run L4 quota exists (Q112). Also set `TF_VAR_job_region` if quota
-was granted in another region; an image in that region's registry pulls faster.
+was granted in another region; an image in that region's registry pulls faster. Changing `job_region` replaces the job
+(a new location is a new resource), and the replace fails at apply while `deletion_protection = true`: a two-step change.
+First set `deletion_protection = false` in `job.tf`, plan and apply; then change `job_region`, plan and apply; then set
+protection back to `true`. The wrappers (`tf-fleet.ps1`, `registry.ps1`) read the job's digest in `TF_VAR_job_region`,
+else `TF_VAR_region`, so export the same values before planning.
 - The plan refuses `job_gpu` while the runner is still `echo`, which would pay for an L4 and use none of it. Round 2
   brings the model server first.
 - If Cloud Run rejects the GPU job's create, add `launch_stage = "BETA"` to the job, and check the plan for it.
@@ -521,9 +533,10 @@ In every case: create the NEW token first, switch the consumer, then delete the 
 
 ## 10. Teardown
 
-Deletion protection is on at three levels. Set `deletion_protection = false` on the instance AND
-`deletion_protection_enabled = false` in its `settings`, and `deletion_protection = false` on the Cloud Run
-service; `tf apply`; then `tf destroy` (the wrapper refuses `-auto-approve`, so Terraform's yes prompt always shows). The APIs are left enabled (`disable_on_destroy = false`).
+Deletion protection is on at four levels. Set `deletion_protection = false` on the instance AND
+`deletion_protection_enabled = false` in its `settings`, `deletion_protection = false` on the Cloud Run
+service, and `deletion_protection = false` on `fleet-job` (`job.tf`); plan it with `tf-fleet.ps1 plan -out=tfplan`,
+review it, then `tf-fleet.ps1 apply tfplan` (the wrapper refuses an apply without a saved plan); then `tf destroy` (the wrapper refuses `-auto-approve`, so Terraform's yes prompt always shows). The APIs are left enabled (`disable_on_destroy = false`).
 Stopping the instance instead (`gcloud sql instances patch fleet --activation-policy=NEVER`) stops compute charges
 but keeps the disk (about $1.70/month).
 

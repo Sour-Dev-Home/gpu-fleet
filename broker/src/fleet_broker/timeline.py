@@ -23,7 +23,7 @@ import tempfile
 import time
 from xml.sax.saxutils import escape
 
-from . import enqueue, progress
+from . import progress
 
 WIDTH = 960
 PLOT_X0 = 200.0  # the left margin holds the row labels
@@ -175,6 +175,17 @@ def _place(j: dict) -> str:
 def _label_text(name: str, labels: dict[str, str]) -> str:
     text = labels.get(name, name)
     return text if len(text) <= 24 else text[:23] + "…"
+
+
+def parse_labels(items: list[str]) -> dict[str, str]:
+    """`--label NAME=TEXT` items -> {NAME: TEXT}; shared with fleet-dash."""
+    labels: dict[str, str] = {}
+    for item in items:
+        name, sep, text = item.partition("=")
+        if not (sep and name and text):
+            raise ValueError(f"--label wants NAME=TEXT, got {item!r}")
+        labels[name] = text
+    return labels
 
 
 def render(
@@ -456,7 +467,15 @@ def _write(path: str, text: str, force: bool) -> None:
     try:
         with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
             f.write(text)
-        os.replace(tmp, path)
+        for attempt in range(5):
+            try:
+                os.replace(tmp, path)
+                break
+            except PermissionError:
+                # Windows: an indexer or scanner briefly holding the destination open. Bounded, then raise.
+                if attempt == 4:
+                    raise
+                time.sleep(0.1 * (attempt + 1))
     except BaseException:
         for leftover in (tmp, path if claimed else None):
             if leftover:
@@ -500,12 +519,10 @@ def main(
         return fail("--save-json only makes sense when fetching")
     if args.batch is not None and not progress.BATCH.fullmatch(args.batch):
         return fail("a batch is lowercase letters, digits and '-', at most 63 characters")
-    labels: dict[str, str] = {}
-    for item in args.label:
-        name, sep, text = item.partition("=")
-        if not (sep and name and text):
-            return fail(f"--label wants NAME=TEXT, got {item!r}")
-        labels[name] = text
+    try:
+        labels = parse_labels(args.label)
+    except ValueError as e:
+        return fail(str(e))
     if args.save_json and _same_file(args.output, args.save_json):
         return fail("-o and --save-json are the same file")
     for path in (args.output, args.save_json):
@@ -516,14 +533,7 @@ def main(
         if args.from_json:
             data = _load(args.from_json)
         else:
-            token = env.get("FLEET_VIEWER_TOKEN", "").strip()
-            if not token:
-                return fail("missing FLEET_VIEWER_TOKEN")
-            if not (token.isascii() and token.isprintable() and " " not in token):
-                return fail("FLEET_VIEWER_TOKEN has spaces or control characters")  # never echoed
-            base_url = env.get("FLEET_BROKER_URL", "http://127.0.0.1:8000")
-            allow_http = env.get("FLEET_ALLOW_HTTP") == "1"
-            enqueue.check_url(base_url, allow_http, "viewer")
+            base_url, token, allow_http = progress.viewer_config(env)
             status, data = progress.fetch(
                 base_url, token, f"/batches/{args.batch}/timeline", allow_http
             )

@@ -1,0 +1,20 @@
+# Email notifications for the Fleet alerts (ADR 0061). NOT mounted by default: Grafana refuses an email contact
+# point with no address and then does not start, so compose.obs.email.yaml mounts this file only when
+# FLEET_ALERT_EMAIL is set. The address comes from the environment; never write it here.
+apiVersion: 1
+
+contactPoints:
+  - orgId: 1
+    name: fleet-email
+    receivers:
+      - uid: fleet-email
+        type: email
+        settings:
+          addresses: ${FLEET_ALERT_EMAIL}
+
+policies:
+  - orgId: 1
+    receiver: fleet-email
+    group_by: [alertname]
+    group_wait: 30s
+    repeat_interval: 4h

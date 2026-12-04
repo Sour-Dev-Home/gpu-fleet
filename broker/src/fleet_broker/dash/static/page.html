@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+{{CSP}}
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>{{TITLE}}</title>
+{{STYLE}}
+</head>
+<body data-mode="{{MODE}}">
+<svg class="defs" width="0" height="0" aria-hidden="true" focusable="false">
+  <defs>
+    <pattern id="p-retry" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+      <line class="pat-retry" x1="0" y1="0" x2="0" y2="6"/>
+    </pattern>
+    <pattern id="p-failed" width="6" height="6" patternUnits="userSpaceOnUse">
+      <path class="pat-failed" d="M0 0L6 6M6 0L0 6"/>
+    </pattern>
+  </defs>
+</svg>
+<main class="dash">
+  <header>
+    <p class="eyebrow">gpu-fleet · batch</p>
+    <h1 id="title">{{TITLE}}</h1>
+    <p id="caption" class="caption" hidden></p>
+    <p id="status" class="status"></p>
+  </header>
+  <section class="headline" aria-label="Headline numbers"><dl id="headline"></dl></section>
+  <div id="announce" class="visually-hidden" aria-live="polite"></div>
+  <div id="replay" class="replay" hidden>
+    <button type="button" id="play">Play</button>
+    <button type="button" id="pause">Pause</button>
+    <button type="button" id="restart">Restart</button>
+    <span id="replay-clock" class="replay-clock"></span>
+  </div>
+  <section aria-labelledby="lanes-h">
+    <h2 id="lanes-h">Worker lanes</h2>
+    <div class="chart-wrap"><div id="lanes" class="chart"></div><div id="tip" class="tip" role="tooltip" hidden></div></div>
+    <ul class="legend" aria-label="How bars are marked">
+      <li><svg viewBox="0 0 28 14" aria-hidden="true"><rect class="fill s0" width="28" height="14" rx="2"/></svg>colour: scene</li>
+      <li><svg viewBox="0 0 28 14" aria-hidden="true"><rect class="fill s0" width="28" height="14" rx="2"/><rect width="28" height="14" rx="2" fill="url(#p-retry)"/></svg>stripes: retried</li>
+      <li><svg viewBox="0 0 28 14" aria-hidden="true"><g class="bar dead"><rect class="fill s0" x="1" y="1" width="26" height="12" rx="2"/><rect x="1" y="1" width="26" height="12" rx="2" fill="url(#p-failed)"/></g></svg>cross-hatch and outline: failed</li>
+      <li><svg viewBox="0 0 28 14" aria-hidden="true"><g class="bar stalled"><rect class="fill s0" x="1" y="1" width="26" height="12" rx="2"/></g></svg>dashed outline: stalled (lease expired)</li>
+      <li><svg viewBox="0 0 28 14" aria-hidden="true"><rect class="fill s0" width="21" height="14" rx="2"/><path class="open-end" d="M21 0l6 7l-6 7z"/></svg>arrow: still running</li>
+    </ul>
+    <ul id="scene-key" class="legend" aria-label="Scene colours"></ul>
+    <details>
+      <summary>The lanes as a table</summary>
+      <table>
+        <thead><tr><th scope="col">Worker</th><th scope="col">Scene</th><th scope="col">Shot</th><th scope="col">State</th><th scope="col">Start</th><th scope="col">Duration</th><th scope="col">Attempts</th></tr></thead>
+        <tbody id="lanes-table"></tbody>
+      </table>
+    </details>
+  </section>
+  <section aria-labelledby="race-h">
+    <h2 id="race-h">Finished shots per worker</h2>
+    <div id="race" class="chart"></div>
+    <details>
+      <summary>The race as a table</summary>
+      <table>
+        <thead><tr><th scope="col">Worker</th><th scope="col">Shots done</th><th scope="col">Last finish</th></tr></thead>
+        <tbody id="race-table"></tbody>
+      </table>
+    </details>
+  </section>
+  <section id="workers-sec" aria-labelledby="workers-h" hidden>
+    <h2 id="workers-h">Workers</h2>
+    <table>
+      <thead><tr><th scope="col">Worker</th><th scope="col">Shots done</th><th scope="col">Median per shot</th><th scope="col">Failures</th></tr></thead>
+      <tbody id="workers"></tbody>
+    </table>
+  </section>
+  <p id="foot" class="foot"></p>
+</main>
+{{DATA}}
+{{SCRIPT}}
+</body>
+</html>

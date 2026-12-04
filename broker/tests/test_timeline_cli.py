@@ -407,6 +407,24 @@ def test_an_existing_output_is_not_overwritten_without_force(run, tmp_path):
     assert code == 0 and "<svg" in target.read_text(encoding="utf-8")
 
 
+def test_a_replace_blocked_for_a_moment_by_a_scanner_is_retried(run, tmp_path, monkeypatch):
+    # On Windows os.replace fails with PermissionError while another process (an indexer, a scanner) has the
+    # destination open; that is brief, so the write retries instead of failing the run.
+    (tmp_path / "t.svg").write_text("mine", encoding="utf-8")
+    real, calls = timeline.os.replace, []
+
+    def flaky(src, dst):
+        calls.append(src)
+        if len(calls) < 3:
+            raise PermissionError(5, "Access is denied")
+        return real(src, dst)
+
+    monkeypatch.setattr(timeline.os, "replace", flaky)
+    monkeypatch.setattr(timeline.time, "sleep", lambda s: None)
+    code, *_, target = run(["b1", "-o", "OUT", "--force"], (200, body(job("a", done_at=T0 + 1))))
+    assert code == 0 and len(calls) == 3 and "<svg" in target.read_text(encoding="utf-8")
+
+
 def test_an_existing_save_json_is_not_overwritten_without_force(run, tmp_path):
     (tmp_path / "raw.json").write_text("mine", encoding="utf-8")
     code, _, err, _asked, target = run(
@@ -671,3 +689,14 @@ def test_a_stalled_label_has_a_solid_backing_in_the_bar_colour(run):
     assert kids.index("labelbg") < kids.index("barlabel")
     css = tree(svg).find("s:style", NS).text
     assert ".stalled .labelbg{fill:var(--stall-bg)}" in css
+
+
+def test_parse_labels():
+    assert timeline.parse_labels(["pc=Maintainer PC", "a=b=c"]) == {
+        "pc": "Maintainer PC",
+        "a": "b=c",
+    }
+    assert timeline.parse_labels([]) == {}
+    for bad in ("nolabel", "=text", "name="):
+        with pytest.raises(ValueError, match="--label wants NAME=TEXT"):
+            timeline.parse_labels([bad])

@@ -6,7 +6,9 @@ procedures are linked, not copied, so there is one place to fix. `tf` means `./s
 `grafana_export=true` and `worker_token_registry=true` ([ADR 0032](adr/0032-live-stack-flags-in-one-wrapper.md)).
 **Never run a bare `terraform plan` or `apply` in `infra/gcp/fleet`: the flags default to false, so it plans a teardown
 of the Grafana export and the token registry.** See the stack's [README](../infra/gcp/fleet/README.md). `$url` is `tf output -raw service_url`. Secrets are
-never typed on a command line: use the vault ([secrets.md](secrets.md)).
+never typed on a command line: use the vault ([secrets.md](secrets.md)). The AWS stack (`infra/aws/fleet`) has its own
+wrapper, `./scripts/tf-aws.ps1` (same verbs: `plan "-out=tfplan"`, `apply tfplan`, `output`), which loads its three vault
+secrets and keeps the same apply gates ([ADR 0064](adr/0064-aws-stack-wrapper.md)).
 
 ## The kill switch: budget drill, flood drill, restore
 
@@ -27,6 +29,10 @@ minute or more, so do it when nobody depends on the broker). Also to restore aft
 `flood alert: public access removed`; an email arrives for the IAM change. "Removed" in the log is not "enforced at the
 edge": allow about 90 seconds more (ADR 0024). After the restore the edge answers the broker's `404` JSON on `/nope`.
 
+**Close-out drill (phase 9, decided 2026-12-04).**
+- [ ] Re-drill both paths **after 2026-12-25**: the Google welcome credit ends then, so the budget's numbers change, and
+      the 2026-11-26 drill predates the image and registry changes.
+
 **Last drilled.** Budget path: 2026-11-26, a real billing notification, passed (published 19:34:21 UTC, edge 403 at
 19:36:39, restored 19:41:21). Flood path: 2026-11-26, a fake incident, passed (edge 403 in about 90 s). Both in
 [ADR 0024](adr/0024-budget-kill-switch.md). Not re-run since later changes to the broker's image and registry.
@@ -36,22 +42,42 @@ edge": allow about 90 seconds more (ADR 0024). After the restore the edge answer
 **When.** A token leaked, a worker is retired, or a volunteer leaves.
 
 **Steps.** Registry procedure: [secrets.md](secrets.md) "Named worker tokens" and the GCP README "Revoke one token".
-1. Delete the worker's entry from the registry JSON (`FLEET_WORKER_TOKENS` in the vault). To replace the device's
-   token in the same step, make the new one first (`scripts/new-worker-token.ps1`) and add its entry: one version,
-   one roll, and the device is never without a valid token for its next run.
-2. Add the new registry as a version of the secret `fleet-worker-tokens`, using the same Python command as step 4 of the
-   GCP README (the value reaches `gcloud` through stdin, never the command line).
-3. Serve the new version ([ADR 0045](adr/0045-pin-the-worker-registry-version.md)): set `worker_registry_version`
-   in `scripts/tf-fleet.ps1` to its number (`gcloud secrets versions list fleet-worker-tokens
-   --filter="state:ENABLED" --sort-by="~createTime" --limit 1 --format="value(name)"`), then
-   `scripts/tf-fleet.ps1 plan "-out=tfplan"`. The only change should be the registry's `version` on `fleet-broker`.
-   Have it reviewed (infra-reviewer), `scripts/tf-fleet.ps1 apply tfplan`, and ship the one-line pin change as a PR.
-   Urgent (a leaked token): plan with `-var worker_registry_version=<n>` before the PR exists (a later `-var` wins),
-   apply, then do step 4 at once: until the pin's PR merges, a plan from `main` still names the old version, and only
-   a disabled old version keeps that plan from trusting the leaked token again. Merge the pin's PR before any other
-   plan.
+0. Once, after the ADR 0058 change merges and BEFORE the first `registry.ps1` run: apply the `job.tf`
+   `deletion_protection = true` change with a normal `./scripts/tf-fleet.ps1 plan "-out=tfplan"` (review it) and
+   `./scripts/tf-fleet.ps1 apply tfplan`. Until then the live job lacks the protection, the plan shows `fleet-job (update)`,
+   and `registry.ps1` refuses with "touches more than the registry version: fleet-job (update)".
+1. To replace the device's token in the same step, make the new one first (`scripts/new-worker-token.ps1 -Name <new>
+   -Clearance ...`): one version, one roll, and the device is never without a valid token for its next run.
+2. `./scripts/registry.ps1 remove <name>[,<name>...]` (a new token is a separate `add` run, so revoke first
+   when it is urgent). It reads the registry the broker serves (the version pinned in `scripts/tf-fleet.ps1`, never the
+   vault's `FLEET_WORKER_TOKENS` copy, which is no longer read and may be stale), prints the changes and asks to
+   confirm, adds the new version through stdin, moves the pin, reads the live image digests and plans
+   ([ADR 0058](adr/0058-registry-script.md), [ADR 0045](adr/0045-pin-the-worker-registry-version.md)). It refuses
+   unless the plan's only change is the registry version on `fleet-broker`, and prints "plan OK". It never applies and
+   never commits.
+3. Have the plan reviewed (infra-reviewer), `./scripts/tf-fleet.ps1 apply tfplan`, and ship the one-line pin change as
+   a PR. Urgent (a leaked token): apply at once, then do step 4 at once: until the pin's PR merges, a plan from `main`
+   still names the old version, and only a disabled old version keeps that plan from trusting the leaked token again.
+   Merge the pin's PR before any other plan.
 4. Disable then destroy the old secret versions, never the pinned one (a pin set back to an old version would trust
    the revoked token again), and `Remove-Secret -Vault fleet -Name FLEET_WORKER_TOKEN_<NAME>`.
+
+**If a run is refused or interrupted.** `registry.ps1` adds version N+1 before it plans, so a stop leaves N+1 unserved.
+- Refused (it printed "Refused"): the pin is already back at N and `tfplan` is deleted. Read why, then
+  `gcloud secrets versions disable N+1 --secret=fleet-worker-tokens` and `gcloud secrets versions destroy N+1
+  --secret=fleet-worker-tokens`. If `git diff scripts/tf-fleet.ps1` still shows a changed pin: `git checkout -- scripts/tf-fleet.ps1`.
+- Killed or window closed mid-run: the pin may be left at N+1 (unserved) and a half-written `tfplan` may exist. Run
+  `git checkout -- scripts/tf-fleet.ps1`, delete `infra/gcp/fleet/tfplan`, then disable and destroy N+1 as above, never N.
+  If you do not remember which version is N+1, the broker's served one is N: `gcloud run services describe
+  fleet-broker --region <region> --format=json` (`us-central1` unless `region` was changed) (the `FLEET_WORKER_TOKENS` secretKeyRef key).
+- Urgent revoke while the kill switch has fired (the broker's public invoker, `allUsers`, was removed): a plan from
+  `registry.ps1` would re-add it, so it refuses ("touches more than the registry version"). Keep version N+1, set the
+  pin to N+1 by hand, and plan only the broker: `./scripts/tf-fleet.ps1 plan "-out=tfplan"
+  "-target=google_cloud_run_v2_service.broker[0]"`. A targeted plan leaves the invoker binding out; check that its only
+  change is the `FLEET_WORKER_TOKENS` version, apply `tfplan`, and restore the edge only when the incident is over.
+  The refusal warning's advice to disable and destroy N+1 does not apply here: keep N+1, it is the version you serve.
+- The next run refuses on its own while N+1 is enabled ("newest enabled version is N+1") or the pin and the served
+  version differ; that is the cue to do the steps above, not to force it.
 If the leaked token's clearance included footage, also check the broker logs and the bucket for what it leased.
 
 **Expected.** Within seconds of the new revision serving, requests with the old token get `401 bad or missing worker
@@ -74,7 +100,11 @@ notebook's own reaction to a 401.
 1. The broker must run the ADR 0044 image or later: an older one refuses a registry with `max_leases` and stops.
 2. Make the invite: `./scripts/new-invite.ps1 -Name <name> -BrokerUrl <broker URL> -OutFile ./<name>.fleetinvite`.
    It prints the registry entry with `"max_leases": 1`; the token is in the vault as `FLEET_WORKER_TOKEN_<NAME>`.
-3. Add the entry to the registry JSON and roll: steps 2-3 of "Revoking a worker token" (several invites per roll).
+3. Add the entry and roll: `./scripts/registry.ps1 add <name>[,<name>...] -Clearance open -MaxLeases 1`, then steps 3-4 of
+   "Revoking a worker token" (apply the reviewed plan, ship the pin; several invites per roll). The tool reads the
+   token from the vault in memory; the entry printed by `new-invite.ps1` is not pasted anywhere.
+   **If a run is refused or interrupted**, follow that subsection under "Revoking a worker token": restore the pin,
+   delete `tfplan`, then disable and destroy the unserved version N+1 (killed windows included).
 4. Once per worker release, build the installer: `./scripts/build-installer.ps1 -Version <x.y.z> -BrokerUrl <broker
    URL> -ResultsHost <bucket>.s3.amazonaws.com` (needs `gh auth login`); it prints the zip's SHA-256. The
    `-BrokerUrl` must be the same text as the invite's: the installer refuses an invite whose URL differs.
@@ -179,8 +209,20 @@ removed.
 **Expected.** During the overlap both tokens work; afterwards only the new one does. Check stored secret bytes as in
 step 4 of the GCP README (`44 True`): a stray newline makes the broker reject its own workers.
 
+**Admin token pinned to a version (procedure; the pin is a later code change).** Today the admin token is read as
+`latest`, so adding a version changes what a new revision serves without any plan line. The worker registry is pinned
+(ADR 0045); do the same for `fleet-admin-token`, then rotation becomes a reviewed plan:
+1. Generate the new value in the vault (32 random bytes, no newline) and add it as a new version of `fleet-admin-token`
+   (stdin, as for the registry). Note the version number.
+2. Set the admin pin variable (to be added, like `worker_registry_version`) to that number in `scripts/tf-fleet.ps1`;
+   `tf plan "-out=tfplan"` must show only the pin and its new revision. Review (`infra-reviewer`), `tf apply tfplan`.
+3. Move the callers (`FLEET_ADMIN_TOKEN` in the vault, then each tool that uses it); check with an authenticated
+   admin call and `/lease` with the old value (401 once the old version is out).
+4. Disable the old version, wait one day, destroy it. Ship the one-line pin change in a PR the same day.
+Until the pin exists, use the `-previous` overlap above.
+
 **Last drilled.** Never against the live broker; the overlap logic is unit tested. Local rotation steps are in
-[secrets.md](secrets.md) and were not drilled either.
+[secrets.md](secrets.md) and were not drilled either. Admin token pinned to a version: never (pin not written yet).
 
 ## Cloud Run rollback
 
@@ -202,11 +244,99 @@ probe (the old image has no `/health`, the new one no `/healthz`); both change i
 
 **Expected.** `tf plan` shows only the image (and its revision); the smoke test passes.
 
+**Fast path: route traffic back to a previous revision (stop the bleeding first).** Only for a revision that still
+starts (see the PR #58 caveat above), and Terraform will undo it at the next apply, so follow it with the roll-forward:
+1. `gcloud run revisions list --service fleet-broker --region us-central1 --limit 5` and pick the last good one.
+2. `gcloud run services update-traffic fleet-broker --region us-central1 --to-revisions <good-revision>=100`
+3. Smoke test as above. Then do the roll-forward steps 1 to 4 so the state matches reality.
+4. Undo by `--to-latest`.
+Check first that the stack does not pin traffic (`tf plan` after step 2 should show the traffic block as the only drift).
+
+**Last drilled.** Never (neither the roll-forward nor the traffic path). Phase 9 close-out: drill the traffic path
+once on a harmless revision, and write the time to recover here.
+
+## Cloud SQL point-in-time restore (into a scratch instance)
+
+**When.** Never into the live instance first: a restore is drilled into a throwaway clone, and a real recovery clones
+too, then switches the broker over deliberately. Drill after a schema migration lands, and once before relying on it.
+
+**Steps.** The instance is `fleet` (backups daily, 7 retained, point-in-time recovery on, ADR 0021). Set the scratch
+name once in the shell and use only the variable below, so a typo cannot patch or delete `fleet`:
+`$scratch = 'fleet-scratch'`.
+1. Pick a time in the last few days, in UTC, after the WAL covers it
+   (`gcloud sql instances describe fleet --format="value(settings.backupConfiguration.transactionLogRetentionDays)"`).
+2. `gcloud sql instances clone fleet $scratch --point-in-time "<UTC time, RFC 3339>"`. This makes a new
+   instance; the live one is untouched. Takes about 10 to 20 minutes.
+3. Set a password for a scratch user with gcloud (never in a file), connect with the Cloud SQL Auth Proxy
+   (`connector_enforcement` is on, so a plain IP will not work) and compare row counts with the live database:
+   `select count(*) from jobs;` and the same for each table the migrations created (`\dt`). They should match to the
+   second you picked; check the latest `created_at` too.
+4. **Delete the scratch instance at once:** `gcloud sql instances delete $scratch`. It is not in Terraform state,
+   so nothing else will remove it. If the clone carries the API deletion protection flag, turn it off on the clone first
+   (`gcloud sql instances patch $scratch --no-deletion-protection`). [NEEDS VERIFICATION on the first drill]
+
+**Cost.** The clone is another db-f1-micro with 10 GB SSD: about $7.30/month, so $0.25/day, plus disk (about $1.70/month
+for 10 GB, $0.06/day). A one-hour drill is a few cents; forgetting it for a month is about $9. Set a calendar reminder
+for the delete.
+
+**Expected.** The clone starts, row counts match, the delete succeeds. Record the clone time and the instance's size.
+
 **Last drilled.** Never.
+
+## Back up the Terraform state
+
+**When.** Before every `apply` in a remote stack, and weekly until AWS is settled on the paid plan (ADR 0062). The
+state lives in an S3 bucket in the account whose free plan ends about late January 2027.
+
+**Steps.** `./scripts/backup-tf-state.ps1 -OutDir <folder outside the repo>` (or set `FLEET_STATE_BACKUP_DIR`). It runs
+`terraform state pull` (read-only) for each remote stack, encrypts the output with age to the public recipient in
+`.sops.yaml` (the private key is never touched), and writes `<stack>-<UTC timestamp>.tfstate.age`. It refuses a folder
+inside the repository and never writes a plaintext file. It prints the size and SHA-256 of each file: note them, and copy
+the folder to a second place (a USB drive or the cloud drive: the files are encrypted).
+
+**Not covered.** `infra/aws/bootstrap` keeps its state in a local file (it creates the state bucket, so it cannot
+use it) and is not backed up. Its few resources (the bucket and its settings) are recoverable by `terraform import`,
+so a lost file costs an hour, not data.
+
+**Restore (a last resort; drill it on a scratch backend first).** The script decrypts to a temp file outside any git
+working tree, runs `terraform state push`, and deletes the temp file. Bytes are copied raw, so non-ASCII values survive.
+1. Drill, in a scratch copy that cannot reach the live backend. Make a scratch folder outside the repo with
+   `<scratch>/infra/<stack>` and `<scratch>/infra/modules`: copy the stack's `.tf` files and `.terraform.lock.hcl`
+   but **not** its `.terraform/` folder (it still points at the live S3 backend), and copy `infra/modules/`
+   alongside (stacks such as `infra/aws/fleet` use `../modules/private-bucket`, so a lone copy will not init).
+   In the copy, delete the `backend "s3" { ... }` block (a local backend is then the default), then
+   `terraform -chdir=<copy> init`. (Alternative: keep the block and run `init -reconfigure -backend-config="bucket=<a
+   scratch bucket>" -backend-config="key=scratch.tfstate"`. Do not use `init -backend=false`: it keeps the saved
+   backend and does not write local state while a `backend` block remains.) **Gate: `terraform -chdir=<copy> state list`
+   must be empty before the push.** If it lists anything, stop: you are not on a scratch backend. Never the live backend.
+2. `./scripts/backup-tf-state.ps1 -Restore -File <file>.tfstate.age -Stack <the copy> -Identity <your age key file>`.
+   Then `terraform -chdir=<copy> state list` should list the stack's resources.
+3. **Never push to the live backend unless the live state is lost.** `state push` overwrites it, and Terraform refuses
+   a lower serial or different lineage unless forced (do not force it without reading why). If it is lost, run the
+   same command with `-Stack` pointing at the real stack folder (initialised against the live backend), then `plan`:
+   it should show no changes.
+
+**Expected.** One line per stack with a size in the tens of KB.
+
+**Last drilled.** Never (script written 2026-12-04, tests use stand-ins for terraform and age).
+
+## Dated reminders
+
+| Date | What |
+|---|---|
+| 2026-12-25 | The Google welcome credit ends: re-drill the kill switch (above), check the GCP budget numbers |
+| 2027-01-15 | AWS decision deadline: upgrade in early January per [ADR 0062](adr/0062-keep-aws-on-the-paid-plan.md) |
+| about 2027-02-24 | Grafana tokens expire (90 days): GCP README "Rotating the Grafana tokens" |
 
 ## Reading live image digests before an apply
 
 **When.** Before any apply that is not about an image, so the plan does not roll an image back by accident.
+
+**Automatic since Q16 (ADR 0058).** `./scripts/tf-fleet.ps1 plan ...` reads the three live digests itself
+(`scripts/live-images.ps1`) and refuses to plan if any cannot be read or is empty. Set `TF_VAR_broker_image`,
+`TF_VAR_killswitch_image` or `TF_VAR_job_image` (or pass `-var <name>_image=...`) only when you mean to change that image:
+a variable you set is kept and not read. `apply tfplan` applies the saved plan and reads nothing. The manual reads below
+remain for a plain `terraform` outside the wrapper.
 
 **Steps.** Read the digest from the running service, never from a file you saved earlier:
 
@@ -263,20 +393,29 @@ arrives with PR #58.
 at the start for an earlier killed session's leases to expire, and idle exit took 15m07s. Four defects found are fixed in
 PR #58, `docs/research/phase-5.md`.
 
-## PC worker at logon
+## PC worker on demand
 
-**When.** The PC (`pc`, RX 9070) should be polling whenever you are logged on, so a batch never waits for someone to start
-it (2026-12-03: 0 of 21 jobs ran on it). [ADR 0059](adr/0059-pc-worker-at-logon.md).
+**When.** Only for a test or a batch that needs the PC (`pc`, RX 9070): it is the maintainer's everyday machine and its
+compute is needed for other work. The logon task stays installed but disabled. [ADR 0063](adr/0063-pc-worker-on-demand.md)
+(supersedes [0059](adr/0059-pc-worker-at-logon.md), which ran it at every logon).
+
+**On and off.**
+- On: `Enable-ScheduledTask -TaskName 'Fleet PC worker'; Start-ScheduledTask -TaskName 'Fleet PC worker'` (type the vault
+  password in its console).
+- Off when the batch is done: `Stop-ScheduledTask -TaskName 'Fleet PC worker'; Disable-ScheduledTask -TaskName 'Fleet PC worker'`,
+  then check `./scripts/pc-worker-autostart.ps1 -Status` shows no worker process (stopping the task can leave `fleet-worker`
+  running; stop that process too). A job stopped mid-run is taken again by another worker when its lease expires.
 
 **Steps.**
 1. Once: Ollama running natively with `qwen3-vl:8b-instruct` pulled; `FLEET_WORKER_TOKEN_PC` in the `fleet` vault;
    `FLEET_BROKER_URL` and `FLEET_RESULTS_HOST` as environment variables or vault entries of the same names; `uv` on PATH.
-2. Install: `./scripts/pc-worker-autostart.ps1 -Install` (no admin). Try it now: `Start-ScheduledTask -TaskName 'Fleet PC worker'`.
+2. Install once: `./scripts/pc-worker-autostart.ps1 -Install` (no admin), then `Disable-ScheduledTask -TaskName 'Fleet PC worker'`
+   so it does not start at logon (ADR 0063).
 3. Check: `./scripts/pc-worker-autostart.ps1 -Status` (task state, last run, worker process), and the minimized console in the
    taskbar. If the vault is locked, the console pops up and asks for its password: type it (once per logon). "Task running but
    the worker has not started" in `-Status` means it is waiting there. The task runs whatever the main checkout has at logon
    (`uv run --frozen`), so a branch switch or a pull changes the worker.
-4. Turn off for a session: close the console window. Remove for good: `./scripts/pc-worker-autostart.ps1 -Uninstall`.
+4. Stop it at once: close the console window (or "Off" above). Remove for good: `./scripts/pc-worker-autostart.ps1 -Uninstall`.
 
 **Expected.** The console prints "Fleet PC worker: pass 1" and its JSON log lines; `fleet-progress` shows `pc` taking jobs.
 **What it costs.** An idle worker sends one poll when the queue is empty, backing off to one every 60 s (at most about
@@ -306,6 +445,42 @@ keep-alive. It does not run before logon, after logoff, or while the console is 
 jobs and last activity per worker, and stuck signals. A "dead" line reads "N attempts, last held by X, failed:
 <reason>: <detail>" when the worker reported it with `/fail` (ADR 0039; the detail is kept only from a footage-cleared
 worker), or "..., lease expired" for a job whose worker crashed without a word. Then follow "A stuck or dead job" below.
+
+## Watching a batch on a page (fleet-dash)
+
+**When.** A batch runs and you want to watch it in the browser, or it has finished and you want one picture of it
+for the portfolio (ADR 0057). `fleet-progress` and `fleet-timeline` stay for the terminal and the plain SVG.
+
+**Steps.**
+1. Live page. The token is read from the vault and stays in the local fleet-dash process; the browser gets only the
+   trimmed view. **Name mismatch:** the vault holds the viewer token as `FLEET_WORKER_TOKEN_VIEWER`, while fleet-dash
+   (like fleet-progress) reads `FLEET_VIEWER_TOKEN`; the command maps one to the other until the live-secret-reads
+   change (ADR pending) settles one name. Set `FLEET_BROKER_URL` as in "Watching a batch".
+   `./scripts/with-secrets.ps1 -Names FLEET_WORKER_TOKEN_VIEWER -- pwsh -NoProfile -Command '$env:FLEET_VIEWER_TOKEN = $env:FLEET_WORKER_TOKEN_VIEWER; uv run --directory broker fleet-dash serve ch1-s007-pass1 --label pc="Main PC"'`
+   It prints `fleet-dash: http://127.0.0.1:<port>/?t=<key>` and opens it; the address works only for this run.
+   Ctrl+C stops it; the batch finishing does not.
+2. If the page says "the viewer token was refused": the vault copy is likely stale (a rolled registry entry).
+   Check the registry entry and the vault copy (docs/secrets.md, "Named worker tokens"). "No such batch": the name is
+   wrong, or none of its jobs is within the viewer's clearance. "The broker did not answer": the page keeps the last
+   data and shows its age.
+3. Snapshot of a finished batch, while the broker still has it (same token wrapper as step 1):
+   `uv run --directory broker fleet-dash snapshot ch1-s007-pass1 -o <a folder outside the repo> --title "..." --caption "..."`.
+   Later, offline and without a token, from the JSON `fleet-timeline --save-json` wrote:
+   `uv run --directory broker fleet-dash snapshot --from-json <saved>.json -o <folder>` (`--directory broker` runs
+   from `broker/`, so give absolute paths or paths relative to it). It writes `<folder>/index.html`, one file.
+   Worker names become "GPU 1", "GPU 2"... unless labelled; it holds scene ids, shot numbers, states and relative
+   times only. It refuses an existing file and any folder inside a git working tree unless `--force`.
+   Do not label a worker "GPU <n>" (for example `--label x="GPU 1"`): it would merge with the anonymized lane of
+   that number.
+4. Before the snapshot goes to the portfolio: open it, check the title, caption and labels, and that no worker name
+   you would not publish shows. The maintainer (or the portfolio-updater agent) copies it into the portfolio
+   repository; fleet-dash never writes there.
+5. Check the page itself after changing it: `node broker/tools/dash-check.mjs` (needs uv, Node 22+ and Edge; prints
+   `ALL PASS (n)`); `--shots <dir>` writes light and dark PNGs.
+
+**Expected.** The live page refreshes every 5 s: shots done of total, elapsed, shots per minute over the last 10
+minutes, time left; one lane per worker; a race chart; a per-worker table. The snapshot opens on the finished
+picture; Play replays the batch in about 15 s.
 
 ## Running a pass 1 batch
 
@@ -363,6 +538,58 @@ lease, not how long the work ran (the tooltip says so). The footer counts jobs n
 ADR 0041 recorded the lease start, or with times that do not add up) and says `truncated` if the broker cut the list.
 
 **Last drilled.** Unit tests and a synthetic sample only.
+
+## Alerts and who gets them
+
+All alerts email the maintainer (ADR 0061). Cloud alerts use `TF_VAR_alert_email`; Grafana uses `FLEET_ALERT_EMAIL`.
+
+| Alert | Where | What to do first |
+|---|---|---|
+| `/health` not answering 10 min | Cloud Monitoring | `gcloud run services describe fleet-broker`, then Cloud Run logs. The kill switch is not this alert. |
+| More than 5 5xx in 5 min | Cloud Monitoring | Cloud Run error logs, then Cloud SQL health |
+| Cloud SQL down / CPU above 80% for 15 min | Cloud Monitoring | Instance page in the console (maintenance, restart); what is polling hard |
+| 4xx flood, kill switch IAM change | Cloud Monitoring | The kill switch section above |
+| Queued jobs nobody has asked for (15 min), oldest queued over 10 min, dead letters | Grafana | "A stuck or dead job" below |
+
+**Kill switch vs outage.** The uptime check is authenticated and accepts only 2xx, and the kill switch removes only
+`allUsers`, so a fired switch sends no outage email. A budget-triggered kill sends the budget email and the IAM-change
+email; a flood-triggered one sends the 4xx email and the IAM-change email. An outage email means a timeout, a 5xx, or a
+403 (the monitoring agent's own invoker binding removed). Removing public access (`allUsers`) does not fail the check,
+since it signs as the agent; the IAM-change alert reports it when the kill switch removes it (that alert filters on
+the switch's own account, `monitoring.tf`), and nothing emails when someone removes it by hand.
+
+**One-time setup (console, not Terraform).** Grafana Cloud: Alerting, Contact points, add an Email contact point, then
+Notification policies, set it as the default. Reason: provisioning it by API needs an alerting-write token (ADR 0061).
+Local Grafana sends email only when started with `FLEET_ALERT_EMAIL=... docker compose -f compose.yaml -f compose.obs.yaml
+-f compose.obs.email.yaml up` and an SMTP server; without the third file there is no contact point (and it starts). Not covered: no worker heartbeat during a batch
+(the broker has no metric for it yet).
+
+**Last drilled.** Not yet: text tests and `terraform validate` only. Applied and passing since 2026-12-04, but only
+while `allUsers` is on, so the agent's token is not yet proven.
+
+**Uptime drill: the check passes without public access, and fails without its own binding.** About 45 minutes,
+mostly waiting. Workers get 403 while `allUsers` is off (they send the broker's bearer token, not a Google identity
+token), so stop every worker first (PC task disabled, laptop and Colab stopped) and pick a quiet time. Set
+`$SERVICE` (`fleet-broker`), `$REGION` and `$PROJECT` in the shell; nothing here prints secrets.
+
+1. **Baseline.** Console, Monitoring, Uptime checks: the broker check is green in all regions.
+2. **Public access off.**
+   `gcloud run services remove-iam-policy-binding $SERVICE --region=$REGION --project=$PROJECT --member=allUsers --role=roles/run.invoker`
+   Then `curl -s -o /dev/null -w "%{http_code}\n" <broker URL>/health` answers 403 (proves public access is off).
+3. **Wait 15 minutes** (three 5-minute check periods). Expected: the check stays green and no outage email arrives.
+   That proves the check signs as the monitoring agent. If it goes red, the request log's caller says which identity
+   it used: fix `local.uptime_agent` in `alerting.tf` (its comment asks for exactly this).
+4. **Negative half (optional, proves the alert fires).** Also remove the agent's binding:
+   `gcloud run services remove-iam-policy-binding $SERVICE --region=$REGION --project=$PROJECT --member=serviceAccount:service-<project number>@gcp-sa-monitoring-notification.iam.gserviceaccount.com --role=roles/run.invoker`
+   Expected: the check goes red within one period, and the "broker down" email arrives about 10 minutes later.
+5. **Restore** with Terraform, not by hand: `scripts/tf-fleet.ps1 plan -out=tfplan`. The plan must show only
+   `google_cloud_run_v2_service_iam_member.public` (and `.uptime_invokes_broker[0]` if step 4 ran) "to add"; anything
+   else, stop. Review it, apply the saved plan, then plan again for 0 to add, 0 to change, 0 to destroy, and `curl`
+   `/health` answers 204. The broker_down incident closes on its own once the check is green.
+6. **Record** the date, the minutes to red and to email, here under "Last drilled", and in docs/learning-log.md.
+
+Rollback at any point is step 5. Expect no IAM-change email for steps 2 and 4: that alert filters on the kill switch's
+own account (`monitoring.tf`, "SetIamPolicy on the broker by the kill switch account"), not on removals by hand.
 
 ## A stuck or dead job
 

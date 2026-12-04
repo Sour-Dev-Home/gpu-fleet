@@ -64,8 +64,9 @@ resource "google_cloud_run_v2_job" "worker" {
 
   name     = "fleet-job"
   location = local.job_region
-  # Stateless: the queue and the results live elsewhere, so a destroy loses nothing.
-  deletion_protection = false
+  # The job is stateless, but every plan now reads the live image first (Q16), so an accidental destroy is a mistake, not
+  # a routine. To remove it on purpose: set this false, apply, then destroy.
+  deletion_protection = true
 
   template {
     task_count  = 1 # Q109: one task per execution

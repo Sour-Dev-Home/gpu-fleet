@@ -10,6 +10,7 @@ from typing import Any
 
 from .core import Iam, handle_alert, handle_push, log
 
+MAX_DRAIN = 1024 * 1024  # most of an oversized body we read and drop before answering
 MAX_BODY = 64 * 1024  # budget notifications are well under 1 KB
 SERVICE_RE = re.compile(r"^projects/[^/]+/locations/[^/]+/services/[^/]+$")
 
@@ -49,6 +50,9 @@ def make_handler(iam: Iam, service: str, flood_policy: str = "") -> type[BaseHTT
                 length = -1
             if not 0 <= length <= MAX_BODY:
                 log("ERROR", "bad or oversized request body, ignored")
+                # Read (and drop) a bounded amount first: closing with the body unread makes the OS reset the
+                # connection, and the sender may see that reset instead of this 200 (WinError 10053).
+                self._drain(length)
                 self._reply(200)  # redelivery can't fix it
                 return
             body = self.rfile.read(length)
@@ -56,6 +60,14 @@ def make_handler(iam: Iam, service: str, flood_policy: str = "") -> type[BaseHTT
                 self._reply(handle_alert(body, iam, service, flood_policy))
             else:
                 self._reply(handle_push(body, iam, service))
+
+        def _drain(self, length: int) -> None:
+            left = min(length, MAX_DRAIN)
+            while left > 0:
+                chunk = self.rfile.read(min(left, 64 * 1024))
+                if not chunk:
+                    return
+                left -= len(chunk)
 
         def do_GET(self) -> None:  # reachable only with an invoker token; useful for a manual check
             self._reply(200)

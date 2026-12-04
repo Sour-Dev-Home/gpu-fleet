@@ -29,7 +29,11 @@ Syncthing-backed folder plus a USB copy (you own the backups).
 - Use: `./scripts/with-secrets.ps1 -Names HF_TOKEN -- <command>` sets env vars for that one process only.
 - Terraform: name the secret `TF_VAR_<variable>` and run `with-secrets.ps1 -Names TF_VAR_x -- terraform plan`;
   mark the variable `sensitive = true`. State can still hold secret values: keep state in the private, encrypted
-  remote backend (phase 3), never in git.
+  remote backend (phase 3), never in git. The live stacks have wrappers that pass the right names for you:
+  `scripts/tf-fleet.ps1` (Google Cloud, ADR 0032) and `scripts/tf-aws.ps1` (AWS: `TF_VAR_alert_email`,
+  `TF_VAR_admin_principal_arn`, `TF_VAR_broker_google_sa_unique_id`; ADR 0064).
+- Alert email (ADR 0061): `TF_VAR_alert_email` (Terraform, already used by the 4xx alert) and `FLEET_ALERT_EMAIL` (local
+  Grafana, same value). The Grafana Cloud contact point is typed into the console, not stored.
 - Grafana Cloud (ADR 0027): `FLEET_GRAFANA_OTLP_URL`, `FLEET_GRAFANA_INSTANCE_ID` and one write-only token per source
   (`FLEET_GRAFANA_TOKEN_BROKER`, `_PC_ALLOY`, `_PC_WORKER`, 90-day expiry), plus `TF_VAR_grafana_otlp_endpoint` and
   `TF_VAR_grafana_instance_id`. Use and rotation: `infra/gcp/fleet/README.md` and `observability/alloy/README.md`.
@@ -92,12 +96,18 @@ only their SHA-256 hashes, in a JSON registry (`FLEET_WORKER_TOKENS`). Setting i
    `FLEET_WORKER_TOKEN`, no `FLEET_WORKER_CLEARANCE`). On Cloud Run: the secret `fleet-worker-tokens`
    (`infra/gcp/fleet/README.md`, "Named worker tokens").
 3. A worker uses its own token: `with-secrets.ps1 -Names FLEET_WORKER_TOKEN_PC -- <worker command>`.
-4. **Revoke:** delete the entry, update the registry (vault, then a new Secret Manager version), roll the revision;
-   the token then gets 401. Disable the old secret versions and `Remove-Secret` the vault entry.
+4. **Revoke:** `./scripts/registry.ps1 remove <name>` (ADR 0058) builds the new registry from the version the broker
+   serves, never from the vault's `FLEET_WORKER_TOKENS` copy (no longer read; it goes stale), and plans the roll; apply
+   the reviewed plan, then the token gets 401. Disable the old secret versions and `Remove-Secret` the vault entry.
    **Rotate one worker:** make a second entry (`-Name pc2`), move the worker, then revoke `pc`.
 5. **Scaler tokens (ADR 0034):** `-Role scaler` adds `"role":"scaler"` to the entry. Such a token reads only
    `GET /queue` (counted with its own clearance), and every worker route refuses it. KEDA holds one in its cluster,
    so a leaked scaler token reveals a job count and nothing else. It is revoked like any entry.
+
+## The vault password has a paper copy
+The `fleet` vault password has a paper copy (location not recorded here, on purpose). Every new secret with no other
+home (for example a restic repository password: lose it and the backups are unreadable) must be added to that paper
+copy when it is created. The age private key has its own copy in the password manager (see above).
 
 ## sops + age (step 3)
 - Your age private key: `%APPDATA%\sops\age\keys.txt` (only your user can read it). **Back it up** in a password

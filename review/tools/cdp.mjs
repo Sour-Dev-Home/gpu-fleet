@@ -17,23 +17,28 @@ const EDGES = [
   "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
 ].filter(Boolean);
 
-// The demo prints its one-run address on stdout; it never leaves this process.
-// Each tool has its own demo folder (a demo resets its log, so two cannot share one); the video is reused.
-export async function startDemo(name) {
-  const data = join(tmpdir(), name);
-  const demo = spawn("uv", ["run", "-q", "--project", REVIEW, "fleet-review", "demo", "--no-browser", "--data", data],
+// Start a uv-run command that prints a one-run address (http://127.0.0.1:<port>/?t=<key>) on stdout; the
+// address never leaves this process. Used for fleet-review's demo and fleet-dash's (ADR 0047, ADR 0057).
+export async function startServer(project, args, what = args.join(" ")) {
+  const proc = spawn("uv", ["run", "-q", "--project", project, ...args],
     { stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, PYTHONUNBUFFERED: "1" } });
   let out = "";
-  demo.stdout.on("data", d => { out += d; });
-  demo.stderr.on("data", d => { out += d; });
-  for (let i = 0; i < 1200; i++) { // the first run encodes the test pattern
+  proc.stdout.on("data", d => { out += d; });
+  proc.stderr.on("data", d => { out += d; });
+  for (let i = 0; i < 1200; i++) { // fleet-review's first run encodes the test pattern
     const m = out.match(/http:\/\/127\.0\.0\.1:(\d+)\/\?t=(\S+)/);
-    if (m) return { base: `http://127.0.0.1:${m[1]}`, login: m[0], stop: () => killTree(demo) };
-    if (demo.exitCode !== null) throw new Error("fleet-review demo exited:\n" + out);
+    if (m) return { base: `http://127.0.0.1:${m[1]}`, login: m[0], stop: () => killTree(proc) };
+    if (proc.exitCode !== null) throw new Error(`${what} exited:\n` + out);
     await sleep(100);
   }
-  killTree(demo);
-  throw new Error("fleet-review demo did not print its address in 120 s");
+  killTree(proc);
+  throw new Error(`${what} did not print its address in 120 s`);
+}
+
+// Each tool has its own demo folder (a demo resets its log, so two cannot share one); the video is reused.
+export function startDemo(name) {
+  return startServer(REVIEW, ["fleet-review", "demo", "--no-browser", "--data", join(tmpdir(), name)],
+    "fleet-review demo");
 }
 
 function killTree(p) {

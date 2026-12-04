@@ -246,3 +246,36 @@ def test_enqueue_refuses_a_bad_batch_name_before_posting(monkeypatch, capsys):
     )
     assert code == 2 and sent == []
     assert "batch" in capsys.readouterr().err
+
+
+def test_viewer_config_reads_and_checks_the_environment():
+    env = {
+        "FLEET_VIEWER_TOKEN": "fake\n",
+        "FLEET_BROKER_URL": "https://broker.example.test",
+    }
+    assert progress.viewer_config(env) == ("https://broker.example.test", "fake", False)
+    assert progress.viewer_config({"FLEET_VIEWER_TOKEN": "t"}) == (
+        "http://127.0.0.1:8000",
+        "t",
+        False,
+    )
+
+
+@pytest.mark.parametrize(
+    ("env", "message"),
+    [
+        ({}, "missing FLEET_VIEWER_TOKEN"),
+        ({"FLEET_VIEWER_TOKEN": "a b"}, "FLEET_VIEWER_TOKEN has spaces or control characters"),
+        ({"FLEET_VIEWER_TOKEN": "a\x1bb"}, "FLEET_VIEWER_TOKEN has spaces or control characters"),
+    ],
+)
+def test_viewer_config_refuses_a_bad_token(env, message):
+    with pytest.raises(ValueError, match=message):
+        progress.viewer_config(env)
+
+
+def test_viewer_config_refuses_plain_http_to_a_remote_host():
+    env = {"FLEET_VIEWER_TOKEN": "secret-token", "FLEET_BROKER_URL": "http://broker.example.test"}
+    with pytest.raises(ValueError) as e:
+        progress.viewer_config(env)
+    assert "secret-token" not in str(e.value)

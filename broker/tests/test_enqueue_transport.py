@@ -148,6 +148,9 @@ def test_a_redirect_is_reported_not_followed(monkeypatch):
     class Origin(Target):
         def do_POST(self):
             seen["origin"] += 1
+            # Read the request body first: replying and closing with it unread makes Windows send a reset
+            # (WinError 10053) that can reach the client before the 302 does.
+            self.rfile.read(int(self.headers.get("Content-Length", "0")))
             self.send_response(302)
             self.send_header("Location", f"http://127.0.0.1:{target.server_port}/jobs")
             self.end_headers()
