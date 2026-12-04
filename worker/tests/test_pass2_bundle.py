@@ -194,3 +194,44 @@ def test_an_oversized_bundle_is_refused(tmp_path, monkeypatch):
     monkeypatch.setitem(config.OPTIONS, "pass2-v2", {**config.OPTIONS["pass2-v2"], "num_ctx": 4200})
     ok, tokens = bundle.budget(inp, "pass2-v2")
     assert ok is False and tokens > 100
+
+
+def test_the_cache_key_follows_the_caps_and_the_model_options_but_not_key_order(
+    tmp_path, monkeypatch
+):
+    ch, inp = built(tmp_path)
+    base = bundle.cache_key(inp, "d" * 64, "pass2-v2")
+    capped = bundle.build_scene(
+        ch, tmp_path / "data", "ch1-s002", {**CFG, "box_brief_cap": CFG["box_brief_cap"] + 1}, 15.0
+    )
+    assert bundle.cache_key(capped, "d" * 64, "pass2-v2") != base
+    shuffled = bundle.build_scene(
+        ch, tmp_path / "data", "ch1-s002", dict(reversed(CFG.items())), 15.0
+    )
+    assert bundle.cache_key(shuffled, "d" * 64, "pass2-v2") == base
+    monkeypatch.setitem(
+        config.OPTIONS, "pass2-v2", {**config.OPTIONS["pass2-v2"], "num_predict": 1234}
+    )
+    assert bundle.cache_key(inp, "d" * 64, "pass2-v2") != base
+
+
+@pytest.mark.parametrize("name", ["bible.json", "choices.json", "bible.draft.json"])
+def test_a_malformed_chapter_file_names_itself_and_leaks_no_content(tmp_path, name):
+    make_chapter(tmp_path / "data", tmp_path / "table")
+    (tmp_path / "data" / "ch1" / name).write_text("SECRET-TEXT {", encoding="utf-8")
+    with pytest.raises(bundle.ChapterError, match=f"{name}.*not valid JSON") as e:
+        bundle.load_chapter(tmp_path / "data", "ch1", tmp_path / "table")
+    assert "SECRET-TEXT" not in str(e.value)
+
+
+def test_a_bible_without_entities_names_the_missing_key(tmp_path):
+    make_chapter(tmp_path / "data", tmp_path / "table")
+    write(tmp_path / "data" / "ch1" / "bible.json", {"schema": "bible-v1"})
+    with pytest.raises(bundle.ChapterError, match=r"bible\.json.*entities"):
+        bundle.load_chapter(tmp_path / "data", "ch1", tmp_path / "table")
+
+
+def test_an_unknown_scene_id_is_a_chapter_error(tmp_path):
+    ch, _ = built(tmp_path)
+    with pytest.raises(bundle.ChapterError, match="no scene ch1-s999"):
+        bundle.build_scene(ch, tmp_path / "data", "ch1-s999", CFG, 15.0)

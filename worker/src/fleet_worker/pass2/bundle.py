@@ -64,6 +64,7 @@ class SceneInput:
     first_line_at: float | None
     names_sha256: str
     bible_sha256: str
+    caps: dict  # the config's length caps the answer is validated against (they decide the checks)
 
 
 def canonical(obj) -> bytes:
@@ -76,6 +77,19 @@ def _bytes(path: Path) -> bytes | None:
     return path.read_bytes() if path.is_file() else None
 
 
+def _doc(raw: bytes, name: str, *keys: str):
+    """Parse a chapter file; a bad file raises a ChapterError naming it, never its content."""
+    try:
+        doc = json.loads(raw)
+    except ValueError:  # JSONDecodeError and UnicodeDecodeError
+        raise ChapterError(f"{name} is not valid JSON") from None
+    for k in keys:
+        if not isinstance(doc, dict) or k not in doc:
+            raise ChapterError(f"{name} has no '{k}'")
+        doc = doc[k]
+    return doc
+
+
 def _confirmed_bible(ch: Path) -> bytes | None:
     """bible.json's bytes, if it is confirmed: it records the sha256 of the draft it was confirmed from, and a newer
     bible.draft.json (one re-drafted after the confirmation) makes it stale. No draft file: the bible stands alone."""
@@ -83,11 +97,14 @@ def _confirmed_bible(ch: Path) -> bytes | None:
     if raw is None:
         return None
     draft = _bytes(ch / "bible.draft.json")
-    if (
-        draft is not None
-        and json.loads(raw).get("draft_sha256") != hashlib.sha256(draft).hexdigest()
-    ):
-        return None
+    if draft is not None:
+        _doc(draft, "bible.draft.json")
+        stamp = _doc(raw, "bible.json")
+        if (
+            not isinstance(stamp, dict)
+            or stamp.get("draft_sha256") != hashlib.sha256(draft).hexdigest()
+        ):
+            return None
     return raw
 
 
@@ -144,10 +161,10 @@ def load_chapter(data: Path, chapter: str, table: Path, *, need_bible: bool = Tr
         rows=rows,
         names=json.loads(names_raw)["speakers"],
         names_sha256=hashlib.sha256(names_raw).hexdigest(),
-        bible=json.loads(bible_raw)["entities"] if bible_raw is not None else [],
+        bible=_doc(bible_raw, "bible.json", "entities") if bible_raw is not None else [],
         bible_sha256=hashlib.sha256(bible_raw).hexdigest() if bible_raw is not None else "",
         boxes=boxes,
-        choices=json.loads(choices_raw)["scenes"] if choices_raw is not None else {},
+        choices=_doc(choices_raw, "choices.json", "scenes") if choices_raw is not None else {},
     )
 
 
@@ -188,7 +205,9 @@ def scene_shots(data: Path, scene: str, start: float) -> list[dict] | Skip:
 
 
 def build_scene(ch: Chapter, data: Path, scene: str, cfg: dict, cps: float) -> SceneInput | Skip:
-    s = next(x for x in ch.scenes if x["scene"] == scene)
+    s = next((x for x in ch.scenes if x["scene"] == scene), None)
+    if s is None:
+        raise ChapterError(f"no scene {scene} in this chapter's borders.confirmed.json")
     start, end, kind, event = s["start"], s["end"], s["kind"], s["event"]
     shots = scene_shots(data, scene, start)
     if isinstance(shots, Skip):
@@ -285,14 +304,16 @@ def build_scene(ch: Chapter, data: Path, scene: str, cfg: dict, cps: float) -> S
         literals=literals,
         marks=marks,
     )
+    caps = {k: v for k, v in cfg.items() if k.endswith(("_brief_cap", "_full_cap"))}
     return SceneInput(scene, kind, bundle, sk["entries"], checks, flags, sk["firstLineAt"], ch.names_sha256,
-                      ch.bible_sha256)  # fmt: skip
+                      ch.bible_sha256, caps)  # fmt: skip
 
 
 def cache_key(inp: SceneInput, digest: str, version: str) -> str:
     """SHA-256 of what decides the answer and its checks (spec section 6; ADR 0012's shape): the bundle (dialogue,
     refer_as and the bible slice), the skeleton, the checks (names), the model digest and the prompt version."""
     return hashlib.sha256(canonical({"bundle": inp.bundle, "skeleton": inp.skeleton, "checks": asdict(inp.checks),
+                                     "caps": inp.caps, "options": OPTIONS[version],
                                      "model_digest": digest, "prompt_version": version})).hexdigest()  # fmt: skip
 
 
