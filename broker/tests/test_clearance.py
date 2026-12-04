@@ -283,6 +283,9 @@ def test_from_env_strips_whitespace_from_every_token(monkeypatch, db_url):
 def test_from_env_reads_the_rate_limit(monkeypatch, db_url):
     env(monkeypatch, db_url, "open")
     monkeypatch.setenv("FLEET_WORKER_BURST", "1")
+    # The slowest allowed refill (one token per 100 s), so a loaded machine (50 ms between the two calls at the
+    # default 20/s) can't refill the bucket.
+    monkeypatch.setenv("FLEET_WORKER_RATE", "0.01")
     w = TestClient(_from_env(), headers={"Authorization": f"Bearer {WORKER}"})
     assert [w.post("/lease", json=CAPS).status_code for _ in range(2)] == [204, 429]
     monkeypatch.setenv("FLEET_WORKER_RATE", "0")
