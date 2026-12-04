@@ -67,6 +67,7 @@ updated to point to it.
 | [0062](0062-keep-aws-on-the-paid-plan.md) | Keep AWS (state, results, federation): upgrade to the paid plan in early January 2027 with a $5 budget alarm; GCS move rejected | Accepted |
 | [0063](0063-pc-worker-on-demand.md) | The PC worker runs on demand: the logon task stays installed but disabled, turned on for a test or a batch, because the PC's compute is needed for other work | Accepted |
 | [0064](0064-aws-stack-wrapper.md) | The AWS stack runs through `scripts/tf-aws.ps1` (its three vault secrets, `-input=false`), sharing tf-fleet's apply gates in `scripts/tf-wrapper.ps1` | Accepted |
+| [0067](0067-pass2-v2-typed-entries-dialogue-importance-bible.md) | Pass 2 v2: typed entries per moment (orientation, box, silent, choice, card, recap), dialogue as input never copied, a model-proposed `importance` confirmed until agreement is measured, a maintainer-confirmed chapter story bible, the model chosen by a blind spike off the PC; partly supersedes 0053 and 0046's hand-described movies | Proposed |
 
 The decisions by theme, with the reasoning in short form, are in [docs/decisions.md](../decisions.md).
 
