@@ -21,7 +21,10 @@ decided the "what" the same day: it starts by itself when they log on. The how b
   `LeastPrivilege` (no admin), no time limit, never two copies. It runs `pwsh -WindowStyle Minimized -File
   scripts/pc-worker.ps1`: a visible console, minimized. Closing the window stops the worker.
 - **The vault password is never stored.** If the vault is locked at logon, its own prompt appears in the minimized
-  window (the taskbar button flashes) and the maintainer types it once per logon. If the vault needs no password, it
+  window, and the maintainer types it once per logon. Windows does not flash a minimized console for this, so the
+  launcher restores its own window (`ShowWindow` SW_RESTORE) and brings it forward before any prompt; `-Status` says
+  "task running but the worker has not started: check its console" when the task runs with no worker process. A named
+  mutex (`Local\FleetPcWorker`) keeps a second launch from prompting or starting. If the vault needs no password, it
   just starts. `ConvertFrom-SecureString`, an unlock script or a password in the task are rejected by a test.
 
 ## Consequences

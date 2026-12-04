@@ -103,17 +103,127 @@ def test_worker_env_never_idle_exits_even_if_the_profile_sets_it(shell):
         "| ConvertTo-Json -Compress",
     )
     env = json.loads(out)
-    assert (
-        "FLEET_IDLE_EXIT" not in env
-        and "FLEET_STOP_CLAIMING_AFTER" not in env
-        and "OTEL_X" not in env
-    )
+    assert "FLEET_IDLE_EXIT" not in env and "FLEET_STOP_CLAIMING_AFTER" not in env
     assert env["PATH"] == "x"
     assert env["FLEET_RUNNER"] == "pass1" and env["FLEET_WORKER_TOKEN"] == "tok"
     assert (
         env["FLEET_BROKER_URL"] == "https://b.example"
         and env["FLEET_MODEL"] == "qwen3-vl:8b-instruct"
     )
+
+
+@pytest.mark.parametrize("shell", SHELLS)
+def test_worker_env_keeps_worker_id_and_otel_but_strips_the_three_exit_knobs(shell):
+    out = run(
+        shell,
+        "$b = @{ FLEET_WORKER_ID = 'pc-1'; OTEL_EXPORTER_OTLP_ENDPOINT = 'http://x'; "
+        "FLEET_IDLE_EXIT = '1'; FLEET_STOP_CLAIMING_AFTER = '1'; FLEET_MAX_CONSECUTIVE_FAILURES = '9' }; "
+        "Get-PcWorkerEnv -Base $b -BrokerUrl 'https://b.example' -ResultsHost 'r' -Token 't' "
+        "| ConvertTo-Json -Compress",
+    )
+    env = json.loads(out)
+    assert env["FLEET_WORKER_ID"] == "pc-1"
+    assert env["OTEL_EXPORTER_OTLP_ENDPOINT"] == "http://x"
+    for gone in ("FLEET_IDLE_EXIT", "FLEET_STOP_CLAIMING_AFTER", "FLEET_MAX_CONSECUTIVE_FAILURES"):
+        assert gone not in env
+
+
+@pytest.mark.parametrize("shell", SHELLS)
+def test_task_priority_is_normal(shell):
+    root = task_xml(shell, "C:\\fleet\\scripts\\pc-worker.ps1")
+    assert root.findtext("t:Settings/t:Priority", namespaces=NS) == "5"
+
+
+@pytest.mark.parametrize("shell", SHELLS)
+def test_command_line_matcher_sees_python_trampoline_and_uv_but_not_the_scripts(shell):
+    cases = {
+        r"C:\r\worker\.venv\Scripts\python.exe C:\r\worker\.venv\Scripts\fleet-worker.exe --x": True,
+        r"C:\r\worker\.venv\Scripts\fleet-worker.exe --max-consecutive-failures 3": True,
+        r"uv run --directory C:\r\worker --extra pass1 fleet-worker": True,
+        r"python -m fleet_worker.cli": True,
+        r"python -m http.server": False,
+        r"pwsh -File C:\r\scripts\pc-worker.ps1": False,
+        "": False,
+    }
+    for line, want in cases.items():
+        got = run(shell, f"Test-PcWorkerCommandLine -CommandLine '{line}'").strip()
+        assert got == ("True" if want else "False"), line
+
+
+@pytest.mark.parametrize("shell", SHELLS)
+def test_status_text_separates_stuck_task_from_running_worker(shell):
+    def text(state, running):
+        return run(
+            shell, f"Get-PcWorkerStatusText -TaskState '{state}' -WorkerRunning ${running}"
+        ).strip()
+
+    assert "check its console" in text("Running", "false")
+    assert text("Running", "true") == "A worker process is running."
+    assert text("Ready", "false") == "No worker process is running."
+
+
+@pytest.mark.parametrize("shell", SHELLS)
+def test_shell_chooser_avoids_the_store_alias(shell):
+    alias = r"D:\profile\AppData\Local\Microsoft\WindowsApps\pwsh.exe"
+    real = r"C:\Program Files\PowerShell\7\pwsh.exe"
+
+    def pick(cmd, home):
+        return json.loads(
+            run(
+                shell,
+                f"Select-PcWorkerShell -PwshCommand '{cmd}' -PsHomePwsh '{home}' "
+                "-WindowsPowerShell 'C:\\ps51.exe' | ConvertTo-Json -Compress",
+            )
+        )
+
+    assert pick(alias, real)["Path"] == real
+    assert pick(r"C:\tools\pwsh.exe", real)["Path"] == r"C:\tools\pwsh.exe"
+    assert pick("", "")["Path"] == "C:\\ps51.exe"
+    assert pick(alias, "")["Path"] == alias
+    assert pick(alias, real)["Note"]
+
+
+def test_second_instance_gets_no_mutex_and_exits_cleanly():
+    shell = SHELLS[0]
+    name = f"Local\\FleetPcWorkerTest{os.getpid()}"
+    mod = f"Import-Module '{MODULE}' -Force; "
+    holder = subprocess.Popen(
+        [shell, "-NoProfile", "-NonInteractive", "-Command",
+         mod + f"$m = Enter-PcWorkerInstance -Name '{name}'; 'held'; [Console]::Out.Flush(); Start-Sleep 20"],
+        stdout=subprocess.PIPE, text=True,
+    )  # fmt: skip
+    try:
+        assert holder.stdout.readline().strip() == "held"
+        out = run(
+            shell,
+            f"$m = Enter-PcWorkerInstance -Name '{name}'; if ($null -eq $m) {{ 'none' }} else {{ 'got' }}",
+        )
+        assert out.strip() == "none"
+    finally:
+        holder.kill()
+        holder.wait()
+    out = run(
+        shell,
+        f"$m = Enter-PcWorkerInstance -Name '{name}'; if ($null -eq $m) {{ 'none' }} else {{ 'got' }}",
+    )
+    assert out.strip() == "got"
+
+
+def test_launcher_restores_the_window_before_any_prompt_and_guards_single_instance():
+    text = LAUNCHER.read_text(encoding="utf-8")
+    first_prompt = min(
+        text.index("Get-Secret -Name FLEET_WORKER_TOKEN_PC"), text.index("Read-Host")
+    )
+    assert "ShowWindow" in text and text.index("ShowWindow") < first_prompt
+    assert "Enter-PcWorkerInstance" in text and text.index("Enter-PcWorkerInstance") < first_prompt
+    assert "already running" in text
+    assert "--frozen" in text and "--extra pass1 --extra otel" in text
+
+
+def test_autostart_status_and_install_use_the_helpers():
+    text = AUTOSTART.read_text(encoding="utf-8")
+    for needle in ("Test-PcWorkerCommandLine", "Get-PcWorkerStatusText", "Select-PcWorkerShell"):
+        assert needle in text
 
 
 def test_launcher_has_no_idle_exit_flag_and_never_stores_the_vault_password():

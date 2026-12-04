@@ -3,7 +3,8 @@ Starts the PC worker at Windows logon (ADR 0059): a per-user Scheduled Task, no 
   ./scripts/pc-worker-autostart.ps1 -Install     # register (or replace) the task for the current user
   ./scripts/pc-worker-autostart.ps1 -Uninstall   # remove it
   ./scripts/pc-worker-autostart.ps1 -Status      # task state, last run, and whether a worker process is running
-The task opens a minimized console running scripts/pc-worker.ps1. It runs only while you are logged on.
+The task opens a minimized console running scripts/pc-worker.ps1 (it restores its own window if it needs the
+vault password). It runs only while you are logged on, and runs whatever code the main checkout has at logon.
 #>
 param([switch]$Install, [switch]$Uninstall, [switch]$Status)
 $ErrorActionPreference = 'Stop'
@@ -15,8 +16,12 @@ $name = Get-PcWorkerTaskName
 $task = Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue
 
 if ($Install) {
-  $shell = (Get-Command pwsh -ErrorAction SilentlyContinue).Source  # the vault module lives with PowerShell 7
-  if (-not $shell) { $shell = (Get-Command powershell).Source }
+  # The vault module lives with PowerShell 7. Avoid pinning the WindowsApps Store alias; prefer the running pwsh.
+  $homePwsh = if ($PSVersionTable.PSVersion.Major -ge 6) { Join-Path $PSHOME 'pwsh.exe' } else { '' }
+  $choice = Select-PcWorkerShell -PwshCommand "$((Get-Command pwsh -ErrorAction SilentlyContinue).Source)" `
+    -PsHomePwsh $(if ($homePwsh -and (Test-Path $homePwsh)) { $homePwsh } else { '' }) -WindowsPowerShell (Get-Command powershell).Source
+  $shell = $choice.Path
+  Write-Host "Task shell: $shell ($($choice.Note))"
   $user = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
   $xml = New-PcWorkerTaskXml -Shell $shell -ScriptPath (Join-Path $PSScriptRoot 'pc-worker.ps1') -UserId $user
   [void](Register-ScheduledTask -TaskName $name -Xml $xml -Force)
@@ -28,6 +33,6 @@ if ($Install) {
   if (-not $task) { Write-Host "'$name' is not registered."; exit 1 }
   $info = Get-ScheduledTaskInfo -TaskName $name
   Write-Host "'$name': $($task.State); last run $($info.LastRunTime); last result $($info.LastTaskResult)"
-  $running = @(Get-CimInstance Win32_Process -Filter "Name like 'python%'" | Where-Object { $_.CommandLine -like '*fleet_worker*' -or $_.CommandLine -like '*fleet-worker*' })
-  Write-Host ($(if ($running.Count) { 'A worker process is running.' } else { 'No worker process is running.' }))
+  $running = @(Get-CimInstance Win32_Process | Where-Object { Test-PcWorkerCommandLine $_.CommandLine })
+  Write-Host (Get-PcWorkerStatusText -TaskState "$($task.State)" -WorkerRunning ([bool]$running.Count))
 }

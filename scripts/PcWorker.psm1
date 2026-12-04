@@ -5,11 +5,51 @@ Set-StrictMode -Version Latest
 $script:TaskName = 'Fleet PC worker'
 function Get-PcWorkerTaskName { $script:TaskName }
 
+$script:StrippedNames = @('FLEET_IDLE_EXIT', 'FLEET_STOP_CLAIMING_AFTER', 'FLEET_MAX_CONSECUTIVE_FAILURES')
+function Get-PcWorkerStrippedNames { $script:StrippedNames }
+
+function Test-PcWorkerCommandLine {
+    <# True for a worker process's command line: the fleet-worker entry point, whether python, the uv trampoline or uv itself runs it. #>
+    param([AllowNull()][AllowEmptyString()][string]$CommandLine)
+    if (-not $CommandLine) { return $false }
+    ($CommandLine -match 'fleet[-_]worker') -and ($CommandLine -notmatch 'pc-worker(-autostart)?\.ps1')
+}
+
+function Get-PcWorkerStatusText {
+    <# One line for -Status: separates "task running but no worker" (stuck at a prompt) from "worker running". #>
+    param([string]$TaskState, [bool]$WorkerRunning)
+    if ($WorkerRunning) { 'A worker process is running.' }
+    elseif ($TaskState -eq 'Running') { 'The task is running but the worker has not started: check its console window (it may be waiting for the vault password).' }
+    else { 'No worker process is running.' }
+}
+
+function Select-PcWorkerShell {
+    <# The shell the task pins: a real pwsh.exe, never the WindowsApps Store alias (a per-user stub that can fail from a task). #>
+    param([string]$PwshCommand, [string]$PsHomePwsh, [string]$WindowsPowerShell)
+    $isAlias = { param($p) $p -and $p -like '*\WindowsApps\*' }
+    if ($PwshCommand -and -not (& $isAlias $PwshCommand)) { return @{ Path = $PwshCommand; Note = 'pwsh found on PATH' } }
+    if ($PsHomePwsh) { return @{ Path = $PsHomePwsh; Note = 'pwsh from the running PowerShell (the PATH entry was a Store alias or missing)' } }
+    if ($PwshCommand) { return @{ Path = $PwshCommand; Note = 'pwsh Store alias (no real pwsh.exe found)' } }
+    @{ Path = $WindowsPowerShell; Note = 'Windows PowerShell 5.1 (pwsh not found; the vault module may be missing)' }
+}
+
+function Enter-PcWorkerInstance {
+    <# Takes the named mutex; returns it, or $null if another worker holds it. The caller keeps it for the process lifetime. #>
+    param([string]$Name = 'Local\FleetPcWorker')
+    $m = New-Object System.Threading.Mutex($false, $Name)
+    $got = $false
+    try { $got = $m.WaitOne(0) } catch [System.Threading.AbandonedMutexException] { $got = $true }
+    if ($got) { return $m }
+    $m.Dispose()
+    $null
+}
+
 function Get-PcWorkerEnv {
     <#
-    The environment the PC worker runs with: Base minus every FLEET_* and OTEL_* name (a stray FLEET_IDLE_EXIT
-    or FLEET_STOP_CLAIMING_AFTER from the user's profile must not make an always-on worker leave), plus the
-    pass 1 settings. No --idle-exit and no FLEET_IDLE_EXIT: the worker keeps polling (empty polls back off to
+    The environment the PC worker runs with: Base minus FLEET_IDLE_EXIT, FLEET_STOP_CLAIMING_AFTER and
+    FLEET_MAX_CONSECUTIVE_FAILURES (a stray value from the user's profile must not make an always-on worker
+    leave; the launcher sets its own failure cap), plus the pass 1 settings. FLEET_WORKER_ID and OTEL_* are kept
+    (identity.py and the telemetry setup rely on them). No --idle-exit and no FLEET_IDLE_EXIT: the worker keeps polling (empty polls back off to
     60 s, worker/src/fleet_worker/backoff.py) until its window is closed.
     #>
     param(
@@ -23,7 +63,7 @@ function Get-PcWorkerEnv {
     )
     $out = @{}
     foreach ($k in $Base.Keys) {
-        if ($k -notlike 'FLEET_*' -and $k -notlike 'OTEL_*') { $out[$k] = $Base[$k] }
+        if ($k -notin $script:StrippedNames) { $out[$k] = $Base[$k] }
     }
     $out['FLEET_BROKER_URL'] = $BrokerUrl
     $out['FLEET_RESULTS_HOST'] = $ResultsHost
@@ -72,6 +112,7 @@ function New-PcWorkerTaskXml {
   </Principals>
   <Settings>
     <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <Priority>5</Priority>
     <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
     <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
     <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
@@ -89,4 +130,5 @@ function New-PcWorkerTaskXml {
 "@
 }
 
-Export-ModuleMember -Function Get-PcWorkerTaskName, Get-PcWorkerEnv, New-PcWorkerTaskXml
+Export-ModuleMember -Function Get-PcWorkerTaskName, Get-PcWorkerEnv, New-PcWorkerTaskXml, Get-PcWorkerStrippedNames, `
+    Test-PcWorkerCommandLine, Get-PcWorkerStatusText, Select-PcWorkerShell, Enter-PcWorkerInstance

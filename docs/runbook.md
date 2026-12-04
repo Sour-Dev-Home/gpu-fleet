@@ -273,7 +273,9 @@ it (2026-12-03: 0 of 21 jobs ran on it). [ADR 0059](adr/0059-pc-worker-at-logon.
    `FLEET_BROKER_URL` and `FLEET_RESULTS_HOST` as environment variables or vault entries of the same names; `uv` on PATH.
 2. Install: `./scripts/pc-worker-autostart.ps1 -Install` (no admin). Try it now: `Start-ScheduledTask -TaskName 'Fleet PC worker'`.
 3. Check: `./scripts/pc-worker-autostart.ps1 -Status` (task state, last run, worker process), and the minimized console in the
-   taskbar. If the vault is locked, the console asks for its password: open it from the taskbar and type it (once per logon).
+   taskbar. If the vault is locked, the console pops up and asks for its password: type it (once per logon). "Task running but
+   the worker has not started" in `-Status` means it is waiting there. The task runs whatever the main checkout has at logon
+   (`uv run --frozen`), so a branch switch or a pull changes the worker.
 4. Turn off for a session: close the console window. Remove for good: `./scripts/pc-worker-autostart.ps1 -Uninstall`.
 
 **Expected.** The console prints "Fleet PC worker: pass 1" and its JSON log lines; `fleet-progress` shows `pc` taking jobs.

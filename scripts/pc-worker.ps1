@@ -14,6 +14,27 @@ $root = Split-Path -Parent $PSScriptRoot
 Import-Module (Join-Path $PSScriptRoot 'PcWorker.psm1') -Force
 $modelUrl = 'http://127.0.0.1:11434'
 
+# One worker per logon session: a second launch must not touch the vault or the GPU.
+$instance = Enter-PcWorkerInstance
+if (-not $instance) { Write-Host 'A PC worker is already running (already running in another window); not starting a second one.'; exit 0 }
+
+# The task starts this window minimized: a vault password prompt in a minimized window would never be seen, and
+# the worker would silently never start. Restore it and bring it forward before any prompt.
+function Show-ThisConsole {
+  try {
+    if (-not ('FleetConsoleWin' -as [type])) {
+      Add-Type -Namespace '' -Name FleetConsoleWin -MemberDefinition @'
+[System.Runtime.InteropServices.DllImport("kernel32.dll")] public static extern System.IntPtr GetConsoleWindow();
+[System.Runtime.InteropServices.DllImport("user32.dll")] public static extern bool ShowWindow(System.IntPtr h, int cmd);
+[System.Runtime.InteropServices.DllImport("user32.dll")] public static extern bool SetForegroundWindow(System.IntPtr h);
+'@
+    }
+    $h = [FleetConsoleWin]::GetConsoleWindow()
+    if ($h -ne [System.IntPtr]::Zero) { [void][FleetConsoleWin]::ShowWindow($h, 9); [void][FleetConsoleWin]::SetForegroundWindow($h) }  # 9 = SW_RESTORE
+  } catch { }  # best effort: never block the worker on window handling
+}
+Show-ThisConsole
+
 function Read-Setting([string]$Name) {
   $v = [Environment]::GetEnvironmentVariable($Name)
   if (-not $v) { $v = Get-Secret -Name $Name -Vault fleet -AsPlainText -ErrorAction SilentlyContinue }
@@ -37,16 +58,16 @@ try {
     Start-Sleep -Seconds 5
   }
 
-  foreach ($k in @(Get-ChildItem Env: | Where-Object { $_.Name -like 'FLEET_*' -or $_.Name -like 'OTEL_*' })) { Remove-Item "Env:$($k.Name)" }
+  foreach ($k in @(Get-ChildItem Env: | Where-Object { $_.Name -in (Get-PcWorkerStrippedNames) })) { Remove-Item "Env:$($k.Name)" }
   foreach ($k in $new.Keys) { Set-Item "Env:$k" $new[$k] }
   New-Item -ItemType Directory -Force -Path $env:FLEET_RESULTS_DIR | Out-Null
   Write-Host "Fleet PC worker: pass 1, model $Model. Close this window to stop it."
-  & uv run --directory (Join-Path $root 'worker') --extra pass1 fleet-worker --max-consecutive-failures 3
+  & uv run --frozen --directory (Join-Path $root 'worker') --extra pass1 --extra otel fleet-worker --max-consecutive-failures 3
   $code = $LASTEXITCODE
   Write-Host "The worker stopped (status $code)."
 } catch {
   Write-Host "Fleet PC worker did not start: $($_.Exception.Message)" -ForegroundColor Red
 } finally {
-  foreach ($k in @(Get-ChildItem Env: | Where-Object { $_.Name -like 'FLEET_*' })) { Remove-Item "Env:$($k.Name)" -ErrorAction SilentlyContinue }
+  foreach ($k in @(Get-ChildItem Env: | Where-Object { $_.Name -like 'FLEET_*' -and $_.Name -ne 'FLEET_WORKER_ID' })) { Remove-Item "Env:$($k.Name)" -ErrorAction SilentlyContinue }
 }
 Read-Host 'Press Enter to close'
