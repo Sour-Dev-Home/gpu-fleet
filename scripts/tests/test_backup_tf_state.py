@@ -29,6 +29,18 @@ import os, sys
 a = sys.argv[1:]
 if os.environ.get("FAKE_TF_FAIL"):
     sys.stderr.write("boom\n"); sys.exit(1)
+if os.environ.get("FAKE_TF_LOG"):
+    open(os.environ["FAKE_TF_LOG"], "a").write(a[0] + "\n" + os.getcwd() + "\n")
+if os.environ.get("FAKE_TF_SLOW"):
+    import time
+    open(os.environ["FAKE_TF_SLOW"], "w").write(str(os.getpid()))
+    for _ in range(300):
+        try:  # a terraform that keeps running even when nobody reads its output
+            sys.stdout.buffer.write(b"x" * 65536); sys.stdout.buffer.flush()
+        except OSError:
+            pass
+        time.sleep(0.1)
+    sys.exit(0)
 if a[1:] == ["state", "pull"]:
     sys.stdout.buffer.write(open(os.environ["FAKE_STATE_FILE"], "rb").read())
 elif a[1] == "state" and a[2] == "push":
@@ -44,6 +56,9 @@ if "-d" in a:
     open(out, "wb").write(base64.b64decode(body))
 else:
     r = a[a.index("-r") + 1]
+    if os.environ.get("FAKE_AGE_EARLY"):
+        open(out, "wb").write(b"partial")
+        sys.exit(1)
     data = sys.stdin.buffer.read()
     open(out, "wb").write(b"AGE:" + r.encode() + b":" + base64.b64encode(data))
     if os.environ.get("FAKE_AGE_FAIL"):
@@ -238,3 +253,100 @@ def test_a_failed_terraform_leaves_no_file(shell, tools, tmp_path):
     proc = backup(shell, tools, tmp_path, dest, FAKE_TF_FAIL="1")
     assert proc.returncode != 0
     assert list(dest.glob("*")) == []
+
+
+def run_from(shell, tools, tmp_path, launch, work, args, **env):
+    """Start the shell in `launch`, then Set-Location to `work` before calling the script."""
+    temp = tmp_path / "temp"
+    temp.mkdir(exist_ok=True)
+    return subprocess.run(
+        [
+            shell,
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            f"Set-Location '{work}'; & '{SCRIPT}' {args} -Terraform '{tools['tf']}' -Age '{tools['age']}'; exit $LASTEXITCODE",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+        cwd=launch,
+        env={
+            **{k: v for k, v in os.environ.items() if k.upper() != "PSMODULEPATH"},
+            "TEMP": str(temp),
+            "TMP": str(temp),
+            "FAKE_STATE_FILE": str(tools["state"]),
+            "FLEET_STATE_BACKUP_DIR": "",
+            **env,
+        },
+    )
+
+
+def test_relative_paths_follow_set_location_not_the_launch_folder(shell, tools, tmp_path):
+    launch, work = tmp_path / "launch", tmp_path / "work"
+    (launch / "infra" / "x").mkdir(parents=True)
+    (work / "infra" / "x").mkdir(parents=True)
+    log = tmp_path / "tf.log"
+    proc = run_from(
+        shell,
+        tools,
+        tmp_path,
+        launch,
+        work,
+        "-OutDir '../outside' -Stacks 'infra/x'",
+        FAKE_TF_LOG=str(log),
+    )
+    assert proc.returncode == 0, proc.stderr
+    chdir, cwd = log.read_text().splitlines()[:2]
+    assert os.path.normcase(chdir) == os.path.normcase(f"-chdir={work / 'infra' / 'x'}")
+    assert os.path.normcase(cwd) == os.path.normcase(str(work))
+    assert len(list((tmp_path / "outside").glob("x-*.tfstate.age"))) == 1
+
+
+def test_restore_resolves_relative_paths_against_set_location(shell, tools, tmp_path):
+    launch, work = tmp_path / "launch", tmp_path / "work"
+    launch.mkdir()
+    (work / "infra" / "x").mkdir(parents=True)
+    (work / "s.age").write_bytes(b"AGE:r:" + base64.b64encode(STATE))
+    (work / "key.txt").write_text("k")
+    log, pushed = tmp_path / "tf.log", tmp_path / "pushed"
+    proc = run_from(
+        shell,
+        tools,
+        tmp_path,
+        launch,
+        work,
+        "-Restore -File 's.age' -Stack 'infra/x' -Identity 'key.txt'",
+        FAKE_TF_LOG=str(log),
+        FAKE_PUSH_OUT=str(pushed),
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert os.path.normcase(log.read_text().splitlines()[0]) == os.path.normcase(
+        f"-chdir={work / 'infra' / 'x'}"
+    )
+    assert pushed.read_bytes() == STATE
+
+
+def test_an_early_age_exit_kills_terraform_and_leaves_no_file(shell, tools, tmp_path):
+    import time
+
+    dest, pidfile = tmp_path / "out", tmp_path / "tf.pid"
+    t0 = time.time()
+    proc = backup(
+        shell,
+        tools,
+        tmp_path,
+        dest,
+        stacks="'infra/x'",
+        FAKE_AGE_EARLY="1",
+        FAKE_TF_SLOW=str(pidfile),
+    )
+    assert proc.returncode != 0
+    assert time.time() - t0 < 25
+    assert list(dest.glob("*")) == []
+    time.sleep(1)
+    pid = pidfile.read_text().strip()
+    alive = subprocess.run(
+        ["tasklist", "/FI", f"PID eq {pid}"], check=False, capture_output=True, text=True
+    ).stdout
+    assert pid not in alive.split(), "terraform stand-in still running"

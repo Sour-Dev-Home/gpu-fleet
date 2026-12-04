@@ -274,10 +274,15 @@ so a lost file costs an hour, not data.
 
 **Restore (a last resort; drill it on a scratch backend first).** The script decrypts to a temp file outside any git
 working tree, runs `terraform state push`, and deletes the temp file. Bytes are copied raw, so non-ASCII values survive.
-1. Drill: copy the stack folder to a scratch folder outside the repo, or in a throwaway copy run
-   `terraform -chdir=<copy> init -reconfigure -backend-config="bucket=<a scratch bucket>" -backend-config="key=scratch.tfstate"`
-   (or `init -backend=false`, which makes `state push` write a local `terraform.tfstate` in that copy). Confirm
-   `terraform -chdir=<copy> state list` is empty or scratch, never the live state.
+1. Drill, in a scratch copy that cannot reach the live backend. Make a scratch folder outside the repo with
+   `<scratch>/infra/<stack>` and `<scratch>/infra/modules`: copy the stack's `.tf` files and `.terraform.lock.hcl`
+   but **not** its `.terraform/` folder (it still points at the live S3 backend), and copy `infra/modules/`
+   alongside (stacks such as `infra/aws/fleet` use `../modules/private-bucket`, so a lone copy will not init).
+   In the copy, delete the `backend "s3" { ... }` block (a local backend is then the default), then
+   `terraform -chdir=<copy> init`. (Alternative: keep the block and run `init -reconfigure -backend-config="bucket=<a
+   scratch bucket>" -backend-config="key=scratch.tfstate"`. Do not use `init -backend=false`: it keeps the saved
+   backend and does not write local state while a `backend` block remains.) **Gate: `terraform -chdir=<copy> state list`
+   must be empty before the push.** If it lists anything, stop: you are not on a scratch backend. Never the live backend.
 2. `./scripts/backup-tf-state.ps1 -Restore -File <file>.tfstate.age -Stack <the copy> -Identity <your age key file>`.
    Then `terraform -chdir=<copy> state list` should list the stack's resources.
 3. **Never push to the live backend unless the live state is lost.** `state push` overwrites it, and Terraform refuses

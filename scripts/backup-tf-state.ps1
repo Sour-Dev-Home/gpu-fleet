@@ -36,8 +36,14 @@ param(
 $ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 
+# .NET and child processes resolve relative paths against the process's launch folder, not PowerShell's
+# Set-Location. Resolve every path parameter against PowerShell's location up front.
+function Resolve-Here([string]$Path) {
+  $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path)
+}
+
 function Assert-OutsideRepo([string]$Path, [string]$What) {
-  $target = [System.IO.Path]::GetFullPath($Path).TrimEnd('\', '/')
+  $target = (Resolve-Here $Path).TrimEnd('\', '/')
   $root = $repo.TrimEnd('\', '/')
   $cmp = if ($IsLinux -or $IsMacOS) { 'Ordinal' } else { 'OrdinalIgnoreCase' }
   $sep = [System.IO.Path]::DirectorySeparatorChar
@@ -67,6 +73,7 @@ function Start-Native([string]$Exe, [string]$ArgString, [bool]$RedirIn, [bool]$R
   $psi = New-Object System.Diagnostics.ProcessStartInfo
   $psi.FileName = $cmd.Source
   $psi.Arguments = $ArgString
+  $psi.WorkingDirectory = (Get-Location).ProviderPath
   $psi.UseShellExecute = $false
   $psi.RedirectStandardInput = $RedirIn
   $psi.RedirectStandardOutput = $RedirOut
@@ -84,6 +91,7 @@ function Copy-Bytes($From, $To) {
 
 if ($Restore) {
   if (-not $File -or -not $Stack -or -not $Identity) { throw '-Restore needs -File, -Stack and -Identity.' }
+  $File = Resolve-Here $File; $Stack = Resolve-Here $Stack; $Identity = Resolve-Here $Identity
   $tempDir = Assert-OutsideRepo ([System.IO.Path]::GetTempPath()) 'the temp folder'
   $tmp = Join-Path $tempDir ('fleet-state-restore-' + [guid]::NewGuid().ToString('N') + '.tfstate')
   try {
@@ -125,9 +133,9 @@ foreach ($stack in $Stacks) {
   $name = ($parts -join '-') -replace '[^A-Za-z0-9._-]', '_'
   if ($name -eq '') { throw "cannot name a backup for stack '$stack'" }
   $file = Join-Path $target "$name-$stamp.tfstate.age"
-  $tf = $null; $ag = $null
+  $tf = $null; $ag = $null; $ok = $false
   try {
-    $tf = Start-Native $Terraform ("`"-chdir=$stack`" state pull") $false $true
+    $tf = Start-Native $Terraform ("`"-chdir=$(Resolve-Here $stack)`" state pull") $false $true
     $ag = Start-Native $Age ("-r $Recipient -o $(Quote $file)") $true $false
     $bytes = Copy-Bytes $tf.StandardOutput.BaseStream $ag.StandardInput.BaseStream
     $ag.StandardInput.Close()
@@ -138,9 +146,17 @@ foreach ($stack in $Stacks) {
     if (-not (Test-Path -LiteralPath $file) -or (Get-Item -LiteralPath $file).Length -eq 0) {
       throw "No encrypted file was produced for $stack."
     }
-  } catch {
-    Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue
-    throw
+    $ok = $true
+  } finally {
+    # Also runs on Ctrl+C and early age exits: stop any child still alive (with its children: the stand-ins and
+    # terraform wrappers are .cmd/launcher processes) and never leave a partial file.
+    foreach ($p in @($tf, $ag)) {
+      if ($p -and -not $p.HasExited) {
+        & taskkill.exe /PID $p.Id /T /F *> $null
+        try { $p.Kill() } catch { }
+      }
+    }
+    if (-not $ok) { Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue }
   }
   $info = Get-Item -LiteralPath $file
   $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $file).Hash.ToLower()
