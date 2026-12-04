@@ -26,7 +26,7 @@ def silent_runs(shots: list[int], starts: dict[int, float], lo: float, hi: float
             segs.append({"shots": [s], "from": a, "to": b})
     runs: list[dict] = []
     for g in segs:
-        if runs and g["to"] - g["from"] < shot_min:
+        if runs and round(g["to"] - g["from"], 6) < shot_min:
             runs[-1] = {
                 "shots": runs[-1]["shots"] + g["shots"],
                 "from": runs[-1]["from"],
@@ -34,7 +34,7 @@ def silent_runs(shots: list[int], starts: dict[int, float], lo: float, hi: float
             }
         else:
             runs.append(g)
-    if len(runs) > 1 and runs[0]["to"] - runs[0]["from"] < shot_min:
+    if len(runs) > 1 and round(runs[0]["to"] - runs[0]["from"], 6) < shot_min:
         first = runs.pop(0)
         runs[0] = {
             "shots": first["shots"] + runs[0]["shots"],
@@ -81,7 +81,7 @@ def build_skeleton(kind: str, start: float, end: float, lines: list[dict], unpla
     else:
         entries.append({"id": "card", "type": "card", "shots": [], "_when": -math.inf})
         entries.append({"id": "recap", "type": "recap", "shots": [], "_when": math.inf})
-    if first_onset - start >= smin:
+    if round(first_onset - start, 6) >= smin:
         for run in silent_runs(
             j["summary"]["shots"], starts, start, first_onset, shmin, running=True
         ):
@@ -98,7 +98,7 @@ def build_skeleton(kind: str, start: float, end: float, lines: list[dict], unpla
         else:
             lo, hi = x["end"], (nxt["t"] if nxt else end)
             estimated = kind == "evt"
-        long = hi - lo >= smin
+        long = round(hi - lo, 6) >= smin
         if kind == "evt":
             stays = [s for s in owned if not long or starts[s] < lo]
             if stays or k in choices:

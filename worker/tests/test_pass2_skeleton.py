@@ -10,7 +10,7 @@ GOLDEN = sorted(
 
 
 def test_the_golden_files_are_there():
-    assert len(GOLDEN) == 9
+    assert len(GOLDEN) == 13
 
 
 @pytest.mark.parametrize("path", GOLDEN, ids=lambda p: p.stem)
