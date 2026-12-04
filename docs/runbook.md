@@ -868,9 +868,10 @@ description on this machine. Everything below writes only into the footage folde
 1. Export the borders (movies included): `fleet-review export --data <footage folder>`.
 2. Cut the shots, then run pass 1 (the section above).
 3. `fleet-pass2 bible` writes the chapter's story bible draft; confirm it on the bible page.
-4. Mark choices on the choices page, then `fleet-pass2 run` (it writes `<scene>\pass2.json`; reruns use the cache).
+4. Mark choices on the choices page, then `fleet-pass2 run` (it writes `<scene>/pass2.json`; reruns use the cache).
 5. Open the pass 2 page: confirm the texts per scene, confirm importance on the reference scenes, give verdicts on
    the sample.
 6. Export again. A scene gets `scene-card.json` only when its texts are reviewed on the current `pass2.json`, its
-   importance is set, and no entry is marked wrong; otherwise the export prints
+   importance is confirmed (required for a reference scene or while the model's agreement is not yet trusted;
+   otherwise the model's importance is used), and no entry is marked wrong; otherwise the export prints
    `<scene>: scene card refused: <reason>` and writes nothing. A rerun of pass 2 makes earlier reviews stale.

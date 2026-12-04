@@ -288,6 +288,121 @@ def test_export_writes_scene_card_v2_only_from_reviewed_state(data, store):
     assert box["importance"] == "essential" and "shots" not in box and "model" not in card
 
 
+def _reviewed_scene(data, store, texts=True, importance=None, sha=None):
+    from fleet_review import pass2review as pr
+    from test_pass2review import DOC
+
+    d = data / "ch1-s002"
+    d.mkdir(exist_ok=True)
+    (d / "pass2.json").write_text(json.dumps(DOC), encoding="utf-8")
+    based = sha or pr.load_v2(d)[1]
+    if texts:
+        store.add("ch1-s002", pr.TEXTS, "confirm", {"entries": _texts()}, based_on=based)
+    if importance:
+        store.add("ch1-s002", pr.IMPORTANCE_T, "set", importance, based_on=based)
+    return d
+
+
+CONFIRMED = {
+    "model": "m:1",
+    "prompt_version": "pass2-v2",
+    "entries": {"box:demo_002:3": {"model": "detail", "confirmed": "essential"}},
+}
+
+
+def _trust_model(data, store, refs=("ch1-s001",)):
+    from test_pass2review import row
+
+    (data / "review").mkdir(exist_ok=True)
+    (data / "review" / "reference-scenes.json").write_text(
+        json.dumps({"scenes": list(refs)}), encoding="utf-8"
+    )
+    ents = {f"e{i}": ("essential", "essential") for i in range(18)}
+    ents |= {f"d{i}": ("detail", "detail") for i in range(42)}
+    store.add("ch1-s001", "pass2.importance", "set", row("m:1", "pass2-v2", ents), based_on="x")
+
+
+def test_export_refuses_an_unconfirmed_importance_for_an_untrusted_model(data, store, capsys):
+    d = _reviewed_scene(data, store)
+    assert cli.main(["export", "--data", str(data)]) == 0
+    assert not (d / "scene-card.json").exists()
+    assert "ch1-s002: scene card refused: importance not confirmed" in capsys.readouterr().out
+
+
+def test_export_uses_the_model_importance_when_trusted_and_not_a_reference_scene(data, store):
+    d = _reviewed_scene(data, store)
+    _trust_model(data, store)
+    assert cli.main(["export", "--data", str(data)]) == 0
+    card = json.loads((d / "scene-card.json").read_text(encoding="utf-8"))
+    assert card["entries"][1]["importance"] == "detail"
+
+
+def test_export_refuses_an_unconfirmed_reference_scene_even_when_trusted(data, store, capsys):
+    d = _reviewed_scene(data, store)
+    _trust_model(data, store, refs=("ch1-s001", "ch1-s002"))
+    assert cli.main(["export", "--data", str(data)]) == 0
+    assert not (d / "scene-card.json").exists()
+    assert "scene card refused: importance not confirmed" in capsys.readouterr().out
+
+
+def test_export_ignores_texts_reviewed_on_an_older_pass2_json(data, store):
+    d = _reviewed_scene(data, store, importance=CONFIRMED, sha="old-sha")
+    assert cli.main(["export", "--data", str(data)]) == 0
+    assert not (d / "scene-card.json").exists()
+
+
+def test_export_never_uses_a_stale_importance_correction(data, store, capsys):
+    from fleet_review import pass2review as pr
+
+    d = _reviewed_scene(data, store)
+    store.add("ch1-s002", pr.IMPORTANCE_T, "set", CONFIRMED, based_on="old-sha")
+    assert cli.main(["export", "--data", str(data)]) == 0
+    assert not (d / "scene-card.json").exists()  # untrusted: the stale confirmation does not count
+    assert "importance not confirmed" in capsys.readouterr().out
+    _trust_model(data, store)
+    assert cli.main(["export", "--data", str(data)]) == 0
+    card = json.loads((d / "scene-card.json").read_text(encoding="utf-8"))
+    assert card["entries"][1]["importance"] == "detail"  # the model's, not the stale "essential"
+
+
+def test_export_refuses_texts_that_miss_an_entry(data, store, capsys):
+    from fleet_review import pass2review as pr
+
+    d = _reviewed_scene(data, store, texts=False, importance=CONFIRMED)
+    _, sha = pr.load_v2(d)
+    store.add("ch1-s002", pr.TEXTS, "confirm", {"entries": _texts()[:1]}, based_on=sha)
+    assert cli.main(["export", "--data", str(data)]) == 0
+    assert not (d / "scene-card.json").exists()
+    assert (
+        "scene card refused: the reviewed texts do not cover every entry" in capsys.readouterr().out
+    )
+
+
+@pytest.mark.parametrize(
+    "which, value",
+    [
+        ("texts", {"entries": "x"}),
+        ("texts", {"entries": [{"id": "orientation"}, {"id": "box:demo_002:3"}]}),
+        ("importance", {"entries": "x"}),
+        ("importance", {"entries": {"box:demo_002:3": "essential"}}),
+    ],
+)
+def test_export_malformed_corrections_are_a_message_not_a_traceback(
+    data, store, capsys, which, value
+):
+    from fleet_review import pass2review as pr
+
+    d = _reviewed_scene(data, store, texts=False)
+    _, sha = pr.load_v2(d)
+    texts = value if which == "texts" else {"entries": _texts()}
+    store.add("ch1-s002", pr.TEXTS, "confirm", texts, based_on=sha)
+    if which == "importance":
+        store.add("ch1-s002", pr.IMPORTANCE_T, "set", value, based_on=sha)
+    assert cli.main(["export", "--data", str(data)]) == 0
+    assert not (d / "scene-card.json").exists()
+    assert "ch1-s002: scene card refused: " in capsys.readouterr().out
+
+
 def test_export_refuses_a_card_with_a_wrong_verdict(data, store, capsys):
     from fleet_review import pass2review as pr
     from test_pass2review import DOC

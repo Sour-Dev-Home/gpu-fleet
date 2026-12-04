@@ -34,13 +34,17 @@ def scene_card(
     importance: dict | None,
     verdicts: dict | None,
     cfg: dict | None = None,
+    need_confirmed: bool = False,
 ) -> dict | str:
     """The mod's export from reviewed state only: texts reviewed on this pass2.json; every box/silent importance set
-    (the confirmed value wins); no entry marked wrong; the result passes pass 2's own checks with draft=False."""
+    (the confirmed value wins; need_confirmed demands a current confirmation); no entry marked wrong; the result
+    passes pass 2's own checks with draft=False."""
     if texts is None:
         return NOT_REVIEWED
     if verdicts and "wrong" in verdicts["entries"].values():
         return "an entry is marked wrong"
+    if need_confirmed and importance is None:
+        return "importance not confirmed"
     by = {e["id"]: e for e in texts["entries"]}
     confirmed = {i: x["confirmed"] for i, x in (importance or {"entries": {}})["entries"].items()}
     entries = []
@@ -88,9 +92,17 @@ def _scene_card_for(data: Path, name: str, store: Store) -> dict | str:
             return NOT_REVIEWED  # no v2 file (v1 drafts are never reshaped)
         doc, sha = loaded
         cfg = listen.load_config(data)
+        refs = pass2review.reference_scenes(data)
         got = [pass2review.effective_on(store, name, t, sha)[0] for t in (pass2review.TEXTS, pass2review.IMPORTANCE_T, pass2review.VERDICT_T)]  # fmt: skip
         texts, importance, verdicts = (c.value if c is not None else None for c in got)
-        return scene_card(doc, texts, importance, verdicts, cfg)
+        # the same rule as the queue's "importance unconfirmed": a reference scene, or a model not yet trusted
+        trusted = (
+            pass2review.agreement_by_model(store, refs)
+            .get((doc["model"], doc["prompt_version"]), pass2review.agreement([]))
+            .trusted
+        )
+        need = name in refs or not trusted
+        return scene_card(doc, texts, importance, verdicts, cfg, need_confirmed=need)
     except (pass2review.Unreadable, SourceError) as e:
         return str(e)
     except (KeyError, TypeError, ValueError, AttributeError):
