@@ -16,7 +16,8 @@ so) and the Cloud Monitoring alerts covered only 4xx floods and kill switch IAM 
   `enable_cloudsql_cpu_alert = false` drops it).
 - **Kill switch interaction.** The uptime check is authenticated (OIDC token of Google's monitoring service agent, which
   is granted `roles/run.invoker` on the broker) and accepts only 2xx. `/health` always answers 204, so any non-2xx is
-  real, including a removal of `allUsers` by hand. The kill switch removes only `allUsers`, so it does not page as an
+  real: an outage, or the agent's own binding removed. Since the check signs as the agent, removing `allUsers` (by the
+  kill switch or by hand) does not fail it; the IAM-change alert covers that. So the kill switch does not page as an
   outage; it announces itself (budget email or flood 4xx email, and the IAM-change email).
 - **Grafana** (`observability/grafana/alerts.yaml`): an email contact point and default policy whose address is
   `${FLEET_ALERT_EMAIL}`, read from the environment, in `alerts-email.yaml`, mounted only by `compose.obs.email.yaml`
@@ -41,7 +42,7 @@ its email only sends where one is configured. Nothing was applied; the first app
 | Chosen | Rejected | What we give up | Revisit when |
 |---|---|---|---|
 | One email channel for all Cloud alerts | Separate channel per severity | No paging tiers; a CPU warning looks like an outage | A second person or phone paging exists |
-| Authenticated uptime check, 2xx only; Google's monitoring agent may invoke the broker | Accept 403 as alive | A small IAM widening: one more invoker on the broker (the broker still checks its bearer token everywhere but `/health`). The agent identity is [NEEDS VERIFICATION] until the first apply | Google documents a different agent, or the check needs no invoker |
+| Authenticated uptime check, 2xx only; Google's monitoring agent may invoke the broker | Accept 403 as alive | A small IAM widening: one more invoker on the broker (the broker still checks its bearer token everywhere but `/health`). The agent is `service-<n>@gcp-sa-monitoring-notification` (source: Tenable TRA-2026-05, read 2026-12-03; [NEEDS VERIFICATION] until the first apply). Anyone allowed to create uptime checks in the project can reach the broker as that agent; only `/health` skips the bearer token, so the impact is low | Google documents a different agent, or the check needs no invoker |
 | Email contact point in an opt-in file | Always mounted with `${FLEET_ALERT_EMAIL:-}` | Local email needs a second `-f` flag | Grafana tolerates an empty address |
 | Grafana Cloud contact point by hand | Terraform grafana provider with an alerting-write token | Not reproducible from the repo | More than one contact point or a team |
 | 5xx from Cloud Run metrics | New broker counter | Only Cloud Run-visible errors, no per-route split | We want 5xx by route |

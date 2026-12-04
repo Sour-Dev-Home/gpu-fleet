@@ -5,8 +5,8 @@
 #
 # UPTIME CHECK: authenticated (OIDC token of Google's monitoring service agent, which is granted run.invoker on the
 # broker below) and accepts only 2xx. /health always answers 204 (broker app.py), so ANY non-2xx is real: an outage,
-# or allUsers removed (kill switch or by hand), which would otherwise hide behind a tolerated 403. The kill switch
-# removes only allUsers, so the agent's own binding survives it; the switch has its own emails (budget, IAM change).
+# or the agent's own invoker binding removed. Because the check signs as the agent, removing allUsers (kill switch or
+# by hand) does NOT fail it; that is the IAM-change alert's job. The switch has its own emails (budget, IAM change).
 
 locals {
   broker_host = var.broker_image == null ? null : trimprefix(google_cloud_run_v2_service.broker[0].uri, "https://")
@@ -27,6 +27,10 @@ resource "google_cloud_run_v2_service_iam_member" "uptime_invokes_broker" {
   location = google_cloud_run_v2_service.broker[0].location
   role     = "roles/run.invoker"
   member   = local.uptime_agent
+
+  # The agent exists only once the project has a notification channel (see killswitch.tf), so a fresh project's
+  # first apply must create that channel before this grant.
+  depends_on = [google_monitoring_notification_channel.flood]
 }
 
 resource "google_monitoring_uptime_check_config" "broker_health" {

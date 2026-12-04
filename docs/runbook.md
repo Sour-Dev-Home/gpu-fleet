@@ -357,7 +357,8 @@ All alerts email the maintainer (ADR 0061). Cloud alerts use `TF_VAR_alert_email
 **Kill switch vs outage.** The uptime check is authenticated and accepts only 2xx, and the kill switch removes only
 `allUsers`, so a fired switch sends no outage email. A budget-triggered kill sends the budget email and the IAM-change
 email; a flood-triggered one sends the 4xx email and the IAM-change email. An outage email means a timeout, a 5xx, or a
-403 (public access or the monitoring agent's invoker binding removed by hand).
+403 (the monitoring agent's own invoker binding removed). Removing public access (`allUsers`) does not fail the check,
+since it signs as the agent; the IAM-change alert reports that instead.
 
 **One-time setup (console, not Terraform).** Grafana Cloud: Alerting, Contact points, add an Email contact point, then
 Notification policies, set it as the default. Reason: provisioning it by API needs an alerting-write token (ADR 0061).
