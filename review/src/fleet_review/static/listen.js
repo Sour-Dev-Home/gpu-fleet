@@ -28,6 +28,7 @@ async function listenRoom() {
   const emit = (name, ...args) => listeners[name].forEach(f => f(...args));
   const synth = window.speechSynthesis || null;
   const firstOpen = data.lines.length ? Math.min(...data.lines.map(l => l.t)) - data.start : Infinity;
+  const RESYNC_BACKOFF = 0.001; // seconds
   let events = [], last = 0, resync = true, waiting = null, heldForGap = null, passDone = false;
   let queue = [], cur = null, audio = null, voices = [], voice = null, rate = 1;
   const named = new Set(), measured = [], samples = [], padDown = new Map();
@@ -240,15 +241,21 @@ async function listenRoom() {
     }
   }
 
-  video.addEventListener("seeking", () => { resync = true; });
+  // One resync per seek. A seek moves currentTime at once but its "seeking" event comes later, so a tick in between
+  // must not fire every event the jump skipped: it resyncs on video.seeking, and the late event is then ignored
+  // (until "seeked"), or it would resync a second time after playback had moved on and drop events at the target.
+  let seekSeen = false;
+  video.addEventListener("seeking", () => { if (!seekSeen) resync = true; });
+  video.addEventListener("seeked", () => { seekSeen = false; });
   video.addEventListener("ended", () => { passDone = true; emit("pass"); });
   function tick() {
     const now = clip();
-    // a seek moves currentTime at once but its "seeking" event comes later: a tick in between must not fire every
-    // event the jump skipped
     if (resync || video.seeking) {
+      if (video.seeking) seekSeen = true;
       resync = false;
-      last = now - 0.001; // an event exactly at the new time still fires
+      // back off 1 ms so an event exactly at the new time still fires; enough, as events lead by 0.3 s and a tick is
+      // ~16 ms, so no event sits within 1 ms of a time that another event or tick already passed
+      last = now - RESYNC_BACKOFF;
       if (now < firstOpen) named.clear();
       if (now < 0.2) { measured.length = 0; passDone = false; }
     } else if (!video.paused && now > last) {

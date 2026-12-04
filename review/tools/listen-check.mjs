@@ -211,6 +211,30 @@ try {
         JSON.stringify(s[0]));
   check("[movie] gap text plays at its at (6.2 s)", s.some(x => x.text === gap1.brief && Math.abs(x.at - gap1.at) < 0.3),
         JSON.stringify(s));
+  // the seek race, forced: the room's tick sees video.seeking (tick A), then the "seeking" event arrives late, after
+  // playback has moved delta past the target (tick B). The summary at 0 must still be said, once per seek. Headless
+  // Edge cannot be made to interleave these on demand, so the clock and the seeking flag are faked on the element.
+  for (const delta of [0.01, 0.05, 0.12]) {
+    await b.js(`(async () => {
+      const v = ${V}, frames = () => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+      let T = 3, S = false;
+      Object.defineProperty(v, "currentTime", { configurable: true, get: () => T });
+      Object.defineProperty(v, "paused", { configurable: true, get: () => false });
+      Object.defineProperty(v, "seeking", { configurable: true, get: () => S });
+      await frames();
+      window.ListenRoom.cut(ListenPlan.ALL);        // nothing already speaking may hold the summary back
+      window.__said.length = 0;
+      T = 0; S = true; await frames();             // tick A: a seek to 0 is in flight
+      S = false; T = ${delta};                      // the seek is done and playback has moved on
+      v.dispatchEvent(new Event("seeking"));        // ...and only now does the event arrive
+      v.dispatchEvent(new Event("seeked"));
+      await frames();                               // tick B
+      for (const k of ["currentTime", "paused", "seeking"]) delete v[k];
+      return 0; })()`);
+    const sd = await said();
+    check(`[movie, seek race] a seek to 0 still says the summary (playback ${delta} s past the target)`,
+          sd.filter(x => x.text === movie.summary.brief).length === 1, JSON.stringify(sd));
+  }
   await setSwitch("movie_pause_for_overflow", true);
   await playFrom(5.8);
   check("[movie, pause for overflow] the movie holds at the gap's end while the brief runs over",
