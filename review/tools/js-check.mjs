@@ -432,3 +432,76 @@ test("speaker names: voiced once per speaker per scene, unvoiced on a change, ev
   assert.deepStrictEqual(run(["A", "B", "A"], true, { voiced_name_every_box: true }), ["A", "B", "A"]);
   assert.deepStrictEqual(run(["A", "A", "B", "A"], false, { voiced_name_every_box: true }), ["A", "A", "B", "A"]);
 });
+
+// typed entries (spec 2026-12-04 section 9; ADR 0066): the room speaks pass2-v2 entries by importance
+const ROOM = { kind: "evt", clip_start: 0, start: 0, end: 15,
+  lines: [{ event: "demo_002", order: 3, t: 2, end: 4 }, { event: "demo_002", order: 4, t: 11, end: 13 }] };
+const TYPED = [
+  { id: "orientation", seq: 1, type: "orientation", importance: "essential", brief: "Morning.", full: "Morning in a square.", shots: [1] },
+  { id: "box:demo_002:3", seq: 2, type: "box", importance: "essential", key: "demo_002:3", brief: "A satchel.", full: "A satchel on the cobbles.", shots: [2] },
+  { id: "silent:1", seq: 3, type: "silent", importance: "detail", after: "demo_002:3", offset: 0, room: 2.5, brief: "Pigeons.", full: "Pigeons circle.", shots: [3] },
+];
+const SWT = { verbosity: "essential", essential_plays_held: true, summary_when: "before line 1" };
+
+test("typed: the orientation plays before the first voice, at the scene start", () => {
+  const ev = plain(LP.scheduleTyped(ROOM, TYPED, SWT));
+  assert.deepStrictEqual(ev.find(e => e.key === "orientation"), { at: 0, kind: "summary", key: "orientation" });
+});
+
+test("typed: the orientation honours summary_delay_s, never past line 1, and the video holds for it", () => {
+  const sw = { ...SW_DEFAULT, verbosity: "essential" };
+  assert.equal(sw.summary_when, "before line 1");
+  assert.equal(plain(LP.scheduleTyped(ROOM, TYPED, sw)).find(e => e.key === "orientation").at, 0.5);
+  const early = { ...ROOM, lines: [{ event: "demo_002", order: 3, t: 0.2, end: 1 }] };
+  assert.equal(plain(LP.scheduleTyped(early, TYPED, sw)).find(e => e.key === "orientation").at, 0.2);
+  const said = [];
+  const entries = LP.entriesFromTyped(TYPED);
+  const q = { sw, entries, byKey: new Map(), named: new Set(), say: (...a) => said.push(a), cut() {} };
+  LP.speechOf({ at: 0.5, kind: "summary", key: "orientation" }, { ...q, byKey: new Map(ROOM.lines.map(l => [LP.keyOf(l), l])) });
+  assert.deepStrictEqual(plain(said), [["Morning.", "summary", "orientation", true]]);
+});
+
+test("typed: an essential box plays held at its voice end; a detail silent only cues at verbosity essential", () => {
+  const ev = plain(LP.scheduleTyped(ROOM, TYPED, SWT));
+  assert.deepStrictEqual(ev.find(e => e.key === "box:demo_002:3"), { at: 4, kind: "describe", key: "box:demo_002:3", cue: true });
+  assert.equal(LP.audible(TYPED[2], SWT), "cue");
+  assert.equal(LP.audible(TYPED[2], { ...SWT, verbosity: "every" }), "auto");
+  assert.equal(LP.audible(TYPED[1], { ...SWT, verbosity: "off" }), "none");
+});
+
+test("typed: an evt silent entry starts at its anchor's voice end plus its offset and ends after its room", () => {
+  const ev = plain(LP.scheduleTyped(ROOM, TYPED, { ...SWT, verbosity: "every" }));
+  assert.deepStrictEqual(ev.filter(e => e.key === "silent:1").map(e => [e.kind, e.at]), [["gap", 4], ["gap-end", 6.5]]);
+});
+
+test("typed: history steps by seq", () => {
+  assert.deepStrictEqual(plain(LP.historyOf([TYPED[2], TYPED[0], TYPED[1]]).map(e => e.seq)), [1, 2, 3]);
+});
+
+test("typed: typedOf takes texts from the corrections and keeps the code's anchors", () => {
+  const doc = { entries: [{ id: "box:demo_002:3", seq: 1, type: "box", event: "demo_002", order: 3, importance: null, brief: "a", full: "b" }] };
+  const got = plain(LP.typedOf(doc, { entries: [{ id: "box:demo_002:3", brief: "x", full: "y", importance: "essential" }] }));
+  assert.deepStrictEqual([got[0].key, got[0].brief, got[0].importance, got[0].order], ["demo_002:3", "x", "essential", 3]);
+});
+
+test("typed: a movie's recap is read by F once the clock is past the end, and entryOf finds typed entries by id", () => {
+  const e = LP.entriesFromTyped([{ id: "recap", seq: 2, type: "recap", importance: "detail", brief: "R.", full: "Rr." },
+    { id: "box:demo_002:3", seq: 1, type: "box", key: "demo_002:3", brief: "B.", full: "Bb." }]);
+  assert.equal(LP.entryOf(e, "recap").brief, "R.");
+  assert.equal(LP.entryOf(e, "demo_002:3").brief, "B.");
+  assert.equal(LP.recapAfter({ kind: "movie", clip_start: 0, end: 12 }, e, 13).brief, "R.");
+  assert.equal(LP.recapAfter({ kind: "movie", clip_start: 0, end: 12 }, e, 5), null);
+});
+
+test("guard: scaffolding in a spoken string is caught; a box of letters is not; ??? only when the box shows it", () => {
+  const pats = JSON.parse(readFileSync(join(REVIEW, "src", "fleet_review", "scaffolding.json"), "utf8")).patterns;
+  assert.deepStrictEqual(plain(LP.guard("As in line 12.", pats, [])), ["line-number"]);
+  assert.deepStrictEqual(plain(LP.guard("A box of letters.", pats, [])), []);
+  assert.deepStrictEqual(plain(LP.guard("A sign reads ???.", pats, ["???"])), []);
+  assert.deepStrictEqual(plain(LP.guard("A sign reads ???.", pats, [])), ["placeholder"]);
+});
+
+test("every static script of the room parses (a syntax error would only show in the browser)", () => {
+  for (const f of ["listen.js", "listen-panel.js", "listen-plan.js", "listen-strip.js"])
+    assert.doesNotThrow(() => new vm.Script(readFileSync(join(STATIC, f), "utf8"), { filename: f }), f);
+});

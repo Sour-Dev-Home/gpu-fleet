@@ -8,7 +8,7 @@ from fleet_review.listen import ModelError, check_model, player_model
 
 def test_every_entry_cites_a_source_and_every_switch_has_a_default():
     entries = player_model()["entries"]
-    assert len(entries) == 26
+    assert len(entries) == 28
     for name, e in entries.items():
         assert e["source"].strip(), name
         assert e["label"].strip(), name
@@ -45,6 +45,8 @@ SPEC = {  # (value, decided), as checked with the Metaphor session on 2026-12-03
     "movie_f_reads_gap": (False, False),
     "movie_no_subtitle_cuts": (True, True),
     "description_placement": ("on demand (F)", True),
+    "verbosity": ("essential", True),  # ADR 0066, added with the typed entries
+    "essential_plays_held": (True, False),
 }
 
 
@@ -94,3 +96,19 @@ def test_choices_are_for_text_values_only():
     doc["entries"]["cue_tone_hz"]["choices"] = [660]
     with pytest.raises(ModelError, match="text values only"):
         check_model(doc)
+
+
+def test_typed_entries_add_the_verbosity_and_held_essential_switches():
+    entries = player_model()["entries"]
+    v = entries["verbosity"]
+    assert (v["value"], v["decided"], v["choices"]) == (
+        "essential",
+        True,
+        ["off", "essential", "every", "full"],
+    )
+    h = entries["essential_plays_held"]
+    assert (h["value"], h["decided"]) == (True, False)
+    assert (
+        entries["summary_when"]["value"] == "before line 1"
+        and entries["summary_delay_s"]["value"] == 0.5
+    )

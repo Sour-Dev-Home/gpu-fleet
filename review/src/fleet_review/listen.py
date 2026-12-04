@@ -76,6 +76,27 @@ NO_TABLE = "(script table not loaded)"
 DOC_KEYS = {"scene", "kind", "producer", "snap_t", "flags", "summary", "lines", "firstLineAt"}
 # pass 2 also writes producer ("fleet-pass2", in DOC_KEYS) and names_sha256 (pass 2 plan, Deviations 6)
 MACHINE_KEYS = DOC_KEYS | {"key", "model", "model_digest", "prompt_version", "names_sha256"}
+V2_DOC_KEYS = {
+    "schema",
+    "scene",
+    "kind",
+    "producer",
+    "migrated_from",
+    "snap_t",
+    "flags",
+    "entries",
+    "firstLineAt",
+}
+V2_MACHINE_KEYS = V2_DOC_KEYS - {"producer", "migrated_from", "snap_t"} | {
+    "key",
+    "model",
+    "model_digest",
+    "prompt_version",
+    "names_sha256",
+    "bible_sha256",
+    "checks",
+}
+MIGRATE_HINT = "run `fleet-review migrate-drafts` to convert it"
 ENTRY_KEYS = {"event", "order", "label", "occurrence", "shots", "brief", "full", "at", "gap"}
 T_RANGE = (0.0, 3.0)
 CUE = re.compile(r"[A-Za-z0-9_-]{1,64}\.(wav|ogg|mp3)")
@@ -308,12 +329,35 @@ def _doc_problem(doc, allowed: set[str]) -> str | None:
     return None
 
 
+def is_v2(doc) -> bool:
+    return isinstance(doc, dict) and doc.get("schema") == "pass2-v2"
+
+
+def _v2_problem(doc: dict, allowed: set[str]) -> str | None:
+    extra = sorted(set(doc) - allowed)
+    if extra:
+        return f"unknown keys: {', '.join(extra)}"
+    if doc.get("kind") not in ("evt", "movie") or not isinstance(doc.get("entries"), list):
+        return "a pass2-v2 document is {kind, entries: [...]}"
+    for e in doc["entries"]:
+        if not (isinstance(e, dict) and isinstance(e.get("id"), str) and e.get("type") in pass2rules.TYPES
+                and isinstance(e.get("brief"), str) and isinstance(e.get("full"), str)):  # fmt: skip
+            return "an entry needs id, a known type, brief and full"
+    return None
+
+
+def _problem_of(doc, machine: bool) -> str | None:
+    if is_v2(doc):
+        return _v2_problem(doc, V2_MACHINE_KEYS if machine else V2_DOC_KEYS)
+    return _doc_problem(doc, MACHINE_KEYS if machine else DOC_KEYS)
+
+
 def load_doc(path: Path, machine: bool) -> dict | None:
     """A hand draft (machine=False) or pass 2's output; None when absent; SourceError when malformed."""
     if not path.is_file():
         return None
     doc = _read_json(path)
-    problem = _doc_problem(doc, MACHINE_KEYS if machine else DOC_KEYS)
+    problem = _problem_of(doc, machine)
     if problem:
         raise SourceError(f"{path}: {problem}")
     return doc
@@ -330,7 +374,7 @@ def load_machine(scene_dir: Path) -> tuple[dict, str] | None:
         doc = json.loads(raw)
     except (OSError, ValueError) as e:
         raise SourceError(f"{path}: cannot read: {e}") from e
-    problem = _doc_problem(doc, MACHINE_KEYS)
+    problem = _problem_of(doc, True)
     if problem:
         raise SourceError(f"{path}: {problem}")
     return doc, hashlib.sha256(raw).hexdigest()
@@ -497,6 +541,86 @@ def apply_texts(doc: dict, texts: dict, cfg: dict, cps: float) -> dict:
     return {**doc, "summary": dict(texts["summary"]), "lines": lines, "flags": flags}
 
 
+defaults = pass2rules.defaults
+
+
+def checks_v2(ctx: Context, doc: dict, cfg: dict) -> pass2rules.Checks:
+    """pass2.json carries the checks pass 2 used; a hand draft gets the same checks built from the room's context."""
+    if isinstance(doc.get("checks"), dict):
+        return pass2rules.Checks(**doc["checks"])
+    s = ctx.view.borders
+    rows = [r for r in ctx.rows or [] if r["scene"] == s.event]
+    orders = [r["order"] for r in rows] or [
+        x["order"] for x in ctx.run.lines or [] if x["scene"] == s.scene
+    ]
+    first, last = (min(orders), max(orders)) if orders else (None, None)
+    shown = {e["id"]: pass2rules.shown_by(ctx.names, ctx.order, s.scene, *pass2rules.anchor_of(e, first, last))
+             for e in doc["entries"]}  # fmt: skip
+    script = [r["text"] for r in rows if isinstance(r.get("text"), str)]
+    keys = [pass2rules.key_of(s.event, o) for o in orders]
+    marks = ["???"] if any("???" in t for t in script) else []
+    speakers = [r["speakerName"] for r in ctx.rows or [] if isinstance(r.get("speakerName"), str)]
+    return pass2rules.Checks(pass2rules.guarded_names(speakers, ctx.names), shown, script,
+                             [e["id"] for e in doc["entries"] if not e["id"].isalpha()] + keys + [s.event, s.scene],
+                             marks)  # fmt: skip
+
+
+def check_v2(ctx: Context, doc: dict, entries, cfg: dict, allow_empty: bool) -> list[str]:
+    """Pass 2's v2 rules on an answer for doc's skeleton; the problems' messages (they name entries, never text)."""
+    skeleton = [{k: v for k, v in e.items() if k not in ("brief", "full")
+                 and not (k == "importance" and e["type"] in pass2rules.PROPOSES)} for e in doc["entries"]]  # fmt: skip
+    found = pass2rules.validate_answer({"entries": entries}, doc["kind"], skeleton, checks_v2(ctx, doc, cfg), cfg,
+                                       draft=allow_empty)  # fmt: skip
+    if ctx.rows is None:
+        found.append({"path": "$", "code": "no-script", "message": pass2rules.NO_SCRIPT})
+    return [p["message"] for p in found]
+
+
+def blank_draft_v2(ctx: Context, cfg: dict, cps: float) -> dict:
+    s = ctx.view.borders
+    if ctx.run.lines is None:
+        raise NotReady("a draft needs lines.json: no segmenter run yet")
+    shots = read_shots(ctx.scene_dir)
+    if shots is None:
+        raise NotReady("a draft needs the scene's shots: run fleet-segment shots (manifest.tsv)")
+    placed, unplaced = scene_lines(ctx.run.lines, s.scene, s.event, ctx.rows, ctx.names, ctx.order)
+    sk = pass2rules.build_skeleton(s.kind, ctx.view.start.value, ctx.view.end.value, placed,
+                                   [u for u in unplaced if u["text"] is not None], shots, cfg, cps)  # fmt: skip
+    entries = [{**e, "brief": "", "full": ""} | ({"importance": None} if e["type"] in pass2rules.PROPOSES else {})
+               for e in sk["entries"]]  # fmt: skip
+    doc = {"schema": "pass2-v2", "scene": s.scene, "kind": s.kind, "producer": "hand", "snap_t": cfg["snap_t"],
+           "flags": sk["flags"], "entries": entries}  # fmt: skip
+    if sk["firstLineAt"] is not None:
+        doc["firstLineAt"] = sk["firstLineAt"]
+    return doc
+
+
+def apply_entries(doc: dict, entries: list[dict]) -> dict:
+    """New texts (and importance, where the type proposes one) on the draft's own entries: code owns ids, anchors,
+    shots and order, as apply_texts does for a v1 draft. entries has been through check_v2."""
+    by = {e["id"]: e for e in entries}
+    out = []
+    for e in doc["entries"]:
+        t = by[e["id"]]
+        new = {**e, "brief": t["brief"], "full": t["full"]}
+        if e["type"] in pass2rules.PROPOSES and "importance" in t:
+            new["importance"] = t["importance"]
+        out.append(new)
+    return {**doc, "entries": out}
+
+
+def same_entries(machine: dict, entries: list[dict]) -> bool:
+    """True when the answer is the document's own texts and importance (a confirm, not an edit)."""
+    by = {e["id"]: e for e in entries}
+    for e in machine["entries"]:
+        m = by[e["id"]]
+        if m["brief"] != e["brief"] or m["full"] != e["full"]:
+            return False
+        if e["type"] in pass2rules.PROPOSES and m.get("importance") != e.get("importance"):
+            return False
+    return True
+
+
 def machine_state(store: Store, scene: str, machine_sha: str | None) -> tuple[dict | None, bool]:
     """(the corrected texts in effect, stale): a correction counts only against the pass2.json file it was made on
     (machine_sha: the SHA-256 of that file's bytes, from load_machine)."""
@@ -523,6 +647,7 @@ def payload(ctx: Context, data: Path, store: Store, cues: list[str]) -> dict:
     rate = read_rate(data)
     placed, unplaced = scene_lines(ctx.run.lines, s.scene, s.event, ctx.rows, ctx.names, ctx.order)
     shots = read_shots(ctx.scene_dir)
+    scene_rows = [r for r in ctx.rows or [] if r["scene"] == s.event]
     draft = machine = machine_sha = draft_error = machine_error = None
     try:
         draft = load_doc(ctx.scene_dir / DRAFT, machine=False)
@@ -570,6 +695,8 @@ def payload(ctx: Context, data: Path, store: Store, cues: list[str]) -> dict:
         "rate": rate,
         "model": player_model()["entries"],
         "pass2_built": False,
+        "scaffolding": pass2rules.SCAFFOLDING_RAW["patterns"],
+        "marks": ["???"] if any("???" in (r.get("text") or "") for r in scene_rows) else [],
         "cues": cues,
         "notes": notes,
     }

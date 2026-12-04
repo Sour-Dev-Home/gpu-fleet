@@ -59,11 +59,13 @@ async function listenRoom() {
 
   // the texts spoken: the hand draft by default, else pass 2's (with the maintainer's corrections)
   const sources = {};
-  if (data.draft) sources.draft = P.entriesOf(data.draft, null);
-  if (data.machine) sources.machine = P.entriesOf(data.machine, data.corrected);
+  // (a pass2-v2 document is spoken from its typed entries, ListenPlan.scheduleTyped; a v1 one as before, until
+  // `fleet-review migrate-drafts` has converted every draft)
+  if (data.draft) sources.draft = P.sourceOf(data.draft, null);
+  if (data.machine) sources.machine = P.sourceOf(data.machine, data.corrected);
   let speaking = sources.draft ? "draft" : sources.machine ? "machine" : null;
   let entries = speaking ? sources[speaking] : P.emptyEntries();
-  const rebuild = () => { events = P.schedule(data, entries, sw); emit("change"); };
+  const rebuild = () => { events = entries.typed ? P.scheduleTyped(data, entries.typed, sw) : P.schedule(data, entries, sw); emit("change"); };
 
   for (const n of [...data.notes, data.draft_error, data.machine_error].filter(Boolean)) {
     const p = document.createElement("p");
@@ -143,8 +145,15 @@ async function listenRoom() {
     release(it);
     startNext();
   }
+  // what the room speaks about the scene (not the game's own lines) is checked for scaffolding first (spec rule 6.6):
+  // ids, line numbers, placeholders. A string with a hit is not spoken; the log says which codes, never the text.
+  const DESCRIBES = ["summary", "description", "gap"];
   function say(text, source, key = "", hold = null) {
     if (source !== "cue" && !text) return;
+    if (DESCRIBES.includes(source)) {
+      const hits = P.guard(text, data.scaffolding || [], data.marks || []);
+      if (hits.length) { note(`not spoken, scaffolding (${hits.join(", ")}) in ${key || "a text"}`); return; }
+    }
     const it = { text, source, key };
     if (hold) { it.hold = hold; held = it; video.pause(); }
     queue.push(it);
@@ -271,6 +280,13 @@ async function listenRoom() {
 
   // F (R3): the description in effect at the open box; a second press repeats it
   function detail() {
+    // a movie's recap is read after the movie's end (the clock is past room.end)
+    const recap = P.recapAfter(data, entries, clip());
+    if (recap) {
+      cut(["description"]);
+      for (const text of P.fTexts(recap, sw)) say(text, "description", recap.key);
+      return;
+    }
     if (data.kind === "movie") {
       if (!sw.movie_f_reads_gap) { note("F: nothing during a movie (switch off)"); return; }
       const g = P.gapAt(data, entries, clip());
@@ -354,7 +370,7 @@ async function listenRoom() {
   // the switches: every undecided value of the player model, with its source; and, for comparing, where a
   // description plays (decided: on demand, but switchable here, for this visit only, never saved)
   for (const [k, e] of Object.entries(model)) {
-    if (e.decided && k !== "description_placement") continue;
+    if (e.decided && k !== "description_placement" && k !== "verbosity") continue; // these two: this visit only
     const label = document.createElement("label");
     let input;
     if (typeof e.value === "boolean") {

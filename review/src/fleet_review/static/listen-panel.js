@@ -29,7 +29,20 @@ function listenPanel(room) {
         brief: f(J.keyOf(e), "brief"), full: f(J.keyOf(e), "full") })),
     };
   }
-  const entriesFromForm = col => P.entriesOf(docOf(col), textsOf(col));
+  const PROPOSES = new Set(["box", "silent"]); // the types whose importance the maintainer sets
+  const input = (col, key, which) => document.querySelector(
+    `[data-col="${col}"][data-key="${CSS.escape(key)}"][data-field="${which}"]`);
+  // a pass2-v2 column: the answer {entries: [{id, brief, full, importance?}]} the routes take
+  function entryAnswer(col) {
+    return docOf(col).entries.map(e => {
+      const o = { id: e.id, brief: input(col, e.id, "brief").value, full: input(col, e.id, "full").value };
+      if (PROPOSES.has(e.type)) o.importance = input(col, e.id, "importance").value || null;
+      return o;
+    });
+  }
+  const entriesFromForm = col => (P.isV2(docOf(col))
+    ? P.entriesFromTyped(P.typedOf(docOf(col), { entries: entryAnswer(col) }))
+    : P.entriesOf(docOf(col), textsOf(col)));
 
   function gapInfo(col, e) {
     const span = el("span", "gapinfo");
@@ -42,7 +55,7 @@ function listenPanel(room) {
     return [span, update];
   }
 
-  function field(col, key, which, value, cap, entry) {
+  function field(col, key, which, value, cap, entry, spoken) {
     const wrap = el("label", "field");
     const tools = el("span", "field-tools");
     const name = el("span", "", which === "brief" ? "Brief" : "Full");
@@ -52,7 +65,7 @@ function listenPanel(room) {
     ta.value = value;
     Object.assign(ta.dataset, { col, key, field: which });
     // a name that holds still: the visible label's counter changes as you type
-    ta.setAttribute("aria-label", `${key === "summary" ? "summary" : `line ${key.split(":").pop()}`}, ${LABEL[col]}, ${which}`);
+    ta.setAttribute("aria-label", `${spoken || (key === "summary" ? "summary" : `line ${key.split(":").pop()}`)}, ${LABEL[col]}, ${which}`);
     const extra = entry && entry.at !== undefined && which === "brief" ? gapInfo(col, entry) : null;
     const count = () => {
       const n = J.chars(ta.value);
@@ -68,10 +81,31 @@ function listenPanel(room) {
     return wrap;
   }
 
+  // essential plays by itself at verbosity essential; detail waits for F (ADR 0066). Unset only in a hand draft.
+  function importanceToggle(col, key, entry) {
+    const wrap = el("label", "field importance");
+    const sel = document.createElement("select");
+    for (const [v, t] of [["", "not set"], ["essential", "essential"], ["detail", "detail"]]) {
+      const o = el("option", "", t);
+      o.value = v;
+      sel.appendChild(o);
+    }
+    sel.value = entry.importance || "";
+    Object.assign(sel.dataset, { col, key, field: "importance" });
+    sel.setAttribute("aria-label", `${nameOf(entry)}, ${LABEL[col]}, importance`);
+    sel.addEventListener("change", () => room.setSource(col, entriesFromForm(col)));
+    wrap.append(el("span", "", "Importance "), sel);
+    return wrap;
+  }
+  // one typed entry's name for a screen reader: "box, line 3", "silent 2", "orientation"
+  const nameOf = e => (e.event !== undefined ? `${e.type}, line ${e.order}` : e.id.replace(":", " "));
+
   function cell(col, key, texts, kind, entry) {
     const c = el("div", "entry-cell");
-    c.append(field(col, key, "brief", texts.brief, capOf(kind, "brief"), entry),
-             field(col, key, "full", texts.full, capOf(kind, "full"), entry));
+    const name = P.isV2(docOf(col)) ? nameOf(entry) : undefined;
+    c.append(field(col, key, "brief", texts.brief, capOf(kind, "brief"), entry, name),
+             field(col, key, "full", texts.full, capOf(kind, "full"), entry, name));
+    if (PROPOSES.has(entry.type)) c.appendChild(importanceToggle(col, key, entry));
     const speak = el("button", "speak", "Speak");
     Object.assign(speak.dataset, { col, key });
     speak.addEventListener("click", () => {
@@ -95,6 +129,79 @@ function listenPanel(room) {
       c.appendChild(use);
     }
     return c;
+  }
+
+  // a typed row's label: its place in the history (seq), its type, and where it is anchored
+  function typedLabel(e) {
+    const box = el("div", "entry-label");
+    box.appendChild(el("strong", "", `${e.seq}. ${e.type}`));
+    const l = e.event !== undefined ? byKey.get(`${e.event}:${e.order}`) : null;
+    if (e.event !== undefined) {
+      box.appendChild(el("div", "dim", `line ${e.order}${l ? ` · ${P.clipOf(data, l.t).toFixed(2)} s${l.speaker ? ` · ${l.speaker}` : ""}` : ""}`));
+    } else if (e.type === "silent") {
+      const after = e.after ? `after line ${e.after.split(":").pop()}` : "before line 1";
+      box.appendChild(el("div", "dim", `${e.at !== undefined ? `at ${e.at.toFixed(2)} s from the start` : after} · room ${Number(e.room).toFixed(1)} s`));
+    }
+    if (l) {
+      const play = el("button", "play", "Play from here");
+      play.dataset.key = e.id;
+      play.addEventListener("click", () => {
+        room.cut(P.ALL);
+        const v = $("video");
+        v.currentTime = Math.max(0, P.clipOf(data, l.t) - data.model.next_line_lead_s.value);
+        v.play();
+      });
+      box.appendChild(play);
+    }
+    box.appendChild(el("p", "moves"));
+    return box;
+  }
+
+  // pass2-v2 documents: one row per typed entry, in seq order (the history); a v1 column beside them is left out
+  function renderTyped(have) {
+    const body = $("entries-body");
+    const typed = have.filter(c => P.isV2(docOf(c)));
+    const grid = el("div", `entry-grid${typed.length === 2 ? " cols-2" : ""}`);
+    const head = el("div", "entry-row head");
+    head.appendChild(el("span", "", "Entry"));
+    for (const col of typed) {
+      const h = el("label", "col-head check");
+      const radio = document.createElement("input");
+      radio.type = "radio";
+      radio.name = "speak";
+      radio.id = `speak-${col}`;
+      radio.checked = room.speaking() === col;
+      radio.addEventListener("change", () => room.speakFrom(col));
+      h.append(radio, ` Speak the ${LABEL[col].toLowerCase()} · ${LABEL[col]}`);
+      head.appendChild(h);
+    }
+    grid.appendChild(head);
+    const notes = have.filter(c => !P.isV2(docOf(c))).map(c =>
+      el("p", "note stale", `The ${LABEL[c].toLowerCase()} is a v1 document and is not shown here: run fleet-review migrate-drafts`));
+    const first = docOf(typed[0]);
+    for (const e of P.historyOf(first.entries)) {
+      const row = el("div", "entry-row");
+      row.dataset.key = e.id;
+      if (e.event !== undefined) row.dataset.line = `${e.event}:${e.order}`;
+      row.appendChild(typedLabel(e));
+      for (const col of typed) {
+        const x = P.entryOf(room.sources[col], e.id);
+        row.appendChild(x ? cell(col, e.id, x, e.type, x) : el("div", "entry-cell dim", "no entry"));
+      }
+      grid.appendChild(row);
+    }
+    const actions = el("div", "actions");
+    const url = `/api/scene/${encodeURIComponent(data.scene)}`;
+    if (typed.includes("draft")) actions.appendChild(saveButton("draft-save", "Save the draft", () =>
+      post(`${url}/draft`, { action: "save", entries: entryAnswer("draft") })
+        .then(r => { data.draft = r.draft; room.setSource("draft", P.sourceOf(r.draft, null)); toast("Draft saved"); })));
+    if (typed.includes("machine")) actions.appendChild(saveButton("pass2-save", "Save pass 2 edits", () => {
+      const entries = entryAnswer("machine");
+      return post(`${url}/pass2`, { action: "save", entries })
+        .then(() => { data.corrected = { entries }; toast("Pass 2 edit recorded in the corrections log"); });
+    }));
+    body.replaceChildren(...notes, grid, actions);
+    preview();
   }
 
   function rowLabel(key) {
@@ -133,7 +240,7 @@ function listenPanel(room) {
         post(`/api/scene/${encodeURIComponent(data.scene)}/draft`, { action: "create" })
           .then(r => {
             data.draft = r.draft;
-            room.setSource("draft", P.entriesOf(r.draft, null));
+            room.setSource("draft", P.sourceOf(r.draft, null));
             room.speakFrom("draft");
             toast("Draft started");
             render();
@@ -143,6 +250,7 @@ function listenPanel(room) {
       preview();
       return;
     }
+    if (have.some(c => P.isV2(docOf(c)))) { renderTyped(have); return; }
     const grid = el("div", `entry-grid${have.length === 2 ? " cols-2" : ""}`);
     const head = el("div", "entry-row head");
     head.appendChild(el("span", "", "Entry"));
@@ -175,7 +283,7 @@ function listenPanel(room) {
     const actions = el("div", "actions");
     if (data.draft) actions.appendChild(saveButton("draft-save", "Save the draft", () =>
       post(`/api/scene/${encodeURIComponent(data.scene)}/draft`, { action: "save", ...textsOf("draft") })
-        .then(r => { data.draft = r.draft; room.setSource("draft", P.entriesOf(r.draft, null)); toast("Draft saved"); })));
+        .then(r => { data.draft = r.draft; room.setSource("draft", P.sourceOf(r.draft, null)); toast("Draft saved"); })));
     if (data.machine) actions.appendChild(saveButton("pass2-save", "Save pass 2 edits", () => {
       const texts = textsOf("machine");
       return post(`/api/scene/${encodeURIComponent(data.scene)}/pass2`, { action: "save", ...texts })
@@ -199,7 +307,8 @@ function listenPanel(room) {
     const key = open ? J.keyOf(open) : null;
     if (key === lastOpen) return;
     lastOpen = key;
-    document.querySelectorAll(".entry-row[data-key]").forEach(r => r.classList.toggle("open", r.dataset.key === key));
+    document.querySelectorAll(".entry-row[data-key]").forEach(r =>
+      r.classList.toggle("open", (r.dataset.line ?? r.dataset.key) === key));
   });
 
   // T: pass 2's join again at the slider's value; entries keep their shots until pass 2 runs again
@@ -211,10 +320,12 @@ function listenPanel(room) {
     document.querySelectorAll(".entry-row").forEach(r => r.classList.remove("moving"));
     document.querySelectorAll(".entry-row .moves").forEach(p => { p.textContent = ""; });
     const doc = data.draft || data.machine;
-    if (data.kind !== "evt" || !data.shots || !data.lines.length || !doc) {
+    if (data.kind !== "evt" || !data.shots || !data.lines.length || !doc || P.isV2(doc)) {
       slider.disabled = true;
       $("save-t").disabled = true;
-      $("t-new").textContent = "The T preview needs an in-engine scene with shots, lines and a draft or pass 2 output.";
+      $("t-new").textContent = P.isV2(doc)
+        ? "The T preview does not read pass2-v2 entries yet: code builds their skeleton (change T in pass2-config)."
+        : "The T preview needs an in-engine scene with shots, lines and a draft or pass 2 output.";
       return;
     }
     const now = new Map(), later = new Map();

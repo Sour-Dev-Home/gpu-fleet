@@ -49,7 +49,7 @@ function listenStrip(room) {
       const margin = data.config.gap_margin, zero = P.clipOf(data, data.start); // at counts from the scene's start
       for (const e of entries.lines) {
         if (e.at === undefined) continue;
-        const key = J.keyOf(e), over = !!e.brief && J.overflows(e.brief, e.gap, cps, margin), at = zero + e.at;
+        const key = e.id || J.keyOf(e), over = !!e.brief && J.overflows(e.brief, e.gap, cps, margin), at = zero + e.at;
         rect("gap", at, at + e.gap, 28, 10, `gap after line ${key}: ${e.gap.toFixed(2)} s`,
              over ? { "data-key": key, "data-overrun": "1" } : { "data-key": key });
         if (over) rect("overrun", at + Math.max(0, e.gap - margin), at + J.chars(e.brief) / cps, 28, 10,

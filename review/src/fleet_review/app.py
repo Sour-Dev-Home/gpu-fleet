@@ -521,6 +521,20 @@ def create_app(
         if extra:
             raise HTTPException(400, f"unknown keys: {', '.join(extra)}")
 
+    def wrong_schema(doc: dict, body: dict) -> None:
+        """A v2 document takes {entries}; a v1 one takes {summary, lines}: never a mix (400, naming the way out)."""
+        if listen.is_v2(doc):
+            if "summary" in body or "lines" in body or "entries" not in body:
+                raise HTTPException(
+                    400,
+                    "this document is pass2-v2: save {entries: [{id, brief, full}]}, not summary and lines",
+                )
+        elif "entries" in body:
+            raise HTTPException(
+                400,
+                f"this document is a v1 draft, which takes summary and lines: {listen.MIGRATE_HINT}",
+            )
+
     def texts_from(body: dict) -> dict:
         return {"summary": body.get("summary"), "lines": body.get("lines")}
 
@@ -541,20 +555,31 @@ def create_app(
             if path.exists():
                 raise HTTPException(409, "this scene already has a draft")
             try:
-                doc = listen.blank_draft(ctx, cfg)
+                doc = listen.blank_draft_v2(
+                    ctx, cfg, pass2rules.speech_cps(listen.read_rate(data), cfg)
+                )
             except listen.NotReady as e:
                 raise HTTPException(409, str(e)) from e
             listen.write_json_atomic(path, doc)
             return {"draft": doc}
         if action != "save":
             raise HTTPException(400, "action must be create or save")
-        refuse_extra(body, {"action", "summary", "lines"})
+        refuse_extra(body, {"action", "summary", "lines", "entries"})
         try:
             doc = listen.load_doc(path, machine=False)
         except SourceError as e:
             raise HTTPException(409, f"{e}; fix or delete the draft file") from e
         if doc is None:
             raise HTTPException(404, "no draft for this scene")
+        wrong_schema(doc, body)
+        if listen.is_v2(doc):
+            entries = body.get("entries")
+            errors = listen.check_v2(ctx, doc, entries, cfg, allow_empty=True)
+            if errors:
+                raise HTTPException(400, "; ".join(errors))
+            new = listen.apply_entries(doc, entries)
+            listen.write_json_atomic(path, new)
+            return {"draft": new}
         texts = texts_from(body)
         errors = listen.check(ctx, doc, texts, cfg, allow_empty=True)
         if errors:
@@ -567,7 +592,7 @@ def create_app(
     @app.post("/api/scene/{scene}/pass2")
     def save_pass2(scene: str, body: dict):
         ctx = room(scene)
-        refuse_extra(body, {"action", "summary", "lines", "reason"})
+        refuse_extra(body, {"action", "summary", "lines", "entries", "reason"})
         if body.get("action") != "save":
             raise HTTPException(400, "action must be save")
         reason = body.get("reason")
@@ -580,6 +605,24 @@ def create_app(
         if got is None:
             raise HTTPException(404, "no pass2.json for this scene: pass 2 has not run")
         machine, machine_sha = got
+        wrong_schema(machine, body)
+        if listen.is_v2(machine):
+            entries = body.get("entries")
+            errors = listen.check_v2(
+                ctx, machine, entries, listen.load_config(data), allow_empty=False
+            )
+            if errors:
+                raise HTTPException(400, "; ".join(errors))
+            c = store.add(
+                scene,
+                listen.TARGET,
+                "confirm" if listen.same_entries(machine, entries) else "set",
+                {"entries": entries},
+                based_on=machine_sha,
+                producer=machine.get("model"),
+                reason=reason,
+            )
+            return {"recorded": [c.id]}
         texts = texts_from(body)
         errors = listen.check(ctx, machine, texts, listen.load_config(data), allow_empty=False)
         if errors:

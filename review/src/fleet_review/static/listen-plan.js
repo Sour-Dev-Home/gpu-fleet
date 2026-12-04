@@ -25,7 +25,8 @@
       }),
     };
   }
-  const entryOf = (entries, key) => entries.lines.find(e => keyOf(e) === key) || null;
+  // a typed entry is found by its id ("orientation", "box:demo_002:3") or, for a box or choice, by its line's key
+  const entryOf = (entries, key) => entries.lines.find(e => e.id === key || keyOf(e) === key) || null;
   // without names.json nobody is named: say nothing (the box's cue still plays; the log shows the line key)
   const readingText = line => line.speaker || "";
   function unplacedText(u, table) {
@@ -35,19 +36,25 @@
 
   const RANK = { close: 0, "gap-end": 1, "voice-end": 2, summary: 3, open: 4, gap: 5, describe: 6 };
   const clipOf = (room, abs) => abs - room.clip_start;
+  // a box's open, the end of its voice and its close; withCue says whether a cue plays as the box opens
+  function lineEvents(room, withCue) {
+    const c = abs => clipOf(room, abs), ev = [], lines = byTime(room.lines);
+    lines.forEach((l, i) => {
+      const k = keyOf(l);
+      ev.push({ at: c(l.t), kind: "open", key: k, entry: withCue(k) });
+      ev.push({ at: c(l.end), kind: "voice-end", key: k });
+      // the recording does not mark box closes: the next line's start, the latest a box can close
+      ev.push({ at: c(i + 1 < lines.length ? lines[i + 1].t : room.end), kind: "close", key: k });
+    });
+    return ev;
+  }
   function schedule(room, entries, sw) {
     const c = abs => clipOf(room, abs), zero = c(room.start); // the scene's start, in clip seconds
     const has = new Set(entries.lines.map(keyOf));
     const ev = [];
     if (room.kind === "evt") {
       const lines = byTime(room.lines);
-      lines.forEach((l, i) => {
-        const k = keyOf(l);
-        ev.push({ at: c(l.t), kind: "open", key: k, entry: has.has(k) });
-        ev.push({ at: c(l.end), kind: "voice-end", key: k });
-        // the recording does not mark box closes: the next line's start, the latest a box can close
-        ev.push({ at: c(i + 1 < lines.length ? lines[i + 1].t : room.end), kind: "close", key: k });
-      });
+      ev.push(...lineEvents(room, k => has.has(k)));
       // Where a box's description plays (ADR 0055, amended 2026-12-04). "describe" events hold the video until the
       // description ends: at the box's start less the lead (before the box), at the next box's start less the lead,
       // or at the last voice's end (after the box). "reading pause" is a "gap" event in the pause before the box.
@@ -81,6 +88,92 @@
           }
     }
     return ev.sort((a, b) => a.at - b.at || RANK[a.kind] - RANK[b.kind]);
+  }
+
+  // ---- typed entries (pass2-v2; spec 2026-12-04 section 9, ADR 0066) ----
+  const LEVEL = { off: 0, essential: 1, every: 2, full: 3 };
+  // the typed entries the room speaks: the doc's (code-owned) entries with texts from the corrections when given
+  function typedOf(doc, corrected) {
+    const by = new Map(((corrected && corrected.entries) || []).map(e => [e.id, e]));
+    return doc.entries.map(e => {
+      const t = by.get(e.id) || e;
+      const key = e.event !== undefined ? `${e.event}:${e.order}` : undefined;
+      return { ...e, key, brief: t.brief, full: t.full, importance: t.importance ?? e.importance };
+    });
+  }
+  const historyOf = entries => [...entries].sort((a, b) => a.seq - b.seq);
+  // auto: plays by itself; cue: the cue, then F reads it; none: silent at this verbosity (ADR 0066)
+  function audible(e, sw) {
+    const level = LEVEL[sw.verbosity] ?? 1;
+    if (level === 0 || !e.brief) return "none";
+    if (level >= 2 || e.importance === "essential") return "auto";
+    return "cue";
+  }
+  // the typed entries in the shape the rest of this file reads (summary and lines; entryOf finds an entry by id
+  // or, for a box or choice, by its line's key), with the typed list kept for scheduleTyped
+  function entriesFromTyped(typed) {
+    const sorted = historyOf(typed);
+    const head = sorted.find(e => e.type === "orientation" || e.type === "card");
+    const lines = sorted.map(e => {
+      const at = e.key ? e.key.lastIndexOf(":") : -1;
+      const out = {
+        id: e.id, type: e.type, brief: e.brief, full: e.full, shots: e.shots || [], importance: e.importance,
+        event: e.event !== undefined ? e.event : at > 0 ? e.key.slice(0, at) : undefined,
+        order: e.order !== undefined ? e.order : at > 0 ? Number(e.key.slice(at + 1)) : undefined,
+      };
+      if (e.type === "silent" && e.at !== undefined) { out.at = e.at; out.gap = e.gap ?? e.room; }
+      return out;
+    });
+    return { summary: { brief: head ? head.brief : "", full: head ? head.full : "" }, lines, typed: sorted };
+  }
+  const isV2 = doc => !!doc && doc.schema === "pass2-v2";
+  // the spoken texts of either schema, in the shape the room runs
+  const sourceOf = (doc, corrected) => (isV2(doc) ? entriesFromTyped(typedOf(doc, corrected)) : entriesOf(doc, corrected));
+  function scheduleTyped(room, entries, sw) {
+    const c = abs => clipOf(room, abs), zero = c(room.start), ev = [];
+    const lines = byTime(room.lines), byKey = new Map(lines.map(l => [keyOf(l), l]));
+    // a detail box only cues as it opens (F reads it); the cue is the box's, so a held or choice entry has none here
+    const cued = new Set(entries.filter(e => e.type === "box" && audible(e, sw) === "cue").map(e => e.key));
+    if (room.kind === "evt") ev.push(...lineEvents(room, k => cued.has(k)));
+    for (const e of entries) {
+      const how = audible(e, sw);
+      if (how === "none") continue;
+      if (e.type === "orientation" || e.type === "card") {
+        // before line 1 the orientation starts a few tenths in, past the fade from black, never past line 1's start
+        const before = sw.summary_when === "before line 1" || !lines.length;
+        const delay = Math.max(0, Number(sw.summary_delay_s) || 0);
+        const at = e.type === "card" ? zero : !lines.length ? zero : before ? Math.min(zero + delay, c(lines[0].t)) : c(lines[0].end);
+        ev.push({ at, kind: "summary", key: e.id });
+      } else if ((e.type === "box" || e.type === "choice") && byKey.has(e.key)) {
+        const l = byKey.get(e.key);
+        if (e.type === "choice") ev.push({ at: c(l.t), kind: "describe", key: e.id, cue: true });
+        else if (how === "auto" && sw.essential_plays_held) ev.push({ at: c(l.end), kind: "describe", key: e.id, cue: true });
+      } else if (e.type === "silent") {
+        const base = room.kind === "movie" ? zero + e.at
+          : e.after && byKey.has(e.after) ? c(byKey.get(e.after).end) + e.offset : zero + (e.offset || 0);
+        if (how === "auto" && Number.isFinite(base) && Number.isFinite(e.room)) {
+          ev.push({ at: base, kind: "gap", key: e.id });
+          ev.push({ at: base + e.room, kind: "gap-end", key: e.id });
+        }
+      }
+    }
+    return ev.sort((a, b) => a.at - b.at || RANK[a.kind] - RANK[b.kind]);
+  }
+  // a movie's recap, read by F once the clock is past the movie's end
+  function recapAfter(room, entries, clip) {
+    if (room.kind !== "movie" || !entries.typed || clip < clipOf(room, room.end) - 0.05) return null;
+    const r = entries.typed.find(e => e.type === "recap" && e.brief);
+    return r ? { key: r.id, brief: r.brief, full: r.full } : null;
+  }
+  // the scaffolding codes found in a string meant to be spoken (spec rule 6.6); a placeholder mark the boxes
+  // themselves show (marks, e.g. "???") is allowed
+  function guard(text, patterns, marks) {
+    const hits = new Set();
+    for (const p of patterns) {
+      const rx = new RegExp(p.pattern, p.flags && p.flags.includes("i") ? "gi" : "g");
+      for (const m of String(text).matchAll(rx)) if (!(p.code === "placeholder" && marks.includes(m[0]))) hits.add(p.code);
+    }
+    return [...hits].sort();
   }
 
   function openLine(room, clip) {
@@ -145,7 +238,11 @@
       if (list.length) q.cut(list);
     } else if (e.kind === "summary") {
       if (sw.summary_mode === "interrupt") q.cut(ALL);
-      q.say(q.entries.summary.brief, "summary", "summary", e.hold || null);
+      // a typed orientation is an entry of its own (found by id); it holds the video before line 1 as the v1 summary does
+      const typed = entryOf(q.entries, e.key);
+      const hold = e.hold !== undefined ? e.hold
+        : !!typed && typed.type === "orientation" && sw.summary_when === "before line 1" && q.byKey.size > 0;
+      q.say((typed || q.entries.summary).brief, "summary", e.key, hold || null);
     } else if (e.kind === "gap") {
       q.say(entryOf(q.entries, e.key)?.brief, "gap", e.key);
     } else if (e.kind === "describe") {
@@ -202,7 +299,7 @@
     };
     // e.at is clip time; the clip stands still while a held description plays, so real time = clip time + shift
     let shift = 0;
-    for (const e of schedule(room, entries, sw)) {
+    for (const e of entries.typed ? scheduleTyped(room, entries.typed, sw) : schedule(room, entries, sw)) {
       let t = e.at + shift;
       for (;;) {
         run(t);
@@ -234,5 +331,6 @@
   root.ListenPlan = {
     ALL, keyOf, chars, byTime, emptyEntries, entriesOf, entryOf, readingText, unplacedText, clipOf, schedule, openLine,
     inEffect, gapAt, fTexts, voiceSpans, warn, speechOf, holdOnA, simulate, rateOf, settingsText,
+    typedOf, scheduleTyped, audible, historyOf, entriesFromTyped, recapAfter, guard, isV2, sourceOf,
   };
 })(globalThis);

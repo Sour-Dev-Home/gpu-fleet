@@ -37,7 +37,7 @@ NAMES = {
 PAYLOAD_KEYS = {
     "scene", "event", "kind", "chapter", "start", "end", "table", "lines", "unplaced", "shots", "draft",
     "draft_error", "machine", "machine_error", "corrected", "config", "cps", "rate", "model", "pass2_built",
-    "cues", "notes", "clip_start",
+    "cues", "notes", "clip_start", "scaffolding", "marks",
 }  # fmt: skip
 
 
@@ -226,7 +226,11 @@ def test_a_scene_whose_lines_are_all_unplaced(make_client, room):
     p = c.get("/api/scene/ch1-s002/listen").json()
     assert p["lines"] == [] and [u["order"] for u in p["unplaced"]] == [1, 2, 3]
     doc = c.post(DRAFT_URL, json=CREATE).json()["draft"]
-    assert doc["lines"] == [] and doc["flags"] == []
+    assert (
+        doc["schema"] == "pass2-v2"
+        and [e["type"] for e in doc["entries"] if e["type"] == "box"] == []
+    )
+    assert doc["flags"] == []
 
 
 @pytest.mark.parametrize("method, path", [
@@ -240,29 +244,51 @@ def test_routes_refuse_a_scene_that_does_not_exist(make_client, method, path):
     assert r.status_code == 404
 
 
-def test_create_draft_joins_shots_to_lines(make_client, room):
+V1_EVT = {  # the v1 hand draft the room used to create for ch1-s002
+    "scene": "ch1-s002", "kind": "evt", "producer": "hand", "snap_t": 1.0, "flags": [],
+    "summary": {"brief": "", "full": ""},
+    "lines": [
+        {"event": "e01_007_001", "order": 1, "label": "tam", "occurrence": 1, "shots": [2], "brief": "", "full": ""},
+        {"event": "e01_007_001", "order": 3, "label": "wren", "occurrence": 1, "shots": [3], "brief": "", "full": ""},
+    ],
+}  # fmt: skip
+V1_MOVIE = {  # and for the movie scene ch1-s001
+    "scene": "ch1-s001", "kind": "movie", "producer": "hand", "snap_t": 1.0, "flags": [], "firstLineAt": 2.0,
+    "summary": {"brief": "", "full": ""},
+    "lines": [
+        {"event": "e01_006_001", "order": 1, "label": "tam", "occurrence": 1, "shots": [2], "at": 4.0, "gap": 2.0,
+         "brief": "", "full": ""},
+        {"event": "e01_006_001", "order": 2, "label": "wren", "occurrence": 1, "shots": [3], "at": 8.5, "gap": 1.5,
+         "brief": "", "full": ""},
+    ],
+}  # fmt: skip
+
+
+def v1_draft(room, doc=None, scene="ch1-s002") -> dict:
+    """A v1 hand draft on disk: the room still reads and saves them until `fleet-review migrate-drafts` runs."""
+    doc = doc or V1_EVT
+    (room / scene / listen.DRAFT).write_text(json.dumps(doc), encoding="utf-8")
+    return doc
+
+
+def test_create_draft_builds_a_v2_draft_from_the_skeleton(make_client, room):
     c = make_client()
     r = c.post(DRAFT_URL, json=CREATE)
     assert r.status_code == 200, r.text
     doc = json.loads((room / "ch1-s002" / "pass2-draft.json").read_text(encoding="utf-8"))
     assert doc == r.json()["draft"]
-    assert (doc["scene"], doc["producer"], doc["kind"], doc["snap_t"]) == (
-        "ch1-s002",
-        "hand",
-        "evt",
-        1.0,
+    assert (doc["schema"], doc["scene"], doc["producer"], doc["kind"], doc["snap_t"]) == (
+        "pass2-v2", "ch1-s002", "hand", "evt", 1.0,
+    )  # fmt: skip
+    assert "summary" not in doc and "lines" not in doc
+    assert (
+        doc["entries"][0]["type"] == "orientation"
+        and doc["entries"][0]["importance"] == "essential"
     )
-    assert doc["summary"] == {"brief": "", "full": ""}
-    assert [
-        (e["order"], e["shots"], e["label"], e["occurrence"], e["brief"]) for e in doc["lines"]
-    ] == [
-        (1, [2], "tam", 1, ""),
-        (3, [3], "wren", 1, ""),
-    ]
-    assert doc["flags"] == [{"flag": "join-low", "reasons": [
-        "line e01_007_001:3 scores 0.50, under 0.6",
-        "shot 3 starts 0.00 s from line e01_007_001:3's boundary",
-    ]}]  # fmt: skip
+    assert all(e["brief"] == "" and e["full"] == "" for e in doc["entries"])
+    boxes = [e for e in doc["entries"] if e["type"] == "box"]
+    assert [(e["order"], e["shots"], e["importance"]) for e in boxes] == [(3, [3], None)]
+    assert [e["seq"] for e in doc["entries"]] == list(range(1, len(doc["entries"]) + 1))
     assert c.post(DRAFT_URL, json=CREATE).status_code == 409, "a draft is never overwritten"
 
 
@@ -276,7 +302,7 @@ def test_create_draft_needs_the_shots_and_takes_no_other_fields(make_client, roo
 
 def test_save_draft_writes_the_texts_atomically(make_client, room):
     c = make_client()
-    c.post(DRAFT_URL, json=CREATE)
+    v1_draft(room)
     r = c.post(DRAFT_URL, json={"action": "save", **texts()})
     assert r.status_code == 200, r.text
     doc = json.loads((room / "ch1-s002" / "pass2-draft.json").read_text(encoding="utf-8"))
@@ -287,9 +313,9 @@ def test_save_draft_writes_the_texts_atomically(make_client, room):
     assert [p.name for p in (room / "ch1-s002").iterdir() if p.name.endswith(".tmp")] == []
 
 
-def test_a_hand_draft_may_keep_a_text_empty(make_client):
+def test_a_hand_draft_may_keep_a_text_empty(make_client, room):
     c = make_client()
-    c.post(DRAFT_URL, json=CREATE)
+    v1_draft(room)
     t = texts()
     t["lines"][0]["full"] = ""
     assert c.post(DRAFT_URL, json={"action": "save", **t}).status_code == 200
@@ -308,7 +334,7 @@ def test_a_hand_draft_may_keep_a_text_empty(make_client):
 )  # fmt: skip
 def test_save_draft_refuses_and_leaves_the_file(make_client, room, change, message):
     c = make_client()
-    c.post(DRAFT_URL, json=CREATE)
+    v1_draft(room)
     before = (room / "ch1-s002" / "pass2-draft.json").read_bytes()
     t = texts()
     change(t)
@@ -317,24 +343,24 @@ def test_save_draft_refuses_and_leaves_the_file(make_client, room, change, messa
     assert (room / "ch1-s002" / "pass2-draft.json").read_bytes() == before
 
 
-def test_save_draft_refuses_unknown_body_keys(make_client):
+def test_save_draft_refuses_unknown_body_keys(make_client, room):
     c = make_client()
-    c.post(DRAFT_URL, json=CREATE)
+    v1_draft(room)
     r = c.post(DRAFT_URL, json={"action": "save", **texts(), "colour": "red"})
     assert r.status_code == 400 and "unknown keys: colour" in r.json()["detail"]
     assert c.post(DRAFT_URL, json={"action": "publish"}).status_code == 400
 
 
-def test_save_draft_without_the_table_explains(make_client):
+def test_save_draft_without_the_table_explains(make_client, room):
     c = make_client(table=False)
-    c.post(DRAFT_URL, json=CREATE)
+    v1_draft(room)
     r = c.post(DRAFT_URL, json={"action": "save", **texts()})
     assert r.status_code == 400 and "start fleet-review with --table" in r.json()["detail"]
 
 
 def test_a_draft_file_with_unknown_keys_is_reported_not_served(make_client, room):
     c = make_client()
-    c.post(DRAFT_URL, json=CREATE)
+    v1_draft(room)
     path = room / "ch1-s002" / "pass2-draft.json"
     doc = json.loads(path.read_text(encoding="utf-8"))
     doc["colour"] = "red"
@@ -345,9 +371,9 @@ def test_a_draft_file_with_unknown_keys_is_reported_not_served(make_client, room
     assert r.status_code == 409 and "unknown keys: colour" in r.json()["detail"]
 
 
-def test_a_movie_draft_flags_a_brief_longer_than_its_gap(make_client):
+def test_a_movie_draft_flags_a_brief_longer_than_its_gap(make_client, room):
     c = make_client()
-    doc = c.post("/api/scene/ch1-s001/draft", json=CREATE).json()["draft"]
+    doc = v1_draft(room, V1_MOVIE, "ch1-s001")
     assert [(e["order"], e["shots"], e["at"], e["gap"]) for e in doc["lines"]] == [
         (1, [2], 4.0, 2.0),
         (2, [3], 8.5, 1.5),
@@ -533,3 +559,178 @@ def test_the_listen_page_is_served_and_404_for_an_unknown_scene(make_client):
     r = c.get("/scene/ch1-s002/listen")
     assert r.status_code == 200 and "id=entries-body" in r.text
     assert c.get("/scene/nope/listen").status_code == 404
+
+
+@pytest.fixture
+def room_ctx(room, store):
+    from fleet_review.chapter import chapter_dirs
+    from fleet_review.sources import load_scenes
+    from fleet_review.state import scene_views
+
+    scenes = load_scenes(room)
+    view = scene_views(scenes, store)["ch1-s002"]
+    folder = chapter_dirs(room, scenes)[view.borders.chapter]
+    return listen.context(room, scenes, view, folder, room / "table")
+
+
+def as_answer(doc: dict) -> list[dict]:
+    return [
+        {k: e[k] for k in ("id", "brief", "full")}
+        | ({"importance": "detail"} if e["type"] in ("box", "silent") else {})
+        for e in doc["entries"]
+    ]
+
+
+def test_a_v2_draft_is_read_and_checked_with_v2_rules(room_ctx):
+    from fleet_review import migrate
+
+    doc = migrate.convert(V1_EVT)
+    (room_ctx.scene_dir / listen.DRAFT).write_text(json.dumps(doc), encoding="utf-8")
+    got = listen.load_doc(room_ctx.scene_dir / listen.DRAFT, machine=False)
+    assert listen.is_v2(got) and not listen.is_v2({"summary": {}})
+    entries = as_answer(got)
+    entries[0]["brief"] = "As in line 12."
+    found = listen.check_v2(room_ctx, got, entries, listen.defaults(), True)
+    assert any("scaffolding" in m for m in found), found
+    entries[0]["brief"] = "Dusk over a yard."
+    assert listen.check_v2(room_ctx, got, entries, listen.defaults(), True) == []
+    assert listen.check_v2(room_ctx, got, entries, listen.defaults(), False), (
+        "a pass-2 save needs every text"
+    )
+
+
+def test_a_v2_document_with_an_unknown_key_or_entry_is_reported(room_ctx):
+    from fleet_review import migrate
+
+    doc = migrate.convert(V1_EVT)
+    path = room_ctx.scene_dir / listen.DRAFT
+    path.write_text(json.dumps({**doc, "colour": "red"}), encoding="utf-8")
+    with pytest.raises(listen.SourceError, match="unknown keys: colour"):
+        listen.load_doc(path, machine=False)
+    doc["entries"][1].pop("brief")
+    path.write_text(json.dumps(doc), encoding="utf-8")
+    with pytest.raises(listen.SourceError, match="an entry needs id"):
+        listen.load_doc(path, machine=False)
+
+
+def test_a_new_draft_is_built_v2_from_the_skeleton(room_ctx):
+    doc = listen.blank_draft_v2(room_ctx, listen.defaults(), 15.0)
+    assert doc["schema"] == "pass2-v2" and doc["entries"][0]["type"] in ("orientation", "card")
+    assert all(e["brief"] == "" for e in doc["entries"])
+
+
+def test_the_payload_carries_each_documents_schema_the_scaffolding_and_the_marks(make_client, room):
+    c = make_client()
+    p = c.get("/api/scene/ch1-s002/listen").json()
+    assert {"line-number", "placeholder"} <= {x["code"] for x in p["scaffolding"]}
+    assert p["marks"] == []
+    c.post(DRAFT_URL, json=CREATE)
+    p = c.get("/api/scene/ch1-s002/listen").json()
+    assert p["draft"]["schema"] == "pass2-v2"
+
+
+def save_body(doc: dict, **change) -> dict:
+    entries = as_answer(doc)
+    entries[0].update(brief="A lamp over a yard.", full="A single lamp burns over a quiet yard.")
+    for k, v in change.items():
+        entries[0][k] = v
+    return {"action": "save", "entries": entries}
+
+
+def test_save_draft_on_a_v2_draft_writes_texts_and_importance_onto_its_own_entries(
+    make_client, room
+):
+    c = make_client()
+    doc = c.post(DRAFT_URL, json=CREATE).json()["draft"]
+    body = save_body(doc)
+    next(e for e in body["entries"] if e["id"].startswith("box:"))["importance"] = "essential"
+    r = c.post(DRAFT_URL, json=body)
+    assert r.status_code == 200, r.text
+    new = json.loads((room / "ch1-s002" / "pass2-draft.json").read_text(encoding="utf-8"))
+    assert new == r.json()["draft"]
+    assert new["entries"][0]["brief"] == "A lamp over a yard."
+    box = next(e for e in new["entries"] if e["type"] == "box")
+    assert box["importance"] == "essential" and box["shots"] == [3], (
+        "code owns ids, anchors and shots"
+    )
+    assert [e["id"] for e in new["entries"]] == [e["id"] for e in doc["entries"]]
+    assert [p.name for p in (room / "ch1-s002").iterdir() if p.name.endswith(".tmp")] == []
+
+
+def test_save_draft_on_a_v2_draft_refuses_bad_entries_and_scaffolding_and_leaves_the_file(
+    make_client, room
+):
+    c = make_client()
+    doc = c.post(DRAFT_URL, json=CREATE).json()["draft"]
+    path = room / "ch1-s002" / "pass2-draft.json"
+    before = path.read_bytes()
+    r = c.post(DRAFT_URL, json=save_body(doc, brief="As in line 12."))
+    assert r.status_code == 400 and "holds scaffolding" in r.json()["detail"]
+    assert "line 12" not in r.json()["detail"], "the message names the entry, never the text"
+    for entries in ("x", [1], [{"id": 3}], None):
+        r = c.post(DRAFT_URL, json={"action": "save", "entries": entries})
+        assert r.status_code == 400, entries
+    assert path.read_bytes() == before
+
+
+def test_the_two_schemas_are_not_mixed_and_the_message_names_migrate_drafts(make_client, room):
+    c = make_client()
+    v2 = c.post(DRAFT_URL, json=CREATE).json()["draft"]
+    r = c.post(DRAFT_URL, json={"action": "save", **texts()})
+    assert r.status_code == 400 and "fleet-review migrate-drafts" not in r.json()["detail"]
+    assert "entries" in r.json()["detail"]
+    v1_draft(room)
+    r = c.post(DRAFT_URL, json=save_body(v2))
+    assert r.status_code == 400 and "fleet-review migrate-drafts" in r.json()["detail"]
+
+
+def machine_v2(room, c) -> dict:
+    """An invented pass2-v2 pass2.json built from a created draft's skeleton, bytes written with indent=1."""
+    draft = c.post(DRAFT_URL, json=CREATE).json()["draft"]
+    (room / "ch1-s002" / "pass2-draft.json").unlink()
+    entries = []
+    for e in draft["entries"]:
+        e = {**e, "brief": "A lamp burns.", "full": "A lamp burns over a quiet yard."}
+        if e["type"] in ("box", "silent"):
+            e["importance"] = "detail"
+        entries.append(e)
+    doc = {k: v for k, v in draft.items() if k not in ("producer", "snap_t", "entries")}
+    doc |= {"entries": entries, "key": "k", "model": "test-model", "model_digest": "sha256:" + "0" * 64,
+            "prompt_version": "pass2-v2", "names_sha256": "1" * 64, "bible_sha256": "2" * 64}  # fmt: skip
+    (room / "ch1-s002" / "pass2.json").write_text(json.dumps(doc, indent=1), encoding="utf-8")
+    return doc
+
+
+def test_save_pass2_on_a_v2_document_records_entries_against_the_files_hash(
+    make_client, room, store
+):
+    c = make_client()
+    doc = machine_v2(room, c)
+    sha = hashlib.sha256((room / "ch1-s002" / "pass2.json").read_bytes()).hexdigest()
+    p = c.get("/api/scene/ch1-s002/listen").json()
+    assert p["machine"]["schema"] == "pass2-v2" and p["machine_error"] is None
+    body = {"action": "save", "entries": as_answer(doc)}
+    body["entries"][0]["brief"] = "Dusk, a lamp."
+    r = c.post("/api/scene/ch1-s002/pass2", json=body)
+    assert r.status_code == 200, r.text
+    corr = store.effective("ch1-s002", "pass2")
+    assert (corr.kind, corr.based_on, corr.producer) == ("set", sha, "test-model")
+    assert corr.value == {"entries": body["entries"]}
+    assert c.get("/api/scene/ch1-s002/listen").json()["corrected"] == corr.value
+    same = c.post("/api/scene/ch1-s002/pass2", json={"action": "save", "entries": as_answer(doc)})
+    assert same.status_code == 200 and store.effective("ch1-s002", "pass2").kind == "confirm"
+
+
+def test_save_pass2_on_a_v2_document_refuses_empty_scaffolding_and_the_wrong_schema(
+    make_client, room, store
+):
+    c = make_client()
+    doc = machine_v2(room, c)
+    for change in ({"brief": ""}, {"full": "Box box:e01_007_001:1 here."}):
+        body = {"action": "save", "entries": as_answer(doc)}
+        body["entries"][0].update(change)
+        r = c.post("/api/scene/ch1-s002/pass2", json=body)
+        assert r.status_code == 400, change
+    r = c.post("/api/scene/ch1-s002/pass2", json={"action": "save", **texts()})
+    assert r.status_code == 400 and "entries" in r.json()["detail"]
+    assert store.effective("ch1-s002", "pass2") is None
