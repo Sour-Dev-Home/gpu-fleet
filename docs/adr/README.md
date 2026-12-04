@@ -60,7 +60,7 @@ updated to point to it.
 | [0052](0052-chapter-to-pass1-shots-enqueue-results.md) | From confirmed borders to local pass 1 results: `fleet-segment shots` (1-based shots, manifest), `fleet-enqueue --manifest`, `fleet-results fetch` | Accepted |
 | [0053](0053-pass2-scene-summary-and-line-descriptions.md) | Pass 2: a scene summary and per-line descriptions joined by code, one local model call per scene, maintainer-confirmed names, `scene-card.json` for the mod | Accepted |
 | [0056](0056-review-chapter-proxy.md) | fleet-review cuts scene previews from a per-chapter 540p proxy by stream copy (0.06 s), built in the background at `serve` start; amends 0046 | Accepted |
-| [0059](0059-pc-worker-at-logon.md) | The PC worker starts at logon: a per-user Scheduled Task (interactive token, no admin, no stored password), no idle exit, the vault password typed in the window if the vault is locked | Proposed |
+| [0059](0059-pc-worker-at-logon.md) | The PC worker starts at logon: a per-user Scheduled Task (interactive token, no admin, no stored password), no idle exit, the vault password typed in the window if the vault is locked | Accepted |
 
 The decisions by theme, with the reasoning in short form, are in [docs/decisions.md](../decisions.md).
 

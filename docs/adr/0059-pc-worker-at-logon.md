@@ -1,6 +1,6 @@
 # 0059. The PC worker starts at Windows logon
 
-**Status:** Proposed
+**Status:** Accepted (maintainer, 2026-12-04)
 **Date:** 2026-12-03
 
 ## Context
