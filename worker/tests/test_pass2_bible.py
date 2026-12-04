@@ -90,17 +90,121 @@ def test_a_named_label_gets_one_repair_then_stops_the_run(tmp_path):
     assert {p["code"] for p in e.value.problems} == {"name"}
 
 
-def test_a_scene_the_model_fails_is_skipped_and_named_not_fatal(tmp_path):
+def _two_scenes(tmp_path, monkeypatch):
+    """The fixture chapter plus a second scene ch1-s003 that reuses s002's payload."""
     ch = _chapter(tmp_path)
+    ch.scenes.append({"scene": "ch1-s003", "event": "demo_002", "start": 100.0, "end": 115.0})
+    real = bible.scene_payload
+    monkeypatch.setattr(bible, "scene_payload", lambda c, d, scene: real(c, d, "ch1-s002"))
+    monkeypatch.setattr(bundle, "load_chapter", lambda *a, **k: ch)
+    return ch
+
+
+def _failing_after(n, retryable=True):
+    calls = []
 
     def ask(payload, note):
-        raise JobFailed("timeout", "over the limit", True)
+        calls.append(note)
+        if len(calls) > n:
+            raise JobFailed("timeout", "over the limit", retryable)
+        return _NEW
 
-    skipped: list[str] = []
+    return ask
+
+
+def test_a_retryable_failure_skips_the_scene_and_the_draft_records_it(tmp_path, monkeypatch):
+    ch = _two_scenes(tmp_path, monkeypatch)
     doc = bible.run_bible(
-        ch, tmp_path / "data", ask, "m:1", "d" * 64, config.defaults(), skipped=skipped
+        ch, tmp_path / "data", _failing_after(1), "m:1", "d" * 64, config.defaults()
     )
-    assert doc["entities"] == [] and skipped == ["ch1-s002: timeout"]
+    assert doc["skipped"] == [{"scene": "ch1-s003", "reason": "timeout"}]
+    assert [e["id"] for e in doc["entities"]] == ["char-01"]
+
+
+def test_no_failure_gives_an_empty_skipped_list(tmp_path):
+    ch = _chapter(tmp_path)
+    doc = bible.run_bible(
+        ch, tmp_path / "data", lambda p, n: _NEW, "m:1", "d" * 64, config.defaults()
+    )
+    assert doc["skipped"] == []
+
+
+def test_a_non_retryable_failure_stops_the_run(tmp_path, monkeypatch):
+    ch = _two_scenes(tmp_path, monkeypatch)
+    with pytest.raises(JobFailed):
+        bible.run_bible(
+            ch,
+            tmp_path / "data",
+            _failing_after(1, retryable=False),
+            "m:1",
+            "d" * 64,
+            config.defaults(),
+        )
+
+
+def test_every_scene_failing_is_a_bible_error_not_an_empty_draft(tmp_path):
+    ch = _chapter(tmp_path)
+    with pytest.raises(bible.BibleError) as e:
+        bible.run_bible(
+            ch, tmp_path / "data", _failing_after(0), "m:1", "d" * 64, config.defaults()
+        )
+    assert {p["code"] for p in e.value.problems} == {"no-answer"}
+
+
+def _bible_args(tmp_path):
+    return [
+        "bible", "--data", str(tmp_path / "data"), "--chapter", "ch1",
+        "--table", str(tmp_path / "table"), "--model", "m:1",
+    ]  # fmt: skip
+
+
+def _draft(tmp_path):
+    return tmp_path / "data" / "ch1" / "bible.draft.json"
+
+
+def _fake_llm(monkeypatch, fail_after=None):
+    monkeypatch.setattr(cli.llm, "served_digest", lambda c, m: "d" * 64)
+    calls = []
+
+    class Reply:
+        text = json.dumps(_NEW)
+
+    def ask(*a, **k):
+        calls.append(1)
+        if fail_after is not None and len(calls) > fail_after:
+            raise JobFailed("timeout", "over the limit", True)
+        return Reply()
+
+    monkeypatch.setattr(cli.llm, "ask", ask)
+
+
+def test_the_cli_exits_3_after_writing_a_draft_with_a_skipped_scene(tmp_path, monkeypatch, capsys):
+    _two_scenes(tmp_path, monkeypatch)
+    _fake_llm(monkeypatch, fail_after=1)
+    assert cli.main(_bible_args(tmp_path)) == 3
+    doc = json.loads(_draft(tmp_path).read_text("utf-8"))
+    assert doc["skipped"] == [{"scene": "ch1-s003", "reason": "timeout"}]
+    assert "ch1-s003: skipped, timeout" in capsys.readouterr().err
+
+
+def test_the_cli_writes_nothing_and_exits_1_when_no_scene_answered(tmp_path, monkeypatch, capsys):
+    make_chapter(tmp_path / "data", tmp_path / "table", bible=False)
+    _fake_llm(monkeypatch, fail_after=0)
+    assert cli.main(_bible_args(tmp_path)) == 1
+    assert not _draft(tmp_path).exists()
+    assert "no scene answered" in capsys.readouterr().err
+
+
+def test_a_model_that_is_not_served_is_a_clean_exit_1(tmp_path, monkeypatch, capsys):
+    make_chapter(tmp_path / "data", tmp_path / "table", bible=False)
+
+    def digest(c, m):
+        raise JobFailed("model_error", "model is not on the server", False)
+
+    monkeypatch.setattr(cli.llm, "served_digest", digest)
+    assert cli.main(_bible_args(tmp_path)) == 1
+    assert not _draft(tmp_path).exists()
+    assert "model failed" in capsys.readouterr().err
 
 
 def test_the_cli_writes_the_draft_once_with_the_hash_of_its_inputs(tmp_path, monkeypatch):

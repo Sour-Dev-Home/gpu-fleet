@@ -315,7 +315,11 @@ def _bible(a) -> int:
         print(f"{a.chapter}: skipped: {e}", file=sys.stderr)
         return 1
     client = _client(a.ollama_url)
-    digest = llm.served_digest(client, a.model)
+    try:
+        digest = llm.served_digest(client, a.model)
+    except JobFailed as e:
+        print(f"{a.chapter}: model failed ({e.reason}: {e.detail})", file=sys.stderr)
+        return 1
 
     def ask(payload: dict, note: str) -> dict:
         reply = llm.ask(client, a.model, "bible-v1", payload, note=note)
@@ -324,25 +328,24 @@ def _bible(a) -> int:
         except ValueError:
             return {}
 
-    skipped: list[str] = []
     try:
-        doc = bible.run_bible(
-            ch, a.data, ask, a.model, digest, load_config(a.data), skipped=skipped
-        )
+        doc = bible.run_bible(ch, a.data, ask, a.model, digest, load_config(a.data))
     except bible.BibleError as e:
-        print(
-            f"{a.chapter}: bible failed: {sorted({p['code'] for p in e.problems})}", file=sys.stderr
-        )
+        codes = sorted({p["code"] for p in e.problems})
+        print(f"{a.chapter}: bible failed: {codes}", file=sys.stderr)
+        if "no-answer" in codes:
+            print(f"{a.chapter}: no scene answered; nothing written", file=sys.stderr)
         return 1
-    for line in (
-        skipped
-    ):  # the draft has no field for these: say them here, the maintainer re-runs or adds by hand
-        print(f"{line.split(': ', 1)[0]}: skipped, {line.split(': ', 1)[1]}", file=sys.stderr)
+    except JobFailed as e:  # a non-retryable failure stops the run
+        print(f"{a.chapter}: model failed ({e.reason}: {e.detail})", file=sys.stderr)
+        return 1
     _write(a.data / a.chapter / "bible.draft.json", doc)
+    for s in doc["skipped"]:
+        print(f"{s['scene']}: skipped, {s['reason']}", file=sys.stderr)
     print(
         f"{a.chapter}: {len(doc['entities'])} entities in bible.draft.json; confirm them in fleet-review"
     )
-    return 0
+    return 3 if doc["skipped"] else 0
 
 
 def entry() -> None:

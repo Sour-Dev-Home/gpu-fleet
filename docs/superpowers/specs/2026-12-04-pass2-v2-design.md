@@ -99,6 +99,9 @@ appearances, and never lets the model name an id.
                "speaker": "spk-03", "first": {"scene": "e01_010", "shot": 4},
                "appearances": [{"scene": "e01_010", "shots": [4, 5]}]}]}
 ```
+The draft also carries `"reference": null` and `"skipped": [{"scene", "reason"}]` (always written, `[]` when none):
+skipped: scenes whose model call failed; the review page shows them before Confirm. The CLI exits 3 when any scene
+was skipped (draft still written) and 1, writing nothing, when no scene answered.
 Caps (provisional): `label` 40 characters, `full` 200.
 
 **Validation (code, one repair retry, as v1):** every `ref` exists and is used at most once; every `entity` exists;

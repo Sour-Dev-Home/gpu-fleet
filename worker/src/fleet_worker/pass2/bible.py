@@ -165,13 +165,17 @@ def scene_payload(ch, data, scene: str) -> tuple[dict, dict[str, int], dict[str,
     return payload, refs, speakers
 
 
-def run_bible(ch, data, ask_fn: Callable[[dict, str], dict], model: str, digest: str, cfg: dict,
-              skipped: list[str] | None = None) -> dict:  # fmt: skip
+def run_bible(
+    ch, data, ask_fn: Callable[[dict, str], dict], model: str, digest: str, cfg: dict
+) -> dict:
     """The rolling bible over the chapter's scenes in time order. ask_fn(payload, note) -> the model's parsed answer
     ({} when it was not valid JSON). One repair per scene; a scene that still breaks the rules stops the run
-    (BibleError). A scene whose model call fails (JobFailed, e.g. a timeout) is skipped and named in `skipped`
-    ("<scene>: <reason>"): the run keeps the entities so far. A scene without shots input also stops the run."""
+    (BibleError). A scene whose model call fails with a retryable JobFailed (e.g. a timeout) is skipped and
+    recorded in the draft's `skipped` ([{scene, reason}]); the run keeps the entities so far. A non-retryable
+    JobFailed propagates; every scene skipped is a BibleError (code no-answer). A scene without shot input also
+    stops the run."""
     entities: list[dict] = []
+    skipped: list[dict] = []
     inputs = []
     guarded = guarded_names(
         [r["speakerName"] for r in ch.rows if isinstance(r.get("speakerName"), str)], ch.names
@@ -195,8 +199,9 @@ def run_bible(ch, data, ask_fn: Callable[[dict, str], dict], model: str, digest:
             try:
                 answer = ask_fn(call, note)
             except JobFailed as e:
-                if skipped is not None:
-                    skipped.append(f"{s['scene']}: {e.reason}")
+                if not e.retryable:
+                    raise
+                skipped.append({"scene": s["scene"], "reason": e.reason})
                 break
             try:
                 merged = merge_answer(entities, s["scene"], refs, answer, speakers)
@@ -213,6 +218,9 @@ def run_bible(ch, data, ask_fn: Callable[[dict, str], dict], model: str, digest:
             )
             if attempt == 2:
                 raise BibleError(problems)
+    if skipped and len(skipped) == len(ch.scenes):
+        raise BibleError([_p("$", "no-answer", "no scene answered")])
     return {"schema": "bible-v1", "chapter": ch.chapter,
             "inputs_sha256": hashlib.sha256(canonical({"scenes": inputs, "reference": None})).hexdigest(),
-            "model": model, "model_digest": digest, "reference": None, "entities": entities}  # fmt: skip
+            "model": model, "model_digest": digest, "reference": None, "entities": entities,
+            "skipped": skipped}  # fmt: skip
