@@ -740,3 +740,16 @@ gives the AWS stack the same apply gates as the Google Cloud one (ADR 0064). The
 - Cost: alerts about $2.25 a month for 6 conditions (pricing read 2026-12-03, ADR 0061); the uptime check is inside
   the free 1M executions; the AWS budget is free. Measured bill: not yet.
 - Time: not recorded.
+
+**Checkpoint (2026-12-04).** The maintainer had Q2 and Q3a mostly right; Q1, Q3b and Q4 were explained.
+- Q1, import block vs recreate: recreating leaves a gap with no monitoring; an `import` block adopts the existing
+  resource into state through a reviewed plan, after which the block has nothing left to do and can be deleted (like
+  adopting a hand-made resource into CloudFormation).
+- Q2, plan vs apply: a plan checks the code against the provider's schema and diffs it against state and the live
+  resources; it cannot check the cloud API's own rules (`validate_ssl` only on URL checks), which surface at apply.
+- Q3, partial applies: an apply is not a transaction; what was created before the failure stays. A saved plan is tied
+  to the state's version, so once a failed apply changed state, the old plan was refused as stale: plan again.
+- Q4, what "down" means: a fired kill switch sends the budget (or 4xx) email and the IAM-change email, but no
+  "broker down", because the uptime check signs as the monitoring agent, which keeps its own access. Exam parallel:
+  an ALB health check from inside the VPC keeps passing after the public security group is locked.
+- Takeaway: plan is intent, apply is reality, and state is the bridge between them.
