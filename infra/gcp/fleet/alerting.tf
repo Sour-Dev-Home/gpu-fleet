@@ -10,10 +10,12 @@
 
 locals {
   broker_host = var.broker_image == null ? null : trimprefix(google_cloud_run_v2_service.broker[0].uri, "https://")
-  # Uptime-check service agent. [NEEDS VERIFICATION]: the identity is from memory of Google's "authenticated uptime
-  # check for Cloud Run" docs (not reachable from this session). The notification-channel agent in killswitch.tf is
-  # a different one (gcp-sa-monitoring-notification). If the first check reports 403/401, correct it here.
-  uptime_agent = "serviceAccount:service-${data.google_project.this.number}@gcp-sa-monitoring.iam.gserviceaccount.com"
+  # The Monitoring service agent, the identity an OIDC_TOKEN uptime check signs as. It is the same agent that
+  # killswitch.tf already uses (gcp-sa-monitoring-notification; the name is historical). Source: Tenable advisory
+  # TRA-2026-05 (read 2026-12-03) names it as the uptime-check identity; Google's uptime-check page says only "an
+  # identity token is generated for the monitoring service agent". [NEEDS VERIFICATION] on the first apply: if the
+  # check reports 401/403, read the caller from the broker's request log and correct it here.
+  uptime_agent = "serviceAccount:service-${data.google_project.this.number}@gcp-sa-monitoring-notification.iam.gserviceaccount.com"
 }
 
 # IAM widening (ADR 0061 trade-offs): Google's monitoring agent in this project may invoke the broker, so that the

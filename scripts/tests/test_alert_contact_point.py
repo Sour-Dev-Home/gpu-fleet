@@ -150,7 +150,9 @@ def test_uptime_check_is_authenticated_and_accepts_only_2xx():
     assert 'type = "OIDC_TOKEN"' in check and "service_agent_authentication" in check
     grant = res("alerting.tf", "google_cloud_run_v2_service_iam_member", "uptime_invokes_broker")
     assert "roles/run.invoker" in grant and "local.uptime_agent" in grant
-    assert "@gcp-sa-monitoring.iam.gserviceaccount.com" in code("alerting.tf")
+    # The Monitoring service agent that signs uptime-check tokens (the same one killswitch.tf uses).
+    assert "@gcp-sa-monitoring-notification.iam.gserviceaccount.com" in code("alerting.tf")
+    assert "@gcp-sa-monitoring.iam" not in code("alerting.tf")
     assert "count = var.broker_image == null" in grant
 
 
