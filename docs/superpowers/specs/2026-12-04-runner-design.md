@@ -38,7 +38,8 @@ job-type neutral: nothing in them names shots, scenes or pass 1.
 - Body: `{data_class, items: [{sha256, size}]}`; 1 to 100 items; `sha256` 64 lowercase hex; `size` 1 to 200 MB
   (`MAX_FOOTAGE_BYTES`, ADR 0039, moved where both the route and `fleet-enqueue` read it). An unknown data class, a
   bad item or more than 100 items: 400. A body that is not this shape: 422. 100 items is about 10 KB, inside the
-  broker's 16 KB body limit (`MAX_BODY_BYTES`), which stays.
+  broker's 16 KB body limit (`MAX_BODY_BYTES`), which stays. (`results/download-urls` with 100 job ids of the full
+  200 characters exceeds that limit and gets 413; the runner asks in chunks small enough.)
 - Answer: `{items: [{sha256, url, headers}]}` in the body's order. Each URL is `s3.put_url` on
   `inputs/<data class>/<sha256>`: signed for that exact length, that SHA-256 and `If-None-Match: *`, valid 300 s
   (`PUT_SECONDS`). `headers` are the signed headers the uploader must send.

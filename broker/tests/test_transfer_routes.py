@@ -257,6 +257,58 @@ def test_a_broker_without_s3_signs_nothing_but_still_answers_states(db_url):
     assert states.json() == {"jobs": [{"job_id": "q", "state": "queued", "attempts": 0}]}
 
 
+def test_a_job_id_with_a_trailing_newline_is_refused(db_url, bucket):
+    r = as_(make(db_url, bucket)).post(DOWNLOAD, json={"job_ids": ["j\n"]})
+    assert r.status_code == 400 and r.json()["code"] == "bad_job_id"
+
+
+def _no_url_no_traceback(r) -> None:
+    assert r.status_code == 503
+    assert r.json() == {"detail": "storage unavailable", "code": "storage_unavailable"}
+    assert "http" not in r.text and "Traceback" not in r.text
+
+
+def test_down_credentials_are_503_on_upload_before_anything_is_signed(db_url, bucket):
+    bucket.credentials_down = True
+    r = as_(make(db_url, bucket)).post(UPLOAD, json={"data_class": "footage", "items": items(2)})
+    _no_url_no_traceback(r)
+    assert bucket.targets == []
+
+
+def test_a_signing_failure_is_503_on_upload(db_url, bucket):
+    def boom(*a, **k):
+        raise s3.BucketUnavailable("RuntimeError")
+
+    bucket.put_target = boom  # FakeBucket.put_target has no failure switch of its own
+    r = as_(make(db_url, bucket)).post(UPLOAD, json={"data_class": "footage", "items": items(2)})
+    _no_url_no_traceback(r)
+
+
+@pytest.mark.parametrize("flag", ["credentials_down", "presign_down"])
+def test_a_bucket_that_cannot_sign_is_503_on_download(db_url, bucket, flag):
+    c = as_(make(db_url, bucket))
+    add(c, "d")
+    set_job(db_url, "d", state="done", attempts=1, result_key=RK)
+    setattr(bucket, flag, True)
+    _no_url_no_traceback(c.post(DOWNLOAD, json={"job_ids": ["d"]}))
+
+
+def test_sign_false_needs_no_bucket_credentials(db_url, bucket):
+    c = as_(make(db_url, bucket))
+    add(c, "q")
+    bucket.credentials_down = True
+    r = c.post(DOWNLOAD, json={"job_ids": ["q"], "sign": False})
+    assert r.status_code == 200
+
+
+def test_a_done_open_job_gets_a_url_under_results_open(db_url, bucket):
+    c = as_(make(db_url, bucket))
+    add(c, "o", data_class="open")
+    set_job(db_url, "o", state="done", attempts=1, result_key=RK)
+    url = c.post(DOWNLOAD, json={"job_ids": ["o"]}).json()["jobs"][0]["url"]
+    assert url == f"https://fake.s3/get/results/open/{RK}?exp=600"
+
+
 def test_posting_the_same_job_twice_makes_one_job(db_url, bucket):
     c = as_(make(db_url, bucket))
     add(c, "twice")
