@@ -135,7 +135,11 @@ def acceptance(run: Run) -> list[dict] | None:
 
 
 def chapter_payload(
-    chapter: str, views: list[SceneView], borders_items: dict[str, QueueItem], run: Run
+    chapter: str,
+    views: list[SceneView],
+    borders_items: dict[str, QueueItem],
+    run: Run,
+    choices: dict[str, dict] | None = None,
 ) -> dict:
     """GET /api/chapter/{chapter}: ids, numbers and states only; never script or heard text."""
     scenes = []
@@ -166,6 +170,7 @@ def chapter_payload(
         "duration": max([s["end"] for s in scenes] + [x["end"] for x in lines], default=0.0),
         "scenes": scenes,
         "lines": lines,
+        "choices": choices or {},
         "acceptance": acceptance(run),
         "notes": run.notes,
     }

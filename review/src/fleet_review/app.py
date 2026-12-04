@@ -15,7 +15,7 @@ from fastapi.responses import (
     Response,
 )
 
-from . import bible, listen, pages, pass2review, pass2rules
+from . import bible, choices, listen, pages, pass2review, pass2rules
 from .chapter import chapter_dirs, chapter_payload, line_detail, load_run
 from .media import Media, snap
 from .security import inside, install_guard
@@ -479,7 +479,26 @@ def create_app(
     @app.get("/api/chapter/{chapter}")
     def api_chapter(chapter: str):
         mine, items, run = chapter_of(chapter)
-        return chapter_payload(chapter, mine, items, run)
+        return chapter_payload(chapter, mine, items, run, choices.marks(store, chapter))
+
+    @app.post("/api/chapter/{chapter}/choices")
+    def save_choices(chapter: str, body: dict):
+        scene, keys, none = body.get("scene"), body.get("keys", []), body.get("none", False)
+        if (
+            not isinstance(scene, str)
+            or not (isinstance(keys, list) and all(isinstance(k, str) for k in keys))
+            or not isinstance(none, bool)
+        ):
+            raise HTTPException(400, "scene is a string, keys a list of strings, none a boolean")
+        _, views, _ = state()
+        v = views.get(scene)
+        if v is None or v.borders.chapter != chapter:
+            raise HTTPException(404, "no such scene in this chapter")
+        try:
+            c = choices.set_mark(store, chapter, v.borders.scene, v.borders.event, keys, none)
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
+        return {"recorded": [c.id]}
 
     @app.get("/api/chapter/{chapter}/line/{event}/{order}")
     def api_line(chapter: str, event: str, order: int):

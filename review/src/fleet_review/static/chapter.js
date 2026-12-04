@@ -171,9 +171,50 @@ async function chapterView() {
   // The side panel: numbers from the payload at once, the two texts from one request for this line only.
   const panel = document.getElementById("panel");
   const set = (id, text) => { document.getElementById(id).textContent = text; };
+  // Choice marks: per scene, the lines that lead to a choice (typed event:order keys, so an unvoiced line with no dot
+  // can be listed too) or that the scene has none. Each change posts the scene's whole mark.
+  const box = document.createElement("div");
+  box.id = "p-choice";
+  const mk = (tag, props, parent) => Object.assign(parent.appendChild(document.createElement(tag)), props);
+  const lineBox = mk("input", { type: "checkbox", id: "p-choice-line" }, mk("label", {}, box));
+  lineBox.parentNode.append(" This line leads to a choice");
+  const noneBox = mk("input", { type: "checkbox", id: "p-choice-none" }, mk("label", {}, box));
+  noneBox.parentNode.append(" This scene has no choices");
+  const keysLabel = mk("label", {}, box);
+  keysLabel.append("Choice lines of this scene (event:order, comma separated; for lines with no dot) ");
+  const keysIn = mk("input", { type: "text", id: "p-choice-keys" }, keysLabel);
+  const keysBtn = mk("button", { type: "button", id: "p-choice-save", textContent: "Save choice lines" }, box);
+  panel.appendChild(box);
+  let choiceLine = null;
+  const markOf = scene => data.choices[scene] || { keys: [], none: false };
+  function showChoice() {
+    const m = markOf(choiceLine.scene);
+    lineBox.checked = m.keys.includes(keyOf(choiceLine));
+    noneBox.checked = m.none;
+    lineBox.disabled = m.none; keysIn.disabled = m.none; keysBtn.disabled = m.none;
+    keysIn.value = m.keys.join(", ");
+  }
+  async function saveChoice(keys, none) {
+    const l = choiceLine;
+    try {
+      await post(`/api/chapter/${chapter}/choices`, { scene: l.scene, keys, none });
+      data.choices[l.scene] = { keys: [...new Set(keys)].sort(), none };
+      toast("choice marks saved");
+    } catch (e) { toast(`could not save the choice marks: ${e.message}`, true); }
+    if (choiceLine === l) showChoice();
+  }
+  lineBox.addEventListener("change", () => {
+    const k = keyOf(choiceLine), keys = markOf(choiceLine.scene).keys.filter(x => x !== k);
+    saveChoice(lineBox.checked ? [...keys, k] : keys, false);
+  });
+  noneBox.addEventListener("change", () => saveChoice([], noneBox.checked));
+  keysBtn.addEventListener("click", () =>
+    saveChoice(keysIn.value.split(",").map(s => s.trim()).filter(Boolean), false));
+
   async function openPanel(l) {
     panelKey = keyOf(l);
     panel.hidden = false;
+    choiceLine = l; showChoice();
     set("p-order", String(l.order)); set("p-scene", l.scene); set("p-score", l.score.toFixed(2));
     set("p-time", `${l.t.toFixed(3)} s (${clock(l.t)})`);
     set("p-script", "loading…"); set("p-heard", "loading…");

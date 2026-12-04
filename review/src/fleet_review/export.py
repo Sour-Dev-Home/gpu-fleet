@@ -5,6 +5,7 @@ import os
 import tempfile
 from pathlib import Path
 
+from . import choices
 from .sources import load_card_draft, load_scenes
 from .state import card_state, scene_views
 from .store import Store
@@ -49,6 +50,9 @@ def export(data: Path, store: Store) -> list[Path]:
         }
         _write_atomic(out, json.dumps(doc, indent=1))
         written.append(out)
+        marked = choices.write_choices(data / chapter, chapter, choices.marks(store, chapter))
+        if marked is not None:
+            written.append(marked)
     for name, v in views.items():
         d = load_card_draft(data, name)
         if d is None:
