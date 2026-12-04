@@ -112,6 +112,19 @@ def create_app(
             return None
         return q[0].url or f"/scene/{q[0].scene}#{q[0].panel}"
 
+    def agreement_table():
+        try:
+            refs = pass2review.reference_scenes(data)
+        except pass2review.Unreadable:
+            return {}  # the queue carries the "unreadable" reason
+        return pass2review.agreement_by_model(store, refs)
+
+    def load_v2(scene: str):
+        try:
+            return pass2review.load_v2(data / scene)
+        except pass2review.Unreadable as e:
+            raise HTTPException(422, str(e)) from e
+
     @app.get("/", response_class=HTMLResponse)
     def home():
         scenes, views, ds = state()
@@ -119,7 +132,7 @@ def create_app(
             build_queue(scenes, store, ds, more=extra_items(scenes)),
             views,
             list(chapter_dirs(data, scenes)),
-            pass2review.agreement_by_model(store, pass2review.reference_scenes(data)),
+            agreement_table(),
         )
 
     @app.get("/api/queue")
@@ -374,7 +387,7 @@ def create_app(
     @app.get("/scene/{scene}/pass2", response_class=HTMLResponse)
     def pass2_page(scene: str):
         _, view, _ = view_of(scene)
-        got = pass2review.load_v2(data / scene)
+        got = load_v2(scene)
         if got is None:
             raise HTTPException(404, "no pass2.json (pass2-v2) for this scene: run fleet-pass2 run")
         doc, sha = got
@@ -395,7 +408,7 @@ def create_app(
     @app.post("/api/scene/{scene}/pass2v2")
     def save_pass2v2(scene: str, body: dict):
         view_of(scene)
-        got = pass2review.load_v2(data / scene)
+        got = load_v2(scene)
         if got is None:
             raise HTTPException(404, "no pass2.json (pass2-v2) for this scene")
         doc, sha = got

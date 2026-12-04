@@ -18,12 +18,19 @@ REFERENCE = "reference-scenes.json"
 MIN_N, MIN_RECALL, MIN_KAPPA = 60, 0.95, 0.6  # ADR 0067
 
 
+class Unreadable(ValueError):
+    """A file this page depends on is there but is not valid JSON of the expected shape."""
+
+
 def load_v2(scene_dir: Path) -> tuple[dict, str] | None:
     path = scene_dir / "pass2.json"
     if not path.is_file():
         return None
-    raw = path.read_bytes()
-    doc = json.loads(raw)
+    try:
+        raw = path.read_bytes()
+        doc = json.loads(raw)
+    except (OSError, ValueError) as e:
+        raise Unreadable("pass2.json unreadable") from e
     if not isinstance(doc, dict) or doc.get("schema") != "pass2-v2":
         return None  # v1 or a hand draft: not this page's
     return doc, hashlib.sha256(raw).hexdigest()
@@ -33,8 +40,14 @@ def reference_scenes(data: Path) -> set[str]:
     path = data / "review" / REFERENCE
     if not path.is_file():
         return set()
-    doc = json.loads(path.read_text(encoding="utf-8"))
-    return {s for s in doc.get("scenes", []) if isinstance(s, str)}
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+        scenes = doc["scenes"] if isinstance(doc, dict) else None
+    except (OSError, ValueError, KeyError) as e:
+        raise Unreadable(f"{REFERENCE} unreadable") from e
+    if not isinstance(scenes, list):
+        raise Unreadable(f"{REFERENCE} unreadable")
+    return {s for s in scenes if isinstance(s, str)}
 
 
 @dataclass(frozen=True)
@@ -48,15 +61,14 @@ class Agreement:
 def agreement(pairs: list[tuple[str, str]]) -> Agreement:
     """pairs: (model's importance, confirmed importance) per confirmed entry."""
     n = len(pairs)
-    conf_ess = sum(c == "essential" for _, c in pairs)
-    both = sum(m == c == "essential" for m, c in pairs)
-    recall = both / conf_ess if conf_ess else None
-    kappa = None
-    if n:
-        po = sum(m == c for m, c in pairs) / n
-        pm, pc = sum(m == "essential" for m, _ in pairs) / n, conf_ess / n
-        pe = pm * pc + (1 - pm) * (1 - pc)
-        kappa = (po - pe) / (1 - pe) if pe < 1 else None
+    a = sum(m == c == "essential" for m, c in pairs)  # both essential
+    b = sum(m == "essential" != c for m, c in pairs)  # model only
+    c_ = sum(c == "essential" != m for m, c in pairs)  # confirmed only
+    d = n - a - b - c_
+    recall = a / (a + c_) if a + c_ else None
+    # Cohen's kappa from the 2x2 counts in integers, so a value exactly on the bar is not lost to rounding
+    den = (a + b) * (b + d) + (a + c_) * (c_ + d)
+    kappa = 2 * (a * d - b * c_) / den if den else None
     trusted = (
         n >= MIN_N
         and recall is not None
@@ -67,6 +79,21 @@ def agreement(pairs: list[tuple[str, str]]) -> Agreement:
     return Agreement(n, recall, kappa, trusted)
 
 
+def _well_formed(v) -> bool:
+    return (
+        isinstance(v, dict)
+        and isinstance(v.get("model"), str)
+        and isinstance(v.get("prompt_version"), str)
+        and isinstance(v.get("entries"), dict)
+        and all(
+            isinstance(x, dict)
+            and x.get("model") in pass2rules.IMPORTANCE
+            and x.get("confirmed") in pass2rules.IMPORTANCE
+            for x in v["entries"].values()
+        )
+    )
+
+
 def agreement_by_model(store: Store, refs: set[str]) -> dict[tuple[str, str], Agreement]:
     """Per (model, prompt version), over the latest live confirmation per reference scene and model: a confirmation
     keeps counting for its model and prompt after pass 2 reruns with another one."""
@@ -75,7 +102,7 @@ def agreement_by_model(store: Store, refs: set[str]) -> dict[tuple[str, str], Ag
         rows = [c for c in store.history(scene) if c.target == IMPORTANCE_T]
         undone = {c.supersedes for c in rows if c.kind == "revert"}
         for c in rows:
-            if c.kind != "revert" and c.id not in undone:
+            if c.kind != "revert" and c.id not in undone and _well_formed(c.value):
                 latest[(c.value["model"], c.value["prompt_version"], scene)] = c.value
     pairs: dict[tuple[str, str], list[tuple[str, str]]] = {}
     for (model, prompt, _), v in latest.items():
@@ -102,6 +129,8 @@ def importance_value(doc: dict, confirmed: dict[str, str]) -> dict:
         raise ValueError(
             "confirm essential or detail for every box and silent entry, and only those"
         )
+    if any(want[i].get("importance") not in pass2rules.IMPORTANCE for i in want):
+        raise ValueError("pass2.json has a box or silent entry with no importance from the model")
     return {
         "model": doc["model"],
         "prompt_version": doc["prompt_version"],
@@ -112,11 +141,22 @@ def importance_value(doc: dict, confirmed: dict[str, str]) -> dict:
 
 
 def queue_items(data: Path, scenes, store: Store) -> list[QueueItem]:
-    refs = reference_scenes(data)
-    trust = agreement_by_model(store, refs)
     out = []
+    try:
+        refs = reference_scenes(data)
+    except Unreadable as e:
+        refs = set()
+        if scenes:
+            out.append(
+                QueueItem(scenes[0].scene, "pass2", 3, str(e), url=f"/scene/{scenes[0].scene}")
+            )
+    trust = agreement_by_model(store, refs)
     for s in scenes:
-        got = load_v2(data / s.scene)
+        try:
+            got = load_v2(data / s.scene)
+        except Unreadable as e:
+            out.append(QueueItem(s.scene, "pass2", 3, str(e), url=f"/scene/{s.scene}"))
+            continue
         if got is None:
             continue
         doc, sha = got

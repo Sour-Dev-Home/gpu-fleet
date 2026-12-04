@@ -202,3 +202,131 @@ def test_verdicts_merge_and_the_queue_page_shows_the_agreement_table(scene, stor
     )
     home = client.get("/").text
     assert "Importance agreement" in home and "m:1" in home
+
+
+# --- the bar exactly, the grouping, trust in the queue, and unreadable files ---
+
+
+def test_recall_exactly_at_the_bar_is_trusted_and_one_notch_below_is_not():
+    # 19 of 20 confirmed essentials marked essential = 0.95; n = 19 + 0 + 1 + 40 = 60
+    at = pr.agreement(pairs(19, 0, 1, 40))
+    assert at.n == 60 and at.recall == 0.95 and at.trusted
+    # 18 of 19 = 0.947; n = 18 + 0 + 1 + 41 = 60
+    below = pr.agreement(pairs(18, 0, 1, 41))
+    assert below.n == 60 and below.recall < 0.95 and not below.trusted
+
+
+def test_kappa_exactly_at_the_bar_is_trusted_and_one_notch_below_is_not():
+    # a=30 b=12 c=0 d=18: 2ad / ((a+b)(b+d) + a*d) = 1080 / 1800 = 0.6 exactly
+    at = pr.agreement(pairs(30, 12, 0, 18))
+    assert at.n == 60 and at.recall == 1.0 and at.kappa == 0.6 and at.trusted
+    # a=30 b=13 c=0 d=17: 1020 / (43 * 30 + 510) < 0.6
+    below = pr.agreement(pairs(30, 13, 0, 17))
+    assert below.kappa < 0.6 and not below.trusted
+
+
+def row(model, prompt, entries):
+    return {
+        "model": model,
+        "prompt_version": prompt,
+        "entries": {i: {"model": m, "confirmed": c} for i, (m, c) in entries.items()},
+    }
+
+
+def put(store, scene, value):
+    return store.add(scene, pr.IMPORTANCE_T, "set", value, based_on="x")
+
+
+def test_agreement_groups_by_model_and_prompt_and_keeps_only_live_latest_rows(store):
+    put(store, "ch1-s001", row("m:1", "p1", {"x1": ("essential", "essential")}))
+    put(  # a later confirmation on the same scene supersedes the earlier one
+        store,
+        "ch1-s001",
+        row("m:1", "p1", {"x1": ("detail", "essential"), "x2": ("detail", "detail")}),
+    )
+    put(store, "ch1-s002", row("m:1", "p1", {"y1": ("essential", "essential")}))
+    put(store, "ch1-s002", row("m:2", "p1", {"y1": ("detail", "detail")}))
+    put(store, "ch1-s002", row("m:1", "p2", {"y1": ("essential", "detail")}))
+    undone = put(store, "ch1-s002", row("m:1", "p2", {"y1": ("essential", "essential")}))
+    store.revert(undone.id)  # the revert leaves the earlier live row counting
+    put(store, "ch1-s003", row("m:1", "p1", {"z1": ("essential", "essential")}))  # not a reference
+    got = pr.agreement_by_model(store, {"ch1-s001", "ch1-s002"})
+    assert {k: v.n for k, v in got.items()} == {
+        ("m:1", "p1"): 3,
+        ("m:2", "p1"): 1,
+        ("m:1", "p2"): 1,
+    }
+    assert got[("m:1", "p1")].recall == 0.5
+
+
+def test_agreement_skips_malformed_rows_instead_of_raising(store):
+    put(store, "ch1-s001", row("m:1", "p1", {"x1": ("essential", "essential")}))
+    for bad in (
+        "garbage",
+        {"model": "m:1", "prompt_version": "p1"},
+        {"model": "m:1", "prompt_version": "p1", "entries": "x"},
+        {"model": "m:1", "prompt_version": "p1", "entries": {"x": "notadict"}},
+        {"model": "m:1", "prompt_version": "p1", "entries": {"x": {"model": "detail"}}},
+    ):
+        put(store, "ch1-s001", bad)
+    got = pr.agreement_by_model(store, {"ch1-s001"})
+    assert {k: v.n for k, v in got.items()} == {("m:1", "p1"): 1}
+
+
+def seed_trust(store, n_pairs):
+    ents = {f"e{i}": ("essential", "essential") for i in range(18)}
+    ents |= {f"d{i}": ("detail", "detail") for i in range(n_pairs - 18)}
+    put(store, "ch1-s001", row("m:1", "pass2-v2", ents))
+
+
+def reasons_of(scene_dir, data, store, which):
+    from fleet_review.sources import load_scenes
+
+    return {i.reason for i in pr.queue_items(data, load_scenes(data), store) if i.scene == which}
+
+
+def test_a_trusted_model_needs_no_importance_confirmation_outside_the_reference_scenes(
+    scene, data, store
+):
+    (data / "review" / pr.REFERENCE).write_text('{"scenes": ["ch1-s001"]}', encoding="utf-8")
+    seed_trust(store, 60)
+    assert "importance unconfirmed" not in reasons_of(scene, data, store, "ch1-s002")
+    (data / "review" / pr.REFERENCE).write_text(
+        '{"scenes": ["ch1-s001", "ch1-s002"]}', encoding="utf-8"
+    )  # a reference scene is always confirmed by hand
+    assert "importance unconfirmed" in reasons_of(scene, data, store, "ch1-s002")
+
+
+def test_an_untrusted_model_still_needs_importance_confirmation(scene, data, store):
+    (data / "review" / pr.REFERENCE).write_text('{"scenes": ["ch1-s001"]}', encoding="utf-8")
+    seed_trust(store, 59)
+    assert "importance unconfirmed" in reasons_of(scene, data, store, "ch1-s002")
+
+
+def test_a_corrupt_pass2_json_is_a_queue_reason_not_a_500(scene, data, store, client):
+    (scene / "pass2.json").write_text("{not json", encoding="utf-8")
+    with pytest.raises(pr.Unreadable):
+        pr.load_v2(scene)
+    assert "pass2.json unreadable" in reasons_of(scene, data, store, "ch1-s002")
+    assert client.get("/").status_code == 200
+    assert client.get("/scene/ch1-s002/pass2").status_code == 422
+    r = client.post("/api/scene/ch1-s002/pass2v2", json={"action": "importance", "entries": {}})
+    assert r.status_code == 422
+
+
+def test_a_corrupt_reference_list_is_a_queue_reason_not_a_500(scene, data, store, client):
+    (data / "review" / pr.REFERENCE).write_text("{not json", encoding="utf-8")
+    with pytest.raises(pr.Unreadable):
+        pr.reference_scenes(data)
+    from fleet_review.sources import load_scenes
+
+    got = {i.reason for i in pr.queue_items(data, load_scenes(data), store)}
+    assert f"{pr.REFERENCE} unreadable" in got
+    assert client.get("/").status_code == 200
+
+
+def test_importance_value_refuses_a_model_entry_without_importance():
+    doc = json.loads(json.dumps(DOC))
+    del doc["entries"][1]["importance"]
+    with pytest.raises(ValueError, match="importance"):
+        pr.importance_value(doc, {"box:demo_002:3": "detail"})
