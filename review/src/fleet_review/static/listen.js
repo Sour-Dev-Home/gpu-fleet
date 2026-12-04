@@ -320,7 +320,7 @@ async function listenRoom() {
   let seekSeen = false;
   video.addEventListener("seeking", () => { if (!seekSeen) resync = true; });
   // any seek but A's own ends A's jump (counted, not compared by time: a "seeking" event may come late, see above)
-  video.addEventListener("seeking", () => { if (ownSeeks > 0) ownSeeks--; else { jumped = null; spokenByA = null; abandonHold(); } });
+  video.addEventListener("seeking", () => { if (ownSeeks > 0) ownSeeks--; else { jumped = null; spokenByA = null; abandonHold(); waiting = null; } }); // a scrub ends the wait at a box
   video.addEventListener("seeked", () => { seekSeen = false; });
   video.addEventListener("ended", () => { passDone = true; emit("pass"); });
   function tick() {
@@ -351,9 +351,10 @@ async function listenRoom() {
     requestAnimationFrame(tick);
   }
 
-  // the switches: every undecided value of the player model, with its source
+  // the switches: every undecided value of the player model, with its source; and, for comparing, where a
+  // description plays (decided: on demand, but switchable here, for this visit only, never saved)
   for (const [k, e] of Object.entries(model)) {
-    if (e.decided) continue;
+    if (e.decided && k !== "description_placement") continue;
     const label = document.createElement("label");
     let input;
     if (typeof e.value === "boolean") {

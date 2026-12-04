@@ -58,7 +58,9 @@ test("overflows: characters over the speech rate against the gap less its margin
 // listen-plan.js: what the mod says, and when (ADR 0054)
 const LP = load("pass2join.js", "listen-plan.js").ListenPlan;
 const MODEL = JSON.parse(readFileSync(join(REVIEW, "src", "fleet_review", "player-model.json"), "utf8")).entries;
-const SW = Object.fromEntries(Object.entries(MODEL).map(([k, e]) => [k, e.value]));
+const SW_DEFAULT = Object.fromEntries(Object.entries(MODEL).map(([k, e]) => [k, e.value]));
+// the tests below take placement "before the box" unless they say otherwise; the default is tested by name
+const SW = { ...SW_DEFAULT, description_placement: "before the box" };
 const EVT = { kind: "evt", start: 12, clip_start: 12, end: 34, lines: [
   { event: "demo_002", order: 3, t: 14, end: 17.5, speaker: "Ilse" },
   { event: "demo_002", order: 4, t: 21, end: 24, speaker: "Bram" },
@@ -92,9 +94,28 @@ test("schedule: boxes open at line times, close at the next line's start, the su
 // ADR 0055 (amended 2026-12-04): where a box's description plays, one switch, three placements
 const R2 = x => Math.round(x * 100) / 100;
 const D = (ev, kinds) => plain(ev.filter(e => kinds.includes(e.kind)).map(e => `${R2(e.at)}:${e.kind}:${e.key}`));
-test("description placement: the default is before the box", () => {
-  assert.equal(MODEL.description_placement.value, "before the box");
-  assert.equal(SW.description_placement, "before the box");
+test("description placement: the default is on demand (F), decided", () => {
+  assert.equal(MODEL.description_placement.value, "on demand (F)");
+  assert.equal(MODEL.description_placement.decided, true);
+  assert.equal(SW_DEFAULT.description_placement, "on demand (F)");
+  assert.ok(MODEL.description_placement.choices.includes("before the box"));
+});
+
+test("on demand: no description event, the cue still plays as a box with a description opens, F reads it, A does not hold", () => {
+  const SW = SW_DEFAULT;
+  const ev = LP.schedule(EVT, ENTRIES, SW);
+  assert.deepStrictEqual(D(ev, ["describe", "gap"]), []);
+  assert.equal(ev.filter(e => e.kind === "open").length, 3);
+  const calls = [];
+  const open = ev.find(e => e.kind === "open" && e.key === "demo_002:3");
+  LP.speechOf(open, { sw: SW, entries: ENTRIES, named: new Set(), byKey: new Map(EVT.lines.map(l => [LP.keyOf(l), l])),
+    cut() {}, say: (text, source) => calls.push(source) });
+  assert.deepStrictEqual(calls, ["cue", "reading"]);
+  const sim = LP.simulate(EVT, ENTRIES, SW, 15);
+  assert.ok(!sim.some(s => s.source === "description" || s.source === "gap"));
+  assert.ok(sim.some(s => s.source === "cue"));
+  assert.equal(LP.holdOnA(SW, ENTRIES, EVT.lines[0], EVT.lines[1]), null);
+  assert.equal(LP.inEffect(EVT, ENTRIES, 22).brief, "Four."); // F at box 4 reads its description
 });
 
 test("schedule, before the box: each description at its box's start less the lead, held there", () => {

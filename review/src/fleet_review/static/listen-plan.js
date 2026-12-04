@@ -51,6 +51,7 @@
       // Where a box's description plays (ADR 0055, amended 2026-12-04). "describe" events hold the video until the
       // description ends: at the box's start less the lead (before the box), at the next box's start less the lead,
       // or at the last voice's end (after the box). "reading pause" is a "gap" event in the pause before the box.
+      // "on demand (F)" has none: the description is the player's to ask for (F).
       const place = sw.description_placement, lead = Number(sw.next_line_lead_s) || 0;
       lines.forEach((l, i) => {
         const k = keyOf(l), next = lines[i + 1];

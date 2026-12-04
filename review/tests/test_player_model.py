@@ -43,14 +43,15 @@ SPEC = {  # (value, decided), as checked with the Metaphor session on 2026-12-03
     "movie_pause_for_overflow": (False, False),
     "movie_f_reads_gap": (False, False),
     "movie_no_subtitle_cuts": (True, True),
-    "description_placement": ("before the box", True),
+    "description_placement": ("on demand (F)", True),
 }
 
 
-def test_description_placement_has_its_three_choices_and_a_source_that_names_the_unverified_hook():
+def test_description_placement_is_on_demand_with_the_others_kept_and_a_source_that_names_the_unverified_hook():
     e = player_model()["entries"]["description_placement"]
-    assert e["choices"] == ["before the box", "reading pause", "after the box"]
+    assert e["choices"] == ["on demand (F)", "before the box", "reading pause", "after the box"]
     assert e["label"] == "Where a box's description plays"
+    assert e["source"].startswith("maintainer, 2026-12-04 (#123)") and "presses F" in e["source"]
     assert "#1413" in e["source"] and "unverified" in e["source"]
 
 

@@ -25,6 +25,6 @@
     "movie_pause_for_overflow": {"value": false, "decided": false, "source": "mod issue #809", "label": "Pause the movie while gap text runs over"},
     "movie_f_reads_gap": {"value": false, "decided": false, "source": "listening-room spec (Metaphor session, 2026-12-03)", "label": "F during a movie reads the current gap text"},
     "movie_no_subtitle_cuts": {"value": true, "decided": true, "source": "mod ADR 0027: the mod sees no movie subtitles", "label": "Only a pad press cuts gap text"},
-    "description_placement": {"value": "before the box", "decided": true, "choices": ["before the box", "reading pause", "after the box"], "source": "maintainer by ear, 2026-12-04 (#123); holding A depends on mod issue #1413 PressWait, unverified", "label": "Where a box's description plays"}
+    "description_placement": {"value": "on demand (F)", "decided": true, "choices": ["on demand (F)", "before the box", "reading pause", "after the box"], "source": "maintainer, 2026-12-04 (#123): the player holds at the end of a box's dialogue and presses F to hear its description; the other choices stay for comparison (holding A depends on mod issue #1413 PressWait, unverified)", "label": "Where a box's description plays"}
   }
 }

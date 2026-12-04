@@ -14,7 +14,15 @@ Plan: `docs/superpowers/plans/2026-12-03-listening-room.md`.
    opens N+1. As recorded, the video pauses at the next line's start (less the 0.3 s lead) until the description ends;
    the first box's description plays before line 1. Nothing automatic is spoken over a voice; A still cuts all speech.
    `listen-plan.js` (`schedule`, `speechOf`, `holdOnA`) carries all three so the estimate and the room agree; the
-   estimate does not move later times for the holds (it stays an as-recorded estimate).
+   estimate stops its clock while a held description plays, as the room does. A description plays once per pass.
+2a. **Later the same day, the maintainer decided descriptions are on demand by default** ("on demand (F)", now the
+   switch's value; still decided). The player holds at the end of a box's dialogue and presses F to hear its
+   description; a second F repeats it; A just advances, with no hold, so nothing depends on PressWait for the default.
+   In an in-engine scene no description or gap text is scheduled; the cue still plays as a box with a description
+   opens (the summary keeps its own switches). The three placements above stay as choices for comparison, and the
+   room page offers the switch for this visit only (not saved). Trade-off: the player hears a description only if they
+   ask, so a description that matters is missed by a player who never presses F; in return nothing is spoken over a
+   voice or holds a press, and the mod needs no new hook.
 3. **No names.json, no names:** the room reads nothing for a line with no speaker (it said "line N"); the cue stays.
 4. **Unverified:** holding A depends on the mod's PressWait hook (mod issue #1413). The room page says so.
 Trade-offs: before the box matches what the maintainer heard as natural (no description starting inside an open box),

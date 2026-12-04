@@ -121,12 +121,36 @@ try {
   // the maintainer's defaults (2026-12-04): wait at boxes, and a description plays before its box
   check("[default] wait at boxes is the default pacing", await b.js(
     "document.getElementById('pace-wait').checked && ListenRoom.pacing() === 'wait'"), "");
-  check("[default] the description plays before the box", await b.js("ListenRoom.sw.description_placement")
-        === "before the box", await b.js("ListenRoom.sw.description_placement"));
+  check("[default] descriptions are on demand (F)", await b.js("ListenRoom.sw.description_placement")
+        === "on demand (F)", await b.js("ListenRoom.sw.description_placement"));
+  check("[default] the page offers the placement for comparison", await b.js(
+    "!!document.getElementById('sw-description_placement')"), "");
   check("[default] the page says holding on A is unverified", (await b.js(
     "document.getElementById('presswait-note').textContent")).includes("#1413"), "");
   const J = JSON.stringify, brief4 = draft.lines.find(e => e.order === 4).brief;
   const placeAndRebuild = p => b.js(`ListenRoom.sw.description_placement = ${J(p)}; ListenRoom.speakFrom('draft'); 0`);
+
+  // on demand: nothing description-like plays by itself; F reads the open box's, a second F repeats it; A does not hold
+  await playFrom(0);
+  await b.until(`${V}.paused && ${V}.currentTime > 5`, 15000);
+  await sleep(300);
+  let od = await said();
+  check("[on demand] the box's name plays and no description does", od.some(x => x.text === "Ilse")
+        && !od.some(x => x.text === brief3 || x.text === brief4), JSON.stringify(od.map(x => x.text)));
+  check("[on demand] the cue still plays as the box opens", (await log()).some(l => l.source === "cue"), "");
+  await press(b, "f");
+  await b.until(`window.__said.filter(x => x.text === ${J(brief3)}).length >= 1`, 3000);
+  await b.until(`window.__said.every(x => x.end !== undefined)`, 8000);
+  await press(b, "f");
+  await b.until(`window.__said.filter(x => x.text === ${J(brief3)}).length >= 2`, 3000);
+  check("[on demand] F reads the open box's description and a second F repeats it",
+        (await said()).filter(x => x.text === brief3).length === 2, "");
+  await b.until(`window.__said.every(x => x.end !== undefined)`, 8000);
+  await press(b, "a");
+  const advanced = await b.until(`!${V}.paused && ${V}.currentTime >= 8.6`, 3000);
+  check("[on demand] A just advances: no hold, the next box's description does not play",
+        advanced && !(await said()).some(x => x.text === brief4), JSON.stringify((await said()).map(x => x.text)));
+  await b.js(`${V}.pause(); 0`);
 
   // the next sections check the earlier rules (name, cue, summary, A) with the description in its reading pause
   await placeAndRebuild("reading pause");
@@ -345,7 +369,7 @@ try {
 
   await reachHold();
   await press(b, "f");
-  await b.until(`window.__said.filter(x => x.text === ${J(brief3)}).length >= 1`, 3000);
+  await b.until(`window.__said.filter(x => x.text === ${J(brief3)}).length >= 2`, 3000); // the auto one, then F's
   await sleep(500);
   tHold = await b.js(`${V}.currentTime`);
   s = await said();
