@@ -120,12 +120,17 @@ def test_apply_of_a_saved_plan_gets_no_var(repo: Path) -> None:
     assert args[1:] == ["apply", "tfplan"]
 
 
-def test_apply_of_a_missing_plan_file_gets_the_flags_before_it(repo: Path) -> None:
-    # No such file: not a saved plan. Terraform stops reading flags at the first positional argument, so flags
-    # after `tfplan` were "Too many command line arguments"; before it, Terraform reports the missing plan file.
-    r = run(repo, "apply", "tfplan")
-    assert r.returncode == 0, r.stderr
-    assert terraform_args(r.stdout)[1:] == ["apply", *LIVE, "tfplan"]
+def refused_apply(r: subprocess.CompletedProcess[str]) -> None:
+    # An apply that plans afresh with only the live flags would plan a teardown of the broker, kill switch and job
+    # (their image variables default to null): only a saved plan is applied.
+    assert r.returncode != 0
+    assert "ARG terraform" not in r.stdout  # terraform never started
+    assert "plan-out=tfplan" in flat(r.stderr)
+    assert "applytfplan" in flat(r.stderr)
+
+
+def test_apply_of_a_missing_plan_file_is_refused(repo: Path) -> None:
+    refused_apply(run(repo, "apply", "tfplan"))
 
 
 def test_an_emergency_registry_version_overrides_the_pin(repo: Path) -> None:
@@ -148,17 +153,13 @@ def test_the_live_registry_is_pinned_to_a_version_number() -> None:
     assert "version = var.worker_registry_version" in block
 
 
-def test_apply_with_a_var_value_still_gets_the_live_flags(repo: Path) -> None:
-    r = run(repo, "apply", "-var", "s3_mode=false")
-    assert r.returncode == 0, r.stderr
-    assert terraform_args(r.stdout)[1:] == ["apply", *LIVE, "-var", "s3_mode=false"]
+def test_apply_with_a_var_value_is_refused(repo: Path) -> None:
+    refused_apply(run(repo, "apply", "-var", "s3_mode=false"))
 
 
 def test_a_flag_value_that_names_a_file_is_not_a_saved_plan(repo: Path) -> None:
     (repo / "infra" / "gcp" / "fleet" / "tfplan").write_text("", encoding="utf-8")
-    r = run(repo, "apply", "-target", "tfplan")
-    assert r.returncode == 0, r.stderr
-    assert terraform_args(r.stdout)[1:] == ["apply", *LIVE, "-target", "tfplan"]
+    refused_apply(run(repo, "apply", "-target", "tfplan"))
 
 
 def test_plan_out_with_a_space_passes_through(repo: Path) -> None:
@@ -174,10 +175,8 @@ def test_destroy_auto_approve_is_refused(repo: Path) -> None:
     assert "ARG terraform" not in r.stdout
 
 
-def test_apply_without_a_plan_file_gets_the_live_flags(repo: Path) -> None:
-    r = run(repo, "apply")
-    assert r.returncode == 0, r.stderr
-    assert terraform_args(r.stdout)[1:] == ["apply", *LIVE]
+def test_apply_without_a_plan_file_is_refused(repo: Path) -> None:
+    refused_apply(run(repo, "apply"))
 
 
 def test_other_subcommands_get_no_var(repo: Path) -> None:
@@ -272,6 +271,77 @@ def test_apply_of_a_saved_plan_reads_no_digest(repo: Path) -> None:
     r = run(repo, "apply", "tfplan", env={"STUB_FAIL": "."})
     assert r.returncode == 0, r.stderr
     assert gcloud_calls(repo) == []
+
+
+def regions(repo: Path) -> dict[str, str]:
+    # Which --region each gcloud read used, per service (the job lives in coalesce(var.job_region, var.region)).
+    out = {}
+    for call in gcloud_calls(repo):
+        m = re.search(r"fleet-(broker|killswitch|job) .*--region (\S+)", call)
+        assert m, call
+        out[m.group(1)] = m.group(2)
+    return out
+
+
+def test_the_reads_default_to_us_central1(repo: Path) -> None:
+    r = run(repo, "plan", "-out=tfplan", env={"TF_VAR_region": "", "TF_VAR_job_region": ""})
+    assert r.returncode == 0, r.stderr
+    assert regions(repo) == dict.fromkeys(("broker", "killswitch", "job"), "us-central1")
+
+
+def test_the_services_read_tf_var_region_and_the_job_follows_it(repo: Path) -> None:
+    r = run(
+        repo, "plan", "-out=tfplan", env={"TF_VAR_region": "europe-west1", "TF_VAR_job_region": ""}
+    )
+    assert r.returncode == 0, r.stderr
+    assert regions(repo) == dict.fromkeys(("broker", "killswitch", "job"), "europe-west1")
+
+
+def test_the_job_read_prefers_tf_var_job_region(repo: Path) -> None:
+    r = run(
+        repo,
+        "plan",
+        "-out=tfplan",
+        env={"TF_VAR_region": "europe-west1", "TF_VAR_job_region": "us-east4"},
+    )
+    assert r.returncode == 0, r.stderr
+    assert regions(repo) == {
+        "broker": "europe-west1",
+        "killswitch": "europe-west1",
+        "job": "us-east4",
+    }
+
+
+def test_a_region_var_argument_wins_over_the_environment(repo: Path) -> None:
+    r = run(
+        repo,
+        "plan", "-out=tfplan", "-var", "region=asia-east1", "-var", "job_region=us-west1",
+        env={"TF_VAR_region": "europe-west1", "TF_VAR_job_region": "us-east4"},
+    )  # fmt: skip
+    assert r.returncode == 0, r.stderr
+    assert regions(repo) == {"broker": "asia-east1", "killswitch": "asia-east1", "job": "us-west1"}
+
+
+def test_a_region_flag_in_the_live_vars_is_used(repo: Path) -> None:
+    script = repo / "scripts" / "tf-fleet.ps1"
+    text = script.read_text(encoding="utf-8")
+    script.write_text(
+        text.replace(
+            "'grafana_export=true',", "'grafana_export=true', 'region=southamerica-east1',", 1
+        ),
+        encoding="utf-8",
+    )
+    r = run(
+        repo, "plan", "-out=tfplan", env={"TF_VAR_region": "europe-west1", "TF_VAR_job_region": ""}
+    )
+    assert r.returncode == 0, r.stderr
+    assert set(regions(repo).values()) == {"southamerica-east1"}
+
+
+def test_registry_script_takes_its_regions_from_the_helper() -> None:
+    text = (ROOT / "scripts" / "registry.ps1").read_text(encoding="utf-8")
+    assert "us-central1" not in text
+    assert "Get-LiveRegion" in text
 
 
 def test_the_digest_reads_exist_once_in_the_helper() -> None:

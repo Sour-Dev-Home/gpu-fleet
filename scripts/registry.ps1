@@ -8,7 +8,8 @@ Adds or removes worker tokens in the broker's live token registry and plans the 
   ./scripts/registry.ps1 add laptop -Clearance open -DryRun                        # show the plan, change nothing
 
 What it does:
-  1. Checks that the broker really serves the version pinned in tf-fleet.ps1 and that Secret Manager has no newer enabled
+  0. Checks it runs inside the repo (a wrong folder adds nothing), and that the fleet vault is reachable.
+  1. Checks that the broker (latest revision ready) really serves the version pinned in tf-fleet.ps1 and that Secret Manager has no newer enabled
      version, then reads that registry via `gcloud secrets versions access`. The vault's FLEET_WORKER_TOKENS copy is never
      read (it goes stale).
   2. Prints the changes (names, clearance, role: never tokens or hashes) and asks to confirm (-Yes skips the prompt).
@@ -36,7 +37,6 @@ $ErrorActionPreference = 'Stop'
 
 $repo = Split-Path -Parent $PSScriptRoot
 $stack = Join-Path $repo 'infra/gcp/fleet'
-$region = 'us-central1'
 $secret = 'fleet-worker-tokens'
 
 function Invoke-Native {
@@ -48,7 +48,8 @@ function Invoke-Native {
 
 $ports = @{
   ReadRegistry = { param($v) Invoke-Native 'gcloud secrets versions access' { gcloud secrets versions access "$v" "--secret=$secret" } }
-  GetToken     = { param($n) Get-Secret -Vault fleet -Name $n -AsPlainText -ErrorAction SilentlyContinue }
+  CheckLocation = { Assert-RepoLocation -Repo $repo -Here (Get-Location).ProviderPath }
+  GetToken     = { param($n) Read-VaultToken -Name $n }   # $null = not in the vault; a locked vault throws
   Confirm      = { param($q) (Read-Host $q) -in @('y', 'Y', 'yes') }
   AddVersion   = {
     param($json)   # stdin only: the registry never reaches argv or a file
@@ -57,7 +58,10 @@ $ports = @{
     ("$out").Trim().Split('/')[-1]
   }
   LiveImages   = { @{ broker = Read-LiveImage -Which broker; killswitch = Read-LiveImage -Which killswitch; job = Read-LiveImage -Which job } }
-  ServedVersion = { Invoke-Native 'gcloud run services describe fleet-broker' { gcloud run services describe fleet-broker --region $region --format=json } }
+  ServedVersion = {
+    $region = Get-LiveRegion -Kind service   # TF_VAR_region, as the plan will read it
+    Invoke-Native 'gcloud run services describe fleet-broker' { gcloud run services describe fleet-broker --region $region --format=json }
+  }
   NewestEnabled = { Invoke-Native 'gcloud secrets versions list' { gcloud secrets versions list $secret '--filter=state=ENABLED' '--format=value(name)' } }
   Plan         = { Invoke-TfFleetPlan -TfFleetPath (Join-Path $PSScriptRoot 'tf-fleet.ps1') }
   ShowPlan     = { Invoke-Native 'terraform show' { terraform "-chdir=$stack" show -json tfplan } }

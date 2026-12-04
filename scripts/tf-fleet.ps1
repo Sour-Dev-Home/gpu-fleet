@@ -11,8 +11,8 @@ Why: the live stack is applied with grafana_export=true and worker_token_registr
 export and of the token registry. This wrapper is the one place the live flags are written down.
 
 The -var flags go only on plan, apply, destroy and import; other subcommands (output, state, init, ...) get none.
-Your own arguments are passed through (`plan -out tfplan` works). `apply <planfile>` (an existing file in the stack
-directory) gets no -var, since a saved plan carries its variables. `destroy -auto-approve` is refused. Quote -flag=name.ext arguments (PowerShell splits at the dot).
+Your own arguments are passed through (`plan -out tfplan` works). `apply` takes only a saved plan (an existing
+file in the stack directory) and gets no -var, since a saved plan carries its variables; any other apply is refused. `destroy -auto-approve` is refused. Quote -flag=name.ext arguments (PowerShell splits at the dot).
 Every `plan` reads the live image digests of the broker, kill switch and job itself and refuses if one cannot be read
 (scripts/live-images.ps1); a TF_VAR_broker_image / killswitch_image / job_image you set (or a -var for it) is kept.
 Secrets come from the `fleet` vault via with-secrets.ps1 and exist only as environment variables for that process.
@@ -65,6 +65,10 @@ if ($TfArgs[0] -eq 'apply' -and $TfArgs.Count -ge 2) {
 }
 # The flags go right after the subcommand: Terraform stops reading flags at the first positional argument, so a flag
 # after one (`apply tfplan -var ...`) fails as "Too many command line arguments".
+if ($TfArgs[0] -eq 'apply' -and -not $savedPlan) {
+  # A fresh plan-and-apply here would see null image variables and plan a teardown of the broker, kill switch and job.
+  throw 'tf-fleet.ps1 refuses an apply without a saved plan file: plan first with tf-fleet.ps1 plan -out=tfplan (it reads the live digests), review it, then apply tfplan.'
+}
 $live = @()
 if ($VarSubcommands -contains $TfArgs[0] -and -not $savedPlan) {
   $live = @($LiveVars | ForEach-Object { '-var'; $_ })
@@ -73,7 +77,7 @@ if ($VarSubcommands -contains $TfArgs[0] -and -not $savedPlan) {
 # stale one a rollback. Variables the caller already set (or passed as -var) are kept; an unreadable digest refuses.
 if ($TfArgs[0] -eq 'plan') {
   . (Join-Path $PSScriptRoot 'live-images.ps1')
-  [void](Set-LiveImageEnv -TfArgs $TfArgs)
+  [void](Set-LiveImageEnv -TfArgs $TfArgs -LiveVars $LiveVars)
 }
 $tf = @("-chdir=$stack", $TfArgs[0]) + $live + @($TfArgs | Select-Object -Skip 1)
 & (Join-Path $PSScriptRoot 'with-secrets.ps1') -Names $SecretNames -- terraform @tf

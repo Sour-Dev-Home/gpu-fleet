@@ -322,7 +322,11 @@ Without it, the plan removes the job. The job is stateless, but it has `deletion
 a deliberate two-step change (set it false, apply, then destroy).
 
 **GPU later:** `TF_VAR_job_gpu=true` once Cloud Run L4 quota exists (Q112). Also set `TF_VAR_job_region` if quota
-was granted in another region; an image in that region's registry pulls faster.
+was granted in another region; an image in that region's registry pulls faster. Changing `job_region` replaces the job
+(a new location is a new resource), and the replace fails at apply while `deletion_protection = true`: a two-step change.
+First set `deletion_protection = false` in `job.tf`, plan and apply; then change `job_region`, plan and apply; then set
+protection back to `true`. The wrappers (`tf-fleet.ps1`, `registry.ps1`) read the job's digest in `TF_VAR_job_region`,
+else `TF_VAR_region`, so export the same values before planning.
 - The plan refuses `job_gpu` while the runner is still `echo`, which would pay for an L4 and use none of it. Round 2
   brings the model server first.
 - If Cloud Run rejects the GPU job's create, add `launch_stage = "BETA"` to the job, and check the plan for it.
@@ -529,9 +533,10 @@ In every case: create the NEW token first, switch the consumer, then delete the 
 
 ## 10. Teardown
 
-Deletion protection is on at three levels. Set `deletion_protection = false` on the instance AND
-`deletion_protection_enabled = false` in its `settings`, and `deletion_protection = false` on the Cloud Run
-service; `tf apply`; then `tf destroy` (the wrapper refuses `-auto-approve`, so Terraform's yes prompt always shows). The APIs are left enabled (`disable_on_destroy = false`).
+Deletion protection is on at four levels. Set `deletion_protection = false` on the instance AND
+`deletion_protection_enabled = false` in its `settings`, `deletion_protection = false` on the Cloud Run
+service, and `deletion_protection = false` on `fleet-job` (`job.tf`); plan it with `tf-fleet.ps1 plan -out=tfplan`,
+review it, then `tf-fleet.ps1 apply tfplan` (the wrapper refuses an apply without a saved plan); then `tf destroy` (the wrapper refuses `-auto-approve`, so Terraform's yes prompt always shows). The APIs are left enabled (`disable_on_destroy = false`).
 Stopping the instance instead (`gcloud sql instances patch fleet --activation-policy=NEVER`) stops compute charges
 but keeps the disk (about $1.70/month).
 

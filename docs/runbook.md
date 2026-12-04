@@ -36,6 +36,10 @@ edge": allow about 90 seconds more (ADR 0024). After the restore the edge answer
 **When.** A token leaked, a worker is retired, or a volunteer leaves.
 
 **Steps.** Registry procedure: [secrets.md](secrets.md) "Named worker tokens" and the GCP README "Revoke one token".
+0. Once, after the ADR 0058 change merges and BEFORE the first `registry.ps1` run: apply the `job.tf`
+   `deletion_protection = true` change with a normal `./scripts/tf-fleet.ps1 plan "-out=tfplan"` (review it) and
+   `./scripts/tf-fleet.ps1 apply tfplan`. Until then the live job lacks the protection, the plan shows `fleet-job (update)`,
+   and `registry.ps1` refuses with "touches more than the registry version: fleet-job (update)".
 1. To replace the device's token in the same step, make the new one first (`scripts/new-worker-token.ps1 -Name <new>
    -Clearance ...`): one version, one roll, and the device is never without a valid token for its next run.
 2. `./scripts/registry.ps1 remove <name>[,<name>...]` (a new token is a separate `add` run, so revoke first
@@ -59,7 +63,12 @@ edge": allow about 90 seconds more (ADR 0024). After the restore the edge answer
 - Killed or window closed mid-run: the pin may be left at N+1 (unserved) and a half-written `tfplan` may exist. Run
   `git checkout -- scripts/tf-fleet.ps1`, delete `infra/gcp/fleet/tfplan`, then disable and destroy N+1 as above, never N.
   If you do not remember which version is N+1, the broker's served one is N: `gcloud run services describe
-  fleet-broker --region us-central1 --format=json` (the `FLEET_WORKER_TOKENS` secretKeyRef key).
+  fleet-broker --region <region> --format=json` (`us-central1` unless `region` was changed) (the `FLEET_WORKER_TOKENS` secretKeyRef key).
+- Urgent revoke while the kill switch has fired (the broker's public invoker, `allUsers`, was removed): a plan from
+  `registry.ps1` would re-add it, so it refuses ("touches more than the registry version"). Keep version N+1, set the
+  pin to N+1 by hand, and plan only the broker: `./scripts/tf-fleet.ps1 plan "-out=tfplan"
+  "-target=google_cloud_run_v2_service.broker[0]"`. A targeted plan leaves the invoker binding out; check that its only
+  change is the `FLEET_WORKER_TOKENS` version, apply `tfplan`, and restore the edge only when the incident is over.
 - The next run refuses on its own while N+1 is enabled ("newest enabled version is N+1") or the pin and the served
   version differ; that is the cue to do the steps above, not to force it.
 If the leaked token's clearance included footage, also check the broker logs and the bucket for what it leased.

@@ -377,10 +377,12 @@ function ServedFor($v) {
   @{ spec = @{ template = @{ spec = @{ containers = @(@{ env = @(
     @{ name = 'X'; value = '1' },
     @{ name = 'FLEET_WORKER_TOKENS'; valueFrom = @{ secretKeyRef = @{ name = 'fleet-worker-tokens'; key = "$v" } } }
-  ) }) } } } } | ConvertTo-Json -Depth 10 -Compress
+  ) }) } } }; status = @{ latestReadyRevisionName = 'fleet-broker-00007'; latestCreatedRevisionName = 'fleet-broker-00007' } } | ConvertTo-Json -Depth 10 -Compress
 }
 function With($o) { $c = $ports.Clone(); foreach ($k in $o.Keys) { $c[$k] = $o[$k] }; $c }
+$global:enabledCalls = 0
 $ports = @{
+  CheckLocation = { }
   ServedVersion = { if ($global:servedJson) { $global:servedJson } else { ServedFor (PinNow) } }
   NewestEnabled = { if ($global:newest) { $global:newest } else { "$(PinNow)" } }
   ReadRegistry = { param($v) [void]$global:calls.Add("read:$v"); '__LIVE__' }
@@ -402,7 +404,7 @@ Copy-Item '__TF__' $global:tf
 """
 
 
-def served_json(version):
+def served_json(version, ready="fleet-broker-00007", created="fleet-broker-00007"):
     env = [
         {"name": "X", "value": "1"},
         {
@@ -410,7 +412,10 @@ def served_json(version):
             "valueFrom": {"secretKeyRef": {"name": "fleet-worker-tokens", "key": str(version)}},
         },
     ]
-    return json.dumps({"spec": {"template": {"spec": {"containers": [{"env": env}]}}}})
+    status = {"latestReadyRevisionName": ready, "latestCreatedRevisionName": created}
+    return json.dumps(
+        {"spec": {"template": {"spec": {"containers": [{"env": env}]}}}, "status": status}
+    )
 
 
 def orchestrate(shell, tmp_path, call, plan=None, live=LIVE, pin=None, served=None, newest=None):
@@ -427,7 +432,11 @@ def orchestrate(shell, tmp_path, call, plan=None, live=LIVE, pin=None, served=No
             if pin
             else ""
         )
-        + (f"$global:servedJson = @'\n{served_json(served)}\n'@\n" if served is not None else "")
+        + (
+            f"$global:servedJson = @'\n{served if str(served).startswith('{') else served_json(served)}\n'@\n"
+            if served is not None
+            else ""
+        )
         + (f"$global:newest = '{newest}'\n" if newest is not None else "")
         + "$err = $null\n"
         + f"try {{ $r = {call} }} catch {{ $err = $_.Exception.Message }}\n"
@@ -650,3 +659,186 @@ def test_runbook_covers_a_refused_or_killed_run():
     runbook = (ROOT / "docs" / "runbook.md").read_text(encoding="utf-8")
     assert runbook.count("If a run is refused or interrupted") >= 2  # add and revoke sections
     assert "killed" in runbook and "versions disable" in runbook
+
+
+# ---------------------------------------------------------------- review round: gates added after the infra review
+
+
+def served_check(shell, tmp_path, doc):
+    f = tmp_path / "svc.json"
+    f.write_text(doc, encoding="utf-8")
+    return pwsh(shell, f"Get-ServedRegistryVersion -Json ([IO.File]::ReadAllText('{f}'))", tmp_path)
+
+
+def test_a_broker_whose_latest_revision_is_not_ready_is_refused(shell, tmp_path):
+    proc = served_check(
+        shell, tmp_path, served_json(13, ready="fleet-broker-00006", created="fleet-broker-00007")
+    )
+    assert proc.returncode != 0
+    assert "the broker's latest revision is not ready" in proc.stderr, proc.stderr
+
+
+def test_a_service_description_without_a_status_is_refused(shell, tmp_path):
+    doc = json.loads(served_json(13))
+    del doc["status"]
+    proc = served_check(shell, tmp_path, json.dumps(doc))
+    assert proc.returncode != 0
+    assert "latest revision is not ready" in proc.stderr, proc.stderr
+
+
+def test_a_ready_broker_reads_its_version(shell, tmp_path):
+    proc = served_check(shell, tmp_path, served_json(13))
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout.strip() == "13"
+
+
+def test_the_orchestrator_refuses_an_unready_broker_before_any_write(shell, tmp_path):
+    doc = served_json(13, ready="fleet-broker-00006")
+    got = orchestrate(shell, tmp_path, ADD, pin=13, served=doc)
+    assert "latest revision is not ready" in got["err"] and got["calls"] == []
+
+
+def toctou_call(newest_script):
+    ports = f"(With @{{ AddVersion = {{ param($json) [void]$global:calls.Add('add'); '15' }}; NewestEnabled = {{ {newest_script} }} }})"
+    return ADD.replace("-Ports $ports", f"-Ports {ports}")
+
+
+def test_a_version_enabled_between_the_pin_and_the_new_one_is_refused(shell, tmp_path):
+    # Another operator added 14 while this run added 15: building on 15 would silently drop 14's change.
+    newest = "$global:enabledCalls++; if ($global:enabledCalls -eq 1) { '13' } else { '13 14 15' }"
+    got = orchestrate(shell, tmp_path, toctou_call(newest), pin=13)
+    assert "14" in got["err"] and "between" in got["err"]
+    assert (
+        "gcloud secrets versions disable 15" in got["err"]
+        and "gcloud secrets versions destroy 15" in got["err"]
+    )
+    assert "'worker_registry_version=13'" in got["pin"]  # the pin was never moved
+    assert "plan" not in got["calls"]
+
+
+def test_a_gap_of_destroyed_versions_is_not_a_race(shell, tmp_path):
+    # 14 was destroyed earlier: the new version is 15, and only enabled versions count.
+    newest = "$global:enabledCalls++; if ($global:enabledCalls -eq 1) { '13' } else { '13 15' }"
+    got = orchestrate(
+        shell, tmp_path, toctou_call(newest), pin=13, plan=plan_json(broker(version_after="15"))
+    )
+    assert got["err"] is None
+    assert "'worker_registry_version=15'" in got["pin"]
+
+
+def test_a_failed_location_check_adds_nothing(shell, tmp_path):
+    call = ADD.replace(
+        "-Ports $ports",
+        "-Ports (With @{ CheckLocation = { throw 'run it from inside the gpu-fleet repository' } })",
+    )
+    got = orchestrate(shell, tmp_path, call, pin=13)
+    assert "inside the gpu-fleet repository" in got["err"]
+    assert got["calls"] == []  # not even a read
+    assert "'worker_registry_version=13'" in got["pin"]
+
+
+def test_repo_location_check(shell, tmp_path):
+    repo = tmp_path / "repo"
+    (repo / "infra" / "gcp" / "fleet").mkdir(parents=True)
+    (repo / "infra" / "gcp" / "fleet" / "main.tf").write_text("", encoding="utf-8")
+    inside = repo / "scripts"
+    inside.mkdir()
+    proc = pwsh(shell, f"Assert-RepoLocation -Repo '{repo}' -Here '{inside}'", tmp_path)
+    assert proc.returncode == 0, proc.stderr
+    proc = pwsh(shell, f"Assert-RepoLocation -Repo '{repo}' -Here '{tmp_path}'", tmp_path)
+    assert proc.returncode != 0 and "inside the gpu-fleet repository" in proc.stderr
+    proc = pwsh(
+        shell,
+        f"Assert-RepoLocation -Repo '{tmp_path / 'nowhere'}' -Here '{tmp_path / 'nowhere'}'",
+        tmp_path,
+    )
+    assert proc.returncode != 0 and "inside the gpu-fleet repository" in proc.stderr
+
+
+def test_registry_script_checks_the_location_port():
+    text = (ROOT / "scripts" / "registry.ps1").read_text(encoding="utf-8")
+    assert "CheckLocation" in text and "Assert-RepoLocation" in text
+
+
+def read_action(action, **extra):
+    return {
+        "address": "data.google_x.y",
+        "change": {"actions": [action], "before": {}, "after": {}, "after_unknown": {}},
+        **extra,
+    }
+
+
+def test_a_read_that_is_deferred_by_a_dependency_is_refused(shell, tmp_path):
+    changes = [broker(), read_action("read", action_reason="read_because_config_unknown")]
+    proc = check(shell, tmp_path, plan_json(*changes))
+    assert proc.returncode != 0
+    assert "data.google_x.y" in proc.stderr and "action_reason" in proc.stderr, proc.stderr
+
+
+def test_a_plain_read_is_allowed(shell, tmp_path):
+    proc = check(shell, tmp_path, plan_json(broker(), read_action("read")))
+    assert proc.returncode == 0, proc.stderr
+
+
+def test_a_moved_resource_is_refused(shell, tmp_path):
+    moved = other("google_cloud_run_v2_service.killswitch[0]", ["no-op"])
+    moved["previous_address"] = "google_cloud_run_v2_service.old"
+    proc = check(shell, tmp_path, plan_json(broker(), moved))
+    assert proc.returncode != 0
+    assert "previous_address" in proc.stderr or "moved" in proc.stderr, proc.stderr
+
+
+STUBS = """
+function Get-SecretInfo { param($Vault, $Name, $ErrorAction) __INFO__ }
+function Get-Secret { param($Vault, $Name, [switch]$AsPlainText, $ErrorAction) __GET__ }
+"""
+
+
+def vault(shell, tmp_path, info, get="'tok'"):
+    stubs = STUBS.replace("__INFO__", info).replace("__GET__", get)
+    return pwsh(
+        shell,
+        stubs + "$v = Read-VaultToken -Name 'X'\nif ($null -eq $v) { 'NULL' } else { $v }",
+        tmp_path,
+    )
+
+
+def test_a_locked_vault_is_not_reported_as_a_missing_token(shell, tmp_path):
+    proc = vault(shell, tmp_path, "throw 'Vault is locked'")
+    assert proc.returncode != 0
+    assert "the fleet vault is locked or unavailable" in proc.stderr, proc.stderr
+
+
+def test_a_token_not_in_the_vault_reads_as_null(shell, tmp_path):
+    proc = vault(shell, tmp_path, "return @()")
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout.strip() == "NULL"
+
+
+def test_a_token_in_the_vault_is_returned(shell, tmp_path):
+    proc = vault(shell, tmp_path, "return [pscustomobject]@{ Name = $Name }")
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout.strip() == "tok"
+
+
+def test_a_vault_that_fails_on_read_is_reported_as_unavailable(shell, tmp_path):
+    proc = vault(shell, tmp_path, "return [pscustomobject]@{ Name = $Name }", get="throw 'boom'")
+    assert proc.returncode != 0
+    assert "the fleet vault is locked or unavailable" in proc.stderr, proc.stderr
+
+
+def test_registry_script_no_longer_silences_the_vault_read():
+    text = (ROOT / "scripts" / "registry.ps1").read_text(encoding="utf-8")
+    assert "SilentlyContinue -ErrorAction" not in text and "Get-Secret" not in text
+    assert "Read-VaultToken" in text
+
+
+def test_docs_cover_the_review_changes():
+    runbook = (ROOT / "docs" / "runbook.md").read_text(encoding="utf-8")
+    assert "deletion_protection" in runbook and "BEFORE the first" in runbook  # item 4
+    assert "-target=google_cloud_run_v2_service.broker[0]" in runbook  # item 10
+    readme = (ROOT / "infra" / "gcp" / "fleet" / "README.md").read_text(encoding="utf-8")
+    teardown = readme[readme.index("## 10. Teardown") :]
+    assert "fleet-job" in teardown and "four levels" in teardown  # item 3
+    jr = readme[readme.index("**GPU later:**") :][:900]
+    assert "deletion_protection" in jr and "replaces the job" in jr

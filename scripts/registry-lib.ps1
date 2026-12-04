@@ -145,6 +145,15 @@ function Test-RegistryOnlyPlan {
     $outs = @($plan.output_changes.PSObject.Properties | Where-Object { (@($_.Value.actions) -join ',') -cne 'no-op' } | ForEach-Object { "$($_.Name) ($(@($_.Value.actions) -join ','))" })
     if ($outs.Count -gt 0) { throw "the plan changes outputs (output_changes): $($outs -join '; ')" }
   }
+  foreach ($rc in @($plan.resource_changes | Where-Object { $_ })) {
+    # A read whose config is unknown until apply carries an action_reason: it is not the plain refresh it looks like.
+    if ((@($rc.change.actions) -join ',') -ceq 'read' -and $rc.PSObject.Properties['action_reason'] -and $rc.action_reason) {
+      throw "the plan has a read of $($rc.address) with an action_reason ($($rc.action_reason)): $($rc.address) is not a plain refresh"
+    }
+    if ($rc.PSObject.Properties['previous_address'] -and $rc.previous_address) {
+      throw "the plan moves a resource (previous_address $($rc.previous_address) -> $($rc.address))"
+    }
+  }
   $changes = @($plan.resource_changes | Where-Object { $_ -and (@($_.change.actions) -join ',') -notin @('no-op', 'read') })
   if ($changes.Count -eq 0) { throw 'the plan changes nothing: the broker would not serve the new registry version' }
   $others = @($changes | Where-Object { $_.address -cne $script:BrokerAddress })
@@ -178,9 +187,50 @@ function Get-ServedRegistryVersion {
       if ($e.name -ceq 'FLEET_WORKER_TOKENS') { $found += , ([string]$e.valueFrom.secretKeyRef.key) }
     }
   }
+  $ready = if ($svc.PSObject.Properties['status'] -and $svc.status) { $svc.status } else { $null }
+  if (-not $ready -or -not $ready.latestReadyRevisionName -or $ready.latestReadyRevisionName -cne $ready.latestCreatedRevisionName) {
+    throw "the broker's latest revision is not ready (latestReadyRevisionName must equal latestCreatedRevisionName): a rollout is in flight or failed, so the served version is not settled"
+  }
   if ($found.Count -ne 1) { throw "expected exactly one FLEET_WORKER_TOKENS secret reference on the broker, found $($found.Count)" }
   if ($found[0] -cnotmatch '^\d+\z') { throw "the broker serves FLEET_WORKER_TOKENS at '$($found[0])', not a version number (latest cannot be compared with the pin)" }
   [int]$found[0]
+}
+
+function Get-EnabledVersionNumbers {
+  param([Parameter(Mandatory)][hashtable]$Ports)
+  $nums = @()
+  foreach ($line in @(& $Ports.NewestEnabled)) {
+    foreach ($item in ("$line" -split '\s+')) {
+      if ($item -eq '') { continue }
+      $text = $item.Trim().Split('/')[-1]
+      if ($text -cnotmatch '^\d+\z') { throw "could not read the enabled versions of the registry secret (got '$text')" }
+      $nums += [int]$text
+    }
+  }
+  if ($nums.Count -eq 0) { throw "could not read the enabled versions of the registry secret (none listed)" }
+  , $nums
+}
+
+function Assert-RepoLocation {
+  # The same check tf-fleet.ps1 makes, run BEFORE a version is added: from another folder the plan step would fail
+  # after the add and leave an unserved version behind.
+  param([Parameter(Mandatory)][string]$Repo, [Parameter(Mandatory)][string]$Here)
+  $sep = [IO.Path]::DirectorySeparatorChar
+  if (-not (Test-Path (Join-Path $Repo 'infra/gcp/fleet/main.tf')) -or
+      -not ($Here + $sep).StartsWith($Repo + $sep, [StringComparison]::OrdinalIgnoreCase)) {
+    throw "registry.ps1 must run from inside the gpu-fleet repository (infra/gcp/fleet not found under the current directory's repo); nothing was changed."
+  }
+}
+
+function Read-VaultToken {
+  # A token from the fleet vault, or $null when it is not there. A locked or unreachable vault throws, so it is never
+  # mistaken for a missing token. Get-SecretInfo answers "is it there" without reading the secret.
+  param([Parameter(Mandatory)][string]$Name)
+  try { $info = @(Get-SecretInfo -Vault fleet -Name $Name -ErrorAction Stop) }
+  catch { throw "the fleet vault is locked or unavailable: unlock it (Unlock-SecretStore) or check it, then run this again. Nothing was changed. ($($_.Exception.Message))" }
+  if ($info.Count -eq 0) { return $null }
+  try { Get-Secret -Vault fleet -Name $Name -AsPlainText -ErrorAction Stop }
+  catch { throw "the fleet vault is locked or unavailable: could not read $Name. Nothing was changed. ($($_.Exception.Message))" }
 }
 
 function Assert-ServedMatchesPin {
@@ -195,16 +245,7 @@ function Assert-ServedMatchesPin {
   }
   # The port lists every enabled version (names or resource paths, one per line). The highest is taken here as a
   # number: gcloud's --sort-by on name compares text, so "9" would sort after "13".
-  $nums = @()
-  foreach ($line in @(& $Ports.NewestEnabled)) {
-    foreach ($item in ("$line" -split '\s+')) {
-      if ($item -eq '') { continue }
-      $text = $item.Trim().Split('/')[-1]
-      if ($text -cnotmatch '^\d+\z') { throw "could not read the enabled versions of the registry secret (got '$text')" }
-      $nums += [int]$text
-    }
-  }
-  if ($nums.Count -eq 0) { throw "could not read the enabled versions of the registry secret (none listed)" }
+  $nums = Get-EnabledVersionNumbers -Ports $Ports
   $newest = ($nums | Measure-Object -Maximum).Maximum
   if ($newest -gt $Pin) {
     throw ("the registry secret's newest enabled version is $newest but scripts/tf-fleet.ps1 pins $Pin and the broker serves ${served}: " +
@@ -234,6 +275,7 @@ function Invoke-RegistryChange {
     [switch]$Yes,
     [switch]$DryRun
   )
+  & $Ports.CheckLocation   # first: a wrong-folder run adds nothing
   $pinText = [System.IO.File]::ReadAllText($TfFleetPath)
   $live = Get-PinnedRegistryVersion -Text $pinText
   Assert-ServedMatchesPin -Pin $live -Ports $Ports   # the pin is only a claim until the broker agrees; then it IS the served version
@@ -263,6 +305,14 @@ function Invoke-RegistryChange {
 
   $new = [int](& $Ports.AddVersion (ConvertTo-RegistryJson -Entries $plan.Entries))
   if ($new -le $live) { throw "Secret Manager returned version $new, not newer than the pinned $live" }
+  # Another operator may have added a version between the check at the start and this add: our registry was built from
+  # $live, so theirs would be silently dropped. Destroyed versions leave gaps, so only ENABLED versions between count.
+  $between = @((Get-EnabledVersionNumbers -Ports $Ports) | Where-Object { $_ -gt $live -and $_ -lt $new })
+  if ($between.Count -gt 0) {
+    throw ("registry version(s) $($between -join ', ') were enabled between the pinned $live and the version just added ($new): another operator changed the registry meanwhile, and $new does not include their change. " +
+      "The pin was not moved. Undo your add: gcloud secrets versions disable $new --secret=fleet-worker-tokens, then gcloud secrets versions destroy $new --secret=fleet-worker-tokens (never $live). " +
+      "Then wait for their change to be applied and pulled, and run this again.")
+  }
   $saved = @{}
   $vars = @{ TF_VAR_broker_image = $images.broker; TF_VAR_killswitch_image = $images.killswitch; TF_VAR_job_image = $images.job }
   foreach ($k in $vars.Keys) { $saved[$k] = [Environment]::GetEnvironmentVariable($k); [Environment]::SetEnvironmentVariable($k, $vars[$k]) }
