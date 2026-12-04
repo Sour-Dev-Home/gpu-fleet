@@ -1,6 +1,6 @@
 # 0066. The first release meets the north star, checked against a fixed bar
 
-**Status:** Proposed
+**Status:** Accepted (maintainer, 2026-12-04)
 **Date:** 2026-12-04
 
 ## Context
