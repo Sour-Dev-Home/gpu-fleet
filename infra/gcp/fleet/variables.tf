@@ -242,3 +242,9 @@ variable "job_stop_claiming_after" {
     error_message = "job_stop_claiming_after must be a duration like 90s, 50m or 1h."
   }
 }
+
+variable "enable_cloudsql_cpu_alert" {
+  description = "Cloud SQL high-CPU alert (ADR 0061). On by default (maintainer, 2026-12-04, Q24): alert conditions are billed per metric reference, about $0.35 a month each. Set false to drop it."
+  type        = bool
+  default     = true
+}
