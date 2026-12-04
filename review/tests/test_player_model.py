@@ -27,7 +27,7 @@ SPEC = {  # (value, decided), as checked with the Metaphor session on 2026-12-03
     "nothing_automatic_over_voice": (True, True),
     "f_first_text": ("brief", False),
     "summary_mode": ("queue", False),
-    "summary_when": ("after line 1's voice", False),
+    "summary_when": ("before line 1", True),
     "cue_order": ("before the name", False),
     "cue_sound": ("tone", False),
     "cue_tone_hz": (660, False),

@@ -152,7 +152,25 @@ try {
         advanced && !(await said()).some(x => x.text === brief4), JSON.stringify((await said()).map(x => x.text)));
   await b.js(`${V}.pause(); 0`);
 
-  // the next sections check the earlier rules (name, cue, summary, A) with the description in its reading pause
+  // the decided default (maintainer, 2026-12-04): the summary before line 1, the video waiting for it
+  await b.js("document.getElementById('pace-recorded').click()");
+  await playFrom(0);
+  await b.until(`window.__said.some(x => x.text === ${J(draft.summary.brief)} && x.end !== undefined)`, 15000);
+  await b.until(`window.__said.some(x => x.text === "Ilse")`, 8000);
+  {
+    const s0 = await said(), sum0 = s0.find(x => x.text === draft.summary.brief), name0 = s0.find(x => x.text === "Ilse");
+    check("[default] the summary is said before line 1 (0 s)", sum0 && sum0.at < 0.3, JSON.stringify(sum0));
+    // at and end are clip times: a summary that ends where it began held the video while it spoke
+    check("[default] the video waits while the summary is said", sum0 && sum0.end - sum0.at < 0.05,
+          JSON.stringify(sum0));
+    check("[default] line 1's box opens after the summary", sum0 && name0 && name0.at >= sum0.end,
+          JSON.stringify([sum0, name0]));
+  }
+  await b.js(`${V}.pause(); 0`);
+
+  // the next sections check the earlier rules (name, cue, summary, A) with the description in its reading pause and
+  // the summary at its old time, after line 1's voice (still a choice; set for this visit only, nothing is saved)
+  await b.js(`ListenRoom.sw.summary_when = "after line 1's voice"; 0`);
   await placeAndRebuild("reading pause");
   // as recorded: the name as each box opens, the cue before it, the summary after line 1's voice
   await b.js("document.getElementById('pace-recorded').click()");
@@ -488,6 +506,10 @@ try {
         (await b.js("document.getElementById('strip-mode').textContent")).startsWith("estimated at"), "");
   check("[strip] the close times are labelled as estimates",
         (await b.js("document.getElementById('close-note').textContent")).startsWith("Box close times are estimates"), "");
+  check("[strip] by default nothing runs over a voice (on demand; the summary waits before line 1)",
+        await b.js("document.querySelectorAll('#strip rect.speech.warn').length") === 0,
+        await b.js("[...document.querySelectorAll('#strip rect.speech')].map(r => r.getAttribute('class')).join()"));
+  await placeAndRebuild("reading pause"); // this visit only: a placement that runs over a voice in the demo
   check("[strip] speech over a voice is in the warning colour",
         await b.js("document.querySelectorAll('#strip rect.speech.warn').length") > 0,
         await b.js("[...document.querySelectorAll('#strip rect.speech')].map(r => r.getAttribute('class')).join()"));
