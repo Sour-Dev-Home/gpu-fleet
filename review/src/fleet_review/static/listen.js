@@ -153,7 +153,7 @@ async function listenRoom() {
     if (DESCRIBES.includes(source)) {
       const hits = P.guard(text, data.scaffolding || [], data.marks || [], data.allowed_tokens || []);
       if (hits.length) { note(`not spoken, scaffolding (${hits.join(", ")}) in ${key || "a text"}`); return; }
-      text = P.standIn(text, data.allowed_tokens || []);
+      text = P.standIn(text, data.token_fallbacks || {});
     }
     const it = { text, source, key };
     if (hold) { it.hold = hold; held = it; video.pause(); }

@@ -37,7 +37,7 @@ NAMES = {
 PAYLOAD_KEYS = {
     "scene", "event", "kind", "chapter", "start", "end", "table", "lines", "unplaced", "shots", "draft",
     "draft_error", "machine", "machine_error", "corrected", "config", "cps", "rate", "model", "pass2_built",
-    "cues", "notes", "clip_start", "scaffolding", "marks", "allowed_tokens",
+    "cues", "notes", "clip_start", "scaffolding", "marks", "allowed_tokens", "token_fallbacks",
 }  # fmt: skip
 
 
@@ -46,13 +46,17 @@ def test_the_room_names_the_hero_by_a_stand_in_never_the_raw_token():
         {"speaker": "Hero", "box": "<HERO_NAME>", "forms": ["<HERO_NAME>"], "shown_from": None},
         {"speaker": "Wren", "box": "???", "forms": [], "shown_from": None},
     ]
-    assert listen.box_text(names, ["s1"], "s1", "Hero", 1) == "Hero"
+    assert listen.box_text(names, ["s1"], "s1", "Hero", 1) == "The protagonist"
     assert listen.box_text(names, ["s1"], "s1", "Wren", 1) == "???"
     names[0]["speaker"] = "Ilse"
-    assert listen.box_text(names, ["s1"], "s1", "Ilse", 1) == "Hero"
+    assert listen.box_text(names, ["s1"], "s1", "Ilse", 1) == "The protagonist"
     names[0]["shown_from"] = {"scene": "s1", "order": 1}
     names[0]["speaker"] = "<HERO_NAME>"
-    assert listen.box_text(names, ["s1"], "s1", "<HERO_NAME>", 1) == "Hero"
+    assert listen.box_text(names, ["s1"], "s1", "<HERO_NAME>", 1) == "The protagonist"
+
+
+def test_the_fallback_word_is_data_and_reaches_the_room():
+    assert listen.pass2rules.TOKEN_FALLBACKS == {"<HERO_NAME>": "the protagonist"}
 
 
 def manifest(*shots: tuple[float, float]) -> str:

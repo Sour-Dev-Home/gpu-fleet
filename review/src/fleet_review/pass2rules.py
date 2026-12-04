@@ -486,6 +486,8 @@ def _patterns() -> list[tuple[str, re.Pattern]]:
 
 PATTERNS = _patterns()
 ALLOWED_TOKENS: list[str] = SCAFFOLDING_RAW.get("allowed_tokens", [])
+# what the mod says for an allowed token when the player typed no name (the room says the same)
+TOKEN_FALLBACKS: dict[str, str] = SCAFFOLDING_RAW.get("token_fallbacks", {})
 
 
 def scaffold_hits(text: str, literals: list[str], marks: list[str]) -> list[str]:

@@ -115,6 +115,10 @@ def test_shown_by_counts_earlier_scenes_and_this_scene_up_to_the_anchor():
     assert rules.shown_by(None, ["s1", "s2"], "s2", 4, strict=False) == []
 
 
+def test_the_hero_fallback_is_data_in_the_scaffolding_file():
+    assert rules.TOKEN_FALLBACKS == {"<HERO_NAME>": "the protagonist"}
+
+
 def test_the_scaffolding_list_is_identical_in_both_packages():
     room = Path(__file__).parents[2] / "review" / "src" / "fleet_review" / "scaffolding.json"
     if not room.is_file():

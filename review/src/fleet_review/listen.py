@@ -281,9 +281,6 @@ def read_names(folder: Path) -> list[dict] | None:
     return speakers
 
 
-HERO_STAND_IN = "Hero"  # the word listen-plan.js speaks for <HERO_NAME> too
-
-
 def box_text(
     names: list[dict] | None, scene_order: list[str], scene: str, speaker: str | None, order: int
 ) -> str | None:
@@ -301,8 +298,10 @@ def box_text(
         a, b = scene_order.index(at["scene"]), scene_order.index(scene)
         if a < b or (a == b and at["order"] <= order):
             shown = sp["speaker"]
-    # the mod swaps an allowed token for the player's name; the room says a stand-in word, never the raw token
-    return HERO_STAND_IN if shown in pass2rules.ALLOWED_TOKENS else shown
+    # the mod swaps an allowed token for the player's name, or its fallback word when none was typed; the room
+    # says the fallback, never the raw token. A speaker's box opens the utterance, so it is sentence-cased.
+    fallback = pass2rules.TOKEN_FALLBACKS.get(shown)
+    return fallback[:1].upper() + fallback[1:] if fallback else shown
 
 
 def _doc_problem(doc, allowed: set[str]) -> str | None:
@@ -702,6 +701,7 @@ def payload(ctx: Context, data: Path, store: Store, cues: list[str]) -> dict:
         "pass2_built": False,
         "scaffolding": pass2rules.SCAFFOLDING_RAW["patterns"],
         "allowed_tokens": pass2rules.ALLOWED_TOKENS,
+        "token_fallbacks": pass2rules.TOKEN_FALLBACKS,
         "marks": ["???"] if any("???" in (r.get("text") or "") for r in scene_rows) else [],
         "cues": cues,
         "notes": notes,

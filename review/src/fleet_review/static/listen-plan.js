@@ -186,9 +186,12 @@
     }
     return [...hits].sort();
   }
-  // the mod replaces an allowed token with the player's name; the room speaks this word instead, never the raw token
-  const HERO_STAND_IN = "Hero";
-  const standIn = (text, allowed = []) => allowed.reduce((s, tok) => s.split(tok).join(HERO_STAND_IN), String(text));
+  // the mod replaces an allowed token with the player's name, or its fallback word when none was typed; the room
+  // speaks the fallback (scaffolding.json token_fallbacks), sentence-cased at the start or after . ! ? and whitespace
+  const standIn = (text, fallbacks = {}) => Object.entries(fallbacks).reduce((s, [tok, word]) => {
+    const cap = word.charAt(0).toUpperCase() + word.slice(1);
+    return s.split(tok).reduce((out, part, i) => (i === 0 ? part : out + (/(^|[.!?]\s+)$/.test(out) ? cap : word) + part), "");
+  }, String(text));
 
   function openLine(room, clip) {
     let open = null;
@@ -345,6 +348,6 @@
   root.ListenPlan = {
     ALL, keyOf, chars, byTime, emptyEntries, entriesOf, entryOf, readingText, unplacedText, clipOf, schedule, openLine,
     inEffect, gapAt, fTexts, voiceSpans, warn, speechOf, holdOnA, simulate, rateOf, settingsText,
-    typedOf, scheduleTyped, audible, historyOf, entriesFromTyped, recapAfter, guard, standIn, HERO_STAND_IN, isV2, sourceOf,
+    typedOf, scheduleTyped, audible, historyOf, entriesFromTyped, recapAfter, guard, standIn, isV2, sourceOf,
   };
 })(globalThis);

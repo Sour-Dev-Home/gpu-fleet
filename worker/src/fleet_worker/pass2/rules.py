@@ -266,6 +266,9 @@ PATTERNS = _patterns()
 ALLOWED_TOKENS: list[str] = json.loads(
     resources.files("fleet_worker.pass2").joinpath("scaffolding.json").read_text(encoding="utf-8")
 ).get("allowed_tokens", [])
+TOKEN_FALLBACKS: dict[str, str] = json.loads(
+    resources.files("fleet_worker.pass2").joinpath("scaffolding.json").read_text(encoding="utf-8")
+).get("token_fallbacks", {})
 
 
 def scaffold_hits(text: str, literals: list[str], marks: list[str]) -> list[str]:

@@ -74,10 +74,17 @@ listening room's hand drafts and shared rules. On 2026-12-04 the maintainer sett
 token as a speaker's `box` and in `forms`. The scaffolding guard allows exactly that token and still refuses every
 other bracket: `scaffolding.json` (both copies, identical) lists it under `allowed_tokens`, and each reader (the
 Python validators, the room's JS guard) strips those exact strings before applying the patterns, so `<hero_name>`,
-`<HERO_NAME >`, `<HERO>` and `{HERO_NAME}` are still refused. The listening room speaks the stand-in word "Hero",
-never the raw token, in descriptions and as a speaker's name. That the mod can substitute the token is unverified and
-is being checked in the mod repo. Trade-off: a description now depends on a mod substitution nobody has tried; the
-fallback is a fixed descriptor (e.g. "the hero") in place of the token.
+`<HERO_NAME >`, `<HERO>` and `{HERO_NAME}` are still refused. The listening room speaks the fallback word, never the
+raw token, in descriptions and as a speaker's name.
+
+Mod contract (maintainer, 2026-12-04): the mod replaces the token through its text cleaner. With a typed name it says
+the name; with none it says "the protagonist" and never drops the token ("The protagonist" at the start of a text or
+after `.`, `!` or `?` and whitespace; the possessive reads "the protagonist's"). Any other `<...>` never reaches the mod:
+it is refused upstream by the guard. The word is data, not code: `scaffolding.json` (both copies) holds
+`"token_fallbacks": {"<HERO_NAME>": "the protagonist"}` beside `allowed_tokens`, and the room's JS and Python read it
+from there, so the room and the mod say the same thing. Trade-off: a player who has not named the hero hears a generic
+noun ("the protagonist") where a name would be, which reads more distant than a name but never leaves a gap or the raw
+token. That the mod substitutes the token is still being checked in the mod repo.
 
 ## Alternatives considered
 - **One call per line group:** smaller prompts, but no view of the scene to judge importance or resolve references.
