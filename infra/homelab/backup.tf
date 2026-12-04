@@ -152,6 +152,16 @@ resource "proxmox_virtual_environment_firewall_rules" "backup" {
     enabled = true
   }
 
+  # Nothing else on the LAN: the first matching rule wins, so DNS to the router (above) still works, and the 80/443 accepts
+  # below (any destination) can no longer reach LAN hosts, the worker VMs and the Proxmox host included.
+  rule {
+    type    = "out"
+    action  = "DROP"
+    dest    = coalesce(var.lan_cidr, cidrsubnet(var.backup_ipv4, 0, 0))
+    comment = "LAN: no egress to it"
+    enabled = true
+  }
+
   # apt (security updates by unattended-upgrades): the Debian mirrors are a CDN with no fixed addresses, so by port only.
   rule {
     type    = "out"

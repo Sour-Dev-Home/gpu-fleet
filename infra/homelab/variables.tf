@@ -90,10 +90,23 @@ variable "backup_enabled" {
     Whether the review-backup container should exist. A committed default, not derived from a vault value: a plain plan
     must never see the container as unwanted and propose to destroy it. While true, backup_ipv4 and backup_allowed_source
     are required (the container's preconditions fail otherwise) and scripts/tf-homelab.ps1 reads both from the vault on
-    every run. To retire the container: set false, plan, review the destroy.
+    every run. Default false: the runbook flips it to true in a one-line PR once the vault values exist and
+    check-homelab-firewall.ps1 passes (its plan must show only creates). To retire the container: set false, plan, review
+    the destroy.
   EOT
   type        = bool
-  default     = true
+  default     = false
+}
+
+variable "lan_cidr" {
+  description = "The LAN's network in CIDR form; the backup container's firewall drops its outbound traffic to it (after DNS to the router). Null means the network of backup_ipv4."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.lan_cidr == null || can(cidrhost(var.lan_cidr, 0))
+    error_message = "lan_cidr must be a network in CIDR form, e.g. \"<a.b.c.0>/24\", or null."
+  }
 }
 
 variable "backup_ipv4" {

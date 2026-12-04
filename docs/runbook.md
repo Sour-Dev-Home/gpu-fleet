@@ -449,8 +449,9 @@ on the homelab (`tank`) and, as a second copy, to a private GCS bucket. The long
      before switching it on.
    - Shell: a read-only token so the check below can ask the API (the Terraform token has no grant on `/`, by design):
      `pveum role add FleetFirewallRead --privs Sys.Audit`, `pveum user add audit@pve`,
-     `pveum acl modify / --roles FleetFirewallRead --users audit@pve`, `pveum user token add audit@pve fw --privsep 0`
-     (it prints the secret once), then `Set-Secret -Vault fleet -Name PVE_AUDIT_TOKEN -Secret 'audit@pve!fw=<secret>'`.
+     `pveum acl modify / --roles FleetFirewallRead --tokens 'audit@pve!fw' --propagate 0`, `pveum user token add audit@pve fw --privsep 1`
+     (run the token add first; it prints the secret once). The ACL is on the token (privsep 1), not the user, and not
+     inherited: Sys.Audit on `/` propagates to /access, the nodes and the cluster firewall by default. Then `Set-Secret -Vault fleet -Name PVE_AUDIT_TOKEN -Secret 'audit@pve!fw=<secret>'`.
    - PC: `./scripts/check-homelab-firewall.ps1` must print "the datacenter firewall is on". Run it again before any apply
      that touches `backup.tf`, and after a Proxmox upgrade or restore.
 2. **Vault** (names only here; values are yours): `TF_VAR_backup_ipv4` (`<a.b.c.d>/24`, free, outside DHCP) and
@@ -460,9 +461,12 @@ on the homelab (`tank`) and, as a second copy, to a private GCS bucket. The long
    device the router SNATs (ADR 0060, trade-offs); only accept that knowingly, or run the router with SNAT off. After the
    first connection, `ss -tn sport = :22` inside the container shows the real source; correct the variable if it differs.
 3. **Terraform** (reviewed first, as always: `infra-reviewer`, then the maintainer):
+   first, once the vault values exist and `check-homelab-firewall.ps1` passes, set `backup_enabled = true` in
+   `variables.tf` in a committed one-line PR; its plan must show only creates. Then
    `./scripts/tf-homelab.ps1 plan -out tfplan`, then `apply tfplan`. It creates the container and its firewall. The
-   container exists while the committed `backup_enabled` (default true, `variables.tf`) is true, so a plain plan never
-   proposes to destroy it; the wrapper always reads the two backup values from the vault and stops if one is missing.
+   container exists while the committed `backup_enabled` (default false until that PR, `variables.tf`) is true, so a plain
+   plan never proposes to destroy it; the wrapper then always reads the two backup values from the vault and stops if one
+   is missing (a failed plan, never a destroy). With the flag false, no vault value is needed and worker plans are unaffected.
 4. **Bind mount** (Proxmox shell, root; Terraform cannot): `pct set 820 -mp0 /<tank>/backup,mp=/srv/backup,backup=0`,
    then `pct reboot 820` (`820` is `backup_ct_id`). `backup=0` keeps the dataset out of Proxmox's own container backups.
 5. **The PC's backup key** (PowerShell; a passphrase-less key is what lets the weekly task run, so it is dedicated and

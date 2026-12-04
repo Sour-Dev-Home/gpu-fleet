@@ -5,5 +5,5 @@
     state: reloaded
 
 - name: Apply sysctl
-  ansible.builtin.command: sysctl --system
+  ansible.builtin.command: sysctl -p /etc/sysctl.d/60-no-ipv6.conf
   changed_when: true

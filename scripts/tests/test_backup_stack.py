@@ -279,7 +279,7 @@ def test_the_allowed_source_is_one_address(value, ok):
 
 def test_backup_enabled_is_a_committed_flag_not_derived_from_a_vault_value():
     body = block(VARS, 'variable "backup_enabled"')
-    assert re.search(r"type\s*=\s*bool", body) and re.search(r"default\s*=\s*true", body)
+    assert re.search(r"type\s*=\s*bool", body) and re.search(r"default\s*=\s*false", body)
     assert "locals" not in CT_TF  # no local derived from backup_ipv4
     assert "FLEET_HOMELAB_BACKUP" not in read(ROOT / "docs" / "runbook.md")
     assert "var.backup_ipv4 != null" in CT  # enabled with no address is an error, not a destroy
@@ -304,7 +304,9 @@ def test_the_container_drops_output_except_dns_and_apt():
     outs = [
         re.sub(r"\s+", " ", b) for b in re.findall(r"\brule\s*\{[^}]*\}", FW_RULES) if '"out"' in b
     ]
-    assert outs and all('action = "ACCEPT"' in o for o in outs)
+    lan_drop = [o for o in outs if 'action = "DROP"' in o]  # the one LAN drop, tested separately
+    outs = [o for o in outs if o not in lan_drop]
+    assert len(lan_drop) == 1 and outs and all('action = "ACCEPT"' in o for o in outs)
     ports = sorted(re.search(r'dport = "(\d+)"', o).group(1) for o in outs)
     assert ports == ["443", "53", "53", "80"]
     dns = [o for o in outs if 'dport = "53"' in o]
@@ -318,7 +320,7 @@ def test_ipv6_is_off_in_the_container_so_slaac_adds_no_address():
     for key in ("all", "default"):
         assert f"net.ipv6.conf.{key}.disable_ipv6 = 1" in sysctl
     assert "sysctl-no-ipv6.conf.j2" in TASKS and "notify: Apply sysctl" in TASKS
-    assert "sysctl --system" in read(ROLE / "handlers" / "main.yml")
+    assert "sysctl -p " in read(ROLE / "handlers" / "main.yml")
 
 
 def test_the_effective_sshd_config_is_asserted_not_just_parsed():
@@ -396,3 +398,56 @@ def test_the_tailscale_subnet_router_caveat_is_a_stated_trade_off():
 
 def test_the_duplicate_task_xml_builder_is_noted_for_the_merge_after_pr_117():
     assert "PcWorker.psm1" in ADR and "#117" in ADR
+
+
+# --- infra re-review round (ADR 0060) ---
+def test_the_audit_token_acl_is_on_the_token_not_the_user_and_not_inherited():
+    rb = read(ROOT / "docs" / "runbook.md")
+    assert "--privsep 1" in rb and "--privsep 0" not in rb
+    assert re.search(
+        r"pveum acl modify / --roles FleetFirewallRead --tokens 'audit@pve!fw' --propagate 0", rb
+    )
+    assert "--users audit@pve" not in rb
+    assert "Sys.Audit on `/` propagates" in rb
+
+
+def test_the_gcs_comment_and_adr_do_not_claim_impersonation_protects_against_a_stolen_adc_file():
+    tf = read(GCS / "main.tf")
+    adr = read(next((ROOT / "docs" / "adr").glob("0060-*.md")))
+    assert "a stolen refresh token would be the whole" not in tf
+    assert "source_credentials" in tf and "narrows what restic does" in tf
+    assert "narrows what restic does" in adr and "source_credentials" in adr
+    assert "Open question for the maintainer" in adr
+    assert "serviceAccountTokenCreator" in adr.split("Open question for the maintainer")[1]
+
+
+def test_backup_enabled_is_off_until_the_runbook_flips_it_in_a_reviewed_pr():
+    assert re.search(r"default\s*=\s*false", block(VARS, 'variable "backup_enabled"'))
+    rb = read(ROOT / "docs" / "runbook.md")
+    assert "backup_enabled = true" in rb and "only creates" in rb
+
+
+def test_the_sysctl_handler_loads_only_our_file():
+    h = read(ROLE / "handlers" / "main.yml")
+    assert "sysctl -p /etc/sysctl.d/60-no-ipv6.conf" in h and "--system" not in h
+
+
+def test_egress_cannot_reach_the_lan_but_dns_to_the_router_still_can():
+    rules = [
+        re.sub(r"\s+", " ", b)
+        for b in re.findall(r"\brule\s*\{[^}]*\}", FW_RULES)
+        if 'type = "out"' in re.sub(r"\s+", " ", b)
+    ]
+    idx = {
+        c: i
+        for i, r in enumerate(rules)
+        for c in ("DNS over tcp", "LAN", "apt over http")
+        if f'comment = "{c}' in r
+    }
+    drop = [r for r in rules if '"DROP"' in r]
+    assert (
+        len(drop) == 1
+        and "dest = coalesce(var.lan_cidr, cidrsubnet(var.backup_ipv4, 0, 0))" in drop[0]
+    )
+    assert idx["DNS over tcp"] < rules.index(drop[0]) < idx["apt over http"]
+    assert 'variable "lan_cidr"' in VARS

@@ -1,10 +1,11 @@
 # The off-site copy of the review work (ADR 0060): one private bucket for a restic repository holding the SMALL files
 # only (about 10 MB today). restic encrypts on the PC, so the bucket only ever holds ciphertext.
 #
-# The unattended weekly job must not run on the maintainer's Owner-level login (a stolen refresh token would be the whole
-# project). It writes as the service account `fleet-backup-writer`, which holds one role on THIS bucket and nothing else.
-# There is no key for it: the maintainer's login may impersonate it (`gcloud auth application-default login
-# --impersonate-service-account=...`), so the PC holds a short-lived token, not a secret that can leak and live on.
+# The unattended weekly job writes as the service account `fleet-backup-writer`, which holds one role on THIS bucket and
+# nothing else. There is no key for it: the maintainer's login may impersonate it (`gcloud auth application-default login
+# --impersonate-service-account=...`), so restic holds short-lived tokens. Be clear about what that buys: the ADC file
+# still stores the maintainer's own Owner refresh token as `source_credentials`, so a stolen ADC file gives the whole
+# project. Impersonation narrows what restic does, not what a thief gets (ADR 0060, open question).
 
 resource "google_service_account" "writer" {
   account_id   = "fleet-backup-writer"
