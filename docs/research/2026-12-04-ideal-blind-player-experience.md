@@ -125,7 +125,7 @@ Severity: **High** = a blind player loses story or trust; **Medium** = friction 
 | 1 | **Pass 2 v2 input and output:** give it the scene's dialogue (for "already heard" and reference resolution; it still never copies it, the 6-word check stays) and add `importance: essential | detail` per entry | Descriptions that skip what's heard and explain what's referenced; the data every later step needs |
 | 2 | **Ship the current mod baseline** (mod ADR 0031: summary, cue, F, repeat) with importance in the data | A playable chapter 1; first real blind feedback |
 | 3 | **Blind listening round** on the 5-10 reference scenes (mod#1025 item 6), comparing on-demand vs essential-automatic | Defaults chosen by the people they're for |
-| 4 | **Hold at the box** (mod#1413 PressWait or an equivalent) so essential text plays before the next box | True extended AD in-engine; the "before the box" placement the maintainer heard as natural |
+| 4 | **Hold at the box** (the mod withholding A through its input hook; not mod#1413, which is unrelated, and not `PressWait`, a 100 ms press-stop window) so essential text plays before the next box | True extended AD in-engine; the "before the box" placement the maintainer heard as natural |
 | 5 | **Summary before line 1** (mod#1424) | Orientation before the first voice |
 | 6 | **Movie pause and scene card** (mod#1356) | Movies stop losing essential text |
 | 7 | **Story bible across a chapter** (first appearance full, later brief) | Continuity across scenes |
