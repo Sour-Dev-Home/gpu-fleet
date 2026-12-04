@@ -80,6 +80,12 @@ def test_samples_skip_a_scene_whose_first_box_was_not_heard_clearly():
     assert samples_from(confirmed, {}, ms, {"e7": 1}) == []
 
 
+def test_a_confirmed_movie_never_anchors_the_evt_offset():
+    confirmed = [{"scene": "ch1-s001", "event": "m01", "kind": "movie", "start": 10.0, "end": 40.0}]
+    match = Match(Line("m01", 1, "x", 0), 12.0, 13.0, 0.99)
+    assert samples_from(confirmed, {}, {"m01": [match]}, {"m01": 1}) == []
+
+
 def test_fit_returns_plain_types_when_the_transcriber_gives_numpy_floats():
     """The real transcriber's times are numpy floats; calibration.json must still serialise (a chapter 1
     run crashed with 'Object of type bool is not JSON serializable')."""

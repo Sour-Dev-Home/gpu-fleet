@@ -52,22 +52,25 @@ def test_a_correction_on_changed_machine_output_is_stale_and_not_applied(data, s
     assert v.end.stale and v.end.value == 30.0 and v.stale and not v.reviewed
 
 
+def test_a_movie_is_queued_for_border_review(data, store):
+    scenes = load_scenes(data)
+    queued = {i.scene for i in build_queue(scenes, store, {}) if i.panel == "borders"}
+    assert "ch1-s001" in queued  # ADR 0067: movies go through pass 2, so their borders are reviewed
+
+
 def test_queue_order_and_reasons(data, store):
     scenes = load_scenes(data)
     q = build_queue(scenes, store, {})
-    assert [(i.scene, i.rank) for i in q] == [
-        ("ch1-s003", 4),
-        ("ch1-s002", 5),
-    ]  # the movie is never queued
-    assert "2 predicted cuts unmatched" in q[0].reason and q[1].reason == "not reviewed"
+    assert [i.scene for i in q] == ["ch1-s003", "ch1-s001", "ch1-s002"]
+    assert "2 predicted cuts unmatched" in q[0].reason and q[2].reason == "not reviewed"
 
 
 def test_a_neighbour_of_the_latest_correction_ranks_second(data, store):
     scenes = load_scenes(data)
     store.add("ch1-s002", "border.end", "set", 32.2, based_on=scenes[1].sha256)
-    q = build_queue(scenes, store, {})
-    assert (q[0].scene, q[0].rank) == ("ch1-s003", 2)
-    assert q[0].reason == "neighbour changed: ch1-s002 border.end moved +2.2 s"
+    q = {i.scene: i for i in build_queue(scenes, store, {})}
+    assert q["ch1-s003"].rank == 2  # the movie before it is a neighbour too
+    assert q["ch1-s003"].reason == "neighbour changed: ch1-s002 border.end moved +2.2 s"
 
 
 def test_a_stale_item_ranks_third(data, store):
@@ -89,8 +92,8 @@ def test_a_neighbour_outranks_stale(data, store):
 
 def test_reviewed_scenes_leave_the_queue(data, store):
     scenes = load_scenes(data)
-    confirm_both(store, scenes, "ch1-s002")
-    confirm_both(store, scenes, "ch1-s003")
+    for name in ("ch1-s001", "ch1-s002", "ch1-s003"):
+        confirm_both(store, scenes, name)
     assert build_queue(scenes, store, {}) == []
 
 

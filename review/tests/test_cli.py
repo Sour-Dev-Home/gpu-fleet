@@ -27,10 +27,30 @@ def test_export_writes_only_reviewed_items(data, store):
     borders = json.loads((data / "ch1" / "borders.confirmed.json").read_text(encoding="utf-8"))
     assert borders == {
         "chapter": "ch1",
-        "scenes": [{"scene": "ch1-s002", "event": "e01_007_001", "start": 10.0, "end": 30.0}],
+        "scenes": [
+            {
+                "scene": "ch1-s002",
+                "event": "e01_007_001",
+                "kind": "evt",
+                "start": 10.0,
+                "end": 30.0,
+            }
+        ],
     }
     card = json.loads((data / "ch1-s002" / "card.json").read_text(encoding="utf-8"))
     assert card["setting"] == "fixed" and len(paths) == 2
+
+
+def test_export_writes_movies_and_every_scenes_kind(data, store):
+    scenes = load_scenes(data)
+    for scene in ("ch1-s001", "ch1-s002"):
+        s = next(x for x in scenes if x.scene == scene)
+        for k, value in (("start", s.start), ("end", s.end)):
+            store.add(scene, f"border.{k}", "confirm", value, based_on=s.sha256)
+    assert cli.main(["export", "--data", str(data)]) == 0
+    doc = json.loads((data / "ch1" / "borders.confirmed.json").read_text(encoding="utf-8"))
+    kinds = {s["scene"]: s["kind"] for s in doc["scenes"]}
+    assert kinds == {"ch1-s001": "movie", "ch1-s002": "evt"}
 
 
 def test_cli_import_and_export(tmp_path, capsys):

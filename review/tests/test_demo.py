@@ -33,7 +33,7 @@ def test_demo_shows_every_queue_reason_and_status(tmp_path, fake_ffmpeg):
     assert sorted({i.rank for i in queue}) == [1, 2, 3, 4, 5]
     assert any(i.panel == "card" for i in queue), "the card panel shows too"
     statuses = {status_of(v)[1] for v in scene_views(scenes, store).values()}
-    assert {"confirmed", "described by hand", "conflict", "stale", "not reviewed"} <= statuses
+    assert {"confirmed", "conflict", "stale", "not reviewed"} <= statuses
 
 
 def test_demo_video_is_a_generated_test_pattern(tmp_path, fake_ffmpeg, calls):
@@ -125,7 +125,7 @@ def test_demo_has_a_chapter_run_with_invented_text_kept_out_of_the_payload(tmp_p
         }
     ]
     assert {s["scene"]: s["state"] for s in body["scenes"]} == {
-        "d1-s001": "muted", "d1-s002": "done", "d1-s003": "conflict", "d1-s004": "low",
+        "d1-s001": "new", "d1-s002": "done", "d1-s003": "conflict", "d1-s004": "low",
         "d1-s005": "stale", "d1-s006": "new", "d1-s007": "neighbour", "d1-s008": "done",
     }  # fmt: skip
     assert sum(x["score"] < 0.6 for x in body["lines"]) == 4

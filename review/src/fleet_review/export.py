@@ -31,11 +31,7 @@ def export(data: Path, store: Store) -> list[Path]:
         done = [
             v
             for v in views.values()
-            if v.borders.chapter == chapter
-            and v.reviewed
-            and not v.stale
-            and v.conflict is None
-            and v.borders.kind == "evt"
+            if v.borders.chapter == chapter and v.reviewed and not v.stale and v.conflict is None
         ]
         out = data / chapter / "borders.confirmed.json"
         doc = {
@@ -44,6 +40,7 @@ def export(data: Path, store: Store) -> list[Path]:
                 {
                     "scene": v.borders.scene,
                     "event": v.borders.event,
+                    "kind": v.borders.kind,
                     "start": v.start.value,
                     "end": v.end.value,
                 }

@@ -146,7 +146,7 @@ def _seed(store: Store, sha: dict[str, str]) -> None:
     add("d1-s005", "start", "set", 81.0, based_on=OLD_SHA)  # made against old borders: stale
     add("d1-s008", "start", "set", 151.2, reason="skip the fade-in")  # the latest scene: its
     add("d1-s008", "end", "confirm", 172.0)  # neighbour d1-s007 is queued as "neighbour changed"
-    # d1-s004 is low confidence; d1-s006 is not reviewed; d1-s001 is a movie, described by hand.
+    # d1-s004 is low confidence; d1-s006 is not reviewed; d1-s001 is a movie, reviewed like any scene.
 
 
 def _write_run(data: Path, sha: str) -> None:

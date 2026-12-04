@@ -102,7 +102,7 @@ def load_run(folder: Path, source_sha256: str) -> Run:
 
 def scene_state(view: SceneView, borders_items: dict[str, QueueItem]) -> tuple[str, str]:
     """(state, reason) as the queue shows it: a queued scene takes its queue badge and reason, any other its review
-    status (confirmed, or a movie described by hand). So the strip and the queue never disagree."""
+    status (confirmed). So the strip and the queue never disagree."""
     item = borders_items.get(view.borders.scene)
     if item is not None:
         return BADGES.get(item.rank, "new"), item.reason

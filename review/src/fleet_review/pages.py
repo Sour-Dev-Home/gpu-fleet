@@ -57,8 +57,6 @@ def _page(title: str, body: str, crumb: str = "", scripts: tuple[str, ...] = ())
 
 def status_of(v: SceneView) -> tuple[str, str]:
     """A scene's review status as (badge class, text)."""
-    if v.borders.kind == "movie":
-        return "muted", "described by hand"
     if v.conflict:
         return "conflict", "conflict"
     if v.stale:

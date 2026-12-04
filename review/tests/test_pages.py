@@ -29,7 +29,7 @@ def test_empty_queue_lists_every_scene_with_its_status_and_a_link(data, store):
     assert "All caught up" in html
     for name in views:
         assert f"href='/scene/{name}'" in html, name
-    assert "confirmed" in html and "not reviewed" in html and "described by hand" in html
+    assert "confirmed" in html and "not reviewed" in html
 
 
 def test_history_is_grouped_by_border_newest_first_in_each(store):

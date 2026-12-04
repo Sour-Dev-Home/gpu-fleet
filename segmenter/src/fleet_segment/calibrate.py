@@ -62,6 +62,8 @@ def samples_from(
     """Only the scene's first text box anchors the EVT offset (see borders.place)."""
     out = []
     for c in confirmed:
+        if c.get("kind") == "movie":
+            continue  # a movie's first line is not an EVT text box: it never anchors the EVT offset
         event = c.get("event") or events_by_scene.get(c["scene"], "")
         first = first_orders.get(event)
         anchor = next(

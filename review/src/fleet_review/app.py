@@ -192,8 +192,6 @@ def create_app(
     def save_borders(scene: str, body: dict):
         scenes, view, ds = view_of(scene)
         s = view.borders
-        if s.kind != "evt":
-            raise HTTPException(400, "movies are not cut here")
         action = body.get("action")
         if action == "confirm":
             values = {"start": view.start.value, "end": view.end.value}

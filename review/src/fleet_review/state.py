@@ -149,8 +149,6 @@ def build_queue(
     order = {s.scene: i for i, s in enumerate(scenes)}
     items: list[QueueItem] = []
     for name, v in views.items():
-        if v.borders.kind != "evt":
-            continue  # movies bound in-engine scenes; they are described by hand, not cut here
         if v.conflict:
             items.append(QueueItem(name, "borders", 1, f"conflict: {v.conflict}"))
         elif v.reviewed and not v.stale:

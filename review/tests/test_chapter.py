@@ -108,10 +108,7 @@ def test_chapter_payload_has_the_contract_shape_and_no_text(make_client, data):
 
 def test_strip_states_follow_the_queue_untouched(make_client):
     scenes = {s["scene"]: s for s in make_client().get("/api/chapter/ch1").json()["scenes"]}
-    assert (scenes["ch1-s001"]["state"], scenes["ch1-s001"]["reason"]) == (
-        "muted",
-        "described by hand",
-    )
+    assert (scenes["ch1-s001"]["state"], scenes["ch1-s001"]["reason"]) == ("new", "not reviewed")
     assert (scenes["ch1-s002"]["state"], scenes["ch1-s002"]["reason"]) == ("new", "not reviewed")
     assert (scenes["ch1-s003"]["state"], scenes["ch1-s003"]["reason"]) == (
         "low",
