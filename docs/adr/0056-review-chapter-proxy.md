@@ -1,6 +1,6 @@
 # 0056. fleet-review cuts scene previews from a per-chapter 540p proxy
 
-**Status:** Proposed
+**Status:** Accepted (maintainer, 2026-12-03)
 **Date:** 2026-12-03
 **Amends:** [ADR 0046](0046-local-review-app-and-corrections-log.md) (how previews are produced; 0046 is not superseded)
 

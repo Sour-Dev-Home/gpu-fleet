@@ -50,7 +50,7 @@ Pass 2 (next ADR) needs each scene's shot list and every shot's pass 1 result on
 - **Keep cutting by hand:** no build, but about 15 shots per scene times 10 scenes, by hand, with error-prone
   numbering. Rejected.
 
-## Implementation notes (Proposed, 2026-12-03; for the maintainer's approval)
+## Implementation notes (Accepted by the maintainer, 2026-12-03)
 Choices made while building, inside this decision:
 - `fleet-segment shots` takes the video from `<chapter>/borders.json` `source` (no `--source` flag).
 - The manifest records its window implicitly: the rows tile it (first start to last end); a rerun compares with a
