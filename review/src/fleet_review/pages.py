@@ -80,10 +80,10 @@ def queue_page(
 ) -> str:
     if items:
         rows = "".join(
-            f"<li><a href='/scene/{esc(i.scene)}#{esc(i.panel)}'><b>{esc(i.scene)}</b>"
+            f"<li><a href='{esc(i.url or f'/scene/{i.scene}#{i.panel}')}'><b>{esc(i.scene)}</b>"
             f"<span class=panel>{esc(i.panel)}</span></a>"
             f"<span class='badge {BADGES.get(i.rank, 'new')}'>{esc(i.reason)}</span>"
-            f"{_listen_link(i.scene)}</li>"
+            f"{'' if i.url else _listen_link(i.scene)}</li>"
             for i in items
         )
         head = (
@@ -454,3 +454,54 @@ def listen_page(view: SceneView) -> str:
         "<div id=said class=sr-only aria-live=polite></div></section>"
     )  # fmt: skip
     return _page(f"Listen {s.scene}", body, crumb=scene, scripts=LISTEN_SCRIPTS)
+
+
+def bible_page(
+    chapter: str, st, speakers: list[str], frames: dict[str, str | None], has_table: bool = True
+) -> str:
+    if st is None:
+        return _page(
+            f"{chapter} bible", "<p>No bible draft yet: run <code>fleet-pass2 bible</code>.</p>"
+        )
+    status = (
+        "confirmed"
+        if st.confirmed
+        else ("edited, not confirmed" if st.edited else "draft, not confirmed")
+    )
+    rows = []
+    for e in st.entities:
+        img = f"<img src='{esc(frames[e['id']])}' alt='' width=240>" if frames.get(e["id"]) else ""
+        opts = "".join(
+            f"<option{' selected' if s == e['speaker'] else ''}>{esc(s)}</option>" for s in speakers
+        )
+        scenes = ", ".join(a["scene"] for a in e["appearances"])
+        rows.append(
+            f"<tr data-id='{esc(e['id'])}'><td>{img}</td><td>{esc(e['id'])}<br>{esc(e['kind'])}</td>"
+            f"<td><input class=label maxlength=40 value='{esc(e['label'])}'></td>"
+            f"<td><textarea class=full maxlength=200>{esc(e['full'])}</textarea></td>"
+            f"<td><select class=speaker><option value=''>(none)</option>{opts}</select></td>"
+            f"<td>{len(e['appearances'])} scene(s): {esc(scenes)}</td>"
+            "<td><button class=save>Save</button> <button class=merge>Merge into...</button> "
+            "<button class=split>Split scenes...</button></td></tr>"
+        )
+    skipped = ""
+    if st.skipped:
+        items = ", ".join(f"{esc(s['scene'])} ({esc(s['reason'])})" for s in st.skipped)
+        skipped = (
+            f"<div class='note stale' role=alert><p>{len(st.skipped)} scene(s) were not read: {items}.</p>"
+            "<label><input type=checkbox id=ack-skipped> I know these scenes are missing from the "
+            "bible; confirm anyway</label></div>"
+        )
+    note = (
+        ""
+        if has_table
+        else "<p class=dim>No script table was given (--table), so the copy check cannot run.</p>"
+    )
+    body = (
+        f"<h1>{esc(chapter)}: story bible</h1><p>Status: <b>{status}</b>. Labels and descriptions never "
+        f"name anyone; names attach through the speaker link.</p>{note}{skipped}"
+        f"<table class=bible data-chapter='{esc(chapter)}'><tr><th>First frame</th><th>Entity</th>"
+        f"<th>Label</th><th>Full</th><th>Speaker</th><th>Appears</th><th></th></tr>{''.join(rows)}</table>"
+        "<p><button id=confirm>Confirm the bible</button></p>"
+    )  # fmt: skip
+    return _page(f"{chapter} bible", body, crumb=esc(chapter), scripts=("bible.js",))

@@ -5,6 +5,9 @@ import json
 from pathlib import Path
 
 import pytest
+from fastapi.testclient import TestClient
+from fleet_review.app import create_app
+from fleet_review.media import Media
 from fleet_review.store import Store
 
 TOKEN = "test-token-0123456789abcdef"
@@ -72,3 +75,24 @@ def data(tmp_path):
 @pytest.fixture
 def store(data):
     return Store(data / "review" / "corrections.db")
+
+
+@pytest.fixture
+def calls():
+    return []
+
+
+@pytest.fixture
+def client(data, store, calls):
+    def run(argv):
+        calls.append(argv)
+        with open(argv[-1], "wb") as f:
+            f.write(bytes(range(256)) * 8)
+
+    c = TestClient(
+        create_app(data, TOKEN, PORT, store=store, media=Media(data, run=run)),
+        base_url=BASE,
+        raise_server_exceptions=False,
+    )
+    assert c.get(f"/?t={TOKEN}", follow_redirects=False).status_code == 303
+    return c

@@ -16,27 +16,6 @@ CARD = {
 }
 
 
-@pytest.fixture
-def calls():
-    return []
-
-
-@pytest.fixture
-def client(data, store, calls):
-    def run(argv):
-        calls.append(argv)
-        with open(argv[-1], "wb") as f:
-            f.write(bytes(range(256)) * 8)
-
-    c = TestClient(
-        create_app(data, TOKEN, PORT, store=store, media=Media(data, run=run)),
-        base_url=BASE,
-        raise_server_exceptions=False,
-    )
-    assert c.get(f"/?t={TOKEN}", follow_redirects=False).status_code == 303
-    return c
-
-
 def test_queue_and_next(client):
     assert [i["scene"] for i in client.get("/api/queue").json()] == [
         "ch1-s003",

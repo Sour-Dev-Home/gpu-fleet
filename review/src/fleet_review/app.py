@@ -15,7 +15,7 @@ from fastapi.responses import (
     Response,
 )
 
-from . import listen, pages, pass2rules
+from . import bible, listen, pages, pass2rules
 from .chapter import chapter_dirs, chapter_payload, line_detail, load_run
 from .media import Media, snap
 from .security import inside, install_guard
@@ -98,21 +98,31 @@ def create_app(
             raise HTTPException(404, f"no scene {scene}")
         return scenes, views[scene], ds
 
+    def extra_items(scenes):
+        first = {}
+        for s in sorted(scenes, key=lambda s: s.start):
+            first.setdefault(s.chapter, s.scene)
+        return bible.queue_items(chapter_dirs(data, scenes), first, store)
+
     def next_url(scenes, ds) -> str | None:
-        q = build_queue(scenes, store, ds)
-        return f"/scene/{q[0].scene}#{q[0].panel}" if q else None
+        q = build_queue(scenes, store, ds, more=extra_items(scenes))
+        if not q:
+            return None
+        return q[0].url or f"/scene/{q[0].scene}#{q[0].panel}"
 
     @app.get("/", response_class=HTMLResponse)
     def home():
         scenes, views, ds = state()
         return pages.queue_page(
-            build_queue(scenes, store, ds), views, list(chapter_dirs(data, scenes))
+            build_queue(scenes, store, ds, more=extra_items(scenes)),
+            views,
+            list(chapter_dirs(data, scenes)),
         )
 
     @app.get("/api/queue")
     def api_queue():
         scenes, _, ds = state()
-        return [i.__dict__ for i in build_queue(scenes, store, ds)]
+        return [i.__dict__ for i in build_queue(scenes, store, ds, more=extra_items(scenes))]
 
     @app.get("/next")
     def next_item():
@@ -278,6 +288,78 @@ def create_app(
         mine = [v for v in views.values() if v.borders.chapter == chapter]
         items = {i.scene: i for i in build_queue(scenes, store, ds) if i.panel == "borders"}
         return mine, items, load_run(folder, mine[0].borders.source_sha256)
+
+    @app.get("/chapter/{chapter}/bible", response_class=HTMLResponse)
+    def bible_page(chapter: str):
+        scenes, _, _ = state()
+        folder = chapter_dirs(data, scenes).get(chapter)
+        if folder is None:
+            raise HTTPException(404, f"no chapter {chapter}")
+        st = bible.bible_state(folder, chapter, store)
+        if st is None:
+            return HTMLResponse(pages.bible_page(chapter, None, [], {}), status_code=404)
+        known = {s.scene for s in scenes}
+        frames: dict[str, str | None] = {}
+        for e in st.entities:
+            first = e["first"]
+            shots = (
+                (listen.read_shots(data / first["scene"]) or []) if first["scene"] in known else []
+            )
+            t = next((s["start"] for s in shots if s["shot"] == first["shot"]), None)
+            frames[e["id"]] = f"/media/{first['scene']}/frame?t={t:.3f}" if t is not None else None
+        names = listen.read_names(folder) or []
+        return pages.bible_page(
+            chapter, st, [sp["speaker"] for sp in names], frames, has_table=table is not None
+        )
+
+    @app.post("/api/chapter/{chapter}/bible")
+    def save_bible(chapter: str, body: dict):
+        scenes, _, _ = state()
+        folder = chapter_dirs(data, scenes).get(chapter)
+        if folder is None:
+            raise HTTPException(404, f"no chapter {chapter}")
+        st = bible.bible_state(folder, chapter, store)
+        if st is None:
+            raise HTTPException(404, "no bible.draft.json: run fleet-pass2 bible")
+        order = [s.scene for s in scenes if s.chapter == chapter]
+        action = body.get("action")
+        try:
+            if action == "edit":
+                new = bible.edit(
+                    st.entities,
+                    body["id"],
+                    body["label"],
+                    body["full"],
+                    body.get("speaker") or None,
+                )
+            elif action == "merge":
+                new = bible.merge(st.entities, body["keep"], body["drop"], order)
+            elif action == "split":
+                new = bible.split(st.entities, body["id"], body["scenes"], order, st.seen_ids)
+            elif action == "confirm":
+                new = st.entities
+            else:
+                raise HTTPException(400, "action must be edit, merge, split or confirm")
+        except (KeyError, StopIteration, ValueError, TypeError, AttributeError) as e:
+            raise HTTPException(400, f"bad {action}: {type(e).__name__}: {e}") from e
+        if action == "confirm" and st.skipped and body.get("ack_skipped") is not True:
+            raise HTTPException(
+                400,
+                f"{len(st.skipped)} scene(s) were not read: tick the acknowledgement to confirm anyway",
+            )
+        rows = listen.table_rows(table, {s.event for s in scenes if s.chapter == chapter}) or []
+        found = bible.problems(new, listen.read_names(folder), rows,
+                               [r["text"] for r in rows if isinstance(r.get("text"), str)],
+                               listen.load_config(data))  # fmt: skip
+        if found:
+            raise HTTPException(400, "; ".join(found))
+        kind = "confirm" if action == "confirm" else "set"
+        c = store.add(
+            chapter, bible.TARGET, kind, new, based_on=st.draft_sha, producer=st.draft["model"]
+        )
+        if action == "confirm":
+            bible.confirm(folder, st, new)
+        return {"recorded": [c.id]}
 
     @app.get("/api/chapter/{chapter}")
     def api_chapter(chapter: str):
