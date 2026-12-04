@@ -29,7 +29,9 @@ Syncthing-backed folder plus a USB copy (you own the backups).
 - Use: `./scripts/with-secrets.ps1 -Names HF_TOKEN -- <command>` sets env vars for that one process only.
 - Terraform: name the secret `TF_VAR_<variable>` and run `with-secrets.ps1 -Names TF_VAR_x -- terraform plan`;
   mark the variable `sensitive = true`. State can still hold secret values: keep state in the private, encrypted
-  remote backend (phase 3), never in git.
+  remote backend (phase 3), never in git. The live stacks have wrappers that pass the right names for you:
+  `scripts/tf-fleet.ps1` (Google Cloud, ADR 0032) and `scripts/tf-aws.ps1` (AWS: `TF_VAR_alert_email`,
+  `TF_VAR_admin_principal_arn`, `TF_VAR_broker_google_sa_unique_id`; ADR 0064).
 - Alert email (ADR 0061): `TF_VAR_alert_email` (Terraform, already used by the 4xx alert) and `FLEET_ALERT_EMAIL` (local
   Grafana, same value). The Grafana Cloud contact point is typed into the console, not stored.
 - Grafana Cloud (ADR 0027): `FLEET_GRAFANA_OTLP_URL`, `FLEET_GRAFANA_INSTANCE_ID` and one write-only token per source

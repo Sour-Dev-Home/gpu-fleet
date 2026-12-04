@@ -6,7 +6,9 @@ procedures are linked, not copied, so there is one place to fix. `tf` means `./s
 `grafana_export=true` and `worker_token_registry=true` ([ADR 0032](adr/0032-live-stack-flags-in-one-wrapper.md)).
 **Never run a bare `terraform plan` or `apply` in `infra/gcp/fleet`: the flags default to false, so it plans a teardown
 of the Grafana export and the token registry.** See the stack's [README](../infra/gcp/fleet/README.md). `$url` is `tf output -raw service_url`. Secrets are
-never typed on a command line: use the vault ([secrets.md](secrets.md)).
+never typed on a command line: use the vault ([secrets.md](secrets.md)). The AWS stack (`infra/aws/fleet`) has its own
+wrapper, `./scripts/tf-aws.ps1` (same verbs: `plan "-out=tfplan"`, `apply tfplan`, `output`), which loads its three vault
+secrets and keeps the same apply gates ([ADR 0064](adr/0064-aws-stack-wrapper.md)).
 
 ## The kill switch: budget drill, flood drill, restore
 

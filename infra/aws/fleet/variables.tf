@@ -1,4 +1,5 @@
-# Values go in terraform.tfvars (git-ignored), as for the bootstrap stack.
+# account_id goes in terraform.tfvars (git-ignored), as for the bootstrap stack. The sensitive values come from the
+# `fleet` vault as TF_VAR_* through scripts/tf-aws.ps1 (ADR 0064); a copy left in terraform.tfvars would override them.
 
 variable "account_id" {
   description = "The AWS account this stack may touch (12 digits). Kept out of git."
@@ -11,7 +12,7 @@ variable "account_id" {
 }
 
 variable "alert_email" {
-  description = "Where budget alerts go. Personal: kept in terraform.tfvars, hidden in plan output."
+  description = "Where budget alerts go. Personal: TF_VAR_alert_email from the vault (scripts/tf-aws.ps1), hidden in plan output."
   type        = string
   sensitive   = true
 

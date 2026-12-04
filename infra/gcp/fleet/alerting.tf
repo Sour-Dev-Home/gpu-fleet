@@ -39,8 +39,9 @@ resource "google_monitoring_uptime_check_config" "broker_health" {
   timeout      = "10s"
   period       = "300s"
   checker_type = "STATIC_IP_CHECKERS"
-  # Log each failed probe (status, latency) to Cloud Logging, as the console check does: the first place to look when
-  # broker_down fires.
+  # This check was made in the console on 2026-12-04 and imported into this resource the same day (ADR 0061), so its
+  # settings match what the console stores. Log each failed probe (status, latency) to Cloud Logging, as the console
+  # check did: the first place to look when broker_down fires.
   log_check_failures = true
 
   http_check {
