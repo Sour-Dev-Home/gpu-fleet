@@ -60,6 +60,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import addressing
+from .limits import MAX_FOOTAGE_BYTES
 from .manifest import (
     JOB_RECORD,
     ManifestRow,
@@ -78,7 +79,6 @@ ECHO_MODEL = "echo"
 DATA_CLASSES = ("footage", "derived", "open")
 BATCH = re.compile(r"[a-z0-9][a-z0-9-]{0,62}")  # the broker's rule for a batch label (ADR 0038)
 SCENE = BATCH  # and for a scene id (ADR 0039)
-MAX_FOOTAGE_BYTES = 200 * 1024 * 1024  # --files refuses a larger footage file (ADR 0039)
 
 
 def default_model(prompt_version: str) -> str:
