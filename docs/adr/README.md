@@ -58,7 +58,7 @@ updated to point to it.
 | [0050](0050-review-staleness-from-border-fields.md) | A scene is stale only when its border fields (scene, event, kind, start, end) change, not its explanation text; amends 0046 | Accepted |
 | [0051](0051-chapter-view-and-script-table-contract.md) | A chapter view in fleet-review (strip, acceptance row, alignment plot), `heard.json` and `report.json` from the segmenter, and the script table as the per-game contract | Accepted |
 | [0052](0052-chapter-to-pass1-shots-enqueue-results.md) | From confirmed borders to local pass 1 results: `fleet-segment shots` (1-based shots, manifest), `fleet-enqueue --manifest`, `fleet-results fetch` | Accepted |
-| [0053](0053-pass2-scene-summary-and-line-descriptions.md) | Pass 2: a scene summary and per-line descriptions joined by code, one local model call per scene, maintainer-confirmed names, `scene-card.json` for the mod | Accepted |
+| [0053](0053-pass2-scene-summary-and-line-descriptions.md) | Pass 2: a scene summary and per-line descriptions joined by code, one local model call per scene, maintainer-confirmed names, `scene-card.json` for the mod | Partly superseded by 0067 |
 | [0056](0056-review-chapter-proxy.md) | fleet-review cuts scene previews from a per-chapter 540p proxy by stream copy (0.06 s), built in the background at `serve` start; amends 0046 | Accepted |
 | [0057](0057-fleet-dash-live-page-and-snapshot.md) | fleet-dash: a local live batch page and a static portfolio snapshot from one renderer; token stays local, allow-listed fields | Accepted |
 | [0058](0058-registry-script.md) | `scripts/registry.ps1`: add or remove worker tokens from the served registry version, refuse any plan that changes more than the registry version, never apply | Accepted |
@@ -69,6 +69,7 @@ updated to point to it.
 | [0063](0063-pc-worker-on-demand.md) | The PC worker runs on demand: the logon task stays installed but disabled, turned on for a test or a batch, because the PC's compute is needed for other work | Accepted |
 | [0064](0064-aws-stack-wrapper.md) | The AWS stack runs through `scripts/tf-aws.ps1` (its three vault secrets, `-input=false`), sharing tf-fleet's apply gates in `scripts/tf-wrapper.ps1` | Accepted |
 | [0066](0066-first-release-meets-the-north-star.md) | The first release meets the north star (research 2026-12-04): a fixed per-scene-type checklist, essential descriptions automatic at a held box, blind testers' sign-off in a private alpha | Accepted |
+| [0067](0067-pass2-v2-typed-entries-dialogue-importance-bible.md) | Pass 2 v2: typed entries per moment (orientation, box, silent, choice, card, recap), dialogue as input never copied, a model-proposed `importance` confirmed until agreement is measured, a maintainer-confirmed chapter story bible, the model chosen by a blind spike off the PC; partly supersedes 0053 and 0046's hand-described movies | Accepted |
 
 The decisions by theme, with the reasoning in short form, are in [docs/decisions.md](../decisions.md).
 

@@ -1,6 +1,7 @@
 # 0053. Pass 2: a scene summary and per-line descriptions, joined by code, run locally, names confirmed by the maintainer
 
-**Status:** Accepted (maintainer, 2026-12-03)
+**Status:** Partly superseded by [0067](0067-pass2-v2-typed-entries-dialogue-importance-bible.md) (2026-12-04: output
+format, inputs, importance, bible, model choice). Was: Accepted (maintainer, 2026-12-03).
 **Date:** 2026-12-03
 **Builds on:** [0052](0052-chapter-to-pass1-shots-enqueue-results.md), [0051](0051-chapter-view-and-script-table-contract.md),
 [0046](0046-local-review-app-and-corrections-log.md), [0042](0042-pass-1-instruct-model.md),
