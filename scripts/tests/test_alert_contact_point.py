@@ -156,6 +156,34 @@ def test_uptime_check_is_authenticated_and_accepts_only_2xx():
     assert "count = var.broker_image == null" in grant
 
 
+def test_uptime_check_targets_the_cloud_run_service_not_a_url():
+    # Google refuses service-agent auth on uptime_url ("not supported for arbitrary URLs", 400, 2026-12-04). The
+    # shape below is what the console stored for a Cloud Run check (read back with gcloud): all five labels, two empty.
+    check = re.sub(
+        r"\s+", " ", res("alerting.tf", "google_monitoring_uptime_check_config", "broker_health")
+    )
+    assert 'type = "cloud_run_revision"' in check and "uptime_url" not in check
+    for label in ("project_id", "service_name", "location", "revision_name", "configuration_name"):
+        assert f"{label} =" in check, label
+    assert 'path = "/health"' in check and 'checker_type = "STATIC_IP_CHECKERS"' in check
+    assert "log_check_failures = true" in check
+    # Google allows validate_ssl only on uptime_url checks ("currently only allowed on uptime_url checks", 400 on
+    # apply, 2026-12-04); the console leaves it off for Cloud Run checks. TLS still runs (use_ssl).
+    assert "validate_ssl = false" in check and "use_ssl = true" in check
+    down = re.sub(r"\s+", " ", res("alerting.tf", "google_monitoring_alert_policy", "broker_down"))
+    assert "uptime_url" not in down and "resource.label.host" not in down
+    assert 'group_by_fields = ["metric.labels.check_id"]' in down
+    # Google requires a resource.type restriction in an alert filter (400 without it); the live check's series carry
+    # cloud_run_revision (read from the Monitoring API, 2026-12-04).
+    assert 'resource.type = \\"cloud_run_revision\\"' in down
+
+
+def test_the_console_made_check_is_imported_not_duplicated():
+    imports = code("imports.tf")
+    assert "to = google_monitoring_uptime_check_config.broker_health[0]" in imports
+    assert "uptimeCheckConfigs/fleet-broker-health-" in imports and "var.project_id" in imports
+
+
 def test_uptime_alert_aligns_longer_than_the_check_period():
     text = res("alerting.tf", "google_monitoring_alert_policy", "broker_down")
     assert 'alignment_period     = "600s"' in text
