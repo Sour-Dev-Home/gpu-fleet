@@ -19,6 +19,7 @@ from pathlib import Path
 
 from . import pass2rules
 from .chapter import Run, load_run
+from .media import snap
 from .security import inside
 from .sources import SceneBorders, SourceError
 from .state import SceneView
@@ -552,6 +553,7 @@ def payload(ctx: Context, data: Path, store: Store, cues: list[str]) -> dict:
         "kind": s.kind,
         "chapter": s.chapter,
         "start": v.start.value,
+        "clip_start": snap(v.start.value),
         "end": v.end.value,
         "table": ctx.rows is not None,
         "lines": placed,

@@ -375,10 +375,11 @@ LISTEN_SCRIPTS: tuple[str, ...] = (
 
 def listen_page(view: SceneView) -> str:
     """The listening room's shell (ADR 0054); its scripts fill it from /api/scene/{scene}/listen.
-    The clip runs from the scene's start to its end, so the video's time is seconds from the
-    scene's start."""
+    The clip runs from the scene's start snapped down to the proxy's 0.5 s grid (ADR 0056, as the
+    scene page does) to its end, so the video's time is source seconds minus that clip start."""
     s = view.borders
-    lo, hi = view.start.value, view.end.value
+    start, hi = view.start.value, view.end.value
+    lo = snap(start)
     scene = esc(s.scene)
     stage = (
         "<div class=stage>"
@@ -426,7 +427,7 @@ def listen_page(view: SceneView) -> str:
     kind = "in-engine scene" if s.kind == "evt" else "movie"
     body = (
         f"<section id=listen data-scene='{scene}' data-kind='{esc(s.kind)}' "
-        f"data-start='{lo:.3f}' data-end='{hi:.3f}'>"
+        f"data-start='{start:.3f}' data-clip-start='{lo:.3f}' data-end='{hi:.3f}'>"
         f"<h1>Listen <span class=dim>{scene}</span></h1>"
         f"<p class=sub>{esc(s.event)} &middot; {kind}</p>"
         "<div id=notes></div>"

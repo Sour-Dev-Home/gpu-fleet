@@ -27,7 +27,7 @@ async function listenRoom() {
   const listeners = { tick: [], change: [], pass: [] };
   const emit = (name, ...args) => listeners[name].forEach(f => f(...args));
   const synth = window.speechSynthesis || null;
-  const firstOpen = data.lines.length ? Math.min(...data.lines.map(l => l.t)) - data.start : Infinity;
+  const firstOpen = data.lines.length ? P.clipOf(data, Math.min(...data.lines.map(l => l.t))) : Infinity;
   const RESYNC_BACKOFF = 0.001; // seconds
   let events = [], last = 0, resync = true, waiting = null, heldForGap = null, passDone = false;
   let queue = [], cur = null, audio = null, voices = [], voice = null, rate = 1;
@@ -191,10 +191,10 @@ async function listenRoom() {
     cut(P.ALL);
     if (data.kind !== "evt") return;
     const from = waiting ? byKey.get(waiting) : P.openLine(data, clip());
-    const after = from ? from.t : data.start + clip();
+    const after = from ? from.t : data.clip_start + clip();
     const next = P.byTime(data.lines).find(l => l.t > after);
     waiting = null;
-    if (next) video.currentTime = Math.max(0, next.t - data.start - model.next_line_lead_s.value);
+    if (next) video.currentTime = Math.max(0, P.clipOf(data, next.t) - model.next_line_lead_s.value);
     video.play();
   }
 
@@ -202,7 +202,7 @@ async function listenRoom() {
   function detail() {
     if (data.kind === "movie") {
       if (!sw.movie_f_reads_gap) { note("F: nothing during a movie (switch off)"); return; }
-      const g = P.gapAt(entries, clip());
+      const g = P.gapAt(data, entries, clip());
       if (!g) { note("F: no gap text yet"); return; }
       cut(["description"]);
       say(g.brief, "description", P.keyOf(g));

@@ -105,13 +105,13 @@ function listenPanel(room) {
       const order = key.split(":").pop();
       box.appendChild(el("strong", "", `line ${order}`));
       if (l) {
-        box.appendChild(el("div", "dim", `${(l.t - data.start).toFixed(2)} s${l.speaker ? ` · ${l.speaker}` : ""}`));
+        box.appendChild(el("div", "dim", `${P.clipOf(data, l.t).toFixed(2)} s${l.speaker ? ` · ${l.speaker}` : ""}`));
         const play = el("button", "play", "Play from here");
         play.dataset.key = key;
         play.addEventListener("click", () => {
           room.cut(P.ALL);
           const v = $("video");
-          v.currentTime = Math.max(0, l.t - data.start - data.model.next_line_lead_s.value);
+          v.currentTime = Math.max(0, P.clipOf(data, l.t) - data.model.next_line_lead_s.value);
           v.play();
         });
         box.appendChild(play);

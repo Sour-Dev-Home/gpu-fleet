@@ -7,7 +7,7 @@ function listenStrip(room) {
   const P = window.ListenPlan, J = window.Pass2Join, data = room.data;
   const NS = "http://www.w3.org/2000/svg";
   const host = document.getElementById("strip"), mode = document.getElementById("strip-mode");
-  const dur = Math.max(0.001, data.end - data.start), X = 100; // 100 view units a second
+  const dur = Math.max(0.001, P.clipOf(data, data.end)), X = 100; // 100 view units a second
   const svg = document.createElementNS(NS, "svg");
   svg.setAttribute("class", "overlap-svg");
   svg.setAttribute("viewBox", `0 0 ${dur * X} 40`);
@@ -46,13 +46,13 @@ function listenStrip(room) {
       rect(s.warn ? "speech warn" : "speech", s.from, s.to, 15, 10, `${s.source}${why}: ${s.text || "cue"}`);
     }
     if (data.kind === "movie") {
-      const margin = data.config.gap_margin;
+      const margin = data.config.gap_margin, zero = P.clipOf(data, data.start); // at counts from the scene's start
       for (const e of entries.lines) {
         if (e.at === undefined) continue;
-        const key = J.keyOf(e), over = !!e.brief && J.overflows(e.brief, e.gap, cps, margin);
-        rect("gap", e.at, e.at + e.gap, 28, 10, `gap after line ${key}: ${e.gap.toFixed(2)} s`,
+        const key = J.keyOf(e), over = !!e.brief && J.overflows(e.brief, e.gap, cps, margin), at = zero + e.at;
+        rect("gap", at, at + e.gap, 28, 10, `gap after line ${key}: ${e.gap.toFixed(2)} s`,
              over ? { "data-key": key, "data-overrun": "1" } : { "data-key": key });
-        if (over) rect("overrun", e.at + Math.max(0, e.gap - margin), e.at + J.chars(e.brief) / cps, 28, 10,
+        if (over) rect("overrun", at + Math.max(0, e.gap - margin), at + J.chars(e.brief) / cps, 28, 10,
                        `the brief needs ${(J.chars(e.brief) / cps).toFixed(1)} s`, { "data-key": key });
       }
     }

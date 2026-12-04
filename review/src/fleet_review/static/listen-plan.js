@@ -1,6 +1,8 @@
 // What the mod would say in one scene, and when (ADR 0054). Pure functions over the room's payload: listen.js runs
 // the schedule against the video; listen-strip.js draws the estimate; review/tools/js-check.mjs tests them in Node.
-// Times in a schedule are clip seconds (the clip starts at the scene's start).
+// Times in a schedule are clip seconds: the clip starts at clip_start, the scene's start snapped down to the
+// preview proxy's 0.5 s grid (ADR 0056), so clip time = source seconds - clip_start. Movie at/gap/firstLineAt are
+// seconds from the scene's start, so in clip seconds they are later by start - clip_start.
 "use strict";
 (function (root) {
   const ALL = ["reading", "description", "summary", "gap", "cue"];
@@ -31,8 +33,9 @@
   }
 
   const RANK = { close: 0, "gap-end": 1, "voice-end": 2, summary: 3, open: 4, gap: 5 };
+  const clipOf = (room, abs) => abs - room.clip_start;
   function schedule(room, entries, sw) {
-    const c = abs => abs - room.start;
+    const c = abs => clipOf(room, abs), zero = c(room.start); // the scene's start, in clip seconds
     const has = new Set(entries.lines.map(keyOf));
     const ev = [];
     if (room.kind === "evt") {
@@ -45,16 +48,16 @@
         ev.push({ at: c(i + 1 < lines.length ? lines[i + 1].t : room.end), kind: "close", key: k });
       });
       if (entries.summary.brief) {
-        const at = sw.summary_when === "before line 1" || !lines.length ? 0 : c(lines[0].end);
+        const at = sw.summary_when === "before line 1" || !lines.length ? zero : c(lines[0].end);
         ev.push({ at, kind: "summary", key: "summary" });
       }
     } else {
-      if (entries.summary.brief) ev.push({ at: 0, kind: "summary", key: "summary" });
+      if (entries.summary.brief) ev.push({ at: zero, kind: "summary", key: "summary" });
       if (sw.movie_gap_text_auto)
         for (const e of entries.lines)
           if (e.at !== undefined && e.brief) {
-            ev.push({ at: e.at, kind: "gap", key: keyOf(e) });
-            ev.push({ at: e.at + e.gap, kind: "gap-end", key: keyOf(e) });
+            ev.push({ at: zero + e.at, kind: "gap", key: keyOf(e) });
+            ev.push({ at: zero + e.at + e.gap, kind: "gap-end", key: keyOf(e) });
           }
     }
     return ev.sort((a, b) => a.at - b.at || RANK[a.kind] - RANK[b.kind]);
@@ -62,8 +65,8 @@
 
   function openLine(room, clip) {
     let open = null;
-    for (const l of byTime(room.lines)) if (l.t - room.start <= clip) open = l;
-    return clip <= room.end - room.start ? open : null;
+    for (const l of byTime(room.lines)) if (clipOf(room, l.t) <= clip) open = l;
+    return clip <= clipOf(room, room.end) ? open : null;
   }
   function inEffect(room, entries, clip) {
     const open = openLine(room, clip);
@@ -74,9 +77,11 @@
     }
     return null;
   }
-  function gapAt(entries, clip) {
+  // a movie's latest gap text started by clip (its at counts from the scene's start)
+  function gapAt(room, entries, clip) {
+    const zero = clipOf(room, room.start);
     let g = null;
-    for (const e of entries.lines) if (e.at !== undefined && e.at <= clip && (!g || e.at >= g.at)) g = e;
+    for (const e of entries.lines) if (e.at !== undefined && zero + e.at <= clip && (!g || e.at >= g.at)) g = e;
     return g;
   }
   function fTexts(d, sw) {
@@ -84,7 +89,7 @@
     return pick.filter(Boolean);
   }
   const voiceSpans = room =>
-    byTime(room.lines).map(l => ({ from: l.t - room.start, to: l.end - room.start, key: keyOf(l) }));
+    byTime(room.lines).map(l => ({ from: clipOf(room, l.t), to: clipOf(room, l.end), key: keyOf(l) }));
 
   // a span is in the warning colour when it was cut or runs over a voice; the name said as a box opens and the
   // cue sit on the voice by design
@@ -178,7 +183,7 @@
   }
 
   root.ListenPlan = {
-    ALL, keyOf, chars, byTime, emptyEntries, entriesOf, entryOf, readingText, unplacedText, schedule, openLine,
+    ALL, keyOf, chars, byTime, emptyEntries, entriesOf, entryOf, readingText, unplacedText, clipOf, schedule, openLine,
     inEffect, gapAt, fTexts, voiceSpans, warn, speechOf, simulate, rateOf, settingsText,
   };
 })(globalThis);

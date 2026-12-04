@@ -37,7 +37,7 @@ NAMES = {
 PAYLOAD_KEYS = {
     "scene", "event", "kind", "chapter", "start", "end", "table", "lines", "unplaced", "shots", "draft",
     "draft_error", "machine", "machine_error", "corrected", "config", "cps", "rate", "model", "pass2_built",
-    "cues", "notes",
+    "cues", "notes", "clip_start",
 }  # fmt: skip
 
 
@@ -112,8 +112,8 @@ def test_payload_for_an_in_engine_scene(make_client):
     assert r.status_code == 200 and r.headers["cache-control"] == "no-store"
     p = r.json()
     assert set(p) == PAYLOAD_KEYS
-    assert (p["kind"], p["start"], p["end"], p["table"], p["pass2_built"]) == (
-        "evt", 10.0, 30.0, True, False,
+    assert (p["kind"], p["start"], p["clip_start"], p["end"], p["table"], p["pass2_built"]) == (
+        "evt", 10.0, 10.0, 30.0, True, False,
     )  # fmt: skip
     assert [
         (x["order"], x["speaker"], x["label"], x["occurrence"], x["voiced"]) for x in p["lines"]
@@ -133,6 +133,16 @@ def test_payload_for_an_in_engine_scene(make_client):
     assert p["draft"] is None and p["machine"] is None and p["corrected"] is None
     assert p["cps"] == 15.0 and p["config"]["snap_t"] == 1.0
     assert "window_close_stops_reading" in p["model"] and p["cues"] == []
+
+
+def test_payload_clip_start_is_the_scene_start_snapped_to_the_proxy_grid(make_client, room, store):
+    # ADR 0056: the preview's t=0 is the start floored to the 0.5 s grid; pass 2's start stays put.
+    from fleet_review.sources import load_scenes
+
+    sha = load_scenes(room)[1].sha256
+    store.add("ch1-s002", "border.start", "set", 10.3, based_on=sha)
+    p = make_client().get("/api/scene/ch1-s002/listen").json()
+    assert (p["start"], p["clip_start"]) == (10.3, 10.0)
 
 
 def test_speaker_names_come_from_names_json_only(make_client, room):

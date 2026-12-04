@@ -210,12 +210,26 @@ def test_listen_page_carries_the_room(data, store):
     )
     for name in LISTEN_IDS:
         assert f"id={name} " in html or f"id={name}>" in html, name
-    assert "data-scene='ch1-s002' data-kind='evt' data-start='10.000' data-end='30.000'" in html
+    assert (
+        "data-scene='ch1-s002' data-kind='evt' data-start='10.000' data-clip-start='10.000' "
+        "data-end='30.000'" in html
+    )
     assert "<div id=said class=sr-only aria-live=polite></div>" in html
     assert "<button id=run-pass2 disabled aria-describedby=run-pass2-why>" in html
     for text in (pages.RUN_PASS2_WHY, pages.CLOSE_NOTE, pages.NO_VOICES, pages.T_NOTE):
         assert text in html
     assert "in-engine scene" in html and "pass2join.js" in html
+
+
+def test_listen_page_cuts_the_clip_from_the_snapped_start(data, store):
+    # ADR 0056: the preview's t=0 is the start floored to the 0.5 s grid, as on the scene page.
+    from fleet_review import pages
+
+    sha = load_scenes(data)[1].sha256
+    store.add("ch1-s002", "border.start", "set", 10.3, based_on=sha)
+    html = pages.listen_page(_view(data, store))
+    assert "src='/media/ch1-s002/preview?from=10.000&to=30.000'" in html
+    assert "data-start='10.300' data-clip-start='10.000' data-end='30.000'" in html
 
 
 def test_listen_page_escapes_the_scene(data, store):

@@ -89,6 +89,11 @@ try {
 
   // the page and the demo media
   check("the room's page loads with the scene's clip", await open("d1-s002"), await b.js(`${V}.src`));
+  // ADR 0056: the preview file's t=0 (X-Preview-Start) is the clip start the page counts from
+  const starts = await b.js(`fetch(${V}.src).then(r => { r.body.cancel();
+    return [r.headers.get('X-Preview-Start'), document.getElementById('listen').dataset.clipStart]; })`);
+  check("the preview starts at the page's clip start", starts[0] !== null && starts[0] === starts[1],
+        JSON.stringify(starts));
   await b.js(`${V}.currentTime = 2.0; ${V}.play().then(() => 0)`);
   await sleep(800);
   await b.js(`${V}.pause()`);

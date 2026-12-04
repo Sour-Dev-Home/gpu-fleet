@@ -59,7 +59,7 @@ test("overflows: characters over the speech rate against the gap less its margin
 const LP = load("pass2join.js", "listen-plan.js").ListenPlan;
 const MODEL = JSON.parse(readFileSync(join(REVIEW, "src", "fleet_review", "player-model.json"), "utf8")).entries;
 const SW = Object.fromEntries(Object.entries(MODEL).map(([k, e]) => [k, e.value]));
-const EVT = { kind: "evt", start: 12, end: 34, lines: [
+const EVT = { kind: "evt", start: 12, clip_start: 12, end: 34, lines: [
   { event: "demo_002", order: 3, t: 14, end: 17.5, speaker: "Ilse" },
   { event: "demo_002", order: 4, t: 21, end: 24, speaker: "Bram" },
   { event: "demo_002", order: 5, t: 28, end: 31.5, speaker: "Ilse" },
@@ -68,7 +68,7 @@ const ENTRIES = { summary: { brief: "Summary.", full: "Summary, in full." }, lin
   { event: "demo_002", order: 3, brief: "Three.", full: "Three, in full.", shots: [2] },
   { event: "demo_002", order: 4, brief: "Four.", full: "Four, in full.", shots: [3] },
 ] };
-const MOVIE = { kind: "movie", start: 0, end: 12, lines: [
+const MOVIE = { kind: "movie", start: 0, clip_start: 0, end: 12, lines: [
   { event: "demo_001", order: 1, t: 3, end: 6.2, speaker: "Ilse" },
   { event: "demo_001", order: 2, t: 7.5, end: 10, speaker: "Bram" },
 ] };
@@ -142,7 +142,7 @@ test("movie: the summary at the start, gap text at at; none with the switch off"
 });
 
 test("zero gap: gap text runs over the next voice", () => {
-  const room = { kind: "movie", start: 0, end: 8, lines: [
+  const room = { kind: "movie", start: 0, clip_start: 0, end: 8, lines: [
     { event: "demo_009", order: 1, t: 2, end: 5, speaker: "Ilse" },
     { event: "demo_009", order: 2, t: 4.8, end: 8, speaker: "Ilse" },
   ] };
@@ -156,9 +156,42 @@ test("zero gap: gap text runs over the next voice", () => {
 });
 
 test("gapAt: the latest gap text started", () => {
-  assert.equal(LP.gapAt(GAPS, 2), null);
-  assert.equal(LP.gapAt(GAPS, 7).order, 1);
-  assert.equal(LP.gapAt(GAPS, 11).order, 2);
+  assert.equal(LP.gapAt(MOVIE, GAPS, 2), null);
+  assert.equal(LP.gapAt(MOVIE, GAPS, 7).order, 1);
+  assert.equal(LP.gapAt(MOVIE, GAPS, 11).order, 2);
+});
+
+// ADR 0056: the clip starts at the scene start snapped down to the proxy's 0.5 s grid, so clip time is source
+// seconds minus clip_start; movie at/gap stay seconds from the scene start (start - clip_start later in the clip).
+const near = (got, want) => assert.ok(Math.abs(got - want) < 1e-9, `${got} is not ${want}`);
+test("off-grid start: clip seconds count from clip_start, scene-relative times shift by start - clip_start", () => {
+  const evt = { kind: "evt", start: 12.3, clip_start: 12, end: 20, lines: [
+    { event: "demo_002", order: 3, t: 15, end: 17, speaker: "Ilse" },
+  ] };
+  const ev = LP.schedule(evt, ENTRIES, SW);
+  near(ev.find(e => e.kind === "open").at, 3);
+  near(ev.find(e => e.kind === "voice-end").at, 5);
+  near(ev.find(e => e.kind === "close").at, 8);
+  near(LP.schedule(evt, ENTRIES, { ...SW, summary_when: "before line 1" })[0].at, 0.3);
+  near(LP.schedule({ ...evt, lines: [] }, ENTRIES, SW)[0].at, 0.3);
+  assert.equal(LP.openLine(evt, 2.9), null);
+  assert.equal(LP.openLine(evt, 3).order, 3);
+  assert.equal(LP.openLine(evt, 8.1), null); // past the scene's end (20 - 12)
+  const v = LP.voiceSpans(evt)[0];
+  near(v.from, 3);
+  near(v.to, 5);
+  const movie = { kind: "movie", start: 12.3, clip_start: 12, end: 20, lines: [] };
+  const gaps = { summary: { brief: "Dusk.", full: "" }, lines: [
+    { event: "demo_001", order: 1, brief: "The wheel stops.", full: "", at: 2, gap: 1, shots: [2] },
+  ] };
+  const mv = LP.schedule(movie, gaps, SW);
+  assert.deepStrictEqual(plain(mv.map(e => e.kind)), ["summary", "gap", "gap-end"]);
+  near(mv[0].at, 0.3);
+  near(mv[1].at, 2.3);
+  near(mv[2].at, 3.3);
+  assert.equal(LP.gapAt(movie, gaps, 2.25), null);
+  assert.equal(LP.gapAt(movie, gaps, 2.31).order, 1);
+  near(LP.simulate(movie, gaps, SW, 15).find(s => s.source === "gap").from, 2.3);
 });
 
 test("entriesOf: corrections replace texts; at, gap and shots stay", () => {
