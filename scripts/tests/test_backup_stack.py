@@ -452,3 +452,29 @@ def test_egress_cannot_reach_the_lan_but_dns_to_the_router_still_can():
     )
     assert idx["DNS over tcp"] < rules.index(drop[0]) < idx["apt over http"]
     assert 'variable "lan_cidr"' in VARS
+
+
+def _var_block(name):
+    return re.sub(r"\s+", " ", VARS.split(f'variable "{name}"')[1].split("\nvariable ")[0])
+
+
+def test_the_lan_fallback_cannot_shrink_to_the_container_alone():
+    # cidrsubnet("x.y.z.50/32", 0, 0) is x.y.z.50/32: a /32 backup_ipv4 would make the LAN DROP cover only the
+    # container itself and leave the 80/443 accepts open to the whole LAN.
+    assert 'tonumber(split("/", var.backup_ipv4)[1]) <= 30' in _var_block("backup_ipv4")
+
+
+def test_lan_cidr_must_be_a_network_address_not_a_host():
+    assert "cidrsubnet(var.lan_cidr, 0, 0) == var.lan_cidr" in _var_block("lan_cidr")
+
+
+def test_runbook_lists_the_audit_token_commands_in_the_order_they_must_run():
+    rb = (ROOT / "docs" / "runbook.md").read_text(encoding="utf-8")
+    assert rb.index("pveum user token add audit@pve fw") < rb.index(
+        "pveum acl modify / --roles FleetFirewallRead"
+    )
+
+
+def test_runbook_says_to_rebase_before_planning_the_homelab_from_an_older_branch():
+    rb = " ".join((ROOT / "docs" / "runbook.md").read_text(encoding="utf-8").split())
+    assert "a plan that destroys the backup container" in rb

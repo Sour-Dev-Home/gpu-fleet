@@ -449,8 +449,8 @@ on the homelab (`tank`) and, as a second copy, to a private GCS bucket. The long
      before switching it on.
    - Shell: a read-only token so the check below can ask the API (the Terraform token has no grant on `/`, by design):
      `pveum role add FleetFirewallRead --privs Sys.Audit`, `pveum user add audit@pve`,
-     `pveum acl modify / --roles FleetFirewallRead --tokens 'audit@pve!fw' --propagate 0`, `pveum user token add audit@pve fw --privsep 1`
-     (run the token add first; it prints the secret once). The ACL is on the token (privsep 1), not the user, and not
+     `pveum user token add audit@pve fw --privsep 1` (it prints the secret once), then
+     `pveum acl modify / --roles FleetFirewallRead --tokens 'audit@pve!fw' --propagate 0`. The ACL is on the token (privsep 1), not the user, and not
      inherited: Sys.Audit on `/` propagates to /access, the nodes and the cluster firewall by default. Then `Set-Secret -Vault fleet -Name PVE_AUDIT_TOKEN -Secret 'audit@pve!fw=<secret>'`.
    - PC: `./scripts/check-homelab-firewall.ps1` must print "the datacenter firewall is on". Run it again before any apply
      that touches `backup.tf`, and after a Proxmox upgrade or restore.
@@ -467,6 +467,8 @@ on the homelab (`tank`) and, as a second copy, to a private GCS bucket. The long
    container exists while the committed `backup_enabled` (default false until that PR, `variables.tf`) is true, so a plain
    plan never proposes to destroy it; the wrapper then always reads the two backup values from the vault and stops if one
    is missing (a failed plan, never a destroy). With the flag false, no vault value is needed and worker plans are unaffected.
+   Once the flag is true on main, a branch cut before that PR still has it false: rebase onto main before planning the
+   homelab from any older branch, and never apply a plan that destroys the backup container unless you are retiring it.
 4. **Bind mount** (Proxmox shell, root; Terraform cannot): `pct set 820 -mp0 /<tank>/backup,mp=/srv/backup,backup=0`,
    then `pct reboot 820` (`820` is `backup_ct_id`). `backup=0` keeps the dataset out of Proxmox's own container backups.
 5. **The PC's backup key** (PowerShell; a passphrase-less key is what lets the weekly task run, so it is dedicated and

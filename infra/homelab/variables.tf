@@ -104,7 +104,8 @@ variable "lan_cidr" {
   default     = null
 
   validation {
-    condition     = var.lan_cidr == null || can(cidrhost(var.lan_cidr, 0))
+    # A network address, not a host inside it (a.b.c.50/24 is refused; a.b.c.0/24 is the form).
+    condition     = var.lan_cidr == null || try(cidrsubnet(var.lan_cidr, 0, 0) == var.lan_cidr, false)
     error_message = "lan_cidr must be a network in CIDR form, e.g. \"<a.b.c.0>/24\", or null."
   }
 }
@@ -115,8 +116,10 @@ variable "backup_ipv4" {
   default     = null
 
   validation {
-    condition     = var.backup_ipv4 == null || can(cidrhost(var.backup_ipv4, 0))
-    error_message = "backup_ipv4 must be one address in CIDR form, e.g. \"<a.b.c.d>/24\", or null."
+    # The prefix must describe the LAN (/30 or wider): lan_cidr falls back to this network, and a /32 would make the
+    # container's LAN DROP cover only itself.
+    condition     = var.backup_ipv4 == null || try(can(cidrhost(var.backup_ipv4, 0)) && tonumber(split("/", var.backup_ipv4)[1]) <= 30, false)
+    error_message = "backup_ipv4 must be one address with the LAN's prefix, e.g. \"<a.b.c.d>/24\" (/30 or wider), or null."
   }
 }
 
