@@ -89,7 +89,10 @@ function New-PcWorkerTaskXml {
     )
     $esc = { param($s) [System.Security.SecurityElement]::Escape($s) }
     $arguments = '-NoProfile -ExecutionPolicy Bypass -WindowStyle Minimized -File "' + $ScriptPath + '"'
-    $workDir = Split-Path -Parent $ScriptPath
+    # The task is a Windows artifact: take the folder by string, since Split-Path on a Linux host (CI) rewrites
+    # the backslashes to slashes.
+    $cut = $ScriptPath.LastIndexOfAny([char[]]'\/')
+    $workDir = if ($cut -gt 0) { $ScriptPath.Substring(0, $cut) } else { $ScriptPath }
     @"
 <?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
