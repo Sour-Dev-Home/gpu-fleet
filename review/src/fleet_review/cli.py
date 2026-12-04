@@ -12,7 +12,7 @@ from .demo import DemoError
 from .demo import build as build_demo
 from .export import export
 from .security import check_bind
-from .sources import import_manifests
+from .sources import SourceError, import_manifests
 from .store import Store
 
 HOST = "127.0.0.1"
@@ -91,8 +91,14 @@ def main(argv: list[str] | None = None) -> int:
     check_bind(HOST)
     media = Media(a.data)
     # Chapter proxies (ADR 0056): built one at a time while the app runs; previews use them once they exist.
+    media.clean_stale_tmp()  # half-written cuts a killed run left behind
+    try:
+        jobs = proxy_jobs(a.data, store)
+    except SourceError as e:  # the app still starts and shows its "pipeline file problem" page
+        print(f"fleet-review: no proxies built, pipeline file problem: {e}", file=sys.stderr)
+        jobs = []
     media.build_proxies_in_background(
-        proxy_jobs(a.data, store),
+        jobs,
         on_error=lambda e: print(f"fleet-review: proxy build failed: {e}", file=sys.stderr),
     )
     port = a.port or _free_port()

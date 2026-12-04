@@ -6,12 +6,66 @@ from fleet_review import media
 from fleet_review.media import Media
 
 
+def test_stop_terminates_the_builders_ffmpeg_and_removes_its_temp_file(tmp_path, monkeypatch):
+    import sys
+    import time
+
+    real_popen = subprocess.Popen
+    procs = []
+
+    def popen(argv, **kw):  # a long-running stand-in for ffmpeg that writes its output file first
+        out = argv[-1]
+        code = f"import time; open({out!r}, 'wb').write(b'half'); time.sleep(60)"
+        p = real_popen([sys.executable, "-c", code], **kw)
+        procs.append(p)
+        return p
+
+    monkeypatch.setattr(media.subprocess, "Popen", popen)
+    m = Media(tmp_path)
+    t = m.build_proxies_in_background(
+        [(tmp_path / SRC, "a", (10.0, 20.0)), (tmp_path / SRC, "b", (30.0, 40.0))]
+    )
+    deadline = time.time() + 10
+    while time.time() < deadline and not list(m.cache.glob("tmp-*")):
+        time.sleep(0.05)
+    assert len(procs) == 1 and list(m.cache.glob("tmp-*"))
+    m.close()
+    t.join(5)
+    assert (
+        procs[0].poll() is not None and len(procs) == 1
+    )  # stopped, and the second job never started
+    assert list(m.cache.glob("*")) == []
+
+
+def test_clean_stale_tmp_removes_only_tmp_files_in_the_cache(tmp_path):
+    m = Media(tmp_path, run=fake([]))
+    m.cache.mkdir(parents=True)
+    (m.cache / "tmp-1.mp4").write_bytes(b"x")
+    (m.cache / "abc.mp4").write_bytes(b"x")
+    (tmp_path / "tmp-2.mp4").write_bytes(b"x")
+    m.clean_stale_tmp()
+    assert (
+        sorted(p.name for p in m.cache.iterdir()) == ["abc.mp4"]
+        and (tmp_path / "tmp-2.mp4").exists()
+    )
+
+
 def test_ffmpeg_runs_outside_the_consoles_ctrl_c(monkeypatch):
     # Ctrl+C reaches every process in the console. ffmpeg cutting a clip for an open page would die
     # with it and its request would print a traceback while the server stops, so ffmpeg gets its own
     # process group (Windows) or session (POSIX), and only the server sees Ctrl+C.
     seen = {}
-    monkeypatch.setattr(media.subprocess, "run", lambda argv, **kw: seen.update(kw))
+
+    class P:
+        returncode = 0
+
+        def __init__(self, argv, **kw):
+            seen.update(kw)
+
+        def communicate(self, timeout=None):
+            return None, b""
+
+    monkeypatch.setattr(media.subprocess, "Popen", P)
     media._ffmpeg(["ffmpeg"])
     if hasattr(subprocess, "CREATE_NEW_PROCESS_GROUP"):
         assert seen["creationflags"] & subprocess.CREATE_NEW_PROCESS_GROUP
@@ -31,14 +85,15 @@ def fake(calls):
 def test_preview_is_cut_once_and_cached(tmp_path):
     calls = []
     m = Media(tmp_path, run=fake(calls))
-    a = m.preview(tmp_path / "src.mkv", "abc", 10.0, 20.5)
-    b = m.preview(tmp_path / "src.mkv", "abc", 10.0, 20.5)
+    a, start = m.preview(tmp_path / "src.mkv", "abc", 10.0, 20.5)
+    b, _ = m.preview(tmp_path / "src.mkv", "abc", 10.0, 20.5)
+    assert start == 10.0
     assert a == b and a.parent == tmp_path / "review" / "cache" and a.suffix == ".mp4"
     assert len(calls) == 1
     argv = calls[0]
     assert argv[argv.index("-ss") + 1] == "10.000" and argv[argv.index("-t") + 1] == "10.500"
     assert (
-        m.preview(tmp_path / "src.mkv", "abc", 10.0, 21.0) != a
+        m.preview(tmp_path / "src.mkv", "abc", 10.0, 21.0)[0] != a
     )  # a different window is a different file
 
 
@@ -99,7 +154,7 @@ def test_real_ffmpeg_cut(tmp_path):
         ],
         check=True,
     )
-    out = Media(tmp_path).preview(src, "abc", 1.0, 3.0)
+    out, _ = Media(tmp_path).preview(src, "abc", 1.0, 3.0)
     assert out.stat().st_size > 1000
 
 
@@ -199,6 +254,7 @@ def test_second_preview_does_not_rebuild(tmp_path):
     calls = []
     m = proxied(tmp_path, calls)
     a = m.preview(tmp_path / SRC, "abc", 500.97, 530.0, SPAN)
+    assert a[1] == 500.5
     assert m.preview(tmp_path / SRC, "abc", 500.97, 530.0, SPAN) == a and len(calls) == 1
 
 
@@ -206,7 +262,7 @@ def test_preview_falls_back_to_a_540p_encode_without_a_covering_proxy(tmp_path):
     calls = []
     m = Media(tmp_path, run=fake(calls))
     for span in (None, SPAN):  # no span, then a span whose proxy is not built
-        m.preview(tmp_path / SRC, "abc", 500.97, 530.0, span)
+        assert m.preview(tmp_path / SRC, "abc", 500.97, 530.0, span)[1] == 500.97
     for argv in calls:
         assert arg(argv, "-ss") == "500.970" and argv[argv.index("-i") + 1] == str(tmp_path / SRC)
         assert arg(argv, "-vf") == "scale=-2:540" and arg(argv, "-crf") == "26"
@@ -235,7 +291,8 @@ def test_real_copied_slice_starts_at_zero_and_keeps_its_length(tmp_path):
     )
     m = Media(tmp_path)
     m.build_proxy(src, "abc", (2.2, 11.0))  # grid start 2.0
-    out = m.preview(src, "abc", 4.3, 9.0, (2.2, 11.0))  # snaps to 4.0
+    out, start = m.preview(src, "abc", 4.3, 9.0, (2.2, 11.0))  # snaps to 4.0
+    assert start == 4.0
     probe = subprocess.run(
         ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "frame=pts_time"]
         + ["-of", "json", str(out)],
@@ -246,3 +303,17 @@ def test_real_copied_slice_starts_at_zero_and_keeps_its_length(tmp_path):
     times = [float(f["pts_time"]) for f in json.loads(probe.stdout)["frames"]]
     assert min(times) == pytest.approx(0.0, abs=1e-3)
     assert abs((max(times) + 1 / 60) - 5.0) <= 1 / 60 + 1e-3  # 9.0 - 4.0 s, within one frame
+
+    # frame-exact: the slice's first frames are the proxy's frames at the snapped offset (4.0 - 2.0 = 2.0 s)
+    def md5s(path, *seek):
+        r = subprocess.run(
+            ["ffmpeg", "-v", "error", *seek, "-i", str(path), "-frames:v", "10", "-an"]
+            + ["-f", "framemd5", "-"],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        return [ln.split(",")[-1].strip() for ln in r.stdout.splitlines() if not ln.startswith("#")]
+
+    proxy_frames = md5s(m.proxy_path("abc", (2.2, 11.0)), "-ss", "2.000")
+    assert len(proxy_frames) == 10 and md5s(out) == proxy_frames

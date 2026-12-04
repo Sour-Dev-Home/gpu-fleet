@@ -253,3 +253,46 @@ def test_chapter_span_covers_every_scene_window_movies_included(data, store):
 
     ((source, _sha, span),) = proxy_jobs(data, store)
     assert source == data / "src.mkv" and span == (0.0, 100.0)  # s003 ends at 50, widened by 50
+
+
+def test_preview_start_header_matches_the_cut_even_if_the_proxy_appears_midway(data, store, calls):
+    # The proxy finishing between two coverage checks must not make the header and the file disagree.
+    class Racy(Media):
+        n = 0
+
+        def proxy_covers(self, *a, **kw):
+            self.n += 1
+            return self.n > 1 and super().proxy_covers(*a, **kw)
+
+    def run(argv):
+        calls.append(argv)
+        with open(argv[-1], "wb") as f:
+            f.write(bytes(range(256)) * 8)
+
+    m = Racy(data, run=run)
+    from fleet_review.app import proxy_jobs
+
+    ((source, sha, span),) = proxy_jobs(data, store)
+    m.build_proxy(source, sha, span)
+    calls.clear()
+    c = TestClient(
+        create_app(data, TOKEN, PORT, store=store, media=m),
+        base_url=BASE,
+        raise_server_exceptions=False,
+    )
+    c.get(f"/?t={TOKEN}", follow_redirects=False)
+    r = c.get("/media/ch1-s002/preview?from=3.7&to=60")
+    argv = calls[-1]
+    assert r.headers["x-preview-start"] == argv[argv.index("-ss") + 1]
+
+
+def test_shutdown_closes_the_media(data, store):
+    closed = []
+
+    class M(Media):
+        def close(self):
+            closed.append(True)
+
+    with TestClient(create_app(data, TOKEN, PORT, store=store, media=M(data)), base_url=BASE):
+        assert closed == []
+    assert closed == [True]

@@ -1,6 +1,7 @@
 """The FastAPI app (spec sections 2 and 3). Files are re-read on each request: they are small, and the pipeline may
 rewrite them while the app runs."""
 
+from contextlib import asynccontextmanager
 from math import isfinite
 from pathlib import Path
 
@@ -69,7 +70,13 @@ def create_app(
     )  # the script table: read per line, on request
     store = store or Store(data / "review" / "corrections.db")
     media = media or Media(data)
-    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+
+    @asynccontextmanager
+    async def lifespan(_: FastAPI):
+        yield
+        media.close()  # Ctrl+C: stop the proxy builder's ffmpeg and remove its temp file
+
+    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
     install_guard(app, token, port)
 
     @app.exception_handler(SourceError)
@@ -157,9 +164,8 @@ def create_app(
         path = source_of(view)
         sha = view.borders.source_sha256
         span = chapter_spans(views.values()).get((view.borders.chapter, sha))
-        start = media.window_start(sha, span, start, end)
         try:
-            out = media.preview(path, sha, start, end, span)
+            out, start = media.preview(path, sha, start, end, span)
         except ValueError as e:
             raise HTTPException(400, str(e)) from e
         # t=0 of the file is this source time (the page already knows it: see pages.scene_page)

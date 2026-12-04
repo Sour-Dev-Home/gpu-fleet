@@ -20,8 +20,23 @@ else:
     _DETACH = {"start_new_session": True}
 
 
-def _ffmpeg(argv: list[str]) -> None:
-    subprocess.run(argv, check=True, capture_output=True, timeout=900, **_DETACH)
+def _ffmpeg(argv: list[str], running: set | None = None) -> None:
+    """Run ffmpeg; `running` (if given) holds the Popen while it works so a shutdown can stop it."""
+    p = subprocess.Popen(argv, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, **_DETACH)
+    if running is not None:
+        running.add(p)
+    try:
+        try:
+            _, err = p.communicate(timeout=900)
+        except subprocess.TimeoutExpired:
+            p.kill()
+            p.communicate()
+            raise
+    finally:
+        if running is not None:
+            running.discard(p)
+    if p.returncode:
+        raise subprocess.CalledProcessError(p.returncode, argv, stderr=err)
 
 
 PROXY_FPS = 60  # the proxy is encoded with -r 60
@@ -41,9 +56,33 @@ Span = tuple[float, float]  # a chapter's source seconds, start .. end
 class Media:
     def __init__(self, data: Path, run: Callable[[list[str]], None] | None = None):
         self.cache = data / "review" / "cache"
-        self._run = run or _ffmpeg
+        self._running: set = set()
+        self._closing = False
+        self._builder: threading.Thread | None = None
+        self._run = run or (lambda argv: _ffmpeg(argv, self._running))
         self._locks: dict[str, threading.Lock] = {}
         self._locks_guard = threading.Lock()
+
+    def clean_stale_tmp(self) -> None:
+        """Delete tmp-* files a killed run left in the cache (only that pattern, only that folder)."""
+        for f in self.cache.glob("tmp-*"):
+            if f.is_file():
+                f.unlink(missing_ok=True)
+
+    def close(self) -> None:
+        """Server shutdown: stop the builder's ffmpeg (terminate, then kill) and remove its temp file."""
+        self._closing = True
+        for p in list(self._running):
+            p.terminate()
+        for p in list(self._running):
+            try:
+                p.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                p.kill()
+                p.wait()
+        if self._builder is not None:
+            self._builder.join(5)  # its cut fails and its own cleanup unlinks the temp file
+        self.clean_stale_tmp()
 
     def _lock(self, name: str) -> threading.Lock:
         with self._locks_guard:
@@ -127,6 +166,8 @@ class Media:
 
         def work() -> None:
             for source, sha, span in jobs:
+                if self._closing:
+                    return
                 try:
                     self.build_proxy(source, sha, span)
                 except Exception as e:  # noqa: BLE001 - previews fall back to the slow path
@@ -134,6 +175,7 @@ class Media:
                         on_error(e)
 
         t = threading.Thread(target=work, name="proxy-builder", daemon=True)
+        self._builder = t
         t.start()
         return t
 
@@ -152,7 +194,8 @@ class Media:
 
     def preview(
         self, source: Path, source_sha: str, start: float, end: float, span: Span | None = None
-    ) -> Path:
+    ) -> tuple[Path, float]:
+        """The cut file and the source time its t=0 is: decided once, so the two always agree."""
         if not (0 <= start < end and end - start <= MAX_PREVIEW_SECONDS):
             raise ValueError(f"bad preview window {start}-{end}")
         if self.proxy_covers(source_sha, span, start, end):
@@ -160,7 +203,7 @@ class Media:
             # copy begins exactly there (its t=0 is the snapped start; the page is told the same value).
             s = snap(start)
             offset = s - self._span(span)[0]
-            return self._cached(
+            out = self._cached(
                 f"preview-v3|{source_sha}|{s:.3f}|{end:.3f}|{self._span(span)[0]:.3f}",
                 ".mp4",
                 [
@@ -187,7 +230,8 @@ class Media:
                     "+faststart",
                 ],
             )
-        return self._cached(
+            return out, s
+        out = self._cached(
             # v3: 540p (the review screen never shows more), crf 26; a keyframe every 30 frames
             # (0.5 s at 60 fps) so one-frame steps seek quickly.
             f"preview-v3-enc|{source_sha}|{start:.3f}|{end:.3f}",
@@ -221,6 +265,7 @@ class Media:
                 "+faststart",
             ],
         )
+        return out, start
 
     def frame(self, source: Path, source_sha: str, t: float) -> Path:
         if t < 0:
