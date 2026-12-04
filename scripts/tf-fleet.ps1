@@ -13,6 +13,8 @@ export and of the token registry. This wrapper is the one place the live flags a
 The -var flags go only on plan, apply, destroy and import; other subcommands (output, state, init, ...) get none.
 Your own arguments are passed through (`plan -out tfplan` works). `apply <planfile>` (an existing file in the stack
 directory) gets no -var, since a saved plan carries its variables. `destroy -auto-approve` is refused. Quote -flag=name.ext arguments (PowerShell splits at the dot).
+Every `plan` reads the live image digests of the broker, kill switch and job itself and refuses if one cannot be read
+(scripts/live-images.ps1); a TF_VAR_broker_image / killswitch_image / job_image you set (or a -var for it) is kept.
 Secrets come from the `fleet` vault via with-secrets.ps1 and exist only as environment variables for that process.
 #>
 # No param() block on purpose: with one, PowerShell binds `-out` to its common parameters -OutVariable/-OutBuffer
@@ -66,6 +68,12 @@ if ($TfArgs[0] -eq 'apply' -and $TfArgs.Count -ge 2) {
 $live = @()
 if ($VarSubcommands -contains $TfArgs[0] -and -not $savedPlan) {
   $live = @($LiveVars | ForEach-Object { '-var'; $_ })
+}
+# Every plan starts from the images that are running (Q16): an unset image variable plans a destroy of that service, a
+# stale one a rollback. Variables the caller already set (or passed as -var) are kept; an unreadable digest refuses.
+if ($TfArgs[0] -eq 'plan') {
+  . (Join-Path $PSScriptRoot 'live-images.ps1')
+  [void](Set-LiveImageEnv -TfArgs $TfArgs)
 }
 $tf = @("-chdir=$stack", $TfArgs[0]) + $live + @($TfArgs | Select-Object -Skip 1)
 & (Join-Path $PSScriptRoot 'with-secrets.ps1') -Names $SecretNames -- terraform @tf

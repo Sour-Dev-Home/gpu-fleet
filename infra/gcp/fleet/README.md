@@ -161,8 +161,11 @@ $env:TF_VAR_broker_image = "$repo/broker@sha256:<digest from step 7>"
 
 (Not a secret, so it can live in the shell. A tag is refused by the variable's validation.)
 
-**An apply that is not about an image keeps the image that is running.** Read that digest from the live service, never
-from a file you saved earlier (not a `%TEMP%` file, not a note):
+**An apply that is not about an image keeps the image that is running.** Since Q16 (ADR 0058) `scripts/tf-fleet.ps1 plan`
+does this itself: it reads the broker's, kill switch's and job's live digests (`scripts/live-images.ps1`) and refuses to
+plan if one cannot be read or is empty. A `TF_VAR_*_image` (or `-var`) you set is kept; set one only to change that image.
+The manual read below is for a plain `terraform` outside the wrapper. Never use a digest from a file you saved earlier
+(not a `%TEMP%` file, not a note):
 
 ```powershell
 $region = "us-central1"
@@ -262,7 +265,9 @@ Colab is yours, Q96); volunteer tokens (phase 10) get `open` only. Footage stays
 **Add or revoke tokens (after the first registry version):** `scripts/registry.ps1 add <name> -Clearance ...` or
 `scripts/registry.ps1 remove <name>` (ADR 0058). It reads the registry the broker serves (the pin in
 `scripts/tf-fleet.ps1`; the vault's `FLEET_WORKER_TOKENS` copy is no longer read), adds the new version through stdin,
-moves the pin, and plans with the live image digests; it refuses unless the only change is the registry version. Then
+moves the pin, and plans with the live image digests; it first checks that the broker serves the pinned version and that
+no newer enabled version exists, and it refuses unless the only change is the registry version (runbook "If a run is
+refused or interrupted" covers a stop mid-run). Then
 review the plan and `scripts/tf-fleet.ps1 apply tfplan` (ADR 0045); the next request with that token gets 401 once the new revision serves. Then disable and destroy the
 old versions, never the pinned one (`gcloud secrets versions disable N --secret=fleet-worker-tokens`, then `destroy`):
 a pin set back to an old version would trust the revoked token again. Then `Remove-Secret -Vault fleet -Name
@@ -309,11 +314,12 @@ wrapper and `$repo` from step 7.
      second paid task, which shares the `fleet-job` metrics series. Check `gcloud run jobs executions list --job
      fleet-job --region $jr` first. On a GPU, the quota of 1 refuses the second one.
 
-**Before any apply that is not about the job's image**, read the live digest, as for the broker (step 8):
+**Before any apply that is not about the job's image**, the wrapper's `plan` reads the live digest for you (step 8). By hand:
 ```powershell
 $env:TF_VAR_job_image = gcloud run jobs describe fleet-job --region (tf output -raw job_region) --format='value(spec.template.spec.template.spec.containers[0].image)'
 ```
-Without it, the plan removes the job. That is harmless (the job is stateless), but don't apply it by accident.
+Without it, the plan removes the job. The job is stateless, but it has `deletion_protection = true` (Q16): a destroy needs
+a deliberate two-step change (set it false, apply, then destroy).
 
 **GPU later:** `TF_VAR_job_gpu=true` once Cloud Run L4 quota exists (Q112). Also set `TF_VAR_job_region` if quota
 was granted in another region; an image in that region's registry pulls faster.

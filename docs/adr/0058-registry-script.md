@@ -37,6 +37,26 @@ tested in `scripts/tests/test_registry.py`):
 - The vault's `FLEET_WORKER_TOKENS` is no longer read anywhere; docs say it may be stale.
 - A refused plan leaves a Secret Manager version that nothing serves; it is disabled with the other old versions.
 - The urgent-revoke path is the same command followed by an immediate apply and disabling the old versions.
+- Before it adds anything it asks the live broker which `fleet-worker-tokens` version it serves and Secret Manager for
+  the newest enabled version, and refuses unless the first equals the pin and the second is not above it. An unapplied
+  pin, another clone, a concurrent run or the leftover of a killed run is caught before a version is added on top of it.
+- A refused plan prints the exact commands to disable and destroy the unserved version; the runbook covers a run killed
+  between the pin rewrite and the plan check ("If a run is refused or interrupted").
+- The plan check also refuses a changed output (`output_changes` other than no-op) and any import.
+- Every `tf-fleet.ps1 plan`, not only registry runs, reads the three live image digests through
+  `scripts/live-images.ps1` and refuses when one cannot be read or is empty, unless `TF_VAR_*_image` (or a `-var`) is
+  already set (Q16, 2026-12-04). `registry.ps1` reads them through the same helper. `fleet-job` now has
+  `deletion_protection = true`, so a plan that would remove it needs a deliberate two-step change.
+
+Trade-offs of the served-version check: it costs two read-only `gcloud` calls and needs the maintainer's login to have
+`run.services.get` and `secretmanager.versions.list` (already held; no new permission), and it blocks a run in a
+legitimate transient state (another operator's change applied but not yet pulled) until the clone is current. We accept
+that: a false refusal costs a `git pull`, a false accept costs a lost token entry or an unreviewed revocation. It cannot
+see a change applied between the check and the apply; `terraform apply tfplan` still refuses a stale plan. It does not
+replace the lock a shared state would give. Revisit when more than one person runs it.
+The digest read on every plan costs three `gcloud` calls (about 2-3 s) and makes `plan` need a gcloud login; the
+alternative, a default of "keep what runs" inside Terraform (`lifecycle`/data source), was rejected because it changes
+the stack's semantics for a CI that has no live services.
 
 ## Trade-offs
 | Chosen | Rejected | What we give up | Revisit when |

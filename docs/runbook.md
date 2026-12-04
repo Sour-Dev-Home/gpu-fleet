@@ -51,6 +51,17 @@ edge": allow about 90 seconds more (ADR 0024). After the restore the edge answer
    Merge the pin's PR before any other plan.
 4. Disable then destroy the old secret versions, never the pinned one (a pin set back to an old version would trust
    the revoked token again), and `Remove-Secret -Vault fleet -Name FLEET_WORKER_TOKEN_<NAME>`.
+
+**If a run is refused or interrupted.** `registry.ps1` adds version N+1 before it plans, so a stop leaves N+1 unserved.
+- Refused (it printed "Refused"): the pin is already back at N and `tfplan` is deleted. Read why, then
+  `gcloud secrets versions disable N+1 --secret=fleet-worker-tokens` and `gcloud secrets versions destroy N+1
+  --secret=fleet-worker-tokens`. If `git diff scripts/tf-fleet.ps1` still shows a changed pin: `git checkout -- scripts/tf-fleet.ps1`.
+- Killed or window closed mid-run: the pin may be left at N+1 (unserved) and a half-written `tfplan` may exist. Run
+  `git checkout -- scripts/tf-fleet.ps1`, delete `infra/gcp/fleet/tfplan`, then disable and destroy N+1 as above, never N.
+  If you do not remember which version is N+1, the broker's served one is N: `gcloud run services describe
+  fleet-broker --region us-central1 --format=json` (the `FLEET_WORKER_TOKENS` secretKeyRef key).
+- The next run refuses on its own while N+1 is enabled ("newest enabled version is N+1") or the pin and the served
+  version differ; that is the cue to do the steps above, not to force it.
 If the leaked token's clearance included footage, also check the broker logs and the bucket for what it leased.
 
 **Expected.** Within seconds of the new revision serving, requests with the old token get `401 bad or missing worker
@@ -76,6 +87,8 @@ notebook's own reaction to a 401.
 3. Add the entry and roll: `./scripts/registry.ps1 add <name>[,<name>...] -Clearance open -MaxLeases 1`, then steps 3-4 of
    "Revoking a worker token" (apply the reviewed plan, ship the pin; several invites per roll). The tool reads the
    token from the vault in memory; the entry printed by `new-invite.ps1` is not pasted anywhere.
+   **If a run is refused or interrupted**, follow that subsection under "Revoking a worker token": restore the pin,
+   delete `tfplan`, then disable and destroy the unserved version N+1 (killed windows included).
 4. Once per worker release, build the installer: `./scripts/build-installer.ps1 -Version <x.y.z> -BrokerUrl <broker
    URL> -ResultsHost <bucket>.s3.amazonaws.com` (needs `gh auth login`); it prints the zip's SHA-256. The
    `-BrokerUrl` must be the same text as the invite's: the installer refuses an invite whose URL differs.
@@ -208,6 +221,12 @@ probe (the old image has no `/health`, the new one no `/healthz`); both change i
 ## Reading live image digests before an apply
 
 **When.** Before any apply that is not about an image, so the plan does not roll an image back by accident.
+
+**Automatic since Q16 (ADR 0058).** `./scripts/tf-fleet.ps1 plan ...` reads the three live digests itself
+(`scripts/live-images.ps1`) and refuses to plan if any cannot be read or is empty. Set `TF_VAR_broker_image`,
+`TF_VAR_killswitch_image` or `TF_VAR_job_image` (or pass `-var <name>_image=...`) only when you mean to change that image:
+a variable you set is kept and not read. `apply tfplan` applies the saved plan and reads nothing. The manual reads below
+remain for a plain `terraform` outside the wrapper.
 
 **Steps.** Read the digest from the running service, never from a file you saved earlier:
 

@@ -4,6 +4,7 @@ The script runs for real: a copy sits in a fake repo next to a fake with-secrets
 given instead of calling Terraform.
 """
 
+import os
 import re
 import shutil
 import subprocess
@@ -32,13 +33,28 @@ FAKE_WITH_SECRETS = """
 param([string[]]$Names, [Parameter(ValueFromRemainingArguments)][string[]]$Rest)
 Write-Output ("NAMES " + ($Names -join ','))
 foreach ($a in $Rest) { Write-Output ("ARG " + $a) }
+foreach ($v in 'TF_VAR_broker_image', 'TF_VAR_killswitch_image', 'TF_VAR_job_image') { Write-Output ("ENV $v=" + [Environment]::GetEnvironmentVariable($v)) }
 """
+
+# A stand-in gcloud (found on PATH as gcloud.ps1): logs each call, answers per service, fails or prints nothing on request.
+FAKE_GCLOUD = """
+Add-Content -LiteralPath $env:STUB_LOG -Value "$args"
+$a = "$args"
+if ($env:STUB_FAIL -and $a -match $env:STUB_FAIL) { exit 3 }
+if ($env:STUB_EMPTY -and $a -match $env:STUB_EMPTY) { exit 0 }
+if ($a -match 'fleet-broker') { 'b@sha256:1' } elseif ($a -match 'fleet-killswitch') { 'k@sha256:2' } else { 'j@sha256:3' }
+exit 0
+"""
+IMAGE_VARS = ("TF_VAR_broker_image", "TF_VAR_killswitch_image", "TF_VAR_job_image")
 
 
 @pytest.fixture
 def repo(tmp_path: Path) -> Path:
     (tmp_path / "scripts").mkdir()
     shutil.copy(SCRIPT, tmp_path / "scripts" / "tf-fleet.ps1")
+    shutil.copy(SCRIPT.with_name("live-images.ps1"), tmp_path / "scripts" / "live-images.ps1")
+    (tmp_path / "bin").mkdir()
+    (tmp_path / "bin" / "gcloud.ps1").write_text(FAKE_GCLOUD, encoding="utf-8")
     (tmp_path / "scripts" / "with-secrets.ps1").write_text(FAKE_WITH_SECRETS, encoding="utf-8")
     stack = tmp_path / "infra" / "gcp" / "fleet"
     stack.mkdir(parents=True)
@@ -46,11 +62,18 @@ def repo(tmp_path: Path) -> Path:
     return tmp_path
 
 
-def run(repo: Path, *args: str, cwd: Path | None = None) -> subprocess.CompletedProcess[str]:
+def run(
+    repo: Path, *args: str, cwd: Path | None = None, env: dict[str, str] | None = None
+) -> subprocess.CompletedProcess[str]:
+    # Image variables start unset (a developer's shell may hold some); tests add what they need through `env`.
+    base = {k: v for k, v in os.environ.items() if k not in IMAGE_VARS}
+    base["PATH"] = str(repo / "bin") + os.pathsep + base["PATH"]
+    base["STUB_LOG"] = str(repo / "gcloud.log")
     return subprocess.run(
         [PWSH, "-NoProfile", "-File", str(repo / "scripts" / "tf-fleet.ps1"), *args],
         check=False,  # the tests assert on the exit code
         cwd=cwd or repo,
+        env={**base, **(env or {})},
         capture_output=True,
         text=True,
         timeout=60,
@@ -70,8 +93,17 @@ def names(out: str) -> list[str]:
     return line[6:].split(",")
 
 
+def given_images() -> dict[str, str]:
+    return {v: f"given-{v}@sha256:9" for v in IMAGE_VARS}
+
+
+def gcloud_calls(repo: Path) -> list[str]:
+    log = repo / "gcloud.log"
+    return log.read_text(encoding="utf-8").splitlines() if log.exists() else []
+
+
 def test_plan_gets_the_live_flags_and_all_five_secrets(repo: Path) -> None:
-    r = run(repo, "plan", "-out=tfplan")
+    r = run(repo, "plan", "-out=tfplan", env=given_images())
     assert r.returncode == 0, r.stderr
     args = terraform_args(r.stdout)
     assert args[0].startswith("-chdir=")
@@ -100,7 +132,7 @@ def test_an_emergency_registry_version_overrides_the_pin(repo: Path) -> None:
     # ADR 0045: revoking before the pin's PR lands. Terraform takes the last -var for a name, so the operator's own
     # value must come after the wrapper's.
     urgent = "worker_registry_version=999999"
-    r = run(repo, "plan", "-out=tfplan", "-var", urgent)
+    r = run(repo, "plan", "-out=tfplan", "-var", urgent, env=given_images())
     assert r.returncode == 0, r.stderr
     args = terraform_args(r.stdout)
     assert args.index(PIN) < args.index(urgent)
@@ -131,7 +163,7 @@ def test_a_flag_value_that_names_a_file_is_not_a_saved_plan(repo: Path) -> None:
 
 def test_plan_out_with_a_space_passes_through(repo: Path) -> None:
     # `-out` would bind to PowerShell's -OutVariable/-OutBuffer if the script declared parameters.
-    r = run(repo, "plan", "-out", "tfplan")
+    r = run(repo, "plan", "-out", "tfplan", env=given_images())
     assert r.returncode == 0, r.stderr
     assert terraform_args(r.stdout)[1:] == ["plan", *LIVE, "-out", "tfplan"]
 
@@ -166,3 +198,91 @@ def test_no_arguments_is_a_usage_error(repo: Path) -> None:
     r = run(repo)
     assert r.returncode != 0
     assert "ARG terraform" not in r.stdout
+
+
+# ---------------------------------------------------------------- live image digests on every plan (Q16, ADR 0058)
+
+
+def flat(text: str) -> str:
+    # Console error output is wrapped and coloured; compare without either.
+    return re.sub(chr(27) + r"\[[0-9;]*m|\s+", "", text) if text else text
+
+
+def envs(out: str) -> dict[str, str]:
+    return {
+        k: v
+        for k, v in (line[4:].split("=", 1) for line in out.splitlines() if line.startswith("ENV "))
+    }
+
+
+def test_plan_reads_the_three_live_digests_itself(repo: Path) -> None:
+    r = run(repo, "plan", "-out=tfplan")
+    assert r.returncode == 0, r.stderr
+    assert envs(r.stdout) == {
+        "TF_VAR_broker_image": "b@sha256:1",
+        "TF_VAR_killswitch_image": "k@sha256:2",
+        "TF_VAR_job_image": "j@sha256:3",
+    }
+    assert len(gcloud_calls(repo)) == 3
+
+
+@pytest.mark.parametrize("which", ["fleet-broker", "fleet-killswitch", "fleet-job"])
+def test_plan_refuses_when_a_digest_cannot_be_read(repo: Path, which: str) -> None:
+    r = run(repo, "plan", "-out=tfplan", env={"STUB_FAIL": which})
+    assert r.returncode != 0
+    assert "refusingtoplan" in flat(r.stderr)
+    assert "NAMES" not in r.stdout  # terraform never started
+
+
+@pytest.mark.parametrize("which", ["fleet-broker", "fleet-killswitch", "fleet-job"])
+def test_plan_refuses_when_a_digest_is_empty(repo: Path, which: str) -> None:
+    r = run(repo, "plan", "-out=tfplan", env={"STUB_EMPTY": which})
+    assert r.returncode != 0
+    assert "isempty" in flat(r.stderr)
+    assert "NAMES" not in r.stdout
+
+
+def test_explicit_image_env_vars_are_respected_and_not_read(repo: Path) -> None:
+    r = run(repo, "plan", "-out=tfplan", env={**given_images(), "STUB_FAIL": "."})
+    assert r.returncode == 0, r.stderr
+    assert envs(r.stdout) == given_images()
+    assert gcloud_calls(repo) == []
+
+
+def test_only_the_missing_image_is_read(repo: Path) -> None:
+    given = given_images()
+    del given["TF_VAR_job_image"]
+    r = run(repo, "plan", "-out=tfplan", env=given)
+    assert r.returncode == 0, r.stderr
+    assert envs(r.stdout)["TF_VAR_job_image"] == "j@sha256:3"
+    assert envs(r.stdout)["TF_VAR_broker_image"] == given["TF_VAR_broker_image"]
+    assert len(gcloud_calls(repo)) == 1
+
+
+def test_a_var_argument_counts_as_choosing_that_image(repo: Path) -> None:
+    given = given_images()
+    del given["TF_VAR_broker_image"]
+    r = run(repo, "plan", "-out=tfplan", "-var", "broker_image=x@sha256:7", env=given)
+    assert r.returncode == 0, r.stderr
+    assert gcloud_calls(repo) == []
+
+
+def test_apply_of_a_saved_plan_reads_no_digest(repo: Path) -> None:
+    (repo / "infra" / "gcp" / "fleet" / "tfplan").write_text("", encoding="utf-8")
+    r = run(repo, "apply", "tfplan", env={"STUB_FAIL": "."})
+    assert r.returncode == 0, r.stderr
+    assert gcloud_calls(repo) == []
+
+
+def test_the_digest_reads_exist_once_in_the_helper() -> None:
+    scripts = ROOT / "scripts"
+    for name in ("tf-fleet.ps1", "registry.ps1", "registry-lib.ps1"):
+        text = (scripts / name).read_text(encoding="utf-8")
+        assert "image)" not in text, name  # the image reads live in live-images.ps1 only
+    assert "live-images.ps1" in (scripts / "tf-fleet.ps1").read_text(encoding="utf-8")
+    assert "live-images.ps1" in (scripts / "registry.ps1").read_text(encoding="utf-8")
+
+
+def test_the_job_is_deletion_protected() -> None:
+    job = (ROOT / "infra" / "gcp" / "fleet" / "job.tf").read_text(encoding="utf-8")
+    assert re.search(r"(?m)^\s*deletion_protection\s*=\s*true", job)

@@ -8,12 +8,13 @@ Adds or removes worker tokens in the broker's live token registry and plans the 
   ./scripts/registry.ps1 add laptop -Clearance open -DryRun                        # show the plan, change nothing
 
 What it does:
-  1. Reads the registry the broker SERVES: the version pinned in tf-fleet.ps1, via `gcloud secrets versions access`.
-     The vault's FLEET_WORKER_TOKENS copy is never read (it goes stale).
+  1. Checks that the broker really serves the version pinned in tf-fleet.ps1 and that Secret Manager has no newer enabled
+     version, then reads that registry via `gcloud secrets versions access`. The vault's FLEET_WORKER_TOKENS copy is never
+     read (it goes stale).
   2. Prints the changes (names, clearance, role: never tokens or hashes) and asks to confirm (-Yes skips the prompt).
   3. Adds the new registry as a Secret Manager version through stdin, sets the pin in tf-fleet.ps1 to its number,
-     reads the live image digests so the plan does not destroy the broker, kill switch or job, and runs
-     `tf-fleet.ps1 plan "-out=tfplan"`.
+     reads the live image digests (scripts/live-images.ps1, as every `tf-fleet.ps1 plan` does) and runs
+     `tf-fleet.ps1 plan "-out=tfplan"` with them.
   4. Reads the plan: unless the only change is the FLEET_WORKER_TOKENS version on the broker service it refuses, deletes
      tfplan and puts the pin back.
 It never applies and never commits: review the plan (infra-reviewer), run `./scripts/tf-fleet.ps1 apply tfplan`, then
@@ -31,6 +32,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'registry-lib.ps1')
+. (Join-Path $PSScriptRoot 'live-images.ps1')   # the one place the live digests are read (tf-fleet.ps1 plan uses it too)
 
 $repo = Split-Path -Parent $PSScriptRoot
 $stack = Join-Path $repo 'infra/gcp/fleet'
@@ -54,14 +56,10 @@ $ports = @{
     if ($LASTEXITCODE -ne 0) { throw "gcloud secrets versions add failed (exit $LASTEXITCODE)" }
     ("$out").Trim().Split('/')[-1]
   }
-  LiveImages   = {
-    @{
-      broker     = Invoke-Native 'gcloud run services describe fleet-broker' { gcloud run services describe fleet-broker --region $region '--format=value(spec.template.spec.containers[0].image)' }
-      killswitch = Invoke-Native 'gcloud run services describe fleet-killswitch' { gcloud run services describe fleet-killswitch --region $region '--format=value(spec.template.spec.containers[0].image)' }
-      job        = Invoke-Native 'gcloud run jobs describe fleet-job' { gcloud run jobs describe fleet-job --region $region '--format=value(spec.template.spec.template.spec.containers[0].image)' }
-    }
-  }
-  Plan         = { & (Join-Path $PSScriptRoot 'tf-fleet.ps1') plan '-out=tfplan'; $LASTEXITCODE }
+  LiveImages   = { @{ broker = Read-LiveImage -Which broker; killswitch = Read-LiveImage -Which killswitch; job = Read-LiveImage -Which job } }
+  ServedVersion = { Invoke-Native 'gcloud run services describe fleet-broker' { gcloud run services describe fleet-broker --region $region --format=json } }
+  NewestEnabled = { Invoke-Native 'gcloud secrets versions list' { gcloud secrets versions list $secret '--filter=state=ENABLED' '--sort-by=~name' --limit=1 '--format=value(name)' } }
+  Plan         = { Invoke-TfFleetPlan -TfFleetPath (Join-Path $PSScriptRoot 'tf-fleet.ps1') }
   ShowPlan     = { Invoke-Native 'terraform show' { terraform "-chdir=$stack" show -json tfplan } }
   RemovePlan   = { Remove-Item (Join-Path $stack 'tfplan') -Force -ErrorAction SilentlyContinue }
 }

@@ -139,6 +139,12 @@ function Test-RegistryOnlyPlan {
      on the broker service. Any other resource change (destroy, create, replace, update) is a refusal. #>
   param([Parameter(Mandatory)][string]$PlanJson, [Parameter(Mandatory)][int]$ExpectedVersion)
   try { $plan = $PlanJson | ConvertFrom-Json } catch { throw 'the plan JSON could not be read' }
+  $imports = @($plan.resource_changes | Where-Object { $_ -and $_.change -and $_.change.PSObject.Properties['importing'] -and $_.change.importing })
+  if ($imports.Count -gt 0) { throw "the plan imports resources: $(($imports | ForEach-Object { $_.address }) -join '; ')" }
+  if ($plan.PSObject.Properties['output_changes'] -and $plan.output_changes) {
+    $outs = @($plan.output_changes.PSObject.Properties | Where-Object { (@($_.Value.actions) -join ',') -cne 'no-op' } | ForEach-Object { "$($_.Name) ($(@($_.Value.actions) -join ','))" })
+    if ($outs.Count -gt 0) { throw "the plan changes outputs (output_changes): $($outs -join '; ')" }
+  }
   $changes = @($plan.resource_changes | Where-Object { $_ -and (@($_.change.actions) -join ',') -notin @('no-op', 'read') })
   if ($changes.Count -eq 0) { throw 'the plan changes nothing: the broker would not serve the new registry version' }
   $others = @($changes | Where-Object { $_.address -cne $script:BrokerAddress })
@@ -162,6 +168,51 @@ function Test-RegistryOnlyPlan {
   }
 }
 
+function Get-ServedRegistryVersion {
+  # The secret version the live broker's FLEET_WORKER_TOKENS points at, from `gcloud run services describe --format=json`.
+  param([Parameter(Mandatory)][string]$Json)
+  try { $svc = $Json | ConvertFrom-Json } catch { throw 'the broker service description is not valid JSON' }
+  $found = @()
+  foreach ($c in @($svc.spec.template.spec.containers)) {
+    foreach ($e in @($c.env)) {
+      if ($e.name -ceq 'FLEET_WORKER_TOKENS') { $found += , ([string]$e.valueFrom.secretKeyRef.key) }
+    }
+  }
+  if ($found.Count -ne 1) { throw "expected exactly one FLEET_WORKER_TOKENS secret reference on the broker, found $($found.Count)" }
+  if ($found[0] -cnotmatch '^\d+\z') { throw "the broker serves FLEET_WORKER_TOKENS at '$($found[0])', not a version number (latest cannot be compared with the pin)" }
+  [int]$found[0]
+}
+
+function Assert-ServedMatchesPin {
+  # Refuses unless the broker serves the pinned version and no newer enabled version exists (an unapplied pin, another
+  # clone, a concurrent run or a leftover from a killed run would otherwise be merged into or built on silently).
+  param([Parameter(Mandatory)][int]$Pin, [Parameter(Mandatory)][hashtable]$Ports)
+  $served = Get-ServedRegistryVersion -Json (& $Ports.ServedVersion)
+  if ($served -ne $Pin) {
+    throw ("the broker serves registry version $served but scripts/tf-fleet.ps1 pins $Pin (an unapplied pin, another clone, or a concurrent run). " +
+      "Nothing was changed. If the pin is ahead of what is applied: finish that apply, or restore it with 'git checkout -- scripts/tf-fleet.ps1'. " +
+      "If it is behind: 'git pull' the merged pin. Then run this again.")
+  }
+  $raw = (& $Ports.NewestEnabled)
+  $text = ("$raw").Trim().Split('/')[-1]
+  if ($text -cnotmatch '^\d+\z') { throw "could not read the newest enabled version of the registry secret (got '$text')" }
+  $newest = [int]$text
+  if ($newest -gt $Pin) {
+    throw ("the registry secret's newest enabled version is $newest but scripts/tf-fleet.ps1 pins $Pin and the broker serves ${served}: " +
+      "a version nothing serves exists (a refused or killed run, or another operator mid-change). Nothing was changed. " +
+      "If it is yours and unwanted: gcloud secrets versions disable $newest --secret=fleet-worker-tokens, then gcloud secrets versions destroy $newest --secret=fleet-worker-tokens. " +
+      "If it is another operator's change, wait for it to be applied and pulled.")
+  }
+}
+
+function Invoke-TfFleetPlan {
+  # Runs tf-fleet.ps1 plan -out=tfplan, shows its output, and returns ONLY the exit code (a bare scriptblock would return
+  # the output lines too, and `$code -ne 0` would then always be true).
+  param([Parameter(Mandatory)][string]$TfFleetPath)
+  & $TfFleetPath plan '-out=tfplan' | Out-Host
+  [int]$LASTEXITCODE
+}
+
 function Invoke-RegistryChange {
   param(
     [Parameter(Mandatory)][ValidateSet('add', 'remove')][string]$Action,
@@ -175,7 +226,8 @@ function Invoke-RegistryChange {
     [switch]$DryRun
   )
   $pinText = [System.IO.File]::ReadAllText($TfFleetPath)
-  $live = Get-PinnedRegistryVersion -Text $pinText   # the SERVED version, never the vault copy
+  $live = Get-PinnedRegistryVersion -Text $pinText
+  Assert-ServedMatchesPin -Pin $live -Ports $Ports   # the pin is only a claim until the broker agrees; then it IS the served version
   $liveEntries = ConvertFrom-RegistryJson -Json (& $Ports.ReadRegistry $live)
 
   $tokens = @{}
@@ -208,7 +260,9 @@ function Invoke-RegistryChange {
   [System.IO.File]::WriteAllText($TfFleetPath, (Set-PinnedRegistryVersion -Text $pinText -Version $new))
   $ok = $false
   try {
-    $code = & $Ports.Plan
+    $code = @(& $Ports.Plan)
+    if ($code.Count -ne 1 -or $code[0] -isnot [int]) { throw "the plan step returned more than an exit code ($($code.Count) values); refusing, because its output is not a verdict" }
+    $code = $code[0]
     if ($code -ne 0) { throw "tf-fleet.ps1 plan failed (exit $code)" }
     Test-RegistryOnlyPlan -PlanJson (& $Ports.ShowPlan) -ExpectedVersion $new
     $ok = $true
@@ -217,7 +271,10 @@ function Invoke-RegistryChange {
     if (-not $ok) {
       [System.IO.File]::WriteAllText($TfFleetPath, $pinText)   # leave the pin where it was
       & $Ports.RemovePlan
-      Write-Warning "Refused. The pin is back at $live and tfplan is deleted. Registry version $new exists in Secret Manager but is not served."
+      Write-Warning ("Refused. The pin is back at $live (if it is not: git checkout -- scripts/tf-fleet.ps1) and tfplan is deleted. " +
+        "Registry version $new exists in Secret Manager but nothing serves it. Next: " +
+        "gcloud secrets versions disable $new --secret=fleet-worker-tokens, then " +
+        "gcloud secrets versions destroy $new --secret=fleet-worker-tokens (never version ${live}: it is the one served).")
     }
   }
   Write-Host "plan OK: only the registry version changes; review it, then ./scripts/tf-fleet.ps1 apply tfplan"

@@ -333,6 +333,28 @@ def test_plan_touching_another_env_var_is_refused(shell, tmp_path):
     assert proc.returncode != 0 and "FLEET_ADMIN_TOKEN" in proc.stderr
 
 
+def test_plan_with_an_output_change_is_refused(shell, tmp_path):
+    doc = json.loads(plan_json(broker()))
+    doc["output_changes"] = {"service_url": {"actions": ["update"], "before": "a", "after": "b"}}
+    proc = check(shell, tmp_path, json.dumps(doc))
+    assert proc.returncode != 0 and "output_changes" in proc.stderr and "service_url" in proc.stderr
+
+
+def test_plan_with_only_no_op_outputs_passes(shell, tmp_path):
+    doc = json.loads(plan_json(broker()))
+    doc["output_changes"] = {"service_url": {"actions": ["no-op"], "before": "a", "after": "a"}}
+    assert check(shell, tmp_path, json.dumps(doc)).returncode == 0
+
+
+def test_plan_with_an_import_is_refused(shell, tmp_path):
+    doc = json.loads(plan_json(broker()))
+    imp = other("google_cloud_run_v2_job.worker[0]", ["no-op"])
+    imp["change"]["importing"] = {"id": "projects/p/locations/l/jobs/fleet-job"}
+    doc["resource_changes"].append(imp)
+    proc = check(shell, tmp_path, json.dumps(doc))
+    assert proc.returncode != 0 and "import" in proc.stderr and "worker[0]" in proc.stderr
+
+
 def test_plan_changing_the_image_is_refused(shell, tmp_path):
     b = broker()
     b["change"]["after"]["template"][0]["containers"][0]["image"] = "img@sha256:2"
@@ -348,8 +370,19 @@ $global:added = $null
 $global:envAtPlan = $null
 $global:planJson = '__PLAN__'
 $global:tokenAsks = New-Object System.Collections.ArrayList
+$global:servedJson = $null
+$global:newest = $null
+function PinNow { Get-PinnedRegistryVersion -Text ([IO.File]::ReadAllText($global:tf)) }
+function ServedFor($v) {
+  @{ spec = @{ template = @{ spec = @{ containers = @(@{ env = @(
+    @{ name = 'X'; value = '1' },
+    @{ name = 'FLEET_WORKER_TOKENS'; valueFrom = @{ secretKeyRef = @{ name = 'fleet-worker-tokens'; key = "$v" } } }
+  ) }) } } } } | ConvertTo-Json -Depth 10 -Compress
+}
 function With($o) { $c = $ports.Clone(); foreach ($k in $o.Keys) { $c[$k] = $o[$k] }; $c }
 $ports = @{
+  ServedVersion = { if ($global:servedJson) { $global:servedJson } else { ServedFor (PinNow) } }
+  NewestEnabled = { if ($global:newest) { $global:newest } else { "$(PinNow)" } }
   ReadRegistry = { param($v) [void]$global:calls.Add("read:$v"); '__LIVE__' }
   GetToken = { param($n) [void]$global:tokenAsks.Add($n); 'tok-' + $n.Substring(19).ToLower() }
   Confirm = { param($q) [void]$global:calls.Add('confirm'); $true }
@@ -369,7 +402,18 @@ Copy-Item '__TF__' $global:tf
 """
 
 
-def orchestrate(shell, tmp_path, call, plan=None, live=LIVE, pin=None):
+def served_json(version):
+    env = [
+        {"name": "X", "value": "1"},
+        {
+            "name": "FLEET_WORKER_TOKENS",
+            "valueFrom": {"secretKeyRef": {"name": "fleet-worker-tokens", "key": str(version)}},
+        },
+    ]
+    return json.dumps({"spec": {"template": {"spec": {"containers": [{"env": env}]}}}})
+
+
+def orchestrate(shell, tmp_path, call, plan=None, live=LIVE, pin=None, served=None, newest=None):
     # The live registry the stand-in gcloud serves differs from any vault copy: the tool must use this one.
     preamble = (
         PORTS.replace("__PLAN__", plan or plan_json(broker()))
@@ -383,12 +427,18 @@ def orchestrate(shell, tmp_path, call, plan=None, live=LIVE, pin=None):
             if pin
             else ""
         )
+        + (f"$global:servedJson = @'\n{served_json(served)}\n'@\n" if served is not None else "")
+        + (f"$global:newest = '{newest}'\n" if newest is not None else "")
         + "$err = $null\n"
         + f"try {{ $r = {call} }} catch {{ $err = $_.Exception.Message }}\n"
-        + "@{ err = $err; calls = @($global:calls); added = $global:added; env = @($global:envAtPlan); asks = @($global:tokenAsks);"
+        + '@{ out = @($r | ForEach-Object { "$_" }); warn = @($wv | ForEach-Object { "$_" }); err = $err; calls = @($global:calls); added = $global:added; env = @($global:envAtPlan); asks = @($global:tokenAsks);'
         + " pin = [IO.File]::ReadAllText($global:tf); pinAtPlan = $global:pinAtPlan } | ConvertTo-Json -Depth 6 -Compress"
     )
-    return ok(shell, script, tmp_path)
+    proc = pwsh(shell, script, tmp_path)
+    assert proc.returncode == 0, proc.stderr
+    return json.loads(
+        proc.stdout.strip().splitlines()[-1]
+    )  # a real plan port prints above the JSON line
 
 
 ADD = "Invoke-RegistryChange -Action add -Names 'laptop' -Clearance footage,open -TfFleetPath $global:tf -Ports $ports -Yes 3>$null 6>$null"
@@ -472,3 +522,119 @@ def test_missing_live_image_is_refused_before_planning(shell, tmp_path):
     got = orchestrate(shell, tmp_path, call, pin=13)
     assert "killswitch image" in got["err"]
     assert got["calls"] == ["read:13"]  # no version added either
+
+
+# ---------------------------------------------------------------- the served version must equal the pin
+
+
+def test_add_refuses_when_the_broker_serves_another_version_than_the_pin(shell, tmp_path):
+    got = orchestrate(shell, tmp_path, ADD, pin=13, served=12)
+    assert "serves registry version 12" in got["err"] and "pins 13" in got["err"]
+    assert "git checkout -- scripts/tf-fleet.ps1" in got["err"]
+    assert got["calls"] == []  # no read of the registry, no version added
+
+
+def test_add_refuses_when_a_newer_enabled_version_exists(shell, tmp_path):
+    got = orchestrate(shell, tmp_path, ADD, pin=13, newest=15)
+    assert "newest enabled version is 15" in got["err"] and "pins 13" in got["err"]
+    assert "gcloud secrets versions disable 15" in got["err"]
+    assert got["calls"] == []
+
+
+def test_served_check_applies_to_a_dry_run_and_a_remove_too(shell, tmp_path):
+    dry = ADD.replace("-Yes", "-DryRun")
+    assert (
+        "serves registry version 12" in orchestrate(shell, tmp_path, dry, pin=13, served=12)["err"]
+    )
+    rm = "Invoke-RegistryChange -Action remove -Names 'colab' -TfFleetPath $global:tf -Ports $ports -Yes 3>$null 6>$null"
+    assert (
+        "serves registry version 12" in orchestrate(shell, tmp_path, rm, pin=13, served=12)["err"]
+    )
+
+
+def test_a_served_secret_ref_of_latest_is_refused(shell, tmp_path):
+    got = orchestrate(shell, tmp_path, ADD, pin=13, served="latest")
+    assert "latest" in got["err"] and got["calls"] == []
+
+
+def test_newest_enabled_may_be_a_resource_path(shell, tmp_path):
+    got = orchestrate(shell, tmp_path, ADD, pin=13, newest="projects/1/secrets/s/versions/13")
+    assert got["err"] is None
+
+
+# ---------------------------------------------------------------- the plan port returns only the exit code
+
+
+def stub_tf_fleet(tmp_path, code):
+    p = tmp_path / "stub-tf-fleet.ps1"
+    p.write_text(
+        f"Write-Output 'Terraform will perform the following actions:'\nWrite-Output 'Plan: 0 to add, 1 to change'\nexit {code}\n",
+        encoding="utf-8",
+    )
+    return p
+
+
+def test_plan_port_shows_terraform_output_and_returns_only_the_exit_code(shell, tmp_path):
+    stub = stub_tf_fleet(tmp_path, 0)
+    proc = pwsh(
+        shell,
+        f"$c = Invoke-TfFleetPlan -TfFleetPath '{stub}'\n'CODE=' + $c.GetType().Name + ':' + $c + ':' + @($c).Count",
+        tmp_path,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert "Plan: 0 to add, 1 to change" in proc.stdout  # reaches the host
+    assert proc.stdout.strip().splitlines()[-1] == "CODE=Int32:0:1"
+
+
+def test_plan_port_returns_a_failing_exit_code(shell, tmp_path):
+    stub = stub_tf_fleet(tmp_path, 1)
+    proc = pwsh(shell, f"$c = Invoke-TfFleetPlan -TfFleetPath '{stub}'\n'CODE=' + $c", tmp_path)
+    assert proc.stdout.strip().splitlines()[-1] == "CODE=1"
+
+
+def real_plan_port(tmp_path, code):
+    stub = stub_tf_fleet(tmp_path, code)
+    return ADD.replace(
+        "-Ports $ports",
+        f"-Ports (With @{{ Plan = {{ Invoke-TfFleetPlan -TfFleetPath '{stub}' }} }})",
+    )
+
+
+def test_real_plan_port_that_prints_and_exits_0_is_accepted(shell, tmp_path):
+    got = orchestrate(shell, tmp_path, real_plan_port(tmp_path, 0), pin=13)
+    assert got["err"] is None, got["err"]
+    assert "removeplan" not in got["calls"]
+    assert "'worker_registry_version=14'" in got["pin"]
+
+
+def test_real_plan_port_that_prints_and_exits_1_is_refused(shell, tmp_path):
+    got = orchestrate(shell, tmp_path, real_plan_port(tmp_path, 1), pin=13)
+    assert "plan failed (exit 1)" in got["err"]
+    assert "removeplan" in got["calls"] and "'worker_registry_version=13'" in got["pin"]
+
+
+def test_a_plan_port_returning_more_than_an_exit_code_is_refused(shell, tmp_path):
+    call = ADD.replace("-Ports $ports", "-Ports (With @{ Plan = { 'plan text'; 0 } })")
+    got = orchestrate(shell, tmp_path, call, pin=13)
+    assert "exit code" in got["err"]
+    assert "'worker_registry_version=13'" in got["pin"]
+
+
+# ---------------------------------------------------------------- recovery steps
+
+
+def test_refusal_warning_names_the_exact_next_steps(shell, tmp_path):
+    bad = plan_json(broker(), other("google_cloud_run_v2_service.killswitch[0]", ["delete"]))
+    call = ADD.replace("3>$null", "-WarningVariable wv 3>$null")
+    got = orchestrate(shell, tmp_path, call, plan=bad, pin=13)
+    warning = " ".join(got["warn"])
+    assert "gcloud secrets versions disable 14 --secret=fleet-worker-tokens" in warning
+    assert "gcloud secrets versions destroy 14 --secret=fleet-worker-tokens" in warning
+    assert "git checkout -- scripts/tf-fleet.ps1" in warning
+    assert "pin is back at 13" in warning
+
+
+def test_runbook_covers_a_refused_or_killed_run():
+    runbook = (ROOT / "docs" / "runbook.md").read_text(encoding="utf-8")
+    assert runbook.count("If a run is refused or interrupted") >= 2  # add and revoke sections
+    assert "killed" in runbook and "versions disable" in runbook
