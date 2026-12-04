@@ -116,7 +116,14 @@ New-Item -ItemType Directory -Force -Path $target | Out-Null
 $stamp = (Get-Date).ToUniversalTime().ToString('yyyyMMdd\THHmmss\Z')
 
 foreach ($stack in $Stacks) {
-  $name = ($stack -replace '^infra[/\\]', '') -replace '[/\\]', '-'
+  # Name the file from the part of the path after "infra" (e.g. gcp-fleet), so an absolute stack path such as
+  # C:\...\infra\gcp\fleet never puts a drive colon in the name: on NTFS "D:\out\C:\x" silently writes an
+  # alternate data stream of a file called C, leaving a 0-byte file that looks like a failed backup.
+  $parts = @($stack -split '[/\\]' | Where-Object { $_ -ne '' })
+  $at = [Array]::LastIndexOf([string[]]$parts, 'infra')
+  if ($at -ge 0 -and $at -lt $parts.Count - 1) { $parts = $parts[($at + 1)..($parts.Count - 1)] }
+  $name = ($parts -join '-') -replace '[^A-Za-z0-9._-]', '_'
+  if ($name -eq '') { throw "cannot name a backup for stack '$stack'" }
   $file = Join-Path $target "$name-$stamp.tfstate.age"
   $tf = $null; $ag = $null
   try {

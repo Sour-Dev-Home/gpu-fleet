@@ -152,6 +152,18 @@ def test_names_sizes_and_hashes(shell, tools, tmp_path):
         assert hashlib.sha256(data).hexdigest() in line
 
 
+def test_an_absolute_stack_path_is_named_without_a_drive_colon(shell, tools, tmp_path):
+    # Found on a real run: "C:\...\infra\gcp\fleet" named the file "C:..." and NTFS wrote it as an alternate
+    # data stream of a 0-byte file called C.
+    dest = tmp_path / "out"
+    stack = str(tmp_path / "repo" / "infra" / "gcp" / "fleet")
+    proc = backup(shell, tools, tmp_path, dest, stacks=f"'{stack}'")
+    assert proc.returncode == 0, proc.stderr
+    files = [p for p in dest.iterdir()]
+    assert len(files) == 1 and re.fullmatch(r"gcp-fleet-\d{8}T\d{6}Z\.tfstate\.age", files[0].name)
+    assert files[0].stat().st_size > 0
+
+
 def test_encrypts_to_the_public_recipient_from_sops_yaml(shell, tools, tmp_path):
     dest = tmp_path / "out"
     assert backup(shell, tools, tmp_path, dest).returncode == 0
