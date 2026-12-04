@@ -1,0 +1,22 @@
+{
+  "config": {},
+  "kind": "movie",
+  "skeleton": [
+    {"id": "card", "seq": 1, "type": "card", "importance": "essential", "shots": []},
+    {"id": "silent:1", "seq": 2, "type": "silent", "after": "demo_001:1", "at": 6.2, "gap": 1.3, "room": 1.3, "shots": [2]},
+    {"id": "recap", "seq": 3, "type": "recap", "importance": "detail", "shots": []}
+  ],
+  "checks": {
+    "guarded": ["Bram", "Ilse"],
+    "shown": {"card": [], "silent:1": [], "recap": ["Ilse"]},
+    "script": ["Morning came late to the square.", "Someone left the clock tower open."],
+    "literals": ["silent:1", "demo_001:1", "demo_001"],
+    "marks": []
+  },
+  "answer": {"entries": [
+    {"id": "card", "brief": "Dawn over a harbour.", "full": "Dawn over a harbour of test-pattern boats."},
+    {"id": "silent:1", "brief": "Gulls.", "full": "Gulls wheel over the masts.", "importance": "detail"},
+    {"id": "recap", "brief": "Ilse leaves the harbour.", "full": "Dawn over the harbour; gulls over the masts; Ilse leaves."}
+  ]},
+  "expect": []
+}

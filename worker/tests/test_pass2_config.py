@@ -1,5 +1,10 @@
+import json
+from pathlib import Path
+
 import pytest
 from fleet_worker.pass2 import config
+
+REVIEW_COPY = Path(__file__).parents[2] / "review" / "src" / "fleet_review" / "pass2-config.json"
 
 
 def test_defaults_hold_every_key_and_the_spec_caps():
@@ -27,6 +32,14 @@ def test_an_unknown_key_is_refused_not_ignored(tmp_path):
     (tmp_path / "review" / "pass2-config.json").write_text('{"silent_mn": 5}', encoding="utf-8")
     with pytest.raises(ValueError, match="unknown keys: silent_mn"):
         config.load_config(tmp_path)
+
+
+def test_the_rooms_copy_holds_every_pass2_key_with_the_same_value():
+    if not REVIEW_COPY.is_file():
+        pytest.skip("the review package is not beside the worker (an sdist build)")
+    room = json.loads(REVIEW_COPY.read_text(encoding="utf-8"))
+    mine = config.defaults()
+    assert {k: room.get(k) for k in mine} == mine
 
 
 def test_speech_rate_falls_back_to_the_provisional_rate():

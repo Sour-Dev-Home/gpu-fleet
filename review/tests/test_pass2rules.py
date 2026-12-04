@@ -66,6 +66,23 @@ def test_config_defaults_are_the_spec_values():
         "near_boundary": 0.25,
         "script_run_words": 6,
         "summary_before_line1": False,
+        # the v2 keys (ADR 0067), same values as the worker's copy; the room reads them from Task 6 on
+        "orientation_brief_cap": 120,
+        "orientation_full_cap": 400,
+        "box_brief_cap": 120,
+        "box_full_cap": 200,
+        "silent_brief_cap": 100,
+        "silent_full_cap": 200,
+        "choice_brief_cap": 120,
+        "choice_full_cap": 200,
+        "card_brief_cap": 150,
+        "card_full_cap": 400,
+        "recap_brief_cap": 200,
+        "recap_full_cap": 600,
+        "silent_min": 6.0,
+        "silent_shot_min": 2.0,
+        "bible_label_cap": 40,
+        "bible_full_cap": 200,
     }
     assert tuple(pass2rules.defaults()) == pass2rules.CONFIG_KEYS
 

@@ -1,0 +1,13 @@
+{
+  "$comment": "Scaffolding that must never be spoken (spec 2026-12-04 rule 6.6). Identical copies: fleet_worker/pass2/scaffolding.json and fleet_review/scaffolding.json; the mod's guard test copies this list.",
+  "patterns": [
+    {"code": "entry-id", "pattern": "\\b(?:box|choice|silent):\\S+"},
+    {"code": "line-key", "pattern": "\\b\\w+_\\d+:\\d+\\b"},
+    {"code": "event-id", "pattern": "\\b[a-z]+\\d*(?:_\\d{3})+\\b"},
+    {"code": "entity-id", "pattern": "\\b(?:char|place)-\\d+\\b", "flags": "i"},
+    {"code": "speaker-id", "pattern": "\\bspk-\\d+\\b", "flags": "i"},
+    {"code": "line-number", "pattern": "\\b(?:line|box)\\s*(?:#|no\\.?|number)?\\s*\\d+\\b", "flags": "i"},
+    {"code": "bracket", "pattern": "[{}<>]"},
+    {"code": "placeholder", "pattern": "\\b(?:TODO|TBD|N/A|undefined|null)\\b|\\?\\?\\?"}
+  ]
+}

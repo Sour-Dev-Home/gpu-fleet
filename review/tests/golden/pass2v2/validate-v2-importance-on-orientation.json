@@ -1,0 +1,24 @@
+{
+  "config": {},
+  "kind": "evt",
+  "skeleton": [
+    {"id": "orientation", "seq": 1, "type": "orientation", "importance": "essential", "shots": [1]},
+    {"id": "box:demo_002:3", "seq": 2, "type": "box", "event": "demo_002", "order": 3, "shots": [2]},
+    {"id": "silent:1", "seq": 3, "type": "silent", "after": "demo_002:3", "offset": 1.0, "room": 7.0, "estimated": true, "shots": [3]}
+  ],
+  "checks": {
+    "guarded": ["Bram", "Ilse"],
+    "shown": {"orientation": [], "box:demo_002:3": ["Ilse"], "silent:1": ["Ilse"]},
+    "script": ["Morning came late to the square.", "Someone left the clock tower open."],
+    "literals": ["box:demo_002:3", "silent:1", "demo_002:3", "demo_002", "ch1-s002", "char-01"],
+    "marks": []
+  },
+  "answer": {"entries": [
+    {"id": "orientation", "brief": "Morning. A square with a clock tower.", "full": "Morning light over a test-pattern square; a courier in a red scarf waits by a clock tower.", "importance": "essential"},
+    {"id": "box:demo_002:3", "brief": "Ilse sets a satchel down.", "full": "Ilse sets a satchel on the cobbles and looks up at the clock.", "importance": "essential"},
+    {"id": "silent:1", "brief": "Pigeons lift off the roof.", "full": "Pigeons lift off the tower roof and circle the square.", "importance": "detail"}
+  ]},
+  "expect": [
+    {"path": "$.entries[0]", "code": "field"}
+  ]
+}
