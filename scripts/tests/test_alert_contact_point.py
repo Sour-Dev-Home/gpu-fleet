@@ -167,6 +167,9 @@ def test_uptime_check_targets_the_cloud_run_service_not_a_url():
         assert f"{label} =" in check, label
     assert 'path = "/health"' in check and 'checker_type = "STATIC_IP_CHECKERS"' in check
     assert "log_check_failures = true" in check
+    # Google allows validate_ssl only on uptime_url checks ("currently only allowed on uptime_url checks", 400 on
+    # apply, 2026-12-04); the console leaves it off for Cloud Run checks. TLS still runs (use_ssl).
+    assert "validate_ssl = false" in check and "use_ssl = true" in check
     down = re.sub(r"\s+", " ", res("alerting.tf", "google_monitoring_alert_policy", "broker_down"))
     assert "uptime_url" not in down and "resource.label.host" not in down
     assert 'group_by_fields = ["metric.labels.check_id"]' in down

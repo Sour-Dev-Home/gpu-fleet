@@ -44,10 +44,13 @@ resource "google_monitoring_uptime_check_config" "broker_health" {
   log_check_failures = true
 
   http_check {
-    path           = "/health"
-    port           = 443
-    use_ssl        = true
-    validate_ssl   = true
+    path    = "/health"
+    port    = 443
+    use_ssl = true
+    # Google allows certificate validation only on uptime_url checks (400 on a Cloud Run check). The request is
+    # still TLS, authenticated with the service agent's OIDC token, but the prober does not verify the certificate:
+    # accepted because the target is Google's own *.run.app front end and the token is short-lived and service-scoped.
+    validate_ssl   = false
     request_method = "GET"
 
     accepted_response_status_codes {
