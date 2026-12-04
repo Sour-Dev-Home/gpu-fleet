@@ -8,8 +8,9 @@ say, when it would say it, through the browser's speech API; with an overlap str
 drafts and pass 2 corrections), a T slider that previews pass 2's join, and a measured speech rate.
 
 **Architecture:** Pass 2's code-side rules (the join, the gap check, the text checks) go into a pure module,
-`fleet_review/pass2rules.py`, pinned by golden JSON cases that pass 2 will later pin its own copy to; a JS twin of the
-join (`static/pass2join.js`) is pinned to the same cases. `fleet_review/listen.py` reads a scene's files (lines, shots,
+`fleet_review/pass2rules.py`, pinned by golden JSON files (`review/tests/golden/pass2/`, one case per file, in pass 2's
+shapes) that pass 2 will later pin its own copy to; a JS twin of the join (`static/pass2join.js`) is pinned to the same
+files. `fleet_review/listen.py` reads a scene's files (lines, shots,
 script table, drafts, `pass2.json`, names, speech rate, local config) into one JSON payload and writes drafts, the
 speech rate and T. The page is a server-rendered shell; four plain scripts fill it: `listen-plan.js` (pure: the
 schedule of what is said when, estimates, the settings summary), `listen.js` (the runtime: the speech queue with the
@@ -29,24 +30,36 @@ not built). Read all three before Task 1.
 **Rulings already made (2026-12-03, binding):**
 1. Pass 2 is not built; the room needs its rules now. Pure Python rules live in `review/src/fleet_review/pass2rules.py`
    (draft validation: exact groups, caps, the name check, the script-run check; the join that makes a blank draft from
-   `manifest.tsv` shots + `lines.json` + T). Golden cases live in `review/tests/golden/join.json` and
-   `review/tests/golden/validate.json`, so pass 2 (worker package, which cannot import `fleet_review`) can pin its own
-   copy to them. The T slider re-runs the join in the browser (`static/pass2join.js`); `review/tools/js-check.mjs`
-   (run by pytest through `review/tests/test_js.py`) and the listen browser check pin JS and Python to the same cases.
-2. Pass 2's values live in one file, `review/src/fleet_review/pass2-config.json`, verbatim:
-   caps `summary_brief 120, summary_full 400, line_brief 120, line_full 200`; `T 1.0`; `gap_margin_s 0.5`;
-   `fallback_cps 15.0`; `low_score 0.6` (= `fleet_segment.align.GOOD`, pinned by a test); `near_boundary_s 0.25`;
-   `script_run_words 6`; `summary_before_line1 false`. Pass 2 reuses these values. The room's "Save T" writes only
-   `<data>/review/pass2-config.json` (`{"T": <seconds>}`), which `listen.load_config` lays over the defaults (only keys
-   in `pass2rules.TUNABLE = ("T",)`; T from 0 to 3 s). The package file is never written at run time.
+   `manifest.tsv` shots + `lines.json` + T). Golden cases live in `review/tests/golden/pass2/`, one case per file
+   (`join-<name>.json`, `validate-<name>.json`), in the shapes of pass 2's plan (its Prerequisites table), so pass 2
+   (worker package, which cannot import `fleet_review`) can pin its own copy to them. The room provides no shared
+   Python module to pass 2: the golden files are the only link. The T slider re-runs the join in the browser
+   (`static/pass2join.js`); `review/tools/js-check.mjs` (run by pytest through `review/tests/test_js.py`) and the
+   listen browser check pin JS and Python to the same files.
+2. Pass 2's values live in one file, `review/src/fleet_review/pass2-config.json`, verbatim, a flat object with exactly
+   these keys: `snap_t 1.0`, `summary_brief_cap 120`, `summary_full_cap 400`, `line_brief_cap 120`,
+   `line_full_cap 200`, `gap_margin 0.5`, `fallback_cps 15.0`, `low_score 0.6` (= `fleet_segment.align.GOOD`, pinned
+   by a test), `near_boundary 0.25`, `script_run_words 6`, `summary_before_line1 false`. Pass 2 reads the same file
+   and keys. The room's "Save T" writes only `<data>/review/pass2-config.json` (`{"snap_t": <seconds>}`), which
+   `listen.load_config` lays over the defaults. Both files are checked by `pass2rules.check_config`: an unknown key is
+   refused (package and data file), the package file needs every key, the data file may hold any subset. The room
+   writes only the keys in `pass2rules.TUNABLE = ("snap_t",)` (0 to 3 s). The package file is never written at run time.
 3. Names: when `<chapter>/names.json` is absent, nobody is shown, so every guarded name is refused. The names page
-   is pass 2's scope. This plan only reads `names.json` in the shape
-   `{"chapter", "speakers": [{"speaker", "forms": [..], "shown_at": {"scene", "order"} | null}]}`; pass 2's plan
-   adopts it or supersedes it (ADR 0055).
+   is pass 2's scope; the room only reads `names.json`, in pass 2's shape
+   `{"chapter", "speakers": [{"speaker", "box", "forms": [..], "shown_from": {"scene", "order"} | null}]}`. The names
+   the room says come only from `names.json`, never from the table (the game showed "Travelling Boy" where the table
+   says "Protagonist"): a line's `speaker` is what its box shows, the speaker's name from `shown_from` on, `box`
+   before it, and `null` without `names.json` or an entry for the table row's `speakerName`.
 4. Draft edits write `<scene>/pass2-draft.json` atomically (temp file + `os.replace`). Edits to `pass2.json` go
    to the corrections log as target `pass2` (value `{summary, lines: [{event, order, brief, full}]}`, `based_on` =
-   `canonical_sha(pass2.json)`, `producer` = its `model`; `confirm` when unchanged, else `set`). `pass2.json` is never
-   written. A correction made on another `pass2.json` is kept in the log but not shown (a note says so).
+   the SHA-256 of the `pass2.json` file's bytes (not canonical JSON), `producer` = its `model`; `confirm` when
+   unchanged, else `set`). `pass2.json` is never written. A correction made on another `pass2.json` is kept in the
+   log but not shown (a note says so).
+4a. `occurrence` is an input to the join, never computed inside it. A placed line's occurrence is 1 plus the number
+   of earlier lines of the same event with the same label among the lines the recording played (`lines.json`'s
+   matched lines), in table order (`pass2rules.occurrences`). Unplaced rows (unvoiced lines, untaken branches, any row
+   without a time) get no occurrence. Every line entry also carries `order` (table order), so the mod can fall back
+   to it. (Decided 2026-12-03 with the Metaphor session; pass 2 finds this contract.)
 5. A side-by-side panel (Draft | Pass 2) is built against `pass2.json` fixtures (the demo writes one). "Run pass 2
    again" is rendered disabled with the reason, verbatim: `Pass 2 is not built yet (ADR 0053); this runs it again once it is.`
 6. The script table is optional (`serve --table`). Without it, an unplaced line reads `(script table not loaded)`,
@@ -60,13 +73,18 @@ not built). Read all three before Task 1.
   `Cache-Control: no-store`); `POST /api/scene/{scene}/draft` with `{"action": "create"}` or
   `{"action": "save", "summary", "lines"}`; `POST /api/scene/{scene}/pass2` with
   `{"action": "save", "summary", "lines", "reason"?}`; `POST /api/speech-rate` with `{voice, rate_setting, samples}`;
-  `POST /api/pass2-config` with `{T}`; `GET /media/cue/{name}` (files of `serve --cues <dir>` only, by allow-list).
+  `POST /api/pass2-config` with `{snap_t}`; `GET /media/cue/{name}` (files of `serve --cues <dir>` only, by allow-list).
   Unknown body keys are refused with 400; an unknown scene is 404 on every scene route.
-- Files: `<scene>/pass2-draft.json` = the shape of `pass2.json` with `producer: "hand"` and `T`; allowed keys
-  `scene, kind, producer, T, flags, summary, lines, firstLineAt`; entry keys `event, order, label, occurrence,
-  shots, brief, full, at, gap`. `pass2.json` additionally allows `key, model, model_digest, prompt_version`.
+- Files: `<scene>/pass2-draft.json` = the shape of `pass2.json` with `producer: "hand"` and `snap_t` (the T it was
+  joined at); allowed keys `scene, kind, producer, snap_t, flags, summary, lines, firstLineAt`; entry keys `event,
+  order, label, occurrence, shots, brief, full, at, gap`. `pass2.json` additionally allows `key, model, model_digest,
+  prompt_version, names_sha256` (`producer` is allowed in both; pass 2 writes `"fleet-pass2"`).
   `<data>/review/speech-rate.json` = `{voice, rate_setting, chars_per_s, samples}` (`samples` is a count).
-- Flags: `{"flag": "join-low" | "gap-overflow", "reasons": [..]}`; reason texts are pinned by the golden cases.
+- Flags: `{"flag": "join-low" | "gap-overflow", "reasons": [..]}`. The golden files pin the flag kinds only; the
+  room's reason texts are pinned by room-only tests in `test_pass2rules.py`.
+- Text checks: `pass2rules.validate` returns `[{path, code, message}]` with pass 2's paths and codes (`schema`,
+  `missing`, `extra`, `duplicate`, `empty`, `cap`, `name`, `script-run`) and the room's sentences as `message`; the
+  golden files pin `(path, code)` only.
 - Speech sources (the cut rules act on these names): `reading`, `description`, `summary`, `gap`, `cue`.
 - `player-model.json`: `{"checked", "entries": {name: {value, decided, source, label, choices?}}}`; every entry
   cites a source; `decided: false` entries are the page's switches, their `value` the default.
@@ -105,7 +123,9 @@ not built). Read all three before Task 1.
 - Without the table, unplaced lines are the orders missing between the scene's placed ones, text unknown.
 - fleet-review's scene card holds appearances, not names, so the guarded names are the table's `speakerName`s of the
   chapter plus every speaker and form in `names.json`.
-- A hand draft may hold empty texts ("not written yet"); pass 2's output and its corrections may not.
+- A hand draft may hold empty texts ("not written yet"); pass 2's output and its corrections may not. This
+  (`allow_empty`) and the refusal to save without the script table (code `no-script`, path `$`) are room-only: no
+  golden file holds either.
 - The script-run check compares within each script line (a 6-word run never spans two lines).
 - Pacing "wait at boxes" applies to in-engine scenes; movies have no boxes and play as recorded.
 
@@ -117,7 +137,7 @@ not built). Read all three before Task 1.
 2. **All lines unplaced:** every table line is listed as unplaced, the draft gets only the summary group (all shots),
    no entry is scheduled. Test: Task 3 `test_a_scene_whose_lines_are_all_unplaced`.
 3. **A movie with zero gaps:** voices back to back give `gap: 0.0` (never negative), the brief is flagged, and its
-   spoken span is marked as over the next voice. Tests: Task 2 golden `movie: voices back to back leave a zero gap`;
+   spoken span is marked as over the next voice. Tests: Task 2 golden `join-movie-zero-gap.json`;
    Task 6 node test `zero gap: gap text runs over the next voice`.
 4. **A brief longer than its gap:** saving flags `gap-overflow` with the numbers; the strip draws the overrun; the
    entry says how long the brief needs. Tests: Task 3 `test_a_movie_draft_flags_a_brief_longer_than_its_gap`;
@@ -147,14 +167,14 @@ not built). Read all three before Task 1.
 | `review/src/fleet_review/app.py` | modify | `cues=`; the listen page, API and write routes |
 | `review/src/fleet_review/cli.py` | modify | `serve --cues` |
 | `review/src/fleet_review/pages.py` | modify | `listen_page`, the scene page's and chapter panel's links, assets |
-| `review/src/fleet_review/demo.py` | modify | tone track, shots, drafts, `pass2.json`, an unplaced line, speakers |
+| `review/src/fleet_review/demo.py` | modify | tone track, shots, drafts, `pass2.json`, an unplaced line, speakers, `d1/names.json` |
 | `review/src/fleet_review/static/pass2join.js` | create | the join in the browser (T slider) |
 | `review/src/fleet_review/static/listen-plan.js` | create | pure: schedule, estimates, F texts, settings text |
 | `review/src/fleet_review/static/listen.js` | create | runtime: speech queue and cuts, pacing, keys, gamepad, switches, log |
 | `review/src/fleet_review/static/listen-strip.js` | create | the overlap strip |
 | `review/src/fleet_review/static/listen-panel.js` | create | entries panel, side by side, T slider, speech rate, copy settings |
 | `review/src/fleet_review/static/chapter.js`, `review.css` | modify | panel link; room styles |
-| `review/tests/golden/join.json`, `validate.json` | create | the shared golden cases |
+| `review/tests/golden/pass2/join-*.json`, `validate-*.json` | create | the shared golden cases, one per file, in pass 2's shapes |
 | `review/tests/test_player_model.py`, `test_pass2rules.py`, `test_listen.py`, `test_js.py` | create | unit and route tests |
 | `review/tests/test_pages.py`, `test_cli.py`, `test_demo.py` | modify | page HTML, `--cues`, demo |
 | `review/tools/js-check.mjs` | create | Node checks of the JS rules |
@@ -415,232 +435,277 @@ EOF
 **Files:**
 - Create: `review/src/fleet_review/pass2-config.json`
 - Create: `review/src/fleet_review/pass2rules.py`
-- Create: `review/tests/golden/join.json`, `review/tests/golden/validate.json`
+- Create: `review/tests/golden/pass2/join-*.json` (7 files) and `review/tests/golden/pass2/validate-*.json` (15 files)
 - Create: `review/src/fleet_review/static/pass2join.js`
 - Create: `review/tools/js-check.mjs`
 - Test: `review/tests/test_pass2rules.py`, `review/tests/test_js.py`
 
 **Interfaces:**
-- Consumes: nothing.
+- Consumes: nothing. The golden files' shapes are pass 2's (`git show docs/pass2-plan:docs/superpowers/plans/2026-12-03-pass2.md`,
+  "Prerequisites"): pass 2's `worker/tests/test_pass2_golden.py` reads them with `Pass2Config(**case["config"])`.
+  - Join: `{config, kind, scene: {start, end}, lines: [{event, order, t, end, score, label, occurrence}],
+    shots: [{shot, start}], expect: {summary: [shot...], groups: [{key, shots, at, gap}], firstLineAt, flags:
+    [kind...]}}` (`at`, `gap` and `firstLineAt` are `null` for an in-engine scene; `flags` compared as a sorted set).
+  - Validation: `{config, groups: [key...], shown: {summary: [...], <key>: [...]}, guarded: [...], script: [line
+    text...], doc, expect: [{path, code}]}`; `doc` is pass 2's answer shape `{summary: {brief, full}, lines: [{key,
+    brief, full}]}`; `expect` compared as a sorted list.
+  - `config` holds only the keys a case changes (a subset of the config file's keys; `{}` for none).
 - Produces (Python, `fleet_review.pass2rules`):
-  - `TUNABLE = ("T",)`; `defaults() -> dict` (the config file); `key_of(event: str, order: int) -> str` (`"event:order"`)
+  - `CONFIG_KEYS` (the 11 keys, in file order); `TUNABLE = ("snap_t",)`; `check_config(doc, where: str, partial:
+    bool) -> dict` (raises `ValueError`: not an object, `unknown keys: ...`, `missing keys: ...` unless partial, a
+    wrong type); `defaults() -> dict` (the package file, every key); `key_of(event: str, order: int) -> str`
+    (`"event:order"`)
   - `merge_shots(rows: list[dict]) -> list[dict]`: manifest rows `{shot, piece, start}` (strings or numbers) →
     `[{"shot": int, "start": float}]` in shot order, each shot's first piece
+  - `occurrences(lines: list[dict]) -> list[dict]`: the played lines in table order, each copied with `occurrence`
+    (Global Constraints 4a; `None` when `label` is `None`)
   - `join(kind, scene_start, scene_end, lines, shots, cfg) -> dict`: `lines` = `[{event, order, t, end, score,
-    label}]` (`label` may be `None`; extra keys ignored), `shots` = `merge_shots` output, `cfg` has `T`, `low_score`,
-    `near_boundary_s`. Returns `{"summary": {"shots": [int]}, "lines": [{event, order, label, occurrence, shots,
-    (at, gap for movies)}], "flags": [..], ("firstLineAt" for a movie with lines)}`
+    label, occurrence}]` (`label` and `occurrence` may be `None`; `occurrence` is copied, never computed; extra keys
+    ignored), `shots` = `merge_shots` output, `cfg` has `snap_t`, `low_score`, `near_boundary`. Returns
+    `{"summary": {"shots": [int]}, "lines": [{event, order, label, occurrence, shots, (at, gap for movies)}],
+    "flags": [..], ("firstLineAt" for a movie with lines)}`
+  - `expect_of(result: dict) -> dict`: a join result in the golden `expect` shape
   - `overflows(brief: str, gap: float, cps: float, margin: float) -> bool`;
     `gap_flags(lines: list[dict], cps: float, margin: float) -> list[dict]`;
     `speech_cps(rate: dict | None, cfg: dict) -> float`
   - `guarded_names(table_speakers: list[str], names: list[dict] | None) -> list[str]`;
     `shown_names(names, scene_order: list[str], scene: str, first_order: int | None, keys: list[tuple[str, int]],
-    before_line1: bool) -> dict[str, list[str]]` (`{}` when `names` is `None`)
-  - `validate(texts, *, expected, caps, guarded, shown, script, run_words, allow_empty) -> list[str]`
-    (`texts` = `{"summary": {brief, full}, "lines": [{event, order, brief, full}]}`; `expected` = keys in order;
-    `script` = the scene's script lines or `None`; returns error sentences, `[]` when fine)
+    before_line1: bool) -> dict[str, list[str]]` (`{}` when `names` is `None`; reads `shown_from`)
+  - `texts_problem(texts) -> str | None` (the room's texts `{summary: {brief, full}, lines: [{event, order, brief,
+    full}]}`: a sentence when they are not that shape); `as_doc(texts) -> dict` (the same texts in pass 2's answer
+    shape, `lines: [{key, brief, full}]`)
+  - `validate(doc, groups, shown, guarded, script, cfg, *, allow_empty=False) -> list[dict]`: `[{path, code,
+    message}]`, `[]` when fine; `script` = the scene's script lines or `None` (then one room-only `no-script`
+    problem at `$`); `NO_SCRIPT` (its message)
 - Produces (JS, `globalThis.Pass2Join`): `join(kind, sceneStart, sceneEnd, lines, shots, cfg)` (same result),
-  `overflows(brief, gap, cps, margin)`, `keyOf(x)`, `chars(s)`.
+  `expectOf(result)`, `overflows(brief, gap, cps, margin)`, `keyOf(x)`, `chars(s)`.
 - Produces (tools): `review/tools/js-check.mjs` exporting `load(...files)` (runs static files in a `vm` context).
 
 - [ ] **Step 1: Write the golden cases**
 
-Create `review/tests/golden/join.json`:
+Pass 2's shapes (Interfaces above). Each file is one case, named for what it pins; times are source-video seconds;
+every id, label and time is invented. The file name (without `.json`) is the test id in both packages. JSON
+formatting is free; the keys and values below are exact.
+
+Create `review/tests/golden/pass2/join-evt-snap.json` (snap forward at T = 1.0 s; a weak anchor with a shot):
 
 ```json
 {
-  "about": "Pass 2's join (ADR 0053), pinned for fleet_review/pass2rules.py, static/pass2join.js and pass 2's own copy (ADR 0055). Times are source-video seconds.",
-  "cases": [
-    {
-      "name": "evt: snap forward with T = 1.0 s",
-      "kind": "evt", "scene_start": 12.0, "scene_end": 34.0,
-      "cfg": {"T": 1.0, "low_score": 0.6, "near_boundary_s": 0.25},
-      "lines": [
-        {"event": "demo_002", "order": 3, "t": 14.0, "end": 17.5, "score": 0.88, "label": "ilse"},
-        {"event": "demo_002", "order": 4, "t": 21.0, "end": 24.0, "score": 0.47, "label": "bram"},
-        {"event": "demo_002", "order": 5, "t": 28.0, "end": 31.5, "score": 0.93, "label": "ilse"}
-      ],
-      "shots": [{"shot": 1, "start": 12.0}, {"shot": 2, "start": 18.0}, {"shot": 3, "start": 26.5}],
-      "want": {
-        "summary": {"shots": [1]},
-        "lines": [
-          {"event": "demo_002", "order": 3, "label": "ilse", "occurrence": 1, "shots": [2]},
-          {"event": "demo_002", "order": 4, "label": "bram", "occurrence": 1, "shots": [3]}
-        ],
-        "flags": [{"flag": "join-low", "reasons": ["line demo_002:4 scores 0.47, under 0.6"]}]
-      }
-    },
-    {
-      "name": "evt: T = 2.0 s moves shots to the next line; a shot on a boundary is flagged",
-      "kind": "evt", "scene_start": 12.0, "scene_end": 34.0,
-      "cfg": {"T": 2.0, "low_score": 0.6, "near_boundary_s": 0.25},
-      "lines": [
-        {"event": "demo_002", "order": 3, "t": 14.0, "end": 17.5, "score": 0.88, "label": "ilse"},
-        {"event": "demo_002", "order": 4, "t": 21.0, "end": 24.0, "score": 0.47, "label": "bram"},
-        {"event": "demo_002", "order": 5, "t": 28.0, "end": 31.5, "score": 0.93, "label": "ilse"}
-      ],
-      "shots": [{"shot": 1, "start": 12.0}, {"shot": 2, "start": 18.0}, {"shot": 3, "start": 26.5}],
-      "want": {
-        "summary": {"shots": []},
-        "lines": [
-          {"event": "demo_002", "order": 3, "label": "ilse", "occurrence": 1, "shots": [1, 2]},
-          {"event": "demo_002", "order": 5, "label": "ilse", "occurrence": 2, "shots": [3]}
-        ],
-        "flags": [{"flag": "join-low", "reasons": ["shot 1 starts 0.00 s from line demo_002:3's boundary"]}]
-      }
-    },
-    {
-      "name": "movie: shots go to the line before the gap; at and gap from the scene's first frame",
-      "kind": "movie", "scene_start": 100.0, "scene_end": 112.0,
-      "cfg": {"T": 1.0, "low_score": 0.6, "near_boundary_s": 0.25},
-      "lines": [
-        {"event": "demo_001", "order": 1, "t": 103.0, "end": 106.2, "score": 0.91, "label": "ilse"},
-        {"event": "demo_001", "order": 2, "t": 107.5, "end": 110.0, "score": 0.84, "label": "bram"}
-      ],
-      "shots": [{"shot": 1, "start": 100.0}, {"shot": 2, "start": 104.0}, {"shot": 3, "start": 108.5}],
-      "want": {
-        "summary": {"shots": [1]},
-        "lines": [
-          {"event": "demo_001", "order": 1, "label": "ilse", "occurrence": 1, "shots": [2], "at": 6.2, "gap": 1.3},
-          {"event": "demo_001", "order": 2, "label": "bram", "occurrence": 1, "shots": [3], "at": 10.0, "gap": 2.0}
-        ],
-        "flags": [],
-        "firstLineAt": 3.0
-      }
-    },
-    {
-      "name": "movie: voices back to back leave a zero gap",
-      "kind": "movie", "scene_start": 0.0, "scene_end": 8.0,
-      "cfg": {"T": 1.0, "low_score": 0.6, "near_boundary_s": 0.25},
-      "lines": [
-        {"event": "demo_009", "order": 1, "t": 2.0, "end": 5.0, "score": 0.9, "label": "ilse"},
-        {"event": "demo_009", "order": 2, "t": 4.8, "end": 8.0, "score": 0.9, "label": "ilse"}
-      ],
-      "shots": [{"shot": 1, "start": 0.0}, {"shot": 2, "start": 3.0}, {"shot": 3, "start": 6.0}],
-      "want": {
-        "summary": {"shots": [1]},
-        "lines": [
-          {"event": "demo_009", "order": 1, "label": "ilse", "occurrence": 1, "shots": [2], "at": 5.0, "gap": 0.0},
-          {"event": "demo_009", "order": 2, "label": "ilse", "occurrence": 2, "shots": [3], "at": 8.0, "gap": 0.0}
-        ],
-        "flags": [],
-        "firstLineAt": 2.0
-      }
-    },
-    {
-      "name": "evt: no line of the scene was placed",
-      "kind": "evt", "scene_start": 50.0, "scene_end": 60.0,
-      "cfg": {"T": 1.0, "low_score": 0.6, "near_boundary_s": 0.25},
-      "lines": [],
-      "shots": [{"shot": 1, "start": 50.0}, {"shot": 2, "start": 55.0}],
-      "want": {"summary": {"shots": [1, 2]}, "lines": [], "flags": []}
-    },
-    {
-      "name": "evt: table order is not time order",
-      "kind": "evt", "scene_start": 9.0, "scene_end": 25.0,
-      "cfg": {"T": 1.0, "low_score": 0.6, "near_boundary_s": 0.25},
-      "lines": [
-        {"event": "demo_010", "order": 1, "t": 20.0, "end": 21.0, "score": 0.9, "label": "wren"},
-        {"event": "demo_010", "order": 2, "t": 10.0, "end": 11.0, "score": 0.9, "label": "wren"}
-      ],
-      "shots": [{"shot": 1, "start": 9.5}, {"shot": 2, "start": 19.5}],
-      "want": {
-        "summary": {"shots": []},
-        "lines": [
-          {"event": "demo_010", "order": 1, "label": "wren", "occurrence": 1, "shots": [2]},
-          {"event": "demo_010", "order": 2, "label": "wren", "occurrence": 2, "shots": [1]}
-        ],
-        "flags": []
-      }
-    },
-    {
-      "name": "evt: without the script table there are no labels",
-      "kind": "evt", "scene_start": 10.0, "scene_end": 20.0,
-      "cfg": {"T": 1.0, "low_score": 0.6, "near_boundary_s": 0.25},
-      "lines": [{"event": "demo_011", "order": 1, "t": 12.0, "end": 13.0, "score": 0.9, "label": null}],
-      "shots": [{"shot": 1, "start": 10.0}, {"shot": 2, "start": 12.9}],
-      "want": {
-        "summary": {"shots": [1]},
-        "lines": [{"event": "demo_011", "order": 1, "label": null, "occurrence": null, "shots": [2]}],
-        "flags": []
-      }
-    }
-  ]
+  "config": {"snap_t": 1.0},
+  "kind": "evt",
+  "scene": {"start": 12.0, "end": 34.0},
+  "lines": [
+    {"event": "demo_002", "order": 3, "t": 14.0, "end": 17.5, "score": 0.88, "label": "ilse", "occurrence": 1},
+    {"event": "demo_002", "order": 4, "t": 21.0, "end": 24.0, "score": 0.47, "label": "bram", "occurrence": 1},
+    {"event": "demo_002", "order": 5, "t": 28.0, "end": 31.5, "score": 0.93, "label": "ilse", "occurrence": 2}
+  ],
+  "shots": [{"shot": 1, "start": 12.0}, {"shot": 2, "start": 18.0}, {"shot": 3, "start": 26.5}],
+  "expect": {
+    "summary": [1],
+    "groups": [
+      {"key": "demo_002:3", "shots": [2], "at": null, "gap": null},
+      {"key": "demo_002:4", "shots": [3], "at": null, "gap": null}
+    ],
+    "firstLineAt": null,
+    "flags": ["join-low"]
+  }
 }
 ```
 
-Create `review/tests/golden/validate.json` (each case copies `texts`, applies `set` — `[path, value]` pairs, a path
-being keys and list indexes — and overrides `context` keys):
+Create `review/tests/golden/pass2/join-evt-snap-t2.json` (T = 2.0 s moves shots to the next line; a shot on a
+boundary is flagged):
 
 ```json
 {
-  "about": "Pass 2's text checks (ADR 0053), pinned for fleet_review/pass2rules.py and pass 2's own copy (ADR 0055).",
-  "context": {
-    "expected": ["demo_002:3", "demo_002:4"],
-    "caps": {"summary_brief": 120, "summary_full": 400, "line_brief": 120, "line_full": 200},
-    "guarded": ["Bram", "Ilse"],
-    "shown": {"summary": [], "demo_002:3": ["Ilse"], "demo_002:4": ["Ilse"]},
-    "script": ["Morning came late to the square.", "Someone left the clock tower open."],
-    "run_words": 6,
-    "allow_empty": false
-  },
-  "texts": {
+  "config": {"snap_t": 2.0},
+  "kind": "evt",
+  "scene": {"start": 12.0, "end": 34.0},
+  "lines": [
+    {"event": "demo_002", "order": 3, "t": 14.0, "end": 17.5, "score": 0.88, "label": "ilse", "occurrence": 1},
+    {"event": "demo_002", "order": 4, "t": 21.0, "end": 24.0, "score": 0.47, "label": "bram", "occurrence": 1},
+    {"event": "demo_002", "order": 5, "t": 28.0, "end": 31.5, "score": 0.93, "label": "ilse", "occurrence": 2}
+  ],
+  "shots": [{"shot": 1, "start": 12.0}, {"shot": 2, "start": 18.0}, {"shot": 3, "start": 26.5}],
+  "expect": {
+    "summary": [],
+    "groups": [
+      {"key": "demo_002:3", "shots": [1, 2], "at": null, "gap": null},
+      {"key": "demo_002:5", "shots": [3], "at": null, "gap": null}
+    ],
+    "firstLineAt": null,
+    "flags": ["join-low"]
+  }
+}
+```
+
+Create `review/tests/golden/pass2/join-movie.json` (a shot goes to the line before the gap; `at` and `gap` from the
+scene's first frame):
+
+```json
+{
+  "config": {},
+  "kind": "movie",
+  "scene": {"start": 100.0, "end": 112.0},
+  "lines": [
+    {"event": "demo_001", "order": 1, "t": 103.0, "end": 106.2, "score": 0.91, "label": "ilse", "occurrence": 1},
+    {"event": "demo_001", "order": 2, "t": 107.5, "end": 110.0, "score": 0.84, "label": "bram", "occurrence": 1}
+  ],
+  "shots": [{"shot": 1, "start": 100.0}, {"shot": 2, "start": 104.0}, {"shot": 3, "start": 108.5}],
+  "expect": {
+    "summary": [1],
+    "groups": [
+      {"key": "demo_001:1", "shots": [2], "at": 6.2, "gap": 1.3},
+      {"key": "demo_001:2", "shots": [3], "at": 10.0, "gap": 2.0}
+    ],
+    "firstLineAt": 3.0,
+    "flags": []
+  }
+}
+```
+
+Create `review/tests/golden/pass2/join-movie-zero-gap.json` (voices back to back leave a zero gap, never a negative
+one):
+
+```json
+{
+  "config": {},
+  "kind": "movie",
+  "scene": {"start": 0.0, "end": 8.0},
+  "lines": [
+    {"event": "demo_009", "order": 1, "t": 2.0, "end": 5.0, "score": 0.9, "label": "ilse", "occurrence": 1},
+    {"event": "demo_009", "order": 2, "t": 4.8, "end": 8.0, "score": 0.9, "label": "ilse", "occurrence": 2}
+  ],
+  "shots": [{"shot": 1, "start": 0.0}, {"shot": 2, "start": 3.0}, {"shot": 3, "start": 6.0}],
+  "expect": {
+    "summary": [1],
+    "groups": [
+      {"key": "demo_009:1", "shots": [2], "at": 5.0, "gap": 0.0},
+      {"key": "demo_009:2", "shots": [3], "at": 8.0, "gap": 0.0}
+    ],
+    "firstLineAt": 2.0,
+    "flags": []
+  }
+}
+```
+
+Create `review/tests/golden/pass2/join-evt-no-lines.json` (no line of the scene was placed: every shot is the
+summary's):
+
+```json
+{
+  "config": {},
+  "kind": "evt",
+  "scene": {"start": 50.0, "end": 60.0},
+  "lines": [],
+  "shots": [{"shot": 1, "start": 50.0}, {"shot": 2, "start": 55.0}],
+  "expect": {"summary": [1, 2], "groups": [], "firstLineAt": null, "flags": []}
+}
+```
+
+Create `review/tests/golden/pass2/join-evt-table-order.json` (table order is not time order; the room assigns by
+time):
+
+```json
+{
+  "config": {},
+  "kind": "evt",
+  "scene": {"start": 9.0, "end": 25.0},
+  "lines": [
+    {"event": "demo_010", "order": 1, "t": 20.0, "end": 21.0, "score": 0.9, "label": "wren", "occurrence": 1},
+    {"event": "demo_010", "order": 2, "t": 10.0, "end": 11.0, "score": 0.9, "label": "wren", "occurrence": 2}
+  ],
+  "shots": [{"shot": 1, "start": 9.5}, {"shot": 2, "start": 19.5}],
+  "expect": {
+    "summary": [],
+    "groups": [
+      {"key": "demo_010:1", "shots": [2], "at": null, "gap": null},
+      {"key": "demo_010:2", "shots": [1], "at": null, "gap": null}
+    ],
+    "firstLineAt": null,
+    "flags": []
+  }
+}
+```
+
+Create `review/tests/golden/pass2/join-evt-no-labels.json` (without the script table there are no labels, so no
+occurrence either):
+
+```json
+{
+  "config": {},
+  "kind": "evt",
+  "scene": {"start": 10.0, "end": 20.0},
+  "lines": [
+    {"event": "demo_011", "order": 1, "t": 12.0, "end": 13.0, "score": 0.9, "label": null, "occurrence": null}
+  ],
+  "shots": [{"shot": 1, "start": 10.0}, {"shot": 2, "start": 12.9}],
+  "expect": {
+    "summary": [1],
+    "groups": [{"key": "demo_011:1", "shots": [2], "at": null, "gap": null}],
+    "firstLineAt": null,
+    "flags": []
+  }
+}
+```
+
+Create `review/tests/golden/pass2/validate-valid.json` (the base every other validation file starts from):
+
+```json
+{
+  "config": {},
+  "groups": ["demo_002:3", "demo_002:4"],
+  "shown": {"summary": [], "demo_002:3": ["Ilse"], "demo_002:4": ["Ilse"]},
+  "guarded": ["Bram", "Ilse"],
+  "script": ["Morning came late to the square.", "Someone left the clock tower open."],
+  "doc": {
     "summary": {
       "brief": "A courier waits in a square of colour bars.",
       "full": "Morning light over a test-pattern square; a courier in a red scarf waits by a clock tower whose face shows colour bars."
     },
     "lines": [
-      {"event": "demo_002", "order": 3, "brief": "The courier sets a satchel down.", "full": "The courier sets a satchel on the cobbles and looks up at the clock."},
-      {"event": "demo_002", "order": 4, "brief": "Bars of colour fill the clock face.", "full": "The clock face fills with bars of colour, and its hands stop."}
+      {"key": "demo_002:3", "brief": "The courier sets a satchel down.", "full": "The courier sets a satchel on the cobbles and looks up at the clock."},
+      {"key": "demo_002:4", "brief": "Bars of colour fill the clock face.", "full": "The clock face fills with bars of colour, and its hands stop."}
     ]
   },
-  "cases": [
-    {"name": "valid", "set": [], "want": []},
-    {"name": "missing and unexpected entries", "set": [[["lines", 1, "order"], 5]],
-     "want": ["missing entries: demo_002:4", "unexpected entries: demo_002:5"]},
-    {"name": "an entry given twice", "set": [[["lines", 1, "order"], 3]],
-     "want": ["entries given twice: demo_002:3", "missing entries: demo_002:4"]},
-    {"name": "an unknown field in a line entry", "set": [[["lines", 0, "colour"], "red"]],
-     "want": ["a line entry is {event, order, brief, full}; unknown: colour"]},
-    {"name": "an unknown field in the texts", "set": [[["notes"], "x"]],
-     "want": ["the texts are {summary, lines}"]},
-    {"name": "over its cap", "set": [[["summary", "brief"], "Twelve chars"]],
-     "context": {"caps": {"summary_brief": 10, "summary_full": 400, "line_brief": 120, "line_full": 200}},
-     "want": ["summary brief is 12 characters; the cap is 10"]},
-    {"name": "an empty text from pass 2", "set": [[["lines", 1, "full"], ""]],
-     "want": ["line demo_002:4 full is empty"]},
-    {"name": "an empty text in a hand draft", "set": [[["lines", 1, "full"], ""]],
-     "context": {"allow_empty": true}, "want": []},
-    {"name": "a text of spaces is empty", "set": [[["summary", "full"], "   "]],
-     "want": ["summary full is empty"]},
-    {"name": "a name the game has not shown", "set": [[["summary", "brief"], "Ilse waits by the clock."]],
-     "want": ["summary brief names Ilse, whom the game has not shown yet"]},
-    {"name": "a shown name, and a name inside another word", "set": [[["lines", 0, "brief"], "Ilse passes the Bramble Inn."]],
-     "want": []},
-    {"name": "a name in capitals", "set": [[["lines", 1, "full"], "BRAM turns away."]],
-     "want": ["line demo_002:4 full names Bram, whom the game has not shown yet"]},
-    {"name": "no names file: every name is guarded", "set": [[["lines", 0, "brief"], "Ilse passes the gate."]],
-     "context": {"shown": {}}, "want": ["line demo_002:3 brief names Ilse, whom the game has not shown yet"]},
-    {"name": "six words of the script in a row", "set": [[["lines", 0, "full"], "Morning came late to the square, again."]],
-     "want": ["line demo_002:3 full repeats 6 or more words of the script in a row"]},
-    {"name": "five words of the script are fine", "set": [[["lines", 0, "full"], "It came late to the square."]],
-     "want": []},
-    {"name": "punctuation and case do not hide a run", "set": [[["lines", 1, "brief"], "Someone, left the clock tower OPEN."]],
-     "want": ["line demo_002:4 brief repeats 6 or more words of the script in a row"]},
-    {"name": "no script table", "set": [], "context": {"script": null},
-     "want": ["the script-run check needs the script table: start fleet-review with --table"]}
-  ]
+  "expect": []
 }
 ```
+
+Create each file below as a copy of `validate-valid.json` with exactly the one change listed (a JSON path into the
+file, then the new value) and the `expect` listed. No case uses an apostrophe or a script run across two script lines:
+the two copies' word splits differ there (ADR 0055 records it), and a golden file pins only what both must agree on.
+
+| File | Change | `expect` |
+|---|---|---|
+| `validate-missing-and-extra.json` | `doc.lines[1].key` = `"demo_002:5"` | `[{"path": "$.lines[1]", "code": "extra"}, {"path": "$.lines[key=demo_002:4]", "code": "missing"}]` |
+| `validate-duplicate.json` | `doc.lines[1].key` = `"demo_002:3"` | `[{"path": "$.lines[1]", "code": "duplicate"}, {"path": "$.lines[key=demo_002:4]", "code": "missing"}]` |
+| `validate-unknown-line-field.json` | `doc.lines[0].colour` = `"red"` (added) | `[{"path": "$", "code": "schema"}]` |
+| `validate-unknown-top-field.json` | `doc.notes` = `"x"` (added) | `[{"path": "$", "code": "schema"}]` |
+| `validate-over-cap.json` | `config` = `{"summary_brief_cap": 10}`; `doc.summary.brief` = `"Twelve chars"` | `[{"path": "$.summary.brief", "code": "cap"}]` |
+| `validate-empty.json` | `doc.lines[1].full` = `""` | `[{"path": "$.lines[1].full", "code": "empty"}]` |
+| `validate-spaces-are-empty.json` | `doc.summary.full` = `"   "` | `[{"path": "$.summary.full", "code": "empty"}]` |
+| `validate-unshown-name.json` | `doc.summary.brief` = `"Ilse waits by the clock."` | `[{"path": "$.summary.brief", "code": "name"}]` |
+| `validate-shown-name-and-name-in-a-word.json` | `doc.lines[0].brief` = `"Ilse passes the Bramble Inn."` | `[]` |
+| `validate-name-in-capitals.json` | `doc.lines[1].full` = `"BRAM turns away."` | `[{"path": "$.lines[1].full", "code": "name"}]` |
+| `validate-no-names-file.json` | `shown` = `{}`; `doc.lines[0].brief` = `"Ilse passes the gate."` | `[{"path": "$.lines[0].brief", "code": "name"}]` |
+| `validate-script-run.json` | `doc.lines[0].full` = `"Morning came late to the square, again."` | `[{"path": "$.lines[0].full", "code": "script-run"}]` |
+| `validate-five-script-words.json` | `doc.lines[0].full` = `"It came late to the square."` | `[]` |
+| `validate-punctuation-and-case.json` | `doc.lines[1].brief` = `"Someone, left the clock tower OPEN."` | `[{"path": "$.lines[1].brief", "code": "script-run"}]` |
+
+The room-only cases (an empty text in a hand draft, no script table, the sentences) are unit tests in Step 2, not
+golden files: pass 2 has no hand drafts and always has the script.
 
 - [ ] **Step 2: Write the failing tests**
 
 Create `review/tests/test_pass2rules.py`:
 
 ```python
-"""Pass 2's code-side rules (ADR 0053, 0055), pinned to the golden cases pass 2 will share."""
+"""Pass 2's code-side rules (ADR 0053, 0055), pinned to the golden files pass 2 will share.
 
-import copy
+The golden files (review/tests/golden/pass2/) are in pass 2's shapes and pin what both copies must agree on: the
+join's groups and flag kinds, the validation's paths and codes. The room's own words (flag reasons, messages) and its
+room-only rules (empty hand-draft texts, no script table) are pinned by the unit tests further down."""
+
 import json
 import re
 from pathlib import Path
@@ -648,57 +713,82 @@ from pathlib import Path
 import pytest
 from fleet_review import pass2rules
 
-GOLDEN = Path(__file__).parent / "golden"
+GOLDEN = Path(__file__).parent / "golden" / "pass2"
+JOIN = sorted(GOLDEN.glob("join-*.json"))
+VALIDATE = sorted(GOLDEN.glob("validate-*.json"))
 
 
-def cases(name: str) -> dict:
-    return json.loads((GOLDEN / name).read_text(encoding="utf-8"))
+def case_of(path: Path) -> tuple[dict, dict]:
+    """A golden case and the config it runs with: the defaults with the case's keys laid over them."""
+    case = json.loads(path.read_text(encoding="utf-8"))
+    over = pass2rules.check_config(case["config"], path.name, partial=True)
+    return case, {**pass2rules.defaults(), **over}
 
 
-def apply(texts: dict, sets: list) -> dict:
-    out = copy.deepcopy(texts)
-    for path, value in sets:
-        target = out
-        for p in path[:-1]:
-            target = target[p]
-        target[path[-1]] = value
-    return out
+def test_the_golden_files_are_there():
+    assert len(JOIN) == 7 and len(VALIDATE) == 15
 
 
-@pytest.mark.parametrize("case", cases("join.json")["cases"], ids=lambda c: c["name"])
-def test_join_matches_the_golden_cases(case):
+@pytest.mark.parametrize("path", JOIN, ids=lambda p: p.stem)
+def test_join_matches_the_golden_file(path):
+    case, cfg = case_of(path)
     got = pass2rules.join(
         case["kind"],
-        case["scene_start"],
-        case["scene_end"],
+        case["scene"]["start"],
+        case["scene"]["end"],
         case["lines"],
         case["shots"],
-        case["cfg"],
+        cfg,
     )
-    assert got == case["want"]
+    want = case["expect"]
+    assert pass2rules.expect_of(got) == {**want, "flags": sorted(want["flags"])}
 
 
-VALIDATE = cases("validate.json")
-
-
-@pytest.mark.parametrize("case", VALIDATE["cases"], ids=lambda c: c["name"])
-def test_validate_matches_the_golden_cases(case):
-    ctx = {**VALIDATE["context"], **case.get("context", {})}
-    got = pass2rules.validate(apply(VALIDATE["texts"], case["set"]), **ctx)
-    assert got == case["want"]
+@pytest.mark.parametrize("path", VALIDATE, ids=lambda p: p.stem)
+def test_validation_matches_the_golden_file(path):
+    case, cfg = case_of(path)
+    got = pass2rules.validate(
+        case["doc"], case["groups"], case["shown"], case["guarded"], case["script"], cfg
+    )
+    assert sorted((p["path"], p["code"]) for p in got) == sorted(
+        (x["path"], x["code"]) for x in case["expect"]
+    )
 
 
 def test_config_defaults_are_the_spec_values():
     assert pass2rules.defaults() == {
-        "caps": {"summary_brief": 120, "summary_full": 400, "line_brief": 120, "line_full": 200},
-        "T": 1.0,
-        "gap_margin_s": 0.5,
+        "snap_t": 1.0,
+        "summary_brief_cap": 120,
+        "summary_full_cap": 400,
+        "line_brief_cap": 120,
+        "line_full_cap": 200,
+        "gap_margin": 0.5,
         "fallback_cps": 15.0,
         "low_score": 0.6,
-        "near_boundary_s": 0.25,
+        "near_boundary": 0.25,
         "script_run_words": 6,
         "summary_before_line1": False,
     }
+    assert tuple(pass2rules.defaults()) == pass2rules.CONFIG_KEYS
+
+
+def test_check_config_refuses_unknown_keys_and_wants_every_key_in_the_package_file():
+    with pytest.raises(ValueError, match="unknown keys: T"):
+        pass2rules.check_config({"T": 1.0}, "x.json", partial=True)
+    whole = pass2rules.defaults()
+    del whole["gap_margin"]
+    with pytest.raises(ValueError, match="missing keys: gap_margin"):
+        pass2rules.check_config(whole, "x.json", partial=False)
+    assert pass2rules.check_config({"snap_t": 2}, "x.json", partial=True) == {"snap_t": 2}
+
+
+@pytest.mark.parametrize(
+    "doc",
+    [[], {"snap_t": True}, {"snap_t": "1"}, {"low_score": -1}, {"summary_before_line1": 1}],
+)
+def test_check_config_refuses_a_wrong_type(doc):
+    with pytest.raises(ValueError):
+        pass2rules.check_config(doc, "x.json", partial=True)
 
 
 def test_low_score_is_the_segmenters_good_threshold():
@@ -754,11 +844,118 @@ def test_speech_cps_falls_back_to_the_provisional_rate(rate, want):
     assert pass2rules.speech_cps(rate, pass2rules.defaults()) == want
 
 
+EVT = [
+    {"event": "demo_002", "order": 3, "t": 14.0, "end": 17.5, "score": 0.88, "label": "ilse", "occurrence": 1},
+    {"event": "demo_002", "order": 4, "t": 21.0, "end": 24.0, "score": 0.47, "label": "bram", "occurrence": 1},
+    {"event": "demo_002", "order": 5, "t": 28.0, "end": 31.5, "score": 0.93, "label": "ilse", "occurrence": 2},
+]  # fmt: skip
+EVT_SHOTS = [{"shot": 1, "start": 12.0}, {"shot": 2, "start": 18.0}, {"shot": 3, "start": 26.5}]
+
+
+@pytest.mark.parametrize(
+    "snap_t, reasons",
+    [
+        (1.0, ["line demo_002:4 scores 0.47, under 0.6"]),
+        (2.0, ["shot 1 starts 0.00 s from line demo_002:3's boundary"]),
+    ],
+)
+def test_join_low_reasons_name_the_line_and_the_numbers(snap_t, reasons):
+    cfg = {**pass2rules.defaults(), "snap_t": snap_t}
+    got = pass2rules.join("evt", 12.0, 34.0, EVT, EVT_SHOTS, cfg)
+    assert got["flags"] == [{"flag": "join-low", "reasons": reasons}]
+
+
+def test_join_copies_occurrence_and_never_counts_it():
+    lines = [dict(x, occurrence=7) for x in EVT]
+    got = pass2rules.join("evt", 12.0, 34.0, lines, EVT_SHOTS, pass2rules.defaults())
+    assert [(g["order"], g["label"], g["occurrence"]) for g in got["lines"]] == [
+        (3, "ilse", 7),
+        (4, "bram", 7),
+    ]
+
+
+def test_occurrences_count_earlier_played_lines_of_the_event_with_the_label():
+    lines = [
+        {"event": "e1", "order": 5, "label": "tam"},
+        {"event": "e1", "order": 1, "label": "tam"},
+        {"event": "e1", "order": 3, "label": "wren"},
+        {"event": "e2", "order": 1, "label": "tam"},
+        {"event": "e1", "order": 7, "label": None},
+    ]
+    got = pass2rules.occurrences(lines)
+    # orders 2, 4 and 6 may be tam's too: rows the recording did not play never count
+    assert [(x["event"], x["order"], x["occurrence"]) for x in got] == [
+        ("e1", 1, 1),
+        ("e1", 3, 1),
+        ("e1", 5, 2),
+        ("e1", 7, None),
+        ("e2", 1, 1),
+    ]
+
+
+TEXTS = {
+    "summary": {"brief": "A grey yard.", "full": "A grey yard at dusk."},
+    "lines": [{"event": "e1", "order": 3, "brief": "A cart.", "full": "A cart rolls in."}],
+}
+
+
+def test_the_rooms_texts_become_pass2s_answer_shape():
+    assert pass2rules.texts_problem(TEXTS) is None
+    assert pass2rules.as_doc(TEXTS) == {
+        "summary": {"brief": "A grey yard.", "full": "A grey yard at dusk."},
+        "lines": [{"key": "e1:3", "brief": "A cart.", "full": "A cart rolls in."}],
+    }
+
+
+@pytest.mark.parametrize(
+    "texts, sentence",
+    [
+        ({**TEXTS, "notes": "x"}, "the texts are {summary, lines}"),
+        (
+            {**TEXTS, "lines": [{**TEXTS["lines"][0], "colour": "red"}]},
+            "a line entry is {event, order, brief, full}; unknown: colour",
+        ),
+        ({**TEXTS, "summary": {"brief": "x"}}, "summary is {brief, full}, both text"),
+    ],
+)
+def test_texts_problem_says_what_shape_the_room_sends(texts, sentence):
+    assert pass2rules.texts_problem(texts) == sentence
+
+
+def test_validate_messages_are_the_rooms_sentences():
+    doc = {"summary": {"brief": "x" * 121, "full": "Ilse waits."}, "lines": []}
+    got = pass2rules.validate(doc, ["e1:3"], {}, ["Ilse"], [], pass2rules.defaults())
+    assert [(p["code"], p["message"]) for p in got] == [
+        ("missing", "missing entry: e1:3"),
+        ("cap", "summary brief is 121 characters; the cap is 120"),
+        ("name", "summary full names Ilse, whom the game has not shown yet"),
+    ]
+
+
+def test_a_hand_draft_may_keep_a_text_empty():
+    doc = pass2rules.as_doc({**TEXTS, "lines": [{**TEXTS["lines"][0], "full": ""}]})
+    cfg = pass2rules.defaults()
+    assert pass2rules.validate(doc, ["e1:3"], {}, [], [], cfg, allow_empty=True) == []
+    assert [p["path"] for p in pass2rules.validate(doc, ["e1:3"], {}, [], [], cfg)] == [
+        "$.lines[0].full"
+    ]
+
+
+def test_without_the_script_table_saving_is_refused_with_the_reason():
+    doc = pass2rules.as_doc(TEXTS)
+    got = pass2rules.validate(doc, ["e1:3"], {}, [], None, pass2rules.defaults())
+    assert got == [{"path": "$", "code": "no-script", "message": pass2rules.NO_SCRIPT}]
+    assert pass2rules.NO_SCRIPT == (
+        "the script-run check needs the script table: start fleet-review with --table"
+    )
+
+
 NAMES = [
-    {"speaker": "Ilse", "forms": ["the archivist"], "shown_at": {"scene": "d1-s001", "order": 1}},
-    {"speaker": "Bram", "forms": [], "shown_at": {"scene": "d1-s002", "order": 4}},
-    {"speaker": "Wren", "forms": [], "shown_at": None},
-]
+    {"speaker": "Ilse", "box": "???", "forms": ["the archivist"],
+     "shown_from": {"scene": "d1-s001", "order": 1}},
+    {"speaker": "Bram", "box": "Courier", "forms": [], "shown_from": {"scene": "d1-s002", "order": 4}},
+    {"speaker": "Wren", "box": "???", "forms": [], "shown_from": None},
+]  # fmt: skip
 ORDER = ["d1-s001", "d1-s002", "d1-s003"]
 
 
@@ -773,7 +970,14 @@ def test_shown_names_carry_across_scenes_and_stop_at_the_anchor():
 
 
 def test_summary_before_line1_leaves_out_a_name_first_shown_on_line_1():
-    names = [{"speaker": "Bram", "forms": [], "shown_at": {"scene": "d1-s002", "order": 3}}]
+    names = [
+        {
+            "speaker": "Bram",
+            "box": "???",
+            "forms": [],
+            "shown_from": {"scene": "d1-s002", "order": 3},
+        }
+    ]
     after = pass2rules.shown_names(names, ORDER, "d1-s002", 3, [], before_line1=False)
     before = pass2rules.shown_names(names, ORDER, "d1-s002", 3, [], before_line1=True)
     assert after["summary"] == ["Bram"] and before["summary"] == []
@@ -813,11 +1017,11 @@ def test_js_rules_pass_their_golden_and_unit_checks():
 Create `review/tools/js-check.mjs`:
 
 ```js
-// The browser-side rules in Node (ADR 0055): pass2join.js against the golden cases fleet_review/pass2rules.py and
+// The browser-side rules in Node (ADR 0055): pass2join.js against the golden files fleet_review/pass2rules.py and
 // pass 2 share, and listen-plan.js's unit checks. No npm packages.
 //   node review/tools/js-check.mjs        (Node 22+; review/tests/test_js.py runs it under pytest)
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
@@ -825,7 +1029,9 @@ import vm from "node:vm";
 
 const REVIEW = join(dirname(fileURLToPath(import.meta.url)), "..");
 const STATIC = join(REVIEW, "src", "fleet_review", "static");
-const GOLDEN = join(REVIEW, "tests", "golden");
+const GOLDEN = join(REVIEW, "tests", "golden", "pass2");
+const DEFAULTS = JSON.parse(readFileSync(join(REVIEW, "src", "fleet_review", "pass2-config.json"), "utf8"));
+const JOIN_FILES = readdirSync(GOLDEN).filter(f => /^join-.*\.json$/.test(f)).sort();
 
 // Each static file is a classic script that sets a global; run them in a fresh context, as a page would.
 export function load(...files) {
@@ -836,10 +1042,20 @@ export function load(...files) {
 const plain = x => JSON.parse(JSON.stringify(x)); // objects from the vm's realm, compared as data
 
 const { Pass2Join } = load("pass2join.js");
-for (const c of JSON.parse(readFileSync(join(GOLDEN, "join.json"), "utf8")).cases)
-  test(`join: ${c.name}`, () => {
-    assert.deepStrictEqual(plain(Pass2Join.join(c.kind, c.scene_start, c.scene_end, c.lines, c.shots, c.cfg)), c.want);
+test("the join golden files are there", () => assert.equal(JOIN_FILES.length, 7));
+for (const f of JOIN_FILES) {
+  const c = JSON.parse(readFileSync(join(GOLDEN, f), "utf8"));
+  test(`join: ${f}`, () => {
+    const got = Pass2Join.join(c.kind, c.scene.start, c.scene.end, c.lines, c.shots, { ...DEFAULTS, ...c.config });
+    assert.deepStrictEqual(plain(Pass2Join.expectOf(got)), { ...c.expect, flags: [...c.expect.flags].sort() });
   });
+}
+
+test("join copies occurrence and never counts it", () => {
+  const lines = [{ event: "e1", order: 1, t: 2, end: 3, score: 0.9, label: "tam", occurrence: 7 }];
+  const got = plain(Pass2Join.join("evt", 0, 10, lines, [{ shot: 1, start: 2 }], DEFAULTS));
+  assert.equal(got.lines[0].occurrence, 7);
+});
 
 test("overflows: characters over the speech rate against the gap less its margin", () => {
   assert.equal(Pass2Join.overflows("x".repeat(15), 1.5, 15, 0.5), false); // 1.0 s in 1.0 s
@@ -860,12 +1076,15 @@ Create `review/src/fleet_review/pass2-config.json`:
 
 ```json
 {
-  "caps": {"summary_brief": 120, "summary_full": 400, "line_brief": 120, "line_full": 200},
-  "T": 1.0,
-  "gap_margin_s": 0.5,
+  "snap_t": 1.0,
+  "summary_brief_cap": 120,
+  "summary_full_cap": 400,
+  "line_brief_cap": 120,
+  "line_full_cap": 200,
+  "gap_margin": 0.5,
   "fallback_cps": 15.0,
   "low_score": 0.6,
-  "near_boundary_s": 0.25,
+  "near_boundary": 0.25,
   "script_run_words": 6,
   "summary_before_line1": false
 }
@@ -877,9 +1096,10 @@ Create `review/src/fleet_review/pass2rules.py`:
 """Pass 2's code-side rules (ADR 0053), shared with the listening room (ADR 0054, 0055).
 
 Pure functions over plain data: the join (shots to lines), the gap check, the names and the text checks. Pass 2 runs
-in the worker package, which cannot import fleet-review: it keeps its own copy of these rules and pins it to the same
-golden cases (review/tests/golden/join.json and validate.json). The provisional numbers live in pass2-config.json
-beside this file and pass 2 reads the same values; a T tuned in the room goes to <data>/review/pass2-config.json.
+in the worker package, which cannot import fleet-review: it keeps its own copy of these rules, and both copies are
+pinned to the same golden files (review/tests/golden/pass2/join-*.json and validate-*.json, in pass 2's shapes), the
+only link between them. The provisional numbers live in pass2-config.json beside this file; pass 2 reads the same file
+and keys. A T tuned in the room goes to <data>/review/pass2-config.json as snap_t.
 """
 
 import json
@@ -887,13 +1107,40 @@ import math
 import re
 from importlib import resources
 
-TUNABLE = ("T",)  # the values the room may write to <data>/review/pass2-config.json
-LINE_FIELDS = ("event", "order", "brief", "full")
+CONFIG_KEYS = (
+    "snap_t", "summary_brief_cap", "summary_full_cap", "line_brief_cap", "line_full_cap", "gap_margin",
+    "fallback_cps", "low_score", "near_boundary", "script_run_words", "summary_before_line1",
+)  # fmt: skip
+TUNABLE = ("snap_t",)  # the values the room may write to <data>/review/pass2-config.json
+LINE_FIELDS = ("event", "order", "brief", "full")  # a line entry of the room's texts
+NO_SCRIPT = "the script-run check needs the script table: start fleet-review with --table"
+SCHEMA = "the texts are not {summary: {brief, full}, lines: [{key, brief, full}]}"
+
+
+def check_config(doc, where: str, partial: bool) -> dict:
+    """A pass 2 config object, as pass 2's load_config checks it: only CONFIG_KEYS (a typo must not fall back to a
+    default silently), every key unless partial (the data folder's file may hold a subset), numbers of 0 or more,
+    and summary_before_line1 true or false."""
+    if not isinstance(doc, dict):
+        raise ValueError(f"{where} is not a JSON object")
+    extra = sorted(set(doc) - set(CONFIG_KEYS))
+    if extra:
+        raise ValueError(f"{where} has unknown keys: {', '.join(extra)}")
+    missing = [k for k in CONFIG_KEYS if k not in doc]
+    if missing and not partial:
+        raise ValueError(f"{where} has missing keys: {', '.join(missing)}")
+    for k, v in doc.items():
+        if k == "summary_before_line1":
+            if not isinstance(v, bool):
+                raise ValueError(f"{where}: {k} must be true or false")
+        elif isinstance(v, bool) or not isinstance(v, int | float) or not math.isfinite(v) or v < 0:
+            raise ValueError(f"{where}: {k} must be a number of 0 or more")
+    return doc
 
 
 def defaults() -> dict:
     raw = resources.files("fleet_review").joinpath("pass2-config.json").read_text(encoding="utf-8")
-    return json.loads(raw)
+    return check_config(json.loads(raw), "pass2-config.json", partial=False)
 
 
 def key_of(event: str, order: int) -> str:
@@ -910,6 +1157,20 @@ def merge_shots(rows: list[dict]) -> list[dict]:
     return [{"shot": s, "start": first[s][1]} for s in sorted(first)]
 
 
+def occurrences(lines: list[dict]) -> list[dict]:
+    """The lines the recording played (lines.json's matched lines), in table order, each copied with its occurrence:
+    1 plus the earlier played lines of the same event with the same label (rule of 2026-12-03, ADR 0055). Table rows
+    without a time (unvoiced lines, untaken branches) are not in `lines`, so they never count. No label: None."""
+    seen: dict[tuple[str, str], int] = {}
+    out = []
+    for x in sorted(lines, key=lambda x: (x["event"], x["order"])):
+        label, n = x.get("label"), None
+        if label is not None:
+            n = seen[(x["event"], label)] = seen.get((x["event"], label), 0) + 1
+        out.append({**x, "occurrence": n})
+    return out
+
+
 def _r6(x: float) -> float:
     return round(x, 6)
 
@@ -917,10 +1178,11 @@ def _r6(x: float) -> float:
 def join(
     kind: str, scene_start: float, scene_end: float, lines: list[dict], shots: list[dict], cfg: dict
 ) -> dict:
-    """In-engine scenes snap forward: a shot belongs to the last line (in time) whose time minus T is at or before
-    the shot's start; before every such line, it goes to the summary. Movies use T = 0: the line before the gap.
-    Groups are the lines with at least one shot, in table order."""
-    snap = cfg["T"] if kind == "evt" else 0.0
+    """In-engine scenes snap forward: a shot belongs to the last line (in time) whose time minus T (snap_t) is at or
+    before the shot's start; before every such line, it goes to the summary. Movies use T = 0: the line before the
+    gap. Groups are the lines with at least one shot, in table order. A line's occurrence is an input (occurrences()),
+    copied as it is."""
+    snap = cfg["snap_t"] if kind == "evt" else 0.0
     by_table = sorted(lines, key=lambda x: x["order"])
     by_time = sorted(lines, key=lambda x: (x["t"], x["order"]))
     bounds = [(_r6(x["t"] - snap), x) for x in by_time]
@@ -940,7 +1202,7 @@ def join(
         close = [
             (d, i)
             for i, (b, _) in enumerate(bounds)
-            if (d := _r6(abs(at - b))) <= cfg["near_boundary_s"]
+            if (d := _r6(abs(at - b))) <= cfg["near_boundary"]
         ]
         if close:
             d, i = min(close)
@@ -948,23 +1210,17 @@ def join(
             key = key_of(x["event"], x["order"])
             near.append(f"shot {s['shot']} starts {d:.2f} s from line {key}'s boundary")
     time_index = {key_of(x["event"], x["order"]): i for i, x in enumerate(by_time)}
-    seen: dict[str, int] = {}
     groups: list[dict] = []
     low: list[str] = []
     for x in by_table:
-        label = x.get("label")
-        occurrence = None
-        if label is not None:
-            seen[label] = seen.get(label, 0) + 1
-            occurrence = seen[label]
         key = key_of(x["event"], x["order"])
         if not owned[key]:
             continue
         g = {
             "event": x["event"],
             "order": x["order"],
-            "label": label,
-            "occurrence": occurrence,
+            "label": x.get("label"),
+            "occurrence": x.get("occurrence"),
             "shots": owned[key],
         }
         if kind == "movie":
@@ -984,6 +1240,25 @@ def join(
     if kind == "movie" and by_time:
         out["firstLineAt"] = round(by_time[0]["t"] - scene_start, 3)
     return out
+
+
+def expect_of(result: dict) -> dict:
+    """A join result in the golden files' `expect` shape (pass 2's): group keys and shots, at and gap (None for an
+    in-engine scene), firstLineAt (None unless a movie with lines) and the flag kinds, sorted."""
+    return {
+        "summary": result["summary"]["shots"],
+        "groups": [
+            {
+                "key": key_of(g["event"], g["order"]),
+                "shots": g["shots"],
+                "at": g.get("at"),
+                "gap": g.get("gap"),
+            }
+            for g in result["lines"]
+        ],
+        "firstLineAt": result.get("firstLineAt"),
+        "flags": sorted({f["flag"] for f in result["flags"]}),
+    }
 
 
 def overflows(brief: str, gap: float, cps: float, margin: float) -> bool:
@@ -1025,7 +1300,7 @@ def shown_names(
     before_line1: bool,
 ) -> dict[str, list[str]]:
     """Per group ("summary" or "event:order"): every name first shown in an earlier scene of the chapter, plus names
-    first shown in this scene up to the anchor line. No names file: {} (nobody is shown)."""
+    first shown in this scene up to the anchor line (names.json's shown_from). No names file: {} (nobody is shown)."""
     if names is None:
         return {}
     here = scene_order.index(scene)
@@ -1033,7 +1308,7 @@ def shown_names(
     def by(order: int | None, strict: bool) -> list[str]:
         out: set[str] = set()
         for sp in names:
-            at = sp.get("shown_at")
+            at = sp.get("shown_from")
             if not at or at["scene"] not in scene_order:
                 continue
             pos = scene_order.index(at["scene"])
@@ -1078,76 +1353,118 @@ def _entry_ok(e) -> bool:
     )
 
 
-def validate(
-    texts,
-    *,
-    expected: list[str],
-    caps: dict,
-    guarded: list[str],
-    shown: dict[str, list[str]],
-    script: list[str] | None,
-    run_words: int,
-    allow_empty: bool,
-) -> list[str]:
+def texts_problem(texts) -> str | None:
+    """The room's texts are {summary: {brief, full}, lines: [{event, order, brief, full}]}; a sentence when not."""
     if not isinstance(texts, dict) or set(texts) != {"summary", "lines"}:
-        return ["the texts are {summary, lines}"]
-    summary = texts["summary"]
-    if (
-        not isinstance(summary, dict)
-        or set(summary) != {"brief", "full"}
-        or not all(isinstance(v, str) for v in summary.values())
-    ):
-        return ["summary is {brief, full}, both text"]
-    lines = texts["lines"]
-    if not isinstance(lines, list):
-        return ["lines is a list of entries"]
-    for e in lines:
+        return "the texts are {summary, lines}"
+    if not _strings(texts["summary"], ("brief", "full")):
+        return "summary is {brief, full}, both text"
+    if not isinstance(texts["lines"], list):
+        return "lines is a list of entries"
+    for e in texts["lines"]:
         if not _entry_ok(e):
             extra = sorted(set(e) - set(LINE_FIELDS)) if isinstance(e, dict) else []
-            return [
-                "a line entry is {event, order, brief, full}"
-                + (f"; unknown: {', '.join(extra)}" if extra else "")
-            ]
-    got = [key_of(e["event"], e["order"]) for e in lines]
-    errors: list[str] = []
-    twice = sorted({k for k in got if got.count(k) > 1})
-    missing = [k for k in expected if k not in got]
-    extra = [k for k in got if k not in expected]
-    if twice:
-        errors.append("entries given twice: " + ", ".join(twice))
-    if missing:
-        errors.append("missing entries: " + ", ".join(missing))
-    if extra:
-        errors.append("unexpected entries: " + ", ".join(extra))
-    if errors:
-        return errors
-    runs = _runs(script, run_words) if script is not None else set()
-    items = [("summary", "summary", summary, "summary")] + [
-        (f"line {k}", k, e, "line") for k, e in zip(got, lines, strict=True)
+            return "a line entry is {event, order, brief, full}" + (
+                f"; unknown: {', '.join(extra)}" if extra else ""
+            )
+    return None
+
+
+def as_doc(texts: dict) -> dict:
+    """The room's texts (checked by texts_problem) in pass 2's answer shape, the shape validate takes."""
+    return {
+        "summary": dict(texts["summary"]),
+        "lines": [
+            {"key": key_of(e["event"], e["order"]), "brief": e["brief"], "full": e["full"]}
+            for e in texts["lines"]
+        ],
+    }
+
+
+def _strings(x, keys: tuple[str, ...]) -> bool:
+    return isinstance(x, dict) and set(x) == set(keys) and all(isinstance(x[k], str) for k in keys)
+
+
+def _shape_ok(doc) -> bool:
+    return (
+        isinstance(doc, dict)
+        and set(doc) == {"summary", "lines"}
+        and _strings(doc["summary"], ("brief", "full"))
+        and isinstance(doc["lines"], list)
+        and all(_strings(x, ("key", "brief", "full")) for x in doc["lines"])
+    )
+
+
+def _problem(path: str, code: str, message: str) -> dict:
+    return {"path": path, "code": code, "message": message}
+
+
+def validate(
+    doc,
+    groups: list[str],
+    shown: dict[str, list[str]],
+    guarded: list[str],
+    script: list[str] | None,
+    cfg: dict,
+    *,
+    allow_empty: bool = False,
+) -> list[dict]:
+    """Everything wrong with texts in pass 2's answer shape ({summary: {brief, full}, lines: [{key, brief, full}]});
+    [] when they may be written. groups: the line keys asked for; shown: the names shown per key and under "summary";
+    script: the scene's script lines, None without the table. Paths and codes are pass 2's (the golden files pin
+    them); messages are the room's sentences. allow_empty: a hand draft may keep a text empty (not written yet)."""
+    if not _shape_ok(doc):
+        return [_problem("$", "schema", SCHEMA)]
+    out: list[dict] = []
+    s = doc["summary"]
+    items = [
+        ("$.summary.brief", "summary brief", s["brief"], "summary", cfg["summary_brief_cap"]),
+        ("$.summary.full", "summary full", s["full"], "summary", cfg["summary_full_cap"]),
     ]
-    for where, key, e, kind in items:
-        allowed = {n.lower() for n in shown.get(key, [])}
-        for field in ("brief", "full"):
-            text, label = e[field], f"{where} {field}"
-            if not text.strip():
-                if not allow_empty:
-                    errors.append(f"{label} is empty")
-                continue
-            cap = caps[f"{kind}_{field}"]
-            if len(text) > cap:
-                errors.append(f"{label} is {len(text)} characters; the cap is {cap}")
-            for name in _names_in(text, guarded):
-                if name.lower() not in allowed:
-                    errors.append(f"{label} names {name}, whom the game has not shown yet")
-            w = words(text)
-            if any(tuple(w[i : i + run_words]) in runs for i in range(len(w) - run_words + 1)):
-                errors.append(f"{label} repeats {run_words} or more words of the script in a row")
+    wanted, seen = set(groups), set()
+    for i, e in enumerate(doc["lines"]):
+        key = e["key"]
+        if key not in wanted:
+            out.append(_problem(f"$.lines[{i}]", "extra", f"unexpected entry: {key}"))
+            continue
+        if key in seen:
+            out.append(_problem(f"$.lines[{i}]", "duplicate", f"entry given twice: {key}"))
+            continue
+        seen.add(key)
+        items += [
+            (f"$.lines[{i}].brief", f"line {key} brief", e["brief"], key, cfg["line_brief_cap"]),
+            (f"$.lines[{i}].full", f"line {key} full", e["full"], key, cfg["line_full_cap"]),
+        ]
+    for k in groups:
+        if k not in seen:
+            out.append(_problem(f"$.lines[key={k}]", "missing", f"missing entry: {k}"))
+    n = cfg["script_run_words"]
+    runs = _runs(script, n) if script is not None else set()
+    for path, where, raw, key, cap in items:
+        text = raw.strip()
+        if not text:
+            if not allow_empty:
+                out.append(_problem(path, "empty", f"{where} is empty"))
+            continue
+        if len(text) > cap:
+            said = f"{where} is {len(text)} characters; the cap is {cap}"
+            out.append(_problem(path, "cap", said))
+        allowed = {x.casefold() for x in shown.get(key, [])}
+        hidden = [x for x in _names_in(text, guarded) if x.casefold() not in allowed]
+        if hidden:
+            said = f"{where} names {', '.join(hidden)}, whom the game has not shown yet"
+            out.append(_problem(path, "name", said))
+        w = words(text)
+        if any(tuple(w[i : i + n]) in runs for i in range(len(w) - n + 1)):
+            said = f"{where} repeats {n} or more words of the script in a row"
+            out.append(_problem(path, "script-run", said))
     if script is None:
-        errors.append(
-            "the script-run check needs the script table: start fleet-review with --table"
-        )
-    return errors
+        out.append(_problem("$", "no-script", NO_SCRIPT))  # room-only: pass 2 always has the script
+    return out
 ```
+
+The order of problems follows pass 2's `validate` (extra and duplicate entries, then missing ones, then each text in
+turn); the golden files compare sorted `(path, code)` pairs, so only the room's own tests depend on it.
 
 - [ ] **Step 5: Write the JS join**
 
@@ -1155,7 +1472,8 @@ Create `review/src/fleet_review/static/pass2join.js`:
 
 ```js
 // Pass 2's join (ADR 0053) for the listening room's T slider: the rules of fleet_review/pass2rules.py, pinned to
-// the same golden cases (review/tests/golden/join.json) by review/tools/js-check.mjs and the listen check.
+// the same golden files (review/tests/golden/pass2/join-*.json) by review/tools/js-check.mjs and the listen check.
+// A line's occurrence is an input (pass2rules.occurrences on the server), copied as it is.
 "use strict";
 (function (root) {
   const r3 = x => Math.round(x * 1000) / 1000;
@@ -1164,7 +1482,7 @@ Create `review/src/fleet_review/static/pass2join.js`:
   const chars = s => [...s].length; // code points, as Python's len()
 
   function join(kind, sceneStart, sceneEnd, lines, shots, cfg) {
-    const snap = kind === "evt" ? cfg.T : 0;
+    const snap = kind === "evt" ? cfg.snap_t : 0;
     const byTable = [...lines].sort((a, b) => a.order - b.order);
     const byTime = [...lines].sort((a, b) => a.t - b.t || a.order - b.order);
     const bounds = byTime.map(x => [r6(x.t - snap), x]);
@@ -1179,19 +1497,17 @@ Create `review/src/fleet_review/static/pass2join.js`:
       let best = null;
       bounds.forEach(([b], i) => {
         const d = r6(Math.abs(at - b));
-        if (d <= cfg.near_boundary_s && (best === null || d < best[0])) best = [d, i];
+        if (d <= cfg.near_boundary && (best === null || d < best[0])) best = [d, i];
       });
       if (best) near.push(`shot ${s.shot} starts ${best[0].toFixed(2)} s from line ${keyOf(bounds[best[1]][1])}'s boundary`);
     }
     const timeIndex = new Map(byTime.map((x, i) => [keyOf(x), i]));
-    const seen = new Map(), groups = [], low = [];
+    const groups = [], low = [];
     for (const x of byTable) {
-      const label = x.label ?? null;
-      let occurrence = null;
-      if (label !== null) { seen.set(label, (seen.get(label) || 0) + 1); occurrence = seen.get(label); }
       const k = keyOf(x);
       if (!owned.get(k).length) continue;
-      const g = { event: x.event, order: x.order, label, occurrence, shots: owned.get(k) };
+      const g = { event: x.event, order: x.order, label: x.label ?? null, occurrence: x.occurrence ?? null,
+                  shots: owned.get(k) };
       if (kind === "movie") {
         const i = timeIndex.get(k);
         const next = i + 1 < byTime.length ? byTime[i + 1].t : sceneEnd;
@@ -1207,8 +1523,16 @@ Create `review/src/fleet_review/static/pass2join.js`:
     return out;
   }
 
+  // a join result in the golden files' `expect` shape (pass 2's), as pass2rules.expect_of
+  const expectOf = r => ({
+    summary: r.summary.shots,
+    groups: r.lines.map(g => ({ key: keyOf(g), shots: g.shots, at: g.at ?? null, gap: g.gap ?? null })),
+    firstLineAt: r.firstLineAt ?? null,
+    flags: [...new Set(r.flags.map(f => f.flag))].sort(),
+  });
+
   const overflows = (brief, gap, cps, margin) => chars(brief) / cps > gap - margin;
-  root.Pass2Join = { join, overflows, keyOf, chars };
+  root.Pass2Join = { join, expectOf, overflows, keyOf, chars };
 })(globalThis);
 ```
 
@@ -1220,7 +1544,10 @@ Expected: PASS (all; `test_js` passes where Node 22+ is installed).
 Run each; expected `CAUGHT` every time:
 - `uv run --no-project scripts/mutate.py review/src/fleet_review/pass2rules.py "if b <= at:" "if b < at:" --pkg review`
 - `uv run --no-project scripts/mutate.py review/src/fleet_review/pass2rules.py "max(0.0, nxt - x[\"end\"])" "nxt - x[\"end\"]" --pkg review`
-- `uv run --no-project scripts/mutate.py review/src/fleet_review/pass2rules.py "if name.lower() not in allowed:" "if False:" --pkg review`
+- `uv run --no-project scripts/mutate.py review/src/fleet_review/pass2rules.py "if x.casefold() not in allowed]" "if False]" --pkg review`
+- `uv run --no-project scripts/mutate.py review/src/fleet_review/pass2rules.py "seen.get((x[\"event\"], label), 0) + 1" "1" --pkg review`
+- `uv run --no-project scripts/mutate.py review/src/fleet_review/pass2rules.py "\"occurrence\": x.get(\"occurrence\")," "\"occurrence\": 1," --pkg review`
+- `uv run --no-project scripts/mutate.py review/src/fleet_review/pass2rules.py "    if missing and not partial:" "    if False:" --pkg review`
 - `uv run --no-project scripts/mutate.py review/src/fleet_review/static/pass2join.js "if (b <= at) owner = x;" "if (b < at) owner = x;" --pkg review`
 - `uv run --no-project scripts/mutate.py review/src/fleet_review/static/pass2join.js "const chars = s => [...s].length;" "const chars = s => s.length;" --pkg review`
 
@@ -1232,9 +1559,10 @@ git commit -F - <<'EOF'
 feat(review): pass 2's join and text checks, pinned by golden cases
 
 pass2rules.py holds the rules pass 2 and the listening room share (join,
-gap check, names, caps, script runs); pass2join.js is the browser's join
-for the T slider. Both are pinned to review/tests/golden, which pass 2's
-own copy will pin to as well.
+gap check, names, caps, script runs) with pass 2's config keys, paths and
+codes; pass2join.js is the browser's join for the T slider. Both are
+pinned to review/tests/golden/pass2 (one case per file, pass 2's shapes),
+which pass 2's own copy will pin to as well.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 Claude-Session: https://claude.ai/code/session_01VHms3htQ1a9PkdC83cJRX7
@@ -1252,28 +1580,32 @@ EOF
 - Test: `review/tests/test_listen.py` (create), `review/tests/test_cli.py` (append)
 
 **Interfaces:**
-- Consumes: Task 1 `listen.player_model()`; Task 2 `pass2rules.defaults/join/merge_shots/validate/gap_flags/
-  speech_cps/guarded_names/shown_names/key_of/TUNABLE`; existing `chapter.load_run(folder, sha) -> Run`
-  (`Run.lines: list[dict] | None`, `Run.notes: list[str]`), `security.inside(root, path)`,
-  `sources.canonical_sha(obj)`, `Store.add/effective`, `SceneView.start.value/end.value/borders`.
+- Consumes: Task 1 `listen.player_model()`; Task 2 `pass2rules.defaults/check_config/occurrences/join/merge_shots/
+  texts_problem/as_doc/validate/gap_flags/speech_cps/guarded_names/shown_names/key_of/TUNABLE`; existing
+  `chapter.load_run(folder, sha) -> Run` (`Run.lines: list[dict] | None`, `Run.notes: list[str]`),
+  `security.inside(root, path)`, `Store.add/effective`, `SceneView.start.value/end.value/borders`.
 - Produces (`fleet_review.listen`):
   - constants `DRAFT = "pass2-draft.json"`, `MACHINE = "pass2.json"`, `TARGET = "pass2"`, `NO_TABLE = "(script table not loaded)"`
   - `class Context` (frozen dataclass: `view`, `scene_dir`, `run`, `rows`, `names`, `order`);
     `context(data, scenes, view, folder, table) -> Context`
-  - `load_config(data) -> dict`; `save_t(data, t) -> dict`; `read_rate(data) -> dict | None`;
+  - `load_config(data) -> dict`; `save_t(data, t) -> dict` (writes `snap_t`); `read_rate(data) -> dict | None`;
     `write_rate(data, body) -> dict`; `read_shots(scene_dir) -> list[dict] | None`;
-    `table_rows(table, events) -> list[dict] | None`; `read_names(folder) -> list[dict] | None`
-  - `load_doc(path, machine: bool) -> dict | None` (raises `SourceError` naming unknown keys)
-  - `scene_lines(run_lines, scene, event, rows) -> tuple[list[dict], list[dict]]` (placed, unplaced)
-  - `blank_draft(ctx, cfg) -> dict` (raises `NotReady`); `check(ctx, doc, texts, cfg, allow_empty) -> list[str]`;
-    `apply_texts(doc, texts, cfg, cps) -> dict`; `texts_of(doc) -> dict`; `same_texts(a, b) -> bool`;
-    `machine_state(store, scene, machine) -> tuple[dict | None, bool]`; `cue_files(folder) -> dict[str, Path]`;
-    `CUE_TYPES`; `write_json_atomic(path, obj)`
+    `table_rows(table, events) -> list[dict] | None`; `read_names(folder) -> list[dict] | None` (pass 2's
+    `names.json` shape, read only); `box_text(names, scene_order, scene, speaker, order) -> str | None`
+  - `load_doc(path, machine: bool) -> dict | None` (raises `SourceError` naming unknown keys);
+    `load_machine(scene_dir) -> tuple[dict, str] | None` (`pass2.json` and the SHA-256 of the bytes it was read from)
+  - `scene_lines(run_lines, scene, event, rows, names=None, scene_order=()) -> tuple[list[dict], list[dict]]`
+    (placed, unplaced)
+  - `blank_draft(ctx, cfg) -> dict` (raises `NotReady`); `check(ctx, doc, texts, cfg, allow_empty) -> list[str]`
+    (the problems' messages); `apply_texts(doc, texts, cfg, cps) -> dict`; `texts_of(doc) -> dict`;
+    `same_texts(a, b) -> bool`; `machine_state(store, scene, machine_sha) -> tuple[dict | None, bool]`;
+    `cue_files(folder) -> dict[str, Path]`; `CUE_TYPES`; `write_json_atomic(path, obj)`
   - `payload(ctx, data, store, cues: list[str]) -> dict` with keys exactly
     `scene, event, kind, chapter, start, end, table, lines, unplaced, shots, draft, draft_error, machine,
     machine_error, corrected, config, cps, rate, model, pass2_built, cues, notes`. `lines` items:
-    `{scene, event, order, t, end, score, label, speaker, voiced}`; `unplaced` items:
-    `{event, order, label, speaker, voiced, text}`.
+    `{scene, event, order, t, end, score, label, occurrence, speaker, voiced}`; `unplaced` items:
+    `{event, order, label, speaker, voiced, text}` (no occurrence). `speaker` is what the box shows, from
+    `names.json` only (Global Constraints 3).
 - Produces (app): `create_app(..., cues: Path | None = None)` and the routes in Global Constraints except the HTML
   page (Task 4).
 
@@ -1284,6 +1616,7 @@ Create `review/tests/test_listen.py`:
 ```python
 """The listening room's data and routes (ADR 0054). Invented lines, names and text only."""
 
+import hashlib
 import json
 
 import pytest
@@ -1292,7 +1625,6 @@ from fastapi.testclient import TestClient
 from fleet_review import listen
 from fleet_review.app import create_app
 from fleet_review.media import Media
-from fleet_review.sources import canonical_sha
 
 SHA = "a" * 64
 LINES = [
@@ -1309,6 +1641,15 @@ ROWS = [
     {"scene": "e01_007_001", "source": "evt", "order": 3, "text": "Bring the cart round to the gate.", "voice": True, "label": "wren", "speakerName": "Wren"},
     {"scene": "e01_008_001", "source": "evt", "order": 1, "text": "Mind the step.", "voice": True, "label": "pell", "speakerName": "Pell"},
 ]  # fmt: skip
+# pass 2's names.json shape: Tam's box reads "Lamplighter" until line 2 of ch1-s002 shows the name; Wren is shown
+# in ch1-s001, an earlier scene, so from the start of ch1-s002.
+NAMES = {
+    "chapter": "ch1",
+    "speakers": [
+        {"speaker": "Tam", "box": "Lamplighter", "forms": [], "shown_from": {"scene": "ch1-s002", "order": 2}},
+        {"speaker": "Wren", "box": "???", "forms": [], "shown_from": {"scene": "ch1-s001", "order": 2}},
+    ],
+}  # fmt: skip
 PAYLOAD_KEYS = {
     "scene", "event", "kind", "chapter", "start", "end", "table", "lines", "unplaced", "shots", "draft",
     "draft_error", "machine", "machine_error", "corrected", "config", "cps", "rate", "model", "pass2_built",
@@ -1330,6 +1671,7 @@ def room(data):
     (data / "ch1" / "lines.json").write_text(
         json.dumps({"chapter": "ch1", "lines": LINES}), encoding="utf-8"
     )
+    (data / "ch1" / "names.json").write_text(json.dumps(NAMES), encoding="utf-8")
     for scene, shots in (
         ("ch1-s001", [(0.0, 3.0), (3.0, 4.0), (7.0, 3.0)]),
         ("ch1-s002", [(10.0, 5.0), (15.0, 5.0), (20.0, 10.0)]),
@@ -1389,9 +1731,11 @@ def test_payload_for_an_in_engine_scene(make_client):
     assert (p["kind"], p["start"], p["end"], p["table"], p["pass2_built"]) == (
         "evt", 10.0, 30.0, True, False,
     )  # fmt: skip
-    assert [(x["order"], x["speaker"], x["label"], x["voiced"]) for x in p["lines"]] == [
-        (1, "Tam", "tam", True),
-        (3, "Wren", "wren", True),
+    assert [
+        (x["order"], x["speaker"], x["label"], x["occurrence"], x["voiced"]) for x in p["lines"]
+    ] == [
+        (1, "Lamplighter", "tam", 1, True),
+        (3, "Wren", "wren", 1, True),
     ]
     assert p["unplaced"] == [
         {"event": "e01_007_001", "order": 2, "label": "tam", "speaker": "Tam", "voiced": False,
@@ -1403,13 +1747,45 @@ def test_payload_for_an_in_engine_scene(make_client):
         {"shot": 3, "start": 20.0},
     ]
     assert p["draft"] is None and p["machine"] is None and p["corrected"] is None
-    assert p["cps"] == 15.0 and p["config"]["T"] == 1.0
+    assert p["cps"] == 15.0 and p["config"]["snap_t"] == 1.0
     assert "window_close_stops_reading" in p["model"] and p["cues"] == []
+
+
+def test_speaker_names_come_from_names_json_only(make_client, room):
+    (room / "ch1" / "names.json").unlink()
+    p = make_client().get("/api/scene/ch1-s002/listen").json()
+    assert [x["speaker"] for x in p["lines"]] == [None, None]
+    assert [u["speaker"] for u in p["unplaced"]] == [None]
+    assert any("names.json" in n for n in p["notes"])
+
+
+def test_names_json_is_read_in_pass2s_shape(make_client, room):
+    old = {"chapter": "ch1", "speakers": [{"speaker": "Tam", "forms": [], "shown_at": None}]}
+    (room / "ch1" / "names.json").write_text(json.dumps(old), encoding="utf-8")
+    r = make_client().get("/api/scene/ch1-s002/listen")
+    assert r.status_code == 500 and "shown_from" in r.text
+
+
+def test_occurrence_counts_only_the_lines_the_recording_played():
+    run = [
+        {"scene": "s1", "event": "e1", "order": 1, "t": 1.0, "end": 2.0, "score": 0.9},
+        {"scene": "s1", "event": "e1", "order": 4, "t": 5.0, "end": 6.0, "score": 0.9},
+    ]
+    rows = [
+        {"scene": "e1", "source": "evt", "order": o, "text": "Invented.", "voice": v, "label": "tam",
+         "speakerName": "Tam"}
+        for o, v in ((1, True), (2, False), (3, True), (4, True))
+    ]  # fmt: skip
+    placed, unplaced = listen.scene_lines(run, "s1", "e1", rows)
+    assert [(x["order"], x["occurrence"]) for x in placed] == [(1, 1), (4, 2)]
+    assert [u["order"] for u in unplaced] == [2, 3]  # unvoiced, and an untaken branch
+    assert all("occurrence" not in u for u in unplaced)
 
 
 def test_without_the_table_unplaced_orders_are_inferred_and_nobody_is_named(make_client):
     p = make_client(table=False).get("/api/scene/ch1-s002/listen").json()
     assert p["table"] is False and [x["speaker"] for x in p["lines"]] == [None, None]
+    assert [x["occurrence"] for x in p["lines"]] == [None, None]
     assert p["unplaced"] == [
         {
             "event": "e01_007_001",
@@ -1460,7 +1836,7 @@ def test_create_draft_joins_shots_to_lines(make_client, room):
     assert r.status_code == 200, r.text
     doc = json.loads((room / "ch1-s002" / "pass2-draft.json").read_text(encoding="utf-8"))
     assert doc == r.json()["draft"]
-    assert (doc["scene"], doc["producer"], doc["kind"], doc["T"]) == (
+    assert (doc["scene"], doc["producer"], doc["kind"], doc["snap_t"]) == (
         "ch1-s002",
         "hand",
         "evt",
@@ -1482,7 +1858,7 @@ def test_create_draft_joins_shots_to_lines(make_client, room):
 
 def test_create_draft_needs_the_shots_and_takes_no_other_fields(make_client, room):
     c = make_client()
-    assert c.post(DRAFT_URL, json={"action": "create", "T": 2}).status_code == 400
+    assert c.post(DRAFT_URL, json={"action": "create", "snap_t": 2}).status_code == 400
     (room / "ch1-s002" / "manifest.tsv").unlink()
     r = c.post(DRAFT_URL, json=CREATE)
     assert r.status_code == 409 and "manifest.tsv" in r.json()["detail"]
@@ -1515,7 +1891,7 @@ def test_a_hand_draft_may_keep_a_text_empty(make_client):
         (lambda t: t["summary"].update(brief="x" * 121), "summary brief is 121 characters; the cap is 120"),
         (lambda t: t["lines"][0].update(brief="Tam lifts the lamp."), "names Tam, whom the game has not shown yet"),
         (lambda t: t["lines"][1].update(full="Bring the cart round to the gate, now."), "repeats 6 or more words"),
-        (lambda t: t["lines"].pop(), "missing entries: e01_007_001:3"),
+        (lambda t: t["lines"].pop(), "missing entry: e01_007_001:3"),
         (lambda t: t["lines"][0].update(colour="red"), "unknown: colour"),
     ],
     ids=["over cap", "unshown name", "script run", "missing entry", "unknown line key"],
@@ -1621,24 +1997,39 @@ def test_speech_rate_refuses_bad_bodies(make_client, room, body):
 
 def test_save_t_writes_the_local_config(make_client, room):
     c = make_client()
-    assert c.post("/api/pass2-config", json={"T": 1.25}).json()["T"] == 1.25
+    assert c.post("/api/pass2-config", json={"snap_t": 1.25}).json()["snap_t"] == 1.25
     path = room / "review" / "pass2-config.json"
-    assert json.loads(path.read_text(encoding="utf-8")) == {"T": 1.25}
-    assert c.get("/api/scene/ch1-s002/listen").json()["config"]["T"] == 1.25
-    for bad in ({"T": 9}, {"T": "1"}, {"T": True}, {"T": 1.0, "caps": 1}, {}):
+    assert json.loads(path.read_text(encoding="utf-8")) == {"snap_t": 1.25}
+    assert c.get("/api/scene/ch1-s002/listen").json()["config"]["snap_t"] == 1.25
+    bad_bodies = (
+        {"snap_t": 9}, {"snap_t": "1"}, {"snap_t": True}, {"snap_t": 1.0, "low_score": 1}, {"T": 1.0}, {},
+    )  # fmt: skip
+    for bad in bad_bodies:
         assert c.post("/api/pass2-config", json=bad).status_code == 400, bad
 
 
-def test_a_local_config_with_another_key_is_a_pipeline_problem(make_client, room):
-    (room / "review" / "pass2-config.json").write_text('{"caps": 1}', encoding="utf-8")
+def test_a_local_config_with_an_unknown_key_is_a_pipeline_problem(make_client, room):
+    (room / "review" / "pass2-config.json").write_text('{"T": 1.0}', encoding="utf-8")
     r = make_client().get("/api/scene/ch1-s002/listen")
-    assert r.status_code == 500 and "only T may be set here" in r.text
+    assert r.status_code == 500 and "unknown keys: T" in r.text
+
+
+def test_a_local_config_may_set_any_known_key_and_save_t_keeps_it(make_client, room):
+    path = room / "review" / "pass2-config.json"
+    path.write_text('{"low_score": 0.5}', encoding="utf-8")
+    c = make_client()
+    cfg = c.get("/api/scene/ch1-s002/listen").json()["config"]
+    assert (cfg["low_score"], cfg["snap_t"]) == (0.5, 1.0)
+    c.post("/api/pass2-config", json={"snap_t": 1.5})
+    assert json.loads(path.read_text(encoding="utf-8")) == {"low_score": 0.5, "snap_t": 1.5}
 
 
 def write_machine(room, brief: str = "A lamp burns over a quiet yard.") -> dict:
+    """An invented pass2.json, written with indent=1 so its bytes differ from json.dumps(doc)."""
     doc = {
         "scene": "ch1-s002", "kind": "evt", "key": "k", "model": "test-model",
         "model_digest": "sha256:" + "0" * 64, "prompt_version": "pass2-v1", "flags": [],
+        "producer": "fleet-pass2", "names_sha256": "1" * 64,
         "summary": {"brief": brief, "full": "A single lamp burns over a quiet yard."},
         "lines": [
             {"event": "e01_007_001", "order": 1, "label": "tam", "occurrence": 1, "shots": [2],
@@ -1647,17 +2038,18 @@ def write_machine(room, brief: str = "A lamp burns over a quiet yard.") -> dict:
              "brief": "The gate shuts.", "full": "The gate shuts behind the cart."},
         ],
     }  # fmt: skip
-    (room / "ch1-s002" / "pass2.json").write_text(json.dumps(doc), encoding="utf-8")
+    (room / "ch1-s002" / "pass2.json").write_text(json.dumps(doc, indent=1), encoding="utf-8")
     return doc
 
 
 def test_pass2_edits_go_to_the_corrections_log(make_client, room, store):
     doc = write_machine(room)
+    file_sha = hashlib.sha256((room / "ch1-s002" / "pass2.json").read_bytes()).hexdigest()
     c = make_client()
     r = c.post("/api/scene/ch1-s002/pass2", json={"action": "save", **texts()})
     assert r.status_code == 200, r.text
     corr = store.effective("ch1-s002", "pass2")
-    assert (corr.kind, corr.based_on, corr.producer) == ("set", canonical_sha(doc), "test-model")
+    assert (corr.kind, corr.based_on, corr.producer) == ("set", file_sha, "test-model")
     p = c.get("/api/scene/ch1-s002/listen").json()
     assert p["corrected"] == corr.value and p["machine"] == doc
     on_disk = json.loads((room / "ch1-s002" / "pass2.json").read_text(encoding="utf-8"))
@@ -1735,6 +2127,7 @@ Replace the imports at the top of `review/src/fleet_review/listen.py` with:
 
 ```python
 import csv
+import hashlib
 import json
 import math
 import os
@@ -1748,7 +2141,7 @@ from pathlib import Path
 from . import pass2rules
 from .chapter import Run, load_run
 from .security import inside
-from .sources import SceneBorders, SourceError, canonical_sha
+from .sources import SceneBorders, SourceError
 from .state import SceneView
 from .store import Store
 ```
@@ -1762,8 +2155,9 @@ MANIFEST = "manifest.tsv"
 NAMES = "names.json"
 TARGET = "pass2"  # the corrections log's target for edits to pass2.json
 NO_TABLE = "(script table not loaded)"
-DOC_KEYS = {"scene", "kind", "producer", "T", "flags", "summary", "lines", "firstLineAt"}
-MACHINE_KEYS = DOC_KEYS | {"key", "model", "model_digest", "prompt_version"}
+DOC_KEYS = {"scene", "kind", "producer", "snap_t", "flags", "summary", "lines", "firstLineAt"}
+# pass 2 also writes producer ("fleet-pass2", in DOC_KEYS) and names_sha256 (pass 2 plan, Deviations 6)
+MACHINE_KEYS = DOC_KEYS | {"key", "model", "model_digest", "prompt_version", "names_sha256"}
 ENTRY_KEYS = {"event", "order", "label", "occurrence", "shots", "brief", "full", "at", "gap"}
 T_RANGE = (0.0, 3.0)
 CUE = re.compile(r"[A-Za-z0-9_-]{1,64}\.(wav|ogg|mp3)")
@@ -1805,27 +2199,28 @@ def _rate_path(data: Path) -> Path:
 
 
 def load_config(data: Path) -> dict:
-    """pass2-config.json's defaults, with a T tuned in the room laid over them."""
+    """pass2-config.json's defaults with <data>/review/pass2-config.json laid over them. The data file may hold any
+    subset of the same keys (the room writes only snap_t; pass 2 reads the same file); an unknown key is a pipeline
+    problem, never ignored."""
     cfg = pass2rules.defaults()
     path = _config_path(data)
     if path.is_file():
-        local = _read_json(path)
-        if not isinstance(local, dict) or set(local) - set(pass2rules.TUNABLE):
-            raise SourceError(f"{path}: only {', '.join(pass2rules.TUNABLE)} may be set here")
-        for k, v in local.items():
-            if not _number(v):
-                raise SourceError(f"{path}: {k} must be a number")
-            cfg[k] = float(v)
+        try:
+            local = pass2rules.check_config(_read_json(path), str(path), partial=True)
+        except ValueError as e:
+            raise SourceError(str(e)) from e
+        cfg.update(local)
     return cfg
 
 
 def save_t(data: Path, t) -> dict:
+    """Writes snap_t (the T slider's value) into <data>/review/pass2-config.json, keeping the file's other keys."""
     if not _number(t) or not T_RANGE[0] <= t <= T_RANGE[1]:
-        raise ValueError(f"T is seconds from {T_RANGE[0]:g} to {T_RANGE[1]:g}")
+        raise ValueError(f"snap_t (T) is seconds from {T_RANGE[0]:g} to {T_RANGE[1]:g}")
     path = _config_path(data)
     local = _read_json(path) if path.is_file() else {}
     local = local if isinstance(local, dict) else {}
-    local["T"] = round(float(t), 3)
+    local["snap_t"] = round(float(t), 3)
     write_json_atomic(path, local)
     return load_config(data)
 
@@ -1913,30 +2308,56 @@ def table_rows(table: Path | None, events: set[str]) -> list[dict] | None:
     return out
 
 
+SPEAKER_KEYS = {"speaker", "box", "forms", "shown_from"}
+
+
 def read_names(folder: Path) -> list[dict] | None:
-    """<chapter>/names.json (pass 2's names page writes it); None: no names confirmed, so nobody is named."""
+    """<chapter>/names.json in pass 2's shape, {chapter, speakers: [{speaker, box, forms, shown_from: {scene, order}
+    | null}]}. Pass 2's names page writes it; the room only reads it. None: no names confirmed, so nobody is named."""
     path = folder / NAMES
     if not path.is_file():
         return None
     doc = _read_json(path)
-    speakers = doc.get("speakers") if isinstance(doc, dict) else None
+    shape_ok = isinstance(doc, dict) and set(doc) == {"chapter", "speakers"}
+    speakers = doc["speakers"] if shape_ok else None
     if not isinstance(speakers, list):
-        raise SourceError(f"{path}: no speakers list")
+        raise SourceError(f"{path}: names.json is {{chapter, speakers}}")
     for sp in speakers:
-        at = sp.get("shown_at") if isinstance(sp, dict) else None
+        at = sp.get("shown_from") if isinstance(sp, dict) else None
         ok = (
             isinstance(sp, dict)
-            and isinstance(sp.get("speaker"), str)
-            and isinstance(sp.get("forms", []), list)
-            and all(isinstance(f, str) for f in sp.get("forms", []))
-            and (at is None or (isinstance(at, dict) and isinstance(at.get("scene"), str)
-                                and isinstance(at.get("order"), int)))
+            and set(sp) == SPEAKER_KEYS
+            and isinstance(sp["speaker"], str)
+            and isinstance(sp["box"], str)
+            and isinstance(sp["forms"], list)
+            and all(isinstance(f, str) for f in sp["forms"])
+            and (at is None or (isinstance(at, dict) and set(at) == {"scene", "order"}
+                                and isinstance(at["scene"], str) and isinstance(at["order"], int)))
         )  # fmt: skip
         if not ok:
             raise SourceError(
-                f"{path}: a speaker is {{speaker, forms, shown_at: {{scene, order}} or null}}"
+                f"{path}: a speaker is {{speaker, box, forms, shown_from: {{scene, order}} or null}}"
             )
     return speakers
+
+
+def box_text(
+    names: list[dict] | None, scene_order: list[str], scene: str, speaker: str | None, order: int
+) -> str | None:
+    """What a line's box shows, from names.json only (never the table: the game can show another name than the
+    table's speakerName): the name from its shown_from line on, earlier scenes of the chapter included; the box's own
+    text before that. None without names.json, a speakerName or an entry for it."""
+    if names is None or speaker is None:
+        return None
+    sp = next((x for x in names if x["speaker"] == speaker), None)
+    if sp is None:
+        return None
+    at = sp["shown_from"]
+    if at is not None and at["scene"] in scene_order and scene in scene_order:
+        a, b = scene_order.index(at["scene"]), scene_order.index(scene)
+        if a < b or (a == b and at["order"] <= order):
+            return sp["speaker"]
+    return sp["box"]
 
 
 def _doc_problem(doc, allowed: set[str]) -> str | None:
@@ -1979,19 +2400,48 @@ def load_doc(path: Path, machine: bool) -> dict | None:
     return doc
 
 
+def load_machine(scene_dir: Path) -> tuple[dict, str] | None:
+    """pass2.json and the SHA-256 of the bytes it was read from: corrections are based on the file as written (not
+    canonical JSON), and one read means the hash is of the document that was checked. None when absent."""
+    path = scene_dir / MACHINE
+    if not path.is_file():
+        return None
+    try:
+        raw = path.read_bytes()
+        doc = json.loads(raw)
+    except (OSError, ValueError) as e:
+        raise SourceError(f"{path}: cannot read: {e}") from e
+    problem = _doc_problem(doc, MACHINE_KEYS)
+    if problem:
+        raise SourceError(f"{path}: {problem}")
+    return doc, hashlib.sha256(raw).hexdigest()
+
+
 def scene_lines(
-    run_lines: list[dict] | None, scene: str, event: str, rows: list[dict] | None
+    run_lines: list[dict] | None,
+    scene: str,
+    event: str,
+    rows: list[dict] | None,
+    names: list[dict] | None = None,
+    scene_order: list[str] | tuple = (),
 ) -> tuple[list[dict], list[dict]]:
-    """(placed, unplaced). Placed: the scene's lines.json entries (heard, so voiced), with label and speaker from the
-    table. Unplaced: the table's lines for the scene's event that lines.json lacks (unvoiced lines among them);
-    without the table, the orders missing between the placed ones, text unknown."""
+    """(placed, unplaced). Placed: the scene's lines.json entries (heard, so voiced: the lines the recording played),
+    with the table's label, the occurrence counted among them (pass2rules.occurrences) and the speaker the box shows
+    (box_text, names.json only). Unplaced: the table's lines for the scene's event that lines.json lacks (unvoiced
+    lines, untaken branches), with no occurrence; without the table, the orders missing between the placed ones,
+    text unknown."""
     by = {(r["scene"], r["order"]): r for r in rows or []}
+    order = list(scene_order)
+
+    def who(r: dict, o: int) -> str | None:
+        return box_text(names, order, scene, r.get("speakerName"), o)
+
+    mine = sorted((x for x in run_lines or [] if x["scene"] == scene), key=lambda x: x["order"])
     placed = []
-    for x in sorted((x for x in run_lines or [] if x["scene"] == scene), key=lambda x: x["order"]):
+    for x in mine:
         r = by.get((x["event"], x["order"]), {})
-        placed.append(
-            {**x, "label": r.get("label"), "speaker": r.get("speakerName"), "voiced": True}
-        )
+        placed.append({**x, "label": r.get("label"), "speaker": who(r, x["order"]), "voiced": True})
+    placed = pass2rules.occurrences(placed)
     have = {(x["event"], x["order"]) for x in placed}
     if rows is not None:
         mine = sorted((r for r in rows if r["scene"] == event), key=lambda r: r["order"])
@@ -2000,7 +2450,7 @@ def scene_lines(
                 "event": r["scene"],
                 "order": r["order"],
                 "label": r.get("label"),
-                "speaker": r.get("speakerName"),
+                "speaker": who(r, r["order"]),
                 "voiced": bool(r.get("voice")) if r.get("source") == "evt" else None,
                 "text": r["text"] if isinstance(r.get("text"), str) else None,
             }
@@ -2054,13 +2504,13 @@ def blank_draft(ctx: Context, cfg: dict) -> dict:
     shots = read_shots(ctx.scene_dir)
     if shots is None:
         raise NotReady("a draft needs the scene's shots: run fleet-segment shots (manifest.tsv)")
-    placed, _ = scene_lines(ctx.run.lines, s.scene, s.event, ctx.rows)
+    placed, _ = scene_lines(ctx.run.lines, s.scene, s.event, ctx.rows, ctx.names, ctx.order)
     j = pass2rules.join(s.kind, ctx.view.start.value, ctx.view.end.value, placed, shots, cfg)
     doc = {
         "scene": s.scene,
         "kind": s.kind,
         "producer": "hand",
-        "T": cfg["T"],
+        "snap_t": cfg["snap_t"],
         "flags": j["flags"],
         "summary": {"brief": "", "full": ""},
         "lines": [{**g, "brief": "", "full": ""} for g in j["lines"]],
@@ -2071,7 +2521,11 @@ def blank_draft(ctx: Context, cfg: dict) -> dict:
 
 
 def check(ctx: Context, doc: dict, texts: dict, cfg: dict, allow_empty: bool) -> list[str]:
-    """Pass 2's checks on texts meant for doc: exactly its groups, the caps, the names, the script runs."""
+    """Pass 2's checks on texts meant for doc: exactly its groups, the caps, the names, the script runs. The room's
+    texts are checked for shape, put in pass 2's answer shape and validated; the problems' messages are returned."""
+    problem = pass2rules.texts_problem(texts)
+    if problem:
+        return [problem]
     s = ctx.view.borders
     rows = ctx.rows
     keys = [(e["event"], e["order"]) for e in doc["lines"]]
@@ -2080,19 +2534,19 @@ def check(ctx: Context, doc: dict, texts: dict, cfg: dict, allow_empty: bool) ->
         x["order"] for x in ctx.run.lines or [] if x["scene"] == s.scene
     ]
     speakers = [r["speakerName"] for r in rows or [] if isinstance(r.get("speakerName"), str)]
-    return pass2rules.validate(
-        texts,
-        expected=[pass2rules.key_of(e, o) for e, o in keys],
-        caps=cfg["caps"],
-        guarded=pass2rules.guarded_names(speakers, ctx.names),
-        shown=pass2rules.shown_names(
+    found = pass2rules.validate(
+        pass2rules.as_doc(texts),
+        [pass2rules.key_of(e, o) for e, o in keys],
+        pass2rules.shown_names(
             ctx.names, ctx.order, s.scene, min(orders) if orders else None, keys,
             cfg["summary_before_line1"],
         ),
-        script=[r["text"] for r in scene_rows if isinstance(r.get("text"), str)] if rows is not None else None,
-        run_words=cfg["script_run_words"],
+        pass2rules.guarded_names(speakers, ctx.names),
+        [r["text"] for r in scene_rows if isinstance(r.get("text"), str)] if rows is not None else None,
+        cfg,
         allow_empty=allow_empty,
     )  # fmt: skip
+    return [p["message"] for p in found]
 
 
 def texts_of(doc: dict) -> dict:
@@ -2120,16 +2574,17 @@ def apply_texts(doc: dict, texts: dict, cfg: dict, cps: float) -> dict:
         lines.append({**e, "brief": t["brief"], "full": t["full"]})
     flags = [f for f in doc.get("flags", []) if f.get("flag") != "gap-overflow"]
     if doc["kind"] == "movie":
-        flags += pass2rules.gap_flags(lines, cps, cfg["gap_margin_s"])
+        flags += pass2rules.gap_flags(lines, cps, cfg["gap_margin"])
     return {**doc, "summary": dict(texts["summary"]), "lines": lines, "flags": flags}
 
 
-def machine_state(store: Store, scene: str, machine: dict | None) -> tuple[dict | None, bool]:
-    """(the corrected texts in effect, stale): a correction counts only against the pass2.json it was made on."""
+def machine_state(store: Store, scene: str, machine_sha: str | None) -> tuple[dict | None, bool]:
+    """(the corrected texts in effect, stale): a correction counts only against the pass2.json file it was made on
+    (machine_sha: the SHA-256 of that file's bytes, from load_machine)."""
     c = store.effective(scene, TARGET)
-    if c is None or machine is None:
+    if c is None or machine_sha is None:
         return None, False
-    if c.based_on != canonical_sha(machine):
+    if c.based_on != machine_sha:
         return None, True
     return c.value, False
 
@@ -2147,21 +2602,27 @@ def payload(ctx: Context, data: Path, store: Store, cues: list[str]) -> dict:
     v, s = ctx.view, ctx.view.borders
     cfg = load_config(data)
     rate = read_rate(data)
-    placed, unplaced = scene_lines(ctx.run.lines, s.scene, s.event, ctx.rows)
+    placed, unplaced = scene_lines(ctx.run.lines, s.scene, s.event, ctx.rows, ctx.names, ctx.order)
     shots = read_shots(ctx.scene_dir)
-    draft = machine = draft_error = machine_error = None
+    draft = machine = machine_sha = draft_error = machine_error = None
     try:
         draft = load_doc(ctx.scene_dir / DRAFT, machine=False)
     except SourceError as e:
         draft_error = str(e)
     try:
-        machine = load_doc(ctx.scene_dir / MACHINE, machine=True)
+        got = load_machine(ctx.scene_dir)
+        if got is not None:
+            machine, machine_sha = got
     except SourceError as e:
         machine_error = str(e)
-    corrected, stale = machine_state(store, s.scene, machine)
+    corrected, stale = machine_state(store, s.scene, machine_sha)
     notes = list(ctx.run.notes)
     if ctx.rows is None:
         notes.append("start fleet-review with --table to hear speaker names and unvoiced lines")
+    if ctx.names is None:
+        notes.append(
+            "no names.json for this chapter yet: no speaker names are said, and a text may name nobody"
+        )
     if shots is None:
         notes.append("no manifest.tsv for this scene: a draft and the T preview need its shots")
     if stale:
@@ -2274,11 +2735,12 @@ def save_pass2(scene: str, body: dict):
     if reason is not None and not isinstance(reason, str):
         raise HTTPException(400, "reason is text")
     try:
-        machine = listen.load_doc(ctx.scene_dir / listen.MACHINE, machine=True)
+        got = listen.load_machine(ctx.scene_dir)
     except SourceError as e:
         raise HTTPException(409, str(e)) from e
-    if machine is None:
+    if got is None:
         raise HTTPException(404, "no pass2.json for this scene: pass 2 has not run")
+    machine, machine_sha = got
     texts = texts_from(body)
     errors = listen.check(ctx, machine, texts, listen.load_config(data), allow_empty=False)
     if errors:
@@ -2289,7 +2751,7 @@ def save_pass2(scene: str, body: dict):
         listen.TARGET,
         kind,
         texts,
-        based_on=canonical_sha(machine),
+        based_on=machine_sha,  # the SHA-256 of pass2.json's bytes, as pass 2's plan expects
         producer=machine.get("model"),
         reason=reason,
     )
@@ -2306,10 +2768,10 @@ def speech_rate(body: dict):
 
 @app.post("/api/pass2-config")
 def pass2_config(body: dict):
-    if set(body) != {"T"}:
-        raise HTTPException(400, "send {T}: the only value the room may set")
+    if set(body) != set(pass2rules.TUNABLE):
+        raise HTTPException(400, "send {snap_t}: T, the only value the room may set")
     try:
-        return listen.save_t(data, body["T"])
+        return listen.save_t(data, body["snap_t"])
     except ValueError as e:
         raise HTTPException(400, str(e)) from e
 
@@ -2322,8 +2784,8 @@ def cue(name: str):
     return FileResponse(path, media_type=listen.CUE_TYPES[path.suffix])
 ```
 
-Also add to the imports of `app.py`: `from . import pass2rules` and `canonical_sha` to the `.sources` import
-(`from .sources import SourceError, canonical_sha, load_card_draft, load_scenes, validate_card`).
+Also add to the imports of `app.py`: `from . import pass2rules`. (`based_on` is the file hash from
+`listen.load_machine`; `canonical_sha` is not used by the room.)
 
 - [ ] **Step 5: Add `serve --cues`**
 
@@ -2355,7 +2817,10 @@ Expected: PASS.
 
 Run (each must print `CAUGHT`):
 - `uv run --no-project scripts/mutate.py review/src/fleet_review/listen.py '        "flags": j["flags"],' '        "flags": [],' --pkg review`
-- `uv run --no-project scripts/mutate.py review/src/fleet_review/listen.py "if c.based_on != canonical_sha(machine):" "if False:" --pkg review`
+- `uv run --no-project scripts/mutate.py review/src/fleet_review/listen.py "if c.based_on != machine_sha:" "if False:" --pkg review`
+- `uv run --no-project scripts/mutate.py review/src/fleet_review/listen.py "return doc, hashlib.sha256(raw).hexdigest()" "return doc, hashlib.sha256(json.dumps(doc).encode()).hexdigest()" --pkg review`
+- `uv run --no-project scripts/mutate.py review/src/fleet_review/listen.py "if a < b or (a == b and at[\"order\"] <= order):" "if True:" --pkg review`
+- `uv run --no-project scripts/mutate.py review/src/fleet_review/listen.py "    placed = pass2rules.occurrences(placed)" "    placed = [{**x, \"occurrence\": x[\"order\"]} for x in placed]" --pkg review`
 - `uv run --no-project scripts/mutate.py review/src/fleet_review/listen.py "for o in range(orders[0] + 1, orders[-1])" "for o in range(orders[0], orders[0])" --pkg review`
 - `uv run --no-project scripts/mutate.py review/src/fleet_review/app.py '            refuse_extra(body, {"action"})' "            pass" --pkg review`
 
@@ -2753,13 +3218,13 @@ EOF
 - Test: `review/tests/test_demo.py` (append)
 
 **Interfaces:**
-- Consumes: Task 2 `pass2rules.defaults/join/merge_shots/gap_flags`; Task 3 `listen.load_doc/texts_of` and the
-  payload; Task 4 the page and `pass2join.js` on it.
+- Consumes: Task 2 `pass2rules.defaults/occurrences/join/merge_shots/gap_flags/as_doc/validate`; Task 3
+  `listen.load_doc/texts_of` and the payload; Task 4 the page and `pass2join.js` on it.
 - Produces (`fleet_review.demo`): `VIDEO = "demo-tones.mp4"`, `SPEAKERS = ("Ilse", "Bram")`,
   `speaker(order: int) -> str` (odd orders `Ilse`, even `Bram`), `UNPLACED = ("d1-s002", 6, "Leave the lantern by the
-  door.")`, `DRAFTS`, `MACHINE`, `MACHINE_META`; demo files `d1-s001/manifest.tsv`, `d1-s001/pass2-draft.json`,
-  `d1-s002/manifest.tsv`, `d1-s002/pass2-draft.json`, `d1-s002/pass2.json`; script-table rows gain `label`
-  (`speaker(order).lower()`) and `speakerName`.
+  door.")`, `NAMES` (the demo's `names.json`), `DRAFTS`, `MACHINE`, `MACHINE_META`; demo files `d1/names.json`,
+  `d1-s001/manifest.tsv`, `d1-s001/pass2-draft.json`, `d1-s002/manifest.tsv`, `d1-s002/pass2-draft.json`,
+  `d1-s002/pass2.json`; script-table rows gain `label` (`speaker(order).lower()`) and `speakerName`.
 - Produces (`review/tools/listen-check.mjs`): the speech stub (`window.__said` records
   `{text, at, end?, cut}`; `window.__stubCps` = 15; `sessionStorage.noVoices = "1"` empties `getVoices()`;
   `window.__pad` fakes a standard gamepad) and helpers `open(scene)`, `said()`, `log()`, `setSwitch(name, value)`,
@@ -2796,17 +3261,15 @@ def test_demo_rooms_follow_pass2s_rules(tmp_path, fake_ffmpeg):
         ("d1-s002", "pass2.json"),
     ):
         doc = listen.load_doc(data / scene / name, machine=name == "pass2.json")
-        errors = pass2rules.validate(
-            listen.texts_of(doc),
-            expected=[pass2rules.key_of(e["event"], e["order"]) for e in doc["lines"]],
-            caps=cfg["caps"],
-            guarded=["Bram", "Ilse"],
-            shown={},
-            script=script,
-            run_words=cfg["script_run_words"],
-            allow_empty=False,
+        problems = pass2rules.validate(
+            pass2rules.as_doc(listen.texts_of(doc)),
+            [pass2rules.key_of(e["event"], e["order"]) for e in doc["lines"]],
+            {},
+            ["Bram", "Ilse"],
+            script,
+            cfg,
         )
-        assert errors == [], (scene, name, errors)
+        assert problems == [], (scene, name, problems)
     movie = listen.load_doc(data / "d1-s001" / "pass2-draft.json", machine=False)
     assert [(e["order"], e["at"], e["gap"]) for e in movie["lines"]] == [
         (1, 6.2, 1.3),
@@ -2816,7 +3279,10 @@ def test_demo_rooms_follow_pass2s_rules(tmp_path, fake_ffmpeg):
     assert len(over) == 1 and len(over[0]["reasons"]) == 1
     assert over[0]["reasons"][0].startswith("line demo_001:1: ")
     evt = listen.load_doc(data / "d1-s002" / "pass2-draft.json", machine=False)
-    assert [(e["order"], e["shots"]) for e in evt["lines"]] == [(3, [2]), (4, [3])]
+    assert [(e["order"], e["shots"], e["occurrence"]) for e in evt["lines"]] == [
+        (3, [2], 1),
+        (4, [3], 1),
+    ]  # orders 3 and 5 are Ilse's: 3 is her first played line in this event
 
 
 def test_demo_room_has_one_unplaced_unvoiced_line(tmp_path, fake_ffmpeg):
@@ -2830,7 +3296,8 @@ def test_demo_room_has_one_unplaced_unvoiced_line(tmp_path, fake_ffmpeg):
     assert c.get(f"/?t={TOKEN}", follow_redirects=False).status_code == 303
     p = c.get("/api/scene/d1-s002/listen").json()
     assert [(u["order"], u["voiced"], u["speaker"]) for u in p["unplaced"]] == [(6, False, "Bram")]
-    assert [x["speaker"] for x in p["lines"]] == ["Ilse", "Bram", "Ilse"]
+    assert [x["speaker"] for x in p["lines"]] == ["Ilse", "Bram", "Ilse"]  # from d1/names.json
+    assert [x["occurrence"] for x in p["lines"]] == [1, 1, 2]
     assert p["draft"]["producer"] == "hand" and p["machine"]["model"] == "demo-model"
     assert len(p["shots"]) == 3
 
@@ -2838,7 +3305,7 @@ def test_demo_room_has_one_unplaced_unvoiced_line(tmp_path, fake_ffmpeg):
 def test_demo_resets_the_tuned_numbers(tmp_path, fake_ffmpeg):
     data = tmp_path / "demo"
     build(data, run=fake_ffmpeg)
-    (data / "review" / "pass2-config.json").write_text('{"T": 2.0}', encoding="utf-8")
+    (data / "review" / "pass2-config.json").write_text('{"snap_t": 2.0}', encoding="utf-8")
     (data / "review" / "speech-rate.json").write_text("{}", encoding="utf-8")
     build(data, run=fake_ffmpeg)
     assert not (data / "review" / "pass2-config.json").exists()
@@ -2870,6 +3337,25 @@ def speaker(order: int) -> str:
 
 # An unvoiced line of d1-s002: lines.json lists heard lines only, so it has no time and the room lists it as unplaced.
 UNPLACED = ("d1-s002", 6, "Leave the lantern by the door.")
+
+# The demo's <chapter>/names.json, in pass 2's shape: the room says only names from here, never the table's.
+NAMES = {
+    "chapter": "d1",
+    "speakers": [
+        {
+            "speaker": "Ilse",
+            "box": "???",
+            "forms": [],
+            "shown_from": {"scene": "d1-s001", "order": 1},
+        },
+        {
+            "speaker": "Bram",
+            "box": "???",
+            "forms": [],
+            "shown_from": {"scene": "d1-s001", "order": 2},
+        },
+    ],
+}
 
 # Invented hand drafts for the listening room (ADR 0054): the movie's line 1 brief overruns its 1.3 s gap on purpose.
 DRAFTS = {
@@ -3006,8 +3492,10 @@ def _manifest(rows: list[dict]) -> str:
 
 
 def _write_pass2(data: Path) -> None:
-    """Shots, a hand draft per room scene and an invented pass2.json for d1-s002, joined by pass 2's own rules."""
+    """names.json, shots, a hand draft per room scene and an invented pass2.json for d1-s002, joined by pass 2's own
+    rules."""
     cfg = pass2rules.defaults()
+    (data / "d1" / "names.json").write_text(json.dumps(NAMES, indent=1) + "\n", encoding="utf-8")
     for s in SCENES:
         if s["scene"] not in DRAFTS:
             continue
@@ -3015,23 +3503,24 @@ def _write_pass2(data: Path) -> None:
         folder.mkdir(exist_ok=True)
         rows = _shot_rows(s)
         (folder / "manifest.tsv").write_text(_manifest(rows), encoding="utf-8")
-        lines = [
+        lines = pass2rules.occurrences([
             {"event": s["event"], "order": o, "t": t, "end": e, "score": score,
              "label": speaker(o).lower()}
             for sc, o, t, e, score, _, _ in LINES
             if sc == s["scene"]
-        ]  # fmt: skip
+        ])  # fmt: skip
         j = pass2rules.join(
             s["kind"], s["start"], s["end"], lines, pass2rules.merge_shots(rows), cfg
         )
-        made = [("pass2-draft.json", DRAFTS[s["scene"]], {"producer": "hand", "T": cfg["T"]})]
+        hand = {"producer": "hand", "snap_t": cfg["snap_t"]}
+        made = [("pass2-draft.json", DRAFTS[s["scene"]], hand)]
         if s["scene"] in MACHINE:
             made.append(("pass2.json", MACHINE[s["scene"]], MACHINE_META))
         for name, texts, meta in made:
             doc_lines = [{**g, **texts["lines"][g["order"]]} for g in j["lines"]]
             flags = list(j["flags"])
             if s["kind"] == "movie":
-                flags += pass2rules.gap_flags(doc_lines, cfg["fallback_cps"], cfg["gap_margin_s"])
+                flags += pass2rules.gap_flags(doc_lines, cfg["fallback_cps"], cfg["gap_margin"])
             doc = {"scene": s["scene"], "kind": s["kind"], **meta, "flags": flags,
                    "summary": texts["summary"], "lines": doc_lines}  # fmt: skip
             if "firstLineAt" in j:
@@ -3043,7 +3532,7 @@ def _write_pass2(data: Path) -> None:
 
 ```python
     written = [MARKER, VIDEO, "d1", "d1/borders.json", "d1/lines.json", "d1/heard.json", "d1/report.json",
-               "d1-s001", "d1-s001/manifest.tsv", "d1-s001/pass2-draft.json",
+               "d1/names.json", "d1-s001", "d1-s001/manifest.tsv", "d1-s001/pass2-draft.json",
                "d1-s002", "d1-s002/card-draft.json", "d1-s002/manifest.tsv", "d1-s002/pass2-draft.json",
                "d1-s002/pass2.json", "review", "review/corrections.db", "review/pass2-config.json",
                "review/speech-rate.json", "table", "table/script-table.jsonl", "table/evt-timeline.jsonl"]  # fmt: skip
@@ -3074,7 +3563,7 @@ Create `review/tools/listen-check.mjs`:
 //   node review/tools/listen-check.mjs        (needs uv, ffmpeg, Node 22+ and Microsoft Edge)
 // The speech API is stubbed: it records what is said and when (video time), and "speaks" at __stubCps characters per
 // second, so the checks can assert the mod's rules without a voice. Nothing leaves the machine.
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
@@ -3160,11 +3649,15 @@ try {
   check("the demo clip carries the tone track", await b.js(`${V}.webkitAudioDecodedByteCount > 0`),
         await b.js(`${V}.webkitAudioDecodedByteCount`));
 
-  // the browser's join is pass 2's join: the page's Pass2Join against the shared golden cases
-  const golden = JSON.parse(readFileSync(join(REVIEW, "tests", "golden", "join.json"), "utf8")).cases;
-  const got = await b.js(`(${JSON.stringify(golden)}).map(c =>
-    JSON.stringify(Pass2Join.join(c.kind, c.scene_start, c.scene_end, c.lines, c.shots, c.cfg)))`);
-  golden.forEach((c, i) => check(`[page join] ${c.name}`, isDeepStrictEqual(JSON.parse(got[i]), c.want), got[i]));
+  // the browser's join is pass 2's join: the page's Pass2Join against the shared golden files
+  const GOLDEN = join(REVIEW, "tests", "golden", "pass2");
+  const DEFAULTS = readFileSync(join(REVIEW, "src", "fleet_review", "pass2-config.json"), "utf8");
+  const golden = readdirSync(GOLDEN).filter(f => /^join-.*\.json$/.test(f)).sort()
+    .map(f => ({ name: f, ...JSON.parse(readFileSync(join(GOLDEN, f), "utf8")) }));
+  const got = await b.js(`(${JSON.stringify(golden)}).map(c => JSON.stringify(Pass2Join.expectOf(Pass2Join.join(
+    c.kind, c.scene.start, c.scene.end, c.lines, c.shots, { ...${DEFAULTS}, ...c.config }))))`);
+  golden.forEach((c, i) => check(`[page join] ${c.name}`,
+    isDeepStrictEqual(JSON.parse(got[i]), { ...c.expect, flags: [...c.expect.flags].sort() }), got[i]));
 
   // -- Task 6: the room's behaviour --
   // -- Task 7: strip, entries, T slider --
@@ -3185,7 +3678,7 @@ try {
 - [ ] **Step 6: Run the browser check**
 
 Run: `node review/tools/listen-check.mjs`
-Expected: `ALL PASS (10)` (page, tone track, 7 golden cases, no off-site requests). The first run encodes the demo video
+Expected: `ALL PASS (10)` (page, tone track, 7 golden join files, no off-site requests). The first run encodes the demo video
 with its tones (about a minute).
 
 - [ ] **Step 7: Run the existing browser check (the demo changed)**
@@ -3203,8 +3696,9 @@ feat(review): demo voices as tones, room drafts and the listen check (ADR 0054)
 The demo video gains a 330 Hz tone over every invented line's voice span;
 the movie and one in-engine scene get shots, invented hand drafts (one
 brief overruns its gap; one unvoiced line is unplaced) and an invented
-pass2.json. listen-check.mjs stubs the speech API and pins the page's
-join to the shared golden cases.
+pass2.json, and the chapter gets an invented names.json in pass 2's
+shape. listen-check.mjs stubs the speech API and pins the page's join to
+the shared golden files.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 Claude-Session: https://claude.ai/code/session_01VHms3htQ1a9PkdC83cJRX7
@@ -4248,7 +4742,7 @@ function listenStrip(room) {
       rect(s.warn ? "speech warn" : "speech", s.from, s.to, 15, 10, `${s.source}${why}: ${s.text || "cue"}`);
     }
     if (data.kind === "movie") {
-      const margin = data.config.gap_margin_s;
+      const margin = data.config.gap_margin;
       for (const e of entries.lines) {
         if (e.at === undefined) continue;
         const key = P.keyOf(e), over = !!e.brief && J.overflows(e.brief, e.gap, cps, margin);
@@ -4294,7 +4788,7 @@ function listenPanel(room) {
     if (text !== undefined) x.textContent = text;
     return x;
   };
-  const caps = data.config.caps;
+  const capOf = (kind, which) => data.config[`${kind}_${which}_cap`]; // e.g. line_brief_cap
   const byKey = new Map(data.lines.map(l => [P.keyOf(l), l]));
   const LABEL = { draft: "Draft", machine: "Pass 2" };
   const docOf = col => (col === "draft" ? data.draft : data.machine);
@@ -4317,7 +4811,7 @@ function listenPanel(room) {
     const update = brief => {
       const need = J.chars(brief) / room.cps();
       span.textContent = `at ${e.at.toFixed(2)} s · gap ${e.gap.toFixed(2)} s · the brief needs ${need.toFixed(1)} s`;
-      span.classList.toggle("over", !!brief && J.overflows(brief, e.gap, room.cps(), data.config.gap_margin_s));
+      span.classList.toggle("over", !!brief && J.overflows(brief, e.gap, room.cps(), data.config.gap_margin));
     };
     return [span, update];
   }
@@ -4348,8 +4842,8 @@ function listenPanel(room) {
 
   function cell(col, key, texts, kind, entry) {
     const c = el("div", "entry-cell");
-    c.append(field(col, key, "brief", texts.brief, caps[`${kind}_brief`], entry),
-             field(col, key, "full", texts.full, caps[`${kind}_full`], entry));
+    c.append(field(col, key, "brief", texts.brief, capOf(kind, "brief"), entry),
+             field(col, key, "full", texts.full, capOf(kind, "full"), entry));
     const speak = el("button", "speak", "Speak");
     Object.assign(speak.dataset, { col, key });
     speak.addEventListener("click", () => {
@@ -4481,7 +4975,7 @@ function listenPanel(room) {
 
   // T: pass 2's join again at the slider's value; entries keep their shots until pass 2 runs again
   const slider = $("t-slider");
-  slider.value = data.config.T;
+  slider.value = data.config.snap_t;
   function preview() {
     const T = Number(slider.value);
     $("t-out").textContent = `${T.toFixed(2)} s`;
@@ -4496,7 +4990,7 @@ function listenPanel(room) {
     }
     const now = new Map(), later = new Map();
     for (const e of doc.lines) for (const s of e.shots || []) now.set(s, P.keyOf(e));
-    const j = J.join(data.kind, data.start, data.end, data.lines, data.shots, { ...data.config, T });
+    const j = J.join(data.kind, data.start, data.end, data.lines, data.shots, { ...data.config, snap_t: T });
     for (const g of j.lines) for (const s of g.shots) later.set(s, P.keyOf(g));
     const moves = new Map(); // row key -> texts
     for (const s of data.shots.map(x => x.shot)) {
@@ -4522,8 +5016,8 @@ function listenPanel(room) {
   }
   slider.addEventListener("input", preview);
   $("save-t").addEventListener("click", () =>
-    post("/api/pass2-config", { T: Number(slider.value) })
-      .then(cfg => { data.config = cfg; toast(`T saved: ${cfg.T.toFixed(2)} s; pass 2 reads it on its next run`); })
+    post("/api/pass2-config", { snap_t: Number(slider.value) })
+      .then(cfg => { data.config = cfg; toast(`T saved: ${cfg.snap_t.toFixed(2)} s; pass 2 reads it on its next run`); })
       .catch(e => toast(e.message, true)));
 
   // the speech rate: measured from what was spoken, saved for pass 2's gap check
@@ -4757,16 +5251,37 @@ gaps between the two specs and the code.
 ## Decision
 - **One rules module, two languages, one set of cases.** `review/src/fleet_review/pass2rules.py` holds the join, the
   gap check, the names and the text validation; `static/pass2join.js` holds the join for the T slider. Both are pinned
-  to `review/tests/golden/join.json` and `validate.json`. Pass 2 copies the rules and pins its copy to the same files.
-- **One config file** `review/src/fleet_review/pass2-config.json`: caps 120/400/120/200, T 1.0 s, gap margin 0.5 s,
-  fallback 15 characters a second, low score 0.6, near boundary 0.25 s, script runs of 6 words. The room's "Save T"
-  writes only `<data>/review/pass2-config.json` (`{"T"}`), laid over the defaults; the package file is never written.
-- **Names:** `<chapter>/names.json` is `{chapter, speakers: [{speaker, forms, shown_at: {scene, order} | null}]}`;
-  when it is absent, nobody is shown, so every guarded name is refused. Guarded names are the chapter's table
-  `speakerName`s plus every speaker and form in `names.json` (the scene card holds appearances, not names).
-- **Edits:** a hand draft is written atomically and may hold empty texts; pass 2's output is never written, and its
-  edits go to the corrections log (target `pass2`, `based_on` = the hash of `pass2.json`). An edit made on an older
-  `pass2.json` stays in the log but is not shown.
+  to the golden files in `review/tests/golden/pass2/`. Pass 2 copies the rules and pins its copy to the same files.
+  The room provides no shared Python module to pass 2: the golden files are the only link.
+- **The shared contract** (pass 2's plan, "Prerequisites", finds exactly this):
+  1. **Config keys.** `review/src/fleet_review/pass2-config.json` is a flat object with exactly `snap_t` 1.0,
+     `summary_brief_cap` 120, `summary_full_cap` 400, `line_brief_cap` 120, `line_full_cap` 200, `gap_margin` 0.5,
+     `fallback_cps` 15.0, `low_score` 0.6, `near_boundary` 0.25, `script_run_words` 6, `summary_before_line1` false.
+     `<data>/review/pass2-config.json` holds a subset of the same keys; the room writes only `snap_t` ("Save T",
+     `POST /api/pass2-config` with `{snap_t}`). Both copies refuse an unknown key in either file; the package file is
+     never written at run time.
+  2. **Golden files:** `review/tests/golden/pass2/`, one case per file, `join-<name>.json` and
+     `validate-<name>.json`.
+  3. **Join files:** `{config, kind, scene: {start, end}, lines: [{event, order, t, end, score, label, occurrence}],
+     shots: [{shot, start}], expect: {summary: [shot...], groups: [{key, shots, at, gap}], firstLineAt, flags:
+     [kind...]}}`. Flag reasons are the room's words, tested by the room only.
+  4. **`occurrence` is an input to the join, never computed in it:** 1 plus the number of earlier lines in the same
+     event with the same label among the lines the recording played (`lines.json`'s matched lines). Unplaced rows
+     (untaken branches, unvoiced lines, any row without a time) get no occurrence. Every line entry carries `order`
+     (table order) as well, so the mod can fall back to it. Decided 2026-12-03 with the Metaphor session's facts.
+  5. **Validation files:** `{config, groups, shown, guarded, script, doc, expect: [{path, code}]}`, `doc` in pass 2's
+     answer shape. The room's validator returns pass 2's paths and codes with its own sentences alongside.
+  6. **Names:** `<chapter>/names.json` is `{chapter, speakers: [{speaker, box, forms, shown_from: {scene, order} |
+     null}]}`, written by pass 2's names page; the room only reads it. Names come only from `names.json`, never the
+     table (the game showed "Travelling Boy" where the table says "Protagonist"): the room says what the box shows,
+     the name from `shown_from` on, `box` before it. When the file is absent nobody is shown, so every guarded name
+     is refused. Guarded names are the chapter's table `speakerName`s plus every speaker and form in `names.json`
+     (the scene card holds appearances, not names).
+  7. **Edits of `pass2.json`** go to the corrections log (target `pass2`) with `based_on` = the SHA-256 of the
+     `pass2.json` file's bytes (not canonical JSON). An edit made on another `pass2.json` stays in the log but is not
+     shown.
+  8. **The room's `pass2.json` reader** also allows `names_sha256` and `producer`.
+- **Edits:** a hand draft is written atomically and may hold empty texts; pass 2's output is never written.
 - **Readings of the specs:**
   - F's second press repeats the same text; "which text F reads first" is brief, full or brief then full.
   - `lines.json` lists heard lines only, so an unvoiced line has no time: it is unplaced, and its click reads the
@@ -4775,6 +5290,9 @@ gaps between the two specs and the code.
   - "Wait at boxes" applies to in-engine scenes; movies have no boxes and play as recorded.
   - Without `--table`, unplaced lines are the missing orders, their text unknown, and Save explains that the
     script-run check needs the table.
+  - The room's join assigns a shot by time order and its script-run check stays within one script line; its word
+    split drops apostrophes. The golden files pin only cases both copies must agree on, except
+    `join-evt-table-order.json`, which records the room's time-order reading for pass 2 to confirm or overturn.
 
 ## Consequences
 - Pass 2's first plan starts from tested rules and cases; the risk is drift between the copies, which the golden
@@ -4787,7 +5305,11 @@ gaps between the two specs and the code.
 | Rules in fleet-review, copied by pass 2, pinned by golden files | A shared package both import | One copy to keep in step | A third user of the rules appears |
 | The join in JS too, for the T slider | A server round trip per slider move | A second implementation | The join grows beyond a page |
 | A local T override file | Writing the package's config at run time | One more file | Pass 2 has its own settings store |
-| Nobody named until `names.json` exists | Trusting the table's names | Drafts can't name anyone before the names page exists | Pass 2's names page ships |
+| Nobody named until `names.json` exists | Trusting the table's names | Drafts can't name anyone before the names page exists, and the room says no speaker names | Pass 2's names page ships |
+| Pass 2's config keys, paths and codes in the room | The room's first names (`T`, nested caps, sentences only) | Shorter names in the room's code | Never: renaming a shared key means both copies and every data file |
+| One case per golden file | One file of many cases | More files to list | Never: a failing file names its case in both packages |
+| `occurrence` counted among the played lines, passed into the join | Counting every table row of the label (pass 2 plan's Deviation 2), or counting inside the join | An unvoiced box the game showed does not count | The mod's own count is verified against a recording |
+| `based_on` = the hash of `pass2.json`'s bytes | Canonical JSON | A rewrite with the same content but other formatting counts as a new run | Never for pass 2: it writes the file once per run |
 
 ## Alternatives considered
 - **Waiting for pass 2 to own the rules:** the room would ship without validation, and hand drafts could fail pass 2's
@@ -4797,7 +5319,7 @@ gaps between the two specs and the code.
 Add after the 0054 row in `docs/adr/README.md`:
 
 ```markdown
-| [0055](0055-pass2-rules-shared-with-the-listening-room.md) | Pass 2's rules in fleet-review first (Python and the JS join), pinned by shared golden cases; one config file; `names.json`'s shape; the room's readings of the specs | Proposed |
+| [0055](0055-pass2-rules-shared-with-the-listening-room.md) | Pass 2's rules in fleet-review first (Python and the JS join), pinned by shared golden files; the contract pass 2 finds (config keys, golden shapes, `occurrence`, `names.json`, `based_on`); the room's readings of the specs | Proposed |
 ```
 
 - [ ] **Step 2: Update the runbook**
@@ -4813,7 +5335,9 @@ In `docs/runbook.md`, in the section `## Reviewing scenes (fleet-review, ADR 004
      needs the table). `--cues <dir>` serves a local folder of the mod's own cue sounds; never commit it.
    - **Start a draft** writes `<scene>/pass2-draft.json` from the scene's shots (`manifest.tsv`) and `lines.json`.
      Edits to `pass2.json` go to the corrections log; the file itself is never written.
-   - **Save speech rate** writes `<data>/review/speech-rate.json`; **Save T** writes `<data>/review/pass2-config.json`.
+   - **Save speech rate** writes `<data>/review/speech-rate.json`; **Save T** writes `snap_t` to
+     `<data>/review/pass2-config.json`.
+   - Speaker names come from the chapter's `names.json` (pass 2's names page) only; without it no names are said.
      Pass 2 reads both on its next run. Delete either file to go back to the provisional numbers.
    - **Copy settings** copies the switch values and the measured rate, for the Metaphor session.
    - Box close times are estimates (the next line's start), so window-close cuts are the worst case.
@@ -4872,9 +5396,10 @@ git add docs/adr/0055-pass2-rules-shared-with-the-listening-room.md docs/adr/REA
 git commit -F - <<'EOF'
 docs: ADR 0055 (Proposed), the listening room in the runbook and the log
 
-Pass 2's rules live in fleet-review first, pinned by golden cases the
-worker's copy will share; one config file; names.json's shape; the room's
-readings of the two specs.
+Pass 2's rules live in fleet-review first, pinned by golden files the
+worker's copy will share; the contract pass 2 finds (config keys, golden
+shapes, occurrence, names.json, based_on); the room's readings of the two
+specs.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 Claude-Session: https://claude.ai/code/session_01VHms3htQ1a9PkdC83cJRX7
