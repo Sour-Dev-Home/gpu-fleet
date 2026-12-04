@@ -79,6 +79,29 @@ def test_cli_import_and_export(tmp_path, capsys):
     assert "1 chapter border file(s), 0 card file(s)" in capsys.readouterr().out
 
 
+def test_migrate_drafts_converts_once_then_says_already_v2(data, capsys):
+    scene = {
+        "scene": "ch1-s002",
+        "kind": "evt",
+        "producer": "hand",
+        "snap_t": 1.0,
+        "flags": [],
+        "summary": {"brief": "b", "full": "f"},
+        "lines": [],
+    }
+    (data / "ch1-s002").mkdir()
+    (data / "ch1-s002" / "pass2-draft.json").write_text(json.dumps(scene), encoding="utf-8")
+    (data / "ch1-s001").mkdir()
+    (data / "ch1-s001" / "pass2-draft.json").write_text("{broken", encoding="utf-8")
+    assert cli.main(["migrate-drafts", "--data", str(data)]) == 0
+    out = capsys.readouterr()
+    assert "ch1-s002: converted" in out.out and "ch1-s001: no draft" not in out.out
+    assert "ch1-s001" in out.err and "Traceback" not in out.err
+    assert (data / "ch1-s002" / "pass2-draft.v1.json").is_file()
+    assert cli.main(["migrate-drafts", "--data", str(data)]) == 0
+    assert "ch1-s002: already v2" in capsys.readouterr().out
+
+
 def test_serve_refuses_a_missing_data_folder(tmp_path, capsys):
     assert cli.main(["serve", "--data", str(tmp_path / "nope"), "--no-browser"]) == 2
 
