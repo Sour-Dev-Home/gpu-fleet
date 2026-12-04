@@ -61,7 +61,7 @@ try {
   await b.send("Page.addScriptToEvaluateOnNewDocument", { source: STUB });
   await b.go(demo.login);
 
-  const READY = `${V}.readyState >= 1 && !!window.Pass2Join`; // Task 6 waits for listen.js's data-ready instead
+  const READY = `${V}.readyState >= 1 && document.getElementById('listen').dataset.ready === '1'`;
   const open = async scene => {
     await b.go(`${demo.base}/scene/${scene}/listen`);
     return b.until(READY, 90000);
@@ -99,6 +99,152 @@ try {
     isDeepStrictEqual(JSON.parse(got[i]), { ...c.expect, flags: [...c.expect.flags].sort() }), got[i]));
 
   // -- Task 6: the room's behaviour --
+  await open("d1-s002");
+  const room = await b.js("ListenRoom.data");
+  const draft = room.draft, brief3 = draft.lines.find(e => e.order === 3).brief;
+  check("unplaced lines are counted and listed", await b.js("document.getElementById('unplaced-title').textContent")
+        === "1 line unplaced", await b.js("document.getElementById('unplaced').textContent"));
+
+  // as recorded: the name as each box opens, the cue before it, the summary after line 1's voice
+  await b.js("document.getElementById('pace-recorded').click()");
+  await playFrom(0);
+  await b.until(clipIs(6.3), 15000);
+  let s = await said();
+  const ilse = s.find(x => x.text === "Ilse");
+  check("[as recorded] the name is said as line 3's box opens (2.0 s)", ilse && Math.abs(ilse.at - 2.0) < 0.3,
+        JSON.stringify(ilse));
+  const summ = s.find(x => x.text === draft.summary.brief);
+  check("[as recorded] the summary follows line 1's voice (5.5 s)", summ && Math.abs(summ.at - 5.5) < 0.3,
+        JSON.stringify(summ));
+  const cue = (await log()).find(l => l.source === "cue");
+  check("[as recorded] a cue plays before the name on a box with a new description",
+        cue && +cue.at <= ilse.at + 0.05, JSON.stringify(cue));
+
+  // wait at boxes: the video waits at the voice's end; A cuts the summary and the next box replaces it
+  await b.js("document.getElementById('pace-wait').click()");
+  await playFrom(0);
+  const waited = await b.until(`${V}.paused && ${V}.currentTime > 5`, 15000);
+  const tWait = await b.js(`${V}.currentTime`);
+  check("[wait at boxes] the video waits at line 1's voice end", waited && Math.abs(tWait - 5.5) < 0.2, tWait);
+  check("[wait at boxes] the summary is being said while it waits",
+        (await said()).some(x => x.text === draft.summary.brief && x.end === undefined), JSON.stringify(await said()));
+  await press(b, "a");
+  const tJump = await b.js(`${V}.currentTime`);
+  check("[A] A jumps to the next line's start minus 0.3 s", tJump >= 8.65 && tJump < 9.0, tJump);
+  await b.until(clipIs(9.4), 5000);
+  s = await said();
+  check("[A] A cuts the summary", s.find(x => x.text === draft.summary.brief)?.cut === true, JSON.stringify(s));
+  const bram = s.find(x => x.text === "Bram");
+  check("[A] the next box's speech replaces it: Bram at line 4's start (9.0 s)",
+        bram && Math.abs(bram.at - 9.0) < 0.3, JSON.stringify(bram));
+  await b.js("document.getElementById('pace-recorded').click()");
+
+  // F: the description in effect; a second press repeats it; nothing in effect before the first box
+  await pauseAt(3.0);
+  await press(b, "f");
+  await b.until("window.__said.length === 1 && window.__said[0].end !== undefined", 5000);
+  await press(b, "f");
+  await b.until("window.__said.length === 2", 3000);
+  s = await said();
+  check("[F] the first press reads the brief in effect; the second repeats it",
+        s.map(x => x.text).join("|") === `${brief3}|${brief3}`, s.map(x => x.text).join("|"));
+  await pauseAt(0.5);
+  await press(b, "f");
+  await sleep(300);
+  const lastNote = (await log()).at(-1);
+  check("[F] with no description in effect nothing is said and the log says why",
+        (await said()).length === 0 && lastNote.source === "note"
+        && lastNote.text.includes("F: no description in effect at this box"), JSON.stringify(lastNote));
+
+  // A replaces a description in progress
+  await pauseAt(3.0);
+  await press(b, "f");
+  await press(b, "a");
+  await b.until(clipIs(9.4), 5000);
+  s = await said();
+  check("[A] A cuts a description and the next box speaks", s[0]?.text === brief3 && s[0].cut
+        && s.some(x => x.text === "Bram" && Math.abs(x.at - 9.0) < 0.3), JSON.stringify(s));
+
+  // the window-close rule: a slow reading of "Ilse" (8 s) is cut when line 4 starts; with the switch off it runs on
+  await b.js("window.__stubCps = 0.5");
+  await playFrom(1.5);
+  await b.until(clipIs(9.4), 15000);
+  let rec = (await said()).find(x => x.text === "Ilse");
+  check("[window close] the closing box cuts its line reading at the next line's start (estimate)",
+        rec?.cut && Math.abs(rec.end - 9.0) < 0.3, JSON.stringify(rec));
+  await setSwitch("window_close_stops_reading", false);
+  await playFrom(1.5);
+  await b.until(clipIs(9.4), 15000);
+  rec = (await said()).find(x => x.text === "Ilse");
+  check("[window close off] the reading runs on past the close", rec && !rec.cut, JSON.stringify(rec));
+  await setSwitch("window_close_stops_reading", true);
+  await pauseAt(8.5);
+  await press(b, "f");
+  await b.js(`${V}.play().then(() => 0)`);
+  await b.until(clipIs(9.4), 5000);
+  rec = (await said())[0];
+  check("[window close] a description is not cut when its box closes", rec?.text === brief3 && !rec.cut,
+        JSON.stringify(rec));
+  await b.js("window.__stubCps = 15");
+
+  // a gamepad: R3 reads, A moves on
+  await pauseAt(3.0);
+  await b.js("window.__pad = { index: 0, buttons: Array.from({ length: 17 }, (_, i) => ({ pressed: i === 11 })) }; 0");
+  await sleep(200);
+  await b.js("window.__pad.buttons[11].pressed = false; 0");
+  check("[pad] R3 reads the description", await b.until(`window.__said.some(x => x.text === ${JSON.stringify(brief3)})`, 3000), "");
+  await b.js("window.__pad.buttons[0].pressed = true; 0");
+  await sleep(200);
+  await b.js("window.__pad.buttons[0].pressed = false; 0");
+  check("[pad] A moves to the next box", await b.until(`${V}.currentTime > 8.6`, 3000), await b.js(`${V}.currentTime`));
+  await b.js(`window.__pad = null; ${V}.pause(); 0`);
+
+  // the movie's switches
+  await open("d1-s001");
+  const movie = await b.js("ListenRoom.data.draft");
+  const gap1 = movie.lines.find(e => e.order === 1);
+  check("[movie] wait at boxes is off for a movie", await b.js("document.getElementById('pace-wait').disabled"), "");
+  await playFrom(0);
+  await b.until(clipIs(6.6), 15000);
+  s = await said();
+  check("[movie] the summary plays at the movie's start", s[0]?.text === movie.summary.brief && s[0].at < 0.3,
+        JSON.stringify(s[0]));
+  check("[movie] gap text plays at its at (6.2 s)", s.some(x => x.text === gap1.brief && Math.abs(x.at - gap1.at) < 0.3),
+        JSON.stringify(s));
+  await setSwitch("movie_pause_for_overflow", true);
+  await playFrom(5.8);
+  check("[movie, pause for overflow] the movie holds at the gap's end while the brief runs over",
+        await b.until(`${V}.paused && ${V}.currentTime > 7.3`, 8000), await b.js(`${V}.currentTime`));
+  check("[movie, pause for overflow] it plays on when the brief ends", await b.until(`!${V}.paused`, 10000), "");
+  await setSwitch("movie_pause_for_overflow", false);
+  await setSwitch("movie_gap_text_auto", false);
+  await playFrom(5.8);
+  await b.until(clipIs(7.0), 5000);
+  check("[movie, gap text off] nothing is said at at", !(await said()).some(x => x.text === gap1.brief),
+        JSON.stringify(await said()));
+  await setSwitch("movie_gap_text_auto", true);
+  await pauseAt(7.0);
+  await press(b, "f");
+  await sleep(300);
+  check("[movie] F does nothing with its switch off", (await said()).length === 0
+        && (await log()).at(-1).text.includes("nothing during a movie"), JSON.stringify((await log()).at(-1)));
+  await setSwitch("movie_f_reads_gap", true);
+  await press(b, "f");
+  check("[movie, F reads the gap] F reads the current gap text",
+        await b.until(`window.__said[0]?.text === ${JSON.stringify(gap1.brief)}`, 3000), "");
+  await setSwitch("movie_f_reads_gap", false);
+
+  // no voices installed: the page says so; the schedule still runs and is logged as not spoken
+  await b.js("sessionStorage.setItem('noVoices', '1')");
+  await open("d1-s002");
+  await sleep(1700);
+  check("[no voices] the page says no voice is installed", await b.js("!document.getElementById('no-voices').hidden"), "");
+  await playFrom(1.5);
+  await b.until(clipIs(2.6), 8000);
+  check("[no voices] what the mod would say is logged as not spoken",
+        (await log()).some(l => l.source === "reading" && l.state === "unspoken") && (await said()).length === 0,
+        JSON.stringify(await log()));
+  await b.js(`${V}.pause(); sessionStorage.removeItem('noVoices'); 0`);
   // -- Task 7: strip, entries, T slider --
 
   check("nothing was fetched from outside the app", offsite.length === 0, offsite.join(" ") || "none");

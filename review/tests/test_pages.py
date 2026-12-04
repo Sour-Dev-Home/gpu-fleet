@@ -237,3 +237,14 @@ def test_the_scene_page_and_the_chapter_panel_link_the_room(data, store):
     assert "id=p-listen" in pages.chapter_page("ch1", False)
     js = asset("chapter.js").decode("utf-8")
     assert 'getElementById("p-listen").href = `/scene/${encodeURIComponent(l.scene)}/listen`' in js
+
+
+def test_listen_scripts_set_text_safely_and_are_served():
+    from fleet_review import pages
+
+    assert pages.LISTEN_SCRIPTS == ("pass2join.js", "listen-plan.js", "listen.js")
+    for name in pages.LISTEN_SCRIPTS:
+        assert name in pages.assets(), name
+        js = pages.asset(name).decode("utf-8")
+        for sink in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write"):
+            assert sink not in js, (name, sink)
