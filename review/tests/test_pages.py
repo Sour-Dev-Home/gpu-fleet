@@ -201,6 +201,17 @@ LISTEN_IDS = (
 )  # fmt: skip
 
 
+def test_listen_page_waits_at_boxes_by_default_and_notes_the_unverified_hold(data, store):
+    from fleet_review import pages
+
+    html = pages.listen_page(_view(data, store))
+    assert "id=pace-wait value=wait checked>" in html
+    assert "id=pace-recorded value=recorded checked>" not in html
+    assert "id=pace-recorded value=recorded>" in html
+    assert "#1413" in html and "PressWait" in html and "unverified" in html
+    assert pages.PRESSWAIT_NOTE in html
+
+
 def test_listen_page_carries_the_room(data, store):
     from fleet_review import pages
 

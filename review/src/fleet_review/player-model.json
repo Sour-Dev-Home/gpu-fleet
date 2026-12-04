@@ -24,6 +24,7 @@
     "movie_summary_at_start": {"value": true, "decided": true, "source": "mod ADR 0027 (holding the movie, #1356, is unverified)", "label": "A movie's summary plays at its start"},
     "movie_pause_for_overflow": {"value": false, "decided": false, "source": "mod issue #809", "label": "Pause the movie while gap text runs over"},
     "movie_f_reads_gap": {"value": false, "decided": false, "source": "listening-room spec (Metaphor session, 2026-12-03)", "label": "F during a movie reads the current gap text"},
-    "movie_no_subtitle_cuts": {"value": true, "decided": true, "source": "mod ADR 0027: the mod sees no movie subtitles", "label": "Only a pad press cuts gap text"}
+    "movie_no_subtitle_cuts": {"value": true, "decided": true, "source": "mod ADR 0027: the mod sees no movie subtitles", "label": "Only a pad press cuts gap text"},
+    "description_placement": {"value": "before the box", "decided": true, "choices": ["before the box", "reading pause", "after the box"], "source": "maintainer by ear, 2026-12-04 (#123); holding A depends on mod issue #1413 PressWait, unverified", "label": "Where a box's description plays"}
   }
 }

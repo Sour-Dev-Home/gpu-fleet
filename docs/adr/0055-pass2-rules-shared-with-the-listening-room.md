@@ -5,6 +5,23 @@
 **Builds on:** [0053](0053-pass2-scene-summary-and-line-descriptions.md), [0054](0054-listening-room.md).
 Plan: `docs/superpowers/plans/2026-12-03-listening-room.md`.
 
+**Amendment, 2026-12-04 (maintainer, after listening on real footage; PR #123; still Proposed):**
+1. **Wait at boxes is the default pacing** in the room (as recorded stays selectable).
+2. **A box's description plays before the box.** New player-model switch `description_placement`, decided "before the
+   box", choices "before the box", "reading pause" (the description right after the previous voice, the earlier
+   behaviour), "after the box". Before the box: A on box N-1 holds, speaks box N's description (after its cue), and box
+   N opens when it ends; a second A cuts it and opens the box. After the box: A on box N speaks N's description, then
+   opens N+1. As recorded, the video pauses at the next line's start (less the 0.3 s lead) until the description ends;
+   the first box's description plays before line 1. Nothing automatic is spoken over a voice; A still cuts all speech.
+   `listen-plan.js` (`schedule`, `speechOf`, `holdOnA`) carries all three so the estimate and the room agree; the
+   estimate does not move later times for the holds (it stays an as-recorded estimate).
+3. **No names.json, no names:** the room reads nothing for a line with no speaker (it said "line N"); the cue stays.
+4. **Unverified:** holding A depends on the mod's PressWait hook (mod issue #1413). The room page says so.
+Trade-offs: before the box matches what the maintainer heard as natural (no description starting inside an open box),
+but it needs the mod to hold a press, which may not be possible; the room cannot prove it. Reading pause needs no hold
+but lets a description overlap the next box's voice. After the box delays the next box by a description the player may
+not want.
+
 ## Context
 The listening room (ADR 0054) is built before pass 2 (ADR 0053), but it needs pass 2's join, caps, name check and
 script-run check now: a hand draft must pass the checks pass 2's output will pass, and the T slider must move shots

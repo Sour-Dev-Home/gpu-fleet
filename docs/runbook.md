@@ -556,7 +556,16 @@ recovering a dead worker: live on 2026-11-29 (Colab run above).
      `<data>/review/pass2-config.json`. Pass 2 reads `speech-rate.json` and `pass2-config.json` on its next run.
      Delete `speech-rate.json` to go back to the provisional rate (`fallback_cps`, 15 characters a second), or
      `pass2-config.json` to go back to the package defaults (T = 1.0 s).
-   - Speaker names come from the chapter's `names.json` (pass 2's names page) only; without it no names are said.
+   - Speaker names come from the chapter's `names.json` (pass 2's names page) only; without it no names are said (the
+     box's cue still plays; the log shows the line key).
+   - **Pacing and where a description plays (ADR 0055, amended 2026-12-04):** **Wait at boxes** is the default
+     pacing (**As recorded** stays selectable). A box's description plays *before the box* (player-model switch
+     `description_placement`): A on box N-1 holds its press, speaks box N's description (cue first), and box N opens
+     when it ends; a second A cuts it and opens the box at once. The first box's description plays before line 1.
+     As recorded, the video pauses at the box's start less the lead until the description ends. The other choices:
+     `reading pause` (the description right after the previous voice) and `after the box` (A on box N speaks box N's
+     own description, then opens N+1). Holding A depends on the mod's PressWait hook (mod issue #1413), which is
+     unverified; the room page says so.
    - **Copy settings** copies the switch values and the measured rate, for the Metaphor session.
    - Box close times are estimates (the next line's start), so window-close cuts are the worst case.
 

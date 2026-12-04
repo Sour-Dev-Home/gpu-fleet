@@ -371,6 +371,10 @@ CLOSE_NOTE = (
     "Box close times are estimates: the recording does not mark them, so a box is taken to close when the next "
     "line starts, the latest it can."
 )  # fmt: skip
+PRESSWAIT_NOTE = (
+    "Holding on A while a description plays (before or after the box) depends on the mod PressWait hook "
+    "(mod issue #1413), which is unverified."
+)  # fmt: skip
 NO_VOICES = (
     "No speech voices are installed, so nothing is spoken; the log and the strip still show what the mod would "
     "say. Add a voice in Windows Settings, Time and language, Speech."
@@ -412,10 +416,11 @@ def listen_page(view: SceneView) -> str:
     side = (
         "<aside class=side>"
         "<fieldset class=pacing><legend>Pacing</legend>"
-        "<label class=check><input type=radio name=pacing id=pace-recorded value=recorded checked> "
+        "<label class=check><input type=radio name=pacing id=pace-recorded value=recorded> "
         "As recorded</label>"
-        "<label class=check><input type=radio name=pacing id=pace-wait value=wait> Wait at boxes</label>"
-        "<p id=pacing-note class=dim hidden></p></fieldset>"
+        "<label class=check><input type=radio name=pacing id=pace-wait value=wait checked> Wait at boxes</label>"
+        "<p id=pacing-note class=dim hidden></p>"
+        f"<p id=presswait-note class=dim>{esc(PRESSWAIT_NOTE)}</p></fieldset>"
         "<p class=keys><kbd>F</kbd> detail &middot; <kbd>A</kbd> or <kbd>Enter</kbd> next box &middot; "
         "<kbd>Space</kbd> play or pause &middot; on a pad, R3 and A</p>"
         f"<p id=no-voices class='note stale' hidden>{esc(NO_VOICES)}</p>"

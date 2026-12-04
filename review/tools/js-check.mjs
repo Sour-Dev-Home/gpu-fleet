@@ -81,12 +81,108 @@ const reading = (spans, key) => spans.find(s => s.source === "reading" && s.key 
 
 test("schedule: boxes open at line times, close at the next line's start, the summary after line 1's voice", () => {
   const ev = LP.schedule(EVT, ENTRIES, SW);
-  assert.deepStrictEqual(B(ev), [
+  assert.deepStrictEqual(B(ev.filter(e => e.kind !== "describe")), [
     "2:open:demo_002:3", "5.5:voice-end:demo_002:3", "5.5:summary:summary", "9:close:demo_002:3",
     "9:open:demo_002:4", "12:voice-end:demo_002:4", "16:close:demo_002:4", "16:open:demo_002:5",
     "19.5:voice-end:demo_002:5", "22:close:demo_002:5",
   ]);
   assert.deepStrictEqual(plain(ev.filter(e => e.kind === "open").map(e => e.entry)), [true, true, false]);
+});
+
+// ADR 0055 (amended 2026-12-04): where a box's description plays, one switch, three placements
+const R2 = x => Math.round(x * 100) / 100;
+const D = (ev, kinds) => plain(ev.filter(e => kinds.includes(e.kind)).map(e => `${R2(e.at)}:${e.kind}:${e.key}`));
+test("description placement: the default is before the box", () => {
+  assert.equal(MODEL.description_placement.value, "before the box");
+  assert.equal(SW.description_placement, "before the box");
+});
+
+test("schedule, before the box: each description at its box's start less the lead, held there", () => {
+  const ev = LP.schedule(EVT, ENTRIES, SW);
+  assert.deepStrictEqual(D(ev, ["describe", "gap"]), ["1.7:describe:demo_002:3", "8.7:describe:demo_002:4"]);
+  assert.equal(ev.find(e => e.kind === "describe").cue, true);
+});
+
+test("schedule, reading pause: the description at the previous voice's end (the first at the start)", () => {
+  const ev = LP.schedule(EVT, ENTRIES, { ...SW, description_placement: "reading pause" });
+  assert.deepStrictEqual(D(ev, ["describe", "gap"]), ["0:gap:demo_002:3", "5.5:gap:demo_002:4"]);
+});
+
+test("schedule, after the box: each description at the next box's start less the lead; the last at its voice end", () => {
+  const ev = LP.schedule(EVT, ENTRIES, { ...SW, description_placement: "after the box" });
+  assert.deepStrictEqual(D(ev, ["describe", "gap"]), ["8.7:describe:demo_002:3", "15.7:describe:demo_002:4"]);
+  const last = { ...ENTRIES, lines: [...ENTRIES.lines, { event: "demo_002", order: 5, brief: "Five.", full: "", shots: [4] }] };
+  const l = LP.schedule(EVT, last, { ...SW, description_placement: "after the box" }).filter(e => e.kind === "describe");
+  assert.equal(R2(l[2].at), 19.5);
+  assert.equal(l[0].cue, false);
+});
+
+test("schedule: a box with no entry gets no description event, in any placement", () => {
+  for (const p of MODEL.description_placement.choices) {
+    const ev = LP.schedule(EVT, { ...ENTRIES, lines: [] }, { ...SW, description_placement: p });
+    assert.deepStrictEqual(D(ev, ["describe", "gap"]), [], p);
+  }
+});
+
+test("readingText: no speaker name, nothing is said (never 'line N')", () => {
+  assert.equal(LP.readingText({ order: 3, speaker: "Ilse" }), "Ilse");
+  assert.equal(LP.readingText({ order: 3 }), "");
+  assert.equal(LP.readingText({ order: 3, speaker: null }), "");
+});
+
+test("speechOf, a box opening with no name says nothing but keeps its cue", () => {
+  const calls = [];
+  const nameless = { ...EVT, lines: EVT.lines.map(({ speaker, ...l }) => l) };
+  const q = { sw: { ...SW, description_placement: "reading pause" }, entries: ENTRIES, named: new Set(),
+    byKey: new Map(nameless.lines.map(l => [LP.keyOf(l), l])),
+    say: (text, source, key) => { if (source === "cue" || text) calls.push(`${source} ${key} [${text}]`); } }; // say drops empty text, as the real one
+  q.cut = () => {};
+  LP.speechOf({ at: 2, kind: "open", key: "demo_002:3", entry: true }, q);
+  assert.deepStrictEqual(calls, ["cue demo_002:3 []"]);
+});
+
+test("speechOf, describe: the cue then the description, held; none of the cue when it is off or already played", () => {
+  const calls = [];
+  const q = sw => ({ sw, entries: ENTRIES, named: new Set(), byKey: new Map(), cut: () => {},
+    say: (text, source, key, hold) => calls.push(`${source} ${key} [${text}]${hold ? " hold" : ""}`) });
+  const before = { at: 1.7, kind: "describe", key: "demo_002:3", cue: true };
+  assert.equal(LP.speechOf(before, q(SW)), true);
+  assert.equal(LP.speechOf(before, q({ ...SW, cue_sound: "off" })), true);
+  assert.equal(LP.speechOf({ ...before, cue: false }, q(SW)), true);
+  assert.deepStrictEqual(calls, ["cue demo_002:3 []", "description demo_002:3 [Three.] hold",
+    "description demo_002:3 [Three.] hold", "description demo_002:3 [Three.] hold"]);
+  // a box opening: before the box the cue already played ahead of the description, so none at the open
+  calls.length = 0;
+  const open = { at: 2, kind: "open", key: "demo_002:3", entry: true };
+  const eq = sw => ({ ...q(sw), byKey: new Map(EVT.lines.map(l => [LP.keyOf(l), l])) });
+  LP.speechOf(open, eq(SW));
+  assert.deepStrictEqual(calls, ["reading demo_002:3 [Ilse]"]);
+  calls.length = 0;
+  LP.speechOf(open, eq({ ...SW, description_placement: "after the box" }));
+  assert.deepStrictEqual(calls, ["cue demo_002:3 []", "reading demo_002:3 [Ilse]"]);
+});
+
+test("holdOnA: before the box, A on box N-1 speaks box N's description; after the box, box N's own", () => {
+  const [l3, l4, l5] = EVT.lines;
+  const cue = sw => ({ ...SW, ...sw });
+  assert.deepStrictEqual(plain(LP.holdOnA(cue({}), ENTRIES, l3, l4)), { key: "demo_002:4", cue: true, text: "Four." });
+  assert.deepStrictEqual(plain(LP.holdOnA(cue({}), ENTRIES, null, l3)), { key: "demo_002:3", cue: true, text: "Three." });
+  assert.equal(LP.holdOnA(cue({}), ENTRIES, l4, l5), null); // box 5 has no entry
+  assert.equal(LP.holdOnA(cue({}), ENTRIES, l4, null), null);
+  const after = cue({ description_placement: "after the box" });
+  assert.deepStrictEqual(plain(LP.holdOnA(after, ENTRIES, l4, l5)), { key: "demo_002:4", cue: false, text: "Four." });
+  assert.deepStrictEqual(plain(LP.holdOnA(after, ENTRIES, l4, null)), { key: "demo_002:4", cue: false, text: "Four." });
+  assert.equal(LP.holdOnA(after, ENTRIES, null, l3), null);
+  assert.equal(LP.holdOnA(cue({ description_placement: "reading pause" }), ENTRIES, l3, l4), null);
+});
+
+test("simulate: a held description is not marked as over a voice; a reading-pause one that runs over is", () => {
+  const long = { ...ENTRIES, lines: [{ event: "demo_002", order: 4, brief: "x".repeat(150), full: "", shots: [3] }] };
+  const held = LP.simulate(EVT, long, SW, 15).find(s => s.source === "description");
+  assert.equal(held.overVoice, false); // 10 s from 8.7: the video waits for it
+  const pause = LP.simulate(EVT, long, { ...SW, description_placement: "reading pause" }, 15).find(s => s.source === "gap");
+  assert.ok(pause.from >= 5.5 && pause.from < 6.5, pause.from); // after the summary queued at the same time
+  assert.equal(pause.overVoice, true); // 10 s from about 6 s runs into line 4 (9 s)
 });
 
 test("schedule: 'before line 1' moves the summary to the start", () => {
@@ -114,22 +210,23 @@ test("fTexts: brief, full, or brief then full", () => {
   assert.deepStrictEqual(plain(LP.fTexts(d, { ...SW, f_first_text: "brief then full" })), ["B.", "F."]);
 });
 
+const NO_LINES = { summary: ENTRIES.summary, lines: [] }; // the summary only: no description in the way
 test("simulate: a closing box cuts its line reading; with the switch off it runs on", () => {
-  const on = reading(LP.simulate(EVT, ENTRIES, SW, 0.5), "demo_002:3"); // "Ilse" takes 8 s at 0.5 cps
+  const on = reading(LP.simulate(EVT, NO_LINES, SW, 0.5), "demo_002:3"); // "Ilse" takes 8 s at 0.5 cps
   assert.equal(on.cut, true);
   assert.equal(on.to, 9);
   assert.equal(on.warn, true);
-  const off = reading(LP.simulate(EVT, ENTRIES, { ...SW, window_close_stops_reading: false }, 0.5), "demo_002:3");
+  const off = reading(LP.simulate(EVT, NO_LINES, { ...SW, window_close_stops_reading: false }, 0.5), "demo_002:3");
   assert.equal(off.cut, false);
   assert.ok(off.to > 9);
 });
 
 test("simulate: the summary is not cut on close, and a summary over a voice is marked", () => {
-  const long = { ...ENTRIES, summary: { brief: "x".repeat(60), full: "" } };
+  const long = { ...NO_LINES, summary: { brief: "x".repeat(60), full: "" } };
   const s = LP.simulate(EVT, long, SW, 15).find(x => x.source === "summary"); // 5.5 s + 4 s runs into 9 s
   assert.equal(s.cut, false);
   assert.equal(s.overVoice, true);
-  assert.equal(LP.simulate(EVT, ENTRIES, SW, 15).find(x => x.source === "summary").overVoice, false);
+  assert.equal(LP.simulate(EVT, NO_LINES, SW, 15).find(x => x.source === "summary").overVoice, false);
 });
 
 test("movie: the summary at the start, gap text at at; none with the switch off", () => {
@@ -231,7 +328,7 @@ test("speechOf: a box opening, a close, the summary and gap text, through the qu
     cut: list => calls.push(`cut ${list.join(",")}`),
   });
   const open = { at: 2, kind: "open", key: "demo_002:3", entry: true };
-  const once = q({ ...SW, cue_order: "after the name", name_once_per_scene: true });
+  const once = q({ ...SW, cue_order: "after the name", name_once_per_scene: true, description_placement: "reading pause" });
   assert.equal(LP.speechOf(open, once), true);
   assert.equal(LP.speechOf({ ...open, key: "demo_002:5", entry: false }, once), true); // Ilse again: no name
   assert.equal(LP.speechOf({ at: 9, kind: "close", key: "demo_002:3" },

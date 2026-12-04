@@ -118,6 +118,18 @@ try {
   check("unplaced lines are counted and listed", await b.js("document.getElementById('unplaced-title').textContent")
         === "1 line unplaced", await b.js("document.getElementById('unplaced').textContent"));
 
+  // the maintainer's defaults (2026-12-04): wait at boxes, and a description plays before its box
+  check("[default] wait at boxes is the default pacing", await b.js(
+    "document.getElementById('pace-wait').checked && ListenRoom.pacing() === 'wait'"), "");
+  check("[default] the description plays before the box", await b.js("ListenRoom.sw.description_placement")
+        === "before the box", await b.js("ListenRoom.sw.description_placement"));
+  check("[default] the page says holding on A is unverified", (await b.js(
+    "document.getElementById('presswait-note').textContent")).includes("#1413"), "");
+  const J = JSON.stringify, brief4 = draft.lines.find(e => e.order === 4).brief;
+  const placeAndRebuild = p => b.js(`ListenRoom.sw.description_placement = ${J(p)}; ListenRoom.speakFrom('draft'); 0`);
+
+  // the next sections check the earlier rules (name, cue, summary, A) with the description in its reading pause
+  await placeAndRebuild("reading pause");
   // as recorded: the name as each box opens, the cue before it, the summary after line 1's voice
   await b.js("document.getElementById('pace-recorded').click()");
   await playFrom(0);
@@ -228,6 +240,81 @@ try {
   check("[pad] A moves to the next box", await b.until(`${V}.currentTime > 8.6`, 3000), await b.js(`${V}.currentTime`));
   await b.js(`window.__pad = null; ${V}.pause(); 0`);
 
+  // description placement: before the box (the default). Line 3's box opens at 2.0 s, line 4's at 9.0 s; A jumps to
+  // a box's start less 0.3 s, and the video holds there while the description plays
+  const clearLog = () => b.js("document.getElementById('speech-log').replaceChildren(); 0");
+  const speakingNow = text => `window.__said.some(x => x.text === ${J(text)} && x.end === undefined)`;
+  await placeAndRebuild("before the box");
+  await b.js("document.getElementById('pace-wait').click()");
+  await clearLog();
+  await playFrom(0);
+  const firstHeld = await b.until(`${V}.paused && ${speakingNow(brief3)}`, 8000);
+  const tFirst = await b.js(`${V}.currentTime`);
+  check("[before the box] the first box's description plays before line 1 and the video holds",
+        firstHeld && tFirst >= 1.6 && tFirst < 2.0, tFirst);
+  await b.until("window.__said.some(x => x.text === 'Ilse')", 8000);
+  s = await said();
+  const d3 = s.find(x => x.text === brief3), ilse1 = s.find(x => x.text === "Ilse");
+  check("[before the box] line 1's name follows its description", d3?.end !== undefined && ilse1.at >= d3.end - 0.05,
+        JSON.stringify([d3, ilse1]));
+  const cues = (await log()).filter(l => l.source === "cue" && +l.at < 4);
+  check("[before the box] one cue, ahead of the description, none again as the box opens",
+        cues.length === 1 && +cues[0].at < d3.at + 0.05, JSON.stringify(cues));
+
+  // A at box N-1 holds its press: the description plays with the video waiting, then box N opens
+  await b.until(`${V}.paused && ${V}.currentTime > 5`, 15000);
+  await press(b, "a");
+  const holding = await b.js(`${V}.paused && ${V}.currentTime < 6.5`);
+  check("[before the box] A holds: the video waits and line 4's description plays",
+        holding && await b.js(speakingNow(brief4)), await b.js(`${V}.currentTime`));
+  check("[before the box] box 4 has not opened while the description plays", !(await said()).some(x => x.text === "Bram"), "");
+  await b.until(clipIs(9.4), 8000);
+  s = await said();
+  const d4 = s.find(x => x.text === brief4), bram1 = s.find(x => x.text === "Bram");
+  check("[before the box] box 4 opens when the description ends (Bram at 9.0 s, after it)",
+        d4 && !d4.cut && bram1 && bram1.at >= d4.end - 0.05 && Math.abs(bram1.at - 9.0) < 0.3, JSON.stringify([d4, bram1]));
+
+  // a second A cuts the description and opens the box at once
+  await playFrom(0);
+  await b.until(`${V}.paused && ${V}.currentTime > 5 && ${V}.currentTime < 6`, 15000);
+  await press(b, "a");
+  await b.until(speakingNow(brief4), 3000);
+  await press(b, "a");
+  const skipped = await b.until(`!${V}.paused && ${V}.currentTime >= 8.65`, 3000);
+  s = await said();
+  check("[before the box] a second A cuts the description and opens the box at once",
+        skipped && s.find(x => x.text === brief4)?.cut === true, JSON.stringify(s.find(x => x.text === brief4)));
+  await b.until("window.__said.some(x => x.text === 'Bram')", 3000);
+  check("[before the box] the box's name follows at once (9.0 s)", Math.abs((await said()).find(x => x.text === "Bram").at - 9.0) < 0.3, "");
+
+  // as recorded, the video holds at the next line's start until the description ends
+  await b.js("document.getElementById('pace-recorded').click()");
+  await playFrom(8.0);
+  const heldRec = await b.until(`${V}.paused && ${speakingNow(brief4)}`, 5000);
+  const tRec = await b.js(`${V}.currentTime`);
+  await b.until("window.__said.some(x => x.text === 'Bram')", 8000);
+  s = await said();
+  check("[before the box, as recorded] the video holds at line 4's start less the lead until its description ends",
+        heldRec && tRec >= 8.6 && tRec < 9.0 && s.find(x => x.text === "Bram").at >= s.find(x => x.text === brief4).end - 0.05,
+        JSON.stringify([tRec, s.map(x => x.text)]));
+
+  // after the box: A on box N speaks box N's own description, then opens box N+1
+  await placeAndRebuild("after the box");
+  await b.js("document.getElementById('pace-wait').click()");
+  await playFrom(0);
+  await b.until(`${V}.paused && ${V}.currentTime > 5`, 15000);
+  await sleep(200);
+  check("[after the box] nothing speaks a description before the box", !(await said()).some(x => x.text === brief3), "");
+  await press(b, "a");
+  const heldAfter = await b.js(`${V}.paused && ${speakingNow(brief3)}`);
+  check("[after the box] A holds: the video waits while box 3's own description plays", heldAfter, "");
+  await b.until(clipIs(9.4), 8000);
+  s = await said();
+  const a3 = s.find(x => x.text === brief3), bram2 = s.find(x => x.text === "Bram");
+  check("[after the box] box 4 opens when the description ends", a3 && !a3.cut && bram2 && bram2.at >= a3.end - 0.05,
+        JSON.stringify([a3, bram2]));
+  await placeAndRebuild("before the box");
+
   // the movie's switches
   await open("d1-s001");
   const movie = await b.js("ListenRoom.data.draft");
@@ -323,6 +410,7 @@ try {
   check("[layout] a long voice name does not make the page wider than the window",
         await b.js("document.documentElement.scrollWidth <= window.innerWidth"),
         await b.js("document.documentElement.scrollWidth + ' > ' + window.innerWidth"));
+  await b.js("document.getElementById('pace-recorded').click()"); // a full play to the end needs no waiting at boxes
   await pauseAt(0);
   await b.js(`${V}.playbackRate = 4; ${V}.play().then(() => 0)`);
   await b.until(`${V}.ended`, 30000);
@@ -353,11 +441,13 @@ try {
   check("[rate] another rate setting starts the measurement again", await nSamples() === 0, await nSamples());
   await setRate(1);
   await pickVoice("stub");
+  await b.js("document.getElementById('pace-wait').click()"); // the default pacing, as the page offers it
   await click(b, "#copy-settings");
   await sleep(200);
   const settings = await b.js("document.getElementById('settings-text').textContent");
   check("[copy settings] the summary lists the switches and the pacing",
-        settings.includes("summary_mode = queue") && settings.includes("Pacing: as recorded."), settings);
+        settings.includes("summary_mode = queue") && settings.includes("Pacing: wait at boxes."), settings);
+  await b.js("document.getElementById('pace-recorded').click()");
 
   // the panel: side by side, the open row, cap refusal, a saved edit that is spoken, a pass 2 correction
   check("[panel] the draft and pass 2 side by side", await b.js(

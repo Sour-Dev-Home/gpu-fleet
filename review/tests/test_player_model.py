@@ -8,7 +8,7 @@ from fleet_review.listen import ModelError, check_model, player_model
 
 def test_every_entry_cites_a_source_and_every_switch_has_a_default():
     entries = player_model()["entries"]
-    assert len(entries) == 24
+    assert len(entries) == 25
     for name, e in entries.items():
         assert e["source"].strip(), name
         assert e["label"].strip(), name
@@ -43,7 +43,15 @@ SPEC = {  # (value, decided), as checked with the Metaphor session on 2026-12-03
     "movie_pause_for_overflow": (False, False),
     "movie_f_reads_gap": (False, False),
     "movie_no_subtitle_cuts": (True, True),
+    "description_placement": ("before the box", True),
 }
+
+
+def test_description_placement_has_its_three_choices_and_a_source_that_names_the_unverified_hook():
+    e = player_model()["entries"]["description_placement"]
+    assert e["choices"] == ["before the box", "reading pause", "after the box"]
+    assert e["label"] == "Where a box's description plays"
+    assert "#1413" in e["source"] and "unverified" in e["source"]
 
 
 def test_the_values_are_the_specs():
