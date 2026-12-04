@@ -418,8 +418,8 @@ def test_the_gcs_comment_and_adr_do_not_claim_impersonation_protects_against_a_s
     assert "a stolen refresh token would be the whole" not in tf
     assert "source_credentials" in tf and "narrows what restic does" in tf
     assert "narrows what restic does" in adr and "source_credentials" in adr
-    assert "Open question for the maintainer" in adr
-    assert "serviceAccountTokenCreator" in adr.split("Open question for the maintainer")[1]
+    assert "Maintainer's decision (2026-12-04): (a)." in adr
+    assert "serviceAccountTokenCreator" in adr.split("Maintainer's decision (2026-12-04)")[1]
 
 
 def test_backup_enabled_is_off_until_the_runbook_flips_it_in_a_reviewed_pr():

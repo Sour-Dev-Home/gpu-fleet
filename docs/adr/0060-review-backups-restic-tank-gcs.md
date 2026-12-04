@@ -1,6 +1,6 @@
 # 0060. Review backups: restic over SFTP to the homelab pool, and the small files off-site in GCS
 
-**Status:** Proposed
+**Status:** Accepted (maintainer, 2026-12-04, PR #122; identity option (a))
 **Date:** 2026-12-04
 **Decided by the maintainer 2026-12-04:** Q15b (restic, encrypted on the PC), Q15c (SFTP-only container on Proxmox),
 Q18b (a second, off-site copy of the small files), Q23a (the big video once, to the pool only).
@@ -62,7 +62,7 @@ limits Proxmox access to its HTTPS API, and the worker VMs on the same bridge ru
 | A committed `backup_enabled` default (false until the runbook's one-line enabling PR, whose plan must show only creates), the vault supplying the address | `count` driven by whether a vault value is present | Turning the container off is a code change, reviewed as a destroy | Never: a missing secret must not read as "destroy it" |
 | Plaintext stage folder deleted after every run | Keeping it for the next run's diff | A few hundred milliseconds to re-stage 10 MB each time; no plaintext copy of the corrections sits on disk between runs (the live files remain, of course) | Staging gets slow enough to matter (it will not at 10 MB) |
 
-**Open question for the maintainer:** the ADC file's Owner refresh token. (a) Accept it: the exposure equals any gcloud login on this PC. (b) A separate low-privilege Google identity holding only `serviceAccountTokenCreator` on the writer, logged in for ADC, so a stolen file reaches only the backup bucket. Not implemented; (a) is what is built.
+**Maintainer's decision (2026-12-04): (a).** The ADC file holds the maintainer's Owner refresh token. (a) Accept it: the exposure equals any gcloud login on this PC. Rejected for now: (b) a separate low-privilege Google identity holding only `serviceAccountTokenCreator` on the writer, logged in for ADC, so a stolen file reaches only the backup bucket. Revisit (b) if this PC ever runs less trusted code.
 
 **Shared builder:** `scripts/backup-review-task.ps1` and `scripts/PcWorker.psm1` (ADR 0059) both build their Scheduled Task through
 `New-FleetTaskXml` in `scripts/ScheduledTaskXml.psm1`; each supplies only its trigger, settings and arguments.
