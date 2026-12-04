@@ -260,3 +260,16 @@ def test_a_missing_video_file_exits_2(world):
     p = run(world, "-Video", str(world / "nope.mkv"))
     assert p.returncode == 2
     assert calls(world) == []
+
+
+def test_the_plaintext_stage_folder_is_deleted_after_a_good_run(world):
+    p = run(world)
+    assert p.returncode == 0, p.stderr + p.stdout
+    assert any(c["args"][0] == "backup" for c in calls(world))  # it was there to be backed up
+    assert not (world / "state" / "stage").exists()
+
+
+def test_the_plaintext_stage_folder_is_deleted_after_a_failed_run_too(world):
+    p = run(world, FAKE_FAIL_REPO=TANK)
+    assert p.returncode != 0
+    assert not (world / "state" / "stage").exists()

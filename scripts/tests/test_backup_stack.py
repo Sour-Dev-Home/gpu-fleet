@@ -72,7 +72,7 @@ def test_a_small_rootfs_in_the_fleet_pool_with_its_nic_firewalled():
 
 
 def test_the_container_is_optional_until_its_addresses_are_in_the_vault():
-    assert re.search(r"count\s*=\s*local\.backup_enabled", CT)
+    assert re.search(r"count\s*=\s*var\.backup_enabled", CT)
     assert re.search(r'variable "backup_ipv4".*?default\s*=\s*null', VARS, re.DOTALL)
 
 
@@ -85,7 +85,11 @@ FW_RULES = block(CT_TF, 'resource "proxmox_virtual_environment_firewall_rules" "
 def test_default_deny_in_and_only_ssh_from_the_pcs_address():
     assert re.search(r'input_policy\s*=\s*"DROP"', FW_OPTS)
     assert re.search(r"enabled\s*=\s*true", FW_OPTS)
-    accepts = [b for b in re.findall(r"\brule\s*\{[^}]*\}", FW_RULES) if '"ACCEPT"' in b]
+    accepts = [
+        b
+        for b in re.findall(r"\brule\s*\{[^}]*\}", FW_RULES)
+        if '"ACCEPT"' in b and re.search(r'type\s*=\s*"in"', b)
+    ]
     assert len(accepts) == 1
     only = re.sub(r"\s+", " ", accepts[0])
     assert 'dport = "22"' in only and 'proto = "tcp"' in only and 'type = "in"' in only
@@ -229,9 +233,6 @@ def test_no_service_account_key_and_no_public_iam():
     text = BUCKET_TF + live(read(GCS / "variables.tf"))
     assert "google_service_account_key" not in text
     assert "allUsers" not in text and "allAuthenticatedUsers" not in text
-    assert (
-        "google_storage_bucket_iam" not in text
-    )  # the maintainer's own login (Owner) is the writer
 
 
 def test_own_state_key_and_no_project_or_bucket_name_committed():
@@ -240,3 +241,158 @@ def test_own_state_key_and_no_project_or_bucket_name_committed():
     variables = live(read(GCS / "variables.tf"))
     assert "default" not in block(variables, 'variable "bucket_name"')
     assert "default" not in block(variables, 'variable "project_id"')
+
+
+# --- review round: infra-reviewer findings ---
+
+RUNBOOK = read(ROOT / "docs" / "runbook.md")
+ADR = read(next((ROOT / "docs" / "adr").glob("0060-*.md")))
+BACKUP_RUNBOOK = RUNBOOK[RUNBOOK.index("## Review backups") : RUNBOOK.index("## Segmenter")]
+
+
+def test_the_worker_drops_come_before_the_accept_because_proxmox_takes_the_first_match():
+    # A /24 source would otherwise admit fleet-hl-1/2 at the ACCEPT before the DROPs were reached.
+    ssh_accept = re.search(r'dport\s*=\s*"22"', FW_RULES).start()
+    assert FW_RULES.index('dynamic "rule"') < ssh_accept
+    assert (
+        "first rule that matches" in read(HOMELAB / "backup.tf").lower()
+    )  # the comment says why, and says it correctly
+    assert "later rule" not in read(HOMELAB / "backup.tf").lower()
+
+
+@pytest.mark.parametrize(
+    ("value", "ok"),
+    [
+        ("192.0.2.9", True),
+        ("192.0.2.9/32", True),
+        ("192.0.2.0/24", False),
+        ("192.0.2.9/31", False),
+        ("0.0.0.0/0", False),
+    ],
+)
+def test_the_allowed_source_is_one_address(value, ok):
+    body = block(VARS, 'variable "backup_allowed_source"')
+    pattern = re.search(r'regex\("((?:[^"\\]|\\.)*)"', body).group(1).replace("\\\\", "\\")
+    assert bool(re.match(pattern, value)) is ok
+    assert "single" in body.lower() or "one address" in body.lower()
+
+
+def test_backup_enabled_is_a_committed_flag_not_derived_from_a_vault_value():
+    body = block(VARS, 'variable "backup_enabled"')
+    assert re.search(r"type\s*=\s*bool", body) and re.search(r"default\s*=\s*true", body)
+    assert "locals" not in CT_TF  # no local derived from backup_ipv4
+    assert "FLEET_HOMELAB_BACKUP" not in read(ROOT / "docs" / "runbook.md")
+    assert "var.backup_ipv4 != null" in CT  # enabled with no address is an error, not a destroy
+    assert "var.backup_allowed_source != null" in CT
+
+
+def test_the_sftp_user_is_not_a_debian_system_account():
+    defaults = read(ROLE / "defaults" / "main.yml")
+    assert re.search(r"^backup_sftp_user:\s*restic-sftp\s*$", defaults, re.MULTILINE)
+    assert re.search(r"^backup_sftp_gid:\s*1000\s*$", defaults, re.MULTILINE)
+    assert re.search(r"^backup_sftp_uid:\s*1000\s*$", defaults, re.MULTILINE)
+    group = next(b for b in re.split(r"\n(?=- name: )", TASKS) if "ansible.builtin.group" in b)
+    assert 'gid: "{{ backup_sftp_gid }}"' in group and "{{ backup_sftp_user }}" in group
+    user = next(b for b in re.split(r"\n(?=- name: )", TASKS) if "ansible.builtin.user" in b)
+    assert 'group: "{{ backup_sftp_user }}"' in user
+    assert "101000" in BACKUP_RUNBOOK and "restic-sftp@" in BACKUP_RUNBOOK
+    assert "sftp:backup@" not in BACKUP_RUNBOOK and " backup@<" not in BACKUP_RUNBOOK
+
+
+def test_the_container_drops_output_except_dns_and_apt():
+    assert re.search(r'output_policy\s*=\s*"DROP"', FW_OPTS)
+    outs = [
+        re.sub(r"\s+", " ", b) for b in re.findall(r"\brule\s*\{[^}]*\}", FW_RULES) if '"out"' in b
+    ]
+    assert outs and all('action = "ACCEPT"' in o for o in outs)
+    ports = sorted(re.search(r'dport = "(\d+)"', o).group(1) for o in outs)
+    assert ports == ["443", "53", "53", "80"]
+    dns = [o for o in outs if 'dport = "53"' in o]
+    assert {re.search(r'proto = "(\w+)"', o).group(1) for o in dns} == {"udp", "tcp"}
+    assert all("dest = var.ipv4_gateway" in o for o in dns)  # the resolver the container is given
+
+
+def test_ipv6_is_off_in_the_container_so_slaac_adds_no_address():
+    assert "ipv6" not in CT  # no ipv6 block asking for dhcp or auto
+    sysctl = read(ROLE / "templates" / "sysctl-no-ipv6.conf.j2")
+    for key in ("all", "default"):
+        assert f"net.ipv6.conf.{key}.disable_ipv6 = 1" in sysctl
+    assert "sysctl-no-ipv6.conf.j2" in TASKS and "notify: Apply sysctl" in TASKS
+    assert "sysctl --system" in read(ROLE / "handlers" / "main.yml")
+
+
+def test_the_effective_sshd_config_is_asserted_not_just_parsed():
+    assert "sshd -T -C user={{ backup_sftp_user }}" in TASKS
+    check = TASKS[TASKS.index("sshd -T -C") :]
+    assert "forcecommand internal-sftp" in check and "chrootdirectory /srv/backup" in check
+    assert TASKS.index("/usr/sbin/sshd -t") < TASKS.index("sshd -T -C")
+    assert "ansible.builtin.assert" in check
+
+
+# --- the GCS writer: a service account, impersonated, on this bucket only ---
+
+IAM_TF = BUCKET_TF
+
+
+def SA():
+    return block(IAM_TF, 'resource "google_service_account" "writer"')
+
+
+def BUCKET_IAM():
+    return block(IAM_TF, 'resource "google_storage_bucket_iam_member" "writer"')
+
+
+def IMPERSONATE():
+    return block(IAM_TF, 'resource "google_service_account_iam_member" "maintainer_impersonates"')
+
+
+def test_the_writer_is_a_service_account_with_objectUser_on_this_bucket_only():
+    assert '"fleet-backup-writer"' in SA()
+    assert re.search(r'role\s*=\s*"roles/storage\.objectUser"', BUCKET_IAM())
+    assert "google_storage_bucket.backup.name" in BUCKET_IAM()
+    assert "google_service_account.writer.email" in BUCKET_IAM()
+    for forbidden in (
+        "roles/storage.admin",
+        "objectAdmin",
+        "legacyBucketOwner",
+        "roles/owner",
+        "roles/editor",
+    ):
+        assert forbidden not in IAM_TF
+    # additive members only: a binding or policy resource would replace everyone else's access
+    assert "google_storage_bucket_iam_binding" not in IAM_TF and "_iam_policy" not in IAM_TF
+    assert "google_project_iam" not in IAM_TF  # nothing at project level
+
+
+def test_the_maintainer_may_impersonate_the_writer_and_no_key_exists():
+    assert "roles/iam.serviceAccountTokenCreator" in IMPERSONATE()
+    assert "var.maintainer_member" in IMPERSONATE()
+    assert "google_service_account_key" not in IAM_TF
+    var = block(live(read(GCS / "variables.tf")), 'variable "maintainer_member"')
+    assert "default" not in var and "validation" in var  # the identity stays out of git
+
+
+def test_the_pc_impersonates_the_writer_and_the_docs_say_so():
+    assert "--impersonate-service-account=" in BACKUP_RUNBOOK
+    assert "fleet-backup-writer" in BACKUP_RUNBOOK
+    assert "storage.objectUser" in ADR and "noncurrent" in ADR and "soft delete" in ADR.lower()
+    assert "writer_service_account" in read(GCS / "outputs.tf")
+
+
+# --- the other findings in the ADR and the runbook ---
+
+
+def test_the_firewall_is_verified_by_a_drill_and_a_check_script():
+    assert "check-homelab-firewall.ps1" in BACKUP_RUNBOOK
+    assert "nc -zw3" in BACKUP_RUNBOOK and "fleet-hl-1" in BACKUP_RUNBOOK
+    assert "Last firewall drill: never" in BACKUP_RUNBOOK
+    assert "Datacenter firewall" in ADR or "datacenter firewall" in ADR
+
+
+def test_the_tailscale_subnet_router_caveat_is_a_stated_trade_off():
+    assert "subnet router" in ADR and "SNAT" in ADR
+    assert "direct LAN" in BACKUP_RUNBOOK
+
+
+def test_the_duplicate_task_xml_builder_is_noted_for_the_merge_after_pr_117():
+    assert "PcWorker.psm1" in ADR and "#117" in ADR

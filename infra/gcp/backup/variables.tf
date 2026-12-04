@@ -1,5 +1,5 @@
 # No terraform.tfvars: the project ID and the bucket name stay out of git. Both come from the vault:
-#   ./scripts/with-secrets.ps1 -Names TF_VAR_project_id,TF_VAR_backup_bucket_name -- terraform plan
+#   ./scripts/with-secrets.ps1 -Names TF_VAR_project_id,TF_VAR_backup_bucket_name,TF_VAR_maintainer_member -- terraform plan
 
 variable "project_id" {
   description = "The Google Cloud project. From TF_VAR_project_id; never committed."
@@ -31,4 +31,14 @@ variable "noncurrent_days" {
   description = "How long an overwritten or deleted object's older version is kept before it is removed."
   type        = number
   default     = 30
+}
+
+variable "maintainer_member" {
+  description = "The maintainer's own Google identity, 'user:<address>', allowed to impersonate the writer service account. From TF_VAR_maintainer_member (the vault); never committed."
+  type        = string
+
+  validation {
+    condition     = can(regex("^user:[^@[:space:]:]+@[^@[:space:]:]+$", var.maintainer_member))
+    error_message = "maintainer_member must be user:<the maintainer's Google account address>."
+  }
 }

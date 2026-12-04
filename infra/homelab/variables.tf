@@ -83,10 +83,21 @@ variable "ssh_public_key" {
   }
 }
 
-# --- review backups (ADR 0060): all optional; the container is built only when backup_ipv4 is set ---
+# --- review backups (ADR 0060): the container exists while backup_enabled is true ---
+
+variable "backup_enabled" {
+  description = <<-EOT
+    Whether the review-backup container should exist. A committed default, not derived from a vault value: a plain plan
+    must never see the container as unwanted and propose to destroy it. While true, backup_ipv4 and backup_allowed_source
+    are required (the container's preconditions fail otherwise) and scripts/tf-homelab.ps1 reads both from the vault on
+    every run. To retire the container: set false, plan, review the destroy.
+  EOT
+  type        = bool
+  default     = true
+}
 
 variable "backup_ipv4" {
-  description = "The backup container's static address in CIDR form, outside the router's DHCP range. From the vault; null (default) builds nothing."
+  description = "The backup container's static address in CIDR form, outside the router's DHCP range. From the vault; required while backup_enabled is true."
   type        = string
   default     = null
 
@@ -98,16 +109,20 @@ variable "backup_ipv4" {
 
 variable "backup_allowed_source" {
   description = <<-EOT
-    The one address the container's firewall accepts SSH from: the address the PC's connections ARRIVE from. On the same
-    LAN that is the PC's LAN address; through a Tailscale subnet router it is the router's LAN address unless SNAT is
-    off (check with `ss -tn` in the container, runbook). From the vault. Required when backup_ipv4 is set.
+    The ONE address the container's firewall accepts SSH from: the address the PC's connections ARRIVE from, a bare IPv4
+    or a /32. A wider range is refused, because the worker VMs share the bridge. Prefer the PC's own LAN address; through
+    a Tailscale subnet router it is the router's LAN address, which then admits every tailnet device the router SNATs
+    (ADR 0060, trade-offs). From the vault. Required while backup_enabled is true.
   EOT
   type        = string
   default     = null
 
   validation {
-    condition     = var.backup_allowed_source == null || can(regex("^(\\d{1,3}\\.){3}\\d{1,3}(/\\d{1,2})?$", var.backup_allowed_source))
-    error_message = "backup_allowed_source must be an IPv4 address (optionally a /prefix)."
+    condition = var.backup_allowed_source == null || (
+      can(regex("^(\\d{1,3}\\.){3}\\d{1,3}(/32)?$", var.backup_allowed_source)) &&
+      can(cidrhost("${split("/", var.backup_allowed_source)[0]}/32", 0))
+    )
+    error_message = "backup_allowed_source must be one IPv4 address (bare, or with /32), not a range."
   }
 }
 

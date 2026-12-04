@@ -178,6 +178,9 @@ function Invoke-VideoBackup($Settings, [string]$Path) {
 
 $script:SetPassword = $false
 $worst = 0
+# The staged copy is PLAINTEXT (corrections, borders): it lives only for the run and is deleted in `finally`, whatever
+# the outcome. restic's encrypted repository is the only copy that stays on disk.
+$stage = Join-Path $StateDir 'stage'
 try {
   if ($Video) {
     if ($Target -ne 'tank') { Fail 2 'the video goes to the tank only (-Target tank): the off-site copy takes the small files only.' }
@@ -189,7 +192,6 @@ try {
   New-Item -ItemType Directory -Force -Path $StateDir | Out-Null
   Initialize-Password
 
-  $stage = Join-Path $StateDir 'stage'
   $backingUp = -not ($Video -or $Init -or $Check)
   if ($backingUp) { Invoke-Stage $stage }
   foreach ($s in $settings) {
@@ -202,6 +204,7 @@ try {
     foreach ($c in $codes) { if ($c -gt 0 -and $worst -eq 0) { $worst = $c } }
   }
 } finally {
+  Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue
   Remove-Item Env:RESTIC_REPOSITORY -ErrorAction SilentlyContinue
   if ($script:SetPassword) { Remove-Item Env:RESTIC_PASSWORD -ErrorAction SilentlyContinue }
 }

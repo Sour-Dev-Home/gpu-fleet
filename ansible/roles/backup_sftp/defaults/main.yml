@@ -1,7 +1,10 @@
 ---
-backup_sftp_user: backup
-# Fixed, because the dataset's ownership is set on the Proxmox host against it: uid 1000 in an unprivileged container is
-# uid 101000 on the host (runbook, "Review backups"). Changing it means changing that step too.
+# Not `backup`: Debian ships a system account of that name (uid 34, /var/backups), and the user module would adopt it.
+backup_sftp_user: restic-sftp
+# Fixed, because the dataset's ownership follows them on the Proxmox host: in an unprivileged container uid/gid 1000 is
+# 101000 on the host (the restic folder this role creates shows as 101000:101000 there; the chroot itself is root, host
+# 100000). Changing either number means re-checking that mapping (runbook, "Review backups").
 backup_sftp_uid: 1000
+backup_sftp_gid: 1000
 # The PC's dedicated backup key (public half), one ssh-ed25519 line. Passed for the run, never committed.
 backup_sftp_public_key: "{{ lookup('ansible.builtin.env', 'FLEET_BACKUP_PUBKEY') }}"

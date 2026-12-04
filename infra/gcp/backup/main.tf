@@ -1,8 +1,35 @@
 # The off-site copy of the review work (ADR 0060): one private bucket for a restic repository holding the SMALL files
-# only (about 10 MB today). The PC writes to it with the maintainer's own login (application default credentials):
-# no service account, no key. restic encrypts on the PC, so the bucket only ever holds ciphertext.
+# only (about 10 MB today). restic encrypts on the PC, so the bucket only ever holds ciphertext.
 #
-# The maintainer is the project's Owner, so no IAM binding is made here. Nothing grants anyone else access.
+# The unattended weekly job must not run on the maintainer's Owner-level login (a stolen refresh token would be the whole
+# project). It writes as the service account `fleet-backup-writer`, which holds one role on THIS bucket and nothing else.
+# There is no key for it: the maintainer's login may impersonate it (`gcloud auth application-default login
+# --impersonate-service-account=...`), so the PC holds a short-lived token, not a secret that can leak and live on.
+
+resource "google_service_account" "writer" {
+  account_id   = "fleet-backup-writer"
+  display_name = "Review backup writer (ADR 0060)"
+  description  = "restic on the maintainer's PC, through impersonation. Object access on the backup bucket only."
+}
+
+# restic's gs backend creates, reads, lists and DELETES objects (locks and, on forget --prune, old packs, indexes and
+# snapshots), so objectCreator + objectViewer would break the weekly prune. roles/storage.objectUser is the smallest
+# predefined role with create/get/list/update/delete on objects, and no storage.buckets.* and no IAM permissions: it can
+# not change the bucket's IAM, versioning or lifecycle. It CAN delete noncurrent versions (storage.objects.delete covers
+# a specific generation too), so versioning protects against mistakes, not against a stolen writer: the 7-day soft delete
+# (below) is the net for that, and only the Owner can restore. See ADR 0060.
+resource "google_storage_bucket_iam_member" "writer" {
+  bucket = google_storage_bucket.backup.name
+  role   = "roles/storage.objectUser"
+  member = "serviceAccount:${google_service_account.writer.email}"
+}
+
+# Additive on this one service account: the maintainer (from the vault) may mint short-lived tokens as the writer.
+resource "google_service_account_iam_member" "maintainer_impersonates" {
+  service_account_id = google_service_account.writer.name
+  role               = "roles/iam.serviceAccountTokenCreator"
+  member             = var.maintainer_member
+}
 
 resource "google_storage_bucket" "backup" {
   name     = var.bucket_name
