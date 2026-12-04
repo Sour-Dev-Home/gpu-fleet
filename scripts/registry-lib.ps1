@@ -1,0 +1,226 @@
+# Logic behind scripts/registry.ps1 (ADR 0058), dot-sourced by it and by scripts/tests/test_registry.py.
+# Pure functions plus one orchestrator whose external commands (gcloud, terraform, the vault, the prompt) arrive as
+# script blocks in $Ports, so tests run it with stand-ins. PowerShell 7 and 5.1.
+
+$script:BrokerAddress = 'google_cloud_run_v2_service.broker[0]'
+$script:PinPattern = "(?m)^[ \t]*'worker_registry_version=(\d+)'"
+$script:RegistryPathPattern = '^template\[0\]\.containers\[0\]\.env\[(\d+)\]\.value_source\[0\]\.secret_key_ref\[0\]\.version$'
+$script:MaxEntries = 64 # the broker's own bound (registry.py MAX_ENTRIES)
+
+function Get-PinnedRegistryVersion {
+  param([Parameter(Mandatory)][string]$Text)
+  $found = [regex]::Matches($Text, $script:PinPattern)
+  if ($found.Count -ne 1) { throw "tf-fleet.ps1: expected exactly one 'worker_registry_version=<number>' pin, found $($found.Count) (a pin of 'latest' is not a version this tool can read)" }
+  [int]$found[0].Groups[1].Value
+}
+
+function Set-PinnedRegistryVersion {
+  # Rewrites the digits of the one pin line and nothing else (line endings included).
+  param([Parameter(Mandatory)][string]$Text, [Parameter(Mandatory)][int]$Version)
+  [void](Get-PinnedRegistryVersion -Text $Text)
+  $re = New-Object System.Text.RegularExpressions.Regex("(?m)^([ \t]*'worker_registry_version=)\d+(')")
+  $re.Replace($Text, ('${1}' + $Version + '${2}'), 1)
+}
+
+function Get-TokenDigest {
+  param([Parameter(Mandatory)][string]$Token)
+  $sha = [System.Security.Cryptography.SHA256]::Create()
+  try { ($sha.ComputeHash([System.Text.Encoding]::ASCII.GetBytes($Token)) | ForEach-Object { $_.ToString('x2') }) -join '' }
+  finally { $sha.Dispose() }
+}
+
+function Test-RegistryName {
+  # -cnotmatch and \z: ValidatePattern ignores case and lets a trailing newline through; the broker does not.
+  param([string]$Name)
+  if ($Name -cnotmatch '^[a-z0-9-]{1,32}\z') { throw "name '$Name' must be 1-32 lower-case letters, digits or '-'" }
+}
+
+function ConvertFrom-RegistryJson {
+  param([Parameter(Mandatory)][string]$Json)
+  try { $doc = $Json | ConvertFrom-Json } catch { throw 'the live registry is not valid JSON' }
+  $props = @($doc.PSObject.Properties.Name)
+  if ($props.Count -ne 1 -or $props[0] -ne 'tokens') { throw 'the live registry must be {"tokens": [...]}' }
+  , @($doc.tokens)
+}
+
+function ConvertTo-RegistryJson {
+  param([Parameter(Mandatory)][object[]]$Entries)
+  $wrapper = [ordered]@{ tokens = @($Entries) }
+  $wrapper | ConvertTo-Json -Depth 8 -Compress
+}
+
+function Get-RegistryPlan {
+  <# Pure: returns @{ Entries = <new list>; Changes = <rows of name, change, clearance, role> }; throws on a refusal.
+     $Tokens: name -> token text, for add only. #>
+  param(
+    [Parameter(Mandatory)][ValidateSet('add', 'remove')][string]$Action,
+    [Parameter(Mandatory)][object[]]$Live,
+    [Parameter(Mandatory)][string[]]$Names,
+    [hashtable]$Tokens = @{},
+    [string[]]$Clearance,
+    [string]$Role = 'worker',
+    [int]$MaxLeases = 0
+  )
+  $Names = @($Names | ForEach-Object { $_ })
+  foreach ($n in $Names) { Test-RegistryName $n }
+  if (@($Names | Select-Object -Unique).Count -ne $Names.Count) { throw 'a name is listed twice' }
+  $present = @($Live | ForEach-Object { $_.name })
+  $rows = @()
+  if ($Action -eq 'add') {
+    $clr = @($Clearance | Where-Object { $_ } | Select-Object -Unique)
+    if ($clr.Count -eq 0) { throw '-Clearance is required when adding (footage, derived, open)' }
+    foreach ($c in $clr) { if ($c -cnotin @('footage', 'derived', 'open')) { throw "clearance '$c' is not footage, derived or open" } }
+    if ($Role -cnotin @('worker', 'scaler', 'viewer')) { throw "role '$Role' is not worker, scaler or viewer" }
+    if ($MaxLeases -lt 0 -or $MaxLeases -gt 1000) { throw '-MaxLeases must be a whole number from 1 to 1000' }
+    $digests = @{}
+    foreach ($e in $Live) { $digests[[string]$e.sha256] = $e.name }
+    $new = @()
+    foreach ($n in $Names) {
+      if ($present -ccontains $n) { throw "'$n' is already in the live registry (to replace its token: remove it, then make a new one under a new name)" }
+      $digest = Get-TokenDigest -Token $Tokens[$n]
+      if ($digests.ContainsKey($digest)) { throw "the token for '$n' is already registered as '$($digests[$digest])'" }
+      $digests[$digest] = $n
+      $entry = [ordered]@{ name = $n; sha256 = $digest; clearance = @($clr) }
+      if ($Role -ne 'worker') { $entry.role = $Role }
+      if ($MaxLeases -gt 0) { $entry.max_leases = $MaxLeases }
+      $new += , $entry
+      $rows += , [pscustomobject]@{ change = 'add'; name = $n; clearance = ($clr -join ','); role = $Role }
+    }
+    $entries = @($Live) + $new
+    if ($entries.Count -gt $script:MaxEntries) { throw "the registry would hold $($entries.Count) entries; the broker accepts at most $script:MaxEntries" }
+  } else {
+    foreach ($n in $Names) {
+      if ($present -cnotcontains $n) { throw "'$n' is not in the live registry (it has: $($present -join ', '))" }
+    }
+    $entries = @($Live | Where-Object { $Names -cnotcontains $_.name })
+    if ($entries.Count -eq 0) { throw 'refusing to remove the last entry: the broker will not start with an empty registry' }
+    foreach ($e in $Live) {
+      if ($Names -ccontains $e.name) {
+        $role = if ($e.PSObject.Properties['role']) { $e.role } else { 'worker' }
+        $rows += , [pscustomobject]@{ change = 'remove'; name = $e.name; clearance = (@($e.clearance) -join ','); role = $role }
+      }
+    }
+  }
+  @{ Entries = $entries; Changes = $rows }
+}
+
+function Get-JsonDiffPaths {
+  # Paths (a.b[0].c) where $Before and $After differ, skipping what $Unknown (Terraform's after_unknown) marks as unknown.
+  param($Before, $After, $Unknown, [string]$Path = '')
+  if ($Unknown -is [bool] -and $Unknown) { return }
+  $isObj = { param($x) $x -is [System.Management.Automation.PSCustomObject] }
+  $isArr = { param($x) $x -is [System.Array] }
+  if ((& $isObj $Before) -and (& $isObj $After)) {
+    $keys = @($Before.PSObject.Properties.Name) + @($After.PSObject.Properties.Name) | Select-Object -Unique
+    foreach ($k in $keys) {
+      $u = $null
+      if ((& $isObj $Unknown) -and $Unknown.PSObject.Properties[$k]) { $u = $Unknown.$k }
+      $b = if ($Before.PSObject.Properties[$k]) { , $Before.$k } else { $null }
+      $a = if ($After.PSObject.Properties[$k]) { , $After.$k } else { $null }
+      $p = if ($Path) { "$Path.$k" } else { $k }
+      Get-JsonDiffPaths -Before $b -After $a -Unknown $u -Path $p
+    }
+  } elseif ((& $isArr $Before) -and (& $isArr $After)) {
+    $n = [Math]::Max($Before.Count, $After.Count)
+    for ($i = 0; $i -lt $n; $i++) {
+      $u = $null
+      if ((& $isArr $Unknown) -and $i -lt $Unknown.Count) { $u = $Unknown[$i] }
+      if ($i -ge $Before.Count -or $i -ge $After.Count) { "$Path[$i]"; continue }
+      Get-JsonDiffPaths -Before $Before[$i] -After $After[$i] -Unknown $u -Path "$Path[$i]"
+    }
+  } else {
+    if (($null -eq $Before) -and ($null -eq $After)) { return }
+    if ((& $isObj $Before) -or (& $isObj $After) -or (& $isArr $Before) -or (& $isArr $After) -or ($Before -cne $After) -or ($null -eq $Before) -ne ($null -eq $After)) { $Path }
+  }
+}
+
+function Test-RegistryOnlyPlan {
+  <# Throws unless `terraform show -json` of the plan changes exactly one thing: the FLEET_WORKER_TOKENS secret version
+     on the broker service. Any other resource change (destroy, create, replace, update) is a refusal. #>
+  param([Parameter(Mandatory)][string]$PlanJson, [Parameter(Mandatory)][int]$ExpectedVersion)
+  try { $plan = $PlanJson | ConvertFrom-Json } catch { throw 'the plan JSON could not be read' }
+  $changes = @($plan.resource_changes | Where-Object { $_ -and (@($_.change.actions) -join ',') -notin @('no-op', 'read') })
+  if ($changes.Count -eq 0) { throw 'the plan changes nothing: the broker would not serve the new registry version' }
+  $others = @($changes | Where-Object { $_.address -cne $script:BrokerAddress })
+  if ($others.Count -gt 0) {
+    $list = ($others | ForEach-Object { "$($_.address) ($(@($_.change.actions) -join ','))" }) -join '; '
+    throw "the plan touches more than the registry version: $list"
+  }
+  $c = $changes[0]
+  if ($changes.Count -ne 1 -or (@($c.change.actions) -join ',') -cne 'update') {
+    throw "the plan does not update $script:BrokerAddress in place (actions: $(@($c.change.actions) -join ','))"
+  }
+  $paths = @(Get-JsonDiffPaths -Before $c.change.before -After $c.change.after -Unknown $c.change.after_unknown)
+  if ($paths.Count -eq 0) { throw 'the plan has no visible difference on the broker' }
+  foreach ($p in $paths) {
+    $m = [regex]::Match($p, $script:RegistryPathPattern)
+    if (-not $m.Success) { throw "the plan changes more than the registry version on the broker: $p" }
+    $env = $c.change.after.template[0].containers[0].env[[int]$m.Groups[1].Value]
+    if ($env.name -cne 'FLEET_WORKER_TOKENS') { throw "the plan changes the secret version of $($env.name), not FLEET_WORKER_TOKENS" }
+    $got = $env.value_source[0].secret_key_ref[0].version
+    if ([string]$got -cne [string]$ExpectedVersion) { throw "the plan serves registry version '$got', expected $ExpectedVersion" }
+  }
+}
+
+function Invoke-RegistryChange {
+  param(
+    [Parameter(Mandatory)][ValidateSet('add', 'remove')][string]$Action,
+    [Parameter(Mandatory)][string[]]$Names,
+    [Parameter(Mandatory)][string]$TfFleetPath,
+    [Parameter(Mandatory)][hashtable]$Ports,
+    [string[]]$Clearance,
+    [string]$Role = 'worker',
+    [int]$MaxLeases = 0,
+    [switch]$Yes,
+    [switch]$DryRun
+  )
+  $pinText = [System.IO.File]::ReadAllText($TfFleetPath)
+  $live = Get-PinnedRegistryVersion -Text $pinText   # the SERVED version, never the vault copy
+  $liveEntries = ConvertFrom-RegistryJson -Json (& $Ports.ReadRegistry $live)
+
+  $tokens = @{}
+  if ($Action -eq 'add') {
+    foreach ($n in @($Names)) {
+      Test-RegistryName $n
+      $secret = 'FLEET_WORKER_TOKEN_' + $n.ToUpperInvariant().Replace('-', '_')
+      $t = & $Ports.GetToken $secret
+      if (-not $t) { throw "$secret is not in the fleet vault: make it first with scripts/new-worker-token.ps1 -Name $n" }
+      $tokens[$n] = [string]$t
+    }
+  }
+  $plan = Get-RegistryPlan -Action $Action -Live $liveEntries -Names $Names -Tokens $tokens -Clearance $Clearance -Role $Role -MaxLeases $MaxLeases
+  $tokens = $null
+
+  Write-Host "Live registry: version $live, $(@($liveEntries).Count) entries. After: $(@($plan.Entries).Count) entries."
+  foreach ($r in $plan.Changes) { Write-Host ("  {0,-7} {1,-20} clearance={2} role={3}" -f $r.change, $r.name, $r.clearance, $r.role) }
+  if ($DryRun) { Write-Host 'Dry run: nothing changed.'; return @{ Status = 'dry-run'; LiveVersion = $live } }
+  if (-not $Yes -and -not (& $Ports.Confirm 'Add this registry as a new version and plan the change? [y/N] ')) { throw 'cancelled: nothing changed' }
+
+  # Before any write: an empty image variable plans a destroy of that service (count = var.x == null ? 0 : 1).
+  $images = & $Ports.LiveImages
+  foreach ($k in 'broker', 'killswitch', 'job') { if (-not $images[$k]) { throw "could not read the live $k image; nothing was changed" } }
+
+  $new = [int](& $Ports.AddVersion (ConvertTo-RegistryJson -Entries $plan.Entries))
+  if ($new -le $live) { throw "Secret Manager returned version $new, not newer than the pinned $live" }
+  $saved = @{}
+  $vars = @{ TF_VAR_broker_image = $images.broker; TF_VAR_killswitch_image = $images.killswitch; TF_VAR_job_image = $images.job }
+  foreach ($k in $vars.Keys) { $saved[$k] = [Environment]::GetEnvironmentVariable($k); [Environment]::SetEnvironmentVariable($k, $vars[$k]) }
+  [System.IO.File]::WriteAllText($TfFleetPath, (Set-PinnedRegistryVersion -Text $pinText -Version $new))
+  $ok = $false
+  try {
+    $code = & $Ports.Plan
+    if ($code -ne 0) { throw "tf-fleet.ps1 plan failed (exit $code)" }
+    Test-RegistryOnlyPlan -PlanJson (& $Ports.ShowPlan) -ExpectedVersion $new
+    $ok = $true
+  } finally {
+    foreach ($k in $saved.Keys) { [Environment]::SetEnvironmentVariable($k, $saved[$k]) }
+    if (-not $ok) {
+      [System.IO.File]::WriteAllText($TfFleetPath, $pinText)   # leave the pin where it was
+      & $Ports.RemovePlan
+      Write-Warning "Refused. The pin is back at $live and tfplan is deleted. Registry version $new exists in Secret Manager but is not served."
+    }
+  }
+  Write-Host "plan OK: only the registry version changes; review it, then ./scripts/tf-fleet.ps1 apply tfplan"
+  Write-Host "Pin is now $new (commit it in a PR). After the apply, disable then destroy version $live, never $new."
+  @{ Status = 'planned'; LiveVersion = $live; NewVersion = $new }
+}

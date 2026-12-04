@@ -82,8 +82,9 @@ only their SHA-256 hashes, in a JSON registry (`FLEET_WORKER_TOKENS`). Setting i
    `FLEET_WORKER_TOKEN`, no `FLEET_WORKER_CLEARANCE`). On Cloud Run: the secret `fleet-worker-tokens`
    (`infra/gcp/fleet/README.md`, "Named worker tokens").
 3. A worker uses its own token: `with-secrets.ps1 -Names FLEET_WORKER_TOKEN_PC -- <worker command>`.
-4. **Revoke:** delete the entry, update the registry (vault, then a new Secret Manager version), roll the revision;
-   the token then gets 401. Disable the old secret versions and `Remove-Secret` the vault entry.
+4. **Revoke:** `./scripts/registry.ps1 remove <name>` (ADR 0058) builds the new registry from the version the broker
+   serves, never from the vault's `FLEET_WORKER_TOKENS` copy (no longer read; it goes stale), and plans the roll; apply
+   the reviewed plan, then the token gets 401. Disable the old secret versions and `Remove-Secret` the vault entry.
    **Rotate one worker:** make a second entry (`-Name pc2`), move the worker, then revoke `pc`.
 5. **Scaler tokens (ADR 0034):** `-Role scaler` adds `"role":"scaler"` to the entry. Such a token reads only
    `GET /queue` (counted with its own clearance), and every worker route refuses it. KEDA holds one in its cluster,

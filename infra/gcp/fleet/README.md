@@ -259,9 +259,11 @@ Colab is yours, Q96); volunteer tokens (phase 10) get `open` only. Footage stays
 4. Give each worker its own token: `with-secrets.ps1 -Names FLEET_WORKER_TOKEN_PC -- <worker command>`
    (the worker reads it as `FLEET_WORKER_TOKEN`; map the name in the command, as for the other secrets).
 
-**Revoke one token:** delete its entry from the JSON, update the vault entry, add a new version of
-`fleet-worker-tokens`, set `worker_registry_version` in `scripts/tf-fleet.ps1` to its number, and plan and apply (as
-above; ADR 0045); the next request with that token gets 401 once the new revision serves. Then disable and destroy the
+**Add or revoke tokens (after the first registry version):** `scripts/registry.ps1 add <name> -Clearance ...` or
+`scripts/registry.ps1 remove <name>` (ADR 0058). It reads the registry the broker serves (the pin in
+`scripts/tf-fleet.ps1`; the vault's `FLEET_WORKER_TOKENS` copy is no longer read), adds the new version through stdin,
+moves the pin, and plans with the live image digests; it refuses unless the only change is the registry version. Then
+review the plan and `scripts/tf-fleet.ps1 apply tfplan` (ADR 0045); the next request with that token gets 401 once the new revision serves. Then disable and destroy the
 old versions, never the pinned one (`gcloud secrets versions disable N --secret=fleet-worker-tokens`, then `destroy`):
 a pin set back to an old version would trust the revoked token again. Then `Remove-Secret -Vault fleet -Name
 FLEET_WORKER_TOKEN_<NAME>`. A new version alone changes nothing: the broker serves the pinned one.

@@ -36,20 +36,19 @@ edge": allow about 90 seconds more (ADR 0024). After the restore the edge answer
 **When.** A token leaked, a worker is retired, or a volunteer leaves.
 
 **Steps.** Registry procedure: [secrets.md](secrets.md) "Named worker tokens" and the GCP README "Revoke one token".
-1. Delete the worker's entry from the registry JSON (`FLEET_WORKER_TOKENS` in the vault). To replace the device's
-   token in the same step, make the new one first (`scripts/new-worker-token.ps1`) and add its entry: one version,
-   one roll, and the device is never without a valid token for its next run.
-2. Add the new registry as a version of the secret `fleet-worker-tokens`, using the same Python command as step 4 of the
-   GCP README (the value reaches `gcloud` through stdin, never the command line).
-3. Serve the new version ([ADR 0045](adr/0045-pin-the-worker-registry-version.md)): set `worker_registry_version`
-   in `scripts/tf-fleet.ps1` to its number (`gcloud secrets versions list fleet-worker-tokens
-   --filter="state:ENABLED" --sort-by="~createTime" --limit 1 --format="value(name)"`), then
-   `scripts/tf-fleet.ps1 plan "-out=tfplan"`. The only change should be the registry's `version` on `fleet-broker`.
-   Have it reviewed (infra-reviewer), `scripts/tf-fleet.ps1 apply tfplan`, and ship the one-line pin change as a PR.
-   Urgent (a leaked token): plan with `-var worker_registry_version=<n>` before the PR exists (a later `-var` wins),
-   apply, then do step 4 at once: until the pin's PR merges, a plan from `main` still names the old version, and only
-   a disabled old version keeps that plan from trusting the leaked token again. Merge the pin's PR before any other
-   plan.
+1. To replace the device's token in the same step, make the new one first (`scripts/new-worker-token.ps1 -Name <new>
+   -Clearance ...`): one version, one roll, and the device is never without a valid token for its next run.
+2. `./scripts/registry.ps1 remove <name>[,<name>...]` (a new token is a separate `add` run, so revoke first
+   when it is urgent). It reads the registry the broker serves (the version pinned in `scripts/tf-fleet.ps1`, never the
+   vault's `FLEET_WORKER_TOKENS` copy, which is no longer read and may be stale), prints the changes and asks to
+   confirm, adds the new version through stdin, moves the pin, reads the live image digests and plans
+   ([ADR 0058](adr/0058-registry-script.md), [ADR 0045](adr/0045-pin-the-worker-registry-version.md)). It refuses
+   unless the plan's only change is the registry version on `fleet-broker`, and prints "plan OK". It never applies and
+   never commits.
+3. Have the plan reviewed (infra-reviewer), `./scripts/tf-fleet.ps1 apply tfplan`, and ship the one-line pin change as
+   a PR. Urgent (a leaked token): apply at once, then do step 4 at once: until the pin's PR merges, a plan from `main`
+   still names the old version, and only a disabled old version keeps that plan from trusting the leaked token again.
+   Merge the pin's PR before any other plan.
 4. Disable then destroy the old secret versions, never the pinned one (a pin set back to an old version would trust
    the revoked token again), and `Remove-Secret -Vault fleet -Name FLEET_WORKER_TOKEN_<NAME>`.
 If the leaked token's clearance included footage, also check the broker logs and the bucket for what it leased.
@@ -74,7 +73,9 @@ notebook's own reaction to a 401.
 1. The broker must run the ADR 0044 image or later: an older one refuses a registry with `max_leases` and stops.
 2. Make the invite: `./scripts/new-invite.ps1 -Name <name> -BrokerUrl <broker URL> -OutFile ./<name>.fleetinvite`.
    It prints the registry entry with `"max_leases": 1`; the token is in the vault as `FLEET_WORKER_TOKEN_<NAME>`.
-3. Add the entry to the registry JSON and roll: steps 2-3 of "Revoking a worker token" (several invites per roll).
+3. Add the entry and roll: `./scripts/registry.ps1 add <name>[,<name>...] -Clearance open -MaxLeases 1`, then steps 3-4 of
+   "Revoking a worker token" (apply the reviewed plan, ship the pin; several invites per roll). The tool reads the
+   token from the vault in memory; the entry printed by `new-invite.ps1` is not pasted anywhere.
 4. Once per worker release, build the installer: `./scripts/build-installer.ps1 -Version <x.y.z> -BrokerUrl <broker
    URL> -ResultsHost <bucket>.s3.amazonaws.com` (needs `gh auth login`); it prints the zip's SHA-256. The
    `-BrokerUrl` must be the same text as the invite's: the installer refuses an invite whose URL differs.
