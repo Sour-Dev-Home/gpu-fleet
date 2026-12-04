@@ -68,4 +68,5 @@ def test_bible_problems_match_the_golden_file(path):
 
 def test_the_scaffolding_list_is_parsed_for_the_room():
     assert pass2rules.SCAFFOLDING_RAW["patterns"]
+    assert pass2rules.SCAFFOLDING_RAW["allowed_tokens"] == ["<HERO_NAME>"]
     assert pass2rules.caps_of("box", {"box_brief_cap": "5", "box_full_cap": 9}) == (5, 9)

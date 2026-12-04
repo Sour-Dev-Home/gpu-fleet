@@ -13,6 +13,14 @@
     {"name": "placeholder", "text": "A sign reads ???.", "marks": [], "codes": ["placeholder"]},
     {"name": "placeholder shown by the box", "text": "A sign reads ???.", "marks": ["???"], "codes": []},
     {"name": "three clean sentences", "text": "A courier crosses the square. The clock strikes nine. Nobody looks up.", "marks": [], "codes": []},
-    {"name": "box of letters", "text": "A box of letters sits on the table.", "marks": [], "codes": []}
+    {"name": "box of letters", "text": "A box of letters sits on the table.", "marks": [], "codes": []},
+    {"name": "hero token", "text": "<HERO_NAME> looks up.", "marks": [], "codes": []},
+    {"name": "hero token possessive", "text": "<HERO_NAME>'s sword glints.", "marks": [], "codes": []},
+    {"name": "hero token twice", "text": "<HERO_NAME> and <HERO_NAME> again.", "marks": [], "codes": []},
+    {"name": "hero token lower case", "text": "<hero_name> waits.", "marks": [], "codes": ["bracket"]},
+    {"name": "hero token with a space", "text": "<HERO_NAME > waits.", "marks": [], "codes": ["bracket"]},
+    {"name": "hero token short", "text": "<HERO> waits.", "marks": [], "codes": ["bracket"]},
+    {"name": "hero token in braces", "text": "{HERO_NAME} waits.", "marks": [], "codes": ["bracket"]},
+    {"name": "hero token beside another bracket", "text": "<HERO_NAME> sees <b>x</b>.", "marks": [], "codes": ["bracket"]}
   ]
 }

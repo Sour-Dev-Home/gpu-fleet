@@ -37,8 +37,22 @@ NAMES = {
 PAYLOAD_KEYS = {
     "scene", "event", "kind", "chapter", "start", "end", "table", "lines", "unplaced", "shots", "draft",
     "draft_error", "machine", "machine_error", "corrected", "config", "cps", "rate", "model", "pass2_built",
-    "cues", "notes", "clip_start", "scaffolding", "marks",
+    "cues", "notes", "clip_start", "scaffolding", "marks", "allowed_tokens",
 }  # fmt: skip
+
+
+def test_the_room_names_the_hero_by_a_stand_in_never_the_raw_token():
+    names = [
+        {"speaker": "Hero", "box": "<HERO_NAME>", "forms": ["<HERO_NAME>"], "shown_from": None},
+        {"speaker": "Wren", "box": "???", "forms": [], "shown_from": None},
+    ]
+    assert listen.box_text(names, ["s1"], "s1", "Hero", 1) == "Hero"
+    assert listen.box_text(names, ["s1"], "s1", "Wren", 1) == "???"
+    names[0]["speaker"] = "Ilse"
+    assert listen.box_text(names, ["s1"], "s1", "Ilse", 1) == "Hero"
+    names[0]["shown_from"] = {"scene": "s1", "order": 1}
+    names[0]["speaker"] = "<HERO_NAME>"
+    assert listen.box_text(names, ["s1"], "s1", "<HERO_NAME>", 1) == "Hero"
 
 
 def manifest(*shots: tuple[float, float]) -> str:
@@ -624,6 +638,7 @@ def test_the_payload_carries_each_documents_schema_the_scaffolding_and_the_marks
     p = c.get("/api/scene/ch1-s002/listen").json()
     assert {"line-number", "placeholder"} <= {x["code"] for x in p["scaffolding"]}
     assert p["marks"] == []
+    assert p["allowed_tokens"] == ["<HERO_NAME>"]
     c.post(DRAFT_URL, json=CREATE)
     p = c.get("/api/scene/ch1-s002/listen").json()
     assert p["draft"]["schema"] == "pass2-v2"

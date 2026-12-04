@@ -531,7 +531,16 @@ test("guard: the shared golden cases give the same codes as the Python validator
   const pats = JSON.parse(readFileSync(join(REVIEW, "src", "fleet_review", "scaffolding.json"), "utf8")).patterns;
   const cases = JSON.parse(readFileSync(join(GOLDEN, "..", "pass2v2", "guard-scaffolding.json"), "utf8")).cases;
   assert.ok(cases.length >= 12);
-  for (const c of cases) assert.deepStrictEqual(plain(LP.guard(c.text, pats, c.marks)), [...c.codes].sort(), c.name);
+  const allowed = JSON.parse(readFileSync(join(REVIEW, "src", "fleet_review", "scaffolding.json"), "utf8")).allowed_tokens;
+  for (const c of cases) assert.deepStrictEqual(plain(LP.guard(c.text, pats, c.marks, allowed)), [...c.codes].sort(), c.name);
+});
+
+test("hero token: the room speaks the stand-in word, never the raw token", () => {
+  const allowed = ["<HERO_NAME>"];
+  assert.equal(LP.HERO_STAND_IN, "Hero");
+  assert.equal(LP.standIn("<HERO_NAME> and <HERO_NAME>'s sword.", allowed), "Hero and Hero's sword.");
+  assert.equal(LP.standIn("<hero_name> waits.", allowed), "<hero_name> waits.");
+  assert.equal(LP.standIn("No token here.", allowed), "No token here.");
 });
 
 test("every static script of the room parses (a syntax error would only show in the browser)", () => {

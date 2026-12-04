@@ -121,3 +121,17 @@ def test_the_scaffolding_list_is_identical_in_both_packages():
         pytest.skip("the review package is not beside the worker")
     mine = Path(rules.__file__).with_name("scaffolding.json")
     assert room.read_bytes() == mine.read_bytes()
+
+
+@pytest.mark.parametrize(
+    ("text", "codes"),
+    [
+        ("<HERO_NAME> and <HERO_NAME>'s sword.", []),
+        ("<hero_name> waits.", ["bracket"]),
+        ("<HERO_NAME > waits.", ["bracket"]),
+        ("{HERO_NAME} waits.", ["bracket"]),
+        ("<HERO_NAME> sees <b>x</b>.", ["bracket"]),
+    ],
+)
+def test_only_the_exact_hero_token_passes_the_bracket_rule(text, codes):
+    assert rules.scaffold_hits(text, [], []) == codes

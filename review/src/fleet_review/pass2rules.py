@@ -485,12 +485,16 @@ def _patterns() -> list[tuple[str, re.Pattern]]:
 
 
 PATTERNS = _patterns()
+ALLOWED_TOKENS: list[str] = SCAFFOLDING_RAW.get("allowed_tokens", [])
 
 
 def scaffold_hits(text: str, literals: list[str], marks: list[str]) -> list[str]:
     """The scaffolding codes found in text (rule 6.6): a literal id or key of this scene (whole token, any case), or
-    a pattern of scaffolding.json. A placeholder mark the boxes themselves show (marks) is allowed."""
+    a pattern of scaffolding.json. A placeholder mark the boxes themselves show (marks) is allowed, and so is each
+    exact allowed token of scaffolding.json (stripped before the patterns apply)."""
     hits = set()
+    for tok in ALLOWED_TOKENS:
+        text = text.replace(tok, " ")
     low = text.casefold()
     for lit in literals:
         if lit and re.search(rf"(?<![\w-]){re.escape(lit.casefold())}(?![\w-])", low):

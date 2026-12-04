@@ -175,14 +175,20 @@
   }
   // the scaffolding codes found in a string meant to be spoken (spec rule 6.6); a placeholder mark the boxes
   // themselves show (marks, e.g. "???") is allowed
-  function guard(text, patterns, marks) {
+  // The exact allowed tokens of scaffolding.json (e.g. the hero's name placeholder) are stripped before the patterns apply.
+  function guard(text, patterns, marks, allowed = []) {
     const hits = new Set();
+    let s = String(text);
+    for (const tok of allowed) s = s.split(tok).join(" ");
     for (const p of patterns) {
       const rx = new RegExp(p.pattern, p.flags && p.flags.includes("i") ? "gi" : "g");
-      for (const m of String(text).matchAll(rx)) if (!(p.code === "placeholder" && marks.includes(m[0]))) hits.add(p.code);
+      for (const m of s.matchAll(rx)) if (!(p.code === "placeholder" && marks.includes(m[0]))) hits.add(p.code);
     }
     return [...hits].sort();
   }
+  // the mod replaces an allowed token with the player's name; the room speaks this word instead, never the raw token
+  const HERO_STAND_IN = "Hero";
+  const standIn = (text, allowed = []) => allowed.reduce((s, tok) => s.split(tok).join(HERO_STAND_IN), String(text));
 
   function openLine(room, clip) {
     let open = null;
@@ -339,6 +345,6 @@
   root.ListenPlan = {
     ALL, keyOf, chars, byTime, emptyEntries, entriesOf, entryOf, readingText, unplacedText, clipOf, schedule, openLine,
     inEffect, gapAt, fTexts, voiceSpans, warn, speechOf, holdOnA, simulate, rateOf, settingsText,
-    typedOf, scheduleTyped, audible, historyOf, entriesFromTyped, recapAfter, guard, isV2, sourceOf,
+    typedOf, scheduleTyped, audible, historyOf, entriesFromTyped, recapAfter, guard, standIn, HERO_STAND_IN, isV2, sourceOf,
   };
 })(globalThis);
