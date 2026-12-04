@@ -12,6 +12,8 @@ function listenStrip(room) {
   svg.setAttribute("class", "overlap-svg");
   svg.setAttribute("viewBox", `0 0 ${dur * X} 40`);
   svg.setAttribute("preserveAspectRatio", "none");
+  svg.setAttribute("role", "img");
+  svg.setAttribute("aria-label", "Overlap strip: voice spans, the mod's speech and, for a movie, the gaps, in clip seconds");
   const layer = document.createElementNS(NS, "g"), head = document.createElementNS(NS, "line");
   head.setAttribute("class", "head");
   head.setAttribute("y1", "0");

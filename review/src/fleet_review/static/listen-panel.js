@@ -50,6 +50,8 @@ function listenPanel(room) {
     ta.rows = which === "brief" ? 2 : 3;
     ta.value = value;
     Object.assign(ta.dataset, { col, key, field: which });
+    // a name that holds still: the visible label's counter changes as you type
+    ta.setAttribute("aria-label", `${key === "summary" ? "summary" : `line ${key.split(":").pop()}`}, ${LABEL[col]}, ${which}`);
     const extra = entry && entry.at !== undefined && which === "brief" ? gapInfo(col, entry) : null;
     const count = () => {
       const n = J.chars(ta.value);
@@ -137,6 +139,7 @@ function listenPanel(room) {
           })
           .catch(e => toast(e.message, true)));
       body.replaceChildren(why, make);
+      preview();
       return;
     }
     const grid = el("div", `entry-grid${have.length === 2 ? " cols-2" : ""}`);

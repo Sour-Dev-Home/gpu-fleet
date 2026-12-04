@@ -2,7 +2,8 @@
 //   node review/tools/listen-check.mjs        (needs uv, ffmpeg, Node 22+ and Microsoft Edge)
 // The speech API is stubbed: it records what is said and when (video time), and "speaks" at __stubCps characters per
 // second, so the checks can assert the mod's rules without a voice. Nothing leaves the machine.
-import { readdirSync, readFileSync } from "node:fs";
+import { readdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
@@ -283,6 +284,23 @@ try {
         (await b.js("document.getElementById('strip-mode').textContent")).startsWith("estimated at"), "");
   check("[strip] the close times are labelled as estimates",
         (await b.js("document.getElementById('close-note').textContent")).startsWith("Box close times are estimates"), "");
+  check("[strip] speech over a voice is in the warning colour",
+        await b.js("document.querySelectorAll('#strip rect.speech.warn').length") > 0,
+        await b.js("[...document.querySelectorAll('#strip rect.speech')].map(r => r.getAttribute('class')).join()"));
+  check("[strip] the strip is an image with a name", await b.js(
+    "document.querySelector('#strip svg')?.getAttribute('role') === 'img'"
+    + " && document.querySelector('#strip svg').getAttribute('aria-label').length > 10"), "");
+  const names = await b.js("[...document.querySelectorAll('.entry-grid textarea')].map(t => t.getAttribute('aria-label'))");
+  check("[panel] each textarea is named by its row and column, and the names are unique",
+        names.length === 12 && new Set(names).size === 12 && names.includes("line 3, Draft, brief")
+        && names.includes("summary, Pass 2, full"), JSON.stringify(names));
+  // a long voice name (Edge lists "Microsoft ... Online (Natural) - English (United States)") must not widen the page
+  await b.js(`(() => { const o = document.createElement("option"); o.value = "long";
+    o.textContent = "Microsoft Aria Online (Natural) - English (United States) ".repeat(3);
+    document.getElementById("voice").appendChild(o); return 0; })()`);
+  check("[layout] a long voice name does not make the page wider than the window",
+        await b.js("document.documentElement.scrollWidth <= window.innerWidth"),
+        await b.js("document.documentElement.scrollWidth + ' > ' + window.innerWidth"));
   await pauseAt(0);
   await b.js(`${V}.playbackRate = 4; ${V}.play().then(() => 0)`);
   await b.until(`${V}.ended`, 30000);
@@ -295,7 +313,8 @@ try {
         await b.js("document.getElementById('rate-out').textContent"));
   await click(b, "#save-rate");
   await b.until("document.getElementById('toast').textContent.startsWith('Speech rate saved')", 5000);
-  check("[rate] the rate is saved", (await toastText()).endsWith("characters a second"), await toastText());
+  check("[rate] the rate is saved", /^Speech rate saved: \d+(\.\d+)? characters a second$/.test(await toastText()),
+        await toastText());
   await click(b, "#copy-settings");
   await sleep(200);
   const settings = await b.js("document.getElementById('settings-text').textContent");
@@ -339,6 +358,41 @@ try {
   check("[panel] a pass 2 edit is shown from the corrections log",
         await b.js(`${ta("machine", "demo_002:3", "brief")}.value`) === edited, "");
 
+  // one entry on its own, from the pass 2 column: its brief, then its full text
+  const m4 = { brief: await b.js(`${ta("machine", "demo_002:4", "brief")}.value`),
+               full: await b.js(`${ta("machine", "demo_002:4", "full")}.value`) };
+  await pauseAt(3.0);
+  await click(b, '.speak[data-col="machine"][data-key="demo_002:4"]');
+  await b.until("window.__said.length === 2", 10000);
+  check("[panel] Speak says that entry's brief and full text on its own",
+        (await said()).map(x => x.text).join("|") === `${m4.brief}|${m4.full}`, JSON.stringify(await said()));
+  // Play from here: the line's start minus the lead
+  await pauseAt(0.5);
+  const want = await b.js("ListenRoom.data.lines.find(l => l.order === 4).t - ListenRoom.data.start"
+                          + " - ListenRoom.data.model.next_line_lead_s.value");
+  await b.js(`${V}.playbackRate = 0.25; 0`); // slow, so the time it takes to click barely moves the clock
+  await click(b, '.play[data-key="demo_002:4"]');
+  const at = await b.js(`${V}.currentTime`);
+  await b.js(`${V}.pause(); ${V}.playbackRate = 1; ListenRoom.cut(ListenPlan.ALL); 0`);
+  check("[panel] Play from here starts at the line's start minus the lead", at >= want - 0.05 && at < want + 0.2,
+        `${at} (wanted ${want})`);
+  // the other source: with Speak the pass 2 column chosen, F reads pass 2's text
+  const typed = "A satchel rests by the courier.";
+  await type("machine", "demo_002:3", "brief", typed);
+  await click(b, "#speak-machine");
+  await pauseAt(3.0);
+  await press(b, "f");
+  check("[panel] choosing Speak the pass 2 text makes the room speak that column",
+        await b.until(`window.__said[0]?.text === ${JSON.stringify(typed)}`, 3000), JSON.stringify(await said()));
+  // a shot that the draft joined to a line but T would leave in the summary (the demo's data never reaches this by
+  // itself, so the page's copy of the draft is changed: nothing is saved)
+  await b.js("ListenRoom.data.draft.lines.find(l => l.order === 3).shots.push(1); 0");
+  await setT(1.0);
+  check("[T] a shot that falls back to the summary is named", await b.js(
+    "document.querySelector('.entry-row[data-key=\"demo_002:3\"] .moves').textContent")
+    === "shot 1 moves to the summary at T = 1.00 s",
+    await b.js("document.querySelector('.entry-row[data-key=\"demo_002:3\"] .moves').textContent"));
+
   // T: line 4's shot (26.5 s) moves to line 5 when T reaches 1.5 s (line 5 at 28.0 s)
   await setT(1.5);
   check("[T] the slider moves an entry to another line", await b.js(
@@ -356,6 +410,27 @@ try {
   await click(b, "#save-t");
   // the reset must land before the next page load, or a later run of this check starts at T = 1.5
   await b.until("document.getElementById('toast').textContent.startsWith('T saved: 1.00 s')", 5000);
+
+  // a scene with no draft: the panel offers to start one, and the T preview does not sit half-lit. The movie's draft
+  // file is taken away for this and written back, byte for byte, before the next page load.
+  const draftFile = join(tmpdir(), "fleet-review-listen-check", "d1-s001", "pass2-draft.json");
+  const original = readFileSync(draftFile);
+  try {
+    unlinkSync(draftFile);
+    await open("d1-s001");
+    check("[panel] with no draft and no pass 2 output the panel offers to start a draft",
+          await b.js("document.getElementById('draft-create') !== null"), "");
+    check("[T] with nothing to preview the readout is filled and Save T is off", await b.js(
+      "document.getElementById('t-out').textContent !== '' && document.getElementById('save-t').disabled"),
+      await b.js("document.getElementById('t-out').textContent"));
+    await click(b, "#draft-create");
+    check("[panel] Start a draft says so and shows the draft's rows",
+          await b.until("document.getElementById('toast').textContent === 'Draft started'", 5000)
+          && await b.js("document.getElementById('draft-save') !== null"
+                        + " && document.querySelectorAll('.entry-row[data-key]').length === 3"), await toastText());
+  } finally {
+    writeFileSync(draftFile, original);
+  }
 
   // the movie: the overrunning brief is marked
   await open("d1-s001");
