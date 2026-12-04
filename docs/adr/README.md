@@ -68,6 +68,7 @@ updated to point to it.
 | [0062](0062-keep-aws-on-the-paid-plan.md) | Keep AWS (state, results, federation): upgrade to the paid plan in early January 2027 with a $5 budget alarm; GCS move rejected | Accepted |
 | [0063](0063-pc-worker-on-demand.md) | The PC worker runs on demand: the logon task stays installed but disabled, turned on for a test or a batch, because the PC's compute is needed for other work | Accepted |
 | [0064](0064-aws-stack-wrapper.md) | The AWS stack runs through `scripts/tf-aws.ps1` (its three vault secrets, `-input=false`), sharing tf-fleet's apply gates in `scripts/tf-wrapper.ps1` | Accepted |
+| [0066](0066-first-release-meets-the-north-star.md) | The first release meets the north star (research 2026-12-04): a fixed per-scene-type checklist, essential descriptions automatic at a held box, blind testers' sign-off in a private alpha | Accepted |
 
 The decisions by theme, with the reasoning in short form, are in [docs/decisions.md](../decisions.md).
 
