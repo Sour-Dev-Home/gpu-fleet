@@ -1,6 +1,6 @@
 # 0061. Alerts reach the maintainer by email
 
-**Status:** Proposed
+**Status:** Accepted (maintainer, 2026-12-04, PR #118)
 **Date:** 2026-12-04
 **Builds on:** [0018](0018-observability-opentelemetry.md), [0024](0024-budget-kill-switch.md), [0026](0026-telemetry-signals.md),
 [0027](0027-telemetry-destination.md).

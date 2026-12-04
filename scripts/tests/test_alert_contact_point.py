@@ -138,7 +138,7 @@ def test_runbook_and_adr_exist_and_the_index_lists_it():
     adr = Path(ROOT / "docs" / "adr" / "0061-alerts-reach-the-maintainer.md").read_text(
         encoding="utf-8"
     )
-    assert "**Status:** Proposed" in adr and "Trade-offs" in adr
+    assert "**Status:** Accepted" in adr and "Trade-offs" in adr
     assert "0061-alerts-reach-the-maintainer.md" in (ROOT / "docs" / "adr" / "README.md").read_text(
         encoding="utf-8"
     )
