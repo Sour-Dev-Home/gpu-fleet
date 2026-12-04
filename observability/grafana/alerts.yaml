@@ -1,7 +1,7 @@
 # Alerts on symptoms (ADR 0018), plus one on a cause that is common and cheap to see (ADR 0026). Loaded at startup by compose.obs.yaml.
-# Notifications (ADR 0061): the contact point and policy at the end of this file email ${FLEET_ALERT_EMAIL}, read from
-# the environment (compose.obs.yaml passes it through; never write the address here). Local Grafana has no SMTP server,
-# so this only sends where one is set; the Cloud stack's contact point is a console step (docs/runbook.md, Alerts).
+# Notifications (ADR 0061): opt-in, in alerts-email.yaml (mounted by compose.obs.email.yaml only when FLEET_ALERT_EMAIL
+# is set: Grafana will not start with an email contact point that has no address). Local Grafana has no SMTP server,
+# so it only sends where one is set; the Cloud stack's contact point is a console step (docs/runbook.md, Alerts).
 #
 # Gauges come from every broker instance that reported recently (a restarted broker leaves the old
 # series behind for ~5 minutes), so they're combined with max, never sum: they describe one queue.
@@ -108,19 +108,3 @@ groups:
         annotations:
           summary: "{{ $values.A }} queued job(s) no worker has asked for"
           description: See the Unclaimable jobs panel for the model and prompt version; start a worker that runs them, or cancel the jobs.
-
-contactPoints:
-  - orgId: 1
-    name: fleet-email
-    receivers:
-      - uid: fleet-email
-        type: email
-        settings:
-          addresses: ${FLEET_ALERT_EMAIL}
-
-policies:
-  - orgId: 1
-    receiver: fleet-email
-    group_by: [alertname]
-    group_wait: 30s
-    repeat_interval: 4h

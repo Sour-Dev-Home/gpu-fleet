@@ -1,30 +1,105 @@
 """Text checks that alerts reach the maintainer (ADR 0061). No cloud call."""
 
+import json
+import os
 import re
+import shutil
+import subprocess
 from pathlib import Path
 
+import pytest
 from test_flood_alert_stack import res
-from test_gcp_stack import ROOT, all_code
+from test_gcp_stack import ROOT, all_code, block, code
 
 ALERTS = (ROOT / "observability" / "grafana" / "alerts.yaml").read_text(encoding="utf-8")
 EMAIL = "google_monitoring_notification_channel.email.id"
 
 
-def test_grafana_file_has_a_contact_point_and_a_policy_with_the_address_from_the_environment():
-    assert re.search(r"(?m)^contactPoints:", ALERTS)
-    assert re.search(r"(?m)^policies:", ALERTS)
-    assert "type: email" in ALERTS
-    assert "${FLEET_ALERT_EMAIL}" in ALERTS
-    # the policy must point at the contact point that is defined
-    name = re.search(r"(?m)^\s+name: (\S+)$", ALERTS.split("contactPoints:")[1]).group(1)
-    assert f"receiver: {name}" in ALERTS.split("policies:")[1]
-    assert not re.search(r"[\w.+-]+@[\w-]+\.[\w.]+", ALERTS)
-    assert "No contact point yet" not in ALERTS
+EMAIL_FILE = ROOT / "observability" / "grafana" / "alerts-email.yaml"
+DUMMY_ENV = {
+    "FLEET_ADMIN_TOKEN": "x",
+    "FLEET_WORKER_TOKEN": "x",
+    "FLEET_DB_PASSWORD": "x",
+}
 
 
-def test_compose_passes_the_address_through_without_a_default():
-    compose = (ROOT / "compose.obs.yaml").read_text(encoding="utf-8")
-    assert re.search(r"FLEET_ALERT_EMAIL: \$\{FLEET_ALERT_EMAIL:-\}", compose)
+def compose_config(*files, **extra_env):
+    """`docker compose config` as JSON, with dummy secrets; skips where Docker is not installed."""
+    if shutil.which("docker") is None:
+        pytest.skip("docker not installed")
+    env = {k: v for k, v in os.environ.items() if k != "FLEET_ALERT_EMAIL"}
+    env.update(DUMMY_ENV, **extra_env)
+    args = ["docker", "compose"]
+    for f in files:
+        args += ["-f", f]
+    out = subprocess.run(
+        args + ["config", "--format", "json"],
+        cwd=ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert out.returncode == 0, out.stderr[-300:]
+    return json.loads(out.stdout)
+
+
+def mounts(cfg):
+    return [v["target"] for v in cfg["services"]["lgtm"].get("volumes", [])]
+
+
+def test_contact_point_and_policy_live_in_their_own_file_with_the_address_from_the_environment():
+    email = EMAIL_FILE.read_text(encoding="utf-8")
+    assert re.search(r"(?m)^contactPoints:", email) and re.search(r"(?m)^policies:", email)
+    assert "type: email" in email and "${FLEET_ALERT_EMAIL}" in email
+    name = re.search(r"(?m)^\s+name: (\S+)$", email.split("contactPoints:")[1]).group(1)
+    assert f"receiver: {name}" in email.split("policies:")[1]
+    assert not re.search(r"[\w.+-]+@[\w-]+\.[\w.]+", email)
+    # the default stack must not carry them: an email contact point with no address stops Grafana starting
+    assert "contactPoints:" not in ALERTS and "policies:" not in ALERTS
+
+
+def test_default_obs_stack_mounts_no_email_contact_point():
+    cfg = compose_config("compose.yaml", "compose.obs.yaml")
+    assert not any("alerting/fleet-email" in t for t in mounts(cfg))
+    assert "FLEET_ALERT_EMAIL" not in cfg["services"]["lgtm"].get("environment", {})
+
+
+def test_email_override_mounts_the_contact_point_and_passes_the_address():
+    cfg = compose_config(
+        "compose.yaml",
+        "compose.obs.yaml",
+        "compose.obs.email.yaml",
+        FLEET_ALERT_EMAIL="a@example.test",
+    )
+    assert any("alerting/fleet-email" in t for t in mounts(cfg))
+    assert cfg["services"]["lgtm"]["environment"]["FLEET_ALERT_EMAIL"] == "a@example.test"
+
+
+def test_email_override_refuses_an_empty_address():
+    cfg = None
+    if shutil.which("docker") is None:
+        pytest.skip("docker not installed")
+    env = {k: v for k, v in os.environ.items() if k != "FLEET_ALERT_EMAIL"} | DUMMY_ENV
+    out = subprocess.run(
+        [
+            "docker",
+            "compose",
+            "-f",
+            "compose.yaml",
+            "-f",
+            "compose.obs.yaml",
+            "-f",
+            "compose.obs.email.yaml",
+            "config",
+        ],
+        cwd=ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert out.returncode != 0 and "FLEET_ALERT_EMAIL" in out.stderr, cfg
 
 
 def test_every_new_gcp_alert_goes_to_the_email_channel():
@@ -35,14 +110,6 @@ def test_every_new_gcp_alert_goes_to_the_email_channel():
         ("google_monitoring_alert_policy", "cloudsql_cpu"),
     ]:
         assert EMAIL in res("alerting.tf", kind, name), name
-
-
-def test_uptime_check_tolerates_403_so_the_kill_switch_does_not_page_as_an_outage():
-    check = res("alerting.tf", "google_monitoring_uptime_check_config", "broker_health")
-    assert '"/health"' in check
-    assert "STATUS_CLASS_2XX" in check
-    assert "status_value = 403" in check
-    assert "kill switch" in res("alerting.tf", "google_monitoring_alert_policy", "broker_down")
 
 
 def test_5xx_alert_counts_5xx_responses_of_the_broker():
@@ -75,3 +142,57 @@ def test_runbook_and_adr_exist_and_the_index_lists_it():
     assert "0061-alerts-reach-the-maintainer.md" in (ROOT / "docs" / "adr" / "README.md").read_text(
         encoding="utf-8"
     )
+
+
+def test_uptime_check_is_authenticated_and_accepts_only_2xx():
+    check = res("alerting.tf", "google_monitoring_uptime_check_config", "broker_health")
+    assert "status_value" not in check and "403" not in check
+    assert 'type = "OIDC_TOKEN"' in check and "service_agent_authentication" in check
+    grant = res("alerting.tf", "google_cloud_run_v2_service_iam_member", "uptime_invokes_broker")
+    assert "roles/run.invoker" in grant and "local.uptime_agent" in grant
+    assert "@gcp-sa-monitoring.iam.gserviceaccount.com" in code("alerting.tf")
+    assert "count = var.broker_image == null" in grant
+
+
+def test_uptime_alert_aligns_longer_than_the_check_period():
+    text = res("alerting.tf", "google_monitoring_alert_policy", "broker_down")
+    assert 'alignment_period     = "600s"' in text
+
+
+def test_5xx_alert_counts_errors_in_five_minute_windows_and_is_gated_on_the_broker():
+    text = res("alerting.tf", "google_monitoring_alert_policy", "broker_5xx")
+    assert "ALIGN_DELTA" in text and 'alignment_period     = "300s"' in text
+    assert "threshold_value = 5" in text and 'duration        = "0s"' in text
+    assert "count = var.broker_image == null ? 0 : 1" in text
+
+
+def test_cloudsql_down_also_fires_on_missing_data_and_only_for_the_fleet_instance():
+    text = res("alerting.tf", "google_monitoring_alert_policy", "cloudsql_down")
+    assert "condition_absent" in text and 'duration = "600s"' in text
+    assert text.count('resource.labels.database_id = \\"${var.project_id}:fleet\\"') == 2
+    assert 'name             = "fleet"' in (ROOT / "infra/gcp/fleet/cloudsql.tf").read_text(
+        encoding="utf-8"
+    )
+
+
+def test_cloudsql_cpu_alert_has_an_off_switch_that_defaults_to_on():
+    text = res("alerting.tf", "google_monitoring_alert_policy", "cloudsql_cpu")
+    assert "count = var.enable_cloudsql_cpu_alert ? 1 : 0" in text
+    var = block("variables.tf", 'variable "enable_cloudsql_cpu_alert"')
+    assert "default     = true" in var and "billed" in var
+
+
+def test_runbook_does_not_send_the_budget_kill_to_the_4xx_email():
+    rb = (ROOT / "docs" / "runbook.md").read_text(encoding="utf-8")
+    section = " ".join(rb.split("## Alerts and who gets them")[1].split("\n## ")[0].split())
+    assert "budget email and the IAM-change email" in section
+    assert "you get the 4xx and IAM-change" not in section
+
+
+def test_adr_records_the_iam_widening_and_the_unverified_cost():
+    adr = (ROOT / "docs" / "adr" / "0061-alerts-reach-the-maintainer.md").read_text(
+        encoding="utf-8"
+    )
+    assert "may invoke the broker" in adr
+    assert "observability-pricing-examples" in adr and "2026-12-25" in adr
+    assert "enable_cloudsql_cpu_alert" in adr and "Cost UNVERIFIED" not in adr

@@ -1,0 +1,10 @@
+# Opt in to email notifications from the local Grafana (ADR 0061). Needs an SMTP server to actually send.
+#   FLEET_ALERT_EMAIL=... docker compose -f compose.yaml -f compose.obs.yaml -f compose.obs.email.yaml up
+# A separate override because Grafana will not start with an email contact point that has no address: the
+# default stack (without this file) carries no contact point at all.
+services:
+  lgtm:
+    environment:
+      FLEET_ALERT_EMAIL: ${FLEET_ALERT_EMAIL:?set FLEET_ALERT_EMAIL, or leave this file out of the command}
+    volumes:
+      - ./observability/grafana/alerts-email.yaml:/otel-lgtm/grafana/conf/provisioning/alerting/fleet-email.yaml:ro

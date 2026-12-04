@@ -1,13 +1,30 @@
 # Alerts that reach the maintainer (ADR 0061, Q17). Same email channel as the 4xx and kill-switch alerts
 # (monitoring.tf), whose address comes from TF_VAR_alert_email and is never committed.
-# Cost UNVERIFIED: each alert policy condition may bill (see monitoring.tf); 4 conditions here, plus the uptime check.
+# Cost (ADR 0061, pricing page read 2026-12-03): about $0.35 per condition per month plus points returned; the
+# 6 alert conditions in this stack (5 here) come to roughly $2.25 a month, and the uptime check is inside the free 1M executions.
 #
-# KILL SWITCH: when it fires, public access is removed and /health answers Google's 403 (not our 204). The uptime
-# check below accepts 403 as "alive", so a kill switch never pages as an outage; the switch has its own emails (4xx
-# flood, IAM change). A real outage is a timeout, a 5xx, or Cloud Run not answering.
+# UPTIME CHECK: authenticated (OIDC token of Google's monitoring service agent, which is granted run.invoker on the
+# broker below) and accepts only 2xx. /health always answers 204 (broker app.py), so ANY non-2xx is real: an outage,
+# or allUsers removed (kill switch or by hand), which would otherwise hide behind a tolerated 403. The kill switch
+# removes only allUsers, so the agent's own binding survives it; the switch has its own emails (budget, IAM change).
 
 locals {
   broker_host = var.broker_image == null ? null : trimprefix(google_cloud_run_v2_service.broker[0].uri, "https://")
+  # Uptime-check service agent. [NEEDS VERIFICATION]: the identity is from memory of Google's "authenticated uptime
+  # check for Cloud Run" docs (not reachable from this session). The notification-channel agent in killswitch.tf is
+  # a different one (gcp-sa-monitoring-notification). If the first check reports 403/401, correct it here.
+  uptime_agent = "serviceAccount:service-${data.google_project.this.number}@gcp-sa-monitoring.iam.gserviceaccount.com"
+}
+
+# IAM widening (ADR 0061 trade-offs): Google's monitoring agent in this project may invoke the broker, so that the
+# uptime check can pass without allUsers. The broker still checks its bearer token on every route but /health.
+resource "google_cloud_run_v2_service_iam_member" "uptime_invokes_broker" {
+  count = var.broker_image == null ? 0 : 1
+
+  name     = google_cloud_run_v2_service.broker[0].name
+  location = google_cloud_run_v2_service.broker[0].location
+  role     = "roles/run.invoker"
+  member   = local.uptime_agent
 }
 
 resource "google_monitoring_uptime_check_config" "broker_health" {
@@ -27,9 +44,9 @@ resource "google_monitoring_uptime_check_config" "broker_health" {
     accepted_response_status_codes {
       status_class = "STATUS_CLASS_2XX"
     }
-    # The kill switch removed public access: Google answers 403. Not an outage (see the header).
-    accepted_response_status_codes {
-      status_value = 403
+
+    service_agent_authentication {
+      type = "OIDC_TOKEN"
     }
   }
 
@@ -41,7 +58,7 @@ resource "google_monitoring_uptime_check_config" "broker_health" {
     }
   }
 
-  depends_on = [google_project_service.api]
+  depends_on = [google_project_service.api, google_cloud_run_v2_service_iam_member.uptime_invokes_broker]
 }
 
 resource "google_monitoring_alert_policy" "broker_down" {
@@ -60,7 +77,7 @@ resource "google_monitoring_alert_policy" "broker_down" {
       duration        = "600s"
 
       aggregations {
-        alignment_period     = "300s"
+        alignment_period     = "600s" # longer than the 300s check period (Google's recipe), so a window always has a result
         per_series_aligner   = "ALIGN_NEXT_OLDER"
         cross_series_reducer = "REDUCE_COUNT_FALSE"
         group_by_fields      = ["resource.label.host"]
@@ -71,7 +88,7 @@ resource "google_monitoring_alert_policy" "broker_down" {
   notification_channels = [google_monitoring_notification_channel.email.id]
 
   documentation {
-    content   = "The broker's /health has not answered 2xx for 10 minutes (timeout or 5xx). A 403 does NOT trigger this: that is the kill switch, which has its own emails; see docs/runbook.md, Alerts and who gets them. First: gcloud run services describe fleet-broker, then the Cloud Run logs."
+    content   = "The broker's /health has not answered 2xx for 10 minutes (timeout, 5xx, or a 403 meaning public access or the monitoring agent's invoker binding was removed). The kill switch alone does not trigger this; it has its own emails. See docs/runbook.md, Alerts and who gets them. First: gcloud run services describe fleet-broker, then the Cloud Run logs."
     mime_type = "text/markdown"
   }
 
@@ -79,22 +96,24 @@ resource "google_monitoring_alert_policy" "broker_down" {
 }
 
 resource "google_monitoring_alert_policy" "broker_5xx" {
+  count = var.broker_image == null ? 0 : 1
+
   display_name = "fleet-broker: 5xx responses"
   combiner     = "OR"
 
   conditions {
-    display_name = "5xx above 0.1/s for 5 minutes"
+    display_name = "more than 5 5xx responses in 5 minutes"
 
     condition_threshold {
       # 503 for a busy database is counted by the broker too (ADR 0026); here every 5xx counts, all instances together.
       filter          = "resource.type = \"cloud_run_revision\" AND resource.labels.service_name = \"fleet-broker\" AND metric.type = \"run.googleapis.com/request_count\" AND metric.labels.response_code_class = \"5xx\""
       comparison      = "COMPARISON_GT"
-      threshold_value = 0.1 # 30+ errors in 5 minutes: more than a stray one
-      duration        = "300s"
+      threshold_value = 5 # errors per 5-minute window: more than a stray one. A rate (ALIGN_RATE) of 0.1/s never fired on a quiet service.
+      duration        = "0s"
 
       aggregations {
-        alignment_period     = "60s"
-        per_series_aligner   = "ALIGN_RATE"
+        alignment_period     = "300s"
+        per_series_aligner   = "ALIGN_DELTA"
         cross_series_reducer = "REDUCE_SUM"
       }
     }
@@ -118,7 +137,7 @@ resource "google_monitoring_alert_policy" "cloudsql_down" {
     display_name = "database/up is 0 for 5 minutes"
 
     condition_threshold {
-      filter          = "resource.type = \"cloudsql_database\" AND metric.type = \"cloudsql.googleapis.com/database/up\""
+      filter          = "resource.type = \"cloudsql_database\" AND resource.labels.database_id = \"${var.project_id}:fleet\" AND metric.type = \"cloudsql.googleapis.com/database/up\""
       comparison      = "COMPARISON_LT"
       threshold_value = 1
       duration        = "300s"
@@ -134,6 +153,21 @@ resource "google_monitoring_alert_policy" "cloudsql_down" {
     }
   }
 
+  # A stopped or deleted instance may stop reporting rather than report 0: silence is an outage too.
+  conditions {
+    display_name = "database/up missing for 10 minutes"
+
+    condition_absent {
+      filter   = "resource.type = \"cloudsql_database\" AND resource.labels.database_id = \"${var.project_id}:fleet\" AND metric.type = \"cloudsql.googleapis.com/database/up\""
+      duration = "600s"
+
+      aggregations {
+        alignment_period   = "60s"
+        per_series_aligner = "ALIGN_MEAN"
+      }
+    }
+  }
+
   notification_channels = [google_monitoring_notification_channel.email.id]
 
   documentation {
@@ -145,6 +179,8 @@ resource "google_monitoring_alert_policy" "cloudsql_down" {
 }
 
 resource "google_monitoring_alert_policy" "cloudsql_cpu" {
+  count = var.enable_cloudsql_cpu_alert ? 1 : 0
+
   display_name = "fleet Cloud SQL: high CPU"
   combiner     = "OR"
 
@@ -152,7 +188,7 @@ resource "google_monitoring_alert_policy" "cloudsql_cpu" {
     display_name = "CPU above 80% for 15 minutes"
 
     condition_threshold {
-      filter          = "resource.type = \"cloudsql_database\" AND metric.type = \"cloudsql.googleapis.com/database/cpu/utilization\""
+      filter          = "resource.type = \"cloudsql_database\" AND resource.labels.database_id = \"${var.project_id}:fleet\" AND metric.type = \"cloudsql.googleapis.com/database/cpu/utilization\""
       comparison      = "COMPARISON_GT"
       threshold_value = 0.8
       duration        = "900s"
