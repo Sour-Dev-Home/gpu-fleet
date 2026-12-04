@@ -1,0 +1,196 @@
+import hashlib
+import json
+
+import pytest
+from fleet_worker.ollama import validate_doc
+from fleet_worker.packaged import load_schema
+from fleet_worker.pass2 import bundle, config
+from pass2_fixtures import make_chapter, write
+
+CFG = config.defaults()
+
+
+def built(tmp_path, **kw):
+    make_chapter(tmp_path / "data", tmp_path / "table", **kw)
+    ch = bundle.load_chapter(tmp_path / "data", "ch1", tmp_path / "table")
+    return ch, bundle.build_scene(ch, tmp_path / "data", "ch1-s002", CFG, 15.0)
+
+
+def entry(inp, eid):
+    return next(e for e in inp.bundle["entries"] if e["id"] == eid)
+
+
+def test_a_complete_scene_builds_a_bundle_that_meets_the_schema(tmp_path):
+    _, inp = built(tmp_path)
+    assert validate_doc(inp.bundle, load_schema("pass2-bundle-v2")) == []
+    assert [e["id"] for e in inp.skeleton] == [
+        "orientation",
+        "box:demo_002:3",
+        "silent:1",
+        "silent:2",
+        "silent:3",
+        "choice:demo_002:5",
+    ]
+
+
+def test_dialogue_holds_unplaced_lines_and_the_speaker_as_the_box_shows_it(tmp_path):
+    _, inp = built(tmp_path)
+    d = {x["key"]: x for x in inp.bundle["dialogue"]}
+    assert d["demo_002:3"] == {
+        "key": "demo_002:3",
+        "speaker_as_shown": "???",
+        "text": "Morning came late to the square.",
+        "voiced": True,
+        "placed": True,
+        "t": 2.0,
+        "end": 4.0,
+    }
+    assert d["demo_002:5"]["placed"] is False and "t" not in d["demo_002:5"]
+    assert inp.checks.marks == ["???"]
+
+
+def test_refer_as_is_the_label_before_the_reveal_and_the_name_from_the_reveal_line(tmp_path):
+    _, inp = built(tmp_path)
+    assert entry(inp, "orientation")["refer_as"] == {"char-01": "the courier"}
+    assert entry(inp, "box:demo_002:3")["refer_as"] == {"char-01": "the courier"}
+    assert entry(inp, "choice:demo_002:5")["refer_as"] == {"char-01": "Ilse"}
+
+
+def test_first_here_points_to_the_entry_holding_the_first_shot(tmp_path):
+    _, inp = built(tmp_path)
+    assert inp.bundle["bible"] == [
+        {
+            "id": "char-01",
+            "label": "the courier",
+            "full": "A courier in a red scarf.",
+            "first_here": True,
+            "first_entry": "box:demo_002:3",
+        }
+    ]
+
+
+def test_a_missing_pass1_result_skips_the_scene_with_its_reason(tmp_path):
+    make_chapter(tmp_path / "data", tmp_path / "table")
+    (tmp_path / "data" / "ch1-s002" / "pass1" / "003-1.json").unlink()
+    ch = bundle.load_chapter(tmp_path / "data", "ch1", tmp_path / "table")
+    got = bundle.build_scene(ch, tmp_path / "data", "ch1-s002", CFG, 15.0)
+    assert got == bundle.Skip("ch1-s002", "no pass 1 result for shot 3 piece 1")
+
+
+@pytest.mark.parametrize(
+    "kw, reason",
+    [
+        ({"bible": False}, "bible not confirmed"),
+        ({"names": False}, "names not confirmed"),
+        ({"kind_field": False}, "no kind"),
+    ],
+)
+def test_a_chapter_input_missing_stops_with_its_reason(tmp_path, kw, reason):
+    make_chapter(tmp_path / "data", tmp_path / "table", **kw)
+    with pytest.raises(bundle.ChapterError, match=reason):
+        bundle.load_chapter(tmp_path / "data", "ch1", tmp_path / "table")
+
+
+def test_a_bible_counts_as_confirmed_only_if_it_matches_its_draft(tmp_path):
+    make_chapter(tmp_path / "data", tmp_path / "table")
+    ch_dir = tmp_path / "data" / "ch1"
+    draft = ch_dir / "bible.draft.json"
+    draft.write_text('{"entities": []}', encoding="utf-8")
+    doc = json.loads((ch_dir / "bible.json").read_text(encoding="utf-8"))
+    doc["draft_sha256"] = hashlib.sha256(draft.read_bytes()).hexdigest()
+    write(ch_dir / "bible.json", doc)
+    assert bundle.load_chapter(tmp_path / "data", "ch1", tmp_path / "table").bible  # matching hash
+    draft.write_text('{"entities": [{"id": "newer"}]}', encoding="utf-8")  # a newer draft
+    with pytest.raises(bundle.ChapterError, match="bible not confirmed"):
+        bundle.load_chapter(tmp_path / "data", "ch1", tmp_path / "table")
+    # a chapter that does not need the bible (the bible pass itself) still loads
+    ch = bundle.load_chapter(tmp_path / "data", "ch1", tmp_path / "table", need_bible=False)
+    assert ch.bible == []
+
+
+def test_boxes_json_is_used_only_when_its_hash_matches_lines_json(tmp_path):
+    make_chapter(tmp_path / "data", tmp_path / "table")
+    ch_dir = tmp_path / "data" / "ch1"
+    good = hashlib.sha256((ch_dir / "lines.json").read_bytes()).hexdigest()
+    lines = [
+        {
+            "event": "demo_002",
+            "order": 3,
+            "box_open": 102.0,
+            "box_close": 105.0,
+            "box": "detected",
+            "reasons": [],
+        },
+        {
+            "event": "demo_002",
+            "order": 4,
+            "box_open": 111.5,
+            "box_close": 113.0,
+            "box": "detected",
+            "reasons": [],
+        },
+    ]
+    for sha, estimated in (("0" * 64, True), (good, False)):
+        write(
+            ch_dir / "boxes.json",
+            {"chapter": "ch1", "lines_sha256": sha, "lines": lines, "unmatched": []},
+        )
+        ch = bundle.load_chapter(tmp_path / "data", "ch1", tmp_path / "table")
+        inp = bundle.build_scene(ch, tmp_path / "data", "ch1-s002", CFG, 15.0)
+        silents = [e for e in inp.skeleton if e["type"] == "silent"]
+        assert silents and all(e["estimated"] is estimated for e in silents)
+        assert ("silent-unsure" in {f["flag"] for f in inp.flags}) is estimated
+
+
+def test_editing_the_bible_changes_the_cache_key(tmp_path):
+    ch, inp = built(tmp_path)
+    before = bundle.cache_key(inp, "d" * 64, "pass2-v2")
+    path = tmp_path / "data" / "ch1" / "bible.json"
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    doc["entities"][0]["label"] = "the red-scarfed courier"
+    path.write_text(json.dumps(doc), encoding="utf-8")
+    ch = bundle.load_chapter(tmp_path / "data", "ch1", tmp_path / "table")
+    after = bundle.cache_key(
+        bundle.build_scene(ch, tmp_path / "data", "ch1-s002", CFG, 15.0), "d" * 64, "pass2-v2"
+    )
+    assert before != after
+    assert before == bundle.cache_key(inp, "d" * 64, "pass2-v2")  # and the key is stable
+
+
+def test_no_choice_data_raises_choice_unknown(tmp_path):
+    make_chapter(tmp_path / "data", tmp_path / "table")
+    rows = (
+        (tmp_path / "table" / "script-table.jsonl")
+        .read_text(encoding="utf-8")
+        .replace(', "choice": true', "")
+    )
+    (tmp_path / "table" / "script-table.jsonl").write_text(rows, encoding="utf-8")
+    ch = bundle.load_chapter(tmp_path / "data", "ch1", tmp_path / "table")
+    inp = bundle.build_scene(ch, tmp_path / "data", "ch1-s002", CFG, 15.0)
+    assert "choice-unknown" in {f["flag"] for f in inp.flags}
+
+
+def test_a_typed_mark_in_choices_json_makes_an_unplaced_line_a_choice(tmp_path):
+    make_chapter(tmp_path / "data", tmp_path / "table")
+    rows = (
+        (tmp_path / "table" / "script-table.jsonl")
+        .read_text(encoding="utf-8")
+        .replace(', "choice": true', "")
+    )
+    (tmp_path / "table" / "script-table.jsonl").write_text(rows, encoding="utf-8")
+    write(
+        tmp_path / "data" / "ch1" / "choices.json",
+        {"chapter": "ch1", "scenes": {"ch1-s002": {"keys": ["demo_002:5"], "none": False}}},
+    )
+    ch = bundle.load_chapter(tmp_path / "data", "ch1", tmp_path / "table")
+    inp = bundle.build_scene(ch, tmp_path / "data", "ch1-s002", CFG, 15.0)
+    assert "choice:demo_002:5" in [e["id"] for e in inp.skeleton]
+    assert "choice-unknown" not in {f["flag"] for f in inp.flags}
+
+
+def test_an_oversized_bundle_is_refused(tmp_path, monkeypatch):
+    _, inp = built(tmp_path)
+    assert bundle.budget(inp, "pass2-v2")[0] is True
+    monkeypatch.setitem(config.OPTIONS, "pass2-v2", {**config.OPTIONS["pass2-v2"], "num_ctx": 4200})
+    ok, tokens = bundle.budget(inp, "pass2-v2")
+    assert ok is False and tokens > 100
