@@ -15,7 +15,7 @@ from fastapi.responses import (
     Response,
 )
 
-from . import bible, listen, pages, pass2rules
+from . import bible, listen, pages, pass2review, pass2rules
 from .chapter import chapter_dirs, chapter_payload, line_detail, load_run
 from .media import Media, snap
 from .security import inside, install_guard
@@ -102,7 +102,9 @@ def create_app(
         first = {}
         for s in sorted(scenes, key=lambda s: s.start):
             first.setdefault(s.chapter, s.scene)
-        return bible.queue_items(chapter_dirs(data, scenes), first, store)
+        return bible.queue_items(
+            chapter_dirs(data, scenes), first, store
+        ) + pass2review.queue_items(data, scenes, store)
 
     def next_url(scenes, ds) -> str | None:
         q = build_queue(scenes, store, ds, more=extra_items(scenes))
@@ -117,6 +119,7 @@ def create_app(
             build_queue(scenes, store, ds, more=extra_items(scenes)),
             views,
             list(chapter_dirs(data, scenes)),
+            pass2review.agreement_by_model(store, pass2review.reference_scenes(data)),
         )
 
     @app.get("/api/queue")
@@ -366,6 +369,95 @@ def create_app(
         c = store.add(
             chapter, bible.TARGET, kind, new, based_on=st.draft_sha, producer=st.draft["model"]
         )
+        return {"recorded": [c.id]}
+
+    @app.get("/scene/{scene}/pass2", response_class=HTMLResponse)
+    def pass2_page(scene: str):
+        _, view, _ = view_of(scene)
+        got = pass2review.load_v2(data / scene)
+        if got is None:
+            raise HTTPException(404, "no pass2.json (pass2-v2) for this scene: run fleet-pass2 run")
+        doc, sha = got
+        texts, _ = pass2review.effective_on(store, scene, pass2review.TEXTS, sha)
+        imp, _ = pass2review.effective_on(store, scene, pass2review.IMPORTANCE_T, sha)
+        ver, _ = pass2review.effective_on(store, scene, pass2review.VERDICT_T, sha)
+        shots = {s["shot"]: s["start"] for s in listen.read_shots(data / scene) or []}
+        return pages.pass2_page(
+            view,
+            doc,
+            texts.value if texts else None,
+            imp.value if imp else None,
+            ver.value if ver else None,
+            shots,
+            listen.load_config(data),
+        )
+
+    @app.post("/api/scene/{scene}/pass2v2")
+    def save_pass2v2(scene: str, body: dict):
+        view_of(scene)
+        got = pass2review.load_v2(data / scene)
+        if got is None:
+            raise HTTPException(404, "no pass2.json (pass2-v2) for this scene")
+        doc, sha = got
+        action = body.get("action")
+        entries = body.get("entries")
+        if action == "texts":
+            if not isinstance(entries, list) or not all(
+                isinstance(e, dict) and isinstance(e.get("id"), str) for e in entries
+            ):
+                raise HTTPException(400, "entries must be a list of {id, brief, full} objects")
+            answer = {"entries": entries}
+            skeleton = [
+                {k: v for k, v in e.items() if k not in ("brief", "full")} for e in doc["entries"]
+            ]
+            for e in skeleton:  # pass 2's skeleton, with importance only where it is fixed
+                if e["type"] in pass2rules.PROPOSES:
+                    e.pop("importance", None)
+            found = pass2rules.validate_answer(answer, doc["kind"], skeleton, pass2rules.Checks(**doc["checks"]),
+                                               listen.load_config(data))  # fmt: skip
+            if found:
+                raise HTTPException(400, "; ".join(p["message"] for p in found))
+            mine = {e["id"]: e for e in answer["entries"]}
+
+            def unchanged(e: dict) -> bool:
+                m = mine[e["id"]]
+                same_imp = e["type"] not in pass2rules.PROPOSES or m.get("importance") == e.get(
+                    "importance"
+                )
+                return m["brief"] == e["brief"] and m["full"] == e["full"] and same_imp
+
+            kind = "confirm" if all(unchanged(e) for e in doc["entries"]) else "set"
+            c = store.add(
+                scene, pass2review.TEXTS, kind, answer, based_on=sha, producer=doc["model"]
+            )
+        elif action == "importance":
+            if not isinstance(entries, dict) or not all(
+                isinstance(v, str) for v in entries.values()
+            ):
+                raise HTTPException(400, "entries must map entry ids to essential or detail")
+            try:
+                value = pass2review.importance_value(doc, entries)
+            except ValueError as e:
+                raise HTTPException(400, str(e)) from e
+            agree = all(x["model"] == x["confirmed"] for x in value["entries"].values())
+            c = store.add(scene, pass2review.IMPORTANCE_T, "confirm" if agree else "set", value, based_on=sha,
+                          producer=doc["model"])  # fmt: skip
+        elif action == "verdicts":
+            ids = {e["id"] for e in doc["entries"]}
+            if (
+                not isinstance(entries, dict)
+                or not set(entries) <= ids
+                or any(v not in ("correct", "wrong", "unsure") for v in entries.values())
+            ):
+                raise HTTPException(
+                    400, "a verdict is correct, wrong or unsure, on an entry of this scene"
+                )
+            prev, _ = pass2review.effective_on(store, scene, pass2review.VERDICT_T, sha)
+            merged = {**(prev.value["entries"] if prev else {}), **entries}
+            c = store.add(scene, pass2review.VERDICT_T, "set", {"model": doc["model"],
+                          "prompt_version": doc["prompt_version"], "entries": merged}, based_on=sha)  # fmt: skip
+        else:
+            raise HTTPException(400, "action must be texts, importance or verdicts")
         return {"recorded": [c.id]}
 
     @app.get("/api/chapter/{chapter}")

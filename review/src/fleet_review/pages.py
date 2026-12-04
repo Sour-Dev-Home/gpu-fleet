@@ -7,6 +7,7 @@ from functools import cache
 from html import escape as esc
 from importlib import resources
 
+from . import pass2rules
 from .media import snap
 from .state import CardState, QueueItem, SceneView
 from .store import Correction
@@ -75,8 +76,31 @@ def _listen_link(scene: str) -> str:
     )
 
 
+def _agreement_table(agreement: dict) -> str:
+    if not agreement:
+        return ""
+
+    def pct(x: float | None) -> str:
+        return "n/a" if x is None else f"{x:.2f}"
+
+    rows = "".join(
+        f"<tr><td>{esc(model)}</td><td>{esc(prompt)}</td><td class=num>{a.n}</td>"
+        f"<td class=num>{pct(a.recall)}</td><td class=num>{pct(a.kappa)}</td>"
+        f"<td>{'trusted' if a.trusted else 'not yet'}</td></tr>"
+        for (model, prompt), a in sorted(agreement.items())
+    )
+    return (
+        "<h2>Importance agreement</h2><table class=agreement><thead><tr><th>Model</th>"
+        "<th>Prompt version</th><th>Confirmed entries</th><th>Essential recall</th><th>Kappa</th>"
+        f"<th>Trusted</th></tr></thead><tbody>{rows}</tbody></table>"
+    )
+
+
 def queue_page(
-    items: list[QueueItem], views: dict[str, SceneView], chapters: Sequence[str] = ()
+    items: list[QueueItem],
+    views: dict[str, SceneView],
+    chapters: Sequence[str] = (),
+    agreement: dict | None = None,
 ) -> str:
     if items:
         rows = "".join(
@@ -117,7 +141,7 @@ def queue_page(
         if chapters
         else ""
     )
-    return _page("Review queue", head + links + table)
+    return _page("Review queue", head + links + _agreement_table(agreement or {}) + table)
 
 
 def window(view: SceneView, widen: bool) -> tuple[float, float]:
@@ -454,6 +478,70 @@ def listen_page(view: SceneView) -> str:
         "<div id=said class=sr-only aria-live=polite></div></section>"
     )  # fmt: skip
     return _page(f"Listen {s.scene}", body, crumb=scene, scripts=LISTEN_SCRIPTS)
+
+
+FIXED_ANCHOR = {
+    "orientation": "before line 1",
+    "card": "before playback",
+    "recap": "on F after the movie",
+}
+
+
+def _anchor(e: dict) -> str:
+    if e["type"] in FIXED_ANCHOR:
+        return FIXED_ANCHOR[e["type"]]
+    if e["type"] in ("box", "choice"):
+        return f"line {e['event']}:{e['order']}"
+    if "offset" in e:  # an in-engine silent entry
+        base = f"line {e['after']}'s box close" if e["after"] else "the scene start"
+        return f"{e['offset']:.1f} s after {base}" + (
+            " (estimated: no box times)" if e.get("estimated") else ""
+        )
+    return f"at {e['at']:.1f} s, gap {e['gap']:.1f} s"
+
+
+def pass2_page(view, doc: dict, texts: dict | None, imp: dict | None, verdicts: dict | None,
+               shots: dict[int, float], cfg: dict, sampled: frozenset = frozenset()) -> str:  # fmt: skip
+    scene = view.borders.scene
+    t_by = {e["id"]: e for e in (texts or {}).get("entries", [])}
+    conf = {i: x["confirmed"] for i, x in (imp or {}).get("entries", {}).items()}
+    ver = (verdicts or {}).get("entries", {})
+    parts = []
+    for e in sorted(doc["entries"], key=lambda e: e["seq"]):
+        eid, t = e["id"], e["type"]
+        bcap, fcap = pass2rules.caps_of(t, cfg)
+        cur = t_by.get(eid, e)
+        room = (
+            f"; room {e['room']:.1f} s, fits {e['fits_chars']} characters"
+            if "fits_chars" in e
+            else ""
+        )
+        frames = "".join(f"<img src='/media/{esc(scene)}/frame?t={shots[s]:.3f}' alt='' width=200>"
+                         for s in e["shots"] if s in shots)  # fmt: skip
+        radios = ""
+        if t in pass2rules.PROPOSES:
+            chosen = conf.get(eid, cur.get("importance"))
+            radios = "Importance: " + "".join(
+                f"<label><input type=radio name='imp-{esc(eid)}' value={v}{' checked' if v == chosen else ''}>{v}</label>"
+                for v in pass2rules.IMPORTANCE)  # fmt: skip
+        verdict = "Verdict: " + "".join(
+            f"<label><input type=radio name='ver-{esc(eid)}' value={v}{' checked' if ver.get(eid) == v else ''}>{v}</label>"
+            for v in ("correct", "wrong", "unsure"))  # fmt: skip
+        fixed = f", {e['importance']}" if t not in pass2rules.PROPOSES else ""
+        badge = " <span class=badge>sampled</span>" if eid in sampled else ""
+        parts.append(
+            f"<section data-id='{esc(eid)}'><h3>{esc(eid)} <small>{esc(t)}{fixed}</small>{badge}</h3>"
+            f"<p>{esc(_anchor(e))}{esc(room)}; caps {bcap} / {fcap} characters</p><div>{frames}</div>"
+            f"<textarea class=brief maxlength={bcap}>{esc(cur['brief'])}</textarea>"
+            f"<textarea class=full maxlength={fcap}>{esc(cur['full'])}</textarea>"
+            f"<div>{radios}</div><div>{verdict}</div></section>"
+        )
+    flags = ", ".join(f["flag"] for f in doc.get("flags", [])) or "none"
+    body = (f"<h1>{esc(scene)}: pass 2</h1><p>{esc(doc['model'])}, {esc(doc['prompt_version'])}; flags: "
+            f"{esc(flags)}</p><div data-pass2='{esc(scene)}'>{''.join(parts)}"
+            "<p><button id=save-texts>Save texts</button> <button id=save-importance>Confirm importance</button> "
+            "<button id=save-verdicts>Save verdicts</button></p></div>")  # fmt: skip
+    return _page(f"{scene} pass 2", body, crumb=esc(scene), scripts=("pass2.js",))
 
 
 def bible_page(
