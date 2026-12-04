@@ -31,6 +31,7 @@ class BibleState:
     edited: bool
     confirmed: bool  # bible.json exists and was confirmed from this draft
     seen_ids: frozenset[str] = frozenset()  # every id the draft or any edit of it ever had
+    pending: bool = False  # bible.json confirms this draft, but later edits are not confirmed yet
 
     @property
     def skipped(self) -> list[dict]:
@@ -54,8 +55,11 @@ def bible_state(folder: Path, chapter: str, store: Store) -> BibleState | None:
     conf = folder / CONFIRMED
     done = json.loads(conf.read_text(encoding="utf-8")) if conf.is_file() else {}
     # an edit made after Confirm leaves bible.json behind, so the bible is unconfirmed again
-    confirmed = done.get("draft_sha256") == sha and done.get("entities") == entities
-    return BibleState(doc, sha, entities, edited, confirmed, frozenset(seen))
+    same_draft = done.get("draft_sha256") == sha
+    confirmed = same_draft and done.get("entities") == entities
+    return BibleState(
+        doc, sha, entities, edited, confirmed, frozenset(seen), same_draft and not confirmed
+    )
 
 
 def _pos(scene_order: list[str], first: dict) -> tuple[int, int]:

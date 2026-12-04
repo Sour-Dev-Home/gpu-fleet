@@ -194,6 +194,50 @@ def test_skipped_scenes_show_in_a_banner_and_confirm_needs_an_acknowledgement(cl
     assert r.status_code == 200 and (data / "ch1" / "bible.json").is_file()
 
 
+LAST = "Pass 2 still uses the bible you last confirmed until you confirm again."
+
+
+def test_the_page_says_pass_2_uses_the_last_confirmed_bible_while_edits_are_pending(client, data):
+    draft(data / "ch1")
+    url = "/api/chapter/ch1/bible"
+    assert LAST not in client.get("/chapter/ch1/bible").text  # never confirmed
+    client.post(url, json={"action": "confirm"})
+    assert LAST not in client.get("/chapter/ch1/bible").text  # confirmed, nothing pending
+    r = client.post(
+        url, json={"action": "edit", "id": "char-01", "label": "the courier", "full": "Later."}
+    )
+    assert r.status_code == 200
+    assert LAST in client.get("/chapter/ch1/bible").text  # edits pending over a confirmed bible
+    client.post(url, json={"action": "confirm"})
+    assert LAST not in client.get("/chapter/ch1/bible").text
+
+
+def test_bad_types_are_a_400_not_a_500(client, data):
+    draft(data / "ch1")
+    url = "/api/chapter/ch1/bible"
+    edit = {"action": "edit", "id": "char-01", "label": "the courier", "full": "A courier."}
+    assert client.post(url, json={**edit, "speaker": ["x"]}).status_code == 400
+    assert client.post(url, json={**edit, "id": ["char-01"]}).status_code == 400
+    assert client.post(url, json={**edit, "label": 5}).status_code == 400
+    split = {"action": "split", "id": "char-02", "scenes": "ch1-s003"}
+    assert client.post(url, json=split).status_code == 400
+    assert client.post(url, json={**split, "scenes": [3]}).status_code == 400
+    merge = {"action": "merge", "keep": "char-01", "drop": 2}
+    assert client.post(url, json=merge).status_code == 400
+
+
+def test_a_failed_bible_json_write_leaves_no_confirm_row(client, data, store, monkeypatch):
+    draft(data / "ch1")
+
+    def boom(*_):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(bible, "confirm", boom)
+    r = client.post("/api/chapter/ch1/bible", json={"action": "confirm"})
+    assert r.status_code == 500
+    assert [c for c in store.history("ch1") if c.target == bible.TARGET] == []
+
+
 def test_no_draft_is_a_404_page_and_route(client, data):
     assert client.get("/chapter/ch1/bible").status_code == 404
     assert client.post("/api/chapter/ch1/bible", json={"action": "confirm"}).status_code == 404

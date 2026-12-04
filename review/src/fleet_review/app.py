@@ -323,15 +323,22 @@ def create_app(
             raise HTTPException(404, "no bible.draft.json: run fleet-pass2 bible")
         order = [s.scene for s in scenes if s.chapter == chapter]
         action = body.get("action")
+        speaker = body.get("speaker") or None
+        scenes_arg = body.get("scenes")
+        strings = [body.get(k) for k in ("id", "label", "full", "keep", "drop") if k in body]
+        if (
+            not all(isinstance(v, str) for v in strings)
+            or not (speaker is None or isinstance(speaker, str))
+            or ("scenes" in body
+                and not (isinstance(scenes_arg, list) and all(isinstance(s, str) for s in scenes_arg)))
+        ):  # fmt: skip
+            raise HTTPException(
+                400,
+                "id, label, full, keep, drop and speaker are strings; scenes is a list of strings",
+            )
         try:
             if action == "edit":
-                new = bible.edit(
-                    st.entities,
-                    body["id"],
-                    body["label"],
-                    body["full"],
-                    body.get("speaker") or None,
-                )
+                new = bible.edit(st.entities, body["id"], body["label"], body["full"], speaker)
             elif action == "merge":
                 new = bible.merge(st.entities, body["keep"], body["drop"], order)
             elif action == "split":
@@ -353,12 +360,12 @@ def create_app(
                                listen.load_config(data))  # fmt: skip
         if found:
             raise HTTPException(400, "; ".join(found))
+        if action == "confirm":
+            bible.confirm(folder, st, new)  # first: a failed write leaves no confirm row
         kind = "confirm" if action == "confirm" else "set"
         c = store.add(
             chapter, bible.TARGET, kind, new, based_on=st.draft_sha, producer=st.draft["model"]
         )
-        if action == "confirm":
-            bible.confirm(folder, st, new)
         return {"recorded": [c.id]}
 
     @app.get("/api/chapter/{chapter}")

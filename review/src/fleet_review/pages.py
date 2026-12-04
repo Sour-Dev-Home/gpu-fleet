@@ -492,6 +492,11 @@ def bible_page(
             "<label><input type=checkbox id=ack-skipped> I know these scenes are missing from the "
             "bible; confirm anyway</label></div>"
         )
+    last = (
+        " Pass 2 still uses the bible you last confirmed until you confirm again."
+        if st.pending
+        else ""
+    )
     note = (
         ""
         if has_table
@@ -499,7 +504,7 @@ def bible_page(
     )
     body = (
         f"<h1>{esc(chapter)}: story bible</h1><p>Status: <b>{status}</b>. Labels and descriptions never "
-        f"name anyone; names attach through the speaker link.</p>{note}{skipped}"
+        f"name anyone; names attach through the speaker link.{last}</p>{note}{skipped}"
         f"<table class=bible data-chapter='{esc(chapter)}'><tr><th>First frame</th><th>Entity</th>"
         f"<th>Label</th><th>Full</th><th>Speaker</th><th>Appears</th><th></th></tr>{''.join(rows)}</table>"
         "<p><button id=confirm>Confirm the bible</button></p>"
