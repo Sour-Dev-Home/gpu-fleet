@@ -89,6 +89,11 @@ only their SHA-256 hashes, in a JSON registry (`FLEET_WORKER_TOKENS`). Setting i
    `GET /queue` (counted with its own clearance), and every worker route refuses it. KEDA holds one in its cluster,
    so a leaked scaler token reveals a job count and nothing else. It is revoked like any entry.
 
+## The vault password has a paper copy
+The `fleet` vault password has a paper copy (location not recorded here, on purpose). Every new secret with no other
+home (for example a restic repository password: lose it and the backups are unreadable) must be added to that paper
+copy when it is created. The age private key has its own copy in the password manager (see above).
+
 ## sops + age (step 3)
 - Your age private key: `%APPDATA%\sops\age\keys.txt` (only your user can read it). **Back it up** in a password
   manager: lose it and every encrypted file is unreadable. The public key is in `.sops.yaml` (safe to commit).
