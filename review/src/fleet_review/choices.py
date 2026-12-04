@@ -32,19 +32,24 @@ def marks(store: Store, chapter: str) -> dict[str, dict]:
 def set_mark(
     store: Store, chapter: str, scene: str, event: str, keys: list[str], none: bool
 ) -> Correction:
-    if none == bool(keys):
-        raise ValueError("mark the scene's choice lines, or that it has none: one of the two")
+    if none and keys:
+        raise ValueError("mark the scene's choice lines, or that it has none, not both")
     for k in keys:
         head, _, order = k.partition(":")
         if head != event or not order.isascii() or not order.isdigit():
             raise ValueError(f"a choice line is a key of this scene's event ({event}:<order>)")
-    value = {**marks(store, chapter), scene: {"keys": sorted(set(keys)), "none": none}}
+    value = marks(store, chapter)
+    if keys or none:
+        value[scene] = {"keys": sorted(set(keys)), "none": none}
+    else:  # nothing and not "none": the scene is unmarked again (choice-unknown)
+        value.pop(scene, None)
     return store.add(chapter, TARGET, "set", value)
 
 
 def write_choices(folder: Path, chapter: str, m: dict[str, dict]) -> Path | None:
-    if not m:
-        return None
     path = folder / "choices.json"
+    if not m:
+        path.unlink(missing_ok=True)  # every mark cleared: no stale file for pass 2
+        return None
     write_json_atomic(path, {"chapter": chapter, "scenes": m})
     return path

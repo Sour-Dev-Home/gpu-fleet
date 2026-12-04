@@ -27,14 +27,46 @@ def test_nothing_marked_writes_nothing(tmp_path):
     [
         (["demo_009:5"], False),
         (["demo_002:5"], True),
-        ([], False),
         (["demo_002:x"], False),
         (["demo_002:"], False),
     ],
 )
-def test_a_mark_is_keys_of_the_scenes_event_or_none_never_both_or_neither(store, keys, none):
+def test_a_mark_is_keys_of_the_scenes_event_or_none_never_both(store, keys, none):
     with pytest.raises(ValueError):
         choices.set_mark(store, "ch1", "ch1-s002", "demo_002", keys, none=none)
+
+
+def test_no_keys_and_not_none_clears_the_scene_back_to_unmarked(store, tmp_path):
+    choices.set_mark(store, "ch1", "ch1-s002", "demo_002", ["demo_002:5"], none=False)
+    choices.set_mark(store, "ch1", "ch1-s003", "demo_003", [], none=True)
+    choices.set_mark(store, "ch1", "ch1-s002", "demo_002", [], none=False)
+    assert choices.marks(store, "ch1") == {"ch1-s003": {"keys": [], "none": True}}
+
+
+def test_clearing_over_the_route_and_export_drops_the_scene_from_choices_json(client, store, data):
+    url = "/api/chapter/ch1/choices"
+    client.post(url, json={"scene": "ch1-s002", "keys": [], "none": True})
+    client.post(url, json={"scene": "ch1-s003", "keys": [], "none": True})
+    assert (
+        client.post(url, json={"scene": "ch1-s002", "keys": [], "none": False}).status_code == 200
+    )
+    assert "ch1-s002" not in choices.marks(store, "ch1")
+    export(data, store)
+    doc = json.loads((data / "ch1" / "choices.json").read_text(encoding="utf-8"))
+    assert list(doc["scenes"]) == ["ch1-s003"]
+    client.post(url, json={"scene": "ch1-s003", "keys": [], "none": False})
+    export(data, store)
+    assert not (data / "ch1" / "choices.json").exists()  # nothing marked: no stale file for pass 2
+
+
+def test_the_payload_lists_every_scene_with_its_current_mark(client):
+    client.post("/api/chapter/ch1/choices", json={"scene": "ch1-s002", "keys": [], "none": True})
+    got = client.get("/api/chapter/ch1").json()["choices"]
+    assert got == {
+        "ch1-s001": {"keys": [], "none": False},
+        "ch1-s002": {"keys": [], "none": True},
+        "ch1-s003": {"keys": [], "none": False},
+    }
 
 
 def test_an_unplaced_typed_key_round_trips_into_choices_json(client, store, data):
@@ -65,7 +97,7 @@ def test_the_route_records_a_mark(client, store):
         {"scene": "ch1-s002", "keys": [], "none": "yes"},
         {"scene": ["ch1-s002"], "keys": [], "none": True},
         {"scene": "ch1-s002", "keys": ["e01_009_001:5"], "none": False},
-        {"scene": "ch1-s002", "keys": [], "none": False},
+        {"scene": "ch1-s002", "keys": ["e01_007_001:5"], "none": True},
     ],
 )
 def test_the_route_answers_400_to_a_bad_body_never_500(client, body):
@@ -79,7 +111,7 @@ def test_the_route_404s_a_scene_outside_the_chapter(client):
 
 def test_a_malformed_stored_mark_is_ignored_not_a_500(client, store):
     store.add("ch1", choices.TARGET, "set", ["not", "a", "dict"])
-    assert client.get("/api/chapter/ch1").json()["choices"] == {}
+    assert choices.marks(store, "ch1") == {}
     r = client.post(
         "/api/chapter/ch1/choices", json={"scene": "ch1-s002", "keys": [], "none": True}
     )

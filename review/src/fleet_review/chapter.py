@@ -170,7 +170,9 @@ def chapter_payload(
         "duration": max([s["end"] for s in scenes] + [x["end"] for x in lines], default=0.0),
         "scenes": scenes,
         "lines": lines,
-        "choices": choices or {},
+        "choices": {  # every scene, its current mark (unmarked: no keys, not none)
+            s["scene"]: (choices or {}).get(s["scene"], {"keys": [], "none": False}) for s in scenes
+        },
         "acceptance": acceptance(run),
         "notes": run.notes,
     }
