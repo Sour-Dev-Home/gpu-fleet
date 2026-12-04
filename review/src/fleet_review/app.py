@@ -16,11 +16,42 @@ from fastapi.responses import (
 
 from . import pages
 from .chapter import chapter_dirs, chapter_payload, line_detail, load_run
-from .media import Media
+from .media import Media, snap
 from .security import inside, install_guard
 from .sources import SourceError, load_card_draft, load_scenes, validate_card
 from .state import EPS, build_queue, card_state, scene_views
 from .store import Store
+
+
+def chapter_spans(views) -> dict[tuple[str, str], tuple[float, float]]:
+    """Per (chapter, source hash): the widened windows of all its scenes, movies included, as one span."""
+    spans: dict[tuple[str, str], tuple[float, float]] = {}
+    for v in views:
+        lo, hi = pages.window(v, widen=True)
+        key = (v.borders.chapter, v.borders.source_sha256)
+        a, b = spans.get(key, (lo, hi))
+        spans[key] = (min(a, lo), max(b, hi))
+    return spans
+
+
+def proxy_jobs(data: Path, store: Store) -> list[tuple[Path, str, tuple[float, float]]]:
+    """What `serve` builds at start: one proxy per chapter whose source video exists inside the data folder."""
+    data = data.resolve()
+    views = scene_views(load_scenes(data), store)
+    spans = chapter_spans(views.values())
+    jobs, seen = [], set()
+    for v in views.values():
+        key = (v.borders.chapter, v.borders.source_sha256)
+        if key in seen:
+            continue
+        seen.add(key)
+        try:
+            path = inside(data, data / v.borders.source)
+        except PermissionError:
+            continue
+        if path.exists():
+            jobs.append((path, key[1], spans[key]))
+    return jobs
 
 
 def create_app(
@@ -109,8 +140,12 @@ def create_app(
 
     @app.get("/media/{scene}/preview")
     def preview(scene: str, request: Request):
-        _, view, _ = view_of(scene)
+        _, views, _ = state()
+        if scene not in views:
+            raise HTTPException(404, f"no scene {scene}")
+        view = views[scene]
         lo, hi = pages.window(view, widen=True)
+        lo = snap(lo)  # the same value the page was given
         try:
             raw_start = float(request.query_params.get("from", lo))
             raw_end = float(request.query_params.get("to", hi))
@@ -120,11 +155,17 @@ def create_app(
             raise HTTPException(400, "from and to must be finite")
         start, end = max(lo, raw_start), min(hi, raw_end)
         path = source_of(view)
+        sha = view.borders.source_sha256
+        span = chapter_spans(views.values()).get((view.borders.chapter, sha))
+        start = media.window_start(sha, span, start, end)
         try:
-            out = media.preview(path, view.borders.source_sha256, start, end)
+            out = media.preview(path, sha, start, end, span)
         except ValueError as e:
             raise HTTPException(400, str(e)) from e
-        return FileResponse(out, media_type="video/mp4")
+        # t=0 of the file is this source time (the page already knows it: see pages.scene_page)
+        return FileResponse(
+            out, media_type="video/mp4", headers={"X-Preview-Start": f"{start:.3f}"}
+        )
 
     @app.get("/media/{scene}/frame")
     def frame(scene: str, t: float):

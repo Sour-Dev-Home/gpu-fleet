@@ -85,9 +85,16 @@ def main(argv: list[str] | None = None) -> int:
 
     import uvicorn
 
-    from .app import create_app
+    from .app import create_app, proxy_jobs
+    from .media import Media
 
     check_bind(HOST)
+    media = Media(a.data)
+    # Chapter proxies (ADR 0056): built one at a time while the app runs; previews use them once they exist.
+    media.build_proxies_in_background(
+        proxy_jobs(a.data, store),
+        on_error=lambda e: print(f"fleet-review: proxy build failed: {e}", file=sys.stderr),
+    )
     port = a.port or _free_port()
     token = secrets.token_urlsafe(32)
     url = f"http://{HOST}:{port}/?t={token}"
@@ -95,7 +102,7 @@ def main(argv: list[str] | None = None) -> int:
     if not a.no_browser:
         webbrowser.open(url)
     uvicorn.run(
-        create_app(a.data, token, port, store=store, table=table),
+        create_app(a.data, token, port, store=store, media=media, table=table),
         host=HOST,
         port=port,
         log_level="warning",

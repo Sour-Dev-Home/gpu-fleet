@@ -371,6 +371,8 @@ recovering a dead worker: live on 2026-11-29 (Colab run above).
 **When:** after a segmenter run or a card job, or to fix a border. All data stays in the footage folder.
 1. Start: `uv run --project review fleet-review serve --data <footage folder>`. It opens the browser at a
    one-run address (`http://127.0.0.1:<port>/?t=...`); another tab or a restart needs the new address.
+   The first start with a chapter builds its 540p preview proxy in the background (about 1 min, then cached; ADR 0056);
+   until then previews use the slower path.
 2. **Next** opens the most urgent item; its reason is shown in the queue (conflict, neighbour changed, stale, low
    confidence, not reviewed). Borders: drag the sliders (snap to the tick marks of shot cuts and game events),
    `,` and `.` step the video one frame, "Set start here" / "Set end here" put the border at the video's time (a browser extension with
