@@ -296,3 +296,50 @@ def test_clips_fall_back_to_a_file_uri_when_no_relative_path_exists(tmp_path, mo
     monkeypatch.setattr(cli.os.path, "relpath", other_drive)
     got = cli._clips(data, "s1", tmp_path / "sheet")
     assert got[1].startswith("file:///") and got[1].endswith("/s1/shots/a.mp4")
+
+
+def test_spike_bible_skips_a_failed_scene_and_keeps_the_rest(tmp_path, monkeypatch, capsys):
+    for order, (scene, setting) in enumerate([("e01_001", "a hall"), ("e01_002", "a yard")], 1):
+        doc = {
+            "order": order,
+            "scene": scene,
+            "shots": [{"shot": 1, "people": [], "setting": setting}],
+            "dialogue": [],
+            "speakers": {},
+        }
+        write(tmp_path / "inputs" / f"{scene}.bible-input.json", doc)
+    answer = {
+        "matches": [],
+        "new": [
+            {
+                "refs": ["1:place"],
+                "kind": "place",
+                "label": "a yard",
+                "full": "A yard.",
+                "speaker": None,
+            }
+        ],
+    }
+
+    def handler(request):
+        if request.url.path == "/api/tags":
+            return httpx.Response(
+                200, json={"models": [{"name": "m:1", "digest": "sha256:" + "a" * 64}]}
+            )
+        if request.url.path == "/api/show":
+            return httpx.Response(200, json={"capabilities": ["completion"]})
+        if b"a hall" in request.content:  # the first scene's call fails
+            return httpx.Response(500, text="boom")
+        done = {"message": {"content": json.dumps(answer)}, "done": True, "done_reason": "stop"}
+        return httpx.Response(200, text=json.dumps(done))
+
+    monkeypatch.setattr(
+        cli,
+        "_client",
+        lambda url, limit: httpx.Client(base_url=url, transport=httpx.MockTransport(handler)),
+    )
+    args = ["spike", "bible", "--inputs", str(tmp_path / "inputs"), "--out", str(tmp_path / "out")]
+    assert cli.main([*args, "--model", "m:1"]) == 0
+    out = json.loads((tmp_path / "out" / "bible.m_1.json").read_text(encoding="utf-8"))
+    assert [e["label"] for e in out["entities"]] == ["a yard"]
+    assert "e01_001: skipped, model_error" in capsys.readouterr().out

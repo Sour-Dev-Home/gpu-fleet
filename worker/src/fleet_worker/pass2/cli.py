@@ -151,7 +151,11 @@ def _spike_bible(a) -> int:
             "bible": [{k: e[k] for k in ("id", "kind", "label", "full")} for e in entities],
             "speakers": sorted(doc["speakers"]),
         }
-        answer, rec = _answer(client, a.model, "bible-v1", payload, a.limit)
+        try:
+            answer, rec = _answer(client, a.model, "bible-v1", payload, a.limit)
+        except JobFailed as e:  # one scene's timeout or model error must not lose the rest
+            print(f"{doc['scene']}: skipped, {e.reason}")
+            continue
         try:
             entities = bible.merge_answer(entities, doc["scene"], refs, answer, doc["speakers"])
         except bible.BibleError as e:
