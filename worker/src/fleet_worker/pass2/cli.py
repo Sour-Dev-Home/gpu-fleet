@@ -30,8 +30,9 @@ REFERENCE_REFUSED = (
 )
 
 
-def _client(url: str) -> httpx.Client:
-    return httpx.Client(base_url=url, timeout=httpx.Timeout(10.0, read=600.0))
+def _client(url: str, limit: float = 900.0) -> httpx.Client:
+    """limit (seconds) is both the per-call time limit (llm.ask) and the read timeout here."""
+    return httpx.Client(base_url=url, timeout=httpx.Timeout(10.0, read=limit))
 
 
 def _read(path: Path):
@@ -60,7 +61,9 @@ def _check_bundle(a) -> int:
     return 1 if bad else 0
 
 
-def _answer(client, model: str, version: str, payload: dict) -> tuple[dict, dict]:
+def _answer(
+    client, model: str, version: str, payload: dict, limit: float = 900.0
+) -> tuple[dict, dict]:
     """One answer with one repair; returns (answer or {}, record of codes and numbers, never text)."""
     schema = load_schema(version)
     rec = {
@@ -69,7 +72,7 @@ def _answer(client, model: str, version: str, payload: dict) -> tuple[dict, dict
         "schema_problems_first": 0,
         "schema_problems_after": None,
     }
-    reply = llm.ask(client, model, version, payload)
+    reply = llm.ask(client, model, version, payload, limit=limit)
     rec["seconds"] += reply.seconds
     rec["prompt_tokens"] = reply.prompt_tokens
     try:
@@ -85,6 +88,7 @@ def _answer(client, model: str, version: str, payload: dict) -> tuple[dict, dict
             version,
             payload,
             note="your previous output was invalid: " + "; ".join(problems[:5]),
+            limit=limit,
         )
         rec["seconds"] += reply.seconds
         try:
@@ -97,15 +101,19 @@ def _answer(client, model: str, version: str, payload: dict) -> tuple[dict, dict
 
 
 def _spike_run(a) -> int:
-    client = _client(a.ollama_url)
+    client = _client(a.ollama_url, a.limit)
     digest = llm.served_digest(client, a.model)
     cfg = config.defaults()
     cps = config.speech_cps(None, cfg)
     for f in sorted(Path(a.bundles).glob("*.bundle.json")):
         scene = f.name.removesuffix(".bundle.json")
         bundle = _read(f)
+        problems = validate_doc(bundle, load_schema("pass2-bundle-v2"))
+        if problems:  # never send a malformed bundle to a model
+            print(f"{scene}: skipped, invalid bundle ({'; '.join(problems[:5])})")
+            continue
         try:
-            answer, rec = _answer(client, a.model, "pass2-v2", bundle)
+            answer, rec = _answer(client, a.model, "pass2-v2", bundle, a.limit)
         except JobFailed as e:
             print(f"{scene}: failed ({e.reason}: {e.detail})")
             continue
@@ -130,7 +138,7 @@ def _spike_run(a) -> int:
 
 def _spike_bible(a) -> int:
     """Rolling bible over hand-built per-scene inputs ({order, scene, shots, dialogue, speakers}), in order."""
-    client = _client(a.ollama_url)
+    client = _client(a.ollama_url, a.limit)
     digest = llm.served_digest(client, a.model)
     entities: list[dict] = []
     for f in sorted(Path(a.inputs).glob("*.bible-input.json"), key=lambda p: _read(p)["order"]):
@@ -143,7 +151,7 @@ def _spike_bible(a) -> int:
             "bible": [{k: e[k] for k in ("id", "kind", "label", "full")} for e in entities],
             "speakers": sorted(doc["speakers"]),
         }
-        answer, rec = _answer(client, a.model, "bible-v1", payload)
+        answer, rec = _answer(client, a.model, "bible-v1", payload, a.limit)
         try:
             entities = bible.merge_answer(entities, doc["scene"], refs, answer, doc["speakers"])
         except bible.BibleError as e:
@@ -169,32 +177,49 @@ def _clips(data: Path, scene: str, out: Path) -> dict[int, str]:
         )
     found: dict[int, str] = {}
     for r in rows:
-        found.setdefault(
-            int(r["shot"]), os.path.relpath(data / scene / r["file"], out).replace(os.sep, "/")
-        )
+        clip = data / scene / r["file"]
+        try:
+            ref = os.path.relpath(clip, out).replace(os.sep, "/")
+        except ValueError:  # another Windows drive: no relative path exists
+            ref = clip.resolve().as_uri()
+        found.setdefault(int(r["shot"]), ref)
     return found
 
 
 def _spike_seal(a) -> int:
     small, large = a.models
     tag = {m: _tag(m) for m in (small, large)}
-    bundles = {
-        f.name.removesuffix(".bundle.json"): _read(f) for f in Path(a.bundles).glob("*.bundle.json")
-    }
+    bundles = {}
+    for f in sorted(Path(a.bundles).glob("*.bundle.json")):
+        scene = f.name.removesuffix(".bundle.json")
+        missing = [
+            m for m in (small, large) if not (Path(a.runs) / tag[m] / f"{scene}.json").is_file()
+        ]
+        if missing:  # a scene one model timed out on cannot be compared: leave it out, loudly
+            print(f"{scene}: skipped, no run file for {', '.join(missing)}")
+            continue
+        bundles[scene] = _read(f)
     key = spike.seal(list(bundles), (small, large), random.Random(secrets.randbits(64)))
     answers = {s: {side: _read(Path(a.runs) / tag[m] / f"{s}.json")["answer"] for side, m in key[s].items()}
                for s in bundles}  # fmt: skip
     clips = {s: _clips(a.data, s, Path(a.out)) if a.data else {} for s in bundles}
-    _write(Path(a.out) / "spike-key.json", key)
+    # The key never goes in the sheet folder: it is the one file that unblinds the sheet.
+    key_path = a.key if a.key is not None else Path(a.out).parent / "key" / "spike-key.json"
+    _write(key_path, key)
+    Path(a.out).mkdir(parents=True, exist_ok=True)
     (Path(a.out) / "sheet.html").write_text(
         spike.render_sheet(bundles, answers, clips), encoding="utf-8"
     )
-    print(f"sealed {len(key)} scene(s); do not open spike-key.json until scores.json is saved")
+    print(f"sealed {len(key)} scene(s); do not open {key_path} until scores.json is saved")
     return 0
 
 
 def _spike_tally(a) -> int:
-    totals = spike.tally(_read(Path(a.key)), _read(Path(a.scores)))
+    expected = {
+        f.name.removesuffix(".bundle.json"): [e["id"] for e in _read(f)["entries"]]
+        for f in Path(a.bundles).glob("*.bundle.json")
+    }
+    totals = spike.tally(_read(Path(a.key)), _read(Path(a.scores)), expected)
     d = spike.decide(totals, a.incumbent)
     for t in totals.values():
         print(f"{t.model}: {t.entries} entries, {t.wrong} wrong, score {t.score}")
@@ -214,7 +239,19 @@ def _parser() -> argparse.ArgumentParser:
         r.add_argument("--out", required=True)
         r.add_argument("--model", required=True)
         r.add_argument("--ollama-url", default="http://127.0.0.1:11434")
+        r.add_argument(
+            "--limit",
+            type=float,
+            default=900.0,
+            help="seconds a model call may take; also the HTTP read timeout",
+        )
     s = sp.add_parser("seal")
+    s.add_argument(
+        "--key",
+        type=Path,
+        default=None,
+        help="where the A/B key is written (default: key/spike-key.json beside the sheet folder, never in it)",
+    )
     s.add_argument("--runs", required=True)
     s.add_argument("--bundles", required=True)
     s.add_argument("--models", nargs=2, required=True, metavar=("INCUMBENT", "CHALLENGER"))
@@ -228,6 +265,9 @@ def _parser() -> argparse.ArgumentParser:
     t = sp.add_parser("tally")
     t.add_argument("--key", required=True)
     t.add_argument("--scores", required=True)
+    t.add_argument(
+        "--bundles", required=True, help="the bundles folder: every entry must be scored"
+    )
     t.add_argument("--incumbent", required=True)
     b = sub.add_parser("bible")
     b.add_argument("--data", required=True, type=Path)
@@ -246,8 +286,12 @@ def _parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     a = _parser().parse_args(argv)
     if a.cmd == "spike":
-        return {"check-bundle": _check_bundle, "run": _spike_run, "bible": _spike_bible, "seal": _spike_seal,
-                "tally": _spike_tally}[a.spike](a)  # fmt: skip
+        try:
+            return {"check-bundle": _check_bundle, "run": _spike_run, "bible": _spike_bible, "seal": _spike_seal,
+                    "tally": _spike_tally}[a.spike](a)  # fmt: skip
+        except spike.RubricError as e:
+            print(f"fleet-pass2: {e}", file=sys.stderr)
+            return 1
     if a.cmd == "bible":
         if a.reference is not None:
             print(REFERENCE_REFUSED, file=sys.stderr)

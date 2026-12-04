@@ -64,8 +64,12 @@ class Totals:
     score: int
 
 
-def tally(key: dict, scores: dict) -> dict[str, Totals]:
-    """scores: {scene: {entry id: {"A": rubric, "B": rubric}}}, as the sheet saves it."""
+def tally(
+    key: dict, scores: dict, expected: dict[str, list[str]] | None = None
+) -> dict[str, Totals]:
+    """scores: {scene: {entry id: {"A": rubric, "B": rubric}}}, as the sheet saves it. expected: {scene: entry ids}
+    from the bundles; when given, every entry of every sealed scene must be scored on both sides or tally refuses
+    with the list of gaps (an unscored radio group is never read as a zero)."""
     acc: dict[str, tuple[int, int, int]] = {}
     for scene, entries in scores.items():
         if scene not in key:
@@ -74,9 +78,24 @@ def tally(key: dict, scores: dict) -> dict[str, Totals]:
             if not isinstance(ab, dict) or set(ab) != {"A", "B"}:
                 raise RubricError(f"{scene} {eid}: score both A and B")
             for side in ("A", "B"):
+                try:
+                    check_rubric(ab[side])  # before any field is read
+                except RubricError as e:
+                    raise RubricError(f"{scene} {eid} {side}: {e}") from None
                 m = key[scene][side]
                 n, w, s = acc.get(m, (0, 0, 0))
                 acc[m] = (n + 1, w + (ab[side]["accuracy"] == "wrong"), s + entry_score(ab[side]))
+    if expected is not None:
+        gaps = [
+            f"{scene} {eid} {side}"
+            for scene in sorted(key)
+            for eid in expected.get(scene, [])
+            for side in ("A", "B")
+            if not isinstance(scores.get(scene, {}).get(eid), dict)
+            or not isinstance(scores[scene][eid].get(side), dict)
+        ]
+        if gaps:
+            raise RubricError(f"{len(gaps)} unscored: " + "; ".join(gaps))
     return {m: Totals(m, *v) for m, v in acc.items()}
 
 

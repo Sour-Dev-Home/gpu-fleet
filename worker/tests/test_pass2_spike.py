@@ -64,6 +64,27 @@ def test_tally_refuses_a_one_sided_entry_and_an_unknown_scene():
         spike.tally({}, {"s9": {}})
 
 
+def test_tally_names_scene_entry_and_side_of_a_malformed_rubric():
+    key = {"s1": {"A": "a", "B": "b"}}
+    partial = {k: v for k, v in GOOD.items() if k != "accuracy"}  # an unscored radio group
+    with pytest.raises(spike.RubricError, match=r"s1 orientation B: "):
+        spike.tally(key, {"s1": {"orientation": {"A": GOOD, "B": partial}}})
+
+
+def test_tally_reports_every_entry_left_unscored_on_a_side():
+    key = {"s1": {"A": "a", "B": "b"}, "s2": {"A": "b", "B": "a"}}
+    scores = {"s1": {"orientation": {"A": GOOD, "B": GOOD}}}
+    expected = {"s1": ["orientation", "box:e1:3"], "s2": ["orientation"]}
+    with pytest.raises(spike.RubricError) as e:
+        spike.tally(key, scores, expected)
+    text = str(e.value)
+    assert "unscored" in text
+    for gap in ("s1 box:e1:3 A", "s1 box:e1:3 B", "s2 orientation A", "s2 orientation B"):
+        assert gap in text
+    assert "s1 orientation" not in text
+    assert spike.tally(key, scores, {"s1": ["orientation"]})["a"].entries == 1
+
+
 @pytest.mark.parametrize(
     "inc, ch, winner",
     [
