@@ -18,11 +18,20 @@ $ErrorActionPreference = 'Stop'
 $SecretNames = @(
   'TF_VAR_proxmox_endpoint', 'TF_VAR_proxmox_api_token', 'TF_VAR_ipv4_addresses', 'TF_VAR_ipv4_gateway'
 )
-$KeySubcommands = @('plan', 'apply', 'destroy', 'import', 'console', 'refresh')
+$KeySubcommands =@('plan', 'apply', 'destroy', 'import', 'console', 'refresh')
 
 $repo = Split-Path -Parent $PSScriptRoot
 $stack = Join-Path $repo 'infra/homelab'
 if (-not (Test-Path (Join-Path $stack 'main.tf'))) { throw 'infra/homelab not found next to this script.' }
+# The review-backup container (ADR 0060) is on or off by the COMMITTED default of `backup_enabled` in variables.tf (a
+# .tfvars file cannot be committed here: they are git-ignored). While it is true, the two backup values must come from
+# the vault on every run: if one is missing, with-secrets throws and no plan is made, rather than a plan that sees the
+# container as unwanted and proposes to destroy it. (Nothing probes the vault: a locked vault would prompt.)
+$variablesFile = Join-Path $stack 'variables.tf'
+if ((Test-Path $variablesFile) -and
+    ((Get-Content -Raw $variablesFile) -match '(?s)variable\s+"backup_enabled"\s*\{[^}]*?default\s*=\s*true')) {
+  $SecretNames += @('TF_VAR_backup_ipv4', 'TF_VAR_backup_allowed_source')
+}
 if (-not $TfArgs -or $TfArgs.Count -eq 0) { throw 'usage: tf-homelab.ps1 <terraform subcommand> [args]' }
 # Any destroy (`destroy`, `apply -destroy`, `-destroy=true`, `--destroy`) with any spelling of -auto-approve.
 $destroys = ($TfArgs[0] -eq 'destroy') -or (@($TfArgs | Where-Object { $_ -match '^--?destroy(=(true|1))?$' }).Count -gt 0)

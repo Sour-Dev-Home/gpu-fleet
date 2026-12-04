@@ -53,9 +53,13 @@ exit 0  # like wsl.exe, always set $LASTEXITCODE
 
 
 def run(
-    repo: Path, *args: str, key: str | None = KEY, wsl_key: str = KEY
+    repo: Path, *args: str, key: str | None = KEY, wsl_key: str = KEY, backup: bool = False
 ) -> subprocess.CompletedProcess[str]:
     env = {k: v for k, v in os.environ.items() if k != "TF_VAR_ssh_public_key"}
+    if backup:  # ADR 0060: the committed default of backup_enabled (variables.tf) is true
+        (repo / "infra" / "homelab" / "variables.tf").write_text(
+            'variable "backup_enabled" {\n  type    = bool\n  default = true\n}\n', encoding="utf-8"
+        )
     if key is not None:  # preset: the script must not go to WSL for it
         env["TF_VAR_ssh_public_key"] = key
     fake = repo / "fake-wsl.ps1"
@@ -83,6 +87,41 @@ def terraform_args(out: str) -> list[str]:
         args = args[1:]
     assert args[:1] == ["terraform"], args
     return args[1:]
+
+
+def test_the_backup_values_are_asked_for_whenever_the_committed_flag_is_on(repo: Path) -> None:
+    # No environment variable to remember: a plain plan must never see backup_ipv4 as null while the flag says "on".
+    r = run(repo, "plan", backup=True)
+    assert r.returncode == 0, r.stderr
+    assert lines(r.stdout, "NAMES ")[0].split(",") == [
+        *NAMES,
+        "TF_VAR_backup_ipv4",
+        "TF_VAR_backup_allowed_source",
+    ]
+
+
+def test_the_flag_off_asks_for_nothing_and_a_set_environment_variable_changes_nothing(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("FLEET_HOMELAB_BACKUP", "1")  # the old switch, now ignored
+    (repo / "infra" / "homelab" / "variables.tf").write_text(
+        'variable "backup_enabled" {\n  type    = bool\n  default = false\n}\n', encoding="utf-8"
+    )
+    r = run(repo, "plan")
+    assert lines(r.stdout, "NAMES ")[0].split(",") == NAMES
+
+
+def test_a_missing_vault_value_stops_the_plan_instead_of_planning_a_destroy(repo: Path) -> None:
+    # with-secrets.ps1 throws on a missing secret; the wrapper must carry that out and never reach terraform.
+    (repo / "scripts" / "with-secrets.ps1").write_text(
+        "param([string[]]$Names, [Parameter(ValueFromRemainingArguments)][string[]]$Rest)\n"
+        'if ($Names -contains "TF_VAR_backup_ipv4") { [Console]::Error.WriteLine("secret not found"); exit 1 }\n'
+        'Write-Output "TERRAFORM RAN"\n',
+        encoding="utf-8",
+    )
+    r = run(repo, "plan", backup=True)
+    assert r.returncode != 0
+    assert "TERRAFORM RAN" not in r.stdout
 
 
 def test_plan_gets_the_four_vault_names_and_the_stack(repo: Path) -> None:

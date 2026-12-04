@@ -1,6 +1,7 @@
 # Pure helpers for scripts/pc-worker.ps1 and scripts/pc-worker-autostart.ps1 (ADR 0059). No I/O here, so
 # pytest can run them under PowerShell 5.1 and 7 (scripts/tests/test_pc_worker_autostart.py).
 Set-StrictMode -Version Latest
+Import-Module (Join-Path $PSScriptRoot 'ScheduledTaskXml.psm1') -Force
 
 $script:TaskName = 'Fleet PC worker'
 function Get-PcWorkerTaskName { $script:TaskName }
@@ -91,33 +92,14 @@ function New-PcWorkerTaskXml {
         [Parameter(Mandatory)][string]$UserId,      # DOMAIN\user
         [string]$Delay = 'PT30S'                    # lets the network and Ollama's tray app come up first
     )
-    $esc = { param($s) [System.Security.SecurityElement]::Escape($s) }
-    $arguments = '-NoProfile -ExecutionPolicy Bypass -WindowStyle Minimized -File "' + $ScriptPath + '"'
-    # The task is a Windows artifact: take the folder by string, since Split-Path on a Linux host (CI) rewrites
-    # the backslashes to slashes.
-    $cut = $ScriptPath.LastIndexOfAny([char[]]'\/')
-    $workDir = if ($cut -gt 0) { $ScriptPath.Substring(0, $cut) } else { $ScriptPath }
-    @"
-<?xml version="1.0" encoding="UTF-16"?>
-<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
-  <RegistrationInfo>
-    <Description>Starts the Fleet PC worker (pass 1) at logon. ADR 0059.</Description>
-  </RegistrationInfo>
-  <Triggers>
+    $trigger = @"
     <LogonTrigger>
       <Enabled>true</Enabled>
-      <UserId>$(& $esc $UserId)</UserId>
+      <UserId>$(ConvertTo-TaskXmlText $UserId)</UserId>
       <Delay>$Delay</Delay>
     </LogonTrigger>
-  </Triggers>
-  <Principals>
-    <Principal id="Author">
-      <UserId>$(& $esc $UserId)</UserId>
-      <LogonType>InteractiveToken</LogonType>
-      <RunLevel>LeastPrivilege</RunLevel>
-    </Principal>
-  </Principals>
-  <Settings>
+"@
+    $settings = @"
     <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
     <Priority>5</Priority>
     <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
@@ -125,16 +107,10 @@ function New-PcWorkerTaskXml {
     <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
     <StartWhenAvailable>false</StartWhenAvailable>
     <Enabled>true</Enabled>
-  </Settings>
-  <Actions Context="Author">
-    <Exec>
-      <Command>$(& $esc $Shell)</Command>
-      <Arguments>$(& $esc $arguments)</Arguments>
-      <WorkingDirectory>$(& $esc $workDir)</WorkingDirectory>
-    </Exec>
-  </Actions>
-</Task>
 "@
+    New-FleetTaskXml -Description 'Starts the Fleet PC worker (pass 1) at logon. ADR 0059.' -Shell $Shell `
+        -ScriptPath $ScriptPath -ArgsBeforeFile '-NoProfile -ExecutionPolicy Bypass -WindowStyle Minimized' `
+        -TriggerXml $trigger -SettingsXml $settings -UserId $UserId
 }
 
 Export-ModuleMember -Function Get-PcWorkerTaskName, Get-PcWorkerEnv, New-PcWorkerTaskXml, Get-PcWorkerStrippedNames, `
