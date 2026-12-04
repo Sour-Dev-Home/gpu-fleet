@@ -541,6 +541,18 @@ def test_add_refuses_when_a_newer_enabled_version_exists(shell, tmp_path):
     assert got["calls"] == []
 
 
+def test_the_newest_enabled_version_is_the_highest_number_not_the_last_text(shell, tmp_path):
+    # gcloud lists versions in text order, where "9" comes after "15"; the highest number must win.
+    got = orchestrate(shell, tmp_path, ADD, pin=13, newest="9 15 13")
+    assert "newest enabled version is 15" in got["err"]
+    assert got["calls"] == []
+
+
+def test_older_enabled_versions_do_not_block_an_add(shell, tmp_path):
+    got = orchestrate(shell, tmp_path, ADD, pin=13, newest="9 10 13")
+    assert got["err"] is None
+
+
 def test_served_check_applies_to_a_dry_run_and_a_remove_too(shell, tmp_path):
     dry = ADD.replace("-Yes", "-DryRun")
     assert (

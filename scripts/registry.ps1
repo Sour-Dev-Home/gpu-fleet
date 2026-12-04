@@ -58,7 +58,7 @@ $ports = @{
   }
   LiveImages   = { @{ broker = Read-LiveImage -Which broker; killswitch = Read-LiveImage -Which killswitch; job = Read-LiveImage -Which job } }
   ServedVersion = { Invoke-Native 'gcloud run services describe fleet-broker' { gcloud run services describe fleet-broker --region $region --format=json } }
-  NewestEnabled = { Invoke-Native 'gcloud secrets versions list' { gcloud secrets versions list $secret '--filter=state=ENABLED' '--sort-by=~name' --limit=1 '--format=value(name)' } }
+  NewestEnabled = { Invoke-Native 'gcloud secrets versions list' { gcloud secrets versions list $secret '--filter=state=ENABLED' '--format=value(name)' } }
   Plan         = { Invoke-TfFleetPlan -TfFleetPath (Join-Path $PSScriptRoot 'tf-fleet.ps1') }
   ShowPlan     = { Invoke-Native 'terraform show' { terraform "-chdir=$stack" show -json tfplan } }
   RemovePlan   = { Remove-Item (Join-Path $stack 'tfplan') -Force -ErrorAction SilentlyContinue }

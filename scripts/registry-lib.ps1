@@ -193,10 +193,19 @@ function Assert-ServedMatchesPin {
       "Nothing was changed. If the pin is ahead of what is applied: finish that apply, or restore it with 'git checkout -- scripts/tf-fleet.ps1'. " +
       "If it is behind: 'git pull' the merged pin. Then run this again.")
   }
-  $raw = (& $Ports.NewestEnabled)
-  $text = ("$raw").Trim().Split('/')[-1]
-  if ($text -cnotmatch '^\d+\z') { throw "could not read the newest enabled version of the registry secret (got '$text')" }
-  $newest = [int]$text
+  # The port lists every enabled version (names or resource paths, one per line). The highest is taken here as a
+  # number: gcloud's --sort-by on name compares text, so "9" would sort after "13".
+  $nums = @()
+  foreach ($line in @(& $Ports.NewestEnabled)) {
+    foreach ($item in ("$line" -split '\s+')) {
+      if ($item -eq '') { continue }
+      $text = $item.Trim().Split('/')[-1]
+      if ($text -cnotmatch '^\d+\z') { throw "could not read the enabled versions of the registry secret (got '$text')" }
+      $nums += [int]$text
+    }
+  }
+  if ($nums.Count -eq 0) { throw "could not read the enabled versions of the registry secret (none listed)" }
+  $newest = ($nums | Measure-Object -Maximum).Maximum
   if ($newest -gt $Pin) {
     throw ("the registry secret's newest enabled version is $newest but scripts/tf-fleet.ps1 pins $Pin and the broker serves ${served}: " +
       "a version nothing serves exists (a refused or killed run, or another operator mid-change). Nothing was changed. " +
