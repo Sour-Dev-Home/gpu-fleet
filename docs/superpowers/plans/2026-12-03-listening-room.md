@@ -47,8 +47,8 @@ not built). Read all three before Task 1.
 3. Names: when `<chapter>/names.json` is absent, nobody is shown, so every guarded name is refused. The names page
    is pass 2's scope; the room only reads `names.json`, in pass 2's shape
    `{"chapter", "speakers": [{"speaker", "box", "forms": [..], "shown_from": {"scene", "order"} | null}]}`. The names
-   the room says come only from `names.json`, never from the table (the game showed "Travelling Boy" where the table
-   says "Protagonist"): a line's `speaker` is what its box shows, the speaker's name from `shown_from` on, `box`
+   the room says come only from `names.json`, never from the table (e.g. the box shows "Masked Stranger" where the table
+   says "Lead"): a line's `speaker` is what its box shows, the speaker's name from `shown_from` on, `box`
    before it, and `null` without `names.json` or an entry for the table row's `speakerName`.
 4. Draft edits write `<scene>/pass2-draft.json` atomically (temp file + `os.replace`). Edits to `pass2.json` go
    to the corrections log as target `pass2` (value `{summary, lines: [{event, order, brief, full}]}`, `based_on` =
@@ -5273,7 +5273,7 @@ gaps between the two specs and the code.
      answer shape. The room's validator returns pass 2's paths and codes with its own sentences alongside.
   6. **Names:** `<chapter>/names.json` is `{chapter, speakers: [{speaker, box, forms, shown_from: {scene, order} |
      null}]}`, written by pass 2's names page; the room only reads it. Names come only from `names.json`, never the
-     table (the game showed "Travelling Boy" where the table says "Protagonist"): the room says what the box shows,
+     table (e.g. the box shows "Masked Stranger" where the table says "Lead"): the room says what the box shows,
      the name from `shown_from` on, `box` before it. When the file is absent nobody is shown, so every guarded name
      is refused. Guarded names are the chapter's table `speakerName`s plus every speaker and form in `names.json`
      (the scene card holds appearances, not names).
