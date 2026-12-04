@@ -315,6 +315,60 @@ try {
         JSON.stringify([a3, bram2]));
   await placeAndRebuild("before the box");
 
+  // a description plays once: A in the 0.3 s after the first box's description neither repeats it nor jumps it again
+  await playFrom(0);
+  const pausedAfter = await b.until(`window.__said.some(x => x.text === ${J(brief3)} && x.end !== undefined)
+    && (${V}.pause(), true)`, 15000);
+  const t13 = await b.js(`${V}.currentTime`);
+  check("[describe once] the video is between the description's end and box 1's start", pausedAfter && t13 >= 1.6 && t13 < 2.0, t13);
+  await press(b, "a");
+  await b.until("window.__said.some(x => x.text === 'Ilse')", 8000);
+  await sleep(600);
+  const n3 = (await said()).filter(x => x.text === brief3).length;
+  check("[describe once] A just after a description does not play it a second time", n3 === 1, n3);
+
+  // A's hold, then a scrub, Space or F: the hold ends, the description runs on, and nothing opens when it ends
+  const reachHold = async () => {
+    await playFrom(0);
+    await b.until(`${V}.paused && ${V}.currentTime > 5`, 15000);
+    await press(b, "a");
+    return b.until(speakingNow(brief4), 3000);
+  };
+  const boxLabel = () => b.js("document.getElementById('box').textContent");
+  await reachHold();
+  await b.js(`${V}.currentTime = 3.0; 0`);
+  await b.until(`window.__said.some(x => x.text === ${J(brief4)} && x.end !== undefined)`, 8000);
+  await sleep(400);
+  let tHold = await b.js(`${V}.currentTime`), lab = await boxLabel();
+  check("[hold, scrub] the description's end does not pull the video back to the box", tHold < 6, tHold);
+  check("[hold, scrub] the box label leaves 'holding A'", !lab.includes("holding A"), lab);
+
+  await reachHold();
+  await press(b, "f");
+  await b.until(`window.__said.filter(x => x.text === ${J(brief3)}).length >= 1`, 3000);
+  await sleep(500);
+  tHold = await b.js(`${V}.currentTime`);
+  s = await said();
+  check("[hold, F] F's cut does not open the next box", await b.js(`${V}.paused`) && tHold < 6.5
+        && !s.some(x => x.text === "Bram"), JSON.stringify([tHold, s.map(x => x.text)]));
+  check("[hold, F] the box label leaves 'holding A'", !(await boxLabel()).includes("holding A"), await boxLabel());
+
+  await reachHold();
+  await press(b, " ");
+  await sleep(300);
+  lab = await boxLabel();
+  check("[hold, Space] the box label leaves 'holding A'", !lab.includes("holding A"), lab);
+  await b.js(`ListenRoom.cut(ListenPlan.ALL); ${V}.pause(); 0`);
+
+  // a description ending where the room waits at a box does not play the video on
+  await playFrom(0);
+  await b.until(`${V}.paused && ${V}.currentTime > 5`, 15000);
+  await b.js("ListenRoom.say('A held description.', 'description', 'check:held', true); 0");
+  await b.until("window.__said.some(x => x.text === 'A held description.' && x.end !== undefined)", 5000);
+  await sleep(300);
+  check("[waiting] a held description ending leaves the video waiting at the box", await b.js(`${V}.paused`),
+        await b.js(`${V}.currentTime`));
+
   // the movie's switches
   await open("d1-s001");
   const movie = await b.js("ListenRoom.data.draft");

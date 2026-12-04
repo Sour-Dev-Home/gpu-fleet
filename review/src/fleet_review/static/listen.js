@@ -33,6 +33,9 @@ async function listenRoom() {
   // held: the description the video waits for; opening: A's held press {next, key}; spokenByA: the description A
   // already spoke, whose schedule event the jump lands on
   let held = null, opening = null, spokenByA = null;
+  // the descriptions begun in this pass, by key: one plays once (the room's event, A's hold), until a seek back before it
+  const described = new Set();
+  const WAIT_TEXT = "waiting at the box: A or Enter for the next";
   let jumped = null, ownSeeks = 0; // A's last jump, {line, to}, kept until any other seek; A's seeks not yet seen
   let queue = [], cur = null, audio = null, voices = [], voice = null, rate = 1, measuring = 0;
   const named = new Set(), measured = [], samples = [], padDown = new Map();
@@ -130,7 +133,7 @@ async function listenRoom() {
   function release(it) {
     if (!it.hold) return;
     if (held === it) held = null;
-    if (typeof it.hold === "function") it.hold(); else video.play();
+    if (typeof it.hold === "function") it.hold(); else if (!waiting) video.play(); // at a box only A moves on
   }
   function finish(it) {
     if (cur !== it) return;
@@ -200,7 +203,12 @@ async function listenRoom() {
   // one schedule event: the speech by the mod's rules (listen-plan.js's speechOf, which the estimate shares), then
   // what only the room does: wait at a box, hold a movie while its gap text runs over
   function fire(e) {
-    if (e.kind === "describe" && spokenByA === e.key) { spokenByA = null; return; } // A just spoke it
+    if (e.kind === "describe") {
+      const again = described.has(e.key);
+      described.add(e.key);
+      if (spokenByA === e.key) { spokenByA = null; return; } // A just spoke it
+      if (again) return; // already played in this pass (A's hold, or a jump back to just before it)
+    }
     if (P.speechOf(e, { sw, entries, byKey, named, say, cut })) return;
     if (e.kind === "voice-end") {
       // after A, a line before the one it jumped to is behind us: its voice may end after the jump's target time
@@ -208,7 +216,7 @@ async function listenRoom() {
       if (pacing() === "wait" && !(jumped && byKey.get(e.key).t < jumped.line.t)) {
         video.pause();
         waiting = e.key;
-        $("box").textContent = "waiting at the box: A or Enter for the next";
+        $("box").textContent = WAIT_TEXT;
       }
     } else if (e.kind === "gap-end") {
       if (sw.movie_pause_for_overflow && cur && cur.source === "gap" && cur.key === e.key) {
@@ -242,15 +250,23 @@ async function listenRoom() {
     const from = waiting ? byKey.get(waiting) : P.openLine(data, clip());
     const after = from ? from.t : data.clip_start + clip();
     const next = P.byTime(data.lines).find(l => l.t > after) || null;
-    let h = P.holdOnA(sw, entries, from, next);
+    let h = P.holdOnA(sw, entries, from, next, described);
     if (h && h.key === live) h = null; // it was already speaking: this press cuts it
     if (!h) { moveTo(next, live); return; }
     const op = { next, key: h.key };
     opening = op;
+    described.add(h.key);
     video.pause();
     if (h.cue && sw.cue_sound !== "off") say("", "cue", h.key);
     say(h.text, "description", h.key, () => { if (opening !== op) return; opening = null; moveTo(next, h.key); });
     $("box").textContent = "holding A: the description plays, then the next box (A again skips it)";
+  }
+
+  // a scrub, Space or F during A's hold ends the hold: the description runs on, but opens nothing when it ends
+  function abandonHold() {
+    if (!opening) return;
+    opening = null;
+    if (waiting) $("box").textContent = WAIT_TEXT;
   }
 
   // F (R3): the description in effect at the open box; a second press repeats it
@@ -265,6 +281,7 @@ async function listenRoom() {
     }
     const d = P.inEffect(data, entries, clip());
     if (!d) { note("F: no description in effect at this box"); return; }
+    abandonHold();
     cut(["description"]);
     for (const text of P.fTexts(d, sw)) say(text, "description", d.key);
   }
@@ -280,6 +297,7 @@ async function listenRoom() {
     else if (k === "a" || (k === "enter" && !pressable(e.target))) { e.preventDefault(); nextBox(); }
     else if (k === " " && !pressable(e.target)) {
       e.preventDefault();
+      abandonHold();
       if (video.paused) { waiting = null; video.play(); } else video.pause();
     }
   }, true);
@@ -302,7 +320,7 @@ async function listenRoom() {
   let seekSeen = false;
   video.addEventListener("seeking", () => { if (!seekSeen) resync = true; });
   // any seek but A's own ends A's jump (counted, not compared by time: a "seeking" event may come late, see above)
-  video.addEventListener("seeking", () => { if (ownSeeks > 0) ownSeeks--; else { jumped = null; spokenByA = null; } });
+  video.addEventListener("seeking", () => { if (ownSeeks > 0) ownSeeks--; else { jumped = null; spokenByA = null; abandonHold(); } });
   video.addEventListener("seeked", () => { seekSeen = false; });
   video.addEventListener("ended", () => { passDone = true; emit("pass"); });
   function tick() {
@@ -315,6 +333,9 @@ async function listenRoom() {
       // ~16 ms, so no event sits within 1 ms of a time that another event or tick already passed
       last = now - RESYNC_BACKOFF;
       if (now < firstOpen) named.clear();
+      // a description ahead of the new position plays again (0.05 s of slack: A's own jump back lands on its event)
+      for (const ev of events) if (ev.kind === "describe" && ev.at > now + 0.05) described.delete(ev.key);
+      if (now < 0.2) described.clear();
       if (now < 0.2) { measured.length = 0; passDone = false; }
     } else if (!video.paused && now > last) {
       for (const e of events) if (e.at > last && e.at <= now) fire(e);

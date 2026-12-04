@@ -174,6 +174,10 @@ test("holdOnA: before the box, A on box N-1 speaks box N's description; after th
   assert.deepStrictEqual(plain(LP.holdOnA(after, ENTRIES, l4, null)), { key: "demo_002:4", cue: false, text: "Four." });
   assert.equal(LP.holdOnA(after, ENTRIES, null, l3), null);
   assert.equal(LP.holdOnA(cue({ description_placement: "reading pause" }), ENTRIES, l3, l4), null);
+  // a description already played in this pass is not held again
+  assert.equal(LP.holdOnA(cue({}), ENTRIES, l3, l4, new Set(["demo_002:4"])), null);
+  assert.deepStrictEqual(plain(LP.holdOnA(cue({}), ENTRIES, l3, l4, new Set(["demo_002:3"]))),
+    { key: "demo_002:4", cue: true, text: "Four." });
 });
 
 test("simulate: a held description is not marked as over a voice; a reading-pause one that runs over is", () => {
@@ -183,6 +187,21 @@ test("simulate: a held description is not marked as over a voice; a reading-paus
   const pause = LP.simulate(EVT, long, { ...SW, description_placement: "reading pause" }, 15).find(s => s.source === "gap");
   assert.ok(pause.from >= 5.5 && pause.from < 6.5, pause.from); // after the summary queued at the same time
   assert.equal(pause.overVoice, true); // 10 s from about 6 s runs into line 4 (9 s)
+});
+
+test("simulate: the clock stops during a held description, so later events shift by its length", () => {
+  const room = { kind: "evt", start: 0, clip_start: 0, end: 20, lines: [
+    { event: "e", order: 1, t: 1, end: 4, speaker: "A" }, { event: "e", order: 2, t: 5, end: 8, speaker: "B" },
+    { event: "e", order: 3, t: 9, end: 12, speaker: "C" },
+  ] };
+  const ent = { summary: { brief: "", full: "" }, lines: [{ event: "e", order: 2, brief: "x".repeat(90), full: "" }] };
+  const spans = LP.simulate(room, ent, SW, 15);
+  const d = spans.find(s => s.source === "description"), r = spans.find(s => s.source === "reading" && s.key === "e:2");
+  assert.ok(Math.abs(d.to - d.from - 6) < 1e-9, `${d.to - d.from}`);
+  assert.ok(r && !r.cut, "box 2's name is not cut by the close");
+  assert.ok(r.from >= d.to, `${r.from} vs ${d.to}`);
+  assert.ok(r.from < d.to + 0.5, "the box opens right after the description, 0.3 s lead at most");
+  assert.ok(r.to - r.from > 0);
 });
 
 test("schedule: 'before line 1' moves the summary to the start", () => {

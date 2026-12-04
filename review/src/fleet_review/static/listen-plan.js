@@ -151,11 +151,12 @@
 
   // What A speaks before it moves on, holding the press (mod #1413 PressWait, unverified): before the box, the next
   // box's description (after the cue); after the box, the box A was pressed on. from/next are room lines or null.
-  function holdOnA(sw, entries, from, next) {
+  // done: the keys already described in this pass (a description plays once; none is held again)
+  function holdOnA(sw, entries, from, next, done) {
     const line = sw.description_placement === "before the box" ? next
       : sw.description_placement === "after the box" ? from : null;
     const e = line && entryOf(entries, keyOf(line));
-    if (!e || !e.brief) return null;
+    if (!e || !e.brief || (done && done.has(keyOf(line)))) return null;
     return { key: keyOf(line), cue: sw.description_placement === "before the box", text: e.brief };
   }
 
@@ -191,9 +192,17 @@
         if (cur && !cur.hold && list.includes(cur.source)) { cur.to = now; cur.cut = true; cur = null; run(now); }
       },
     };
+    // e.at is clip time; the clip stands still while a held description plays, so real time = clip time + shift
+    let shift = 0;
     for (const e of schedule(room, entries, sw)) {
-      run(e.at);
-      now = e.at;
+      let t = e.at + shift;
+      for (;;) {
+        run(t);
+        if (!(cur && cur.hold && cur.to > t)) break;
+        shift += cur.to - cur.from;
+        t = e.at + shift;
+      }
+      now = t;
       speechOf(e, q);
     }
     run(Infinity);
