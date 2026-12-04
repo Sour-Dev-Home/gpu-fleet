@@ -18,8 +18,10 @@ $task = Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue
 if ($Install) {
   # The vault module lives with PowerShell 7. Avoid pinning the WindowsApps Store alias; prefer the running pwsh.
   $homePwsh = if ($PSVersionTable.PSVersion.Major -ge 6) { Join-Path $PSHOME 'pwsh.exe' } else { '' }
+  $machinePwsh = Join-Path $env:ProgramFiles 'PowerShell\7\pwsh.exe'
   $choice = Select-PcWorkerShell -PwshCommand "$((Get-Command pwsh -ErrorAction SilentlyContinue).Source)" `
-    -PsHomePwsh $(if ($homePwsh -and (Test-Path $homePwsh)) { $homePwsh } else { '' }) -WindowsPowerShell (Get-Command powershell).Source
+    -PsHomePwsh $(if ($homePwsh -and (Test-Path $homePwsh)) { $homePwsh } else { '' }) `
+    -MachinePwsh $(if (Test-Path $machinePwsh) { $machinePwsh } else { '' }) -WindowsPowerShell (Get-Command powershell).Source
   $shell = $choice.Path
   Write-Host "Task shell: $shell ($($choice.Note))"
   $user = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
