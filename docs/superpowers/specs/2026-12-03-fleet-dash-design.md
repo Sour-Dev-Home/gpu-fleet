@@ -108,3 +108,34 @@ text), light and dark (prefers-color-scheme), a scene colour scale checked for c
 
 A public live dashboard. Grafana panels (ADR 0041 stays for ops). Any broker change. Writing into the portfolio
 repository (the maintainer, or the portfolio-updater agent, copies the snapshot there).
+
+## Decisions made while planning (2026-12-03)
+
+1. The trimmed job `state` is the *display* state (`done`, `running`, `stalled`, `dead`, `queued`, `cancelled`,
+   `unknown`), decided on the local server from `lease_expires_at` with `timeline._classify`; one more time field,
+   `stopped_at`, ends a stalled or dead bar (the lease expiry capped at now). `lease_expires_at` itself never leaves.
+   `worker` is `done_by`, else `leased_by`, after labelling or anonymizing.
+2. The view also carries `title`, `caption`, `live`, `now`, `truncated` and two computed blocks, `workers` (name,
+   done, median seconds, failures) and `headline`; all are derived from allow-listed fields.
+3. Elapsed and duration count from the first lease (as fleet-timeline's wall time). Snapshot times are relative to
+   the first event (spec). The snapshot shows three tiles: shots done of total, duration (first lease to last
+   finish), shots per minute overall; the live page shows four (done, elapsed, per minute over the last 10 minutes,
+   time left).
+4. The live `now` is the broker's clock (`as_of` plus the time since that poll), so a PC clock that is off from the
+   broker's does not hide new bars.
+5. `-o DIR` is required (no default folder); "outside the repository" is enforced by refusing any `DIR` with a `.git`
+   in it or above it.
+6. Per-worker "failures" = dead jobs last held by that worker.
+7. Two workers given the same label share one lane (the browser only ever sees display names).
+8. Copied, not imported, with the reason: the local-server guard (Host, Origin, key then an HttpOnly SameSite=Strict
+   cookie) from fleet-review's `security.py`, and two font files (Fraunces normal, Public Sans normal) with their OFL
+   licences. The broker package must not depend on fleet-review, and its wheel must carry the fonts it inlines.
+   Shared without copying: viewer config (`progress.viewer_config`, new), label parsing (`timeline.parse_labels`,
+   new), the HTTP client (`progress.fetch`), validation and atomic writes (`timeline._classify`, `_num`, `_load`,
+   `_write`, ...), and the CDP harness (`review/tools/cdp.mjs`, generalized).
+9. `fleet-dash snapshot --demo` exists so the browser check can open a snapshot of invented data.
+10. A scene colour key sits under the lanes; colours cycle after six scenes.
+11. The snapshot's CSP is a `<meta>` with sha256 hashes of its inline script and style; `connect-src 'none'`.
+12. A poll fetches the batch answer and the timeline as a pair; a half-failed poll keeps the previous pair.
+13. The live headline numbers are computed in Python (tested and mutation-checked); the replay's running counters
+    are computed in JavaScript from the same view.
