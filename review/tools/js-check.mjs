@@ -61,6 +61,7 @@ const MODEL = JSON.parse(readFileSync(join(REVIEW, "src", "fleet_review", "playe
 const SW_DEFAULT = Object.fromEntries(Object.entries(MODEL).map(([k, e]) => [k, e.value]));
 // the tests below take placement "before the box" unless they say otherwise; the default is tested by name
 const SW = { ...SW_DEFAULT, description_placement: "before the box" };
+const AFTER = { ...SW, summary_when: "after line 1's voice" }; // the summary's old time, still a choice
 const EVT = { kind: "evt", start: 12, clip_start: 12, end: 34, lines: [
   { event: "demo_002", order: 3, t: 14, end: 17.5, speaker: "Ilse" },
   { event: "demo_002", order: 4, t: 21, end: 24, speaker: "Bram" },
@@ -82,7 +83,7 @@ const B = ev => plain(ev.map(e => `${e.at}:${e.kind}:${e.key}`));
 const reading = (spans, key) => spans.find(s => s.source === "reading" && s.key === key);
 
 test("schedule: boxes open at line times, close at the next line's start, the summary after line 1's voice", () => {
-  const ev = LP.schedule(EVT, ENTRIES, SW);
+  const ev = LP.schedule(EVT, ENTRIES, AFTER);
   assert.deepStrictEqual(B(ev.filter(e => e.kind !== "describe")), [
     "2:open:demo_002:3", "5.5:voice-end:demo_002:3", "5.5:summary:summary", "9:close:demo_002:3",
     "9:open:demo_002:4", "12:voice-end:demo_002:4", "16:close:demo_002:4", "16:open:demo_002:5",
@@ -205,7 +206,7 @@ test("simulate: a held description is not marked as over a voice; a reading-paus
   const long = { ...ENTRIES, lines: [{ event: "demo_002", order: 4, brief: "x".repeat(150), full: "", shots: [3] }] };
   const held = LP.simulate(EVT, long, SW, 15).find(s => s.source === "description");
   assert.equal(held.overVoice, false); // 10 s from 8.7: the video waits for it
-  const pause = LP.simulate(EVT, long, { ...SW, description_placement: "reading pause" }, 15).find(s => s.source === "gap");
+  const pause = LP.simulate(EVT, long, { ...AFTER, description_placement: "reading pause" }, 15).find(s => s.source === "gap");
   assert.ok(pause.from >= 5.5 && pause.from < 6.5, pause.from); // after the summary queued at the same time
   assert.equal(pause.overVoice, true); // 10 s from about 6 s runs into line 4 (9 s)
 });
@@ -230,6 +231,23 @@ test("schedule: 'before line 1' moves the summary to the start", () => {
   assert.equal(`${ev[0].at}:${ev[0].kind}`, "0:summary");
 });
 
+// maintainer, 2026-12-04 (#123): the summary is the scene's orientation, before the first voice (ADR 0066); after
+// line 1's voice it cut into the first box
+test("summary: the default is before line 1, decided", () => {
+  assert.equal(MODEL.summary_when.value, "before line 1");
+  assert.equal(MODEL.summary_when.decided, true);
+});
+
+test("summary: before line 1 the video waits for it, so it never runs over line 1's voice", () => {
+  assert.equal(LP.schedule(EVT, ENTRIES, SW)[0].hold, true);
+  assert.notEqual(LP.schedule(EVT, ENTRIES, AFTER).find(e => e.kind === "summary").hold, true);
+  const long = { ...NO_LINES, summary: { brief: "x".repeat(60), full: "" } }; // 4 s at 15 cps; line 1 at 2 s
+  const spans = LP.simulate(EVT, long, SW, 15);
+  const s = spans.find(x => x.source === "summary"), r = reading(spans, "demo_002:3");
+  assert.equal(s.overVoice, false);
+  assert.ok(r.from >= s.to, `${r.from} vs ${s.to}`); // line 1's box opens after the summary ends
+});
+
 test("no lines: only the summary, at 0", () => {
   const room = { ...EVT, lines: [] };
   assert.deepStrictEqual(B(LP.schedule(room, ENTRIES, SW)), ["0:summary:summary"]);
@@ -252,21 +270,21 @@ test("fTexts: brief, full, or brief then full", () => {
 
 const NO_LINES = { summary: ENTRIES.summary, lines: [] }; // the summary only: no description in the way
 test("simulate: a closing box cuts its line reading; with the switch off it runs on", () => {
-  const on = reading(LP.simulate(EVT, NO_LINES, SW, 0.5), "demo_002:3"); // "Ilse" takes 8 s at 0.5 cps
+  const on = reading(LP.simulate(EVT, NO_LINES, AFTER, 0.5), "demo_002:3"); // "Ilse" takes 8 s at 0.5 cps
   assert.equal(on.cut, true);
   assert.equal(on.to, 9);
   assert.equal(on.warn, true);
-  const off = reading(LP.simulate(EVT, NO_LINES, { ...SW, window_close_stops_reading: false }, 0.5), "demo_002:3");
+  const off = reading(LP.simulate(EVT, NO_LINES, { ...AFTER, window_close_stops_reading: false }, 0.5), "demo_002:3");
   assert.equal(off.cut, false);
   assert.ok(off.to > 9);
 });
 
 test("simulate: the summary is not cut on close, and a summary over a voice is marked", () => {
   const long = { ...NO_LINES, summary: { brief: "x".repeat(60), full: "" } };
-  const s = LP.simulate(EVT, long, SW, 15).find(x => x.source === "summary"); // 5.5 s + 4 s runs into 9 s
+  const s = LP.simulate(EVT, long, AFTER, 15).find(x => x.source === "summary"); // 5.5 s + 4 s runs into 9 s
   assert.equal(s.cut, false);
   assert.equal(s.overVoice, true);
-  assert.equal(LP.simulate(EVT, NO_LINES, SW, 15).find(x => x.source === "summary").overVoice, false);
+  assert.equal(LP.simulate(EVT, NO_LINES, AFTER, 15).find(x => x.source === "summary").overVoice, false);
 });
 
 test("movie: the summary at the start, gap text at at; none with the switch off", () => {

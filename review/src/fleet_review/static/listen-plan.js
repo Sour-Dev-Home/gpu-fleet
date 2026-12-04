@@ -64,8 +64,10 @@
           ev.push({ at: next ? Math.max(0, c(next.t) - lead) : c(l.end), kind: "describe", key: k, cue: false });
       });
       if (entries.summary.brief) {
-        const at = sw.summary_when === "before line 1" || !lines.length ? zero : c(lines[0].end);
-        ev.push({ at, kind: "summary", key: "summary" });
+        const before = sw.summary_when === "before line 1";
+        const at = before || !lines.length ? zero : c(lines[0].end);
+        // before line 1 the mod waits for the summary (mod#1424, unverified): the video holds until it ends
+        ev.push({ at, kind: "summary", key: "summary", hold: before && lines.length > 0 });
       }
     } else {
       if (entries.summary.brief) ev.push({ at: zero, kind: "summary", key: "summary" });
@@ -141,7 +143,7 @@
       if (list.length) q.cut(list);
     } else if (e.kind === "summary") {
       if (sw.summary_mode === "interrupt") q.cut(ALL);
-      q.say(q.entries.summary.brief, "summary", "summary");
+      q.say(q.entries.summary.brief, "summary", "summary", e.hold || null);
     } else if (e.kind === "gap") {
       q.say(entryOf(q.entries, e.key)?.brief, "gap", e.key);
     } else if (e.kind === "describe") {

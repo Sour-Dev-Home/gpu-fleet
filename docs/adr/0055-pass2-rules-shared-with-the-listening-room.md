@@ -23,6 +23,13 @@ Plan: `docs/superpowers/plans/2026-12-03-listening-room.md`.
    room page offers the switch for this visit only (not saved). Trade-off: the player hears a description only if they
    ask, so a description that matters is missed by a player who never presses F; in return nothing is spoken over a
    voice or holds a press, and the mod needs no new hook.
+2b. **The summary plays before line 1, and the video waits for it** (maintainer, 2026-12-04, after a listen of a
+   real scene: `summary_when` is "before line 1", now decided). After line 1's voice it cut into the first box, because
+   the recording's voice end can be a pause inside the box. It is the scene's orientation that ADR 0066 asks for
+   before the first voice. The room holds the video while it is said, as the mod would wait before line 1 (mod#1424,
+   unverified); "after line 1's voice" stays a choice. Trade-off: every in-engine scene starts with a wait the length
+   of its summary, and the default depends on a mod hook nobody has tried; if the mod cannot wait there, ADR 0066's
+   "orientation before the first voice" is re-decided and this with it.
 3. **No names.json, no names:** the room reads nothing for a line with no speaker (it said "line N"); the cue stays.
 3a. **Speaker names follow the mod (mod#1408; maintainer, 2026-12-04, #123).** In a voiced scene the room names each
    speaker the first time they talk in the scene and never again; in an unvoiced scene it names the speaker only when
