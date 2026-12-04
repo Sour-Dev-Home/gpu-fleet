@@ -173,6 +173,9 @@ def test_uptime_check_targets_the_cloud_run_service_not_a_url():
     down = re.sub(r"\s+", " ", res("alerting.tf", "google_monitoring_alert_policy", "broker_down"))
     assert "uptime_url" not in down and "resource.label.host" not in down
     assert 'group_by_fields = ["metric.labels.check_id"]' in down
+    # Google requires a resource.type restriction in an alert filter (400 without it); the live check's series carry
+    # cloud_run_revision (read from the Monitoring API, 2026-12-04).
+    assert 'resource.type = \\"cloud_run_revision\\"' in down
 
 
 def test_the_console_made_check_is_imported_not_duplicated():

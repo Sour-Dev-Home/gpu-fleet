@@ -89,7 +89,8 @@ resource "google_monitoring_alert_policy" "broker_down" {
     display_name = "uptime check failing for 10 minutes"
 
     condition_threshold {
-      filter          = "metric.type = \"monitoring.googleapis.com/uptime_check/check_passed\" AND metric.labels.check_id = \"${google_monitoring_uptime_check_config.broker_health[0].uptime_check_id}\""
+      # Google requires a resource.type here; a Cloud Run check's series carry cloud_run_revision (read live).
+      filter          = "resource.type = \"cloud_run_revision\" AND metric.type = \"monitoring.googleapis.com/uptime_check/check_passed\" AND metric.labels.check_id = \"${google_monitoring_uptime_check_config.broker_health[0].uptime_check_id}\""
       comparison      = "COMPARISON_GT"
       threshold_value = 1 # failed checks counted across the check's regions
       duration        = "600s"
@@ -98,7 +99,7 @@ resource "google_monitoring_alert_policy" "broker_down" {
         alignment_period     = "600s" # longer than the 300s check period (Google's recipe), so a window always has a result
         per_series_aligner   = "ALIGN_NEXT_OLDER"
         cross_series_reducer = "REDUCE_COUNT_FALSE"
-        group_by_fields      = ["metric.labels.check_id"] # one series per check, whatever resource type it carries
+        group_by_fields      = ["metric.labels.check_id"] # one series per check (all regions)
       }
     }
   }
