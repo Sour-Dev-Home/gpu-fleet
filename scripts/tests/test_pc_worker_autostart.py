@@ -214,7 +214,8 @@ def test_launcher_restores_the_window_before_any_prompt_and_guards_single_instan
     first_prompt = min(
         text.index("Get-Secret -Name FLEET_WORKER_TOKEN_PC"), text.index("Read-Host")
     )
-    assert "ShowWindow" in text and text.index("ShowWindow") < first_prompt
+    # 9 = SW_RESTORE; 1 (SW_SHOWNORMAL) or 2 (minimize) would leave a minimized console hidden.
+    assert "ShowWindow($h, 9)" in text and text.index("ShowWindow($h, 9)") < first_prompt
     assert "Enter-PcWorkerInstance" in text and text.index("Enter-PcWorkerInstance") < first_prompt
     assert "already running" in text
     assert "--frozen" in text and "--extra pass1 --extra otel" in text
