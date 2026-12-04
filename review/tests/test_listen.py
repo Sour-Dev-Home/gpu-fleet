@@ -474,3 +474,10 @@ def test_cue_files_are_served_from_the_allow_list_only(make_client, tmp_path):
     assert r.status_code == 200 and r.headers["content-type"] == "audio/wav"
     assert c.get("/media/cue/notes.txt").status_code == 404
     assert c.get("/media/cue/..%2Fdetail.wav").status_code == 404
+
+
+def test_the_listen_page_is_served_and_404_for_an_unknown_scene(make_client):
+    c = make_client()
+    r = c.get("/scene/ch1-s002/listen")
+    assert r.status_code == 200 and "id=entries-body" in r.text
+    assert c.get("/scene/nope/listen").status_code == 404

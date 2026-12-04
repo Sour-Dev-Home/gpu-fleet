@@ -127,6 +127,11 @@ def create_app(
         d = ds.get(scene)
         return pages.scene_page(view, card_state(view, d, store) if d else None, bool(widen), at)
 
+    @app.get("/scene/{scene}/listen", response_class=HTMLResponse)
+    def listen_page(scene: str):
+        _, view, _ = view_of(scene)
+        return pages.listen_page(view)
+
     @app.get("/chapter/{chapter}", response_class=HTMLResponse)
     def chapter_page(chapter: str):
         scenes, _, _ = state()

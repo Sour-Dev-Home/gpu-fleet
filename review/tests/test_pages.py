@@ -184,3 +184,56 @@ def test_chapter_js_sets_text_safely_and_shares_the_thresholds():
     good = re.search(r"^GOOD = ([\d.]+)", align.read_text(encoding="utf-8"), re.MULTILINE).group(1)
     assert re.search(r"^const GOOD = ([\d.]+);", js, re.MULTILINE).group(1) == good
     assert int(re.search(r"^const BAND = (\d+);", js, re.MULTILINE).group(1)) == BAND
+
+
+def _view(data, store, scene="ch1-s002"):
+    from fleet_review.sources import load_scenes
+    from fleet_review.state import scene_views
+
+    return scene_views(load_scenes(data), store)[scene]
+
+
+LISTEN_IDS = (
+    "listen", "notes", "video", "clock", "box", "strip-title", "strip-mode", "strip", "close-note",
+    "unplaced-title", "unplaced", "speech-log", "pace-recorded", "pace-wait", "pacing-note", "no-voices", "voice",
+    "rate", "rate-value", "rate-out", "save-rate", "switches", "t-slider", "t-out", "t-note", "t-new", "save-t",
+    "copy-settings", "run-pass2", "run-pass2-why", "settings-text", "entries-body", "said",
+)  # fmt: skip
+
+
+def test_listen_page_carries_the_room(data, store):
+    from fleet_review import pages
+
+    html = pages.listen_page(_view(data, store))
+    assert "src='/media/ch1-s002/preview?from=10.000&to=30.000'" in html, (
+        "the clip is the scene, start to end"
+    )
+    for name in LISTEN_IDS:
+        assert f"id={name} " in html or f"id={name}>" in html, name
+    assert "data-scene='ch1-s002' data-kind='evt' data-start='10.000' data-end='30.000'" in html
+    assert "<div id=said class=sr-only aria-live=polite></div>" in html
+    assert "<button id=run-pass2 disabled aria-describedby=run-pass2-why>" in html
+    for text in (pages.RUN_PASS2_WHY, pages.CLOSE_NOTE, pages.NO_VOICES, pages.T_NOTE):
+        assert text in html
+    assert "in-engine scene" in html and "pass2join.js" in html
+
+
+def test_listen_page_escapes_the_scene(data, store):
+    from dataclasses import replace
+
+    from fleet_review import pages
+
+    view = _view(data, store)
+    view = replace(view, borders=replace(view.borders, scene="a'b<c", event="e<1>"))
+    html = pages.listen_page(view)
+    assert "a'b<c" not in html and "a&#x27;b&lt;c" in html and "e&lt;1&gt;" in html
+
+
+def test_the_scene_page_and_the_chapter_panel_link_the_room(data, store):
+    from fleet_review import pages
+    from fleet_review.pages import asset
+
+    assert "href='/scene/ch1-s002/listen'" in pages.scene_page(_view(data, store), None, False)
+    assert "id=p-listen" in pages.chapter_page("ch1", False)
+    js = asset("chapter.js").decode("utf-8")
+    assert 'getElementById("p-listen").href = `/scene/${encodeURIComponent(l.scene)}/listen`' in js
