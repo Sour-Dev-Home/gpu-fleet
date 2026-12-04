@@ -42,6 +42,10 @@ listening room's hand drafts and shared rules. On 2026-12-04 the maintainer sett
   on the maintainer's laptop (8 GB GPU, a maintainer backend, so `derived` data may go there), the 30B arm on the
   maintainer's Colab or Google Cloud credits (maintainer, 2026-12-04). Afterwards pass 2 runs on the laptop when the
   chosen model fits it, else on Colab. Fewer wrong descriptions wins; on a tie the larger model must score 15% higher. The winner gets its own ADR.
+- **Game data only (maintainer, 2026-12-04):** the bible and pass 2 read the game's own data (script table,
+  `names.json`, event data, pass 1 observations), never an external plot reference such as a fan wiki: wiki text
+  carries spoilers that would break the reveal rule, is secondhand, and may carry licence terms. A wiki may serve
+  only as the maintainer's own lookup while confirming the bible, or as an offline check of the bible's cast list.
 
 ## Consequences
 - Every ADR 0066 bar item that is data has a field to carry it; the mod and the listening room read one shape.
