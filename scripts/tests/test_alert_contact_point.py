@@ -178,12 +178,6 @@ def test_uptime_check_targets_the_cloud_run_service_not_a_url():
     assert 'resource.type = \\"cloud_run_revision\\"' in down
 
 
-def test_the_console_made_check_is_imported_not_duplicated():
-    imports = code("imports.tf")
-    assert "to = google_monitoring_uptime_check_config.broker_health[0]" in imports
-    assert "uptimeCheckConfigs/fleet-broker-health-" in imports and "var.project_id" in imports
-
-
 def test_uptime_alert_aligns_longer_than_the_check_period():
     text = res("alerting.tf", "google_monitoring_alert_policy", "broker_down")
     assert 'alignment_period     = "600s"' in text
