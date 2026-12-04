@@ -70,6 +70,13 @@ def status_of(v: SceneView) -> tuple[str, str]:
     return "new", "not reviewed"
 
 
+def _listen_link(scene: str) -> str:
+    return (
+        f"<a class='listen-link' href='/scene/{esc(scene)}/listen' "
+        f"aria-label='Listen to {esc(scene)}'>Listen</a>"
+    )
+
+
 def queue_page(
     items: list[QueueItem], views: dict[str, SceneView], chapters: Sequence[str] = ()
 ) -> str:
@@ -77,7 +84,8 @@ def queue_page(
         rows = "".join(
             f"<li><a href='/scene/{esc(i.scene)}#{esc(i.panel)}'><b>{esc(i.scene)}</b>"
             f"<span class=panel>{esc(i.panel)}</span></a>"
-            f"<span class='badge {BADGES.get(i.rank, 'new')}'>{esc(i.reason)}</span></li>"
+            f"<span class='badge {BADGES.get(i.rank, 'new')}'>{esc(i.reason)}</span>"
+            f"{_listen_link(i.scene)}</li>"
             for i in items
         )
         head = (
@@ -95,7 +103,7 @@ def queue_page(
         f"<td class=dim>{esc(v.borders.event)}</td>"
         f"<td class=num>{v.start.value:.3f} &ndash; {v.end.value:.3f} s</td>"
         f"<td><span class='badge {status_of(v)[0]}'>{status_of(v)[1]}</span></td>"
-        f"<td><a class=dim href='/history/{esc(name)}'>history</a></td></tr>"
+        f"<td><a class=dim href='/history/{esc(name)}'>history</a> {_listen_link(name)}</td></tr>"
         for name, v in views.items()
     )
     table = (
@@ -183,8 +191,7 @@ def scene_page(
         "<p class=keys><kbd>,</kbd> <kbd>.</kbd> step one frame &middot; "
         "the Set buttons put a border at the video's frame</p>"
         "<label class=check><input type=checkbox id=snap checked> Snap to cuts and events</label>"
-        f"<p class=links><a href='/scene/{esc(s.scene)}/listen'>Listen</a>"
-        f"<a href='/scene/{esc(s.scene)}?widen=1'>Widen to &plusmn;{WIDE:.0f} s</a>"
+        f"<p class=links><a href='/scene/{esc(s.scene)}?widen=1'>Widen to &plusmn;{WIDE:.0f} s</a>"
         f"<a href='/history/{esc(s.scene)}'>History</a><a href='/next'>Skip</a></p>"
         "</aside>"
     )
@@ -197,6 +204,10 @@ def scene_page(
         f"data-ticks='{esc(json.dumps(ticks))}'>"
         f"<h1>Borders <span class=dim>{esc(s.scene)}</span></h1>"
         f"<p class=sub>{esc(s.event)} &middot; {esc(s.kind)}</p>"
+        f"<p class=title-tools><a id=listen-btn class='btn primary' href='/scene/{esc(s.scene)}/listen'>"
+        "Listen</a>"
+        "<span id=listen-hint class=note role=status hidden>F and A work in the listening room: "
+        f"<a href='/scene/{esc(s.scene)}/listen'>open it</a></span></p>"
         f"<div class=workbench>{stage}{side}</div></section>"
     )
     return _page(
@@ -222,6 +233,8 @@ def chapter_page(chapter: str, has_table: bool) -> str:
         "<div id=alignment class=alignment tabindex=0 role=application "
         "aria-labelledby=alignment-title aria-describedby=alignment-keys></div>"
         "<div id=axis class=axis></div>"
+        "<h2 class=row-title id=scene-list-title>Scenes</h2>"
+        "<ul id=scene-list class=scene-list aria-labelledby=scene-list-title></ul>"
         "<p id=alignment-keys class=keys>Click a dot, or focus the plot: the arrow keys move "
         "between lines in time order and Enter opens one.</p>"
         "<span id=selection class=sr-only aria-live=polite></span>"
@@ -428,6 +441,7 @@ def listen_page(view: SceneView) -> str:
     body = (
         f"<section id=listen data-scene='{scene}' data-kind='{esc(s.kind)}' "
         f"data-start='{start:.3f}' data-clip-start='{lo:.3f}' data-end='{hi:.3f}'>"
+        f"<p><a id=back-review class=back href='/scene/{scene}'>&larr; Review</a></p>"
         f"<h1>Listen <span class=dim>{scene}</span></h1>"
         f"<p class=sub>{esc(s.event)} &middot; {kind}</p>"
         "<div id=notes></div>"

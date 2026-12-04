@@ -75,6 +75,18 @@ async function chapterView() {
     notes.appendChild(p);
   }
 
+  // One text row per scene (the strip's blocks are small): its review page and its listening room.
+  const list = document.getElementById("scene-list");
+  for (const sc of data.scenes) {
+    const li = document.createElement("li"), name = encodeURIComponent(sc.scene);
+    const open = document.createElement("a"), listen = document.createElement("a");
+    open.href = `/scene/${name}`; open.textContent = sc.scene;
+    listen.href = `/scene/${name}/listen`; listen.textContent = "Listen";
+    listen.setAttribute("aria-label", `Listen to ${sc.scene}`);
+    li.append(open, listen);
+    list.appendChild(li);
+  }
+
   function drawStrip() {
     const s = surface("strip"); w = s.w;
     for (const sc of data.scenes) {

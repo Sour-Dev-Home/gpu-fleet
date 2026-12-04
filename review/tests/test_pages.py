@@ -253,6 +253,51 @@ def test_the_scene_page_and_the_chapter_panel_link_the_room(data, store):
     assert 'getElementById("p-listen").href = `/scene/${encodeURIComponent(l.scene)}/listen`' in js
 
 
+def test_scene_page_has_a_listen_button_by_the_title_and_a_hidden_hint(data, store):
+    from fleet_review import pages
+
+    html = pages.scene_page(_view(data, store), None, False)
+    btn = html.index("id=listen-btn")
+    assert "href='/scene/ch1-s002/listen'" in html[btn - 80 : btn + 120]
+    assert btn < html.index("class=workbench")  # up by the title, not in the side links
+    assert (
+        "id=listen-hint" in html
+        and "href='/scene/ch1-s002/listen'" in html.split("id=listen-hint")[1]
+    )
+    assert "F and A work in the listening room" in html
+
+
+def test_review_js_shows_the_hint_on_f_and_a_but_not_while_typing():
+    from fleet_review.pages import asset
+
+    js = asset("review.js").decode("utf-8")
+    assert "listen-hint" in js and '"f"' in js and '"a"' in js and "typing" in js
+
+
+def test_queue_and_table_rows_have_a_listen_link(data, store):
+    views = scene_views(load_scenes(data), store)
+    html = queue_page([QueueItem("ch1-s002", "borders", 4, "why")], views)
+    assert html.count("href='/scene/ch1-s002/listen'") == 2  # the queue row and the table row
+    assert "aria-label='Listen to ch1-s002'" in html
+
+
+def test_chapter_page_lists_every_scene_with_a_listen_link():
+    from fleet_review.pages import asset
+
+    assert "id=scene-list" in chapter_page("ch1", False)
+    js = asset("chapter.js").decode("utf-8")
+    assert "scene-list" in js and "/listen`" in js and "Listen to ${" in js
+
+
+def test_listen_page_links_back_to_review(data, store):
+    from fleet_review import pages
+
+    html = pages.listen_page(_view(data, store))
+    assert "id=back-review" in html and "&larr; Review" in html
+    assert html.index("id=back-review") < html.index("class=workbench")
+    assert "href='/scene/ch1-s002'" in html[html.index("id=back-review") - 40 :][:120]
+
+
 def test_listen_scripts_set_text_safely_and_are_served():
     from fleet_review import pages
 

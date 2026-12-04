@@ -132,6 +132,44 @@ try {
   check("after Save, the page moves on", await b.until("location.pathname !== '/scene/d1-s006'", 5000),
         await b.js("location.pathname"));
 
+  // Finding the listening room (maintainer's demo test, 2026-12-04): a button by the title, F/A hint, links in lists
+  await b.go(demo.base);
+  const rows = await b.js(`({queue: document.querySelectorAll('.queue li a.listen-link').length,
+    table: document.querySelectorAll('.scenes a.listen-link').length,
+    names: [...document.querySelectorAll('.scenes a.listen-link')].map(a => a.getAttribute('aria-label'))})`);
+  check("every table row has a named Listen link",
+        rows.table > 0 && rows.names.every(n => /^Listen to d1-s00\d$/.test(n)), `${rows.table} ${rows.names[0]}`);
+  check("every queue row has a Listen link", rows.queue > 0 || (await b.js("!document.querySelector('.queue')")), rows.queue);
+  await b.go(`${demo.base}/scene/d1-s006`);
+  const lb = await b.js(`(() => { const a = document.getElementById('listen-btn'); a.focus();
+    return {href: a.getAttribute('href'), text: a.textContent, focus: document.activeElement === a,
+      hidden: document.getElementById('listen-hint').hidden}; })()`);
+  check("a Listen button by the title reaches the room and takes focus",
+        lb.href === "/scene/d1-s006/listen" && lb.text === "Listen" && lb.focus, lb.href);
+  check("the hint is hidden until F or A", lb.hidden === true, "");
+  await b.js(`(() => { const i = document.createElement('input'); i.type = 'text'; i.id = 'probe';
+    document.body.appendChild(i); i.focus(); })()`);
+  await press(b, "f"); await press(b, "a");
+  check("typing F and A in a text field does not show the hint",
+        await b.js("document.getElementById('listen-hint').hidden") === true, "");
+  await b.js("document.getElementById('probe').remove(); document.activeElement.blur()");
+  await press(b, "a");
+  const hint = await b.js(`({hidden: document.getElementById('listen-hint').hidden,
+    text: document.getElementById('listen-hint').textContent,
+    href: document.querySelector('#listen-hint a').getAttribute('href')})`);
+  check("A on the review page shows the hint with a link to the room",
+        !hint.hidden && /F and A work in the listening room/.test(hint.text) && hint.href === "/scene/d1-s006/listen", hint.text);
+  await b.go(`${demo.base}/scene/d1-s007`);
+  await press(b, "f");
+  check("F shows the hint too", await b.js("!document.getElementById('listen-hint').hidden"), "");
+  await b.go(`${demo.base}/scene/d1-s006/listen`);
+  const backLink = await b.js("(() => { const a = document.getElementById('back-review'); return [a.getAttribute('href'), a.textContent]; })()");
+  check("the room links back to the scene's review page", backLink[0] === "/scene/d1-s006" && /Review/.test(backLink[1]), backLink.join(" "));
+  await b.go(`${demo.base}/chapter/d1`);
+  await b.until("document.querySelectorAll('#scene-list li').length > 0", 10000);
+  const cl = await b.js("[...document.querySelectorAll('#scene-list a[aria-label^=Listen]')].map(a => a.getAttribute('href'))");
+  check("the chapter view lists a Listen link per scene", cl.length === (await b.js("fetch('/api/chapter/d1').then(r => r.json()).then(d => d.scenes.length)")) &&cl[0].endsWith("/listen"), cl.length);
+
   // History: grouped by border, Revert only on the row in effect
   await b.go(`${demo.base}/history/d1-s006`);
   const h = await b.js(`({groups: [...document.querySelectorAll('.history h2')].map(e => e.textContent),

@@ -542,8 +542,9 @@ recovering a dead worker: live on 2026-11-29 (Colab run above).
    `<chapter>\borders.confirmed.json` and `<scene>\card.json`.
 6. First use on a chapter cut before the segmenter existed: `uv run --project review fleet-review import-manifests --data <footage folder>
    --chapter ch1 --source <longplay file> --confirmed`.
-7. **Listen to a scene (ADR 0054):** the scene page's **Listen** link, or the chapter view's panel, opens
-   `/scene/<id>/listen`. It plays the scene and speaks what the mod would say through the browser's speech voices
+7. **Listen to a scene (ADR 0054):** the **Listen** button by the scene page's title, a **Listen** link on any row of
+   the queue, the scene table or the chapter view's scene list, or the chapter view's panel, opens
+   `/scene/<id>/listen` (pressing F or A on the scene page shows a hint pointing here; **← Review** comes back). It plays the scene and speaks what the mod would say through the browser's speech voices
    (Windows Settings, Time and language, Speech adds one). Keys: F detail, A or Enter next box, Space play or pause;
    R3 and A on a pad. It plays the scene's preview clip, which starts at the scene start snapped down to the proxy's
    grid, so a time on the page is clip time, not source time.
