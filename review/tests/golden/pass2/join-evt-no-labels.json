@@ -1,0 +1,15 @@
+{
+  "config": {},
+  "kind": "evt",
+  "scene": {"start": 10.0, "end": 20.0},
+  "lines": [
+    {"event": "demo_011", "order": 1, "t": 12.0, "end": 13.0, "score": 0.9, "label": null, "occurrence": null}
+  ],
+  "shots": [{"shot": 1, "start": 10.0}, {"shot": 2, "start": 12.9}],
+  "expect": {
+    "summary": [1],
+    "groups": [{"key": "demo_011:1", "shots": [2], "at": null, "gap": null}],
+    "firstLineAt": null,
+    "flags": []
+  }
+}
