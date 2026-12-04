@@ -112,7 +112,7 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"{s.scene}: {result}")
         if failed:
             print(f"{failed} scene(s) skipped; fix them and run again", file=sys.stderr)
-        return 0
+        return 1 if failed else 0
     cues = getattr(a, "cues", None)
     if cues is not None and not cues.is_dir():
         print(f"no cue folder: {cues}", file=sys.stderr)

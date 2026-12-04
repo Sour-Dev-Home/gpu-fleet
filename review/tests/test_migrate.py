@@ -137,6 +137,80 @@ def test_the_message_never_quotes_draft_text(tmp_path):
     assert "SECRETWORDS" not in str(e.value) and "surprise" in str(e.value)
 
 
+def _texty(doc, pairs):
+    """Copy of doc with non-ASCII text and trailing whitespace; pairs are the (brief, full) of the summary, then lines."""
+    out = json.loads(json.dumps(doc))
+    out["summary"] = {"brief": pairs[0][0], "full": pairs[0][1]}
+    for line, (b, f) in zip(out["lines"], pairs[1:], strict=True):
+        line["brief"], line["full"] = b, f
+    return out
+
+
+def test_every_v1_text_lands_byte_for_byte_in_the_matching_field():
+    evt = _texty(EVT, [("Matin été \n", "Un café — ok  \t"), ("Sac à dos ", "Le sac\nétait là. ")])
+    got = {e["id"]: e for e in migrate.convert(evt)["entries"]}
+    assert (got["orientation"]["brief"], got["orientation"]["full"]) == tuple(
+        evt["summary"].values()
+    )
+    box = got["box:demo_002:3"]
+    assert (box["brief"], box["full"]) == (evt["lines"][0]["brief"], evt["lines"][0]["full"])
+    movie = _texty(
+        MOVIE, [("Aube é \n", "Port à l'aube — "), ("Mouettes é ", "Au-dessus des mâts\t")]
+    )
+    got = {e["type"]: e for e in migrate.convert(movie)["entries"]}
+    assert (got["card"]["brief"], got["card"]["full"]) == tuple(movie["summary"].values())
+    silent = got["silent"]
+    assert (silent["brief"], silent["full"]) == (
+        movie["lines"][0]["brief"],
+        movie["lines"][0]["full"],
+    )
+
+
+def test_a_converted_movie_draft_passes_the_draft_mode_rules():
+    got = migrate.convert(MOVIE)
+    skeleton = [
+        {
+            k: v
+            for k, v in e.items()
+            if k not in ("brief", "full") and not (k == "importance" and v is None)
+        }
+        for e in got["entries"]
+    ]
+    answer = {
+        "entries": [
+            {
+                k: e[k]
+                for k in ("id", "brief", "full", "importance")
+                if k in e and (k != "importance" or e["type"] in pass2rules.PROPOSES)
+            }
+            for e in got["entries"]
+        ]
+    }
+    checks = pass2rules.Checks(guarded=[], shown={}, script=[], literals=[], marks=[])
+    cfg = pass2rules.defaults()
+    assert pass2rules.validate_answer(answer, "movie", skeleton, checks, cfg, draft=True) == []
+
+
+def test_a_crash_between_the_two_writes_reruns_to_converted(tmp_path):
+    raw = json.dumps(EVT).encode()
+    (tmp_path / "pass2-draft.json").write_bytes(raw)
+    (tmp_path / migrate.V1_COPY).write_bytes(raw)  # the copy landed, the conversion did not
+    assert migrate.migrate_scene(tmp_path) == "converted"
+    assert (tmp_path / migrate.V1_COPY).read_bytes() == raw
+    doc = json.loads((tmp_path / "pass2-draft.json").read_text(encoding="utf-8"))
+    assert doc["schema"] == "pass2-v2"
+    assert migrate.migrate_scene(tmp_path) == "already v2"
+
+
+@pytest.mark.parametrize("key", ["at", "gap"])
+def test_a_null_time_is_malformed_not_a_crash(tmp_path, key):
+    bad = dict(MOVIE, lines=[dict(MOVIE["lines"][0], **{key: None})])
+    (tmp_path / "pass2-draft.json").write_text(json.dumps(bad), encoding="utf-8")
+    with pytest.raises(migrate.MigrateError) as e:
+        migrate.migrate_scene(tmp_path)
+    assert tmp_path.name in str(e.value) and key in str(e.value)
+
+
 def test_a_different_v1_copy_is_never_overwritten(tmp_path):
     (tmp_path / "pass2-draft.json").write_text(json.dumps(EVT), encoding="utf-8")
     (tmp_path / migrate.V1_COPY).write_text("older", encoding="utf-8")

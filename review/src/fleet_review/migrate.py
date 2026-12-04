@@ -6,6 +6,8 @@ import json
 import os
 from pathlib import Path
 
+# _doc_problem is shared on purpose: the converter must accept exactly the drafts the room itself loads, so the two
+# cannot drift apart on what a valid v1 draft is.
 from .listen import DOC_KEYS, DRAFT, _doc_problem, write_json_atomic
 from .pass2rules import FIXED, key_of
 
@@ -79,7 +81,9 @@ def _problem(doc) -> str | None:
         return "flags is not a list"
     for e in doc["lines"]:
         for key in ("at", "gap"):
-            if key in e and e[key] is not None and not _num(e[key]):
+            if key in e and not _num(
+                e[key]
+            ):  # null is malformed too: it would sort as no time at all
                 return f"a line's {key} is not a number"
         if not isinstance(e.get("shots", []), list):
             return "a line's shots is not a list"

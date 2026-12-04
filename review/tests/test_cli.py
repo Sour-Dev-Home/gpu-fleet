@@ -93,13 +93,17 @@ def test_migrate_drafts_converts_once_then_says_already_v2(data, capsys):
     (data / "ch1-s002" / "pass2-draft.json").write_text(json.dumps(scene), encoding="utf-8")
     (data / "ch1-s001").mkdir()
     (data / "ch1-s001" / "pass2-draft.json").write_text("{broken", encoding="utf-8")
-    assert cli.main(["migrate-drafts", "--data", str(data)]) == 0
+    assert cli.main(["migrate-drafts", "--data", str(data)]) == 1  # one scene skipped
     out = capsys.readouterr()
     assert "ch1-s002: converted" in out.out and "ch1-s001: no draft" not in out.out
     assert "ch1-s001" in out.err and "Traceback" not in out.err
     assert (data / "ch1-s002" / "pass2-draft.v1.json").is_file()
-    assert cli.main(["migrate-drafts", "--data", str(data)]) == 0
+    assert (
+        cli.main(["migrate-drafts", "--data", str(data)]) == 1
+    )  # the broken scene is still broken
     assert "ch1-s002: already v2" in capsys.readouterr().out
+    (data / "ch1-s001" / "pass2-draft.json").unlink()
+    assert cli.main(["migrate-drafts", "--data", str(data)]) == 0
 
 
 def test_serve_refuses_a_missing_data_folder(tmp_path, capsys):
