@@ -1,6 +1,6 @@
 # 0064. The AWS stack gets a wrapper that shares tf-fleet's gates
 
-**Status:** Proposed
+**Status:** Accepted (maintainer, 2026-12-04)
 **Date:** 2026-12-04
 **Builds on:** [0032](0032-live-stack-flags-in-one-wrapper.md), [0017](0017-terraform-aws-layout-and-state.md).
 
