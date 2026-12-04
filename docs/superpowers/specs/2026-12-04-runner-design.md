@@ -81,7 +81,7 @@ its own hash, so it cannot overwrite another input.
   (its `id` is `<shot>-<piece>`, derived from the existing columns), record `pass1-jobs.json`, results
   `pass1/<shot>-<piece>.json`. `fleet-enqueue --manifest` and `fleet-results fetch` learn the generic form; the pass 1
   form becomes a named preset of it.
-- **Adding a job type touches three places:** a prepare command, a worker runner, and one `runner.json` entry. No
+- **Adding a job type touches three places:** a prepare command, a worker runner, and one entry in `runner.py`'s job-type table (its model and prompt version then live in `runner.json`). No
   change to the broker, enqueue, fetch, the panel or the chapter view.
 
 **Runner.** `review/src/fleet_review/runner.py` runs a job type's steps for a scope. A step is a name and a command
@@ -151,7 +151,7 @@ and the per-scene lock.
 ## 8. Extensibility check
 
 The design is judged by how many places a new job type touches. With the contract (section 5): a prepare command, a
-worker runner, and one `runner.json` entry. Every layer below is already type-neutral:
+worker runner, and one entry in `runner.py`'s job-type table. Every layer below is already type-neutral:
 
 | Layer | Why a new type needs no change there |
 |---|---|

@@ -30,7 +30,7 @@ Secret Manager (`fleet-admin-token`, read by Cloud Run).
 
 ## Consequences
 - The PC needs only a gcloud login; no AWS login, vault password or bucket name to send footage to pass 1.
-- A new job type touches three places: a prepare command, a worker runner, one `runner.json` entry.
+- A new job type touches three places: a prepare command, a worker runner, one entry in `runner.py`'s job-type table (code, so it is reviewed).
 - Holding the admin token now also allows placing objects under `inputs/`. They are inert until a job names them
   and keyed by their own hash, so they cannot replace another input; `inputs/footage/` still expires in 14 days.
 
