@@ -18,6 +18,11 @@ Terraform creates them over the Proxmox API; Ansible (`ansible/`) configures the
    the Tailscale certificate on pveproxy fresh, since it expires after 90 days. Check it with
    `systemctl list-timers fleet-tailscale-cert.timer`.
 
+## Review-backup container (optional, [ADR 0060](../../docs/adr/0060-review-backups-restic-tank-gcs.md))
+`backup.tf` builds an unprivileged SFTP-only container and its firewall when `TF_VAR_backup_ipv4` is in the vault, and
+nothing otherwise. The data pool's dataset and the bind mount are console steps as root, not Terraform: the token has no
+grant on the pool. The steps are in `docs/runbook.md`, "Review backups".
+
 ## Each change
 ```powershell
 aws login --profile fleet                        # the state lives in the AWS state bucket
