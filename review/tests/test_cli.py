@@ -186,7 +186,9 @@ def test_serve_passes_the_cue_folder_to_the_app(data, tmp_path, monkeypatch):
     from fleet_review import app as app_module
     from fleet_review.media import Media
 
-    monkeypatch.setattr(Media, "build_proxies_in_background", lambda self, jobs, on_error=None: None)
+    monkeypatch.setattr(
+        Media, "build_proxies_in_background", lambda self, jobs, on_error=None: None
+    )
     seen: dict = {}
     monkeypatch.setattr(app_module, "create_app", lambda *a, **kw: seen.update(kw) or object())
     monkeypatch.setattr(uvicorn, "run", lambda app, **kw: None)
