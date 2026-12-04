@@ -37,44 +37,12 @@ $SecretNames = @(
 )
 $VarSubcommands = @('plan', 'apply', 'destroy', 'import')
 
-$repo = Split-Path -Parent $PSScriptRoot
-$stack = Join-Path $repo 'infra/gcp/fleet'
-$here = (Get-Location).ProviderPath
-if (-not (Test-Path (Join-Path $stack 'main.tf')) -or
-    -not ($here + [IO.Path]::DirectorySeparatorChar).StartsWith($repo + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) {
-  throw "tf-fleet.ps1 must run from inside the gpu-fleet repository (infra/gcp/fleet not found under the current directory's repo)."
-}
-if (-not $TfArgs -or $TfArgs.Count -eq 0) { throw 'usage: tf-fleet.ps1 <terraform subcommand> [args]' }
-
-if ($TfArgs[0] -eq 'destroy' -and ($TfArgs -contains '-auto-approve')) {
-  throw 'tf-fleet.ps1 refuses destroy -auto-approve: a destroy must show Terraform''s yes prompt.'
-}
-# `apply <planfile>`: Terraform refuses -var with a saved plan, which already carries the variables. It is a saved
-# plan only when the subcommand is apply, exactly one argument is not a flag and it is the last one, the argument
-# before it is not a flag that takes a value, and that file exists in the stack directory.
-$ValueFlags = @('-var', '-var-file', '-target', '-replace', '-lock-timeout', '-parallelism')
-$savedPlan = $false
-if ($TfArgs[0] -eq 'apply' -and $TfArgs.Count -ge 2) {
-  $rest = @($TfArgs | Select-Object -Skip 1)
-  $plain = @($rest | Where-Object { -not $_.StartsWith('-') })
-  $last = $rest[-1]
-  $before = if ($rest.Count -ge 2) { $rest[-2] } else { '' }
-  $takesValue = ($ValueFlags -contains $before) -or ($before -like '-state*' -and -not $before.Contains('='))
-  $savedPlan = $plain.Count -eq 1 -and $plain[0] -eq $last -and -not $takesValue -and
-    (Test-Path (Join-Path $stack $last) -PathType Leaf)
-}
-# The flags go right after the subcommand: Terraform stops reading flags at the first positional argument, so a flag
-# after one (`apply tfplan -var ...`) fails as "Too many command line arguments".
-if ($savedPlan) {
-  # A saved plan describes the stack as it was then: an old one applies stale changes.
-  $age = (Get-Date) - (Get-Item (Join-Path $stack $TfArgs[-1])).LastWriteTime
-  Write-Host ("Applying a plan file that is {0} minute(s) old." -f [int][Math]::Floor($age.TotalMinutes))
-  if ($age.TotalMinutes -gt 30) { throw "tf-fleet.ps1 refuses a plan file older than 30 minutes ($([int]$age.TotalMinutes) minutes): plan again with tf-fleet.ps1 plan -out=tfplan, review it, then apply tfplan." }
-}
-if ($TfArgs[0] -eq 'apply' -and -not $savedPlan) {
-  # A fresh plan-and-apply here would see null image variables and plan a teardown of the broker, kill switch and job.
-  throw 'tf-fleet.ps1 refuses an apply without a saved plan file: plan first with tf-fleet.ps1 plan -out=tfplan (it reads the live digests), review it, then apply tfplan.'
-}
+# The repository check, the destroy and apply gates and the call itself are shared with tf-aws.ps1 (ADR 0064).
+# Here an apply that is not of a saved plan would also see null image variables and plan a teardown of the broker,
+# kill switch and job: the saved plan is what carries the digests the plan read.
+. (Join-Path $PSScriptRoot 'tf-wrapper.ps1')
+$stack = Resolve-TfStack -Wrapper 'tf-fleet.ps1' -Stack 'infra/gcp/fleet' -TfArgs $TfArgs
+$savedPlan = Assert-TfApplyGates -Wrapper 'tf-fleet.ps1' -Stack $stack -TfArgs $TfArgs
 $live = @()
 if ($VarSubcommands -contains $TfArgs[0] -and -not $savedPlan) {
   $live = @($LiveVars | ForEach-Object { '-var'; $_ })
@@ -85,6 +53,5 @@ if ($TfArgs[0] -eq 'plan') {
   . (Join-Path $PSScriptRoot 'live-images.ps1')
   [void](Set-LiveImageEnv -TfArgs $TfArgs -LiveVars $LiveVars)
 }
-$tf = @("-chdir=$stack", $TfArgs[0]) + $live + @($TfArgs | Select-Object -Skip 1)
-& (Join-Path $PSScriptRoot 'with-secrets.ps1') -Names $SecretNames -- terraform @tf
+Invoke-TfStack -Stack $stack -SecretNames $SecretNames -TfArgs $TfArgs -Flags $live
 exit $LASTEXITCODE

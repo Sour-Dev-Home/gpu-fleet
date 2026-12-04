@@ -51,8 +51,8 @@ IMAGE_VARS = ("TF_VAR_broker_image", "TF_VAR_killswitch_image", "TF_VAR_job_imag
 @pytest.fixture
 def repo(tmp_path: Path) -> Path:
     (tmp_path / "scripts").mkdir()
-    shutil.copy(SCRIPT, tmp_path / "scripts" / "tf-fleet.ps1")
-    shutil.copy(SCRIPT.with_name("live-images.ps1"), tmp_path / "scripts" / "live-images.ps1")
+    for name in ("tf-fleet.ps1", "tf-wrapper.ps1", "live-images.ps1"):
+        shutil.copy(SCRIPT.with_name(name), tmp_path / "scripts" / name)
     (tmp_path / "bin").mkdir()
     (tmp_path / "bin" / "gcloud.ps1").write_text(FAKE_GCLOUD, encoding="utf-8")
     (tmp_path / "scripts" / "with-secrets.ps1").write_text(FAKE_WITH_SECRETS, encoding="utf-8")
@@ -169,8 +169,9 @@ def test_plan_out_with_a_space_passes_through(repo: Path) -> None:
     assert terraform_args(r.stdout)[1:] == ["plan", *LIVE, "-out", "tfplan"]
 
 
-def test_destroy_auto_approve_is_refused(repo: Path) -> None:
-    r = run(repo, "destroy", "-auto-approve")
+@pytest.mark.parametrize("flag", ["-auto-approve", "-auto-approve=true", "--auto-approve"])
+def test_destroy_auto_approve_is_refused(repo: Path, flag: str) -> None:
+    r = run(repo, "destroy", flag)
     assert r.returncode != 0
     assert "ARG terraform" not in r.stdout
 
