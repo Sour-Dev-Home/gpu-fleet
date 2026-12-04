@@ -38,8 +38,10 @@ listening room's hand drafts and shared rules. On 2026-12-04 the maintainer sett
 - **Box times optional:** `boxes.json` (ADR 0065) is used when present; without it, silent stretches in in-engine
   scenes are `estimated` and flagged.
 - **Model by results:** a blind spike compares the pinned `qwen3-vl:8b-instruct` (text only) with
-  `qwen3:30b-a3b-instruct-2507` on 2-3 reference scenes on the maintainer's Colab or Google Cloud credits, never the
-  PC. Fewer wrong descriptions wins; on a tie the larger model must score 15% higher. The winner gets its own ADR.
+  `qwen3:30b-a3b-instruct-2507` on 2-3 reference scenes, never the PC: the 8B arm (and the bible)
+  on the maintainer's laptop (8 GB GPU, a maintainer backend, so `derived` data may go there), the 30B arm on the
+  maintainer's Colab or Google Cloud credits (maintainer, 2026-12-04). Afterwards pass 2 runs on the laptop when the
+  chosen model fits it, else on Colab. Fewer wrong descriptions wins; on a tie the larger model must score 15% higher. The winner gets its own ADR.
 
 ## Consequences
 - Every ADR 0066 bar item that is data has a field to carry it; the mod and the listening room read one shape.
