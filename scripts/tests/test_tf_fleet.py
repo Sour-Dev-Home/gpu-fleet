@@ -356,3 +356,23 @@ def test_the_digest_reads_exist_once_in_the_helper() -> None:
 def test_the_job_is_deletion_protected() -> None:
     job = (ROOT / "infra" / "gcp" / "fleet" / "job.tf").read_text(encoding="utf-8")
     assert re.search(r"(?m)^\s*deletion_protection\s*=\s*true", job)
+
+
+def test_apply_refuses_a_plan_file_older_than_30_minutes(repo: Path) -> None:
+    plan = repo / "infra" / "gcp" / "fleet" / "tfplan"
+    plan.write_text("", encoding="utf-8")
+    old = plan.stat().st_mtime - 31 * 60
+    os.utime(plan, (old, old))
+    r = run(repo, "apply", "tfplan")
+    assert r.returncode != 0
+    assert "ARG terraform" not in r.stdout
+    assert "plan again" in flat(r.stderr).replace("planagain", "plan again") or "planagain" in flat(
+        r.stderr
+    )
+
+
+def test_apply_prints_the_age_of_a_fresh_plan_file(repo: Path) -> None:
+    (repo / "infra" / "gcp" / "fleet" / "tfplan").write_text("", encoding="utf-8")
+    r = run(repo, "apply", "tfplan")
+    assert r.returncode == 0, r.stderr
+    assert "minute" in r.stdout

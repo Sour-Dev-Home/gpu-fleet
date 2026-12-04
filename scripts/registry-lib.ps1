@@ -147,7 +147,9 @@ function Test-RegistryOnlyPlan {
   }
   foreach ($rc in @($plan.resource_changes | Where-Object { $_ })) {
     # A read whose config is unknown until apply carries an action_reason: it is not the plain refresh it looks like.
-    if ((@($rc.change.actions) -join ',') -ceq 'read' -and $rc.PSObject.Properties['action_reason'] -and $rc.action_reason) {
+    # read_because_check_nested is the one allowed reason: a data source inside a `check` block (cloudrun.tf's
+    # broker_is_public) is always planned this way, and a check-nested read never changes infrastructure.
+    if ((@($rc.change.actions) -join ',') -ceq 'read' -and $rc.PSObject.Properties['action_reason'] -and $rc.action_reason -and $rc.action_reason -cne 'read_because_check_nested') {
       throw "the plan has a read of $($rc.address) with an action_reason ($($rc.action_reason)): $($rc.address) is not a plain refresh"
     }
     if ($rc.PSObject.Properties['previous_address'] -and $rc.previous_address) {
@@ -190,6 +192,12 @@ function Get-ServedRegistryVersion {
   $ready = if ($svc.PSObject.Properties['status'] -and $svc.status) { $svc.status } else { $null }
   if (-not $ready -or -not $ready.latestReadyRevisionName -or $ready.latestReadyRevisionName -cne $ready.latestCreatedRevisionName) {
     throw "the broker's latest revision is not ready (latestReadyRevisionName must equal latestCreatedRevisionName): a rollout is in flight or failed, so the served version is not settled"
+  }
+  # All traffic must go to the latest revision (a pinned older revision would keep serving the old registry).
+  $traffic = @(if ($ready.PSObject.Properties['traffic'] -and $ready.traffic) { $ready.traffic })
+  $toLatest = @($traffic | Where-Object { $_.percent -eq 100 -and (($_.PSObject.Properties['latestRevision'] -and $_.latestRevision -eq $true) -or ($_.PSObject.Properties['revision'] -and $_.revision -ceq $ready.latestReadyRevisionName)) })
+  if ($traffic.Count -ne 1 -or $toLatest.Count -ne 1) {
+    throw "the broker's traffic does not go 100% to the latest revision (status.traffic): a pinned older revision or a split would not serve the new registry, so the served version is not settled"
   }
   if ($found.Count -ne 1) { throw "expected exactly one FLEET_WORKER_TOKENS secret reference on the broker, found $($found.Count)" }
   if ($found[0] -cnotmatch '^\d+\z') { throw "the broker serves FLEET_WORKER_TOKENS at '$($found[0])', not a version number (latest cannot be compared with the pin)" }
@@ -307,7 +315,9 @@ function Invoke-RegistryChange {
   if ($new -le $live) { throw "Secret Manager returned version $new, not newer than the pinned $live" }
   # Another operator may have added a version between the check at the start and this add: our registry was built from
   # $live, so theirs would be silently dropped. Destroyed versions leave gaps, so only ENABLED versions between count.
-  $between = @((Get-EnabledVersionNumbers -Ports $Ports) | Where-Object { $_ -gt $live -and $_ -lt $new })
+  $cleanup = "Undo your add: gcloud secrets versions disable $new --secret=fleet-worker-tokens, then gcloud secrets versions destroy $new --secret=fleet-worker-tokens (never $live, it is the one served)."
+  try { $between = @((Get-EnabledVersionNumbers -Ports $Ports) | Where-Object { $_ -gt $live -and $_ -lt $new }) }
+  catch { throw "could not recheck the enabled versions after adding version $new ($($_.Exception.Message)). The pin was not moved. $cleanup" }
   if ($between.Count -gt 0) {
     throw ("registry version(s) $($between -join ', ') were enabled between the pinned $live and the version just added ($new): another operator changed the registry meanwhile, and $new does not include their change. " +
       "The pin was not moved. Undo your add: gcloud secrets versions disable $new --secret=fleet-worker-tokens, then gcloud secrets versions destroy $new --secret=fleet-worker-tokens (never $live). " +

@@ -69,6 +69,7 @@ edge": allow about 90 seconds more (ADR 0024). After the restore the edge answer
   pin to N+1 by hand, and plan only the broker: `./scripts/tf-fleet.ps1 plan "-out=tfplan"
   "-target=google_cloud_run_v2_service.broker[0]"`. A targeted plan leaves the invoker binding out; check that its only
   change is the `FLEET_WORKER_TOKENS` version, apply `tfplan`, and restore the edge only when the incident is over.
+  The refusal warning's advice to disable and destroy N+1 does not apply here: keep N+1, it is the version you serve.
 - The next run refuses on its own while N+1 is enabled ("newest enabled version is N+1") or the pin and the served
   version differ; that is the cue to do the steps above, not to force it.
 If the leaked token's clearance included footage, also check the broker logs and the bucket for what it leased.

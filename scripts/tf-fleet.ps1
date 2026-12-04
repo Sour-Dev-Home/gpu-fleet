@@ -65,6 +65,12 @@ if ($TfArgs[0] -eq 'apply' -and $TfArgs.Count -ge 2) {
 }
 # The flags go right after the subcommand: Terraform stops reading flags at the first positional argument, so a flag
 # after one (`apply tfplan -var ...`) fails as "Too many command line arguments".
+if ($savedPlan) {
+  # A saved plan describes the stack as it was then: an old one applies stale changes.
+  $age = (Get-Date) - (Get-Item (Join-Path $stack $TfArgs[-1])).LastWriteTime
+  Write-Host ("Applying a plan file that is {0} minute(s) old." -f [int][Math]::Floor($age.TotalMinutes))
+  if ($age.TotalMinutes -gt 30) { throw "tf-fleet.ps1 refuses a plan file older than 30 minutes ($([int]$age.TotalMinutes) minutes): plan again with tf-fleet.ps1 plan -out=tfplan, review it, then apply tfplan." }
+}
 if ($TfArgs[0] -eq 'apply' -and -not $savedPlan) {
   # A fresh plan-and-apply here would see null image variables and plan a teardown of the broker, kill switch and job.
   throw 'tf-fleet.ps1 refuses an apply without a saved plan file: plan first with tf-fleet.ps1 plan -out=tfplan (it reads the live digests), review it, then apply tfplan.'

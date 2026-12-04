@@ -377,7 +377,7 @@ function ServedFor($v) {
   @{ spec = @{ template = @{ spec = @{ containers = @(@{ env = @(
     @{ name = 'X'; value = '1' },
     @{ name = 'FLEET_WORKER_TOKENS'; valueFrom = @{ secretKeyRef = @{ name = 'fleet-worker-tokens'; key = "$v" } } }
-  ) }) } } }; status = @{ latestReadyRevisionName = 'fleet-broker-00007'; latestCreatedRevisionName = 'fleet-broker-00007' } } | ConvertTo-Json -Depth 10 -Compress
+  ) }) } } }; status = @{ latestReadyRevisionName = 'fleet-broker-00007'; latestCreatedRevisionName = 'fleet-broker-00007'; traffic = @(@{ latestRevision = $true; percent = 100 }) } } | ConvertTo-Json -Depth 10 -Compress
 }
 function With($o) { $c = $ports.Clone(); foreach ($k in $o.Keys) { $c[$k] = $o[$k] }; $c }
 $global:enabledCalls = 0
@@ -412,7 +412,11 @@ def served_json(version, ready="fleet-broker-00007", created="fleet-broker-00007
             "valueFrom": {"secretKeyRef": {"name": "fleet-worker-tokens", "key": str(version)}},
         },
     ]
-    status = {"latestReadyRevisionName": ready, "latestCreatedRevisionName": created}
+    status = {
+        "latestReadyRevisionName": ready,
+        "latestCreatedRevisionName": created,
+        "traffic": [{"latestRevision": True, "percent": 100}],
+    }
     return json.dumps(
         {"spec": {"template": {"spec": {"containers": [{"env": env}]}}}, "status": status}
     )
@@ -842,3 +846,99 @@ def test_docs_cover_the_review_changes():
     assert "fleet-job" in teardown and "four levels" in teardown  # item 3
     jr = readme[readme.index("**GPU later:**") :][:900]
     assert "deletion_protection" in jr and "replaces the job" in jr
+
+
+# ---------------------------------------------------------------- second infra review round
+
+
+def check_nested_read(**extra):
+    return {
+        "address": "data.google_cloud_run_v2_service_iam_policy.broker",
+        "mode": "data",
+        "type": "google_cloud_run_v2_service_iam_policy",
+        "name": "broker",
+        "change": {
+            "actions": ["read"],
+            "before": {},
+            "after": {"etag": "x"},
+            "after_unknown": {"policy_data": True},
+        },
+        "action_reason": "read_because_check_nested",
+        **extra,
+    }
+
+
+def test_a_check_nested_data_read_with_the_broker_change_passes(shell, tmp_path):
+    proc = check(shell, tmp_path, plan_json(broker(), check_nested_read()))
+    assert proc.returncode == 0, proc.stderr
+
+
+def test_a_data_read_with_another_reason_is_still_refused(shell, tmp_path):
+    bad = check_nested_read(action_reason="read_because_dependency_pending")
+    proc = check(shell, tmp_path, plan_json(broker(), bad))
+    assert proc.returncode != 0
+    assert "action_reason" in proc.stderr, proc.stderr
+
+
+def test_a_failing_recheck_after_the_add_names_the_cleanup_and_restores_the_pin(shell, tmp_path):
+    newest = "$global:enabledCalls++; if ($global:enabledCalls -eq 1) { '13' } else { throw 'gcloud timed out' }"
+    call = toctou_call(newest).replace("3>$null", "-WarningVariable wv 3>$null")
+    got = orchestrate(shell, tmp_path, call, pin=13)
+    warning = " ".join(got["warn"]) + " " + (got["err"] or "")
+    assert "gcloud timed out" in warning
+    assert "gcloud secrets versions disable 15" in warning
+    assert "gcloud secrets versions destroy 15" in warning
+    assert "never 13" in warning or "never version 13" in warning
+    assert "'worker_registry_version=13'" in got["pin"]
+    assert "plan" not in got["calls"]
+
+
+def served_with_traffic(traffic):
+    doc = json.loads(served_json(13))
+    doc["status"]["traffic"] = traffic
+    return json.dumps(doc)
+
+
+def test_traffic_pinned_to_an_older_revision_is_refused(shell, tmp_path):
+    old = [
+        {
+            "type": "TRAFFIC_TARGET_ALLOCATION_TYPE_REVISION",
+            "revision": "fleet-broker-00006",
+            "percent": 100,
+        }
+    ]
+    proc = served_check(shell, tmp_path, served_with_traffic(old))
+    assert proc.returncode != 0
+    assert "traffic" in proc.stderr, proc.stderr
+
+
+def test_traffic_split_is_refused(shell, tmp_path):
+    split = [
+        {"latestRevision": True, "percent": 50},
+        {"revision": "fleet-broker-00006", "percent": 50},
+    ]
+    proc = served_check(shell, tmp_path, served_with_traffic(split))
+    assert proc.returncode != 0 and "traffic" in proc.stderr, proc.stderr
+
+
+@pytest.mark.parametrize(
+    "traffic",
+    [
+        [{"latestRevision": True, "percent": 100}],
+        [{"revision": "fleet-broker-00007", "percent": 100}],
+    ],
+)
+def test_traffic_on_the_latest_revision_is_accepted(shell, tmp_path, traffic):
+    proc = served_check(shell, tmp_path, served_with_traffic(traffic))
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout.strip() == "13"
+
+
+def test_runbook_says_the_destroy_advice_does_not_apply_to_the_urgent_revoke():
+    runbook = (ROOT / "docs" / "runbook.md").read_text(encoding="utf-8")
+    section = runbook.split("Urgent revoke while the kill switch", 1)[1].split(
+        "- The next run refuses", 1
+    )[0]
+    assert "does not apply" in section and "keep N+1" in section.replace(
+        "keep version N+1", "keep N+1"
+    )
