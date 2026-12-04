@@ -126,8 +126,11 @@
       const line = q.byKey.get(e.key), who = line.speaker || e.key;
       // before the box the cue already played ahead of the description, so the box's opening has none
       const cue = e.entry && sw.cue_sound !== "off" && sw.description_placement !== "before the box";
-      const name = !(sw.name_once_per_scene && q.named.has(who));
+      // mod #1408: a voiced scene names each speaker the first time they talk; an unvoiced scene names the speaker
+      // only when it changes (q.named.last; a box closing is not a change); the switch names every box
+      const name = sw.voiced_name_every_box || (line.voiced === false ? who !== q.named.last : !q.named.has(who));
       q.named.add(who);
+      q.named.last = who;
       if (cue && sw.cue_order === "before the name") q.say("", "cue", e.key);
       if (name) q.say(readingText(line), "reading", e.key);
       if (cue && sw.cue_order === "after the name") q.say("", "cue", e.key);

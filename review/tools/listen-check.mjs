@@ -252,6 +252,22 @@ try {
         JSON.stringify(rec));
   await b.js("window.__stubCps = 15");
 
+  // mod #1408: a voiced scene names each speaker once (Ilse, Bram, Ilse again); the switch names every box
+  await playFrom(1.5);
+  await b.until(clipIs(17.3), 15000);
+  s = await said();
+  check("[names] by default a voiced scene says Ilse once and Bram once",
+        s.filter(x => x.text === "Ilse").length === 1 && s.filter(x => x.text === "Bram").length === 1,
+        JSON.stringify(s.map(x => x.text)));
+  await setSwitch("voiced_name_every_box", true);
+  await playFrom(1.5);
+  await b.until(clipIs(17.3), 15000);
+  s = await said();
+  check("[names] with 'name at every box' Ilse is said again at her second line",
+        s.filter(x => x.text === "Ilse").length === 2, JSON.stringify(s.map(x => x.text)));
+  await setSwitch("voiced_name_every_box", false);
+  await b.js(`${V}.pause(); 0`);
+
   // a gamepad: R3 reads, A moves on
   await pauseAt(3.0);
   await b.js("window.__pad = { index: 0, buttons: Array.from({ length: 17 }, (_, i) => ({ pressed: i === 11 })) }; 0");
@@ -313,6 +329,7 @@ try {
 
   // as recorded, the video holds at the next line's start until the description ends
   await b.js("document.getElementById('pace-recorded').click()");
+  await pauseAt(0); // a seek before the first box forgets who was named (Bram was named in the pass above)
   await playFrom(8.0);
   const heldRec = await b.until(`${V}.paused && ${speakingNow(brief4)}`, 5000);
   const tRec = await b.js(`${V}.currentTime`);
@@ -668,7 +685,6 @@ try {
   check("[off grid] A before the first box jumps to line 16's clip start minus 0.3 s (2.7 s)",
         offJump >= 2.69 && offJump < 2.8, offJump);
   // a seek before the first box (clip 3.0) forgets who was named; a seek after it does not
-  await setSwitch("name_once_per_scene", true);
   await playFrom(2.0);
   await b.until(clipIs(3.3), 5000);
   await playFrom(2.9);
@@ -684,7 +700,6 @@ try {
   check("[off grid] a seek to 12.5 s, after the first box, does not say a name twice", !s.some(x => x.text === "Ilse"),
         JSON.stringify(s));
   await b.js(`${V}.pause(); 0`);
-  await setSwitch("name_once_per_scene", false);
   // the panel's rows, on a draft started for this check: the demo has no shots for d1-s008, so a shot list (one shot
   // on each line) is written for it; both are taken away after it
   const offDir = join(tmpdir(), "fleet-review-listen-check", "d1-s008"), zero64 = "0".repeat(64);

@@ -1,8 +1,8 @@
 {
   "checked": "2026-12-03, with the Metaphor session",
   "entries": {
-    "voiced_name_every_box": {"value": true, "decided": true, "source": "mod ADR 0031 (line reading); by ear, 2026-12-03", "label": "A voiced line says the speaker's name when its box opens, on every box"},
-    "name_once_per_scene": {"value": false, "decided": false, "source": "mod issue #1408", "label": "Say a speaker's name once per scene"},
+    "voiced_name_every_box": {"value": false, "decided": false, "source": "mod ADR 0031 (line reading); by ear, 2026-12-03; superseded as the default by mod#1408, kept for comparison", "label": "Name the speaker at every box"},
+    "name_once_per_scene": {"value": true, "decided": true, "source": "maintainer, 2026-12-04 (#123): follow mod#1408", "label": "Voiced scene: name each speaker the first time they talk; unvoiced scene: name the speaker only when it changes"},
     "unvoiced_reads_speaker_and_line": {"value": true, "decided": true, "source": "mod ADR 0031 (line reading)", "label": "An unvoiced line says the speaker and the full line"},
     "f_reads_description_in_effect": {"value": true, "decided": true, "source": "mod ADR 0031", "label": "F (R3) reads the description in effect at the open box"},
     "f_second_press_repeats": {"value": true, "decided": true, "source": "mod ADR 0031", "label": "A second F press repeats it"},

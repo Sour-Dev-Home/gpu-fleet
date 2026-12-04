@@ -350,7 +350,7 @@ test("settingsText lists every open choice and marks the changed ones", () => {
   assert.ok(t.includes("f_first_text = brief;"), t);
   assert.ok(t.includes("summary_mode = interrupt (default queue)"), t);
   assert.ok(t.includes("Pacing: wait at boxes."), t);
-  assert.ok(!t.includes("voiced_name_every_box"), "decided values are not switches");
+  assert.ok(!t.includes("name_once_per_scene"), "decided values are not switches");
 });
 
 test("rateOf: characters over seconds; null with no samples", () => {
@@ -368,7 +368,7 @@ test("speechOf: a box opening, a close, the summary and gap text, through the qu
     cut: list => calls.push(`cut ${list.join(",")}`),
   });
   const open = { at: 2, kind: "open", key: "demo_002:3", entry: true };
-  const once = q({ ...SW, cue_order: "after the name", name_once_per_scene: true, description_placement: "reading pause" });
+  const once = q({ ...SW, cue_order: "after the name", description_placement: "reading pause" });
   assert.equal(LP.speechOf(open, once), true);
   assert.equal(LP.speechOf({ ...open, key: "demo_002:5", entry: false }, once), true); // Ilse again: no name
   assert.equal(LP.speechOf({ at: 9, kind: "close", key: "demo_002:3" },
@@ -380,4 +380,26 @@ test("speechOf: a box opening, a close, the summary and gap text, through the qu
     "say reading demo_002:3 Ilse", "say cue demo_002:3 ", "cut reading,description,summary",
     "cut reading,description,summary,gap,cue", "say summary summary Summary.", "say gap demo_001:2 The wheel stops.",
   ]);
+});
+
+// mod #1408 (maintainer, 2026-12-04): voiced scene, each speaker named the first time they talk; unvoiced scene, named
+// only when the speaker changes; the box closing between lines is not a speaker change
+test("speaker names: voiced once per speaker per scene, unvoiced on a change, every box on request", () => {
+  const run = (who, voiced, over = {}) => {
+    const lines = who.map((s, i) => ({ event: "e", order: i + 1, t: i * 5, end: i * 5 + 3, speaker: s, voiced }));
+    const named = new Set(), said = [];
+    const q = {
+      sw: { ...SW_DEFAULT, ...over }, entries: ENTRIES, named, byKey: new Map(lines.map(l => [LP.keyOf(l), l])),
+      say: (text, source) => { if (source === "reading") said.push(text); }, cut: () => {},
+    };
+    for (const l of lines) {
+      LP.speechOf({ at: l.t, kind: "open", key: LP.keyOf(l) }, q);
+      LP.speechOf({ at: l.end, kind: "close", key: LP.keyOf(l) }, q); // a close is not a speaker change
+    }
+    return said;
+  };
+  assert.deepStrictEqual(run(["A", "B", "A"], true), ["A", "B"]);
+  assert.deepStrictEqual(run(["A", "A", "B", "A"], false), ["A", "B", "A"]);
+  assert.deepStrictEqual(run(["A", "B", "A"], true, { voiced_name_every_box: true }), ["A", "B", "A"]);
+  assert.deepStrictEqual(run(["A", "A", "B", "A"], false, { voiced_name_every_box: true }), ["A", "A", "B", "A"]);
 });

@@ -24,6 +24,12 @@ Plan: `docs/superpowers/plans/2026-12-03-listening-room.md`.
    ask, so a description that matters is missed by a player who never presses F; in return nothing is spoken over a
    voice or holds a press, and the mod needs no new hook.
 3. **No names.json, no names:** the room reads nothing for a line with no speaker (it said "line N"); the cue stays.
+3a. **Speaker names follow the mod (mod#1408; maintainer, 2026-12-04, #123).** In a voiced scene the room names each
+   speaker the first time they talk in the scene and never again; in an unvoiced scene it names the speaker only when
+   the speaker changes. A box closing between lines is not a speaker change. `name_once_per_scene` is now the decided
+   rule; "name at every box" (`voiced_name_every_box`, earlier decided) is an undecided switch kept for comparison.
+   Trade-off: a listener who joins mid-scene (a seek past the first box) misses a name they would have heard at
+   every box; the room forgets the names on a seek back before the first box, as before.
 4. **Unverified:** holding A depends on the mod's PressWait hook (mod issue #1413). The room page says so.
 Trade-offs: before the box matches what the maintainer heard as natural (no description starting inside an open box),
 but it needs the mod to hold a press, which may not be possible; the room cannot prove it. Reading pause needs no hold

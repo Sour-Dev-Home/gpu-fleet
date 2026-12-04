@@ -332,7 +332,7 @@ async function listenRoom() {
       // back off 1 ms so an event exactly at the new time still fires; enough, as events lead by 0.3 s and a tick is
       // ~16 ms, so no event sits within 1 ms of a time that another event or tick already passed
       last = now - RESYNC_BACKOFF;
-      if (now < firstOpen) named.clear();
+      if (now < firstOpen) { named.clear(); named.last = null; }
       // a description ahead of the new position plays again (0.05 s of slack: A's own jump back lands on its event)
       for (const ev of events) if (ev.kind === "describe" && ev.at > now + 0.05) described.delete(ev.key);
       if (now < 0.2) described.clear();

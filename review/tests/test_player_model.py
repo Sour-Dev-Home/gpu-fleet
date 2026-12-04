@@ -19,8 +19,8 @@ def test_every_entry_cites_a_source_and_every_switch_has_a_default():
 
 
 SPEC = {  # (value, decided), as checked with the Metaphor session on 2026-12-03
-    "voiced_name_every_box": (True, True),
-    "name_once_per_scene": (False, False),
+    "voiced_name_every_box": (False, False),
+    "name_once_per_scene": (True, True),
     "unvoiced_reads_speaker_and_line": (True, True),
     "f_reads_description_in_effect": (True, True),
     "f_second_press_repeats": (True, True),
