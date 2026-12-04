@@ -1,6 +1,6 @@
 # 0062. Keep AWS: upgrade to the paid plan in early January 2027, with a $5 budget alarm
 
-**Status:** Proposed (maintainer chose option a on 2026-12-04, Q14; awaiting approval of this text)
+**Status:** Accepted (maintainer chose option a on 2026-12-04, Q14; approved this text on 2026-12-04, PR #119)
 **Date:** 2026-12-04
 
 ## Context
