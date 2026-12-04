@@ -60,6 +60,7 @@ updated to point to it.
 | [0052](0052-chapter-to-pass1-shots-enqueue-results.md) | From confirmed borders to local pass 1 results: `fleet-segment shots` (1-based shots, manifest), `fleet-enqueue --manifest`, `fleet-results fetch` | Accepted |
 | [0053](0053-pass2-scene-summary-and-line-descriptions.md) | Pass 2: a scene summary and per-line descriptions joined by code, one local model call per scene, maintainer-confirmed names, `scene-card.json` for the mod | Accepted |
 | [0054](0054-listening-room.md) | A listening room in fleet-review: a scene's recording plus the mod's speech, simulated from a cited player model; pacing modes, overlap strip, hand drafts, a measured speech rate | Accepted |
+| [0055](0055-pass2-rules-shared-with-the-listening-room.md) | Pass 2's rules in fleet-review first (Python and the JS join), pinned by shared golden files; the contract pass 2 finds (config keys, golden shapes, `occurrence`, `names.json`, `based_on`); the room's readings of the specs | Proposed |
 | [0056](0056-review-chapter-proxy.md) | fleet-review cuts scene previews from a per-chapter 540p proxy by stream copy (0.06 s), built in the background at `serve` start; amends 0046 | Accepted |
 | [0059](0059-pc-worker-at-logon.md) | The PC worker starts at logon: a per-user Scheduled Task (interactive token, no admin, no stored password), no idle exit, the vault password typed in the window if the vault is locked | Accepted |
 

@@ -686,3 +686,22 @@ fleet-review now cuts previews from a per-chapter 540p proxy (ADR 0056, Proposed
 - Preview cuts, 30 s of 1080p60: 4.1 s re-encoded at 1080p, 2.0 s at 540p, 2.2 s on the GPU (decode-bound), 0.06 s
   as a stream copy from the 540p proxy; the proxy builds at about 17x real time (about 190 KB per second of video).
 - Cost: $0.
+
+## Review app: the listening room (2026-12-03)
+
+ADRs 0054 and 0055. A page per scene that plays the recording and speaks what the mod would say, when it would say
+it, from a cited player model; an overlap strip; an entries panel for hand drafts and pass 2's text; a T slider that
+re-runs pass 2's join in the browser; a measured speech rate.
+
+**Learned:**
+- Two implementations of one rule stay in step only when both are tested against the same data: the golden files
+  are the contract, not either implementation.
+- A simulated speech queue (one utterance at a time, cut by source) is enough to reason about overlaps before a
+  voice is involved; the stubbed speech API made the timing rules testable in a browser.
+- The recording has no box close times, so the room states its estimate on the page rather than hiding it.
+
+**Numbers:**
+- Tests in `review/`: 289 passed; Node rule tests: 27; the listen check: 75 checks in 71 s; mutants caught: 25 of
+  27 (3 of them only after a test was strengthened; the 2 survivors were a weak mutant and an equivalent one).
+- Measured speech rate with the maintainer's voice: not measured yet.
+- Cost: $0.
