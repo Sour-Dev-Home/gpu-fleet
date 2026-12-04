@@ -40,22 +40,42 @@ edge": allow about 90 seconds more (ADR 0024). After the restore the edge answer
 **When.** A token leaked, a worker is retired, or a volunteer leaves.
 
 **Steps.** Registry procedure: [secrets.md](secrets.md) "Named worker tokens" and the GCP README "Revoke one token".
-1. Delete the worker's entry from the registry JSON (`FLEET_WORKER_TOKENS` in the vault). To replace the device's
-   token in the same step, make the new one first (`scripts/new-worker-token.ps1`) and add its entry: one version,
-   one roll, and the device is never without a valid token for its next run.
-2. Add the new registry as a version of the secret `fleet-worker-tokens`, using the same Python command as step 4 of the
-   GCP README (the value reaches `gcloud` through stdin, never the command line).
-3. Serve the new version ([ADR 0045](adr/0045-pin-the-worker-registry-version.md)): set `worker_registry_version`
-   in `scripts/tf-fleet.ps1` to its number (`gcloud secrets versions list fleet-worker-tokens
-   --filter="state:ENABLED" --sort-by="~createTime" --limit 1 --format="value(name)"`), then
-   `scripts/tf-fleet.ps1 plan "-out=tfplan"`. The only change should be the registry's `version` on `fleet-broker`.
-   Have it reviewed (infra-reviewer), `scripts/tf-fleet.ps1 apply tfplan`, and ship the one-line pin change as a PR.
-   Urgent (a leaked token): plan with `-var worker_registry_version=<n>` before the PR exists (a later `-var` wins),
-   apply, then do step 4 at once: until the pin's PR merges, a plan from `main` still names the old version, and only
-   a disabled old version keeps that plan from trusting the leaked token again. Merge the pin's PR before any other
-   plan.
+0. Once, after the ADR 0058 change merges and BEFORE the first `registry.ps1` run: apply the `job.tf`
+   `deletion_protection = true` change with a normal `./scripts/tf-fleet.ps1 plan "-out=tfplan"` (review it) and
+   `./scripts/tf-fleet.ps1 apply tfplan`. Until then the live job lacks the protection, the plan shows `fleet-job (update)`,
+   and `registry.ps1` refuses with "touches more than the registry version: fleet-job (update)".
+1. To replace the device's token in the same step, make the new one first (`scripts/new-worker-token.ps1 -Name <new>
+   -Clearance ...`): one version, one roll, and the device is never without a valid token for its next run.
+2. `./scripts/registry.ps1 remove <name>[,<name>...]` (a new token is a separate `add` run, so revoke first
+   when it is urgent). It reads the registry the broker serves (the version pinned in `scripts/tf-fleet.ps1`, never the
+   vault's `FLEET_WORKER_TOKENS` copy, which is no longer read and may be stale), prints the changes and asks to
+   confirm, adds the new version through stdin, moves the pin, reads the live image digests and plans
+   ([ADR 0058](adr/0058-registry-script.md), [ADR 0045](adr/0045-pin-the-worker-registry-version.md)). It refuses
+   unless the plan's only change is the registry version on `fleet-broker`, and prints "plan OK". It never applies and
+   never commits.
+3. Have the plan reviewed (infra-reviewer), `./scripts/tf-fleet.ps1 apply tfplan`, and ship the one-line pin change as
+   a PR. Urgent (a leaked token): apply at once, then do step 4 at once: until the pin's PR merges, a plan from `main`
+   still names the old version, and only a disabled old version keeps that plan from trusting the leaked token again.
+   Merge the pin's PR before any other plan.
 4. Disable then destroy the old secret versions, never the pinned one (a pin set back to an old version would trust
    the revoked token again), and `Remove-Secret -Vault fleet -Name FLEET_WORKER_TOKEN_<NAME>`.
+
+**If a run is refused or interrupted.** `registry.ps1` adds version N+1 before it plans, so a stop leaves N+1 unserved.
+- Refused (it printed "Refused"): the pin is already back at N and `tfplan` is deleted. Read why, then
+  `gcloud secrets versions disable N+1 --secret=fleet-worker-tokens` and `gcloud secrets versions destroy N+1
+  --secret=fleet-worker-tokens`. If `git diff scripts/tf-fleet.ps1` still shows a changed pin: `git checkout -- scripts/tf-fleet.ps1`.
+- Killed or window closed mid-run: the pin may be left at N+1 (unserved) and a half-written `tfplan` may exist. Run
+  `git checkout -- scripts/tf-fleet.ps1`, delete `infra/gcp/fleet/tfplan`, then disable and destroy N+1 as above, never N.
+  If you do not remember which version is N+1, the broker's served one is N: `gcloud run services describe
+  fleet-broker --region <region> --format=json` (`us-central1` unless `region` was changed) (the `FLEET_WORKER_TOKENS` secretKeyRef key).
+- Urgent revoke while the kill switch has fired (the broker's public invoker, `allUsers`, was removed): a plan from
+  `registry.ps1` would re-add it, so it refuses ("touches more than the registry version"). Keep version N+1, set the
+  pin to N+1 by hand, and plan only the broker: `./scripts/tf-fleet.ps1 plan "-out=tfplan"
+  "-target=google_cloud_run_v2_service.broker[0]"`. A targeted plan leaves the invoker binding out; check that its only
+  change is the `FLEET_WORKER_TOKENS` version, apply `tfplan`, and restore the edge only when the incident is over.
+  The refusal warning's advice to disable and destroy N+1 does not apply here: keep N+1, it is the version you serve.
+- The next run refuses on its own while N+1 is enabled ("newest enabled version is N+1") or the pin and the served
+  version differ; that is the cue to do the steps above, not to force it.
 If the leaked token's clearance included footage, also check the broker logs and the bucket for what it leased.
 
 **Expected.** Within seconds of the new revision serving, requests with the old token get `401 bad or missing worker
@@ -78,7 +98,11 @@ notebook's own reaction to a 401.
 1. The broker must run the ADR 0044 image or later: an older one refuses a registry with `max_leases` and stops.
 2. Make the invite: `./scripts/new-invite.ps1 -Name <name> -BrokerUrl <broker URL> -OutFile ./<name>.fleetinvite`.
    It prints the registry entry with `"max_leases": 1`; the token is in the vault as `FLEET_WORKER_TOKEN_<NAME>`.
-3. Add the entry to the registry JSON and roll: steps 2-3 of "Revoking a worker token" (several invites per roll).
+3. Add the entry and roll: `./scripts/registry.ps1 add <name>[,<name>...] -Clearance open -MaxLeases 1`, then steps 3-4 of
+   "Revoking a worker token" (apply the reviewed plan, ship the pin; several invites per roll). The tool reads the
+   token from the vault in memory; the entry printed by `new-invite.ps1` is not pasted anywhere.
+   **If a run is refused or interrupted**, follow that subsection under "Revoking a worker token": restore the pin,
+   delete `tfplan`, then disable and destroy the unserved version N+1 (killed windows included).
 4. Once per worker release, build the installer: `./scripts/build-installer.ps1 -Version <x.y.z> -BrokerUrl <broker
    URL> -ResultsHost <bucket>.s3.amazonaws.com` (needs `gh auth login`); it prints the zip's SHA-256. The
    `-BrokerUrl` must be the same text as the invite's: the installer refuses an invite whose URL differs.
@@ -305,6 +329,12 @@ working tree, runs `terraform state push`, and deletes the temp file. Bytes are 
 ## Reading live image digests before an apply
 
 **When.** Before any apply that is not about an image, so the plan does not roll an image back by accident.
+
+**Automatic since Q16 (ADR 0058).** `./scripts/tf-fleet.ps1 plan ...` reads the three live digests itself
+(`scripts/live-images.ps1`) and refuses to plan if any cannot be read or is empty. Set `TF_VAR_broker_image`,
+`TF_VAR_killswitch_image` or `TF_VAR_job_image` (or pass `-var <name>_image=...`) only when you mean to change that image:
+a variable you set is kept and not read. `apply tfplan` applies the saved plan and reads nothing. The manual reads below
+remain for a plain `terraform` outside the wrapper.
 
 **Steps.** Read the digest from the running service, never from a file you saved earlier:
 
