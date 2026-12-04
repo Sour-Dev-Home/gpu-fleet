@@ -21,9 +21,9 @@ and no AWS login, vault password, bucket name or command line.
 |---|---|
 | Broker | Two admin-only routes: `POST /inputs/upload-urls`, `POST /results/download-urls` (section 3) |
 | AWS IAM | The broker role gains `s3:PutObject` on `inputs/open/*` and `inputs/footage/*` (section 4) |
-| `fleet-enqueue` | `--via-broker`: uploads through broker-signed PUT URLs instead of the caller's AWS login |
-| `fleet-results fetch` | `--via-broker`: job states and signed GET URLs from the broker instead of the caller's S3 reads |
-| fleet-review | A per-job-type step runner, the **Run pass 1** panel on the scene page, a pass 1 dot per scene in the chapter view (section 5) |
+| `fleet-enqueue` | `--via-broker`: uploads through broker-signed PUT URLs instead of the caller's AWS login; reads the generic manifest (section 5) |
+| `fleet-results fetch` | `--via-broker`: job states and signed GET URLs from the broker instead of the caller's S3 reads; writes the generic result layout |
+| fleet-review | The job-type contract and a step runner over it, one panel rendered from the step table, a dot per scene and job type in the chapter view; pass 1 is the first adapter (section 5) |
 | Secrets | fleet-review reads `fleet-admin-token` from Google Secret Manager for each run (section 6) |
 
 The CLIs keep their current modes; `--via-broker` is added beside them. Every runner step is a subprocess of a CLI
@@ -62,18 +62,33 @@ What this widens: anyone holding the admin token can now place objects under `in
 admin token can already create jobs and cancel them; an input is inert until a job names its hash, and its key is
 its own hash, so it cannot overwrite another input.
 
-## 5. fleet-review: the runner and the panel
+## 5. The job-type contract, the runner and the panel
 
-**Runner (job-type neutral).** `review/src/fleet_review/runner.py` runs a list of steps per job type. A step is a
-name and a command built from the scene and `runner.json`; it runs as a subprocess, its exit code decides, and its
-last output lines are kept for the panel (no game text: the CLIs print counts and ids). Job types are entries in one
-table:
+**The contract.** A job type supplies only what is specific to it; everything else is shared and written once.
 
-```
-pass1:  prepare = fleet-segment shots --scene S   → enqueue --via-broker → wait → fetch --via-broker
-```
+| A job type provides | Shared, written once |
+|---|---|
+| `name`, `model`, `prompt_version`, `data_class` (in `runner.json`) | enqueue (upload, `POST /jobs`, the record) |
+| a **prepare** command: scope (a scene) in, a manifest out | wait (job states, dead-job requeue) |
+| its file names: manifest, record, result folder (defaults below) | fetch (states, signed GETs, result checks, the layout) |
+| a worker runner for its prompt versions (worker package) | the panel, the chapter-view dots, the queue reason "not run" |
 
-Only pass 1 is wired now. A later job type adds a prepare step and an entry (section 8).
+- **Generic manifest** (`<scope>/<type>.manifest.tsv`): required columns `id file sha256`, in any order; other columns
+  belong to the job type and transport ignores them. `id` is unique in the file and safe as a file name.
+- **Record** (`<scope>/<type>-jobs.json`): job id, result key and data class per manifest `id`, merged by job id.
+- **Results** (`<scope>/<type>/<id>.json`); only files for the current manifest's ids stay (today's pass 1 rule).
+- **Pass 1 is the first adapter** and keeps its existing names, so no data or test moves: manifest `manifest.tsv`
+  (its `id` is `<shot>-<piece>`, derived from the existing columns), record `pass1-jobs.json`, results
+  `pass1/<shot>-<piece>.json`. `fleet-enqueue --manifest` and `fleet-results fetch` learn the generic form; the pass 1
+  form becomes a named preset of it.
+- **Adding a job type touches three places:** a prepare command, a worker runner, and one `runner.json` entry. No
+  change to the broker, enqueue, fetch, the panel or the chapter view.
+
+**Runner.** `review/src/fleet_review/runner.py` runs a job type's steps for a scope. A step is a name and a command
+built from the scope and the type's entry; it runs as a subprocess, its exit code decides, and its last output lines
+are kept for the panel (no game text: the CLIs print counts and ids). Steps per type:
+`prepare → enqueue --via-broker → wait → fetch --via-broker`. Only pass 1 (`prepare = fleet-segment shots --scene S`)
+is wired now.
 
 - **One run per scene**: a second press, or a second tab, gets "already running". Runs live in the server process;
   after a restart, press Run again (every step is rerun-safe: shots reuse clips, enqueue merges by job id, fetch
@@ -81,11 +96,13 @@ Only pass 1 is wired now. A later job type adds a prepare step and an entry (sec
 - **A failed step stops the run** and shows its message; the steps after it stay grey.
 - **Wait** polls `POST /results/download-urls` with `sign: false` every 15 s for the scene's job ids (from
   `pass1-jobs.json`), until every job is done or dead. 43 jobs is one call per poll.
-- **`<data>/review/runner.json`**: `{"pass1": {"model": "qwen3-vl:8b-instruct", "prompt_version": "pass1-v2",
-  "data_class": "footage"}, "broker_url": "..."}`. Missing file: those defaults, and the broker URL from
-  `FLEET_BROKER_URL`. Unknown keys: a clear error.
+- **`<data>/review/runner.json`**: `{"broker_url": "...", "types": {"pass1": {"model": "qwen3-vl:8b-instruct",
+  "prompt_version": "pass1-v2", "data_class": "footage"}}}`. Missing file: those defaults, and the broker URL from
+  `FLEET_BROKER_URL`. Unknown keys: a clear error. The prepare command and file names are code, not config: a job
+  type is registered in `runner.py`'s table, so `runner.json` cannot name an arbitrary program to run.
 
-**Panel** (scene page, under the border review; only for confirmed scenes):
+**Panel**, rendered from the type's step table (one component for every job type; scene page, under the border
+review; only for confirmed scenes). Pass 1 as an example:
 
 ```
 Pass 1   [ Run pass 1 ]   qwen3-vl:8b-instruct · pass1-v2
@@ -101,7 +118,7 @@ Pass 1   [ Run pass 1 ]   qwen3-vl:8b-instruct · pass1-v2
 - On success: "43 of 43 fetched" and a link to the results.
 - The page polls fleet-review's own `GET /api/run/{scene}` (no token in the browser); POSTs carry the page's
   existing session token.
-- **Chapter view:** a pass 1 dot per scene: none, running, done, failed.
+- **Chapter view:** a dot per scene and job type: none, running, done, failed.
 
 ## 6. The admin token
 
@@ -127,31 +144,25 @@ and the per-scene lock.
 | Broker routes | worker and viewer tokens 403; 101 items 400; bad hash or size 400; unknown data class 400; PUT signed with length, checksum and if-none-match (stub S3 client, as `/upload-url`'s tests); a URL only for done jobs; `sign: false` gives none; unknown id → `unknown` |
 | `fleet-enqueue --via-broker` | URLs requested per chunk just before upload; 412 counts as already there; checksum error stops and records nothing; `pass1-jobs.json` identical to the S3 path's |
 | `fleet-results fetch --via-broker` | the existing fetch tests run against both paths; pending from state, not from a 403 |
-| Runner | order; a failure stops the rest; one run per scene; gcloud failure messages; a planted marker token appears in no log, page, API answer or file |
+| Contract | a manifest missing `id`, `file` or `sha256`, or with a repeated or unsafe `id`: a clear error; extra columns ignored; the pass 1 preset reads today's `manifest.tsv` and writes today's names byte-for-byte (existing tests unchanged); a test-only second job type with its own names runs through enqueue, wait, fetch and the panel with no type-specific code |
+| Runner | order; a failure stops the rest; one run per scene and type; gcloud failure messages; a planted marker token appears in no log, page, API answer or file |
 | Live | after the IAM apply: ch1-s007 end to end on the real broker and the laptop worker |
 
-## 8. Other job types (Blender rendering as the worked example)
+## 8. Extensibility check
 
-The fleet already separates **transport** (broker, S3, leases, claimability) from **work** (a runner in the worker
-that declares the prompt versions it implements). A new job type touches four places, none of them the broker:
+The design is judged by how many places a new job type touches. With the contract (section 5): a prepare command, a
+worker runner, and one `runner.json` entry. Every layer below is already type-neutral:
 
-| Piece | Pass 1 today | Blender render |
-|---|---|---|
-| Input | one clip, `inputs/<class>/<sha256>` | the `.blend` file (packed textures), plus a small JSON naming the frame; or one input per frame range |
-| Job's `model` / `prompt_version` | `qwen3-vl:8b-instruct` / `pass1-v2` | `blender-4.2` / `render-v1` (the version of the render settings) |
-| Worker runner | Ollama call → JSON | `blender -b file.blend -f N` → PNG bytes |
-| Who can take it | footage: the maintainer's machines | `open` if the scene is the maintainer's own work: volunteers with a GPU too |
-| Result | JSON, KBs | a PNG per frame: 1080p ≈ 2–6 MB, under the 10 MB result cap; 4K needs one job per tile or a raised cap |
-| fleet-review prepare step | cut shots | pack the `.blend`, write one job row per frame |
+| Layer | Why a new type needs no change there |
+|---|---|
+| Broker and its two new routes | a job is (input hash, model, prompt version, data class); nothing names shots or scenes |
+| Routing | claimability (ADR 0026) matches a job to workers declaring its model and prompt version |
+| Storage | inputs and results are content-addressed: dedup and safe retries for every type |
+| Worker | runners register by the prompt versions they implement (`loop.py`); the loop does not change |
+| fleet-review | enqueue, wait, fetch, the panel and the chapter dots run from the contract |
 
-- **Claimability** (ADR 0026) already routes it: a worker declares `models: [blender-4.2]`, `capabilities:
-  [render-v1]` and only such workers lease render jobs; `fleet.jobs.unclaimable` alerts when none are polling.
-- **Content addressing still pays:** the same `.blend` for 240 frames is one upload; the result key (input hash +
-  model + version + frame) makes re-renders of unchanged frames free.
-- **Napkin math:** a 240-frame 1080p shot at ~30 s/frame on one GPU is 2 h; on 4 workers 30 min. Results ≈ 240 × 4 MB
-  ≈ 1 GB per shot: S3 storage about $0.02/month, downloads to the PC fit AWS's 100 GB a month of free data transfer out.
-- **What it would need that pass 1 does not:** a Blender worker image (Docker, GPU), a result cap or tiling decision
-  for large frames, and an ADR for the new job type. Not built in this spec.
+Limits a future type may meet, each its own decision when it comes: the 10 MB result cap (large binary outputs) and
+the 200 MB input cap. No other job type is planned; pass 2's entry follows Task 8 of its own plan.
 
 ## 9. Making the whole fleet easy to drive (direction, not built here)
 
@@ -169,5 +180,5 @@ fleet-review is the **cockpit** (it acts, on this PC, with the maintainer's logi
 
 ## 10. Out of scope
 
-Run all confirmed; pass 2's runner entry (after Task 8 and ADR 0068); Blender; notifications; the launcher;
+Run all confirmed; pass 2's runner entry (after Task 8 and ADR 0068); any other job type; notifications; the launcher;
 starting workers from fleet-review (ADR 0063: the PC worker stays off unless asked).

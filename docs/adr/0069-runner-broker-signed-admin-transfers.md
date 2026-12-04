@@ -20,12 +20,17 @@ Secret Manager (`fleet-admin-token`, read by Cloud Run).
 - **`--via-broker`** on `fleet-enqueue` and `fleet-results fetch`; the AWS-login modes stay.
 - **fleet-review reads the admin token from Secret Manager per run** with the maintainer's gcloud login and passes it
   only to the child process. It is never logged, written or sent to the browser.
-- **A runner of steps per job type** in fleet-review, each step a subprocess of an existing CLI; only pass 1 is
-  wired. Progress comes from the admin route, so the admin token never gains the viewer role (0057's wall).
+- **A job-type contract**: a type supplies its model, prompt version, data class, a prepare command (scope in,
+  manifest out) and its file names; enqueue, wait, fetch, the panel and the chapter-view dots are shared. The
+  generic manifest needs only `id file sha256`; pass 1 is the first adapter and keeps `manifest.tsv`,
+  `pass1-jobs.json` and `pass1/<shot>-<piece>.json`. Job types are registered in code, not config, so
+  `runner.json` cannot name a program to run.
+- **A runner** runs a type's steps as subprocesses of the CLIs; only pass 1 is wired. Progress comes from the admin
+  route, so the admin token never gains the viewer role (0057's wall).
 
 ## Consequences
 - The PC needs only a gcloud login; no AWS login, vault password or bucket name to send footage to pass 1.
-- A new job type (pass 2, rendering) reuses the routes and adds a prepare step and a worker runner.
+- A new job type touches three places: a prepare command, a worker runner, one `runner.json` entry.
 - Holding the admin token now also allows placing objects under `inputs/`. They are inert until a job names them
   and keyed by their own hash, so they cannot replace another input; `inputs/footage/` still expires in 14 days.
 
@@ -37,7 +42,8 @@ Secret Manager (`fleet-admin-token`, read by Cloud Run).
 | Admin token read live from Secret Manager | The local vault copy | Each run needs a valid gcloud login and network to Google | gcloud logins prove more annoying than the vault password |
 | Job state from the admin route | Give the admin token the viewer role for `/batches` | A second way to read progress | The two progress shapes drift |
 | Subprocesses of the existing CLIs | New in-process code paths | Process start-up per step (about a second) and parsing printed counts | A step needs live per-item progress |
-| One runner, only pass 1 wired | A pass-1-only panel | About an hour of generality now | Never: pass 2 is next |
+| A job-type contract with pass 1 as its first adapter | A pass-1-only panel, enqueue and fetch | About half a day of generality now, and a preset layer between pass 1's names and the generic ones | Never: pass 2 is next |
+| Job types registered in code | Job types fully in `runner.json` | A new type needs a code change and review | Never: config that names programs to run is a code-execution path |
 | Runs held in fleet-review's memory | A persisted run queue | A restart loses the live view (Run again resumes, every step is rerun-safe) | Run all confirmed lands |
 
 ## Alternatives considered
