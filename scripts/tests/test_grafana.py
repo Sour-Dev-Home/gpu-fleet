@@ -86,7 +86,8 @@ def test_panels_use_the_provisioned_datasources_and_unique_ids():
 
 
 def test_the_alerts_and_their_thresholds():
-    assert re.findall(r"^\s*- uid: (\S+)", ALERTS, flags=re.MULTILINE) == [
+    rules = ALERTS.split("contactPoints:")[0]
+    assert re.findall(r"^\s*- uid: (\S+)", rules, flags=re.MULTILINE) == [
         "fleet-dead-letters",
         "fleet-queue-stuck",
         "fleet-jobs-unclaimable",
@@ -96,12 +97,12 @@ def test_the_alerts_and_their_thresholds():
     # The age gauge reports 0 for an empty queue: missing data means the broker went quiet.
     stuck = ALERTS.split("uid: fleet-queue-stuck")[1]
     assert "noDataState: Alerting" in stuck.split("uid: fleet-jobs-unclaimable")[0]
-    # Unclaimable: any job (> 0), for ten minutes, read as max across broker instances. No data
+    # Unclaimable: any job (> 0), for fifteen minutes, read as max across broker instances. No data
     # means nothing is waiting, so it must not fire.
     unclaimable = ALERTS.split("uid: fleet-jobs-unclaimable")[1]
     assert "max by (model, prompt_version) (fleet_jobs_unclaimable)" in unclaimable
     assert re.search(r"params: \[0\]", unclaimable)
-    assert re.search(r"^\s*for: 10m$", unclaimable, flags=re.MULTILINE)
+    assert re.search(r"^\s*for: 15m", unclaimable, flags=re.MULTILINE)
     assert "noDataState: OK" in unclaimable
 
 

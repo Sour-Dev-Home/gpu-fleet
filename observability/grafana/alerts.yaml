@@ -1,5 +1,7 @@
 # Alerts on symptoms (ADR 0018), plus one on a cause that is common and cheap to see (ADR 0026). Loaded at startup by compose.obs.yaml.
-# No contact point yet: they show under Alerting -> Alert rules. Notifications come in phase 4.
+# Notifications (ADR 0061): the contact point and policy at the end of this file email ${FLEET_ALERT_EMAIL}, read from
+# the environment (compose.obs.yaml passes it through; never write the address here). Local Grafana has no SMTP server,
+# so this only sends where one is set; the Cloud stack's contact point is a console step (docs/runbook.md, Alerts).
 #
 # Gauges come from every broker instance that reported recently (a restarted broker leaves the old
 # series behind for ~5 minutes), so they're combined with max, never sum: they describe one queue.
@@ -99,10 +101,26 @@ groups:
               expression: A
               conditions:
                 - evaluator: { type: gt, params: [0] }
-        for: 10m
+        for: 15m # jobs unclaimed for 15 minutes (ADR 0061); the broker's 10 minute memory is absorbed
         noDataState: OK # no data: nothing is waiting (or the broker is silent, and the alert above says so)
         execErrState: Error
         labels: { severity: warning }
         annotations:
           summary: "{{ $values.A }} queued job(s) no worker has asked for"
           description: See the Unclaimable jobs panel for the model and prompt version; start a worker that runs them, or cancel the jobs.
+
+contactPoints:
+  - orgId: 1
+    name: fleet-email
+    receivers:
+      - uid: fleet-email
+        type: email
+        settings:
+          addresses: ${FLEET_ALERT_EMAIL}
+
+policies:
+  - orgId: 1
+    receiver: fleet-email
+    group_by: [alertname]
+    group_wait: 30s
+    repeat_interval: 4h

@@ -342,6 +342,28 @@ ADR 0041 recorded the lease start, or with times that do not add up) and says `t
 
 **Last drilled.** Unit tests and a synthetic sample only.
 
+## Alerts and who gets them
+
+All alerts email the maintainer (ADR 0061). Cloud alerts use `TF_VAR_alert_email`; Grafana uses `FLEET_ALERT_EMAIL`.
+
+| Alert | Where | What to do first |
+|---|---|---|
+| `/health` not answering 10 min | Cloud Monitoring | `gcloud run services describe fleet-broker`, then Cloud Run logs. A 403 is not this alert. |
+| 5xx rate above 0.1/s for 5 min | Cloud Monitoring | Cloud Run error logs, then Cloud SQL health |
+| Cloud SQL down / CPU above 80% for 15 min | Cloud Monitoring | Instance page in the console (maintenance, restart); what is polling hard |
+| 4xx flood, kill switch IAM change | Cloud Monitoring | The kill switch section above |
+| Queued jobs nobody has asked for (15 min), oldest queued over 10 min, dead letters | Grafana | "A stuck or dead job" below |
+
+**Kill switch vs outage.** Once the switch removes public access, `/health` answers Google's 403. The uptime check accepts
+403, so you get the 4xx and IAM-change emails and no outage email. An outage email means a timeout or 5xx.
+
+**One-time setup (console, not Terraform).** Grafana Cloud: Alerting, Contact points, add an Email contact point, then
+Notification policies, set it as the default. Reason: provisioning it by API needs an alerting-write token (ADR 0061).
+Local Grafana reads `FLEET_ALERT_EMAIL` and needs an SMTP server to send. Not covered: no worker heartbeat during a batch
+(the broker has no metric for it yet).
+
+**Last drilled.** Not yet: text tests and `terraform validate` only.
+
 ## A stuck or dead job
 
 **When.** The "Oldest queued job waiting over 10 minutes", "Queued jobs nobody has asked for" or "Dead letters" alert fires

@@ -14,6 +14,7 @@ services:
       # The image's start script turns on anonymous access as Admin; then any local process, or a
       # web page in your browser, could reach 127.0.0.1:3000 as an admin. Require the login.
       GF_AUTH_ANONYMOUS_ENABLED: "false"
+      FLEET_ALERT_EMAIL: ${FLEET_ALERT_EMAIL:-} # the contact point in alerts.yaml reads it; empty = no mail (ADR 0061)
     ports:
       - "127.0.0.1:3000:3000" # Grafana UI, loopback only. OTLP (4318) has no host port: only the
                               # Compose network can send telemetry to it.
