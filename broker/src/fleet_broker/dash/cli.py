@@ -195,13 +195,15 @@ def _snapshot(args, env: dict[str, str], labels: dict[str, str], fail) -> int:
             jobs = tl.get("jobs")
             if not (isinstance(jobs, list) and all(isinstance(j, dict) for j in jobs)):
                 return fail("the broker's answer is not a batch with a list of jobs", 1)
-            now = time.time()
+            as_of = detail.get("as_of") if isinstance(detail, dict) else None
+            now = as_of if timeline._num(as_of) else time.time()  # the broker's clock, not the PC's
         v = view.trim(
             detail, tl, now, labels=labels, anonymize=not args.no_anonymize, live=False,
             title=args.title, caption=args.caption,
         )  # fmt: skip
         out.mkdir(parents=True, exist_ok=True)
         timeline._write(str(index), page.snapshot_page(v), args.force)
+        index.chmod(0o644)  # mkstemp made it 0600; a snapshot is meant to be published
     except (ValueError, OSError) as e:  # messages here never contain the token
         return fail(str(e))
     print(f"fleet-dash: wrote {index}")

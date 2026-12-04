@@ -2,6 +2,7 @@
 comes from a saved timeline or the invented demo."""
 
 import json
+import os
 import re
 import socket
 from pathlib import Path
@@ -115,6 +116,39 @@ def test_snapshot_from_the_broker(tmp_path, broker):
     v = data_of(out / "index.html")
     assert v["title"] == "Ch 1"
     assert [w["name"] for w in v["workers"]] == ["Main PC", "GPU 1", "GPU 2"]  # atlas leases first
+    html = (out / "index.html").read_text(encoding="utf-8")
+    assert VTOKEN not in html and "broker.example.test" not in html
+
+
+def test_broker_snapshot_counts_time_on_the_brokers_clock(tmp_path, broker, monkeypatch):
+    monkeypatch.setattr(cli.time, "time", lambda: 9_000_000_000.0)  # a PC clock far ahead
+    out = tmp_path / "site"
+    assert cli.main(["snapshot", "demo-batch", "-o", str(out)], env=ENV) == 0
+    assert cli.main(["snapshot", "--from-json", str(saved(tmp_path)), "-o", str(tmp_path / "j")],
+                    env={}) == 0  # fmt: skip
+    assert data_of(out / "index.html")["now"] == data_of(tmp_path / "j" / "index.html")["now"]
+
+
+def test_broker_snapshot_without_an_as_of_falls_back_to_the_pc_clock(tmp_path, monkeypatch):
+    detail, tl, now = demo.finished_batch()
+    detail["as_of"] = "soon"
+    monkeypatch.setattr(
+        progress, "fetch", lambda *a, **k: (200, tl if a[2].endswith("/timeline") else detail)
+    )
+    monkeypatch.setattr(cli.time, "time", lambda: now + 500.0)
+    out = tmp_path / "site"
+    assert cli.main(["snapshot", "demo-batch", "-o", str(out)], env=ENV) == 0
+    json_out = tmp_path / "j"
+    assert cli.main(["snapshot", "--from-json", str(saved(tmp_path)), "-o", str(json_out)],
+                    env={}) == 0  # fmt: skip
+    assert data_of(out / "index.html")["now"] == data_of(json_out / "index.html")["now"] + 500.0
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows has no file modes")
+def test_the_snapshot_is_world_readable_because_it_is_meant_to_be_published(tmp_path):
+    out = tmp_path / "site"
+    assert cli.main(["snapshot", "--demo", "-o", str(out)], env={}) == 0
+    assert (out / "index.html").stat().st_mode & 0o777 == 0o644
 
 
 def test_snapshot_of_an_unknown_batch_exits_1(tmp_path, broker, capsys):

@@ -459,6 +459,8 @@ for the portfolio (ADR 0057). `fleet-progress` and `fleet-timeline` stay for the
    from `broker/`, so give absolute paths or paths relative to it). It writes `<folder>/index.html`, one file.
    Worker names become "GPU 1", "GPU 2"... unless labelled; it holds scene ids, shot numbers, states and relative
    times only. It refuses an existing file and any folder inside a git working tree unless `--force`.
+   Do not label a worker "GPU <n>" (for example `--label x="GPU 1"`): it would merge with the anonymized lane of
+   that number.
 4. Before the snapshot goes to the portfolio: open it, check the title, caption and labels, and that no worker name
    you would not publish shows. The maintainer (or the portfolio-updater agent) copies it into the portfolio
    repository; fleet-dash never writes there.
