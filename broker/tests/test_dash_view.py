@@ -14,7 +14,7 @@ SECRETS = (
 )  # fmt: skip
 
 
-def job(n, state="done", by="pc", leased_at=T0, done_at=None, **kw):
+def job(n, state="done", by="atlas", leased_at=T0, done_at=None, **kw):
     if done_at is None and state == "done" and leased_at is not None:
         done_at = leased_at + 30
     j = {
@@ -33,9 +33,9 @@ def detail(**states):
     return {
         "batch": "b1", "total": sum(s.values()), "states": s, "as_of": NOW,
         "models": {"MODEL-SENTINEL": 1}, "data_classes": {"CLASS-SENTINEL": 1},
-        "workers": [{"name": "pc", "done": 1, "last_activity": NOW}],
+        "workers": [{"name": "atlas", "done": 1, "last_activity": NOW}],
         "stuck": {"retried": 0, "expired_leases": [], "dead": [
-            {"job_id": "JOB-SENTINEL-9", "last_error": "ERR-SENTINEL", "attempts": 3, "last_leased_by": "pc"}]},
+            {"job_id": "JOB-SENTINEL-9", "last_error": "ERR-SENTINEL", "attempts": 3, "last_leased_by": "atlas"}]},
         "unknown_top": "EXTRA-SENTINEL",
     }  # fmt: skip
 
@@ -50,7 +50,7 @@ def tl(*jobs, truncated=False):
 
 
 def test_only_allow_listed_fields_leave():
-    jobs = (job(1), job(2, by="laptop"), job(3, state="dead", lease_expires_at=T0 + 50))
+    jobs = (job(1), job(2, by="birch"), job(3, state="dead", lease_expires_at=T0 + 50))
     v = view.trim(detail(done=2, dead=1), tl(*jobs), NOW)
     text = json.dumps(v)
     for secret in SECRETS:
@@ -64,14 +64,14 @@ def test_only_allow_listed_fields_leave():
 
 def test_snapshot_anonymizes_in_order_of_first_lease():
     jobs = (
-        job(1, by="zeta", leased_at=T0 + 20),
-        job(2, by="alpha", leased_at=T0 + 40),
-        job(3, by="mid"),
+        job(1, by="cedar", leased_at=T0 + 20),
+        job(2, by="birch", leased_at=T0 + 40),
+        job(3, by="atlas"),
     )
     v = view.trim(None, tl(*jobs), NOW, anonymize=True, live=False)
     assert [w["name"] for w in v["workers"]] == ["GPU 1", "GPU 2", "GPU 3"]
     assert [j["worker"] for j in v["jobs"]] == ["GPU 2", "GPU 3", "GPU 1"]
-    for raw in ("zeta", "alpha", "mid"):
+    for raw in ("cedar", "birch", "atlas"):
         assert raw not in json.dumps(v)
 
 
@@ -150,7 +150,7 @@ def test_malformed_jobs_do_not_crash():
         and v["jobs"][2]["attempts"] is None
         and v["jobs"][2]["scene"] is None
     )
-    assert [w["name"] for w in v["workers"]] == ["pc"]
+    assert [w["name"] for w in v["workers"]] == ["atlas"]
 
 
 def test_names_are_cleaned_and_capped():
@@ -189,5 +189,5 @@ def test_worker_stats_median_and_failures():
         job(4, state="dead", lease_expires_at=T0 + 5),
     )  # fmt: skip
     assert view.trim(None, tl(*jobs), NOW)["workers"] == [
-        {"name": "pc", "done": 3, "median_seconds": 20.0, "failures": 1}
+        {"name": "atlas", "done": 3, "median_seconds": 20.0, "failures": 1}
     ]

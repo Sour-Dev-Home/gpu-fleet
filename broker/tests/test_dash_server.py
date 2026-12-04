@@ -20,7 +20,7 @@ def answers(status=200, as_of=NOW):
     tl = {"batch": "b1", "truncated": False, "jobs": [{
         "job_id": "JOB-SENTINEL", "scene": "s1", "shot": 1, "state": "done", "attempts": 1,
         "model": "MODEL-SENTINEL", "enqueued_at": NOW - 100, "leased_at": NOW - 90,
-        "lease_expires_at": None, "leased_by": "pc", "done_at": NOW - 60, "done_by": "pc"}]}  # fmt: skip
+        "lease_expires_at": None, "leased_by": "atlas", "done_at": NOW - 60, "done_by": "atlas"}]}  # fmt: skip
 
     def fetch(path):
         if status != 200:
