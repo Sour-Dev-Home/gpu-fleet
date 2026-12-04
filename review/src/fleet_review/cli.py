@@ -12,7 +12,7 @@ from .demo import DemoError
 from .demo import build as build_demo
 from .export import export
 from .security import check_bind
-from .sources import import_manifests
+from .sources import SourceError, import_manifests
 from .store import Store
 
 HOST = "127.0.0.1"
@@ -85,9 +85,22 @@ def main(argv: list[str] | None = None) -> int:
 
     import uvicorn
 
-    from .app import create_app
+    from .app import create_app, proxy_jobs
+    from .media import Media
 
     check_bind(HOST)
+    media = Media(a.data)
+    # Chapter proxies (ADR 0056): built one at a time while the app runs; previews use them once they exist.
+    media.clean_stale_tmp()  # half-written cuts a killed run left behind
+    try:
+        jobs = proxy_jobs(a.data, store)
+    except SourceError as e:  # the app still starts and shows its "pipeline file problem" page
+        print(f"fleet-review: no proxies built, pipeline file problem: {e}", file=sys.stderr)
+        jobs = []
+    media.build_proxies_in_background(
+        jobs,
+        on_error=lambda e: print(f"fleet-review: proxy build failed: {e}", file=sys.stderr),
+    )
     port = a.port or _free_port()
     token = secrets.token_urlsafe(32)
     url = f"http://{HOST}:{port}/?t={token}"
@@ -95,7 +108,7 @@ def main(argv: list[str] | None = None) -> int:
     if not a.no_browser:
         webbrowser.open(url)
     uvicorn.run(
-        create_app(a.data, token, port, store=store, table=table),
+        create_app(a.data, token, port, store=store, media=media, table=table),
         host=HOST,
         port=port,
         log_level="warning",

@@ -7,6 +7,7 @@ from functools import cache
 from html import escape as esc
 from importlib import resources
 
+from .media import snap
 from .state import CardState, QueueItem, SceneView
 from .store import Correction
 
@@ -126,6 +127,9 @@ def scene_page(
 ) -> str:
     s = view.borders
     lo, hi = window(view, widen)
+    # The preview is cut from a proxy on a 0.5 s keyframe grid, so its t=0 is the window start snapped
+    # down. Every number the page derives from `lo` (frame math, slider range) uses that value.
+    lo = snap(lo)
     ticks = [{"t": t, "kind": "cut"} for t in s.cuts] + [
         {"t": e["t"], "kind": e.get("code", "evt")} for e in s.events if "t" in e
     ]
