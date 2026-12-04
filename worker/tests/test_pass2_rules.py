@@ -113,3 +113,11 @@ def test_shown_by_counts_earlier_scenes_and_this_scene_up_to_the_anchor():
     assert rules.shown_by(names, ["s1", "s2"], "s2", 4, strict=True) == ["Bram"]
     assert rules.shown_by(names, ["s1", "s2"], "s2", 4, strict=False) == ["Bram", "Ilse", "Ilse's"]
     assert rules.shown_by(None, ["s1", "s2"], "s2", 4, strict=False) == []
+
+
+def test_the_scaffolding_list_is_identical_in_both_packages():
+    room = Path(__file__).parents[2] / "review" / "src" / "fleet_review" / "scaffolding.json"
+    if not room.is_file():
+        pytest.skip("the review package is not beside the worker")
+    mine = Path(rules.__file__).with_name("scaffolding.json")
+    assert room.read_bytes() == mine.read_bytes()

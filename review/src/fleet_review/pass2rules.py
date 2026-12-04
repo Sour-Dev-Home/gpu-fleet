@@ -10,6 +10,7 @@ and keys. A T tuned in the room goes to <data>/review/pass2-config.json as snap_
 import json
 import math
 import re
+from dataclasses import dataclass, field
 from importlib import resources
 from itertools import pairwise
 
@@ -377,4 +378,388 @@ def validate(
             out.append(_problem(path, "script-run", said))
     if script is None:
         out.append(_problem("$", "no-script", NO_SCRIPT))  # room-only: pass 2 always has the script
+    return out
+
+
+# --- pass 2 v2 (ADR 0067; spec 2026-12-04 sections 3-6). A copy of fleet_worker/pass2/rules.py, skeleton.py and
+# bible.bible_problems: keep the bodies identical; review/tests/golden/pass2v2/ pins both copies. ---
+
+TYPES = ("orientation", "box", "silent", "choice", "card", "recap")
+KIND_TYPES = {
+    "evt": frozenset({"orientation", "box", "silent", "choice"}),
+    "movie": frozenset({"card", "silent", "recap"}),
+}
+EXACTLY_ONE = {"evt": ("orientation",), "movie": ("card", "recap")}
+PROPOSES = frozenset({"box", "silent"})  # the model proposes importance on these types only
+FIXED = {"orientation": "essential", "choice": "essential", "card": "essential", "recap": "detail"}
+IMPORTANCE = ("essential", "detail")
+ANSWER_FIELDS = frozenset({"id", "brief", "full"})
+
+
+def caps_of(type_: str, cfg: dict) -> tuple[int, int]:
+    return int(cfg[f"{type_}_brief_cap"]), int(cfg[f"{type_}_full_cap"])
+
+
+@dataclass(frozen=True)
+class Checks:
+    guarded: list[str]  # names that may appear only after their reveal (guarded_names)
+    shown: dict[
+        str, list[str]
+    ]  # entry id -> the names shown by its anchor (shown_by over anchor_of)
+    script: list[str]  # every dialogue text of the scene, placed and unplaced
+    literals: list[
+        str
+    ]  # ids and keys of this scene that must never be spoken (entry ids with a non-letter, keys)
+    marks: list[str] = field(
+        default_factory=list
+    )  # placeholder marks the boxes themselves show ("???")
+
+
+class SkeletonError(Exception):
+    """A code bug, not a model error: the skeleton breaks section 5's types or counts (rule 6.8)."""
+
+
+def check_skeleton(kind: str, skeleton: list[dict]) -> None:
+    ids = [e["id"] for e in skeleton]
+    if len(set(ids)) != len(ids):
+        raise SkeletonError("entry ids repeat")
+    bad = sorted({e["type"] for e in skeleton} - KIND_TYPES[kind])
+    if bad:
+        raise SkeletonError(f"a {kind} scene cannot hold {', '.join(bad)} entries")
+    for t in EXACTLY_ONE[kind]:
+        n = sum(e["type"] == t for e in skeleton)
+        if n != 1:
+            raise SkeletonError(f"a {kind} scene holds exactly one {t}, not {n}")
+    if [e["seq"] for e in skeleton] != list(range(1, len(skeleton) + 1)):
+        raise SkeletonError("seq is not 1..n in list order")
+
+
+def shown_by(names: list[dict] | None, scene_order: list[str], scene: str, order: int | None,
+             strict: bool) -> list[str]:  # fmt: skip
+    """Every name first shown in an earlier scene of the chapter, plus names first shown in this scene before
+    (strict) or up to the anchor line order. order None: only earlier scenes. No names file: [] (nobody is shown).
+    The inner `by` of pass2rules.shown_names, lifted out."""
+    if names is None:
+        return []
+    here = scene_order.index(scene)
+    out: set[str] = set()
+    for sp in names:
+        at = sp.get("shown_from")
+        if not at or at["scene"] not in scene_order:
+            continue
+        pos = scene_order.index(at["scene"])
+        same = pos == here and order is not None
+        if pos < here or (same and (at["order"] < order if strict else at["order"] <= order)):
+            out.add(sp["speaker"])
+            out.update(sp.get("forms", []))
+    return sorted(out, key=str.lower)
+
+
+def anchor_of(
+    entry: dict, first_order: int | None, last_order: int | None
+) -> tuple[int | None, bool]:
+    """Rule 7: (order, strict) for shown_by. orientation and card: before line 1; box and choice: up to and including
+    their line; silent: up to `after` (before line 1 when after is null); recap: up to the scene's end."""
+    t = entry["type"]
+    if t in ("orientation", "card"):
+        return first_order, True
+    if t in ("box", "choice"):
+        return entry["order"], False
+    if t == "silent":
+        after = entry.get("after")
+        return (int(after.rsplit(":", 1)[1]), False) if after else (first_order, True)
+    return last_order, False
+
+
+SCAFFOLDING_RAW = json.loads(
+    resources.files("fleet_review").joinpath("scaffolding.json").read_text(encoding="utf-8")
+)
+
+
+def _patterns() -> list[tuple[str, re.Pattern]]:
+    raw = resources.files("fleet_review").joinpath("scaffolding.json").read_text(encoding="utf-8")
+    return [
+        (p["code"], re.compile(p["pattern"], re.IGNORECASE if "i" in p.get("flags", "") else 0))
+        for p in json.loads(raw)["patterns"]
+    ]
+
+
+PATTERNS = _patterns()
+
+
+def scaffold_hits(text: str, literals: list[str], marks: list[str]) -> list[str]:
+    """The scaffolding codes found in text (rule 6.6): a literal id or key of this scene (whole token, any case), or
+    a pattern of scaffolding.json. A placeholder mark the boxes themselves show (marks) is allowed."""
+    hits = set()
+    low = text.casefold()
+    for lit in literals:
+        if lit and re.search(rf"(?<![\w-]){re.escape(lit.casefold())}(?![\w-])", low):
+            hits.add("literal")
+    for code, rx in PATTERNS:
+        if any(not (code == "placeholder" and m.group(0) in marks) for m in rx.finditer(text)):
+            hits.add(code)
+    return sorted(hits)
+
+
+def validate_answer(answer, kind: str, skeleton: list[dict], checks: Checks, cfg: dict, *,
+                    draft: bool = False) -> list[dict]:  # fmt: skip
+    """Everything wrong with an answer ({entries: [{id, brief, full, importance?}]}) for this skeleton; [] when it
+    may be merged. draft: a hand draft may keep a text empty and importance unset (the export refuses both)."""
+    check_skeleton(kind, skeleton)
+    if not (
+        isinstance(answer, dict)
+        and set(answer) == {"entries"}
+        and isinstance(answer["entries"], list)
+    ):
+        return [_problem("$", "schema", "the answer is {entries: [...]}")]
+    types = {e["id"]: e["type"] for e in skeleton}
+    out: list[dict] = []
+    seen: set[str] = set()
+    items: list[tuple[str, str, str, dict]] = []
+    for i, e in enumerate(answer["entries"]):
+        at = f"$.entries[{i}]"
+        if not isinstance(e, dict) or not isinstance(e.get("id"), str):
+            out.append(_problem(at, "schema", "an entry is an object with a text id"))
+            continue
+        eid = e["id"]
+        if eid not in types:
+            out.append(_problem(at, "extra", "an id the skeleton does not hold"))
+            continue
+        if eid in seen:
+            out.append(_problem(at, "duplicate", f"{eid} is given twice"))
+            continue
+        seen.add(eid)
+        t = types[eid]
+        allowed = ANSWER_FIELDS | ({"importance"} if t in PROPOSES else set())
+        if (
+            set(e) - allowed
+            or not ANSWER_FIELDS <= set(e)
+            or not all(isinstance(e[k], str) for k in ("brief", "full"))
+        ):
+            wanted = "id, brief, full" + (", importance" if t in PROPOSES else "")
+            out.append(_problem(at, "field", f"{eid}: the fields are {wanted}"))
+            continue
+        if (
+            t in PROPOSES
+            and e.get("importance") not in IMPORTANCE
+            and not (draft and e.get("importance") is None)
+        ):
+            out.append(
+                _problem(
+                    f"{at}.importance", "importance", f"{eid}: importance is essential or detail"
+                )
+            )
+        items.append((at, eid, t, e))
+    for eid in types:
+        if eid not in seen:
+            out.append(_problem(f"$.entries[id={eid}]", "missing", f"{eid} has no text"))
+    n = int(cfg["script_run_words"])
+    runs = _runs(checks.script, n)
+    for at, eid, t, e in items:
+        caps = dict(zip(("brief", "full"), caps_of(t, cfg), strict=True))
+        texts = {k: e[k].strip() for k in ("brief", "full")}
+        for k, text in texts.items():
+            path = f"{at}.{k}"
+            if not text:
+                if not draft:
+                    out.append(_problem(path, "empty", f"{eid} {k} is empty"))
+                continue
+            if len(text) > caps[k]:
+                out.append(
+                    _problem(
+                        path, "cap", f"{eid} {k} is {len(text)} characters; the cap is {caps[k]}"
+                    )
+                )
+            allowed_names = {x.casefold() for x in checks.shown.get(eid, [])}
+            if [x for x in _names_in(text, checks.guarded) if x.casefold() not in allowed_names]:
+                out.append(
+                    _problem(path, "name", f"{eid} {k} names someone the game has not shown yet")
+                )
+            w = words(text)
+            if any(tuple(w[i : i + n]) in runs for i in range(len(w) - n + 1)):
+                out.append(
+                    _problem(
+                        path, "script-run", f"{eid} {k} repeats {n} or more script words in a row"
+                    )
+                )
+            if scaffold_hits(text, checks.literals, checks.marks):
+                out.append(_problem(path, "scaffold", f"{eid} {k} holds scaffolding"))
+        if texts["brief"] and texts["full"] and len(texts["brief"]) > len(texts["full"]):
+            out.append(_problem(f"{at}.brief", "brief-longer", f"{eid}: brief is longer than full"))
+    return out
+
+
+RANK = {"orientation": 0, "card": 0, "box": 1, "choice": 1, "silent": 2, "recap": 3}
+
+
+def silent_runs(shots: list[int], starts: dict[int, float], lo: float, hi: float, shot_min: float,
+                running: bool) -> list[dict]:  # fmt: skip
+    """The shots shown in [lo, hi), one run per shot; a run shorter than shot_min joins the run before (the first
+    joins the next). A shot lasts until the scene's next shot starts or hi. running: a shot that began before lo
+    counts from lo (movies, openings); otherwise only shots starting at or after lo (in-engine: the box entry already
+    describes the shot on screen at the voice's end)."""
+    later = sorted(starts.values())
+    segs = []
+    for s in sorted(shots, key=lambda s: (starts[s], s)):
+        if not running and starts[s] < lo:
+            continue
+        a = max(lo, starts[s])
+        b = min([hi] + [t for t in later if t > starts[s]])
+        if b > a:
+            segs.append({"shots": [s], "from": a, "to": b})
+    runs: list[dict] = []
+    for g in segs:
+        if runs and round(g["to"] - g["from"], 6) < shot_min:
+            runs[-1] = {
+                "shots": runs[-1]["shots"] + g["shots"],
+                "from": runs[-1]["from"],
+                "to": g["to"],
+            }
+        else:
+            runs.append(g)
+    if len(runs) > 1 and round(runs[0]["to"] - runs[0]["from"], 6) < shot_min:
+        first = runs.pop(0)
+        runs[0] = {
+            "shots": first["shots"] + runs[0]["shots"],
+            "from": first["from"],
+            "to": runs[0]["to"],
+        }
+    return runs
+
+
+def _line_entry(x: dict, key: str, type_: str, shots: list[int], when: float) -> dict:
+    return {"id": f"{type_}:{key}", "type": type_, "event": x["event"], "order": x["order"], "label": x.get("label"),
+            "occurrence": x.get("occurrence"), "shots": shots, "_when": when}  # fmt: skip
+
+
+def build_skeleton(kind: str, start: float, end: float, lines: list[dict], unplaced: list[dict], shots: list[dict],
+                   cfg: dict, cps: float, *, choices: frozenset = frozenset(),
+                   boxes: dict | None = None) -> dict:  # fmt: skip
+    j = join(kind, start, end, lines, shots, cfg)
+    starts = {s["shot"]: s["start"] for s in shots}
+    by_time = sorted(lines, key=lambda x: (x["t"], x["order"]))
+    groups = {key_of(g["event"], g["order"]): g for g in j["lines"]}
+    smin, shmin, margin = cfg["silent_min"], cfg["silent_shot_min"], cfg["gap_margin"]
+    entries: list[dict] = []
+    unsure: dict[str, list[int]] = {}
+
+    def fits(room: float) -> int:
+        return max(0, math.floor((room - margin) * cps))
+
+    def silent(run: dict, after: str | None, base: float, estimated: bool) -> dict:
+        room = round(run["to"] - run["from"], 3)
+        e = {"type": "silent", "shots": run["shots"], "after": after, "room": room, "fits_chars": fits(room),
+             "_when": run["from"]}  # fmt: skip
+        if kind == "evt":
+            e["offset"], e["estimated"] = round(run["from"] - base, 3), estimated
+        else:
+            e["at"], e["gap"] = round(run["from"] - start, 3), room
+        return e
+
+    first_onset = by_time[0]["t"] if by_time else end
+    if kind == "evt":
+        room = round(first_onset - start, 3)
+        entries.append({"id": "orientation", "type": "orientation", "shots": j["summary"]["shots"], "room": room,
+                        "fits_chars": fits(room), "_when": -math.inf})  # fmt: skip
+    else:
+        entries.append({"id": "card", "type": "card", "shots": [], "_when": -math.inf})
+        entries.append({"id": "recap", "type": "recap", "shots": [], "_when": math.inf})
+    if round(first_onset - start, 6) >= smin:
+        for run in silent_runs(
+            j["summary"]["shots"], starts, start, first_onset, shmin, running=True
+        ):
+            entries.append(silent(run, None, start, False))
+    for i, x in enumerate(by_time):
+        k = key_of(x["event"], x["order"])
+        owned = groups[k]["shots"] if k in groups else []
+        nxt = by_time[i + 1] if i + 1 < len(by_time) else None
+        nk = key_of(nxt["event"], nxt["order"]) if nxt else None
+        if kind == "evt" and boxes is not None and k in boxes:
+            lo = boxes[k][1]
+            hi = boxes[nk][0] if nk in boxes else (nxt["t"] if nxt else end)
+            estimated = False
+        else:
+            lo, hi = x["end"], (nxt["t"] if nxt else end)
+            estimated = kind == "evt"
+        long = round(hi - lo, 6) >= smin
+        if kind == "evt":
+            stays = [s for s in owned if not long or starts[s] < lo]
+            if stays or k in choices:
+                entries.append(
+                    _line_entry(x, k, "choice" if k in choices else "box", stays, x["t"])
+                )
+            if long:
+                for run in silent_runs(owned, starts, lo, hi, shmin, running=False):
+                    entries.append(silent(run, k, lo, estimated))
+                    if estimated:
+                        unsure.setdefault(k, []).append(len(entries) - 1)
+        elif owned:
+            if long:
+                for run in silent_runs(owned, starts, lo, hi, shmin, running=True):
+                    entries.append(silent(run, k, lo, False))
+            else:
+                g = groups[k]
+                entries.append({"type": "silent", "shots": owned, "after": k, "at": g["at"], "gap": g["gap"],
+                                "room": g["gap"], "fits_chars": fits(g["gap"]), "_when": x["end"]})  # fmt: skip
+    for u in sorted(unplaced, key=lambda u: u["order"]):
+        k = key_of(u["event"], u["order"])
+        if k in choices:
+            before = max((x["t"] for x in by_time if x["order"] < u["order"]), default=start)
+            entries.append(_line_entry({**u, "occurrence": None}, k, "choice", [], before + 1e-6))
+    unsure_ids = {id(entries[i]) for idx in unsure.values() for i in idx}
+    entries.sort(key=lambda e: (e["_when"], RANK[e["type"]]))
+    n = 0
+    for seq, e in enumerate(entries, 1):
+        if e["type"] == "silent":
+            n += 1
+            e["id"] = f"silent:{n}"
+        e["seq"] = seq
+        if e["type"] in FIXED:
+            e["importance"] = FIXED[e["type"]]
+    reasons = []
+    for k in unsure:
+        ids = [e["id"] for e in entries if id(e) in unsure_ids and e["after"] == k]
+        reasons.append(f"{', '.join(ids)} follow line {k}: the gap may include the recorder's wait at the open box "
+                       "(no boxes.json)")  # fmt: skip
+    flags = list(j["flags"]) + ([{"flag": "silent-unsure", "reasons": reasons}] if reasons else [])
+    out = [{k: v for k, v in e.items() if k != "_when"} for e in entries]
+    return {"entries": out, "flags": flags, "firstLineAt": j.get("firstLineAt")}
+
+
+def bible_problems(entities: list[dict], guarded: list[str], script: list[str], literals: list[str],
+                   cfg: dict) -> list[dict]:  # fmt: skip
+    """Spec section 3's text rules: label and full non-empty and within caps, no guarded name (names attach only
+    through speaker), no script run of script_run_words words, no scaffolding, labels unique (case-folded)."""
+    out, labels = [], set()
+    n = int(cfg["script_run_words"])
+    runs = _runs(script, n)
+    for i, e in enumerate(entities):
+        for k, cap in (("label", cfg["bible_label_cap"]), ("full", cfg["bible_full_cap"])):
+            path, text = f"$.entities[{i}].{k}", e[k].strip()
+            if not text:
+                out.append(_problem(path, "empty", f"{e['id']} {k} is empty"))
+                continue
+            if len(text) > cap:
+                out.append(
+                    _problem(
+                        path, "cap", f"{e['id']} {k} is {len(text)} characters; the cap is {cap}"
+                    )
+                )
+            if _names_in(text, guarded):
+                out.append(_problem(path, "name", f"{e['id']} {k} holds a name"))
+            w = words(text)
+            if any(tuple(w[j : j + n]) in runs for j in range(len(w) - n + 1)):
+                out.append(_problem(path, "script-run", f"{e['id']} {k} repeats script words"))
+            if scaffold_hits(text, literals, []):
+                out.append(_problem(path, "scaffold", f"{e['id']} {k} holds scaffolding"))
+        label = e["label"].strip().casefold()
+        if label and label in labels:
+            out.append(
+                _problem(
+                    f"$.entities[{i}].label",
+                    "label-twice",
+                    f"{e['id']}: another entity has this label",
+                )
+            )
+        labels.add(label)
     return out
