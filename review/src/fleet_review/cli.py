@@ -1,6 +1,7 @@
 """fleet-review serve | import-manifests | export (ADR 0046) | demo (ADR 0047)."""
 
 import argparse
+import os
 import secrets
 import socket
 import sys
@@ -8,6 +9,8 @@ import tempfile
 import webbrowser
 from pathlib import Path
 
+from .backup import BackupError, after_export
+from .backup import stage as stage_backup
 from .demo import DemoError
 from .demo import build as build_demo
 from .export import export
@@ -45,6 +48,14 @@ def main(argv: list[str] | None = None) -> int:
     )
     exp = sub.add_parser("export", help="write the effective state for the pipeline")
     exp.add_argument("--data", type=Path, required=True)
+    stg = sub.add_parser(
+        "backup-stage",
+        help="copy the irreplaceable small files (and a snapshot of the log) for restic",
+    )
+    stg.add_argument("--data", type=Path, required=True)
+    stg.add_argument(
+        "--out", type=Path, required=True, help="emptied on each run; use a folder only this makes"
+    )
     demo = sub.add_parser("demo", help="serve made-up data (a test pattern) for screenshots")
     demo.add_argument(
         "--data", type=Path, default=Path(tempfile.gettempdir()) / "fleet-review-demo"
@@ -69,6 +80,14 @@ def main(argv: list[str] | None = None) -> int:
     if table is not None and not table.is_dir():
         print(f"no table folder: {table}", file=sys.stderr)
         return 2
+    if a.cmd == "backup-stage":  # before the Store is opened: a backup must not create the log
+        try:
+            staged = stage_backup(a.data, a.out)
+        except BackupError as e:
+            print(f"fleet-review: backup-stage: {e}", file=sys.stderr)
+            return 2
+        print(f"staged {len(staged)} file(s) in {a.out}")
+        return 0
     store = Store(a.data / "review" / "corrections.db")
     if a.cmd == "import-manifests":
         out = import_manifests(a.data, a.chapter, a.source, store if a.confirmed else None)
@@ -81,6 +100,9 @@ def main(argv: list[str] | None = None) -> int:
             print(f"  {path}")
         chapters = sum(1 for path in paths if path.name == "borders.confirmed.json")
         print(f"{chapters} chapter border file(s), {len(paths) - chapters} card file(s)")
+        after_export(
+            a.data, os.environ
+        )  # only when FLEET_REVIEW_BACKUP_SCRIPT is set; warns, never fails
         return 0
 
     import uvicorn
