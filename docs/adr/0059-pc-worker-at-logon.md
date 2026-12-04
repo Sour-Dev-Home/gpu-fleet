@@ -1,6 +1,6 @@
 # 0059. The PC worker starts at Windows logon
 
-**Status:** Accepted (maintainer, 2026-12-04)
+**Status:** Superseded by [0063](0063-pc-worker-on-demand.md) (2026-12-04). Was: Accepted (maintainer, 2026-12-04).
 **Date:** 2026-12-03
 
 ## Context
