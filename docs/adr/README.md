@@ -57,9 +57,11 @@ updated to point to it.
 | [0049](0049-adr-trade-offs-and-decision-map.md) | Every ADR carries a Trade-offs table; the decision map is generated from the ADRs | Accepted |
 | [0050](0050-review-staleness-from-border-fields.md) | A scene is stale only when its border fields (scene, event, kind, start, end) change, not its explanation text; amends 0046 | Accepted |
 | [0051](0051-chapter-view-and-script-table-contract.md) | A chapter view in fleet-review (strip, acceptance row, alignment plot), `heard.json` and `report.json` from the segmenter, and the script table as the per-game contract | Accepted |
-| [0052](0052-chapter-to-pass1-shots-enqueue-results.md) | From confirmed borders to local pass 1 results: `fleet-segment shots` (1-based shots, manifest), `fleet-enqueue --manifest`, `fleet-results fetch` | Accepted; implementation notes Proposed |
+| [0052](0052-chapter-to-pass1-shots-enqueue-results.md) | From confirmed borders to local pass 1 results: `fleet-segment shots` (1-based shots, manifest), `fleet-enqueue --manifest`, `fleet-results fetch` | Accepted |
 | [0053](0053-pass2-scene-summary-and-line-descriptions.md) | Pass 2: a scene summary and per-line descriptions joined by code, one local model call per scene, maintainer-confirmed names, `scene-card.json` for the mod | Accepted |
+| [0056](0056-review-chapter-proxy.md) | fleet-review cuts scene previews from a per-chapter 540p proxy by stream copy (0.06 s), built in the background at `serve` start; amends 0046 | Accepted |
 | [0058](0058-registry-script.md) | `scripts/registry.ps1`: add or remove worker tokens from the served registry version, refuse any plan that changes more than the registry version, never apply | Accepted |
+| [0059](0059-pc-worker-at-logon.md) | The PC worker starts at logon: a per-user Scheduled Task (interactive token, no admin, no stored password), no idle exit, the vault password typed in the window if the vault is locked | Accepted |
 
 The decisions by theme, with the reasoning in short form, are in [docs/decisions.md](../decisions.md).
 

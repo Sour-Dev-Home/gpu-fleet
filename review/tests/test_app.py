@@ -203,3 +203,96 @@ def test_frame_refuses_bad_times(client, calls, t):
 def test_preview_refuses_non_finite_times(client, calls, q):
     assert client.get(f"/media/ch1-s002/preview?{q}").status_code == 400
     assert calls == []
+
+
+# --- chapter proxy (ADR 0056) ---
+
+
+def test_page_gets_the_snapped_window_start(tmp_path, store):
+    from conftest import SCENES, write_borders
+
+    off_grid = [dict(SCENES[1], start=437.97, end=460.0, cuts=[], events=[])]
+    write_borders(tmp_path, off_grid)
+    c = TestClient(create_app(tmp_path, TOKEN, PORT, store=store), base_url=BASE)
+    c.get(f"/?t={TOKEN}", follow_redirects=False)
+    html = c.get("/scene/ch1-s002").text
+    # 437.97 - 30 = 407.97, floored to 407.5: the video's t=0 and the page's frame math agree
+    assert "data-from='407.500'" in html and "preview?from=407.500&" in html
+    assert "407.970" not in html
+
+
+def test_preview_route_reports_the_snapped_start_when_cut_from_the_proxy(data, store, calls):
+    def run(argv):
+        calls.append(argv)
+        with open(argv[-1], "wb") as f:
+            f.write(bytes(range(256)) * 8)
+
+    m = Media(data, run=run)
+    c = TestClient(
+        create_app(data, TOKEN, PORT, store=store, media=m),
+        base_url=BASE,
+        raise_server_exceptions=False,
+    )
+    c.get(f"/?t={TOKEN}", follow_redirects=False)
+    assert c.get("/media/ch1-s002/preview?from=0&to=60").headers["x-preview-start"] == "0.000"
+    assert "copy" not in calls[-1]  # no proxy yet: the 540p fallback
+    assert calls[-1][calls[-1].index("-vf") + 1] == "scale=-2:540"
+    from fleet_review.app import proxy_jobs
+
+    ((source, sha, span),) = proxy_jobs(data, store)
+    m.build_proxy(source, sha, span)
+    calls.clear()
+    r = c.get("/media/ch1-s002/preview?from=3.7&to=60")
+    argv = calls[-1]
+    assert argv[argv.index("-c") + 1] == "copy"
+    assert r.headers["x-preview-start"] == "3.500" and argv[argv.index("-ss") + 1] == "3.500"
+
+
+def test_chapter_span_covers_every_scene_window_movies_included(data, store):
+    from fleet_review.app import proxy_jobs
+
+    ((source, _sha, span),) = proxy_jobs(data, store)
+    assert source == data / "src.mkv" and span == (0.0, 100.0)  # s003 ends at 50, widened by 50
+
+
+def test_preview_start_header_matches_the_cut_even_if_the_proxy_appears_midway(data, store, calls):
+    # The proxy finishing between two coverage checks must not make the header and the file disagree.
+    class Racy(Media):
+        n = 0
+
+        def proxy_covers(self, *a, **kw):
+            self.n += 1
+            return self.n > 1 and super().proxy_covers(*a, **kw)
+
+    def run(argv):
+        calls.append(argv)
+        with open(argv[-1], "wb") as f:
+            f.write(bytes(range(256)) * 8)
+
+    m = Racy(data, run=run)
+    from fleet_review.app import proxy_jobs
+
+    ((source, sha, span),) = proxy_jobs(data, store)
+    m.build_proxy(source, sha, span)
+    calls.clear()
+    c = TestClient(
+        create_app(data, TOKEN, PORT, store=store, media=m),
+        base_url=BASE,
+        raise_server_exceptions=False,
+    )
+    c.get(f"/?t={TOKEN}", follow_redirects=False)
+    r = c.get("/media/ch1-s002/preview?from=3.7&to=60")
+    argv = calls[-1]
+    assert r.headers["x-preview-start"] == argv[argv.index("-ss") + 1]
+
+
+def test_shutdown_closes_the_media(data, store):
+    closed = []
+
+    class M(Media):
+        def close(self):
+            closed.append(True)
+
+    with TestClient(create_app(data, TOKEN, PORT, store=store, media=M(data)), base_url=BASE):
+        assert closed == []
+    assert closed == [True]

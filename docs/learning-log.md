@@ -658,3 +658,31 @@ made-up data, and two Node tools that drive headless Edge: a behaviour check and
 - Bundled fonts: about 175 KB. Demo video: 180 s of 960x540 at 60 fps, 40 MB, encoded once and reused.
 - Clip: 12.8 s; GIF 0.95 MB, MP4 0.5 MB. Screenshots: 2560x1600 PNG, 0.1-0.45 MB each.
 - Cost: $0.
+
+## Chapter 1 on the fleet, a laptop worker, and a chapter proxy for fleet-review (2026-12-03)
+
+The first real chapter went through ADR 0052's pipeline: the segmenter found 8 scenes (4 in-engine, 4 movies), the
+maintainer confirmed the 4 in-engine ones, `fleet-segment shots` cut 21 pieces and `fleet-enqueue` queued them as
+batch `ch1-pass1`. A third footage worker joined (the maintainer's RTX 4070 laptop, registry version 13), and
+fleet-review now cuts previews from a per-chapter 540p proxy (ADR 0056, Proposed).
+
+**Learned:**
+- Two stale vault copies in one night (the token registry and the admin token): a copy nothing keeps in sync is
+  wrong eventually. Reading the live value (the pinned registry version, Secret Manager) removed both traps.
+- A plan built without the running image digests planned to destroy the broker; `count = var.x == null ? 0 : 1`
+  turns a forgotten variable into a teardown. The reviewed plan caught it (three tries for a one-line change).
+- Boundary bugs: the installer refused an "8 GB" card reporting 8188 MiB (the limit was 8 GiB); the test suite had
+  "exactly 8 GB" but nothing just under it. The minimum is now 7.5 GiB (PR #112, worker 0.0.8).
+- The broker's batch timeline is operational state, not a record: it must be saved (`fleet-timeline --save-json`)
+  before the jobs are cleaned up.
+- A stream copy cuts only on keyframes: snapping the window start to the proxy's 0.5 s keyframe grid keeps the
+  page's frame math exact (checked frame for frame on the real footage).
+
+**Numbers:**
+- Segmenter: 8 scenes, 95 of 118 lines aligned, 65 s with 30 transcribed minutes cached.
+- Pass 1, 21 pieces in 26 minutes, no retries: the laptop did 20 (median 68.7 s, 30-139 s), colab2 1 (225 s with a
+  cold start); the PC worker was not running. The laptop's model spills out of its 8 GB, about 6x the RX 9070's
+  10.7 s per shot from the 2026-12-01 drill.
+- Preview cuts, 30 s of 1080p60: 4.1 s re-encoded at 1080p, 2.0 s at 540p, 2.2 s on the GPU (decode-bound), 0.06 s
+  as a stream copy from the 540p proxy; the proxy builds at about 17x real time (about 190 KB per second of video).
+- Cost: $0.

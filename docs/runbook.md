@@ -293,6 +293,28 @@ arrives with PR #58.
 at the start for an earlier killed session's leases to expire, and idle exit took 15m07s. Four defects found are fixed in
 PR #58, `docs/research/phase-5.md`.
 
+## PC worker at logon
+
+**When.** The PC (`pc`, RX 9070) should be polling whenever you are logged on, so a batch never waits for someone to start
+it (2026-12-03: 0 of 21 jobs ran on it). [ADR 0059](adr/0059-pc-worker-at-logon.md).
+
+**Steps.**
+1. Once: Ollama running natively with `qwen3-vl:8b-instruct` pulled; `FLEET_WORKER_TOKEN_PC` in the `fleet` vault;
+   `FLEET_BROKER_URL` and `FLEET_RESULTS_HOST` as environment variables or vault entries of the same names; `uv` on PATH.
+2. Install: `./scripts/pc-worker-autostart.ps1 -Install` (no admin). Try it now: `Start-ScheduledTask -TaskName 'Fleet PC worker'`.
+3. Check: `./scripts/pc-worker-autostart.ps1 -Status` (task state, last run, worker process), and the minimized console in the
+   taskbar. If the vault is locked, the console pops up and asks for its password: type it (once per logon). "Task running but
+   the worker has not started" in `-Status` means it is waiting there. The task runs whatever the main checkout has at logon
+   (`uv run --frozen`), so a branch switch or a pull changes the worker.
+4. Turn off for a session: close the console window. Remove for good: `./scripts/pc-worker-autostart.ps1 -Uninstall`.
+
+**Expected.** The console prints "Fleet PC worker: pass 1" and its JSON log lines; `fleet-progress` shows `pc` taking jobs.
+**What it costs.** An idle worker sends one poll when the queue is empty, backing off to one every 60 s (at most about
+1,440 a day, a few hundred bytes each); the GPU holds nothing until a job loads the model, and Ollama unloads it after its
+keep-alive. It does not run before logon, after logoff, or while the console is closed.
+
+**Last drilled.** Not yet: written 2026-12-03 without registering the task. The first `-Install` is the drill.
+
 ## Watching a batch
 
 **When.** You enqueued a large run and want to know how far along it is, who is doing it and whether anything is stuck
@@ -401,6 +423,8 @@ recovering a dead worker: live on 2026-11-29 (Colab run above).
 **When:** after a segmenter run or a card job, or to fix a border. All data stays in the footage folder.
 1. Start: `uv run --project review fleet-review serve --data <footage folder>`. It opens the browser at a
    one-run address (`http://127.0.0.1:<port>/?t=...`); another tab or a restart needs the new address.
+   The first start with a chapter builds its 540p preview proxy in the background (about 1 min, then cached; ADR 0056);
+   until then previews use the slower path.
 2. **Next** opens the most urgent item; its reason is shown in the queue (conflict, neighbour changed, stale, low
    confidence, not reviewed). Borders: drag the sliders (snap to the tick marks of shot cuts and game events),
    `,` and `.` step the video one frame, "Set start here" / "Set end here" put the border at the video's time (a browser extension with
