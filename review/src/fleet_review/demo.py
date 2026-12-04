@@ -177,6 +177,19 @@ MACHINE = {
         },
     },
 }  # fmt: skip
+# An invented pass2-v2 hand draft for d1-s003, beside the v1 drafts above (v1 coverage stays): its typed entries by
+# id, the texts and the importance the room plays them by (the detail box only cues at verbosity essential and F reads
+# it; the essential silent entry and the orientation play by themselves). The skeleton (ids, anchors, shots) is built from the scene by pass 2's own rules.
+V2_SCENE = "d1-s003"
+V2_TEXTS = {
+    "orientation": {"brief": "A stone bridge over a slow river of colour bars.",
+                    "full": "A narrow stone bridge crosses a slow river of colour bars, with a ferry moored below "
+                    "and a lantern hung on its rail."},
+    "box:demo_003:6": {"brief": "A cart wheel wobbles on the planks.", "importance": "detail",
+                       "full": "A cart wheel wobbles on the planks, and the whole bridge hums under it."},
+    "silent:1": {"brief": "The ferry drifts out under the bridge.", "importance": "essential",
+                 "full": "The ferry drifts out under the bridge while a flock of bright birds crosses the water."},
+}  # fmt: skip
 MACHINE_META = {
     "producer": "fleet-pass2",
     "key": "0" * 64,
@@ -361,12 +374,38 @@ def _manifest(rows: list[dict]) -> str:
     )
 
 
+def _v2_draft(s: dict, rows: list[dict], cfg: dict) -> dict:
+    """The pass2-v2 hand draft of scene s: pass 2's skeleton for its shots and lines, with V2_TEXTS laid on it."""
+    lines = pass2rules.occurrences([
+        {"event": s["event"], "order": o, "t": t, "end": e, "score": score, "label": speaker(o).lower()}
+        for sc, o, t, e, score, _, _ in LINES
+        if sc == s["scene"]
+    ])  # fmt: skip
+    sk = pass2rules.build_skeleton(s["kind"], s["start"], s["end"], lines, [], pass2rules.merge_shots(rows), cfg,
+                                   cfg["fallback_cps"])  # fmt: skip
+    entries = [{**e, "brief": "", "full": "", **V2_TEXTS[e["id"]]} for e in sk["entries"]]
+    doc = {"schema": "pass2-v2", "scene": s["scene"], "kind": s["kind"], "producer": "hand",
+           "snap_t": cfg["snap_t"], "flags": sk["flags"], "entries": entries}  # fmt: skip
+    if sk["firstLineAt"] is not None:
+        doc["firstLineAt"] = sk["firstLineAt"]
+    return doc
+
+
 def _write_pass2(data: Path) -> None:
     """names.json, shots, a hand draft per room scene and an invented pass2.json for d1-s002, joined by pass 2's own
-    rules."""
+    rules; a pass2-v2 typed draft for V2_SCENE."""
     cfg = pass2rules.defaults()
     (data / "d1" / "names.json").write_text(json.dumps(NAMES, indent=1) + "\n", encoding="utf-8")
     for s in SCENES:
+        if s["scene"] == V2_SCENE:
+            folder = data / s["scene"]
+            folder.mkdir(exist_ok=True)
+            rows = _shot_rows(s)
+            (folder / "manifest.tsv").write_text(_manifest(rows), encoding="utf-8")
+            doc = _v2_draft(s, rows, cfg)
+            (folder / "pass2-draft.json").write_text(
+                json.dumps(doc, indent=1) + "\n", encoding="utf-8"
+            )
         if s["scene"] not in DRAFTS:
             continue
         folder = data / s["scene"]
@@ -417,7 +456,7 @@ def build(data: Path, run: Callable[[list[str]], None] | None = None) -> Path:
     written = [MARKER, VIDEO, "d1", "d1/borders.json", "d1/lines.json", "d1/heard.json", "d1/report.json",
                "d1/names.json", "d1-s001", "d1-s001/manifest.tsv", "d1-s001/pass2-draft.json",
                "d1-s002", "d1-s002/card-draft.json", "d1-s002/manifest.tsv", "d1-s002/pass2-draft.json",
-               "d1-s002/pass2.json", "review", "review/corrections.db", "review/pass2-config.json",
+               "d1-s002/pass2.json", "d1-s003", "d1-s003/manifest.tsv", "d1-s003/pass2-draft.json", "review", "review/corrections.db", "review/pass2-config.json",
                "review/speech-rate.json", "table", "table/script-table.jsonl", "table/evt-timeline.jsonl"]  # fmt: skip
     # resolving follows symlinks and junctions alike (os.path.isjunction needs 3.12): a written path must stay put
     if linked := [p for p in written if (data / p).resolve() != data.joinpath(*p.split("/"))]:

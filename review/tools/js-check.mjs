@@ -474,6 +474,32 @@ test("typed: an evt silent entry starts at its anchor's voice end plus its offse
   assert.deepStrictEqual(ev.filter(e => e.key === "silent:1").map(e => [e.kind, e.at]), [["gap", 4], ["gap-end", 6.5]]);
 });
 
+test("typed: verbosity full speaks each entry's full text (brief when full is empty); every speaks the brief", () => {
+  const said = sw => {
+    const out = [], entries = LP.entriesFromTyped([...TYPED, { id: "box:demo_002:4", seq: 4, type: "box", key: "demo_002:4", importance: "detail", brief: "Brief only.", full: "", shots: [] }]);
+    const q = { sw, entries, byKey: new Map(ROOM.lines.map(l => [LP.keyOf(l), l])), named: new Set(), say: (...a) => out.push(a[0]), cut() {} };
+    LP.speechOf({ at: 0, kind: "summary", key: "orientation" }, q);
+    LP.speechOf({ at: 4, kind: "describe", key: "box:demo_002:3", cue: false }, q);
+    LP.speechOf({ at: 4, kind: "describe", key: "box:demo_002:4", cue: false }, q);
+    LP.speechOf({ at: 4, kind: "gap", key: "silent:1" }, q);
+    return out;
+  };
+  assert.deepStrictEqual(plain(said({ ...SWT, verbosity: "full" })),
+    ["Morning in a square.", "A satchel on the cobbles.", "Brief only.", "Pigeons circle."]);
+  assert.deepStrictEqual(plain(said({ ...SWT, verbosity: "every" })), ["Morning.", "A satchel.", "Brief only.", "Pigeons."]);
+  assert.equal(LP.audible(TYPED[2], { ...SWT, verbosity: "full" }), "auto");
+});
+
+test("typed: an essential box with essential_plays_held off gets the cue at its opening, not silence", () => {
+  const sw = { ...SWT, essential_plays_held: false };
+  const ev = plain(LP.scheduleTyped(ROOM, TYPED, sw));
+  assert.equal(ev.some(e => e.kind === "describe" && e.key === "box:demo_002:3"), false);
+  const open = ev.find(e => e.kind === "open" && e.key === "demo_002:3");
+  assert.ok(open && open.entry, "the box opens with the cue");
+  const held = plain(LP.scheduleTyped(ROOM, TYPED, SWT)).find(e => e.kind === "open" && e.key === "demo_002:3");
+  assert.ok(!held.entry, "held: the description plays at the voice end instead, no cue at the opening");
+});
+
 test("typed: history steps by seq", () => {
   assert.deepStrictEqual(plain(LP.historyOf([TYPED[2], TYPED[0], TYPED[1]]).map(e => e.seq)), [1, 2, 3]);
 });
@@ -499,6 +525,13 @@ test("guard: scaffolding in a spoken string is caught; a box of letters is not; 
   assert.deepStrictEqual(plain(LP.guard("A box of letters.", pats, [])), []);
   assert.deepStrictEqual(plain(LP.guard("A sign reads ???.", pats, ["???"])), []);
   assert.deepStrictEqual(plain(LP.guard("A sign reads ???.", pats, [])), ["placeholder"]);
+});
+
+test("guard: the shared golden cases give the same codes as the Python validator's", () => {
+  const pats = JSON.parse(readFileSync(join(REVIEW, "src", "fleet_review", "scaffolding.json"), "utf8")).patterns;
+  const cases = JSON.parse(readFileSync(join(GOLDEN, "..", "pass2v2", "guard-scaffolding.json"), "utf8")).cases;
+  assert.ok(cases.length >= 12);
+  for (const c of cases) assert.deepStrictEqual(plain(LP.guard(c.text, pats, c.marks)), [...c.codes].sort(), c.name);
 });
 
 test("every static script of the room parses (a syntax error would only show in the browser)", () => {

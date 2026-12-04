@@ -763,6 +763,45 @@ try {
   check("[off grid] a movie entry's gap line gives its at in clip seconds",
         gapLine.startsWith(`at ${(0.3 + gapAt1).toFixed(2)} s`), gapLine);
 
+  // -- Task 13: a pass2-v2 scene (d1-s003: orientation, one detail box, one essential silent entry), beside the v1 ones
+  const v2File = join(tmpdir(), "fleet-review-listen-check", "d1-s003", "pass2-draft.json");
+  const v2Before = readFileSync(v2File);
+  await open("d1-s003");
+  const v2Doc = await b.js("ListenRoom.data.draft"), orient = v2Doc.entries.find(e => e.id === "orientation");
+  const boxId = "box:demo_003:6", boxBrief = v2Doc.entries.find(e => e.id === boxId).brief;
+  check("[v2] the typed rows render, a row per entry", await b.js(
+    "[...document.querySelectorAll('.entry-row[data-key]')].map(r => r.dataset.key).join()")
+    === ["orientation", boxId, "silent:1"].join(), await b.js(
+    "[...document.querySelectorAll('.entry-row[data-key]')].map(r => r.dataset.key).join()"));
+  const v2Time = await b.js(`document.querySelector('.entry-row[data-key="${boxId}"] .entry-label .dim')?.textContent`);
+  check("[v2] a box row gives its clip time first (line at 3.00 s)", v2Time?.startsWith("3.00 s"), v2Time);
+  await setSwitch("verbosity", "essential");
+  await playFrom(0);
+  check("[v2] the orientation is said", await b.until(
+    `window.__said.some(x => x.text === ${J(orient.brief)})`, 5000), JSON.stringify(await said()));
+  const o1 = (await said()).find(x => x.text === orient.brief);
+  check("[v2] the orientation starts at summary_delay_s (0.5 s), past the fade from black", Math.abs(o1.at - 0.5) < 0.3,
+        JSON.stringify(o1));
+  await sleep(1000);
+  const heldAt = await b.js(`${V}.currentTime`);
+  check("[v2] the video is held while the orientation is spoken", heldAt - o1.at < 0.3
+        && !(await said()).find(x => x.text === orient.brief).end, `${o1.at} -> ${heldAt}`);
+  check("[v2] it plays on, and waits at the box", await b.until(`${V}.paused && ${V}.currentTime > 2.9`, 15000), "");
+  await sleep(300);
+  check("[v2, essential] a detail box is cued, not spoken", (await log()).some(l => l.source === "cue")
+        && !(await said()).some(x => x.text === boxBrief), JSON.stringify((await said()).map(x => x.text)));
+  await press(b, "f");
+  check("[v2, essential] F reads the detail box", await b.until(
+    `window.__said.some(x => x.text === ${J(boxBrief)})`, 3000), "");
+  await b.js(`ListenRoom.cut(ListenPlan.ALL); ${V}.pause(); 0`);
+  // the guard: a spoken text with a line number is refused on save, and the file stays as it was
+  await type("draft", boxId, "brief", "As in line 12.");
+  await click(b, "#draft-save");
+  check("[v2] the guard refuses scaffolding on save", await b.until(
+    "document.getElementById('toast').textContent.includes('holds scaffolding')", 5000), await toastText());
+  check("[v2] the refused draft file is unchanged", readFileSync(v2File).equals(v2Before), "");
+  await b.js("ListenRoom.cut(ListenPlan.ALL); 0");
+
   check("nothing was fetched from outside the app", offsite.length === 0, offsite.join(" ") || "none");
 } catch (e) {
   check("harness", false, e.stack);

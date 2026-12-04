@@ -29,6 +29,14 @@ def test_validate_answer_matches_the_golden_file(path):
     )
 
 
+GUARD = json.loads((GOLDEN / "guard-scaffolding.json").read_text(encoding="utf-8"))["cases"]
+
+
+@pytest.mark.parametrize("case", GUARD, ids=lambda c: c["name"])
+def test_scaffold_hits_matches_the_shared_guard_cases(case):
+    assert pass2rules.scaffold_hits(case["text"], [], case["marks"]) == sorted(case["codes"])
+
+
 @pytest.mark.parametrize("path", SKELETON, ids=lambda p: p.stem)
 def test_build_skeleton_matches_the_golden_file(path):
     c = json.loads(path.read_text(encoding="utf-8"))

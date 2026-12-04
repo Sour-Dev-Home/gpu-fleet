@@ -211,6 +211,35 @@ def test_demo_rooms_follow_pass2s_rules(tmp_path, fake_ffmpeg):
     ]  # orders 3 and 5 are Ilse's: 3 is her first played line in this event
 
 
+def test_demo_has_one_v2_scene_that_passes_pass2s_v2_rules_beside_the_v1_ones(
+    tmp_path, fake_ffmpeg
+):
+    from fleet_review import listen, pass2rules
+    from fleet_review.demo import LINES, V2_SCENE
+
+    data = tmp_path / "demo"
+    build(data, run=fake_ffmpeg)
+    doc = listen.load_doc(data / V2_SCENE / "pass2-draft.json", machine=False)
+    assert doc["schema"] == "pass2-v2" and listen.is_v2(doc)
+    assert [(e["id"], e.get("importance")) for e in doc["entries"]] == [
+        ("orientation", "essential"), ("box:demo_003:6", "detail"), ("silent:1", "essential"),
+    ]  # fmt: skip
+    script = [x[5] for x in LINES]
+    skeleton = [{k: v for k, v in e.items() if k not in ("brief", "full")
+                 and not (k == "importance" and e["type"] in pass2rules.PROPOSES)} for e in doc["entries"]]  # fmt: skip
+    checks = pass2rules.Checks(
+        ["Bram", "Ilse"], {e["id"]: [] for e in doc["entries"]}, script, ["demo_003"], []
+    )
+    answer = [{k: e[k] for k in ("id", "brief", "full", "importance") if k in e and e["type"] in pass2rules.PROPOSES
+               or k in ("id", "brief", "full")} for e in doc["entries"]]  # fmt: skip
+    got = pass2rules.validate_answer(
+        {"entries": answer}, "evt", skeleton, checks, pass2rules.defaults()
+    )
+    assert got == [], got
+    v1 = listen.load_doc(data / "d1-s002" / "pass2-draft.json", machine=False)
+    assert not listen.is_v2(v1), "the v1 scenes stay v1"
+
+
 def test_demo_room_has_one_unplaced_unvoiced_line(tmp_path, fake_ffmpeg):
     from conftest import BASE, PORT, TOKEN
     from fastapi.testclient import TestClient

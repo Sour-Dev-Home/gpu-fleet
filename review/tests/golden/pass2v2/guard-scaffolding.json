@@ -1,0 +1,18 @@
+{
+  "$comment": "Shared by pytest (pass2rules.scaffold_hits) and js-check (ListenPlan.guard): one text, the marks the boxes show, and the codes both must report.",
+  "cases": [
+    {"name": "line number", "text": "As in line 12.", "marks": [], "codes": ["line-number"]},
+    {"name": "box number", "text": "Back to box 3.", "marks": [], "codes": ["line-number"]},
+    {"name": "line with hash", "text": "See line #4 for the rest.", "marks": [], "codes": ["line-number"]},
+    {"name": "line with no.", "text": "Compare line no. 7 here.", "marks": [], "codes": ["line-number"]},
+    {"name": "speaker id", "text": "Then spk-01 turns away.", "marks": [], "codes": ["speaker-id"]},
+    {"name": "entity id", "text": "Later char-01 walks in.", "marks": [], "codes": ["entity-id"]},
+    {"name": "braces", "text": "She says {name} twice.", "marks": [], "codes": ["bracket"]},
+    {"name": "angle brackets", "text": "A <b>bold</b> sign hangs there.", "marks": [], "codes": ["bracket"]},
+    {"name": "entry id", "text": "It is box:demo_002:3 again.", "marks": [], "codes": ["entry-id", "event-id", "line-key"]},
+    {"name": "placeholder", "text": "A sign reads ???.", "marks": [], "codes": ["placeholder"]},
+    {"name": "placeholder shown by the box", "text": "A sign reads ???.", "marks": ["???"], "codes": []},
+    {"name": "three clean sentences", "text": "A courier crosses the square. The clock strikes nine. Nobody looks up.", "marks": [], "codes": []},
+    {"name": "box of letters", "text": "A box of letters sits on the table.", "marks": [], "codes": []}
+  ]
+}

@@ -105,9 +105,15 @@
   // auto: plays by itself; cue: the cue, then F reads it; none: silent at this verbosity (ADR 0066)
   function audible(e, sw) {
     const level = LEVEL[sw.verbosity] ?? 1;
-    if (level === 0 || !e.brief) return "none";
+    if (level === 0 || !spoken(e, sw)) return "none";
     if (level >= 2 || e.importance === "essential") return "auto";
     return "cue";
+  }
+  // what the room says of an entry: at verbosity full a typed entry's full text (brief when full is empty), else the
+  // brief (spec 2026-12-04 section 9: "full = full text")
+  function spoken(e, sw) {
+    if (!e) return undefined;
+    return e.type && sw.verbosity === "full" ? e.full || e.brief : e.brief;
   }
   // the typed entries in the shape the rest of this file reads (summary and lines; entryOf finds an entry by id
   // or, for a box or choice, by its line's key), with the typed list kept for scheduleTyped
@@ -133,7 +139,9 @@
     const c = abs => clipOf(room, abs), zero = c(room.start), ev = [];
     const lines = byTime(room.lines), byKey = new Map(lines.map(l => [keyOf(l), l]));
     // a detail box only cues as it opens (F reads it); the cue is the box's, so a held or choice entry has none here
-    const cued = new Set(entries.filter(e => e.type === "box" && audible(e, sw) === "cue").map(e => e.key));
+    // (an entry that would play held but for essential_plays_held being off gets the cue too, so it is never silent)
+    const cued = new Set(entries.filter(e => e.type === "box"
+      && (audible(e, sw) === "cue" || (audible(e, sw) === "auto" && !sw.essential_plays_held))).map(e => e.key));
     if (room.kind === "evt") ev.push(...lineEvents(room, k => cued.has(k)));
     for (const e of entries) {
       const how = audible(e, sw);
@@ -242,11 +250,11 @@
       const typed = entryOf(q.entries, e.key);
       const hold = e.hold !== undefined ? e.hold
         : !!typed && typed.type === "orientation" && sw.summary_when === "before line 1" && q.byKey.size > 0;
-      q.say((typed || q.entries.summary).brief, "summary", e.key, hold || null);
+      q.say(spoken(typed || q.entries.summary, sw), "summary", e.key, hold || null);
     } else if (e.kind === "gap") {
-      q.say(entryOf(q.entries, e.key)?.brief, "gap", e.key);
+      q.say(spoken(entryOf(q.entries, e.key), sw), "gap", e.key);
     } else if (e.kind === "describe") {
-      const text = entryOf(q.entries, e.key)?.brief;
+      const text = spoken(entryOf(q.entries, e.key), sw);
       if (!text) return true;
       if (e.cue && sw.cue_sound !== "off") q.say("", "cue", e.key);
       q.say(text, "description", e.key, true); // true: the video is held until this ends
@@ -261,8 +269,8 @@
     const line = sw.description_placement === "before the box" ? next
       : sw.description_placement === "after the box" ? from : null;
     const e = line && entryOf(entries, keyOf(line));
-    if (!e || !e.brief || (done && done.has(keyOf(line)))) return null;
-    return { key: keyOf(line), cue: sw.description_placement === "before the box", text: e.brief };
+    if (!e || !spoken(e, sw) || (done && done.has(keyOf(line)))) return null;
+    return { key: keyOf(line), cue: sw.description_placement === "before the box", text: spoken(e, sw) };
   }
 
   // the estimate before a first play: the schedule run through one queue, as recorded, at cps characters a second
