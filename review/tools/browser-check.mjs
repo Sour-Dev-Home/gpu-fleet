@@ -304,6 +304,8 @@ try {
   demo?.stop();
   console.log(results.join("\n"));
   console.log(ok ? `ALL PASS (${results.length})` : "SOME FAILED");
+  if (!ok && demo?.log) // the server's side of a failure (CI 2026-12-05: a video load ended in a network error)
+    console.log("--- fleet-review demo output, last 60 lines ---\n" + demo.log().split("\n").slice(-60).join("\n"));
   await sleep(600);
   process.exit(ok ? 0 : 1);
 }

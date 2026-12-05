@@ -132,7 +132,8 @@ export async function startServer(project, args, what = args.join(" "), pidFile 
   for (let i = 0; i < 1200; i++) { // fleet-review's first run encodes the test pattern
     record();
     const m = out.match(/http:\/\/127\.0\.0\.1:(\d+)\/\?t=(\S+)/);
-    if (m) return { base: `http://127.0.0.1:${m[1]}`, login: m[0], stop: teardown };
+    // log(): everything the server printed so far, for a failed check to show (CI has no other trace of it)
+    if (m) return { base: `http://127.0.0.1:${m[1]}`, login: m[0], stop: teardown, log: () => out };
     if (proc.exitCode !== null) { teardown(); throw new Error(`${what} exited:\n` + out); }
     await sleep(100);
   }
