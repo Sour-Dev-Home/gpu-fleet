@@ -860,6 +860,15 @@ The rolling bible took tens of minutes and split or lumped people. Cost: $0, all
 | sf4 | qwen3:14b | 134 s | 5 | as sf3 |
 | sf4 + fixes | qwen3:14b | ~130 s | 6 | two accepted cards carry the protagonist's look |
 | sf5 (frames) | qwen3-vl:8b-instruct | 137 s | 7 | the soldier and the gossip right; the fairy companion right but refused; Russell wrong |
+| **sf6 (code locates, model describes a crop)** | qwen3-vl:8b-instruct | **63 s** | **9, all first attempt** | every geometry card a distinct, right person, Russell and the fairy companion included; the one movie-only speaker still takes the protagonist's look |
+
+- **sf6 is the turn paying off.** 7 of 9 speakers had event shots, and all 7 came out as distinct people matching the
+  maintainer's checks. Before any model ran, the crop boxes put the gossip left, the worrywart right and the sitting
+  soldier right in the shots the maintainer had checked by eye, and Russell in shots 1-3 but not 4. Fewer images per
+  speaker (crops of event shots only) also halved the time.
+- **Still open:** the describe step can still invent details. Russell's card says wings and a gold chain; the
+  maintainer saw no wings, and an earlier leading prompt invented a pendant. A reviewer has to read every card.
+  Speakers seen only in movies need the frames route, and that route still confuses them with the protagonist.
 
 - **Image cost:** about 1,500 prompt tokens per 448 px frame, measured from the run (the estimate was 400). 12
   frames take 19.5k of a 24.5k context.
