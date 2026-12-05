@@ -418,7 +418,7 @@ def create_app(
         rows = listen.table_rows(table, {s.event for s in scenes if s.chapter == chapter}) or []
         found = bible.problems(new, listen.read_names(folder), rows,
                                [r["text"] for r in rows if isinstance(r.get("text"), str)],
-                               listen.load_config(data))  # fmt: skip
+                               listen.load_config(data), draft=action != "confirm")  # fmt: skip
         if found:
             raise HTTPException(400, "; ".join(found))
         if action == "confirm":

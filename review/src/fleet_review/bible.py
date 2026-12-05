@@ -217,17 +217,23 @@ def _links(e: dict) -> list[str]:
 
 
 def problems(entities: list[dict], names: list[dict] | None, rows: list[dict], script: list[str],
-             cfg: dict) -> list[str]:  # fmt: skip
+             cfg: dict, draft: bool = False) -> list[str]:  # fmt: skip
     """Task 6's checks (the same as fleet-pass2 bible's) plus: a speaker link is a names.json speaker or empty, and
-    an entity linked to a token speaker (the protagonist) has exactly the token's fallback as its label."""
+    an entity linked to a token speaker (the protagonist) has exactly the token's fallback as its label.
+    draft: a save before confirm, where a text not written yet (a skipped speaker's blank card) is allowed; only
+    confirm needs every text."""
     guarded = _guarded(names, rows)
     literals = [e["id"] for e in entities]
     out = [
-        p["message"] for p in pass2rules.bible_problems(entities, guarded, script, literals, cfg)
+        p["message"]
+        for p in pass2rules.bible_problems(entities, guarded, script, literals, cfg)
+        if not (draft and p["code"] == "empty")
     ]
     locks = {sp["speaker"]: fb for sp in names or [] if (fb := token_fallback(sp))}
     for e in entities:
         fb = locks.get(e["speaker"] or "")
+        if draft and not e["label"].strip():
+            continue
         if fb is not None and e["label"].strip() != fb:
             out.append(f"{e['id']}: linked to {fb}, so its label must be exactly '{fb}'")
     allowed = {sp["speaker"] for sp in names or []}

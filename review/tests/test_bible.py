@@ -286,6 +286,24 @@ def test_a_speaker_first_draft_names_skipped_speakers_and_their_blank_cards_bloc
     assert not (data / "ch1" / "bible.json").exists()
 
 
+def test_blank_cards_block_only_confirm_never_an_edit_of_another_card(client, data):
+    # the maintainer could not add a shot while two skipped speakers' cards were still blank
+    blanks = [{**ENTS[0], "id": f"char-0{n}", "label": "", "full": "", "appearances": [], "seen": False}
+              for n in (5, 6)]  # fmt: skip
+    draft(data / "ch1", entities=[*ENTS, *blanks], method="speaker-first",
+          skipped=[{"scene": "ch1-s001", "entity": b["id"], "reason": "invalid"} for b in blanks])  # fmt: skip
+    url = "/api/chapter/ch1/bible"
+    r = client.post(url, json={"action": "edit", "id": "char-01", "label": "the tall courier",
+                               "full": ENTS[0]["full"], "speaker": None})  # fmt: skip
+    assert r.status_code == 200, r.text
+    r = client.post(url, json={"action": "edit", "id": "char-05", "label": "the old soldier", "full": "",
+                               "speaker": None})  # fmt: skip
+    assert r.status_code == 200, r.text  # half-written is fine until confirm
+    r = client.post(url, json={"action": "confirm"})
+    assert r.status_code == 400 and "empty" in r.text
+    assert not (data / "ch1" / "bible.json").exists()
+
+
 def test_skipped_scenes_show_in_a_banner_and_confirm_needs_an_acknowledgement(client, data):
     draft(data / "ch1", skipped=[{"scene": "ch1-s001", "reason": "no_answer"}])
     page = client.get("/chapter/ch1/bible").text
