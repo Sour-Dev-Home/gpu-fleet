@@ -23,6 +23,20 @@ def test_a_line_across_a_cut_adds_the_shot_it_ends_in(tmp_path):
     assert [c["shot"] for c in got[0]["candidates"]] == [2, 3]
 
 
+def test_a_line_ending_exactly_on_a_cut_or_with_no_length_adds_no_other_shot(tmp_path):
+    ch = _ch(tmp_path)
+    ch.lines[0]["end"] = 104.0  # 2.0-4.0 ends where shot 3 starts: shot 3 is not heard
+    assert [c["shot"] for c in cast.cast(ch, tmp_path / "data", 12)[0]["candidates"]] == [2]
+    ch.lines[0]["end"] = 102.0  # zero length at shot 2's start: shot 1 is not added either
+    assert [c["shot"] for c in cast.cast(ch, tmp_path / "data", 12)[0]["candidates"]] == [2]
+
+
+def test_a_speaker_missing_from_names_makes_no_entry(tmp_path):
+    ch = _ch(tmp_path)
+    ch.rows[0]["speakerName"] = "Stranger"
+    assert [c["speaker"] for c in cast.cast(ch, tmp_path / "data", 12)] == ["Bram"]
+
+
 def test_a_line_without_a_speaker_or_outside_the_shots_makes_no_candidate(tmp_path):
     ch = _ch(tmp_path)
     ch.rows[0]["speakerName"] = None  # narration

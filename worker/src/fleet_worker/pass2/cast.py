@@ -48,7 +48,8 @@ def cast(ch: Chapter, data: Path, limit: int) -> list[dict] | Skip:
             if start_shot is None:
                 continue
             shots_here = [start_shot]
-            end_shot = next((n for n, a, b in spans if a < end <= b), None)
+            # only a line that is still playing after a cut adds the shot it ends in (none when end <= t)
+            end_shot = next((n for n, a, b in spans if a < end <= b), None) if end > t else None
             if end_shot is not None and end_shot != start_shot:
                 shots_here.append(end_shot)
             have = {(c["scene"], c["shot"]) for c in found.get(who, [])}
