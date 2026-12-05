@@ -886,3 +886,16 @@ The rolling bible took tens of minutes and split or lumped people. Cost: $0, all
 - **Game-wide check:** all 783 event files parse with one layout. In 728 events with lines in the full script table
   (29,752 lines, 1,096 scenes), 90% of speakers are actors in their own event, and every speaker is in 544. Only 36
   scenes are movies. So code-located speakers can cover most of the game's dialogue, not just ch1.
+
+## The bible page lost labels typed but not saved (2026-12-05)
+- **What happened:** the maintainer reviewed the sf6 ch1 bible, typed labels, added shots, and confirmed. Every label
+  came back as the model's. The review store held 9 saves and a confirm, and none of them carried a typed label: the
+  saves were all shot changes.
+- **Why:** a label reaches the server only through a card's Save. An earlier fix made add and remove refresh just
+  that card from the server, to stop the page reloading and jumping. The refresh rebuilt the card from saved data,
+  so text that lived only in the page was dropped. Confirm, split and merge reload the page and dropped it too.
+- **Fix:** each card remembers what the server rendered. A refresh carries typed fields over, and a whole-page
+  action is refused while a card has unsaved changes, naming the card. A real-browser check types a label, adds a
+  shot and clicks Confirm; it fails on the old page (label lost, confirm sent) and passes now.
+- **Lesson:** a partial refresh must treat the page's unsaved state as data, not as a view to redraw. The earlier
+  check tested that the page kept its scroll and focus, but not the reviewer's typing.

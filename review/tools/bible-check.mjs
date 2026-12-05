@@ -58,8 +58,23 @@ try {
   check("remove unpicks it in place", await b.until(`document.querySelector(${JSON.stringify(TOGGLE)})?.textContent === "add"`, 5000)
         && await b.js("window.__kept === 1"), "add again");
 
+  // typed but not saved: an add keeps the text, and a whole-page action waits for a Save (2026-12-05: the maintainer
+  // typed labels, added shots, and every label went back to the model's)
+  const LABEL = `${BRAM} input.label`;
+  await b.js(`document.querySelector('${LABEL}').value = "the tallest guard"; true`);
+  await click(b, TOGGLE);
+  await b.until(`document.querySelector(${JSON.stringify(TOGGLE)})?.textContent === "remove"`, 5000);
+  check("an add keeps a label typed but not saved", await b.js(`document.querySelector('${LABEL}').value`) === "the tallest guard",
+        await b.js(`document.querySelector('${LABEL}').value`));
+  await click(b, "#confirm");
+  const refused = await b.until("[...document.querySelectorAll('.toast, [role=status]')]" +
+    ".some(t => /char-02 has unsaved changes/.test(t.textContent))", 5000);
+  check("confirm waits while a card has unsaved changes", refused && await b.js("window.__kept === 1")
+        && await b.js(`document.querySelector('${LABEL}').value`) === "the tallest guard", "refused, no reload");
+  await click(b, TOGGLE); // back to no shots, as the save below expects
+  await b.until(`document.querySelector(${JSON.stringify(TOGGLE)})?.textContent === "add"`, 5000);
+
   // save: in place, with a toast
-  await b.js(`document.querySelector('${BRAM} input.label').value = "the tallest guard"; true`);
   await click(b, `${BRAM} button.save`);
   const toast = await b.until("[...document.querySelectorAll('.toast, [role=status]')].some(t => /Saved/.test(t.textContent))", 5000);
   check("save says Saved and does not reload", toast && await b.js("window.__kept === 1"), "toast");
