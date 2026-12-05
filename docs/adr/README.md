@@ -81,6 +81,7 @@ updated to point to it.
 | [0077](0077-pass1-marks-who-is-speaking.md) | Pass 1's people gain `speaking: yes/no/unclear`, shipped with the next pass 1 re-run only | Proposed |
 | [0078](0078-two-models-agree-or-the-reviewer-decides.md) | A second model marks each pick agreed or disputed; the page sorts disputed speakers first; agreement never confirms | Proposed |
 | [0079](0079-image-embeddings-match-people-across-shots.md) | Person crops and image embeddings decide "same person across shots"; the model only describes | Proposed |
+| [0080](0080-reviewer-places-speakers-code-cannot-locate.md) | A speaker code cannot locate gets a "place me" card: the reviewer clicks them once, the model only describes the crop | Proposed |
 
 The decisions by theme, with the reasoning in short form, are in [docs/decisions.md](../decisions.md).
 
