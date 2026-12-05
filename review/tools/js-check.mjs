@@ -645,8 +645,10 @@ test("bible: a candidate shot is greyed with 'add' until picked, then 'remove'; 
 });
 
 test("bible: only a speaker-first draft locks the 'Who is this' select", () => {
-  assert.deepStrictEqual(plain(BP.speakerLock("speaker-first")), { disabled: true, note: "set from the script" });
-  assert.deepStrictEqual(plain(BP.speakerLock(undefined)), { disabled: false, note: "" });
+  assert.deepStrictEqual(plain(BP.speakerLock("speaker-first", "Tam")), { disabled: true, note: "set from the script" });
+  assert.deepStrictEqual(plain(BP.speakerLock(undefined, "Tam")), { disabled: false, note: "" });
+  // an entity with no speaker (a split-off one) may still be linked by hand
+  assert.deepStrictEqual(plain(BP.speakerLock("speaker-first", null)), { disabled: false, note: "" });
 });
 
 test("every static script of the bible page parses", () => {

@@ -91,21 +91,43 @@ def merge(entities: list[dict], keep: str, drop: str, scene_order: list[str]) ->
         "also_speakers"
     ):  # a merged speaker-first entity keeps both script names
         both = {*k.get("also_speakers", []), d["speaker"], *d.get("also_speakers", [])}
-        k["also_speakers"] = sorted(both - {k["speaker"], None})
+        if both - {k["speaker"], None}:
+            k["also_speakers"] = sorted(both - {k["speaker"], None})
+    if "candidates" in k or "candidates" in d:
+        seen_keys, merged = set(), []
+        for c in [*k.get("candidates", []), *d.get("candidates", [])]:
+            if (c["scene"], c["shot"]) not in seen_keys:
+                seen_keys.add((c["scene"], c["shot"]))
+                merged.append(c)
+        k["candidates"] = merged
+    if "seen" in k or "seen" in d:
+        k["seen"] = bool(k.get("seen") or d.get("seen"))
     return [x for x in out if x["id"] != drop]
 
 
 def set_shot(
-    entities: list[dict], id_: str, scene: str, shot: int, on: bool, scene_order: list[str]
-) -> list[dict]:
-    """Add or remove one shot of an entity's appearances (the page's add/remove on a speaker card)."""
+    entities: list[dict], id_: str, scene: str, shot: int, on: bool, scene_order: list[str],
+    known: dict[str, set[int]] | None = None,
+) -> list[dict]:  # fmt: skip
+    """Add or remove one shot of an entity's appearances (the page's add/remove on a speaker card). The scene is in
+    the chapter; the shot is one of the entity's candidates, or (no candidates) in `known`, each scene's shot
+    numbers. Removing a shot that is not picked is refused. Messages hold the id and numbers only."""
     out = copy.deepcopy(entities)
     e = next(x for x in out if x["id"] == id_)
+    if scene not in scene_order:
+        raise ValueError(f"{id_}: scene is not in this chapter")
+    if "candidates" in e:
+        if not any(c["scene"] == scene and c["shot"] == shot for c in e["candidates"]):
+            raise ValueError(f"{id_}: shot {shot} is not one of its candidates")
+    elif known is not None and shot not in known.get(scene, ()):
+        raise ValueError(f"{id_}: shot {shot} is not a shot of the scene")
     by = {a["scene"]: set(a["shots"]) for a in e["appearances"]}
     if on:
         by.setdefault(scene, set()).add(int(shot))
+    elif shot in by.get(scene, ()):
+        by[scene].discard(int(shot))
     else:
-        by.get(scene, set()).discard(int(shot))
+        raise ValueError(f"{id_}: shot {shot} is not picked")
     e["appearances"] = [{"scene": s, "shots": sorted(by[s])} for s in scene_order if by.get(s)]
     if e["appearances"]:
         first = e["appearances"][0]
@@ -134,8 +156,14 @@ def split(entities: list[dict], id_: str, scenes: list[str], scene_order: list[s
     n = max(nums, default=0) + 1
     e["appearances"] = kept
     e["first"] = {"scene": kept[0]["scene"], "shot": min(kept[0]["shots"])}
-    out.append({**copy.deepcopy(e), "id": f"{prefix}-{n:02d}", "label": f"{e['label']} ({n})", "appearances": moved,
-                "first": {"scene": moved[0]["scene"], "shot": min(moved[0]["shots"])}})  # fmt: skip
+    new = {**copy.deepcopy(e), "id": f"{prefix}-{n:02d}", "label": f"{e['label']} ({n})", "appearances": moved,
+           "first": {"scene": moved[0]["scene"], "shot": min(moved[0]["shots"])}, "speaker": None}  # fmt: skip
+    new.pop("also_speakers", None)  # the script's names stay with the entity that keeps them
+    if "candidates" in new:
+        new["candidates"] = []
+    if "seen" in new:
+        new["seen"] = True
+    out.append(new)
     return sorted(out, key=lambda x: _pos(scene_order, x["first"]))
 
 

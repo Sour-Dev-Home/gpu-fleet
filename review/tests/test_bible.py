@@ -586,4 +586,107 @@ def test_a_speaker_first_draft_refuses_a_changed_speaker_link_but_takes_a_shot(
 def test_an_old_draft_keeps_an_editable_speaker_select(make_client, room):  # noqa: F811
     draft(room / "ch1")
     page = make_client().get("/chapter/ch1/bible").text
-    assert "set from the script" not in page
+    assert "set from the script" not in page and "data-method=''" in page
+
+
+def _sf_two_scene(folder, speakers=("Tam", "Wren")):
+    ents = [{**SF[0], "speaker": speakers[0],
+             "appearances": [{"scene": "ch1-s002", "shots": [2]}, {"scene": "ch1-s003", "shots": [5]}]},
+            {**SF[1], "speaker": speakers[1]}]  # fmt: skip
+    draft(folder, ents)
+    p = folder / bible.DRAFT
+    doc = json.loads(p.read_text(encoding="utf-8"))
+    doc["method"] = "speaker-first"
+    p.write_text(json.dumps(doc), encoding="utf-8")
+
+
+def test_a_split_new_entity_has_no_speaker_links_or_candidates():
+    ents = [{**SF[0], "also_speakers": ["Bram"],
+             "appearances": [{"scene": "ch1-s002", "shots": [2]}, {"scene": "ch1-s003", "shots": [5]}]}]  # fmt: skip
+    a, b = bible.split(ents, "char-01", ["ch1-s003"], ORDER)
+    assert a["speaker"] == "Ilse" and a["also_speakers"] == ["Bram"] and len(a["candidates"]) == 2
+    assert b["speaker"] is None and "also_speakers" not in b and b["candidates"] == []
+    assert b["seen"] is True
+
+
+def test_split_then_confirm_of_a_speaker_first_entity_is_accepted(make_client, room):  # noqa: F811
+    _sf_two_scene(room / "ch1")
+    c = make_client()
+    url = "/api/chapter/ch1/bible"
+    assert (
+        c.post(url, json={"action": "split", "id": "char-01", "scenes": ["ch1-s003"]}).status_code
+        == 200
+    )
+    assert c.post(url, json={"action": "confirm"}).status_code == 200
+
+
+def test_an_unlinked_entity_may_be_linked_on_a_speaker_first_draft(make_client, room):  # noqa: F811
+    _sf_two_scene(room / "ch1", speakers=(None, "Wren"))
+    c = make_client()
+    base = {"action": "edit", "id": "char-01", "label": "a", "full": "f"}
+    assert c.post("/api/chapter/ch1/bible", json={**base, "speaker": "Tam"}).status_code == 200
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"scene": "nope", "shot": 5, "on": True},
+        {"scene": "ch1-s003", "shot": 9, "on": True},  # not a candidate
+        {"scene": "ch1-s003", "shot": "5", "on": True},
+    ],
+)
+def test_a_bad_shot_action_is_a_400_and_records_nothing(make_client, room, body):  # noqa: F811
+    _sf_two_scene(room / "ch1")
+    c = make_client()
+    r = c.post("/api/chapter/ch1/bible", json={"action": "shot", "id": "char-01", **body})
+    assert r.status_code == 400, r.text
+
+
+def test_a_shot_of_an_entity_without_candidates_must_exist_in_the_scene(make_client, room):  # noqa: F811
+    draft(room / "ch1")  # an old draft: no candidates
+    c = make_client()
+    r = c.post("/api/chapter/ch1/bible",
+               json={"action": "shot", "id": "char-01", "scene": "ch1-s002", "shot": 999, "on": True})  # fmt: skip
+    assert r.status_code == 400
+
+
+def test_a_shot_action_records_the_new_appearances(make_client, room, store):  # noqa: F811
+    _sf_two_scene(room / "ch1")
+    c = make_client()
+    r = c.post("/api/chapter/ch1/bible",
+               json={"action": "shot", "id": "char-01", "scene": "ch1-s003", "shot": 5, "on": False})  # fmt: skip
+    assert r.status_code == 200, r.text
+    row = store.effective("ch1", bible.TARGET)
+    assert row.value[0]["appearances"] == [{"scene": "ch1-s002", "shots": [2]}]
+
+
+def test_merge_takes_the_other_speaker_when_the_kept_one_has_none_and_unions_candidates():
+    a = {**SF[0], "speaker": None, "seen": False, "candidates": [SF[0]["candidates"][1]]}
+    b = {**SF[1], "candidates": SF[0]["candidates"], "seen": True}
+    (m,) = bible.merge([a, b], "char-01", "char-02", ORDER)
+    assert m["speaker"] == "Bram" and "also_speakers" not in m
+    assert [(c["scene"], c["shot"]) for c in m["candidates"]] == [("ch1-s003", 5), ("ch1-s002", 2)]
+    assert m["seen"] is True
+
+
+def test_an_also_speaker_outside_names_json_is_flagged():
+    two = [{**SF[0], "also_speakers": ["Nobody"]}, SF[1]]
+    names = [
+        {"speaker": "Ilse", "box": "?", "forms": []},
+        {"speaker": "Bram", "box": "?", "forms": []},
+    ]
+    assert any(
+        "char-01" in m and "names.json" in m for m in bible.problems(two, names, [], [], CFG3)
+    )
+
+
+def test_removing_a_shot_that_is_not_picked_is_a_400_and_records_nothing(make_client, room, store):  # noqa: F811
+    _sf_two_scene(room / "ch1")
+    c = make_client()
+    url = "/api/chapter/ch1/bible"
+    off = {"action": "shot", "id": "char-01", "scene": "ch1-s003", "shot": 5, "on": False}
+    assert c.post(url, json=off).status_code == 200
+    n = len(store.history("ch1"))
+    r = c.post(url, json=off)  # now unpicked
+    assert r.status_code == 400 and "not picked" in r.text
+    assert len(store.history("ch1")) == n

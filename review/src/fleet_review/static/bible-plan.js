@@ -74,9 +74,10 @@
     });
   }
 
-  // "Who is this" is set by the script, not by hand, on a speaker-first draft only.
-  const speakerLock = method =>
-    method === "speaker-first" ? { disabled: true, note: "set from the script" } : { disabled: false, note: "" };
+  // "Who is this" is set by the script, not by hand, on a speaker-first draft, for an entity that has a speaker
+  // (a split-off one has none, and may be linked by hand).
+  const speakerLock = (method, speaker) =>
+    method === "speaker-first" && speaker ? { disabled: true, note: "set from the script" } : { disabled: false, note: "" };
 
   root.BiblePlan = { GRID, MAX_CLIP, NO_END, LINE_LEAD, speakerFrames, tickedScenes, splitProblem, mergeChoices, clipOf, clipUrl, labelChoice, candidateChoices, speakerLock };
 })(globalThis);

@@ -381,7 +381,7 @@ def create_app(
             if action == "edit":
                 if st.draft.get("method") == "speaker-first":
                     cur = next(e for e in st.entities if e["id"] == body["id"])["speaker"]
-                    if speaker != cur:
+                    if cur is not None and speaker != cur:
                         raise HTTPException(400, "the speaker link is set from the script")
                 new = bible.edit(st.entities, body["id"], body["label"], body["full"], speaker)
             elif action == "merge":
@@ -389,8 +389,12 @@ def create_app(
             elif action == "split":
                 new = bible.split(st.entities, body["id"], body["scenes"], order, st.seen_ids)
             elif action == "shot":
+                known = {}
+                if body["scene"] in order:
+                    cut = listen.read_shots(inside(data, data / body["scene"])) or []
+                    known = {body["scene"]: {s["shot"] for s in cut}}
                 new = bible.set_shot(
-                    st.entities, body["id"], body["scene"], body["shot"], body["on"], order
+                    st.entities, body["id"], body["scene"], body["shot"], body["on"], order, known
                 )
             elif action == "confirm":
                 new = st.entities

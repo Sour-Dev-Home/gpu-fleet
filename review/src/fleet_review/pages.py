@@ -601,7 +601,7 @@ def bible_page(
         first = next((f["src"] for g in groups for f in g["frames"] if f["src"]), None)
         # draft: the model's label, so a speaker's role fills only a label nobody typed (bible-plan.labelChoice)
         meta.append({"id": e["id"], "kind": e["kind"], "label": e["label"], "thumb": first,
-                     "draft": drafted.get(e["id"]),
+                     "draft": drafted.get(e["id"]), "speaker": e["speaker"],
                      "cands": (cands or {}).get(e["id"], []),
                      "picked": [[a["scene"], n] for a in e["appearances"] for n in a["shots"]]})  # fmt: skip
         opts = "".join(

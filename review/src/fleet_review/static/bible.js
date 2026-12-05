@@ -121,7 +121,6 @@
   }
 
   // ---- speaker-first drafts: candidate shots greyed with "add", picked ones with "remove" ----
-  const lock = P.speakerLock(root.dataset.method);
   function showCandidates(card) {
     const e = entities.find(x => x.id === card.dataset.id), panel = card.querySelector("div.cands");
     const list = e ? P.candidateChoices(e) : [];
@@ -149,6 +148,7 @@
     showSpeaker(card);
     showCandidates(card);
     const sp = card.querySelector("select.speaker");
+    const lock = P.speakerLock(root.dataset.method, (entities.find(x => x.id === card.dataset.id) || {}).speaker);
     sp.disabled = lock.disabled;
     card.querySelector("span.speaker-note").textContent = lock.note;
     const sel0 = card.querySelector("select.speaker"), info0 = labels[sel0.value] || null;
