@@ -50,7 +50,9 @@ review_js() {
     fi
     out=$(node "review/tools/$t.mjs" 2>&1)
     if [ $? -eq 0 ]; then echo "review $t: ok"; else
-      printf '%s\n' "$out" | grep -E "FAIL|Error|fail" | head -n 20; echo "review $t: FAILED"; failed=1; fi
+      printf '%s\n' "$out" | grep -E "FAIL|Error|fail" | head -n 20
+      printf '%s\n' "$out" | sed -n '/^--- fleet-review demo output/,$p' # the server's side, when a check printed it
+      echo "review $t: FAILED"; failed=1; fi
   done
 }
 
