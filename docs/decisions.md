@@ -189,6 +189,14 @@ checked by mutation testing.
   inside GKE's monthly free-tier credit. The destroy is refused while a load balancer or disk would outlive the
   cluster, since Terraform never sees those. Rejected: a standing cluster (about $11 a month in KEDA alone, plus the
   fee past the free tier) (Q118). [0035](adr/0035-gke-autopilot-per-session.md)
+- **Keep AWS when the free plan closes?** The account closes about late January 2027, and it holds the Terraform state
+  of every remote stack, the results bucket and the broker's federated S3 access. Chosen: upgrade to the paid plan in
+  the first week of January 2027 and add a second budget of $5 a month (alerts on actual and forecast spend), beside the
+  existing $30 one (Q14). Napkin: roughly $0.10 to $1.50 a month, so $5 is about 3x the high estimate: it catches a
+  mistake without being noisy. Until the upgrade, the state is backed up before each apply and weekly. Rejected: moving
+  state and results to Google Cloud Storage (free inside the credits, but it ends the AWS side the maintainer set out to
+  learn; rejected for that reason, not for cost) and letting the account close and recreating later (loses the state
+  bucket). The Google kill switch does not cover AWS. [0062](adr/0062-keep-aws-on-the-paid-plan.md)
 
 ## Data
 
@@ -251,6 +259,56 @@ checked by mutation testing.
   `"think": false`: on 28 real shots 11 were cut off with the token budget spent on reasoning, while Instruct finished
   28 of 28 at a mean of 8.3 s (Q166). Rejected: raising `num_predict` (every shot pays for reasoning). Supersedes the
   model line of Q155. [0042](adr/0042-pass-1-instruct-model.md)
+- **Where do a person's corrections live?** Chosen: a localhost review app (FastAPI, plain HTML, no build step) over an
+  append-only SQLite table of `set`, `confirm` and `revert` rows, each carrying the hash of the machine output it
+  corrects; current state is derived and the pipeline reads exported files, never the database. Footage and derived text
+  stay on the maintainer's machines (Q150), so it cannot be hosted. Rejected: editing files by hand (no history, no
+  queue), JSONL (no transactions, no append-only enforcement), Gradio (fights the custom slider and the localhost
+  token), a React SPA (Node and a second test stack) and Cloud Run (footage and derived text on a public endpoint).
+  SQLite rather than the broker's PostgreSQL: one person, one machine. [0046](adr/0046-local-review-app-and-corrections-log.md)
+- **When does a confirmed border go stale?** Chosen: a scene's hash covers exactly `scene`, `event`, `kind`, `start`
+  and `end`; `reasons`, `explain`, `cuts` and `confidence` are explanation and are not hashed. Otherwise every
+  recalibration of the segmenter would invalidate every confirmation, since its reasons carry numbers. Existing
+  confirmations go stale once on upgrade. Rejected: moving the explanation to a sibling file (one scene's output over
+  two files kept in step) and hashing the whole entry (each re-fit discards all human work). Amends 0046.
+  [0050](adr/0050-review-staleness-from-border-fields.md)
+- **How are a cutscene's start and end found in the longplay video?** Chosen: a `segmenter/` package on the
+  maintainer's PC only. faster-whisper `small` (CPU, int8) transcribes and one order-keeping alignment places the
+  chapter's lines. A start is the first line's onset minus its EVT offset minus a calibrated voice delay (the median
+  once there are three confirmed scenes), snapped to a fade or cut within ±1 s; the end is searched after the last
+  line (EVT tail + 4 s), a fade preferred. Only a well-aligned scene with a snapped start and a fade end is `high`
+  confidence; the rest go to the review queue with their reasons. Why: before a scene's first line nothing waits for
+  the player, so timing predicts the start; after it the player's clicks stretch the scene, so the end cannot be
+  predicted. Rejected: picture only, a HUD classifier over all shots, `large-v3` and CUDA GPUs (no ROCm build, so no
+  local GPU), PySceneDetect on the whole video, and anchoring on the first well-heard box instead of the first text
+  box. Silent scenes are unsupported, and calibration rested on two confirmed scenes at first. Real accuracy is
+  measured by acceptance and review, never by tests. [0048](adr/0048-segmenter-voice-anchors-evt-timing-picture-snap.md)
+- **Where does the script and heard text show up, and what is the per-game contract?** Chosen: a chapter page in
+  fleet-review (a strip of scenes, an acceptance row of frames moved against a ±2-frame band, an alignment plot on one
+  shared axis, hand-built SVG). The segmenter also writes `heard.json` and `report.json`, each tied to `borders.json`
+  by `source_sha256`; `lines.json` stays text-free, and text is served one line per request, never in the page
+  payload, the demo or a capture. The script table's two JSONL files are documented as the integration point for
+  another game. Rejected: three separate views, d3 or another chart library, a number-only panel (the maintainer
+  would need the game open to know which line a weak dot is), and a per-game plugin layer.
+  [0051](adr/0051-chapter-view-and-script-table-contract.md)
+- **How do confirmed borders become pass 1 results on the PC?** Chosen: three rerunnable commands. `fleet-segment
+  shots` re-detects cuts inside the confirmed window, numbers shots from 1 per scene, splits shots over 30 s into
+  30 s pieces with 1 s overlap and writes a manifest; `fleet-enqueue --manifest` enqueues one job per row and records
+  each job's result key beside the clips; `fleet-results fetch` downloads results with the caller's own AWS
+  credentials and checks each against its record. No broker or IAM change. A recut deletes the stale `pass1-jobs.json`
+  and `pass1/`, so pass 2 never reads results of shots that no longer exist. Accepted limitation: job ids hash clip,
+  model and prompt version, not the scene, so one clip in two scenes is one broker job. Rejected: a broker route
+  serving result bodies (the broker on the data path, new auth) and cutting by hand.
+  [0052](adr/0052-chapter-to-pass1-shots-enqueue-results.md)
+- **How does pass 2 turn shot descriptions into text the mod can use?** Chosen: code joins shots to lines (in-engine
+  scenes snap forward with T = 1.0 s; movies use the line before the gap), then one local model call per scene
+  (`fleet-pass2 run`, `qwen3-vl:8b-instruct`, text only, `pass2-v1`) fills a summary and per-line descriptions. Code
+  rejects missing or extra keys, text over its cap, a name the game has not shown yet, and 6 or more consecutive script
+  words, with one repair retry. The maintainer confirms speaker names per chapter, and no confirmed list means no
+  names. `join-low` and `gap-overflow` are flags that rank the scene in the review queue, not blocks. It runs locally
+  because derived text cannot go through the cloud broker yet (ADR 0043). Rejected: a fleet job, one call per line, the
+  model choosing anchors (they would drift; code owns the keys), one entry per shot, and trusting the table for names.
+  [0053](adr/0053-pass2-scene-summary-and-line-descriptions.md)
 
 ## Observability
 
@@ -285,6 +343,25 @@ checked by mutation testing.
   `GET /batches/{batch}/timeline` (one row per job with names and times) for a swimlane chart. The broker measures it
   because the Colab worker installs without telemetry, and the rows outlive Grafana's 14-day retention. Rejected: a
   lease history table (every attempt kept) until retries are worth studying (Q165). [0041](adr/0041-job-timeline.md)
+- **How do I watch a batch on a page, or show it on the portfolio?** Chosen: fleet-dash shows a batch live or as a
+  portfolio snapshot; the token stays in a local process and only allow-listed fields leave. One `fleet-dash` command in
+  the broker package: `serve` is a local server on 127.0.0.1 that holds the viewer token and polls the broker every 5 s,
+  and `snapshot` writes one self-contained HTML file with unlabelled workers anonymized and times relative to the batch
+  start. One hand-written SVG renderer, no build step, in the portfolio's tokens; no broker change. Rejected: a page in
+  fleet-review (the footage tool, with no broker credentials), charts built in the portfolio (written twice), Grafana
+  (cannot take the portfolio's look or export a static page), a deny-list instead of the allow-list, Observable Plot
+  or D3, and server-sent events. [0057](adr/0057-fleet-dash-live-page-and-snapshot.md)
+- **Who tells the maintainer when something is wrong?** Chosen: email. A batch ran with the fastest worker absent and
+  nobody was told, because the Grafana rules had no contact point (Q17). Google Cloud gets an uptime check on `/health`,
+  a 5xx alert (more than 5 errors in a 5-minute window), Cloud SQL down and Cloud SQL CPU above 80% for 15 minutes, all
+  to one email channel. The uptime check signs as Google's monitoring agent, which is granted `roles/run.invoker`, and
+  accepts only 2xx, so removing public access (the kill switch) does not page as an outage: it announces itself through
+  the budget or flood email and the IAM-change email. The Grafana contact point's address is read from the environment
+  in an opt-in file. Not built because no metric exists: "no worker heartbeat during a batch" (a heartbeat-age gauge is
+  the follow-up). Cost: the 6 conditions come to about $2.25 a month, the uptime check about $0, from Google's pricing
+  examples. Rejected: a channel per severity, accepting 403 as alive, a Terraform-managed Grafana Cloud contact point
+  (it needs an alerting-write token, a standing credential for a one-off), a new broker 5xx counter, Slack or push
+  notifications, and alerting from the worker side. [0061](adr/0061-alerts-reach-the-maintainer.md)
 
 ## Operations
 
@@ -357,6 +434,32 @@ checked by mutation testing.
   overlap), audio removed, 720p (Q156). The trial is one complete chapter 1 cutscene, then a pass 2 dry run by hand
   judged against the published audio description guides, whose copies and a cited checklist go into the Metaphor
   repo before the pass 1 prompt is final (Q159, Q160). [0039](adr/0039-pass-1-footage-jobs.md)
+- **How does a registry change reach the running broker?** Chosen: the live stack pins the registry's Secret Manager
+  version in `scripts/tf-fleet.ps1`, so an invite or a revocation is a new version, a one-line pin change, a reviewed
+  plan, an apply and a PR. Why: the earlier gcloud roll left drift after each change, and the Windows Sandbox drill
+  of 2026-12-02 alone made three registry changes. The cost is minutes for a revocation instead of about a minute (16 s
+  from the new revision serving to the 401 in the earlier drill); an urgent revocation plans with a `-var` override and
+  disables older versions right after the apply, and a break-glass gcloud command exists. Rejected: the broker
+  re-reading the registry every 60 s (about $0.15 a month and new code), `ignore_changes` on the container's env (it
+  would hide every env change) and keeping the roll. Supersedes the roll in 0029's amendment.
+  [0045](adr/0045-pin-the-worker-registry-version.md)
+- **How is a registry change made safely?** Chosen: `scripts/registry.ps1 add|remove`, because doing it by hand went wrong
+  twice on 2026-12-03 before anything was applied: the vault copy was stale (listing `pc` while the live registry had
+  seven entries, so applying it would have revoked six workers), and a plan without the three image variables planned to
+  destroy the broker, the kill switch and `fleet-job`. It starts from the registry the broker serves (the pinned
+  version), never the vault copy, refuses duplicates, unknown names and removing the last entry, checks the live
+  broker serves the pinned version, and exits non-zero unless the plan's only change is the broker's registry
+  version. It plans and never applies. Every `tf-fleet.ps1 plan` now also reads the three live image digests and
+  refuses when one is missing (Q16), and `fleet-job` has `deletion_protection = true`. The cost is a working gcloud
+  login, and a false refusal costs a `git pull`. Rejected: keeping the vault as the source, a Python tool, an
+  `-Apply` flag, grepping `plan -detailed-exitcode`, and a Terraform-side "keep what runs" default.
+  [0058](adr/0058-registry-script.md)
+- **Does the PC worker run by default?** Chosen: no. The logon task (ADR 0059: a per-user Scheduled Task with an
+  interactive token, no admin, no stored password) stays installed but disabled, and is enabled and started for a test
+  or a batch, because the PC's compute is needed for other work (2026-12-04). The cost is the failure 0059 fixed: 0 of
+  21 jobs ran on the PC on 2026-12-03 because nobody had started it. Rejected: starting at every logon, uninstalling
+  the task, and running only when the PC is idle. Stopping mid-job loses only the work done, since the lease expires and
+  another worker takes the job. Supersedes 0059. [0063](adr/0063-pc-worker-on-demand.md), [0059](adr/0059-pc-worker-at-logon.md)
 
 ## Tooling
 
@@ -387,3 +490,32 @@ checked by mutation testing.
   through `scripts/tf-homelab.ps1`, which reads the vault. `scripts/ansible-fleet.ps1` passes Terraform's outputs and
   two vault values into WSL for one run through `WSLENV` (Windows to WSL only), and restores the environment
   afterwards (Q134). [0036](adr/0036-homelab-workers-on-proxmox.md)
+- **How does the review app look, and how is its script checked?** Chosen: the portfolio's base tokens in one stylesheet,
+  with the video stage in the palette "Night film" (red means a problem and nothing else), and OFL-licensed fonts
+  bundled in the package (about 175 KB) instead of fetched. `fleet-review demo` builds a throwaway folder with a test
+  pattern and made-up scenes, and portfolio images are taken only from it, so nothing can show the game. Browser
+  checks are Node scripts driving the installed Edge over the DevTools protocol (no npm packages), run locally and not
+  in CI yet, since seven script faults on real data passed HTML unit tests. Rejected: a CSS framework or bundler, fonts
+  from a CDN (a third party seeing each page load) and Playwright (a dependency the maintainer declined).
+  [0047](adr/0047-review-app-look-demo-and-browser-check.md)
+- **How do scene previews stay fast?** Chosen: one 540p proxy per (source hash, chapter), built in a background thread
+  at `serve` start, with previews stream-copied from it (0.06 s for a 30 s cut, against re-encoding 30 s from the proxy
+  in 1.3 s); the window start snaps to the proxy's 0.5 s keyframe grid and the page is told the snapped start. Cost:
+  about 1 min of CPU and about 170 MB of disk per 15 min chapter. The proxy re-encodes at about 17x real time. Until it
+  exists, previews fall back to a 540p re-encode. `/frame` stills stay full resolution, and pass 1 still cuts from
+  the source. Rejected: a GPU (AMF) encode (measured no faster, 2.2 s against 2.0 s, and 1.8x larger), a per-scene
+  re-encode from the source and serving the whole proxy with a page-side offset (where frame-exactness bugs would come
+  from). Amends 0046. [0056](adr/0056-review-chapter-proxy.md)
+- **How do we make every decision's cost visible?** Chosen: every ADR carries a Trade-offs table (Chosen, Rejected,
+  What we give up, Revisit when), backfilled for ADRs 0001-0047 on 2026-12-03, and `scripts/decision_map.py` (standard
+  library only) generates an offline HTML decision graph from the ADRs on demand. A cost no source supports is written
+  `[NEEDS VERIFICATION]` rather than guessed. Rejected: leaving trade-offs in prose, a hand-maintained diagram (it
+  drifts), a docs-site generator (a dependency, a build step, a hosting question) and committing the generated page
+  (every parallel ADR branch would conflict on it). [0049](adr/0049-adr-trade-offs-and-decision-map.md)
+- **How is the AWS stack run?** Chosen: `scripts/tf-aws.ps1` runs Terraform under `with-secrets.ps1` with the stack's
+  three vault values and adds `-input=false`, so a missing value fails instead of stopping at a prompt. The repository
+  check and the apply and destroy gates (a saved plan only, at most 30 minutes old; no `destroy -auto-approve`, in
+  any spelling) moved into `scripts/tf-wrapper.ps1`, shared with `tf-fleet.ps1`; a change to a gate now changes both
+  stacks. Rejected: documented bare commands (nothing gated the apply), one generic `tf.ps1 <stack>` (the stack name is one
+  more argument to get wrong on a destructive command) and a copy of tf-fleet (the gates drift).
+  [0064](adr/0064-aws-stack-wrapper.md)

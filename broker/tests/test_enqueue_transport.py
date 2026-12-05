@@ -148,6 +148,9 @@ def test_a_redirect_is_reported_not_followed(monkeypatch):
     class Origin(Target):
         def do_POST(self):
             seen["origin"] += 1
+            # Read the request body first: replying and closing with it unread makes Windows send a reset
+            # (WinError 10053) that can reach the client before the 302 does.
+            self.rfile.read(int(self.headers.get("Content-Length", "0")))
             self.send_response(302)
             self.send_header("Location", f"http://127.0.0.1:{target.server_port}/jobs")
             self.end_headers()
@@ -222,6 +225,92 @@ def test_an_input_that_already_exists_is_not_uploaded_again(monkeypatch, capsys)
     env = _setup(monkeypatch, _FakeS3(log, existing={_key(0)}))
     assert main(["--demo", "2", "--data-class", "open", "--upload-inputs", "b"], env=env) == 0
     assert [e[1] for e in log if e[0] == "put"] == [_key(1)]
+    assert "1/2 inputs uploaded" in capsys.readouterr().out
+
+
+def _precondition(status: int, code: str):
+    return ClientError(
+        {"Error": {"Code": code}, "ResponseMetadata": {"HTTPStatusCode": status}}, "PutObject"
+    )
+
+
+def test_every_put_sends_if_none_match(monkeypatch):
+    # The bucket policy refuses an unconditional PutObject for everyone, the maintainer's login included.
+    seen = []
+
+    class Recording(_FakeS3):
+        def put_object(self, Bucket, Key, Body, **kw):
+            seen.append(kw)
+            super().put_object(Bucket, Key, Body, **kw)
+
+    env = _setup(monkeypatch, Recording([]))
+    assert main(["--demo", "2", "--data-class", "open", "--upload-inputs", "b"], env=env) == 0
+    assert [k["IfNoneMatch"] for k in seen] == ["*"] * 2
+
+
+def test_every_put_carries_the_sha256_so_s3_verifies_the_bytes(monkeypatch):
+    seen = []
+
+    class Recording(_FakeS3):
+        def put_object(self, Bucket, Key, Body, **kw):
+            seen.append((Key, kw.get("ChecksumSHA256")))
+            super().put_object(Bucket, Key, Body, **kw)
+
+    env = _setup(monkeypatch, Recording([]))
+    assert main(["--demo", "2", "--data-class", "open", "--upload-inputs", "b"], env=env) == 0
+    assert seen == [
+        (_key(i), s3.b64_digest(hashlib.sha256(f"demo-input-{i}".encode()).hexdigest()))
+        for i in range(2)
+    ]
+
+
+def test_a_file_put_carries_the_sha256_of_the_file(monkeypatch, tmp_path):
+    seen = []
+
+    class Recording(_FakeS3):
+        def put_object(self, Bucket, Key, Body, **kw):
+            seen.append(kw.get("ChecksumSHA256"))
+
+    f = tmp_path / "clip.bin"
+    f.write_bytes(b"clip bytes")
+    env = _setup(monkeypatch, Recording([]))
+    assert (
+        main(
+            [
+                "--files",
+                str(f),
+                "--model",
+                "m",
+                "--prompt-version",
+                "v",
+                "--data-class",
+                "open",
+                "--batch",
+                "b1",
+                "--scene",
+                "s1",
+                "--upload-inputs",
+                "b",
+            ],
+            env=env,
+        )
+        == 0
+    )
+    assert seen == [s3.b64_digest(hashlib.sha256(b"clip bytes").hexdigest())]
+
+
+@pytest.mark.parametrize(
+    "status,code", [(412, "PreconditionFailed"), (409, "ConditionalRequestConflict")]
+)
+def test_a_precondition_failure_on_put_counts_as_already_there(monkeypatch, capsys, status, code):
+    class Raced(_FakeS3):
+        def put_object(self, Bucket, Key, Body, **kw):
+            super().put_object(Bucket, Key, Body, **kw)
+            if Key == _key(0):
+                raise _precondition(status, code)
+
+    env = _setup(monkeypatch, Raced([]))
+    assert main(["--demo", "2", "--data-class", "open", "--upload-inputs", "b"], env=env) == 0
     assert "1/2 inputs uploaded" in capsys.readouterr().out
 
 

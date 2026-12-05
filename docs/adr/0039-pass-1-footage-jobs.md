@@ -100,6 +100,14 @@ that runs out: three attempts and 3 x the lease time are spent before a human se
 - **Order does not matter in pass 1.** Jobs run in any order, results are cached, and a description records appearance only.
   First appearance, ordering and names are pass 2 (Metaphor #1013).
 
+## Trade-offs
+| Chosen | Rejected | What we give up | Revisit when |
+|---|---|---|---|
+| One shot per job | A whole cutscene of 15 shots as one request (about 120K tokens, about 18 GB of KV cache, over 16 GB of VRAM) | [NEEDS VERIFICATION] | [NEEDS VERIFICATION] |
+| Footage inputs expire after 14 days (a prefix lifecycle rule) | Expiring by an S3 tag or a separate footage bucket | A re-run after 14 days needs the clips uploaded again (`fleet-enqueue --files`; stored results are reused) | [NEEDS VERIFICATION] |
+| `POST /fail` with a bounded, coded `detail` | Free text in `detail`; a second error code for a repeated `/fail` | A `bad_output` costs seconds instead of 3 x the lease TTL, but nothing in the broker stops a worker putting model text in `detail` (a rule for the worker's code) | [NEEDS VERIFICATION] |
+| Retryable fails count toward `max_attempts` | Fails that do not count | A truly bad input from a volunteer's machine burns all its attempts before it is dead | [NEEDS VERIFICATION] |
+
 ## Napkin math (why one shot per job)
 A shot of 8 frames is about 8 x 1000 = 8K tokens of image input, which is about 1.2 GB of KV cache at the model's size. A
 whole cutscene of 15 shots as one request is about 120K tokens, about 18 GB of KV cache on top of the weights, which does not

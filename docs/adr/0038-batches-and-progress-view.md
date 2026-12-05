@@ -63,6 +63,13 @@ the broker logs. "How far along is run X, who is doing it, what is stuck?" canno
   still count it as expired until then.
 - Old rows have no batch, so they never appear. There is no backfill.
 
+## Trade-offs
+| Chosen | Rejected | What we give up | Revisit when |
+|---|---|---|---|
+| A `batch` label with aggregate queries on the `(batch, state)` index | Parsing the job id prefix; Grafana only (a per-batch label is unbounded cardinality) | Fine at tens of thousands of jobs; a table of millions would want a summary table; old rows have no batch and there is no backfill | Millions of jobs |
+| No heartbeat table | A heartbeat table for per-worker liveness (a write per heartbeat) | A worker that died holding nothing is invisible; `leased_by` is overwritten on a re-lease | Idle-worker visibility is wanted |
+| A `viewer` role for the read-only view | Worker or admin tokens reading it | One more role to issue | [NEEDS VERIFICATION] |
+
 ## Alternatives considered
 - **Parse the job id prefix.** Rejected: a naming habit rather than data; ids can be anything the admin picks, and the
   grouping would live in a client.

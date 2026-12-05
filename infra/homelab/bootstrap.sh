@@ -12,6 +12,10 @@
 #   /storage/local-lvm              PVEDatastoreUser: allocate the VM disks and cloud-init drives
 #   /storage/local                  FleetImageRead: read the downloaded Debian image (Datastore.Audit only)
 #   /sdn/zones/localnetwork/vmbr0   PVESDNUser: attach a NIC to the LAN bridge
+# The review-backup container (backup.tf, ADR 0060) needs no new grant: it joins the same pool, its rootfs is on
+# local-lvm, its template is read from local, its NIC is on vmbr0 and its firewall rules need VM.Config.Network, which
+# FleetVM already has. The token has NO grant on the data pool (/storage/<pool>) and none is to be added: the dataset
+# and the bind mount are made by hand as root (docs/runbook.md, "Review backups"), and only root@pam can make a bind mount.
 # Nothing on / or /nodes: no host settings, no other VMs, no users or permissions, no downloads (Sys.Modify).
 # The token is privilege-separated, so its rights are the overlap of the user's and its own: both get the grants.
 set -euo pipefail

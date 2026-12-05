@@ -67,6 +67,10 @@ class Store:
         self._db.executescript(SCHEMA)
         self._lock = threading.Lock()
 
+    def close(self) -> None:
+        """Windows will not delete the file while a connection holds it (the demo resets its log)."""
+        self._db.close()
+
     def add(
         self,
         scene: str,

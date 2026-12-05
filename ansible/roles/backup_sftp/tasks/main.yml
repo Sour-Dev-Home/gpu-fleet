@@ -1,0 +1,108 @@
+---
+- name: Refuse a missing or malformed backup key (one ssh-ed25519 line)
+  ansible.builtin.assert:
+    that:
+      - backup_sftp_public_key is match('^ssh-ed25519 [A-Za-z0-9+/=]+( [^\\s]+)?$')
+    fail_msg: "FLEET_BACKUP_PUBKEY must be the PC's backup public key: one ssh-ed25519 line (the .pub file's content)"
+    quiet: true
+
+- name: Install the SSH server
+  ansible.builtin.apt:
+    name: openssh-server
+    state: present
+
+- name: The SFTP-only user's own group, with a fixed gid
+  ansible.builtin.group:
+    name: "{{ backup_sftp_user }}"
+    gid: "{{ backup_sftp_gid }}"
+
+- name: The SFTP-only user, with no shell and no password
+  ansible.builtin.user:
+    name: "{{ backup_sftp_user }}"
+    uid: "{{ backup_sftp_uid }}"
+    group: "{{ backup_sftp_user }}"
+    shell: /usr/sbin/nologin
+    password_lock: true
+    create_home: false
+    home: /
+
+# sshd refuses a chroot that is not root-owned or is writable by anyone else. On the bind mount this is the dataset's
+# root, which the runbook's host step maps to root inside the container (host owner 100000).
+- name: The chroot, owned by root
+  ansible.builtin.file:
+    path: /srv/backup
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: The repositories' folder, writable by the backup user only
+  ansible.builtin.file:
+    path: /srv/backup/restic
+    state: directory
+    owner: "{{ backup_sftp_user }}"
+    group: "{{ backup_sftp_user }}"
+    mode: "0700"
+
+- name: A root-owned folder for the user's key
+  ansible.builtin.file:
+    path: /etc/ssh/backup_authorized_keys
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+# `restrict` switches off forwarding, the agent, X11 and a terminal for this key, a second lock behind sshd's Match.
+- name: The PC's backup key, and only that key
+  ansible.builtin.copy:
+    content: "restrict {{ backup_sftp_public_key }}\n"
+    dest: "/etc/ssh/backup_authorized_keys/{{ backup_sftp_user }}"
+    owner: root
+    group: root
+    mode: "0644"
+  no_log: true # a public key, but the run's output has no use for it
+
+- name: The sshd rules for the backup user
+  ansible.builtin.template:
+    src: sshd-backup.conf.j2
+    dest: /etc/ssh/sshd_config.d/50-backup.conf
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Reload ssh
+
+# Handlers run at the end, so a bad file fails the run here, before sshd is asked to reload it.
+- name: Check the whole sshd configuration parses
+  ansible.builtin.command: /usr/sbin/sshd -t
+  changed_when: false
+
+# `sshd -t` only proves the file parses. This asks sshd what it WOULD apply to that user, so a Match block that never
+# matches (a typo in the user name, an earlier file winning) fails the run instead of leaving a shell login open.
+- name: Ask sshd what applies to the backup user
+  ansible.builtin.command: /usr/sbin/sshd -T -C user={{ backup_sftp_user }},addr=::1,host=pc.invalid
+  register: backup_sftp_effective
+  changed_when: false
+
+- name: The backup user gets internal-sftp in the chroot, whatever else is configured
+  ansible.builtin.assert:
+    that:
+      - "'forcecommand internal-sftp' in backup_sftp_effective.stdout_lines"
+      - "'chrootdirectory /srv/backup' in backup_sftp_effective.stdout_lines"
+    fail_msg: "sshd would not force internal-sftp inside /srv/backup for {{ backup_sftp_user }}: check the Match block"
+    quiet: true
+
+# SLAAC would otherwise give the container an address the firewall's allow-list never thought about.
+- name: IPv6 off in the container
+  ansible.builtin.template:
+    src: sysctl-no-ipv6.conf.j2
+    dest: /etc/sysctl.d/60-no-ipv6.conf
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Apply sysctl
+
+- name: SSH is on at boot and now
+  ansible.builtin.systemd_service:
+    name: ssh
+    enabled: true
+    state: started

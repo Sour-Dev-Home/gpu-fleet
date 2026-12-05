@@ -122,6 +122,35 @@ def test_head_asks_for_the_checksum_and_returns_size_and_checksum():
     assert info == s3.ObjectInfo(size=7, checksum_sha256=b64("c" * 64))
 
 
+def test_head_returns_when_the_object_was_written():
+    # decision A (ADR 0069): the footage refresh compares this with now
+    when = dt.datetime(2026, 12, 1, tzinfo=dt.UTC)
+    client = make_client()
+    with Stubber(client) as stub:
+        stub.add_response("head_object", {**head_response(7, None), "LastModified": when})
+        info = bucket(client).head(f"inputs/footage/{A}")
+    assert info.last_modified == when
+
+
+def test_delete_removes_exactly_that_key():
+    client = make_client()
+    with Stubber(client) as stub:
+        stub.add_response("delete_object", {}, {"Bucket": BUCKET, "Key": f"inputs/footage/{A}"})
+        bucket(client).delete(f"inputs/footage/{A}")
+        stub.assert_no_pending_responses()
+
+
+def test_a_failed_delete_is_unavailable_and_names_only_the_code():
+    client = make_client()
+    with Stubber(client) as stub:
+        stub.add_client_error(
+            "delete_object", http_status_code=403, service_error_code="AccessDenied"
+        )
+        with pytest.raises(s3.BucketUnavailable) as e:
+            bucket(client).delete(f"inputs/footage/{A}")
+    assert "AccessDenied" in str(e.value)
+
+
 def test_head_of_an_object_without_a_checksum_says_so():
     client = make_client()
     with Stubber(client) as stub:

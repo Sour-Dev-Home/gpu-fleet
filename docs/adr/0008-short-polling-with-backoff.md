@@ -27,6 +27,12 @@ Napkin math for 10 idle workers, around the clock, over 30 days:
 - Up to about 60 s before an idle worker notices new work. That's negligible for batch jobs that take hours.
 - Jitter prevents synchronized retries (a thundering herd) after a broker restart.
 
+## Trade-offs
+| Chosen | Rejected | What we give up | Revisit when |
+|---|---|---|---|
+| Short polling with backoff and jitter | Long polling | Up to about 60 s before an idle worker notices new work (negligible for jobs that take hours); long polling would bill open time on Cloud Run | Jobs become short enough that 60 s of latency matters |
+| Polling | Push, WebSockets or SSE | [NEEDS VERIFICATION] (the ADR's reasons against push: NAT'd workers cannot be reached and persistent connections cost the same as long polling) | [NEEDS VERIFICATION] |
+
 ## Alternatives considered
 - **Long polling:** the right choice on SQS, which bills per request (exam: "reduce empty receives"), but the
   wrong one on Cloud Run, which bills open time.

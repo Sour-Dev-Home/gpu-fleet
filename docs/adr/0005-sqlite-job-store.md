@@ -23,6 +23,13 @@ about 1.5 requests per second at peak. That's under 1% of what one SQLite file h
 - Proxies and read replicas aren't needed at this scale. A replica would even reintroduce the double-claim bug,
   because replicas lag.
 
+## Trade-offs
+Superseded by [0020](0020-postgres-job-store.md); the row records the cost that forced the change.
+
+| Chosen | Rejected | What we give up | Revisit when |
+|---|---|---|---|
+| SQLite with a one-statement atomic claim | An in-memory dict; DynamoDB from the start | It does not work on Cloud Run (several short-lived instances, no shared disk); DynamoDB's exam-relevant conditional writes were skipped | Phase 4 needed a networked store (done: 0020) |
+
 ## Alternatives considered
 - **An in-memory dict:** lost on restart, and a lock hides the real atomicity problem.
 - **DynamoDB from the start:** the most exam-relevant option (conditional writes), but it needs the phase 3 AWS

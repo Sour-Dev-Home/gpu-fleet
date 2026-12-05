@@ -1,15 +1,21 @@
-"""fleet-review serve | import-manifests | export (ADR 0046)."""
+"""fleet-review serve | import-manifests | export (ADR 0046) | demo (ADR 0047)."""
 
 import argparse
+import os
 import secrets
 import socket
 import sys
+import tempfile
 import webbrowser
 from pathlib import Path
 
+from .backup import BackupError, after_export
+from .backup import stage as stage_backup
+from .demo import DemoError
+from .demo import build as build_demo
 from .export import export
 from .security import check_bind
-from .sources import import_manifests
+from .sources import SourceError, import_manifests
 from .store import Store
 
 HOST = "127.0.0.1"
@@ -28,6 +34,11 @@ def main(argv: list[str] | None = None) -> int:
     serve.add_argument("--data", type=Path, required=True)
     serve.add_argument("--port", type=int, default=0)
     serve.add_argument("--no-browser", action="store_true")
+    serve.add_argument(
+        "--table",
+        type=Path,
+        help="the script-table folder fleet-segment reads (optional: the chapter view shows the script line)",
+    )
     imp = sub.add_parser("import-manifests", help="borders.json from cut-scene manifests")
     imp.add_argument("--data", type=Path, required=True)
     imp.add_argument("--chapter", required=True)
@@ -37,11 +48,46 @@ def main(argv: list[str] | None = None) -> int:
     )
     exp = sub.add_parser("export", help="write the effective state for the pipeline")
     exp.add_argument("--data", type=Path, required=True)
+    stg = sub.add_parser(
+        "backup-stage",
+        help="copy the irreplaceable small files (and a snapshot of the log) for restic",
+    )
+    stg.add_argument("--data", type=Path, required=True)
+    stg.add_argument(
+        "--out", type=Path, required=True, help="emptied on each run; use a folder only this makes"
+    )
+    demo = sub.add_parser("demo", help="serve made-up data (a test pattern) for screenshots")
+    demo.add_argument(
+        "--data", type=Path, default=Path(tempfile.gettempdir()) / "fleet-review-demo"
+    )
+    demo.add_argument("--port", type=int, default=0)
+    demo.add_argument("--no-browser", action="store_true")
     a = p.parse_args(argv)
 
-    if not a.data.is_dir():
+    if a.cmd == "demo":
+        try:
+            build_demo(a.data)
+        except DemoError as e:
+            print(e, file=sys.stderr)
+            return 2
+        print(f"demo data in {a.data} (made up: a test pattern, invented scenes)")
+    elif not a.data.is_dir():
         print(f"no data folder: {a.data}", file=sys.stderr)
         return 2
+    table = (
+        a.data / "table" if a.cmd == "demo" else getattr(a, "table", None)
+    )  # the demo's invented table
+    if table is not None and not table.is_dir():
+        print(f"no table folder: {table}", file=sys.stderr)
+        return 2
+    if a.cmd == "backup-stage":  # before the Store is opened: a backup must not create the log
+        try:
+            staged = stage_backup(a.data, a.out)
+        except BackupError as e:
+            print(f"fleet-review: backup-stage: {e}", file=sys.stderr)
+            return 2
+        print(f"staged {len(staged)} file(s) in {a.out}")
+        return 0
     store = Store(a.data / "review" / "corrections.db")
     if a.cmd == "import-manifests":
         out = import_manifests(a.data, a.chapter, a.source, store if a.confirmed else None)
@@ -54,13 +100,29 @@ def main(argv: list[str] | None = None) -> int:
             print(f"  {path}")
         chapters = sum(1 for path in paths if path.name == "borders.confirmed.json")
         print(f"{chapters} chapter border file(s), {len(paths) - chapters} card file(s)")
+        after_export(
+            a.data, os.environ
+        )  # only when FLEET_REVIEW_BACKUP_SCRIPT is set; warns, never fails
         return 0
 
     import uvicorn
 
-    from .app import create_app
+    from .app import create_app, proxy_jobs
+    from .media import Media
 
     check_bind(HOST)
+    media = Media(a.data)
+    # Chapter proxies (ADR 0056): built one at a time while the app runs; previews use them once they exist.
+    media.clean_stale_tmp()  # half-written cuts a killed run left behind
+    try:
+        jobs = proxy_jobs(a.data, store)
+    except SourceError as e:  # the app still starts and shows its "pipeline file problem" page
+        print(f"fleet-review: no proxies built, pipeline file problem: {e}", file=sys.stderr)
+        jobs = []
+    media.build_proxies_in_background(
+        jobs,
+        on_error=lambda e: print(f"fleet-review: proxy build failed: {e}", file=sys.stderr),
+    )
     port = a.port or _free_port()
     token = secrets.token_urlsafe(32)
     url = f"http://{HOST}:{port}/?t={token}"
@@ -68,7 +130,10 @@ def main(argv: list[str] | None = None) -> int:
     if not a.no_browser:
         webbrowser.open(url)
     uvicorn.run(
-        create_app(a.data, token, port, store=store), host=HOST, port=port, log_level="warning"
+        create_app(a.data, token, port, store=store, media=media, table=table),
+        host=HOST,
+        port=port,
+        log_level="warning",
     )
     return 0
 

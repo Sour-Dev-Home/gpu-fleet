@@ -24,6 +24,12 @@ so a job sometimes runs twice. Workers also crash between steps.
   story bible) must add that context to the key, or the cache serves stale results. See
   [0012](0012-context-hash-in-result-key.md).
 
+## Trade-offs
+| Chosen | Rejected | What we give up | Revisit when |
+|---|---|---|---|
+| Result key from the job's inputs (idempotent overwrite) | Random result ids plus a "done" flag | Changing the key scheme makes every old result look missing; it needs a version prefix and an ADR | A job's output depends on more than the key fields (done in 0012) |
+| Harmless duplicates | Exactly-once delivery | Duplicate runs cost compute | [NEEDS VERIFICATION] |
+
 ## Alternatives considered
 - **Random result ids plus a "done" flag:** duplicates create orphaned copies, and there's no free cache.
 - **Exactly-once delivery:** very costly in a distributed system and unnecessary once duplicates are harmless.

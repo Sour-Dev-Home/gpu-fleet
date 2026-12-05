@@ -1,6 +1,7 @@
 # 0046. A local review app with an append-only corrections log
 
-**Status:** Accepted (maintainer, 2026-12-03)
+**Status:** Accepted (maintainer, 2026-12-03); its hand-described movies are superseded by
+[0067](0067-pass2-v2-typed-entries-dialogue-importance-bible.md) (2026-12-04: movies go through pass 2).
 **Date:** 2026-12-03
 **Spec:** [docs/superpowers/specs/2026-12-03-review-app-design.md](../superpowers/specs/2026-12-03-review-app-design.md)
 
@@ -25,6 +26,12 @@ on the maintainer's machines (Q150), so the tool cannot be hosted.
 - One more package to test and maintain; its CI runs with the others (`scripts/check.sh` finds it).
 - SQLite, not the broker's PostgreSQL: one person, one machine, data that must not leave it. Moving it later is a
   table copy; the schema maps one to one.
+
+## Trade-offs
+| Chosen | Rejected | What we give up | Revisit when |
+|---|---|---|---|
+| A localhost FastAPI app with an append-only SQLite log | Hosting it on Cloud Run (footage and derived text on a public endpoint); editing files by hand; JSONL | One more package to test and maintain; SQLite rather than the broker's PostgreSQL (moving later is a table copy) | [NEEDS VERIFICATION] |
+| Plain HTML forms, no build step | A React SPA (Node and a second test stack); Gradio (fights the custom slider and localhost token) | A richer UI | A single panel needs a small library |
 
 ## Alternatives considered
 - **Edit files by hand** (today): no history, no queue, corrections lost as knowledge. Rejected.

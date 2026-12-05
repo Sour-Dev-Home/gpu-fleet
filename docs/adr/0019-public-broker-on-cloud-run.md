@@ -53,6 +53,13 @@ stop spending.
   and rate limits apply after authentication.
 - ADR 0017's "Google OIDC trust in phase 6" moves to phase 4.
 
+## Trade-offs
+| Chosen | Rejected | What we give up | Revisit when |
+|---|---|---|---|
+| App-level tokens on a public Cloud Run service | Cloud Run IAM auth (every worker would need Google credentials, blocking notebooks and volunteers) | Strangers reach the app and are billed per request; the max-instances cap and rate limits bound compute, not the whole bill, and budgets only alert | See 0024 (budget kill switch) |
+| Keyless AWS access by federation | AWS access keys in Secret Manager | More setup than a stored key | [NEEDS VERIFICATION] |
+| Terraform state kept in S3 (ADR 0017) | A GCS state bucket with its own bootstrap stack | A second cloud's state lives in the first; [NEEDS VERIFICATION] beyond that | [NEEDS VERIFICATION] |
+
 ## Alternatives considered
 - **Cloud Run IAM auth:** stops strangers before the app runs, but every worker would need Google
   credentials. That blocks notebooks and volunteers.

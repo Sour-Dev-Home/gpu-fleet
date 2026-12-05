@@ -35,6 +35,12 @@ Debian 13 machine with systemd. Nothing in CI did that, so a regression in any o
   change to those still needs the maintainer.
 - A digest bump of the base image is a deliberate change (Dependabot or by hand), like the pinned actions.
 
+## Trade-offs
+| Chosen | Rejected | What we give up | Revisit when |
+|---|---|---|---|
+| A systemd container converged twice on every PR | A VM in CI (QEMU/KVM with the real cloud image: no guaranteed nested virtualisation, minutes to boot, about 300 MB download) | A container is not the cloud image: no cloud-init, no real boot, no Proxmox; the first real VM run after a change still needs the maintainer; an apt, PyPI or release outage gives a red run that is not a bug | A bug the container cannot show gets through |
+| A container with systemd | A container without systemd (the `docker` connection); Molecule | A few minutes of CI per PR | [NEEDS VERIFICATION] |
+
 ## Alternatives considered
 - **Nothing more (text tests and lint only).** Rejected: that is the setup three bugs got through.
 - **A VM in CI (QEMU/KVM with the real cloud image).** Closer to production, but GitHub's hosted runners have no nested

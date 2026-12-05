@@ -52,7 +52,28 @@ updated to point to it.
 | [0044](0044-contributor-mode.md) | Contributor mode: invite files, a Windows PowerShell installer with a private pinned Ollama, `max_leases` and buckets per token, a failure breaker in the worker; quarantine deferred with triggers | Accepted (Q168) |
 | [0045](0045-pin-the-worker-registry-version.md) | The live stack pins the worker registry's Secret Manager version in `tf-fleet.ps1`; invites and revocations are a reviewed plan, not a gcloud roll; supersedes 0029's amendment | Accepted |
 | [0046](0046-local-review-app-and-corrections-log.md) | A localhost review app (`review/`, FastAPI) with an append-only SQLite corrections log; data stays off the repo | Accepted |
+| [0047](0047-review-app-look-demo-and-browser-check.md) | The review app's look (portfolio tokens, Night film palette, bundled fonts), a synthetic `fleet-review demo`, and a headless-Edge browser check | Accepted |
+| [0048](0048-segmenter-voice-anchors-evt-timing-picture-snap.md) | The segmenter: voice anchors place scenes, EVT timing predicts starts, the picture snaps borders; chapter 1 first | Accepted |
+| [0049](0049-adr-trade-offs-and-decision-map.md) | Every ADR carries a Trade-offs table; the decision map is generated from the ADRs | Accepted |
+| [0050](0050-review-staleness-from-border-fields.md) | A scene is stale only when its border fields (scene, event, kind, start, end) change, not its explanation text; amends 0046 | Accepted |
+| [0051](0051-chapter-view-and-script-table-contract.md) | A chapter view in fleet-review (strip, acceptance row, alignment plot), `heard.json` and `report.json` from the segmenter, and the script table as the per-game contract | Accepted |
+| [0052](0052-chapter-to-pass1-shots-enqueue-results.md) | From confirmed borders to local pass 1 results: `fleet-segment shots` (1-based shots, manifest), `fleet-enqueue --manifest`, `fleet-results fetch` | Accepted |
+| [0053](0053-pass2-scene-summary-and-line-descriptions.md) | Pass 2: a scene summary and per-line descriptions joined by code, one local model call per scene, maintainer-confirmed names, `scene-card.json` for the mod | Partly superseded by 0067 |
+| [0056](0056-review-chapter-proxy.md) | fleet-review cuts scene previews from a per-chapter 540p proxy by stream copy (0.06 s), built in the background at `serve` start; amends 0046 | Accepted |
+| [0057](0057-fleet-dash-live-page-and-snapshot.md) | fleet-dash: a local live batch page and a static portfolio snapshot from one renderer; token stays local, allow-listed fields | Accepted |
+| [0058](0058-registry-script.md) | `scripts/registry.ps1`: add or remove worker tokens from the served registry version, refuse any plan that changes more than the registry version, never apply | Accepted |
+| [0059](0059-pc-worker-at-logon.md) | The PC worker starts at logon: a per-user Scheduled Task (interactive token, no admin, no stored password), no idle exit, the vault password typed in the window if the vault is locked | Superseded by 0063 |
+| [0060](0060-review-backups-restic-tank-gcs.md) | Review backups: restic encrypted on the PC to an SFTP-only LXC on the homelab pool (the video once, to the pool only), and the small files to a private GCS bucket; weekly task and an export hook | Accepted |
+| [0061](0061-alerts-reach-the-maintainer.md) | Alerts email the maintainer: Cloud Monitoring uptime, 5xx and Cloud SQL alerts plus a Grafana contact point and policy (address from the environment, never committed); the uptime check is authenticated and accepts only 2xx | Accepted |
+| [0062](0062-keep-aws-on-the-paid-plan.md) | Keep AWS (state, results, federation): upgrade to the paid plan in early January 2027 with a $5 budget alarm; GCS move rejected | Accepted |
+| [0063](0063-pc-worker-on-demand.md) | The PC worker runs on demand: the logon task stays installed but disabled, turned on for a test or a batch, because the PC's compute is needed for other work | Accepted |
+| [0064](0064-aws-stack-wrapper.md) | The AWS stack runs through `scripts/tf-aws.ps1` (its three vault secrets, `-input=false`), sharing tf-fleet's apply gates in `scripts/tf-wrapper.ps1` | Accepted |
+| [0066](0066-first-release-meets-the-north-star.md) | The first release meets the north star (research 2026-12-04): a fixed per-scene-type checklist, essential descriptions automatic at a held box, blind testers' sign-off in a private alpha | Accepted |
+| [0067](0067-pass2-v2-typed-entries-dialogue-importance-bible.md) | Pass 2 v2: typed entries per moment (orientation, box, silent, choice, card, recap), dialogue as input never copied, a model-proposed `importance` confirmed until agreement is measured, a maintainer-confirmed chapter story bible, the model chosen by a blind spike off the PC; partly supersedes 0053 and 0046's hand-described movies | Accepted |
+| [0069](0069-runner-broker-signed-admin-transfers.md) | Run jobs from fleet-review: two admin-only broker routes sign uploads and result downloads (no AWS login on the PC), the admin token read live from Secret Manager, a per-job-type step runner with pass 1 wired | Accepted |
 
 The decisions by theme, with the reasoning in short form, are in [docs/decisions.md](../decisions.md).
 
-Template: Status, Date, Context, Decision, Consequences, Alternatives considered. Keep each one to a page.
+Template: Status, Date, Context, Decision, Consequences, Trade-offs (a table: Chosen, Rejected, What we give up,
+Revisit when), Alternatives considered. Keep each one to a page. The decision map (`docs/decision-map.html`) is
+generated from these files on demand and is not committed (`uv run --no-project python scripts/decision_map.py`).

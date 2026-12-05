@@ -32,6 +32,12 @@ Grafana Cloud Free keeps data for about 14 days, so the rows have to be readable
   names, and the lease expiry (while leased, an expiry in the past is a stalled lease waiting to be re-offered). Names and times only, like `/batches/{batch}`: no input, URL, hash, result key or error text. At most
   2000 rows, with a `truncated` flag; the same 404 for a missing batch and one the viewer is not cleared for.
 
+## Trade-offs
+| Chosen | Rejected | What we give up | Revisit when |
+|---|---|---|---|
+| Measure service time in the broker (`leased_at`, a histogram, a timeline endpoint) | Worker-side telemetry (the Colab install sends none, Q35); inferring the start from `lease_expires_at - ttl` (it is the last heartbeat) | Only the latest lease is kept: an earlier attempt shows only as `attempts > 1`; needs a broker deploy before the trial | A batch shows retries worth studying (a lease history table) |
+| Rows readable from the broker | Grafana alone (about 14 days of retention) | A swimlane chart is limited to 2000 rows with a `truncated` flag | [NEEDS VERIFICATION] |
+
 ## Consequences
 - Seconds per shot by worker becomes a Grafana panel without any worker change, Colab included.
 - A swimlane chart (one row per worker, one bar per job; a job re-leased after a lapse shows on its latest lessee's

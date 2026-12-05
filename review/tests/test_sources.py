@@ -1,4 +1,5 @@
 import json
+from pathlib import Path
 
 import pytest
 from conftest import SCENES, write_borders
@@ -28,7 +29,23 @@ def test_load_scenes_sorted_with_hashes(data):
     assert [s.scene for s in scenes] == ["ch1-s001", "ch1-s002", "ch1-s003"]
     s = scenes[1]
     assert (s.chapter, s.kind, s.start, s.end, s.cuts) == ("ch1", "evt", 10.0, 30.0, (15.0, 20.0))
-    assert s.sha256 == canonical_sha(SCENES[1]) and s.producer == "test" and s.source == "src.mkv"
+    assert s.producer == "test" and s.source == "src.mkv"
+
+
+def test_scene_sha_ignores_explanatory_fields():
+    from fleet_review.sources import border_sha
+
+    base = {"scene": "a", "event": "e1", "kind": "evt", "start": 1.0, "end": 2.0}
+    noisy = dict(base, reasons=["snapped +0.05 s"], explain={"k": 1}, cuts=[1.5], confidence="low")
+    assert border_sha(noisy) == border_sha(base)
+    for key, val in (("start", 1.5), ("end", 2.5), ("event", "e2"), ("kind", "movie")):
+        assert border_sha(dict(base, **{key: val})) != border_sha(base)
+
+
+def test_loaded_scene_sha_is_the_border_sha(data):
+    from fleet_review.sources import border_sha
+
+    assert load_scenes(data)[1].sha256 == border_sha(SCENES[1])
 
 
 def test_bad_borders_file_names_the_file(data):
@@ -107,3 +124,18 @@ def test_import_without_store_records_nothing(tmp_path, store):
     (d / "manifest.tsv").write_text("shot\tstart\tlength\n001\t1.000\t2.000\n", encoding="utf-8")
     import_manifests(tmp_path, "ch1", "src.mkv", None)
     assert store.history() == []
+
+
+GOLDEN = Path(__file__).resolve().parents[2] / "segmenter" / "tests" / "golden" / "manifest.tsv"
+
+
+def test_import_reads_a_segmenter_manifest(tmp_path):
+    # ADR 0052: fleet-segment shots writes `shot piece start length file sha256`; the old importer reads only
+    # start and length, so it must keep working on the new file
+    (tmp_path / "src.mkv").write_bytes(b"video")
+    d = tmp_path / "ch1-s001"
+    d.mkdir()
+    (d / "manifest.tsv").write_text(GOLDEN.read_text(encoding="utf-8"), encoding="utf-8")
+    doc = json.loads(import_manifests(tmp_path, "ch1", "src.mkv", None).read_text(encoding="utf-8"))
+    (scene,) = doc["scenes"]
+    assert (scene["scene"], scene["start"], scene["end"]) == ("ch1-s001", 10.0, 45.5)

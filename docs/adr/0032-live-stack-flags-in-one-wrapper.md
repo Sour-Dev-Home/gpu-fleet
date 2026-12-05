@@ -31,6 +31,11 @@ runbook and the stack README tell readers to use it and warn that a bare plan pl
 - A person or agent who runs `terraform` directly still gets the teardown plan; the plan review (CLAUDE.md) remains the
   backstop, the warning is prose, not enforcement.
 
+## Trade-offs
+| Chosen | Rejected | What we give up | Revisit when |
+|---|---|---|---|
+| One wrapper (`scripts/tf-fleet.ps1`) carrying the live flags | Flag defaults of true (a fresh clone could not plan); a committed `auto.tfvars` or flags file; `prevent_destroy`; documentation only | Running `terraform` directly still gets the teardown plan, so plan review stays the backstop (the warning is prose, not enforcement); a hand-exported `TF_VAR_*` is gone after a wrapper run | [NEEDS VERIFICATION] |
+
 ## Alternatives considered
 - **Change the defaults to true:** rejected, a fresh clone could no longer plan without Grafana values and a registry.
 - **A committed `auto.tfvars`:** rejected, `*.tfvars` is git-ignored here and denied to agents as a secrets pattern.

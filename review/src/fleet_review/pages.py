@@ -2,58 +2,114 @@
 
 import hashlib
 import json
+from collections.abc import Sequence
 from functools import cache
 from html import escape as esc
 from importlib import resources
 
+from .media import snap
 from .state import CardState, QueueItem, SceneView
 from .store import Correction
 
+_STATIC = resources.files("fleet_review").joinpath("static")
+TYPES = {".js": "text/javascript", ".css": "text/css", ".woff2": "font/woff2"}
+
 
 @cache
-def script() -> str:
-    return (
-        resources.files("fleet_review").joinpath("static", "review.js").read_text(encoding="utf-8")
-    )
+def assets() -> dict[str, str]:
+    """The files /static/ may serve, by path, with their media types: nothing else is reachable."""
+    names = ["review.js", "chapter.js", "review.css"] + [
+        "fonts/" + f.name for f in _STATIC.joinpath("fonts").iterdir() if f.name.endswith(".woff2")
+    ]
+    return {n: TYPES[n[n.rindex(".") :]] for n in names}
 
 
-def script_url() -> str:
-    """The script's URL carries its content hash, so a changed script is never served from cache."""
-    return "/static/review.js?v=" + hashlib.sha256(script().encode()).hexdigest()[:12]
+@cache
+def asset(name: str) -> bytes:
+    return _STATIC.joinpath(*name.split("/")).read_bytes()
+
+
+def asset_url(name: str) -> str:
+    """The URL carries the content hash, so a changed file is never served from cache."""
+    return f"/static/{name}?v=" + hashlib.sha256(asset(name)).hexdigest()[:12]
 
 
 WINDOW = 30.0
 WIDE = 50.0
 TIMES = ("day", "night", "dusk-dawn", "indoors", "unclear")
-
-STYLE = """<style>
-body{font-family:system-ui,sans-serif;max-width:1100px;margin:1rem auto;padding:0 1rem}
-video{width:100%;background:#000} .row{display:flex;gap:.5rem;align-items:center;margin:.4rem 0}
-input[type=range]{flex:1} .ticks{position:relative;height:10px} .tick{position:absolute;width:2px;height:10px;
-background:#888} .tick.evt{background:#c60} .reason{color:#555} textarea{width:100%} .card img{height:90px}
-</style>"""
+BADGES = {1: "conflict", 2: "neighbour", 3: "stale", 4: "low", 5: "new"}
 
 
-def _page(title: str, body: str) -> str:
+def _page(title: str, body: str, crumb: str = "", scripts: tuple[str, ...] = ()) -> str:
+    extra = "".join(f"<script src='{asset_url(s)}'></script>" for s in scripts)
     return (
-        f"<!doctype html><html><head><meta charset=utf-8><title>{esc(title)}</title>{STYLE}</head>"
-        f"<body><p><a href='/'>Queue</a> · <a href='/next'>Next</a></p>{body}"
-        f"<script src='{script_url()}'></script></body></html>"
+        "<!doctype html><html lang=en><head><meta charset=utf-8>"
+        "<meta name=viewport content='width=device-width,initial-scale=1'>"
+        f"<title>{esc(title)} · fleet-review</title>"
+        f"<link rel=stylesheet href='{asset_url('review.css')}'></head><body>"
+        "<header class=bar><a class=brand href='/'>fleet-review</a>"
+        f"<span class=crumb>{crumb}</span>"
+        "<nav><a href='/'>Queue</a><a class=next href='/next'>Next &rarr;</a></nav></header>"
+        f"<main>{body}</main><div id=toast role=status aria-live=polite></div>"
+        f"<script src='{asset_url('review.js')}'></script>{extra}</body></html>"
     )
 
 
-def queue_page(items: list[QueueItem]) -> str:
-    if not items:
-        return _page("Review queue", "<h1>Nothing to review</h1>")
-    rows = "".join(
-        f"<li><a href='/scene/{esc(i.scene)}#{esc(i.panel)}'>{esc(i.scene)} · {esc(i.panel)}</a> "
-        f"<span class=reason>{esc(i.reason)}</span></li>"
-        for i in items
+def status_of(v: SceneView) -> tuple[str, str]:
+    """A scene's review status as (badge class, text)."""
+    if v.borders.kind == "movie":
+        return "muted", "described by hand"
+    if v.conflict:
+        return "conflict", "conflict"
+    if v.stale:
+        return "stale", "stale"
+    if v.reviewed:
+        return "done", "confirmed"
+    return "new", "not reviewed"
+
+
+def queue_page(
+    items: list[QueueItem], views: dict[str, SceneView], chapters: Sequence[str] = ()
+) -> str:
+    if items:
+        rows = "".join(
+            f"<li><a href='/scene/{esc(i.scene)}#{esc(i.panel)}'><b>{esc(i.scene)}</b>"
+            f"<span class=panel>{esc(i.panel)}</span></a>"
+            f"<span class='badge {BADGES.get(i.rank, 'new')}'>{esc(i.reason)}</span></li>"
+            for i in items
+        )
+        head = (
+            f"<h1>Review queue <span class=count>{len(items)}</span></h1>"
+            f"<ol class=queue>{rows}</ol>"
+            "<p><a class='btn primary' href='/next'>Start with the first &rarr;</a></p>"
+        )
+    else:
+        head = (
+            "<div class=empty><h1>All caught up</h1>"
+            "<p>Nothing is waiting for review. Every scene is listed below.</p></div>"
+        )
+    scenes = "".join(
+        f"<tr><td><a href='/scene/{esc(name)}'>{esc(name)}</a></td>"
+        f"<td class=dim>{esc(v.borders.event)}</td>"
+        f"<td class=num>{v.start.value:.3f} &ndash; {v.end.value:.3f} s</td>"
+        f"<td><span class='badge {status_of(v)[0]}'>{status_of(v)[1]}</span></td>"
+        f"<td><a class=dim href='/history/{esc(name)}'>history</a></td></tr>"
+        for name, v in views.items()
     )
-    return _page(
-        "Review queue",
-        f"<h1>Review queue ({len(items)})</h1><ol>{rows}</ol><p><a href='/next'>Next</a></p>",
+    table = (
+        f"<h2>All scenes</h2><table class=scenes><thead><tr><th>Scene</th><th>Event</th>"
+        f"<th>Borders</th><th>Status</th><th></th></tr></thead><tbody>{scenes}</tbody></table>"
+        if views
+        else ""
     )
+    links = (
+        "<p class=chapters>Chapter view: "
+        + "".join(f"<a href='/chapter/{esc(c)}'>{esc(c)}</a>" for c in chapters)
+        + "</p>"
+        if chapters
+        else ""
+    )
+    return _page("Review queue", head + links + table)
 
 
 def window(view: SceneView, widen: bool) -> tuple[float, float]:
@@ -66,52 +122,136 @@ def window(view: SceneView, widen: bool) -> tuple[float, float]:
     return max(0.0, lo - pad), hi + pad
 
 
-def scene_page(view: SceneView, card: CardState | None, widen: bool) -> str:
+def scene_page(
+    view: SceneView, card: CardState | None, widen: bool, at: float | None = None
+) -> str:
     s = view.borders
     lo, hi = window(view, widen)
+    # The preview is cut from a proxy on a 0.5 s keyframe grid, so its t=0 is the window start snapped
+    # down. Every number the page derives from `lo` (frame math, slider range) uses that value.
+    lo = snap(lo)
     ticks = [{"t": t, "kind": "cut"} for t in s.cuts] + [
         {"t": e["t"], "kind": e.get("code", "evt")} for e in s.events if "t" in e
     ]
     notes = []
     if view.conflict:
-        notes.append(f"<p><b>Conflict:</b> {esc(view.conflict)}</p>")
+        notes.append(f"<p class='note conflict'><b>Conflict</b> {esc(view.conflict)}</p>")
     if view.stale:
-        notes.append("<p><b>Stale:</b> the machine borders changed since your last correction.</p>")
-    borders = (
-        f"<section id=borders data-scene='{esc(s.scene)}' data-start='{view.start.value:.3f}' "
-        f"data-end='{view.end.value:.3f}' data-from='{lo:.3f}' data-to='{hi:.3f}' "
-        f"data-ticks='{esc(json.dumps(ticks))}'>"
-        f"<h2>Borders · {esc(s.scene)} ({esc(s.event)})</h2>{''.join(notes)}"
-        f"<p class=reason>start: {esc(view.start.origin)} · end: {esc(view.end.origin)} · "
-        f"confidence {esc(s.confidence)}</p>"
-        f"<p><b id=playhead>frame -</b></p>"
+        notes.append(
+            "<p class='note stale'><b>Stale</b> the machine borders changed since your last "
+            "correction.</p>"
+        )
+    badge, status = status_of(view)
+
+    def border(name: str, label: str) -> str:
+        return (
+            f"<div class=border-row><span class=border-name>{label}</span>"
+            f"<output id={name}-label for={name} class=num></output>"
+            f"<span class=tools><button data-goto={name}>Go to saved {name}</button>"
+            f"<button data-set={name}>Set {name} here</button></span></div>"
+        )
+
+    stage = (
+        "<div class=stage>"
         f"<video id=video controls preload=auto "
         f"src='/media/{esc(s.scene)}/preview?from={lo:.3f}&to={hi:.3f}'></video>"
-        f"<div class=ticks id=ticks></div>"
-        f"<div class=row>Start <input type=range id=start> <span id=start-label></span>"
-        f"<button data-goto=start>Go to saved start</button>"
-        f"<button data-set=start>Set start here</button></div>"
-        f"<div class=row>End <input type=range id=end> <span id=end-label></span>"
-        f"<button data-goto=end>Go to saved end</button>"
-        f"<button data-set=end>Set end here</button></div>"
-        f"<p class=reason>Keys: <kbd>,</kbd> <kbd>.</kbd> step the video one frame; "
-        f"the Set buttons put a border at the video's time.</p>"
-        f"<div class=row><label><input type=checkbox id=snap checked> Snap to ticks</label>"
-        f"<a href='/scene/{esc(s.scene)}?widen=1'>Widen to ±{WIDE:.0f} s</a></div>"
-        f"<div class=row><button id=confirm>Looks right</button><button id=save>Save</button>"
-        f"<a href='/next'>Skip</a> <span id=status></span></div></section>"
+        "<div class=readout><span id=playhead class=num>frame -</span>"
+        f"<span class=dim>window {lo:.1f} &ndash; {hi:.1f} s</span></div>"
+        "<div id=timeline class=timeline>"
+        "<div id=range class=range></div><div id=ticks class=ticks></div>"
+        "<div class='ghost' id=ghost-start></div><div class='ghost' id=ghost-end></div>"
+        "<div id=head class=head></div>"
+        "<input type=range id=start aria-label='Start border'>"
+        "<input type=range id=end aria-label='End border'></div>"
+        "<div class=legend><span class=k-scene>scene</span><span class=k-cut>cut</span>"
+        "<span class=k-evt>game event</span><span class=k-ghost>machine border</span>"
+        "<span class=k-head>playhead</span></div>"
+        f"{border('start', 'Start')}{border('end', 'End')}</div>"
+    )
+    side = (
+        "<aside class=side>"
+        f"<dl class=meta><dt>Status</dt><dd><span class='badge {badge}'>{status}</span></dd>"
+        f"<dt>Start</dt><dd>{esc(view.start.origin)}</dd><dt>End</dt><dd>{esc(view.end.origin)}</dd>"
+        f"<dt>Confidence</dt><dd>{esc(s.confidence)}</dd></dl>"
+        f"{''.join(notes)}"
+        "<div class=actions><button id=save class=primary disabled>Save</button>"
+        "<button id=confirm>Looks right</button>"
+        "<span id=dirty class=dirty hidden>unsaved changes</span>"
+        "<span id=status class=sr-only></span></div>"
+        "<p class=keys><kbd>,</kbd> <kbd>.</kbd> step one frame &middot; "
+        "the Set buttons put a border at the video's frame</p>"
+        "<label class=check><input type=checkbox id=snap checked> Snap to cuts and events</label>"
+        f"<p class=links><a href='/scene/{esc(s.scene)}?widen=1'>Widen to &plusmn;{WIDE:.0f} s</a>"
+        f"<a href='/history/{esc(s.scene)}'>History</a><a href='/next'>Skip</a></p>"
+        "</aside>"
+    )
+    # ?at= (the chapter view's "Open scene at this moment"): clamped into the preview's window
+    at_attr = f"data-at='{min(hi, max(lo, at)):.3f}' " if at is not None else ""
+    borders = (
+        f"<section id=borders data-scene='{esc(s.scene)}' data-start='{view.start.value:.3f}' "
+        f"data-end='{view.end.value:.3f}' data-from='{lo:.3f}' data-to='{hi:.3f}' {at_attr}"
+        f"data-machine-start='{s.start:.3f}' data-machine-end='{s.end:.3f}' "
+        f"data-ticks='{esc(json.dumps(ticks))}'>"
+        f"<h1>Borders <span class=dim>{esc(s.scene)}</span></h1>"
+        f"<p class=sub>{esc(s.event)} &middot; {esc(s.kind)}</p>"
+        f"<div class=workbench>{stage}{side}</div></section>"
     )
     return _page(
         s.scene,
-        borders
-        + (_card(s.scene, card) if card else "")
-        + f"<p><a href='/history/{esc(s.scene)}'>History</a></p>",
+        borders + (_card(s.scene, card) if card else ""),
+        crumb=esc(s.scene),
     )
+
+
+def chapter_page(chapter: str, has_table: bool) -> str:
+    """The chapter view's shell (ADR 0051); chapter.js draws the rows from /api/chapter/{chapter}.
+    No text from the game is on this page: the panel fetches one line's text when it opens."""
+    rows = (
+        "<div class=rows>"
+        "<h2 class=row-title id=strip-title>Scenes</h2>"
+        "<div id=strip class=strip aria-labelledby=strip-title>"
+        "<div id=zoom-band class=zoom-band hidden></div></div>"
+        "<h2 class=row-title id=acceptance-title>"
+        "At the run (frames moved from your confirmed borders)</h2>"
+        "<div id=acceptance class=acceptance aria-labelledby=acceptance-title></div>"
+        "<h2 class=row-title id=alignment-title>Alignment <span class=dim>video time against "
+        "table order; filled: aligned, hollow: weak</span></h2>"
+        "<div id=alignment class=alignment tabindex=0 role=application "
+        "aria-labelledby=alignment-title aria-describedby=alignment-keys></div>"
+        "<div id=axis class=axis></div>"
+        "<p id=alignment-keys class=keys>Click a dot, or focus the plot: the arrow keys move "
+        "between lines in time order and Enter opens one.</p>"
+        "<span id=selection class=sr-only aria-live=polite></span>"
+        "</div>"
+    )
+    panel = (
+        "<aside id=panel class='side line-panel' hidden>"
+        "<h2>Line <span id=p-order class=num></span></h2>"
+        "<dl class=meta><dt>Scene</dt><dd id=p-scene></dd><dt>Score</dt>"
+        "<dd id=p-score class=num></dd><dt>Time</dt><dd id=p-time class=num></dd>"
+        "<dt>Script</dt><dd id=p-script></dd><dt>Heard</dt><dd id=p-heard></dd></dl>"
+        "<img id=p-frame alt=''>"
+        "<p class=links><a id=p-open href='#'>Open scene at this moment</a></p></aside>"
+    )
+    body = (
+        f"<section id=chapter data-chapter='{esc(chapter)}' data-table='{int(has_table)}'>"
+        f"<h1>Chapter <span class=dim>{esc(chapter)}</span></h1>"
+        "<p class=sub>Every scene, the acceptance check and every matched line on one time "
+        "axis. Drag across the scenes to zoom.</p>"
+        "<div class=chapter-tools><button id=whole disabled>Whole chapter</button>"
+        "<span id=axis-range class='num dim'></span></div>"
+        "<div id=notes></div>"
+        f"<div class=chapter-grid>{rows}{panel}</div></section>"
+    )
+    return _page(f"Chapter {chapter}", body, crumb=esc(chapter), scripts=("chapter.js",))
 
 
 def _card(scene: str, cs: CardState) -> str:
     if cs.blocked:
-        return "<section id=card><h2>Scene card</h2><p>Confirm the borders first.</p></section>"
+        return (
+            "<section id=card class=card><h2>Scene card</h2>"
+            "<p class=dim>Confirm the borders first.</p></section>"
+        )
     c = cs.card
     frames = "".join(
         f"<img src='/media/{esc(scene)}/frame?t={t:.3f}' alt='frame at {t:.1f} s'>"
@@ -121,28 +261,39 @@ def _card(scene: str, cs: CardState) -> str:
         f"<option{' selected' if t == c['time_of_day'] else ''}>{t}</option>" for t in TIMES
     )
     people = "".join(
-        f"<div class=row><b>{esc(p['label'])}</b><textarea class=person rows=2>"
+        f"<div class=person-row><b>{esc(p['label'])}</b><textarea class=person rows=2>"
         f"{esc(p['appearance'])}</textarea></div>"
         for p in c["recurring_people"]
     )
     objects = esc("\n".join(c["recurring_objects"]))
-    stale = "<p><b>Stale:</b> the draft changed since your correction.</p>" if cs.stale else ""
+    stale = (
+        "<p class='note stale'><b>Stale</b> the draft changed since your correction.</p>"
+        if cs.stale
+        else ""
+    )
     return (
         f"<section id=card class=card data-scene='{esc(scene)}'><h2>Scene card</h2>{stale}"
-        f"<div>{frames}</div><label>Time of day <select id=time_of_day>{times}</select></label>"
+        f"<div class=frames>{frames}</div><div class=fields>"
+        f"<label>Time of day <select id=time_of_day>{times}</select></label>"
         f"<label>Setting<textarea id=setting rows=2>{esc(c['setting'])}</textarea></label>"
         f"<label>Lighting<textarea id=lighting rows=2>{esc(c['lighting'])}</textarea></label>"
+        f"<label>Recurring objects (one per line)<textarea id=objects rows=3>{objects}</textarea>"
+        f"</label></div>"
         f"<h3>Recurring people</h3><div id=people>{people}</div>"
         f"<button id=add-person>Add a person</button>"
-        f"<label>Recurring objects (one per line)<textarea id=objects rows=3>{objects}</textarea></label>"
-        f"<div class=row><button id=card-accept>Accept as is</button><button id=card-save>Save</button>"
-        f"<span id=card-status></span></div></section>"
+        f"<div class=actions><button id=card-save class=primary>Save</button>"
+        f"<button id=card-accept>Accept as is</button>"
+        f"<span id=card-status class=sr-only></span></div></section>"
     )
 
 
+TARGETS = {"border.start": "Start", "border.end": "End", "card": "Scene card"}
+
+
 def history_page(scene: str, corrections: list[Correction]) -> str:
-    """Newest first. Revert is offered only on the correction each target currently uses (the
-    latest one not reverted, as Store.effective); a reverted row says which revert undid it."""
+    """One section per target (the maintainer's pick, 2026-12-03), newest first in each. Revert is
+    offered only on the correction each target currently uses (the latest one not reverted, as
+    Store.effective); a reverted row says which revert undid it."""
     reverted_by = {c.supersedes: c.id for c in corrections if c.kind == "revert"}
     in_effect: dict[str, int] = {}
     for c in sorted(corrections, key=lambda c: c.id):
@@ -152,19 +303,48 @@ def history_page(scene: str, corrections: list[Correction]) -> str:
 
     def action(c: Correction) -> str:
         if c.id in live:
-            return f"<b>in effect</b> <button data-revert='{c.id}'>Revert</button>"
+            return (
+                f"<span class='badge done'>in effect</span> "
+                f"<button data-revert='{c.id}'>Revert</button>"
+            )
         if c.id in reverted_by:
-            return f"reverted by #{reverted_by[c.id]}"
+            return f"<span class=dim>reverted by #{reverted_by[c.id]}</span>"
         return ""
 
-    rows = "".join(
-        f"<tr><td>{c.id}</td><td>{esc(c.made_at)}</td><td>{esc(c.target)}</td><td>{esc(c.kind)}</td>"
-        f"<td>{esc(json.dumps(c.value))[:200]}</td><td>{esc(c.reason or '')}</td>"
-        f"<td>{action(c)}</td></tr>"
-        for c in sorted(corrections, key=lambda c: c.id, reverse=True)
+    def value(c: Correction) -> str:
+        if c.kind == "revert":
+            return f"undoes #{c.supersedes}"
+        if isinstance(c.value, float | int):
+            return f"{c.value:.3f} s"
+        return esc(json.dumps(c.value)[:200])  # shorten, then escape: a cut never splits an entity
+
+    def row(c: Correction) -> str:
+        cls = "reverted" if c.id in reverted_by else ("live" if c.id in live else "")
+        return (
+            f"<tr class='{cls}'><td class=num>#{c.id}</td>"
+            f"<td><span class='kind {esc(c.kind)}'>{esc(c.kind)}</span></td>"
+            f"<td class=num>{value(c)}</td><td class=dim>{esc(c.reason or c.producer or '')}</td>"
+            f"<td class=dim>{esc(c.made_at[:19].replace('T', ' '))}</td><td>{action(c)}</td></tr>"
+        )
+
+    order = list(TARGETS)
+    targets = sorted(
+        {c.target for c in corrections},
+        key=lambda t: (order.index(t) if t in order else len(order), t),
+    )
+    sections = "".join(
+        f"<section class=history><h2>{esc(TARGETS.get(t, t))}</h2><table><tbody>"
+        + "".join(
+            row(c) for c in sorted(corrections, key=lambda c: c.id, reverse=True) if c.target == t
+        )
+        + "</tbody></table></section>"
+        for t in targets
     )
     return _page(
         f"History {scene}",
-        f"<h1>History · {esc(scene)}</h1><table><tr><th>#</th><th>when</th><th>target</th>"
-        f"<th>kind</th><th>value</th><th>reason</th><th></th></tr>{rows}</table>",
+        f"<h1>History <span class=dim>{esc(scene)}</span></h1>"
+        f"<p class=sub>Every correction is kept; a revert is a new row. "
+        f"<a href='/scene/{esc(scene)}'>Back to the scene</a></p>"
+        + (sections or "<p class=dim>No corrections yet.</p>"),
+        crumb=esc(scene),
     )

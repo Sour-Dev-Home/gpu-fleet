@@ -547,8 +547,9 @@ burned-in subtitles, cut into 89 shots. Phase 9 stays open: the pass 2 dry run a
 
 **Open:**
 - Pass 2 dry run by hand: pending.
-- Broker shot numbers are 0-based (`enqueue` uses `f.position`) while the local cut manifest is 001-based. Settle which
-  one is the contract before pass 2 reads both.
+- ~~Broker shot numbers are 0-based while the local cut manifest is 001-based.~~ Settled 2026-12-03 by ADR 0052: shots
+  are 1-based per scene in the manifest, the broker's `shot` (`fleet-enqueue --manifest`) and the result files;
+  `--files` keeps 0-based numbering for ad-hoc runs.
 
 ## Contributor mode: the Windows Sandbox drill and the Ctrl+C fix (2026-12-02)
 
@@ -631,3 +632,124 @@ correction of a machine guess. ADR 0046 makes each one a row in a log instead of
   reproduced the effective state (ch1-s001 273.000-436.013, ch1-s002 779.333-841.584). Time per scene was not
   measured: the run was spent fixing the page.
 - Cost: $0.
+
+## Review app: the portfolio look, a demo and a browser check (2026-12-03)
+
+ADR 0047. The review app gets the portfolio site's design (its tokens, fonts and accent; the video stage in the
+"Night film" palette the maintainer picked by eye in a browser palette round), a `fleet-review demo` command on
+made-up data, and two Node tools that drive headless Edge: a behaviour check and a screenshot/clip capture.
+
+**Learned:**
+- Two native range inputs stacked on one track, with only their thumbs taking the pointer
+  (`pointer-events: auto` on the thumb), give a dual-handle timeline without a custom widget; keyboard use and
+  the existing tests are untouched.
+- A check proves something only if it can fail. Mutant 3 (frame keys in the bubble phase) first survived: in a
+  clean browser nothing stops the event. A page script that stops key events at the slider, as the extension did
+  in acceptance, made it fail.
+- Scripting a person's moves for the portfolio clip was itself a usability test: it found an end-before-start
+  that the page offered to save and a refusal shown as raw JSON, after 90 unit tests and 36 browser checks passed.
+- From the independent review: a fixed debugging port lets a tool drive whatever browser already listens there
+  (`--remote-debugging-port=0` plus the profile's `DevToolsActivePort` binds the tool to its own Edge); a demo in a
+  shared temp folder must not follow links (resolving each written path catches symlinks and Windows junctions,
+  which any user can create); cut text before HTML-escaping it, or the cut can split `&amp;`.
+
+**Numbers:**
+- 93 tests in `review/`; the browser check runs 43 checks in about a minute; 4 of 4 script mutants caught.
+- Bundled fonts: about 175 KB. Demo video: 180 s of 960x540 at 60 fps, 40 MB, encoded once and reused.
+- Clip: 12.8 s; GIF 0.95 MB, MP4 0.5 MB. Screenshots: 2560x1600 PNG, 0.1-0.45 MB each.
+- Cost: $0.
+
+## Chapter 1 on the fleet, a laptop worker, and a chapter proxy for fleet-review (2026-12-03)
+
+The first real chapter went through ADR 0052's pipeline: the segmenter found 8 scenes (4 in-engine, 4 movies), the
+maintainer confirmed the 4 in-engine ones, `fleet-segment shots` cut 21 pieces and `fleet-enqueue` queued them as
+batch `ch1-pass1`. A third footage worker joined (the maintainer's RTX 4070 laptop, registry version 13), and
+fleet-review now cuts previews from a per-chapter 540p proxy (ADR 0056, Proposed).
+
+**Learned:**
+- Two stale vault copies in one night (the token registry and the admin token): a copy nothing keeps in sync is
+  wrong eventually. Reading the live value (the pinned registry version, Secret Manager) removed both traps.
+- A plan built without the running image digests planned to destroy the broker; `count = var.x == null ? 0 : 1`
+  turns a forgotten variable into a teardown. The reviewed plan caught it (three tries for a one-line change).
+- Boundary bugs: the installer refused an "8 GB" card reporting 8188 MiB (the limit was 8 GiB); the test suite had
+  "exactly 8 GB" but nothing just under it. The minimum is now 7.5 GiB (PR #112, worker 0.0.8).
+- The broker's batch timeline is operational state, not a record: it must be saved (`fleet-timeline --save-json`)
+  before the jobs are cleaned up.
+- A stream copy cuts only on keyframes: snapping the window start to the proxy's 0.5 s keyframe grid keeps the
+  page's frame math exact (checked frame for frame on the real footage).
+
+**Numbers:**
+- Segmenter: 8 scenes, 95 of 118 lines aligned, 65 s with 30 transcribed minutes cached.
+- Pass 1, 21 pieces in 26 minutes, no retries: the laptop did 20 (median 68.7 s, 30-139 s), colab2 1 (225 s with a
+  cold start); the PC worker was not running. The laptop's model spills out of its 8 GB, about 6x the RX 9070's
+  10.7 s per shot from the 2026-12-01 drill.
+- Preview cuts, 30 s of 1080p60: 4.1 s re-encoded at 1080p, 2.0 s at 540p, 2.2 s on the GPU (decode-bound), 0.06 s
+  as a stream copy from the 540p proxy; the proxy builds at about 17x real time (about 190 KB per second of video).
+- Cost: $0.
+
+## fleet-dash: a live page and a portfolio snapshot of a batch (2026-12-04)
+**Built:** `fleet-dash serve` (a local page that polls the broker and redraws every 5 s), `fleet-dash snapshot` (one
+self-contained HTML file of a finished batch, from the broker, a saved timeline JSON, or invented data with `--demo`)
+and `fleet-dash demo`, plus a headless-Edge check (`node broker/tools/dash-check.mjs`). No broker change (ADR 0057).
+
+**Learned:**
+- Allow-list, not deny-list, at a trust boundary: the view copies nine job fields one by one, so a field the broker
+  adds later is dropped until someone chooses to show it. A deny-list leaks the day the schema grows.
+- A token-holding local proxy beats the browser calling the broker: the viewer token stays in a process on the PC
+  and the page only talks to `127.0.0.1` with a per-run key, so no token sits in page source, history or a cache.
+- CSP hashes make a single file safe without allowing all inline script: the snapshot's meta tag lists the sha256 of
+  its one script and one style, with `connect-src 'none'`, so nothing else runs and nothing phones home.
+- Roving tabindex for chart keyboard access: the chart is one tab stop and the arrow keys move between bars, instead
+  of hundreds of tab stops.
+
+**Numbers:**
+- The demo snapshot is 230,637 bytes (about 225 KB), fonts included; the cap for 2000 jobs is 2 MB.
+- The browser check ran in 26.7 s wall time (`ALL PASS (31)`), measured once on the dev PC.
+- Load per open live page: 720 polls an hour to the broker (each poll is a pair of GETs, the batch and its timeline, so
+  1,440 requests) and 720 an hour from the browser to `/data`.
+- Cost: $0.
+
+## Alerts applied, a $5 AWS tripwire, and the PC worker on demand (2026-12-04)
+**Built:** ADR 0061's alerts went live in Google Cloud: an authenticated uptime check on the broker, `broker_down`,
+5xx and Cloud SQL alerts, plus a Grafana contact point (#124, #126, #127). The uptime check, first made in the
+console, was adopted into Terraform with an `import` block, then the block was removed (#130). On AWS, the
+`paid_plan_guard` budget ($5 a month, unblended cost, credits and refunds excluded) was applied. `scripts/tf-aws.ps1`
+gives the AWS stack the same apply gates as the Google Cloud one (ADR 0064). The PC worker became on demand
+(ADR 0063) because the PC's compute is needed for other work. Six load-dependent test flakes were fixed (#125).
+
+**Learned:**
+- Terraform `import` blocks adopt a console-made resource through a reviewed plan ("1 to import"), unlike
+  `terraform import`, which changes state with no plan. Once applied the block does nothing, so it can be deleted.
+- A plan can be valid and still fail at apply: the provider checks the schema, the API checks the rules. Google
+  rejected three applies, each with a rule no plan shows: `validate_ssl` only on URL-type checks (400), an alert
+  filter must name `resource.type` (400), and a saved plan is refused once state moved on ("Saved plan is stale").
+- Applies are not transactions. The rejected apply had already created `broker_down`, so the next plan was smaller
+  than the one before; read the new plan instead of re-applying the old one.
+- Check the live data before writing a filter: the uptime metric's series carry `cloud_run_revision`, one per checker
+  region (6). The reviewer had suggested the resource type; checking the time series settled it.
+- Authenticated uptime checks change what "down" means: signing as the monitoring agent, the check passes even when
+  public access (`allUsers`) is removed, so the kill switch alone sends no outage email. Proving that needs a drill
+  with public access off (runbook, "Uptime drill"); until then the agent's token is unproven.
+- An AWS budget with no actions is free and is a tripwire, not a cap: it emails, it doesn't stop spend.
+
+**Numbers:**
+- Apply attempts on the alerts: 3. Two were rejected with a 400 after applying part of the plan, one was refused as
+  stale; the plan after them was already 0 to add, 0 to change, 0 to destroy (a console-made duplicate alert was
+  deleted by hand).
+- Uptime check: every 300 s from 6 regions; `broker_down` fires after 600 s of failures.
+- Cost: alerts about $2.25 a month for 6 conditions (pricing read 2026-12-03, ADR 0061); the uptime check is inside
+  the free 1M executions; the AWS budget is free. Measured bill: not yet.
+- Time: not recorded.
+
+**Checkpoint (2026-12-04).** The maintainer had Q2 and Q3a mostly right; Q1, Q3b and Q4 were explained.
+- Q1, import block vs recreate: recreating leaves a gap with no monitoring; an `import` block adopts the existing
+  resource into state through a reviewed plan, after which the block has nothing left to do and can be deleted (like
+  adopting a hand-made resource into CloudFormation).
+- Q2, plan vs apply: a plan checks the code against the provider's schema and diffs it against state and the live
+  resources; it cannot check the cloud API's own rules (`validate_ssl` only on URL checks), which surface at apply.
+- Q3, partial applies: an apply is not a transaction; what was created before the failure stays. A saved plan is tied
+  to the state's version, so once a failed apply changed state, the old plan was refused as stale: plan again.
+- Q4, what "down" means: a fired kill switch sends the budget (or 4xx) email and the IAM-change email, but no
+  "broker down", because the uptime check signs as the monitoring agent, which keeps its own access. Exam parallel:
+  an ALB health check from inside the VPC keeps passing after the public security group is locked.
+- Takeaway: plan is intent, apply is reality, and state is the bridge between them.

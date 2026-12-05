@@ -84,6 +84,13 @@ and buckets per token. On 2026-12-01 one broken setup cost 3 attempts on each of
 **Follow-up.** Add `--signer-workflow` (release-worker.yml) to `gh attestation verify`, in the runbook's Colab step
 and in `scripts/build-installer.ps1`, so only a wheel built by that workflow passes.
 
+## Trade-offs
+| Chosen | Rejected | What we give up | Revisit when |
+|---|---|---|---|
+| A PowerShell installer with a private, pinned Ollama | A tray app; an unsigned `.exe` (SmartScreen; signing costs money); instructions only; the contributor's own Ollama | One manual, tested command per release; a leftover Ollama runner may load the model partly on the CPU until the session ends | Widening the start-time rule is the maintainer's call (stated in the ADR) |
+| `max_leases` per token, counted in SQL under a per-token lock | Counting in Python (two broker instances race); a cap with no lock | The per-instance request ceiling rises from 20/s to worker tokens x 20/s; the broker must be deployed before a registry with `max_leases` | [NEEDS VERIFICATION] |
+| Invite files that carry a token | Pasting a token; pre-minted slots | A forwarded invite exposes one `open`-only token capped at one lease | [NEEDS VERIFICATION] |
+
 ## Alternatives considered
 - A tray app or run-when-idle (more code than a console window, for a small circle); an unsigned `.exe`
   (SmartScreen; signing costs money); instructions only (too many steps to get right).

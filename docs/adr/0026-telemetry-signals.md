@@ -74,6 +74,13 @@ stable identity: ADR 0018 gave the worker traces with a fresh random instance ID
 - A stale series for a pair that stops waiting stays in Prometheus up to 5 minutes (as with `fleet.jobs`).
 - The gauge is wrong at more than one broker instance until the declarations move to the database.
 
+## Trade-offs
+| Chosen | Rejected | What we give up | Revisit when |
+|---|---|---|---|
+| Declarations held in the broker's memory | Declarations in the database from the start (a write on every lease request, 20/s ceiling) | The unclaimable gauge is wrong at more than one broker instance | The broker runs more than one instance |
+| A cancelled state | Deleting the row | Cancel is final; a job cancelled while leased may still finish on its worker | [NEEDS VERIFICATION] |
+| A stored per-install worker ID | A hardware- or hostname-derived ID | A pseudonymous identifier for volunteers' machines (kept out of logs and the repo; deletable) | [NEEDS VERIFICATION] |
+
 ## Alternatives considered
 - Declarations in the database from the start: correct at any instance count, but a write on every lease
   request (20/s ceiling) for a deployment that has one instance. Deferred, with the change described above.

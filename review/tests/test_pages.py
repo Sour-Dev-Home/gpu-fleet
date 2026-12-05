@@ -1,13 +1,47 @@
-from fleet_review.pages import history_page, queue_page, scene_page, window
+import pytest
+from fleet_review.pages import chapter_page, history_page, queue_page, scene_page, window
 from fleet_review.sources import load_scenes
 from fleet_review.state import QueueItem, scene_views
 
 
 def test_queue_page_lists_items_with_reasons():
-    html = queue_page([QueueItem("ch1-s003", "borders", 4, "low confidence: <odd>")])
+    html = queue_page([QueueItem("ch1-s003", "borders", 4, "low confidence: <odd>")], {})
     assert "href='/scene/ch1-s003#borders'" in html and "low confidence: &lt;odd&gt;" in html
     assert "href='/next'" in html
-    assert "Nothing to review" in queue_page([])
+
+
+@pytest.mark.parametrize(
+    ("rank", "badge"),
+    [(1, "conflict"), (2, "neighbour"), (3, "stale"), (4, "low"), (5, "new")],
+)
+def test_queue_reasons_get_a_badge_per_rank(rank, badge):
+    html = queue_page([QueueItem("ch1-s003", "borders", rank, "why")], {})
+    assert f"class='badge {badge}'" in html
+
+
+def test_empty_queue_lists_every_scene_with_its_status_and_a_link(data, store):
+    # Acceptance, 2026-12-03: with nothing queued, the maintainer had to type a scene's address.
+    sha = load_scenes(data)[1].sha256
+    store.add("ch1-s002", "border.start", "confirm", 10.0, based_on=sha)
+    store.add("ch1-s002", "border.end", "confirm", 30.0, based_on=sha)
+    views = scene_views(load_scenes(data), store)
+    html = queue_page([], views)
+    assert "All caught up" in html
+    for name in views:
+        assert f"href='/scene/{name}'" in html, name
+    assert "confirmed" in html and "not reviewed" in html and "described by hand" in html
+
+
+def test_history_is_grouped_by_border_newest_first_in_each(store):
+    # The maintainer's pick (2026-12-03): one section per border, the row in effect on top.
+    s1 = store.add("ch1-s001", "border.start", "confirm", 273.0)
+    e1 = store.add("ch1-s001", "border.end", "confirm", 436.0)
+    s2 = store.add("ch1-s001", "border.start", "set", 274.043)
+    e2 = store.add("ch1-s001", "border.end", "set", 436.013)
+    html = history_page("ch1-s001", store.history("ch1-s001"))
+    pos = {c.id: html.index(f">#{c.id}<") for c in (s1, e1, s2, e2)}
+    assert html.index("<h2>Start</h2>") < pos[s2.id] < pos[s1.id] < html.index("<h2>End</h2>")
+    assert html.index("<h2>End</h2>") < pos[e2.id] < pos[e1.id]
 
 
 def test_window_is_30_s_or_50_s_and_never_negative(data, store):
@@ -70,6 +104,12 @@ def test_history_page_escapes_and_offers_revert(store):
     assert "&lt;b&gt;early&lt;/b&gt;" in html and f"data-revert='{c.id}'" in html
 
 
+def test_history_shortens_long_values_without_breaking_an_entity(store):
+    c = store.add("ch1-s002", "card", "set", "&" * 300)
+    html = history_page("ch1-s002", [c])
+    assert "&amp</td>" not in html and "&am</td>" not in html and "&a</td>" not in html
+
+
 def test_history_offers_revert_only_on_what_is_in_effect(store):
     # Acceptance, 2026-12-03: oldest-first rows with a Revert on each led to reverting the import's
     # confirm instead of the maintainer's set. Newest first; Revert only where a row is in effect.
@@ -78,8 +118,69 @@ def test_history_offers_revert_only_on_what_is_in_effect(store):
     end = store.add("ch1-s001", "border.end", "set", 436.013)
     undo = store.revert(old.id)
     html = history_page("ch1-s001", store.history("ch1-s001"))
-    assert html.index(f">{undo.id}<") < html.index(f">{old.id}<"), "newest first"
+    assert html.index(f">#{undo.id}<") < html.index(f">#{old.id}<"), "newest first"
     assert f"data-revert='{new.id}'" in html and f"data-revert='{end.id}'" in html
     assert f"data-revert='{old.id}'" not in html and f"data-revert='{undo.id}'" not in html
     assert f"reverted by #{undo.id}" in html
     assert html.count("in effect") == 2
+
+
+def test_chapter_page_carries_its_rows_and_scripts():
+    html = chapter_page("ch1", has_table=False)
+    for needle in [
+        "data-chapter='ch1'",
+        "data-table='0'",
+        "id=strip",
+        "id=zoom-band",
+        "id=acceptance",
+        "At the run (frames moved from your confirmed borders)",
+        "id=alignment",
+        "tabindex=0",
+        "id=panel",
+        "id=p-script",
+        "id=p-heard",
+        "id=p-frame",
+        "Open scene at this moment",
+        "Whole chapter",
+        "/static/review.js?v=",
+        "/static/chapter.js?v=",
+    ]:
+        assert needle in html, needle
+    assert "data-table='1'" in chapter_page("ch1", has_table=True)
+
+
+def test_chapter_page_escapes_the_chapter_id():
+    html = chapter_page("<b>", has_table=False)
+    assert "<b>" not in html and "&lt;b&gt;" in html
+
+
+def test_queue_page_links_each_chapter():
+    html = queue_page([], {}, ["ch1", "ch2"])
+    assert "href='/chapter/ch1'" in html and "href='/chapter/ch2'" in html
+
+
+@pytest.mark.parametrize(("at", "want"), [(12.5, "12.500"), (-5.0, "0.000"), (999.0, "60.000")])
+def test_scene_page_opens_at_a_moment_clamped_into_the_window(data, store, at, want):
+    v = scene_views(load_scenes(data), store)["ch1-s002"]  # window 0-60 s
+    assert f"data-at='{want}'" in scene_page(v, None, False, at)
+
+
+def test_scene_page_without_at_has_no_moment(data, store):
+    v = scene_views(load_scenes(data), store)["ch1-s002"]
+    assert "data-at" not in scene_page(v, None, False)
+
+
+def test_chapter_js_sets_text_safely_and_shares_the_thresholds():
+    import re
+    from pathlib import Path
+
+    from fleet_review.chapter import BAND
+    from fleet_review.pages import asset
+
+    js = asset("chapter.js").decode("utf-8")
+    for sink in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write"):
+        assert sink not in js, sink  # every string goes in with textContent
+    align = Path(__file__).parents[2] / "segmenter" / "src" / "fleet_segment" / "align.py"
+    good = re.search(r"^GOOD = ([\d.]+)", align.read_text(encoding="utf-8"), re.MULTILINE).group(1)
+    assert re.search(r"^const GOOD = ([\d.]+);", js, re.MULTILINE).group(1) == good
+    assert int(re.search(r"^const BAND = (\d+);", js, re.MULTILINE).group(1)) == BAND

@@ -23,7 +23,7 @@ vault is something to recreate. Setup, generation commands and rotation: [secret
 | `FLEET_WORKER_TOKEN_PREVIOUS`, `FLEET_ADMIN_TOKEN_PREVIOUS` | Exist only during a token rotation | [secrets.md](secrets.md) "Rotating broker tokens" |
 | `FLEET_DB_PASSWORD` | Password of the local Compose Postgres | [secrets.md](secrets.md), ADR 0020 |
 | `FLEET_WORKER_TOKEN_<NAME>` (for example `_PC`) | One named worker token per worker; the broker keeps only its hash | [secrets.md](secrets.md) "Named worker tokens", ADR 0029 |
-| `FLEET_WORKER_TOKENS` | The registry JSON (names, SHA-256 hashes, clearances); not secret, kept for the next version | [infra/gcp/fleet/README.md](../infra/gcp/fleet/README.md) "Named worker tokens" |
+| `FLEET_WORKER_TOKENS` | Legacy copy of the registry JSON; no longer read (ADR 0058: `scripts/registry.ps1` starts from the served version), may be stale | [infra/gcp/fleet/README.md](../infra/gcp/fleet/README.md) "Named worker tokens" |
 | `FLEET_CLOUD_WORKER_TOKEN`, `FLEET_CLOUD_ADMIN_TOKEN` | The cloud broker's admin token, and its legacy single worker token (superseded by the named-token registry) | [infra/gcp/fleet/README.md](../infra/gcp/fleet/README.md) step 4 |
 | `FLEET_CLOUDSQL_POSTGRES_PASSWORD` | Cloud SQL `postgres` password, used once by the bootstrap | same README, steps 5 and 6 |
 | `TF_VAR_project_id`, `TF_VAR_alert_email`, `TF_VAR_billing_account` | Google Cloud project, alert address and billing account for Terraform | same README, step 2 |

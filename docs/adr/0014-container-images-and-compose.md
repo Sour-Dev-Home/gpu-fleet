@@ -76,6 +76,13 @@ Approved by the maintainer after the phase 2b-2 review.
 - With several workers, requests queue at the single model server. Background heartbeats keep the leases alive
   while they wait.
 
+## Trade-offs
+| Chosen | Rejected | What we give up | Revisit when |
+|---|---|---|---|
+| Model server (native Ollama) outside the worker image | Ollama inside the image (3-8 GB per GPU vendor, no supported AMD path in Docker Desktop) | With several workers, requests queue at the single model server | [NEEDS VERIFICATION] |
+| Environment variables for tokens | A `.env` file or Compose `secrets:` files (both write tokens to disk) | `docker inspect` shows tokens to anyone with Docker access on the PC | Phase 4 (Secret Manager replaces it) |
+| A background heartbeat | Runner-driven keepalive only | A second thread to reason about | [NEEDS VERIFICATION] |
+
 ## Alternatives considered
 - **Ollama inside the worker image:** 3–8 GB per GPU vendor, and no supported AMD GPU path in Docker Desktop.
 - **distroless or alpine base:** distroless has no shell to debug with while learning; alpine's musl breaks many

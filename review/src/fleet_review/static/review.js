@@ -8,15 +8,37 @@ const frameOf = sec => Math.round(sec * FPS); // a source frame number from sour
 async function post(url, body) {
   const r = await fetch(url, {method: "POST", headers: {"content-type": "application/json"},
                               body: JSON.stringify(body || {})});
-  if (!r.ok) throw new Error(await r.text());
+  if (!r.ok) { // FastAPI says {"detail": "..."}; a person should read the sentence, not the envelope
+    const text = await r.text();
+    let detail = text;
+    try { detail = JSON.parse(text).detail ?? text; } catch { /* plain text */ }
+    throw new Error(typeof detail === "string" ? detail : JSON.stringify(detail));
+  }
   return r.json();
+}
+
+// A short notice at the bottom of the page; errors stay until the next one.
+let toastTimer;
+function toast(message, error = false) {
+  const el = document.getElementById("toast");
+  el.textContent = message;
+  el.classList.toggle("error", error);
+  el.classList.add("show");
+  clearTimeout(toastTimer);
+  if (!error) toastTimer = setTimeout(() => el.classList.remove("show"), 2600);
 }
 
 function borders() {
   const sec = document.getElementById("borders");
   if (!sec) return;
   const from = +sec.dataset.from, to = +sec.dataset.to, ticks = JSON.parse(sec.dataset.ticks);
+  const pct = t => (100 * (t - from) / (to - from)) + "%"; // a source time's place on the track
   const video = document.getElementById("video");
+  // ?at=<seconds> (the chapter view's "Open scene at this moment"): start there; the server clamped it into the window.
+  if (sec.dataset.at !== undefined) {
+    const seek = () => { video.currentTime = +sec.dataset.at - from; };
+    if (video.readyState >= 1) seek(); else video.addEventListener("loadedmetadata", seek, { once: true });
+  }
   const sliders = {start: document.getElementById("start"), end: document.getElementById("end")};
   for (const [name, el] of Object.entries(sliders)) {
     Object.assign(el, {min: from, max: to, step: 0.001, value: sec.dataset[name]});
@@ -33,20 +55,39 @@ function borders() {
   for (const t of ticks) {
     const d = document.createElement("div");
     d.className = "tick" + (t.kind === "cut" ? "" : " evt");
-    d.title = t.kind + " " + t.t.toFixed(3) + " s";
-    d.style.left = (100 * (t.t - from) / (to - from)) + "%";
+    d.title = (t.kind === "cut" ? "cut" : "game event " + t.kind) + " · frame " + frameOf(t.t);
+    d.style.left = pct(t.t);
     box.appendChild(d);
   }
+  for (const n of ["start", "end"]) {
+    const g = document.getElementById("ghost-" + n), t = +sec.dataset["machine" + (n === "start" ? "Start" : "End")];
+    g.style.left = pct(t); g.title = `machine ${n} · frame ${frameOf(t)}`;
+  }
+  const range = document.getElementById("range"), save = document.getElementById("save");
+  const confirm = document.getElementById("confirm");
+  const dirtyNote = document.getElementById("dirty");
+  // Unsaved: a slider differs from what the database holds (sec.dataset, updated on save).
+  const dirty = () => ["start", "end"].some(n => Math.abs(+sliders[n].value - +sec.dataset[n]) > 0.0005);
   function show() {
     for (const n of ["start", "end"]) {
       const t = +sliders[n].value;
       document.getElementById(n + "-label").textContent = `frame ${frameOf(t)} (${t.toFixed(3)} s)`;
+      sliders[n].setAttribute("aria-valuetext", `${n} frame ${frameOf(t)}`); // read out frames, not seconds
     }
+    const a = Math.min(+sliders.start.value, +sliders.end.value), b = Math.max(+sliders.start.value, +sliders.end.value);
+    range.style.left = pct(a); range.style.width = `calc(${pct(b)} - ${pct(a)})`;
+    // An end before the start cannot be saved (the server refuses it too): say so instead of offering Save.
+    const d = dirty(), bad = +sliders.start.value >= +sliders.end.value;
+    save.disabled = !d || bad; confirm.disabled = bad;
+    dirtyNote.hidden = !d && !bad;
+    dirtyNote.textContent = bad ? "the start must be before the end" : "unsaved changes";
   }
-  const playhead = document.getElementById("playhead");
+  window.addEventListener("beforeunload", e => { if (dirty()) e.preventDefault(); });
+  const playhead = document.getElementById("playhead"), head = document.getElementById("head");
   const showPlayhead = () => {
     const t = from + video.currentTime;
     playhead.textContent = `frame ${frameOf(t)} · ${t.toFixed(3)} s`;
+    head.style.left = pct(t);
   };
   for (const ev of ["timeupdate", "seeked", "loadedmetadata"]) video.addEventListener(ev, showPlayhead);
   // Jump to the saved border's frame without changing play/pause.
@@ -78,9 +119,13 @@ function borders() {
                               {action, start: +sliders.start.value, end: +sliders.end.value})
     .then(r => {
       sec.dataset.start = sliders.start.value; sec.dataset.end = sliders.end.value; // now saved
-      status.textContent = "saved"; if (r.next) location.href = r.next;
+      show();
+      status.textContent = "saved";
+      toast(`${action === "confirm" ? "Confirmed" : "Saved"} · start frame ${frameOf(+sliders.start.value)}` +
+            ` · end frame ${frameOf(+sliders.end.value)}`);
+      if (r.next) setTimeout(() => { location.href = r.next; }, 700);
     })
-    .catch(e => { status.textContent = e.message; });
+    .catch(e => { status.textContent = e.message; toast(e.message, true); });
   document.getElementById("confirm").addEventListener("click", () => send("confirm"));
   document.getElementById("save").addEventListener("click", () => send("save"));
   show();
@@ -99,11 +144,14 @@ function card() {
     recurring_objects: document.getElementById("objects").value.split("\n").filter(s => s.trim()),
   });
   const send = action => post(`/api/scene/${sec.dataset.scene}/card`, {action, card: value()})
-    .then(r => { status.textContent = "saved"; if (r.next) location.href = r.next; })
-    .catch(e => { status.textContent = e.message; });
+    .then(r => {
+      status.textContent = "saved"; toast("Scene card saved");
+      if (r.next) setTimeout(() => { location.href = r.next; }, 700);
+    })
+    .catch(e => { status.textContent = e.message; toast(e.message, true); });
   document.getElementById("add-person").addEventListener("click", () => {
     const row = document.createElement("div");
-    row.className = "row";
+    row.className = "person-row";
     row.innerHTML = "<b>new</b><textarea class=person rows=2></textarea>";
     document.getElementById("people").appendChild(row);
   });
@@ -114,7 +162,7 @@ function card() {
 function history() {
   document.querySelectorAll("[data-revert]").forEach(b => b.addEventListener("click", () =>
     post(`/api/correction/${b.dataset.revert}/revert`).then(() => location.reload())
-      .catch(e => alert(e.message))));
+      .catch(e => toast(e.message, true))));
 }
 
 borders(); card(); history();

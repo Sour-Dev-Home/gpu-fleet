@@ -1,0 +1,28 @@
+[project]
+name = "fleet-segment"
+version = "0.0.1"
+description = "Scene borders for the Metaphor description pipeline from voice, EVT timing and the picture (ADR 0048)"
+readme = "README.md"
+license = "GPL-3.0-or-later"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.optional-dependencies]
+transcribe = [
+    "faster-whisper>=1.2.1",
+    "numpy>=2.4.6",
+]
+
+[project.scripts]
+fleet-segment = "fleet_segment.cli:main"
+
+[dependency-groups]
+dev = ["pytest>=8"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra --strict-markers"

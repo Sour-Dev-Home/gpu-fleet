@@ -63,6 +63,15 @@ It supersedes the route name in 0014 and 0021.
   a database table would allow revocation without a deploy, at the price of a query per request.
 - Claimability is still in memory per instance (ADR 0026), so the single-instance limit stays.
 
+## Trade-offs
+| Chosen | Rejected | What we give up | Revisit when |
+|---|---|---|---|
+| A hashed registry read once at startup | A database table (revocation without a deploy, at a query per request); signed tokens (JWT) | A change needs a new revision; no `_PREVIOUS` in registry mode, so rotation is add, move, delete | [NEEDS VERIFICATION] |
+| One broker with a clearance per token | One broker per clearance (double the infrastructure and a second database) | The rate limit is shared by all worker tokens: one noisy token can use the others' allowance | Volunteers arrive: a bucket per name |
+| Hashes in the secret | Plaintext tokens | One SHA-256 and at most 64 constant-time comparisons per request (microseconds) | [NEEDS VERIFICATION] |
+
+The amendment on revocation is itself superseded by [0045](0045-pin-the-worker-registry-version.md).
+
 ## Alternatives considered
 - One broker per clearance: rejected, double the infrastructure and a second database.
 - Plaintext tokens in the secret: rejected, a hash makes a leaked secret version useless for logging in.

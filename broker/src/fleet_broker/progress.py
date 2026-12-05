@@ -150,6 +150,20 @@ def render_list(d: dict) -> str:
     return "\n".join(lines)
 
 
+def viewer_config(env: dict[str, str]) -> tuple[str, str, bool]:
+    """(base_url, token, allow_http) from the environment, checked. Shared by fleet-progress,
+    fleet-timeline and fleet-dash. ValueError messages never contain the token."""
+    token = env.get("FLEET_VIEWER_TOKEN", "").strip()  # a secret store may add "\n"
+    if not token:
+        raise ValueError("missing FLEET_VIEWER_TOKEN")
+    if not (token.isascii() and token.isprintable() and " " not in token):
+        raise ValueError("FLEET_VIEWER_TOKEN has spaces or control characters")  # never echoed
+    base_url = env.get("FLEET_BROKER_URL", "http://127.0.0.1:8000")
+    allow_http = env.get("FLEET_ALLOW_HTTP") == "1"
+    enqueue.check_url(base_url, allow_http, "viewer")
+    return base_url, token, allow_http
+
+
 def main(argv: list[str] | None = None, env: dict[str, str] | None = None) -> int:
     env = dict(os.environ) if env is None else env
     p = argparse.ArgumentParser(prog="fleet-progress", description="Show a batch's progress.")
@@ -167,15 +181,8 @@ def main(argv: list[str] | None = None, env: dict[str, str] | None = None) -> in
         return fail("--watch needs a batch")
     if args.batch is not None and not BATCH.fullmatch(args.batch):
         return fail("a batch is lowercase letters, digits and '-', at most 63 characters")
-    token = env.get("FLEET_VIEWER_TOKEN", "").strip()  # a secret store may add "\n"
-    if not token:
-        return fail("missing FLEET_VIEWER_TOKEN")
-    if not (token.isascii() and token.isprintable() and " " not in token):
-        return fail("FLEET_VIEWER_TOKEN has spaces or control characters")  # never echoed
-    base_url = env.get("FLEET_BROKER_URL", "http://127.0.0.1:8000")
-    allow_http = env.get("FLEET_ALLOW_HTTP") == "1"
     try:
-        enqueue.check_url(base_url, allow_http, "viewer")
+        base_url, token, allow_http = viewer_config(env)
         while True:
             status, body = fetch(
                 base_url, token, f"/batches/{args.batch}" if args.batch else "/batches", allow_http
