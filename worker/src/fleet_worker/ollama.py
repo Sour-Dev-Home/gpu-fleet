@@ -182,6 +182,27 @@ def _capabilities(client: httpx.Client, name: str) -> list | None:
     return caps if isinstance(caps, list) else None
 
 
+def _honours_think_off(client: httpx.Client, name: str) -> bool:
+    """One tiny chat with think: false. A hybrid model (qwen3:14b) answers plainly and passes; a
+    Thinking-only checkpoint (qwen3-vl:8b, ADR 0042) still reasons and fails. A failed probe is
+    unknown and fails too, keeping the old refusal."""
+    try:
+        body = {
+            "model": name,
+            "think": False,
+            "stream": False,
+            "messages": [{"role": "user", "content": "Reply with the word ok."}],
+            "options": {"num_predict": 16, "num_ctx": 512, "use_mmap": False},
+        }
+        msg = client.post("/api/chat", json=body).raise_for_status().json().get("message")
+    except (httpx.HTTPError, ValueError, AttributeError):
+        return False
+    if not isinstance(msg, dict):
+        return False
+    content = msg.get("content")
+    return not msg.get("thinking") and isinstance(content, str) and "<think>" not in content
+
+
 def check_models(client: httpx.Client, lock: Mapping[str, str]) -> dict[str, str]:
     """Refuse to start unless every model in the lock is on the server with exactly the locked
     digest. Returns name -> digest. Logs the quantization Ollama reports for each."""
@@ -210,6 +231,8 @@ def check_models(client: httpx.Client, lock: Mapping[str, str]) -> dict[str, str
             log.warning(
                 "model %s: Ollama reported no capabilities list; not checking for thinking", name
             )
+        elif "thinking" in caps and _honours_think_off(client, name):
+            log.info("model %s lists thinking; think: false honoured (probe), allowed", name)
         elif "thinking" in caps:
             raise ModelServerUnavailable(
                 f"fleet-worker: model {name!r} is a Thinking edition (capabilities: "

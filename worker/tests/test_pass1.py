@@ -821,6 +821,46 @@ def test_a_thinking_edition_is_refused_with_the_instruct_name_and_pull_command()
     assert "thinking" in msg and "Instruct" in msg and f"ollama pull {MODEL}" in msg
 
 
+def probing(chat_message: dict | None) -> httpx.Client:
+    """A fake Ollama whose model lists `thinking` and answers the think-off probe with `chat_message`
+    (None: the probe call fails)."""
+    caps = {"capabilities": ["completion", "tools", "thinking"]}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/show":
+            return httpx.Response(200, json=caps)
+        if request.url.path == "/api/chat":
+            body = json.loads(request.content)
+            assert body["think"] is False and body["options"]["use_mmap"] is False
+            if chat_message is None:
+                return httpx.Response(500, json={"error": "boom"})
+            return httpx.Response(200, json={"message": chat_message, "done": True})
+        return httpx.Response(200, json={"models": [entry()]})
+
+    return httpx.Client(base_url="http://model", transport=httpx.MockTransport(handler))
+
+
+def test_a_hybrid_model_that_honours_think_off_is_accepted_and_logged(caplog):
+    # qwen3:14b lists `thinking` but answers plainly with think: false (measured 2026-12-04).
+    caplog.set_level(logging.INFO)
+    client = probing({"role": "assistant", "content": "ok"})
+    assert pass1.check_models(client, {MODEL: DIGEST}) == {MODEL: DIGEST}
+    assert "think: false honoured" in caplog.text
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        {"role": "assistant", "content": "ok", "thinking": "let me think"},  # reasons anyway
+        {"role": "assistant", "content": "<think>hmm</think>ok"},  # reasoning inline
+        None,  # the probe failed: unknown, so refused as before
+    ],
+)
+def test_a_thinking_model_that_reasons_with_think_off_is_refused(message):
+    with pytest.raises(ModelServerUnavailable, match="Thinking edition"):
+        pass1.check_models(probing(message), {MODEL: DIGEST})
+
+
 def test_a_model_without_the_thinking_capability_is_accepted():
     caps = {"capabilities": ["completion", "vision", "tools"]}
     assert pass1.check_models(tags(entry(), show=caps), {MODEL: DIGEST}) == {MODEL: DIGEST}
