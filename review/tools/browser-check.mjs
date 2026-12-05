@@ -10,6 +10,9 @@ const near = (a, b) => Math.abs(a - b) < 0.004;
 const V = "document.getElementById('video')";
 
 let demo, b;
+// The video's side of the wire, printed when a check fails (CI 2026-12-05: a seek ended in media error 2 while the
+// server logged nothing): each /media/ response's status and range headers, and each failed load's reason.
+const media = new Map(), mediaLog = [];
 try {
   demo = await startDemo("fleet-review-check");
   b = await startEdge();
@@ -17,6 +20,14 @@ try {
   b.on(e => {
     if (e.method === "Network.requestWillBeSent" && !e.params.request.url.startsWith(demo.base)
         && !e.params.request.url.startsWith("data:")) offsite.push(e.params.request.url);
+    if (e.method === "Network.responseReceived" && e.params.response.url.includes("/media/")) {
+      const r = e.params.response, h = Object.fromEntries(Object.entries(r.headers).map(([k, v]) => [k.toLowerCase(), v]));
+      media.set(e.params.requestId, r.url.replace(demo.base, ""));
+      mediaLog.push(`${r.status} ${r.url.replace(demo.base, "").replace(/t=[^&]+/, "t=…")} range ${h["content-range"] ?? "-"}` +
+        ` length ${h["content-length"] ?? "-"} accept-ranges ${h["accept-ranges"] ?? "-"}`);
+    }
+    if (e.method === "Network.loadingFailed" && media.has(e.params.requestId))
+      mediaLog.push(`FAILED ${media.get(e.params.requestId)}: ${e.params.errorText}${e.params.canceled ? " (canceled)" : ""}`);
   });
   await b.send("Network.enable");
   await b.go(demo.login);
@@ -187,6 +198,11 @@ try {
           await b.js(`(() => { const v = ${V}; return (+document.getElementById('borders').dataset.from + v.currentTime)` +
             ` + ' (readyState ' + v.readyState + ', seeking ' + v.seeking + ', networkState ' + v.networkState +` +
             ` ', error ' + (v.error ? v.error.code : 'none') + ', src ' + (v.currentSrc ? 'set' : 'none') + ')'; })()`));
+    if (!landed) // the same file asked for again with a range, from the page (its cookie): what does the server send?
+      mediaLog.push("probe " + await b.js(`(async () => { const v = ${V}; if (!v.currentSrc) return 'no src';
+        const r = await fetch(v.currentSrc, {headers: {Range: 'bytes=1000000-'}}); const n = (await r.arrayBuffer()).byteLength;
+        return r.status + ' range ' + r.headers.get('content-range') + ' length ' + r.headers.get('content-length') +
+          ' got ' + n + ' bytes, ' + v.error?.message; })()`));
   }
 
   // The chapter view (ADR 0051)
@@ -304,6 +320,7 @@ try {
   demo?.stop();
   console.log(results.join("\n"));
   console.log(ok ? `ALL PASS (${results.length})` : "SOME FAILED");
+  if (!ok && mediaLog.length) console.log("--- video requests, last 40 ---\n" + mediaLog.slice(-40).join("\n"));
   if (!ok && demo?.log) // the server's side of a failure (CI 2026-12-05: a video load ended in a network error)
     console.log("--- fleet-review demo output, last 60 lines ---\n" + demo.log().split("\n").slice(-60).join("\n"));
   await sleep(600);
