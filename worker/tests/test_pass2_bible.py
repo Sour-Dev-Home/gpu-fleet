@@ -219,8 +219,10 @@ def test_a_scene_that_fits_the_budget_calls_the_model(tmp_path):
     assert len(calls) == 1
 
 
-def test_the_bible_context_matches_pass_2(tmp_path):
-    assert config.OPTIONS["bible-v2"]["num_ctx"] == config.OPTIONS["pass2-v2"]["num_ctx"] == 16384
+def test_the_bible_context_fits_the_longest_chapter_1_scene(tmp_path):
+    # ch1-s007 needs ~15,500 prompt tokens plus num_predict
+    o = config.OPTIONS["bible-v2"]
+    assert o["num_ctx"] == 24576 and o["num_ctx"] - o["num_predict"] > 15500
     assert config.OPTIONS["bible-v1"]["num_ctx"] == 8192
 
 

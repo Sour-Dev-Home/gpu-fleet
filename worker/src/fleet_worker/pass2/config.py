@@ -35,10 +35,12 @@ OPTIONS: dict[str, dict] = {
         "num_predict": 2048,
         "use_mmap": False,
     },
-    "bible-v2": {  # 16384 as pass2-v2: an 8192 window overflowed on a long scene (ch1-s007, ~46,600 characters)
+    # ch1-s007 (43 shots) needs ~15,500 prompt tokens: 8192 overflowed, 16384 left room for 14,336. 24576 costs
+    # ~1.2 GB more KV cache than 16384 on the 8B (7.8 GB measured at 16384 on the 16 GB card).
+    "bible-v2": {
         "temperature": 0,
         "seed": 0,
-        "num_ctx": 16384,
+        "num_ctx": 24576,
         "num_predict": 2048,
         "use_mmap": False,
     },
