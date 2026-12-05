@@ -47,7 +47,8 @@ resource "aws_iam_role" "broker" {
 }
 
 # Presigning is local, but a URL only works if its signer may do the operation. Nothing else: no
-# ACLs, and delete only for stale footage inputs (below). Workers write results through URLs; the admin writes inputs through URLs (ADR 0069:
+# ACLs, and delete only for stale footage inputs (below). Workers write results through URLs; the admin
+# writes inputs through URLs (ADR 0069:
 # fleet-review and `fleet-enqueue --via-broker` need no AWS login). Classes: `open`, and `footage` since
 # ADR 0043 (pass 1 on the maintainer's own workers; the broker's clearance and token clearances decide who
 # leases a footage job). `derived` stays out.

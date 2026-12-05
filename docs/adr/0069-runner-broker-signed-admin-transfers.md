@@ -32,6 +32,13 @@ Secret Manager (`fleet-admin-token`, read by Cloud Run).
   `s3:DeleteObject` on `inputs/footage/*` only; it already has `s3:ListBucket`, so a missing key HEADs as 404.
   **Race:** a worker downloading in the gap between the delete and the re-upload gets a 404 and the job retries
   (lease expiry). Accepted: both happen only when the maintainer re-enqueues footage older than 7 days.
+  **A signed URL that is never used** (the client crashes, the PUT fails, or an admin-token holder asks on
+  purpose) leaves that footage input deleted until it is enqueued again: the delete happens at signing, and a
+  caller names a key by hash without proving it holds the bytes. Two concurrent requests for one stale key can
+  likewise delete the first one's fresh upload. Bounded: admin token only, footage older than 7 days (gone by day
+  14 anyway), no content can be swapped (the PUT is signed for size, SHA-256 and If-None-Match), and enqueuing
+  again restores it. The `--via-broker` client retries a failed footage PUT and reports one that still fails. An
+  object whose age S3 does not report is treated as fresh, never deleted.
 - **`--via-broker`** on `fleet-enqueue` and `fleet-results fetch`; the AWS-login modes stay.
 - **fleet-review reads the admin token from Secret Manager per run** with the maintainer's gcloud login and passes it
   only to the child process. It is never logged, written or sent to the browser.
@@ -60,7 +67,7 @@ Secret Manager (`fleet-admin-token`, read by Cloud Run).
 | No rate limit on the admin routes | A per-token request or byte cap | One call can sign up to 100 x 200 MB uploads; budgets only alert, they do not stop spend. Accepted: the admin token can already enqueue jobs | The admin token is shared with anyone else |
 | `inputs/open/` never expires | A lifecycle rule on open inputs (footage expires after 14 days) | Open inputs accumulate and are billed forever | Open inputs pass a few GB |
 | Bucket policy refuses unconditional and non-STANDARD writes for everyone | A Deny in the broker role's policy only | The maintainer's own uploads are conditional too: `fleet-enqueue` sends `If-None-Match: *` and treats 412 and 409 as already there | A legitimate flow needs an overwrite (then a new key or a scoped exception) |
-| Delete a stale footage input (older than 7 days) before re-upload | Allow footage overwrites (B); CopyObject refresh (a PutObject, refused by the conditional-write rule) | One HEAD per footage item, a narrow `s3:DeleteObject` on `inputs/footage/*`, and a gap between delete and re-upload where a worker's download 404s and the job retries | Footage is re-enqueued often enough that the HEAD cost or the gap matters |
+| Delete a stale footage input (older than 7 days) before re-upload | Allow footage overwrites (B); CopyObject refresh (a PutObject, refused by the conditional-write rule) | One HEAD per footage item, a narrow `s3:DeleteObject` on `inputs/footage/*`, and a gap between delete and re-upload where a worker's download 404s and the job retries; an unused URL (crash, failed PUT, or an admin-token holder on purpose) leaves the input deleted until the next enqueue | Footage is re-enqueued often enough that the HEAD cost or the gap matters |
 | Subprocesses of the existing CLIs | New in-process code paths | Process start-up per step (about a second) and parsing printed counts | A step needs live per-item progress |
 | A job-type contract with pass 1 as its first adapter | A pass-1-only panel, enqueue and fetch | About half a day of generality now, and a preset layer between pass 1's names and the generic ones | Never: pass 2 is next |
 | Job types registered in code | Job types fully in `runner.json` | A new type needs a code change and review | Never: config that names programs to run is a code-execution path |

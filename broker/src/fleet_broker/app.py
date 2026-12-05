@@ -604,7 +604,8 @@ def create_app(
             if body.data_class == "footage":
                 info = bucket.head(key)
                 if info is not None:
-                    written = info.last_modified.timestamp() if info.last_modified else 0.0
+                    # an unknown age counts as fresh: a delete needs evidence the input is stale
+                    written = info.last_modified.timestamp() if info.last_modified else clock()
                     if clock() - written < FOOTAGE_REFRESH_DAYS * 86400:
                         out.append({"sha256": item.sha256, "present": True})
                         continue

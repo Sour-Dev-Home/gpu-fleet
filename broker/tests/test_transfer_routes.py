@@ -141,6 +141,14 @@ def test_a_footage_input_seven_days_old_is_deleted_then_signed(db_url, bucket):
     assert [t[0] for t in bucket.targets] == [key]
 
 
+def test_a_footage_input_of_unknown_age_is_kept_as_present_never_deleted(db_url, bucket):
+    # fail safe: a delete needs evidence the input is stale (infra review of be87444)
+    bucket.objects[f"inputs/footage/{A}"] = s3.ObjectInfo(10, None, last_modified=None)
+    (item,) = ask(db_url, bucket).json()["items"]
+    assert item == {"sha256": A, "present": True}
+    assert bucket.deleted == [] and bucket.targets == []
+
+
 def test_an_absent_footage_input_is_signed_without_a_delete(db_url, bucket):
     r = ask(db_url, bucket)
     assert "url" in r.json()["items"][0]
