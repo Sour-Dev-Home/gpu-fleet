@@ -20,7 +20,7 @@ TYPES = {".js": "text/javascript", ".css": "text/css", ".woff2": "font/woff2"}
 def assets() -> dict[str, str]:
     """The files /static/ may serve, by path, with their media types: nothing else is reachable."""
     names = ["review.js", "chapter.js", "review.css", "pass2join.js", "listen-plan.js", "listen.js"]
-    names += ["listen-strip.js", "listen-panel.js"]
+    names += ["listen-strip.js", "listen-panel.js", "bible-plan.js", "bible.js"]
     names += [
         "fonts/" + f.name for f in _STATIC.joinpath("fonts").iterdir() if f.name.endswith(".woff2")
     ]
@@ -544,9 +544,41 @@ def pass2_page(view, doc: dict, texts: dict | None, imp: dict | None, verdicts: 
     return _page(f"{scene} pass 2", body, crumb=esc(scene), scripts=("pass2.js",))
 
 
+def _thumb(scene: str, f: dict, alt: str, kind: str) -> str:
+    """A lazy thumbnail; a click enlarges it in #lightbox and offers Play (bible.js): a shot plays its shot, a line
+    plays from a little before its voice to its end. No frame: a labelled gap."""
+    if not f["src"]:
+        return f"<span class='thumb none'>{esc(alt)}: no frame</span>"
+    end = "" if f.get("end") is None else f"{f['end']:.3f}"
+    return (
+        f"<button type=button class=thumb data-scene='{esc(scene)}' data-t='{f['t']:.3f}' data-end='{end}' "
+        f"data-kind={kind} data-src='{esc(f['src'])}' data-alt='{esc(alt)}' aria-label='Enlarge {esc(alt)}'>"
+        f"<img loading=lazy src='{esc(f['src'])}' alt='{esc(alt)}' width=160 height=90></button>"
+    )
+
+
+def _speaker_card(c: dict) -> str:
+    figs = "".join(
+        f"<figure>{_thumb(f['scene'], f, '{} at {:.1f} s'.format(f['scene'], f['t']), 'line')}<figcaption>"
+        f"<span class=box-name>{esc(f['box'] or '(no box name)')}</span> {esc(f['text'])} "
+        f"<a href='{esc(f['listen'])}'>{esc(f['scene'])}, {f['t']:.1f} s</a></figcaption></figure>"
+        for f in c["frames"]
+    )
+    return f"<article class=speaker-card data-speaker='{esc(c['speaker'])}'><h3>{esc(c['shown'])}</h3><div class=frames>{figs}</div></article>"  # fmt: skip
+
+
 def bible_page(
-    chapter: str, st, speakers: list[str], frames: dict[str, str | None], has_table: bool = True
+    chapter: str,
+    st,
+    speakers: list[str],
+    strips: dict[str, list[dict]],
+    cards: list[dict] | None,
+    has_names: bool = True,
+    has_lines: bool = True,
 ) -> str:
+    """Task 13g: an entity card answers "are these the same person?" (a frame for every shot the model placed it in,
+    by scene); the speakers section answers "who is this?" (frames at the start of each speaker's lines, where an
+    in-engine box shows the name). bible.js and bible-plan.js do the rest from the data attributes."""
     if st is None:
         return _page(
             f"{chapter} bible", "<p>No bible draft yet: run <code>fleet-pass2 bible</code>.</p>"
@@ -556,22 +588,57 @@ def bible_page(
         if st.confirmed
         else ("edited, not confirmed" if st.edited else "draft, not confirmed")
     )
-    rows = []
+    shown = {s: pass2rules.TOKEN_FALLBACKS.get(s, s) for s in speakers}
+    cards_out = []
+    meta = []
     for e in st.entities:
-        img = f"<img src='{esc(frames[e['id']])}' alt='' width=240>" if frames.get(e["id"]) else ""
+        groups = strips.get(e["id"], [])
+        first = next((f["src"] for g in groups for f in g["frames"] if f["src"]), None)
+        meta.append({"id": e["id"], "kind": e["kind"], "label": e["label"], "thumb": first})
         opts = "".join(
-            f"<option{' selected' if s == e['speaker'] else ''}>{esc(s)}</option>" for s in speakers
+            f"<option value='{esc(s)}'{' selected' if s == e['speaker'] else ''}>{esc(shown[s])}</option>"
+            for s in speakers
         )
-        scenes = ", ".join(a["scene"] for a in e["appearances"])
-        rows.append(
-            f"<tr data-id='{esc(e['id'])}'><td>{img}</td><td>{esc(e['id'])}<br>{esc(e['kind'])}</td>"
-            f"<td><input class=label maxlength=40 value='{esc(e['label'])}'></td>"
-            f"<td><textarea class=full maxlength=200>{esc(e['full'])}</textarea></td>"
-            f"<td><select class=speaker><option value=''>(none)</option>{opts}</select></td>"
-            f"<td>{len(e['appearances'])} scene(s): {esc(scenes)}</td>"
-            "<td><button class=save>Save</button> <button class=merge>Merge into...</button> "
-            "<button class=split>Split scenes...</button></td></tr>"
+        if (
+            e["speaker"] is not None and e["speaker"] not in shown
+        ):  # a link names.json lost: show it
+            opts += f"<option value='{esc(e['speaker'])}' selected>{esc(e['speaker'])} (not in names.json)</option>"
+        shots = sum(len(g["frames"]) for g in groups)
+        strip = "".join(
+            f"<section class=scene-group data-scene='{esc(g['scene'])}'><h4>"
+            f"<a href='{esc(g['listen'])}'>{esc(g['scene'])}</a>"
+            f"<label class=check><input type=checkbox class=not-this> not this one</label></h4>"
+            f"<div class=frames>{''.join(_thumb(g['scene'], f, '{} shot {}'.format(g['scene'], f['shot']), 'shot') for f in g['frames'])}</div></section>"
+            for g in groups
+        )  # fmt: skip
+        cards_out.append(
+            f"<article class=entity data-id='{esc(e['id'])}'><header><h3>{esc(e['label'])}</h3>"
+            f"<span class=badge>{esc(e['kind'])}</span> <code>{esc(e['id'])}</code> "
+            f"<span class=dim>{shots} shot(s) in {len(groups)} scene(s)</span></header>"
+            "<div class=fields>"
+            f"<label>Label<input class=label maxlength=40 value='{esc(e['label'])}'></label>"
+            f"<label>Full<textarea class=full maxlength=200 rows=2>{esc(e['full'])}</textarea></label>"
+            f"<label>Speaker<select class=speaker><option value=''>(none)</option>{opts}</select></label>"
+            "</div><div class=compare><div class=strip>"
+            f"{strip}</div><aside class=speaker-frames aria-live=polite></aside></div>"
+            "<footer><button type=button class=save>Save</button> "
+            "<button type=button class=split>Split ticked scenes</button> "
+            "<button type=button class=merge aria-expanded=false>Merge into&hellip;</button>"
+            "<div class=merge-choices hidden></div></footer></article>"
         )
+    if cards is None:
+        spk = (
+            "<p class=note>No script table was given (--table), so speakers and their lines cannot be shown "
+            "and the copy check cannot run. The entity cards still work.</p>"
+        )
+    elif not has_names:
+        spk = "<p class=note>No names.json for this chapter yet: there are no speakers to link.</p>"
+    elif not has_lines:
+        spk = "<p class=note>No lines.json (segmenter run) yet: no line has a time, so no speaker frame.</p>"
+    elif not cards:
+        spk = "<p class=note>No names.json speaker has a timed line in this chapter's scenes.</p>"
+    else:
+        spk = "".join(_speaker_card(c) for c in cards)
     skipped = ""
     if st.skipped:
         items = ", ".join(f"{esc(s['scene'])} ({esc(s['reason'])})" for s in st.skipped)
@@ -585,16 +652,23 @@ def bible_page(
         if st.pending
         else ""
     )
-    note = (
-        ""
-        if has_table
-        else "<p class=dim>No script table was given (--table), so the copy check cannot run.</p>"
-    )
     body = (
         f"<h1>{esc(chapter)}: story bible</h1><p>Status: <b>{status}</b>. Labels and descriptions never "
-        f"name anyone; names attach through the speaker link.{last}</p>{note}{skipped}"
-        f"<table class=bible data-chapter='{esc(chapter)}'><tr><th>First frame</th><th>Entity</th>"
-        f"<th>Label</th><th>Full</th><th>Speaker</th><th>Appears</th><th></th></tr>{''.join(rows)}</table>"
-        "<p><button id=confirm>Confirm the bible</button></p>"
+        f"name anyone; names attach through the speaker link.{last}</p>{skipped}"
+        f"<div class=bible data-chapter='{esc(chapter)}' data-entities='{esc(json.dumps(meta))}' "
+        f"data-speakers='{esc(json.dumps(cards))}'>"
+        "<h2>Entities</h2><p class=dim>Are these the same person? Each card shows every shot the model placed the "
+        "entity in, by scene. Tick <i>not this one</i> on the scenes that are someone else, then split them off; "
+        "the speaker you pick shows its frames beside the strip.</p>"
+        f"{''.join(cards_out)}"
+        "<h2 id=speakers>Speakers</h2><p class=dim>Who is this? Frames at the start of each speaker's lines: an "
+        f"in-engine scene shows the dialogue box with the name there.</p><div class=speaker-cards>{spk}</div></div>"
+        "<p><button id=confirm class=primary>Confirm the bible</button></p>"
+        "<dialog id=lightbox aria-label='Enlarged frame'><img alt=''>"
+        "<video controls preload=none hidden></video><p class=dim></p>"
+        "<p><button type=button class=play>Play with sound</button> "
+        "<button type=button class=close>Close</button></p></dialog>"
     )  # fmt: skip
-    return _page(f"{chapter} bible", body, crumb=esc(chapter), scripts=("bible.js",))
+    return _page(
+        f"{chapter} bible", body, crumb=esc(chapter), scripts=("bible-plan.js", "bible.js")
+    )

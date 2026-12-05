@@ -309,26 +309,32 @@ def create_app(
 
     @app.get("/chapter/{chapter}/bible", response_class=HTMLResponse)
     def bible_page(chapter: str):
-        scenes, _, _ = state()
+        scenes, views, _ = state()
         folder = chapter_dirs(data, scenes).get(chapter)
         if folder is None:
             raise HTTPException(404, f"no chapter {chapter}")
         st = bible.bible_state(folder, chapter, store)
         if st is None:
-            return HTMLResponse(pages.bible_page(chapter, None, [], {}), status_code=404)
-        known = {s.scene for s in scenes}
-        frames: dict[str, str | None] = {}
-        for e in st.entities:
-            first = e["first"]
-            shots = (
-                (listen.read_shots(data / first["scene"]) or []) if first["scene"] in known else []
-            )
-            t = next((s["start"] for s in shots if s["shot"] == first["shot"]), None)
-            frames[e["id"]] = f"/media/{first['scene']}/frame?t={t:.3f}" if t is not None else None
-        names = listen.read_names(folder) or []
-        return pages.bible_page(
-            chapter, st, [sp["speaker"] for sp in names], frames, has_table=table is not None
+            return HTMLResponse(pages.bible_page(chapter, None, [], {}, None), status_code=404)
+        mine = sorted((s for s in scenes if s.chapter == chapter), key=lambda s: s.start)
+        order = [s.scene for s in mine]
+        wanted = {a["scene"] for e in st.entities for a in e["appearances"]} & set(order)
+        strips = bible.entity_strips(
+            st.entities,
+            order,
+            {s: listen.read_shots(inside(data, data / s)) for s in wanted},
+            {
+                s: views[s].end.value for s in wanted if s in views
+            },  # the reviewed end, as the room's
         )
+        names = listen.read_names(folder)
+        rows = listen.table_rows(table, {s.event for s in mine})
+        run = load_run(folder, mine[0].source_sha256)
+        cards = bible.speaker_cards([(s.scene, s.event) for s in mine], run.lines, rows, names)
+        return pages.bible_page(
+            chapter, st, [sp["speaker"] for sp in names or []], strips, cards,
+            has_names=names is not None, has_lines=run.lines is not None,
+        )  # fmt: skip
 
     @app.post("/api/chapter/{chapter}/bible")
     def save_bible(chapter: str, body: dict):

@@ -547,6 +547,58 @@ test("hero token: the room speaks the stand-in word, never the raw token", () =>
   assert.equal(LP.standIn("No token here.", fb), "No token here.");
 });
 
+// bible-plan.js: the story-bible page's choices (task 13g), pure over the data the page embeds
+const BP = load("bible-plan.js").BiblePlan;
+const CARDS = [
+  { speaker: "Tam", shown: "Tam", frames: [{ scene: "s1", t: 1, src: "/media/s1/frame?t=1.000", text: "Hi.", box: "???", listen: "/scene/s1/listen" }] },
+  { speaker: "<HERO_NAME>", shown: "the protagonist", frames: [] },
+];
+
+test("bible: choosing a speaker shows that speaker's frames; (none) shows nothing", () => {
+  const got = plain(BP.speakerFrames(CARDS, "Tam"));
+  assert.deepStrictEqual(got.frames.map(f => f.src), ["/media/s1/frame?t=1.000"]);
+  assert.equal(got.title, "Tam");
+  assert.deepStrictEqual(plain(BP.speakerFrames(CARDS, "")), { title: "", frames: [], note: "" });
+  const hero = plain(BP.speakerFrames(CARDS, "<HERO_NAME>"));
+  assert.equal(hero.title, "the protagonist"); // the stand-in, never the raw token
+  assert.match(hero.note, /no timed line/);
+  assert.match(plain(BP.speakerFrames(CARDS, "Pell")).note, /no timed line/);
+  assert.match(plain(BP.speakerFrames(null, "Tam")).note, /script table/);
+  assert.equal(plain(BP.speakerFrames(null, "Tam")).title, "Tam");
+});
+
+test("bible: split collects the ticked scenes and refuses none or all", () => {
+  const groups = [{ scene: "s1", ticked: false }, { scene: "s2", ticked: true }, { scene: "s3", ticked: true }];
+  assert.deepStrictEqual(plain(BP.tickedScenes(groups)), ["s2", "s3"]);
+  assert.equal(BP.splitProblem(["s2", "s3"], 3), null);
+  assert.match(BP.splitProblem([], 3), /Tick/);
+  assert.match(BP.splitProblem(["s1", "s2", "s3"], 3), /all/);
+});
+
+test("bible: merge choices are the other entities of the same kind, never the entity itself", () => {
+  const ents = [
+    { id: "char-01", kind: "character", label: "a", thumb: "/x1" },
+    { id: "char-02", kind: "character", label: "b", thumb: null },
+    { id: "place-01", kind: "place", label: "c", thumb: "/x3" },
+  ];
+  assert.deepStrictEqual(plain(BP.mergeChoices(ents, "char-01")), [{ id: "char-02", label: "b", thumb: null }]);
+  assert.deepStrictEqual(plain(BP.mergeChoices(ents, "place-01")), []);
+});
+
+test("bible: a clicked frame plays its shot, or its line from a little before; the file starts on the 0.5 s grid", () => {
+  assert.deepStrictEqual(plain(BP.clipOf(15, 20.25, 0)), { from: 15, to: 20.25 }); // a shot: start to next start
+  assert.deepStrictEqual(plain(BP.clipOf(12.3, 13, 2)), { from: 10, to: 13 }); // a line: 2 s before, snapped down
+  assert.deepStrictEqual(plain(BP.clipOf(0.7, 2, 2)), { from: 0, to: 2 }); // never before 0
+  assert.deepStrictEqual(plain(BP.clipOf(5, null, 0)), { from: 5, to: 5 + BP.NO_END }); // no known end: a few seconds
+  assert.deepStrictEqual(plain(BP.clipOf(100, 500, 0)), { from: 100, to: 100 + BP.MAX_CLIP }); // capped
+  assert.equal(BP.clipUrl("ch1-s002", { from: 10, to: 13 }), "/media/ch1-s002/preview?from=10.000&to=13.000");
+});
+
+test("every static script of the bible page parses", () => {
+  for (const f of ["bible.js", "bible-plan.js"])
+    assert.doesNotThrow(() => new vm.Script(readFileSync(join(STATIC, f), "utf8"), { filename: f }), f);
+});
+
 test("every static script of the room parses (a syntax error would only show in the browser)", () => {
   for (const f of ["listen.js", "listen-panel.js", "listen-plan.js", "listen-strip.js"])
     assert.doesNotThrow(() => new vm.Script(readFileSync(join(STATIC, f), "utf8"), { filename: f }), f);

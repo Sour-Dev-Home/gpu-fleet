@@ -1,26 +1,132 @@
-// The bible page (spec 2026-12-04 section 3): every action is one POST; the server checks and logs it.
-// post() (review.js) throws the server's sentence on a non-2xx answer, which toast() shows.
+// The bible page (spec 2026-12-04 section 3; task 13g): every action is one POST; the server checks and logs it.
+// post() (review.js) throws the server's sentence on a non-2xx answer, which toast() shows. The choices are in
+// bible-plan.js (tested in Node); this file only reads and writes the DOM, every string through textContent.
 "use strict";
 (function () {
-  const table = document.querySelector("table.bible");
-  if (!table) return;
-  const url = `/api/chapter/${table.dataset.chapter}/bible`;
+  const root = document.querySelector("div.bible");
+  if (!root) return;
+  const P = window.BiblePlan;
+  const url = `/api/chapter/${root.dataset.chapter}/bible`;
+  const entities = JSON.parse(root.dataset.entities || "[]");
+  const cards = JSON.parse(root.dataset.speakers || "null");
   const send = async body => { try { await post(url, body); location.reload(); } catch (e) { toast(String(e.message || e), true); } };
-  table.addEventListener("click", e => {
-    const row = e.target.closest("tr[data-id]");
-    if (!row) return;
-    const id = row.dataset.id;
-    if (e.target.matches("button.save"))
-      send({ action: "edit", id, label: row.querySelector(".label").value, full: row.querySelector(".full").value,
-             speaker: row.querySelector(".speaker").value || null });
-    else if (e.target.matches("button.merge")) {
-      const keep = prompt(`Merge ${id} into which entity id?`);
-      if (keep) send({ action: "merge", keep: keep.trim(), drop: id });
-    } else if (e.target.matches("button.split")) {
-      const scenes = prompt(`Move which scenes of ${id} to a new entity? (comma-separated scene ids)`);
-      if (scenes) send({ action: "split", id, scenes: scenes.split(",").map(s => s.trim()).filter(Boolean) });
-    }
+  const el = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n; };
+
+  // ---- the lightbox: one at a time, video only on click (preload=none), Esc or Close stops it ----
+  const box = document.getElementById("lightbox");
+  const big = box.querySelector("img"), video = box.querySelector("video"), cap = box.querySelector("p.dim");
+  const play = box.querySelector("button.play");
+  let clip = null;
+  function stop() {
+    video.pause();
+    video.removeAttribute("src");
+    video.load(); // drops the buffered file, so nothing keeps playing or downloading
+    video.hidden = true;
+    big.hidden = false;
+  }
+  function start() {
+    if (!clip) return;
+    big.hidden = true;
+    video.hidden = false;
+    video.src = P.clipUrl(clip.scene, clip);
+    video.currentTime = 0;
+    video.play().catch(() => {});
+  }
+  function open(thumb, autoplay) {
+    stop();
+    const d = thumb.dataset, t = Number(d.t);
+    big.src = d.src;
+    big.alt = d.alt;
+    cap.textContent = d.alt;
+    clip = { scene: d.scene, ...P.clipOf(t, d.end === "" ? null : Number(d.end), d.kind === "line" ? P.LINE_LEAD : 0) };
+    play.textContent = d.kind === "line" ? "Play the line with sound" : "Play the shot with sound";
+    if (!box.open) box.showModal();
+    if (autoplay) start();
+  }
+  play.addEventListener("click", start);
+  box.querySelector("button.close").addEventListener("click", () => box.close());
+  box.addEventListener("close", stop); // Esc closes a modal dialog too
+  video.addEventListener("timeupdate", () => { if (clip && video.currentTime >= clip.to - clip.from) video.pause(); });
+  document.addEventListener("click", e => {
+    const thumb = e.target.closest("button.thumb");
+    if (thumb && !box.contains(thumb)) open(thumb, thumb.dataset.kind === "line"); // a speaker's line plays at once
   });
+
+  // ---- the speaker chosen on a card: its frames beside the entity's strip ----
+  function thumbOf(f, alt) {
+    const b = el("button", "thumb");
+    b.type = "button";
+    Object.assign(b.dataset, { scene: f.scene, t: f.t.toFixed(3), end: f.end == null ? "" : f.end.toFixed(3), kind: "line", src: f.src, alt });
+    b.setAttribute("aria-label", `Play ${alt}`);
+    const img = el("img");
+    Object.assign(img, { loading: "lazy", src: f.src, alt, width: 160, height: 90 });
+    b.append(img);
+    return b;
+  }
+  function showSpeaker(card) {
+    const aside = card.querySelector("aside.speaker-frames");
+    const got = P.speakerFrames(cards, card.querySelector("select.speaker").value);
+    aside.replaceChildren();
+    aside.hidden = !got.title;
+    if (!got.title) return;
+    aside.append(el("h4", null, `Speaker: ${got.title}`));
+    if (got.note) aside.append(el("p", "dim", got.note));
+    for (const f of got.frames) {
+      const fig = el("figure");
+      const c = el("figcaption");
+      c.append(el("span", "box-name", f.box || "(no box name)"), ` ${f.text} `);
+      const a = el("a", null, `${f.scene}, ${f.t.toFixed(1)} s`);
+      a.href = f.listen;
+      c.append(a);
+      fig.append(thumbOf(f, `${f.scene} at ${f.t.toFixed(1)} s`), c);
+      aside.append(fig);
+    }
+  }
+
+  // ---- merge: the other entities as thumbnail + label choices ----
+  function showMerge(card, btn) {
+    const panel = card.querySelector(".merge-choices");
+    const opening = panel.hidden;
+    panel.hidden = !opening;
+    btn.setAttribute("aria-expanded", String(opening));
+    if (!opening) return;
+    panel.replaceChildren(el("p", "dim", `Merge ${card.dataset.id} into:`));
+    const choices = P.mergeChoices(entities, card.dataset.id);
+    if (!choices.length) panel.append(el("p", "dim", "No other entity of this kind."));
+    for (const c of choices) {
+      const b = el("button", "merge-choice");
+      b.type = "button";
+      b.dataset.keep = c.id;
+      if (c.thumb) {
+        const img = el("img");
+        Object.assign(img, { loading: "lazy", src: c.thumb, alt: "", width: 96, height: 54 });
+        b.append(img);
+      }
+      b.append(el("span", null, `${c.label} (${c.id})`));
+      panel.append(b);
+    }
+  }
+
+  for (const card of root.querySelectorAll("article.entity")) {
+    showSpeaker(card);
+    card.querySelector("select.speaker").addEventListener("change", () => showSpeaker(card));
+    card.addEventListener("click", e => {
+      const id = card.dataset.id;
+      if (e.target.closest("button.save"))
+        send({ action: "edit", id, label: card.querySelector(".label").value, full: card.querySelector(".full").value,
+               speaker: card.querySelector(".speaker").value || null });
+      else if (e.target.closest("button.split")) {
+        const groups = [...card.querySelectorAll("section.scene-group")]
+          .map(g => ({ scene: g.dataset.scene, ticked: g.querySelector("input.not-this").checked }));
+        const scenes = P.tickedScenes(groups), problem = P.splitProblem(scenes, groups.length);
+        if (problem) toast(problem, true);
+        else send({ action: "split", id, scenes });
+      } else if (e.target.closest("button.merge")) showMerge(card, e.target.closest("button.merge"));
+      else if (e.target.closest("button.merge-choice"))
+        send({ action: "merge", keep: e.target.closest("button.merge-choice").dataset.keep, drop: id });
+    });
+  }
+
   document.getElementById("confirm").addEventListener("click", () => {
     const ack = document.getElementById("ack-skipped"); // present only when the draft skipped scenes
     send({ action: "confirm", ack_skipped: ack ? ack.checked : false });

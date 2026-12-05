@@ -2,6 +2,7 @@ import hashlib
 import json
 
 from fleet_review import bible
+from test_listen import make_client, room  # noqa: F401  (fixtures: the listening room's chapter)
 
 ENTS = [
     {
@@ -236,6 +237,150 @@ def test_a_failed_bible_json_write_leaves_no_confirm_row(client, data, store, mo
     r = client.post("/api/chapter/ch1/bible", json={"action": "confirm"})
     assert r.status_code == 500
     assert [c for c in store.history("ch1") if c.target == bible.TARGET] == []
+
+
+# ---- the review page's assembly (task 13g): "are these the same person?" and "who is this?" ----
+
+SHOTS = {
+    "ch1-s002": [
+        {"shot": 1, "start": 10.0},
+        {"shot": 2, "start": 15.0},
+        {"shot": 3, "start": 20.25},
+    ],
+    "ch1-s003": [{"shot": 1, "start": 30.0}],
+}
+
+
+def test_an_entity_strip_has_every_shot_grouped_by_scene_in_chapter_order():
+    ent = {**ENTS[0], "appearances": [{"scene": "ch1-s003", "shots": [1, 4]},
+                                      {"scene": "ch1-s002", "shots": [2, 3]}]}  # fmt: skip
+    got = bible.entity_strips([ent], ORDER, SHOTS, {"ch1-s002": 30.0, "ch1-s003": 50.0})
+    # a shot plays from its start to the next shot's start; the scene's last shot to the scene's end
+    assert got == {
+        "char-01": [
+            {"scene": "ch1-s002", "listen": "/scene/ch1-s002/listen", "frames": [
+                {"shot": 2, "t": 15.0, "end": 20.25, "src": "/media/ch1-s002/frame?t=15.000"},
+                {"shot": 3, "t": 20.25, "end": 30.0, "src": "/media/ch1-s002/frame?t=20.250"}]},
+            {"scene": "ch1-s003", "listen": "/scene/ch1-s003/listen", "frames": [
+                {"shot": 1, "t": 30.0, "end": 50.0, "src": "/media/ch1-s003/frame?t=30.000"},
+                {"shot": 4, "t": None, "end": None, "src": None}]},  # a shot the manifest lacks: no frame, still listed
+        ]
+    }  # fmt: skip
+
+
+def test_an_entity_in_a_scene_without_shots_keeps_its_group():
+    ent = {**ENTS[0], "appearances": [{"scene": "ch1-s001", "shots": [1]}]}
+    got = bible.entity_strips([ent], ORDER, {"ch1-s001": None}, {})
+    assert got["char-01"][0]["frames"] == [{"shot": 1, "t": None, "end": None, "src": None}]
+
+
+CARD_LINES = [  # lines.json: scene, event, order, start time
+    {"scene": "ch1-s001", "event": "e1", "order": 1, "t": 1.0, "end": 2.0, "score": 1.0},
+    {"scene": "ch1-s001", "event": "e1", "order": 2, "t": 3.0, "end": 4.0, "score": 1.0},
+    {"scene": "ch1-s001", "event": "e1", "order": 3, "t": 5.0, "end": 6.0, "score": 1.0},
+    {"scene": "ch1-s002", "event": "e2", "order": 1, "t": 12.0, "end": 13.0, "score": 1.0},
+    {"scene": "ch1-s003", "event": "e3", "order": 1, "t": 31.5, "end": 33.0, "score": 1.0},
+    {"scene": "ch1-s003", "event": "e3", "order": 2, "t": 34.0, "end": 35.0, "score": 1.0},
+]
+CARD_ROWS = [
+    {"scene": "e1", "order": 1, "text": "First of Tam.", "speakerName": "Tam"},
+    {"scene": "e1", "order": 2, "text": "Wren once.", "speakerName": "Wren"},
+    {"scene": "e1", "order": 3, "text": "Second of Tam.", "speakerName": "Tam"},
+    {"scene": "e2", "order": 1, "text": "Tam again.", "speakerName": "Tam"},
+    {"scene": "e3", "order": 1, "text": "Tam last.", "speakerName": "Tam"},
+    {
+        "scene": "e3",
+        "order": 2,
+        "text": "<HERO_NAME> waits for <HERO_NAME>.",
+        "speakerName": "<HERO_NAME>",
+    },
+]
+CARD_NAMES = [
+    {"speaker": "Tam", "box": "???", "forms": [], "shown_from": {"scene": "ch1-s002", "order": 1}},
+    {"speaker": "Wren", "box": "Wren", "forms": [], "shown_from": None},
+    {"speaker": "<HERO_NAME>", "box": "<HERO_NAME>", "forms": [], "shown_from": None},
+    {"speaker": "Pell", "box": "Pell", "forms": [], "shown_from": None},  # no line in this chapter
+]
+CARD_SCENES = [("ch1-s001", "e1"), ("ch1-s002", "e2"), ("ch1-s003", "e3")]
+
+
+def test_speaker_cards_take_frames_at_line_starts_three_at_most_from_different_scenes_first():
+    got = {
+        c["speaker"]: c for c in bible.speaker_cards(CARD_SCENES, CARD_LINES, CARD_ROWS, CARD_NAMES)
+    }
+    assert list(got) == ["Tam", "Wren", "<HERO_NAME>"]  # names.json order; Pell has no line here
+    tam = got["Tam"]["frames"]
+    # four lines in three scenes: one per scene before a second from the same scene, shown in time order
+    assert [(f["scene"], f["t"], f["text"]) for f in tam] == [
+        ("ch1-s001", 1.0, "First of Tam."), ("ch1-s002", 12.0, "Tam again."), ("ch1-s003", 31.5, "Tam last.")]  # fmt: skip
+    assert tam[0]["src"] == "/media/ch1-s001/frame?t=1.000"
+    assert [f["end"] for f in tam] == [2.0, 13.0, 33.0]  # a clip plays to the line's end
+    assert tam[0]["listen"] == "/scene/ch1-s001/listen"
+    assert [f["box"] for f in tam] == [
+        "???",
+        "Tam",
+        "Tam",
+    ]  # what the box shows, as the room says it
+    assert len(got["Wren"]["frames"]) == 1 and got["Wren"]["shown"] == "Wren"
+
+
+def test_a_speaker_with_lines_in_one_scene_gets_frames_from_that_scene():
+    lines = [x for x in CARD_LINES if x["scene"] == "ch1-s001"]
+    got = bible.speaker_cards(CARD_SCENES, lines, CARD_ROWS, CARD_NAMES)
+    tam = next(c for c in got if c["speaker"] == "Tam")
+    assert [f["t"] for f in tam["frames"]] == [1.0, 5.0]
+
+
+def test_the_hero_token_shows_as_its_stand_in_never_raw():
+    got = bible.speaker_cards(CARD_SCENES, CARD_LINES, CARD_ROWS, CARD_NAMES)
+    hero = next(c for c in got if c["speaker"] == "<HERO_NAME>")
+    assert hero["shown"] == "the protagonist"
+    assert hero["frames"][0]["text"] == "the protagonist waits for the protagonist."
+    assert hero["frames"][0]["box"] == "The protagonist"
+    assert "<HERO_NAME>" not in json.dumps(
+        [{k: v for k, v in c.items() if k != "speaker"} for c in got]
+    )
+
+
+def test_no_script_table_or_no_lines_gives_no_speaker_cards():
+    assert bible.speaker_cards(CARD_SCENES, CARD_LINES, None, CARD_NAMES) is None
+    assert bible.speaker_cards(CARD_SCENES, None, CARD_ROWS, CARD_NAMES) == []
+    assert bible.speaker_cards(CARD_SCENES, CARD_LINES, CARD_ROWS, None) == []
+
+
+def test_the_page_shows_every_shot_lazily_and_says_when_the_table_is_missing(client, data):
+    from test_listen import manifest
+
+    ent = {**ENTS[0], "appearances": [{"scene": "ch1-s002", "shots": [1, 2]}]}
+    draft(data / "ch1", [ent, ENTS[1]])
+    (data / "ch1-s002").mkdir()
+    (data / "ch1-s002" / "manifest.tsv").write_text(
+        manifest((10.0, 5.0), (15.0, 5.0)), encoding="utf-8"
+    )
+    page = client.get("/chapter/ch1/bible").text
+    assert "<img loading=lazy src='/media/ch1-s002/frame?t=10.000'" in page
+    assert "<img loading=lazy src='/media/ch1-s002/frame?t=15.000'" in page
+    assert "href='/scene/ch1-s002/listen'" in page
+    assert "No script table" in page  # the speakers section says so; the entity cards still render
+    assert "data-id='char-02'" in page
+    assert client.get("/static/bible.js").status_code == 200  # the page's scripts are served
+    assert client.get("/static/bible-plan.js").status_code == 200
+
+
+def test_the_page_shows_speaker_cards_from_the_rooms_table_and_names(make_client, room):  # noqa: F811
+    draft(room / "ch1")
+    page = make_client().get("/chapter/ch1/bible").text
+    # test_listen's room: Tam speaks at 2.0 s (ch1-s001) and 12.0 s (ch1-s002), Wren at 6.0 s and 21.0 s
+    assert "data-speaker='Tam'" in page and "data-speaker='Wren'" in page
+    assert (
+        "src='/media/ch1-s001/frame?t=2.000'" in page
+        and "src='/media/ch1-s002/frame?t=12.000'" in page
+    )
+    assert "The tide is turning early." in page
+    assert "No script table" not in page
+    assert (
+        "preload=none" in page and "autoplay" not in page
+    )  # nothing plays or loads before a click
 
 
 def test_no_draft_is_a_404_page_and_route(client, data):

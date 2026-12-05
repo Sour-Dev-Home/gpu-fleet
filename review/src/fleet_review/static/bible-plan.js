@@ -1,0 +1,51 @@
+// The story-bible page's choices (task 13g), pure over the data pages.bible_page embeds; bible.js does the DOM and
+// review/tools/js-check.mjs tests these in Node. Speaker cards come from bible.speaker_cards: {speaker, shown,
+// frames: [{scene, t, end, src, text, box, listen}]}, shown already the token's stand-in.
+"use strict";
+(function (root) {
+  const GRID = 0.5; // the preview proxy's keyframe grid (media.snap): a clip from a grid time starts exactly there
+  const MAX_CLIP = 60; // seconds; a click plays a shot or a line, never a whole scene
+  const NO_END = 6; // seconds played when the end is not known
+  const LINE_LEAD = 2; // a line plays from a little before its voice, so the face and the box are on screen
+
+  const snap = t => Math.max(0, Math.floor(t / GRID + 1e-6) * GRID);
+
+  // What the aside beside an entity strip shows for the chosen speaker ("" is "(none)").
+  function speakerFrames(cards, speaker) {
+    if (!speaker) return { title: "", frames: [], note: "" };
+    if (cards == null)
+      return { title: speaker, frames: [], note: "No script table was given (--table): no speaker frames." };
+    const c = cards.find(x => x.speaker === speaker);
+    if (!c || !c.frames.length)
+      return { title: c ? c.shown : speaker, frames: [], note: "This speaker has no timed line in this chapter's scenes." };
+    return { title: c.shown, frames: c.frames, note: "" };
+  }
+
+  const tickedScenes = groups => groups.filter(g => g.ticked).map(g => g.scene);
+
+  function splitProblem(ticked, total) {
+    if (!ticked.length) return "Tick \"not this one\" on the scenes to move to a new entity first.";
+    if (ticked.length >= total) return "A split moves some scenes, not all: untick at least one.";
+    return null;
+  }
+
+  // Merging a place into a character makes no sense, so only the same kind is offered.
+  function mergeChoices(entities, selfId) {
+    const self = entities.find(e => e.id === selfId);
+    return entities.filter(e => e.id !== selfId && (!self || e.kind === self.kind))
+      .map(e => ({ id: e.id, label: e.label, thumb: e.thumb }));
+  }
+
+  // The preview file starts at `from` (on the grid, so both of /media/{scene}/preview's paths agree) and plays to `to`.
+  function clipOf(start, end, lead) {
+    const from = snap(Math.max(0, start - (lead || 0)));
+    let to = typeof end === "number" && end > start ? end : start + NO_END;
+    to = Math.min(to, from + MAX_CLIP);
+    return { from, to };
+  }
+
+  const clipUrl = (scene, c) =>
+    `/media/${encodeURIComponent(scene)}/preview?from=${c.from.toFixed(3)}&to=${c.to.toFixed(3)}`;
+
+  root.BiblePlan = { GRID, MAX_CLIP, NO_END, LINE_LEAD, speakerFrames, tickedScenes, splitProblem, mergeChoices, clipOf, clipUrl };
+})(globalThis);

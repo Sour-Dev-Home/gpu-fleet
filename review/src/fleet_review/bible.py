@@ -9,10 +9,11 @@ import hashlib
 import json
 import re
 from dataclasses import dataclass
+from itertools import pairwise
 from pathlib import Path
 
 from . import pass2rules
-from .listen import write_json_atomic
+from .listen import scene_lines, write_json_atomic
 from .state import QueueItem
 from .store import Store
 
@@ -135,6 +136,90 @@ def confirm(folder: Path, st: BibleState, entities: list[dict]) -> Path:
                              "model": st.draft["model"], "model_digest": st.draft["model_digest"],
                              "entities": entities})  # fmt: skip
     return path
+
+
+def frame_url(scene: str, t: float) -> str:
+    """The one thumbnail URL the page uses: the frame at t source seconds (a shot's start, a line's start)."""
+    return f"/media/{scene}/frame?t={t:.3f}"
+
+
+def listen_url(scene: str) -> str:
+    return f"/scene/{scene}/listen"  # the room has no time parameter: it opens at the scene's start
+
+
+def entity_strips(
+    entities: list[dict],
+    scene_order: list[str],
+    shots: dict[str, list[dict] | None],
+    scene_end: dict[str, float],
+) -> dict[str, list[dict]]:
+    """Every shot the model placed each entity in, grouped by scene in chapter order: {id: [{scene, listen, frames:
+    [{shot, t, end, src}]}]}. `shots` holds listen.read_shots per scene; a shot it lacks keeps its place, without a
+    frame. A shot ends where the next one starts, the scene's last at the scene's end (`scene_end`)."""
+    pos = {s: i for i, s in enumerate(scene_order)}
+    out = {}
+    for e in entities:
+        groups = []
+        for a in sorted(e["appearances"], key=lambda a: pos.get(a["scene"], len(pos))):
+            mine = sorted(shots.get(a["scene"]) or [], key=lambda s: s["start"])
+            start = {s["shot"]: s["start"] for s in mine}
+            nxt = {s["shot"]: n["start"] for s, n in pairwise(mine)}
+            if mine:
+                nxt[mine[-1]["shot"]] = scene_end.get(a["scene"])
+            frames = [{"shot": n, "t": start.get(n), "end": nxt.get(n),
+                       "src": frame_url(a["scene"], start[n]) if n in start else None} for n in a["shots"]]  # fmt: skip
+            groups.append({"scene": a["scene"], "listen": listen_url(a["scene"]), "frames": frames})
+        out[e["id"]] = groups
+    return out
+
+
+def _stand_in(text: str) -> str:
+    for token, word in pass2rules.TOKEN_FALLBACKS.items():
+        text = text.replace(token, word)
+    return text
+
+
+def speaker_cards(
+    scenes: list[tuple[str, str]],
+    lines: list[dict] | None,
+    rows: list[dict] | None,
+    names: list[dict] | None,
+    per: int = 3,
+) -> list[dict] | None:
+    """One card per names.json speaker with a timed line in these scenes ((scene, event) in chapter order): up to
+    `per` frames at the start of their lines, one per scene before a second from the same scene, in time order. A
+    line's speaker is the table's speakerName (the key names.json and the entity link use); `box` is what the room
+    says the box shows (listen.scene_lines). Tokens show as their stand-in. None without the script table."""
+    if rows is None:
+        return None
+    if not lines or not names:
+        return []
+    order = [s for s, _ in scenes]
+    by = {(r["scene"], r["order"]): r for r in rows}
+    said: dict[str, list[dict]] = {}
+    for scene, event in scenes:
+        placed, _ = scene_lines(lines, scene, event, rows, names, order)
+        for x in sorted(placed, key=lambda x: x["t"]):
+            r = by.get((x["event"], x["order"]), {})
+            who, text = r.get("speakerName"), r.get("text")
+            said.setdefault(who, []).append({
+                "scene": scene, "t": x["t"], "end": x["end"], "src": frame_url(scene, x["t"]), "listen": listen_url(scene),
+                "text": _stand_in(text) if isinstance(text, str) else "", "box": x["speaker"]})  # fmt: skip
+    cards = []
+    for sp in names:
+        mine = said.get(sp["speaker"], [])
+        if not mine:
+            continue
+        picked, seen = [], set()
+        for f in mine:  # the first line of each scene, then the rest, until `per`
+            if f["scene"] not in seen and len(picked) < per:
+                picked.append(f)
+                seen.add(f["scene"])
+        picked += [f for f in mine if f not in picked][: per - len(picked)]
+        picked.sort(key=lambda f: (order.index(f["scene"]), f["t"]))
+        shown = pass2rules.TOKEN_FALLBACKS.get(sp["speaker"], sp["speaker"])
+        cards.append({"speaker": sp["speaker"], "shown": shown, "frames": picked})
+    return cards
 
 
 def queue_items(
