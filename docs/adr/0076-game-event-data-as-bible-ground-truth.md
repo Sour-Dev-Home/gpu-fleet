@@ -30,3 +30,22 @@ at no model cost.
 
 ## Alternatives considered
 - **Read the game's memory at runtime** while playing: more data, but the capture stays video-only (ADR 0067).
+
+## Amendment (2026-12-05): look-alike groups and a lore glossary
+Reviewing ch1, the maintainer found Russell is one of a race whose members share a look (small, large bat-like
+white ears, wings they glide with), and several appear. Pass 1 called his ears "wings" and him a "creature", not a
+person, so the bible step never matched him; any description built on the shared look fits every member of the race.
+
+4. **A lore glossary as input.** A short, maintainer-written file per game on D: (game-derived text, ADR 0067's data
+   class, never committed) lists groups whose members look alike and what they share, with words that keep
+   pass 1 and the bible from misreading them (here: the ears are ears, the wings may be folded, they are people).
+   Pass 1 and the bible step get the relevant entries; names stay out (each group is an id with a plain description).
+5. **The look-alike rule.** When a speaker belongs to a group, the bible prompt asks for what is unique to them
+   (clothing, accessories, colouring) and the label must name one such detail, not the group's shared traits.
+   The proposed copy check (a description closer to another speaker's than to the person picked; not built yet,
+   awaiting the maintainer) would also catch two members described alike.
+
+| Chosen | Rejected | What we give up | Revisit when |
+|---|---|---|---|
+| A hand-written glossary on D: | Scraping a wiki for it | The maintainer writes a few lines per group | The glossary grows past a page per chapter |
+| Group traits as hints, labels from unique details | Labels from the group's look | A label can need a detail the models misread (ch1: a "key pendant" the maintainer could not see) | Never: the reviewer checks labels |

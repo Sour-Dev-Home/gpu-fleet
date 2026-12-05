@@ -29,3 +29,21 @@ disagree is where the reviewer's time is best spent.
 
 ## Alternatives considered
 - **One model sampled twice** (temperature above 0): cheaper, but the same model repeats the same blind spot.
+
+## Amendment (2026-12-05): agreement counts only when the second opinion is blind and independent
+The maintainer's ch1 review showed two ways agreement can be false:
+- **Shared input.** Both models agreed on Russell, and both were wrong: they read the same pass 1 text, which never
+  listed him as a person. Two models given the same text inherit its errors together.
+- **A leading prompt.** Asked about Russell with his traits written into the prompt ("dark coat, key-shaped pendant,
+  black shoulder bag"), a vision model confirmed the pendant in two shots; the maintainer could see none. The
+  pendant came from pass 1's text through the prompt, not from the frame.
+
+So: the second opinion gets **different evidence** (frames, per ADR 0074, when the first had pass 1's text) and a
+**neutral question** (list who is in the shot; the code compares the answer with the first model's description).
+It never sees the first model's answer or the traits it is asked to confirm. A check that fails either rule is
+not counted as agreement.
+
+| Chosen | Rejected | What we give up | Revisit when |
+|---|---|---|---|
+| Blind, different-evidence second opinion | A second model reading the same text | A vision call per candidate shot (slower) | Measured agreement precision is no better than one model's |
+| A neutral question, compared in code | Asking "is this person here?" | Matching free text in code is fuzzier | Never: a leading question is no evidence |
