@@ -28,6 +28,11 @@ CHARS_PER_TOKEN_FLOOR = (
 )
 
 
+# What one frame may cost in prompt tokens (ADR 0074). MEASURED on ch1 with qwen3-vl:8b-instruct at 448 px: 1 image =
+# 2865 prompt tokens, 4 = 7377, 12 = 19446, a slope of about 1500 per image (the server enlarges small images).
+IMAGE_TOKENS = 1500
+
+
 class ChapterError(Exception):
     """An input the whole chapter needs is missing: no scene runs (spec section 2)."""
 
@@ -318,10 +323,11 @@ def cache_key(inp: SceneInput, digest: str, version: str) -> str:
                                      "model_digest": digest, "prompt_version": version})).hexdigest()  # fmt: skip
 
 
-def estimate(version: str, payload: dict, note: str = "") -> tuple[bool, int, int]:
-    """(fits, estimated prompt tokens, token budget): the prompt and payload must leave num_predict free in
-    num_ctx. Pass 2 and the bible share this estimate."""
+def estimate(version: str, payload: dict, note: str = "", images: int = 0) -> tuple[bool, int, int]:
+    """(fits, estimated prompt tokens, token budget): the prompt, payload and `images` frames must leave num_predict
+    free in num_ctx. Pass 2 and the bible share this estimate."""
     tokens = math.ceil(len(content_of(version, payload, note)) / CHARS_PER_TOKEN_FLOOR)
+    tokens += images * IMAGE_TOKENS
     o = OPTIONS[version]
     room = o["num_ctx"] - o["num_predict"]
     return tokens <= room, tokens, room

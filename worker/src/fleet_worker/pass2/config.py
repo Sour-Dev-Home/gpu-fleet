@@ -18,7 +18,11 @@ CONFIG_KEYS = (
 # Model options per prompt version: num_ctx and use_mmap=false are the project rule (CLAUDE.md); seed and
 # temperature make a run repeatable; num_predict bounds a runaway answer. num_ctx is provisional until the spike
 # (Task 1) measures the largest bundle; ADR 0068 records the final values.
-BIBLE_VERSION = "bible-sf2"  # ADR 0072 amendment: protagonist first, others ruled out
+BIBLE_VERSION = "bible-sf5"  # sf4 (described_as, one pick per candidate) plus one frame per candidate (ADR 0074)
+TEXT_BIBLE_VERSION = "bible-sf4"  # what --no-frames runs: sf3 (ADR 0076: staging, glossary, look-alikes) plus described_as
+GEOMETRY_BIBLE_VERSION = (
+    "bible-sf6"  # a speaker the event data places in frame: the model only describes a crop
+)
 
 OPTIONS: dict[str, dict] = {
     "pass2-v2": {
@@ -70,7 +74,47 @@ OPTIONS: dict[str, dict] = {
         "num_predict": 1024,
         "use_mmap": False,
     },
+    # sf2 plus a short glossary and a few ids per candidate (~1.5k characters more): the same budget.
+    "bible-sf3": {
+        "temperature": 0,
+        "seed": 0,
+        "num_ctx": 16384,
+        "num_predict": 1024,
+        "use_mmap": False,
+    },
+    # sf3 plus a label on a few people: the same budget.
+    "bible-sf4": {
+        "temperature": 0,
+        "seed": 0,
+        "num_ctx": 16384,
+        "num_predict": 1024,
+        "use_mmap": False,
+    },
+    # sf4 plus one image per candidate (ADR 0074), up to ~12. Text as sf1 measured: 12 shots ~7.6k tokens. Images:
+    # qwen3-vl reads one token per 32x32 px (pass 1 measured ~900 for 1280x720), so a 448x252 frame is ~115; the
+    # estimate (bundle.IMAGE_TOKENS) allows 400 each in case the server enlarges small images: 12 x 400 = 4.8k.
+    # 7.6k + 4.8k + 1k answer = 13.4k; 24576 leaves room for a repair note and a wider shot list (as bible-v2).
+    "bible-sf5": {
+        "temperature": 0,
+        "seed": 0,
+        "num_ctx": 24576,
+        "num_predict": 1024,
+        "use_mmap": False,
+    },
+    # Up to 12 crops of at most 448 px at the MEASURED ~1500 tokens each (ADR 0074: 12 images = 19446 prompt tokens)
+    # plus a short text (no candidates, no people) and the answer: the same 24576 as sf5.
+    "bible-sf6": {
+        "temperature": 0,
+        "seed": 0,
+        "num_ctx": 24576,
+        "num_predict": 1024,
+        "use_mmap": False,
+    },
 }
+
+# versions whose prompt reads images (needs a vision model and the source video): sf5 one frame per candidate, sf6 one
+# crop of the speaker per geometry candidate
+FRAME_VERSIONS = frozenset({"bible-sf5", "bible-sf6"})
 
 
 def _check(doc, where: str, partial: bool) -> dict:

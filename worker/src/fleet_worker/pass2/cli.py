@@ -22,7 +22,8 @@ import httpx
 from ..loop import JobFailed
 from ..ollama import validate_doc
 from ..packaged import load_schema
-from . import bible, config, llm, speaker_bible, spike
+from . import bible, config, evt, llm, speaker_bible, spike
+from . import frames as frames_mod
 
 REFERENCE_REFUSED = (
     "fleet-pass2: --reference is refused: the bible reads game data only, never an external plot reference "
@@ -280,6 +281,25 @@ def _parser() -> argparse.ArgumentParser:
     b.add_argument("--model", required=True)
     b.add_argument("--ollama-url", default="http://127.0.0.1:11434")
     b.add_argument(
+        "--lore",
+        type=Path,
+        default=None,
+        help="the game-derived glossary (JSON, kept on D:, never committed); absent means no glossary (ADR 0076)",
+    )
+    b.add_argument(
+        "--evt-dir",
+        type=Path,
+        default=None,
+        help="a folder of extracted .EVT files (searched recursively); absent means no staging hints (ADR 0076)",
+    )
+    b.add_argument(
+        "--frames",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="bible-sf5 (default): one frame per candidate, grabbed with ffmpeg from the chapter's source video "
+        "(borders.json 'source'); needs a vision model. --no-frames runs the text-only bible-sf4 (ADR 0074)",
+    )
+    b.add_argument(
         "--reference",
         type=Path,
         default=None,
@@ -337,22 +357,74 @@ def _bible(a) -> int:
     except ChapterError as e:
         print(f"{a.chapter}: skipped: {e}", file=sys.stderr)
         return 1
+    try:  # game-derived inputs are read here, before any model call
+        lore = speaker_bible.load_lore(a.lore) if a.lore is not None else None
+        evts = evt.load_scenes(ch.scenes, a.evt_dir) if a.evt_dir is not None else None
+    except (ValueError, OSError) as e:  # EvtError is a ValueError
+        print(f"{a.chapter}: skipped: {e}", file=sys.stderr)
+        return 1
+    version = config.BIBLE_VERSION if a.frames else config.TEXT_BIBLE_VERSION
+    video = None
+    if a.frames:  # the video is checked here, before any model call (ADR 0074)
+        try:
+            video = frames_mod.source_video(a.data, a.chapter)
+        except frames_mod.FramesError as e:
+            print(f"{a.chapter}: skipped: {e}", file=sys.stderr)
+            return 1
     client = _client(a.ollama_url)
     try:
         digest = llm.served_digest(client, a.model)
     except JobFailed as e:
         print(f"{a.chapter}: model failed ({e.reason}: {e.detail})", file=sys.stderr)
         return 1
+    if a.frames:
+        caps = llm.capabilities(client, a.model)
+        if caps is None:
+            print(f"{a.chapter}: note: cannot tell whether {a.model} reads images", file=sys.stderr)
+        elif "vision" not in caps:
+            print(
+                f"{a.chapter}: skipped: {a.model} has no vision capability, and {version} sends frames; "
+                "use a vision model (qwen3-vl:8b-instruct) or --no-frames",
+                file=sys.stderr,
+            )
+            return 1
+    grabber = None
+    if video is not None:
+        try:
+            grabber = frames_mod.Frames(video, exe=frames_mod.ffmpeg())
+        except frames_mod.FramesError as e:
+            print(f"{a.chapter}: skipped: {e}", file=sys.stderr)
+            return 1
 
-    def ask(payload: dict, note: str) -> dict:
-        reply = llm.ask(client, a.model, config.BIBLE_VERSION, payload, note=note)
+    def ask(
+        payload: dict, note: str, images: list[bytes] | None = None, version: str = version
+    ) -> dict:
+        reply = llm.ask(client, a.model, version, payload, note=note, images=images)
+        if images:  # numbers only, never text: what the images cost, to size num_ctx (ADR 0074)
+            print(
+                f"  {payload['speaker']}: {len(images)} images, prompt_tokens={reply.prompt_tokens}",
+                file=sys.stderr,
+            )
         try:
             return json.loads(reply.text)
         except ValueError:
             return {}
 
+    answers: dict = {}
     try:
-        doc = speaker_bible.run(ch, a.data, ask, a.model, digest, load_config(a.data))
+        doc = speaker_bible.run(
+            ch,
+            a.data,
+            ask,
+            a.model,
+            digest,
+            load_config(a.data),
+            evts=evts,
+            lore=lore,
+            answers=answers,
+            frames=grabber,
+            version=version,
+        )
     except bible.BibleError as e:
         codes = sorted({p["code"] for p in e.problems})
         print(f"{a.chapter}: bible failed: {codes}", file=sys.stderr)
@@ -365,6 +437,17 @@ def _bible(a) -> int:
         print(f"{a.chapter}: model failed ({e.reason}: {e.detail})", file=sys.stderr)
         return 1
     _write(a.data / a.chapter / "bible.draft.json", doc)
+    # each speaker's final model answer and its attempts' problem codes: game-derived text, beside the draft (ADR 0072)
+    _write(
+        a.data / a.chapter / "bible.answers.json",
+        {
+            "schema": "bible-answers-v1",
+            "chapter": a.chapter,
+            "model": a.model,
+            "prompt_version": version,
+            "answers": answers,
+        },
+    )
     for s in doc["skipped"]:
         extra = f" (about {s['tokens']} tokens, room for {s['budget']})" if "tokens" in s else ""
         extra += f" (shots {s['shots'][0]}-{s['shots'][1]})" if "shots" in s else ""

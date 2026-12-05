@@ -75,12 +75,13 @@ updated to point to it.
 | [0071](0071-thinking-capable-models-pass-a-think-off-probe.md) | A model that lists `thinking` passes the startup check if a short `think: false` probe answers without reasoning (hybrid `qwen3:14b` yes, Thinking-only `qwen3-vl:8b` no); supersedes 0042's refusal rule | Accepted |
 | [0072](0072-speaker-first-story-bible.md) | The story bible takes its cast from the script's speakers and its shots from line timing; the model only picks the person per shot and describes; silent people and places stay with pass 2; supersedes 0067's model-proposed rolling bible | Accepted |
 | [0073](0073-bible-scored-against-the-maintainers-confirmed-bible.md) | Bible changes are scored against the maintainer's confirmed `bible.json` (`fleet-pass2 bible-score`: tp/fp/fn per speaker over candidate shots); a change is kept only on an equal or better score | Proposed |
-| [0074](0074-bible-picks-the-speaker-from-the-frames.md) | The bible's pick step sends one mid-line frame per candidate to a vision model (local, never stored); the maintainer's lead choice of the accuracy set | Proposed |
+| [0074](0074-bible-picks-the-speaker-from-the-frames.md) | The bible's pick step sends one mid-line frame per candidate to a vision model (local, never stored); prompt `bible-sf5`; approved 2026-12-05 | Accepted |
 | [0075](0075-confirmed-cast-carries-across-chapters.md) | A speaker confirmed in an earlier chapter keeps its description and joins `others` in later chapters; only its shots are re-picked | Proposed |
 | [0076](0076-game-event-data-as-bible-ground-truth.md) | Investigate the game's event scripts for actors on stage or camera targets; if present, filter candidates and pre-pick by them. Amended: a lore glossary of look-alike groups as input, and labels from unique details | Accepted |
 | [0077](0077-pass1-marks-who-is-speaking.md) | Pass 1's people gain `speaking: yes/no/unclear`, shipped with the next pass 1 re-run only | Proposed |
 | [0078](0078-two-models-agree-or-the-reviewer-decides.md) | A second model marks each pick agreed or disputed; the page sorts disputed speakers first; agreement never confirms | Proposed |
 | [0079](0079-image-embeddings-match-people-across-shots.md) | Person crops and image embeddings decide "same person across shots"; the model only describes | Proposed |
+| [0080](0080-reviewer-places-speakers-code-cannot-locate.md) | A speaker code cannot locate gets a "place me" card: the reviewer clicks them once, the model only describes the crop | Accepted |
 
 The decisions by theme, with the reasoning in short form, are in [docs/decisions.md](../decisions.md).
 

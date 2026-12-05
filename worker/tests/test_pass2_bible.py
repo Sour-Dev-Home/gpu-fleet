@@ -327,7 +327,7 @@ def test_every_scene_failing_is_a_bible_error_not_an_empty_draft(tmp_path):
 def _bible_args(tmp_path):
     return [
         "bible", "--data", str(tmp_path / "data"), "--chapter", "ch1",
-        "--table", str(tmp_path / "table"), "--model", "m:1",
+        "--table", str(tmp_path / "table"), "--model", "m:1", "--no-frames",
     ]  # fmt: skip
 
 
@@ -347,7 +347,12 @@ def _fake_llm(monkeypatch, fail_after=None):
             {"candidate": c["id"], "ref": c["people"][0]["ref"]} for c in payload["candidates"]
         ]
         label = f"the courier {payload['speaker'][-2:]}"  # labels stay unique
-        reply = {"picks": picks, "label": label, "full": "A courier in a red scarf."}
+        # distinct per speaker: the same text twice is a copy (speaker_bible.copied)
+        full = {
+            "01": "A courier in a red scarf.",
+            "02": "A tall guard in grey mail and a dented helmet.",
+        }
+        reply = {"picks": picks, "label": label, "full": full[payload["speaker"][-2:]]}
         return SimpleNamespace(text=json.dumps(reply))
 
     monkeypatch.setattr(cli.llm, "ask", ask)
@@ -390,7 +395,7 @@ def test_the_cli_writes_the_draft_once_with_the_hash_of_its_inputs(tmp_path, mon
 
     _fake_llm(monkeypatch)
     args = ["bible", "--data", str(tmp_path / "data"), "--chapter", "ch1"]
-    args += ["--table", str(tmp_path / "table"), "--model", "m:1"]
+    args += ["--table", str(tmp_path / "table"), "--model", "m:1", "--no-frames"]
     assert cli.main(args) == 0
     doc = json.loads((tmp_path / "data" / "ch1" / "bible.draft.json").read_text("utf-8"))
     assert doc["schema"] == "bible-v1" and doc["model"] == "m:1" and doc["reference"] is None

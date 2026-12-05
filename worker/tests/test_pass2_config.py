@@ -25,7 +25,7 @@ def test_the_bible_prompt_states_the_character_caps_the_config_enforces():
 
     from fleet_worker.packaged import load_prompt, load_schema
 
-    assert config.BIBLE_VERSION == "bible-sf2"
+    assert config.BIBLE_VERSION == "bible-sf5"
     cfg = config.defaults()
     nums = [
         int(n) for n in re.findall(r"under (\d+) characters", load_prompt(config.BIBLE_VERSION))

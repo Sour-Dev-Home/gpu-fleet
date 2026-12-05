@@ -95,9 +95,9 @@ def make_chapter(
     table.mkdir(parents=True, exist_ok=True)
     (table / "script-table.jsonl").write_text("\n".join(json.dumps(r) for r in [
         {"scene": "demo_002", "source": "evt", "order": 3, "text": "Morning came late to the square.", "voice": True,
-         "speakerName": "Ilse", "label": "a"},
+         "speakerName": "Ilse", "speakerId": "7", "label": "a"},
         {"scene": "demo_002", "source": "evt", "order": 4, "text": "Someone left the clock tower open.",
-         "voice": True, "speakerName": "Bram", "label": "b"},
+         "voice": True, "speakerName": "Bram", "speakerId": "M0008_001", "label": "b"},
         {"scene": "demo_002", "source": "evt", "order": 5, "text": "Wait.", "voice": "", "speakerName": "Ilse",
-         "label": "c", "choice": True},
+         "speakerId": "7", "label": "c", "choice": True},
     ]) + "\n", encoding="utf-8")  # fmt: skip
