@@ -31,6 +31,25 @@ at no model cost.
 ## Alternatives considered
 - **Read the game's memory at runtime** while playing: more data, but the capture stays video-only (ADR 0067).
 
+## Result of decision 1 (2026-12-05)
+Read from `e01_008_001.EVT` (ch1-s008, Russell's scene) with the mod's archive reader, after the mod's own findings
+(`docs/findings/event-and-scene-data-static.md` in the accessibility mod: objects of `0x510` bytes, count and offset
+at header `+0x30`/`+0x34`).
+- **Actors: yes.** Objects of type `0x01000101` carry a resource id equal to the script table's `speakerId`. Here:
+  1 (protagonist), 11 (Gallica), 81 (Russell, all 7 of his lines), 80 (Old Hermitess, her 1 line). The mod found the
+  same match in `e01_004_001` and `e01_007_001`. One more object of type `0x00040101` (resource 9) matches no
+  speaker; whether it is a non-speaking character is `[NEEDS VERIFICATION]`.
+- **Camera target: not as a reference.** `CSD_` (camera set) data is a flag word and world-space floats; no field
+  holds an object id. A target could be derived from geometry (the camera's look direction against the actors'
+  `MSD_` positions), which is a separate investigation, not part of this decision.
+- **Coverage:** only in-engine events have an EVT; movies have none. Of ch1's scenes, 3 are EVT events
+  (`e01_004_001`, `e01_007_001`, `e01_008_001`).
+
+So decision 2's actor half applies: a speaker absent from a scene's EVT actors loses that scene's candidates, and
+the describe step gets the actor count (and speaker ids) of the scene. For ch1 it removes nothing (every speaker is
+on stage in their own event), but it tells the model a speaker IS present: Russell (picked nowhere by both models)
+is on stage in ch1-s008. The camera half is open, pending the geometry investigation.
+
 ## Amendment (2026-12-05): look-alike groups and a lore glossary
 Reviewing ch1, the maintainer found Russell is one of a race whose members share a look (small, large bat-like
 white ears, wings they glide with), and several appear. Pass 1 called his ears "wings" and him a "creature", not a
