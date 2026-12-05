@@ -1,3 +1,4 @@
+import pytest
 from fleet_worker.pass2 import bundle, cast
 from pass2_fixtures import make_chapter
 
@@ -124,3 +125,12 @@ def test_a_speaker_the_evts_would_remove_everywhere_is_kept_with_their_candidate
         "Bram",
     ]  # a wrong or partial EVT never deletes a cast member
     assert len(got[1]["candidates"]) == 1
+
+
+@pytest.mark.parametrize("sid, res", [
+    ("81", 81), ("M2136_002", 2136), (81, 81), ("0", None), (0, None), (None, None), ("Protagonist", None), (True, None),
+    ("M12_x", None),
+])  # fmt: skip
+def test_a_speaker_id_maps_to_its_evt_resource_in_both_table_forms(sid, res):
+    # the real script table writes ids as text, "81" or "M2136_002"; ints alone matched no ch1 speaker at all
+    assert cast.resource_of(sid) == res

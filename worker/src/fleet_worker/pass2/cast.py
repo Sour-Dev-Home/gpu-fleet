@@ -1,6 +1,7 @@
 """Speaker-first bible, stages 1-2 (ADR 0072): the cast from the script's speakers and candidate shots from line
 timing. Code only: no model."""
 
+import re
 from pathlib import Path
 
 from .bundle import Chapter, Skip, scene_shots
@@ -25,13 +26,28 @@ def spread(items: list[dict], scene_order: list[str], limit: int) -> list[dict]:
     return sorted(out, key=lambda x: (pos.get(x["scene"], len(pos)), x["t"]))
 
 
+def resource_of(sid: object) -> int | None:
+    """An EVT person model's resource id from a script table speakerId. The table writes it as text, in two forms
+    (ch1): a number ("81") or M<resource>_<variant> ("M2136_002" is resource 2136). 0 is a placeholder, not a model
+    (ch1: five named speakers of e01_006_001 carry "0"), so it and anything else give None: no filtering."""
+    res = None
+    if isinstance(sid, int) and not isinstance(sid, bool):
+        res = sid
+    elif isinstance(sid, str):
+        if sid.isdigit():
+            res = int(sid)
+        elif m := re.fullmatch(r"M(\d+)_\d+", sid):
+            res = int(m.group(1))
+    return res or None
+
+
 def speaker_ids(ch: Chapter) -> dict[str, int]:
-    """speakerName -> the script table's speakerId (which equals an EVT person model's resource id)."""
+    """speakerName -> the EVT person model's resource id its speakerId names (see resource_of)."""
     out: dict[str, int] = {}
     for r in ch.rows:
-        who, sid = r.get("speakerName"), r.get("speakerId")
-        if isinstance(who, str) and isinstance(sid, int) and not isinstance(sid, bool):
-            out.setdefault(who, sid)
+        who, res = r.get("speakerName"), resource_of(r.get("speakerId"))
+        if isinstance(who, str) and res is not None:
+            out.setdefault(who, res)
     return out
 
 
