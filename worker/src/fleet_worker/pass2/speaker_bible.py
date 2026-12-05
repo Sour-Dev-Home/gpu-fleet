@@ -14,7 +14,7 @@ from .bible import BIBLE_ATTEMPTS, BibleError, bible_problems
 from .bundle import Chapter, Skip, canonical, estimate, scene_shots
 from .cast import cast
 from .config import BIBLE_VERSION
-from .rules import TOKEN_FALLBACKS, guarded_names, key_of
+from .rules import TOKEN_FALLBACKS, guarded_names, key_of, names_in
 
 
 def _p(path: str, code: str, message: str) -> dict:
@@ -27,8 +27,9 @@ def _stand_in(text: str) -> str:
     return text
 
 
-def _own(sp: dict) -> set[str]:
-    return {sp["speaker"].casefold(), *(f.strip().casefold() for f in sp.get("forms", []))}
+def _names_in(box: str, sp: dict) -> list[str]:
+    own = [sp["speaker"], *(f.strip() for f in sp.get("forms", []) if f.strip())]
+    return names_in(box, own)
 
 
 def payload(
@@ -113,7 +114,7 @@ def _token_label(sp: dict) -> str | None:
 
 def _role_label(sp: dict) -> str | None:
     box = (sp.get("box") or "").strip()
-    if not re.search(r"\w", box) or "<" in box or box.casefold() in _own(sp):
+    if not re.search(r"\w", box) or "<" in box or _names_in(box, sp):
         return None
     low = box.lower()
     return low if low.startswith("the ") else f"the {low}"
@@ -122,7 +123,7 @@ def _role_label(sp: dict) -> str | None:
 def _visible_box(sp: dict) -> str | None:
     """The box the model may see: never the speaker's name or one of its forms."""
     box = (sp.get("box") or "").strip()
-    return None if not box or box.casefold() in _own(sp) else box
+    return None if not box or _names_in(box, sp) else box
 
 
 def run(

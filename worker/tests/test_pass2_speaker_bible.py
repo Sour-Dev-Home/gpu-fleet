@@ -105,3 +105,97 @@ def test_a_retryable_failure_skips_the_speaker_and_keeps_the_rest(tmp_path):
 
     doc = run(tmp_path, ask)
     assert doc["skipped"] == [{"scene": "ch1-s002", "entity": "char-01", "reason": "timeout"}]
+
+
+def test_a_box_holding_the_name_as_a_whole_word_is_not_shown(tmp_path):
+    ch = _ch(tmp_path)
+    ch.names[0]["box"] = "Ilse?"
+    seen = []
+    run(tmp_path, lambda p, n: seen.append(p) or _good(p, n), ch)
+    assert seen[0]["box"] is None
+
+
+def test_the_same_candidate_picked_twice_is_repaired_then_skipped(tmp_path):
+    def ask(p, n):
+        if p["speaker"] != "spk-01":
+            return _good(p, n)
+        pick = {"candidate": "c1", "ref": "c1:1"}
+        return {**_good(p, n), "picks": [pick, pick]}
+
+    (s,) = run(tmp_path, ask)["skipped"]
+    assert s["entity"] == "char-01" and "pick-twice" in s["codes"]
+
+
+def test_a_role_box_becomes_the_label_unless_the_guard_refuses_it(tmp_path):
+    ch = _ch(tmp_path)
+    ch.names[0]["box"] = "Aged Lord"
+    assert run(tmp_path, _good, ch)["entities"][0]["label"] == "the aged lord"
+    ch = _ch(tmp_path)
+    ch.names[0]["box"] = "Aged Lord"
+    ch.rows.append({"scene": "demo_002", "order": 99, "speakerName": "Aged Lord", "text": "Hm."})
+    assert run(tmp_path, _good, ch)["entities"][0]["label"] == "the courier 01"
+
+
+def test_a_speaker_over_the_context_budget_is_skipped_without_a_call(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        speaker_bible, "estimate", lambda v, p, n: (p["speaker"] != "spk-01", 9999, 100)
+    )
+    asked = []
+    doc = run(tmp_path, lambda p, n: asked.append(p["speaker"]) or _good(p, n))
+    assert doc["skipped"] == [
+        {
+            "scene": "ch1-s002",
+            "entity": "char-01",
+            "reason": "too_long",
+            "tokens": 9999,
+            "budget": 100,
+        }
+    ]
+    assert asked == ["spk-02"]
+
+
+def test_a_non_retryable_failure_stops_the_run(tmp_path):
+    def ask(p, n):
+        raise JobFailed("model_error", "gone", False)
+
+    with pytest.raises(JobFailed):
+        run(tmp_path, ask)
+
+
+def test_a_token_speaker_is_labelled_by_its_fallback(tmp_path):
+    ch = _ch(tmp_path)
+    ch.names[0]["speaker"] = "<HERO_NAME>"
+    for r in ch.rows:
+        if r.get("speakerName") == "Ilse":
+            r["speakerName"] = "<HERO_NAME>"
+    e = run(tmp_path, _good, ch)["entities"][0]
+    assert (e["speaker"], e["label"]) == ("<HERO_NAME>", "the protagonist")
+
+
+def test_appearances_follow_the_chapter_scene_order_not_the_names(tmp_path):
+    import shutil
+
+    ch = _ch(tmp_path)
+    data = tmp_path / "data"
+    ch.scenes.append({"scene": "ch1-s001", "event": "demo_002", "start": 200.0, "end": 215.0})
+    ch.lines.append(
+        {
+            "scene": "ch1-s001",
+            "event": "demo_002",
+            "order": 3,
+            "t": 202.0,
+            "end": 204.0,
+            "score": 0.9,
+        }
+    )
+    (data / "ch1-s001").mkdir()
+    shutil.copytree(data / "ch1-s002" / "pass1", data / "ch1-s001" / "pass1")
+    text = (data / "ch1-s002" / "manifest.tsv").read_text("utf-8").splitlines()
+    out = [text[0]]
+    for line in text[1:]:
+        cols = line.split("\t")
+        cols[2] = f"{float(cols[2]) + 100:.3f}"
+        out.append("\t".join(cols))
+    (data / "ch1-s001" / "manifest.tsv").write_text("\n".join(out) + "\n", encoding="utf-8")
+    e = run(tmp_path, _good, ch)["entities"][0]
+    assert [a["scene"] for a in e["appearances"]] == ["ch1-s002", "ch1-s001"]
