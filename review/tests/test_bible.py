@@ -899,9 +899,59 @@ def test_the_page_carries_the_click_and_the_placed_description_of_this_draft(mak
         "full": "A tall guard in grey mail.",
         "scene": "ch1-s003",
         "shot": 5,
+        "x": 0.8,
+        "y": 0.25,
     }
     assert _embedded(page)["char-01"]["needs_place"] is False and "another draft" not in page
-    assert "click the speaker" in page
+    assert "click the speaker" in page and "placed again" not in page
+
+
+def _placed_file(room, sha, **at):  # noqa: F811
+    one = {"scene": "ch1-s003", "shot": 5, "x": 0.8, "y": 0.25, **at}
+    placed = {"schema": "bible-placed-v1", "chapter": "ch1", "draft_sha256": sha, "model": "m:1",
+              "prompt_version": "bible-sf6", "entities": {"char-02": {**one, "box": [0.65, 0.0, 0.95, 0.7],
+              "label": "the tall guard", "full": "A tall guard in grey mail."}}}  # fmt: skip
+    (room / "ch1" / bible.PLACED).write_text(json.dumps(placed), encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    "second",
+    [
+        {"x": 0.2},  # the same shot, another person
+        {"y": 0.9},
+        {"scene": "ch1-s002", "shot": 2},  # another candidate shot
+    ],
+)
+def test_a_new_click_retires_the_old_placed_description(make_client, room, second):  # noqa: F811
+    # final review I2: a description made for an earlier click is never offered for a later one
+    sha = _place_draft(room / "ch1")
+    c = make_client()
+    c.post(URL, json=CLICK)
+    _placed_file(room, sha)
+    c.post(URL, json={**CLICK, **second})
+    page = c.get("/chapter/ch1/bible").text
+    assert _embedded(page)["char-02"]["placed"] is None
+    assert "placed again: run fleet-pass2 bible --placed" in page
+
+
+def test_a_reverted_click_does_not_keep_its_description(make_client, room, store):  # noqa: F811
+    sha = _place_draft(room / "ch1")
+    c = make_client()
+    c.post(URL, json=CLICK)
+    _placed_file(room, sha)
+    c.post(f"/api/correction/{store.effective('ch1', bible.PLACE).id}/revert")
+    page = c.get("/chapter/ch1/bible").text
+    assert _embedded(page)["char-02"]["placed"] is None
+
+
+def test_a_click_within_a_millionth_still_matches(make_client, room):  # noqa: F811
+    sha = _place_draft(room / "ch1")
+    c = make_client()
+    c.post(URL, json=CLICK)
+    _placed_file(room, sha, x=0.8 + 5e-7)
+    page = c.get("/chapter/ch1/bible").text
+    assert _embedded(page)["char-02"]["placed"]["label"] == "the tall guard"
+    assert "placed again" not in page
 
 
 def test_a_placed_file_for_another_draft_is_ignored_with_a_note(make_client, room):  # noqa: F811

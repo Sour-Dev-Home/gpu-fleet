@@ -138,11 +138,47 @@ def placed_descriptions(folder: Path, sha: str) -> tuple[dict[str, dict], bool]:
         if doc.get("draft_sha256") != sha:
             return {}, True
         return {
-            k: {"label": v["label"], "full": v["full"], "scene": v["scene"], "shot": v["shot"]}
+            k: {
+                "label": v["label"],
+                "full": v["full"],
+                "scene": v["scene"],
+                "shot": v["shot"],
+                "x": v["x"],
+                "y": v["y"],
+            }
             for k, v in doc["entities"].items()
         }, False
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return {}, False
+
+
+def _same_place(a: dict, b: dict) -> bool:
+    try:
+        return (
+            a["scene"] == b["scene"]
+            and a["shot"] == b["shot"]
+            and abs(a["x"] - b["x"]) <= 1e-6
+            and abs(a["y"] - b["y"]) <= 1e-6
+        )
+    except (KeyError, TypeError):
+        return False
+
+
+def placed_for_clicks(
+    placed: dict[str, dict], places: dict[str, dict], entities: list[dict]
+) -> tuple[dict[str, dict], list[str]]:
+    """(the placed descriptions made for each card's current click, the ids of waiting cards whose description was
+    made for another click). Final review I2: a re-click or a revert retires the old description, so the page never
+    fills a card with the text of the person clicked before."""
+    waiting = {e["id"] for e in entities if e.get("needs_place")}
+    keep: dict[str, dict] = {}
+    moved: list[str] = []
+    for k, v in placed.items():
+        if k in places and _same_place(v, places[k]):
+            keep[k] = v
+        elif k in waiting:
+            moved.append(k)
+    return keep, sorted(moved)
 
 
 def merge(entities: list[dict], keep: str, drop: str, scene_order: list[str]) -> list[dict]:

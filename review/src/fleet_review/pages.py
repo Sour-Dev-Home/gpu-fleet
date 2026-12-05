@@ -583,6 +583,7 @@ def bible_page(
     places: dict[str, dict] | None = None,
     placed: dict[str, dict] | None = None,
     stale_placed: bool = False,
+    moved: list[str] | None = None,
 ) -> str:
     """Task 13g: an entity card answers "are these the same person?" (a frame for every shot the model placed it in,
     by scene); the speakers section answers "who is this?" (frames at the start of each speaker's lines, where an
@@ -688,6 +689,12 @@ def bible_page(
         skipped += (
             "<div class='note stale' role=alert><p>bible.placed.json is for another draft and is ignored: "
             "place again and re-run <code>fleet-pass2 bible --placed</code>.</p></div>"
+        )
+    if moved:  # final review I2: the description was made for an earlier (or undone) click, so it is not offered
+        skipped += (
+            f"<div class='note stale' role=alert><p>{esc(', '.join(moved))}: "
+            "placed again: run fleet-pass2 bible --placed (the description it wrote was for the earlier click, so "
+            "it is not offered).</p></div>"
         )
     last = (
         " Pass 2 still uses the bible you last confirmed until you confirm again."

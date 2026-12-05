@@ -359,12 +359,13 @@ def create_app(
                                       [r["text"] for r in rows or [] if isinstance(r.get("text"), str)],
                                       listen.load_config(data))  # fmt: skip
         placed, stale_placed = bible.placed_descriptions(folder, st.draft_sha)
+        places = bible.current_places(store, chapter, st.draft_sha, st.entities)
+        placed, moved = bible.placed_for_clicks(placed, places, st.entities)
         return pages.bible_page(
             chapter, st, [sp["speaker"] for sp in names or []], strips, cards,
             has_names=names is not None, has_lines=run.lines is not None, labels=labels,
             shown={sp["speaker"]: bible.display_name(sp) for sp in names or []},
-            cands=cands, places=bible.current_places(store, chapter, st.draft_sha, st.entities),
-            placed=placed, stale_placed=stale_placed,
+            cands=cands, places=places, placed=placed, stale_placed=stale_placed, moved=moved,
         )  # fmt: skip
 
     @app.post("/api/chapter/{chapter}/bible")
