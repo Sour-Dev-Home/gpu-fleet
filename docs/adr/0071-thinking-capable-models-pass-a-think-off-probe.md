@@ -1,6 +1,6 @@
 # 0071. A model that can think passes the startup check if it answers plainly with thinking off
 
-**Status:** Proposed
+**Status:** Accepted (maintainer, 2026-12-04)
 **Date:** 2026-12-04
 **Supersedes:** the refusal rule of [0042](0042-pass-1-instruct-model.md) (refuse any model whose card lists `thinking`).
 
