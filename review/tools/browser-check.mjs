@@ -183,7 +183,10 @@ try {
     const landed = await b.until(`${V}.readyState >= 1 && !${V}.seeking && Math.abs(` +
       `+document.getElementById('borders').dataset.from + ${V}.currentTime - ${want}) < 0.05`, 90000);
     check(`?at=${at} opens the video at ${want} s`, landed,
-          await b.js(`+document.getElementById('borders').dataset.from + ${V}.currentTime`));
+          // on a miss, say what the video is stuck on (CI 2026-12-05: right time, but the wait timed out)
+          await b.js(`(() => { const v = ${V}; return (+document.getElementById('borders').dataset.from + v.currentTime)` +
+            ` + ' (readyState ' + v.readyState + ', seeking ' + v.seeking + ', networkState ' + v.networkState +` +
+            ` ', error ' + (v.error ? v.error.code : 'none') + ', src ' + (v.currentSrc ? 'set' : 'none') + ')'; })()`));
   }
 
   // The chapter view (ADR 0051)
