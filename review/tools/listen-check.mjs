@@ -3,11 +3,10 @@
 // The speech API is stubbed: it records what is said and when (video time), and "speaks" at __stubCps characters per
 // second, so the checks can assert the mod's rules without a voice. Nothing leaves the machine.
 import { mkdirSync, readdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
-import { click, press, sleep, startDemo, startEdge } from "./cdp.mjs";
+import { click, demoFolder, press, sleep, startDemo, startEdge } from "./cdp.mjs";
 
 const REVIEW = join(dirname(fileURLToPath(import.meta.url)), "..");
 const results = [];
@@ -659,7 +658,7 @@ try {
 
   // a scene with no draft: the panel offers to start one, and the T preview does not sit half-lit. The movie's draft
   // file is taken away for this and written back, byte for byte, before the next page load.
-  const draftFile = join(tmpdir(), "fleet-review-listen-check", "d1-s001", "pass2-draft.json");
+  const draftFile = join(demoFolder("fleet-review-listen-check"), "d1-s001", "pass2-draft.json");
   const original = readFileSync(draftFile);
   try {
     unlinkSync(draftFile);
@@ -726,7 +725,7 @@ try {
   await b.js(`${V}.pause(); 0`);
   // the panel's rows, on a draft started for this check: the demo has no shots for d1-s008, so a shot list (one shot
   // on each line) is written for it; both are taken away after it
-  const offDir = join(tmpdir(), "fleet-review-listen-check", "d1-s008"), zero64 = "0".repeat(64);
+  const offDir = join(demoFolder("fleet-review-listen-check"), "d1-s008"), zero64 = "0".repeat(64);
   try {
     rmSync(offDir, { recursive: true, force: true }); // a killed run may have left its draft behind
     mkdirSync(offDir, { recursive: true });
@@ -764,7 +763,7 @@ try {
         gapLine.startsWith(`at ${(0.3 + gapAt1).toFixed(2)} s`), gapLine);
 
   // -- Task 13: a pass2-v2 scene (d1-s003: orientation, one detail box, one essential silent entry), beside the v1 ones
-  const v2File = join(tmpdir(), "fleet-review-listen-check", "d1-s003", "pass2-draft.json");
+  const v2File = join(demoFolder("fleet-review-listen-check"), "d1-s003", "pass2-draft.json");
   const v2Before = readFileSync(v2File);
   await open("d1-s003");
   const v2Doc = await b.js("ListenRoom.data.draft"), orient = v2Doc.entries.find(e => e.id === "orientation");
