@@ -70,6 +70,9 @@ skipped with its reason, as in v1 (2026-12-03 spec:49-50). v2 adds the bible and
 
 ## 3. The story bible step (`bible-v1`)
 
+> **Superseded (proposed) by ADR 0072** and `2026-12-04-speaker-first-bible-design.md`: the cast comes from the
+> script's speakers and the shots from line timing; the model only describes. Kept below as the record of v1-v3.
+
 **Why a step of its own:** one call per scene can't know that the hooded woman in scene 12 was fully described in
 scene 3. Napkin: a chapter of ~40 scenes x ~20 shots x ~150 tokens of pass 1 text is ~120k tokens
 [NEEDS VERIFICATION: scene and shot counts for chapter 1], beyond a sensible `num_ctx` for an 8B model on 16 GB. So

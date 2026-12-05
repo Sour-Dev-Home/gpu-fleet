@@ -73,6 +73,7 @@ updated to point to it.
 | [0066](0066-first-release-meets-the-north-star.md) | The first release meets the north star (research 2026-12-04): a fixed per-scene-type checklist, essential descriptions automatic at a held box, blind testers' sign-off in a private alpha | Accepted |
 | [0067](0067-pass2-v2-typed-entries-dialogue-importance-bible.md) | Pass 2 v2: typed entries per moment (orientation, box, silent, choice, card, recap), dialogue as input never copied, a model-proposed `importance` confirmed until agreement is measured, a maintainer-confirmed chapter story bible, the model chosen by a blind spike off the PC; partly supersedes 0053 and 0046's hand-described movies | Accepted |
 | [0071](0071-thinking-capable-models-pass-a-think-off-probe.md) | A model that lists `thinking` passes the startup check if a short `think: false` probe answers without reasoning (hybrid `qwen3:14b` yes, Thinking-only `qwen3-vl:8b` no); supersedes 0042's refusal rule | Proposed |
+| [0072](0072-speaker-first-story-bible.md) | The story bible takes its cast from the script's speakers and its shots from line timing; the model only picks the person per shot and describes; silent people and places stay with pass 2; supersedes 0067's model-proposed rolling bible | Proposed |
 
 The decisions by theme, with the reasoning in short form, are in [docs/decisions.md](../decisions.md).
 
