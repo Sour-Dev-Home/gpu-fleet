@@ -1,6 +1,7 @@
 import hashlib
 import json
 
+import pytest
 from fleet_review import bible
 from test_listen import make_client, room  # noqa: F401  (fixtures: the listening room's chapter)
 
@@ -138,6 +139,66 @@ def test_problems_refuse_two_entities_linked_to_one_speaker():
     assert any("char-01" in p and "char-02" in p and "merge" in p for p in got), got
     one = bible.edit(ents, "char-02", "the runner", "A runner.", None)
     assert bible.problems(one, names, [], [], cfg) == []
+
+
+CFG = {"script_run_words": 6, "bible_label_cap": 40, "bible_full_cap": 200}
+HERO = {"speaker": "<HERO_NAME>", "box": "???", "forms": [], "shown_from": None}
+# names.json as the namer writes it: the speaker is the default name, the box and a form are the token
+HERO_BOX = {"speaker": "Joker", "box": "<HERO_NAME>", "forms": ["<HERO_NAME>"], "shown_from": None}
+
+
+def _sp(speaker, box, forms=()):
+    return {"speaker": speaker, "box": box, "forms": list(forms), "shown_from": None}
+
+
+def test_speaker_labels_suggest_a_role_box_and_nothing_else():
+    names = [
+        _sp("Ilse", "Aged Lord"),  # a role shown before the name: "the aged lord"
+        _sp("Tam", "???"),  # unknown: nothing to say
+        _sp("Pell", "..."),  # punctuation only
+        _sp("Rook", "rook"),  # the box is the name itself
+        _sp("Vey", "Vey the Elder", ["Vey the Elder"]),  # the box is a form of the name
+        _sp("Oda", "<HERO_NAME>'s friend"),  # a token
+        _sp("Ula", "A" * 40),  # "the " + 40 letters is over the 40-character cap
+        # a role that is itself a table speaker: the label guard refuses it
+        _sp("Gil", "Resting Soldier"),
+        _sp("Bram", ""),
+        HERO,
+        HERO_BOX,
+    ]
+    rows = [{"speakerName": "Resting Soldier"}]
+    got = bible.speaker_labels(ENTS, names, rows, [], CFG)
+    assert got["Ilse"] == {"suggest": "the aged lord", "locked": None}
+    for s in ("Tam", "Pell", "Rook", "Vey", "Oda", "Ula", "Gil", "Bram"):
+        assert got[s] == {"suggest": None, "locked": None}, s
+    assert got["<HERO_NAME>"] == {"suggest": None, "locked": "the protagonist"}
+    # the token in the box (as the namer writes it): the protagonist too
+    assert got["Joker"] == {"suggest": None, "locked": "the protagonist"}
+
+
+def test_every_speaker_label_suggestion_passes_the_label_checks():
+    # the suggestion and the server's check use one guard, so a suggested label can always be saved
+    names = [_sp("Ilse", "Aged Lord"), _sp("Gil", "Resting Soldier"), HERO]
+    rows = [{"speakerName": "Resting Soldier"}, {"speakerName": "Ilse"}]
+    labels = bible.speaker_labels(ENTS, names, rows, [], CFG)
+    for sp, info in labels.items():
+        label = info["locked"] or info["suggest"]
+        if label is None:
+            continue
+        ents = bible.edit(ENTS, "char-01", label, "A courier.", sp)
+        assert bible.problems(ents, names, rows, [], CFG) == [], sp
+
+
+@pytest.mark.parametrize("hero", [HERO, HERO_BOX])
+def test_problems_hold_a_protagonist_link_to_the_fallback_label(hero):
+    names, sp = [hero], hero["speaker"]
+    rows = [{"speakerName": sp}]
+    ents = bible.edit(ENTS, "char-01", "the courier", "A courier.", sp)
+    got = bible.problems(ents, names, rows, [], CFG)
+    assert any("char-01" in p and "'the protagonist'" in p for p in got), got
+    ok = bible.edit(ENTS, "char-01", "the protagonist", "A courier.", sp)
+    # the fallback is no name and no scaffolding
+    assert bible.problems(ok, names, rows, [], CFG) == []
 
 
 def test_the_page_and_the_queue(client, data):
@@ -406,6 +467,25 @@ def test_a_linked_card_is_titled_by_who_it_is(make_client, room):  # noqa: F811
         "<h3 data-label='the courier'>Tam</h3>" in page
     )  # linked: the name; the label kept for unlinking
     assert "<h3 data-label='the woman in red'>the woman in red</h3>" in page  # unlinked: the label
+
+
+def test_the_page_embeds_each_speakers_label_rule_and_each_draft_label(make_client, room):  # noqa: F811
+    import html
+    import re
+
+    draft(room / "ch1")
+    c = make_client()
+    r = c.post("/api/chapter/ch1/bible",
+               json={"action": "edit", "id": "char-01", "label": "the rider", "full": "A courier.", "speaker": None})  # fmt: skip
+    assert r.status_code == 200, r.text
+    page = c.get("/chapter/ch1/bible").text
+    labels = json.loads(html.unescape(re.search(r"data-labels='([^']*)'", page).group(1)))
+    # test_listen's names: Tam's box is a role (Lamplighter), Wren's is ???
+    assert labels == {"Tam": {"suggest": "the lamplighter", "locked": None},
+                      "Wren": {"suggest": None, "locked": None}}  # fmt: skip
+    meta = json.loads(html.unescape(re.search(r"data-entities='([^']*)'", page).group(1)))
+    drafts = {m["id"]: m["draft"] for m in meta}
+    assert drafts == {"char-01": "the courier", "char-02": "the woman in red"}
 
 
 def test_no_draft_is_a_404_page_and_route(client, data):

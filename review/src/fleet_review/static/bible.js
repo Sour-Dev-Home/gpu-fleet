@@ -107,10 +107,29 @@
     }
   }
 
+  // ---- the label follows "Who is this": the protagonist locks it, a role box fills it while untouched ----
+  const labels = JSON.parse(root.dataset.labels || "{}");
+  function applyLabel(card, st) {
+    const input = card.querySelector("input.label"), sel = card.querySelector("select.speaker");
+    const draft = (entities.find(e => e.id === card.dataset.id) || {}).draft ?? null;
+    const r = P.labelChoice(labels[sel.value] || null, input.value, draft, st.last, st.kept);
+    input.value = r.label;
+    input.readOnly = r.readOnly;
+    input.title = r.readOnly ? "Set by the link: unlink to edit the label." : "";
+    card.querySelector("header h3").dataset.label = r.label;
+    return r;
+  }
+
   for (const card of root.querySelectorAll("article.entity")) {
     showSpeaker(card);
+    const sel0 = card.querySelector("select.speaker"), info0 = labels[sel0.value] || null;
+    const label0 = card.querySelector("input.label").value;
+    // on load only a lock applies; a label equal to the linked role's suggestion still counts as untouched
+    let st = { last: info0 && info0.suggest === label0 ? label0 : null, kept: null };
+    if (info0 && info0.locked) st = applyLabel(card, st);
     card.querySelector("select.speaker").addEventListener("change", () => {
       showSpeaker(card);
+      st = applyLabel(card, st);
       // the card's title follows "Who is this"; unlinked, it shows the label again
       const sel = card.querySelector("select.speaker"), h = card.querySelector("header h3");
       h.textContent = sel.value ? sel.selectedOptions[0].textContent : h.dataset.label;

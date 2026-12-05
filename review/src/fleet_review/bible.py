@@ -112,16 +112,58 @@ def split(entities: list[dict], id_: str, scenes: list[str], scene_order: list[s
     return sorted(out, key=lambda x: _pos(scene_order, x["first"]))
 
 
-def problems(entities: list[dict], names: list[dict] | None, rows: list[dict], script: list[str],
-             cfg: dict) -> list[str]:  # fmt: skip
-    """Task 6's checks (the same as fleet-pass2 bible's) plus: a speaker link is a names.json speaker or empty."""
-    guarded = pass2rules.guarded_names(
+def _guarded(names: list[dict] | None, rows: list[dict]) -> list[str]:
+    return pass2rules.guarded_names(
         [r["speakerName"] for r in rows if isinstance(r.get("speakerName"), str)], names
     )
+
+
+def token_fallback(sp: dict) -> str | None:
+    """The stand-in label of a token speaker: the speaker id is the token, or (as the namer writes the protagonist)
+    the box is: {speaker: <default name>, box: "<HERO_NAME>"}. None for anyone else."""
+    fb = pass2rules.TOKEN_FALLBACKS
+    return fb.get(sp["speaker"]) or fb.get((sp.get("box") or "").strip())
+
+
+def speaker_labels(entities: list[dict], names: list[dict] | None, rows: list[dict], script: list[str],
+                   cfg: dict) -> dict[str, dict]:  # fmt: skip
+    """Task 13h: per names.json speaker, what linking it does to an entity's label. locked: a token speaker (the
+    protagonist) takes its fallback ("the protagonist"), and problems() holds it there. suggest: "the " + the box,
+    lowercased, when the box is a usable role ("Aged Lord"): not "???" or punctuation, not the name or one of its
+    forms, no token, and passing the same label checks problems() runs (the name guard holds every table speaker,
+    so a role that is itself a speakerName is never suggested)."""
+    guarded, literals = _guarded(names, rows), [e["id"] for e in entities]
+    out = {}
+    for sp in names or []:
+        locked = token_fallback(sp)
+        box = (sp.get("box") or "").strip()
+        own = {sp["speaker"].casefold(), *(f.strip().casefold() for f in sp.get("forms", []))}
+        suggest = None
+        usable = re.search(r"\w", box) and "<" not in box and box.casefold() not in own
+        if locked is None and usable:
+            low = box.lower()
+            cand = low if low.startswith("the ") else f"the {low}"
+            probe = {"id": "probe", "label": cand, "full": "x"}
+            if not pass2rules.bible_problems([probe], guarded, script, literals, cfg):
+                suggest = cand
+        out[sp["speaker"]] = {"suggest": suggest, "locked": locked}
+    return out
+
+
+def problems(entities: list[dict], names: list[dict] | None, rows: list[dict], script: list[str],
+             cfg: dict) -> list[str]:  # fmt: skip
+    """Task 6's checks (the same as fleet-pass2 bible's) plus: a speaker link is a names.json speaker or empty, and
+    an entity linked to a token speaker (the protagonist) has exactly the token's fallback as its label."""
+    guarded = _guarded(names, rows)
     literals = [e["id"] for e in entities]
     out = [
         p["message"] for p in pass2rules.bible_problems(entities, guarded, script, literals, cfg)
     ]
+    locks = {sp["speaker"]: fb for sp in names or [] if (fb := token_fallback(sp))}
+    for e in entities:
+        fb = locks.get(e["speaker"] or "")
+        if fb is not None and e["label"].strip() != fb:
+            out.append(f"{e['id']}: linked to {fb}, so its label must be exactly '{fb}'")
     allowed = {sp["speaker"] for sp in names or []}
     out += [f"{e['id']}: speaker must be one of names.json's speakers" for e in entities
             if e["speaker"] is not None and e["speaker"] not in allowed]  # fmt: skip

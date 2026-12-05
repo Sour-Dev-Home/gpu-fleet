@@ -594,6 +594,41 @@ test("bible: a clicked frame plays its shot, or its line from a little before; t
   assert.equal(BP.clipUrl("ch1-s002", { from: 10, to: 13 }), "/media/ch1-s002/preview?from=10.000&to=13.000");
 });
 
+test("bible: a linked speaker's role pre-fills an untouched label, never a typed one", () => {
+  const role = { suggest: "the aged lord", locked: null }, none = { suggest: null, locked: null };
+  // untouched (the draft's label): the role fills it, still editable
+  assert.deepStrictEqual(plain(BP.labelChoice(role, "the courier", "the courier", null, null)),
+    { label: "the aged lord", readOnly: false, last: "the aged lord", kept: null });
+  // a previous suggestion counts as untouched: another role replaces it
+  assert.equal(BP.labelChoice({ suggest: "the scout", locked: null }, "the aged lord", "the courier", "the aged lord", null).label,
+    "the scout");
+  // typed by the maintainer: kept
+  assert.deepStrictEqual(plain(BP.labelChoice(role, "the tall man", "the courier", null, null)),
+    { label: "the tall man", readOnly: false, last: null, kept: null });
+  assert.equal(BP.labelChoice(role, "the tall man", "the courier", "the scout", null).label, "the tall man");
+  // no usable box, or (none): an untouched suggestion goes back to the draft's label; anything else stays
+  assert.equal(BP.labelChoice(none, "the aged lord", "the courier", "the aged lord", null).label, "the courier");
+  assert.equal(BP.labelChoice(null, "the aged lord", "the courier", "the aged lord", null).label, "the courier");
+  assert.equal(BP.labelChoice(null, "the tall man", "the courier", "the aged lord", null).label, "the tall man");
+});
+
+test("bible: the protagonist locks the label to the fallback; unlinking restores the label before", () => {
+  const hero = { suggest: null, locked: "the protagonist" };
+  const on = plain(BP.labelChoice(hero, "the tall man", "the courier", null, null));
+  assert.deepStrictEqual(on, { label: "the protagonist", readOnly: true, last: null, kept: "the tall man" });
+  const off = plain(BP.labelChoice(null, on.label, "the courier", on.last, on.kept));
+  assert.deepStrictEqual(off, { label: "the tall man", readOnly: false, last: null, kept: null });
+  // straight from the protagonist to a role: the label before the lock decides whether the role may fill it
+  assert.equal(BP.labelChoice({ suggest: "the scout", locked: null }, "the protagonist", "the courier", null, "the courier").label,
+    "the scout");
+  assert.equal(BP.labelChoice({ suggest: "the scout", locked: null }, "the protagonist", "the courier", null, "the tall man").label,
+    "the tall man");
+  // loaded already linked (the label is the fallback): unlinking gives the draft's label back
+  const loaded = plain(BP.labelChoice(hero, "the protagonist", "the courier", null, null));
+  assert.equal(loaded.kept, "the courier");
+  assert.equal(BP.labelChoice(null, loaded.label, "the courier", null, loaded.kept).label, "the courier");
+});
+
 test("every static script of the bible page parses", () => {
   for (const f of ["bible.js", "bible-plan.js"])
     assert.doesNotThrow(() => new vm.Script(readFileSync(join(STATIC, f), "utf8"), { filename: f }), f);

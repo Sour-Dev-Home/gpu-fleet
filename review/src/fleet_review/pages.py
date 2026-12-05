@@ -575,6 +575,7 @@ def bible_page(
     cards: list[dict] | None,
     has_names: bool = True,
     has_lines: bool = True,
+    labels: dict[str, dict] | None = None,
 ) -> str:
     """Task 13g: an entity card answers "are these the same person?" (a frame for every shot the model placed it in,
     by scene); the speakers section answers "who is this?" (frames at the start of each speaker's lines, where an
@@ -591,10 +592,13 @@ def bible_page(
     shown = {s: pass2rules.TOKEN_FALLBACKS.get(s, s) for s in speakers}
     cards_out = []
     meta = []
+    drafted = {d["id"]: d["label"] for d in st.draft.get("entities", [])}
     for e in st.entities:
         groups = strips.get(e["id"], [])
         first = next((f["src"] for g in groups for f in g["frames"] if f["src"]), None)
-        meta.append({"id": e["id"], "kind": e["kind"], "label": e["label"], "thumb": first})
+        # draft: the model's label, so a speaker's role fills only a label nobody typed (bible-plan.labelChoice)
+        meta.append({"id": e["id"], "kind": e["kind"], "label": e["label"], "thumb": first,
+                     "draft": drafted.get(e["id"])})  # fmt: skip
         opts = "".join(
             f"<option value='{esc(s)}'{' selected' if s == e['speaker'] else ''}>{esc(shown[s])}</option>"
             for s in speakers
@@ -661,7 +665,7 @@ def bible_page(
         "of the label. Leave it at (none) unless you are sure: a wrong link puts the wrong name on someone. "
         f"Each card has its own Save; Confirm at the end.{last}</p>{skipped}"
         f"<div class=bible data-chapter='{esc(chapter)}' data-entities='{esc(json.dumps(meta))}' "
-        f"data-speakers='{esc(json.dumps(cards))}'>"
+        f"data-speakers='{esc(json.dumps(cards))}' data-labels='{esc(json.dumps(labels or {}))}'>"
         "<h2>Entities</h2><p class=dim>Are these the same person? Each card shows every shot the model placed the "
         "entity in, by scene. Tick <i>not this one</i> on the scenes that are someone else, then split them off; "
         "the name you pick in <i>Who is this</i> shows that character's frames beside the strip.</p>"

@@ -47,5 +47,21 @@
   const clipUrl = (scene, c) =>
     `/media/${encodeURIComponent(scene)}/preview?from=${c.from.toFixed(3)}&to=${c.to.toFixed(3)}`;
 
-  root.BiblePlan = { GRID, MAX_CLIP, NO_END, LINE_LEAD, speakerFrames, tickedScenes, splitProblem, mergeChoices, clipOf, clipUrl };
+  // The label after "Who is this" changes (task 13h). info is bible.speaker_labels' {suggest, locked} for the chosen
+  // speaker (null for "(none)"); last is the suggestion this card last filled in; kept is the label from before a
+  // lock (null when unlocked). A lock (the protagonist) sets the fallback, read-only; a suggestion (a role box, "the
+  // aged lord") fills the label only while it is untouched (the draft's label or the last suggestion), so nothing
+  // the maintainer typed is ever overwritten. Returns the next {label, readOnly, last, kept}.
+  function labelChoice(info, current, draft, last, kept) {
+    const base = kept != null ? kept : current; // the label as it stands without the lock
+    if (info && info.locked)
+      return { label: info.locked, readOnly: true, last, kept: base === info.locked ? draft : base };
+    const auto = last != null && base === last;
+    if (info && info.suggest && (base === draft || auto))
+      return { label: info.suggest, readOnly: false, last: info.suggest, kept: null };
+    if (auto) return { label: draft, readOnly: false, last: null, kept: null }; // the suggestion followed the link
+    return { label: base, readOnly: false, last, kept: null };
+  }
+
+  root.BiblePlan = { GRID, MAX_CLIP, NO_END, LINE_LEAD, speakerFrames, tickedScenes, splitProblem, mergeChoices, clipOf, clipUrl, labelChoice };
 })(globalThis);

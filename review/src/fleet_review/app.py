@@ -331,9 +331,12 @@ def create_app(
         rows = listen.table_rows(table, {s.event for s in mine})
         run = load_run(folder, mine[0].source_sha256)
         cards = bible.speaker_cards([(s.scene, s.event) for s in mine], run.lines, rows, names)
+        labels = bible.speaker_labels(st.entities, names, rows or [],
+                                      [r["text"] for r in rows or [] if isinstance(r.get("text"), str)],
+                                      listen.load_config(data))  # fmt: skip
         return pages.bible_page(
             chapter, st, [sp["speaker"] for sp in names or []], strips, cards,
-            has_names=names is not None, has_lines=run.lines is not None,
+            has_names=names is not None, has_lines=run.lines is not None, labels=labels,
         )  # fmt: skip
 
     @app.post("/api/chapter/{chapter}/bible")
