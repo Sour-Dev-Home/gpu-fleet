@@ -46,12 +46,14 @@ def payload(
     staging: dict[str, dict] | None = None,
     glossary: list[dict] | None = None,
     taken: dict[tuple[str, int, int], dict] | None = None,
+    looks: list[tuple[str, dict]] | None = None,
 ) -> tuple[dict, dict[str, tuple[str, int]], dict[str, str]]:
     """The model's input for one speaker: candidates c1.. with their people refs c1:1.. (pass 1 order), and
     `others`, the speakers already described ({label, full}), whom the model rules out. `staging` (from
     `stage_facts`) adds each candidate's hints from the game's event data; `glossary` (from `load_lore`) the lore.
     `taken` ((scene, shot, person) -> the entity that picked that person) marks a person already described with
-    that entity's label, so "others" points at a person in the frame, not only at a description.
+    that entity's label, so "others" points at a person in the frame, not only at a description. `looks` (pass 1
+    appearance of a picked person, its entity) marks a person elsewhere whose words are LOOKALIKE-similar.
     Returns (payload, candidate id -> (scene, shot), ref -> candidate id)."""
     cands, where, owner = [], {}, {}
     for i, c in enumerate(entry["candidates"], 1):
@@ -67,7 +69,14 @@ def payload(
                     **{k: person[k] for k in ("appearance", "position", "doing") if k in person},
                 }
             )
-            if (by := (taken or {}).get((c["scene"], c["shot"], n))) is not None:
+            by = (taken or {}).get((c["scene"], c["shot"], n))
+            if by is None and person.get("appearance"):
+                # the same words elsewhere (ch1: the protagonist where only others speak); a hint, never refused
+                by = next(
+                    (e for a, e in looks or [] if _similar(person["appearance"], a) >= LOOKALIKE),
+                    None,
+                )
+            if by is not None:
                 people[-1]["described_as"] = by["label"]
         where[cid] = (c["scene"], c["shot"])
         cands.append({"id": cid, "setting": shot.get("setting", ""), "line": _stand_in(texts.get(c["line"], "")),
@@ -182,6 +191,38 @@ def copied(made: dict, entities: list[dict], picked: list[str]) -> list[dict]:
             msg = f"repeats {e['id']}'s description: describe the person at your picked shots"
             out.append(_p("$.full", "copied", msg))
     return out
+
+
+def collapse_picks(answer: object) -> object:
+    """One pick per candidate where the entries name at most one person: ch1 sf4 answered one entry per person in
+    the shot, the speaker's ref and null for the rest ([c1:1, null]), or null for each ("none of these"). Those say
+    one thing; two different people for one candidate are left as they are, for pick-twice. Anything not shaped like
+    picks is returned unchanged, for the schema check to report."""
+    if not isinstance(answer, dict) or not isinstance(answer.get("picks"), list):
+        return answer
+    picks = answer["picks"]
+    if not all(isinstance(p, dict) and "candidate" in p for p in picks):
+        return answer
+    refs: dict[object, set] = {}
+    for p in picks:
+        refs.setdefault(p["candidate"], set())
+        if p.get("ref") is not None:
+            refs[p["candidate"]].add(p["ref"])
+    out, done = [], set()
+    for p in picks:
+        cid = p["candidate"]
+        named = refs[cid]
+        if len(named) > 1:
+            out.append(p)
+        elif cid not in done:
+            done.add(cid)
+            out.append({**p, "ref": next(iter(named), None)})
+    return {**answer, "picks": out}
+
+
+LOOKALIKE = (
+    0.7  # word similarity to a described person's pass 1 text that marks a look-alike (a hint only)
+)
 
 
 def _person(ref: str, where: dict[str, tuple[str, int]]) -> tuple[str, int, int]:
@@ -314,9 +355,9 @@ def run(
     rank = {e["speaker"]: n for n, e in enumerate(entries)}
     order = sorted(entries, key=lambda e: (_token_label(names[e["speaker"]]) is None,
                                            len(e["candidates"]), rank[e["speaker"]]))  # fmt: skip
-    taken: dict[
-        tuple[str, int, int], dict
-    ] = {}  # (scene, shot, person) -> the entity that picked them
+    # (scene, shot, person) -> the entity that picked them; and each picked person's pass 1 words, for look-alikes
+    taken: dict[tuple[str, int, int], dict] = {}
+    described: list[tuple[str, dict]] = []
     for entry in order:
         eid, sp = ids[entry["speaker"]], names[entry["speaker"]]
         others = [{"label": e["label"], "full": e["full"]} for e in entities if e["seen"]]
@@ -330,6 +371,7 @@ def run(
             staging,
             lore,
             taken,
+            described,
         )
         inputs.append(call)
         looks = {p["ref"]: p.get("appearance", "") for c in call["candidates"] for p in c["people"]}
@@ -350,12 +392,13 @@ def run(
                 skipped.append({**skip, "reason": "too_long", "tokens": tokens, "budget": room})
                 break
             try:
-                answer = ask_fn(call, note)
+                raw = ask_fn(call, note)
             except JobFailed as e:
                 if not e.retryable:
                     raise
                 skipped.append({**skip, "reason": e.reason})
                 break
+            answer = collapse_picks(raw)
             problems = (
                 check_picks(answer, where, owner, taken)
                 if isinstance(answer, dict)
@@ -373,7 +416,7 @@ def run(
                 problems = bible_problems(entities + [made], guarded, script, literals, cfg)
                 picked = [looks[pk["ref"]] for pk in answer["picks"] if pk["ref"] in looks]
                 problems += copied(made, entities, picked)
-            record["answer"] = answer
+            record["answer"] = raw  # as the model gave it; the checks saw collapse_picks(raw)
             record["attempts"].append(sorted({p["code"] for p in problems}))
             if not problems:
                 record["outcome"] = "accepted"
@@ -381,6 +424,8 @@ def run(
                 for pk in answer["picks"]:
                     if pk["ref"] is not None:
                         taken[_person(pk["ref"], where)] = made
+                        if looks.get(pk["ref"]):
+                            described.append((looks[pk["ref"]], made))
                 break
             first_codes = first_codes or sorted({p["code"] for p in problems})
             note = "your previous output was invalid: " + "; ".join(

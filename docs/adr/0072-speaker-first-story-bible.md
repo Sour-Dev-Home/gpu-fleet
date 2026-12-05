@@ -80,6 +80,20 @@ And twice the model picked several people in one shot, four attempts in a row.
 | Mark and refuse the exact person an earlier speaker picked | Describe the most-lines speaker first, so the right owner keeps a look | A wrong earlier pick now blocks the right later one: the person stays taken (the reviewer fixes both) | Reviews find a right pick refused as taken |
 | One person per (scene, shot, pass 1 index) | Compare descriptions only | Pass 1 can list one person twice or two as one; the mark follows pass 1's list | Pass 1's people lists are found unstable |
 
+**Follow-up after the sf4 run (134 s, again 5 of 9):** the exact mark fired only in shots the protagonist spoke in,
+and he is in most shots; and 2 of the 4 skips were answers listing one entry per person (`[c1:1, null]`, or null for
+each). So: entries naming at most one person per candidate now count as one pick (two different people are still
+`pick-twice`), and a person elsewhere whose pass 1 words are at least 0.7 similar to a described person's is marked
+`described_as` too, as a hint the model may override (no refusal). Measured on ch1's 191 pass 1 people against the
+protagonist's look: at 0.7 the mark finds 11 of his 61 sightings and marks 4 others; at 0.5, 29 and 61. Words alone
+cannot recognise a person across shots, which is why [0074](0074-bible-picks-the-speaker-from-the-frames.md) (the
+frames) was accepted the same day.
+
+| Chosen | Rejected | What we give up | Revisit when |
+|---|---|---|---|
+| Collapse a candidate's entries to its one named person | Refuse any repeated candidate | An answer listing a person and nulls is read as that person, not questioned | Never: two named people are still refused |
+| Look-alike mark at 0.7, a hint only | 0.5, or refusing look-alikes | Most of the protagonist's sightings stay unmarked | 0074's frames replace the words |
+
 ## Trade-offs
 
 | Chosen | Rejected | What we give up | Revisit when |

@@ -296,27 +296,69 @@ def test_a_box_holding_the_name_as_a_whole_word_is_not_shown(tmp_path):
     assert seen[0]["box"] is None
 
 
-def test_the_same_candidate_picked_twice_is_repaired_then_skipped(tmp_path):
+def _people(tmp_path, shot, looks):
+    """Set the pass 1 people of ch1-s002's shot to these appearances (one person each)."""
+    import json
+
+    f = tmp_path / "data" / "ch1-s002" / "pass1" / f"{shot:03d}-1.json"
+    d = json.loads(f.read_text(encoding="utf-8"))
+    d["observation"]["people"] = [{**d["observation"]["people"][0], "appearance": a} for a in looks]
+    f.write_text(json.dumps(d), encoding="utf-8")
+
+
+def test_two_different_people_picked_in_one_shot_are_repaired_then_skipped(tmp_path):
+    ch = _ch(tmp_path)
+    _people(tmp_path, 2, ["a courier in a red scarf", "a baker in a white apron"])
     notes = []
 
     def ask(p, n):
         if p["speaker"] != "spk-01":
             return _good(p, n)
         notes.append(n)
-        pick = {"candidate": "c1", "ref": "c1:1"}
-        return {**_good(p, n), "picks": [pick, pick]}
+        return {
+            **_good(p, n),
+            "picks": [{"candidate": "c1", "ref": "c1:1"}, {"candidate": "c1", "ref": "c1:2"}],
+        }
 
-    (s,) = run(tmp_path, ask)["skipped"]
+    (s,) = run(tmp_path, ask, ch)["skipped"]
     assert s["entity"] == "char-01" and "pick-twice" in s["codes"]
     # ch1 sf3: four attempts picked c1:1 and c1:2 in one shot; the note now says the rule, not only the count
     assert "one person per candidate" in notes[1]
 
 
+@pytest.mark.parametrize(
+    "picks, ref",
+    [
+        ([("c1", "c1:1"), ("c1", None)], "c1:1"),  # ch1 sf4: one entry per person, the others null
+        (
+            [("c1", None), ("c1", None), ("c1", None)],
+            None,
+        ),  # ch1 sf4: "none of these" said per person
+        ([("c1", "c1:1"), ("c1", "c1:1")], "c1:1"),  # the same person twice says one thing
+    ],
+)
+def test_entries_that_name_at_most_one_person_per_candidate_are_one_pick(tmp_path, picks, ref):
+    ch = _ch(tmp_path)
+    _people(tmp_path, 2, ["a courier in a red scarf", "a baker in a white apron", "a guard"])
+
+    def ask(p, n):
+        if p["speaker"] != "spk-01":
+            return _good(p, n)
+        return {**_good(p, n), "picks": [{"candidate": c, "ref": r} for c, r in picks]}
+
+    doc = run(tmp_path, ask, ch)
+    assert doc["skipped"] == []
+    (ilse,) = [e for e in doc["entities"] if e["id"] == "char-01"]
+    assert ilse["seen"] is (ref is not None)
+
+
 def _shared_shot(tmp_path):
-    """Bram gets a second line in Ilse's shot (2): Ilse (1 candidate) is described first and picks c1:1 there."""
+    """Bram gets a second line in Ilse's shot (2): Ilse (1 candidate) is described first and picks c1:1 there.
+    Bram's own shot (5) shows someone else, so only the exact person is marked."""
     ch = _ch(tmp_path)
     ch.lines.append({**ch.lines[0], "order": 6})
     ch.rows.append({**ch.rows[1], "order": 6})
+    _people(tmp_path, 5, ["a tall guard in grey mail"])
     return ch
 
 
@@ -346,6 +388,30 @@ def test_picking_a_person_already_described_is_repaired(tmp_path):
     (s,) = doc["skipped"]
     assert s["entity"] == "char-02" and s["codes"] == ["pick-taken"]
     assert "char-01" in notes[1] and "courier" not in notes[1]  # the id, never the description
+
+
+def test_someone_who_looks_like_a_described_person_in_another_shot_is_marked_but_may_be_picked(
+    tmp_path,
+):
+    # ch1 sf4: the protagonist is in shots where only others speak; there the exact mark never fired. Pass 1's
+    # words for one person vary (ch1: at 0.7, 11 of 61 found, 4 others marked), so a look-alike is a hint only.
+    seen = []
+    doc = run(
+        tmp_path, lambda p, n: seen.append(p) or _good(p, n)
+    )  # shot 5 shows the same courier text
+    (bram,) = [p for p in seen if p["speaker"] == "spk-02"]
+    assert bram["candidates"][0]["people"][0]["described_as"] == "the courier 01"
+    assert doc["skipped"] == []  # picking them is allowed: the words matched, not the person
+
+
+def test_someone_who_looks_different_is_not_marked(tmp_path):
+    _ch(tmp_path)
+    seen = []
+    ch = _ch(tmp_path)
+    _people(tmp_path, 5, ["a tall guard in grey mail and a dented helmet"])
+    run(tmp_path, lambda p, n: seen.append(p) or _good(p, n), ch)
+    (bram,) = [p for p in seen if p["speaker"] == "spk-02"]
+    assert "described_as" not in bram["candidates"][0]["people"][0]
 
 
 def test_a_role_box_becomes_the_label_unless_the_guard_refuses_it(tmp_path):

@@ -1,6 +1,9 @@
 # 0074. The bible's pick step looks at the frames, not only pass 1's text
 
-**Status:** Proposed (the maintainer's lead choice of the accuracy set, 2026-12-04; built next after 0073)
+**Status:** Accepted (the maintainer, 2026-12-05: "assume 0074 will be needed and build and approve", after two
+text-only runs with the event hints left 4 of 9 ch1 speakers skipped). The prompt version below is `bible-sf5`:
+`sf3` and `sf4` were used by the 0076 and 0072 amendments first. It builds on sf4's inputs (staging, glossary,
+`described_as`), so the frames add to them rather than replace them.
 **Date:** 2026-12-04
 **Builds on:** [0072](0072-speaker-first-story-bible.md), [0073](0073-bible-scored-against-the-maintainers-confirmed-bible.md).
 
@@ -24,13 +27,13 @@ vision model used text-only. The problem is missing signal, not model size (0072
 - Frames are read from the local footage at call time and never stored, uploaded or committed (copyrighted footage
   stays on the maintainer's machine). They are downscaled to the model's smallest useful size, starting at 448 px on
   the long side.
-- A new prompt version (`bible-sf3`); the answer shape is unchanged. It is kept only if its score
+- A new prompt version (`bible-sf5`, see Status); the answer shape is unchanged. It is kept only if its score
   ([0073](0073-bible-scored-against-the-maintainers-confirmed-bible.md)) on ch1's gold beats `bible-sf2`.
 
 ## Consequences
 - Rough cost: 12 frames at 448 px is about 3-6k image tokens per speaker, roughly 20-60 s per speaker on the RX 9070.
   ch1's 9 speakers take a few minutes, up from under a minute.
-- The bible becomes a vision step. Only vision models qualify, and a text-only model cannot run `sf3`.
+- The bible becomes a vision step. Only vision models qualify, and a text-only model cannot run `sf5`.
 
 ## Trade-offs
 | Chosen | Rejected | What we give up | Revisit when |
