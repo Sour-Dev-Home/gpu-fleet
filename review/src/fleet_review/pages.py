@@ -20,7 +20,7 @@ TYPES = {".js": "text/javascript", ".css": "text/css", ".woff2": "font/woff2"}
 def assets() -> dict[str, str]:
     """The files /static/ may serve, by path, with their media types: nothing else is reachable."""
     names = ["review.js", "chapter.js", "review.css", "pass2join.js", "listen-plan.js", "listen.js"]
-    names += ["listen-strip.js", "listen-panel.js", "bible-plan.js", "bible.js"]
+    names += ["listen-strip.js", "listen-panel.js", "bible-plan.js", "bible.js", "pass2.js"]
     names += [
         "fonts/" + f.name for f in _STATIC.joinpath("fonts").iterdir() if f.name.endswith(".woff2")
     ]

@@ -324,3 +324,11 @@ def test_listen_scripts_set_text_safely_and_are_served():
         js = pages.asset(name).decode("utf-8")
         for sink in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write"):
             assert sink not in js, (name, sink)
+
+
+def test_every_script_in_static_is_served():
+    # bible.js and pass2.js once shipped unlisted: their pages loaded with dead buttons and no error
+    from fleet_review import pages
+
+    on_disk = {f.name for f in pages._STATIC.iterdir() if f.name.endswith(".js")}
+    assert on_disk - set(pages.assets()) == set()
