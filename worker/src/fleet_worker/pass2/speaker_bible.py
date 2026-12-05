@@ -101,10 +101,8 @@ def check_picks(
                     f"ref {ref} is not a person in candidate {cid}",
                 )
             )
-    missing = [c for c in where if c not in seen]
-    if missing:
-        problems.append(_p("$", "pick-missing", f"{len(missing)} candidates have no pick, give each a ref or null: "
-                           + ", ".join(missing)))  # fmt: skip
+    # A candidate left out of the picks counts as null (not seen there): it says what a null says, and on ch1 a
+    # 12-candidate answer kept dropping the last few on every repair. The review page offers those shots to add.
     return problems
 
 

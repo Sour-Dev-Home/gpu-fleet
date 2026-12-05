@@ -73,13 +73,18 @@ def test_a_bad_pick_is_repaired_then_only_that_speaker_is_skipped(tmp_path, bad,
     assert [e["id"] for e in doc["entities"]] == ["char-02"]
 
 
-def test_a_missing_pick_is_one_problem_naming_the_candidates(tmp_path):
+def test_a_candidate_left_out_of_the_picks_counts_as_not_seen_there(tmp_path):
+    # ch1: Gallica's answer named 9 of 12 candidates on every attempt; leaving one out says what a null says
+    notes = []
+
     def ask(p, n):
+        notes.append(n)
         return {**_good(p, n), "picks": []}
 
-    with pytest.raises(bible.BibleError) as e:  # every speaker skipped: no-answer
-        run(tmp_path, ask)
-    assert any(p["code"] == "pick-missing" and "c1" in p["message"] for p in e.value.problems)
+    doc = run(tmp_path, ask)
+    assert doc["skipped"] == [] and not any(notes)
+    e = doc["entities"][0]
+    assert e["seen"] is False and e["appearances"] == [] and len(e["candidates"]) == 1
 
 
 def test_a_name_in_a_label_is_refused(tmp_path):
