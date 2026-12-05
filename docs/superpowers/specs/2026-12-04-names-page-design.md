@@ -26,7 +26,14 @@ name's forms if needed. Nothing is decided per chapter.
 
 - **Game-wide record:** `<data>/names/names.json` (written only by the page, atomically; every change is a
   corrections-log row with undo, like the bible). Per character:
-  `{speaker, box, forms, known_from: {event, order} | null | "unset", decided_by: "maintainer" | "migrated"}`.
+  `{speaker, box, forms, kind: "name" | "role", known_from: {event, order} | null | "unset", decided_by:
+  "maintainer" | "migrated"}`.
+  `kind: "role"` marks a speaker whose "name" is a description the screen shows from the start ("Resting Soldier",
+  "Aged Lord"): no reveal to decide, and **not guarded**, so a label or description may say "the resting soldier".
+  Today every table speakerName is guarded (`pass2rules.guarded_names`), which refuses those labels (found in Task
+  13h: 29 of ch1's 30 speakers have box = speaker, none could be suggested). Proper names (`kind: "name"`) stay
+  guarded until `known_from`. The page proposes `role` when the box equals the speaker from the first line and the
+  name contains no capitalised word outside a role vocabulary; the maintainer confirms.
   `known_from` keys on the **script table's** event id and order (`e09_012`, 34), which exist for all 22 hours,
   captured or not. `null` = never revealed in the game; `"unset"` = not decided yet.
 - **Chapter views:** `<chapter>/names.json` keeps its current shape (`{chapter, speakers: [{speaker, box, forms,
