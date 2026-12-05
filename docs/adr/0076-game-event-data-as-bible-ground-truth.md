@@ -1,6 +1,6 @@
 # 0076. Check the game's event data for who is on stage, and use it if it is there
 
-**Status:** Proposed (an investigation first; the decision below applies only if it finds the data)
+**Status:** Accepted (the maintainer, 2026-12-05). Decision 1 is an investigation; decisions 2-3 apply only to what it finds. Decisions 4-5 (the amendment) apply as written.
 **Date:** 2026-12-04
 **Builds on:** [0072](0072-speaker-first-story-bible.md).
 

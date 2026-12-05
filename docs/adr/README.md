@@ -77,7 +77,7 @@ updated to point to it.
 | [0073](0073-bible-scored-against-the-maintainers-confirmed-bible.md) | Bible changes are scored against the maintainer's confirmed `bible.json` (`fleet-pass2 bible-score`: tp/fp/fn per speaker over candidate shots); a change is kept only on an equal or better score | Proposed |
 | [0074](0074-bible-picks-the-speaker-from-the-frames.md) | The bible's pick step sends one mid-line frame per candidate to a vision model (local, never stored); the maintainer's lead choice of the accuracy set | Proposed |
 | [0075](0075-confirmed-cast-carries-across-chapters.md) | A speaker confirmed in an earlier chapter keeps its description and joins `others` in later chapters; only its shots are re-picked | Proposed |
-| [0076](0076-game-event-data-as-bible-ground-truth.md) | Investigate the game's event scripts for actors on stage or camera targets; if present, filter candidates and pre-pick by them | Proposed |
+| [0076](0076-game-event-data-as-bible-ground-truth.md) | Investigate the game's event scripts for actors on stage or camera targets; if present, filter candidates and pre-pick by them. Amended: a lore glossary of look-alike groups as input, and labels from unique details | Accepted |
 | [0077](0077-pass1-marks-who-is-speaking.md) | Pass 1's people gain `speaking: yes/no/unclear`, shipped with the next pass 1 re-run only | Proposed |
 | [0078](0078-two-models-agree-or-the-reviewer-decides.md) | A second model marks each pick agreed or disputed; the page sorts disputed speakers first; agreement never confirms | Proposed |
 | [0079](0079-image-embeddings-match-people-across-shots.md) | Person crops and image embeddings decide "same person across shots"; the model only describes | Proposed |
