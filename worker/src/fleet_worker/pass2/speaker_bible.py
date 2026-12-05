@@ -142,10 +142,17 @@ def run(
         key_of(r["scene"], r["order"]): r["text"] for r in ch.rows if isinstance(r.get("text"), str)
     }
     script = list(texts.values())
-    guarded = guarded_names(
-        [r["speakerName"] for r in ch.rows if isinstance(r.get("speakerName"), str)], ch.names
-    )
     names = {sp["speaker"]: sp for sp in ch.names}
+    # a token speaker's id ("Protagonist" for <HERO_NAME>) is a placeholder, not a name: guarding it would refuse
+    # the label code gives that speaker ("the protagonist")
+    placeholders = {s.casefold() for s, sp in names.items() if _token_label(sp)}
+    guarded = [
+        g
+        for g in guarded_names(
+            [r["speakerName"] for r in ch.rows if isinstance(r.get("speakerName"), str)], ch.names
+        )
+        if g.casefold() not in placeholders
+    ]
     sids = {sp["speaker"]: f"spk-{i:02d}" for i, sp in enumerate(ch.names, 1)}
     pos = {s["scene"]: i for i, s in enumerate(ch.scenes)}
     literals = (

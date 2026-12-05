@@ -97,6 +97,17 @@ def test_the_protagonist_label_is_set_by_code(tmp_path):
     assert e["label"] == "the protagonist"
 
 
+def test_a_token_speaker_named_protagonist_in_the_table_keeps_the_protagonist_label(tmp_path):
+    # ch1: the table's speakerName is "Protagonist" and the box is <HERO_NAME>; that id is a placeholder, not a name
+    ch = _ch(tmp_path)
+    ch.names[0].update(speaker="Protagonist", box="<HERO_NAME>")
+    for r in ch.rows:
+        if r.get("speakerName") == "Ilse":
+            r["speakerName"] = "Protagonist"
+    doc = run(tmp_path, _good, ch)
+    assert doc["skipped"] == [] and doc["entities"][0]["label"] == "the protagonist"
+
+
 def test_a_retryable_failure_skips_the_speaker_and_keeps_the_rest(tmp_path):
     def ask(p, n):
         if p["speaker"] == "spk-01":

@@ -53,11 +53,12 @@ OPTIONS: dict[str, dict] = {
         "num_predict": 4096,
         "use_mmap": False,
     },
-    # One speaker per call: <=12 candidate shots of a few people each, ~1-3k prompt tokens.
+    # One speaker per call: <=12 candidate shots. ch1's crowded scenes made 12 shots ~7.6k prompt tokens (Gallica),
+    # so 16k leaves room for the repair note; 14B at 16k fits the 16 GB card (the rolling bible ran at 24k).
     "bible-sf1": {
         "temperature": 0,
         "seed": 0,
-        "num_ctx": 8192,
+        "num_ctx": 16384,
         "num_predict": 1024,
         "use_mmap": False,
     },
