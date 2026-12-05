@@ -109,3 +109,19 @@ comparison. `merge_answer`, `chunks` and the rolling loop are removed with their
    output on a captured chapter needs one.
 3. **Candidate cap 12:** enough for ch1 (Gallica has 30 lines). *Recommend:* keep 12, revisit if a picked set misses
    a distinctive look (the page's add-shot covers it meanwhile).
+
+## 9. Accuracy roadmap (2026-12-04, after the ch1 runs)
+
+Results on ch1 (9 speakers) are in `docs/learning-log.md`: `bible-sf2` on qwen3:14b found Gallica and lost Russell,
+and qwen3-vl:8b ignored `others`. Picks are judged by text that has lost the cues showing who talks. Each item below
+is a Proposed ADR, in build order:
+
+| # | ADR | What | When |
+|---|---|---|---|
+| 1 | 0073 | Score every change against the maintainer's confirmed `bible.json` (`fleet-pass2 bible-score`, built) | Now: the maintainer's ch1 review is the first gold |
+| 2 | 0074 | The pick step sees one frame per candidate (vision model): **the maintainer's lead choice** | Next build, kept only if it beats `bible-sf2` on ch1's gold |
+| 3 | 0076 | Check the game's event scripts for actors on stage or camera targets | A 15-minute look, any time; decides whether it becomes a build |
+| 4 | 0075 | Confirmed speakers carry into later chapters | When ch2 is captured |
+| 5 | 0078 | A second model marks agreed and disputed picks for the reviewer | After 0074, if review time is the bottleneck |
+| 6 | 0077 | Pass 1 marks `speaking` per person | With the next pass 1 re-run only |
+| 7 | 0079 | Image embeddings decide "same person across shots" | Only if 1-6 leave companions wrong |
