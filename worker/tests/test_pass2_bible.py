@@ -347,7 +347,12 @@ def _fake_llm(monkeypatch, fail_after=None):
             {"candidate": c["id"], "ref": c["people"][0]["ref"]} for c in payload["candidates"]
         ]
         label = f"the courier {payload['speaker'][-2:]}"  # labels stay unique
-        reply = {"picks": picks, "label": label, "full": "A courier in a red scarf."}
+        # distinct per speaker: the same text twice is a copy (speaker_bible.copied)
+        full = {
+            "01": "A courier in a red scarf.",
+            "02": "A tall guard in grey mail and a dented helmet.",
+        }
+        reply = {"picks": picks, "label": label, "full": full[payload["speaker"][-2:]]}
         return SimpleNamespace(text=json.dumps(reply))
 
     monkeypatch.setattr(cli.llm, "ask", ask)

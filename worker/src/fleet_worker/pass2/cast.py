@@ -4,6 +4,7 @@ timing. Code only: no model."""
 from pathlib import Path
 
 from .bundle import Chapter, Skip, scene_shots
+from .evt import Evt
 from .rules import key_of
 
 
@@ -24,14 +25,33 @@ def spread(items: list[dict], scene_order: list[str], limit: int) -> list[dict]:
     return sorted(out, key=lambda x: (pos.get(x["scene"], len(pos)), x["t"]))
 
 
-def cast(ch: Chapter, data: Path, limit: int) -> list[dict] | Skip:
+def speaker_ids(ch: Chapter) -> dict[str, int]:
+    """speakerName -> the script table's speakerId (which equals an EVT person model's resource id)."""
+    out: dict[str, int] = {}
+    for r in ch.rows:
+        who, sid = r.get("speakerName"), r.get("speakerId")
+        if isinstance(who, str) and isinstance(sid, int) and not isinstance(sid, bool):
+            out.setdefault(who, sid)
+    return out
+
+
+def cast(
+    ch: Chapter, data: Path, limit: int, evts: dict[str, Evt] | None = None
+) -> list[dict] | Skip:
     """One entry per names.json speaker with a timed line (lines.json) in the chapter's confirmed scenes. A line's
     candidate is the shot holding its start (shot spans: start to the next shot's start, the last to the scene end);
-    a line that runs past a cut also adds the shot its end falls in. One candidate per (scene, shot)."""
+    a line that runs past a cut also adds the shot its end falls in. One candidate per (scene, shot).
+
+    `evts` (scene id -> its parsed event file, ADR 0076): a scene with an EVT drops the candidates of a speaker whose
+    script id is not among its person models. A speaker with no id, a scene with no EVT (a movie) and a speaker
+    the EVTs would remove from every scene are unchanged: a partial or wrong EVT never deletes a cast member."""
     order = [s["scene"] for s in ch.scenes]
     row = {(r["scene"], r["order"]): r for r in ch.rows}
     known = {sp["speaker"] for sp in ch.names}
+    ids = speaker_ids(ch)
+    on_stage = {sc: e.speaker_resources() for sc, e in (evts or {}).items()}
     found: dict[str, list[dict]] = {}
+    dropped: dict[str, list[dict]] = {}
     for s in ch.scenes:
         shots = scene_shots(data, s["scene"], s["start"])
         if isinstance(shots, Skip):
@@ -52,10 +72,12 @@ def cast(ch: Chapter, data: Path, limit: int) -> list[dict] | Skip:
             end_shot = next((n for n, a, b in spans if a < end <= b), None) if end > t else None
             if end_shot is not None and end_shot != start_shot:
                 shots_here.append(end_shot)
-            have = {(c["scene"], c["shot"]) for c in found.get(who, [])}
+            off = s["scene"] in on_stage and who in ids and ids[who] not in on_stage[s["scene"]]
+            bucket = dropped if off else found
+            have = {(c["scene"], c["shot"]) for c in bucket.get(who, [])}
             for n in shots_here:
                 if (s["scene"], n) not in have:
-                    found.setdefault(who, []).append(
+                    bucket.setdefault(who, []).append(
                         {
                             "scene": s["scene"],
                             "shot": n,
@@ -63,6 +85,9 @@ def cast(ch: Chapter, data: Path, limit: int) -> list[dict] | Skip:
                             "t": round(t, 3),
                         }
                     )
+    for who, c in dropped.items():
+        if who not in found:
+            found[who] = c
     pos = {s: i for i, s in enumerate(order)}
     first = {w: min(c, key=lambda x: (pos[x["scene"]], x["t"])) for w, c in found.items()}
     out = []

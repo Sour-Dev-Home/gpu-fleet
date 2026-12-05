@@ -42,6 +42,27 @@ spec section 2). Ids and the document keep cast order. A candidate left out of a
 | Fixed call order (protagonist, then fewest candidates) with earlier descriptions passed as "others" | Independent calls in cast order | A wrong early description is carried into every later call, which may then rule out the right person | A reviewed chapter shows a speaker wrongly ruled out because of an earlier speaker's description |
 | A left-out candidate counts as null | Repair until every candidate is answered | The model can skip shots silently; the page shows them greyed with "add" | Reviews keep adding shots the model skipped |
 
+## Amendment (2026-12-05, Proposed): the answers file and the copy rule
+The second ch1 run showed two gaps. A speaker's model answer (picks, label, full) was lost once the document was
+built, so a wrong pick could not be traced to its answer. And a speaker's description could echo another
+speaker's card: the fixed check at 0.8 word similarity missed a real case (0.67 against the copied card, 0.25
+against the person picked).
+- **`bible.answers.json`**, beside `bible.draft.json`: for each entity id, the speaker id, the outcome (`accepted` or
+  `skipped`), the final model answer as the model gave it (`null` when no answer came: too long, a retryable
+  failure) and one list of problem codes per attempt. It holds game-derived text (labels, descriptions), so it stays
+  on the maintainer's machine like the draft.
+- **Copy rule (code `copied`, prompt `bible-sf3`):** a description is copied when its word-level `SequenceMatcher`
+  similarity to another entity's `full` is at least 0.5 **and** greater than its best similarity to the pass 1
+  `appearance` of the people it picked (its picked refs in this answer). With no picked refs it falls back to at
+  least 0.8. The repair note names the other entity's id only, never its text.
+
+| Chosen | Rejected | What we give up | Revisit when |
+|---|---|---|---|
+| Copy = at least 0.5 to another card and closer to it than to the picked person | A fixed 0.8 threshold | Two honest descriptions that share a template ("a tall man in grey armour" / "a short man in grey robes", 0.67) can be flagged; 4 attempts then a skipped speaker the page fills in by hand | Reviews show honest descriptions skipped as copies |
+| Compare with the pass 1 text of the picked people | Compare with the other card only | A wrong pick makes the comparison wrong too; the check only says "this is not what you saw" | Picks are checked some other way (the camera data of ADR 0076) |
+| Answers file beside the draft, written on every run that produces a draft | Keep answers in the draft document | Another file to keep with the draft (and to keep out of git) | The review page needs the answers |
+| Fall back to 0.8 with no picks | No copy check for a speaker seen nowhere | A near-copy by an unseen speaker is still judged by a high bar only | Unseen speakers' cards turn out copied |
+
 ## Trade-offs
 
 | Chosen | Rejected | What we give up | Revisit when |

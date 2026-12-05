@@ -18,7 +18,9 @@ CONFIG_KEYS = (
 # Model options per prompt version: num_ctx and use_mmap=false are the project rule (CLAUDE.md); seed and
 # temperature make a run repeatable; num_predict bounds a runaway answer. num_ctx is provisional until the spike
 # (Task 1) measures the largest bundle; ADR 0068 records the final values.
-BIBLE_VERSION = "bible-sf2"  # ADR 0072 amendment: protagonist first, others ruled out
+BIBLE_VERSION = (
+    "bible-sf3"  # ADR 0076: sf2 plus staging hints, the lore glossary and the look-alike rule
+)
 
 OPTIONS: dict[str, dict] = {
     "pass2-v2": {
@@ -64,6 +66,14 @@ OPTIONS: dict[str, dict] = {
     },
     # sf1 plus "others" (a few short descriptions): the same budget.
     "bible-sf2": {
+        "temperature": 0,
+        "seed": 0,
+        "num_ctx": 16384,
+        "num_predict": 1024,
+        "use_mmap": False,
+    },
+    # sf2 plus a short glossary and a few ids per candidate (~1.5k characters more): the same budget.
+    "bible-sf3": {
         "temperature": 0,
         "seed": 0,
         "num_ctx": 16384,

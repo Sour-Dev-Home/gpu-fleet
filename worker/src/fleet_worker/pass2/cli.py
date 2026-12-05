@@ -22,7 +22,7 @@ import httpx
 from ..loop import JobFailed
 from ..ollama import validate_doc
 from ..packaged import load_schema
-from . import bible, config, llm, speaker_bible, spike
+from . import bible, config, evt, llm, speaker_bible, spike
 
 REFERENCE_REFUSED = (
     "fleet-pass2: --reference is refused: the bible reads game data only, never an external plot reference "
@@ -280,6 +280,18 @@ def _parser() -> argparse.ArgumentParser:
     b.add_argument("--model", required=True)
     b.add_argument("--ollama-url", default="http://127.0.0.1:11434")
     b.add_argument(
+        "--lore",
+        type=Path,
+        default=None,
+        help="the game-derived glossary (JSON, kept on D:, never committed); absent means no glossary (ADR 0076)",
+    )
+    b.add_argument(
+        "--evt-dir",
+        type=Path,
+        default=None,
+        help="a folder of extracted .EVT files (searched recursively); absent means no staging hints (ADR 0076)",
+    )
+    b.add_argument(
         "--reference",
         type=Path,
         default=None,
@@ -337,6 +349,12 @@ def _bible(a) -> int:
     except ChapterError as e:
         print(f"{a.chapter}: skipped: {e}", file=sys.stderr)
         return 1
+    try:  # game-derived inputs are read here, before any model call
+        lore = speaker_bible.load_lore(a.lore) if a.lore is not None else None
+        evts = evt.load_scenes(ch.scenes, a.evt_dir) if a.evt_dir is not None else None
+    except (ValueError, OSError) as e:  # EvtError is a ValueError
+        print(f"{a.chapter}: skipped: {e}", file=sys.stderr)
+        return 1
     client = _client(a.ollama_url)
     try:
         digest = llm.served_digest(client, a.model)
@@ -351,8 +369,19 @@ def _bible(a) -> int:
         except ValueError:
             return {}
 
+    answers: dict = {}
     try:
-        doc = speaker_bible.run(ch, a.data, ask, a.model, digest, load_config(a.data))
+        doc = speaker_bible.run(
+            ch,
+            a.data,
+            ask,
+            a.model,
+            digest,
+            load_config(a.data),
+            evts=evts,
+            lore=lore,
+            answers=answers,
+        )
     except bible.BibleError as e:
         codes = sorted({p["code"] for p in e.problems})
         print(f"{a.chapter}: bible failed: {codes}", file=sys.stderr)
@@ -365,6 +394,17 @@ def _bible(a) -> int:
         print(f"{a.chapter}: model failed ({e.reason}: {e.detail})", file=sys.stderr)
         return 1
     _write(a.data / a.chapter / "bible.draft.json", doc)
+    # each speaker's final model answer and its attempts' problem codes: game-derived text, beside the draft (ADR 0072)
+    _write(
+        a.data / a.chapter / "bible.answers.json",
+        {
+            "schema": "bible-answers-v1",
+            "chapter": a.chapter,
+            "model": a.model,
+            "prompt_version": config.BIBLE_VERSION,
+            "answers": answers,
+        },
+    )
     for s in doc["skipped"]:
         extra = f" (about {s['tokens']} tokens, room for {s['budget']})" if "tokens" in s else ""
         extra += f" (shots {s['shots'][0]}-{s['shots'][1]})" if "shots" in s else ""

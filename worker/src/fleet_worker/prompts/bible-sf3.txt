@@ -1,0 +1,36 @@
+# bible-sf3 (ADR 0072 amendments; ADR 0076: staging hints, look-alike glossary)
+# sf2 plus "glossary" (game lore, group names left out), per-candidate "staging" (who the game's own scene data puts
+# on stage and in frame, as speaker ids) and the look-alike rule. Changing any word below is a new prompt version:
+# copy this file to bible-sf4.txt instead.
+# The character numbers must equal bible_label_cap and bible_full_cap (tests/test_pass2_config.py pins them).
+You describe one speaking character of a video game chapter for a blind player.
+
+The INPUT is JSON. "speaker" is the character's id. "box" is what the game's dialogue box shows for them before
+their name is known. "candidates" are shots taken while this character speaks one of their lines; each has the
+"line", the "setting" and the "people" a vision model saw, each with a "ref". The camera often shows the listener
+instead of the speaker, so the speaker may not be in a shot. "others" describes speakers already identified: they
+are NOT this character, even when they appear in every shot.
+
+For every candidate, pick the ref of the person who is the speaker, or null when none of them is: {"candidate": <id>,
+"ref": <ref> | null}. First rule out every person who matches one of the "others". Then pick the same person across
+shots: the one whose appearance repeats among the people left. The list order of "people" means nothing; when no
+person is left, or none repeats, answer null.
+Then describe that person from the people you picked: "label" is a short descriptor a listener can recognise, at most
+5 words and under 40 characters, such as "the hooded woman"; "full" is one sentence of at most 30 words, and under 200 characters,
+appearance only, not story or intent.
+
+"staging", when a candidate has it, comes from the game's own scene data, not from the picture. "on_stage" lists the
+speaker ids placed in that scene, "likely" and "possible" the ones the camera probably shows in that shot, and
+"other_actors" counts the non-speaking models placed there. These are hints, not a complete list: crowds are not
+included, and an actor who walks may be wrong. A speaker who is on stage but not in "likely" or "possible" may still
+be in the shot. Use "staging" to tell people apart (who else could this person be), never to invent a person.
+
+"glossary", when present, describes groups of people in this game. Each group has "looks" (what its members look
+like) and "misread" (mistakes to avoid reading the pictures). Use it to avoid every listed misread. When "lookalike"
+is true, its members share one look, so a description built on that look fits every member: when the person you
+picked shows such a group's look, "label" must name a detail that is unique to this person (clothing, an
+accessory, colouring), never a trait the group shares, and "full" should include that detail.
+
+Never use a name in "label" or "full". Never invent an id or a ref. Shorter is better: a listener hears every word.
+
+Answer with JSON only: {"picks": [...], "label": "...", "full": "..."}.

@@ -9,12 +9,16 @@ def _ch(tmp_path):
     return bundle.load_chapter(tmp_path / "data", "ch1", tmp_path / "table", need_bible=False)
 
 
+# distinct per speaker: the same text twice is a copy (speaker_bible.copied)
+FULLS = {"01": "A courier in a red scarf.", "02": "A tall guard in grey mail and a dented helmet."}
+
+
 def _good(payload, note):
     """Pick the first person in every candidate; a label from the speaker id so labels stay unique."""
     picks = [{"candidate": c["id"], "ref": c["people"][0]["ref"] if c["people"] else None}
              for c in payload["candidates"]]  # fmt: skip
     n = payload["speaker"][-2:]
-    return {"picks": picks, "label": f"the courier {n}", "full": "A courier in a red scarf."}
+    return {"picks": picks, "label": f"the courier {n}", "full": FULLS[n]}
 
 
 def run(tmp_path, ask, ch=None):
@@ -31,7 +35,7 @@ def test_the_protagonist_is_described_first_and_later_calls_see_who_is_already_d
     doc = run(tmp_path, lambda p, n: seen.append(p) or _good(p, n), ch)
     assert [p["speaker"] for p in seen] == ["spk-02", "spk-01"]
     assert seen[0]["others"] == []
-    assert seen[1]["others"] == [{"label": "the protagonist", "full": "A courier in a red scarf."}]
+    assert seen[1]["others"] == [{"label": "the protagonist", "full": FULLS["02"]}]
     assert [e["id"] for e in doc["entities"]] == [
         "char-01",
         "char-02",
@@ -178,6 +182,102 @@ def test_a_real_default_name_for_the_hero_stays_guarded(tmp_path):
     ]
 
 
+HERO = (
+    "A person with short dark blue hair, wearing a white and grey checkered coat with black straps."
+)
+COPY = "A man with short dark blue hair, wearing a white and grey checkered cloak and a red hat."
+OWN = "A woman in a maroon headscarf carrying a box."
+PERSON = "a courier in a red scarf"  # the fixture's pass 1 appearance of every person
+
+
+def _ratio(a, b):
+    from difflib import SequenceMatcher
+
+    return SequenceMatcher(None, a.casefold().split(), b.casefold().split()).ratio()
+
+
+def _set_appearance(tmp_path, text):
+    import json
+
+    for f in (tmp_path / "data" / "ch1-s002" / "pass1").glob("*.json"):
+        d = json.loads(f.read_text(encoding="utf-8"))
+        d["observation"]["people"][0]["appearance"] = text
+        f.write_text(json.dumps(d), encoding="utf-8")
+
+
+def _none(p, full):
+    return {"picks": [{"candidate": c["id"], "ref": None} for c in p["candidates"]],
+            "label": f"the courier {p['speaker'][-2:]}", "full": full}  # fmt: skip
+
+
+def test_the_synthetic_copy_has_the_ch1_shape():
+    # ch1 scored 0.67 against the copied card and 0.25 against the picked person: under the old fixed 0.8
+    assert 0.6 < _ratio(COPY, HERO) < 0.8 and _ratio(COPY, PERSON) < 0.3
+
+
+def test_a_description_closer_to_another_speaker_than_to_the_picked_person_is_repaired(tmp_path):
+    # ch1-s002 shot 5: pass 1 described the gossip correctly, yet the answer echoed the protagonist's text from
+    # `others`; the repair note names the other entity's id, never its text
+    notes = []
+
+    def ask(p, n):
+        notes.append(n)
+        if p["speaker"] == "spk-01":
+            return {**_good(p, n), "full": HERO}
+        return {**_good(p, n), "full": OWN if n else COPY}
+
+    doc = run(tmp_path, ask)
+    assert doc["skipped"] == []
+    assert "copied" in notes[2] and "char-01" in notes[2] and "blue" not in notes[2]
+    assert doc["entities"][1]["full"] == OWN
+
+
+def test_a_description_matching_the_picked_person_is_not_a_copy_even_if_it_resembles_another(
+    tmp_path,
+):
+    # the picked person looks like the other speaker's card (same race): closer to its picks than to the card
+    ch = _ch(tmp_path)
+    _set_appearance(tmp_path, COPY.lower())
+    notes = []
+
+    def ask(p, n):
+        notes.append(n)
+        return {**_good(p, n), "full": HERO if p["speaker"] == "spk-01" else COPY}
+
+    assert run(tmp_path, ask, ch)["skipped"] == [] and notes == ["", ""]
+
+
+def test_with_no_picked_person_a_copy_needs_0_8(tmp_path):
+    notes = []
+
+    def ask(p, n):
+        notes.append(n)
+        return _none(p, HERO if p["speaker"] == "spk-01" else COPY)  # 0.69: under 0.8
+
+    assert run(tmp_path, ask)["skipped"] == [] and notes == ["", ""]
+    near = HERO.replace("short", "cropped")
+    notes.clear()
+
+    def ask2(p, n):
+        notes.append(n)
+        return _none(p, HERO if p["speaker"] == "spk-01" else (OWN if n else near))
+
+    assert run(tmp_path, ask2)["skipped"] == [] and len(notes) == 3 and "copied" in notes[2]
+
+
+def test_two_short_different_descriptions_are_not_called_copies(tmp_path):
+    def ask(p, n):
+        full = (
+            "A tall man in grey armour."
+            if p["speaker"] == "spk-01"
+            else "A hooded woman holding a lantern."
+        )
+        return {**_good(p, n), "full": full}
+
+    assert _ratio("A tall man in grey armour.", "A hooded woman holding a lantern.") < 0.5
+    assert run(tmp_path, ask)["skipped"] == []
+
+
 def test_a_retryable_failure_skips_the_speaker_and_keeps_the_rest(tmp_path):
     def ask(p, n):
         if p["speaker"] == "spk-01":
@@ -280,3 +380,145 @@ def test_appearances_follow_the_chapter_scene_order_not_the_names(tmp_path):
     (data / "ch1-s001" / "manifest.tsv").write_text("\n".join(out) + "\n", encoding="utf-8")
     e = run(tmp_path, _good, ch)["entities"][0]
     assert [a["scene"] for a in e["appearances"]] == ["ch1-s002", "ch1-s001"]
+
+
+def _staged():
+    """An invented EVT for ch1-s002: Ilse (resource 7) and Bram (8) on stage, one extra model (resource 5). Shot 2's
+    camera shows Ilse with Bram near its edge; shot 5's shows Bram alone (lines at 2.0 s and 11.0 s)."""
+    from evt_fixtures import EXTRA, PERSON, build_evt, camera, cmd, place
+    from fleet_worker.pass2 import evt
+
+    return evt.parse(build_evt(
+        [(1, PERSON, 7), (2, PERSON, 8), (3, EXTRA, 5)],
+        [cmd("MSD_", 0, 1, place(0, 0, 0)), cmd("MSD_", 0, 2, place(300, 0, 0)),
+         cmd("Msg_", 60), cmd("Msg_", 330),
+         cmd("CSD_", 60, data=camera((0, 100, 500))), cmd("CSD_", 270, data=camera((300, 100, 500)))],
+    ))  # fmt: skip
+
+
+def test_each_candidate_carries_the_scenes_staging_as_speaker_ids_only(tmp_path):
+    seen = []
+    run_staged = speaker_bible.run(_ch(tmp_path), tmp_path / "data", lambda p, n: seen.append(p) or _good(p, n),
+                                   "m:1", "d" * 64, config.defaults(), evts={"ch1-s002": _staged()})  # fmt: skip
+    assert run_staged["skipped"] == []
+    ilse, bram = seen
+    assert ilse["candidates"][0]["staging"] == {"on_stage": ["spk-01", "spk-02"], "likely": ["spk-01"],
+                                                "possible": ["spk-02"], "other_actors": 1}  # fmt: skip
+    assert bram["candidates"][0]["staging"] == {"on_stage": ["spk-01", "spk-02"], "likely": ["spk-02"],
+                                                "possible": ["spk-01"], "other_actors": 1}  # fmt: skip
+    text = str(seen)
+    assert "Ilse" not in text and "Bram" not in text and "resource" not in text
+
+
+def test_a_scene_without_an_evt_has_no_staging(tmp_path):
+    seen = []
+    run(tmp_path, lambda p, n: seen.append(p) or _good(p, n))
+    assert all("staging" not in c for p in seen for c in p["candidates"])
+
+
+def _lore(tmp_path, groups=None):
+    import json
+
+    path = tmp_path / "lore.json"
+    groups = groups or [
+        {"id": "g1", "name": "Zorbs", "looks": "small, with long ears", "misread": ["the ears are not wings"],
+         "lookalike": True},
+        {"id": "g2", "name": "Quills", "looks": "tall, in grey", "misread": [], "lookalike": False},
+    ]  # fmt: skip
+    path.write_text(json.dumps({"groups": groups}), encoding="utf-8")
+    return path
+
+
+def test_the_glossary_reaches_the_model_without_group_names(tmp_path):
+    lore = speaker_bible.load_lore(_lore(tmp_path))
+    seen = []
+    speaker_bible.run(_ch(tmp_path), tmp_path / "data", lambda p, n: seen.append(p) or _good(p, n), "m:1",
+                      "d" * 64, config.defaults(), lore=lore)  # fmt: skip
+    assert seen[0]["glossary"] == [
+        {
+            "id": "g1",
+            "looks": "small, with long ears",
+            "misread": ["the ears are not wings"],
+            "lookalike": True,
+        },
+        {"id": "g2", "looks": "tall, in grey", "misread": [], "lookalike": False},
+    ]
+    assert "Zorbs" not in str(seen) and "Quills" not in str(seen)
+
+
+def test_without_a_glossary_the_payload_has_no_glossary_key(tmp_path):
+    seen = []
+    run(tmp_path, lambda p, n: seen.append(p) or _good(p, n))
+    assert all("glossary" not in p for p in seen)
+
+
+@pytest.mark.parametrize("doc", ['{"groups": 3}', '{"groups": [{"looks": "x"}]}', "[]", "not json"])
+def test_a_malformed_glossary_is_refused(tmp_path, doc):
+    path = tmp_path / "lore.json"
+    path.write_text(doc, encoding="utf-8")
+    with pytest.raises(ValueError, match="lore"):
+        speaker_bible.load_lore(path)
+
+
+def test_the_bible_prompt_is_sf3_and_teaches_the_glossary_the_lookalike_rule_and_the_staging():
+    from fleet_worker.packaged import load_prompt
+
+    assert config.BIBLE_VERSION == "bible-sf3"
+    text = load_prompt(config.BIBLE_VERSION)
+    for word in ("glossary", "misread", "lookalike", "staging", "unique"):
+        assert word in text
+    assert config.OPTIONS["bible-sf3"] == config.OPTIONS["bible-sf2"]
+
+
+def test_every_speakers_final_answer_and_its_attempts_problem_codes_are_kept(tmp_path):
+    def ask(p, n):
+        good = _good(p, n)
+        if p["speaker"] == "spk-02" and not n:
+            return {**good, "picks": [{"candidate": "c9", "ref": None}]}  # no such candidate
+        return good
+
+    answers: dict = {}
+    doc = speaker_bible.run(
+        _ch(tmp_path), tmp_path / "data", ask, "m:1", "d" * 64, config.defaults(), answers=answers
+    )
+    assert doc["skipped"] == []
+    assert answers["char-01"]["speaker"] == "spk-01" and answers["char-01"]["outcome"] == "accepted"
+    assert answers["char-01"]["attempts"] == [[]]
+    assert answers["char-01"]["answer"]["label"] == "the courier 01"
+    assert answers["char-01"]["answer"]["picks"][0]["ref"] == "c1:1"
+    assert answers["char-02"]["attempts"] == [["pick-unknown"], []]
+    assert answers["char-02"]["answer"]["full"] == FULLS["02"]
+
+
+def test_a_skipped_speakers_last_answer_and_codes_are_kept_too(tmp_path):
+    def ask(p, n):
+        if p["speaker"] == "spk-01":
+            return {**_good(p, n), "picks": [{"candidate": "c9", "ref": None}]}
+        return _good(p, n)
+
+    answers: dict = {}
+    doc = speaker_bible.run(
+        _ch(tmp_path), tmp_path / "data", ask, "m:1", "d" * 64, config.defaults(), answers=answers
+    )
+    assert [s["entity"] for s in doc["skipped"]] == ["char-01"]
+    assert answers["char-01"]["outcome"] == "skipped"
+    assert answers["char-01"]["attempts"] == [["pick-unknown"]] * 4
+    assert answers["char-01"]["answer"]["picks"] == [{"candidate": "c9", "ref": None}]
+
+
+def test_a_speaker_with_no_answer_is_recorded_with_none(tmp_path):
+    def ask(p, n):
+        if p["speaker"] == "spk-01":
+            raise JobFailed("timeout", "slow", True)
+        return _good(p, n)
+
+    answers: dict = {}
+    speaker_bible.run(
+        _ch(tmp_path), tmp_path / "data", ask, "m:1", "d" * 64, config.defaults(), answers=answers
+    )
+    assert answers["char-01"] == {
+        "speaker": "spk-01",
+        "outcome": "skipped",
+        "attempts": [],
+        "answer": None,
+    }

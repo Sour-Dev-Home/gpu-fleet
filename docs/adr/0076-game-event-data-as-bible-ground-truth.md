@@ -68,6 +68,28 @@ So the camera half applies as a **prior, not a filter**: per shot, EVT actors pr
 visible" (edge cases "possibly visible") hints for the bible, never a complete list and never a reason to rule out a
 walking actor. Before relying on it beyond ch1, check a few more scenes.
 
+## Implementation (2026-12-05): prompt `bible-sf3`
+Built, not yet run on ch1. Code: `pass2/evt.py` (reader, projection, per-shot visibility), `cast.py` (drop a speaker's
+candidates in an EVT scene that lacks them), `speaker_bible.py` (staging hints, glossary), `cli.py bible`.
+- **Where the EVTs come from:** `fleet-pass2 bible --evt-dir DIR`, a folder of `.EVT` files extracted with the mod's
+  tool (searched recursively, any letter case); each chapter scene of kind `evt` is matched by its `event` name
+  (`e01_008_001` -> `e01_008_001.EVT`). A scene with no file (a movie, or not extracted) is unchanged; a file that is
+  not an event file stops the run before any model call. Extracted files are game data: keep the folder git-ignored
+  and delete it afterwards. Rejected: reading the game's archive from the worker (a second dependency on the mod's
+  tooling and the game's install) and a chapter-level manifest of event paths (one more file to keep in step).
+- **The cast rule:** a speaker whose script `speakerId` is not among an EVT scene's person models loses that scene's
+  candidates. A speaker with no id, or one the EVTs would remove from every scene, keeps all candidates: a wrong or
+  partial EVT never deletes a cast member.
+- **The model sees ids only:** per candidate a `staging` object (`on_stage`, `likely`, `possible` as `spk-NN`, and
+  `other_actors`, a count of placed models that are not chapter speakers). The prompt calls them hints from the
+  game's staging, not a complete list.
+- **Visibility levels:** `likely` is at least 3 of 11 height samples inside a 16:9 frame with the median one inside
+  85% of the half-width; `possible` is any fewer, or nearer the edge. Heights per resource are guesses (a small
+  table with a default). A shot takes the best level over the cameras that begin in it, so a shot whose camera
+  pans a speaker out of frame still lists them as `possible`.
+- **Limits kept:** aligning `Msg_` k to the k-th heard line breaks if a spoken line went unheard; walking actors,
+  occlusion and crowds are not modelled; only ch1's three EVT scenes were checked.
+
 ## Amendment (2026-12-05): look-alike groups and a lore glossary
 Reviewing ch1, the maintainer found Russell is one of a race whose members share a look (small, large bat-like
 white ears, wings they glide with), and several appear. Pass 1 called his ears "wings" and him a "creature", not a
