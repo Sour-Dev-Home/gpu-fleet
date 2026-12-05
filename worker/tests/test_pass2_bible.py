@@ -157,6 +157,73 @@ def test_a_retryable_failure_skips_the_scene_and_the_draft_records_it(tmp_path, 
     assert [e["id"] for e in doc["entities"]] == ["char-01"]
 
 
+def test_a_scene_over_the_context_budget_is_skipped_as_too_long_without_a_model_call(
+    tmp_path, monkeypatch
+):
+    ch = _two_scenes(tmp_path, monkeypatch)
+    small = {**config.OPTIONS[config.BIBLE_VERSION], "num_ctx": 300, "num_predict": 100}
+    monkeypatch.setitem(config.OPTIONS, config.BIBLE_VERSION, small)
+    calls = []
+    skipped = []
+    real = bundle.estimate
+
+    def estimate(version, payload, note=""):
+        out = real(version, payload, note)
+        if out[0] is False:
+            skipped.append(out)
+        return out
+
+    monkeypatch.setattr(bible, "estimate", estimate)
+    with pytest.raises(bible.BibleError) as e:  # every scene too long: nothing answered
+        bible.run_bible(
+            ch,
+            tmp_path / "data",
+            lambda p, n: calls.append(n) or _NEW,
+            "m:1",
+            "d" * 64,
+            config.defaults(),
+        )
+    assert calls == [] and {p["code"] for p in e.value.problems} == {"no-answer"}
+    assert len(skipped) == len(ch.scenes) and all(s[1] > s[2] == 200 for s in skipped)
+
+
+def test_a_too_long_scene_is_recorded_with_numbers_when_another_scene_answers(
+    tmp_path, monkeypatch
+):
+    ch = _two_scenes(tmp_path, monkeypatch)
+    real = bundle.estimate
+    monkeypatch.setattr(
+        bible,
+        "estimate",
+        lambda v, p, n="": (False, 9000, 8000) if len(p["bible"]) else real(v, p, n),
+    )
+    doc = bible.run_bible(
+        ch, tmp_path / "data", lambda p, n: _NEW, "m:1", "d" * 64, config.defaults()
+    )
+    assert doc["skipped"] == [
+        {"scene": "ch1-s003", "reason": "too_long", "tokens": 9000, "budget": 8000}
+    ]
+
+
+def test_a_scene_that_fits_the_budget_calls_the_model(tmp_path):
+    ch = _chapter(tmp_path)
+    calls = []
+    bible.run_bible(
+        ch,
+        tmp_path / "data",
+        lambda p, n: calls.append(n) or _NEW,
+        "m:1",
+        "d" * 64,
+        config.defaults(),
+    )
+    assert len(calls) == 1
+
+
+def test_the_bible_context_matches_pass_2(tmp_path):
+    assert config.OPTIONS["bible-v2"]["num_ctx"] == config.OPTIONS["pass2-v2"]["num_ctx"] == 16384
+    assert config.OPTIONS["bible-v1"]["num_ctx"] == 8192
+
+
 def test_no_failure_gives_an_empty_skipped_list(tmp_path):
     ch = _chapter(tmp_path)
     doc = bible.run_bible(

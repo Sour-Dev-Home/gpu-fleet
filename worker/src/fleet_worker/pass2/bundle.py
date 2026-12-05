@@ -317,8 +317,16 @@ def cache_key(inp: SceneInput, digest: str, version: str) -> str:
                                      "model_digest": digest, "prompt_version": version})).hexdigest()  # fmt: skip
 
 
+def estimate(version: str, payload: dict, note: str = "") -> tuple[bool, int, int]:
+    """(fits, estimated prompt tokens, token budget): the prompt and payload must leave num_predict free in
+    num_ctx. Pass 2 and the bible share this estimate."""
+    tokens = math.ceil(len(content_of(version, payload, note)) / CHARS_PER_TOKEN_FLOOR)
+    o = OPTIONS[version]
+    room = o["num_ctx"] - o["num_predict"]
+    return tokens <= room, tokens, room
+
+
 def budget(inp: SceneInput, version: str) -> tuple[bool, int]:
     """(fits, estimated prompt tokens): the prompt and bundle must leave num_predict free in num_ctx."""
-    tokens = math.ceil(len(content_of(version, inp.bundle)) / CHARS_PER_TOKEN_FLOOR)
-    o = OPTIONS[version]
-    return tokens <= o["num_ctx"] - o["num_predict"], tokens
+    fits, tokens, _ = estimate(version, inp.bundle)
+    return fits, tokens

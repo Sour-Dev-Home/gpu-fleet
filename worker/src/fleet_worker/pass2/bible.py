@@ -10,7 +10,8 @@ from collections.abc import Callable
 from ..loop import JobFailed
 from ..ollama import validate_doc
 from ..packaged import load_schema
-from .bundle import Skip, canonical, scene_shots
+from .bundle import Skip, canonical, estimate, scene_shots
+from .config import BIBLE_VERSION
 from .rules import box_text, guarded_names, key_of, names_in, scaffold_hits, script_runs, words
 
 KINDS = {"character": "char", "place": "place"}
@@ -172,7 +173,8 @@ def run_bible(
     """The rolling bible over the chapter's scenes in time order. ask_fn(payload, note) -> the model's parsed answer
     ({} when it was not valid JSON). One repair per scene; a scene that still breaks the rules stops the run
     (BibleError). A scene whose model call fails with a retryable JobFailed (e.g. a timeout) is skipped and
-    recorded in the draft's `skipped` ([{scene, reason}]); the run keeps the entities so far. A non-retryable
+    recorded in the draft's `skipped` ([{scene, reason}]); a scene whose prompt (with the bible so far) does not
+    fit num_ctx is skipped the same way as too_long, with its estimated tokens and the budget, before any call; the run keeps the entities so far. A non-retryable
     JobFailed propagates; every scene skipped is a BibleError (code no-answer). A scene without shot input also
     stops the run."""
     entities: list[dict] = []
@@ -197,6 +199,12 @@ def run_bible(
                 **payload,
                 "bible": [{k: e[k] for k in ("id", "kind", "label", "full")} for e in entities],
             }
+            fits, tokens, room = estimate(BIBLE_VERSION, call, note)
+            if not fits:  # no model call: Ollama would answer HTTP 400 (numbers only, never text)
+                skipped.append(
+                    {"scene": s["scene"], "reason": "too_long", "tokens": tokens, "budget": room}
+                )
+                break
             try:
                 answer = ask_fn(call, note)
             except JobFailed as e:

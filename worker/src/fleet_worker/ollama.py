@@ -82,10 +82,18 @@ _OOM = re.compile(
 )
 
 
+_TOO_LONG = re.compile(
+    r"prompt is longer than the context length|exceeds the context length", re.IGNORECASE
+)
+
+
 def _model_failure(status: int, text: str) -> JobFailed:
     """Classify an Ollama error. The detail is the status only: the server's words can echo the
     prompt or the model's output."""
     detail = f"http={status}" if status != 200 else "error in stream"
+    if status == 400 and _TOO_LONG.search(text):
+        # the same bytes fail the same way; the broker has no too_long reason, so bad_input
+        return JobFailed("bad_input", detail, retryable=False)
     return JobFailed("oom" if _OOM.search(text) else "model_error", detail, retryable=True)
 
 

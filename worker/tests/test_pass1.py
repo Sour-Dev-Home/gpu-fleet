@@ -584,6 +584,14 @@ def test_an_out_of_memory_message_is_oom_retryable(shot, reply):
     assert "memory" not in e.value.detail  # codes only, not the server's words
 
 
+def test_a_context_length_400_is_bad_input_not_retryable_and_never_echoes_the_server(shot):
+    body = {"error": "the prompt is longer than the context length of 8192 tokens SECRETWORDS"}
+    with pytest.raises(JobFailed) as e:
+        run(shot, FakeOllama(httpx.Response(400, json=body)))
+    assert (e.value.reason, e.value.retryable) == ("bad_input", False)
+    assert "SECRETWORDS" not in e.value.detail and "prompt" not in e.value.detail
+
+
 def test_an_exit_status_that_is_not_a_dead_runner_is_not_called_oom(shot):
     reply = httpx.Response(500, json={"error": "unsupported model format: exit status 1"})
     with pytest.raises(JobFailed) as e:

@@ -343,7 +343,8 @@ def _bible(a) -> int:
         return 1
     _write(a.data / a.chapter / "bible.draft.json", doc)
     for s in doc["skipped"]:
-        print(f"{s['scene']}: skipped, {s['reason']}", file=sys.stderr)
+        extra = f" (about {s['tokens']} tokens, room for {s['budget']})" if "tokens" in s else ""
+        print(f"{s['scene']}: skipped, {s['reason']}{extra}", file=sys.stderr)
     print(
         f"{a.chapter}: {len(doc['entities'])} entities in bible.draft.json; confirm them in fleet-review"
     )

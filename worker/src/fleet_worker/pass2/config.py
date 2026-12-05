@@ -35,10 +35,10 @@ OPTIONS: dict[str, dict] = {
         "num_predict": 2048,
         "use_mmap": False,
     },
-    "bible-v2": {
+    "bible-v2": {  # 16384 as pass2-v2: an 8192 window overflowed on a long scene (ch1-s007, ~46,600 characters)
         "temperature": 0,
         "seed": 0,
-        "num_ctx": 8192,
+        "num_ctx": 16384,
         "num_predict": 2048,
         "use_mmap": False,
     },
