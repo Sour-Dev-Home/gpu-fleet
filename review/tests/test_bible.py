@@ -128,6 +128,18 @@ def test_problems_refuse_a_name_and_an_unknown_speaker():
     assert any("name" in p for p in got) and any("speaker" in p for p in got)
 
 
+def test_problems_refuse_two_entities_linked_to_one_speaker():
+    # the same person split in two by the model, each linked to the same name: pass 2 would describe two people
+    names = [{"speaker": "Ilse", "box": "???", "forms": [], "shown_from": None}]
+    ents = bible.edit(ENTS, "char-01", "the courier", "A courier.", "Ilse")
+    ents = bible.edit(ents, "char-02", "the runner", "A runner.", "Ilse")
+    cfg = {"script_run_words": 6, "bible_label_cap": 40, "bible_full_cap": 200}
+    got = bible.problems(ents, names, [], [], cfg)
+    assert any("char-01" in p and "char-02" in p and "merge" in p for p in got), got
+    one = bible.edit(ents, "char-02", "the runner", "A runner.", None)
+    assert bible.problems(one, names, [], [], cfg) == []
+
+
 def test_the_page_and_the_queue(client, data):
     draft(data / "ch1")
     q = client.get("/api/queue").json()

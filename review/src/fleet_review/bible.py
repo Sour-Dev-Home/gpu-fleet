@@ -125,6 +125,13 @@ def problems(entities: list[dict], names: list[dict] | None, rows: list[dict], s
     allowed = {sp["speaker"] for sp in names or []}
     out += [f"{e['id']}: speaker must be one of names.json's speakers" for e in entities
             if e["speaker"] is not None and e["speaker"] not in allowed]  # fmt: skip
+    # one script name is one person: two entities linked to it are one person the model split in two
+    by_speaker: dict[str, list[str]] = {}
+    for e in entities:
+        if e["speaker"] is not None:
+            by_speaker.setdefault(e["speaker"], []).append(e["id"])
+    out += [f"{' and '.join(ids)} are linked to the same name: merge them into one entity"
+            for ids in by_speaker.values() if len(ids) > 1]  # fmt: skip
     return out
 
 
