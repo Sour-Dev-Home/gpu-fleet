@@ -1,6 +1,7 @@
 # 0080. The reviewer places the speakers code cannot locate; the model only describes them
 
-**Status:** Proposed
+**Status:** Accepted (the maintainer, 2026-12-05: "approve adr", as drafted: one click, a separate `--placed` run,
+the sf5 pick kept but no longer the fallback)
 **Date:** 2026-12-05
 **Builds on:** [0074](0074-bible-picks-the-speaker-from-the-frames.md) (its geometry and crop amendment, `bible-sf6`),
 [0076](0076-game-event-data-as-bible-ground-truth.md).
