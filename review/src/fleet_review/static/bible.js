@@ -9,7 +9,32 @@
   const url = `/api/chapter/${root.dataset.chapter}/bible`;
   const entities = JSON.parse(root.dataset.entities || "[]");
   const cards = JSON.parse(root.dataset.speakers || "null");
-  const send = async body => { try { await post(url, body); location.reload(); } catch (e) { toast(String(e.message || e), true); } };
+  // A one-card action (save, add, remove) refreshes only that card from the server's page: no reload, no scroll
+  // jump. A multi-card action (split, merge, confirm) reloads, and comes back to where the reviewer was.
+  const SCROLL = "fleet-bible-scroll";
+  const send = async (body, id, focus, done) => {
+    try {
+      await post(url, body);
+      if (id) { await refreshCard(id, focus); if (done) toast(done); }
+      else { sessionStorage.setItem(SCROLL, String(window.scrollY)); location.reload(); }
+    } catch (e) { toast(String(e.message || e), true); }
+  };
+  const back = sessionStorage.getItem(SCROLL);
+  if (back != null) { sessionStorage.removeItem(SCROLL); window.scrollTo(0, Number(back)); }
+  const cardOf = (doc, id) => doc.querySelector(`article.entity[data-id="${CSS.escape(id)}"]`);
+  async function refreshCard(id, focus) {
+    const r = await fetch(location.href, { credentials: "same-origin" });
+    if (!r.ok) throw new Error(`saved, but the page could not refresh (${r.status}): reload it`);
+    const doc = new DOMParser().parseFromString(await r.text(), "text/html");
+    const fresh = cardOf(doc, id), old = cardOf(document, id);
+    if (!fresh || !old) { location.reload(); return; } // the card is gone (merged): show the whole page
+    entities.splice(0, entities.length, ...JSON.parse(doc.querySelector("div.bible").dataset.entities || "[]"));
+    const node = document.adoptNode(fresh);
+    old.replaceWith(node);
+    wire(node);
+    const f = focus && node.querySelector(focus);
+    if (f) f.focus({ preventScroll: true });
+  }
   const el = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n; };
 
   // ---- the lightbox: one at a time, video only on click (preload=none), Esc or Close stops it ----
@@ -151,7 +176,9 @@
     panel.append(frames);
   }
 
-  for (const card of root.querySelectorAll("article.entity")) {
+  for (const card of root.querySelectorAll("article.entity")) wire(card);
+
+  function wire(card) {
     showSpeaker(card);
     showCandidates(card);
     const sp = card.querySelector("select.speaker");
@@ -174,10 +201,11 @@
       const id = card.dataset.id;
       if (e.target.closest("button.save"))
         send({ action: "edit", id, label: card.querySelector(".label").value, full: card.querySelector(".full").value,
-               speaker: card.querySelector(".speaker").value || null });
+               speaker: card.querySelector(".speaker").value || null }, id, "button.save", "Saved");
       else if (e.target.closest("button.cand-toggle")) {
         const d = e.target.closest("button.cand-toggle").dataset;
-        send({ action: "shot", id, scene: d.scene, shot: Number(d.shot), on: d.on === "true" });
+        send({ action: "shot", id, scene: d.scene, shot: Number(d.shot), on: d.on === "true" }, id,
+             `button.cand-toggle[data-scene="${CSS.escape(d.scene)}"][data-shot="${CSS.escape(d.shot)}"]`);
       } else if (e.target.closest("button.split")) {
         const groups = [...card.querySelectorAll("section.scene-group")]
           .map(g => ({ scene: g.dataset.scene, ticked: g.querySelector("input.not-this").checked }));

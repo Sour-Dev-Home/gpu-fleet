@@ -391,11 +391,34 @@ def _v2_draft(s: dict, rows: list[dict], cfg: dict) -> dict:
     return doc
 
 
+def _bible_draft() -> dict:
+    """An invented speaker-first bible (ADR 0072) for d1, so the bible page's add/remove can be driven in a browser:
+    Ilse is picked in d1-s001 shot 1 with shot 2 offered; Bram is picked nowhere, with d1-s002 shot 1 offered."""
+
+    def ent(n, speaker, label, full, picked, cands):  # fmt: skip
+        apps = [{"scene": s, "shots": [k]} for s, k in picked]
+        first = {"scene": (picked or cands)[0][0], "shot": (picked or cands)[0][1]}
+        return {"id": f"char-0{n}", "kind": "character", "label": label, "full": full, "speaker": speaker,
+                "first": first, "appearances": apps, "seen": bool(apps),
+                "candidates": [{"scene": s, "shot": k, "line": f"demo_00{n}:{k}"} for s, k in cands]}  # fmt: skip
+
+    return {"schema": "bible-v1", "method": "speaker-first", "chapter": "d1", "inputs_sha256": "0" * 64,
+            "model": "demo:1", "model_digest": "0" * 64, "reference": None, "skipped": [],
+            "entities": [
+                ent(1, "Ilse", "the courier", "A courier in a red scarf.", [("d1-s001", 1)],
+                    [("d1-s001", 1), ("d1-s001", 2)]),
+                ent(2, "Bram", "the tall guard", "A tall guard in grey mail.", [], [("d1-s002", 1)]),
+            ]}  # fmt: skip
+
+
 def _write_pass2(data: Path) -> None:
     """names.json, shots, a hand draft per room scene and an invented pass2.json for d1-s002, joined by pass 2's own
-    rules; a pass2-v2 typed draft for V2_SCENE."""
+    rules; a pass2-v2 typed draft for V2_SCENE; an invented speaker-first bible draft."""
     cfg = pass2rules.defaults()
     (data / "d1" / "names.json").write_text(json.dumps(NAMES, indent=1) + "\n", encoding="utf-8")
+    (data / "d1" / "bible.draft.json").write_text(
+        json.dumps(_bible_draft(), indent=1) + "\n", encoding="utf-8"
+    )
     for s in SCENES:
         if s["scene"] == V2_SCENE:
             folder = data / s["scene"]
@@ -454,7 +477,7 @@ def build(data: Path, run: Callable[[list[str]], None] | None = None) -> Path:
     if data.exists() and any(data.iterdir()) and not (data / MARKER).exists():
         raise DemoError(f"{data} has files and is not a demo folder; pick an empty or new one")
     written = [MARKER, VIDEO, "d1", "d1/borders.json", "d1/lines.json", "d1/heard.json", "d1/report.json",
-               "d1/names.json", "d1-s001", "d1-s001/manifest.tsv", "d1-s001/pass2-draft.json",
+               "d1/names.json", "d1/bible.draft.json", "d1-s001", "d1-s001/manifest.tsv", "d1-s001/pass2-draft.json",
                "d1-s002", "d1-s002/card-draft.json", "d1-s002/manifest.tsv", "d1-s002/pass2-draft.json",
                "d1-s002/pass2.json", "d1-s003", "d1-s003/manifest.tsv", "d1-s003/pass2-draft.json", "review", "review/corrections.db", "review/pass2-config.json",
                "review/speech-rate.json", "table", "table/script-table.jsonl", "table/evt-timeline.jsonl"]  # fmt: skip

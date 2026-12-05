@@ -117,5 +117,22 @@ if [ -d scripts/tests ]; then
     printf '%s\n' "$out" | tail -n 20; echo "scripts: FAILED"; failed=1; fi
 fi
 
+# The review pages' own JavaScript: the Node unit check always (Node only), the real-browser checks when Edge is
+# installed (they drive `fleet-review demo` data; about a minute). A page fault the maintainer found by hand
+# (2026-12-05: every add reloaded the bible page) had no check wired in here; these were runnable but never run.
+if command -v node >/dev/null; then
+  for t in js-check bible-check browser-check; do
+    if [ "$t" != js-check ] && ! node -e "process.exit(require('fs').existsSync(process.env.EDGE||'') \
+        || ['C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe','C:/Program Files/Microsoft/Edge/Application/msedge.exe','/usr/bin/microsoft-edge'].some(require('fs').existsSync) ? 0 : 1)"; then
+      echo "review $t: skipped (no Microsoft Edge)"; continue
+    fi
+    out=$(node "review/tools/$t.mjs" 2>&1)
+    if [ $? -eq 0 ]; then echo "review $t: ok"; else
+      printf '%s\n' "$out" | grep -E "FAIL|Error|fail" | head -n 20; echo "review $t: FAILED"; failed=1; fi
+  done
+else
+  echo "review js: skipped (no node)"
+fi
+
 stop_pg
 exit $failed

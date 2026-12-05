@@ -1,0 +1,76 @@
+// The bible page in a real browser, on `fleet-review demo` data (its invented speaker-first d1 bible, ADR 0072).
+//   node review/tools/bible-check.mjs        (needs uv, ffmpeg, Node 22+ and Microsoft Edge)
+// Each check pins a fault the maintainer found by hand (2026-12-05): misaligned candidate tiles, frames too small
+// to judge and impossible to enlarge, and a full-page reload (lost scroll) on every add.
+import { click, sleep, startDemo, startEdge } from "./cdp.mjs";
+
+const results = [];
+let ok = true;
+const check = (name, pass, got) => { ok &&= !!pass; results.push(`${pass ? "PASS" : "FAIL"} ${name}: ${got}`); };
+const BRAM = 'article.entity[data-id="char-02"]';
+const TOGGLE = `${BRAM} button.cand-toggle[data-scene="d1-s002"][data-shot="1"]`;
+
+let demo, b;
+try {
+  demo = await startDemo("fleet-review-bible-check");
+  b = await startEdge({ width: 1280, height: 700 });
+  const errors = [];
+  b.on(e => {
+    if (e.method === "Runtime.exceptionThrown") errors.push(e.params.exceptionDetails.text);
+    // the browser's own favicon.ico request 404s on every page of the app; any other failed load is an error
+    const en = e.method === "Log.entryAdded" && e.params.entry;
+    if (en && en.level === "error" && !(en.url || "").endsWith("/favicon.ico")) errors.push(`${en.text} ${en.url || ""}`);
+  });
+  await b.send("Runtime.enable");
+  await b.send("Log.enable");
+  await b.go(demo.login);
+  await b.go(`${demo.base}/chapter/d1/bible`);
+  await b.until("document.querySelectorAll('.cands figure.cand').length >= 3");
+
+  // layout: tiles of one card share a top edge and a width, and the frame is big enough to judge
+  const tiles = await b.js(`[...document.querySelectorAll('article.entity[data-id="char-01"] .cands figure.cand')]
+    .map(f => { const r = f.getBoundingClientRect(), i = f.querySelector("img").getBoundingClientRect();
+                return {top: Math.round(r.top), w: Math.round(r.width), img: Math.round(i.width)}; })`);
+  check("candidate tiles line up in a row", tiles.length === 2 && tiles[0].top === tiles[1].top
+        && tiles[0].w === tiles[1].w, JSON.stringify(tiles));
+  check("candidate frames are at least 220 px wide", tiles.every(t => t.img >= 220), tiles.map(t => t.img).join(","));
+
+  // a candidate frame opens the lightbox
+  await click(b, `${BRAM} .cands button.thumb`);
+  check("a candidate frame opens large", await b.until("document.getElementById('lightbox').open", 3000), "lightbox");
+  await b.js("document.getElementById('lightbox').close(), true");
+
+  // add: the card updates in place; the page does not reload or jump
+  await b.js(`document.querySelector(${JSON.stringify(TOGGLE)}).scrollIntoView({block: "center"}); window.__kept = 1; true`);
+  const y0 = await b.js("Math.round(window.scrollY)");
+  await click(b, TOGGLE);
+  const picked = await b.until(`document.querySelector(${JSON.stringify(TOGGLE)})?.textContent === "remove"`, 5000);
+  check("add marks the shot picked", picked, await b.js(`document.querySelector(${JSON.stringify(TOGGLE)})?.textContent`));
+  check("add does not reload the page", await b.js("window.__kept === 1"), "window state kept");
+  const y1 = await b.js("Math.round(window.scrollY)");
+  check("add keeps the scroll position", Math.abs(y1 - y0) < 40, `${y0} -> ${y1}`);
+  check("focus stays on the shot's button", await b.js(`document.activeElement === document.querySelector(${JSON.stringify(TOGGLE)})`), "focus");
+  check("the card's count follows", await b.js(`document.querySelector('${BRAM} header').textContent.includes("1 shot(s)")`),
+        await b.js(`document.querySelector('${BRAM} header').textContent.replace(/\\s+/g, " ").trim()`));
+
+  // remove: back again, still in place; and the refreshed card's buttons still work
+  await click(b, TOGGLE);
+  check("remove unpicks it in place", await b.until(`document.querySelector(${JSON.stringify(TOGGLE)})?.textContent === "add"`, 5000)
+        && await b.js("window.__kept === 1"), "add again");
+
+  // save: in place, with a toast
+  await b.js(`document.querySelector('${BRAM} input.label').value = "the tallest guard"; true`);
+  await click(b, `${BRAM} button.save`);
+  const toast = await b.until("[...document.querySelectorAll('.toast, [role=status]')].some(t => /Saved/.test(t.textContent))", 5000);
+  check("save says Saved and does not reload", toast && await b.js("window.__kept === 1"), "toast");
+  check("no script errors on the page", errors.length === 0, errors.join(" | ") || "none");
+} catch (e) {
+  check("harness", false, e.stack);
+} finally {
+  b?.close();
+  demo?.stop();
+  console.log(results.join("\n"));
+  console.log(ok ? `ALL PASS (${results.length})` : "SOME FAILED");
+  await sleep(600);
+  process.exit(ok ? 0 : 1);
+}
