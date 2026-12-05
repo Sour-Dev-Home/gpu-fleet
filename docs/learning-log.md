@@ -823,3 +823,46 @@ Alongside it: add/remove shot and two-speaker merge on the review page, and `fle
 | sf2 | qwen3-vl:8b-instruct | 22 s | 9 | wrong (ignores `others`) | 4/4 |
 
 The rolling bible took tens of minutes and split or lumped people. Cost: $0, all on the local GPU.
+
+## The bible's dead ends, and the game data that replaced them (2026-12-05)
+**Built:**
+- **Event data as input** (ADR 0076). The game's event files are decoded straight from the archive: actors,
+  cameras with an enabled flag, actor positions. Projecting the actors through each camera matched 11 of 13 ch1 shots.
+- **Five prompt versions in one day, each run on ch1** (ADR 0072 amendments): sf3 (staging hints and a lore
+  glossary), sf4 (people already described are marked and refused), sf4 again with two fixes, then sf5 (one frame per
+  candidate to a vision model, ADR 0074).
+- **Next, from what failed:** sf6. Code locates the speaker from the event data, and the model only describes a crop
+  (ADR 0074 amendment).
+
+**What failed, and what each failure taught:**
+
+| Attempt | What went wrong | What it taught |
+|---|---|---|
+| Event hints as speaker ids (sf3) | 4 of 9 skipped. The hints reached the model (checked with a fake model), but it could not tell which person in the frame an id was | A correct fact the model cannot attach to anything is not a signal |
+| Copy check by text similarity (sf3) | Flagged the wrong card: whoever was described first "owned" the look | A check that depends on call order can blame the innocent |
+| Mark the exact person already described (sf4) | Fired only in shots the protagonist spoke in; he is in most other shots too | The mark has to follow the person, not the shot |
+| Mark look-alikes by pass 1 word similarity | Measured before building: at 0.7 it found 11 of the protagonist's 61 sightings | Pass 1 words one person differently in every shot. Text cannot recognise a person across shots. Measuring first saved a wasted run |
+| One pick per candidate (sf4) | 2 skips were the model listing one entry per person (`[c1:1, null]`) | Some "model errors" are the check being stricter than the question |
+| Refuse picks of described people (sf4 fixed, sf5) | The right description thrown away: the frames run described the fairy companion correctly, then one of her 12 picks hit a taken person | A hard refusal on a soft signal costs more than the error it prevents |
+| Speaker ids as numbers (the event filter) | The real table writes them as text (`"81"`, `"M2136_002"`): no speaker matched, and the hints were silently empty | Fixtures tidier than the real data hide bugs. Run the matcher on one real file before a long run |
+
+- **Accepted-but-wrong is worse than skipped.** The fixed sf4 run accepted 6 of 9, up from 5, but two carried the
+  protagonist's look. A rising count hid falling trust; only reading the answers showed it.
+- **The turn:** stop asking a model to pick, and use the game's data for "where". Picking is recognition across
+  shots, which language models do badly from text. Describing one cropped person is captioning, which vision models
+  do well.
+
+**Numbers (ch1, 9 speakers; all local, $0):**
+
+| Run | Model | Time | Accepted | Right look (vs the maintainer's checks) |
+|---|---|---|---|---|
+| sf3 | qwen3:14b | 110 s | 5 | the soldier and the gossip wrong; Russell wrong |
+| sf4 | qwen3:14b | 134 s | 5 | as sf3 |
+| sf4 + fixes | qwen3:14b | ~130 s | 6 | two accepted cards carry the protagonist's look |
+| sf5 (frames) | qwen3-vl:8b-instruct | 137 s | 7 | the soldier and the gossip right; the fairy companion right but refused; Russell wrong |
+
+- **Image cost:** about 1,500 prompt tokens per 448 px frame, measured from the run (the estimate was 400). 12
+  frames take 19.5k of a 24.5k context.
+- **Game-wide check:** all 783 event files parse with one layout. In 728 events with lines in the full script table
+  (29,752 lines, 1,096 scenes), 90% of speakers are actors in their own event, and every speaker is in 544. Only 36
+  scenes are movies. So code-located speakers can cover most of the game's dialogue, not just ch1.
