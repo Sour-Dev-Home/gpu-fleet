@@ -866,8 +866,10 @@ The rolling bible took tens of minutes and split or lumped people. Cost: $0, all
   maintainer's checks. Before any model ran, the crop boxes put the gossip left, the worrywart right and the sitting
   soldier right in the shots the maintainer had checked by eye, and Russell in shots 1-3 but not 4. Fewer images per
   speaker (crops of event shots only) also halved the time.
-- **Still open:** the describe step can still invent details. Russell's card says wings and a gold chain; the
-  maintainer saw no wings, and an earlier leading prompt invented a pendant. A reviewer has to read every card.
+- **Still open:** the describe step can still invent details: an earlier leading prompt invented a pendant (ADR 0078).
+  A reviewer has to read every card. (Russell's sf6 card, wings and ears, looked like the same fault; the maintainer
+  confirmed he has bat wings. The suspicion came from a mis-remembered review note, not from the frames: check a
+  card against the maintainer's words, not a summary of them.)
   Speakers seen only in movies need the frames route, and that route still confuses them with the protagonist.
 - **The maintainer's check of the movie-only card (char-03):** wrong person. Its saved answer shows the fallback
   picked person 1, the first listed, in both candidate shots: the same first-listed failure as the text runs. The
