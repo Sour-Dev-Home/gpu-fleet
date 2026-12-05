@@ -209,6 +209,27 @@ def test_the_copy_rule_still_applies_to_a_geometry_description(tmp_path):
     ]  # the second speaker repeats the first
 
 
+def test_a_located_speakers_middling_likeness_to_an_earlier_card_is_not_a_copy_in_a_run(
+    tmp_path, monkeypatch
+):
+    # ch1, 2026-12-05: the same text passed one run and was "copied" the next, when the earlier card came out more
+    # generic (0.52 alike). A located speaker is described from a crop of one person: only a real copy counts.
+    # Pass 1's text for the person at the box was as vague as ch1's, so the picked-speaker rule would flag it.
+    monkeypatch.setattr(speaker_bible, "people_at", lambda people, box: ["a person"])
+    texts = {"01": "A man with dark hair, wearing a red tunic and dark trousers, holding a blue object.",
+             "02": "A man wearing a dark pinstripe shirt and dark trousers, sitting on a stone ledge."}  # fmt: skip
+
+    def ask(payload, note, images=None, version=None):
+        n = payload["speaker"][-2:]
+        return {"label": f"the courier {n}", "full": texts[n]}
+
+    doc = _run(tmp_path, ask, Grabber(), {"ch1-s002": _event()})
+    assert doc["skipped"] == [] and [e["full"] for e in doc["entities"]] == [
+        texts["01"],
+        texts["02"],
+    ]
+
+
 def test_the_copy_rules_picked_text_comes_from_the_person_at_the_boxs_position(tmp_path):
     left = {"appearance": "a courier in a red scarf", "position": "left of the frame", "doing": "d"}
     right = {"appearance": "a guard in grey mail", "position": "Right side", "doing": "d"}
