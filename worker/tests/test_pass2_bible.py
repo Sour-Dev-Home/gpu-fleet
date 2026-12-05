@@ -90,6 +90,42 @@ def test_a_named_label_gets_one_repair_then_stops_the_run(tmp_path):
     assert {p["code"] for p in e.value.problems} == {"name"}
 
 
+_LONG = "A very long courier description that goes on. " * 6  # 270 chars, over the 200 cap
+
+
+def _too_long(label="the courier"):
+    return {"matches": [], "new": [{**_NEW["new"][0], "label": label, "full": _LONG}]}
+
+
+def test_the_repair_note_tells_the_model_the_cap(tmp_path):
+    ch = _chapter(tmp_path)
+    notes = []
+
+    def ask(payload, note):
+        notes.append(note)
+        return _too_long()
+
+    with pytest.raises(bible.BibleError):
+        bible.run_bible(ch, tmp_path / "data", ask, "m:1", "d" * 64, config.defaults())
+    assert "the cap is 200" in notes[1] and "char-01 full is" in notes[1]
+    assert "courier description" not in notes[1]  # the message holds lengths, never text
+
+
+def test_the_cli_prints_each_problem_message_without_entity_text(tmp_path, monkeypatch, capsys):
+    make_chapter(tmp_path / "data", tmp_path / "table", bible=False)
+    monkeypatch.setattr(cli.llm, "served_digest", lambda c, m: "d" * 64)
+
+    class Reply:
+        text = json.dumps(_too_long("Ilse"))
+
+    monkeypatch.setattr(cli.llm, "ask", lambda *a, **k: Reply())
+    assert cli.main(_bible_args(tmp_path)) == 1
+    err = capsys.readouterr().err
+    assert "bible failed: ['cap', 'name']" in err
+    assert "$.entities[0].full cap: char-01 full is" in err and "the cap is 200" in err
+    assert "courier description" not in err and "Ilse" not in err
+
+
 def _two_scenes(tmp_path, monkeypatch):
     """The fixture chapter plus a second scene ch1-s003 that reuses s002's payload."""
     ch = _chapter(tmp_path)

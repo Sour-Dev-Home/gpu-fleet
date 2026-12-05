@@ -333,6 +333,8 @@ def _bible(a) -> int:
     except bible.BibleError as e:
         codes = sorted({p["code"] for p in e.problems})
         print(f"{a.chapter}: bible failed: {codes}", file=sys.stderr)
+        for p in e.problems[:20]:  # messages hold ids, lengths and caps, never entity text
+            print(f"  {p['path']} {p['code']}: {p['message']}", file=sys.stderr)
         if "no-answer" in codes:
             print(f"{a.chapter}: no scene answered; nothing written", file=sys.stderr)
         return 1

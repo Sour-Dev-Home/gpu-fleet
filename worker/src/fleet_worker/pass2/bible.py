@@ -214,7 +214,7 @@ def run_bible(
                 entities = merged
                 break
             note = "your previous output was invalid: " + "; ".join(
-                f"{p['path']} {p['code']}" for p in problems[:8]
+                f"{p['path']} {p['code']}: {p['message']}" for p in problems[:8]
             )
             if attempt == 2:
                 raise BibleError(problems)
