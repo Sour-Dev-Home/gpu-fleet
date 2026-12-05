@@ -1,6 +1,7 @@
 """One JSON answer from Ollama for pass 2 and the bible (spec section 7): streamed through the worker's client
 (fleet_worker.ollama), think off, the answer schema as the format, the version's options."""
 
+import base64
 import json
 import time
 from collections.abc import Callable
@@ -8,7 +9,7 @@ from dataclasses import dataclass
 
 import httpx
 
-from ..ollama import chat, check_models
+from ..ollama import _capabilities, chat, check_models
 from ..packaged import load_prompt, load_schema
 from ..smoke import ModelServerUnavailable
 from .config import OPTIONS
@@ -36,11 +37,17 @@ def ask(
     note: str = "",
     clock: Callable[[], float] = time.monotonic,
     limit: float = 900.0,
+    images: list[bytes] | None = None,
 ) -> Reply:
-    """Raises fleet_worker.loop.JobFailed on a model or transport failure (the caller reports codes, never text)."""
+    """Raises fleet_worker.loop.JobFailed on a model or transport failure (the caller reports codes, never text).
+    `images` (JPEG bytes, in the order the prompt names them) go in Ollama's `images` field, base64 as pass 1 sends
+    them."""
+    message: dict = {"role": "user", "content": content_of(version, payload, note)}
+    if images:
+        message["images"] = [base64.b64encode(i).decode("ascii") for i in images]
     body = {
         "model": model,
-        "messages": [{"role": "user", "content": content_of(version, payload, note)}],
+        "messages": [message],
         "stream": True,
         "think": False,
         "format": load_schema(version),
@@ -67,6 +74,12 @@ def served_digest(client: httpx.Client, name: str) -> str:
     digest = str(found.get("digest", "")).removeprefix("sha256:")
     check_models(client, {name: digest})
     return digest
+
+
+def capabilities(client: httpx.Client, name: str) -> list | None:
+    """What Ollama's /api/show says the model can do (["completion", "vision", ...]); None when it cannot be
+    learned (an older Ollama, an error): the caller allows the run then, and the first answers show it."""
+    return _capabilities(client, name)
 
 
 def loaded_vram(client: httpx.Client, name: str) -> dict:

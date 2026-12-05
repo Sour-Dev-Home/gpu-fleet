@@ -1,3 +1,4 @@
+import pytest
 from fleet_worker.pass2 import bundle, cast
 from pass2_fixtures import make_chapter
 
@@ -59,3 +60,77 @@ def test_candidates_spread_over_scenes_before_a_second_from_one_scene():
         ["a", "b"], 2,
     )  # fmt: skip
     assert [(p["scene"], p["shot"]) for p in picks] == [("a", 1), ("b", 1)]
+
+
+def _two_scenes(tmp_path):
+    """The invented chapter plus a second scene (ch1-s003, event demo_003, a movie with no EVT) where Ilse and Bram
+    speak again, 100 s later."""
+    import shutil
+
+    ch = _ch(tmp_path)
+    data = tmp_path / "data"
+    shutil.copytree(data / "ch1-s002", data / "ch1-s003")
+    lines = (data / "ch1-s002" / "manifest.tsv").read_text(encoding="utf-8").splitlines()
+    out = [lines[0]]
+    for row in lines[1:]:
+        f = row.split("\t")
+        f[2] = f"{float(f[2]) + 100:.3f}"
+        out.append("\t".join(f))
+    (data / "ch1-s003" / "manifest.tsv").write_text("\n".join(out) + "\n", encoding="utf-8")
+    ch.scenes.append(
+        {"scene": "ch1-s003", "event": "demo_003", "kind": "movie", "start": 200.0, "end": 215.0}
+    )
+    for order, t in ((3, 202.0), (4, 211.0)):
+        ch.lines.append(
+            {"scene": "ch1-s003", "event": "demo_003", "order": order, "t": t, "end": t + 1}
+        )
+    ch.rows.append({**ch.rows[0], "scene": "demo_003", "order": 3})
+    ch.rows.append({**ch.rows[1], "scene": "demo_003", "order": 4})
+    return ch
+
+
+def _stage(*resources):
+    from evt_fixtures import PERSON, build_evt
+    from fleet_worker.pass2 import evt
+
+    return evt.parse(build_evt([(i + 1, PERSON, r) for i, r in enumerate(resources)], []))
+
+
+def test_a_speaker_not_on_stage_in_a_scene_with_an_evt_loses_that_scenes_candidates(tmp_path):
+    ch = _two_scenes(tmp_path)
+    got = {
+        c["speaker"]: c for c in cast.cast(ch, tmp_path / "data", 12, {"ch1-s002": _stage(7)})
+    }  # Ilse only
+    assert [(c["scene"], c["shot"]) for c in got["Bram"]["candidates"]] == [("ch1-s003", 5)]
+    assert [c["scene"] for c in got["Ilse"]["candidates"]] == [
+        "ch1-s002",
+        "ch1-s003",
+    ]  # a movie is unchanged
+    assert got["Bram"]["first"]["scene"] == "ch1-s003"
+
+
+def test_scenes_without_an_evt_and_speakers_without_an_id_are_unchanged(tmp_path):
+    ch = _two_scenes(tmp_path)
+    plain = cast.cast(ch, tmp_path / "data", 12)
+    assert cast.cast(ch, tmp_path / "data", 12, {}) == plain
+    for r in ch.rows:
+        r.pop("speakerId", None)
+    assert cast.cast(ch, tmp_path / "data", 12, {"ch1-s002": _stage(7)}) == plain
+
+
+def test_a_speaker_the_evts_would_remove_everywhere_is_kept_with_their_candidates(tmp_path):
+    got = cast.cast(_ch(tmp_path), tmp_path / "data", 12, {"ch1-s002": _stage(7)})
+    assert [c["speaker"] for c in got] == [
+        "Ilse",
+        "Bram",
+    ]  # a wrong or partial EVT never deletes a cast member
+    assert len(got[1]["candidates"]) == 1
+
+
+@pytest.mark.parametrize("sid, res", [
+    ("81", 81), ("M2136_002", 2136), (81, 81), ("0", None), (0, None), (None, None), ("Protagonist", None), (True, None),
+    ("M12_x", None),
+])  # fmt: skip
+def test_a_speaker_id_maps_to_its_evt_resource_in_both_table_forms(sid, res):
+    # the real script table writes ids as text, "81" or "M2136_002"; ints alone matched no ch1 speaker at all
+    assert cast.resource_of(sid) == res

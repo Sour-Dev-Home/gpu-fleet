@@ -42,6 +42,58 @@ spec section 2). Ids and the document keep cast order. A candidate left out of a
 | Fixed call order (protagonist, then fewest candidates) with earlier descriptions passed as "others" | Independent calls in cast order | A wrong early description is carried into every later call, which may then rule out the right person | A reviewed chapter shows a speaker wrongly ruled out because of an earlier speaker's description |
 | A left-out candidate counts as null | Repair until every candidate is answered | The model can skip shots silently; the page shows them greyed with "add" | Reviews keep adding shots the model skipped |
 
+## Amendment (2026-12-05, Proposed): the answers file and the copy rule
+The second ch1 run showed two gaps. A speaker's model answer (picks, label, full) was lost once the document was
+built, so a wrong pick could not be traced to its answer. And a speaker's description could echo another
+speaker's card: the fixed check at 0.8 word similarity missed a real case (0.67 against the copied card, 0.25
+against the person picked).
+- **`bible.answers.json`**, beside `bible.draft.json`: for each entity id, the speaker id, the outcome (`accepted` or
+  `skipped`), the final model answer as the model gave it (`null` when no answer came: too long, a retryable
+  failure) and one list of problem codes per attempt. It holds game-derived text (labels, descriptions), so it stays
+  on the maintainer's machine like the draft.
+- **Copy rule (code `copied`, prompt `bible-sf3`):** a description is copied when its word-level `SequenceMatcher`
+  similarity to another entity's `full` is at least 0.5 **and** greater than its best similarity to the pass 1
+  `appearance` of the people it picked (its picked refs in this answer). With no picked refs it falls back to at
+  least 0.8. The repair note names the other entity's id only, never its text.
+
+| Chosen | Rejected | What we give up | Revisit when |
+|---|---|---|---|
+| Copy = at least 0.5 to another card and closer to it than to the picked person | A fixed 0.8 threshold | Two honest descriptions that share a template ("a tall man in grey armour" / "a short man in grey robes", 0.67) can be flagged; 4 attempts then a skipped speaker the page fills in by hand | Reviews show honest descriptions skipped as copies |
+| Compare with the pass 1 text of the picked people | Compare with the other card only | A wrong pick makes the comparison wrong too; the check only says "this is not what you saw" | Picks are checked some other way (the camera data of ADR 0076) |
+| Answers file beside the draft, written on every run that produces a draft | Keep answers in the draft document | Another file to keep with the draft (and to keep out of git) | The review page needs the answers |
+| Fall back to 0.8 with no picks | No copy check for a speaker seen nowhere | A near-copy by an unseen speaker is still judged by a high bar only | Unseen speakers' cards turn out copied |
+
+## Amendment (2026-12-05, Proposed): a person already described is marked and cannot be picked again
+The first sf3 run on ch1 (qwen3:14b, 110 s) skipped 4 of 9 speakers. The copy rule could not help: the gossip
+**picked** the protagonist's person in her shot, so her copied description matched the person she picked, and the
+companion described after her was then flagged as the copy. The event hints reached the model (Russell likely in
+shots 1-3, possible in 4) but name speakers by id, and the model cannot tell which person in the frame an id is.
+And twice the model picked several people in one shot, four attempts in a row.
+- **`described_as`:** in a later speaker's payload, a person (scene, shot, pass 1 person) an accepted speaker picked
+  carries that speaker's label. Prompt `bible-sf4` (sf3 plus two rules): never pick a person with `described_as`;
+  exactly one pick per candidate.
+- **`pick-taken`:** picking such a person is a problem; the repair note names the other entity's id, never its text.
+  The `pick-twice` note now states the rule (one person per candidate, or null).
+
+| Chosen | Rejected | What we give up | Revisit when |
+|---|---|---|---|
+| Mark and refuse the exact person an earlier speaker picked | Describe the most-lines speaker first, so the right owner keeps a look | A wrong earlier pick now blocks the right later one: the person stays taken (the reviewer fixes both) | Reviews find a right pick refused as taken |
+| One person per (scene, shot, pass 1 index) | Compare descriptions only | Pass 1 can list one person twice or two as one; the mark follows pass 1's list | Pass 1's people lists are found unstable |
+
+**Follow-up after the sf4 run (134 s, again 5 of 9):** the exact mark fired only in shots the protagonist spoke in,
+and he is in most shots; and 2 of the 4 skips were answers listing one entry per person (`[c1:1, null]`, or null for
+each). So: entries naming at most one person per candidate now count as one pick (two different people are still
+`pick-twice`), and a person elsewhere whose pass 1 words are at least 0.7 similar to a described person's is marked
+`described_as` too, as a hint the model may override (no refusal). Measured on ch1's 191 pass 1 people against the
+protagonist's look: at 0.7 the mark finds 11 of his 61 sightings and marks 4 others; at 0.5, 29 and 61. Words alone
+cannot recognise a person across shots, which is why [0074](0074-bible-picks-the-speaker-from-the-frames.md) (the
+frames) was accepted the same day.
+
+| Chosen | Rejected | What we give up | Revisit when |
+|---|---|---|---|
+| Collapse a candidate's entries to its one named person | Refuse any repeated candidate | An answer listing a person and nulls is read as that person, not questioned | Never: two named people are still refused |
+| Look-alike mark at 0.7, a hint only | 0.5, or refusing look-alikes | Most of the protagonist's sightings stay unmarked | 0074's frames replace the words |
+
 ## Trade-offs
 
 | Chosen | Rejected | What we give up | Revisit when |
