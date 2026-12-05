@@ -47,5 +47,5 @@ person, so the bible step never matched him; any description built on the shared
 
 | Chosen | Rejected | What we give up | Revisit when |
 |---|---|---|---|
-| A hand-written glossary on D: | Scraping a wiki for it | The maintainer writes a few lines per group | The glossary grows past a page per chapter |
+| A glossary on D: built from a fan wiki page the maintainer supplies, paraphrased to visible traits, and checked by the maintainer (the maintainer's choice, 2026-12-05; the wiki refuses automated fetching) | Hand-writing every entry; fetching the wiki automatically | A wiki can be wrong or spoil the story, so only looks go in, never member lists | A trait in the glossary disagrees with the frames |
 | Group traits as hints, labels from unique details | Labels from the group's look | A label can need a detail the models misread (ch1: a "key pendant" the maintainer could not see) | Never: the reviewer checks labels |
