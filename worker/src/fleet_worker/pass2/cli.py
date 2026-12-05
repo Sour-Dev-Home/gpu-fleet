@@ -22,7 +22,7 @@ import httpx
 from ..loop import JobFailed
 from ..ollama import validate_doc
 from ..packaged import load_schema
-from . import bible, config, llm, spike
+from . import bible, config, llm, speaker_bible, spike
 
 REFERENCE_REFUSED = (
     "fleet-pass2: --reference is refused: the bible reads game data only, never an external plot reference "
@@ -152,7 +152,7 @@ def _spike_bible(a) -> int:
             "speakers": sorted(doc["speakers"]),
         }
         try:
-            answer, rec = _answer(client, a.model, config.BIBLE_VERSION, payload, a.limit)
+            answer, rec = _answer(client, a.model, bible.ROLLING_VERSION, payload, a.limit)
         except JobFailed as e:  # one scene's timeout or model error must not lose the rest
             print(f"{doc['scene']}: skipped, {e.reason}")
             continue
@@ -329,14 +329,14 @@ def _bible(a) -> int:
             return {}
 
     try:
-        doc = bible.run_bible(ch, a.data, ask, a.model, digest, load_config(a.data))
+        doc = speaker_bible.run(ch, a.data, ask, a.model, digest, load_config(a.data))
     except bible.BibleError as e:
         codes = sorted({p["code"] for p in e.problems})
         print(f"{a.chapter}: bible failed: {codes}", file=sys.stderr)
         for p in e.problems[:20]:  # messages hold ids, lengths and caps, never entity text
             print(f"  {p['path']} {p['code']}: {p['message']}", file=sys.stderr)
         if "no-answer" in codes:
-            print(f"{a.chapter}: no scene answered; nothing written", file=sys.stderr)
+            print(f"{a.chapter}: no speaker answered; nothing written", file=sys.stderr)
         return 1
     except JobFailed as e:  # a non-retryable failure stops the run
         print(f"{a.chapter}: model failed ({e.reason}: {e.detail})", file=sys.stderr)
@@ -351,7 +351,7 @@ def _bible(a) -> int:
             if s.get("first_codes", s.get("codes")) != s.get("codes")
             else ""
         )
-        print(f"{s['scene']}: skipped, {s['reason']}{extra}", file=sys.stderr)
+        print(f"{s['scene']} {s.get('entity', '')}: skipped, {s['reason']}{extra}", file=sys.stderr)
         for p in s.get("problems", [])[:5]:  # ids, lengths and caps only, never entity text
             print(f"  {p['path']} {p['code']}: {p['message']}", file=sys.stderr)
     print(

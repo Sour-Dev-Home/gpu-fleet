@@ -18,9 +18,7 @@ CONFIG_KEYS = (
 # Model options per prompt version: num_ctx and use_mmap=false are the project rule (CLAUDE.md); seed and
 # temperature make a run repeatable; num_predict bounds a runaway answer. num_ctx is provisional until the spike
 # (Task 1) measures the largest bundle; ADR 0068 records the final values.
-BIBLE_VERSION = (
-    "bible-v3"  # the bible prompt and schema; v3 groups matches and requires every person ref
-)
+BIBLE_VERSION = "bible-sf1"  # ADR 0072: one call per speaker
 
 OPTIONS: dict[str, dict] = {
     "pass2-v2": {
@@ -53,6 +51,14 @@ OPTIONS: dict[str, dict] = {
         "seed": 0,
         "num_ctx": 24576,
         "num_predict": 4096,
+        "use_mmap": False,
+    },
+    # One speaker per call: <=12 candidate shots of a few people each, ~1-3k prompt tokens.
+    "bible-sf1": {
+        "temperature": 0,
+        "seed": 0,
+        "num_ctx": 8192,
+        "num_predict": 1024,
         "use_mmap": False,
     },
 }

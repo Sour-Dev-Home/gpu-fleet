@@ -1,5 +1,6 @@
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from fleet_worker.loop import JobFailed
@@ -181,13 +182,15 @@ def test_the_cli_prints_each_problem_message_without_entity_text(tmp_path, monke
     monkeypatch.setattr(cli.llm, "served_digest", lambda c, m: "d" * 64)
 
     class Reply:
-        text = json.dumps(_too_long("Ilse"))
+        text = json.dumps(
+            {"picks": [{"candidate": "c1", "ref": "c1:1"}], "label": "Ilse", "full": _LONG}
+        )
 
     monkeypatch.setattr(cli.llm, "ask", lambda *a, **k: Reply())
     assert cli.main(_bible_args(tmp_path)) == 1
     err = capsys.readouterr().err
     assert "bible failed: ['cap', 'name', 'no-answer']" in err
-    assert "$.entities[0].full cap: char-01 full is" in err and "the cap is 200" in err
+    assert "char-01 $.entities[0].full cap: char-01 full is" in err and "the cap is 200" in err
     assert "courier description" not in err and "Ilse" not in err
 
 
@@ -226,8 +229,8 @@ def test_a_scene_over_the_context_budget_is_skipped_as_too_long_without_a_model_
     tmp_path, monkeypatch
 ):
     ch = _two_scenes(tmp_path, monkeypatch)
-    small = {**config.OPTIONS[config.BIBLE_VERSION], "num_ctx": 300, "num_predict": 100}
-    monkeypatch.setitem(config.OPTIONS, config.BIBLE_VERSION, small)
+    small = {**config.OPTIONS[bible.ROLLING_VERSION], "num_ctx": 300, "num_predict": 100}
+    monkeypatch.setitem(config.OPTIONS, bible.ROLLING_VERSION, small)
     calls = []
     skipped = []
     real = bundle.estimate
@@ -286,7 +289,7 @@ def test_a_scene_that_fits_the_budget_calls_the_model(tmp_path):
 
 def test_the_bible_context_fits_the_longest_chapter_1_scene(tmp_path):
     # ch1-s007 needs ~15,500 prompt tokens plus num_predict
-    o = config.OPTIONS[config.BIBLE_VERSION]
+    o = config.OPTIONS[bible.ROLLING_VERSION]
     assert o["num_ctx"] == 24576 and o["num_ctx"] - o["num_predict"] > 15500
     assert config.OPTIONS["bible-v1"]["num_ctx"] == 8192
 
@@ -336,33 +339,37 @@ def _fake_llm(monkeypatch, fail_after=None):
     monkeypatch.setattr(cli.llm, "served_digest", lambda c, m: "d" * 64)
     calls = []
 
-    class Reply:
-        text = json.dumps(_NEW)
-
-    def ask(*a, **k):
+    def ask(client, model, version, payload, **k):
         calls.append(1)
         if fail_after is not None and len(calls) > fail_after:
             raise JobFailed("timeout", "over the limit", True)
-        return Reply()
+        picks = [
+            {"candidate": c["id"], "ref": c["people"][0]["ref"]} for c in payload["candidates"]
+        ]
+        label = f"the courier {payload['speaker'][-2:]}"  # labels stay unique
+        reply = {"picks": picks, "label": label, "full": "A courier in a red scarf."}
+        return SimpleNamespace(text=json.dumps(reply))
 
     monkeypatch.setattr(cli.llm, "ask", ask)
 
 
-def test_the_cli_exits_3_after_writing_a_draft_with_a_skipped_scene(tmp_path, monkeypatch, capsys):
-    _two_scenes(tmp_path, monkeypatch)
+def test_the_cli_exits_3_after_writing_a_draft_with_a_skipped_speaker(
+    tmp_path, monkeypatch, capsys
+):
+    make_chapter(tmp_path / "data", tmp_path / "table", bible=False)
     _fake_llm(monkeypatch, fail_after=1)
     assert cli.main(_bible_args(tmp_path)) == 3
     doc = json.loads(_draft(tmp_path).read_text("utf-8"))
-    assert doc["skipped"] == [{"scene": "ch1-s003", "reason": "timeout"}]
-    assert "ch1-s003: skipped, timeout" in capsys.readouterr().err
+    assert doc["skipped"] == [{"scene": "ch1-s002", "entity": "char-02", "reason": "timeout"}]
+    assert "ch1-s002 char-02: skipped, timeout" in capsys.readouterr().err
 
 
-def test_the_cli_writes_nothing_and_exits_1_when_no_scene_answered(tmp_path, monkeypatch, capsys):
+def test_the_cli_writes_nothing_and_exits_1_when_no_speaker_answered(tmp_path, monkeypatch, capsys):
     make_chapter(tmp_path / "data", tmp_path / "table", bible=False)
     _fake_llm(monkeypatch, fail_after=0)
     assert cli.main(_bible_args(tmp_path)) == 1
     assert not _draft(tmp_path).exists()
-    assert "no scene answered" in capsys.readouterr().err
+    assert "no speaker answered" in capsys.readouterr().err
 
 
 def test_a_model_that_is_not_served_is_a_clean_exit_1(tmp_path, monkeypatch, capsys):
@@ -381,14 +388,11 @@ def test_the_cli_writes_the_draft_once_with_the_hash_of_its_inputs(tmp_path, mon
     make_chapter(tmp_path / "data", tmp_path / "table", bible=False)
     monkeypatch.setattr(cli.llm, "served_digest", lambda c, m: "d" * 64)
 
-    class Reply:
-        text = json.dumps(_NEW)
-
-    monkeypatch.setattr(cli.llm, "ask", lambda *a, **k: Reply())
+    _fake_llm(monkeypatch)
     args = ["bible", "--data", str(tmp_path / "data"), "--chapter", "ch1"]
     args += ["--table", str(tmp_path / "table"), "--model", "m:1"]
     assert cli.main(args) == 0
     doc = json.loads((tmp_path / "data" / "ch1" / "bible.draft.json").read_text("utf-8"))
     assert doc["schema"] == "bible-v1" and doc["model"] == "m:1" and doc["reference"] is None
-    assert [e["id"] for e in doc["entities"]] == ["char-01"]
+    assert [e["id"] for e in doc["entities"]] == ["char-01", "char-02"]
     assert len(doc["inputs_sha256"]) == 64

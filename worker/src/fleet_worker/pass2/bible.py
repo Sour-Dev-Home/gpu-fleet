@@ -11,9 +11,11 @@ from ..loop import JobFailed
 from ..ollama import validate_doc
 from ..packaged import load_schema
 from .bundle import Skip, canonical, estimate, scene_shots
-from .config import BIBLE_VERSION
 from .rules import box_text, guarded_names, key_of, names_in, scaffold_hits, script_runs, words
 
+ROLLING_VERSION = (
+    "bible-v3"  # the rolling bible keeps its own prompt and schema until it is removed (ADR 0072)
+)
 KINDS = {"character": "char", "place": "place"}
 _ID = re.compile(r"(char|place)-(\d+)")
 # One answer and three repairs per scene: on ch1 (2026-12-04) one repair was not enough for either model (14B
@@ -61,7 +63,7 @@ def _appear(e: dict, scene: str, shots: set[int]) -> None:
 def _shape_schema() -> dict:
     """The current bible schema without the label/full caps: Ollama's format enforces them while generating, and
     bible_problems reports them with a message that teaches, which a schema error would not."""
-    s = copy.deepcopy(load_schema(BIBLE_VERSION))
+    s = copy.deepcopy(load_schema(ROLLING_VERSION))
     for key in ("label", "full"):
         s["properties"]["new"]["items"]["properties"][key].pop("maxLength", None)
     return s
@@ -229,7 +231,7 @@ def _ask_part(
             **payload,
             "bible": [{k: e[k] for k in ("id", "kind", "label", "full")} for e in entities],
         }
-        fits, tokens, room = estimate(BIBLE_VERSION, call, note)
+        fits, tokens, room = estimate(ROLLING_VERSION, call, note)
         if not fits:  # no model call: Ollama would answer HTTP 400 (numbers only, never text)
             return entities, {
                 "scene": scene,
