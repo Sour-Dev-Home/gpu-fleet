@@ -12,7 +12,7 @@ CONFIG_KEYS = (
     "orientation_brief_cap", "orientation_full_cap", "box_brief_cap", "box_full_cap",
     "silent_brief_cap", "silent_full_cap", "choice_brief_cap", "choice_full_cap",
     "card_brief_cap", "card_full_cap", "recap_brief_cap", "recap_full_cap",
-    "silent_min", "silent_shot_min", "bible_label_cap", "bible_full_cap",
+    "silent_min", "silent_shot_min", "bible_label_cap", "bible_full_cap", "bible_candidates",
 )  # fmt: skip
 
 # Model options per prompt version: num_ctx and use_mmap=false are the project rule (CLAUDE.md); seed and

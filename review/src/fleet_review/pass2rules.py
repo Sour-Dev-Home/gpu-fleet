@@ -20,7 +20,7 @@ CONFIG_KEYS = (
     "orientation_brief_cap", "orientation_full_cap", "box_brief_cap", "box_full_cap",
     "silent_brief_cap", "silent_full_cap", "choice_brief_cap", "choice_full_cap",
     "card_brief_cap", "card_full_cap", "recap_brief_cap", "recap_full_cap",
-    "silent_min", "silent_shot_min", "bible_label_cap", "bible_full_cap",
+    "silent_min", "silent_shot_min", "bible_label_cap", "bible_full_cap", "bible_candidates",
 )  # fmt: skip
 TUNABLE = ("snap_t",)  # the values the room may write to <data>/review/pass2-config.json
 LINE_FIELDS = ("event", "order", "brief", "full")  # a line entry of the room's texts

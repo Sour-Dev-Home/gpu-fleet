@@ -55,6 +55,7 @@ def test_validation_matches_the_golden_file(path):
 
 def test_config_defaults_are_the_spec_values():
     assert pass2rules.defaults() == {
+        "bible_candidates": 12,
         "snap_t": 1.0,
         "summary_brief_cap": 120,
         "summary_full_cap": 400,
