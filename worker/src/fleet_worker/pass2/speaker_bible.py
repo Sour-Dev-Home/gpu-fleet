@@ -5,6 +5,7 @@ import copy
 import hashlib
 import json
 import re
+import tempfile
 from collections.abc import Callable
 from difflib import SequenceMatcher
 from pathlib import Path
@@ -16,8 +17,9 @@ from . import evt
 from .bible import BIBLE_ATTEMPTS, BibleError, bible_problems
 from .bundle import Chapter, Skip, canonical, estimate, scene_shots
 from .cast import cast, speaker_ids
-from .config import BIBLE_VERSION
+from .config import BIBLE_VERSION, TEXT_BIBLE_VERSION
 from .evt import Evt
+from .frames import Frames, FramesError, frame_time
 from .rules import TOKEN_FALLBACKS, guarded_names, key_of, names_in
 
 
@@ -47,6 +49,7 @@ def payload(
     glossary: list[dict] | None = None,
     taken: dict[tuple[str, int, int], dict] | None = None,
     looks: list[tuple[str, dict]] | None = None,
+    framed: bool = False,
 ) -> tuple[dict, dict[str, tuple[str, int]], dict[str, str]]:
     """The model's input for one speaker: candidates c1.. with their people refs c1:1.. (pass 1 order), and
     `others`, the speakers already described ({label, full}), whom the model rules out. `staging` (from
@@ -54,6 +57,7 @@ def payload(
     `taken` ((scene, shot, person) -> the entity that picked that person) marks a person already described with
     that entity's label, so "others" points at a person in the frame, not only at a description. `looks` (pass 1
     appearance of a picked person, its entity) marks a person elsewhere whose words are LOOKALIKE-similar.
+    `framed` numbers the candidates' images ("frame": N), for bible-sf5.
     Returns (payload, candidate id -> (scene, shot), ref -> candidate id)."""
     cands, where, owner = [], {}, {}
     for i, c in enumerate(entry["candidates"], 1):
@@ -81,6 +85,8 @@ def payload(
         where[cid] = (c["scene"], c["shot"])
         cands.append({"id": cid, "setting": shot.get("setting", ""), "line": _stand_in(texts.get(c["line"], "")),
                       "people": people})  # fmt: skip
+        if framed:  # the Nth image sent is this candidate's frame (ADR 0074)
+            cands[-1]["frame"] = i
         scene_facts = (staging or {}).get(c["scene"])
         if scene_facts is not None:
             seen_here = scene_facts["shots"].get(c["shot"], {})
@@ -296,6 +302,36 @@ def _visible_box(sp: dict) -> str | None:
     return None if not box or _names_in(box, sp) else box
 
 
+def frame_times(ch: Chapter, entry: dict, shots_by_scene: dict[str, list[dict]]) -> list[float]:
+    """One time per candidate (source seconds): the middle of the candidate line's heard time, clamped inside the
+    candidate shot (a line that starts in one shot and ends in the next has a candidate in each)."""
+    scenes = {s["scene"]: s for s in ch.scenes}
+    lines = {(x["scene"], key_of(x["event"], x["order"])): x for x in ch.lines}
+    out = []
+    for c in entry["candidates"]:
+        s = scenes[c["scene"]]
+        mine = sorted(shots_by_scene[c["scene"]], key=lambda x: x["start"])
+        i = next(n for n, x in enumerate(mine) if x["shot"] == c["shot"])
+        start = s["start"] + mine[i]["start"]
+        end = s["start"] + mine[i + 1]["start"] if i + 1 < len(mine) else s["end"]
+        line = lines[(c["scene"], c["line"])]
+        out.append(frame_time(line["t"], line["end"], start, end))
+    return out
+
+
+def _grab_frames(
+    frames: Frames, ch: Chapter, entry: dict, shots_by_scene: dict[str, list[dict]]
+) -> list[bytes]:
+    """The speaker's frames, in candidate order. The files live in a temporary directory only while they are grabbed
+    (removed when this returns or fails); the bytes are all that stay, in memory, until the speaker is done."""
+    times = frame_times(ch, entry, shots_by_scene)
+    try:
+        with tempfile.TemporaryDirectory(prefix="fleet-bible-frames-") as tmp:
+            return [frames.one(t, Path(tmp) / f"{n}.jpg") for n, t in enumerate(times, 1)]
+    except FramesError as e:
+        raise BibleError([_p("$", "input", f"frames: {e}")]) from e
+
+
 def run(
     ch: Chapter,
     data: Path,
@@ -307,10 +343,17 @@ def run(
     evts: dict[str, Evt] | None = None,
     lore: list[dict] | None = None,
     answers: dict | None = None,
+    frames: Frames | None = None,
+    version: str | None = None,
 ) -> dict:
     """`evts` (scene id -> parsed event file) narrows the cast and adds staging hints; `lore` (from `load_lore`) is
     the glossary; `answers`, when given, is filled with each speaker's final model answer and the problem codes of
-    every attempt (keyed by entity id; it holds game-derived text, so it goes beside the draft, never in git)."""
+    every attempt (keyed by entity id; it holds game-derived text, so it goes beside the draft, never in git).
+    `frames` (ADR 0074) gives each candidate one image: ask_fn is then called `ask_fn(call, note, images=[jpeg, ...])`,
+    the Nth image for the candidate with "frame": N. They are grabbed into a temporary directory that is removed
+    before the model is asked, and never kept. `version` is the prompt version the budget counts (bible-sf5 with
+    frames, else bible-sf4)."""
+    version = version or (BIBLE_VERSION if frames is not None else TEXT_BIBLE_VERSION)
     entries = cast(ch, data, cfg["bible_candidates"], evts)
     if isinstance(entries, Skip):
         raise BibleError([_p("$", "input", f"{entries.scene}: {entries.reason}")])
@@ -372,7 +415,9 @@ def run(
             lore,
             taken,
             described,
+            framed=frames is not None,
         )
+        images = _grab_frames(frames, ch, entry, shots_by_scene) if frames is not None else []
         inputs.append(call)
         looks = {p["ref"]: p.get("appearance", "") for c in call["candidates"] for p in c["people"]}
         record = {
@@ -387,12 +432,12 @@ def run(
         note, first_codes = "", None
         problems: list[dict] = []
         for _attempt in range(BIBLE_ATTEMPTS):
-            fits, tokens, room = estimate(BIBLE_VERSION, call, note)
+            fits, tokens, room = estimate(version, call, note, len(images))
             if not fits:
                 skipped.append({**skip, "reason": "too_long", "tokens": tokens, "budget": room})
                 break
             try:
-                raw = ask_fn(call, note)
+                raw = ask_fn(call, note, images=images) if images else ask_fn(call, note)
             except JobFailed as e:
                 if not e.retryable:
                     raise

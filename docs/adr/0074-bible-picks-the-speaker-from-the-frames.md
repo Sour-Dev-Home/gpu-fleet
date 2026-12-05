@@ -46,3 +46,41 @@ vision model used text-only. The problem is missing signal, not model size (0072
 ## Alternatives considered
 - **Crops per person instead of the whole frame**: needs pass 1 boxes per person, which pass 1 does not produce.
 - **Ask pass 1 who speaks** (0076): fixes the input at its source, but means re-running pass 1.
+
+## Implementation
+Built as prompt `bible-sf5` (`prompts/bible-sf5.txt`, `schemas/bible-sf5.json` = sf4's shape, `OPTIONS["bible-sf5"]`).
+`bible-sf4` stays as it ran and is what `--no-frames` runs.
+- **Which frame.** `speaker_bible.frame_times`: the middle of the candidate line's heard time (`ch.lines` `t` and `end`,
+  chapter seconds, which are source-video seconds), clamped to `[shot start + inset, shot end - inset]` by
+  `frames.frame_time`. Shot bounds are the shot's start in `manifest.tsv` (`scene_shots`) to the next shot's start, or the
+  scene end. The inset is 0.1 s (a quarter of a shot under 0.4 s): a seek that lands on a cut shows the neighbouring
+  shot. A line that starts in one shot and ends in the next has a candidate in each, and each gets a frame inside its
+  own shot.
+- **Where the video is.** `<data>/<chapter>/borders.json` `source` (what `fleet-review` serves), relative to the data
+  folder and refused if it points outside it. It is checked before any model call; a missing video or ffmpeg stops
+  the run (exit 1).
+- **Grabbing.** `ffmpeg -ss T -i VIDEO -frames:v 1 -vf scale=...448 long side, never up` into a temporary directory
+  (`fleet-bible-frames-*`) per speaker; the bytes are read into memory and the directory is removed before the model is
+  asked, also when a grab fails. Frames are not stored, uploaded or committed. A repair attempt reuses the same images.
+- **Sending.** `llm.ask(..., images=[jpeg bytes])` base64-encodes them into the message's `images` field, as pass 1
+  does. Each candidate carries `"frame": N` (the Nth image), because Ollama's images have no labels of their own.
+- **CLI.** `fleet-pass2 bible --frames` (the default) runs sf5; `--no-frames` runs sf4. With frames the model must list
+  `vision` in Ollama's `/api/show` capabilities, else exit 1 naming `--no-frames`; when the capabilities cannot be read
+  the run goes on with a note. Per call it prints the image count and Ollama's `prompt_tokens` (numbers only).
+- **Image cost.** qwen3-vl reads one token per 32x32 px: pass 1 measured about 900 for a 1280x720 frame (ADR 0039: 8
+  frames, about 8K). A 448x252 frame is therefore about 14 x 8 = 112 tokens, so 12 frames are about 1.4k, below this
+  ADR's 3-6k guess. The estimate (`bundle.IMAGE_TOKENS`) counts **400 per image**, a ceiling in case the server
+  enlarges small images (12 x 400 = 4.8k). No model was run while building this: the true figure comes from the first
+  run's `prompt_tokens` lines. [NEEDS VERIFICATION]
+- **`num_ctx` 24576** (`num_predict` 1024). 12 shots of text were about 7.6k tokens (sf1's measurement); with 12 x 400
+  of images and the 1k answer that is about 13.4k, so the repair note and a longer shot list fit. 24576 is what
+  `bible-v2` already ran on the 16 GB card (about 1.2 GB more KV cache than 16384 on the 8B).
+
+| Chosen | Rejected | What we give up | Revisit when |
+|---|---|---|---|
+| Grab with the ffmpeg command line, into a per-speaker temp directory | PyAV decoding in the worker (as pass 1) | A subprocess per frame (about 0.1-0.5 s each, a few seconds per speaker) and ffmpeg on PATH; `source` is a long file, where ffmpeg seeks fast | ffmpeg is missing on a target machine, or the grabs become the slow part |
+| 400 estimated tokens per image | Counting pixels per image exactly | An estimate about 3x the likely cost, so a speaker with many shots is skipped `too_long` slightly early | The first run's `prompt_tokens` show the real cost, then lower `IMAGE_TOKENS` |
+| `num_ctx` 24576 | 16384, as sf4 | About 1.2 GB more KV cache and slower prompt reading | Measured `prompt_tokens` stay under about 12k |
+| `--no-frames` runs sf4 | `--no-frames` as sf5 with no images | The text-only path is one fixed older version, not a switch inside sf5 (a prompt that mentions images and has none misleads the model) | sf4 is retired |
+| A 0.1 s inset from the shot's ends | The exact mid-point, unclamped inside the cut | A line heard mostly at a shot's edge is sampled 0.1 s in | Frames still show the neighbouring shot |
+| Capability check from `/api/show`, unknown allowed with a note | Always require a known `vision` capability | An older Ollama gets no early refusal; its first answers show it | Ollama versions without `capabilities` are gone |

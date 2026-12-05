@@ -426,7 +426,7 @@ def test_a_role_box_becomes_the_label_unless_the_guard_refuses_it(tmp_path):
 
 def test_a_speaker_over_the_context_budget_is_skipped_without_a_call(tmp_path, monkeypatch):
     monkeypatch.setattr(
-        speaker_bible, "estimate", lambda v, p, n: (p["speaker"] != "spk-01", 9999, 100)
+        speaker_bible, "estimate", lambda v, p, n, *_: (p["speaker"] != "spk-01", 9999, 100)
     )
     asked = []
     doc = run(tmp_path, lambda p, n: asked.append(p["speaker"]) or _good(p, n))
@@ -570,8 +570,8 @@ def test_a_malformed_glossary_is_refused(tmp_path, doc):
 def test_the_bible_prompt_is_sf4_and_teaches_sf3s_rules_plus_described_as_and_one_pick_per_candidate():
     from fleet_worker.packaged import load_prompt
 
-    assert config.BIBLE_VERSION == "bible-sf4"
-    text = load_prompt(config.BIBLE_VERSION)
+    assert config.TEXT_BIBLE_VERSION == "bible-sf4"
+    text = load_prompt(config.TEXT_BIBLE_VERSION)
     for word in (
         "glossary",
         "misread",

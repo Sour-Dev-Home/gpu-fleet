@@ -327,7 +327,7 @@ def test_every_scene_failing_is_a_bible_error_not_an_empty_draft(tmp_path):
 def _bible_args(tmp_path):
     return [
         "bible", "--data", str(tmp_path / "data"), "--chapter", "ch1",
-        "--table", str(tmp_path / "table"), "--model", "m:1",
+        "--table", str(tmp_path / "table"), "--model", "m:1", "--no-frames",
     ]  # fmt: skip
 
 
@@ -395,7 +395,7 @@ def test_the_cli_writes_the_draft_once_with_the_hash_of_its_inputs(tmp_path, mon
 
     _fake_llm(monkeypatch)
     args = ["bible", "--data", str(tmp_path / "data"), "--chapter", "ch1"]
-    args += ["--table", str(tmp_path / "table"), "--model", "m:1"]
+    args += ["--table", str(tmp_path / "table"), "--model", "m:1", "--no-frames"]
     assert cli.main(args) == 0
     doc = json.loads((tmp_path / "data" / "ch1" / "bible.draft.json").read_text("utf-8"))
     assert doc["schema"] == "bible-v1" and doc["model"] == "m:1" and doc["reference"] is None

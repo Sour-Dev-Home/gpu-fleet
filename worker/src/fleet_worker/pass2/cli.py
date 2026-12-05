@@ -23,6 +23,7 @@ from ..loop import JobFailed
 from ..ollama import validate_doc
 from ..packaged import load_schema
 from . import bible, config, evt, llm, speaker_bible, spike
+from . import frames as frames_mod
 
 REFERENCE_REFUSED = (
     "fleet-pass2: --reference is refused: the bible reads game data only, never an external plot reference "
@@ -292,6 +293,13 @@ def _parser() -> argparse.ArgumentParser:
         help="a folder of extracted .EVT files (searched recursively); absent means no staging hints (ADR 0076)",
     )
     b.add_argument(
+        "--frames",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="bible-sf5 (default): one frame per candidate, grabbed with ffmpeg from the chapter's source video "
+        "(borders.json 'source'); needs a vision model. --no-frames runs the text-only bible-sf4 (ADR 0074)",
+    )
+    b.add_argument(
         "--reference",
         type=Path,
         default=None,
@@ -355,15 +363,46 @@ def _bible(a) -> int:
     except (ValueError, OSError) as e:  # EvtError is a ValueError
         print(f"{a.chapter}: skipped: {e}", file=sys.stderr)
         return 1
+    version = config.BIBLE_VERSION if a.frames else config.TEXT_BIBLE_VERSION
+    video = None
+    if a.frames:  # the video is checked here, before any model call (ADR 0074)
+        try:
+            video = frames_mod.source_video(a.data, a.chapter)
+        except frames_mod.FramesError as e:
+            print(f"{a.chapter}: skipped: {e}", file=sys.stderr)
+            return 1
     client = _client(a.ollama_url)
     try:
         digest = llm.served_digest(client, a.model)
     except JobFailed as e:
         print(f"{a.chapter}: model failed ({e.reason}: {e.detail})", file=sys.stderr)
         return 1
+    if a.frames:
+        caps = llm.capabilities(client, a.model)
+        if caps is None:
+            print(f"{a.chapter}: note: cannot tell whether {a.model} reads images", file=sys.stderr)
+        elif "vision" not in caps:
+            print(
+                f"{a.chapter}: skipped: {a.model} has no vision capability, and {version} sends frames; "
+                "use a vision model (qwen3-vl:8b-instruct) or --no-frames",
+                file=sys.stderr,
+            )
+            return 1
+    grabber = None
+    if video is not None:
+        try:
+            grabber = frames_mod.Frames(video, exe=frames_mod.ffmpeg())
+        except frames_mod.FramesError as e:
+            print(f"{a.chapter}: skipped: {e}", file=sys.stderr)
+            return 1
 
-    def ask(payload: dict, note: str) -> dict:
-        reply = llm.ask(client, a.model, config.BIBLE_VERSION, payload, note=note)
+    def ask(payload: dict, note: str, images: list[bytes] | None = None) -> dict:
+        reply = llm.ask(client, a.model, version, payload, note=note, images=images)
+        if images:  # numbers only, never text: what the images cost, to size num_ctx (ADR 0074)
+            print(
+                f"  {payload['speaker']}: {len(images)} images, prompt_tokens={reply.prompt_tokens}",
+                file=sys.stderr,
+            )
         try:
             return json.loads(reply.text)
         except ValueError:
@@ -381,6 +420,8 @@ def _bible(a) -> int:
             evts=evts,
             lore=lore,
             answers=answers,
+            frames=grabber,
+            version=version,
         )
     except bible.BibleError as e:
         codes = sorted({p["code"] for p in e.problems})
@@ -401,7 +442,7 @@ def _bible(a) -> int:
             "schema": "bible-answers-v1",
             "chapter": a.chapter,
             "model": a.model,
-            "prompt_version": config.BIBLE_VERSION,
+            "prompt_version": version,
             "answers": answers,
         },
     )

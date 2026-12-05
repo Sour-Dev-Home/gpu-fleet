@@ -10,7 +10,7 @@ from pass2_fixtures import make_chapter
 
 def _args(tmp_path, *more):
     return ["bible", "--data", str(tmp_path / "data"), "--chapter", "ch1", "--table", str(tmp_path / "table"),
-            "--model", "m:1", *more]  # fmt: skip
+            "--model", "m:1", "--no-frames", *more]  # fmt: skip
 
 
 @pytest.fixture

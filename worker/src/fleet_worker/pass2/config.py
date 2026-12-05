@@ -18,7 +18,8 @@ CONFIG_KEYS = (
 # Model options per prompt version: num_ctx and use_mmap=false are the project rule (CLAUDE.md); seed and
 # temperature make a run repeatable; num_predict bounds a runaway answer. num_ctx is provisional until the spike
 # (Task 1) measures the largest bundle; ADR 0068 records the final values.
-BIBLE_VERSION = "bible-sf4"  # sf3 (ADR 0076: staging, glossary, look-alikes) plus described_as and one pick per candidate
+BIBLE_VERSION = "bible-sf5"  # sf4 (described_as, one pick per candidate) plus one frame per candidate (ADR 0074)
+TEXT_BIBLE_VERSION = "bible-sf4"  # what --no-frames runs: sf3 (ADR 0076: staging, glossary, look-alikes) plus described_as
 
 OPTIONS: dict[str, dict] = {
     "pass2-v2": {
@@ -86,7 +87,21 @@ OPTIONS: dict[str, dict] = {
         "num_predict": 1024,
         "use_mmap": False,
     },
+    # sf4 plus one image per candidate (ADR 0074), up to ~12. Text as sf1 measured: 12 shots ~7.6k tokens. Images:
+    # qwen3-vl reads one token per 32x32 px (pass 1 measured ~900 for 1280x720), so a 448x252 frame is ~115; the
+    # estimate (bundle.IMAGE_TOKENS) allows 400 each in case the server enlarges small images: 12 x 400 = 4.8k.
+    # 7.6k + 4.8k + 1k answer = 13.4k; 24576 leaves room for a repair note and a wider shot list (as bible-v2).
+    "bible-sf5": {
+        "temperature": 0,
+        "seed": 0,
+        "num_ctx": 24576,
+        "num_predict": 1024,
+        "use_mmap": False,
+    },
 }
+
+# versions whose prompt reads one image per candidate (needs a vision model and the source video)
+FRAME_VERSIONS = frozenset({"bible-sf5"})
 
 
 def _check(doc, where: str, partial: bool) -> dict:
