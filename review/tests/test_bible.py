@@ -29,9 +29,10 @@ ORDER = ["ch1-s001", "ch1-s002", "ch1-s003"]
 IDS = {e["id"] for e in ENTS}
 
 
-def draft(folder, entities=ENTS, skipped=None):
+def draft(folder, entities=ENTS, skipped=None, method=None):
     folder.mkdir(parents=True, exist_ok=True)
     doc = {
+        **({"method": method} if method else {}),
         "schema": "bible-v1",
         "chapter": "ch1",
         "inputs_sha256": "x",
@@ -255,6 +256,24 @@ def test_a_split_never_reuses_an_id_across_requests(client, data):
     assert client.post(url, json={"action": "confirm"}).status_code == 200
     doc = json.loads((data / "ch1" / "bible.json").read_text(encoding="utf-8"))
     assert [e["id"] for e in doc["entities"]] == ["char-01", "char-03"]
+
+
+def test_a_speaker_first_draft_names_skipped_speakers_and_their_blank_cards_block_confirm(
+    client, data
+):
+    # the speaker-first worker skips a speaker, not a scene, and leaves a blank card for the reviewer to write
+    blank = {**ENTS[0], "label": "", "full": "", "appearances": [], "seen": False}
+    draft(data / "ch1", entities=[blank, *ENTS[1:]], skipped=[{"scene": "ch1-s001", "entity": blank["id"],
+          "reason": "invalid"}], method="speaker-first")  # fmt: skip
+    page = client.get("/chapter/ch1/bible").text
+    assert f"1 speaker(s) were not described by the model: {blank['id']} (invalid)" in page
+    assert "scene(s) were not read" not in page and "ack-skipped" not in page
+    url = "/api/chapter/ch1/bible"
+    r = client.post(url, json={"action": "confirm"})
+    assert (
+        r.status_code == 400 and "skipped" not in r.text
+    )  # refused by the empty texts, not the old ack
+    assert not (data / "ch1" / "bible.json").exists()
 
 
 def test_skipped_scenes_show_in_a_banner_and_confirm_needs_an_acknowledgement(client, data):

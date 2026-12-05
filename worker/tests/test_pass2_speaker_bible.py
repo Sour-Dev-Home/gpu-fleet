@@ -108,7 +108,18 @@ def test_a_bad_pick_is_repaired_then_only_that_speaker_is_skipped(tmp_path, bad,
     (s,) = doc["skipped"]
     assert s["entity"] == "char-01" and s["reason"] == "invalid" and code in s["codes"]
     assert len([n for n in notes if n]) == bible.BIBLE_ATTEMPTS - 1
-    assert [e["id"] for e in doc["entities"]] == ["char-02"]
+    assert [e["id"] for e in doc["entities"]] == ["char-01", "char-02"]
+    blank = doc["entities"][0]  # the reviewer writes it: empty texts block confirm until then
+    assert (blank["label"], blank["full"], blank["seen"], blank["appearances"]) == (
+        "",
+        "",
+        False,
+        [],
+    )
+    assert blank["speaker"] == "Ilse" and blank["candidates"] == [
+        {"scene": "ch1-s002", "shot": 2, "line": "demo_002:3"}
+    ]
+    assert blank["first"] == {"scene": "ch1-s002", "shot": 2}
 
 
 def test_a_candidate_left_out_of_the_picks_counts_as_not_seen_there(tmp_path):

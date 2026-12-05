@@ -402,7 +402,15 @@ def create_app(
                 raise HTTPException(400, "action must be edit, merge, split, shot or confirm")
         except (KeyError, StopIteration, ValueError, TypeError, AttributeError) as e:
             raise HTTPException(400, f"bad {action}: {type(e).__name__}: {e}") from e
-        if action == "confirm" and st.skipped and body.get("ack_skipped") is not True:
+        speaker_first = (
+            st.draft.get("method") == "speaker-first"
+        )  # skips there are blank cards, checked below
+        if (
+            action == "confirm"
+            and st.skipped
+            and not speaker_first
+            and body.get("ack_skipped") is not True
+        ):
             raise HTTPException(
                 400,
                 f"{len(st.skipped)} scene(s) were not read: tick the acknowledgement to confirm anyway",

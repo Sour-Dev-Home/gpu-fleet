@@ -652,7 +652,14 @@ def bible_page(
     else:
         spk = "".join(_speaker_card(c) for c in cards)
     skipped = ""
-    if st.skipped:
+    if st.skipped and st.draft.get("method") == "speaker-first":
+        # a skipped speaker has a blank card; its empty texts block confirm, so no acknowledgement is needed
+        items = ", ".join(f"{esc(s.get('entity', '?'))} ({esc(s['reason'])})" for s in st.skipped)
+        skipped = (
+            f"<div class='note stale' role=alert><p>{len(st.skipped)} speaker(s) were not described by the model: "
+            f"{items}. Their cards are blank: write a label and a description, and add their shots.</p></div>"
+        )
+    elif st.skipped:
         items = ", ".join(f"{esc(s['scene'])} ({esc(s['reason'])})" for s in st.skipped)
         skipped = (
             f"<div class='note stale' role=alert><p>{len(st.skipped)} scene(s) were not read: {items}.</p>"

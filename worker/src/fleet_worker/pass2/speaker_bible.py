@@ -226,6 +226,15 @@ def run(
     if entries and not entities:
         raise BibleError([_p("$", "no-answer", "no speaker answered")]
                          + [{**p, "path": f"{x['entity']} {p['path']}"} for x in skipped for p in x.get("problems", [])])  # fmt: skip
+    # A skipped speaker still gets a card: blank texts the reviewer writes (they block confirm until then), no picks,
+    # and its candidates to add from. The skip record stays as the reason.
+    by_id = {ids[e["speaker"]]: e for e in entries}
+    for s in skipped:
+        entry = by_id[s["entity"]]
+        entities.append({"id": s["entity"], "kind": "character", "label": "", "full": "",
+                         "speaker": entry["speaker"], "first": dict(entry["first"]), "appearances": [],
+                         "candidates": [{k: c[k] for k in ("scene", "shot", "line")} for c in entry["candidates"]],
+                         "seen": False})  # fmt: skip
     entities.sort(key=lambda e: e["id"])
     skipped.sort(key=lambda s: s["entity"])
     return {"schema": "bible-v1", "method": "speaker-first", "chapter": ch.chapter,
