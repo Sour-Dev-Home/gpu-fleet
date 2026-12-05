@@ -377,6 +377,21 @@ CARD_NAMES = [
 CARD_SCENES = [("ch1-s001", "e1"), ("ch1-s002", "e2"), ("ch1-s003", "e3")]
 
 
+def test_the_protagonist_reads_as_the_stand_in_wherever_the_token_is():
+    # the namer writes him as {speaker: <default name>, box: "<HERO_NAME>"}: the page must not show the default name
+    by_box = {"speaker": "Wren", "box": "<HERO_NAME>", "forms": ["<HERO_NAME>"], "shown_from": None}
+    by_id = {"speaker": "<HERO_NAME>", "box": "<HERO_NAME>", "forms": [], "shown_from": None}
+    fallback = bible.pass2rules.TOKEN_FALLBACKS["<HERO_NAME>"]
+    assert bible.display_name(by_box) == bible.display_name(by_id) == fallback
+    assert bible.display_name(CARD_NAMES[0]) == "Tam"
+    names = [n if n["speaker"] != "Wren" else by_box for n in CARD_NAMES]
+    got = {
+        c["speaker"]: c["shown"]
+        for c in bible.speaker_cards(CARD_SCENES, CARD_LINES, CARD_ROWS, names)
+    }
+    assert got["Wren"] == fallback
+
+
 def test_speaker_cards_take_frames_at_line_starts_three_at_most_from_different_scenes_first():
     got = {
         c["speaker"]: c for c in bible.speaker_cards(CARD_SCENES, CARD_LINES, CARD_ROWS, CARD_NAMES)

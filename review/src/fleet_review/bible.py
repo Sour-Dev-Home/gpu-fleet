@@ -125,6 +125,12 @@ def token_fallback(sp: dict) -> str | None:
     return fb.get(sp["speaker"]) or fb.get((sp.get("box") or "").strip())
 
 
+def display_name(sp: dict) -> str:
+    """How the page shows a names.json speaker: a token speaker as its stand-in (never the default name or the
+    token), anyone else by the speaker id."""
+    return token_fallback(sp) or sp["speaker"]
+
+
 def speaker_labels(entities: list[dict], names: list[dict] | None, rows: list[dict], script: list[str],
                    cfg: dict) -> dict[str, dict]:  # fmt: skip
     """Task 13h: per names.json speaker, what linking it does to an entity's label. locked: a token speaker (the
@@ -266,8 +272,7 @@ def speaker_cards(
                 seen.add(f["scene"])
         picked += [f for f in mine if f not in picked][: per - len(picked)]
         picked.sort(key=lambda f: (order.index(f["scene"]), f["t"]))
-        shown = pass2rules.TOKEN_FALLBACKS.get(sp["speaker"], sp["speaker"])
-        cards.append({"speaker": sp["speaker"], "shown": shown, "frames": picked})
+        cards.append({"speaker": sp["speaker"], "shown": display_name(sp), "frames": picked})
     return cards
 
 

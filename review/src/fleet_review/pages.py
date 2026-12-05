@@ -576,6 +576,7 @@ def bible_page(
     has_names: bool = True,
     has_lines: bool = True,
     labels: dict[str, dict] | None = None,
+    shown: dict[str, str] | None = None,
 ) -> str:
     """Task 13g: an entity card answers "are these the same person?" (a frame for every shot the model placed it in,
     by scene); the speakers section answers "who is this?" (frames at the start of each speaker's lines, where an
@@ -589,7 +590,8 @@ def bible_page(
         if st.confirmed
         else ("edited, not confirmed" if st.edited else "draft, not confirmed")
     )
-    shown = {s: pass2rules.TOKEN_FALLBACKS.get(s, s) for s in speakers}
+    # how each speaker reads on the page (bible.display_name: the protagonist never by default name or token)
+    shown = {s: (shown or {}).get(s) or pass2rules.TOKEN_FALLBACKS.get(s, s) for s in speakers}
     cards_out = []
     meta = []
     drafted = {d["id"]: d["label"] for d in st.draft.get("entities", [])}
