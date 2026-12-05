@@ -270,6 +270,17 @@ def test_preview_falls_back_to_a_540p_encode_without_a_covering_proxy(tmp_path):
     assert m.window_start("abc", SPAN, 500.97, 530.0) == 500.97
 
 
+def test_a_preview_served_before_the_proxy_existed_stays_the_same_file_after(tmp_path):
+    # One URL must keep naming one file: the browser fetches a video in byte ranges, and ranges from two
+    # different cuts decode as a data error (CI review-js, 2026-12-05).
+    calls = []
+    m = Media(tmp_path, run=fake(calls))
+    before = m.preview(tmp_path / SRC, "abc", 500.97, 530.0, SPAN)
+    m.build_proxy(tmp_path / SRC, "abc", SPAN)
+    assert m.preview(tmp_path / SRC, "abc", 500.97, 530.0, SPAN) == before
+    assert m.window_start("abc", SPAN, 500.97, 530.0) == before[1] == 500.97
+
+
 def test_proxy_that_does_not_cover_the_window_is_not_used(tmp_path):
     calls = []
     m = proxied(tmp_path, calls)
