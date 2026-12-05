@@ -79,5 +79,15 @@
   const speakerLock = (method, speaker) =>
     method === "speaker-first" && speaker ? { disabled: true, note: "set from the script" } : { disabled: false, note: "" };
 
-  root.BiblePlan = { GRID, MAX_CLIP, NO_END, LINE_LEAD, speakerFrames, tickedScenes, splitProblem, mergeChoices, clipOf, clipUrl, labelChoice, candidateChoices, speakerLock };
+  // A card's typed-but-unsaved fields: the ones whose value differs from what the server last rendered (2026-12-05:
+  // a shot's add refreshed the card from the server and wiped a label the maintainer had typed but not saved).
+  const FIELDS = ["label", "full", "speaker"];
+  const unsavedFields = (saved, now) => FIELDS.filter(f => (now[f] ?? "") !== (saved[f] ?? ""));
+  // Before an action that reloads the whole page: the sentence that stops it, or null. `dirty` is the ids of cards
+  // with unsaved fields.
+  const reloadProblem = dirty => dirty.length
+    ? `${dirty.join(", ")} ${dirty.length === 1 ? "has" : "have"} unsaved changes: Save ${dirty.length === 1 ? "it" : "them"} first`
+    : null;
+
+  root.BiblePlan = { GRID, MAX_CLIP, NO_END, LINE_LEAD, speakerFrames, tickedScenes, splitProblem, mergeChoices, clipOf, clipUrl, labelChoice, candidateChoices, speakerLock, unsavedFields, reloadProblem };
 })(globalThis);
