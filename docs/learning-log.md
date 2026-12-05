@@ -869,6 +869,15 @@ The rolling bible took tens of minutes and split or lumped people. Cost: $0, all
 - **Still open:** the describe step can still invent details. Russell's card says wings and a gold chain; the
   maintainer saw no wings, and an earlier leading prompt invented a pendant. A reviewer has to read every card.
   Speakers seen only in movies need the frames route, and that route still confuses them with the protagonist.
+- **The maintainer's check of the movie-only card (char-03):** wrong person. Its saved answer shows the fallback
+  picked person 1, the first listed, in both candidate shots: the same first-listed failure as the text runs. The
+  maintainer named the right man in one sentence (a side of one shot); a crop of that half, described by the same
+  model, took 10.7 s and 1,763 prompt tokens. Lesson: where code cannot locate a speaker, a person pointing once
+  beats the model picking. Next: those speakers become "place me" cards (mark a side or person), and the model only
+  describes, as in sf6.
+- **Setup slip:** the run's data copy linked its scene folders back to the real ones with Windows junctions, and the
+  review server's path guard (resolve, then check the root) refused them: an Internal Server Error on the page.
+  Copies (176 MB) fixed it. Hard-linked files pass, because they resolve inside the folder.
 
 - **Image cost:** about 1,500 prompt tokens per 448 px frame, measured from the run (the estimate was 400). 12
   frames take 19.5k of a 24.5k context.
