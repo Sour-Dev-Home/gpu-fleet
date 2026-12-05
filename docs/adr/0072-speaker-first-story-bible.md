@@ -1,6 +1,6 @@
 # 0072. The story bible takes its cast from the script and its shots from line timing; the model only describes
 
-**Status:** Proposed
+**Status:** Accepted (maintainer, 2026-12-04)
 **Date:** 2026-12-04
 **Supersedes:** the bible step of [0067](0067-pass2-v2-typed-entries-dialogue-importance-bible.md) (a rolling,
 model-proposed bible: the model sorts every person sighting into entities). The `bible-v1` document shape, the
