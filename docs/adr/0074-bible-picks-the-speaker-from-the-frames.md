@@ -67,11 +67,12 @@ Built as prompt `bible-sf5` (`prompts/bible-sf5.txt`, `schemas/bible-sf5.json` =
 - **CLI.** `fleet-pass2 bible --frames` (the default) runs sf5; `--no-frames` runs sf4. With frames the model must list
   `vision` in Ollama's `/api/show` capabilities, else exit 1 naming `--no-frames`; when the capabilities cannot be read
   the run goes on with a note. Per call it prints the image count and Ollama's `prompt_tokens` (numbers only).
-- **Image cost.** qwen3-vl reads one token per 32x32 px: pass 1 measured about 900 for a 1280x720 frame (ADR 0039: 8
-  frames, about 8K). A 448x252 frame is therefore about 14 x 8 = 112 tokens, so 12 frames are about 1.4k, below this
-  ADR's 3-6k guess. The estimate (`bundle.IMAGE_TOKENS`) counts **400 per image**, a ceiling in case the server
-  enlarges small images (12 x 400 = 4.8k). No model was run while building this: the true figure comes from the first
-  run's `prompt_tokens` lines. [NEEDS VERIFICATION]
+- **Image cost (measured 2026-12-05).** The first guess (one token per 32x32 px, so a 448x252 frame about 112 tokens;
+  `IMAGE_TOKENS` 400 as a ceiling) was wrong. The real sf5 ch1 run (qwen3-vl:8b-instruct) printed 2865 prompt tokens
+  for 1 image, 7377 for 4 and 19446 for 12: a slope of (19446 - 2865) / 11, about **1500 per image** (the server
+  enlarges small images). `bundle.IMAGE_TOKENS` is now **1500** (a test pins it); with 400 the budget check let
+  overflowing calls through. 12 images (19446) plus the 1k answer still fit `num_ctx` 24576, but the estimate adds a
+  character-based text estimate, so a 12-candidate speaker may now be skipped `too_long` slightly early.
 - **`num_ctx` 24576** (`num_predict` 1024). 12 shots of text were about 7.6k tokens (sf1's measurement); with 12 x 400
   of images and the 1k answer that is about 13.4k, so the repair note and a longer shot list fit. 24576 is what
   `bible-v2` already ran on the 16 GB card (about 1.2 GB more KV cache than 16384 on the 8B).
@@ -79,8 +80,49 @@ Built as prompt `bible-sf5` (`prompts/bible-sf5.txt`, `schemas/bible-sf5.json` =
 | Chosen | Rejected | What we give up | Revisit when |
 |---|---|---|---|
 | Grab with the ffmpeg command line, into a per-speaker temp directory | PyAV decoding in the worker (as pass 1) | A subprocess per frame (about 0.1-0.5 s each, a few seconds per speaker) and ffmpeg on PATH; `source` is a long file, where ffmpeg seeks fast | ffmpeg is missing on a target machine, or the grabs become the slow part |
-| 400 estimated tokens per image | Counting pixels per image exactly | An estimate about 3x the likely cost, so a speaker with many shots is skipped `too_long` slightly early | The first run's `prompt_tokens` show the real cost, then lower `IMAGE_TOKENS` |
+| 1500 estimated tokens per image (measured) | 400 (a guess), or counting pixels per image exactly | A speaker with many shots can be skipped `too_long` a little early, since the text part is estimated by characters | A different model or image size changes the measured slope |
 | `num_ctx` 24576 | 16384, as sf4 | About 1.2 GB more KV cache and slower prompt reading | Measured `prompt_tokens` stay under about 12k |
 | `--no-frames` runs sf4 | `--no-frames` as sf5 with no images | The text-only path is one fixed older version, not a switch inside sf5 (a prompt that mentions images and has none misleads the model) | sf4 is retired |
 | A 0.1 s inset from the shot's ends | The exact mid-point, unclamped inside the cut | A line heard mostly at a shot's edge is sampled 0.1 s in | Frames still show the neighbouring shot |
 | Capability check from `/api/show`, unknown allowed with a note | Always require a known `vision` capability | An older Ollama gets no early refusal; its first answers show it | Ollama versions without `capabilities` are gone |
+
+## Amendment (2026-12-05, Accepted by the maintainer: "yes both"): code locates the speaker, the model describes a crop
+**Why.** Three text-only runs and the sf5 frames design all ask the model to pick which person in a shot speaks. On ch1
+it keeps picking the protagonist, who stands beside almost everyone. In an event scene the game's own data says where
+each actor stands and where the camera looks (ADR 0076), so the location is computable.
+
+This reverses the alternative "crops per person: needs pass 1 boxes, which pass 1 does not produce": the boxes come
+from the event data, not from pass 1.
+
+**Decision (prompt `bible-sf6`, `prompts/bible-sf6.txt`, `schemas/bible-sf6.json`, `OPTIONS["bible-sf6"]`).**
+- **Box.** `evt.speaker_box(e, seconds, t, resource)`: the actor's normalised screen box `(x0, y0, x1, y1)` (0..1, y down)
+  at event time `t`, from the camera active then (the last enabled `CSD_`/`CMD_` at or before `t`; a `CMD_` counts by
+  its end pose, as for visibility) and the actor's held `MSD_` position. Root-to-head samples from the `HEIGHTS` table, as
+  `_level` does, each with a guessed half-width (0.3 of the height) to the side. None when the actor is hidden
+  (`MRgs` 2), behind the camera, not placed, or less than `likely`.
+- **Geometry candidates.** `speaker_bible.geometry_boxes`: per candidate of a speaker in an EVT scene, the frame time
+  (line middle clamped into the shot, `frames.frame_time`) as scene seconds, against the speaker's own resource id
+  (`cast.speaker_ids`). A candidate with a box is a geometry candidate.
+- **Describe-only call.** A speaker with at least one geometry candidate gets: a crop of each geometry candidate's frame
+  (`frames.crop_rect`: the box plus 30% of its size on each side, at least 20% of the frame height in both directions,
+  shifted inside the frame at the edges, then at most 448 px on the long side, cut from the full-size frame by ffmpeg)
+  and a call of `{speaker, box, others, crops, glossary}`. The model answers only `{"label", "full"}`. `others`, the
+  glossary, the look-alike rule, the label checks and the copy rule stay. Code makes the picks: the entity's
+  appearances are the geometry candidates' shots, and `bible.answers.json` records them as `ref: null` with
+  `"via": "geometry"` (and `"via": "geometry"` on the speaker's record). For the copy rule's "picked" text, the pass 1
+  appearance of the one person whose `position` words name the box's third of the frame (`people_at`); else none, so
+  the 0.8 bar applies.
+- **Everyone else is unchanged.** A speaker with no geometry candidate (a movie scene, an actor never in frame, no
+  `--evt-dir`, or `--no-frames`) gets the sf5 (or sf4) call as before.
+- **Crops are footage.** Same discipline as frames: a temporary directory, removed on success and failure, bytes only in
+  memory, never stored, uploaded or committed.
+- **Image budget.** `bundle.IMAGE_TOKENS` is the measured 1500 per image; sf6 uses `num_ctx` 24576, as sf5 (12 crops
+  about 18k, a short text, a 1k answer).
+
+| Chosen | Rejected | What we give up | Revisit when |
+|---|---|---|---|
+| Code picks the speaker from camera and actor data; the model describes a crop | The model picks among pass 1's people (sf2-sf5) | A wrong guessed height or a walking actor gives a wrong crop (someone else, a body part, empty floor), and the model is never shown the mistake | Gold scores (0073) show geometry crops on the wrong person often enough to matter |
+| Event scenes only | Boxes for movie scenes too | Movie scenes and speakers never in frame keep sf5 and its protagonist bias | Pass 1 gives boxes, or the movies' camera data is understood |
+| The model cannot answer "not here" for a geometry candidate | Let the model veto a crop | A line spoken off-screen while the camera happens to show the actor is described as seen there | Reviews show off-screen lines among geometry shots |
+| Actor position as the camera command found it, width guessed at 0.3 of the height | Interpolating `MSD_` moves or reading skeletons | A box on a walking actor is where they started the shot | Walking speakers are common in the chapters |
+| One crop per geometry candidate, 30% margin | Tight box, or the full frame | A wide margin may include a neighbour at the crop's edge (the prompt says to ignore sides) | Descriptions mention the neighbour |

@@ -396,7 +396,9 @@ def _bible(a) -> int:
             print(f"{a.chapter}: skipped: {e}", file=sys.stderr)
             return 1
 
-    def ask(payload: dict, note: str, images: list[bytes] | None = None) -> dict:
+    def ask(
+        payload: dict, note: str, images: list[bytes] | None = None, version: str = version
+    ) -> dict:
         reply = llm.ask(client, a.model, version, payload, note=note, images=images)
         if images:  # numbers only, never text: what the images cost, to size num_ctx (ADR 0074)
             print(

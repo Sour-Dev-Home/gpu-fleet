@@ -17,9 +17,9 @@ from . import evt
 from .bible import BIBLE_ATTEMPTS, BibleError, bible_problems
 from .bundle import Chapter, Skip, canonical, estimate, scene_shots
 from .cast import cast, speaker_ids
-from .config import BIBLE_VERSION, TEXT_BIBLE_VERSION
+from .config import BIBLE_VERSION, GEOMETRY_BIBLE_VERSION, TEXT_BIBLE_VERSION
 from .evt import Evt
-from .frames import Frames, FramesError, frame_time
+from .frames import Frames, FramesError, crop_rect, frame_time
 from .rules import TOKEN_FALLBACKS, guarded_names, key_of, names_in
 
 
@@ -126,6 +126,15 @@ def load_lore(path: Path) -> list[dict]:
     ]  # fmt: skip
 
 
+def _event_lines(ch: Chapter, s: dict) -> list[dict]:
+    """The scene's heard lines of its own event, as seconds from the scene start (what `evt.frame_seconds` needs)."""
+    return sorted(
+        ({"t": x["t"] - s["start"], "end": x["end"] - s["start"]}
+         for x in ch.lines if x["scene"] == s["scene"] and x["event"] == s["event"]),
+        key=lambda x: x["t"],
+    )  # fmt: skip
+
+
 def stage_facts(
     ch: Chapter, evts: dict[str, Evt], shots_by_scene: dict[str, list[dict]], sids: dict[str, str]
 ) -> dict[str, dict]:
@@ -140,11 +149,7 @@ def stage_facts(
         if e is None:
             continue
         rel = s["end"] - s["start"]
-        lines = sorted(
-            ({"t": x["t"] - s["start"], "end": x["end"] - s["start"]}
-             for x in ch.lines if x["scene"] == s["scene"] and x["event"] == s["event"]),
-            key=lambda x: x["t"],
-        )  # fmt: skip
+        lines = _event_lines(ch, s)
         mine = sorted(shots_by_scene[s["scene"]], key=lambda x: x["start"])
         ends = [n["start"] for n in mine[1:]] + [rel]
         seen = evt.shot_visibility(
@@ -332,6 +337,84 @@ def _grab_frames(
         raise BibleError([_p("$", "input", f"frames: {e}")]) from e
 
 
+Box = tuple[float, float, float, float]
+
+
+def geometry_boxes(
+    ch: Chapter,
+    entry: dict,
+    shots_by_scene: dict[str, list[dict]],
+    evts: dict[str, Evt] | None,
+) -> list[Box | None]:
+    """Per candidate, in order: the speaker's own screen box from the game's camera and actor data (ADR 0074
+    amendment), or None. The time is the frame's (the line's middle, clamped into the shot), as seconds from the scene
+    start, which is the timebase `evt.frame_seconds` gives camera commands. Only EVT scenes whose person models include
+    the speaker's resource id have boxes."""
+    res = speaker_ids(ch).get(entry["speaker"])
+    times = frame_times(ch, entry, shots_by_scene)
+    scenes = {s["scene"]: s for s in ch.scenes}
+    seconds: dict[str, Callable[[int], float]] = {}
+    out: list[Box | None] = []
+    for c, t in zip(entry["candidates"], times, strict=True):
+        e = (evts or {}).get(c["scene"])
+        if e is None or res is None:
+            out.append(None)
+            continue
+        s = scenes[c["scene"]]
+        if c["scene"] not in seconds:
+            seconds[c["scene"]] = evt.frame_seconds(e, _event_lines(ch, s))
+        out.append(evt.speaker_box(e, seconds[c["scene"]], t - s["start"], res))
+    return out
+
+
+# the words pass 1 uses for where a person stands, by third of the frame
+_SIDES = {"left": ("left",), "centre": ("centre", "center", "middle"), "right": ("right",)}
+
+
+def people_at(people: list[dict], box: Box) -> list[str]:
+    """The pass 1 appearance of the person standing where the box is (its centre's third of the frame, read from
+    pass 1's `position` words), as a one-item list; empty when none or more than one person's position says so (the
+    copy rule then takes its 0.8 bar)."""
+    x = (box[0] + box[2]) / 2
+    side = "left" if x < 1 / 3 else "right" if x > 2 / 3 else "centre"
+    found = [
+        p["appearance"]
+        for p in people
+        if p.get("appearance")
+        and any(w in str(p.get("position", "")).casefold() for w in _SIDES[side])
+    ]
+    return found if len(found) == 1 else []
+
+
+def _grab_crops(
+    frames: Frames,
+    ch: Chapter,
+    entry: dict,
+    shots_by_scene: dict[str, list[dict]],
+    boxes: list[Box | None],
+) -> list[bytes]:
+    """One crop per geometry candidate, in candidate order, from the same temporary directory discipline as
+    `_grab_frames`: removed when this returns or fails; the bytes alone stay in memory until the speaker is done."""
+    times = frame_times(ch, entry, shots_by_scene)
+    try:
+        with tempfile.TemporaryDirectory(prefix="fleet-bible-frames-") as tmp:
+            return [
+                frames.crop(t, crop_rect(b), Path(tmp) / f"{n}.jpg")
+                for n, (t, b) in enumerate(
+                    ((t, b) for t, b in zip(times, boxes, strict=True) if b), 1
+                )
+            ]
+    except FramesError as e:
+        raise BibleError([_p("$", "input", f"frames: {e}")]) from e
+
+
+def _shape6() -> dict:
+    s = copy.deepcopy(load_schema(GEOMETRY_BIBLE_VERSION))
+    for key in ("label", "full"):  # caps are reported by bible_problems, with messages that teach
+        s["properties"][key].pop("maxLength", None)
+    return s
+
+
 def run(
     ch: Chapter,
     data: Path,
@@ -404,53 +487,107 @@ def run(
     for entry in order:
         eid, sp = ids[entry["speaker"]], names[entry["speaker"]]
         others = [{"label": e["label"], "full": e["full"]} for e in entities if e["seen"]]
-        call, where, owner = payload(
-            entry,
-            shots_by_scene,
-            _visible_box(sp),
-            sids[entry["speaker"]],
-            texts,
-            others,
-            staging,
-            lore,
-            taken,
-            described,
-            framed=frames is not None,
-        )
-        images = _grab_frames(frames, ch, entry, shots_by_scene) if frames is not None else []
+        boxes = geometry_boxes(ch, entry, shots_by_scene, evts) if frames is not None else []
+        geo = any(boxes)
+        ver = GEOMETRY_BIBLE_VERSION if geo else version
+        if geo:  # code located the speaker; the model only describes the crops (ADR 0074 amendment)
+            hits = [c for c, b in zip(entry["candidates"], boxes, strict=True) if b]
+            where = {f"c{n}": (c["scene"], c["shot"]) for n, c in enumerate(hits, 1)}
+            owner: dict[str, str] = {}
+            shown = _visible_box(sp)
+            call = {"speaker": sids[entry["speaker"]], "box": _stand_in(shown) if shown else None,
+                    "others": others, "crops": len(hits)}  # fmt: skip
+            if lore is not None:
+                call["glossary"] = lore
+            images = _grab_crops(frames, ch, entry, shots_by_scene, boxes)  # type: ignore[arg-type]
+            looks = {}
+            geo_picked = [
+                a
+                for c, b in zip(entry["candidates"], boxes, strict=True)
+                if b
+                for a in people_at(
+                    next(s for s in shots_by_scene[c["scene"]] if s["shot"] == c["shot"]).get(
+                        "people", []
+                    ),
+                    b,
+                )
+            ]
+        else:
+            call, where, owner = payload(
+                entry,
+                shots_by_scene,
+                _visible_box(sp),
+                sids[entry["speaker"]],
+                texts,
+                others,
+                staging,
+                lore,
+                taken,
+                described,
+                framed=frames is not None,
+            )
+            images = _grab_frames(frames, ch, entry, shots_by_scene) if frames is not None else []
+            looks = {
+                p["ref"]: p.get("appearance", "") for c in call["candidates"] for p in c["people"]
+            }
+            geo_picked = []
         inputs.append(call)
-        looks = {p["ref"]: p.get("appearance", "") for c in call["candidates"] for p in c["people"]}
         record = {
             "speaker": sids[entry["speaker"]],
             "outcome": "skipped",
             "attempts": [],
             "answer": None,
         }
+        if geo:
+            record["via"] = "geometry"
         if answers is not None:
             answers[eid] = record
         skip = {"scene": entry["first"]["scene"], "entity": eid}
         note, first_codes = "", None
         problems: list[dict] = []
         for _attempt in range(BIBLE_ATTEMPTS):
-            fits, tokens, room = estimate(version, call, note, len(images))
+            fits, tokens, room = estimate(ver, call, note, len(images))
             if not fits:
                 skipped.append({**skip, "reason": "too_long", "tokens": tokens, "budget": room})
                 break
             try:
-                raw = ask_fn(call, note, images=images) if images else ask_fn(call, note)
+                if geo:
+                    raw = ask_fn(call, note, images=images, version=ver)  # type: ignore[call-arg]
+                else:
+                    raw = ask_fn(call, note, images=images) if images else ask_fn(call, note)
             except JobFailed as e:
                 if not e.retryable:
                     raise
                 skipped.append({**skip, "reason": e.reason})
                 break
-            answer = collapse_picks(raw)
-            problems = (
-                check_picks(answer, where, owner, taken)
-                if isinstance(answer, dict)
-                else [_p("$", "schema", "not a JSON object")]
-            )
+            if geo:
+                # the picks are code's: every geometry candidate, no person ref, marked so (answers file)
+                problems = (
+                    [_p("$", "schema", m) for m in validate_doc(raw, _shape6())]
+                    if isinstance(raw, dict)
+                    else [_p("$", "schema", "not a JSON object")]
+                )
+                answer = (
+                    {
+                        "picks": [
+                            {"candidate": cid, "ref": None, "via": "geometry"} for cid in where
+                        ],
+                        **raw,
+                    }
+                    if not problems
+                    else raw
+                )
+            else:
+                answer = collapse_picks(raw)
+                problems = (
+                    check_picks(answer, where, owner, taken)
+                    if isinstance(answer, dict)
+                    else [_p("$", "schema", "not a JSON object")]
+                )
             if not problems:
-                made = _entity(eid, entry, answer, where, pos)
+                made = _entity(
+                    eid, entry, answer, where, pos, list(where.values()) if geo else None
+                )
                 token, role = _token_label(sp), _role_label(sp)
                 if token is not None:  # the fallback stands even if no other label check would pass
                     made = {**made, "label": token}
@@ -459,9 +596,14 @@ def run(
                     if not bible_problems(entities + [trial], guarded, script, literals, cfg):
                         made = trial
                 problems = bible_problems(entities + [made], guarded, script, literals, cfg)
-                picked = [looks[pk["ref"]] for pk in answer["picks"] if pk["ref"] in looks]
+                picked = geo_picked or [
+                    looks[pk["ref"]] for pk in answer["picks"] if pk["ref"] in looks
+                ]
                 problems += copied(made, entities, picked)
-            record["answer"] = raw  # as the model gave it; the checks saw collapse_picks(raw)
+            # as the model gave it (the checks saw collapse_picks(raw)); a geometry answer carries code's picks
+            record["answer"] = (
+                answer if geo and isinstance(answer, dict) and "picks" in answer else raw
+            )
             record["attempts"].append(sorted({p["code"] for p in problems}))
             if not problems:
                 record["outcome"] = "accepted"
@@ -505,9 +647,13 @@ def _entity(
     answer: dict,
     where: dict[str, tuple[str, int]],
     pos: dict[str, int],
+    shots: list[tuple[str, int]] | None = None,
 ) -> dict:
+    """`shots` (geometry speakers) are the appearances as code found them; else the shots of the model's picks."""
     picked = sorted(
-        {where[p["candidate"]] for p in answer["picks"] if p["ref"] is not None},
+        set(shots)
+        if shots is not None
+        else {where[p["candidate"]] for p in answer["picks"] if p["ref"] is not None},
         key=lambda w: (pos[w[0]], w[1]),
     )
     by: dict[str, list[int]] = {}

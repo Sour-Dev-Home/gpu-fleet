@@ -121,3 +121,52 @@ def test_a_camera_after_the_last_heard_line_is_placed_after_that_line_ends():
 def test_the_default_height_is_used_for_an_unknown_resource_and_a_prop_is_short():
     assert evt.height_of(PERSON, 777) == evt.DEFAULT_HEIGHT
     assert evt.height_of(EXTRA, 777) == evt.PROP_HEIGHT
+
+
+# --- the speaker's box (bible-sf6) ---
+
+
+def box(e, t, resource, lines=LINES):
+    return evt.speaker_box(e, evt.frame_seconds(e, lines), t, resource)
+
+
+def test_a_centred_actors_box_is_centred_and_spans_root_to_head():
+    x0, y0, x1, y1 = box(two_shot_evt(), 1.0, 7)
+    assert (x0 + x1) / 2 == pytest.approx(0.5)
+    assert x1 - x0 > 0.05
+    # A (resource 7) has the default 170 height, 500 away, the camera 100 up: root at NDC y -0.549, head at +0.384
+    assert y0 == pytest.approx((1 - 0.384) / 2, abs=0.005)
+    assert y1 == pytest.approx((1 + 0.549) / 2, abs=0.01)
+    assert 0 <= x0 < x1 <= 1 and 0 <= y0 < y1 <= 1
+
+
+def test_the_box_follows_the_camera_active_at_that_time():
+    e = two_shot_evt()
+    assert box(e, 1.0, 8) is None  # B is off-screen in camera A
+    assert box(e, 4.0, 7) is None  # A is off-screen in camera B
+    x0, _, x1, _ = box(e, 4.0, 8)
+    assert (x0 + x1) / 2 == pytest.approx(0.5)
+
+
+def test_an_actor_off_screen_has_no_box():
+    assert box(two_shot_evt([cmd("MSD_", 0, A[0], place(1000, 0, 0))]), 1.0, 7) is None
+
+
+def test_a_hidden_actor_has_no_box():
+    assert box(two_shot_evt(), 1.0, 9) is None  # C is hidden by MRgs 2
+
+
+def test_an_actor_behind_the_camera_has_no_box():
+    assert box(two_shot_evt([cmd("MSD_", 0, A[0], place(0, 0, 900))]), 1.0, 7) is None
+
+
+def test_an_actor_only_possibly_in_frame_has_no_box():
+    e = two_shot_evt([cmd("MSD_", 0, A[0], place(300, 0, 0))])  # near the edge: "possible"
+    assert box(e, 1.0, 7) is None
+
+
+def test_no_box_before_the_first_camera_or_for_an_unplaced_or_unknown_actor():
+    e = two_shot_evt([cmd("CSD_", 600, data=CAM_A)])
+    assert box(e, -1.0, 7) is None
+    assert box(e, 1.0, 5) is None  # the prop was never placed
+    assert box(e, 1.0, 12345) is None

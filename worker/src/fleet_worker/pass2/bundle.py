@@ -28,9 +28,9 @@ CHARS_PER_TOKEN_FLOOR = (
 )
 
 
-# What one frame may cost in prompt tokens (ADR 0074). qwen3-vl: one token per 32x32 px, so 448x252 is ~115 (pass 1
-# measured ~900 for 1280x720); 400 is a ceiling in case the server enlarges a small image.
-IMAGE_TOKENS = 400
+# What one frame may cost in prompt tokens (ADR 0074). MEASURED on ch1 with qwen3-vl:8b-instruct at 448 px: 1 image =
+# 2865 prompt tokens, 4 = 7377, 12 = 19446, a slope of about 1500 per image (the server enlarges small images).
+IMAGE_TOKENS = 1500
 
 
 class ChapterError(Exception):

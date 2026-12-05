@@ -23,6 +23,7 @@ LIKELY, POSSIBLE = "likely", "possible"
 HEIGHTS: dict[int, int] = {1: 175, 11: 25, 81: 100, 80: 150}
 DEFAULT_HEIGHT = 170  # GUESS
 PROP_HEIGHT = 30  # GUESS: type 0x00040101 models are small
+WIDTH_RATIO = 0.3  # GUESS: an actor's width as a share of their height, for the crop
 SAMPLES = 10  # points from the root to the top: SAMPLES + 1
 EDGE = 0.85  # a median visible point further from the centre than this (of 1.0 at the edge) is "near an edge"
 MIN_INSIDE = 3  # fewer visible samples than this: only a head or a foot is in the frame
@@ -178,10 +179,11 @@ def _level(pose: dict, root: tuple[float, float, float], height: float) -> str |
     return LIKELY if len(inside) >= MIN_INSIDE and abs(centre[0]) <= EDGE else POSSIBLE
 
 
-def poses(e: Evt, seconds: Callable[[int], float]) -> list[tuple[float, dict[int, str]]]:
-    """Each enabled camera command (`CSD_` sets a camera, `CMD_` moves it: its end pose) as (seconds, {resource id:
-    level}). Actors are where the last enabled `MSD_` put them as of that frame; `MRgs` state 2 hides one."""
-    by_obj = {a.obj: a for a in e.actors}
+def _cameras(
+    e: Evt, seconds: Callable[[int], float]
+) -> list[tuple[float, dict, dict[int, tuple[float, float, float]], dict[int, bool]]]:
+    """Each enabled camera command (`CSD_` sets a camera, `CMD_` moves it: its end pose) as (seconds, pose, where,
+    hidden): actors are where the last enabled `MSD_` put them as of that frame; `MRgs` state 2 hides one."""
     ordered = sorted(
         enumerate(e.cmds), key=lambda ic: (ic[1].frame, ic[1].code not in ("MSD_", "MRgs"), ic[0])
     )
@@ -196,15 +198,74 @@ def poses(e: Evt, seconds: Callable[[int], float]) -> list[tuple[float, dict[int
         elif c.code in ("CSD_", "CMD_") and len(c.data) >= 0x24:
             v = _floats(c.data, 4, 8)
             pose = {"pos": v[0:3], "yaw": v[3], "pitch": v[4], "fov": v[6]}
-            seen: dict[int, str] = {}
-            for obj, a in by_obj.items():
-                if obj not in where or hidden.get(obj):
-                    continue
-                lvl = _level(pose, where[obj], height_of(a.kind, a.resource))
-                if lvl and (seen.get(a.resource) != LIKELY):
-                    seen[a.resource] = lvl
-            out.append((seconds(c.frame), seen))
+            out.append((seconds(c.frame), pose, dict(where), dict(hidden)))
     return out
+
+
+def poses(e: Evt, seconds: Callable[[int], float]) -> list[tuple[float, dict[int, str]]]:
+    """Each enabled camera command as (seconds, {resource id: level})."""
+    by_obj = {a.obj: a for a in e.actors}
+    out = []
+    for t, pose, where, hidden in _cameras(e, seconds):
+        seen: dict[int, str] = {}
+        for obj, a in by_obj.items():
+            if obj not in where or hidden.get(obj):
+                continue
+            lvl = _level(pose, where[obj], height_of(a.kind, a.resource))
+            if lvl and (seen.get(a.resource) != LIKELY):
+                seen[a.resource] = lvl
+        out.append((t, seen))
+    return out
+
+
+def speaker_box(
+    e: Evt, seconds: Callable[[int], float], t: float, resource: int
+) -> tuple[float, float, float, float] | None:
+    """Where an actor is on screen at event time `t` (seconds from the scene start, as `seconds` places frames):
+    (x0, y0, x1, y1), each 0..1 with y down, from the camera active then (the last enabled one at or before t) and
+    the actor's held position. The root-to-head samples are projected as `_level` does; the width is a guess
+    (WIDTH_RATIO of the height). None when the actor is hidden, behind the camera, not placed, or less than
+    `likely` (a box on a half-seen actor is a wrong crop). A walking actor is where the camera command found them."""
+    active = None
+    for cam in sorted(_cameras(e, seconds), key=lambda c: c[0]):
+        if cam[0] <= t:
+            active = cam
+    if active is None:
+        return None
+    _, pose, where, hidden = active
+    best = None
+    for a in e.actors:
+        if a.resource != resource or a.obj not in where or hidden.get(a.obj):
+            continue
+        root, height = where[a.obj], height_of(a.kind, a.resource)
+        if _level(pose, root, height) != LIKELY:
+            continue
+        yaw = math.radians(pose["yaw"])
+        side = (math.cos(yaw), 0.0, -math.sin(yaw))
+        half = WIDTH_RATIO * height / 2
+        pts = []
+        for k in range(SAMPLES + 1):
+            for sgn in (-1, 1):
+                q = _project(
+                    pose,
+                    (
+                        root[0] + sgn * half * side[0],
+                        root[1] + height * k / SAMPLES,
+                        root[2] + sgn * half * side[2],
+                    ),
+                )
+                if q:
+                    pts.append(q)
+        if pts:
+            xs, ys = [q[0] for q in pts], [q[1] for q in pts]
+            best = (
+                max(0.0, (min(xs) + 1) / 2),
+                max(0.0, (1 - max(ys)) / 2),
+                min(1.0, (max(xs) + 1) / 2),
+                min(1.0, (1 - min(ys)) / 2),
+            )
+            break
+    return best
 
 
 def shot_visibility(

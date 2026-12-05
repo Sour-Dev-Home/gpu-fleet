@@ -20,6 +20,9 @@ CONFIG_KEYS = (
 # (Task 1) measures the largest bundle; ADR 0068 records the final values.
 BIBLE_VERSION = "bible-sf5"  # sf4 (described_as, one pick per candidate) plus one frame per candidate (ADR 0074)
 TEXT_BIBLE_VERSION = "bible-sf4"  # what --no-frames runs: sf3 (ADR 0076: staging, glossary, look-alikes) plus described_as
+GEOMETRY_BIBLE_VERSION = (
+    "bible-sf6"  # a speaker the event data places in frame: the model only describes a crop
+)
 
 OPTIONS: dict[str, dict] = {
     "pass2-v2": {
@@ -98,10 +101,20 @@ OPTIONS: dict[str, dict] = {
         "num_predict": 1024,
         "use_mmap": False,
     },
+    # Up to 12 crops of at most 448 px at the MEASURED ~1500 tokens each (ADR 0074: 12 images = 19446 prompt tokens)
+    # plus a short text (no candidates, no people) and the answer: the same 24576 as sf5.
+    "bible-sf6": {
+        "temperature": 0,
+        "seed": 0,
+        "num_ctx": 24576,
+        "num_predict": 1024,
+        "use_mmap": False,
+    },
 }
 
-# versions whose prompt reads one image per candidate (needs a vision model and the source video)
-FRAME_VERSIONS = frozenset({"bible-sf5"})
+# versions whose prompt reads images (needs a vision model and the source video): sf5 one frame per candidate, sf6 one
+# crop of the speaker per geometry candidate
+FRAME_VERSIONS = frozenset({"bible-sf5", "bible-sf6"})
 
 
 def _check(doc, where: str, partial: bool) -> dict:

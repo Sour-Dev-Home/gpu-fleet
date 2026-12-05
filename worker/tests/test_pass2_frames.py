@@ -291,7 +291,8 @@ def test_sf5_is_the_bible_version_with_its_own_prompt_schema_and_options():
         "use_mmap": False,
     }
     # ~12 images at the estimate's per-image cost, plus the sf4 text budget (about 7.6k for 12 shots), plus the answer
-    assert o["num_ctx"] >= 12 * bundle.IMAGE_TOKENS + 7600 + o["num_predict"]
+    # measured on ch1 (qwen3-vl:8b-instruct): 12 images = 19446 prompt tokens in all, so 24576 holds them
+    assert o["num_ctx"] >= 19446 + o["num_predict"]
     assert config.OPTIONS["bible-sf4"]["num_ctx"] == 16384  # sf4 stays as it ran
 
 
@@ -385,3 +386,70 @@ def test_no_frames_runs_the_text_only_sf4_without_a_video_or_a_vision_model(
         (tmp_path / "data" / "ch1" / "bible.answers.json").read_text(encoding="utf-8")
     )
     assert answers["prompt_version"] == "bible-sf4"
+
+
+# --- crops around a speaker's box (bible-sf6) ---
+
+
+def test_the_crop_is_the_box_plus_30_percent_of_its_size_on_each_side():
+    x0, y0, x1, y1 = frames.crop_rect((0.4, 0.3, 0.6, 0.7))
+    assert (x0, y0, x1, y1) == pytest.approx((0.34, 0.18, 0.66, 0.82))
+
+
+def test_a_crop_at_the_frame_edge_is_shifted_inside_not_shrunk():
+    x0, y0, x1, y1 = frames.crop_rect((0.0, 0.3, 0.1, 0.7))
+    assert x0 == 0.0 and x1 - x0 == pytest.approx(
+        0.1 * 1.6
+    )  # the margin is not cut off the box's side
+    assert (y0, y1) == pytest.approx((0.18, 0.82))
+    x0, _, x1, _ = frames.crop_rect((0.9, 0.3, 1.0, 0.7))
+    assert x1 == 1.0 and x1 - x0 == pytest.approx(0.1 * 1.6)
+
+
+def test_a_small_box_gets_at_least_20_percent_of_the_frame_height_in_both_directions():
+    x0, y0, x1, y1 = frames.crop_rect((0.5, 0.5, 0.51, 0.52))
+    assert y1 - y0 == pytest.approx(0.2)
+    assert (x1 - x0) * 16 / 9 == pytest.approx(0.2)  # the same in pixels: a square
+    assert ((x0 + x1) / 2, (y0 + y1) / 2) == pytest.approx((0.505, 0.51))
+
+
+def test_a_small_box_in_a_corner_keeps_the_minimum_size_inside_the_frame():
+    x0, y0, x1, y1 = frames.crop_rect((0.995, 0.99, 1.0, 1.0))
+    assert (x1, y1) == (1.0, 1.0) and y1 - y0 == pytest.approx(0.2)
+    assert x0 == pytest.approx(1 - 0.2 * 9 / 16)
+
+
+def test_a_box_larger_than_the_frame_is_the_whole_frame():
+    assert frames.crop_rect((0.0, 0.0, 1.0, 1.0)) == (0.0, 0.0, 1.0, 1.0)
+
+
+def test_a_crop_grab_cuts_the_rectangle_then_scales_to_448(tmp_path):
+    calls = []
+
+    def fake(argv, **_k):
+        calls.append(argv)
+        Path(argv[-1]).write_bytes(b"\xff\xd8c")
+
+    frames.grab(Path("v.mp4"), 5.0, tmp_path / "a.jpg", run=fake, rect=(0.25, 0.1, 0.75, 0.9))
+    vf = calls[0][calls[0].index("-vf") + 1]
+    assert vf.index("crop=") < vf.index("scale=") and "448" in vf
+    assert "iw*0.5" in vf and "ih*0.8" in vf and "iw*0.25" in vf and "ih*0.1" in vf
+
+
+@needs_ffmpeg
+def test_a_real_crop_is_at_most_448_on_the_long_side_with_the_rectangles_proportions(tmp_path):
+    src = tmp_path / "s.mp4"
+    subprocess.run(
+        ["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=size=1280x720:rate=10:duration=3",
+         "-c:v", "mpeg4", "-pix_fmt", "yuv420p", str(src)],
+        check=True, capture_output=True, timeout=120,
+    )  # fmt: skip
+    w, h = jpeg_size(frames.grab(src, 1.0, tmp_path / "c.jpg", rect=(0.25, 0.1, 0.75, 0.9)))
+    assert max(w, h) == 448 and w / h == pytest.approx((0.5 * 1280) / (0.8 * 720), abs=0.02)
+    w, h = jpeg_size(frames.grab(src, 1.0, tmp_path / "d.jpg", rect=(0.0, 0.0, 0.1, 0.1)))
+    assert max(w, h) <= 448 and max(w, h) == 128  # a small crop is never scaled up
+
+
+def test_an_image_is_counted_at_the_measured_1500_tokens():
+    # the real sf5 run on ch1: 1 image 2865 prompt tokens, 4 images 7377, 12 images 19446: (19446 - 2865) / 11 = 1507
+    assert bundle.IMAGE_TOKENS == 1500
