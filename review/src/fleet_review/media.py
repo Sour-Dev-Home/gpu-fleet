@@ -109,9 +109,22 @@ class Media:
         s, e = self._span(span)
         return s <= snap(start) and end <= e + 0.001 and self.proxy_path(sha, span).exists()
 
+    def _encode_key(self, sha: str, start: float, end: float) -> str:
+        # v3: 540p (the review screen never shows more), crf 26; a keyframe every 30 frames
+        # (0.5 s at 60 fps) so one-frame steps seek quickly.
+        return f"preview-v3-enc|{sha}|{start:.3f}|{end:.3f}"
+
+    def _from_proxy(self, sha: str, span: Span | None, start: float, end: float) -> bool:
+        """Cut this window from the proxy? Not once it has been encoded: one window keeps one file, because
+        the browser fetches a video in byte ranges and ranges from two different cuts fail to decode."""
+        return (
+            self.proxy_covers(sha, span, start, end)
+            and not self._path(self._encode_key(sha, start, end), ".mp4").exists()
+        )
+
     def window_start(self, sha: str, span: Span | None, start: float, end: float) -> float:
         """Where a preview of this window really starts: snapped down when it is cut from the proxy."""
-        return snap(start) if self.proxy_covers(sha, span, start, end) else start
+        return snap(start) if self._from_proxy(sha, span, start, end) else start
 
     def build_proxy(self, source: Path, sha: str, span: Span) -> Path:
         """The chapter's 540p proxy. One build per proxy at a time; a second caller waits, then finds the file."""
@@ -198,7 +211,7 @@ class Media:
         """The cut file and the source time its t=0 is: decided once, so the two always agree."""
         if not (0 <= start < end and end - start <= MAX_PREVIEW_SECONDS):
             raise ValueError(f"bad preview window {start}-{end}")
-        if self.proxy_covers(source_sha, span, start, end):
+        if self._from_proxy(source_sha, span, start, end):
             # A stream copy from the chapter's proxy: no encode. The start is on the keyframe grid, so the
             # copy begins exactly there (its t=0 is the snapped start; the page is told the same value).
             s = snap(start)
@@ -232,9 +245,7 @@ class Media:
             )
             return out, s
         out = self._cached(
-            # v3: 540p (the review screen never shows more), crf 26; a keyframe every 30 frames
-            # (0.5 s at 60 fps) so one-frame steps seek quickly.
-            f"preview-v3-enc|{source_sha}|{start:.3f}|{end:.3f}",
+            self._encode_key(source_sha, start, end),
             ".mp4",
             [
                 "ffmpeg",
