@@ -886,3 +886,12 @@ The rolling bible took tens of minutes and split or lumped people. Cost: $0, all
 - **Game-wide check:** all 783 event files parse with one layout. In 728 events with lines in the full script table
   (29,752 lines, 1,096 scenes), 90% of speakers are actors in their own event, and every speaker is in 544. Only 36
   scenes are movies. So code-located speakers can cover most of the game's dialogue, not just ch1.
+
+## Review CI: one preview URL, two files (2026-12-05)
+review-js failed on every PR into feat/pass2-v2 with "?at=140 opens the video at 140 s: error 2". The media diagnostics
+added in #140 showed why: one preview URL answered 8,128,746 bytes, then 8,129,268. The first request was encoded
+from the source because the chapter proxy (ADR 0056) was still building in the background; a later range request
+came after the proxy was done and got a stream copy cut from it. The browser joined bytes from two cuts and the
+decoder failed (`FFmpegDemuxer: data source error`). Fast local runs finished the proxy first, so they never saw it.
+Fix: a window that has been encoded keeps that file (and its start time); the proxy serves only windows not cut yet.
+Lesson: a URL fetched in byte ranges must name immutable bytes. Changing what a URL serves needs a new URL.
