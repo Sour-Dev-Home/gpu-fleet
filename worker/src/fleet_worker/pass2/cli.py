@@ -152,7 +152,7 @@ def _spike_bible(a) -> int:
             "speakers": sorted(doc["speakers"]),
         }
         try:
-            answer, rec = _answer(client, a.model, "bible-v1", payload, a.limit)
+            answer, rec = _answer(client, a.model, config.BIBLE_VERSION, payload, a.limit)
         except JobFailed as e:  # one scene's timeout or model error must not lose the rest
             print(f"{doc['scene']}: skipped, {e.reason}")
             continue
@@ -322,7 +322,7 @@ def _bible(a) -> int:
         return 1
 
     def ask(payload: dict, note: str) -> dict:
-        reply = llm.ask(client, a.model, "bible-v1", payload, note=note)
+        reply = llm.ask(client, a.model, config.BIBLE_VERSION, payload, note=note)
         try:
             return json.loads(reply.text)
         except ValueError:

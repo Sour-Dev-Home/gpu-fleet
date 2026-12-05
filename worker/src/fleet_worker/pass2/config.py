@@ -18,6 +18,8 @@ CONFIG_KEYS = (
 # Model options per prompt version: num_ctx and use_mmap=false are the project rule (CLAUDE.md); seed and
 # temperature make a run repeatable; num_predict bounds a runaway answer. num_ctx is provisional until the spike
 # (Task 1) measures the largest bundle; ADR 0068 records the final values.
+BIBLE_VERSION = "bible-v2"  # the bible prompt and schema; v2 states the caps (v1 overshot them)
+
 OPTIONS: dict[str, dict] = {
     "pass2-v2": {
         "temperature": 0,
@@ -26,7 +28,14 @@ OPTIONS: dict[str, dict] = {
         "num_predict": 4096,
         "use_mmap": False,
     },
-    "bible-v1": {
+    "bible-v1": {  # history; kept so old runs stay explainable
+        "temperature": 0,
+        "seed": 0,
+        "num_ctx": 8192,
+        "num_predict": 2048,
+        "use_mmap": False,
+    },
+    "bible-v2": {
         "temperature": 0,
         "seed": 0,
         "num_ctx": 8192,

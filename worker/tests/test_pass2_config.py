@@ -20,6 +20,22 @@ def test_defaults_hold_every_key_and_the_spec_caps():
     assert (cfg["bible_label_cap"], cfg["bible_full_cap"]) == (40, 200)
 
 
+def test_the_bible_prompt_states_the_character_caps_the_config_enforces():
+    import re
+
+    from fleet_worker.packaged import load_prompt, load_schema
+
+    assert config.BIBLE_VERSION == "bible-v2"
+    cfg = config.defaults()
+    nums = [
+        int(n) for n in re.findall(r"under (\d+) characters", load_prompt(config.BIBLE_VERSION))
+    ]
+    assert nums == [cfg["bible_label_cap"], cfg["bible_full_cap"]]
+    props = load_schema(config.BIBLE_VERSION)["properties"]["new"]["items"]["properties"]
+    assert (props["label"]["maxLength"], props["full"]["maxLength"]) == tuple(nums)
+    assert config.BIBLE_VERSION in config.OPTIONS
+
+
 def test_the_data_folders_file_overrides_only_its_keys(tmp_path):
     (tmp_path / "review").mkdir()
     (tmp_path / "review" / "pass2-config.json").write_text('{"snap_t": 1.5}', encoding="utf-8")

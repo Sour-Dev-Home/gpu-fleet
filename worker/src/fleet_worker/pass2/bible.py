@@ -59,6 +59,7 @@ def merge_answer(
     """The bible after one scene's answer. speakers: the call's speaker ids (spk-NN) -> names.json speaker. Raises
     BibleError: every ref exists and is used at most once, every matched entity exists, a speaker is one of the
     call's ids or null, and the answer names no id of its own (the schema has no id field)."""
+    # bible-v1 schema on purpose: shape only; the code checks the caps from config, with messages that teach.
     problems = [_p("$", "schema", m) for m in validate_doc(answer, load_schema("bible-v1"))]
     if problems:
         raise BibleError(problems)
