@@ -54,14 +54,24 @@ def _appear(e: dict, scene: str, shots: set[int]) -> None:
     e["appearances"].append({"scene": scene, "shots": sorted(shots)})
 
 
+def _shape_schema() -> dict:
+    """The current bible schema without the label/full caps: Ollama's format enforces them while generating, and
+    bible_problems reports them with a message that teaches, which a schema error would not."""
+    s = copy.deepcopy(load_schema(BIBLE_VERSION))
+    for key in ("label", "full"):
+        s["properties"]["new"]["items"]["properties"][key].pop("maxLength", None)
+    return s
+
+
 def merge_answer(
     so_far: list[dict], scene: str, refs: dict[str, int], answer: dict, speakers: dict[str, str]
 ) -> list[dict]:
-    """The bible after one scene's answer. speakers: the call's speaker ids (spk-NN) -> names.json speaker. Raises
-    BibleError: every ref exists and is used at most once, every matched entity exists, a speaker is one of the
-    call's ids or null, and the answer names no id of its own (the schema has no id field)."""
-    # bible-v1 schema on purpose: shape only; the code checks the caps from config, with messages that teach.
-    problems = [_p("$", "schema", m) for m in validate_doc(answer, load_schema("bible-v1"))]
+    """The bible after one scene's answer (bible-v3: matches grouped per entity). speakers: the call's speaker ids
+    (spk-NN) -> names.json speaker. Raises BibleError: every ref exists and is used at most once, every person ref
+    is used (ref-missing names them; settings may be left out), every matched entity exists, a speaker is one of
+    the call's ids or null, and the answer names no id of its own (the schema has no id field)."""
+    # Shape only: the code checks the caps from config, with messages that teach.
+    problems = [_p("$", "schema", m) for m in validate_doc(answer, _shape_schema())]
     if problems:
         raise BibleError(problems)
     ids = {e["id"] for e in so_far}
@@ -75,7 +85,8 @@ def merge_answer(
         used.add(ref)
 
     for i, m in enumerate(answer["matches"]):
-        take(m["ref"], f"$.matches[{i}].ref")
+        for j, r in enumerate(m["refs"]):
+            take(r, f"$.matches[{i}].refs[{j}]")
         if m["entity"] not in ids:
             problems.append(_p(f"$.matches[{i}].entity", "entity", "no such entity in the bible"))
     for i, n in enumerate(answer["new"]):
@@ -85,12 +96,19 @@ def merge_answer(
             problems.append(
                 _p(f"$.new[{i}].speaker", "speaker", "not one of the allowed speaker ids")
             )
+    missing = [r for r in refs if not r.endswith(":place") and r not in used]
+    if missing:
+        shown = ", ".join(missing[:40]) + (
+            f" and {len(missing) - 40} more" if len(missing) > 40 else ""
+        )
+        problems.append(_p("$", "ref-missing", f"{len(missing)} person refs not used, every one must be "
+                           f"matched or in a new entity: {shown}"))  # fmt: skip
     if problems:
         raise BibleError(problems)
     out = copy.deepcopy(so_far)
     by_id = {e["id"]: e for e in out}
     for m in answer["matches"]:
-        _appear(by_id[m["entity"]], scene, {refs[m["ref"]]})
+        _appear(by_id[m["entity"]], scene, {refs[r] for r in m["refs"]})
     first_shot = [(min(refs[r] for r in n["refs"]), i) for i, n in enumerate(answer["new"])]
     for _, i in sorted(first_shot):
         n = answer["new"][i]

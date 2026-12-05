@@ -48,7 +48,7 @@ _NEW = {
     "matches": [],
     "new": [
         {
-            "refs": ["2:1"],
+            "refs": ["1:1", "2:1", "3:1", "4:1", "5:1"],  # every person ref (bible-v3)
             "kind": "character",
             "label": "the courier",
             "full": "A courier in a red scarf.",
@@ -221,7 +221,7 @@ def test_a_scene_that_fits_the_budget_calls_the_model(tmp_path):
 
 def test_the_bible_context_fits_the_longest_chapter_1_scene(tmp_path):
     # ch1-s007 needs ~15,500 prompt tokens plus num_predict
-    o = config.OPTIONS["bible-v2"]
+    o = config.OPTIONS[config.BIBLE_VERSION]
     assert o["num_ctx"] == 24576 and o["num_ctx"] - o["num_predict"] > 15500
     assert config.OPTIONS["bible-v1"]["num_ctx"] == 8192
 

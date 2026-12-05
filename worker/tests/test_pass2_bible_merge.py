@@ -67,25 +67,41 @@ def test_a_match_adds_an_appearance_and_keeps_the_entity():
         so_far,
         "e01_010",
         bible.refs_of(SHOTS),
-        {"matches": [{"ref": "5:1", "entity": "char-01"}], "new": []},
+        {"matches": [{"entity": "char-01", "refs": ["4:1", "5:1", "4:2"]}], "new": []},
         {},
     )
     assert got[0]["appearances"] == [
         {"scene": "e01_005", "shots": [2]},
-        {"scene": "e01_010", "shots": [5]},
+        {"scene": "e01_010", "shots": [4, 5]},
     ]
+
+
+def test_a_person_ref_left_out_is_refused_and_named_but_a_setting_may_be_left_out():
+    so_far = [{"id": "char-01", "kind": "character", "label": "l", "full": "f", "speaker": None,
+               "first": {"scene": "e01_005", "shot": 2}, "appearances": []}]  # fmt: skip
+    with pytest.raises(bible.BibleError) as e:
+        bible.merge_answer(so_far, "e01_010", bible.refs_of(SHOTS),
+                           {"matches": [{"entity": "char-01", "refs": ["4:1"]}], "new": []}, {})  # fmt: skip
+    (p,) = [p for p in e.value.problems if p["code"] == "ref-missing"]
+    assert "4:2" in p["message"] and "5:1" in p["message"] and "place" not in p["message"]
+
+
+def test_an_empty_answer_for_a_scene_with_people_is_refused():
+    with pytest.raises(bible.BibleError) as e:
+        bible.merge_answer([], "e01_010", bible.refs_of(SHOTS), {"matches": [], "new": []}, {})
+    assert "ref-missing" in {p["code"] for p in e.value.problems}
 
 
 @pytest.mark.parametrize(
     "answer, code",
     [
-        ({"matches": [{"ref": "9:1", "entity": "char-01"}], "new": []}, "ref"),
-        ({"matches": [{"ref": "4:1", "entity": "char-07"}], "new": []}, "entity"),
+        ({"matches": [{"entity": "char-01", "refs": ["9:1"]}], "new": []}, "ref"),
+        ({"matches": [{"entity": "char-07", "refs": ["4:1"]}], "new": []}, "entity"),
         (
             {
                 "matches": [
-                    {"ref": "4:1", "entity": "char-01"},
-                    {"ref": "4:1", "entity": "char-01"},
+                    {"entity": "char-01", "refs": ["4:1"]},
+                    {"entity": "char-01", "refs": ["4:1"]},
                 ],
                 "new": [],
             },

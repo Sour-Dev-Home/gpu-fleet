@@ -18,7 +18,9 @@ CONFIG_KEYS = (
 # Model options per prompt version: num_ctx and use_mmap=false are the project rule (CLAUDE.md); seed and
 # temperature make a run repeatable; num_predict bounds a runaway answer. num_ctx is provisional until the spike
 # (Task 1) measures the largest bundle; ADR 0068 records the final values.
-BIBLE_VERSION = "bible-v2"  # the bible prompt and schema; v2 states the caps (v1 overshot them)
+BIBLE_VERSION = (
+    "bible-v3"  # the bible prompt and schema; v3 groups matches and requires every person ref
+)
 
 OPTIONS: dict[str, dict] = {
     "pass2-v2": {
@@ -42,6 +44,15 @@ OPTIONS: dict[str, dict] = {
         "seed": 0,
         "num_ctx": 24576,
         "num_predict": 2048,
+        "use_mmap": False,
+    },
+    # v3 must name every person ref: ch1-s007's 112 refs, grouped, need ~1,500 answer tokens plus the new
+    # entities; 4096 leaves room (24576 - 4096 = 20,480 for the ~15,500-token prompt).
+    "bible-v3": {
+        "temperature": 0,
+        "seed": 0,
+        "num_ctx": 24576,
+        "num_predict": 4096,
         "use_mmap": False,
     },
 }
