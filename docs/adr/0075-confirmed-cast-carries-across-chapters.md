@@ -1,6 +1,6 @@
 # 0075. A confirmed speaker carries into later chapters' bibles
 
-**Status:** Proposed
+**Status:** Accepted (the maintainer, 2026-12-05); built when a second chapter's bible runs.
 **Date:** 2026-12-04
 **Builds on:** [0072](0072-speaker-first-story-bible.md) (with its "others" amendment).
 

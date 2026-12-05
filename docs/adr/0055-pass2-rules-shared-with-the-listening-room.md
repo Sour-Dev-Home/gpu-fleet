@@ -1,6 +1,6 @@
 # 0055. Pass 2's rules live in fleet-review first, pinned by shared golden cases; the room's open readings of the spec
 
-**Status:** Proposed
+**Status:** Accepted (the maintainer, 2026-12-05)
 **Date:** 2026-12-03
 **Builds on:** [0053](0053-pass2-scene-summary-and-line-descriptions.md), [0054](0054-listening-room.md).
 Plan: `docs/superpowers/plans/2026-12-03-listening-room.md`.

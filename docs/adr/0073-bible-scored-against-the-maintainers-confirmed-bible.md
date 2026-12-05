@@ -1,6 +1,6 @@
 # 0073. Bible changes are scored against the maintainer's confirmed bible
 
-**Status:** Proposed
+**Status:** Accepted (the maintainer, 2026-12-05). ch1's gold is the sf6 run's confirmed `bible.json` with its own draft, kept apart from the chapter's working draft.
 **Date:** 2026-12-04
 **Builds on:** [0072](0072-speaker-first-story-bible.md). First of the bible-accuracy set (0073-0079); the order is in
 the spec `docs/superpowers/specs/2026-12-04-speaker-first-bible-design.md`, section 9.
