@@ -3,6 +3,7 @@ job-type neutral, a GET URL only for a done job. The bucket is test_presigned's 
 the real signature is checked once with test_s3's offline boto3 client."""
 
 import json
+from datetime import UTC, datetime
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -95,13 +96,88 @@ def test_each_item_gets_a_put_url_for_its_own_input_key_in_order(db_url, bucket)
     ]
     assert got[0]["headers"] == {"x-amz-checksum-sha256": s3.b64_digest(asked[0]["sha256"])}
     assert bucket.targets == [(f"inputs/footage/{i['sha256']}", i["sha256"], 1234) for i in asked]
-    assert bucket.heads == []  # signing is local: no S3 request
+    assert bucket.heads == [f"inputs/footage/{i['sha256']}" for i in asked]  # one HEAD per item
 
 
 def test_open_inputs_go_under_the_open_prefix(db_url, bucket):
     r = as_(make(db_url, bucket)).post(UPLOAD, json={"data_class": "open", "items": items(1)})
     assert r.status_code == 200
     assert bucket.targets[0][0] == f"inputs/open/{items(1)[0]['sha256']}"
+
+
+# --- footage refresh (ADR 0069, decision A): the 14-day expiry restarts only by delete + re-upload ---
+
+DAY = 86400
+
+
+def stored(bucket, data_class: str, age_days: float, sha: str = A) -> str:
+    key = f"inputs/{data_class}/{sha}"
+    bucket.objects[key] = s3.ObjectInfo(
+        10, None, last_modified=datetime.fromtimestamp(NOW - age_days * DAY, UTC)
+    )
+    return key
+
+
+def ask(db_url, bucket, data_class="footage", n=1):
+    body = {"data_class": data_class, "items": [{"sha256": A, "size": 10}][:n]}
+    return as_(make(db_url, bucket)).post(UPLOAD, json=body)
+
+
+def test_a_footage_input_written_under_seven_days_ago_is_present_and_not_signed(db_url, bucket):
+    stored(bucket, "footage", 6.9)
+    r = ask(db_url, bucket)
+    assert r.status_code == 200
+    assert r.json()["items"] == [{"sha256": A, "present": True}]
+    assert bucket.targets == [] and bucket.deleted == []
+
+
+def test_a_footage_input_seven_days_old_is_deleted_then_signed(db_url, bucket):
+    key = stored(bucket, "footage", 7)
+    r = ask(db_url, bucket)
+    assert r.status_code == 200
+    (item,) = r.json()["items"]
+    assert item["url"] == f"https://fake.s3/put/{key}" and "present" not in item
+    assert bucket.deleted == [key]
+    assert [t[0] for t in bucket.targets] == [key]
+
+
+def test_an_absent_footage_input_is_signed_without_a_delete(db_url, bucket):
+    r = ask(db_url, bucket)
+    assert "url" in r.json()["items"][0]
+    assert bucket.deleted == []
+
+
+def test_a_mix_of_fresh_stale_and_absent_keeps_the_order(db_url, bucket):
+    shas = [f"{i:064x}" for i in range(3)]
+    stored(bucket, "footage", 1, shas[0])
+    stored(bucket, "footage", 10, shas[1])
+    body = {"data_class": "footage", "items": [{"sha256": s, "size": 10} for s in shas]}
+    got = as_(make(db_url, bucket)).post(UPLOAD, json=body).json()["items"]
+    assert [i["sha256"] for i in got] == shas
+    assert ["url" in i for i in got] == [False, True, True]
+    assert bucket.deleted == [f"inputs/footage/{shas[1]}"]
+
+
+def test_open_inputs_are_never_headed_or_deleted(db_url, bucket):
+    stored(bucket, "open", 100)
+    r = ask(db_url, bucket, "open")
+    assert "url" in r.json()["items"][0]  # signed as before; a 412 on the PUT means already there
+    assert bucket.heads == [] and bucket.deleted == []
+
+
+def test_a_failed_head_is_503_and_signs_nothing(db_url, bucket):
+    bucket.unavailable = True
+    r = ask(db_url, bucket)
+    assert r.status_code == 503 and r.json()["code"] == "storage_unavailable"
+    assert bucket.targets == []
+
+
+def test_a_failed_delete_is_503_and_signs_nothing(db_url, bucket):
+    stored(bucket, "footage", 10)
+    bucket.delete_down = True
+    r = ask(db_url, bucket)
+    assert r.status_code == 503 and r.json()["code"] == "storage_unavailable"
+    assert bucket.targets == []
 
 
 def test_a_hundred_items_at_the_largest_size_fit_the_body_limit(db_url, bucket):
@@ -163,11 +239,12 @@ def test_a_body_that_is_not_the_shape_is_422(db_url, bucket, body):
 
 def test_the_put_url_is_signed_for_length_checksum_and_if_none_match(db_url):
     real = s3.ResultBucket(make_client(), BUCKET)
-    body = {"data_class": "footage", "items": [{"sha256": A, "size": 1234}]}
+    # `open`: signing is local, so no S3 request (a footage item is HEADed first, which a fake key cannot do)
+    body = {"data_class": "open", "items": [{"sha256": A, "size": 1234}]}
     item = as_(make(db_url, real)).post(UPLOAD, json=body).json()["items"][0]
     url = urlsplit(item["url"])
     q = parse_qs(url.query)
-    assert url.path.endswith(f"/inputs/footage/{A}")
+    assert url.path.endswith(f"/inputs/open/{A}")
     signed = set(q["X-Amz-SignedHeaders"][0].split(";"))
     assert {"content-length", "x-amz-checksum-sha256", "if-none-match"} <= signed
     assert q["X-Amz-Expires"] == ["300"]

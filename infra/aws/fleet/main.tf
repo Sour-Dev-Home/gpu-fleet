@@ -16,7 +16,9 @@ module "results" {
   expire_prefix_days = { "inputs/footage/" = 14 }
 
   # Q94: only the broker's role and the maintainer's admin role touch objects (see the module). The probe script
-  # and `aws s3` on this bucket must run as the admin role, or they get 403.
+  # and `aws s3` on this bucket must run as the admin role, or they get 403. Since ADR 0069 every write must also be
+  # conditional (If-None-Match: *) and STANDARD class, for every principal; so a re-upload of an expiring footage
+  # input first deletes the old object (the broker does, app.py input_upload_urls) to restart the 14-day clock.
   data_allowed_principal_arns = [aws_iam_role.broker.arn, var.admin_principal_arn]
 
   # ADR 0069: unversioned bucket, so refuse unconditional and non-STANDARD writes for everyone.

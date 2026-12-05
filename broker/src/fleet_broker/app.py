@@ -34,7 +34,7 @@ from . import jsonlog, s3, telemetry
 from .auth import bearer_matches
 from .bodylimit import BodyLimit
 from .claimability import Claimability
-from .limits import MAX_FOOTAGE_BYTES, MAX_TRANSFER_ITEMS
+from .limits import FOOTAGE_REFRESH_DAYS, MAX_FOOTAGE_BYTES, MAX_TRANSFER_ITEMS
 from .oidc import OidcVerifier
 from .ratelimit import PerTokenBuckets, TokenBucket, retry_after
 from .registry import (
@@ -579,8 +579,12 @@ def create_app(
     @app.post("/inputs/upload-urls", dependencies=admin)
     def input_upload_urls(body: UploadUrlsIn):
         """Admin only (ADR 0069): a PUT URL per input at inputs/<data class>/<sha256>, signed for its exact
-        size, SHA-256 and If-None-Match, valid PUT_SECONDS. Job-type neutral. Signing is local: no S3 request.
-        An input is keyed by its own hash, so no URL can replace another input."""
+        size, SHA-256 and If-None-Match, valid PUT_SECONDS. Job-type neutral. An input is keyed by its own
+        hash, so no URL can replace another input. A `footage` input expires 14 days after its write, and a
+        conditional PUT keeps an old object's clock, so per footage item the broker HEADs the key: written under
+        FOOTAGE_REFRESH_DAYS ago -> {"sha256", "present": true} (no URL, the client skips the upload); older ->
+        deleted, then signed (the new PUT restarts the clock); absent -> signed. `open` inputs never expire:
+        always signed (a 412 on the PUT means already there). A HEAD or delete failure is a 503."""
         if bucket is None:
             return _no_presign()
         if body.data_class not in SIGNABLE:
@@ -597,6 +601,14 @@ def create_app(
         out = []
         for item in body.items:
             key = s3.input_key(body.data_class, item.sha256)
+            if body.data_class == "footage":
+                info = bucket.head(key)
+                if info is not None:
+                    written = info.last_modified.timestamp() if info.last_modified else 0.0
+                    if clock() - written < FOOTAGE_REFRESH_DAYS * 86400:
+                        out.append({"sha256": item.sha256, "present": True})
+                        continue
+                    bucket.delete(key)
             target = bucket.put_target(key, item.sha256, item.size)
             out.append({"sha256": item.sha256, "url": target.url, "headers": target.headers})
         return {"items": out}

@@ -25,6 +25,7 @@ refusing the bytes at upload: a bad object is stored, then refused, and ignored)
 import argparse
 import hashlib
 import os
+import re
 import sys
 import uuid
 
@@ -39,9 +40,25 @@ QUESTIONS = {
 }
 
 
-def verdicts(statuses: dict[str, int]) -> tuple[int, list[str]]:
-    """(exit code, report lines) from the HTTP status each probe got. A 2xx means S3 accepted the
-    bytes; anything else means it refused them."""
+POLICY = (
+    "no_if_none_match",
+    "glacier",
+)  # refused by the bucket policy: S3 answers 403 AccessDenied
+
+
+def error_code(body: str) -> str:
+    """The <Code> of an S3 XML error body, or "" if there is none."""
+    m = re.search(r"<Code>([^<]*)</Code>", body)
+    return m.group(1) if m else ""
+
+
+def verdicts(
+    statuses: dict[str, int], codes: dict[str, str] | None = None
+) -> tuple[int, list[str]]:
+    """(exit code, report lines) from the HTTP status (and S3 error code) each probe got. A 2xx means S3
+    accepted the bytes. For the bucket-policy questions "refused" also needs the error code AccessDenied:
+    any other 4xx (a broken signature, a typo in the probe) says nothing about the policy."""
+    codes = codes or {}
     if not 200 <= statuses["control"] < 300:
         return 2, [
             f"CONTROL FAILED: a correct upload got HTTP {statuses['control']}; fix this first"
@@ -50,8 +67,11 @@ def verdicts(statuses: dict[str, int]) -> tuple[int, list[str]]:
     for name, text in QUESTIONS.items():
         status = statuses[name]
         enforced = not 200 <= status < 300
+        if name in POLICY:
+            enforced = enforced and codes.get(name) == "AccessDenied"
         code = code or (0 if enforced else 1)
-        lines.append(f"{'ENFORCED    ' if enforced else 'NOT ENFORCED'}  {text} (HTTP {status})")
+        shown = f"HTTP {status}" + (f" {codes[name]}" if codes.get(name) else "")
+        lines.append(f"{'ENFORCED    ' if enforced else 'NOT ENFORCED'}  {text} ({shown})")
     return code, lines
 
 
@@ -71,29 +91,35 @@ def main(argv: list[str] | None = None) -> int:
     body = b"probe body, 0123456789"
     keys = {name: f"{prefix}/{name}" for name in ("control", *QUESTIONS)}
 
-    def put(key: str, data: bytes, signed_for: bytes) -> int:
-        target = bucket.put_target(
-            key, hashlib.sha256(signed_for).hexdigest(), len(signed_for), expires=60
-        )
-        return httpx.put(target.url, content=data, headers=target.headers, timeout=30).status_code
+    statuses: dict[str, int] = {}
+    codes: dict[str, str] = {}
 
-    def put_unsigned(key: str, extra: dict, headers: dict) -> int:
+    def record(name: str, r) -> None:
+        statuses[name] = r.status_code
+        codes[name] = error_code(r.text)
+
+    def put(name: str, data: bytes, signed_for: bytes, key: str | None = None) -> None:
+        target = bucket.put_target(
+            key or keys[name], hashlib.sha256(signed_for).hexdigest(), len(signed_for), expires=60
+        )
+        record(name, httpx.put(target.url, content=data, headers=target.headers, timeout=30))
+
+    def put_unsigned(name: str, extra: dict, headers: dict) -> None:
         """A PUT whose URL the caller signs WITHOUT If-None-Match (what a broker bug would produce)."""
         url = client.generate_presigned_url(
-            "put_object", Params={"Bucket": args.bucket, "Key": key, **extra}, ExpiresIn=60
+            "put_object", Params={"Bucket": args.bucket, "Key": keys[name], **extra}, ExpiresIn=60
         )
-        return httpx.put(url, content=body, headers=headers, timeout=30).status_code
+        record(name, httpx.put(url, content=body, headers=headers, timeout=30))
 
-    statuses: dict[str, int] = {}
     try:
-        statuses["control"] = put(keys["control"], body, body)
-        statuses["wrong_length"] = put(keys["wrong_length"], body + b"!", body)
+        put("control", body, body)
+        put("wrong_length", body + b"!", body)
         other = b"x" * len(body)  # same length, different bytes: only the checksum can tell
-        statuses["wrong_checksum"] = put(keys["wrong_checksum"], other, body)
-        statuses["overwrite"] = put(keys["control"], body, body)  # the control key now exists
-        statuses["no_if_none_match"] = put_unsigned(keys["no_if_none_match"], {}, {})
-        statuses["glacier"] = put_unsigned(
-            keys["glacier"],
+        put("wrong_checksum", other, body)
+        put("overwrite", body, body, key=keys["control"])  # the control key now exists
+        put_unsigned("no_if_none_match", {}, {})
+        put_unsigned(
+            "glacier",
             {"StorageClass": "GLACIER", "IfNoneMatch": "*"},
             {"x-amz-storage-class": "GLACIER", "If-None-Match": "*"},
         )
@@ -103,7 +129,7 @@ def main(argv: list[str] | None = None) -> int:
                 Bucket=args.bucket, Key=key
             )  # your login may delete; the role may not
         print(f"deleted everything under {prefix}/")
-    code, lines = verdicts(statuses)
+    code, lines = verdicts(statuses, codes)
     print("\n".join(lines))
     return code
 

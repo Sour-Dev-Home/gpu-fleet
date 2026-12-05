@@ -44,6 +44,7 @@ Standard library only, so the broker image needs no HTTP client for it.
 """
 
 import argparse
+import base64
 import hashlib
 import ipaddress
 import json
@@ -152,11 +153,22 @@ def _upload_one(
             if _s3_error(e)[1] not in _MISSING:
                 raise UploadFailed(_failure("HEAD", what, i, e)) from None
     try:
+        # ChecksumSHA256: S3 verifies the bytes it stored, as it does on the presigned path.
         if isinstance(body, Path):
+            digest = hashlib.sha256()
             with body.open("rb") as handle:
-                client.put_object(Bucket=bucket, Key=key, Body=handle, IfNoneMatch="*")
+                for chunk in iter(lambda: handle.read(1 << 20), b""):
+                    digest.update(chunk)
+            checksum = base64.b64encode(digest.digest()).decode()
+            with body.open("rb") as handle:
+                client.put_object(
+                    Bucket=bucket, Key=key, Body=handle, IfNoneMatch="*", ChecksumSHA256=checksum
+                )
         else:
-            client.put_object(Bucket=bucket, Key=key, Body=body, IfNoneMatch="*")
+            checksum = base64.b64encode(hashlib.sha256(body).digest()).decode()
+            client.put_object(
+                Bucket=bucket, Key=key, Body=body, IfNoneMatch="*", ChecksumSHA256=checksum
+            )
     except Exception as e:  # noqa: BLE001
         # The bucket policy refuses an unconditional PutObject (ADR 0069), so every PUT carries
         # If-None-Match: *. 412 (or a 409 race) means the key exists: same as the HEAD-found case.

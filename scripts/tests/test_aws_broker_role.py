@@ -102,7 +102,7 @@ def test_the_role_is_named_fleet_broker_and_lasts_an_hour():
 def test_the_permissions_are_exactly_get_and_put_on_inputs_and_results():
     p = permissions()
     stmts = statements(p)
-    assert len(stmts) == 3
+    assert len(stmts) == 4
     pairs = set()
     for s in stmts:
         if "s3:ListBucket" in s:
@@ -133,6 +133,8 @@ def test_the_permissions_are_exactly_get_and_put_on_inputs_and_results():
                 f"{arn}/inputs/footage/*",
             ),
         ),
+        # decision A: only stale footage INPUTS may be deleted, never open inputs or any result
+        (("s3:DeleteObject",), (f"{arn}/inputs/footage/*",)),
     }
 
 
@@ -170,11 +172,14 @@ def test_list_bucket_is_on_the_bucket_itself_with_no_condition():
     assert "s3:prefix" not in stmt
 
 
-def test_there_is_no_delete_or_wildcard_action():
+def test_delete_is_only_for_footage_inputs_and_there_is_no_wildcard_action():
     p = permissions()
-    for forbidden in ("DeleteObject", "s3:*", '"*"', "PutObjectAcl", "iam:"):
+    for forbidden in ("s3:*", '"*"', "PutObjectAcl", "iam:", "DeleteObjectVersion"):
         assert forbidden not in p
     assert p.count("ListBucket") == 1
+    assert p.count("DeleteObject") == 1
+    (stmt,) = [s for s in statements(p) if "s3:DeleteObject" in s]
+    assert re.findall(r'"\$\{module\.results\.arn\}/([^"]*)"', stmt) == ["inputs/footage/*"]
 
 
 def test_the_policy_is_attached_to_the_role():
