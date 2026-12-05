@@ -19,6 +19,7 @@ _ID = re.compile(r"(char|place)-(\d+)")
 # One answer and three repairs per scene: on ch1 (2026-12-04) one repair was not enough for either model (14B
 # put 20 refs in two entities; 8B left one person out), and each failure stopped the whole chapter.
 BIBLE_ATTEMPTS = 4
+BIBLE_CHUNK_PEOPLE = 15  # people per call; see chunks()
 
 
 class BibleError(Exception):
@@ -193,11 +194,80 @@ def scene_payload(ch, data, scene: str) -> tuple[dict, dict[str, int], dict[str,
     return payload, refs, speakers
 
 
+def chunks(
+    payload: dict, refs: dict[str, int], limit: int | None = None
+) -> list[tuple[dict, dict[str, int]]]:
+    """A scene's payload cut into runs of consecutive shots with at most `limit` people each (a shot with more
+    stays whole), each with its own refs; dialogue and speakers go to every part. One part when it all fits.
+    8B and 14B models sort ~15 people per call but lump or drop 46-112 (ch1-s002, s007; 2026-12-04)."""
+    limit = limit or BIBLE_CHUNK_PEOPLE
+    groups: list[list[dict]] = [[]]
+    count = 0
+    for shot in payload["shots"]:
+        n = len(shot.get("people", []))
+        if groups[-1] and count + n > limit:
+            groups.append([])
+            count = 0
+        groups[-1].append(shot)
+        count += n
+    out = []
+    for shots in groups:
+        nums = {x["shot"] for x in shots}
+        part_refs = {r: v for r, v in refs.items() if v in nums}
+        out.append(({**payload, "shots": shots, "refs": part_refs}, part_refs))
+    return out
+
+
+def _ask_part(
+    entities, scene, payload, refs, speakers, ask_fn, check
+) -> tuple[list[dict], dict | None]:
+    """One part's calls: up to BIBLE_ATTEMPTS, each repair note naming the problems. Returns (entities, None) on
+    success, or (the entities unchanged, the skip record) when the part is too long, times out or stays invalid."""
+    note = ""
+    for attempt in range(1, BIBLE_ATTEMPTS + 1):
+        call = {
+            **payload,
+            "bible": [{k: e[k] for k in ("id", "kind", "label", "full")} for e in entities],
+        }
+        fits, tokens, room = estimate(BIBLE_VERSION, call, note)
+        if not fits:  # no model call: Ollama would answer HTTP 400 (numbers only, never text)
+            return entities, {
+                "scene": scene,
+                "reason": "too_long",
+                "tokens": tokens,
+                "budget": room,
+            }
+        try:
+            answer = ask_fn(call, note)
+        except JobFailed as e:
+            if not e.retryable:
+                raise
+            return entities, {"scene": scene, "reason": e.reason}
+        try:
+            merged = merge_answer(entities, scene, refs, answer, speakers)
+            problems = check(merged)
+        except BibleError as e:
+            problems = e.problems
+        if not problems:
+            return merged, None
+        if attempt == 1:
+            first = sorted({p["code"] for p in problems})
+        note = "your previous output was invalid: " + "; ".join(
+            f"{p['path']} {p['code']}: {p['message']}" for p in problems[:8]
+        )
+    # the part is lost, not the chapter: its last problems are kept, and the first answer's codes (the last
+    # attempt can hide what went wrong first, e.g. an empty answer after a lumped one)
+    return entities, {"scene": scene, "reason": "invalid", "codes": sorted({p["code"] for p in problems}),
+                      "first_codes": first, "problems": problems[:20]}  # fmt: skip
+
+
 def run_bible(
     ch, data, ask_fn: Callable[[dict, str], dict], model: str, digest: str, cfg: dict
 ) -> dict:
     """The rolling bible over the chapter's scenes in time order. ask_fn(payload, note) -> the model's parsed answer
-    ({} when it was not valid JSON). Up to BIBLE_ATTEMPTS calls per scene, each repair note naming the problems; a
+    ({} when it was not valid JSON). A scene with more than BIBLE_CHUNK_PEOPLE people is asked in parts of
+    consecutive shots (chunks), each rolling into the next like scenes do; a skip below applies to one part, and
+    a part's record adds its first and last shot. Up to BIBLE_ATTEMPTS calls per part, each repair note naming the problems; a
     scene that still breaks the rules is skipped as "invalid" with its codes and problems (messages hold ids,
     lengths and caps, never text) and the run goes on without its entities. A scene whose model call fails with a retryable JobFailed (e.g. a timeout) is skipped and
     recorded in the draft's `skipped` ([{scene, reason}]); a scene whose prompt (with the bible so far) does not
@@ -207,6 +277,7 @@ def run_bible(
     entities: list[dict] = []
     skipped: list[dict] = []
     inputs = []
+    answered = False
     guarded = guarded_names(
         [r["speakerName"] for r in ch.rows if isinstance(r.get("speakerName"), str)], ch.names
     )
@@ -220,44 +291,22 @@ def run_bible(
         literals = (
             [d["key"] for d in payload["dialogue"]] + [s["event"], s["scene"]] + list(speakers)
         )
-        note = ""
-        for attempt in range(1, BIBLE_ATTEMPTS + 1):
-            call = {
-                **payload,
-                "bible": [{k: e[k] for k in ("id", "kind", "label", "full")} for e in entities],
-            }
-            fits, tokens, room = estimate(BIBLE_VERSION, call, note)
-            if not fits:  # no model call: Ollama would answer HTTP 400 (numbers only, never text)
-                skipped.append(
-                    {"scene": s["scene"], "reason": "too_long", "tokens": tokens, "budget": room}
-                )
-                break
-            try:
-                answer = ask_fn(call, note)
-            except JobFailed as e:
-                if not e.retryable:
-                    raise
-                skipped.append({"scene": s["scene"], "reason": e.reason})
-                break
-            try:
-                merged = merge_answer(entities, s["scene"], refs, answer, speakers)
-                problems = bible_problems(
-                    merged, guarded, script, literals + [x["id"] for x in merged], cfg
-                )
-            except BibleError as e:
-                problems = e.problems
-            if not problems:
-                entities = merged
-                break
-            note = "your previous output was invalid: " + "; ".join(
-                f"{p['path']} {p['code']}: {p['message']}" for p in problems[:8]
+
+        def check(m: list[dict], script=script, literals=literals) -> list[dict]:
+            return bible_problems(m, guarded, script, literals + [x["id"] for x in m], cfg)
+
+        parts = chunks(payload, refs)
+        for part, part_refs in parts:
+            entities, skip = _ask_part(
+                entities, s["scene"], part, part_refs, speakers, ask_fn, check
             )
-            if (
-                attempt == BIBLE_ATTEMPTS
-            ):  # the scene is lost, not the chapter: its problems are kept
-                skipped.append({"scene": s["scene"], "reason": "invalid",
-                                "codes": sorted({p["code"] for p in problems}), "problems": problems[:20]})  # fmt: skip
-    if skipped and len(skipped) == len(ch.scenes):
+            if skip is None:
+                answered = True
+                continue
+            if len(parts) > 1:  # which shots were lost, so the page can say so
+                skip["shots"] = [part["shots"][0]["shot"], part["shots"][-1]["shot"]]
+            skipped.append(skip)
+    if skipped and not answered:
         raise BibleError([_p("$", "no-answer", "no scene answered")]
                          + [{**p, "path": f"{x['scene']} {p['path']}"} for x in skipped for p in x.get("problems", [])])  # fmt: skip
     return {"schema": "bible-v1", "chapter": ch.chapter,

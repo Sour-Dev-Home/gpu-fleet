@@ -344,7 +344,13 @@ def _bible(a) -> int:
     _write(a.data / a.chapter / "bible.draft.json", doc)
     for s in doc["skipped"]:
         extra = f" (about {s['tokens']} tokens, room for {s['budget']})" if "tokens" in s else ""
+        extra += f" (shots {s['shots'][0]}-{s['shots'][1]})" if "shots" in s else ""
         extra += f" {s['codes']}" if "codes" in s else ""
+        extra += (
+            f", first answer {s['first_codes']}"
+            if s.get("first_codes", s.get("codes")) != s.get("codes")
+            else ""
+        )
         print(f"{s['scene']}: skipped, {s['reason']}{extra}", file=sys.stderr)
         for p in s.get("problems", [])[:5]:  # ids, lengths and caps only, never entity text
             print(f"  {p['path']} {p['code']}: {p['message']}", file=sys.stderr)

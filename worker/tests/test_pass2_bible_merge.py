@@ -11,6 +11,45 @@ def test_refs_number_people_and_places_per_shot():
     assert bible.refs_of(SHOTS) == {"4:1": 4, "4:2": 4, "4:place": 4, "5:1": 5, "5:place": 5}
 
 
+def _shots(*people: int) -> list[dict]:
+    return [{"shot": i, "people": [{}] * n, "setting": "s"} for i, n in enumerate(people, 1)]
+
+
+def test_chunks_cut_consecutive_shots_at_the_people_limit_and_keep_dialogue_in_every_part():
+    shots = _shots(3, 2, 4, 0, 1, 7)
+    payload = {
+        "shots": shots,
+        "dialogue": ["d"],
+        "speakers": ["spk-01"],
+        "refs": bible.refs_of(shots),
+    }
+    parts = bible.chunks(payload, bible.refs_of(shots), limit=5)
+    assert [[s["shot"] for s in p["shots"]] for p, _ in parts] == [
+        [1, 2],
+        [3, 4, 5],
+        [6],
+    ]  # 6 alone: 7 > 5
+    assert all(p["dialogue"] == ["d"] and p["speakers"] == ["spk-01"] for p, _ in parts)
+    _, refs = parts[1]
+    assert refs == {
+        "3:1": 3,
+        "3:2": 3,
+        "3:3": 3,
+        "3:4": 3,
+        "3:place": 3,
+        "4:place": 4,
+        "5:1": 5,
+        "5:place": 5,
+    }
+    assert parts[1][0]["refs"] == refs
+
+
+def test_a_scene_within_the_limit_is_one_part():
+    shots = _shots(3, 2)
+    payload = {"shots": shots, "dialogue": [], "speakers": [], "refs": bible.refs_of(shots)}
+    assert len(bible.chunks(payload, bible.refs_of(shots), limit=15)) == 1
+
+
 def test_code_numbers_new_entities_in_order_of_first_appearance():
     answer = {
         "matches": [],

@@ -113,6 +113,36 @@ def test_a_scene_that_stays_invalid_is_skipped_and_the_next_scene_still_counts(
     assert [e["appearances"][0]["scene"] for e in doc["entities"]] == ["ch1-s003"]
 
 
+def _everyone(payload):
+    """A valid answer for whatever part it is asked: every person ref in the courier, new or matched."""
+    people = [r for r in payload["refs"] if not r.endswith(":place")]
+    if payload["bible"]:
+        return {"matches": [{"entity": payload["bible"][0]["id"], "refs": people}], "new": []}
+    return {"matches": [], "new": [{**_NEW["new"][0], "refs": people}]}
+
+
+def test_a_big_scene_is_asked_in_parts_and_a_lost_part_keeps_the_others(tmp_path, monkeypatch):
+    ch = _chapter(tmp_path)  # one scene, shots 1-5, one person each
+    monkeypatch.setattr(bible, "BIBLE_CHUNK_PEOPLE", 2)
+    seen = []
+
+    def ask(payload, note):
+        seen.append(sorted(payload["refs"]))
+        shots = {s["shot"] for s in payload["shots"]}
+        if shots == {3, 4}:  # the middle part always puts a name in the label
+            people = [r for r in payload["refs"] if not r.endswith(":place")]
+            return {"matches": [], "new": [{**_named()["new"][0], "refs": people}]}
+        return _everyone(payload)
+
+    doc = bible.run_bible(ch, tmp_path / "data", ask, "m:1", "d" * 64, config.defaults())
+    assert all(sum(not r.endswith(":place") for r in refs) <= 2 for refs in seen)
+    assert len(seen) == 1 + bible.BIBLE_ATTEMPTS + 1  # parts [1,2], [3,4] x4, [5]
+    (lost,) = doc["skipped"]
+    assert lost["shots"] == [3, 4] and lost["codes"] == ["name"] and lost["first_codes"] == ["name"]
+    placed = sorted(n for e in doc["entities"] for a in e["appearances"] for n in a["shots"])
+    assert placed == [1, 2, 5]
+
+
 def test_a_repair_succeeding_on_the_last_attempt_keeps_the_scene(tmp_path):
     ch = _chapter(tmp_path)
     calls = []
