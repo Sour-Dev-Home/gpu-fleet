@@ -791,3 +791,35 @@ writes `scene-card.json` (schema `scene-card-v2`) only from reviewed state.
 - Spike times and VRAM, the first chapter's run time per scene, and the agreement numbers: not measured yet (they
   need the spike and 60 confirmed entries).
 - Cost: $0.
+
+## Speaker-first bible on ch1, and how to measure it (2026-12-04)
+
+**Built:** the speaker-first bible (ADR 0072) has two parts:
+- the cast comes from the script's speakers, and candidate shots from line timing;
+- one model call per speaker picks the speaker in each shot and describes them.
+
+Alongside it: add/remove shot and two-speaker merge on the review page, and `fleet-pass2 bible-score` (ADR 0073).
+
+**Learned:**
+- **Real data broke things unit tests did not.** Over 600 unit tests passed, yet the first live run found two bugs
+  in 39 seconds:
+  - a placeholder speaker id ("Protagonist") was treated as a name;
+  - a 12-shot speaker overflowed an 8k context.
+- **"Pick the person who repeats" fails for companions.** The protagonist is in every one of Gallica's shots, so he
+  is the person who repeats. Ruling out speakers already described (`bible-sf2`) found her on qwen3:14b but lost
+  Russell: the precision/recall trade, seen on the first run.
+- **Position bias.** Given no real signal, the model picked the first listed person (`:1`) in all 12 shots. The
+  draft only stores which shots were picked, so its summary looked plausible; only a replay of the raw picks showed it.
+- **The limit is missing signal, not model size.** Pass 1 turned frames into text and dropped mouth, gaze and size.
+  ADRs 0073-0079 rank the ways to put that signal back, with scoring against a reviewed bible first.
+
+**Numbers (ch1: 9 speakers, 30 candidate shots):**
+
+| Run | Model | Time | Described | Gallica | Russell |
+|---|---|---|---|---|---|
+| sf1 | qwen3:14b | 50 s | 9 | wrong (first-listed person) | 4/4 |
+| sf1 | qwen3-vl:8b-instruct | 24 s | 9 | wrong (all 12 shots) | 4/4 |
+| sf2 | qwen3:14b | 60 s | 7, 2 skipped | right (orange hair), 3 shots | unseen |
+| sf2 | qwen3-vl:8b-instruct | 22 s | 9 | wrong (ignores `others`) | 4/4 |
+
+The rolling bible took tens of minutes and split or lumped people. Cost: $0, all on the local GPU.
