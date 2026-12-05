@@ -147,27 +147,41 @@ def test_the_entitys_appearances_are_the_geometry_shots_and_the_answers_file_mar
     json.dumps(answers)  # writable
 
 
-def test_a_speaker_with_no_geometry_candidate_gets_the_sf5_call(tmp_path):
+def _ilse_only_event():
     # Bram is not in frame in Ilse's camera and the second camera never starts: only Ilse has a box
-    e = evt.parse(build_evt(
+    return evt.parse(build_evt(
         [(1, PERSON, 7), (2, PERSON, 8)],
         [cmd("MSD_", 0, 1, place(0, 0, 0)), cmd("MSD_", 0, 2, place(1000, 0, 0)), cmd("Msg_", 60),
          cmd("Msg_", 330), cmd("CSD_", 0, data=CAM_ILSE)],
     ))  # fmt: skip
-    g = Grabber()
-    doc, seen = _calls(tmp_path, {"ch1-s002": e}, g)
-    by = {p["speaker"]: (p, imgs, v) for p, _, imgs, v in seen}
-    ilse, bram = by["spk-01"], by["spk-02"]
-    assert ilse[2] == "bible-sf6" and "candidates" not in ilse[0]
-    assert (
-        bram[2] is None and bram[1] == [b"\xff\xd8full"] and bram[0]["candidates"][0]["frame"] == 1
-    )
+
+
+def test_a_speaker_with_no_geometry_candidate_gets_a_place_me_card_and_no_model_call(tmp_path):
+    g, answers = Grabber(), {}
+    doc, seen = _calls(tmp_path, {"ch1-s002": _ilse_only_event()}, g, answers=answers)
+    assert [p["speaker"] for p, _, _, _ in seen] == ["spk-01"]  # Ilse only: nothing asked for Bram
+    assert g.full == [] and len(g.crops) == 1  # no whole-frame grab either
+    ilse, bram = doc["entities"]
+    assert ilse["label"] and "needs_place" not in ilse
+    assert (bram["label"], bram["full"], bram["seen"], bram["needs_place"]) == ("", "", True, True)
+    assert bram["candidates"] == [
+        {"scene": "ch1-s002", "shot": 5, "line": bram["candidates"][0]["line"]}
+    ]
+    assert bram["appearances"] == [{"scene": "ch1-s002", "shots": [5]}]
+    assert answers["char-02"]["outcome"] == "needs_place" and answers["char-02"]["answer"] is None
     assert doc["skipped"] == []
 
 
-def test_without_event_data_every_speaker_keeps_the_sf5_call(tmp_path):
+def test_without_event_data_every_speaker_needs_placing_and_nothing_is_asked(tmp_path):
     g = Grabber()
-    _, seen = _calls(tmp_path, None, g)
+    doc, seen = _calls(tmp_path, None, g)
+    assert seen == [] and g.crops == [] and g.full == []
+    assert [e["needs_place"] for e in doc["entities"]] == [True, True]
+
+
+def test_the_sf5_pick_is_still_there_when_asked_for(tmp_path):
+    g = Grabber()
+    _, seen = _calls(tmp_path, None, g, pick=True)
     assert all(v is None and "candidates" in p for p, _, _, v in seen) and g.crops == []
 
 

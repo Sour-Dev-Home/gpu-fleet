@@ -415,37 +415,22 @@ def _shape6() -> dict:
     return s
 
 
-def run(
-    ch: Chapter,
-    data: Path,
-    ask_fn: Callable[[dict, str], dict],
-    model: str,
-    digest: str,
-    cfg: dict,
-    *,
-    evts: dict[str, Evt] | None = None,
-    lore: list[dict] | None = None,
-    answers: dict | None = None,
-    frames: Frames | None = None,
-    version: str | None = None,
-) -> dict:
-    """`evts` (scene id -> parsed event file) narrows the cast and adds staging hints; `lore` (from `load_lore`) is
-    the glossary; `answers`, when given, is filled with each speaker's final model answer and the problem codes of
-    every attempt (keyed by entity id; it holds game-derived text, so it goes beside the draft, never in git).
-    `frames` (ADR 0074) gives each candidate one image: ask_fn is then called `ask_fn(call, note, images=[jpeg, ...])`,
-    the Nth image for the candidate with "frame": N. They are grabbed into a temporary directory that is removed
-    before the model is asked, and never kept. `version` is the prompt version the budget counts (bible-sf5 with
-    frames, else bible-sf4)."""
-    version = version or (BIBLE_VERSION if frames is not None else TEXT_BIBLE_VERSION)
-    entries = cast(ch, data, cfg["bible_candidates"], evts)
-    if isinstance(entries, Skip):
-        raise BibleError([_p("$", "input", f"{entries.scene}: {entries.reason}")])
-    shots_by_scene: dict[str, list[dict]] = {}
-    for s in ch.scenes:
-        got = scene_shots(data, s["scene"], s["start"])
-        if isinstance(got, Skip):
-            raise BibleError([_p("$", "input", f"{got.scene}: {got.reason}")])
-        shots_by_scene[s["scene"]] = got
+def _fixed_label(made, sp, entities, guarded, script, literals, cfg) -> dict:
+    """The label code fixes: a token speaker's stand-in (it stands even if no other label check would pass), else the
+    speaker's role box when it passes the text rules."""
+    token, role = _token_label(sp), _role_label(sp)
+    if token is not None:
+        return {**made, "label": token}
+    if role is not None:
+        trial = {**made, "label": role}
+        if not bible_problems(entities + [trial], guarded, script, literals, cfg):
+            return trial
+    return made
+
+
+def _text_rules(ch: Chapter, n_entities: int):
+    """What the text checks need, shared by `run` and `describe_placed`: the script's lines by key and as a list, the
+    speakers by id, the guarded names, the spk-NN ids and the scaffolding literals."""
     texts = {
         key_of(r["scene"], r["order"]): r["text"] for r in ch.rows if isinstance(r.get("text"), str)
     }
@@ -463,15 +448,56 @@ def run(
         if not any(names_in(fb, [g]) for fb in stand_ins)
     ]
     sids = {sp["speaker"]: f"spk-{i:02d}" for i, sp in enumerate(ch.names, 1)}
-    staging = stage_facts(ch, evts, shots_by_scene, sids) if evts else None
-    pos = {s["scene"]: i for i, s in enumerate(ch.scenes)}
     literals = (
         list(texts)
         + [s["scene"] for s in ch.scenes]
         + list(sids.values())
-        + [f"char-{n:02d}" for n in range(1, len(entries) + 1)]
+        + [f"char-{n:02d}" for n in range(1, n_entities + 1)]
     )
+    return texts, script, names, guarded, sids, literals
+
+
+def run(
+    ch: Chapter,
+    data: Path,
+    ask_fn: Callable[[dict, str], dict],
+    model: str,
+    digest: str,
+    cfg: dict,
+    *,
+    evts: dict[str, Evt] | None = None,
+    lore: list[dict] | None = None,
+    answers: dict | None = None,
+    frames: Frames | None = None,
+    version: str | None = None,
+    pick: bool = False,
+) -> dict:
+    """`pick` keeps the bible-sf5 frame-only pick for a speaker code cannot locate (ADR 0080 retired it as the
+    default: with frames, such a speaker gets a "place me" card, `needs_place`, and no model call).
+    `evts` (scene id -> parsed event file) narrows the cast and adds staging hints; `lore` (from `load_lore`) is
+    the glossary; `answers`, when given, is filled with each speaker's final model answer and the problem codes of
+    every attempt (keyed by entity id; it holds game-derived text, so it goes beside the draft, never in git).
+    `frames` (ADR 0074) gives each candidate one image: ask_fn is then called `ask_fn(call, note, images=[jpeg, ...])`,
+    the Nth image for the candidate with "frame": N. They are grabbed into a temporary directory that is removed
+    before the model is asked, and never kept. `version` is the prompt version the budget counts (bible-sf5 with
+    frames, else bible-sf4)."""
+    version = version or (BIBLE_VERSION if frames is not None else TEXT_BIBLE_VERSION)
+    entries = cast(ch, data, cfg["bible_candidates"], evts)
+    if isinstance(entries, Skip):
+        raise BibleError([_p("$", "input", f"{entries.scene}: {entries.reason}")])
+    shots_by_scene: dict[str, list[dict]] = {}
+    for s in ch.scenes:
+        got = scene_shots(data, s["scene"], s["start"])
+        if isinstance(got, Skip):
+            raise BibleError([_p("$", "input", f"{got.scene}: {got.reason}")])
+        shots_by_scene[s["scene"]] = got
+    texts, script, names, guarded, sids, literals = _text_rules(ch, len(entries))
+    staging = stage_facts(ch, evts, shots_by_scene, sids) if evts else None
+    pos = {s["scene"]: i for i, s in enumerate(ch.scenes)}
     entities: list[dict] = []
+    place_cards: list[
+        dict
+    ] = []  # ADR 0080: speakers code could not locate, left for the reviewer to place
     skipped: list[dict] = []
     inputs = []
     # ADR 0072 amendment: the protagonist first, then the speakers with the fewest candidates (strangers, easy to
@@ -489,6 +515,21 @@ def run(
         others = [{"label": e["label"], "full": e["full"]} for e in entities if e["seen"]]
         boxes = geometry_boxes(ch, entry, shots_by_scene, evts) if frames is not None else []
         geo = any(boxes)
+        if frames is not None and not geo and not pick:
+            # ADR 0080: code could not locate this speaker, so the model does not pick: a "place me" card the
+            # reviewer clicks, and `fleet-pass2 bible --placed` describes
+            inputs.append({"speaker": sids[entry["speaker"]], "needs_place": True})
+            if answers is not None:
+                answers[eid] = {"speaker": sids[entry["speaker"]], "outcome": "needs_place",
+                                "attempts": [], "answer": None}  # fmt: skip
+            shots = [(c["scene"], c["shot"]) for c in entry["candidates"]]
+            place_cards.append(
+                {
+                    **_entity(eid, entry, {"label": "", "full": ""}, {}, pos, shots),
+                    "needs_place": True,
+                }
+            )
+            continue
         ver = GEOMETRY_BIBLE_VERSION if geo else version
         if geo:  # code located the speaker; the model only describes the crops (ADR 0074 amendment)
             hits = [c for c, b in zip(entry["candidates"], boxes, strict=True) if b]
@@ -588,13 +629,7 @@ def run(
                 made = _entity(
                     eid, entry, answer, where, pos, list(where.values()) if geo else None
                 )
-                token, role = _token_label(sp), _role_label(sp)
-                if token is not None:  # the fallback stands even if no other label check would pass
-                    made = {**made, "label": token}
-                elif role is not None:
-                    trial = {**made, "label": role}
-                    if not bible_problems(entities + [trial], guarded, script, literals, cfg):
-                        made = trial
+                made = _fixed_label(made, sp, entities, guarded, script, literals, cfg)
                 problems = bible_problems(entities + [made], guarded, script, literals, cfg)
                 picked = geo_picked or [
                     looks[pk["ref"]] for pk in answer["picks"] if pk["ref"] in looks
@@ -621,7 +656,7 @@ def run(
         else:
             skipped.append({**skip, "reason": "invalid", "codes": sorted({p["code"] for p in problems}),
                             "first_codes": first_codes, "problems": problems[:20]})  # fmt: skip
-    if entries and not entities:
+    if entries and not entities and not place_cards:
         raise BibleError([_p("$", "no-answer", "no speaker answered")]
                          + [{**p, "path": f"{x['entity']} {p['path']}"} for x in skipped for p in x.get("problems", [])])  # fmt: skip
     # A skipped speaker still gets a card: blank texts the reviewer writes (they block confirm until then), no picks,
@@ -633,6 +668,7 @@ def run(
                          "speaker": entry["speaker"], "first": dict(entry["first"]), "appearances": [],
                          "candidates": [{k: c[k] for k in ("scene", "shot", "line")} for c in entry["candidates"]],
                          "seen": False})  # fmt: skip
+    entities.extend(place_cards)
     entities.sort(key=lambda e: e["id"])
     skipped.sort(key=lambda s: s["entity"])
     return {"schema": "bible-v1", "method": "speaker-first", "chapter": ch.chapter,
@@ -669,3 +705,115 @@ def _entity(
             "speaker": entry["speaker"], "first": first, "appearances": appearances,
             "candidates": [{k: c[k] for k in ("scene", "shot", "line")} for c in entry["candidates"]],
             "seen": bool(appearances)}  # fmt: skip
+
+
+# ADR 0080: the box around a reviewer's click, as shares of the frame (a person standing is taller than wide); the
+# click is its centre, shifted back inside the frame at the edges. `crop_rect` then adds its usual margin.
+PLACE_BOX_W, PLACE_BOX_H = 0.30, 0.70
+
+
+def place_box(x: float, y: float) -> Box:
+    x0 = min(max(x - PLACE_BOX_W / 2, 0.0), 1 - PLACE_BOX_W)
+    y0 = min(max(y - PLACE_BOX_H / 2, 0.0), 1 - PLACE_BOX_H)
+    return (x0, y0, x0 + PLACE_BOX_W, y0 + PLACE_BOX_H)
+
+
+def describe_placed(
+    ch: Chapter,
+    data: Path,
+    draft: dict,
+    places: dict[str, dict],
+    ask_fn: Callable[..., dict],
+    cfg: dict,
+    frames: Frames,
+    *,
+    lore: list[dict] | None = None,
+    answers: dict | None = None,
+) -> tuple[dict[str, dict], list[dict]]:
+    """ADR 0080: describe the speakers the reviewer placed (`places`: entity id -> {scene, shot, x, y}). One crop
+    around each click goes through the bible-sf6 describe path, with its schema, text checks and repair attempts.
+    Returns ({id: {scene, shot, x, y, box, label, full}}, skipped). The draft is only read."""
+    shots_by_scene: dict[str, list[dict]] = {}
+    for s in ch.scenes:
+        got = scene_shots(data, s["scene"], s["start"])
+        if isinstance(got, Skip):
+            raise BibleError([_p("$", "input", f"{got.scene}: {got.reason}")])
+        shots_by_scene[s["scene"]] = got
+    _, script, names, guarded, sids, literals = _text_rules(ch, len(draft["entities"]))
+    done = [e for e in draft["entities"] if not e.get("needs_place") and e["label"] and e["full"]]
+    by_id = {e["id"]: e for e in draft["entities"]}
+    out: dict[str, dict] = {}
+    skipped: list[dict] = []
+    for eid in sorted(places):
+        pl, ent = places[eid], by_id.get(eid)
+        skip = {"entity": eid}
+        cand = next(
+            (
+                c
+                for c in (ent or {}).get("candidates", [])
+                if (c["scene"], c["shot"]) == (pl["scene"], pl["shot"])
+            ),
+            None,
+        )
+        if ent is None or not ent.get("needs_place") or cand is None:
+            skipped.append({**skip, "reason": "not-placeable"})
+            continue
+        sp, box = names[ent["speaker"]], place_box(pl["x"], pl["y"])
+        shown = _visible_box(sp)
+        others = [{"label": e["label"], "full": e["full"]} for e in done if e.get("seen")]
+        call: dict = {"speaker": sids[ent["speaker"]], "box": _stand_in(shown) if shown else None,
+                      "others": others, "crops": 1}  # fmt: skip
+        if lore is not None:
+            call["glossary"] = lore
+        one = {**ent, "candidates": [cand]}
+        images = _grab_crops(frames, ch, one, shots_by_scene, [box])
+        picked = people_at(
+            next(s for s in shots_by_scene[cand["scene"]] if s["shot"] == cand["shot"]).get(
+                "people", []
+            ),
+            box,
+        )
+        record = {"speaker": call["speaker"], "outcome": "skipped", "via": "placed", "attempts": [],
+                  "answer": None}  # fmt: skip
+        if answers is not None:
+            answers[eid] = record
+        note, problems = "", []
+        for _attempt in range(BIBLE_ATTEMPTS):
+            fits, tokens, room = estimate(GEOMETRY_BIBLE_VERSION, call, note, 1)
+            if not fits:
+                skipped.append({**skip, "reason": "too_long", "tokens": tokens, "budget": room})
+                break
+            try:
+                raw = ask_fn(call, note, images=images, version=GEOMETRY_BIBLE_VERSION)
+            except JobFailed as e:
+                if not e.retryable:
+                    raise
+                skipped.append({**skip, "reason": e.reason})
+                break
+            problems = (
+                [_p("$", "schema", m) for m in validate_doc(raw, _shape6())]
+                if isinstance(raw, dict)
+                else [_p("$", "schema", "not a JSON object")]
+            )
+            record["answer"] = raw
+            if not problems:
+                made = {"id": eid, "kind": "character", "label": raw["label"].strip(),
+                        "full": raw["full"].strip(), "speaker": ent["speaker"]}  # fmt: skip
+                made = _fixed_label(made, sp, done, guarded, script, literals, cfg)
+                problems = bible_problems(done + [made], guarded, script, literals, cfg)
+                problems += copied(made, done, picked)
+            record["attempts"].append(sorted({p["code"] for p in problems}))
+            if not problems:
+                record["outcome"] = "accepted"
+                done.append({**made, "seen": True})
+                out[eid] = {"scene": pl["scene"], "shot": pl["shot"], "x": pl["x"], "y": pl["y"],
+                            "box": list(box), "label": made["label"], "full": made["full"]}  # fmt: skip
+                break
+            note = "your previous output was invalid: " + "; ".join(
+                f"{p['path']} {p['code']}: {p['message']}" for p in problems[:8]
+            )
+        else:
+            skipped.append(
+                {**skip, "reason": "invalid", "codes": sorted({p["code"] for p in problems})}
+            )
+    return out, skipped
