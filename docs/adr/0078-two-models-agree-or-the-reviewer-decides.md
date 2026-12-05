@@ -1,6 +1,6 @@
 # 0078. Two models' agreement marks the picks the reviewer can trust
 
-**Status:** Proposed
+**Status:** Rejected (the maintainer, 2026-12-05). Both models share the first-listed bias seen on ch1, so agreement can still be wrong (0080, alternatives); geometry and placing replace the model's pick. Revisit when place-me cards (ADR 0080) are a large share of a chapter.
 **Date:** 2026-12-04
 **Builds on:** [0072](0072-speaker-first-story-bible.md), [0073](0073-bible-scored-against-the-maintainers-confirmed-bible.md).
 

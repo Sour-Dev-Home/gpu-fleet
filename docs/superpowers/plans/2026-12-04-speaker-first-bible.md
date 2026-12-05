@@ -833,5 +833,5 @@ parser entry and tests), `worker/tests/test_pass2_bible_merge.py` (delete), the 
 `worker/tests/test_pass2_bible.py` (keep the golden-file `bible_problems` tests and the CLI tests). Prompt and schema
 files `bible-v1..v3` stay (history).
 
-- [ ] Delete, run the full worker suite (PASS), `grep -rn "merge_answer\|run_bible\|chunks(" worker/` returns nothing.
-- [ ] Commit: `refactor(pass2): remove the rolling bible (superseded by ADR 0072)`.
+- [x] Delete, run the full worker suite (PASS), `grep -rn "merge_answer\|run_bible\|chunks(" worker/` returns nothing.
+- [x] Commit: `refactor(pass2): remove the rolling bible (superseded by ADR 0072)`.

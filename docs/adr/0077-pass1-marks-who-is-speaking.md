@@ -1,6 +1,6 @@
 # 0077. Pass 1 marks whether each person looks like they are speaking
 
-**Status:** Proposed (bundle with the next pass 1 re-run; not worth a re-run on its own)
+**Status:** Rejected (the maintainer, 2026-12-05). Event-data geometry (0074) locates most speakers and the reviewer places the rest (0080), so there is no wrong pick left for this mark to fix. Revisit when place-me cards (ADR 0080) are a large share of a chapter.
 **Date:** 2026-12-04
 **Builds on:** pass 1's per-shot `people` (appearance, position, doing).
 

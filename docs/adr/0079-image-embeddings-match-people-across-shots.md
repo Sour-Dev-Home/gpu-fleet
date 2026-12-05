@@ -1,6 +1,6 @@
 # 0079. Image embeddings match the same person across shots
 
-**Status:** Proposed (the largest build of the accuracy set; only if 0074-0078 leave companions wrong)
+**Status:** Rejected (the maintainer, 2026-12-05). It helps only when the speaker also appears in a located shot, which movie-only speakers (the cases left) do not, and it adds a detector and a footage-derived crop cache. Revisit when place-me cards (ADR 0080) are a large share of a chapter.
 **Date:** 2026-12-04
 **Builds on:** [0074](0074-bible-picks-the-speaker-from-the-frames.md).
 
