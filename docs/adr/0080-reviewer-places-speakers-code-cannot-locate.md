@@ -36,6 +36,30 @@ the click, the box, the model's `label` and `full`, the model and prompt version
 its card as an ordinary `edit` correction. The draft's bytes never change. Clicks are kept in the review store as
 `place` corrections and mirrored to `<chapter>/bible.places.json` for the worker, which never reads the review store.
 
+## Implementation (2026-12-05)
+- **Worker draft** (`speaker_bible.run`): with frames and no geometry box, no model call. The entity has empty
+  `label` and `full`, `seen: true`, its candidates, every candidate shot as an appearance, and `needs_place: true`;
+  the answers file says `outcome: "needs_place"`. `--no-frames` keeps the text path. The sf5 pick is behind
+  `run(pick=True)` / `fleet-pass2 bible --pick` (not the default; the old tests of it use it).
+- **Clicks** (`fleet_review/bible.py`, `app.py`, `static/bible.js`, `bible-plan.js`): `{action: "place", id, scene,
+  shot, x, y}` is stored as a `place` correction (`bible.check_place` refuses an unknown id, a card that no longer
+  needs placing, a shot that is not a candidate, x or y outside 0..1) and mirrored to `bible.places.json`. The latest
+  click per entity wins; reverting a click through `/api/correction/{id}/revert` rewrites the mirror. An `edit` that
+  leaves both texts non-blank drops `needs_place`, so a described card is an ordinary card (and bible.json never
+  carries the flag).
+- **`fleet-pass2 bible --placed`** (`speaker_bible.describe_placed`): the box is `place_box(x, y)`, `PLACE_BOX_W` 0.30
+  x `PLACE_BOX_H` 0.70 of the frame centred on the click and shifted back inside the frame; `frames.crop_rect` adds its
+  usual margin. The sf6 payload, schema, text checks, copy rule and repair attempts are the ones `run` uses.
+- **Apply**: `bible.placed.json` made on the page's draft puts "Use this description" on the card (a normal `edit`);
+  one made on another draft is ignored with a note on the page.
+
+The two files:
+- `bible.places.json`: `{schema: "bible-places-v1", chapter, draft_sha256, places: {id: {scene, shot, x, y}}}`,
+  written by the review app; the worker refuses one whose `draft_sha256` is another draft's.
+- `bible.placed.json`: `{schema: "bible-placed-v1", chapter, draft_sha256, model, model_digest, prompt_version,
+  entities: {id: {scene, shot, x, y, box, label, full}}}`, written by `--placed`. The draft file is never rewritten, and
+  the draft run's `bible.answers.json` gains `via: "placed"` for these entities.
+
 ## Consequences
 - Each unplaced speaker costs the reviewer one click and a second short describe run (seconds per speaker on the
   RX 9070) instead of a wrong card to find and rewrite.

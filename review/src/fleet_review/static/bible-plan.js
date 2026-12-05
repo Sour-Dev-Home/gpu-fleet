@@ -89,5 +89,22 @@
     ? `${dirty.join(", ")} ${dirty.length === 1 ? "has" : "have"} unsaved changes: Save ${dirty.length === 1 ? "it" : "them"} first`
     : null;
 
-  root.BiblePlan = { GRID, MAX_CLIP, NO_END, LINE_LEAD, speakerFrames, tickedScenes, splitProblem, mergeChoices, clipOf, clipUrl, labelChoice, candidateChoices, speakerLock, unsavedFields, reloadProblem };
+  // ADR 0080: a click on a candidate frame of a card that needs placing. rect is the image's getBoundingClientRect();
+  // the result is the click as fractions of the image (y down), kept inside 0..1; null before the image has a size.
+  const clamp01 = v => Math.min(1, Math.max(0, v));
+  const round4 = v => Math.round(v * 10000) / 10000;
+  function placeFromClick(rect, clientX, clientY) {
+    if (!(rect.width > 0 && rect.height > 0)) return null;
+    return { x: round4(clamp01((clientX - rect.left) / rect.width)), y: round4(clamp01((clientY - rect.top) / rect.height)) };
+  }
+  const placeNote = place => place ? `placed: ${place.scene} shot ${place.shot}` : "";
+  // Where the marker sits on the frame of (scene, shot): CSS percentages, or null when the click was on another shot.
+  const markerAt = (place, scene, shot) => place && place.scene === scene && place.shot === shot
+    ? { left: `${round4(place.x * 100)}%`, top: `${round4(place.y * 100)}%` } : null;
+  // The description bible.placed.json holds for a card that still needs placing: what "Use this description" sends
+  // as the normal edit. A card with typed or applied text is an ordinary card (the server drops needs_place).
+  const placedOffer = e => e.needs_place && e.placed && String(e.placed.label || "").trim() && String(e.placed.full || "").trim()
+    ? { label: e.placed.label, full: e.placed.full } : null;
+
+  root.BiblePlan = { placeFromClick, placeNote, markerAt, placedOffer, GRID, MAX_CLIP, NO_END, LINE_LEAD, speakerFrames, tickedScenes, splitProblem, mergeChoices, clipOf, clipUrl, labelChoice, candidateChoices, speakerLock, unsavedFields, reloadProblem };
 })(globalThis);

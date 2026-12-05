@@ -295,6 +295,15 @@ def create_app(
             raise HTTPException(404, "no such correction") from e
         except ValueError as e:
             raise HTTPException(400, str(e)) from e
+        if c.supersedes is not None and (old := store.get(c.supersedes)).target == bible.PLACE:
+            folder = chapter_dirs(data, state()[0]).get(
+                old.scene
+            )  # a reverted click leaves bible.places.json
+            cur = bible.bible_state(folder, old.scene, store) if folder is not None else None
+            if (
+                cur is not None and cur.draft_sha == old.based_on
+            ):  # only for the draft it was made on
+                bible.mirror_places(folder, old.scene, old.based_on, store)
         return JSONResponse({"recorded": [c.id]})
 
     def chapter_of(chapter: str):
@@ -340,11 +349,13 @@ def create_app(
         labels = bible.speaker_labels(st.entities, names, rows or [],
                                       [r["text"] for r in rows or [] if isinstance(r.get("text"), str)],
                                       listen.load_config(data))  # fmt: skip
+        placed, stale_placed = bible.placed_descriptions(folder, st.draft_sha)
         return pages.bible_page(
             chapter, st, [sp["speaker"] for sp in names or []], strips, cards,
             has_names=names is not None, has_lines=run.lines is not None, labels=labels,
             shown={sp["speaker"]: bible.display_name(sp) for sp in names or []},
-            cands=cands,
+            cands=cands, places=bible.current_places(store, chapter, st.draft_sha),
+            placed=placed, stale_placed=stale_placed,
         )  # fmt: skip
 
     @app.post("/api/chapter/{chapter}/bible")
@@ -371,12 +382,30 @@ def create_app(
             or not (speaker is None or isinstance(speaker, str))
             or ("scenes" in body
                 and not (isinstance(scenes_arg, list) and all(isinstance(s, str) for s in scenes_arg)))
+            or any(k in body and (isinstance(body[k], bool) or not isinstance(body[k], int | float))
+                   for k in ("x", "y"))
         ):  # fmt: skip
             raise HTTPException(
                 400,
                 "id, label, full, keep, drop, scene and speaker are strings; shot is an integer; "
-                "on is a boolean; scenes is a list of strings",
+                "on is a boolean; scenes is a list of strings; x and y are numbers",
             )
+        if (
+            action == "place"
+        ):  # ADR 0080: a click is a correction of its own, not a change of the entity list
+            try:
+                bible.check_place(
+                    st.entities, body["id"], body["scene"], body["shot"], body["x"], body["y"]
+                )
+            except (KeyError, ValueError, TypeError) as e:
+                raise HTTPException(400, f"bad place: {type(e).__name__}: {e}") from e
+            c = store.add(
+                chapter, bible.PLACE, "set",
+                {k: body[k] for k in ("id", "scene", "shot", "x", "y")},
+                based_on=st.draft_sha, producer=st.draft["model"],
+            )  # fmt: skip
+            bible.mirror_places(folder, chapter, st.draft_sha, store)
+            return {"recorded": [c.id]}
         try:
             if action == "edit":
                 if st.draft.get("method") == "speaker-first":
@@ -399,7 +428,9 @@ def create_app(
             elif action == "confirm":
                 new = st.entities
             else:
-                raise HTTPException(400, "action must be edit, merge, split, shot or confirm")
+                raise HTTPException(
+                    400, "action must be edit, merge, split, shot, place or confirm"
+                )
         except (KeyError, StopIteration, ValueError, TypeError, AttributeError) as e:
             raise HTTPException(400, f"bad {action}: {type(e).__name__}: {e}") from e
         speaker_first = (

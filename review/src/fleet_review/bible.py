@@ -71,7 +71,68 @@ def edit(entities: list[dict], id_: str, label: str, full: str, speaker: str | N
     out = copy.deepcopy(entities)
     e = next(x for x in out if x["id"] == id_)
     e["label"], e["full"], e["speaker"] = label.strip(), full.strip(), speaker
+    if e["label"] and e["full"]:
+        e.pop(
+            "needs_place", None
+        )  # a described card is an ordinary card, however its text got there (ADR 0080)
     return out
+
+
+# ---- ADR 0080: the reviewer places the speakers code could not locate ----
+PLACE = "place"  # the correction target of a click; one row per click, the latest per entity wins
+PLACES = "bible.places.json"  # the clicks, mirrored for fleet-pass2 bible --placed (the worker never reads the store)
+PLACED = "bible.placed.json"  # what --placed wrote: a description per placed entity, for the draft it was made on
+
+
+def check_place(entities: list[dict], id_: str, scene: str, shot: int, x: float, y: float) -> None:
+    """Refuse a click that cannot be one: the entity must exist and still need placing, the shot must be one of its
+    candidates, and x and y are fractions of the frame (0..1, y down)."""
+    e = next((e for e in entities if e["id"] == id_), None)
+    if e is None:
+        raise ValueError(f"no entity {id_}")
+    if not e.get("needs_place"):
+        raise ValueError(f"{id_} does not need placing")
+    if not any(c["scene"] == scene and c["shot"] == shot for c in e.get("candidates") or []):
+        raise ValueError(f"{scene} shot {shot} is not one of {id_}'s candidate shots")
+    if not (0 <= x <= 1 and 0 <= y <= 1):
+        raise ValueError("x and y must be between 0 and 1")
+
+
+def current_places(store: Store, chapter: str, sha: str) -> dict[str, dict]:
+    """{entity id: {scene, shot, x, y}}: each entity's latest click on this draft that no revert undid."""
+    rows = [c for c in store.history(chapter) if c.target == PLACE]
+    undone = {c.supersedes for c in rows if c.kind == "revert"}  # a revert row carries no based_on
+    out: dict[str, dict] = {}
+    for c in rows:
+        if c.kind != "revert" and c.id not in undone and c.based_on == sha:
+            out[c.value["id"]] = {k: c.value[k] for k in ("scene", "shot", "x", "y")}
+    return out
+
+
+def mirror_places(folder: Path, chapter: str, sha: str, store: Store) -> dict[str, dict]:
+    """Write every current click to <chapter>/bible.places.json (atomically) and return them."""
+    places = current_places(store, chapter, sha)
+    write_json_atomic(folder / PLACES, {"schema": "bible-places-v1", "chapter": chapter, "draft_sha256": sha,
+                                        "places": places})  # fmt: skip
+    return places
+
+
+def placed_descriptions(folder: Path, sha: str) -> tuple[dict[str, dict], bool]:
+    """(the descriptions in bible.placed.json that were made on this draft, whether a file for another draft was
+    ignored). A file that does not parse counts as absent."""
+    path = folder / PLACED
+    if not path.is_file():
+        return {}, False
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+        if doc.get("draft_sha256") != sha:
+            return {}, True
+        return {
+            k: {"label": v["label"], "full": v["full"], "scene": v["scene"], "shot": v["shot"]}
+            for k, v in doc["entities"].items()
+        }, False
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return {}, False
 
 
 def merge(entities: list[dict], keep: str, drop: str, scene_order: list[str]) -> list[dict]:
