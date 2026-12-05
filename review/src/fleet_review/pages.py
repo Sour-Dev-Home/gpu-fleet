@@ -612,7 +612,9 @@ def bible_page(
             for g in groups
         )  # fmt: skip
         cards_out.append(
-            f"<article class=entity data-id='{esc(e['id'])}'><header><h3>{esc(e['label'])}</h3>"
+            # the card is titled by who it is once linked; the label stays what descriptions say before the name
+            f"<article class=entity data-id='{esc(e['id'])}'><header><h3 data-label='{esc(e['label'])}'>"
+            f"{esc(shown.get(e['speaker'], e['speaker']) if e['speaker'] else e['label'])}</h3>"
             f"<span class=badge>{esc(e['kind'])}</span> <code>{esc(e['id'])}</code> "
             f"<span class=dim>{shots} shot(s) in {len(groups)} scene(s)</span></header>"
             "<div class=fields>"

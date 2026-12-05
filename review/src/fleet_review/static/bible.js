@@ -109,7 +109,12 @@
 
   for (const card of root.querySelectorAll("article.entity")) {
     showSpeaker(card);
-    card.querySelector("select.speaker").addEventListener("change", () => showSpeaker(card));
+    card.querySelector("select.speaker").addEventListener("change", () => {
+      showSpeaker(card);
+      // the card's title follows "Who is this"; unlinked, it shows the label again
+      const sel = card.querySelector("select.speaker"), h = card.querySelector("header h3");
+      h.textContent = sel.value ? sel.selectedOptions[0].textContent : h.dataset.label;
+    });
     card.addEventListener("click", e => {
       const id = card.dataset.id;
       if (e.target.closest("button.save"))

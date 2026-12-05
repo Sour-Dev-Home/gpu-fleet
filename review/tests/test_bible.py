@@ -395,6 +395,19 @@ def test_the_page_shows_speaker_cards_from_the_rooms_table_and_names(make_client
     )  # nothing plays or loads before a click
 
 
+def test_a_linked_card_is_titled_by_who_it_is(make_client, room):  # noqa: F811
+    draft(room / "ch1")
+    c = make_client()
+    r = c.post("/api/chapter/ch1/bible",
+               json={"action": "edit", "id": "char-01", "label": "the courier", "full": "A courier.", "speaker": "Tam"})  # fmt: skip
+    assert r.status_code == 200, r.text
+    page = c.get("/chapter/ch1/bible").text
+    assert (
+        "<h3 data-label='the courier'>Tam</h3>" in page
+    )  # linked: the name; the label kept for unlinking
+    assert "<h3 data-label='the woman in red'>the woman in red</h3>" in page  # unlinked: the label
+
+
 def test_no_draft_is_a_404_page_and_route(client, data):
     assert client.get("/chapter/ch1/bible").status_code == 404
     assert client.post("/api/chapter/ch1/bible", json={"action": "confirm"}).status_code == 404
