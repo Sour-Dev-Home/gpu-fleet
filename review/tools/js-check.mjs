@@ -665,6 +665,40 @@ test("bible: only a speaker-first draft locks the 'Who is this' select", () => {
   assert.deepStrictEqual(plain(BP.speakerLock("speaker-first", null)), { disabled: false, note: "" });
 });
 
+test("bible: a click in a frame is two fractions of the image, y down, kept inside 0..1", () => {
+  const rect = { left: 100, top: 50, width: 320, height: 180 };
+  assert.deepStrictEqual(plain(BP.placeFromClick(rect, 260, 140)), { x: 0.5, y: 0.5 });
+  assert.deepStrictEqual(plain(BP.placeFromClick(rect, 420, 50)), { x: 1, y: 0 });
+  assert.deepStrictEqual(plain(BP.placeFromClick(rect, 90, 400)), { x: 0, y: 1 }); // outside: clamped
+  assert.deepStrictEqual(plain(BP.placeFromClick({ ...rect, width: 0 }, 100, 100)), null); // no layout yet
+});
+
+test("bible: the placed note and marker belong to the shot that was clicked", () => {
+  const place = { scene: "s1", shot: 3, x: 0.8, y: 0.25 };
+  assert.equal(BP.placeNote(place), "placed: s1 shot 3");
+  assert.equal(BP.placeNote(null), "");
+  assert.deepStrictEqual(plain(BP.markerAt(place, "s1", 3)), { left: "80%", top: "25%" });
+  assert.equal(BP.markerAt(place, "s1", 4), null);
+  assert.equal(BP.markerAt(place, "s2", 3), null);
+  assert.equal(BP.markerAt(null, "s1", 3), null);
+});
+
+test("bible: a placed description is offered only on a card that still needs placing, and never half of one", () => {
+  const placed = { label: "the tall guard", full: "A tall guard in grey mail.", scene: "s1", shot: 3 };
+  assert.deepStrictEqual(plain(BP.placedOffer({ needs_place: true, placed })), { label: placed.label, full: placed.full });
+  assert.equal(BP.placedOffer({ needs_place: false, placed }), null); // already applied or typed: an ordinary card
+  assert.equal(BP.placedOffer({ needs_place: true, placed: null }), null);
+  assert.equal(BP.placedOffer({ needs_place: true, placed: { ...placed, full: " " } }), null);
+});
+
+test("bible: a placed description fills only the empty boxes, so nothing the card already says is overwritten", () => {
+  const offer = { label: "the tall guard", full: "A tall guard in grey mail." };
+  assert.deepStrictEqual(plain(BP.placedFill(offer, { label: "", full: "  " })), offer);
+  assert.deepStrictEqual(plain(BP.placedFill(offer, { label: "the protagonist", full: "" })), { full: offer.full });
+  assert.deepStrictEqual(plain(BP.placedFill(offer, { label: "x", full: "y" })), {});
+  assert.deepStrictEqual(plain(BP.placedFill(null, { label: "", full: "" })), {});
+});
+
 test("every static script of the bible page parses", () => {
   for (const f of ["bible.js", "bible-plan.js"])
     assert.doesNotThrow(() => new vm.Script(readFileSync(join(STATIC, f), "utf8"), { filename: f }), f);

@@ -129,6 +129,12 @@ NAMES = {
             "forms": [],
             "shown_from": {"scene": "d1-s001", "order": 2},
         },
+        {
+            "speaker": "Cass",
+            "box": "???",
+            "forms": [],
+            "shown_from": {"scene": "d1-s003", "order": 6},
+        },
     ],
 }
 
@@ -408,6 +414,9 @@ def _bible_draft() -> dict:
                 ent(1, "Ilse", "the courier", "A courier in a red scarf.", [("d1-s001", 1)],
                     [("d1-s001", 1), ("d1-s001", 2)]),
                 ent(2, "Bram", "the tall guard", "A tall guard in grey mail.", [], [("d1-s002", 1)]),
+                # ADR 0080: code could not locate Cass, so the card is blank and waits for a click
+                {**ent(3, "Cass", "", "", [], [("d1-s003", 1), ("d1-s003", 2)]), "seen": True,
+                 "appearances": [{"scene": "d1-s003", "shots": [1, 2]}], "needs_place": True},
             ]}  # fmt: skip
 
 
@@ -519,6 +528,11 @@ def build(data: Path, run: Callable[[list[str]], None] | None = None) -> Path:
             "speech-rate.json",
         ):  # a demo starts from the provisional numbers
             (data / "review" / tuned).unlink(missing_ok=True)
+        for state in (
+            "bible.places.json",
+            "bible.placed.json",
+        ):  # the last run's clicks and answers (ADR 0080)
+            (data / "d1" / state).unlink(missing_ok=True)
     except PermissionError as e:
         raise DemoError(f"{db} is in use; stop the running demo first") from e
     store = Store(db)

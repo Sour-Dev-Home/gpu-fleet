@@ -334,10 +334,12 @@ def history_page(scene: str, corrections: list[Correction]) -> str:
     offered only on the correction each target currently uses (the latest one not reverted, as
     Store.effective); a reverted row says which revert undid it."""
     reverted_by = {c.supersedes: c.id for c in corrections if c.kind == "revert"}
-    in_effect: dict[str, int] = {}
+    in_effect: dict[tuple, int] = {}
     for c in sorted(corrections, key=lambda c: c.id):
         if c.kind != "revert" and c.id not in reverted_by:
-            in_effect[c.target] = c.id
+            # a bible click is one correction per entity (ADR 0080): each entity's latest live click is in effect
+            who = c.value.get("id") if c.target == "place" and isinstance(c.value, dict) else None
+            in_effect[(c.target, who)] = c.id
     live = set(in_effect.values())
 
     def action(c: Correction) -> str:
@@ -578,6 +580,9 @@ def bible_page(
     labels: dict[str, dict] | None = None,
     shown: dict[str, str] | None = None,
     cands: dict[str, list[dict]] | None = None,
+    places: dict[str, dict] | None = None,
+    placed: dict[str, dict] | None = None,
+    stale_placed: bool = False,
 ) -> str:
     """Task 13g: an entity card answers "are these the same person?" (a frame for every shot the model placed it in,
     by scene); the speakers section answers "who is this?" (frames at the start of each speaker's lines, where an
@@ -603,6 +608,8 @@ def bible_page(
         meta.append({"id": e["id"], "kind": e["kind"], "label": e["label"], "thumb": first,
                      "draft": drafted.get(e["id"]), "speaker": e["speaker"],
                      "cands": (cands or {}).get(e["id"], []),
+                     "needs_place": bool(e.get("needs_place")),
+                     "place": (places or {}).get(e["id"]), "placed": (placed or {}).get(e["id"]),
                      "picked": [[a["scene"], n] for a in e["appearances"] for n in a["shots"]]})  # fmt: skip
         opts = "".join(
             f"<option value='{esc(s)}'{' selected' if s == e['speaker'] else ''}>{esc(shown[s])}</option>"
@@ -631,7 +638,7 @@ def bible_page(
             f"<label>Full<textarea class=full maxlength=200 rows=2>{esc(e['full'])}</textarea></label>"
             f"<label>Who is this (name in the script)<select class=speaker><option value=''>(none)</option>{opts}</select>"
             "<span class='dim speaker-note'></span></label>"
-            "</div><div class=cands></div><div class=compare><div class=strip>"
+            "</div><div class=cands></div><div class=place-offer></div><div class=compare><div class=strip>"
             f"{strip}</div><aside class=speaker-frames aria-live=polite></aside></div>"
             "<footer><button type=button class=save>Save</button> "
             "<button type=button class=split>Split ticked scenes</button> "
@@ -670,6 +677,17 @@ def bible_page(
             f"<div class='note stale' role=alert><p>{len(st.skipped)} scene(s) were not read: {items}.</p>"
             "<label><input type=checkbox id=ack-skipped> I know these scenes are missing from the "
             "bible; confirm anyway</label></div>"
+        )
+    if any(e.get("needs_place") for e in st.entities):
+        skipped += (
+            "<div class=note role=status><p>Some speakers could not be located by code. On each of their cards, "
+            "<b>click the speaker</b> in one of the frames; then run <code>fleet-pass2 bible --placed</code> and "
+            "reload: the card offers the description it wrote.</p></div>"
+        )
+    if stale_placed:
+        skipped += (
+            "<div class='note stale' role=alert><p>bible.placed.json is for another draft and is ignored: "
+            "place again and re-run <code>fleet-pass2 bible --placed</code>.</p></div>"
         )
     last = (
         " Pass 2 still uses the bible you last confirmed until you confirm again."

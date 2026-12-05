@@ -36,6 +36,45 @@ the click, the box, the model's `label` and `full`, the model and prompt version
 its card as an ordinary `edit` correction. The draft's bytes never change. Clicks are kept in the review store as
 `place` corrections and mirrored to `<chapter>/bible.places.json` for the worker, which never reads the review store.
 
+## Implementation (2026-12-05)
+- **Worker draft** (`speaker_bible.run`): with frames and no geometry box, no model call. The entity has empty
+  `label` and `full`, `seen: true`, its candidates, every candidate shot as an appearance, and `needs_place: true`;
+  the answers file says `outcome: "needs_place"`. `--no-frames` keeps the text path. The sf5 pick is behind
+  `run(pick=True)` / `fleet-pass2 bible --pick` (not the default; the old tests of it use it).
+- **Clicks** (`fleet_review/bible.py`, `app.py`, `static/bible.js`, `bible-plan.js`): `{action: "place", id, scene,
+  shot, x, y}` is stored as a `place` correction (`bible.check_place` refuses an unknown id, a card that no longer
+  needs placing, a shot that is not a candidate, x or y outside 0..1) and mirrored to `bible.places.json`. The latest
+  click per entity wins; reverting a click through `/api/correction/{id}/revert` rewrites the mirror. An `edit` that
+  leaves both texts non-blank drops `needs_place`, so a described card is an ordinary card (and bible.json never
+  carries the flag).
+- **`fleet-pass2 bible --placed`** (`speaker_bible.describe_placed`): the box is `place_box(x, y)`, `PLACE_BOX_W` 0.30
+  x `PLACE_BOX_H` 0.70 of the frame centred on the click and shifted back inside the frame; `frames.crop_rect` adds its
+  usual margin. The sf6 payload, schema, text checks, copy rule and repair attempts are the ones `run` uses.
+- **No event data** (fix round 1): with frames on, no `--evt-dir` and no `--pick`, every speaker becomes a "place me"
+  card and nothing is asked. That stays, but the run now says so on stderr before it starts, and its summary line
+  counts the cards ("9 entities in bible.draft.json (2 need placing)").
+- **The worker does not trust the places file**: `--placed` refuses (exit 1) a file that is not an object, has no
+  `draft_sha256` or another draft's, or whose `places` is not an object; it skips (exit 3, reason `bad-place`) a place
+  without scene, shot, x and y or with x or y outside 0..1, and (`not-placeable`) an id not in the draft, a card that
+  no longer needs placing, a shot that is not a candidate, or a speaker not in names.json. `--placed` with
+  `--no-frames` or `--pick` is an argument error, and it runs the same vision-capability check as the draft run.
+- **Stale clicks**: only entities whose current card still needs placing are in `bible.places.json` (and on the
+  page's card). Every write of the bible (an edit, a revert of a click or of an edit) rewrites the mirror, so a card an
+  `edit` filled costs no second model call. A click made on another draft is never listed. The click row and its mirror
+  are written under one lock, so two clicks at once both reach the file.
+- **Apply**: `bible.placed.json` made on the page's draft fills the card's empty label and description boxes, unsaved;
+  the reviewer keeps it with the ordinary Save (a normal `edit`), and the page's unsaved-changes guard holds Confirm
+  until then. Text already in a box is never replaced. One made on another draft is ignored with a note on the page.
+  (First built as a "Use this description" button beside the boxes; the maintainer looked in the boxes and missed it,
+  2026-12-05.)
+
+The two files:
+- `bible.places.json`: `{schema: "bible-places-v1", chapter, draft_sha256, places: {id: {scene, shot, x, y}}}`,
+  written by the review app; the worker refuses one whose `draft_sha256` is missing or another draft's.
+- `bible.placed.json`: `{schema: "bible-placed-v1", chapter, draft_sha256, model, model_digest, prompt_version,
+  entities: {id: {scene, shot, x, y, box, label, full}}}`, written by `--placed`. The draft file is never rewritten, and
+  the draft run's `bible.answers.json` gains `via: "placed"` for these entities.
+
 ## Consequences
 - Each unplaced speaker costs the reviewer one click and a second short describe run (seconds per speaker on the
   RX 9070) instead of a wrong card to find and rewrite.

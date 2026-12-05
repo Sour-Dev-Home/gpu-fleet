@@ -166,6 +166,9 @@ class Recorder:
 def _run(tmp_path, ask, grabber, **kw):
     ch = _ch(tmp_path)
     fr = frames.Frames(tmp_path / "source.mp4", grab=grabber)
+    kw.setdefault(
+        "pick", True
+    )  # the sf5 frame-only pick: ADR 0080 retired it as the default, not as code
     return speaker_bible.run(
         ch, tmp_path / "data", ask, "m:1", "d" * 64, config.defaults(), frames=fr, **kw
     )
@@ -204,7 +207,7 @@ def test_a_line_that_begins_before_its_shot_is_clamped_into_the_shot(tmp_path):
     fr = frames.Frames(tmp_path / "s.mp4", grab=grabber)
     speaker_bible.run(
         ch, tmp_path / "data", lambda p, n, images=None: _good(p, n), "m:1", "d" * 64,
-        config.defaults(), frames=fr,
+        config.defaults(), frames=fr, pick=True,
     )  # fmt: skip
     in_shot_2 = [t for t in grabber.times if 102.0 <= t < 104.0]
     in_shot_3 = [t for t in grabber.times if 104.0 <= t < 106.5]
@@ -345,7 +348,9 @@ def test_the_cli_grabs_real_frames_of_at_most_448_px_and_leaves_no_temp_files(
     scratch = tmp_path / "scratch"
     scratch.mkdir()
     monkeypatch.setattr(tempfile, "tempdir", str(scratch))
-    assert cli.main(_args(tmp_path)) == 0
+    assert (
+        cli.main(_args(tmp_path, "--pick")) == 0
+    )  # the retired sf5 pick (ADR 0080), still reachable
     assert cli_run
     for version, payload, images in cli_run:
         assert version == "bible-sf5"

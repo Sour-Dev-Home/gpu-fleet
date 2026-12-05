@@ -296,8 +296,21 @@ def _parser() -> argparse.ArgumentParser:
         "--frames",
         action=argparse.BooleanOptionalAction,
         default=True,
-        help="bible-sf5 (default): one frame per candidate, grabbed with ffmpeg from the chapter's source video "
-        "(borders.json 'source'); needs a vision model. --no-frames runs the text-only bible-sf4 (ADR 0074)",
+        help="on (default): frames from the chapter's source video (borders.json 'source') go to a vision model. "
+        "Speakers --evt-dir locates get a crop (bible-sf6); with no --evt-dir every speaker becomes a 'place me' "
+        "card and nothing is asked (ADR 0080), unless --pick. --no-frames runs the text-only bible-sf4 (ADR 0074)",
+    )
+    b.add_argument(
+        "--placed",
+        action="store_true",
+        help="describe only the speakers the reviewer placed by click (bible.places.json), with the bible-sf6 "
+        "describe path; writes bible.placed.json and never rewrites bible.draft.json (ADR 0080)",
+    )
+    b.add_argument(
+        "--pick",
+        action="store_true",
+        help="keep the old bible-sf5 whole-frame pick for speakers code cannot locate, instead of leaving a "
+        "'place me' card (ADR 0080 retired it as the default)",
     )
     b.add_argument(
         "--reference",
@@ -330,7 +343,12 @@ def _bible_score(a) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    a = _parser().parse_args(argv)
+    p = _parser()
+    a = p.parse_args(argv)
+    if a.cmd == "bible" and a.placed and (not a.frames or a.pick):
+        p.error(
+            "--placed describes from frames with the bible-sf6 path; it cannot go with --no-frames or --pick"
+        )
     if a.cmd == "spike":
         try:
             return {"check-bundle": _check_bundle, "run": _spike_run, "bible": _spike_bible, "seal": _spike_seal,
@@ -348,10 +366,128 @@ def main(argv: list[str] | None = None) -> int:
     return 2
 
 
+def _asker(client, model: str, version: str):
+    """The model call `speaker_bible` takes: JSON out ({} when the reply is not JSON), image cost on stderr."""
+
+    def ask(
+        payload: dict, note: str, images: list[bytes] | None = None, version: str = version
+    ) -> dict:
+        reply = llm.ask(client, model, version, payload, note=note, images=images)
+        if images:  # numbers only, never text: what the images cost, to size num_ctx (ADR 0074)
+            print(
+                f"  {payload['speaker']}: {len(images)} images, prompt_tokens={reply.prompt_tokens}",
+                file=sys.stderr,
+            )
+        try:
+            return json.loads(reply.text)
+        except ValueError:
+            return {}
+
+    return ask
+
+
+def _sees_images(client, a, version: str) -> bool:
+    """False (after saying why) when the model is known to have no vision capability; a note when it cannot be told."""
+    caps = llm.capabilities(client, a.model)
+    if caps is None:
+        print(f"{a.chapter}: note: cannot tell whether {a.model} reads images", file=sys.stderr)
+    elif "vision" not in caps:
+        print(
+            f"{a.chapter}: skipped: {a.model} has no vision capability, and {version} sends frames; "
+            "use a vision model (qwen3-vl:8b-instruct) or --no-frames",
+            file=sys.stderr,
+        )
+        return False
+    return True
+
+
+def _bible_placed(a) -> int:
+    """ADR 0080: describe the speakers the reviewer placed. Reads bible.draft.json and bible.places.json, writes
+    bible.placed.json and the answers' `via: placed`; never rewrites the draft."""
+    import hashlib
+
+    from .bundle import ChapterError, load_chapter
+    from .config import load_config
+
+    folder = a.data / a.chapter
+    try:
+        ch = load_chapter(a.data, a.chapter, a.table, need_bible=False)
+        raw = (folder / "bible.draft.json").read_bytes()
+        draft = json.loads(raw)
+        places_doc = _read(folder / "bible.places.json")
+        lore = speaker_bible.load_lore(a.lore) if a.lore is not None else None
+    except (ChapterError, ValueError, OSError) as e:
+        print(f"{a.chapter}: skipped: {e}", file=sys.stderr)
+        return 1
+    sha = hashlib.sha256(raw).hexdigest()
+    if not isinstance(places_doc, dict) or places_doc.get("draft_sha256") != sha:
+        print(f"{a.chapter}: skipped: bible.places.json is for another draft", file=sys.stderr)
+        return 1
+    places = places_doc.get("places") or {}
+    if not isinstance(places, dict) or not isinstance(draft, dict):
+        print(
+            f"{a.chapter}: skipped: bible.places.json or the draft is not the expected shape",
+            file=sys.stderr,
+        )
+        return 1
+    if not places:
+        print(f"{a.chapter}: no placed speakers; nothing to do")
+        return 0
+    try:
+        video = frames_mod.source_video(a.data, a.chapter)
+        grabber = frames_mod.Frames(video, exe=frames_mod.ffmpeg())
+    except frames_mod.FramesError as e:
+        print(f"{a.chapter}: skipped: {e}", file=sys.stderr)
+        return 1
+    client = _client(a.ollama_url)
+    try:
+        digest = llm.served_digest(client, a.model)
+    except JobFailed as e:
+        print(f"{a.chapter}: model failed ({e.reason}: {e.detail})", file=sys.stderr)
+        return 1
+    if not _sees_images(client, a, config.GEOMETRY_BIBLE_VERSION):
+        return 1
+    answers: dict = {}
+    try:
+        entities, skipped = speaker_bible.describe_placed(
+            ch, a.data, draft, places, _asker(client, a.model, config.GEOMETRY_BIBLE_VERSION),
+            load_config(a.data), grabber, lore=lore, answers=answers,
+        )  # fmt: skip
+    except bible.BibleError as e:
+        print(
+            f"{a.chapter}: placed failed: {sorted({p['code'] for p in e.problems})}",
+            file=sys.stderr,
+        )
+        return 1
+    except JobFailed as e:
+        print(f"{a.chapter}: model failed ({e.reason}: {e.detail})", file=sys.stderr)
+        return 1
+    _write(folder / "bible.placed.json", {
+        "schema": "bible-placed-v1", "chapter": a.chapter, "draft_sha256": sha, "model": a.model,
+        "model_digest": digest, "prompt_version": config.GEOMETRY_BIBLE_VERSION, "entities": entities,
+    })  # fmt: skip
+    try:  # the draft run's answers file keeps its other speakers; these gain `via: placed`
+        old = _read(folder / "bible.answers.json")
+    except (OSError, ValueError):
+        old = {"schema": "bible-answers-v1", "chapter": a.chapter, "model": a.model, "answers": {}}
+    old.setdefault("answers", {}).update(answers)
+    _write(folder / "bible.answers.json", old)
+    for s in skipped:
+        print(
+            f"{s['entity']}: skipped, {s['reason']} {s.get('codes', '')}".rstrip(), file=sys.stderr
+        )
+    print(
+        f"{a.chapter}: {len(entities)} placed descriptions in bible.placed.json; apply them in fleet-review"
+    )
+    return 3 if skipped else 0
+
+
 def _bible(a) -> int:
     from .bundle import ChapterError, load_chapter
     from .config import load_config
 
+    if a.placed:
+        return _bible_placed(a)
     try:
         ch = load_chapter(a.data, a.chapter, a.table, need_bible=False)
     except ChapterError as e:
@@ -377,17 +513,14 @@ def _bible(a) -> int:
     except JobFailed as e:
         print(f"{a.chapter}: model failed ({e.reason}: {e.detail})", file=sys.stderr)
         return 1
-    if a.frames:
-        caps = llm.capabilities(client, a.model)
-        if caps is None:
-            print(f"{a.chapter}: note: cannot tell whether {a.model} reads images", file=sys.stderr)
-        elif "vision" not in caps:
-            print(
-                f"{a.chapter}: skipped: {a.model} has no vision capability, and {version} sends frames; "
-                "use a vision model (qwen3-vl:8b-instruct) or --no-frames",
-                file=sys.stderr,
-            )
-            return 1
+    if a.frames and not _sees_images(client, a, version):
+        return 1
+    if a.frames and not a.pick and a.evt_dir is None:
+        print(
+            "no --evt-dir: code cannot locate any speaker, so every speaker will need placing (ADR 0080); "
+            "--pick restores the sf5 pick",
+            file=sys.stderr,
+        )
     grabber = None
     if video is not None:
         try:
@@ -396,20 +529,7 @@ def _bible(a) -> int:
             print(f"{a.chapter}: skipped: {e}", file=sys.stderr)
             return 1
 
-    def ask(
-        payload: dict, note: str, images: list[bytes] | None = None, version: str = version
-    ) -> dict:
-        reply = llm.ask(client, a.model, version, payload, note=note, images=images)
-        if images:  # numbers only, never text: what the images cost, to size num_ctx (ADR 0074)
-            print(
-                f"  {payload['speaker']}: {len(images)} images, prompt_tokens={reply.prompt_tokens}",
-                file=sys.stderr,
-            )
-        try:
-            return json.loads(reply.text)
-        except ValueError:
-            return {}
-
+    ask = _asker(client, a.model, version)
     answers: dict = {}
     try:
         doc = speaker_bible.run(
@@ -424,6 +544,7 @@ def _bible(a) -> int:
             answers=answers,
             frames=grabber,
             version=version,
+            pick=a.pick,
         )
     except bible.BibleError as e:
         codes = sorted({p["code"] for p in e.problems})
@@ -460,8 +581,10 @@ def _bible(a) -> int:
         print(f"{s['scene']} {s.get('entity', '')}: skipped, {s['reason']}{extra}", file=sys.stderr)
         for p in s.get("problems", [])[:5]:  # ids, lengths and caps only, never entity text
             print(f"  {p['path']} {p['code']}: {p['message']}", file=sys.stderr)
+    cards = sum(1 for e in doc["entities"] if e.get("needs_place"))
+    count = f" ({cards} need placing)" if cards else ""
     print(
-        f"{a.chapter}: {len(doc['entities'])} entities in bible.draft.json; confirm them in fleet-review"
+        f"{a.chapter}: {len(doc['entities'])} entities in bible.draft.json{count}; confirm them in fleet-review"
     )
     return 3 if doc["skipped"] else 0
 

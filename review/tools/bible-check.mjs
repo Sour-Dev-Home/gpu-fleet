@@ -2,7 +2,10 @@
 //   node review/tools/bible-check.mjs        (needs uv, ffmpeg, Node 22+ and Microsoft Edge)
 // Each check pins a fault the maintainer found by hand (2026-12-05): misaligned candidate tiles, frames too small
 // to judge and impossible to enlarge, and a full-page reload (lost scroll) on every add.
-import { click, sleep, startDemo, startEdge } from "./cdp.mjs";
+import { createHash } from "node:crypto";
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { click, demoFolder, sleep, startDemo, startEdge } from "./cdp.mjs";
 
 const results = [];
 let ok = true;
@@ -78,6 +81,38 @@ try {
   await click(b, `${BRAM} button.save`);
   const toast = await b.until("[...document.querySelectorAll('.toast, [role=status]')].some(t => /Saved/.test(t.textContent))", 5000);
   check("save says Saved and does not reload", toast && await b.js("window.__kept === 1"), "toast");
+  // place me (ADR 0080): Cass is a speaker code could not locate; a click on a frame marks them, in place, and is
+  // mirrored to bible.places.json for `fleet-pass2 bible --placed`
+  const CASS = 'article.entity[data-id="char-03"]';
+  await b.until(`document.querySelectorAll('${CASS} img.place-target').length === 2`, 5000);
+  check("a needs_place card shows its frames as click targets", await b.js(`document.querySelector('${CASS} img.place-target')`) !== null,
+        await b.js(`document.querySelectorAll('${CASS} img.place-target').length + " frames"`));
+  await click(b, `${CASS} img.place-target`); // the centre of the first frame
+  const marked = await b.until(`document.querySelectorAll('${CASS} .place-marker').length === 1`, 5000);
+  check("a click on a frame shows a marker", marked, marked ? "marker" : "none");
+  check("the card says where it was placed", await b.js(`document.querySelector('${CASS} .place-note')?.textContent`) === "placed: d1-s003 shot 1",
+        await b.js(`document.querySelector('${CASS} .place-note')?.textContent`));
+  check("a click does not reload the page", await b.js("window.__kept === 1"), "window state kept");
+  const places = JSON.parse(readFileSync(join(demoFolder("fleet-review-bible-check"), "d1", "bible.places.json"), "utf8"));
+  const at = places.places["char-03"];
+  check("the click is written to bible.places.json", at && at.scene === "d1-s003" && at.shot === 1
+        && Math.abs(at.x - 0.5) < 0.02 && Math.abs(at.y - 0.5) < 0.02, JSON.stringify(places.places));
+
+  // what `--placed` then writes: the page puts it into the empty boxes, unsaved, and an ordinary Save keeps it
+  const d1 = join(demoFolder("fleet-review-bible-check"), "d1");
+  const sha = createHash("sha256").update(readFileSync(join(d1, "bible.draft.json"))).digest("hex");
+  const got = { label: "a short courier", full: "A short courier in a green cap." };
+  writeFileSync(join(d1, "bible.placed.json"), JSON.stringify({ schema: "bible-placed-v1", chapter: "d1", draft_sha256: sha,
+    entities: { "char-03": { scene: "d1-s003", shot: 1, x: 0.5, y: 0.5, box: [0.35, 0.15, 0.65, 0.85], ...got } } }));
+  await b.js("location.reload()");
+  await b.until(`document.querySelector('${CASS} input.label')?.value === ${JSON.stringify(got.label)}`, 8000);
+  const boxes = await b.js(`[document.querySelector('${CASS} input.label').value, document.querySelector('${CASS} .full').value]`);
+  check("a placed description is filled into the card's empty boxes", boxes[0] === got.label && boxes[1] === got.full,
+        JSON.stringify(boxes));
+  await click(b, `${CASS} button.save`);
+  const kept = await b.until(`document.querySelector('${CASS} div.place-offer')?.hidden === true`, 5000);
+  check("Save keeps it: the card no longer needs placing", kept && await b.js(`document.querySelector('${CASS} input.label').value`) === got.label,
+        await b.js(`document.querySelector('${CASS} div.place-offer')?.textContent`));
   check("no script errors on the page", errors.length === 0, errors.join(" | ") || "none");
 } catch (e) {
   check("harness", false, e.stack);

@@ -169,12 +169,30 @@
     const list = e ? P.candidateChoices(e) : [];
     panel.replaceChildren();
     if (!list.length) return;
-    panel.append(el("p", "dim", "Shots at this speaker's lines: add the ones that show them."));
+    const place = e.needs_place; // ADR 0080: code could not locate this speaker; the reviewer clicks them in a frame
+    panel.append(el("p", "dim", place
+      ? "Code could not find this speaker. Click them in one of the frames (the marker shows where); the " +
+        "description is written afterwards by fleet-pass2 bible --placed."
+      : "Shots at this speaker's lines: add the ones that show them."));
+    if (place && e.place) panel.append(el("p", "place-note", P.placeNote(e.place)));
     const frames = el("div", "frames");
     for (const c of list) {
       const fig = el("figure", c.picked ? "cand picked" : "cand");
       const alt = `${c.scene} shot ${c.shot}`;
-      if (c.src) {
+      if (place && c.src) {
+        const wrap = el("div", "place-frame");
+        const img = el("img", "place-target");
+        Object.assign(img, { loading: "lazy", src: c.src, alt: `${alt}: click the speaker`, width: 320, height: 180 });
+        Object.assign(img.dataset, { scene: c.scene, shot: String(c.shot) });
+        wrap.append(img);
+        const at = P.markerAt(e.place, c.scene, c.shot);
+        if (at) { const m = el("span", "place-marker"); Object.assign(m.style, at); wrap.append(m); }
+        fig.append(wrap);
+        const t = el("button", "thumb view-large", "view large"); // the lightbox, as on the other cards
+        t.type = "button";
+        Object.assign(t.dataset, { scene: c.scene, t: c.t.toFixed(3), end: c.end == null ? "" : c.end.toFixed(3), kind: "shot", src: c.src, alt });
+        fig.append(t);
+      } else if (c.src) {
         // the same lightbox as the strips: click to see it large and play the shot with sound
         const t = el("button", "thumb");
         t.type = "button";
@@ -194,6 +212,20 @@
     panel.append(frames);
   }
 
+  // ADR 0080: the description fleet-pass2 bible --placed wrote for this card goes into its empty boxes, unsaved:
+  // the reviewer reads it where it will live and keeps it with the ordinary Save
+  function fillPlaced(card) {
+    const e = entities.find(x => x.id === card.dataset.id), panel = card.querySelector("div.place-offer");
+    const got = e ? P.placedOffer(e) : null, fill = P.placedFill(got, valuesOf(card));
+    panel.replaceChildren();
+    panel.hidden = !got;
+    if (!got) return;
+    if (fill.label != null) card.querySelector("input.label").value = fill.label;
+    if (fill.full != null) card.querySelector(".full").value = fill.full;
+    panel.append(el("p", "dim", `Filled in from your click (${e.placed.scene} shot ${e.placed.shot}), not saved yet: ` +
+                                 "check it, change it if needed, then Save."));
+  }
+
   for (const card of root.querySelectorAll("article.entity")) wire(card);
 
   function wire(card) {
@@ -209,6 +241,7 @@
     let st = { last: info0 && info0.suggest === label0 ? label0 : null, kept: null };
     if (info0 && info0.locked) st = applyLabel(card, st);
     card._saved = valuesOf(card); // what the server rendered (after a lock's label): the base for "unsaved"
+    fillPlaced(card); // after the snapshot, so a filled-in description counts as unsaved until Save
     card.querySelector("select.speaker").addEventListener("change", () => {
       showSpeaker(card);
       st = applyLabel(card, st);
@@ -221,7 +254,10 @@
       if (e.target.closest("button.save"))
         send({ action: "edit", id, label: card.querySelector(".label").value, full: card.querySelector(".full").value,
                speaker: card.querySelector(".speaker").value || null }, id, "button.save", "Saved");
-      else if (e.target.closest("button.cand-toggle")) {
+      else if (e.target.closest("img.place-target")) {
+        const img = e.target.closest("img.place-target"), at = P.placeFromClick(img.getBoundingClientRect(), e.clientX, e.clientY);
+        if (at) send({ action: "place", id, scene: img.dataset.scene, shot: Number(img.dataset.shot), ...at }, id, "img.place-target");
+      } else if (e.target.closest("button.cand-toggle")) {
         const d = e.target.closest("button.cand-toggle").dataset;
         send({ action: "shot", id, scene: d.scene, shot: Number(d.shot), on: d.on === "true" }, id,
              `button.cand-toggle[data-scene="${CSS.escape(d.scene)}"][data-shot="${CSS.escape(d.shot)}"]`);

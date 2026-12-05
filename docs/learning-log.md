@@ -824,19 +824,6 @@ Alongside it: add/remove shot and two-speaker merge on the review page, and `fle
 
 The rolling bible took tens of minutes and split or lumped people. Cost: $0, all on the local GPU.
 
-## The bible page lost labels typed but not saved (2026-12-05)
-- **What happened:** the maintainer reviewed the sf6 ch1 bible, typed labels, added shots, and confirmed. Every label
-  came back as the model's. The review store held 9 saves and a confirm, and none of them carried a typed label: the
-  saves were all shot changes.
-- **Why:** a label reaches the server only through a card's Save. An earlier fix made add and remove refresh just
-  that card from the server, to stop the page reloading and jumping. The refresh rebuilt the card from saved data,
-  so text that lived only in the page was dropped. Confirm, split and merge reload the page and dropped it too.
-- **Fix:** each card remembers what the server rendered. A refresh carries typed fields over, and a whole-page
-  action is refused while a card has unsaved changes, naming the card. A real-browser check types a label, adds a
-  shot and clicks Confirm; it fails on the old page (label lost, confirm sent) and passes now.
-- **Lesson:** a partial refresh must treat the page's unsaved state as data, not as a view to redraw. The earlier
-  check tested that the page kept its scroll and focus, but not the reviewer's typing.
-
 ## The bible's dead ends, and the game data that replaced them (2026-12-05)
 **Built:**
 - **Event data as input** (ADR 0076). The game's event files are decoded straight from the archive: actors,
@@ -899,6 +886,32 @@ The rolling bible took tens of minutes and split or lumped people. Cost: $0, all
 - **Game-wide check:** all 783 event files parse with one layout. In 728 events with lines in the full script table
   (29,752 lines, 1,096 scenes), 90% of speakers are actors in their own event, and every speaker is in 544. Only 36
   scenes are movies. So code-located speakers can cover most of the game's dialogue, not just ch1.
+
+## The bible page lost labels typed but not saved (2026-12-05)
+- **What happened:** the maintainer reviewed the sf6 ch1 bible, typed labels, added shots, and confirmed. Every label
+  came back as the model's. The review store held 9 saves and a confirm, and none of them carried a typed label: the
+  saves were all shot changes.
+- **Why:** a label reaches the server only through a card's Save. An earlier fix made add and remove refresh just
+  that card from the server, to stop the page reloading and jumping. The refresh rebuilt the card from saved data,
+  so text that lived only in the page was dropped. Confirm, split and merge reload the page and dropped it too.
+- **Fix:** each card remembers what the server rendered. A refresh carries typed fields over, and a whole-page
+  action is refused while a card has unsaved changes, naming the card. A real-browser check types a label, adds a
+  shot and clicks Confirm; it fails on the old page (label lost, confirm sent) and passes now.
+- **Lesson:** a partial refresh must treat the page's unsaved state as data, not as a view to redraw. The earlier
+  check tested that the page kept its scroll and focus, but not the reviewer's typing.
+
+## The copy flag fired on a different man (2026-12-05)
+- **What happened:** in a real ch1 sf6 run, char-06's description was refused as a copy of char-07's. The same char-06
+  text had passed the run before. Word similarity between the two texts was 0.52, against the 0.5 floor; to the one
+  person picked ("a person", from pass 1) it was 0.12, so the rule read it as an echo.
+- **Why:** the 0.5 floor exists for sf5, where the model picks a person from whole frames and may echo the card in
+  `others`. A located speaker (geometry or placed) is described from a crop of one person that code chose, so there is
+  no pick to echo. Wording varies between runs: char-07 came out more generic and moved just over the floor.
+- **Fix:** `copied(..., located=True)` uses the 0.8 bar whatever `picked` holds; picked speakers are unchanged. Tests:
+  the 0.52 pair is no copy when located and still a copy when picked; a near-identical pair (one word apart) is flagged
+  either way.
+- **Lesson:** a similarity threshold tuned on one prompt's failure mode does not carry over to a prompt that removes
+  that failure mode; check which input each rule was written for when a prompt changes.
 
 ## Review CI: one preview URL, two files (2026-12-05)
 review-js failed on every PR into feat/pass2-v2 with "?at=140 opens the video at 140 s: error 2". The media diagnostics

@@ -762,3 +762,254 @@ def test_removing_a_shot_that_is_not_picked_is_a_400_and_records_nothing(make_cl
     r = c.post(url, json=off)  # now unpicked
     assert r.status_code == 400 and "not picked" in r.text
     assert len(store.history("ch1")) == n
+
+
+# --- ADR 0080: the reviewer places the speakers code could not locate ---
+
+PLACE_ME = {**SF[1], "speaker": "Wren", "label": "", "full": "", "needs_place": True, "seen": True,
+            "first": {"scene": "ch1-s002", "shot": 2},
+            "appearances": [{"scene": "ch1-s002", "shots": [2]}, {"scene": "ch1-s003", "shots": [5]}],
+            "candidates": [{"scene": "ch1-s002", "shot": 2, "line": "e:3"}, {"scene": "ch1-s003", "shot": 5, "line": "e:4"}]}  # fmt: skip
+CLICK = {"action": "place", "id": "char-02", "scene": "ch1-s003", "shot": 5, "x": 0.8, "y": 0.25}
+URL = "/api/chapter/ch1/bible"
+
+
+def _place_draft(folder):
+    draft(folder, [{**SF[0], "speaker": "Tam"}, PLACE_ME])
+    p = folder / bible.DRAFT
+    doc = json.loads(p.read_text(encoding="utf-8"))
+    doc["method"] = "speaker-first"
+    p.write_text(json.dumps(doc), encoding="utf-8")
+    return hashlib.sha256(p.read_bytes()).hexdigest()
+
+
+def _embedded(page):
+    import html
+    import re
+
+    return {
+        e["id"]: e
+        for e in json.loads(html.unescape(re.search(r"data-entities='([^']*)'", page).group(1)))
+    }
+
+
+def test_a_click_is_a_place_correction_mirrored_to_bible_places_json(make_client, room, store):  # noqa: F811
+    sha = _place_draft(room / "ch1")
+    r = make_client().post(URL, json=CLICK)
+    assert r.status_code == 200, r.text
+    row = store.effective("ch1", bible.PLACE)
+    assert row.kind == "set" and row.based_on == sha
+    assert row.value == {k: CLICK[k] for k in ("id", "scene", "shot", "x", "y")}
+    mirror = json.loads((room / "ch1" / bible.PLACES).read_text(encoding="utf-8"))
+    assert mirror == {"schema": "bible-places-v1", "chapter": "ch1", "draft_sha256": sha,
+                      "places": {"char-02": {"scene": "ch1-s003", "shot": 5, "x": 0.8, "y": 0.25}}}  # fmt: skip
+    assert (room / "ch1" / bible.DRAFT).read_bytes() and hashlib.sha256(
+        (room / "ch1" / bible.DRAFT).read_bytes()
+    ).hexdigest() == sha
+
+
+def test_the_latest_click_per_entity_wins_one_row_per_click(make_client, room, store):  # noqa: F811
+    _place_draft(room / "ch1")
+    c = make_client()
+    c.post(URL, json=CLICK)
+    c.post(URL, json={**CLICK, "scene": "ch1-s002", "shot": 2, "x": 0.1, "y": 0.9})
+    assert len([x for x in store.history("ch1") if x.target == bible.PLACE]) == 2
+    mirror = json.loads((room / "ch1" / bible.PLACES).read_text(encoding="utf-8"))
+    assert mirror["places"] == {"char-02": {"scene": "ch1-s002", "shot": 2, "x": 0.1, "y": 0.9}}
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"id": "char-09"},  # no such entity
+        {"id": "char-01"},  # code located it: nothing to place
+        {"scene": "ch1-s003", "shot": 4},  # not one of its candidate shots
+        {"x": 1.5},
+        {"y": -0.1},
+        {"x": True},  # a bool is not a number
+        {"x": "0.5"},
+    ],
+)
+def test_a_click_that_cannot_be_one_is_a_400_and_records_nothing(make_client, room, store, change):  # noqa: F811
+    _place_draft(room / "ch1")
+    r = make_client().post(URL, json={**CLICK, **change})
+    assert r.status_code == 400
+    assert store.history("ch1") == [] and not (room / "ch1" / bible.PLACES).exists()
+
+
+def test_a_click_with_a_missing_field_is_a_400(make_client, room):  # noqa: F811
+    _place_draft(room / "ch1")
+    body = {k: v for k, v in CLICK.items() if k != "y"}
+    assert make_client().post(URL, json=body).status_code == 400
+
+
+def test_reverting_a_click_updates_the_mirror(make_client, room, store):  # noqa: F811
+    _place_draft(room / "ch1")
+    c = make_client()
+    first = c.post(URL, json=CLICK).json()["recorded"][0]
+    c.post(URL, json={**CLICK, "x": 0.2})
+    second = store.effective("ch1", bible.PLACE).id
+    assert c.post(f"/api/correction/{second}/revert").status_code == 200
+    mirror = json.loads((room / "ch1" / bible.PLACES).read_text(encoding="utf-8"))
+    assert mirror["places"]["char-02"]["x"] == 0.8  # back to the first click
+    assert c.post(f"/api/correction/{first}/revert").status_code == 200
+    assert json.loads((room / "ch1" / bible.PLACES).read_text(encoding="utf-8"))["places"] == {}
+
+
+def test_a_described_card_is_an_ordinary_card_and_is_not_placeable_again(make_client, room):  # noqa: F811
+    _place_draft(room / "ch1")
+    c = make_client()
+    r = c.post(URL, json={"action": "edit", "id": "char-02", "label": "the tall guard", "full": "A tall guard.",
+                          "speaker": "Wren"})  # fmt: skip
+    assert r.status_code == 200, r.text
+    assert _embedded(c.get("/chapter/ch1/bible").text)["char-02"]["needs_place"] is False
+    assert c.post(URL, json=CLICK).status_code == 400
+    # half a description keeps the card waiting to be placed
+    assert bible.edit([PLACE_ME], "char-02", "a label", "", "Wren")[0]["needs_place"] is True
+
+
+def test_the_page_carries_the_click_and_the_placed_description_of_this_draft(make_client, room):  # noqa: F811
+    sha = _place_draft(room / "ch1")
+    c = make_client()
+    c.post(URL, json=CLICK)
+    placed = {"schema": "bible-placed-v1", "chapter": "ch1", "draft_sha256": sha, "model": "m:1",
+              "prompt_version": "bible-sf6", "entities": {"char-02": {"scene": "ch1-s003", "shot": 5, "x": 0.8, "y": 0.25,
+              "box": [0.65, 0.0, 0.95, 0.7], "label": "the tall guard", "full": "A tall guard in grey mail."}}}  # fmt: skip
+    (room / "ch1" / bible.PLACED).write_text(json.dumps(placed), encoding="utf-8")
+    page = c.get("/chapter/ch1/bible").text
+    e = _embedded(page)["char-02"]
+    assert e["needs_place"] is True and e["place"] == {
+        "scene": "ch1-s003",
+        "shot": 5,
+        "x": 0.8,
+        "y": 0.25,
+    }
+    assert e["placed"] == {
+        "label": "the tall guard",
+        "full": "A tall guard in grey mail.",
+        "scene": "ch1-s003",
+        "shot": 5,
+    }
+    assert _embedded(page)["char-01"]["needs_place"] is False and "another draft" not in page
+    assert "click the speaker" in page
+
+
+def test_a_placed_file_for_another_draft_is_ignored_with_a_note(make_client, room):  # noqa: F811
+    _place_draft(room / "ch1")
+    (room / "ch1" / bible.PLACED).write_text(json.dumps(
+        {"draft_sha256": "0" * 64, "entities": {"char-02": {"scene": "ch1-s003", "shot": 5, "label": "x", "full": "y"}}}),
+        encoding="utf-8")  # fmt: skip
+    page = make_client().get("/chapter/ch1/bible").text
+    assert _embedded(page)["char-02"]["placed"] is None and "another draft" in page
+
+
+def test_a_broken_placed_file_is_no_description_not_a_500(make_client, room):  # noqa: F811
+    _place_draft(room / "ch1")
+    (room / "ch1" / bible.PLACED).write_text("{not json", encoding="utf-8")
+    r = make_client().get("/chapter/ch1/bible")
+    assert r.status_code == 200 and _embedded(r.text)["char-02"]["placed"] is None
+
+
+# --- ADR 0080 fix round: a click belongs to the draft it was made on, and to a card that still needs placing ---
+
+EDIT_WREN = {
+    "action": "edit",
+    "id": "char-02",
+    "label": "the tall guard",
+    "full": "A tall guard.",
+    "speaker": "Wren",
+}
+
+
+def _mirror(root):
+    return json.loads((root / "ch1" / bible.PLACES).read_text(encoding="utf-8"))
+
+
+def _new_draft(folder):
+    """The draft run again: the same entities, different bytes (so another sha)."""
+    p = folder / bible.DRAFT
+    doc = json.loads(p.read_text(encoding="utf-8"))
+    doc["model_digest"] = "another-run"
+    p.write_text(json.dumps(doc), encoding="utf-8")
+    return hashlib.sha256(p.read_bytes()).hexdigest()
+
+
+def test_an_older_drafts_click_is_no_place_on_page_or_mirror(make_client, room, store):  # noqa: F811
+    _place_draft(room / "ch1")
+    c = make_client()
+    c.post(URL, json=CLICK)
+    new = _new_draft(room / "ch1")
+    assert bible.current_places(store, "ch1", new, [PLACE_ME]) == {}
+    assert _embedded(c.get("/chapter/ch1/bible").text)["char-02"]["place"] is None
+    # the next write on the new draft rewrites the mirror: the old click is not in it
+    assert (
+        c.post(
+            URL,
+            json={"action": "edit", "id": "char-01", "label": "a", "full": "f2", "speaker": "Tam"},
+        ).status_code
+        == 200
+    )
+    assert _mirror(room) == {
+        "schema": "bible-places-v1",
+        "chapter": "ch1",
+        "draft_sha256": new,
+        "places": {},
+    }
+
+
+def test_reverting_a_click_from_an_older_draft_leaves_the_mirror_alone(make_client, room):  # noqa: F811
+    _place_draft(room / "ch1")
+    c = make_client()
+    click = c.post(URL, json=CLICK).json()["recorded"][0]
+    _new_draft(room / "ch1")
+    before = (room / "ch1" / bible.PLACES).read_bytes()
+    assert c.post(f"/api/correction/{click}/revert").status_code == 200
+    assert (room / "ch1" / bible.PLACES).read_bytes() == before
+
+
+def test_the_history_page_shows_each_placed_entitys_live_click_in_effect(make_client, room):  # noqa: F811
+    draft(room / "ch1", [{**SF[0], "speaker": "Tam"}, PLACE_ME, {**PLACE_ME, "id": "char-03"}])
+    c = make_client()
+    one = c.post(URL, json=CLICK).json()["recorded"][0]
+    two = c.post(URL, json={**CLICK, "id": "char-03"}).json()["recorded"][0]
+    page = c.get("/history/ch1").text
+    assert page.count("in effect") == 2
+    assert f"data-revert='{one}'" in page and f"data-revert='{two}'" in page
+    third = c.post(URL, json={**CLICK, "x": 0.3}).json()["recorded"][
+        0
+    ]  # supersedes the first, not the second
+    page = c.get("/history/ch1").text
+    assert page.count("in effect") == 2
+    assert (
+        f"data-revert='{one}'" not in page
+        and f"data-revert='{third}'" in page
+        and f"data-revert='{two}'" in page
+    )
+
+
+def test_two_clicks_hold_one_lock_and_both_reach_the_mirror(make_client, room, monkeypatch):  # noqa: F811
+    from fleet_review import app as app_mod
+
+    draft(room / "ch1", [{**SF[0], "speaker": "Tam"}, PLACE_ME, {**PLACE_ME, "id": "char-03"}])
+    held = []
+    real = bible.mirror_places
+
+    def watch(*a, **k):
+        held.append(app_mod.PLACES_LOCK.locked())
+        return real(*a, **k)
+
+    monkeypatch.setattr(bible, "mirror_places", watch)
+    c = make_client()
+    c.post(URL, json=CLICK)
+    c.post(URL, json={**CLICK, "id": "char-03", "x": 0.4})
+    assert set(_mirror(room)["places"]) == {"char-02", "char-03"} and held == [True, True]
+
+
+def test_a_card_filled_by_an_edit_drops_out_of_the_mirror_and_the_page(make_client, room, store):  # noqa: F811
+    _place_draft(room / "ch1")
+    c = make_client()
+    c.post(URL, json=CLICK)
+    assert "char-02" in _mirror(room)["places"]
+    assert c.post(URL, json=EDIT_WREN).status_code == 200
+    assert _mirror(room)["places"] == {}
+    assert _embedded(c.get("/chapter/ch1/bible").text)["char-02"]["place"] is None

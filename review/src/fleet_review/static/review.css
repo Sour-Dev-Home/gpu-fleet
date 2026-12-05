@@ -1221,6 +1221,34 @@ select {
 .bible .cands figure.cand:not(.picked):hover img {
   opacity: 0.85;
 }
+/* place me (ADR 0080): click the speaker in a frame; the marker shows the click */
+.bible .cands .place-frame {
+  grid-column: 1 / -1;
+  position: relative;
+}
+.bible .cands img.place-target,
+.bible .cands figure.cand:not(.picked) img.place-target {
+  display: block;
+  width: 100%;
+  height: auto;
+  aspect-ratio: 16 / 9;
+  cursor: crosshair;
+  opacity: 1;
+}
+.bible .cands .place-marker {
+  position: absolute;
+  width: 1.5rem;
+  height: 1.5rem;
+  margin: -0.75rem 0 0 -0.75rem;
+  border: 3px solid var(--accent);
+  border-radius: 50%;
+  background: rgb(255 255 255 / 0.35);
+  pointer-events: none;
+}
+.bible .cands .place-note,
+.bible .place-offer {
+  margin: var(--space-1) 0;
+}
 /* an entity with no picked shots has an empty strip: let the speaker's lines take the row */
 .bible .compare:has(> .strip:empty) {
   grid-template-columns: 1fr;
