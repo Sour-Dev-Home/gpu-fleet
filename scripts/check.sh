@@ -121,8 +121,8 @@ fi
 # installed (they drive `fleet-review demo` data; about a minute). A page fault the maintainer found by hand
 # (2026-12-05: every add reloaded the bible page) had no check wired in here; these were runnable but never run.
 if command -v node >/dev/null; then
-  for t in js-check bible-check browser-check; do
-    if [ "$t" != js-check ] && ! node -e "process.exit(require('fs').existsSync(process.env.EDGE||'') \
+  for t in js-check cleanup-check bible-check browser-check; do
+    if [ "$t" != js-check ] && [ "$t" != cleanup-check ] && ! node -e "process.exit(require('fs').existsSync(process.env.EDGE||'') \
         || ['C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe','C:/Program Files/Microsoft/Edge/Application/msedge.exe','/usr/bin/microsoft-edge'].some(require('fs').existsSync) ? 0 : 1)"; then
       echo "review $t: skipped (no Microsoft Edge)"; continue
     fi
