@@ -14,6 +14,12 @@ variable "data_allowed_principal_arns" {
   type        = list(string)
 }
 
+variable "require_conditional_standard_writes" {
+  description = "Deny, for every principal, a PutObject under inputs/ and results/ that lacks If-None-Match or sets a storage class other than STANDARD (ADR 0069). Off by default; only the unversioned results bucket turns it on."
+  type        = bool
+  default     = false
+}
+
 variable "expire_prefix_days" {
   description = "Optional: delete objects under a key prefix after this many days, as {\"inputs/footage/\" = 14}. Each key is a lowercase folder prefix such as \"inputs/footage/\" (letters, digits, \"-\", ending in \"/\"), each value a whole number of days >= 1. Empty (the default) adds no rule."
   type        = map(number)

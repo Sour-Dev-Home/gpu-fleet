@@ -18,6 +18,7 @@ so it is never logged. Set FLEET_DOCS=1 to serve /docs locally.
 import hmac
 import logging
 import os
+import re
 import time
 from collections.abc import Callable, Collection, Sequence
 from contextlib import asynccontextmanager
@@ -33,6 +34,7 @@ from . import jsonlog, s3, telemetry
 from .auth import bearer_matches
 from .bodylimit import BodyLimit
 from .claimability import Claimability
+from .limits import FOOTAGE_REFRESH_DAYS, MAX_FOOTAGE_BYTES, MAX_TRANSFER_ITEMS
 from .oidc import OidcVerifier
 from .ratelimit import PerTokenBuckets, TokenBucket, retry_after
 from .registry import (
@@ -156,6 +158,30 @@ class FailIn(LeaseRef):
     reason: FailReason
     detail: FailDetail
     retryable: bool
+
+
+class TransferItem(Strict):
+    """One input to upload (ADR 0069). Loose types, checked in the route: a bad value is a 400 naming the
+    item's index; a body of the wrong shape is FastAPI's 422."""
+
+    sha256: str
+    size: Annotated[int, Field(strict=True)]
+
+
+class UploadUrlsIn(Strict):
+    data_class: str
+    items: list[TransferItem]
+
+
+class DownloadUrlsIn(Strict):
+    job_ids: list[str]
+    sign: Annotated[bool, Field(strict=True)] = True
+
+
+# The broker role writes inputs/ and reads results/ of these classes only (ADR 0043, 0069); never derived.
+SIGNABLE = ("open", "footage")
+_SHA256 = re.compile(r"[0-9a-f]{64}")
+_JOB_ID = re.compile(NAME)  # the same job-id rule as the path routes; length is checked beside it
 
 
 def _bearer_checker(
@@ -540,6 +566,80 @@ def create_app(
                 content={"detail": "the job is already done or dead", "code": "job_finished"},
             )
         return {"job_id": job_id, "state": "cancelled"}
+
+    def _bad(code: str, detail: str) -> JSONResponse:
+        return JSONResponse(status_code=400, content={"detail": detail, "code": code})
+
+    def _no_presign() -> JSONResponse:
+        return JSONResponse(
+            status_code=404,
+            content={"detail": "this broker issues no presigned URLs", "code": s3.DISABLED},
+        )
+
+    @app.post("/inputs/upload-urls", dependencies=admin)
+    def input_upload_urls(body: UploadUrlsIn):
+        """Admin only (ADR 0069): a PUT URL per input at inputs/<data class>/<sha256>, signed for its exact
+        size, SHA-256 and If-None-Match, valid PUT_SECONDS. Job-type neutral. An input is keyed by its own
+        hash, so no URL can replace another input. A `footage` input expires 14 days after its write, and a
+        conditional PUT keeps an old object's clock, so per footage item the broker HEADs the key: written under
+        FOOTAGE_REFRESH_DAYS ago -> {"sha256", "present": true} (no URL, the client skips the upload); older ->
+        deleted, then signed (the new PUT restarts the clock); absent -> signed. `open` inputs never expire:
+        always signed (a 412 on the PUT means already there). A HEAD or delete failure is a 503."""
+        if bucket is None:
+            return _no_presign()
+        if body.data_class not in SIGNABLE:
+            return _bad("bad_data_class", "data_class must be open or footage")
+        if not 1 <= len(body.items) <= MAX_TRANSFER_ITEMS:
+            return _bad("item_count", f"send 1 to {MAX_TRANSFER_ITEMS} items")
+        for i, item in enumerate(body.items):
+            if not (_SHA256.fullmatch(item.sha256) and 1 <= item.size <= MAX_FOOTAGE_BYTES):
+                return _bad(
+                    "bad_item",
+                    f"item {i}: sha256 is 64 lowercase hex, size 1 to {MAX_FOOTAGE_BYTES} bytes",
+                )
+        bucket.check()  # credentials first: an STS outage is a 503 before anything is signed
+        out = []
+        for item in body.items:
+            key = s3.input_key(body.data_class, item.sha256)
+            if body.data_class == "footage":
+                info = bucket.head(key)
+                if info is not None:
+                    # an unknown age counts as fresh: a delete needs evidence the input is stale
+                    written = info.last_modified.timestamp() if info.last_modified else clock()
+                    if clock() - written < FOOTAGE_REFRESH_DAYS * 86400:
+                        out.append({"sha256": item.sha256, "present": True})
+                        continue
+                    bucket.delete(key)
+            target = bucket.put_target(key, item.sha256, item.size)
+            out.append({"sha256": item.sha256, "url": target.url, "headers": target.headers})
+        return {"items": out}
+
+    @app.post("/results/download-urls", dependencies=admin)
+    def result_download_urls(body: DownloadUrlsIn, s: Store):
+        """Admin only (ADR 0069): each job's state and attempts, in the body's order ("unknown" for an id the
+        broker does not have), and with `sign` a GET URL for a done job's result, valid GET_SECONDS. Pending
+        comes from the job's state, never from S3. Job-type neutral."""
+        if not 1 <= len(body.job_ids) <= MAX_TRANSFER_ITEMS:
+            return _bad("item_count", f"send 1 to {MAX_TRANSFER_ITEMS} job ids")
+        if not all(1 <= len(j) <= 200 and _JOB_ID.fullmatch(j) for j in body.job_ids):
+            return _bad("bad_job_id", "a job id is 1 to 200 of A-Z a-z 0-9 . _ : / + @ -")
+        if body.sign and bucket is None:
+            return _no_presign()
+        if body.sign:
+            bucket.check()
+        found = s.job_states(body.job_ids, clock())
+        jobs = []
+        for job_id in body.job_ids:
+            job = found.get(job_id)
+            if job is None:
+                jobs.append({"job_id": job_id, "state": "unknown", "attempts": 0})
+                continue
+            out = {"job_id": job_id, "state": job["state"], "attempts": job["attempts"]}
+            if body.sign and job["state"] == "done" and job["data_class"] in SIGNABLE:
+                key = s3.result_object_key(job["data_class"], job["result_key"])
+                out["url"] = bucket.get_url(key)
+            jobs.append(out)
+        return {"jobs": jobs}
 
     # response_model=None: one declared model would cut the S3 lease's extra fields; both are
     # built as models (validated) and sent as their dicts.

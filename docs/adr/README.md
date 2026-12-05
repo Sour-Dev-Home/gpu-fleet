@@ -70,6 +70,7 @@ updated to point to it.
 | [0064](0064-aws-stack-wrapper.md) | The AWS stack runs through `scripts/tf-aws.ps1` (its three vault secrets, `-input=false`), sharing tf-fleet's apply gates in `scripts/tf-wrapper.ps1` | Accepted |
 | [0066](0066-first-release-meets-the-north-star.md) | The first release meets the north star (research 2026-12-04): a fixed per-scene-type checklist, essential descriptions automatic at a held box, blind testers' sign-off in a private alpha | Accepted |
 | [0067](0067-pass2-v2-typed-entries-dialogue-importance-bible.md) | Pass 2 v2: typed entries per moment (orientation, box, silent, choice, card, recap), dialogue as input never copied, a model-proposed `importance` confirmed until agreement is measured, a maintainer-confirmed chapter story bible, the model chosen by a blind spike off the PC; partly supersedes 0053 and 0046's hand-described movies | Accepted |
+| [0069](0069-runner-broker-signed-admin-transfers.md) | Run jobs from fleet-review: two admin-only broker routes sign uploads and result downloads (no AWS login on the PC), the admin token read live from Secret Manager, a per-job-type step runner with pass 1 wired | Accepted |
 
 The decisions by theme, with the reasoning in short form, are in [docs/decisions.md](../decisions.md).
 
