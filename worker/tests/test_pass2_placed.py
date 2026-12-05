@@ -192,3 +192,193 @@ def test_the_cli_placed_refuses_a_places_file_for_another_draft(tmp_path, monkey
     assert cli.main(_args(tmp_path)) == 1
     assert asked == [] and not (folder / "bible.placed.json").exists()
     assert "another draft" in capsys.readouterr().err
+
+
+def test_the_cli_placed_refuses_a_places_file_with_no_draft_sha(tmp_path, monkeypatch, capsys):
+    folder, _, _, asked = _cli_setup(tmp_path, monkeypatch)
+    cli._write(folder / "bible.places.json", {"schema": "bible-places-v1", "chapter": "ch1",
+                                              "places": _place()})  # fmt: skip
+    assert cli.main(_args(tmp_path)) == 1
+    assert asked == [] and not (folder / "bible.placed.json").exists()
+    assert "another draft" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("doc", [[1, 2], "text", {"draft_sha256": "SHA", "places": [1]}])
+def test_the_cli_placed_refuses_a_places_file_that_is_not_the_shape_it_expects(
+    tmp_path, monkeypatch, capsys, doc
+):
+    folder, _, sha, asked = _cli_setup(tmp_path, monkeypatch)
+    if isinstance(doc, dict):
+        doc = {**doc, "draft_sha256": sha}
+    cli._write(folder / "bible.places.json", doc)
+    assert cli.main(_args(tmp_path)) == 1
+    assert asked == [] and "Traceback" not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"scene": "ch1-s002", "shot": 5, "y": 0.5},  # no x
+        {"scene": "ch1-s002", "shot": 5, "x": 1.5, "y": 0.5},  # out of range
+        {"scene": "ch1-s002", "shot": 5, "x": True, "y": 0.5},  # a bool is not a number here
+        {"scene": "ch1-s002", "x": 0.5, "y": 0.5},  # no shot
+        {"shot": 5, "x": 0.5, "y": 0.5},  # no scene
+        "nope",
+    ],
+)
+def test_a_bad_place_is_skipped_for_that_entity_with_exit_code_3(
+    tmp_path, monkeypatch, capsys, bad
+):
+    folder, _, sha, asked = _cli_setup(tmp_path, monkeypatch)
+    cli._write(folder / "bible.places.json", {"schema": "bible-places-v1", "chapter": "ch1",
+                                              "draft_sha256": sha, "places": {"char-02": bad}})  # fmt: skip
+    assert cli.main(_args(tmp_path)) == 3
+    assert asked == []
+    err = capsys.readouterr().err
+    assert "char-02: skipped, bad-place" in err and "Traceback" not in err
+
+
+def test_a_speaker_missing_from_the_names_is_skipped_not_a_traceback(tmp_path):
+    draft = _draft(tmp_path)
+    for e in draft["entities"]:
+        if e["id"] == "char-02":
+            e["speaker"] = "spk-99"
+    (out, skipped), _ = _describe_placed(tmp_path, draft, _place())
+    assert out == {} and [(s["entity"], s["reason"]) for s in skipped] == [
+        ("char-02", "not-placeable")
+    ]
+
+
+def test_describe_placed_skips_a_bad_place_without_a_call(tmp_path):
+    draft, calls = _draft(tmp_path), []
+
+    def ask(*a, **k):
+        calls.append(1)
+        return {}
+
+    (out, skipped), _ = _describe_placed(tmp_path, draft, _place(x=-0.1), ask)
+    assert calls == [] and out == {} and [s["reason"] for s in skipped] == ["bad-place"]
+
+
+def test_placed_with_no_frames_or_pick_is_an_argument_error(tmp_path, capsys):
+    for flag in ("--no-frames", "--pick"):
+        with pytest.raises(SystemExit) as e:
+            cli.main(_args(tmp_path, flag))
+        assert e.value.code == 2
+    assert "--placed" in capsys.readouterr().err
+
+
+def test_the_frames_help_does_not_promise_the_sf5_default():
+    h = next(a.help for a in cli._parser()._subparsers._group_actions[0].choices["bible"]._actions
+             if "--frames" in a.option_strings)  # fmt: skip
+    assert "bible-sf5 (default)" not in h and "--evt-dir" in h
+
+
+def test_the_cli_placed_refuses_a_model_with_no_vision_capability(tmp_path, monkeypatch, capsys):
+    _, _, _, asked = _cli_setup(tmp_path, monkeypatch)
+    monkeypatch.setattr(cli.llm, "capabilities", lambda *_: ["completion"])
+    assert cli.main(_args(tmp_path)) == 1
+    assert asked == [] and "no vision capability" in capsys.readouterr().err
+
+
+# --- findings 1 and 2c-e: the bible run's note and summary; describe_placed's own guards ---
+
+
+def _bible_args(tmp_path, *more):
+    return ["bible", "--data", str(tmp_path / "data"), "--chapter", "ch1", "--table", str(tmp_path / "table"),
+            "--model", "m:1", *more]  # fmt: skip
+
+
+def test_a_frames_run_with_no_event_data_says_so_before_the_run_and_counts_the_cards(
+    tmp_path, monkeypatch, capsys
+):
+    _cli_setup(tmp_path, monkeypatch)
+    monkeypatch.setattr(cli.llm, "capabilities", lambda *_: ["vision"])
+    assert cli.main(_bible_args(tmp_path)) == 0
+    cap = capsys.readouterr()
+    assert "no --evt-dir: code cannot locate any speaker" in cap.err and "--pick" in cap.err
+    assert "2 entities in bible.draft.json (2 need placing)" in cap.out
+
+
+def test_no_note_with_event_data_or_pick_or_no_frames(tmp_path, monkeypatch, capsys):
+    _cli_setup(tmp_path, monkeypatch)
+    monkeypatch.setattr(cli.llm, "capabilities", lambda *_: ["vision"])
+    for more in (["--pick"], ["--no-frames"]):
+        cli.main(_bible_args(tmp_path, *more))
+        assert "no --evt-dir" not in capsys.readouterr().err
+
+
+def _two_candidate_draft(tmp_path):
+    draft = _draft(tmp_path)
+    bram = next(e for e in draft["entities"] if e["id"] == "char-02")
+    first = bram["candidates"][0]
+    other = {**first, "shot": 3, "line": first["line"].replace("4", "3")}
+    bram["candidates"] = [first, other]  # the click is on the second
+    return draft, first, other
+
+
+def test_the_crop_is_taken_at_the_clicked_candidates_time_not_the_first(tmp_path):
+    draft, first, other = _two_candidate_draft(tmp_path)
+    assert first["line"] != other["line"]
+    _, g = _describe_placed(tmp_path, draft, _place(shot=3))
+    assert len(g.crops) == 1 and g.crops[0][0] != 112.0  # 112.0 is the first candidate's time
+    assert g.crops[0][0] == pytest.approx(
+        104.1
+    )  # line 3 (102-104) clamped into shot 3 (starts at 104)
+
+
+def test_a_placed_answer_that_copies_a_located_speakers_text_is_repaired_then_skipped(tmp_path):
+    draft, notes = _draft(tmp_path), []
+
+    def ask(payload, note, images=None, version=None):
+        notes.append(note)
+        return {"label": "the courier 02", "full": speaker_bible_full(draft)}
+
+    (out, skipped), _ = _describe_placed(tmp_path, draft, _place(), ask)
+    assert len(notes) == speaker_bible.BIBLE_ATTEMPTS and "copied" in notes[1]
+    assert out == {} and skipped[0]["reason"] == "invalid" and skipped[0]["codes"] == ["copied"]
+
+
+def speaker_bible_full(draft):
+    return draft["entities"][0]["full"]
+
+
+def test_a_role_speakers_placed_label_is_the_code_fixed_one(tmp_path):
+    draft = _draft(tmp_path)
+    ch = _ch(tmp_path)
+    for sp in ch.names:
+        if sp["speaker"] == "Bram":
+            sp["box"] = "Guard"
+    g = Grabber()
+    fr = frames.Frames(tmp_path / "source.mp4", grab=g.grab, crop=g.crop)
+    out, skipped = speaker_bible.describe_placed(
+        ch, tmp_path / "data", draft, _place(), _describe, config.defaults(), fr
+    )
+    assert (
+        skipped == [] and out["char-02"]["label"] == "the guard"
+    )  # not the model's "the courier 02"
+
+
+# --- finding 8: a located speaker is described from a crop of one person, so the loose copy flag is noise ---
+
+_C6 = {
+    "id": "char-06",
+    "full": "A man wearing a dark pinstripe shirt and dark trousers, sitting on a stone ledge.",
+}
+_C7 = {
+    "id": "char-07",
+    "full": "A man with dark hair, wearing a red tunic and dark trousers, holding a blue object.",
+}
+
+
+def test_a_located_speakers_middling_similarity_is_not_a_copy_but_a_picked_ones_still_is():
+    assert [p["code"] for p in speaker_bible.copied(_C6, [_C7], ["a person"])] == ["copied"]
+    assert speaker_bible.copied(_C6, [_C7], ["a person"], located=True) == []
+
+
+def test_a_located_speakers_real_copy_is_still_flagged():
+    twin = {"id": "char-08", "full": _C7["full"].replace("blue", "green")}  # one word apart
+    assert [p["code"] for p in speaker_bible.copied(twin, [_C7], ["a person"], located=True)] == [
+        "copied"
+    ]
+    assert [p["code"] for p in speaker_bible.copied(twin, [_C7], [], located=True)] == ["copied"]

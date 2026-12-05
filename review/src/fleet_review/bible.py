@@ -98,20 +98,30 @@ def check_place(entities: list[dict], id_: str, scene: str, shot: int, x: float,
         raise ValueError("x and y must be between 0 and 1")
 
 
-def current_places(store: Store, chapter: str, sha: str) -> dict[str, dict]:
-    """{entity id: {scene, shot, x, y}}: each entity's latest click on this draft that no revert undid."""
+def current_places(store: Store, chapter: str, sha: str, entities: list[dict]) -> dict[str, dict]:
+    """{entity id: {scene, shot, x, y}}: each entity's latest click on this draft that no revert undid, for the cards
+    that still need placing in `entities` (the current cards: a card an edit filled is done, its click is stale and
+    must not cost the worker another model call)."""
+    waiting = {e["id"] for e in entities if e.get("needs_place")}
     rows = [c for c in store.history(chapter) if c.target == PLACE]
     undone = {c.supersedes for c in rows if c.kind == "revert"}  # a revert row carries no based_on
     out: dict[str, dict] = {}
     for c in rows:
-        if c.kind != "revert" and c.id not in undone and c.based_on == sha:
+        if (
+            c.kind != "revert"
+            and c.id not in undone
+            and c.based_on == sha
+            and c.value["id"] in waiting
+        ):
             out[c.value["id"]] = {k: c.value[k] for k in ("scene", "shot", "x", "y")}
     return out
 
 
-def mirror_places(folder: Path, chapter: str, sha: str, store: Store) -> dict[str, dict]:
+def mirror_places(
+    folder: Path, chapter: str, sha: str, store: Store, entities: list[dict]
+) -> dict[str, dict]:
     """Write every current click to <chapter>/bible.places.json (atomically) and return them."""
-    places = current_places(store, chapter, sha)
+    places = current_places(store, chapter, sha, entities)
     write_json_atomic(folder / PLACES, {"schema": "bible-places-v1", "chapter": chapter, "draft_sha256": sha,
                                         "places": places})  # fmt: skip
     return places

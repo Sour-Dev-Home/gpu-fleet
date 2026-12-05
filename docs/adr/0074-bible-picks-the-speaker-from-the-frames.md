@@ -112,6 +112,11 @@ from the event data, not from pass 1.
   `"via": "geometry"` (and `"via": "geometry"` on the speaker's record). For the copy rule's "picked" text, the pass 1
   appearance of the one person whose `position` words name the box's third of the frame (`people_at`); else none, so
   the 0.8 bar applies.
+- **Copy rule for located speakers (2026-12-05, maintainer-approved, ADR 0080 fix round).** A geometry or placed
+  speaker always gets the 0.8 bar (`copied(..., located=True)`), whatever `picked` holds; picked (sf5, sf4) speakers
+  keep the 0.5 floor against the picked person. Why: the model sees a crop of one person chosen by code, so a 0.5
+  similarity is wording, not an echo, and wording varies between runs: the same char-06 text passed one run and was
+  flagged the next because char-07 came out more generic.
 - **Everyone else is unchanged.** A speaker with no geometry candidate (a movie scene, an actor never in frame, no
   `--evt-dir`, or `--no-frames`) gets the sf5 (or sf4) call as before.
 - **Crops are footage.** Same discipline as frames: a temporary directory, removed on success and failure, bytes only in

@@ -182,19 +182,23 @@ def _similar(a: str, b: str) -> float:
     return SequenceMatcher(None, a.casefold().split(), b.casefold().split()).ratio()
 
 
-def copied(made: dict, entities: list[dict], picked: list[str]) -> list[dict]:
+def copied(
+    made: dict, entities: list[dict], picked: list[str], located: bool = False
+) -> list[dict]:
     """A description that repeats one already written for another speaker. ch1-s002 shot 5: pass 1 had the gossip
     right, yet the answer echoed the protagonist's text from `others` (0.67 similar to it, 0.25 to the person
     picked). It is copied when it is at least COPY_FLOOR similar to the other entity's `full` and closer to it than
     to the pass 1 appearance of every person it picked (`picked`): a person who really looks like the other
     speaker's card is not an echo. With nobody picked, only COPY_ALONE counts. The message names the other entity's
-    id, never its text, so problem logs stay free of game-derived text."""
+    id, never its text, so problem logs stay free of game-derived text. A `located` speaker (geometry or placed: code
+    chose the person, the model saw a crop of that one person) has no pick to compare with, so only COPY_ALONE counts
+    whatever `picked` holds: wording varies between runs and the 0.5 floor flagged a different man's text (ADR 0074)."""
     out = []
     for e in entities:
         if not e["full"]:
             continue
         s = _similar(made["full"], e["full"])
-        if picked:
+        if picked and not located:
             echo = s >= COPY_FLOOR and s > max(_similar(made["full"], a) for a in picked)
         else:
             echo = s >= COPY_ALONE
@@ -634,7 +638,7 @@ def run(
                 picked = geo_picked or [
                     looks[pk["ref"]] for pk in answer["picks"] if pk["ref"] in looks
                 ]
-                problems += copied(made, entities, picked)
+                problems += copied(made, entities, picked, located=bool(geo))
             # as the model gave it (the checks saw collapse_picks(raw)); a geometry answer carries code's picks
             record["answer"] = (
                 answer if geo and isinstance(answer, dict) and "picks" in answer else raw
@@ -718,6 +722,20 @@ def place_box(x: float, y: float) -> Box:
     return (x0, y0, x0 + PLACE_BOX_W, y0 + PLACE_BOX_H)
 
 
+def _good_place(pl: object) -> bool:
+    """A click as fleet-review writes it: scene, shot and x, y in 0..1 (the places file is read from disk, so it is
+    checked, not trusted)."""
+    if not isinstance(pl, dict):
+        return False
+    xy = (pl.get("x"), pl.get("y"))
+    return (
+        isinstance(pl.get("scene"), str)
+        and isinstance(pl.get("shot"), int)
+        and not isinstance(pl.get("shot"), bool)
+        and all(isinstance(v, int | float) and not isinstance(v, bool) and 0 <= v <= 1 for v in xy)
+    )
+
+
 def describe_placed(
     ch: Chapter,
     data: Path,
@@ -747,6 +765,9 @@ def describe_placed(
     for eid in sorted(places):
         pl, ent = places[eid], by_id.get(eid)
         skip = {"entity": eid}
+        if not _good_place(pl):
+            skipped.append({**skip, "reason": "bad-place"})
+            continue
         cand = next(
             (
                 c
@@ -755,7 +776,12 @@ def describe_placed(
             ),
             None,
         )
-        if ent is None or not ent.get("needs_place") or cand is None:
+        if (
+            ent is None
+            or not ent.get("needs_place")
+            or cand is None
+            or ent.get("speaker") not in names
+        ):
             skipped.append({**skip, "reason": "not-placeable"})
             continue
         sp, box = names[ent["speaker"]], place_box(pl["x"], pl["y"])
@@ -801,7 +827,7 @@ def describe_placed(
                         "full": raw["full"].strip(), "speaker": ent["speaker"]}  # fmt: skip
                 made = _fixed_label(made, sp, done, guarded, script, literals, cfg)
                 problems = bible_problems(done + [made], guarded, script, literals, cfg)
-                problems += copied(made, done, picked)
+                problems += copied(made, done, picked, located=True)
             record["attempts"].append(sorted({p["code"] for p in problems}))
             if not problems:
                 record["outcome"] = "accepted"

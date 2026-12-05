@@ -50,12 +50,24 @@ its card as an ordinary `edit` correction. The draft's bytes never change. Click
 - **`fleet-pass2 bible --placed`** (`speaker_bible.describe_placed`): the box is `place_box(x, y)`, `PLACE_BOX_W` 0.30
   x `PLACE_BOX_H` 0.70 of the frame centred on the click and shifted back inside the frame; `frames.crop_rect` adds its
   usual margin. The sf6 payload, schema, text checks, copy rule and repair attempts are the ones `run` uses.
+- **No event data** (fix round 1): with frames on, no `--evt-dir` and no `--pick`, every speaker becomes a "place me"
+  card and nothing is asked. That stays, but the run now says so on stderr before it starts, and its summary line
+  counts the cards ("9 entities in bible.draft.json (2 need placing)").
+- **The worker does not trust the places file**: `--placed` refuses (exit 1) a file that is not an object, has no
+  `draft_sha256` or another draft's, or whose `places` is not an object; it skips (exit 3, reason `bad-place`) a place
+  without scene, shot, x and y or with x or y outside 0..1, and (`not-placeable`) an id not in the draft, a card that
+  no longer needs placing, a shot that is not a candidate, or a speaker not in names.json. `--placed` with
+  `--no-frames` or `--pick` is an argument error, and it runs the same vision-capability check as the draft run.
+- **Stale clicks**: only entities whose current card still needs placing are in `bible.places.json` (and on the
+  page's card). Every write of the bible (an edit, a revert of a click or of an edit) rewrites the mirror, so a card an
+  `edit` filled costs no second model call. A click made on another draft is never listed. The click row and its mirror
+  are written under one lock, so two clicks at once both reach the file.
 - **Apply**: `bible.placed.json` made on the page's draft puts "Use this description" on the card (a normal `edit`);
   one made on another draft is ignored with a note on the page.
 
 The two files:
 - `bible.places.json`: `{schema: "bible-places-v1", chapter, draft_sha256, places: {id: {scene, shot, x, y}}}`,
-  written by the review app; the worker refuses one whose `draft_sha256` is another draft's.
+  written by the review app; the worker refuses one whose `draft_sha256` is missing or another draft's.
 - `bible.placed.json`: `{schema: "bible-placed-v1", chapter, draft_sha256, model, model_digest, prompt_version,
   entities: {id: {scene, shot, x, y, box, label, full}}}`, written by `--placed`. The draft file is never rewritten, and
   the draft run's `bible.answers.json` gains `via: "placed"` for these entities.

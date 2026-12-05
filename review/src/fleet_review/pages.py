@@ -334,10 +334,12 @@ def history_page(scene: str, corrections: list[Correction]) -> str:
     offered only on the correction each target currently uses (the latest one not reverted, as
     Store.effective); a reverted row says which revert undid it."""
     reverted_by = {c.supersedes: c.id for c in corrections if c.kind == "revert"}
-    in_effect: dict[str, int] = {}
+    in_effect: dict[tuple, int] = {}
     for c in sorted(corrections, key=lambda c: c.id):
         if c.kind != "revert" and c.id not in reverted_by:
-            in_effect[c.target] = c.id
+            # a bible click is one correction per entity (ADR 0080): each entity's latest live click is in effect
+            who = c.value.get("id") if c.target == "place" and isinstance(c.value, dict) else None
+            in_effect[(c.target, who)] = c.id
     live = set(in_effect.values())
 
     def action(c: Correction) -> str:
