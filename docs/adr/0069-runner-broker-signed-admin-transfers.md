@@ -1,6 +1,6 @@
 # 0069. Run jobs from fleet-review: broker-signed admin transfers, the admin token read live, a per-job-type runner
 
-**Status:** Proposed
+**Status:** Accepted (maintainer, 2026-12-04)
 **Date:** 2026-12-04
 **Builds on:** [0025](0025-presigned-urls-and-aws-federation.md), [0026](0026-telemetry-signals.md),
 [0052](0052-chapter-to-pass1-shots-enqueue-results.md), [0057](0057-fleet-dash-live-page-and-snapshot.md). Spec:
