@@ -137,40 +137,6 @@ def _spike_run(a) -> int:
     return 0
 
 
-def _spike_bible(a) -> int:
-    """Rolling bible over hand-built per-scene inputs ({order, scene, shots, dialogue, speakers}), in order."""
-    client = _client(a.ollama_url, a.limit)
-    digest = llm.served_digest(client, a.model)
-    entities: list[dict] = []
-    for f in sorted(Path(a.inputs).glob("*.bible-input.json"), key=lambda p: _read(p)["order"]):
-        doc = _read(f)
-        refs = bible.refs_of(doc["shots"])
-        payload = {
-            "refs": refs,
-            "shots": doc["shots"],
-            "dialogue": doc["dialogue"],
-            "bible": [{k: e[k] for k in ("id", "kind", "label", "full")} for e in entities],
-            "speakers": sorted(doc["speakers"]),
-        }
-        try:
-            answer, rec = _answer(client, a.model, bible.ROLLING_VERSION, payload, a.limit)
-        except JobFailed as e:  # one scene's timeout or model error must not lose the rest
-            print(f"{doc['scene']}: skipped, {e.reason}")
-            continue
-        try:
-            entities = bible.merge_answer(entities, doc["scene"], refs, answer, doc["speakers"])
-        except bible.BibleError as e:
-            print(
-                f"{doc['scene']}: bible answer rejected: {sorted({p['code'] for p in e.problems})}"
-            )
-        print(f"{doc['scene']}: {rec['seconds']:.1f} s, {len(entities)} entities so far")
-    _write(
-        Path(a.out) / f"bible.{_tag(a.model)}.json",
-        {"schema": "bible-v1", "model": a.model, "model_digest": digest, "entities": entities},
-    )
-    return 0
-
-
 def _clips(data: Path, scene: str, out: Path) -> dict[int, str]:
     """shot -> its first piece's clip, relative to the sheet (manifest.tsv, ADR 0052), so file:// can play it."""
     path = data / scene / "manifest.tsv"
@@ -238,18 +204,17 @@ def _parser() -> argparse.ArgumentParser:
     sp = sub.add_parser("spike").add_subparsers(dest="spike", required=True)
     c = sp.add_parser("check-bundle")
     c.add_argument("files", nargs="+")
-    for name in ("run", "bible"):
-        r = sp.add_parser(name)
-        r.add_argument("--bundles" if name == "run" else "--inputs", required=True)
-        r.add_argument("--out", required=True)
-        r.add_argument("--model", required=True)
-        r.add_argument("--ollama-url", default="http://127.0.0.1:11434")
-        r.add_argument(
-            "--limit",
-            type=float,
-            default=900.0,
-            help="seconds a model call may take; also the HTTP read timeout",
-        )
+    r = sp.add_parser("run")
+    r.add_argument("--bundles", required=True)
+    r.add_argument("--out", required=True)
+    r.add_argument("--model", required=True)
+    r.add_argument("--ollama-url", default="http://127.0.0.1:11434")
+    r.add_argument(
+        "--limit",
+        type=float,
+        default=900.0,
+        help="seconds a model call may take; also the HTTP read timeout",
+    )
     s = sp.add_parser("seal")
     s.add_argument(
         "--key",
@@ -351,7 +316,7 @@ def main(argv: list[str] | None = None) -> int:
         )
     if a.cmd == "spike":
         try:
-            return {"check-bundle": _check_bundle, "run": _spike_run, "bible": _spike_bible, "seal": _spike_seal,
+            return {"check-bundle": _check_bundle, "run": _spike_run, "seal": _spike_seal,
                     "tally": _spike_tally}[a.spike](a)  # fmt: skip
         except spike.RubricError as e:
             print(f"fleet-pass2: {e}", file=sys.stderr)
