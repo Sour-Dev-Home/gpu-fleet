@@ -130,11 +130,18 @@
     const frames = el("div", "frames");
     for (const c of list) {
       const fig = el("figure", c.picked ? "cand picked" : "cand");
+      const alt = `${c.scene} shot ${c.shot}`;
       if (c.src) {
+        // the same lightbox as the strips: click to see it large and play the shot with sound
+        const t = el("button", "thumb");
+        t.type = "button";
+        Object.assign(t.dataset, { scene: c.scene, t: c.t.toFixed(3), end: c.end == null ? "" : c.end.toFixed(3), kind: "shot", src: c.src, alt });
+        t.setAttribute("aria-label", `Show ${alt} large`);
         const img = el("img");
-        Object.assign(img, { loading: "lazy", src: c.src, alt: `${c.scene} shot ${c.shot}`, width: 160, height: 90 });
-        fig.append(img);
-      }
+        Object.assign(img, { loading: "lazy", src: c.src, alt, width: 320, height: 180 });
+        t.append(img);
+        fig.append(t);
+      } else fig.append(el("span", "thumb none", "no frame"));
       const b = el("button", "cand-toggle", c.label);
       b.type = "button";
       Object.assign(b.dataset, { scene: c.scene, shot: String(c.shot), on: String(c.on) });

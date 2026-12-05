@@ -1182,11 +1182,48 @@ select {
   outline: 2px dashed var(--accent);
   outline-offset: 2px;
 }
-.bible .cands figure {
+/* speaker-first candidates: an even grid of tiles, frame on top, caption and add/remove beneath */
+.bible .cands .frames {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(15rem, 1fr));
+  gap: var(--space-3);
+  margin-bottom: var(--space-3);
+}
+.bible .cands figure.cand {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--space-1) var(--space-2);
   margin: 0;
+  padding: var(--space-1);
+  border: 2px solid var(--rule-soft);
+  border-radius: 6px;
+}
+.bible .cands figure.cand.picked {
+  border-color: var(--accent);
+}
+.bible .cands figure.cand > .thumb {
+  grid-column: 1 / -1;
+}
+.bible .cands button.thumb {
+  width: 100%;
+  cursor: zoom-in;
+}
+.bible .cands button.thumb img,
+.bible .cands .thumb.none {
+  width: 100%;
+  height: auto;
+  aspect-ratio: 16 / 9;
 }
 .bible .cands figure.cand:not(.picked) img {
   opacity: 0.45;
+}
+.bible .cands figure.cand:not(.picked):hover img {
+  opacity: 0.85;
+}
+/* an entity with no picked shots has an empty strip: let the speaker's lines take the row */
+.bible .compare:has(> .strip:empty) {
+  grid-template-columns: 1fr;
 }
 .bible .frames {
   display: flex;

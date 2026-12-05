@@ -572,11 +572,11 @@ def test_one_speaker_in_two_entities_is_still_refused_counting_also_speakers():
 
 
 def test_candidate_frames_carry_a_frame_when_the_shot_is_known_and_none_otherwise():
-    shots = {"ch1-s002": [{"shot": 2, "start": 3.5}]}
+    shots = {"ch1-s002": [{"shot": 3, "start": 6.0}, {"shot": 2, "start": 3.5}]}
     got = bible.candidate_frames(SF, shots)
-    assert got["char-01"] == [
-        {"scene": "ch1-s002", "shot": 2, "line": "e:1", "t": 3.5, "src": "/media/ch1-s002/frame?t=3.500"},
-        {"scene": "ch1-s003", "shot": 5, "line": "e:2", "t": None, "src": None},
+    assert got["char-01"] == [  # end = the next shot's start, so the lightbox plays only this shot
+        {"scene": "ch1-s002", "shot": 2, "line": "e:1", "t": 3.5, "end": 6.0, "src": "/media/ch1-s002/frame?t=3.500"},
+        {"scene": "ch1-s003", "shot": 5, "line": "e:2", "t": None, "end": None, "src": None},
     ]  # fmt: skip
     assert got["char-02"] == []
 

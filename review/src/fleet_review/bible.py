@@ -297,9 +297,15 @@ def candidate_frames(
     for e in entities:
         row = []
         for c in e.get("candidates") or []:
-            start = {s["shot"]: s["start"] for s in shots.get(c["scene"]) or []}.get(c["shot"])
+            table = sorted(shots.get(c["scene"]) or [], key=lambda s: s["start"])
+            starts = [s["start"] for s in table]
+            at = next((i for i, s in enumerate(table) if s["shot"] == c["shot"]), None)
+            start = starts[at] if at is not None else None
+            end = (
+                starts[at + 1] if at is not None and at + 1 < len(starts) else None
+            )  # the lightbox plays the shot
             src = frame_url(c["scene"], start) if start is not None else None
-            row.append({**c, "t": start, "src": src})
+            row.append({**c, "t": start, "end": end, "src": src})
         out[e["id"]] = row
     return out
 
