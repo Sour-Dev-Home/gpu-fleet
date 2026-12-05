@@ -63,6 +63,23 @@ against the person picked).
 | Answers file beside the draft, written on every run that produces a draft | Keep answers in the draft document | Another file to keep with the draft (and to keep out of git) | The review page needs the answers |
 | Fall back to 0.8 with no picks | No copy check for a speaker seen nowhere | A near-copy by an unseen speaker is still judged by a high bar only | Unseen speakers' cards turn out copied |
 
+## Amendment (2026-12-05, Proposed): a person already described is marked and cannot be picked again
+The first sf3 run on ch1 (qwen3:14b, 110 s) skipped 4 of 9 speakers. The copy rule could not help: the gossip
+**picked** the protagonist's person in her shot, so her copied description matched the person she picked, and the
+companion described after her was then flagged as the copy. The event hints reached the model (Russell likely in
+shots 1-3, possible in 4) but name speakers by id, and the model cannot tell which person in the frame an id is.
+And twice the model picked several people in one shot, four attempts in a row.
+- **`described_as`:** in a later speaker's payload, a person (scene, shot, pass 1 person) an accepted speaker picked
+  carries that speaker's label. Prompt `bible-sf4` (sf3 plus two rules): never pick a person with `described_as`;
+  exactly one pick per candidate.
+- **`pick-taken`:** picking such a person is a problem; the repair note names the other entity's id, never its text.
+  The `pick-twice` note now states the rule (one person per candidate, or null).
+
+| Chosen | Rejected | What we give up | Revisit when |
+|---|---|---|---|
+| Mark and refuse the exact person an earlier speaker picked | Describe the most-lines speaker first, so the right owner keeps a look | A wrong earlier pick now blocks the right later one: the person stays taken (the reviewer fixes both) | Reviews find a right pick refused as taken |
+| One person per (scene, shot, pass 1 index) | Compare descriptions only | Pass 1 can list one person twice or two as one; the mark follows pass 1's list | Pass 1's people lists are found unstable |
+
 ## Trade-offs
 
 | Chosen | Rejected | What we give up | Revisit when |

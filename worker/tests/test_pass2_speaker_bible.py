@@ -297,14 +297,55 @@ def test_a_box_holding_the_name_as_a_whole_word_is_not_shown(tmp_path):
 
 
 def test_the_same_candidate_picked_twice_is_repaired_then_skipped(tmp_path):
+    notes = []
+
     def ask(p, n):
         if p["speaker"] != "spk-01":
             return _good(p, n)
+        notes.append(n)
         pick = {"candidate": "c1", "ref": "c1:1"}
         return {**_good(p, n), "picks": [pick, pick]}
 
     (s,) = run(tmp_path, ask)["skipped"]
     assert s["entity"] == "char-01" and "pick-twice" in s["codes"]
+    # ch1 sf3: four attempts picked c1:1 and c1:2 in one shot; the note now says the rule, not only the count
+    assert "one person per candidate" in notes[1]
+
+
+def _shared_shot(tmp_path):
+    """Bram gets a second line in Ilse's shot (2): Ilse (1 candidate) is described first and picks c1:1 there."""
+    ch = _ch(tmp_path)
+    ch.lines.append({**ch.lines[0], "order": 6})
+    ch.rows.append({**ch.rows[1], "order": 6})
+    return ch
+
+
+def test_a_person_an_earlier_speaker_picked_is_marked_in_later_payloads(tmp_path):
+    # ch1 sf3: Gallica and the gossip were described from the protagonist's person, who stands beside them; the
+    # model saw his description in "others" but not which person in the frame it was
+    seen = []
+    run(tmp_path, lambda p, n: seen.append(p) or _good(p, n), _shared_shot(tmp_path))
+    assert [p["speaker"] for p in seen][:2] == [
+        "spk-01",
+        "spk-02",
+    ]  # then spk-02's repairs (it picks c1:1)
+    assert all("described_as" not in x for c in seen[0]["candidates"] for x in c["people"])
+    shot2 = [c for c in seen[1]["candidates"] if c["people"] and "described_as" in c["people"][0]]
+    assert len(shot2) == 1 and shot2[0]["people"][0]["described_as"] == "the courier 01"
+
+
+def test_picking_a_person_already_described_is_repaired(tmp_path):
+    notes = []
+
+    def ask(p, n):
+        if p["speaker"] == "spk-02":
+            notes.append(n)
+        return _good(p, n)  # picks the first person everywhere, the taken one included
+
+    doc = run(tmp_path, ask, _shared_shot(tmp_path))
+    (s,) = doc["skipped"]
+    assert s["entity"] == "char-02" and s["codes"] == ["pick-taken"]
+    assert "char-01" in notes[1] and "courier" not in notes[1]  # the id, never the description
 
 
 def test_a_role_box_becomes_the_label_unless_the_guard_refuses_it(tmp_path):
@@ -460,14 +501,25 @@ def test_a_malformed_glossary_is_refused(tmp_path, doc):
         speaker_bible.load_lore(path)
 
 
-def test_the_bible_prompt_is_sf3_and_teaches_the_glossary_the_lookalike_rule_and_the_staging():
+def test_the_bible_prompt_is_sf4_and_teaches_sf3s_rules_plus_described_as_and_one_pick_per_candidate():
     from fleet_worker.packaged import load_prompt
 
-    assert config.BIBLE_VERSION == "bible-sf3"
+    assert config.BIBLE_VERSION == "bible-sf4"
     text = load_prompt(config.BIBLE_VERSION)
-    for word in ("glossary", "misread", "lookalike", "staging", "unique"):
+    for word in (
+        "glossary",
+        "misread",
+        "lookalike",
+        "staging",
+        "unique",
+        "described_as",
+        "one pick per candidate",
+    ):
         assert word in text
-    assert config.OPTIONS["bible-sf3"] == config.OPTIONS["bible-sf2"]
+    assert config.OPTIONS["bible-sf4"] == config.OPTIONS["bible-sf3"] == config.OPTIONS["bible-sf2"]
+    assert (
+        load_prompt("bible-sf3") != text
+    )  # sf3 stays as it ran, for the 2026-12-05 ch1 run's record
 
 
 def test_every_speakers_final_answer_and_its_attempts_problem_codes_are_kept(tmp_path):

@@ -45,10 +45,13 @@ def payload(
     others: list[dict] | None = None,
     staging: dict[str, dict] | None = None,
     glossary: list[dict] | None = None,
+    taken: dict[tuple[str, int, int], dict] | None = None,
 ) -> tuple[dict, dict[str, tuple[str, int]], dict[str, str]]:
     """The model's input for one speaker: candidates c1.. with their people refs c1:1.. (pass 1 order), and
     `others`, the speakers already described ({label, full}), whom the model rules out. `staging` (from
     `stage_facts`) adds each candidate's hints from the game's event data; `glossary` (from `load_lore`) the lore.
+    `taken` ((scene, shot, person) -> the entity that picked that person) marks a person already described with
+    that entity's label, so "others" points at a person in the frame, not only at a description.
     Returns (payload, candidate id -> (scene, shot), ref -> candidate id)."""
     cands, where, owner = [], {}, {}
     for i, c in enumerate(entry["candidates"], 1):
@@ -64,6 +67,8 @@ def payload(
                     **{k: person[k] for k in ("appearance", "position", "doing") if k in person},
                 }
             )
+            if (by := (taken or {}).get((c["scene"], c["shot"], n))) is not None:
+                people[-1]["described_as"] = by["label"]
         where[cid] = (c["scene"], c["shot"])
         cands.append({"id": cid, "setting": shot.get("setting", ""), "line": _stand_in(texts.get(c["line"], "")),
                       "people": people})  # fmt: skip
@@ -179,8 +184,17 @@ def copied(made: dict, entities: list[dict], picked: list[str]) -> list[dict]:
     return out
 
 
+def _person(ref: str, where: dict[str, tuple[str, int]]) -> tuple[str, int, int]:
+    """c3:2 -> (scene, shot, 2): the person pass 1 listed second in candidate c3's shot."""
+    cid, n = ref.split(":")
+    return (*where[cid], int(n))
+
+
 def check_picks(
-    answer: dict, where: dict[str, tuple[str, int]], owner: dict[str, str]
+    answer: dict,
+    where: dict[str, tuple[str, int]],
+    owner: dict[str, str],
+    taken: dict[tuple[str, int, int], dict] | None = None,
 ) -> list[dict]:
     problems = [_p("$", "schema", m) for m in validate_doc(answer, _shape())]
     if problems:
@@ -196,7 +210,8 @@ def check_picks(
                 _p(
                     f"$.picks[{i}].candidate",
                     "pick-twice",
-                    f"candidate {cid} is picked more than once",
+                    f"candidate {cid} is picked more than once: one person per candidate, the one who"
+                    " speaks its line (or null)",
                 )
             )
         seen.add(cid)
@@ -206,6 +221,15 @@ def check_picks(
                     f"$.picks[{i}].ref",
                     "ref-foreign",
                     f"ref {ref} is not a person in candidate {cid}",
+                )
+            )
+        elif ref is not None and (by := (taken or {}).get(_person(ref, where))) is not None:
+            # the id only: a label is model text drawn from game footage, kept out of problem logs
+            problems.append(
+                _p(
+                    f"$.picks[{i}].ref",
+                    "pick-taken",
+                    f"ref {ref} is {by['id']}, a speaker already described: pick another person or null",
                 )
             )
     # A candidate left out of the picks counts as null (not seen there): it says what a null says, and on ch1 a
@@ -290,6 +314,9 @@ def run(
     rank = {e["speaker"]: n for n, e in enumerate(entries)}
     order = sorted(entries, key=lambda e: (_token_label(names[e["speaker"]]) is None,
                                            len(e["candidates"]), rank[e["speaker"]]))  # fmt: skip
+    taken: dict[
+        tuple[str, int, int], dict
+    ] = {}  # (scene, shot, person) -> the entity that picked them
     for entry in order:
         eid, sp = ids[entry["speaker"]], names[entry["speaker"]]
         others = [{"label": e["label"], "full": e["full"]} for e in entities if e["seen"]]
@@ -302,6 +329,7 @@ def run(
             others,
             staging,
             lore,
+            taken,
         )
         inputs.append(call)
         looks = {p["ref"]: p.get("appearance", "") for c in call["candidates"] for p in c["people"]}
@@ -329,7 +357,7 @@ def run(
                 skipped.append({**skip, "reason": e.reason})
                 break
             problems = (
-                check_picks(answer, where, owner)
+                check_picks(answer, where, owner, taken)
                 if isinstance(answer, dict)
                 else [_p("$", "schema", "not a JSON object")]
             )
@@ -350,6 +378,9 @@ def run(
             if not problems:
                 record["outcome"] = "accepted"
                 entities.append(made)
+                for pk in answer["picks"]:
+                    if pk["ref"] is not None:
+                        taken[_person(pk["ref"], where)] = made
                 break
             first_codes = first_codes or sorted({p["code"] for p in problems})
             note = "your previous output was invalid: " + "; ".join(

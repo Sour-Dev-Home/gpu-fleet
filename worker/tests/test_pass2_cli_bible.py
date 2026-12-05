@@ -40,7 +40,7 @@ def test_the_run_writes_every_speakers_answer_beside_the_draft(tmp_path, seen):
     assert cli.main(_args(tmp_path)) == 0
     out = tmp_path / "data" / "ch1"
     answers = json.loads((out / "bible.answers.json").read_text(encoding="utf-8"))
-    assert answers["schema"] == "bible-answers-v1" and answers["prompt_version"] == "bible-sf3"
+    assert answers["schema"] == "bible-answers-v1" and answers["prompt_version"] == "bible-sf4"
     assert answers["model"] == "m:1" and answers["chapter"] == "ch1"
     assert sorted(answers["answers"]) == ["char-01", "char-02"]
     assert answers["answers"]["char-01"]["answer"]["label"] == "the courier 01"
