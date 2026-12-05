@@ -148,15 +148,16 @@ def run(
     }
     script = list(texts.values())
     names = {sp["speaker"]: sp for sp in ch.names}
-    # a token speaker's id ("Protagonist" for <HERO_NAME>) is a placeholder, not a name: guarding it would refuse
-    # the label code gives that speaker ("the protagonist")
-    placeholders = {s.casefold() for s, sp in names.items() if _token_label(sp)}
+    # a guarded word inside a token speaker's stand-in label leaves the guard: ch1's id "Protagonist" is in "the
+    # protagonist", the label code gives that speaker. A real default name for the hero is not, and stays guarded.
+    # (fleet-review's bible._guarded applies the same rule.)
+    stand_ins = [fb for sp in names.values() if (fb := _token_label(sp))]
     guarded = [
         g
         for g in guarded_names(
             [r["speakerName"] for r in ch.rows if isinstance(r.get("speakerName"), str)], ch.names
         )
-        if g.casefold() not in placeholders
+        if not any(names_in(fb, [g]) for fb in stand_ins)
     ]
     sids = {sp["speaker"]: f"spk-{i:02d}" for i, sp in enumerate(ch.names, 1)}
     pos = {s["scene"]: i for i, s in enumerate(ch.scenes)}

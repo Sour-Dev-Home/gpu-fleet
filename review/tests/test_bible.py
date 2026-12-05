@@ -286,6 +286,23 @@ def test_a_speaker_first_draft_names_skipped_speakers_and_their_blank_cards_bloc
     assert not (data / "ch1" / "bible.json").exists()
 
 
+def test_the_protagonist_label_is_not_refused_as_a_name_but_a_real_default_name_still_is():
+    # ch1: the script's speaker id is "Protagonist" (box <HERO_NAME>); the label code requires, "the protagonist",
+    # must not trip the name guard, or the card can never be saved
+    cfg = {"bible_label_cap": 40, "bible_full_cap": 200, "script_run_words": 6}
+    hero = {**ENTS[0], "label": "the protagonist", "speaker": "Protagonist"}
+    names = [{"speaker": "Protagonist", "box": "<HERO_NAME>", "forms": []}]
+    rows = [{"speakerName": "Protagonist", "text": "Hello."}]
+    assert bible.problems([hero], names, rows, ["Hello."], cfg) == []
+    # a default name that is a real name stays guarded everywhere
+    named = [{"speaker": "Will", "box": "<HERO_NAME>", "forms": []}]
+    other = {**ENTS[1], "label": "Will's sister"}
+    msgs = bible.problems(
+        [{**hero, "speaker": "Will"}, other], named, [{"speakerName": "Will"}], [], cfg
+    )
+    assert any("holds a name" in m for m in msgs)
+
+
 def test_blank_cards_block_only_confirm_never_an_edit_of_another_card(client, data):
     # the maintainer could not add a shot while two skipped speakers' cards were still blank
     blanks = [{**ENTS[0], "id": f"char-0{n}", "label": "", "full": "", "appearances": [], "seen": False}

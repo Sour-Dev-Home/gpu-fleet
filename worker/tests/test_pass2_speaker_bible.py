@@ -162,6 +162,22 @@ def test_a_token_speaker_named_protagonist_in_the_table_keeps_the_protagonist_la
     assert doc["skipped"] == [] and doc["entities"][0]["label"] == "the protagonist"
 
 
+def test_a_real_default_name_for_the_hero_stays_guarded(tmp_path):
+    # only words inside the stand-in label ("the protagonist") leave the guard; a default name like "Ilse" does not
+    ch = _ch(tmp_path)
+    ch.names[0]["box"] = "<HERO_NAME>"  # Ilse is the hero's default name here
+
+    def ask(p, n):
+        return (
+            {**_good(p, n), "label": "Ilse's sister"} if p["speaker"] == "spk-02" else _good(p, n)
+        )
+
+    doc = run(tmp_path, ask, ch)
+    assert [s["entity"] for s in doc["skipped"]] == ["char-02"] and doc["skipped"][0]["codes"] == [
+        "name"
+    ]
+
+
 def test_a_retryable_failure_skips_the_speaker_and_keeps_the_rest(tmp_path):
     def ask(p, n):
         if p["speaker"] == "spk-01":
