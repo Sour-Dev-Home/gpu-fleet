@@ -386,8 +386,12 @@ def candidate_frames(
             end = (
                 starts[at + 1] if at is not None and at + 1 < len(starts) else None
             )  # the lightbox plays the shot
-            src = frame_url(c["scene"], start) if start is not None else None
-            row.append({**c, "t": start, "end": end, "src": src})
+            # final review I1: a place-me candidate carries the time the worker crops at (`t`, source seconds); the
+            # page shows that frame for the click. Anything else shows the shot's start.
+            own = c.get("t")
+            at = own if isinstance(own, int | float) and not isinstance(own, bool) else start
+            src = frame_url(c["scene"], at) if at is not None else None
+            row.append({**c, "t": at, "end": end, "src": src})
         out[e["id"]] = row
     return out
 

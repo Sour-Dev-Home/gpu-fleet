@@ -313,6 +313,7 @@ def _two_candidate_draft(tmp_path):
     bram = next(e for e in draft["entities"] if e["id"] == "char-02")
     first = bram["candidates"][0]
     other = {**first, "shot": 3, "line": first["line"].replace("4", "3")}
+    other.pop("t")  # no stored time (a draft from before I1): computed from its own line
     bram["candidates"] = [first, other]  # the click is on the second
     return draft, first, other
 
@@ -325,6 +326,30 @@ def test_the_crop_is_taken_at_the_clicked_candidates_time_not_the_first(tmp_path
     assert g.crops[0][0] == pytest.approx(
         104.1
     )  # line 3 (102-104) clamped into shot 3 (starts at 104)
+
+
+def test_a_place_me_cards_candidates_carry_the_frame_time_code_crops_at(tmp_path):
+    # final review I1: the page shows the frame the worker crops, so the click is on the same picture
+    draft = _draft(tmp_path)
+    bram = next(e for e in draft["entities"] if e["id"] == "char-02")
+    ch = _ch(tmp_path)
+    shots = {
+        s["scene"]: speaker_bible.scene_shots(tmp_path / "data", s["scene"], s["start"])
+        for s in ch.scenes
+    }
+    entry = {"candidates": bram["candidates"]}
+    assert [c["t"] for c in bram["candidates"]] == speaker_bible.frame_times(ch, entry, shots)
+    assert bram["candidates"][0]["t"] == 112.0
+    ilse = next(e for e in draft["entities"] if e["id"] == "char-01")
+    assert all("t" not in c for c in ilse["candidates"])  # only place-me cards need a click frame
+
+
+def test_describe_placed_crops_at_the_candidates_stored_time(tmp_path):
+    draft = _draft(tmp_path)
+    bram = next(e for e in draft["entities"] if e["id"] == "char-02")
+    bram["candidates"][0]["t"] = 113.25  # the frame the page showed for the click
+    _, g = _describe_placed(tmp_path, draft, _place())
+    assert [c[0] for c in g.crops] == [113.25]
 
 
 def test_a_placed_answer_that_copies_a_located_speakers_text_is_repaired_then_skipped(tmp_path):

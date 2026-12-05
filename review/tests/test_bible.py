@@ -626,6 +626,16 @@ def test_candidate_frames_carry_a_frame_when_the_shot_is_known_and_none_otherwis
     assert got["char-02"] == []
 
 
+def test_a_place_me_candidates_frame_is_at_its_own_time_the_one_the_worker_crops():
+    # final review I1: the click is made on the frame fleet-pass2 bible --placed crops, not at the shot's start
+    shots = {"ch1-s002": [{"shot": 3, "start": 6.0}, {"shot": 2, "start": 3.5}]}
+    card = {**SF[0], "needs_place": True,
+            "candidates": [{"scene": "ch1-s002", "shot": 2, "line": "e:1", "t": 4.75}]}  # fmt: skip
+    (got,) = bible.candidate_frames([card], shots)["char-01"]
+    assert got["t"] == 4.75 and got["src"] == "/media/ch1-s002/frame?t=4.750"
+    assert got["end"] == 6.0
+
+
 def _sf_draft(folder):
     draft(
         folder, [{**SF[0], "speaker": "Tam"}, {**SF[1], "speaker": "Wren"}]
