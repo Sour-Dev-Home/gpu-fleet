@@ -50,6 +50,24 @@ the describe step gets the actor count (and speaker ids) of the scene. For ch1 i
 on stage in their own event), but it tells the model a speaker IS present: Russell (picked nowhere by both models)
 is on stage in ch1-s008. The camera half is open, pending the geometry investigation.
 
+## Camera geometry investigation (2026-12-05)
+The camera half was investigated from the bytes (no exe decompiling needed), checked against ch1-s008 and ch1-s002.
+- **Enabled flag:** the command header's word at `+0x0C` is 1 for a disabled command. Counting only enabled `CSD_`
+  gives exactly the video's shots (ch1-s008: frames 0, 90, 130, 165 = shots 1-4, each within 0.1 s of the cut).
+- **`CSD_` data:** `+0x00` flags; `+0x04..0C` camera position (Y up); `+0x10` yaw and `+0x14` pitch in degrees;
+  `+0x1C` vertical FOV; `+0x20` focal length; `+0x24` sensor height 24 (FOV = 2·atan(12/focal) in 36 of 42).
+  `CMD_` (camera move) holds the end pose at the same offsets. Flag meanings, depth-of-field fields: unverified.
+- **Actor positions:** `MSD_` data `+0x00..08` (position) and `+0x0C..14` (rotation); they hold until the next
+  enabled `MSD_`. `MRgs` shows or hides an actor (likely). Type `0x00040101` is a character model too.
+- **Result:** projecting the actors into each enabled camera matched the named actors in 11 of 13 shots (2 partial,
+  both with walking actors); the speaking actors were right in every shot; screen side about 85%.
+- **Limits:** actor heights are guessed per model; walking (root motion) and occlusion are not modelled; field crowds
+  are not in the EVT; one enabled camera in `e01_007_001` never appears on screen (unexplained).
+
+So the camera half applies as a **prior, not a filter**: per shot, EVT actors projected in frame become "likely
+visible" (edge cases "possibly visible") hints for the bible, never a complete list and never a reason to rule out a
+walking actor. Before relying on it beyond ch1, check a few more scenes.
+
 ## Amendment (2026-12-05): look-alike groups and a lore glossary
 Reviewing ch1, the maintainer found Russell is one of a race whose members share a look (small, large bat-like
 white ears, wings they glide with), and several appear. Pass 1 called his ears "wings" and him a "creature", not a
