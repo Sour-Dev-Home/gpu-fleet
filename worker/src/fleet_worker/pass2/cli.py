@@ -285,7 +285,28 @@ def _parser() -> argparse.ArgumentParser:
         default=None,
         help="refused: the bible reads game data only (ADR 0067)",
     )
+    s = sub.add_parser(
+        "bible-score", help="score a bible draft against a confirmed bible.json (ADR 0073)"
+    )
+    s.add_argument("--draft", required=True, type=Path)
+    s.add_argument("--gold", required=True, type=Path, help="the maintainer's confirmed bible.json")
+    s.add_argument("--json", action="store_true", help="print the full result as JSON")
     return p
+
+
+def _bible_score(a) -> int:
+    from . import score
+
+    docs = []
+    for path in (a.draft, a.gold):
+        try:
+            docs.append(json.loads(path.read_text(encoding="utf-8")))
+        except (OSError, ValueError) as e:
+            print(f"bible-score: {path.name}: {type(e).__name__}", file=sys.stderr)
+            return 1
+    r = score.score(*docs)
+    print(json.dumps(r, indent=1) if a.json else score.report(r))
+    return 0
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -297,6 +318,8 @@ def main(argv: list[str] | None = None) -> int:
         except spike.RubricError as e:
             print(f"fleet-pass2: {e}", file=sys.stderr)
             return 1
+    if a.cmd == "bible-score":
+        return _bible_score(a)
     if a.cmd == "bible":
         if a.reference is not None:
             print(REFERENCE_REFUSED, file=sys.stderr)
