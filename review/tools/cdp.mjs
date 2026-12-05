@@ -1,13 +1,15 @@
 // Shared by browser-check.mjs and capture.mjs (ADR 0047): start `fleet-review demo` and a headless Edge, and talk
 // to the page over the Chrome DevTools protocol with Node's built-in WebSocket. No npm packages.
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const sleep = ms => new Promise(r => setTimeout(r, ms));
 const REVIEW = resolve(fileURLToPath(import.meta.url), "../..");
+const PID_FILE = ".demo.pid";
 
 const EDGES = [
   process.env.EDGE,
@@ -51,45 +53,84 @@ function onTeardown(f) {
 export function killTree(p) {
   if (!p.pid) return;
   if (process.platform === "win32") spawnSync("taskkill", ["/pid", String(p.pid), "/T", "/F"], { stdio: "ignore" });
-  else { try { process.kill(-p.pid, "SIGKILL"); } catch { try { p.kill("SIGKILL"); } catch { /* gone */ } } }
+  else { try { process.kill(-p.pid, "SIGKILL"); } catch { try { process.kill(p.pid, "SIGKILL"); } catch { /* gone */ } } }
 }
 
-// Stop what an earlier run left behind: any process whose command line contains this folder (so only that
-// demo's own uv, fleet-review and python processes; never other python or node processes). Returns the pids.
+// Every process as { pid, cmd }. POSIX: -ww so a long command line is not cut at the terminal width (the demo
+// folder sits near the end of it).
+function listProcesses() {
+  const r = process.platform === "win32"
+    ? spawnSync("powershell", ["-NoProfile", "-NonInteractive", "-Command",
+        "Get-CimInstance Win32_Process | ForEach-Object { \"$($_.ProcessId) $($_.CommandLine)\" }"],
+        { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 })
+    : spawnSync("ps", ["-ww", "-eo", "pid=,args="], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+  const out = [];
+  for (const line of (r.stdout ?? "").split("\n")) {
+    const m = line.match(/^\s*(\d+)\s+(.*?)\s*$/);
+    if (m) out.push({ pid: Number(m[1]), cmd: m[2] });
+  }
+  return out;
+}
+
+// Is this command line a `fleet-review demo` serving exactly this folder? The folder must end there: a demo of
+// `<folder>-2` does not count as a demo of `<folder>`.
+function isDemoOf(cmd, folder) {
+  if (!cmd.includes("fleet-review") || !/\bdemo\b/.test(cmd)) return false;
+  const esc = folder.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`${esc}(?=$|[\\s"'/\\\\])`, process.platform === "win32" ? "i" : "").test(cmd);
+}
+
+// Each checkout gets its own demo folder: tmpdir is shared by every worktree on the machine, and one worktree's
+// cleanup must never reach another's live demo. The name plus a short hash of this review project's path.
+export function demoFolder(name) {
+  return join(tmpdir(), `${name}-${createHash("sha1").update(REVIEW).digest("hex").slice(0, 8)}`);
+}
+
+// Stop what an earlier run of this checkout left behind. startDemo records the server's pid in <folder>/.demo.pid
+// (POSIX: its process-group id), and with no record nothing is touched. The recorded pid is killed (with its
+// tree) only if its command line still is a fleet-review demo of exactly this folder, so a recycled pid or a
+// bystander that merely mentions the path is left alone. One more case: after a hard kill of Node the recorded
+// leader (uv) can be gone while its children (fleet-review, python) still run and hold corrections.db; then,
+// and only then, the leftovers are the processes whose command line is such a demo of this folder.
+// Returns the pids killed.
 export function stopStale(folder) {
-  let pids = [];
-  if (process.platform === "win32") {
-    const r = spawnSync("powershell", ["-NoProfile", "-NonInteractive", "-Command",
-      "Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -and " +
-      "$_.CommandLine.IndexOf($env:FLEET_STALE, [StringComparison]::OrdinalIgnoreCase) -ge 0 } | " +
-      "ForEach-Object { $_.ProcessId }"], { encoding: "utf8", env: { ...process.env, FLEET_STALE: folder } });
-    pids = (r.stdout ?? "").split(/\s+/).filter(Boolean).map(Number);
-  } else {
-    const r = spawnSync("ps", ["-eo", "pid=,args="], { encoding: "utf8" });
-    for (const line of (r.stdout ?? "").split("\n")) {
-      const m = line.match(/^\s*(\d+)\s+(.*)$/);
-      if (m && m[2].includes(folder)) pids.push(Number(m[1]));
-    }
-  }
-  pids = pids.filter(p => p && p !== process.pid && p !== process.ppid);
-  for (const pid of pids) {
-    if (process.platform === "win32") spawnSync("taskkill", ["/pid", String(pid), "/T", "/F"], { stdio: "ignore" });
-    else { try { process.kill(pid, "SIGKILL"); } catch { /* gone */ } }
-  }
-  return pids;
+  const file = join(folder, PID_FILE);
+  let pid = NaN;
+  try { pid = Number(readFileSync(file, "utf8").trim()); } catch { return []; }
+  rmSync(file, { force: true });
+  if (!Number.isInteger(pid) || pid <= 1) return [];
+  const procs = listProcesses(), leader = procs.find(p => p.pid === pid);
+  const own = p => p.pid === process.pid || p.pid === process.ppid;
+  const victims = leader ? [leader] : procs.filter(p => p.pid > 1);
+  const killed = victims.filter(p => !own(p) && isDemoOf(p.cmd, folder)).map(p => p.pid);
+  for (const k of killed) killTree({ pid: k });
+  return killed;
 }
 
 // Start a uv-run command that prints a one-run address (http://127.0.0.1:<port>/?t=<key>) on stdout; the
 // address never leaves this process. Used for fleet-review's demo and fleet-dash's (ADR 0047, ADR 0057).
-export async function startServer(project, args, what = args.join(" ")) {
-  const proc = spawn("uv", ["run", "-q", "--project", project, ...args],
+// `pidFile`: where to record the server's pid for stopStale. `fleet-review demo` refuses a non-empty folder that
+// lacks its marker, so the record goes in at once when the folder is already a demo (the usual rerun), and
+// otherwise as soon as the demo has built the folder (its address is printed): a crash in the first, fresh-folder
+// start-up leaves no record, which is the price of not weakening the demo's own folder check.
+// --locked: a stale uv.lock fails here instead of silently re-resolving from PyPI (check.sh is as strict).
+export async function startServer(project, args, what = args.join(" "), pidFile = null) {
+  const proc = spawn("uv", ["run", "-q", "--locked", "--project", project, ...args],
     { stdio: ["ignore", "pipe", "pipe"], detached: process.platform !== "win32",
       env: { ...process.env, PYTHONUNBUFFERED: "1" } });
+  let recorded = false;
+  const record = () => {
+    if (recorded || !pidFile || !proc.pid || !existsSync(join(dirname(pidFile), ".fleet-review-demo"))) return;
+    writeFileSync(pidFile, String(proc.pid)); // POSIX: detached, so this is also its process-group id
+    recorded = true;
+  };
+  record();
   const teardown = onTeardown(() => killTree(proc));
   let out = "";
   proc.stdout.on("data", d => { out += d; });
   proc.stderr.on("data", d => { out += d; });
   for (let i = 0; i < 1200; i++) { // fleet-review's first run encodes the test pattern
+    record();
     const m = out.match(/http:\/\/127\.0\.0\.1:(\d+)\/\?t=(\S+)/);
     if (m) return { base: `http://127.0.0.1:${m[1]}`, login: m[0], stop: teardown };
     if (proc.exitCode !== null) { teardown(); throw new Error(`${what} exited:\n` + out); }
@@ -102,10 +143,11 @@ export async function startServer(project, args, what = args.join(" ")) {
 // Each tool has its own demo folder (a demo resets its log, so two cannot share one); the video is reused.
 // A demo an earlier crashed run left in this folder is stopped first.
 export function startDemo(name) {
-  const folder = join(tmpdir(), name);
+  const folder = demoFolder(name);
   const stale = stopStale(folder);
   if (stale.length) console.error(`stopped a stale demo of ${name} (pids ${stale.join(", ")})`);
-  return startServer(REVIEW, ["fleet-review", "demo", "--no-browser", "--data", folder], "fleet-review demo");
+  return startServer(REVIEW, ["fleet-review", "demo", "--no-browser", "--data", folder], "fleet-review demo",
+    join(folder, PID_FILE));
 }
 
 // A fresh profile per run: no sign-in, no sync, no extensions (a synced extension once took the frame keys).

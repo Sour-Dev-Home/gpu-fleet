@@ -5,8 +5,10 @@
 //   node review/tools/cleanup-check.mjs        (needs uv and ffmpeg, like the browser checks; about a minute)
 import { spawn } from "node:child_process";
 import { pathToFileURL } from "node:url";
-import { resolve } from "node:path";
-import { sleep, startDemo } from "./cdp.mjs";
+import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import * as cdp from "./cdp.mjs";
+const { sleep, startDemo } = cdp;
 
 const NAME = "fleet-review-cleanup-check";
 const CDP = pathToFileURL(resolve(import.meta.dirname, "cdp.mjs")).href;
@@ -58,7 +60,49 @@ async function scenario(label, ending) {
   await sleep(500);
 }
 
+// stopStale must kill the one demo this checkout left behind, and nothing else. Fake "demos" are idle Node
+// processes whose command line looks like (or only partly like) a real one; no uv or ffmpeg is involved.
+const FOLDER = cdp.demoFolder(NAME);
+const alive = pid => { try { process.kill(pid, 0); return true; } catch { return false; } };
+const fake = args => spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)", "--", ...args], { stdio: "ignore" });
+async function stopStaleScenarios() {
+  mkdirSync(FOLDER, { recursive: true });
+  const pidFile = join(FOLDER, ".demo.pid");
+  const demoArgs = folder => ["fleet-review", "demo", "--no-browser", "--data", folder];
+  const run = async (label, args, writePid, wantKilled) => {
+    const p = fake(args);
+    await sleep(300);
+    if (writePid) writeFileSync(pidFile, String(p.pid)); else rmSync(pidFile, { force: true });
+    cdp.stopStale(FOLDER);
+    await sleep(500);
+    const dead = !alive(p.pid);
+    check(`stopStale: ${label}`, dead === wantKilled, dead ? "killed" : "left alone");
+    try { process.kill(p.pid, "SIGKILL"); } catch { /* already gone */ }
+    check(`stopStale: ${label}: pid file removed`, !existsSync(pidFile) || !writePid, "ok");
+  };
+  // 1. the real thing: pid file + a command line that is this folder's demo
+  await run("kills this folder's demo", demoArgs(FOLDER), true, true);
+  // 2. another process that merely has the folder in its arguments (no pid file): never matched by text
+  await run("ignores a process that only mentions the folder", ["--note", FOLDER], false, false);
+  // 3. pid reuse: the pid file names a live process that is not a fleet-review demo
+  await run("ignores a recycled pid (not a demo)", ["--note", FOLDER], true, false);
+  // 4. a sibling name sharing the prefix (`<name>` vs `<name>-2`)
+  await run("ignores a demo of a longer folder name", demoArgs(FOLDER + "-2"), true, false);
+  // 5. hard kill: the recorded leader (uv) is gone, its child still runs this folder's demo and is stopped; a
+  //    bystander of another folder with the same shape is not
+  const orphan = fake(demoArgs(FOLDER)), other = fake(demoArgs(FOLDER + "-2"));
+  await sleep(300);
+  writeFileSync(pidFile, "2000000"); // no such process
+  cdp.stopStale(FOLDER);
+  await sleep(500);
+  check("stopStale: leader gone: kills the orphaned demo of this folder", !alive(orphan.pid), alive(orphan.pid) ? "still running" : "killed");
+  check("stopStale: leader gone: leaves a demo of another folder", alive(other.pid), alive(other.pid) ? "left alone" : "killed");
+  for (const p of [orphan, other]) { try { process.kill(p.pid, "SIGKILL"); } catch { /* gone */ } }
+  rmSync(FOLDER, { recursive: true, force: true });
+}
+
 try {
+  await stopStaleScenarios();
   for (const [label, ending] of Object.entries(ENDINGS)) {
     if (process.platform === "win32" && SKIP_WIN.has(label)) continue;
     await scenario(label, ending);
