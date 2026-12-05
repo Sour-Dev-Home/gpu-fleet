@@ -29,6 +29,13 @@ mostly movie scenes and placeholder speaker ids, are where the model must pick a
 - The `bible-sf5` frame-only pick stays as code but is no longer the fallback. Prompt versions are unchanged
   (sf6 describes; the box source is recorded in the answers file as `via: "placed"`).
 
+### Implementation note (2026-12-05, before building)
+"Fills the card in a new draft" would orphan the reviewer's edits: they are corrections against the draft's SHA-256,
+and a new draft makes the bible unconfirmed. So `--placed` writes `<chapter>/bible.placed.json` instead (per entity:
+the click, the box, the model's `label` and `full`, the model and prompt version), and the page applies each one to
+its card as an ordinary `edit` correction. The draft's bytes never change. Clicks are kept in the review store as
+`place` corrections and mirrored to `<chapter>/bible.places.json` for the worker, which never reads the review store.
+
 ## Consequences
 - Each unplaced speaker costs the reviewer one click and a second short describe run (seconds per speaker on the
   RX 9070) instead of a wrong card to find and rewrite.
