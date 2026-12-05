@@ -16,6 +16,9 @@ from .rules import box_text, guarded_names, key_of, names_in, scaffold_hits, scr
 
 KINDS = {"character": "char", "place": "place"}
 _ID = re.compile(r"(char|place)-(\d+)")
+# One answer and three repairs per scene: on ch1 (2026-12-04) one repair was not enough for either model (14B
+# put 20 refs in two entities; 8B left one person out), and each failure stopped the whole chapter.
+BIBLE_ATTEMPTS = 4
 
 
 class BibleError(Exception):
@@ -77,11 +80,13 @@ def merge_answer(
     ids = {e["id"] for e in so_far}
     used: set[str] = set()
 
+    twice: list[str] = []
+
     def take(ref: str, path: str) -> None:
         if ref not in refs:
             problems.append(_p(path, "ref", "no such ref in this scene"))
-        elif ref in used:
-            problems.append(_p(path, "ref-twice", "a ref is used more than once"))
+        elif ref in used and ref not in twice:
+            twice.append(ref)
         used.add(ref)
 
     for i, m in enumerate(answer["matches"]):
@@ -96,6 +101,9 @@ def merge_answer(
             problems.append(
                 _p(f"$.new[{i}].speaker", "speaker", "not one of the allowed speaker ids")
             )
+    if twice:  # one problem naming the refs, not one per array path: the repair note must say which
+        problems.append(_p("$", "ref-twice", f"{len(twice)} refs are used more than once, each belongs to "
+                           f"exactly one match or new entity: {', '.join(twice[:40])}"))  # fmt: skip
     missing = [r for r in refs if not r.endswith(":place") and r not in used]
     if missing:
         shown = ", ".join(missing[:40]) + (
@@ -189,8 +197,9 @@ def run_bible(
     ch, data, ask_fn: Callable[[dict, str], dict], model: str, digest: str, cfg: dict
 ) -> dict:
     """The rolling bible over the chapter's scenes in time order. ask_fn(payload, note) -> the model's parsed answer
-    ({} when it was not valid JSON). One repair per scene; a scene that still breaks the rules stops the run
-    (BibleError). A scene whose model call fails with a retryable JobFailed (e.g. a timeout) is skipped and
+    ({} when it was not valid JSON). Up to BIBLE_ATTEMPTS calls per scene, each repair note naming the problems; a
+    scene that still breaks the rules is skipped as "invalid" with its codes and problems (messages hold ids,
+    lengths and caps, never text) and the run goes on without its entities. A scene whose model call fails with a retryable JobFailed (e.g. a timeout) is skipped and
     recorded in the draft's `skipped` ([{scene, reason}]); a scene whose prompt (with the bible so far) does not
     fit num_ctx is skipped the same way as too_long, with its estimated tokens and the budget, before any call; the run keeps the entities so far. A non-retryable
     JobFailed propagates; every scene skipped is a BibleError (code no-answer). A scene without shot input also
@@ -212,7 +221,7 @@ def run_bible(
             [d["key"] for d in payload["dialogue"]] + [s["event"], s["scene"]] + list(speakers)
         )
         note = ""
-        for attempt in (1, 2):
+        for attempt in range(1, BIBLE_ATTEMPTS + 1):
             call = {
                 **payload,
                 "bible": [{k: e[k] for k in ("id", "kind", "label", "full")} for e in entities],
@@ -243,10 +252,14 @@ def run_bible(
             note = "your previous output was invalid: " + "; ".join(
                 f"{p['path']} {p['code']}: {p['message']}" for p in problems[:8]
             )
-            if attempt == 2:
-                raise BibleError(problems)
+            if (
+                attempt == BIBLE_ATTEMPTS
+            ):  # the scene is lost, not the chapter: its problems are kept
+                skipped.append({"scene": s["scene"], "reason": "invalid",
+                                "codes": sorted({p["code"] for p in problems}), "problems": problems[:20]})  # fmt: skip
     if skipped and len(skipped) == len(ch.scenes):
-        raise BibleError([_p("$", "no-answer", "no scene answered")])
+        raise BibleError([_p("$", "no-answer", "no scene answered")]
+                         + [{**p, "path": f"{x['scene']} {p['path']}"} for x in skipped for p in x.get("problems", [])])  # fmt: skip
     return {"schema": "bible-v1", "chapter": ch.chapter,
             "inputs_sha256": hashlib.sha256(canonical({"scenes": inputs, "reference": None})).hexdigest(),
             "model": model, "model_digest": digest, "reference": None, "entities": entities,

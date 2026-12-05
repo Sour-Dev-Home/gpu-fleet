@@ -86,6 +86,17 @@ def test_a_person_ref_left_out_is_refused_and_named_but_a_setting_may_be_left_ou
     assert "4:2" in p["message"] and "5:1" in p["message"] and "place" not in p["message"]
 
 
+def test_a_ref_used_twice_is_one_problem_that_names_the_ref():
+    so_far = [{"id": "char-01", "kind": "character", "label": "l", "full": "f", "speaker": None,
+               "first": {"scene": "e01_005", "shot": 2}, "appearances": []}]  # fmt: skip
+    answer = {"matches": [{"entity": "char-01", "refs": ["4:1", "4:2", "5:1"]}],
+              "new": [{"refs": ["4:1", "4:2"], "kind": "character", "label": "x", "full": "y", "speaker": None}]}  # fmt: skip
+    with pytest.raises(bible.BibleError) as e:
+        bible.merge_answer(so_far, "e01_010", bible.refs_of(SHOTS), answer, {})
+    (p,) = [p for p in e.value.problems if p["code"] == "ref-twice"]
+    assert "2 refs" in p["message"] and "4:1, 4:2" in p["message"]
+
+
 def test_an_empty_answer_for_a_scene_with_people_is_refused():
     with pytest.raises(bible.BibleError) as e:
         bible.merge_answer([], "e01_010", bible.refs_of(SHOTS), {"matches": [], "new": []}, {})

@@ -72,22 +72,57 @@ def test_run_bible_rolls_scene_by_scene_and_numbers_ids_in_code(tmp_path):
     assert seen[0][0]["bible"] == [] and seen[0][1] == ""
 
 
-def test_a_named_label_gets_one_repair_then_stops_the_run(tmp_path):
+def _named(payload=None, note=None):
+    return {
+        "matches": [],
+        "new": [{**_NEW["new"][0], "label": "Ilse", "full": "A courier.", "speaker": None}],
+    }
+
+
+def test_a_named_label_gets_three_repairs_then_the_only_scene_is_lost(tmp_path):
     ch = _chapter(tmp_path)
     notes = []
 
     def ask(payload, note):
         notes.append(note)
-        return {
-            "matches": [],
-            "new": [{**_NEW["new"][0], "label": "Ilse", "full": "A courier.", "speaker": None}],
-        }
+        return _named()
 
     with pytest.raises(bible.BibleError) as e:
         bible.run_bible(ch, tmp_path / "data", ask, "m:1", "d" * 64, config.defaults())
-    assert len(notes) == 2 and "$.entities[0].label name" in notes[1]
-    assert "Ilse" not in notes[1]  # a repair note carries paths and codes, never text
-    assert {p["code"] for p in e.value.problems} == {"name"}
+    assert len(notes) == bible.BIBLE_ATTEMPTS == 4
+    assert "$.entities[0].label name" in notes[1] and "Ilse" not in "".join(
+        notes
+    )  # codes, never text
+    assert {p["code"] for p in e.value.problems} == {"no-answer", "name"}
+    assert any(p["path"].startswith("ch1-s002 ") for p in e.value.problems)  # says which scene
+
+
+def test_a_scene_that_stays_invalid_is_skipped_and_the_next_scene_still_counts(
+    tmp_path, monkeypatch
+):
+    ch = _two_scenes(tmp_path, monkeypatch)
+    calls = []
+
+    def ask(payload, note):
+        calls.append(note)
+        return _named() if len(calls) <= bible.BIBLE_ATTEMPTS else _NEW
+
+    doc = bible.run_bible(ch, tmp_path / "data", ask, "m:1", "d" * 64, config.defaults())
+    (lost,) = doc["skipped"]
+    assert lost["scene"] == "ch1-s002" and lost["reason"] == "invalid" and lost["codes"] == ["name"]
+    assert [e["appearances"][0]["scene"] for e in doc["entities"]] == ["ch1-s003"]
+
+
+def test_a_repair_succeeding_on_the_last_attempt_keeps_the_scene(tmp_path):
+    ch = _chapter(tmp_path)
+    calls = []
+
+    def ask(payload, note):
+        calls.append(note)
+        return _NEW if len(calls) == bible.BIBLE_ATTEMPTS else _named()
+
+    doc = bible.run_bible(ch, tmp_path / "data", ask, "m:1", "d" * 64, config.defaults())
+    assert doc["skipped"] == [] and len(doc["entities"]) == 1
 
 
 _LONG = "A very long courier description that goes on. " * 6  # 270 chars, over the 200 cap
@@ -121,7 +156,7 @@ def test_the_cli_prints_each_problem_message_without_entity_text(tmp_path, monke
     monkeypatch.setattr(cli.llm, "ask", lambda *a, **k: Reply())
     assert cli.main(_bible_args(tmp_path)) == 1
     err = capsys.readouterr().err
-    assert "bible failed: ['cap', 'name']" in err
+    assert "bible failed: ['cap', 'name', 'no-answer']" in err
     assert "$.entities[0].full cap: char-01 full is" in err and "the cap is 200" in err
     assert "courier description" not in err and "Ilse" not in err
 
