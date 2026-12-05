@@ -12,26 +12,44 @@
   // A one-card action (save, add, remove) refreshes only that card from the server's page: no reload, no scroll
   // jump. A multi-card action (split, merge, confirm) reloads, and comes back to where the reviewer was.
   const SCROLL = "fleet-bible-scroll";
+  // Typed text lives only in the page until Save: a refresh carries it over, and a whole-page reload waits for it.
+  const valuesOf = card => ({ label: card.querySelector("input.label").value, full: card.querySelector(".full").value,
+                              speaker: card.querySelector("select.speaker").value });
+  const unsaved = card => P.unsavedFields(card._saved || {}, valuesOf(card));
   const send = async (body, id, focus, done) => {
+    if (!id) {
+      const problem = P.reloadProblem([...document.querySelectorAll("article.entity")]
+        .filter(c => unsaved(c).length).map(c => c.dataset.id));
+      if (problem) { toast(problem, true); return; }
+    }
     try {
       await post(url, body);
-      if (id) { await refreshCard(id, focus); if (done) toast(done); }
+      // a save sends the card's fields, so nothing typed is left to carry over
+      if (id) { await refreshCard(id, focus, body.action !== "edit"); if (done) toast(done); }
       else { sessionStorage.setItem(SCROLL, String(window.scrollY)); location.reload(); }
     } catch (e) { toast(String(e.message || e), true); }
   };
   const back = sessionStorage.getItem(SCROLL);
   if (back != null) { sessionStorage.removeItem(SCROLL); window.scrollTo(0, Number(back)); }
   const cardOf = (doc, id) => doc.querySelector(`article.entity[data-id="${CSS.escape(id)}"]`);
-  async function refreshCard(id, focus) {
+  async function refreshCard(id, focus, keepTyped) {
     const r = await fetch(location.href, { credentials: "same-origin" });
     if (!r.ok) throw new Error(`saved, but the page could not refresh (${r.status}): reload it`);
     const doc = new DOMParser().parseFromString(await r.text(), "text/html");
     const fresh = cardOf(doc, id), old = cardOf(document, id);
     if (!fresh || !old) { location.reload(); return; } // the card is gone (merged): show the whole page
     entities.splice(0, entities.length, ...JSON.parse(doc.querySelector("div.bible").dataset.entities || "[]"));
+    const typed = keepTyped ? valuesOf(old) : null, fields = keepTyped ? unsaved(old) : [];
     const node = document.adoptNode(fresh);
     old.replaceWith(node);
     wire(node);
+    // the speaker first: changing it can refill an untouched label, which the typed label then overrides
+    if (fields.includes("speaker")) {
+      node.querySelector("select.speaker").value = typed.speaker;
+      node.querySelector("select.speaker").dispatchEvent(new Event("change"));
+    }
+    if (fields.includes("label")) node.querySelector("input.label").value = typed.label;
+    if (fields.includes("full")) node.querySelector(".full").value = typed.full;
     const f = focus && node.querySelector(focus);
     if (f) f.focus({ preventScroll: true });
   }
@@ -190,6 +208,7 @@
     // on load only a lock applies; a label equal to the linked role's suggestion still counts as untouched
     let st = { last: info0 && info0.suggest === label0 ? label0 : null, kept: null };
     if (info0 && info0.locked) st = applyLabel(card, st);
+    card._saved = valuesOf(card); // what the server rendered (after a lock's label): the base for "unsaved"
     card.querySelector("select.speaker").addEventListener("change", () => {
       showSpeaker(card);
       st = applyLabel(card, st);

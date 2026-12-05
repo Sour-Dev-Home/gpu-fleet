@@ -575,6 +575,20 @@ test("bible: split collects the ticked scenes and refuses none or all", () => {
   assert.match(BP.splitProblem(["s1", "s2", "s3"], 3), /all/);
 });
 
+test("bible: a card's unsaved fields are the ones that differ from the saved values", () => {
+  const saved = { label: "a guard", full: "Tall.", speaker: "" };
+  assert.deepStrictEqual(plain(BP.unsavedFields(saved, { ...saved })), []);
+  assert.deepStrictEqual(plain(BP.unsavedFields(saved, { ...saved, label: "the tallest guard" })), ["label"]);
+  assert.deepStrictEqual(plain(BP.unsavedFields(saved, { label: "a guard", full: "Short.", speaker: "tam" })), ["full", "speaker"]);
+  assert.deepStrictEqual(plain(BP.unsavedFields({ label: "x" }, { label: "x", full: "", speaker: null })), []); // missing = empty
+});
+
+test("bible: a whole-page action is refused while a card has unsaved changes, naming it", () => {
+  assert.equal(BP.reloadProblem([]), null);
+  assert.match(BP.reloadProblem(["char-03"]), /^char-03 has unsaved changes: Save it first$/);
+  assert.match(BP.reloadProblem(["char-01", "char-03"]), /^char-01, char-03 have unsaved changes: Save them first$/);
+});
+
 test("bible: merge choices are the other entities of the same kind, never the entity itself", () => {
   const ents = [
     { id: "char-01", kind: "character", label: "a", thumb: "/x1" },
