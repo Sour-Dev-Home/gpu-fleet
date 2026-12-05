@@ -170,14 +170,19 @@ export async function startEdge({ width = 1280, height = 800, scale = 1 } = {}) 
     killTree(edge);
     try { rmSync(profile, { recursive: true, force: true, maxRetries: 5 }); } catch { /* still locked */ }
   });
-  let target;
-  for (let i = 0; i < 100 && !target; i++) {
+  // Wait by the clock, sleeping after every miss: the port can answer before Edge has opened its page, and a loop
+  // that slept only on errors spent its tries in milliseconds (CI 2026-12-05: "did not answer" on a slow runner).
+  let target, seen = "no DevToolsActivePort file yet";
+  for (const end = Date.now() + 30000; !target && Date.now() < end; ) {
     try {
       const port = readFileSync(join(profile, "DevToolsActivePort"), "utf8").split("\n")[0].trim();
-      target = (await (await fetch(`http://127.0.0.1:${port}/json/list`)).json()).find(t => t.type === "page");
-    } catch { await sleep(200); }
+      const list = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
+      target = list.find(t => t.type === "page");
+      seen = `port ${port} answered with ${list.length} target(s): ${list.map(t => t.type).join(",") || "none"}`;
+    } catch (e) { if (!/ENOENT/.test(String(e))) seen = `port not answering (${e.cause?.code ?? e.message})`; }
+    if (!target) await sleep(200);
   }
-  if (!target) throw new Error("Edge's debugging port did not answer");
+  if (!target) throw new Error(`Edge's debugging port did not answer with a page in 30 s: ${seen}`);
   const ws = new WebSocket(target.webSocketDebuggerUrl);
   await new Promise((r, j) => { ws.addEventListener("open", r); ws.addEventListener("error", j); });
   let id = 0;
