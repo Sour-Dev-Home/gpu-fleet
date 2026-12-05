@@ -116,7 +116,7 @@ def set_shot(
     e = next(x for x in out if x["id"] == id_)
     if scene not in scene_order:
         raise ValueError(f"{id_}: scene is not in this chapter")
-    if "candidates" in e:
+    if e.get("candidates"):  # an empty list (a split-off half) falls back to the scene's shots
         if not any(c["scene"] == scene and c["shot"] == shot for c in e["candidates"]):
             raise ValueError(f"{id_}: shot {shot} is not one of its candidates")
     elif known is not None and shot not in known.get(scene, ()):

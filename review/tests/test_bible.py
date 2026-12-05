@@ -530,6 +530,14 @@ def test_set_shot_adds_and_removes_and_keeps_scene_order():
     assert off["first"] == {"scene": "ch1-s002", "shot": 2}
 
 
+def test_an_entity_with_no_candidates_may_add_any_known_shot_of_the_scene():
+    # a split-off half (candidates []) is a different person: it may pick any real shot, never an unknown one
+    on = bible.set_shot(SF, "char-02", "ch1-s003", 3, True, ORDER, {"ch1-s003": {1, 3}})[1]
+    assert on["appearances"] == [{"scene": "ch1-s003", "shots": [1, 3]}]
+    with pytest.raises(ValueError, match="not a shot of the scene"):
+        bible.set_shot(SF, "char-02", "ch1-s003", 9, True, ORDER, {"ch1-s003": {1, 3}})
+
+
 def test_merging_two_speakers_keeps_both_links():
     (m,) = bible.merge(SF, "char-01", "char-02", ORDER)
     assert m["speaker"] == "Ilse" and m["also_speakers"] == ["Bram"]
