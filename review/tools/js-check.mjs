@@ -629,6 +629,26 @@ test("bible: the protagonist locks the label to the fallback; unlinking restores
   assert.equal(BP.labelChoice(null, loaded.label, "the courier", null, loaded.kept).label, "the courier");
 });
 
+test("bible: a candidate shot is greyed with 'add' until picked, then 'remove'; a missing frame stays listed", () => {
+  const e = {
+    picked: [["s1", 2]],
+    cands: [
+      { scene: "s1", shot: 2, line: "e:1", t: 1.5, src: "/media/s1/frame?t=1.500" },
+      { scene: "s2", shot: 5, line: "e:2", t: null, src: null },
+    ],
+  };
+  const got = plain(BP.candidateChoices(e));
+  assert.deepStrictEqual(got.map(c => [c.picked, c.label, c.on, c.src]),
+    [[true, "remove", false, "/media/s1/frame?t=1.500"], [false, "add", true, null]]); // on: what a click posts
+  assert.deepStrictEqual(plain(BP.candidateChoices({ picked: [], cands: [] })), []);
+  assert.deepStrictEqual(plain(BP.candidateChoices({ picked: [] })), []); // an older draft has none
+});
+
+test("bible: only a speaker-first draft locks the 'Who is this' select", () => {
+  assert.deepStrictEqual(plain(BP.speakerLock("speaker-first")), { disabled: true, note: "set from the script" });
+  assert.deepStrictEqual(plain(BP.speakerLock(undefined)), { disabled: false, note: "" });
+});
+
 test("every static script of the bible page parses", () => {
   for (const f of ["bible.js", "bible-plan.js"])
     assert.doesNotThrow(() => new vm.Script(readFileSync(join(STATIC, f), "utf8"), { filename: f }), f);

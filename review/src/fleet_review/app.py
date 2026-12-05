@@ -319,10 +319,16 @@ def create_app(
         mine = sorted((s for s in scenes if s.chapter == chapter), key=lambda s: s.start)
         order = [s.scene for s in mine]
         wanted = {a["scene"] for e in st.entities for a in e["appearances"]} & set(order)
+        cand_scenes = {c["scene"] for e in st.entities for c in e.get("candidates") or []}
+        read = {
+            s: listen.read_shots(inside(data, data / s))
+            for s in wanted | (cand_scenes & set(order))
+        }
+        cands = bible.candidate_frames(st.entities, read)
         strips = bible.entity_strips(
             st.entities,
             order,
-            {s: listen.read_shots(inside(data, data / s)) for s in wanted},
+            {s: read[s] for s in wanted},
             {
                 s: views[s].end.value for s in wanted if s in views
             },  # the reviewed end, as the room's
@@ -338,6 +344,7 @@ def create_app(
             chapter, st, [sp["speaker"] for sp in names or []], strips, cards,
             has_names=names is not None, has_lines=run.lines is not None, labels=labels,
             shown={sp["speaker"]: bible.display_name(sp) for sp in names or []},
+            cands=cands,
         )  # fmt: skip
 
     @app.post("/api/chapter/{chapter}/bible")
@@ -353,28 +360,42 @@ def create_app(
         action = body.get("action")
         speaker = body.get("speaker") or None
         scenes_arg = body.get("scenes")
-        strings = [body.get(k) for k in ("id", "label", "full", "keep", "drop") if k in body]
+        strings = [
+            body.get(k) for k in ("id", "label", "full", "keep", "drop", "scene") if k in body
+        ]
+        shot = body.get("shot")
         if (
             not all(isinstance(v, str) for v in strings)
+            or ("shot" in body and (isinstance(shot, bool) or not isinstance(shot, int)))
+            or ("on" in body and not isinstance(body["on"], bool))
             or not (speaker is None or isinstance(speaker, str))
             or ("scenes" in body
                 and not (isinstance(scenes_arg, list) and all(isinstance(s, str) for s in scenes_arg)))
         ):  # fmt: skip
             raise HTTPException(
                 400,
-                "id, label, full, keep, drop and speaker are strings; scenes is a list of strings",
+                "id, label, full, keep, drop, scene and speaker are strings; shot is an integer; "
+                "on is a boolean; scenes is a list of strings",
             )
         try:
             if action == "edit":
+                if st.draft.get("method") == "speaker-first":
+                    cur = next(e for e in st.entities if e["id"] == body["id"])["speaker"]
+                    if speaker != cur:
+                        raise HTTPException(400, "the speaker link is set from the script")
                 new = bible.edit(st.entities, body["id"], body["label"], body["full"], speaker)
             elif action == "merge":
                 new = bible.merge(st.entities, body["keep"], body["drop"], order)
             elif action == "split":
                 new = bible.split(st.entities, body["id"], body["scenes"], order, st.seen_ids)
+            elif action == "shot":
+                new = bible.set_shot(
+                    st.entities, body["id"], body["scene"], body["shot"], body["on"], order
+                )
             elif action == "confirm":
                 new = st.entities
             else:
-                raise HTTPException(400, "action must be edit, merge, split or confirm")
+                raise HTTPException(400, "action must be edit, merge, split, shot or confirm")
         except (KeyError, StopIteration, ValueError, TypeError, AttributeError) as e:
             raise HTTPException(400, f"bad {action}: {type(e).__name__}: {e}") from e
         if action == "confirm" and st.skipped and body.get("ack_skipped") is not True:

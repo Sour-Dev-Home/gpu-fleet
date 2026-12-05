@@ -85,7 +85,34 @@ def merge(entities: list[dict], keep: str, drop: str, scene_order: list[str]) ->
         by[a["scene"]] = by.get(a["scene"], set()) | set(a["shots"])
     k["appearances"] = [{"scene": s, "shots": sorted(by[s])} for s in scene_order if s in by]
     k["first"] = min((k["first"], d["first"]), key=lambda f: _pos(scene_order, f))
+    if k["speaker"] is None:
+        k["speaker"] = d["speaker"]
+    if d["speaker"] or d.get(
+        "also_speakers"
+    ):  # a merged speaker-first entity keeps both script names
+        both = {*k.get("also_speakers", []), d["speaker"], *d.get("also_speakers", [])}
+        k["also_speakers"] = sorted(both - {k["speaker"], None})
     return [x for x in out if x["id"] != drop]
+
+
+def set_shot(
+    entities: list[dict], id_: str, scene: str, shot: int, on: bool, scene_order: list[str]
+) -> list[dict]:
+    """Add or remove one shot of an entity's appearances (the page's add/remove on a speaker card)."""
+    out = copy.deepcopy(entities)
+    e = next(x for x in out if x["id"] == id_)
+    by = {a["scene"]: set(a["shots"]) for a in e["appearances"]}
+    if on:
+        by.setdefault(scene, set()).add(int(shot))
+    else:
+        by.get(scene, set()).discard(int(shot))
+    e["appearances"] = [{"scene": s, "shots": sorted(by[s])} for s in scene_order if by.get(s)]
+    if e["appearances"]:
+        first = e["appearances"][0]
+        e["first"] = {"scene": first["scene"], "shot": first["shots"][0]}
+    if "seen" in e or e.get("candidates") is not None:
+        e["seen"] = bool(e["appearances"])
+    return out
 
 
 def split(entities: list[dict], id_: str, scenes: list[str], scene_order: list[str],
@@ -156,6 +183,11 @@ def speaker_labels(entities: list[dict], names: list[dict] | None, rows: list[di
     return out
 
 
+def _links(e: dict) -> list[str]:
+    """Every script name an entity is linked to: its speaker, then the ones a merge added."""
+    return [s for s in [e["speaker"], *e.get("also_speakers", [])] if s is not None]
+
+
 def problems(entities: list[dict], names: list[dict] | None, rows: list[dict], script: list[str],
              cfg: dict) -> list[str]:  # fmt: skip
     """Task 6's checks (the same as fleet-pass2 bible's) plus: a speaker link is a names.json speaker or empty, and
@@ -172,12 +204,12 @@ def problems(entities: list[dict], names: list[dict] | None, rows: list[dict], s
             out.append(f"{e['id']}: linked to {fb}, so its label must be exactly '{fb}'")
     allowed = {sp["speaker"] for sp in names or []}
     out += [f"{e['id']}: speaker must be one of names.json's speakers" for e in entities
-            if e["speaker"] is not None and e["speaker"] not in allowed]  # fmt: skip
+            if any(s not in allowed for s in _links(e))]  # fmt: skip
     # one script name is one person: two entities linked to it are one person the model split in two
     by_speaker: dict[str, list[str]] = {}
     for e in entities:
-        if e["speaker"] is not None:
-            by_speaker.setdefault(e["speaker"], []).append(e["id"])
+        for s in _links(e):
+            by_speaker.setdefault(s, []).append(e["id"])
     out += [f"{' and '.join(ids)} are linked to the same name: merge them into one entity"
             for ids in by_speaker.values() if len(ids) > 1]  # fmt: skip
     return out
@@ -225,6 +257,22 @@ def entity_strips(
                        "src": frame_url(a["scene"], start[n]) if n in start else None} for n in a["shots"]]  # fmt: skip
             groups.append({"scene": a["scene"], "listen": listen_url(a["scene"]), "frames": frames})
         out[e["id"]] = groups
+    return out
+
+
+def candidate_frames(
+    entities: list[dict], shots: dict[str, list[dict] | None]
+) -> dict[str, list[dict]]:
+    """A speaker-first entity's candidate shots (the bible draft's `candidates`) with the frame the page shows:
+    {id: [{scene, shot, line, t, src}]}. A shot listen.read_shots does not know has no frame (t and src None)."""
+    out = {}
+    for e in entities:
+        row = []
+        for c in e.get("candidates") or []:
+            start = {s["shot"]: s["start"] for s in shots.get(c["scene"]) or []}.get(c["shot"])
+            src = frame_url(c["scene"], start) if start is not None else None
+            row.append({**c, "t": start, "src": src})
+        out[e["id"]] = row
     return out
 
 

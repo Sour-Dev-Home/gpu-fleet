@@ -63,5 +63,20 @@
     return { label: base, readOnly: false, last, kept: null };
   }
 
-  root.BiblePlan = { GRID, MAX_CLIP, NO_END, LINE_LEAD, speakerFrames, tickedScenes, splitProblem, mergeChoices, clipOf, clipUrl, labelChoice };
+  // A speaker-first draft's candidate shots (e.cands, from bible.candidate_frames) against what is picked (e.picked:
+  // [scene, shot] pairs). A picked candidate offers "remove", a greyed one "add"; `on` is what a click posts.
+  // A candidate whose shot is unknown (src null) stays listed, without a frame. Older drafts have no cands.
+  function candidateChoices(e) {
+    const picked = new Set((e.picked || []).map(p => `${p[0]}:${p[1]}`));
+    return (e.cands || []).map(c => {
+      const is = picked.has(`${c.scene}:${c.shot}`);
+      return { scene: c.scene, shot: c.shot, line: c.line, t: c.t, src: c.src, picked: is, label: is ? "remove" : "add", on: !is };
+    });
+  }
+
+  // "Who is this" is set by the script, not by hand, on a speaker-first draft only.
+  const speakerLock = method =>
+    method === "speaker-first" ? { disabled: true, note: "set from the script" } : { disabled: false, note: "" };
+
+  root.BiblePlan = { GRID, MAX_CLIP, NO_END, LINE_LEAD, speakerFrames, tickedScenes, splitProblem, mergeChoices, clipOf, clipUrl, labelChoice, candidateChoices, speakerLock };
 })(globalThis);

@@ -1182,6 +1182,12 @@ select {
   outline: 2px dashed var(--accent);
   outline-offset: 2px;
 }
+.bible .cands figure {
+  margin: 0;
+}
+.bible .cands figure.cand:not(.picked) img {
+  opacity: 0.45;
+}
 .bible .frames {
   display: flex;
   flex-wrap: wrap;

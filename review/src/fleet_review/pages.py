@@ -577,6 +577,7 @@ def bible_page(
     has_lines: bool = True,
     labels: dict[str, dict] | None = None,
     shown: dict[str, str] | None = None,
+    cands: dict[str, list[dict]] | None = None,
 ) -> str:
     """Task 13g: an entity card answers "are these the same person?" (a frame for every shot the model placed it in,
     by scene); the speakers section answers "who is this?" (frames at the start of each speaker's lines, where an
@@ -600,7 +601,9 @@ def bible_page(
         first = next((f["src"] for g in groups for f in g["frames"] if f["src"]), None)
         # draft: the model's label, so a speaker's role fills only a label nobody typed (bible-plan.labelChoice)
         meta.append({"id": e["id"], "kind": e["kind"], "label": e["label"], "thumb": first,
-                     "draft": drafted.get(e["id"])})  # fmt: skip
+                     "draft": drafted.get(e["id"]),
+                     "cands": (cands or {}).get(e["id"], []),
+                     "picked": [[a["scene"], n] for a in e["appearances"] for n in a["shots"]]})  # fmt: skip
         opts = "".join(
             f"<option value='{esc(s)}'{' selected' if s == e['speaker'] else ''}>{esc(shown[s])}</option>"
             for s in speakers
@@ -626,8 +629,9 @@ def bible_page(
             "<div class=fields>"
             f"<label>Label<input class=label maxlength=40 value='{esc(e['label'])}'></label>"
             f"<label>Full<textarea class=full maxlength=200 rows=2>{esc(e['full'])}</textarea></label>"
-            f"<label>Who is this (name in the script)<select class=speaker><option value=''>(none)</option>{opts}</select></label>"
-            "</div><div class=compare><div class=strip>"
+            f"<label>Who is this (name in the script)<select class=speaker><option value=''>(none)</option>{opts}</select>"
+            "<span class='dim speaker-note'></span></label>"
+            "</div><div class=cands></div><div class=compare><div class=strip>"
             f"{strip}</div><aside class=speaker-frames aria-live=polite></aside></div>"
             "<footer><button type=button class=save>Save</button> "
             "<button type=button class=split>Split ticked scenes</button> "
@@ -666,7 +670,7 @@ def bible_page(
         "chapter (not per shot): from the moment the game shows that name, descriptions use the name instead "
         "of the label. Leave it at (none) unless you are sure: a wrong link puts the wrong name on someone. "
         f"Each card has its own Save; Confirm at the end.{last}</p>{skipped}"
-        f"<div class=bible data-chapter='{esc(chapter)}' data-entities='{esc(json.dumps(meta))}' "
+        f"<div class=bible data-chapter='{esc(chapter)}' data-method='{esc(st.draft.get('method') or '')}' data-entities='{esc(json.dumps(meta))}' "
         f"data-speakers='{esc(json.dumps(cards))}' data-labels='{esc(json.dumps(labels or {}))}'>"
         "<h2>Entities</h2><p class=dim>Are these the same person? Each card shows every shot the model placed the "
         "entity in, by scene. Tick <i>not this one</i> on the scenes that are someone else, then split them off; "

@@ -264,7 +264,8 @@ def build_scene(ch: Chapter, data: Path, scene: str, cfg: dict, cps: float) -> S
 
     def refer_as(eid: str) -> dict:
         names = {n.casefold() for n in shown[eid]}
-        return {b["id"]: b["speaker"] if b["speaker"] and b["speaker"].casefold() in names else b["label"]
+        return {b["id"]: next((s for s in [b["speaker"], *b.get("also_speakers", [])]
+                               if s and s.casefold() in names), b["label"])
                 for b in here}  # fmt: skip
 
     model_entries = []

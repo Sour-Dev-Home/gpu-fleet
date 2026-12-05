@@ -506,3 +506,84 @@ def test_the_page_embeds_each_speakers_label_rule_and_each_draft_label(make_clie
 def test_no_draft_is_a_404_page_and_route(client, data):
     assert client.get("/chapter/ch1/bible").status_code == 404
     assert client.post("/api/chapter/ch1/bible", json={"action": "confirm"}).status_code == 404
+
+
+SF = [{"id": "char-01", "kind": "character", "label": "a", "full": "f", "speaker": "Ilse",
+       "first": {"scene": "ch1-s002", "shot": 2}, "appearances": [{"scene": "ch1-s002", "shots": [2]}],
+       "candidates": [{"scene": "ch1-s002", "shot": 2, "line": "e:1"}, {"scene": "ch1-s003", "shot": 5, "line": "e:2"}],
+       "seen": True},
+      {"id": "char-02", "kind": "character", "label": "b", "full": "f", "speaker": "Bram",
+       "first": {"scene": "ch1-s003", "shot": 1}, "appearances": [{"scene": "ch1-s003", "shots": [1]}],
+       "candidates": [], "seen": True}]  # fmt: skip
+CFG3 = {"bible_label_cap": 40, "bible_full_cap": 200, "script_run_words": 6}
+
+
+def test_set_shot_adds_and_removes_and_keeps_scene_order():
+    on = bible.set_shot(SF, "char-01", "ch1-s003", 5, True, ORDER)[0]
+    assert on["appearances"] == [
+        {"scene": "ch1-s002", "shots": [2]},
+        {"scene": "ch1-s003", "shots": [5]},
+    ]
+    assert on["seen"]
+    off = bible.set_shot(SF, "char-01", "ch1-s002", 2, False, ORDER)[0]
+    assert off["appearances"] == [] and off["seen"] is False
+    assert off["first"] == {"scene": "ch1-s002", "shot": 2}
+
+
+def test_merging_two_speakers_keeps_both_links():
+    (m,) = bible.merge(SF, "char-01", "char-02", ORDER)
+    assert m["speaker"] == "Ilse" and m["also_speakers"] == ["Bram"]
+
+
+def test_one_speaker_in_two_entities_is_still_refused_counting_also_speakers():
+    two = [{**SF[0], "also_speakers": ["Bram"]}, SF[1]]
+    names = [
+        {"speaker": "Ilse", "box": "?", "forms": []},
+        {"speaker": "Bram", "box": "?", "forms": []},
+    ]
+    assert any("same name" in m for m in bible.problems(two, names, [], [], CFG3))
+
+
+def test_candidate_frames_carry_a_frame_when_the_shot_is_known_and_none_otherwise():
+    shots = {"ch1-s002": [{"shot": 2, "start": 3.5}]}
+    got = bible.candidate_frames(SF, shots)
+    assert got["char-01"] == [
+        {"scene": "ch1-s002", "shot": 2, "line": "e:1", "t": 3.5, "src": "/media/ch1-s002/frame?t=3.500"},
+        {"scene": "ch1-s003", "shot": 5, "line": "e:2", "t": None, "src": None},
+    ]  # fmt: skip
+    assert got["char-02"] == []
+
+
+def _sf_draft(folder):
+    draft(
+        folder, [{**SF[0], "speaker": "Tam"}, {**SF[1], "speaker": "Wren"}]
+    )  # the room's names.json
+    p = folder / bible.DRAFT
+    doc = json.loads(p.read_text(encoding="utf-8"))
+    doc["method"] = "speaker-first"
+    p.write_text(json.dumps(doc), encoding="utf-8")
+
+
+def test_a_speaker_first_draft_refuses_a_changed_speaker_link_but_takes_a_shot(
+    make_client,  # noqa: F811
+    room,  # noqa: F811
+):
+    _sf_draft(room / "ch1")
+    c = make_client()
+    url = "/api/chapter/ch1/bible"
+    base = {"action": "edit", "id": "char-01", "label": "a", "full": "f"}
+    r = c.post(url, json={**base, "speaker": "Wren"})
+    assert r.status_code == 400 and "set from the script" in r.text
+    assert c.post(url, json={**base, "speaker": "Tam"}).status_code == 200
+    r = c.post(
+        url, json={"action": "shot", "id": "char-01", "scene": "ch1-s003", "shot": 5, "on": True}
+    )
+    assert r.status_code == 200, r.text
+    page = c.get("/chapter/ch1/bible").text
+    assert "data-method='speaker-first'" in page and "Who is this" in page
+
+
+def test_an_old_draft_keeps_an_editable_speaker_select(make_client, room):  # noqa: F811
+    draft(room / "ch1")
+    page = make_client().get("/chapter/ch1/bible").text
+    assert "set from the script" not in page

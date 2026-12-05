@@ -120,8 +120,37 @@
     return r;
   }
 
+  // ---- speaker-first drafts: candidate shots greyed with "add", picked ones with "remove" ----
+  const lock = P.speakerLock(root.dataset.method);
+  function showCandidates(card) {
+    const e = entities.find(x => x.id === card.dataset.id), panel = card.querySelector("div.cands");
+    const list = e ? P.candidateChoices(e) : [];
+    panel.replaceChildren();
+    if (!list.length) return;
+    panel.append(el("p", "dim", "Shots at this speaker's lines: add the ones that show them."));
+    const frames = el("div", "frames");
+    for (const c of list) {
+      const fig = el("figure", c.picked ? "cand picked" : "cand");
+      if (c.src) {
+        const img = el("img");
+        Object.assign(img, { loading: "lazy", src: c.src, alt: `${c.scene} shot ${c.shot}`, width: 160, height: 90 });
+        fig.append(img);
+      }
+      const b = el("button", "cand-toggle", c.label);
+      b.type = "button";
+      Object.assign(b.dataset, { scene: c.scene, shot: String(c.shot), on: String(c.on) });
+      fig.append(el("figcaption", null, `${c.scene} shot ${c.shot}`), b);
+      frames.append(fig);
+    }
+    panel.append(frames);
+  }
+
   for (const card of root.querySelectorAll("article.entity")) {
     showSpeaker(card);
+    showCandidates(card);
+    const sp = card.querySelector("select.speaker");
+    sp.disabled = lock.disabled;
+    card.querySelector("span.speaker-note").textContent = lock.note;
     const sel0 = card.querySelector("select.speaker"), info0 = labels[sel0.value] || null;
     const label0 = card.querySelector("input.label").value;
     // on load only a lock applies; a label equal to the linked role's suggestion still counts as untouched
@@ -139,7 +168,10 @@
       if (e.target.closest("button.save"))
         send({ action: "edit", id, label: card.querySelector(".label").value, full: card.querySelector(".full").value,
                speaker: card.querySelector(".speaker").value || null });
-      else if (e.target.closest("button.split")) {
+      else if (e.target.closest("button.cand-toggle")) {
+        const d = e.target.closest("button.cand-toggle").dataset;
+        send({ action: "shot", id, scene: d.scene, shot: Number(d.shot), on: d.on === "true" });
+      } else if (e.target.closest("button.split")) {
         const groups = [...card.querySelectorAll("section.scene-group")]
           .map(g => ({ scene: g.dataset.scene, ticked: g.querySelector("input.not-this").checked }));
         const scenes = P.tickedScenes(groups), problem = P.splitProblem(scenes, groups.length);

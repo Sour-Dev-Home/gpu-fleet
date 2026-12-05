@@ -235,3 +235,14 @@ def test_an_unknown_scene_id_is_a_chapter_error(tmp_path):
     ch, _ = built(tmp_path)
     with pytest.raises(bundle.ChapterError, match="no scene ch1-s999"):
         bundle.build_scene(ch, tmp_path / "data", "ch1-s999", CFG, 15.0)
+
+
+def test_refer_as_uses_the_first_linked_name_the_game_has_shown(tmp_path):
+    make_chapter(tmp_path / "data", tmp_path / "table")
+    p = tmp_path / "data" / "ch1" / "bible.json"
+    doc = json.loads(p.read_text(encoding="utf-8"))
+    doc["entities"][0]["also_speakers"] = ["Bram"]  # Ilse is not shown at the first box, Bram is
+    write(p, doc)
+    ch = bundle.load_chapter(tmp_path / "data", "ch1", tmp_path / "table")
+    inp = bundle.build_scene(ch, tmp_path / "data", "ch1-s002", CFG, 15.0)
+    assert entry(inp, "box:demo_002:3")["refer_as"] == {"char-01": "Bram"}
