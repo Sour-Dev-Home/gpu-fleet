@@ -836,3 +836,12 @@ The rolling bible took tens of minutes and split or lumped people. Cost: $0, all
   shot and clicks Confirm; it fails on the old page (label lost, confirm sent) and passes now.
 - **Lesson:** a partial refresh must treat the page's unsaved state as data, not as a view to redraw. The earlier
   check tested that the page kept its scroll and focus, but not the reviewer's typing.
+
+## Review CI: one preview URL, two files (2026-12-05)
+review-js failed on every PR into feat/pass2-v2 with "?at=140 opens the video at 140 s: error 2". The media diagnostics
+added in #140 showed why: one preview URL answered 8,128,746 bytes, then 8,129,268. The first request was encoded
+from the source because the chapter proxy (ADR 0056) was still building in the background; a later range request
+came after the proxy was done and got a stream copy cut from it. The browser joined bytes from two cuts and the
+decoder failed (`FFmpegDemuxer: data source error`). Fast local runs finished the proxy first, so they never saw it.
+Fix: a window that has been encoded keeps that file (and its start time); the proxy serves only windows not cut yet.
+Lesson: a URL fetched in byte ranges must name immutable bytes. Changing what a URL serves needs a new URL.
