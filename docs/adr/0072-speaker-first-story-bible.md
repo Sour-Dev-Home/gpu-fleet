@@ -31,6 +31,17 @@ already says who speaks each line, and `lines.json` says when each line starts i
 - Silent characters get no consistent label across scenes.
 - `merge_answer`, `chunks` and the rolling loop are removed after the new step passes; prompt files stay as history.
 
+## Amendment (maintainer, 2026-12-04): who is already described
+The first ch1 run gave Gallica, the protagonist's constant companion, the protagonist's own shots with both models.
+The calls now run with the protagonist first, then the speakers with the fewest candidate shots, so companions go
+last. Each call is told the speakers already described and seen ("others") and rules them out (prompt `bible-sf2`;
+spec section 2). Ids and the document keep cast order. A candidate left out of an answer counts as not seen there.
+
+| Chosen | Rejected | What we give up | Revisit when |
+|---|---|---|---|
+| Fixed call order (protagonist, then fewest candidates) with earlier descriptions passed as "others" | Independent calls in cast order | A wrong early description is carried into every later call, which may then rule out the right person | A reviewed chapter shows a speaker wrongly ruled out because of an earlier speaker's description |
+| A left-out candidate counts as null | Repair until every candidate is answered | The model can skip shots silently; the page shows them greyed with "add" | Reviews keep adding shots the model skipped |
+
 ## Trade-offs
 
 | Chosen | Rejected | What we give up | Revisit when |

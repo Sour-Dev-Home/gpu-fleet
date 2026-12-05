@@ -55,6 +55,15 @@ label replaces only when the box is "???" or the speaker's own name. Role labels
 per-shot `people` and `setting` as it does today. ADR 0067 kept places never named; nothing downstream needs a place
 id (pass 2's `refer_as` keys on speakers). A non-speaking character who recurs across chapters is the revisit case.
 
+**Amendment (maintainer, 2026-12-04): call order and "others" (prompt `bible-sf2`).** The first ch1 run (`bible-sf1`)
+gave Gallica the protagonist in all 12 of her shots, with both models: she is always beside him, so "the person who
+repeats" in her shots was him. The calls now run in this order: the protagonist (a token speaker) first, then
+speakers by number of candidates, fewest first, so companions with many shots go last. Each call's input adds
+`"others"`: the `label` and `full` of every speaker already described and seen. The prompt rules those people out
+before picking the one who repeats, says the order of `people` means nothing (sf1 picked ref `:1` every time) and
+answers null when nobody is left. Entity ids and the document stay in cast order. A candidate the answer leaves out
+counts as null, and is no longer a problem. A 12-shot answer kept dropping its last three candidates on every repair.
+
 ## 3. Output
 
 The `bible-v1` document as today, plus `"method": "speaker-first"` and, per entity, `"candidates": [{scene, shot,

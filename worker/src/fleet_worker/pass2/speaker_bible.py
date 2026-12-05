@@ -38,8 +38,10 @@ def payload(
     box: str | None,
     sid: str,
     texts: dict[str, str],
+    others: list[dict] | None = None,
 ) -> tuple[dict, dict[str, tuple[str, int]], dict[str, str]]:
-    """The model's input for one speaker: candidates c1.. with their people refs c1:1.. (pass 1 order).
+    """The model's input for one speaker: candidates c1.. with their people refs c1:1.. (pass 1 order), and
+    `others`, the speakers already described ({label, full}), whom the model rules out.
     Returns (payload, candidate id -> (scene, shot), ref -> candidate id)."""
     cands, where, owner = [], {}, {}
     for i, c in enumerate(entry["candidates"], 1):
@@ -59,7 +61,12 @@ def payload(
         cands.append({"id": cid, "setting": shot.get("setting", ""), "line": _stand_in(texts.get(c["line"], "")),
                       "people": people})  # fmt: skip
     return (
-        {"speaker": sid, "box": _stand_in(box) if box else None, "candidates": cands},
+        {
+            "speaker": sid,
+            "box": _stand_in(box) if box else None,
+            "others": list(others or []),
+            "candidates": cands,
+        },
         where,
         owner,
     )
@@ -162,10 +169,18 @@ def run(
     entities: list[dict] = []
     skipped: list[dict] = []
     inputs = []
-    for n, entry in enumerate(entries, 1):
-        eid, sp = f"char-{n:02d}", names[entry["speaker"]]
+    # ADR 0072 amendment: the protagonist first, then the speakers with the fewest candidates (strangers, easy to
+    # tell apart); companions with many shots go last, with everyone already described ruled out. Ids stay in cast
+    # order, so the document reads in order of first line whatever the call order.
+    ids = {e["speaker"]: f"char-{n:02d}" for n, e in enumerate(entries, 1)}
+    rank = {e["speaker"]: n for n, e in enumerate(entries)}
+    order = sorted(entries, key=lambda e: (_token_label(names[e["speaker"]]) is None,
+                                           len(e["candidates"]), rank[e["speaker"]]))  # fmt: skip
+    for entry in order:
+        eid, sp = ids[entry["speaker"]], names[entry["speaker"]]
+        others = [{"label": e["label"], "full": e["full"]} for e in entities if e["seen"]]
         call, where, owner = payload(
-            entry, shots_by_scene, _visible_box(sp), sids[entry["speaker"]], texts
+            entry, shots_by_scene, _visible_box(sp), sids[entry["speaker"]], texts, others
         )
         inputs.append(call)
         skip = {"scene": entry["first"]["scene"], "entity": eid}
@@ -211,6 +226,8 @@ def run(
     if entries and not entities:
         raise BibleError([_p("$", "no-answer", "no speaker answered")]
                          + [{**p, "path": f"{x['entity']} {p['path']}"} for x in skipped for p in x.get("problems", [])])  # fmt: skip
+    entities.sort(key=lambda e: e["id"])
+    skipped.sort(key=lambda s: s["entity"])
     return {"schema": "bible-v1", "method": "speaker-first", "chapter": ch.chapter,
             "inputs_sha256": hashlib.sha256(canonical({"speakers": inputs})).hexdigest(),
             "model": model, "model_digest": digest, "reference": None, "entities": entities,

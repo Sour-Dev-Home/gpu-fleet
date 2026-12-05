@@ -18,7 +18,7 @@ CONFIG_KEYS = (
 # Model options per prompt version: num_ctx and use_mmap=false are the project rule (CLAUDE.md); seed and
 # temperature make a run repeatable; num_predict bounds a runaway answer. num_ctx is provisional until the spike
 # (Task 1) measures the largest bundle; ADR 0068 records the final values.
-BIBLE_VERSION = "bible-sf1"  # ADR 0072: one call per speaker
+BIBLE_VERSION = "bible-sf2"  # ADR 0072 amendment: protagonist first, others ruled out
 
 OPTIONS: dict[str, dict] = {
     "pass2-v2": {
@@ -56,6 +56,14 @@ OPTIONS: dict[str, dict] = {
     # One speaker per call: <=12 candidate shots. ch1's crowded scenes made 12 shots ~7.6k prompt tokens (Gallica),
     # so 16k leaves room for the repair note; 14B at 16k fits the 16 GB card (the rolling bible ran at 24k).
     "bible-sf1": {
+        "temperature": 0,
+        "seed": 0,
+        "num_ctx": 16384,
+        "num_predict": 1024,
+        "use_mmap": False,
+    },
+    # sf1 plus "others" (a few short descriptions): the same budget.
+    "bible-sf2": {
         "temperature": 0,
         "seed": 0,
         "num_ctx": 16384,

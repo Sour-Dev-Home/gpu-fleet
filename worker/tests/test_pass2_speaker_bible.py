@@ -22,6 +22,44 @@ def run(tmp_path, ask, ch=None):
     return speaker_bible.run(ch, tmp_path / "data", ask, "m:1", "d" * 64, config.defaults())
 
 
+def test_the_protagonist_is_described_first_and_later_calls_see_who_is_already_described(tmp_path):
+    # ch1: Gallica is always beside the protagonist, so "the person who repeats" in her shots was him (ADR 0072
+    # amendment): the protagonist goes first and every later call is told who the other speakers look like
+    ch = _ch(tmp_path)
+    ch.names[1]["box"] = "<HERO_NAME>"  # Bram, the second speaker in cast order
+    seen = []
+    doc = run(tmp_path, lambda p, n: seen.append(p) or _good(p, n), ch)
+    assert [p["speaker"] for p in seen] == ["spk-02", "spk-01"]
+    assert seen[0]["others"] == []
+    assert seen[1]["others"] == [{"label": "the protagonist", "full": "A courier in a red scarf."}]
+    assert [e["id"] for e in doc["entities"]] == [
+        "char-01",
+        "char-02",
+    ]  # the document keeps cast order
+
+
+def test_speakers_with_fewer_candidates_go_first_and_unseen_ones_are_not_offered_as_others(
+    tmp_path,
+):
+    ch = _ch(tmp_path)
+    ch.lines.append(
+        {**ch.lines[0], "order": 5, "t": 106.6, "end": 107.0}
+    )  # Ilse gets a second shot (4)
+    ch.rows.append({**ch.rows[0], "order": 5})
+    seen = []
+
+    def ask(p, n):
+        seen.append(p)
+        return {
+            **_good(p, n),
+            "picks": [{"candidate": c["id"], "ref": None} for c in p["candidates"]],
+        }
+
+    run(tmp_path, ask, ch)
+    assert [p["speaker"] for p in seen] == ["spk-02", "spk-01"]  # Bram has 1 candidate, Ilse 2
+    assert seen[1]["others"] == []  # Bram was seen nowhere: his description names nobody on screen
+
+
 def test_one_entity_per_speaker_with_picked_shots_and_the_bible_v1_shape(tmp_path):
     doc = run(tmp_path, _good)
     assert doc["method"] == "speaker-first" and doc["schema"] == "bible-v1" and doc["skipped"] == []
