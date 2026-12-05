@@ -262,12 +262,22 @@ def test_a_speaker_first_draft_names_skipped_speakers_and_their_blank_cards_bloc
     client, data
 ):
     # the speaker-first worker skips a speaker, not a scene, and leaves a blank card for the reviewer to write
-    blank = {**ENTS[0], "label": "", "full": "", "appearances": [], "seen": False}
+    blank = {
+        **ENTS[0],
+        "label": "",
+        "full": "",
+        "appearances": [],
+        "seen": False,
+        "speaker": "Wren",
+    }
     draft(data / "ch1", entities=[blank, *ENTS[1:]], skipped=[{"scene": "ch1-s001", "entity": blank["id"],
           "reason": "invalid"}], method="speaker-first")  # fmt: skip
     page = client.get("/chapter/ch1/bible").text
-    assert f"1 speaker(s) were not described by the model: {blank['id']} (invalid)" in page
+    # the reviewer reads speakers by name on this local page (ids alone said nothing)
+    assert f"1 speaker(s) were not described by the model: Wren ({blank['id']}, invalid)" in page
     assert "scene(s) were not read" not in page and "ack-skipped" not in page
+    # the intro explains the speaker-first review, not the hand-linking of names
+    assert "Leave it at (none)" not in page and "Each card is one speaker from the script" in page
     url = "/api/chapter/ch1/bible"
     r = client.post(url, json={"action": "confirm"})
     assert (

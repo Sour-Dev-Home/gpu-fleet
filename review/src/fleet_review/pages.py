@@ -652,9 +652,14 @@ def bible_page(
     else:
         spk = "".join(_speaker_card(c) for c in cards)
     skipped = ""
-    if st.skipped and st.draft.get("method") == "speaker-first":
+    speaker_first = st.draft.get("method") == "speaker-first"
+    if st.skipped and speaker_first:
         # a skipped speaker has a blank card; its empty texts block confirm, so no acknowledgement is needed
-        items = ", ".join(f"{esc(s.get('entity', '?'))} ({esc(s['reason'])})" for s in st.skipped)
+        who = {e["id"]: e.get("speaker") for e in st.draft.get("entities", [])}
+        items = ", ".join(
+            f"{esc(who.get(s.get('entity')) or '?')} ({esc(s.get('entity', '?'))}, {esc(s['reason'])})"
+            for s in st.skipped
+        )
         skipped = (
             f"<div class='note stale' role=alert><p>{len(st.skipped)} speaker(s) were not described by the model: "
             f"{items}. Their cards are blank: write a label and a description, and add their shots.</p></div>"
@@ -671,17 +676,35 @@ def bible_page(
         if st.pending
         else ""
     )
+    if speaker_first:
+        intro = (
+            "Each card is one speaker from the script, already linked to their name. For each one, check the "
+            "shots: <b>add</b> the ones that show this speaker and <b>remove</b> the ones that don't (click a frame "
+            "to see it large). Then fix the label (a few words, such as <i>the hooded woman</i>) and the "
+            "description if they are wrong. Neither may use a name: pass 2 switches to the name once the game "
+            "shows it. Save each card, then Confirm at the end."
+        )
+        how = (
+            "If one card mixes two people, tick <i>not this one</i> on the scenes that are someone else and split "
+            "them off. Merge two cards only when two script names are the same person."
+        )
+    else:
+        intro = (
+            "Labels and descriptions never name anyone. <i>Who is this</i> links a person to a character name in "
+            "the script, once for the whole chapter (not per shot): from the moment the game shows that name, "
+            "descriptions use the name instead of the label. Leave it at (none) unless you are sure: a wrong link "
+            "puts the wrong name on someone. Each card has its own Save; Confirm at the end."
+        )
+        how = (
+            "Are these the same person? Each card shows every shot the model placed the entity in, by scene. Tick "
+            "<i>not this one</i> on the scenes that are someone else, then split them off; the name you pick in "
+            "<i>Who is this</i> shows that character's frames beside the strip."
+        )
     body = (
-        f"<h1>{esc(chapter)}: story bible</h1><p>Status: <b>{status}</b>. Labels and descriptions never "
-        "name anyone. <i>Who is this</i> links a person to a character name in the script, once for the whole "
-        "chapter (not per shot): from the moment the game shows that name, descriptions use the name instead "
-        "of the label. Leave it at (none) unless you are sure: a wrong link puts the wrong name on someone. "
-        f"Each card has its own Save; Confirm at the end.{last}</p>{skipped}"
+        f"<h1>{esc(chapter)}: story bible</h1><p>Status: <b>{status}</b>. {intro}{last}</p>{skipped}"
         f"<div class=bible data-chapter='{esc(chapter)}' data-method='{esc(st.draft.get('method') or '')}' data-entities='{esc(json.dumps(meta))}' "
         f"data-speakers='{esc(json.dumps(cards))}' data-labels='{esc(json.dumps(labels or {}))}'>"
-        "<h2>Entities</h2><p class=dim>Are these the same person? Each card shows every shot the model placed the "
-        "entity in, by scene. Tick <i>not this one</i> on the scenes that are someone else, then split them off; "
-        "the name you pick in <i>Who is this</i> shows that character's frames beside the strip.</p>"
+        f"<h2>{'Speakers' if speaker_first else 'Entities'}</h2><p class=dim>{how}</p>"
         f"{''.join(cards_out)}"
         "<h2 id=speakers>Characters in the script</h2><p class=dim>Each card is one name from the script, with "
         "frames at the start of that character's lines: an in-engine scene shows the dialogue box with the name "
