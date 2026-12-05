@@ -98,6 +98,17 @@ def test_demo_rebuild_starts_from_a_fresh_log_and_reuses_the_video(tmp_path, fak
     store.close()
 
 
+def test_demo_rebuild_drops_the_last_runs_place_me_files(tmp_path, fake_ffmpeg):
+    # the clicks' mirror and the --placed answers are the last run's state too, like the log (ADR 0080)
+    data = tmp_path / "demo"
+    build(data, run=fake_ffmpeg)
+    for name in ("bible.places.json", "bible.placed.json"):
+        (data / "d1" / name).write_text("{}", encoding="utf-8")
+    build(data, run=fake_ffmpeg)
+    assert not (data / "d1" / "bible.places.json").exists()
+    assert not (data / "d1" / "bible.placed.json").exists()
+
+
 def test_demo_has_a_chapter_run_with_invented_text_kept_out_of_the_payload(tmp_path, fake_ffmpeg):
     from conftest import BASE, PORT, TOKEN
     from fastapi.testclient import TestClient

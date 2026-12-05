@@ -528,6 +528,11 @@ def build(data: Path, run: Callable[[list[str]], None] | None = None) -> Path:
             "speech-rate.json",
         ):  # a demo starts from the provisional numbers
             (data / "review" / tuned).unlink(missing_ok=True)
+        for state in (
+            "bible.places.json",
+            "bible.placed.json",
+        ):  # the last run's clicks and answers (ADR 0080)
+            (data / "d1" / state).unlink(missing_ok=True)
     except PermissionError as e:
         raise DemoError(f"{db} is in use; stop the running demo first") from e
     store = Store(db)

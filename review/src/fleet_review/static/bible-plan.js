@@ -105,6 +105,9 @@
   // as the normal edit. A card with typed or applied text is an ordinary card (the server drops needs_place).
   const placedOffer = e => e.needs_place && e.placed && String(e.placed.label || "").trim() && String(e.placed.full || "").trim()
     ? { label: e.placed.label, full: e.placed.full } : null;
+  // What that description puts into the card's boxes on load: only the empty ones, never over text already there
+  const placedFill = (offer, now) => !offer ? {} : Object.fromEntries(
+    ["label", "full"].filter(k => !String(now[k] || "").trim()).map(k => [k, offer[k]]));
 
-  root.BiblePlan = { placeFromClick, placeNote, markerAt, placedOffer, GRID, MAX_CLIP, NO_END, LINE_LEAD, speakerFrames, tickedScenes, splitProblem, mergeChoices, clipOf, clipUrl, labelChoice, candidateChoices, speakerLock, unsavedFields, reloadProblem };
+  root.BiblePlan = { placeFromClick, placeNote, markerAt, placedOffer, placedFill, GRID, MAX_CLIP, NO_END, LINE_LEAD, speakerFrames, tickedScenes, splitProblem, mergeChoices, clipOf, clipUrl, labelChoice, candidateChoices, speakerLock, unsavedFields, reloadProblem };
 })(globalThis);

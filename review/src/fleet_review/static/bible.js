@@ -212,17 +212,18 @@
     panel.append(frames);
   }
 
-  // ADR 0080: the description fleet-pass2 bible --placed wrote for this card, applied with the normal edit action
-  function showPlacedOffer(card) {
+  // ADR 0080: the description fleet-pass2 bible --placed wrote for this card goes into its empty boxes, unsaved:
+  // the reviewer reads it where it will live and keeps it with the ordinary Save
+  function fillPlaced(card) {
     const e = entities.find(x => x.id === card.dataset.id), panel = card.querySelector("div.place-offer");
-    const got = e ? P.placedOffer(e) : null;
+    const got = e ? P.placedOffer(e) : null, fill = P.placedFill(got, valuesOf(card));
     panel.replaceChildren();
     panel.hidden = !got;
     if (!got) return;
-    panel.append(el("p", "dim", `Written from your click (${e.placed.scene} shot ${e.placed.shot}): ${got.label}. ${got.full}`));
-    const b = el("button", "use-placed", "Use this description");
-    b.type = "button";
-    panel.append(b);
+    if (fill.label != null) card.querySelector("input.label").value = fill.label;
+    if (fill.full != null) card.querySelector(".full").value = fill.full;
+    panel.append(el("p", "dim", `Filled in from your click (${e.placed.scene} shot ${e.placed.shot}), not saved yet: ` +
+                                 "check it, change it if needed, then Save."));
   }
 
   for (const card of root.querySelectorAll("article.entity")) wire(card);
@@ -230,7 +231,6 @@
   function wire(card) {
     showSpeaker(card);
     showCandidates(card);
-    showPlacedOffer(card);
     const sp = card.querySelector("select.speaker");
     const lock = P.speakerLock(root.dataset.method, (entities.find(x => x.id === card.dataset.id) || {}).speaker);
     sp.disabled = lock.disabled;
@@ -241,6 +241,7 @@
     let st = { last: info0 && info0.suggest === label0 ? label0 : null, kept: null };
     if (info0 && info0.locked) st = applyLabel(card, st);
     card._saved = valuesOf(card); // what the server rendered (after a lock's label): the base for "unsaved"
+    fillPlaced(card); // after the snapshot, so a filled-in description counts as unsaved until Save
     card.querySelector("select.speaker").addEventListener("change", () => {
       showSpeaker(card);
       st = applyLabel(card, st);
@@ -256,10 +257,6 @@
       else if (e.target.closest("img.place-target")) {
         const img = e.target.closest("img.place-target"), at = P.placeFromClick(img.getBoundingClientRect(), e.clientX, e.clientY);
         if (at) send({ action: "place", id, scene: img.dataset.scene, shot: Number(img.dataset.shot), ...at }, id, "img.place-target");
-      } else if (e.target.closest("button.use-placed")) {
-        const got = P.placedOffer(entities.find(x => x.id === id) || {});
-        if (got) send({ action: "edit", id, label: got.label, full: got.full, speaker: card.querySelector(".speaker").value || null },
-                      id, "button.save", "Description applied");
       } else if (e.target.closest("button.cand-toggle")) {
         const d = e.target.closest("button.cand-toggle").dataset;
         send({ action: "shot", id, scene: d.scene, shot: Number(d.shot), on: d.on === "true" }, id,

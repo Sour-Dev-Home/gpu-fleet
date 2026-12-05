@@ -691,6 +691,14 @@ test("bible: a placed description is offered only on a card that still needs pla
   assert.equal(BP.placedOffer({ needs_place: true, placed: { ...placed, full: " " } }), null);
 });
 
+test("bible: a placed description fills only the empty boxes, so nothing the card already says is overwritten", () => {
+  const offer = { label: "the tall guard", full: "A tall guard in grey mail." };
+  assert.deepStrictEqual(plain(BP.placedFill(offer, { label: "", full: "  " })), offer);
+  assert.deepStrictEqual(plain(BP.placedFill(offer, { label: "the protagonist", full: "" })), { full: offer.full });
+  assert.deepStrictEqual(plain(BP.placedFill(offer, { label: "x", full: "y" })), {});
+  assert.deepStrictEqual(plain(BP.placedFill(null, { label: "", full: "" })), {});
+});
+
 test("every static script of the bible page parses", () => {
   for (const f of ["bible.js", "bible-plan.js"])
     assert.doesNotThrow(() => new vm.Script(readFileSync(join(STATIC, f), "utf8"), { filename: f }), f);

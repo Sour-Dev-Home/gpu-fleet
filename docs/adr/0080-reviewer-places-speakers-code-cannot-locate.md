@@ -62,8 +62,11 @@ its card as an ordinary `edit` correction. The draft's bytes never change. Click
   page's card). Every write of the bible (an edit, a revert of a click or of an edit) rewrites the mirror, so a card an
   `edit` filled costs no second model call. A click made on another draft is never listed. The click row and its mirror
   are written under one lock, so two clicks at once both reach the file.
-- **Apply**: `bible.placed.json` made on the page's draft puts "Use this description" on the card (a normal `edit`);
-  one made on another draft is ignored with a note on the page.
+- **Apply**: `bible.placed.json` made on the page's draft fills the card's empty label and description boxes, unsaved;
+  the reviewer keeps it with the ordinary Save (a normal `edit`), and the page's unsaved-changes guard holds Confirm
+  until then. Text already in a box is never replaced. One made on another draft is ignored with a note on the page.
+  (First built as a "Use this description" button beside the boxes; the maintainer looked in the boxes and missed it,
+  2026-12-05.)
 
 The two files:
 - `bible.places.json`: `{schema: "bible-places-v1", chapter, draft_sha256, places: {id: {scene, shot, x, y}}}`,
