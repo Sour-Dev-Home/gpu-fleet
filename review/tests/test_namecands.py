@@ -1,0 +1,166 @@
+"""Candidate moments for the names page (ADR 0070, spec 4 and 12). Invented names and lines."""
+
+import json
+
+import pytest
+from conftest import SCENES, write_borders
+from fleet_review import namecands, names
+from fleet_review.sources import load_scenes
+from fleet_review.store import Store
+
+# ch1 is captured, and its borders put e01_008_001 BEFORE e01_007_001: game order follows the scenes, not the ids
+CH1 = [
+    {**SCENES[0]},
+    {**SCENES[2], "start": 10.0, "end": 30.0},
+    {**SCENES[1], "start": 30.0, "end": 50.0},
+]
+LINES = [
+    {"scene": "ch1-s003", "event": "e01_008_001", "order": 1, "t": 12.0, "end": 14.0, "score": 0.9},
+    {"scene": "ch1-s002", "event": "e01_007_001", "order": 1, "t": 32.0, "end": 34.0, "score": 0.9},
+]
+ROWS = [
+    {
+        "scene": "e01_007_001",
+        "order": 1,
+        "text": "Wren, don't argue with him.",
+        "speakerName": "Pell",
+    },
+    {"scene": "e01_008_001", "order": 0, "text": "The bridge is out.", "speakerName": "Pell"},
+    {"scene": "e01_008_001", "order": 1, "text": "Nobody sent me.", "speakerName": "Wren"},
+    {"scene": "e02_003", "order": 34, "text": "Halloway. Wren Halloway.", "speakerName": "Pell"},
+    {"scene": "e02_001", "order": 2, "text": "Wrenfield is a town.", "speakerName": "Pell"},
+    {"scene": "e02_001", "order": 1, "text": "Ask the ferryman.", "speakerName": "Ferryman"},
+    {"scene": "e02_002", "order": 1, "text": "The lamp is Wren's.", "speakerName": "Ferryman"},
+]
+WREN = {"speaker": "Wren", "box": "the stranger", "forms": ["Halloway"], "kind": "name", "known_from": "unset",
+        "decided_by": "maintainer"}  # fmt: skip
+
+
+@pytest.fixture
+def lines(tmp_path):
+    write_borders(tmp_path, CH1)
+    (tmp_path / "ch1" / "lines.json").write_text(
+        json.dumps({"chapter": "ch1", "lines": LINES}), "utf-8"
+    )
+    scenes = load_scenes(tmp_path)
+    captured = {s.event: s.chapter for s in scenes}
+    return namecands.game_lines(ROWS, names.chapter_scenes(tmp_path, scenes), captured)
+
+
+def test_game_order_follows_captured_scenes_then_event_ids_and_marks_uncaptured_approximate(lines):
+    got = [(x.event, x.order, x.approximate) for x in lines]
+    assert got == [
+        ("e01_008_001", 0, False), ("e01_008_001", 1, False), ("e01_007_001", 1, False),
+        ("e02_001", 1, True), ("e02_001", 2, True), ("e02_002", 1, True), ("e02_003", 34, True),
+    ]  # fmt: skip
+    assert lines[1].scene == "ch1-s003" and lines[1].t == 12.0 and lines[3].scene is None
+
+
+def test_said_matches_whole_words_and_forms_case_insensitively_in_game_order(lines):
+    c = namecands.candidates(WREN, lines)
+    said = [(x["event"], x["order"]) for x in c["said"]]
+    assert said == [
+        ("e01_007_001", 1),
+        ("e02_002", 1),
+        ("e02_003", 34),
+    ]  # not "Wrenfield"; "Wren's" counts
+    assert c["said"][2]["hits"] == ["Wren", "Halloway"]
+    assert c["first"][0]["order"] == 1 and c["first"][0]["event"] == "e01_008_001"
+
+
+@pytest.mark.parametrize("apostrophe", ["'", "’"])
+def test_a_possessive_matches_the_name_with_straight_and_curly_apostrophes(apostrophe):
+    ln = namecands.Line(
+        (), None, "e9", 1, "Pell", f"That is Wren{apostrophe}s coat.", None, None, None, True
+    )
+    assert [x["order"] for x in namecands.candidates(WREN, [ln])["said"]] == [1]
+
+
+def test_a_role_is_freed_only_by_its_exact_speaker_with_no_casefold():
+    ln = namecands.Line((), None, "e9", 1, "Pell", "Tell the Ferryman.", None, None, None, True)
+    low = namecands.Line((), None, "e9", 2, "Pell", "Ask Then ferryman.", None, None, None, True)
+    ferry = {**WREN, "speaker": "Ferryman", "box": "Ferryman", "forms": []}
+    assert not namecands.propose_role(ferry, [ln])  # mid-sentence, exact case: said as a name
+    assert namecands.propose_role(ferry, [low])  # lower case "ferryman" does not free the role
+
+
+def test_a_candidate_carries_up_to_two_earlier_lines_of_its_own_event(lines):
+    town = {**WREN, "speaker": "Wrenfield", "forms": []}
+    said = namecands.candidates(town, lines)["said"]
+    assert said[0]["context"] == [
+        {"speaker": "Ferryman", "text": "Ask the ferryman."}
+    ]  # same event, one before
+    first = namecands.candidates({**WREN, "speaker": "Ferryman", "forms": []}, lines)["first"][0]
+    assert (
+        first["event"] == "e02_001" and first["context"] == []
+    )  # the event's first line: nothing before it
+    wren = namecands.candidates({**WREN, "forms": []}, lines)["said"]
+    assert wren[0]["context"] == []  # the line before is another event's: not context
+    assert wren[2]["approximate"] is True and wren[2]["scene"] is None
+
+
+def test_up_to_per_said_candidates_then_a_count_of_the_rest(lines):
+    c = namecands.candidates(WREN, lines, per=2)
+    assert len(c["said"]) == 2 and c["said_more"] == 1
+    assert [x["index"] for x in c["said"]] == [0, 1]
+
+
+def test_the_default_pick_is_the_first_said_else_the_first_line(lines):
+    assert namecands.default_pick(namecands.candidates(WREN, lines))["kind"] == "said"
+    quiet = {
+        **WREN,
+        "speaker": "Pell",
+        "forms": [],
+    }  # nobody says "Pell" (a case-insensitive "ferryman" is said)
+    assert namecands.default_pick(namecands.candidates(quiet, lines))["kind"] == "first"
+    assert namecands.default_pick({"said": [], "said_more": 0, "first": []}) is None
+
+
+def test_a_role_is_proposed_when_the_box_is_the_speaker_and_nobody_says_it_as_a_name(lines):
+    ferry = {**WREN, "speaker": "Ferryman", "box": "Ferryman", "forms": []}
+    assert namecands.propose_role(ferry, lines)  # "Ask the ferryman." is not a name
+    pell = {**WREN, "speaker": "Pell", "box": "Pell", "forms": []}
+    assert namecands.propose_role(pell, lines)  # nobody says "Pell"
+    assert not namecands.propose_role(
+        {**WREN, "box": "Wren"}, lines
+    )  # "The lamp is Wren's.": said as a name
+    assert not namecands.propose_role(
+        ferry | {"box": "the boatman"}, lines
+    )  # box is not the speaker
+    assert not namecands.propose_role(
+        ferry | {"decided_by": "maintainer", "known_from": None}, lines
+    )
+
+
+def test_shared_forms_list_every_form_on_two_speakers():
+    ada = {**WREN, "speaker": "Ada", "forms": ["halloway"]}
+    assert namecands.shared_forms([WREN, ada]) == {"halloway": ["Ada", "Wren"]}
+
+
+def test_with_table_speakers_adds_an_undecided_row_per_new_speaker_in_game_order(lines):
+    got = namecands.with_table_speakers({"speakers": [WREN], "shared_forms": []}, lines)
+    assert [r["speaker"] for r in got] == ["Wren", "Pell", "Ferryman"]
+    assert got[1] == {"speaker": "Pell", "box": "Pell", "forms": [], "kind": "name", "known_from": "unset",
+                      "decided_by": "maintainer"}  # fmt: skip
+
+
+def test_check_lists_migrated_rows_and_approximate_picks_whose_moment_moved(lines):
+    c = namecands.candidates(WREN, lines)
+    assert namecands.check_reason({**WREN, "decided_by": "migrated"}, None, c) is not None
+    same = {"kind": "said", "index": 0, "event": "e01_007_001", "order": 1, "approximate": True}
+    assert namecands.check_reason(WREN, same, c) is None  # captured since, and the same moment
+    moved = {**same, "event": "e01_099", "order": 4}
+    assert "captured" in namecands.check_reason(WREN, moved, c)
+    still = {**same, "index": 2, "event": "e02_003", "order": 34}
+    assert namecands.check_reason(WREN, still, c) is None  # its chapter is still uncaptured
+
+
+def test_last_picks_follow_reverts(tmp_path):
+    store = Store(tmp_path / "c.db")
+    rec = {"speakers": [], "shared_forms": []}
+    pick = {"kind": "said", "index": 0, "event": "e01_007_001", "order": 1, "approximate": False}
+    a = store.add(names.SCOPE, names.TARGET, "set", {"record": rec, "change": {"action": "decide", "speaker": "Wren",
+                  "known_from": {"event": "e01_007_001", "order": 1}, "pick": pick}})  # fmt: skip
+    assert namecands.last_picks(store) == {"Wren": pick}
+    store.revert(a.id)
+    assert namecands.last_picks(store) == {}
