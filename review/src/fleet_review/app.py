@@ -18,6 +18,7 @@ from fastapi.responses import (
 
 from . import bible, choices, listen, pages, pass2review, pass2rules
 from .chapter import chapter_dirs, chapter_payload, line_detail, load_run
+from .chapter import scene_state as chapter_scene_state
 from .media import Media, snap
 from .security import inside, install_guard
 from .sources import SourceError, load_card_draft, load_scenes, validate_card
@@ -173,10 +174,21 @@ def create_app(
 
     @app.get("/chapter/{chapter}", response_class=HTMLResponse)
     def chapter_page(chapter: str):
-        scenes, _, _ = state()
+        scenes, views, ds = state()
         if chapter not in chapter_dirs(data, scenes):
             raise HTTPException(404, f"no chapter {chapter}")
-        return pages.chapter_page(chapter, table is not None)
+        # only ids, states and ends: no run files are read, so a bad heard.json cannot break this page
+        items = {i.scene: i for i in build_queue(scenes, store, ds) if i.panel == "borders"}
+        listed = [
+            {
+                "scene": v.borders.scene,
+                "state": chapter_scene_state(v, items)[0],
+                "end": v.end.value,
+            }
+            for v in views.values()
+            if v.borders.chapter == chapter
+        ]
+        return pages.chapter_page(chapter, table is not None, pages.chapter_summary(listed), listed)
 
     @app.get("/history/{scene}", response_class=HTMLResponse)
     def history(scene: str):

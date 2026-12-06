@@ -124,7 +124,27 @@ async function chapterView() {
     open.href = `/scene/${name}`; open.textContent = sc.scene;
     listen.href = `/scene/${name}/listen`; listen.textContent = "Listen";
     listen.setAttribute("aria-label", `Listen to ${sc.scene}`);
-    li.append(open, listen, sceneChoiceControls(sc));
+    const kind = sc.state === "done" || sc.state === "muted" ? "ok" : sc.state === "conflict" ? "bad" : "todo";
+    const pill = document.createElement("span");
+    pill.className = `pill ${kind}`; pill.textContent = STATE_WORDS[sc.state] || sc.state;
+    const choices = document.createElement("span");
+    choices.className = "choices-cell";
+    const m = markOf(sc.scene);
+    const marked = m.none || m.keys.length > 0;
+    const opener = document.createElement("button");
+    opener.type = "button"; opener.className = "btn";
+    if (marked) {
+      choices.textContent = m.none ? "none " : `${m.keys.length} choice${m.keys.length === 1 ? "" : "s"} `;
+      opener.textContent = "Edit";
+      opener.setAttribute("aria-label", `Edit the choice marks of ${sc.scene}`);
+    } else opener.textContent = "Mark choices";
+    // the same inputs as before, inline in this row; a marked row keeps its way back in
+    opener.addEventListener("click", () => choices.replaceChildren(sceneChoiceControls(sc)));
+    choices.append(opener);
+    const lineCount = document.createElement("span");
+    lineCount.className = "num";
+    lineCount.textContent = String(data.lines.filter(l => l.scene === sc.scene).length);
+    li.append(open, pill, lineCount, choices, listen);
     list.appendChild(li);
   }
 

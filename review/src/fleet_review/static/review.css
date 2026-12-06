@@ -853,24 +853,22 @@ select {
 .strip .fill {
   fill: var(--rule-soft);
 }
-.strip .fill.conflict {
-  fill: var(--conflict);
-}
-.strip .fill.neighbour {
-  fill: var(--neighbour);
-}
-.strip .fill.stale {
-  fill: var(--stale);
-}
-.strip .fill.low {
-  fill: var(--low);
-}
-.strip .fill.done {
-  fill: var(--done);
-}
+.strip .fill.done,
 .strip .fill.muted {
-  fill: var(--muted);
-  opacity: 0.45;
+  fill: var(--ink-soft);
+}
+.strip .fill.new,
+.strip .fill.low,
+.strip .fill.neighbour,
+.strip .fill.stale {
+  fill: transparent;
+  stroke: var(--ink-soft);
+  stroke-width: 1.5;
+}
+.strip .fill.conflict {
+  fill: transparent;
+  stroke: var(--conflict);
+  stroke-width: 2;
 }
 .strip .block:focus {
   outline: none;
@@ -1096,15 +1094,17 @@ select {
   min-width: 0;
 }
 .scene-list {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-2) var(--space-5);
   list-style: none;
   padding: 0;
+  margin: 0;
 }
 .scene-list li {
-  display: flex;
+  display: grid;
+  grid-template-columns: 8rem 10rem 4rem 1fr auto;
+  align-items: center;
   gap: var(--space-3);
+  padding: var(--space-2) 0;
+  border-bottom: 1px solid var(--rule-soft);
 }
 
 /* ---- story bible (task 13g): entity cards with every shot, speaker cards with line frames ---- */

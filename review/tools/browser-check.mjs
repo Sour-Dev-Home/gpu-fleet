@@ -272,6 +272,50 @@ try {
   check("only the mark outside ±2 frames is red", acc.red.length === 1 && acc.red[0] === "d1-s003 end",
         acc.red.join(",") || "none");
 
+  // The chapter page in the frame (ADR 0083): next scene on top, a pill per row, ink and one red in the strip
+  const fr = await b.js(`(() => {
+    const p = document.querySelector('.phead a.btn.p');
+    const probe = document.createElement('span'); probe.style.color = 'var(--ink-soft)';
+    document.body.appendChild(probe); const ink = getComputedStyle(probe).color; probe.remove();
+    const fills = [...document.querySelectorAll('.strip .fill')].map(r => { const s = getComputedStyle(r);
+      return {state: r.getAttribute('class'), fill: s.fill, stroke: s.stroke}; });
+    const cprobe = document.createElement('span'); cprobe.style.color = 'var(--conflict)';
+    document.body.appendChild(cprobe); const red = getComputedStyle(cprobe).color; cprobe.remove();
+    const hollow = f => f.fill === 'none' || f.fill === 'rgba(0, 0, 0, 0)';
+    const conflicts = fills.filter(f => f.state.includes('conflict'));
+    const odd = fills.filter(f => !f.state.includes('conflict') && !hollow(f) && f.fill !== ink);
+    const badConflict = conflicts.filter(f => !(hollow(f) && f.stroke === red));
+    return {href: p && p.getAttribute('href'), rows: document.querySelectorAll('#scene-list li').length,
+      pills: document.querySelectorAll('#scene-list li .pill').length, odd: odd.map(f => f.state + ' ' + f.fill),
+      conflicts: conflicts.length, badConflict: badConflict.map(f => f.fill + ' / ' + f.stroke),
+      cells: [...document.querySelectorAll('#scene-list li')].every(li => li.children.length === 5)}; })()`);
+  const nextScene = payload.scenes.find(s => s.state !== "done" && s.state !== "muted");
+  check("the primary button links to the first scene still open",
+        nextScene && fr.href === `/scene/${nextScene.scene}`, `${fr.href} vs ${nextScene && nextScene.scene}`);
+  check("every scene row has a state pill", fr.rows === payload.scenes.length && fr.pills === fr.rows, `${fr.pills}/${fr.rows}`);
+  check("strip fills are ink or hollow", fr.odd.length === 0, fr.odd.join(" | "));
+  const wantConflicts = payload.scenes.filter(s => s.state === "conflict").length;
+  check("conflict blocks render hollow with a red outline",
+        fr.conflicts === wantConflicts && fr.badConflict.length === 0, `${fr.conflicts}/${wantConflicts} ${fr.badConflict.join(" | ")}`);
+  check("a scene row has Scene, Status, Lines, Choices, Listen", fr.cells, "");
+  check("the demo chapter has a scene to mark", await b.js("!!document.querySelector('#scene-list li button.btn')"), "");
+  await b.js("document.querySelector('#scene-list li button.btn').click()");
+  check("Mark choices shows the choice inputs in its row",
+        await b.js("document.querySelectorAll('#scene-list li .choice-marks').length") === 1, "");
+  // mark that scene "none", reload: the plain text is back and a small Edit control reopens the same inputs
+  await b.js("document.querySelector('#scene-list li .choice-marks input[type=checkbox]').click()");
+  check("the mark is saved", await b.until(
+        "fetch('/api/chapter/d1').then(r => r.json()).then(d => Object.values(d.choices).some(c => c.none))", 10000), "");
+  await b.go(`${demo.base}/chapter/d1`);
+  await b.until("document.querySelectorAll('#scene-list li').length > 0", 10000);
+  check("a marked row reads none and keeps an Edit control",
+        await b.js("(() => { const c = document.querySelector('#scene-list li .choices-cell'); " +
+                   "return /^none/.test(c.textContent) && !!c.querySelector('button.btn'); })()"), "");
+  await b.js("[...document.querySelectorAll('#scene-list li button.btn')].find(x => x.textContent === 'Edit').click()");
+  check("Edit reopens the choice inputs in that row",
+        await b.js("document.querySelectorAll('#scene-list li .choice-marks').length") === 1, "");
+  await b.until(`document.querySelectorAll('#alignment circle.dot').length === ${payload.lines.length}`, 10000);
+
   // the keyboard path: focus the plot (selects the first dot in time), three steps right, Enter
   await b.js("document.getElementById('alignment').focus()");
   for (let i = 0; i < 3; i++) await press(b, "ArrowRight");

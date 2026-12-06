@@ -6,6 +6,7 @@ from collections.abc import Sequence
 from functools import cache
 from html import escape as esc
 from importlib import resources
+from urllib.parse import quote
 
 from . import pass2rules
 from .media import snap
@@ -331,26 +332,40 @@ def scene_page(
     )
 
 
-def chapter_page(chapter: str, has_table: bool) -> str:
-    """The chapter view's shell (ADR 0051); chapter.js draws the rows from /api/chapter/{chapter}.
-    No text from the game is on this page: the panel fetches one line's text when it opens."""
+_TO_REVIEW = ("new", "low", "neighbour", "stale")
+
+
+def chapter_summary(scenes: list[dict]) -> dict:
+    """What the chapter page's header says (ADR 0083): counts by state and the first scene still open.
+    `scenes` is the /api/chapter/{chapter} list: each has `scene` and `state`."""
+    return {
+        "total": len(scenes),
+        "done": sum(s["state"] == "done" for s in scenes),
+        "to_review": sum(s["state"] in _TO_REVIEW for s in scenes),
+        "problems": sum(s["state"] == "conflict" for s in scenes),
+        "next": next((s["scene"] for s in scenes if s["state"] not in ("done", "muted")), None),
+    }
+
+
+def chapter_page(chapter: str, has_table: bool, summary: dict, scenes: Sequence[dict]) -> str:
+    """The chapter view's shell (ADR 0051, 0083); chapter.js draws the rows from /api/chapter/{chapter}.
+    No text from the game is on this page: the panel fetches one line's text when it opens.
+    `scenes` (scene + state only) feeds the rail's To do."""
     rows = (
         "<div class=rows>"
-        "<h2 class=row-title id=strip-title>Scenes</h2>"
+        "<h2 class='row-title sect' id=strip-title>Scenes</h2>"
         "<div id=strip class=strip aria-labelledby=strip-title>"
         "<div id=zoom-band class=zoom-band hidden></div></div>"
-        "<h2 class=row-title id=acceptance-title>"
+        "<h2 class='row-title sect' id=acceptance-title>"
         "At the run (frames moved from your confirmed borders)</h2>"
         "<div id=acceptance class=acceptance aria-labelledby=acceptance-title></div>"
-        "<h2 class=row-title id=alignment-title>Alignment <span class=dim>video time against "
+        "<h2 class='row-title sect' id=alignment-title>Alignment <span class=dim>video time against "
         "table order; filled: aligned, hollow: weak</span></h2>"
         "<div id=alignment class=alignment tabindex=0 role=application "
         "aria-labelledby=alignment-title aria-describedby=alignment-keys></div>"
         "<div id=axis class=axis></div>"
-        "<h2 class=row-title id=scene-list-title>Scenes</h2>"
+        "<h2 class='row-title sect' id=scene-list-title>Scenes in order</h2>"
         "<ul id=scene-list class=scene-list aria-labelledby=scene-list-title></ul>"
-        "<p id=alignment-keys class=keys>Click a dot, or focus the plot: the arrow keys move "
-        "between lines in time order and Enter opens one.</p>"
         "<span id=selection class=sr-only aria-live=polite></span>"
         "</div>"
     )
@@ -366,19 +381,56 @@ def chapter_page(chapter: str, has_table: bool) -> str:
     )
     body = (
         f"<section id=chapter data-chapter='{esc(chapter)}' data-table='{int(has_table)}'>"
-        "<p class=sub>Every scene, the acceptance check and every matched line on one time "
-        "axis. Drag across the scenes to zoom.</p>"
         "<div class=chapter-tools><button id=whole disabled>Whole chapter</button>"
         "<span id=axis-range class='num dim'></span></div>"
         "<div id=notes></div>"
         f"<div class=chapter-grid>{rows}{panel}</div></section>"
     )
+    open_n = summary["to_review"] + summary["problems"]
+    nxt = summary["next"]
+    if nxt is None:
+        primary = "<button class='btn p' disabled>Review next →</button>"
+        why = "Every scene is confirmed"
+    else:
+        primary = f"<a class='btn p' href='/scene/{esc(nxt, quote=True)}'>Review {esc(nxt)} →</a>"
+        why = ""
+    todo = [
+        (
+            f"/scene/{quote(s['scene'], safe='')}",
+            s["scene"],
+            "problem" if s["state"] == "conflict" else "to review",
+        )
+        for kind in (("conflict",), _TO_REVIEW)
+        for s in scenes
+        if s["state"] in kind
+    ]
+    footage = max((s.get("end", 0.0) for s in scenes), default=0.0)
+    footage_text = f" · {int(footage) // 60}:{int(footage) % 60:02d} of footage" if footage else ""
+    chap_url = f"/chapter/{quote(chapter, safe='')}"
+    how = (
+        "<p>Every scene, the acceptance check and every matched line on one time axis. "
+        "Drag across the scenes to zoom.</p>"
+        "<p id=alignment-keys class=keys>Click a dot, or focus the plot: the arrow keys move "
+        "between lines in time order and Enter opens one.</p>"
+    )
+    rail = (
+        rail_section("To do", todo_list(todo))
+        + rail_section(
+            "Links",
+            f"<p><a href='{chap_url}/bible'>The story bible</a></p>"
+            f"<p><a href='{chap_url}'>Whole chapter</a></p>",
+        )
+        + fold("How this page works", how)
+    )
     body = frame(
-        kicker=f"Chapter {chapter}",
+        kicker=f"Chapter {chapter}{footage_text}",
         title=f"Chapter {chapter}",
-        status=("plain", ""),
-        summary="",
+        status=("todo", f"{open_n} to review") if open_n else ("ok", "all confirmed"),
+        summary=f"{summary['total']} scenes · {summary['done']} confirmed · {summary['problems']} with a problem",
+        primary=primary,
+        primary_why=why,
         work=body,
+        rail=rail,
     )
     return _page(f"Chapter {chapter}", body, crumb=esc(chapter), scripts=("chapter.js",))
 
