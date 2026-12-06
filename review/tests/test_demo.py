@@ -36,6 +36,18 @@ def test_demo_shows_every_queue_reason_and_status(tmp_path, fake_ffmpeg):
     assert {"confirmed", "conflict", "stale", "not reviewed"} <= statuses
 
 
+def test_the_demos_chapter_names_files_are_not_out_of_date(tmp_path, fake_ffmpeg):
+    # the names page and the queue flag a file that differs from its view (review I2): the demo starts clean
+    from fleet_review import names
+
+    data = tmp_path / "demo"
+    build(data, run=fake_ffmpeg)
+    store = Store(data / "review" / "corrections.db")
+    chapters, by, captured, every = names.inputs(data, data / "table", load_scenes(data))
+    views = names.build_views(names.current(store)[0], chapters, by, captured, every=every)
+    assert views and all(names.on_disk(data, v) for v in views.values())
+
+
 def test_demo_video_is_a_generated_test_pattern(tmp_path, fake_ffmpeg, calls):
     build(tmp_path / "demo", run=fake_ffmpeg)
     (argv,) = calls
@@ -312,3 +324,24 @@ def test_demo_shows_the_model_agreement_table_without_touching_the_queue(tmp_pat
     assert not [
         i for i in c.get("/api/queue").json() if i["scene"] == "d1-s001" and i["panel"] == "pass2"
     ]
+
+
+def test_the_demo_has_a_names_record_migrated_from_d1(tmp_path, fake_ffmpeg):
+    from fleet_review import names
+    from fleet_review.store import Store
+
+    build(tmp_path / "d", run=fake_ffmpeg)
+    store = Store(tmp_path / "d" / "review" / "corrections.db")
+    rec, row = names.current(store)
+    assert row.producer == "names-migrate" and {r["speaker"] for r in rec["speakers"]} >= {
+        "Ilse",
+        "Bram",
+    }
+    assert names.record_path(tmp_path / "d").is_file()
+    store.close()
+    build(
+        tmp_path / "d", run=fake_ffmpeg
+    )  # a rebuild starts from a fresh log and record, not the last run's
+    store = Store(tmp_path / "d" / "review" / "corrections.db")
+    assert names.current(store)[1].producer == "names-migrate"
+    store.close()

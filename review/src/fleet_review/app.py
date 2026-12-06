@@ -1,6 +1,7 @@
 """The FastAPI app (spec sections 2 and 3). Files are re-read on each request: they are small, and the pipeline may
 rewrite them while the app runs."""
 
+import dataclasses
 import datetime
 import threading
 from contextlib import asynccontextmanager
@@ -17,20 +18,46 @@ from fastapi.responses import (
     Response,
 )
 
-from . import bible, choices, listen, pages, pass2review, pass2rules
+from . import bible, choices, listen, namecands, names, pages, pass2review, pass2rules
 from .chapter import chapter_dirs, chapter_payload, line_detail, load_run
 from .chapter import scene_state as chapter_scene_state
 from .gcloud import TokenError
 from .media import Media, snap
 from .runner import AlreadyRunning, ConfigError, RequeueFailed, Runner, check_scene
 from .security import inside, install_guard
-from .sources import SourceError, load_card_draft, load_scenes, validate_card
-from .state import EPS, SceneView, build_queue, card_state, confirmed, scene_views
+from .sources import SourceError, canonical_sha, load_card_draft, load_scenes, validate_card
+from .state import EPS, QueueItem, SceneView, build_queue, card_state, confirmed, scene_views
 from .store import Store
 
 PLACES_LOCK = (
     threading.Lock()
 )  # one writer of bible.places.json at a time (ADR 0080): the click row and its mirror
+NAMES_LOCK = (
+    threading.Lock()
+)  # one names change at a time: read the record, change it, log it, mirror it
+
+
+def _names_unfinished(
+    data: Path, row_id: int | None, record: dict | None, e: Exception
+) -> JSONResponse:
+    """The log has the change but a mirror write failed. names.publish / mirror withdrew every chapter view, so none
+    names a character too early (review I1); the page says so and tells the maintainer to press Rewrite."""
+    said = f"saved (row {row_id}); " if row_id is not None else ""
+    left = [ch for ch in names.view_folders(data) if (data / ch / listen.NAMES).exists()]
+    gone = (
+        f"the views of {', '.join(left)} could not be withdrawn either"
+        if left
+        else "every chapter view was withdrawn"
+    )
+    return JSONResponse(
+        {
+            "detail": f"{said}the record file or chapter views were not rewritten ({type(e).__name__}); {gone}: "
+            "press Rewrite",
+            "recorded": [row_id] if row_id is not None else [],
+            "record_sha": canonical_sha(record) if record is not None else None,
+        },
+        status_code=500,
+    )
 
 
 def chapter_spans(views) -> dict[tuple[str, str], tuple[float, float]]:
@@ -111,12 +138,65 @@ def create_app(
             raise HTTPException(404, f"no scene {scene}")
         return scenes, views[scene], ds
 
+    def names_model(scenes):
+        """What the names page, its queue item and the bible's link share (ADR 0070), computed and never written:
+        (record, last log row, lines, page rows, captured chapters in order, views, shown). None without a record
+        or a script table."""
+        record, last = names.current(store)
+        if record is None:
+            return None
+        chapters, by, captured, every = names.inputs(data, table, scenes)
+        if every is None:
+            return None
+        lines = namecands.game_lines(every, chapters, captured)
+        order = sorted(chapters, key=namecands.chapter_order)
+        rows = namecands.page_rows(record, lines, namecands.last_picks(store), order)
+        said = {ch: {r["speaker"] for r in rows if ch in r["said_in"]} for ch in order}
+        full = {
+            **record,
+            "speakers": namecands.with_table_speakers(record, lines),
+        }  # as build_views (N1)
+        views = {
+            ch: names.chapter_view(full, chapters[ch], by[ch], captured, said=said[ch])
+            if ch in by
+            else names.View(ch, None, "no script-table rows for this chapter")
+            for ch in order
+        }
+        # the file on disk against the computed view: a crash after the log row, a hand edit or re-segmentation
+        # leaves it out of date, and the page and the queue say so (review I2)
+        views = {
+            ch: dataclasses.replace(v, on_disk=names.on_disk(data, v)) for ch, v in views.items()
+        }
+        return record, last, lines, rows, order, views, namecands.display_names(rows)
+
+    def names_views_for(record: dict) -> dict:
+        """Every captured chapter's view of `record`, built in memory before a names row is logged (review I1): no
+        table, an unreadable table, lines or borders, or a chapter the table has no rows for refuses the change (400,
+        nothing logged), so no logged change can leave a stale view."""
+        try:
+            chapters, by, captured, every = names.inputs(data, table, load_scenes(data))
+            if every is None:
+                raise HTTPException(400, names.no_table(data, table))
+            return names.build_views(record, chapters, by, captured, every=every)
+        except (SourceError, names.RecordError) as e:
+            raise HTTPException(400, f"nothing saved: {e}") from e
+
+    def names_items(scenes, first):
+        try:
+            model = names_model(scenes)
+        except SourceError as e:  # never fail the whole queue for the table (as bible.queue_items)
+            return [QueueItem(next(iter(first.values())), "names", 1, f"names skipped: {e}", url="/names")] if first else []  # fmt: skip
+        if model is None:
+            return []
+        return namecands.queue_items(model[5], first, model[6])
+
     def extra_items(scenes):
         first = {}
         for s in sorted(scenes, key=lambda s: s.start):
             first.setdefault(s.chapter, s.scene)
         return (
             bible.queue_items(chapter_dirs(data, scenes), first, store)
+            + names_items(scenes, first)
             + pass2review.queue_items(data, scenes, store)
             + pass2review.verdict_items(data, scenes, store)
         )
@@ -373,6 +453,34 @@ def create_app(
 
     @app.post("/api/correction/{correction_id}/revert")
     def revert(correction_id: int):
+        c0 = store.get(correction_id)
+        if c0 is not None and c0.target == names.TARGET:
+            if c0.kind != "revert" and c0.value.get("change", {}).get("action") == "migrate":
+                raise HTTPException(400, "the migration is not undone here")
+            # the check, the revert row and the mirror are one step (like save_names)
+            with NAMES_LOCK:
+                cur = names.current(store)[1]
+                if c0.kind != "revert" and (cur is None or cur.id != c0.id):
+                    # every row is a full snapshot: reverting an older one would change nothing now
+                    # and the next Undo would then drop two decisions
+                    raise HTTPException(409, "the names changed in another tab: reload")
+                # everything the Undo will write is built before its row is logged (review I1): a missing or
+                # unreadable table, lines or borders, or a chapter with no table rows, refuses it with nothing logged
+                after = names.after_revert(store, c0.id)
+                if c0.kind != "revert" and after is None:
+                    raise HTTPException(400, "nothing to go back to")
+                views = names_views_for(after) if c0.kind != "revert" else {}
+                try:
+                    c = store.revert(correction_id)
+                except KeyError as e:
+                    raise HTTPException(404, "no such correction") from e
+                except ValueError as e:
+                    raise HTTPException(400, str(e)) from e
+                try:
+                    names.publish(data, after, views)
+                except Exception as e:  # noqa: BLE001 - any write failure: the log has the row
+                    return _names_unfinished(data, c.id, names.current(store)[0], e)
+            return JSONResponse({"recorded": [c.id]})
         try:
             c = store.revert(correction_id)
         except KeyError as e:
@@ -393,6 +501,81 @@ def create_app(
                 ):  # only for the draft it was made on
                     bible.mirror_places(folder, old.scene, old.based_on, store, cur.entities)
         return JSONResponse({"recorded": [c.id]})
+
+    @app.post("/api/names")
+    def save_names(body: dict):
+        with NAMES_LOCK:
+            record, _ = names.current(store)
+            if record is None:
+                raise HTTPException(
+                    409, "no names record yet: run fleet-review names-migrate --chapter ch1"
+                )
+            scenes = load_scenes(data)
+            if table is None:
+                raise HTTPException(400, names.no_table(data, table))
+            if body.get("based_on") != canonical_sha(record):
+                raise HTTPException(409, "the names changed in another tab: reload")
+            if body.get("action") == "rewrite":
+                try:  # the record file and every view, from the log; any failure withdraws every view
+                    views = names.mirror(data, store, table, scenes)
+                except Exception as e:  # noqa: BLE001 - any failure: tell the page
+                    return _names_unfinished(data, None, record, e)
+                return {"recorded": [], "record_sha": canonical_sha(record),
+                        "views": {ch: v.why for ch, v in (views or {}).items()}}  # fmt: skip
+            try:
+                chapters, by, captured, every = names.inputs(data, table, scenes)
+            except SourceError as e:
+                raise HTTPException(400, f"nothing saved: {e}") from e
+            if every is None:
+                raise HTTPException(400, names.no_table(data, table))
+            lines = namecands.game_lines(every, chapters, captured)
+            rows = namecands.with_table_speakers(record, lines)
+            try:
+                record, change = names.apply(
+                    record, rows, body, {(x.event, x.order) for x in lines}
+                )
+            except LookupError as e:
+                raise HTTPException(404, str(e)) from e
+            except ValueError as e:
+                raise HTTPException(400, str(e)) from e
+            # every view is built before the log row (review I1): a refusal here logs nothing
+            try:
+                views = names.build_views(record, chapters, by, captured, every=every)
+            except (SourceError, names.RecordError) as e:
+                raise HTTPException(400, f"nothing saved: {e}") from e
+            # the record file first, then the log row (names.save); a failed log write restores the file
+            ids = [names.save(data, store, record, change, producer="fleet-review").id]
+            # the views last: the log is the truth, and {"action": "rewrite"} completes a failed run
+            try:
+                views = names.put_views(data, views)
+            except Exception as e:  # noqa: BLE001 - any write failure: every view is withdrawn
+                return _names_unfinished(data, ids[0], record, e)
+            return {"recorded": ids, "record_sha": canonical_sha(record),
+                    "views": {ch: v.why for ch, v in views.items()}}  # fmt: skip
+
+    @app.get("/names", response_class=HTMLResponse)
+    def names_page():
+        """The names page (ADR 0070). It only reads: the chapter files' state is computed, never written."""
+        if names.current(store)[0] is None:
+            return pages.names_page({"migrated": False, "has_table": table is not None})
+        scenes = load_scenes(data)
+        try:
+            model = names_model(scenes)
+        except SourceError as e:  # a broken table: the page says so, never a 500
+            return pages.names_page({"migrated": True, "has_table": True, "unreadable": str(e)})
+        if model is None:
+            return pages.names_page({"migrated": True, "has_table": False})
+        record, last, lines, rows, order, views, shown = model
+        live = last if last.value.get("change", {}).get("action") != "migrate" else None
+        counts = {"total": len(rows), "unset": sum(r["unset"] for r in rows)}
+        counts |= {g: sum(r["group"] == g for r in rows) for g in namecands.GROUPS}
+        return pages.names_page({
+            "rows": rows, "based_on": canonical_sha(record), "views": views, "counts": counts,
+            "chapters_total": len({x.chapter for x in lines if x.chapter} | set(order)),
+            "captured": order, "last": live, "shown": shown,
+            "last_text": namecands.describe_change(live.value.get("change", {}), lines, shown) if live else None,
+            "migrated": True, "has_table": True,
+        })  # fmt: skip
 
     def chapter_of(chapter: str):
         """The chapter's scene views, its queue items (borders panel) and its run; 404 if not a loaded chapter."""
@@ -430,13 +613,22 @@ def create_app(
                 s: views[s].end.value for s in wanted if s in views
             },  # the reviewed end, as the room's
         )
-        names = listen.read_names(folder)
+        names, roles = listen.read_names_and_roles(folder)
         rows = listen.table_rows(table, {s.event for s in mine})
         run = load_run(folder, mine[0].source_sha256)
         cards = bible.speaker_cards([(s.scene, s.event) for s in mine], run.lines, rows, names)
+        if cards:  # "name known from", the names page's own label (ADR 0070)
+            try:
+                model = names_model(scenes)
+            except SourceError:
+                model = None
+            by_row = {r["speaker"]: r for r in model[3]} if model else {}
+            for c in cards:
+                if r := by_row.get(c["speaker"]):
+                    c["known"] = (r["reveal"], f"/names#{r['id']}")
         labels = bible.speaker_labels(st.entities, names, rows or [],
                                       [r["text"] for r in rows or [] if isinstance(r.get("text"), str)],
-                                      listen.load_config(data))  # fmt: skip
+                                      listen.load_config(data), roles=roles)  # fmt: skip
         placed, stale_placed = bible.placed_descriptions(folder, st.draft_sha)
         places = bible.current_places(store, chapter, st.draft_sha, st.entities)
         placed, moved = bible.placed_for_clicks(placed, places, st.entities)
@@ -542,10 +734,11 @@ def create_app(
             rows is None
         ):  # final review I4: the script-run and table-name checks need it, as the room's do
             raise HTTPException(400, pass2rules.NO_SCRIPT)
-        found = bible.problems(new, listen.read_names(folder), rows,
+        names, roles = listen.read_names_and_roles(folder)
+        found = bible.problems(new, names, rows,
                                [r["text"] for r in rows if isinstance(r.get("text"), str)],
                                listen.load_config(data), draft=action != "confirm",
-                               scene_ids=order)  # fmt: skip
+                               scene_ids=order, roles=roles)  # fmt: skip
         if found:
             raise HTTPException(400, "; ".join(found))
         if action == "confirm":

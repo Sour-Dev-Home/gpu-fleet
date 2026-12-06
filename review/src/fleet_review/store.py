@@ -132,10 +132,12 @@ class Store:
             rows = self._db.execute(sql + " ORDER BY id", args).fetchall()
         return [_row(r) for r in rows]
 
-    def latest(self) -> Correction | None:
+    def latest(self, target_prefix: str = "") -> Correction | None:
+        """The newest row, or the newest whose target starts with target_prefix (a literal prefix, not a pattern)."""
         with self._lock:
             r = self._db.execute(
-                f"SELECT {COLUMNS} FROM correction ORDER BY id DESC LIMIT 1"
+                f"SELECT {COLUMNS} FROM correction WHERE substr(target, 1, ?) = ? ORDER BY id DESC LIMIT 1",
+                (len(target_prefix), target_prefix),
             ).fetchone()
         return _row(r) if r else None
 

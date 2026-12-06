@@ -40,7 +40,13 @@ name's forms if needed. Nothing is decided per chapter.
   captured or not. `null` = never revealed in the game; `"unset"` = not decided yet.
 - **Chapter views:** `<chapter>/names.json` keeps its current shape (`{chapter, speakers: [{speaker, box, forms,
   shown_from}]}`), so pass 2, the listening room and the bible page read it unchanged. The page regenerates every
-  captured chapter's view on each change:
+  captured chapter's view on each change. Each view lists **every** record character whose name is not yet revealed
+  by that chapter, whether or not they talk or are named in it, because pass 2 can name a character it only sees
+  (ADR 0085). An undecided or never-revealed character who does not talk there is listed with `shown_from: null`;
+  undecided includes every script-table speaker with no record row yet. A silent character revealed in this chapter
+  at an event no scene holds is listed with `shown_from: null` too, rather than withholding the view.
+  A confirmed role, or a name revealed in an earlier chapter, is listed only where it talks, is named, or was
+  migrated, since there is nothing to guard:
   - reveal in a **later** chapter or `null` → `shown_from: null` (label only, all chapter);
   - reveal in **this** chapter → `{scene, order}`, the fleet scene that holds that event (from `borders.confirmed.json`);
   - reveal in an **earlier** chapter → known from the start: `{scene: <the chapter's first scene>, order: 0}`
@@ -76,6 +82,11 @@ game**). Up to 5 candidates per kind, then "more".
 - **The bible page** shows, on each script-character card, "name known from: ch9 · s012" linking to the row.
 - **The queue** gains one item per captured chapter with an undecided speaker who talks in it: "names undecided:
   N speakers" → `/names?filter=undecided&chapter=ch1`.
+- **Out of date** (final review I2): a chapter's `names.json` that differs from the view the log and the borders give
+  (a crash after the log row, a hand edit, re-segmentation, a newly captured chapter, a leftover file for a withheld
+  view) shows "out of date: Rewrite" in the page's chapter file list, with the Rewrite banner open, and adds a rank-1
+  queue item → `/names#names-problem`. A change is validated and every view built before its log row; a write that
+  fails after it withdraws every view.
 
 Local only, like every fleet-review page: it shows game text and names; nothing is logged with text.
 
@@ -141,7 +152,9 @@ These override anything above that differs.
 
 1. **Candidates:**
    - Show 2-3 for now: "someone says the name" and "their first line".
-   - "The box shows the name" waits for `speakerShown`, which was requested from the Metaphor session on 2026-12-05.
+   - "The box shows the name" is not built: it needs `speakerShown`, requested from the Metaphor session on
+     2026-12-05. The page, the plan and the record read no such field today; a reveal that only the box shows is
+     picked by hand from the candidates that exist (said aloud, first line).
    - A chapter that isn't captured yet uses event-id order, and the page labels it "approximate".
 2. **The default pick** is the first moment someone says the name. "Their first line" is the default only when nobody
    ever says it.

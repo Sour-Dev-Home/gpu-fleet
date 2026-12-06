@@ -12,8 +12,8 @@ from collections.abc import Callable
 from itertools import pairwise
 from pathlib import Path
 
-from . import pass2rules
-from .sources import border_sha
+from . import names, pass2rules
+from .sources import border_sha, load_scenes
 from .store import Store
 
 MARKER = ".fleet-review-demo"
@@ -112,6 +112,17 @@ def speaker(order: int) -> str:
 
 # An unvoiced line of d1-s002: lines.json lists heard lines only, so it has no time and the room lists it as unplaced.
 UNPLACED = ("d1-s002", 6, "Leave the lantern by the door.")
+
+# Invented lines of an uncaptured chapter 2 (e02_* events: no demo scene holds them, so the room, the chapter view and
+# the bible never see them). They give the names page three kinds of row: Wren (said as a name, undecided), Pell
+# (said, undecided) and the Ferryman (only ever said in lowercase, so proposed as a role).
+NAMES_ROWS = [
+    ("e02_0010", 1, "Wren", "Thank you, Pell."),
+    ("e02_0010", 2, "Pell", "Ask Wren about the lamps."),
+    ("e02_0020", 1, "Pell", "Halloway. Wren Halloway."),
+    ("e02_0020", 2, "Ferryman", "Row on."),
+    ("e02_0030", 1, "Pell", "Ask the ferryman."),
+]
 
 # The demo's <chapter>/names.json, in pass 2's shape: the room says only names from here, never the table's.
 NAMES = {
@@ -376,6 +387,19 @@ def _write_run(data: Path, sha: str) -> None:
                 "label": speaker(UNPLACED[1]).lower(),
                 "speakerName": speaker(UNPLACED[1]),
             }
+        ]
+        + [
+            {
+                "scene": ev,
+                "source": "evt",
+                "order": o,
+                "text": text,
+                "voice": True,
+                "startFrame": 0,
+                "label": who.lower(),
+                "speakerName": who,
+            }
+            for ev, o, who, text in NAMES_ROWS
         ],
     )
     jsonl(
@@ -450,7 +474,9 @@ def _bible_draft() -> dict:
                  "appearances": [{"scene": "d1-s003", "shots": [1, 2]}], "needs_place": True},
                 # like a split-off half: no speaker and no candidates, so add/remove works on its placed shots and a
                 # removed one stays on the page with "add" (final re-review N1)
-                {**ent(4, None, "the ferryman", "A ferryman leaning on a long pole.", [("d1-s003", 1)], []),
+                # not "the ferryman": the table's Ferryman (ch2, a proposed role) is undecided, so d1's view guards
+                # that name too (ADR 0085, re-review N1) and a card label holding it would be refused
+                {**ent(4, None, "the boatman", "A boatman leaning on a long pole.", [("d1-s003", 1)], []),
                  "appearances": [{"scene": "d1-s003", "shots": [1, 2]}]},
             ]}  # fmt: skip
 
@@ -536,7 +562,7 @@ def build(data: Path, run: Callable[[list[str]], None] | None = None) -> Path:
                "d1-s002", "d1-s002/card-draft.json", "d1-s002/manifest.tsv", "d1-s002/pass2-draft.json",
                "d1-s002/pass2.json", "d1-s003", "d1-s003/manifest.tsv", "d1-s003/pass2-draft.json", "d1-s003/pass2.json", "review", "review/corrections.db", "review/pass2-config.json",
                "review/speech-rate.json", "review/reference-scenes.json", "table", "table/script-table.jsonl",
-               "table/evt-timeline.jsonl"]  # fmt: skip
+               "table/evt-timeline.jsonl", "names", "names/names.json"]  # fmt: skip
     # resolving follows symlinks and junctions alike (os.path.isjunction needs 3.12): a written path must stay put
     if linked := [p for p in written if (data / p).resolve() != data.joinpath(*p.split("/"))]:
         raise DemoError(
@@ -576,6 +602,9 @@ def build(data: Path, run: Callable[[list[str]], None] | None = None) -> Path:
     db = data / "review" / "corrections.db"
     try:
         db.unlink(missing_ok=True)  # a demo starts from a fresh log every time
+        names.record_path(data).unlink(
+            missing_ok=True
+        )  # and from the log's names record, not the last run's
         for tuned in (
             "pass2-config.json",
             "speech-rate.json",
@@ -590,6 +619,12 @@ def build(data: Path, run: Callable[[list[str]], None] | None = None) -> Path:
         raise DemoError(f"{db} is in use; stop the running demo first") from e
     store = Store(db)
     try:
+        # the page's record, from d1's names.json (the queue's "neighbour changed" reads the newest border row,
+        # so the order no longer matters; review M1)
+        names.migrate_chapter(data, store, "d1", data / "table")
+        # then the views as the page computes them: the table's speakers with no record row are guarded in d1 too
+        # (ADR 0085, re-review N1), so the demo does not open on an "out of date" file
+        names.mirror(data, store, data / "table", load_scenes(data))
         _seed(store, {s["scene"]: border_sha(s) for s in SCENES})
     finally:
         store.close()

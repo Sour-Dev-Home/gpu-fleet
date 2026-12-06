@@ -868,8 +868,172 @@ test("every static script of the run panel parses", () => {
 });
 
 test("every static script of the bible page parses", () => {
-  for (const f of ["bible.js", "bible-plan.js"])
+  for (const f of ["bible.js", "bible-plan.js", "names.js", "names-plan.js"])
     assert.doesNotThrow(() => new vm.Script(readFileSync(join(STATIC, f), "utf8"), { filename: f }), f);
+});
+
+test("no page script declares a global that replaces a browser one the others use", () => {
+  // review.js once declared `function history()`, which replaced window.history: the names page's
+  // history.replaceState threw on every filter click (found by names-check, 2026-12-06)
+  const BROWSER = ["history", "location", "document", "window", "localStorage", "sessionStorage", "fetch", "name", "top", "parent", "event"];
+  for (const f of readdirSync(STATIC).filter(n => n.endsWith(".js"))) {
+    const top = [...readFileSync(join(STATIC, f), "utf8").matchAll(/^(?:async\s+)?function\s+(\w+)|^(?:var|let|const)\s+(\w+)/gm)]
+      .map(m => m[1] || m[2]);
+    assert.deepStrictEqual(top.filter(n => BROWSER.includes(n)), [], `${f} declares a browser global`);
+  }
+});
+
+// names-plan.js: the names page's choices (ADR 0070), pure over the rows' data attributes
+const NP = load("names-plan.js").NamesPlan;
+const ROWS = [
+  { id: "sp-a", speaker: "Wren", forms: ["Halloway"], group: "undecided", chapters: ["ch2"], captured: true },
+  { id: "sp-b", speaker: "Pell", forms: [], group: "undecided", chapters: ["ch4"], captured: false },
+  { id: "sp-c", speaker: "Ferryman", forms: [], group: "role?", chapters: ["ch2"], captured: true },
+  { id: "sp-d", speaker: "Tamsin", forms: ["Tam"], group: "decided", chapters: ["ch1"], captured: true },
+];
+test("names: search matches a name or a form, case-insensitively", () => {
+  assert.deepEqual(plain(NP.filterRows(ROWS, { query: "halloway", filter: "all", chapter: "", hideUncaptured: false })), ["sp-a"]);
+});
+test("names: the filters and the chapter combine", () => {
+  assert.deepEqual(plain(NP.filterRows(ROWS, { query: "", filter: "undecided", chapter: "ch2", hideUncaptured: false })), ["sp-a"]);
+  assert.deepEqual(plain(NP.filterRows(ROWS, { query: "", filter: "undecided", chapter: "", hideUncaptured: true })), ["sp-a"]);
+  assert.deepEqual(plain(NP.filterRows(ROWS, { query: "", filter: "roles", chapter: "", hideUncaptured: false })), ["sp-c"]);
+});
+test("names: the chapter list also filters by where the name is revealed (spec 5)", () => {
+  const rows = ROWS.map(r => ({ ...r, revealIn: r.id === "sp-d" ? "ch3" : "" }));
+  assert.deepEqual(plain(NP.filterRows(rows, { query: "", filter: "all", chapter: "reveal:ch3", hideUncaptured: false })), ["sp-d"]);
+  assert.deepEqual(plain(NP.filterRows(rows, { query: "", filter: "all", chapter: "reveal:ch1", hideUncaptured: false })), []);
+});
+test("names: undecided means no reveal decided, also for a row proposed as a role (review I1)", () => {
+  const rows = [...ROWS, { id: "sp-e", speaker: "Bram", forms: [], group: "role?", unset: true, chapters: ["ch2"], captured: true }];
+  assert.deepEqual(plain(NP.filterRows(rows, { query: "", filter: "undecided", chapter: "ch2", hideUncaptured: false })), ["sp-a", "sp-e"]);
+  assert.deepEqual(plain(NP.filterRows(rows, { query: "", filter: "roles", chapter: "", hideUncaptured: false })), ["sp-c", "sp-e"]);
+  assert.equal(NP.nextUndecided(rows, "sp-a"), "sp-e"); // captured first, then the uncaptured Pell
+  assert.equal(NP.nextUndecided(rows, "sp-e"), "sp-b");
+  assert.equal(NP.nextUndecided(rows.filter(r => r.id === "sp-e"), null), "sp-e");
+});
+test("names: a malformed URL hash is read as it is instead of throwing (review M3)", () => {
+  assert.equal(NP.hashId("#sp-0a1b"), "sp-0a1b");
+  assert.equal(NP.hashId("#%E0"), "%E0");
+  assert.equal(NP.hashId(""), "");
+  assert.equal(NP.hashId("#sp%2Dx"), "sp-x");
+});
+test("names: a refused Undo has its own note, not the decision's (review M4)", () => {
+  const undo = NP.onAnswer(409, { detail: "the names changed in another tab: reload" }, "undo");
+  assert.equal(undo.note, "The names changed in another tab, so nothing was undone.");
+  assert.match(NP.onAnswer(409, { detail: "x" }).note, /nothing was saved.*decide again/);
+});
+test("names: Rewrite comes back to the row that hit the failure (review M5)", () => {
+  const r = NP.onAnswer(500, { detail: "saved; press Rewrite", record_sha: "s" }, "save", "sp-a");
+  assert.equal(r.rowId, "sp-a");
+  assert.equal(NP.onAnswer(500, { detail: "press Rewrite", record_sha: "s" }, "undo").rowId, null);
+});
+test("names: a refused change puts its control back; a saved one or a reload does not (review M6)", () => {
+  assert.equal(NP.onAnswer(400, { detail: "shared: no speaker has that form" }).undoControl, true);
+  assert.equal(NP.onAnswer(500, { detail: "saved; press Rewrite", record_sha: "s" }).undoControl, false); // logged
+  assert.equal(NP.onAnswer(200, {}).undoControl, false);
+});
+test("names: no answer, or a 500 that does not say what was stored, reloads the row from the server (re-review N4)", () => {
+  // the change may have been stored before the failure: put the control back by the server's state, not a guess
+  for (const [status, json] of [[0, { detail: "the server did not answer (offline)" }], [500, null],
+                                [500, { detail: "boom" }], [502, { detail: "bad gateway" }]]) {
+    const r = NP.onAnswer(status, json, "save", "sp-a");
+    assert.equal(r.do, "reload", status);
+    assert.equal(r.undoControl, false);
+    assert.equal(r.rowId, "sp-a");
+    assert.ok(r.note.startsWith(NP.NOTES.unsure) && r.note.includes(r.message), r.note);
+    assert.deepEqual(plain(NP.onLoad(r.note)), { focus: true, note: r.note, error: true });
+  }
+  assert.equal(NP.onAnswer(0, { detail: "x" }, "undo").rowId, null);
+  assert.equal(NP.onAnswer(400, { detail: "x" }).do, "say"); // a 4xx stored nothing: the control goes back
+});
+test("names: after a save's reload the row gets the focus, and the note is shown (review M2)", () => {
+  assert.deepEqual(plain(NP.onLoad("Saved")), { focus: true, note: "Saved", error: false });
+  assert.deepEqual(plain(NP.onLoad(NP.NOTES.stale)), { focus: true, note: NP.NOTES.stale, error: true });
+  assert.deepEqual(plain(NP.onLoad(null)), { focus: false, note: null, error: false });
+});
+test("names: an unknown filter shows every row instead of none", () => {
+  assert.equal(NP.filterRows(ROWS, { query: "", filter: "bogus", chapter: "", hideUncaptured: false }).length, 4);
+});
+test("names: the button names the picked moment", () => {
+  assert.equal(NP.knownLabel({ chapter: "ch2", event: "e02_019", order: 14, approximate: false }), "Known from here: ch2 · e02_019 · 14");
+  assert.equal(NP.knownLabel({ chapter: "ch4", event: "e04_012", order: 34, approximate: true }), "Known from here: ch4 · e04_012 · 34 (approximate)");
+});
+test("names: forms are one per line, trimmed, without blanks or repeats", () => {
+  assert.deepEqual(plain(NP.parseForms(" Wren \n\nHalloway\nwren\n")), ["Wren", "Halloway"]);
+  assert.deepEqual(plain(NP.parseForms("Wren\r\nHalloway\r\n")), ["Wren", "Halloway"]); // a pasted Windows line end
+});
+test("names: Save turns accent only when box or forms changed", () => {
+  assert.deepEqual(plain(NP.editState({ box: "a", forms: ["x"] }, { box: "a", forms: ["x"] })), { changed: false, label: "Saved" });
+  assert.deepEqual(plain(NP.editState({ box: "a", forms: ["x"] }, { box: "b", forms: ["x"] })), { changed: true, label: "Save" });
+  assert.deepEqual(plain(NP.editState({ box: "a", forms: ["x"] }, { box: " a ", forms: ["x"] })), { changed: false, label: "Saved" }); // the server trims
+});
+test("names: next undecided prefers captured chapters, then wraps", () => {
+  assert.equal(NP.nextUndecided(ROWS, null), "sp-a");
+  assert.equal(NP.nextUndecided(ROWS, "sp-a"), "sp-b");
+  assert.equal(NP.nextUndecided(ROWS, "sp-b"), "sp-a");
+  assert.equal(NP.nextUndecided(ROWS.filter(r => r.group !== "undecided"), null), null);
+});
+test("names: after a save the page opens the next undecided row, or this one after an edit", () => {
+  assert.equal(NP.afterSave("decide", ROWS, "sp-a"), "sp-b");
+  assert.equal(NP.afterSave("never", ROWS, "sp-a"), "sp-b");
+  assert.equal(NP.afterSave("decide", ROWS.slice(0, 1), "sp-a"), "sp-a"); // the last undecided: stay on it
+  assert.equal(NP.afterSave("edit", ROWS, "sp-a"), "sp-a");
+  assert.equal(NP.afterSave("kind", ROWS, "sp-c"), "sp-c");
+  assert.equal(NP.afterSave("decide", ROWS, "sp-d"), "sp-d"); // a decided row moved: stay on it
+});
+test("names: a decision body carries based_on, the moment and the pick", () => {
+  const cand = { kind: "said", index: 0, event: "e02_019", order: 14, approximate: false };
+  assert.deepEqual(plain(NP.body("decide", "Wren", { basedOn: "h", cand, box: "the stranger", formsText: "Wren\nHalloway" })), {
+    action: "decide", speaker: "Wren", based_on: "h", known_from: { event: "e02_019", order: 14 },
+    pick: cand, box: "the stranger", forms: ["Wren", "Halloway"] });
+  assert.deepEqual(plain(NP.body("never", "Wren", { basedOn: "h" })), { action: "decide", speaker: "Wren", based_on: "h", known_from: null });
+});
+test("names: the pick sent is exactly the five keys the server accepts", () => {
+  const cand = { kind: "first", index: 0, event: "e1", order: 2, approximate: true, chapter: "ch4", extra: 1 };
+  assert.deepEqual(Object.keys(NP.body("decide", "Wren", { basedOn: "h", cand }).pick).sort(),
+    ["approximate", "event", "index", "kind", "order"]);
+});
+test("names: never saves the box and forms of an undecided row with it", () => {
+  assert.deepEqual(plain(NP.body("never", "Pell", { basedOn: "h", box: "the clerk", formsText: "Pell" })),
+    { action: "decide", speaker: "Pell", based_on: "h", known_from: null, box: "the clerk", forms: ["Pell"] });
+});
+test("names: keep this moment re-decides the current reveal without a pick", () => {
+  assert.deepEqual(plain(NP.body("keep", "Tamsin", { basedOn: "h", known: { event: "e1", order: 4 } })),
+    { action: "decide", speaker: "Tamsin", based_on: "h", known_from: { event: "e1", order: 4 } });
+  assert.deepEqual(plain(NP.body("keep", "Tamsin", { basedOn: "h", known: null })),
+    { action: "decide", speaker: "Tamsin", based_on: "h", known_from: null });
+});
+test("names: kind, shared and rewrite bodies", () => {
+  assert.deepEqual(plain(NP.body("kind", "Ferryman", { basedOn: "h", kind: "role" })),
+    { action: "kind", speaker: "Ferryman", based_on: "h", kind: "role" });
+  assert.deepEqual(plain(NP.body("shared", null, { basedOn: "h", form: "Halloway", on: true })),
+    { action: "shared", based_on: "h", form: "Halloway", on: true });
+  assert.deepEqual(plain(NP.body("rewrite", null, { basedOn: "h" })), { action: "rewrite", based_on: "h" });
+  assert.deepEqual(plain(NP.body("edit", "Wren", { basedOn: "h", box: "b", formsText: "W" })),
+    { action: "edit", speaker: "Wren", based_on: "h", box: "b", forms: ["W"] });
+});
+test("names: the per-kind setting hides later said moments, never the picked one or a first line", () => {
+  assert.equal(NP.candVisible({ kind: "said", index: 3, checked: false }, 3), false);
+  assert.equal(NP.candVisible({ kind: "said", index: 2, checked: false }, 3), true);
+  assert.equal(NP.candVisible({ kind: "said", index: 4, checked: true }, 3), true);
+  assert.equal(NP.candVisible({ kind: "first", index: 0, checked: false }, 3), true);
+  assert.equal(NP.candVisible({ kind: "said", index: 4, checked: false }, 5), true);
+  assert.equal(NP.moreText(2, 1), "3 more moments where the name is said");
+  assert.equal(NP.moreText(0, 1), "1 more moment where the name is said");
+  assert.equal(NP.moreText(0, 0), "");
+});
+test("names: an answer's status says what the page does next", () => {
+  assert.equal(NP.onAnswer(200, {}).do, "go");
+  assert.equal(NP.onAnswer(409, { detail: "the names changed in another tab: reload" }).do, "refresh");
+  const r = NP.onAnswer(500, { detail: "saved (row 4); ... press Rewrite", record_sha: "s" });
+  assert.equal(r.do, "rewrite");
+  assert.equal(r.message, "saved (row 4); ... press Rewrite");
+  assert.equal(r.basedOn, "s");
+  const say = x => { const a = NP.onAnswer(...x); return { do: a.do, message: a.message }; };
+  assert.deepEqual(plain(say([404, { detail: "no speaker 'X<b>'" }])), { do: "say", message: "no speaker 'X<b>'" });
+  assert.deepEqual(plain(say([500, null])), { do: "reload", message: "the server failed (500)" });
+  assert.deepEqual(plain(say([422, { detail: [{ msg: "bad" }] }])), { do: "say", message: '[{"msg":"bad"}]' });
 });
 
 test("every static script of the room parses (a syntax error would only show in the browser)", () => {

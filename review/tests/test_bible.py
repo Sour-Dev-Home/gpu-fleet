@@ -1235,6 +1235,74 @@ def test_a_card_filled_by_an_edit_drops_out_of_the_mirror_and_the_page(make_clie
     assert _embedded(c.get("/chapter/ch1/bible").text)["char-02"]["place"] is None
 
 
+def test_a_confirmed_role_can_be_suggested_as_a_label():
+    soldier = {
+        **_sp("Resting Soldier", "Resting Soldier"),
+        "shown_from": {"scene": "d1-s001", "order": 0},
+    }
+    names = [_sp("Gil", "Resting Soldier"), soldier]
+    rows = [{"speakerName": "Resting Soldier"}]
+    assert (
+        bible.speaker_labels(ENTS, names, rows, [], CFG)["Gil"]["suggest"] is None
+    )  # guarded today
+    got = bible.speaker_labels(ENTS, names, rows, [], CFG, roles=["Resting Soldier"])
+    assert got["Gil"]["suggest"] == "the resting soldier"
+
+
+def test_problems_leave_a_role_out_of_the_name_guard():
+    soldier = {
+        **_sp("Resting Soldier", "Resting Soldier"),
+        "shown_from": {"scene": "d1-s001", "order": 0},
+    }
+    names, rows = [soldier], [{"speakerName": "Resting Soldier"}]
+    ents = bible.edit(ENTS, "char-01", "the resting soldier", "A courier.", None)
+    assert bible.problems(ents, names, rows, [], CFG) != []  # the guard holds the name today
+    assert bible.problems(ents, names, rows, [], CFG, roles=["Resting Soldier"]) == []
+
+
+def test_the_bible_routes_pass_the_roles_to_the_label_rules_and_the_checks(make_client, room):  # noqa: F811
+    import html
+    import re
+
+    draft(room / "ch1")
+    wren = next(
+        s for s in listen_names(room)["speakers"] if s["speaker"] == "Wren"
+    )  # shown from ch1-s001
+    names_path = room / "ch1" / "names.json"
+
+    def write(roles):
+        doc = {
+            "chapter": "ch1",
+            "speakers": [{**wren, "box": "???"}, {**wren, "speaker": "Tam", "box": "Wren"}],
+        }
+        names_path.write_text(
+            json.dumps({**doc, **({"roles": roles} if roles else {})}), encoding="utf-8"
+        )
+
+    def labels(c):
+        page = c.get("/chapter/ch1/bible").text
+        return json.loads(html.unescape(re.search(r"data-labels='([^']*)'", page).group(1)))
+
+    edit = {
+        "action": "edit",
+        "id": "char-01",
+        "label": "the wren",
+        "full": "A courier.",
+        "speaker": None,
+    }
+    write(None)
+    c = make_client()
+    assert labels(c)["Tam"]["suggest"] is None  # "the wren" holds the guarded name
+    assert c.post("/api/chapter/ch1/bible", json=edit).status_code == 400
+    write(["Wren"])
+    assert labels(c)["Tam"]["suggest"] == "the wren"
+    assert c.post("/api/chapter/ch1/bible", json=edit).status_code == 200
+
+
+def listen_names(folder):
+    return json.loads((folder / "ch1" / "names.json").read_text(encoding="utf-8"))
+
+
 # --- ADR 0083: the bible page in the frame (Confirm on top, a To do rail) ---
 
 

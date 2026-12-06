@@ -9,6 +9,7 @@ import tempfile
 import webbrowser
 from pathlib import Path
 
+from . import names
 from .backup import BackupError, after_export
 from .backup import stage as stage_backup
 from .demo import DemoError
@@ -67,6 +68,13 @@ def main(argv: list[str] | None = None) -> int:
         help="convert the room's v1 hand drafts to pass2-v2 (keeps pass2-draft.v1.json; safe to run twice)",
     )
     mig.add_argument("--data", type=Path, required=True)
+    nm = sub.add_parser(
+        "names-migrate",
+        help="make a chapter's hand-written names.json the game-wide names record (once)",
+    )
+    nm.add_argument("--data", type=Path, required=True)
+    nm.add_argument("--chapter", required=True)
+    nm.add_argument("--table", type=Path, required=True)
     demo = sub.add_parser("demo", help="serve made-up data (a test pattern) for screenshots")
     demo.add_argument(
         "--data", type=Path, default=Path(tempfile.gettempdir()) / "fleet-review-demo"
@@ -118,6 +126,13 @@ def main(argv: list[str] | None = None) -> int:
         print(f"no cue folder: {cues}", file=sys.stderr)
         return 2
     store = Store(a.data / "review" / "corrections.db")
+    if a.cmd == "names-migrate":
+        try:
+            print(names.migrate_chapter(a.data, store, a.chapter, table))
+        except (names.RecordError, SourceError) as e:
+            print(f"fleet-review: names-migrate: {e}", file=sys.stderr)
+            return 1
+        return 0
     if a.cmd == "import-manifests":
         out = import_manifests(a.data, a.chapter, a.source, store if a.confirmed else None)
         print(f"wrote {out}")

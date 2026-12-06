@@ -1,0 +1,42 @@
+{
+  "$comment": "Shared by pytest in both packages (fleet_review listen.read_names/read_roles + pass2rules.guarded_names; fleet_worker bundle._names/_roles + rules.guarded_names): a chapter's names.json view, the table speakers who talk in the chapter, and the guarded list both readers must give (ADR 0070 roles, ADR 0085 silent unrevealed names). Invented names.",
+  "cases": [
+    {
+      "name": "a confirmed role shown from line 1 is not guarded",
+      "view": {
+        "chapter": "d1",
+        "speakers": [
+          {"speaker": "Ilse", "box": "???", "forms": [], "shown_from": null},
+          {"speaker": "Ferryman", "box": "Ferryman", "forms": [], "shown_from": {"scene": "d1-s001", "order": 0}}
+        ],
+        "roles": ["Ferryman"]
+      },
+      "table_speakers": ["Ilse", "Ferryman"],
+      "guarded": ["Ilse"]
+    },
+    {
+      "name": "a file without roles guards every speaker",
+      "view": {
+        "chapter": "d1",
+        "speakers": [
+          {"speaker": "Ilse", "box": "???", "forms": [], "shown_from": null},
+          {"speaker": "Ferryman", "box": "Ferryman", "forms": [], "shown_from": {"scene": "d1-s001", "order": 0}}
+        ]
+      },
+      "table_speakers": ["Ilse", "Ferryman"],
+      "guarded": ["Ferryman", "Ilse"]
+    },
+    {
+      "name": "a character who neither talks nor is named in the chapter is guarded with their forms (ADR 0085)",
+      "view": {
+        "chapter": "d1",
+        "speakers": [
+          {"speaker": "Ilse", "box": "???", "forms": [], "shown_from": null},
+          {"speaker": "Corvin", "box": "the tall man", "forms": ["Corv"], "shown_from": null}
+        ]
+      },
+      "table_speakers": ["Ilse"],
+      "guarded": ["Corv", "Corvin", "Ilse"]
+    }
+  ]
+}
