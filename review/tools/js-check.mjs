@@ -790,6 +790,41 @@ test("names: the chapter list also filters by where the name is revealed (spec 5
   assert.deepEqual(plain(NP.filterRows(rows, { query: "", filter: "all", chapter: "reveal:ch3", hideUncaptured: false })), ["sp-d"]);
   assert.deepEqual(plain(NP.filterRows(rows, { query: "", filter: "all", chapter: "reveal:ch1", hideUncaptured: false })), []);
 });
+test("names: undecided means no reveal decided, also for a row proposed as a role (review I1)", () => {
+  const rows = [...ROWS, { id: "sp-e", speaker: "Bram", forms: [], group: "role?", unset: true, chapters: ["ch2"], captured: true }];
+  assert.deepEqual(plain(NP.filterRows(rows, { query: "", filter: "undecided", chapter: "ch2", hideUncaptured: false })), ["sp-a", "sp-e"]);
+  assert.deepEqual(plain(NP.filterRows(rows, { query: "", filter: "roles", chapter: "", hideUncaptured: false })), ["sp-c", "sp-e"]);
+  assert.equal(NP.nextUndecided(rows, "sp-a"), "sp-e"); // captured first, then the uncaptured Pell
+  assert.equal(NP.nextUndecided(rows, "sp-e"), "sp-b");
+  assert.equal(NP.nextUndecided(rows.filter(r => r.id === "sp-e"), null), "sp-e");
+});
+test("names: a malformed URL hash is read as it is instead of throwing (review M3)", () => {
+  assert.equal(NP.hashId("#sp-0a1b"), "sp-0a1b");
+  assert.equal(NP.hashId("#%E0"), "%E0");
+  assert.equal(NP.hashId(""), "");
+  assert.equal(NP.hashId("#sp%2Dx"), "sp-x");
+});
+test("names: a refused Undo has its own note, not the decision's (review M4)", () => {
+  const undo = NP.onAnswer(409, { detail: "the names changed in another tab: reload" }, "undo");
+  assert.equal(undo.note, "The names changed in another tab, so nothing was undone.");
+  assert.match(NP.onAnswer(409, { detail: "x" }).note, /nothing was saved.*decide again/);
+});
+test("names: Rewrite comes back to the row that hit the failure (review M5)", () => {
+  const r = NP.onAnswer(500, { detail: "saved; press Rewrite", record_sha: "s" }, "save", "sp-a");
+  assert.equal(r.rowId, "sp-a");
+  assert.equal(NP.onAnswer(500, { detail: "press Rewrite", record_sha: "s" }, "undo").rowId, null);
+});
+test("names: a refused change puts its control back; a saved one or a reload does not (review M6)", () => {
+  assert.equal(NP.onAnswer(400, { detail: "shared: no speaker has that form" }).undoControl, true);
+  assert.equal(NP.onAnswer(0, { detail: "the server did not answer" }).undoControl, true);
+  assert.equal(NP.onAnswer(500, { detail: "saved; press Rewrite", record_sha: "s" }).undoControl, false); // logged
+  assert.equal(NP.onAnswer(200, {}).undoControl, false);
+});
+test("names: after a save's reload the row gets the focus, and the note is shown (review M2)", () => {
+  assert.deepEqual(plain(NP.onLoad("Saved")), { focus: true, note: "Saved", error: false });
+  assert.deepEqual(plain(NP.onLoad(NP.NOTES.stale)), { focus: true, note: NP.NOTES.stale, error: true });
+  assert.deepEqual(plain(NP.onLoad(null)), { focus: false, note: null, error: false });
+});
 test("names: an unknown filter shows every row instead of none", () => {
   assert.equal(NP.filterRows(ROWS, { query: "", filter: "bogus", chapter: "", hideUncaptured: false }).length, 4);
 });
@@ -865,10 +900,13 @@ test("names: an answer's status says what the page does next", () => {
   assert.equal(NP.onAnswer(200, {}).do, "go");
   assert.equal(NP.onAnswer(409, { detail: "the names changed in another tab: reload" }).do, "refresh");
   const r = NP.onAnswer(500, { detail: "saved (row 4); ... press Rewrite", record_sha: "s" });
-  assert.deepEqual(plain(r), { do: "rewrite", message: "saved (row 4); ... press Rewrite", basedOn: "s" });
-  assert.deepEqual(plain(NP.onAnswer(404, { detail: "no speaker 'X<b>'" })), { do: "say", message: "no speaker 'X<b>'" });
-  assert.deepEqual(plain(NP.onAnswer(500, null)), { do: "say", message: "the server failed (500)" });
-  assert.deepEqual(plain(NP.onAnswer(422, { detail: [{ msg: "bad" }] })), { do: "say", message: '[{"msg":"bad"}]' });
+  assert.equal(r.do, "rewrite");
+  assert.equal(r.message, "saved (row 4); ... press Rewrite");
+  assert.equal(r.basedOn, "s");
+  const say = x => { const a = NP.onAnswer(...x); return { do: a.do, message: a.message }; };
+  assert.deepEqual(plain(say([404, { detail: "no speaker 'X<b>'" }])), { do: "say", message: "no speaker 'X<b>'" });
+  assert.deepEqual(plain(say([500, null])), { do: "say", message: "the server failed (500)" });
+  assert.deepEqual(plain(say([422, { detail: [{ msg: "bad" }] }])), { do: "say", message: '[{"msg":"bad"}]' });
 });
 
 test("every static script of the room parses (a syntax error would only show in the browser)", () => {

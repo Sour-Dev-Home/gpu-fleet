@@ -381,6 +381,30 @@ def test_names_scripts_set_text_safely_and_are_served():
             assert sink not in js, (name, sink)
 
 
+def test_names_js_owns_the_scroll_after_a_reload():
+    # review M2: the browser's own scroll restoration would override the reopened row's scrollIntoView. A source pin
+    # until Task 8's browser check drives the page.
+    from fleet_review import pages
+
+    js = pages.asset("names.js").decode("utf-8")
+    assert 'history.scrollRestoration = "manual"' in js and "P.onLoad(" in js and "P.hashId(" in js
+
+
+def test_an_open_names_row_that_needs_work_has_the_accent_rule():
+    # the frame's card rule (ADR 0083): ink when saved, accent when the card needs work; the mockup's .card.is-todo
+    import re
+
+    from fleet_review import pages
+
+    css = pages.asset("review.css").decode("utf-8")
+    rule = re.search(
+        r"([^{}]*)\{\s*border-top-color: var\(--accent\);\s*\}", css.split("the names page")[1]
+    )
+    assert rule is not None
+    sel = rule.group(1)
+    assert ".nrow.open[data-unset='1']" in sel and ".nrow.open[data-group='role?']" in sel
+
+
 def test_names_page_without_a_record_still_renders_in_the_frame():
     from fleet_review import pages
 

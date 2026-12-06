@@ -266,6 +266,19 @@ def test_a_view_lists_who_talks_who_is_said_and_migrated_rows_only(ch1):
     assert [sp["speaker"] for sp in v2.doc["speakers"]] == ["Tamsin", "Wren", "Pell", "Ada"]
 
 
+def test_a_view_takes_who_is_said_from_the_caller_when_given(ch1):
+    # the names page knows already who is said where (its word index): passing it gives the same view, faster
+    chapters, captured = _two(ch1)
+    rec = {"speakers": [_row("Tamsin", None), _row("Wren", None), _row("Pell", None), _row("Oswin", None)],
+           "shared_forms": []}  # fmt: skip
+    full = names.chapter_view(rec, chapters["ch2"], ROWS2, captured)
+    assert names.chapter_view(rec, chapters["ch2"], ROWS2, captured, said={"Pell"}) == full
+    less = names.chapter_view(rec, chapters["ch2"], ROWS2, captured, said=set())
+    assert "Pell" not in [
+        sp["speaker"] for sp in less.doc["speakers"]
+    ]  # the given set is what is used
+
+
 def test_write_views_rewrites_only_changed_views_and_removes_withheld_ones(ch1):
     chapters, captured = _two(ch1)
     path1 = ch1 / "ch1" / "names.json"

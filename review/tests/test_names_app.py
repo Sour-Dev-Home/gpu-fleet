@@ -705,6 +705,106 @@ def test_the_page_loads_its_scripts_and_the_list_carries_based_on(client, store)
     assert "<dialog id=lightbox" in page and "preload=none" in page
 
 
+# GET /names on a game-sized table (the real one has 29,752 lines), timed around the request alone: 50 s before the
+# word index (Task 6 review I2), about 0.27 s after on the maintainer's PC; 3 s leaves room for a slow CI runner
+PAGE_BOUND_S = 3.0
+
+
+def test_the_protagonist_is_never_shown_by_the_default_name(app_data, client, store):
+    import re
+
+    # review M1: the header's reason, the candidates' context and the Last change say "the protagonist"
+    _add_joker(store)
+    write_table(app_data, ROWS + [
+        {"scene": "e01_007_001", "order": 3, "text": "Lamps again.", "speakerName": "Joker"},
+        {"scene": "e01_008_001", "order": 5, "text": "Thank you, Pell.", "speakerName": "Pell"}])  # fmt: skip
+
+    def visible():  # the page's text only, without tags or their attributes
+        return re.sub(r"<[^>]*>", "", client.get("/names").text)
+
+    text = visible()
+    assert "Joker" not in text
+    assert "waits for 2 of them: the protagonist, Pell" in text  # the view's order: by speaker id
+    assert (
+        "the protagonist:</span> &ldquo;Lamps again.&rdquo;" in client.get("/names").text
+    )  # Wren's context
+    rec = names.current(store)[0]
+    joker = next(r for r in rec["speakers"] if r["speaker"] == "Joker")
+    assert _post(client, store, action="decide", speaker="Joker", known_from=None, box=joker["box"],
+                 forms=joker["forms"]).status_code == 200  # fmt: skip
+    text = visible()
+    assert "Joker" not in text and "the protagonist: never in the game" in text
+
+
+def test_keeping_a_migrated_from_line_one_moment_confirms_the_row_as_it_is(client, store):
+    # review I3: migration maps "named from line 1" to order 0, which no table line has
+    order0 = {"event": "e01_006_001", "order": 0}
+    ferry = next(r for r in names.current(store)[0]["speakers"] if r["speaker"] == "Ferryman")
+    assert ferry["known_from"] == order0 and ferry["decided_by"] == "migrated"
+    r = _post(
+        client, store, action="decide", speaker="Ferryman", known_from=order0
+    )  # what keep-moment posts
+    assert r.status_code == 200, r.text
+    ferry = next(r for r in names.current(store)[0]["speakers"] if r["speaker"] == "Ferryman")
+    assert ferry["known_from"] == order0 and ferry["decided_by"] == "maintainer"
+    # a moment that is not the row's own still has to be a table line (Task 5's rule for new moments)
+    r = _post(client, store, action="decide", speaker="Pell", known_from=order0)
+    assert r.status_code == 400 and "not a line" in r.text
+
+
+def test_undecided_counts_the_same_everywhere_including_a_proposed_role(app_data, client):
+    import re
+
+    # Bram is new in the table, box = speaker and nobody says his name: proposed as a role, and still undecided
+    write_table(app_data, ROWS + [
+        {"scene": "e01_008_001", "order": 5, "text": "Thank you, Pell.", "speakerName": "Pell"},
+        {"scene": "e01_008_001", "order": 6, "text": "Mind the rope.", "speakerName": "Bram"}])  # fmt: skip
+    page = client.get("/names").text
+    head, rail = page.split("<div class=work>")[0], page.split("<aside")[1]
+    bram = _article(page, "Bram")
+    assert "data-group='role?'" in bram and "data-unset=1" in bram
+    pill = int(re.search(r"<span class='pill todo'>(\d+) undecided</span>", head).group(1))
+    why = int(re.search(r"waits for (\d+) of them", head).group(1))
+    todo = int(re.search(r"<span>Undecided</span><span class=n>(\d+)</span>", rail).group(1))
+    talk = int(
+        re.search(r"<span>Undecided, talk in ch1</span><span class=n>(\d+)</span>", rail).group(1)
+    )
+    file = int(re.search(r"<span class='pill todo'>waits for (\d+)</span>", rail).group(1))
+    # what ?filter=undecided&chapter=ch1 shows: NamesPlan.filterRows keeps data-unset=1 rows talking in ch1
+    listed = sum(
+        "data-unset=1" in a and "ch1" in re.search(r"data-chapters='([^']*)'", a).group(1).split()
+        for a in re.findall(r"<article.*?</article>", page, re.DOTALL)
+    )
+    assert pill == why == todo == talk == file == listed == 2  # Pell and Bram
+
+
+def test_the_page_renders_a_game_sized_table_within_its_bound(data, store):
+    import time
+
+    # synthetic, invented: 300 speakers and 30,000 lines; ch1 (captured) holds 3,000 of them. Every 10th line says
+    # someone's name, so each speaker has said candidates in many chapters.
+    speakers = [f"Spk{i:03d}" for i in range(300)]
+    ch1 = ("e01_006_001", "e01_007_001", "e01_008_001")
+    rows = []
+    for n in range(30000):
+        ev = ch1[n % 3] if n < 3000 else f"e{2 + n % 9:02d}_{n % 50:03d}"
+        named = f" Ask {speakers[(n * 7) % 300]}." if n % 10 == 0 else ""
+        rows.append({"scene": ev, "order": n, "text": f"Line {n} about the lamps.{named}",
+                     "speakerName": speakers[n % 300]})  # fmt: skip
+    write_table(data, rows)
+    rec = [{"speaker": s, "box": f"the {s.lower()}", "forms": [f"{s}x"], "kind": "name",
+            "known_from": ["unset", None, {"event": rows[i].get("scene"), "order": i}][i % 3],
+            "decided_by": "maintainer"} for i, s in enumerate(speakers)]  # fmt: skip
+    store.add(names.SCOPE, names.TARGET, "set", {"record": {"speakers": rec, "shared_forms": []},
+              "change": {"action": "migrate", "chapter": "ch1"}})  # fmt: skip
+    c = _client(data, store)
+    t0 = time.perf_counter()
+    r = c.get("/names")
+    took = time.perf_counter() - t0
+    assert r.status_code == 200 and r.text.count("<article") == 300
+    assert took < PAGE_BOUND_S, f"GET /names took {took:.2f} s"
+
+
 def test_the_box_is_trimmed(client, store):
     assert (
         _post(

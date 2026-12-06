@@ -143,8 +143,14 @@ class View:
 
 
 def chapter_view(
-    record: dict, cs: ChapterScenes, rows: list[dict], captured: dict[str, str]
+    record: dict,
+    cs: ChapterScenes,
+    rows: list[dict],
+    captured: dict[str, str],
+    said: set[str] | None = None,
 ) -> View:
+    """said: the speakers whose name or a form is said in this chapter, when the caller knows it already (the names
+    page's word index); None scans the chapter's lines here."""
     here = chapter_rank(cs.chapter)
     talking = _talking(rows)
     texts = [r["text"] for r in rows if isinstance(r.get("text"), str)]
@@ -152,9 +158,11 @@ def chapter_view(
     waiting = sorted(talking - known, key=str.lower)  # a table speaker with no row yet is undecided
     speakers, gaps, roles = [], [], []
     for r in record["speakers"]:
-        own = [r["speaker"], *r["forms"]]
-        said = any(pass2rules._names_in(t, own) for t in texts)
-        if not (r["speaker"] in talking or said or r["decided_by"] == "migrated"):
+        if said is not None:
+            is_said = r["speaker"] in said
+        else:
+            is_said = any(pass2rules._names_in(t, [r["speaker"], *r["forms"]]) for t in texts)
+        if not (r["speaker"] in talking or is_said or r["decided_by"] == "migrated"):
             continue
         k = r["known_from"]
         if r["kind"] == "role":
@@ -425,7 +433,14 @@ def apply(
         if "known_from" not in body:
             raise ValueError("decide needs known_from: {event, order} or null (never in the game)")
         k = body["known_from"]
-        if k is not None and not (_known_ok(k) and k != UNSET and (k["event"], k["order"]) in keys):
+        # the row's own stored moment is kept as it is (review I3: a migrated "from line 1" is order 0, which no
+        # table line has); any other moment must be a line of the table
+        own = isinstance(k, dict) and _known_ok(k) and k == row["known_from"]
+        if (
+            k is not None
+            and not own
+            and not (_known_ok(k) and k != UNSET and (k["event"], k["order"]) in keys)
+        ):
             raise ValueError(
                 "known_from is null or {event, order} of a line in the script table: not a line"
             )

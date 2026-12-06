@@ -450,21 +450,22 @@ def create_app(
         lines = namecands.game_lines(every, chapters, captured)
         order = sorted(chapters, key=namecands.chapter_order)
         rows = namecands.page_rows(record, lines, namecands.last_picks(store), order)
+        said = {ch: {r["speaker"] for r in rows if ch in r["said_in"]} for ch in order}
         views = {
-            ch: names.chapter_view(record, chapters[ch], by[ch], captured)
+            ch: names.chapter_view(record, chapters[ch], by[ch], captured, said=said[ch])
             if ch in by
             else names.View(ch, None, "no script-table rows for this chapter")
             for ch in order
         }
         live = last if last.value.get("change", {}).get("action") != "migrate" else None
-        unset = sum(r["kind"] == "name" and r["known_from"] == names.UNSET for r in rows)
-        counts = {"total": len(rows), "unset": unset}
+        counts = {"total": len(rows), "unset": sum(r["unset"] for r in rows)}
         counts |= {g: sum(r["group"] == g for r in rows) for g in namecands.GROUPS}
+        shown = namecands.display_names(rows)
         return pages.names_page({
             "rows": rows, "based_on": canonical_sha(record), "views": views, "counts": counts,
             "chapters_total": len({x.chapter for x in lines if x.chapter} | set(chapters)),
-            "captured": order, "last": live,
-            "last_text": namecands.describe_change(live.value.get("change", {}), lines) if live else None,
+            "captured": order, "last": live, "shown": shown,
+            "last_text": namecands.describe_change(live.value.get("change", {}), lines, shown) if live else None,
             "migrated": True, "has_table": True,
         })  # fmt: skip
 

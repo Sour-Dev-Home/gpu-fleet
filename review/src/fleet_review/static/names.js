@@ -9,26 +9,29 @@
   const articles = () => [...list.querySelectorAll("article.nrow")];
   const rowOf = a => ({ id: a.id, speaker: a.dataset.speaker, forms: a.dataset.search.split("\n"), group: a.dataset.group,
                         chapters: a.dataset.chapters ? a.dataset.chapters.split(" ") : [], captured: a.dataset.captured === "1",
-                        revealIn: a.dataset.reveal || "" });
+                        revealIn: a.dataset.reveal || "", unset: a.dataset.unset === "1" });
   const NOTE = "fleet-names-note", PER = "fleet-names-per", HIDE = "fleet-names-hide";
 
   // ---- after a save the page reloads on the row to show next; a note set before the reload is shown after it ----
+  // The page puts the reopened row in view itself: the browser's own restoration would scroll elsewhere (review M2).
+  history.scrollRestoration = "manual";
   function reloadAt(id, note) {
     if (note) sessionStorage.setItem(NOTE, note);
     history.replaceState(null, "", `${location.pathname}${location.search}${id ? "#" + id : ""}`);
     location.reload();
   }
-  const STALE = "The names changed in another tab, so nothing was saved. The page now shows the saved names: " +
-                "check this row and decide again.";
   const problem = $("#names-problem"), rewrite = $("#names-rewrite");
-  function answer(status, json, row, ok) {
-    const r = P.onAnswer(status, json);
+  // what: "undo" for the rail's Undo; undoControl puts back a control flipped for a change that was refused
+  function answer(status, json, row, ok, what, undoControl) {
+    const r = P.onAnswer(status, json, what, row ? row.id : null);
     if (r.do === "go") return ok();
-    if (r.do === "refresh") return reloadAt(row ? row.id : null, STALE);
+    if (r.do === "refresh") return reloadAt(row ? row.id : null, r.note);
+    if (r.undoControl && undoControl) undoControl();
     toast(r.message, true);
     if (r.do === "rewrite") { // the change is in the log; a file was not rewritten: offer the one action that heals it
       problem.querySelector("p").textContent = r.message;
       rewrite.dataset.basedOn = r.basedOn;
+      rewrite.dataset.row = r.rowId || ""; // Rewrite comes back to this row (review M5)
       rewrite.hidden = false;
       problem.hidden = false;
       problem.scrollIntoView({ block: "nearest" });
@@ -44,18 +47,18 @@
       return [0, { detail: `the server did not answer (${e.message})` }];
     }
   }
-  async function send(row, action, extra) {
+  async function send(row, action, extra, undoControl) {
     const body = P.body(action, row ? row.dataset.speaker : null, { basedOn: list.dataset.basedOn, ...extra });
     const [status, json] = await call("/api/names", body);
     answer(status, json, row, () => {
-      if (!row) return reloadAt(null, "Saved");
+      if (!row) return reloadAt(null, P.NOTES.saved);
       const shown = articles().filter(a => !a.hidden || a === row).map(rowOf);
-      reloadAt(P.afterSave(action, shown, row.id), "Saved");
-    });
+      reloadAt(P.afterSave(action, shown, row.id), P.NOTES.saved);
+    }, "save", undoControl);
   }
   rewrite.addEventListener("click", async () => {
     const [status, json] = await call("/api/names", P.body("rewrite", null, { basedOn: rewrite.dataset.basedOn }));
-    answer(status, json, null, () => reloadAt(null, "The record file and the chapter files were rewritten from the log"));
+    answer(status, json, null, () => reloadAt(rewrite.dataset.row || null, P.NOTES.rewritten));
   });
 
   // ---- filters: search, the group buttons, the chapter, and the "hide not captured" setting ----
@@ -135,19 +138,19 @@
     if (focus) ($(".cand input:checked", a) || $(".decide button:not([disabled])", a) || b).focus({ preventScroll: true });
   }
   const toggle = a => a.classList.contains("open") ? (closeRow(a), applyFilters()) : openRow(a, true);
-  function openHash() {
-    const id = decodeURIComponent(location.hash.slice(1));
+  function openHash(focus) {
+    const id = P.hashId(location.hash);
     const a = id && document.getElementById(id);
-    if (a && a.matches("article.nrow")) openRow(a, false);
+    if (a && a.matches("article.nrow")) openRow(a, !!focus);
   }
-  window.addEventListener("hashchange", openHash);
+  window.addEventListener("hashchange", () => openHash(true)); // a To do link: the row it names takes the focus
   const next = $("#next-undecided");
   if (next) next.addEventListener("click", () => {
     const cur = articles().find(a => a.classList.contains("open"));
     const after = cur ? cur.id : null;
     const id = P.nextUndecided(articles().filter(a => !a.hidden).map(rowOf), after)
       || P.nextUndecided(articles().map(rowOf), after)
-      || (cur && cur.dataset.group === "undecided" ? cur.id : null);
+      || (cur && cur.dataset.unset === "1" ? cur.id : null);
     if (id) openRow(document.getElementById(id), true);
   });
 
@@ -175,9 +178,10 @@
       const k = $("button.known.p", a); // an undecided row's button names the moment; "Move the moment here" stays
       if (k) k.textContent = P.knownLabel(candOf(t));
     } else if (t.matches("input.shared-ok")) {
-      send(a, "shared", { form: t.dataset.form, on: t.checked });
+      send(a, "shared", { form: t.dataset.form, on: t.checked }, () => { t.checked = !t.checked; });
     } else if (t.matches("select.kind")) {
-      send(a, "kind", { kind: t.value });
+      const saved = [...t.options].find(o => o.defaultSelected); // what the server holds
+      send(a, "kind", { kind: t.value }, () => { if (saved) t.value = saved.value; });
     }
   });
   list.addEventListener("click", e => {
@@ -208,7 +212,7 @@
   const undo = $("#names-undo");
   if (undo) undo.addEventListener("click", async () => {
     const [status, json] = await call(`/api/correction/${encodeURIComponent(undo.dataset.id)}/revert`);
-    answer(status, json, null, () => reloadAt(null, "Undone"));
+    answer(status, json, null, () => reloadAt(null, P.NOTES.undone), "undo");
   });
 
   // ---- Play: the line's clip in the lightbox, fetched only on click (preload=none) ----
@@ -229,7 +233,8 @@
   // ---- on load ----
   applyFilters();
   applyPer();
-  openHash();
-  const note = sessionStorage.getItem(NOTE);
-  if (note) { sessionStorage.removeItem(NOTE); toast(note, note === STALE); }
+  const load = P.onLoad(sessionStorage.getItem(NOTE));
+  sessionStorage.removeItem(NOTE);
+  openHash(load.focus); // after a save's reload the reopened row takes the focus (review M2)
+  if (load.note) toast(load.note, load.error);
 })();

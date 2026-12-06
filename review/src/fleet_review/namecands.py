@@ -64,10 +64,48 @@ def _cand(kind, lines, i, index, own) -> dict:
             "hits": pass2rules._names_in(ln.text, own)}  # fmt: skip
 
 
-def candidates(row: dict, lines: list[Line], per: int = 5) -> dict:
+_WORD = re.compile(r"\w+")
+
+
+class SaidIndex:
+    """One game-wide pass over the lines for the names page (Task 6 review I2): each word, casefolded, to the lines
+    that hold it, and each speaker's first line. A whole-word match of a name puts every word of the name on a word
+    boundary of the line, so only the lines holding the name's rarest word are checked, with the guards' own matcher
+    (pass2rules._names_in): the answers are the full scan's. A name with no word character is scanned in full."""
+
+    def __init__(self, lines: list[Line]):
+        self.lines = lines
+        self.by_word: dict[str, list[int]] = {}
+        self.first: dict[str, int] = {}
+        self._said: dict[tuple[str, ...], list[int]] = {}
+        for i, x in enumerate(lines):
+            for w in set(_WORD.findall(x.text.casefold())):
+                self.by_word.setdefault(w, []).append(i)
+            if x.speaker is not None:
+                self.first.setdefault(x.speaker, i)
+
+    def said(self, own: list[str]) -> list[int]:
+        key = tuple(own)
+        if key not in self._said:
+            look: set[int] | None = set()
+            for f in own:
+                words = _WORD.findall(f.casefold())
+                if not words:
+                    look = None  # nothing to look up: check every line
+                    break
+                look |= set(min((self.by_word.get(w, []) for w in words), key=len))
+            where = range(len(self.lines)) if look is None else sorted(look)
+            self._said[key] = [i for i in where if pass2rules._names_in(self.lines[i].text, own)]
+        return self._said[key]
+
+
+def candidates(row: dict, lines: list[Line], per: int = 5, index: SaidIndex | None = None) -> dict:
     own = _own(row)
-    said = [i for i, x in enumerate(lines) if pass2rules._names_in(x.text, own)]
-    first = next((i for i, x in enumerate(lines) if x.speaker == row["speaker"]), None)
+    if index is not None:
+        said, first = index.said(own), index.first.get(row["speaker"])
+    else:
+        said = [i for i, x in enumerate(lines) if pass2rules._names_in(x.text, own)]
+        first = next((i for i, x in enumerate(lines) if x.speaker == row["speaker"]), None)
     return {
         "said": [_cand("said", lines, i, n, own) for n, i in enumerate(said[:per])],
         "said_more": max(0, len(said) - per),
@@ -92,7 +130,7 @@ def _said_as_name(text: str, word: str) -> bool:
     return False
 
 
-def propose_role(row: dict, lines: list[Line]) -> bool:
+def propose_role(row: dict, lines: list[Line], index: SaidIndex | None = None) -> bool:
     # The exact-case rule is deliberate and differs from candidate matching (case-insensitive): a role is freed
     # only by its exact speaker (ADR 0070, Task 3).
     if row["kind"] != "name" or (
@@ -104,6 +142,14 @@ def propose_role(row: dict, lines: list[Line]) -> bool:
         or row["box"].strip().casefold() != row["speaker"].casefold()
     ):
         return False
+    if (
+        index is not None
+    ):  # the exact-case lines are among the case-insensitive ones the index holds
+        if row["speaker"] not in index.first:
+            return False
+        return not any(
+            _said_as_name(lines[i].text, row["speaker"]) for i in index.said([row["speaker"]])
+        )
     if not any(x.speaker == row["speaker"] for x in lines):
         return False  # no first line to start the box from (spec decision 7)
     return not any(_said_as_name(x.text, row["speaker"]) for x in lines)
@@ -218,16 +264,19 @@ def page_rows(record: dict, lines: list[Line], picks: dict[str, dict],
     pos: dict[tuple[str, int], int] = {}
     for i, x in enumerate(lines):
         pos.setdefault((x.event, x.order), i)
+    index = SaidIndex(lines)
+    shown = display_names(every)
     out = []
     for r in every:
-        c = candidates(r, lines)
+        c = candidates(r, lines, index=index)
         own = _own(r)
-        said_in = {x.chapter for x in lines if x.chapter and pass2rules._names_in(x.text, own)}
+        said_in = {lines[i].chapter for i in index.said(own) if lines[i].chapter}
         token = bible.token_fallback(r) is not None
         check = check_reason(r, picks.get(r["speaker"]), c)
-        if r["kind"] == "name" and propose_role(r, lines):
+        unset = r["kind"] == "name" and r["known_from"] == names.UNSET
+        if r["kind"] == "name" and propose_role(r, lines, index):
             group = "role?"
-        elif r["kind"] == "name" and r["known_from"] == names.UNSET:
+        elif unset:
             group = "undecided"
         elif check:
             group = "check"
@@ -250,11 +299,26 @@ def page_rows(record: dict, lines: list[Line], picks: dict[str, dict],
             "first": where(fl.chapter, fl.scene, fl.event, fl.order) if fl else None,
             "cands": c, "pick": _picked(r, c), "shared": sh, "shared_ok": sh_ok, "shared_with": others,
             "reveal": _reveal(r, at), "affects": sorted(affects, key=chapter_order),
-            "name": bible.display_name(r), "moments": _moments(c, pos), "reveal_chapter": _reveal_chapter(r, at),
+            "name": shown[r["speaker"]], "moments": _moments(c, pos, shown),
+            "reveal_chapter": _reveal_chapter(r, at), "unset": unset,
+            "said_in": sorted(said_in, key=chapter_order),
         })  # fmt: skip
     far = (1, FAR)
     out.sort(key=lambda x: (x["not_in_table"], GROUPS.index(x["group"]), x["first_key"] or far))
     return out
+
+
+class _Shown(dict):
+    """speaker -> how the page shows them; a speaker with no row (a token id in a line) is still never its token."""
+
+    def __missing__(self, speaker):
+        return bible.display_name({"speaker": speaker, "box": ""}) if speaker else speaker
+
+
+def display_names(rows: list[dict]) -> dict:
+    """How the page shows each speaker (bible.display_name): the protagonist as its stand-in, never the default name
+    (Task 6 review M1). For visible text only; data-* attributes keep the speaker id."""
+    return _Shown({r["speaker"]: bible.display_name(r) for r in rows})
 
 
 def _reveal_chapter(row: dict, at: dict[tuple[str, int], Line]) -> str | None:
@@ -271,20 +335,27 @@ def chapter_order(ch: str) -> tuple:
     return (rank is None, rank or 0, ch)
 
 
-def _moments(c: dict, pos: dict[tuple[str, int], int]) -> list[dict]:
+def _moments(c: dict, pos: dict[tuple[str, int], int], shown: dict) -> list[dict]:
     """The candidates as the page lists them: in game order, a first line that is also where the name is said shown
-    once (as the said candidate, which is what the default pick is)."""
+    once (as the said candidate, which is what the default pick is). `who` and `context_who` are the speakers as
+    the page shows them."""
     fc = c["first"][0] if c["first"] else None
     at = (fc["event"], fc["order"]) if fc else None
     out = [{"cand": s, "also_first": (s["event"], s["order"]) == at} for s in c["said"]]
     if fc is not None and not any(m["also_first"] for m in out):
         out.append({"cand": fc, "also_first": False})
+    for m in out:
+        m["who"] = shown[m["cand"]["speaker"]]
+        m["context_who"] = [shown[x["speaker"]] for x in m["cand"]["context"]]
     return sorted(out, key=lambda m: pos.get((m["cand"]["event"], m["cand"]["order"]), FAR))
 
 
-def describe_change(change: dict, lines: list[Line]) -> str:
-    """The rail's Last change in one line ("Wren: known from ch2 · ch2-s004 · 14"); no line text."""
+def describe_change(change: dict, lines: list[Line], shown: dict | None = None) -> str:
+    """The rail's Last change in one line ("Wren: known from ch2 · ch2-s004 · 14"); no line text. `shown`
+    (display_names) puts the protagonist's stand-in in place of the default name."""
     action, who = change.get("action"), change.get("speaker")
+    if shown is not None and isinstance(who, str):
+        who = shown[who]
     if action == "shared":
         return f"{change.get('form')}: {'shared on purpose' if change.get('on') else 'no longer shared on purpose'}"
     if action == "decide":

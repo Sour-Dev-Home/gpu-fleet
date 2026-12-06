@@ -1200,11 +1200,11 @@ def _moment(row: dict, m: dict) -> str:
     else:
         fr = "<div class=nofr>not captured yet<br>no frame</div>"
     ctx = "".join(
-        f"<li><span class=who>{esc(x['speaker'] or '(nobody)')}:</span> &ldquo;{esc(x['text'])}&rdquo;</li>"
-        for x in c["context"]
+        f"<li><span class=who>{esc(who or '(nobody)')}:</span> &ldquo;{esc(x['text'])}&rdquo;</li>"
+        for x, who in zip(c["context"], m["context_who"], strict=True)
     )
     ctx += (
-        f"<li class=hit><span class=who>{esc(c['speaker'] or '(nobody)')}:</span> "
+        f"<li class=hit><span class=who>{esc(m['who'] or '(nobody)')}:</span> "
         f"&ldquo;{_marked(c['text'], c['hits'])}&rdquo;</li>"
     )
     return (
@@ -1364,7 +1364,7 @@ def _names_row(row: dict, captured: set[str]) -> str:
     return (
         f"<article class=nrow id='{rid}' data-speaker='{esc(row['speaker'])}' data-group='{esc(row['group'])}' "
         f"data-chapters='{esc(' '.join(row['chapters']))}' data-search='{esc(search)}' "
-        f"data-captured={1 if captured & set(row['chapters']) else 0} "
+        f"data-captured={1 if captured & set(row['chapters']) else 0} data-unset={1 if row['unset'] else 0} "
         f"data-known='{esc(json.dumps(row['known_from']))}' data-reveal='{esc(row['reveal_chapter'] or '')}'>"
         f"<div class=rsum><span class=nm>{esc(row['name'])}{sub}</span><span class=kd>{_kind_pill(row)}</span>"
         f"<span class=box>{esc(row['box'])}</span><span class='when{und}'>{when}</span>"
@@ -1377,8 +1377,11 @@ def _names_rail(model: dict) -> str:
     rows, views, captured = model["rows"], model["views"], model["captured"]
     by = {g: [r for r in rows if r["group"] == g] for g in _nc().GROUPS}
     todo = []
-    if by["undecided"]:
-        todo.append((f"#{by['undecided'][0]['id']}", "Undecided", str(len(by["undecided"]))))
+    unset = [
+        r for r in rows if r["unset"]
+    ]  # undecided: no reveal decided, proposed roles included (review I1)
+    if unset:
+        todo.append((f"#{unset[0]['id']}", "Undecided", str(len(unset))))
     for ch in captured:
         v = views[ch]
         if v.waiting:
@@ -1503,16 +1506,18 @@ def names_page(model: dict) -> str:
     waiting = next(
         ((ch, model["views"][ch].waiting) for ch in captured if model["views"][ch].waiting), None
     )
-    open_rows = [r for r in rows if r["group"] == "undecided"]
+    open_rows = [
+        r for r in rows if r["unset"]
+    ]  # the same "undecided" as the pill and the filter (review I1)
+    shown = model.get("shown") or {}
     if not open_rows:
-        why = (
-            "Every speaker is decided"
-            if not counts["unset"]
-            else f"Nothing left under Undecided; confirm or keep the {count(counts['unset'], 'proposed role')} first"
-        )
+        why = "Every speaker is decided"
     elif waiting:
         ch, who = waiting
-        why = f"{ch}'s names.json waits for {len(who)} of them: {', '.join(who)}"
+        named = ", ".join(
+            shown.get(s, s) for s in who
+        )  # the protagonist by its stand-in (review M1)
+        why = f"{ch}'s names.json waits for {len(who)} of them: {named}"
     else:
         why = f"{count(len(open_rows), 'speaker')} undecided, none talking in a captured chapter"
     last = model.get("last")

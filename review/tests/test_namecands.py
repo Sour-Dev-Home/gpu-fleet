@@ -225,6 +225,25 @@ def test_describe_change_says_one_line_without_line_text(lines):
     )
 
 
+@pytest.mark.parametrize("speaker, forms", [
+    ("Wren", ["Halloway"]), ("Pell", []), ("Ferryman", []), ("Wren Halloway", []), ("wren", ["HALLOWAY"]),
+    ("Nobody", ["???", "lamp"]), ("Wrenfield", []), ("Joker", ["<HERO_NAME>"]),
+])  # fmt: skip
+def test_the_word_index_finds_what_the_full_scan_finds(lines, speaker, forms):
+    # the page's one game-wide pass (Task 6 review I2) must give the guards' matcher's answers, not an approximation
+    extra = [namecands.Line((2, n), "ch9", "e09_001", n, "Pell", t, None, None, None, True)
+             for n, t in enumerate(["The <HERO_NAME> waits.", "Lamp-light, lamp.", "So: ??? then.", "wren-halloway"])]  # fmt: skip
+    every = lines + extra
+    index = namecands.SaidIndex(every)
+    row = {**WREN, "speaker": speaker, "box": speaker, "forms": forms}
+    full = [
+        i for i, x in enumerate(every) if namecands.pass2rules._names_in(x.text, [speaker, *forms])
+    ]
+    assert index.said([speaker, *forms]) == full
+    assert namecands.candidates(row, every, index=index) == namecands.candidates(row, every)
+    assert namecands.propose_role(row, every, index) == namecands.propose_role(row, every)
+
+
 def test_last_picks_follow_reverts(tmp_path):
     store = Store(tmp_path / "c.db")
     rec = {"speakers": [], "shared_forms": []}

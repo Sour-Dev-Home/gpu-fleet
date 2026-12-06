@@ -1436,8 +1436,8 @@ button.p:hover:not(:disabled), .btn.p:hover { background: var(--accent); color: 
 .bible button.save:disabled { opacity: 0.6; cursor: default; }
 
 /* ---- the names page (ADR 0070) in the frame: one row per speaker, one row open with its candidate moments. Ink
-   marks the picked moment and the open row; the accent stays on the primary action and the focus ring; red is a
-   problem (a shared form) only ---- */
+   marks the picked moment and a saved open row; the accent marks the actions and the rule of an open row that needs
+   work (ADR 0083's card rule); red is a problem (a shared form) only ---- */
 .filters { display: flex; gap: 0.6rem; align-items: center; flex-wrap: wrap; margin-bottom: 1rem; }
 .filters input[type=search] { max-width: 16rem; font: var(--step--1) / 1.4 var(--font-text); color: var(--ink);
   background: var(--raised); border: 1px solid var(--rule-soft); border-radius: var(--radius); padding: 0.5rem 0.65rem; }
@@ -1465,6 +1465,8 @@ button.p:hover:not(:disabled), .btn.p:hover { background: var(--accent); color: 
 .nrow .confirm-role.quick { min-height: 32px; padding: 0.3em 0.8em; justify-self: start; }
 .nrow .open-row { justify-self: end; min-height: 32px; padding: 0.25em 0.7em; border-color: var(--rule-soft); }
 .nrow.open { border-top: 3px solid var(--ink); padding-bottom: 1.5rem; }
+/* the card rule (ADR 0083): accent while the open row needs work (no reveal decided, or a role to confirm) */
+.nrow.open[data-unset='1'], .nrow.open[data-group='role?'] { border-top-color: var(--accent); }
 .nrow.open .rsum .nm { font: 500 var(--step-1) var(--font-display); font-variation-settings: var(--display-axes); }
 .nrow .detail > .hint:first-child { margin-top: 0; }
 .nrow .ask { font-size: 1rem; color: var(--ink); margin: 0.4rem 0 0.7rem; }

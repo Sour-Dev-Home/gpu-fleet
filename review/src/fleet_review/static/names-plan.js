@@ -9,12 +9,17 @@
   const REVEAL = "reveal:";
   const inChapter = (r, ch) => !ch
     || (ch.startsWith(REVEAL) ? r.revealIn === ch.slice(REVEAL.length) : r.chapters.includes(ch));
+  // Undecided means no reveal decided (known_from "unset"), whatever the row's group: a speaker proposed as a role
+  // is listed under Roles to confirm and is still undecided (review I1). One meaning for the filter, Next undecided,
+  // the header's pill and the chapter files' "waits for N".
+  const isUndecided = r => r.group === "undecided" || !!r.unset;
+  const inGroup = (r, group) => !group || (group === "undecided" ? isUndecided(r) : r.group === group);
   function filterRows(rows, { query, filter, chapter, hideUncaptured }) {
     const q = (query || "").trim().toLowerCase();
     const group = GROUP[filter]; // "all", none or an unknown word: every group
     return rows.filter(r =>
       (!q || [r.speaker, ...r.forms].some(s => s.toLowerCase().includes(q))) &&
-      (!group || r.group === group) &&
+      inGroup(r, group) &&
       inChapter(r, chapter) &&
       (!hideUncaptured || r.captured)).map(r => r.id);
   }
@@ -33,10 +38,12 @@
     const changed = orig.box.trim() !== cur.box.trim() || JSON.stringify(orig.forms) !== JSON.stringify(cur.forms);
     return { changed, label: changed ? "Save" : "Saved" };
   }
-  // The undecided row after afterId: captured chapters first (their names.json waits), then the rest; wraps.
+  // The undecided row after afterId: captured chapters first (their names.json waits), then the rest, each with the
+  // Undecided group before proposed roles; wraps.
   function nextUndecided(rows, afterId) {
-    const und = rows.filter(r => r.group === "undecided");
-    const ranked = [...und.filter(r => r.captured), ...und.filter(r => !r.captured)];
+    const und = rows.filter(isUndecided);
+    const rank = r => (r.captured ? 0 : 2) + (r.group === "undecided" ? 0 : 1);
+    const ranked = und.map((r, i) => [rank(r), i, r]).sort((a, b) => a[0] - b[0] || a[1] - b[1]).map(x => x[2]);
     if (!ranked.length) return null;
     const next = ranked[(ranked.findIndex(r => r.id === afterId) + 1) % ranked.length].id;
     return next === afterId ? null : next;
@@ -45,7 +52,7 @@
   // change to a row that was already decided stays on that row.
   function afterSave(action, rows, id) {
     const row = rows.find(r => r.id === id);
-    if ((action === "decide" || action === "never") && row && row.group === "undecided")
+    if ((action === "decide" || action === "never") && row && isUndecided(row))
       return nextUndecided(rows, id) || id;
     return id;
   }
@@ -76,18 +83,38 @@
     const n = serverMore + hidden;
     return n ? `${n} more moment${n === 1 ? "" : "s"} where the name is said` : "";
   };
-  // What the page does with an answer of POST /api/names or the names Undo: go on (2xx), refresh the list (409:
-  // another tab changed the names), offer Rewrite (a JSON 500: the change is logged but a file was not rewritten),
-  // or say the server's sentence (anything else). names.js shows `message` with textContent only.
-  function onAnswer(status, json) {
-    if (status >= 200 && status < 300) return { do: "go" };
+  // The notes a reload shows (sessionStorage carries them over it).
+  const NOTES = {
+    stale: "The names changed in another tab, so nothing was saved. The page now shows the saved names: " +
+           "check this row and decide again.",
+    staleUndo: "The names changed in another tab, so nothing was undone.",
+    saved: "Saved",
+    undone: "Undone",
+    rewritten: "The record file and the chapter files were rewritten from the log",
+  };
+  // What the page does with an answer of POST /api/names or the names Undo (`what` "undo"): go on (2xx), reload
+  // with a note (409: another tab changed the names), offer Rewrite (a JSON 500: the change is logged but a file
+  // was not rewritten; Rewrite comes back to `rowId`), or say the server's sentence (anything else). `undoControl`:
+  // a control that was flipped for this change (a checkbox, the kind) goes back, as nothing was stored.
+  // names.js shows `message` with textContent only.
+  function onAnswer(status, json, what, rowId) {
+    if (status >= 200 && status < 300) return { do: "go", undoControl: false };
     const d = json && json.detail;
     const message = d == null ? `the server failed (${status})` : typeof d === "string" ? d : JSON.stringify(d);
-    if (status === 409) return { do: "refresh", message };
+    if (status === 409)
+      return { do: "refresh", message, note: what === "undo" ? NOTES.staleUndo : NOTES.stale, undoControl: false };
     if (status === 500 && json && typeof json.record_sha === "string" && /rewrite/i.test(message))
-      return { do: "rewrite", message, basedOn: json.record_sha };
-    return { do: "say", message };
+      return { do: "rewrite", message, basedOn: json.record_sha, rowId: rowId || null, undoControl: false };
+    return { do: "say", message, undoControl: true };
   }
+  // The row id in a URL hash; a malformed escape ("#%E0") is read as it is rather than stopping the page.
+  function hashId(hash) {
+    const raw = String(hash || "").replace(/^#/, "");
+    try { return decodeURIComponent(raw); } catch { return raw; }
+  }
+  // On load: a note means a save (or a refused one) reloaded the page, so the reopened row takes the focus.
+  const onLoad = note => ({ focus: !!note, note: note || null,
+                            error: note === NOTES.stale || note === NOTES.staleUndo });
   root.NamesPlan = { filterRows, knownLabel, parseForms, editState, nextUndecided, afterSave, body, candVisible,
-                     moreText, onAnswer };
+                     moreText, onAnswer, hashId, onLoad, NOTES };
 })(globalThis);
