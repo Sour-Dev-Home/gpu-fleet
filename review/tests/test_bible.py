@@ -1296,8 +1296,15 @@ def test_warnings_in_to_do_do_not_disable_confirm(client, data):
     draft(data / "ch1", [ENTS[0], none])
     page = client.get("/chapter/ch1/bible").text
     assert "has no shots" in page and "id=confirm class='btn p'>" in page
-    assert "<li data-kind=shots><a href='#card-char-02'>" in page
+    assert "<li data-kind='shots'><a href='#card-char-02'>" in page  # final re-review N4: quoted
     assert client.post("/api/chapter/ch1/bible", json={"action": "confirm"}).status_code == 200
+
+
+def test_the_mac_shortcut_stays_on_one_line(client, data):
+    # UI review M-11: the "(" sits inside the no-wrap span, so "(Cmd+S on a Mac)" never breaks before the key cap
+    draft(data / "ch1", [ENTS[0]])
+    page = client.get("/chapter/ch1/bible").text
+    assert "<span class=nowrap>(<kbd>Cmd+S</kbd> on a Mac)</span>" in page
 
 
 def test_bible_header_counts_saved_cards_and_names_the_draft(bible_client_with_place_me, room):  # noqa: F811

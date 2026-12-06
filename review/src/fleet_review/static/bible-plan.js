@@ -18,9 +18,11 @@
     : !(e.picked || []).length ? { kind: "plain", text: "no shots" }
     : { kind: "ok", text: "saved" };
   const LOCK = "Confirm locks the bible for pass 2.";
-  // Confirm stays as the server rendered it; with unsaved cards its reason names them (its click guard is
-  // reloadProblem), and without any it is the server's reason again.
-  const confirmWhy = (serverWhy, unsaved) => unsaved ? `Save the ${plural(unsaved, "card")} in the list first. ${LOCK}` : serverWhy;
+  // Confirm (spec: "disabled until every card is saved"): the server's state first, since a blocker there (no
+  // table, a card to place) is not lifted by a save, so it is the one reason shown (final re-review N3); otherwise
+  // unsaved cards disable it and the reason names their count. Warnings never reach here: the server leaves Confirm on.
+  const confirmState = (server, unsaved) => server.disabled || !unsaved ? server
+    : { disabled: true, why: `Save the ${plural(unsaved, "card")} in the list first. ${LOCK}` };
   // To do, in the spec's order: needs placing (with placed again), filled in not saved, no shots, unsaved edits.
   // The server renders place, moved and shots (pages.bible_todo); bible.js adds filled and unsaved.
   const TODO_ORDER = ["place", "moved", "filled", "shots", "unsaved"];
@@ -89,6 +91,19 @@
     });
   }
 
+  // A card with no candidates lists only the shots it is placed in, so a removed one would leave its grid with no
+  // way back (final re-review N1). The page keeps what it removed ({...choice, at: its index then}) and shows it
+  // there again, marked removed, with "add"; once the server lists it again it is not added twice.
+  const keepRemoved = (list, removed) => {
+    const out = list.slice(), have = new Set(list.map(c => `${c.scene}:${c.shot}`));
+    for (const r of removed || []) {
+      if (have.has(`${r.scene}:${r.shot}`)) continue;
+      out.splice(Math.min(r.at ?? out.length, out.length), 0,
+        { ...r, picked: false, removed: true, toggle: true, label: "add", on: true });
+    }
+    return out;
+  };
+
   // "Who is this" is set by the script, not by hand, on a speaker-first draft, for an entity that has a speaker
   // (a split-off one has none, and may be linked by hand).
   const speakerLock = (method, speaker) =>
@@ -124,5 +139,5 @@
   const placedFill = (offer, now) => !offer ? {} : Object.fromEntries(
     ["label", "full"].filter(k => !String(now[k] || "").trim()).map(k => [k, offer[k]]));
 
-  root.BiblePlan = { placeFromClick, placeNote, markerAt, placedOffer, placedFill, GRID, MAX_CLIP, NO_END, LINE_LEAD, tickedScenes, splitProblem, mergeChoices, clipOf, clipUrl, labelChoice, candidateChoices, speakerLock, unsavedFields, reloadProblem, cardState, confirmWhy, TODO_ORDER, todoInsertAt, savedLine };
+  root.BiblePlan = { placeFromClick, placeNote, markerAt, placedOffer, placedFill, GRID, MAX_CLIP, NO_END, LINE_LEAD, tickedScenes, splitProblem, mergeChoices, clipOf, clipUrl, labelChoice, candidateChoices, keepRemoved, speakerLock, unsavedFields, reloadProblem, cardState, confirmState, TODO_ORDER, todoInsertAt, savedLine };
 })(globalThis);

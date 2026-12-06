@@ -96,6 +96,56 @@ def test_the_header_reason_always_sits_under_the_actions_and_the_rail_never_scro
     assert "flex: 1 0 100%" in why[: why.index("}")]
 
 
+def _tokens(block: str) -> dict[str, str]:
+    import re
+
+    return dict(re.findall(r"--([a-z0-9-]+):\s*(#[0-9a-fA-F]{6})", block))
+
+
+def _themes() -> dict[str, dict[str, str]]:
+    from fleet_review.pages import asset
+
+    css = asset("review.css").decode()
+    light = css[css.index(":root {") :]
+    dark = css[css.index("@media (prefers-color-scheme: dark)") :]
+    return {
+        "light": _tokens(light[: light.index("}")]),
+        "dark": {**_tokens(light[: light.index("}")]), **_tokens(dark[: dark.index("}")])},
+    }
+
+
+def _contrast(a: str, b: str) -> float:
+    def lum(h: str) -> float:
+        c = [int(h[i : i + 2], 16) / 255 for i in (1, 3, 5)]
+        c = [x / 12.92 if x <= 0.03928 else ((x + 0.055) / 1.055) ** 2.4 for x in c]
+        return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
+
+    hi, lo = sorted((lum(a), lum(b)), reverse=True)
+    return (hi + 0.05) / (lo + 0.05)
+
+
+def test_to_do_pills_are_not_the_accent_and_differ_from_problem_pills():
+    # final re-review N2: the accent is for the primary action and the focus ring only (spec), and a problem pill
+    # (red) must read differently from a to-do pill at a glance, in both themes, each 4.5:1 or better on the paper
+    import colorsys
+    import re
+
+    from fleet_review.pages import asset
+
+    css = asset("review.css").decode()
+    token = {
+        kind: re.search(rf"\.pill\.{kind} {{ color: var\(--([a-z0-9-]+)\); }}", css).group(1)
+        for kind in ("todo", "bad")
+    }
+    assert token["todo"] != "accent"
+    for name, t in _themes().items():
+        todo, bad = t[token["todo"]], t[token["bad"]]
+        assert _contrast(todo, t["paper"]) >= 4.5, (name, todo)
+        assert _contrast(bad, t["paper"]) >= 4.5, (name, bad)
+        _, _, sat = colorsys.rgb_to_hls(*(int(todo[i : i + 2], 16) / 255 for i in (1, 3, 5)))
+        assert sat < 0.3, f"{name}: the to-do pill {todo} is a hue, not a neutral"
+
+
 def test_under_900_px_the_work_comes_before_the_rail():
     # ADR 0084: header, then the work, then the rail; the header stays one column
     from fleet_review.pages import asset

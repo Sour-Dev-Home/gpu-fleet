@@ -276,21 +276,6 @@ button:disabled {
   color: var(--muted);
   white-space: nowrap;
 }
-.badge.conflict {
-  color: var(--conflict);
-}
-.badge.neighbour {
-  color: var(--neighbour);
-}
-.badge.stale {
-  color: var(--stale);
-}
-.badge.low {
-  color: var(--low);
-}
-.badge.done {
-  color: var(--done);
-}
 .note {
   margin: var(--space-3) 0;
   padding: var(--space-2) var(--space-3);
@@ -626,8 +611,8 @@ tbody tr:hover {
   border-color: var(--fleet-ghost);
 }
 
-/* ---- scene: side panel ---- */
-.side {
+/* ---- the chapter's line panel ---- */
+.line-panel {
   font-size: var(--step--1);
 }
 .meta {
@@ -1185,6 +1170,9 @@ select {
 .bible .cands figure.cand.picked {
   border-color: var(--fleet-head);
 }
+.bible .cands figure.cand.removed {
+  border-style: dashed; /* removed on this page, "add" brings it back (final re-review N1) */
+}
 .bible .cands figure.cand.ticked {
   opacity: 0.45;
   outline: 2px dashed var(--fleet-dim);
@@ -1416,7 +1404,9 @@ button.p:hover:not(:disabled), .btn.p:hover { background: var(--accent); color: 
 .strip .ring { fill: none; stroke: var(--accent); stroke-width: 2.5; pointer-events: none; }
 .pill { display: inline-block; padding: 0.08em 0.65em; border: 1px solid currentColor; border-radius: 999px;
   font-size: 0.8rem; font-weight: 600; color: var(--muted); white-space: nowrap; }
-.pill.todo { color: var(--accent); } .pill.ok { color: var(--done); } .pill.bad { color: var(--conflict); }
+/* to do is ink, not the accent (the accent is the primary action and the focus ring only), so a problem's red pill
+   stands out from it (final re-review N2) */
+.pill.todo { color: var(--ink-soft); } .pill.ok { color: var(--done); } .pill.bad { color: var(--conflict); }
 .pill.stale { color: var(--stale); }
 .moved { font-size: 0.82rem; font-weight: 600; color: var(--accent); }
 .rail kbd { margin-right: 0.15rem; }

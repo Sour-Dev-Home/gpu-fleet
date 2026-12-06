@@ -68,13 +68,18 @@ def pill(kind: str, text: str) -> str:
     return f"<span class='pill {kind if kind in PILLS else 'plain'}'>{esc(text)}</span>"
 
 
+def _kind_attr(item: tuple[str, ...]) -> str:
+    """A To do item's kind as a quoted attribute (final re-review N4: esc leaves spaces, so never unquoted)."""
+    return f" data-kind='{esc(item[3])}'" if len(item) > 3 else ""
+
+
 def todo_list(items: Sequence[tuple[str, ...]]) -> str:
     """The rail's To do: what is left on this page, each a link to where it is. An item is (href, text, mark) or
     (href, text, mark, kind); the kind lets the page's script put its own rows in order (bible.js)."""
     if not items:
         return "<p class='todo-none'>Nothing left to do.</p>"
     rows = "".join(
-        f"<li{f' data-kind={esc(i[3])}' if len(i) > 3 else ''}><a href='{esc(i[0])}'><span>{esc(i[1])}</span>"
+        f"<li{_kind_attr(i)}><a href='{esc(i[0])}'><span>{esc(i[1])}</span>"
         f"<span class=n>{esc(i[2])}</span></a></li>"
         for i in items
     )
@@ -396,7 +401,7 @@ def chapter_page(
         "</div>"
     )
     panel = (
-        "<aside id=panel class='side line-panel' hidden>"
+        "<aside id=panel class=line-panel hidden>"
         "<h2>Line <span id=p-order class=num></span></h2>"
         "<dl class=meta><dt>Scene</dt><dd id=p-scene></dd><dt>Score</dt>"
         "<dd id=p-score class=num></dd><dt>Time</dt><dd id=p-time class=num></dd>"
@@ -1076,7 +1081,7 @@ def bible_page(
         + rail_section(
             "Shortcuts",
             f"<p>Click a frame to see it large. <span class=nowrap>{kbd('Ctrl+S')}</span> saves the card you are "
-            f"in (<span class=nowrap>{kbd('Cmd+S')} on a Mac</span>).</p>",
+            f"in <span class=nowrap>({kbd('Cmd+S')} on a Mac)</span>.</p>",
         )
         + fold("How this page works", f"<p>{intro}{last}</p><p>{how}</p>")
     )

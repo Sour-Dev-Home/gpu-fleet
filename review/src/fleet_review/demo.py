@@ -429,7 +429,8 @@ def _v2_draft(s: dict, rows: list[dict], cfg: dict) -> dict:
 
 def _bible_draft() -> dict:
     """An invented speaker-first bible (ADR 0072) for d1, so the bible page's add/remove can be driven in a browser:
-    Ilse is picked in d1-s001 shot 1 with shot 2 offered; Bram is picked nowhere, with d1-s002 shot 1 offered."""
+    Ilse is picked in d1-s001 shot 1 with shot 2 offered; Bram is picked nowhere, with d1-s002 shot 1 offered; Cass
+    waits for a click; char-04 has no speaker and no candidates, placed in d1-s003 shots 1 and 2."""
 
     def ent(n, speaker, label, full, picked, cands):  # fmt: skip
         apps = [{"scene": s, "shots": [k]} for s, k in picked]
@@ -447,6 +448,10 @@ def _bible_draft() -> dict:
                 # ADR 0080: code could not locate Cass, so the card is blank and waits for a click
                 {**ent(3, "Cass", "", "", [], [("d1-s003", 1), ("d1-s003", 2)]), "seen": True,
                  "appearances": [{"scene": "d1-s003", "shots": [1, 2]}], "needs_place": True},
+                # like a split-off half: no speaker and no candidates, so add/remove works on its placed shots and a
+                # removed one stays on the page with "add" (final re-review N1)
+                {**ent(4, None, "the ferryman", "A ferryman leaning on a long pole.", [("d1-s003", 1)], []),
+                 "appearances": [{"scene": "d1-s003", "shots": [1, 2]}]},
             ]}  # fmt: skip
 
 

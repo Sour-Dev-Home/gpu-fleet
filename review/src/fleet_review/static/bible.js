@@ -41,8 +41,11 @@
     syncRail(doc);
     const typed = keepTyped ? valuesOf(old) : null, fields = keepTyped ? unsaved(old) : [];
     // keep the clicked control where it was on screen: the card's header can reflow (a pill, a count) above it
-    const anchorOf = card => (focus && card.querySelector(focus)) || card;
-    const top0 = anchorOf(old).getBoundingClientRect().top;
+    // When the control is gone from the refreshed card, the card itself is the anchor on both sides (final re-review
+    // N1: mixing the old control's top with the new card's jumped the page by the control's offset in the card).
+    const ctl = card => (focus && card.querySelector(focus)) || null;
+    const top = n => n.getBoundingClientRect().top;
+    const before = { ctl: ctl(old) && top(ctl(old)), card: top(old) };
     const node = document.adoptNode(fresh);
     old.replaceWith(node);
     wire(node);
@@ -55,23 +58,23 @@
     if (fields.includes("full")) node.querySelector(".full").value = typed.full;
     updateState(node);
     for (const c of document.querySelectorAll("article.entity")) updateState(c); // the fresh rail lost the unsaved rows
-    window.scrollBy(0, anchorOf(node).getBoundingClientRect().top - top0);
+    const now = ctl(node);
+    window.scrollBy(0, now && before.ctl != null ? top(now) - before.ctl : top(node) - before.card);
     const f = focus && node.querySelector(focus);
     if (f) f.focus({ preventScroll: true });
   }
   // After a card refresh the rail's To do, Confirm and its reason come from the same fetched page: a Save can finish
-  // an item. Confirm only ever takes the server's state, so this never enables it past the server's rule.
-  const whyEl = document.querySelector(".phead .why");
-  let serverWhy = whyEl ? whyEl.textContent : "";
+  // an item. The server's state is kept apart (`server`), and updatePage applies P.confirmState on top of it: unsaved
+  // cards can only disable Confirm, never enable it past the server's rule.
+  const whyEl = document.querySelector(".phead .why"), confirmBtn = document.getElementById("confirm");
+  const server = { disabled: !!(confirmBtn && confirmBtn.disabled), why: whyEl ? whyEl.textContent : "" };
   function syncRail(doc) {
     const pick = d => d.querySelector("aside.rail ul.todo, aside.rail .todo-none");
     const old = pick(document), fresh = pick(doc);
     if (old && fresh) old.replaceWith(document.adoptNode(fresh));
-    const btn = document.getElementById("confirm"), theirs = doc.getElementById("confirm");
-    if (btn && theirs) btn.disabled = theirs.disabled;
-    const theirWhy = doc.querySelector(".phead .why");
-    if (theirWhy) serverWhy = theirWhy.textContent;
-    if (whyEl) whyEl.textContent = serverWhy;
+    const theirs = doc.getElementById("confirm"), theirWhy = doc.querySelector(".phead .why");
+    if (theirs) server.disabled = theirs.disabled;
+    if (theirWhy) server.why = theirWhy.textContent;
   }
   const el = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n; };
 
@@ -154,9 +157,12 @@
 
   // ---- the card's one frames grid (spec 2026-12-05, Bible card): every candidate and placed shot, captioned with
   // its scene, shot and dialogue line; picked ones offer "remove", greyed ones "add"; "not this one" per scene ----
+  // the frames this page removed from a card, by card id: kept in its grid with "add" (P.keepRemoved)
+  const removedOf = new Map();
   function showCandidates(card) {
     const e = entities.find(x => x.id === card.dataset.id), panel = card.querySelector("div.cands");
-    const list = e ? P.candidateChoices(e) : [];
+    const list = e ? P.keepRemoved(P.candidateChoices(e), removedOf.get(card.dataset.id)) : [];
+    panel._list = list; // what a remove records (removedOf)
     panel.replaceChildren();
     const place = !!(e && e.needs_place); // ADR 0080: code could not locate this speaker; the reviewer clicks them
     panel.classList.toggle("place", place);
@@ -165,7 +171,7 @@
     const frames = el("div", "frames");
     const ticks = new Set(); // the scenes whose first picked frame carries "not this one"
     for (const c of list) {
-      const fig = el("figure", c.picked ? "cand picked" : "cand");
+      const fig = el("figure", c.picked ? "cand picked" : c.removed ? "cand removed" : "cand");
       fig.dataset.scene = c.scene;
       const alt = `${c.scene} shot ${c.shot}`;
       if (place && c.src) {
@@ -197,7 +203,7 @@
       cap.append(where);
       if (c.text) cap.append(el("span", "line", ` · “${c.text}”`));
       const row = el("div", "row");
-      row.append(el("span", null, place ? "click the speaker" : c.picked ? "kept" : "not added"));
+      row.append(el("span", null, place ? "click the speaker" : c.picked ? "kept" : c.removed ? "removed" : "not added"));
       if (!place && c.picked && !ticks.has(c.scene)) { // a split moves whole scenes: one tick per scene
         ticks.add(c.scene);
         const lab = el("label", "check"), box = el("input", "not-this");
@@ -277,7 +283,9 @@
     const dirty = all.filter(c => unsaved(c).length).length;
     const saved = all.filter(c => ["saved", "no shots"].includes(c.querySelector(".state .pill").textContent)).length;
     if (summary) summary.textContent = P.savedLine(saved, all.length, summary.textContent);
-    if (whyEl) whyEl.textContent = P.confirmWhy(serverWhy, dirty);
+    const c = P.confirmState(server, dirty);
+    if (confirmBtn) confirmBtn.disabled = c.disabled;
+    if (whyEl) whyEl.textContent = c.why;
   }
   function updateState(card) {
     const e = entities.find(x => x.id === card.dataset.id) || {};
@@ -337,6 +345,11 @@
         if (at) send({ action: "place", id, scene: img.dataset.scene, shot: Number(img.dataset.shot), ...at }, id, "img.place-target");
       } else if (e.target.closest("button.cand-toggle")) {
         const d = e.target.closest("button.cand-toggle").dataset;
+        const list = card.querySelector("div.cands")._list || [];
+        const at = list.findIndex(c => c.scene === d.scene && String(c.shot) === d.shot);
+        const kept = (removedOf.get(id) || []).filter(r => !(r.scene === d.scene && String(r.shot) === d.shot));
+        if (d.on === "false" && at >= 0) kept.push({ ...list[at], at }); // a remove: keep it listed, with add
+        removedOf.set(id, kept);
         send({ action: "shot", id, scene: d.scene, shot: Number(d.shot), on: d.on === "true" }, id,
              `button.cand-toggle[data-scene="${CSS.escape(d.scene)}"][data-shot="${CSS.escape(d.shot)}"]`);
       } else if (e.target.closest("button.split")) {

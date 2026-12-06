@@ -676,10 +676,34 @@ test("bible: a card's state pill is the first that applies: unsaved, needs placi
   assert.deepStrictEqual(plain(BP.cardState({ picked: [["s", 1]] }, false)), { kind: "ok", text: "saved" });
 });
 
-test("bible: Confirm's reason names the unsaved cards, else keeps the server's", () => {
-  assert.equal(BP.confirmWhy("Confirm locks the bible for pass 2.", 0), "Confirm locks the bible for pass 2.");
-  assert.equal(BP.confirmWhy("x", 1), "Save the 1 card in the list first. Confirm locks the bible for pass 2.");
-  assert.equal(BP.confirmWhy("x", 3), "Save the 3 cards in the list first. Confirm locks the bible for pass 2.");
+test("bible: a frame removed from a card without candidates stays in its grid, with add (final re-review N1)", () => {
+  const f = (scene, shot) => ({ scene, shot, t: shot, end: null, src: `/f/${scene}/${shot}`, text: "", toggle: true });
+  const now = [{ ...f("s1", 1), picked: true, label: "remove", on: false },
+               { ...f("s2", 4), picked: true, label: "remove", on: false }];
+  const removed = [{ ...f("s1", 2), at: 1 }];
+  const got = JSON.parse(JSON.stringify(BP.keepRemoved(now, removed)));
+  assert.deepEqual(got.map(c => `${c.scene}:${c.shot}`), ["s1:1", "s1:2", "s2:4"], "back where it was");
+  assert.deepEqual(got[1], { ...f("s1", 2), at: 1, picked: false, removed: true, toggle: true, label: "add", on: true });
+  // once added again the server lists it, so it is not shown twice
+  const again = [now[0], { ...f("s1", 2), picked: true, label: "remove", on: false }, now[1]];
+  assert.equal(BP.keepRemoved(again, removed).length, 3);
+  assert.equal(BP.keepRemoved(now, []).length, 2);
+});
+
+test("bible: Confirm is disabled until every card is saved; a server blocker's reason comes first", () => {
+  const open = { disabled: false, why: "Confirm locks the bible for pass 2." };
+  const placing = { disabled: true, why: "Place the 1 card in To do first. Confirm locks the bible for pass 2." };
+  const BPc = { confirmState: (s, n) => ({ ...BP.confirmState(s, n) }) }; // a plain object of this realm
+  // spec: "disabled until every card is saved", the reason naming the count (final re-review I2)
+  assert.deepEqual(BPc.confirmState(open, 0), open);
+  assert.deepEqual(BPc.confirmState(open, 1),
+    { disabled: true, why: "Save the 1 card in the list first. Confirm locks the bible for pass 2." });
+  assert.deepEqual(BPc.confirmState(open, 3),
+    { disabled: true, why: "Save the 3 cards in the list first. Confirm locks the bible for pass 2." });
+  // N3: a server blocker (no table, a card to place) is the one reason shown: saving would not unblock it
+  assert.deepEqual(BPc.confirmState(placing, 2), placing);
+  assert.deepEqual(BPc.confirmState(placing, 0), placing);
+  assert.equal(BP.confirmWhy, undefined, "one rule, not two");
 });
 
 test("bible: To do rows go in the spec's order, the page's own rows among the server's", () => {
