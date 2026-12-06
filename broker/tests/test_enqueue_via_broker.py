@@ -73,6 +73,13 @@ def test_an_input_already_there_answers_412_and_counts_as_already_there(scene, b
     assert len([e for e in broker.log if e[0] == "post"]) == 3
 
 
+def test_the_summary_lines_are_exact_on_stdout(scene, broker, capsys):
+    assert main(argv(scene), env=ENV) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert "fleet-enqueue: 3 uploaded, 0 already there" in lines
+    assert "fleet-enqueue: 3/3 jobs added" in lines
+
+
 def test_a_fresh_footage_input_is_present_and_gets_no_put(scene, broker, capsys):
     broker.head_footage = True
     broker.objects[keys()[0]] = BODIES[0]

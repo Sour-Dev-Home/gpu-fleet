@@ -687,7 +687,7 @@ def main(argv: list[str] | None = None, env: dict[str, str] | None = None) -> in
                 uploaded, already = transfer.upload_via_broker(
                     base_url, token, args.data_class, clips, allow_http
                 )
-                print(f"fleet-enqueue: {uploaded} uploaded, {already} already there")
+                print(f"fleet-enqueue: {uploaded} uploaded, {already} already there", flush=True)
             else:
                 uploaded = upload_files(_s3_client(), bucket, clips, args.data_class)
                 print(f"fleet-enqueue: {uploaded} clips uploaded")
