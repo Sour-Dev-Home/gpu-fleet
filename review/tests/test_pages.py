@@ -4,7 +4,7 @@ from fleet_review.sources import load_scenes
 from fleet_review.state import QueueItem, scene_views
 
 
-@pytest.mark.parametrize("first", ["listen", "pages", "bible", "cli"])
+@pytest.mark.parametrize("first", ["listen", "pages", "bible", "cli", "names"])
 def test_every_module_imports_first_in_a_fresh_interpreter(first):
     # an import cycle (pages -> bible -> listen -> ... -> pages) only shows when that module is imported first, as
     # `fleet-review demo` does; the test session's own import order hid one (listen-check found it)

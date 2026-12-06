@@ -1,0 +1,241 @@
+"""The game-wide names record (ADR 0070): when the player first knows each name, decided once on the names page.
+The corrections log is the truth (one row per change, Undo by revert); <data>/names/names.json and each captured
+chapter's names.json are mirrors, written atomically. Messages name speakers and event:order keys, never a line."""
+
+import json
+import re
+from dataclasses import dataclass
+from pathlib import Path
+
+from . import listen
+from .chapter import chapter_dirs, load_run
+from .sources import SceneBorders, SourceError, canonical_sha, load_scenes
+from .store import Correction, Store
+
+RECORD_PARTS = ("names", "names.json")
+TARGET = "names"  # the corrections log's target
+SCOPE = "names"  # the log's scene column: the record is game-wide
+UNSET = "unset"
+KINDS = ("name", "role")
+DECIDERS = ("maintainer", "migrated")
+ROW_KEYS = {"speaker", "box", "forms", "kind", "known_from", "decided_by"}
+_PREFIX = re.compile(r"e(\d+)_")
+
+
+class RecordError(ValueError):
+    """The record, or a migration source, is not what ADR 0070 says."""
+
+
+def record_path(data: Path) -> Path:
+    return data.joinpath(*RECORD_PARTS)
+
+
+def _known_ok(k) -> bool:
+    return k is None or k == UNSET or (
+        isinstance(k, dict) and set(k) == {"event", "order"} and isinstance(k["event"], str) and k["event"] != ""
+        and isinstance(k["order"], int) and not isinstance(k["order"], bool) and k["order"] >= 0
+    )  # fmt: skip
+
+
+def _row_ok(r) -> bool:
+    return (
+        isinstance(r, dict) and set(r) == ROW_KEYS
+        and isinstance(r["speaker"], str) and r["speaker"].strip() != ""
+        and isinstance(r["box"], str) and isinstance(r["forms"], list)
+        and all(isinstance(f, str) and f.strip() != "" for f in r["forms"])
+        and r["kind"] in KINDS and _known_ok(r["known_from"]) and r["decided_by"] in DECIDERS
+    )  # fmt: skip
+
+
+def check_record(doc) -> dict:
+    if (
+        not isinstance(doc, dict)
+        or set(doc) != {"speakers", "shared_forms"}
+        or not isinstance(doc["speakers"], list)
+    ):
+        raise RecordError("the names record is {speakers, shared_forms}")
+    if not isinstance(doc["shared_forms"], list) or not all(
+        isinstance(f, str) and f.strip() for f in doc["shared_forms"]
+    ):
+        raise RecordError("shared_forms is a list of forms")
+    seen: set[str] = set()
+    for r in doc["speakers"]:
+        if not _row_ok(r):
+            raise RecordError("a speaker is {speaker, box, forms, kind, known_from, decided_by}")
+        if r["speaker"] in seen:
+            raise RecordError(f"{r['speaker']}: listed twice")
+        seen.add(r["speaker"])
+    return doc
+
+
+def game_rows(table: Path | None) -> list[dict] | None:
+    """Every script-table row (the whole game, local only) with a str scene (the event id) and an int order."""
+    if table is None or not (table / "script-table.jsonl").is_file():
+        return None
+    path = table / "script-table.jsonl"
+    out = []
+    with path.open(encoding="utf-8") as f:
+        for n, raw in enumerate(f, 1):
+            if not raw.strip():
+                continue
+            try:
+                row = json.loads(raw)
+            except ValueError as e:
+                raise SourceError(f"{path} line {n} is not JSON") from e
+            if (
+                isinstance(row, dict)
+                and isinstance(row.get("scene"), str)
+                and isinstance(row.get("order"), int)
+            ):
+                out.append(row)
+    return out
+
+
+def chapter_of_event(event: str, captured: dict[str, str]) -> str | None:
+    if event in captured:
+        return captured[event]
+    m = _PREFIX.match(event)
+    return f"ch{int(m.group(1))}" if m else None
+
+
+def chapter_rank(chapter: str | None) -> int | None:
+    m = re.search(r"(\d+)$", chapter or "")
+    return int(m.group(1)) if m else None
+
+
+@dataclass(frozen=True)
+class ChapterScenes:
+    chapter: str
+    order: tuple[str, ...]  # scene ids by start: the room's order
+    event_of: dict[str, str]  # scene -> event
+    scene_of_line: dict[
+        tuple[str, int], str
+    ]  # (event, order) -> scene, from lines.json (heard lines)
+    times: dict[tuple[str, int], tuple[float, float]]  # (event, order) -> (t, end), heard lines
+
+    def scene_for(self, event: str, order: int) -> str | None:
+        """The scene holding a line: lines.json's, else the first scene of that event, else None (a gap)."""
+        return self.scene_of_line.get((event, order)) or next(
+            (s for s in self.order if self.event_of[s] == event), None
+        )
+
+
+def chapter_scenes(data: Path, scenes: list[SceneBorders]) -> dict[str, ChapterScenes]:
+    out = {}
+    for ch, folder in chapter_dirs(data, scenes).items():
+        mine = sorted((s for s in scenes if s.chapter == ch), key=lambda s: s.start)
+        lines = load_run(folder, mine[0].source_sha256).lines or []
+        out[ch] = ChapterScenes(
+            ch, tuple(s.scene for s in mine), {s.scene: s.event for s in mine},
+            {(x["event"], x["order"]): x["scene"] for x in lines},
+            {(x["event"], x["order"]): (x["t"], x["end"]) for x in lines},
+        )  # fmt: skip
+    return out
+
+
+@dataclass(frozen=True)
+class View:
+    chapter: str
+    doc: dict | None  # None: not written, so the chapter's names are "not confirmed"
+    why: str  # "written", or why not
+    waiting: tuple[str, ...] = ()
+
+
+def chapter_view(
+    record: dict, cs: ChapterScenes, rows: list[dict], captured: dict[str, str]
+) -> View:
+    """This task: a reveal in this chapter, or null. Task 2 adds the other cases."""
+    out = []
+    for r in record["speakers"]:
+        k = r["known_from"]
+        at = (
+            None
+            if k is None
+            else {"scene": cs.scene_for(k["event"], k["order"]), "order": k["order"]}
+        )
+        out.append(
+            {"speaker": r["speaker"], "box": r["box"], "forms": list(r["forms"]), "shown_from": at}
+        )
+    return View(cs.chapter, {"chapter": cs.chapter, "speakers": out}, "written")
+
+
+def _talking(rows: list[dict]) -> set[str]:
+    return {
+        r["speakerName"]
+        for r in rows
+        if isinstance(r.get("speakerName"), str) and r["speakerName"].strip()
+    }
+
+
+def migrate(speakers: list[dict], cs: ChapterScenes, rows: list[dict]) -> dict:
+    missing = sorted(_talking(rows) - {sp["speaker"] for sp in speakers}, key=str.lower)
+    if missing:
+        raise RecordError(
+            f"{cs.chapter}/names.json lacks {len(missing)} speaker(s) who talk in it: {', '.join(missing)}"
+        )
+    out = []
+    for sp in speakers:
+        at = sp["shown_from"]
+        if at is not None and at["scene"] not in cs.event_of:
+            raise RecordError(
+                f"{sp['speaker']}: shown_from {at['scene']} is not in {cs.chapter}'s borders"
+            )
+        k = None if at is None else {"event": cs.event_of[at["scene"]], "order": at["order"]}
+        out.append({"speaker": sp["speaker"], "box": sp["box"], "forms": list(sp["forms"]), "kind": "name",
+                    "known_from": k, "decided_by": "migrated"})  # fmt: skip
+    return check_record({"speakers": out, "shared_forms": []})
+
+
+def current(store: Store) -> tuple[dict | None, Correction | None]:
+    c = store.effective(SCOPE, TARGET)
+    return (c.value["record"], c) if c is not None else (None, None)
+
+
+def save(data: Path, store: Store, record: dict, change: dict, *, producer: str,
+         reason: str | None = None) -> Correction:  # fmt: skip
+    check_record(record)
+    before, _ = current(store)
+    c = store.add(SCOPE, TARGET, "set", {"record": record, "change": change},
+                  based_on=canonical_sha(before) if before is not None else None,
+                  producer=producer, reason=reason)  # fmt: skip
+    listen.write_json_atomic(record_path(data), record)
+    return c
+
+
+def migrate_chapter(data: Path, store: Store, chapter: str, table: Path | None) -> str:
+    if current(store)[0] is not None:
+        raise RecordError("the names record exists already; the names page owns it now")
+    scenes = load_scenes(data)
+    folder = chapter_dirs(data, scenes).get(chapter)
+    if folder is None:
+        raise RecordError(f"no chapter {chapter}")
+    speakers = listen.read_names(folder)
+    if speakers is None:
+        raise RecordError(f"no {chapter}/names.json to migrate")
+    every = game_rows(table)
+    if every is None:
+        raise RecordError("the migration needs the script table: pass --table")
+    captured = {s.event: s.chapter for s in scenes}
+    rows = [r for r in every if chapter_of_event(r["scene"], captured) == chapter]
+    cs = chapter_scenes(data, scenes)[chapter]
+    rec = migrate(speakers, cs, rows)
+    got = chapter_view(rec, cs, rows, captured).doc
+    today = {sp["speaker"]: sp for sp in speakers}
+    differ = [
+        sp["speaker"] for sp in (got or {}).get("speakers", []) if today.get(sp["speaker"]) != sp
+    ]
+    if got is None or differ or len(got["speakers"]) != len(speakers):
+        raise RecordError(
+            f"the regenerated {chapter}/names.json would differ for: {', '.join(differ) or '(all)'}"
+        )
+    save(
+        data,
+        store,
+        rec,
+        {"action": "migrate", "chapter": chapter},
+        producer="names-migrate",
+        reason=chapter,
+    )
+    return (
+        f"migrated {len(rec['speakers'])} speaker(s) from {chapter}; {chapter}/names.json unchanged"
+    )

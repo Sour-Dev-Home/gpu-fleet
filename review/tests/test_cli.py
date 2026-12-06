@@ -436,3 +436,27 @@ def test_export_a_corrupt_pass2_json_is_a_message_not_a_traceback(data, store, c
 def test_serve_refuses_a_missing_cue_folder(data, tmp_path, capsys):
     code = cli.main(["serve", "--data", str(data), "--no-browser", "--cues", str(tmp_path / "no")])
     assert code == 2 and "no cue folder" in capsys.readouterr().err
+
+
+def test_cli_names_migrate_reports_and_refuses_a_second_run(data, capsys):
+    from test_names import LINES, ROWS, TODAY, write_table
+
+    (data / "ch1" / "lines.json").write_text(
+        json.dumps({"chapter": "ch1", "lines": LINES}), "utf-8"
+    )
+    (data / "ch1" / "names.json").write_text(json.dumps(TODAY), "utf-8")
+    write_table(data, ROWS)
+    argv = [
+        "names-migrate",
+        "--data",
+        str(data),
+        "--chapter",
+        "ch1",
+        "--table",
+        str(data / "table"),
+    ]
+    assert cli.main(argv) == 0
+    assert "migrated 3 speaker(s) from ch1" in capsys.readouterr().out
+    assert cli.main(argv) == 1
+    err = capsys.readouterr().err
+    assert "exists already" in err and "Traceback" not in err
