@@ -255,21 +255,78 @@ def test_a_reveal_in_a_segmentation_gap_withholds_the_view_and_says_why(ch1):
     assert v.doc is None and "Tamsin" in v.why and "e01_099:1" in v.why
 
 
-def test_a_view_lists_who_talks_who_is_said_and_migrated_rows_only(ch1):
+EARLIER = {"event": "e01_006_001", "order": 1}  # a reveal in ch1: nothing left to guard in ch2
+
+
+def test_a_view_leaves_out_only_a_name_known_before_the_chapter_that_is_not_here(ch1):
     chapters, captured = _two(ch1)
-    rec = {"speakers": [_row("Tamsin", None), _row("Wren", None), _row("Ferryman", None),
-                        _row("Pell", None),  # said in ch2 ("Thank you, Pell."), talks nowhere
-                        _row("Oswin", None),  # talks nowhere, said nowhere: in no view
-                        _row("Ada", None, by="migrated")]}  # fmt: skip
+    rec = {
+        "speakers": [
+            _row("Tamsin", EARLIER),
+            _row("Wren", None),
+            _row("Ferryman", None),
+            _row("Pell", EARLIER),  # said in ch2 ("Thank you, Pell."), talks nowhere
+            _row("Oswin", EARLIER),  # known since ch1, not here: nothing to guard, in no ch2 view
+            _row("Ada", EARLIER, by="migrated"),
+            _row("Bram", EARLIER, kind="role"),
+        ]
+    }  # a role that is not here: never guarded
     rec["shared_forms"] = []
     v2 = names.chapter_view(rec, chapters["ch2"], ROWS2, captured)
-    assert [sp["speaker"] for sp in v2.doc["speakers"]] == ["Tamsin", "Wren", "Pell", "Ada"]
+    assert [sp["speaker"] for sp in v2.doc["speakers"]] == [
+        "Tamsin",
+        "Wren",
+        "Ferryman",
+        "Pell",
+        "Ada",
+    ]
+    assert "roles" not in v2.doc
+
+
+def test_a_silent_character_revealed_in_ch2_is_guarded_in_ch1_and_named_in_ch2_from_the_reveal(ch1):
+    # ADR 0085: Corvin never talks and is never named in ch1, yet pass 2 could name him from the footage
+    chapters, captured = _two(ch1)
+    rec = names.migrate(TODAY["speakers"], chapters["ch1"], ROWS)
+    rec["speakers"].append(_row("Corvin", {"event": "e02_002", "order": 5}, forms=["Corv"]))
+    v1 = names.chapter_view(rec, chapters["ch1"], ROWS, captured)
+    assert _at(v1, "Corvin") is None
+    guard1 = pass2rules.guarded_names(["Tamsin", "Wren", "Ferryman"], v1.doc["speakers"])
+    assert "Corvin" in guard1 and "Corv" in guard1
+    assert "Corvin" not in pass2rules.shown_by(v1.doc["speakers"], list(chapters["ch1"].order), "ch1-s003",
+                                               None, strict=True)  # fmt: skip
+    v2 = names.chapter_view(rec, chapters["ch2"], ROWS2, captured)
+    assert _at(v2, "Corvin") == {"scene": "ch2-s002", "order": 5}
+    order2 = list(chapters["ch2"].order)
+    assert "Corvin" not in pass2rules.shown_by(
+        v2.doc["speakers"], order2, "ch2-s002", 5, strict=True
+    )
+    assert "Corvin" in pass2rules.shown_by(v2.doc["speakers"], order2, "ch2-s002", 6, strict=True)
+
+
+@pytest.mark.parametrize("known", ["unset", None])
+def test_an_undecided_or_never_revealed_silent_character_is_guarded_in_every_chapter(ch1, known):
+    chapters, captured = _two(ch1)
+    rec = names.migrate(TODAY["speakers"], chapters["ch1"], ROWS)
+    rec["speakers"].append(_row("Ilse", known, forms=["Ilsa"]))  # talks nowhere, said nowhere
+    for ch, rows in (("ch1", ROWS), ("ch2", ROWS2)):
+        v = names.chapter_view(rec, chapters[ch], rows, captured)
+        assert v.doc is not None and _at(v, "Ilse") is None, ch
+        assert "Ilsa" in pass2rules.guarded_names([], v.doc["speakers"]), ch
+
+
+def test_a_confirmed_role_that_is_not_in_the_chapter_is_never_guarded_there(ch1):
+    chapters, captured = _two(ch1)
+    rec = names.migrate(TODAY["speakers"], chapters["ch1"], ROWS)
+    rec["speakers"].append({**_row("Bosun", "unset", kind="role"), "box": "Bosun"})  # talks nowhere
+    v = names.chapter_view(rec, chapters["ch2"], ROWS2, captured)
+    assert "Bosun" not in [sp["speaker"] for sp in v.doc["speakers"]]
+    assert "Bosun" not in pass2rules.guarded_names([], v.doc["speakers"], v.doc.get("roles", []))
 
 
 def test_a_view_takes_who_is_said_from_the_caller_when_given(ch1):
     # the names page knows already who is said where (its word index): passing it gives the same view, faster
     chapters, captured = _two(ch1)
-    rec = {"speakers": [_row("Tamsin", None), _row("Wren", None), _row("Pell", None), _row("Oswin", None)],
+    rec = {"speakers": [_row("Tamsin", None), _row("Wren", None), _row("Pell", EARLIER), _row("Oswin", EARLIER)],
            "shared_forms": []}  # fmt: skip
     full = names.chapter_view(rec, chapters["ch2"], ROWS2, captured)
     assert names.chapter_view(rec, chapters["ch2"], ROWS2, captured, said={"Pell"}) == full

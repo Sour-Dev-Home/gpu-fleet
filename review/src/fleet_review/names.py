@@ -152,31 +152,41 @@ def chapter_view(
 ) -> View:
     """said: the speakers whose name or a form is said in this chapter, when the caller knows it already (the names
     page's word index); None scans the chapter's lines here. Keyword-only, so a writer never passes it by position
-    (re-review N3): the written views always come from the full scan."""
+    (re-review N3): the written views always come from the full scan.
+
+    ADR 0085: every character whose name is not yet revealed by this chapter is listed (so guarded), whether or not
+    they talk or are named here: pass 2 can name a character it only sees. A row that needs no guard here (a role, a
+    name revealed in an earlier chapter) is listed only if it talks, is said or is migrated, as under ADR 0070."""
     here = chapter_rank(cs.chapter)
     talking = _talking(rows)
     texts = [r["text"] for r in rows if isinstance(r.get("text"), str)]
     known = {r["speaker"] for r in record["speakers"]}
     waiting = sorted(talking - known, key=str.lower)  # a table speaker with no row yet is undecided
+
+    def present(
+        r,
+    ) -> bool:  # talks here, is said here, or is migrated (ch1's view stays byte-equal)
+        if r["speaker"] in talking or r["decided_by"] == "migrated":
+            return True
+        if said is not None:
+            return r["speaker"] in said
+        return any(pass2rules._names_in(t, [r["speaker"], *r["forms"]]) for t in texts)
+
     speakers, gaps, roles = [], [], []
     for r in record["speakers"]:
-        if said is not None:
-            is_said = r["speaker"] in said
-        else:
-            is_said = any(pass2rules._names_in(t, [r["speaker"], *r["forms"]]) for t in texts)
-        if not (r["speaker"] in talking or is_said or r["decided_by"] == "migrated"):
-            continue
         k = r["known_from"]
         if r["kind"] == "role":
+            if not present(r):
+                continue  # never guarded: nothing to list
             roles.append(r["speaker"])
             at = {"scene": cs.order[0], "order": 0}  # the box shows it from line 1; never guarded
         elif k == UNSET:
             if r["speaker"] in talking:
                 waiting.append(r["speaker"])
                 continue
-            at = None
+            at = None  # undecided: guarded in every chapter (ADR 0085)
         elif k is None:
-            at = None
+            at = None  # never in the game: guarded in every chapter (ADR 0085)
         else:
             where = chapter_of_event(k["event"], captured)
             rank = chapter_rank(where)
@@ -189,6 +199,8 @@ def chapter_view(
                     continue
                 at = {"scene": scene, "order": k["order"]}
             elif rank is not None and here is not None and rank < here:
+                if not present(r):
+                    continue  # known before this chapter: nothing to guard
                 at = {"scene": cs.order[0], "order": 0}
             else:
                 at = None  # a later chapter, or one the record cannot place: hidden (the safe side)

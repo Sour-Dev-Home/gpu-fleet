@@ -40,7 +40,11 @@ name's forms if needed. Nothing is decided per chapter.
   captured or not. `null` = never revealed in the game; `"unset"` = not decided yet.
 - **Chapter views:** `<chapter>/names.json` keeps its current shape (`{chapter, speakers: [{speaker, box, forms,
   shown_from}]}`), so pass 2, the listening room and the bible page read it unchanged. The page regenerates every
-  captured chapter's view on each change:
+  captured chapter's view on each change. Each view lists **every** record character whose name is not yet revealed
+  by that chapter, whether or not they talk or are named in it, because pass 2 can name a character it only sees
+  (ADR 0085). An undecided or never-revealed character who does not talk there is listed with `shown_from: null`.
+  A confirmed role, or a name revealed in an earlier chapter, is listed only where it talks, is named, or was
+  migrated, since there is nothing to guard:
   - reveal in a **later** chapter or `null` → `shown_from: null` (label only, all chapter);
   - reveal in **this** chapter → `{scene, order}`, the fleet scene that holds that event (from `borders.confirmed.json`);
   - reveal in an **earlier** chapter → known from the start: `{scene: <the chapter's first scene>, order: 0}`
