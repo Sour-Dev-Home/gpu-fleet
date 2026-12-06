@@ -16,6 +16,7 @@ One row per text box, in any order.
 | `order` | int | The line's position in the game's script; with the scene id it identifies a line (an order may repeat across scenes; `heard.json` and fleet-review key on event and order). |
 | `text` | str | The line as shown. Game text: the table folder stays on the maintainer's machine. |
 | `voice` | bool (evt rows) | Whether the line is spoken (any non-empty value counts as spoken). Unspoken evt lines still count for `first_order`. |
+| `speakerName` | str, optional | Who speaks the line: the character's default name. It equals the box label only for characters without aliases; the game picks the label at run time from story flags, so the table cannot carry it (a run-time capture from the mod, not filed). |
 | `startFrame` | int or null | The frame, from the scene's start, at which the line's text box opens (evt rows). |
 
 ## `evt-timeline.jsonl`
@@ -36,4 +37,5 @@ prefix rule with an explicit `chapter` field.
 
 - `fleet-segment calibrate|run --table <folder>`: both files, every field above.
 - `fleet-review serve --table <folder>`: only `script-table.jsonl`, only `scene`, `order` and `text`, and only for the
-  one line whose panel is open in the chapter view.
+  one line whose panel is open in the chapter view. Also `speakerName` and `text` of every row, for the listening
+  room, the bible and the names page (ADR 0070).

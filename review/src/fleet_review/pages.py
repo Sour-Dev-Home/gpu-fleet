@@ -835,7 +835,11 @@ def _speaker_card(c: dict) -> str:
         f"<a href='{esc(f['listen'])}'>{esc(f['scene'])}, {f['t']:.1f} s</a></figcaption></figure>"
         for f in c["frames"]
     )
-    return f"<article class=speaker-card data-speaker='{esc(c['speaker'])}'><h3>{esc(c['shown'])}</h3><div class=frames>{figs}</div></article>"  # fmt: skip
+    known = ""
+    if c.get("known"):  # (label, href) from the names page's row; the label holds no speaker name
+        label, href = c["known"]
+        known = f"<p class=known>name known from: <a href='{esc(href)}'>{esc(label)}</a></p>"
+    return f"<article class=speaker-card data-speaker='{esc(c['speaker'])}'><h3>{esc(c['shown'])}</h3>{known}<div class=frames>{figs}</div></article>"  # fmt: skip
 
 
 BIBLE_LOCK = "Confirm locks the bible for pass 2."

@@ -23,7 +23,7 @@ from .chapter import scene_state as chapter_scene_state
 from .media import Media, snap
 from .security import inside, install_guard
 from .sources import SourceError, canonical_sha, load_card_draft, load_scenes, validate_card
-from .state import EPS, build_queue, card_state, scene_views
+from .state import EPS, QueueItem, build_queue, card_state, scene_views
 from .store import Store
 
 PLACES_LOCK = (
@@ -122,12 +122,44 @@ def create_app(
             raise HTTPException(404, f"no scene {scene}")
         return scenes, views[scene], ds
 
+    def names_model(scenes):
+        """What the names page, its queue item and the bible's link share (ADR 0070), computed and never written:
+        (record, last log row, lines, page rows, captured chapters in order, views, shown). None without a record
+        or a script table."""
+        record, last = names.current(store)
+        if record is None:
+            return None
+        chapters, by, captured, every = names.inputs(data, table, scenes)
+        if every is None:
+            return None
+        lines = namecands.game_lines(every, chapters, captured)
+        order = sorted(chapters, key=namecands.chapter_order)
+        rows = namecands.page_rows(record, lines, namecands.last_picks(store), order)
+        said = {ch: {r["speaker"] for r in rows if ch in r["said_in"]} for ch in order}
+        views = {
+            ch: names.chapter_view(record, chapters[ch], by[ch], captured, said=said[ch])
+            if ch in by
+            else names.View(ch, None, "no script-table rows for this chapter")
+            for ch in order
+        }
+        return record, last, lines, rows, order, views, namecands.display_names(rows)
+
+    def names_items(scenes, first):
+        try:
+            model = names_model(scenes)
+        except SourceError as e:  # never fail the whole queue for the table (as bible.queue_items)
+            return [QueueItem(next(iter(first.values())), "names", 1, f"names skipped: {e}", url="/names")] if first else []  # fmt: skip
+        if model is None:
+            return []
+        return namecands.queue_items(model[5], first, model[6])
+
     def extra_items(scenes):
         first = {}
         for s in sorted(scenes, key=lambda s: s.start):
             first.setdefault(s.chapter, s.scene)
         return (
             bible.queue_items(chapter_dirs(data, scenes), first, store)
+            + names_items(scenes, first)
             + pass2review.queue_items(data, scenes, store)
             + pass2review.verdict_items(data, scenes, store)
         )
@@ -440,30 +472,19 @@ def create_app(
     @app.get("/names", response_class=HTMLResponse)
     def names_page():
         """The names page (ADR 0070). It only reads: the chapter files' state is computed, never written."""
-        record, last = names.current(store)
-        if record is None:
+        if names.current(store)[0] is None:
             return pages.names_page({"migrated": False, "has_table": table is not None})
         scenes = load_scenes(data)
-        chapters, by, captured, every = names.inputs(data, table, scenes)
-        if every is None:
+        model = names_model(scenes)
+        if model is None:
             return pages.names_page({"migrated": True, "has_table": False})
-        lines = namecands.game_lines(every, chapters, captured)
-        order = sorted(chapters, key=namecands.chapter_order)
-        rows = namecands.page_rows(record, lines, namecands.last_picks(store), order)
-        said = {ch: {r["speaker"] for r in rows if ch in r["said_in"]} for ch in order}
-        views = {
-            ch: names.chapter_view(record, chapters[ch], by[ch], captured, said=said[ch])
-            if ch in by
-            else names.View(ch, None, "no script-table rows for this chapter")
-            for ch in order
-        }
+        record, last, lines, rows, order, views, shown = model
         live = last if last.value.get("change", {}).get("action") != "migrate" else None
         counts = {"total": len(rows), "unset": sum(r["unset"] for r in rows)}
         counts |= {g: sum(r["group"] == g for r in rows) for g in namecands.GROUPS}
-        shown = namecands.display_names(rows)
         return pages.names_page({
             "rows": rows, "based_on": canonical_sha(record), "views": views, "counts": counts,
-            "chapters_total": len({x.chapter for x in lines if x.chapter} | set(chapters)),
+            "chapters_total": len({x.chapter for x in lines if x.chapter} | set(order)),
             "captured": order, "last": live, "shown": shown,
             "last_text": namecands.describe_change(live.value.get("change", {}), lines, shown) if live else None,
             "migrated": True, "has_table": True,
@@ -509,6 +530,15 @@ def create_app(
         rows = listen.table_rows(table, {s.event for s in mine})
         run = load_run(folder, mine[0].source_sha256)
         cards = bible.speaker_cards([(s.scene, s.event) for s in mine], run.lines, rows, names)
+        if cards:  # "name known from", the names page's own label (ADR 0070)
+            try:
+                model = names_model(scenes)
+            except SourceError:
+                model = None
+            by_row = {r["speaker"]: r for r in model[3]} if model else {}
+            for c in cards:
+                if r := by_row.get(c["speaker"]):
+                    c["known"] = (r["reveal"], f"/names#{r['id']}")
         labels = bible.speaker_labels(st.entities, names, rows or [],
                                       [r["text"] for r in rows or [] if isinstance(r.get("text"), str)],
                                       listen.load_config(data), roles=roles)  # fmt: skip

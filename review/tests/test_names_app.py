@@ -859,3 +859,96 @@ def test_the_box_is_trimmed(client, store):
     )
     pell = next(x for x in names.current(store)[0]["speakers"] if x["speaker"] == "Pell")
     assert pell["box"] == "the clerk"
+
+
+# Task 7: the queue item, the bible's link
+def _names_items(client):
+    return [i for i in client.get("/api/queue").json() if i.get("panel") == "names"]
+
+
+def test_the_queue_points_at_the_names_page_for_a_chapter_waiting_on_a_speaker(client):
+    (item,) = _names_items(client)
+    assert item["reason"] == "names undecided: 1 speakers"
+    assert item["url"] == "/names?filter=undecided&chapter=ch1" and item["rank"] == 5
+
+
+def test_no_names_queue_item_once_everyone_who_talks_is_decided(client, store):
+    _post(client, store, action="decide", speaker="Pell", known_from=None)
+    assert not _names_items(client)
+
+
+def test_no_names_queue_item_without_a_table(app_data, store):
+    assert names.current(store)[0] is not None
+    assert not _names_items(_client(app_data, store, table=False))
+
+
+def test_no_names_queue_item_without_a_record(data, store):
+    write_table(data, ROWS)
+    assert names.current(store)[0] is None and not _names_items(_client(data, store))
+
+
+def test_the_queue_count_is_the_rows_the_link_shows(app_data, client, store):
+    import re
+
+    _add_joker(store)  # a proposed-role style undecided row also counts: one meaning
+    write_table(app_data, ROWS + [
+        {"scene": "e01_007_001", "order": 3, "text": "Lamps again.", "speakerName": "Joker"},
+        {"scene": "e01_008_001", "order": 5, "text": "Thank you, Pell.", "speakerName": "Pell"}])  # fmt: skip
+    (item,) = _names_items(client)
+    page = client.get("/names").text
+    shown = [
+        m
+        for m in re.findall(
+            r"<article class=nrow[^>]*data-chapters='([^']*)'[^>]*data-unset=(\d)", page
+        )
+        if m[1] == "1" and "ch1" in m[0].split()
+    ]
+    assert item["reason"] == f"names undecided: {len(shown)} speakers" and len(shown) == 2
+
+
+def test_the_names_item_is_a_new_pill_on_the_queue_page(client):
+    page = client.get("/").text
+    assert "names undecided: 1 speakers</span>" in page
+    assert (
+        "href='/names?filter=undecided&amp;chapter=ch1'" in page
+        or "href='/names?filter=undecided&chapter=ch1'" in page
+    )
+    assert (
+        page.split("names undecided")[0].rsplit("<span class='pill", 1)[1].count("data-kind=new")
+        == 1
+    )
+
+
+def test_a_gap_in_a_chapters_scenes_is_one_item_to_the_names_page(client, store):
+    rec, _ = names.current(store)
+    rec["speakers"][0]["known_from"] = {
+        "event": "e01_099",
+        "order": 77,
+    }  # Tamsin: an event no scene holds
+    store.add(names.SCOPE, names.TARGET, "set", {"record": rec, "change": {"action": "test"}})
+    (item,) = _names_items(client)
+    assert item["reason"].startswith("names: Tamsin: e01_099:77") and item["url"] == "/names"
+    assert item["rank"] == 1
+
+
+def test_a_gap_reason_never_shows_the_protagonists_default_name():
+    from fleet_review import namecands
+
+    v = names.View(
+        "ch1", None, "Joker: e01_001:3 is in no scene of ch1; Wren: e01_002:1 is in no scene of ch1"
+    )
+    (item,) = namecands.queue_items({"ch1": v}, {"ch1": "ch1-s001"}, {"Joker": "the protagonist"})
+    assert "Joker" not in item.reason and item.reason.startswith(
+        "names: the protagonist: e01_001:3"
+    )
+    assert "Wren: e01_002:1" in item.reason
+
+
+def test_the_bible_card_says_when_the_name_is_known_and_links_to_its_row(client, app_data):
+    from test_bible import draft
+
+    draft(app_data / "ch1")
+    page = client.get("/chapter/ch1/bible").text
+    card = page.split("data-speaker='Tamsin'")[1].split("</article>")[0]
+    assert "name known from:" in card and "/names#sp-" in card and "ch1 · ch1-s002 · 4" in card
+    assert "<p class=known>" in card

@@ -11,6 +11,7 @@ import re
 from dataclasses import dataclass
 
 from . import bible, names, pass2rules
+from .state import QueueItem
 from .store import Store
 
 FAR = 10**9
@@ -338,6 +339,32 @@ def display_names(rows: list[dict]) -> dict:
     """How the page shows each speaker (bible.display_name): the protagonist as its stand-in, never the default name
     (Task 6 review M1). For visible text only; data-* attributes keep the speaker id."""
     return _Shown({r["speaker"]: bible.display_name(r) for r in rows})
+
+
+def queue_items(views: dict[str, "names.View"], first_scene: dict[str, str],
+                shown: dict | None = None) -> list[QueueItem]:  # fmt: skip
+    """One queue item per captured chapter whose view is withheld (ADR 0070): the undecided count (the names page's
+    `?filter=undecided&chapter=` rows: no reveal decided, a proposed role included) or, for a gap, why. `shown` maps a
+    speaker to the name the page shows, so a gap reason never says the protagonist's default name."""
+    shown = shown or {}
+    out = []
+    for ch, v in views.items():
+        if v.doc is not None or ch not in first_scene:
+            continue
+        if v.waiting:
+            out.append(QueueItem(first_scene[ch], "names", 5, f"names undecided: {len(v.waiting)} speakers",
+                                 url=f"/names?filter=undecided&chapter={ch}"))  # fmt: skip
+            continue
+        parts = []
+        for part in v.why.split("; "):
+            for sp, name in shown.items():
+                if name != sp and part.startswith(f"{sp}: "):
+                    part = f"{name}: {part[len(sp) + 2 :]}"
+            parts.append(part)
+        out.append(
+            QueueItem(first_scene[ch], "names", 1, f"names: {'; '.join(parts)}", url="/names")
+        )
+    return out
 
 
 def _reveal_chapter(row: dict, at: dict[tuple[str, int], Line]) -> str | None:
