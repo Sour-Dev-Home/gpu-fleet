@@ -884,12 +884,20 @@ login, the vault password or a bucket name. Scenes and movies both run (maintain
 tests use a fake broker). Prove them on one non-copyrighted clip first (data class `open`, a clip you may share), by
 hand, through the vault (`./scripts/with-secrets.ps1 -Names FLEET_ADMIN_TOKEN,FLEET_BROKER_URL -- <command>`).
 The ids must be `ch<N>` for the chapter and `ch<N>-s<NNN>` for the scene, the scene prefixed by its chapter (such as
-`ch9` and `ch9-s001`): `fleet-results` refuses any other form. Make the manifest the way a footage scene gets one:
-put the clip under `<open folder>` as a chapter, run `fleet-segment run` on it (that writes
-`<chapter>\borders.json`, which names the video), confirm the scene's borders in
-`fleet-review serve --data <open folder>`, then run `fleet-review export --data <open folder>` and
-`fleet-segment shots --data <open folder> --chapter <chapter> --scene <scene>`. That writes
-`<open folder>\<scene>\manifest.tsv` (columns `shot piece start length file sha256`, the files under `shots\`).
+`ch9` and `ch9-s001`): `fleet-results` refuses any other form. Write the manifest by hand (`fleet-segment run`
+places scenes by matching speech against the game's script, so it finds nothing in a non-game clip). For one short
+clip (30 s or less, so one piece; `MAX_PIECE` in `fleet_segment/shots.py`):
+
+```powershell
+$scene = "<open folder>\ch9-s001"
+New-Item -ItemType Directory -Force "$scene\shots" | Out-Null
+$sha = (Get-FileHash <clip>.mp4 -Algorithm SHA256).Hash.ToLower()
+Copy-Item <clip>.mp4 "$scene\shots\$sha.mp4"
+# tab-separated; the header must match exactly; length in seconds
+"shot`tpiece`tstart`tlength`tfile`tsha256", "001`t1`t0.000`t<seconds>.000`tshots/$sha.mp4`t$sha" |
+  Set-Content -Encoding utf8NoBOM "$scene\manifest.tsv"
+```
+
 Don't press Run pass 1 on it: the panel sends pass 1 as `footage`. Then:
 
 ```powershell
