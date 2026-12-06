@@ -14,6 +14,7 @@ from .rules import (
     Checks,
     anchor_of,
     box_text,
+    exact_case_forms,
     guarded_names,
     key_of,
     merge_shots,
@@ -361,16 +362,26 @@ def build_scene(ch: Chapter, data: Path, scene: str, cfg: dict, cps: float) -> S
         script=[d["text"] for d in dialogue if d["text"]],
         literals=literals,
         marks=marks,
+        exact=exact_case_forms(ch.names),  # ADR 0086
     )
     caps = {k: v for k, v in cfg.items() if k.endswith(("_brief_cap", "_full_cap"))}
     return SceneInput(scene, kind, bundle, sk["entries"], checks, flags, sk["firstLineAt"], ch.names_sha256,
                       ch.bible_sha256, caps)  # fmt: skip
 
 
+def checks_doc(checks: Checks) -> dict:
+    """The checks as pass2.json and the cache key hold them: `exact` (ADR 0086) only when not empty, so every scene
+    with no exact-case name keeps the key and the file it had before the field existed."""
+    out = asdict(checks)
+    if not out["exact"]:
+        del out["exact"]
+    return out
+
+
 def cache_key(inp: SceneInput, digest: str, version: str) -> str:
     """SHA-256 of what decides the answer and its checks (spec section 6; ADR 0012's shape): the bundle (dialogue,
     refer_as and the bible slice), the skeleton, the checks (names), the model digest and the prompt version."""
-    return hashlib.sha256(canonical({"bundle": inp.bundle, "skeleton": inp.skeleton, "checks": asdict(inp.checks),
+    return hashlib.sha256(canonical({"bundle": inp.bundle, "skeleton": inp.skeleton, "checks": checks_doc(inp.checks),
                                      "caps": inp.caps, "options": OPTIONS[version],
                                      "model_digest": digest, "prompt_version": version})).hexdigest()  # fmt: skip
 

@@ -10,7 +10,7 @@ and keys. A T tuned in the room goes to <data>/review/pass2-config.json as snap_
 import json
 import math
 import re
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable
 from dataclasses import dataclass, field
 from importlib import resources
 from itertools import pairwise
@@ -269,7 +269,7 @@ def _runs(script: list[str], n: int) -> set[tuple[str, ...]]:
     return {tuple(stream[i : i + n]) for i in range(len(stream) - n + 1)}
 
 
-def _names_in(text: str, names: list[str], exact: frozenset[str] = frozenset()) -> list[str]:
+def _names_in(text: str, names: list[str], exact: Collection[str] = ()) -> list[str]:
     """The names said in text, whole word. A name in `exact` (ADR 0086: also an ordinary word, "More") counts only in
     its exact spelling; every other name in any case."""
     return [
@@ -279,13 +279,15 @@ def _names_in(text: str, names: list[str], exact: frozenset[str] = frozenset()) 
     ]
 
 
-def exact_case_forms(names: list[dict] | None) -> frozenset[str]:
-    """ADR 0086: the speaker and every form of each names row (record or chapter view) marked exact_case."""
-    return frozenset(
-        f
-        for sp in names or []
-        if sp.get("exact_case") is True
-        for f in [sp["speaker"], *sp["forms"]]
+def exact_case_forms(names: list[dict] | None) -> list[str]:
+    """ADR 0086: the speaker and every form of each names row (record or chapter view) marked exact_case, sorted."""
+    return sorted(
+        {
+            f
+            for sp in names or []
+            if sp.get("exact_case") is True
+            for f in [sp["speaker"], *sp["forms"]]
+        }
     )
 
 
@@ -356,7 +358,7 @@ def validate(
     cfg: dict,
     *,
     allow_empty: bool = False,
-    exact: frozenset[str] = frozenset(),
+    exact: Collection[str] = (),
 ) -> list[dict]:
     """Everything wrong with texts in pass 2's answer shape ({summary: {brief, full}, lines: [{key, brief, full}]});
     [] when they may be written. groups: the line keys asked for; shown: the names shown per key and under "summary";
@@ -444,9 +446,9 @@ class Checks:
     marks: list[str] = field(
         default_factory=list
     )  # placeholder marks the boxes themselves show ("???")
-    # names matched only in their exact spelling (ADR 0086, exact_case_forms). Review-side only: the worker's copy
-    # has no such field, so checks pass 2 stored (pass2.json) leave it empty and stay case-blind (the safe side).
-    exact: frozenset[str] = frozenset()
+    exact: list[str] = field(
+        default_factory=list
+    )  # names matched only in their exact spelling (ADR 0086, exact_case_forms); sorted
 
 
 class SkeletonError(Exception):
@@ -771,7 +773,7 @@ def build_skeleton(kind: str, start: float, end: float, lines: list[dict], unpla
 
 
 def bible_problems(entities: list[dict], guarded: list[str], script: list[str], literals: list[str],
-                   cfg: dict, exact: frozenset[str] = frozenset()) -> list[dict]:  # fmt: skip
+                   cfg: dict, exact: Collection[str] = ()) -> list[dict]:  # fmt: skip
     """Spec section 3's text rules: label and full non-empty and within caps, no guarded name (names attach only
     through speaker), no script run of script_run_words words, no scaffolding, labels unique (case-folded)."""
     out, labels = [], set()

@@ -57,7 +57,7 @@ def _own(row) -> list[str]:
     return [row["speaker"], *row["forms"]]
 
 
-def _cand(kind, lines, i, index, own, exact=frozenset()) -> dict:
+def _cand(kind, lines, i, index, own, exact=()) -> dict:
     ln = lines[i]
     ctx = [x for x in lines[max(0, i - 2) : i] if x.event == ln.event]
     return {"kind": kind, "index": index, "event": ln.event, "order": ln.order, "chapter": ln.chapter,
@@ -101,10 +101,10 @@ class SaidIndex:
             if x.speaker is not None:
                 self.first.setdefault(x.speaker, i)
 
-    def said(self, own: list[str], exact: frozenset[str] = frozenset()) -> list[int]:
+    def said(self, own: list[str], exact: list[str] | tuple[str, ...] = ()) -> list[int]:
         """The lines that say one of own; a name in exact (ADR 0086) only in its exact spelling. The casefolded
         word index still finds its lines (a superset); the matcher drops the ones with another spelling."""
-        key = (tuple(own), exact)
+        key = (tuple(own), tuple(sorted(exact)))
         if key not in self._said:
             look: set[int] | None = set(self.always)
             for f in own:

@@ -13,15 +13,16 @@ MORE = {"speaker": "More", "box": "the stranger", "forms": [], "kind": "name", "
         "decided_by": "maintainer", "exact_case": True}  # fmt: skip
 WREN = {"speaker": "Wren", "box": "???", "forms": [], "kind": "name", "known_from": None,
         "decided_by": "maintainer"}  # fmt: skip
-EXACT = frozenset({"More"})  # pass2rules.exact_case_forms([MORE, WREN]), pinned in the first test
+EXACT = ["More"]  # pass2rules.exact_case_forms([MORE, WREN]), pinned in the first test
 
 
 def test_exact_case_forms_are_a_marked_speaker_and_its_forms_only():
-    assert pass2rules.exact_case_forms([{**MORE, "forms": ["Mo"]}, WREN]) == frozenset(
-        {"More", "Mo"}
-    )
-    assert pass2rules.exact_case_forms([{**MORE, "exact_case": False}]) == frozenset()
-    assert pass2rules.exact_case_forms(None) == frozenset()
+    assert pass2rules.exact_case_forms([{**MORE, "forms": ["Mo"]}, WREN]) == [
+        "Mo",
+        "More",
+    ]  # sorted
+    assert pass2rules.exact_case_forms([{**MORE, "exact_case": False}]) == []
+    assert pass2rules.exact_case_forms(None) == []
 
 
 @pytest.mark.parametrize(("text", "hits"), [
@@ -54,7 +55,7 @@ def test_the_pass2_guard_honours_exact_case(brief, flagged):
 
 
 def test_checks_default_to_no_exact_names():
-    assert pass2rules.Checks([], {}, [], []).exact == frozenset()
+    assert pass2rules.Checks([], {}, [], []).exact == []
 
 
 def _bible_codes(full: str) -> list[str]:
@@ -124,7 +125,7 @@ def test_the_view_carries_the_flag_only_when_true_and_round_trips(ch1, tmp_path)
     from fleet_review import listen
 
     assert listen.read_names(tmp_path) == doc["speakers"]
-    assert pass2rules.exact_case_forms(listen.read_names(tmp_path)) == frozenset({"More"})
+    assert pass2rules.exact_case_forms(listen.read_names(tmp_path)) == ["More"]
 
 
 def test_a_view_flag_that_is_not_true_is_refused(tmp_path):

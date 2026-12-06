@@ -28,10 +28,14 @@ case-sensitively, whole word, with the same word boundaries; every other name st
 - The field is written only when true (absent is false), in the record and in each chapter view's speaker entry, so
   existing records and views stay byte-identical. Readers (the room's `read_names`, the worker's bundle) accept it
   only as `true`.
-- `pass2rules.exact_case_forms(rows)` gives the exact set; `_names_in(text, names, exact)` takes it; `Checks` gains an
-  `exact` field (default empty). Every caller passes it: the room's checks, the bible's, the views' "said here", and
-  the moment finder (the word index still finds candidate lines by casefolded words; the matcher then drops the ones
-  with another spelling).
+- `exact_case_forms(rows)` gives the exact names as a sorted list; `names_in(text, names, exact)` takes it; `Checks`
+  gains an `exact` field (default empty list). Both copies of the rules (`fleet_review/pass2rules.py` and
+  `fleet_worker/pass2/rules.py`) carry the same bodies. Every caller passes it: pass 2's own validation and its
+  speaker bible (the worker builds `exact` from the chapter view next to the guarded names), the room's checks, the
+  bible's, the views' "said here", and the moment finder (the word index still finds candidate lines by casefolded
+  words; the matcher then drops the ones with another spelling).
+- `pass2.json` stores `checks.exact` only when it is not empty, and the room's rebuilds of stored checks read it back
+  (absent is empty), so a machine draft is checked with the flag too.
 - A sentence-start "More" still counts (fail closed). The protagonist's row cannot be marked (its name is fixed).
 
 ## Consequences
@@ -41,11 +45,12 @@ case-sensitively, whole word, with the same word boundaries; every other name st
 - Known gap: an all-caps "MORE" in a text is not caught for a marked name. Accepted: pass 2 writes sentence-case prose,
   and an all-caps line in the script is rare. A lowercase use of the name as a name ("more said") also slips; same
   reason.
-- Review-side only for matching: the worker's copy of the rules (`fleet_worker/pass2/rules.py`) still matches every
-  name case-blind, so pass 2 itself still refuses a description with "more" (noise, on the safe side), and the checks
-  it stores in `pass2.json` carry no `exact` set, so the room's checks on a machine draft stay case-blind too. Only the
-  worker's view reader changes, to accept the field. Teaching the worker the rule changes `Checks`, which is part of
-  every pass 2 cache key, so all results would be re-run: a separate decision.
+- Pass 2 no longer refuses (and repairs) a description only because it says "more": the false alarms the maintainer
+  saw are gone for a marked name.
+- Cache keys: `Checks` is part of every pass 2 cache key, but `exact` enters the key only when it is not empty. A scene
+  whose chapter has no marked name keeps its key byte for byte, so nothing is re-run. Every scene of a chapter whose
+  view lists a marked name (the view lists every unrevealed name, ADR 0085) gets a new key once and is re-run once;
+  ticking or unticking the box later does the same.
 - The maintainer must notice the clash and tick the box; nothing marks it for them.
 
 ## Trade-offs

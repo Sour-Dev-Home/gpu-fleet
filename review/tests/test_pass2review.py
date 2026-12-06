@@ -157,6 +157,29 @@ def test_edited_texts_are_checked_with_pass2s_own_checks(scene, client):
     assert r.status_code == 400 and "scaffolding" in r.text
 
 
+def test_the_checks_pass2_stored_carry_its_exact_case_names(scene, client):
+    # ADR 0086: pass2.json keeps `exact` (only when not empty); the rebuilt checks honour it
+    doc = {**DOC, "checks": {**DOC["checks"], "guarded": ["More"], "exact": ["More"]}}
+    (scene / "pass2.json").write_text(json.dumps(doc), encoding="utf-8")
+
+    def post(brief):
+        entries = [
+            {"id": "orientation", "brief": brief, "full": "Morning in a square."},
+            {"id": "box:demo_002:3", "brief": "A satchel.", "full": "A satchel on the cobbles.",
+             "importance": "detail"},
+        ]  # fmt: skip
+        return client.post(
+            "/api/scene/ch1-s002/pass2v2", json={"action": "texts", "entries": entries}
+        )
+
+    ok = post("More rain.")
+    assert ok.status_code == 400  # a sentence start still counts as the name (fail closed)
+    ok = post("Then more rain.")
+    assert ok.status_code == 200, ok.text
+    r = post("More waits.")
+    assert r.status_code == 400 and "names someone" in r.text
+
+
 def test_pass2_page_has_exactly_one_primary_and_it_is_save_texts(scene, client):
     page = client.get("/scene/ch1-s002/pass2").text
     assert page.count("class='btn p'") == 1 and "id=save-texts class='btn p'>Save texts<" in page

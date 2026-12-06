@@ -980,7 +980,7 @@ def test_the_page_renders_a_game_sized_table_within_its_bound(data, store, monke
     calls = [0]
     real = pass2rules._names_in
 
-    def counted(text, own, exact=frozenset()):
+    def counted(text, own, exact=()):
         calls[0] += 1
         return real(text, own, exact)
 

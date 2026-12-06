@@ -1220,7 +1220,8 @@ ordinary "more" into the name, and the four callers failed in two different ways
 Fix: a per-name checkbox ("Also an ordinary word: count only this exact spelling") stored as `exact_case: true` (only
 when true, so every existing record and view stays byte-identical). A marked name matches only its exact spelling;
 every other name stays case-blind. Sentence-start "More" still counts (fail closed); all-caps "MORE" slipping is the
-accepted gap. Rejected: case-sensitive for every name (a lowercase leak would slip for everyone) and auto-detection
+accepted gap. Pass 2 honours it too, and its cache key carries `exact` only when it is not empty, so every scene with
+no marked name keeps its key byte for byte (a test pins the old formula) and only chapters with one re-run once. Rejected: case-sensitive for every name (a lowercase leak would slip for everyone) and auto-detection
 from the script (invisible, and changes with the data).
 
 **Lesson:** a shared helper's one rule is right or wrong per caller. The same false match was harmless noise in a

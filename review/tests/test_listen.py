@@ -805,7 +805,7 @@ def test_the_room_checks_honour_an_exact_case_name(room, store):
     scenes = load_scenes(room)
     view = scene_views(scenes, store)["ch1-s002"]
     ctx = listen.context(room, scenes, view, chapter_dirs(room, scenes)["ch1"], room / "table")
-    assert listen.checks_v2(ctx, {"entries": []}, cfg).exact == frozenset({"Tam"})
+    assert listen.checks_v2(ctx, {"entries": []}, cfg).exact == ["Tam"]
     doc = {"lines": [{"event": "e01_007_001", "order": 1}]}
 
     def texts(brief):

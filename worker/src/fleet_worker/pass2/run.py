@@ -4,10 +4,10 @@ A rerun skips scenes whose key matches, so a Colab disconnect or a laptop sleep 
 import json
 import os
 from collections.abc import Callable
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from pathlib import Path
 
-from .bundle import SceneInput, budget, cache_key
+from .bundle import SceneInput, budget, cache_key, checks_doc
 from .rules import validate_answer
 
 PROMPT = "pass2-v2"
@@ -94,7 +94,7 @@ def run_scene(inp: SceneInput, ask_fn: Callable[[dict, str], dict | None], model
     entries = merge_entries(inp.skeleton, answer)
     doc = {"schema": "pass2-v2", "scene": inp.scene, "kind": inp.kind, "key": key, "model": model,
            "model_digest": digest, "prompt_version": PROMPT, "names_sha256": inp.names_sha256,
-           "bible_sha256": inp.bible_sha256, "checks": asdict(inp.checks),
+           "bible_sha256": inp.bible_sha256, "checks": checks_doc(inp.checks),
            "flags": inp.flags + answer_flags(entries, cps, cfg["gap_margin"]), "entries": entries}  # fmt: skip
     if inp.first_line_at is not None:
         doc["firstLineAt"] = inp.first_line_at

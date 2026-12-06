@@ -7,7 +7,7 @@ never quotes the model's text (it may hold game text)."""
 
 import json
 import re
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable
 from dataclasses import dataclass, field
 from importlib import resources
 from itertools import pairwise
@@ -39,6 +39,9 @@ class Checks:
     marks: list[str] = field(
         default_factory=list
     )  # placeholder marks the boxes themselves show ("???")
+    exact: list[str] = field(
+        default_factory=list
+    )  # names matched only in their exact spelling (ADR 0086, exact_case_forms); sorted
 
 
 class SkeletonError(Exception):
@@ -204,8 +207,26 @@ def script_runs(script: list[str], n: int) -> set[tuple[str, ...]]:
     return {tuple(stream[i : i + n]) for i in range(len(stream) - n + 1)}
 
 
-def names_in(text: str, names: list[str]) -> list[str]:
-    return [n for n in names if re.search(rf"(?<!\w){re.escape(n)}(?!\w)", text, re.IGNORECASE)]
+def names_in(text: str, names: list[str], exact: Collection[str] = ()) -> list[str]:
+    """The names said in text, whole word. A name in `exact` (ADR 0086: also an ordinary word, "More") counts only in
+    its exact spelling; every other name in any case."""
+    return [
+        n
+        for n in names
+        if re.search(rf"(?<!\w){re.escape(n)}(?!\w)", text, 0 if n in exact else re.IGNORECASE)
+    ]
+
+
+def exact_case_forms(names: list[dict] | None) -> list[str]:
+    """ADR 0086: the speaker and every form of each names row (record or chapter view) marked exact_case, sorted."""
+    return sorted(
+        {
+            f
+            for sp in names or []
+            if sp.get("exact_case") is True
+            for f in [sp["speaker"], *sp["forms"]]
+        }
+    )
 
 
 def shown_by(names: list[dict] | None, scene_order: list[str], scene: str, order: int | None,
@@ -372,7 +393,11 @@ def validate_answer(answer, kind: str, skeleton: list[dict], checks: Checks, cfg
                     _p(path, "cap", f"{eid} {k} is {len(text)} characters; the cap is {caps[k]}")
                 )
             allowed_names = {x.casefold() for x in checks.shown.get(eid, [])}
-            if [x for x in names_in(text, checks.guarded) if x.casefold() not in allowed_names]:
+            if [
+                x
+                for x in names_in(text, checks.guarded, checks.exact)
+                if x.casefold() not in allowed_names
+            ]:
                 out.append(_p(path, "name", f"{eid} {k} names someone the game has not shown yet"))
             w = words(text)
             if any(tuple(w[i : i + n]) in runs for i in range(len(w) - n + 1)):
