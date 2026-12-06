@@ -1152,3 +1152,26 @@ chapter-view dots and the "pass 1 not run" queue reason. Movies run like scenes 
 - **Parked, not fixed:** a Stop button, step timeouts, `run_tree` ignoring its args, Ctrl+C under the POSIX process
   group, cleanup after a hard kill, and the POSIX reap race. They are listed in the runbook section "Running pass 1
   from fleet-review".
+
+## The runner's first live run: one open clip through real S3 (2026-12-06)
+
+**What ran:** the by-hand drill from the runbook, before any footage. One 10 s Creative Commons clip (the Big Buck
+Bunny sample, 991 KB) as data class `open`, chapter `ch9`, scene `ch9-s001`, worker `colab2`. Enqueue through the
+broker's presigned PUT, the worker's lease and presigned GET, `qwen3-vl:8b-instruct` on 5 frames, fetch. Result: "1 done,
+0 pending, 0 mismatched" and a correct description (a sunlit forest, a tree whose roots form a hollow). This is the
+first time the urllib PUT and GET ran against real S3; every test before used a fake broker.
+
+**What failed first, and what it taught:**
+- **The checkout was stale.** The command ran from a `main` still at the commit before the day's three merges, so
+  `fleet-enqueue` had no `--via-broker` ("unrecognized arguments"). Merging a PR moves `origin/main`, not your local
+  `main`; the feature work lived in worktrees, which hid it. **Lesson:** pull the checkout you run from before a drill;
+  the runbook now says so.
+- **The vault's admin token was stale.** The token was rotated on 2026-11-26 (Secret Manager version 1 disabled three
+  minutes after it was made); the broker reads `latest`, the vault kept version 1, and the broker answered 401. Found
+  by comparing the two copies without printing either. **Lesson:** a second copy of a secret drifts at the first
+  rotation. That is the case for the panel's design (ADR 0069), which reads Secret Manager at run time and keeps no
+  copy; the runbook now has a compare-and-refresh step for the by-hand path.
+- Both failures cost nothing: arguments are checked before any upload, and a refused token registers no job.
+
+**Numbers:** one clip, 991 KB, 10.0 s; 5 frames sampled; one result of 708 bytes. Cost: free (colab2's GPU; S3 well
+inside the free plan).
