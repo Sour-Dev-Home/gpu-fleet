@@ -353,9 +353,8 @@ def create_app(
         if c0 is not None and c0.target == names.TARGET:
             if c0.kind != "revert" and c0.value.get("change", {}).get("action") == "migrate":
                 raise HTTPException(400, "the migration is not undone here")
-            with (
-                NAMES_LOCK
-            ):  # the check, the revert row and the mirror are one step (like save_names)
+            # the check, the revert row and the mirror are one step (like save_names)
+            with NAMES_LOCK:
                 if table is None:
                     raise HTTPException(409, pass2rules.NO_SCRIPT)
                 cur = names.current(store)[1]

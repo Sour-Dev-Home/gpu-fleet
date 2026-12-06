@@ -284,6 +284,25 @@ def test_a_failed_mirror_during_undo_can_be_completed_with_a_rewrite(
     assert "Pell" not in record_file.read_text("utf-8")  # rewrite heals the record file too
 
 
+def test_a_failed_record_write_during_undo_leaves_no_stale_view(
+    client, app_data, store, monkeypatch
+):
+    _post(client, store, action="decide", speaker="Pell", known_from=None)
+    view = app_data / "ch1" / "names.json"
+    undone_state = view.read_bytes()  # the view that names Pell: the row being undone
+    _, row = names.current(store)
+    real = names.listen.write_json_atomic
+
+    def boom(path, doc):
+        if path == names.record_path(app_data):
+            raise OSError("disk full")
+        return real(path, doc)
+
+    monkeypatch.setattr(names.listen, "write_json_atomic", boom)
+    assert client.post(f"/api/correction/{row.id}/revert").status_code == 500
+    assert not view.exists() or view.read_bytes() != undone_state
+
+
 def _add_joker(store):
     rec, _ = names.current(store)
     joker = {"speaker": "Joker", "box": "<HERO_NAME>", "forms": ["<HERO_NAME>"], "kind": "name",

@@ -277,9 +277,8 @@ def save(data: Path, store: Store, record: dict, change: dict, *, producer: str,
                          based_on=canonical_sha(before) if before is not None else None,
                          producer=producer, reason=reason)  # fmt: skip
     except Exception as e:
-        if (
-            before is not None
-        ):  # the log did not take the row: put the mirror back as the log has it
+        # the log did not take the row: put the mirror back as the log has it
+        if before is not None:
             try:
                 listen.write_json_atomic(record_path(data), before)
             except Exception as restore_error:
@@ -406,9 +405,8 @@ def apply(
         raise LookupError(f"no speaker {speaker!r} in the record or the script table")
     if action == "edit" and not ("box" in body and "forms" in body):
         raise ValueError("edit saves a box and forms")
-    tok = token_fallback(
-        row
-    )  # before any field changes: the box is how the protagonist is recognised
+    # before any field changes: the box is how the protagonist is recognised
+    tok = token_fallback(row)
     if tok is not None and body.get("kind") == "role":
         raise ValueError("the protagonist is a name")
     if "box" in body:
@@ -471,8 +469,17 @@ def mirror(
     record, _ = current(store)
     if record is None:
         return None
-    listen.write_json_atomic(record_path(data), record)
     chapters, by, captured, every = inputs(data, table, scenes)
+    try:
+        listen.write_json_atomic(record_path(data), record)
+    except Exception:
+        # the views can no longer be told to match the log: withdraw them all, then report
+        for ch in chapters:
+            try:
+                (data / ch / listen.NAMES).unlink(missing_ok=True)
+            except OSError:
+                pass
+        raise
     if every is None:
         return None  # no table: who talks where is unknown, so no view is touched
     return write_views(data, record, chapters, by, captured)
