@@ -1,6 +1,6 @@
 # 0086: Exact-case names for names that are ordinary words
 
-**Status:** Proposed (design approved by the maintainer, 2026-12-06; awaiting approval of this record)
+**Status:** Accepted (maintainer, 2026-12-06)
 **Date:** 2026-12-06
 
 ## Context
