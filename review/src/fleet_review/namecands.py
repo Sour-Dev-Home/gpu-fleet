@@ -67,18 +67,33 @@ def _cand(kind, lines, i, index, own) -> dict:
 _WORD = re.compile(r"\w+")
 
 
+def _plain(s: str) -> bool:
+    """True when casefold() and the matcher's re.IGNORECASE agree on every character of s: ASCII, or a character
+    with no case at all (its own lower, upper and casefold; curly quotes, dashes, CJK). Anything cased beyond ASCII
+    (é, Greek, Turkish İ and ı, U+0345, the Kelvin sign) is left to the matcher (re-review N1)."""
+    return s.isascii() or all(
+        c.isascii() or c == c.lower() == c.upper() == c.casefold() for c in set(s)
+    )
+
+
 class SaidIndex:
     """One game-wide pass over the lines for the names page (Task 6 review I2): each word, casefolded, to the lines
     that hold it, and each speaker's first line. A whole-word match of a name puts every word of the name on a word
     boundary of the line, so only the lines holding the name's rarest word are checked, with the guards' own matcher
-    (pass2rules._names_in): the answers are the full scan's. A name with no word character is scanned in full."""
+    (pass2rules._names_in): the answers are the full scan's. That holds only where casefold() and re.IGNORECASE fold
+    alike (_plain), so a line that is not plain is always checked, and a name with a character that is not plain, or
+    with no word character, is checked against every line."""
 
     def __init__(self, lines: list[Line]):
         self.lines = lines
         self.by_word: dict[str, list[int]] = {}
         self.first: dict[str, int] = {}
+        # lines whose words casefold() may split or join unlike the matcher
+        self.always: list[int] = []
         self._said: dict[tuple[str, ...], list[int]] = {}
         for i, x in enumerate(lines):
+            if not _plain(x.text):
+                self.always.append(i)
             for w in set(_WORD.findall(x.text.casefold())):
                 self.by_word.setdefault(w, []).append(i)
             if x.speaker is not None:
@@ -87,11 +102,12 @@ class SaidIndex:
     def said(self, own: list[str]) -> list[int]:
         key = tuple(own)
         if key not in self._said:
-            look: set[int] | None = set()
+            look: set[int] | None = set(self.always)
             for f in own:
                 words = _WORD.findall(f.casefold())
-                if not words:
-                    look = None  # nothing to look up: check every line
+                if not words or not _plain(f):
+                    # nothing to look up, or casefold() may not find it: check every line
+                    look = None
                     break
                 look |= set(min((self.by_word.get(w, []) for w in words), key=len))
             where = range(len(self.lines)) if look is None else sorted(look)
@@ -289,7 +305,10 @@ def page_rows(record: dict, lines: list[Line], picks: dict[str, dict],
             f for f in dict.fromkeys(own) if f.casefold() in shared and f.casefold() not in marked
         ]
         sh_ok = [f for f in dict.fromkeys(own) if f.casefold() in shared and f.casefold() in marked]
-        others = {f: [s for s in shared[f.casefold()] if s != r["speaker"]] for f in sh + sh_ok}
+        # the page shows these, so by display name: "the protagonist", never the default name (re-review N2)
+        others = {
+            f: [shown[s] for s in shared[f.casefold()] if s != r["speaker"]] for f in sh + sh_ok
+        }
         fl = first.get(r["speaker"])
         out.append({
             "speaker": r["speaker"], "id": row_id(r["speaker"]), "box": r["box"], "forms": list(r["forms"]),

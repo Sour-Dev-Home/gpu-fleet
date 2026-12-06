@@ -277,6 +277,10 @@ def test_a_view_takes_who_is_said_from_the_caller_when_given(ch1):
     assert "Pell" not in [
         sp["speaker"] for sp in less.doc["speakers"]
     ]  # the given set is what is used
+    with pytest.raises(
+        TypeError
+    ):  # keyword-only, so a writer never passes it by position (re-review N3)
+        names.chapter_view(rec, chapters["ch2"], ROWS2, captured, set())
 
 
 def test_write_views_rewrites_only_changed_views_and_removes_withheld_ones(ch1):

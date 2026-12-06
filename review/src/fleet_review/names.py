@@ -147,10 +147,12 @@ def chapter_view(
     cs: ChapterScenes,
     rows: list[dict],
     captured: dict[str, str],
+    *,
     said: set[str] | None = None,
 ) -> View:
     """said: the speakers whose name or a form is said in this chapter, when the caller knows it already (the names
-    page's word index); None scans the chapter's lines here."""
+    page's word index); None scans the chapter's lines here. Keyword-only, so a writer never passes it by position
+    (re-review N3): the written views always come from the full scan."""
     here = chapter_rank(cs.chapter)
     talking = _talking(rows)
     texts = [r["text"] for r in rows if isinstance(r.get("text"), str)]

@@ -26,6 +26,7 @@
     const r = P.onAnswer(status, json, what, row ? row.id : null);
     if (r.do === "go") return ok();
     if (r.do === "refresh") return reloadAt(row ? row.id : null, r.note);
+    if (r.do === "reload") return reloadAt(r.rowId, r.note); // maybe stored: show the server's state (re-review N4)
     if (r.undoControl && undoControl) undoControl();
     toast(r.message, true);
     if (r.do === "rewrite") { // the change is in the log; a file was not rewritten: offer the one action that heals it

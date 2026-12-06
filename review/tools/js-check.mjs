@@ -816,9 +816,22 @@ test("names: Rewrite comes back to the row that hit the failure (review M5)", ()
 });
 test("names: a refused change puts its control back; a saved one or a reload does not (review M6)", () => {
   assert.equal(NP.onAnswer(400, { detail: "shared: no speaker has that form" }).undoControl, true);
-  assert.equal(NP.onAnswer(0, { detail: "the server did not answer" }).undoControl, true);
   assert.equal(NP.onAnswer(500, { detail: "saved; press Rewrite", record_sha: "s" }).undoControl, false); // logged
   assert.equal(NP.onAnswer(200, {}).undoControl, false);
+});
+test("names: no answer, or a 500 that does not say what was stored, reloads the row from the server (re-review N4)", () => {
+  // the change may have been stored before the failure: put the control back by the server's state, not a guess
+  for (const [status, json] of [[0, { detail: "the server did not answer (offline)" }], [500, null],
+                                [500, { detail: "boom" }], [502, { detail: "bad gateway" }]]) {
+    const r = NP.onAnswer(status, json, "save", "sp-a");
+    assert.equal(r.do, "reload", status);
+    assert.equal(r.undoControl, false);
+    assert.equal(r.rowId, "sp-a");
+    assert.ok(r.note.startsWith(NP.NOTES.unsure) && r.note.includes(r.message), r.note);
+    assert.deepEqual(plain(NP.onLoad(r.note)), { focus: true, note: r.note, error: true });
+  }
+  assert.equal(NP.onAnswer(0, { detail: "x" }, "undo").rowId, null);
+  assert.equal(NP.onAnswer(400, { detail: "x" }).do, "say"); // a 4xx stored nothing: the control goes back
 });
 test("names: after a save's reload the row gets the focus, and the note is shown (review M2)", () => {
   assert.deepEqual(plain(NP.onLoad("Saved")), { focus: true, note: "Saved", error: false });
@@ -905,7 +918,7 @@ test("names: an answer's status says what the page does next", () => {
   assert.equal(r.basedOn, "s");
   const say = x => { const a = NP.onAnswer(...x); return { do: a.do, message: a.message }; };
   assert.deepEqual(plain(say([404, { detail: "no speaker 'X<b>'" }])), { do: "say", message: "no speaker 'X<b>'" });
-  assert.deepEqual(plain(say([500, null])), { do: "say", message: "the server failed (500)" });
+  assert.deepEqual(plain(say([500, null])), { do: "reload", message: "the server failed (500)" });
   assert.deepEqual(plain(say([422, { detail: [{ msg: "bad" }] }])), { do: "say", message: '[{"msg":"bad"}]' });
 });
 

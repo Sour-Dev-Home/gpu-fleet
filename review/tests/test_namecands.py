@@ -228,11 +228,17 @@ def test_describe_change_says_one_line_without_line_text(lines):
 @pytest.mark.parametrize("speaker, forms", [
     ("Wren", ["Halloway"]), ("Pell", []), ("Ferryman", []), ("Wren Halloway", []), ("wren", ["HALLOWAY"]),
     ("Nobody", ["???", "lamp"]), ("Wrenfield", []), ("Joker", ["<HERO_NAME>"]),
+    # re-review N1: where casefold() and re.IGNORECASE disagree (Turkish İ and ı, U+0345), and plain punctuation
+    ("izmir", []), ("İzmir", []), ("Iris", []), ("ırıs", []), ("Bram", []), ("Jean-Luc", []),
+    ("Zoë", []), ("Strohl", ["O'Neil"]),
 ])  # fmt: skip
 def test_the_word_index_finds_what_the_full_scan_finds(lines, speaker, forms):
     # the page's one game-wide pass (Task 6 review I2) must give the guards' matcher's answers, not an approximation
+    texts = ["The <HERO_NAME> waits.", "Lamp-light, lamp.", "So: ??? then.", "wren-halloway", "İzmir waits.",
+             "izmir, then.", "ırıs left.", "IRIS!", "Bramͅ went.", "Jean–Luc and Jean-Lucas.",
+             "(Jean-Luc)", "ZOË’s lamp.", "“STROHL.” O’Neil and o'neil."]  # fmt: skip
     extra = [namecands.Line((2, n), "ch9", "e09_001", n, "Pell", t, None, None, None, True)
-             for n, t in enumerate(["The <HERO_NAME> waits.", "Lamp-light, lamp.", "So: ??? then.", "wren-halloway"])]  # fmt: skip
+             for n, t in enumerate(texts)]  # fmt: skip
     every = lines + extra
     index = namecands.SaidIndex(every)
     row = {**WREN, "speaker": speaker, "box": speaker, "forms": forms}
@@ -242,6 +248,55 @@ def test_the_word_index_finds_what_the_full_scan_finds(lines, speaker, forms):
     assert index.said([speaker, *forms]) == full
     assert namecands.candidates(row, every, index=index) == namecands.candidates(row, every)
     assert namecands.propose_role(row, every, index) == namecands.propose_role(row, every)
+
+
+def test_the_word_index_equals_the_full_scan_on_random_mixed_script_lines():
+    import random
+
+    # re-review N1: seeded, so a failure reproduces. Letters from ASCII, Latin-1, Greek (final sigma), Turkish I,
+    # the Kelvin sign, long s and sharp s, with U+0345 and U+0307, and the punctuation names sit next to
+    rng = random.Random(1025)
+    letters = "aAeEiIkKnNrRsSoOéÉëËßẞσςΣİıKẛͅ_7"
+    gaps = [" ", " ", ", ", "-", "–", "'", "’", ". ", "(", ")", "“", "!"]
+
+    def word():
+        return "".join(rng.choice(letters) for _ in range(rng.randint(1, 3)))
+
+    forms = sorted({word() for _ in range(150)} | {f"{word()} {word()}" for _ in range(30)})
+    texts = [
+        "".join(rng.choice(gaps) + word() for _ in range(rng.randint(1, 8))) for _ in range(3000)
+    ]
+    every = [namecands.Line((1, n), "ch1", "e01_006_001", n, "Pell", t, None, None, None, False)
+             for n, t in enumerate(texts)]  # fmt: skip
+    index = namecands.SaidIndex(every)
+    found = 0
+    for i in range(0, len(forms), 2):
+        own = forms[i : i + 2]
+        full = [n for n, t in enumerate(texts) if namecands.pass2rules._names_in(t, own)]
+        assert index.said(own) == full, own
+        found += len(full)
+    assert found > 1000  # the forms are short enough that the comparison is not between empty lists
+
+
+def test_the_word_index_trusts_only_characters_the_matcher_folds_the_way_casefold_does():
+    import _sre
+    import re
+    import sys
+
+    # re-review N1, pinned against this Python's Unicode tables (about 1.5 s): a non-ASCII character the index
+    # looks up by word (namecands._plain) must be one re.IGNORECASE treats as a plain literal, and no other
+    # character that a pattern may hold (ASCII, or any cased one) may fold onto it. A future Unicode update that
+    # breaks this fails here.
+    every = [chr(i) for i in range(0x80, sys.maxunicode + 1) if not 0xD800 <= i < 0xE000]
+    plain = "".join(c for c in every if namecands._plain(c))
+    cased = "".join(c for c in every if not namecands._plain(c))
+    assert all(x not in plain for x in "İıͅKéσ")
+    assert all(x in plain for x in "’–̇名")  # punctuation, uncased marks, CJK stay looked up
+    assert not any(
+        _sre.unicode_iscased(ord(c)) for c in plain
+    )  # the matcher matches them only as themselves
+    folding = "[" + re.escape("".join(map(chr, range(0x80))) + cased) + "]"
+    assert re.findall(folding, plain, re.IGNORECASE) == []
 
 
 def test_last_picks_follow_reverts(tmp_path):

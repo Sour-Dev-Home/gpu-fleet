@@ -601,6 +601,31 @@ def ch4(app_data):
     return app_data
 
 
+def test_the_page_computes_the_chapter_views_the_writer_would(ch4, client, store, monkeypatch):
+    from fleet_review import app as app_module
+    from fleet_review.sources import load_scenes
+
+    # re-review N3: the page passes said= from its word index; the writer scans in full. Orrin talks only in ch4,
+    # is decided by the maintainer (so not kept by "migrated"), and is said in ch1 only as "Orrinͅ" (U+0345: not
+    # a word character for the guards' matcher, but casefolded to a Greek iota, re-review N1)
+    write_table(ch4, ROWS + [
+        {"scene": "e01_008_001", "order": 5, "text": "Thank you, Pell.", "speakerName": "Pell"},
+        {"scene": "e01_008_001", "order": 6, "text": "Orrinͅ went ahead.", "speakerName": "Pell"},
+        {"scene": "e04_012_001", "order": 40, "text": "Row on.", "speakerName": "Orrin"}])  # fmt: skip
+    for who in ("Pell", "Orrin"):
+        assert _post(client, store, action="decide", speaker=who, known_from=None, box=who,
+                     forms=[]).status_code == 200  # fmt: skip
+    seen = {}
+    real = app_module.pages.names_page
+    monkeypatch.setattr(app_module.pages, "names_page", lambda m: seen.update(m) or real(m))
+    assert client.get("/names").status_code == 200
+    record = names.current(store)[0]
+    chapters, by, captured, _ = names.inputs(ch4, ch4 / "table", load_scenes(ch4))
+    full = {ch: names.chapter_view(record, chapters[ch], by[ch], captured) for ch in by}
+    assert "Orrin" in [s["speaker"] for s in full["ch1"].doc["speakers"]]
+    assert {ch: v for ch, v in seen["views"].items() if ch in by} == full
+
+
 def test_a_candidate_shows_its_frame_where_and_context_or_says_not_captured(ch4, client):
     wren = _article(client.get("/names").text, "Wren")
     # the captured one: a frame at the line's start, Play, the where line and the hit marked
@@ -706,8 +731,9 @@ def test_the_page_loads_its_scripts_and_the_list_carries_based_on(client, store)
 
 
 # GET /names on a game-sized table (the real one has 29,752 lines), timed around the request alone: 50 s before the
-# word index (Task 6 review I2), about 0.27 s after on the maintainer's PC; 3 s leaves room for a slow CI runner
-PAGE_BOUND_S = 3.0
+# word index (Task 6 review I2), about 0.27 s after on the maintainer's PC. The matcher-call count is the real guard
+# (re-review N5); 10 s is a backstop that only a disaster crosses, so a slow shared CI runner never flakes it
+PAGE_BOUND_S = 10.0
 
 
 def test_the_protagonist_is_never_shown_by_the_default_name(app_data, client, store):
@@ -734,6 +760,12 @@ def test_the_protagonist_is_never_shown_by_the_default_name(app_data, client, st
                  forms=joker["forms"]).status_code == 200  # fmt: skip
     text = visible()
     assert "Joker" not in text and "the protagonist: never in the game" in text
+    # re-review N2: a form Wren shares with the protagonist names the protagonist by the display name too
+    wren = next(r for r in names.current(store)[0]["speakers"] if r["speaker"] == "Wren")
+    assert _post(client, store, action="decide", speaker="Wren", known_from=wren["known_from"], box=wren["box"],
+                 forms=["<HERO_NAME>"]).status_code == 200  # fmt: skip
+    text = visible()
+    assert "Joker" not in text and "is also a form of the protagonist." in text
 
 
 def test_keeping_a_migrated_from_line_one_moment_confirms_the_row_as_it_is(client, store):
@@ -778,8 +810,10 @@ def test_undecided_counts_the_same_everywhere_including_a_proposed_role(app_data
     assert pill == why == todo == talk == file == listed == 2  # Pell and Bram
 
 
-def test_the_page_renders_a_game_sized_table_within_its_bound(data, store):
+def test_the_page_renders_a_game_sized_table_within_its_bound(data, store, monkeypatch):
     import time
+
+    from fleet_review import pass2rules
 
     # synthetic, invented: 300 speakers and 30,000 lines; ch1 (captured) holds 3,000 of them. Every 10th line says
     # someone's name, so each speaker has said candidates in many chapters.
@@ -798,11 +832,22 @@ def test_the_page_renders_a_game_sized_table_within_its_bound(data, store):
     store.add(names.SCOPE, names.TARGET, "set", {"record": {"speakers": rec, "shared_forms": []},
               "change": {"action": "migrate", "chapter": "ch1"}})  # fmt: skip
     c = _client(data, store)
+    calls = [0]
+    real = pass2rules._names_in
+
+    def counted(text, own):
+        calls[0] += 1
+        return real(text, own)
+
+    monkeypatch.setattr(pass2rules, "_names_in", counted)
     t0 = time.perf_counter()
     r = c.get("/names")
     took = time.perf_counter() - t0
     assert r.status_code == 200 and r.text.count("<article") == 300
-    assert took < PAGE_BOUND_S, f"GET /names took {took:.2f} s"
+    # the main check, independent of the machine: a full scan per speaker makes about 3 x 300 x 30,000 matcher calls
+    # (27 million), the index without chapter_view(said=) about 900,000; the index and said= make a few thousand
+    assert calls[0] < 2 * len(rows), f"{calls[0]} matcher calls"
+    assert took < PAGE_BOUND_S, f"GET /names took {took:.2f} s"  # a backstop for a disaster only
 
 
 def test_the_box_is_trimmed(client, store):

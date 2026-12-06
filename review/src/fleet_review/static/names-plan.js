@@ -91,12 +91,15 @@
     saved: "Saved",
     undone: "Undone",
     rewritten: "The record file and the chapter files were rewritten from the log",
+    unsure: "The server did not say whether the change was stored, so the page now shows the saved names: " +
+            "check this row.",
   };
   // What the page does with an answer of POST /api/names or the names Undo (`what` "undo"): go on (2xx), reload
   // with a note (409: another tab changed the names), offer Rewrite (a JSON 500: the change is logged but a file
-  // was not rewritten; Rewrite comes back to `rowId`), or say the server's sentence (anything else). `undoControl`:
-  // a control that was flipped for this change (a checkbox, the kind) goes back, as nothing was stored.
-  // names.js shows `message` with textContent only.
+  // was not rewritten; Rewrite comes back to `rowId`), reload the row from the server (no answer, or another 5xx:
+  // the change may have been stored before the failure, so the page shows the stored truth, re-review N4), or say
+  // the server's sentence (a 4xx). `undoControl`: a control flipped for this change (a checkbox, the kind) goes
+  // back, which only a 4xx allows, as it stored nothing. names.js shows `message` with textContent only.
   function onAnswer(status, json, what, rowId) {
     if (status >= 200 && status < 300) return { do: "go", undoControl: false };
     const d = json && json.detail;
@@ -105,6 +108,8 @@
       return { do: "refresh", message, note: what === "undo" ? NOTES.staleUndo : NOTES.stale, undoControl: false };
     if (status === 500 && json && typeof json.record_sha === "string" && /rewrite/i.test(message))
       return { do: "rewrite", message, basedOn: json.record_sha, rowId: rowId || null, undoControl: false };
+    if (status === 0 || status >= 500)
+      return { do: "reload", message, note: `${NOTES.unsure} (${message})`, rowId: rowId || null, undoControl: false };
     return { do: "say", message, undoControl: true };
   }
   // The row id in a URL hash; a malformed escape ("#%E0") is read as it is rather than stopping the page.
@@ -114,7 +119,8 @@
   }
   // On load: a note means a save (or a refused one) reloaded the page, so the reopened row takes the focus.
   const onLoad = note => ({ focus: !!note, note: note || null,
-                            error: note === NOTES.stale || note === NOTES.staleUndo });
+                            error: note === NOTES.stale || note === NOTES.staleUndo ||
+                                   (typeof note === "string" && note.startsWith(NOTES.unsure)) });
   root.NamesPlan = { filterRows, knownLabel, parseForms, editState, nextUndecided, afterSave, body, candVisible,
                      moreText, onAnswer, hashId, onLoad, NOTES };
 })(globalThis);
