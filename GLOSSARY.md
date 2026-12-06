@@ -97,6 +97,13 @@ _Avoid_: Accuracy, score
 The service that queues **Jobs** and grants **Leases** on them. It never runs a model.
 _Avoid_: Server, queue, coordinator
 
+**Job type**:
+A kind of **Job** fleet-review can run for a scene: its model, prompt version and **Data class** (defaults in code,
+changed in `runner.json`), a prepare command that writes the scene's manifest, its file names (manifest, record,
+results folder) and a worker runner for its prompt versions. Pass 1 is the first; enqueue, wait, fetch, the panel
+and the chapter-view dots are shared (ADR 0069).
+_Avoid_: Pipeline, stage
+
 **Lease**:
 A **Worker**'s time-limited right to run one **Job**, proven by its lease token.
 _Avoid_: Lock, claim, reservation

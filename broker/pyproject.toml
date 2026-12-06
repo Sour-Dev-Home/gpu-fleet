@@ -49,6 +49,9 @@ build-backend = "hatchling.build"
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-ra --strict-markers"
+markers = [
+    "s3_only: a fetch test of the caller's own AWS login or S3's answers; not run --via-broker",
+]
 filterwarnings = [
     # Starlette 1.2+ prefers httpx2 in TestClient. Not adopted yet: the worker's HttpBroker
     # is built on httpx (catches httpx.TransportError), and the e2e tests hand it a

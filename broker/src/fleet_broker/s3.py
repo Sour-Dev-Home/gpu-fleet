@@ -31,6 +31,9 @@ from . import federation
 # fits in its own lifetime only if it lasts no longer than that margin: keep both <= 600 (tested).
 GET_SECONDS = 600  # a 10 minute window to start downloading an input
 PUT_SECONDS = 300  # and 5 to start the upload; a transfer already begun is not cut off
+# The broker role writes inputs/ and reads results/ of these classes only (ADR 0043, 0069); never derived. Here, not
+# in app.py, so the light fleet-results client can know which results the broker never signs.
+SIGNABLE = ("open", "footage")
 DEFAULT_MAX_RESULT_BYTES = 10_000_000  # a description is kilobytes; 10 MB is a bug or an attack
 MAX_RESULT_BYTES_LIMIT = 5 * 1024**3  # S3's single-PUT ceiling: a larger cap could never be used
 DISABLED = "presigned_urls_disabled"  # the code of /upload-url's 404 in local mode
