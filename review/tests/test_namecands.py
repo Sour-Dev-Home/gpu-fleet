@@ -369,3 +369,10 @@ def test_ties_on_the_same_event_and_order_keep_the_table_order():
 def test_check_reason_on_a_malformed_pick_says_so_instead_of_raising(pick, lines):
     c = namecands.candidates(WREN, lines)
     assert "malformed" in namecands.check_reason(WREN, pick, c)
+
+
+def test_the_queue_link_quotes_the_chapter_like_the_page_does():
+    # final review M3: the page's own links use quote(ch); the queue's did not
+    v = names.View("ch 1&x", None, "waits for 1: Wren", ("Wren",))
+    (item,) = namecands.queue_items({"ch 1&x": v}, {"ch 1&x": "ch1-s001"})
+    assert item.url == "/names?filter=undecided&chapter=ch%201%26x"

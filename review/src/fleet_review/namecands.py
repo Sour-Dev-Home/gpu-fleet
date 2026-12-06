@@ -9,6 +9,7 @@ role is freed only by its exact speaker."""
 import hashlib
 import re
 from dataclasses import dataclass
+from urllib.parse import quote
 
 from . import bible, names, pass2rules
 from .state import QueueItem
@@ -361,7 +362,7 @@ def queue_items(views: dict[str, "names.View"], first_scene: dict[str, str],
             continue
         if v.waiting:
             out.append(QueueItem(first_scene[ch], "names", 5, f"names undecided: {len(v.waiting)} speakers",
-                                 url=f"/names?filter=undecided&chapter={ch}"))  # fmt: skip
+                                 url=f"/names?filter=undecided&chapter={quote(ch)}"))  # fmt: skip
             continue
         parts = []
         for part in v.why.split("; "):
