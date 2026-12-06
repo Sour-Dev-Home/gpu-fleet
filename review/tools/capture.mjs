@@ -85,6 +85,10 @@ try {
     ["pass2-d1-s003", "/scene/d1-s003/pass2", `document.getElementById('save-texts') && ${images}`],
     ["listen-d1-s003", "/scene/d1-s003/listen", `document.getElementById('listen').dataset.ready === '1' && ${V}.readyState >= 2`],
     ["history-d1-s003", "/history/d1-s003", "true"],
+    ["names", "/names", "document.querySelector('article.nrow') !== null"],
+    // Next undecided opens the first undecided row, as the page's own button does; only its frames are waited for
+    // (the closed rows' lazy frames never load)
+    ["names-open", "/names", `(document.querySelector('article.nrow.open') || document.getElementById('next-undecided')?.click(), document.querySelector('article.nrow.open') !== null && [...document.querySelectorAll('article.nrow.open img')].every(i => i.complete && i.naturalWidth > 0))`],
   ];
   for (const width of [1440, 900]) {
     await b.send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: false });

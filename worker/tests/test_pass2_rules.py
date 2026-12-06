@@ -139,3 +139,50 @@ def test_the_scaffolding_list_is_identical_in_both_packages():
 )
 def test_only_the_exact_hero_token_passes_the_bracket_rule(text, codes):
     assert rules.scaffold_hits(text, [], []) == codes
+
+
+def test_a_role_is_not_guarded_but_a_name_is():
+    at = {"scene": "d1-s001", "order": 0}
+    names = [
+        {"speaker": "Ilse", "box": "???", "forms": [], "shown_from": None},
+        {"speaker": "Ferryman", "box": "Ferryman", "forms": [], "shown_from": at},
+    ]
+    got = rules.guarded_names(["Ilse", "Ferryman"], names, roles=["Ferryman"])
+    assert got == ["Ilse"]
+
+
+def test_a_role_with_no_shown_from_stays_guarded():
+    names = [{"speaker": "Ferryman", "box": "Ferryman", "forms": [], "shown_from": None}]
+    assert rules.guarded_names(["Ferryman"], names, roles=["Ferryman"]) == ["Ferryman"]
+    assert rules.guarded_names(["Ferryman"], [], roles=["Ferryman"]) == [
+        "Ferryman"
+    ]  # not a speaker: unknown
+
+
+def test_a_role_unguards_only_its_own_speaker_exactly():
+    at = {"scene": "d1-s001", "order": 0}
+    names = [
+        {"speaker": "Ferryman", "box": "Ferryman", "forms": [], "shown_from": at},
+        {
+            "speaker": "Ilse",
+            "box": "???",
+            "forms": ["ferryman", "the Ferryman"],
+            "shown_from": None,
+        },
+    ]
+    got = rules.guarded_names(["FERRYMAN", "Ferryman"], names, roles=["Ferryman"])
+    assert got == [
+        "FERRYMAN",
+        "ferryman",
+        "Ilse",
+        "the Ferryman",
+    ]  # another speaker's forms and a table spelling stay
+    assert (
+        rules.guarded_names([" Ferryman "], names[:1], roles=["Ferryman"]) == []
+    )  # the guard strips table names
+
+
+def test_a_role_in_another_case_names_no_speaker():
+    at = {"scene": "d1-s001", "order": 0}
+    names = [{"speaker": "Ferryman", "box": "Ferryman", "forms": [], "shown_from": at}]
+    assert rules.guarded_names(["Ferryman"], names, roles=["ferryman"]) == ["Ferryman"]

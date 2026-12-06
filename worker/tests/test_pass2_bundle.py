@@ -273,3 +273,51 @@ def test_refer_as_uses_the_first_linked_name_the_game_has_shown(tmp_path):
     ch = bundle.load_chapter(tmp_path / "data", "ch1", tmp_path / "table")
     inp = bundle.build_scene(ch, tmp_path / "data", "ch1-s002", CFG, 15.0)
     assert entry(inp, "box:demo_002:3")["refer_as"] == {"char-01": "Bram"}
+
+
+def test_roles_in_names_json_reach_the_chapter_and_leave_the_guard(tmp_path):
+    make_chapter(tmp_path / "data", tmp_path / "table")
+    path = tmp_path / "data" / "ch1" / "names.json"
+    doc = json.loads(path.read_text("utf-8"))
+    doc["roles"] = ["Bram"]
+    path.write_text(json.dumps(doc), "utf-8")
+    ch = bundle.load_chapter(tmp_path / "data", "ch1", tmp_path / "table")
+    assert ch.roles == ["Bram"]
+    doc["roles"] = ["Nobody"]
+    path.write_text(json.dumps(doc), "utf-8")
+    with pytest.raises(bundle.ChapterError, match="roles"):
+        bundle.load_chapter(tmp_path / "data", "ch1", tmp_path / "table")
+
+
+def _with_roles(tmp_path, roles):
+    make_chapter(tmp_path / "data", tmp_path / "table")
+    path = tmp_path / "data" / "ch1" / "names.json"
+    doc = json.loads(path.read_text("utf-8"))
+    if roles is not ...:
+        doc["roles"] = roles
+    path.write_text(json.dumps(doc), "utf-8")
+    return bundle.load_chapter(tmp_path / "data", "ch1", tmp_path / "table")
+
+
+def test_build_scene_guards_a_name_but_not_a_role(tmp_path):
+    ch = _with_roles(tmp_path, ["Bram"])
+    got = bundle.build_scene(ch, tmp_path / "data", "ch1-s002", CFG, 15.0).checks.guarded
+    assert "Bram" not in got and "Ilse" in got
+    plain = _with_roles(tmp_path, ...)
+    assert (
+        "Bram" in bundle.build_scene(plain, tmp_path / "data", "ch1-s002", CFG, 15.0).checks.guarded
+    )
+
+
+def test_the_speaker_bible_guard_leaves_a_role_out(tmp_path):
+    from fleet_worker.pass2 import speaker_bible
+
+    guarded = speaker_bible._text_rules(_with_roles(tmp_path, ["Bram"]), 1)[3]
+    assert "Bram" not in guarded and "Ilse" in guarded
+    assert "Bram" in speaker_bible._text_rules(_with_roles(tmp_path, ...), 1)[3]
+
+
+@pytest.mark.parametrize("bad", ["Bram", {"Bram": 1}, [1], [["Bram"]], None])
+def test_names_json_refuses_bad_roles(tmp_path, bad):
+    with pytest.raises(bundle.ChapterError, match="roles"):
+        _with_roles(tmp_path, bad)

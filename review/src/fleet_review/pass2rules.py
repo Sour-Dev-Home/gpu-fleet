@@ -10,6 +10,7 @@ and keys. A T tuned in the room goes to <data>/review/pass2-config.json as snap_
 import json
 import math
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from importlib import resources
 from itertools import pairwise
@@ -201,12 +202,25 @@ def speech_cps(rate: dict | None, cfg: dict) -> float:
     return float(cfg["fallback_cps"])
 
 
-def guarded_names(table_speakers: list[str], names: list[dict] | None) -> list[str]:
-    out = {n.strip() for n in table_speakers if isinstance(n, str) and n.strip()}
+def guarded_names(
+    table_speakers: list[str], names: list[dict] | None, roles: Iterable[str] = ()
+) -> list[str]:
+    # A role (ADR 0070) is what the box shows from line 1: not a secret. It frees exactly the speaker it names (an
+    # exact match, as the sets below are exact) and only when that speaker is shown from somewhere; a form of another
+    # speaker, or a table spelling that differs, stays guarded.
+    free = {
+        sp["speaker"]
+        for sp in names or []
+        if sp["speaker"] in set(roles) and sp.get("shown_from") is not None
+    }
+    out = {n.strip() for n in table_speakers if isinstance(n, str) and n.strip()} - free
     for sp in names or []:
-        out.add(sp["speaker"])
+        if sp["speaker"] not in free:
+            out.add(sp["speaker"])
         out.update(f for f in sp.get("forms", []) if f.strip())
-    return sorted(out, key=str.lower)
+    return sorted(
+        out, key=lambda n: (n.lower(), n)
+    )  # ties (a form differing only in case) in a fixed order
 
 
 def shown_names(

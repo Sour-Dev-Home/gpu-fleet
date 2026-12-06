@@ -753,3 +753,59 @@ def test_save_pass2_on_a_v2_document_refuses_empty_scaffolding_and_the_wrong_sch
     r = c.post("/api/scene/ch1-s002/pass2", json={"action": "save", **texts()})
     assert r.status_code == 400 and "entries" in r.json()["detail"]
     assert store.effective("ch1-s002", "pass2") is None
+
+
+# --- ADR 0070: names.json's roles reach every guard the room builds ---------------------------------------------
+def _roles_ctx(room, store, roles):
+    from fleet_review.chapter import chapter_dirs
+    from fleet_review.sources import load_scenes
+    from fleet_review.state import scene_views
+
+    doc = dict(NAMES) if roles is None else {**NAMES, "roles": roles}
+    (room / "ch1" / "names.json").write_text(json.dumps(doc), encoding="utf-8")
+    scenes = load_scenes(room)
+    view = scene_views(scenes, store)["ch1-s002"]
+    folder = chapter_dirs(room, scenes)[view.borders.chapter]
+    return listen.context(room, scenes, view, folder, room / "table")
+
+
+def test_context_carries_roles_into_checks_v2(room, store):
+    cfg = listen.load_config(room)
+    assert _roles_ctx(room, store, None).roles == []
+    base = listen.checks_v2(_roles_ctx(room, store, None), {"entries": []}, cfg)
+    assert "Tam" in base.guarded and "Wren" in base.guarded
+    ctx = _roles_ctx(room, store, ["Tam"])
+    assert ctx.roles == ["Tam"]
+    got = listen.checks_v2(ctx, {"entries": []}, cfg).guarded
+    assert "Tam" not in got and "Wren" in got
+
+
+def test_the_v1_check_leaves_a_role_out_of_the_guard(room, store):
+    cfg = listen.load_config(room)
+    doc = {"lines": [{"event": "e01_007_001", "order": 1}]}
+    texts = {"summary": {"brief": "Night.", "full": "Night falls."},
+             "lines": [{"event": "e01_007_001", "order": 1, "brief": "Tam lights it.", "full": "Tam lights the lamp."}]}  # fmt: skip
+    plain = listen.check(_roles_ctx(room, store, None), doc, texts, cfg, allow_empty=True)
+    assert any("Tam" in e for e in plain)  # Tam is named before the box shows the name
+    assert listen.check(_roles_ctx(room, store, ["Tam"]), doc, texts, cfg, allow_empty=True) == []
+
+
+def test_names_json_refuses_bad_roles(room, store):
+    from fleet_review.sources import SourceError
+
+    for bad in ("Tam", {"Tam": 1}, [1], [["Tam"]], None):
+        (room / "ch1" / "names.json").write_text(
+            json.dumps({**NAMES, "roles": bad}), encoding="utf-8"
+        )
+        with pytest.raises(SourceError, match="roles"):
+            listen.read_names(room / "ch1")
+        with pytest.raises(SourceError, match="roles"):
+            listen.read_roles(room / "ch1")
+
+
+def test_context_reads_names_json_once(room, store, monkeypatch):
+    reads = []
+    real = listen._read_json
+    monkeypatch.setattr(listen, "_read_json", lambda p: reads.append(p) or real(p))
+    _roles_ctx(room, store, ["Tam"])
+    assert len([p for p in reads if p.name == "names.json"]) == 1

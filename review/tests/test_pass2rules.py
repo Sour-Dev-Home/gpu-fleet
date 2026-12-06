@@ -343,3 +343,94 @@ def test_without_a_names_file_nobody_is_shown():
 def test_guarded_names_join_the_table_and_the_names_file():
     got = pass2rules.guarded_names(["Ilse", "Ilse", " ", "Bram"], NAMES)
     assert got == ["Bram", "Ilse", "the archivist", "Wren"]
+
+
+def test_a_role_is_not_guarded_but_a_name_is():
+    got = pass2rules.guarded_names(["Ilse", "Bram"], NAMES, roles=["Bram"])
+    assert "Bram" not in got and "Ilse" in got
+
+
+def test_read_names_accepts_roles_and_read_roles_reads_them(tmp_path):
+    from fleet_review import listen
+    from fleet_review.sources import SourceError
+
+    doc = {"chapter": "d1", "speakers": NAMES, "roles": ["Wren"]}
+    (tmp_path / "names.json").write_text(json.dumps(doc), "utf-8")
+    assert listen.read_names(tmp_path) == NAMES and listen.read_roles(tmp_path) == ["Wren"]
+    (tmp_path / "names.json").write_text(json.dumps({**doc, "roles": ["Nobody"]}), "utf-8")
+    with pytest.raises(SourceError, match="roles"):  # a role must be one of the speakers
+        listen.read_names(tmp_path)
+
+
+def test_read_roles_is_empty_without_the_key_or_the_file(tmp_path):
+    from fleet_review import listen
+
+    assert listen.read_roles(tmp_path) == []
+    (tmp_path / "names.json").write_text(json.dumps({"chapter": "d1", "speakers": NAMES}), "utf-8")
+    assert listen.read_roles(tmp_path) == []
+
+
+# One golden file for both packages (they cannot import each other): worker/tests/test_pass2_names_view.py reads the
+# same cases through the worker's readers, so the two cannot drift apart (final review M2).
+NAMES_VIEW_GOLDEN = Path(__file__).parent / "golden" / "pass2v2" / "names-view-guard.json"
+NAMES_VIEW_CASES = json.loads(NAMES_VIEW_GOLDEN.read_text("utf-8"))["cases"]
+
+
+@pytest.mark.parametrize("case", NAMES_VIEW_CASES, ids=[c["name"] for c in NAMES_VIEW_CASES])
+def test_the_review_reader_guards_what_the_golden_file_says(tmp_path, case):
+    from fleet_review import listen
+
+    (tmp_path / "names.json").write_text(json.dumps(case["view"]), "utf-8")
+    got = pass2rules.guarded_names(
+        case["table_speakers"], listen.read_names(tmp_path), listen.read_roles(tmp_path)
+    )
+    assert got == case["guarded"]
+
+
+def test_a_role_with_no_shown_from_stays_guarded():
+    names = [{"speaker": "Ferryman", "box": "Ferryman", "forms": [], "shown_from": None}]
+    assert pass2rules.guarded_names(["Ferryman"], names, roles=["Ferryman"]) == ["Ferryman"]
+    assert pass2rules.guarded_names(["Ferryman"], [], roles=["Ferryman"]) == [
+        "Ferryman"
+    ]  # not a speaker: unknown
+
+
+def test_a_role_unguards_only_its_own_speaker_exactly():
+    at = {"scene": "d1-s001", "order": 0}
+    names = [
+        {"speaker": "Ferryman", "box": "Ferryman", "forms": [], "shown_from": at},
+        {
+            "speaker": "Ilse",
+            "box": "???",
+            "forms": ["ferryman", "the Ferryman"],
+            "shown_from": None,
+        },
+    ]
+    got = pass2rules.guarded_names(["FERRYMAN", "Ferryman"], names, roles=["Ferryman"])
+    assert got == [
+        "FERRYMAN",
+        "ferryman",
+        "Ilse",
+        "the Ferryman",
+    ]  # another speaker's forms and a table spelling stay
+    assert (
+        pass2rules.guarded_names([" Ferryman "], names[:1], roles=["Ferryman"]) == []
+    )  # the guard strips table names
+
+
+@pytest.mark.parametrize("bad", ["Wren", {"Wren": 1}, [1], [["Wren"]], None])
+def test_read_names_refuses_bad_roles(tmp_path, bad):
+    from fleet_review import listen
+    from fleet_review.sources import SourceError
+
+    (tmp_path / "names.json").write_text(
+        json.dumps({"chapter": "d1", "speakers": NAMES, "roles": bad}), "utf-8"
+    )
+    with pytest.raises(SourceError, match="roles"):
+        listen.read_names(tmp_path)
+
+
+def test_a_role_in_another_case_names_no_speaker():
+    at = {"scene": "d1-s001", "order": 0}
+    names = [{"speaker": "Ferryman", "box": "Ferryman", "forms": [], "shown_from": at}]
+    assert pass2rules.guarded_names(["Ferryman"], names, roles=["ferryman"]) == ["Ferryman"]

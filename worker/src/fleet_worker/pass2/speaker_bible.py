@@ -449,7 +449,9 @@ def _text_rules(ch: Chapter, n_entities: int):
     guarded = [
         g
         for g in guarded_names(
-            [r["speakerName"] for r in ch.rows if isinstance(r.get("speakerName"), str)], ch.names
+            [r["speakerName"] for r in ch.rows if isinstance(r.get("speakerName"), str)],
+            ch.names,
+            ch.roles,
         )
         if not any(names_in(fb, [g]) for fb in stand_ins)
     ]
