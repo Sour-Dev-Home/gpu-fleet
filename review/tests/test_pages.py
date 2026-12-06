@@ -158,8 +158,11 @@ def test_history_offers_revert_only_on_what_is_in_effect(store):
     assert html.count("in effect") == 2
 
 
+_SUM = {"total": 2, "done": 1, "to_review": 1, "problems": 0, "next": "ch1-s002"}
+
+
 def test_chapter_page_carries_its_rows_and_scripts():
-    html = chapter_page("ch1", has_table=False)
+    html = chapter_page("ch1", has_table=False, summary=_SUM)
     for needle in [
         "data-chapter='ch1'",
         "data-table='0'",
@@ -179,11 +182,11 @@ def test_chapter_page_carries_its_rows_and_scripts():
         "/static/chapter.js?v=",
     ]:
         assert needle in html, needle
-    assert "data-table='1'" in chapter_page("ch1", has_table=True)
+    assert "data-table='1'" in chapter_page("ch1", has_table=True, summary=_SUM)
 
 
 def test_chapter_page_escapes_the_chapter_id():
-    html = chapter_page("<b>", has_table=False)
+    html = chapter_page("<b>", has_table=False, summary=_SUM)
     assert "<b>" not in html and "&lt;b&gt;" in html
 
 
@@ -292,7 +295,7 @@ def test_the_scene_page_and_the_chapter_panel_link_the_room(data, store):
     from fleet_review.pages import asset
 
     assert "href='/scene/ch1-s002/listen'" in pages.scene_page(_view(data, store), None, False)
-    assert "id=p-listen" in pages.chapter_page("ch1", False)
+    assert "id=p-listen" in pages.chapter_page("ch1", False, _SUM)
     js = asset("chapter.js").decode("utf-8")
     assert 'getElementById("p-listen").href = `/scene/${encodeURIComponent(l.scene)}/listen`' in js
 
@@ -328,7 +331,7 @@ def test_queue_and_table_rows_have_a_listen_link(data, store):
 def test_chapter_page_lists_every_scene_with_a_listen_link():
     from fleet_review.pages import asset
 
-    assert "id=scene-list" in chapter_page("ch1", False)
+    assert "id=scene-list" in chapter_page("ch1", False, _SUM)
     js = asset("chapter.js").decode("utf-8")
     assert "scene-list" in js and "/listen`" in js and "Listen to ${" in js
 
@@ -365,3 +368,42 @@ def test_every_script_in_static_is_served():
 
     on_disk = {f.name for f in pages._STATIC.iterdir() if f.name.endswith(".js")}
     assert on_disk - set(pages.assets()) == set()
+
+
+def test_chapter_summary_counts_and_picks_the_next_scene():
+    from fleet_review.pages import chapter_summary
+
+    s = chapter_summary(
+        [
+            {"scene": "a", "state": "done"},
+            {"scene": "b", "state": "conflict"},
+            {"scene": "c", "state": "new"},
+            {"scene": "d", "state": "muted"},
+        ]
+    )
+    assert s == {"total": 4, "done": 1, "to_review": 1, "problems": 1, "next": "b"}
+
+
+def test_chapter_summary_with_everything_confirmed_has_no_next():
+    from fleet_review.pages import chapter_page, chapter_summary
+
+    s = chapter_summary([{"scene": "a", "state": "done"}])
+    html = chapter_page("d1", True, s)
+    assert s["next"] is None and "Every scene is confirmed" in html and "disabled" in html
+    assert "all confirmed" in html
+
+
+def test_chapter_page_header_primary_and_rail_todo():
+    from fleet_review.pages import chapter_page, chapter_summary
+
+    scenes = [
+        {"scene": "a", "state": "done"},
+        {"scene": "b", "state": "conflict"},
+        {"scene": "c", "state": "stale"},
+    ]
+    html = chapter_page("d1", True, chapter_summary(scenes), scenes)
+    assert "2 to review" in html and "3 scenes · 1 confirmed · 1 with a problem" in html
+    assert "<a class='btn p' href='/scene/b'>Review b →</a>" in html
+    assert html.index("href='/scene/b'") < html.index("href='/scene/c'")
+    assert "href='/chapter/d1/bible'" in html and "id=alignment-keys" in html
+    assert "Scenes in order" in html

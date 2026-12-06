@@ -272,6 +272,28 @@ try {
   check("only the mark outside ±2 frames is red", acc.red.length === 1 && acc.red[0] === "d1-s003 end",
         acc.red.join(",") || "none");
 
+  // The chapter page in the frame (ADR 0083): next scene on top, a pill per row, ink and one red in the strip
+  const fr = await b.js(`(() => {
+    const p = document.querySelector('.phead a.btn.p');
+    const probe = document.createElement('span'); probe.style.color = 'var(--ink-soft)';
+    document.body.appendChild(probe); const ink = getComputedStyle(probe).color; probe.remove();
+    const fills = [...document.querySelectorAll('.strip .fill')].map(r => { const s = getComputedStyle(r);
+      return {state: r.getAttribute('class'), fill: s.fill, stroke: s.stroke}; });
+    const odd = fills.filter(f => !(f.fill === 'none' || f.fill === 'rgba(0, 0, 0, 0)' || f.fill === ink) &&
+      !(f.state.includes('conflict')));
+    return {href: p && p.getAttribute('href'), rows: document.querySelectorAll('#scene-list li').length,
+      pills: document.querySelectorAll('#scene-list li .pill').length, odd: odd.map(f => f.state + ' ' + f.fill)}; })()`);
+  const nextScene = payload.scenes.find(s => s.state !== "done" && s.state !== "muted");
+  check("the primary button links to the first scene still open",
+        nextScene && fr.href === `/scene/${nextScene.scene}`, `${fr.href} vs ${nextScene && nextScene.scene}`);
+  check("every scene row has a state pill", fr.rows === payload.scenes.length && fr.pills === fr.rows, `${fr.pills}/${fr.rows}`);
+  check("strip fills are ink or hollow", fr.odd.length === 0, fr.odd.join(" | "));
+  if (await b.js("!!document.querySelector('#scene-list li button.btn')")) {
+    await b.js("document.querySelector('#scene-list li button.btn').click()");
+    check("Mark choices shows the choice inputs in its row",
+          await b.js("document.querySelectorAll('#scene-list li .choice-marks').length") === 1, "");
+  }
+
   // the keyboard path: focus the plot (selects the first dot in time), three steps right, Enter
   await b.js("document.getElementById('alignment').focus()");
   for (let i = 0; i < 3; i++) await press(b, "ArrowRight");

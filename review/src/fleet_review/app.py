@@ -176,7 +176,9 @@ def create_app(
         scenes, _, _ = state()
         if chapter not in chapter_dirs(data, scenes):
             raise HTTPException(404, f"no chapter {chapter}")
-        return pages.chapter_page(chapter, table is not None)
+        mine, items, run = chapter_of(chapter)
+        listed = chapter_payload(chapter, mine, items, run, {})["scenes"]
+        return pages.chapter_page(chapter, table is not None, pages.chapter_summary(listed), listed)
 
     @app.get("/history/{scene}", response_class=HTMLResponse)
     def history(scene: str):

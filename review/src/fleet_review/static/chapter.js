@@ -124,7 +124,23 @@ async function chapterView() {
     open.href = `/scene/${name}`; open.textContent = sc.scene;
     listen.href = `/scene/${name}/listen`; listen.textContent = "Listen";
     listen.setAttribute("aria-label", `Listen to ${sc.scene}`);
-    li.append(open, listen, sceneChoiceControls(sc));
+    const kind = sc.state === "done" || sc.state === "muted" ? "ok" : sc.state === "conflict" ? "bad" : "todo";
+    const pill = document.createElement("span");
+    pill.className = `pill ${kind}`; pill.textContent = STATE_WORDS[sc.state] || sc.state;
+    const choices = document.createElement("span");
+    choices.className = "choices-cell";
+    const m = markOf(sc.scene);
+    if (m.none) choices.textContent = "none";
+    else if (m.keys.length) choices.textContent = `${m.keys.length} choice line${m.keys.length === 1 ? "" : "s"}`;
+    else {
+      const mark = document.createElement("button");
+      mark.type = "button"; mark.className = "btn"; mark.textContent = "Mark choices";
+      mark.addEventListener("click", () => {
+        mark.replaceWith(sceneChoiceControls(sc));
+      });
+      choices.append(mark);
+    }
+    li.append(open, pill, choices, listen);
     list.appendChild(li);
   }
 
