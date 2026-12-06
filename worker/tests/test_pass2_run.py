@@ -1,0 +1,122 @@
+import json
+import os
+
+import pytest
+from fleet_worker.pass2 import bundle, config, run
+from pass2_fixtures import make_chapter
+
+CFG = config.defaults()
+
+
+@pytest.fixture
+def inp(tmp_path):
+    make_chapter(tmp_path / "data", tmp_path / "table")
+    ch = bundle.load_chapter(tmp_path / "data", "ch1", tmp_path / "table")
+    return bundle.build_scene(ch, tmp_path / "data", "ch1-s002", CFG, 15.0)
+
+
+def good_answer(inp):
+    out = []
+    for e in inp.skeleton:
+        a = {
+            "id": e["id"],
+            "brief": "A courier waits.",
+            "full": "A courier in a red scarf waits by the tower.",
+        }
+        if e["type"] in ("box", "silent"):
+            a["importance"] = "detail"
+        out.append(a)
+    return {"entries": out}
+
+
+def test_a_valid_answer_is_merged_into_the_skeleton_and_written(inp, tmp_path):
+    out = tmp_path / "pass2.json"
+    got = run.run_scene(inp, lambda b, n: good_answer(inp), "m:1", "d" * 64, CFG, 15.0, out)
+    assert got.status == "written" and got.first_codes == []
+    doc = json.loads(out.read_text(encoding="utf-8"))
+    assert doc["schema"] == "pass2-v2" and doc["key"] == bundle.cache_key(inp, "d" * 64, "pass2-v2")
+    assert [e["id"] for e in doc["entries"]] == [e["id"] for e in inp.skeleton]
+    box = next(e for e in doc["entries"] if e["type"] == "box")
+    assert box["importance"] == "detail" and box["event"] == "demo_002" and box["shots"] == [2]
+    assert doc["entries"][0]["importance"] == "essential"  # fixed by type, never the model's
+    assert doc["checks"]["marks"] == ["???"]
+
+
+def test_a_rerun_with_the_same_key_is_cached_and_asks_nothing(inp, tmp_path):
+    out = tmp_path / "pass2.json"
+    run.run_scene(inp, lambda b, n: good_answer(inp), "m:1", "d" * 64, CFG, 15.0, out)
+    got = run.run_scene(
+        inp, lambda b, n: pytest.fail("asked the model"), "m:1", "d" * 64, CFG, 15.0, out
+    )
+    assert got.status == "cached"
+
+
+def test_one_repair_with_paths_and_codes_then_success(inp, tmp_path):
+    notes = []
+    bad = good_answer(inp)
+    bad["entries"][0]["brief"] = "Ilse waits."  # a name before its reveal (rule 7)
+
+    def ask(b, note):
+        notes.append(note)
+        return bad if len(notes) == 1 else good_answer(inp)
+
+    got = run.run_scene(inp, ask, "m:1", "d" * 64, CFG, 15.0, tmp_path / "pass2.json")
+    assert got.status == "written" and got.first_codes == ["name"]
+    assert (
+        notes[1] == "your previous output was invalid: $.entries[0].brief name"
+        and "Ilse" not in notes[1]
+    )
+
+
+def test_a_failure_mid_chapter_keeps_finished_scenes_and_the_old_file(inp, tmp_path, monkeypatch):
+    out = tmp_path / "pass2.json"
+    out.write_text('{"schema": "pass2-v2", "key": "old"}', encoding="utf-8")
+    got = run.run_scene(inp, lambda b, n: {"entries": []}, "m:1", "d" * 64, CFG, 15.0, out)
+    assert got.status == "failed" and "missing" in got.detail
+    assert json.loads(out.read_text(encoding="utf-8"))["key"] == "old"
+
+    def boom(src, dst):
+        raise OSError("disk gone")
+
+    monkeypatch.setattr(os, "replace", boom)
+    with pytest.raises(OSError):
+        run.run_scene(inp, lambda b, n: good_answer(inp), "m:1", "d" * 64, CFG, 15.0, out)
+    assert json.loads(out.read_text(encoding="utf-8"))["key"] == "old"
+    assert not list(tmp_path.glob("*.tmp"))
+
+
+def test_answer_flags_split_essential_and_detail_overflow():
+    entries = [
+        {
+            "id": "silent:1",
+            "type": "silent",
+            "room": 2.0,
+            "importance": "essential",
+            "brief": "x" * 40,
+        },
+        {
+            "id": "silent:2",
+            "type": "silent",
+            "room": 2.0,
+            "importance": "detail",
+            "brief": "x" * 40,
+        },
+        {
+            "id": "silent:3",
+            "type": "silent",
+            "room": 9.0,
+            "importance": "detail",
+            "brief": "x" * 40,
+        },
+    ]
+    flags = {f["flag"]: f["reasons"] for f in run.answer_flags(entries, 15.0, 0.5)}
+    assert [r.split(":")[0] for r in flags["pause-needed"]] == ["silent"]
+    assert len(flags["pause-needed"]) == 1 and len(flags["gap-overflow"]) == 1
+
+
+def test_an_oversized_bundle_is_skipped_not_sent(inp, tmp_path, monkeypatch):
+    monkeypatch.setitem(config.OPTIONS, "pass2-v2", {**config.OPTIONS["pass2-v2"], "num_ctx": 4200})
+    got = run.run_scene(
+        inp, lambda b, n: pytest.fail("sent"), "m:1", "d" * 64, CFG, 15.0, tmp_path / "p.json"
+    )
+    assert got.status == "skipped" and "too large" in got.detail

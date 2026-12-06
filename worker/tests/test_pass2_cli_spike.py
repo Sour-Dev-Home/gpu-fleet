@@ -1,7 +1,8 @@
 import json
 
 import httpx
-from fleet_worker.pass2 import cli
+import pytest
+from fleet_worker.pass2 import bundle, cli
 
 
 def write(path, doc):
@@ -298,3 +299,119 @@ def test_clips_fall_back_to_a_file_uri_when_no_relative_path_exists(tmp_path, mo
     monkeypatch.setattr(cli.os.path, "relpath", other_drive)
     got = cli._clips(data, "s1", tmp_path / "sheet")
     assert got[1].startswith("file:///") and got[1].endswith("/s1/shots/a.mp4")
+
+
+def _run_fixture(tmp_path):
+    from fleet_worker.pass2 import bundle, config
+    from pass2_fixtures import make_chapter
+
+    make_chapter(tmp_path / "data", tmp_path / "table")
+    ch = bundle.load_chapter(tmp_path / "data", "ch1", tmp_path / "table")
+    inp = bundle.build_scene(ch, tmp_path / "data", "ch1-s002", config.defaults(), 15.0)
+    entries = []
+    for e in inp.skeleton:
+        a = {"id": e["id"], "brief": "A courier waits.", "full": "A courier in a red scarf waits."}
+        if e["type"] in ("box", "silent"):
+            a["importance"] = "detail"
+        entries.append(a)
+    return {"entries": entries}
+
+
+def test_run_writes_pass2_json_and_one_log_line_and_prints_no_dialogue(
+    tmp_path, monkeypatch, capsys
+):
+    from fleet_worker.packaged import load_model_lock
+
+    ((name, digest),) = load_model_lock("pass2/models.lock").items()
+    answer = _run_fixture(tmp_path)
+
+    def handler(request):
+        if request.url.path == "/api/tags":
+            return httpx.Response(
+                200, json={"models": [{"name": name, "digest": "sha256:" + digest}]}
+            )
+        if request.url.path == "/api/show":
+            return httpx.Response(200, json={"capabilities": ["completion", "vision"]})
+        done = {"message": {"content": json.dumps(answer)}, "done": True, "done_reason": "stop"}
+        return httpx.Response(200, text=json.dumps(done))
+
+    monkeypatch.setattr(
+        cli,
+        "_client",
+        lambda url, limit=900.0: httpx.Client(base_url=url, transport=httpx.MockTransport(handler)),
+    )
+    data = tmp_path / "data"
+    argv = ["run", "--data", str(data), "--chapter", "ch1", "--table", str(tmp_path / "table")]
+    assert cli.main(argv) == 0
+    doc = json.loads((data / "ch1-s002" / "pass2.json").read_text(encoding="utf-8"))
+    assert doc["model"] == name and doc["model_digest"] == digest
+    lines = (data / "review" / "pass2-runs.jsonl").read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 1 and json.loads(lines[0])["status"] == "written"
+    assert "Morning came late" not in capsys.readouterr().out
+
+
+def test_run_refuses_a_remote_model_host_without_the_flag(tmp_path, capsys):
+    argv = ["run", "--data", str(tmp_path), "--chapter", "c", "--table", str(tmp_path),
+            "--ollama-url", "http://example.com:11434"]  # fmt: skip
+    with pytest.raises(SystemExit) as e:
+        cli.main(argv)
+    assert e.value.code == 2
+    assert "not a loopback or private-network host" in capsys.readouterr().err
+
+
+def test_a_skipped_scene_is_logged_with_status_skipped(tmp_path, monkeypatch, capsys):
+    from fleet_worker.packaged import load_model_lock
+
+    ((name, digest),) = load_model_lock("pass2/models.lock").items()
+    _run_fixture(tmp_path)
+
+    def handler(request):
+        if request.url.path == "/api/tags":
+            return httpx.Response(
+                200, json={"models": [{"name": name, "digest": "sha256:" + digest}]}
+            )
+        return httpx.Response(200, json={"capabilities": ["completion", "vision"]})
+
+    monkeypatch.setattr(
+        cli,
+        "_client",
+        lambda url, limit=900.0: httpx.Client(base_url=url, transport=httpx.MockTransport(handler)),
+    )
+    monkeypatch.setattr(bundle, "build_scene", lambda *a, **k: bundle.Skip("ch1-s002", "no shots"))
+    argv = [
+        "run",
+        "--data",
+        str(tmp_path / "data"),
+        "--chapter",
+        "ch1",
+        "--table",
+        str(tmp_path / "table"),
+    ]
+    assert cli.main(argv) == 0
+    lines = (
+        (tmp_path / "data" / "review" / "pass2-runs.jsonl").read_text(encoding="utf-8").splitlines()
+    )
+    assert len(lines) == 1
+    row = json.loads(lines[0])
+    assert row["status"] == "skipped" and row["scene"] == "ch1-s002" and row["first_codes"] == []
+    assert "no shots" not in lines[0]
+
+
+def test_a_failed_tmp_write_leaves_no_tmp_and_the_old_file(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    from fleet_worker.pass2 import run
+
+    out = tmp_path / "pass2.json"
+    out.write_text("old", encoding="utf-8")
+    real = Path.write_text
+
+    def partial(self, *a, **k):
+        real(self, "half", encoding="utf-8")
+        raise OSError("disk full")
+
+    monkeypatch.setattr(Path, "write_text", partial)
+    with pytest.raises(OSError):
+        run._write_atomic(out, {"a": 1})
+    monkeypatch.undo()
+    assert out.read_text(encoding="utf-8") == "old" and not list(tmp_path.glob("*.tmp"))

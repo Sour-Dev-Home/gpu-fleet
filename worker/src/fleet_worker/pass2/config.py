@@ -16,8 +16,8 @@ CONFIG_KEYS = (
 )  # fmt: skip
 
 # Model options per prompt version: num_ctx and use_mmap=false are the project rule (CLAUDE.md); seed and
-# temperature make a run repeatable; num_predict bounds a runaway answer. num_ctx is provisional until the spike
-# (Task 1) measures the largest bundle; ADR 0068 records the final values.
+# temperature make a run repeatable; num_predict bounds a runaway answer. ADR 0068 pins the 8B and records
+# these values (provisionally, until its spike measures the largest bundle).
 BIBLE_VERSION = "bible-sf5"  # sf4 (described_as, one pick per candidate) plus one frame per candidate (ADR 0074)
 TEXT_BIBLE_VERSION = "bible-sf4"  # what --no-frames runs: sf3 (ADR 0076: staging, glossary, look-alikes) plus described_as
 GEOMETRY_BIBLE_VERSION = (
