@@ -418,8 +418,11 @@ async function listenRoom() {
     $("switches").appendChild(label);
   }
 
+  $("switches").closest("details").querySelector("summary").textContent =
+    `The mod's open choices (${$("switches").children.length})`;
+
   // unplaced lines: no time, so not on the timeline; a click speaks them as the mod would read them
-  $("unplaced-title").textContent = `${data.unplaced.length} ${data.unplaced.length === 1 ? "line" : "lines"} unplaced`;
+  $("unplaced-title").textContent = `Not placed: ${data.unplaced.length} ${data.unplaced.length === 1 ? "line" : "lines"}`;
   for (const u of data.unplaced) {
     const li = document.createElement("li"), b = document.createElement("button"), span = document.createElement("span");
     const text = P.unplacedText(u, data.table);

@@ -1006,6 +1006,19 @@ select {
 .side select {
   max-width: 100%;
 }
+/* the room's rail (ADR 0083): its controls sit in rail sections and folds, not fieldsets */
+.side section label,
+.side details label {
+  display: block;
+  margin-bottom: var(--space-2);
+}
+.side details {
+  margin-top: var(--space-3);
+}
+.work > .sect,
+.work .stage ~ .sect {
+  margin-top: var(--space-5);
+}
 .side fieldset label {
   display: block;
   margin-bottom: var(--space-2);

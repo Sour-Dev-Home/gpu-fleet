@@ -170,7 +170,11 @@ def create_app(
     @app.get("/scene/{scene}/listen", response_class=HTMLResponse)
     def listen_page(scene: str):
         _, view, _ = view_of(scene)
-        return pages.listen_page(view)
+        try:  # an unreadable pass2.json must not break the room: it just cannot mark texts reviewed
+            has_v2 = load_v2(scene) is not None
+        except HTTPException:
+            has_v2 = False
+        return pages.listen_page(view, has_v2=has_v2)
 
     @app.get("/chapter/{chapter}", response_class=HTMLResponse)
     def chapter_page(chapter: str):
