@@ -895,3 +895,5 @@ fleet-pass2 run --data <data> --chapter ch1 --table <table> [--scene ch1-s002 ..
 - Run log `<data>/review/pass2-runs.jsonl`: one line per scene `{chapter, scene, model, prompt_version, status,
   first_codes, seconds}`; `first_codes` give the per-model rule 5 and rule 7 counts.
 - Exit code 1 when any scene failed or the chapter's inputs are missing.
+- An all-skipped run exits 0 (a skipped scene is logged with `status` "skipped" but is not a failure), so count the
+  `skipped` lines in the console output or the run log before trusting the chapter.

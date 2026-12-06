@@ -438,16 +438,18 @@ def _run(a) -> int:
         inp = build_scene(ch, a.data, s["scene"], cfg, cps)
         if isinstance(inp, Skip):
             print(f"{inp.scene}: skipped: {inp.reason}")
-            continue
-        seconds[0] = 0.0
-        try:
-            out = runner.run_scene(
-                inp, ask, model, digest, cfg, cps, a.data / s["scene"] / "pass2.json"
-            )
-        except JobFailed as e:
-            out = runner.Outcome(s["scene"], "failed", f"model: {e.reason}", [])
-        failed += out.status == "failed"
-        print(f"{out.scene}: {out.status} {out.detail} ({seconds[0]:.0f} s)")
+            out = runner.Outcome(inp.scene, "skipped", "", [])
+            seconds[0] = 0.0
+        else:
+            seconds[0] = 0.0
+            try:
+                out = runner.run_scene(
+                    inp, ask, model, digest, cfg, cps, a.data / s["scene"] / "pass2.json"
+                )
+            except JobFailed as e:
+                out = runner.Outcome(s["scene"], "failed", f"model: {e.reason}", [])
+            failed += out.status == "failed"
+            print(f"{out.scene}: {out.status} {out.detail} ({seconds[0]:.0f} s)")
         log = a.data / "review" / "pass2-runs.jsonl"
         log.parent.mkdir(parents=True, exist_ok=True)
         with log.open("a", encoding="utf-8") as f:

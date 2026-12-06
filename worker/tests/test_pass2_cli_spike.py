@@ -1,7 +1,8 @@
 import json
 
 import httpx
-from fleet_worker.pass2 import cli
+import pytest
+from fleet_worker.pass2 import bundle, cli
 
 
 def write(path, doc):
@@ -352,8 +353,65 @@ def test_run_writes_pass2_json_and_one_log_line_and_prints_no_dialogue(
 def test_run_refuses_a_remote_model_host_without_the_flag(tmp_path, capsys):
     argv = ["run", "--data", str(tmp_path), "--chapter", "c", "--table", str(tmp_path),
             "--ollama-url", "http://example.com:11434"]  # fmt: skip
-    try:
+    with pytest.raises(SystemExit) as e:
         cli.main(argv)
-    except SystemExit as e:
-        assert e.code == 2
+    assert e.value.code == 2
     assert "not a loopback or private-network host" in capsys.readouterr().err
+
+
+def test_a_skipped_scene_is_logged_with_status_skipped(tmp_path, monkeypatch, capsys):
+    from fleet_worker.packaged import load_model_lock
+
+    ((name, digest),) = load_model_lock("pass2/models.lock").items()
+    _run_fixture(tmp_path)
+
+    def handler(request):
+        if request.url.path == "/api/tags":
+            return httpx.Response(
+                200, json={"models": [{"name": name, "digest": "sha256:" + digest}]}
+            )
+        return httpx.Response(200, json={"capabilities": ["completion", "vision"]})
+
+    monkeypatch.setattr(
+        cli,
+        "_client",
+        lambda url, limit=900.0: httpx.Client(base_url=url, transport=httpx.MockTransport(handler)),
+    )
+    monkeypatch.setattr(bundle, "build_scene", lambda *a, **k: bundle.Skip("ch1-s002", "no shots"))
+    argv = [
+        "run",
+        "--data",
+        str(tmp_path / "data"),
+        "--chapter",
+        "ch1",
+        "--table",
+        str(tmp_path / "table"),
+    ]
+    assert cli.main(argv) == 0
+    lines = (
+        (tmp_path / "data" / "review" / "pass2-runs.jsonl").read_text(encoding="utf-8").splitlines()
+    )
+    assert len(lines) == 1
+    row = json.loads(lines[0])
+    assert row["status"] == "skipped" and row["scene"] == "ch1-s002" and row["first_codes"] == []
+    assert "no shots" not in lines[0]
+
+
+def test_a_failed_tmp_write_leaves_no_tmp_and_the_old_file(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    from fleet_worker.pass2 import run
+
+    out = tmp_path / "pass2.json"
+    out.write_text("old", encoding="utf-8")
+    real = Path.write_text
+
+    def partial(self, *a, **k):
+        real(self, "half", encoding="utf-8")
+        raise OSError("disk full")
+
+    monkeypatch.setattr(Path, "write_text", partial)
+    with pytest.raises(OSError):
+        run._write_atomic(out, {"a": 1})
+    monkeypatch.undo()
+    assert out.read_text(encoding="utf-8") == "old" and not list(tmp_path.glob("*.tmp"))
