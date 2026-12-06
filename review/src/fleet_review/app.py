@@ -457,7 +457,11 @@ def create_app(
                 400,
                 f"{len(st.skipped)} scene(s) were not read: tick the acknowledgement to confirm anyway",
             )
-        rows = listen.table_rows(table, {s.event for s in scenes if s.chapter == chapter}) or []
+        rows = listen.table_rows(table, {s.event for s in scenes if s.chapter == chapter})
+        if (
+            rows is None
+        ):  # final review I4: the script-run and table-name checks need it, as the room's do
+            raise HTTPException(400, pass2rules.NO_SCRIPT)
         found = bible.problems(new, listen.read_names(folder), rows,
                                [r["text"] for r in rows if isinstance(r.get("text"), str)],
                                listen.load_config(data), draft=action != "confirm")  # fmt: skip

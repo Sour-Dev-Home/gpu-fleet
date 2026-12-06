@@ -649,7 +649,7 @@ def bible_page(
     if cards is None:
         spk = (
             "<p class=note>No script table was given (--table), so speakers and their lines cannot be shown "
-            "and the copy check cannot run. The entity cards still work.</p>"
+            "and the checks cannot run: the cards can be read and placed, but Save and Confirm need the table.</p>"
         )
     elif not has_names:
         spk = "<p class=note>No names.json for this chapter yet: there are no speakers to link.</p>"

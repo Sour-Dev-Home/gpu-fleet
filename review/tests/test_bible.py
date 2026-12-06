@@ -2,8 +2,33 @@ import hashlib
 import json
 
 import pytest
-from fleet_review import bible
+from conftest import BASE, PORT, TOKEN
+from fastapi.testclient import TestClient
+from fleet_review import bible, pass2rules
+from fleet_review.app import create_app
+from fleet_review.media import Media
 from test_listen import make_client, room  # noqa: F401  (fixtures: the listening room's chapter)
+
+
+@pytest.fixture
+def client(data, store):
+    """conftest's client with a script table (empty): the bible's checks and Confirm need one (final review I4)."""
+    (data / "table").mkdir()
+    (data / "table" / "script-table.jsonl").write_text("", encoding="utf-8")
+    app = create_app(data, TOKEN, PORT, store=store, media=Media(data, run=lambda argv: None),
+                     table=data / "table")  # fmt: skip
+    c = TestClient(app, base_url=BASE, raise_server_exceptions=False)
+    assert c.get(f"/?t={TOKEN}", follow_redirects=False).status_code == 303
+    return c
+
+
+@pytest.fixture
+def tableless(data, store):
+    app = create_app(data, TOKEN, PORT, store=store, media=Media(data, run=lambda argv: None))
+    c = TestClient(app, base_url=BASE, raise_server_exceptions=False)
+    assert c.get(f"/?t={TOKEN}", follow_redirects=False).status_code == 303
+    return c
+
 
 ENTS = [
     {
@@ -500,8 +525,10 @@ def test_no_script_table_or_no_lines_gives_no_speaker_cards():
     assert bible.speaker_cards(CARD_SCENES, CARD_LINES, CARD_ROWS, None) == []
 
 
-def test_the_page_shows_every_shot_lazily_and_says_when_the_table_is_missing(client, data):
+def test_the_page_shows_every_shot_lazily_and_says_when_the_table_is_missing(tableless, data):
     from test_listen import manifest
+
+    client = tableless
 
     ent = {**ENTS[0], "appearances": [{"scene": "ch1-s002", "shots": [1, 2]}]}
     draft(data / "ch1", [ent, ENTS[1]])
@@ -904,6 +931,37 @@ def test_the_page_carries_the_click_and_the_placed_description_of_this_draft(mak
     }
     assert _embedded(page)["char-01"]["needs_place"] is False and "another draft" not in page
     assert "click the speaker" in page and "placed again" not in page
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"action": "confirm"},
+        {
+            "action": "edit",
+            "id": "char-01",
+            "label": "the courier",
+            "full": "A courier.",
+            "speaker": "Tam",
+        },
+    ],
+)
+def test_without_the_script_table_the_checks_and_confirm_are_refused(
+    make_client,  # noqa: F811
+    room,  # noqa: F811
+    store,
+    body,
+):
+    # final review I4: the script-run and table-name checks need the table, as the listening room says
+    _place_draft(room / "ch1")
+    r = make_client(table=False).post(URL, json=body)
+    assert r.status_code == 400 and r.json()["detail"] == pass2rules.NO_SCRIPT
+    assert store.history("ch1") == [] and not (room / "ch1" / bible.CONFIRMED).exists()
+
+
+def test_a_click_needs_no_script_table(make_client, room):  # noqa: F811
+    _place_draft(room / "ch1")
+    assert make_client(table=False).post(URL, json=CLICK).status_code == 200
 
 
 def _placed_file(room, sha, **at):  # noqa: F811
