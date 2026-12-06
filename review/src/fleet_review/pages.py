@@ -249,6 +249,7 @@ def scene_page(
         return (
             f"<div class=border-row><span class=border-name>{label}</span>"
             f"<output id={name}-label for={name} class=num></output>"
+            f"<span id={name}-moved class=moved hidden></span>"
             f"<span class=tools><button data-goto={name}>Go to saved {name}</button>"
             f"<button data-set={name}>Set {name} here</button></span></div>"
         )
@@ -270,22 +271,32 @@ def scene_page(
         "<span class=k-head>playhead</span></div>"
         f"{border('start', 'Start')}{border('end', 'End')}</div>"
     )
-    side = (
-        "<aside class=side>"
-        f"<dl class=meta><dt>Status</dt><dd><span class='badge {badge}'>{status}</span></dd>"
-        f"<dt>Start</dt><dd>{esc(view.start.origin)}</dd><dt>End</dt><dd>{esc(view.end.origin)}</dd>"
-        f"<dt>Confidence</dt><dd>{esc(s.confidence)}</dd></dl>"
-        f"{''.join(notes)}"
-        "<div class=actions><button id=save class=primary disabled>Save</button>"
-        "<button id=confirm>Looks right</button>"
-        "<span id=dirty class=dirty hidden>unsaved changes</span>"
-        "<span id=status class=sr-only></span></div>"
-        "<p class=keys><kbd>,</kbd> <kbd>.</kbd> step one frame &middot; "
-        "the Set buttons put a border at the video's frame</p>"
+    keys = (
+        f"<p>{kbd(',')} {kbd('.')} step a frame<br>{kbd('S')} set the start at the video's frame<br>"
+        f"{kbd('E')} set the end<br>{kbd('Space')} play or pause</p>"
         "<label class=check><input type=checkbox id=snap checked> Snap to cuts and events</label>"
-        f"<p class=links><a href='/scene/{esc(s.scene)}?widen=1'>Widen to &plusmn;{WIDE:.0f} s</a>"
-        f"<a href='/history/{esc(s.scene)}'>History</a><a href='/next'>Skip</a></p>"
-        "</aside>"
+    )
+    scene_links = (
+        f"<p><a id=listen-btn href='/scene/{esc(s.scene)}/listen'>Listen to it</a></p>"
+        "<span id=listen-hint class=note role=status hidden>F and A work in the listening room: "
+        f"<a href='/scene/{esc(s.scene)}/listen'>open it</a></span>"
+        f"<p class=links><a href='/history/{esc(s.scene)}'>History</a>"
+        f"<a href='/scene/{esc(s.scene)}?widen=1'>Widen to &plusmn;{WIDE:.0f} s</a>"
+        "<a href='/next'>Skip</a></p>"
+    )
+    how = (
+        "<p>Move a border with its slider or the Set buttons, then press Save. Looks right keeps the machine's borders as they are. "
+        f"Machine confidence: {esc(s.confidence)}; start from {esc(view.start.origin)}, "
+        f"end from {esc(view.end.origin)}.</p>"
+    )
+    rail = (
+        rail_section("Keys", keys)
+        + rail_section("This scene", scene_links)
+        + fold("How this page works", how)
+    )
+    primary = (
+        "<button id=confirm class='btn p'>Looks right</button>"
+        "<button id=save class=btn disabled>Save borders</button>"
     )
     # ?at= (the chapter view's "Open scene at this moment"): clamped into the preview's window
     at_attr = f"data-at='{min(hi, max(lo, at)):.3f}' " if at is not None else ""
@@ -294,11 +305,9 @@ def scene_page(
         f"data-end='{view.end.value:.3f}' data-from='{lo:.3f}' data-to='{hi:.3f}' {at_attr}"
         f"data-machine-start='{s.start:.3f}' data-machine-end='{s.end:.3f}' "
         f"data-ticks='{esc(json.dumps(ticks))}'>"
-        f"<p class=title-tools><a id=listen-btn class='btn primary' href='/scene/{esc(s.scene)}/listen'>"
-        "Listen</a>"
-        "<span id=listen-hint class=note role=status hidden>F and A work in the listening room: "
-        f"<a href='/scene/{esc(s.scene)}/listen'>open it</a></span></p>"
-        f"<div class=workbench>{stage}{side}</div></section>"
+        f"{''.join(notes)}{stage}"
+        "<p><span id=dirty class=dirty hidden>unsaved changes</span>"
+        "<span id=status class=sr-only></span></p></section>"
     )
     return _page(
         s.scene,
@@ -307,7 +316,10 @@ def scene_page(
             title="Borders",
             status=(_PILL_OF.get(badge, "plain"), status),
             summary="",
+            primary=primary,
+            primary_why="Looks right keeps the machine's borders.",
             work=borders + (_card(s.scene, card) if card else ""),
+            rail=rail,
         ),
         crumb=esc(s.scene),
     )

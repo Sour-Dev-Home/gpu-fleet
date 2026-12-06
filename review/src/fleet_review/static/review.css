@@ -1387,6 +1387,8 @@ ul.todo .n, .todo-none { color: var(--muted); }
 .pill { display: inline-block; padding: 0.08em 0.65em; border: 1px solid currentColor; border-radius: 999px;
   font-size: 0.8rem; font-weight: 600; color: var(--muted); white-space: nowrap; }
 .pill.todo { color: var(--accent); } .pill.ok { color: var(--done); } .pill.bad { color: var(--conflict); }
+.moved { font-size: 0.82rem; font-weight: 600; color: var(--accent); }
+.rail kbd { margin-right: 0.15rem; }
 .card-rule { border-top: 3px solid var(--ink); padding-top: 1rem; }
 .card-rule.needs { border-top-color: var(--accent); }
 @media (max-width: 900px) {
