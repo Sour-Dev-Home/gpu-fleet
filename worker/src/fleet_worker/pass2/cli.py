@@ -278,6 +278,13 @@ def _parser() -> argparse.ArgumentParser:
         "'place me' card (ADR 0080 retired it as the default)",
     )
     b.add_argument(
+        "--replace",
+        action="store_true",
+        help="write a new bible.draft.json over an existing one; the old draft is kept as "
+        "bible.draft.<first 12 hex of its sha256>.json. Without it, a run refuses when a draft is there: the "
+        "review's edits, merges, shot adds and clicks belong to the old draft and leave the page with it",
+    )
+    b.add_argument(
         "--reference",
         type=Path,
         default=None,
@@ -447,12 +454,38 @@ def _bible_placed(a) -> int:
     return 3 if skipped else 0
 
 
+def _keep_old_draft(path: Path) -> None:
+    """--replace: rename the draft about to be replaced to bible.draft.<first 12 hex of its sha256>.json, so its
+    review rows (keyed by that hash) still have their draft. A copy already kept under that name stays as it is."""
+    import hashlib
+
+    if not path.exists():
+        return
+    kept = path.with_name(f"bible.draft.{hashlib.sha256(path.read_bytes()).hexdigest()[:12]}.json")
+    if kept.exists():
+        path.unlink()
+    else:
+        os.replace(path, kept)
+
+
 def _bible(a) -> int:
     from .bundle import ChapterError, load_chapter
     from .config import load_config
 
     if a.placed:
         return _bible_placed(a)
+    draft_path = a.data / a.chapter / "bible.draft.json"
+    if (
+        draft_path.exists() and not a.replace
+    ):  # final review I3: checked before any work or model call
+        print(
+            f"{a.chapter}: refused: bible.draft.json is already there. A new draft would leave behind every "
+            "edit, merge, split, shot add and click made on it in fleet-review (and unconfirm the bible). "
+            "To describe placed speakers, use --placed; to make a new draft anyway, add --replace (the old "
+            "draft is kept beside it, named by its hash).",
+            file=sys.stderr,
+        )
+        return 2
     try:
         ch = load_chapter(a.data, a.chapter, a.table, need_bible=False)
     except ChapterError as e:
@@ -522,7 +555,8 @@ def _bible(a) -> int:
     except JobFailed as e:  # a non-retryable failure stops the run
         print(f"{a.chapter}: model failed ({e.reason}: {e.detail})", file=sys.stderr)
         return 1
-    _write(a.data / a.chapter / "bible.draft.json", doc)
+    _keep_old_draft(draft_path)
+    _write(draft_path, doc)
     # each speaker's final model answer and its attempts' problem codes: game-derived text, beside the draft (ADR 0072)
     _write(
         a.data / a.chapter / "bible.answers.json",

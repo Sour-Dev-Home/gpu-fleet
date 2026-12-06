@@ -185,6 +185,14 @@ def test_the_cli_placed_writes_bible_placed_json_and_leaves_the_draft_and_other_
     assert answers["char-02"]["via"] == "placed" and answers["char-01"] == {"via": "geometry"}
 
 
+def test_placed_reads_the_existing_draft_with_no_replace_and_moves_nothing(tmp_path, monkeypatch):
+    # final review I3: only a new draft needs --replace; --placed never rewrites or moves the draft
+    folder, raw, _, _ = _cli_setup(tmp_path, monkeypatch)
+    assert cli.main(_args(tmp_path)) == 0
+    assert (folder / "bible.draft.json").read_bytes() == raw
+    assert sorted(p.name for p in folder.glob("bible.draft*.json")) == ["bible.draft.json"]
+
+
 def test_the_cli_placed_refuses_a_places_file_for_another_draft(tmp_path, monkeypatch, capsys):
     folder, _, _, asked = _cli_setup(tmp_path, monkeypatch)
     cli._write(folder / "bible.places.json", {"schema": "bible-places-v1", "chapter": "ch1",
@@ -294,7 +302,7 @@ def test_a_frames_run_with_no_event_data_says_so_before_the_run_and_counts_the_c
 ):
     _cli_setup(tmp_path, monkeypatch)
     monkeypatch.setattr(cli.llm, "capabilities", lambda *_: ["vision"])
-    assert cli.main(_bible_args(tmp_path)) == 0
+    assert cli.main(_bible_args(tmp_path, "--replace")) == 0
     cap = capsys.readouterr()
     assert "no --evt-dir: code cannot locate any speaker" in cap.err and "--pick" in cap.err
     assert "2 entities in bible.draft.json (2 need placing)" in cap.out
@@ -304,7 +312,7 @@ def test_no_note_with_event_data_or_pick_or_no_frames(tmp_path, monkeypatch, cap
     _cli_setup(tmp_path, monkeypatch)
     monkeypatch.setattr(cli.llm, "capabilities", lambda *_: ["vision"])
     for more in (["--pick"], ["--no-frames"]):
-        cli.main(_bible_args(tmp_path, *more))
+        assert cli.main(_bible_args(tmp_path, "--replace", *more)) == 0
         assert "no --evt-dir" not in capsys.readouterr().err
 
 

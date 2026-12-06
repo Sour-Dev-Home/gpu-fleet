@@ -95,6 +95,47 @@ def test_a_scene_whose_evt_is_not_in_the_folder_is_unchanged(tmp_path, seen):
     assert all("staging" not in c for _, p in seen for c in p["candidates"])
 
 
+def test_a_rerun_refuses_to_overwrite_the_draft_without_replace(tmp_path, seen, capsys):
+    # final review I3: a new draft orphans every review edit and click made on the old one
+    assert cli.main(_args(tmp_path)) == 0
+    draft = tmp_path / "data" / "ch1" / "bible.draft.json"
+    before, calls = draft.read_bytes(), len(seen)
+    capsys.readouterr()
+    assert cli.main(_args(tmp_path)) == 2
+    err = capsys.readouterr().err
+    assert "--replace" in err and "edit" in err and "click" in err
+    assert draft.read_bytes() == before and len(seen) == calls  # nothing asked, nothing written
+
+
+def test_replace_keeps_the_old_draft_under_its_hash(tmp_path, seen):
+    import hashlib
+
+    assert cli.main(_args(tmp_path)) == 0
+    folder = tmp_path / "data" / "ch1"
+    old = (folder / "bible.draft.json").read_bytes()
+    (folder / "bible.draft.json").write_bytes(
+        old + b" "
+    )  # a different draft than the next run writes
+    old = (folder / "bible.draft.json").read_bytes()
+    kept = folder / f"bible.draft.{hashlib.sha256(old).hexdigest()[:12]}.json"
+    assert cli.main(_args(tmp_path, "--replace")) == 0
+    assert kept.read_bytes() == old
+    assert (folder / "bible.draft.json").read_bytes() != old
+
+
+def test_replace_does_not_overwrite_an_already_kept_copy(tmp_path, seen):
+    import hashlib
+
+    assert cli.main(_args(tmp_path)) == 0
+    folder = tmp_path / "data" / "ch1"
+    old = (folder / "bible.draft.json").read_bytes()
+    kept = folder / f"bible.draft.{hashlib.sha256(old).hexdigest()[:12]}.json"
+    kept.write_bytes(b"the copy made earlier")
+    assert cli.main(_args(tmp_path, "--replace")) == 0
+    assert kept.read_bytes() == b"the copy made earlier"
+    assert (folder / "bible.draft.json").is_file()
+
+
 def test_a_corrupt_evt_stops_the_run_with_a_message(tmp_path, seen, capsys):
     folder = tmp_path / "extracted"
     folder.mkdir()
