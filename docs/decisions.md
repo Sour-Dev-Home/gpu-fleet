@@ -309,6 +309,23 @@ checked by mutation testing.
   because derived text cannot go through the cloud broker yet (ADR 0043). Rejected: a fleet job, one call per line, the
   model choosing anchors (they would drift; code owns the keys), one entry per shot, and trusting the table for names.
   [0053](adr/0053-pass2-scene-summary-and-line-descriptions.md)
+- **Could pass 2 become a fleet job after all?** Asked again on 2026-12-05, once the v2 runner existed. Still no,
+  for now. The known route is to encrypt each scene bundle with `age` to the maintainer's own workers before upload:
+  the broker then signs links to bytes it cannot read, and ADR 0043 holds. That brings leases, retries and the
+  dashboard, but adds key handling on three machines. The maintainer kept the local command. No ADR, because nothing
+  changed.
+- **Which model writes pass 2 v2, before the spike that compares them?** Chosen: `qwen3-vl:8b-instruct`, pinned by
+  digest in `pass2/models.lock` (`num_ctx` 16384, `num_predict` 4096), provisionally. The runner refuses any other
+  build and any Thinking edition. Rejected: waiting for the 8B against 30B spike before building the runner, which
+  would have held all the work behind a measurement. Cost if wrong: re-running the chapters once the spike picks
+  another model. Results are keyed by model digest, so nothing stale is reused.
+  [0068](adr/0068-pass2-model-8b-provisional.md)
+- **Where are game-wide name reveals decided?** Chosen: one names page for the whole game. Each name gets a
+  `known_from` scene, and the chapter `names.json` files are generated from it. Roles ("Soldier") carry no guard and
+  are listed in an optional `roles` key that the readers exclude. The speaker shown in the box can't be derived from
+  the game files, because labels switch on story flags at run time, so each name keeps two candidates. Rejected:
+  deciding names per chapter (a reveal in chapter 3 would have to be repeated in every later file) and deriving the
+  speaker from the game files. [0070](adr/0070-names-page-game-wide-reveals.md)
 
 ## Observability
 
