@@ -181,7 +181,10 @@ def queue_page(
     views: dict[str, SceneView],
     chapters: Sequence[str] = (),
     agreement: dict | None = None,
+    names_todo: int | None = None,
 ) -> str:
+    """`names_todo`: the names page's undecided count (proposed roles included), None when it cannot be computed (no
+    record or table yet; the page itself says what to do)."""
     if items:
         rows = "".join(
             f"<li><a href='{esc(i.url or f'/scene/{i.scene}#{i.panel}')}'><b>{esc(i.scene)}</b>"
@@ -202,6 +205,9 @@ def queue_page(
         # Goal 2: a primary that cannot be used is shown disabled, with the reason under it
         primary = "<button class='btn p' disabled>Next scene &rarr;</button>"
         why = "Nothing is waiting for review."
+    # the game-wide names page, always one click from home: its queue item exists only while names need work
+    names_label = f"Names &middot; {names_todo} to decide" if names_todo else "Names"
+    primary += f" <a class=btn href='/names'>{names_label}</a>"
     scenes = "".join(
         f"<tr><td><a href='/scene/{esc(name)}'>{esc(name)}</a></td>"
         f"<td class=dim>{esc(v.borders.event)}</td>"

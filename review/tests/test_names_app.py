@@ -1093,6 +1093,11 @@ def test_a_gap_item_is_a_conflict_pill_on_the_queue_page(client, store):
     assert pill == " is in no scene of ch1" or pill.startswith(" is in no scene")
 
 
+def test_the_queue_links_the_names_page_with_the_undecided_count(client):
+    # the same count as the page's undecided filter (proposed roles included); here, the fixture's one speaker
+    assert "<a class=btn href='/names'>Names &middot; 1 to decide</a>" in client.get("/").text
+
+
 def test_the_names_item_is_a_new_pill_on_the_queue_page(client):
     page = client.get("/").text
     assert "names undecided: 1 speakers</span>" in page

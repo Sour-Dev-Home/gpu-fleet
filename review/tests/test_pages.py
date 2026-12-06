@@ -26,6 +26,27 @@ def test_queue_page_lists_items_with_reasons():
     assert "href='/next'" in html
 
 
+@pytest.mark.parametrize("items", [[QueueItem("ch1-s003", "borders", 4, "why")], []])
+def test_the_queue_always_links_the_names_page(items):
+    # the names page is game-wide: without this link it was reachable only while the queue had a names item
+    html = queue_page(items, {})
+    assert "<a class=btn href='/names'>Names</a>" in html
+
+
+@pytest.mark.parametrize(
+    ("todo", "label"), [(3, "Names &middot; 3 to decide"), (1, "Names &middot; 1 to decide")]
+)
+def test_the_names_link_counts_what_waits_for_a_decision(todo, label):
+    html = queue_page([], {}, names_todo=todo)
+    assert f"<a class=btn href='/names'>{label}</a>" in html
+
+
+@pytest.mark.parametrize("todo", [0, None])
+def test_the_names_link_has_no_count_when_nothing_waits_or_it_is_unknown(todo):
+    html = queue_page([], {}, names_todo=todo)
+    assert "<a class=btn href='/names'>Names</a>" in html and "to decide" not in html
+
+
 @pytest.mark.parametrize(
     ("rank", "kind", "word"),
     [(1, "bad", "conflict"), (2, "todo", "neighbour"), (3, "stale", "stale"), (4, "todo", "low"),

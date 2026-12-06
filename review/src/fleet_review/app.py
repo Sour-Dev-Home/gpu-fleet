@@ -257,7 +257,17 @@ def create_app(
             views,
             list(chapter_dirs(data, scenes)),
             agreement_table(),
+            names_todo(scenes),
         )
+
+    def names_todo(scenes) -> int | None:
+        """The names link's count: the page's undecided rows. None (a plain link) without a record or a readable
+        table, so the home page never fails for the names data."""
+        try:
+            model = names_model(scenes)
+        except SourceError:
+            return None
+        return None if model is None else sum(r["unset"] for r in model[3])
 
     @app.get("/api/queue")
     def api_queue():

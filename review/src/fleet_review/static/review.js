@@ -5,6 +5,15 @@ const FPS = 60; // the Metaphor longplay and its previews are 60 fps (ffprobe, 2
 const FRAME = 1 / FPS;
 const frameOf = sec => Math.round(sec * FPS); // a source frame number from source seconds
 
+// The header bar is sticky, so scrollIntoView and #anchor jumps must stop below it, not under it (the names page's
+// opened row lost its first 52 px; maintainer, 2026-12-06). Measured, so a wrapped bar on a narrow screen still fits.
+function padUnderBar() {
+  const bar = document.querySelector("header.bar");
+  if (bar) document.documentElement.style.scrollPaddingTop = `${Math.ceil(bar.getBoundingClientRect().height) + 8}px`;
+}
+padUnderBar();
+addEventListener("resize", padUnderBar);
+
 async function post(url, body) {
   const r = await fetch(url, {method: "POST", headers: {"content-type": "application/json"},
                               body: JSON.stringify(body || {})});
