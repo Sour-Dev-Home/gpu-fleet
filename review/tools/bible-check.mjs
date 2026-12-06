@@ -69,6 +69,9 @@ try {
   await b.until(`document.querySelector(${JSON.stringify(TOGGLE)})?.textContent === "remove"`, 5000);
   check("an add keeps a label typed but not saved", await b.js(`document.querySelector('${LABEL}').value`) === "the tallest guard",
         await b.js(`document.querySelector('${LABEL}').value`));
+  // the demo chapter still has a card to place, so the server renders Confirm disabled (ADR 0083); enable it here to
+  // pin bible.js's own guard, which must hold even if the server let a click through
+  await b.js("document.getElementById('confirm').disabled = false; true");
   await click(b, "#confirm");
   const refused = await b.until("[...document.querySelectorAll('.toast, [role=status]')]" +
     ".some(t => /char-02 has unsaved changes/.test(t.textContent))", 5000);
@@ -81,6 +84,30 @@ try {
   await click(b, `${BRAM} button.save`);
   const toast = await b.until("[...document.querySelectorAll('.toast, [role=status]')].some(t => /Saved/.test(t.textContent))", 5000);
   check("save says Saved and does not reload", toast && await b.js("window.__kept === 1"), "toast");
+
+  // card state (ADR 0083): an edit makes the card say unsaved, with Save as the accent button and a To do row
+  const SAVE = `${BRAM} button.save`;
+  await b.until(`document.querySelector(${JSON.stringify(SAVE)})?.textContent === "Saved"`, 5000);
+  check("a saved card says saved with Save disabled", await b.js(`document.querySelector('${BRAM} .state').textContent`) === "saved"
+        && await b.js(`document.querySelector(${JSON.stringify(SAVE)}).disabled`) === true, "saved");
+  const edit = text => b.js(`(() => { const i = document.querySelector('${LABEL}'); i.value = ${JSON.stringify(text)};
+    i.dispatchEvent(new Event("input", { bubbles: true })); return true; })()`);
+  await edit("the tallest guard, edited");
+  const dirty = await b.js(`({ state: document.querySelector('${BRAM} .state').textContent,
+    needs: document.querySelector('${BRAM}').classList.contains("needs"),
+    p: document.querySelector(${JSON.stringify(SAVE)}).classList.contains("p"),
+    row: [...document.querySelectorAll("aside.rail ul.todo li")].some(li => /not saved/.test(li.textContent)) })`);
+  check("an edited card shows unsaved, needs, accent Save and a To do row", dirty.state === "unsaved" && dirty.needs && dirty.p && dirty.row,
+        JSON.stringify(dirty));
+  await click(b, SAVE);
+  const clean = await b.until(`document.querySelector(${JSON.stringify(SAVE)})?.textContent === "Saved"
+    && document.querySelector(${JSON.stringify(SAVE)}).disabled
+    && ![...document.querySelectorAll("aside.rail ul.todo li")].some(li => /not saved/.test(li.textContent))`, 5000);
+  check("after Save the row is gone and Save reads Saved, disabled", clean, "clean");
+  await edit("the tallest guard, ctrl-s");
+  await b.js(`document.querySelector('${LABEL}').dispatchEvent(new KeyboardEvent("keydown", { key: "s", ctrlKey: true, bubbles: true })); true`);
+  check("Ctrl+S in a card saves it", await b.until(`document.querySelector(${JSON.stringify(SAVE)})?.textContent === "Saved"
+    && document.querySelector('${LABEL}').value === "the tallest guard, ctrl-s"`, 5000), "saved by keyboard");
   // place me (ADR 0080): Cass is a speaker code could not locate; a click on a frame marks them, in place, and is
   // mirrored to bible.places.json for `fleet-pass2 bible --placed`
   const CASS = 'article.entity[data-id="char-03"]';
@@ -110,6 +137,9 @@ try {
   const boxes = await b.js(`[document.querySelector('${CASS} input.label').value, document.querySelector('${CASS} .full').value]`);
   check("a placed description is filled into the card's empty boxes", boxes[0] === got.label && boxes[1] === got.full,
         JSON.stringify(boxes));
+  const flags = await b.js(`[...document.querySelectorAll('${CASS} .filled')].map(n => n.nextElementSibling?.className + ":" + n.nextElementSibling?.textContent)`);
+  check("each filled box is marked and flagged right after it", flags.length === 2 && flags.every(f => f === "flag:filled from your click, not saved"),
+        JSON.stringify(flags));
   await click(b, `${CASS} button.save`);
   const kept = await b.until(`document.querySelector('${CASS} div.place-offer')?.hidden === true`, 5000);
   check("Save keeps it: the card no longer needs placing", kept && await b.js(`document.querySelector('${CASS} input.label').value`) === got.label,

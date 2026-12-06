@@ -1214,3 +1214,53 @@ def test_a_card_filled_by_an_edit_drops_out_of_the_mirror_and_the_page(make_clie
     assert c.post(URL, json=EDIT_WREN).status_code == 200
     assert _mirror(room)["places"] == {}
     assert _embedded(c.get("/chapter/ch1/bible").text)["char-02"]["place"] is None
+
+
+# --- ADR 0083: the bible page in the frame (Confirm on top, a To do rail) ---
+
+
+@pytest.fixture
+def bible_client_with_place_me(make_client, room):  # noqa: F811
+    _place_draft(room / "ch1")  # one entity (char-02) needs placing
+    return make_client()
+
+
+@pytest.fixture
+def bible_client_all_done(make_client, room):  # noqa: F811
+    _sf_two_scene(room / "ch1")  # nothing to place, no entity without shots, none moved
+    return make_client()
+
+
+def test_bible_todo_lists_placing_then_moved_then_shotless():
+    from types import SimpleNamespace
+
+    from fleet_review.pages import bible_todo
+
+    st = SimpleNamespace(
+        entities=[
+            {"id": "char-02", "needs_place": True, "speaker": "Bram", "label": "x"},
+            {"id": "char-01", "speaker": "Ilse", "label": "y"},
+        ]
+    )
+    items = bible_todo(st, shotless=["char-01 has no shots"], moved=["char-01"])
+    assert [i[0] for i in items] == ["#card-char-02", "#card-char-01", "#card-char-01"]
+    assert (
+        "needs placing" in items[0][1]
+        and "placed again" in items[1][1]
+        and "no shots" in items[2][1]
+    )
+
+
+def test_confirm_is_disabled_with_the_reason_while_there_is_work(bible_client_with_place_me):
+    html = bible_client_with_place_me.get("/chapter/ch1/bible").text
+    assert (
+        "id=confirm class='btn p' disabled" in html
+        and "Finish the 1 item(s) in To do first" in html
+    )
+    assert "<article class='entity card-rule needs' id='card-char-02'" in html
+    assert "<b>Click the speaker</b> in one of these frames" in html
+
+
+def test_confirm_is_enabled_when_nothing_is_left(bible_client_all_done):
+    html = bible_client_all_done.get("/chapter/ch1/bible").text
+    assert "id=confirm class='btn p'>" in html and "Nothing left to do" in html
