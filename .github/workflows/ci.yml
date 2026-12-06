@@ -128,6 +128,50 @@ jobs:
             throw 'The Windows console tests were skipped: on this runner they must run.'
           }
 
+  # The review pages' JavaScript (ADR 0047): the Node unit check and the real-browser checks, which drive headless
+  # Microsoft Edge over CDP against `fleet-review demo` data. A page fault found by hand on 2026-12-05 had these
+  # checks available but nothing ran them. ubuntu-latest, not windows-latest: it ships Edge, costs half the
+  # minutes (Windows bills 2x) and starts faster, and the other jobs here already use it. The Windows path of
+  # cdp.mjs (taskkill) is the maintainer's own machine, covered by scripts/check.sh locally.
+  review-js:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22" # the checks use Node's built-in WebSocket and fetch
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+          cache-dependency-glob: review/uv.lock
+      - name: ffmpeg
+        # The demo encodes its test video with ffmpeg; the runner image may not carry it.
+        run: command -v ffmpeg >/dev/null || { sudo apt-get update -q && sudo apt-get install -y -q ffmpeg; }
+      - name: Microsoft Edge (preinstalled on the runner image; fail loudly if it is not)
+        run: |
+          edge=$(command -v microsoft-edge || command -v microsoft-edge-stable || true)
+          [ -n "$edge" ] || { echo "::error::no Microsoft Edge on this runner"; exit 1; }
+          "$edge" --version
+          echo "EDGE=$edge" >> "$GITHUB_ENV"
+      # The one place the review JavaScript runs in CI: `checks` skips it (CI=true), and this mode fails, not skips,
+      # when node, uv, ffmpeg or Edge is missing.
+      - name: Review JavaScript checks
+        env:
+          UV_PYTHON_DOWNLOADS: never # use setup-python's 3.12; fail loudly if missing
+          # UNPROVEN on the runner: Ubuntu 24.04 may restrict the unprivileged user namespaces Edge's sandbox needs.
+          # Scoped to this step only. Remove it if Edge starts without it. The page under test is this repo's own
+          # demo on 127.0.0.1 and the profile is throwaway, so the sandbox adds little here.
+          EDGE_FLAGS: --no-sandbox
+        run: bash scripts/check.sh review-js
+
   # The homelab playbook (ADR 0036). Its own job: ansible-core 2.22 needs Python 3.13, the checks job runs 3.11/3.12.
   ansible:
     runs-on: ubuntu-latest

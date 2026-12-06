@@ -94,7 +94,7 @@ def test_chapter_payload_has_the_contract_shape_and_no_text(make_client, data):
     r = make_client(write_table(data / "table")).get("/api/chapter/ch1")
     assert r.status_code == 200
     body = r.json()
-    assert set(body) == {"chapter", "duration", "scenes", "lines", "acceptance", "notes"}
+    assert set(body) == {"chapter", "duration", "scenes", "lines", "choices", "acceptance", "notes"}
     assert body["chapter"] == "ch1" and body["duration"] == 50.0 and body["notes"] == []
     assert [s["scene"] for s in body["scenes"]] == ["ch1-s001", "ch1-s002", "ch1-s003"]
     assert set(body["scenes"][1]) == {
@@ -108,10 +108,7 @@ def test_chapter_payload_has_the_contract_shape_and_no_text(make_client, data):
 
 def test_strip_states_follow_the_queue_untouched(make_client):
     scenes = {s["scene"]: s for s in make_client().get("/api/chapter/ch1").json()["scenes"]}
-    assert (scenes["ch1-s001"]["state"], scenes["ch1-s001"]["reason"]) == (
-        "muted",
-        "described by hand",
-    )
+    assert (scenes["ch1-s001"]["state"], scenes["ch1-s001"]["reason"]) == ("new", "not reviewed")
     assert (scenes["ch1-s002"]["state"], scenes["ch1-s002"]["reason"]) == ("new", "not reviewed")
     assert (scenes["ch1-s003"]["state"], scenes["ch1-s003"]["reason"]) == (
         "low",

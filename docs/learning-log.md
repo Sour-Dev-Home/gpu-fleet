@@ -753,3 +753,193 @@ gives the AWS stack the same apply gates as the Google Cloud one (ADR 0064). The
   "broker down", because the uptime check signs as the monitoring agent, which keeps its own access. Exam parallel:
   an ALB health check from inside the VPC keeps passing after the public security group is locked.
 - Takeaway: plan is intent, apply is reality, and state is the bridge between them.
+
+## Review app: the listening room (2026-12-03)
+
+ADRs 0054 and 0055. A page per scene that plays the recording and speaks what the mod would say, when it would say
+it, from a cited player model; an overlap strip; an entries panel for hand drafts and pass 2's text; a T slider that
+re-runs pass 2's join in the browser; a measured speech rate.
+
+**Learned:**
+- Two implementations of one rule stay in step only when both are tested against the same data: the golden files
+  are the contract, not either implementation.
+- A simulated speech queue (one utterance at a time, cut by source) is enough to reason about overlaps before a
+  voice is involved; the stubbed speech API made the timing rules testable in a browser.
+- The recording has no box close times, so the room states its estimate on the page rather than hiding it.
+
+**Numbers:**
+- Tests in `review/`: 296 passed; Node rule tests: 27; the listen check: ALL PASS, 88 checks in 83 s; mutants
+  caught: 51 of 54 in the task reports' mutation lists (4 of them only after a test was strengthened or a check
+  slowed down; the 3 survivors were a weak mutant and two equivalent ones).
+- Measured speech rate with the maintainer's voice: not measured yet.
+- Cost: $0.
+
+## Pass 2 v2 (2026-12-04)
+
+ADR 0067. Pass 2 now writes typed entries (orientation, box, silent, ...) with a brief and a full text each, plus an
+importance the model proposes on box and silent entries. The review app confirms texts and importance, and the export
+writes `scene-card.json` (schema `scene-card-v2`) only from reviewed state.
+
+**Learned:**
+- The export is the one place that decides what the mod may read, so it re-runs pass 2's own validation on the
+  reviewed result instead of trusting each earlier step.
+- A correction is tied to the SHA-256 of the file it reviewed: a rerun makes it stale without deleting history.
+- Agreement (recall of essential entries, kappa) is the evidence for trusting the model's importance; it needs 60
+  confirmed entries before it means anything.
+
+**Numbers:**
+- Spike times and VRAM, the first chapter's run time per scene, and the agreement numbers: not measured yet (they
+  need the spike and 60 confirmed entries).
+- Cost: $0.
+
+## Speaker-first bible on ch1, and how to measure it (2026-12-04)
+
+**Built:** the speaker-first bible (ADR 0072) has two parts:
+- the cast comes from the script's speakers, and candidate shots from line timing;
+- one model call per speaker picks the speaker in each shot and describes them.
+
+Alongside it: add/remove shot and two-speaker merge on the review page, and `fleet-pass2 bible-score` (ADR 0073).
+
+**Learned:**
+- **Real data broke things unit tests did not.** Over 600 unit tests passed, yet the first live run found two bugs
+  in 39 seconds:
+  - a placeholder speaker id ("Protagonist") was treated as a name;
+  - a 12-shot speaker overflowed an 8k context.
+- **"Pick the person who repeats" fails for companions.** The protagonist is in every one of Gallica's shots, so he
+  is the person who repeats. Ruling out speakers already described (`bible-sf2`) found her on qwen3:14b but lost
+  Russell: the precision/recall trade, seen on the first run.
+- **Position bias.** Given no real signal, the model picked the first listed person (`:1`) in all 12 shots. The
+  draft only stores which shots were picked, so its summary looked plausible; only a replay of the raw picks showed it.
+- **The limit is missing signal, not model size.** Pass 1 turned frames into text and dropped mouth, gaze and size.
+  ADRs 0073-0079 rank the ways to put that signal back, with scoring against a reviewed bible first.
+
+**Numbers (ch1: 9 speakers, 30 candidate shots):**
+
+| Run | Model | Time | Described | Gallica | Russell |
+|---|---|---|---|---|---|
+| sf1 | qwen3:14b | 50 s | 9 | wrong (first-listed person) | 4/4 |
+| sf1 | qwen3-vl:8b-instruct | 24 s | 9 | wrong (all 12 shots) | 4/4 |
+| sf2 | qwen3:14b | 60 s | 7, 2 skipped | right (orange hair), 3 shots | unseen |
+| sf2 | qwen3-vl:8b-instruct | 22 s | 9 | wrong (ignores `others`) | 4/4 |
+
+The rolling bible took tens of minutes and split or lumped people. Cost: $0, all on the local GPU.
+
+## The bible's dead ends, and the game data that replaced them (2026-12-05)
+**Built:**
+- **Event data as input** (ADR 0076). The game's event files are decoded straight from the archive: actors,
+  cameras with an enabled flag, actor positions. Projecting the actors through each camera matched 11 of 13 ch1 shots.
+- **Five prompt versions in one day, each run on ch1** (ADR 0072 amendments): sf3 (staging hints and a lore
+  glossary), sf4 (people already described are marked and refused), sf4 again with two fixes, then sf5 (one frame per
+  candidate to a vision model, ADR 0074).
+- **Next, from what failed:** sf6. Code locates the speaker from the event data, and the model only describes a crop
+  (ADR 0074 amendment).
+
+**What failed, and what each failure taught:**
+
+| Attempt | What went wrong | What it taught |
+|---|---|---|
+| Event hints as speaker ids (sf3) | 4 of 9 skipped. The hints reached the model (checked with a fake model), but it could not tell which person in the frame an id was | A correct fact the model cannot attach to anything is not a signal |
+| Copy check by text similarity (sf3) | Flagged the wrong card: whoever was described first "owned" the look | A check that depends on call order can blame the innocent |
+| Mark the exact person already described (sf4) | Fired only in shots the protagonist spoke in; he is in most other shots too | The mark has to follow the person, not the shot |
+| Mark look-alikes by pass 1 word similarity | Measured before building: at 0.7 it found 11 of the protagonist's 61 sightings | Pass 1 words one person differently in every shot. Text cannot recognise a person across shots. Measuring first saved a wasted run |
+| One pick per candidate (sf4) | 2 skips were the model listing one entry per person (`[c1:1, null]`) | Some "model errors" are the check being stricter than the question |
+| Refuse picks of described people (sf4 fixed, sf5) | The right description thrown away: the frames run described the fairy companion correctly, then one of her 12 picks hit a taken person | A hard refusal on a soft signal costs more than the error it prevents |
+| Speaker ids as numbers (the event filter) | The real table writes them as text (`"81"`, `"M2136_002"`): no speaker matched, and the hints were silently empty | Fixtures tidier than the real data hide bugs. Run the matcher on one real file before a long run |
+
+- **Accepted-but-wrong is worse than skipped.** The fixed sf4 run accepted 6 of 9, up from 5, but two carried the
+  protagonist's look. A rising count hid falling trust; only reading the answers showed it.
+- **The turn:** stop asking a model to pick, and use the game's data for "where". Picking is recognition across
+  shots, which language models do badly from text. Describing one cropped person is captioning, which vision models
+  do well.
+
+**Numbers (ch1, 9 speakers; all local, $0):**
+
+| Run | Model | Time | Accepted | Right look (vs the maintainer's checks) |
+|---|---|---|---|---|
+| sf3 | qwen3:14b | 110 s | 5 | the soldier and the gossip wrong; Russell wrong |
+| sf4 | qwen3:14b | 134 s | 5 | as sf3 |
+| sf4 + fixes | qwen3:14b | ~130 s | 6 | two accepted cards carry the protagonist's look |
+| sf5 (frames) | qwen3-vl:8b-instruct | 137 s | 7 | the soldier and the gossip right; the fairy companion right but refused; Russell wrong |
+| **sf6 (code locates, model describes a crop)** | qwen3-vl:8b-instruct | **63 s** | **9, all first attempt** | every geometry card a distinct, right person, Russell and the fairy companion included; the one movie-only speaker still takes the protagonist's look |
+
+- **sf6 is the turn paying off.** 7 of 9 speakers had event shots, and all 7 came out as distinct people matching the
+  maintainer's checks. Before any model ran, the crop boxes put the gossip left, the worrywart right and the sitting
+  soldier right in the shots the maintainer had checked by eye, and Russell in shots 1-3 but not 4. Fewer images per
+  speaker (crops of event shots only) also halved the time.
+- **Still open:** the describe step can still invent details: an earlier leading prompt invented a pendant (ADR 0078).
+  A reviewer has to read every card. (Russell's sf6 card, wings and ears, looked like the same fault; the maintainer
+  confirmed he has bat wings. The suspicion came from a mis-remembered review note, not from the frames: check a
+  card against the maintainer's words, not a summary of them.)
+  Speakers seen only in movies need the frames route, and that route still confuses them with the protagonist.
+- **The maintainer's check of the movie-only card (char-03):** wrong person. Its saved answer shows the fallback
+  picked person 1, the first listed, in both candidate shots: the same first-listed failure as the text runs. The
+  maintainer named the right man in one sentence (a side of one shot); a crop of that half, described by the same
+  model, took 10.7 s and 1,763 prompt tokens. Lesson: where code cannot locate a speaker, a person pointing once
+  beats the model picking. Next: those speakers become "place me" cards (mark a side or person), and the model only
+  describes, as in sf6.
+- **Setup slip:** the run's data copy linked its scene folders back to the real ones with Windows junctions, and the
+  review server's path guard (resolve, then check the root) refused them: an Internal Server Error on the page.
+  Copies (176 MB) fixed it. Hard-linked files pass, because they resolve inside the folder.
+
+- **Image cost:** about 1,500 prompt tokens per 448 px frame, measured from the run (the estimate was 400). 12
+  frames take 19.5k of a 24.5k context.
+- **Game-wide check:** all 783 event files parse with one layout. In 728 events with lines in the full script table
+  (29,752 lines, 1,096 scenes), 90% of speakers are actors in their own event, and every speaker is in 544. Only 36
+  scenes are movies. So code-located speakers can cover most of the game's dialogue, not just ch1.
+
+## The bible page lost labels typed but not saved (2026-12-05)
+- **What happened:** the maintainer reviewed the sf6 ch1 bible, typed labels, added shots, and confirmed. Every label
+  came back as the model's. The review store held 9 saves and a confirm, and none of them carried a typed label: the
+  saves were all shot changes.
+- **Why:** a label reaches the server only through a card's Save. An earlier fix made add and remove refresh just
+  that card from the server, to stop the page reloading and jumping. The refresh rebuilt the card from saved data,
+  so text that lived only in the page was dropped. Confirm, split and merge reload the page and dropped it too.
+- **Fix:** each card remembers what the server rendered. A refresh carries typed fields over, and a whole-page
+  action is refused while a card has unsaved changes, naming the card. A real-browser check types a label, adds a
+  shot and clicks Confirm; it fails on the old page (label lost, confirm sent) and passes now.
+- **Lesson:** a partial refresh must treat the page's unsaved state as data, not as a view to redraw. The earlier
+  check tested that the page kept its scroll and focus, but not the reviewer's typing.
+
+## The copy flag fired on a different man (2026-12-05)
+- **What happened:** in a real ch1 sf6 run, char-06's description was refused as a copy of char-07's. The same char-06
+  text had passed the run before. Word similarity between the two texts was 0.52, against the 0.5 floor; to the one
+  person picked ("a person", from pass 1) it was 0.12, so the rule read it as an echo.
+- **Why:** the 0.5 floor exists for sf5, where the model picks a person from whole frames and may echo the card in
+  `others`. A located speaker (geometry or placed) is described from a crop of one person that code chose, so there is
+  no pick to echo. Wording varies between runs: char-07 came out more generic and moved just over the floor.
+- **Fix:** `copied(..., located=True)` uses the 0.8 bar whatever `picked` holds; picked speakers are unchanged. Tests:
+  the 0.52 pair is no copy when located and still a copy when picked; a near-identical pair (one word apart) is flagged
+  either way.
+- **Lesson:** a similarity threshold tuned on one prompt's failure mode does not carry over to a prompt that removes
+  that failure mode; check which input each rule was written for when a prompt changes.
+
+## Review CI: one preview URL, two files (2026-12-05)
+review-js failed on every PR into feat/pass2-v2 with "?at=140 opens the video at 140 s: error 2". The media diagnostics
+added in #140 showed why: one preview URL answered 8,128,746 bytes, then 8,129,268. The first request was encoded
+from the source because the chapter proxy (ADR 0056) was still building in the background; a later range request
+came after the proxy was done and got a stream copy cut from it. The browser joined bytes from two cuts and the
+decoder failed (`FFmpegDemuxer: data source error`). Fast local runs finished the proxy first, so they never saw it.
+Fix: a window that has been encoded keeps that file (and its start time); the proxy serves only windows not cut yet.
+Lesson: a URL fetched in byte ranges must name immutable bytes. Changing what a URL serves needs a new URL.
+
+## Final review of feat/pass2-v2 before main (2026-12-05)
+- **What it found:** 0 blockers, 7 important, 12 minor. One important finding (character names in the repo) was
+  ruled out by the maintainer, who allows names (ADR 0081, written separately); the other 6 and 11 minors are fixed.
+  The "seams" review read the contracts between the worker and the review app, not each side alone; every
+  important bug sat at a seam.
+- **I1, click and crop on different frames:** the page showed the shot's first frame for the reviewer to click, and
+  the worker cropped around the click on a frame seconds later, mid-line, where someone else could stand. The draft
+  now carries each place-me candidate's frame time, and both sides use it.
+- **I2, a re-click kept the old description:** after a wrong click and `--placed`, a second click on the right
+  person still filled the card with the first person's description. A description is now offered only when it
+  matches the current click (scene, shot, x and y).
+- **I3, a re-run erased the review:** `fleet-pass2 bible` without `--placed` wrote a new draft, and every edit and
+  click made on the old one (keyed by its hash) left the page. A re-run now refuses unless `--replace`, which keeps
+  the old draft as `bible.draft.<hash>.json`.
+- **Baseline score:** the ADR 0080 draft against ch1 gold scored precision 0.952, recall 0.714, f1 0.816, with 7/9
+  speakers exact. The recall gap is one companion: 4 of 12 gold shots picked. This baseline predates the M6 fix,
+  which no longer counts a place-me card's listed candidates as picks, so a re-score counts those cards differently.
+- **Lesson:** two programs that share files need a test on each side of the contract, not just a matching schema.
+  The hashes agreed byte for byte, but what the files meant (which frame, which click) did not. Wiring the
+  real-browser listening-room check into `scripts/check.sh` (M8) found an import cycle that one of these fixes
+  added. The unit tests had missed it because pytest imported the modules in a different order.

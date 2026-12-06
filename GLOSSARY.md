@@ -67,6 +67,30 @@ _Avoid_: Output, answer
 The content address of a **Result**, derived from everything that determines it.
 _Avoid_: Result id, cache key
 
+**Entry type**:
+The kind of one spoken or described item in a scene's pass 2 output (for example orientation, box, silent). The
+type decides which fields it carries and whether the model proposes its **Importance**.
+_Avoid_: Entry kind, category
+
+**Importance**:
+Whether an entry is `essential` (always spoken) or `detail` (spoken only at full verbosity). The model proposes it on
+box and silent entries; the maintainer's confirmed value wins in the exported card.
+_Avoid_: Priority, weight
+
+**Story bible**:
+The maintainer-confirmed notes (who is who, what is going on) that pass 2 reads alongside a chapter's scenes. Text
+about the story, never a source of names that are not yet on screen.
+_Avoid_: Lore file, context
+
+**Reference scene**:
+A scene whose importance the maintainer confirms entry by entry, so the model's proposals can be measured against it.
+_Avoid_: Gold scene, test scene
+
+**Agreement**:
+How well the model's importance matches the confirmed one over the reference scenes: the recall of essential entries
+and Cohen's kappa over both labels. The model's importance is trusted only above the bars in ADR 0067.
+_Avoid_: Accuracy, score
+
 ### Coordination
 
 **Broker**:

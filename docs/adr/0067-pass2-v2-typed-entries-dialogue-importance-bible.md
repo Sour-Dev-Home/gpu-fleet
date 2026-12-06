@@ -31,7 +31,9 @@ listening room's hand drafts and shared rules. On 2026-12-04 the maintainer sett
 - **Story bible (`bible-v1`):** a rolling per-scene step before pass 2 proposes characters and places with a label and
   a full description, linked to `names.json` speakers, never naming anyone in its text; the maintainer confirms it in
   fleet-review (`bible.json`). Pass 2 gives the full description at an entity's first appearance and the label (or
-  the revealed name) after.
+  the revealed name) after. Prompt `bible-v2` (2026-12-04) supersedes `bible-v1`: v1 stated no limit and qwen3-vl 8b
+  overshot the caps (labels about 49 characters against 40, full about 250 against 200, even after a retry note);
+  v2 states them in words and characters, and a test pins its numbers to `bible_label_cap` and `bible_full_cap`.
 - **Validation in code:** exact ids and fields, importance present, caps, the copy check, a scaffolding/ID guard, and
   names only after their reveal per entry type. One repair retry; flags (`silent-unsure`, `pause-needed`,
   `gap-overflow`, `choice-unknown`, `join-low`) rank, never block.
@@ -68,6 +70,23 @@ listening room's hand drafts and shared rules. On 2026-12-04 the maintainer sett
 | Silent entries without box times, flagged | Wait for ADR 0065 | Some entries for waits, dropped by hand | `boxes.json` exists for the chapter |
 | Model chosen by a blind spike off the PC | Keep the 8B by default; run on the PC | Spike time and GPU credits | The winner reads badly in the room |
 | Movies through pass 2 | Hand-described movies (0046) | Movie text is machine-first, reviewed after | A movie's review costs more than writing it |
+
+**Amendment, 2026-12-04 (maintainer): the hero's name.** A description that names the protagonist carries the exact token
+`<HERO_NAME>`, and the mod replaces it at playback with the player's typed name; `<chapter>/names.json` may hold the
+token as a speaker's `box` and in `forms`. The scaffolding guard allows exactly that token and still refuses every
+other bracket: `scaffolding.json` (both copies, identical) lists it under `allowed_tokens`, and each reader (the
+Python validators, the room's JS guard) strips those exact strings before applying the patterns, so `<hero_name>`,
+`<HERO_NAME >`, `<HERO>` and `{HERO_NAME}` are still refused. The listening room speaks the fallback word, never the
+raw token, in descriptions and as a speaker's name.
+
+Mod contract (maintainer, 2026-12-04): the mod replaces the token through its text cleaner. With a typed name it says
+the name; with none it says "the protagonist" and never drops the token ("The protagonist" at the start of a text or
+after `.`, `!` or `?` and whitespace; the possessive reads "the protagonist's"). Any other `<...>` never reaches the mod:
+it is refused upstream by the guard. The word is data, not code: `scaffolding.json` (both copies) holds
+`"token_fallbacks": {"<HERO_NAME>": "the protagonist"}` beside `allowed_tokens`, and the room's JS and Python read it
+from there, so the room and the mod say the same thing. Trade-off: a player who has not named the hero hears a generic
+noun ("the protagonist") where a name would be, which reads more distant than a name but never leaves a gap or the raw
+token. That the mod substitutes the token is still being checked in the mod repo.
 
 ## Alternatives considered
 - **One call per line group:** smaller prompts, but no view of the scene to judge importance or resolve references.

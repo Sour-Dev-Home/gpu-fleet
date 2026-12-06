@@ -9,8 +9,10 @@ import json
 import os
 import subprocess
 from collections.abc import Callable
+from itertools import pairwise
 from pathlib import Path
 
+from . import pass2rules
 from .sources import border_sha
 from .store import Store
 
@@ -40,7 +42,7 @@ def _scene(name, kind, start, end, cuts=(), events=(), confidence="high", reason
 
 
 SCENES = [
-    _scene("d1-s001", "movie", 0.0, 12.0),
+    _scene("d1-s001", "movie", 0.0, 12.0, cuts=(4.0, 8.5)),
     _scene("d1-s002", "evt", 12.0, 34.0, cuts=(18.0, 26.5), events=((34.0, "Wp__"),)),
     _scene("d1-s003", "evt", 34.0, 58.0, cuts=(41.0, 50.25)),
     _scene(
@@ -99,6 +101,114 @@ VS_CONFIRMED = [
     {"scene": "d1-s008", "start_frames": -1, "end_frames": 0},
 ]
 FPS = 60  # the demo video's rate, for the table's frame numbers
+VIDEO = "demo-tones.mp4"  # renamed with the tone track, so a demo folder's older silent video is not reused
+SPEAKERS = ("Ilse", "Bram")  # invented names
+
+
+def speaker(order: int) -> str:
+    """Odd table orders speak as Ilse, even as Bram."""
+    return SPEAKERS[(order + 1) % 2]
+
+
+# An unvoiced line of d1-s002: lines.json lists heard lines only, so it has no time and the room lists it as unplaced.
+UNPLACED = ("d1-s002", 6, "Leave the lantern by the door.")
+
+# The demo's <chapter>/names.json, in pass 2's shape: the room says only names from here, never the table's.
+NAMES = {
+    "chapter": "d1",
+    "speakers": [
+        {
+            "speaker": "Ilse",
+            "box": "???",
+            "forms": [],
+            "shown_from": {"scene": "d1-s001", "order": 1},
+        },
+        {
+            "speaker": "Bram",
+            "box": "???",
+            "forms": [],
+            "shown_from": {"scene": "d1-s001", "order": 2},
+        },
+        {
+            "speaker": "Cass",
+            "box": "???",
+            "forms": [],
+            "shown_from": {"scene": "d1-s003", "order": 6},
+        },
+    ],
+}
+
+# Invented hand drafts for the listening room (ADR 0054): the movie's line 1 brief overruns its 1.3 s gap on purpose.
+DRAFTS = {
+    "d1-s001": {
+        "summary": {
+            "brief": "A test-pattern street at dusk; lamps dim one by one.",
+            "full": "Dusk over a street of colour bars. Lamps along it dim one by one while a wheel turns slowly "
+            "above the rooftops.",
+        },
+        "lines": {
+            1: {
+                "brief": "Colour bars slide left as the wheel slows and a lantern swings past the gate.",
+                "full": "The colour bars slide left, the wheel above the street slows, and a lantern swings past "
+                "the open gate.",
+            },
+            2: {"brief": "The wheel stops.", "full": "The wheel stops, and the street goes still under the last lamp."},
+        },
+    },
+    "d1-s002": {
+        "summary": {
+            "brief": "Morning in a square of colour bars; a courier waits by the clock.",
+            "full": "A square of soft colour bars in early light. A courier with a red scarf waits by the clock "
+            "tower, a satchel at their feet.",
+        },
+        "lines": {
+            3: {"brief": "The courier sets a satchel down.",
+                "full": "The courier sets a satchel on the cobbles and looks up at the clock."},
+            4: {"brief": "Bars of colour fill the clock face.",
+                "full": "The clock face fills with bars of colour, and its hands stop at noon."},
+        },
+    },
+}  # fmt: skip
+# An invented pass 2 output for d1-s002, so the panel shows the draft and pass 2 side by side.
+MACHINE = {
+    "d1-s002": {
+        "summary": {
+            "brief": "A courier waits in a square of colour bars.",
+            "full": "A courier in a red scarf waits in a square of colour bars while the tower's face flickers.",
+        },
+        "lines": {
+            3: {"brief": "A satchel is set down.", "full": "A satchel is set down on the cobbles beside the courier."},
+            4: {"brief": "The clock face shows colour bars.",
+                "full": "The clock face shows colour bars and its hands stand still."},
+        },
+    },
+}  # fmt: skip
+# An invented pass2-v2 hand draft for d1-s003, beside the v1 drafts above (v1 coverage stays): its typed entries by
+# id, the texts and the importance the room plays them by (the detail box only cues at verbosity essential and F reads
+# it; the essential silent entry and the orientation play by themselves). The skeleton (ids, anchors, shots) is built from the scene by pass 2's own rules.
+V2_SCENE = "d1-s003"
+V2_TEXTS = {
+    "orientation": {"brief": "A stone bridge over a slow river of colour bars.",
+                    "full": "A narrow stone bridge crosses a slow river of colour bars, with a ferry moored below "
+                    "and a lantern hung on its rail."},
+    "box:demo_003:6": {"brief": "A cart wheel wobbles on the planks.", "importance": "detail",
+                       "full": "A cart wheel wobbles on the planks, and the whole bridge hums under it."},
+    "silent:1": {"brief": "The ferry drifts out under the bridge.", "importance": "essential",
+                 "full": "The ferry drifts out under the bridge while a flock of bright birds crosses the water."},
+}  # fmt: skip
+MACHINE_META = {
+    "producer": "fleet-pass2",
+    "key": "0" * 64,
+    "model": "demo-model",
+    "model_digest": "sha256:" + "0" * 64,
+    "prompt_version": "pass2-v1",
+}
+
+
+def _tones() -> str:
+    """A 330 Hz tone over every invented line's voice span: the demo's stand-in for voices."""
+    spans = "+".join(f"between(t,{t:.3f},{end:.3f})" for _, _, t, end, *_ in LINES)
+    return f"volume='if({spans},0.25,0)':eval=frame"
 
 
 def _video_argv(out: Path) -> list[str]:
@@ -111,14 +221,24 @@ def _video_argv(out: Path) -> list[str]:
         "lavfi",
         "-i",
         f"testsrc2=size=960x540:rate=60:duration={SECONDS}",
+        "-f",
+        "lavfi",
+        "-i",
+        f"sine=frequency=330:sample_rate=48000:duration={SECONDS}",
         "-vf",
         "eq=saturation=0.45:brightness=-0.04",  # calmer than raw colour bars, beside the warm palette
+        "-af",
+        _tones(),
         "-c:v",
         "libx264",
         "-preset",
         "veryfast",
         "-pix_fmt",
         "yuv420p",
+        "-c:a",
+        "aac",
+        "-b:a",
+        "96k",
         str(out),
     ]
 
@@ -146,7 +266,7 @@ def _seed(store: Store, sha: dict[str, str]) -> None:
     add("d1-s005", "start", "set", 81.0, based_on=OLD_SHA)  # made against old borders: stale
     add("d1-s008", "start", "set", 151.2, reason="skip the fade-in")  # the latest scene: its
     add("d1-s008", "end", "confirm", 172.0)  # neighbour d1-s007 is queued as "neighbour changed"
-    # d1-s004 is low confidence; d1-s006 is not reviewed; d1-s001 is a movie, described by hand.
+    # d1-s004 is low confidence; d1-s006 is not reviewed; d1-s001 is a movie, reviewed like any scene.
 
 
 def _write_run(data: Path, sha: str) -> None:
@@ -210,8 +330,22 @@ def _write_run(data: Path, sha: str) -> None:
                 "text": script,
                 "voice": True if kinds[sc] == "evt" else None,
                 "startFrame": round((t - starts[sc]) * FPS) if kinds[sc] == "evt" else None,
+                "label": speaker(o).lower(),
+                "speakerName": speaker(o),
             }
             for sc, o, t, _, _, script, _ in LINES
+        ]
+        + [
+            {
+                "scene": events[UNPLACED[0]],
+                "source": "evt",
+                "order": UNPLACED[1],
+                "text": UNPLACED[2],
+                "voice": False,
+                "startFrame": None,
+                "label": speaker(UNPLACED[1]).lower(),
+                "speakerName": speaker(UNPLACED[1]),
+            }
         ],
     )
     jsonl(
@@ -227,6 +361,112 @@ def _write_run(data: Path, sha: str) -> None:
             if s["kind"] == "evt"
         ],
     )
+
+
+def _shot_rows(s: dict) -> list[dict]:
+    bounds = [s["start"], *s["cuts"], s["end"]]
+    return [
+        {"shot": n, "piece": 1, "start": a, "length": round(b - a, 3)}
+        for n, (a, b) in enumerate(pairwise(bounds), 1)
+    ]
+
+
+def _manifest(rows: list[dict]) -> str:
+    sha = "0" * 64  # the demo cuts no clips: its shots exist in the manifest only
+    head = "shot\tpiece\tstart\tlength\tfile\tsha256\n"
+    return head + "".join(
+        f"{r['shot']:03d}\t{r['piece']}\t{r['start']:.3f}\t{r['length']:.3f}\tshots/{sha}.mp4\t{sha}\n"
+        for r in rows
+    )
+
+
+def _v2_draft(s: dict, rows: list[dict], cfg: dict) -> dict:
+    """The pass2-v2 hand draft of scene s: pass 2's skeleton for its shots and lines, with V2_TEXTS laid on it."""
+    lines = pass2rules.occurrences([
+        {"event": s["event"], "order": o, "t": t, "end": e, "score": score, "label": speaker(o).lower()}
+        for sc, o, t, e, score, _, _ in LINES
+        if sc == s["scene"]
+    ])  # fmt: skip
+    sk = pass2rules.build_skeleton(s["kind"], s["start"], s["end"], lines, [], pass2rules.merge_shots(rows), cfg,
+                                   cfg["fallback_cps"])  # fmt: skip
+    entries = [{**e, "brief": "", "full": "", **V2_TEXTS[e["id"]]} for e in sk["entries"]]
+    doc = {"schema": "pass2-v2", "scene": s["scene"], "kind": s["kind"], "producer": "hand",
+           "snap_t": cfg["snap_t"], "flags": sk["flags"], "entries": entries}  # fmt: skip
+    if sk["firstLineAt"] is not None:
+        doc["firstLineAt"] = sk["firstLineAt"]
+    return doc
+
+
+def _bible_draft() -> dict:
+    """An invented speaker-first bible (ADR 0072) for d1, so the bible page's add/remove can be driven in a browser:
+    Ilse is picked in d1-s001 shot 1 with shot 2 offered; Bram is picked nowhere, with d1-s002 shot 1 offered."""
+
+    def ent(n, speaker, label, full, picked, cands):  # fmt: skip
+        apps = [{"scene": s, "shots": [k]} for s, k in picked]
+        first = {"scene": (picked or cands)[0][0], "shot": (picked or cands)[0][1]}
+        return {"id": f"char-0{n}", "kind": "character", "label": label, "full": full, "speaker": speaker,
+                "first": first, "appearances": apps, "seen": bool(apps),
+                "candidates": [{"scene": s, "shot": k, "line": f"demo_00{n}:{k}"} for s, k in cands]}  # fmt: skip
+
+    return {"schema": "bible-v1", "method": "speaker-first", "chapter": "d1", "inputs_sha256": "0" * 64,
+            "model": "demo:1", "model_digest": "0" * 64, "reference": None, "skipped": [],
+            "entities": [
+                ent(1, "Ilse", "the courier", "A courier in a red scarf.", [("d1-s001", 1)],
+                    [("d1-s001", 1), ("d1-s001", 2)]),
+                ent(2, "Bram", "the tall guard", "A tall guard in grey mail.", [], [("d1-s002", 1)]),
+                # ADR 0080: code could not locate Cass, so the card is blank and waits for a click
+                {**ent(3, "Cass", "", "", [], [("d1-s003", 1), ("d1-s003", 2)]), "seen": True,
+                 "appearances": [{"scene": "d1-s003", "shots": [1, 2]}], "needs_place": True},
+            ]}  # fmt: skip
+
+
+def _write_pass2(data: Path) -> None:
+    """names.json, shots, a hand draft per room scene and an invented pass2.json for d1-s002, joined by pass 2's own
+    rules; a pass2-v2 typed draft for V2_SCENE; an invented speaker-first bible draft."""
+    cfg = pass2rules.defaults()
+    (data / "d1" / "names.json").write_text(json.dumps(NAMES, indent=1) + "\n", encoding="utf-8")
+    (data / "d1" / "bible.draft.json").write_text(
+        json.dumps(_bible_draft(), indent=1) + "\n", encoding="utf-8"
+    )
+    for s in SCENES:
+        if s["scene"] == V2_SCENE:
+            folder = data / s["scene"]
+            folder.mkdir(exist_ok=True)
+            rows = _shot_rows(s)
+            (folder / "manifest.tsv").write_text(_manifest(rows), encoding="utf-8")
+            doc = _v2_draft(s, rows, cfg)
+            (folder / "pass2-draft.json").write_text(
+                json.dumps(doc, indent=1) + "\n", encoding="utf-8"
+            )
+        if s["scene"] not in DRAFTS:
+            continue
+        folder = data / s["scene"]
+        folder.mkdir(exist_ok=True)
+        rows = _shot_rows(s)
+        (folder / "manifest.tsv").write_text(_manifest(rows), encoding="utf-8")
+        lines = pass2rules.occurrences([
+            {"event": s["event"], "order": o, "t": t, "end": e, "score": score,
+             "label": speaker(o).lower()}
+            for sc, o, t, e, score, _, _ in LINES
+            if sc == s["scene"]
+        ])  # fmt: skip
+        j = pass2rules.join(
+            s["kind"], s["start"], s["end"], lines, pass2rules.merge_shots(rows), cfg
+        )
+        hand = {"producer": "hand", "snap_t": cfg["snap_t"]}
+        made = [("pass2-draft.json", DRAFTS[s["scene"]], hand)]
+        if s["scene"] in MACHINE:
+            made.append(("pass2.json", MACHINE[s["scene"]], MACHINE_META))
+        for name, texts, meta in made:
+            doc_lines = [{**g, **texts["lines"][g["order"]]} for g in j["lines"]]
+            flags = list(j["flags"])
+            if s["kind"] == "movie":
+                flags += pass2rules.gap_flags(doc_lines, cfg["fallback_cps"], cfg["gap_margin"])
+            doc = {"scene": s["scene"], "kind": s["kind"], **meta, "flags": flags,
+                   "summary": texts["summary"], "lines": doc_lines}  # fmt: skip
+            if "firstLineAt" in j:
+                doc["firstLineAt"] = j["firstLineAt"]
+            (folder / name).write_text(json.dumps(doc, indent=1) + "\n", encoding="utf-8")
 
 
 def _is_link(p: Path) -> bool:
@@ -245,9 +485,11 @@ def build(data: Path, run: Callable[[list[str]], None] | None = None) -> Path:
         raise DemoError(f"{data} is a file, not a folder")
     if data.exists() and any(data.iterdir()) and not (data / MARKER).exists():
         raise DemoError(f"{data} has files and is not a demo folder; pick an empty or new one")
-    written = [MARKER, "demo.mp4", "d1", "d1/borders.json", "d1/lines.json", "d1/heard.json", "d1/report.json",
-               "d1-s002", "d1-s002/card-draft.json", "review", "review/corrections.db", "table",
-               "table/script-table.jsonl", "table/evt-timeline.jsonl"]  # fmt: skip
+    written = [MARKER, VIDEO, "d1", "d1/borders.json", "d1/lines.json", "d1/heard.json", "d1/report.json",
+               "d1/names.json", "d1/bible.draft.json", "d1-s001", "d1-s001/manifest.tsv", "d1-s001/pass2-draft.json",
+               "d1-s002", "d1-s002/card-draft.json", "d1-s002/manifest.tsv", "d1-s002/pass2-draft.json",
+               "d1-s002/pass2.json", "d1-s003", "d1-s003/manifest.tsv", "d1-s003/pass2-draft.json", "review", "review/corrections.db", "review/pass2-config.json",
+               "review/speech-rate.json", "table", "table/script-table.jsonl", "table/evt-timeline.jsonl"]  # fmt: skip
     # resolving follows symlinks and junctions alike (os.path.isjunction needs 3.12): a written path must stay put
     if linked := [p for p in written if (data / p).resolve() != data.joinpath(*p.split("/"))]:
         raise DemoError(
@@ -255,7 +497,7 @@ def build(data: Path, run: Callable[[list[str]], None] | None = None) -> Path:
         )
     data.mkdir(parents=True, exist_ok=True)
     (data / MARKER).write_text("made by fleet-review demo; safe to delete\n", encoding="utf-8")
-    src = data / "demo.mp4"
+    src = data / VIDEO
     if not src.exists():
         (run or (lambda argv: subprocess.run(argv, check=True, capture_output=True, timeout=600)))(
             _video_argv(src)
@@ -270,6 +512,7 @@ def build(data: Path, run: Callable[[list[str]], None] | None = None) -> Path:
     }
     (data / "d1" / "borders.json").write_text(json.dumps(doc, indent=1), encoding="utf-8")
     _write_run(data, doc["source_sha256"])
+    _write_pass2(data)
     (data / "d1-s002").mkdir(exist_ok=True)
     (data / "d1-s002" / "card-draft.json").write_text(
         json.dumps(
@@ -280,6 +523,16 @@ def build(data: Path, run: Callable[[list[str]], None] | None = None) -> Path:
     db = data / "review" / "corrections.db"
     try:
         db.unlink(missing_ok=True)  # a demo starts from a fresh log every time
+        for tuned in (
+            "pass2-config.json",
+            "speech-rate.json",
+        ):  # a demo starts from the provisional numbers
+            (data / "review" / tuned).unlink(missing_ok=True)
+        for state in (
+            "bible.places.json",
+            "bible.placed.json",
+        ):  # the last run's clicks and answers (ADR 0080)
+            (data / "d1" / state).unlink(missing_ok=True)
     except PermissionError as e:
         raise DemoError(f"{db} is in use; stop the running demo first") from e
     store = Store(db)

@@ -1,0 +1,33 @@
+{
+  "checked": "2026-12-03, with the Metaphor session",
+  "entries": {
+    "voiced_name_every_box": {"value": false, "decided": false, "source": "mod ADR 0031 (line reading); by ear, 2026-12-03; superseded as the default by mod#1408, kept for comparison", "label": "Name the speaker at every box"},
+    "name_once_per_scene": {"value": true, "decided": true, "source": "maintainer, 2026-12-04 (#123): follow mod#1408", "label": "Voiced scene: name each speaker the first time they talk; unvoiced scene: name the speaker only when it changes"},
+    "unvoiced_reads_speaker_and_line": {"value": true, "decided": true, "source": "mod ADR 0031 (line reading)", "label": "An unvoiced line says the speaker and the full line"},
+    "f_reads_description_in_effect": {"value": true, "decided": true, "source": "mod ADR 0031", "label": "F (R3) reads the description in effect at the open box"},
+    "f_second_press_repeats": {"value": true, "decided": true, "source": "mod ADR 0031", "label": "A second F press repeats it"},
+    "nothing_automatic_over_voice": {"value": true, "decided": true, "source": "mod ADR 0031; speech policy #1326", "label": "Nothing automatic is spoken over a voiced line"},
+    "f_first_text": {"value": "brief", "decided": false, "choices": ["brief", "full", "brief then full"], "source": "mod ADR 0031 (Proposed)", "label": "What F reads"},
+    "summary_mode": {"value": "queue", "decided": false, "choices": ["queue", "interrupt"], "source": "mod ADR 0031 (Proposed); speech policy #1326", "label": "The summary"},
+    "summary_when": {"value": "before line 1", "decided": true, "choices": ["after line 1's voice", "before line 1"], "source": "maintainer, 2026-12-04 (#123): the summary is the scene's orientation and plays before the first voice (ADR 0066); after line 1's voice it cut into the first box. Waiting before line 1 depends on mod#1424, unverified", "label": "When the summary plays"},
+    "summary_delay_s": {"value": 0.5, "decided": false, "source": "maintainer, 2026-12-04 (#123): a few tenths in, so the fade from black ends and a player with some sight sees the scene; never past line 1's start; tune by ear", "label": "Summary starts this many seconds into the scene"},
+    "verbosity": {"value": "essential", "decided": true, "choices": ["off", "essential", "every", "full"], "source": "ADR 0066 (every scene)", "label": "Verbosity"},
+    "essential_plays_held": {"value": true, "decided": false, "source": "ADR 0066 (in-engine dialogue)", "label": "Essential descriptions play by themselves while the box is held"},
+    "cue_order": {"value": "before the name", "decided": false, "choices": ["before the name", "after the name"], "source": "mod ADR 0031 (Proposed)", "label": "The cue plays"},
+    "cue_sound": {"value": "tone", "decided": false, "choices": ["tone", "cue folder", "off"], "source": "listening-room spec Q9", "label": "The cue"},
+    "cue_tone_hz": {"value": 660, "decided": false, "source": "listening-room spec Q9 (a setting)", "label": "Tone pitch (Hz)"},
+    "cue_tone_ms": {"value": 120, "decided": false, "source": "listening-room spec Q9 (a setting)", "label": "Tone length (ms)"},
+    "cue_only_on_new_description": {"value": true, "decided": true, "source": "mod ADR 0031", "label": "The cue plays only on a box where a new description starts"},
+    "a_cuts_all_speech": {"value": true, "decided": true, "source": "mod issues #1336, #1413 (PressWait)", "label": "A stops everything the mod is saying"},
+    "next_box_replaces": {"value": true, "decided": true, "source": "mod issues #1336, #1413 (PressWait)", "label": "The next box's speech replaces it"},
+    "next_line_lead_s": {"value": 0.3, "decided": true, "source": "listening-room spec Q7", "label": "A jumps to the next line's start minus this many seconds"},
+    "window_close_stops_reading": {"value": true, "decided": false, "source": "mod issue #676 (windowCloseStop)", "label": "A closing box stops its line reading"},
+    "window_close_stops_descriptions": {"value": false, "decided": false, "source": "mod issue #676; listening-room spec", "label": "A closing box also stops descriptions and the summary"},
+    "movie_gap_text_auto": {"value": true, "decided": false, "source": "pass 2 proposal (ADR 0053)", "label": "Movie gap text plays by itself at its time"},
+    "movie_summary_at_start": {"value": true, "decided": true, "source": "mod ADR 0027 (holding the movie, #1356, is unverified)", "label": "A movie's summary plays at its start"},
+    "movie_pause_for_overflow": {"value": false, "decided": false, "source": "mod issue #809", "label": "Pause the movie while gap text runs over"},
+    "movie_f_reads_gap": {"value": false, "decided": false, "source": "listening-room spec (Metaphor session, 2026-12-03)", "label": "F during a movie reads the current gap text"},
+    "movie_no_subtitle_cuts": {"value": true, "decided": true, "source": "mod ADR 0027: the mod sees no movie subtitles", "label": "Only a pad press cuts gap text"},
+    "description_placement": {"value": "on demand (F)", "decided": true, "choices": ["on demand (F)", "before the box", "reading pause", "after the box"], "source": "maintainer, 2026-12-04 (#123): the player holds at the end of a box's dialogue and presses F to hear its description; the other choices stay for comparison (holding A depends on mod issue #1413 PressWait, unverified)", "label": "Where a box's description plays"}
+  }
+}

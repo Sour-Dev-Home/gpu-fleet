@@ -1,0 +1,143 @@
+"""The v2 join (spec section 4): code builds every entry, its anchor, room and play order; the model only fills text.
+Which line a shot belongs to is still v1's join (rules.join): snap forward with T in-engine, the line before the gap in
+movies. A copy lives in fleet_review/pass2rules.py (Task 6); both run review/tests/golden/pass2v2/skeleton-*.json."""
+
+import math
+
+from .rules import FIXED, join, key_of
+
+RANK = {"orientation": 0, "card": 0, "box": 1, "choice": 1, "silent": 2, "recap": 3}
+
+
+def silent_runs(shots: list[int], starts: dict[int, float], lo: float, hi: float, shot_min: float,
+                running: bool) -> list[dict]:  # fmt: skip
+    """The shots shown in [lo, hi), one run per shot; a run shorter than shot_min joins the run before (the first
+    joins the next). A shot lasts until the scene's next shot starts or hi. running: a shot that began before lo
+    counts from lo (movies, openings); otherwise only shots starting at or after lo (in-engine: the box entry already
+    describes the shot on screen at the voice's end)."""
+    later = sorted(starts.values())
+    segs = []
+    for s in sorted(shots, key=lambda s: (starts[s], s)):
+        if not running and starts[s] < lo:
+            continue
+        a = max(lo, starts[s])
+        b = min([hi] + [t for t in later if t > starts[s]])
+        if b > a:
+            segs.append({"shots": [s], "from": a, "to": b})
+    runs: list[dict] = []
+    for g in segs:
+        if runs and round(g["to"] - g["from"], 6) < shot_min:
+            runs[-1] = {
+                "shots": runs[-1]["shots"] + g["shots"],
+                "from": runs[-1]["from"],
+                "to": g["to"],
+            }
+        else:
+            runs.append(g)
+    if len(runs) > 1 and round(runs[0]["to"] - runs[0]["from"], 6) < shot_min:
+        first = runs.pop(0)
+        runs[0] = {
+            "shots": first["shots"] + runs[0]["shots"],
+            "from": first["from"],
+            "to": runs[0]["to"],
+        }
+    return runs
+
+
+def _line_entry(x: dict, key: str, type_: str, shots: list[int], when: float) -> dict:
+    return {"id": f"{type_}:{key}", "type": type_, "event": x["event"], "order": x["order"], "label": x.get("label"),
+            "occurrence": x.get("occurrence"), "shots": shots, "_when": when}  # fmt: skip
+
+
+def build_skeleton(kind: str, start: float, end: float, lines: list[dict], unplaced: list[dict], shots: list[dict],
+                   cfg: dict, cps: float, *, choices: frozenset = frozenset(),
+                   boxes: dict | None = None) -> dict:  # fmt: skip
+    j = join(kind, start, end, lines, shots, cfg)
+    starts = {s["shot"]: s["start"] for s in shots}
+    by_time = sorted(lines, key=lambda x: (x["t"], x["order"]))
+    groups = {key_of(g["event"], g["order"]): g for g in j["lines"]}
+    smin, shmin, margin = cfg["silent_min"], cfg["silent_shot_min"], cfg["gap_margin"]
+    entries: list[dict] = []
+    unsure: dict[str, list[int]] = {}
+
+    def fits(room: float) -> int:
+        return max(0, math.floor((room - margin) * cps))
+
+    def silent(run: dict, after: str | None, base: float, estimated: bool) -> dict:
+        room = round(run["to"] - run["from"], 3)
+        e = {"type": "silent", "shots": run["shots"], "after": after, "room": room, "fits_chars": fits(room),
+             "_when": run["from"]}  # fmt: skip
+        if kind == "evt":
+            e["offset"], e["estimated"] = round(run["from"] - base, 3), estimated
+        else:
+            e["at"], e["gap"] = round(run["from"] - start, 3), room
+        return e
+
+    first_onset = by_time[0]["t"] if by_time else end
+    if kind == "evt":
+        room = round(first_onset - start, 3)
+        entries.append({"id": "orientation", "type": "orientation", "shots": j["summary"]["shots"], "room": room,
+                        "fits_chars": fits(room), "_when": -math.inf})  # fmt: skip
+    else:
+        entries.append({"id": "card", "type": "card", "shots": [], "_when": -math.inf})
+        entries.append({"id": "recap", "type": "recap", "shots": [], "_when": math.inf})
+    if round(first_onset - start, 6) >= smin:
+        for run in silent_runs(
+            j["summary"]["shots"], starts, start, first_onset, shmin, running=True
+        ):
+            entries.append(silent(run, None, start, False))
+    for i, x in enumerate(by_time):
+        k = key_of(x["event"], x["order"])
+        owned = groups[k]["shots"] if k in groups else []
+        nxt = by_time[i + 1] if i + 1 < len(by_time) else None
+        nk = key_of(nxt["event"], nxt["order"]) if nxt else None
+        if kind == "evt" and boxes is not None and k in boxes:
+            lo = boxes[k][1]
+            hi = boxes[nk][0] if nk in boxes else (nxt["t"] if nxt else end)
+            estimated = False
+        else:
+            lo, hi = x["end"], (nxt["t"] if nxt else end)
+            estimated = kind == "evt"
+        long = round(hi - lo, 6) >= smin
+        if kind == "evt":
+            stays = [s for s in owned if not long or starts[s] < lo]
+            if stays or k in choices:
+                entries.append(
+                    _line_entry(x, k, "choice" if k in choices else "box", stays, x["t"])
+                )
+            if long:
+                for run in silent_runs(owned, starts, lo, hi, shmin, running=False):
+                    entries.append(silent(run, k, lo, estimated))
+                    if estimated:
+                        unsure.setdefault(k, []).append(len(entries) - 1)
+        elif owned:
+            if long:
+                for run in silent_runs(owned, starts, lo, hi, shmin, running=True):
+                    entries.append(silent(run, k, lo, False))
+            else:
+                g = groups[k]
+                entries.append({"type": "silent", "shots": owned, "after": k, "at": g["at"], "gap": g["gap"],
+                                "room": g["gap"], "fits_chars": fits(g["gap"]), "_when": x["end"]})  # fmt: skip
+    for u in sorted(unplaced, key=lambda u: u["order"]):
+        k = key_of(u["event"], u["order"])
+        if k in choices:
+            before = max((x["t"] for x in by_time if x["order"] < u["order"]), default=start)
+            entries.append(_line_entry({**u, "occurrence": None}, k, "choice", [], before + 1e-6))
+    unsure_ids = {id(entries[i]) for idx in unsure.values() for i in idx}
+    entries.sort(key=lambda e: (e["_when"], RANK[e["type"]]))
+    n = 0
+    for seq, e in enumerate(entries, 1):
+        if e["type"] == "silent":
+            n += 1
+            e["id"] = f"silent:{n}"
+        e["seq"] = seq
+        if e["type"] in FIXED:
+            e["importance"] = FIXED[e["type"]]
+    reasons = []
+    for k in unsure:
+        ids = [e["id"] for e in entries if id(e) in unsure_ids and e["after"] == k]
+        reasons.append(f"{', '.join(ids)} follow line {k}: the gap may include the recorder's wait at the open box "
+                       "(no boxes.json)")  # fmt: skip
+    flags = list(j["flags"]) + ([{"flag": "silent-unsure", "reasons": reasons}] if reasons else [])
+    out = [{k: v for k, v in e.items() if k != "_when"} for e in entries]
+    return {"entries": out, "flags": flags, "firstLineAt": j.get("firstLineAt")}

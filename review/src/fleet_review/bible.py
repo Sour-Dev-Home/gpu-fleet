@@ -1,0 +1,530 @@
+"""The chapter story bible's review (spec section 3). fleet-pass2 bible writes <chapter>/bible.draft.json; the
+maintainer's edits, merges and splits are corrections (scene: the chapter id, target "bible", value: the whole entity
+list) against the draft's SHA-256; Confirm checks them and writes <chapter>/bible.json atomically. bible.json holds the
+draft's hash (of the draft file's raw bytes, as the worker checks it), so a new draft makes the bible unconfirmed and
+pass 2 stale (its bundle holds the bible slice)."""
+
+import copy
+import hashlib
+import json
+import re
+from dataclasses import dataclass
+from itertools import pairwise
+from pathlib import Path
+
+from . import pass2rules
+from .listen import scene_lines, write_json_atomic
+from .state import QueueItem
+from .store import Store
+
+DRAFT = "bible.draft.json"
+CONFIRMED = "bible.json"
+TARGET = "bible"
+_ID = re.compile(r"(char|place)-(\d+)")
+_EDITS = ("set", "confirm")  # a confirm row carries the whole list too, so it never reverts an edit
+
+
+@dataclass(frozen=True)
+class BibleState:
+    draft: dict
+    draft_sha: str
+    entities: list[dict]  # the draft's, or the latest edit made on this draft
+    edited: bool
+    confirmed: bool  # bible.json exists and was confirmed from this draft
+    seen_ids: frozenset[str] = frozenset()  # every id the draft or any edit of it ever had
+    pending: bool = False  # bible.json confirms this draft, but later edits are not confirmed yet
+
+    @property
+    def skipped(self) -> list[dict]:
+        return self.draft.get("skipped") or []
+
+
+class BibleFileError(ValueError):
+    """bible.draft.json or bible.json is not the JSON object it should be (a hand edit, a cut-off write)."""
+
+
+def _parsed(raw: bytes, name: str) -> dict:
+    try:
+        doc = json.loads(raw)
+    except ValueError as e:
+        raise BibleFileError(f"{name} does not parse: {type(e).__name__}") from e
+    if not isinstance(doc, dict):
+        raise BibleFileError(f"{name} does not parse: not a JSON object")
+    return doc
+
+
+def bible_state(folder: Path, chapter: str, store: Store) -> BibleState | None:
+    path = folder / DRAFT
+    if not path.is_file():
+        return None
+    raw = path.read_bytes()
+    doc, sha = _parsed(raw, DRAFT), hashlib.sha256(raw).hexdigest()
+    if not isinstance(doc.get("entities"), list):
+        raise BibleFileError(f"{DRAFT} does not parse: no entity list")
+    rows = [c for c in store.history(chapter) if c.target == TARGET and c.based_on == sha]
+    c = store.effective(chapter, TARGET)
+    edited = c is not None and c.based_on == sha and c.kind in _EDITS
+    entities = c.value if edited else doc["entities"]
+    seen = {e["id"] for e in doc["entities"]}
+    for r in rows:
+        if r.kind in _EDITS:
+            seen |= {e["id"] for e in r.value}
+    conf = folder / CONFIRMED
+    done = _parsed(conf.read_bytes(), CONFIRMED) if conf.is_file() else {}
+    # an edit made after Confirm leaves bible.json behind, so the bible is unconfirmed again
+    same_draft = done.get("draft_sha256") == sha
+    confirmed = same_draft and done.get("entities") == entities
+    return BibleState(
+        doc, sha, entities, edited, confirmed, frozenset(seen), same_draft and not confirmed
+    )
+
+
+def _pos(scene_order: list[str], first: dict) -> tuple[int, int]:
+    return scene_order.index(first["scene"]), first["shot"]
+
+
+def edit(entities: list[dict], id_: str, label: str, full: str, speaker: str | None) -> list[dict]:
+    out = copy.deepcopy(entities)
+    e = next(x for x in out if x["id"] == id_)
+    e["label"], e["full"], e["speaker"] = label.strip(), full.strip(), speaker
+    if e["label"] and e["full"]:
+        e.pop(
+            "needs_place", None
+        )  # a described card is an ordinary card, however its text got there (ADR 0080)
+    return out
+
+
+# ---- ADR 0080: the reviewer places the speakers code could not locate ----
+PLACE = "place"  # the correction target of a click; one row per click, the latest per entity wins
+PLACES = "bible.places.json"  # the clicks, mirrored for fleet-pass2 bible --placed (the worker never reads the store)
+PLACED = "bible.placed.json"  # what --placed wrote: a description per placed entity, for the draft it was made on
+
+
+def check_place(entities: list[dict], id_: str, scene: str, shot: int, x: float, y: float,
+                draft_entities: list[dict] | None = None) -> None:  # fmt: skip
+    """Refuse a click that cannot be one: the entity must exist and still need placing, the shot must be one of its
+    candidates, and x and y are fractions of the frame (0..1, y down). With `draft_entities` (final review M4) the
+    candidates are the draft card's, the list `fleet-pass2 bible --placed` checks: a candidate a merge brought in
+    from another card would be skipped there as not placeable."""
+    e = next((e for e in entities if e["id"] == id_), None)
+    if e is None:
+        raise ValueError(f"no entity {id_}")
+    if not e.get("needs_place"):
+        raise ValueError(f"{id_} does not need placing")
+    if draft_entities is not None:
+        e = next((d for d in draft_entities if d.get("id") == id_), None) or {}
+    if not any(c["scene"] == scene and c["shot"] == shot for c in e.get("candidates") or []):
+        raise ValueError(f"{scene} shot {shot} is not one of {id_}'s candidate shots")
+    if not (0 <= x <= 1 and 0 <= y <= 1):
+        raise ValueError("x and y must be between 0 and 1")
+
+
+def current_places(store: Store, chapter: str, sha: str, entities: list[dict]) -> dict[str, dict]:
+    """{entity id: {scene, shot, x, y}}: each entity's latest click on this draft that no revert undid, for the cards
+    that still need placing in `entities` (the current cards: a card an edit filled is done, its click is stale and
+    must not cost the worker another model call)."""
+    waiting = {e["id"] for e in entities if e.get("needs_place")}
+    rows = [c for c in store.history(chapter) if c.target == PLACE]
+    undone = {c.supersedes for c in rows if c.kind == "revert"}  # a revert row carries no based_on
+    out: dict[str, dict] = {}
+    for c in rows:
+        if (
+            c.kind != "revert"
+            and c.id not in undone
+            and c.based_on == sha
+            and c.value["id"] in waiting
+        ):
+            out[c.value["id"]] = {k: c.value[k] for k in ("scene", "shot", "x", "y")}
+    return out
+
+
+def mirror_places(
+    folder: Path, chapter: str, sha: str, store: Store, entities: list[dict]
+) -> dict[str, dict]:
+    """Write every current click to <chapter>/bible.places.json (atomically) and return them."""
+    places = current_places(store, chapter, sha, entities)
+    write_json_atomic(folder / PLACES, {"schema": "bible-places-v1", "chapter": chapter, "draft_sha256": sha,
+                                        "places": places})  # fmt: skip
+    return places
+
+
+def placed_descriptions(folder: Path, sha: str) -> tuple[dict[str, dict], bool]:
+    """(the descriptions in bible.placed.json that were made on this draft, whether a file for another draft was
+    ignored). A file that does not parse counts as absent."""
+    path = folder / PLACED
+    if not path.is_file():
+        return {}, False
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+        if doc.get("draft_sha256") != sha:
+            return {}, True
+        return {
+            k: {
+                "label": v["label"],
+                "full": v["full"],
+                "scene": v["scene"],
+                "shot": v["shot"],
+                "x": v["x"],
+                "y": v["y"],
+            }
+            for k, v in doc["entities"].items()
+        }, False
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return {}, False
+
+
+def _same_place(a: dict, b: dict) -> bool:
+    try:
+        return (
+            a["scene"] == b["scene"]
+            and a["shot"] == b["shot"]
+            and abs(a["x"] - b["x"]) <= 1e-6
+            and abs(a["y"] - b["y"]) <= 1e-6
+        )
+    except (KeyError, TypeError):
+        return False
+
+
+def placed_for_clicks(
+    placed: dict[str, dict], places: dict[str, dict], entities: list[dict]
+) -> tuple[dict[str, dict], list[str]]:
+    """(the placed descriptions made for each card's current click, the ids of waiting cards whose description was
+    made for another click). Final review I2: a re-click or a revert retires the old description, so the page never
+    fills a card with the text of the person clicked before."""
+    waiting = {e["id"] for e in entities if e.get("needs_place")}
+    keep: dict[str, dict] = {}
+    moved: list[str] = []
+    for k, v in placed.items():
+        if k in places and _same_place(v, places[k]):
+            keep[k] = v
+        elif k in waiting:
+            moved.append(k)
+    return keep, sorted(moved)
+
+
+def merge(entities: list[dict], keep: str, drop: str, scene_order: list[str]) -> list[dict]:
+    if keep == drop:
+        raise ValueError("an entity cannot merge into itself")
+    out = copy.deepcopy(entities)
+    k = next(x for x in out if x["id"] == keep)
+    d = next(x for x in out if x["id"] == drop)
+    by = {a["scene"]: set(a["shots"]) for a in k["appearances"]}
+    for a in d["appearances"]:
+        by[a["scene"]] = by.get(a["scene"], set()) | set(a["shots"])
+    k["appearances"] = [{"scene": s, "shots": sorted(by[s])} for s in scene_order if s in by]
+    k["first"] = min((k["first"], d["first"]), key=lambda f: _pos(scene_order, f))
+    if k["speaker"] is None:
+        k["speaker"] = d["speaker"]
+    if d["speaker"] or d.get(
+        "also_speakers"
+    ):  # a merged speaker-first entity keeps both script names
+        both = {*k.get("also_speakers", []), d["speaker"], *d.get("also_speakers", [])}
+        if both - {k["speaker"], None}:
+            k["also_speakers"] = sorted(both - {k["speaker"], None})
+    if "candidates" in k or "candidates" in d:
+        seen_keys, merged = set(), []
+        for c in [*k.get("candidates", []), *d.get("candidates", [])]:
+            if (c["scene"], c["shot"]) not in seen_keys:
+                seen_keys.add((c["scene"], c["shot"]))
+                merged.append(c)
+        k["candidates"] = merged
+    if "seen" in k or "seen" in d:
+        k["seen"] = bool(k.get("seen") or d.get("seen"))
+    return [x for x in out if x["id"] != drop]
+
+
+def set_shot(
+    entities: list[dict], id_: str, scene: str, shot: int, on: bool, scene_order: list[str],
+    known: dict[str, set[int]] | None = None,
+) -> list[dict]:  # fmt: skip
+    """Add or remove one shot of an entity's appearances (the page's add/remove on a speaker card). The scene is in
+    the chapter; the shot is one of the entity's candidates, or (no candidates) in `known`, each scene's shot
+    numbers. Removing a shot that is not picked is refused. Messages hold the id and numbers only."""
+    out = copy.deepcopy(entities)
+    e = next(x for x in out if x["id"] == id_)
+    if scene not in scene_order:
+        raise ValueError(f"{id_}: scene is not in this chapter")
+    if e.get("candidates"):  # an empty list (a split-off half) falls back to the scene's shots
+        if not any(c["scene"] == scene and c["shot"] == shot for c in e["candidates"]):
+            raise ValueError(f"{id_}: shot {shot} is not one of its candidates")
+    elif known is not None and shot not in known.get(scene, ()):
+        raise ValueError(f"{id_}: shot {shot} is not a shot of the scene")
+    by = {a["scene"]: set(a["shots"]) for a in e["appearances"]}
+    if on:
+        by.setdefault(scene, set()).add(int(shot))
+    elif shot in by.get(scene, ()):
+        by[scene].discard(int(shot))
+    else:
+        raise ValueError(f"{id_}: shot {shot} is not picked")
+    e["appearances"] = [{"scene": s, "shots": sorted(by[s])} for s in scene_order if by.get(s)]
+    if e["appearances"]:
+        first = e["appearances"][0]
+        e["first"] = {"scene": first["scene"], "shot": first["shots"][0]}
+    if "seen" in e or e.get("candidates") is not None:
+        e["seen"] = bool(e["appearances"])
+    return out
+
+
+def split(entities: list[dict], id_: str, scenes: list[str], scene_order: list[str],
+          used: frozenset[str] | set[str] = frozenset()) -> list[dict]:  # fmt: skip
+    """Move some of an entity's scenes to a new entity. The new id numbers past every id in `entities` and in
+    `used` (the ids the draft and its edits ever had), so an id that was merged away is never given to another."""
+    out = copy.deepcopy(entities)
+    e = next(x for x in out if x["id"] == id_)
+    moved = [a for a in e["appearances"] if a["scene"] in scenes]
+    kept = [a for a in e["appearances"] if a["scene"] not in scenes]
+    if not moved or not kept:
+        raise ValueError("a split moves some of the entity's scenes, not none or all")
+    prefix = "char" if e["kind"] == "character" else "place"
+    nums = [
+        int(m.group(2))
+        for i in {x["id"] for x in out} | set(used)
+        if (m := _ID.fullmatch(i)) and m.group(1) == prefix
+    ]
+    n = max(nums, default=0) + 1
+    e["appearances"] = kept
+    e["first"] = {"scene": kept[0]["scene"], "shot": min(kept[0]["shots"])}
+    new = {**copy.deepcopy(e), "id": f"{prefix}-{n:02d}", "label": f"{e['label']} ({n})", "appearances": moved,
+           "first": {"scene": moved[0]["scene"], "shot": min(moved[0]["shots"])}, "speaker": None}  # fmt: skip
+    new.pop("also_speakers", None)  # the script's names stay with the entity that keeps them
+    if "candidates" in new:
+        new["candidates"] = []
+    if "seen" in new:
+        new["seen"] = True
+    out.append(new)
+    return sorted(out, key=lambda x: _pos(scene_order, x["first"]))
+
+
+def _guarded(names: list[dict] | None, rows: list[dict]) -> list[str]:
+    """The names a label may not hold, less any word inside a token speaker's own stand-in label: ch1's speaker id
+    "Protagonist" is in "the protagonist", which the protagonist's card must carry. A real default name for the
+    hero is not in that label, so it stays guarded."""
+    out = pass2rules.guarded_names(
+        [r["speakerName"] for r in rows if isinstance(r.get("speakerName"), str)], names
+    )
+    stand_ins = [fb for sp in names or [] if (fb := token_fallback(sp))]
+    return [g for g in out if not any(pass2rules._names_in(fb, [g]) for fb in stand_ins)]
+
+
+def token_fallback(sp: dict) -> str | None:
+    """The stand-in label of a token speaker: the speaker id is the token, or (as the namer writes the protagonist)
+    the box is: {speaker: <default name>, box: "<HERO_NAME>"}. None for anyone else."""
+    fb = pass2rules.TOKEN_FALLBACKS
+    return fb.get(sp["speaker"]) or fb.get((sp.get("box") or "").strip())
+
+
+def display_name(sp: dict) -> str:
+    """How the page shows a names.json speaker: a token speaker as its stand-in (never the default name or the
+    token), anyone else by the speaker id."""
+    return token_fallback(sp) or sp["speaker"]
+
+
+def speaker_labels(entities: list[dict], names: list[dict] | None, rows: list[dict], script: list[str],
+                   cfg: dict) -> dict[str, dict]:  # fmt: skip
+    """Task 13h: per names.json speaker, what linking it does to an entity's label. locked: a token speaker (the
+    protagonist) takes its fallback ("the protagonist"), and problems() holds it there. suggest: "the " + the box,
+    lowercased, when the box is a usable role ("Aged Lord"): not "???" or punctuation, not the name or one of its
+    forms, no token, and passing the same label checks problems() runs (the name guard holds every table speaker,
+    so a role that is itself a speakerName is never suggested)."""
+    guarded, literals = _guarded(names, rows), [e["id"] for e in entities]
+    out = {}
+    for sp in names or []:
+        locked = token_fallback(sp)
+        box = (sp.get("box") or "").strip()
+        own = {sp["speaker"].casefold(), *(f.strip().casefold() for f in sp.get("forms", []))}
+        suggest = None
+        usable = re.search(r"\w", box) and "<" not in box and box.casefold() not in own
+        if locked is None and usable:
+            low = box.lower()
+            cand = low if low.startswith("the ") else f"the {low}"
+            probe = {"id": "probe", "label": cand, "full": "x"}
+            if not pass2rules.bible_problems([probe], guarded, script, literals, cfg):
+                suggest = cand
+        out[sp["speaker"]] = {"suggest": suggest, "locked": locked}
+    return out
+
+
+def _links(e: dict) -> list[str]:
+    """Every script name an entity is linked to: its speaker, then the ones a merge added."""
+    return [s for s in [e["speaker"], *e.get("also_speakers", [])] if s is not None]
+
+
+def problems(entities: list[dict], names: list[dict] | None, rows: list[dict], script: list[str],
+             cfg: dict, draft: bool = False, scene_ids: list[str] | tuple[str, ...] = ()) -> list[str]:  # fmt: skip
+    """Task 6's checks (the same as fleet-pass2 bible's) plus: a speaker link is a names.json speaker or empty, and
+    an entity linked to a token speaker (the protagonist) has exactly the token's fallback as its label.
+    draft: a save before confirm, where a text not written yet (a skipped speaker's blank card) is allowed; only
+    confirm needs every text. scene_ids: the chapter's scenes, scaffolding as the worker's checks hold them."""
+    guarded = _guarded(names, rows)
+    literals = [e["id"] for e in entities] + list(scene_ids)
+    out = [
+        p["message"]
+        for p in pass2rules.bible_problems(entities, guarded, script, literals, cfg)
+        if not (draft and p["code"] == "empty")
+    ]
+    locks = {sp["speaker"]: fb for sp in names or [] if (fb := token_fallback(sp))}
+    for e in entities:
+        fb = locks.get(e["speaker"] or "")
+        if draft and not e["label"].strip():
+            continue
+        if fb is not None and e["label"].strip() != fb:
+            out.append(f"{e['id']}: linked to {fb}, so its label must be exactly '{fb}'")
+    allowed = {sp["speaker"] for sp in names or []}
+    out += [f"{e['id']}: speaker must be one of names.json's speakers" for e in entities
+            if any(s not in allowed for s in _links(e))]  # fmt: skip
+    # one script name is one person: two entities linked to it are one person the model split in two
+    by_speaker: dict[str, list[str]] = {}
+    for e in entities:
+        for s in _links(e):
+            by_speaker.setdefault(s, []).append(e["id"])
+    out += [f"{' and '.join(ids)} are linked to the same name: merge them into one entity"
+            for ids in by_speaker.values() if len(ids) > 1]  # fmt: skip
+    return out
+
+
+def warnings(entities: list[dict]) -> list[str]:
+    """What the checks allow but the maintainer should know (final review M5): pass 2 gives each scene the bible
+    entities that appear in it, so an entity with no shots never reaches pass 2."""
+    return [
+        f"{e['id']} has no shots; pass 2 will never see it"
+        for e in entities
+        if not any(a.get("shots") for a in e.get("appearances") or [])
+    ]
+
+
+def confirm(folder: Path, st: BibleState, entities: list[dict]) -> Path:
+    """bible.json's draft_sha256 is the SHA-256 of bible.draft.json's raw bytes (st.draft_sha), never of re-serialised
+    JSON: the worker compares it with the hash of the file it reads."""
+    path = folder / CONFIRMED
+    write_json_atomic(path, {"schema": "bible-v1", "chapter": st.draft["chapter"], "draft_sha256": st.draft_sha,
+                             "model": st.draft["model"], "model_digest": st.draft["model_digest"],
+                             "entities": entities})  # fmt: skip
+    return path
+
+
+def frame_url(scene: str, t: float) -> str:
+    """The one thumbnail URL the page uses: the frame at t source seconds (a shot's start, a line's start)."""
+    return f"/media/{scene}/frame?t={t:.3f}"
+
+
+def listen_url(scene: str) -> str:
+    return f"/scene/{scene}/listen"  # the room has no time parameter: it opens at the scene's start
+
+
+def entity_strips(
+    entities: list[dict],
+    scene_order: list[str],
+    shots: dict[str, list[dict] | None],
+    scene_end: dict[str, float],
+) -> dict[str, list[dict]]:
+    """Every shot the model placed each entity in, grouped by scene in chapter order: {id: [{scene, listen, frames:
+    [{shot, t, end, src}]}]}. `shots` holds listen.read_shots per scene; a shot it lacks keeps its place, without a
+    frame. A shot ends where the next one starts, the scene's last at the scene's end (`scene_end`)."""
+    pos = {s: i for i, s in enumerate(scene_order)}
+    out = {}
+    for e in entities:
+        groups = []
+        for a in sorted(e["appearances"], key=lambda a: pos.get(a["scene"], len(pos))):
+            mine = sorted(shots.get(a["scene"]) or [], key=lambda s: s["start"])
+            start = {s["shot"]: s["start"] for s in mine}
+            nxt = {s["shot"]: n["start"] for s, n in pairwise(mine)}
+            if mine:
+                nxt[mine[-1]["shot"]] = scene_end.get(a["scene"])
+            frames = [{"shot": n, "t": start.get(n), "end": nxt.get(n),
+                       "src": frame_url(a["scene"], start[n]) if n in start else None} for n in a["shots"]]  # fmt: skip
+            groups.append({"scene": a["scene"], "listen": listen_url(a["scene"]), "frames": frames})
+        out[e["id"]] = groups
+    return out
+
+
+def candidate_frames(
+    entities: list[dict], shots: dict[str, list[dict] | None]
+) -> dict[str, list[dict]]:
+    """A speaker-first entity's candidate shots (the bible draft's `candidates`) with the frame the page shows:
+    {id: [{scene, shot, line, t, src}]}. A shot listen.read_shots does not know has no frame (t and src None)."""
+    out = {}
+    for e in entities:
+        row = []
+        for c in e.get("candidates") or []:
+            table = sorted(shots.get(c["scene"]) or [], key=lambda s: s["start"])
+            starts = [s["start"] for s in table]
+            at = next((i for i, s in enumerate(table) if s["shot"] == c["shot"]), None)
+            start = starts[at] if at is not None else None
+            end = (
+                starts[at + 1] if at is not None and at + 1 < len(starts) else None
+            )  # the lightbox plays the shot
+            # final review I1: a place-me candidate carries the time the worker crops at (`t`, source seconds); the
+            # page shows that frame for the click. Anything else shows the shot's start.
+            own = c.get("t")
+            at = own if isinstance(own, int | float) and not isinstance(own, bool) else start
+            src = frame_url(c["scene"], at) if at is not None else None
+            row.append({**c, "t": at, "end": end, "src": src})
+        out[e["id"]] = row
+    return out
+
+
+def _stand_in(text: str) -> str:
+    for token, word in pass2rules.TOKEN_FALLBACKS.items():
+        text = text.replace(token, word)
+    return text
+
+
+def speaker_cards(
+    scenes: list[tuple[str, str]],
+    lines: list[dict] | None,
+    rows: list[dict] | None,
+    names: list[dict] | None,
+    per: int = 3,
+) -> list[dict] | None:
+    """One card per names.json speaker with a timed line in these scenes ((scene, event) in chapter order): up to
+    `per` frames at the start of their lines, one per scene before a second from the same scene, in time order. A
+    line's speaker is the table's speakerName (the key names.json and the entity link use); `box` is what the room
+    says the box shows (listen.scene_lines). Tokens show as their stand-in. None without the script table."""
+    if rows is None:
+        return None
+    if not lines or not names:
+        return []
+    order = [s for s, _ in scenes]
+    by = {(r["scene"], r["order"]): r for r in rows}
+    said: dict[str, list[dict]] = {}
+    for scene, event in scenes:
+        placed, _ = scene_lines(lines, scene, event, rows, names, order)
+        for x in sorted(placed, key=lambda x: x["t"]):
+            r = by.get((x["event"], x["order"]), {})
+            who, text = r.get("speakerName"), r.get("text")
+            said.setdefault(who, []).append({
+                "scene": scene, "t": x["t"], "end": x["end"], "src": frame_url(scene, x["t"]), "listen": listen_url(scene),
+                "text": _stand_in(text) if isinstance(text, str) else "", "box": x["speaker"]})  # fmt: skip
+    cards = []
+    for sp in names:
+        mine = said.get(sp["speaker"], [])
+        if not mine:
+            continue
+        picked, seen = [], set()
+        for f in mine:  # the first line of each scene, then the rest, until `per`
+            if f["scene"] not in seen and len(picked) < per:
+                picked.append(f)
+                seen.add(f["scene"])
+        picked += [f for f in mine if f not in picked][: per - len(picked)]
+        picked.sort(key=lambda f: (order.index(f["scene"]), f["t"]))
+        cards.append({"speaker": sp["speaker"], "shown": display_name(sp), "frames": picked})
+    return cards
+
+
+def queue_items(
+    folders: dict[str, Path], first_scene: dict[str, str], store: Store
+) -> list[QueueItem]:
+    out = []
+    for chapter, folder in folders.items():
+        try:
+            st = bible_state(folder, chapter, store)
+        except (
+            BibleFileError
+        ) as e:  # final review M10: skip this chapter with a note, never fail the queue
+            out.append(QueueItem(first_scene[chapter], "bible", 5, f"bible skipped: {e}",
+                                 url=f"/chapter/{chapter}/bible"))  # fmt: skip
+            continue
+        if st is not None and not st.confirmed:
+            out.append(QueueItem(first_scene[chapter], "bible", 5, "bible not confirmed",
+                                 url=f"/chapter/{chapter}/bible"))  # fmt: skip
+    return out

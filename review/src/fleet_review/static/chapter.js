@@ -75,6 +75,59 @@ async function chapterView() {
     notes.appendChild(p);
   }
 
+  // Choice marks (spec open question 1): per scene, the lines that lead to a choice (typed event:order keys, so an
+  // unvoiced line with no dot can be listed) or that the scene has none; clearing both makes it unmarked again.
+  // Each change posts the scene's whole mark. `refreshers` redraw every control that shows a scene's mark.
+  const markOf = scene => data.choices[scene] || { keys: [], none: false };
+  const refreshers = new Map();
+  async function saveChoice(scene, keys, none) {
+    try {
+      await post(`/api/chapter/${chapter}/choices`, { scene, keys, none });
+      data.choices[scene] = { keys: [...new Set(keys)].sort(), none };
+      toast("choice marks saved");
+    } catch (e) { toast(`could not save the choice marks: ${e.message}`, true); }
+    refreshers.get(scene)?.();
+    if (choiceLine && choiceLine.scene === scene) showChoice();
+  }
+  function sceneChoiceControls(sc) {
+    const wrap = document.createElement("span");
+    wrap.className = "choice-marks";
+    const noneBox = document.createElement("input");
+    noneBox.type = "checkbox";
+    const noneLabel = document.createElement("label");
+    noneLabel.append(noneBox, " No choices");
+    const keysIn = document.createElement("input");
+    keysIn.type = "text";
+    keysIn.setAttribute("aria-label", `Choice lines of ${sc.scene} (event:order, comma separated)`);
+    keysIn.placeholder = "choice lines: event:order, …";
+    const save = document.createElement("button");
+    save.type = "button"; save.textContent = "Save choice lines";
+    wrap.append(noneLabel, keysIn, save);
+    const show = () => {
+      const m = markOf(sc.scene);
+      noneBox.checked = m.none; keysIn.disabled = m.none; save.disabled = m.none;
+      keysIn.value = m.keys.join(", ");
+    };
+    refreshers.set(sc.scene, show);
+    show();
+    noneBox.addEventListener("change", () => saveChoice(sc.scene, [], noneBox.checked));
+    save.addEventListener("click", () =>
+      saveChoice(sc.scene, keysIn.value.split(",").map(s => s.trim()).filter(Boolean), false));
+    return wrap;
+  }
+
+  // One text row per scene (the strip's blocks are small): its review page, its listening room, its choice marks.
+  const list = document.getElementById("scene-list");
+  for (const sc of data.scenes) {
+    const li = document.createElement("li"), name = encodeURIComponent(sc.scene);
+    const open = document.createElement("a"), listen = document.createElement("a");
+    open.href = `/scene/${name}`; open.textContent = sc.scene;
+    listen.href = `/scene/${name}/listen`; listen.textContent = "Listen";
+    listen.setAttribute("aria-label", `Listen to ${sc.scene}`);
+    li.append(open, listen, sceneChoiceControls(sc));
+    list.appendChild(li);
+  }
+
   function drawStrip() {
     const s = surface("strip"); w = s.w;
     for (const sc of data.scenes) {
@@ -159,9 +212,27 @@ async function chapterView() {
   // The side panel: numbers from the payload at once, the two texts from one request for this line only.
   const panel = document.getElementById("panel");
   const set = (id, text) => { document.getElementById(id).textContent = text; };
+  // The panel's per-line choice checkbox; the scene-level marks live in the scene list (sceneChoiceControls).
+  const lineBox = document.createElement("input");
+  lineBox.type = "checkbox"; lineBox.id = "p-choice-line";
+  const lineLabel = document.createElement("label");
+  lineLabel.append(lineBox, " This line leads to a choice");
+  panel.appendChild(lineLabel);
+  let choiceLine = null;
+  function showChoice() {
+    const m = markOf(choiceLine.scene);
+    lineBox.checked = m.keys.includes(keyOf(choiceLine));
+    lineBox.disabled = m.none;
+  }
+  lineBox.addEventListener("change", () => {
+    const k = keyOf(choiceLine), keys = markOf(choiceLine.scene).keys.filter(x => x !== k);
+    saveChoice(choiceLine.scene, lineBox.checked ? [...keys, k] : keys, false);
+  });
+
   async function openPanel(l) {
     panelKey = keyOf(l);
     panel.hidden = false;
+    choiceLine = l; showChoice();
     set("p-order", String(l.order)); set("p-scene", l.scene); set("p-score", l.score.toFixed(2));
     set("p-time", `${l.t.toFixed(3)} s (${clock(l.t)})`);
     set("p-script", "loading…"); set("p-heard", "loading…");
@@ -169,6 +240,7 @@ async function chapterView() {
     img.src = `/media/${encodeURIComponent(l.scene)}/frame?t=${l.t.toFixed(3)}`;
     img.alt = `frame at ${l.t.toFixed(1)} s`;
     document.getElementById("p-open").href = `/scene/${encodeURIComponent(l.scene)}?at=${l.t.toFixed(3)}`;
+    document.getElementById("p-listen").href = `/scene/${encodeURIComponent(l.scene)}/listen`;
     let d;
     try {
       const res = await fetch(`/api/chapter/${chapter}/line/${encodeURIComponent(l.event)}/${l.order}`);

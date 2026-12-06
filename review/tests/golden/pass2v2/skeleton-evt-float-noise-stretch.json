@@ -1,0 +1,29 @@
+{
+  "config": {},
+  "cps": 15.0,
+  "kind": "evt",
+  "scene": {"start": 0.0, "end": 20.0},
+  "lines": [
+    {"event": "demo_002", "order": 3, "t": 3.0, "end": 5.2, "score": 0.9, "label": "a", "occurrence": 1},
+    {"event": "demo_002", "order": 4, "t": 11.2, "end": 12.0, "score": 0.9, "label": "b", "occurrence": 1}
+  ],
+  "unplaced": [],
+  "shots": [
+    {"shot": 1, "start": 0.0},
+    {"shot": 2, "start": 2.5},
+    {"shot": 3, "start": 5.2},
+    {"shot": 4, "start": 11.2}
+  ],
+  "choices": [],
+  "boxes": null,
+  "expect": {
+    "entries": [
+      {"id": "orientation", "seq": 1, "type": "orientation", "importance": "essential", "shots": [1], "room": 3.0, "fits_chars": 37},
+      {"id": "box:demo_002:3", "seq": 2, "type": "box", "event": "demo_002", "order": 3, "label": "a", "occurrence": 1, "shots": [2]},
+      {"id": "silent:1", "seq": 3, "type": "silent", "shots": [3], "after": "demo_002:3", "offset": 0.0, "room": 6.0, "fits_chars": 82, "estimated": true},
+      {"id": "box:demo_002:4", "seq": 4, "type": "box", "event": "demo_002", "order": 4, "label": "b", "occurrence": 1, "shots": [4]}
+    ],
+    "flags": ["silent-unsure"],
+    "firstLineAt": null
+  }
+}

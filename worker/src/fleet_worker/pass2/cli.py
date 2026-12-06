@@ -1,0 +1,639 @@
+"""fleet-pass2: pass 2 v2 on the maintainer's backends (ADR 0067). Subcommands:
+  spike check-bundle FILE...            a hand-built bundle against schemas/pass2-bundle-v2.json
+  spike run --bundles DIR --out DIR --model NAME [--ollama-url URL]
+  spike seal --runs DIR --bundles DIR --models SMALL LARGE --out DIR
+  spike tally --key FILE --scores FILE --incumbent NAME
+  bible --data DIR --chapter ID --table DIR --model NAME [--ollama-url URL] [--placed | --replace] ...
+  bible-score --draft FILE --gold FILE [--json]
+The pass 2 runner (`run`, plan Task 8) is not built yet.
+Frames and derived text go only to the --ollama-url given (a loopback or private-network host unless
+--allow-remote-model); never print model text to the console or a log."""
+
+import argparse
+import csv
+import ipaddress
+import json
+import os
+import random
+import secrets
+import sys
+from pathlib import Path
+from urllib.parse import urlsplit
+
+import httpx
+
+from ..loop import JobFailed
+from ..ollama import validate_doc
+from ..packaged import load_schema
+from . import bible, config, evt, llm, speaker_bible, spike
+from . import frames as frames_mod
+
+REFERENCE_REFUSED = (
+    "fleet-pass2: --reference is refused: the bible reads game data only, never an external plot reference "
+    "(ADR 0067, 'Game data only', maintainer 2026-12-04)"
+)
+
+
+_PRIVATE_V4 = tuple(
+    ipaddress.ip_network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")
+)  # RFC 1918
+REMOTE_MODEL_REFUSED = (
+    "--ollama-url {host}: not a loopback or private-network host. Frames and derived text would leave the "
+    "maintainer's machines; add --allow-remote-model only for a backend that is the maintainer's own"
+)
+
+
+def local_model_host(url: str) -> bool:
+    """True for a host on the maintainer's machines or LAN (final review M12): localhost, a .local name, a loopback
+    or link-local address, or an RFC 1918 one. Any other name could resolve anywhere, so it is not."""
+    host = (urlsplit(url).hostname or "").rstrip(".").lower()
+    if host == "localhost" or host.endswith(".local"):
+        return True
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    if ip.is_loopback or ip.is_link_local:
+        return True
+    return isinstance(ip, ipaddress.IPv4Address) and any(ip in n for n in _PRIVATE_V4)
+
+
+def _client(url: str, limit: float = 900.0) -> httpx.Client:
+    """limit (seconds) is both the per-call time limit (llm.ask) and the read timeout here."""
+    return httpx.Client(base_url=url, timeout=httpx.Timeout(10.0, read=limit))
+
+
+def _read(path: Path):
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def _write(path: Path, doc) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(json.dumps(doc, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def _tag(model: str) -> str:
+    """The folder a model's runs live in: its name with the tag colon made filesystem-safe."""
+    return model.replace(":", "_")
+
+
+def _check_bundle(a) -> int:
+    bad = 0
+    for f in a.files:
+        problems = validate_doc(_read(Path(f)), load_schema("pass2-bundle-v2"))
+        for p in problems:
+            print(f"{Path(f).name}: {p}")
+        bad += bool(problems)
+    return 1 if bad else 0
+
+
+def _answer(
+    client, model: str, version: str, payload: dict, limit: float = 900.0
+) -> tuple[dict, dict]:
+    """One answer with one repair; returns (answer or {}, record of codes and numbers, never text)."""
+    schema = load_schema(version)
+    rec = {
+        "seconds": 0.0,
+        "prompt_tokens": None,
+        "schema_problems_first": 0,
+        "schema_problems_after": None,
+    }
+    reply = llm.ask(client, model, version, payload, limit=limit)
+    rec["seconds"] += reply.seconds
+    rec["prompt_tokens"] = reply.prompt_tokens
+    try:
+        doc = json.loads(reply.text)
+        problems = validate_doc(doc, schema)
+    except ValueError:
+        doc, problems = None, ["$: not valid JSON"]
+    rec["schema_problems_first"] = len(problems)
+    if problems:
+        reply = llm.ask(
+            client,
+            model,
+            version,
+            payload,
+            note="your previous output was invalid: " + "; ".join(problems[:5]),
+            limit=limit,
+        )
+        rec["seconds"] += reply.seconds
+        try:
+            doc = json.loads(reply.text)
+            problems = validate_doc(doc, schema)
+        except ValueError:
+            doc, problems = None, ["$: not valid JSON"]
+        rec["schema_problems_after"] = len(problems)
+    return (doc if not problems else {}), rec
+
+
+def _spike_run(a) -> int:
+    client = _client(a.ollama_url, a.limit)
+    digest = llm.served_digest(client, a.model)
+    cfg = config.defaults()
+    cps = config.speech_cps(None, cfg)
+    for f in sorted(Path(a.bundles).glob("*.bundle.json")):
+        scene = f.name.removesuffix(".bundle.json")
+        bundle = _read(f)
+        problems = validate_doc(bundle, load_schema("pass2-bundle-v2"))
+        if problems:  # never send a malformed bundle to a model
+            print(f"{scene}: skipped, invalid bundle ({'; '.join(problems[:5])})")
+            continue
+        try:
+            answer, rec = _answer(client, a.model, "pass2-v2", bundle, a.limit)
+        except JobFailed as e:
+            print(f"{scene}: failed ({e.reason}: {e.detail})")
+            continue
+        rec.update(llm.loaded_vram(client, a.model))
+        rec["code_metrics"] = spike.code_metrics(bundle, answer, cfg, cps)
+        _write(
+            Path(a.out) / _tag(a.model) / f"{scene}.json",
+            {
+                "model": a.model,
+                "model_digest": digest,
+                "scene": scene,
+                "answer": answer,
+                "record": rec,
+            },
+        )
+        print(
+            f"{scene}: {rec['seconds']:.1f} s, schema problems {rec['schema_problems_first']} then "
+            f"{rec['schema_problems_after']}"
+        )
+    return 0
+
+
+def _clips(data: Path, scene: str, out: Path) -> dict[int, str]:
+    """shot -> its first piece's clip, relative to the sheet (manifest.tsv, ADR 0052), so file:// can play it."""
+    path = data / scene / "manifest.tsv"
+    if not path.is_file():
+        return {}
+    with path.open(encoding="utf-8", newline="") as f:
+        rows = sorted(
+            csv.DictReader(f, delimiter="\t"), key=lambda r: (int(r["shot"]), int(r["piece"]))
+        )
+    found: dict[int, str] = {}
+    for r in rows:
+        clip = data / scene / r["file"]
+        try:
+            ref = os.path.relpath(clip, out).replace(os.sep, "/")
+        except ValueError:  # another Windows drive: no relative path exists
+            ref = clip.resolve().as_uri()
+        found.setdefault(int(r["shot"]), ref)
+    return found
+
+
+def _spike_seal(a) -> int:
+    small, large = a.models
+    tag = {m: _tag(m) for m in (small, large)}
+    bundles = {}
+    for f in sorted(Path(a.bundles).glob("*.bundle.json")):
+        scene = f.name.removesuffix(".bundle.json")
+        missing = [
+            m for m in (small, large) if not (Path(a.runs) / tag[m] / f"{scene}.json").is_file()
+        ]
+        if missing:  # a scene one model timed out on cannot be compared: leave it out, loudly
+            print(f"{scene}: skipped, no run file for {', '.join(missing)}")
+            continue
+        bundles[scene] = _read(f)
+    key = spike.seal(list(bundles), (small, large), random.Random(secrets.randbits(64)))
+    answers = {s: {side: _read(Path(a.runs) / tag[m] / f"{s}.json")["answer"] for side, m in key[s].items()}
+               for s in bundles}  # fmt: skip
+    clips = {s: _clips(a.data, s, Path(a.out)) if a.data else {} for s in bundles}
+    # The key never goes in the sheet folder: it is the one file that unblinds the sheet.
+    key_path = a.key if a.key is not None else Path(a.out).parent / "key" / "spike-key.json"
+    _write(key_path, key)
+    Path(a.out).mkdir(parents=True, exist_ok=True)
+    (Path(a.out) / "sheet.html").write_text(
+        spike.render_sheet(bundles, answers, clips), encoding="utf-8"
+    )
+    print(f"sealed {len(key)} scene(s); do not open {key_path} until scores.json is saved")
+    return 0
+
+
+def _spike_tally(a) -> int:
+    expected = {
+        f.name.removesuffix(".bundle.json"): [e["id"] for e in _read(f)["entries"]]
+        for f in Path(a.bundles).glob("*.bundle.json")
+    }
+    totals = spike.tally(_read(Path(a.key)), _read(Path(a.scores)), expected)
+    d = spike.decide(totals, a.incumbent)
+    for t in totals.values():
+        print(f"{t.model}: {t.entries} entries, {t.wrong} wrong, score {t.score}")
+    print(f"winner: {d.winner} ({d.why})")
+    return 0
+
+
+def _model_url_args(p: argparse.ArgumentParser) -> None:
+    p.add_argument(
+        "--ollama-url",
+        default="http://127.0.0.1:11434",
+        help="the model server; a loopback or private-network host (localhost, *.local, RFC 1918, link-local) "
+        "unless --allow-remote-model",
+    )
+    p.add_argument(
+        "--allow-remote-model",
+        action="store_true",
+        help="allow any --ollama-url host: frames and derived text then leave the maintainer's machines",
+    )
+
+
+def _parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="fleet-pass2")
+    sub = p.add_subparsers(dest="cmd", required=True)
+    sp = sub.add_parser("spike").add_subparsers(dest="spike", required=True)
+    c = sp.add_parser("check-bundle")
+    c.add_argument("files", nargs="+")
+    r = sp.add_parser("run")
+    r.add_argument("--bundles", required=True)
+    r.add_argument("--out", required=True)
+    r.add_argument("--model", required=True)
+    _model_url_args(r)
+    r.add_argument(
+        "--limit",
+        type=float,
+        default=900.0,
+        help="seconds a model call may take; also the HTTP read timeout",
+    )
+    s = sp.add_parser("seal")
+    s.add_argument(
+        "--key",
+        type=Path,
+        default=None,
+        help="where the A/B key is written (default: key/spike-key.json beside the sheet folder, never in it)",
+    )
+    s.add_argument("--runs", required=True)
+    s.add_argument("--bundles", required=True)
+    s.add_argument("--models", nargs=2, required=True, metavar=("INCUMBENT", "CHALLENGER"))
+    s.add_argument("--out", required=True)
+    s.add_argument(
+        "--data",
+        type=Path,
+        default=None,
+        help="footage folder: puts each shot's clip beside its entry",
+    )
+    t = sp.add_parser("tally")
+    t.add_argument("--key", required=True)
+    t.add_argument("--scores", required=True)
+    t.add_argument(
+        "--bundles", required=True, help="the bundles folder: every entry must be scored"
+    )
+    t.add_argument("--incumbent", required=True)
+    b = sub.add_parser("bible")
+    b.add_argument("--data", required=True, type=Path)
+    b.add_argument("--chapter", required=True)
+    b.add_argument("--table", required=True, type=Path)
+    b.add_argument("--model", required=True)
+    _model_url_args(b)
+    b.add_argument(
+        "--lore",
+        type=Path,
+        default=None,
+        help="the game-derived glossary (JSON, kept on D:, never committed); absent means no glossary (ADR 0076)",
+    )
+    b.add_argument(
+        "--evt-dir",
+        type=Path,
+        default=None,
+        help="a folder of extracted .EVT files (searched recursively); absent means no staging hints (ADR 0076)",
+    )
+    b.add_argument(
+        "--frames",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="on (default): frames from the chapter's source video (borders.json 'source') go to a vision model. "
+        "Speakers --evt-dir locates get a crop (bible-sf6); with no --evt-dir every speaker becomes a 'place me' "
+        "card and nothing is asked (ADR 0080), unless --pick. --no-frames runs the text-only bible-sf4 (ADR 0074)",
+    )
+    b.add_argument(
+        "--placed",
+        action="store_true",
+        help="describe only the speakers the reviewer placed by click (bible.places.json), with the bible-sf6 "
+        "describe path; writes bible.placed.json and never rewrites bible.draft.json (ADR 0080)",
+    )
+    b.add_argument(
+        "--pick",
+        action="store_true",
+        help="keep the old bible-sf5 whole-frame pick for speakers code cannot locate, instead of leaving a "
+        "'place me' card (ADR 0080 retired it as the default)",
+    )
+    b.add_argument(
+        "--replace",
+        action="store_true",
+        help="write a new bible.draft.json over an existing one; the old draft is kept as "
+        "bible.draft.<first 12 hex of its sha256>.json. Without it, a run refuses when a draft is there: the "
+        "review's edits, merges, shot adds and clicks belong to the old draft and leave the page with it",
+    )
+    b.add_argument(
+        "--reference",
+        type=Path,
+        default=None,
+        help="refused: the bible reads game data only (ADR 0067)",
+    )
+    s = sub.add_parser(
+        "bible-score", help="score a bible draft against a confirmed bible.json (ADR 0073)"
+    )
+    s.add_argument("--draft", required=True, type=Path)
+    s.add_argument("--gold", required=True, type=Path, help="the maintainer's confirmed bible.json")
+    s.add_argument("--json", action="store_true", help="print the full result as JSON")
+    return p
+
+
+def _bible_score(a) -> int:
+    from . import score
+
+    docs = []
+    for path in (a.draft, a.gold):
+        try:
+            docs.append(json.loads(path.read_text(encoding="utf-8")))
+        except (OSError, ValueError) as e:
+            print(f"bible-score: {path.name}: {type(e).__name__}", file=sys.stderr)
+            return 1
+    r = score.score(*docs)
+    print(json.dumps(r, indent=1) if a.json else score.report(r))
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    p = _parser()
+    a = p.parse_args(argv)
+    url = getattr(a, "ollama_url", None)
+    if url is not None and not a.allow_remote_model and not local_model_host(url):
+        p.error(REMOTE_MODEL_REFUSED.format(host=urlsplit(url).hostname or url))
+    if a.cmd == "bible" and a.placed and (not a.frames or a.pick):
+        p.error(
+            "--placed describes from frames with the bible-sf6 path; it cannot go with --no-frames or --pick"
+        )
+    if a.cmd == "spike":
+        try:
+            return {"check-bundle": _check_bundle, "run": _spike_run, "seal": _spike_seal,
+                    "tally": _spike_tally}[a.spike](a)  # fmt: skip
+        except spike.RubricError as e:
+            print(f"fleet-pass2: {e}", file=sys.stderr)
+            return 1
+    if a.cmd == "bible-score":
+        return _bible_score(a)
+    if a.cmd == "bible":
+        if a.reference is not None:
+            print(REFERENCE_REFUSED, file=sys.stderr)
+            return 2
+        return _bible(a)
+    return 2
+
+
+def _asker(client, model: str, version: str):
+    """The model call `speaker_bible` takes: JSON out ({} when the reply is not JSON), image cost on stderr."""
+
+    def ask(
+        payload: dict, note: str, images: list[bytes] | None = None, version: str = version
+    ) -> dict:
+        reply = llm.ask(client, model, version, payload, note=note, images=images)
+        if images:  # numbers only, never text: what the images cost, to size num_ctx (ADR 0074)
+            print(
+                f"  {payload['speaker']}: {len(images)} images, prompt_tokens={reply.prompt_tokens}",
+                file=sys.stderr,
+            )
+        try:
+            return json.loads(reply.text)
+        except ValueError:
+            return {}
+
+    return ask
+
+
+def _sees_images(client, a, version: str) -> bool:
+    """False (after saying why) when the model is known to have no vision capability; a note when it cannot be told."""
+    caps = llm.capabilities(client, a.model)
+    if caps is None:
+        print(f"{a.chapter}: note: cannot tell whether {a.model} reads images", file=sys.stderr)
+    elif "vision" not in caps:
+        print(
+            f"{a.chapter}: skipped: {a.model} has no vision capability, and {version} sends frames; "
+            "use a vision model (qwen3-vl:8b-instruct) or --no-frames",
+            file=sys.stderr,
+        )
+        return False
+    return True
+
+
+def _bible_placed(a) -> int:
+    """ADR 0080: describe the speakers the reviewer placed. Reads bible.draft.json and bible.places.json, writes
+    bible.placed.json and the answers' `via: placed`; never rewrites the draft."""
+    import hashlib
+
+    from .bundle import ChapterError, load_chapter
+    from .config import load_config
+
+    folder = a.data / a.chapter
+    try:
+        ch = load_chapter(a.data, a.chapter, a.table, need_bible=False)
+        raw = (folder / "bible.draft.json").read_bytes()
+        draft = json.loads(raw)
+        places_doc = _read(folder / "bible.places.json")
+        lore = speaker_bible.load_lore(a.lore) if a.lore is not None else None
+    except (ChapterError, ValueError, OSError) as e:
+        print(f"{a.chapter}: skipped: {e}", file=sys.stderr)
+        return 1
+    sha = hashlib.sha256(raw).hexdigest()
+    if not isinstance(places_doc, dict) or places_doc.get("draft_sha256") != sha:
+        print(f"{a.chapter}: skipped: bible.places.json is for another draft", file=sys.stderr)
+        return 1
+    places = places_doc.get("places") or {}
+    if not isinstance(places, dict) or not isinstance(draft, dict):
+        print(
+            f"{a.chapter}: skipped: bible.places.json or the draft is not the expected shape",
+            file=sys.stderr,
+        )
+        return 1
+    if not places:
+        print(f"{a.chapter}: no placed speakers; nothing to do")
+        return 0
+    try:
+        video = frames_mod.source_video(a.data, a.chapter)
+        grabber = frames_mod.Frames(video, exe=frames_mod.ffmpeg())
+    except frames_mod.FramesError as e:
+        print(f"{a.chapter}: skipped: {e}", file=sys.stderr)
+        return 1
+    client = _client(a.ollama_url)
+    try:
+        digest = llm.served_digest(client, a.model)
+    except JobFailed as e:
+        print(f"{a.chapter}: model failed ({e.reason}: {e.detail})", file=sys.stderr)
+        return 1
+    if not _sees_images(client, a, config.GEOMETRY_BIBLE_VERSION):
+        return 1
+    answers: dict = {}
+    try:
+        entities, skipped = speaker_bible.describe_placed(
+            ch, a.data, draft, places, _asker(client, a.model, config.GEOMETRY_BIBLE_VERSION),
+            load_config(a.data), grabber, lore=lore, answers=answers,
+        )  # fmt: skip
+    except bible.BibleError as e:
+        print(
+            f"{a.chapter}: placed failed: {sorted({p['code'] for p in e.problems})}",
+            file=sys.stderr,
+        )
+        return 1
+    except JobFailed as e:
+        print(f"{a.chapter}: model failed ({e.reason}: {e.detail})", file=sys.stderr)
+        return 1
+    _write(folder / "bible.placed.json", {
+        "schema": "bible-placed-v1", "chapter": a.chapter, "draft_sha256": sha, "model": a.model,
+        "model_digest": digest, "prompt_version": config.GEOMETRY_BIBLE_VERSION, "entities": entities,
+    })  # fmt: skip
+    fresh = {"schema": "bible-answers-v1", "chapter": a.chapter, "model": a.model, "answers": {}}
+    try:  # the draft run's answers file keeps its other speakers; these gain `via: placed`
+        old = _read(folder / "bible.answers.json")
+    except (OSError, ValueError):
+        old = fresh
+    if not isinstance(old, dict) or not isinstance(old.get("answers", {}), dict):
+        old = fresh  # final review M11: a damaged file is replaced, never a traceback after bible.placed.json
+    old.setdefault("answers", {}).update(answers)
+    _write(folder / "bible.answers.json", old)
+    for s in skipped:
+        print(
+            f"{s['entity']}: skipped, {s['reason']} {s.get('codes', '')}".rstrip(), file=sys.stderr
+        )
+    print(
+        f"{a.chapter}: {len(entities)} placed descriptions in bible.placed.json; apply them in fleet-review"
+    )
+    return 3 if skipped else 0
+
+
+def _keep_old_draft(path: Path) -> None:
+    """--replace: rename the draft about to be replaced to bible.draft.<first 12 hex of its sha256>.json, so its
+    review rows (keyed by that hash) still have their draft. A copy already kept under that name stays as it is."""
+    import hashlib
+
+    if not path.exists():
+        return
+    kept = path.with_name(f"bible.draft.{hashlib.sha256(path.read_bytes()).hexdigest()[:12]}.json")
+    if kept.exists():
+        path.unlink()
+    else:
+        os.replace(path, kept)
+
+
+def _bible(a) -> int:
+    from .bundle import ChapterError, load_chapter
+    from .config import load_config
+
+    if a.placed:
+        return _bible_placed(a)
+    draft_path = a.data / a.chapter / "bible.draft.json"
+    if (
+        draft_path.exists() and not a.replace
+    ):  # final review I3: checked before any work or model call
+        print(
+            f"{a.chapter}: refused: bible.draft.json is already there. A new draft would leave behind every "
+            "edit, merge, split, shot add and click made on it in fleet-review (and unconfirm the bible). "
+            "To describe placed speakers, use --placed; to make a new draft anyway, add --replace (the old "
+            "draft is kept beside it, named by its hash).",
+            file=sys.stderr,
+        )
+        return 2
+    try:
+        ch = load_chapter(a.data, a.chapter, a.table, need_bible=False)
+    except ChapterError as e:
+        print(f"{a.chapter}: skipped: {e}", file=sys.stderr)
+        return 1
+    try:  # game-derived inputs are read here, before any model call
+        lore = speaker_bible.load_lore(a.lore) if a.lore is not None else None
+        evts = evt.load_scenes(ch.scenes, a.evt_dir) if a.evt_dir is not None else None
+    except (ValueError, OSError) as e:  # EvtError is a ValueError
+        print(f"{a.chapter}: skipped: {e}", file=sys.stderr)
+        return 1
+    version = config.BIBLE_VERSION if a.frames else config.TEXT_BIBLE_VERSION
+    video = None
+    if a.frames:  # the video is checked here, before any model call (ADR 0074)
+        try:
+            video = frames_mod.source_video(a.data, a.chapter)
+        except frames_mod.FramesError as e:
+            print(f"{a.chapter}: skipped: {e}", file=sys.stderr)
+            return 1
+    client = _client(a.ollama_url)
+    try:
+        digest = llm.served_digest(client, a.model)
+    except JobFailed as e:
+        print(f"{a.chapter}: model failed ({e.reason}: {e.detail})", file=sys.stderr)
+        return 1
+    if a.frames and not _sees_images(client, a, version):
+        return 1
+    if a.frames and not a.pick and a.evt_dir is None:
+        print(
+            "no --evt-dir: code cannot locate any speaker, so every speaker will need placing (ADR 0080); "
+            "--pick restores the sf5 pick",
+            file=sys.stderr,
+        )
+    grabber = None
+    if video is not None:
+        try:
+            grabber = frames_mod.Frames(video, exe=frames_mod.ffmpeg())
+        except frames_mod.FramesError as e:
+            print(f"{a.chapter}: skipped: {e}", file=sys.stderr)
+            return 1
+
+    ask = _asker(client, a.model, version)
+    answers: dict = {}
+    try:
+        doc = speaker_bible.run(
+            ch,
+            a.data,
+            ask,
+            a.model,
+            digest,
+            load_config(a.data),
+            evts=evts,
+            lore=lore,
+            answers=answers,
+            frames=grabber,
+            version=version,
+            pick=a.pick,
+        )
+    except bible.BibleError as e:
+        codes = sorted({p["code"] for p in e.problems})
+        print(f"{a.chapter}: bible failed: {codes}", file=sys.stderr)
+        for p in e.problems[:20]:  # messages hold ids, lengths and caps, never entity text
+            print(f"  {p['path']} {p['code']}: {p['message']}", file=sys.stderr)
+        if "no-answer" in codes:
+            print(f"{a.chapter}: no speaker answered; nothing written", file=sys.stderr)
+        return 1
+    except JobFailed as e:  # a non-retryable failure stops the run
+        print(f"{a.chapter}: model failed ({e.reason}: {e.detail})", file=sys.stderr)
+        return 1
+    _keep_old_draft(draft_path)
+    _write(draft_path, doc)
+    # each speaker's final model answer and its attempts' problem codes: game-derived text, beside the draft (ADR 0072)
+    _write(
+        a.data / a.chapter / "bible.answers.json",
+        {
+            "schema": "bible-answers-v1",
+            "chapter": a.chapter,
+            "model": a.model,
+            "prompt_version": version,
+            "answers": answers,
+        },
+    )
+    for s in doc["skipped"]:
+        extra = f" (about {s['tokens']} tokens, room for {s['budget']})" if "tokens" in s else ""
+        extra += f" (shots {s['shots'][0]}-{s['shots'][1]})" if "shots" in s else ""
+        extra += f" {s['codes']}" if "codes" in s else ""
+        extra += (
+            f", first answer {s['first_codes']}"
+            if s.get("first_codes", s.get("codes")) != s.get("codes")
+            else ""
+        )
+        print(f"{s['scene']} {s.get('entity', '')}: skipped, {s['reason']}{extra}", file=sys.stderr)
+        for p in s.get("problems", [])[:5]:  # ids, lengths and caps only, never entity text
+            print(f"  {p['path']} {p['code']}: {p['message']}", file=sys.stderr)
+    cards = sum(1 for e in doc["entities"] if e.get("needs_place"))
+    count = f" ({cards} need placing)" if cards else ""
+    print(
+        f"{a.chapter}: {len(doc['entities'])} entities in bible.draft.json{count}; confirm them in fleet-review"
+    )
+    return 3 if doc["skipped"] else 0
+
+
+def entry() -> None:
+    raise SystemExit(main())

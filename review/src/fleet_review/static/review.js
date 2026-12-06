@@ -114,6 +114,15 @@ function borders() {
       video.currentTime = Math.min(to - from, Math.max(0, t));
     }
   }, true);
+  // F and A mean nothing here but are the listening room's keys: say where they work (same typing rule as listen.js).
+  const hint = document.getElementById("listen-hint");
+  const typing = t => t instanceof HTMLTextAreaElement || t instanceof HTMLSelectElement
+    || (t instanceof HTMLInputElement && !["range", "checkbox", "radio"].includes(t.type));
+  document.addEventListener("keydown", e => {
+    if (e.ctrlKey || e.altKey || e.metaKey || e.repeat || typing(e.target)) return;
+    const k = e.key.toLowerCase();
+    if (hint && (k === "f" || k === "a")) hint.hidden = false;
+  });
   const status = document.getElementById("status");
   const send = action => post(`/api/scene/${sec.dataset.scene}/borders`,
                               {action, start: +sliders.start.value, end: +sliders.end.value})

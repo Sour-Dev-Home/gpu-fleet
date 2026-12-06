@@ -1,0 +1,490 @@
+import json
+
+import pytest
+from fleet_review import pass2review as pr
+
+
+def pairs(both_ess, model_only, conf_only, both_det):
+    return (
+        [("essential", "essential")] * both_ess
+        + [("essential", "detail")] * model_only
+        + [("detail", "essential")] * conf_only
+        + [("detail", "detail")] * both_det
+    )
+
+
+def test_agreement_on_a_fixed_set():
+    a = pr.agreement(pairs(18, 2, 0, 40))  # (model, confirmed)
+    assert (
+        a.n == 60 and a.recall == 1.0 and a.kappa == pytest.approx(0.9231, abs=1e-4) and a.trusted
+    )
+
+
+def test_one_missed_essential_in_eighteen_fails_the_recall_bar():
+    a = pr.agreement(pairs(17, 2, 1, 40))
+    assert a.recall == pytest.approx(17 / 18) and not a.trusted
+
+
+def test_fifty_nine_entries_are_never_trusted():
+    assert not pr.agreement(pairs(18, 0, 0, 41)).trusted
+
+
+def test_everything_essential_fails_on_kappa():
+    a = pr.agreement(pairs(18, 42, 0, 0))
+    assert a.recall == 1.0 and a.kappa == pytest.approx(0.0) and not a.trusted
+
+
+def test_no_confirmed_essential_gives_no_recall_and_no_trust():
+    a = pr.agreement(pairs(0, 0, 0, 60))
+    assert a.recall is None and a.kappa is None and not a.trusted
+
+
+DOC = {
+    "schema": "pass2-v2",
+    "scene": "ch1-s002",
+    "kind": "evt",
+    "key": "k",
+    "model": "m:1",
+    "model_digest": "d",
+    "prompt_version": "pass2-v2",
+    "names_sha256": "n",
+    "bible_sha256": "b",
+    "flags": [{"flag": "silent-unsure", "reasons": ["silent:1 ..."]}],
+    "checks": {"guarded": [], "shown": {}, "script": [], "literals": [], "marks": []},
+    "entries": [
+        {
+            "id": "orientation",
+            "seq": 1,
+            "type": "orientation",
+            "importance": "essential",
+            "shots": [1],
+            "brief": "Morning.",
+            "full": "Morning in a square.",
+        },
+        {
+            "id": "box:demo_002:3",
+            "seq": 2,
+            "type": "box",
+            "event": "demo_002",
+            "order": 3,
+            "shots": [2],
+            "importance": "detail",
+            "brief": "A satchel.",
+            "full": "A satchel on the cobbles.",
+        },
+    ],
+}
+
+
+@pytest.fixture
+def scene(data):
+    d = data / "ch1-s002"
+    d.mkdir(exist_ok=True)
+    (d / "pass2.json").write_text(json.dumps(DOC), encoding="utf-8")
+    (data / "review").mkdir(exist_ok=True)
+    (data / "review" / pr.REFERENCE).write_text('{"scenes": ["ch1-s002"]}', encoding="utf-8")
+    return d
+
+
+def test_queue_reasons_for_an_unreviewed_reference_scene(scene, data, store):
+    from fleet_review.sources import load_scenes
+
+    reasons = {i.reason for i in pr.queue_items(data, load_scenes(data), store)}
+    assert {"importance unconfirmed", "pass 2 not reviewed", "pass 2 silent-unsure"} <= reasons
+
+
+def test_confirming_importance_records_both_values_and_clears_the_reason(
+    scene, data, store, client
+):
+    r = client.post(
+        "/api/scene/ch1-s002/pass2v2",
+        json={"action": "importance", "entries": {"box:demo_002:3": "essential"}},
+    )
+    assert r.status_code == 200
+    c = store.effective("ch1-s002", pr.IMPORTANCE_T)
+    assert c.kind == "set" and c.value == {
+        "model": "m:1",
+        "prompt_version": "pass2-v2",
+        "entries": {"box:demo_002:3": {"model": "detail", "confirmed": "essential"}},
+    }
+    from fleet_review.sources import load_scenes
+
+    assert "importance unconfirmed" not in {
+        i.reason for i in pr.queue_items(data, load_scenes(data), store)
+    }
+
+
+def test_importance_must_cover_every_box_and_silent_entry_and_nothing_else(scene, client):
+    r = client.post(
+        "/api/scene/ch1-s002/pass2v2",
+        json={"action": "importance", "entries": {"orientation": "essential"}},
+    )
+    assert r.status_code == 400
+
+
+def test_a_confirmation_on_an_old_pass2_is_not_shown(scene, data, store, client):
+    client.post(
+        "/api/scene/ch1-s002/pass2v2",
+        json={"action": "importance", "entries": {"box:demo_002:3": "detail"}},
+    )
+    (scene / "pass2.json").write_text(
+        json.dumps({**DOC, "key": "k2"}), encoding="utf-8"
+    )  # pass 2 ran again
+    from fleet_review.sources import load_scenes
+
+    reasons = {i.reason for i in pr.queue_items(data, load_scenes(data), store)}
+    assert (
+        "importance unconfirmed" in reasons
+        and "stale: pass 2 ran again since your review" in reasons
+    )
+
+
+def test_edited_texts_are_checked_with_pass2s_own_checks(scene, client):
+    entries = [
+        {
+            "id": "orientation",
+            "brief": "Morning at box:demo_002:3.",
+            "full": "Morning in a square.",
+        },
+        {
+            "id": "box:demo_002:3",
+            "brief": "A satchel.",
+            "full": "A satchel on the cobbles.",
+            "importance": "detail",
+        },
+    ]
+    r = client.post("/api/scene/ch1-s002/pass2v2", json={"action": "texts", "entries": entries})
+    assert r.status_code == 400 and "scaffolding" in r.text
+
+
+def test_the_page_lists_entries_by_seq_with_type_caps_and_toggles(scene, client):
+    page = client.get("/scene/ch1-s002/pass2").text
+    assert page.index("orientation") < page.index("box:demo_002:3")
+    assert "name='imp-box:demo_002:3'" in page and "name='imp-orientation'" not in page
+    assert "120" in page  # the box brief cap is shown
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"action": "importance", "entries": "x"},
+        {"action": "importance", "entries": ["a"]},
+        {"action": "importance", "entries": {"box:demo_002:3": ["essential"]}},
+        {"action": "verdicts", "entries": "x"},
+        {"action": "verdicts", "entries": {"orientation": ["correct"]}},
+        {"action": "texts", "entries": "x"},
+        {"action": "texts", "entries": [1, 2]},
+        {"action": "texts"},
+        {"action": ["texts"]},
+    ],
+)
+def test_malformed_bodies_are_400_never_500(scene, client, body):
+    assert client.post("/api/scene/ch1-s002/pass2v2", json=body).status_code == 400
+
+
+def test_verdicts_merge_and_the_queue_page_shows_the_agreement_table(scene, store, client):
+    r = client.post(
+        "/api/scene/ch1-s002/pass2v2",
+        json={"action": "verdicts", "entries": {"orientation": "correct"}},
+    )
+    assert r.status_code == 200
+    client.post(
+        "/api/scene/ch1-s002/pass2v2",
+        json={"action": "verdicts", "entries": {"box:demo_002:3": "wrong"}},
+    )
+    assert store.effective("ch1-s002", pr.VERDICT_T).value["entries"] == {
+        "orientation": "correct",
+        "box:demo_002:3": "wrong",
+    }
+    client.post(
+        "/api/scene/ch1-s002/pass2v2",
+        json={"action": "importance", "entries": {"box:demo_002:3": "essential"}},
+    )
+    home = client.get("/").text
+    assert "Importance agreement" in home and "m:1" in home
+
+
+# --- the bar exactly, the grouping, trust in the queue, and unreadable files ---
+
+
+def test_recall_exactly_at_the_bar_is_trusted_and_one_notch_below_is_not():
+    # 19 of 20 confirmed essentials marked essential = 0.95; n = 19 + 0 + 1 + 40 = 60
+    at = pr.agreement(pairs(19, 0, 1, 40))
+    assert at.n == 60 and at.recall == 0.95 and at.trusted
+    # 18 of 19 = 0.947; n = 18 + 0 + 1 + 41 = 60
+    below = pr.agreement(pairs(18, 0, 1, 41))
+    assert below.n == 60 and below.recall < 0.95 and not below.trusted
+
+
+def test_kappa_exactly_at_the_bar_is_trusted_and_one_notch_below_is_not():
+    # a=30 b=12 c=0 d=18: 2ad / ((a+b)(b+d) + a*d) = 1080 / 1800 = 0.6 exactly
+    at = pr.agreement(pairs(30, 12, 0, 18))
+    assert at.n == 60 and at.recall == 1.0 and at.kappa == 0.6 and at.trusted
+    # a=30 b=13 c=0 d=17: 1020 / (43 * 30 + 510) < 0.6
+    below = pr.agreement(pairs(30, 13, 0, 17))
+    assert below.kappa < 0.6 and not below.trusted
+
+
+def row(model, prompt, entries):
+    return {
+        "model": model,
+        "prompt_version": prompt,
+        "entries": {i: {"model": m, "confirmed": c} for i, (m, c) in entries.items()},
+    }
+
+
+def put(store, scene, value):
+    return store.add(scene, pr.IMPORTANCE_T, "set", value, based_on="x")
+
+
+def test_agreement_groups_by_model_and_prompt_and_keeps_only_live_latest_rows(store):
+    put(store, "ch1-s001", row("m:1", "p1", {"x1": ("essential", "essential")}))
+    put(  # a later confirmation on the same scene supersedes the earlier one
+        store,
+        "ch1-s001",
+        row("m:1", "p1", {"x1": ("detail", "essential"), "x2": ("detail", "detail")}),
+    )
+    put(store, "ch1-s002", row("m:1", "p1", {"y1": ("essential", "essential")}))
+    put(store, "ch1-s002", row("m:2", "p1", {"y1": ("detail", "detail")}))
+    put(store, "ch1-s002", row("m:1", "p2", {"y1": ("essential", "detail")}))
+    undone = put(store, "ch1-s002", row("m:1", "p2", {"y1": ("essential", "essential")}))
+    store.revert(undone.id)  # the revert leaves the earlier live row counting
+    put(store, "ch1-s003", row("m:1", "p1", {"z1": ("essential", "essential")}))  # not a reference
+    got = pr.agreement_by_model(store, {"ch1-s001", "ch1-s002"})
+    assert {k: v.n for k, v in got.items()} == {
+        ("m:1", "p1"): 3,
+        ("m:2", "p1"): 1,
+        ("m:1", "p2"): 1,
+    }
+    assert got[("m:1", "p1")].recall == 0.5
+
+
+def test_agreement_skips_malformed_rows_instead_of_raising(store):
+    put(store, "ch1-s001", row("m:1", "p1", {"x1": ("essential", "essential")}))
+    for bad in (
+        "garbage",
+        {"model": "m:1", "prompt_version": "p1"},
+        {"model": "m:1", "prompt_version": "p1", "entries": "x"},
+        {"model": "m:1", "prompt_version": "p1", "entries": {"x": "notadict"}},
+        {"model": "m:1", "prompt_version": "p1", "entries": {"x": {"model": "detail"}}},
+    ):
+        put(store, "ch1-s001", bad)
+    got = pr.agreement_by_model(store, {"ch1-s001"})
+    assert {k: v.n for k, v in got.items()} == {("m:1", "p1"): 1}
+
+
+def seed_trust(store, n_pairs):
+    ents = {f"e{i}": ("essential", "essential") for i in range(18)}
+    ents |= {f"d{i}": ("detail", "detail") for i in range(n_pairs - 18)}
+    put(store, "ch1-s001", row("m:1", "pass2-v2", ents))
+
+
+def reasons_of(scene_dir, data, store, which):
+    from fleet_review.sources import load_scenes
+
+    return {i.reason for i in pr.queue_items(data, load_scenes(data), store) if i.scene == which}
+
+
+def test_a_trusted_model_needs_no_importance_confirmation_outside_the_reference_scenes(
+    scene, data, store
+):
+    (data / "review" / pr.REFERENCE).write_text('{"scenes": ["ch1-s001"]}', encoding="utf-8")
+    seed_trust(store, 60)
+    assert "importance unconfirmed" not in reasons_of(scene, data, store, "ch1-s002")
+    (data / "review" / pr.REFERENCE).write_text(
+        '{"scenes": ["ch1-s001", "ch1-s002"]}', encoding="utf-8"
+    )  # a reference scene is always confirmed by hand
+    assert "importance unconfirmed" in reasons_of(scene, data, store, "ch1-s002")
+
+
+def test_an_untrusted_model_still_needs_importance_confirmation(scene, data, store):
+    (data / "review" / pr.REFERENCE).write_text('{"scenes": ["ch1-s001"]}', encoding="utf-8")
+    seed_trust(store, 59)
+    assert "importance unconfirmed" in reasons_of(scene, data, store, "ch1-s002")
+
+
+def test_a_corrupt_pass2_json_is_a_queue_reason_not_a_500(scene, data, store, client):
+    (scene / "pass2.json").write_text("{not json", encoding="utf-8")
+    with pytest.raises(pr.Unreadable):
+        pr.load_v2(scene)
+    assert "pass2.json unreadable" in reasons_of(scene, data, store, "ch1-s002")
+    assert client.get("/").status_code == 200
+    assert client.get("/scene/ch1-s002/pass2").status_code == 422
+    r = client.post("/api/scene/ch1-s002/pass2v2", json={"action": "importance", "entries": {}})
+    assert r.status_code == 422
+
+
+def test_a_corrupt_reference_list_is_a_queue_reason_not_a_500(scene, data, store, client):
+    (data / "review" / pr.REFERENCE).write_text("{not json", encoding="utf-8")
+    with pytest.raises(pr.Unreadable):
+        pr.reference_scenes(data)
+    from fleet_review.sources import load_scenes
+
+    got = {i.reason for i in pr.queue_items(data, load_scenes(data), store)}
+    assert f"{pr.REFERENCE} unreadable" in got
+    assert client.get("/").status_code == 200
+
+
+def test_importance_value_refuses_a_model_entry_without_importance():
+    doc = json.loads(json.dumps(DOC))
+    del doc["entries"][1]["importance"]
+    with pytest.raises(ValueError, match="importance"):
+        pr.importance_value(doc, {"box:demo_002:3": "detail"})
+
+
+def docs_with(n_scenes, per_scene, sha="a"):
+    return [
+        (f"s{i}", {"entries": [{"id": f"box:e{i}:{j}"} for j in range(per_scene)]}, f"{sha}{i}")
+        for i in range(n_scenes)
+    ]
+
+
+@pytest.mark.parametrize("n_scenes, per_scene, expected", [(10, 30, 30), (10, 10, 20), (3, 5, 15)])
+def test_the_sample_is_ten_percent_at_least_twenty_and_never_more_than_all(
+    n_scenes, per_scene, expected
+):
+    assert len(pr.chapter_sample("ch1", docs_with(n_scenes, per_scene), set())) == expected
+
+
+def test_the_sample_is_stable_until_pass2_reruns():
+    a = pr.chapter_sample("ch1", docs_with(10, 30), set())
+    assert a == pr.chapter_sample("ch1", docs_with(10, 30), set())
+    assert a != pr.chapter_sample("ch1", docs_with(10, 30, sha="b"), set())
+
+
+def test_reference_scenes_are_sampled_whole():
+    got = pr.chapter_sample("ch1", docs_with(3, 5), {"s0"})
+    assert {("s0", f"box:e0:{j}") for j in range(5)} <= got
+
+
+def test_a_wrong_verdict_sends_the_chapter_to_full_review(scene, data, store, client):
+    from fleet_review.sources import load_scenes
+
+    client.post(
+        "/api/scene/ch1-s002/pass2v2",
+        json={"action": "verdicts", "entries": {"orientation": "wrong"}},
+    )
+    reasons = [i for i in pr.verdict_items(data, load_scenes(data), store) if i.scene == "ch1-s002"]
+    assert [(i.rank, i.reason) for i in reasons] == [
+        (2, "full review: a sampled entry in this chapter was wrong")
+    ]
+
+
+def test_missing_verdicts_on_sampled_entries_are_queued(scene, data, store):
+    from fleet_review.sources import load_scenes
+
+    (i,) = [x for x in pr.verdict_items(data, load_scenes(data), store) if x.scene == "ch1-s002"]
+    assert (i.rank, i.reason) == (4, "accuracy: 2 sampled entries need a verdict")
+
+
+def test_a_corrupt_pass2_or_reference_file_never_breaks_sampling(scene, data, store, client):
+    from fleet_review.sources import load_scenes
+
+    (data / "review" / pr.REFERENCE).write_text("{not json", encoding="utf-8")
+    assert pr.verdict_items(data, load_scenes(data), store) is not None
+    (scene / "pass2.json").write_text("{not json", encoding="utf-8")
+    assert pr.verdict_items(data, load_scenes(data), store) == []
+    assert client.get("/").status_code == 200
+
+
+def test_the_page_badges_sampled_entries(scene, client):
+    assert client.get("/scene/ch1-s002/pass2").text.count("class=badge>sampled") == 2
+
+
+@pytest.mark.parametrize(
+    "n, k", [(0, 0), (1, 1), (19, 19), (20, 20), (199, 20), (200, 20), (201, 21)]
+)
+def test_the_sample_size_at_its_boundaries(n, k):
+    assert len(pr.chapter_sample("ch1", docs_with(1, n), set())) == k
+
+
+def put_doc(data, scn, n, tag="a"):
+    d = data / scn
+    d.mkdir(exist_ok=True)
+    doc = {**DOC, "scene": scn, "tag": tag}
+    doc["entries"] = [{**DOC["entries"][1], "id": f"e{j}", "seq": j} for j in range(n)]
+    (d / "pass2.json").write_text(json.dumps(doc), encoding="utf-8")
+    return pr.load_v2(d)[1]
+
+
+def put_verdicts(store, data, scn, entries):
+    _, sha = pr.load_v2(data / scn)
+    store.add(scn, pr.VERDICT_T, "set", {"model": "m:1", "prompt_version": "pass2-v2",
+              "entries": entries}, based_on=sha)  # fmt: skip
+
+
+def chapter_items(data, store):
+    from fleet_review.sources import load_scenes
+
+    return pr.verdict_items(data, load_scenes(data), store)
+
+
+def picks(data, scn):
+    from fleet_review.sources import load_scenes
+
+    return pr.sampled(data, load_scenes(data), scn)
+
+
+def full_review(items):
+    return {i.scene for i in items if i.rank == 2}
+
+
+@pytest.fixture
+def two_scenes(scene, data, store):
+    put_doc(data, "ch1-s001", 30)
+    put_doc(data, "ch1-s003", 30)
+    return data
+
+
+def test_a_wrong_verdict_outside_the_sample_still_sends_the_chapter_to_full_review(
+    two_scenes, data, store
+):
+    outside = next(f"e{j}" for j in range(30) if f"e{j}" not in picks(data, "ch1-s001"))
+    put_verdicts(store, data, "ch1-s001", {outside: "wrong"})
+    assert {"ch1-s001", "ch1-s003"} <= full_review(chapter_items(data, store))
+
+
+def test_rerunning_another_scene_keeps_a_wrong_verdict_on_an_unchanged_scene(
+    two_scenes, data, store
+):
+    put_verdicts(store, data, "ch1-s001", {"e0": "wrong"})
+    put_doc(data, "ch1-s003", 30, tag="b")  # pass 2 ran again on s003 only
+    assert "ch1-s001" in full_review(chapter_items(data, store))
+
+
+def test_rerunning_the_scene_itself_makes_its_wrong_verdict_stale(two_scenes, data, store):
+    put_verdicts(store, data, "ch1-s001", {"e0": "wrong"})
+    put_doc(data, "ch1-s001", 30, tag="b")
+    assert full_review(chapter_items(data, store)) == set()
+
+
+def test_rerunning_one_scene_only_moves_another_scenes_picks_through_the_cutoff(
+    two_scenes, data, store
+):
+    put_doc(data, "ch1-s001", 50)
+    put_doc(data, "ch1-s003", 50)
+    before = picks(data, "ch1-s001"), picks(data, "ch1-s003")
+    put_doc(data, "ch1-s003", 50, tag="b")
+    after = picks(data, "ch1-s001"), picks(data, "ch1-s003")
+    assert sum(map(len, before)) == sum(map(len, after))  # k unchanged
+    gained, lost = after[0] - before[0], before[0] - after[0]
+    assert not (gained and lost)  # s001 only moves one way, with the shared cutoff
+    assert len(gained | lost) <= len(before[1] ^ after[1])
+
+
+def test_a_verdict_outside_correct_wrong_unsure_counts_as_missing(two_scenes, data, store):
+    put_doc(data, "ch1-s001", 3)
+    put_doc(data, "ch1-s003", 0)
+    put_verdicts(store, data, "ch1-s001", {"e0": "bogus", "e1": ["wrong"], "e2": "correct"})
+    (i,) = [x for x in chapter_items(data, store) if x.scene == "ch1-s001"]
+    assert (i.rank, i.reason) == (4, "accuracy: 2 sampled entries need a verdict")
+
+
+def test_unsure_verdicts_are_queued_but_do_not_trigger_full_review(two_scenes, data, store):
+    put_doc(data, "ch1-s001", 3)
+    put_doc(data, "ch1-s003", 0)
+    put_verdicts(store, data, "ch1-s001", {"e0": "unsure", "e1": "correct", "e2": "correct"})
+    items = [x for x in chapter_items(data, store) if x.scene == "ch1-s001"]
+    assert [(i.rank, i.reason) for i in items] == [
+        (4, "accuracy: 1 unsure verdicts need a decision")
+    ]

@@ -941,3 +941,419 @@ select {
   margin-top: var(--space-3);
   border-radius: var(--radius);
 }
+
+/* The listening room (ADR 0054) */
+.overlap {
+  margin: var(--space-2) 0;
+  background: var(--fleet-track);
+  border-radius: 4px;
+}
+.overlap-svg {
+  display: block;
+  width: 100%;
+  height: 4rem;
+}
+.overlap-svg rect.voice {
+  fill: var(--fleet-cut);
+}
+.overlap-svg rect.speech {
+  fill: var(--fleet-scene);
+}
+.overlap-svg rect.speech.warn,
+.overlap-svg rect.overrun {
+  fill: var(--conflict);
+}
+.overlap-svg rect.gap {
+  fill: none;
+  stroke: var(--fleet-event);
+  stroke-width: 1.5;
+  vector-effect: non-scaling-stroke;
+}
+.overlap-svg line.head {
+  stroke: var(--fleet-head);
+  stroke-width: 2;
+  vector-effect: non-scaling-stroke;
+}
+.legend .k-voice::before {
+  background: var(--fleet-cut);
+}
+.legend .k-speech::before {
+  background: var(--fleet-scene);
+}
+.legend .k-warn::before {
+  background: var(--conflict);
+}
+.legend .k-gap::before {
+  border: 1px solid var(--fleet-event);
+}
+.speech-log,
+.unplaced {
+  max-height: 12rem;
+  overflow: auto;
+  margin: 0 0 var(--space-3);
+  padding-left: var(--space-5);
+  font-size: var(--step--1);
+}
+.speech-log li[data-state="cut"],
+.speech-log li[data-state="unspoken"] {
+  color: var(--fleet-dim);
+}
+.side fieldset {
+  border: 0;
+  border-top: 1px solid var(--rule-soft);
+  margin: 0 0 var(--space-3);
+  padding: var(--space-3) 0 0;
+  min-width: 0;
+}
+.side select {
+  max-width: 100%;
+}
+.side fieldset label {
+  display: block;
+  margin-bottom: var(--space-2);
+}
+.switches .source {
+  display: block;
+  color: var(--muted);
+}
+.settings-text {
+  display: block;
+  white-space: pre-wrap;
+  margin-top: var(--space-2);
+}
+.entries {
+  margin-top: var(--space-6);
+}
+.entry-grid {
+  display: grid;
+  gap: var(--space-3);
+}
+.entry-row {
+  display: grid;
+  grid-template-columns: 11rem repeat(var(--cols, 1), minmax(0, 1fr));
+  gap: var(--space-4);
+  padding: var(--space-3);
+  border: 1px solid var(--rule-soft);
+  border-left: 4px solid transparent;
+  border-radius: var(--radius);
+}
+.entry-grid.cols-2 .entry-row {
+  --cols: 2;
+}
+.entry-row.head {
+  /* not the playhead: undo the global .head rule */
+  position: static;
+  width: auto;
+  margin-left: 0;
+  background: none;
+  box-shadow: none;
+  pointer-events: auto;
+  border: 0;
+  padding-block: 0;
+  font-weight: 600;
+}
+.entry-row.open {
+  border-left-color: var(--accent);
+  background: var(--raised);
+}
+.entry-row.moving {
+  border-left-color: var(--neighbour);
+}
+.entry-cell textarea {
+  width: 100%;
+}
+.field {
+  display: block;
+}
+.field-tools {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: var(--space-2);
+  font-size: var(--step--1);
+}
+.counter.over,
+.gapinfo.over {
+  color: var(--conflict);
+  font-weight: 600;
+}
+.moves {
+  color: var(--neighbour);
+  font-size: var(--step--1);
+}
+
+/* ---- links to the listening room ---- */
+.title-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3) var(--space-4);
+}
+.title-tools .note {
+  margin: 0;
+}
+.queue a.listen-link {
+  min-width: 0;
+}
+.scene-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-5);
+  list-style: none;
+  padding: 0;
+}
+.scene-list li {
+  display: flex;
+  gap: var(--space-3);
+}
+
+/* ---- story bible (task 13g): entity cards with every shot, speaker cards with line frames ---- */
+.bible h2 {
+  margin-top: var(--space-6);
+}
+.bible article.entity,
+.bible article.speaker-card {
+  border: 1px solid var(--rule-soft);
+  border-radius: var(--radius);
+  background: var(--raised);
+  padding: var(--space-4);
+  margin: 0 0 var(--space-4);
+}
+.bible article header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-3);
+  margin-bottom: var(--space-3);
+}
+.bible article header h3 {
+  margin: 0;
+}
+.bible .fields {
+  display: grid;
+  grid-template-columns: minmax(12rem, 1fr) minmax(16rem, 2fr) minmax(12rem, 1fr);
+  gap: var(--space-3);
+  align-items: start;
+}
+.bible .fields label {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  font-size: var(--step--1);
+  font-weight: 600;
+}
+.bible input.label {
+  font: var(--step--1) / 1.5 var(--font-text);
+  color: var(--ink);
+  background: var(--paper);
+  border: 1px solid var(--rule-soft);
+  border-radius: var(--radius);
+  padding: var(--space-2) var(--space-3);
+}
+.bible .compare {
+  display: grid;
+  grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+  gap: var(--space-4);
+  margin: var(--space-4) 0 var(--space-3);
+}
+.bible .compare aside {
+  border-left: 3px solid var(--accent);
+  padding-left: var(--space-3);
+}
+.bible .compare aside[hidden] {
+  display: none;
+}
+.bible .compare:has(aside[hidden]) {
+  grid-template-columns: 1fr;
+}
+.bible .scene-group {
+  margin-bottom: var(--space-3);
+}
+.bible .scene-group h4,
+.bible aside h4 {
+  display: flex;
+  gap: var(--space-4);
+  align-items: center;
+  margin: 0 0 var(--space-2);
+  font-size: var(--step--1);
+}
+.bible .scene-group:has(input.not-this:checked) .frames {
+  opacity: 0.45;
+  outline: 2px dashed var(--accent);
+  outline-offset: 2px;
+}
+/* speaker-first candidates: an even grid of tiles, frame on top, caption and add/remove beneath */
+.bible .cands .frames {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(15rem, 1fr));
+  gap: var(--space-3);
+  margin-bottom: var(--space-3);
+}
+.bible .cands figure.cand {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--space-1) var(--space-2);
+  margin: 0;
+  padding: var(--space-1);
+  border: 2px solid var(--rule-soft);
+  border-radius: 6px;
+}
+.bible .cands figure.cand.picked {
+  border-color: var(--accent);
+}
+.bible .cands figure.cand > .thumb {
+  grid-column: 1 / -1;
+}
+.bible .cands button.thumb {
+  width: 100%;
+  cursor: zoom-in;
+}
+.bible .cands button.thumb img,
+.bible .cands .thumb.none {
+  width: 100%;
+  height: auto;
+  aspect-ratio: 16 / 9;
+}
+.bible .cands figure.cand:not(.picked) img {
+  opacity: 0.45;
+}
+.bible .cands figure.cand:not(.picked):hover img {
+  opacity: 0.85;
+}
+/* place me (ADR 0080): click the speaker in a frame; the marker shows the click */
+.bible .cands .place-frame {
+  grid-column: 1 / -1;
+  position: relative;
+}
+.bible .cands img.place-target,
+.bible .cands figure.cand:not(.picked) img.place-target {
+  display: block;
+  width: 100%;
+  height: auto;
+  aspect-ratio: 16 / 9;
+  cursor: crosshair;
+  opacity: 1;
+}
+.bible .cands .place-marker {
+  position: absolute;
+  width: 1.5rem;
+  height: 1.5rem;
+  margin: -0.75rem 0 0 -0.75rem;
+  border: 3px solid var(--accent);
+  border-radius: 50%;
+  background: rgb(255 255 255 / 0.35);
+  pointer-events: none;
+}
+.bible .cands .place-note,
+.bible .place-offer {
+  margin: var(--space-1) 0;
+}
+/* an entity with no picked shots has an empty strip: let the speaker's lines take the row */
+.bible .compare:has(> .strip:empty) {
+  grid-template-columns: 1fr;
+}
+.bible .frames {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+.bible button.thumb {
+  padding: 0;
+  border: 1px solid var(--rule-soft);
+  border-radius: 4px;
+  overflow: hidden;
+  line-height: 0;
+  background: var(--fleet-stage);
+}
+.bible button.thumb img {
+  width: 160px;
+  height: 90px;
+  object-fit: cover;
+}
+.bible .thumb.none {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 160px;
+  height: 90px;
+  border: 1px dashed var(--rule-soft);
+  border-radius: 4px;
+  color: var(--muted);
+  font-size: var(--step--1);
+  text-align: center;
+}
+.bible figure {
+  margin: 0 0 var(--space-2);
+  display: flex;
+  gap: var(--space-3);
+  align-items: flex-start;
+}
+.bible .speaker-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(26rem, 1fr));
+  gap: var(--space-4);
+}
+.bible .speaker-card .frames {
+  flex-direction: column;
+}
+.bible figcaption {
+  font-size: var(--step--1);
+}
+.bible .box-name {
+  font-weight: 700;
+  color: var(--accent);
+}
+.bible .merge-choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin-top: var(--space-3);
+}
+.bible .merge-choices[hidden] {
+  display: none;
+}
+.bible .merge-choices > p {
+  flex-basis: 100%;
+  margin: 0;
+}
+.bible button.merge-choice {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  align-items: center;
+  font-weight: 400;
+}
+#lightbox {
+  max-width: min(96vw, 1100px);
+  border: 1px solid var(--rule);
+  border-radius: var(--radius);
+  background: var(--fleet-stage);
+  color: var(--fleet-ink);
+  padding: var(--space-4);
+}
+#lightbox::backdrop {
+  background: rgb(0 0 0 / 0.7);
+}
+#lightbox img,
+#lightbox video {
+  display: block;
+  max-width: 100%;
+  max-height: 75vh;
+}
+#lightbox [hidden] {
+  display: none;
+}
+#lightbox p.dim {
+  color: var(--fleet-dim);
+}
+#lightbox button {
+  color: var(--fleet-ink);
+  border-color: var(--fleet-ink);
+}
+@media (max-width: 60rem) {
+  .bible .fields,
+  .bible .compare {
+    grid-template-columns: 1fr;
+  }
+}

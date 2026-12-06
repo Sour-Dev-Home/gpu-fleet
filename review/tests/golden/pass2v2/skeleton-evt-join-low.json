@@ -1,0 +1,29 @@
+{
+  "config": {},
+  "cps": 15.0,
+  "kind": "evt",
+  "scene": {"start": 0.0, "end": 15.0},
+  "lines": [
+    {"event": "demo_002", "order": 3, "t": 2.0, "end": 4.0, "score": 0.5, "label": "a", "occurrence": 1},
+    {"event": "demo_002", "order": 4, "t": 9.0, "end": 11.0, "score": 0.9, "label": "b", "occurrence": 1}
+  ],
+  "unplaced": [],
+  "shots": [
+    {"shot": 1, "start": 0.0},
+    {"shot": 2, "start": 2.0},
+    {"shot": 3, "start": 4.0},
+    {"shot": 4, "start": 6.5},
+    {"shot": 5, "start": 9.0}
+  ],
+  "choices": [],
+  "boxes": null,
+  "expect": {
+    "entries": [
+      {"id": "orientation", "seq": 1, "type": "orientation", "importance": "essential", "shots": [1], "room": 2.0, "fits_chars": 22},
+      {"id": "box:demo_002:3", "seq": 2, "type": "box", "event": "demo_002", "order": 3, "label": "a", "occurrence": 1, "shots": [2, 3, 4]},
+      {"id": "box:demo_002:4", "seq": 3, "type": "box", "event": "demo_002", "order": 4, "label": "b", "occurrence": 1, "shots": [5]}
+    ],
+    "flags": ["join-low"],
+    "firstLineAt": null
+  }
+}

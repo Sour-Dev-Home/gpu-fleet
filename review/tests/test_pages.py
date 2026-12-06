@@ -4,6 +4,22 @@ from fleet_review.sources import load_scenes
 from fleet_review.state import QueueItem, scene_views
 
 
+@pytest.mark.parametrize("first", ["listen", "pages", "bible", "cli"])
+def test_every_module_imports_first_in_a_fresh_interpreter(first):
+    # an import cycle (pages -> bible -> listen -> ... -> pages) only shows when that module is imported first, as
+    # `fleet-review demo` does; the test session's own import order hid one (listen-check found it)
+    import subprocess
+    import sys
+
+    r = subprocess.run(
+        [sys.executable, "-c", f"import fleet_review.{first}"],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert r.returncode == 0, r.stderr[-400:]
+
+
 def test_queue_page_lists_items_with_reasons():
     html = queue_page([QueueItem("ch1-s003", "borders", 4, "low confidence: <odd>")], {})
     assert "href='/scene/ch1-s003#borders'" in html and "low confidence: &lt;odd&gt;" in html
@@ -29,7 +45,7 @@ def test_empty_queue_lists_every_scene_with_its_status_and_a_link(data, store):
     assert "All caught up" in html
     for name in views:
         assert f"href='/scene/{name}'" in html, name
-    assert "confirmed" in html and "not reviewed" in html and "described by hand" in html
+    assert "confirmed" in html and "not reviewed" in html
 
 
 def test_history_is_grouped_by_border_newest_first_in_each(store):
@@ -184,3 +200,151 @@ def test_chapter_js_sets_text_safely_and_shares_the_thresholds():
     good = re.search(r"^GOOD = ([\d.]+)", align.read_text(encoding="utf-8"), re.MULTILINE).group(1)
     assert re.search(r"^const GOOD = ([\d.]+);", js, re.MULTILINE).group(1) == good
     assert int(re.search(r"^const BAND = (\d+);", js, re.MULTILINE).group(1)) == BAND
+
+
+def _view(data, store, scene="ch1-s002"):
+    from fleet_review.sources import load_scenes
+    from fleet_review.state import scene_views
+
+    return scene_views(load_scenes(data), store)[scene]
+
+
+LISTEN_IDS = (
+    "listen", "notes", "video", "clock", "box", "strip-title", "strip-mode", "strip", "close-note",
+    "unplaced-title", "unplaced", "speech-log", "pace-recorded", "pace-wait", "pacing-note", "no-voices", "voice",
+    "rate", "rate-value", "rate-out", "save-rate", "switches", "t-slider", "t-out", "t-note", "t-new", "save-t",
+    "copy-settings", "run-pass2", "run-pass2-why", "settings-text", "entries-body", "said",
+)  # fmt: skip
+
+
+def test_listen_page_waits_at_boxes_by_default_and_notes_the_unverified_hold(data, store):
+    from fleet_review import pages
+
+    html = pages.listen_page(_view(data, store))
+    assert "id=pace-wait value=wait checked>" in html
+    assert "id=pace-recorded value=recorded checked>" not in html
+    assert "id=pace-recorded value=recorded>" in html
+    assert "#1413" in html and "PressWait" in html and "unverified" in html
+    assert pages.PRESSWAIT_NOTE in html
+
+
+def test_listen_page_carries_the_room(data, store):
+    from fleet_review import pages
+
+    html = pages.listen_page(_view(data, store))
+    assert "src='/media/ch1-s002/preview?from=10.000&to=30.000'" in html, (
+        "the clip is the scene, start to end"
+    )
+    for name in LISTEN_IDS:
+        assert f"id={name} " in html or f"id={name}>" in html, name
+    assert (
+        "data-scene='ch1-s002' data-kind='evt' data-start='10.000' data-clip-start='10.000' "
+        "data-end='30.000'" in html
+    )
+    assert "<div id=said class=sr-only aria-live=polite></div>" in html
+    assert "<button id=run-pass2 disabled aria-describedby=run-pass2-why>" in html
+    for text in (pages.RUN_PASS2_WHY, pages.CLOSE_NOTE, pages.NO_VOICES, pages.T_NOTE):
+        assert text in html
+    assert "in-engine scene" in html and "pass2join.js" in html
+
+
+def test_listen_page_cuts_the_clip_from_the_snapped_start(data, store):
+    # ADR 0056: the preview's t=0 is the start floored to the 0.5 s grid, as on the scene page.
+    from fleet_review import pages
+
+    sha = load_scenes(data)[1].sha256
+    store.add("ch1-s002", "border.start", "set", 10.3, based_on=sha)
+    html = pages.listen_page(_view(data, store))
+    assert "src='/media/ch1-s002/preview?from=10.000&to=30.000'" in html
+    assert "data-start='10.300' data-clip-start='10.000' data-end='30.000'" in html
+
+
+def test_listen_page_escapes_the_scene(data, store):
+    from dataclasses import replace
+
+    from fleet_review import pages
+
+    view = _view(data, store)
+    view = replace(view, borders=replace(view.borders, scene="a'b<c", event="e<1>"))
+    html = pages.listen_page(view)
+    assert "a'b<c" not in html and "a&#x27;b&lt;c" in html and "e&lt;1&gt;" in html
+
+
+def test_the_scene_page_and_the_chapter_panel_link_the_room(data, store):
+    from fleet_review import pages
+    from fleet_review.pages import asset
+
+    assert "href='/scene/ch1-s002/listen'" in pages.scene_page(_view(data, store), None, False)
+    assert "id=p-listen" in pages.chapter_page("ch1", False)
+    js = asset("chapter.js").decode("utf-8")
+    assert 'getElementById("p-listen").href = `/scene/${encodeURIComponent(l.scene)}/listen`' in js
+
+
+def test_scene_page_has_a_listen_button_by_the_title_and_a_hidden_hint(data, store):
+    from fleet_review import pages
+
+    html = pages.scene_page(_view(data, store), None, False)
+    btn = html.index("id=listen-btn")
+    assert "href='/scene/ch1-s002/listen'" in html[btn - 80 : btn + 120]
+    assert btn < html.index("class=workbench")  # up by the title, not in the side links
+    assert (
+        "id=listen-hint" in html
+        and "href='/scene/ch1-s002/listen'" in html.split("id=listen-hint")[1]
+    )
+    assert "F and A work in the listening room" in html
+
+
+def test_review_js_shows_the_hint_on_f_and_a_but_not_while_typing():
+    from fleet_review.pages import asset
+
+    js = asset("review.js").decode("utf-8")
+    assert "listen-hint" in js and '"f"' in js and '"a"' in js and "typing" in js
+
+
+def test_queue_and_table_rows_have_a_listen_link(data, store):
+    views = scene_views(load_scenes(data), store)
+    html = queue_page([QueueItem("ch1-s002", "borders", 4, "why")], views)
+    assert html.count("href='/scene/ch1-s002/listen'") == 2  # the queue row and the table row
+    assert "aria-label='Listen to ch1-s002'" in html
+
+
+def test_chapter_page_lists_every_scene_with_a_listen_link():
+    from fleet_review.pages import asset
+
+    assert "id=scene-list" in chapter_page("ch1", False)
+    js = asset("chapter.js").decode("utf-8")
+    assert "scene-list" in js and "/listen`" in js and "Listen to ${" in js
+
+
+def test_listen_page_links_back_to_review(data, store):
+    from fleet_review import pages
+
+    html = pages.listen_page(_view(data, store))
+    assert "id=back-review" in html and "&larr; Review" in html
+    assert html.index("id=back-review") < html.index("class=workbench")
+    assert "href='/scene/ch1-s002'" in html[html.index("id=back-review") - 40 :][:120]
+
+
+def test_listen_scripts_set_text_safely_and_are_served():
+    from fleet_review import pages
+
+    assert pages.LISTEN_SCRIPTS == (
+        "pass2join.js",
+        "listen-plan.js",
+        "listen.js",
+        "listen-strip.js",
+        "listen-panel.js",
+    )
+    for name in pages.LISTEN_SCRIPTS:
+        assert name in pages.assets(), name
+        js = pages.asset(name).decode("utf-8")
+        for sink in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write"):
+            assert sink not in js, (name, sink)
+
+
+def test_every_script_in_static_is_served():
+    # bible.js and pass2.js once shipped unlisted: their pages loaded with dead buttons and no error
+    from fleet_review import pages
+
+    on_disk = {f.name for f in pages._STATIC.iterdir() if f.name.endswith(".js")}
+    assert on_disk - set(pages.assets()) == set()

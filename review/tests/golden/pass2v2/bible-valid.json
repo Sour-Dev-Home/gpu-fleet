@@ -1,0 +1,11 @@
+{
+  "config": {},
+  "guarded": ["Bram", "Ilse"],
+  "script": ["Morning came late to the square."],
+  "literals": ["char-01", "place-01", "demo_002"],
+  "entities": [
+    {"id": "char-01", "kind": "character", "label": "the courier", "full": "A courier in a red scarf, a satchel at her hip.", "speaker": "Ilse", "first": {"scene": "ch1-s002", "shot": 2}, "appearances": [{"scene": "ch1-s002", "shots": [2]}]},
+    {"id": "place-01", "kind": "place", "label": "the square", "full": "A cobbled square under a clock tower.", "speaker": null, "first": {"scene": "ch1-s002", "shot": 1}, "appearances": [{"scene": "ch1-s002", "shots": [1]}]}
+  ],
+  "expect": []
+}

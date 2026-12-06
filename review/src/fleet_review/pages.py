@@ -7,6 +7,7 @@ from functools import cache
 from html import escape as esc
 from importlib import resources
 
+from . import pass2rules
 from .media import snap
 from .state import CardState, QueueItem, SceneView
 from .store import Correction
@@ -18,7 +19,9 @@ TYPES = {".js": "text/javascript", ".css": "text/css", ".woff2": "font/woff2"}
 @cache
 def assets() -> dict[str, str]:
     """The files /static/ may serve, by path, with their media types: nothing else is reachable."""
-    names = ["review.js", "chapter.js", "review.css"] + [
+    names = ["review.js", "chapter.js", "review.css", "pass2join.js", "listen-plan.js", "listen.js"]
+    names += ["listen-strip.js", "listen-panel.js", "bible-plan.js", "bible.js", "pass2.js"]
+    names += [
         "fonts/" + f.name for f in _STATIC.joinpath("fonts").iterdir() if f.name.endswith(".woff2")
     ]
     return {n: TYPES[n[n.rindex(".") :]] for n in names}
@@ -57,8 +60,6 @@ def _page(title: str, body: str, crumb: str = "", scripts: tuple[str, ...] = ())
 
 def status_of(v: SceneView) -> tuple[str, str]:
     """A scene's review status as (badge class, text)."""
-    if v.borders.kind == "movie":
-        return "muted", "described by hand"
     if v.conflict:
         return "conflict", "conflict"
     if v.stale:
@@ -68,14 +69,45 @@ def status_of(v: SceneView) -> tuple[str, str]:
     return "new", "not reviewed"
 
 
+def _listen_link(scene: str) -> str:
+    return (
+        f"<a class='listen-link' href='/scene/{esc(scene)}/listen' "
+        f"aria-label='Listen to {esc(scene)}'>Listen</a>"
+    )
+
+
+def _agreement_table(agreement: dict) -> str:
+    if not agreement:
+        return ""
+
+    def pct(x: float | None) -> str:
+        return "n/a" if x is None else f"{x:.2f}"
+
+    rows = "".join(
+        f"<tr><td>{esc(model)}</td><td>{esc(prompt)}</td><td class=num>{a.n}</td>"
+        f"<td class=num>{pct(a.recall)}</td><td class=num>{pct(a.kappa)}</td>"
+        f"<td>{'trusted' if a.trusted else 'not yet'}</td></tr>"
+        for (model, prompt), a in sorted(agreement.items())
+    )
+    return (
+        "<h2>Importance agreement</h2><table class=agreement><thead><tr><th>Model</th>"
+        "<th>Prompt version</th><th>Confirmed entries</th><th>Essential recall</th><th>Kappa</th>"
+        f"<th>Trusted</th></tr></thead><tbody>{rows}</tbody></table>"
+    )
+
+
 def queue_page(
-    items: list[QueueItem], views: dict[str, SceneView], chapters: Sequence[str] = ()
+    items: list[QueueItem],
+    views: dict[str, SceneView],
+    chapters: Sequence[str] = (),
+    agreement: dict | None = None,
 ) -> str:
     if items:
         rows = "".join(
-            f"<li><a href='/scene/{esc(i.scene)}#{esc(i.panel)}'><b>{esc(i.scene)}</b>"
+            f"<li><a href='{esc(i.url or f'/scene/{i.scene}#{i.panel}')}'><b>{esc(i.scene)}</b>"
             f"<span class=panel>{esc(i.panel)}</span></a>"
-            f"<span class='badge {BADGES.get(i.rank, 'new')}'>{esc(i.reason)}</span></li>"
+            f"<span class='badge {BADGES.get(i.rank, 'new')}'>{esc(i.reason)}</span>"
+            f"{'' if i.url else _listen_link(i.scene)}</li>"
             for i in items
         )
         head = (
@@ -93,7 +125,7 @@ def queue_page(
         f"<td class=dim>{esc(v.borders.event)}</td>"
         f"<td class=num>{v.start.value:.3f} &ndash; {v.end.value:.3f} s</td>"
         f"<td><span class='badge {status_of(v)[0]}'>{status_of(v)[1]}</span></td>"
-        f"<td><a class=dim href='/history/{esc(name)}'>history</a></td></tr>"
+        f"<td><a class=dim href='/history/{esc(name)}'>history</a> {_listen_link(name)}</td></tr>"
         for name, v in views.items()
     )
     table = (
@@ -109,7 +141,7 @@ def queue_page(
         if chapters
         else ""
     )
-    return _page("Review queue", head + links + table)
+    return _page("Review queue", head + links + _agreement_table(agreement or {}) + table)
 
 
 def window(view: SceneView, widen: bool) -> tuple[float, float]:
@@ -194,6 +226,10 @@ def scene_page(
         f"data-ticks='{esc(json.dumps(ticks))}'>"
         f"<h1>Borders <span class=dim>{esc(s.scene)}</span></h1>"
         f"<p class=sub>{esc(s.event)} &middot; {esc(s.kind)}</p>"
+        f"<p class=title-tools><a id=listen-btn class='btn primary' href='/scene/{esc(s.scene)}/listen'>"
+        "Listen</a>"
+        "<span id=listen-hint class=note role=status hidden>F and A work in the listening room: "
+        f"<a href='/scene/{esc(s.scene)}/listen'>open it</a></span></p>"
         f"<div class=workbench>{stage}{side}</div></section>"
     )
     return _page(
@@ -219,6 +255,8 @@ def chapter_page(chapter: str, has_table: bool) -> str:
         "<div id=alignment class=alignment tabindex=0 role=application "
         "aria-labelledby=alignment-title aria-describedby=alignment-keys></div>"
         "<div id=axis class=axis></div>"
+        "<h2 class=row-title id=scene-list-title>Scenes</h2>"
+        "<ul id=scene-list class=scene-list aria-labelledby=scene-list-title></ul>"
         "<p id=alignment-keys class=keys>Click a dot, or focus the plot: the arrow keys move "
         "between lines in time order and Enter opens one.</p>"
         "<span id=selection class=sr-only aria-live=polite></span>"
@@ -231,7 +269,8 @@ def chapter_page(chapter: str, has_table: bool) -> str:
         "<dd id=p-score class=num></dd><dt>Time</dt><dd id=p-time class=num></dd>"
         "<dt>Script</dt><dd id=p-script></dd><dt>Heard</dt><dd id=p-heard></dd></dl>"
         "<img id=p-frame alt=''>"
-        "<p class=links><a id=p-open href='#'>Open scene at this moment</a></p></aside>"
+        "<p class=links><a id=p-open href='#'>Open scene at this moment</a>"
+        "<a id=p-listen href='#'>Listen to this scene</a></p></aside>"
     )
     body = (
         f"<section id=chapter data-chapter='{esc(chapter)}' data-table='{int(has_table)}'>"
@@ -295,10 +334,12 @@ def history_page(scene: str, corrections: list[Correction]) -> str:
     offered only on the correction each target currently uses (the latest one not reverted, as
     Store.effective); a reverted row says which revert undid it."""
     reverted_by = {c.supersedes: c.id for c in corrections if c.kind == "revert"}
-    in_effect: dict[str, int] = {}
+    in_effect: dict[tuple, int] = {}
     for c in sorted(corrections, key=lambda c: c.id):
         if c.kind != "revert" and c.id not in reverted_by:
-            in_effect[c.target] = c.id
+            # a bible click is one correction per entity (ADR 0080): each entity's latest live click is in effect
+            who = c.value.get("id") if c.target == "place" and isinstance(c.value, dict) else None
+            in_effect[(c.target, who)] = c.id
     live = set(in_effect.values())
 
     def action(c: Correction) -> str:
@@ -347,4 +388,365 @@ def history_page(scene: str, corrections: list[Correction]) -> str:
         f"<a href='/scene/{esc(scene)}'>Back to the scene</a></p>"
         + (sections or "<p class=dim>No corrections yet.</p>"),
         crumb=esc(scene),
+    )
+
+
+CLOSE_NOTE = (
+    "Box close times are estimates: the recording does not mark them, so a box is taken to close when the next "
+    "line starts, the latest it can."
+)  # fmt: skip
+PRESSWAIT_NOTE = (
+    "Holding on A while a description plays (before or after the box) depends on the mod PressWait hook "
+    "(mod issue #1413), which is unverified."
+)  # fmt: skip
+NO_VOICES = (
+    "No speech voices are installed, so nothing is spoken; the log and the strip still show what the mod would "
+    "say. Add a voice in Windows Settings, Time and language, Speech."
+)  # fmt: skip
+RUN_PASS2_WHY = "Pass 2 is not built yet (ADR 0053); this runs it again once it is."
+T_NOTE = "Previews which entries would move to another line. Texts stay with their shots until pass 2 runs again."  # fmt: skip
+LISTEN_SCRIPTS: tuple[str, ...] = (
+    "pass2join.js",
+    "listen-plan.js",
+    "listen.js",
+    "listen-strip.js",
+    "listen-panel.js",
+)
+
+
+def listen_page(view: SceneView) -> str:
+    """The listening room's shell (ADR 0054); its scripts fill it from /api/scene/{scene}/listen.
+    The clip runs from the scene's start snapped down to the proxy's 0.5 s grid (ADR 0056, as the
+    scene page does) to its end, so the video's time is source seconds minus that clip start."""
+    s = view.borders
+    start, hi = view.start.value, view.end.value
+    lo = snap(start)
+    scene = esc(s.scene)
+    stage = (
+        "<div class=stage>"
+        f"<video id=video controls preload=auto src='/media/{scene}/preview?from={lo:.3f}&to={hi:.3f}'></video>"
+        "<div class=readout><span id=clock class=num>0.00 s</span><span id=box class=dim></span></div>"
+        "<h2 class=row-title id=strip-title>Overlap <span id=strip-mode class=dim></span></h2>"
+        "<div id=strip class=overlap role=img aria-labelledby=strip-title></div>"
+        "<div class=legend><span class=k-voice>voice</span><span class=k-speech>the mod's speech</span>"
+        "<span class=k-warn>cut off, or over a voice</span><span class=k-gap>movie gap</span></div>"
+        f"<p id=close-note class=keys>{esc(CLOSE_NOTE)}</p>"
+        "<h2 class=row-title id=unplaced-title>Unplaced lines</h2>"
+        "<ul id=unplaced class=unplaced aria-labelledby=unplaced-title></ul>"
+        "<h2 class=row-title id=log-title>Spoken</h2>"
+        "<ol id=speech-log class=speech-log aria-labelledby=log-title></ol>"
+        "</div>"
+    )  # fmt: skip
+    side = (
+        "<aside class=side>"
+        "<fieldset class=pacing><legend>Pacing</legend>"
+        "<label class=check><input type=radio name=pacing id=pace-recorded value=recorded> "
+        "As recorded</label>"
+        "<label class=check><input type=radio name=pacing id=pace-wait value=wait checked> Wait at boxes</label>"
+        "<p id=pacing-note class=dim hidden></p>"
+        f"<p id=presswait-note class=dim>{esc(PRESSWAIT_NOTE)}</p></fieldset>"
+        "<p class=keys><kbd>F</kbd> detail &middot; <kbd>A</kbd> or <kbd>Enter</kbd> next box &middot; "
+        "<kbd>Space</kbd> play or pause &middot; on a pad, R3 and A</p>"
+        f"<p id=no-voices class='note stale' hidden>{esc(NO_VOICES)}</p>"
+        "<fieldset class=voice><legend>Speech</legend>"
+        "<label>Voice <select id=voice></select></label>"
+        "<label>Rate <input type=range id=rate min=0.5 max=2 step=0.1 value=1>"
+        "<output id=rate-value for=rate>1.0</output></label>"
+        "<p id=rate-out class=dim></p><button id=save-rate disabled>Save speech rate</button></fieldset>"
+        "<fieldset id=switches class=switches><legend>The mod's open choices</legend></fieldset>"
+        "<fieldset class=t-slider><legend>T (snap forward)</legend>"
+        "<input type=range id=t-slider min=0 max=3 step=0.05 aria-describedby=t-note>"
+        "<output id=t-out for=t-slider></output>"
+        f"<p id=t-note class=dim>{esc(T_NOTE)}</p><p id=t-new class=moves></p>"
+        "<button id=save-t>Save T</button></fieldset>"
+        "<div class=actions><button id=copy-settings>Copy settings</button>"
+        "<button id=run-pass2 disabled aria-describedby=run-pass2-why>Run pass 2 again</button></div>"
+        f"<p id=run-pass2-why class=dim>{esc(RUN_PASS2_WHY)}</p>"
+        "<output id=settings-text class=settings-text></output>"
+        f"<p class=links><a href='/scene/{scene}'>Borders</a><a href='/history/{scene}'>History</a></p>"
+        "</aside>"
+    )  # fmt: skip
+    kind = "in-engine scene" if s.kind == "evt" else "movie"
+    body = (
+        f"<section id=listen data-scene='{scene}' data-kind='{esc(s.kind)}' "
+        f"data-start='{start:.3f}' data-clip-start='{lo:.3f}' data-end='{hi:.3f}'>"
+        f"<p><a id=back-review class=back href='/scene/{scene}'>&larr; Review</a></p>"
+        f"<h1>Listen <span class=dim>{scene}</span></h1>"
+        f"<p class=sub>{esc(s.event)} &middot; {kind}</p>"
+        "<div id=notes></div>"
+        f"<div class=workbench>{stage}{side}</div>"
+        "<section id=entries class=entries aria-labelledby=entries-title>"
+        "<h2 id=entries-title>Entries</h2><div id=entries-body></div></section>"
+        "<div id=said class=sr-only aria-live=polite></div></section>"
+    )  # fmt: skip
+    return _page(f"Listen {s.scene}", body, crumb=scene, scripts=LISTEN_SCRIPTS)
+
+
+FIXED_ANCHOR = {
+    "orientation": "before line 1",
+    "card": "before playback",
+    "recap": "on F after the movie",
+}
+
+
+def _anchor(e: dict) -> str:
+    if e["type"] in FIXED_ANCHOR:
+        return FIXED_ANCHOR[e["type"]]
+    if e["type"] in ("box", "choice"):
+        return f"line {e['event']}:{e['order']}"
+    if "offset" in e:  # an in-engine silent entry
+        base = f"line {e['after']}'s box close" if e["after"] else "the scene start"
+        return f"{e['offset']:.1f} s after {base}" + (
+            " (estimated: no box times)" if e.get("estimated") else ""
+        )
+    return f"at {e['at']:.1f} s, gap {e['gap']:.1f} s"
+
+
+def pass2_page(view, doc: dict, texts: dict | None, imp: dict | None, verdicts: dict | None,
+               shots: dict[int, float], cfg: dict, sampled: frozenset = frozenset()) -> str:  # fmt: skip
+    scene = view.borders.scene
+    t_by = {e["id"]: e for e in (texts or {}).get("entries", [])}
+    conf = {i: x["confirmed"] for i, x in (imp or {}).get("entries", {}).items()}
+    ver = (verdicts or {}).get("entries", {})
+    parts = []
+    for e in sorted(doc["entries"], key=lambda e: e["seq"]):
+        eid, t = e["id"], e["type"]
+        bcap, fcap = pass2rules.caps_of(t, cfg)
+        cur = t_by.get(eid, e)
+        room = (
+            f"; room {e['room']:.1f} s, fits {e['fits_chars']} characters"
+            if "fits_chars" in e
+            else ""
+        )
+        frames = "".join(f"<img src='/media/{esc(scene)}/frame?t={shots[s]:.3f}' alt='' width=200>"
+                         for s in e["shots"] if s in shots)  # fmt: skip
+        radios = ""
+        if t in pass2rules.PROPOSES:
+            chosen = conf.get(eid, cur.get("importance"))
+            radios = "Importance: " + "".join(
+                f"<label><input type=radio name='imp-{esc(eid)}' value={v}{' checked' if v == chosen else ''}>{v}</label>"
+                for v in pass2rules.IMPORTANCE)  # fmt: skip
+        verdict = "Verdict: " + "".join(
+            f"<label><input type=radio name='ver-{esc(eid)}' value={v}{' checked' if ver.get(eid) == v else ''}>{v}</label>"
+            for v in ("correct", "wrong", "unsure"))  # fmt: skip
+        fixed = f", {e['importance']}" if t not in pass2rules.PROPOSES else ""
+        badge = " <span class=badge>sampled</span>" if eid in sampled else ""
+        parts.append(
+            f"<section data-id='{esc(eid)}'><h3>{esc(eid)} <small>{esc(t)}{fixed}</small>{badge}</h3>"
+            f"<p>{esc(_anchor(e))}{esc(room)}; caps {bcap} / {fcap} characters</p><div>{frames}</div>"
+            f"<textarea class=brief maxlength={bcap}>{esc(cur['brief'])}</textarea>"
+            f"<textarea class=full maxlength={fcap}>{esc(cur['full'])}</textarea>"
+            f"<div>{radios}</div><div>{verdict}</div></section>"
+        )
+    flags = ", ".join(f["flag"] for f in doc.get("flags", [])) or "none"
+    body = (f"<h1>{esc(scene)}: pass 2</h1><p>{esc(doc['model'])}, {esc(doc['prompt_version'])}; flags: "
+            f"{esc(flags)}</p><div data-pass2='{esc(scene)}'>{''.join(parts)}"
+            "<p><button id=save-texts>Save texts</button> <button id=save-importance>Confirm importance</button> "
+            "<button id=save-verdicts>Save verdicts</button></p></div>")  # fmt: skip
+    return _page(f"{scene} pass 2", body, crumb=esc(scene), scripts=("pass2.js",))
+
+
+def _thumb(scene: str, f: dict, alt: str, kind: str) -> str:
+    """A lazy thumbnail; a click enlarges it in #lightbox and offers Play (bible.js): a shot plays its shot, a line
+    plays from a little before its voice to its end. No frame: a labelled gap."""
+    if not f["src"]:
+        return f"<span class='thumb none'>{esc(alt)}: no frame</span>"
+    end = "" if f.get("end") is None else f"{f['end']:.3f}"
+    return (
+        f"<button type=button class=thumb data-scene='{esc(scene)}' data-t='{f['t']:.3f}' data-end='{end}' "
+        f"data-kind={kind} data-src='{esc(f['src'])}' data-alt='{esc(alt)}' aria-label='Enlarge {esc(alt)}'>"
+        f"<img loading=lazy src='{esc(f['src'])}' alt='{esc(alt)}' width=160 height=90></button>"
+    )
+
+
+def _speaker_card(c: dict) -> str:
+    figs = "".join(
+        f"<figure>{_thumb(f['scene'], f, '{} at {:.1f} s'.format(f['scene'], f['t']), 'line')}<figcaption>"
+        f"<span class=box-name>{esc(f['box'] or '(no box name)')}</span> {esc(f['text'])} "
+        f"<a href='{esc(f['listen'])}'>{esc(f['scene'])}, {f['t']:.1f} s</a></figcaption></figure>"
+        for f in c["frames"]
+    )
+    return f"<article class=speaker-card data-speaker='{esc(c['speaker'])}'><h3>{esc(c['shown'])}</h3><div class=frames>{figs}</div></article>"  # fmt: skip
+
+
+def bible_page(
+    chapter: str,
+    st,
+    speakers: list[str],
+    strips: dict[str, list[dict]],
+    cards: list[dict] | None,
+    has_names: bool = True,
+    has_lines: bool = True,
+    labels: dict[str, dict] | None = None,
+    shown: dict[str, str] | None = None,
+    cands: dict[str, list[dict]] | None = None,
+    places: dict[str, dict] | None = None,
+    placed: dict[str, dict] | None = None,
+    stale_placed: bool = False,
+    moved: list[str] | None = None,
+    shotless: list[str] | None = None,
+) -> str:
+    """Task 13g: an entity card answers "are these the same person?" (a frame for every shot the model placed it in,
+    by scene); the speakers section answers "who is this?" (frames at the start of each speaker's lines, where an
+    in-engine box shows the name). bible.js and bible-plan.js do the rest from the data attributes."""
+    if st is None:
+        return _page(
+            f"{chapter} bible", "<p>No bible draft yet: run <code>fleet-pass2 bible</code>.</p>"
+        )
+    status = (
+        "confirmed"
+        if st.confirmed
+        else ("edited, not confirmed" if st.edited else "draft, not confirmed")
+    )
+    # how each speaker reads on the page (bible.display_name: the protagonist never by default name or token)
+    shown = {s: (shown or {}).get(s) or pass2rules.TOKEN_FALLBACKS.get(s, s) for s in speakers}
+    cards_out = []
+    meta = []
+    drafted = {d["id"]: d["label"] for d in st.draft.get("entities", [])}
+    for e in st.entities:
+        groups = strips.get(e["id"], [])
+        first = next((f["src"] for g in groups for f in g["frames"] if f["src"]), None)
+        # draft: the model's label, so a speaker's role fills only a label nobody typed (bible-plan.labelChoice)
+        meta.append({"id": e["id"], "kind": e["kind"], "label": e["label"], "thumb": first,
+                     "draft": drafted.get(e["id"]), "speaker": e["speaker"],
+                     "cands": (cands or {}).get(e["id"], []),
+                     "needs_place": bool(e.get("needs_place")),
+                     "place": (places or {}).get(e["id"]), "placed": (placed or {}).get(e["id"]),
+                     "picked": [[a["scene"], n] for a in e["appearances"] for n in a["shots"]]})  # fmt: skip
+        opts = "".join(
+            f"<option value='{esc(s)}'{' selected' if s == e['speaker'] else ''}>{esc(shown[s])}</option>"
+            for s in speakers
+        )
+        if (
+            e["speaker"] is not None and e["speaker"] not in shown
+        ):  # a link names.json lost: show it
+            opts += f"<option value='{esc(e['speaker'])}' selected>{esc(e['speaker'])} (not in names.json)</option>"
+        shots = sum(len(g["frames"]) for g in groups)
+        strip = "".join(
+            f"<section class=scene-group data-scene='{esc(g['scene'])}'><h4>"
+            f"<a href='{esc(g['listen'])}'>{esc(g['scene'])}</a>"
+            f"<label class=check><input type=checkbox class=not-this> not this one</label></h4>"
+            f"<div class=frames>{''.join(_thumb(g['scene'], f, '{} shot {}'.format(g['scene'], f['shot']), 'shot') for f in g['frames'])}</div></section>"
+            for g in groups
+        )  # fmt: skip
+        cards_out.append(
+            # the card is titled by who it is once linked; the label stays what descriptions say before the name
+            f"<article class=entity data-id='{esc(e['id'])}'><header><h3 data-label='{esc(e['label'])}'>"
+            f"{esc(shown.get(e['speaker'], e['speaker']) if e['speaker'] else e['label'])}</h3>"
+            f"<span class=badge>{esc(e['kind'])}</span> <code>{esc(e['id'])}</code> "
+            f"<span class=dim>{shots} shot(s) in {len(groups)} scene(s)</span></header>"
+            "<div class=fields>"
+            f"<label>Label<input class=label maxlength=40 value='{esc(e['label'])}'></label>"
+            f"<label>Full<textarea class=full maxlength=200 rows=2>{esc(e['full'])}</textarea></label>"
+            f"<label>Who is this (name in the script)<select class=speaker><option value=''>(none)</option>{opts}</select>"
+            "<span class='dim speaker-note'></span></label>"
+            "</div><div class=cands></div><div class=place-offer></div><div class=compare><div class=strip>"
+            f"{strip}</div><aside class=speaker-frames aria-live=polite></aside></div>"
+            "<footer><button type=button class=save>Save</button> "
+            "<button type=button class=split>Split ticked scenes</button> "
+            "<button type=button class=merge aria-expanded=false>Merge into&hellip;</button>"
+            "<div class=merge-choices hidden></div></footer></article>"
+        )
+    if cards is None:
+        spk = (
+            "<p class=note>No script table was given (--table), so speakers and their lines cannot be shown "
+            "and the checks cannot run: the cards can be read and placed, but Save and Confirm need the table.</p>"
+        )
+    elif not has_names:
+        spk = "<p class=note>No names.json for this chapter yet: there are no speakers to link.</p>"
+    elif not has_lines:
+        spk = "<p class=note>No lines.json (segmenter run) yet: no line has a time, so no speaker frame.</p>"
+    elif not cards:
+        spk = "<p class=note>No names.json speaker has a timed line in this chapter's scenes.</p>"
+    else:
+        spk = "".join(_speaker_card(c) for c in cards)
+    skipped = ""
+    speaker_first = st.draft.get("method") == "speaker-first"
+    if st.skipped and speaker_first:
+        # a skipped speaker has a blank card; its empty texts block confirm, so no acknowledgement is needed
+        who = {e["id"]: e.get("speaker") for e in st.draft.get("entities", [])}
+        items = ", ".join(
+            f"{esc(who.get(s.get('entity')) or '?')} ({esc(s.get('entity', '?'))}, {esc(s['reason'])})"
+            for s in st.skipped
+        )
+        skipped = (
+            f"<div class='note stale' role=alert><p>{len(st.skipped)} speaker(s) were not described by the model: "
+            f"{items}. Their cards are blank: write a label and a description, and add their shots.</p></div>"
+        )
+    elif st.skipped:
+        items = ", ".join(f"{esc(s['scene'])} ({esc(s['reason'])})" for s in st.skipped)
+        skipped = (
+            f"<div class='note stale' role=alert><p>{len(st.skipped)} scene(s) were not read: {items}.</p>"
+            "<label><input type=checkbox id=ack-skipped> I know these scenes are missing from the "
+            "bible; confirm anyway</label></div>"
+        )
+    if any(e.get("needs_place") for e in st.entities):
+        skipped += (
+            "<div class=note role=status><p>Some speakers could not be located by code. On each of their cards, "
+            "<b>click the speaker</b> in one of the frames; then run <code>fleet-pass2 bible --placed</code> and "
+            "reload: the card offers the description it wrote.</p></div>"
+        )
+    if stale_placed:
+        skipped += (
+            "<div class='note stale' role=alert><p>bible.placed.json is for another draft and is ignored: "
+            "place again and re-run <code>fleet-pass2 bible --placed</code>.</p></div>"
+        )
+    if shotless:  # final review M5: allowed, but pass 2 will never see these
+        skipped += (
+            "<div class=note role=status><p>"
+            + "; ".join(esc(w) for w in shotless)
+            + ". Add a shot, or merge the card into the one it belongs to.</p></div>"
+        )
+    if moved:  # final review I2: the description was made for an earlier (or undone) click, so it is not offered
+        skipped += (
+            f"<div class='note stale' role=alert><p>{esc(', '.join(moved))}: "
+            "placed again: run fleet-pass2 bible --placed (the description it wrote was for the earlier click, so "
+            "it is not offered).</p></div>"
+        )
+    last = (
+        " Pass 2 still uses the bible you last confirmed until you confirm again."
+        if st.pending
+        else ""
+    )
+    if speaker_first:
+        intro = (
+            "Each card is one speaker from the script, already linked to their name. For each one, check the "
+            "shots: <b>add</b> the ones that show this speaker and <b>remove</b> the ones that don't (click a frame "
+            "to see it large). Then fix the label (a few words, such as <i>the hooded woman</i>) and the "
+            "description if they are wrong. Neither may use a name: pass 2 switches to the name once the game "
+            "shows it. Save each card, then Confirm at the end."
+        )
+        how = (
+            "If one card mixes two people, tick <i>not this one</i> on the scenes that are someone else and split "
+            "them off. Merge two cards only when two script names are the same person."
+        )
+    else:
+        intro = (
+            "Labels and descriptions never name anyone. <i>Who is this</i> links a person to a character name in "
+            "the script, once for the whole chapter (not per shot): from the moment the game shows that name, "
+            "descriptions use the name instead of the label. Leave it at (none) unless you are sure: a wrong link "
+            "puts the wrong name on someone. Each card has its own Save; Confirm at the end."
+        )
+        how = (
+            "Are these the same person? Each card shows every shot the model placed the entity in, by scene. Tick "
+            "<i>not this one</i> on the scenes that are someone else, then split them off; the name you pick in "
+            "<i>Who is this</i> shows that character's frames beside the strip."
+        )
+    body = (
+        f"<h1>{esc(chapter)}: story bible</h1><p>Status: <b>{status}</b>. {intro}{last}</p>{skipped}"
+        f"<div class=bible data-chapter='{esc(chapter)}' data-method='{esc(st.draft.get('method') or '')}' data-entities='{esc(json.dumps(meta))}' "
+        f"data-speakers='{esc(json.dumps(cards))}' data-labels='{esc(json.dumps(labels or {}))}'>"
+        f"<h2>{'Speakers' if speaker_first else 'Entities'}</h2><p class=dim>{how}</p>"
+        f"{''.join(cards_out)}"
+        "<h2 id=speakers>Characters in the script</h2><p class=dim>Each card is one name from the script, with "
+        "frames at the start of that character's lines: an in-engine scene shows the dialogue box with the name "
+        f"there, so you can match a face to a name.</p><div class=speaker-cards>{spk}</div></div>"
+        "<p><button id=confirm class=primary>Confirm the bible</button></p>"
+        "<dialog id=lightbox aria-label='Enlarged frame'><img alt=''>"
+        "<video controls preload=none hidden></video><p class=dim></p>"
+        "<p><button type=button class=play>Play with sound</button> "
+        "<button type=button class=close>Close</button></p></dialog>"
+    )  # fmt: skip
+    return _page(
+        f"{chapter} bible", body, crumb=esc(chapter), scripts=("bible-plan.js", "bible.js")
     )

@@ -1,0 +1,372 @@
+"""The scene bundle (spec section 2), the scene's checks and its cache key, built by code from the footage folder.
+Everything here is derived data (dialogue, names, the bible): it stays on the maintainer's backends (ADR 0067)."""
+
+import csv
+import hashlib
+import json
+import math
+from dataclasses import asdict, dataclass
+from pathlib import Path
+
+from .config import OPTIONS
+from .llm import content_of
+from .rules import (
+    Checks,
+    anchor_of,
+    box_text,
+    guarded_names,
+    key_of,
+    merge_shots,
+    occurrences,
+    shown_by,  # fmt: skip
+)
+from .skeleton import build_skeleton
+
+CONFIDENCE = ("low", "medium", "high")
+CHARS_PER_TOKEN_FLOOR = (
+    3  # a conservative estimate: English JSON is ~4 characters per token; 3 over-counts
+)
+
+
+# What one frame may cost in prompt tokens (ADR 0074). MEASURED on ch1 with qwen3-vl:8b-instruct at 448 px: 1 image =
+# 2865 prompt tokens, 4 = 7377, 12 = 19446, a slope of about 1500 per image (the server enlarges small images).
+IMAGE_TOKENS = 1500
+
+
+class ChapterError(Exception):
+    """An input the whole chapter needs is missing: no scene runs (spec section 2)."""
+
+
+@dataclass(frozen=True)
+class Skip:
+    scene: str
+    reason: str
+
+
+@dataclass(frozen=True)
+class Chapter:
+    chapter: str
+    scenes: list[dict]  # borders.confirmed.json's scenes, in time order
+    lines: list[dict]
+    lines_sha256: str
+    rows: list[dict]  # script-table rows of the chapter's events
+    names: list[dict]
+    names_sha256: str
+    bible: list[dict]
+    bible_sha256: str
+    boxes: dict | None  # key -> (box_open, box_close), from a boxes.json that matches lines.json
+    choices: dict  # scene -> {"keys": [typed event:order strings], "none": bool}, from fleet-review's choices.json
+
+
+@dataclass(frozen=True)
+class SceneInput:
+    scene: str
+    kind: str
+    bundle: dict  # what the model reads
+    skeleton: list[dict]  # every entry with its code fields
+    checks: Checks
+    flags: list[dict]
+    first_line_at: float | None
+    names_sha256: str
+    bible_sha256: str
+    caps: dict  # the config's length caps the answer is validated against (they decide the checks)
+
+
+def canonical(obj) -> bytes:
+    return json.dumps(obj, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode(
+        "utf-8"
+    )
+
+
+def _bytes(path: Path) -> bytes | None:
+    return path.read_bytes() if path.is_file() else None
+
+
+def _doc(raw: bytes, name: str, *keys: str):
+    """Parse a chapter file; a bad file raises a ChapterError naming it, never its content."""
+    try:
+        doc = json.loads(raw)
+    except ValueError:  # JSONDecodeError and UnicodeDecodeError
+        raise ChapterError(f"{name} is not valid JSON") from None
+    for k in keys:
+        if not isinstance(doc, dict) or k not in doc:
+            raise ChapterError(f"{name} has no '{k}'")
+        doc = doc[k]
+    return doc
+
+
+_SPEAKER_KEYS = {"speaker", "box", "forms", "shown_from"}
+
+
+def _names(raw: bytes) -> list[dict]:
+    """names.json's speakers, checked with fleet-review's rules (listen.read_names, final review M3): {chapter,
+    speakers: [{speaker, box, forms, shown_from: {scene, order} | null}]}, no blank speaker or form (a blank guarded
+    name would match every text). Messages name the file, never its content."""
+    doc = _doc(raw, "names.json")
+    speakers = (
+        doc["speakers"] if isinstance(doc, dict) and set(doc) == {"chapter", "speakers"} else None
+    )
+    if not isinstance(speakers, list):
+        raise ChapterError("names.json is {chapter, speakers}")
+    for sp in speakers:
+        at = sp.get("shown_from") if isinstance(sp, dict) else None
+        ok = (
+            isinstance(sp, dict)
+            and set(sp) == _SPEAKER_KEYS
+            and isinstance(sp["speaker"], str)
+            and sp["speaker"].strip() != ""
+            and isinstance(sp["box"], str)
+            and isinstance(sp["forms"], list)
+            and all(isinstance(f, str) and f.strip() != "" for f in sp["forms"])
+            and (at is None or (isinstance(at, dict) and set(at) == {"scene", "order"}
+                                and isinstance(at["scene"], str) and isinstance(at["order"], int)))
+        )  # fmt: skip
+        if not ok:
+            raise ChapterError(
+                "names.json: a speaker is {speaker, box, forms, shown_from: {scene, order} or null}"
+            )
+    return speakers
+
+
+def _confirmed_bible(ch: Path) -> bytes | None:
+    """bible.json's bytes, if it is confirmed: it records the sha256 of the draft it was confirmed from, and a newer
+    bible.draft.json (one re-drafted after the confirmation) makes it stale. No draft file: the bible stands alone."""
+    raw = _bytes(ch / "bible.json")
+    if raw is None:
+        return None
+    draft = _bytes(ch / "bible.draft.json")
+    if draft is not None:
+        _doc(draft, "bible.draft.json")
+        stamp = _doc(raw, "bible.json")
+        if (
+            not isinstance(stamp, dict)
+            or stamp.get("draft_sha256") != hashlib.sha256(draft).hexdigest()
+        ):
+            return None
+    return raw
+
+
+def load_chapter(data: Path, chapter: str, table: Path, *, need_bible: bool = True) -> Chapter:
+    ch = data / chapter
+    raw = _bytes(ch / "borders.confirmed.json")
+    if raw is None:
+        raise ChapterError(
+            "no borders.confirmed.json: confirm the scenes and run fleet-review export"
+        )
+    scenes = sorted(json.loads(raw)["scenes"], key=lambda s: s["start"])
+    if any(s.get("kind") not in ("evt", "movie") for s in scenes):
+        raise ChapterError(
+            "borders.confirmed.json has a scene with no kind: run fleet-review export again"
+        )
+    lines_raw = _bytes(ch / "lines.json")
+    if lines_raw is None:
+        raise ChapterError("no lines.json: run the segmenter")
+    names_raw = _bytes(ch / "names.json")
+    if names_raw is None:
+        raise ChapterError("names not confirmed: no names.json for this chapter")
+    bible_raw = _confirmed_bible(ch) if need_bible else None
+    if bible_raw is None and need_bible:
+        raise ChapterError(
+            "bible not confirmed: run fleet-pass2 bible and confirm it in fleet-review"
+        )
+    lines_sha = hashlib.sha256(lines_raw).hexdigest()
+    boxes = None
+    boxes_raw = _bytes(ch / "boxes.json")
+    if boxes_raw is not None:
+        doc = json.loads(boxes_raw)
+        if (
+            doc.get("lines_sha256") == lines_sha
+        ):  # a boxes.json from another segmenter run is ignored (ADR 0065)
+            boxes = {
+                key_of(x["event"], x["order"]): (x["box_open"], x["box_close"])
+                for x in doc["lines"]
+            }
+    choices_raw = _bytes(ch / "choices.json")
+    events = {s["event"] for s in scenes}
+    rows = []
+    path = table / "script-table.jsonl"
+    with path.open(encoding="utf-8") as f:
+        for raw_row in f:
+            if raw_row.strip():
+                r = json.loads(raw_row)
+                if r.get("scene") in events and isinstance(r.get("order"), int):
+                    rows.append(r)
+    return Chapter(
+        chapter=chapter,
+        scenes=scenes,
+        lines=json.loads(lines_raw)["lines"],
+        lines_sha256=lines_sha,
+        rows=rows,
+        names=_names(names_raw),
+        names_sha256=hashlib.sha256(names_raw).hexdigest(),
+        bible=_doc(bible_raw, "bible.json", "entities") if bible_raw is not None else [],
+        bible_sha256=hashlib.sha256(bible_raw).hexdigest() if bible_raw is not None else "",
+        boxes=boxes,
+        choices=_doc(choices_raw, "choices.json", "scenes") if choices_raw is not None else {},
+    )
+
+
+def _merge_observations(obs: list[dict]) -> dict:
+    return {
+        "setting": " / ".join(dict.fromkeys(o["setting"] for o in obs)),
+        "people": [p for o in obs for p in o["people"]],
+        "actions": [a for o in obs for a in o["actions"]],
+        "on_screen_text": list(dict.fromkeys(t for o in obs for t in o["on_screen_text"])),
+        "camera": " / ".join(dict.fromkeys(o["camera"] for o in obs)),
+        "confidence": min((o["confidence"] for o in obs), key=CONFIDENCE.index),
+    }
+
+
+def scene_shots(data: Path, scene: str, start: float) -> list[dict] | Skip:
+    """The scene's shots with their pieces' pass 1 observations merged (in piece order); times from the scene start."""
+    path = data / scene / "manifest.tsv"
+    if not path.is_file():
+        return Skip(scene, "no manifest.tsv: run fleet-segment shots")
+    with path.open(encoding="utf-8", newline="") as f:
+        rows = sorted(
+            csv.DictReader(f, delimiter="\t"), key=lambda r: (int(r["shot"]), int(r["piece"]))
+        )
+    by_shot: dict[int, list[dict]] = {}
+    for r in rows:
+        shot, piece = int(r["shot"]), int(r["piece"])
+        result = data / scene / "pass1" / f"{shot:03d}-{piece}.json"
+        if not result.is_file():
+            return Skip(scene, f"no pass 1 result for shot {shot} piece {piece}")
+        r["observation"] = json.loads(result.read_text(encoding="utf-8"))["observation"]
+        by_shot.setdefault(shot, []).append(r)
+    out = []
+    for shot, pieces in sorted(by_shot.items()):
+        out.append({"shot": shot, "start": round(float(pieces[0]["start"]) - start, 3),
+                    "length": round(sum(float(p["length"]) for p in pieces), 3),
+                    **_merge_observations([p["observation"] for p in pieces])})  # fmt: skip
+    return out
+
+
+def build_scene(ch: Chapter, data: Path, scene: str, cfg: dict, cps: float) -> SceneInput | Skip:
+    s = next((x for x in ch.scenes if x["scene"] == scene), None)
+    if s is None:
+        raise ChapterError(f"no scene {scene} in this chapter's borders.confirmed.json")
+    start, end, kind, event = s["start"], s["end"], s["kind"], s["event"]
+    shots = scene_shots(data, scene, start)
+    if isinstance(shots, Skip):
+        return shots
+    order = [x["scene"] for x in ch.scenes]
+    rows = sorted((r for r in ch.rows if r["scene"] == event), key=lambda r: r["order"])
+    if not rows:
+        return Skip(scene, f"the script table has no rows for {event}")
+    by_order = {r["order"]: r for r in rows}
+    placed = occurrences([{**x, "label": by_order.get(x["order"], {}).get("label")}
+                          for x in ch.lines if x["scene"] == scene])  # fmt: skip
+    placed_by = {key_of(x["event"], x["order"]): x for x in placed}
+    unplaced = [{"event": event, "order": r["order"], "label": r.get("label")}
+                for r in rows if key_of(event, r["order"]) not in placed_by]  # fmt: skip
+    dialogue = []
+    for r in rows:
+        k = key_of(event, r["order"])
+        p = placed_by.get(k)
+        voiced = True if p else (bool(r.get("voice")) if r.get("source") == "evt" else None)
+        d = {
+            "key": k,
+            "speaker_as_shown": box_text(ch.names, order, scene, r.get("speakerName"), r["order"]),
+            "text": r.get("text") if isinstance(r.get("text"), str) else "",
+            "voiced": voiced,
+            "placed": p is not None,
+        }
+        if p:
+            d["t"], d["end"] = round(p["t"] - start, 3), round(p["end"] - start, 3)
+        dialogue.append(d)
+    table_choices = {key_of(event, r["order"]) for r in rows if r.get("choice") is True}
+    marked = ch.choices.get(scene, {})
+    choices = frozenset(table_choices | set(marked.get("keys", [])))
+    choice_known = any("choice" in r for r in rows) or scene in ch.choices
+    merged = merge_shots(
+        [{"shot": x["shot"], "piece": 1, "start": x["start"] + start} for x in shots]
+    )
+    sk = build_skeleton(
+        kind, start, end, placed, unplaced, merged, cfg, cps, choices=choices, boxes=ch.boxes
+    )
+    flags = list(sk["flags"])
+    if kind == "evt" and not choice_known:
+        flags.append(
+            {
+                "flag": "choice-unknown",
+                "reasons": [f"{scene}: no choice data in the table and no marks"],
+            }
+        )
+    first_order, last_order = rows[0]["order"], rows[-1]["order"]
+    shown = {
+        e["id"]: shown_by(ch.names, order, scene, *anchor_of(e, first_order, last_order))
+        for e in sk["entries"]
+    }
+    here = [b for b in ch.bible if any(a["scene"] == scene for a in b["appearances"])]
+
+    def refer_as(eid: str) -> dict:
+        names = {n.casefold() for n in shown[eid]}
+        return {b["id"]: next((s for s in [b["speaker"], *b.get("also_speakers", [])]
+                               if s and s.casefold() in names), b["label"])
+                for b in here}  # fmt: skip
+
+    model_entries = []
+    for e in sk["entries"]:
+        m = {"id": e["id"], "type": e["type"], "shots": e["shots"], "refer_as": refer_as(e["id"])}
+        if e["type"] in ("box", "choice"):
+            m["key"] = key_of(e["event"], e["order"])
+        for k in ("after", "offset", "at", "room", "fits_chars"):
+            if k in e:
+                m[k] = e[k]
+        model_entries.append(m)
+
+    def first_entry(b: dict) -> str | None:
+        holding = [e for e in sk["entries"] if b["first"]["shot"] in e["shots"]]
+        return min(holding, key=lambda e: e["seq"])["id"] if holding else None
+
+    bible = [{"id": b["id"], "label": b["label"], "full": b["full"], "first_here": b["first"]["scene"] == scene,
+              "first_entry": first_entry(b) if b["first"]["scene"] == scene else None} for b in here]  # fmt: skip
+    card_path = data / scene / "card.json"
+    bundle = {"scene": scene, "kind": kind, "length": round(end - start, 3), "shots": shots, "dialogue": dialogue,
+              "entries": model_entries, "bible": bible,
+              "card": json.loads(card_path.read_text(encoding="utf-8")) if card_path.is_file() else None,
+              "choices": sorted(choices)}  # fmt: skip
+    literals = ([e["id"] for e in sk["entries"] if not e["id"].isalpha()] + [d["key"] for d in dialogue]
+                + [event, scene] + [b["id"] for b in ch.bible])  # fmt: skip
+    marks = (
+        ["???"]
+        if any("???" in (d["speaker_as_shown"] or "") or "???" in d["text"] for d in dialogue)
+        else []
+    )
+    checks = Checks(
+        guarded=guarded_names(
+            [r["speakerName"] for r in ch.rows if isinstance(r.get("speakerName"), str)], ch.names
+        ),
+        shown=shown,
+        script=[d["text"] for d in dialogue if d["text"]],
+        literals=literals,
+        marks=marks,
+    )
+    caps = {k: v for k, v in cfg.items() if k.endswith(("_brief_cap", "_full_cap"))}
+    return SceneInput(scene, kind, bundle, sk["entries"], checks, flags, sk["firstLineAt"], ch.names_sha256,
+                      ch.bible_sha256, caps)  # fmt: skip
+
+
+def cache_key(inp: SceneInput, digest: str, version: str) -> str:
+    """SHA-256 of what decides the answer and its checks (spec section 6; ADR 0012's shape): the bundle (dialogue,
+    refer_as and the bible slice), the skeleton, the checks (names), the model digest and the prompt version."""
+    return hashlib.sha256(canonical({"bundle": inp.bundle, "skeleton": inp.skeleton, "checks": asdict(inp.checks),
+                                     "caps": inp.caps, "options": OPTIONS[version],
+                                     "model_digest": digest, "prompt_version": version})).hexdigest()  # fmt: skip
+
+
+def estimate(version: str, payload: dict, note: str = "", images: int = 0) -> tuple[bool, int, int]:
+    """(fits, estimated prompt tokens, token budget): the prompt, payload and `images` frames must leave num_predict
+    free in num_ctx. Pass 2 and the bible share this estimate."""
+    tokens = math.ceil(len(content_of(version, payload, note)) / CHARS_PER_TOKEN_FLOOR)
+    tokens += images * IMAGE_TOKENS
+    o = OPTIONS[version]
+    room = o["num_ctx"] - o["num_predict"]
+    return tokens <= room, tokens, room
+
+
+def budget(inp: SceneInput, version: str) -> tuple[bool, int]:
+    """(fits, estimated prompt tokens): the prompt and bundle must leave num_predict free in num_ctx."""
+    fits, tokens, _ = estimate(version, inp.bundle)
+    return fits, tokens

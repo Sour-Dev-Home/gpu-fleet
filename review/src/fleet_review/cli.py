@@ -14,8 +14,9 @@ from .backup import stage as stage_backup
 from .demo import DemoError
 from .demo import build as build_demo
 from .export import export
-from .security import check_bind
-from .sources import SourceError, import_manifests
+from .migrate import MigrateError, migrate_scene
+from .security import check_bind, inside
+from .sources import SourceError, import_manifests, load_scenes
 from .store import Store
 
 HOST = "127.0.0.1"
@@ -39,6 +40,11 @@ def main(argv: list[str] | None = None) -> int:
         type=Path,
         help="the script-table folder fleet-segment reads (optional: the chapter view shows the script line)",
     )
+    serve.add_argument(
+        "--cues",
+        type=Path,
+        help="a local folder of the mod's cue sounds for the listening room (optional; never committed)",
+    )
     imp = sub.add_parser("import-manifests", help="borders.json from cut-scene manifests")
     imp.add_argument("--data", type=Path, required=True)
     imp.add_argument("--chapter", required=True)
@@ -56,6 +62,11 @@ def main(argv: list[str] | None = None) -> int:
     stg.add_argument(
         "--out", type=Path, required=True, help="emptied on each run; use a folder only this makes"
     )
+    mig = sub.add_parser(
+        "migrate-drafts",
+        help="convert the room's v1 hand drafts to pass2-v2 (keeps pass2-draft.v1.json; safe to run twice)",
+    )
+    mig.add_argument("--data", type=Path, required=True)
     demo = sub.add_parser("demo", help="serve made-up data (a test pattern) for screenshots")
     demo.add_argument(
         "--data", type=Path, default=Path(tempfile.gettempdir()) / "fleet-review-demo"
@@ -88,6 +99,24 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         print(f"staged {len(staged)} file(s) in {a.out}")
         return 0
+    if a.cmd == "migrate-drafts":  # file work only: no Store, so no log is created
+        failed = 0
+        for s in load_scenes(a.data):
+            try:
+                result = migrate_scene(inside(a.data, a.data / s.scene))
+            except (MigrateError, PermissionError) as e:
+                print(f"fleet-review: migrate-drafts: {e}", file=sys.stderr)
+                failed += 1
+                continue
+            if result != "no draft":
+                print(f"{s.scene}: {result}")
+        if failed:
+            print(f"{failed} scene(s) skipped; fix them and run again", file=sys.stderr)
+        return 1 if failed else 0
+    cues = getattr(a, "cues", None)
+    if cues is not None and not cues.is_dir():
+        print(f"no cue folder: {cues}", file=sys.stderr)
+        return 2
     store = Store(a.data / "review" / "corrections.db")
     if a.cmd == "import-manifests":
         out = import_manifests(a.data, a.chapter, a.source, store if a.confirmed else None)
@@ -99,7 +128,12 @@ def main(argv: list[str] | None = None) -> int:
         for path in paths:
             print(f"  {path}")
         chapters = sum(1 for path in paths if path.name == "borders.confirmed.json")
-        print(f"{chapters} chapter border file(s), {len(paths) - chapters} card file(s)")
+        scene_cards = sum(1 for path in paths if path.name == "scene-card.json")
+        print(
+            f"{chapters} chapter border file(s), {len(paths) - chapters - scene_cards} card file(s)"
+        )
+        if scene_cards:
+            print(f"{scene_cards} scene card(s) (scene-card-v2)")
         after_export(
             a.data, os.environ
         )  # only when FLEET_REVIEW_BACKUP_SCRIPT is set; warns, never fails
@@ -130,7 +164,7 @@ def main(argv: list[str] | None = None) -> int:
     if not a.no_browser:
         webbrowser.open(url)
     uvicorn.run(
-        create_app(a.data, token, port, store=store, media=media, table=table),
+        create_app(a.data, token, port, store=store, media=media, table=table, cues=cues),
         host=HOST,
         port=port,
         log_level="warning",

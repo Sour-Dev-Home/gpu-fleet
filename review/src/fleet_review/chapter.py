@@ -102,7 +102,7 @@ def load_run(folder: Path, source_sha256: str) -> Run:
 
 def scene_state(view: SceneView, borders_items: dict[str, QueueItem]) -> tuple[str, str]:
     """(state, reason) as the queue shows it: a queued scene takes its queue badge and reason, any other its review
-    status (confirmed, or a movie described by hand). So the strip and the queue never disagree."""
+    status (confirmed). So the strip and the queue never disagree."""
     item = borders_items.get(view.borders.scene)
     if item is not None:
         return BADGES.get(item.rank, "new"), item.reason
@@ -135,7 +135,11 @@ def acceptance(run: Run) -> list[dict] | None:
 
 
 def chapter_payload(
-    chapter: str, views: list[SceneView], borders_items: dict[str, QueueItem], run: Run
+    chapter: str,
+    views: list[SceneView],
+    borders_items: dict[str, QueueItem],
+    run: Run,
+    choices: dict[str, dict] | None = None,
 ) -> dict:
     """GET /api/chapter/{chapter}: ids, numbers and states only; never script or heard text."""
     scenes = []
@@ -166,6 +170,9 @@ def chapter_payload(
         "duration": max([s["end"] for s in scenes] + [x["end"] for x in lines], default=0.0),
         "scenes": scenes,
         "lines": lines,
+        "choices": {  # every scene, its current mark (unmarked: no keys, not none)
+            s["scene"]: (choices or {}).get(s["scene"], {"keys": [], "none": False}) for s in scenes
+        },
         "acceptance": acceptance(run),
         "notes": run.notes,
     }

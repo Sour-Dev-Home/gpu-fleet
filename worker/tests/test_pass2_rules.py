@@ -1,0 +1,141 @@
+import json
+from pathlib import Path
+
+import pytest
+from fleet_worker.pass2 import config, rules
+
+GOLDEN = Path(__file__).parents[2] / "review" / "tests" / "golden"
+V2 = sorted((GOLDEN / "pass2v2").glob("validate-v2-*.json"))
+V1_JOIN = sorted((GOLDEN / "pass2").glob("join-*.json"))
+
+
+def cfg_of(case: dict) -> dict:
+    return {**config.defaults(), **case["config"]}
+
+
+def test_the_golden_files_are_there():
+    # 19 from the brief plus event-id-three-parts (ruling P9), six-words and prose-passes-the-guard (review round)
+    assert len(V2) == 22 and len(V1_JOIN) == 7
+
+
+@pytest.mark.parametrize("path", V2, ids=lambda p: p.stem)
+def test_validate_answer_matches_the_golden_file(path):
+    case = json.loads(path.read_text(encoding="utf-8"))
+    got = rules.validate_answer(
+        case["answer"], case["kind"], case["skeleton"], rules.Checks(**case["checks"]), cfg_of(case)
+    )
+    assert sorted((p["path"], p["code"]) for p in got) == sorted(
+        (e["path"], e["code"]) for e in case["expect"]
+    )
+
+
+@pytest.mark.parametrize("path", V1_JOIN, ids=lambda p: p.stem)
+def test_the_copied_v1_join_still_matches_its_golden_file(path):
+    case = json.loads(path.read_text(encoding="utf-8"))
+    got = rules.join(
+        case["kind"],
+        case["scene"]["start"],
+        case["scene"]["end"],
+        case["lines"],
+        case["shots"],
+        cfg_of(case),
+    )
+    assert got["summary"]["shots"] == case["expect"]["summary"]
+    assert [rules.key_of(g["event"], g["order"]) for g in got["lines"]] == [
+        g["key"] for g in case["expect"]["groups"]
+    ]
+    assert sorted({f["flag"] for f in got["flags"]}) == sorted(case["expect"]["flags"])
+
+
+def base() -> dict:
+    return json.loads((GOLDEN / "pass2v2" / "validate-v2-valid.json").read_text(encoding="utf-8"))
+
+
+def test_a_draft_may_hold_empty_text_and_unset_importance_and_a_final_answer_may_not():
+    case = base()
+    case["answer"]["entries"][1] = {
+        "id": "box:demo_002:3",
+        "brief": "",
+        "full": "",
+        "importance": None,
+    }
+    args = (case["kind"], case["skeleton"], rules.Checks(**case["checks"]), cfg_of(case))
+    assert rules.validate_answer(case["answer"], *args, draft=True) == []
+    codes = {p["code"] for p in rules.validate_answer(case["answer"], *args)}
+    assert codes == {"empty", "importance"}
+
+
+def test_a_movie_skeleton_with_an_orientation_is_a_code_error():
+    skeleton = [
+        {"id": "orientation", "seq": 1, "type": "orientation", "shots": []},
+        {"id": "card", "seq": 2, "type": "card", "shots": []},
+        {"id": "recap", "seq": 3, "type": "recap", "shots": []},
+    ]
+    with pytest.raises(rules.SkeletonError, match="cannot hold orientation"):
+        rules.check_skeleton("movie", skeleton)
+
+
+def test_an_evt_skeleton_needs_exactly_one_orientation_and_seq_in_order():
+    with pytest.raises(rules.SkeletonError, match="exactly one orientation"):
+        rules.check_skeleton("evt", [{"id": "box:e:1", "seq": 1, "type": "box", "shots": []}])
+    with pytest.raises(rules.SkeletonError, match="seq"):
+        rules.check_skeleton(
+            "evt", [{"id": "orientation", "seq": 2, "type": "orientation", "shots": []}]
+        )
+
+
+@pytest.mark.parametrize(
+    "entry, expected",
+    [
+        ({"type": "orientation"}, (3, True)),
+        ({"type": "card"}, (3, True)),
+        ({"type": "box", "order": 5}, (5, False)),
+        ({"type": "choice", "order": 6}, (6, False)),
+        ({"type": "silent", "after": "demo_002:4"}, (4, False)),
+        ({"type": "silent", "after": None}, (3, True)),
+        ({"type": "recap"}, (9, False)),
+    ],
+)
+def test_anchor_of_follows_rule_7(entry, expected):
+    assert rules.anchor_of(entry, 3, 9) == expected
+
+
+def test_shown_by_counts_earlier_scenes_and_this_scene_up_to_the_anchor():
+    names = [
+        {
+            "speaker": "Ilse",
+            "box": "???",
+            "forms": ["Ilse's"],
+            "shown_from": {"scene": "s2", "order": 4},
+        },
+        {"speaker": "Bram", "box": "Bram", "forms": [], "shown_from": {"scene": "s1", "order": 9}},
+    ]
+    assert rules.shown_by(names, ["s1", "s2"], "s2", 4, strict=True) == ["Bram"]
+    assert rules.shown_by(names, ["s1", "s2"], "s2", 4, strict=False) == ["Bram", "Ilse", "Ilse's"]
+    assert rules.shown_by(None, ["s1", "s2"], "s2", 4, strict=False) == []
+
+
+def test_the_hero_fallback_is_data_in_the_scaffolding_file():
+    assert rules.TOKEN_FALLBACKS == {"<HERO_NAME>": "the protagonist"}
+
+
+def test_the_scaffolding_list_is_identical_in_both_packages():
+    room = Path(__file__).parents[2] / "review" / "src" / "fleet_review" / "scaffolding.json"
+    if not room.is_file():
+        pytest.skip("the review package is not beside the worker")
+    mine = Path(rules.__file__).with_name("scaffolding.json")
+    assert room.read_bytes() == mine.read_bytes()
+
+
+@pytest.mark.parametrize(
+    ("text", "codes"),
+    [
+        ("<HERO_NAME> and <HERO_NAME>'s sword.", []),
+        ("<hero_name> waits.", ["bracket"]),
+        ("<HERO_NAME > waits.", ["bracket"]),
+        ("{HERO_NAME} waits.", ["bracket"]),
+        ("<HERO_NAME> sees <b>x</b>.", ["bracket"]),
+    ],
+)
+def test_only_the_exact_hero_token_passes_the_bracket_rule(text, codes):
+    assert rules.scaffold_hits(text, [], []) == codes

@@ -1,0 +1,8 @@
+{
+  "config": {},
+  "kind": "evt",
+  "scene": {"start": 50.0, "end": 60.0},
+  "lines": [],
+  "shots": [{"shot": 1, "start": 50.0}, {"shot": 2, "start": 55.0}],
+  "expect": {"summary": [1, 2], "groups": [], "firstLineAt": null, "flags": []}
+}

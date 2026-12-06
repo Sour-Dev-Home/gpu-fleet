@@ -645,6 +645,34 @@ recovering a dead worker: live on 2026-11-29 (Colab run above).
    `<chapter>\borders.confirmed.json` and `<scene>\card.json`.
 6. First use on a chapter cut before the segmenter existed: `uv run --project review fleet-review import-manifests --data <footage folder>
    --chapter ch1 --source <longplay file> --confirmed`.
+7. **Listen to a scene (ADR 0054):** the **Listen** button by the scene page's title, a **Listen** link on any row of
+   the queue, the scene table or the chapter view's scene list, or the chapter view's panel, opens
+   `/scene/<id>/listen` (pressing F or A on the scene page shows a hint pointing here; **← Review** comes back). It plays the scene and speaks what the mod would say through the browser's speech voices
+   (Windows Settings, Time and language, Speech adds one). Keys: F detail, A or Enter next box, Space play or pause;
+   R3 and A on a pad. It plays the scene's preview clip, which starts at the scene start snapped down to the proxy's
+   grid, so a time on the page is clip time, not source time.
+   - Start with `--table <dir>` to hear speaker names and unvoiced lines, and to save text (the script-run check
+     needs the table). `--cues <dir>` serves a local folder of the mod's own cue sounds; never commit it.
+   - **Start a draft** writes `<scene>/pass2-draft.json` from the scene's shots (`manifest.tsv`) and `lines.json`.
+     Edits to `pass2.json` go to the corrections log; the file itself is never written.
+   - **Save speech rate** writes `<data>/review/speech-rate.json`; **Save T** writes `snap_t` to
+     `<data>/review/pass2-config.json`. Pass 2 reads `speech-rate.json` and `pass2-config.json` on its next run.
+     Delete `speech-rate.json` to go back to the provisional rate (`fallback_cps`, 15 characters a second), or
+     `pass2-config.json` to go back to the package defaults (T = 1.0 s).
+   - Speaker names come from the chapter's `names.json` (pass 2's names page) only; without it no names are said (the
+     box's cue still plays; the log shows the line key).
+   - **Pacing and where a description plays (ADR 0055, amended 2026-12-04):** **Wait at boxes** is the default
+     pacing (**As recorded** stays selectable). Descriptions are **on demand (F)** by default (player-model switch
+     `description_placement`): nothing plays by itself, the cue still sounds as a box opens, F reads the open box's
+     description, a second F repeats it, and A just advances. The page's placement switch (this visit only) compares
+     the other choices. Before the box: A on box N-1 holds its press, speaks box N's description (cue first), and box N opens
+     when it ends; a second A cuts it and opens the box at once. The first box's description plays before line 1.
+     As recorded, the video pauses at the box's start less the lead until the description ends. The other choices:
+     `reading pause` (the description right after the previous voice) and `after the box` (A on box N speaks box N's
+     own description, then opens N+1). Holding A depends on the mod's PressWait hook (mod issue #1413), which is
+     unverified; the room page says so.
+   - **Copy settings** copies the switch values and the measured rate, for the Metaphor session.
+   - Box close times are estimates (the next line's start), so window-close cuts are the worst case.
 
 ### Demo, browser check and portfolio images (ADR 0047)
 Made-up data only: a 60 fps ffmpeg test pattern and invented scenes, so nothing from the game can appear. The demo also serves an invented segmenter run and script table.
@@ -653,6 +681,10 @@ Made-up data only: a 60 fps ffmpeg test pattern and invented scenes, so nothing 
 - `node review/tools/browser-check.mjs` checks the page in headless Edge (frame keys, Set and Go-to buttons, Save,
   the timeline, History, `?at=`, the chapter view's rows, zoom, panel and keyboard path, no off-site requests). Run it
   after any change to `review.js`, `chapter.js`, `review.css` or `pages.py`.
+- `node review/tools/listen-check.mjs` checks the listening room with the speech API stubbed (both pacing modes, F,
+  A, the window-close rule, the movie switches, a gamepad, no voices, the strip, a cap refusal, saves, the T
+  preview). Run it after any change to a `listen*.js` file, `pass2join.js` or the room's routes. The demo video
+  carries a tone at every invented voice, so the room can be heard.
 - `node review/tools/capture.mjs [out dir]` writes light and dark PNGs (the chapter view included) and `fix-a-border.gif`/`.mp4` to
   `<temp>\fleet-review-captures`. Both tools start their own demo and a throwaway Edge profile (no sign-in, sync
   or extensions). They need uv, ffmpeg, Node 22+ and Edge.
@@ -830,3 +862,22 @@ description on this machine. Everything below writes only into the footage folde
   whether your login is in the bucket's data-plane allow list), 2 (usage, no `pass1-jobs.json` in the whole chapter,
   or no valid AWS login: an expired `aws login`, bad keys or an unknown profile all say "aws login"; run
   `aws login --profile fleet`).
+
+## A chapter through pass 2 v2 (ADR 0067)
+**When:** a chapter's pass 1 results are fetched and you want the mod's `scene-card.json` per scene. Order:
+1. Export the borders (movies included): `fleet-review export --data <footage folder>`.
+2. Cut the shots, then run pass 1 (the section above).
+3. `fleet-pass2 bible` writes the chapter's story bible draft; confirm it on the bible page (start `fleet-review`
+   with `--table`: Save and Confirm need the script table). After placing speakers, `fleet-pass2 bible --placed`
+   describes them. A plain re-run refuses while `bible.draft.json` exists, because a new draft leaves every review
+   edit and click behind; `--replace` makes a new draft anyway and keeps the old one as
+   `bible.draft.<first 12 hex of its sha256>.json`.
+4. Mark choices on the choices page. The pass 2 runner (`fleet-pass2 run`, which writes `<scene>/pass2.json`) is
+   **not built yet** (plan Task 8 of `docs/superpowers/plans/2026-12-04-pass2-v2.md`); until it is, there is no
+   model-written `pass2.json`.
+5. Open the pass 2 page: confirm the texts per scene, confirm importance on the reference scenes, give verdicts on
+   the sample.
+6. Export again. A scene gets `scene-card.json` only when its texts are reviewed on the current `pass2.json`, its
+   importance is confirmed (required for a reference scene or while the model's agreement is not yet trusted;
+   otherwise the model's importance is used), and no entry is marked wrong; otherwise the export prints
+   `<scene>: scene card refused: <reason>` and writes nothing. A rerun of pass 2 makes earlier reviews stale.

@@ -1,0 +1,266 @@
+"""Pass 2 v2 in the review queue (spec section 8): the pass 2 page's data, importance confirmation, the agreement
+metric that decides when the model's importance is trusted, and the queue reasons. Corrections are logged against the
+SHA-256 of pass2.json's bytes; a rerun of pass 2 makes them stale (kept in the log, not shown)."""
+
+import hashlib
+import json
+from dataclasses import dataclass
+from pathlib import Path
+
+from . import pass2rules
+from .state import QueueItem
+from .store import Store
+
+TEXTS = "pass2"
+IMPORTANCE_T = "pass2.importance"
+VERDICT_T = "pass2.verdict"
+REFERENCE = "reference-scenes.json"
+MIN_N, MIN_RECALL, MIN_KAPPA = 60, 0.95, 0.6  # ADR 0067
+
+
+class Unreadable(ValueError):
+    """A file this page depends on is there but is not valid JSON of the expected shape."""
+
+
+def load_v2(scene_dir: Path) -> tuple[dict, str] | None:
+    path = scene_dir / "pass2.json"
+    if not path.is_file():
+        return None
+    try:
+        raw = path.read_bytes()
+        doc = json.loads(raw)
+    except (OSError, ValueError) as e:
+        raise Unreadable("pass2.json unreadable") from e
+    if not isinstance(doc, dict) or doc.get("schema") != "pass2-v2":
+        return None  # v1 or a hand draft: not this page's
+    return doc, hashlib.sha256(raw).hexdigest()
+
+
+def reference_scenes(data: Path) -> set[str]:
+    path = data / "review" / REFERENCE
+    if not path.is_file():
+        return set()
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+        scenes = doc["scenes"] if isinstance(doc, dict) else None
+    except (OSError, ValueError, KeyError) as e:
+        raise Unreadable(f"{REFERENCE} unreadable") from e
+    if not isinstance(scenes, list):
+        raise Unreadable(f"{REFERENCE} unreadable")
+    return {s for s in scenes if isinstance(s, str)}
+
+
+@dataclass(frozen=True)
+class Agreement:
+    n: int
+    recall: float | None  # of the entries confirmed essential, the share the model marked essential
+    kappa: float | None  # Cohen's kappa over both labels
+    trusted: bool
+
+
+def agreement(pairs: list[tuple[str, str]]) -> Agreement:
+    """pairs: (model's importance, confirmed importance) per confirmed entry."""
+    n = len(pairs)
+    a = sum(m == c == "essential" for m, c in pairs)  # both essential
+    b = sum(m == "essential" != c for m, c in pairs)  # model only
+    c_ = sum(c == "essential" != m for m, c in pairs)  # confirmed only
+    d = n - a - b - c_
+    recall = a / (a + c_) if a + c_ else None
+    # Cohen's kappa from the 2x2 counts in integers, so a value exactly on the bar is not lost to rounding
+    den = (a + b) * (b + d) + (a + c_) * (c_ + d)
+    kappa = 2 * (a * d - b * c_) / den if den else None
+    trusted = (
+        n >= MIN_N
+        and recall is not None
+        and recall >= MIN_RECALL
+        and kappa is not None
+        and kappa >= MIN_KAPPA
+    )
+    return Agreement(n, recall, kappa, trusted)
+
+
+def _well_formed(v) -> bool:
+    return (
+        isinstance(v, dict)
+        and isinstance(v.get("model"), str)
+        and isinstance(v.get("prompt_version"), str)
+        and isinstance(v.get("entries"), dict)
+        and all(
+            isinstance(x, dict)
+            and x.get("model") in pass2rules.IMPORTANCE
+            and x.get("confirmed") in pass2rules.IMPORTANCE
+            for x in v["entries"].values()
+        )
+    )
+
+
+def agreement_by_model(store: Store, refs: set[str]) -> dict[tuple[str, str], Agreement]:
+    """Per (model, prompt version), over the latest live confirmation per reference scene and model: a confirmation
+    keeps counting for its model and prompt after pass 2 reruns with another one."""
+    latest: dict[tuple[str, str, str], dict] = {}
+    for scene in sorted(refs):
+        rows = [c for c in store.history(scene) if c.target == IMPORTANCE_T]
+        undone = {c.supersedes for c in rows if c.kind == "revert"}
+        for c in rows:
+            if c.kind != "revert" and c.id not in undone and _well_formed(c.value):
+                latest[(c.value["model"], c.value["prompt_version"], scene)] = c.value
+    pairs: dict[tuple[str, str], list[tuple[str, str]]] = {}
+    for (model, prompt, _), v in latest.items():
+        pairs.setdefault((model, prompt), []).extend(
+            (x["model"], x["confirmed"]) for x in v["entries"].values()
+        )
+    return {k: agreement(p) for k, p in pairs.items()}
+
+
+def effective_on(store: Store, scene: str, target: str, sha: str):
+    """(the live correction for target if it was made on this pass2.json else None, whether one is stale)."""
+    c = store.effective(scene, target)
+    if c is None:
+        return None, False
+    return (c, False) if c.based_on == sha else (None, True)
+
+
+def importance_value(doc: dict, confirmed: dict[str, str]) -> dict:
+    """The correction value; ValueError unless confirmed covers exactly the box and silent ids with valid values."""
+    want = {e["id"]: e for e in doc["entries"] if e["type"] in pass2rules.PROPOSES}
+    if set(confirmed) != set(want) or any(
+        v not in pass2rules.IMPORTANCE for v in confirmed.values()
+    ):
+        raise ValueError(
+            "confirm essential or detail for every box and silent entry, and only those"
+        )
+    if any(want[i].get("importance") not in pass2rules.IMPORTANCE for i in want):
+        raise ValueError("pass2.json has a box or silent entry with no importance from the model")
+    return {
+        "model": doc["model"],
+        "prompt_version": doc["prompt_version"],
+        "entries": {
+            i: {"model": want[i].get("importance"), "confirmed": confirmed[i]} for i in sorted(want)
+        },
+    }
+
+
+def queue_items(data: Path, scenes, store: Store) -> list[QueueItem]:
+    out = []
+    try:
+        refs = reference_scenes(data)
+    except Unreadable as e:
+        refs = set()
+        if scenes:
+            out.append(
+                QueueItem(scenes[0].scene, "pass2", 3, str(e), url=f"/scene/{scenes[0].scene}")
+            )
+    trust = agreement_by_model(store, refs)
+    for s in scenes:
+        try:
+            got = load_v2(data / s.scene)
+        except Unreadable as e:
+            out.append(QueueItem(s.scene, "pass2", 3, str(e), url=f"/scene/{s.scene}"))
+            continue
+        if got is None:
+            continue
+        doc, sha = got
+        url = f"/scene/{s.scene}/pass2"
+        texts, stale_t = effective_on(store, s.scene, TEXTS, sha)
+        imp, stale_i = effective_on(store, s.scene, IMPORTANCE_T, sha)
+        if stale_t or stale_i:
+            out.append(
+                QueueItem(s.scene, "pass2", 3, "stale: pass 2 ran again since your review", url=url)
+            )
+        trusted = trust.get((doc["model"], doc["prompt_version"]), agreement([])).trusted
+        if imp is None and (s.scene in refs or not trusted):
+            out.append(QueueItem(s.scene, "pass2", 5, "importance unconfirmed", url=url))
+        if texts is None:
+            out.append(QueueItem(s.scene, "pass2", 5, "pass 2 not reviewed", url=url))
+        for f in doc.get("flags", []):
+            out.append(QueueItem(s.scene, "pass2", 4, f"pass 2 {f['flag']}", url=url))
+    return out
+
+
+# spec section 8: other scenes, a random 10% of entries per chapter, at least 20
+RATE, MINIMUM = 0.10, 20
+VERDICTS = ("correct", "wrong", "unsure")
+
+
+def _ids(doc: dict) -> list[str]:
+    return [e["id"] for e in doc.get("entries", []) if isinstance(e, dict) and "id" in e]
+
+
+def chapter_sample(
+    chapter: str, docs: list[tuple[str, dict, str]], refs: set[str]
+) -> set[tuple[str, str]]:
+    """Reference scenes: every entry. Other scenes: 10% of the chapter's entries, at least 20 (all when fewer).
+    Entries are ranked by sha256(chapter + scene's pass2 hash + entry id) and the lowest k taken, so a pass 2 rerun
+    on one scene redraws that scene's entries and moves the others' only through the shared cutoff."""
+
+    def rank(scene_sha: str, eid: str) -> str:
+        return hashlib.sha256(f"{chapter}\0{scene_sha}\0{eid}".encode()).hexdigest()
+
+    every = {(s, i) for s, d, _ in docs if s in refs for i in _ids(d)}
+    pool = sorted((rank(sha, i), s, i) for s, d, sha in docs if s not in refs for i in _ids(d))
+    percent = round(RATE * 100)  # integer counts, no float rounding at the boundary
+    k = min(len(pool), max(MINIMUM, -(-len(pool) * percent // 100)))
+    return every | {(s, i) for _, s, i in pool[:k]}
+
+
+def _chapter_docs(data: Path, scenes, chapter: str) -> list[tuple[str, dict, str]]:
+    out = []
+    for s in scenes:
+        if s.chapter != chapter:
+            continue
+        try:
+            got = load_v2(data / s.scene)
+        except Unreadable:
+            continue  # queue_items already carries the "unreadable" reason
+        if got is not None:
+            out.append((s.scene, *got))
+    return out
+
+
+def _refs(data: Path) -> set[str]:
+    try:
+        return reference_scenes(data)
+    except Unreadable:
+        return set()  # queue_items carries the reason
+
+
+def sampled(data: Path, scenes, scene: str) -> set[str]:
+    chapter = next(s.chapter for s in scenes if s.scene == scene)
+    picked = chapter_sample(chapter, _chapter_docs(data, scenes, chapter), _refs(data))
+    return {eid for s, eid in picked if s == scene}
+
+
+def verdict_items(data: Path, scenes, store: Store) -> list[QueueItem]:
+    refs = _refs(data)
+    out = []
+    for chapter in sorted({s.chapter for s in scenes}):
+        docs = _chapter_docs(data, scenes, chapter)
+        picked = chapter_sample(chapter, docs, refs)
+        verdicts = {}
+        for scene, _, sha in docs:
+            c, _ = effective_on(store, scene, VERDICT_T, sha)
+            got = c.value.get("entries") if c and isinstance(c.value, dict) else None
+            # anything but a known verdict counts as missing
+            verdicts[scene] = (
+                {k: v for k, v in got.items() if v in VERDICTS} if isinstance(got, dict) else {}
+            )
+        # any current wrong verdict (sampled or not, on a scene whose pass2.json is unchanged) blocks the chapter
+        wrong = any(v == "wrong" for vs in verdicts.values() for v in vs.values())
+        for scene, doc, _ in docs:
+            url = f"/scene/{scene}/pass2"
+            if wrong:
+                # an entry stays in full review until edited and set to correct (ADR 0046:23-24)
+                if any(verdicts[scene].get(i) != "correct" for i in _ids(doc)):
+                    out.append(QueueItem(scene, "pass2", 2, "full review: a sampled entry in this chapter was wrong",
+                                         url=url))  # fmt: skip
+                continue
+            mine = [eid for s, eid in picked if s == scene]
+            need = sum(1 for eid in mine if eid not in verdicts[scene])
+            unsure = sum(1 for eid in mine if verdicts[scene].get(eid) == "unsure")
+            if need:
+                reason = f"accuracy: {need} sampled entries need a verdict"
+                out.append(QueueItem(scene, "pass2", 4, reason, url=url))
+            if unsure:
+                reason = f"accuracy: {unsure} unsure verdicts need a decision"
+                out.append(QueueItem(scene, "pass2", 4, reason, url=url))
+    return out

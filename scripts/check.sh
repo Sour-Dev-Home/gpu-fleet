@@ -3,6 +3,7 @@
 #
 #   scripts/check.sh          pre-commit on every file (auto-fixes, then re-checks), then all tests
 #   scripts/check.sh tests    tests only (CI runs pre-commit as its own step)
+#   scripts/check.sh review-js  only the review pages' JavaScript and browser checks (CI's review-js job)
 #
 # Tests run in every package with a pyproject.toml, on the oldest supported Python (3.11),
 # from the lockfile. Prints one summary line per stage; exits non-zero if anything failed.
@@ -14,6 +15,52 @@ cd "$(git rev-parse --show-toplevel)"
 PY=3.11
 failed=0
 mode=${1:-all}
+
+# The review pages' own JavaScript: the Node unit check (Node only), then the checks that start `fleet-review demo`
+# (need uv and ffmpeg) and, for the page checks, a headless Microsoft Edge; about a minute. A page fault the
+# maintainer found by hand (2026-12-05: every add reloaded the bible page) had no check wired in here.
+# Locally a missing tool skips that check with a note. `review-js` mode (the CI job of that name) fails instead, so
+# a runner that lost Edge or ffmpeg cannot go green. In CI the other modes skip this block (the review-js job runs
+# it exactly once, on a runner set up for it) unless FLEET_REVIEW_JS=1.
+have_edge() {
+  local p
+  for p in "${EDGE:-}" "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe" \
+      "C:/Program Files/Microsoft/Edge/Application/msedge.exe" /usr/bin/microsoft-edge; do
+    [ -n "$p" ] && [ -e "$p" ] && return 0
+  done
+  return 1
+}
+review_js() {
+  local strict=$1 t missing out
+  if ! command -v node >/dev/null; then
+    if [ -n "$strict" ]; then echo "review js: FAILED (no node)"; failed=1; else echo "review js: skipped (no node)"; fi
+    return
+  fi
+  for t in js-check cleanup-check bible-check browser-check listen-check; do
+    missing=""
+    if [ "$t" != js-check ]; then
+      command -v uv >/dev/null || missing="$missing uv"
+      command -v ffmpeg >/dev/null || missing="$missing ffmpeg"
+      if [ "$t" != cleanup-check ]; then have_edge || missing="$missing Microsoft-Edge"; fi
+    fi
+    if [ -n "$missing" ]; then
+      if [ -n "$strict" ]; then echo "review $t: FAILED (missing:$missing)"; failed=1
+      else echo "review $t: skipped (missing:$missing)"; fi
+      continue
+    fi
+    out=$(node "review/tools/$t.mjs" 2>&1)
+    if [ $? -eq 0 ]; then echo "review $t: ok"; else
+      printf '%s\n' "$out" | grep -E "FAIL|Error|fail" | head -n 20
+      # the video requests and the server's side, when a check printed them
+      printf '%s\n' "$out" | sed -En '/^--- (video requests|fleet-review demo output)/,$p'
+      echo "review $t: FAILED"; failed=1; fi
+  done
+}
+
+if [ "$mode" = review-js ]; then
+  review_js strict
+  exit $failed
+fi
 
 if [ "$mode" = all ]; then
   # --all-files means all TRACKED files: a new file nobody has `git add`ed yet would be
@@ -115,6 +162,12 @@ if [ -d scripts/tests ]; then
   status=$?
   if [ $status -eq 0 ]; then echo "scripts: $(printf '%s\n' "$out" | tail -n 1)"; else
     printf '%s\n' "$out" | tail -n 20; echo "scripts: FAILED"; failed=1; fi
+fi
+
+if [ "${CI:-}" = true ] && [ "${FLEET_REVIEW_JS:-}" != 1 ]; then
+  echo "review js: skipped in CI (the review-js job runs it; FLEET_REVIEW_JS=1 forces it)"
+else
+  review_js ""
 fi
 
 stop_pg

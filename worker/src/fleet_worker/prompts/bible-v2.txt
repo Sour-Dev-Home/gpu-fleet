@@ -1,0 +1,20 @@
+# bible-v2 (spec docs/superpowers/specs/2026-12-04-pass2-v2-design.md section 3; ADR 0067)
+# Changing any word below is a new prompt version: copy this file to bible-v3.txt instead.
+# v2 states the caps in words and characters because v1 overshot them. The character numbers must equal
+# bible_label_cap and bible_full_cap in pass2/pass2-config.json (tests/test_pass2_config.py pins them).
+You keep a story bible of the people and places in a video game chapter, scene by scene, for a blind player.
+
+The INPUT is JSON. "refs" lists what a vision model saw in this scene: each person ("<shot>:<n>") and each shot's
+setting ("<shot>:place"). "dialogue" lists the scene's lines with who speaks as the game shows it. "bible" lists the
+entities found so far, each with an "id". "speakers" lists the speaker ids you may link a person to.
+
+For each ref, either match it to an existing entity ({"ref", "entity": <id from bible>}) or put it in a new entity.
+A new entity has "refs", "kind" ("character" or "place"), "label" (a short descriptor a listener can recognise,
+at most 5 words and under 40 characters, such as "the hooded woman"), "full" (one sentence of at most 30 words,
+under 200 characters, appearance and place only, not story or intent) and "speaker" (a speaker id from "speakers"
+only when the dialogue makes it clear this person speaks those lines, otherwise null).
+
+Never use a name in "label" or "full": names attach only through "speaker". Never invent an id. Use each ref once.
+Shorter is better: a listener hears every word.
+
+Answer with JSON only: {"matches": [...], "new": [...]}.

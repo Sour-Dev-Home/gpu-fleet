@@ -7,6 +7,7 @@ moved; if it now overlaps a neighbour, the scene is a conflict. Stale = the corr
 machine output's current hash: shown, queued, never applied.
 """
 
+from collections.abc import Iterable
 from dataclasses import dataclass
 
 from .sources import CardDraft, SceneBorders
@@ -127,6 +128,7 @@ class QueueItem:
     panel: str  # borders | card
     rank: int  # 1 conflict, 2 neighbour, 3 stale, 4 low confidence, 5 not reviewed
     reason: str
+    url: str | None = None  # a page that is not a scene panel (the chapter's bible)
 
 
 def _moved(c: Correction, views: dict[str, SceneView]) -> str:
@@ -139,7 +141,10 @@ def _moved(c: Correction, views: dict[str, SceneView]) -> str:
 
 
 def build_queue(
-    scenes: list[SceneBorders], store: Store, drafts: dict[str, CardDraft]
+    scenes: list[SceneBorders],
+    store: Store,
+    drafts: dict[str, CardDraft],
+    more: Iterable[QueueItem] = (),
 ) -> list[QueueItem]:
     views = scene_views(scenes, store)
     last = store.latest()
@@ -149,8 +154,6 @@ def build_queue(
     order = {s.scene: i for i, s in enumerate(scenes)}
     items: list[QueueItem] = []
     for name, v in views.items():
-        if v.borders.kind != "evt":
-            continue  # movies bound in-engine scenes; they are described by hand, not cut here
         if v.conflict:
             items.append(QueueItem(name, "borders", 1, f"conflict: {v.conflict}"))
         elif v.reviewed and not v.stale:
@@ -185,4 +188,5 @@ def build_queue(
                 )
             else:
                 items.append(QueueItem(name, "card", 5, "card not reviewed"))
+    items += more
     return sorted(items, key=lambda i: (i.rank, order[i.scene], i.panel != "borders"))

@@ -16,29 +16,12 @@ CARD = {
 }
 
 
-@pytest.fixture
-def calls():
-    return []
-
-
-@pytest.fixture
-def client(data, store, calls):
-    def run(argv):
-        calls.append(argv)
-        with open(argv[-1], "wb") as f:
-            f.write(bytes(range(256)) * 8)
-
-    c = TestClient(
-        create_app(data, TOKEN, PORT, store=store, media=Media(data, run=run)),
-        base_url=BASE,
-        raise_server_exceptions=False,
-    )
-    assert c.get(f"/?t={TOKEN}", follow_redirects=False).status_code == 303
-    return c
-
-
 def test_queue_and_next(client):
-    assert [i["scene"] for i in client.get("/api/queue").json()] == ["ch1-s003", "ch1-s002"]
+    assert [i["scene"] for i in client.get("/api/queue").json()] == [
+        "ch1-s003",
+        "ch1-s001",
+        "ch1-s002",
+    ]
     r = client.get("/next", follow_redirects=False)
     assert r.status_code == 303 and r.headers["location"] == "/scene/ch1-s003#borders"
     assert "ch1-s003" in client.get("/").text
@@ -56,7 +39,7 @@ def test_save_records_set_for_moved_and_confirm_for_unmoved(client, store, data)
     )
     assert (start.kind, start.value, start.based_on) == ("confirm", 10.0, sha)
     assert (end.kind, end.value, end.producer) == ("set", 32.2, "test")
-    assert r.json()["next"] == "/scene/ch1-s003#borders"  # the neighbour comes next
+    assert r.json()["next"] == "/scene/ch1-s001#borders"  # a neighbour comes next (the movie too)
 
 
 def test_border_values_are_rounded_to_ms(client, store):
@@ -78,10 +61,13 @@ def test_bad_border_requests(client):
         {"action": "nope", "start": 10.0, "end": 20.0},
     ]:
         assert client.post("/api/scene/ch1-s002/borders", json=body).status_code == 400
-    assert (
-        client.post("/api/scene/ch1-s001/borders", json={"action": "confirm"}).status_code == 400
-    )  # a movie
     assert client.post("/api/scene/nope/borders", json={"action": "confirm"}).status_code == 404
+
+
+def test_a_movie_border_save_is_recorded(client, store):
+    r = client.post("/api/scene/ch1-s001/borders", json={"action": "confirm"})
+    assert r.status_code == 200 and len(r.json()["recorded"]) == 2
+    assert store.effective("ch1-s001", "border.start").kind == "confirm"
 
 
 def test_card_flow(client, store, data):

@@ -1,0 +1,32 @@
+{
+  "config": {},
+  "cps": 15.0,
+  "kind": "movie",
+  "scene": {"start": 100.0, "end": 120.0},
+  "lines": [
+    {"event": "demo_001", "order": 1, "t": 103.0, "end": 106.2, "score": 0.91, "label": "ilse", "occurrence": 1},
+    {"event": "demo_001", "order": 2, "t": 107.5, "end": 110.0, "score": 0.84, "label": "bram", "occurrence": 1}
+  ],
+  "unplaced": [],
+  "shots": [
+    {"shot": 1, "start": 100.0},
+    {"shot": 2, "start": 104.0},
+    {"shot": 3, "start": 108.5},
+    {"shot": 4, "start": 113.0},
+    {"shot": 5, "start": 117.0}
+  ],
+  "choices": [],
+  "boxes": null,
+  "expect": {
+    "entries": [
+      {"id": "card", "seq": 1, "type": "card", "importance": "essential", "shots": []},
+      {"id": "silent:1", "seq": 2, "type": "silent", "shots": [2], "after": "demo_001:1", "at": 6.2, "gap": 1.3, "room": 1.3, "fits_chars": 12},
+      {"id": "silent:2", "seq": 3, "type": "silent", "shots": [3], "after": "demo_001:2", "at": 10.0, "gap": 3.0, "room": 3.0, "fits_chars": 37},
+      {"id": "silent:3", "seq": 4, "type": "silent", "shots": [4], "after": "demo_001:2", "at": 13.0, "gap": 4.0, "room": 4.0, "fits_chars": 52},
+      {"id": "silent:4", "seq": 5, "type": "silent", "shots": [5], "after": "demo_001:2", "at": 17.0, "gap": 3.0, "room": 3.0, "fits_chars": 37},
+      {"id": "recap", "seq": 6, "type": "recap", "importance": "detail", "shots": []}
+    ],
+    "flags": [],
+    "firstLineAt": 3.0
+  }
+}
