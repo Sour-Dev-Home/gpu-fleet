@@ -973,7 +973,9 @@ Only when that works, run a footage scene from the panel.
 **Last drilled:** 2026-12-06, the first live run by hand: one 10 s CC-BY clip (Big Buck Bunny sample) as `open`,
 `ch9-s001`, worker `colab2`. Enqueue (real presigned PUT), lease, worker GET, result, fetch: "1 done, 0 pending, 0
 mismatched", one `pass1/001-1.json` (5 frames, a correct description). Two stops before it worked: a stale checkout
-and a stale vault token (see above). The panel's footage run is next.
+and a stale vault token (see above). The same day, the panel's first footage run: `ch1-s004` from Run pass 1 (no
+vault; the token from Secret Manager), worker `colab2`: "3 done, 0 pending, 0 mismatched", 3 well-formed results. Its
+clips were "already there" (an earlier run under 7 days old), so it did not upload; the open run above proved the PUT.
 
 ## A chapter through pass 2 v2 (ADR 0067)
 **When:** a chapter's pass 1 results are fetched and you want the mod's `scene-card.json` per scene. Order:
