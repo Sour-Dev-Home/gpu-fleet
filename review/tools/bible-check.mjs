@@ -98,12 +98,13 @@ try {
   check("the click is written to bible.places.json", at && at.scene === "d1-s003" && at.shot === 1
         && Math.abs(at.x - 0.5) < 0.02 && Math.abs(at.y - 0.5) < 0.02, JSON.stringify(places.places));
 
-  // what `--placed` then writes: the page puts it into the empty boxes, unsaved, and an ordinary Save keeps it
+  // what `--placed` then writes: the page puts it into the empty boxes, unsaved, and an ordinary Save keeps it.
+  // --placed copies the click's own x and y (final review I2: a description for another click is not offered).
   const d1 = join(demoFolder("fleet-review-bible-check"), "d1");
   const sha = createHash("sha256").update(readFileSync(join(d1, "bible.draft.json"))).digest("hex");
   const got = { label: "a short courier", full: "A short courier in a green cap." };
   writeFileSync(join(d1, "bible.placed.json"), JSON.stringify({ schema: "bible-placed-v1", chapter: "d1", draft_sha256: sha,
-    entities: { "char-03": { scene: "d1-s003", shot: 1, x: 0.5, y: 0.5, box: [0.35, 0.15, 0.65, 0.85], ...got } } }));
+    entities: { "char-03": { scene: "d1-s003", shot: 1, x: at.x, y: at.y, box: [0.35, 0.15, 0.65, 0.85], ...got } } }));
   await b.js("location.reload()");
   await b.until(`document.querySelector('${CASS} input.label')?.value === ${JSON.stringify(got.label)}`, 8000);
   const boxes = await b.js(`[document.querySelector('${CASS} input.label').value, document.querySelector('${CASS} .full').value]`);
