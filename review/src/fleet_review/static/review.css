@@ -1109,6 +1109,9 @@ select {
   padding: var(--space-2) 0;
   border-bottom: 1px solid var(--rule-soft);
 }
+.scene-list li .pill {
+  justify-self: start; /* a pill hugs its word, not the whole column */
+}
 
 /* ---- story bible (task 13g): entity cards with every shot, speaker cards with line frames ---- */
 .bible h2 {
