@@ -8,7 +8,6 @@
   const P = window.BiblePlan;
   const url = `/api/chapter/${root.dataset.chapter}/bible`;
   const entities = JSON.parse(root.dataset.entities || "[]");
-  const cards = JSON.parse(root.dataset.speakers || "null");
   // A one-card action (save, add, remove) refreshes only that card from the server's page: no reload, no scroll
   // jump. A multi-card action (split, merge, confirm) reloads, and comes back to where the reviewer was.
   const SCROLL = "fleet-bible-scroll";
@@ -41,6 +40,12 @@
     entities.splice(0, entities.length, ...JSON.parse(doc.querySelector("div.bible").dataset.entities || "[]"));
     syncRail(doc);
     const typed = keepTyped ? valuesOf(old) : null, fields = keepTyped ? unsaved(old) : [];
+    // keep the clicked control where it was on screen: the card's header can reflow (a pill, a count) above it
+    // When the control is gone from the refreshed card, the card itself is the anchor on both sides (final re-review
+    // N1: mixing the old control's top with the new card's jumped the page by the control's offset in the card).
+    const ctl = card => (focus && card.querySelector(focus)) || null;
+    const top = n => n.getBoundingClientRect().top;
+    const before = { ctl: ctl(old) && top(ctl(old)), card: top(old) };
     const node = document.adoptNode(fresh);
     old.replaceWith(node);
     wire(node);
@@ -53,19 +58,23 @@
     if (fields.includes("full")) node.querySelector(".full").value = typed.full;
     updateState(node);
     for (const c of document.querySelectorAll("article.entity")) updateState(c); // the fresh rail lost the unsaved rows
+    const now = ctl(node);
+    window.scrollBy(0, now && before.ctl != null ? top(now) - before.ctl : top(node) - before.card);
     const f = focus && node.querySelector(focus);
     if (f) f.focus({ preventScroll: true });
   }
   // After a card refresh the rail's To do, Confirm and its reason come from the same fetched page: a Save can finish
-  // an item. Confirm only ever takes the server's state, so this never enables it past the server's rule.
+  // an item. The server's state is kept apart (`server`), and updatePage applies P.confirmState on top of it: unsaved
+  // cards can only disable Confirm, never enable it past the server's rule.
+  const whyEl = document.querySelector(".phead .why"), confirmBtn = document.getElementById("confirm");
+  const server = { disabled: !!(confirmBtn && confirmBtn.disabled), why: whyEl ? whyEl.textContent : "" };
   function syncRail(doc) {
     const pick = d => d.querySelector("aside.rail ul.todo, aside.rail .todo-none");
     const old = pick(document), fresh = pick(doc);
     if (old && fresh) old.replaceWith(document.adoptNode(fresh));
-    const btn = document.getElementById("confirm"), theirs = doc.getElementById("confirm");
-    if (btn && theirs) btn.disabled = theirs.disabled;
-    const why = document.querySelector(".phead .why"), theirWhy = doc.querySelector(".phead .why");
-    if (why && theirWhy) why.textContent = theirWhy.textContent;
+    const theirs = doc.getElementById("confirm"), theirWhy = doc.querySelector(".phead .why");
+    if (theirs) server.disabled = theirs.disabled;
+    if (theirWhy) server.why = theirWhy.textContent;
   }
   const el = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n; };
 
@@ -109,37 +118,6 @@
     if (thumb && !box.contains(thumb)) open(thumb, thumb.dataset.kind === "line"); // a speaker's line plays at once
   });
 
-  // ---- the speaker chosen on a card: its frames beside the entity's strip ----
-  function thumbOf(f, alt) {
-    const b = el("button", "thumb");
-    b.type = "button";
-    Object.assign(b.dataset, { scene: f.scene, t: f.t.toFixed(3), end: f.end == null ? "" : f.end.toFixed(3), kind: "line", src: f.src, alt });
-    b.setAttribute("aria-label", `Play ${alt}`);
-    const img = el("img");
-    Object.assign(img, { loading: "lazy", src: f.src, alt, width: 160, height: 90 });
-    b.append(img);
-    return b;
-  }
-  function showSpeaker(card) {
-    const aside = card.querySelector("aside.speaker-frames");
-    const got = P.speakerFrames(cards, card.querySelector("select.speaker").value);
-    aside.replaceChildren();
-    aside.hidden = !got.title;
-    if (!got.title) return;
-    aside.append(el("h4", null, `Speaker: ${got.title}`));
-    if (got.note) aside.append(el("p", "dim", got.note));
-    for (const f of got.frames) {
-      const fig = el("figure");
-      const c = el("figcaption");
-      c.append(el("span", "box-name", f.box || "(no box name)"), ` ${f.text} `);
-      const a = el("a", null, `${f.scene}, ${f.t.toFixed(1)} s`);
-      a.href = f.listen;
-      c.append(a);
-      fig.append(thumbOf(f, `${f.scene} at ${f.t.toFixed(1)} s`), c);
-      aside.append(fig);
-    }
-  }
-
   // ---- merge: the other entities as thumbnail + label choices ----
   function showMerge(card, btn) {
     const panel = card.querySelector(".merge-choices");
@@ -177,21 +155,24 @@
     return r;
   }
 
-  // ---- speaker-first drafts: candidate shots greyed with "add", picked ones with "remove" ----
+  // ---- the card's one frames grid (spec 2026-12-05, Bible card): every candidate and placed shot, captioned with
+  // its scene, shot and dialogue line; picked ones offer "remove", greyed ones "add"; "not this one" per scene ----
+  // the frames this page removed from a card, by card id: kept in its grid with "add" (P.keepRemoved)
+  const removedOf = new Map();
   function showCandidates(card) {
     const e = entities.find(x => x.id === card.dataset.id), panel = card.querySelector("div.cands");
-    const list = e ? P.candidateChoices(e) : [];
+    const list = e ? P.keepRemoved(P.candidateChoices(e), removedOf.get(card.dataset.id)) : [];
+    panel._list = list; // what a remove records (removedOf)
     panel.replaceChildren();
+    const place = !!(e && e.needs_place); // ADR 0080: code could not locate this speaker; the reviewer clicks them
+    panel.classList.toggle("place", place);
     if (!list.length) return;
-    const place = e.needs_place; // ADR 0080: code could not locate this speaker; the reviewer clicks them in a frame
-    panel.append(el("p", "dim", place
-      ? "Code could not find this speaker. Click them in one of the frames (the marker shows where); the " +
-        "description is written afterwards by fleet-pass2 bible --placed."
-      : "Shots at this speaker's lines: add the ones that show them."));
     if (place && e.place) panel.append(el("p", "place-note", P.placeNote(e.place)));
     const frames = el("div", "frames");
+    const ticks = new Set(); // the scenes whose first picked frame carries "not this one"
     for (const c of list) {
-      const fig = el("figure", c.picked ? "cand picked" : "cand");
+      const fig = el("figure", c.picked ? "cand picked" : c.removed ? "cand removed" : "cand");
+      fig.dataset.scene = c.scene;
       const alt = `${c.scene} shot ${c.shot}`;
       if (place && c.src) {
         const wrap = el("div", "place-frame");
@@ -217,10 +198,27 @@
         t.append(img);
         fig.append(t);
       } else fig.append(el("span", "thumb none", "no frame"));
-      const b = el("button", "cand-toggle", c.label);
-      b.type = "button";
-      Object.assign(b.dataset, { scene: c.scene, shot: String(c.shot), on: String(c.on) });
-      fig.append(el("figcaption", null, `${c.scene} shot ${c.shot}`), b);
+      const cap = el("figcaption"), where = el("a", null, alt);
+      where.href = `/scene/${encodeURIComponent(c.scene)}/listen`;
+      cap.append(where);
+      if (c.text) cap.append(el("span", "line", ` · “${c.text}”`));
+      const row = el("div", "row");
+      row.append(el("span", null, place ? "click the speaker" : c.picked ? "kept" : c.removed ? "removed" : "not added"));
+      if (!place && c.picked && !ticks.has(c.scene)) { // a split moves whole scenes: one tick per scene
+        ticks.add(c.scene);
+        const lab = el("label", "check"), box = el("input", "not-this");
+        box.type = "checkbox";
+        box.dataset.scene = c.scene;
+        lab.append(box, " not this one");
+        row.append(lab);
+      }
+      if (c.toggle) {
+        const b = el("button", "cand-toggle", c.label);
+        b.type = "button";
+        Object.assign(b.dataset, { scene: c.scene, shot: String(c.shot), on: String(c.on) });
+        row.append(b);
+      }
+      fig.append(cap, row);
       frames.append(fig);
     }
     panel.append(frames);
@@ -228,11 +226,10 @@
 
   // ADR 0080: the description fleet-pass2 bible --placed wrote for this card goes into its empty boxes, unsaved:
   // the reviewer reads it where it will live and keeps it with the ordinary Save
+  // (ADR 0083: the note sits under each filled box; the card's "filled in, not saved" To do row says the rest)
   function fillPlaced(card) {
-    const e = entities.find(x => x.id === card.dataset.id), panel = card.querySelector("div.place-offer");
+    const e = entities.find(x => x.id === card.dataset.id);
     const got = e ? P.placedOffer(e) : null, fill = P.placedFill(got, valuesOf(card));
-    panel.replaceChildren();
-    panel.hidden = true; // the note now sits under each filled box (ADR 0083)
     if (!got) return;
     for (const [sel, text] of [["input.label", fill.label], [".full", fill.full]]) {
       if (text == null) continue;
@@ -255,38 +252,60 @@
     }
     return ul;
   }
-  function setTodoRow(id, name, on) {
+  // The page's own row for a card: kind "filled" (a description filled from the click, not saved yet: it stands in
+  // for the server's "needs placing" row, which is hidden meanwhile), "unsaved" (typed edits), or null for none.
+  // Rows keep the spec's order among the server's (bible-plan.TODO_ORDER).
+  const TEXT = { filled: "filled in, not saved", unsaved: "not saved" };
+  function setTodoRow(id, name, kind) {
     const ul = todoList();
     if (!ul) return;
-    const mine = [...ul.querySelectorAll("li[data-unsaved]")].find(li => li.dataset.unsaved === id);
-    if (on && !mine) {
+    const href = `#card-${id}`;
+    for (const li of ul.querySelectorAll("li[data-kind=place]"))
+      if (li.querySelector("a")?.getAttribute("href") === href) li.hidden = kind === "filled";
+    let mine = [...ul.querySelectorAll("li[data-unsaved]")].find(li => li.dataset.unsaved === id);
+    if (mine && mine.dataset.kind !== kind) { mine.remove(); mine = null; }
+    if (kind && !mine) {
       const li = el("li"), a = el("a");
       li.dataset.unsaved = id;
-      a.href = `#card-${id}`;
-      a.append(el("span", null, `${name}: not saved`), el("span", "n", "save"));
+      li.dataset.kind = kind;
+      a.href = href;
+      a.append(el("span", null, `${name}: ${TEXT[kind]}`), el("span", "n", "save"));
       li.append(a);
-      ul.append(li);
-    } else if (on) mine.querySelector("span").textContent = `${name}: not saved`;
-    else if (mine) mine.remove();
+      const rows = [...ul.children];
+      ul.insertBefore(li, rows[P.todoInsertAt(rows.map(r => r.dataset.kind || ""), kind)] || null);
+    } else if (kind) mine.querySelector("span").textContent = `${name}: ${TEXT[kind]}`;
     if (!ul.children.length) ul.replaceWith(el("p", "todo-none", "Nothing left to do."));
+  }
+  // The header follows the cards: "N of M cards saved", and Confirm's reason names the unsaved ones
+  const summary = document.querySelector(".phead .pstat span:not(.pill)");
+  function updatePage() {
+    const all = [...root.querySelectorAll("article.entity")];
+    const dirty = all.filter(c => unsaved(c).length).length;
+    const saved = all.filter(c => ["saved", "no shots"].includes(c.querySelector(".state .pill").textContent)).length;
+    if (summary) summary.textContent = P.savedLine(saved, all.length, summary.textContent);
+    const c = P.confirmState(server, dirty);
+    if (confirmBtn) confirmBtn.disabled = c.disabled;
+    if (whyEl) whyEl.textContent = c.why;
   }
   function updateState(card) {
     const e = entities.find(x => x.id === card.dataset.id) || {};
     const dirty = unsaved(card).length > 0;
     const pill = card.querySelector(".state .pill"), save = card.querySelector("button.save");
+    const s = P.cardState(e, dirty);
     card.classList.toggle("needs", dirty || !!e.needs_place);
-    pill.className = dirty ? "pill todo" : e.needs_place ? "pill todo" : "pill ok";
-    pill.textContent = dirty ? "unsaved" : e.needs_place ? "needs placing" : "saved";
+    pill.className = `pill ${s.kind}`;
+    pill.textContent = s.text;
     save.classList.toggle("p", dirty);
     save.disabled = !dirty;
     save.textContent = dirty ? "Save" : "Saved";
-    setTodoRow(card.dataset.id, card.querySelector("header h3").textContent, dirty);
+    const filled = dirty && card.querySelector(".filled") !== null;
+    setTodoRow(card.dataset.id, card.querySelector("header h3").textContent, filled ? "filled" : dirty ? "unsaved" : null);
+    updatePage();
   }
 
   for (const card of root.querySelectorAll("article.entity")) wire(card);
 
   function wire(card) {
-    showSpeaker(card);
     showCandidates(card);
     const sp = card.querySelector("select.speaker");
     const lock = P.speakerLock(root.dataset.method, (entities.find(x => x.id === card.dataset.id) || {}).speaker);
@@ -304,8 +323,12 @@
     card.addEventListener("keydown", e => { // Ctrl+S (Cmd+S on a Mac) saves this card, not the page
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") { e.preventDefault(); card.querySelector("button.save").click(); }
     });
+    card.addEventListener("change", e => { // "not this one" greys that scene's frames
+      const box = e.target.closest("input.not-this");
+      if (box) for (const f of card.querySelectorAll("figure.cand"))
+        if (f.dataset.scene === box.dataset.scene) f.classList.toggle("ticked", box.checked);
+    });
     card.querySelector("select.speaker").addEventListener("change", () => {
-      showSpeaker(card);
       st = applyLabel(card, st);
       // the card's title follows "Who is this"; unlinked, it shows the label again
       const sel = card.querySelector("select.speaker"), h = card.querySelector("header h3");
@@ -322,11 +345,16 @@
         if (at) send({ action: "place", id, scene: img.dataset.scene, shot: Number(img.dataset.shot), ...at }, id, "img.place-target");
       } else if (e.target.closest("button.cand-toggle")) {
         const d = e.target.closest("button.cand-toggle").dataset;
+        const list = card.querySelector("div.cands")._list || [];
+        const at = list.findIndex(c => c.scene === d.scene && String(c.shot) === d.shot);
+        const kept = (removedOf.get(id) || []).filter(r => !(r.scene === d.scene && String(r.shot) === d.shot));
+        if (d.on === "false" && at >= 0) kept.push({ ...list[at], at }); // a remove: keep it listed, with add
+        removedOf.set(id, kept);
         send({ action: "shot", id, scene: d.scene, shot: Number(d.shot), on: d.on === "true" }, id,
              `button.cand-toggle[data-scene="${CSS.escape(d.scene)}"][data-shot="${CSS.escape(d.shot)}"]`);
       } else if (e.target.closest("button.split")) {
-        const groups = [...card.querySelectorAll("section.scene-group")]
-          .map(g => ({ scene: g.dataset.scene, ticked: g.querySelector("input.not-this").checked }));
+        const groups = [...card.querySelectorAll("input.not-this")] // one per scene the card is placed in
+          .map(box => ({ scene: box.dataset.scene, ticked: box.checked }));
         const scenes = P.tickedScenes(groups), problem = P.splitProblem(scenes, groups.length);
         if (problem) toast(problem, true);
         else send({ action: "split", id, scenes });

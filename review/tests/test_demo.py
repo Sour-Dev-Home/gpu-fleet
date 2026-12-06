@@ -291,3 +291,24 @@ def test_demo_d1_s003_ships_a_pass2_v2_draft_the_room_can_mark_reviewed(tmp_path
     assert p["machine"]["schema"] == "pass2-v2" and p["machine"]["model"] == "demo-model"
     html = c.get("/scene/d1-s003/listen").text
     assert "id=mark-reviewed class='btn p'>" in html and "texts not reviewed" in html
+
+
+def test_demo_shows_the_model_agreement_table_without_touching_the_queue(tmp_path, fake_ffmpeg):
+    # UI review I-2: an invented agreement fixture, so the queue's table renders and capture.mjs can show it. Its
+    # model and prompt are no demo pass 2's, so no scene's queue reason changes.
+    from conftest import BASE, PORT, TOKEN
+    from fastapi.testclient import TestClient
+    from fleet_review.app import create_app
+
+    data = tmp_path / "demo"
+    build(data, run=fake_ffmpeg)
+    c = TestClient(create_app(data, TOKEN, PORT, table=data / "table"), base_url=BASE)
+    assert c.get(f"/?t={TOKEN}", follow_redirects=False).status_code == 303
+    html = c.get("/").text
+    table = html[html.index("<table class=agreement>") :]
+    assert "<td>demo-model-old</td><td>pass2-v1</td>" in table and "not yet" in table
+    assert table.count("<tr><td>") == 2  # a trusted pair and one not yet trusted
+    # the reference scene has no pass 2 of its own, so the queue lists no pass 2 item for it
+    assert not [
+        i for i in c.get("/api/queue").json() if i["scene"] == "d1-s001" and i["panel"] == "pass2"
+    ]

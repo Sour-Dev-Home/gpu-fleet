@@ -119,6 +119,10 @@ function borders() {
   // S and E set the start and end at the video's frame; ignored while typing, with a modifier, or on a button.
   const typing = t => t instanceof HTMLTextAreaElement || t instanceof HTMLSelectElement
     || (t instanceof HTMLInputElement && !["range", "checkbox", "radio"].includes(t.type));
+  // Space toggles or follows a focused control itself (final review M1): a checkbox, a radio, a summary, a link
+  const ownsSpace = t => t instanceof HTMLButtonElement || t instanceof HTMLAnchorElement
+    || (t instanceof HTMLElement && t.tagName === "SUMMARY")
+    || (t instanceof HTMLInputElement && ["checkbox", "radio"].includes(t.type));
   window.addEventListener("keydown", e => {
     if (e.target.tagName === "TEXTAREA" || e.target.tagName === "INPUT" && e.target.type === "text") return;
     if (e.key === "," || e.key === ".") {
@@ -127,8 +131,7 @@ function borders() {
       const t = video.currentTime + (e.key === "." ? FRAME : -FRAME);
       video.currentTime = Math.min(to - from, Math.max(0, t));
     }
-    const free = !e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey && !typing(e.target)
-      && !(e.target instanceof HTMLButtonElement);
+    const free = !e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey && !typing(e.target) && !ownsSpace(e.target);
     if (free && e.key === " ") {
       e.preventDefault();
       if (video.paused) video.play(); else video.pause();

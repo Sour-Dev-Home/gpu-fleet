@@ -30,6 +30,20 @@ try {
   await b.go(`${demo.base}/chapter/d1/bible`);
   await b.until("document.querySelectorAll('.cands figure.cand').length >= 3");
 
+  // the header and Confirm (final review I2, I3): Cass waits for a click, which the server's confirm refuses (a blank
+  // card); Bram has no shots, a warning only; the header counts the saved cards
+  const head = await b.js(`({ off: document.getElementById('confirm')?.disabled,
+    why: document.querySelector('.phead .why')?.textContent || "",
+    line: document.querySelector('.phead .pstat span:not(.pill)')?.textContent || "",
+    bram: document.querySelector('${BRAM} .state')?.textContent, url: location.pathname,
+    h1: document.querySelector('h1')?.textContent })`);
+  check("Confirm is disabled while a card needs placing, and says so", head.off
+        && head.why.startsWith("Place the 1 card in To do first."), JSON.stringify(head));
+  check("the header says how many cards are saved", head.line.startsWith("3 of 4 cards saved · demo:1 · drafted "), head.line);
+  check("a card with no shots says so", head.bram === "no shots", head.bram);
+  check("one frames grid per card: no scene strip and no evidence column", await b.js(
+    "!document.querySelector('section.scene-group, aside.speaker-frames, div.place-offer, .compare')"), "");
+
   // layout: tiles of one card share a top edge and a width, and the frame is big enough to judge
   const tiles = await b.js(`[...document.querySelectorAll('article.entity[data-id="char-01"] .cands figure.cand')]
     .map(f => { const r = f.getBoundingClientRect(), i = f.querySelector("img").getBoundingClientRect();
@@ -45,15 +59,17 @@ try {
 
   // add: the card updates in place; the page does not reload or jump
   await b.js(`document.querySelector(${JSON.stringify(TOGGLE)}).scrollIntoView({block: "center"}); window.__kept = 1; true`);
-  const y0 = await b.js("Math.round(window.scrollY)");
+  // where the clicked control sits on screen (the card's header above it can lose a line: "no shots" -> "unsaved")
+  const atY = `Math.round(document.querySelector(${JSON.stringify(TOGGLE)}).getBoundingClientRect().top)`;
+  const y0 = await b.js(atY);
   await click(b, TOGGLE);
   const picked = await b.until(`document.querySelector(${JSON.stringify(TOGGLE)})?.textContent === "remove"`, 5000);
   check("add marks the shot picked", picked, await b.js(`document.querySelector(${JSON.stringify(TOGGLE)})?.textContent`));
   check("add does not reload the page", await b.js("window.__kept === 1"), "window state kept");
-  const y1 = await b.js("Math.round(window.scrollY)");
-  check("add keeps the scroll position", Math.abs(y1 - y0) < 40, `${y0} -> ${y1}`);
+  const y1 = await b.js(atY);
+  check("add keeps the clicked button where it was on screen", Math.abs(y1 - y0) < 8, `${y0} -> ${y1}`);
   check("focus stays on the shot's button", await b.js(`document.activeElement === document.querySelector(${JSON.stringify(TOGGLE)})`), "focus");
-  check("the card's count follows", await b.js(`document.querySelector('${BRAM} header').textContent.includes("1 shot(s)")`),
+  check("the card's count follows", await b.js(`document.querySelector('${BRAM} header').textContent.includes("1 shot in 1 scene")`),
         await b.js(`document.querySelector('${BRAM} header').textContent.replace(/\\s+/g, " ").trim()`));
 
   // remove: back again, still in place; and the refreshed card's buttons still work
@@ -69,14 +85,6 @@ try {
   await b.until(`document.querySelector(${JSON.stringify(TOGGLE)})?.textContent === "remove"`, 5000);
   check("an add keeps a label typed but not saved", await b.js(`document.querySelector('${LABEL}').value`) === "the tallest guard",
         await b.js(`document.querySelector('${LABEL}').value`));
-  // the demo chapter still has a card to place, so the server renders Confirm disabled (ADR 0083); enable it here to
-  // pin bible.js's own guard, which must hold even if the server let a click through
-  await b.js("document.getElementById('confirm').disabled = false; true");
-  await click(b, "#confirm");
-  const refused = await b.until("[...document.querySelectorAll('.toast, [role=status]')]" +
-    ".some(t => /char-02 has unsaved changes/.test(t.textContent))", 5000);
-  check("confirm waits while a card has unsaved changes", refused && await b.js("window.__kept === 1")
-        && await b.js(`document.querySelector('${LABEL}').value`) === "the tallest guard", "refused, no reload");
   await click(b, TOGGLE); // back to no shots, as the save below expects
   await b.until(`document.querySelector(${JSON.stringify(TOGGLE)})?.textContent === "add"`, 5000);
 
@@ -88,8 +96,10 @@ try {
   // card state (ADR 0083): an edit makes the card say unsaved, with Save as the accent button and a To do row
   const SAVE = `${BRAM} button.save`;
   await b.until(`document.querySelector(${JSON.stringify(SAVE)})?.textContent === "Saved"`, 5000);
-  check("a saved card says saved with Save disabled", await b.js(`document.querySelector('${BRAM} .state').textContent`) === "saved"
-        && await b.js(`document.querySelector(${JSON.stringify(SAVE)}).disabled`) === true, "saved");
+  // Bram is saved but still has no shots: its pill keeps the warning (final review I3, the card's "no shots" pill)
+  const savedState = await b.js(`document.querySelector('${BRAM} .state').textContent`);
+  check("a saved card with no shots says no shots, with Save disabled", savedState === "no shots"
+        && await b.js(`document.querySelector(${JSON.stringify(SAVE)}).disabled`) === true, savedState);
   const edit = text => b.js(`(() => { const i = document.querySelector('${LABEL}'); i.value = ${JSON.stringify(text)};
     i.dispatchEvent(new Event("input", { bubbles: true })); return true; })()`);
   await edit("the tallest guard, edited");
@@ -108,6 +118,28 @@ try {
   await b.js(`document.querySelector('${LABEL}').dispatchEvent(new KeyboardEvent("keydown", { key: "s", ctrlKey: true, bubbles: true })); true`);
   check("Ctrl+S in a card saves it", await b.until(`document.querySelector(${JSON.stringify(SAVE)})?.textContent === "Saved"
     && document.querySelector('${LABEL}').value === "the tallest guard, ctrl-s"`, 5000), "saved by keyboard");
+
+  // final re-review N1: char-04 has no candidates, so its grid lists only where it is placed. A removed frame stays
+  // there, marked removed, with "add" to bring it back; the clicked button keeps its place on screen.
+  const DARA = 'article.entity[data-id="char-04"]';
+  const D2 = `${DARA} button.cand-toggle[data-scene="d1-s003"][data-shot="2"]`;
+  await b.js(`document.querySelector(${JSON.stringify(D2)}).scrollIntoView({block: "center"}); window.__kept = 1; true`);
+  const dy0 = await b.js(`Math.round(document.querySelector(${JSON.stringify(D2)}).getBoundingClientRect().top)`);
+  await click(b, D2);
+  const gone = await b.until(`document.querySelector(${JSON.stringify(D2)})?.textContent === "add"`, 5000);
+  const removedFig = await b.js(`(() => { const f = document.querySelector(${JSON.stringify(D2)})?.closest('figure');
+    return f && { cls: f.className, row: f.querySelector('.row span').textContent,
+      top: Math.round(document.querySelector(${JSON.stringify(D2)}).getBoundingClientRect().top),
+      count: document.querySelector('${DARA} header').textContent.replace(/\\s+/g, " ") }; })()`);
+  check("a removed frame of a card without candidates stays, marked removed, with add", gone && removedFig
+        && /\bremoved\b/.test(removedFig.cls) && removedFig.row === "removed" && /1 shot in 1 scene/.test(removedFig.count),
+        JSON.stringify(removedFig));
+  check("removing it keeps the button where it was on screen, with no reload", removedFig
+        && Math.abs(removedFig.top - dy0) < 8 && await b.js("window.__kept === 1"), `${dy0} -> ${removedFig && removedFig.top}`);
+  await click(b, D2);
+  check("add brings it back", await b.until(`document.querySelector(${JSON.stringify(D2)})?.textContent === "remove"
+    && /2 shots in 1 scene/.test(document.querySelector('${DARA} header').textContent)`, 5000),
+        await b.js(`document.querySelector('${DARA} header').textContent.replace(/\\s+/g, " ")`));
   // place me (ADR 0080): Cass is a speaker code could not locate; a click on a frame marks them, in place, and is
   // mirrored to bible.places.json for `fleet-pass2 bible --placed`
   const CASS = 'article.entity[data-id="char-03"]';
@@ -140,13 +172,25 @@ try {
   const flags = await b.js(`[...document.querySelectorAll('${CASS} .filled')].map(n => n.nextElementSibling?.className + ":" + n.nextElementSibling?.textContent)`);
   check("each filled box is marked and flagged right after it", flags.length === 2 && flags.every(f => f === "flag:filled from your click, not saved"),
         JSON.stringify(flags));
+  // To do in the spec's order: "filled in, not saved" stands in for Cass's "needs placing" row, before "no shots"
+  const rows = await b.js(`[...document.querySelectorAll("aside.rail ul.todo li")].filter(li => !li.hidden)
+    .map(li => li.dataset.kind + ":" + li.textContent.trim())`);
+  check("a filled card is listed once, as filled in and not saved, before the warnings", rows.length === 2
+        && /^filled:Cass: filled in, not saved/.test(rows[0]) && /^shots:/.test(rows[1]), JSON.stringify(rows));
+  // final re-review N3: the server's blocker (Cass is still to place until her save) is the one reason shown
+  const filledState = await b.js(`({ off: document.getElementById('confirm').disabled,
+    why: document.querySelector('.phead .why').textContent })`);
+  check("a server blocker's reason comes before the unsaved count", filledState.off
+        && filledState.why === "Place the 1 card in To do first. Confirm locks the bible for pass 2.", JSON.stringify(filledState));
   await click(b, `${CASS} button.save`);
-  const kept = await b.until(`document.querySelector('${CASS} div.place-offer')?.hidden === true`, 5000);
+  // final review M9: wait for the save itself (the refreshed card reads saved), not for an element that is always hidden
+  const kept = await b.until(`document.querySelector('${CASS} .state')?.textContent === "saved"
+    && document.querySelector('${CASS} button.save')?.textContent === "Saved"`, 5000);
   check("Save keeps it: the card no longer needs placing", kept && await b.js(`document.querySelector('${CASS} input.label').value`) === got.label,
-        await b.js(`document.querySelector('${CASS} div.place-offer')?.textContent`));
+        await b.js(`document.querySelector('${CASS} .state')?.textContent`));
   // after a card Save the rail and Confirm come from the server again (ADR 0083 fix round): compare with a fresh GET.
-  // The demo keeps another item in To do (Bram has no shots), so the list cannot be emptied here: the rows (not the
-  // unsaved ones bible.js adds), Confirm's state and the reason must equal the fresh page's.
+  // The demo keeps a warning in To do (Bram has no shots): the rows (not the unsaved ones bible.js adds), Confirm's
+  // state and the reason must equal the fresh page's.
   const railState = `(doc) => ({
     rows: [...doc.querySelectorAll("aside.rail ul.todo li:not([data-unsaved])")].map(li => li.textContent.trim())
       .concat([...doc.querySelectorAll("aside.rail .todo-none")].map(p => p.textContent.trim())),
@@ -159,6 +203,22 @@ try {
   const [live, fresh] = JSON.parse(stale);
   check("after a Save the To do rows, Confirm and its reason match the server", JSON.stringify(live) === JSON.stringify(fresh)
         && !live.rows.some(r => /needs placing/.test(r)), stale);
+  // final review I2: a warning (Bram has no shots) leaves Confirm enabled, as the server's confirm accepts it
+  check("with only a warning left, Confirm is enabled", live.confirm === false && /has no shots/.test(live.rows.join(" ")),
+        JSON.stringify(live));
+  // spec: Confirm is disabled until every card is saved, its reason naming the count (final re-review I2). Its click
+  // guard for a page that let one through anyway is reloadProblem, pinned in js-check.
+  const confirmNow = () => b.js(`({ off: document.getElementById('confirm').disabled,
+    why: document.querySelector('.phead .why').textContent })`);
+  await edit("the tallest guard, unsaved");
+  const unsavedState = await confirmNow();
+  check("an unsaved card disables Confirm, and the reason gives the count", unsavedState.off
+        && unsavedState.why === "Save the 1 card in the list first. Confirm locks the bible for pass 2.", JSON.stringify(unsavedState));
+  await click(b, `${BRAM} button.save`);
+  await b.until(`document.querySelector('${BRAM} button.save')?.textContent === "Saved"`, 5000);
+  const savedAll = await confirmNow();
+  check("saving the last card enables Confirm again, with the server's reason", !savedAll.off
+        && savedAll.why === live.why, JSON.stringify(savedAll));
   check("no script errors on the page", errors.length === 0, errors.join(" | ") || "none");
 } catch (e) {
   check("harness", false, e.stack);

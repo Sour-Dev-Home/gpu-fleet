@@ -87,7 +87,8 @@ The tokens already exist (`--paper`, `--ink`, `--accent`, ...). Add:
 - `.pill.todo|ok|bad`
 - the card rule (`border-top: 3px solid var(--ink)`, accent when the card needs work)
 
-Under 900 px, the rail moves above the work area, and the header becomes one column. Light and dark both follow
+Under 900 px, the work area comes first and the rail moves below it (ADR 0084, which supersedes the earlier "rail
+above"), and the header becomes one column. Light and dark both follow
 `prefers-color-scheme`, as today.
 
 ## Page by page
@@ -99,6 +100,7 @@ Under 900 px, the rail moves above the work area, and the header becomes one col
   - draft or confirmed;
   - "N of M cards saved";
   - the prompt version and the date.
+  - (final review, 2026-12-06) The draft has no prompt_version, so the header shows the model and the draft file's date (its last write).
 - Primary: **Confirm bible**, disabled until every card is saved. Its reason names the count ("Save the 3 cards in the
   list first").
 
@@ -119,6 +121,7 @@ Under 900 px, the rail moves above the work area, and the header becomes one col
 - **Frames:**
   - one grid on the Night film stage, each frame with a caption: scene and shot, then the dialogue line;
   - an add/kept toggle;
+  - (final review, 2026-12-06) The toggle says "add"/"remove", with "kept", "not added" or "removed" beside it.
   - this replaces today's two separate groups (shot grid, scene strip) and the evidence column;
   - "not this one" per scene stays, as a checkbox in the scene's caption.
 - **Place-me card:**
@@ -145,6 +148,7 @@ Under 900 px, the rail moves above the work area, and the header becomes one col
 **Rail**
 - Keys: `,` `.` step a frame; **`S` set start, `E` set end (new)**; Space plays; the Snap toggle.
 - "This scene": Listen, History (with its count), Widen the window, Skip.
+- (final review, 2026-12-06) The count is always shown, so a scene with no corrections reads "History (0 saves)".
 - "How this page works" (folded).
 
 **New keys:** `S` and `E` act like the Set buttons. They do nothing while focus is in a text field, `select` or
@@ -156,6 +160,7 @@ Under 900 px, the rail moves above the work area, and the header becomes one col
 - Status: "N to review", plus scenes, confirmed, moved at the run, bible state.
 - Primary: **Review {next scene} →**, the first scene in story order that needs the maintainer. If there is none, it
   is disabled with "Every scene is confirmed".
+- (final review, 2026-12-06) The primary goes to the first scene with a problem, then story order, matching the To do list.
 
 **Scene band**
 - Confirmed: `--ink-soft` fill.
@@ -204,6 +209,8 @@ Under 900 px, the rail moves above the work area, and the header becomes one col
 - Keys.
 - **The mod's open choices (N)** (folded), each control with its ADR note under it.
 - "How this page works" (folded).
+- (final review, 2026-12-06) The rail adds a "This scene" section (Borders, History).
+- (final review, 2026-12-06) The work area keeps its "← Review" link at the top.
 
 ### Pass 2 (`/scene/{s}/pass2`), queue, history
 These pages adopt `frame()`, with a header, a status and a primary action:

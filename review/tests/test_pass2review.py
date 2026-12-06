@@ -536,7 +536,7 @@ def test_the_room_header_reads_the_reviewed_state_from_the_store(scene, client):
     r = client.post("/api/scene/ch1-s002/pass2v2", json={"action": "texts", "entries": entries})
     assert r.status_code == 200, r.text
     html = _room(client)
-    assert "class='pill ok'>reviewed<" in html and "texts not reviewed" not in html
+    assert "class='pill ok'>texts reviewed<" in html and "texts not reviewed" not in html
     assert "id=mark-reviewed class='btn p'>" in html
 
 

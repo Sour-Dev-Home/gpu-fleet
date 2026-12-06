@@ -424,23 +424,32 @@ function listenPanel(room) {
   // Mark texts reviewed (ADR 0083): the room's current pass 2 texts, sent as the pass 2 page's Save texts sends them
   const mark = $("mark-reviewed"), why = document.querySelector(".phead .why");
   const whyText = why.textContent;
-  const marker = P.isV2(data.machine) && document.getElementById("listen").dataset.hasV2 === "1";
+  const hasV2 = document.getElementById("listen").dataset.hasV2 === "1";
+  const marker = P.isV2(data.machine) && hasV2;
   function syncMark() {
+    // final review M2: the server saw a pass 2 draft but the room's own load has none to send (load_machine and
+    // load_v2 disagree): say so, instead of a click that fails half way and leaves the button dead
+    if (hasV2 && !marker) {
+      mark.disabled = true;
+      why.textContent = "The room could not load this scene's pass 2 texts: reload the page.";
+      return;
+    }
     if (!marker) return; // no pass 2 draft: the server's reason stays
     mark.disabled = room.dirty;
     why.textContent = room.dirty ? "Save your text edits first." : whyText;
   }
   mark.addEventListener("click", () => {
-    if (mark.disabled) return;
+    if (mark.disabled || !marker) return;
     mark.disabled = true;
-    post(`/api/scene/${encodeURIComponent(data.scene)}/pass2v2`, {
+    // inside the promise: anything the answer throws ends in the toast and syncMark, never a stuck button
+    Promise.resolve().then(() => post(`/api/scene/${encodeURIComponent(data.scene)}/pass2v2`, {
       action: "texts",
       entries: entryAnswer("machine").map(e => (e.importance ? e : { id: e.id, brief: e.brief, full: e.full })),
-    })
+    }))
       .then(() => {
         const pill = document.querySelector(".phead .pstat .pill");
         pill.className = "pill ok";
-        pill.textContent = "reviewed";
+        pill.textContent = "texts reviewed"; // the pass 2 page's words (final review M5)
         toast("Texts marked reviewed");
       })
       .catch(e => toast(e.message, true))

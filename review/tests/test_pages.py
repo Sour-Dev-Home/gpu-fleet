@@ -27,12 +27,15 @@ def test_queue_page_lists_items_with_reasons():
 
 
 @pytest.mark.parametrize(
-    ("rank", "badge"),
-    [(1, "conflict"), (2, "neighbour"), (3, "stale"), (4, "low"), (5, "new")],
-)
-def test_queue_reasons_get_a_badge_per_rank(rank, badge):
+    ("rank", "kind", "word"),
+    [(1, "bad", "conflict"), (2, "todo", "neighbour"), (3, "stale", "stale"), (4, "todo", "low"),
+     (5, "todo", "new")],
+)  # fmt: skip
+def test_queue_reasons_get_a_pill_per_rank(rank, kind, word):
+    # final review M5: the frame's pills, not a second badge set; red is a problem, stale its own kind. The reason's
+    # own word stays on the pill for the checks.
     html = queue_page([QueueItem("ch1-s003", "borders", rank, "why")], {})
-    assert f"class='badge {badge}'" in html
+    assert f"<span class='pill {kind}' data-kind={word}>why</span>" in html
 
 
 def test_empty_queue_lists_every_scene_with_its_status_and_a_link(data, store):
@@ -127,8 +130,9 @@ def test_borders_header_has_origin_and_confidence_and_history_has_a_count(data, 
     head = scene_page(view, None, False)
     head = head[: head.index("class=cols") if "class=cols" in head else head.index("class='cols")]
     assert "start from" in head and "confidence" in head
-    assert ">History</a>" in scene_page(view, None, False)
-    assert ">History (3)</a>" in scene_page(view, None, False, saves=3)
+    assert ">History (0 saves)</a>" in scene_page(view, None, False)
+    assert ">History (1 save)</a>" in scene_page(view, None, False, saves=1)
+    assert ">History (3 saves)</a>" in scene_page(view, None, False, saves=3)
 
 
 def test_history_page_escapes_and_offers_revert(store):
@@ -444,19 +448,103 @@ class _Agree:
     n, recall, kappa, trusted = 4, 0.9, 0.8, True
 
 
-def test_queue_has_exactly_one_primary_and_the_rail_holds_chapters_and_agreement():
+def test_queue_has_exactly_one_primary_and_the_agreement_table_in_the_work():
+    # UI review I-2: six columns do not fit the 18rem rail; the table is reference data, under All scenes
+    from test_frame import accent_buttons
+
     html = queue_page(
         [QueueItem("ch1-s003", "borders", 4, "why")], {}, ["ch1"], {("m:1", "pass2-v2"): _Agree()}
     )
-    assert html.count("class='btn p'") == 1
+    assert len(accent_buttons(html)) == 1
     assert "<a class='btn p' href='/next'>Next scene &rarr;</a>" in html
-    rail = html[html.index("class=rail") :]
-    assert "href='/chapter/ch1'" in rail and "<h2>Model agreement</h2>" in rail
-    assert "<table class=agreement>" in rail and "class=chapters" not in html
+    work, rail = html[: html.index("class=rail")], html[html.index("class=rail") :]
+    assert "href='/chapter/ch1'" in rail and "agreement" not in rail
+    assert "<h2>Model agreement</h2>" in work and "<table class=agreement>" in work
+    assert "class=chapters" not in html
 
 
-def test_queue_with_nothing_waiting_has_no_primary():
-    assert "class='btn p'" not in queue_page([], {})
+def test_an_empty_queue_shows_its_primary_disabled_with_the_reason():
+    from test_frame import accent_buttons
+
+    html = queue_page([], {})
+    (btn,) = accent_buttons(html)
+    assert "disabled" in btn and "Next scene" in html and "Nothing is waiting for review" in html
+
+
+def test_the_queue_kicker_is_not_the_brand_again():
+    html = queue_page([QueueItem("ch1-s003", "borders", 4, "why")], {}, ["ch1"])
+    assert "<p class=kick>fleet-review</p>" not in html and "<p class=kick>1 chapter</p>" in html
+
+
+def test_every_scene_status_uses_one_pill_vocabulary(data, store):
+    # final review M5: the queue's rows, the scenes table and the borders header use the same pills; stale is its own
+    from fleet_review.pages import status_of
+
+    views = scene_views(load_scenes(data), store)
+    html = queue_page([QueueItem("ch1-s003", "borders", 3, "stale")], views)
+    assert "class='badge" not in html and "<span class='pill stale' data-kind=stale>stale<" in html
+    assert "class='pill todo'>not reviewed<" in html
+    from dataclasses import replace
+
+    stale = replace(views["ch1-s002"], stale=True)
+    assert status_of(stale)[0] == "stale"
+    assert "class='pill stale'>stale<" in scene_page(stale, None, False)
+
+
+def test_borders_page_with_a_card_has_one_accent_button(data, store):
+    # final review I1: the card's Save was a second accent button (button.primary)
+    from fleet_review.state import card_state
+    from test_frame import accent_buttons
+    from test_state import confirm_both, draft
+
+    scenes = load_scenes(data)
+    confirm_both(store, scenes, "ch1-s002")
+    view = scene_views(scenes, store)["ch1-s002"]
+    html = scene_page(view, card_state(view, draft(), store), widen=False)
+    assert "id=card-save" in html and len(accent_buttons(html)) == 1, accent_buttons(html)
+
+
+def test_chapter_primary_goes_to_the_first_to_do_item_url_encoded():
+    # UI review M-3, final review M7: the primary and the To do list agree, and the link survives a space
+    from fleet_review.pages import chapter_page, chapter_summary
+
+    scenes = [{"scene": "a", "state": "stale"}, {"scene": "z #1", "state": "conflict"}]
+    html = chapter_page("d1", True, chapter_summary(scenes), scenes)
+    assert "<a class='btn p' href='/scene/z%20%231'>Review z #1 →</a>" in html
+    todo = html[html.index("<ul class=todo>") :]
+    assert todo.index("href='/scene/z%20%231'") < todo.index("href='/scene/a'")
+    assert "data-next='z #1'" in html
+
+
+def test_chapter_plots_sit_on_the_night_film_stage():
+    # UI review M-7: the run strip and the alignment plot on the stage, each with its .sect label
+    html = chapter_page("ch1", True, _SUM, _SC)
+    stage = html[html.index("class='stage plot'") :]
+    assert "id=acceptance " in stage and "id=alignment " in stage
+    assert html.index("class='stage plot'") > html.index("id=strip ")
+
+
+def test_pass2_summary_names_the_model_once(data, store):
+    # UI review M-13: the header says model and prompt; the work area keeps only the flags
+    from fleet_review import pages
+
+    doc = {"model": "demo-model", "prompt_version": "pass2-v2", "entries": [], "flags": []}
+    html = pages.pass2_page(_view(data, store), doc, None, None, None, {}, {})
+    assert html.count("demo-model, pass2-v2") == 1 and "Flags: none" in html
+
+
+def test_history_tables_share_their_column_widths(store):
+    # UI review M-14: Start and End are separate tables; fixed columns keep them aligned
+    store.add("ch1-s001", "border.start", "set", 270.0)
+    store.add("ch1-s001", "border.end", "set", 400.0)
+    html = history_page("ch1-s001", store.history("ch1-s001"))
+    assert html.count("<colgroup>") == 2 and "class='pill ok'>in effect<" in html
+
+
+def test_queue_with_nothing_waiting_has_one_disabled_primary():
+    from test_frame import accent_buttons
+
+    assert len(accent_buttons(queue_page([], {}))) == 1
 
 
 @pytest.mark.parametrize(("n", "text"), [(0, "0 saves"), (1, "1 save"), (2, "2 saves")])
@@ -502,6 +590,19 @@ def test_listen_page_rail_folds_the_open_choices_and_how_it_works(data, store):
     assert "<summary>The mod&#x27;s open choices</summary>" in html
     assert "<summary>How this page works</summary>" in html
     assert "id=log-title>Spoken, in order</h2>" in html and ">Not placed</h2>" in html
+
+
+def test_listen_page_rail_is_built_like_every_other_rail(data, store):
+    # final review M6: no extra .side wrapper (it shrank the room's text); the T settings fold away (UI review M-10)
+    from fleet_review import pages
+
+    html = _listen_html(data, store, True)
+    rail = html[html.index("<aside class=rail") :]
+    assert "<div class=side>" not in rail
+    assert "<summary>Timing and settings</summary>" in rail
+    assert rail.index("<summary>Timing and settings</summary>") < rail.index("id=t-slider")
+    reviewed = pages.listen_page(_view(data, store), has_v2=True, reviewed=True)
+    assert "<span class='pill ok'>texts reviewed</span>" in reviewed  # the pass 2 page's word
 
 
 def test_listen_page_has_a_static_spoken_order_list_beside_the_live_log(data, store):

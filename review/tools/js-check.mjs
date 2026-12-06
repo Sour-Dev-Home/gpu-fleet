@@ -565,23 +565,7 @@ test("hero token: the room speaks the stand-in word, never the raw token", () =>
 
 // bible-plan.js: the story-bible page's choices (task 13g), pure over the data the page embeds
 const BP = load("bible-plan.js").BiblePlan;
-const CARDS = [
-  { speaker: "Tam", shown: "Tam", frames: [{ scene: "s1", t: 1, src: "/media/s1/frame?t=1.000", text: "Hi.", box: "???", listen: "/scene/s1/listen" }] },
-  { speaker: "<HERO_NAME>", shown: "the protagonist", frames: [] },
-];
-
-test("bible: choosing a speaker shows that speaker's frames; (none) shows nothing", () => {
-  const got = plain(BP.speakerFrames(CARDS, "Tam"));
-  assert.deepStrictEqual(got.frames.map(f => f.src), ["/media/s1/frame?t=1.000"]);
-  assert.equal(got.title, "Tam");
-  assert.deepStrictEqual(plain(BP.speakerFrames(CARDS, "")), { title: "", frames: [], note: "" });
-  const hero = plain(BP.speakerFrames(CARDS, "<HERO_NAME>"));
-  assert.equal(hero.title, "the protagonist"); // the stand-in, never the raw token
-  assert.match(hero.note, /no timed line/);
-  assert.match(plain(BP.speakerFrames(CARDS, "Pell")).note, /no timed line/);
-  assert.match(plain(BP.speakerFrames(null, "Tam")).note, /script table/);
-  assert.equal(plain(BP.speakerFrames(null, "Tam")).title, "Tam");
-});
+// (speakerFrames and its test went with the evidence column: the card's one frames grid replaced it, spec 2026-12-05)
 
 test("bible: split collects the ticked scenes and refuses none or all", () => {
   const groups = [{ scene: "s1", ticked: false }, { scene: "s2", ticked: true }, { scene: "s3", ticked: true }];
@@ -672,6 +656,71 @@ test("bible: a candidate shot is greyed with 'add' until picked, then 'remove'; 
     [[true, "remove", false, "/media/s1/frame?t=1.500"], [false, "add", true, null]]); // on: what a click posts
   assert.deepStrictEqual(plain(BP.candidateChoices({ picked: [], cands: [] })), []);
   assert.deepStrictEqual(plain(BP.candidateChoices({ picked: [] })), []); // an older draft has none
+});
+
+test("bible: a frame keeps its caption line, its end and whether it can be toggled (ADR 0083 one grid)", () => {
+  const e = { picked: [["s1", 2], ["s1", 4]], cands: [
+    { scene: "s1", shot: 2, t: 1.5, end: 3, src: "/f2", text: "Hello.", toggle: true },
+    { scene: "s1", shot: 4, t: 5, end: null, src: "/f4", text: "", toggle: false },
+  ] };
+  const got = plain(BP.candidateChoices(e));
+  assert.deepStrictEqual(got.map(c => [c.text, c.end, c.toggle]), [["Hello.", 3, true], ["", null, false]]);
+  // older embeds had no toggle: every candidate could be toggled
+  assert.equal(plain(BP.candidateChoices({ picked: [], cands: [{ scene: "s", shot: 1, src: null }] }))[0].toggle, true);
+});
+
+test("bible: a card's state pill is the first that applies: unsaved, needs placing, no shots, saved", () => {
+  assert.deepStrictEqual(plain(BP.cardState({ needs_place: true, picked: [] }, true)), { kind: "todo", text: "unsaved" });
+  assert.deepStrictEqual(plain(BP.cardState({ needs_place: true, picked: [] }, false)), { kind: "todo", text: "needs placing" });
+  assert.deepStrictEqual(plain(BP.cardState({ picked: [] }, false)), { kind: "plain", text: "no shots" });
+  assert.deepStrictEqual(plain(BP.cardState({ picked: [["s", 1]] }, false)), { kind: "ok", text: "saved" });
+});
+
+test("bible: a frame removed from a card without candidates stays in its grid, with add (final re-review N1)", () => {
+  const f = (scene, shot) => ({ scene, shot, t: shot, end: null, src: `/f/${scene}/${shot}`, text: "", toggle: true });
+  const now = [{ ...f("s1", 1), picked: true, label: "remove", on: false },
+               { ...f("s2", 4), picked: true, label: "remove", on: false }];
+  const removed = [{ ...f("s1", 2), at: 1 }];
+  const got = JSON.parse(JSON.stringify(BP.keepRemoved(now, removed)));
+  assert.deepEqual(got.map(c => `${c.scene}:${c.shot}`), ["s1:1", "s1:2", "s2:4"], "back where it was");
+  assert.deepEqual(got[1], { ...f("s1", 2), at: 1, picked: false, removed: true, toggle: true, label: "add", on: true });
+  // once added again the server lists it, so it is not shown twice
+  const again = [now[0], { ...f("s1", 2), picked: true, label: "remove", on: false }, now[1]];
+  assert.equal(BP.keepRemoved(again, removed).length, 3);
+  assert.equal(BP.keepRemoved(now, []).length, 2);
+});
+
+test("bible: Confirm is disabled until every card is saved; a server blocker's reason comes first", () => {
+  const open = { disabled: false, why: "Confirm locks the bible for pass 2." };
+  const placing = { disabled: true, why: "Place the 1 card in To do first. Confirm locks the bible for pass 2." };
+  const BPc = { confirmState: (s, n) => ({ ...BP.confirmState(s, n) }) }; // a plain object of this realm
+  // spec: "disabled until every card is saved", the reason naming the count (final re-review I2)
+  assert.deepEqual(BPc.confirmState(open, 0), open);
+  assert.deepEqual(BPc.confirmState(open, 1),
+    { disabled: true, why: "Save the 1 card in the list first. Confirm locks the bible for pass 2." });
+  assert.deepEqual(BPc.confirmState(open, 3),
+    { disabled: true, why: "Save the 3 cards in the list first. Confirm locks the bible for pass 2." });
+  // N3: a server blocker (no table, a card to place) is the one reason shown: saving would not unblock it
+  assert.deepEqual(BPc.confirmState(placing, 2), placing);
+  assert.deepEqual(BPc.confirmState(placing, 0), placing);
+  assert.equal(BP.confirmWhy, undefined, "one rule, not two");
+});
+
+test("bible: To do rows go in the spec's order, the page's own rows among the server's", () => {
+  // needs placing (and placed again), filled in not saved, no shots, unsaved edits
+  const kinds = ["unsaved", "shots", "filled", "moved", "place"];
+  assert.deepStrictEqual([...kinds].sort((a, b) => BP.TODO_ORDER.indexOf(a) - BP.TODO_ORDER.indexOf(b)),
+    ["place", "moved", "filled", "shots", "unsaved"]);
+  // where a new row goes: before the first row of a later kind
+  assert.equal(BP.todoInsertAt(["place", "shots"], "filled"), 1);
+  assert.equal(BP.todoInsertAt(["place", "shots"], "unsaved"), 2);
+  assert.equal(BP.todoInsertAt([], "filled"), 0);
+});
+
+test("bible: the header counts the saved cards", () => {
+  assert.equal(BP.savedLine(2, 3, "2 of 3 cards saved · m:1 · drafted 2026-12-05"), "2 of 3 cards saved · m:1 · drafted 2026-12-05");
+  assert.equal(BP.savedLine(0, 1, "1 of 1 card saved · m:1"), "0 of 1 card saved · m:1");
+  assert.equal(BP.savedLine(1, 2, "2 of 2 cards saved"), "1 of 2 cards saved");
 });
 
 test("bible: only a speaker-first draft locks the 'Who is this' select", () => {
