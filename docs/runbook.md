@@ -883,6 +883,16 @@ login, the vault password or a bucket name. Scenes and movies both run (maintain
 **First live run: one `open` clip, before any footage.** The urllib PUT and GET have never run against real S3 (the
 tests use a fake broker). Prove them on one non-copyrighted clip first (data class `open`, a clip you may share), by
 hand, through the vault (`./scripts/with-secrets.ps1 -Names FLEET_ADMIN_TOKEN,FLEET_BROKER_URL -- <command>`).
+Before it: `git pull` the checkout you run from (an old `main` has no `--via-broker`), and check the vault's token is
+the broker's. The broker reads Secret Manager's latest `fleet-admin-token`; after a rotation the vault keeps the old one
+and the broker answers 401. Compare and refresh without printing it:
+
+```powershell
+$sm = ((gcloud secrets versions access latest --secret fleet-admin-token) -join "").Trim()
+if ($sm -eq (Get-Secret -Name FLEET_ADMIN_TOKEN -Vault fleet -AsPlainText).Trim()) { "match" } else {
+  Set-Secret -Name FLEET_ADMIN_TOKEN -Vault fleet -Secret $sm; "refreshed" }
+Remove-Variable sm
+```
 The ids must be `ch<N>` for the chapter and `ch<N>-s<NNN>` for the scene, the scene prefixed by its chapter (such as
 `ch9` and `ch9-s001`): `fleet-results` refuses any other form. Write the manifest by hand (`fleet-segment run`
 places scenes by matching speech against the game's script, so it finds nothing in a non-game clip). For one short
@@ -960,7 +970,10 @@ Only when that works, run a footage scene from the panel.
 
 **Expected:** "N of N fetched" with N the scene's shot count; every result in `<scene>\pass1\`.
 
-**Last drilled:** not yet (the live run is the maintainer's, Task 9 Step 5).
+**Last drilled:** 2026-12-06, the first live run by hand: one 10 s CC-BY clip (Big Buck Bunny sample) as `open`,
+`ch9-s001`, worker `colab2`. Enqueue (real presigned PUT), lease, worker GET, result, fetch: "1 done, 0 pending, 0
+mismatched", one `pass1/001-1.json` (5 frames, a correct description). Two stops before it worked: a stale checkout
+and a stale vault token (see above). The panel's footage run is next.
 
 ## A chapter through pass 2 v2 (ADR 0067)
 **When:** a chapter's pass 1 results are fetched and you want the mod's `scene-card.json` per scene. Order:
