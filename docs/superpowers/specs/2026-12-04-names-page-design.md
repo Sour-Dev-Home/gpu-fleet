@@ -1,7 +1,7 @@
 # The names page: when the player learns each name, decided once for the whole game
 
 **Status:** approved by the maintainer, 2026-12-05 (the mockup and the decisions in section 12: "yes to all").
-**ADR:** [0070](../../adr/0070-names-page-game-wide-reveals.md) (Proposed), superseding the "per-chapter,
+**ADR:** [0070](../../adr/0070-names-page-game-wide-reveals.md) (Accepted), superseding the "per-chapter,
 hand-written" part of 0055 item 6. **Builds on:** ADR 0053 (maintainer-confirmed names, "a names page"), 0055
 (`names.json` shape; the room only reads it), 0067 (pass 2 v2: `refer_as`, the bible's speaker link, the `<HERO_NAME>`
 token), 0083 (the page frame). **Mockup** (invented names): https://claude.ai/artifact/FdrSxdj74b5K6nhGhmELUi.

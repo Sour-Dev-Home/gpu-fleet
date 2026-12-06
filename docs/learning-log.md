@@ -976,3 +976,86 @@ Lesson: a URL fetched in byte ranges must name immutable bytes. Changing what a 
 
   **Lesson:** check a dependency's state against the repository (does the file exist, what does its Status line say)
   before dispatching, not against the plan's wording.
+
+## The runner meets the data: ch1 is not ready for pass 2 (2026-12-05, night)
+
+**What was tried:** the first real `fleet-pass2 run`, on one ch1 scene with the pinned 8B on the PC.
+
+**What happened:** the run stopped in 2 s, before loading the model:
+`ch1: skipped: bible not confirmed`. Pass 2 needs the maintainer's confirmed story bible, and ch1's review was paused
+earlier that day so it could be re-run with the new inputs.
+
+**The bible re-run:** done on current main, in the run folder (`--replace` keeps the old draft by hash), with the EVT
+actors and cameras and the lore glossary. Results:
+
+- **Time:** 51 s for 9 speakers. Prompts ran from 2,087 to 5,436 tokens, well under `num_ctx` 16,384.
+- **Score against the ch1 gold:**
+
+| Draft | Precision | Recall | F1 | Speakers exact |
+|---|---|---|---|---|
+| Afternoon run, rescored | 1.000 | 0.607 | 0.755 | 6/9 |
+| Night re-run | 1.000 | 0.607 | 0.755 | 6/9 |
+
+**Why the outputs are identical:** temperature 0, seed 0 and the same digest give the same answer. Tonight's fixes
+changed the place-me flow, not shot picking.
+
+**Why it now says 0.755, not the 0.816 the final review quoted:** the M6 fix stopped a place-me card's candidate
+shots from counting as picks. The same draft now scores lower, and the lower score is the honest one.
+
+**Where recall is lost:**
+- 8 of the 11 missed shots are the companion's (4 of 12 found).
+- 3 are the two place-me cards, which score zero until the maintainer clicks them.
+
+**Lesson:** precision 1.000 with recall 0.6 means the model is cautious, not wrong. The cheap fix is human placing
+(two clicks), not a bigger model.
+
+**Other failures the same night:**
+- **A failure hidden by `| tail -6`:** `check.sh` exited 1, but the tail showed only passing test lines. The real
+  cause was one ruff rule (PLW1510, `subprocess.run` without `check=`) in a new test, at the top of the output.
+
+  **Lesson:** save the full output to a file and read its exit status and failure lines, as the user rules say.
+- **ship-pr reported failure after five successful merges** (#152, #153, #155, #156, #157). Its last step,
+  `git switch main`, fails with exit 128 when the main folder has main checked out.
+
+  **Fix (#160):** `scripts/sync-main.sh` fetches only, says where main is, and is tested in throwaway repos. Its
+  first real use, #160 itself, worked.
+- **A placeholder IP read as real:** a firewall example used `192.168.1.10` for "the PC". It was pasted as the
+  laptop's address and timed out after 21 s.
+
+  **Lesson:** write placeholders as `<pc-ip>`, never as plausible values. The maintainer then chose to run on the PC
+  instead.
+
+## The review app design pass, and four parallel tracks (2026-12-05 to 12-06)
+
+**What was built:** the fleet-review design pass (ADR 0083, PR #167, held for the maintainer). All 7 pages share one
+frame: a header with a status and one primary action, the work area, and a rail with a server-computed To do list.
+Narrow screens put the work first (ADR 0084). Alongside it ran runner Tasks 3-7 and names Tasks 1-3, four tracks at
+once.
+
+**Numbers:**
+- 6 design tasks, each with its own review, then a UI review and a whole-branch review.
+- The two closing reviews found 32 more findings: 8 Important, the rest Minor. One fix round fixed 27; the scoped
+  re-review sent the last 5 back for one more round.
+- The design branch: about 25 files, +2,200 lines before the fixes. The fix rounds added about 1,200 lines and
+  removed 450.
+- Review suite 651 passed; the browser checks cover 144 + 37 + 146 steps.
+- The parallel tracks finished 16 of 23 tasks in one night. The rest are blocked only on this PR.
+
+**What went wrong, and what it taught:**
+- **Briefs dropped spec items.** Tasks 4 and 5 both failed spec review on items the plan's task text had left out,
+  and the bible card's frames grid was never built at all until the whole-branch review. **Lesson:** an implementer
+  given only a task brief builds the brief. Point every brief at the spec sections it covers, and say "the spec wins".
+- **I passed on a reviewer's misreading.** The final review said Confirm should stay *enabled* while cards are
+  unsaved. I copied that into the fix brief without checking it, though the spec says *disabled*; the re-review caught
+  it. **Lesson:** a review finding is a claim about the spec. Check the spec line before you turn it into a brief.
+- **Edit-rule slips:** subagents edited files through Python twice, sed once and a shell heredoc once, despite the
+  rule. They were all caught in the reports. **Lesson:** repeat "file tools only" in every brief; it is the one rule
+  workers break under pressure.
+- **A git-ignored report was force-added into a commit.** It was caught before the push and amended out.
+  **Lesson:** "never `git add -f`" belongs in every brief. The pre-commit privacy hook checks content, not whether a
+  file was meant to be tracked.
+- **Fakes hid real bugs.** The fake broker had no URL expiry, and it signed derived results the real one refuses.
+  **Lesson:** a fake must import the real rule (`s3.SIGNABLE`, `s3.PUT_SECONDS`), not copy it.
+- **Per-task reviews can't see consistency.** Status words drifted between pages, two pages had two accent buttons,
+  and the rail clipped text at 1440 px. Only the whole-branch and UI reviews, looking at every page at once, found
+  them. **Lesson:** the final review exists for what no single task owns.

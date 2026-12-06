@@ -1,0 +1,159 @@
+from fleet_review.pages import fold, frame, kbd, pill, rail_section, todo_list
+
+
+def test_frame_renders_header_work_and_rail_in_order():
+    html = frame(
+        kicker="Chapter d1",
+        title="Story bible",
+        status=("todo", "draft"),
+        summary="6 of 9 saved",
+        primary="<button class='btn p' id=confirm>Confirm bible</button>",
+        primary_why="Save the 3 cards first",
+        work="<p id=w>work</p>",
+        rail="<p id=r>rail</p>",
+    )
+    assert html.index("class=phead") < html.index("id=w") < html.index("id=r")
+    assert html.count("class='btn p'") == 1 and "Save the 3 cards first" in html
+    assert "class='pill todo'" in html and "Story bible" in html
+
+
+def test_frame_escapes_plain_text_but_not_the_html_slots():
+    html = frame(
+        kicker="<k>",
+        title="<t>",
+        status=("plain", "<s>"),
+        summary="<m>",
+        primary_why="<w>",
+        work="<b>work</b>",
+    )
+    for raw in ("<k>", "<t>", "<s>", "<m>", "<w>"):
+        assert raw not in html
+    assert "<b>work</b>" in html
+
+
+def test_frame_without_a_rail_has_one_column():
+    assert "class='cols no-rail'" in frame(
+        kicker="", title="t", status=("plain", ""), summary="", work="w"
+    )
+
+
+def test_todo_list_links_each_item_and_says_when_empty():
+    html = todo_list([("#c3", "Bram: needs placing", "1")])
+    assert "href='#c3'" in html and "Bram: needs placing" in html
+    assert "Nothing left to do" in todo_list([])
+
+
+def test_small_blocks():
+    assert pill("bad", "x<") == "<span class='pill bad'>x&lt;</span>"
+    assert "<details" in fold(
+        "How this page works", "<p>h</p>"
+    ) and "<summary>How this page works</summary>" in fold("How this page works", "")
+    assert "<h2>Keys</h2>" in rail_section("Keys", "")
+    assert kbd(",") == "<kbd>,</kbd>"
+
+
+def test_rail_scrolls_itself_when_taller_than_the_window():
+    from fleet_review.pages import asset
+
+    css = asset("review.css").decode()
+    rail = css[css.index(".rail {") :]
+    assert (
+        "position: sticky" in rail[:400]
+        and "overflow: auto" in rail[:400]
+        and "max-height" in rail[:400]
+    )
+
+
+def accent_buttons(html: str) -> list[str]:
+    """Every button or link the CSS fills with the accent (final review I1): class `p` (`.btn.p`, `button.p`) or the
+    older `primary` (`button.primary`), however the class attribute is quoted."""
+    import re
+
+    out = []
+    for tag in re.finditer(r"<(button|a)\b([^>]*)>", html):
+        m = re.search(r"""class=(?:'([^']*)'|"([^"]*)"|([^\s>]+))""", tag.group(2))
+        classes = set((m.group(1) or m.group(2) or m.group(3)).split()) if m else set()
+        if classes & {"p", "primary"}:
+            out.append(tag.group(0))
+    return out
+
+
+def test_accent_buttons_counts_every_accent_fill():
+    html = "<button id=a class=primary>x</button><a class='btn p' href=x>y</a><button class=p>z</button>"
+    assert len(accent_buttons(html + "<button class=btn>n</button><b class=p>no</b>")) == 3
+
+
+def test_the_header_reason_always_sits_under_the_actions_and_the_rail_never_scrolls_sideways():
+    # UI review I-1, I-3: the rail's one column may shrink below its widest control; the reason takes its own row
+    from fleet_review.pages import asset
+
+    css = asset("review.css").decode()
+    frame_css = css[css.index("/* ---- page frame (ADR 0083)") :]
+    rail = frame_css[frame_css.index(".rail {") :]
+    assert "grid-template-columns: minmax(0, 1fr)" in rail[: rail.index("}")]
+    assert ".rail select" in frame_css and "max-width: 100%" in frame_css
+    why = frame_css[frame_css.index(".phead .why {") :]
+    assert "flex: 1 0 100%" in why[: why.index("}")]
+
+
+def _tokens(block: str) -> dict[str, str]:
+    import re
+
+    return dict(re.findall(r"--([a-z0-9-]+):\s*(#[0-9a-fA-F]{6})", block))
+
+
+def _themes() -> dict[str, dict[str, str]]:
+    from fleet_review.pages import asset
+
+    css = asset("review.css").decode()
+    light = css[css.index(":root {") :]
+    dark = css[css.index("@media (prefers-color-scheme: dark)") :]
+    return {
+        "light": _tokens(light[: light.index("}")]),
+        "dark": {**_tokens(light[: light.index("}")]), **_tokens(dark[: dark.index("}")])},
+    }
+
+
+def _contrast(a: str, b: str) -> float:
+    def lum(h: str) -> float:
+        c = [int(h[i : i + 2], 16) / 255 for i in (1, 3, 5)]
+        c = [x / 12.92 if x <= 0.03928 else ((x + 0.055) / 1.055) ** 2.4 for x in c]
+        return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
+
+    hi, lo = sorted((lum(a), lum(b)), reverse=True)
+    return (hi + 0.05) / (lo + 0.05)
+
+
+def test_to_do_pills_are_not_the_accent_and_differ_from_problem_pills():
+    # final re-review N2: the accent is for the primary action and the focus ring only (spec), and a problem pill
+    # (red) must read differently from a to-do pill at a glance, in both themes, each 4.5:1 or better on the paper
+    import colorsys
+    import re
+
+    from fleet_review.pages import asset
+
+    css = asset("review.css").decode()
+    token = {
+        kind: re.search(rf"\.pill\.{kind} {{ color: var\(--([a-z0-9-]+)\); }}", css).group(1)
+        for kind in ("todo", "bad")
+    }
+    assert token["todo"] != "accent"
+    for name, t in _themes().items():
+        todo, bad = t[token["todo"]], t[token["bad"]]
+        assert _contrast(todo, t["paper"]) >= 4.5, (name, todo)
+        assert _contrast(bad, t["paper"]) >= 4.5, (name, bad)
+        _, _, sat = colorsys.rgb_to_hls(*(int(todo[i : i + 2], 16) / 255 for i in (1, 3, 5)))
+        assert sat < 0.3, f"{name}: the to-do pill {todo} is a hue, not a neutral"
+
+
+def test_under_900_px_the_work_comes_before_the_rail():
+    # ADR 0084: header, then the work, then the rail; the header stays one column
+    from fleet_review.pages import asset
+
+    css = asset("review.css").decode()
+    narrow = css[
+        css.index("@media (max-width: 900px)", css.index("/* ---- page frame (ADR 0083)")) :
+    ]
+    narrow = narrow[: narrow.index("\n}\n")]
+    assert "order: -1" not in narrow
+    assert ".phead { grid-template-columns: 1fr; }" in narrow and "text-align: left" in narrow

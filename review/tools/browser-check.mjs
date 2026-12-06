@@ -32,8 +32,8 @@ try {
   await b.send("Network.enable");
   await b.go(demo.login);
 
-  // queue: every reason has its badge; every scene is listed
-  const q = await b.js(`({badges: [...document.querySelectorAll('.queue .badge')].map(e => e.className),
+  // queue: every reason has its pill (final review M5: the frame's pills; the reason's kind is data-kind)
+  const q = await b.js(`({badges: [...document.querySelectorAll('.queue .pill')].map(e => "badge " + e.dataset.kind),
     scenes: document.querySelectorAll('table.scenes tbody tr').length,
     font: getComputedStyle(document.querySelector('h1')).fontFamily,
     loaded: [...document.fonts].filter(f => f.status === 'loaded').map(f => f.family)})`);
@@ -130,6 +130,52 @@ try {
         !p1.paused && s.from + p1.t >= savedEnd - 0.02 && s.from + p1.t < savedEnd + 0.8, JSON.stringify(p1));
   await b.js(`${V}.pause()`);
 
+  // S and E set the borders at the video's frame (ADR 0083); the primary button follows the unsaved state.
+  const keyDown = k => b.js(`document.body.dispatchEvent(new KeyboardEvent('keydown', {key: '${k}', bubbles: true})); 0`);
+  await b.js(`document.activeElement.blur(); ${V}.currentTime = 25; 0`); await b.until(`!${V}.seeking`);
+  await keyDown("s");
+  s = await state();
+  check("S sets the start at the video's frame", near(s.start, s.from + s.t), `start=${s.start} video=${s.from + s.t}`);
+  const prim = await b.js(`({save: document.getElementById('save').classList.contains('p'),
+    confirm: document.getElementById('confirm').classList.contains('p'),
+    why: document.querySelector('.phead .why').textContent, moved: document.getElementById('start-moved').textContent})`);
+  check("an unsaved move makes Save the primary button and says how far", prim.save && !prim.confirm
+        && /^You moved the start by \d+ frames?: Save keeps it\.$|^You moved the start by \d+ frames? and the end/.test(prim.why)
+        && /^moved [+−]\d+ frames?$/.test(prim.moved), JSON.stringify(prim));
+  await b.js(`${V}.currentTime = 45; 0`); await b.until(`!${V}.seeking`);
+  await keyDown("e");
+  s = await state();
+  check("E sets the end at the video's frame", near(s.end, s.from + s.t), `end=${s.end} video=${s.from + s.t}`);
+  const before = s.start;
+  await b.js(`(() => { const i = document.createElement('input'); i.type = 'text'; i.id = '__t';
+    document.querySelector('.rail').appendChild(i); i.focus(); })()`);
+  await b.js(`${V}.currentTime = 30; 0`); await b.until(`!${V}.seeking`);
+  await b.js(`document.getElementById('__t').dispatchEvent(new KeyboardEvent('keydown', {key: 's', bubbles: true})); 0`);
+  s = await state();
+  check("S is ignored while typing in a text field", s.start === before, `start=${s.start} before=${before}`);
+  await b.js(`document.getElementById('__t').remove(); document.activeElement.blur(); 0`);
+  await b.js(`document.body.dispatchEvent(new KeyboardEvent('keydown', {key: 's', ctrlKey: true, bubbles: true})); 0`);
+  s = await state();
+  check("Ctrl+S does not set the start", s.start === before, `start=${s.start} before=${before}`);
+  await b.js(`document.getElementById('confirm').dispatchEvent(new KeyboardEvent('keydown', {key: 's', bubbles: true})); 0`);
+  s = await state();
+  check("S with a button focused does not set the start", s.start === before, `start=${s.start} before=${before}`);
+  await b.js(`${V}.pause(); document.activeElement.blur(); 0`);
+  await keyDown(" ");
+  const playing = await b.until(`!${V}.paused`, 3000);
+  await keyDown(" ");
+  check("Space plays and pauses the video", playing && await b.js(`${V}.paused`), `playing=${playing}`);
+  // final review M1: Space on a focused checkbox, summary or link is that control's, not the video's
+  for (const [what, sel] of [["the Snap checkbox", "#snap"], ["a fold's summary", ".rail summary"],
+                             ["a link", "#listen-btn"]]) {
+    const got = await b.js(`(() => { ${V}.pause(); const t = document.querySelector(${JSON.stringify(sel)}); t.focus();
+      const ev = new KeyboardEvent('keydown', {key: ' ', bubbles: true, cancelable: true}); t.dispatchEvent(ev);
+      return {kept: !ev.defaultPrevented, paused: ${V}.paused}; })()`);
+    await sleep(150);
+    check(`Space on ${what} leaves the video alone`, got.kept && got.paused && await b.js(`${V}.paused`), JSON.stringify(got));
+  }
+  await b.js(`${V}.pause(); document.activeElement.blur(); 0`);
+
   // a sensible pair, then Save: toast, Save disabled again, on to the next item
   await b.js(`${V}.currentTime = 31; 0`); await b.until(`!${V}.seeking`);
   await click(b, "[data-set=start]");
@@ -156,8 +202,10 @@ try {
     return {href: a.getAttribute('href'), text: a.textContent, focus: document.activeElement === a,
       hidden: document.getElementById('listen-hint').hidden}; })()`);
   check("a Listen button by the title reaches the room and takes focus",
-        lb.href === "/scene/d1-s006/listen" && lb.text === "Listen" && lb.focus, lb.href);
+        lb.href === "/scene/d1-s006/listen" && lb.text === "Listen to it" && lb.focus, lb.href);
   check("the hint is hidden until F or A", lb.hidden === true, "");
+  check("the History link gives its count", /^History \(\d+ saves?\)$/.test(await b.js(
+    "document.querySelector(\".rail a[href^='/history/']\").textContent")), "");
   await b.js(`(() => { const i = document.createElement('input'); i.type = 'text'; i.id = 'probe';
     document.body.appendChild(i); i.focus(); })()`);
   await press(b, "f"); await press(b, "a");
@@ -236,6 +284,55 @@ try {
   check("only the mark outside ±2 frames is red", acc.red.length === 1 && acc.red[0] === "d1-s003 end",
         acc.red.join(",") || "none");
 
+  // The chapter page in the frame (ADR 0083): next scene on top, a pill per row, ink and one red in the strip
+  const fr = await b.js(`(() => {
+    const p = document.querySelector('.phead a.btn.p');
+    const probe = document.createElement('span'); probe.style.color = 'var(--ink-soft)';
+    document.body.appendChild(probe); const ink = getComputedStyle(probe).color; probe.remove();
+    const fills = [...document.querySelectorAll('.strip .fill')].map(r => { const s = getComputedStyle(r);
+      return {state: r.getAttribute('class'), fill: s.fill, stroke: s.stroke}; });
+    const cprobe = document.createElement('span'); cprobe.style.color = 'var(--conflict)';
+    document.body.appendChild(cprobe); const red = getComputedStyle(cprobe).color; cprobe.remove();
+    const hollow = f => f.fill === 'none' || f.fill === 'rgba(0, 0, 0, 0)';
+    const conflicts = fills.filter(f => f.state.includes('conflict'));
+    const odd = fills.filter(f => !f.state.includes('conflict') && !hollow(f) && f.fill !== ink);
+    const badConflict = conflicts.filter(f => !(hollow(f) && f.stroke === red));
+    return {href: p && p.getAttribute('href'), rows: document.querySelectorAll('#scene-list li').length,
+      pills: document.querySelectorAll('#scene-list li .pill').length, odd: odd.map(f => f.state + ' ' + f.fill),
+      conflicts: conflicts.length, badConflict: badConflict.map(f => f.fill + ' / ' + f.stroke),
+      cells: [...document.querySelectorAll('#scene-list li')].every(li => li.children.length === 5)}; })()`);
+  // final review: the primary goes to the first To do item, a scene with a problem first, then story order
+  const nextScene = payload.scenes.find(s => s.state === "conflict")
+    || payload.scenes.find(s => s.state !== "done" && s.state !== "muted");
+  check("the primary button links to the first To do scene (a problem first)",
+        nextScene && fr.href === `/scene/${nextScene.scene}`, `${fr.href} vs ${nextScene && nextScene.scene}`);
+  check("every scene row has a state pill", fr.rows === payload.scenes.length && fr.pills === fr.rows, `${fr.pills}/${fr.rows}`);
+  check("strip fills are ink or hollow", fr.odd.length === 0, fr.odd.join(" | "));
+  const wantConflicts = payload.scenes.filter(s => s.state === "conflict").length;
+  check("conflict blocks render hollow with a red outline",
+        fr.conflicts === wantConflicts && fr.badConflict.length === 0, `${fr.conflicts}/${wantConflicts} ${fr.badConflict.join(" | ")}`);
+  check("the next scene's band has the one accent ring",
+        await b.js(`document.querySelectorAll('#strip rect.ring').length === 1 &&
+          getComputedStyle(document.querySelector('#strip rect.ring')).stroke !== 'none'`), "");
+  check("a scene row has Scene, Status, Lines, Choices, Listen", fr.cells, "");
+  check("the demo chapter has a scene to mark", await b.js("!!document.querySelector('#scene-list li button.btn')"), "");
+  await b.js("document.querySelector('#scene-list li button.btn').click()");
+  check("Mark choices shows the choice inputs in its row",
+        await b.js("document.querySelectorAll('#scene-list li .choice-marks').length") === 1, "");
+  // mark that scene "none", reload: the plain text is back and a small Edit control reopens the same inputs
+  await b.js("document.querySelector('#scene-list li .choice-marks input[type=checkbox]').click()");
+  check("the mark is saved", await b.until(
+        "fetch('/api/chapter/d1').then(r => r.json()).then(d => Object.values(d.choices).some(c => c.none))", 10000), "");
+  await b.go(`${demo.base}/chapter/d1`);
+  await b.until("document.querySelectorAll('#scene-list li').length > 0", 10000);
+  check("a marked row reads none and keeps an Edit control",
+        await b.js("(() => { const c = document.querySelector('#scene-list li .choices-cell'); " +
+                   "return /^none/.test(c.textContent) && !!c.querySelector('button.btn'); })()"), "");
+  await b.js("[...document.querySelectorAll('#scene-list li button.btn')].find(x => x.textContent === 'Edit').click()");
+  check("Edit reopens the choice inputs in that row",
+        await b.js("document.querySelectorAll('#scene-list li .choice-marks').length") === 1, "");
+  await b.until(`document.querySelectorAll('#alignment circle.dot').length === ${payload.lines.length}`, 10000);
+
   // the keyboard path: focus the plot (selects the first dot in time), three steps right, Enter
   await b.js("document.getElementById('alignment').focus()");
   for (let i = 0; i < 3; i++) await press(b, "ArrowRight");
@@ -311,6 +408,60 @@ try {
                       "document.getElementById('toast').textContent.startsWith('could not load the chapter')", 5000),
         await b.js("document.getElementById('toast').textContent"));
   await b.send("Fetch.disable");
+
+  // the page frame on every page (ADR 0083), d1-s002 being the borders page with a scene card
+  const PAGES = ["/", "/scene/d1-s006", "/scene/d1-s002", "/chapter/d1", "/chapter/d1/bible", "/scene/d1-s003/pass2",
+                 "/scene/d1-s003/listen", "/history/d1-s003"];
+  const settle = async () => {
+    await b.until("document.readyState === 'complete' && (!document.getElementById('listen') "
+                  + "|| document.getElementById('listen').dataset.ready === '1')", 90000);
+    await sleep(300); // the room and the bible fill their rails and cards after load
+  };
+  // wide: one accent button, the reason under the buttons, and a rail that never scrolls sideways (UI review I-1,
+  // I-3; final review I1: every accent-filled button counts, whatever its class)
+  await b.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+  for (const path of PAGES) {
+    await b.go(`${demo.base}${path}`);
+    await settle();
+    const f = await b.js(`(() => {
+      const probe = document.body.appendChild(document.createElement('i'));
+      probe.style.background = 'var(--accent)'; const accent = getComputedStyle(probe).backgroundColor; probe.remove();
+      const filled = [...document.querySelectorAll('button, a')].filter(e => e.offsetParent !== null
+        && getComputedStyle(e).backgroundColor === accent).map(e => e.id || e.textContent.trim());
+      const r = document.querySelector('.rail'), why = document.querySelector('.phead .why');
+      const btns = [...document.querySelectorAll('.phead .primary > :not(.why)')];
+      // a To do row's mark ("place", "shots") stays on one line: its text, not its box (the row stretches the box)
+      const oneLine = e => { const g = document.createRange(); g.selectNodeContents(e);
+        return new Set([...g.getClientRects()].map(x => Math.round(x.top))).size <= 1; };
+      const right = r && r.getBoundingClientRect().left + r.clientLeft + r.clientWidth;
+      const wide = r ? [...r.querySelectorAll('*')].filter(e => e.getBoundingClientRect().right > right + 0.5)
+        .map(e => e.tagName + '.' + e.className + ' ' + (e.textContent || '').trim().slice(0, 30)) : [];
+      if (r && r.scrollWidth > r.clientWidth) wide.push(r.scrollWidth + '/' + r.clientWidth);
+      for (const n of document.querySelectorAll('ul.todo .n')) if (!oneLine(n)) wide.push('mark wraps: ' + n.textContent);
+      return { filled, wide: wide.slice(-4), railOk: (!r || r.scrollWidth <= r.clientWidth)
+                 && [...document.querySelectorAll('ul.todo .n')].every(oneLine),
+               whyUnder: !why || btns.every(x => why.getBoundingClientRect().top >= x.getBoundingClientRect().bottom - 1) };
+    })()`);
+    const want = path.startsWith("/history") ? 0 : 1; // history has no primary action (spec)
+    check(`wide ${path}: exactly ${want} accent-filled button`, f.filled.length === want, JSON.stringify(f.filled));
+    check(`wide ${path}: the rail never scrolls sideways`, f.railOk, JSON.stringify(f.wide));
+    check(`wide ${path}: the reason sits under the buttons`, f.whyUnder, path);
+  }
+  // narrow (ADR 0084): no sideways scroll; the header (one column), then the work, then the rail
+  await b.send("Emulation.setDeviceMetricsOverride", { width: 800, height: 900, deviceScaleFactor: 1, mobile: false });
+  for (const path of PAGES) {
+    await b.go(`${demo.base}${path}`);
+    await settle();
+    check(`narrow ${path}: no sideways scroll`, await b.js("document.documentElement.scrollWidth <= innerWidth"), path);
+    const n = await b.js(`(() => { const top = s => document.querySelector(s)?.getBoundingClientRect();
+      const r = top('.rail'), w = top('.work'), h1 = top('.phead h1'), p = top('.phead .primary');
+      return { workFirst: !r || w.top < r.top, oneColumn: !p || p.top >= h1.bottom,
+               whyLeft: !document.querySelector('.phead .why')
+                 || getComputedStyle(document.querySelector('.phead .why')).textAlign !== 'right' }; })()`);
+    check(`narrow ${path}: the work comes before the rail`, n.workFirst, path);
+    check(`narrow ${path}: the header is one column, its reason left-aligned`, n.oneColumn && n.whyLeft, JSON.stringify(n));
+  }
+  await b.send("Emulation.clearDeviceMetricsOverride");
 
   check("nothing was fetched from outside the app", offsite.length === 0, offsite.join(" ") || "none");
 } catch (e) {

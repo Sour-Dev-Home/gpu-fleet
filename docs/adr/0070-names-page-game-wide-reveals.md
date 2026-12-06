@@ -1,6 +1,6 @@
 # 0070. The names page: when the player first knows each name, decided once for the whole game
 
-**Status:** Proposed
+**Status:** Accepted (the maintainer, 2026-12-05: "approve adr 0070")
 **Date:** 2026-12-05
 **Supersedes:** the "per chapter, written by hand" part of [0055](0055-pass2-rules-shared-with-the-listening-room.md)
 item 6. **Builds on:** 0053 (maintainer-confirmed names, "a names page"), 0055 (`names.json` shape; the room only
@@ -28,7 +28,9 @@ are not guarded), with the maintainer's decisions of 2026-12-05 below.
   in this chapter, the scene that holds the event; in an earlier chapter, the chapter's first scene at order 0. A
   chapter with an `"unset"` speaker who talks in it gets no view ("names not confirmed", 0055 item 3).
 - **Roles are not guarded.** `kind: "role"` is proposed by the page and confirmed by the maintainer; proper names stay
-  guarded until `known_from`.
+  guarded until `known_from`. The guard is computed inside the readers (the review app and the worker), so chapter
+  views gain an optional `roles` key that both readers exclude from the guard; a file without it reads as today
+  (maintainer, 2026-12-05, the plan's choices).
 - **Candidates, 2-3 for now** (maintainer, 2026-12-05): "someone says the name" (whole-word match on the name and its
   forms, the guards' matcher) and "their first line". "The box shows the name" waits for the script table's
   `speakerShown` field.

@@ -157,6 +157,29 @@ def test_edited_texts_are_checked_with_pass2s_own_checks(scene, client):
     assert r.status_code == 400 and "scaffolding" in r.text
 
 
+def test_pass2_page_has_exactly_one_primary_and_it_is_save_texts(scene, client):
+    page = client.get("/scene/ch1-s002/pass2").text
+    assert page.count("class='btn p'") == 1 and "id=save-texts class='btn p'>Save texts<" in page
+    assert "id=save-importance>" in page and "id=save-verdicts>" in page
+    assert "texts not reviewed" in page
+    client.post(
+        "/api/scene/ch1-s002/pass2v2",
+        json={
+            "action": "texts",
+            "entries": [
+                {"id": "orientation", "brief": "Morning.", "full": "Morning in a square."},
+                {
+                    "id": "box:demo_002:3",
+                    "brief": "A satchel.",
+                    "full": "A satchel on the cobbles.",
+                    "importance": "detail",
+                },
+            ],
+        },
+    )
+    assert "texts reviewed" in client.get("/scene/ch1-s002/pass2").text
+
+
 def test_the_page_lists_entries_by_seq_with_type_caps_and_toggles(scene, client):
     page = client.get("/scene/ch1-s002/pass2").text
     assert page.index("orientation") < page.index("box:demo_002:3")
@@ -201,7 +224,9 @@ def test_verdicts_merge_and_the_queue_page_shows_the_agreement_table(scene, stor
         json={"action": "importance", "entries": {"box:demo_002:3": "essential"}},
     )
     home = client.get("/").text
-    assert "Importance agreement" in home and "m:1" in home
+    assert (
+        "Model agreement" in home and "m:1" in home
+    )  # the rail section's title since ADR 0083 (was a heading)
 
 
 # --- the bar exactly, the grouping, trust in the queue, and unreadable files ---
@@ -488,3 +513,50 @@ def test_unsure_verdicts_are_queued_but_do_not_trigger_full_review(two_scenes, d
     assert [(i.rank, i.reason) for i in items] == [
         (4, "accuracy: 1 unsure verdicts need a decision")
     ]
+
+
+def _room(client):
+    r = client.get("/scene/ch1-s002/listen")
+    assert r.status_code == 200
+    return r.text
+
+
+def test_the_room_header_reads_the_reviewed_state_from_the_store(scene, client):
+    html = _room(client)
+    assert "class='pill todo'>texts not reviewed<" in html
+    entries = [
+        {"id": "orientation", "brief": "Morning.", "full": "Morning in a square."},
+        {
+            "id": "box:demo_002:3",
+            "brief": "A satchel.",
+            "full": "A satchel.",
+            "importance": "detail",
+        },
+    ]
+    r = client.post("/api/scene/ch1-s002/pass2v2", json={"action": "texts", "entries": entries})
+    assert r.status_code == 200, r.text
+    html = _room(client)
+    assert "class='pill ok'>texts reviewed<" in html and "texts not reviewed" not in html
+    assert "id=mark-reviewed class='btn p'>" in html
+
+
+def test_a_review_of_an_older_pass2_does_not_show_as_reviewed_in_the_room(scene, data, client):
+    entries = [
+        {"id": "orientation", "brief": "Morning.", "full": "Morning in a square."},
+        {
+            "id": "box:demo_002:3",
+            "brief": "A satchel.",
+            "full": "A satchel.",
+            "importance": "detail",
+        },
+    ]
+    client.post("/api/scene/ch1-s002/pass2v2", json={"action": "texts", "entries": entries})
+    (scene / "pass2.json").write_text(json.dumps({**DOC, "model": "m:2"}), encoding="utf-8")
+    assert "class='pill todo'>texts not reviewed<" in _room(client)
+
+
+def test_an_unreadable_pass2_json_gets_its_own_reason_in_the_room(scene, client):
+    (scene / "pass2.json").write_text("{not json", encoding="utf-8")
+    html = _room(client)
+    assert "id=mark-reviewed class='btn p' disabled" in html
+    assert "pass 2 draft unreadable" in html and "No pass 2 draft" not in html

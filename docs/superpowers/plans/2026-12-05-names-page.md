@@ -23,7 +23,7 @@ JS in `review/src/fleet_review/static/`, pytest (review and worker packages), No
 Edge (`review/tools/*.mjs`).
 
 **Spec:** `docs/superpowers/specs/2026-12-04-names-page-design.md`. Section 12 (the maintainer's decisions,
-2026-12-05) overrides the earlier sections. ADR: `docs/adr/0070-names-page-game-wide-reveals.md` (Proposed). Page
+2026-12-05) overrides the earlier sections. ADR: `docs/adr/0070-names-page-game-wide-reveals.md` (Accepted). Page
 frame: `docs/superpowers/specs/2026-12-05-review-app-design-pass-design.md` (ADR 0083). Approved mockup (invented
 names): https://claude.ai/artifact/FdrSxdj74b5K6nhGhmELUi.
 
@@ -987,7 +987,7 @@ git commit -m "feat(review): generate each captured chapter's names.json from th
   - `bundle.Chapter.roles: list[str]`.
   - A role row in a view: `shown_from: {first scene, 0}`, and its speaker listed in `roles`.
 
-**Why a shape change** (record it in ADR 0070's Decision, still Proposed): the guard is computed by the readers from
+**Why a shape change** (already in ADR 0070's Decision, Accepted 2026-12-05): the guard is computed by the readers from
 every table `speakerName`. A role can only leave it if the readers know which speakers are roles. The optional
 `roles` key is written only when it isn't empty, so ch1's migrated view stays byte-equal (Task 1's test).
 
@@ -2393,8 +2393,8 @@ git commit -m "test(review): names page browser check on demo data; learning log
 1. A fresh UI review of the Task 8 screenshots against the mockup and spec sections 5 and 12.
 2. The final whole-branch review (the most capable model), given the diff and the spec, not this plan's summary.
 3. The 3-4 checkpoint questions (CLAUDE.md, Learning mode step 5).
-4. The PR `feat/names-page` → `main`, **held** for the maintainer, merged with a merge commit. ADR 0070 stays
-   Proposed until the maintainer approves it.
+4. The PR `feat/names-page` → `main`, **held** for the maintainer, merged with a merge commit. ADR 0070 was
+   accepted on 2026-12-05.
 5. After the merge, on the real data:
    - the first decision on the page regenerates every captured chapter's view;
    - check that `ch1/names.json` is byte-unchanged until a ch1 speaker is decided (Review Focus 2).

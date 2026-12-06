@@ -124,7 +124,29 @@ async function chapterView() {
     open.href = `/scene/${name}`; open.textContent = sc.scene;
     listen.href = `/scene/${name}/listen`; listen.textContent = "Listen";
     listen.setAttribute("aria-label", `Listen to ${sc.scene}`);
-    li.append(open, listen, sceneChoiceControls(sc));
+    // the pills every page uses (final review M5): stale borders need the maintainer, as their own kind
+    const kind = sc.state === "done" || sc.state === "muted" ? "ok" : sc.state === "conflict" ? "bad"
+      : sc.state === "stale" ? "stale" : "todo";
+    const pill = document.createElement("span");
+    pill.className = `pill ${kind}`; pill.textContent = STATE_WORDS[sc.state] || sc.state;
+    const choices = document.createElement("span");
+    choices.className = "choices-cell";
+    const m = markOf(sc.scene);
+    const marked = m.none || m.keys.length > 0;
+    const opener = document.createElement("button");
+    opener.type = "button"; opener.className = "btn";
+    if (marked) {
+      choices.textContent = m.none ? "none " : `${m.keys.length} choice${m.keys.length === 1 ? "" : "s"} `;
+      opener.textContent = "Edit";
+      opener.setAttribute("aria-label", `Edit the choice marks of ${sc.scene}`);
+    } else opener.textContent = "Mark choices";
+    // the same inputs as before, inline in this row; a marked row keeps its way back in
+    opener.addEventListener("click", () => choices.replaceChildren(sceneChoiceControls(sc)));
+    choices.append(opener);
+    const lineCount = document.createElement("span");
+    lineCount.className = "num";
+    lineCount.textContent = String(data.lines.filter(l => l.scene === sc.scene).length);
+    li.append(open, pill, lineCount, choices, listen);
     list.appendChild(li);
   }
 
@@ -135,8 +157,12 @@ async function chapterView() {
       const a = svgEl("a", { href: `/scene/${encodeURIComponent(sc.scene)}`, class: "block",
                              "aria-label": `${sc.scene}: ${STATE_WORDS[sc.state] || sc.state}` }, s.svg);
       const x0 = clampX(x(sc.start)), x1 = clampX(x(sc.end));
-      titled(svgEl("rect", { class: `fill ${sc.state}`, x: x0, y: 4, width: Math.max(x1 - x0 - 1, 1),
+      // inset by half the widest stroke (a problem's 2 px) on each side, so two outlines never touch (UI review M-8)
+      titled(svgEl("rect", { class: `fill ${sc.state}`, x: x0 + 1.5, y: 4, width: Math.max(x1 - x0 - 4, 1),
                              height: 34, rx: 3 }, a), `${sc.scene} · ${sc.reason}`);
+      // the scene the page's primary opens next gets the accent focus ring (ADR 0083)
+      if (sc.scene === sec.dataset.next)
+        svgEl("rect", { class: "ring", x: x0 - 2, y: 2, width: Math.max(x1 - x0 + 3, 3), height: 38, rx: 5 }, s.svg);
       for (const c of sc.cuts) if (c >= view[0] && c <= view[1])
         titled(svgEl("line", { class: "tick-cut", x1: x(c), x2: x(c), y1: 42, y2: 52 }, s.svg), "cut");
       for (const ev of sc.events) if (ev.t >= view[0] && ev.t <= view[1])

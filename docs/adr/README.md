@@ -74,7 +74,7 @@ updated to point to it.
 | [0067](0067-pass2-v2-typed-entries-dialogue-importance-bible.md) | Pass 2 v2: typed entries per moment (orientation, box, silent, choice, card, recap), dialogue as input never copied, a model-proposed `importance` confirmed until agreement is measured, a maintainer-confirmed chapter story bible, the model chosen by a blind spike off the PC; partly supersedes 0053 and 0046's hand-described movies | Accepted |
 | [0068](0068-pass2-model-8b-provisional.md) | Pass 2 v2 runs on the 8B model (pinned digest, `num_ctx` 16384), provisionally until the 8B-vs-30B spike is run | Accepted |
 | [0069](0069-runner-broker-signed-admin-transfers.md) | Run jobs from fleet-review: two admin-only broker routes sign uploads and result downloads (no AWS login on the PC), the admin token read live from Secret Manager, a per-job-type step runner with pass 1 wired | Accepted |
-| [0070](0070-names-page-game-wide-reveals.md) | The names page: one game-wide record of when the player first knows each name, chapter `names.json` files generated from it; roles not guarded | Proposed |
+| [0070](0070-names-page-game-wide-reveals.md) | The names page: one game-wide record of when the player first knows each name, chapter `names.json` files generated from it; roles not guarded | Accepted |
 | [0071](0071-thinking-capable-models-pass-a-think-off-probe.md) | A model that lists `thinking` passes the startup check if a short `think: false` probe answers without reasoning (hybrid `qwen3:14b` yes, Thinking-only `qwen3-vl:8b` no); supersedes 0042's refusal rule | Accepted |
 | [0072](0072-speaker-first-story-bible.md) | The story bible takes its cast from the script's speakers and its shots from line timing; the model only picks the person per shot and describes; silent people and places stay with pass 2; supersedes 0067's model-proposed rolling bible | Accepted |
 | [0073](0073-bible-scored-against-the-maintainers-confirmed-bible.md) | Bible changes are scored against the maintainer's confirmed `bible.json` (`fleet-pass2 bible-score`: tp/fp/fn per speaker over candidate shots); a change is kept only on an equal or better score | Accepted |
@@ -87,7 +87,8 @@ updated to point to it.
 | [0080](0080-reviewer-places-speakers-code-cannot-locate.md) | A speaker code cannot locate gets a "place me" card: the reviewer clicks them once, the model only describes the crop | Accepted |
 | [0081](0081-character-names-may-be-committed.md) | Character names may be committed; dialogue, script-table text and derived output still may not | Accepted |
 | [0082](0082-pass2-model-url-local-hosts-only.md) | Pass 2 sends frames and dialogue only to a local model host unless `--allow-remote-model` | Accepted |
-| [0083](0083-one-page-frame-review-where-heard.md) | One page frame for the review app (header with status and one primary action, work area, a rail with To do); texts are marked reviewed in the listening room; `S`/`E` set borders | Accepted |
+| [0083](0083-one-page-frame-review-where-heard.md) | One page frame for the review app (header with status and one primary action, work area, a rail with To do); texts are marked reviewed in the listening room; `S`/`E` set borders | Accepted (narrow-screen order superseded by 0084) |
+| [0084](0084-narrow-screens-work-first.md) | On narrow screens the work comes first and the rail below | Accepted |
 
 The decisions by theme, with the reasoning in short form, are in [docs/decisions.md](../decisions.md).
 
