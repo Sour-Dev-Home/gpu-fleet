@@ -273,3 +273,17 @@ def test_refer_as_uses_the_first_linked_name_the_game_has_shown(tmp_path):
     ch = bundle.load_chapter(tmp_path / "data", "ch1", tmp_path / "table")
     inp = bundle.build_scene(ch, tmp_path / "data", "ch1-s002", CFG, 15.0)
     assert entry(inp, "box:demo_002:3")["refer_as"] == {"char-01": "Bram"}
+
+
+def test_roles_in_names_json_reach_the_chapter_and_leave_the_guard(tmp_path):
+    make_chapter(tmp_path / "data", tmp_path / "table")
+    path = tmp_path / "data" / "ch1" / "names.json"
+    doc = json.loads(path.read_text("utf-8"))
+    doc["roles"] = ["Bram"]
+    path.write_text(json.dumps(doc), "utf-8")
+    ch = bundle.load_chapter(tmp_path / "data", "ch1", tmp_path / "table")
+    assert ch.roles == ["Bram"]
+    doc["roles"] = ["Nobody"]
+    path.write_text(json.dumps(doc), "utf-8")
+    with pytest.raises(bundle.ChapterError, match="roles"):
+        bundle.load_chapter(tmp_path / "data", "ch1", tmp_path / "table")

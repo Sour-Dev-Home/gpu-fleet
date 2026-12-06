@@ -357,7 +357,7 @@ def create_app(
         cards = bible.speaker_cards([(s.scene, s.event) for s in mine], run.lines, rows, names)
         labels = bible.speaker_labels(st.entities, names, rows or [],
                                       [r["text"] for r in rows or [] if isinstance(r.get("text"), str)],
-                                      listen.load_config(data))  # fmt: skip
+                                      listen.load_config(data), roles=listen.read_roles(folder))  # fmt: skip
         placed, stale_placed = bible.placed_descriptions(folder, st.draft_sha)
         places = bible.current_places(store, chapter, st.draft_sha, st.entities)
         placed, moved = bible.placed_for_clicks(placed, places, st.entities)
@@ -465,7 +465,7 @@ def create_app(
         found = bible.problems(new, listen.read_names(folder), rows,
                                [r["text"] for r in rows if isinstance(r.get("text"), str)],
                                listen.load_config(data), draft=action != "confirm",
-                               scene_ids=order)  # fmt: skip
+                               scene_ids=order, roles=listen.read_roles(folder))  # fmt: skip
         if found:
             raise HTTPException(400, "; ".join(found))
         if action == "confirm":

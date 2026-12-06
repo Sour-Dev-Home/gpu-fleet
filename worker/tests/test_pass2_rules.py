@@ -139,3 +139,9 @@ def test_the_scaffolding_list_is_identical_in_both_packages():
 )
 def test_only_the_exact_hero_token_passes_the_bracket_rule(text, codes):
     assert rules.scaffold_hits(text, [], []) == codes
+
+
+def test_a_role_is_not_guarded_but_a_name_is():
+    names = [{"speaker": "Ilse", "box": "???", "forms": [], "shown_from": None}]
+    got = rules.guarded_names(["Ilse", "Ferryman"], names, roles=["Ferryman"])
+    assert got == ["Ilse"]

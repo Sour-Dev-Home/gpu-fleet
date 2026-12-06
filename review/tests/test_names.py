@@ -345,3 +345,18 @@ def test_write_views_replaces_an_unreadable_view_file(ch1):
     path1.write_bytes(b"{not json")
     names.write_views(ch1, rec, chapters, {"ch1": ROWS, "ch2": ROWS2}, captured)
     assert json.loads(path1.read_text("utf-8"))["chapter"] == "ch1"
+
+
+def test_a_role_is_known_from_line_one_and_listed_in_roles(ch1):
+    chapters, captured = _two(ch1)
+    rec = {"speakers": [_row("Tamsin", None), _row("Wren", None),
+                        {**_row("Ferryman", "unset", kind="role"), "box": "Ferryman"}], "shared_forms": []}  # fmt: skip
+    v = names.chapter_view(rec, chapters["ch1"], ROWS, captured)
+    assert v.doc["roles"] == ["Ferryman"]
+    assert _at(v, "Ferryman") == {"scene": "ch1-s001", "order": 0}
+
+
+def test_no_roles_key_without_a_role(ch1):
+    chapters, captured = _two(ch1)
+    rec = names.migrate(TODAY["speakers"], chapters["ch1"], ROWS)
+    assert "roles" not in names.chapter_view(rec, chapters["ch1"], ROWS, captured).doc

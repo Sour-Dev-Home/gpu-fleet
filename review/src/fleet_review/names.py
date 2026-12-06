@@ -150,14 +150,17 @@ def chapter_view(
     texts = [r["text"] for r in rows if isinstance(r.get("text"), str)]
     known = {r["speaker"] for r in record["speakers"]}
     waiting = sorted(talking - known, key=str.lower)  # a table speaker with no row yet is undecided
-    speakers, gaps = [], []
+    speakers, gaps, roles = [], [], []
     for r in record["speakers"]:
         own = [r["speaker"], *r["forms"]]
         said = any(pass2rules._names_in(t, own) for t in texts)
         if not (r["speaker"] in talking or said or r["decided_by"] == "migrated"):
             continue
         k = r["known_from"]
-        if k == UNSET:
+        if r["kind"] == "role":
+            roles.append(r["speaker"])
+            at = {"scene": cs.order[0], "order": 0}  # the box shows it from line 1; never guarded
+        elif k == UNSET:
             if r["speaker"] in talking:
                 waiting.append(r["speaker"])
                 continue
@@ -187,7 +190,10 @@ def chapter_view(
     if waiting:
         w = tuple(sorted(set(waiting), key=str.lower))
         return View(cs.chapter, None, f"waits for {len(w)}: {', '.join(w)}", w)
-    return View(cs.chapter, {"chapter": cs.chapter, "speakers": speakers}, "written")
+    doc = {"chapter": cs.chapter, "speakers": speakers}
+    if roles:
+        doc["roles"] = roles  # written only when not empty: ch1's migrated view stays byte-equal
+    return View(cs.chapter, doc, "written")
 
 
 def _same(path: Path, doc: dict) -> bool:

@@ -8,6 +8,7 @@ import copy
 import hashlib
 import json
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass
 from itertools import pairwise
 from pathlib import Path
@@ -295,12 +296,12 @@ def split(entities: list[dict], id_: str, scenes: list[str], scene_order: list[s
     return sorted(out, key=lambda x: _pos(scene_order, x["first"]))
 
 
-def _guarded(names: list[dict] | None, rows: list[dict]) -> list[str]:
+def _guarded(names: list[dict] | None, rows: list[dict], roles: Iterable[str] = ()) -> list[str]:
     """The names a label may not hold, less any word inside a token speaker's own stand-in label: ch1's speaker id
     "Protagonist" is in "the protagonist", which the protagonist's card must carry. A real default name for the
     hero is not in that label, so it stays guarded."""
     out = pass2rules.guarded_names(
-        [r["speakerName"] for r in rows if isinstance(r.get("speakerName"), str)], names
+        [r["speakerName"] for r in rows if isinstance(r.get("speakerName"), str)], names, roles
     )
     stand_ins = [fb for sp in names or [] if (fb := token_fallback(sp))]
     return [g for g in out if not any(pass2rules._names_in(fb, [g]) for fb in stand_ins)]
@@ -320,13 +321,13 @@ def display_name(sp: dict) -> str:
 
 
 def speaker_labels(entities: list[dict], names: list[dict] | None, rows: list[dict], script: list[str],
-                   cfg: dict) -> dict[str, dict]:  # fmt: skip
+                   cfg: dict, roles: Iterable[str] = ()) -> dict[str, dict]:  # fmt: skip
     """Task 13h: per names.json speaker, what linking it does to an entity's label. locked: a token speaker (the
     protagonist) takes its fallback ("the protagonist"), and problems() holds it there. suggest: "the " + the box,
     lowercased, when the box is a usable role ("Aged Lord"): not "???" or punctuation, not the name or one of its
     forms, no token, and passing the same label checks problems() runs (the name guard holds every table speaker,
     so a role that is itself a speakerName is never suggested)."""
-    guarded, literals = _guarded(names, rows), [e["id"] for e in entities]
+    guarded, literals = _guarded(names, rows, roles), [e["id"] for e in entities]
     out = {}
     for sp in names or []:
         locked = token_fallback(sp)
@@ -350,12 +351,13 @@ def _links(e: dict) -> list[str]:
 
 
 def problems(entities: list[dict], names: list[dict] | None, rows: list[dict], script: list[str],
-             cfg: dict, draft: bool = False, scene_ids: list[str] | tuple[str, ...] = ()) -> list[str]:  # fmt: skip
+             cfg: dict, draft: bool = False, scene_ids: list[str] | tuple[str, ...] = (),
+             roles: Iterable[str] = ()) -> list[str]:  # fmt: skip
     """Task 6's checks (the same as fleet-pass2 bible's) plus: a speaker link is a names.json speaker or empty, and
     an entity linked to a token speaker (the protagonist) has exactly the token's fallback as its label.
     draft: a save before confirm, where a text not written yet (a skipped speaker's blank card) is allowed; only
     confirm needs every text. scene_ids: the chapter's scenes, scaffolding as the worker's checks hold them."""
-    guarded = _guarded(names, rows)
+    guarded = _guarded(names, rows, roles)
     literals = [e["id"] for e in entities] + list(scene_ids)
     out = [
         p["message"]

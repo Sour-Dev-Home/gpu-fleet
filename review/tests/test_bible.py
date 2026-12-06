@@ -1214,3 +1214,13 @@ def test_a_card_filled_by_an_edit_drops_out_of_the_mirror_and_the_page(make_clie
     assert c.post(URL, json=EDIT_WREN).status_code == 200
     assert _mirror(room)["places"] == {}
     assert _embedded(c.get("/chapter/ch1/bible").text)["char-02"]["place"] is None
+
+
+def test_a_confirmed_role_can_be_suggested_as_a_label():
+    names = [_sp("Gil", "Resting Soldier")]
+    rows = [{"speakerName": "Resting Soldier"}]
+    assert (
+        bible.speaker_labels(ENTS, names, rows, [], CFG)["Gil"]["suggest"] is None
+    )  # guarded today
+    got = bible.speaker_labels(ENTS, names, rows, [], CFG, roles=["Resting Soldier"])
+    assert got["Gil"]["suggest"] == "the resting soldier"

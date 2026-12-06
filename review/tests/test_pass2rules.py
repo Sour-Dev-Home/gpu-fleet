@@ -343,3 +343,57 @@ def test_without_a_names_file_nobody_is_shown():
 def test_guarded_names_join_the_table_and_the_names_file():
     got = pass2rules.guarded_names(["Ilse", "Ilse", " ", "Bram"], NAMES)
     assert got == ["Bram", "Ilse", "the archivist", "Wren"]
+
+
+def test_a_role_is_not_guarded_but_a_name_is():
+    got = pass2rules.guarded_names(["Ilse", "Ferryman"], NAMES, roles=["Ferryman"])
+    assert "Ferryman" not in got and "Ilse" in got
+
+
+def test_read_names_accepts_roles_and_read_roles_reads_them(tmp_path):
+    from fleet_review import listen
+    from fleet_review.sources import SourceError
+
+    doc = {"chapter": "d1", "speakers": NAMES, "roles": ["Wren"]}
+    (tmp_path / "names.json").write_text(json.dumps(doc), "utf-8")
+    assert listen.read_names(tmp_path) == NAMES and listen.read_roles(tmp_path) == ["Wren"]
+    (tmp_path / "names.json").write_text(json.dumps({**doc, "roles": ["Nobody"]}), "utf-8")
+    with pytest.raises(SourceError, match="roles"):  # a role must be one of the speakers
+        listen.read_names(tmp_path)
+
+
+def test_read_roles_is_empty_without_the_key_or_the_file(tmp_path):
+    from fleet_review import listen
+
+    assert listen.read_roles(tmp_path) == []
+    (tmp_path / "names.json").write_text(json.dumps({"chapter": "d1", "speakers": NAMES}), "utf-8")
+    assert listen.read_roles(tmp_path) == []
+
+
+# The same view and the same expected sets as worker/tests/test_pass2_names_view.py (the two packages cannot import
+# each other, so each suite pins the literal; the readers must agree).
+AGREED_VIEW = {
+    "chapter": "d1",
+    "speakers": [
+        {"speaker": "Ilse", "box": "???", "forms": [], "shown_from": None},
+        {"speaker": "Ferryman", "box": "Ferryman", "forms": [], "shown_from": {"scene": "d1-s001", "order": 0}},
+    ],
+    "roles": ["Ferryman"],
+}  # fmt: skip
+AGREED_TABLE = ["Ilse", "Ferryman"]
+
+
+def test_the_review_reader_guards_what_the_worker_reader_guards(tmp_path):
+    from fleet_review import listen
+
+    (tmp_path / "names.json").write_text(json.dumps(AGREED_VIEW), "utf-8")
+    got = pass2rules.guarded_names(
+        AGREED_TABLE, listen.read_names(tmp_path), listen.read_roles(tmp_path)
+    )
+    assert got == ["Ilse"]
+    bare = {k: v for k, v in AGREED_VIEW.items() if k != "roles"}
+    (tmp_path / "names.json").write_text(json.dumps(bare), "utf-8")
+    got = pass2rules.guarded_names(
+        AGREED_TABLE, listen.read_names(tmp_path), listen.read_roles(tmp_path)
+    )
+    assert got == ["Ferryman", "Ilse"]  # a file without roles guards as today

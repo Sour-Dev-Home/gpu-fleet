@@ -5,7 +5,7 @@ import csv
 import hashlib
 import json
 import math
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from .config import OPTIONS
@@ -56,6 +56,7 @@ class Chapter:
     bible_sha256: str
     boxes: dict | None  # key -> (box_open, box_close), from a boxes.json that matches lines.json
     choices: dict  # scene -> {"keys": [typed event:order strings], "none": bool}, from fleet-review's choices.json
+    roles: list[str] = field(default_factory=list)  # names.json's roles (ADR 0070): not guarded
 
 
 @dataclass(frozen=True)
@@ -104,7 +105,10 @@ def _names(raw: bytes) -> list[dict]:
     name would match every text). Messages name the file, never its content."""
     doc = _doc(raw, "names.json")
     speakers = (
-        doc["speakers"] if isinstance(doc, dict) and set(doc) == {"chapter", "speakers"} else None
+        doc["speakers"]
+        if isinstance(doc, dict)
+        and set(doc) in ({"chapter", "speakers"}, {"chapter", "speakers", "roles"})
+        else None
     )
     if not isinstance(speakers, list):
         raise ChapterError("names.json is {chapter, speakers}")
@@ -125,7 +129,18 @@ def _names(raw: bytes) -> list[dict]:
             raise ChapterError(
                 "names.json: a speaker is {speaker, box, forms, shown_from: {scene, order} or null}"
             )
+    roles = doc.get("roles", [])
+    if not (
+        isinstance(roles, list)
+        and all(isinstance(r, str) and any(r == sp["speaker"] for sp in speakers) for r in roles)
+    ):
+        raise ChapterError("names.json: roles must be speakers of names.json")
     return speakers
+
+
+def _roles(raw: bytes) -> list[str]:
+    """names.json's roles (ADR 0070), checked by _names: speakers whose box shows a role from line 1."""
+    return list(_doc(raw, "names.json").get("roles", []))
 
 
 def _confirmed_bible(ch: Path) -> bytes | None:
@@ -198,6 +213,7 @@ def load_chapter(data: Path, chapter: str, table: Path, *, need_bible: bool = Tr
         lines_sha256=lines_sha,
         rows=rows,
         names=_names(names_raw),
+        roles=_roles(names_raw),
         names_sha256=hashlib.sha256(names_raw).hexdigest(),
         bible=_doc(bible_raw, "bible.json", "entities") if bible_raw is not None else [],
         bible_sha256=hashlib.sha256(bible_raw).hexdigest() if bible_raw is not None else "",
@@ -336,7 +352,9 @@ def build_scene(ch: Chapter, data: Path, scene: str, cfg: dict, cps: float) -> S
     )
     checks = Checks(
         guarded=guarded_names(
-            [r["speakerName"] for r in ch.rows if isinstance(r.get("speakerName"), str)], ch.names
+            [r["speakerName"] for r in ch.rows if isinstance(r.get("speakerName"), str)],
+            ch.names,
+            ch.roles,
         ),
         shown=shown,
         script=[d["text"] for d in dialogue if d["text"]],

@@ -12,7 +12,7 @@ import math
 import os
 import re
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import cache
 from importlib import resources
 from pathlib import Path
@@ -257,7 +257,10 @@ def read_names(folder: Path) -> list[dict] | None:
     if not path.is_file():
         return None
     doc = _read_json(path)
-    shape_ok = isinstance(doc, dict) and set(doc) == {"chapter", "speakers"}
+    shape_ok = isinstance(doc, dict) and set(doc) in (
+        {"chapter", "speakers"},
+        {"chapter", "speakers", "roles"},
+    )
     speakers = doc["speakers"] if shape_ok else None
     if not isinstance(speakers, list):
         raise SourceError(f"{path}: names.json is {{chapter, speakers}}")
@@ -278,7 +281,20 @@ def read_names(folder: Path) -> list[dict] | None:
             raise SourceError(
                 f"{path}: a speaker is {{speaker, box, forms, shown_from: {{scene, order}} or null}}"
             )
+    roles = doc.get("roles", [])
+    if not (
+        isinstance(roles, list)
+        and all(isinstance(r, str) and any(r == sp["speaker"] for sp in speakers) for r in roles)
+    ):
+        raise SourceError(f"{path}: roles must be speakers of names.json")
     return speakers
+
+
+def read_roles(folder: Path) -> list[str]:
+    """names.json's roles (ADR 0070): speakers whose box shows a role from line 1, so they are not guarded."""
+    if read_names(folder) is None:
+        return []
+    return list(_read_json(folder / NAMES).get("roles", []))
 
 
 def box_text(
@@ -446,6 +462,7 @@ class Context:
     )  # the script table's rows for the chapter's events; None without --table
     names: list[dict] | None  # <chapter>/names.json; None: nobody is named
     order: list[str]  # the chapter's scenes in time order
+    roles: list[str] = field(default_factory=list)  # names.json's roles: not guarded (ADR 0070)
 
 
 def context(
@@ -460,6 +477,7 @@ def context(
         rows=table_rows(table, {x.event for x in mine}),
         names=read_names(folder),
         order=[x.scene for x in mine],
+        roles=read_roles(folder),
     )
 
 
@@ -508,7 +526,7 @@ def check(ctx: Context, doc: dict, texts: dict, cfg: dict, allow_empty: bool) ->
             ctx.names, ctx.order, s.scene, min(orders) if orders else None, keys,
             cfg["summary_before_line1"],
         ),
-        pass2rules.guarded_names(speakers, ctx.names),
+        pass2rules.guarded_names(speakers, ctx.names, ctx.roles),
         [r["text"] for r in scene_rows if isinstance(r.get("text"), str)] if rows is not None else None,
         cfg,
         allow_empty=allow_empty,
@@ -564,7 +582,7 @@ def checks_v2(ctx: Context, doc: dict, cfg: dict) -> pass2rules.Checks:
     keys = [pass2rules.key_of(s.event, o) for o in orders]
     marks = ["???"] if any("???" in t for t in script) else []
     speakers = [r["speakerName"] for r in ctx.rows or [] if isinstance(r.get("speakerName"), str)]
-    return pass2rules.Checks(pass2rules.guarded_names(speakers, ctx.names), shown, script,
+    return pass2rules.Checks(pass2rules.guarded_names(speakers, ctx.names, ctx.roles), shown, script,
                              [e["id"] for e in doc["entries"] if not e["id"].isalpha()] + keys + [s.event, s.scene],
                              marks)  # fmt: skip
 

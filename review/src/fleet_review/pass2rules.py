@@ -10,6 +10,7 @@ and keys. A T tuned in the room goes to <data>/review/pass2-config.json as snap_
 import json
 import math
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from importlib import resources
 from itertools import pairwise
@@ -201,12 +202,17 @@ def speech_cps(rate: dict | None, cfg: dict) -> float:
     return float(cfg["fallback_cps"])
 
 
-def guarded_names(table_speakers: list[str], names: list[dict] | None) -> list[str]:
+def guarded_names(
+    table_speakers: list[str], names: list[dict] | None, roles: Iterable[str] = ()
+) -> list[str]:
     out = {n.strip() for n in table_speakers if isinstance(n, str) and n.strip()}
     for sp in names or []:
         out.add(sp["speaker"])
         out.update(f for f in sp.get("forms", []) if f.strip())
-    return sorted(out, key=str.lower)
+    free = {
+        r.casefold() for r in roles
+    }  # a role (ADR 0070) is what the box shows from line 1: not a secret
+    return sorted((n for n in out if n.casefold() not in free), key=str.lower)
 
 
 def shown_names(
