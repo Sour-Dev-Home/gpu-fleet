@@ -346,8 +346,8 @@ def test_guarded_names_join_the_table_and_the_names_file():
 
 
 def test_a_role_is_not_guarded_but_a_name_is():
-    got = pass2rules.guarded_names(["Ilse", "Ferryman"], NAMES, roles=["Ferryman"])
-    assert "Ferryman" not in got and "Ilse" in got
+    got = pass2rules.guarded_names(["Ilse", "Bram"], NAMES, roles=["Bram"])
+    assert "Bram" not in got and "Ilse" in got
 
 
 def test_read_names_accepts_roles_and_read_roles_reads_them(tmp_path):
@@ -397,3 +397,52 @@ def test_the_review_reader_guards_what_the_worker_reader_guards(tmp_path):
         AGREED_TABLE, listen.read_names(tmp_path), listen.read_roles(tmp_path)
     )
     assert got == ["Ferryman", "Ilse"]  # a file without roles guards as today
+
+
+def test_a_role_with_no_shown_from_stays_guarded():
+    names = [{"speaker": "Ferryman", "box": "Ferryman", "forms": [], "shown_from": None}]
+    assert pass2rules.guarded_names(["Ferryman"], names, roles=["Ferryman"]) == ["Ferryman"]
+    assert pass2rules.guarded_names(["Ferryman"], [], roles=["Ferryman"]) == [
+        "Ferryman"
+    ]  # not a speaker: unknown
+
+
+def test_a_role_unguards_only_its_own_speaker_exactly():
+    at = {"scene": "d1-s001", "order": 0}
+    names = [
+        {"speaker": "Ferryman", "box": "Ferryman", "forms": [], "shown_from": at},
+        {
+            "speaker": "Ilse",
+            "box": "???",
+            "forms": ["ferryman", "the Ferryman"],
+            "shown_from": None,
+        },
+    ]
+    got = pass2rules.guarded_names(["FERRYMAN", "Ferryman"], names, roles=["Ferryman"])
+    assert got == [
+        "FERRYMAN",
+        "ferryman",
+        "Ilse",
+        "the Ferryman",
+    ]  # another speaker's forms and a table spelling stay
+    assert (
+        pass2rules.guarded_names([" Ferryman "], names[:1], roles=["Ferryman"]) == []
+    )  # the guard strips table names
+
+
+@pytest.mark.parametrize("bad", ["Wren", {"Wren": 1}, [1], [["Wren"]], None])
+def test_read_names_refuses_bad_roles(tmp_path, bad):
+    from fleet_review import listen
+    from fleet_review.sources import SourceError
+
+    (tmp_path / "names.json").write_text(
+        json.dumps({"chapter": "d1", "speakers": NAMES, "roles": bad}), "utf-8"
+    )
+    with pytest.raises(SourceError, match="roles"):
+        listen.read_names(tmp_path)
+
+
+def test_a_role_in_another_case_names_no_speaker():
+    at = {"scene": "d1-s001", "order": 0}
+    names = [{"speaker": "Ferryman", "box": "Ferryman", "forms": [], "shown_from": at}]
+    assert pass2rules.guarded_names(["Ferryman"], names, roles=["ferryman"]) == ["Ferryman"]

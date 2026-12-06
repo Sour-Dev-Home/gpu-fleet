@@ -173,14 +173,22 @@ def join(
 def guarded_names(
     table_speakers: list[str], names: list[dict] | None, roles: Iterable[str] = ()
 ) -> list[str]:
-    out = {n.strip() for n in table_speakers if isinstance(n, str) and n.strip()}
-    for sp in names or []:
-        out.add(sp["speaker"])
-        out.update(f for f in sp.get("forms", []) if f.strip())
+    # A role (ADR 0070) is what the box shows from line 1: not a secret. It frees exactly the speaker it names (an
+    # exact match, as the sets below are exact) and only when that speaker is shown from somewhere; a form of another
+    # speaker, or a table spelling that differs, stays guarded.
     free = {
-        r.casefold() for r in roles
-    }  # a role (ADR 0070) is what the box shows from line 1: not a secret
-    return sorted((n for n in out if n.casefold() not in free), key=str.lower)
+        sp["speaker"]
+        for sp in names or []
+        if sp["speaker"] in set(roles) and sp.get("shown_from") is not None
+    }
+    out = {n.strip() for n in table_speakers if isinstance(n, str) and n.strip()} - free
+    for sp in names or []:
+        if sp["speaker"] not in free:
+            out.add(sp["speaker"])
+        out.update(f for f in sp.get("forms", []) if f.strip())
+    return sorted(
+        out, key=lambda n: (n.lower(), n)
+    )  # ties (a form differing only in case) in a fixed order
 
 
 def words(text: str) -> list[str]:

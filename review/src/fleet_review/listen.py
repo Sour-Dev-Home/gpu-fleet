@@ -253,9 +253,14 @@ SPEAKER_KEYS = {"speaker", "box", "forms", "shown_from"}
 def read_names(folder: Path) -> list[dict] | None:
     """<chapter>/names.json in pass 2's shape, {chapter, speakers: [{speaker, box, forms, shown_from: {scene, order}
     | null}]}. Pass 2's names page writes it; the room only reads it. None: no names confirmed, so nobody is named."""
+    return read_names_and_roles(folder)[0]
+
+
+def read_names_and_roles(folder: Path) -> tuple[list[dict] | None, list[str]]:
+    """read_names and read_roles from one parse of names.json."""
     path = folder / NAMES
     if not path.is_file():
-        return None
+        return None, []
     doc = _read_json(path)
     shape_ok = isinstance(doc, dict) and set(doc) in (
         {"chapter", "speakers"},
@@ -287,14 +292,12 @@ def read_names(folder: Path) -> list[dict] | None:
         and all(isinstance(r, str) and any(r == sp["speaker"] for sp in speakers) for r in roles)
     ):
         raise SourceError(f"{path}: roles must be speakers of names.json")
-    return speakers
+    return speakers, list(roles)
 
 
 def read_roles(folder: Path) -> list[str]:
     """names.json's roles (ADR 0070): speakers whose box shows a role from line 1, so they are not guarded."""
-    if read_names(folder) is None:
-        return []
-    return list(_read_json(folder / NAMES).get("roles", []))
+    return read_names_and_roles(folder)[1]
 
 
 def box_text(
@@ -470,14 +473,15 @@ def context(
 ) -> Context:
     s = view.borders
     mine = sorted((x for x in scenes if x.chapter == s.chapter), key=lambda x: x.start)
+    names, roles = read_names_and_roles(folder)
     return Context(
         view=view,
         scene_dir=inside(data, data / s.scene),  # PermissionError if a scene id escapes --data
         run=load_run(folder, s.source_sha256),
         rows=table_rows(table, {x.event for x in mine}),
-        names=read_names(folder),
+        names=names,
         order=[x.scene for x in mine],
-        roles=read_roles(folder),
+        roles=roles,
     )
 
 

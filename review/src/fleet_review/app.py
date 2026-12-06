@@ -351,13 +351,13 @@ def create_app(
                 s: views[s].end.value for s in wanted if s in views
             },  # the reviewed end, as the room's
         )
-        names = listen.read_names(folder)
+        names, roles = listen.read_names_and_roles(folder)
         rows = listen.table_rows(table, {s.event for s in mine})
         run = load_run(folder, mine[0].source_sha256)
         cards = bible.speaker_cards([(s.scene, s.event) for s in mine], run.lines, rows, names)
         labels = bible.speaker_labels(st.entities, names, rows or [],
                                       [r["text"] for r in rows or [] if isinstance(r.get("text"), str)],
-                                      listen.load_config(data), roles=listen.read_roles(folder))  # fmt: skip
+                                      listen.load_config(data), roles=roles)  # fmt: skip
         placed, stale_placed = bible.placed_descriptions(folder, st.draft_sha)
         places = bible.current_places(store, chapter, st.draft_sha, st.entities)
         placed, moved = bible.placed_for_clicks(placed, places, st.entities)
@@ -462,10 +462,11 @@ def create_app(
             rows is None
         ):  # final review I4: the script-run and table-name checks need it, as the room's do
             raise HTTPException(400, pass2rules.NO_SCRIPT)
-        found = bible.problems(new, listen.read_names(folder), rows,
+        names, roles = listen.read_names_and_roles(folder)
+        found = bible.problems(new, names, rows,
                                [r["text"] for r in rows if isinstance(r.get("text"), str)],
                                listen.load_config(data), draft=action != "confirm",
-                               scene_ids=order, roles=listen.read_roles(folder))  # fmt: skip
+                               scene_ids=order, roles=roles)  # fmt: skip
         if found:
             raise HTTPException(400, "; ".join(found))
         if action == "confirm":
