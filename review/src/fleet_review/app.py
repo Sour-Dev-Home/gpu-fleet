@@ -199,7 +199,15 @@ def create_app(
             for v in views.values()
             if v.borders.chapter == chapter
         ]
-        return pages.chapter_page(chapter, table is not None, pages.chapter_summary(listed), listed)
+        try:  # an unreadable bible file must not break the chapter page: the header says so
+            bible_text = pages.bible_status(
+                bible.bible_state(chapter_dirs(data, scenes)[chapter], chapter, store)
+            )
+        except bible.BibleFileError:
+            bible_text = "unreadable"
+        return pages.chapter_page(
+            chapter, table is not None, pages.chapter_summary(listed), listed, bible_text
+        )
 
     @app.get("/history/{scene}", response_class=HTMLResponse)
     def history(scene: str):

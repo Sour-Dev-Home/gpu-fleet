@@ -244,6 +244,21 @@ def test_the_page_and_the_queue(client, data):
     assert all(i["panel"] != "bible" for i in client.get("/api/queue").json())
 
 
+def test_bible_header_says_1_card_not_card_s(client, data):
+    draft(data / "ch1", ENTS[:1])
+    page = client.get("/chapter/ch1/bible").text
+    assert "card(s)" not in page and "1 card<" in page
+    draft(data / "ch1", ENTS[:2])
+    assert "2 cards<" in client.get("/chapter/ch1/bible").text
+
+
+def test_chapter_header_shows_the_bible_state(client, data):
+    draft(data / "ch1")
+    assert "bible draft, not confirmed" in client.get("/chapter/ch1").text
+    client.post("/api/chapter/ch1/bible", json={"action": "confirm"})
+    assert "bible confirmed" in client.get("/chapter/ch1").text
+
+
 def test_edit_then_confirm_through_the_routes_keeps_the_edit(client, data):
     draft(data / "ch1")
     url = "/api/chapter/ch1/bible"

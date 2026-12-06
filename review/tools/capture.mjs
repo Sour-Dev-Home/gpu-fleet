@@ -1,6 +1,7 @@
 // Portfolio images of the review app, from `fleet-review demo` data only (ADR 0047): no game footage can appear.
 //   node review/tools/capture.mjs [out dir]     (default: <temp>/fleet-review-captures; needs ffmpeg and Edge)
-// Writes PNG screenshots (light and dark, the chapter view included) and a short clip of a border being fixed, as GIF and MP4.
+// Writes PNG screenshots (light and dark, the chapter view included; plus every page at 1440 and 900 px wide, named
+// <page>-<light|dark>-<width>.png) and a short clip of a border being fixed, as GIF and MP4.
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -60,6 +61,31 @@ try {
     await b.js("window.scrollTo(0, 0)");
     await b.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 2, mobile: false });
   }
+  // Every page in the shared frame (ADR 0083), light and dark, at 1440 and 900 px wide: for the before/after review.
+  // Demo data only (startDemo); d1-s003 is the demo scene that ships a pass2.json, so pass 2 and the room show real rows.
+  const images = "[...document.images].every(i => i.complete && i.naturalWidth > 0)";
+  const PAGES = [
+    ["queue", "/", "true"],
+    ["scene-d1-s006", "/scene/d1-s006", `${V}.readyState >= 2`],
+    ["chapter-d1", "/chapter/d1", "document.querySelectorAll('#alignment circle.dot').length > 0"],
+    ["bible-d1", "/chapter/d1/bible", `document.querySelectorAll('.cands figure.cand').length >= 3 && ${images}`],
+    ["pass2-d1-s003", "/scene/d1-s003/pass2", `document.getElementById('save-texts') && ${images}`],
+    ["listen-d1-s003", "/scene/d1-s003/listen", `document.getElementById('listen').dataset.ready === '1' && ${V}.readyState >= 2`],
+    ["history-d1-s003", "/history/d1-s003", "true"],
+  ];
+  for (const width of [1440, 900]) {
+    await b.send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: false });
+    for (const dark of [false, true]) {
+      await b.theme(dark);
+      for (const [name, path, ready] of PAGES) {
+        await b.go(`${demo.base}${path}`);
+        await b.until(ready, 90000);
+        if (name === "scene-d1-s006") await seekTo(b, 38.4);
+        await shot(b, `${name}-${dark ? "dark" : "light"}-${width}`);
+      }
+    }
+  }
+  await b.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 2, mobile: false });
   await b.theme(false);
   await b.go(`${demo.base}/scene/d1-s003`);
   await b.until(`${V}.readyState >= 2`, 90000);
