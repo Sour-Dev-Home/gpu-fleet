@@ -510,6 +510,17 @@ def test_error_paths_never_name_the_broker_host(data, store):
     assert r.status_code == 502 and "broker.test" not in r.text
 
 
+def test_runner_json_cannot_send_pass1_footage_as_open(client, runner, data):
+    # final review I1: an `open` job goes to volunteers and its input never expires; pass 1 is game footage
+    confirm(client)
+    (data / "review" / "runner.json").write_text(
+        '{"types": {"pass1": {"data_class": "open"}}}', encoding="utf-8"
+    )
+    r = client.post("/api/run/ch1-s002", json={"type": "pass1"})
+    assert r.status_code == 400 and "data_class must be footage" in r.json()["detail"]
+    assert runner.spawn.calls == []  # nothing cut, uploaded or enqueued
+
+
 def test_a_bad_runner_json_is_400_on_requeue_too(data, store):
     # m5: local config is not an upstream failure; the same status as on Run
     runner = make_runner(data, lines={"wait": DEAD})

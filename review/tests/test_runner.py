@@ -100,6 +100,7 @@ TOY = R.JobType(
     prepare_label="Prepare",
     prepare=lambda s: [["toy-prepare", "--scene", s.scene]],
     defaults=R.TypeConfig("invented-model", "toy-v1", "open"),
+    data_classes=("open",),
     manifest="toy.manifest.tsv",
     results="toy",
     ids=R.generic_ids,
@@ -397,6 +398,43 @@ def test_raw_output_goes_to_the_local_log_and_never_to_the_snapshot(tmp_path):
 # --- runner.json ---
 
 
+CLI_LINES = (
+    R.REPO / "broker" / "tests" / "golden" / "runner-cli-lines.json"
+)  # the broker tests assert the CLIs print exactly these lines (final review I2)
+
+
+def test_the_parser_reads_the_lines_the_clis_print(tmp_path):
+    golden = json.loads(CLI_LINES.read_text(encoding="utf-8"))
+    scene = golden["scene"]
+    ids = [f"{scene}-pass1-{n}" for n in range(1, 4)]
+
+    def lines(step):
+        out = []
+        for line in golden[step]["stdout"]:
+            for n, job_id in enumerate(ids, 1):
+                line = line.replace(f"<job {n}>", job_id)
+            out.append(line)
+        return out
+
+    r, _ = make(tmp_path)
+    steps = [R.StepState(k, k) for k in ("enqueue", "wait", "fetch")]
+    run = R.Run(scene, "pass1", "Pass 1", "m", "v", "footage", steps, tmp_path / "x.log")
+    for step in steps:
+        for line in lines(step.key):
+            r._parse(run, step, line, False)
+    want = golden["enqueue"]["parsed"]
+    assert run.uploaded == (want["uploaded"], want["already"]) and run.added == want["added"]
+    p = golden["wait"]["parsed"]["progress"]
+    assert steps[1].summary == (
+        f"{p['done']} done · {p['leased']} leased · {p['queued']} queued · {p['dead']} dead"
+    )
+    assert run.dead == [
+        {"job_id": ids[d["job"] - 1], "attempts": d["attempts"]}
+        for d in golden["wait"]["parsed"]["dead"]
+    ]
+    assert run.fetched_done == golden["fetch"]["parsed"]["done"]
+
+
 def test_without_runner_json_the_defaults_and_the_env_url(tmp_path):
     cfg = R.load_config(tmp_path, ENV)
     assert cfg.broker_url == "https://broker.test" and cfg.gcp_project is None
@@ -406,15 +444,36 @@ def test_without_runner_json_the_defaults_and_the_env_url(tmp_path):
 def test_runner_json_overrides_the_defaults(tmp_path):
     write_config(
         tmp_path,
-        {
-            "broker_url": "https://other.test",
-            "gcp_project": "invented-project",
-            "types": {"pass1": {"prompt_version": "pass1-v3"}},
-        },
+        {"gcp_project": "invented-project", "types": {"pass1": {"prompt_version": "pass1-v3"}}},
     )
     cfg = R.load_config(tmp_path, ENV)
-    assert (cfg.broker_url, cfg.gcp_project) == ("https://other.test", "invented-project")
+    assert (cfg.broker_url, cfg.gcp_project) == ("https://broker.test", "invented-project")
     assert cfg.types["pass1"] == R.TypeConfig("qwen3-vl:8b-instruct", "pass1-v3", "footage")
+
+
+def test_runner_json_cannot_choose_where_the_admin_token_goes(tmp_path):
+    # final review M6: the file sits in the footage folder; the broker URL comes from FLEET_BROKER_URL only
+    write_config(tmp_path, {"broker_url": "https://other.test"})
+    with pytest.raises(R.ConfigError, match="broker_url is not read from it: set FLEET_BROKER_URL"):
+        R.load_config(tmp_path, ENV)
+
+
+@pytest.mark.parametrize("cls", ["open", "derived", "Footage"])
+def test_pass1_is_footage_only_whatever_runner_json_says(tmp_path, cls):
+    # final review I1: copyrighted footage goes only to the maintainer's backends; a type's data classes are
+    # fixed in code and runner.json cannot widen them
+    write_config(tmp_path, {"types": {"pass1": {"data_class": cls}}})
+    with pytest.raises(R.ConfigError, match="types.pass1.data_class must be footage"):
+        R.load_config(tmp_path, ENV)
+
+
+def test_a_type_keeps_the_classes_its_code_allows(tmp_path):
+    write_config(tmp_path, {"types": {"toy": {"data_class": "open"}}})
+    cfg = R.load_config(tmp_path, ENV, {**R.TYPES, "toy": TOY})
+    assert cfg.types["toy"].data_class == "open" and cfg.types["pass1"].data_class == "footage"
+    write_config(tmp_path, {"types": {"toy": {"data_class": "footage"}}})
+    with pytest.raises(R.ConfigError, match="types.toy.data_class must be open"):
+        R.load_config(tmp_path, ENV, {**R.TYPES, "toy": TOY})
 
 
 @pytest.mark.parametrize(
@@ -481,11 +540,36 @@ def test_the_disk_state_after_a_restart(tmp_path):
     folder = tmp_path / "ch1-s002"
     (folder / "pass1").mkdir(parents=True)
     (folder / "manifest.tsv").write_text(MANIFEST, encoding="utf-8")
+    made = json.dumps({"model": "qwen3-vl:8b-instruct", "prompt_version": "pass1-v2"})
     for i in (1, 2):
-        (folder / "pass1" / f"00{i}-1.json").write_text("{}", encoding="utf-8")
+        (folder / "pass1" / f"00{i}-1.json").write_text(made, encoding="utf-8")
     assert r.snapshot("ch1-s002", "pass1")["state"] == "none"  # one result is not home yet
-    (folder / "pass1" / "003-1.json").write_text("{}", encoding="utf-8")
+    (folder / "pass1" / "003-1.json").write_text(made, encoding="utf-8")
     assert r.snapshot("ch1-s002", "pass1")["state"] == "done"
+
+
+def test_results_from_another_model_or_prompt_version_are_not_done(tmp_path):
+    # final review M7: after a prompt-version bump in runner.json the old results no longer count as done
+    r, _ = make(tmp_path)
+    folder = tmp_path / "ch1-s002"
+    (folder / "pass1").mkdir(parents=True)
+    (folder / "manifest.tsv").write_text(MANIFEST, encoding="utf-8")
+    made = {"model": "qwen3-vl:8b-instruct", "prompt_version": "pass1-v2"}
+    for i in (1, 2, 3):
+        (folder / "pass1" / f"00{i}-1.json").write_text(json.dumps(made), encoding="utf-8")
+    assert r.snapshot("ch1-s002", "pass1")["state"] == "done"
+    no_url, _ = make(tmp_path, env={})  # the dots need no broker URL
+    assert no_url.snapshot("ch1-s002", "pass1")["state"] == "done"
+    write_config(tmp_path, {"types": {"pass1": {"prompt_version": "pass1-v3"}}})
+    assert r.snapshot("ch1-s002", "pass1")["state"] == "none"
+    write_config(tmp_path, {"types": {"pass1": {"model": "other-model"}}})
+    assert r.snapshot("ch1-s002", "pass1")["state"] == "none"
+    write_config(tmp_path, {})
+    (folder / "pass1" / "002-1.json").write_text("not json", encoding="utf-8")
+    assert r.snapshot("ch1-s002", "pass1")["state"] == "none"
+    write_config(tmp_path, {"oops": 1})  # a broken runner.json: it cannot tell, so not done
+    (folder / "pass1" / "002-1.json").write_text(json.dumps(made), encoding="utf-8")
+    assert r.snapshot("ch1-s002", "pass1")["state"] == "none"
 
 
 def test_after_a_restart_run_again_reruns_every_step(tmp_path):

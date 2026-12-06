@@ -459,14 +459,21 @@ def _wait(a: argparse.Namespace, layout: Layout, env: dict[str, str]) -> int:
     for s in states:
         if s.get("state") == "dead":
             print(f"dead: {s['job_id']} attempts={s.get('attempts', 0)}", flush=True)
-    lost = n["unknown"] + n["cancelled"]
-    if lost:
+    if n["unknown"]:  # the broker lost them (a reset store): the same batch makes them again
         print(
-            f"fleet-results: {lost} job(s) unknown to the broker or cancelled: enqueue the scene again",
+            f"fleet-results: {n['unknown']} job(s) unknown to the broker: enqueue the scene again",
             file=sys.stderr,
         )
-        return 1
-    return 0
+    if n["cancelled"]:
+        # the job id is {batch}-{hash}: the same batch is the same id, which POST /jobs keeps cancelled
+        # (final review M4); a new batch makes new jobs, and wait and fetch follow an item's last record entry
+        print(
+            f"fleet-results: {n['cancelled']} job(s) cancelled: a cancelled job keeps its id, so enqueuing "
+            "the same batch again changes nothing; enqueue the scene by hand with a new --batch (such as "
+            f"{a.scene}-{layout.name}-2), then wait and fetch again",
+            file=sys.stderr,
+        )
+    return 1 if n["unknown"] or n["cancelled"] else 0
 
 
 def main(argv: list[str] | None = None, env: dict[str, str] | None = None) -> int:

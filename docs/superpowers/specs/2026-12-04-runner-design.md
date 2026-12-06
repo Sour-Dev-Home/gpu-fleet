@@ -69,7 +69,7 @@ its own hash, so it cannot overwrite another input.
 
 | A job type provides | Shared, written once |
 |---|---|
-| `name`, `model`, `prompt_version`, `data_class` (in `runner.json`) | enqueue (upload, `POST /jobs`, the record) |
+| `name`, `model`, `prompt_version`, `data_class` (in `runner.json`; the class only among those the type allows in code) | enqueue (upload, `POST /jobs`, the record) |
 | a **prepare** command: scope (a scene) in, a manifest out | wait (job states, dead-job requeue) |
 | its file names: manifest, record, result folder (defaults below) | fetch (states, signed GETs, result checks, the layout) |
 | a worker runner for its prompt versions (worker package) | the panel, the chapter-view dots, the queue reason "not run" |
@@ -97,10 +97,16 @@ is wired now.
 - **A failed step stops the run** and shows its message; the steps after it stay grey.
 - **Wait** polls `POST /results/download-urls` with `sign: false` every 15 s for the scene's job ids (from
   `pass1-jobs.json`), until every job is done or dead. 43 jobs is one call per poll.
-- **`<data>/review/runner.json`**: `{"broker_url": "...", "types": {"pass1": {"model": "qwen3-vl:8b-instruct",
-  "prompt_version": "pass1-v2", "data_class": "footage"}}}`. Missing file: those defaults, and the broker URL from
-  `FLEET_BROKER_URL`. Unknown keys: a clear error. The prepare command and file names are code, not config: a job
-  type is registered in `runner.py`'s table, so `runner.json` cannot name an arbitrary program to run.
+- **`<data>/review/runner.json`**: `{"gcp_project": "...", "types": {"pass1": {"model": "qwen3-vl:8b-instruct",
+  "prompt_version": "pass1-v2"}}}`. Missing file: those defaults. Unknown keys: a clear error. The prepare command
+  and file names are code, not config: a job type is registered in `runner.py`'s table, so `runner.json` cannot
+  name an arbitrary program to run.
+  - The broker URL, where the admin token is sent, comes from `FLEET_BROKER_URL` only (final review M6). A
+    `broker_url` key is refused with a message saying so: the file sits in the footage folder.
+  - A type's allowed data classes are fixed in code (pass 1: `footage` only). Config may pick among them and never
+    lower a type's data class (final review I1): an `open` job goes to volunteers, and its input never expires.
+  - On-disk "done" after a restart counts a scene's results only when the configured model and prompt version
+    made them (final review M7).
 
 **Panel**, rendered from the type's step table (one component for every job type; scene page, under the border
 review; only for confirmed scenes). Pass 1 as an example:
@@ -147,7 +153,7 @@ and the per-scene lock.
 | `fleet-results fetch --via-broker` | the existing fetch tests run against both paths; pending from job state, not from S3 |
 | Contract | a manifest missing `id`, `file` or `sha256`, or with a repeated or unsafe `id`: a clear error; extra columns ignored; the pass 1 preset reads today's `manifest.tsv` and writes today's names byte-for-byte (existing tests unchanged); a test-only second job type with its own names runs through enqueue, wait, fetch and the panel with no type-specific code |
 | Runner | order; a failure stops the rest; one run per scene and type; gcloud failure messages; a planted marker token appears in no log, page, API answer or file |
-| Live | after the IAM apply: ch1-s007 end to end on the real broker and the laptop worker |
+| Live | after the IAM apply: first one `open` clip by hand (data class `open`, a clip you may share; the urllib PUT and GET have never run against real S3), then ch1-s007 (footage) from the panel, end to end on the real broker and the laptop worker (runbook, "Running pass 1 from fleet-review") |
 
 ## 8. Extensibility check
 

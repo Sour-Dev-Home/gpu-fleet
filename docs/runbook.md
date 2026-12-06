@@ -871,14 +871,26 @@ login, the vault password or a bucket name. Scenes and movies both run (maintain
 **Once per PC:**
 1. `gcloud auth login` and `gcloud config set project <project>` (the one Terraform uses); your account needs
    Secret Manager Secret Accessor on `fleet-admin-token`.
-2. Optional `<footage folder>\review\runner.json`: `{"broker_url": "https://<broker host>", "types": {"pass1":
-   {"prompt_version": "pass1-v2"}}}`. Without it: model `qwen3-vl:8b-instruct`, prompt `pass1-v2`, data class
-   `footage`, and the broker URL from `FLEET_BROKER_URL`. Any other key is refused with a message: it cannot name a
-   command.
+2. Set `FLEET_BROKER_URL` (the broker's https address) in the environment fleet-review starts from: the admin token
+   goes there and nowhere else. `runner.json` cannot set it; a `broker_url` key is refused with "set
+   FLEET_BROKER_URL instead", because the file sits in the footage folder.
+3. Optional `<footage folder>\review\runner.json`: `{"types": {"pass1": {"prompt_version": "pass1-v2"}}}` (also
+   `model`, and `gcp_project`). Without it: model `qwen3-vl:8b-instruct`, prompt `pass1-v2`, data class `footage`.
+   Pass 1 is `footage` only, fixed in code: `"data_class": "open"` is refused, so game footage never becomes a
+   volunteer job. Any other key is refused with a message: it cannot name a command. After a prompt-version or model
+   change, scenes whose results came from the old one show "pass 1 not run" again.
 
 **First live run: one `open` clip, before any footage.** The urllib PUT and GET have never run against real S3 (the
 tests use a fake broker). Prove them on one non-copyrighted clip first (data class `open`, a clip you may share), by
-hand, through the vault (`./scripts/with-secrets.ps1 -Names FLEET_ADMIN_TOKEN,FLEET_BROKER_URL -- <command>`):
+hand, through the vault (`./scripts/with-secrets.ps1 -Names FLEET_ADMIN_TOKEN,FLEET_BROKER_URL -- <command>`).
+The ids must be `ch<N>` for the chapter and `ch<N>-s<NNN>` for the scene, the scene prefixed by its chapter (such as
+`ch9` and `ch9-s001`): `fleet-results` refuses any other form. Make the manifest the way a footage scene gets one:
+put the clip under `<open folder>` as a chapter, run `fleet-segment run` on it (that writes
+`<chapter>\borders.json`, which names the video), confirm the scene's borders in
+`fleet-review serve --data <open folder>`, then run `fleet-review export --data <open folder>` and
+`fleet-segment shots --data <open folder> --chapter <chapter> --scene <scene>`. That writes
+`<open folder>\<scene>\manifest.tsv` (columns `shot piece start length file sha256`, the files under `shots\`).
+Don't press Run pass 1 on it: the panel sends pass 1 as `footage`. Then:
 
 ```powershell
 uv run --project broker fleet-enqueue --manifest <open folder>\<scene>\manifest.tsv --model qwen3-vl:8b-instruct --prompt-version pass1-v2 --data-class open --batch <scene>-pass1-open --via-broker
@@ -894,7 +906,8 @@ Only when that works, run a footage scene from the panel.
 3. Press **Run pass 1** under the border review. The panel shows: Signed in (Secret Manager), Cut shots (it runs
    `fleet-review export`, then `fleet-segment shots --scene`), Enqueued (jobs, uploaded, already there), Running
    (done, leased, queued, dead; polled every 15 s), Fetch ("N of N fetched", results in `<scene>\pass1\`).
-4. The chapter view shows a dot per scene: hollow not run, amber running, green done, red failed. The queue lists
+4. The chapter view shows a dot per scene: hollow not run, filled dark (light in the dark theme) running, green
+   done, red failed. The queue lists
    confirmed scenes as "pass 1 not run" after every review reason.
 
 **If it stops:**
@@ -907,6 +920,7 @@ Only when that works, run a footage scene from the panel.
 | Enqueued: ... PUT file N: HTTP 400 | that clip's bytes do not match the manifest: run Cut shots again (Run again) |
 | Nothing leased for 5 min: is a footage worker running? | start one; the run keeps waiting |
 | N job(s) dead | read why in fleet-progress, fix the cause, press Requeue next to each, then Run again |
+| Running: N job(s) cancelled ... | a cancelled job keeps its id, and Run again uses the same batch, so it stays cancelled: enqueue the scene by hand with a new `--batch` such as `<scene>-pass1-2` (the by-hand steps below), then press Run again |
 
 - One run per scene: a second press or tab gets "already running". A fleet-review restart loses the live view only;
   press Run again: shots reuse their clips, enqueue merges by job id (the broker keeps one job per id), fetch keeps
@@ -914,13 +928,16 @@ Only when that works, run a footage scene from the panel.
 - Upload URLs live 300 s (`s3.PUT_SECONDS`). A scene's clips go up in chunks, so the client re-signs the clips not yet
   uploaded when their URL is older than `s3.PUT_SECONDS - 60`, which is 240 s; S3 checks a URL when the PUT starts,
   so a slow uplink does not hit a 403 halfway through a 43-clip scene.
-- The broker signs uploads with If-None-Match: a clip already in `inputs/footage/` is kept, not rewritten, so its
-  14-day expiry is not restarted by this path. If a job fails because its input expired, press Run again: the
-  expired clip is uploaded anew.
+- Footage inputs expire after 14 days. When it signs an upload, the broker checks the clip in `inputs/footage/`:
+  under 7 days old, it is kept and not uploaded again; older, it is deleted and uploaded anew, which restarts its
+  clock (ADR 0069). A job whose input expired before a worker read it ends dead and keeps its id. Press Run again
+  (the clip goes up anew), press **Requeue** next to the dead job, then press Run again to wait and fetch.
 - `fleet-results wait --max-minutes 0` checks once and does not wait (default 720 minutes). The panel does not pass
   `--max-minutes`, so Running waits as long as it takes.
-- By hand, the same steps as the first live run above, with `--data-class footage`, `--data <footage folder>` and
-  the scene's own manifest, each through `./scripts/with-secrets.ps1 -Names FLEET_ADMIN_TOKEN,FLEET_BROKER_URL --`.
+- By hand, the same steps as the first live run above, with `--data-class footage`, `--data <footage folder>`, the
+  scene's own manifest and `--batch <scene>-pass1`, the panel's batch: another batch name makes new job ids for the
+  same clips, so each clip runs twice. Run each through
+  `./scripts/with-secrets.ps1 -Names FLEET_ADMIN_TOKEN,FLEET_BROKER_URL --`.
 - **Shutdown:** stopping fleet-review (Ctrl+C or closing it) kills every running step's process tree, so no
   `fleet-results wait` is left polling with the admin token in its environment, and no step starts once shutdown
   begins. Press Run again after the restart.

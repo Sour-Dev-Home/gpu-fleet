@@ -78,10 +78,15 @@ def test_an_input_already_there_answers_412_and_counts_as_already_there(scene, b
 
 
 def test_the_summary_lines_are_exact_on_stdout(scene, broker, capsys):
+    # the lines fleet-review's runner parses; review/tests/test_runner.py reads the same file (final review I2)
+    golden = json.loads(
+        (Path(__file__).parent / "golden" / "runner-cli-lines.json").read_text(encoding="utf-8")
+    )
     assert main(argv(scene), env=ENV) == 0
     lines = capsys.readouterr().out.splitlines()
-    assert "fleet-enqueue: 3 uploaded, 0 already there" in lines
-    assert "fleet-enqueue: 3/3 jobs added" in lines
+    assert [line for line in lines if line in golden["enqueue"]["stdout"]] == golden["enqueue"][
+        "stdout"
+    ]
 
 
 def test_a_fresh_footage_input_is_present_and_gets_no_put(scene, broker, capsys):

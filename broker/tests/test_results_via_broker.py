@@ -17,6 +17,20 @@ from test_results import GOLDEN, MODEL, VERSION, FakeS3, body, key
 from tokens import ADMIN
 
 ENV = {"FLEET_ADMIN_TOKEN": ADMIN, "FLEET_BROKER_URL": BROKER}
+# The lines fleet-review's runner parses; review/tests/test_runner.py reads the same file (final review I2).
+CLI_LINES = json.loads(
+    (Path(__file__).parent / "golden" / "runner-cli-lines.json").read_text(encoding="utf-8")
+)
+
+
+def golden_lines(step: str, job_ids: list[str]) -> list[str]:
+    """The golden stdout of `step`, with <job N> as the Nth record entry's job id."""
+    out = []
+    for line in CLI_LINES[step]["stdout"]:
+        for n, job_id in enumerate(job_ids, 1):
+            line = line.replace(f"<job {n}>", job_id)
+        out.append(line)
+    return out
 
 
 def scene(root: Path, name: str = "ch1-s007") -> Path:
@@ -136,7 +150,8 @@ def test_the_scene_line_is_exact(data, broker, capfd):
     e1 = entries(data)[0]
     broker.finish(e1["job_id"], body(e1))
     assert fetch(data, "--scene", "ch1-s007") == 0
-    assert capfd.readouterr().out.splitlines() == ["ch1-s007: 1 done, 2 pending, 0 mismatched"]
+    assert CLI_LINES["scene"] == "ch1-s007"
+    assert capfd.readouterr().out.splitlines() == golden_lines("fetch", [])
 
 
 def test_states_are_asked_for_in_chunks_of_100_in_order(broker):
@@ -237,11 +252,7 @@ def test_wait_lines_are_exact_and_exit_0_when_only_dead_jobs_remain(data, broker
     broker.jobs[e2]["attempts"] = 4
     broker.jobs[e3]["state"] = "dead"
     assert wait(data) == 0
-    assert capfd.readouterr().out.splitlines() == [
-        "progress: done=1 leased=0 queued=0 dead=2 cancelled=0 unknown=0",
-        f"dead: {e2} attempts=4",
-        f"dead: {e3} attempts=0",
-    ]
+    assert capfd.readouterr().out.splitlines() == golden_lines("wait", [e1, e2, e3])
 
 
 def test_wait_gives_up_after_max_minutes(data, broker, capsys):
@@ -276,7 +287,13 @@ def test_wait_exits_1_when_a_job_was_cancelled(data, broker, capsys):
     assert wait(data) == 1
     captured = capsys.readouterr()
     assert "progress: done=2 leased=0 queued=0 dead=0 cancelled=1 unknown=0" in captured.out
-    assert "enqueue the scene again" in captured.err
+    # final review M4: the same batch gives the same job id, which stays cancelled; only a new batch works
+    advice = (
+        "fleet-results: 1 job(s) cancelled: a cancelled job keeps its id, so enqueuing the same batch again "
+        "changes nothing; enqueue the scene by hand with a new --batch (such as ch1-s007-pass1-2), then wait "
+        "and fetch again"
+    )
+    assert captured.err.splitlines() == [advice]
 
 
 def test_wait_retries_a_busy_broker_then_says_so(data, broker, capsys):
@@ -289,7 +306,9 @@ def test_wait_retries_a_busy_broker_then_says_so(data, broker, capsys):
 def test_wait_unknown_jobs_are_exit_1(data, broker, capsys):
     broker.jobs.clear()
     assert wait(data) == 1
-    assert "enqueue the scene again" in capsys.readouterr().err
+    assert capsys.readouterr().err.splitlines() == [
+        "fleet-results: 3 job(s) unknown to the broker: enqueue the scene again"
+    ]
 
 
 def test_wait_needs_a_scene(data, broker):

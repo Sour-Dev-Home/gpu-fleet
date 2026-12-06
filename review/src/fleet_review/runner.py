@@ -121,6 +121,9 @@ class JobType:
     prepare_label: str  # "Cut shots"
     prepare: Callable[[Scope], list[list[str]]]  # commands that write the scope's manifest
     defaults: TypeConfig
+    # The data classes this type may run as, fixed here in code: runner.json may pick among them, never widen them
+    # (final review I1: pass 1 cuts game footage, which goes only to the maintainer's own backends).
+    data_classes: tuple[str, ...]
     manifest: str
     results: str
     ids: Callable[[Path], list[str]]  # the manifest's item ids, = the result files' stems
@@ -168,6 +171,7 @@ PASS1 = JobType(
     prepare_label="Cut shots",
     prepare=_pass1_prepare,
     defaults=TypeConfig("qwen3-vl:8b-instruct", "pass1-v2", "footage"),
+    data_classes=("footage",),
     manifest="manifest.tsv",
     results="pass1",
     ids=pass1_ids,
@@ -176,10 +180,16 @@ TYPES: dict[str, JobType] = {PASS1.name: PASS1}
 
 
 def load_config(
-    data: Path, env: Mapping[str, str], types: Mapping[str, JobType] = TYPES
+    data: Path,
+    env: Mapping[str, str],
+    types: Mapping[str, JobType] = TYPES,
+    *,
+    need_url: bool = True,
 ) -> RunnerConfig:
-    """<data>/review/runner.json over the registered defaults; a missing file is the defaults and
-    FLEET_BROKER_URL. Any key it does not know is an error, so it can never name a command."""
+    """<data>/review/runner.json over the registered defaults; a missing file is the defaults. Any key it does not
+    know is an error, so it can never name a command. The broker URL, where the admin token is sent, comes from
+    FLEET_BROKER_URL only: the file sits in the footage folder (final review M6). A type's data class is one of
+    the classes its code allows (final review I1)."""
     path = data / "review" / CONFIG
     doc: object = {}
     if path.is_file():
@@ -189,12 +199,17 @@ def load_config(
             raise ConfigError(f"review/{CONFIG} is not valid JSON") from None
     if not isinstance(doc, dict):
         raise ConfigError(f"review/{CONFIG} must be a JSON object")
-    unknown = set(doc) - {"broker_url", "gcp_project", "types"}
+    if "broker_url" in doc:
+        raise ConfigError(
+            f"review/{CONFIG}: broker_url is not read from it: set FLEET_BROKER_URL instead, "
+            "and remove the key"
+        )
+    unknown = set(doc) - {"gcp_project", "types"}
     if unknown:
         raise ConfigError(f"review/{CONFIG}: unknown key(s) {', '.join(sorted(unknown))}")
-    broker_url = doc.get("broker_url", env.get("FLEET_BROKER_URL", ""))
-    if not isinstance(broker_url, str) or not broker_url.strip():
-        raise ConfigError(f"no broker URL: set broker_url in review/{CONFIG} or FLEET_BROKER_URL")
+    broker_url = env.get("FLEET_BROKER_URL", "")
+    if need_url and not broker_url.strip():  # the dots' disk state reads the types only
+        raise ConfigError("no broker URL: set FLEET_BROKER_URL")
     project = doc.get("gcp_project")
     if project is not None and not (isinstance(project, str) and PROJECT.fullmatch(project)):
         raise ConfigError(f"review/{CONFIG}: gcp_project must be a Google Cloud project id")
@@ -222,8 +237,11 @@ def load_config(
                 raise ConfigError(
                     f"review/{CONFIG}: types.{name}.{k} is 1 to 200 of A-Z a-z 0-9 . _ : / + @ -"
                 )
-        if merged["data_class"] not in UPLOADABLE:
-            raise ConfigError(f"review/{CONFIG}: types.{name}.data_class must be open or footage")
+        allowed = [c for c in t.data_classes if c in UPLOADABLE]  # never derived (ADR 0043)
+        if merged["data_class"] not in allowed:
+            raise ConfigError(
+                f"review/{CONFIG}: types.{name}.data_class must be {' or '.join(allowed)}"
+            )
         out[name] = TypeConfig(**merged)
     return RunnerConfig(broker_url.strip(), project, out)
 
@@ -662,14 +680,30 @@ class Runner:
         return True
 
     def disk_state(self, scene: str, t: JobType) -> str:
-        """After a restart: done when every current manifest item has its result file, else none."""
+        """After a restart: done when every current manifest item has a result made by the configured model and
+        prompt version (final review M7: a prompt-version bump makes the scene "not run" again), else none. A
+        runner.json that cannot be read cannot say which version counts, so nothing is done. The input hash is
+        not compared here: fetch checks it, and keeps only results for the current manifest."""
         check_scene(scene)
         folder = self.data / scene
         try:
             ids = t.ids(folder / t.manifest)
-        except (OSError, ValueError, IndexError):
+            want = load_config(self.data, self.env, self.types, need_url=False).types[t.name]
+        except (OSError, ValueError, IndexError, ConfigError, KeyError):
             return "none"
-        complete = ids and all((folder / t.results / f"{i}.json").is_file() for i in ids)
+
+        def made_by_config(path: Path) -> bool:
+            try:
+                doc = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                return False
+            return (
+                isinstance(doc, dict)
+                and doc.get("model") == want.model
+                and doc.get("prompt_version") == want.prompt_version
+            )
+
+        complete = ids and all(made_by_config(folder / t.results / f"{i}.json") for i in ids)
         return "done" if complete else "none"
 
     def snapshot(self, scene: str, type_name: str) -> dict:
