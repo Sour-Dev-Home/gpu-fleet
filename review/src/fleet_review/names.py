@@ -212,14 +212,24 @@ def write_views(data: Path, record: dict, chapters: dict[str, ChapterScenes],
         raise RecordError(f"no script-table rows given for {', '.join(lacking)}")
     out = {}
     for ch, cs in chapters.items():
-        v = chapter_view(record, cs, rows_by_chapter[ch], captured)
         path = data / ch / listen.NAMES
-        if v.doc is None:
-            path.unlink(
-                missing_ok=True
-            )  # "names not confirmed": pass 2 refuses, the room names nobody
-        elif not _same(path, v.doc):
-            listen.write_json_atomic(path, v.doc)
+        try:
+            v = chapter_view(record, cs, rows_by_chapter[ch], captured)
+            if v.doc is None:
+                path.unlink(
+                    missing_ok=True
+                )  # "names not confirmed": pass 2 refuses, the room names nobody
+            elif not _same(path, v.doc):
+                listen.write_json_atomic(path, v.doc)
+        except Exception:
+            # a stale view could name a character too early: withdraw this one and every one not yet
+            # rewritten (a missing view is the safe default), then report the failure
+            for left in list(chapters)[len(out) :]:
+                try:
+                    (data / left / listen.NAMES).unlink(missing_ok=True)
+                except OSError:
+                    pass
+            raise
         out[ch] = v
     return out
 
@@ -266,11 +276,15 @@ def save(data: Path, store: Store, record: dict, change: dict, *, producer: str,
         return store.add(SCOPE, TARGET, "set", {"record": record, "change": change},
                          based_on=canonical_sha(before) if before is not None else None,
                          producer=producer, reason=reason)  # fmt: skip
-    except Exception:
+    except Exception as e:
         if (
             before is not None
         ):  # the log did not take the row: put the mirror back as the log has it
-            listen.write_json_atomic(record_path(data), before)
+            try:
+                listen.write_json_atomic(record_path(data), before)
+            except Exception as restore_error:
+                # the original error is the one to report; "rewrite" heals the file from the log
+                raise e from restore_error
         raise
 
 
@@ -347,10 +361,10 @@ def _forms(v) -> list[str]:
 def _pick(p) -> dict | None:
     if p is None:
         return None
-    ok = (isinstance(p, dict) and set(p) == {"kind", "index", "event", "order", "approximate"}
-          and p["kind"] in ("said", "first") and isinstance(p["index"], int) and not isinstance(p["index"], bool)
-          and isinstance(p["event"], str) and len(p["event"]) <= MAX_SPEAKER
-          and isinstance(p["order"], int) and not isinstance(p["order"], bool)
+    from .namecands import pick_ok  # namecands imports names
+
+    ok = (pick_ok(p) and set(p) == {"kind", "index", "event", "order", "approximate"}
+          and p["kind"] in ("said", "first") and p["index"] >= 0 and len(p["event"]) <= MAX_SPEAKER
           and isinstance(p["approximate"], bool))  # fmt: skip
     if not ok:
         raise ValueError("pick is {kind, index, event, order, approximate}")
@@ -374,6 +388,11 @@ def apply(
             raise ValueError(
                 f"shared needs a form (up to {MAX_FORM} characters) and on (true or false)"
             )
+        known = {f.casefold() for r in rows for f in r["forms"]} | {
+            f.casefold() for f in record["shared_forms"]
+        }
+        if form.strip().casefold() not in known:
+            raise ValueError("shared: no speaker has that form")
         kept = [f for f in record["shared_forms"] if f.casefold() != form.strip().casefold()]
         new = {**record, "shared_forms": kept + ([form.strip()] if on else [])}
         return check_record(new), {"action": "shared", "form": form.strip(), "on": on}
@@ -387,13 +406,20 @@ def apply(
         raise LookupError(f"no speaker {speaker!r} in the record or the script table")
     if action == "edit" and not ("box" in body and "forms" in body):
         raise ValueError("edit saves a box and forms")
+    tok = token_fallback(
+        row
+    )  # before any field changes: the box is how the protagonist is recognised
+    if tok is not None and body.get("kind") == "role":
+        raise ValueError("the protagonist is a name")
     if "box" in body:
         if not isinstance(body["box"], str) or len(body["box"]) > MAX_BOX:
             raise ValueError(f"box is a string of up to {MAX_BOX} characters")
-        row["box"] = body["box"]
+        if tok is not None and body["box"].strip() != row["box"]:
+            raise ValueError("the protagonist's box is fixed")
+        row["box"] = body["box"].strip()
     if "forms" in body:
         forms = _forms(body["forms"])
-        if token_fallback(row) is not None and forms != row["forms"]:
+        if tok is not None and forms != row["forms"]:
             raise ValueError("the protagonist's forms are fixed")
         row["forms"] = forms
     change: dict = {"action": action, "speaker": speaker}
@@ -406,7 +432,12 @@ def apply(
                 "known_from is null or {event, order} of a line in the script table: not a line"
             )
         row.update(known_from=k, decided_by="maintainer")
-        change.update(known_from=k, pick=_pick(body.get("pick")))
+        pick = _pick(body.get("pick"))
+        if pick is not None and (
+            k is None or (pick["event"], pick["order"]) != (k["event"], k["order"])
+        ):
+            raise ValueError("pick must be the moment chosen as known_from")
+        change.update(known_from=k, pick=pick)
     elif action == "edit":
         if row["kind"] == "name" and row["known_from"] == UNSET:
             raise ValueError("an undecided row saves its box and forms with its decision")
@@ -440,8 +471,8 @@ def mirror(
     record, _ = current(store)
     if record is None:
         return None
+    listen.write_json_atomic(record_path(data), record)
     chapters, by, captured, every = inputs(data, table, scenes)
     if every is None:
         return None  # no table: who talks where is unknown, so no view is touched
-    listen.write_json_atomic(record_path(data), record)
     return write_views(data, record, chapters, by, captured)

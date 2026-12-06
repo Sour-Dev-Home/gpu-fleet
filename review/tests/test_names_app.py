@@ -203,10 +203,12 @@ def test_edit_saves_a_decided_row_and_kind_keeps_known_from(client, store):
 
 
 def test_shared_on_purpose_is_stored_and_can_be_taken_back(client, store):
-    assert _post(client, store, action="shared", form="Halloway", on=True).status_code == 200
-    assert names.current(store)[0]["shared_forms"] == ["Halloway"]
-    assert _post(client, store, action="shared", form="halloway", on=False).status_code == 200
+    assert _post(client, store, action="shared", form="Tam", on=True).status_code == 200
+    assert names.current(store)[0]["shared_forms"] == ["Tam"]
+    assert _post(client, store, action="shared", form="tam", on=False).status_code == 200
     assert names.current(store)[0]["shared_forms"] == []
+    r = _post(client, store, action="shared", form="Halloway", on=True)  # no speaker has it
+    assert r.status_code == 400 and "no speaker has that form" in r.text
 
 
 def test_without_a_record_or_a_table_changes_are_refused(store, app_data):
@@ -264,10 +266,187 @@ def test_a_failed_mirror_during_undo_can_be_completed_with_a_rewrite(
 ):
     _post(client, store, action="decide", speaker="Pell", known_from=None)
     _, row = names.current(store)
-    real = names.write_views
-    monkeypatch.setattr(names, "write_views", lambda *a, **k: (_ for _ in ()).throw(OSError("x")))
-    assert client.post(f"/api/correction/{row.id}/revert").status_code == 500
-    monkeypatch.setattr(names, "write_views", real)
+    real = names.listen.write_json_atomic
+    record_file = names.record_path(app_data)
+
+    def boom(path, doc):  # the record file's write inside Undo's mirror fails
+        if path == record_file:
+            raise OSError("disk full")
+        return real(path, doc)
+
+    monkeypatch.setattr(names.listen, "write_json_atomic", boom)
+    r = client.post(f"/api/correction/{row.id}/revert")
+    assert r.status_code == 500 and "press Rewrite" in r.json()["detail"]
+    monkeypatch.setattr(names.listen, "write_json_atomic", real)
+    assert "Pell" in record_file.read_text("utf-8")  # the file is stale: the log has the Undo
     assert _post(client, store, action="rewrite").status_code == 200
     assert not (app_data / "ch1" / "names.json").exists()
-    assert "Pell" not in names.record_path(app_data).read_text("utf-8")
+    assert "Pell" not in record_file.read_text("utf-8")  # rewrite heals the record file too
+
+
+def _add_joker(store):
+    rec, _ = names.current(store)
+    joker = {"speaker": "Joker", "box": "<HERO_NAME>", "forms": ["<HERO_NAME>"], "kind": "name",
+             "known_from": "unset", "decided_by": "migrated"}  # fmt: skip
+    store.add(names.SCOPE, names.TARGET, "set", {"record": {**rec, "speakers": rec["speakers"] + [joker]},
+              "change": {"action": "test"}})  # fmt: skip
+
+
+def test_undoing_an_older_row_is_refused_and_the_next_undo_keeps_the_earlier_decision(
+    client, app_data, store
+):
+    _post(client, store, action="decide", speaker="Pell", known_from=None)
+    _, a = names.current(store)
+    _post(client, store, action="decide", speaker="Wren", known_from=None)
+    _, b = names.current(store)
+    r = client.post(f"/api/correction/{a.id}/revert")
+    assert r.status_code == 409 and "reload" in r.text
+    assert names.current(store)[1].id == b.id and len(store.history(names.SCOPE)) == 3
+    assert client.post(f"/api/correction/{b.id}/revert").status_code == 200
+    pell = next(x for x in names.current(store)[0]["speakers"] if x["speaker"] == "Pell")
+    assert pell["known_from"] is None and pell["decided_by"] == "maintainer"  # still decided
+
+
+def test_undo_waits_for_a_change_in_progress(client, app_data, store):
+    import threading
+    import time
+
+    from fleet_review import app as app_mod
+
+    _post(client, store, action="decide", speaker="Pell", known_from=None)
+    _, row = names.current(store)
+    n = len(store.history(names.SCOPE))
+    done = []
+    with app_mod.NAMES_LOCK:  # a names change holds the lock
+        t = threading.Thread(
+            target=lambda: done.append(client.post(f"/api/correction/{row.id}/revert"))
+        )
+        t.start()
+        time.sleep(0.4)
+        assert len(store.history(names.SCOPE)) == n  # Undo has not logged its row yet
+    t.join(10)
+    assert done[0].status_code == 200 and len(store.history(names.SCOPE)) == n + 1
+
+
+def test_the_protagonist_cannot_change_forms_via_the_box_or_become_a_role(client, store):
+    _add_joker(store)
+    before = names.current(store)[1].id
+    r = _post(
+        client, store, action="decide", speaker="Joker", known_from=None, box="x", forms=["Joe"]
+    )
+    assert r.status_code == 400 and "fixed" in r.text
+    r = _post(client, store, action="decide", speaker="Joker", known_from=None, box="x")
+    assert r.status_code == 400 and "fixed" in r.text
+    r = _post(client, store, action="kind", speaker="Joker", kind="role")
+    assert r.status_code == 400 and "protagonist is a name" in r.text
+    assert names.current(store)[1].id == before
+    # unchanged box and forms are fine
+    r = _post(client, store, action="decide", speaker="Joker", known_from=None,
+              box="<HERO_NAME>", forms=["<HERO_NAME>"])  # fmt: skip
+    assert r.status_code == 200
+
+
+def test_undo_without_a_table_is_refused_and_logs_nothing(app_data, store, client):
+    _post(client, store, action="decide", speaker="Pell", known_from=None)
+    _, row = names.current(store)
+    n = len(store.history(names.SCOPE))
+    tableless = _client(app_data, store, table=False)
+    assert tableless.post(f"/api/correction/{row.id}/revert").status_code == 409
+    assert len(store.history(names.SCOPE)) == n and names.current(store)[1].id == row.id
+
+
+def test_rewrite_heals_a_stale_record_file(client, app_data, store):
+    names.record_path(app_data).write_text('{"stale": true}', "utf-8")
+    assert _post(client, store, action="rewrite").status_code == 200
+    assert json.loads(names.record_path(app_data).read_text("utf-8")) == names.current(store)[0]
+
+
+def test_a_view_that_cannot_be_rewritten_is_withdrawn_not_left_stale(
+    client, app_data, store, monkeypatch
+):
+    _post(client, store, action="decide", speaker="Pell", known_from=None)
+    view = app_data / "ch1" / "names.json"
+    assert view.exists()
+    real = names.listen.write_json_atomic
+
+    def boom(path, doc):
+        if path == view:
+            raise OSError("disk full")
+        return real(path, doc)
+
+    monkeypatch.setattr(names.listen, "write_json_atomic", boom)
+    r = _post(
+        client,
+        store,
+        action="decide",
+        speaker="Tamsin",
+        known_from={"event": "e01_008_001", "order": 2},
+    )
+    assert r.status_code == 500
+    body = r.json()
+    assert (
+        "saved" in body["detail"]
+        and "Rewrite" in body["detail"]
+        and body["recorded"] == [names.current(store)[1].id]
+    )
+    assert not view.exists()  # no stale view that could name someone too early
+
+
+def test_a_failed_first_record_write_logs_nothing(client, app_data, store, monkeypatch):
+    before = names.current(store)[1].id
+    rec_file = names.record_path(app_data).read_text("utf-8")
+
+    def boom(path, doc):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(names.listen, "write_json_atomic", boom)
+    assert _post(client, store, action="decide", speaker="Pell", known_from=None).status_code == 500
+    monkeypatch.undo()
+    assert names.current(store)[1].id == before
+    assert names.record_path(app_data).read_text("utf-8") == rec_file
+
+
+def test_a_failed_restore_reports_the_original_error(app_data, store, monkeypatch):
+    rec, _ = names.current(store)
+    calls = []
+    real = names.listen.write_json_atomic
+
+    def flaky(path, doc):
+        calls.append(path)
+        if len(calls) > 1:
+            raise OSError("restore failed")
+        return real(path, doc)
+
+    def no_add(*a, **k):
+        raise RuntimeError("log failed")
+
+    monkeypatch.setattr(names.listen, "write_json_atomic", flaky)
+    monkeypatch.setattr(store, "add", no_add)
+    with pytest.raises(RuntimeError, match="log failed") as e:
+        names.save(app_data, store, {**rec, "shared_forms": ["Tam"]}, {"action": "t"}, producer="t")
+    assert isinstance(e.value.__cause__, OSError)
+
+
+@pytest.mark.parametrize("pick, known_from", [
+    ({"kind": "first", "index": -1, "event": "e01_008_001", "order": 5, "approximate": False},
+     {"event": "e01_008_001", "order": 5}),
+    ({"kind": "first", "index": 0, "event": "nowhere", "order": 99, "approximate": True}, None),
+    ({"kind": "first", "index": 0, "event": "e01_008_001", "order": 2, "approximate": False},
+     {"event": "e01_008_001", "order": 5}),
+])  # fmt: skip
+def test_a_pick_must_be_sane_and_match_the_decision(client, store, pick, known_from):
+    before = names.current(store)[1].id
+    r = _post(client, store, action="decide", speaker="Pell", known_from=known_from, pick=pick)
+    assert r.status_code == 400 and "pick" in r.text
+    assert names.current(store)[1].id == before
+
+
+def test_the_box_is_trimmed(client, store):
+    assert (
+        _post(
+            client, store, action="decide", speaker="Pell", known_from=None, box="  the clerk "
+        ).status_code
+        == 200
+    )
+    pell = next(x for x in names.current(store)[0]["speakers"] if x["speaker"] == "Pell")
+    assert pell["box"] == "the clerk"

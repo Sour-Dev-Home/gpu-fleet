@@ -130,22 +130,29 @@ def last_picks(store: Store) -> dict[str, dict]:
     return out
 
 
+def pick_ok(pick) -> bool:
+    """The shape of a logged pick; the one rule for reading it back (check_reason) and for accepting it."""
+    return isinstance(pick, dict) and (
+        isinstance(pick.get("kind"), str)
+        and isinstance(pick.get("index"), int)
+        and not isinstance(pick.get("index"), bool)
+        and isinstance(pick.get("event"), str)
+        and isinstance(pick.get("order"), int)
+        and not isinstance(pick.get("order"), bool)
+    )
+
+
 def check_reason(row: dict, pick: dict | None, c: dict) -> str | None:
     if row["decided_by"] == "migrated":
         return "moved from the hand-written chapter file"
     if pick is None:
         return None
-    if not isinstance(pick, dict) or not (
-        isinstance(pick.get("kind"), str)
-        and isinstance(pick.get("index"), int)
-        and isinstance(pick.get("event"), str)
-        and isinstance(pick.get("order"), int)
-    ):
+    if not pick_ok(pick):
         return "malformed pick in the log"
     if not pick.get("approximate"):
         return None
     now = c.get(pick["kind"], [])
-    at = now[pick["index"]] if pick["index"] < len(now) else None
+    at = now[pick["index"]] if 0 <= pick["index"] < len(now) else None
     if at is not None and at["approximate"]:
         return None  # its chapter is still not captured
     if at is None or (at["event"], at["order"]) != (pick["event"], pick["order"]):
