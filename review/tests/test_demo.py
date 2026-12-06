@@ -276,3 +276,18 @@ def test_demo_resets_the_tuned_numbers(tmp_path, fake_ffmpeg):
     build(data, run=fake_ffmpeg)
     assert not (data / "review" / "pass2-config.json").exists()
     assert not (data / "review" / "speech-rate.json").exists()
+
+
+def test_demo_d1_s003_ships_a_pass2_v2_draft_the_room_can_mark_reviewed(tmp_path, fake_ffmpeg):
+    from conftest import BASE, PORT, TOKEN
+    from fastapi.testclient import TestClient
+    from fleet_review.app import create_app
+
+    data = tmp_path / "demo"
+    build(data, run=fake_ffmpeg)
+    c = TestClient(create_app(data, TOKEN, PORT, table=data / "table"), base_url=BASE)
+    assert c.get(f"/?t={TOKEN}", follow_redirects=False).status_code == 303
+    p = c.get("/api/scene/d1-s003/listen").json()
+    assert p["machine"]["schema"] == "pass2-v2" and p["machine"]["model"] == "demo-model"
+    html = c.get("/scene/d1-s003/listen").text
+    assert "id=mark-reviewed class='btn p'>" in html and "texts not reviewed" in html

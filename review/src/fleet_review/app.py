@@ -170,11 +170,18 @@ def create_app(
     @app.get("/scene/{scene}/listen", response_class=HTMLResponse)
     def listen_page(scene: str):
         _, view, _ = view_of(scene)
+        has_v2 = reviewed = unreadable = False
         try:  # an unreadable pass2.json must not break the room: it just cannot mark texts reviewed
-            has_v2 = load_v2(scene) is not None
+            got = load_v2(scene)
         except HTTPException:
-            has_v2 = False
-        return pages.listen_page(view, has_v2=has_v2)
+            got, unreadable = None, True
+        if got is not None:
+            has_v2 = True
+            # the same reading as the queue's "pass 2 not reviewed": a review made on this pass2.json
+            reviewed = (
+                pass2review.effective_on(store, scene, pass2review.TEXTS, got[1])[0] is not None
+            )
+        return pages.listen_page(view, has_v2=has_v2, reviewed=reviewed, unreadable=unreadable)
 
     @app.get("/chapter/{chapter}", response_class=HTMLResponse)
     def chapter_page(chapter: str):

@@ -467,3 +467,10 @@ def test_listen_page_rail_folds_the_open_choices_and_how_it_works(data, store):
     assert "<summary>The mod&#x27;s open choices</summary>" in html
     assert "<summary>How this page works</summary>" in html
     assert "id=log-title>Spoken, in order</h2>" in html and ">Not placed</h2>" in html
+
+
+def test_listen_page_has_a_static_spoken_order_list_beside_the_live_log(data, store):
+    html = _listen_html(data, store, True)
+    assert "<ol id=speech-plan " in html and "<ol id=speech-log " in html
+    assert html.index("id=speech-plan") < html.index("id=speech-log")
+    assert "voice not measured yet" in html

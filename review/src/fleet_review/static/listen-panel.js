@@ -405,8 +405,21 @@ function listenPanel(room) {
     const v = $("video");
     room.cut(P.ALL);
     v.currentTime = 0;
-    v.play();
+    v.play().catch(() => {}); // a refused play (no gesture, a failed load) leaves the clip paused at 0
   });
+
+  // the header's status line: the event, how many texts, the lines with no time, and whether the voice was measured
+  const info = document.querySelector(".phead .pstat span:not(.pill)");
+  const event = info.textContent.split(" · ")[0];
+  const texts = (P.isV2(data.machine) ? data.machine : P.isV2(data.draft) ? data.draft : null)?.entries.length;
+  function statLine() {
+    const n = data.unplaced.length, measured = P.rateOf(room.samples()) !== null;
+    info.textContent = [event, texts !== undefined ? `${texts} texts` : null,
+      `${n} ${n === 1 ? "line" : "lines"} not placed`, measured ? "voice measured" : "voice not measured yet"]
+      .filter(Boolean).join(" · ");
+  }
+  room.on("pass", statLine);
+  statLine();
 
   // Mark texts reviewed (ADR 0083): the room's current pass 2 texts, sent as the pass 2 page's Save texts sends them
   const mark = $("mark-reviewed"), why = document.querySelector(".phead .why");

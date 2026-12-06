@@ -438,6 +438,17 @@ def _write_pass2(data: Path) -> None:
             (folder / "pass2-draft.json").write_text(
                 json.dumps(doc, indent=1) + "\n", encoding="utf-8"
             )
+            # the invented model's pass2-v2 output: the hand draft's entries under a model's name, so the room has a
+            # pass 2 column and its texts can be marked reviewed (ADR 0083)
+            machine = {k: v for k, v in doc.items() if k not in ("producer", "snap_t")}
+            machine.update(
+                key="0" * 64, model="demo-model", model_digest="sha256:" + "0" * 64,
+                prompt_version="pass2-v2", names_sha256="0" * 64, bible_sha256="0" * 64,
+                checks={"guarded": [], "shown": {}, "script": [], "literals": [], "marks": []},
+            )  # fmt: skip
+            (folder / "pass2.json").write_text(
+                json.dumps(machine, indent=1) + "\n", encoding="utf-8"
+            )
         if s["scene"] not in DRAFTS:
             continue
         folder = data / s["scene"]
@@ -488,7 +499,7 @@ def build(data: Path, run: Callable[[list[str]], None] | None = None) -> Path:
     written = [MARKER, VIDEO, "d1", "d1/borders.json", "d1/lines.json", "d1/heard.json", "d1/report.json",
                "d1/names.json", "d1/bible.draft.json", "d1-s001", "d1-s001/manifest.tsv", "d1-s001/pass2-draft.json",
                "d1-s002", "d1-s002/card-draft.json", "d1-s002/manifest.tsv", "d1-s002/pass2-draft.json",
-               "d1-s002/pass2.json", "d1-s003", "d1-s003/manifest.tsv", "d1-s003/pass2-draft.json", "review", "review/corrections.db", "review/pass2-config.json",
+               "d1-s002/pass2.json", "d1-s003", "d1-s003/manifest.tsv", "d1-s003/pass2-draft.json", "d1-s003/pass2.json", "review", "review/corrections.db", "review/pass2-config.json",
                "review/speech-rate.json", "table", "table/script-table.jsonl", "table/evt-timeline.jsonl"]  # fmt: skip
     # resolving follows symlinks and junctions alike (os.path.isjunction needs 3.12): a written path must stay put
     if linked := [p for p in written if (data / p).resolve() != data.joinpath(*p.split("/"))]:

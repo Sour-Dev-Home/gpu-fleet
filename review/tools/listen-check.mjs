@@ -801,19 +801,19 @@ try {
   check("[v2] the refused draft file is unchanged", readFileSync(v2File).equals(v2Before), "");
   await b.js("ListenRoom.cut(ListenPlan.ALL); 0");
 
-  // -- Mark texts reviewed (ADR 0083). d1-s003 has only a hand draft, so first it gets an invented pass2.json (the
-  // draft's entries, as a model's output), which is what the room marks reviewed.
-  rmSync(join(dirname(v2File), "pass2.json"), { force: true }); // the demo folder outlives a run
-  await open("d1-s003");
-  const noDraft =await b.js(`(() => ({ off: document.getElementById('mark-reviewed').disabled,
+  // -- Mark texts reviewed (ADR 0083). d1-s003 ships an invented pass2.json (demo.py), which is what the room marks
+  // reviewed; d1-s001 has none.
+  await open("d1-s001");
+  const noDraft = await b.js(`(() => ({ off: document.getElementById('mark-reviewed').disabled,
     why: document.querySelector('.phead .why').textContent }))()`);
   check("[mark] no pass 2 draft: the button is disabled with the reason",
         noDraft.off && noDraft.why === "No pass 2 draft for this scene yet", JSON.stringify(noDraft));
-  const { producer: _p, snap_t: _s, ...rest } = JSON.parse(v2Before.toString("utf8"));
-  writeFileSync(join(dirname(v2File), "pass2.json"), JSON.stringify({ ...rest, key: "k", model: "demo:1",
-    model_digest: "d", prompt_version: "pass2-v2", names_sha256: "n", bible_sha256: "b",
-    checks: { guarded: [], shown: {}, script: [], literals: [], marks: [] } }, null, 1));
   await open("d1-s003");
+  const queueOf = () => b.js(`fetch('/api/queue').then(r => r.json()).then(q => q.filter(i => i.scene === 'd1-s003' && i.panel === 'pass2').map(i => i.reason))`);
+  const queueBefore = await queueOf();
+  check("[mark] before the click the queue lists the texts as unreviewed, and the header agrees",
+        queueBefore.includes("pass 2 not reviewed") && (await b.js("document.querySelector('.phead .pstat .pill').textContent"))
+        === "texts not reviewed", JSON.stringify(queueBefore));
   const markState = () => b.js(`(() => ({ off: document.getElementById('mark-reviewed').disabled,
     why: document.querySelector('.phead .why').textContent, pill: document.querySelector('.phead .pstat .pill').className,
     dirty: ListenRoom.dirty }))()`);
@@ -834,9 +834,26 @@ try {
   check("[mark] marking reviewed toasts and turns the pill green", await b.until(
     "document.getElementById('toast').textContent === 'Texts marked reviewed'"
     + " && document.querySelector('.phead .pstat .pill').className === 'pill ok'", 5000), await toastText());
-  const queue = await b.js(`fetch('/api/queue').then(r => r.json()).then(q => q.filter(i => i.scene === 'd1-s003' && i.panel === 'pass2').map(i => i.reason))`);
+  const queue = await queueOf();
   check("[mark] the pass 2 review no longer lists the texts as unreviewed",
         !queue.some(x => x.includes("pass 2 not reviewed")), JSON.stringify(queue));
+  await open("d1-s003");
+  check("[mark] a reload says reviewed from the server", await b.js("document.querySelector('.phead .pstat .pill').className")
+        === "pill ok", "");
+
+  // -- Spoken, in order: one row per text with a pill (ok, talks over line N, F only), and the header's status line
+  const plan = await b.js("[...document.querySelectorAll('#speech-plan li')].map(li => li.dataset.pill)");
+  check("[plan] every row of Spoken, in order has a pill, and some say ok", plan.length > 0 && plan.every(Boolean)
+        && plan.includes("ok"), JSON.stringify(plan));
+  await setSwitch("verbosity", "essential");
+  check("[plan] a detail box is F only at essential", await b.until(
+    "[...document.querySelectorAll('#speech-plan li')].some(li => li.dataset.pill === 'F only')", 3000), "");
+  const stat = await b.js("document.querySelector('.phead .pstat span:not(.pill)').textContent");
+  check("[plan] the header counts texts and unplaced lines and says the voice was not measured",
+        /3 texts · 0 lines not placed · voice not measured yet/.test(stat), stat);
+  await open("d1-s002");
+  const talks = await b.js("[...document.querySelectorAll('#speech-plan li')].map(li => li.dataset.pill)");
+  check("[plan] d1-s002 lists its rows", talks.length > 0 && talks.every(Boolean), JSON.stringify(talks));
 
   check("nothing was fetched from outside the app", offsite.length === 0, offsite.join(" ") || "none");
 } catch (e) {

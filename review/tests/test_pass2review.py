@@ -488,3 +488,50 @@ def test_unsure_verdicts_are_queued_but_do_not_trigger_full_review(two_scenes, d
     assert [(i.rank, i.reason) for i in items] == [
         (4, "accuracy: 1 unsure verdicts need a decision")
     ]
+
+
+def _room(client):
+    r = client.get("/scene/ch1-s002/listen")
+    assert r.status_code == 200
+    return r.text
+
+
+def test_the_room_header_reads_the_reviewed_state_from_the_store(scene, client):
+    html = _room(client)
+    assert "class='pill todo'>texts not reviewed<" in html
+    entries = [
+        {"id": "orientation", "brief": "Morning.", "full": "Morning in a square."},
+        {
+            "id": "box:demo_002:3",
+            "brief": "A satchel.",
+            "full": "A satchel.",
+            "importance": "detail",
+        },
+    ]
+    r = client.post("/api/scene/ch1-s002/pass2v2", json={"action": "texts", "entries": entries})
+    assert r.status_code == 200, r.text
+    html = _room(client)
+    assert "class='pill ok'>reviewed<" in html and "texts not reviewed" not in html
+    assert "id=mark-reviewed class='btn p'>" in html
+
+
+def test_a_review_of_an_older_pass2_does_not_show_as_reviewed_in_the_room(scene, data, client):
+    entries = [
+        {"id": "orientation", "brief": "Morning.", "full": "Morning in a square."},
+        {
+            "id": "box:demo_002:3",
+            "brief": "A satchel.",
+            "full": "A satchel.",
+            "importance": "detail",
+        },
+    ]
+    client.post("/api/scene/ch1-s002/pass2v2", json={"action": "texts", "entries": entries})
+    (scene / "pass2.json").write_text(json.dumps({**DOC, "model": "m:2"}), encoding="utf-8")
+    assert "class='pill todo'>texts not reviewed<" in _room(client)
+
+
+def test_an_unreadable_pass2_json_gets_its_own_reason_in_the_room(scene, client):
+    (scene / "pass2.json").write_text("{not json", encoding="utf-8")
+    html = _room(client)
+    assert "id=mark-reviewed class='btn p' disabled" in html
+    assert "pass 2 draft unreadable" in html and "No pass 2 draft" not in html

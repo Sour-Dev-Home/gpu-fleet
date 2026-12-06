@@ -211,6 +211,22 @@ test("simulate: a held description is not marked as over a voice; a reading-paus
   assert.equal(pause.overVoice, true); // 10 s from about 6 s runs into line 4 (9 s)
 });
 
+test("spokenRows: ok, talks over line N (bad), cut off (bad), F only; cues have no row", () => {
+  const long = { ...ENTRIES, lines: [{ event: "demo_002", order: 4, brief: "x".repeat(150), full: "", shots: [3] }] };
+  const pause = { ...AFTER, description_placement: "reading pause" };
+  const spans = LP.simulate(EVT, long, pause, 15);
+  const rows = plain(LP.spokenRows(EVT, long, pause, spans));
+  const over = rows.find(r => r.type === "gap");
+  assert.deepStrictEqual(over.pill, { kind: "bad", text: "talks over line 4" });
+  assert.ok(rows.every(r => r.type !== "cue") && rows.some(r => r.pill.text === "ok"));
+  assert.deepStrictEqual(rows.map(r => r.at), rows.map(r => r.at).sort((a, b) => a - b));
+  const cut = plain(LP.spokenRows(EVT, long, pause, [{ source: "reading", from: 1, to: 2, text: "t", cut: true }]));
+  assert.deepStrictEqual(cut[0].pill, { kind: "bad", text: "cut off" });
+  const typed = { ...long, typed: [{ type: "box", key: "demo_002:4", brief: "Detail.", importance: "detail" }] };
+  const f = plain(LP.spokenRows(EVT, typed, { ...pause, verbosity: "essential" }, []));
+  assert.deepStrictEqual(f.map(r => r.pill.text), ["F only"]);
+});
+
 test("simulate: the clock stops during a held description, so later events shift by its length", () => {
   const room = { kind: "evt", start: 0, clip_start: 0, end: 20, lines: [
     { event: "e", order: 1, t: 1, end: 4, speaker: "A" }, { event: "e", order: 2, t: 5, end: 8, speaker: "B" },

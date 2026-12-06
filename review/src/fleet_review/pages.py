@@ -573,13 +573,17 @@ LISTEN_WHY = (
     "Play the scene through once with a voice first: reviewed means you heard every text in place."
 )
 NO_V2_WHY = "No pass 2 draft for this scene yet"
+UNREADABLE_WHY = "pass 2 draft unreadable"
 
 
-def listen_page(view: SceneView, has_v2: bool = False) -> str:
+def listen_page(
+    view: SceneView, has_v2: bool = False, reviewed: bool = False, unreadable: bool = False
+) -> str:
     """The listening room's shell (ADR 0054, 0083); its scripts fill it from /api/scene/{scene}/listen.
     The clip runs from the scene's start snapped down to the proxy's 0.5 s grid (ADR 0056, as the
     scene page does) to its end, so the video's time is source seconds minus that clip start.
-    has_v2: the scene has a pass2-v2 draft, so its texts can be marked reviewed here."""
+    has_v2: the scene has a pass2-v2 draft, so its texts can be marked reviewed here; reviewed: they already were
+    (a review made on this pass2.json); unreadable: pass2.json is there but cannot be read."""
     s = view.borders
     start, hi = view.start.value, view.end.value
     lo = snap(start)
@@ -594,7 +598,9 @@ def listen_page(view: SceneView, has_v2: bool = False) -> str:
         "<span class=k-warn>cut off, or over a voice</span><span class=k-gap>movie gap</span></div>"
         "</div>"
         "<h2 class=sect id=log-title>Spoken, in order</h2>"
-        "<ol id=speech-log class=speech-log aria-labelledby=log-title></ol>"
+        "<ol id=speech-plan class=speech-log aria-labelledby=log-title></ol>"
+        "<p class=sect>Heard so far</p>"
+        "<ol id=speech-log class=speech-log aria-label='Heard so far'></ol>"
         "<h2 class=sect id=unplaced-title>Not placed</h2>"
         "<ul id=unplaced class=unplaced aria-labelledby=unplaced-title></ul>"
     )  # fmt: skip
@@ -647,18 +653,26 @@ def listen_page(view: SceneView, has_v2: bool = False) -> str:
         "<h2 id=entries-title class=sect>Entries</h2><div id=entries-body></div></section>"
         "<div id=said class=sr-only aria-live=polite></div>"
     )  # fmt: skip
+    has_v2 = has_v2 and not unreadable
     off = "" if has_v2 else " disabled"
     primary = (
         "<button id=play-start class=btn>Play from start</button>"
         f"<button id=mark-reviewed class='btn p'{off}>Mark texts reviewed</button>"
     )
+    if unreadable:
+        status, why = ("bad", UNREADABLE_WHY), UNREADABLE_WHY
+    elif not has_v2:
+        status, why = ("plain", "no pass 2 draft"), NO_V2_WHY
+    else:
+        status = ("ok", "reviewed") if reviewed else ("todo", "texts not reviewed")
+        why = LISTEN_WHY
     body = frame(
         kicker=f"Scene {s.scene} · {kind} · {hi - start:.0f} s",
         title="Listening room",
-        status=("todo", "texts not reviewed") if has_v2 else ("plain", "no pass 2 draft"),
-        summary=s.event,
+        status=status,
+        summary=f"{s.event} · voice not measured yet",
         primary=primary,
-        primary_why=LISTEN_WHY if has_v2 else NO_V2_WHY,
+        primary_why=why,
         work=work,
         rail=rail,
     )
