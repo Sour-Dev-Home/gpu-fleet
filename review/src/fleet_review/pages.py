@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import re
 from collections.abc import Sequence
 from functools import cache
 from html import escape as esc
@@ -22,6 +23,7 @@ def assets() -> dict[str, str]:
     """The files /static/ may serve, by path, with their media types: nothing else is reachable."""
     names = ["review.js", "chapter.js", "review.css", "pass2join.js", "listen-plan.js", "listen.js"]
     names += ["listen-strip.js", "listen-panel.js", "bible-plan.js", "bible.js", "pass2.js"]
+    names += ["names-plan.js", "names.js"]
     names += [
         "fonts/" + f.name for f in _STATIC.joinpath("fonts").iterdir() if f.name.endswith(".woff2")
     ]
@@ -1108,3 +1110,428 @@ def bible_page(
     return _page(
         f"{chapter} bible", body, crumb=esc(chapter), scripts=("bible-plan.js", "bible.js")
     )
+
+
+# ---- the names page (ADR 0070): when the player first knows each name, decided once for the whole game ----
+
+NAMES_HOW = (
+    "<p>A name is guarded: no label or description may use it before the player knows it. You decide that moment "
+    "once here, for the whole game, and each captured chapter's names.json is written from it.</p>"
+    "<p>A role (&ldquo;Ferryman&rdquo;) is what the box shows from the first line. It is never guarded, so a "
+    "description may say &ldquo;the ferryman&rdquo;.</p>"
+    "<p>For chapters not captured yet the order comes from the event ids, so it is marked approximate.</p>"
+)
+NAMES_FILTERS = (("undecided", "Undecided"), ("roles", "Roles to confirm"), ("check", "Check"),
+                 ("decided", "Decided"), ("all", "All"))  # fmt: skip
+NAMES_GROUPS = {
+    "undecided": (
+        "grp-undecided",
+        "Undecided",
+        "nobody has decided when the player learns these names",
+    ),
+    "role?": ("grp-roles", "Roles to confirm", "the box shows this from the first line"),
+    "check": (
+        "grp-check",
+        "Check",
+        "moved from a hand-written chapter file, or a moment that moved since",
+    ),
+    "decided": ("grp-decided", "Decided", ""),
+    "gone": (
+        "grp-gone",
+        "Not in the table",
+        "kept: a new export may have renamed them; nothing is deleted",
+    ),
+}
+
+
+PROTAGONIST_FIXED = "the protagonist's forms are fixed: "
+
+
+def _nc():
+    """namecands (and through it bible), imported when a names page is built: they import chapter and listen, which
+    import this module."""
+    from . import namecands
+
+    return namecands
+
+
+def _marked(text: str, hits: list[str]) -> str:
+    """The line as text, with each whole-word hit of the name or a form in <mark> (the guards' matcher)."""
+    if not hits:
+        return esc(text)
+    words = sorted(set(hits), key=len, reverse=True)  # "Wren Halloway" before "Wren"
+    pat = re.compile("|".join(rf"(?<!\w){re.escape(w)}(?!\w)" for w in words), re.IGNORECASE)
+    out, i = [], 0
+    for m in pat.finditer(text):
+        out += [esc(text[i : m.start()]), f"<mark>{esc(m.group(0))}</mark>"]
+        i = m.end()
+    return "".join(out) + esc(text[i:])
+
+
+def known_label(c: dict) -> str:
+    """Known from here's label for a candidate (NamesPlan.knownLabel says the same once the page is live)."""
+    tail = " (approximate)" if c["approximate"] else ""
+    return f"Known from here: {c['chapter'] or 'no chapter'} · {c['event']} · {c['order']}{tail}"
+
+
+def _moment(row: dict, m: dict) -> str:
+    c, rid = m["cand"], row["id"]
+    pick = row["pick"]
+    on = pick is not None and (pick["kind"], pick["index"]) == (c["kind"], c["index"])
+    what = "Someone says the name"
+    if c["kind"] == "first":
+        what = "Their first line"
+    elif m["also_first"]:
+        what = "Their first line, where the name is said"
+    approx = " " + pill("plain", "approximate") if c["approximate"] else ""
+    tail = f"scene {c['scene']}" if c["scene"] else "order by event id"
+    at = f"{c['chapter'] or 'no chapter'} · {c['event']} · line {c['order']} · {tail}"
+    if c["scene"] and c["t"] is not None:
+        end = "" if c["end"] is None else f"{c['end']:.3f}"
+        when = f"{c['scene']} · {_nc().clock(c['t'])}"
+        fr = (
+            f"<div class=fr><img loading=lazy src='{esc(_nc().bible.frame_url(c['scene'], c['t']))}' "
+            f"alt='{esc(when)}' width=208 height=117><div class=frow><span>{esc(when)}</span>"
+            f"<button type=button class=play data-scene='{esc(c['scene'])}' data-t='{c['t']:.3f}' "
+            f"data-end='{end}' aria-label='Play {esc(when)}'>Play</button></div></div>"
+        )
+    elif c["scene"]:
+        fr = "<div class=nofr>no frame<br>this line has no time yet</div>"
+    else:
+        fr = "<div class=nofr>not captured yet<br>no frame</div>"
+    ctx = "".join(
+        f"<li><span class=who>{esc(x['speaker'] or '(nobody)')}:</span> &ldquo;{esc(x['text'])}&rdquo;</li>"
+        for x in c["context"]
+    )
+    ctx += (
+        f"<li class=hit><span class=who>{esc(c['speaker'] or '(nobody)')}:</span> "
+        f"&ldquo;{_marked(c['text'], c['hits'])}&rdquo;</li>"
+    )
+    return (
+        f"<label class='cand{' sel' if on else ''}'><input type=radio name='pick-{rid}' "
+        f"data-kind='{esc(c['kind'])}' data-index='{c['index']}' data-event='{esc(c['event'])}' "
+        f"data-order='{c['order']}' data-approximate='{'true' if c['approximate'] else 'false'}' "
+        f"data-chapter='{esc(c['chapter'] or '')}'{' checked' if on else ''}>{fr}"
+        f"<div><div class=what>{esc(what)}{approx}</div><div class=where>{esc(at)}</div>"
+        f"<ul class=ctx>{ctx}</ul></div></label>"
+    )
+
+
+def _kind_pill(row: dict) -> str:
+    if row["shared"]:
+        return pill("bad", "shared form")
+    if row["token"]:
+        return pill("plain", "protagonist")
+    if row["group"] == "role?":
+        return pill("todo", "role?")
+    return pill("ok", "role") if row["kind"] == "role" else pill("plain", "name")
+
+
+def _name_fields(row: dict) -> str:
+    rid, ro = row["id"], " readonly" if row["token"] else ""
+    token = next(
+        (t for t in (row["speaker"], row["box"].strip()) if t in pass2rules.TOKEN_FALLBACKS), ""
+    )
+    fixed = ""
+    if row["token"]:
+        fixed = f"<p class=hint>{esc(PROTAGONIST_FIXED + token)}</p>"
+    probs = "".join(
+        f"<p class=prob>&ldquo;{esc(f)}&rdquo; is also a form of {esc(', '.join(row['shared_with'][f]))}. "
+        f"<label class=check><input type=checkbox class=shared-ok data-form='{esc(f)}'> shared on purpose</label></p>"
+        for f in row["shared"]
+    ) + "".join(
+        f"<p class=hint>&ldquo;{esc(f)}&rdquo; is also a form of {esc(', '.join(row['shared_with'][f]))}. "
+        f"<label class=check><input type=checkbox class=shared-ok data-form='{esc(f)}' checked> shared on purpose"
+        "</label></p>"
+        for f in row["shared_ok"]
+    )  # fmt: skip
+    kinds = "".join(
+        f"<option value={v}{' selected' if row['kind'] == v else ''}>{t}</option>"
+        for v, t in (("name", "Name (guarded)"), ("role", "Role (not guarded)"))
+    )
+    return (
+        "<p class=sect>The name <span>used by every chapter</span></p><div class=texts>"
+        f"<div><label for='box-{rid}'>Box before the reveal</label>"
+        f"<input id='box-{rid}' class=box maxlength=200 value='{esc(row['box'])}'{ro}>"
+        "<p class=hint>what the text box shows until then</p></div>"
+        f"<div><label for='forms-{rid}'>Forms, one per line</label>"
+        f"<textarea id='forms-{rid}' class=forms rows=3{ro}>{esc(chr(10).join(row['forms']))}</textarea>"
+        f"{fixed}{probs}</div>"
+        f"<div><label for='kind-{rid}'>Kind</label><select id='kind-{rid}' class=kind"
+        f"{' disabled' if row['token'] else ''}>{kinds}</select>"
+        "<p class=hint>guarded: no text may use it before the moment you pick</p></div></div>"
+    )
+
+
+def _decision(row: dict) -> str:
+    pick = row["pick"]
+    unset = row["known_from"] == "unset"
+    no_moment = "" if pick else " disabled"
+    label = known_label(pick) if pick else "Known from here: no moment found"
+    as_name = (
+        f"<button type=button class='btn p known'{no_moment}>{esc(label)}</button>"
+        "<button type=button class='btn never'>Never in the game</button>"
+    )
+    if row["group"] == "role?":
+        buttons = (
+            "<button type=button class='btn confirm-role'>Confirm role</button>"
+            f"<button type=button class='btn keep-name' data-unset={1 if unset else 0}>Keep a name</button>"
+        )
+        if unset:  # keeping a name still needs its moment: Keep a name shows these
+            buttons += f"<span class='as-name' hidden>{as_name}</span>"
+    elif unset and row["kind"] == "name":
+        buttons = as_name
+    else:
+        buttons = "<button type=button class='btn save-edit' disabled>Saved</button>"
+        if row["kind"] == "name":
+            buttons += (
+                f"<button type=button class='btn known'{no_moment}>Move the moment here</button>"
+            )
+            if row["known_from"] is not None:
+                buttons += "<button type=button class='btn never'>Never in the game</button>"
+            if row["check"]:
+                buttons += (
+                    "<button type=button class='btn keep-moment'>Looks right: keep it</button>"
+                )
+    files = ", ".join(row["affects"])
+    hint = (
+        f"Rewrites the names.json of: {files}"
+        if files
+        else "No captured chapter's names.json lists them yet: nothing is rewritten now."
+    )
+    return f"<div class=decide>{buttons}<span class=hint>{esc(hint)}</span></div>"
+
+
+def _ask(row: dict) -> str:
+    if row["group"] == "role?":
+        return (
+            f"<p class=ask><strong>Is &ldquo;{esc(row['box'])}&rdquo; a role?</strong> The box shows it from their "
+            "first line and nobody says it as a name. A role is never guarded; keep a name if the game reveals it.</p>"
+        )
+    if row["kind"] == "role":
+        return (
+            "<p class=ask><strong>A role</strong>: shown from the first line and never guarded.</p>"
+        )
+    if row["known_from"] == "unset":
+        return (
+            "<p class=ask><strong>When does the player first know this name?</strong> Pick a moment. The first time "
+            "the name is said is picked for you; nothing is saved until you click Known from here.</p>"
+        )
+    return (
+        f"<p class=ask><strong>Known from: {esc(row['reveal'])}.</strong> Pick another moment and click Move the "
+        "moment here, or fix the box and forms and Save.</p>"
+    )
+
+
+def _names_row(row: dict, captured: set[str]) -> str:
+    rid = row["id"]
+    small = []
+    if row["token"]:
+        small.append("forms fixed: " + ", ".join(row["forms"] or ["(none)"]))
+    elif row["forms"]:
+        small.append("forms: " + ", ".join(row["forms"]))
+    if row["not_in_table"]:
+        small.append("not in the table")
+    if row["check"]:
+        small.append("check: " + row["check"])
+    sub = f"<small>{esc(' · '.join(small))}</small>" if small else ""
+    search = "\n".join([row["speaker"], row["name"], *row["forms"]]).lower()
+    shown = len(row["moments"])
+    more = row["cands"]["said_more"]
+    head = []
+    if row["first"]:
+        head.append(f"first line {row['first']}")
+    head.append(count(len(row["chapters"]), "chapter") + " with lines")
+    cands = "".join(_moment(row, m) for m in row["moments"])
+    if not cands:
+        cands = "<p class=hint>No line says this name and they never speak: no moment to offer.</p>"
+    more_line = (
+        f"<p class=more data-more={more}{'' if more else ' hidden'}>"
+        f"{count(more, 'more moment')} where the name is said</p>"
+    )
+    detail = (
+        f"<div class=detail hidden id='{rid}-d'><p class=hint>{esc(' · '.join(head))}</p>{_ask(row)}"
+        f"<p class=sect>Candidates <span>in game order, {shown} of {shown + more}</span></p>"
+        f"<div class=cands role=radiogroup aria-label='Candidate moments'>{cands}</div>{more_line}"
+        "<p class=later>&ldquo;The box shows the name&rdquo; would need a run-time capture from the mod "
+        "(not filed).</p>"
+        f"{_name_fields(row)}{_decision(row)}</div>"
+    )
+    und = " und" if row["reveal"] == "undecided" else ""
+    when = esc(row["reveal"])
+    if row["group"] == "role?":  # the mockup's quick confirm on the closed row
+        when = "<button type=button class='btn confirm-role quick'>Confirm role</button>"
+    return (
+        f"<article class=nrow id='{rid}' data-speaker='{esc(row['speaker'])}' data-group='{esc(row['group'])}' "
+        f"data-chapters='{esc(' '.join(row['chapters']))}' data-search='{esc(search)}' "
+        f"data-captured={1 if captured & set(row['chapters']) else 0} "
+        f"data-known='{esc(json.dumps(row['known_from']))}' data-reveal='{esc(row['reveal_chapter'] or '')}'>"
+        f"<div class=rsum><span class=nm>{esc(row['name'])}{sub}</span><span class=kd>{_kind_pill(row)}</span>"
+        f"<span class=box>{esc(row['box'])}</span><span class='when{und}'>{when}</span>"
+        f"<button type=button class=open-row aria-expanded=false aria-controls='{rid}-d' "
+        f"aria-label='Open {esc(row['name'])}'>&rsaquo;</button></div>{detail}</article>"
+    )
+
+
+def _names_rail(model: dict) -> str:
+    rows, views, captured = model["rows"], model["views"], model["captured"]
+    by = {g: [r for r in rows if r["group"] == g] for g in _nc().GROUPS}
+    todo = []
+    if by["undecided"]:
+        todo.append((f"#{by['undecided'][0]['id']}", "Undecided", str(len(by["undecided"]))))
+    for ch in captured:
+        v = views[ch]
+        if v.waiting:
+            todo.append((f"/names?filter=undecided&chapter={quote(ch)}", f"Undecided, talk in {ch}",
+                         str(len(v.waiting))))  # fmt: skip
+    if by["role?"]:
+        todo.append(("#grp-roles", "Roles to confirm", str(len(by["role?"]))))
+    if by["check"]:
+        todo.append(("#grp-check", "Check", str(len(by["check"]))))
+    rail = rail_section("To do", todo_list(todo))
+    shared: dict[str, tuple[str, list[dict]]] = {}
+    for r in rows:
+        for f in r["shared"]:
+            shared.setdefault(f.casefold(), (f, []))[1].append(r)
+    if shared:
+        items = "".join(
+            f"<li class=bad><a href='#{esc(rs[0]['id'])}' class=bad><span>Form &ldquo;{esc(f)}&rdquo; on "
+            f"{len(rs)} speakers</span><span class=n>{len(rs)}</span></a></li>"
+            for f, rs in shared.values()
+        )
+        rail += rail_section("Problems", f"<ul class=todo>{items}</ul>")
+    files = ""
+    for ch in captured:
+        v = views[ch]
+        if v.why == "written":
+            href, mark = "#names-list", pill("ok", "written")
+        elif v.waiting:
+            href = f"/names?filter=undecided&chapter={quote(ch)}"
+            mark = pill("todo", f"waits for {len(v.waiting)}")
+        else:
+            href, mark = "#names-list", pill("bad", v.why)
+        files += f"<li><a href='{esc(href)}'><span>{esc(ch)} names.json</span>{mark}</a></li>"
+    if files:
+        rail += rail_section(
+            "Chapter files",
+            f"<ul class='todo files'>{files}</ul><p class=hint>Only captured chapters get a file. A moved moment "
+            "makes their pass 2 drafts stale.</p>",
+        )
+    last = model.get("last")
+    if last is not None:
+        rail += rail_section(
+            "Last change",
+            f"<p class=hint>{esc(model.get('last_text') or '')} "
+            f"<button type=button class=btn id=names-undo data-id='{last.id}'>Undo</button></p>",
+        )
+    rail += fold("How this page works", NAMES_HOW)
+    rail += fold(
+        "Settings",
+        "<p><label for=per-kind>Candidates per kind</label><select id=per-kind>"
+        "<option value=3>3</option><option value=5>5</option></select></p>"
+        "<p><label class=check><input type=checkbox id=hide-uncaptured> Hide chapters not captured yet</label></p>",
+    )
+    return rail
+
+
+def names_page(model: dict) -> str:
+    """GET /names (ADR 0070) in the ADR 0083 frame. model: rows (namecands.page_rows), based_on, views (captured
+    chapter -> names.View), counts, chapters_total, captured (sorted ids), last (the latest live non-migration log
+    row or None) and last_text, migrated, has_table. Every value from the record or the table goes through esc()."""
+    scripts = ("bible-plan.js", "names-plan.js", "names.js")
+    if not model.get("migrated"):
+        body = frame(
+            kicker="Whole game",
+            title="Names",
+            status=("bad", "not migrated"),
+            summary="no names record yet",
+            work=(
+                "<p>Run <code>fleet-review names-migrate --data &hellip; --chapter ch1 --table &hellip;</code> once: "
+                "it moves ch1's hand-written names.json into the game-wide record this page edits.</p>"
+            ),
+        )
+        return _page("Names", body, crumb="names")
+    if not model.get("has_table"):
+        body = frame(
+            kicker="Whole game",
+            title="Names",
+            status=("plain", "read only"),
+            summary="no script table",
+            work=(
+                "<p>This page needs the script table: its candidates and who talks where come from it. Restart with "
+                "<code>fleet-review serve --data &hellip; --table &hellip;</code>.</p>"
+            ),
+        )
+        return _page("Names", body, crumb="names")
+    rows, captured, counts = model["rows"], model["captured"], model["counts"]
+    groups = {}
+    for r in rows:
+        groups.setdefault("gone" if r["not_in_table"] else r["group"], []).append(r)
+    cap = set(captured)
+    listing = ""
+    for g, (gid, title, sub) in NAMES_GROUPS.items():
+        if groups.get(g):
+            note = f" <span>&middot; {esc(sub)}</span>" if sub else ""
+            listing += f"<div class=grp id={gid}>{esc(title)}{note}</div>"
+            listing += "".join(_names_row(r, cap) for r in groups[g])
+    segs = "".join(
+        f"<button type=button data-filter={k} aria-pressed={'true' if k == 'all' else 'false'}>{t}</button>"
+        for k, t in NAMES_FILTERS
+    )
+    chapters = sorted({c for r in rows for c in r["chapters"]}, key=_nc().chapter_order)
+    revealed = sorted(
+        {r["reveal_chapter"] for r in rows if r["reveal_chapter"]}, key=_nc().chapter_order
+    )
+    opts = "".join(f"<option value='{esc(c)}'>Talks in {esc(c)}</option>" for c in chapters)
+    opts += "".join(
+        f"<option value='reveal:{esc(c)}'>Revealed in {esc(c)}</option>" for c in revealed
+    )
+    work = (
+        "<div id=names-problem class='note conflict' role=alert hidden><p></p>"
+        "<button type=button class=btn id=names-rewrite hidden>Rewrite the files</button></div>"
+        "<div class=filters role=search>"
+        "<input type=search id=names-search placeholder='Search a name or form' aria-label='Search a name or form'>"
+        f"<div class=seg role=group aria-label=Show>{segs}</div>"
+        f"<select id=names-chapter aria-label=Chapter><option value=''>Any chapter</option>{opts}</select></div>"
+        "<div class=nhead aria-hidden=true><span>Speaker</span><span>Kind</span>"
+        "<span class=box>Box before the reveal</span><span>Known from</span><span></span></div>"
+        f"<div id=names-list data-based-on='{esc(model['based_on'])}' class=list>{listing}</div>"
+        "<p id=names-none class=hint hidden>No speaker matches these filters.</p>"
+        "<dialog id=lightbox aria-label='Play the line'><video controls preload=none></video>"
+        "<p class=dim></p><p><button type=button class=close>Close</button></p></dialog>"
+    )
+    waiting = next(
+        ((ch, model["views"][ch].waiting) for ch in captured if model["views"][ch].waiting), None
+    )
+    open_rows = [r for r in rows if r["group"] == "undecided"]
+    if not open_rows:
+        why = (
+            "Every speaker is decided"
+            if not counts["unset"]
+            else f"Nothing left under Undecided; confirm or keep the {count(counts['unset'], 'proposed role')} first"
+        )
+    elif waiting:
+        ch, who = waiting
+        why = f"{ch}'s names.json waits for {len(who)} of them: {', '.join(who)}"
+    else:
+        why = f"{count(len(open_rows), 'speaker')} undecided, none talking in a captured chapter"
+    last = model.get("last")
+    summary = f"{counts['total'] - counts['unset']} of {count(counts['total'], 'speaker')} decided"
+    if last is not None:
+        summary += f" · last change {last.made_at[:16].replace('T', ' ')}"
+    body = frame(
+        kicker=f"Whole game · {count(model['chapters_total'], 'chapter')} in the script, {len(captured)} captured",
+        title="Names",
+        status=("todo", f"{counts['unset']} undecided")
+        if counts["unset"]
+        else ("ok", "every speaker decided"),
+        summary=summary,
+        primary=(
+            f"<button type=button class='btn p' id=next-undecided{'' if open_rows else ' disabled'}>"
+            "Next undecided &rarr;</button>"
+        ),
+        primary_why=why,
+        work=work,
+        rail=_names_rail(model),
+    )
+    return _page("Names", body, crumb="names", scripts=scripts)

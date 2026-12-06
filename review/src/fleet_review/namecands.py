@@ -6,6 +6,7 @@ Matching: `candidates` matches whole words, case-insensitively, so "Wren's" (str
 is a word character) matches the name "Wren" and "Wrenfield" does not. `propose_role` is stricter: exact case, so a
 role is freed only by its exact speaker."""
 
+import hashlib
 import re
 from dataclasses import dataclass
 
@@ -158,6 +159,160 @@ def check_reason(row: dict, pick: dict | None, c: dict) -> str | None:
     if at is None or (at["event"], at["order"]) != (pick["event"], pick["order"]):
         return "its chapter was captured and that moment moved"
     return None
+
+
+GROUPS = ("undecided", "role?", "check", "decided")
+
+
+def row_id(speaker: str) -> str:
+    """A row's element id: stable, and safe in a URL fragment whatever the speaker's name holds."""
+    return "sp-" + hashlib.sha256(speaker.encode("utf-8")).hexdigest()[:10]
+
+
+def clock(t: float) -> str:
+    s = int(t)
+    return f"{s // 3600}:{s // 60 % 60:02d}:{s % 60:02d}"
+
+
+def where(chapter: str | None, scene: str | None, event: str, order: int) -> str:
+    """A moment in one line: `ch1 · ch1-s003 · 5` once captured, else `ch4 · e04_012 · 34`."""
+    return f"{chapter or 'no chapter'} · {scene or event} · {order}"
+
+
+def _reveal(row: dict, at: dict[tuple[str, int], Line]) -> str:
+    if row["kind"] == "role":
+        return "not guarded"
+    k = row["known_from"]
+    if k == names.UNSET:
+        return "undecided"
+    if k is None:
+        return "never in the game"
+    ln = at.get((k["event"], k["order"]))
+    if ln is None:  # a migrated "from line 1" (order 0), or a line a new export dropped
+        return where(names.chapter_of_event(k["event"], {}), None, k["event"], k["order"])
+    out = where(ln.chapter, ln.scene, ln.event, ln.order)
+    if ln.t is not None:
+        out += f" · {clock(ln.t)}"
+    return out + (" (approximate)" if ln.approximate else "")
+
+
+def page_rows(record: dict, lines: list[Line], picks: dict[str, dict],
+              captured_chapters: list[str]) -> list[dict]:  # fmt: skip
+    """One row per speaker for the names page (ADR 0070), sorted undecided, role?, check, decided, then by first
+    line in game order; rows the table no longer has come last (kept, never deleted). `affects` is the captured
+    chapters whose view lists the speaker (names.chapter_view: who talks there, whose name is said there, and every
+    migrated row), so the page can say which chapter files a change rewrites."""
+    every = with_table_speakers(record, lines)
+    shared = shared_forms(every)
+    marked = {f.casefold() for f in record["shared_forms"]}
+    at: dict[tuple[str, int], Line] = {}
+    for x in lines:
+        at.setdefault((x.event, x.order), x)
+    first: dict[str, Line] = {}
+    talks: dict[str, set[str]] = {}
+    for x in lines:
+        if x.speaker:
+            first.setdefault(x.speaker, x)
+            if x.chapter:
+                talks.setdefault(x.speaker, set()).add(x.chapter)
+    pos: dict[tuple[str, int], int] = {}
+    for i, x in enumerate(lines):
+        pos.setdefault((x.event, x.order), i)
+    out = []
+    for r in every:
+        c = candidates(r, lines)
+        own = _own(r)
+        said_in = {x.chapter for x in lines if x.chapter and pass2rules._names_in(x.text, own)}
+        token = bible.token_fallback(r) is not None
+        check = check_reason(r, picks.get(r["speaker"]), c)
+        if r["kind"] == "name" and propose_role(r, lines):
+            group = "role?"
+        elif r["kind"] == "name" and r["known_from"] == names.UNSET:
+            group = "undecided"
+        elif check:
+            group = "check"
+        else:
+            group = "decided"
+        mine = talks.get(r["speaker"], set())
+        cap = set(captured_chapters)
+        affects = cap if r["decided_by"] == "migrated" else cap & (mine | said_in)
+        sh = [
+            f for f in dict.fromkeys(own) if f.casefold() in shared and f.casefold() not in marked
+        ]
+        sh_ok = [f for f in dict.fromkeys(own) if f.casefold() in shared and f.casefold() in marked]
+        others = {f: [s for s in shared[f.casefold()] if s != r["speaker"]] for f in sh + sh_ok}
+        fl = first.get(r["speaker"])
+        out.append({
+            "speaker": r["speaker"], "id": row_id(r["speaker"]), "box": r["box"], "forms": list(r["forms"]),
+            "kind": r["kind"], "known_from": r["known_from"], "decided_by": r["decided_by"], "group": group,
+            "check": check, "token": token, "not_in_table": fl is None,
+            "chapters": sorted(mine, key=chapter_order), "first_key": fl.key if fl else None,
+            "first": where(fl.chapter, fl.scene, fl.event, fl.order) if fl else None,
+            "cands": c, "pick": _picked(r, c), "shared": sh, "shared_ok": sh_ok, "shared_with": others,
+            "reveal": _reveal(r, at), "affects": sorted(affects, key=chapter_order),
+            "name": bible.display_name(r), "moments": _moments(c, pos), "reveal_chapter": _reveal_chapter(r, at),
+        })  # fmt: skip
+    far = (1, FAR)
+    out.sort(key=lambda x: (x["not_in_table"], GROUPS.index(x["group"]), x["first_key"] or far))
+    return out
+
+
+def _reveal_chapter(row: dict, at: dict[tuple[str, int], Line]) -> str | None:
+    """The chapter a name is revealed in, for the "Revealed in chN" filter (spec 5); None when there is no moment."""
+    k = row["known_from"]
+    if row["kind"] == "role" or not isinstance(k, dict):
+        return None
+    ln = at.get((k["event"], k["order"]))
+    return ln.chapter if ln else names.chapter_of_event(k["event"], {})
+
+
+def chapter_order(ch: str) -> tuple:
+    rank = names.chapter_rank(ch)
+    return (rank is None, rank or 0, ch)
+
+
+def _moments(c: dict, pos: dict[tuple[str, int], int]) -> list[dict]:
+    """The candidates as the page lists them: in game order, a first line that is also where the name is said shown
+    once (as the said candidate, which is what the default pick is)."""
+    fc = c["first"][0] if c["first"] else None
+    at = (fc["event"], fc["order"]) if fc else None
+    out = [{"cand": s, "also_first": (s["event"], s["order"]) == at} for s in c["said"]]
+    if fc is not None and not any(m["also_first"] for m in out):
+        out.append({"cand": fc, "also_first": False})
+    return sorted(out, key=lambda m: pos.get((m["cand"]["event"], m["cand"]["order"]), FAR))
+
+
+def describe_change(change: dict, lines: list[Line]) -> str:
+    """The rail's Last change in one line ("Wren: known from ch2 · ch2-s004 · 14"); no line text."""
+    action, who = change.get("action"), change.get("speaker")
+    if action == "shared":
+        return f"{change.get('form')}: {'shared on purpose' if change.get('on') else 'no longer shared on purpose'}"
+    if action == "decide":
+        k = change.get("known_from")
+        if k is None:
+            return f"{who}: never in the game"
+        ln = next(
+            (x for x in lines if (x.event, x.order) == (k.get("event"), k.get("order"))), None
+        )
+        at = (
+            where(ln.chapter, ln.scene, ln.event, ln.order)
+            if ln
+            else f"{k.get('event')} · {k.get('order')}"
+        )
+        return f"{who}: known from {at}"
+    if action == "kind":
+        return f"{who}: {change.get('kind')}"
+    return f"{who}: {action}" if who else str(action)
+
+
+def _picked(row: dict, c: dict) -> dict | None:
+    """The candidate checked on the page: the one at the row's current reveal when it is listed, else the default."""
+    k = row["known_from"]
+    if isinstance(k, dict):
+        for cand in c["said"] + c["first"]:
+            if (cand["event"], cand["order"]) == (k["event"], k["order"]):
+                return cand
+    return default_pick(c)
 
 
 def with_table_speakers(record: dict, lines: list[Line]) -> list[dict]:

@@ -156,6 +156,75 @@ def test_check_lists_migrated_rows_and_approximate_picks_whose_moment_moved(line
     assert namecands.check_reason(WREN, still, c) is None  # its chapter is still uncaptured
 
 
+def test_page_rows_group_sort_and_describe_each_speaker(lines):
+    import hashlib
+
+    ada = {
+        **WREN,
+        "speaker": "Ada",
+        "forms": ["halloway"],
+        "known_from": {"event": "e01_008_001", "order": 1},
+    }
+    tamsin = {
+        **WREN,
+        "speaker": "Tamsin",
+        "forms": [],
+        "known_from": None,
+        "decided_by": "migrated",
+    }
+    rec = {"speakers": [tamsin, ada, WREN], "shared_forms": []}
+    rows = namecands.page_rows(rec, lines, {}, ["ch1"])
+    assert [r["speaker"] for r in rows] == ["Wren", "Pell", "Ferryman", "Tamsin", "Ada"]
+    by = {r["speaker"]: r for r in rows}
+    assert [by[s]["group"] for s in ("Wren", "Pell", "Ferryman", "Tamsin", "Ada")] == [
+        "undecided", "role?", "role?", "check", "decided"]  # fmt: skip
+    assert by["Wren"]["id"] == "sp-" + hashlib.sha256(b"Wren").hexdigest()[:10]
+    assert by["Wren"]["shared"] == ["Halloway"] and by["Ada"]["shared"] == ["halloway"]
+    assert (
+        by["Ada"]["not_in_table"]
+        and by["Tamsin"]["not_in_table"]
+        and not by["Wren"]["not_in_table"]
+    )
+    assert by["Pell"]["chapters"] == ["ch1", "ch2"] and by["Ada"]["chapters"] == []
+    assert by["Ada"]["first_key"] is None and by["Wren"]["first_key"] == lines[1].key
+    assert by["Wren"]["pick"]["kind"] == "said" and by["Wren"]["cands"]["said"]
+    assert by["Tamsin"]["check"] == "moved from the hand-written chapter file"
+    assert by["Wren"]["affects"] == ["ch1"] and by["Ferryman"]["affects"] == []
+    assert by["Tamsin"]["affects"] == ["ch1"]  # a migrated row is in every captured chapter's view
+    assert by["Wren"]["reveal"] == "undecided" and by["Tamsin"]["reveal"] == "never in the game"
+    assert by["Ada"]["reveal"] == "ch1 · ch1-s003 · 1 · 0:00:12" and not by["Wren"]["token"]
+    marked = namecands.page_rows({**rec, "shared_forms": ["HALLOWAY"]}, lines, {}, ["ch1"])
+    assert all(not r["shared"] for r in marked)
+
+
+def test_a_reveal_at_no_table_line_still_names_its_chapter_event_and_order(lines):
+    # a migrated "named from line 1" is order 0, which no table line has
+    bram = {
+        **WREN,
+        "speaker": "Bram",
+        "forms": [],
+        "known_from": {"event": "e01_006_001", "order": 0},
+    }
+    rows = namecands.page_rows({"speakers": [bram], "shared_forms": []}, lines, {}, ["ch1"])
+    assert next(r for r in rows if r["speaker"] == "Bram")["reveal"] == "ch1 · e01_006_001 · 0"
+
+
+def test_describe_change_says_one_line_without_line_text(lines):
+    d = namecands.describe_change
+    assert d(
+        {"action": "decide", "speaker": "Wren", "known_from": {"event": "e01_008_001", "order": 1}},
+        lines,
+    ) == ("Wren: known from ch1 · ch1-s003 · 1")
+    assert d(
+        {"action": "decide", "speaker": "Wren", "known_from": {"event": "e09_001", "order": 3}},
+        lines,
+    ) == ("Wren: known from e09_001 · 3")
+    assert (
+        d({"action": "shared", "form": "Halloway", "on": False}, lines)
+        == "Halloway: no longer shared on purpose"
+    )
+
+
 def test_last_picks_follow_reverts(tmp_path):
     store = Store(tmp_path / "c.db")
     rec = {"speakers": [], "shared_forms": []}

@@ -460,6 +460,251 @@ def test_a_pick_must_be_sane_and_match_the_decision(client, store, pick, known_f
     assert names.current(store)[1].id == before
 
 
+def test_the_page_uses_the_frame_with_one_header_primary_and_undecided_first(client, store):
+    page = client.get("/names").text
+    head = page.split("<div class=work>")[0]
+    assert head.count("btn p") == 1 and "id=next-undecided" in head
+    assert "Next undecided" in head and "waits for 1" in head  # ch1 waits for Pell
+    order = [page.index(f"data-speaker='{s}'") for s in ("Pell", "Tamsin")]
+    assert order[0] < order[1]  # Pell is undecided; Tamsin is migrated (Check)
+    assert "id=grp-check" in page and "moved from the hand-written chapter file" in page
+
+
+def test_an_open_row_offers_the_two_candidate_kinds_with_the_said_one_picked(client):
+    page = client.get("/names").text
+    pell = page.split("data-speaker='Pell'")[1].split("</article>")[0]
+    assert "Their first line" in pell and "class='btn p known'" in pell
+    assert "run-time capture from the mod (not filed)" in pell
+    import re
+
+    wren = page.split("data-speaker='Wren'")[1].split("</article>")[
+        0
+    ]  # "Ask Wren about the lamps."
+    radios = re.findall(r"<input[^>]*type=radio[^>]*>", wren)
+    first_said = next(r for r in radios if "data-kind='said'" in r)
+    assert " checked" in first_said and not any(" checked" in r for r in radios if r != first_said)
+
+
+def test_the_rail_lists_chapter_files_and_offers_undo_after_a_change(client, store):
+    page = client.get("/names").text
+    assert "id=names-undo" not in page  # only the migration so far
+    _post(client, store, action="decide", speaker="Pell", known_from=None)
+    page = client.get("/names").text
+    _, row = names.current(store)
+    assert f"data-id='{row.id}'" in page and "written" in page
+
+
+def test_without_a_record_the_page_says_how_to_migrate(data, store):
+    c = _client(data, store)
+    page = c.get("/names").text
+    assert c.get("/names").status_code == 200 and "names-migrate" in page and "btn p" not in page
+
+
+def test_a_record_row_the_table_no_longer_has_is_kept_and_marked(client, store):
+    rec, _ = names.current(store)
+    oswin = {"speaker": "Oswin", "box": "the monk", "forms": [], "kind": "name", "known_from": None,
+             "decided_by": "maintainer"}  # fmt: skip
+    store.add(names.SCOPE, names.TARGET, "set", {"record": {**rec, "speakers": rec["speakers"] + [oswin]},
+              "change": {"action": "test"}})  # fmt: skip
+    row = client.get("/names").text.split("data-speaker='Oswin'")[1].split("</article>")[0]
+    assert "not in the table" in row  # renamed by a new export, say: shown, never deleted
+
+
+def test_a_shared_form_is_red_on_both_rows_until_marked(client, store):
+    rec, _ = names.current(store)
+    rec["speakers"][0]["forms"] = ["Tam", "Halloway"]
+    rec["speakers"][1]["forms"] = ["Halloway"]
+    store.add(names.SCOPE, names.TARGET, "set", {"record": rec, "change": {"action": "test"}})
+    page = client.get("/names").text
+    assert page.count("shared form") >= 2 and "class=bad" in page
+    _post(client, store, action="shared", form="Halloway", on=True)
+    assert "shared form" not in client.get("/names").text
+
+
+def _article(page, speaker):
+    return page.split(f"data-speaker='{speaker}'")[1].split("</article>")[0]
+
+
+def test_opening_the_page_changes_nothing(client, app_data, store):
+    view = app_data / "ch1" / "names.json"
+    before = (
+        view.read_bytes(),
+        names.record_path(app_data).read_bytes(),
+        len(store.history(names.SCOPE)),
+    )
+    assert client.get("/names").status_code == 200
+    # ch1 waits for Pell, but showing that must not withdraw (or write) any file: only a change does
+    after = (
+        view.read_bytes(),
+        names.record_path(app_data).read_bytes(),
+        len(store.history(names.SCOPE)),
+    )
+    assert after == before
+
+
+def test_every_value_from_the_record_and_the_table_is_escaped(client, app_data, store):
+    rec, _ = names.current(store)
+    odd = {"speaker": "O'Dell <b>", "box": "the <i>monk</i>", "forms": ["Del'<s>"], "kind": "name",
+           "known_from": "unset", "decided_by": "maintainer"}  # fmt: skip
+    store.add(names.SCOPE, names.TARGET, "set", {"record": {**rec, "speakers": rec["speakers"] + [odd]},
+              "change": {"action": "test"}})  # fmt: skip
+    write_table(app_data, ROWS + [
+        {"scene": "e01_008_001", "order": 6, "text": "A <u>context</u> line.", "speakerName": "Tamsin"},
+        {"scene": "e01_008_001", "order": 7, "text": "Hello <script>x</script>, O'Dell <b> and <em>after</em>.",
+         "speakerName": "O'Dell <b>"}])  # fmt: skip
+    page = client.get("/names").text
+    for raw in (
+        "Dell <b>",
+        "dell <b>",
+        "<i>monk",
+        "Del'<s>",
+        "<script>x",
+        "<u>context",
+        "<em>after",
+    ):
+        assert raw not in page, raw
+    assert "data-speaker='O&#x27;Dell &lt;b&gt;'" in page and "the &lt;i&gt;monk&lt;/i&gt;" in page
+    assert "&lt;script&gt;x&lt;/script&gt;" in page  # the line, shown as text in its context
+
+
+def test_without_a_table_the_page_is_read_only(app_data, store):
+    page = _client(app_data, store, table=False).get("/names").text
+    assert "read only" in page and "--table" in page and "btn p" not in page
+
+
+def test_the_header_primary_is_disabled_with_its_reason_when_nothing_is_undecided(client, store):
+    _post(client, store, action="decide", speaker="Pell", known_from=None)
+    head = client.get("/names").text.split("<div class=work>")[0]
+    assert "id=next-undecided disabled" in head and "Every speaker is decided" in head
+    assert "every speaker decided" in head  # the status pill
+
+
+def test_accent_buttons_are_the_header_one_and_one_per_closed_row_detail(client):
+    import re
+
+    page = client.get("/names").text
+    work = page.split("<div class=work>")[1]
+    for art in re.findall(r"<article.*?</article>", work, re.DOTALL):
+        assert art.count("btn p") <= 1
+        if "btn p" in art:  # only inside the row's detail, which is hidden until the row is opened
+            assert art.index("<div class=detail hidden") < art.index("btn p")
+    assert "btn p" not in work.split("<aside")[1]  # the rail has none
+
+
+@pytest.fixture
+def ch4(app_data):
+    # an uncaptured chapter where Wren is named six times (invented lines)
+    extra = [{"scene": "e04_012_001", "order": o, "text": f"Wren, wait {o}.", "speakerName": "Pell"}
+             for o in range(30, 36)]  # fmt: skip
+    write_table(app_data, ROWS + [{"scene": "e01_008_001", "order": 5, "text": "Thank you, Pell.",
+                                   "speakerName": "Pell"}] + extra)  # fmt: skip
+    return app_data
+
+
+def test_a_candidate_shows_its_frame_where_and_context_or_says_not_captured(ch4, client):
+    wren = _article(client.get("/names").text, "Wren")
+    # the captured one: a frame at the line's start, Play, the where line and the hit marked
+    assert "<img loading=lazy src='/media/ch1-s002/frame?t=12.000'" in wren
+    assert "class=play data-scene='ch1-s002' data-t='12.000' data-end='14.000'" in wren
+    assert "ch1 · e01_007_001 · line 4 · scene ch1-s002" in wren
+    assert "Ask <mark>Wren</mark> about the lamps." in wren
+    # the uncaptured ones: no frame, approximate, ordered by event id; two lines of context before the hit
+    assert "not captured yet" in wren and "approximate" in wren
+    assert "ch4 · e04_012_001 · line 30 · order by event id" in wren
+    assert "<mark>Wren</mark>, wait 32." in wren and "wait 30." in wren.split("wait 32.")[0]
+    assert "2 more" in wren  # 7 said, 5 shown
+
+
+def test_the_candidates_are_in_game_order_and_a_shared_moment_is_shown_once(ch4, client):
+    pell = _article(client.get("/names").text, "Pell")
+    # Pell's first line is also where the name is said: one candidate, picked
+    assert pell.count("type=radio") == 1 and "Their first line" in pell and " checked" in pell
+    wren = _article(client.get("/names").text, "Wren")
+    first, said = wren.index("data-kind='first'"), wren.index("data-kind='said' data-index='0'")
+    assert said < first  # ch1 e01_007 (said) before ch1 e01_008 (Wren's first line)
+
+
+def test_a_proposed_role_row_offers_confirm_and_keep_a_name(client):
+    ferry = _article(client.get("/names").text, "Ferryman")
+    assert "data-group='role?'" in ferry and "class='pill todo'>role?" in ferry
+    assert "class='btn confirm-role'" in ferry and "class='btn keep-name'" in ferry
+    # as in the mockup, Confirm role is also on the closed row's line, so a list of roles is quick to confirm
+    assert "class='btn confirm-role quick'" in ferry.split("<div class=detail")[0]
+
+
+def test_the_chapter_list_offers_talks_in_and_revealed_in(client, store):
+    _post(
+        client,
+        store,
+        action="decide",
+        speaker="Pell",
+        known_from={"event": "e01_008_001", "order": 5},
+    )
+    page = client.get("/names").text
+    assert "<option value='ch1'>Talks in ch1</option>" in page
+    assert "<option value='reveal:ch1'>Revealed in ch1</option>" in page
+    assert "data-reveal='ch1'" in _article(page, "Pell") and "data-reveal=''" in _article(
+        page, "Wren"
+    )
+
+
+def test_the_protagonist_row_has_fixed_forms_and_shows_the_stand_in(client, store):
+    _add_joker(store)
+    joker = _article(client.get("/names").text, "Joker")
+    assert "the protagonist&#x27;s forms are fixed: &lt;HERO_NAME&gt;" in joker
+    assert "class=forms" in joker and "readonly" in joker.split("class=forms")[1].split(">")[0]
+    assert ">protagonist<" in joker and "<span class=nm>the protagonist" in joker
+
+
+def test_a_decided_row_offers_save_and_move_the_moment(client, store):
+    _post(client, store, action="decide", speaker="Tamsin", known_from=None)
+    tam = _article(client.get("/names").text, "Tamsin")
+    assert "data-group='decided'" in tam and "btn p" not in tam
+    assert "<button type=button class='btn save-edit' disabled>Saved</button>" in tam
+    assert "class='btn known'" in tam and "Move the moment here" in tam
+    assert "never in the game" in tam  # the reveal column
+
+
+def test_the_decision_names_the_chapter_files_it_rewrites(client):
+    pell = _article(client.get("/names").text, "Pell")
+    assert "Rewrites the names.json of: ch1" in pell
+
+
+@pytest.mark.parametrize("body, said", [
+    ({"action": "decide", "speaker": "Pell", "known_from": None}, "Pell: never in the game"),
+    ({"action": "decide", "speaker": "Pell", "known_from": {"event": "e01_008_001", "order": 5}},
+     "Pell: known from ch1 · ch1-s003 · 5"),
+    ({"action": "kind", "speaker": "Ferryman", "kind": "role"}, "Ferryman: role"),
+    ({"action": "shared", "form": "Tam", "on": True}, "Tam: shared on purpose"),
+    ({"action": "edit", "speaker": "Wren", "box": "the stranger", "forms": ["W"]}, "Wren: edit"),
+])  # fmt: skip
+def test_the_last_change_is_summarised_in_one_line_with_undo(client, store, body, said):
+    assert _post(client, store, **body).status_code == 200
+    rail = client.get("/names").text.split("<aside")[1]
+    assert said in rail and "id=names-undo" in rail
+
+
+def test_the_rail_to_do_links_undecided_talk_per_chapter_and_the_chapter_file_waits(client):
+    rail = client.get("/names").text.split("<aside")[1]
+    assert (
+        "href='/names?filter=undecided&amp;chapter=ch1'><span>Undecided, talk in ch1</span>" in rail
+    )
+    assert "<span class='pill todo'>waits for 1</span>" in rail
+    assert "Roles to confirm" in rail and "href='#grp-check'" in rail
+    assert (
+        "<summary>How this page works</summary>" in rail and "<summary>Settings</summary>" in rail
+    )
+    assert "id=per-kind" in rail and "id=hide-uncaptured" in rail
+
+
+def test_the_page_loads_its_scripts_and_the_list_carries_based_on(client, store):
+    page = client.get("/names").text
+    for s in ("bible-plan.js", "names-plan.js", "names.js"):
+        assert f"/static/{s}?v=" in page
+    assert f"id=names-list data-based-on='{_sha(store)}'" in page
+    assert "<dialog id=lightbox" in page and "preload=none" in page
+
+
 def test_the_box_is_trimmed(client, store):
     assert (
         _post(

@@ -370,6 +370,25 @@ def test_listen_scripts_set_text_safely_and_are_served():
             assert sink not in js, (name, sink)
 
 
+def test_names_scripts_set_text_safely_and_are_served():
+    # the route's error sentences echo what was sent (a 404 names the speaker): they reach the page as text only
+    from fleet_review import pages
+
+    for name in ("names-plan.js", "names.js"):
+        assert name in pages.assets(), name
+        js = pages.asset(name).decode("utf-8")
+        for sink in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write"):
+            assert sink not in js, (name, sink)
+
+
+def test_names_page_without_a_record_still_renders_in_the_frame():
+    from fleet_review import pages
+
+    html = pages.names_page({"migrated": False, "has_table": True})
+    assert "class=phead" in html and "not migrated" in html and "names-migrate" in html
+    assert "btn p" not in html
+
+
 def test_every_script_in_static_is_served():
     # bible.js and pass2.js once shipped unlisted: their pages loaded with dead buttons and no error
     from fleet_review import pages
