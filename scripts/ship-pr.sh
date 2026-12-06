@@ -76,6 +76,5 @@ for _ in $(seq 1 24); do
 done
 [ "$state" = MERGED ] || { echo "PR #$pr: not merged (state $state)" >&2; exit 1; }
 
-git switch -q main
-git pull -q --ff-only
-echo "PR #$pr: merged; main at $(git log --oneline -1)"
+echo "PR #$pr: merged"
+bash "$(dirname "$0")/sync-main.sh"
