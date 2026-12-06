@@ -262,9 +262,16 @@ def save(data: Path, store: Store, record: dict, change: dict, *, producer: str,
     before, _ = current(store)
     # the mirror first: if this write fails nothing is logged, so a rerun can still complete
     listen.write_json_atomic(record_path(data), record)
-    return store.add(SCOPE, TARGET, "set", {"record": record, "change": change},
-                     based_on=canonical_sha(before) if before is not None else None,
-                     producer=producer, reason=reason)  # fmt: skip
+    try:
+        return store.add(SCOPE, TARGET, "set", {"record": record, "change": change},
+                         based_on=canonical_sha(before) if before is not None else None,
+                         producer=producer, reason=reason)  # fmt: skip
+    except Exception:
+        if (
+            before is not None
+        ):  # the log did not take the row: put the mirror back as the log has it
+            listen.write_json_atomic(record_path(data), before)
+        raise
 
 
 def migrate_chapter(data: Path, store: Store, chapter: str, table: Path | None) -> str:
@@ -315,3 +322,126 @@ def migrate_chapter(data: Path, store: Store, chapter: str, table: Path | None) 
     return (
         f"migrated {len(rec['speakers'])} speaker(s) from {chapter}; {chapter}/names.json unchanged"
     )
+
+
+MAX_BOX, MAX_FORM, MAX_FORMS, MAX_SPEAKER = 200, 100, 40, 200  # a name box and its forms are short
+
+
+def _forms(v) -> list[str]:
+    if (
+        not isinstance(v, list)
+        or len(v) > MAX_FORMS
+        or not all(isinstance(f, str) and f.strip() and len(f) <= MAX_FORM for f in v)
+    ):
+        raise ValueError(
+            f"forms is a list of up to {MAX_FORMS} non-empty strings of up to {MAX_FORM} characters"
+        )
+    seen, out = set(), []
+    for f in (x.strip() for x in v):
+        if f.casefold() not in seen:
+            seen.add(f.casefold())
+            out.append(f)
+    return out
+
+
+def _pick(p) -> dict | None:
+    if p is None:
+        return None
+    ok = (isinstance(p, dict) and set(p) == {"kind", "index", "event", "order", "approximate"}
+          and p["kind"] in ("said", "first") and isinstance(p["index"], int) and not isinstance(p["index"], bool)
+          and isinstance(p["event"], str) and len(p["event"]) <= MAX_SPEAKER
+          and isinstance(p["order"], int) and not isinstance(p["order"], bool)
+          and isinstance(p["approximate"], bool))  # fmt: skip
+    if not ok:
+        raise ValueError("pick is {kind, index, event, order, approximate}")
+    return p
+
+
+def apply(
+    record: dict, rows: list[dict], body: dict, keys: set[tuple[str, int]]
+) -> tuple[dict, dict]:
+    """One change to the record: (new record, the change to log). ValueError is a bad body, LookupError an
+    unknown speaker. `rows` is the record's speakers plus the table's (namecands.with_table_speakers)."""
+    from .bible import (
+        token_fallback,  # bible imports listen; kept local so `names` imports first cleanly
+    )
+
+    action = body.get("action")
+    if action == "shared":
+        form, on = body.get("form"), body.get("on")
+        if (not isinstance(form, str) or not form.strip() or len(form) > MAX_FORM
+                or not isinstance(on, bool)):  # fmt: skip
+            raise ValueError(
+                f"shared needs a form (up to {MAX_FORM} characters) and on (true or false)"
+            )
+        kept = [f for f in record["shared_forms"] if f.casefold() != form.strip().casefold()]
+        new = {**record, "shared_forms": kept + ([form.strip()] if on else [])}
+        return check_record(new), {"action": "shared", "form": form.strip(), "on": on}
+    if action not in ("decide", "edit", "kind"):
+        raise ValueError("action must be decide, edit, kind, shared or rewrite")
+    speaker = body.get("speaker")
+    if not isinstance(speaker, str) or len(speaker) > MAX_SPEAKER:
+        raise ValueError("speaker is a string")
+    row = next((dict(r) for r in rows if r["speaker"] == speaker), None)
+    if row is None:
+        raise LookupError(f"no speaker {speaker!r} in the record or the script table")
+    if action == "edit" and not ("box" in body and "forms" in body):
+        raise ValueError("edit saves a box and forms")
+    if "box" in body:
+        if not isinstance(body["box"], str) or len(body["box"]) > MAX_BOX:
+            raise ValueError(f"box is a string of up to {MAX_BOX} characters")
+        row["box"] = body["box"]
+    if "forms" in body:
+        forms = _forms(body["forms"])
+        if token_fallback(row) is not None and forms != row["forms"]:
+            raise ValueError("the protagonist's forms are fixed")
+        row["forms"] = forms
+    change: dict = {"action": action, "speaker": speaker}
+    if action == "decide":
+        if "known_from" not in body:
+            raise ValueError("decide needs known_from: {event, order} or null (never in the game)")
+        k = body["known_from"]
+        if k is not None and not (_known_ok(k) and k != UNSET and (k["event"], k["order"]) in keys):
+            raise ValueError(
+                "known_from is null or {event, order} of a line in the script table: not a line"
+            )
+        row.update(known_from=k, decided_by="maintainer")
+        change.update(known_from=k, pick=_pick(body.get("pick")))
+    elif action == "edit":
+        if row["kind"] == "name" and row["known_from"] == UNSET:
+            raise ValueError("an undecided row saves its box and forms with its decision")
+    else:
+        if body.get("kind") not in KINDS:
+            raise ValueError("kind is name or role")
+        row.update(kind=body["kind"], decided_by="maintainer")
+        change["kind"] = body["kind"]
+    out = [row if r["speaker"] == speaker else r for r in record["speakers"]]
+    if speaker not in {r["speaker"] for r in record["speakers"]}:
+        out.append(row)
+    return check_record({**record, "speakers": out}), change
+
+
+def inputs(data: Path, table: Path | None, scenes: list[SceneBorders]):
+    """(chapters, rows_by_chapter, captured, every_row) for the generator; every_row None without the table."""
+    every = game_rows(table)
+    captured = {s.event: s.chapter for s in scenes}
+    chapters = chapter_scenes(data, scenes)
+    by: dict[str, list[dict]] = {}
+    for r in every or []:
+        if (ch := chapter_of_event(r["scene"], captured)) in chapters:
+            by.setdefault(ch, []).append(r)
+    return chapters, by, captured, every
+
+
+def mirror(
+    data: Path, store: Store, table: Path | None, scenes: list[SceneBorders]
+) -> dict[str, View] | None:
+    """Rewrite the record file and every captured chapter's view from the log. None: no record or no table."""
+    record, _ = current(store)
+    if record is None:
+        return None
+    chapters, by, captured, every = inputs(data, table, scenes)
+    if every is None:
+        return None  # no table: who talks where is unknown, so no view is touched
+    listen.write_json_atomic(record_path(data), record)
+    return write_views(data, record, chapters, by, captured)

@@ -17,18 +17,21 @@ from fastapi.responses import (
     Response,
 )
 
-from . import bible, choices, listen, pages, pass2review, pass2rules
+from . import bible, choices, listen, namecands, names, pages, pass2review, pass2rules
 from .chapter import chapter_dirs, chapter_payload, line_detail, load_run
 from .chapter import scene_state as chapter_scene_state
 from .media import Media, snap
 from .security import inside, install_guard
-from .sources import SourceError, load_card_draft, load_scenes, validate_card
+from .sources import SourceError, canonical_sha, load_card_draft, load_scenes, validate_card
 from .state import EPS, build_queue, card_state, scene_views
 from .store import Store
 
 PLACES_LOCK = (
     threading.Lock()
 )  # one writer of bible.places.json at a time (ADR 0080): the click row and its mirror
+NAMES_LOCK = (
+    threading.Lock()
+)  # one names change at a time: read the record, change it, log it, mirror it
 
 
 def chapter_spans(views) -> dict[tuple[str, str], tuple[float, float]]:
@@ -332,12 +335,23 @@ def create_app(
 
     @app.post("/api/correction/{correction_id}/revert")
     def revert(correction_id: int):
+        c0 = store.get(correction_id)
+        if (
+            c0 is not None
+            and c0.target == names.TARGET
+            and c0.kind != "revert"
+            and c0.value.get("change", {}).get("action") == "migrate"
+        ):
+            raise HTTPException(400, "the migration is not undone here")
         try:
             c = store.revert(correction_id)
         except KeyError as e:
             raise HTTPException(404, "no such correction") from e
         except ValueError as e:
             raise HTTPException(400, str(e)) from e
+        if c.supersedes is not None and store.get(c.supersedes).target == names.TARGET:
+            with NAMES_LOCK:  # the record and every chapter's view follow the log
+                names.mirror(data, store, table, load_scenes(data))
         if c.supersedes is not None and (old := store.get(c.supersedes)).target in (
             bible.PLACE,
             bible.TARGET,
@@ -352,6 +366,39 @@ def create_app(
                 ):  # only for the draft it was made on
                     bible.mirror_places(folder, old.scene, old.based_on, store, cur.entities)
         return JSONResponse({"recorded": [c.id]})
+
+    @app.post("/api/names")
+    def save_names(body: dict):
+        with NAMES_LOCK:
+            record, _ = names.current(store)
+            if record is None:
+                raise HTTPException(
+                    409, "no names record yet: run fleet-review names-migrate --chapter ch1"
+                )
+            scenes = load_scenes(data)
+            chapters, by, captured, every = names.inputs(data, table, scenes)
+            if every is None:
+                raise HTTPException(400, pass2rules.NO_SCRIPT)
+            if body.get("based_on") != canonical_sha(record):
+                raise HTTPException(409, "the names changed in another tab: reload")
+            ids = []
+            if body.get("action") != "rewrite":
+                lines = namecands.game_lines(every, chapters, captured)
+                rows = namecands.with_table_speakers(record, lines)
+                try:
+                    record, change = names.apply(
+                        record, rows, body, {(x.event, x.order) for x in lines}
+                    )
+                except LookupError as e:
+                    raise HTTPException(404, str(e)) from e
+                except ValueError as e:
+                    raise HTTPException(400, str(e)) from e
+                # the record file first, then the log row (names.save); a failed log write restores the file
+                ids = [names.save(data, store, record, change, producer="fleet-review").id]
+            # the views last: the log is the truth, and {"action": "rewrite"} completes a failed run
+            views = names.write_views(data, record, chapters, by, captured)
+            return {"recorded": ids, "record_sha": canonical_sha(record),
+                    "views": {ch: v.why for ch, v in views.items()}}  # fmt: skip
 
     def chapter_of(chapter: str):
         """The chapter's scene views, its queue items (borders panel) and its run; 404 if not a loaded chapter."""
