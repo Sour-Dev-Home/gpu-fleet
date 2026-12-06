@@ -1,6 +1,6 @@
 # 0087: Save an undecided name without its decision, and a strict moment finder for marked names
 
-**Status:** Proposed
+**Status:** Accepted (maintainer, 2026-12-06)
 **Date:** 2026-12-06
 
 Amends [ADR 0070](0070-names-page-game-wide-reveals.md) (an undecided row saved its box and forms only with its
