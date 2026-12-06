@@ -976,3 +976,51 @@ Lesson: a URL fetched in byte ranges must name immutable bytes. Changing what a 
 
   **Lesson:** check a dependency's state against the repository (does the file exist, what does its Status line say)
   before dispatching, not against the plan's wording.
+
+## The runner meets the data: ch1 is not ready for pass 2 (2026-12-05, night)
+
+**What was tried:** the first real `fleet-pass2 run`, on one ch1 scene with the pinned 8B on the PC.
+
+**What happened:** the run stopped in 2 s, before loading the model:
+`ch1: skipped: bible not confirmed`. Pass 2 needs the maintainer's confirmed story bible, and ch1's review was paused
+earlier that day so it could be re-run with the new inputs.
+
+**The bible re-run:** done on current main, in the run folder (`--replace` keeps the old draft by hash), with the EVT
+actors and cameras and the lore glossary. Results:
+
+- **Time:** 51 s for 9 speakers. Prompts ran from 2,087 to 5,436 tokens, well under `num_ctx` 16,384.
+- **Score against the ch1 gold:**
+
+| Draft | Precision | Recall | F1 | Speakers exact |
+|---|---|---|---|---|
+| Afternoon run, rescored | 1.000 | 0.607 | 0.755 | 6/9 |
+| Night re-run | 1.000 | 0.607 | 0.755 | 6/9 |
+
+**Why the outputs are identical:** temperature 0, seed 0 and the same digest give the same answer. Tonight's fixes
+changed the place-me flow, not shot picking.
+
+**Why it now says 0.755, not the 0.816 the final review quoted:** the M6 fix stopped a place-me card's candidate
+shots from counting as picks. The same draft now scores lower, and the lower score is the honest one.
+
+**Where recall is lost:**
+- 8 of the 11 missed shots are the companion's (4 of 12 found).
+- 3 are the two place-me cards, which score zero until the maintainer clicks them.
+
+**Lesson:** precision 1.000 with recall 0.6 means the model is cautious, not wrong. The cheap fix is human placing
+(two clicks), not a bigger model.
+
+**Other failures the same night:**
+- **A failure hidden by `| tail -6`:** `check.sh` exited 1, but the tail showed only passing test lines. The real
+  cause was one ruff rule (PLW1510, `subprocess.run` without `check=`) in a new test, at the top of the output.
+
+  **Lesson:** save the full output to a file and read its exit status and failure lines, as the user rules say.
+- **ship-pr reported failure after five successful merges** (#152, #153, #155, #156, #157). Its last step,
+  `git switch main`, fails with exit 128 when the main folder has main checked out.
+
+  **Fix (#160):** `scripts/sync-main.sh` fetches only, says where main is, and is tested in throwaway repos. Its
+  first real use, #160 itself, worked.
+- **A placeholder IP read as real:** a firewall example used `192.168.1.10` for "the PC". It was pasted as the
+  laptop's address and timed out after 21 s.
+
+  **Lesson:** write placeholders as `<pc-ip>`, never as plausible values. The maintainer then chose to run on the PC
+  instead.
