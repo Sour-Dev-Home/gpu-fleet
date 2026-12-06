@@ -4,6 +4,22 @@ from fleet_review.sources import load_scenes
 from fleet_review.state import QueueItem, scene_views
 
 
+@pytest.mark.parametrize("first", ["listen", "pages", "bible", "cli"])
+def test_every_module_imports_first_in_a_fresh_interpreter(first):
+    # an import cycle (pages -> bible -> listen -> ... -> pages) only shows when that module is imported first, as
+    # `fleet-review demo` does; the test session's own import order hid one (listen-check found it)
+    import subprocess
+    import sys
+
+    r = subprocess.run(
+        [sys.executable, "-c", f"import fleet_review.{first}"],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert r.returncode == 0, r.stderr[-400:]
+
+
 def test_queue_page_lists_items_with_reasons():
     html = queue_page([QueueItem("ch1-s003", "borders", 4, "low confidence: <odd>")], {})
     assert "href='/scene/ch1-s003#borders'" in html and "low confidence: &lt;odd&gt;" in html

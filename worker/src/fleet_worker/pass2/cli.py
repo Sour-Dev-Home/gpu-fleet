@@ -11,12 +11,14 @@ Frames and derived text go only to the --ollama-url given (a loopback or private
 
 import argparse
 import csv
+import ipaddress
 import json
 import os
 import random
 import secrets
 import sys
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -30,6 +32,30 @@ REFERENCE_REFUSED = (
     "fleet-pass2: --reference is refused: the bible reads game data only, never an external plot reference "
     "(ADR 0067, 'Game data only', maintainer 2026-12-04)"
 )
+
+
+_PRIVATE_V4 = tuple(
+    ipaddress.ip_network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")
+)  # RFC 1918
+REMOTE_MODEL_REFUSED = (
+    "--ollama-url {host}: not a loopback or private-network host. Frames and derived text would leave the "
+    "maintainer's machines; add --allow-remote-model only for a backend that is the maintainer's own"
+)
+
+
+def local_model_host(url: str) -> bool:
+    """True for a host on the maintainer's machines or LAN (final review M12): localhost, a .local name, a loopback
+    or link-local address, or an RFC 1918 one. Any other name could resolve anywhere, so it is not."""
+    host = (urlsplit(url).hostname or "").rstrip(".").lower()
+    if host == "localhost" or host.endswith(".local"):
+        return True
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    if ip.is_loopback or ip.is_link_local:
+        return True
+    return isinstance(ip, ipaddress.IPv4Address) and any(ip in n for n in _PRIVATE_V4)
 
 
 def _client(url: str, limit: float = 900.0) -> httpx.Client:
@@ -199,6 +225,20 @@ def _spike_tally(a) -> int:
     return 0
 
 
+def _model_url_args(p: argparse.ArgumentParser) -> None:
+    p.add_argument(
+        "--ollama-url",
+        default="http://127.0.0.1:11434",
+        help="the model server; a loopback or private-network host (localhost, *.local, RFC 1918, link-local) "
+        "unless --allow-remote-model",
+    )
+    p.add_argument(
+        "--allow-remote-model",
+        action="store_true",
+        help="allow any --ollama-url host: frames and derived text then leave the maintainer's machines",
+    )
+
+
 def _parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="fleet-pass2")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -209,7 +249,7 @@ def _parser() -> argparse.ArgumentParser:
     r.add_argument("--bundles", required=True)
     r.add_argument("--out", required=True)
     r.add_argument("--model", required=True)
-    r.add_argument("--ollama-url", default="http://127.0.0.1:11434")
+    _model_url_args(r)
     r.add_argument(
         "--limit",
         type=float,
@@ -245,7 +285,7 @@ def _parser() -> argparse.ArgumentParser:
     b.add_argument("--chapter", required=True)
     b.add_argument("--table", required=True, type=Path)
     b.add_argument("--model", required=True)
-    b.add_argument("--ollama-url", default="http://127.0.0.1:11434")
+    _model_url_args(b)
     b.add_argument(
         "--lore",
         type=Path,
@@ -318,6 +358,9 @@ def _bible_score(a) -> int:
 def main(argv: list[str] | None = None) -> int:
     p = _parser()
     a = p.parse_args(argv)
+    url = getattr(a, "ollama_url", None)
+    if url is not None and not a.allow_remote_model and not local_model_host(url):
+        p.error(REMOTE_MODEL_REFUSED.format(host=urlsplit(url).hostname or url))
     if a.cmd == "bible" and a.placed and (not a.frames or a.pick):
         p.error(
             "--placed describes from frames with the bible-sf6 path; it cannot go with --no-frames or --pick"

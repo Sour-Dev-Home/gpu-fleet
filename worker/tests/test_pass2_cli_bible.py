@@ -136,6 +136,50 @@ def test_replace_does_not_overwrite_an_already_kept_copy(tmp_path, seen):
     assert (folder / "bible.draft.json").is_file()
 
 
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://127.0.0.1:11434",
+        "http://localhost:11434",
+        "http://[::1]:11434",
+        "http://10.0.0.5:11434",
+        "http://172.16.4.2:11434",
+        "http://192.168.1.20:11434",
+        "http://169.254.3.4:11434",
+        "http://gpu-box.local:11434",
+    ],
+)
+def test_a_loopback_or_private_model_url_is_allowed(tmp_path, seen, url):
+    # final review M12: frames and derived text stay on the maintainer's machines by default
+    assert cli.main(_args(tmp_path, "--ollama-url", url)) == 0
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://8.8.8.8:11434",
+        "https://ollama.example.com",
+        "http://172.32.0.1:11434",
+        "http://gpu-box:11434",
+    ],
+)
+@pytest.mark.parametrize("cmd", ["bible", "spike-run"])
+def test_any_other_model_host_needs_allow_remote_model(tmp_path, seen, capsys, url, cmd):
+    args = (
+        _args(tmp_path, "--ollama-url", url)
+        if cmd == "bible"
+        else ["spike", "run", "--bundles", str(tmp_path), "--out", str(tmp_path / "o"), "--model", "m:1",
+              "--ollama-url", url]
+    )  # fmt: skip
+    with pytest.raises(SystemExit) as e:
+        cli.main(args)
+    assert e.value.code == 2 and seen == []
+    err = capsys.readouterr().err
+    assert "--allow-remote-model" in err and "leave the maintainer's machines" in err
+    if cmd == "bible":
+        assert cli.main([*args, "--allow-remote-model"]) == 0
+
+
 def test_a_corrupt_evt_stops_the_run_with_a_message(tmp_path, seen, capsys):
     folder = tmp_path / "extracted"
     folder.mkdir()

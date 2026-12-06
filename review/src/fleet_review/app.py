@@ -366,6 +366,7 @@ def create_app(
             has_names=names is not None, has_lines=run.lines is not None, labels=labels,
             shown={sp["speaker"]: bible.display_name(sp) for sp in names or []},
             cands=cands, places=places, placed=placed, stale_placed=stale_placed, moved=moved,
+            shotless=bible.warnings(st.entities),
         )  # fmt: skip
 
     def _save_bible(chapter: str, body: dict):

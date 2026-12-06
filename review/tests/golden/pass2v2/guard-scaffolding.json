@@ -21,6 +21,8 @@
     {"name": "hero token with a space", "text": "<HERO_NAME > waits.", "marks": [], "codes": ["bracket"]},
     {"name": "hero token short", "text": "<HERO> waits.", "marks": [], "codes": ["bracket"]},
     {"name": "hero token in braces", "text": "{HERO_NAME} waits.", "marks": [], "codes": ["bracket"]},
-    {"name": "hero token beside another bracket", "text": "<HERO_NAME> sees <b>x</b>.", "marks": [], "codes": ["bracket"]}
+    {"name": "hero token beside another bracket", "text": "<HERO_NAME> sees <b>x</b>.", "marks": [], "codes": ["bracket"]},
+    {"name": "non-ASCII letters join a word (Unicode word boundary)", "text": "Ténull here, déTODO there.", "marks": [], "codes": []},
+    {"name": "non-ASCII text around a placeholder", "text": "Après TODO, rien.", "marks": [], "codes": ["placeholder"]}
   ]
 }

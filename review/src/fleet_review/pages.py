@@ -7,7 +7,7 @@ from functools import cache
 from html import escape as esc
 from importlib import resources
 
-from . import bible, pass2rules
+from . import pass2rules
 from .media import snap
 from .state import CardState, QueueItem, SceneView
 from .store import Correction
@@ -584,6 +584,7 @@ def bible_page(
     placed: dict[str, dict] | None = None,
     stale_placed: bool = False,
     moved: list[str] | None = None,
+    shotless: list[str] | None = None,
 ) -> str:
     """Task 13g: an entity card answers "are these the same person?" (a frame for every shot the model placed it in,
     by scene); the speakers section answers "who is this?" (frames at the start of each speaker's lines, where an
@@ -690,7 +691,6 @@ def bible_page(
             "<div class='note stale' role=alert><p>bible.placed.json is for another draft and is ignored: "
             "place again and re-run <code>fleet-pass2 bible --placed</code>.</p></div>"
         )
-    shotless = bible.warnings(st.entities)
     if shotless:  # final review M5: allowed, but pass 2 will never see these
         skipped += (
             "<div class=note role=status><p>"

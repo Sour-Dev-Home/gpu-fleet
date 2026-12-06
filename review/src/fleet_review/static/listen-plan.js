@@ -176,12 +176,34 @@
   // the scaffolding codes found in a string meant to be spoken (spec rule 6.6); a placeholder mark the boxes
   // themselves show (marks, e.g. "???") is allowed
   // The exact allowed tokens of scaffolding.json (e.g. the hero's name placeholder) are stripped before the patterns apply.
+  // A scaffolding.json pattern (Python syntax) as a Unicode RegExp source: Python's \w, \b and \d are Unicode, JS's
+  // are ASCII even with the u flag, so they become property classes and lookarounds (final review M2: "Ténull" is
+  // one word to Python, so no placeholder; ASCII \b found "null" in it).
+  const WORD = "\\p{L}\\p{N}_";
+  function unicodeSource(pattern) {
+    let out = "", inClass = false;
+    for (let i = 0; i < pattern.length; i++) {
+      const ch = pattern[i];
+      if (ch === "\\" && i + 1 < pattern.length) {
+        const nx = pattern[++i];
+        if (nx === "w") out += inClass ? WORD : `[${WORD}]`;
+        else if (nx === "d") out += "\\p{Nd}";
+        else if (nx === "b" && !inClass) out += `(?:(?<=[${WORD}])(?![${WORD}])|(?<![${WORD}])(?=[${WORD}]))`;
+        else out += "\\" + nx;
+        continue;
+      }
+      if (ch === "[" && !inClass) inClass = true;
+      else if (ch === "]" && inClass) inClass = false;
+      out += ch;
+    }
+    return out;
+  }
   function guard(text, patterns, marks, allowed = []) {
     const hits = new Set();
     let s = String(text);
     for (const tok of allowed) s = s.split(tok).join(" ");
     for (const p of patterns) {
-      const rx = new RegExp(p.pattern, p.flags && p.flags.includes("i") ? "gi" : "g");
+      const rx = new RegExp(unicodeSource(p.pattern), p.flags && p.flags.includes("i") ? "giu" : "gu");
       for (const m of s.matchAll(rx)) if (!(p.code === "placeholder" && marks.includes(m[0]))) hits.add(p.code);
     }
     return [...hits].sort();
