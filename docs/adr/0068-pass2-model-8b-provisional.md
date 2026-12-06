@@ -1,6 +1,7 @@
 # 0068. Pass 2 v2 runs on the 8B model, provisionally, until the spike is run
 
-**Status:** Proposed (the maintainer chose "build on 8B provisionally", 2026-12-05; the spike result decides Accepted)
+**Status:** Accepted (the maintainer chose "build on 8B provisionally" and "approve adr 0068", 2026-12-05). A later ADR
+records the spike's result and supersedes this one.
 **Date:** 2026-12-05
 **Builds on:** [0067](0067-pass2-v2-typed-entries-dialogue-importance-bible.md) (pass 2 v2). Plan:
 `docs/superpowers/plans/2026-12-04-pass2-v2.md`, Task 1 (the spike) and Task 8 (the runner).
