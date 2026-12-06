@@ -4,7 +4,9 @@ library only, like the rest of fleet-enqueue's HTTP path. Requests go through en
 followed; tests replace it). The admin token goes only to the broker, never to storage. Messages never hold a token
 or a URL: a signed URL is a credential for its lifetime."""
 
+import http.client
 import json
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -19,6 +21,8 @@ UPLOAD_CHUNK = (
 )
 MAX_ANSWER_BYTES = 1_000_000  # 100 signed URLs are about 150 KB
 PUT_TIMEOUT = 600  # seconds for one clip of up to 200 MB
+RESIGN_AFTER = 240  # seconds: a URL lives 300 (s3.PUT_SECONDS) and S3 checks it when a PUT starts; older: ask again
+_clock = time.monotonic  # tests replace it
 
 
 class TransferError(Exception):
@@ -88,8 +92,16 @@ def put_file(url: str, headers: dict, path: Path) -> int:
         raise UploadFailed("the broker sent an upload URL that is not https")
     size = path.stat().st_size
     with path.open("rb") as handle:
+        # Content-Type is not signed, so any value passes; urllib would send form-urlencoded.
         req = urllib.request.Request(
-            url, data=handle, method="PUT", headers={**headers, "Content-Length": str(size)}
+            url,
+            data=handle,
+            method="PUT",
+            headers={
+                "Content-Type": "application/octet-stream",
+                **headers,
+                "Content-Length": str(size),
+            },
         )
         try:
             with _http._open(req, timeout=PUT_TIMEOUT) as r:
@@ -98,6 +110,10 @@ def put_file(url: str, headers: dict, path: Path) -> int:
             return e.code
         except (urllib.error.URLError, ConnectionError, TimeoutError) as e:
             raise UploadFailed(f"PUT: storage did not answer ({type(e).__name__})") from None
+        except ValueError:  # InvalidURL and bad headers quote the signed URL
+            raise UploadFailed("PUT: the signed URL or its headers were malformed") from None
+        except http.client.HTTPException:
+            raise UploadFailed("PUT: storage sent an answer that is not HTTP") from None
 
 
 def upload_via_broker(
@@ -111,27 +127,41 @@ def upload_via_broker(
     uploaded = already = 0
     size = UPLOAD_CHUNK
     for start in range(0, len(files), size):
-        part = files[start : start + size]
-        asked = {
-            "data_class": data_class,
-            "items": [{"sha256": f.sha256, "size": f.path.stat().st_size} for f in part],
-        }
-        answer = request_json(base_url, token, "/inputs/upload-urls", asked, allow_http)
-        items = answer.get("items") if isinstance(answer, dict) else None
-        if not isinstance(items, list) or [
-            i.get("sha256") if isinstance(i, dict) else None for i in items
-        ] != [f.sha256 for f in part]:
-            raise UploadFailed("the broker's upload URLs do not match the files asked for")
-        for f, item in zip(part, items, strict=True):
-            if item.get("present") is True:
-                already += 1
-                continue
-            status = put_file(str(item.get("url", "")), dict(item.get("headers") or {}), f.path)
-            if status == 412:
-                already += 1
-            elif 200 <= status < 300:
-                uploaded += 1
+        remaining = files[start : start + size]
+        while remaining:
+            # Ask for the URLs of what is left only: a file already uploaded is never asked for again, so a
+            # footage re-sign cannot delete it. A stale footage input not yet uploaded is deleted and signed
+            # anew by the broker; a fresh one comes back present.
+            signed_at = _clock()
+            asked = {
+                "data_class": data_class,
+                "items": [{"sha256": f.sha256, "size": f.path.stat().st_size} for f in remaining],
+            }
+            answer = request_json(base_url, token, "/inputs/upload-urls", asked, allow_http)
+            items = answer.get("items") if isinstance(answer, dict) else None
+            if not isinstance(items, list) or [
+                i.get("sha256") if isinstance(i, dict) else None for i in items
+            ] != [f.sha256 for f in remaining]:
+                raise UploadFailed("the broker's upload URLs do not match the files asked for")
+            for n, (f, item) in enumerate(zip(remaining, items, strict=True)):
+                if item.get("present") is True:
+                    already += 1
+                    continue
+                if (
+                    n > 0 and _clock() - signed_at > RESIGN_AFTER
+                ):  # n == 0: never loop on a slow ask
+                    remaining = remaining[
+                        n:
+                    ]  # this one and the rest: their URLs are about to expire
+                    break
+                status = put_file(str(item.get("url", "")), dict(item.get("headers") or {}), f.path)
+                if status == 412:
+                    already += 1
+                elif 200 <= status < 300:
+                    uploaded += 1
+                else:
+                    hint = " (the file's bytes do not match its sha256)" if status == 400 else ""
+                    raise UploadFailed(f"PUT file {f.position}: HTTP {status}{hint}")
             else:
-                hint = " (the file's bytes do not match its sha256)" if status == 400 else ""
-                raise UploadFailed(f"PUT file {f.position}: HTTP {status}{hint}")
+                remaining = []
     return uploaded, already

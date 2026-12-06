@@ -619,6 +619,12 @@ def main(argv: list[str] | None = None, env: dict[str, str] | None = None) -> in
     if args.via_broker and not args.manifest:
         print("fleet-enqueue: --via-broker goes with --manifest", file=sys.stderr)
         return 2
+    if args.via_broker and args.data_class == "derived":
+        print(
+            "fleet-enqueue: --via-broker takes open or footage (derived stays on the maintainer's backends)",
+            file=sys.stderr,
+        )
+        return 2
     if args.via_broker and args.upload_inputs:
         print(
             "fleet-enqueue: --via-broker and --upload-inputs are two ways to upload: pick one",

@@ -28,8 +28,11 @@ class Resp:
         return False
 
 
-def http_error(url: str, code: int) -> urllib.error.HTTPError:
-    return urllib.error.HTTPError(url, code, "invented", Message(), io.BytesIO(b""))
+def http_error(url: str, code: int, body: bytes = b"") -> urllib.error.HTTPError:
+    return urllib.error.HTTPError(url, code, "invented", Message(), io.BytesIO(body))
+
+
+PUT_VALID_SECONDS = 300  # a signed URL must be used to start a PUT within this (s3.PUT_SECONDS)
 
 
 class FakeBroker:
@@ -54,6 +57,15 @@ class FakeBroker:
         # key is in `stale`, which the broker deletes before signing.
         self.head_footage = False
         self.stale: set[str] = set()
+        # A virtual clock: each PUT takes `put_seconds`, and a URL signed more than PUT_VALID_SECONDS before its
+        # PUT starts answers 403, like S3. Tests patch transfer._clock with self.clock.
+        self.now = 0.0
+        self.put_seconds = 0.0
+        self.signed_at: dict[str, float] = {}
+        self.broker_body = b""  # the JSON body of a broker_status answer
+
+    def clock(self) -> float:
+        return self.now
 
     def finish(self, job_id: str, raw: bytes) -> None:
         """The job is done and its result is stored where a worker would have put it."""
@@ -69,7 +81,7 @@ class FakeBroker:
             if self.fail_first:
                 raise http_error(url, self.fail_first.pop(0))
             if self.broker_status is not None:
-                raise http_error(url, self.broker_status)
+                raise http_error(url, self.broker_status, self.broker_body)
             return self._broker(parts.path, json.loads(req.data or b"{}"))
         if parts.netloc == "s3.test":
             return self._s3(req.get_method(), parts.path.lstrip("/"), req, url)
@@ -82,6 +94,7 @@ class FakeBroker:
                 return {"sha256": sha256, "present": True}
             del self.objects[key]
             self.log.append(("delete", key))
+        self.signed_at[key] = self.now
         return {
             "sha256": sha256,
             "url": f"https://s3.test/{key}",
@@ -93,6 +106,10 @@ class FakeBroker:
 
     def _broker(self, path: str, body: dict) -> Resp:
         if path == "/inputs/upload-urls":
+            if body["data_class"] not in ("open", "footage"):
+                raise http_error(
+                    BROKER + path, 400, json.dumps({"code": "bad_data_class"}).encode()
+                )
             self.log.append(("urls", len(body["items"])))
             items = [self._upload_item(body["data_class"], i["sha256"]) for i in body["items"]]
             return Resp(200, json.dumps({"items": items}).encode())
@@ -133,6 +150,10 @@ class FakeBroker:
         if method == "PUT":
             data = req.data.read()
             self.log.append(("put", key))
+            started = self.now
+            self.now += self.put_seconds
+            if started - self.signed_at.get(key, started) > PUT_VALID_SECONDS:
+                raise http_error(url, 403)  # the signature has expired
             if key in self.put_status:
                 raise http_error(url, self.put_status[key])
             if key in self.objects:
