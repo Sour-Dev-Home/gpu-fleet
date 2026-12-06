@@ -1087,7 +1087,7 @@ chapter-view dots and the "pass 1 not run" queue reason. Movies run like scenes 
 - **A scene id outside the ADR 0039 rule made pages return 500.** The first check was `ch\d-s\d`, but the demo uses
   `d1-s006`; later a non-conforming id reached the snapshot. **Lesson:** validate with the rule the rest of the system
   uses (`[a-z0-9][a-z0-9-]{0,62}` plus Windows device names), and test an id the demo data really has.
-- **An Undo-style race.** A requeue and a run's own updates both changed run state, and the first lock test passed even without the lock
+- **A requeue race.** A requeue and a run's own updates both changed run state, and the first lock test passed even without the lock
   (review found it vacuous); a later fix made requeue mutate state under the run lock.
   **Lesson:** mutate the lock out and watch the test fail; a test that passes without the lock tests nothing.
 - **The shutdown token leak.** The review found that closing fleet-review left `fleet-results wait` polling for hours

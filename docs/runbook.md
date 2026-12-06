@@ -878,8 +878,15 @@ login, the vault password or a bucket name. Scenes and movies both run (maintain
 
 **First live run: one `open` clip, before any footage.** The urllib PUT and GET have never run against real S3 (the
 tests use a fake broker). Prove them on one non-copyrighted clip first (data class `open`, a clip you may share), by
-hand: `fleet-enqueue --manifest <manifest> --via-broker --data-class open ...`, then `fleet-results wait` and `fleet-results fetch
---via-broker`. Only when that works, run a footage scene from the panel.
+hand, through the vault (`./scripts/with-secrets.ps1 -Names FLEET_ADMIN_TOKEN,FLEET_BROKER_URL -- <command>`):
+
+```powershell
+uv run --project broker fleet-enqueue --manifest <open folder>\<scene>\manifest.tsv --model qwen3-vl:8b-instruct --prompt-version pass1-v2 --data-class open --batch <scene>-pass1-open --via-broker
+uv run --project broker fleet-results wait --data <open folder> --chapter <chapter> --scene <scene>
+uv run --project broker fleet-results fetch --via-broker --data <open folder> --chapter <chapter> --scene <scene>
+```
+
+Only when that works, run a footage scene from the panel.
 
 **Steps:**
 1. Start a footage worker (the laptop, or `colab2`; the PC worker stays off unless you choose it, ADR 0063).
@@ -912,10 +919,8 @@ hand: `fleet-enqueue --manifest <manifest> --via-broker --data-class open ...`, 
   expired clip is uploaded anew.
 - `fleet-results wait --max-minutes 0` checks once and does not wait (default 720 minutes). The panel does not pass
   `--max-minutes`, so Running waits as long as it takes.
-- By hand, the same steps: `fleet-enqueue --manifest ... --via-broker`, `fleet-results wait --data ... --chapter ch1
-  --scene ch1-s007`, `fleet-results fetch --via-broker --data ... --chapter ch1 --scene ch1-s007`, each with
-  `FLEET_ADMIN_TOKEN` and `FLEET_BROKER_URL` from the vault (`./scripts/with-secrets.ps1 -Names
-  FLEET_ADMIN_TOKEN,FLEET_BROKER_URL -- uv run --project broker ...`).
+- By hand, the same steps as the first live run above, with `--data-class footage`, `--data <footage folder>` and
+  the scene's own manifest, each through `./scripts/with-secrets.ps1 -Names FLEET_ADMIN_TOKEN,FLEET_BROKER_URL --`.
 - **Shutdown:** stopping fleet-review (Ctrl+C or closing it) kills every running step's process tree, so no
   `fleet-results wait` is left polling with the admin token in its environment, and no step starts once shutdown
   begins. Press Run again after the restart.
