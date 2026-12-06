@@ -663,6 +663,42 @@ def _speaker_card(c: dict) -> str:
     return f"<article class=speaker-card data-speaker='{esc(c['speaker'])}'><h3>{esc(c['shown'])}</h3><div class=frames>{figs}</div></article>"  # fmt: skip
 
 
+def bible_todo(
+    st, shotless: list[str], moved: list[str], shown: dict[str, str] | None = None
+) -> list[tuple[str, str, str]]:
+    """What is left on the bible page (ADR 0083): each item is (href, text, mark). shotless and moved are entity
+    ids. Order: cards that need placing, cards placed again (the description is stale), cards with no shots.
+    Unsaved cards are added by bible.js. shown maps a speaker to the name its card shows."""
+    shown = shown or {}
+    name = {
+        e["id"]: (shown.get(e["speaker"], e["speaker"]) if e.get("speaker") else e.get("label"))
+        or e["id"]
+        for e in st.entities
+    }
+    items = [
+        (
+            f"#card-{e['id']}",
+            f"{name[e['id']]}: needs placing, click the speaker in a frame",
+            "place",
+        )
+        for e in st.entities
+        if e.get("needs_place")
+    ]
+    items += [
+        (
+            f"#card-{i}",
+            f"{name.get(i, i)} was placed again: run fleet-pass2 bible --placed",
+            "re-run",
+        )
+        for i in moved
+    ]
+    items += [
+        (f"#card-{i}", f"{name.get(i, i)} has no shots: pass 2 will never see it", "shots")
+        for i in shotless
+    ]
+    return items
+
+
 def bible_page(
     chapter: str,
     st,
@@ -730,23 +766,35 @@ def bible_page(
             f"<div class=frames>{''.join(_thumb(g['scene'], f, '{} shot {}'.format(g['scene'], f['shot']), 'shot') for f in g['frames'])}</div></section>"
             for g in groups
         )  # fmt: skip
+        waiting = bool(e.get("needs_place"))
+        ask = (
+            "<p class=ask><b>Click the speaker</b> in one of these frames. Then run "
+            "<code>fleet-pass2 bible --placed</code> and reload: the description fills in here.</p>"
+            if waiting
+            else ""
+        )
+        hint = "click the speaker in a frame" if waiting else "add the shots that show this person"
+        state = pill("todo", "needs placing") if waiting else pill("ok", "saved")
         cards_out.append(
             # the card is titled by who it is once linked; the label stays what descriptions say before the name
-            f"<article class=entity data-id='{esc(e['id'])}'><header><h3 data-label='{esc(e['label'])}'>"
+            f"<article class='entity card-rule{' needs' if waiting else ''}' id='card-{esc(e['id'])}' "
+            f"data-id='{esc(e['id'])}'><header><h3 data-label='{esc(e['label'])}'>"
             f"{esc(shown.get(e['speaker'], e['speaker']) if e['speaker'] else e['label'])}</h3>"
             f"<span class=badge>{esc(e['kind'])}</span> <code>{esc(e['id'])}</code> "
-            f"<span class=dim>{shots} shot(s) in {len(groups)} scene(s)</span></header>"
+            f"<span class=state>{state}</span> "
+            f"<span class=dim>{shots} shot(s) in {len(groups)} scene(s)</span>"
+            "<span class=card-actions><button type=button class=split>Split ticked scenes</button> "
+            "<button type=button class=merge aria-expanded=false>Merge into&hellip;</button> "
+            "<button type=button class=save>Save</button></span>"
+            f"<div class=merge-choices hidden></div></header>{ask}"
+            f"<p class=sect>Frames <span>{hint}</span></p>"
+            "<div class=cands></div><div class=place-offer></div><div class=compare><div class=strip>"
+            f"{strip}</div><aside class=speaker-frames aria-live=polite></aside></div>"
             "<div class=fields>"
             f"<label>Label<input class=label maxlength=40 value='{esc(e['label'])}'></label>"
             f"<label>Full<textarea class=full maxlength=200 rows=2>{esc(e['full'])}</textarea></label>"
             f"<label>Who is this (name in the script)<select class=speaker><option value=''>(none)</option>{opts}</select>"
-            "<span class='dim speaker-note'></span></label>"
-            "</div><div class=cands></div><div class=place-offer></div><div class=compare><div class=strip>"
-            f"{strip}</div><aside class=speaker-frames aria-live=polite></aside></div>"
-            "<footer><button type=button class=save>Save</button> "
-            "<button type=button class=split>Split ticked scenes</button> "
-            "<button type=button class=merge aria-expanded=false>Merge into&hellip;</button>"
-            "<div class=merge-choices hidden></div></footer></article>"
+            "<span class='dim speaker-note'></span></label></div></article>"
         )
     if cards is None:
         spk = (
@@ -781,29 +829,15 @@ def bible_page(
             "<label><input type=checkbox id=ack-skipped> I know these scenes are missing from the "
             "bible; confirm anyway</label></div>"
         )
-    if any(e.get("needs_place") for e in st.entities):
-        skipped += (
-            "<div class=note role=status><p>Some speakers could not be located by code. On each of their cards, "
-            "<b>click the speaker</b> in one of the frames; then run <code>fleet-pass2 bible --placed</code> and "
-            "reload: the card offers the description it wrote.</p></div>"
-        )
     if stale_placed:
         skipped += (
             "<div class='note stale' role=alert><p>bible.placed.json is for another draft and is ignored: "
             "place again and re-run <code>fleet-pass2 bible --placed</code>.</p></div>"
         )
-    if shotless:  # final review M5: allowed, but pass 2 will never see these
-        skipped += (
-            "<div class=note role=status><p>"
-            + "; ".join(esc(w) for w in shotless)
-            + ". Add a shot, or merge the card into the one it belongs to.</p></div>"
-        )
-    if moved:  # final review I2: the description was made for an earlier (or undone) click, so it is not offered
-        skipped += (
-            f"<div class='note stale' role=alert><p>{esc(', '.join(moved))}: "
-            "placed again: run fleet-pass2 bible --placed (the description it wrote was for the earlier click, so "
-            "it is not offered).</p></div>"
-        )
+    # needs placing, placed again (final review I2) and no shots (final review M5) are To do items, not paragraphs
+    todo = bible_todo(
+        st, pass2rules.shotless_ids(st.entities) if shotless else [], moved or [], shown
+    )
     last = (
         " Pass 2 still uses the bible you last confirmed until you confirm again."
         if st.pending
@@ -834,26 +868,46 @@ def bible_page(
             "<i>Who is this</i> shows that character's frames beside the strip."
         )
     body = (
-        f"<p>Status: <b>{status}</b>. {intro}{last}</p>{skipped}"
+        f"{skipped}"
         f"<div class=bible data-chapter='{esc(chapter)}' data-method='{esc(st.draft.get('method') or '')}' data-entities='{esc(json.dumps(meta))}' "
         f"data-speakers='{esc(json.dumps(cards))}' data-labels='{esc(json.dumps(labels or {}))}'>"
-        f"<h2>{'Speakers' if speaker_first else 'Entities'}</h2><p class=dim>{how}</p>"
+        f"<h2>{'Speakers' if speaker_first else 'Entities'}</h2>"
         f"{''.join(cards_out)}"
         "<h2 id=speakers>Characters in the script</h2><p class=dim>Each card is one name from the script, with "
         "frames at the start of that character's lines: an in-engine scene shows the dialogue box with the name "
         f"there, so you can match a face to a name.</p><div class=speaker-cards>{spk}</div></div>"
-        "<p><button id=confirm class=primary>Confirm the bible</button></p>"
         "<dialog id=lightbox aria-label='Enlarged frame'><img alt=''>"
         "<video controls preload=none hidden></video><p class=dim></p>"
         "<p><button type=button class=play>Play with sound</button> "
         "<button type=button class=close>Close</button></p></dialog>"
     )  # fmt: skip
+    if cards is None:
+        why = "No script table was given (--table): Confirm needs it to run the checks."
+    elif todo:
+        why = f"Finish the {len(todo)} item(s) in To do first. Confirm locks the bible for pass 2."
+    else:
+        why = "Confirm locks the bible for pass 2."
+    blocked = " disabled" if cards is None or todo else ""
+    rail = (
+        rail_section("To do", todo_list(todo))
+        + rail_section(
+            "How this page works", fold("Read this first", f"<p>{intro}{last}</p><p>{how}</p>")
+        )
+        + rail_section(
+            "Shortcuts",
+            f"<p>Click a frame to see it large. {kbd('Ctrl+S')} saves the card you are in "
+            f"({kbd('Cmd+S')} on a Mac).</p>",
+        )
+    )
     body = frame(
         kicker=f"Chapter {chapter}",
         title="Story bible",
         status=("ok", "confirmed") if st.confirmed else ("todo", status),
-        summary="",
+        summary=f"{len(st.entities)} card(s)",
+        primary=f"<button id=confirm class='btn p'{blocked}>Confirm bible</button>",
+        primary_why=why,
         work=body,
+        rail=rail,
     )
     return _page(
         f"{chapter} bible", body, crumb=esc(chapter), scripts=("bible-plan.js", "bible.js")

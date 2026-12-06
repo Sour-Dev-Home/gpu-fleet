@@ -39,6 +39,7 @@
     const fresh = cardOf(doc, id), old = cardOf(document, id);
     if (!fresh || !old) { location.reload(); return; } // the card is gone (merged): show the whole page
     entities.splice(0, entities.length, ...JSON.parse(doc.querySelector("div.bible").dataset.entities || "[]"));
+    syncRail(doc);
     const typed = keepTyped ? valuesOf(old) : null, fields = keepTyped ? unsaved(old) : [];
     const node = document.adoptNode(fresh);
     old.replaceWith(node);
@@ -50,8 +51,21 @@
     }
     if (fields.includes("label")) node.querySelector("input.label").value = typed.label;
     if (fields.includes("full")) node.querySelector(".full").value = typed.full;
+    updateState(node);
+    for (const c of document.querySelectorAll("article.entity")) updateState(c); // the fresh rail lost the unsaved rows
     const f = focus && node.querySelector(focus);
     if (f) f.focus({ preventScroll: true });
+  }
+  // After a card refresh the rail's To do, Confirm and its reason come from the same fetched page: a Save can finish
+  // an item. Confirm only ever takes the server's state, so this never enables it past the server's rule.
+  function syncRail(doc) {
+    const pick = d => d.querySelector("aside.rail ul.todo, aside.rail .todo-none");
+    const old = pick(document), fresh = pick(doc);
+    if (old && fresh) old.replaceWith(document.adoptNode(fresh));
+    const btn = document.getElementById("confirm"), theirs = doc.getElementById("confirm");
+    if (btn && theirs) btn.disabled = theirs.disabled;
+    const why = document.querySelector(".phead .why"), theirWhy = doc.querySelector(".phead .why");
+    if (why && theirWhy) why.textContent = theirWhy.textContent;
   }
   const el = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n; };
 
@@ -218,12 +232,55 @@
     const e = entities.find(x => x.id === card.dataset.id), panel = card.querySelector("div.place-offer");
     const got = e ? P.placedOffer(e) : null, fill = P.placedFill(got, valuesOf(card));
     panel.replaceChildren();
-    panel.hidden = !got;
+    panel.hidden = true; // the note now sits under each filled box (ADR 0083)
     if (!got) return;
-    if (fill.label != null) card.querySelector("input.label").value = fill.label;
-    if (fill.full != null) card.querySelector(".full").value = fill.full;
-    panel.append(el("p", "dim", `Filled in from your click (${e.placed.scene} shot ${e.placed.shot}), not saved yet: ` +
-                                 "check it, change it if needed, then Save."));
+    for (const [sel, text] of [["input.label", fill.label], [".full", fill.full]]) {
+      if (text == null) continue;
+      const box = card.querySelector(sel);
+      box.value = text;
+      box.classList.add("filled");
+      box.after(el("p", "flag", "filled from your click, not saved"));
+    }
+  }
+
+  // ---- the card's state (ADR 0083): unsaved cards say so, carry the accent, and are listed in To do ----
+  function todoList() {
+    const rail = document.querySelector("aside.rail");
+    if (!rail) return null;
+    let ul = rail.querySelector("ul.todo");
+    if (!ul) {
+      ul = el("ul", "todo");
+      const none = rail.querySelector(".todo-none");
+      if (none) none.replaceWith(ul); else return null;
+    }
+    return ul;
+  }
+  function setTodoRow(id, name, on) {
+    const ul = todoList();
+    if (!ul) return;
+    const mine = [...ul.querySelectorAll("li[data-unsaved]")].find(li => li.dataset.unsaved === id);
+    if (on && !mine) {
+      const li = el("li"), a = el("a");
+      li.dataset.unsaved = id;
+      a.href = `#card-${id}`;
+      a.append(el("span", null, `${name}: not saved`), el("span", "n", "save"));
+      li.append(a);
+      ul.append(li);
+    } else if (on) mine.querySelector("span").textContent = `${name}: not saved`;
+    else if (mine) mine.remove();
+    if (!ul.children.length) ul.replaceWith(el("p", "todo-none", "Nothing left to do."));
+  }
+  function updateState(card) {
+    const e = entities.find(x => x.id === card.dataset.id) || {};
+    const dirty = unsaved(card).length > 0;
+    const pill = card.querySelector(".state .pill"), save = card.querySelector("button.save");
+    card.classList.toggle("needs", dirty || !!e.needs_place);
+    pill.className = dirty ? "pill todo" : e.needs_place ? "pill todo" : "pill ok";
+    pill.textContent = dirty ? "unsaved" : e.needs_place ? "needs placing" : "saved";
+    save.classList.toggle("p", dirty);
+    save.disabled = !dirty;
+    save.textContent = dirty ? "Save" : "Saved";
+    setTodoRow(card.dataset.id, card.querySelector("header h3").textContent, dirty);
   }
 
   for (const card of root.querySelectorAll("article.entity")) wire(card);
@@ -242,12 +299,18 @@
     if (info0 && info0.locked) st = applyLabel(card, st);
     card._saved = valuesOf(card); // what the server rendered (after a lock's label): the base for "unsaved"
     fillPlaced(card); // after the snapshot, so a filled-in description counts as unsaved until Save
+    updateState(card);
+    card.addEventListener("input", () => updateState(card));
+    card.addEventListener("keydown", e => { // Ctrl+S (Cmd+S on a Mac) saves this card, not the page
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") { e.preventDefault(); card.querySelector("button.save").click(); }
+    });
     card.querySelector("select.speaker").addEventListener("change", () => {
       showSpeaker(card);
       st = applyLabel(card, st);
       // the card's title follows "Who is this"; unlinked, it shows the label again
       const sel = card.querySelector("select.speaker"), h = card.querySelector("header h3");
       h.textContent = sel.value ? sel.selectedOptions[0].textContent : h.dataset.label;
+      updateState(card);
     });
     card.addEventListener("click", e => {
       const id = card.dataset.id;

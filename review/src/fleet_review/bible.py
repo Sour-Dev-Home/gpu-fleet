@@ -386,9 +386,7 @@ def warnings(entities: list[dict]) -> list[str]:
     """What the checks allow but the maintainer should know (final review M5): pass 2 gives each scene the bible
     entities that appear in it, so an entity with no shots never reaches pass 2."""
     return [
-        f"{e['id']} has no shots; pass 2 will never see it"
-        for e in entities
-        if not any(a.get("shots") for a in e.get("appearances") or [])
+        f"{i} has no shots; pass 2 will never see it" for i in pass2rules.shotless_ids(entities)
     ]
 
 
