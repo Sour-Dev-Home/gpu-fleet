@@ -84,14 +84,19 @@ PLACES = "bible.places.json"  # the clicks, mirrored for fleet-pass2 bible --pla
 PLACED = "bible.placed.json"  # what --placed wrote: a description per placed entity, for the draft it was made on
 
 
-def check_place(entities: list[dict], id_: str, scene: str, shot: int, x: float, y: float) -> None:
+def check_place(entities: list[dict], id_: str, scene: str, shot: int, x: float, y: float,
+                draft_entities: list[dict] | None = None) -> None:  # fmt: skip
     """Refuse a click that cannot be one: the entity must exist and still need placing, the shot must be one of its
-    candidates, and x and y are fractions of the frame (0..1, y down)."""
+    candidates, and x and y are fractions of the frame (0..1, y down). With `draft_entities` (final review M4) the
+    candidates are the draft card's, the list `fleet-pass2 bible --placed` checks: a candidate a merge brought in
+    from another card would be skipped there as not placeable."""
     e = next((e for e in entities if e["id"] == id_), None)
     if e is None:
         raise ValueError(f"no entity {id_}")
     if not e.get("needs_place"):
         raise ValueError(f"{id_} does not need placing")
+    if draft_entities is not None:
+        e = next((d for d in draft_entities if d.get("id") == id_), None) or {}
     if not any(c["scene"] == scene and c["shot"] == shot for c in e.get("candidates") or []):
         raise ValueError(f"{scene} shot {shot} is not one of {id_}'s candidate shots")
     if not (0 <= x <= 1 and 0 <= y <= 1):
@@ -329,13 +334,13 @@ def _links(e: dict) -> list[str]:
 
 
 def problems(entities: list[dict], names: list[dict] | None, rows: list[dict], script: list[str],
-             cfg: dict, draft: bool = False) -> list[str]:  # fmt: skip
+             cfg: dict, draft: bool = False, scene_ids: list[str] | tuple[str, ...] = ()) -> list[str]:  # fmt: skip
     """Task 6's checks (the same as fleet-pass2 bible's) plus: a speaker link is a names.json speaker or empty, and
     an entity linked to a token speaker (the protagonist) has exactly the token's fallback as its label.
     draft: a save before confirm, where a text not written yet (a skipped speaker's blank card) is allowed; only
-    confirm needs every text."""
+    confirm needs every text. scene_ids: the chapter's scenes, scaffolding as the worker's checks hold them."""
     guarded = _guarded(names, rows)
-    literals = [e["id"] for e in entities]
+    literals = [e["id"] for e in entities] + list(scene_ids)
     out = [
         p["message"]
         for p in pass2rules.bible_problems(entities, guarded, script, literals, cfg)

@@ -257,6 +257,14 @@ def test_edit_then_confirm_through_the_routes_keeps_the_edit(client, data):
     assert "Edited." in client.get("/chapter/ch1/bible").text
 
 
+def test_a_scene_id_in_a_text_is_scaffolding_as_the_worker_says(client, data):
+    # final review M1: the worker's literals hold the chapter's scene ids; the review's now do too
+    draft(data / "ch1")
+    r = client.post("/api/chapter/ch1/bible", json={"action": "edit", "id": "char-01", "label": "the courier",
+                                                    "full": "Seen in ch1-s002 by the gate."})  # fmt: skip
+    assert r.status_code == 400 and "scaffolding" in r.json()["detail"]
+
+
 def test_confirm_hashes_the_raw_draft_bytes(client, data):
     draft(data / "ch1")
     path = data / "ch1" / bible.DRAFT
@@ -957,6 +965,57 @@ def test_without_the_script_table_the_checks_and_confirm_are_refused(
     r = make_client(table=False).post(URL, json=body)
     assert r.status_code == 400 and r.json()["detail"] == pass2rules.NO_SCRIPT
     assert store.history("ch1") == [] and not (room / "ch1" / bible.CONFIRMED).exists()
+
+
+def test_a_click_on_a_candidate_a_merge_brought_in_is_refused(make_client, room, store):  # noqa: F811
+    # final review M4: --placed checks the draft card's candidates, so the page must too
+    other = {**PLACE_ME, "id": "char-03", "speaker": None, "first": {"scene": "ch1-s003", "shot": 4},
+             "appearances": [{"scene": "ch1-s003", "shots": [4]}],
+             "candidates": [{"scene": "ch1-s003", "shot": 4, "line": "e:5"}]}  # fmt: skip
+    draft(room / "ch1", [{**SF[0], "speaker": "Tam"}, PLACE_ME, other], method="speaker-first")
+    c = make_client()
+    r = c.post(URL, json={"action": "merge", "keep": "char-02", "drop": "char-03"})
+    assert r.status_code == 200, r.text
+    r = c.post(URL, json={**CLICK, "scene": "ch1-s003", "shot": 4})
+    assert r.status_code == 400 and "candidate" in r.json()["detail"]
+    assert c.post(URL, json=CLICK).status_code == 200  # its own draft candidate still takes a click
+
+
+def test_two_saves_at_once_both_keep_their_change(make_client, room, store, monkeypatch):  # noqa: F811
+    # final review M9: each save reads the state inside the lock, so the second starts from the first's result
+    import threading
+    import time
+
+    draft(
+        room / "ch1",
+        [{**SF[0], "speaker": "Tam"}, {**SF[1], "speaker": "Wren"}],
+        method="speaker-first",
+    )
+    real = bible.bible_state
+
+    def slow(*a, **k):
+        got = real(*a, **k)
+        time.sleep(
+            0.3
+        )  # both requests read before either stores, unless the read is under the lock
+        return got
+
+    monkeypatch.setattr(bible, "bible_state", slow)
+    c = make_client()
+    edits = [{"action": "edit", "id": i, "label": f"the guard {n}", "full": "A guard.", "speaker": s}
+             for n, (i, s) in enumerate((("char-01", "Tam"), ("char-02", "Wren")), 1)]  # fmt: skip
+    codes = []
+    threads = [
+        threading.Thread(target=lambda b=b: codes.append(c.post(URL, json=b).status_code))
+        for b in edits
+    ]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert codes == [200, 200]
+    final = store.effective("ch1", bible.TARGET).value
+    assert [e["label"] for e in final] == ["the guard 1", "the guard 2"]
 
 
 def test_a_click_needs_no_script_table(make_client, room):  # noqa: F811

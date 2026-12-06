@@ -368,8 +368,7 @@ def create_app(
             cands=cands, places=places, placed=placed, stale_placed=stale_placed, moved=moved,
         )  # fmt: skip
 
-    @app.post("/api/chapter/{chapter}/bible")
-    def save_bible(chapter: str, body: dict):
+    def _save_bible(chapter: str, body: dict):
         scenes, _, _ = state()
         folder = chapter_dirs(data, scenes).get(chapter)
         if folder is None:
@@ -403,19 +402,19 @@ def create_app(
         if (
             action == "place"
         ):  # ADR 0080: a click is a correction of its own, not a change of the entity list
-            try:
+            try:  # M4: the shot must be a candidate of the draft's card, the one the worker crops from
                 bible.check_place(
-                    st.entities, body["id"], body["scene"], body["shot"], body["x"], body["y"]
-                )
+                    st.entities, body["id"], body["scene"], body["shot"], body["x"], body["y"],
+                    st.draft.get("entities"),
+                )  # fmt: skip
             except (KeyError, ValueError, TypeError) as e:
                 raise HTTPException(400, f"bad place: {type(e).__name__}: {e}") from e
-            with PLACES_LOCK:  # two clicks at once must both reach the mirror
-                c = store.add(
-                    chapter, bible.PLACE, "set",
-                    {k: body[k] for k in ("id", "scene", "shot", "x", "y")},
-                    based_on=st.draft_sha, producer=st.draft["model"],
-                )  # fmt: skip
-                bible.mirror_places(folder, chapter, st.draft_sha, store, st.entities)
+            c = store.add(
+                chapter, bible.PLACE, "set",
+                {k: body[k] for k in ("id", "scene", "shot", "x", "y")},
+                based_on=st.draft_sha, producer=st.draft["model"],
+            )  # fmt: skip
+            bible.mirror_places(folder, chapter, st.draft_sha, store, st.entities)
             return {"recorded": [c.id]}
         try:
             if action == "edit":
@@ -464,21 +463,28 @@ def create_app(
             raise HTTPException(400, pass2rules.NO_SCRIPT)
         found = bible.problems(new, listen.read_names(folder), rows,
                                [r["text"] for r in rows if isinstance(r.get("text"), str)],
-                               listen.load_config(data), draft=action != "confirm")  # fmt: skip
+                               listen.load_config(data), draft=action != "confirm",
+                               scene_ids=order)  # fmt: skip
         if found:
             raise HTTPException(400, "; ".join(found))
         if action == "confirm":
             bible.confirm(folder, st, new)  # first: a failed write leaves no confirm row
         kind = "confirm" if action == "confirm" else "set"
-        with PLACES_LOCK:
-            c = store.add(
-                chapter, bible.TARGET, kind, new, based_on=st.draft_sha, producer=st.draft["model"]
-            )
-            if (
-                folder / bible.PLACES
-            ).exists():  # a card an edit filled is no longer waiting for the worker
-                bible.mirror_places(folder, chapter, st.draft_sha, store, new)
+        c = store.add(
+            chapter, bible.TARGET, kind, new, based_on=st.draft_sha, producer=st.draft["model"]
+        )
+        if (
+            folder / bible.PLACES
+        ).exists():  # a card an edit filled is no longer waiting for the worker
+            bible.mirror_places(folder, chapter, st.draft_sha, store, new)
         return {"recorded": [c.id]}
+
+    @app.post("/api/chapter/{chapter}/bible")
+    def save_bible(chapter: str, body: dict):
+        # final review M9: the state is read, changed and stored under one lock, so two saves at once (two tabs)
+        # cannot both start from the same entity list and lose one change; clicks and their mirror share it
+        with PLACES_LOCK:
+            return _save_bible(chapter, body)
 
     @app.get("/scene/{scene}/pass2", response_class=HTMLResponse)
     def pass2_page(scene: str):
