@@ -1,11 +1,13 @@
 """fleet-results fetch --via-broker and fleet-results wait (ADR 0069): job states and signed GET URLs from the
 broker's admin route, never the caller's S3 reads; pending comes from the job's state, not from a 403."""
 
+import http.client
 import json
+import ssl
 from pathlib import Path
 
 import pytest
-from fake_broker import BROKER, FakeBroker
+from fake_broker import BROKER, FakeBroker, Resp
 from fleet_broker import enqueue, results, s3, transfer
 from fleet_broker.enqueue import manifest_jobs
 from fleet_broker.manifest import parse_manifest, write_job_record
@@ -22,7 +24,7 @@ def scene(root: Path, name: str = "ch1-s007") -> Path:
     d.mkdir()
     (d / "manifest.tsv").write_text(GOLDEN.read_text(encoding="utf-8"), encoding="utf-8")
     _, entries = manifest_jobs(
-        parse_manifest(d / "manifest.tsv"), name, MODEL, VERSION, data_class="footage", batch="b"
+        parse_manifest(d / "manifest.tsv"), name, MODEL, VERSION, data_class="footage", batch=name
     )
     write_job_record(d / "pass1-jobs.json", name, entries)
     return d
@@ -50,7 +52,12 @@ def broker(monkeypatch, data) -> FakeBroker:
         }
     monkeypatch.setattr(enqueue, "_open", b.open)
     monkeypatch.setattr(enqueue, "_sleep", b.sleeps.append)
-    monkeypatch.setattr(results, "_sleep", b.sleeps.append)
+
+    def nap(seconds: float) -> None:
+        b.sleeps.append(seconds)
+        assert len(b.sleeps) < 200, "wait polls for ever"  # a deleted timeout fails, never hangs
+
+    monkeypatch.setattr(results, "_sleep", nap)
     monkeypatch.setattr(results, "_s3_client", lambda: pytest.fail("no AWS client in broker mode"))
     return b
 
@@ -240,6 +247,36 @@ def test_wait_lines_are_exact_flushed_and_exit_0_when_only_dead_jobs_remain(data
 def test_wait_gives_up_after_max_minutes(data, broker, capsys):
     assert wait(data, "--max-minutes", "0") == 1
     assert "still waiting" in capsys.readouterr().err
+    assert broker.sleeps == []
+
+
+@pytest.mark.parametrize(
+    "args, word",
+    [
+        (["--every", "0"], "--every"),
+        (["--every", "-3"], "--every"),
+        (["--every", "nan"], "--every"),
+        (["--every", "inf"], "--every"),
+        (["--max-minutes", "-1"], "--max-minutes"),
+        (["--max-minutes", "nan"], "--max-minutes"),
+        (["--max-minutes", "inf"], "--max-minutes"),
+    ],
+)
+def test_wait_refuses_a_bad_interval_or_limit(data, broker, capsys, args, word):
+    assert wait(data, *args) == 2
+    assert word in capsys.readouterr().err
+    assert broker.log == []
+
+
+def test_wait_exits_1_when_a_job_was_cancelled(data, broker, capsys):
+    e1, e2, e3 = (e["job_id"] for e in entries(data))
+    broker.jobs[e1]["state"] = "done"
+    broker.jobs[e2]["state"] = "done"
+    broker.jobs[e3]["state"] = "cancelled"
+    assert wait(data) == 1
+    captured = capsys.readouterr()
+    assert "progress: done=2 leased=0 queued=0 dead=0 cancelled=1 unknown=0" in captured.out
+    assert "enqueue the scene again" in captured.err
 
 
 def test_wait_retries_a_busy_broker_then_says_so(data, broker, capsys):
@@ -298,3 +335,163 @@ def test_a_test_only_type_runs_through_enqueue_wait_and_fetch(monkeypatch, tmp_p
     assert sorted(p.name for p in (d / "toy").iterdir()) == ["a.json", "b-2.json"]
     assert not (d / "pass1").exists() and not (d / "pass1-jobs.json").exists()
     assert "ch1-s007: 2 done, 0 pending, 0 mismatched" in capsys.readouterr().out
+
+
+# --- derived results never come through the broker (ADR 0043) ---
+
+
+def test_derived_results_are_reported_per_scene_and_the_rest_of_the_chapter_is_fetched(
+    data, broker, capsys
+):
+    scene(data, "ch1-s008")
+    for e in entries(data, "ch1-s008"):
+        broker.jobs[e["job_id"]] = {
+            "state": "queued",
+            "attempts": 0,
+            "data_class": "footage",
+            "result_key": e["result_key"],
+        }
+    e1, e2, e3 = entries(data)
+    rec = data / "ch1-s007" / "pass1-jobs.json"
+    changed = [{**e3, "data_class": "derived"} if e is e3 else e for e in (e1, e2, e3)]
+    write_job_record(rec, "ch1-s007", changed)
+    broker.jobs[e3["job_id"]]["data_class"] = "derived"
+    for e in (e1, e2, e3):
+        broker.finish(e["job_id"], body(e))
+    for e in entries(data, "ch1-s008"):
+        broker.finish(e["job_id"], body(e))
+    assert fetch(data) == 1
+    captured = capsys.readouterr()
+    assert "ch1-s007: 2 done, 0 pending, 0 mismatched" in captured.out
+    assert "ch1-s008: 3 done, 0 pending, 0 mismatched" in captured.out
+    assert "1 derived result(s) stay on the broker side (ADR 0043)" in captured.err
+    assert "ADR 0043" not in captured.out
+    assert not [g for g in broker.log if g[0] == "get" and "derived" in g[1]]
+    assert [g[1] for g in broker.log if g[0] == "states"] == [2, 3]  # derived is never asked for
+    assert not (data / "ch1-s007" / "pass1" / "003-1.json").exists()
+
+
+def test_the_fake_signs_what_the_real_route_signs(monkeypatch):
+    from fleet_broker import app
+
+    assert tuple(app.SIGNABLE) == ("open", "footage") == tuple(s3.SIGNABLE)
+    b = FakeBroker()
+    monkeypatch.setattr(enqueue, "_open", b.open)
+    for j, klass in (("d", "derived"), ("o", "open")):
+        b.jobs[j] = {"state": "done", "attempts": 1, "data_class": klass, "result_key": "r"}
+    got = transfer.job_states(BROKER, ADMIN, ["d", "o"], sign=True)
+    assert "url" not in got[0] and "url" in got[1]
+
+
+# --- results already on disk are not signed again ---
+
+
+def test_a_rerun_asks_for_no_url_when_every_result_is_on_disk(data, broker, capsys):
+    for e in entries(data):
+        broker.finish(e["job_id"], body(e))
+    assert fetch(data) == 0
+    assert fetch(data) == 0
+    assert "ch1-s007: 3 done, 0 pending, 0 mismatched" in capsys.readouterr().out
+    assert [g for g in broker.log if g[0] == "states"] == [("states", 3, True)]
+    assert len([g for g in broker.log if g[0] == "get"]) == 3
+
+
+def test_only_the_missing_results_are_signed(data, broker):
+    e1, e2, e3 = entries(data)
+    for e in (e1, e2, e3):
+        broker.finish(e["job_id"], body(e))
+    (data / "ch1-s007" / "pass1").mkdir()
+    (data / "ch1-s007" / "pass1" / "001-1.json").write_bytes(body(e1))
+    assert fetch(data) == 0
+    assert [g for g in broker.log if g[0] == "states"] == [("states", 2, True)]
+
+
+# --- URLs signed long before the first download ---
+
+
+def test_every_url_is_judged_by_when_its_own_chunk_was_signed(monkeypatch, broker):
+    """150 done jobs are 2 states requests of 100 and 50, each taking 100 virtual seconds; each GET takes 5. The
+    first chunk's URLs are 200 s old when the first download starts, and the 80th GET of it starts at 600."""
+    monkeypatch.setattr(transfer, "_clock", broker.clock)
+    broker.states_seconds, broker.get_seconds = 100, 5
+    ids = [f"j{i:03d}" for i in range(150)]
+    for j in ids:
+        broker.jobs[j] = {"state": "queued", "attempts": 0, "data_class": "open", "result_key": j}
+        broker.finish(j, b"{}")
+    src = results.BrokerSource(BROKER, ADMIN, False)
+    src.load(ids)
+    for j in ids:
+        assert src.get({"job_id": j}, "unused") == b"{}"
+
+
+# --- download() never puts the signed URL in a message ---
+
+
+@pytest.mark.parametrize(
+    "make",
+    [
+        lambda url: ssl.SSLError(f"EOF occurred {url}"),
+        lambda url: ValueError(f"unknown url type: {url}"),
+        lambda url: http.client.InvalidURL(f"bad {url}"),
+        lambda url: ConnectionResetError(f"reset {url}"),
+    ],
+    ids=["ssl", "value", "invalid-url", "reset"],
+)
+def test_a_failed_download_is_a_sentence_without_the_url_or_a_traceback(
+    monkeypatch, data, broker, capsys, make
+):
+    e1 = entries(data)[0]
+    broker.finish(e1["job_id"], body(e1))
+    real = broker.open
+
+    def open_(req, timeout):
+        if req.full_url.startswith("https://s3.test/"):
+            raise make(req.full_url)
+        return real(req, timeout)
+
+    monkeypatch.setattr(enqueue, "_open", open_)
+    assert fetch(data) == 1
+    err = capsys.readouterr().err
+    assert "GET a result" in err
+    assert "s3.test" not in err and "Traceback" not in err and "cannot read or write" not in err
+
+
+def test_a_body_cut_short_is_a_transfer_error_not_a_mismatch(monkeypatch, data, broker, capsys):
+    e1 = entries(data)[0]
+    broker.finish(e1["job_id"], body(e1))
+    real = broker.open
+
+    def open_(req, timeout):
+        if req.full_url.startswith("https://s3.test/"):
+            r = Resp(200, body(e1)[:20])
+            r.headers["Content-Length"] = str(len(body(e1)))
+            return r
+        return real(req, timeout)
+
+    monkeypatch.setattr(enqueue, "_open", open_)
+    assert fetch(data) == 1
+    captured = capsys.readouterr()
+    assert "cut short" in captured.err and "mismatched" not in captured.err
+    assert not (data / "ch1-s007" / "pass1" / "001-1.json").exists()
+
+
+def test_a_slow_ask_never_makes_the_download_ask_again_for_ever(monkeypatch, broker):
+    """The ask takes 550 s: its URLs look older than 540 s at the first download. That download is never
+    checked (n == 0), or the source would ask, wait 550 s and ask again without end."""
+    monkeypatch.setattr(transfer, "_clock", broker.clock)
+    broker.states_seconds = 550
+    broker.jobs["j"] = {"state": "queued", "attempts": 0, "data_class": "open", "result_key": "j"}
+    broker.finish("j", b"{}")
+    real = transfer.job_states
+    calls = []
+
+    def counted(*a, **k):
+        calls.append(1)
+        assert len(calls) < 10, "asking again for ever"
+        return real(*a, **k)
+
+    monkeypatch.setattr(transfer, "job_states", counted)
+    src = results.BrokerSource(BROKER, ADMIN, False)
+    src.load(["j"])
+    assert src.get({"job_id": "j"}, "unused") == b"{}"
+    assert len(calls) == 1

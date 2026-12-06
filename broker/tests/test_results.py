@@ -365,9 +365,8 @@ def test_the_last_entry_for_a_row_wins(monkeypatch, data):
     newer = {**jobs[0], "prompt_version": "pass1-v3", "job_id": "c-x"}
     newer["result_key"] = results.addressing.result_key(newer["input_sha256"], MODEL, "pass1-v3")
     write_job_record(data / "ch1-s007" / "pass1-jobs.json", "ch1-s007", [*jobs, newer])
-    client = FakeS3(
-        {key(newer): body(newer)}
-    )  # stored, so --via-broker (no GET for pending) asks too
+    # Both stored (both jobs done in --via-broker): reading the superseded one would show in client.gets.
+    client = FakeS3({key(newer): body(newer), key(jobs[0]): body(jobs[0])})
     fetch(monkeypatch, data, client)
     assert key(newer) in client.gets and key(jobs[0]) not in client.gets
 

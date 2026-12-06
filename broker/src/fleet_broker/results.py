@@ -28,6 +28,7 @@ expired AWS credentials. Messages never hold result text.
 
 import argparse
 import json
+import math
 import os
 import re
 import stat
@@ -42,8 +43,9 @@ import botocore.exceptions
 from . import addressing, transfer
 from .enqueue import _MISSING, SCENE, _s3_error
 from .jobtypes import PASS1, Item, Layout, Pass1, layout_for
+from .limits import MAX_TRANSFER_ITEMS
 from .manifest import parse_manifest, read_job_record
-from .s3 import DEFAULT_MAX_RESULT_BYTES, result_object_key
+from .s3 import DEFAULT_MAX_RESULT_BYTES, SIGNABLE, result_object_key
 
 CHAPTER = re.compile(r"ch[0-9]+")
 MANIFEST = PASS1.manifest  # pass 1's names, kept for callers
@@ -98,6 +100,7 @@ class Counts:
     mismatched: int = 0
     not_enqueued: int = 0
     dead: int = 0  # --via-broker: the job is dead (requeue it)
+    derived: int = 0  # --via-broker: the result is derived text, which the broker never signs
     refused: bool = False  # the scene or its pass1 folder is a link: nothing was read or written
     problems: list[str] = field(default_factory=list)
 
@@ -206,41 +209,57 @@ class S3Source:
     def dead(self, entry: dict) -> bool:
         return False
 
+    def refuses(self, entry: dict) -> bool:
+        return False  # the caller's own login may read any class its policy allows
+
 
 class BrokerSource:
     """Results through the broker's admin route (ADR 0069): one states request per 100 jobs, with signed GET
     URLs for the done ones. Pending is the job's state, never an S3 answer: a done job whose object is refused
-    is an error. A result URL lives s3.GET_SECONDS; one older than transfer.RESIGN_GET_AFTER when its download
-    starts is replaced first, for every done job not yet downloaded, in one request per 100."""
+    is an error. Only the jobs the caller still needs are asked for (`load` gets no job whose result is on disk,
+    nor a derived one: the broker signs no derived result, ADR 0043). A result URL lives s3.GET_SECONDS; each
+    chunk's signing time is taken before its request, and a URL older than transfer.RESIGN_GET_AFTER when its
+    download starts is replaced first, for every job not yet downloaded. The first download after an ask is never
+    checked (transfer.expiring, n == 0): a slow ask must not be answered with another ask for ever."""
 
     def __init__(self, base_url: str, token: str, allow_http: bool) -> None:
         self.base_url, self.token, self.allow_http = base_url, token, allow_http
         self.states: dict[str, dict] = {}
-        self.signed_at = 0.0
+        self.signed_at: dict[
+            str, float
+        ] = {}  # job id -> the clock just before the request that signed it
         self.todo: dict[str, None] = {}  # done jobs not downloaded yet, in order
+        self.fresh = False  # the next download follows an ask
 
     def _ask(self, ids: list[str]) -> None:
-        found = (
-            transfer.job_states(
-                self.base_url, self.token, ids, sign=True, allow_http=self.allow_http
+        for start in range(0, len(ids), MAX_TRANSFER_ITEMS):
+            part = ids[start : start + MAX_TRANSFER_ITEMS]
+            asked_at = transfer._clock()
+            found = transfer.job_states(
+                self.base_url, self.token, part, sign=True, allow_http=self.allow_http
             )
-            if ids
-            else []
-        )
-        self.signed_at = transfer._clock()
-        self.states.update({j["job_id"]: j for j in found})
+            for j in found:
+                self.states[j["job_id"]] = j
+                self.signed_at[j["job_id"]] = asked_at
+        self.fresh = True
 
     def load(self, job_ids: list[str]) -> None:
-        self.states = {}
+        self.states, self.signed_at = {}, {}
         self._ask(list(dict.fromkeys(job_ids)))
         self.todo = {i: None for i, j in self.states.items() if j.get("state") == "done"}
+
+    def refuses(self, entry: dict) -> bool:
+        """The broker signs no result of this class (derived): it stays on the broker side."""
+        return entry.get("data_class") not in SIGNABLE
 
     def get(self, entry: dict, object_key: str) -> bytes | None:
         job_id = entry.get("job_id")
         if self.states.get(job_id, {}).get("state") != "done":
             return None
-        if transfer.expiring(self.signed_at, transfer.RESIGN_GET_AFTER):
+        n = 0 if self.fresh else 1
+        if transfer.expiring(self.signed_at.get(job_id, 0.0), transfer.RESIGN_GET_AFTER, n):
             self._ask(list(self.todo))  # this job and the rest: their URLs are about to expire
+        self.fresh = False
         url = self.states[job_id].get("url")
         if not isinstance(url, str):
             raise BucketRefused("the broker gave no URL for a done job")
@@ -283,8 +302,16 @@ def fetch_items(source, folder: Path, layout: Layout) -> Counts:
         )
         return counts
     pairs = [(item, _entry_for(item, jobs)) for item in items]
+    # Ask only for what is still to be read: not a result already on disk, not one the source refuses.
     source.load(
-        [e["job_id"] for _, e in pairs if e is not None and isinstance(e.get("job_id"), str)]
+        [
+            e["job_id"]
+            for item, e in pairs
+            if e is not None
+            and isinstance(e.get("job_id"), str)
+            and not source.refuses(e)
+            and not _kept(out / f"{item.id}.json", e)
+        ]
     )
     names = set()
     for item, entry in pairs:
@@ -315,6 +342,9 @@ def fetch_items(source, folder: Path, layout: Layout) -> Counts:
                 counts.done += 1
                 continue
             target.unlink()  # another job's result: the next pass must not read it
+        if source.refuses(entry):
+            counts.derived += 1
+            continue
         raw = source.get(entry, object_key)
         if raw is None:
             if source.dead(entry):
@@ -333,7 +363,23 @@ def fetch_items(source, folder: Path, layout: Layout) -> Counts:
         for p in sorted(out.iterdir()):
             if layout.result_file.fullmatch(p.name) and p.name not in names:
                 _discard(p, counts, layout.results)  # an item the manifest no longer has
+    if counts.derived:  # a per-scene problem: the rest of the chapter is still fetched
+        counts.problems.append(
+            f"{counts.derived} derived result(s) stay on the broker side (ADR 0043): "
+            "fetch them with your AWS login (--bucket)"
+        )
     return counts
+
+
+def _kept(target: Path, entry: dict) -> bool:
+    """A plain file already there that is this entry's result: it is kept without a download."""
+    st = _lstat(target)
+    if st is None or not _plain(st):
+        return False
+    try:
+        return _problem(target.read_bytes(), entry) is None
+    except (KeyError, TypeError, ValueError):
+        return False
 
 
 def _folders(data: Path, chapter: str, scene: str | None, layout: Layout) -> list[Path]:
@@ -457,6 +503,12 @@ def main(argv: list[str] | None = None, env: dict[str, str] | None = None) -> in
     if a.cmd == "wait":
         if a.scene is None:
             print("fleet-results: wait needs --scene", file=sys.stderr)
+            return 2
+        if not (math.isfinite(a.every) and a.every > 0):
+            print("fleet-results: --every is a number of seconds above 0", file=sys.stderr)
+            return 2
+        if not (math.isfinite(a.max_minutes) and a.max_minutes >= 0):
+            print("fleet-results: --max-minutes is a number of minutes, 0 or more", file=sys.stderr)
             return 2
         return _wait(a, layout, env)
     if a.via_broker and a.bucket:

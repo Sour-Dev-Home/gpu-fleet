@@ -10,6 +10,7 @@ from email.message import Message
 from urllib.parse import urlsplit
 
 from fleet_broker import addressing, s3
+from fleet_broker.app import SIGNABLE  # the real route's rule, not a copy
 
 BROKER = "https://broker.test"
 
@@ -60,6 +61,9 @@ class FakeBroker:
         self.now = 0.0
         self.put_seconds = 0.0
         self.get_seconds = 0.0
+        self.states_seconds = (
+            0.0  # each states request takes this long; its URLs are signed when it starts
+        )
         self.signed_at: dict[str, float] = {}
         self.broker_body = b""  # the JSON body of a broker_status answer
 
@@ -125,11 +129,12 @@ class FakeBroker:
                     out.append({"job_id": job_id, "state": "unknown", "attempts": 0})
                     continue
                 o = {"job_id": job_id, "state": job["state"], "attempts": job["attempts"]}
-                if sign and job["state"] == "done":
+                if sign and job["state"] == "done" and job["data_class"] in SIGNABLE:
                     key = s3.result_object_key(job["data_class"], job["result_key"])
                     o["url"] = f"https://s3.test/{key}"
                     self.signed_at[key] = self.now
                 out.append(o)
+            self.now += self.states_seconds
             return Resp(200, json.dumps({"jobs": out}).encode())
         if path == "/jobs":
             self.log.append(("post", body["job_id"]))
