@@ -1112,4 +1112,5 @@ once.
 - **The demo's own seed order mattered.** Migrating the names record added a log row after the border corrections,
   and "neighbour changed" in the queue follows the latest log row of any kind, so a test of the queue's reasons lost
   one. The migration now runs before the seed. The same quirk is real for a names save, which only a queue test
-  against the real log would show: noted, not changed here.
+  against the real log would show: noted, not changed here. (Fixed in the final fix round, review M1: the queue
+  now reads the newest `border.*` row, so a names, bible or pass 2 save neither hides nor invents the item.)

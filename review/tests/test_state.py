@@ -1,3 +1,4 @@
+from fleet_review import bible, names, pass2review
 from fleet_review.sources import CardDraft, canonical_sha, load_scenes
 from fleet_review.state import build_queue, card_state, scene_views
 
@@ -71,6 +72,54 @@ def test_a_neighbour_of_the_latest_correction_ranks_second(data, store):
     q = {i.scene: i for i in build_queue(scenes, store, {})}
     assert q["ch1-s003"].rank == 2  # the movie before it is a neighbour too
     assert q["ch1-s003"].reason == "neighbour changed: ch1-s002 border.end moved +2.2 s"
+
+
+def _other_saves(store):
+    # what a names, a bible and a pass 2 texts save log: none of them moves a border (final review M1)
+    store.add(names.SCOPE, names.TARGET, "set", {"record": {}, "change": {}})
+    store.add("ch1", bible.TARGET, "set", {})
+    store.add("ch1-s002", pass2review.TEXTS, "set", {})
+
+
+def test_a_names_bible_or_texts_save_does_not_hide_neighbour_changed(data, store):
+    scenes = load_scenes(data)
+    store.add("ch1-s002", "border.end", "set", 32.2, based_on=scenes[1].sha256)
+    _other_saves(store)
+    q = {i.scene: i for i in build_queue(scenes, store, {})}
+    assert q["ch1-s003"].reason == "neighbour changed: ch1-s002 border.end moved +2.2 s"
+
+
+def test_a_texts_save_does_not_invent_neighbour_changed(data, store):
+    scenes = load_scenes(data)
+    _other_saves(
+        store
+    )  # no border has moved; the texts save is on ch1-s002, whose neighbours are s001 and s003
+    q = build_queue(scenes, store, {})
+    assert not [i for i in q if i.reason.startswith("neighbour changed")]
+    assert [i.scene for i in q] == [
+        "ch1-s003",
+        "ch1-s001",
+        "ch1-s002",
+    ]  # the order without any save
+
+
+def test_a_reverted_border_row_still_counts_as_the_latest_border_change(data, store):
+    scenes = load_scenes(data)
+    c = store.add("ch1-s002", "border.end", "set", 32.2, based_on=scenes[1].sha256)
+    store.revert(c.id)
+    _other_saves(store)
+    q = {i.scene: i for i in build_queue(scenes, store, {})}
+    assert q["ch1-s003"].rank == 2 and "border.end revert" in q["ch1-s003"].reason
+
+
+def test_latest_takes_a_literal_target_prefix(store):
+    store.add(
+        "ch1-s002", "border_x", "set", 1
+    )  # "_" is a LIKE wildcard; the prefix is not a pattern
+    assert store.latest(target_prefix="border.") is None
+    b = store.add("ch1-s002", "border.end", "set", 1)
+    store.add("names", "names", "set", {})
+    assert store.latest(target_prefix="border.").id == b.id and store.latest().target == "names"
 
 
 def test_a_stale_item_ranks_third(data, store):

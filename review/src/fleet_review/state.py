@@ -147,7 +147,9 @@ def build_queue(
     more: Iterable[QueueItem] = (),
 ) -> list[QueueItem]:
     views = scene_views(scenes, store)
-    last = store.latest()
+    # the newest border row (a revert of one included): a names, bible or pass 2 save moves no border, so it must
+    # neither hide "neighbour changed" nor invent it (final review M1)
+    last = store.latest(target_prefix="border.")
     near: set[str] = set()
     if last is not None and last.scene in views:
         near = {n for n in (views[last.scene].prev, views[last.scene].next) if n}
