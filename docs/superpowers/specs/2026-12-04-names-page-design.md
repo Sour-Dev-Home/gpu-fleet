@@ -80,6 +80,11 @@ game**). Up to 5 candidates per kind, then "more".
 - **The bible page** shows, on each script-character card, "name known from: ch9 · s012" linking to the row.
 - **The queue** gains one item per captured chapter with an undecided speaker who talks in it: "names undecided:
   N speakers" → `/names?filter=undecided&chapter=ch1`.
+- **Out of date** (final review I2): a chapter's `names.json` that differs from the view the log and the borders give
+  (a crash after the log row, a hand edit, re-segmentation, a newly captured chapter, a leftover file for a withheld
+  view) shows "out of date: Rewrite" in the page's chapter file list, with the Rewrite banner open, and adds a rank-1
+  queue item → `/names#names-problem`. A change is validated and every view built before its log row; a write that
+  fails after it withdraws every view.
 
 Local only, like every fleet-review page: it shows game text and names; nothing is logged with text.
 

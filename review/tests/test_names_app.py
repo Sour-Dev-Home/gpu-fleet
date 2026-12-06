@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 from fleet_review import names
 from fleet_review.app import create_app
 from fleet_review.media import Media
-from fleet_review.sources import canonical_sha
+from fleet_review.sources import canonical_sha, load_scenes
 from test_names import LINES, ROWS, TODAY, write_table
 
 
@@ -26,6 +26,9 @@ def app_data(data, store):
         ROWS
         + [{"scene": "e01_008_001", "order": 5, "text": "Thank you, Pell.", "speakerName": "Pell"}],
     )
+    # the views as the log and this table give them: ch1's is withheld while Pell is undecided (a leftover file
+    # would be "out of date", review I2, which the tests below check on purpose)
+    names.mirror(data, store, data / "table", load_scenes(data))
     return data
 
 
@@ -594,6 +597,7 @@ def _article(page, speaker):
 
 def test_opening_the_page_changes_nothing(client, app_data, store):
     view = app_data / "ch1" / "names.json"
+    view.write_text(json.dumps(TODAY), "utf-8")  # a leftover file the page reports as out of date
     before = (
         view.read_bytes(),
         names.record_path(app_data).read_bytes(),
@@ -939,6 +943,55 @@ def test_the_queue_points_at_the_names_page_for_a_chapter_waiting_on_a_speaker(c
     assert item["url"] == "/names?filter=undecided&chapter=ch1" and item["rank"] == 5
 
 
+def _out_of_date(client):
+    return [i for i in _names_items(client) if "out of date" in i["reason"]]
+
+
+def _ch1_file_mark(page):
+    return page.split("ch1 names.json</span>")[1].split("</a>")[0]
+
+
+def test_a_hand_edited_view_is_out_of_date_on_the_page_and_in_the_queue_until_rewritten(
+    client, app_data, store
+):
+    # review I2: the rail showed the computed view as "written" whatever the file held
+    assert _post(client, store, action="decide", speaker="Pell", known_from=None).status_code == 200
+    assert not _out_of_date(client) and "out of date" not in client.get("/names").text
+    view = app_data / "ch1" / "names.json"
+    doc = json.loads(view.read_text("utf-8"))
+    doc["speakers"] = [
+        sp for sp in doc["speakers"] if sp["speaker"] != "Pell"
+    ]  # Pell no longer guarded
+    view.write_text(json.dumps(doc), "utf-8")
+    page = client.get("/names").text
+    assert "out of date: Rewrite" in _ch1_file_mark(page) and "href='#names-problem'" in page
+    banner = page.split("id=names-problem")[1].split("</div>")[0]
+    assert "hidden" not in banner.split(">")[0] and "ch1" in banner
+    assert f"data-based-on='{_sha(store)}'" in banner and "id=names-rewrite" in banner
+    (item,) = _out_of_date(client)
+    assert (
+        item["rank"] == 1 and item["url"] == "/names#names-problem" and item["scene"] == "ch1-s001"
+    )
+    assert _post(client, store, action="rewrite").status_code == 200
+    assert not _out_of_date(client) and "written" in _ch1_file_mark(client.get("/names").text)
+
+
+def test_a_missing_view_that_should_be_written_is_out_of_date(client, app_data, store):
+    # a newly captured chapter, or a crash after the log row: the rail used to say "written" with no file
+    assert _post(client, store, action="decide", speaker="Pell", known_from=None).status_code == 200
+    (app_data / "ch1" / "names.json").unlink()
+    assert "out of date" in _ch1_file_mark(client.get("/names").text)
+    assert len(_out_of_date(client)) == 1
+
+
+def test_a_leftover_file_for_a_withheld_view_is_out_of_date_too(client, app_data):
+    # ch1 waits for Pell, so its file must be gone; a leftover one would let pass 2 run unguarded
+    (app_data / "ch1" / "names.json").write_text(json.dumps(TODAY), "utf-8")
+    reasons = [i["reason"] for i in _names_items(client)]
+    assert any("out of date" in r for r in reasons) and "names undecided: 1 speakers" in reasons
+    assert "out of date" in _ch1_file_mark(client.get("/names").text)
+
+
 def test_no_names_queue_item_once_everyone_who_talks_is_decided(client, store):
     _post(client, store, action="decide", speaker="Pell", known_from=None)
     assert not _names_items(client)
@@ -1050,6 +1103,9 @@ def test_the_bible_card_says_when_the_name_is_known_and_links_to_its_row(client,
     from test_bible import draft
 
     draft(app_data / "ch1")
+    (app_data / "ch1" / "names.json").write_text(
+        json.dumps(TODAY), "utf-8"
+    )  # the card reads the view
     page = client.get("/chapter/ch1/bible").text
     card = page.split("data-speaker='Tamsin'")[1].split("</article>")[0]
     assert "name known from:" in card and "/names#sp-" in card and "ch1 · ch1-s002 · 4" in card

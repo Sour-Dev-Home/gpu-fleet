@@ -140,6 +140,9 @@ class View:
     doc: dict | None  # None: not written, so the chapter's names are "not confirmed"
     why: str  # "written", or why not
     waiting: tuple[str, ...] = ()
+    on_disk: bool = (
+        True  # False: the chapter's file differs from this view (names.on_disk; review I2)
+    )
 
 
 def chapter_view(

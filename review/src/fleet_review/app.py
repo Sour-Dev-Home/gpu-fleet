@@ -1,6 +1,7 @@
 """The FastAPI app (spec sections 2 and 3). Files are re-read on each request: they are small, and the pipeline may
 rewrite them while the app runs."""
 
+import dataclasses
 import datetime
 import threading
 from contextlib import asynccontextmanager
@@ -150,6 +151,11 @@ def create_app(
             if ch in by
             else names.View(ch, None, "no script-table rows for this chapter")
             for ch in order
+        }
+        # the file on disk against the computed view: a crash after the log row, a hand edit or re-segmentation
+        # leaves it out of date, and the page and the queue say so (review I2)
+        views = {
+            ch: dataclasses.replace(v, on_disk=names.on_disk(data, v)) for ch, v in views.items()
         }
         return record, last, lines, rows, order, views, namecands.display_names(rows)
 

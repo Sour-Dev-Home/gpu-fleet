@@ -1410,7 +1410,11 @@ def _names_rail(model: dict) -> str:
     files = ""
     for ch in captured:
         v = views[ch]
-        if v.why == "written":
+        if (
+            not v.on_disk
+        ):  # the file differs from the computed view (review I2): the banner's Rewrite heals it
+            href, mark = "#names-problem", pill("bad", "out of date: Rewrite")
+        elif v.why == "written":
             href, mark = "#names-list", pill("ok", "written")
         elif v.waiting:
             href = f"/names?filter=undecided&chapter={quote(ch)}"
@@ -1502,9 +1506,22 @@ def names_page(model: dict) -> str:
     opts += "".join(
         f"<option value='reveal:{esc(c)}'>Revealed in {esc(c)}</option>" for c in revealed
     )
-    work = (
-        "<div id=names-problem class='note conflict' role=alert hidden><p></p>"
-        "<button type=button class=btn id=names-rewrite hidden>Rewrite the files</button></div>"
+    # a chapter file that differs from what the log and the borders give (review I2): shown from the start, with the
+    # one action that heals it; otherwise the banner waits for a failed save
+    stale = [ch for ch in captured if not model["views"][ch].on_disk]
+    if stale:
+        problem = (
+            f"<div id=names-problem class='note conflict' role=alert><p>Out of date: the names.json of "
+            f"{esc(', '.join(stale))} no longer matches the names record and the scene borders. Rewrite the files "
+            "before pass 2 reads them.</p><button type=button class=btn id=names-rewrite "
+            f"data-based-on='{esc(model['based_on'])}'>Rewrite the files</button></div>"
+        )
+    else:
+        problem = (
+            "<div id=names-problem class='note conflict' role=alert hidden><p></p>"
+            "<button type=button class=btn id=names-rewrite hidden>Rewrite the files</button></div>"
+        )
+    work = problem + (
         "<div class=filters role=search>"
         "<input type=search id=names-search placeholder='Search a name or form' aria-label='Search a name or form'>"
         f"<div class=seg role=group aria-label=Show>{segs}</div>"

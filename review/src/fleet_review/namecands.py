@@ -341,6 +341,9 @@ def display_names(rows: list[dict]) -> dict:
     return _Shown({r["speaker"]: bible.display_name(r) for r in rows})
 
 
+REWRITE_ANCHOR = "names-problem"  # the names page's banner with the Rewrite button
+
+
 def queue_items(views: dict[str, "names.View"], first_scene: dict[str, str],
                 shown: dict | None = None) -> list[QueueItem]:  # fmt: skip
     """One queue item per captured chapter whose view is withheld (ADR 0070): the undecided count (the names page's
@@ -349,7 +352,12 @@ def queue_items(views: dict[str, "names.View"], first_scene: dict[str, str],
     shown = shown or {}
     out = []
     for ch, v in views.items():
-        if v.doc is not None or ch not in first_scene:
+        if ch not in first_scene:
+            continue
+        if not v.on_disk:  # the file could name a character too early: first (review I2)
+            out.append(QueueItem(first_scene[ch], "names", 1, f"names: {ch} names.json out of date: Rewrite",
+                                 url=f"/names#{REWRITE_ANCHOR}"))  # fmt: skip
+        if v.doc is not None:
             continue
         if v.waiting:
             out.append(QueueItem(first_scene[ch], "names", 5, f"names undecided: {len(v.waiting)} speakers",
