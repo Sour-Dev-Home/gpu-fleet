@@ -185,6 +185,17 @@ def test_the_cli_placed_writes_bible_placed_json_and_leaves_the_draft_and_other_
     assert answers["char-02"]["via"] == "placed" and answers["char-01"] == {"via": "geometry"}
 
 
+@pytest.mark.parametrize("old", [[1, 2], "text", {"answers": [1]}])
+def test_a_damaged_answers_file_starts_a_fresh_one(tmp_path, monkeypatch, capsys, old):
+    # final review M11: the placed file is already written; a bad answers file must not end in a traceback
+    folder, _, _, _ = _cli_setup(tmp_path, monkeypatch)
+    cli._write(folder / "bible.answers.json", old)
+    assert cli.main(_args(tmp_path)) == 0
+    assert "Traceback" not in capsys.readouterr().err
+    doc = json.loads((folder / "bible.answers.json").read_text(encoding="utf-8"))
+    assert doc["schema"] == "bible-answers-v1" and set(doc["answers"]) == {"char-02"}
+
+
 def test_placed_reads_the_existing_draft_with_no_replace_and_moves_nothing(tmp_path, monkeypatch):
     # final review I3: only a new draft needs --replace; --placed never rewrites or moves the draft
     folder, raw, _, _ = _cli_setup(tmp_path, monkeypatch)

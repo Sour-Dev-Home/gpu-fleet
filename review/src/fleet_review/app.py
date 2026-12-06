@@ -477,7 +477,7 @@ def create_app(
             folder / bible.PLACES
         ).exists():  # a card an edit filled is no longer waiting for the worker
             bible.mirror_places(folder, chapter, st.draft_sha, store, new)
-        return {"recorded": [c.id]}
+        return {"recorded": [c.id], "warnings": bible.warnings(new)}
 
     @app.post("/api/chapter/{chapter}/bible")
     def save_bible(chapter: str, body: dict):

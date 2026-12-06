@@ -3,7 +3,8 @@
 Entities match by speaker (a merged gold entity by any of its speakers). Per matched speaker, over (scene, shot):
 tp = picked and in the gold; fp = picked, not in the gold; fn = in the gold and among the draft's candidates, not
 picked (what the model could have got); outside = in the gold but never offered as a candidate (a reviewer-added
-shot: a cast-stage miss, not a pick miss). A gold speaker with no draft entity (skipped) misses all its shots.
+shot: a cast-stage miss, not a pick miss). A gold speaker with no draft entity (skipped) misses all its shots, and
+a place-me card's (`needs_place`, ADR 0080) appearances are not picks: it is reported as unpicked.
 Output holds ids and counts only, never names or game text."""
 
 from typing import Any
@@ -34,13 +35,15 @@ def score(draft: dict, gold: dict) -> dict[str, Any]:
                          "exact": False})  # fmt: skip
             continue
         used.add(d["id"])
-        got = _shots(d)
+        # a place-me card (ADR 0080) lists every candidate as an appearance, but code picked none: unpicked
+        unpicked = bool(d.get("needs_place"))
+        got = set() if unpicked else _shots(d)
         cands = (
             {(c["scene"], int(c["shot"])) for c in d["candidates"]} if "candidates" in d else want
         )
         rows.append({"gold": g["id"], "draft": d["id"], "tp": len(got & want), "fp": len(got - want),
                      "fn": len((want & cands) - got), "outside": len(want - cands),
-                     "exact": got == want & cands})  # fmt: skip
+                     "exact": got == want & cands, "unpicked": unpicked})  # fmt: skip
     tp, fp, fn = (sum(r[k] for r in rows) for k in ("tp", "fp", "fn"))
     p, r = _ratio(tp, tp + fp), _ratio(tp, tp + fn)
     return {
@@ -71,5 +74,6 @@ def report(r: dict) -> str:
     for x in r["rows"]:
         mark = "=" if x["exact"] else " "
         lines.append(f"{mark} {x['gold']} <- {x['draft'] or 'missing':8} tp {x['tp']:2} fp {x['fp']:2} "
-                     f"fn {x['fn']:2} outside {x['outside']}")  # fmt: skip
+                     f"fn {x['fn']:2} outside {x['outside']}"
+                     + (" (place-me card: unpicked)" if x.get("unpicked") else ""))  # fmt: skip
     return "\n".join(lines)

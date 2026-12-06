@@ -7,7 +7,7 @@ from functools import cache
 from html import escape as esc
 from importlib import resources
 
-from . import pass2rules
+from . import bible, pass2rules
 from .media import snap
 from .state import CardState, QueueItem, SceneView
 from .store import Correction
@@ -689,6 +689,13 @@ def bible_page(
         skipped += (
             "<div class='note stale' role=alert><p>bible.placed.json is for another draft and is ignored: "
             "place again and re-run <code>fleet-pass2 bible --placed</code>.</p></div>"
+        )
+    shotless = bible.warnings(st.entities)
+    if shotless:  # final review M5: allowed, but pass 2 will never see these
+        skipped += (
+            "<div class=note role=status><p>"
+            + "; ".join(esc(w) for w in shotless)
+            + ". Add a shot, or merge the card into the one it belongs to.</p></div>"
         )
     if moved:  # final review I2: the description was made for an earlier (or undone) click, so it is not offered
         skipped += (

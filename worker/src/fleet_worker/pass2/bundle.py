@@ -95,6 +95,39 @@ def _doc(raw: bytes, name: str, *keys: str):
     return doc
 
 
+_SPEAKER_KEYS = {"speaker", "box", "forms", "shown_from"}
+
+
+def _names(raw: bytes) -> list[dict]:
+    """names.json's speakers, checked with fleet-review's rules (listen.read_names, final review M3): {chapter,
+    speakers: [{speaker, box, forms, shown_from: {scene, order} | null}]}, no blank speaker or form (a blank guarded
+    name would match every text). Messages name the file, never its content."""
+    doc = _doc(raw, "names.json")
+    speakers = (
+        doc["speakers"] if isinstance(doc, dict) and set(doc) == {"chapter", "speakers"} else None
+    )
+    if not isinstance(speakers, list):
+        raise ChapterError("names.json is {chapter, speakers}")
+    for sp in speakers:
+        at = sp.get("shown_from") if isinstance(sp, dict) else None
+        ok = (
+            isinstance(sp, dict)
+            and set(sp) == _SPEAKER_KEYS
+            and isinstance(sp["speaker"], str)
+            and sp["speaker"].strip() != ""
+            and isinstance(sp["box"], str)
+            and isinstance(sp["forms"], list)
+            and all(isinstance(f, str) and f.strip() != "" for f in sp["forms"])
+            and (at is None or (isinstance(at, dict) and set(at) == {"scene", "order"}
+                                and isinstance(at["scene"], str) and isinstance(at["order"], int)))
+        )  # fmt: skip
+        if not ok:
+            raise ChapterError(
+                "names.json: a speaker is {speaker, box, forms, shown_from: {scene, order} or null}"
+            )
+    return speakers
+
+
 def _confirmed_bible(ch: Path) -> bytes | None:
     """bible.json's bytes, if it is confirmed: it records the sha256 of the draft it was confirmed from, and a newer
     bible.draft.json (one re-drafted after the confirmation) makes it stale. No draft file: the bible stands alone."""
@@ -164,7 +197,7 @@ def load_chapter(data: Path, chapter: str, table: Path, *, need_bible: bool = Tr
         lines=json.loads(lines_raw)["lines"],
         lines_sha256=lines_sha,
         rows=rows,
-        names=json.loads(names_raw)["speakers"],
+        names=_names(names_raw),
         names_sha256=hashlib.sha256(names_raw).hexdigest(),
         bible=_doc(bible_raw, "bible.json", "entities") if bible_raw is not None else [],
         bible_sha256=hashlib.sha256(bible_raw).hexdigest() if bible_raw is not None else "",

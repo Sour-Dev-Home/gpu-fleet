@@ -39,12 +39,28 @@ class BibleState:
         return self.draft.get("skipped") or []
 
 
+class BibleFileError(ValueError):
+    """bible.draft.json or bible.json is not the JSON object it should be (a hand edit, a cut-off write)."""
+
+
+def _parsed(raw: bytes, name: str) -> dict:
+    try:
+        doc = json.loads(raw)
+    except ValueError as e:
+        raise BibleFileError(f"{name} does not parse: {type(e).__name__}") from e
+    if not isinstance(doc, dict):
+        raise BibleFileError(f"{name} does not parse: not a JSON object")
+    return doc
+
+
 def bible_state(folder: Path, chapter: str, store: Store) -> BibleState | None:
     path = folder / DRAFT
     if not path.is_file():
         return None
     raw = path.read_bytes()
-    doc, sha = json.loads(raw), hashlib.sha256(raw).hexdigest()
+    doc, sha = _parsed(raw, DRAFT), hashlib.sha256(raw).hexdigest()
+    if not isinstance(doc.get("entities"), list):
+        raise BibleFileError(f"{DRAFT} does not parse: no entity list")
     rows = [c for c in store.history(chapter) if c.target == TARGET and c.based_on == sha]
     c = store.effective(chapter, TARGET)
     edited = c is not None and c.based_on == sha and c.kind in _EDITS
@@ -54,7 +70,7 @@ def bible_state(folder: Path, chapter: str, store: Store) -> BibleState | None:
         if r.kind in _EDITS:
             seen |= {e["id"] for e in r.value}
     conf = folder / CONFIRMED
-    done = json.loads(conf.read_text(encoding="utf-8")) if conf.is_file() else {}
+    done = _parsed(conf.read_bytes(), CONFIRMED) if conf.is_file() else {}
     # an edit made after Confirm leaves bible.json behind, so the bible is unconfirmed again
     same_draft = done.get("draft_sha256") == sha
     confirmed = same_draft and done.get("entities") == entities
@@ -366,6 +382,16 @@ def problems(entities: list[dict], names: list[dict] | None, rows: list[dict], s
     return out
 
 
+def warnings(entities: list[dict]) -> list[str]:
+    """What the checks allow but the maintainer should know (final review M5): pass 2 gives each scene the bible
+    entities that appear in it, so an entity with no shots never reaches pass 2."""
+    return [
+        f"{e['id']} has no shots; pass 2 will never see it"
+        for e in entities
+        if not any(a.get("shots") for a in e.get("appearances") or [])
+    ]
+
+
 def confirm(folder: Path, st: BibleState, entities: list[dict]) -> Path:
     """bible.json's draft_sha256 is the SHA-256 of bible.draft.json's raw bytes (st.draft_sha), never of re-serialised
     JSON: the worker compares it with the hash of the file it reads."""
@@ -490,7 +516,14 @@ def queue_items(
 ) -> list[QueueItem]:
     out = []
     for chapter, folder in folders.items():
-        st = bible_state(folder, chapter, store)
+        try:
+            st = bible_state(folder, chapter, store)
+        except (
+            BibleFileError
+        ) as e:  # final review M10: skip this chapter with a note, never fail the queue
+            out.append(QueueItem(first_scene[chapter], "bible", 5, f"bible skipped: {e}",
+                                 url=f"/chapter/{chapter}/bible"))  # fmt: skip
+            continue
         if st is not None and not st.confirmed:
             out.append(QueueItem(first_scene[chapter], "bible", 5, "bible not confirmed",
                                  url=f"/chapter/{chapter}/bible"))  # fmt: skip

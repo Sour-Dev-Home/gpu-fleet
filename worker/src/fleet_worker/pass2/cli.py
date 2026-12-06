@@ -439,10 +439,13 @@ def _bible_placed(a) -> int:
         "schema": "bible-placed-v1", "chapter": a.chapter, "draft_sha256": sha, "model": a.model,
         "model_digest": digest, "prompt_version": config.GEOMETRY_BIBLE_VERSION, "entities": entities,
     })  # fmt: skip
+    fresh = {"schema": "bible-answers-v1", "chapter": a.chapter, "model": a.model, "answers": {}}
     try:  # the draft run's answers file keeps its other speakers; these gain `via: placed`
         old = _read(folder / "bible.answers.json")
     except (OSError, ValueError):
-        old = {"schema": "bible-answers-v1", "chapter": a.chapter, "model": a.model, "answers": {}}
+        old = fresh
+    if not isinstance(old, dict) or not isinstance(old.get("answers", {}), dict):
+        old = fresh  # final review M11: a damaged file is replaced, never a traceback after bible.placed.json
     old.setdefault("answers", {}).update(answers)
     _write(folder / "bible.answers.json", old)
     for s in skipped:

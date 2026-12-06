@@ -224,6 +224,33 @@ def test_a_malformed_chapter_file_names_itself_and_leaks_no_content(tmp_path, na
     assert "SECRET-TEXT" not in str(e.value)
 
 
+_SP = {"speaker": "Ilse", "box": "?", "forms": [], "shown_from": None}
+
+
+@pytest.mark.parametrize(
+    "doc",
+    [
+        {"chapter": "ch1"},  # no speakers
+        {"chapter": "ch1", "speakers": {}, "extra": 1},
+        {
+            "chapter": "ch1",
+            "speakers": [{**_SP, "speaker": " "}],
+        },  # a blank name is guarded everywhere
+        {"chapter": "ch1", "speakers": [{**_SP, "forms": [""]}]},
+        {"chapter": "ch1", "speakers": [{**_SP, "colour": "red"}]},
+        {"chapter": "ch1", "speakers": [{**_SP, "box": None}]},
+        {"chapter": "ch1", "speakers": [{**_SP, "shown_from": {"scene": "ch1-s002"}}]},
+        {"chapter": "ch1", "speakers": ["Ilse"]},
+    ],
+)
+def test_names_json_has_the_rooms_shape(tmp_path, doc):
+    # final review M3: the same rules as fleet-review's listen.read_names, so a bad file breaks both sides alike
+    make_chapter(tmp_path / "data", tmp_path / "table")
+    write(tmp_path / "data" / "ch1" / "names.json", doc)
+    with pytest.raises(bundle.ChapterError, match=r"names\.json"):
+        bundle.load_chapter(tmp_path / "data", "ch1", tmp_path / "table")
+
+
 def test_a_bible_without_entities_names_the_missing_key(tmp_path):
     make_chapter(tmp_path / "data", tmp_path / "table")
     write(tmp_path / "data" / "ch1" / "bible.json", {"schema": "bible-v1"})

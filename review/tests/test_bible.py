@@ -257,6 +257,30 @@ def test_edit_then_confirm_through_the_routes_keeps_the_edit(client, data):
     assert "Edited." in client.get("/chapter/ch1/bible").text
 
 
+@pytest.mark.parametrize(
+    ("name", "text"), [(bible.DRAFT, "{not json"), (bible.CONFIRMED, "[1, 2]")]
+)
+def test_a_damaged_bible_file_skips_that_chapter_with_a_note_not_a_500(client, data, name, text):
+    # final review M10: one hand-damaged file must not take the whole queue down
+    draft(data / "ch1")
+    (data / "ch1" / name).write_text(text, encoding="utf-8")
+    r = client.get("/api/queue")
+    assert r.status_code == 200
+    (item,) = [i for i in r.json() if i["panel"] == "bible"]
+    assert "does not parse" in item["reason"] and name in item["reason"]
+    assert client.get("/").status_code == 200
+
+
+def test_an_entity_with_no_shots_is_a_warning_not_an_error(client, data):
+    # final review M5: pass 2 slices the bible by appearances, so a card with none never reaches it
+    none = {**ENTS[1], "appearances": []}
+    draft(data / "ch1", [ENTS[0], none])
+    warn = f"{none['id']} has no shots; pass 2 will never see it"
+    assert warn in client.get("/chapter/ch1/bible").text
+    r = client.post("/api/chapter/ch1/bible", json={"action": "confirm"})
+    assert r.status_code == 200 and r.json()["warnings"] == [warn]
+
+
 def test_a_scene_id_in_a_text_is_scaffolding_as_the_worker_says(client, data):
     # final review M1: the worker's literals hold the chapter's scene ids; the review's now do too
     draft(data / "ch1")
