@@ -50,6 +50,27 @@ def test_an_unknown_key_is_refused_not_ignored(tmp_path):
         config.load_config(tmp_path)
 
 
+def test_the_rooms_own_keys_in_the_shared_file_are_ignored(tmp_path):
+    # final review I5: <data>/review/pass2-config.json is the room's file too; its v1 keys are not pass 2's
+    (tmp_path / "review").mkdir()
+    (tmp_path / "review" / "pass2-config.json").write_text(
+        '{"summary_before_line1": true, "summary_brief_cap": 90, "snap_t": 1.5}', encoding="utf-8"
+    )
+    cfg = config.load_config(tmp_path)
+    assert (
+        cfg["snap_t"] == 1.5
+        and "summary_before_line1" not in cfg
+        and "summary_brief_cap" not in cfg
+    )
+
+
+def test_the_room_only_keys_are_exactly_the_rooms_keys_pass2_lacks():
+    if not REVIEW_COPY.is_file():
+        pytest.skip("the review package is not beside the worker (an sdist build)")
+    room = json.loads(REVIEW_COPY.read_text(encoding="utf-8"))
+    assert set(room) - set(config.CONFIG_KEYS) == set(config.ROOM_ONLY)
+
+
 def test_the_rooms_copy_holds_every_pass2_key_with_the_same_value():
     if not REVIEW_COPY.is_file():
         pytest.skip("the review package is not beside the worker (an sdist build)")

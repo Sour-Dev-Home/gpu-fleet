@@ -36,12 +36,12 @@ review_js() {
     if [ -n "$strict" ]; then echo "review js: FAILED (no node)"; failed=1; else echo "review js: skipped (no node)"; fi
     return
   fi
-  for t in js-check cleanup-check bible-check browser-check; do
+  for t in js-check cleanup-check bible-check browser-check listen-check; do
     missing=""
     if [ "$t" != js-check ]; then
       command -v uv >/dev/null || missing="$missing uv"
       command -v ffmpeg >/dev/null || missing="$missing ffmpeg"
-      if [ "$t" = bible-check ] || [ "$t" = browser-check ]; then have_edge || missing="$missing Microsoft-Edge"; fi
+      if [ "$t" != cleanup-check ]; then have_edge || missing="$missing Microsoft-Edge"; fi
     fi
     if [ -n "$missing" ]; then
       if [ -n "$strict" ]; then echo "review $t: FAILED (missing:$missing)"; failed=1

@@ -2,8 +2,33 @@ import hashlib
 import json
 
 import pytest
-from fleet_review import bible
+from conftest import BASE, PORT, TOKEN
+from fastapi.testclient import TestClient
+from fleet_review import bible, pass2rules
+from fleet_review.app import create_app
+from fleet_review.media import Media
 from test_listen import make_client, room  # noqa: F401  (fixtures: the listening room's chapter)
+
+
+@pytest.fixture
+def client(data, store):
+    """conftest's client with a script table (empty): the bible's checks and Confirm need one (final review I4)."""
+    (data / "table").mkdir()
+    (data / "table" / "script-table.jsonl").write_text("", encoding="utf-8")
+    app = create_app(data, TOKEN, PORT, store=store, media=Media(data, run=lambda argv: None),
+                     table=data / "table")  # fmt: skip
+    c = TestClient(app, base_url=BASE, raise_server_exceptions=False)
+    assert c.get(f"/?t={TOKEN}", follow_redirects=False).status_code == 303
+    return c
+
+
+@pytest.fixture
+def tableless(data, store):
+    app = create_app(data, TOKEN, PORT, store=store, media=Media(data, run=lambda argv: None))
+    c = TestClient(app, base_url=BASE, raise_server_exceptions=False)
+    assert c.get(f"/?t={TOKEN}", follow_redirects=False).status_code == 303
+    return c
+
 
 ENTS = [
     {
@@ -230,6 +255,38 @@ def test_edit_then_confirm_through_the_routes_keeps_the_edit(client, data):
     doc = json.loads((data / "ch1" / "bible.json").read_text(encoding="utf-8"))
     assert doc["entities"][0]["full"] == "Edited."
     assert "Edited." in client.get("/chapter/ch1/bible").text
+
+
+@pytest.mark.parametrize(
+    ("name", "text"), [(bible.DRAFT, "{not json"), (bible.CONFIRMED, "[1, 2]")]
+)
+def test_a_damaged_bible_file_skips_that_chapter_with_a_note_not_a_500(client, data, name, text):
+    # final review M10: one hand-damaged file must not take the whole queue down
+    draft(data / "ch1")
+    (data / "ch1" / name).write_text(text, encoding="utf-8")
+    r = client.get("/api/queue")
+    assert r.status_code == 200
+    (item,) = [i for i in r.json() if i["panel"] == "bible"]
+    assert "does not parse" in item["reason"] and name in item["reason"]
+    assert client.get("/").status_code == 200
+
+
+def test_an_entity_with_no_shots_is_a_warning_not_an_error(client, data):
+    # final review M5: pass 2 slices the bible by appearances, so a card with none never reaches it
+    none = {**ENTS[1], "appearances": []}
+    draft(data / "ch1", [ENTS[0], none])
+    warn = f"{none['id']} has no shots; pass 2 will never see it"
+    assert warn in client.get("/chapter/ch1/bible").text
+    r = client.post("/api/chapter/ch1/bible", json={"action": "confirm"})
+    assert r.status_code == 200 and r.json()["warnings"] == [warn]
+
+
+def test_a_scene_id_in_a_text_is_scaffolding_as_the_worker_says(client, data):
+    # final review M1: the worker's literals hold the chapter's scene ids; the review's now do too
+    draft(data / "ch1")
+    r = client.post("/api/chapter/ch1/bible", json={"action": "edit", "id": "char-01", "label": "the courier",
+                                                    "full": "Seen in ch1-s002 by the gate."})  # fmt: skip
+    assert r.status_code == 400 and "scaffolding" in r.json()["detail"]
 
 
 def test_confirm_hashes_the_raw_draft_bytes(client, data):
@@ -500,8 +557,10 @@ def test_no_script_table_or_no_lines_gives_no_speaker_cards():
     assert bible.speaker_cards(CARD_SCENES, CARD_LINES, CARD_ROWS, None) == []
 
 
-def test_the_page_shows_every_shot_lazily_and_says_when_the_table_is_missing(client, data):
+def test_the_page_shows_every_shot_lazily_and_says_when_the_table_is_missing(tableless, data):
     from test_listen import manifest
+
+    client = tableless
 
     ent = {**ENTS[0], "appearances": [{"scene": "ch1-s002", "shots": [1, 2]}]}
     draft(data / "ch1", [ent, ENTS[1]])
@@ -624,6 +683,16 @@ def test_candidate_frames_carry_a_frame_when_the_shot_is_known_and_none_otherwis
         {"scene": "ch1-s003", "shot": 5, "line": "e:2", "t": None, "end": None, "src": None},
     ]  # fmt: skip
     assert got["char-02"] == []
+
+
+def test_a_place_me_candidates_frame_is_at_its_own_time_the_one_the_worker_crops():
+    # final review I1: the click is made on the frame fleet-pass2 bible --placed crops, not at the shot's start
+    shots = {"ch1-s002": [{"shot": 3, "start": 6.0}, {"shot": 2, "start": 3.5}]}
+    card = {**SF[0], "needs_place": True,
+            "candidates": [{"scene": "ch1-s002", "shot": 2, "line": "e:1", "t": 4.75}]}  # fmt: skip
+    (got,) = bible.candidate_frames([card], shots)["char-01"]
+    assert got["t"] == 4.75 and got["src"] == "/media/ch1-s002/frame?t=4.750"
+    assert got["end"] == 6.0
 
 
 def _sf_draft(folder):
@@ -889,9 +958,141 @@ def test_the_page_carries_the_click_and_the_placed_description_of_this_draft(mak
         "full": "A tall guard in grey mail.",
         "scene": "ch1-s003",
         "shot": 5,
+        "x": 0.8,
+        "y": 0.25,
     }
     assert _embedded(page)["char-01"]["needs_place"] is False and "another draft" not in page
-    assert "click the speaker" in page
+    assert "click the speaker" in page and "placed again" not in page
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"action": "confirm"},
+        {
+            "action": "edit",
+            "id": "char-01",
+            "label": "the courier",
+            "full": "A courier.",
+            "speaker": "Tam",
+        },
+    ],
+)
+def test_without_the_script_table_the_checks_and_confirm_are_refused(
+    make_client,  # noqa: F811
+    room,  # noqa: F811
+    store,
+    body,
+):
+    # final review I4: the script-run and table-name checks need the table, as the listening room says
+    _place_draft(room / "ch1")
+    r = make_client(table=False).post(URL, json=body)
+    assert r.status_code == 400 and r.json()["detail"] == pass2rules.NO_SCRIPT
+    assert store.history("ch1") == [] and not (room / "ch1" / bible.CONFIRMED).exists()
+
+
+def test_a_click_on_a_candidate_a_merge_brought_in_is_refused(make_client, room, store):  # noqa: F811
+    # final review M4: --placed checks the draft card's candidates, so the page must too
+    other = {**PLACE_ME, "id": "char-03", "speaker": None, "first": {"scene": "ch1-s003", "shot": 4},
+             "appearances": [{"scene": "ch1-s003", "shots": [4]}],
+             "candidates": [{"scene": "ch1-s003", "shot": 4, "line": "e:5"}]}  # fmt: skip
+    draft(room / "ch1", [{**SF[0], "speaker": "Tam"}, PLACE_ME, other], method="speaker-first")
+    c = make_client()
+    r = c.post(URL, json={"action": "merge", "keep": "char-02", "drop": "char-03"})
+    assert r.status_code == 200, r.text
+    r = c.post(URL, json={**CLICK, "scene": "ch1-s003", "shot": 4})
+    assert r.status_code == 400 and "candidate" in r.json()["detail"]
+    assert c.post(URL, json=CLICK).status_code == 200  # its own draft candidate still takes a click
+
+
+def test_two_saves_at_once_both_keep_their_change(make_client, room, store, monkeypatch):  # noqa: F811
+    # final review M9: each save reads the state inside the lock, so the second starts from the first's result
+    import threading
+    import time
+
+    draft(
+        room / "ch1",
+        [{**SF[0], "speaker": "Tam"}, {**SF[1], "speaker": "Wren"}],
+        method="speaker-first",
+    )
+    real = bible.bible_state
+
+    def slow(*a, **k):
+        got = real(*a, **k)
+        time.sleep(
+            0.3
+        )  # both requests read before either stores, unless the read is under the lock
+        return got
+
+    monkeypatch.setattr(bible, "bible_state", slow)
+    c = make_client()
+    edits = [{"action": "edit", "id": i, "label": f"the guard {n}", "full": "A guard.", "speaker": s}
+             for n, (i, s) in enumerate((("char-01", "Tam"), ("char-02", "Wren")), 1)]  # fmt: skip
+    codes = []
+    threads = [
+        threading.Thread(target=lambda b=b: codes.append(c.post(URL, json=b).status_code))
+        for b in edits
+    ]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert codes == [200, 200]
+    final = store.effective("ch1", bible.TARGET).value
+    assert [e["label"] for e in final] == ["the guard 1", "the guard 2"]
+
+
+def test_a_click_needs_no_script_table(make_client, room):  # noqa: F811
+    _place_draft(room / "ch1")
+    assert make_client(table=False).post(URL, json=CLICK).status_code == 200
+
+
+def _placed_file(room, sha, **at):  # noqa: F811
+    one = {"scene": "ch1-s003", "shot": 5, "x": 0.8, "y": 0.25, **at}
+    placed = {"schema": "bible-placed-v1", "chapter": "ch1", "draft_sha256": sha, "model": "m:1",
+              "prompt_version": "bible-sf6", "entities": {"char-02": {**one, "box": [0.65, 0.0, 0.95, 0.7],
+              "label": "the tall guard", "full": "A tall guard in grey mail."}}}  # fmt: skip
+    (room / "ch1" / bible.PLACED).write_text(json.dumps(placed), encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    "second",
+    [
+        {"x": 0.2},  # the same shot, another person
+        {"y": 0.9},
+        {"scene": "ch1-s002", "shot": 2},  # another candidate shot
+    ],
+)
+def test_a_new_click_retires_the_old_placed_description(make_client, room, second):  # noqa: F811
+    # final review I2: a description made for an earlier click is never offered for a later one
+    sha = _place_draft(room / "ch1")
+    c = make_client()
+    c.post(URL, json=CLICK)
+    _placed_file(room, sha)
+    c.post(URL, json={**CLICK, **second})
+    page = c.get("/chapter/ch1/bible").text
+    assert _embedded(page)["char-02"]["placed"] is None
+    assert "placed again: run fleet-pass2 bible --placed" in page
+
+
+def test_a_reverted_click_does_not_keep_its_description(make_client, room, store):  # noqa: F811
+    sha = _place_draft(room / "ch1")
+    c = make_client()
+    c.post(URL, json=CLICK)
+    _placed_file(room, sha)
+    c.post(f"/api/correction/{store.effective('ch1', bible.PLACE).id}/revert")
+    page = c.get("/chapter/ch1/bible").text
+    assert _embedded(page)["char-02"]["placed"] is None
+
+
+def test_a_click_within_a_millionth_still_matches(make_client, room):  # noqa: F811
+    sha = _place_draft(room / "ch1")
+    c = make_client()
+    c.post(URL, json=CLICK)
+    _placed_file(room, sha, x=0.8 + 5e-7)
+    page = c.get("/chapter/ch1/bible").text
+    assert _embedded(page)["char-02"]["placed"]["label"] == "the tall guard"
+    assert "placed again" not in page
 
 
 def test_a_placed_file_for_another_draft_is_ignored_with_a_note(make_client, room):  # noqa: F811

@@ -165,7 +165,7 @@ def test_a_speaker_with_no_geometry_candidate_gets_a_place_me_card_and_no_model_
     assert ilse["label"] and "needs_place" not in ilse
     assert (bram["label"], bram["full"], bram["seen"], bram["needs_place"]) == ("", "", True, True)
     assert bram["candidates"] == [
-        {"scene": "ch1-s002", "shot": 5, "line": bram["candidates"][0]["line"]}
+        {"scene": "ch1-s002", "shot": 5, "line": bram["candidates"][0]["line"], "t": 112.0}
     ]
     assert bram["appearances"] == [{"scene": "ch1-s002", "shots": [5]}]
     assert answers["char-02"]["outcome"] == "needs_place" and answers["char-02"]["answer"] is None

@@ -39,12 +39,28 @@ class BibleState:
         return self.draft.get("skipped") or []
 
 
+class BibleFileError(ValueError):
+    """bible.draft.json or bible.json is not the JSON object it should be (a hand edit, a cut-off write)."""
+
+
+def _parsed(raw: bytes, name: str) -> dict:
+    try:
+        doc = json.loads(raw)
+    except ValueError as e:
+        raise BibleFileError(f"{name} does not parse: {type(e).__name__}") from e
+    if not isinstance(doc, dict):
+        raise BibleFileError(f"{name} does not parse: not a JSON object")
+    return doc
+
+
 def bible_state(folder: Path, chapter: str, store: Store) -> BibleState | None:
     path = folder / DRAFT
     if not path.is_file():
         return None
     raw = path.read_bytes()
-    doc, sha = json.loads(raw), hashlib.sha256(raw).hexdigest()
+    doc, sha = _parsed(raw, DRAFT), hashlib.sha256(raw).hexdigest()
+    if not isinstance(doc.get("entities"), list):
+        raise BibleFileError(f"{DRAFT} does not parse: no entity list")
     rows = [c for c in store.history(chapter) if c.target == TARGET and c.based_on == sha]
     c = store.effective(chapter, TARGET)
     edited = c is not None and c.based_on == sha and c.kind in _EDITS
@@ -54,7 +70,7 @@ def bible_state(folder: Path, chapter: str, store: Store) -> BibleState | None:
         if r.kind in _EDITS:
             seen |= {e["id"] for e in r.value}
     conf = folder / CONFIRMED
-    done = json.loads(conf.read_text(encoding="utf-8")) if conf.is_file() else {}
+    done = _parsed(conf.read_bytes(), CONFIRMED) if conf.is_file() else {}
     # an edit made after Confirm leaves bible.json behind, so the bible is unconfirmed again
     same_draft = done.get("draft_sha256") == sha
     confirmed = same_draft and done.get("entities") == entities
@@ -84,14 +100,19 @@ PLACES = "bible.places.json"  # the clicks, mirrored for fleet-pass2 bible --pla
 PLACED = "bible.placed.json"  # what --placed wrote: a description per placed entity, for the draft it was made on
 
 
-def check_place(entities: list[dict], id_: str, scene: str, shot: int, x: float, y: float) -> None:
+def check_place(entities: list[dict], id_: str, scene: str, shot: int, x: float, y: float,
+                draft_entities: list[dict] | None = None) -> None:  # fmt: skip
     """Refuse a click that cannot be one: the entity must exist and still need placing, the shot must be one of its
-    candidates, and x and y are fractions of the frame (0..1, y down)."""
+    candidates, and x and y are fractions of the frame (0..1, y down). With `draft_entities` (final review M4) the
+    candidates are the draft card's, the list `fleet-pass2 bible --placed` checks: a candidate a merge brought in
+    from another card would be skipped there as not placeable."""
     e = next((e for e in entities if e["id"] == id_), None)
     if e is None:
         raise ValueError(f"no entity {id_}")
     if not e.get("needs_place"):
         raise ValueError(f"{id_} does not need placing")
+    if draft_entities is not None:
+        e = next((d for d in draft_entities if d.get("id") == id_), None) or {}
     if not any(c["scene"] == scene and c["shot"] == shot for c in e.get("candidates") or []):
         raise ValueError(f"{scene} shot {shot} is not one of {id_}'s candidate shots")
     if not (0 <= x <= 1 and 0 <= y <= 1):
@@ -138,11 +159,47 @@ def placed_descriptions(folder: Path, sha: str) -> tuple[dict[str, dict], bool]:
         if doc.get("draft_sha256") != sha:
             return {}, True
         return {
-            k: {"label": v["label"], "full": v["full"], "scene": v["scene"], "shot": v["shot"]}
+            k: {
+                "label": v["label"],
+                "full": v["full"],
+                "scene": v["scene"],
+                "shot": v["shot"],
+                "x": v["x"],
+                "y": v["y"],
+            }
             for k, v in doc["entities"].items()
         }, False
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return {}, False
+
+
+def _same_place(a: dict, b: dict) -> bool:
+    try:
+        return (
+            a["scene"] == b["scene"]
+            and a["shot"] == b["shot"]
+            and abs(a["x"] - b["x"]) <= 1e-6
+            and abs(a["y"] - b["y"]) <= 1e-6
+        )
+    except (KeyError, TypeError):
+        return False
+
+
+def placed_for_clicks(
+    placed: dict[str, dict], places: dict[str, dict], entities: list[dict]
+) -> tuple[dict[str, dict], list[str]]:
+    """(the placed descriptions made for each card's current click, the ids of waiting cards whose description was
+    made for another click). Final review I2: a re-click or a revert retires the old description, so the page never
+    fills a card with the text of the person clicked before."""
+    waiting = {e["id"] for e in entities if e.get("needs_place")}
+    keep: dict[str, dict] = {}
+    moved: list[str] = []
+    for k, v in placed.items():
+        if k in places and _same_place(v, places[k]):
+            keep[k] = v
+        elif k in waiting:
+            moved.append(k)
+    return keep, sorted(moved)
 
 
 def merge(entities: list[dict], keep: str, drop: str, scene_order: list[str]) -> list[dict]:
@@ -293,13 +350,13 @@ def _links(e: dict) -> list[str]:
 
 
 def problems(entities: list[dict], names: list[dict] | None, rows: list[dict], script: list[str],
-             cfg: dict, draft: bool = False) -> list[str]:  # fmt: skip
+             cfg: dict, draft: bool = False, scene_ids: list[str] | tuple[str, ...] = ()) -> list[str]:  # fmt: skip
     """Task 6's checks (the same as fleet-pass2 bible's) plus: a speaker link is a names.json speaker or empty, and
     an entity linked to a token speaker (the protagonist) has exactly the token's fallback as its label.
     draft: a save before confirm, where a text not written yet (a skipped speaker's blank card) is allowed; only
-    confirm needs every text."""
+    confirm needs every text. scene_ids: the chapter's scenes, scaffolding as the worker's checks hold them."""
     guarded = _guarded(names, rows)
-    literals = [e["id"] for e in entities]
+    literals = [e["id"] for e in entities] + list(scene_ids)
     out = [
         p["message"]
         for p in pass2rules.bible_problems(entities, guarded, script, literals, cfg)
@@ -323,6 +380,16 @@ def problems(entities: list[dict], names: list[dict] | None, rows: list[dict], s
     out += [f"{' and '.join(ids)} are linked to the same name: merge them into one entity"
             for ids in by_speaker.values() if len(ids) > 1]  # fmt: skip
     return out
+
+
+def warnings(entities: list[dict]) -> list[str]:
+    """What the checks allow but the maintainer should know (final review M5): pass 2 gives each scene the bible
+    entities that appear in it, so an entity with no shots never reaches pass 2."""
+    return [
+        f"{e['id']} has no shots; pass 2 will never see it"
+        for e in entities
+        if not any(a.get("shots") for a in e.get("appearances") or [])
+    ]
 
 
 def confirm(folder: Path, st: BibleState, entities: list[dict]) -> Path:
@@ -386,8 +453,12 @@ def candidate_frames(
             end = (
                 starts[at + 1] if at is not None and at + 1 < len(starts) else None
             )  # the lightbox plays the shot
-            src = frame_url(c["scene"], start) if start is not None else None
-            row.append({**c, "t": start, "end": end, "src": src})
+            # final review I1: a place-me candidate carries the time the worker crops at (`t`, source seconds); the
+            # page shows that frame for the click. Anything else shows the shot's start.
+            own = c.get("t")
+            at = own if isinstance(own, int | float) and not isinstance(own, bool) else start
+            src = frame_url(c["scene"], at) if at is not None else None
+            row.append({**c, "t": at, "end": end, "src": src})
         out[e["id"]] = row
     return out
 
@@ -445,7 +516,14 @@ def queue_items(
 ) -> list[QueueItem]:
     out = []
     for chapter, folder in folders.items():
-        st = bible_state(folder, chapter, store)
+        try:
+            st = bible_state(folder, chapter, store)
+        except (
+            BibleFileError
+        ) as e:  # final review M10: skip this chapter with a note, never fail the queue
+            out.append(QueueItem(first_scene[chapter], "bible", 5, f"bible skipped: {e}",
+                                 url=f"/chapter/{chapter}/bible"))  # fmt: skip
+            continue
         if st is not None and not st.confirmed:
             out.append(QueueItem(first_scene[chapter], "bible", 5, "bible not confirmed",
                                  url=f"/chapter/{chapter}/bible"))  # fmt: skip

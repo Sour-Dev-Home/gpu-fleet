@@ -117,9 +117,21 @@ OPTIONS: dict[str, dict] = {
 FRAME_VERSIONS = frozenset({"bible-sf5", "bible-sf6"})
 
 
+# Keys of <data>/review/pass2-config.json that belong to fleet-review's listening room only (its v1 texts): the file
+# is shared, so pass 2 ignores them (final review I5) and still refuses any other key it does not know.
+ROOM_ONLY = (
+    "summary_before_line1",
+    "summary_brief_cap",
+    "summary_full_cap",
+    "line_brief_cap",
+    "line_full_cap",
+)
+
+
 def _check(doc, where: str, partial: bool) -> dict:
     if not isinstance(doc, dict):
         raise ValueError(f"{where} is not a JSON object")  # noqa: TRY004 (callers catch ValueError)
+    doc = {k: v for k, v in doc.items() if k not in ROOM_ONLY}
     extra = sorted(set(doc) - set(CONFIG_KEYS))
     if extra:
         raise ValueError(f"{where} has unknown keys: {', '.join(extra)}")

@@ -52,6 +52,16 @@ def test_recall_counts_only_shots_the_model_could_pick_and_reports_the_rest():
     assert (row["tp"], row["fp"], row["fn"], row["outside"]) == (1, 0, 0, 1)
 
 
+def test_a_place_me_cards_appearances_are_not_picks():
+    # final review M6: an ADR 0080 card lists every candidate as an appearance; code picked none of them
+    card = {**_e("char-02", "Russell", {"s8": [1, 2, 3, 4, 5]}, CANDS["Russell"] + [("s8", 5)]),
+            "needs_place": True}  # fmt: skip
+    r = score.score({"entities": [card]}, {"entities": [GOLD["entities"][1]]})
+    row = r["rows"][0]
+    assert (row["tp"], row["fp"], row["fn"]) == (0, 0, 4) and row["unpicked"] is True
+    assert "place-me" in score.report(r)
+
+
 def test_a_merged_gold_entity_matches_the_draft_by_any_of_its_speakers():
     gold = {"entities": [_e("char-01", "Gallica", {"s2": [3]}, also=["Fairy"])]}
     draft = {"entities": [_e("char-07", "Fairy", {"s2": [3]}, [("s2", 3)])]}

@@ -396,10 +396,12 @@ def _grab_crops(
     entry: dict,
     shots_by_scene: dict[str, list[dict]],
     boxes: list[Box | None],
+    times: list[float] | None = None,
 ) -> list[bytes]:
     """One crop per geometry candidate, in candidate order, from the same temporary directory discipline as
-    `_grab_frames`: removed when this returns or fails; the bytes alone stay in memory until the speaker is done."""
-    times = frame_times(ch, entry, shots_by_scene)
+    `_grab_frames`: removed when this returns or fails; the bytes alone stay in memory until the speaker is done.
+    `times` (one per candidate) overrides `frame_times`."""
+    times = times if times is not None else frame_times(ch, entry, shots_by_scene)
     try:
         with tempfile.TemporaryDirectory(prefix="fleet-bible-frames-") as tmp:
             return [
@@ -527,12 +529,14 @@ def run(
                 answers[eid] = {"speaker": sids[entry["speaker"]], "outcome": "needs_place",
                                 "attempts": [], "answer": None}  # fmt: skip
             shots = [(c["scene"], c["shot"]) for c in entry["candidates"]]
-            place_cards.append(
-                {
-                    **_entity(eid, entry, {"label": "", "full": ""}, {}, pos, shots),
-                    "needs_place": True,
-                }
-            )
+            card = _entity(eid, entry, {"label": "", "full": ""}, {}, pos, shots)
+            # final review I1: each candidate carries the time `describe_placed` crops at, so the page shows the
+            # reviewer that very frame to click (not the shot's start, which can be another moment or shot)
+            for c, t in zip(
+                card["candidates"], frame_times(ch, entry, shots_by_scene), strict=True
+            ):
+                c["t"] = t
+            place_cards.append({**card, "needs_place": True})
             continue
         ver = GEOMETRY_BIBLE_VERSION if geo else version
         if geo:  # code located the speaker; the model only describes the crops (ADR 0074 amendment)
@@ -792,7 +796,13 @@ def describe_placed(
         if lore is not None:
             call["glossary"] = lore
         one = {**ent, "candidates": [cand]}
-        images = _grab_crops(frames, ch, one, shots_by_scene, [box])
+        at = cand.get("t")
+        # final review I1: crop the frame the page showed for the click (the draft's time for it); a draft made
+        # before candidates carried their time falls back to computing it the same way
+        good = isinstance(at, int | float) and not isinstance(at, bool)
+        images = _grab_crops(
+            frames, ch, one, shots_by_scene, [box], times=[float(at)] if good else None
+        )
         picked = people_at(
             next(s for s in shots_by_scene[cand["scene"]] if s["shot"] == cand["shot"]).get(
                 "people", []

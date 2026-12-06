@@ -359,16 +359,17 @@ def create_app(
                                       [r["text"] for r in rows or [] if isinstance(r.get("text"), str)],
                                       listen.load_config(data))  # fmt: skip
         placed, stale_placed = bible.placed_descriptions(folder, st.draft_sha)
+        places = bible.current_places(store, chapter, st.draft_sha, st.entities)
+        placed, moved = bible.placed_for_clicks(placed, places, st.entities)
         return pages.bible_page(
             chapter, st, [sp["speaker"] for sp in names or []], strips, cards,
             has_names=names is not None, has_lines=run.lines is not None, labels=labels,
             shown={sp["speaker"]: bible.display_name(sp) for sp in names or []},
-            cands=cands, places=bible.current_places(store, chapter, st.draft_sha, st.entities),
-            placed=placed, stale_placed=stale_placed,
+            cands=cands, places=places, placed=placed, stale_placed=stale_placed, moved=moved,
+            shotless=bible.warnings(st.entities),
         )  # fmt: skip
 
-    @app.post("/api/chapter/{chapter}/bible")
-    def save_bible(chapter: str, body: dict):
+    def _save_bible(chapter: str, body: dict):
         scenes, _, _ = state()
         folder = chapter_dirs(data, scenes).get(chapter)
         if folder is None:
@@ -402,19 +403,19 @@ def create_app(
         if (
             action == "place"
         ):  # ADR 0080: a click is a correction of its own, not a change of the entity list
-            try:
+            try:  # M4: the shot must be a candidate of the draft's card, the one the worker crops from
                 bible.check_place(
-                    st.entities, body["id"], body["scene"], body["shot"], body["x"], body["y"]
-                )
+                    st.entities, body["id"], body["scene"], body["shot"], body["x"], body["y"],
+                    st.draft.get("entities"),
+                )  # fmt: skip
             except (KeyError, ValueError, TypeError) as e:
                 raise HTTPException(400, f"bad place: {type(e).__name__}: {e}") from e
-            with PLACES_LOCK:  # two clicks at once must both reach the mirror
-                c = store.add(
-                    chapter, bible.PLACE, "set",
-                    {k: body[k] for k in ("id", "scene", "shot", "x", "y")},
-                    based_on=st.draft_sha, producer=st.draft["model"],
-                )  # fmt: skip
-                bible.mirror_places(folder, chapter, st.draft_sha, store, st.entities)
+            c = store.add(
+                chapter, bible.PLACE, "set",
+                {k: body[k] for k in ("id", "scene", "shot", "x", "y")},
+                based_on=st.draft_sha, producer=st.draft["model"],
+            )  # fmt: skip
+            bible.mirror_places(folder, chapter, st.draft_sha, store, st.entities)
             return {"recorded": [c.id]}
         try:
             if action == "edit":
@@ -456,31 +457,45 @@ def create_app(
                 400,
                 f"{len(st.skipped)} scene(s) were not read: tick the acknowledgement to confirm anyway",
             )
-        rows = listen.table_rows(table, {s.event for s in scenes if s.chapter == chapter}) or []
+        rows = listen.table_rows(table, {s.event for s in scenes if s.chapter == chapter})
+        if (
+            rows is None
+        ):  # final review I4: the script-run and table-name checks need it, as the room's do
+            raise HTTPException(400, pass2rules.NO_SCRIPT)
         found = bible.problems(new, listen.read_names(folder), rows,
                                [r["text"] for r in rows if isinstance(r.get("text"), str)],
-                               listen.load_config(data), draft=action != "confirm")  # fmt: skip
+                               listen.load_config(data), draft=action != "confirm",
+                               scene_ids=order)  # fmt: skip
         if found:
             raise HTTPException(400, "; ".join(found))
         if action == "confirm":
             bible.confirm(folder, st, new)  # first: a failed write leaves no confirm row
         kind = "confirm" if action == "confirm" else "set"
+        c = store.add(
+            chapter, bible.TARGET, kind, new, based_on=st.draft_sha, producer=st.draft["model"]
+        )
+        if (
+            folder / bible.PLACES
+        ).exists():  # a card an edit filled is no longer waiting for the worker
+            bible.mirror_places(folder, chapter, st.draft_sha, store, new)
+        return {"recorded": [c.id], "warnings": bible.warnings(new)}
+
+    @app.post("/api/chapter/{chapter}/bible")
+    def save_bible(chapter: str, body: dict):
+        # final review M9: the state is read, changed and stored under one lock, so two saves at once (two tabs)
+        # cannot both start from the same entity list and lose one change; clicks and their mirror share it
         with PLACES_LOCK:
-            c = store.add(
-                chapter, bible.TARGET, kind, new, based_on=st.draft_sha, producer=st.draft["model"]
-            )
-            if (
-                folder / bible.PLACES
-            ).exists():  # a card an edit filled is no longer waiting for the worker
-                bible.mirror_places(folder, chapter, st.draft_sha, store, new)
-        return {"recorded": [c.id]}
+            return _save_bible(chapter, body)
 
     @app.get("/scene/{scene}/pass2", response_class=HTMLResponse)
     def pass2_page(scene: str):
         scenes, view, _ = view_of(scene)
         got = load_v2(scene)
         if got is None:
-            raise HTTPException(404, "no pass2.json (pass2-v2) for this scene: run fleet-pass2 run")
+            raise HTTPException(
+                404,
+                "no pass2.json (pass2-v2) for this scene: the pass 2 runner is not built yet (plan Task 8)",
+            )
         doc, sha = got
         texts, _ = pass2review.effective_on(store, scene, pass2review.TEXTS, sha)
         imp, _ = pass2review.effective_on(store, scene, pass2review.IMPORTANCE_T, sha)

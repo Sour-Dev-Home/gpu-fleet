@@ -185,6 +185,25 @@ def test_the_cli_placed_writes_bible_placed_json_and_leaves_the_draft_and_other_
     assert answers["char-02"]["via"] == "placed" and answers["char-01"] == {"via": "geometry"}
 
 
+@pytest.mark.parametrize("old", [[1, 2], "text", {"answers": [1]}])
+def test_a_damaged_answers_file_starts_a_fresh_one(tmp_path, monkeypatch, capsys, old):
+    # final review M11: the placed file is already written; a bad answers file must not end in a traceback
+    folder, _, _, _ = _cli_setup(tmp_path, monkeypatch)
+    cli._write(folder / "bible.answers.json", old)
+    assert cli.main(_args(tmp_path)) == 0
+    assert "Traceback" not in capsys.readouterr().err
+    doc = json.loads((folder / "bible.answers.json").read_text(encoding="utf-8"))
+    assert doc["schema"] == "bible-answers-v1" and set(doc["answers"]) == {"char-02"}
+
+
+def test_placed_reads_the_existing_draft_with_no_replace_and_moves_nothing(tmp_path, monkeypatch):
+    # final review I3: only a new draft needs --replace; --placed never rewrites or moves the draft
+    folder, raw, _, _ = _cli_setup(tmp_path, monkeypatch)
+    assert cli.main(_args(tmp_path)) == 0
+    assert (folder / "bible.draft.json").read_bytes() == raw
+    assert sorted(p.name for p in folder.glob("bible.draft*.json")) == ["bible.draft.json"]
+
+
 def test_the_cli_placed_refuses_a_places_file_for_another_draft(tmp_path, monkeypatch, capsys):
     folder, _, _, asked = _cli_setup(tmp_path, monkeypatch)
     cli._write(folder / "bible.places.json", {"schema": "bible-places-v1", "chapter": "ch1",
@@ -294,7 +313,7 @@ def test_a_frames_run_with_no_event_data_says_so_before_the_run_and_counts_the_c
 ):
     _cli_setup(tmp_path, monkeypatch)
     monkeypatch.setattr(cli.llm, "capabilities", lambda *_: ["vision"])
-    assert cli.main(_bible_args(tmp_path)) == 0
+    assert cli.main(_bible_args(tmp_path, "--replace")) == 0
     cap = capsys.readouterr()
     assert "no --evt-dir: code cannot locate any speaker" in cap.err and "--pick" in cap.err
     assert "2 entities in bible.draft.json (2 need placing)" in cap.out
@@ -304,7 +323,7 @@ def test_no_note_with_event_data_or_pick_or_no_frames(tmp_path, monkeypatch, cap
     _cli_setup(tmp_path, monkeypatch)
     monkeypatch.setattr(cli.llm, "capabilities", lambda *_: ["vision"])
     for more in (["--pick"], ["--no-frames"]):
-        cli.main(_bible_args(tmp_path, *more))
+        assert cli.main(_bible_args(tmp_path, "--replace", *more)) == 0
         assert "no --evt-dir" not in capsys.readouterr().err
 
 
@@ -313,6 +332,7 @@ def _two_candidate_draft(tmp_path):
     bram = next(e for e in draft["entities"] if e["id"] == "char-02")
     first = bram["candidates"][0]
     other = {**first, "shot": 3, "line": first["line"].replace("4", "3")}
+    other.pop("t")  # no stored time (a draft from before I1): computed from its own line
     bram["candidates"] = [first, other]  # the click is on the second
     return draft, first, other
 
@@ -325,6 +345,30 @@ def test_the_crop_is_taken_at_the_clicked_candidates_time_not_the_first(tmp_path
     assert g.crops[0][0] == pytest.approx(
         104.1
     )  # line 3 (102-104) clamped into shot 3 (starts at 104)
+
+
+def test_a_place_me_cards_candidates_carry_the_frame_time_code_crops_at(tmp_path):
+    # final review I1: the page shows the frame the worker crops, so the click is on the same picture
+    draft = _draft(tmp_path)
+    bram = next(e for e in draft["entities"] if e["id"] == "char-02")
+    ch = _ch(tmp_path)
+    shots = {
+        s["scene"]: speaker_bible.scene_shots(tmp_path / "data", s["scene"], s["start"])
+        for s in ch.scenes
+    }
+    entry = {"candidates": bram["candidates"]}
+    assert [c["t"] for c in bram["candidates"]] == speaker_bible.frame_times(ch, entry, shots)
+    assert bram["candidates"][0]["t"] == 112.0
+    ilse = next(e for e in draft["entities"] if e["id"] == "char-01")
+    assert all("t" not in c for c in ilse["candidates"])  # only place-me cards need a click frame
+
+
+def test_describe_placed_crops_at_the_candidates_stored_time(tmp_path):
+    draft = _draft(tmp_path)
+    bram = next(e for e in draft["entities"] if e["id"] == "char-02")
+    bram["candidates"][0]["t"] = 113.25  # the frame the page showed for the click
+    _, g = _describe_placed(tmp_path, draft, _place())
+    assert [c[0] for c in g.crops] == [113.25]
 
 
 def test_a_placed_answer_that_copies_a_located_speakers_text_is_repaired_then_skipped(tmp_path):

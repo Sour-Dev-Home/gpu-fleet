@@ -1,21 +1,24 @@
 """fleet-pass2: pass 2 v2 on the maintainer's backends (ADR 0067). Subcommands:
   spike check-bundle FILE...            a hand-built bundle against schemas/pass2-bundle-v2.json
   spike run --bundles DIR --out DIR --model NAME [--ollama-url URL]
-  spike bible --inputs DIR --out DIR --model NAME [--ollama-url URL]
   spike seal --runs DIR --bundles DIR --models SMALL LARGE --out DIR
   spike tally --key FILE --scores FILE --incumbent NAME
-  bible --data DIR --chapter ID --table DIR [--ollama-url URL] [--reference PATH]   (Task 5)
-  run --data DIR --chapter ID --table DIR [--scene ID ...] [--ollama-url URL]       (Task 8)
-derived text goes only to the --ollama-url given; never print model text to the console or a log."""
+  bible --data DIR --chapter ID --table DIR --model NAME [--ollama-url URL] [--placed | --replace] ...
+  bible-score --draft FILE --gold FILE [--json]
+The pass 2 runner (`run`, plan Task 8) is not built yet.
+Frames and derived text go only to the --ollama-url given (a loopback or private-network host unless
+--allow-remote-model); never print model text to the console or a log."""
 
 import argparse
 import csv
+import ipaddress
 import json
 import os
 import random
 import secrets
 import sys
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -29,6 +32,30 @@ REFERENCE_REFUSED = (
     "fleet-pass2: --reference is refused: the bible reads game data only, never an external plot reference "
     "(ADR 0067, 'Game data only', maintainer 2026-12-04)"
 )
+
+
+_PRIVATE_V4 = tuple(
+    ipaddress.ip_network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")
+)  # RFC 1918
+REMOTE_MODEL_REFUSED = (
+    "--ollama-url {host}: not a loopback or private-network host. Frames and derived text would leave the "
+    "maintainer's machines; add --allow-remote-model only for a backend that is the maintainer's own"
+)
+
+
+def local_model_host(url: str) -> bool:
+    """True for a host on the maintainer's machines or LAN (final review M12): localhost, a .local name, a loopback
+    or link-local address, or an RFC 1918 one. Any other name could resolve anywhere, so it is not."""
+    host = (urlsplit(url).hostname or "").rstrip(".").lower()
+    if host == "localhost" or host.endswith(".local"):
+        return True
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    if ip.is_loopback or ip.is_link_local:
+        return True
+    return isinstance(ip, ipaddress.IPv4Address) and any(ip in n for n in _PRIVATE_V4)
 
 
 def _client(url: str, limit: float = 900.0) -> httpx.Client:
@@ -198,6 +225,20 @@ def _spike_tally(a) -> int:
     return 0
 
 
+def _model_url_args(p: argparse.ArgumentParser) -> None:
+    p.add_argument(
+        "--ollama-url",
+        default="http://127.0.0.1:11434",
+        help="the model server; a loopback or private-network host (localhost, *.local, RFC 1918, link-local) "
+        "unless --allow-remote-model",
+    )
+    p.add_argument(
+        "--allow-remote-model",
+        action="store_true",
+        help="allow any --ollama-url host: frames and derived text then leave the maintainer's machines",
+    )
+
+
 def _parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="fleet-pass2")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -208,7 +249,7 @@ def _parser() -> argparse.ArgumentParser:
     r.add_argument("--bundles", required=True)
     r.add_argument("--out", required=True)
     r.add_argument("--model", required=True)
-    r.add_argument("--ollama-url", default="http://127.0.0.1:11434")
+    _model_url_args(r)
     r.add_argument(
         "--limit",
         type=float,
@@ -244,7 +285,7 @@ def _parser() -> argparse.ArgumentParser:
     b.add_argument("--chapter", required=True)
     b.add_argument("--table", required=True, type=Path)
     b.add_argument("--model", required=True)
-    b.add_argument("--ollama-url", default="http://127.0.0.1:11434")
+    _model_url_args(b)
     b.add_argument(
         "--lore",
         type=Path,
@@ -276,6 +317,13 @@ def _parser() -> argparse.ArgumentParser:
         action="store_true",
         help="keep the old bible-sf5 whole-frame pick for speakers code cannot locate, instead of leaving a "
         "'place me' card (ADR 0080 retired it as the default)",
+    )
+    b.add_argument(
+        "--replace",
+        action="store_true",
+        help="write a new bible.draft.json over an existing one; the old draft is kept as "
+        "bible.draft.<first 12 hex of its sha256>.json. Without it, a run refuses when a draft is there: the "
+        "review's edits, merges, shot adds and clicks belong to the old draft and leave the page with it",
     )
     b.add_argument(
         "--reference",
@@ -310,6 +358,9 @@ def _bible_score(a) -> int:
 def main(argv: list[str] | None = None) -> int:
     p = _parser()
     a = p.parse_args(argv)
+    url = getattr(a, "ollama_url", None)
+    if url is not None and not a.allow_remote_model and not local_model_host(url):
+        p.error(REMOTE_MODEL_REFUSED.format(host=urlsplit(url).hostname or url))
     if a.cmd == "bible" and a.placed and (not a.frames or a.pick):
         p.error(
             "--placed describes from frames with the bible-sf6 path; it cannot go with --no-frames or --pick"
@@ -431,10 +482,13 @@ def _bible_placed(a) -> int:
         "schema": "bible-placed-v1", "chapter": a.chapter, "draft_sha256": sha, "model": a.model,
         "model_digest": digest, "prompt_version": config.GEOMETRY_BIBLE_VERSION, "entities": entities,
     })  # fmt: skip
+    fresh = {"schema": "bible-answers-v1", "chapter": a.chapter, "model": a.model, "answers": {}}
     try:  # the draft run's answers file keeps its other speakers; these gain `via: placed`
         old = _read(folder / "bible.answers.json")
     except (OSError, ValueError):
-        old = {"schema": "bible-answers-v1", "chapter": a.chapter, "model": a.model, "answers": {}}
+        old = fresh
+    if not isinstance(old, dict) or not isinstance(old.get("answers", {}), dict):
+        old = fresh  # final review M11: a damaged file is replaced, never a traceback after bible.placed.json
     old.setdefault("answers", {}).update(answers)
     _write(folder / "bible.answers.json", old)
     for s in skipped:
@@ -447,12 +501,38 @@ def _bible_placed(a) -> int:
     return 3 if skipped else 0
 
 
+def _keep_old_draft(path: Path) -> None:
+    """--replace: rename the draft about to be replaced to bible.draft.<first 12 hex of its sha256>.json, so its
+    review rows (keyed by that hash) still have their draft. A copy already kept under that name stays as it is."""
+    import hashlib
+
+    if not path.exists():
+        return
+    kept = path.with_name(f"bible.draft.{hashlib.sha256(path.read_bytes()).hexdigest()[:12]}.json")
+    if kept.exists():
+        path.unlink()
+    else:
+        os.replace(path, kept)
+
+
 def _bible(a) -> int:
     from .bundle import ChapterError, load_chapter
     from .config import load_config
 
     if a.placed:
         return _bible_placed(a)
+    draft_path = a.data / a.chapter / "bible.draft.json"
+    if (
+        draft_path.exists() and not a.replace
+    ):  # final review I3: checked before any work or model call
+        print(
+            f"{a.chapter}: refused: bible.draft.json is already there. A new draft would leave behind every "
+            "edit, merge, split, shot add and click made on it in fleet-review (and unconfirm the bible). "
+            "To describe placed speakers, use --placed; to make a new draft anyway, add --replace (the old "
+            "draft is kept beside it, named by its hash).",
+            file=sys.stderr,
+        )
+        return 2
     try:
         ch = load_chapter(a.data, a.chapter, a.table, need_bible=False)
     except ChapterError as e:
@@ -522,7 +602,8 @@ def _bible(a) -> int:
     except JobFailed as e:  # a non-retryable failure stops the run
         print(f"{a.chapter}: model failed ({e.reason}: {e.detail})", file=sys.stderr)
         return 1
-    _write(a.data / a.chapter / "bible.draft.json", doc)
+    _keep_old_draft(draft_path)
+    _write(draft_path, doc)
     # each speaker's final model answer and its attempts' problem codes: game-derived text, beside the draft (ADR 0072)
     _write(
         a.data / a.chapter / "bible.answers.json",

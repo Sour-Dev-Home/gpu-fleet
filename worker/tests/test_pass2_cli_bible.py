@@ -95,6 +95,91 @@ def test_a_scene_whose_evt_is_not_in_the_folder_is_unchanged(tmp_path, seen):
     assert all("staging" not in c for _, p in seen for c in p["candidates"])
 
 
+def test_a_rerun_refuses_to_overwrite_the_draft_without_replace(tmp_path, seen, capsys):
+    # final review I3: a new draft orphans every review edit and click made on the old one
+    assert cli.main(_args(tmp_path)) == 0
+    draft = tmp_path / "data" / "ch1" / "bible.draft.json"
+    before, calls = draft.read_bytes(), len(seen)
+    capsys.readouterr()
+    assert cli.main(_args(tmp_path)) == 2
+    err = capsys.readouterr().err
+    assert "--replace" in err and "edit" in err and "click" in err
+    assert draft.read_bytes() == before and len(seen) == calls  # nothing asked, nothing written
+
+
+def test_replace_keeps_the_old_draft_under_its_hash(tmp_path, seen):
+    import hashlib
+
+    assert cli.main(_args(tmp_path)) == 0
+    folder = tmp_path / "data" / "ch1"
+    old = (folder / "bible.draft.json").read_bytes()
+    (folder / "bible.draft.json").write_bytes(
+        old + b" "
+    )  # a different draft than the next run writes
+    old = (folder / "bible.draft.json").read_bytes()
+    kept = folder / f"bible.draft.{hashlib.sha256(old).hexdigest()[:12]}.json"
+    assert cli.main(_args(tmp_path, "--replace")) == 0
+    assert kept.read_bytes() == old
+    assert (folder / "bible.draft.json").read_bytes() != old
+
+
+def test_replace_does_not_overwrite_an_already_kept_copy(tmp_path, seen):
+    import hashlib
+
+    assert cli.main(_args(tmp_path)) == 0
+    folder = tmp_path / "data" / "ch1"
+    old = (folder / "bible.draft.json").read_bytes()
+    kept = folder / f"bible.draft.{hashlib.sha256(old).hexdigest()[:12]}.json"
+    kept.write_bytes(b"the copy made earlier")
+    assert cli.main(_args(tmp_path, "--replace")) == 0
+    assert kept.read_bytes() == b"the copy made earlier"
+    assert (folder / "bible.draft.json").is_file()
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://127.0.0.1:11434",
+        "http://localhost:11434",
+        "http://[::1]:11434",
+        "http://10.0.0.5:11434",
+        "http://172.16.4.2:11434",
+        "http://192.168.1.20:11434",
+        "http://169.254.3.4:11434",
+        "http://gpu-box.local:11434",
+    ],
+)
+def test_a_loopback_or_private_model_url_is_allowed(tmp_path, seen, url):
+    # final review M12: frames and derived text stay on the maintainer's machines by default
+    assert cli.main(_args(tmp_path, "--ollama-url", url)) == 0
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://8.8.8.8:11434",
+        "https://ollama.example.com",
+        "http://172.32.0.1:11434",
+        "http://gpu-box:11434",
+    ],
+)
+@pytest.mark.parametrize("cmd", ["bible", "spike-run"])
+def test_any_other_model_host_needs_allow_remote_model(tmp_path, seen, capsys, url, cmd):
+    args = (
+        _args(tmp_path, "--ollama-url", url)
+        if cmd == "bible"
+        else ["spike", "run", "--bundles", str(tmp_path), "--out", str(tmp_path / "o"), "--model", "m:1",
+              "--ollama-url", url]
+    )  # fmt: skip
+    with pytest.raises(SystemExit) as e:
+        cli.main(args)
+    assert e.value.code == 2 and seen == []
+    err = capsys.readouterr().err
+    assert "--allow-remote-model" in err and "leave the maintainer's machines" in err
+    if cmd == "bible":
+        assert cli.main([*args, "--allow-remote-model"]) == 0
+
+
 def test_a_corrupt_evt_stops_the_run_with_a_message(tmp_path, seen, capsys):
     folder = tmp_path / "extracted"
     folder.mkdir()

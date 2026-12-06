@@ -921,3 +921,25 @@ came after the proxy was done and got a stream copy cut from it. The browser joi
 decoder failed (`FFmpegDemuxer: data source error`). Fast local runs finished the proxy first, so they never saw it.
 Fix: a window that has been encoded keeps that file (and its start time); the proxy serves only windows not cut yet.
 Lesson: a URL fetched in byte ranges must name immutable bytes. Changing what a URL serves needs a new URL.
+
+## Final review of feat/pass2-v2 before main (2026-12-05)
+- **What it found:** 0 blockers, 7 important, 12 minor. One important finding (character names in the repo) was
+  ruled out by the maintainer, who allows names (ADR 0081, written separately); the other 6 and 11 minors are fixed.
+  The "seams" review read the contracts between the worker and the review app, not each side alone; every
+  important bug sat at a seam.
+- **I1, click and crop on different frames:** the page showed the shot's first frame for the reviewer to click, and
+  the worker cropped around the click on a frame seconds later, mid-line, where someone else could stand. The draft
+  now carries each place-me candidate's frame time, and both sides use it.
+- **I2, a re-click kept the old description:** after a wrong click and `--placed`, a second click on the right
+  person still filled the card with the first person's description. A description is now offered only when it
+  matches the current click (scene, shot, x and y).
+- **I3, a re-run erased the review:** `fleet-pass2 bible` without `--placed` wrote a new draft, and every edit and
+  click made on the old one (keyed by its hash) left the page. A re-run now refuses unless `--replace`, which keeps
+  the old draft as `bible.draft.<hash>.json`.
+- **Baseline score:** the ADR 0080 draft against ch1 gold scored precision 0.952, recall 0.714, f1 0.816, with 7/9
+  speakers exact. The recall gap is one companion: 4 of 12 gold shots picked. This baseline predates the M6 fix,
+  which no longer counts a place-me card's listed candidates as picks, so a re-score counts those cards differently.
+- **Lesson:** two programs that share files need a test on each side of the contract, not just a matching schema.
+  The hashes agreed byte for byte, but what the files meant (which frame, which click) did not. Wiring the
+  real-browser listening-room check into `scripts/check.sh` (M8) found an import cycle that one of these fixes
+  added. The unit tests had missed it because pytest imported the modules in a different order.

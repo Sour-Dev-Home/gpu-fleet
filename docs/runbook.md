@@ -867,8 +867,14 @@ description on this machine. Everything below writes only into the footage folde
 **When:** a chapter's pass 1 results are fetched and you want the mod's `scene-card.json` per scene. Order:
 1. Export the borders (movies included): `fleet-review export --data <footage folder>`.
 2. Cut the shots, then run pass 1 (the section above).
-3. `fleet-pass2 bible` writes the chapter's story bible draft; confirm it on the bible page.
-4. Mark choices on the choices page, then `fleet-pass2 run` (it writes `<scene>/pass2.json`; reruns use the cache).
+3. `fleet-pass2 bible` writes the chapter's story bible draft; confirm it on the bible page (start `fleet-review`
+   with `--table`: Save and Confirm need the script table). After placing speakers, `fleet-pass2 bible --placed`
+   describes them. A plain re-run refuses while `bible.draft.json` exists, because a new draft leaves every review
+   edit and click behind; `--replace` makes a new draft anyway and keeps the old one as
+   `bible.draft.<first 12 hex of its sha256>.json`.
+4. Mark choices on the choices page. The pass 2 runner (`fleet-pass2 run`, which writes `<scene>/pass2.json`) is
+   **not built yet** (plan Task 8 of `docs/superpowers/plans/2026-12-04-pass2-v2.md`); until it is, there is no
+   model-written `pass2.json`.
 5. Open the pass 2 page: confirm the texts per scene, confirm importance on the reference scenes, give verdicts on
    the sample.
 6. Export again. A scene gets `scene-card.json` only when its texts are reviewed on the current `pass2.json`, its
