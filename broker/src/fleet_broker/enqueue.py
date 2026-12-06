@@ -30,6 +30,8 @@ Manifest mode (chapter runs, ADR 0052): fleet-enqueue --manifest <data>/ch1-s007
   against its hash, then uploaded as in files mode. After the broker accepts the jobs, pass1-jobs.json
   beside the manifest gets one entry per row {shot, piece, job_id, input_sha256, model, prompt_version,
   data_class, result_key}; a rerun merges by job_id. fleet-results fetch reads it.
+  --job-type T (ADR 0069) reads T.manifest.tsv (columns id, file, sha256 in any order) and writes T-jobs.json
+  (entries keyed by id); pass1, the default, keeps manifest.tsv and pass1-jobs.json.
 
   fleet-enqueue --requeue ID [--requeue ID ...]   admin: a dead job goes back to queued, attempts 0.
 
@@ -61,13 +63,12 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import addressing
+from .jobtypes import PASS1, Item, Layout, layout_for
 from .limits import MAX_FOOTAGE_BYTES
 from .manifest import (
-    JOB_RECORD,
     ManifestRow,
     check_clips,
     merge_job_record,
-    parse_manifest,
     read_job_record,
     write_job_record,
 )
@@ -254,6 +255,51 @@ def file_jobs(
     ]
 
 
+def layout_jobs(
+    items: list[Item],
+    layout: Layout,
+    scene: str,
+    model: str,
+    prompt_version: str,
+    *,
+    data_class: str,
+    batch: str | None = None,
+) -> tuple[list[dict], list[dict]]:
+    """--manifest (ADR 0052, 0069): the jobs to POST, one per distinct input, with the type's own job fields
+    (pass 1: the manifest's 1-based shot); and one record entry per item: the item's key fields (pass 1: shot
+    and piece; any other type: id), then the job and the result key the worker will store under (the broker's
+    own addressing.result_key, so the two cannot drift)."""
+    jobs: dict[str, dict] = {}
+    entries = []
+    for it in items:
+        job_id = f"{batch or 'file'}-{_id_hash(it.sha256, model, prompt_version)}"
+        jobs.setdefault(
+            job_id,
+            {
+                "job_id": job_id,
+                "input_sha256": it.sha256,
+                "model": model,
+                "prompt_version": prompt_version,
+                "data_class": data_class,
+                **layout.job_fields(it),
+                **({"batch": batch} if batch else {}),
+                "scene": scene,
+            },
+        )
+        entries.append(
+            {
+                **it.key,
+                "job_id": job_id,
+                "input_sha256": it.sha256,
+                "model": model,
+                "prompt_version": prompt_version,
+                "data_class": data_class,
+                "result_key": addressing.result_key(it.sha256, model, prompt_version),
+            }
+        )
+    return list(jobs.values()), entries
+
+
 def manifest_jobs(
     rows: list[ManifestRow],
     scene: str,
@@ -263,39 +309,11 @@ def manifest_jobs(
     data_class: str,
     batch: str | None = None,
 ) -> tuple[list[dict], list[dict]]:
-    """--manifest (ADR 0052): the jobs to POST, one per distinct clip, with the manifest's 1-based shot;
-    and one pass1-jobs.json entry per row, with the result key the worker will store under (the
-    broker's own addressing.result_key, so the two cannot drift)."""
-    jobs: dict[str, dict] = {}
-    entries = []
-    for r in rows:
-        job_id = f"{batch or 'file'}-{_id_hash(r.sha256, model, prompt_version)}"
-        jobs.setdefault(
-            job_id,
-            {
-                "job_id": job_id,
-                "input_sha256": r.sha256,
-                "model": model,
-                "prompt_version": prompt_version,
-                "data_class": data_class,
-                "shot": r.shot,  # 1-based, from the manifest
-                **({"batch": batch} if batch else {}),
-                "scene": scene,
-            },
-        )
-        entries.append(
-            {
-                "shot": r.shot,
-                "piece": r.piece,
-                "job_id": job_id,
-                "input_sha256": r.sha256,
-                "model": model,
-                "prompt_version": prompt_version,
-                "data_class": data_class,
-                "result_key": addressing.result_key(r.sha256, model, prompt_version),
-            }
-        )
-    return list(jobs.values()), entries
+    """Pass 1's rows (ADR 0052): layout_jobs with the pass 1 preset."""
+    items = [PASS1.item(r) for r in rows]
+    return layout_jobs(
+        items, PASS1, scene, model, prompt_version, data_class=data_class, batch=batch
+    )
 
 
 def upload_files(client, bucket: str, files: list[InputFile], data_class: str) -> int:
@@ -502,6 +520,12 @@ def main(argv: list[str] | None = None, env: dict[str, str] | None = None) -> in
         "--prompt-version and an inputs bucket. Use this for chapter runs",
     )
     p.add_argument(
+        "--job-type",
+        default="pass1",
+        help="with --manifest: pass1 (default: manifest.tsv, pass1-jobs.json) or another job type T "
+        "(T.manifest.tsv with columns id, file, sha256; writes T-jobs.json) (ADR 0069)",
+    )
+    p.add_argument(
         "--scene",
         metavar="ID",
         help="with --files: the scene the files belong to, a counter id such as ch1-s007 "
@@ -561,6 +585,9 @@ def main(argv: list[str] | None = None, env: dict[str, str] | None = None) -> in
     if args.manifest and not (args.model and args.prompt_version):
         print("fleet-enqueue: --manifest needs --model and --prompt-version", file=sys.stderr)
         return 2
+    if args.job_type != "pass1" and not args.manifest:
+        print("fleet-enqueue: --job-type goes with --manifest", file=sys.stderr)
+        return 2
 
     token = env.get("FLEET_ADMIN_TOKEN", "").strip()  # a secret store may add "\n"
     if not token:
@@ -594,24 +621,36 @@ def main(argv: list[str] | None = None, env: dict[str, str] | None = None) -> in
             return 0 if ok == len(statuses) else 1
         bucket = args.upload_inputs or env.get("FLEET_INPUTS_BUCKET", "").strip()
         if args.manifest:
+            layout = layout_for(args.job_type)
             scene = args.manifest.parent.name
             if not SCENE.fullmatch(scene):
                 raise ValueError(
                     "the manifest's folder must be a scene id such as ch1-s007 "
                     "(lowercase letters, digits, '-')"
                 )
-            rows = parse_manifest(args.manifest)
-            check_clips(rows, args.data_class, MAX_FOOTAGE_BYTES)
-            record_path = args.manifest.parent / JOB_RECORD
+            items = layout.read(args.manifest)
+            check_clips(items, args.data_class, MAX_FOOTAGE_BYTES)
+            record_path = args.manifest.parent / layout.record
             old_record = read_job_record(record_path)  # refuse a broken record before any upload
             if not bucket:
                 raise ValueError(
                     "--manifest needs an inputs bucket (--upload-inputs or FLEET_INPUTS_BUCKET)"
                 )
-            jobs, entries = manifest_jobs(
-                rows, scene, model, prompt_version, data_class=args.data_class, batch=args.batch
+            jobs, entries = layout_jobs(
+                items,
+                layout,
+                scene,
+                model,
+                prompt_version,
+                data_class=args.data_class,
+                batch=args.batch,
             )
-            clips = list({r.sha256: InputFile(r.path, r.sha256, r.shot) for r in rows}.values())
+            clips = list(
+                {
+                    it.sha256: InputFile(it.path, it.sha256, it.key.get("shot", n))
+                    for n, it in enumerate(items)
+                }.values()
+            )
             uploaded = upload_files(_s3_client(), bucket, clips, args.data_class)
             print(f"fleet-enqueue: {uploaded} clips uploaded")
         elif args.files:
@@ -656,7 +695,7 @@ def main(argv: list[str] | None = None, env: dict[str, str] | None = None) -> in
             accepted = {j["job_id"] for j, s in zip(jobs, statuses, strict=True) if s == 201}
             kept = [e for e in entries if e["job_id"] in accepted]
             write_job_record(record_path, scene, merge_job_record(old_record, kept))
-            print(f"fleet-enqueue: {len(kept)}/{len(entries)} rows recorded in {JOB_RECORD}")
+            print(f"fleet-enqueue: {len(kept)}/{len(entries)} rows recorded in {layout.record}")
     except UploadFailed as e:
         print(f"fleet-enqueue: upload failed, no job registered: {e}", file=sys.stderr)
         return 1

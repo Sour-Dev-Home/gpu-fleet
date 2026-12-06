@@ -1,18 +1,18 @@
-"""`fleet-results fetch`: bring a chapter's finished pass 1 results home (ADR 0052).
+"""`fleet-results fetch`: bring a chapter's finished results home (ADR 0052, 0069).
 
-  fleet-results fetch --data <footage folder> --chapter ch1 [--bucket BUCKET]
+  fleet-results fetch --data <footage folder> --chapter ch1 [--scene ch1-s007] [--job-type T] [--bucket BUCKET]
 
-For each <data>/<chapter>-s###/pass1-jobs.json (written by `fleet-enqueue --manifest`) it takes, per row of
-the scene's manifest.tsv, the last job entry for that shot, piece and clip, and downloads
-results/<data class>/<result key> with the caller's OWN AWS credentials (`aws login --profile fleet`; the
-rule of --upload-inputs, ADR 0031): no broker route, no new role. The result is written, byte for byte, to
-<scene>/pass1/<shot>-<piece>.json only if it parses and its input_sha256, model and prompt_version are
-the entry's. A missing result is pending, not an error: rerun later. A file already there that belongs to
-the entry is kept without a download; one that doesn't (another clip, model or prompt version, or a row
-with no entry) is removed, and so are result files no row names: pass 2 reads every file in pass1/. Only
-plain files directly in pass1/ are removed; a scene or pass1 folder that is a link is not fetched.
-One line per scene: done, pending, mismatched (and rows not enqueued, if any); a scene with a manifest
-but no pass1-jobs.json is "<scene>: not enqueued".
+For each <data>/<chapter>-s###/<record> (pass 1: pass1-jobs.json, written by `fleet-enqueue --manifest`; another
+job type T: T-jobs.json) it takes, per item of the scene's manifest, the last job entry for that item and its input,
+and downloads results/<data class>/<result key> with the caller's OWN AWS credentials (`aws login --profile fleet`;
+the rule of --upload-inputs, ADR 0031). The result is written, byte for byte, to <scene>/<results>/<id>.json (pass
+1: pass1/<shot>-<piece>.json) only if it parses and its input_sha256, model and prompt_version are the entry's. A
+missing result is pending, not an error: rerun later. A file already there that belongs to the entry is kept without
+a download; one that doesn't (another input, model or prompt version, or an item with no entry) is removed, and so
+are result files no item names: the next pass reads every file in the folder. Only plain files directly in the
+results folder are removed; a scene or results folder that is a link is not fetched.
+One line per scene: done, pending, mismatched (and items not enqueued, if any); a scene with a manifest
+but no record is "<scene>: not enqueued".
 
 The bucket: --bucket, else FLEET_RESULTS_BUCKET, else FLEET_INPUTS_BUCKET (one bucket holds both prefixes).
 Exit 0 when nothing mismatched (pending and not enqueued are fine), 1 when something mismatched, a file
@@ -33,12 +33,13 @@ import botocore.exceptions
 
 from . import addressing
 from .enqueue import _MISSING, SCENE, _s3_error
-from .manifest import JOB_RECORD, ManifestRow, parse_manifest, read_job_record
+from .jobtypes import PASS1, Item, Layout, Pass1, layout_for
+from .manifest import parse_manifest, read_job_record
 from .s3 import DEFAULT_MAX_RESULT_BYTES, result_object_key
 
 CHAPTER = re.compile(r"ch[0-9]+")
-MANIFEST = "manifest.tsv"
-RESULT_FILE = re.compile(r"[0-9]{3,4}-[0-9]{1,4}\.json")  # <shot, 3 digits>-<piece>.json
+MANIFEST = PASS1.manifest  # pass 1's names, kept for callers
+RESULT_FILE = PASS1.result_file
 _CREDENTIAL_ERRORS = tuple(
     getattr(botocore.exceptions, name)
     for name in (
@@ -88,15 +89,11 @@ class Counts:
     problems: list[str] = field(default_factory=list)
 
 
-def _entry_for(row: ManifestRow, jobs: list[dict]) -> dict | None:
-    """The last entry for this row's shot, piece and clip: a later enqueue wins."""
+def _entry_for(item: Item, jobs: list[dict]) -> dict | None:
+    """The last entry for this item (its key fields and its input): a later enqueue wins."""
     found = None
     for e in jobs:
-        if (e.get("shot"), e.get("piece"), e.get("input_sha256")) == (
-            row.shot,
-            row.piece,
-            row.sha256,
-        ):
+        if e.get("input_sha256") == item.sha256 and all(e.get(k) == v for k, v in item.key.items()):
             found = e
     return found
 
@@ -139,20 +136,20 @@ def _plain(st: os.stat_result) -> bool:
     return stat.S_ISREG(st.st_mode) and not _reparse(st)
 
 
-def _discard(path: Path, counts: Counts) -> None:
-    """Remove a result file that pass 2 must not read. Only a plain file: a link is never followed or
-    removed (its name is reported instead)."""
+def _discard(path: Path, counts: Counts, results: str = "pass1") -> None:
+    """Remove a result file that the next pass must not read. Only a plain file: a link is never followed
+    or removed (its name is reported instead)."""
     st = _lstat(path)
     if st is None:
         return
     if _plain(st):
         path.unlink()
     else:
-        counts.problems.append(_not_plain(path.name))
+        counts.problems.append(_not_plain(path.name, results))
 
 
-def _not_plain(name: str) -> str:
-    return f"pass1/{name} is not a plain file (a link or a folder): move it aside"
+def _not_plain(name: str, results: str = "pass1") -> str:
+    return f"{results}/{name} is not a plain file (a link or a folder): move it aside"
 
 
 def _get(client, bucket: str, key: str) -> bytes | None:
@@ -181,52 +178,83 @@ def _write_atomic(path: Path, raw: bytes) -> None:
     os.replace(tmp, path)
 
 
+class S3Source:
+    """Results read with the caller's own AWS login (ADR 0052): a missing object is pending."""
+
+    def __init__(self, client, bucket: str) -> None:
+        self.client, self.bucket = client, bucket
+
+    def load(self, job_ids: list[str]) -> None:
+        """Nothing to ask first: each GET answers for itself."""
+
+    def get(self, entry: dict, object_key: str) -> bytes | None:
+        return _get(self.client, self.bucket, object_key)
+
+    def dead(self, entry: dict) -> bool:
+        return False
+
+
+def _items(layout: Layout, path: Path) -> list[Item]:
+    """The manifest's items. Pass 1's rows are read through this module's parse_manifest (tests replace it)."""
+    if isinstance(layout, Pass1):
+        return [layout.item(r) for r in parse_manifest(path)]
+    return layout.read(path)
+
+
 def fetch_scene(client, bucket: str, folder: Path) -> Counts:
-    """Per manifest row: keep, download or remove <scene>/pass1/<shot>-<piece>.json so that a file there
-    is always the current clip's result for the row's entry (pass 2 reads every file it finds). Result
-    files no row names are removed too. Deletes only plain files directly in pass1/; never follows a link."""
+    """Pass 1 with the caller's own AWS login: fetch_items with S3Source and the pass 1 preset."""
+    return fetch_items(S3Source(client, bucket), folder, PASS1)
+
+
+def fetch_items(source, folder: Path, layout: Layout) -> Counts:
+    """Per manifest item: keep, download or remove <scene>/<results>/<id>.json so that a file there is always
+    the current input's result for the item's entry (the next pass reads every file it finds). Result files no
+    item names are removed too. Deletes only plain files directly in the results folder; never follows a link."""
     counts = Counts()
-    rows = parse_manifest(folder / MANIFEST)
-    jobs = read_job_record(folder / JOB_RECORD)
-    pass1 = folder / "pass1"
-    if _is_link(folder) or _is_link(pass1):
+    items = _items(layout, folder / layout.manifest)
+    jobs = read_job_record(folder / layout.record)
+    out = folder / layout.results
+    if _is_link(folder) or _is_link(out):
         counts.refused = True
         counts.problems.append(
-            "the scene folder or its pass1 folder is a link or a cloud placeholder (reparse point): "
-            "results are only written into real folders"
+            f"the scene folder or its {layout.results} folder is a link or a cloud placeholder "
+            "(reparse point): results are only written into real folders"
         )
         return counts
+    pairs = [(item, _entry_for(item, jobs)) for item in items]
+    source.load(
+        [e["job_id"] for _, e in pairs if e is not None and isinstance(e.get("job_id"), str)]
+    )
     names = set()
-    for row in rows:
-        name = f"{row.shot:03d}-{row.piece}.json"
+    for item, entry in pairs:
+        name = f"{item.id}.json"
         names.add(name)
-        target = pass1 / name
-        entry = _entry_for(row, jobs)
+        target = out / name
         if entry is None:
             counts.not_enqueued += 1
-            _discard(target, counts)  # a result of an older clip: pass 2 must not read it
+            _discard(target, counts, layout.results)  # an older input's result: never read again
             continue
         try:
-            computed = addressing.result_key(row.sha256, entry["model"], entry["prompt_version"])
+            computed = addressing.result_key(item.sha256, entry["model"], entry["prompt_version"])
             object_key = result_object_key(entry["data_class"], computed)
         except (KeyError, TypeError, ValueError):
             computed, object_key = None, None
         if computed is None or computed != entry.get("result_key"):
             counts.mismatched += 1
             counts.problems.append(f"{name}: the job record's result key is not this job's")
-            _discard(target, counts)
+            _discard(target, counts, layout.results)
             continue
         st = _lstat(target)
         if st is not None:
             if not _plain(st):
                 counts.mismatched += 1
-                counts.problems.append(_not_plain(name))
+                counts.problems.append(_not_plain(name, layout.results))
                 continue
             if _problem(target.read_bytes(), entry) is None:
                 counts.done += 1
                 continue
-            target.unlink()  # another job's result: pass 2 must not read it
-        raw = _get(client, bucket, object_key)
+            target.unlink()  # another job's result: the next pass must not read it
+        raw = source.get(entry, object_key)
         if raw is None:
             counts.pending += 1
             continue
@@ -237,20 +265,38 @@ def fetch_scene(client, bucket: str, folder: Path) -> Counts:
             continue
         _write_atomic(target, raw)
         counts.done += 1
-    if pass1.is_dir():  # not a link: checked above
-        for p in sorted(pass1.iterdir()):
-            if RESULT_FILE.fullmatch(p.name) and p.name not in names:
-                _discard(p, counts)  # a shot or piece the manifest no longer has
+    if out.is_dir():  # not a link: checked above
+        for p in sorted(out.iterdir()):
+            if layout.result_file.fullmatch(p.name) and p.name not in names:
+                _discard(p, counts, layout.results)  # an item the manifest no longer has
     return counts
+
+
+def _folders(data: Path, chapter: str, scene: str | None, layout: Layout) -> list[Path]:
+    """The scene folders to fetch: every <chapter>-s### with the type's manifest or record (a recut scene has a
+    manifest but no record: it is listed too), or only --scene."""
+    pattern = scene or f"{chapter}-s*"
+    return sorted(
+        {
+            r.parent
+            for name in (layout.record, layout.manifest)
+            for r in data.glob(f"{pattern}/{name}")
+            if SCENE.fullmatch(r.parent.name)
+        }
+    )
 
 
 def main(argv: list[str] | None = None, env: dict[str, str] | None = None) -> int:
     env = dict(os.environ) if env is None else env
-    p = argparse.ArgumentParser(prog="fleet-results", description="Bring pass 1 results home.")
+    p = argparse.ArgumentParser(prog="fleet-results", description="Bring finished results home.")
     sub = p.add_subparsers(dest="cmd", required=True)
-    f = sub.add_parser("fetch", help="download a chapter's finished pass 1 results (ADR 0052)")
+    f = sub.add_parser("fetch", help="download a chapter's finished results (ADR 0052, 0069)")
     f.add_argument("--data", type=Path, required=True, help="the footage folder")
     f.add_argument("--chapter", required=True, help="such as ch1")
+    f.add_argument("--scene", help="only this scene of the chapter, such as ch1-s007")
+    f.add_argument(
+        "--job-type", default="pass1", help="pass1 (default, today's names) or another type's name"
+    )
     f.add_argument(
         "--bucket", help="default: FLEET_RESULTS_BUCKET, else FLEET_INPUTS_BUCKET (the same bucket)"
     )
@@ -258,24 +304,26 @@ def main(argv: list[str] | None = None, env: dict[str, str] | None = None) -> in
     if not CHAPTER.fullmatch(a.chapter):
         print("fleet-results: the chapter must look like ch1", file=sys.stderr)
         return 2
+    try:
+        layout = layout_for(a.job_type)
+    except ValueError as e:
+        print(f"fleet-results: {e}", file=sys.stderr)
+        return 2
+    if a.scene is not None and not (
+        SCENE.fullmatch(a.scene) and a.scene.startswith(f"{a.chapter}-")
+    ):
+        print("fleet-results: --scene is one scene of --chapter, such as ch1-s007", file=sys.stderr)
+        return 2
     bucket = (
         a.bucket or env.get("FLEET_RESULTS_BUCKET", "") or env.get("FLEET_INPUTS_BUCKET", "")
     ).strip()
     if not bucket:
         print("fleet-results: no bucket: pass --bucket or set FLEET_INPUTS_BUCKET", file=sys.stderr)
         return 2
-    # A scene with a manifest but no record (a recut deleted it, or it was never enqueued) is listed too.
-    folders = sorted(
-        {
-            r.parent
-            for name in (JOB_RECORD, MANIFEST)
-            for r in a.data.glob(f"{a.chapter}-s*/{name}")
-            if SCENE.fullmatch(r.parent.name)
-        }
-    )
-    if not any((f / JOB_RECORD).is_file() for f in folders):
+    folders = _folders(a.data, a.chapter, a.scene, layout)
+    if not any((f / layout.record).is_file() for f in folders):
         print(
-            f"fleet-results: no scene of {a.chapter} has {JOB_RECORD}: "
+            f"fleet-results: no scene of {a.scene or a.chapter} has {layout.record}: "
             "enqueue it with fleet-enqueue --manifest first",
             file=sys.stderr,
         )
@@ -285,20 +333,20 @@ def main(argv: list[str] | None = None, env: dict[str, str] | None = None) -> in
     folder = None
     try:
         try:
-            client = _s3_client()
+            source = S3Source(_s3_client(), bucket)
         except _CREDENTIAL_ERRORS:
             raise CredentialsMissing from None
         for folder in folders:
-            enqueued = (folder / JOB_RECORD).is_file()
+            enqueued = (folder / layout.record).is_file()
             try:
-                c = fetch_scene(
-                    client, bucket, folder
+                c = fetch_items(
+                    source, folder, layout
                 )  # without a record: no GET, stale files removed
             except ValueError as e:
                 if enqueued:  # an enqueued scene whose manifest or record broke: name it, stop
                     raise ValueError(f"{folder.name}: {e}") from None
                 # never enqueued, e.g. a hand-cut drill manifest: skip it whole, touch nothing
-                print(f"{folder.name}: skipped (not a fleet-segment manifest)")
+                print(f"{folder.name}: skipped (not a {layout.maker} manifest)")
                 continue
             for problem in c.problems:
                 print(f"fleet-results: {folder.name} {problem}", file=sys.stderr)
@@ -333,16 +381,18 @@ def main(argv: list[str] | None = None, env: dict[str, str] | None = None) -> in
     except OSError as e:  # unreadable or unwritable (locked, disk full): the kind of file, no path
         where = folder.name if folder is not None else a.chapter
         print(
-            f"fleet-results: {where}: cannot read or write {_kind(e)} ({type(e).__name__})",
+            f"fleet-results: {where}: cannot read or write {_kind(e, layout)} ({type(e).__name__})",
             file=sys.stderr,
         )
         return 2
     return 1 if failed else 0
 
 
-def _kind(e: OSError) -> str:
+def _kind(e: OSError, layout: Layout = PASS1) -> str:
     name = Path(str(e.filename)).name if e.filename else ""
-    return {MANIFEST: "its manifest", JOB_RECORD: "its job record"}.get(name, "its pass1 folder")
+    return {layout.manifest: "its manifest", layout.record: "its job record"}.get(
+        name, f"its {layout.results} folder"
+    )
 
 
 if __name__ == "__main__":
