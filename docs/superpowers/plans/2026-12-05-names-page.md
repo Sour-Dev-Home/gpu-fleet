@@ -89,7 +89,7 @@ names): https://claude.ai/artifact/FdrSxdj74b5K6nhGhmELUi.
 5. **A name inside another word, or with a possessive.** "Wrenfield" must not match "Wren"; "Wren's" must. The
    guards' own matcher (`pass2rules._names_in`) does this. Pinned in Task 4.
 
-## Choices this plan makes where the spec is silent or conflicts (need the maintainer's yes before Task 2)
+## Choices this plan makes where the spec is silent or conflicts (approved by the maintainer, 2026-12-05: "yes")
 
 1. **Roles need a reader change.** Spec 3 says the chapter views keep their shape and their readers are unchanged,
    but it also says roles are not guarded, and the guard is computed by those readers. The plan adds an optional
