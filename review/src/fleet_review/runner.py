@@ -24,6 +24,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.parse
 from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -305,6 +306,18 @@ OnLine = Callable[..., None]
 Spawn = Callable[[list[str], Mapping[str, str], OnLine], int]
 
 
+# Every child spawn() has started and not yet reaped: what Runner.close() kills at shutdown (M11). A child such as
+# `fleet-results wait` polls for hours with the admin token in its environment; it must not outlive fleet-review.
+_LIVE: set[subprocess.Popen] = set()
+_LIVE_LOCK = threading.Lock()
+
+
+def live_children() -> list[subprocess.Popen]:
+    """The children spawn() started that have not exited yet."""
+    with _LIVE_LOCK:
+        return list(_LIVE)
+
+
 def spawn(argv: list[str], env: Mapping[str, str], on_line: OnLine) -> int:
     """Run argv from the checkout; each output line goes to on_line(line, err) as it comes (err: from stderr)."""
     try:
@@ -340,19 +353,40 @@ def spawn(argv: list[str], env: Mapping[str, str], on_line: OnLine) -> int:
                 failures.append(e)
                 kill_tree(proc)  # the run is failing: stop the child (and its children) now, by PID
 
-    with proc:
-        readers = [
-            threading.Thread(target=pump, args=(proc.stdout, False), daemon=True),
-            threading.Thread(target=pump, args=(proc.stderr, True), daemon=True),
-        ]
-        for t in readers:
-            t.start()
-        for t in readers:
-            t.join()
-        code = proc.wait()
+    with _LIVE_LOCK:
+        _LIVE.add(proc)
+    try:
+        with proc:
+            readers = [
+                threading.Thread(target=pump, args=(proc.stdout, False), daemon=True),
+                threading.Thread(target=pump, args=(proc.stderr, True), daemon=True),
+            ]
+            for t in readers:
+                t.start()
+            for t in readers:
+                t.join()
+            code = proc.wait()
+    finally:
+        with _LIVE_LOCK:
+            _LIVE.discard(proc)
     if failures:
         raise failures[0]
     return code
+
+
+def scrubber(token: str | None, broker_url: str) -> Callable[[str], str]:
+    """What a child's line becomes before it is parsed, logged or shown: the token as [redacted], and the broker's
+    URL and host (a CLI's error sentence, such as check_url's, may name them) as [broker], case-insensitively."""
+    host = urllib.parse.urlsplit(broker_url).hostname or ""
+    names = [n for n in (broker_url.rstrip("/"), host) if n]
+    pattern = re.compile("|".join(re.escape(n) for n in names), re.IGNORECASE) if names else None
+
+    def scrub(line: str) -> str:
+        if token:
+            line = line.replace(token, "[redacted]")
+        return pattern.sub("[broker]", line) if pattern else line
+
+    return scrub
 
 
 def _skipped_reason(stdout: list[str], scene: str) -> str | None:
@@ -423,6 +457,12 @@ class Runner:
         run.thread.start()
         return run
 
+    def close(self) -> None:
+        """At shutdown (the app's lifespan): kill every live child's whole tree, by PID (gcloud.kill_tree). Its
+        run then fails on the exit code, as any killed step does."""
+        for proc in live_children():
+            kill_tree(proc)
+
     def _get(self, scene: str) -> Run | None:
         with self._lock:
             return self._runs.get(scene)
@@ -468,6 +508,7 @@ class Runner:
                 self._fail(run, current, str(e))
                 return
             self._set(run, current, "ok", "Secret Manager")
+            scrub = scrubber(token, cfg.broker_url)
             for step, planned in zip(run.steps[1:], plan, strict=True):
                 current = step
                 self._set(run, step, "running")
@@ -479,9 +520,9 @@ class Runner:
                     out: list[str] = []  # this command's stdout, for a prepare that prints a report
 
                     def on_line(line: str, err: bool = False, step=step, out=out) -> None:
-                        self._line(run, step, line, err, token)
+                        self._line(run, step, line, err, scrub)
                         if step.key == "prepare" and not err:
-                            out.append(line.replace(token, "[redacted]"))
+                            out.append(scrub(line))
 
                     rc = self.spawn(argv, env, on_line)
                     if rc != 0:
@@ -503,8 +544,10 @@ class Runner:
         except Exception as e:  # noqa: BLE001 - a runner bug must not leave the scene locked
             self._fail(run, current, f"the runner stopped: {type(e).__name__}")
 
-    def _line(self, run: Run, step: StepState, line: str, err: bool, token: str) -> None:
-        line = line.replace(token, "[redacted]")
+    def _line(
+        self, run: Run, step: StepState, line: str, err: bool, scrub: Callable[[str], str]
+    ) -> None:
+        line = scrub(line)
         with run.lock:
             self._parse(run, step, line, err)
         try:  # outside the run lock: the panel's polls must not wait for a disk (or a virus scanner)
@@ -631,8 +674,10 @@ class Runner:
         lines: list[str] = []
         errs: list[str] = []
 
+        scrub = scrubber(token, cfg.broker_url)
+
         def on_line(line: str, err: bool = False) -> None:
-            line = line.replace(token, "[redacted]")
+            line = scrub(line)
             lines.append(line)
             if err:
                 errs.append(line)

@@ -88,6 +88,8 @@ def create_app(
     async def lifespan(_: FastAPI):
         yield
         media.close()  # Ctrl+C: stop the proxy builder's ffmpeg and remove its temp file
+        if runner is not None:
+            runner.close()  # and every run's child tree (M11): no `fleet-results wait` left holding the token
 
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
     install_guard(app, token, port)
@@ -128,21 +130,16 @@ def create_app(
         return True
 
     def runnable(view) -> bool:
-        """A confirmed in-engine scene with a plain id: the only scenes a job may run on (a movie is described by
-        hand)."""
-        return (
-            runner is not None
-            and view.borders.kind == "evt"
-            and plain_id(view.borders.scene)
-            and confirmed(view)
-        )
+        """A confirmed scene, in-engine or movie, with a plain id: the scenes a job may run on (maintainer,
+        2026-12-06)."""
+        return runner is not None and plain_id(view.borders.scene) and confirmed(view)
 
     def queue(scenes, ds):
         """The review queue, then "<type> not run" per job type on a runnable scene (rank 6, ADR 0069)."""
-        evt = {s.scene for s in scenes if s.kind == "evt" and plain_id(s.scene)}
 
         def not_run(scene: str) -> list[tuple[str, str]]:
-            if runner is None or scene not in evt:
+            # build_queue asks for confirmed scenes only; the id is checked before it reaches the runner
+            if runner is None or not plain_id(scene):
                 return []
             return [
                 (f"run-{name}", f"{t.label.lower()} not run")
@@ -851,7 +848,8 @@ def create_app(
         return FileResponse(path, media_type=listen.CUE_TYPES[path.suffix])
 
     # ---- runs (ADR 0069): the page talks to fleet-review only; answers carry states and counts, never the token,
-    # a signed URL, the broker's address or a raw output line (ruling C6) ----
+    # a signed URL, the broker's address or a raw output line (ruling C6; runner.scrubber replaces the token and
+    # the broker's URL and host in the one failure line a message may carry) ----
     def run_scene(scene: str) -> tuple[Runner, SceneView]:
         """The runner and the scene's view: 404 without a runner, for an id that is not a plain scene id (ADR
         0039, checked before any other use) or a scene that is not loaded."""
@@ -869,7 +867,12 @@ def create_app(
 
     def runs_payload(r: Runner, scene: str) -> dict:
         snaps = [r.snapshot(scene, name) for name in r.types]
-        return {"scene": scene, "runs": snaps, "html": pages.run_panels(snaps)}
+        return {
+            "scene": scene,
+            "runs": snaps,
+            "status": pages.run_status(snaps),
+            "html": pages.run_panels(snaps),
+        }
 
     @app.get("/api/run/{scene}")
     def api_run(scene: str):
@@ -900,7 +903,9 @@ def create_app(
             r.requeue(scene, name, job_id)
         except LookupError as e:
             raise HTTPException(404, str(e)) from e
-        except (TokenError, ConfigError, RequeueFailed) as e:
+        except ConfigError as e:  # local config, as on Run (the brief: 400 for a bad runner.json)
+            raise HTTPException(400, str(e)) from e
+        except (TokenError, RequeueFailed) as e:
             raise HTTPException(502, str(e)) from e
         return runs_payload(r, scene)
 

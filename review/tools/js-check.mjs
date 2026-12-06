@@ -802,6 +802,44 @@ test("runs: a dot per scene and job type, in the registry's order; anything unkn
     .map(d => d.title), ["Pass 1: not run", "Toy: not run"]); // a state that is an Object method is not a word
 });
 
+test("runs: an answer older than the one drawn is ignored (m1), and an unchanged panel is not redrawn (I2)", () => {
+  let v = RP.view();
+  const a = RP.accept(v, 1, { html: "<p>running</p>", status: "Pass 1: running" });
+  assert.deepStrictEqual(plain([a.draw, a.say]), [true, true]);
+  v = a.view;
+  const old = RP.accept(v, 0, { html: "<p>not run</p>", status: "Pass 1: not run" }); // the first GET, late
+  assert.deepStrictEqual(plain([old.draw, old.say, old.stale]), [false, false, true]);
+  assert.equal(old.view, v);
+  const same = RP.accept(v, 2, { html: "<p>running</p>", status: "Pass 1: running" });
+  assert.deepStrictEqual(plain([same.draw, same.say, same.stale]), [false, false, false]);
+  const moved = RP.accept(same.view, 3, { html: "<p>running 2</p>", status: "Pass 1: running" });
+  assert.deepStrictEqual(plain([moved.draw, moved.say]), [true, false]); // the status line stays quiet
+  assert.equal(moved.view.seq, 3);
+});
+
+test("runs: a 403 or 404 stops polling with one message; other errors back off and say so once (m2)", () => {
+  for (const status of [403, 404]) {
+    const e = RP.pollError(status, 0);
+    assert.equal(e.wait, null, String(status));
+    assert.match(e.say, /reload the page/);
+  }
+  const first = RP.pollError(500, 0), again = RP.pollError(null, 1);
+  assert.equal(first.wait, RP.RETRY_MS);
+  assert.equal(again.wait, RP.RETRY_MS);
+  assert.ok(first.say && again.say === null); // one toast, not one every 10 s
+});
+
+test("runs: a hidden page pauses polling and polls once when it is shown again (m3)", () => {
+  assert.equal(RP.onVisibility(true), "pause");
+  assert.equal(RP.onVisibility(false), "poll");
+});
+
+test("runs: the button that had focus is found again after a redraw (I2)", () => {
+  assert.equal(RP.buttonKey({ run: "pass1" }), "run:pass1");
+  assert.equal(RP.buttonKey({ requeue: "j1", type: "pass1" }), "requeue:pass1:j1");
+  assert.equal(RP.buttonKey({}), null);
+});
+
 test("every static script of the run panel parses", () => {
   for (const f of ["run-plan.js", "run-panel.js", "chapter.js"])
     assert.doesNotThrow(() => new vm.Script(readFileSync(join(STATIC, f), "utf8"), { filename: f }), f);

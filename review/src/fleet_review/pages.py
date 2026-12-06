@@ -478,10 +478,11 @@ def chapter_page(
     )
 
 
-# A run's state and a step's status as the frame's pills (ADR 0083): the existing words and kinds, no new colours.
+# A run's state and a step's status as the frame's pills (ADR 0083): the existing words and kinds, no new colours,
+# one vocabulary (running is todo on the run and on its step).
 RUN_PILLS = {
-    "none": ("todo", "not run"),
-    "running": ("plain", "running"),
+    "none": ("plain", "not run"),
+    "running": ("todo", "running"),
     "done": ("ok", "done"),
     "failed": ("bad", "failed"),
 }
@@ -495,11 +496,24 @@ STEP_PILLS = {
 
 def run_section(scene: str, snaps: list[dict]) -> str:
     """The scene's run panels (ADR 0069), in the borders page's work area under the border editor; run-panel.js
-    replaces the inside from GET /api/run/<scene> while a run goes."""
+    redraws #run-panels from GET /api/run/<scene> only when its HTML changed. The live region is the short status
+    line alone, so a redraw is never read out again."""
     return (
-        f"<section id=runs class=runs data-scene='{esc(scene)}' aria-live=polite>"
-        f"{run_panels(snaps)}</section>"
+        f"<section id=runs class=runs data-scene='{esc(scene)}'>"
+        f"<p id=run-status class=sr-only aria-live=polite>{esc(run_status(snaps))}</p>"
+        f"<div id=run-panels>{run_panels(snaps)}</div></section>"
     )
+
+
+def run_status(snaps: list[dict]) -> str:
+    """What the live region says: each type's state in words, and the step a running one is on."""
+
+    def one(s: dict) -> str:
+        words = RUN_PILLS.get(s["state"], ("plain", s["state"]))[1]
+        on = next((st["label"] for st in s["steps"] if st["status"] == "running"), None)
+        return f"{s['label']}: {words}" + (f", {on}" if s["state"] == "running" and on else "")
+
+    return "; ".join(one(s) for s in snaps)
 
 
 def run_panels(snaps: list[dict]) -> str:

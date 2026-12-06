@@ -2,7 +2,10 @@
 panel; the page talks to fleet-review only; a planted admin token appears in no log, page, API answer or file."""
 
 import logging
+import os
+import sys
 import threading
+import time
 
 import pytest
 from conftest import BASE, PORT
@@ -11,9 +14,10 @@ from fastapi.testclient import TestClient
 from fleet_review import cli, pages
 from fleet_review import runner as R
 from fleet_review.app import create_app
+from fleet_review.gcloud import LOGIN, TokenError
 from fleet_review.media import Media
 from test_frame import accent_buttons
-from test_runner import DEAD, TOY, WAITED, FakeSpawn
+from test_runner import DEAD, TOY, WAITED, FakeSpawn, _alive, _kill_pid_tree, err
 
 MARKER = "PLANTED-ADMIN-TOKEN-0123456789abcdefghijklmn"
 ENV = {"FLEET_BROKER_URL": "https://broker.test"}
@@ -83,12 +87,19 @@ def test_the_run_buttons_are_secondary_so_the_page_keeps_one_primary(data, store
     assert accent_buttons(html) == []
 
 
-def test_a_confirmed_movie_gets_no_panel_and_no_reason(client):
-    # a movie is described by hand: pass 1 does not run on it
-    confirm(client, "ch1-s001")
-    assert "id=runs" not in client.get("/scene/ch1-s001").text
-    assert client.post("/api/run/ch1-s001", json={"type": "pass1"}).status_code == 409
-    assert all(i["scene"] != "ch1-s001" for i in client.get("/api/queue").json())
+def test_a_confirmed_movie_gets_the_panel_the_reason_and_a_real_dot(data, store):
+    # the maintainer, 2026-12-06: every confirmed scene with a plain id is runnable, event or movie
+    runner = make_runner(data)
+    c = make_client(data, store, runner)
+    assert "id=runs" not in c.get("/scene/ch1-s001").text  # not confirmed yet
+    confirm(c, "ch1-s001")
+    assert "id='run-pass1'" in c.get("/scene/ch1-s001").text
+    item = {"scene": "ch1-s001", "panel": "run-pass1", "rank": 6, "reason": "pass 1 not run"}
+    assert item | {"url": None} in c.get("/api/queue").json()
+    assert start(c, runner, scene="ch1-s001").status_code == 200
+    assert runner.snapshot("ch1-s001", "pass1")["state"] == "done"
+    assert c.get("/api/chapter/ch1/runs").json()["scenes"]["ch1-s001"] == {"pass1": "done"}
+    assert all(i["scene"] != "ch1-s001" for i in c.get("/api/queue").json())
 
 
 def test_a_scene_in_conflict_gets_no_panel_and_cannot_run(client):
@@ -104,11 +115,29 @@ def test_a_scene_in_conflict_gets_no_panel_and_cannot_run(client):
 def test_the_states_are_frame_pills(client, runner):
     confirm(client)
     page = client.get("/scene/ch1-s002").text
-    assert "<span class='pill todo'>not run</span>" in page
+    assert "<span class='pill plain'>not run</span>" in page
     start(client, runner)
     html = client.get("/api/run/ch1-s002").json()["html"]
     assert "<span class='pill ok'>done</span>" in html
     assert html.count("<span class='pill ok'>done</span>") == 1 + 5  # the run and its 5 steps
+
+
+def test_a_running_run_and_a_running_step_share_one_pill(data, store):
+    # m4: one vocabulary; "running" is the same kind on the run and on its step
+    gate = threading.Event()
+    runner = make_runner(data, spawn=FakeSpawn(data, gate=gate))
+    c = make_client(data, store, runner)
+    confirm(c)
+    c.post("/api/run/ch1-s002", json={"type": "pass1"})
+    try:
+        html = c.get("/api/run/ch1-s002").json()["html"]
+        assert (
+            html.count("<span class='pill todo'>running</span>") == 2
+        )  # the run and its prepare step
+        assert "pill plain'>running" not in html
+    finally:
+        gate.set()
+        runner.join("ch1-s002")
 
 
 def test_a_failed_step_is_a_bad_pill_and_the_rest_wait(data, store):
@@ -393,3 +422,176 @@ def test_the_page_scripts_and_styles():
 def test_the_chapter_page_loads_the_run_plan_before_chapter_js(client):
     page = client.get("/chapter/ch1").text
     assert page.index(pages.asset_url("run-plan.js")) < page.index(pages.asset_url("chapter.js"))
+
+
+# ---- fix round 1 (task-8-review.md) ----
+
+BROKER_REFUSAL = (
+    "fleet-enqueue: refusing to send the admin token over http://broker.test "
+    "(use https, or set FLEET_ALLOW_HTTP=1 for a trusted private network)"
+)
+
+
+def every_answer(c) -> str:
+    paths = ("/api/run/ch1-s002", "/scene/ch1-s002", "/api/chapter/ch1/runs", "/api/queue", "/")
+    return "\n".join(c.get(p).text for p in paths)
+
+
+def every_file(data) -> bytes:
+    return b"\n".join(f.read_bytes() for f in data.rglob("*") if f.is_file())
+
+
+def test_a_token_on_the_requeue_clis_stderr_never_reaches_the_502(data, store):
+    # I1 (a): the line that becomes the 502 detail through RequeueFailed is redacted first
+    spawn = FakeSpawn(data, lines={"wait": DEAD, "requeue": [err(f"boom {MARKER}")]})
+    spawn.fail["requeue"] = 1
+    runner = make_runner(data, spawn=spawn)
+    c = make_client(data, store, runner)
+    confirm(c)
+    start(c, runner)
+    r = c.post("/api/run/ch1-s002/requeue", json={"type": "pass1", "job_id": "ch1-s002-pass1-abc"})
+    assert r.status_code == 502 and r.json()["detail"] == "boom [redacted]"
+    assert MARKER not in r.text and MARKER not in every_answer(c)
+    assert MARKER.encode() not in every_file(data)
+
+
+def test_a_token_error_on_requeue_is_502_with_its_sentence(data, store):
+    # I1 (b): the token is read again for a requeue; gcloud's failure is the panel's sentence, nothing more
+    reads = []
+
+    def read_token(project):
+        reads.append(project)
+        if len(reads) > 1:
+            raise TokenError(LOGIN)
+        return MARKER
+
+    runner = R.Runner(
+        data, env=ENV, spawn=FakeSpawn(data, lines={"wait": DEAD}), read_token=read_token
+    )
+    c = make_client(data, store, runner)
+    confirm(c)
+    start(c, runner)
+    r = c.post("/api/run/ch1-s002/requeue", json={"type": "pass1", "job_id": "ch1-s002-pass1-abc"})
+    assert r.status_code == 502 and r.json()["detail"] == LOGIN
+    assert "requeue" not in [k for k, _, _ in runner.spawn.calls]
+
+
+def test_a_failed_runs_message_carries_no_token(data, store):
+    # I1 (c): a failing step's stderr names the token; the message the panel shows has it redacted
+    spawn = FakeSpawn(
+        data, lines={"enqueue": [err(f"enqueue failed {MARKER}")]}, fail={"enqueue": 1}
+    )
+    runner = make_runner(data, spawn=spawn)
+    c = make_client(data, store, runner)
+    confirm(c)
+    start(c, runner)
+    body = c.get("/api/run/ch1-s002").json()
+    assert body["runs"][0]["message"] == "Enqueued: enqueue failed [redacted]"
+    assert "enqueue failed [redacted]" in body["html"]
+    assert MARKER not in every_answer(c) and MARKER.encode() not in every_file(data)
+
+
+def test_error_paths_never_name_the_broker_host(data, store):
+    # m7: fleet-enqueue's check_url sentence names the host; the runner replaces it before any page, answer or log
+    spawn = FakeSpawn(data, lines={"enqueue": [err(BROKER_REFUSAL)]}, fail={"enqueue": 1})
+    runner = make_runner(data, spawn=spawn)
+    c = make_client(data, store, runner)
+    confirm(c)
+    start(c, runner)
+    body = c.get("/api/run/ch1-s002").json()
+    assert "refusing to send the admin token over http://[broker]" in body["runs"][0]["message"]
+    assert "broker.test" not in every_answer(c) and b"broker.test" not in every_file(data)
+    spawn2 = FakeSpawn(data, lines={"wait": DEAD, "requeue": [err(BROKER_REFUSAL)]})
+    spawn2.fail["requeue"] = 1
+    runner2 = make_runner(data, spawn=spawn2)
+    c2 = make_client(data, store, runner2)
+    start(c2, runner2)
+    r = c2.post("/api/run/ch1-s002/requeue", json={"type": "pass1", "job_id": "ch1-s002-pass1-abc"})
+    assert r.status_code == 502 and "broker.test" not in r.text
+
+
+def test_a_bad_runner_json_is_400_on_requeue_too(data, store):
+    # m5: local config is not an upstream failure; the same status as on Run
+    runner = make_runner(data, lines={"wait": DEAD})
+    c = make_client(data, store, runner)
+    confirm(c)
+    start(c, runner)
+    (data / "review" / "runner.json").write_text('{"oops": 1}', encoding="utf-8")
+    r = c.post("/api/run/ch1-s002/requeue", json={"type": "pass1", "job_id": "ch1-s002-pass1-abc"})
+    assert r.status_code == 400 and "unknown key" in r.json()["detail"]
+
+
+@pytest.mark.parametrize("path", ["/api/run/ch1-s002", "/api/run/ch1-s002/requeue"])
+@pytest.mark.parametrize("how", ["no cookie", "foreign origin"])
+def test_the_run_posts_are_refused_without_the_session_or_from_another_origin(
+    data, store, runner, path, how
+):
+    # m6: these are the POSTs that start processes with the admin token
+    c = make_client(data, store, runner)
+    confirm(c)
+    body = {"type": "pass1", "job_id": "ch1-s002-pass1-abc"}
+    if how == "no cookie":
+        c.cookies.clear()
+        r = c.post(path, json=body)
+    else:
+        r = c.post(path, json=body, headers={"origin": "http://evil.test"})
+    assert r.status_code == 403
+    assert runner.spawn.calls == []
+
+
+def test_the_live_region_is_a_short_status_line_not_the_whole_panel(client, runner):
+    # I2: a poll that redraws the panels must not make a screen reader read them again
+    confirm(client)
+    page = client.get("/scene/ch1-s002").text
+    section = page[
+        page.index("<section id=runs") : page.index("</section>", page.index("<section id=runs"))
+    ]
+    assert section.count("aria-live") == 1
+    assert "<p id=run-status class=sr-only aria-live=polite>Pass 1: not run</p>" in section
+    assert "<div id=run-panels>" in section and "id='run-pass1'" in section
+    start(client, runner)
+    body = client.get("/api/run/ch1-s002").json()
+    assert body["status"] == "Pass 1: done" and "aria-live" not in body["html"]
+
+
+GRANDCHILD = "import time; time.sleep(120)"
+CHILD = (
+    "import os, subprocess, sys, time\n"
+    f"g = subprocess.Popen([sys.executable, '-c', {GRANDCHILD!r}])\n"
+    "print(os.getpid(), g.pid, flush=True)\n"
+    "time.sleep(120)\n"
+)
+
+
+def test_shutdown_kills_every_running_childs_whole_tree(data, store):
+    # I3 (M11): `fleet-results wait` polls for hours with the admin token in its environment; when fleet-review
+    # exits (the app's lifespan), every live child is killed with its children, by PID
+    runner = R.Runner(data, env=ENV, read_token=lambda project: MARKER)
+    app = create_app(
+        data, SESSION, PORT, store=store, media=Media(data, run=lambda argv: None), runner=runner
+    )
+    pids: list[int] = []
+    got = threading.Event()
+
+    def on_line(line, err=False):
+        if not err:
+            pids.extend(int(x) for x in line.split())
+            got.set()
+
+    env = {**os.environ, "FLEET_ADMIN_TOKEN": MARKER}
+    t = threading.Thread(target=R.spawn, args=([sys.executable, "-c", CHILD], env, on_line))
+    try:
+        with TestClient(app, base_url=BASE):
+            t.start()
+            assert got.wait(30) and len(pids) == 2
+            # one live child (on Windows a venv's python.exe is a launcher, so its PID is not the script's)
+            assert len(R.live_children()) == 1
+        t.join(30)
+        assert not t.is_alive() and R.live_children() == []
+        deadline = time.monotonic() + 10
+        while any(_alive(p) for p in pids) and time.monotonic() < deadline:
+            time.sleep(0.1)
+        assert not any(_alive(p) for p in pids)
+    finally:  # nothing left running, even when an assertion above failed
+        for p in pids:
+            _kill_pid_tree(p)
