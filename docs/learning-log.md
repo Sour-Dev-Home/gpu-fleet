@@ -943,3 +943,36 @@ Lesson: a URL fetched in byte ranges must name immutable bytes. Changing what a 
   The hashes agreed byte for byte, but what the files meant (which frame, which click) did not. Wiring the
   real-browser listening-room check into `scripts/check.sh` (M8) found an import cycle that one of these fixes
   added. The unit tests had missed it because pytest imported the modules in a different order.
+
+## Landing day: what got in the way (2026-12-05)
+- **Green CI, but the merge was blocked:** PR #150 (feat/pass2-v2 to main) had every check passing and still showed
+  `BLOCKED`. Main's ruleset also requires every review thread to be resolved, and CodeQL had opened 4 threads:
+  - 3 were in test tooling (`listen-check.mjs`), and were dismissed as "used in tests";
+  - 1 was a stack-trace exposure in `app.py`, dismissed as "won't fix", because the app listens on 127.0.0.1 only.
+
+  Merge commits were also switched off for the repository, so the maintainer turned them on. A long branch now lands
+  as a merge commit; it is never squashed.
+
+  **Lesson:** "CI is green" and "mergeable" are different states. Read `mergeStateStatus` and the unresolved threads,
+  not just the checks.
+- **Messages to the wrong session, twice:**
+  - the music-track list went to the portfolio and design-system session instead of the Metaphor session;
+  - the case-study fact fixes went to the design-system session instead of the session that owns the case study.
+
+  Both receivers said so and nothing was applied in the wrong place.
+
+  **Lesson:** a session's name is a label, not a statement of what it owns. Before sending work, check which session
+  has the target repository's open PRs.
+- **The portfolio's numbers went stale within days:**
+  - "54 ADRs" was really 80;
+  - "2,395 tests" was really 2,695 (`pytest --collect-only` per package: broker 1,050, worker 794, review 596,
+    segmenter 178, killswitch 77);
+  - fleet-dash was listed as "designed" a day after it was built.
+
+  **Lesson:** a number on a public page needs a date and a source, or it drifts silently.
+- **A plan named a dependency as done when it didn't exist:** the pass 2 v2 plan's Task 8 heading says "depends on ADR
+  0068 (Accepted)". There is no ADR 0068: the model spike it would record (plan Task 1) was built but never run. This
+  was found only when Task 8 was about to be dispatched.
+
+  **Lesson:** check a dependency's state against the repository (does the file exist, what does its Status line say)
+  before dispatching, not against the plan's wording.
