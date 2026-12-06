@@ -345,7 +345,7 @@ def test_listen_page_links_back_to_review(data, store):
 
     html = pages.listen_page(_view(data, store))
     assert "id=back-review" in html and "&larr; Review" in html
-    assert html.index("id=back-review") < html.index("class=workbench")
+    assert html.index("id=back-review") < html.index("class=stage")
     assert "href='/scene/ch1-s002'" in html[html.index("id=back-review") - 40 :][:120]
 
 
@@ -438,3 +438,39 @@ def test_rail_links_are_url_encoded_and_the_kicker_has_the_footage_length():
     assert "href='/scene/a%20b'" in todo
     assert "Chapter d1 · 2:52 of footage" in html
     assert "Whole chapter</a>" in html
+
+
+def _listen_html(data, store, has_v2):
+    from fleet_review import pages
+
+    return pages.listen_page(_view(data, store), has_v2=has_v2)
+
+
+def test_listen_page_has_mark_reviewed_as_its_one_primary(data, store):
+    html = _listen_html(data, store, True)
+    assert html.count("class='btn p'") == 1 and "id=mark-reviewed class='btn p'>" in html
+    assert "id=play-start class=btn>Play from start</button>" in html
+    assert "Play the scene through once with a voice first" in html
+
+
+def test_mark_reviewed_is_disabled_without_a_pass2_draft(data, store):
+    html = _listen_html(data, store, False)
+    assert (
+        "id=mark-reviewed class='btn p' disabled" in html
+        and "No pass 2 draft for this scene yet" in html
+    )
+
+
+def test_listen_page_rail_folds_the_open_choices_and_how_it_works(data, store):
+    html = _listen_html(data, store, True)
+    assert "<h2>Pacing</h2>" in html and "<h2>Voice</h2>" in html and "<h2>Keys</h2>" in html
+    assert "<summary>The mod&#x27;s open choices</summary>" in html
+    assert "<summary>How this page works</summary>" in html
+    assert "id=log-title>Spoken, in order</h2>" in html and ">Not placed</h2>" in html
+
+
+def test_listen_page_has_a_static_spoken_order_list_beside_the_live_log(data, store):
+    html = _listen_html(data, store, True)
+    assert "<ol id=speech-plan " in html and "<ol id=speech-log " in html
+    assert html.index("id=speech-plan") < html.index("id=speech-log")
+    assert "voice not measured yet" in html

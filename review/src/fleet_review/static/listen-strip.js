@@ -56,6 +56,15 @@ function listenStrip(room) {
                        `the brief needs ${(J.chars(e.brief) / cps).toFixed(1)} s`, { "data-key": key });
       }
     }
+    const plan = document.getElementById("speech-plan");
+    plan.replaceChildren(...P.spokenRows(data, entries, room.sw, spans).map(r => {
+      const li = document.createElement("li"), pill = document.createElement("span");
+      pill.className = `pill ${r.pill.kind}`;
+      pill.textContent = r.pill.text;
+      li.dataset.pill = r.pill.text;
+      li.append(`${r.at.toFixed(2)} s · ${r.type} · ${r.text} `, pill);
+      return li;
+    }));
     mode.textContent = measured ? "measured on the last play" : `estimated at ${cps.toFixed(1)} characters a second`;
   }
   room.on("change", draw);

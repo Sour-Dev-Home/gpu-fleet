@@ -115,7 +115,7 @@ try {
   const room = await b.js("ListenRoom.data");
   const draft = room.draft, brief3 = draft.lines.find(e => e.order === 3).brief;
   check("unplaced lines are counted and listed", await b.js("document.getElementById('unplaced-title').textContent")
-        === "1 line unplaced", await b.js("document.getElementById('unplaced').textContent"));
+        === "Not placed: 1 line", await b.js("document.getElementById('unplaced').textContent"));
 
   // the maintainer's defaults (2026-12-04): wait at boxes, and a description plays before its box
   check("[default] wait at boxes is the default pacing", await b.js(
@@ -800,6 +800,60 @@ try {
     "document.getElementById('toast').textContent.includes('holds scaffolding')", 5000), await toastText());
   check("[v2] the refused draft file is unchanged", readFileSync(v2File).equals(v2Before), "");
   await b.js("ListenRoom.cut(ListenPlan.ALL); 0");
+
+  // -- Mark texts reviewed (ADR 0083). d1-s003 ships an invented pass2.json (demo.py), which is what the room marks
+  // reviewed; d1-s001 has none.
+  await open("d1-s001");
+  const noDraft = await b.js(`(() => ({ off: document.getElementById('mark-reviewed').disabled,
+    why: document.querySelector('.phead .why').textContent }))()`);
+  check("[mark] no pass 2 draft: the button is disabled with the reason",
+        noDraft.off && noDraft.why === "No pass 2 draft for this scene yet", JSON.stringify(noDraft));
+  await open("d1-s003");
+  const queueOf = () => b.js(`fetch('/api/queue').then(r => r.json()).then(q => q.filter(i => i.scene === 'd1-s003' && i.panel === 'pass2').map(i => i.reason))`);
+  const queueBefore = await queueOf();
+  check("[mark] before the click the queue lists the texts as unreviewed, and the header agrees",
+        queueBefore.includes("pass 2 not reviewed") && (await b.js("document.querySelector('.phead .pstat .pill').textContent"))
+        === "texts not reviewed", JSON.stringify(queueBefore));
+  const markState = () => b.js(`(() => ({ off: document.getElementById('mark-reviewed').disabled,
+    why: document.querySelector('.phead .why').textContent, pill: document.querySelector('.phead .pstat .pill').className,
+    dirty: ListenRoom.dirty }))()`);
+  check("[mark] a scene with a pass 2 draft can be marked, and nothing is unsaved", (s => !s.off && !s.dirty
+    && s.why.startsWith("Play the scene through once"))(await markState()), JSON.stringify(await markState()));
+  const m1 = await b.js(`${ta("machine", boxId, "brief")}.value`);
+  await type("machine", boxId, "brief", m1);
+  check("[mark] an edit disables it: save your text edits first", (s => s.off && s.dirty
+    && s.why === "Save your text edits first.")(await markState()), JSON.stringify(await markState()));
+  await click(b, "#pass2-save");
+  check("[mark] saving the edit enables it again", await b.until(
+    "!document.getElementById('mark-reviewed').disabled && !ListenRoom.dirty", 5000), await toastText());
+  await b.js(`(() => { const v = ${V}; v.currentTime = 2; return 0; })()`);
+  await click(b, "#play-start");
+  check("[mark] Play from start seeks to 0 and plays", await b.until(`!${V}.paused && ${V}.currentTime < 1.5`, 5000), "");
+  await b.js(`ListenRoom.cut(ListenPlan.ALL); ${V}.pause(); 0`);
+  await click(b, "#mark-reviewed");
+  check("[mark] marking reviewed toasts and turns the pill green", await b.until(
+    "document.getElementById('toast').textContent === 'Texts marked reviewed'"
+    + " && document.querySelector('.phead .pstat .pill').className === 'pill ok'", 5000), await toastText());
+  const queue = await queueOf();
+  check("[mark] the pass 2 review no longer lists the texts as unreviewed",
+        !queue.some(x => x.includes("pass 2 not reviewed")), JSON.stringify(queue));
+  await open("d1-s003");
+  check("[mark] a reload says reviewed from the server", await b.js("document.querySelector('.phead .pstat .pill').className")
+        === "pill ok", "");
+
+  // -- Spoken, in order: one row per text with a pill (ok, talks over line N, F only), and the header's status line
+  const plan = await b.js("[...document.querySelectorAll('#speech-plan li')].map(li => li.dataset.pill)");
+  check("[plan] every row of Spoken, in order has a pill, and some say ok", plan.length > 0 && plan.every(Boolean)
+        && plan.includes("ok"), JSON.stringify(plan));
+  await setSwitch("verbosity", "essential");
+  check("[plan] a detail box is F only at essential", await b.until(
+    "[...document.querySelectorAll('#speech-plan li')].some(li => li.dataset.pill === 'F only')", 3000), "");
+  const stat = await b.js("document.querySelector('.phead .pstat span:not(.pill)').textContent");
+  check("[plan] the header counts texts and unplaced lines and says the voice was not measured",
+        /3 texts · 0 lines not placed · voice not measured yet/.test(stat), stat);
+  await open("d1-s002");
+  const talks = await b.js("[...document.querySelectorAll('#speech-plan li')].map(li => li.dataset.pill)");
+  check("[plan] d1-s002 lists its rows", talks.length > 0 && talks.every(Boolean), JSON.stringify(talks));
 
   check("nothing was fetched from outside the app", offsite.length === 0, offsite.join(" ") || "none");
 } catch (e) {
