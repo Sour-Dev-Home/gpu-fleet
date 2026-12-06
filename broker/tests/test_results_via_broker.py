@@ -132,7 +132,7 @@ def test_scene_limits_fetch_to_one_folder(data, broker, capsys):
     assert "ch1-s007:" in out and "ch1-s008" not in out
 
 
-def test_the_scene_line_is_exact_and_flushed(data, broker, capfd):
+def test_the_scene_line_is_exact(data, broker, capfd):
     e1 = entries(data)[0]
     broker.finish(e1["job_id"], body(e1))
     assert fetch(data, "--scene", "ch1-s007") == 0
@@ -230,7 +230,7 @@ def test_wait_polls_until_every_job_is_done_or_dead(data, broker, capsys):
     assert {e[2] for e in broker.log if e[0] == "states"} == {False}  # never signs while waiting
 
 
-def test_wait_lines_are_exact_flushed_and_exit_0_when_only_dead_jobs_remain(data, broker, capfd):
+def test_wait_lines_are_exact_and_exit_0_when_only_dead_jobs_remain(data, broker, capfd):
     e1, e2, e3 = (e["job_id"] for e in entries(data))
     broker.jobs[e1]["state"] = "done"
     broker.jobs[e2]["state"] = "dead"
@@ -495,3 +495,47 @@ def test_a_slow_ask_never_makes_the_download_ask_again_for_ever(monkeypatch, bro
     src.load(["j"])
     assert src.get({"job_id": "j"}, "unused") == b"{}"
     assert len(calls) == 1
+
+
+def _raising_open(monkeypatch, broker, make):
+    real = broker.open
+
+    def open_(req, timeout):
+        if req.full_url.startswith("https://s3.test/"):
+            raise make(req.full_url)
+        return real(req, timeout)
+
+    monkeypatch.setattr(enqueue, "_open", open_)
+
+
+def test_an_incomplete_read_is_cut_short(monkeypatch, data, broker, capsys):
+    e1 = entries(data)[0]
+    broker.finish(e1["job_id"], body(e1))
+    _raising_open(monkeypatch, broker, lambda url: http.client.IncompleteRead(b"{", 50))
+    assert fetch(data) == 1
+    err = capsys.readouterr().err
+    assert "GET a result: the answer was cut short" in err and "Traceback" not in err
+
+
+def test_an_invalid_url_is_malformed_not_not_http(monkeypatch, data, broker, capsys):
+    e1 = entries(data)[0]
+    broker.finish(e1["job_id"], body(e1))
+    _raising_open(monkeypatch, broker, lambda url: http.client.InvalidURL(f"bad {url}"))
+    assert fetch(data) == 1
+    err = capsys.readouterr().err
+    assert "the signed URL was malformed" in err and "not HTTP" not in err and "s3.test" not in err
+
+
+def test_the_first_download_uses_the_newest_urls(monkeypatch, broker):
+    """350 jobs are 4 chunks, 200 virtual seconds each. The first download is not age-checked, so it must not
+    use the first-signed URLs: 800 s old, past the 600 they live."""
+    monkeypatch.setattr(transfer, "_clock", broker.clock)
+    broker.states_seconds = 200
+    ids = [f"j{i:03d}" for i in range(350)]
+    for j in ids:
+        broker.jobs[j] = {"state": "queued", "attempts": 0, "data_class": "open", "result_key": j}
+        broker.finish(j, b"{}")
+    src = results.BrokerSource(BROKER, ADMIN, False)
+    src.load(ids)
+    for j in ids:
+        assert src.get({"job_id": j}, "unused") == b"{}"

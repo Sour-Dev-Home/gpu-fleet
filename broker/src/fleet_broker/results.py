@@ -232,7 +232,9 @@ class BrokerSource:
         self.fresh = False  # the next download follows an ask
 
     def _ask(self, ids: list[str]) -> None:
-        for start in range(0, len(ids), MAX_TRANSFER_ITEMS):
+        # Last chunk first: the first download after an ask is not age-checked (n == 0) and takes the first ids,
+        # so those must be the newest URLs.
+        for start in reversed(range(0, len(ids), MAX_TRANSFER_ITEMS)):
             part = ids[start : start + MAX_TRANSFER_ITEMS]
             asked_at = transfer._clock()
             found = transfer.job_states(
@@ -246,7 +248,9 @@ class BrokerSource:
     def load(self, job_ids: list[str]) -> None:
         self.states, self.signed_at = {}, {}
         self._ask(list(dict.fromkeys(job_ids)))
-        self.todo = {i: None for i, j in self.states.items() if j.get("state") == "done"}
+        self.todo = {
+            i: None for i in dict.fromkeys(job_ids) if self.states.get(i, {}).get("state") == "done"
+        }
 
     def refuses(self, entry: dict) -> bool:
         """The broker signs no result of this class (derived): it stays on the broker side."""

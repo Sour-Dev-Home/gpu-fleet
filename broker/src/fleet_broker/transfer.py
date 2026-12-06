@@ -218,10 +218,12 @@ def download(url: str, limit: int) -> bytes:
         raise TransferError(f"GET a result: HTTP {e.code}") from None
     except (urllib.error.URLError, ConnectionError, TimeoutError, ssl.SSLError) as e:
         raise TransferError(f"GET a result: storage did not answer ({type(e).__name__})") from None
-    except ValueError:  # InvalidURL quotes the signed URL
+    except ValueError:  # urllib's "unknown url type: <url>" and bad headers quote the signed URL
         raise TransferError("GET a result: the signed URL was malformed") from None
     except http.client.IncompleteRead:
         raise TransferError("GET a result: the answer was cut short") from None
+    except http.client.InvalidURL:  # an HTTPException, not a ValueError; its text quotes the URL
+        raise TransferError("GET a result: the signed URL was malformed") from None
     except http.client.HTTPException:
         raise TransferError("GET a result: storage sent an answer that is not HTTP") from None
     # read() returns what arrived when the connection closes early: compare with the declared length.
