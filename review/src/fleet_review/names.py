@@ -195,12 +195,15 @@ def chapter_view(
             rank = chapter_rank(where)
             if where == cs.chapter:
                 scene = cs.scene_for(k["event"], k["order"])
-                if scene is None:
+                if scene is None and not present(r):
+                    at = None  # no scene holds the reveal: guard this one name all chapter (re-review N3)
+                elif scene is None:
                     gaps.append(
                         f"{r['speaker']}: {k['event']}:{k['order']} is in no scene of {cs.chapter}"
                     )
                     continue
-                at = {"scene": scene, "order": k["order"]}
+                else:
+                    at = {"scene": scene, "order": k["order"]}
             elif rank is not None and here is not None and rank < here:
                 if not present(r):
                     continue  # known before this chapter: nothing to guard
@@ -252,14 +255,30 @@ def withdraw(data: Path, chapters) -> list[str]:
     return left
 
 
+def game_record(record: dict, every: list[dict], chapters: dict[str, ChapterScenes],
+                captured: dict[str, str]) -> dict:  # fmt: skip
+    """The record the views are built from: every script-table speaker of the whole game with no record row yet is
+    added as undecided, as the names page shows them (namecands.with_table_speakers), so ADR 0085 guards them in
+    every chapter, not only where they talk (re-review N1). Only the views use it; the log keeps the record."""
+    from .namecands import game_lines, with_table_speakers  # namecands imports names
+
+    return {
+        **record,
+        "speakers": with_table_speakers(record, game_lines(every, chapters, captured)),
+    }
+
+
 def build_views(record: dict, chapters: dict[str, ChapterScenes],
-                rows_by_chapter: dict[str, list[dict]], captured: dict[str, str]) -> dict[str, View]:  # fmt: skip
-    """Every captured chapter's view, in memory: what a change will write. Raises before anything is logged."""
+                rows_by_chapter: dict[str, list[dict]], captured: dict[str, str], *,
+                every: list[dict]) -> dict[str, View]:  # fmt: skip
+    """Every captured chapter's view, in memory: what a change will write. Raises before anything is logged.
+    `every`: the whole game's table rows (names.inputs), whose speakers without a record row are guarded too."""
     lacking = sorted(set(chapters) - set(rows_by_chapter))
     if lacking:  # no rows would mean nobody "talks" there: a view with no withholding
         raise RecordError(f"no script-table rows given for {', '.join(lacking)}")
+    full = game_record(record, every, chapters, captured)
     return {
-        ch: chapter_view(record, cs, rows_by_chapter[ch], captured) for ch, cs in chapters.items()
+        ch: chapter_view(full, cs, rows_by_chapter[ch], captured) for ch, cs in chapters.items()
     }
 
 
@@ -282,9 +301,10 @@ def put_views(data: Path, views: dict[str, View]) -> dict[str, View]:
 
 
 def write_views(data: Path, record: dict, chapters: dict[str, ChapterScenes],
-                rows_by_chapter: dict[str, list[dict]], captured: dict[str, str]) -> dict[str, View]:  # fmt: skip
+                rows_by_chapter: dict[str, list[dict]], captured: dict[str, str], *,
+                every: list[dict]) -> dict[str, View]:  # fmt: skip
     try:
-        views = build_views(record, chapters, rows_by_chapter, captured)
+        views = build_views(record, chapters, rows_by_chapter, captured, every=every)
     except Exception:
         withdraw(data, set(chapters) | set(view_folders(data)))
         raise
@@ -537,12 +557,27 @@ def mirror(
     try:
         chapters, by, captured, every = inputs(data, table, scenes)
         if every is None:  # who talks where is unknown: no view can be told to match the log
-            raise RecordError(pass2rules.NO_SCRIPT)
+            raise RecordError(no_table(data, table))
         listen.write_json_atomic(record_path(data), record)
     except Exception:
         withdraw(data, view_folders(data))
         raise
-    return write_views(data, record, chapters, by, captured)
+    return write_views(data, record, chapters, by, captured, every=every)
+
+
+def no_table(data: Path, table: Path | None) -> str:
+    """Why the names page has no script table (re-review N2). Started without --table: say so; started with it but
+    the file is gone: name the file, from the data folder when it is inside it, and never suggest the flag again."""
+    if table is None:
+        return "no script table: start fleet-review with --table; nothing saved"
+    path = table / "script-table.jsonl"
+    try:
+        shown = path.relative_to(data).as_posix()
+    except ValueError:
+        shown = (
+            path.name
+        )  # outside the data folder: the file name only, never a user's absolute path
+    return f"the script table {shown} cannot be read (it is missing); nothing saved"
 
 
 def after_revert(store: Store, correction_id: int) -> dict | None:

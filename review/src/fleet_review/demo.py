@@ -13,7 +13,7 @@ from itertools import pairwise
 from pathlib import Path
 
 from . import names, pass2rules
-from .sources import border_sha
+from .sources import border_sha, load_scenes
 from .store import Store
 
 MARKER = ".fleet-review-demo"
@@ -474,7 +474,9 @@ def _bible_draft() -> dict:
                  "appearances": [{"scene": "d1-s003", "shots": [1, 2]}], "needs_place": True},
                 # like a split-off half: no speaker and no candidates, so add/remove works on its placed shots and a
                 # removed one stays on the page with "add" (final re-review N1)
-                {**ent(4, None, "the ferryman", "A ferryman leaning on a long pole.", [("d1-s003", 1)], []),
+                # not "the ferryman": the table's Ferryman (ch2, a proposed role) is undecided, so d1's view guards
+                # that name too (ADR 0085, re-review N1) and a card label holding it would be refused
+                {**ent(4, None, "the boatman", "A boatman leaning on a long pole.", [("d1-s003", 1)], []),
                  "appearances": [{"scene": "d1-s003", "shots": [1, 2]}]},
             ]}  # fmt: skip
 
@@ -620,6 +622,9 @@ def build(data: Path, run: Callable[[list[str]], None] | None = None) -> Path:
         # the page's record, from d1's names.json (the queue's "neighbour changed" reads the newest border row,
         # so the order no longer matters; review M1)
         names.migrate_chapter(data, store, "d1", data / "table")
+        # then the views as the page computes them: the table's speakers with no record row are guarded in d1 too
+        # (ADR 0085, re-review N1), so the demo does not open on an "out of date" file
+        names.mirror(data, store, data / "table", load_scenes(data))
         _seed(store, {s["scene"]: border_sha(s) for s in SCENES})
     finally:
         store.close()

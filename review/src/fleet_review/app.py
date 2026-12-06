@@ -152,8 +152,12 @@ def create_app(
         order = sorted(chapters, key=namecands.chapter_order)
         rows = namecands.page_rows(record, lines, namecands.last_picks(store), order)
         said = {ch: {r["speaker"] for r in rows if ch in r["said_in"]} for ch in order}
+        full = {
+            **record,
+            "speakers": namecands.with_table_speakers(record, lines),
+        }  # as build_views (N1)
         views = {
-            ch: names.chapter_view(record, chapters[ch], by[ch], captured, said=said[ch])
+            ch: names.chapter_view(full, chapters[ch], by[ch], captured, said=said[ch])
             if ch in by
             else names.View(ch, None, "no script-table rows for this chapter")
             for ch in order
@@ -172,8 +176,8 @@ def create_app(
         try:
             chapters, by, captured, every = names.inputs(data, table, load_scenes(data))
             if every is None:
-                raise HTTPException(400, pass2rules.NO_SCRIPT)
-            return names.build_views(record, chapters, by, captured)
+                raise HTTPException(400, names.no_table(data, table))
+            return names.build_views(record, chapters, by, captured, every=every)
         except (SourceError, names.RecordError) as e:
             raise HTTPException(400, f"nothing saved: {e}") from e
 
@@ -508,7 +512,7 @@ def create_app(
                 )
             scenes = load_scenes(data)
             if table is None:
-                raise HTTPException(400, pass2rules.NO_SCRIPT)
+                raise HTTPException(400, names.no_table(data, table))
             if body.get("based_on") != canonical_sha(record):
                 raise HTTPException(409, "the names changed in another tab: reload")
             if body.get("action") == "rewrite":
@@ -523,7 +527,7 @@ def create_app(
             except SourceError as e:
                 raise HTTPException(400, f"nothing saved: {e}") from e
             if every is None:
-                raise HTTPException(400, pass2rules.NO_SCRIPT)
+                raise HTTPException(400, names.no_table(data, table))
             lines = namecands.game_lines(every, chapters, captured)
             rows = namecands.with_table_speakers(record, lines)
             try:
@@ -536,7 +540,7 @@ def create_app(
                 raise HTTPException(400, str(e)) from e
             # every view is built before the log row (review I1): a refusal here logs nothing
             try:
-                views = names.build_views(record, chapters, by, captured)
+                views = names.build_views(record, chapters, by, captured, every=every)
             except (SourceError, names.RecordError) as e:
                 raise HTTPException(400, f"nothing saved: {e}") from e
             # the record file first, then the log row (names.save); a failed log write restores the file

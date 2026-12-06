@@ -42,7 +42,9 @@ name's forms if needed. Nothing is decided per chapter.
   shown_from}]}`), so pass 2, the listening room and the bible page read it unchanged. The page regenerates every
   captured chapter's view on each change. Each view lists **every** record character whose name is not yet revealed
   by that chapter, whether or not they talk or are named in it, because pass 2 can name a character it only sees
-  (ADR 0085). An undecided or never-revealed character who does not talk there is listed with `shown_from: null`.
+  (ADR 0085). An undecided or never-revealed character who does not talk there is listed with `shown_from: null`;
+  undecided includes every script-table speaker with no record row yet. A silent character revealed in this chapter
+  at an event no scene holds is listed with `shown_from: null` too, rather than withholding the view.
   A confirmed role, or a name revealed in an earlier chapter, is listed only where it talks, is named, or was
   migrated, since there is nothing to guard:
   - reveal in a **later** chapter or `null` → `shown_from: null` (label only, all chapter);

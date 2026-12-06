@@ -399,6 +399,38 @@ def test_undo_with_the_table_file_gone_is_refused_and_leaves_log_and_view_as_the
     assert r.status_code == 400 and "script table" in r.text
     assert len(store.history(names.SCOPE)) == n and names.current(store)[1].id == row.id
     assert (app_data / "ch1" / "names.json").read_bytes() == view  # still what the log says
+    # re-review N2: the server was started with --table; the file is what is missing, named from the data folder
+    detail = r.json()["detail"]
+    assert (
+        "table/script-table.jsonl" in detail
+        and "--table" not in detail
+        and "nothing saved" in detail
+    )
+    r = _post(client, store, action="decide", speaker="Pell", known_from=None)
+    assert r.status_code == 400 and "table/script-table.jsonl" in r.json()["detail"]
+    assert "--table" not in r.json()["detail"]
+
+
+def test_a_table_speaker_with_no_record_row_is_guarded_in_a_chapter_where_they_do_not_talk(
+    client, app_data, store
+):
+    # re-review N1 (ADR 0085): Corvin has no record row and talks only in ch2, yet ch1's view must guard him
+    write_table(app_data, ROWS + [
+        {"scene": "e01_008_001", "order": 5, "text": "Thank you, Pell.", "speakerName": "Pell"},
+        {"scene": "e02_001", "order": 3, "text": "Over here.", "speakerName": "Corvin"},
+    ])  # fmt: skip
+    assert _post(client, store, action="decide", speaker="Pell", known_from=None).status_code == 200
+    assert "Corvin" not in json.dumps(names.current(store)[0])  # still no record row: undecided
+    view = json.loads((app_data / "ch1" / "names.json").read_text("utf-8"))
+    corvin = next(sp for sp in view["speakers"] if sp["speaker"] == "Corvin")
+    assert corvin["shown_from"] is None
+    from fleet_review import pass2rules
+
+    assert "Corvin" in pass2rules.guarded_names(
+        ["Tamsin", "Wren", "Ferryman", "Pell"], view["speakers"]
+    )
+    # the page computes the same view, so the file is not reported out of date
+    assert "out of date" not in client.get("/names").text
 
 
 def test_undo_with_an_unreadable_table_is_refused_and_logs_nothing(client, app_data, store):

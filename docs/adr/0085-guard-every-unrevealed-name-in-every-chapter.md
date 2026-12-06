@@ -24,12 +24,19 @@ guarded from the reveal on, as before.
 - The views get longer: every view carries every unrevealed character in the game.
 - A new reveal decision changes the guard list of every chapter before the reveal, so those chapters' pass 2 results
   get new keys and must be re-run (content addressing, ADR 0003). Pass 2 has barely run yet, so little is lost now.
+- "Every character" includes every script-table speaker with no record row yet: they are undecided, as the names
+  page shows them, so they are guarded in every chapter too (final re-review N1). A generic table name that is
+  really a role ("Guard") is then guarded everywhere until the maintainer confirms it as a role on the names page
+  (its "Roles to confirm" group), so pass 2 may refuse more texts until then.
+- A silent character whose reveal is in this chapter but at an event no scene holds is guarded through the whole
+  chapter (the safe side) instead of withholding the chapter's view (final re-review N3).
 
 ## Trade-offs
 
 | Chosen | Rejected | What we give up | Revisit when |
 |---|---|---|---|
 | Guard every unrevealed name in every chapter | Guard only characters who talk or are named in the chapter (0070) | Re-runs of earlier chapters' pass 2 whenever a reveal is decided; longer guard lists | Re-runs become costly (many chapters described) and a check shows the model does not name characters it only sees |
+| Guard table speakers with no record row everywhere too | Guard them only where they talk | More pass 2 refusals on generic names until they are confirmed as roles | The refusals block pass 2 work more than the roles take to confirm |
 
 ## Alternatives considered
 

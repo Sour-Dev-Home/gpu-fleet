@@ -303,6 +303,34 @@ def test_a_silent_character_revealed_in_ch2_is_guarded_in_ch1_and_named_in_ch2_f
     assert "Corvin" in pass2rules.shown_by(v2.doc["speakers"], order2, "ch2-s002", 6, strict=True)
 
 
+def test_a_silent_reveal_at_an_event_no_scene_holds_guards_that_name_and_keeps_the_view(ch1):
+    # re-review N3: e02_009 is a ch2 event outside ch2's borders. A silent row fails closed (guarded through the
+    # whole chapter) instead of withholding ch2's view; one who talks there is still a gap
+    chapters, captured = _two(ch1)
+    rec = names.migrate(TODAY["speakers"], chapters["ch1"], ROWS)
+    rec["speakers"].append(_row("Corvin", {"event": "e02_009", "order": 1}, forms=["Corv"]))
+    v = names.chapter_view(rec, chapters["ch2"], ROWS2, captured)
+    assert v.doc is not None and _at(v, "Corvin") is None
+    assert "Corv" in pass2rules.guarded_names([], v.doc["speakers"])
+    rec["speakers"][1]["known_from"] = {"event": "e02_009", "order": 1}  # Wren talks in ch2
+    v = names.chapter_view(rec, chapters["ch2"], ROWS2, captured)
+    assert v.doc is None and "Wren" in v.why and "e02_009:1" in v.why
+
+
+def test_build_views_guards_every_table_speaker_without_a_record_row_in_every_chapter(ch1):
+    # re-review N1: Ilse talks only in ch2 and has no record row; ch1's view lists her, unrevealed
+    chapters, captured = _two(ch1)
+    rec = names.migrate(TODAY["speakers"], chapters["ch1"], ROWS)
+    rows2 = ROWS2 + [{"scene": "e02_001", "order": 2, "text": "Hm.", "speakerName": "Ilse"}]
+    views = names.build_views(
+        rec, chapters, {"ch1": ROWS, "ch2": rows2}, captured, every=ROWS + rows2
+    )
+    assert _at(views["ch1"], "Ilse") is None
+    assert views["ch2"].doc is None and views["ch2"].waiting == (
+        "Ilse",
+    )  # where she talks: undecided
+
+
 @pytest.mark.parametrize("known", ["unset", None])
 def test_an_undecided_or_never_revealed_silent_character_is_guarded_in_every_chapter(ch1, known):
     chapters, captured = _two(ch1)
@@ -346,13 +374,17 @@ def test_write_views_rewrites_only_changed_views_and_removes_withheld_ones(ch1):
     cs1 = chapters["ch1"]
     rec = names.migrate(TODAY["speakers"], cs1, ROWS)
     before, mtime = path1.read_bytes(), path1.stat().st_mtime_ns
-    views = names.write_views(ch1, rec, chapters, {"ch1": ROWS, "ch2": ROWS2}, captured)
+    views = names.write_views(
+        ch1, rec, chapters, {"ch1": ROWS, "ch2": ROWS2}, captured, every=ROWS + ROWS2
+    )
     assert (
         path1.read_bytes() == before and path1.stat().st_mtime_ns == mtime
     )  # equal content: untouched
     assert views["ch2"].doc is not None and (ch1 / "ch2" / "names.json").is_file()
     rec["speakers"][1]["known_from"] = "unset"  # Wren undecided again (an Undo, say)
-    views = names.write_views(ch1, rec, chapters, {"ch1": ROWS, "ch2": ROWS2}, captured)
+    views = names.write_views(
+        ch1, rec, chapters, {"ch1": ROWS, "ch2": ROWS2}, captured, every=ROWS + ROWS2
+    )
     assert views["ch1"].doc is None and not path1.exists()  # never a stale view left behind
     assert not (ch1 / "ch2" / "names.json").exists()
 
@@ -386,7 +418,7 @@ def test_write_views_refuses_a_chapter_with_no_rows_and_writes_nothing(ch1):
     chapters, captured = _two(ch1)
     rec = names.migrate(TODAY["speakers"], chapters["ch1"], ROWS)
     with pytest.raises(names.RecordError, match="ch2"):
-        names.write_views(ch1, rec, chapters, {"ch1": ROWS}, captured)
+        names.write_views(ch1, rec, chapters, {"ch1": ROWS}, captured, every=ROWS)
     assert not (ch1 / "ch2" / "names.json").exists()
 
 
@@ -418,7 +450,7 @@ def test_a_failed_view_write_withdraws_every_view_including_the_ones_already_rew
     # review I1: a view written before the failure belongs to a change the caller will report as unfinished
     chapters, captured = _two(ch1)
     rec = names.migrate(TODAY["speakers"], chapters["ch1"], ROWS)
-    names.write_views(ch1, rec, chapters, {"ch1": ROWS, "ch2": ROWS2}, captured)
+    names.write_views(ch1, rec, chapters, {"ch1": ROWS, "ch2": ROWS2}, captured, every=ROWS + ROWS2)
     assert (ch1 / "ch1" / "names.json").exists() and (ch1 / "ch2" / "names.json").exists()
     rec["speakers"][0]["known_from"] = None  # changes both views
     real = listen.write_json_atomic
@@ -430,7 +462,9 @@ def test_a_failed_view_write_withdraws_every_view_including_the_ones_already_rew
 
     monkeypatch.setattr(listen, "write_json_atomic", boom)
     with pytest.raises(OSError):
-        names.write_views(ch1, rec, chapters, {"ch1": ROWS, "ch2": ROWS2}, captured)
+        names.write_views(
+            ch1, rec, chapters, {"ch1": ROWS, "ch2": ROWS2}, captured, every=ROWS + ROWS2
+        )
     assert not (ch1 / "ch1" / "names.json").exists() and not (ch1 / "ch2" / "names.json").exists()
 
 
@@ -439,7 +473,7 @@ def test_write_views_replaces_an_unreadable_view_file(ch1):
     rec = names.migrate(TODAY["speakers"], chapters["ch1"], ROWS)
     path1 = ch1 / "ch1" / "names.json"
     path1.write_bytes(b"{not json")
-    names.write_views(ch1, rec, chapters, {"ch1": ROWS, "ch2": ROWS2}, captured)
+    names.write_views(ch1, rec, chapters, {"ch1": ROWS, "ch2": ROWS2}, captured, every=ROWS + ROWS2)
     assert json.loads(path1.read_text("utf-8"))["chapter"] == "ch1"
 
 

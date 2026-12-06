@@ -43,8 +43,8 @@ def test_the_demos_chapter_names_files_are_not_out_of_date(tmp_path, fake_ffmpeg
     data = tmp_path / "demo"
     build(data, run=fake_ffmpeg)
     store = Store(data / "review" / "corrections.db")
-    chapters, by, captured, _ = names.inputs(data, data / "table", load_scenes(data))
-    views = names.build_views(names.current(store)[0], chapters, by, captured)
+    chapters, by, captured, every = names.inputs(data, data / "table", load_scenes(data))
+    views = names.build_views(names.current(store)[0], chapters, by, captured, every=every)
     assert views and all(names.on_disk(data, v) for v in views.values())
 
 
