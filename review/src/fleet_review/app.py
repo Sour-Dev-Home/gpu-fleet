@@ -1,6 +1,7 @@
 """The FastAPI app (spec sections 2 and 3). Files are re-read on each request: they are small, and the pipeline may
 rewrite them while the app runs."""
 
+import datetime
 import threading
 from contextlib import asynccontextmanager
 from math import isfinite
@@ -18,6 +19,7 @@ from fastapi.responses import (
 
 from . import bible, choices, listen, pages, pass2review, pass2rules
 from .chapter import chapter_dirs, chapter_payload, line_detail, load_run
+from .chapter import scene_state as chapter_scene_state
 from .media import Media, snap
 from .security import inside, install_guard
 from .sources import SourceError, load_card_draft, load_scenes, validate_card
@@ -158,19 +160,55 @@ def create_app(
             raise HTTPException(400, "at must be a finite number of seconds")
         _, view, ds = view_of(scene)
         d = ds.get(scene)
-        return pages.scene_page(view, card_state(view, d, store) if d else None, bool(widen), at)
+        return pages.scene_page(
+            view,
+            card_state(view, d, store) if d else None,
+            bool(widen),
+            at,
+            saves=len(store.history(scene)),
+        )
 
     @app.get("/scene/{scene}/listen", response_class=HTMLResponse)
     def listen_page(scene: str):
         _, view, _ = view_of(scene)
-        return pages.listen_page(view)
+        has_v2 = reviewed = unreadable = False
+        try:  # an unreadable pass2.json must not break the room: it just cannot mark texts reviewed
+            got = load_v2(scene)
+        except HTTPException:
+            got, unreadable = None, True
+        if got is not None:
+            has_v2 = True
+            # the same reading as the queue's "pass 2 not reviewed": a review made on this pass2.json
+            reviewed = (
+                pass2review.effective_on(store, scene, pass2review.TEXTS, got[1])[0] is not None
+            )
+        return pages.listen_page(view, has_v2=has_v2, reviewed=reviewed, unreadable=unreadable)
 
     @app.get("/chapter/{chapter}", response_class=HTMLResponse)
     def chapter_page(chapter: str):
-        scenes, _, _ = state()
+        scenes, views, ds = state()
         if chapter not in chapter_dirs(data, scenes):
             raise HTTPException(404, f"no chapter {chapter}")
-        return pages.chapter_page(chapter, table is not None)
+        # only ids, states and ends: no run files are read, so a bad heard.json cannot break this page
+        items = {i.scene: i for i in build_queue(scenes, store, ds) if i.panel == "borders"}
+        listed = [
+            {
+                "scene": v.borders.scene,
+                "state": chapter_scene_state(v, items)[0],
+                "end": v.end.value,
+            }
+            for v in views.values()
+            if v.borders.chapter == chapter
+        ]
+        try:  # an unreadable bible file must not break the chapter page: the header says so
+            bible_text = pages.bible_status(
+                bible.bible_state(chapter_dirs(data, scenes)[chapter], chapter, store)
+            )
+        except bible.BibleFileError:
+            bible_text = "unreadable"
+        return pages.chapter_page(
+            chapter, table is not None, pages.chapter_summary(listed), listed, bible_text
+        )
 
     @app.get("/history/{scene}", response_class=HTMLResponse)
     def history(scene: str):
@@ -361,12 +399,13 @@ def create_app(
         placed, stale_placed = bible.placed_descriptions(folder, st.draft_sha)
         places = bible.current_places(store, chapter, st.draft_sha, st.entities)
         placed, moved = bible.placed_for_clicks(placed, places, st.entities)
+        drafted = datetime.date.fromtimestamp((folder / bible.DRAFT).stat().st_mtime).isoformat()
         return pages.bible_page(
             chapter, st, [sp["speaker"] for sp in names or []], strips, cards,
             has_names=names is not None, has_lines=run.lines is not None, labels=labels,
             shown={sp["speaker"]: bible.display_name(sp) for sp in names or []},
-            cands=cands, places=places, placed=placed, stale_placed=stale_placed, moved=moved,
-            shotless=bible.warnings(st.entities),
+            frames=bible.card_frames(st.entities, strips, cands, bible.line_texts(rows), order),
+            places=places, placed=placed, stale_placed=stale_placed, moved=moved, drafted=drafted,
         )  # fmt: skip
 
     def _save_bible(chapter: str, body: dict):

@@ -27,12 +27,15 @@ def test_queue_page_lists_items_with_reasons():
 
 
 @pytest.mark.parametrize(
-    ("rank", "badge"),
-    [(1, "conflict"), (2, "neighbour"), (3, "stale"), (4, "low"), (5, "new")],
-)
-def test_queue_reasons_get_a_badge_per_rank(rank, badge):
+    ("rank", "kind", "word"),
+    [(1, "bad", "conflict"), (2, "todo", "neighbour"), (3, "stale", "stale"), (4, "todo", "low"),
+     (5, "todo", "new")],
+)  # fmt: skip
+def test_queue_reasons_get_a_pill_per_rank(rank, kind, word):
+    # final review M5: the frame's pills, not a second badge set; red is a problem, stale its own kind. The reason's
+    # own word stays on the pill for the checks.
     html = queue_page([QueueItem("ch1-s003", "borders", rank, "why")], {})
-    assert f"class='badge {badge}'" in html
+    assert f"<span class='pill {kind}' data-kind={word}>why</span>" in html
 
 
 def test_empty_queue_lists_every_scene_with_its_status_and_a_link(data, store):
@@ -114,6 +117,24 @@ def test_scene_page_offers_set_border_to_video_time(data, store):
         assert needle in html, needle
 
 
+def test_borders_page_has_one_primary_and_the_keys_in_the_rail(data, store):
+    view = scene_views(load_scenes(data), store)["ch1-s002"]
+    html = scene_page(view, None, widen=False)
+    assert html.count("class='btn p'") == 1 and "id=confirm class='btn p'" in html
+    rail = html[html.index("class=rail") :]
+    assert "<kbd>S</kbd>" in rail and "<kbd>E</kbd>" in rail and "id=listen-btn" in rail
+
+
+def test_borders_header_has_origin_and_confidence_and_history_has_a_count(data, store):
+    view = scene_views(load_scenes(data), store)["ch1-s002"]
+    head = scene_page(view, None, False)
+    head = head[: head.index("class=cols") if "class=cols" in head else head.index("class='cols")]
+    assert "start from" in head and "confidence" in head
+    assert ">History (0 saves)</a>" in scene_page(view, None, False)
+    assert ">History (1 save)</a>" in scene_page(view, None, False, saves=1)
+    assert ">History (3 saves)</a>" in scene_page(view, None, False, saves=3)
+
+
 def test_history_page_escapes_and_offers_revert(store):
     c = store.add("ch1-s002", "border.end", "set", 41.5, reason="<b>early</b>")
     html = history_page("ch1-s002", [c])
@@ -141,8 +162,15 @@ def test_history_offers_revert_only_on_what_is_in_effect(store):
     assert html.count("in effect") == 2
 
 
+_SUM = {"total": 2, "done": 1, "to_review": 1, "problems": 0, "next": "ch1-s002"}
+_SC = [
+    {"scene": "ch1-s001", "state": "done", "end": 40.0},
+    {"scene": "ch1-s002", "state": "new", "end": 90.0},
+]
+
+
 def test_chapter_page_carries_its_rows_and_scripts():
-    html = chapter_page("ch1", has_table=False)
+    html = chapter_page("ch1", has_table=False, summary=_SUM, scenes=_SC)
     for needle in [
         "data-chapter='ch1'",
         "data-table='0'",
@@ -162,11 +190,11 @@ def test_chapter_page_carries_its_rows_and_scripts():
         "/static/chapter.js?v=",
     ]:
         assert needle in html, needle
-    assert "data-table='1'" in chapter_page("ch1", has_table=True)
+    assert "data-table='1'" in chapter_page("ch1", has_table=True, summary=_SUM, scenes=_SC)
 
 
 def test_chapter_page_escapes_the_chapter_id():
-    html = chapter_page("<b>", has_table=False)
+    html = chapter_page("<b>", has_table=False, summary=_SUM, scenes=_SC)
     assert "<b>" not in html and "&lt;b&gt;" in html
 
 
@@ -275,7 +303,7 @@ def test_the_scene_page_and_the_chapter_panel_link_the_room(data, store):
     from fleet_review.pages import asset
 
     assert "href='/scene/ch1-s002/listen'" in pages.scene_page(_view(data, store), None, False)
-    assert "id=p-listen" in pages.chapter_page("ch1", False)
+    assert "id=p-listen" in pages.chapter_page("ch1", False, _SUM, _SC)
     js = asset("chapter.js").decode("utf-8")
     assert 'getElementById("p-listen").href = `/scene/${encodeURIComponent(l.scene)}/listen`' in js
 
@@ -286,7 +314,7 @@ def test_scene_page_has_a_listen_button_by_the_title_and_a_hidden_hint(data, sto
     html = pages.scene_page(_view(data, store), None, False)
     btn = html.index("id=listen-btn")
     assert "href='/scene/ch1-s002/listen'" in html[btn - 80 : btn + 120]
-    assert btn < html.index("class=workbench")  # up by the title, not in the side links
+    assert btn > html.index("class=rail")  # ADR 0083: a plain link under "This scene" in the rail
     assert (
         "id=listen-hint" in html
         and "href='/scene/ch1-s002/listen'" in html.split("id=listen-hint")[1]
@@ -311,7 +339,7 @@ def test_queue_and_table_rows_have_a_listen_link(data, store):
 def test_chapter_page_lists_every_scene_with_a_listen_link():
     from fleet_review.pages import asset
 
-    assert "id=scene-list" in chapter_page("ch1", False)
+    assert "id=scene-list" in chapter_page("ch1", False, _SUM, _SC)
     js = asset("chapter.js").decode("utf-8")
     assert "scene-list" in js and "/listen`" in js and "Listen to ${" in js
 
@@ -321,7 +349,7 @@ def test_listen_page_links_back_to_review(data, store):
 
     html = pages.listen_page(_view(data, store))
     assert "id=back-review" in html and "&larr; Review" in html
-    assert html.index("id=back-review") < html.index("class=workbench")
+    assert html.index("id=back-review") < html.index("class=stage")
     assert "href='/scene/ch1-s002'" in html[html.index("id=back-review") - 40 :][:120]
 
 
@@ -348,3 +376,237 @@ def test_every_script_in_static_is_served():
 
     on_disk = {f.name for f in pages._STATIC.iterdir() if f.name.endswith(".js")}
     assert on_disk - set(pages.assets()) == set()
+
+
+def test_chapter_summary_counts_and_picks_the_next_scene():
+    from fleet_review.pages import chapter_summary
+
+    s = chapter_summary(
+        [
+            {"scene": "a", "state": "done"},
+            {"scene": "b", "state": "conflict"},
+            {"scene": "c", "state": "new"},
+            {"scene": "d", "state": "muted"},
+        ]
+    )
+    assert s == {"total": 4, "done": 1, "to_review": 1, "problems": 1, "next": "b"}
+
+
+def test_chapter_summary_with_everything_confirmed_has_no_next():
+    from fleet_review.pages import chapter_page, chapter_summary
+
+    done = [{"scene": "a", "state": "done"}]
+    s = chapter_summary(done)
+    html = chapter_page("d1", True, s, done)
+    assert s["next"] is None and "Every scene is confirmed" in html and "disabled" in html
+    assert "all confirmed" in html
+
+
+def test_chapter_page_header_primary_and_rail_todo():
+    from fleet_review.pages import chapter_page, chapter_summary
+
+    scenes = [
+        {"scene": "a", "state": "done"},
+        {"scene": "b", "state": "conflict"},
+        {"scene": "c", "state": "stale"},
+    ]
+    html = chapter_page("d1", True, chapter_summary(scenes), scenes)
+    assert "2 to review" in html and "3 scenes · 1 confirmed · 1 with a problem" in html
+    assert "<a class='btn p' href='/scene/b'>Review b →</a>" in html
+    assert "href='/chapter/d1/bible'" in html and "id=alignment-keys" in html
+    assert "Scenes in order" in html
+
+
+def test_rail_todo_lists_conflicts_before_to_review_scenes():
+    import re
+
+    from fleet_review.pages import chapter_page, chapter_summary
+
+    # "a" (stale) comes first in story order, "z" (conflict) last: the rail must still put z first
+    scenes = [
+        {"scene": "a", "state": "stale"},
+        {"scene": "m", "state": "done"},
+        {"scene": "z", "state": "conflict"},
+    ]
+    html = chapter_page("d1", True, chapter_summary(scenes), scenes)
+    todo = html[html.index("<ul class=todo>") : html.index("</ul>", html.index("<ul class=todo>"))]
+    assert re.findall(r"href='/scene/(\w+)'", todo) == ["z", "a"]
+
+
+def test_rail_links_are_url_encoded_and_the_kicker_has_the_footage_length():
+    from fleet_review.pages import chapter_page, chapter_summary
+
+    scenes = [{"scene": "a b", "state": "new", "end": 172.0}]
+    html = chapter_page("d1", True, chapter_summary(scenes), scenes)
+    todo = html[html.index("<ul class=todo>") :]
+    assert "href='/scene/a%20b'" in todo
+    assert "Chapter d1 · 2:52 of footage" in html
+    assert "Whole chapter</a>" in html
+
+
+class _Agree:
+    n, recall, kappa, trusted = 4, 0.9, 0.8, True
+
+
+def test_queue_has_exactly_one_primary_and_the_agreement_table_in_the_work():
+    # UI review I-2: six columns do not fit the 18rem rail; the table is reference data, under All scenes
+    from test_frame import accent_buttons
+
+    html = queue_page(
+        [QueueItem("ch1-s003", "borders", 4, "why")], {}, ["ch1"], {("m:1", "pass2-v2"): _Agree()}
+    )
+    assert len(accent_buttons(html)) == 1
+    assert "<a class='btn p' href='/next'>Next scene &rarr;</a>" in html
+    work, rail = html[: html.index("class=rail")], html[html.index("class=rail") :]
+    assert "href='/chapter/ch1'" in rail and "agreement" not in rail
+    assert "<h2>Model agreement</h2>" in work and "<table class=agreement>" in work
+    assert "class=chapters" not in html
+
+
+def test_an_empty_queue_shows_its_primary_disabled_with_the_reason():
+    from test_frame import accent_buttons
+
+    html = queue_page([], {})
+    (btn,) = accent_buttons(html)
+    assert "disabled" in btn and "Next scene" in html and "Nothing is waiting for review" in html
+
+
+def test_the_queue_kicker_is_not_the_brand_again():
+    html = queue_page([QueueItem("ch1-s003", "borders", 4, "why")], {}, ["ch1"])
+    assert "<p class=kick>fleet-review</p>" not in html and "<p class=kick>1 chapter</p>" in html
+
+
+def test_every_scene_status_uses_one_pill_vocabulary(data, store):
+    # final review M5: the queue's rows, the scenes table and the borders header use the same pills; stale is its own
+    from fleet_review.pages import status_of
+
+    views = scene_views(load_scenes(data), store)
+    html = queue_page([QueueItem("ch1-s003", "borders", 3, "stale")], views)
+    assert "class='badge" not in html and "<span class='pill stale' data-kind=stale>stale<" in html
+    assert "class='pill todo'>not reviewed<" in html
+    from dataclasses import replace
+
+    stale = replace(views["ch1-s002"], stale=True)
+    assert status_of(stale)[0] == "stale"
+    assert "class='pill stale'>stale<" in scene_page(stale, None, False)
+
+
+def test_borders_page_with_a_card_has_one_accent_button(data, store):
+    # final review I1: the card's Save was a second accent button (button.primary)
+    from fleet_review.state import card_state
+    from test_frame import accent_buttons
+    from test_state import confirm_both, draft
+
+    scenes = load_scenes(data)
+    confirm_both(store, scenes, "ch1-s002")
+    view = scene_views(scenes, store)["ch1-s002"]
+    html = scene_page(view, card_state(view, draft(), store), widen=False)
+    assert "id=card-save" in html and len(accent_buttons(html)) == 1, accent_buttons(html)
+
+
+def test_chapter_primary_goes_to_the_first_to_do_item_url_encoded():
+    # UI review M-3, final review M7: the primary and the To do list agree, and the link survives a space
+    from fleet_review.pages import chapter_page, chapter_summary
+
+    scenes = [{"scene": "a", "state": "stale"}, {"scene": "z #1", "state": "conflict"}]
+    html = chapter_page("d1", True, chapter_summary(scenes), scenes)
+    assert "<a class='btn p' href='/scene/z%20%231'>Review z #1 →</a>" in html
+    todo = html[html.index("<ul class=todo>") :]
+    assert todo.index("href='/scene/z%20%231'") < todo.index("href='/scene/a'")
+    assert "data-next='z #1'" in html
+
+
+def test_chapter_plots_sit_on_the_night_film_stage():
+    # UI review M-7: the run strip and the alignment plot on the stage, each with its .sect label
+    html = chapter_page("ch1", True, _SUM, _SC)
+    stage = html[html.index("class='stage plot'") :]
+    assert "id=acceptance " in stage and "id=alignment " in stage
+    assert html.index("class='stage plot'") > html.index("id=strip ")
+
+
+def test_pass2_summary_names_the_model_once(data, store):
+    # UI review M-13: the header says model and prompt; the work area keeps only the flags
+    from fleet_review import pages
+
+    doc = {"model": "demo-model", "prompt_version": "pass2-v2", "entries": [], "flags": []}
+    html = pages.pass2_page(_view(data, store), doc, None, None, None, {}, {})
+    assert html.count("demo-model, pass2-v2") == 1 and "Flags: none" in html
+
+
+def test_history_tables_share_their_column_widths(store):
+    # UI review M-14: Start and End are separate tables; fixed columns keep them aligned
+    store.add("ch1-s001", "border.start", "set", 270.0)
+    store.add("ch1-s001", "border.end", "set", 400.0)
+    html = history_page("ch1-s001", store.history("ch1-s001"))
+    assert html.count("<colgroup>") == 2 and "class='pill ok'>in effect<" in html
+
+
+def test_queue_with_nothing_waiting_has_one_disabled_primary():
+    from test_frame import accent_buttons
+
+    assert len(accent_buttons(queue_page([], {}))) == 1
+
+
+@pytest.mark.parametrize(("n", "text"), [(0, "0 saves"), (1, "1 save"), (2, "2 saves")])
+def test_history_pill_counts_saves_in_the_singular_and_plural(store, n, text):
+    cs = [store.add("ch1-s001", "border.start", "set", 270.0 + i) for i in range(n)]
+    html = history_page("ch1-s001", cs)
+    assert f"<span class='pill plain'>{text}</span>" in html
+    assert "class='btn p'" not in html
+
+
+def test_chapter_header_names_the_bible_state_and_the_open_scene_has_a_ring_hook():
+    html = chapter_page("ch1", False, _SUM, _SC, bible="draft, not confirmed")
+    head = html[: html.index("class='cols")]
+    assert "1 confirmed · 0 with a problem · bible draft, not confirmed" in head
+    assert "data-next='ch1-s002'" in html
+    assert "data-next=''" in chapter_page("ch1", False, {**_SUM, "next": None}, _SC)
+
+
+def _listen_html(data, store, has_v2):
+    from fleet_review import pages
+
+    return pages.listen_page(_view(data, store), has_v2=has_v2)
+
+
+def test_listen_page_has_mark_reviewed_as_its_one_primary(data, store):
+    html = _listen_html(data, store, True)
+    assert html.count("class='btn p'") == 1 and "id=mark-reviewed class='btn p'>" in html
+    assert "id=play-start class=btn>Play from start</button>" in html
+    assert "Play the scene through once with a voice first" in html
+
+
+def test_mark_reviewed_is_disabled_without_a_pass2_draft(data, store):
+    html = _listen_html(data, store, False)
+    assert (
+        "id=mark-reviewed class='btn p' disabled" in html
+        and "No pass 2 draft for this scene yet" in html
+    )
+
+
+def test_listen_page_rail_folds_the_open_choices_and_how_it_works(data, store):
+    html = _listen_html(data, store, True)
+    assert "<h2>Pacing</h2>" in html and "<h2>Voice</h2>" in html and "<h2>Keys</h2>" in html
+    assert "<summary>The mod&#x27;s open choices</summary>" in html
+    assert "<summary>How this page works</summary>" in html
+    assert "id=log-title>Spoken, in order</h2>" in html and ">Not placed</h2>" in html
+
+
+def test_listen_page_rail_is_built_like_every_other_rail(data, store):
+    # final review M6: no extra .side wrapper (it shrank the room's text); the T settings fold away (UI review M-10)
+    from fleet_review import pages
+
+    html = _listen_html(data, store, True)
+    rail = html[html.index("<aside class=rail") :]
+    assert "<div class=side>" not in rail
+    assert "<summary>Timing and settings</summary>" in rail
+    assert rail.index("<summary>Timing and settings</summary>") < rail.index("id=t-slider")
+    reviewed = pages.listen_page(_view(data, store), has_v2=True, reviewed=True)
+    assert "<span class='pill ok'>texts reviewed</span>" in reviewed  # the pass 2 page's word
+
+
+def test_listen_page_has_a_static_spoken_order_list_beside_the_live_log(data, store):
+    html = _listen_html(data, store, True)
+    assert "<ol id=speech-plan " in html and "<ol id=speech-log " in html
+    assert html.index("id=speech-plan") < html.index("id=speech-log")
+    assert "voice not measured yet" in html

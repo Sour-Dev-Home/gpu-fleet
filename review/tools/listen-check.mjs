@@ -84,6 +84,8 @@ try {
   const ta = (col, key, field) => `document.querySelector('textarea[data-col="${col}"][data-key="${key}"][data-field="${field}"]')`;
   const type = (col, key, field, text) => b.js(`(() => { const t = ${ta(col, key, field)}; t.value = ${JSON.stringify(text)};
     t.dispatchEvent(new Event('input')); return 0; })()`);
+  // the rail's "Timing and settings" fold (UI review M-10): open it before clicking a control inside
+  const unfold = () => b.js("[...document.querySelectorAll('.rail details')].forEach(d => { d.open = true; }), 0");
   const setT = t => b.js(`(() => { const s = document.getElementById('t-slider'); s.value = ${t};
     s.dispatchEvent(new Event('input')); return 0; })()`);
 
@@ -115,7 +117,7 @@ try {
   const room = await b.js("ListenRoom.data");
   const draft = room.draft, brief3 = draft.lines.find(e => e.order === 3).brief;
   check("unplaced lines are counted and listed", await b.js("document.getElementById('unplaced-title').textContent")
-        === "1 line unplaced", await b.js("document.getElementById('unplaced').textContent"));
+        === "Not placed: 1 line", await b.js("document.getElementById('unplaced').textContent"));
 
   // the maintainer's defaults (2026-12-04): wait at boxes, and a description plays before its box
   check("[default] wait at boxes is the default pacing", await b.js(
@@ -559,6 +561,7 @@ try {
   await setRate(1);
   await pickVoice("stub");
   await b.js("document.getElementById('pace-wait').click()"); // the default pacing, as the page offers it
+  await unfold();
   await click(b, "#copy-settings");
   await sleep(200);
   const settings = await b.js("document.getElementById('settings-text').textContent");
@@ -648,6 +651,7 @@ try {
   check("[T] new and lost entries are named", await b.js("document.getElementById('t-new').textContent")
         === "At T = 1.50 s, would get an entry: line 5; would lose its entry: line 4",
         await b.js("document.getElementById('t-new').textContent"));
+  await unfold(); // T and the settings fold away in the rail (UI review M-10): open the fold, as a person would
   await click(b, "#save-t");
   await b.until("document.getElementById('toast').textContent.startsWith('T saved')", 5000);
   check("[T] Save T", await toastText() === "T saved: 1.50 s; pass 2 reads it on its next run", await toastText());
@@ -800,6 +804,74 @@ try {
     "document.getElementById('toast').textContent.includes('holds scaffolding')", 5000), await toastText());
   check("[v2] the refused draft file is unchanged", readFileSync(v2File).equals(v2Before), "");
   await b.js("ListenRoom.cut(ListenPlan.ALL); 0");
+
+  // -- Mark texts reviewed (ADR 0083). d1-s003 ships an invented pass2.json (demo.py), which is what the room marks
+  // reviewed; d1-s001 has none.
+  await open("d1-s001");
+  const noDraft = await b.js(`(() => ({ off: document.getElementById('mark-reviewed').disabled,
+    why: document.querySelector('.phead .why').textContent }))()`);
+  check("[mark] no pass 2 draft: the button is disabled with the reason",
+        noDraft.off && noDraft.why === "No pass 2 draft for this scene yet", JSON.stringify(noDraft));
+  // final review M2: the server saw a pass 2 draft, but the room's own load came back without one (its machine
+  // column empty): the button says so instead of a click that throws half way and leaves it dead
+  const noMachine = await b.send("Page.addScriptToEvaluateOnNewDocument", { source: `(() => {
+    const real = window.fetch;
+    window.fetch = (u, o) => real(u, o).then(r => !/\\/api\\/scene\\/d1-s003\\/listen$/.test(String(u)) ? r
+      : r.json().then(d => new Response(JSON.stringify({ ...d, machine: null }), { status: 200,
+          headers: { "content-type": "application/json" } })));
+  })()` });
+  await open("d1-s003");
+  const lost = await b.js(`(() => ({ off: document.getElementById('mark-reviewed').disabled,
+    why: document.querySelector('.phead .why').textContent }))()`);
+  check("[mark] a pass 2 draft the room could not load: disabled, with the reason", lost.off
+        && /could not load this scene's pass 2 texts: reload/.test(lost.why), JSON.stringify(lost));
+  await b.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: noMachine.result.identifier });
+  await open("d1-s003");
+  const queueOf = () => b.js(`fetch('/api/queue').then(r => r.json()).then(q => q.filter(i => i.scene === 'd1-s003' && i.panel === 'pass2').map(i => i.reason))`);
+  const queueBefore = await queueOf();
+  check("[mark] before the click the queue lists the texts as unreviewed, and the header agrees",
+        queueBefore.includes("pass 2 not reviewed") && (await b.js("document.querySelector('.phead .pstat .pill').textContent"))
+        === "texts not reviewed", JSON.stringify(queueBefore));
+  const markState = () => b.js(`(() => ({ off: document.getElementById('mark-reviewed').disabled,
+    why: document.querySelector('.phead .why').textContent, pill: document.querySelector('.phead .pstat .pill').className,
+    dirty: ListenRoom.dirty }))()`);
+  check("[mark] a scene with a pass 2 draft can be marked, and nothing is unsaved", (s => !s.off && !s.dirty
+    && s.why.startsWith("Play the scene through once"))(await markState()), JSON.stringify(await markState()));
+  const m1 = await b.js(`${ta("machine", boxId, "brief")}.value`);
+  await type("machine", boxId, "brief", m1);
+  check("[mark] an edit disables it: save your text edits first", (s => s.off && s.dirty
+    && s.why === "Save your text edits first.")(await markState()), JSON.stringify(await markState()));
+  await click(b, "#pass2-save");
+  check("[mark] saving the edit enables it again", await b.until(
+    "!document.getElementById('mark-reviewed').disabled && !ListenRoom.dirty", 5000), await toastText());
+  await b.js(`(() => { const v = ${V}; v.currentTime = 2; return 0; })()`);
+  await click(b, "#play-start");
+  check("[mark] Play from start seeks to 0 and plays", await b.until(`!${V}.paused && ${V}.currentTime < 1.5`, 5000), "");
+  await b.js(`ListenRoom.cut(ListenPlan.ALL); ${V}.pause(); 0`);
+  await click(b, "#mark-reviewed");
+  check("[mark] marking reviewed toasts and turns the pill green", await b.until(
+    "document.getElementById('toast').textContent === 'Texts marked reviewed'"
+    + " && document.querySelector('.phead .pstat .pill').className === 'pill ok'", 5000), await toastText());
+  const queue = await queueOf();
+  check("[mark] the pass 2 review no longer lists the texts as unreviewed",
+        !queue.some(x => x.includes("pass 2 not reviewed")), JSON.stringify(queue));
+  await open("d1-s003");
+  check("[mark] a reload says reviewed from the server", await b.js("document.querySelector('.phead .pstat .pill').className")
+        === "pill ok", "");
+
+  // -- Spoken, in order: one row per text with a pill (ok, talks over line N, F only), and the header's status line
+  const plan = await b.js("[...document.querySelectorAll('#speech-plan li')].map(li => li.dataset.pill)");
+  check("[plan] every row of Spoken, in order has a pill, and some say ok", plan.length > 0 && plan.every(Boolean)
+        && plan.includes("ok"), JSON.stringify(plan));
+  await setSwitch("verbosity", "essential");
+  check("[plan] a detail box is F only at essential", await b.until(
+    "[...document.querySelectorAll('#speech-plan li')].some(li => li.dataset.pill === 'F only')", 3000), "");
+  const stat = await b.js("document.querySelector('.phead .pstat span:not(.pill)').textContent");
+  check("[plan] the header counts texts and unplaced lines and says the voice was not measured",
+        /3 texts · 0 lines not placed · voice not measured yet/.test(stat), stat);
+  await open("d1-s002");
+  const talks = await b.js("[...document.querySelectorAll('#speech-plan li')].map(li => li.dataset.pill)");
+  check("[plan] d1-s002 lists its rows", talks.length > 0 && talks.every(Boolean), JSON.stringify(talks));
 
   check("nothing was fetched from outside the app", offsite.length === 0, offsite.join(" ") || "none");
 } catch (e) {

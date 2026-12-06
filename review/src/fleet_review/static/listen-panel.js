@@ -40,6 +40,14 @@ function listenPanel(room) {
       return o;
     });
   }
+  // unsaved text edits, per column; room.dirty is true while any column has one (Mark texts reviewed waits for a save)
+  const unsaved = new Set();
+  room.dirty = false;
+  const touched = (col, on) => {
+    if (on) unsaved.add(col); else unsaved.delete(col);
+    room.dirty = unsaved.size > 0;
+    syncMark();
+  };
   const entriesFromForm = col => (P.isV2(docOf(col))
     ? P.entriesFromTyped(P.typedOf(docOf(col), { entries: entryAnswer(col) }))
     : P.entriesOf(docOf(col), textsOf(col)));
@@ -73,7 +81,7 @@ function listenPanel(room) {
       counter.classList.toggle("over", n > cap);
       extra?.[1](ta.value);
     };
-    ta.addEventListener("input", () => { count(); room.setSource(col, entriesFromForm(col)); });
+    ta.addEventListener("input", () => { count(); touched(col, true); room.setSource(col, entriesFromForm(col)); });
     count();
     tools.append(name, counter);
     wrap.append(tools, ta);
@@ -93,7 +101,7 @@ function listenPanel(room) {
     sel.value = entry.importance || "";
     Object.assign(sel.dataset, { col, key, field: "importance" });
     sel.setAttribute("aria-label", `${nameOf(entry)}, ${LABEL[col]}, importance`);
-    sel.addEventListener("change", () => room.setSource(col, entriesFromForm(col)));
+    sel.addEventListener("change", () => { touched(col, true); room.setSource(col, entriesFromForm(col)); });
     wrap.append(el("span", "", "Importance "), sel);
     return wrap;
   }
@@ -194,11 +202,11 @@ function listenPanel(room) {
     const url = `/api/scene/${encodeURIComponent(data.scene)}`;
     if (typed.includes("draft")) actions.appendChild(saveButton("draft-save", "Save the draft", () =>
       post(`${url}/draft`, { action: "save", entries: entryAnswer("draft") })
-        .then(r => { data.draft = r.draft; room.setSource("draft", P.sourceOf(r.draft, null)); toast("Draft saved"); })));
+        .then(r => { data.draft = r.draft; room.setSource("draft", P.sourceOf(r.draft, null)); touched("draft", false); toast("Draft saved"); })));
     if (typed.includes("machine")) actions.appendChild(saveButton("pass2-save", "Save pass 2 edits", () => {
       const entries = entryAnswer("machine");
       return post(`${url}/pass2`, { action: "save", entries })
-        .then(() => { data.corrected = { entries }; toast("Pass 2 edit recorded in the corrections log"); });
+        .then(() => { data.corrected = { entries }; touched("machine", false); toast("Pass 2 edit recorded in the corrections log"); });
     }));
     body.replaceChildren(...notes, grid, actions);
     preview();
@@ -283,11 +291,11 @@ function listenPanel(room) {
     const actions = el("div", "actions");
     if (data.draft) actions.appendChild(saveButton("draft-save", "Save the draft", () =>
       post(`/api/scene/${encodeURIComponent(data.scene)}/draft`, { action: "save", ...textsOf("draft") })
-        .then(r => { data.draft = r.draft; room.setSource("draft", P.sourceOf(r.draft, null)); toast("Draft saved"); })));
+        .then(r => { data.draft = r.draft; room.setSource("draft", P.sourceOf(r.draft, null)); touched("draft", false); toast("Draft saved"); })));
     if (data.machine) actions.appendChild(saveButton("pass2-save", "Save pass 2 edits", () => {
       const texts = textsOf("machine");
       return post(`/api/scene/${encodeURIComponent(data.scene)}/pass2`, { action: "save", ...texts })
-        .then(() => { data.corrected = texts; toast("Pass 2 edit recorded in the corrections log"); });
+        .then(() => { data.corrected = texts; touched("machine", false); toast("Pass 2 edit recorded in the corrections log"); });
     }));
     body.replaceChildren(grid, actions);
     preview();
@@ -391,6 +399,63 @@ function listenPanel(room) {
     (navigator.clipboard ? navigator.clipboard.writeText(text) : Promise.reject(new Error("no clipboard")))
       .then(() => toast("Settings copied"), () => toast("Copy failed: select the text below and copy it", true));
   });
+
+  // Play from start: the clip's first frame, then play
+  $("play-start").addEventListener("click", () => {
+    const v = $("video");
+    room.cut(P.ALL);
+    v.currentTime = 0;
+    v.play().catch(() => {}); // a refused play (no gesture, a failed load) leaves the clip paused at 0
+  });
+
+  // the header's status line: the event, how many texts, the lines with no time, and whether the voice was measured
+  const info = document.querySelector(".phead .pstat span:not(.pill)");
+  const event = info.textContent.split(" · ")[0];
+  const texts = (P.isV2(data.machine) ? data.machine : P.isV2(data.draft) ? data.draft : null)?.entries.length;
+  function statLine() {
+    const n = data.unplaced.length, measured = P.rateOf(room.samples()) !== null;
+    info.textContent = [event, texts !== undefined ? `${texts} texts` : null,
+      `${n} ${n === 1 ? "line" : "lines"} not placed`, measured ? "voice measured" : "voice not measured yet"]
+      .filter(Boolean).join(" · ");
+  }
+  room.on("pass", statLine);
+  statLine();
+
+  // Mark texts reviewed (ADR 0083): the room's current pass 2 texts, sent as the pass 2 page's Save texts sends them
+  const mark = $("mark-reviewed"), why = document.querySelector(".phead .why");
+  const whyText = why.textContent;
+  const hasV2 = document.getElementById("listen").dataset.hasV2 === "1";
+  const marker = P.isV2(data.machine) && hasV2;
+  function syncMark() {
+    // final review M2: the server saw a pass 2 draft but the room's own load has none to send (load_machine and
+    // load_v2 disagree): say so, instead of a click that fails half way and leaves the button dead
+    if (hasV2 && !marker) {
+      mark.disabled = true;
+      why.textContent = "The room could not load this scene's pass 2 texts: reload the page.";
+      return;
+    }
+    if (!marker) return; // no pass 2 draft: the server's reason stays
+    mark.disabled = room.dirty;
+    why.textContent = room.dirty ? "Save your text edits first." : whyText;
+  }
+  mark.addEventListener("click", () => {
+    if (mark.disabled || !marker) return;
+    mark.disabled = true;
+    // inside the promise: anything the answer throws ends in the toast and syncMark, never a stuck button
+    Promise.resolve().then(() => post(`/api/scene/${encodeURIComponent(data.scene)}/pass2v2`, {
+      action: "texts",
+      entries: entryAnswer("machine").map(e => (e.importance ? e : { id: e.id, brief: e.brief, full: e.full })),
+    }))
+      .then(() => {
+        const pill = document.querySelector(".phead .pstat .pill");
+        pill.className = "pill ok";
+        pill.textContent = "texts reviewed"; // the pass 2 page's words (final review M5)
+        toast("Texts marked reviewed");
+      })
+      .catch(e => toast(e.message, true))
+      .finally(syncMark);
+  });
+  syncMark();
 
   render();
 }
