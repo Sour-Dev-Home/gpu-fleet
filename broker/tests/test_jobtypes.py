@@ -181,3 +181,66 @@ def test_fetch_refuses_a_scene_of_another_chapter(tmp_path, capsys):
     ]
     assert results.main(argv, env={}) == 2
     assert "--scene" in capsys.readouterr().err
+
+
+def test_enqueue_refuses_an_unknown_job_type_name(monkeypatch, tmp_path, capsys):
+    d = toy_scene(tmp_path)
+    env = _setup(monkeypatch, Reading([]))
+    args = [
+        "--manifest", str(d / "toy.manifest.tsv"), "--job-type", "Bad-Type", "--model", MODEL,
+        "--prompt-version", "toy-v1", "--data-class", "open", "--upload-inputs", "b",
+    ]  # fmt: skip
+    assert enqueue.main(args, env=env) == 2
+    err = capsys.readouterr().err
+    assert "fleet-enqueue:" in err and "a job type is lowercase" in err
+    assert not (d / "Bad-Type-jobs.json").exists()
+
+
+def test_enqueue_refuses_a_malformed_manifest_row_before_any_job(monkeypatch, tmp_path, capsys):
+    d = toy_scene(tmp_path)
+    text = (d / "toy.manifest.tsv").read_text(encoding="utf-8")
+    (d / "toy.manifest.tsv").write_text(text + "invented note\tin/x.bin\n", encoding="utf-8")
+    fake = Reading([])
+    env = _setup(monkeypatch, fake)
+    args = [
+        "--manifest", str(d / "toy.manifest.tsv"), "--job-type", "toy", "--model", MODEL,
+        "--prompt-version", "toy-v1", "--data-class", "open", "--upload-inputs", "b",
+    ]  # fmt: skip
+    assert enqueue.main(args, env=env) == 2
+    err = capsys.readouterr().err
+    assert "fleet-enqueue: toy.manifest.tsv line 4 has 2 fields, not 4" in err
+    assert fake.posted == [] and not (d / "toy-jobs.json").exists()
+
+
+def test_the_toy_result_is_written_byte_for_byte_under_its_id(monkeypatch, tmp_path):
+    d = toy_scene(tmp_path)
+    env = _setup(monkeypatch, Reading([]))
+    args = [
+        "--manifest", str(d / "toy.manifest.tsv"), "--job-type", "toy", "--model", MODEL,
+        "--prompt-version", "toy-v1", "--data-class", "open", "--upload-inputs", "b", "--batch", "t",
+    ]  # fmt: skip
+    assert enqueue.main(args, env=env) == 0
+    entry = json.loads((d / "toy-jobs.json").read_text(encoding="utf-8"))["jobs"][1]
+    assert entry["id"] == "b-2"
+    assert entry["result_key"] == addressing.result_key(sha(TOY_FILES["b-2"]), MODEL, "toy-v1")
+    stored = (
+        b'{ "input_sha256": "%s", "model": "%s", "prompt_version": "toy-v1", "x": [1,  2] }\n'
+        % (entry["input_sha256"].encode(), MODEL.encode())
+    )  # odd spacing: a re-serialised copy would differ
+    monkeypatch.setattr(
+        results, "_s3_client", lambda: FakeS3({f"results/open/{entry['result_key']}": stored})
+    )
+    argv = [
+        "fetch",
+        "--data",
+        str(tmp_path),
+        "--chapter",
+        "ch1",
+        "--bucket",
+        "b",
+        "--job-type",
+        "toy",
+    ]
+    assert results.main(argv, env={}) == 0
+    assert (d / "toy" / "b-2.json").read_bytes() == stored
+    assert not (d / "toy" / "a.json").exists()
