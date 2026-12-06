@@ -1,0 +1,610 @@
+"""Run a job type's steps for one scene from fleet-review (ADR 0069, spec sections 5 and 6).
+
+A job type is registered here, in code (TYPES): its prepare commands, its file names, its default model, prompt
+version and data class. <data>/review/runner.json may change those three and the broker URL, never a command, so it
+cannot name a program to run. Steps: Signed in (the admin token, read live from Secret Manager), the type's prepare,
+enqueue --via-broker, wait, fetch --via-broker. Each command is a subprocess of a CLI the maintainer can also run by
+hand; its exit code decides.
+
+What the API and the page show is a per-step summary this module builds from parsed counts and ids, plus one
+failure line (the CLIs' own error sentence). The raw output goes to <data>/review/runs/<scene>.log: local, never
+served, token redacted.
+
+One run per scene, whatever the type (pass 2 reads pass 1's results). Runs live in this process only: after a
+restart the panel shows what is on disk and Run starts again; every step is rerun-safe.
+
+The admin token goes only into the environment of the steps that talk to the broker. It is never logged, written,
+kept on a Run or sent to the browser; a line in which a child prints it has it replaced by [redacted].
+"""
+
+import json
+import os
+import re
+import subprocess
+import threading
+import time
+from collections.abc import Callable, Mapping
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+
+from .gcloud import TokenError, read_admin_token
+
+REPO = Path(__file__).resolve().parents[3]  # the checkout: review/src/fleet_review/runner.py
+CONFIG = "runner.json"
+RUNS = "runs"  # <data>/review/runs/<scene>.log
+QUIET_SECONDS = 300.0  # "Nothing leased for 5 min"
+NAME = re.compile(r"[A-Za-z0-9._:/+@-]{1,200}")  # the broker's rule for a model or prompt version
+PROJECT = re.compile(r"[a-z][a-z0-9-]{4,28}[a-z0-9]")  # a Google Cloud project id
+ITEM_ID = re.compile(r"[a-z0-9][a-z0-9_-]{0,62}")  # fleet_broker.jobtypes.ITEM_ID (no shared code)
+UPLOADABLE = ("open", "footage")  # the data classes the broker signs uploads for
+
+_UPLOADED = re.compile(r"fleet-enqueue: (\d+) uploaded, (\d+) already there")
+_ADDED = re.compile(r"fleet-enqueue: (\d+)/(\d+) jobs added")
+_PROGRESS = re.compile(r"progress: done=(\d+) leased=(\d+) queued=(\d+) dead=(\d+)")
+_DEAD = re.compile(r"dead: (\S+) attempts=(\d+)")
+_FETCHED = re.compile(r"^\S+: (\d+) done, (\d+) pending, (\d+) mismatched")
+
+
+class ConfigError(Exception):
+    """runner.json is unusable; the message says why and names no secret."""
+
+
+class AlreadyRunning(Exception):
+    """A run for this scene is still going."""
+
+
+class RequeueFailed(Exception):
+    """fleet-enqueue --requeue refused; the message is its stderr reason."""
+
+
+def uv(package: str, *args: str) -> list[str]:
+    """A CLI of one of the checkout's packages, run with its own locked environment."""
+    return ["uv", "run", "--frozen", "--project", str(REPO / package), *args]
+
+
+@dataclass(frozen=True)
+class Scope:
+    data: Path
+    chapter: str
+    scene: str
+
+    @property
+    def folder(self) -> Path:
+        return self.data / self.scene
+
+
+@dataclass(frozen=True)
+class TypeConfig:
+    model: str
+    prompt_version: str
+    data_class: str
+
+
+@dataclass(frozen=True)
+class RunnerConfig:
+    broker_url: str
+    gcp_project: str | None
+    types: dict[str, TypeConfig]
+
+
+@dataclass(frozen=True)
+class JobType:
+    name: str
+    label: str  # "Pass 1"
+    noun: str  # what a manifest row is, for the prepare summary: "shots"
+    prepare_label: str  # "Cut shots"
+    prepare: Callable[[Scope], list[list[str]]]  # commands that write the scope's manifest
+    defaults: TypeConfig
+    manifest: str
+    results: str
+    ids: Callable[[Path], list[str]]  # the manifest's item ids, = the result files' stems
+
+
+def _rows(path: Path) -> tuple[list[str], list[list[str]]]:
+    lines = [line for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    if not lines:
+        return [], []
+    return lines[0].split("\t"), [line.split("\t") for line in lines[1:]]
+
+
+def pass1_ids(path: Path) -> list[str]:
+    """manifest.tsv's <shot, 3 digits>-<piece> ids (fleet_broker.jobtypes.Pass1)."""
+    header, rows = _rows(path)
+    if header[:2] != ["shot", "piece"]:
+        return []
+    return [f"{int(r[0]):03d}-{int(r[1])}" for r in rows]
+
+
+def generic_ids(path: Path) -> list[str]:
+    """A generic manifest's `id` column."""
+    header, rows = _rows(path)
+    if "id" not in header:
+        return []
+    i = header.index("id")
+    return [r[i] for r in rows if len(r) > i and ITEM_ID.fullmatch(r[i])]
+
+
+def _pass1_prepare(s: Scope) -> list[list[str]]:
+    # fleet-segment cuts only scenes in borders.confirmed.json, which export writes (ruling 6).
+    return [
+        uv("review", "fleet-review", "export", "--data", str(s.data)),
+        uv(
+            "segmenter", "fleet-segment", "shots",
+            "--data", str(s.data), "--chapter", s.chapter, "--scene", s.scene,
+        ),
+    ]  # fmt: skip
+
+
+PASS1 = JobType(
+    name="pass1",
+    label="Pass 1",
+    noun="shots",
+    prepare_label="Cut shots",
+    prepare=_pass1_prepare,
+    defaults=TypeConfig("qwen3-vl:8b-instruct", "pass1-v2", "footage"),
+    manifest="manifest.tsv",
+    results="pass1",
+    ids=pass1_ids,
+)
+TYPES: dict[str, JobType] = {PASS1.name: PASS1}
+
+
+def load_config(
+    data: Path, env: Mapping[str, str], types: Mapping[str, JobType] = TYPES
+) -> RunnerConfig:
+    """<data>/review/runner.json over the registered defaults; a missing file is the defaults and
+    FLEET_BROKER_URL. Any key it does not know is an error, so it can never name a command."""
+    path = data / "review" / CONFIG
+    doc: object = {}
+    if path.is_file():
+        try:
+            doc = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            raise ConfigError(f"review/{CONFIG} is not valid JSON") from None
+    if not isinstance(doc, dict):
+        raise ConfigError(f"review/{CONFIG} must be a JSON object")
+    unknown = set(doc) - {"broker_url", "gcp_project", "types"}
+    if unknown:
+        raise ConfigError(f"review/{CONFIG}: unknown key(s) {', '.join(sorted(unknown))}")
+    broker_url = doc.get("broker_url", env.get("FLEET_BROKER_URL", ""))
+    if not isinstance(broker_url, str) or not broker_url.strip():
+        raise ConfigError(f"no broker URL: set broker_url in review/{CONFIG} or FLEET_BROKER_URL")
+    project = doc.get("gcp_project")
+    if project is not None and not (isinstance(project, str) and PROJECT.fullmatch(project)):
+        raise ConfigError(f"review/{CONFIG}: gcp_project must be a Google Cloud project id")
+    raw = doc.get("types", {})
+    if not isinstance(raw, dict):
+        raise ConfigError(f"review/{CONFIG}: types must be an object")
+    for name in raw:
+        if name not in types:
+            raise ConfigError(
+                f"review/{CONFIG}: unknown job type {name!r} (registered: {', '.join(types)})"
+            )
+    out: dict[str, TypeConfig] = {}
+    for name, t in types.items():
+        entry = raw.get(name, {})
+        if not isinstance(entry, dict):
+            raise ConfigError(f"review/{CONFIG}: types.{name} must be an object")
+        bad = set(entry) - {"model", "prompt_version", "data_class"}
+        if bad:
+            raise ConfigError(
+                f"review/{CONFIG}: types.{name}: unknown key(s) {', '.join(sorted(bad))}"
+            )
+        merged = {**asdict(t.defaults), **entry}
+        for k in ("model", "prompt_version"):
+            if not (isinstance(merged[k], str) and NAME.fullmatch(merged[k])):
+                raise ConfigError(
+                    f"review/{CONFIG}: types.{name}.{k} is 1 to 200 of A-Z a-z 0-9 . _ : / + @ -"
+                )
+        if merged["data_class"] not in UPLOADABLE:
+            raise ConfigError(f"review/{CONFIG}: types.{name}.data_class must be open or footage")
+        out[name] = TypeConfig(**merged)
+    return RunnerConfig(broker_url.strip(), project, out)
+
+
+@dataclass(frozen=True)
+class PlannedStep:
+    key: str
+    label: str
+    commands: list[list[str]]
+    needs_token: bool
+
+
+def steps_for(t: JobType, cfg: TypeConfig, s: Scope) -> list[PlannedStep]:
+    """The type's prepare, then the shared steps (spec section 5's contract)."""
+    scope = [
+        "--data",
+        str(s.data),
+        "--chapter",
+        s.chapter,
+        "--scene",
+        s.scene,
+        "--job-type",
+        t.name,
+    ]
+    enqueue = uv(
+        "broker", "fleet-enqueue", "--manifest", str(s.folder / t.manifest), "--job-type", t.name,
+        "--model", cfg.model, "--prompt-version", cfg.prompt_version, "--data-class", cfg.data_class,
+        "--batch", f"{s.scene}-{t.name}", "--via-broker",
+    )  # fmt: skip
+    return [
+        PlannedStep("prepare", t.prepare_label, t.prepare(s), False),
+        PlannedStep("enqueue", "Enqueued", [enqueue], True),
+        PlannedStep("wait", "Running", [uv("broker", "fleet-results", "wait", *scope)], True),
+        PlannedStep(
+            "fetch", "Fetch", [uv("broker", "fleet-results", "fetch", "--via-broker", *scope)], True
+        ),
+    ]
+
+
+@dataclass
+class StepState:
+    key: str
+    label: str
+    status: str = "pending"  # pending | running | ok | failed
+    summary: str = ""
+    last: str = (
+        ""  # the last output line; the reason shown when the step fails (never served otherwise)
+    )
+    last_err: str = ""  # the last stderr line: what a CLI says when it refuses
+
+
+@dataclass
+class Run:
+    scene: str
+    kind: str  # the job type's name
+    label: str
+    model: str
+    prompt_version: str
+    data_class: str
+    steps: list[StepState]
+    log: Path
+    state: str = "running"  # running | done | failed
+    message: str | None = None
+    hint: str | None = None
+    dead: list[dict] = field(default_factory=list)
+    fetched: str | None = None
+    total: int = 0
+    added: int = 0
+    uploaded: tuple[int, int] = (0, 0)
+    fetched_done: int = 0
+    last_done: int = 0
+    last_activity: float = 0.0
+    thread: threading.Thread | None = field(default=None, repr=False)
+    lock: threading.Lock = field(
+        default_factory=threading.Lock, repr=False
+    )  # the run lock: all state above
+
+
+# on_line(line, err): err is True for a line the child printed on stderr
+OnLine = Callable[..., None]
+Spawn = Callable[[list[str], Mapping[str, str], OnLine], int]
+
+
+def spawn(argv: list[str], env: Mapping[str, str], on_line: OnLine) -> int:
+    """Run argv from the checkout; each output line goes to on_line(line, err) as it comes (err: from stderr)."""
+    try:
+        proc = subprocess.Popen(
+            argv,
+            cwd=REPO,
+            env=dict(env),
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+    except OSError as e:
+        on_line(f"could not start {Path(argv[0]).name}: {type(e).__name__}", True)
+        return 127
+    gate = threading.Lock()
+
+    def pump(stream, is_err: bool) -> None:
+        for line in stream:
+            with gate:
+                on_line(line.rstrip("\r\n"), is_err)
+
+    with proc:
+        readers = [
+            threading.Thread(target=pump, args=(proc.stdout, False), daemon=True),
+            threading.Thread(target=pump, args=(proc.stderr, True), daemon=True),
+        ]
+        for t in readers:
+            t.start()
+        for t in readers:
+            t.join()
+        return proc.wait()
+
+
+def _skipped_reason(stdout: list[str], scene: str) -> str | None:
+    """fleet-segment shots prints one JSON report; a scene it skipped is listed with its reason."""
+    try:
+        doc = json.loads("\n".join(stdout))
+    except ValueError:
+        return None
+    skipped = doc.get("skipped") if isinstance(doc, dict) else None
+    for entry in skipped if isinstance(skipped, list) else []:
+        if isinstance(entry, dict) and entry.get("scene") == scene:
+            return f"{scene} skipped: {entry.get('reason', 'no reason given')}"
+    return None
+
+
+class Runner:
+    def __init__(
+        self,
+        data: Path,
+        *,
+        env: Mapping[str, str] | None = None,
+        spawn: Spawn = spawn,
+        read_token: Callable[[str | None], str] = read_admin_token,
+        clock: Callable[[], float] = time.monotonic,
+        types: Mapping[str, JobType] | None = None,
+    ) -> None:
+        self.data = data
+        self.env = dict(os.environ if env is None else env)
+        self.spawn, self.read_token, self.clock = spawn, read_token, clock
+        self.types: dict[str, JobType] = dict(TYPES if types is None else types)
+        self._lock = threading.Lock()  # the table of runs; each Run has its own lock for its state
+        self._runs: dict[str, Run] = {}  # by scene: one run per scene, whatever the type
+
+    def start(self, scene: str, chapter: str, type_name: str) -> Run:
+        """Start a run in a thread. KeyError for an unregistered type, ConfigError for a bad runner.json,
+        ValueError for a scene id that is not a plain id, AlreadyRunning while this scene has a run going."""
+        if not ITEM_ID.fullmatch(scene):
+            raise ValueError("scene is not a plain scene id")
+        t = self.types[type_name]
+        cfg = load_config(self.data, self.env, self.types)
+        tc = cfg.types[type_name]
+        scope = Scope(self.data, chapter, scene)
+        plan = steps_for(t, tc, scope)
+        with self._lock:
+            current = self._runs.get(scene)
+            busy = current is not None and current.state == "running"
+            if busy:
+                raise AlreadyRunning(f"{current.label} is already running for {scene}")
+            steps = [StepState("token", "Signed in")] + [StepState(p.key, p.label) for p in plan]
+            log = self.data / "review" / RUNS / f"{scene}.log"
+            run = Run(
+                scene, t.name, t.label, tc.model, tc.prompt_version, tc.data_class, steps, log
+            )
+            self._runs[scene] = run
+        try:
+            log.parent.mkdir(parents=True, exist_ok=True)
+            log.write_text("", encoding="utf-8")  # a new run, a new log
+        except OSError:
+            pass  # the log is a convenience; the run goes on without it
+        run.thread = threading.Thread(
+            target=self._execute, args=(run, t, cfg, scope, plan), daemon=True, name=f"run-{scene}"
+        )
+        run.thread.start()
+        return run
+
+    def join(self, scene: str, timeout: float = 10.0) -> None:
+        run = self._runs.get(scene)
+        if run is not None and run.thread is not None:
+            run.thread.join(timeout)
+
+    def _env(self, token: str | None, cfg: RunnerConfig) -> dict[str, str]:
+        env = {k: v for k, v in self.env.items() if k != "FLEET_ADMIN_TOKEN"}
+        env["FLEET_BROKER_URL"] = cfg.broker_url
+        if token is not None:
+            env["FLEET_ADMIN_TOKEN"] = token
+        return env
+
+    @staticmethod
+    def _fail(run: Run, step: StepState, message: str) -> None:
+        with run.lock:
+            step.status = "failed"
+            run.message = message
+            run.state = "failed"
+
+    @staticmethod
+    def _set(run: Run, step: StepState, status: str, summary: str | None = None) -> None:
+        with run.lock:
+            step.status = status
+            if summary is not None:
+                step.summary = summary
+
+    def _execute(
+        self, run: Run, t: JobType, cfg: RunnerConfig, scope: Scope, plan: list[PlannedStep]
+    ) -> None:
+        current = run.steps[0]
+        try:
+            self._set(run, current, "running")
+            try:
+                token = self.read_token(cfg.gcp_project)
+            except TokenError as e:
+                self._fail(run, current, str(e))
+                return
+            self._set(run, current, "ok", "Secret Manager")
+            for step, planned in zip(run.steps[1:], plan, strict=True):
+                current = step
+                self._set(run, step, "running")
+                if step.key == "wait":
+                    with run.lock:
+                        run.last_activity, run.last_done = self.clock(), 0
+                env = self._env(token if planned.needs_token else None, cfg)
+                for argv in planned.commands:
+                    out: list[str] = []  # this command's stdout, for a prepare that prints a report
+
+                    def on_line(line: str, err: bool = False, step=step, out=out) -> None:
+                        self._line(run, step, line, err, token)
+                        if step.key == "prepare" and not err:
+                            out.append(line.replace(token, "[redacted]"))
+
+                    rc = self.spawn(argv, env, on_line)
+                    if rc != 0:
+                        last = step.last_err or step.last or f"exit {rc}"
+                        self._fail(run, step, f"{step.label}: {last}")
+                        return
+                    if step.key == "prepare" and (why := _skipped_reason(out, scope.scene)):
+                        self._fail(run, step, f"{step.label}: {why}")
+                        return
+                if not self._finish(run, t, scope, step):
+                    return
+            with run.lock:
+                if run.dead:
+                    run.message = f"{len(run.dead)} job(s) dead: requeue them, then press Run again"
+                    run.state = "failed"
+                else:
+                    run.state = "done"
+        except Exception as e:  # noqa: BLE001 - a runner bug must not leave the scene locked
+            self._fail(run, current, f"the runner stopped: {type(e).__name__}")
+
+    def _line(self, run: Run, step: StepState, line: str, err: bool, token: str) -> None:
+        line = line.replace(token, "[redacted]")
+        with run.lock:
+            self._parse(run, step, line, err)
+            try:
+                with run.log.open("a", encoding="utf-8") as f:
+                    f.write(f"[{step.key}{' err' if err else ''}] {line}\n")
+            except OSError:
+                pass
+
+    def _parse(self, run: Run, step: StepState, line: str, err: bool) -> None:
+        step.last = line
+        if err:
+            step.last_err = line
+        if step.key == "enqueue":
+            if m := _UPLOADED.search(line):
+                run.uploaded = (int(m[1]), int(m[2]))
+            elif m := _ADDED.search(line):
+                run.added = int(m[1])
+        elif step.key == "wait":
+            if m := _PROGRESS.search(line):
+                done, leased, queued, dead = (int(x) for x in m.groups())
+                step.summary = f"{done} done · {leased} leased · {queued} queued · {dead} dead"
+                now = self.clock()
+                if leased or done > run.last_done:
+                    run.last_activity = now
+                run.last_done = done
+                quiet = queued and not leased and now - run.last_activity >= QUIET_SECONDS
+                run.hint = (
+                    f"Nothing leased for {QUIET_SECONDS / 60:.0f} min: "
+                    f"is a {run.data_class} worker running?"
+                    if quiet
+                    else None
+                )
+            elif (m := _DEAD.search(line)) and m[1] not in {d["job_id"] for d in run.dead}:
+                run.dead.append({"job_id": m[1], "attempts": int(m[2])})
+        elif step.key == "fetch" and (m := _FETCHED.search(line)):
+            run.fetched_done = int(m[1])
+
+    def _finish(self, run: Run, t: JobType, scope: Scope, step: StepState) -> bool:
+        """The step's summary once its commands exited 0; False (and the run failed) if its output is unusable."""
+        summary: str | None = None
+        if step.key == "prepare":
+            try:
+                total = len(t.ids(scope.folder / t.manifest))
+            except (OSError, ValueError, IndexError):
+                total = 0
+            with run.lock:
+                run.total = total
+            if total == 0:
+                self._fail(
+                    run,
+                    step,
+                    f"{step.label}: no manifest rows for {scope.scene} "
+                    "(is it confirmed? the log has the output)",
+                )
+                return False
+            summary = f"{total} {t.noun}"
+        elif step.key == "enqueue":
+            up, already = run.uploaded
+            summary = f"{run.added} jobs · {up} uploaded · {already} already there"
+        elif step.key == "wait":
+            with run.lock:
+                run.hint = None
+        elif step.key == "fetch":
+            summary = f"{run.fetched_done} of {run.total} fetched"
+            with run.lock:
+                run.fetched = summary
+        self._set(run, step, "ok", summary)
+        return True
+
+    def disk_state(self, scene: str, t: JobType) -> str:
+        """After a restart: done when every current manifest item has its result file, else none."""
+        folder = self.data / scene
+        try:
+            ids = t.ids(folder / t.manifest)
+        except (OSError, ValueError, IndexError):
+            return "none"
+        complete = ids and all((folder / t.results / f"{i}.json").is_file() for i in ids)
+        return "done" if complete else "none"
+
+    def snapshot(self, scene: str, type_name: str) -> dict:
+        """What the panel and the chapter dots show; never the token, never raw output."""
+        t = self.types[type_name]
+        run = self._runs.get(scene)
+        base = {"type": t.name, "label": t.label, "results": f"{scene}/{t.results}/"}
+        if run is None or run.kind != type_name:
+            return base | {
+                "state": self.disk_state(scene, t),
+                "model": None,
+                "prompt_version": None,
+                "steps": [],
+                "dead": [],
+                "hint": None,
+                "message": None,
+                "fetched": None,
+            }
+        with run.lock:
+            return base | {
+                "state": run.state,
+                "model": run.model,
+                "prompt_version": run.prompt_version,
+                "steps": [
+                    {"key": s.key, "label": s.label, "status": s.status, "summary": s.summary}
+                    for s in run.steps
+                ],
+                "dead": [dict(d) for d in run.dead],
+                "hint": run.hint,
+                "message": run.message,
+                "fetched": run.fetched,
+            }
+
+    def requeue(self, scene: str, type_name: str, job_id: str) -> None:
+        """POST /jobs/{id}/requeue through `fleet-enqueue --requeue`, for a dead job of this scene's last run
+        only. The token is read again (it is never kept). The run's state changes under its lock."""
+        run = self._runs.get(scene)
+        self._check_dead(run, type_name, job_id)
+        cfg = load_config(self.data, self.env, self.types)
+        token = self.read_token(cfg.gcp_project)
+        lines: list[str] = []
+        errs: list[str] = []
+
+        def on_line(line: str, err: bool = False) -> None:
+            line = line.replace(token, "[redacted]")
+            lines.append(line)
+            if err:
+                errs.append(line)
+
+        rc = self.spawn(
+            uv("broker", "fleet-enqueue", "--requeue", job_id), self._env(token, cfg), on_line
+        )
+        if rc != 0:
+            # stderr has the reason; stdout's last line is only the "0/1 requeued" summary
+            raise RequeueFailed((errs or lines or [f"fleet-enqueue exit {rc}"])[-1])
+        with run.lock:
+            self._check_dead(run, type_name, job_id, locked=True)
+            run.dead = [d for d in run.dead if d["job_id"] != job_id]
+            run.message = "Requeued: press Run again to wait for it and fetch the results"
+
+    def _check_dead(
+        self, run: Run | None, type_name: str, job_id: str, *, locked: bool = False
+    ) -> None:
+        def check() -> None:
+            if (
+                run is None
+                or run.kind != type_name
+                or run.state == "running"
+                or job_id not in {d["job_id"] for d in run.dead}
+            ):
+                raise LookupError("that job is not dead in this scene's last run")
+
+        if run is None or locked:
+            check()
+        else:
+            with run.lock:
+                check()
