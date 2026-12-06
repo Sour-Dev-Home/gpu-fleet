@@ -440,6 +440,41 @@ def test_rail_links_are_url_encoded_and_the_kicker_has_the_footage_length():
     assert "Whole chapter</a>" in html
 
 
+class _Agree:
+    n, recall, kappa, trusted = 4, 0.9, 0.8, True
+
+
+def test_queue_has_exactly_one_primary_and_the_rail_holds_chapters_and_agreement():
+    html = queue_page(
+        [QueueItem("ch1-s003", "borders", 4, "why")], {}, ["ch1"], {("m:1", "pass2-v2"): _Agree()}
+    )
+    assert html.count("class='btn p'") == 1
+    assert "<a class='btn p' href='/next'>Next scene &rarr;</a>" in html
+    rail = html[html.index("class=rail") :]
+    assert "href='/chapter/ch1'" in rail and "<h2>Model agreement</h2>" in rail
+    assert "<table class=agreement>" in rail and "class=chapters" not in html
+
+
+def test_queue_with_nothing_waiting_has_no_primary():
+    assert "class='btn p'" not in queue_page([], {})
+
+
+@pytest.mark.parametrize(("n", "text"), [(0, "0 saves"), (1, "1 save"), (2, "2 saves")])
+def test_history_pill_counts_saves_in_the_singular_and_plural(store, n, text):
+    cs = [store.add("ch1-s001", "border.start", "set", 270.0 + i) for i in range(n)]
+    html = history_page("ch1-s001", cs)
+    assert f"<span class='pill plain'>{text}</span>" in html
+    assert "class='btn p'" not in html
+
+
+def test_chapter_header_names_the_bible_state_and_the_open_scene_has_a_ring_hook():
+    html = chapter_page("ch1", False, _SUM, _SC, bible="draft, not confirmed")
+    head = html[: html.index("class='cols")]
+    assert "1 confirmed · 0 with a problem · bible draft, not confirmed" in head
+    assert "data-next='ch1-s002'" in html
+    assert "data-next=''" in chapter_page("ch1", False, {**_SUM, "next": None}, _SC)
+
+
 def _listen_html(data, store, has_v2):
     from fleet_review import pages
 

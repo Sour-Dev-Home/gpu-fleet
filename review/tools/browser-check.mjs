@@ -297,6 +297,9 @@ try {
   const wantConflicts = payload.scenes.filter(s => s.state === "conflict").length;
   check("conflict blocks render hollow with a red outline",
         fr.conflicts === wantConflicts && fr.badConflict.length === 0, `${fr.conflicts}/${wantConflicts} ${fr.badConflict.join(" | ")}`);
+  check("the next scene's band has the one accent ring",
+        await b.js(`document.querySelectorAll('#strip rect.ring').length === 1 &&
+          getComputedStyle(document.querySelector('#strip rect.ring')).stroke !== 'none'`), "");
   check("a scene row has Scene, Status, Lines, Choices, Listen", fr.cells, "");
   check("the demo chapter has a scene to mark", await b.js("!!document.querySelector('#scene-list li button.btn')"), "");
   await b.js("document.querySelector('#scene-list li button.btn').click()");

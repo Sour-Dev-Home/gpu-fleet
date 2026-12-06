@@ -369,10 +369,6 @@ button:disabled {
 .empty {
   padding: var(--space-6) 0 var(--space-4);
 }
-.empty h1::after {
-  content: " ✓";
-  color: var(--done);
-}
 
 /* ---- tables ---- */
 table {
@@ -795,9 +791,6 @@ select {
 }
 
 /* ---- chapter view (ADR 0051): three rows on one time axis, and the line panel ---- */
-.chapters a {
-  margin-left: var(--space-3);
-}
 .chapter-tools {
   display: flex;
   align-items: center;
@@ -1397,6 +1390,10 @@ ul.todo .n, .todo-none { color: var(--muted); }
 .rail details { border-top: 1px solid var(--rule-soft); padding-top: 0.5rem; }
 .rail summary { cursor: pointer; font-weight: 600; color: var(--ink); }
 .btn.p, button.p { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+button.p:hover:not(:disabled), .btn.p:hover { background: var(--accent); color: var(--on-accent); filter: brightness(1.08); }
+.strip .ring { fill: none; stroke: var(--accent); stroke-width: 2.5; pointer-events: none; }
+.rail table.agreement { font-size: 0.8rem; }
+.rail table.agreement th, .rail table.agreement td { padding: 0.25rem 0.3rem; }
 .pill { display: inline-block; padding: 0.08em 0.65em; border: 1px solid currentColor; border-radius: 999px;
   font-size: 0.8rem; font-weight: 600; color: var(--muted); white-space: nowrap; }
 .pill.todo { color: var(--accent); } .pill.ok { color: var(--done); } .pill.bad { color: var(--conflict); }

@@ -86,6 +86,11 @@ def fold(summary: str, html: str) -> str:
     return f"<details><summary>{esc(summary)}</summary>{html}</details>"
 
 
+def count(n: int, one: str, many: str | None = None) -> str:
+    """'1 save', '2 saves' (many defaults to one + 's')."""
+    return f"{n} {one if n == 1 else many or one + 's'}"
+
+
 def kbd(key: str) -> str:
     return f"<kbd>{esc(key)}</kbd>"
 
@@ -151,7 +156,7 @@ def _agreement_table(agreement: dict) -> str:
         for (model, prompt), a in sorted(agreement.items())
     )
     return (
-        "<h2>Importance agreement</h2><table class=agreement><thead><tr><th>Model</th>"
+        "<table class=agreement><thead><tr><th>Model</th>"
         "<th>Prompt version</th><th>Confirmed entries</th><th>Essential recall</th><th>Kappa</th>"
         f"<th>Trusted</th></tr></thead><tbody>{rows}</tbody></table>"
     )
@@ -173,7 +178,7 @@ def queue_page(
         )
         head = f"<ol class=queue>{rows}</ol>"
         status = ("todo", f"{len(items)} waiting")
-        primary = "<a class='btn p' href='/next'>Start with the first &rarr;</a>"
+        primary = "<a class='btn p' href='/next'>Next scene &rarr;</a>"
     else:
         head = (
             "<div class=empty>"
@@ -195,22 +200,23 @@ def queue_page(
         if views
         else ""
     )
-    links = (
-        "<p class=chapters>Chapter view: "
-        + "".join(f"<a href='/chapter/{esc(c)}'>{esc(c)}</a>" for c in chapters)
-        + "</p>"
-        if chapters
-        else ""
-    )
+    rail = rail_section(
+        "Chapters",
+        "".join(f"<p><a href='/chapter/{esc(c)}'>{esc(c)}</a></p>" for c in chapters),
+    ) if chapters else ""  # fmt: skip
+    agree = _agreement_table(agreement or {})
+    if agree:
+        rail += rail_section("Model agreement", agree)
     return _page(
         "Review queue",
         frame(
             kicker="fleet-review",
             title="Review queue",
             status=status,
-            summary="",
+            summary=f"{len(views)} scenes" if views else "",
             primary=primary,
-            work=head + links + _agreement_table(agreement or {}) + table,
+            work=head + table,
+            rail=rail,
         ),
     )
 
@@ -347,10 +353,12 @@ def chapter_summary(scenes: list[dict]) -> dict:
     }
 
 
-def chapter_page(chapter: str, has_table: bool, summary: dict, scenes: Sequence[dict]) -> str:
+def chapter_page(
+    chapter: str, has_table: bool, summary: dict, scenes: Sequence[dict], bible: str = ""
+) -> str:
     """The chapter view's shell (ADR 0051, 0083); chapter.js draws the rows from /api/chapter/{chapter}.
     No text from the game is on this page: the panel fetches one line's text when it opens.
-    `scenes` (scene + state only) feeds the rail's To do."""
+    `scenes` (scene + state only) feeds the rail's To do; `bible` is the bible's state in words (bible_status)."""
     rows = (
         "<div class=rows>"
         "<h2 class='row-title sect' id=strip-title>Scenes</h2>"
@@ -380,7 +388,8 @@ def chapter_page(chapter: str, has_table: bool, summary: dict, scenes: Sequence[
         "<a id=p-listen href='#'>Listen to this scene</a></p></aside>"
     )
     body = (
-        f"<section id=chapter data-chapter='{esc(chapter)}' data-table='{int(has_table)}'>"
+        f"<section id=chapter data-chapter='{esc(chapter)}' data-table='{int(has_table)}' "
+        f"data-next='{esc(summary['next'] or '', quote=True)}'>"
         "<div class=chapter-tools><button id=whole disabled>Whole chapter</button>"
         "<span id=axis-range class='num dim'></span></div>"
         "<div id=notes></div>"
@@ -426,7 +435,8 @@ def chapter_page(chapter: str, has_table: bool, summary: dict, scenes: Sequence[
         kicker=f"Chapter {chapter}{footage_text}",
         title=f"Chapter {chapter}",
         status=("todo", f"{open_n} to review") if open_n else ("ok", "all confirmed"),
-        summary=f"{summary['total']} scenes · {summary['done']} confirmed · {summary['problems']} with a problem",
+        summary=f"{summary['total']} scenes · {summary['done']} confirmed · {summary['problems']} with a problem"
+        + (f" · bible {bible}" if bible else ""),
         primary=primary,
         primary_why=why,
         work=body,
@@ -536,7 +546,7 @@ def history_page(scene: str, corrections: list[Correction]) -> str:
         frame(
             kicker=f"Scene {scene}",
             title="History",
-            status=("plain", f"{len(corrections)} saves"),
+            status=("plain", count(len(corrections), "save")),
             summary="",
             work=f"<p class=sub>Every correction is kept; a revert is a new row. "
             f"<a href='/scene/{esc(scene)}'>Back to the scene</a></p>"
@@ -743,10 +753,28 @@ def pass2_page(view, doc: dict, texts: dict | None, imp: dict | None, verdicts: 
     flags = ", ".join(f["flag"] for f in doc.get("flags", [])) or "none"
     body = (f"<p>{esc(doc['model'])}, {esc(doc['prompt_version'])}; flags: "
             f"{esc(flags)}</p><div data-pass2='{esc(scene)}'>{''.join(parts)}"
-            "<p><button id=save-texts>Save texts</button> <button id=save-importance>Confirm importance</button> "
+            "<p><button id=save-importance>Confirm importance</button> "
             "<button id=save-verdicts>Save verdicts</button></p></div>")  # fmt: skip
+    sid = esc(scene, quote=True)
+    rail = rail_section(
+        "This scene",
+        f"<p><a href='/scene/{sid}/listen'>Listen to the scene</a></p>"
+        f"<p><a href='/scene/{sid}'>Borders</a></p><p><a href='/history/{sid}'>History</a></p>",
+    ) + fold(
+        "How this page works",
+        "<p>Edit the brief and full text of each entry, then Save texts: the server checks them with pass 2's own "
+        "rules. Confirm importance and Save verdicts each save only their own answers.</p>",
+    )
     body = frame(
-        kicker=f"Scene {scene}", title="Pass 2 texts", status=("plain", ""), summary="", work=body
+        kicker=f"Scene {scene}",
+        title="Pass 2 texts",
+        status=("ok", "texts reviewed") if texts else ("todo", "texts not reviewed"),
+        summary=count(len(doc["entries"]), "entry", "entries")
+        + f" · {doc['model']}, {doc['prompt_version']}",
+        primary="<button id=save-texts class='btn p'>Save texts</button>",
+        primary_why="Saves the texts as shown and marks them reviewed",
+        work=body,
+        rail=rail,
     )
     return _page(f"{scene} pass 2", body, crumb=esc(scene), scripts=("pass2.js",))
 
@@ -772,6 +800,15 @@ def _speaker_card(c: dict) -> str:
         for f in c["frames"]
     )
     return f"<article class=speaker-card data-speaker='{esc(c['speaker'])}'><h3>{esc(c['shown'])}</h3><div class=frames>{figs}</div></article>"  # fmt: skip
+
+
+def bible_status(st) -> str:
+    """The bible's state in words (the bible page's pill, the chapter page's header)."""
+    if st is None:
+        return "no draft"
+    if st.confirmed:
+        return "confirmed"
+    return "edited, not confirmed" if st.edited else "draft, not confirmed"
 
 
 def bible_todo(
@@ -841,11 +878,7 @@ def bible_page(
                 work="<p>No bible draft yet: run <code>fleet-pass2 bible</code>.</p>",
             ),
         )
-    status = (
-        "confirmed"
-        if st.confirmed
-        else ("edited, not confirmed" if st.edited else "draft, not confirmed")
-    )
+    status = bible_status(st)
     # how each speaker reads on the page (bible.display_name: the protagonist never by default name or token)
     shown = {s: (shown or {}).get(s) or pass2rules.TOKEN_FALLBACKS.get(s, s) for s in speakers}
     cards_out = []
@@ -1014,7 +1047,7 @@ def bible_page(
         kicker=f"Chapter {chapter}",
         title="Story bible",
         status=("ok", "confirmed") if st.confirmed else ("todo", status),
-        summary=f"{len(st.entities)} card(s)",
+        summary=count(len(st.entities), "card"),
         primary=f"<button id=confirm class='btn p'{blocked}>Confirm bible</button>",
         primary_why=why,
         work=body,

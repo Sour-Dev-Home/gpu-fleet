@@ -157,6 +157,9 @@ async function chapterView() {
       const x0 = clampX(x(sc.start)), x1 = clampX(x(sc.end));
       titled(svgEl("rect", { class: `fill ${sc.state}`, x: x0, y: 4, width: Math.max(x1 - x0 - 1, 1),
                              height: 34, rx: 3 }, a), `${sc.scene} · ${sc.reason}`);
+      // the scene the page's primary opens next gets the accent focus ring (ADR 0083)
+      if (sc.scene === sec.dataset.next)
+        svgEl("rect", { class: "ring", x: x0 - 2, y: 2, width: Math.max(x1 - x0 + 3, 3), height: 38, rx: 5 }, s.svg);
       for (const c of sc.cuts) if (c >= view[0] && c <= view[1])
         titled(svgEl("line", { class: "tick-cut", x1: x(c), x2: x(c), y1: 42, y2: 52 }, s.svg), "cut");
       for (const ev of sc.events) if (ev.t >= view[0] && ev.t <= view[1])
