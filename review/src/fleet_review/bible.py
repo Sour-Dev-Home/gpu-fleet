@@ -386,9 +386,7 @@ def warnings(entities: list[dict]) -> list[str]:
     """What the checks allow but the maintainer should know (final review M5): pass 2 gives each scene the bible
     entities that appear in it, so an entity with no shots never reaches pass 2."""
     return [
-        f"{e['id']} has no shots; pass 2 will never see it"
-        for e in entities
-        if not any(a.get("shots") for a in e.get("appearances") or [])
+        f"{i} has no shots; pass 2 will never see it" for i in pass2rules.shotless_ids(entities)
     ]
 
 
@@ -460,6 +458,51 @@ def candidate_frames(
             src = frame_url(c["scene"], at) if at is not None else None
             row.append({**c, "t": at, "end": end, "src": src})
         out[e["id"]] = row
+    return out
+
+
+def line_texts(rows: list[dict] | None) -> dict[str, str]:
+    """The script table's text by line key (`event:order`, the key a candidate's `line` holds), tokens shown as their
+    stand-in: the caption under a candidate frame (ADR 0083). Empty without the table."""
+    return {
+        f"{r['scene']}:{r['order']}": _stand_in(r["text"])
+        for r in rows or []
+        if isinstance(r.get("text"), str)
+    }
+
+
+def card_frames(
+    entities: list[dict],
+    strips: dict[str, list[dict]],
+    cands: dict[str, list[dict]],
+    texts: dict[str, str],
+    scene_order: list[str],
+) -> dict[str, list[dict]]:
+    """Each card's one frames grid (spec 2026-12-05, Bible card): every shot it is placed in (entity_strips) and every
+    candidate shot (candidate_frames), once each, in story order: {id: [{scene, shot, t, end, src, text, picked,
+    toggle}]}. text is the candidate's dialogue line ("" when none); toggle says whether add/remove can change it,
+    which set_shot allows for a candidate, or for any shot of an entity with no candidates."""
+    pos = {s: i for i, s in enumerate(scene_order)}
+    out = {}
+    for e in entities:
+        has_cands = bool(e.get("candidates"))
+        got: dict[tuple[str, int], dict] = {}
+        for c in cands.get(e["id"], []):
+            got[(c["scene"], c["shot"])] = {
+                "scene": c["scene"], "shot": c["shot"], "t": c["t"], "end": c["end"], "src": c["src"],
+                "text": texts.get(c.get("line") or "", ""), "picked": False, "toggle": True,
+            }  # fmt: skip
+        for g in strips.get(e["id"], []):
+            for f in g["frames"]:
+                key = (g["scene"], f["shot"])
+                base = got.get(key) or {
+                    "scene": g["scene"], "shot": f["shot"], "t": f["t"], "end": f["end"], "src": f["src"],
+                    "text": "", "toggle": not has_cands,
+                }  # fmt: skip
+                got[key] = {**base, "picked": True}
+        out[e["id"]] = sorted(
+            got.values(), key=lambda f: (pos.get(f["scene"], len(pos)), f["shot"])
+        )
     return out
 
 

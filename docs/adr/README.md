@@ -87,7 +87,8 @@ updated to point to it.
 | [0080](0080-reviewer-places-speakers-code-cannot-locate.md) | A speaker code cannot locate gets a "place me" card: the reviewer clicks them once, the model only describes the crop | Accepted |
 | [0081](0081-character-names-may-be-committed.md) | Character names may be committed; dialogue, script-table text and derived output still may not | Accepted |
 | [0082](0082-pass2-model-url-local-hosts-only.md) | Pass 2 sends frames and dialogue only to a local model host unless `--allow-remote-model` | Accepted |
-| [0083](0083-one-page-frame-review-where-heard.md) | One page frame for the review app (header with status and one primary action, work area, a rail with To do); texts are marked reviewed in the listening room; `S`/`E` set borders | Accepted |
+| [0083](0083-one-page-frame-review-where-heard.md) | One page frame for the review app (header with status and one primary action, work area, a rail with To do); texts are marked reviewed in the listening room; `S`/`E` set borders | Accepted (narrow-screen order superseded by 0084) |
+| [0084](0084-narrow-screens-work-first.md) | On narrow screens the work comes first and the rail below | Accepted |
 
 The decisions by theme, with the reasoning in short form, are in [docs/decisions.md](../decisions.md).
 

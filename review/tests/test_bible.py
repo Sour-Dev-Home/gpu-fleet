@@ -244,6 +244,21 @@ def test_the_page_and_the_queue(client, data):
     assert all(i["panel"] != "bible" for i in client.get("/api/queue").json())
 
 
+def test_bible_header_says_1_card_not_card_s(client, data):
+    draft(data / "ch1", ENTS[:1])
+    page = client.get("/chapter/ch1/bible").text
+    assert "card(s)" not in page and "1 of 1 card saved" in page
+    draft(data / "ch1", ENTS[:2])
+    assert "2 of 2 cards saved" in client.get("/chapter/ch1/bible").text
+
+
+def test_chapter_header_shows_the_bible_state(client, data):
+    draft(data / "ch1")
+    assert "bible draft, not confirmed" in client.get("/chapter/ch1").text
+    client.post("/api/chapter/ch1/bible", json={"action": "confirm"})
+    assert "bible confirmed" in client.get("/chapter/ch1").text
+
+
 def test_edit_then_confirm_through_the_routes_keeps_the_edit(client, data):
     draft(data / "ch1")
     url = "/api/chapter/ch1/bible"
@@ -276,7 +291,10 @@ def test_an_entity_with_no_shots_is_a_warning_not_an_error(client, data):
     none = {**ENTS[1], "appearances": []}
     draft(data / "ch1", [ENTS[0], none])
     warn = f"{none['id']} has no shots; pass 2 will never see it"
-    assert warn in client.get("/chapter/ch1/bible").text
+    page = client.get("/chapter/ch1/bible").text
+    # the To do row (ADR 0083) names the card as the card does and links to it by its id, not by parsing the warning
+    assert f"<a href='#card-{none['id']}'><span>" in page
+    assert f"{none['label']} has no shots: pass 2 will never see it" in page
     r = client.post("/api/chapter/ch1/bible", json={"action": "confirm"})
     assert r.status_code == 200 and r.json()["warnings"] == [warn]
 
@@ -331,8 +349,8 @@ def test_a_speaker_first_draft_names_skipped_speakers_and_their_blank_cards_bloc
           "reason": "invalid"}], method="speaker-first")  # fmt: skip
     page = client.get("/chapter/ch1/bible").text
     # the reviewer reads speakers by name on this local page (ids alone said nothing)
-    assert f"1 speaker(s) were not described by the model: Wren ({blank['id']}, invalid)" in page
-    assert "scene(s) were not read" not in page and "ack-skipped" not in page
+    assert f"1 speaker was not described by the model: Wren ({blank['id']}, invalid)" in page
+    assert "not read" not in page and "ack-skipped" not in page
     # the intro explains the speaker-first review, not the hand-linking of names
     assert "Leave it at (none)" not in page and "Each card is one speaker from the script" in page
     url = "/api/chapter/ch1/bible"
@@ -381,7 +399,7 @@ def test_blank_cards_block_only_confirm_never_an_edit_of_another_card(client, da
 def test_skipped_scenes_show_in_a_banner_and_confirm_needs_an_acknowledgement(client, data):
     draft(data / "ch1", skipped=[{"scene": "ch1-s001", "reason": "no_answer"}])
     page = client.get("/chapter/ch1/bible").text
-    assert "1 scene(s) were not read" in page and "ch1-s001 (no_answer)" in page
+    assert "1 scene was not read" in page and "ch1-s001 (no_answer)" in page
     url = "/api/chapter/ch1/bible"
     r = client.post(url, json={"action": "confirm"})
     assert r.status_code == 400 and not (data / "ch1" / "bible.json").exists()
@@ -569,9 +587,10 @@ def test_the_page_shows_every_shot_lazily_and_says_when_the_table_is_missing(tab
         manifest((10.0, 5.0), (15.0, 5.0)), encoding="utf-8"
     )
     page = client.get("/chapter/ch1/bible").text
-    assert "<img loading=lazy src='/media/ch1-s002/frame?t=10.000'" in page
-    assert "<img loading=lazy src='/media/ch1-s002/frame?t=15.000'" in page
-    assert "href='/scene/ch1-s002/listen'" in page
+    # the card's one frames grid (ADR 0083) is drawn by bible.js, lazily, from the embedded frames
+    got = [(f["src"], f["picked"], f["toggle"]) for f in _embedded(page)["char-01"]["cands"]]
+    assert got == [("/media/ch1-s002/frame?t=10.000", True, True),
+                   ("/media/ch1-s002/frame?t=15.000", True, True)]  # fmt: skip
     assert "No script table" in page  # the speakers section says so; the entity cards still render
     assert "data-id='char-02'" in page
     assert client.get("/static/bible.js").status_code == 200  # the page's scripts are served
@@ -1214,3 +1233,146 @@ def test_a_card_filled_by_an_edit_drops_out_of_the_mirror_and_the_page(make_clie
     assert c.post(URL, json=EDIT_WREN).status_code == 200
     assert _mirror(room)["places"] == {}
     assert _embedded(c.get("/chapter/ch1/bible").text)["char-02"]["place"] is None
+
+
+# --- ADR 0083: the bible page in the frame (Confirm on top, a To do rail) ---
+
+
+@pytest.fixture
+def bible_client_with_place_me(make_client, room):  # noqa: F811
+    _place_draft(room / "ch1")  # one entity (char-02) needs placing
+    return make_client()
+
+
+@pytest.fixture
+def bible_client_all_done(make_client, room):  # noqa: F811
+    _sf_two_scene(room / "ch1")  # nothing to place, no entity without shots, none moved
+    return make_client()
+
+
+def test_bible_todo_lists_placing_then_moved_then_shotless():
+    from types import SimpleNamespace
+
+    from fleet_review.pages import bible_todo
+
+    st = SimpleNamespace(
+        entities=[
+            {"id": "char-02", "needs_place": True, "speaker": "Bram", "label": "x"},
+            {"id": "char-01", "speaker": "Ilse", "label": "y"},
+        ]
+    )
+    items = bible_todo(st, shotless=["char-01"], moved=["char-01"], shown={"Ilse": "Ilse (shown)"})
+    assert [i[0] for i in items] == ["#card-char-02", "#card-char-01", "#card-char-01"]
+    assert items[1][1] == "Ilse (shown) was placed again: run fleet-pass2 bible --placed"
+    assert items[2][1] == "Ilse (shown) has no shots: pass 2 will never see it"
+    assert (
+        "needs placing" in items[0][1]
+        and "placed again" in items[1][1]
+        and "no shots" in items[2][1]
+    )
+
+
+def test_confirm_is_disabled_with_the_reason_while_a_card_needs_placing(bible_client_with_place_me):
+    # the server's confirm refuses a card with no description, so the page says so before the click
+    html = bible_client_with_place_me.get("/chapter/ch1/bible").text
+    assert (
+        "id=confirm class='btn p' disabled" in html
+        and "Place the 1 card in To do first" in html
+        and "(s)" not in html
+    )
+    assert "<article class='entity card-rule needs' id='card-char-02'" in html
+    assert "<b>Click the speaker</b> in one of these frames" in html
+
+
+def test_confirm_is_enabled_when_nothing_is_left(bible_client_all_done):
+    html = bible_client_all_done.get("/chapter/ch1/bible").text
+    assert "id=confirm class='btn p'>" in html and "Nothing left to do" in html
+
+
+def test_warnings_in_to_do_do_not_disable_confirm(client, data):
+    # final review I2: "no shots" (and "placed again") are warnings the server's confirm accepts, so a card that is
+    # only heard can be confirmed from the page
+    none = {**ENTS[1], "appearances": []}
+    draft(data / "ch1", [ENTS[0], none])
+    page = client.get("/chapter/ch1/bible").text
+    assert "has no shots" in page and "id=confirm class='btn p'>" in page
+    assert "<li data-kind='shots'><a href='#card-char-02'>" in page  # final re-review N4: quoted
+    assert client.post("/api/chapter/ch1/bible", json={"action": "confirm"}).status_code == 200
+
+
+def test_the_mac_shortcut_stays_on_one_line(client, data):
+    # UI review M-11: the "(" sits inside the no-wrap span, so "(Cmd+S on a Mac)" never breaks before the key cap
+    draft(data / "ch1", [ENTS[0]])
+    page = client.get("/chapter/ch1/bible").text
+    assert "<span class=nowrap>(<kbd>Cmd+S</kbd> on a Mac)</span>" in page
+
+
+def test_bible_header_counts_saved_cards_and_names_the_draft(bible_client_with_place_me, room):  # noqa: F811
+    # final review I3: "N of M cards saved", the prompt version (the model when the draft has none) and the date
+    import datetime
+
+    page = bible_client_with_place_me.get("/chapter/ch1/bible").text
+    head = page[: page.index("class='cols")]
+    day = datetime.date.fromtimestamp((room / "ch1" / bible.DRAFT).stat().st_mtime).isoformat()
+    assert f"1 of 2 cards saved · m:1 · drafted {day}" in head
+
+
+def test_a_card_with_no_shots_has_its_own_pill(client, data):
+    none = {**ENTS[1], "appearances": []}
+    draft(data / "ch1", [ENTS[0], none])
+    page = client.get("/chapter/ch1/bible").text
+    card = page[page.index("id='card-char-02'") :]
+    assert card.index("<span class='pill plain'>no shots</span>") < card.index("</header>")
+    assert "0 shots in 0 scenes" in card and "shot(s)" not in page
+
+
+def test_the_bible_rail_is_to_do_then_shortcuts_then_how_folded(bible_client_with_place_me):
+    # final review M6: built as every other rail, with one label for the fold
+    page = bible_client_with_place_me.get("/chapter/ch1/bible").text
+    rail = page[page.index("<aside class=rail") :]
+    assert "Read this first" not in page
+    assert (
+        rail.index("<h2>To do</h2>")
+        < rail.index("<h2>Shortcuts</h2>")
+        < rail.index("<summary>How this page works</summary>")
+    )
+    assert "<h2>How this page works</h2>" not in rail
+
+
+def test_the_card_has_one_frames_grid_and_no_strip_or_evidence_column(bible_client_with_place_me):
+    # spec, Bible card: one captioned grid replaces the shot grid, the scene strip and the evidence column
+    page = bible_client_with_place_me.get("/chapter/ch1/bible").text
+    for gone in ("scene-group", "speaker-frames", "place-offer", "class=compare", "class=strip"):
+        assert gone not in page, gone
+    assert page.count("<div class=cands>") == 2
+
+
+def test_card_frames_merge_picked_shots_and_candidates_with_their_lines():
+    strips = {"char-01": [{"scene": "ch1-s003", "listen": "/l", "frames": [
+        {"shot": 5, "t": 50.0, "end": 55.0, "src": "/f5"}, {"shot": 7, "t": 60.0, "end": None, "src": None}]}]}  # fmt: skip
+    cands = {"char-01": [{"scene": "ch1-s002", "shot": 2, "line": "e01:1", "t": 12.0, "end": 15.0, "src": "/f2"},
+                         {"scene": "ch1-s003", "shot": 5, "line": "e01:2", "t": 50.0, "end": 55.0, "src": "/f5"}]}  # fmt: skip
+    ent = {
+        "id": "char-01",
+        "appearances": [{"scene": "ch1-s003", "shots": [5, 7]}],
+        "candidates": [1],
+    }
+    got = bible.card_frames([ent], strips, cands, {"e01:1": "First.", "e01:2": "Second."}, ORDER)
+    rows = [(f["scene"], f["shot"], f["text"], f["picked"], f["toggle"]) for f in got["char-01"]]
+    # story order; a picked shot that is not a candidate cannot be removed (set_shot refuses it), so no toggle
+    assert rows == [("ch1-s002", 2, "First.", False, True), ("ch1-s003", 5, "Second.", True, True),
+                    ("ch1-s003", 7, "", True, False)]  # fmt: skip
+    plain = {"id": "char-02", "appearances": [{"scene": "ch1-s003", "shots": [5]}]}
+    (only,) = bible.card_frames([plain], {"char-02": strips["char-01"][:1]}, {}, {}, ORDER)[
+        "char-02"
+    ][:1]
+    assert only["picked"] and only["toggle"]  # no candidates: any known shot can be removed
+
+
+def test_line_texts_key_the_table_by_event_and_order_with_tokens_stood_in():
+    rows = [
+        {"scene": "e01", "order": 3, "text": "Hello."},
+        {"scene": "e01", "order": 4, "text": None},
+    ]
+    assert bible.line_texts(rows) == {"e01:3": "Hello."}
+    assert bible.line_texts(None) == {}

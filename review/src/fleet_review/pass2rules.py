@@ -769,3 +769,10 @@ def bible_problems(entities: list[dict], guarded: list[str], script: list[str], 
             )
         labels.add(label)
     return out
+
+
+def shotless_ids(entities: list[dict]) -> list[str]:
+    """The ids of the bible entities with no shot at all: the one source of the warning and of the page's To do rows."""
+    return [
+        e["id"] for e in entities if not any(a.get("shots") for a in e.get("appearances") or [])
+    ]

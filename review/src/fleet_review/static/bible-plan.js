@@ -9,17 +9,32 @@
   const LINE_LEAD = 2; // a line plays from a little before its voice, so the face and the box are on screen
 
   const snap = t => Math.max(0, Math.floor(t / GRID + 1e-6) * GRID);
+  const plural = (n, one) => `${n} ${n === 1 ? one : one + "s"}`;
 
-  // What the aside beside an entity strip shows for the chosen speaker ("" is "(none)").
-  function speakerFrames(cards, speaker) {
-    if (!speaker) return { title: "", frames: [], note: "" };
-    if (cards == null)
-      return { title: speaker, frames: [], note: "No script table was given (--table): no speaker frames." };
-    const c = cards.find(x => x.speaker === speaker);
-    if (!c || !c.frames.length)
-      return { title: c ? c.shown : speaker, frames: [], note: "This speaker has no timed line in this chapter's scenes." };
-    return { title: c.shown, frames: c.frames, note: "" };
-  }
+  // ---- the card's state and the page's To do (ADR 0083; spec 2026-12-05, Bible) ----
+  // The state pill, first that applies (pages.bible_page renders the same before the page is live).
+  const cardState = (e, dirty) => dirty ? { kind: "todo", text: "unsaved" }
+    : e.needs_place ? { kind: "todo", text: "needs placing" }
+    : !(e.picked || []).length ? { kind: "plain", text: "no shots" }
+    : { kind: "ok", text: "saved" };
+  const LOCK = "Confirm locks the bible for pass 2.";
+  // Confirm (spec: "disabled until every card is saved"): the server's state first, since a blocker there (no
+  // table, a card to place) is not lifted by a save, so it is the one reason shown (final re-review N3); otherwise
+  // unsaved cards disable it and the reason names their count. Warnings never reach here: the server leaves Confirm on.
+  const confirmState = (server, unsaved) => server.disabled || !unsaved ? server
+    : { disabled: true, why: `Save the ${plural(unsaved, "card")} in the list first. ${LOCK}` };
+  // To do, in the spec's order: needs placing (with placed again), filled in not saved, no shots, unsaved edits.
+  // The server renders place, moved and shots (pages.bible_todo); bible.js adds filled and unsaved.
+  const TODO_ORDER = ["place", "moved", "filled", "shots", "unsaved"];
+  const todoInsertAt = (kinds, kind) => {
+    const i = kinds.findIndex(k => TODO_ORDER.indexOf(k) > TODO_ORDER.indexOf(kind));
+    return i < 0 ? kinds.length : i;
+  };
+  // The header's "N of M cards saved", the rest of the line (prompt version, date) kept.
+  const savedLine = (saved, total, line) => {
+    const rest = line.includes(" · ") ? line.slice(line.indexOf(" · ")) : "";
+    return `${saved} of ${plural(total, "card")} saved${rest}`;
+  };
 
   const tickedScenes = groups => groups.filter(g => g.ticked).map(g => g.scene);
 
@@ -63,16 +78,31 @@
     return { label: base, readOnly: false, last, kept: null };
   }
 
-  // A speaker-first draft's candidate shots (e.cands, from bible.candidate_frames) against what is picked (e.picked:
-  // [scene, shot] pairs). A picked candidate offers "remove", a greyed one "add"; `on` is what a click posts.
-  // A candidate whose shot is unknown (src null) stays listed, without a frame. Older drafts have no cands.
+  // A card's frames (e.cands, from bible.card_frames: its candidate shots and every shot it is placed in, in story
+  // order) against what is picked (e.picked: [scene, shot] pairs). A picked frame offers "remove", a greyed one
+  // "add"; `on` is what a click posts; `toggle` false (a placed shot that is not a candidate) offers neither. A frame
+  // whose shot is unknown (src null) stays listed, without a picture. `text` is the caption's dialogue line.
   function candidateChoices(e) {
     const picked = new Set((e.picked || []).map(p => `${p[0]}:${p[1]}`));
     return (e.cands || []).map(c => {
       const is = picked.has(`${c.scene}:${c.shot}`);
-      return { scene: c.scene, shot: c.shot, line: c.line, t: c.t, src: c.src, picked: is, label: is ? "remove" : "add", on: !is };
+      return { scene: c.scene, shot: c.shot, line: c.line, t: c.t, end: c.end ?? null, src: c.src, text: c.text || "",
+               toggle: c.toggle !== false, picked: is, label: is ? "remove" : "add", on: !is };
     });
   }
+
+  // A card with no candidates lists only the shots it is placed in, so a removed one would leave its grid with no
+  // way back (final re-review N1). The page keeps what it removed ({...choice, at: its index then}) and shows it
+  // there again, marked removed, with "add"; once the server lists it again it is not added twice.
+  const keepRemoved = (list, removed) => {
+    const out = list.slice(), have = new Set(list.map(c => `${c.scene}:${c.shot}`));
+    for (const r of removed || []) {
+      if (have.has(`${r.scene}:${r.shot}`)) continue;
+      out.splice(Math.min(r.at ?? out.length, out.length), 0,
+        { ...r, picked: false, removed: true, toggle: true, label: "add", on: true });
+    }
+    return out;
+  };
 
   // "Who is this" is set by the script, not by hand, on a speaker-first draft, for an entity that has a speaker
   // (a split-off one has none, and may be linked by hand).
@@ -109,5 +139,5 @@
   const placedFill = (offer, now) => !offer ? {} : Object.fromEntries(
     ["label", "full"].filter(k => !String(now[k] || "").trim()).map(k => [k, offer[k]]));
 
-  root.BiblePlan = { placeFromClick, placeNote, markerAt, placedOffer, placedFill, GRID, MAX_CLIP, NO_END, LINE_LEAD, speakerFrames, tickedScenes, splitProblem, mergeChoices, clipOf, clipUrl, labelChoice, candidateChoices, speakerLock, unsavedFields, reloadProblem };
+  root.BiblePlan = { placeFromClick, placeNote, markerAt, placedOffer, placedFill, GRID, MAX_CLIP, NO_END, LINE_LEAD, tickedScenes, splitProblem, mergeChoices, clipOf, clipUrl, labelChoice, candidateChoices, keepRemoved, speakerLock, unsavedFields, reloadProblem, cardState, confirmState, TODO_ORDER, todoInsertAt, savedLine };
 })(globalThis);
