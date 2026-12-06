@@ -842,8 +842,9 @@ description on this machine. Everything below writes only into the footage folde
    `scene` is the folder name and `shot` the manifest's number (from 1). It writes `<scene>\pass1-jobs.json` (job id,
    result key and data class per row); a rerun merges by job id. A job the broker already has is still recorded.
    Rows whose clips are identical share one job, and every row is recorded.
-   Watch the batch as in "Watching a batch".
-3. Fetch: `uv run --project broker fleet-results fetch --data <footage folder> --chapter ch1` (bucket from `--bucket`,
+   Watch the batch as in "Watching a batch". Without an AWS login: add `--via-broker` and drop `--upload-inputs` (the
+   admin token only; see "Running pass 1 from fleet-review").
+3. Fetch: without an AWS login, `--via-broker` instead of the bucket; add `--scene ch1-s007` for one scene. With one: `uv run --project broker fleet-results fetch --data <footage folder> --chapter ch1` (bucket from `--bucket`,
    `FLEET_RESULTS_BUCKET` or `FLEET_INPUTS_BUCKET`; your own `aws login --profile fleet` session). It writes
    `<scene>\pass1\<shot>-<piece>.json` (e.g. `001-1.json`) and prints `done, pending, mismatched` per scene; the line
    ends `, N not enqueued` when rows have no job yet (a recut clip: enqueue the scene again). Pending means not
@@ -862,6 +863,74 @@ description on this machine. Everything below writes only into the footage folde
   whether your login is in the bucket's data-plane allow list), 2 (usage, no `pass1-jobs.json` in the whole chapter,
   or no valid AWS login: an expired `aws login`, bad keys or an unknown profile all say "aws login"; run
   `aws login --profile fleet`).
+
+## Running pass 1 from fleet-review (ADR 0069)
+**When:** a scene's borders are confirmed in fleet-review and you want its pass 1 results on this PC, without an AWS
+login, the vault password or a bucket name. Scenes and movies both run (maintainer, 2026-12-06).
+
+**Once per PC:**
+1. `gcloud auth login` and `gcloud config set project <project>` (the one Terraform uses); your account needs
+   Secret Manager Secret Accessor on `fleet-admin-token`.
+2. Optional `<footage folder>\review\runner.json`: `{"broker_url": "https://<broker host>", "types": {"pass1":
+   {"prompt_version": "pass1-v2"}}}`. Without it: model `qwen3-vl:8b-instruct`, prompt `pass1-v2`, data class
+   `footage`, and the broker URL from `FLEET_BROKER_URL`. Any other key is refused with a message: it cannot name a
+   command.
+
+**First live run: one `open` clip, before any footage.** The urllib PUT and GET have never run against real S3 (the
+tests use a fake broker). Prove them on one non-copyrighted clip first (data class `open`, a clip you may share), by
+hand: `fleet-enqueue --manifest <manifest> --via-broker --data-class open ...`, then `fleet-results wait` and `fleet-results fetch
+--via-broker`. Only when that works, run a footage scene from the panel.
+
+**Steps:**
+1. Start a footage worker (the laptop, or `colab2`; the PC worker stays off unless you choose it, ADR 0063).
+2. `uv run --project review fleet-review serve --data <footage folder>`; open a confirmed scene.
+3. Press **Run pass 1** under the border review. The panel shows: Signed in (Secret Manager), Cut shots (it runs
+   `fleet-review export`, then `fleet-segment shots --scene`), Enqueued (jobs, uploaded, already there), Running
+   (done, leased, queued, dead; polled every 15 s), Fetch ("N of N fetched", results in `<scene>\pass1\`).
+4. The chapter view shows a dot per scene: hollow not run, amber running, green done, red failed. The queue lists
+   confirmed scenes as "pass 1 not run" after every review reason.
+
+**If it stops:**
+| The panel says | Do |
+|---|---|
+| Install the Google Cloud CLI | install it, then press Run again |
+| Run `gcloud auth login`, then press Run again | log in, press Run again |
+| Your account needs Secret Manager Secret Accessor on fleet-admin-token | grant it (console or Terraform) |
+| Cut shots: no manifest rows ... | the scene is not confirmed or not exported; the output lines say why |
+| Enqueued: ... PUT file N: HTTP 400 | that clip's bytes do not match the manifest: run Cut shots again (Run again) |
+| Nothing leased for 5 min: is a footage worker running? | start one; the run keeps waiting |
+| N job(s) dead | read why in fleet-progress, fix the cause, press Requeue next to each, then Run again |
+
+- One run per scene: a second press or tab gets "already running". A fleet-review restart loses the live view only;
+  press Run again: shots reuse their clips, enqueue merges by job id (the broker keeps one job per id), fetch keeps
+  what it has.
+- Upload URLs live 300 s (`s3.PUT_SECONDS`). A scene's clips go up in chunks, so the client re-signs the clips not yet
+  uploaded when their URL is older than `s3.PUT_SECONDS - 60`, which is 240 s; S3 checks a URL when the PUT starts,
+  so a slow uplink does not hit a 403 halfway through a 43-clip scene.
+- The broker signs uploads with If-None-Match: a clip already in `inputs/footage/` is kept, not rewritten, so its
+  14-day expiry is not restarted by this path. If a job fails because its input expired, press Run again: the
+  expired clip is uploaded anew.
+- `fleet-results wait --max-minutes 0` checks once and does not wait (default 720 minutes). The panel does not pass
+  `--max-minutes`, so Running waits as long as it takes.
+- By hand, the same steps: `fleet-enqueue --manifest ... --via-broker`, `fleet-results wait --data ... --chapter ch1
+  --scene ch1-s007`, `fleet-results fetch --via-broker --data ... --chapter ch1 --scene ch1-s007`, each with
+  `FLEET_ADMIN_TOKEN` and `FLEET_BROKER_URL` from the vault (`./scripts/with-secrets.ps1 -Names
+  FLEET_ADMIN_TOKEN,FLEET_BROKER_URL -- uv run --project broker ...`).
+- **Shutdown:** stopping fleet-review (Ctrl+C or closing it) kills every running step's process tree, so no
+  `fleet-results wait` is left polling with the admin token in its environment, and no step starts once shutdown
+  begins. Press Run again after the restart.
+
+**Parked follow-ups (not built; none blocks the first run):**
+- A Stop button on the panel (today: close fleet-review).
+- Step timeouts: a step that hangs has none, including `wait`, which the panel could start with `--max-minutes`.
+- `run_tree` ignores its args (found in review, not yet fixed).
+- Ctrl+C under the POSIX process group (the child group does not get the signal the way a Windows console does).
+- Cleanup after `atexit` or a hard kill (power loss, Task Manager): children can outlive fleet-review.
+- The POSIX reap race: a PID could be reused between a child's exit and the kill (Windows is PID-reuse safe).
+
+**Expected:** "N of N fetched" with N the scene's shot count; every result in `<scene>\pass1\`.
+
+**Last drilled:** not yet (the live run is the maintainer's, Task 9 Step 5).
 
 ## A chapter through pass 2 v2 (ADR 0067)
 **When:** a chapter's pass 1 results are fetched and you want the mod's `scene-card.json` per scene. Order:
