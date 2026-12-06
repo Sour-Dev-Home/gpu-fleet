@@ -312,6 +312,18 @@ try {
         await b.js("document.getElementById('toast').textContent"));
   await b.send("Fetch.disable");
 
+  // the page frame at a narrow window (ADR 0083): no sideways scroll, the rail above the work
+  await b.send("Emulation.setDeviceMetricsOverride", { width: 800, height: 900, deviceScaleFactor: 1, mobile: false });
+  for (const path of ["/", "/scene/d1-s006", "/chapter/d1/bible"]) {
+    await b.go(`${demo.base}${path}`);
+    await b.until("document.readyState === 'complete'");
+    check(`narrow ${path}: no sideways scroll`, await b.js("document.documentElement.scrollWidth <= innerWidth"), path);
+    check(`narrow ${path}: rail above the work`, await b.js(
+      "(() => { const r = document.querySelector('.rail'), w = document.querySelector('.work');" +
+      " return !r || r.getBoundingClientRect().top < w.getBoundingClientRect().top; })()"), path);
+  }
+  await b.send("Emulation.clearDeviceMetricsOverride");
+
   check("nothing was fetched from outside the app", offsite.length === 0, offsite.join(" ") || "none");
 } catch (e) {
   check("harness", false, e.stack);
