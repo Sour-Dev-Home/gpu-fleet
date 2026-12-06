@@ -225,35 +225,67 @@ def _same(path: Path, doc: dict) -> bool:
         return False  # an unreadable file is replaced
 
 
-def write_views(data: Path, record: dict, chapters: dict[str, ChapterScenes],
-                rows_by_chapter: dict[str, list[dict]], captured: dict[str, str]) -> dict[str, View]:  # fmt: skip
-    lacking = sorted(set(chapters) - set(rows_by_chapter))
-    if (
-        lacking
-    ):  # no rows would mean nobody "talks" there: a view with no withholding. Write nothing.
-        raise RecordError(f"no script-table rows given for {', '.join(lacking)}")
-    out = {}
-    for ch, cs in chapters.items():
-        path = data / ch / listen.NAMES
+def on_disk(data: Path, view: View) -> bool:
+    """The chapter's names.json is what `view` says: the same document, or no file for a withheld view. False after
+    a crash between the log row and the views, a hand edit, or re-segmentation (review I2)."""
+    path = data / view.chapter / listen.NAMES
+    return _same(path, view.doc) if view.doc is not None else not path.exists()
+
+
+def view_folders(data: Path) -> list[str]:
+    """Every chapter folder that can hold a view (a borders.json beside it), even when the borders do not load."""
+    return sorted(p.parent.name for p in data.glob("*/borders.json"))
+
+
+def withdraw(data: Path, chapters) -> list[str]:
+    """Remove every given chapter's view (a missing view is the safe default: pass 2 refuses, the room names nobody).
+    Returns the chapters whose view is still there because the removal failed."""
+    left = []
+    for ch in chapters:
         try:
-            v = chapter_view(record, cs, rows_by_chapter[ch], captured)
+            (data / ch / listen.NAMES).unlink(missing_ok=True)
+        except OSError:
+            left.append(ch)
+    return left
+
+
+def build_views(record: dict, chapters: dict[str, ChapterScenes],
+                rows_by_chapter: dict[str, list[dict]], captured: dict[str, str]) -> dict[str, View]:  # fmt: skip
+    """Every captured chapter's view, in memory: what a change will write. Raises before anything is logged."""
+    lacking = sorted(set(chapters) - set(rows_by_chapter))
+    if lacking:  # no rows would mean nobody "talks" there: a view with no withholding
+        raise RecordError(f"no script-table rows given for {', '.join(lacking)}")
+    return {
+        ch: chapter_view(record, cs, rows_by_chapter[ch], captured) for ch, cs in chapters.items()
+    }
+
+
+def put_views(data: Path, views: dict[str, View]) -> dict[str, View]:
+    """Write views built by build_views. On any failure every view is withdrawn, not only the ones left: a stale view
+    could name a character too early (review I1)."""
+    try:
+        for ch, v in views.items():
+            path = data / ch / listen.NAMES
             if v.doc is None:
                 path.unlink(
                     missing_ok=True
                 )  # "names not confirmed": pass 2 refuses, the room names nobody
             elif not _same(path, v.doc):
                 listen.write_json_atomic(path, v.doc)
-        except Exception:
-            # a stale view could name a character too early: withdraw this one and every one not yet
-            # rewritten (a missing view is the safe default), then report the failure
-            for left in list(chapters)[len(out) :]:
-                try:
-                    (data / left / listen.NAMES).unlink(missing_ok=True)
-                except OSError:
-                    pass
-            raise
-        out[ch] = v
-    return out
+    except Exception:
+        withdraw(data, set(views) | set(view_folders(data)))
+        raise
+    return views
+
+
+def write_views(data: Path, record: dict, chapters: dict[str, ChapterScenes],
+                rows_by_chapter: dict[str, list[dict]], captured: dict[str, str]) -> dict[str, View]:  # fmt: skip
+    try:
+        views = build_views(record, chapters, rows_by_chapter, captured)
+    except Exception:
+        withdraw(data, set(chapters) | set(view_folders(data)))
+        raise
+    return put_views(data, views)
 
 
 def _talking(rows: list[dict]) -> set[str]:
@@ -494,21 +526,35 @@ def inputs(data: Path, table: Path | None, scenes: list[SceneBorders]):
 def mirror(
     data: Path, store: Store, table: Path | None, scenes: list[SceneBorders]
 ) -> dict[str, View] | None:
-    """Rewrite the record file and every captured chapter's view from the log. None: no record or no table."""
+    """Rewrite the record file and every captured chapter's view from the log. None: no record. Any failure (an
+    unreadable table, lines or borders, no table, a write) withdraws every view, then raises (review I1)."""
     record, _ = current(store)
     if record is None:
         return None
-    chapters, by, captured, every = inputs(data, table, scenes)
+    try:
+        chapters, by, captured, every = inputs(data, table, scenes)
+        if every is None:  # who talks where is unknown: no view can be told to match the log
+            raise RecordError(pass2rules.NO_SCRIPT)
+        listen.write_json_atomic(record_path(data), record)
+    except Exception:
+        withdraw(data, view_folders(data))
+        raise
+    return write_views(data, record, chapters, by, captured)
+
+
+def after_revert(store: Store, correction_id: int) -> dict | None:
+    """The record as the log will have it once `correction_id` is reverted (store.effective, minus that row)."""
+    rows = [c for c in store.history(SCOPE) if c.target == TARGET]
+    undone = {c.supersedes for c in rows if c.kind == "revert"} | {correction_id}
+    live = [c for c in rows if c.kind != "revert" and c.id not in undone]
+    return live[-1].value["record"] if live else None
+
+
+def publish(data: Path, record: dict, views: dict[str, View]) -> dict[str, View]:
+    """After the log row: the record file, then the views built before it. Any failure withdraws every view."""
     try:
         listen.write_json_atomic(record_path(data), record)
     except Exception:
-        # the views can no longer be told to match the log: withdraw them all, then report
-        for ch in chapters:
-            try:
-                (data / ch / listen.NAMES).unlink(missing_ok=True)
-            except OSError:
-                pass
+        withdraw(data, set(views) | set(view_folders(data)))
         raise
-    if every is None:
-        return None  # no table: who talks where is unknown, so no view is touched
-    return write_views(data, record, chapters, by, captured)
+    return put_views(data, views)

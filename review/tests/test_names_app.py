@@ -245,18 +245,18 @@ def test_a_failed_log_write_leaves_the_record_file_as_the_log_says(
 def test_a_failed_view_write_keeps_the_row_and_a_rewrite_completes_it(
     client, app_data, store, monkeypatch
 ):
-    real = names.write_views
+    real = names.put_views
 
     def boom(*a, **k):
         raise OSError("disk full")
 
-    monkeypatch.setattr(names, "write_views", boom)
+    monkeypatch.setattr(names, "put_views", boom)
     r = _post(client, store, action="decide", speaker="Pell", known_from=None)
     assert r.status_code == 500
     rec, row = names.current(store)  # the log has the decision: it is the truth
     assert row.value["change"]["action"] == "decide"
     assert json.loads(names.record_path(app_data).read_text("utf-8")) == rec
-    monkeypatch.setattr(names, "write_views", real)
+    monkeypatch.setattr(names, "put_views", real)
     assert _post(client, store, action="rewrite").status_code == 200
     assert (app_data / "ch1" / "names.json").exists()
 
@@ -370,8 +370,74 @@ def test_undo_without_a_table_is_refused_and_logs_nothing(app_data, store, clien
     _, row = names.current(store)
     n = len(store.history(names.SCOPE))
     tableless = _client(app_data, store, table=False)
-    assert tableless.post(f"/api/correction/{row.id}/revert").status_code == 409
+    r = tableless.post(f"/api/correction/{row.id}/revert")
+    # 400, not 409: the page says why instead of "changed in another tab"
+    assert r.status_code == 400 and "script table" in r.text
     assert len(store.history(names.SCOPE)) == n and names.current(store)[1].id == row.id
+
+
+def _decide_pell_then_wren(client, store, app_data):
+    assert _post(client, store, action="decide", speaker="Pell", known_from=None).status_code == 200
+    r = _post(
+        client, store, action="decide", speaker="Wren", known_from=None, box="the ferryman's mate"
+    )
+    assert r.status_code == 200
+    return names.current(store)[1], (app_data / "ch1" / "names.json").read_bytes()
+
+
+def test_undo_with_the_table_file_gone_is_refused_and_leaves_log_and_view_as_they_are(
+    client, app_data, store
+):
+    # review I1 probe 1: it used to log the revert, answer 200 and leave ch1's view naming the undone Wren change
+    row, view = _decide_pell_then_wren(client, store, app_data)
+    n = len(store.history(names.SCOPE))
+    (app_data / "table" / "script-table.jsonl").unlink()
+    r = client.post(f"/api/correction/{row.id}/revert")
+    assert r.status_code == 400 and "script table" in r.text
+    assert len(store.history(names.SCOPE)) == n and names.current(store)[1].id == row.id
+    assert (app_data / "ch1" / "names.json").read_bytes() == view  # still what the log says
+
+
+def test_undo_with_an_unreadable_table_is_refused_and_logs_nothing(client, app_data, store):
+    # review I1 probe 2: it used to log the revert, then fail with every view left as the undone change had it
+    row, view = _decide_pell_then_wren(client, store, app_data)
+    n = len(store.history(names.SCOPE))
+    with (app_data / "table" / "script-table.jsonl").open("a", encoding="utf-8") as f:
+        f.write("{not json\n")
+    r = client.post(f"/api/correction/{row.id}/revert")
+    assert r.status_code == 400 and "nothing saved" in r.text and "not JSON" in r.text
+    assert len(store.history(names.SCOPE)) == n and names.current(store)[1].id == row.id
+    assert (app_data / "ch1" / "names.json").read_bytes() == view
+
+
+def test_a_save_with_a_captured_chapter_the_table_has_no_rows_for_is_refused_and_logs_nothing(
+    client, app_data, store
+):
+    # review I1 probe 3: write_views refused after the log row, leaving ch1's view as it was
+    assert _post(client, store, action="decide", speaker="Pell", known_from=None).status_code == 200
+    view = (app_data / "ch1" / "names.json").read_bytes()
+    n = len(store.history(names.SCOPE))
+    write_table(
+        app_data, [{"scene": "e05_001", "order": 1, "text": "Elsewhere.", "speakerName": "Wren"}]
+    )
+    r = _post(
+        client, store, action="decide", speaker="Wren", known_from=None, box="the ferryman's mate"
+    )
+    assert r.status_code == 400 and "nothing saved" in r.text and "ch1" in r.text
+    assert len(store.history(names.SCOPE)) == n
+    assert (app_data / "ch1" / "names.json").read_bytes() == view
+
+
+def test_a_rewrite_that_cannot_read_the_table_withdraws_every_view_and_says_so(
+    client, app_data, store
+):
+    _post(client, store, action="decide", speaker="Pell", known_from=None)
+    assert (app_data / "ch1" / "names.json").exists()
+    with (app_data / "table" / "script-table.jsonl").open("a", encoding="utf-8") as f:
+        f.write("{not json\n")
+    r = _post(client, store, action="rewrite")
+    assert r.status_code == 500 and "every chapter view was withdrawn" in r.json()["detail"]
+    assert not (app_data / "ch1" / "names.json").exists()
 
 
 def test_rewrite_heals_a_stale_record_file(client, app_data, store):
@@ -406,6 +472,7 @@ def test_a_view_that_cannot_be_rewritten_is_withdrawn_not_left_stale(
     assert (
         "saved" in body["detail"]
         and "Rewrite" in body["detail"]
+        and "every chapter view was withdrawn" in body["detail"]
         and body["recorded"] == [names.current(store)[1].id]
     )
     assert not view.exists()  # no stale view that could name someone too early

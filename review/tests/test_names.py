@@ -412,6 +412,28 @@ def test_a_reveal_at_a_non_zero_line_shows_from_that_line_and_not_the_one_before
     assert "Wren" in pass2rules.shown_by(at, ORDER2, "ch2-s002", 6, strict=True)
 
 
+def test_a_failed_view_write_withdraws_every_view_including_the_ones_already_rewritten(
+    ch1, monkeypatch
+):
+    # review I1: a view written before the failure belongs to a change the caller will report as unfinished
+    chapters, captured = _two(ch1)
+    rec = names.migrate(TODAY["speakers"], chapters["ch1"], ROWS)
+    names.write_views(ch1, rec, chapters, {"ch1": ROWS, "ch2": ROWS2}, captured)
+    assert (ch1 / "ch1" / "names.json").exists() and (ch1 / "ch2" / "names.json").exists()
+    rec["speakers"][0]["known_from"] = None  # changes both views
+    real = listen.write_json_atomic
+
+    def boom(path, doc):
+        if path.parent.name == "ch2":
+            raise OSError("disk full")
+        return real(path, doc)
+
+    monkeypatch.setattr(listen, "write_json_atomic", boom)
+    with pytest.raises(OSError):
+        names.write_views(ch1, rec, chapters, {"ch1": ROWS, "ch2": ROWS2}, captured)
+    assert not (ch1 / "ch1" / "names.json").exists() and not (ch1 / "ch2" / "names.json").exists()
+
+
 def test_write_views_replaces_an_unreadable_view_file(ch1):
     chapters, captured = _two(ch1)
     rec = names.migrate(TODAY["speakers"], chapters["ch1"], ROWS)

@@ -34,13 +34,22 @@ NAMES_LOCK = (
 )  # one names change at a time: read the record, change it, log it, mirror it
 
 
-def _names_unfinished(row_id: int | None, record: dict | None, e: Exception) -> JSONResponse:
-    """The log has the change but a mirror write failed. write_views already withdrew the views it could not
-    rewrite, so none names a character too early; the page tells the maintainer to press Rewrite."""
+def _names_unfinished(
+    data: Path, row_id: int | None, record: dict | None, e: Exception
+) -> JSONResponse:
+    """The log has the change but a mirror write failed. names.publish / mirror withdrew every chapter view, so none
+    names a character too early (review I1); the page says so and tells the maintainer to press Rewrite."""
     said = f"saved (row {row_id}); " if row_id is not None else ""
+    left = [ch for ch in names.view_folders(data) if (data / ch / listen.NAMES).exists()]
+    gone = (
+        f"the views of {', '.join(left)} could not be withdrawn either"
+        if left
+        else "every chapter view was withdrawn"
+    )
     return JSONResponse(
         {
-            "detail": f"{said}the record file or chapter views were not rewritten ({type(e).__name__}): press Rewrite",
+            "detail": f"{said}the record file or chapter views were not rewritten ({type(e).__name__}); {gone}: "
+            "press Rewrite",
             "recorded": [row_id] if row_id is not None else [],
             "record_sha": canonical_sha(record) if record is not None else None,
         },
@@ -143,6 +152,18 @@ def create_app(
             for ch in order
         }
         return record, last, lines, rows, order, views, namecands.display_names(rows)
+
+    def names_views_for(record: dict) -> dict:
+        """Every captured chapter's view of `record`, built in memory before a names row is logged (review I1): no
+        table, an unreadable table, lines or borders, or a chapter the table has no rows for refuses the change (400,
+        nothing logged), so no logged change can leave a stale view."""
+        try:
+            chapters, by, captured, every = names.inputs(data, table, load_scenes(data))
+            if every is None:
+                raise HTTPException(400, pass2rules.NO_SCRIPT)
+            return names.build_views(record, chapters, by, captured)
+        except (SourceError, names.RecordError) as e:
+            raise HTTPException(400, f"nothing saved: {e}") from e
 
     def names_items(scenes, first):
         try:
@@ -387,13 +408,17 @@ def create_app(
                 raise HTTPException(400, "the migration is not undone here")
             # the check, the revert row and the mirror are one step (like save_names)
             with NAMES_LOCK:
-                if table is None:
-                    raise HTTPException(409, pass2rules.NO_SCRIPT)
                 cur = names.current(store)[1]
                 if c0.kind != "revert" and (cur is None or cur.id != c0.id):
                     # every row is a full snapshot: reverting an older one would change nothing now
                     # and the next Undo would then drop two decisions
                     raise HTTPException(409, "the names changed in another tab: reload")
+                # everything the Undo will write is built before its row is logged (review I1): a missing or
+                # unreadable table, lines or borders, or a chapter with no table rows, refuses it with nothing logged
+                after = names.after_revert(store, c0.id)
+                if c0.kind != "revert" and after is None:
+                    raise HTTPException(400, "nothing to go back to")
+                views = names_views_for(after) if c0.kind != "revert" else {}
                 try:
                     c = store.revert(correction_id)
                 except KeyError as e:
@@ -401,9 +426,9 @@ def create_app(
                 except ValueError as e:
                     raise HTTPException(400, str(e)) from e
                 try:
-                    names.mirror(data, store, table, load_scenes(data))
+                    names.publish(data, after, views)
                 except Exception as e:  # noqa: BLE001 - any write failure: the log has the row
-                    return _names_unfinished(c.id, names.current(store)[0], e)
+                    return _names_unfinished(data, c.id, names.current(store)[0], e)
             return JSONResponse({"recorded": [c.id]})
         try:
             c = store.revert(correction_id)
@@ -435,37 +460,45 @@ def create_app(
                     409, "no names record yet: run fleet-review names-migrate --chapter ch1"
                 )
             scenes = load_scenes(data)
-            chapters, by, captured, every = names.inputs(data, table, scenes)
-            if every is None:
+            if table is None:
                 raise HTTPException(400, pass2rules.NO_SCRIPT)
             if body.get("based_on") != canonical_sha(record):
                 raise HTTPException(409, "the names changed in another tab: reload")
-            ids = []
             if body.get("action") == "rewrite":
-                try:  # the record file and every view, from the log
+                try:  # the record file and every view, from the log; any failure withdraws every view
                     views = names.mirror(data, store, table, scenes)
-                except Exception as e:  # noqa: BLE001 - any write failure: tell the page
-                    return _names_unfinished(None, record, e)
+                except Exception as e:  # noqa: BLE001 - any failure: tell the page
+                    return _names_unfinished(data, None, record, e)
                 return {"recorded": [], "record_sha": canonical_sha(record),
                         "views": {ch: v.why for ch, v in (views or {}).items()}}  # fmt: skip
-            else:
-                lines = namecands.game_lines(every, chapters, captured)
-                rows = namecands.with_table_speakers(record, lines)
-                try:
-                    record, change = names.apply(
-                        record, rows, body, {(x.event, x.order) for x in lines}
-                    )
-                except LookupError as e:
-                    raise HTTPException(404, str(e)) from e
-                except ValueError as e:
-                    raise HTTPException(400, str(e)) from e
-                # the record file first, then the log row (names.save); a failed log write restores the file
-                ids = [names.save(data, store, record, change, producer="fleet-review").id]
+            try:
+                chapters, by, captured, every = names.inputs(data, table, scenes)
+            except SourceError as e:
+                raise HTTPException(400, f"nothing saved: {e}") from e
+            if every is None:
+                raise HTTPException(400, pass2rules.NO_SCRIPT)
+            lines = namecands.game_lines(every, chapters, captured)
+            rows = namecands.with_table_speakers(record, lines)
+            try:
+                record, change = names.apply(
+                    record, rows, body, {(x.event, x.order) for x in lines}
+                )
+            except LookupError as e:
+                raise HTTPException(404, str(e)) from e
+            except ValueError as e:
+                raise HTTPException(400, str(e)) from e
+            # every view is built before the log row (review I1): a refusal here logs nothing
+            try:
+                views = names.build_views(record, chapters, by, captured)
+            except (SourceError, names.RecordError) as e:
+                raise HTTPException(400, f"nothing saved: {e}") from e
+            # the record file first, then the log row (names.save); a failed log write restores the file
+            ids = [names.save(data, store, record, change, producer="fleet-review").id]
             # the views last: the log is the truth, and {"action": "rewrite"} completes a failed run
             try:
-                views = names.write_views(data, record, chapters, by, captured)
-            except Exception as e:  # noqa: BLE001 - any write failure: the log has the row
-                return _names_unfinished(ids[0], record, e)
+                views = names.put_views(data, views)
+            except Exception as e:  # noqa: BLE001 - any write failure: every view is withdrawn
+                return _names_unfinished(data, ids[0], record, e)
             return {"recorded": ids, "record_sha": canonical_sha(record),
                     "views": {ch: v.why for ch, v in views.items()}}  # fmt: skip
 
