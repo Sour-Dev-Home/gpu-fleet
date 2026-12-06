@@ -90,6 +90,7 @@ updated to point to it.
 | [0083](0083-one-page-frame-review-where-heard.md) | One page frame for the review app (header with status and one primary action, work area, a rail with To do); texts are marked reviewed in the listening room; `S`/`E` set borders | Accepted (narrow-screen order superseded by 0084) |
 | [0084](0084-narrow-screens-work-first.md) | On narrow screens the work comes first and the rail below | Accepted |
 | [0085](0085-guard-every-unrevealed-name-in-every-chapter.md) | Every chapter's names view guards every name not yet revealed by that chapter, not only those who talk or are named there | Accepted |
+| [0086](0086-exact-case-names-for-ordinary-words.md) | A name that is also an ordinary word ("More") can be marked on the names page so it matches only its exact spelling | Accepted |
 
 The decisions by theme, with the reasoning in short form, are in [docs/decisions.md](../decisions.md).
 

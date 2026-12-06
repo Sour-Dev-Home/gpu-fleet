@@ -32,6 +32,16 @@ def test_a_generated_view_loads_in_the_bundle():
     assert bundle._names(raw) == EARLY
 
 
+def test_a_view_with_an_exact_case_speaker_loads_and_only_true_is_accepted():
+    # ADR 0086: the names page writes exact_case only when true; the worker still matches every name in any case
+    marked = [{**EARLY[0], "exact_case": True}]
+    assert bundle._names(json.dumps({"chapter": "ch2", "speakers": marked}).encode()) == marked
+    for bad in (False, "yes"):
+        raw = json.dumps({"chapter": "ch2", "speakers": [{**EARLY[0], "exact_case": bad}]}).encode()
+        with pytest.raises(bundle.ChapterError):
+            bundle._names(raw)
+
+
 # The golden file review/tests/test_pass2rules.py reads too (the packages cannot import each other; final review M2).
 GOLDEN = (
     Path(__file__).parents[2] / "review" / "tests" / "golden" / "pass2v2" / "names-view-guard.json"

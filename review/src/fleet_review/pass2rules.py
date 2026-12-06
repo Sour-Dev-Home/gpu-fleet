@@ -10,7 +10,7 @@ and keys. A T tuned in the room goes to <data>/review/pass2-config.json as snap_
 import json
 import math
 import re
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable
 from dataclasses import dataclass, field
 from importlib import resources
 from itertools import pairwise
@@ -269,8 +269,26 @@ def _runs(script: list[str], n: int) -> set[tuple[str, ...]]:
     return {tuple(stream[i : i + n]) for i in range(len(stream) - n + 1)}
 
 
-def _names_in(text: str, names: list[str]) -> list[str]:
-    return [n for n in names if re.search(rf"(?<!\w){re.escape(n)}(?!\w)", text, re.IGNORECASE)]
+def _names_in(text: str, names: list[str], exact: Collection[str] = ()) -> list[str]:
+    """The names said in text, whole word. A name in `exact` (ADR 0086: also an ordinary word, "More") counts only in
+    its exact spelling; every other name in any case."""
+    return [
+        n
+        for n in names
+        if re.search(rf"(?<!\w){re.escape(n)}(?!\w)", text, 0 if n in exact else re.IGNORECASE)
+    ]
+
+
+def exact_case_forms(names: list[dict] | None) -> list[str]:
+    """ADR 0086: the speaker and every form of each names row (record or chapter view) marked exact_case, sorted."""
+    return sorted(
+        {
+            f
+            for sp in names or []
+            if sp.get("exact_case") is True
+            for f in [sp["speaker"], *sp["forms"]]
+        }
+    )
 
 
 def _entry_ok(e) -> bool:
@@ -340,6 +358,7 @@ def validate(
     cfg: dict,
     *,
     allow_empty: bool = False,
+    exact: Collection[str] = (),
 ) -> list[dict]:
     """Everything wrong with texts in pass 2's answer shape ({summary: {brief, full}, lines: [{key, brief, full}]});
     [] when they may be written. groups: the line keys asked for; shown: the names shown per key and under "summary";
@@ -382,7 +401,7 @@ def validate(
             said = f"{where} is {len(text)} characters; the cap is {cap}"
             out.append(_problem(path, "cap", said))
         allowed = {x.casefold() for x in shown.get(key, [])}
-        hidden = [x for x in _names_in(text, guarded) if x.casefold() not in allowed]
+        hidden = [x for x in _names_in(text, guarded, exact) if x.casefold() not in allowed]
         if hidden:
             said = f"{where} names {', '.join(hidden)}, whom the game has not shown yet"
             out.append(_problem(path, "name", said))
@@ -427,6 +446,9 @@ class Checks:
     marks: list[str] = field(
         default_factory=list
     )  # placeholder marks the boxes themselves show ("???")
+    exact: list[str] = field(
+        default_factory=list
+    )  # names matched only in their exact spelling (ADR 0086, exact_case_forms); sorted
 
 
 class SkeletonError(Exception):
@@ -591,7 +613,11 @@ def validate_answer(answer, kind: str, skeleton: list[dict], checks: Checks, cfg
                     )
                 )
             allowed_names = {x.casefold() for x in checks.shown.get(eid, [])}
-            if [x for x in _names_in(text, checks.guarded) if x.casefold() not in allowed_names]:
+            if [
+                x
+                for x in _names_in(text, checks.guarded, checks.exact)
+                if x.casefold() not in allowed_names
+            ]:
                 out.append(
                     _problem(path, "name", f"{eid} {k} names someone the game has not shown yet")
                 )
@@ -747,7 +773,7 @@ def build_skeleton(kind: str, start: float, end: float, lines: list[dict], unpla
 
 
 def bible_problems(entities: list[dict], guarded: list[str], script: list[str], literals: list[str],
-                   cfg: dict) -> list[dict]:  # fmt: skip
+                   cfg: dict, exact: Collection[str] = ()) -> list[dict]:  # fmt: skip
     """Spec section 3's text rules: label and full non-empty and within caps, no guarded name (names attach only
     through speaker), no script run of script_run_words words, no scaffolding, labels unique (case-folded)."""
     out, labels = [], set()
@@ -765,7 +791,7 @@ def bible_problems(entities: list[dict], guarded: list[str], script: list[str], 
                         path, "cap", f"{e['id']} {k} is {len(text)} characters; the cap is {cap}"
                     )
                 )
-            if _names_in(text, guarded):
+            if _names_in(text, guarded, exact):
                 out.append(_problem(path, "name", f"{e['id']} {k} holds a name"))
             w = words(text)
             if any(tuple(w[j : j + n]) in runs for j in range(len(w) - n + 1)):

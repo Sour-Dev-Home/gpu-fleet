@@ -1204,3 +1204,28 @@ state's navigation, not only the busy one.
 Also from that session: the queue and the page seemed to disagree about "out of date". An in-memory `TestClient` run
 against the real folder (printing only yes or no) showed both said yes; the warning box was there but missed, and the
 rewrite and the check build the same 31-speaker view, so the warning cannot flap.
+
+## A character called "More": one case-blind matcher, two kinds of failure (2026-12-06, ADR 0086)
+
+The real ch1 record has a character named **More**. Every name check shares one matcher (`pass2rules._names_in`):
+whole word, case-blind, which is right for "Wren" (it catches a lowercased "wren said"). For More it turned every
+ordinary "more" into the name, and the four callers failed in two different ways:
+
+- **Noise, on the safe side:** pass 2's guard and the bible checks refused any text with the word "more" as naming
+  More before the reveal, and the chapter views counted More as "said" wherever the word appeared.
+- **A spoiler risk:** the names page's moment finder proposes, and pre-picks, the first line where someone says the
+  name. For More that was the first line holding the word "more". Accepting the default would date the reveal too
+  early, and every guard after it would then let pass 2 name More before the game does.
+
+Fix: a per-name checkbox ("Also an ordinary word: count only this exact spelling") stored as `exact_case: true` (only
+when true, so every existing record and view stays byte-identical). A marked name matches only its exact spelling;
+every other name stays case-blind. Sentence-start "More" still counts (fail closed); all-caps "MORE" slipping is the
+accepted gap. Pass 2 honours it too, and its cache key carries `exact` only when it is not empty, so every scene with
+no marked name keeps its key byte for byte (a test pins the old formula) and only chapters with one re-run once. Rejected: case-sensitive for every name (a lowercase leak would slip for everyone) and auto-detection
+from the script (invisible, and changes with the data).
+
+**Lesson:** a shared helper's one rule is right or wrong per caller. The same false match was harmless noise in a
+guard and a correctness bug in a finder that pre-picks a default. When a matcher has several callers, ask what a
+false positive costs in each one. Also: the worker's view reader checked the speaker keys exactly, so writing the new
+field without teaching it would have made pass 2 refuse every chapter with a marked name. Reading every consumer of
+the file before changing its shape found it; a worker test now pins that the field loads (and only as `true`).

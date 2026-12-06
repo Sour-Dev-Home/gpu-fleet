@@ -57,13 +57,13 @@ def _own(row) -> list[str]:
     return [row["speaker"], *row["forms"]]
 
 
-def _cand(kind, lines, i, index, own) -> dict:
+def _cand(kind, lines, i, index, own, exact=()) -> dict:
     ln = lines[i]
     ctx = [x for x in lines[max(0, i - 2) : i] if x.event == ln.event]
     return {"kind": kind, "index": index, "event": ln.event, "order": ln.order, "chapter": ln.chapter,
             "scene": ln.scene, "t": ln.t, "end": ln.end, "speaker": ln.speaker, "text": ln.text,
             "context": [{"speaker": x.speaker, "text": x.text} for x in ctx], "approximate": ln.approximate,
-            "hits": pass2rules._names_in(ln.text, own)}  # fmt: skip
+            "hits": pass2rules._names_in(ln.text, own, exact)}  # fmt: skip
 
 
 _WORD = re.compile(r"\w+")
@@ -101,8 +101,10 @@ class SaidIndex:
             if x.speaker is not None:
                 self.first.setdefault(x.speaker, i)
 
-    def said(self, own: list[str]) -> list[int]:
-        key = tuple(own)
+    def said(self, own: list[str], exact: list[str] | tuple[str, ...] = ()) -> list[int]:
+        """The lines that say one of own; a name in exact (ADR 0086) only in its exact spelling. The casefolded
+        word index still finds its lines (a superset); the matcher drops the ones with another spelling."""
+        key = (tuple(own), tuple(sorted(exact)))
         if key not in self._said:
             look: set[int] | None = set(self.always)
             for f in own:
@@ -113,21 +115,23 @@ class SaidIndex:
                     break
                 look |= set(min((self.by_word.get(w, []) for w in words), key=len))
             where = range(len(self.lines)) if look is None else sorted(look)
-            self._said[key] = [i for i in where if pass2rules._names_in(self.lines[i].text, own)]
+            self._said[key] = [
+                i for i in where if pass2rules._names_in(self.lines[i].text, own, exact)
+            ]
         return self._said[key]
 
 
 def candidates(row: dict, lines: list[Line], per: int = 5, index: SaidIndex | None = None) -> dict:
-    own = _own(row)
+    own, exact = _own(row), pass2rules.exact_case_forms([row])
     if index is not None:
-        said, first = index.said(own), index.first.get(row["speaker"])
+        said, first = index.said(own, exact), index.first.get(row["speaker"])
     else:
-        said = [i for i, x in enumerate(lines) if pass2rules._names_in(x.text, own)]
+        said = [i for i, x in enumerate(lines) if pass2rules._names_in(x.text, own, exact)]
         first = next((i for i, x in enumerate(lines) if x.speaker == row["speaker"]), None)
     return {
-        "said": [_cand("said", lines, i, n, own) for n, i in enumerate(said[:per])],
+        "said": [_cand("said", lines, i, n, own, exact) for n, i in enumerate(said[:per])],
         "said_more": max(0, len(said) - per),
-        "first": [] if first is None else [_cand("first", lines, first, 0, own)],
+        "first": [] if first is None else [_cand("first", lines, first, 0, own, exact)],
     }
 
 
@@ -288,7 +292,11 @@ def page_rows(record: dict, lines: list[Line], picks: dict[str, dict],
     for r in every:
         c = candidates(r, lines, index=index)
         own = _own(r)
-        said_in = {lines[i].chapter for i in index.said(own) if lines[i].chapter}
+        said_in = {
+            lines[i].chapter
+            for i in index.said(own, pass2rules.exact_case_forms([r]))
+            if lines[i].chapter
+        }
         token = bible.token_fallback(r) is not None
         check = check_reason(r, picks.get(r["speaker"]), c)
         unset = r["kind"] == "name" and r["known_from"] == names.UNSET
@@ -322,7 +330,7 @@ def page_rows(record: dict, lines: list[Line], picks: dict[str, dict],
             "reveal": _reveal(r, at), "affects": sorted(affects, key=chapter_order),
             "name": shown[r["speaker"]], "moments": _moments(c, pos, shown),
             "reveal_chapter": _reveal_chapter(r, at), "unset": unset,
-            "said_in": sorted(said_in, key=chapter_order),
+            "said_in": sorted(said_in, key=chapter_order), "exact_case": r.get("exact_case") is True,
         })  # fmt: skip
     far = (1, FAR)
     out.sort(key=lambda x: (x["not_in_table"], GROUPS.index(x["group"]), x["first_key"] or far))

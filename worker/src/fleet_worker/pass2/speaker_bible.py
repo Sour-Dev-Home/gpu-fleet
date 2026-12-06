@@ -20,7 +20,7 @@ from .cast import cast, speaker_ids
 from .config import BIBLE_VERSION, GEOMETRY_BIBLE_VERSION, TEXT_BIBLE_VERSION
 from .evt import Evt
 from .frames import Frames, FramesError, crop_rect, frame_time
-from .rules import TOKEN_FALLBACKS, guarded_names, key_of, names_in
+from .rules import TOKEN_FALLBACKS, exact_case_forms, guarded_names, key_of, names_in
 
 
 def _p(path: str, code: str, message: str) -> dict:
@@ -421,7 +421,7 @@ def _shape6() -> dict:
     return s
 
 
-def _fixed_label(made, sp, entities, guarded, script, literals, cfg) -> dict:
+def _fixed_label(made, sp, entities, guarded, script, literals, cfg, exact=()) -> dict:
     """The label code fixes: a token speaker's stand-in (it stands even if no other label check would pass), else the
     speaker's role box when it passes the text rules."""
     token, role = _token_label(sp), _role_label(sp)
@@ -429,7 +429,7 @@ def _fixed_label(made, sp, entities, guarded, script, literals, cfg) -> dict:
         return {**made, "label": token}
     if role is not None:
         trial = {**made, "label": role}
-        if not bible_problems(entities + [trial], guarded, script, literals, cfg):
+        if not bible_problems(entities + [trial], guarded, script, literals, cfg, exact):
             return trial
     return made
 
@@ -446,6 +446,7 @@ def _text_rules(ch: Chapter, n_entities: int):
     # protagonist", the label code gives that speaker. A real default name for the hero is not, and stays guarded.
     # (fleet-review's bible._guarded applies the same rule.)
     stand_ins = [fb for sp in names.values() if (fb := _token_label(sp))]
+    exact = exact_case_forms(ch.names)  # ADR 0086: names that are also ordinary words
     guarded = [
         g
         for g in guarded_names(
@@ -453,7 +454,7 @@ def _text_rules(ch: Chapter, n_entities: int):
             ch.names,
             ch.roles,
         )
-        if not any(names_in(fb, [g]) for fb in stand_ins)
+        if not any(names_in(fb, [g], exact) for fb in stand_ins)
     ]
     sids = {sp["speaker"]: f"spk-{i:02d}" for i, sp in enumerate(ch.names, 1)}
     literals = (
@@ -462,7 +463,7 @@ def _text_rules(ch: Chapter, n_entities: int):
         + list(sids.values())
         + [f"char-{n:02d}" for n in range(1, n_entities + 1)]
     )
-    return texts, script, names, guarded, sids, literals
+    return texts, script, names, guarded, sids, literals, exact
 
 
 def run(
@@ -499,7 +500,7 @@ def run(
         if isinstance(got, Skip):
             raise BibleError([_p("$", "input", f"{got.scene}: {got.reason}")])
         shots_by_scene[s["scene"]] = got
-    texts, script, names, guarded, sids, literals = _text_rules(ch, len(entries))
+    texts, script, names, guarded, sids, literals, exact = _text_rules(ch, len(entries))
     staging = stage_facts(ch, evts, shots_by_scene, sids) if evts else None
     pos = {s["scene"]: i for i, s in enumerate(ch.scenes)}
     entities: list[dict] = []
@@ -639,8 +640,8 @@ def run(
                 made = _entity(
                     eid, entry, answer, where, pos, list(where.values()) if geo else None
                 )
-                made = _fixed_label(made, sp, entities, guarded, script, literals, cfg)
-                problems = bible_problems(entities + [made], guarded, script, literals, cfg)
+                made = _fixed_label(made, sp, entities, guarded, script, literals, cfg, exact)
+                problems = bible_problems(entities + [made], guarded, script, literals, cfg, exact)
                 picked = geo_picked or [
                     looks[pk["ref"]] for pk in answer["picks"] if pk["ref"] in looks
                 ]
@@ -763,7 +764,7 @@ def describe_placed(
         if isinstance(got, Skip):
             raise BibleError([_p("$", "input", f"{got.scene}: {got.reason}")])
         shots_by_scene[s["scene"]] = got
-    _, script, names, guarded, sids, literals = _text_rules(ch, len(draft["entities"]))
+    _, script, names, guarded, sids, literals, exact = _text_rules(ch, len(draft["entities"]))
     done = [e for e in draft["entities"] if not e.get("needs_place") and e["label"] and e["full"]]
     by_id = {e["id"]: e for e in draft["entities"]}
     out: dict[str, dict] = {}
@@ -837,8 +838,8 @@ def describe_placed(
             if not problems:
                 made = {"id": eid, "kind": "character", "label": raw["label"].strip(),
                         "full": raw["full"].strip(), "speaker": ent["speaker"]}  # fmt: skip
-                made = _fixed_label(made, sp, done, guarded, script, literals, cfg)
-                problems = bible_problems(done + [made], guarded, script, literals, cfg)
+                made = _fixed_label(made, sp, done, guarded, script, literals, cfg, exact)
+                problems = bible_problems(done + [made], guarded, script, literals, cfg, exact)
                 problems += copied(made, done, picked, located=True)
             record["attempts"].append(sorted({p["code"] for p in problems}))
             if not problems:

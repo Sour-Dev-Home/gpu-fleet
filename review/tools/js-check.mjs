@@ -968,6 +968,16 @@ test("names: Save turns accent only when box or forms changed", () => {
   assert.deepEqual(plain(NP.editState({ box: "a", forms: ["x"] }, { box: "b", forms: ["x"] })), { changed: true, label: "Save" });
   assert.deepEqual(plain(NP.editState({ box: "a", forms: ["x"] }, { box: " a ", forms: ["x"] })), { changed: false, label: "Saved" }); // the server trims
 });
+test("names: the exact-case box makes the row dirty and is sent with the box and forms (ADR 0086)", () => {
+  const was = { box: "a", forms: ["x"], exactCase: false };
+  assert.deepEqual(plain(NP.editState(was, { ...was, exactCase: true })), { changed: true, label: "Save" });
+  assert.deepEqual(plain(NP.editState(was, { ...was })), { changed: false, label: "Saved" });
+  assert.deepEqual(plain(NP.body("edit", "More", { basedOn: "h", box: "b", formsText: "", exactCase: true })),
+    { action: "edit", speaker: "More", based_on: "h", box: "b", forms: [], exact_case: true });
+  assert.deepEqual(plain(NP.body("never", "More", { basedOn: "h", box: "b", formsText: "", exactCase: false })),
+    { action: "decide", speaker: "More", based_on: "h", known_from: null, box: "b", forms: [], exact_case: false });
+  assert.equal("exact_case" in NP.body("kind", "More", { basedOn: "h", kind: "role", exactCase: true }), false);
+});
 test("names: next undecided prefers captured chapters, then wraps", () => {
   assert.equal(NP.nextUndecided(ROWS, null), "sp-a");
   assert.equal(NP.nextUndecided(ROWS, "sp-a"), "sp-b");

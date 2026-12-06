@@ -1,6 +1,7 @@
 """The names page's endpoint (ADR 0070). Invented names and lines."""
 
 import json
+import re
 
 import pytest
 from conftest import BASE, PORT, TOKEN
@@ -784,6 +785,47 @@ def test_the_protagonist_row_has_fixed_forms_and_shows_the_stand_in(client, stor
     assert ">protagonist<" in joker and "<span class=nm>the protagonist" in joker
 
 
+def _exact_box(article):
+    return re.search(r"<input[^>]*class=exact-case[^>]*>", article).group(0)
+
+
+def test_the_exact_case_box_is_shown_and_its_save_is_stored_and_written_to_the_view(
+    client, app_data, store
+):
+    # ADR 0086: a name that is also an ordinary word counts only in its exact spelling
+    _post(client, store, action="decide", speaker="Pell", known_from=None)
+    _post(client, store, action="decide", speaker="Wren", known_from=None)
+    wren = _article(client.get("/names").text, "Wren")
+    assert "Also an ordinary word: count only this exact spelling" in wren
+    assert "checked" not in _exact_box(wren)
+    r = _post(
+        client, store, action="edit", speaker="Wren", box="the stranger", forms=[], exact_case=True
+    )
+    assert r.status_code == 200, r.text
+    row = next(x for x in names.current(store)[0]["speakers"] if x["speaker"] == "Wren")
+    assert row["exact_case"] is True
+    assert "checked" in _exact_box(_article(client.get("/names").text, "Wren"))
+    view = json.loads((app_data / "ch1" / "names.json").read_text("utf-8"))
+    assert next(sp for sp in view["speakers"] if sp["speaker"] == "Wren")["exact_case"] is True
+    _post(
+        client, store, action="edit", speaker="Wren", box="the stranger", forms=[], exact_case=False
+    )
+    row = next(x for x in names.current(store)[0]["speakers"] if x["speaker"] == "Wren")
+    assert "exact_case" not in row
+    assert (
+        _post(
+            client, store, action="edit", speaker="Wren", box="x", forms=[], exact_case=1
+        ).status_code
+        == 400
+    )
+
+
+def test_the_protagonists_exact_case_box_is_disabled(client, store):
+    _add_joker(store)
+    joker = _article(client.get("/names").text, "Joker")
+    assert "disabled" in _exact_box(joker)
+
+
 def test_a_decided_row_offers_save_and_move_the_moment(client, store):
     _post(client, store, action="decide", speaker="Tamsin", known_from=None)
     tam = _article(client.get("/names").text, "Tamsin")
@@ -938,9 +980,9 @@ def test_the_page_renders_a_game_sized_table_within_its_bound(data, store, monke
     calls = [0]
     real = pass2rules._names_in
 
-    def counted(text, own):
+    def counted(text, own, exact=()):
         calls[0] += 1
-        return real(text, own)
+        return real(text, own, exact)
 
     monkeypatch.setattr(pass2rules, "_names_in", counted)
     t0 = time.perf_counter()

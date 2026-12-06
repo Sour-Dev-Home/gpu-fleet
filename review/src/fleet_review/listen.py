@@ -273,7 +273,8 @@ def read_names_and_roles(folder: Path) -> tuple[list[dict] | None, list[str]]:
         at = sp.get("shown_from") if isinstance(sp, dict) else None
         ok = (
             isinstance(sp, dict)
-            and set(sp) == SPEAKER_KEYS
+            # exact_case (ADR 0086) is written only when true
+            and (set(sp) == SPEAKER_KEYS or (set(sp) == SPEAKER_KEYS | {"exact_case"} and sp["exact_case"] is True))
             and isinstance(sp["speaker"], str)
             and sp["speaker"].strip() != ""  # an empty guarded name would match every text
             and isinstance(sp["box"], str)
@@ -534,6 +535,7 @@ def check(ctx: Context, doc: dict, texts: dict, cfg: dict, allow_empty: bool) ->
         [r["text"] for r in scene_rows if isinstance(r.get("text"), str)] if rows is not None else None,
         cfg,
         allow_empty=allow_empty,
+        exact=pass2rules.exact_case_forms(ctx.names),
     )  # fmt: skip
     return [p["message"] for p in found]
 
@@ -588,7 +590,7 @@ def checks_v2(ctx: Context, doc: dict, cfg: dict) -> pass2rules.Checks:
     speakers = [r["speakerName"] for r in ctx.rows or [] if isinstance(r.get("speakerName"), str)]
     return pass2rules.Checks(pass2rules.guarded_names(speakers, ctx.names, ctx.roles), shown, script,
                              [e["id"] for e in doc["entries"] if not e["id"].isalpha()] + keys + [s.event, s.scene],
-                             marks)  # fmt: skip
+                             marks, pass2rules.exact_case_forms(ctx.names))  # fmt: skip
 
 
 def check_v2(ctx: Context, doc: dict, entries, cfg: dict, allow_empty: bool) -> list[str]:

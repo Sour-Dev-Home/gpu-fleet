@@ -790,6 +790,34 @@ def test_the_v1_check_leaves_a_role_out_of_the_guard(room, store):
     assert listen.check(_roles_ctx(room, store, ["Tam"]), doc, texts, cfg, allow_empty=True) == []
 
 
+def test_the_room_checks_honour_an_exact_case_name(room, store):
+    # ADR 0086: Tam marked exact-case; the word "tam" in lowercase is not the name
+    cfg = listen.load_config(room)
+    marked = {
+        **NAMES,
+        "speakers": [{**NAMES["speakers"][0], "exact_case": True}, NAMES["speakers"][1]],
+    }
+    (room / "ch1" / "names.json").write_text(json.dumps(marked), encoding="utf-8")
+    from fleet_review.chapter import chapter_dirs
+    from fleet_review.sources import load_scenes
+    from fleet_review.state import scene_views
+
+    scenes = load_scenes(room)
+    view = scene_views(scenes, store)["ch1-s002"]
+    ctx = listen.context(room, scenes, view, chapter_dirs(room, scenes)["ch1"], room / "table")
+    assert listen.checks_v2(ctx, {"entries": []}, cfg).exact == ["Tam"]
+    doc = {"lines": [{"event": "e01_007_001", "order": 1}]}
+
+    def texts(brief):
+        return {"summary": {"brief": "Night.", "full": "Night falls."},
+                "lines": [{"event": "e01_007_001", "order": 1, "brief": brief, "full": "The lamp is lit."}]}  # fmt: skip
+
+    assert listen.check(ctx, doc, texts("A tam hat on a peg."), cfg, allow_empty=True) == []
+    assert any(
+        "Tam" in e for e in listen.check(ctx, doc, texts("Tam lights it."), cfg, allow_empty=True)
+    )
+
+
 def test_names_json_refuses_bad_roles(room, store):
     from fleet_review.sources import SourceError
 
