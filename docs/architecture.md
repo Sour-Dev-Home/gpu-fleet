@@ -17,6 +17,7 @@ flowchart LR
   subgraph PCZ["Zone A: maintainer's PC (full trust)"]
     ENQ["fleet-enqueue and fleet-progress<br/>admin and viewer tokens"]
     PCW["worker 'pc'<br/>clearance: footage, derived, open"]
+    LW["worker on the maintainer's laptop<br/>clearance: footage, derived, open"]
     REV["review app<br/>127.0.0.1 only, data off-repo"]
     TOOLS["Terraform and Ansible<br/>maintainer's own logins"]
   end
@@ -27,7 +28,7 @@ flowchart LR
   end
 
   subgraph NB["Zone C: maintainer's own Colab session"]
-    CW["worker 'colab2'<br/>clearance: footage, derived, open (per ADR 0039, unverified)<br/>clips in /tmp only"]
+    CW["worker 'colab2'<br/>clearance: footage, derived, open (verified by the maintainer, 2026-12-05)<br/>clips in /tmp only"]
   end
 
   subgraph GCP["Zone D: Google Cloud (maintainer's project)"]
@@ -55,6 +56,7 @@ flowchart LR
   ENQ -- "E2 upload inputs<br/>own AWS login" --> S3
   PCW -- "E3 lease, heartbeat, complete<br/>named token, HTTPS out" --> BRK
   CW -- "E3" --> BRK
+  LW -- "E3" --> BRK
   HW -- "E3" --> BRK
   JOB -- "E3" --> BRK
   GKE -- "E3" --> BRK
@@ -64,6 +66,7 @@ flowchart LR
   STS -. "1 h session" .-> BRK
   PCW -- "E6 presigned GET and PUT<br/>10 and 5 minutes" --> S3
   CW -- "E6" --> S3
+  LW -- "E6" --> S3
   HW -- "E6 open only" --> S3
   JOB -- "E6 open only" --> S3
   GKE -- "E6 open only" --> S3
@@ -110,14 +113,15 @@ drawn; the review app has no network edge at all.
 | Backend (token) | Zone | Clearance | Source |
 |---|---|---|---|
 | `pc` | A | footage, derived, open | [0029](adr/0029-named-worker-tokens.md) "Clearance of the maintainer's own tokens" |
-| `colab2` | C | footage, derived, open | Per [0039](adr/0039-pass-1-footage-jobs.md) (Q157), line 78-79; [decisions.md](decisions.md) line 116. [NEEDS VERIFICATION]: not pinned in infra or ansible; check the deployed registry |
+| laptop worker | A | footage, derived, open | Footage: joined as a third footage worker ([learning-log](learning-log.md), registry version 13); derived: [0067](adr/0067-pass2-v2-typed-entries-dialogue-importance-bible.md) ("a maintainer backend, so `derived` data may go there") |
+| `colab2` | C | footage, derived, open | Per [0039](adr/0039-pass-1-footage-jobs.md) (Q157), line 78-79; [decisions.md](decisions.md) line 116. Verified against the deployed registry by the maintainer, 2026-12-05 |
 | `homelab` | B | open | [0036](adr/0036-homelab-workers-on-proxmox.md) line 78 |
 | `gpujob` (Cloud Run job) | D | open | [0033](adr/0033-cloud-run-job-backend.md) (Q107) |
 | GKE worker token | D | open | [0035](adr/0035-gke-autopilot-per-session.md) line 66 |
 | contributor invites | F | open, one lease at a time | [0044](adr/0044-contributor-mode.md) |
 | `scaler`, `viewer` | n/a | no job data: counts and names only | [0034](adr/0034-kubernetes-workers-scaled-by-keda.md), [0038](adr/0038-batches-and-progress-view.md) |
 
-`derived` goes only to `pc` and `colab2` today. The broker's own AWS role can read and write `open` and `footage`
+`derived` goes only to `pc`, the laptop and `colab2` today. The broker's own AWS role can read and write `open` and `footage`
 prefixes and has no access to the `derived` prefix ([0043](adr/0043-broker-role-signs-footage.md)).
 [NEEDS VERIFICATION: how a `derived` job's input and result would reach `colab2` through a broker that cannot sign
 `derived` links; no ADR or test I read describes that path. Pass 2 is not built yet.]
@@ -210,6 +214,7 @@ boundary crossings that carry authentication (in the Mermaid, E4, E7, E8 and the
 |---|---|---|---|
 | A | `fleet-enqueue` | admin token / registers jobs | built |
 | A | `worker pc` | footage, derived, open | built |
+| A | `worker laptop` | footage, derived, open | built |
 | A | `fleet-review` | 127.0.0.1 only | built |
 | A | `terraform, ansible` | own logins | built |
 | B | `worker homelab` | open only | built |
