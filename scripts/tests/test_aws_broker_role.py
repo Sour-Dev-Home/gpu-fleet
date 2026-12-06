@@ -99,10 +99,10 @@ def test_the_role_is_named_fleet_broker_and_lasts_an_hour():
     assert "data.aws_iam_policy_document.broker_trust.json" in role
 
 
-def test_the_permissions_are_exactly_get_on_inputs_and_results_and_put_on_results():
+def test_the_permissions_are_exactly_get_and_put_on_inputs_and_results():
     p = permissions()
     stmts = statements(p)
-    assert len(stmts) == 3
+    assert len(stmts) == 4
     pairs = set()
     for s in stmts:
         if "s3:ListBucket" in s:
@@ -124,8 +124,27 @@ def test_the_permissions_are_exactly_get_on_inputs_and_results_and_put_on_result
                 f"{arn}/results/footage/*",
             ),
         ),
-        (("s3:PutObject",), (f"{arn}/results/open/*", f"{arn}/results/footage/*")),
+        (
+            ("s3:PutObject",),
+            (
+                f"{arn}/results/open/*",
+                f"{arn}/results/footage/*",
+                f"{arn}/inputs/open/*",
+                f"{arn}/inputs/footage/*",
+            ),
+        ),
+        # decision A: only stale footage INPUTS may be deleted, never open inputs or any result
+        (("s3:DeleteObject",), (f"{arn}/inputs/footage/*",)),
     }
+
+
+def test_no_statement_is_inverted_or_has_principals():
+    # The write Denys live in the bucket policy (test_aws_bucket_policy.py), never in this role's policy.
+    for s in statements(permissions()):
+        assert "not_actions" not in s and "not_resources" not in s and "principals" not in s
+        assert not re.search(r'effect\s*=\s*"Deny"', s)
+    for s in statements(permissions()):
+        assert "not_actions" not in s and "not_resources" not in s and "principals" not in s
 
 
 def test_the_role_signs_open_and_footage_but_never_derived():
@@ -136,9 +155,10 @@ def test_the_role_signs_open_and_footage_but_never_derived():
     allowed = {"inputs/open/*", "results/open/*", "inputs/footage/*", "results/footage/*"}
     found = set(re.findall(r'"\$\{module\.results\.arn\}/([^"]*)"', p))
     assert found == allowed, found
-    # footage is readable as an input but never writable there: inputs are uploaded by the maintainer
+    # ADR 0069: the admin's uploads go through broker-signed PUT URLs, so the role writes inputs/ too, for the
+    # same two classes only.
     put = next(s for s in statements(p) if "s3:PutObject" in s)
-    assert "inputs/" not in put
+    assert set(re.findall(r'"\$\{module\.results\.arn\}/([^"]*)"', put)) == allowed
 
 
 def test_list_bucket_is_on_the_bucket_itself_with_no_condition():
@@ -152,11 +172,14 @@ def test_list_bucket_is_on_the_bucket_itself_with_no_condition():
     assert "s3:prefix" not in stmt
 
 
-def test_there_is_no_delete_or_wildcard_action():
+def test_delete_is_only_for_footage_inputs_and_there_is_no_wildcard_action():
     p = permissions()
-    for forbidden in ("DeleteObject", "s3:*", '"*"', "PutObjectAcl", "iam:"):
+    for forbidden in ("s3:*", '"*"', "PutObjectAcl", "iam:", "DeleteObjectVersion"):
         assert forbidden not in p
     assert p.count("ListBucket") == 1
+    assert p.count("DeleteObject") == 1
+    (stmt,) = [s for s in statements(p) if "s3:DeleteObject" in s]
+    assert re.findall(r'"\$\{module\.results\.arn\}/([^"]*)"', stmt) == ["inputs/footage/*"]
 
 
 def test_the_policy_is_attached_to_the_role():

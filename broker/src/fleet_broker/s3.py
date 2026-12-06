@@ -15,6 +15,7 @@ caller names (app.py).
 import base64
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
@@ -76,6 +77,9 @@ class UploadTarget:
 class ObjectInfo:
     size: int
     checksum_sha256: str | None  # base64, as S3 reports it; None if uploaded without one
+    last_modified: datetime | None = (
+        None  # when it was written (the footage expiry clock starts here)
+    )
 
 
 def client_config() -> Config:
@@ -156,7 +160,22 @@ class ResultBucket:
             raise BucketUnavailable(str(e.response.get("Error", {}).get("Code") or status)) from e
         except BotoCoreError as e:  # no connection, timeout, no credentials
             raise BucketUnavailable(type(e).__name__) from e
-        return ObjectInfo(size=int(r["ContentLength"]), checksum_sha256=r.get("ChecksumSHA256"))
+        return ObjectInfo(
+            size=int(r["ContentLength"]),
+            checksum_sha256=r.get("ChecksumSHA256"),
+            last_modified=r.get("LastModified"),
+        )
+
+    def delete(self, key: str) -> None:
+        """Delete one object (S3 answers 204 for a missing key too). Only the error code is kept."""
+        try:
+            self.client.delete_object(Bucket=self.bucket, Key=key)
+        except ClientError as e:
+            code = e.response.get("Error", {}).get("Code")
+            status = e.response.get("ResponseMetadata", {}).get("HTTPStatusCode")
+            raise BucketUnavailable(str(code or status)) from e
+        except BotoCoreError as e:
+            raise BucketUnavailable(type(e).__name__) from e
 
 
 def _signed_headers(url: str) -> set[str]:

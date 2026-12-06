@@ -44,6 +44,7 @@ Standard library only, so the broker image needs no HTTP client for it.
 """
 
 import argparse
+import base64
 import hashlib
 import ipaddress
 import json
@@ -60,6 +61,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import addressing
+from .limits import MAX_FOOTAGE_BYTES
 from .manifest import (
     JOB_RECORD,
     ManifestRow,
@@ -78,7 +80,6 @@ ECHO_MODEL = "echo"
 DATA_CLASSES = ("footage", "derived", "open")
 BATCH = re.compile(r"[a-z0-9][a-z0-9-]{0,62}")  # the broker's rule for a batch label (ADR 0038)
 SCENE = BATCH  # and for a scene id (ADR 0039)
-MAX_FOOTAGE_BYTES = 200 * 1024 * 1024  # --files refuses a larger footage file (ADR 0039)
 
 
 def default_model(prompt_version: str) -> str:
@@ -152,12 +153,27 @@ def _upload_one(
             if _s3_error(e)[1] not in _MISSING:
                 raise UploadFailed(_failure("HEAD", what, i, e)) from None
     try:
+        # ChecksumSHA256: S3 verifies the bytes it stored, as it does on the presigned path.
         if isinstance(body, Path):
+            digest = hashlib.sha256()
             with body.open("rb") as handle:
-                client.put_object(Bucket=bucket, Key=key, Body=handle)
+                for chunk in iter(lambda: handle.read(1 << 20), b""):
+                    digest.update(chunk)
+            checksum = base64.b64encode(digest.digest()).decode()
+            with body.open("rb") as handle:
+                client.put_object(
+                    Bucket=bucket, Key=key, Body=handle, IfNoneMatch="*", ChecksumSHA256=checksum
+                )
         else:
-            client.put_object(Bucket=bucket, Key=key, Body=body)
+            checksum = base64.b64encode(hashlib.sha256(body).digest()).decode()
+            client.put_object(
+                Bucket=bucket, Key=key, Body=body, IfNoneMatch="*", ChecksumSHA256=checksum
+            )
     except Exception as e:  # noqa: BLE001
+        # The bucket policy refuses an unconditional PutObject (ADR 0069), so every PUT carries
+        # If-None-Match: *. 412 (or a 409 race) means the key exists: same as the HEAD-found case.
+        if _s3_error(e) in (("412", "PreconditionFailed"), ("409", "ConditionalRequestConflict")):
+            return 0
         raise UploadFailed(_failure("PUT", what, i, e)) from None
     return 1
 
@@ -284,9 +300,9 @@ def manifest_jobs(
 
 def upload_files(client, bucket: str, files: list[InputFile], data_class: str) -> int:
     """Like upload_inputs, for real files: each at s3.input_key(data_class, its hash). Every file is
-    PUT, even when the object exists: footage inputs expire 14 days after they were written (ADR
-    0039), and a skipped upload would leave the old clock running under the new job. Returns how
-    many were uploaded (all of them); UploadFailed on any error."""
+    PUT without a HEAD first; since ADR 0069 the PUT is conditional, so an existing object answers 412
+    and is not rewritten (its 14-day footage clock, ADR 0039, is no longer restarted by a re-enqueue).
+    Returns how many were newly uploaded; UploadFailed on any other error."""
     from . import s3
 
     return sum(

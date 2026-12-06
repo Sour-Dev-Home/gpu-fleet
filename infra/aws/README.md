@@ -42,9 +42,10 @@ minutes old. `bootstrap/` has no secrets and keeps the bare commands from its ow
 
 The broker runs on Google Cloud and signs S3 URLs, so it needs AWS credentials without a stored key. The role
 `fleet-broker` trusts `accounts.google.com` (built in to AWS: no provider resource) for tokens whose subject is
-one of your service accounts' numeric IDs AND whose audience is `federation_audience`. It may read `inputs/open/*` and
-`results/open/*` and write `results/open/*` of the results bucket, and the same for `footage` (ADR 0043), nothing
-else: never `derived` (the data class is in the key, Q82).
+one of your service accounts' numeric IDs AND whose audience is `federation_audience`. It may read and write
+`inputs/` and `results/` for `open` and, since ADR 0043, `footage` (inputs for the admin's uploads, ADR 0069), and
+delete `inputs/footage/*` only (a stale footage input before its re-upload, ADR 0069), nothing else: never `derived`
+(the data class is in the key, Q82). It has `s3:ListBucket` on the bucket, so a HEAD of a missing key is a real 404.
 
 Apply steps (from the repo root, signed in as above). The unique ID is not the email; it is not secret in
 the way a key is, but it stays out of git. Store it in the vault as a JSON list (`["<id>", ...]`, one ID per service
@@ -98,6 +99,16 @@ Last run (2026-11-26): ENFORCED on all three (403 longer body, 400 other SHA-256
 
 Three lines say ENFORCED or NOT ENFORCED for: a longer body than signed, a body with another SHA-256, and a
 second PUT to the same key. Not enforced is safe (`/complete` HEADs the object), but tell the maintainer.
+
+**A refused write (ADR 0069).** Every write to `inputs/` or `results/` must carry `If-None-Match: *` and the STANDARD
+storage class; the bucket policy refuses anything else for every principal.
+- 412 PreconditionFailed or 409 ConditionalRequestConflict on a PUT: the key already exists (or another write to it is
+  in flight). The object is there; nothing to fix. `fleet-enqueue` counts it as uploaded. For footage the broker
+  deletes an input older than 7 days before signing, so a re-enqueue restarts its 14-day expiry.
+- 403 AccessDenied on a write without `If-None-Match`, or with a non-STANDARD class (GLACIER and so on): the bucket
+  policy working. Fix the caller (send `If-None-Match: *`, drop the storage class); do not loosen the policy.
+- 503 `storage_unavailable` from `POST /inputs/upload-urls` on a footage item: the broker's HEAD or delete failed.
+  A 403 there means the role lost `s3:ListBucket` or `s3:DeleteObject` on `inputs/footage/*`; check the role first.
 
 ## If bootstrap's local state is lost
 

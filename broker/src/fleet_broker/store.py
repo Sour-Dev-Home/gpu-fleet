@@ -414,6 +414,19 @@ class JobStore:
         with self.pool.connection() as conn:
             return conn.execute("SELECT * FROM jobs WHERE job_id = %s", (job_id,)).fetchone()
 
+    def job_states(self, job_ids: list[str], now: float) -> dict[str, dict[str, Any]]:
+        """job_id -> {job_id, state, attempts, result_key, data_class} for the ids that exist (ADR 0069). The
+        state is the effective one: a lease that ran out at max attempts is dead (EFFECTIVE_STATE_SQL)."""
+        args = {"ids": list(job_ids), "now": now, "max_attempts": self.max_attempts}
+        with self.pool.connection() as conn:
+            rows = conn.execute(
+                f"SELECT job_id, {EFFECTIVE_STATE_SQL} AS state, attempts, result_key,"
+                " COALESCE(data_class, 'footage') AS data_class FROM jobs"
+                " WHERE job_id = ANY(%(ids)s)",
+                args,
+            ).fetchall()
+        return {r["job_id"]: r for r in rows}
+
     def claim(
         self,
         now: float,
