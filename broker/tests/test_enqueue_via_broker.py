@@ -4,6 +4,7 @@ registers nothing; the job record is byte for byte the S3 path's."""
 
 import http.client
 import json
+import ssl
 import urllib.error
 from pathlib import Path
 
@@ -344,3 +345,57 @@ def test_admin_env_is_one_shared_check(monkeypatch):
     assert "a b" not in str(e.value)
     with pytest.raises(ValueError, match="refusing to send"):
         enqueue.admin_env({"FLEET_ADMIN_TOKEN": "t", "FLEET_BROKER_URL": "http://example.com"})
+
+
+def test_the_resign_threshold_is_240_not_the_300_lifetime(scene, slow):
+    """The third PUT starts 260 s after its URL was signed: over 240, under the 300 the URL lives."""
+    slow.put_seconds = 130
+    assert main(argv(scene), env=ENV) == 0
+    assert [e for e in slow.log if e[0] == "urls"] == [("urls", 3), ("urls", 1)]
+
+
+def test_a_url_exactly_240_s_old_is_still_used(scene, slow):
+    slow.put_seconds = 120  # the third PUT starts at exactly 240
+    assert main(argv(scene), env=ENV) == 0
+    assert [e for e in slow.log if e[0] == "urls"] == [("urls", 3)]
+
+
+def test_a_slow_ask_never_loops(monkeypatch, scene, broker):
+    """Every clock reading is 241 s after the last: the first URL of a chunk is used however old it looks
+    (n > 0), or the run would ask for the same file for ever."""
+    state = {"now": 0.0, "calls": 0}
+
+    def clock() -> float:
+        state["calls"] += 1
+        assert state["calls"] < 60, "re-signing in a loop"
+        state["now"] += 241
+        return state["now"]
+
+    monkeypatch.setattr(transfer, "_clock", clock)
+    assert main(argv(scene), env=ENV) == 0
+    assert {k: broker.objects[k] for k in keys()} == dict(zip(keys(), BODIES, strict=True))
+
+
+@pytest.mark.parametrize(
+    "make",
+    [
+        lambda url: ssl.SSLError(f"EOF occurred in violation of protocol {url}"),
+        lambda url: ConnectionResetError(f"reset by peer {url}"),
+    ],
+)
+def test_a_connection_or_ssl_error_during_a_put_keeps_the_sentence_and_no_traceback(
+    monkeypatch, scene, broker, capsys, make
+):
+    real = broker.open
+
+    def open_(req, timeout):
+        if req.full_url.startswith("https://s3.test/"):
+            raise make(req.full_url)
+        return real(req, timeout)
+
+    monkeypatch.setattr(enqueue, "_open", open_)
+    assert main(argv(scene), env=ENV) == 1
+    err = capsys.readouterr().err
+    assert "no job registered" in err and "storage did not answer" in err
+    assert "Traceback" not in err and "s3.test" not in err
+    assert not [e for e in broker.log if e[0] == "post"]

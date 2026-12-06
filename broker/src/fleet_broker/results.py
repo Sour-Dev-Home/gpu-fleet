@@ -14,6 +14,12 @@ results folder are removed; a scene or results folder that is a link is not fetc
 One line per scene: done, pending, mismatched (and items not enqueued, if any); a scene with a manifest
 but no record is "<scene>: not enqueued".
 
+Broker mode (ADR 0069): --via-broker reads each scene's job states, and signed GET URLs for the done jobs, from the
+broker's admin route POST /results/download-urls with FLEET_ADMIN_TOKEN: no AWS login. A job that is not done is
+pending (a dead one is counted as dead), whatever S3 would answer. `fleet-results wait --scene S` polls the same
+route without signing every 15 s until the scene's jobs are done or dead, printing one progress line per poll and one
+"dead: <job id> attempts=<n>" line per dead job.
+
 The bucket: --bucket, else FLEET_RESULTS_BUCKET, else FLEET_INPUTS_BUCKET (one bucket holds both prefixes).
 Exit 0 when nothing mismatched (pending and not enqueued are fine), 1 when something mismatched, a file
 or folder is a link, or S3 refused, 2 for a usage problem, no job record in the chapter, or missing or
@@ -26,12 +32,14 @@ import os
 import re
 import stat
 import sys
+import time
+from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 
 import botocore.exceptions
 
-from . import addressing
+from . import addressing, transfer
 from .enqueue import _MISSING, SCENE, _s3_error
 from .jobtypes import PASS1, Item, Layout, Pass1, layout_for
 from .manifest import parse_manifest, read_job_record
@@ -40,6 +48,10 @@ from .s3 import DEFAULT_MAX_RESULT_BYTES, result_object_key
 CHAPTER = re.compile(r"ch[0-9]+")
 MANIFEST = PASS1.manifest  # pass 1's names, kept for callers
 RESULT_FILE = PASS1.result_file
+WAIT_SECONDS = 15.0  # how often `wait` asks the broker (spec section 5)
+WAIT_STATES = ("done", "leased", "queued", "dead", "cancelled", "unknown")
+_sleep = time.sleep  # replaced in tests
+_monotonic = time.monotonic
 _CREDENTIAL_ERRORS = tuple(
     getattr(botocore.exceptions, name)
     for name in (
@@ -85,6 +97,7 @@ class Counts:
     pending: int = 0
     mismatched: int = 0
     not_enqueued: int = 0
+    dead: int = 0  # --via-broker: the job is dead (requeue it)
     refused: bool = False  # the scene or its pass1 folder is a link: nothing was read or written
     problems: list[str] = field(default_factory=list)
 
@@ -194,6 +207,54 @@ class S3Source:
         return False
 
 
+class BrokerSource:
+    """Results through the broker's admin route (ADR 0069): one states request per 100 jobs, with signed GET
+    URLs for the done ones. Pending is the job's state, never an S3 answer: a done job whose object is refused
+    is an error. A result URL lives s3.GET_SECONDS; one older than transfer.RESIGN_GET_AFTER when its download
+    starts is replaced first, for every done job not yet downloaded, in one request per 100."""
+
+    def __init__(self, base_url: str, token: str, allow_http: bool) -> None:
+        self.base_url, self.token, self.allow_http = base_url, token, allow_http
+        self.states: dict[str, dict] = {}
+        self.signed_at = 0.0
+        self.todo: dict[str, None] = {}  # done jobs not downloaded yet, in order
+
+    def _ask(self, ids: list[str]) -> None:
+        found = (
+            transfer.job_states(
+                self.base_url, self.token, ids, sign=True, allow_http=self.allow_http
+            )
+            if ids
+            else []
+        )
+        self.signed_at = transfer._clock()
+        self.states.update({j["job_id"]: j for j in found})
+
+    def load(self, job_ids: list[str]) -> None:
+        self.states = {}
+        self._ask(list(dict.fromkeys(job_ids)))
+        self.todo = {i: None for i, j in self.states.items() if j.get("state") == "done"}
+
+    def get(self, entry: dict, object_key: str) -> bytes | None:
+        job_id = entry.get("job_id")
+        if self.states.get(job_id, {}).get("state") != "done":
+            return None
+        if transfer.expiring(self.signed_at, transfer.RESIGN_GET_AFTER):
+            self._ask(list(self.todo))  # this job and the rest: their URLs are about to expire
+        url = self.states[job_id].get("url")
+        if not isinstance(url, str):
+            raise BucketRefused("the broker gave no URL for a done job")
+        try:
+            raw = transfer.download(url, DEFAULT_MAX_RESULT_BYTES + 1)
+        except transfer.TransferError as e:
+            raise BucketRefused(str(e)) from None
+        self.todo.pop(job_id, None)
+        return raw
+
+    def dead(self, entry: dict) -> bool:
+        return self.states.get(entry.get("job_id"), {}).get("state") == "dead"
+
+
 def _items(layout: Layout, path: Path) -> list[Item]:
     """The manifest's items. Pass 1's rows are read through this module's parse_manifest (tests replace it)."""
     if isinstance(layout, Pass1):
@@ -256,7 +317,10 @@ def fetch_items(source, folder: Path, layout: Layout) -> Counts:
             target.unlink()  # another job's result: the next pass must not read it
         raw = source.get(entry, object_key)
         if raw is None:
-            counts.pending += 1
+            if source.dead(entry):
+                counts.dead += 1
+            else:
+                counts.pending += 1
             continue
         problem = _problem(raw, entry)
         if problem is not None:
@@ -286,20 +350,96 @@ def _folders(data: Path, chapter: str, scene: str | None, layout: Layout) -> lis
     )
 
 
+def _scope_args(sp: argparse.ArgumentParser) -> None:
+    sp.add_argument("--data", type=Path, required=True, help="the footage folder")
+    sp.add_argument("--chapter", required=True, help="such as ch1")
+    sp.add_argument("--scene", help="only this scene of the chapter, such as ch1-s007")
+    sp.add_argument(
+        "--job-type", default="pass1", help="pass1 (default, today's names) or another type's name"
+    )
+
+
+def _wait(a: argparse.Namespace, layout: Layout, env: dict[str, str]) -> int:
+    """Poll the broker (sign: false) until the scene's jobs are all done or dead; one progress line per poll,
+    then one line per dead job. Exit 0 when nothing is queued or leased (dead jobs included), 1 on a timeout, a
+    broker that does not answer, or jobs the broker does not know or has cancelled."""
+    folder = a.data / a.scene
+    try:
+        base_url, token, allow_http = transfer.broker_from_env(env)
+        items = _items(layout, folder / layout.manifest)
+        jobs = read_job_record(folder / layout.record)
+    except ValueError as e:
+        print(f"fleet-results: {e}", file=sys.stderr)
+        return 2
+    except OSError as e:
+        print(
+            f"fleet-results: {a.scene}: cannot read {_kind(e, layout)} ({type(e).__name__})",
+            file=sys.stderr,
+        )
+        return 2
+    ids = list(
+        dict.fromkeys(
+            e["job_id"] for it in items if (e := _entry_for(it, jobs)) is not None and "job_id" in e
+        )
+    )
+    if not ids:
+        print(
+            f"fleet-results: {a.scene} has no job in {layout.record}: enqueue it first",
+            file=sys.stderr,
+        )
+        return 2
+    deadline = _monotonic() + a.max_minutes * 60
+    try:
+        while True:
+            states = transfer.job_states(base_url, token, ids, sign=False, allow_http=allow_http)
+            n = Counter(s.get("state") for s in states)
+            print("progress: " + " ".join(f"{k}={n[k]}" for k in WAIT_STATES), flush=True)
+            if n["queued"] + n["leased"] == 0:
+                break
+            if _monotonic() >= deadline:
+                print(
+                    f"fleet-results: {a.scene}: still waiting after {a.max_minutes:g} min",
+                    file=sys.stderr,
+                )
+                return 1
+            _sleep(a.every)
+    except transfer.TransferError as e:
+        print(f"fleet-results: {e}", file=sys.stderr)
+        return 1
+    for s in states:
+        if s.get("state") == "dead":
+            print(f"dead: {s['job_id']} attempts={s.get('attempts', 0)}", flush=True)
+    lost = n["unknown"] + n["cancelled"]
+    if lost:
+        print(
+            f"fleet-results: {lost} job(s) unknown to the broker or cancelled: enqueue the scene again",
+            file=sys.stderr,
+        )
+        return 1
+    return 0
+
+
 def main(argv: list[str] | None = None, env: dict[str, str] | None = None) -> int:
     env = dict(os.environ) if env is None else env
     p = argparse.ArgumentParser(prog="fleet-results", description="Bring finished results home.")
     sub = p.add_subparsers(dest="cmd", required=True)
     f = sub.add_parser("fetch", help="download a chapter's finished results (ADR 0052, 0069)")
-    f.add_argument("--data", type=Path, required=True, help="the footage folder")
-    f.add_argument("--chapter", required=True, help="such as ch1")
-    f.add_argument("--scene", help="only this scene of the chapter, such as ch1-s007")
-    f.add_argument(
-        "--job-type", default="pass1", help="pass1 (default, today's names) or another type's name"
-    )
+    _scope_args(f)
     f.add_argument(
         "--bucket", help="default: FLEET_RESULTS_BUCKET, else FLEET_INPUTS_BUCKET (the same bucket)"
     )
+    f.add_argument(
+        "--via-broker",
+        action="store_true",
+        help="job states and signed GET URLs from the broker with FLEET_ADMIN_TOKEN, instead of "
+        "your own AWS login (ADR 0069)",
+    )
+    w = sub.add_parser(
+        "wait", help="poll the broker until a scene's jobs are done or dead (ADR 0069)"
+    )
+    _scope_args(w)
+    w.add_argument("--every", type=float, default=WAIT_SECONDS, help="seconds between polls")
+    w.add_argument("--max-minutes", type=float, default=720.0, help="give up after this long")
     a = p.parse_args(argv)
     if not CHAPTER.fullmatch(a.chapter):
         print("fleet-results: the chapter must look like ch1", file=sys.stderr)
@@ -314,12 +454,35 @@ def main(argv: list[str] | None = None, env: dict[str, str] | None = None) -> in
     ):
         print("fleet-results: --scene is one scene of --chapter, such as ch1-s007", file=sys.stderr)
         return 2
-    bucket = (
-        a.bucket or env.get("FLEET_RESULTS_BUCKET", "") or env.get("FLEET_INPUTS_BUCKET", "")
-    ).strip()
-    if not bucket:
-        print("fleet-results: no bucket: pass --bucket or set FLEET_INPUTS_BUCKET", file=sys.stderr)
+    if a.cmd == "wait":
+        if a.scene is None:
+            print("fleet-results: wait needs --scene", file=sys.stderr)
+            return 2
+        return _wait(a, layout, env)
+    if a.via_broker and a.bucket:
+        print(
+            "fleet-results: --via-broker and --bucket are two ways to read results: pick one",
+            file=sys.stderr,
+        )
         return 2
+    source = None
+    bucket = ""
+    if a.via_broker:
+        try:
+            source = BrokerSource(*transfer.broker_from_env(env))
+        except ValueError as e:
+            print(f"fleet-results: {e}", file=sys.stderr)
+            return 2
+    else:
+        bucket = (
+            a.bucket or env.get("FLEET_RESULTS_BUCKET", "") or env.get("FLEET_INPUTS_BUCKET", "")
+        ).strip()
+        if not bucket:
+            print(
+                "fleet-results: no bucket: pass --bucket or set FLEET_INPUTS_BUCKET",
+                file=sys.stderr,
+            )
+            return 2
     folders = _folders(a.data, a.chapter, a.scene, layout)
     if not any((f / layout.record).is_file() for f in folders):
         print(
@@ -332,10 +495,11 @@ def main(argv: list[str] | None = None, env: dict[str, str] | None = None) -> in
     not_enqueued = 0
     folder = None
     try:
-        try:
-            source = S3Source(_s3_client(), bucket)
-        except _CREDENTIAL_ERRORS:
-            raise CredentialsMissing from None
+        if source is None:
+            try:
+                source = S3Source(_s3_client(), bucket)
+            except _CREDENTIAL_ERRORS:
+                raise CredentialsMissing from None
         for folder in folders:
             enqueued = (folder / layout.record).is_file()
             try:
@@ -357,10 +521,13 @@ def main(argv: list[str] | None = None, env: dict[str, str] | None = None) -> in
                 not_enqueued += 1
                 print(f"{folder.name}: not enqueued")
             else:
-                extra = f", {c.not_enqueued} not enqueued" if c.not_enqueued else ""
+                extra = (f", {c.dead} dead" if c.dead else "") + (
+                    f", {c.not_enqueued} not enqueued" if c.not_enqueued else ""
+                )
                 print(
                     f"{folder.name}: {c.done} done, {c.pending} pending, "
-                    f"{c.mismatched} mismatched{extra}"
+                    f"{c.mismatched} mismatched{extra}",
+                    flush=True,
                 )
         if not_enqueued:
             print(
@@ -372,7 +539,7 @@ def main(argv: list[str] | None = None, env: dict[str, str] | None = None) -> in
             file=sys.stderr,
         )
         return 2
-    except BucketRefused as e:
+    except (BucketRefused, transfer.TransferError) as e:
         print(f"fleet-results: {e}", file=sys.stderr)
         return 1
     except ValueError as e:  # a broken manifest or record; messages hold no content

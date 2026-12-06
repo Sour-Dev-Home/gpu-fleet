@@ -6,13 +6,16 @@ or a URL: a signed URL is a credential for its lifetime."""
 
 import http.client
 import json
+import ssl
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections.abc import Mapping
 from pathlib import Path
 
 from . import enqueue as _http
+from . import s3
 from .enqueue import UploadFailed
 from .limits import MAX_TRANSFER_ITEMS
 
@@ -21,8 +24,18 @@ UPLOAD_CHUNK = (
 )
 MAX_ANSWER_BYTES = 1_000_000  # 100 signed URLs are about 150 KB
 PUT_TIMEOUT = 600  # seconds for one clip of up to 200 MB
-RESIGN_AFTER = 240  # seconds: a URL lives 300 (s3.PUT_SECONDS) and S3 checks it when a PUT starts; older: ask again
+# S3 checks a signed URL when a request starts, so a URL is asked for again once it is older than its lifetime less
+# a minute (the request that starts at that age may take a minute of the broker's answer or an earlier transfer).
+RESIGN_AFTER = s3.PUT_SECONDS - 60  # 240: upload URLs live 300 s
+RESIGN_GET_AFTER = s3.GET_SECONDS - 60  # 540: result URLs live 600 s
 _clock = time.monotonic  # tests replace it
+
+
+def expiring(signed_at: float, after: float, n: int = 1) -> bool:
+    """True when a URL signed at `signed_at` is older than `after` seconds at its n-th use in a batch, so the
+    batch should ask again. n == 0 is never expiring: the first use comes right after the ask, and a slow ask
+    must not be answered with another ask for ever. One rule for uploads and downloads."""
+    return n > 0 and _clock() - signed_at > after
 
 
 class TransferError(Exception):
@@ -108,7 +121,8 @@ def put_file(url: str, headers: dict, path: Path) -> int:
                 return r.status
         except urllib.error.HTTPError as e:
             return e.code
-        except (urllib.error.URLError, ConnectionError, TimeoutError) as e:
+        except (urllib.error.URLError, ConnectionError, TimeoutError, ssl.SSLError) as e:
+            # SSLError and a reset during the body are not wrapped by urllib; their text may quote the URL.
             raise UploadFailed(f"PUT: storage did not answer ({type(e).__name__})") from None
         except ValueError:  # InvalidURL and bad headers quote the signed URL
             raise UploadFailed("PUT: the signed URL or its headers were malformed") from None
@@ -120,7 +134,10 @@ def upload_via_broker(
     base_url: str, token: str, data_class: str, files: list, allow_http: bool = False
 ) -> tuple[int, int]:
     """Each file at inputs/<data class>/<sha256> through broker-signed PUT URLs, UPLOAD_CHUNK per request; each
-    chunk's URLs are asked for just before its uploads (they last 300 s). An item the broker answers
+    chunk's URLs are asked for just before its uploads (they last s3.PUT_SECONDS, 300 s). S3 checks a URL when
+    its PUT starts, so when the next file's URL is more than RESIGN_AFTER (240 s) old, the files not yet uploaded
+    are asked for again in a new request (never the ones already uploaded, so a footage re-sign cannot delete
+    them); the first file of a request is always used (`expiring`). An item the broker answers
     {"present": true} (a fresh footage input) is not uploaded; a PUT answered 412 (If-None-Match: the object is
     there) is the same. Both count as already there. Any other failure raises UploadFailed or TransferError: the
     caller registers no job. Returns (uploaded, already there)."""
@@ -147,9 +164,7 @@ def upload_via_broker(
                 if item.get("present") is True:
                     already += 1
                     continue
-                if (
-                    n > 0 and _clock() - signed_at > RESIGN_AFTER
-                ):  # n == 0: never loop on a slow ask
+                if expiring(signed_at, RESIGN_AFTER, n):
                     remaining = remaining[
                         n:
                     ]  # this one and the rest: their URLs are about to expire
@@ -165,3 +180,51 @@ def upload_via_broker(
             else:
                 remaining = []
     return uploaded, already
+
+
+def job_states(
+    base_url: str, token: str, job_ids: list[str], *, sign: bool, allow_http: bool = False
+) -> list[dict]:
+    """POST /results/download-urls in chunks of MAX_TRANSFER_ITEMS; one dict per id, in the given order:
+    job_id, state (queued, leased, done, dead, cancelled or unknown), attempts, and url for a done job when
+    `sign` is true."""
+    out: list[dict] = []
+    for start in range(0, len(job_ids), MAX_TRANSFER_ITEMS):
+        part = job_ids[start : start + MAX_TRANSFER_ITEMS]
+        answer = request_json(
+            base_url, token, "/results/download-urls", {"job_ids": part, "sign": sign}, allow_http
+        )
+        jobs = answer.get("jobs") if isinstance(answer, dict) else None
+        if (
+            not isinstance(jobs, list)
+            or [j.get("job_id") if isinstance(j, dict) else None for j in jobs] != part
+        ):
+            raise TransferError("the broker's answer does not match the jobs asked for")
+        out.extend(jobs)
+    return out
+
+
+def download(url: str, limit: int) -> bytes:
+    """GET a signed result URL; at most `limit` bytes (the caller passes its cap + 1). No token. Messages never
+    hold the URL."""
+    if urllib.parse.urlsplit(url).scheme != "https":
+        raise TransferError("the broker sent a result URL that is not https")
+    req = urllib.request.Request(url, method="GET")
+    try:
+        with _http._open(req, timeout=60) as r:
+            return r.read(limit)
+    except urllib.error.HTTPError as e:
+        raise TransferError(f"GET a result: HTTP {e.code}") from None
+    except (urllib.error.URLError, ConnectionError, TimeoutError, ssl.SSLError) as e:
+        raise TransferError(f"GET a result: storage did not answer ({type(e).__name__})") from None
+    except ValueError:  # InvalidURL quotes the signed URL
+        raise TransferError("GET a result: the signed URL was malformed") from None
+    except http.client.HTTPException:
+        raise TransferError("GET a result: storage sent an answer that is not HTTP") from None
+
+
+def broker_from_env(env: Mapping[str, str]) -> tuple[str, str, bool]:
+    """(broker URL, admin token, allow_http) from FLEET_BROKER_URL, FLEET_ADMIN_TOKEN and FLEET_ALLOW_HTTP, with
+    fleet-enqueue's checks (enqueue.admin_env, the one copy). ValueError messages never hold the token."""
+    token, base_url, allow_http = _http.admin_env(dict(env))
+    return base_url, token, allow_http

@@ -32,9 +32,6 @@ def http_error(url: str, code: int, body: bytes = b"") -> urllib.error.HTTPError
     return urllib.error.HTTPError(url, code, "invented", Message(), io.BytesIO(body))
 
 
-PUT_VALID_SECONDS = 300  # a signed URL must be used to start a PUT within this (s3.PUT_SECONDS)
-
-
 class FakeBroker:
     def __init__(self) -> None:
         self.log: list[
@@ -57,10 +54,12 @@ class FakeBroker:
         # key is in `stale`, which the broker deletes before signing.
         self.head_footage = False
         self.stale: set[str] = set()
-        # A virtual clock: each PUT takes `put_seconds`, and a URL signed more than PUT_VALID_SECONDS before its
-        # PUT starts answers 403, like S3. Tests patch transfer._clock with self.clock.
+        # A virtual clock: each PUT takes `put_seconds` and each GET `get_seconds`; a URL used more than the real
+        # lifetime (s3.PUT_SECONDS, s3.GET_SECONDS) after it was signed answers 403, like S3, when the request
+        # starts. Tests patch transfer._clock with self.clock.
         self.now = 0.0
         self.put_seconds = 0.0
+        self.get_seconds = 0.0
         self.signed_at: dict[str, float] = {}
         self.broker_body = b""  # the JSON body of a broker_status answer
 
@@ -129,6 +128,7 @@ class FakeBroker:
                 if sign and job["state"] == "done":
                     key = s3.result_object_key(job["data_class"], job["result_key"])
                     o["url"] = f"https://s3.test/{key}"
+                    self.signed_at[key] = self.now
                 out.append(o)
             return Resp(200, json.dumps({"jobs": out}).encode())
         if path == "/jobs":
@@ -152,7 +152,7 @@ class FakeBroker:
             self.log.append(("put", key))
             started = self.now
             self.now += self.put_seconds
-            if started - self.signed_at.get(key, started) > PUT_VALID_SECONDS:
+            if started - self.signed_at.get(key, started) > s3.PUT_SECONDS:
                 raise http_error(url, 403)  # the signature has expired
             if key in self.put_status:
                 raise http_error(url, self.put_status[key])
@@ -165,6 +165,10 @@ class FakeBroker:
             self.objects[key] = data
             return Resp(200)
         self.log.append(("get", key))
+        started = self.now
+        self.now += self.get_seconds
+        if started - self.signed_at.get(key, started) > s3.GET_SECONDS:
+            raise http_error(url, 403)  # the signature has expired
         if self.on_get is not None:
             self.on_get(key)
         if key not in self.objects:

@@ -11,14 +11,48 @@ from pathlib import Path
 import botocore.exceptions
 import pytest
 from botocore.exceptions import ClientError
-from fleet_broker import results
+from fake_broker import BROKER, FakeBroker
+from fleet_broker import enqueue, results
 from fleet_broker.enqueue import manifest_jobs
 from fleet_broker.manifest import parse_manifest, write_job_record
 from fleet_broker.results import main
+from tokens import ADMIN
 
 ROOT = Path(__file__).resolve().parents[2]
 GOLDEN = ROOT / "segmenter" / "tests" / "golden" / "manifest.tsv"
 MODEL, VERSION = "qwen3-vl:8b-instruct", "pass1-v2"
+VIA = "s3"  # set per test by the `via` fixture
+
+
+def pytest_generate_tests(metafunc):
+    """Every fetch test runs with the caller's AWS login and --via-broker (ADR 0069), except those marked
+    s3_only: they test the AWS login itself, or S3's own answers."""
+    if "via" in metafunc.fixturenames:
+        s3_only = metafunc.definition.get_closest_marker("s3_only") is not None
+        metafunc.parametrize("via", ["s3"] if s3_only else ["s3", "broker"], indirect=True)
+
+
+@pytest.fixture(autouse=True)
+def via(request, monkeypatch):
+    monkeypatch.setitem(globals(), "VIA", request.param)
+    return request.param
+
+
+def broker_for(data: Path, client: "FakeS3") -> FakeBroker:
+    """The broker's view of the same objects: a job is done when its result object exists."""
+    b = FakeBroker()
+    b.objects = client.objects
+    b.on_get = client.gets.append
+    for rec in data.glob("*/pass1-jobs.json"):
+        for e in json.loads(rec.read_text(encoding="utf-8"))["jobs"]:
+            stored = f"results/{e['data_class']}/{e['result_key']}" in client.objects
+            b.jobs[e["job_id"]] = {
+                "state": "done" if stored else "queued",
+                "attempts": 1,
+                "data_class": e["data_class"],
+                "result_key": e["result_key"],
+            }
+    return b
 
 
 def error(status: int, code: str) -> ClientError:
@@ -78,10 +112,19 @@ def body(entry: dict, **over) -> bytes:
 
 
 def fetch(monkeypatch, data, client, *extra):
+    if VIA == "broker":
+        monkeypatch.setattr(enqueue, "_open", broker_for(data, client).open)
+        monkeypatch.setattr(
+            results, "_s3_client", lambda: pytest.fail("an S3 client in broker mode")
+        )
+        env = {"FLEET_ADMIN_TOKEN": ADMIN, "FLEET_BROKER_URL": BROKER}
+        argv = ["fetch", "--data", str(data), "--chapter", "ch1", "--via-broker", *extra]
+        return main(argv, env=env)
     monkeypatch.setattr(results, "_s3_client", lambda: client)
     return main(["fetch", "--data", str(data), "--chapter", "ch1", "--bucket", "b", *extra], env={})
 
 
+@pytest.mark.s3_only
 def test_done_pending_and_mismatched_per_scene(monkeypatch, data, capsys):
     e1, e2, e3 = entries(data)
     client = FakeS3({key(e1): body(e1), key(e3): body(e3, input_sha256="0" * 64)})
@@ -322,17 +365,21 @@ def test_the_last_entry_for_a_row_wins(monkeypatch, data):
     newer = {**jobs[0], "prompt_version": "pass1-v3", "job_id": "c-x"}
     newer["result_key"] = results.addressing.result_key(newer["input_sha256"], MODEL, "pass1-v3")
     write_job_record(data / "ch1-s007" / "pass1-jobs.json", "ch1-s007", [*jobs, newer])
-    client = FakeS3()
+    client = FakeS3(
+        {key(newer): body(newer)}
+    )  # stored, so --via-broker (no GET for pending) asks too
     fetch(monkeypatch, data, client)
     assert key(newer) in client.gets and key(jobs[0]) not in client.gets
 
 
+@pytest.mark.s3_only
 def test_a_403_names_the_allow_list_and_exits_1(monkeypatch, data, capsys):
     assert fetch(monkeypatch, data, FakeS3(fail=error(403, "AccessDenied"))) == 1
     err = capsys.readouterr().err
     assert "403" in err and "allow list" in err and err.count("\n") == 1
 
 
+@pytest.mark.s3_only
 def test_an_expired_session_is_exit_2(monkeypatch, data, capsys):
     assert fetch(monkeypatch, data, FakeS3(fail=error(400, "ExpiredToken"))) == 2
     assert "aws login" in capsys.readouterr().err
@@ -346,6 +393,7 @@ def test_an_expired_session_is_exit_2(monkeypatch, data, capsys):
         lambda: botocore.exceptions.SSOTokenLoadError(error_msg="invented"),
     ],
 )
+@pytest.mark.s3_only
 def test_an_expired_aws_login_session_is_one_sentence_and_exit_2(monkeypatch, data, capsys, make):
     # what botocore's `aws login` and SSO providers raise when the session has run out
     assert fetch(monkeypatch, data, FakeS3(fail=make())) == 2
@@ -354,12 +402,14 @@ def test_an_expired_aws_login_session_is_one_sentence_and_exit_2(monkeypatch, da
 
 
 @pytest.mark.parametrize("code", ["InvalidAccessKeyId", "SignatureDoesNotMatch", "ExpiredToken"])
+@pytest.mark.s3_only
 def test_a_403_for_bad_credentials_says_log_in_not_allow_list(monkeypatch, data, capsys, code):
     assert fetch(monkeypatch, data, FakeS3(fail=error(403, code))) == 2
     err = capsys.readouterr().err
     assert "aws login" in err and "allow list" not in err
 
 
+@pytest.mark.s3_only
 def test_an_unknown_profile_is_one_sentence_and_exit_2(monkeypatch, data, capsys):
     def client():
         raise botocore.exceptions.ProfileNotFound(profile="invented-profile")
@@ -388,6 +438,7 @@ def test_a_file_that_cannot_be_written_is_one_sentence_and_exit_2(monkeypatch, d
     assert str(data) not in err
 
 
+@pytest.mark.s3_only
 def test_no_aws_credentials_is_one_sentence_and_exit_2(monkeypatch, data, capsys):
     # the real boto3 client: conftest points the config files at nothing; no instance metadata either
     monkeypatch.setenv("AWS_EC2_METADATA_DISABLED", "true")
@@ -412,12 +463,14 @@ def test_no_aws_credentials_is_one_sentence_and_exit_2(monkeypatch, data, capsys
         (["--chapter", "ch2", "--bucket", "b"], {}, "fleet-enqueue --manifest"),
     ],
 )
+@pytest.mark.s3_only
 def test_usage_problems_exit_2(monkeypatch, data, capsys, args, env, word):
     monkeypatch.setattr(results, "_s3_client", lambda: pytest.fail("no S3 call expected"))
     assert main(["fetch", "--data", str(data), *args], env=env) == 2
     assert word in capsys.readouterr().err
 
 
+@pytest.mark.s3_only
 def test_the_bucket_falls_back_to_the_inputs_bucket(monkeypatch, data):
     seen = []
 
@@ -431,6 +484,7 @@ def test_the_bucket_falls_back_to_the_inputs_bucket(monkeypatch, data):
     assert set(seen) == {"in"}
 
 
+@pytest.mark.s3_only
 def test_the_console_script_is_installed():
     doc = tomllib.loads((ROOT / "broker" / "pyproject.toml").read_text(encoding="utf-8"))
     assert doc["project"]["scripts"]["fleet-results"] == "fleet_broker.results:main"
