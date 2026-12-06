@@ -114,6 +114,23 @@ def test_scene_page_offers_set_border_to_video_time(data, store):
         assert needle in html, needle
 
 
+def test_borders_page_has_one_primary_and_the_keys_in_the_rail(data, store):
+    view = scene_views(load_scenes(data), store)["ch1-s002"]
+    html = scene_page(view, None, widen=False)
+    assert html.count("class='btn p'") == 1 and "id=confirm class='btn p'" in html
+    rail = html[html.index("class=rail") :]
+    assert "<kbd>S</kbd>" in rail and "<kbd>E</kbd>" in rail and "id=listen-btn" in rail
+
+
+def test_borders_header_has_origin_and_confidence_and_history_has_a_count(data, store):
+    view = scene_views(load_scenes(data), store)["ch1-s002"]
+    head = scene_page(view, None, False)
+    head = head[: head.index("class=cols") if "class=cols" in head else head.index("class='cols")]
+    assert "start from" in head and "confidence" in head
+    assert ">History</a>" in scene_page(view, None, False)
+    assert ">History (3)</a>" in scene_page(view, None, False, saves=3)
+
+
 def test_history_page_escapes_and_offers_revert(store):
     c = store.add("ch1-s002", "border.end", "set", 41.5, reason="<b>early</b>")
     html = history_page("ch1-s002", [c])
@@ -286,7 +303,7 @@ def test_scene_page_has_a_listen_button_by_the_title_and_a_hidden_hint(data, sto
     html = pages.scene_page(_view(data, store), None, False)
     btn = html.index("id=listen-btn")
     assert "href='/scene/ch1-s002/listen'" in html[btn - 80 : btn + 120]
-    assert btn < html.index("class=workbench")  # up by the title, not in the side links
+    assert btn > html.index("class=rail")  # ADR 0083: a plain link under "This scene" in the rail
     assert (
         "id=listen-hint" in html
         and "href='/scene/ch1-s002/listen'" in html.split("id=listen-hint")[1]

@@ -130,6 +130,42 @@ try {
         !p1.paused && s.from + p1.t >= savedEnd - 0.02 && s.from + p1.t < savedEnd + 0.8, JSON.stringify(p1));
   await b.js(`${V}.pause()`);
 
+  // S and E set the borders at the video's frame (ADR 0083); the primary button follows the unsaved state.
+  const keyDown = k => b.js(`document.body.dispatchEvent(new KeyboardEvent('keydown', {key: '${k}', bubbles: true})); 0`);
+  await b.js(`document.activeElement.blur(); ${V}.currentTime = 25; 0`); await b.until(`!${V}.seeking`);
+  await keyDown("s");
+  s = await state();
+  check("S sets the start at the video's frame", near(s.start, s.from + s.t), `start=${s.start} video=${s.from + s.t}`);
+  const prim = await b.js(`({save: document.getElementById('save').classList.contains('p'),
+    confirm: document.getElementById('confirm').classList.contains('p'),
+    why: document.querySelector('.phead .why').textContent, moved: document.getElementById('start-moved').textContent})`);
+  check("an unsaved move makes Save the primary button and says how far", prim.save && !prim.confirm
+        && /^You moved the start by \d+ frames?: Save keeps it\.$|^You moved the start by \d+ frames? and the end/.test(prim.why)
+        && /^moved [+−]\d+ frames?$/.test(prim.moved), JSON.stringify(prim));
+  await b.js(`${V}.currentTime = 45; 0`); await b.until(`!${V}.seeking`);
+  await keyDown("e");
+  s = await state();
+  check("E sets the end at the video's frame", near(s.end, s.from + s.t), `end=${s.end} video=${s.from + s.t}`);
+  const before = s.start;
+  await b.js(`(() => { const i = document.createElement('input'); i.type = 'text'; i.id = '__t';
+    document.querySelector('.rail').appendChild(i); i.focus(); })()`);
+  await b.js(`${V}.currentTime = 30; 0`); await b.until(`!${V}.seeking`);
+  await b.js(`document.getElementById('__t').dispatchEvent(new KeyboardEvent('keydown', {key: 's', bubbles: true})); 0`);
+  s = await state();
+  check("S is ignored while typing in a text field", s.start === before, `start=${s.start} before=${before}`);
+  await b.js(`document.getElementById('__t').remove(); document.activeElement.blur(); 0`);
+  await b.js(`document.body.dispatchEvent(new KeyboardEvent('keydown', {key: 's', ctrlKey: true, bubbles: true})); 0`);
+  s = await state();
+  check("Ctrl+S does not set the start", s.start === before, `start=${s.start} before=${before}`);
+  await b.js(`document.getElementById('confirm').dispatchEvent(new KeyboardEvent('keydown', {key: 's', bubbles: true})); 0`);
+  s = await state();
+  check("S with a button focused does not set the start", s.start === before, `start=${s.start} before=${before}`);
+  await b.js(`${V}.pause(); document.activeElement.blur(); 0`);
+  await keyDown(" ");
+  const playing = await b.until(`!${V}.paused`, 3000);
+  await keyDown(" ");
+  check("Space plays and pauses the video", playing && await b.js(`${V}.paused`), `playing=${playing}`);
+
   // a sensible pair, then Save: toast, Save disabled again, on to the next item
   await b.js(`${V}.currentTime = 31; 0`); await b.until(`!${V}.seeking`);
   await click(b, "[data-set=start]");
@@ -156,7 +192,7 @@ try {
     return {href: a.getAttribute('href'), text: a.textContent, focus: document.activeElement === a,
       hidden: document.getElementById('listen-hint').hidden}; })()`);
   check("a Listen button by the title reaches the room and takes focus",
-        lb.href === "/scene/d1-s006/listen" && lb.text === "Listen" && lb.focus, lb.href);
+        lb.href === "/scene/d1-s006/listen" && lb.text === "Listen to it" && lb.focus, lb.href);
   check("the hint is hidden until F or A", lb.hidden === true, "");
   await b.js(`(() => { const i = document.createElement('input'); i.type = 'text'; i.id = 'probe';
     document.body.appendChild(i); i.focus(); })()`);

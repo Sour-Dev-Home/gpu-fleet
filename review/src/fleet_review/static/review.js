@@ -66,6 +66,7 @@ function borders() {
   const range = document.getElementById("range"), save = document.getElementById("save");
   const confirm = document.getElementById("confirm");
   const dirtyNote = document.getElementById("dirty");
+  const why = document.querySelector(".phead .why"), whyText = why ? why.textContent : "";
   // Unsaved: a slider differs from what the database holds (sec.dataset, updated on save).
   const dirty = () => ["start", "end"].some(n => Math.abs(+sliders[n].value - +sec.dataset[n]) > 0.0005);
   function show() {
@@ -79,6 +80,16 @@ function borders() {
     // An end before the start cannot be saved (the server refuses it too): say so instead of offering Save.
     const d = dirty(), bad = +sliders.start.value >= +sliders.end.value;
     save.disabled = !d || bad; confirm.disabled = bad;
+    // The one primary action follows the state: Looks right until a border moves, then Save keeps the move.
+    save.classList.toggle("p", d); confirm.classList.toggle("p", !d);
+    const moved = n => frameOf(+sliders[n].value) - frameOf(+sec.dataset[n]);
+    const parts = ["start", "end"].filter(n => moved(n) !== 0)
+      .map(n => `the ${n} by ${Math.abs(moved(n))} frame${Math.abs(moved(n)) === 1 ? "" : "s"}`);
+    for (const n of ["start", "end"]) {
+      const m = document.getElementById(n + "-moved"), k = moved(n);
+      if (m) { m.hidden = k === 0; m.textContent = k === 0 ? "" : `moved ${k > 0 ? "+" : "−"}${Math.abs(k)} frame${Math.abs(k) === 1 ? "" : "s"}`; }
+    }
+    if (why) why.textContent = parts.length ? `You moved ${parts.join(" and ")}: Save keeps ${parts.length > 1 ? "them" : "it"}.` : whyText;
     dirtyNote.hidden = !d && !bad;
     dirtyNote.textContent = bad ? "the start must be before the end" : "unsaved changes";
   }
@@ -105,6 +116,9 @@ function borders() {
     b.addEventListener("click", () => setHere(b.dataset.set)));
   // `,`/`.` step the video one frame from where it is, like an editor; the "Set ... here" buttons put a border there.
   // Capture phase: runs before a focused <video> or range slider can consume the key.
+  // S and E set the start and end at the video's frame; ignored while typing, with a modifier, or on a button.
+  const typing = t => t instanceof HTMLTextAreaElement || t instanceof HTMLSelectElement
+    || (t instanceof HTMLInputElement && !["range", "checkbox", "radio"].includes(t.type));
   window.addEventListener("keydown", e => {
     if (e.target.tagName === "TEXTAREA" || e.target.tagName === "INPUT" && e.target.type === "text") return;
     if (e.key === "," || e.key === ".") {
@@ -113,11 +127,20 @@ function borders() {
       const t = video.currentTime + (e.key === "." ? FRAME : -FRAME);
       video.currentTime = Math.min(to - from, Math.max(0, t));
     }
+    const free = !e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey && !typing(e.target)
+      && !(e.target instanceof HTMLButtonElement);
+    if (free && e.key === " ") {
+      e.preventDefault();
+      if (video.paused) video.play(); else video.pause();
+    }
+    if (!e.ctrlKey && !e.altKey && !e.metaKey && !typing(e.target) && !(e.target instanceof HTMLButtonElement)
+        && (e.key === "s" || e.key === "S" || e.key === "e" || e.key === "E")) {
+      e.preventDefault();
+      setHere(e.key.toLowerCase() === "s" ? "start" : "end");
+    }
   }, true);
   // F and A mean nothing here but are the listening room's keys: say where they work (same typing rule as listen.js).
   const hint = document.getElementById("listen-hint");
-  const typing = t => t instanceof HTMLTextAreaElement || t instanceof HTMLSelectElement
-    || (t instanceof HTMLInputElement && !["range", "checkbox", "radio"].includes(t.type));
   document.addEventListener("keydown", e => {
     if (e.ctrlKey || e.altKey || e.metaKey || e.repeat || typing(e.target)) return;
     const k = e.key.toLowerCase();
