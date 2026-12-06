@@ -19,6 +19,16 @@ async function shot(b, name) {
   console.log(`  ${name}.png`);
 }
 
+// The whole page, not only the first screen (the UI review could not see below the fold)
+async function fullShot(b, name) {
+  await sleep(250);
+  const size = await b.js("({w: document.documentElement.scrollWidth, h: document.documentElement.scrollHeight})");
+  const r = await b.send("Page.captureScreenshot", { format: "png", captureBeyondViewport: true,
+    clip: { x: 0, y: 0, width: size.w, height: Math.min(size.h, 6000), scale: 1 } });
+  writeFileSync(join(out, `${name}.png`), Buffer.from(r.result.data, "base64"));
+  console.log(`  ${name}.png`);
+}
+
 async function seekTo(b, t) {
   await b.js(`${V}.currentTime = ${t}; 0`);
   await b.until(`!${V}.seeking && ${V}.readyState >= 3`);
@@ -61,12 +71,15 @@ try {
     await b.js("window.scrollTo(0, 0)");
     await b.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 2, mobile: false });
   }
-  // Every page in the shared frame (ADR 0083), light and dark, at 1440 and 900 px wide: for the before/after review.
-  // Demo data only (startDemo); d1-s003 is the demo scene that ships a pass2.json, so pass 2 and the room show real rows.
+  // Every page in the shared frame (ADR 0083), light and dark, at 1440 and 900 px wide: for the before/after review,
+  // each as its first screen and as the whole page (<name>-full). Demo data only (startDemo); d1-s003 is the demo
+  // scene that ships a pass2.json, so pass 2 and the room show real rows; the queue's Model agreement table is the
+  // demo's invented agreement fixture; d1-s002 is the borders page with a scene card.
   const images = "[...document.images].every(i => i.complete && i.naturalWidth > 0)";
   const PAGES = [
     ["queue", "/", "true"],
     ["scene-d1-s006", "/scene/d1-s006", `${V}.readyState >= 2`],
+    ["scene-d1-s002", "/scene/d1-s002", `${V}.readyState >= 2 && ${images}`],
     ["chapter-d1", "/chapter/d1", "document.querySelectorAll('#alignment circle.dot').length > 0"],
     ["bible-d1", "/chapter/d1/bible", `document.querySelectorAll('.cands figure.cand').length >= 3 && ${images}`],
     ["pass2-d1-s003", "/scene/d1-s003/pass2", `document.getElementById('save-texts') && ${images}`],
@@ -82,6 +95,7 @@ try {
         await b.until(ready, 90000);
         if (name === "scene-d1-s006") await seekTo(b, 38.4);
         await shot(b, `${name}-${dark ? "dark" : "light"}-${width}`);
+        await fullShot(b, `${name}-${dark ? "dark" : "light"}-${width}-full`);
       }
     }
   }

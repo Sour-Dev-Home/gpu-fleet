@@ -256,6 +256,9 @@ def _seed(store: Store, sha: dict[str, str]) -> None:
             **{"based_on": sha[scene], **kw},
         )
 
+    _seed_agreement(
+        store
+    )  # first: the queue's "neighbour changed" follows the latest border correction
     add("d1-s002", "start", "confirm", 12.0)  # confirmed
     add("d1-s002", "end", "confirm", 34.0)
     add("d1-s003", "start", "confirm", 34.0)
@@ -267,6 +270,33 @@ def _seed(store: Store, sha: dict[str, str]) -> None:
     add("d1-s008", "start", "set", 151.2, reason="skip the fade-in")  # the latest scene: its
     add("d1-s008", "end", "confirm", 172.0)  # neighbour d1-s007 is queued as "neighbour changed"
     # d1-s004 is low confidence; d1-s006 is not reviewed; d1-s001 is a movie, reviewed like any scene.
+
+
+AGREEMENT_SCENE = (
+    "d1-s001"  # the demo's one reference scene: it has no pass2.json, so no pass 2 queue item
+)
+
+
+def _seed_agreement(store: Store) -> None:
+    """Invented importance confirmations on the reference scene, for the queue's Model agreement table (UI review
+    I-2): one model and prompt that earned trust, one that has not. Neither is the model of a demo pass2.json, so no
+    scene's queue reason changes."""
+
+    def entries(n: int, missed: int) -> dict:
+        # half confirmed essential, half detail; the model agrees except on `missed` of the essential ones
+        out = {}
+        for i in range(n):
+            confirmed = "essential" if i < n // 2 else "detail"
+            out[f"demo:{i}"] = {
+                "model": "detail" if i < missed else confirmed,
+                "confirmed": confirmed,
+            }
+        return out
+
+    # pass2-v0: 60 entries, all agreed (trusted, ADR 0067's bar); pass2-v1: 12 entries, 2 essentials missed (not yet)
+    for prompt, n, missed in (("pass2-v0", 60, 0), ("pass2-v1", 12, 2)):
+        value = {"model": "demo-model-old", "prompt_version": prompt, "entries": entries(n, missed)}
+        store.add(AGREEMENT_SCENE, "pass2.importance", "set", value, producer="demo")
 
 
 def _write_run(data: Path, sha: str) -> None:
@@ -500,7 +530,8 @@ def build(data: Path, run: Callable[[list[str]], None] | None = None) -> Path:
                "d1/names.json", "d1/bible.draft.json", "d1-s001", "d1-s001/manifest.tsv", "d1-s001/pass2-draft.json",
                "d1-s002", "d1-s002/card-draft.json", "d1-s002/manifest.tsv", "d1-s002/pass2-draft.json",
                "d1-s002/pass2.json", "d1-s003", "d1-s003/manifest.tsv", "d1-s003/pass2-draft.json", "d1-s003/pass2.json", "review", "review/corrections.db", "review/pass2-config.json",
-               "review/speech-rate.json", "table", "table/script-table.jsonl", "table/evt-timeline.jsonl"]  # fmt: skip
+               "review/speech-rate.json", "review/reference-scenes.json", "table", "table/script-table.jsonl",
+               "table/evt-timeline.jsonl"]  # fmt: skip
     # resolving follows symlinks and junctions alike (os.path.isjunction needs 3.12): a written path must stay put
     if linked := [p for p in written if (data / p).resolve() != data.joinpath(*p.split("/"))]:
         raise DemoError(
@@ -524,6 +555,12 @@ def build(data: Path, run: Callable[[list[str]], None] | None = None) -> Path:
     (data / "d1" / "borders.json").write_text(json.dumps(doc, indent=1), encoding="utf-8")
     _write_run(data, doc["source_sha256"])
     _write_pass2(data)
+    (data / "review").mkdir(exist_ok=True)
+    (
+        data / "review" / "reference-scenes.json"
+    ).write_text(  # the agreement fixture's scene (_seed_agreement)
+        json.dumps({"scenes": [AGREEMENT_SCENE]}), encoding="utf-8"
+    )
     (data / "d1-s002").mkdir(exist_ok=True)
     (data / "d1-s002" / "card-draft.json").write_text(
         json.dumps(
