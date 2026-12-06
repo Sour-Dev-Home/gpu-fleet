@@ -135,7 +135,9 @@ jobs:
   # cdp.mjs (taskkill) is the maintainer's own machine, covered by scripts/check.sh locally.
   review-js:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    # 20, not 10: on 2026-12-06 the one finished run took 8 min and 5 of 6 were cancelled at 10 inside listen-check,
+    # so the real length is unknown (learning log). If runs near 15, look at listen-check rather than raise this again.
+    timeout-minutes: 20
     permissions:
       contents: read
     steps:
