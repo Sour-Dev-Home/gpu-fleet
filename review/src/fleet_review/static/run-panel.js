@@ -13,8 +13,8 @@ function runs() {
     clearTimeout(timer);
     timer = wait !== null && !stopped && !document.hidden ? setTimeout(poll, wait) : null;
   };
-  const show = (seq, r) => {
-    const got = RunPlan.accept(view, seq, r);
+  const show = (seq, r, issued = null) => {
+    const got = RunPlan.accept(view, seq, r, issued);
     if (got.stale) return;
     view = got.view;
     if (got.draw) {
@@ -31,6 +31,7 @@ function runs() {
       .then(r => { if (!r.ok) { const e = new Error(String(r.status)); e.status = r.status; throw e; } return r.json(); })
       .then(r => { failures = 0; show(seq, r); })
       .catch(e => {
+        if (seq < view.seq) return; // an old GET's failure: a newer answer already set the polling
         const next = RunPlan.pollError(e.status ?? null, failures++);
         if (next.say) toast(next.say, true);
         if (next.wait === null) stopped = true;
@@ -44,7 +45,12 @@ function runs() {
     btn.disabled = true; // one press, one POST; the answer redraws the panel
     const seq = ++asked;
     post(req.url, req.body)
-      .then(r => { stopped = false; show(seq, r); if (req.body.job_id) toast("Requeued"); })
+      .then(r => {
+        stopped = false;
+        show(seq, r, asked); // the server's answer after the change: always applied (m-c)
+        status.focus(); // m-b: the pressed button is now disabled or gone; focus the status line, not the body
+        if (req.body.job_id) toast("Requeued");
+      })
       .catch(err => { btn.disabled = false; toast(err.message, true); });
   });
   document.addEventListener("visibilitychange", () => {

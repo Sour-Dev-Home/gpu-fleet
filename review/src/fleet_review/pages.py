@@ -500,7 +500,7 @@ def run_section(scene: str, snaps: list[dict]) -> str:
     line alone, so a redraw is never read out again."""
     return (
         f"<section id=runs class=runs data-scene='{esc(scene)}'>"
-        f"<p id=run-status class=sr-only aria-live=polite>{esc(run_status(snaps))}</p>"
+        f"<p id=run-status class=sr-only aria-live=polite tabindex=-1>{esc(run_status(snaps))}</p>"
         f"<div id=run-panels>{run_panels(snaps)}</div></section>"
     )
 

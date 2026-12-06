@@ -817,6 +817,28 @@ test("runs: an answer older than the one drawn is ignored (m1), and an unchanged
   assert.equal(moved.view.seq, 3);
 });
 
+test("runs: a POST answer always applies; a GET asked before it was applied is dropped (m-c, two types)", () => {
+  const ans = (p, t) => ({ html: `<p>${p} ${t}</p>`, status: `Pass 1: ${p}; Toy: ${t}`,
+    runs: [{ type: "pass1", state: p }, { type: "toy", state: t }] });
+  let v = RP.view();
+  v = RP.accept(v, 1, ans("running", "not run")).view; // a poll: pass 1 runs, so the page polls
+  // Run toy is POSTed (seq 2), then the timer's GET (seq 3) goes out; the GET is served before the run starts
+  const get3 = RP.accept(v, 3, ans("running", "not run"));
+  assert.equal(get3.stale, false);
+  v = get3.view;
+  const post2 = RP.accept(v, 2, ans("running", "running"), 3); // asked before the GET, answered after: applies
+  assert.deepStrictEqual(plain([post2.stale, post2.draw]), [false, true]);
+  v = post2.view;
+  assert.equal(RP.nextPoll(ans("running", "running").runs), RP.RUN_POLL_MS); // polling goes on
+  // the other order: the POST is answered first, then a GET asked before that answer, served before the start
+  let w = RP.accept(RP.view(), 1, ans("running", "not run")).view;
+  w = RP.accept(w, 2, ans("running", "running"), 3).view; // POST seq 2 answered; GET seq 3 already out
+  const late = RP.accept(w, 3, ans("running", "not run"));
+  assert.deepStrictEqual(plain([late.stale, late.draw]), [true, false]); // "not run" is not drawn over the run
+  const next = RP.accept(w, 4, ans("done", "running")); // the next poll applies
+  assert.deepStrictEqual(plain([next.stale, next.draw]), [false, true]);
+});
+
 test("runs: a 403 or 404 stops polling with one message; other errors back off and say so once (m2)", () => {
   for (const status of [403, 404]) {
     const e = RP.pollError(status, 0);

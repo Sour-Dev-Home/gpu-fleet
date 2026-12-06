@@ -547,7 +547,11 @@ def test_the_live_region_is_a_short_status_line_not_the_whole_panel(client, runn
         page.index("<section id=runs") : page.index("</section>", page.index("<section id=runs"))
     ]
     assert section.count("aria-live") == 1
-    assert "<p id=run-status class=sr-only aria-live=polite>Pass 1: not run</p>" in section
+    # m-b: tabindex=-1, so Run and Requeue can move focus here, not to the page body
+    assert (
+        "<p id=run-status class=sr-only aria-live=polite tabindex=-1>Pass 1: not run</p>" in section
+    )
+    assert "status.focus()" in pages.asset("run-panel.js").decode("utf-8")
     assert "<div id=run-panels>" in section and "id='run-pass1'" in section
     start(client, runner)
     body = client.get("/api/run/ch1-s002").json()
@@ -579,15 +583,16 @@ def test_shutdown_kills_every_running_childs_whole_tree(data, store):
             got.set()
 
     env = {**os.environ, "FLEET_ADMIN_TOKEN": MARKER}
-    t = threading.Thread(target=R.spawn, args=([sys.executable, "-c", CHILD], env, on_line))
+    # the runner's own spawn: its children are the runner's, so close() is about this runner only
+    t = threading.Thread(target=runner.spawn, args=([sys.executable, "-c", CHILD], env, on_line))
     try:
         with TestClient(app, base_url=BASE):
             t.start()
             assert got.wait(30) and len(pids) == 2
             # one live child (on Windows a venv's python.exe is a launcher, so its PID is not the script's)
-            assert len(R.live_children()) == 1
+            assert len(runner.children.live()) == 1
         t.join(30)
-        assert not t.is_alive() and R.live_children() == []
+        assert not t.is_alive() and runner.children.live() == []
         deadline = time.monotonic() + 10
         while any(_alive(p) for p in pids) and time.monotonic() < deadline:
             time.sleep(0.1)
@@ -595,3 +600,48 @@ def test_shutdown_kills_every_running_childs_whole_tree(data, store):
     finally:  # nothing left running, even when an assertion above failed
         for p in pids:
             _kill_pid_tree(p)
+
+
+def test_once_close_has_started_no_child_starts(data, tmp_path):
+    # m-d: a run thread between two commands must not start a token-holding child after close() took its list
+    runner = R.Runner(data, env=ENV, read_token=lambda project: MARKER)
+    runner.close()
+    flag = tmp_path / "ran"
+    lines: list[tuple[str, bool]] = []
+    code = f"open({str(flag)!r}, 'w').write('x')"
+    rc = runner.spawn(
+        [sys.executable, "-c", code],
+        dict(os.environ),
+        lambda line, err=False: lines.append((line, err)),
+    )
+    assert rc != 0 and not flag.exists()
+    assert lines == [("fleet-review is shutting down: the step was not started", True)]
+    assert runner.children.live() == []
+    # a run started now ends failed at its first command, which never starts
+    runner.start("ch1-s002", "ch1", "pass1")
+    runner.join("ch1-s002")
+    snap = runner.snapshot("ch1-s002", "pass1")
+    assert snap["state"] == "failed" and "shutting down" in snap["message"]
+
+
+def test_a_child_started_as_close_runs_is_killed_at_once(data, tmp_path, monkeypatch):
+    # m-d, the other side of the lock: close() lands between Popen and the registration; the child is killed
+    runner = R.Runner(data, env=ENV, read_token=lambda project: MARKER)
+    killed: list = []
+    real_popen = R.subprocess.Popen
+
+    def popen_then_close(*a, **kw):
+        proc = real_popen(*a, **kw)
+        runner.close()  # fleet-review starts shutting down right after the child started
+        return proc
+
+    monkeypatch.setattr(R.subprocess, "Popen", popen_then_close)
+    real_kill = R.kill_tree
+    monkeypatch.setattr(R, "kill_tree", lambda proc: killed.append(proc) or real_kill(proc))
+    lines: list = []
+    code = "import time; print('started', flush=True); time.sleep(60)"
+    t0 = time.monotonic()
+    rc = runner.spawn([sys.executable, "-c", code], dict(os.environ), lambda *a: lines.append(a))
+    assert rc != 0 and len(killed) == 1 and time.monotonic() - t0 < 30
+    assert ("fleet-review is shutting down: the step was not started", True) in lines
+    assert runner.children.live() == []

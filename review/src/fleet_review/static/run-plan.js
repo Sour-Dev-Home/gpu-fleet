@@ -31,15 +31,19 @@
     });
   }
 
-  // What the panel does with an answer (GET or POST) numbered `seq` in the order it was asked: an answer older than
-  // the one drawn is ignored (m1: a slow first GET must not draw "not run" over a run just started); the panels are
-  // redrawn only when their HTML changed and the live status line rewritten only when its words did (I2: no focus
-  // lost, nothing read out again every 2 s).
+  // What the panel does with an answer numbered `seq` in the order it was asked. A POST's answer (Run, Requeue) is
+  // the server's word after the change, so it always applies; `issued` is the highest number asked so far when it
+  // arrives, and every GET asked before then may have been served before the change, so it is dropped (m1, m-c: a
+  // slow GET must not draw "not run" over a run just started). A GET applies when no newer answer has. The panels
+  // are redrawn only when their HTML changed and the live status line rewritten only when its words did (I2).
+  // A dropped answer schedules nothing; the applied answer before it already did, so polling never stops here.
   const view = () => ({ seq: -1, html: null, status: null });
-  function accept(v, seq, answer) {
-    if (seq < v.seq) return { view: v, draw: false, say: false, stale: true };
+  function accept(v, seq, answer, issued = null) {
+    const post = issued !== null;
+    if (!post && seq < v.seq) return { view: v, draw: false, say: false, stale: true };
     const draw = answer.html !== v.html, say = answer.status !== v.status;
-    return { view: { seq, html: answer.html, status: answer.status }, draw, say, stale: false };
+    const next = post ? Math.max(v.seq, issued + 1) : seq;
+    return { view: { seq: next, html: answer.html, status: answer.status }, draw, say, stale: false };
   }
 
   // A failed poll (`status` is the HTTP status, null for a network error; `failures` the ones in a row before it):

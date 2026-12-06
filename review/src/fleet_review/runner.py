@@ -17,6 +17,7 @@ The admin token goes only into the environment of the steps that talk to the bro
 kept on a Run or sent to the browser; a line in which a child prints it has it replaced by [redacted].
 """
 
+import functools
 import json
 import os
 import re
@@ -306,20 +307,52 @@ OnLine = Callable[..., None]
 Spawn = Callable[[list[str], Mapping[str, str], OnLine], int]
 
 
-# Every child spawn() has started and not yet reaped: what Runner.close() kills at shutdown (M11). A child such as
-# `fleet-results wait` polls for hours with the admin token in its environment; it must not outlive fleet-review.
-_LIVE: set[subprocess.Popen] = set()
-_LIVE_LOCK = threading.Lock()
+SHUTTING_DOWN = "fleet-review is shutting down: the step was not started"
+CLOSED_RC = 125
 
 
-def live_children() -> list[subprocess.Popen]:
-    """The children spawn() started that have not exited yet."""
-    with _LIVE_LOCK:
-        return list(_LIVE)
+class Children:
+    """The children a Runner's spawn has started and not yet reaped: what Runner.close() kills at shutdown (M11).
+    A child such as `fleet-results wait` polls for hours with the admin token in its environment; it must not
+    outlive fleet-review. One lock guards the live set and the closing flag, so once close() has started no child
+    is added (m-d): spawn refuses before Popen, and a child that started as close() ran is killed at once."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._live: set[subprocess.Popen] = set()
+        self.closing = False
+
+    def live(self) -> list[subprocess.Popen]:
+        with self._lock:
+            return list(self._live)
+
+    def add(self, proc: subprocess.Popen) -> bool:
+        """Register proc; False (not registered) once closing."""
+        with self._lock:
+            if self.closing:
+                return False
+            self._live.add(proc)
+            return True
+
+    def discard(self, proc: subprocess.Popen) -> None:
+        with self._lock:
+            self._live.discard(proc)
+
+    def close(self) -> list[subprocess.Popen]:
+        """Set the closing flag; the children live at that moment, for the caller to kill (outside the lock)."""
+        with self._lock:
+            self.closing = True
+            return list(self._live)
 
 
-def spawn(argv: list[str], env: Mapping[str, str], on_line: OnLine) -> int:
-    """Run argv from the checkout; each output line goes to on_line(line, err) as it comes (err: from stderr)."""
+def spawn(
+    argv: list[str], env: Mapping[str, str], on_line: OnLine, *, children: Children | None = None
+) -> int:
+    """Run argv from the checkout; each output line goes to on_line(line, err) as it comes (err: from stderr).
+    With `children`, the child is registered there while it runs, and nothing starts once it is closing."""
+    if children is not None and children.closing:
+        on_line(SHUTTING_DOWN, True)
+        return CLOSED_RC
     try:
         proc = subprocess.Popen(
             argv,
@@ -353,8 +386,14 @@ def spawn(argv: list[str], env: Mapping[str, str], on_line: OnLine) -> int:
                 failures.append(e)
                 kill_tree(proc)  # the run is failing: stop the child (and its children) now, by PID
 
-    with _LIVE_LOCK:
-        _LIVE.add(proc)
+    if children is not None and not children.add(proc):
+        kill_tree(
+            proc
+        )  # close() ran between the check above and Popen: this child must not outlive the app
+        with proc:
+            proc.communicate()  # drain the pipes and reap it
+        on_line(SHUTTING_DOWN, True)
+        return CLOSED_RC
     try:
         with proc:
             readers = [
@@ -367,8 +406,8 @@ def spawn(argv: list[str], env: Mapping[str, str], on_line: OnLine) -> int:
                 t.join()
             code = proc.wait()
     finally:
-        with _LIVE_LOCK:
-            _LIVE.discard(proc)
+        if children is not None:
+            children.discard(proc)
     if failures:
         raise failures[0]
     return code
@@ -415,6 +454,9 @@ class Runner:
     ) -> None:
         self.data = data
         self.env = dict(os.environ if env is None else env)
+        self.children = Children()  # this runner's live children, killed by close()
+        if spawn is globals()["spawn"]:  # the real spawn registers its children with this runner
+            spawn = functools.partial(spawn, children=self.children)
         self.spawn, self.read_token, self.clock = spawn, read_token, clock
         self.types: dict[str, JobType] = dict(TYPES if types is None else types)
         self._log_lock = threading.Lock()  # one writer at a time to the run logs
@@ -459,8 +501,8 @@ class Runner:
 
     def close(self) -> None:
         """At shutdown (the app's lifespan): kill every live child's whole tree, by PID (gcloud.kill_tree). Its
-        run then fails on the exit code, as any killed step does."""
-        for proc in live_children():
+        run then fails on the exit code, as any killed step does. From here on no new child starts (m-d)."""
+        for proc in self.children.close():
             kill_tree(proc)
 
     def _get(self, scene: str) -> Run | None:
