@@ -1059,3 +1059,41 @@ once.
 - **Per-task reviews can't see consistency.** Status words drifted between pages, two pages had two accent buttons,
   and the rail clipped text at 1440 px. Only the whole-branch and UI reviews, looking at every page at once, found
   them. **Lesson:** the final review exists for what no single task owns.
+
+## The runner: Tasks 3-8 of ADR 0069 and what the reviews caught (2026-12-05 to 12-06)
+
+**What was built:** the code behind "Run pass 1" in fleet-review (ADR 0069, Accepted 2026-12-04). Task 3: a generic
+manifest, record and result layout with pass 1 as a preset. Task 4: `fleet-enqueue --via-broker`, with upload URLs
+re-signed when they get old. Task 5: `fleet-results wait` and `fetch --via-broker`. Task 6: the token reader
+(Secret Manager through gcloud). Task 7: the runner, with job types registered in code. Task 8: the run panel, the
+chapter-view dots and the "pass 1 not run" queue reason. Movies run like scenes (maintainer, 2026-12-06).
+
+**Numbers:**
+- Broker suite 1026 passed after Task 1, 1185 after Task 5; review suite 749 passed after the merge with the design
+  pass, 797 after Task 8, plus 86 JavaScript checks for the panel logic. Task 8 alone had 22 mutations, all caught.
+- Two parallel tracks: Tasks 6-7 (review package) ran beside Tasks 4-5 (broker package) in a second worktree, merged
+  clean. Task 8 waited for the design pass to reach main, then merged it first.
+- Review rounds: Task 4 one fix round, Task 5 two, Task 8 two; every task had a scoped re-review.
+- The live run (shot count, time, MB, dead jobs) is the maintainer's; this entry gets those numbers after it.
+
+**What went wrong, and what it taught:**
+- **The fake broker had no expiry and signed derived results.** Review found the chapter failed with a misleading
+  error against the real route, and that a 100-URL scene on a slow uplink would 403 after 300 s. **Lesson:** a fake
+  imports the real rule (`s3.SIGNABLE`, `s3.PUT_SECONDS`) and models time (a fake clock); the fix re-signs the
+  remaining files once a URL is older than 240 s.
+- **An ignored report was force-added into a commit.** It could have carried local paths; the controller amended it
+  out before any push. **Lesson:** never `git add -f`; the privacy hook checks content, not whether a file was meant
+  to be tracked.
+- **A scene id outside the ADR 0039 rule made pages return 500.** The first check was `ch\d-s\d`, but the demo uses
+  `d1-s006`; later a non-conforming id reached the snapshot. **Lesson:** validate with the rule the rest of the system
+  uses (`[a-z0-9][a-z0-9-]{0,62}` plus Windows device names), and test an id the demo data really has.
+- **A requeue race.** A requeue and a run's own updates both changed run state, and the first lock test passed even without the lock
+  (review found it vacuous); a later fix made requeue mutate state under the run lock.
+  **Lesson:** mutate the lock out and watch the test fail; a test that passes without the lock tests nothing.
+- **The shutdown token leak.** The review found that closing fleet-review left `fleet-results wait` polling for hours
+  with the admin token in its environment, and that a step could start during shutdown. **Lesson:** a child process
+  inherits your secrets; shutdown must kill the whole tree and refuse new starts under the same lock that tracks the
+  live set.
+- **Parked, not fixed:** a Stop button, step timeouts, `run_tree` ignoring its args, Ctrl+C under the POSIX process
+  group, cleanup after a hard kill, and the POSIX reap race. They are listed in the runbook section "Running pass 1
+  from fleet-review".

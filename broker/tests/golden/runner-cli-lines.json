@@ -1,0 +1,23 @@
+{
+  "about": "The CLI lines fleet-review's runner parses (ADR 0069; final review I2). The broker tests assert fleet-enqueue and fleet-results print exactly these stdout lines; review/tests/test_runner.py feeds the same lines to the runner's parser and checks the parsed values. <job N> is the job id of the scene's Nth record entry (1-based). Change a format here and in both places, or one suite goes red.",
+  "scene": "ch1-s007",
+  "enqueue": {
+    "stdout": ["fleet-enqueue: 3 uploaded, 0 already there", "fleet-enqueue: 3/3 jobs added"],
+    "parsed": {"uploaded": 3, "already": 0, "added": 3}
+  },
+  "wait": {
+    "stdout": [
+      "progress: done=1 leased=0 queued=0 dead=2 cancelled=0 unknown=0",
+      "dead: <job 2> attempts=4",
+      "dead: <job 3> attempts=0"
+    ],
+    "parsed": {
+      "progress": {"done": 1, "leased": 0, "queued": 0, "dead": 2},
+      "dead": [{"job": 2, "attempts": 4}, {"job": 3, "attempts": 0}]
+    }
+  },
+  "fetch": {
+    "stdout": ["ch1-s007: 1 done, 2 pending, 0 mismatched"],
+    "parsed": {"done": 1}
+  }
+}

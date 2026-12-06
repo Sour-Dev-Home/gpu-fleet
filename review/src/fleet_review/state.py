@@ -7,7 +7,7 @@ moved; if it now overlaps a neighbour, the scene is a conflict. Stale = the corr
 machine output's current hash: shown, queued, never applied.
 """
 
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 
 from .sources import CardDraft, SceneBorders
@@ -126,7 +126,7 @@ def card_state(view: SceneView, draft: CardDraft, store: Store) -> CardState:
 class QueueItem:
     scene: str
     panel: str  # borders | card
-    rank: int  # 1 conflict, 2 neighbour, 3 stale, 4 low confidence, 5 not reviewed
+    rank: int  # 1 conflict, 2 neighbour, 3 stale, 4 low confidence, 5 not reviewed, 6 job not run (ADR 0069)
     reason: str
     url: str | None = None  # a page that is not a scene panel (the chapter's bible)
 
@@ -140,12 +140,20 @@ def _moved(c: Correction, views: dict[str, SceneView]) -> str:
     return f"{c.target} confirmed" if abs(delta) < EPS else f"{c.target} moved {delta:+.1f} s"
 
 
+def confirmed(v: SceneView) -> bool:
+    """Borders reviewed, not stale, no conflict: done for the queue, and the scenes a job may run on (ADR 0069)."""
+    return v.reviewed and not v.stale and not v.conflict
+
+
 def build_queue(
     scenes: list[SceneBorders],
     store: Store,
     drafts: dict[str, CardDraft],
     more: Iterable[QueueItem] = (),
+    not_run: Callable[[str], list[tuple[str, str]]] | None = None,
 ) -> list[QueueItem]:
+    """`not_run(scene)` gives (panel, reason) per job type not run yet on a confirmed scene (rank 6, after every
+    review reason); None (the demo, chapter-only callers) adds none."""
     views = scene_views(scenes, store)
     last = store.latest()
     near: set[str] = set()
@@ -156,8 +164,9 @@ def build_queue(
     for name, v in views.items():
         if v.conflict:
             items.append(QueueItem(name, "borders", 1, f"conflict: {v.conflict}"))
-        elif v.reviewed and not v.stale:
-            pass
+        elif confirmed(v):
+            if not_run is not None:
+                items += [QueueItem(name, panel, 6, reason) for panel, reason in not_run(name)]
         elif name in near:
             items.append(
                 QueueItem(

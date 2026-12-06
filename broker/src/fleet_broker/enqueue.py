@@ -30,6 +30,13 @@ Manifest mode (chapter runs, ADR 0052): fleet-enqueue --manifest <data>/ch1-s007
   against its hash, then uploaded as in files mode. After the broker accepts the jobs, pass1-jobs.json
   beside the manifest gets one entry per row {shot, piece, job_id, input_sha256, model, prompt_version,
   data_class, result_key}; a rerun merges by job_id. fleet-results fetch reads it.
+  --job-type T (ADR 0069) reads T.manifest.tsv (columns id, file, sha256 in any order) and writes T-jobs.json
+  (entries keyed by id); pass1, the default, keeps manifest.tsv and pass1-jobs.json.
+
+Broker mode (ADR 0069): --manifest ... --via-broker uploads each clip through a broker-signed PUT URL (the admin
+route POST /inputs/upload-urls, up to 100 per request, asked for just before the uploads), so the PC needs only
+FLEET_ADMIN_TOKEN. A clip already stored (the broker answers present, or the PUT answers 412) counts as already
+there; any other refused PUT registers no job.
 
   fleet-enqueue --requeue ID [--requeue ID ...]   admin: a dead job goes back to queued, attempts 0.
 
@@ -61,13 +68,12 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import addressing
+from .jobtypes import PASS1, Item, Layout, layout_for
 from .limits import MAX_FOOTAGE_BYTES
 from .manifest import (
-    JOB_RECORD,
     ManifestRow,
     check_clips,
     merge_job_record,
-    parse_manifest,
     read_job_record,
     write_job_record,
 )
@@ -254,6 +260,51 @@ def file_jobs(
     ]
 
 
+def layout_jobs(
+    items: list[Item],
+    layout: Layout,
+    scene: str,
+    model: str,
+    prompt_version: str,
+    *,
+    data_class: str,
+    batch: str | None = None,
+) -> tuple[list[dict], list[dict]]:
+    """--manifest (ADR 0052, 0069): the jobs to POST, one per distinct input, with the type's own job fields
+    (pass 1: the manifest's 1-based shot); and one record entry per item: the item's key fields (pass 1: shot
+    and piece; any other type: id), then the job and the result key the worker will store under (the broker's
+    own addressing.result_key, so the two cannot drift)."""
+    jobs: dict[str, dict] = {}
+    entries = []
+    for it in items:
+        job_id = f"{batch or 'file'}-{_id_hash(it.sha256, model, prompt_version)}"
+        jobs.setdefault(
+            job_id,
+            {
+                "job_id": job_id,
+                "input_sha256": it.sha256,
+                "model": model,
+                "prompt_version": prompt_version,
+                "data_class": data_class,
+                **layout.job_fields(it),
+                **({"batch": batch} if batch else {}),
+                "scene": scene,
+            },
+        )
+        entries.append(
+            {
+                **it.key,
+                "job_id": job_id,
+                "input_sha256": it.sha256,
+                "model": model,
+                "prompt_version": prompt_version,
+                "data_class": data_class,
+                "result_key": addressing.result_key(it.sha256, model, prompt_version),
+            }
+        )
+    return list(jobs.values()), entries
+
+
 def manifest_jobs(
     rows: list[ManifestRow],
     scene: str,
@@ -263,39 +314,11 @@ def manifest_jobs(
     data_class: str,
     batch: str | None = None,
 ) -> tuple[list[dict], list[dict]]:
-    """--manifest (ADR 0052): the jobs to POST, one per distinct clip, with the manifest's 1-based shot;
-    and one pass1-jobs.json entry per row, with the result key the worker will store under (the
-    broker's own addressing.result_key, so the two cannot drift)."""
-    jobs: dict[str, dict] = {}
-    entries = []
-    for r in rows:
-        job_id = f"{batch or 'file'}-{_id_hash(r.sha256, model, prompt_version)}"
-        jobs.setdefault(
-            job_id,
-            {
-                "job_id": job_id,
-                "input_sha256": r.sha256,
-                "model": model,
-                "prompt_version": prompt_version,
-                "data_class": data_class,
-                "shot": r.shot,  # 1-based, from the manifest
-                **({"batch": batch} if batch else {}),
-                "scene": scene,
-            },
-        )
-        entries.append(
-            {
-                "shot": r.shot,
-                "piece": r.piece,
-                "job_id": job_id,
-                "input_sha256": r.sha256,
-                "model": model,
-                "prompt_version": prompt_version,
-                "data_class": data_class,
-                "result_key": addressing.result_key(r.sha256, model, prompt_version),
-            }
-        )
-    return list(jobs.values()), entries
+    """Pass 1's rows (ADR 0052): layout_jobs with the pass 1 preset."""
+    items = [PASS1.item(r) for r in rows]
+    return layout_jobs(
+        items, PASS1, scene, model, prompt_version, data_class=data_class, batch=batch
+    )
 
 
 def upload_files(client, bucket: str, files: list[InputFile], data_class: str) -> int:
@@ -411,6 +434,21 @@ def check_url(base_url: str, allow_http: bool, token_role: str = "admin") -> Non
     )
 
 
+def admin_env(env: dict[str, str]) -> tuple[str, str, bool]:
+    """(admin token, broker URL, allow plain http) from an environment, checked: the one place every admin
+    client (fleet-enqueue, fleet-results) validates them. ValueError messages never hold the token."""
+    token = env.get("FLEET_ADMIN_TOKEN", "").strip()  # a secret store may add "\n"
+    if not token:
+        raise ValueError("missing FLEET_ADMIN_TOKEN")
+    if not (token.isascii() and token.isprintable() and " " not in token):
+        # Never echoed: it is a secret, and an HTTP header cannot carry these characters.
+        raise ValueError("FLEET_ADMIN_TOKEN has spaces or control characters")
+    base_url = env.get("FLEET_BROKER_URL", "http://127.0.0.1:8000")
+    allow_http = env.get("FLEET_ALLOW_HTTP") == "1"  # the one place the opt-in is read
+    check_url(base_url, allow_http)
+    return token, base_url, allow_http
+
+
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
     """A 3xx is an error, never followed: urllib would resend the Authorization header."""
 
@@ -474,6 +512,8 @@ def parse_retry_after(header: str) -> float | None:
 
 
 def main(argv: list[str] | None = None, env: dict[str, str] | None = None) -> int:
+    from . import transfer  # here: transfer imports this module
+
     env = dict(os.environ) if env is None else env
     p = argparse.ArgumentParser(prog="fleet-enqueue", description="Add jobs to the broker.")
     what = p.add_mutually_exclusive_group(required=True)
@@ -500,6 +540,12 @@ def main(argv: list[str] | None = None, env: dict[str, str] | None = None) -> in
         help="add one job per row of a scene's manifest.tsv (fleet-segment shots): scene = its folder, "
         "shot = its 1-based shot number; writes pass1-jobs.json beside it; needs --model, "
         "--prompt-version and an inputs bucket. Use this for chapter runs",
+    )
+    p.add_argument(
+        "--job-type",
+        default="pass1",
+        help="with --manifest: pass1 (default: manifest.tsv, pass1-jobs.json) or another job type T "
+        "(T.manifest.tsv with columns id, file, sha256; writes T-jobs.json) (ADR 0069)",
     )
     p.add_argument(
         "--scene",
@@ -533,6 +579,12 @@ def main(argv: list[str] | None = None, env: dict[str, str] | None = None) -> in
         "skipped; if an upload fails no job is registered",
     )
     p.add_argument(
+        "--via-broker",
+        action="store_true",
+        help="with --manifest: upload through broker-signed PUT URLs with FLEET_ADMIN_TOKEN only, no AWS "
+        "login or bucket name (ADR 0069); an input already there is kept (If-None-Match)",
+    )
+    p.add_argument(
         "--batch",
         metavar="NAME",
         help="label the jobs as one batch for fleet-progress (lowercase letters, digits, '-'; at "
@@ -561,19 +613,31 @@ def main(argv: list[str] | None = None, env: dict[str, str] | None = None) -> in
     if args.manifest and not (args.model and args.prompt_version):
         print("fleet-enqueue: --manifest needs --model and --prompt-version", file=sys.stderr)
         return 2
+    if args.job_type != "pass1" and not args.manifest:
+        print("fleet-enqueue: --job-type goes with --manifest", file=sys.stderr)
+        return 2
+    if args.via_broker and not args.manifest:
+        print("fleet-enqueue: --via-broker goes with --manifest", file=sys.stderr)
+        return 2
+    if args.via_broker and args.data_class == "derived":
+        print(
+            "fleet-enqueue: --via-broker takes open or footage (derived stays on the maintainer's backends)",
+            file=sys.stderr,
+        )
+        return 2
+    if args.via_broker and args.upload_inputs:
+        print(
+            "fleet-enqueue: --via-broker and --upload-inputs are two ways to upload: pick one",
+            file=sys.stderr,
+        )
+        return 2
 
-    token = env.get("FLEET_ADMIN_TOKEN", "").strip()  # a secret store may add "\n"
-    if not token:
-        print("fleet-enqueue: missing FLEET_ADMIN_TOKEN", file=sys.stderr)
-        return 2
-    if not (token.isascii() and token.isprintable() and " " not in token):
-        # Never echoed: it is a secret, and an HTTP header cannot carry these characters.
-        print("fleet-enqueue: FLEET_ADMIN_TOKEN has spaces or control characters", file=sys.stderr)
-        return 2
-    base_url = env.get("FLEET_BROKER_URL", "http://127.0.0.1:8000")
-    allow_http = env.get("FLEET_ALLOW_HTTP") == "1"  # the one place the opt-in is read
     try:
-        check_url(base_url, allow_http)
+        token, base_url, allow_http = admin_env(env)
+    except ValueError as e:  # messages here never contain the token
+        print(f"fleet-enqueue: {e}", file=sys.stderr)
+        return 2
+    try:
         if args.requeue:
             statuses = [post_requeue(base_url, token, i, allow_http) for i in args.requeue]
             for job_id, status in zip(args.requeue, statuses, strict=True):
@@ -594,26 +658,45 @@ def main(argv: list[str] | None = None, env: dict[str, str] | None = None) -> in
             return 0 if ok == len(statuses) else 1
         bucket = args.upload_inputs or env.get("FLEET_INPUTS_BUCKET", "").strip()
         if args.manifest:
+            layout = layout_for(args.job_type)
             scene = args.manifest.parent.name
             if not SCENE.fullmatch(scene):
                 raise ValueError(
                     "the manifest's folder must be a scene id such as ch1-s007 "
                     "(lowercase letters, digits, '-')"
                 )
-            rows = parse_manifest(args.manifest)
-            check_clips(rows, args.data_class, MAX_FOOTAGE_BYTES)
-            record_path = args.manifest.parent / JOB_RECORD
+            items = layout.read(args.manifest)
+            check_clips(items, args.data_class, MAX_FOOTAGE_BYTES)
+            record_path = args.manifest.parent / layout.record
             old_record = read_job_record(record_path)  # refuse a broken record before any upload
-            if not bucket:
+            if not bucket and not args.via_broker:
                 raise ValueError(
-                    "--manifest needs an inputs bucket (--upload-inputs or FLEET_INPUTS_BUCKET)"
+                    "--manifest needs an inputs bucket (--upload-inputs or FLEET_INPUTS_BUCKET) "
+                    "or --via-broker"
                 )
-            jobs, entries = manifest_jobs(
-                rows, scene, model, prompt_version, data_class=args.data_class, batch=args.batch
+            jobs, entries = layout_jobs(
+                items,
+                layout,
+                scene,
+                model,
+                prompt_version,
+                data_class=args.data_class,
+                batch=args.batch,
             )
-            clips = list({r.sha256: InputFile(r.path, r.sha256, r.shot) for r in rows}.values())
-            uploaded = upload_files(_s3_client(), bucket, clips, args.data_class)
-            print(f"fleet-enqueue: {uploaded} clips uploaded")
+            clips = list(
+                {
+                    it.sha256: InputFile(it.path, it.sha256, it.key.get("shot", n))
+                    for n, it in enumerate(items)
+                }.values()
+            )
+            if args.via_broker:
+                uploaded, already = transfer.upload_via_broker(
+                    base_url, token, args.data_class, clips, allow_http
+                )
+                print(f"fleet-enqueue: {uploaded} uploaded, {already} already there", flush=True)
+            else:
+                uploaded = upload_files(_s3_client(), bucket, clips, args.data_class)
+                print(f"fleet-enqueue: {uploaded} clips uploaded")
         elif args.files:
             # Every file is checked and hashed before anything is uploaded or registered.
             files = read_files(args.files, args.data_class)
@@ -656,8 +739,8 @@ def main(argv: list[str] | None = None, env: dict[str, str] | None = None) -> in
             accepted = {j["job_id"] for j, s in zip(jobs, statuses, strict=True) if s == 201}
             kept = [e for e in entries if e["job_id"] in accepted]
             write_job_record(record_path, scene, merge_job_record(old_record, kept))
-            print(f"fleet-enqueue: {len(kept)}/{len(entries)} rows recorded in {JOB_RECORD}")
-    except UploadFailed as e:
+            print(f"fleet-enqueue: {len(kept)}/{len(entries)} rows recorded in {layout.record}")
+    except (UploadFailed, transfer.TransferError) as e:
         print(f"fleet-enqueue: upload failed, no job registered: {e}", file=sys.stderr)
         return 1
     except ValueError as e:  # messages here never contain the token

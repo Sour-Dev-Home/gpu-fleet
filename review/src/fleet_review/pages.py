@@ -22,6 +22,7 @@ def assets() -> dict[str, str]:
     """The files /static/ may serve, by path, with their media types: nothing else is reachable."""
     names = ["review.js", "chapter.js", "review.css", "pass2join.js", "listen-plan.js", "listen.js"]
     names += ["listen-strip.js", "listen-panel.js", "bible-plan.js", "bible.js", "pass2.js"]
+    names += ["run-plan.js", "run-panel.js"]
     names += [
         "fonts/" + f.name for f in _STATIC.joinpath("fonts").iterdir() if f.name.endswith(".woff2")
     ]
@@ -41,7 +42,7 @@ def asset_url(name: str) -> str:
 WINDOW = 30.0
 WIDE = 50.0
 TIMES = ("day", "night", "dusk-dawn", "indoors", "unclear")
-BADGES = {1: "conflict", 2: "neighbour", 3: "stale", 4: "low", 5: "new"}
+BADGES = {1: "conflict", 2: "neighbour", 3: "stale", 4: "low", 5: "new", 6: "not-run"}
 
 
 def _page(title: str, body: str, crumb: str = "", scripts: tuple[str, ...] = ()) -> str:
@@ -254,7 +255,9 @@ def scene_page(
     widen: bool,
     at: float | None = None,
     saves: int = 0,
+    runs: str = "",
 ) -> str:
+    """The borders page; `runs` is run_section's HTML for a confirmed scene (ADR 0069), under the border editor."""
     s = view.borders
     lo, hi = window(view, widen)
     # The preview is cut from a proxy on a 0.5 s keyframe grid, so its t=0 is the window start snapped
@@ -350,10 +353,11 @@ def scene_page(
             ),
             primary=primary,
             primary_why="Looks right keeps the machine's borders.",
-            work=borders + (_card(s.scene, card) if card else ""),
+            work=borders + runs + (_card(s.scene, card) if card else ""),
             rail=rail,
         ),
         crumb=esc(s.scene),
+        scripts=("run-plan.js", "run-panel.js") if runs else (),
     )
 
 
@@ -469,7 +473,102 @@ def chapter_page(
         work=body,
         rail=rail,
     )
-    return _page(f"Chapter {chapter}", body, crumb=esc(chapter), scripts=("chapter.js",))
+    return _page(
+        f"Chapter {chapter}", body, crumb=esc(chapter), scripts=("run-plan.js", "chapter.js")
+    )
+
+
+# A run's state and a step's status as the frame's pills (ADR 0083): the existing words and kinds, no new colours,
+# one vocabulary (running is todo on the run and on its step).
+RUN_PILLS = {
+    "none": ("plain", "not run"),
+    "running": ("todo", "running"),
+    "done": ("ok", "done"),
+    "failed": ("bad", "failed"),
+}
+STEP_PILLS = {
+    "pending": ("plain", "waiting"),
+    "running": ("todo", "running"),
+    "ok": ("ok", "done"),
+    "failed": ("bad", "failed"),
+}
+
+
+def run_section(scene: str, snaps: list[dict]) -> str:
+    """The scene's run panels (ADR 0069), in the borders page's work area under the border editor; run-panel.js
+    redraws #run-panels from GET /api/run/<scene> only when its HTML changed. The live region is the short status
+    line alone, so a redraw is never read out again."""
+    return (
+        f"<section id=runs class=runs data-scene='{esc(scene)}'>"
+        f"<p id=run-status class=sr-only aria-live=polite tabindex=-1>{esc(run_status(snaps))}</p>"
+        f"<div id=run-panels>{run_panels(snaps)}</div></section>"
+    )
+
+
+def run_status(snaps: list[dict]) -> str:
+    """What the live region says: each type's state in words, and the step a running one is on."""
+
+    def one(s: dict) -> str:
+        words = RUN_PILLS.get(s["state"], ("plain", s["state"]))[1]
+        on = next((st["label"] for st in s["steps"] if st["status"] == "running"), None)
+        return f"{s['label']}: {words}" + (f", {on}" if s["state"] == "running" and on else "")
+
+    return "; ".join(one(s) for s in snaps)
+
+
+def run_panels(snaps: list[dict]) -> str:
+    return "".join(run_panel(s) for s in snaps)
+
+
+def run_panel(s: dict) -> str:
+    """One job type's panel, drawn from its step table: the same component for every type. Its buttons are
+    secondary (.btn): the borders page's one primary stays the borders action (ADR 0083)."""
+    kind, state = esc(s["type"]), s["state"]
+    disabled = " disabled" if state == "running" else ""
+    button = f"<button class=btn data-run='{kind}'{disabled}>Run {esc(s['label'].lower())}</button>"
+    meta = (
+        f"<span class=dim>{esc(s['model'])} &middot; {esc(s['prompt_version'] or '')}</span>"
+        if s.get("model")
+        else ""
+    )
+
+    def step(st: dict) -> str:
+        return (
+            f"<li class='step {esc(st['status'])}'><span class=step-label>{esc(st['label'])}</span>"
+            f"{pill(*STEP_PILLS.get(st['status'], ('plain', st['status'])))}"
+            f"<span class=step-summary>{esc(st['summary'])}</span></li>"
+        )
+
+    notes = ""
+    if s.get("hint"):
+        notes += f"<p class='note stale'>&#9888; {esc(s['hint'])}</p>"
+    if s.get("message"):
+        cls = "note conflict" if state == "failed" else "note"
+        notes += f"<p class='{cls}'>{esc(s['message'])}</p>"
+    dead = "".join(
+        f"<li><span class=num>{esc(d['job_id'])}</span> <span class=dim>"
+        f"{count(int(d['attempts']), 'attempt')}</span> <button class=btn "
+        f"data-requeue='{esc(d['job_id'])}' data-type='{kind}'>Requeue</button></li>"
+        for d in s.get("dead", [])
+    )
+    where = f"<code>{esc(s['results'])}</code>"
+    if state == "done" and s.get("fetched"):
+        done = f"<p class=fetched>{esc(s['fetched'])} &middot; results in {where}</p>"
+    elif state == "done":
+        done = f"<p class=dim>Results on disk in {where}</p>"
+    else:
+        done = ""
+    steps = "".join(step(st) for st in s["steps"])
+    return (
+        f"<div class='run-panel' id='run-{kind}' data-state='{esc(state)}'>"
+        f"<div class=run-head><h2 class=sect>{esc(s['label'])}</h2>"
+        f"{pill(*RUN_PILLS.get(state, ('plain', state)))}{button}{meta}</div>"
+        + (f"<ol class=steps>{steps}</ol>" if steps else "")
+        + notes
+        + (f"<ul class=dead>{dead}</ul>" if dead else "")
+        + done
+        + "</div>"
+    )
 
 
 def _card(scene: str, cs: CardState) -> str:

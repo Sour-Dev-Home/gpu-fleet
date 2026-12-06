@@ -178,8 +178,7 @@ class DownloadUrlsIn(Strict):
     sign: Annotated[bool, Field(strict=True)] = True
 
 
-# The broker role writes inputs/ and reads results/ of these classes only (ADR 0043, 0069); never derived.
-SIGNABLE = ("open", "footage")
+SIGNABLE = s3.SIGNABLE  # open and footage; never derived (ADR 0043, 0069)
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 _JOB_ID = re.compile(NAME)  # the same job-id rule as the path routes; length is checked beside it
 

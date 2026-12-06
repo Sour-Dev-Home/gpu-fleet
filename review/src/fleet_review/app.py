@@ -20,10 +20,12 @@ from fastapi.responses import (
 from . import bible, choices, listen, pages, pass2review, pass2rules
 from .chapter import chapter_dirs, chapter_payload, line_detail, load_run
 from .chapter import scene_state as chapter_scene_state
+from .gcloud import TokenError
 from .media import Media, snap
+from .runner import AlreadyRunning, ConfigError, RequeueFailed, Runner, check_scene
 from .security import inside, install_guard
 from .sources import SourceError, load_card_draft, load_scenes, validate_card
-from .state import EPS, build_queue, card_state, scene_views
+from .state import EPS, SceneView, build_queue, card_state, confirmed, scene_views
 from .store import Store
 
 PLACES_LOCK = (
@@ -71,7 +73,9 @@ def create_app(
     media: Media | None = None,
     table: Path | None = None,
     cues: Path | None = None,
+    runner: Runner | None = None,
 ) -> FastAPI:
+    """`runner` runs jobs from the scene page (ADR 0069); None (the demo, ruling C10) offers no run anywhere."""
     data = data.resolve()
     table = (
         table.resolve() if table is not None else None
@@ -84,6 +88,8 @@ def create_app(
     async def lifespan(_: FastAPI):
         yield
         media.close()  # Ctrl+C: stop the proxy builder's ffmpeg and remove its temp file
+        if runner is not None:
+            runner.close()  # and every run's child tree (M11): no `fleet-results wait` left holding the token
 
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
     install_guard(app, token, port)
@@ -115,8 +121,37 @@ def create_app(
             + pass2review.verdict_items(data, scenes, store)
         )
 
+    def plain_id(scene: str) -> bool:
+        """ADR 0039's scene id rule, checked before a scene id reaches the runner (which refuses any other)."""
+        try:
+            check_scene(scene)
+        except ValueError:
+            return False
+        return True
+
+    def runnable(view) -> bool:
+        """A confirmed scene, in-engine or movie, with a plain id: the scenes a job may run on (maintainer,
+        2026-12-06)."""
+        return runner is not None and plain_id(view.borders.scene) and confirmed(view)
+
+    def queue(scenes, ds):
+        """The review queue, then "<type> not run" per job type on a runnable scene (rank 6, ADR 0069)."""
+
+        def not_run(scene: str) -> list[tuple[str, str]]:
+            # build_queue asks for confirmed scenes only; the id is checked before it reaches the runner
+            if runner is None or not plain_id(scene):
+                return []
+            return [
+                (f"run-{name}", f"{t.label.lower()} not run")
+                for name, t in runner.types.items()
+                if runner.snapshot(scene, name)["state"] == "none"
+            ]
+
+        more = extra_items(scenes)
+        return build_queue(scenes, store, ds, more=more, not_run=not_run if runner else None)
+
     def next_url(scenes, ds) -> str | None:
-        q = build_queue(scenes, store, ds, more=extra_items(scenes))
+        q = queue(scenes, ds)
         if not q:
             return None
         return q[0].url or f"/scene/{q[0].scene}#{q[0].panel}"
@@ -138,7 +173,7 @@ def create_app(
     def home():
         scenes, views, ds = state()
         return pages.queue_page(
-            build_queue(scenes, store, ds, more=extra_items(scenes)),
+            queue(scenes, ds),
             views,
             list(chapter_dirs(data, scenes)),
             agreement_table(),
@@ -147,7 +182,7 @@ def create_app(
     @app.get("/api/queue")
     def api_queue():
         scenes, _, ds = state()
-        return [i.__dict__ for i in build_queue(scenes, store, ds, more=extra_items(scenes))]
+        return [i.__dict__ for i in queue(scenes, ds)]
 
     @app.get("/next")
     def next_item():
@@ -160,12 +195,18 @@ def create_app(
             raise HTTPException(400, "at must be a finite number of seconds")
         _, view, ds = view_of(scene)
         d = ds.get(scene)
+        runs = (
+            pages.run_section(scene, [runner.snapshot(scene, n) for n in runner.types])
+            if runnable(view)
+            else ""
+        )
         return pages.scene_page(
             view,
             card_state(view, d, store) if d else None,
             bool(widen),
             at,
             saves=len(store.history(scene)),
+            runs=runs,
         )
 
     @app.get("/scene/{scene}/listen", response_class=HTMLResponse)
@@ -805,5 +846,84 @@ def create_app(
         if path is None:
             raise HTTPException(404)
         return FileResponse(path, media_type=listen.CUE_TYPES[path.suffix])
+
+    # ---- runs (ADR 0069): the page talks to fleet-review only; answers carry states and counts, never the token,
+    # a signed URL, the broker's address or a raw output line (ruling C6; runner.scrubber replaces the token and
+    # the broker's URL and host in the one failure line a message may carry) ----
+    def run_scene(scene: str) -> tuple[Runner, SceneView]:
+        """The runner and the scene's view: 404 without a runner, for an id that is not a plain scene id (ADR
+        0039, checked before any other use) or a scene that is not loaded."""
+        if runner is None:
+            raise HTTPException(404, "this app runs no jobs")
+        if not plain_id(scene):
+            raise HTTPException(404, "no scene with that id")
+        return runner, view_of(scene)[1]
+
+    def job_type(r: Runner, body: dict) -> str:
+        name = body.get("type")
+        if not isinstance(name, str) or name not in r.types:
+            raise HTTPException(400, "unknown job type")
+        return name
+
+    def runs_payload(r: Runner, scene: str) -> dict:
+        snaps = [r.snapshot(scene, name) for name in r.types]
+        return {
+            "scene": scene,
+            "runs": snaps,
+            "status": pages.run_status(snaps),
+            "html": pages.run_panels(snaps),
+        }
+
+    @app.get("/api/run/{scene}")
+    def api_run(scene: str):
+        r, _ = run_scene(scene)
+        return runs_payload(r, scene)
+
+    @app.post("/api/run/{scene}")
+    def start_run(scene: str, body: dict):
+        r, view = run_scene(scene)
+        if not runnable(view):
+            raise HTTPException(409, "confirm the scene's borders first")
+        name = job_type(r, body)
+        try:
+            r.start(scene, view.borders.chapter, name)
+        except AlreadyRunning as e:
+            raise HTTPException(409, str(e)) from e
+        except (ConfigError, ValueError) as e:
+            raise HTTPException(400, str(e)) from e
+        return runs_payload(r, scene)
+
+    @app.post("/api/run/{scene}/requeue")
+    def requeue_run_job(scene: str, body: dict):
+        r, _ = run_scene(scene)
+        name, job_id = job_type(r, body), body.get("job_id")
+        if not isinstance(job_id, str):
+            raise HTTPException(400, "requeue needs a job id")
+        try:  # the runner refuses any id that is not a dead job of this scene's last run of this type
+            r.requeue(scene, name, job_id)
+        except LookupError as e:
+            raise HTTPException(404, str(e)) from e
+        except ConfigError as e:  # local config, as on Run (the brief: 400 for a bad runner.json)
+            raise HTTPException(400, str(e)) from e
+        except (TokenError, RequeueFailed) as e:
+            raise HTTPException(502, str(e)) from e
+        return runs_payload(r, scene)
+
+    @app.get("/api/chapter/{chapter}/runs")
+    def api_chapter_runs(chapter: str):
+        """A dot per scene and job type: none, running, done or failed (ADR 0069). States only."""
+        mine, _, _ = chapter_of(chapter)
+        if runner is None:
+            return {"types": [], "scenes": {}}
+        return {
+            "types": [{"name": t.name, "label": t.label} for t in runner.types.values()],
+            "scenes": {
+                v.borders.scene: {
+                    n: runner.snapshot(v.borders.scene, n)["state"] for n in runner.types
+                }
+                for v in mine
+                if plain_id(v.borders.scene)
+            },
+        }
 
     return app
