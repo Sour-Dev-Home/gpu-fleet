@@ -147,9 +147,9 @@ def test_other_start_failures_are_a_sentence_without_the_path(error):
 
 GRANDCHILD = "import time; time.sleep(120)"
 CHILD = (
-    "import subprocess, sys, time\n"
+    "import os, subprocess, sys, time\n"
     f"g = subprocess.Popen([sys.executable, '-c', {GRANDCHILD!r}])\n"
-    "open(sys.argv[1], 'w').write(str(g.pid))\n"
+    "open(sys.argv[1], 'w').write(f'{os.getpid()} {g.pid}')\n"
     "time.sleep(120)\n"
 )
 
@@ -167,6 +167,17 @@ def alive(pid: int) -> bool:
     return True
 
 
+def kill_pid_tree(pid: int) -> None:
+    """Test cleanup, by PID only: taskkill /T /F on Windows, SIGKILL elsewhere; a PID that is gone is fine."""
+    if sys.platform == "win32":
+        subprocess.run(["taskkill", "/T", "/F", "/PID", str(pid)], capture_output=True, check=False)
+    else:
+        try:
+            os.kill(pid, 9)
+        except OSError:
+            pass
+
+
 def test_a_timeout_returns_in_time_and_kills_the_whole_tree(tmp_path, monkeypatch):
     """gcloud.cmd -> cmd.exe -> python: killing only the first leaves the last holding the pipes."""
     pidfile, script = tmp_path / "grandchild.pid", tmp_path / "child.py"
@@ -180,24 +191,29 @@ def test_a_timeout_returns_in_time_and_kills_the_whole_tree(tmp_path, monkeypatc
         exe.chmod(0o755)
     # the wrapper ignores gcloud's own arguments by passing only the pidfile
     monkeypatch.setattr("fleet_review.gcloud.TIMEOUT", 4)
-    grandchild = None
+    wrapper = []  # the PID of the process the code under test starts (the .cmd wrapper on Windows)
+    real_popen = subprocess.Popen
+
+    def recording_popen(*a, **kw):
+        proc = real_popen(*a, **kw)
+        wrapper.append(proc.pid)
+        return proc
+
+    monkeypatch.setattr("fleet_review.gcloud.subprocess.Popen", recording_popen)
     try:
         t0 = time.monotonic()
         with pytest.raises(TokenError, match="did not answer"):
             read_admin_token(None, which=lambda name: str(exe))
         took = time.monotonic() - t0
-        grandchild = int(pidfile.read_text()) if pidfile.exists() else None
         assert took < 4 + 15
-        assert grandchild is not None, "the child never started its grandchild"
+        middle, grandchild = (int(x) for x in pidfile.read_text().split())
         deadline = time.monotonic() + 5
         while alive(grandchild) and time.monotonic() < deadline:
             time.sleep(0.1)
-        assert not alive(grandchild)
-    finally:
-        if grandchild is not None and alive(grandchild):  # leave nothing running, by PID only
-            if sys.platform == "win32":
-                subprocess.run(
-                    ["taskkill", "/F", "/PID", str(grandchild)], capture_output=True, check=False
-                )
-            else:
-                os.kill(grandchild, 9)
+        assert not alive(grandchild) and not alive(middle)
+    finally:  # leave nothing running, even when an assertion above failed: every PID recorded, as a tree
+        pids = list(wrapper)
+        if pidfile.exists():
+            pids += [int(x) for x in pidfile.read_text().split()]
+        for pid in pids:
+            kill_pid_tree(pid)

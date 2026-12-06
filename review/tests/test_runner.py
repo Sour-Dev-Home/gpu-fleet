@@ -3,7 +3,11 @@ one run per scene, the admin token only in the broker steps' environment, runner
 refused when it names anything else. A fake spawn records the commands; nothing runs."""
 
 import json
+import os
+import subprocess
+import sys
 import threading
+import time
 
 import pytest
 from fleet_review import runner as R
@@ -330,11 +334,23 @@ def test_a_scene_that_could_leave_the_data_folder_is_refused_everywhere(tmp_path
     assert not (tmp_path / "review" / "runs").exists()
 
 
-def test_a_chapter_that_is_not_a_chapter_id_is_refused(tmp_path):
+@pytest.mark.parametrize(
+    "chapter", ["../x", "a/b", "a.b", "", "CH1", "con", "NUL", "com1", "x" * 64]
+)
+def test_a_chapter_that_is_not_a_chapter_id_is_refused(tmp_path, chapter):
     r, sp = make(tmp_path)
     with pytest.raises(ValueError, match="chapter"):
-        r.start("ch1-s002", "../x", "pass1")
+        r.start("ch1-s002", chapter, "pass1")
     assert sp.calls == []
+
+
+@pytest.mark.parametrize(("chapter", "scene"), [("d1", "d1-s006"), ("ch1", "ch1-s007")])
+def test_the_demo_and_the_game_chapters_are_accepted(tmp_path, chapter, scene):
+    r, sp = make(tmp_path)
+    r.start(scene, chapter, "pass1")
+    r.join(scene)
+    assert sp.calls and r.snapshot(scene, "pass1")["state"] in ("done", "failed")
+    assert chapter in sp.calls[1][1]  # fleet-segment shots got it
 
 
 # --- the token ---
@@ -611,8 +627,6 @@ def test_a_new_run_starts_a_new_log(tmp_path):
 
 # --- the real spawn, against real children (only sys.executable runs) ---
 
-import sys
-
 
 def spawn_py(code, on_line, timeout=30):
     """R.spawn of a python -c child in a thread; returns (result_or_exception, finished)."""
@@ -686,3 +700,54 @@ def test_a_reader_failure_ends_the_run_as_failed_not_running(tmp_path):
     assert snap["state"] == "failed" and "runner stopped" in snap["message"]
     r.start("ch1-s002", "ch1", "pass1")  # not locked "running" forever: Run again is allowed
     r.join("ch1-s002")
+
+
+def _alive(pid: int) -> bool:
+    if sys.platform == "win32":
+        out = subprocess.run(
+            ["tasklist", "/FI", f"PID eq {pid}", "/NH"], capture_output=True, text=True, check=False
+        ).stdout
+        return str(pid) in out
+    try:
+        os.kill(pid, 0)
+    except OSError:
+        return False
+    return True
+
+
+def _kill_pid_tree(pid: int) -> None:
+    if sys.platform == "win32":
+        subprocess.run(["taskkill", "/T", "/F", "/PID", str(pid)], capture_output=True, check=False)
+    else:
+        try:
+            os.kill(pid, 9)
+        except OSError:
+            pass
+
+
+def test_a_failing_line_handler_kills_the_childs_whole_tree():
+    """A child (and its own child) that would run for minutes: spawn must not wait for them."""
+    code = (
+        "import os, subprocess, sys, time\n"
+        "g = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)'])\n"
+        "print(os.getpid(), g.pid, flush=True)\n"
+        "time.sleep(120)\n"
+    )
+    pids = []
+
+    def on_line(line, err=False):
+        pids.extend(int(x) for x in line.split())
+        raise RuntimeError("invented handler failure")
+
+    try:
+        t0 = time.monotonic()
+        result, finished = spawn_py(code, on_line, timeout=30)
+        assert finished and isinstance(result, RuntimeError)
+        assert time.monotonic() - t0 < 25 and len(pids) == 2
+        deadline = time.monotonic() + 5
+        while any(_alive(p) for p in pids) and time.monotonic() < deadline:
+            time.sleep(0.1)
+        assert not any(_alive(p) for p in pids)
+    finally:  # nothing may be left running, even when an assertion above failed
+        for p in pids:
+            _kill_pid_tree(p)

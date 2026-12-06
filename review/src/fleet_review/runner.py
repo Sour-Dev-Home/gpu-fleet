@@ -21,13 +21,14 @@ import json
 import os
 import re
 import subprocess
+import sys
 import threading
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from .gcloud import PROJECT, TokenError, read_admin_token
+from .gcloud import PROJECT, TokenError, kill_tree, read_admin_token
 
 REPO = Path(__file__).resolve().parents[3]  # the checkout: review/src/fleet_review/runner.py
 CONFIG = "runner.json"
@@ -42,7 +43,6 @@ ITEM_ID = re.compile(r"[a-z0-9][a-z0-9_-]{0,62}")
 # become <data>/con or runs/con.log.
 SCENE = re.compile(r"[a-z0-9][a-z0-9-]{0,62}")
 DEVICE = re.compile(r"con|prn|aux|nul|com[1-9]|lpt[1-9]", re.IGNORECASE)
-CHAPTER = re.compile(r"ch\d{1,3}")
 UPLOADABLE = ("open", "footage")  # the data classes the broker signs uploads for
 
 # Anchored, and applied to stdout lines only: error text on stderr cannot add a phantom dead job.
@@ -56,9 +56,17 @@ def _fetched(scene: str) -> re.Pattern[str]:
     return re.compile(rf"^{re.escape(scene)}: (\d+) done, (\d+) pending, (\d+) mismatched")
 
 
+def _check_id(value: str, what: str, example: str) -> None:
+    if not SCENE.fullmatch(value) or DEVICE.fullmatch(value):
+        raise ValueError(f"{what} is not a {what} id such as {example}")
+
+
 def check_scene(scene: str) -> None:
-    if not SCENE.fullmatch(scene) or DEVICE.fullmatch(scene):
-        raise ValueError("scene is not a scene id such as ch1-s007")
+    _check_id(scene, "scene", "ch1-s007")
+
+
+def check_chapter(chapter: str) -> None:
+    _check_id(chapter, "chapter", "ch1 or d1")
 
 
 class ConfigError(Exception):
@@ -310,6 +318,8 @@ def spawn(argv: list[str], env: Mapping[str, str], on_line: OnLine) -> int:
             text=True,
             encoding="utf-8",
             errors="replace",
+            # POSIX: its own process group, so kill_tree can end the whole tree. Windows: taskkill /T walks it.
+            start_new_session=sys.platform != "win32",
         )
     except OSError as e:
         on_line(f"could not start {Path(argv[0]).name}: {type(e).__name__}", True)
@@ -328,6 +338,7 @@ def spawn(argv: list[str], env: Mapping[str, str], on_line: OnLine) -> int:
                     on_line(line.rstrip("\r\n"), is_err)
             except Exception as e:  # noqa: BLE001
                 failures.append(e)
+                kill_tree(proc)  # the run is failing: stop the child (and its children) now, by PID
 
     with proc:
         readers = [
@@ -380,8 +391,7 @@ class Runner:
         """Start a run in a thread. KeyError for an unregistered type, ConfigError for a bad runner.json,
         ValueError for a scene id that is not a plain id, AlreadyRunning while this scene has a run going."""
         check_scene(scene)
-        if not CHAPTER.fullmatch(chapter):
-            raise ValueError("chapter is not a chapter id such as ch1")
+        check_chapter(chapter)
         t = self.types[type_name]
         cfg = load_config(self.data, self.env, self.types)
         tc = cfg.types[type_name]

@@ -73,6 +73,8 @@ def run_tree(argv: list[str], *, timeout: float, **_ignored) -> subprocess.Compl
             try:
                 proc.communicate(timeout=5)
             except subprocess.TimeoutExpired:
+                # Known edge: if the tree kill failed and a grandchild still holds a pipe, Popen.__exit__
+                # below closes stdout and can then block without a bound; acceptable while taskkill /T works.
                 pass
             raise
         return subprocess.CompletedProcess(argv, proc.returncode, out, err)
