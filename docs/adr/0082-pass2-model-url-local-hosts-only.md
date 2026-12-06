@@ -1,6 +1,6 @@
 # 0082. Pass 2 sends frames and dialogue only to a local model host unless told otherwise
 
-**Status:** Proposed
+**Status:** Accepted (the maintainer, 2026-12-05: "approve adr 0082")
 **Date:** 2026-12-05
 **Builds on:** the data-class rule in `CLAUDE.md` and GLOSSARY.md ("Data class"): copyrighted footage, and the
 `derived` text made from it, stay on the maintainer's machines. Found by the final review of `feat/pass2-v2` (M12).
