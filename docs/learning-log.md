@@ -1229,3 +1229,17 @@ guard and a correctness bug in a finder that pre-picks a default. When a matcher
 false positive costs in each one. Also: the worker's view reader checked the speaker keys exactly, so writing the new
 field without teaching it would have made pass 2 refuse every chapter with a marked name. Reading every consumer of
 the file before changing its shape found it; a worker test now pins that the field loads (and only as `true`).
+
+## A CI job that timed out for a whole afternoon without anyone noticing (2026-12-06)
+
+The `review-js` job (six browser and JS checks, Edge plus fleet-review on the runner) has `timeout-minutes: 10`.
+On 2026-12-06, 5 of its 6 runs were **cancelled at 10 minutes**, on main and on PR branches. The one that passed took
+8 minutes, and every cancelled run stopped inside the last check, `listen-check`, after the other five passed. Locally
+the same checks pass. Nobody noticed until PR #174's hold script reported "CI FAILED": review-js is not a required
+check, so #172 and #173 merged with it cancelled, and a cancel looks like noise rather than a failure.
+
+Fix: `timeout-minutes: 20`. A hung browser still stops; at most 10 more free runner minutes on a public repo.
+Later: find what is slow in `listen-check`, or give it its own job.
+
+**Lesson:** a check that is not required and fails by timeout gets ignored. Look at the duration of the passes too:
+8 of 10 minutes was the warning, before the cancels started.
