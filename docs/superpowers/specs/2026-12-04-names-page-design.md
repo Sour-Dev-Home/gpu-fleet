@@ -1,9 +1,11 @@
 # The names page: when the player learns each name, decided once for the whole game
 
-**Status:** draft for the maintainer's review (2026-12-04). **ADR:** 0070 (to write, Proposed), superseding the
-"per-chapter, hand-written" part of 0055 item 6. **Builds on:** ADR 0053 (maintainer-confirmed names, "a names page"),
-0055 (`names.json` shape; the room only reads it), 0067 (pass 2 v2: `refer_as`, the bible's speaker link, the
-`<HERO_NAME>` token). **Branch:** feat/pass2-v2, after Task 13h (bible labels).
+**Status:** approved by the maintainer, 2026-12-05 (the mockup and the decisions in section 12: "yes to all").
+**ADR:** [0070](../../adr/0070-names-page-game-wide-reveals.md) (Proposed), superseding the "per-chapter,
+hand-written" part of 0055 item 6. **Builds on:** ADR 0053 (maintainer-confirmed names, "a names page"), 0055
+(`names.json` shape; the room only reads it), 0067 (pass 2 v2: `refer_as`, the bible's speaker link, the `<HERO_NAME>`
+token), 0083 (the page frame). **Mockup** (invented names): https://claude.ai/artifact/FdrSxdj74b5K6nhGhmELUi.
+Built after the review-app design pass (ADR 0083), in its frame.
 
 ## 1. Why
 
@@ -131,4 +133,33 @@ the workflow (candidates, decide once, chapter views) is the same.
 ## 11. Out of scope
 
 Per-chapter overrides of a reveal; names for places (the bible's places are never named, ADR 0067); automatic
-decisions (the page only proposes); editing the script table.
+decisions (the page only proposes); editing the script table; reveals by a sign or a menu (maintainer, 2026-12-05).
+
+## 12. Decisions (maintainer, 2026-12-05: "yes to all")
+
+These override anything above that differs.
+
+1. **Candidates:**
+   - Show 2-3 for now: "someone says the name" and "their first line".
+   - "The box shows the name" waits for `speakerShown`, which was requested from the Metaphor session on 2026-12-05.
+   - A chapter that isn't captured yet uses event-id order, and the page labels it "approximate".
+2. **The default pick** is the first moment someone says the name. "Their first line" is the default only when nobody
+   ever says it.
+3. **ch1's 9 progress-dependent speakers** are migrated with their current values, `decided_by: "migrated"`, and
+   listed under Check. That way the regenerated ch1 view still equals today's file, and pass 2 keeps accepting ch1.
+4. **The header's primary action is Next undecided.** Every decision saves at once, with Undo in the rail; there is no
+   batch Save.
+5. **Box and forms edits:**
+   - On an undecided row, they save with the decision button.
+   - On a decided row, a Save button turns accent when they change.
+6. **A form shared by two speakers** (a family name) is flagged red until it's marked "shared on purpose". After that,
+   it stays guarded until the earlier of the two reveals.
+7. **Roles:**
+   - The page proposes `kind: "role"` when the box equals the speaker from the speaker's first line and no line says
+     it as a name.
+   - There is no word list for now.
+   - The maintainer confirms each role.
+8. **When an uncaptured chapter is captured later:** once its scene borders are confirmed, its candidates are re-ranked,
+   and any decision whose moment changed moves back to Check.
+9. **Two accent buttons at once:** Next undecided (the page) and Known from here (the open row). This is accepted, as
+   with the bible page's per-card Save.
