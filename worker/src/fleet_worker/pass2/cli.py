@@ -3,9 +3,9 @@
   spike run --bundles DIR --out DIR --model NAME [--ollama-url URL]
   spike seal --runs DIR --bundles DIR --models SMALL LARGE --out DIR
   spike tally --key FILE --scores FILE --incumbent NAME
-  bible --data DIR --chapter ID --table DIR --model NAME [--ollama-url URL] [--placed | --replace] ...
+  bible --data DIR --chapter ID --table DIR [--model NAME] [--ollama-url URL] [--placed | --replace] ...
+  run --data DIR --chapter ID --table DIR [--scene ID ...] [--ollama-url URL]   (the model pass2/models.lock pins)
   bible-score --draft FILE --gold FILE [--json]
-The pass 2 runner (`run`, plan Task 8) is not built yet.
 Frames and derived text go only to the --ollama-url given (a loopback or private-network host unless
 --allow-remote-model); never print model text to the console or a log."""
 
@@ -23,8 +23,8 @@ from urllib.parse import urlsplit
 import httpx
 
 from ..loop import JobFailed
-from ..ollama import validate_doc
-from ..packaged import load_schema
+from ..ollama import ModelServerUnavailable, check_models, validate_doc
+from ..packaged import load_model_lock, load_schema
 from . import bible, config, evt, llm, speaker_bible, spike
 from . import frames as frames_mod
 
@@ -284,7 +284,9 @@ def _parser() -> argparse.ArgumentParser:
     b.add_argument("--data", required=True, type=Path)
     b.add_argument("--chapter", required=True)
     b.add_argument("--table", required=True, type=Path)
-    b.add_argument("--model", required=True)
+    b.add_argument(
+        "--model", default=None, help="default: the model pass2/models.lock pins (ADR 0068)"
+    )
     _model_url_args(b)
     b.add_argument(
         "--lore",
@@ -331,6 +333,14 @@ def _parser() -> argparse.ArgumentParser:
         default=None,
         help="refused: the bible reads game data only (ADR 0067)",
     )
+    r2 = sub.add_parser(
+        "run", help="write <scene>/pass2.json per scene with the pinned model (ADR 0067, 0068)"
+    )
+    r2.add_argument("--data", required=True, type=Path)
+    r2.add_argument("--chapter", required=True)
+    r2.add_argument("--table", required=True, type=Path)
+    r2.add_argument("--scene", action="append", default=[], help="only this scene (repeatable)")
+    _model_url_args(r2)
     s = sub.add_parser(
         "bible-score", help="score a bible draft against a confirmed bible.json (ADR 0073)"
     )
@@ -374,12 +384,77 @@ def main(argv: list[str] | None = None) -> int:
             return 1
     if a.cmd == "bible-score":
         return _bible_score(a)
+    if a.cmd == "run":
+        return _run(a)
     if a.cmd == "bible":
+        if a.model is None:
+            a.model = _lock_model()[0]
         if a.reference is not None:
             print(REFERENCE_REFUSED, file=sys.stderr)
             return 2
         return _bible(a)
     return 2
+
+
+def _lock_model() -> tuple[str, str]:
+    ((name, digest),) = load_model_lock("pass2/models.lock").items()
+    return name, digest
+
+
+def _run(a) -> int:
+    """fleet-pass2 run: one pass2.json per scene; console and log carry codes and numbers, never text."""
+    from . import run as runner
+    from .bundle import ChapterError, Skip, build_scene, load_chapter
+    from .config import load_config, read_rate, speech_cps
+
+    model, _ = _lock_model()
+    client = _client(a.ollama_url)
+    try:
+        digest = check_models(client, load_model_lock("pass2/models.lock"))[model]
+    except ModelServerUnavailable as e:  # refuses another build or a Thinking edition
+        print(f"{a.chapter}: {e}", file=sys.stderr)
+        return 1
+    try:
+        ch = load_chapter(a.data, a.chapter, a.table)
+    except ChapterError as e:
+        print(f"{a.chapter}: skipped: {e}", file=sys.stderr)
+        return 1
+    cfg = load_config(a.data)
+    cps = speech_cps(read_rate(a.data), cfg)
+    failed = 0
+    seconds = [0.0]  # model time of the scene in flight
+
+    def ask(bundle_doc: dict, note: str) -> dict | None:
+        reply = llm.ask(client, model, runner.PROMPT, bundle_doc, note=note)
+        seconds[0] += reply.seconds
+        try:
+            return json.loads(reply.text)
+        except ValueError:
+            return None
+
+    for s in ch.scenes:
+        if a.scene and s["scene"] not in a.scene:
+            continue
+        inp = build_scene(ch, a.data, s["scene"], cfg, cps)
+        if isinstance(inp, Skip):
+            print(f"{inp.scene}: skipped: {inp.reason}")
+            continue
+        seconds[0] = 0.0
+        try:
+            out = runner.run_scene(
+                inp, ask, model, digest, cfg, cps, a.data / s["scene"] / "pass2.json"
+            )
+        except JobFailed as e:
+            out = runner.Outcome(s["scene"], "failed", f"model: {e.reason}", [])
+        failed += out.status == "failed"
+        print(f"{out.scene}: {out.status} {out.detail} ({seconds[0]:.0f} s)")
+        log = a.data / "review" / "pass2-runs.jsonl"
+        log.parent.mkdir(parents=True, exist_ok=True)
+        with log.open("a", encoding="utf-8") as f:
+            f.write(json.dumps({"chapter": a.chapter, "scene": out.scene, "model": model,
+                                "prompt_version": runner.PROMPT, "status": out.status,
+                                "first_codes": out.first_codes, "seconds": round(seconds[0], 1)}) + "\n")  # fmt: skip
+    return 1 if failed else 0
 
 
 def _asker(client, model: str, version: str):
