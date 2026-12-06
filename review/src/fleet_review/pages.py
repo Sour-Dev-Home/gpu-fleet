@@ -58,6 +58,66 @@ def _page(title: str, body: str, crumb: str = "", scripts: tuple[str, ...] = ())
     )
 
 
+PILLS = {"todo", "ok", "bad", "plain"}
+
+
+def pill(kind: str, text: str) -> str:
+    """A status pill (ADR 0083): todo = accent (work waiting), ok = done, bad = a problem (red), plain = muted."""
+    return f"<span class='pill {kind if kind in PILLS else 'plain'}'>{esc(text)}</span>"
+
+
+def todo_list(items: list[tuple[str, str, str]]) -> str:
+    """The rail's To do: what is left on this page, each a link to where it is."""
+    if not items:
+        return "<p class='todo-none'>Nothing left to do.</p>"
+    rows = "".join(
+        f"<li><a href='{esc(href)}'><span>{esc(text)}</span><span class=n>{esc(mark)}</span></a></li>"
+        for href, text, mark in items
+    )
+    return f"<ul class=todo>{rows}</ul>"
+
+
+def rail_section(title: str, html: str) -> str:
+    return f"<section><h2>{esc(title)}</h2>{html}</section>"
+
+
+def fold(summary: str, html: str) -> str:
+    return f"<details><summary>{esc(summary)}</summary>{html}</details>"
+
+
+def kbd(key: str) -> str:
+    return f"<kbd>{esc(key)}</kbd>"
+
+
+def frame(
+    *,
+    kicker: str,
+    title: str,
+    status: tuple[str, str],
+    summary: str,
+    primary: str = "",
+    primary_why: str = "",
+    work: str,
+    rail: str = "",
+) -> str:
+    """The shared page layout (ADR 0083): a header (kicker, title, status pill and summary, the page's one primary
+    action and why), then the work area and the rail. kicker/title/summary/primary_why are plain text (escaped);
+    primary/work/rail are HTML built by the caller."""
+    why = f"<span class=why>{esc(primary_why)}</span>" if primary_why else ""
+    head = (
+        "<div class=phead><div>"
+        f"<p class=kick>{esc(kicker)}</p><h1>{esc(title)}</h1>"
+        f"<div class=pstat>{pill(*status)}<span>{esc(summary)}</span></div></div>"
+        f"<div class=primary>{primary}{why}</div></div>"
+    )
+    cols = "cols" if rail else "cols no-rail"
+    side = f"<aside class=rail aria-label='To do and help'>{rail}</aside>" if rail else ""
+    return f"{head}<div class='{cols}'><div class=work>{work}</div>{side}</div>"
+
+
+_PILL_OF = {"new": "todo", "done": "ok", "conflict": "bad"}
+
+
 def status_of(v: SceneView) -> tuple[str, str]:
     """A scene's review status as (badge class, text)."""
     if v.conflict:
@@ -110,16 +170,16 @@ def queue_page(
             f"{'' if i.url else _listen_link(i.scene)}</li>"
             for i in items
         )
-        head = (
-            f"<h1>Review queue <span class=count>{len(items)}</span></h1>"
-            f"<ol class=queue>{rows}</ol>"
-            "<p><a class='btn primary' href='/next'>Start with the first &rarr;</a></p>"
-        )
+        head = f"<ol class=queue>{rows}</ol>"
+        status = ("todo", f"{len(items)} waiting")
+        primary = "<a class='btn p' href='/next'>Start with the first &rarr;</a>"
     else:
         head = (
-            "<div class=empty><h1>All caught up</h1>"
+            "<div class=empty>"
             "<p>Nothing is waiting for review. Every scene is listed below.</p></div>"
         )
+        status = ("ok", "All caught up")
+        primary = ""
     scenes = "".join(
         f"<tr><td><a href='/scene/{esc(name)}'>{esc(name)}</a></td>"
         f"<td class=dim>{esc(v.borders.event)}</td>"
@@ -141,7 +201,17 @@ def queue_page(
         if chapters
         else ""
     )
-    return _page("Review queue", head + links + _agreement_table(agreement or {}) + table)
+    return _page(
+        "Review queue",
+        frame(
+            kicker="fleet-review",
+            title="Review queue",
+            status=status,
+            summary="",
+            primary=primary,
+            work=head + links + _agreement_table(agreement or {}) + table,
+        ),
+    )
 
 
 def window(view: SceneView, widen: bool) -> tuple[float, float]:
@@ -224,8 +294,6 @@ def scene_page(
         f"data-end='{view.end.value:.3f}' data-from='{lo:.3f}' data-to='{hi:.3f}' {at_attr}"
         f"data-machine-start='{s.start:.3f}' data-machine-end='{s.end:.3f}' "
         f"data-ticks='{esc(json.dumps(ticks))}'>"
-        f"<h1>Borders <span class=dim>{esc(s.scene)}</span></h1>"
-        f"<p class=sub>{esc(s.event)} &middot; {esc(s.kind)}</p>"
         f"<p class=title-tools><a id=listen-btn class='btn primary' href='/scene/{esc(s.scene)}/listen'>"
         "Listen</a>"
         "<span id=listen-hint class=note role=status hidden>F and A work in the listening room: "
@@ -234,7 +302,13 @@ def scene_page(
     )
     return _page(
         s.scene,
-        borders + (_card(s.scene, card) if card else ""),
+        frame(
+            kicker=f"Scene {s.scene} · {s.event} · {s.kind}",
+            title="Borders",
+            status=(_PILL_OF.get(badge, "plain"), status),
+            summary="",
+            work=borders + (_card(s.scene, card) if card else ""),
+        ),
         crumb=esc(s.scene),
     )
 
@@ -274,13 +348,19 @@ def chapter_page(chapter: str, has_table: bool) -> str:
     )
     body = (
         f"<section id=chapter data-chapter='{esc(chapter)}' data-table='{int(has_table)}'>"
-        f"<h1>Chapter <span class=dim>{esc(chapter)}</span></h1>"
         "<p class=sub>Every scene, the acceptance check and every matched line on one time "
         "axis. Drag across the scenes to zoom.</p>"
         "<div class=chapter-tools><button id=whole disabled>Whole chapter</button>"
         "<span id=axis-range class='num dim'></span></div>"
         "<div id=notes></div>"
         f"<div class=chapter-grid>{rows}{panel}</div></section>"
+    )
+    body = frame(
+        kicker=f"Chapter {chapter}",
+        title=f"Chapter {chapter}",
+        status=("plain", ""),
+        summary="",
+        work=body,
     )
     return _page(f"Chapter {chapter}", body, crumb=esc(chapter), scripts=("chapter.js",))
 
@@ -383,10 +463,15 @@ def history_page(scene: str, corrections: list[Correction]) -> str:
     )
     return _page(
         f"History {scene}",
-        f"<h1>History <span class=dim>{esc(scene)}</span></h1>"
-        f"<p class=sub>Every correction is kept; a revert is a new row. "
-        f"<a href='/scene/{esc(scene)}'>Back to the scene</a></p>"
-        + (sections or "<p class=dim>No corrections yet.</p>"),
+        frame(
+            kicker=f"Scene {scene}",
+            title="History",
+            status=("plain", f"{len(corrections)} saves"),
+            summary="",
+            work=f"<p class=sub>Every correction is kept; a revert is a new row. "
+            f"<a href='/scene/{esc(scene)}'>Back to the scene</a></p>"
+            + (sections or "<p class=dim>No corrections yet.</p>"),
+        ),
         crumb=esc(scene),
     )
 
@@ -471,7 +556,6 @@ def listen_page(view: SceneView) -> str:
         f"<section id=listen data-scene='{scene}' data-kind='{esc(s.kind)}' "
         f"data-start='{start:.3f}' data-clip-start='{lo:.3f}' data-end='{hi:.3f}'>"
         f"<p><a id=back-review class=back href='/scene/{scene}'>&larr; Review</a></p>"
-        f"<h1>Listen <span class=dim>{scene}</span></h1>"
         f"<p class=sub>{esc(s.event)} &middot; {kind}</p>"
         "<div id=notes></div>"
         f"<div class=workbench>{stage}{side}</div>"
@@ -479,6 +563,13 @@ def listen_page(view: SceneView) -> str:
         "<h2 id=entries-title>Entries</h2><div id=entries-body></div></section>"
         "<div id=said class=sr-only aria-live=polite></div></section>"
     )  # fmt: skip
+    body = frame(
+        kicker=f"Scene {s.scene}",
+        title="Listening room",
+        status=("plain", ""),
+        summary="",
+        work=body,
+    )
     return _page(f"Listen {s.scene}", body, crumb=scene, scripts=LISTEN_SCRIPTS)
 
 
@@ -539,10 +630,13 @@ def pass2_page(view, doc: dict, texts: dict | None, imp: dict | None, verdicts: 
             f"<div>{radios}</div><div>{verdict}</div></section>"
         )
     flags = ", ".join(f["flag"] for f in doc.get("flags", [])) or "none"
-    body = (f"<h1>{esc(scene)}: pass 2</h1><p>{esc(doc['model'])}, {esc(doc['prompt_version'])}; flags: "
+    body = (f"<p>{esc(doc['model'])}, {esc(doc['prompt_version'])}; flags: "
             f"{esc(flags)}</p><div data-pass2='{esc(scene)}'>{''.join(parts)}"
             "<p><button id=save-texts>Save texts</button> <button id=save-importance>Confirm importance</button> "
             "<button id=save-verdicts>Save verdicts</button></p></div>")  # fmt: skip
+    body = frame(
+        kicker=f"Scene {scene}", title="Pass 2 texts", status=("plain", ""), summary="", work=body
+    )
     return _page(f"{scene} pass 2", body, crumb=esc(scene), scripts=("pass2.js",))
 
 
@@ -591,7 +685,14 @@ def bible_page(
     in-engine box shows the name). bible.js and bible-plan.js do the rest from the data attributes."""
     if st is None:
         return _page(
-            f"{chapter} bible", "<p>No bible draft yet: run <code>fleet-pass2 bible</code>.</p>"
+            f"{chapter} bible",
+            frame(
+                kicker=f"Chapter {chapter}",
+                title="Story bible",
+                status=("plain", "no draft"),
+                summary="",
+                work="<p>No bible draft yet: run <code>fleet-pass2 bible</code>.</p>",
+            ),
         )
     status = (
         "confirmed"
@@ -733,7 +834,7 @@ def bible_page(
             "<i>Who is this</i> shows that character's frames beside the strip."
         )
     body = (
-        f"<h1>{esc(chapter)}: story bible</h1><p>Status: <b>{status}</b>. {intro}{last}</p>{skipped}"
+        f"<p>Status: <b>{status}</b>. {intro}{last}</p>{skipped}"
         f"<div class=bible data-chapter='{esc(chapter)}' data-method='{esc(st.draft.get('method') or '')}' data-entities='{esc(json.dumps(meta))}' "
         f"data-speakers='{esc(json.dumps(cards))}' data-labels='{esc(json.dumps(labels or {}))}'>"
         f"<h2>{'Speakers' if speaker_first else 'Entities'}</h2><p class=dim>{how}</p>"
@@ -747,6 +848,13 @@ def bible_page(
         "<p><button type=button class=play>Play with sound</button> "
         "<button type=button class=close>Close</button></p></dialog>"
     )  # fmt: skip
+    body = frame(
+        kicker=f"Chapter {chapter}",
+        title="Story bible",
+        status=("ok", "confirmed") if st.confirmed else ("todo", status),
+        summary="",
+        work=body,
+    )
     return _page(
         f"{chapter} bible", body, crumb=esc(chapter), scripts=("bible-plan.js", "bible.js")
     )
