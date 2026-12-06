@@ -1,12 +1,13 @@
 """fleet-pass2: pass 2 v2 on the maintainer's backends (ADR 0067). Subcommands:
   spike check-bundle FILE...            a hand-built bundle against schemas/pass2-bundle-v2.json
   spike run --bundles DIR --out DIR --model NAME [--ollama-url URL]
-  spike bible --inputs DIR --out DIR --model NAME [--ollama-url URL]
   spike seal --runs DIR --bundles DIR --models SMALL LARGE --out DIR
   spike tally --key FILE --scores FILE --incumbent NAME
-  bible --data DIR --chapter ID --table DIR [--ollama-url URL] [--reference PATH]   (Task 5)
-  run --data DIR --chapter ID --table DIR [--scene ID ...] [--ollama-url URL]       (Task 8)
-derived text goes only to the --ollama-url given; never print model text to the console or a log."""
+  bible --data DIR --chapter ID --table DIR --model NAME [--ollama-url URL] [--placed | --replace] ...
+  bible-score --draft FILE --gold FILE [--json]
+The pass 2 runner (`run`, plan Task 8) is not built yet.
+Frames and derived text go only to the --ollama-url given (a loopback or private-network host unless
+--allow-remote-model); never print model text to the console or a log."""
 
 import argparse
 import csv

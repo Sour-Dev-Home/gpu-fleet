@@ -485,7 +485,10 @@ def create_app(
         scenes, view, _ = view_of(scene)
         got = load_v2(scene)
         if got is None:
-            raise HTTPException(404, "no pass2.json (pass2-v2) for this scene: run fleet-pass2 run")
+            raise HTTPException(
+                404,
+                "no pass2.json (pass2-v2) for this scene: the pass 2 runner is not built yet (plan Task 8)",
+            )
         doc, sha = got
         texts, _ = pass2review.effective_on(store, scene, pass2review.TEXTS, sha)
         imp, _ = pass2review.effective_on(store, scene, pass2review.IMPORTANCE_T, sha)
