@@ -115,8 +115,9 @@ class ChapterScenes:
 
     def scene_for(self, event: str, order: int) -> str | None:
         """The scene holding a line: lines.json's, else the first scene of that event, else None (a gap)."""
+        # an unheard line falls back to the event's LAST scene: a name is withheld longer, never shorter
         return self.scene_of_line.get((event, order)) or next(
-            (s for s in self.order if self.event_of[s] == event), None
+            (s for s in reversed(self.order) if self.event_of[s] == event), None
         )
 
 
@@ -198,9 +199,14 @@ def _same(path: Path, doc: dict) -> bool:
 
 def write_views(data: Path, record: dict, chapters: dict[str, ChapterScenes],
                 rows_by_chapter: dict[str, list[dict]], captured: dict[str, str]) -> dict[str, View]:  # fmt: skip
+    lacking = sorted(set(chapters) - set(rows_by_chapter))
+    if (
+        lacking
+    ):  # no rows would mean nobody "talks" there: a view with no withholding. Write nothing.
+        raise RecordError(f"no script-table rows given for {', '.join(lacking)}")
     out = {}
     for ch, cs in chapters.items():
-        v = chapter_view(record, cs, rows_by_chapter.get(ch, []), captured)
+        v = chapter_view(record, cs, rows_by_chapter[ch], captured)
         path = data / ch / listen.NAMES
         if v.doc is None:
             path.unlink(

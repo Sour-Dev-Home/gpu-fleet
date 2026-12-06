@@ -133,10 +133,10 @@ def test_migrate_chapter_logs_one_row_writes_the_record_and_leaves_the_view_byte
 
 
 def test_migrate_chapter_refuses_when_the_round_trip_would_change_ch1(ch1, store):
-    # two scenes share an event and the reveal line is not in lines.json: the view would point at the first one
+    # two scenes share an event and the reveal line is not in lines.json: the view would point at the last one
     twin = [dict(SCENES[0]), dict(SCENES[1]), {**SCENES[2], "event": "e01_007_001"}]
     write_borders(ch1, twin)
-    moved = {**TODAY, "speakers": [{**TODAY["speakers"][0], "shown_from": {"scene": "ch1-s003", "order": 9}},
+    moved = {**TODAY, "speakers": [{**TODAY["speakers"][0], "shown_from": {"scene": "ch1-s002", "order": 9}},
                                    *TODAY["speakers"][1:]]}  # fmt: skip
     (ch1 / "ch1" / "names.json").write_text(json.dumps(moved), "utf-8")
     with pytest.raises(names.RecordError, match="Tamsin"):
@@ -306,3 +306,42 @@ def test_order_zero_means_named_from_line_one_in_the_room_and_the_rules():
     assert "Tamsin" in pass2rules.shown_by(EARLY, ORDER2, "ch2-s002", None, strict=True)
     got = pass2rules.shown_names(EARLY, ORDER2, "ch2-s001", 0, [("e02_001", 0)], before_line1=True)
     assert got["summary"] == [] and "Tamsin" in got["e02_001:0"]
+
+
+def test_write_views_refuses_a_chapter_with_no_rows_and_writes_nothing(ch1):
+    chapters, captured = _two(ch1)
+    rec = names.migrate(TODAY["speakers"], chapters["ch1"], ROWS)
+    with pytest.raises(names.RecordError, match="ch2"):
+        names.write_views(ch1, rec, chapters, {"ch1": ROWS}, captured)
+    assert not (ch1 / "ch2" / "names.json").exists()
+
+
+def test_an_unheard_line_in_a_multi_scene_event_falls_back_to_the_last_scene():
+    cs = names.ChapterScenes(
+        "ch3", ("ch3-s001", "ch3-s002"), {"ch3-s001": "e03_001", "ch3-s002": "e03_001"}, {}, {}
+    )
+    assert cs.scene_for("e03_001", 7) == "ch3-s002"  # later is safe: the name shows no earlier
+    heard = names.ChapterScenes("ch3", cs.order, cs.event_of, {("e03_001", 7): "ch3-s001"}, {})
+    assert heard.scene_for("e03_001", 7) == "ch3-s001"  # lines.json still wins
+
+
+def test_a_reveal_at_a_non_zero_line_shows_from_that_line_and_not_the_one_before():
+    at = [{"speaker": "Wren", "box": "the stranger", "forms": [],
+           "shown_from": {"scene": "ch2-s002", "order": 5}}]  # fmt: skip
+    assert listen.box_text(at, ORDER2, "ch2-s002", "Wren", 4) == "the stranger"
+    assert listen.box_text(at, ORDER2, "ch2-s002", "Wren", 5) == "Wren"
+    assert listen.box_text(at, ORDER2, "ch2-s001", "Wren", 9) == "the stranger"
+    assert pass2rules.shown_by(at, ORDER2, "ch2-s002", 4, strict=True) == []
+    assert (
+        pass2rules.shown_by(at, ORDER2, "ch2-s002", 5, strict=True) == []
+    )  # strict: before line 5 is spoken
+    assert "Wren" in pass2rules.shown_by(at, ORDER2, "ch2-s002", 6, strict=True)
+
+
+def test_write_views_replaces_an_unreadable_view_file(ch1):
+    chapters, captured = _two(ch1)
+    rec = names.migrate(TODAY["speakers"], chapters["ch1"], ROWS)
+    path1 = ch1 / "ch1" / "names.json"
+    path1.write_bytes(b"{not json")
+    names.write_views(ch1, rec, chapters, {"ch1": ROWS, "ch2": ROWS2}, captured)
+    assert json.loads(path1.read_text("utf-8"))["chapter"] == "ch1"
