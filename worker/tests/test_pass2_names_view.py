@@ -2,7 +2,9 @@
 speaker from line 1 of the chapter. The view is written literally here: the worker cannot import fleet_review."""
 
 import json
+from pathlib import Path
 
+import pytest
 from fleet_worker.pass2 import bundle, rules
 
 EARLY = [
@@ -30,27 +32,19 @@ def test_a_generated_view_loads_in_the_bundle():
     assert bundle._names(raw) == EARLY
 
 
-# The same view and expected sets as review/tests/test_pass2rules.py (the packages cannot import each other).
-AGREED_VIEW = {
-    "chapter": "d1",
-    "speakers": [
-        {"speaker": "Ilse", "box": "???", "forms": [], "shown_from": None},
-        {
-            "speaker": "Ferryman",
-            "box": "Ferryman",
-            "forms": [],
-            "shown_from": {"scene": "d1-s001", "order": 0},
-        },
-    ],
-    "roles": ["Ferryman"],
-}
-AGREED_TABLE = ["Ilse", "Ferryman"]
+# The golden file review/tests/test_pass2rules.py reads too (the packages cannot import each other; final review M2).
+GOLDEN = (
+    Path(__file__).parents[2] / "review" / "tests" / "golden" / "pass2v2" / "names-view-guard.json"
+)
+CASES = json.loads(GOLDEN.read_text(encoding="utf-8"))["cases"]
 
 
-def test_the_worker_reader_guards_what_the_review_reader_guards():
-    raw = json.dumps(AGREED_VIEW).encode()
-    got = rules.guarded_names(AGREED_TABLE, bundle._names(raw), bundle._roles(raw))
-    assert got == ["Ilse"]
-    bare = json.dumps({k: v for k, v in AGREED_VIEW.items() if k != "roles"}).encode()
-    got = rules.guarded_names(AGREED_TABLE, bundle._names(bare), bundle._roles(bare))
-    assert got == ["Ferryman", "Ilse"]  # a file without roles guards as today
+def test_the_golden_file_is_there():
+    assert len(CASES) >= 3
+
+
+@pytest.mark.parametrize("case", CASES, ids=[c["name"] for c in CASES])
+def test_the_worker_reader_guards_what_the_golden_file_says(case):
+    raw = json.dumps(case["view"]).encode()
+    got = rules.guarded_names(case["table_speakers"], bundle._names(raw), bundle._roles(raw))
+    assert got == case["guarded"]

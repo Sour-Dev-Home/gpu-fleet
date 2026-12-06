@@ -370,33 +370,21 @@ def test_read_roles_is_empty_without_the_key_or_the_file(tmp_path):
     assert listen.read_roles(tmp_path) == []
 
 
-# The same view and the same expected sets as worker/tests/test_pass2_names_view.py (the two packages cannot import
-# each other, so each suite pins the literal; the readers must agree).
-AGREED_VIEW = {
-    "chapter": "d1",
-    "speakers": [
-        {"speaker": "Ilse", "box": "???", "forms": [], "shown_from": None},
-        {"speaker": "Ferryman", "box": "Ferryman", "forms": [], "shown_from": {"scene": "d1-s001", "order": 0}},
-    ],
-    "roles": ["Ferryman"],
-}  # fmt: skip
-AGREED_TABLE = ["Ilse", "Ferryman"]
+# One golden file for both packages (they cannot import each other): worker/tests/test_pass2_names_view.py reads the
+# same cases through the worker's readers, so the two cannot drift apart (final review M2).
+NAMES_VIEW_GOLDEN = Path(__file__).parent / "golden" / "pass2v2" / "names-view-guard.json"
+NAMES_VIEW_CASES = json.loads(NAMES_VIEW_GOLDEN.read_text("utf-8"))["cases"]
 
 
-def test_the_review_reader_guards_what_the_worker_reader_guards(tmp_path):
+@pytest.mark.parametrize("case", NAMES_VIEW_CASES, ids=[c["name"] for c in NAMES_VIEW_CASES])
+def test_the_review_reader_guards_what_the_golden_file_says(tmp_path, case):
     from fleet_review import listen
 
-    (tmp_path / "names.json").write_text(json.dumps(AGREED_VIEW), "utf-8")
+    (tmp_path / "names.json").write_text(json.dumps(case["view"]), "utf-8")
     got = pass2rules.guarded_names(
-        AGREED_TABLE, listen.read_names(tmp_path), listen.read_roles(tmp_path)
+        case["table_speakers"], listen.read_names(tmp_path), listen.read_roles(tmp_path)
     )
-    assert got == ["Ilse"]
-    bare = {k: v for k, v in AGREED_VIEW.items() if k != "roles"}
-    (tmp_path / "names.json").write_text(json.dumps(bare), "utf-8")
-    got = pass2rules.guarded_names(
-        AGREED_TABLE, listen.read_names(tmp_path), listen.read_roles(tmp_path)
-    )
-    assert got == ["Ferryman", "Ilse"]  # a file without roles guards as today
+    assert got == case["guarded"]
 
 
 def test_a_role_with_no_shown_from_stays_guarded():
