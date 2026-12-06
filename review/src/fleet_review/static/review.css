@@ -1100,7 +1100,7 @@ select {
 }
 .scene-list li {
   display: grid;
-  grid-template-columns: 8rem 10rem 1fr auto;
+  grid-template-columns: 8rem 10rem 4rem 1fr auto;
   align-items: center;
   gap: var(--space-3);
   padding: var(--space-2) 0;

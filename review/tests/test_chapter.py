@@ -177,6 +177,18 @@ def test_a_chapter_without_a_run_shows_the_strip_with_a_note(make_client):
     assert c.get("/api/chapter/ch1/line/e01_007_001/7").status_code == 404
 
 
+def test_the_chapter_page_renders_with_a_corrupt_heard_json(make_client, data):
+    write_run(data)
+    sha = load_scenes(data)[0].source_sha256
+    (data / "ch1" / "heard.json").write_text(
+        json.dumps({"source_sha256": sha, "heard": 5}), encoding="utf-8"
+    )
+    c = make_client()
+    assert c.get("/api/chapter/ch1").status_code != 200  # the data API reports the bad file
+    r = c.get("/chapter/ch1")
+    assert r.status_code == 200 and "Chapter ch1" in r.text and "of footage" in r.text
+
+
 def test_zero_lines_is_an_empty_plot_not_an_error(make_client, data):
     write_run(data, lines=[])
     c = make_client()

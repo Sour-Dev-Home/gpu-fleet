@@ -6,6 +6,7 @@ from collections.abc import Sequence
 from functools import cache
 from html import escape as esc
 from importlib import resources
+from urllib.parse import quote
 
 from . import pass2rules
 from .media import snap
@@ -346,7 +347,7 @@ def chapter_summary(scenes: list[dict]) -> dict:
     }
 
 
-def chapter_page(chapter: str, has_table: bool, summary: dict, scenes: Sequence[dict] = ()) -> str:
+def chapter_page(chapter: str, has_table: bool, summary: dict, scenes: Sequence[dict]) -> str:
     """The chapter view's shell (ADR 0051, 0083); chapter.js draws the rows from /api/chapter/{chapter}.
     No text from the game is on this page: the panel fetches one line's text when it opens.
     `scenes` (scene + state only) feeds the rail's To do."""
@@ -394,11 +395,18 @@ def chapter_page(chapter: str, has_table: bool, summary: dict, scenes: Sequence[
         primary = f"<a class='btn p' href='/scene/{esc(nxt, quote=True)}'>Review {esc(nxt)} →</a>"
         why = ""
     todo = [
-        (f"/scene/{s['scene']}", s["scene"], "problem" if s["state"] == "conflict" else "to review")
+        (
+            f"/scene/{quote(s['scene'], safe='')}",
+            s["scene"],
+            "problem" if s["state"] == "conflict" else "to review",
+        )
         for kind in (("conflict",), _TO_REVIEW)
         for s in scenes
         if s["state"] in kind
     ]
+    footage = max((s.get("end", 0.0) for s in scenes), default=0.0)
+    footage_text = f" · {int(footage) // 60}:{int(footage) % 60:02d} of footage" if footage else ""
+    chap_url = f"/chapter/{quote(chapter, safe='')}"
     how = (
         "<p>Every scene, the acceptance check and every matched line on one time axis. "
         "Drag across the scenes to zoom.</p>"
@@ -408,13 +416,14 @@ def chapter_page(chapter: str, has_table: bool, summary: dict, scenes: Sequence[
     rail = (
         rail_section("To do", todo_list(todo))
         + rail_section(
-            "Also",
-            f"<p><a href='/chapter/{esc(chapter, quote=True)}/bible'>The story bible</a></p>",
+            "Links",
+            f"<p><a href='{chap_url}/bible'>The story bible</a></p>"
+            f"<p><a href='{chap_url}'>Whole chapter</a></p>",
         )
         + fold("How this page works", how)
     )
     body = frame(
-        kicker=f"Chapter {chapter}",
+        kicker=f"Chapter {chapter}{footage_text}",
         title=f"Chapter {chapter}",
         status=("todo", f"{open_n} to review") if open_n else ("ok", "all confirmed"),
         summary=f"{summary['total']} scenes · {summary['done']} confirmed · {summary['problems']} with a problem",

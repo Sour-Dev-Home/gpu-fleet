@@ -159,10 +159,14 @@ def test_history_offers_revert_only_on_what_is_in_effect(store):
 
 
 _SUM = {"total": 2, "done": 1, "to_review": 1, "problems": 0, "next": "ch1-s002"}
+_SC = [
+    {"scene": "ch1-s001", "state": "done", "end": 40.0},
+    {"scene": "ch1-s002", "state": "new", "end": 90.0},
+]
 
 
 def test_chapter_page_carries_its_rows_and_scripts():
-    html = chapter_page("ch1", has_table=False, summary=_SUM)
+    html = chapter_page("ch1", has_table=False, summary=_SUM, scenes=_SC)
     for needle in [
         "data-chapter='ch1'",
         "data-table='0'",
@@ -182,11 +186,11 @@ def test_chapter_page_carries_its_rows_and_scripts():
         "/static/chapter.js?v=",
     ]:
         assert needle in html, needle
-    assert "data-table='1'" in chapter_page("ch1", has_table=True, summary=_SUM)
+    assert "data-table='1'" in chapter_page("ch1", has_table=True, summary=_SUM, scenes=_SC)
 
 
 def test_chapter_page_escapes_the_chapter_id():
-    html = chapter_page("<b>", has_table=False, summary=_SUM)
+    html = chapter_page("<b>", has_table=False, summary=_SUM, scenes=_SC)
     assert "<b>" not in html and "&lt;b&gt;" in html
 
 
@@ -295,7 +299,7 @@ def test_the_scene_page_and_the_chapter_panel_link_the_room(data, store):
     from fleet_review.pages import asset
 
     assert "href='/scene/ch1-s002/listen'" in pages.scene_page(_view(data, store), None, False)
-    assert "id=p-listen" in pages.chapter_page("ch1", False, _SUM)
+    assert "id=p-listen" in pages.chapter_page("ch1", False, _SUM, _SC)
     js = asset("chapter.js").decode("utf-8")
     assert 'getElementById("p-listen").href = `/scene/${encodeURIComponent(l.scene)}/listen`' in js
 
@@ -331,7 +335,7 @@ def test_queue_and_table_rows_have_a_listen_link(data, store):
 def test_chapter_page_lists_every_scene_with_a_listen_link():
     from fleet_review.pages import asset
 
-    assert "id=scene-list" in chapter_page("ch1", False, _SUM)
+    assert "id=scene-list" in chapter_page("ch1", False, _SUM, _SC)
     js = asset("chapter.js").decode("utf-8")
     assert "scene-list" in js and "/listen`" in js and "Listen to ${" in js
 
@@ -387,8 +391,9 @@ def test_chapter_summary_counts_and_picks_the_next_scene():
 def test_chapter_summary_with_everything_confirmed_has_no_next():
     from fleet_review.pages import chapter_page, chapter_summary
 
-    s = chapter_summary([{"scene": "a", "state": "done"}])
-    html = chapter_page("d1", True, s)
+    done = [{"scene": "a", "state": "done"}]
+    s = chapter_summary(done)
+    html = chapter_page("d1", True, s, done)
     assert s["next"] is None and "Every scene is confirmed" in html and "disabled" in html
     assert "all confirmed" in html
 
@@ -404,6 +409,32 @@ def test_chapter_page_header_primary_and_rail_todo():
     html = chapter_page("d1", True, chapter_summary(scenes), scenes)
     assert "2 to review" in html and "3 scenes · 1 confirmed · 1 with a problem" in html
     assert "<a class='btn p' href='/scene/b'>Review b →</a>" in html
-    assert html.index("href='/scene/b'") < html.index("href='/scene/c'")
     assert "href='/chapter/d1/bible'" in html and "id=alignment-keys" in html
     assert "Scenes in order" in html
+
+
+def test_rail_todo_lists_conflicts_before_to_review_scenes():
+    import re
+
+    from fleet_review.pages import chapter_page, chapter_summary
+
+    # "a" (stale) comes first in story order, "z" (conflict) last: the rail must still put z first
+    scenes = [
+        {"scene": "a", "state": "stale"},
+        {"scene": "m", "state": "done"},
+        {"scene": "z", "state": "conflict"},
+    ]
+    html = chapter_page("d1", True, chapter_summary(scenes), scenes)
+    todo = html[html.index("<ul class=todo>") : html.index("</ul>", html.index("<ul class=todo>"))]
+    assert re.findall(r"href='/scene/(\w+)'", todo) == ["z", "a"]
+
+
+def test_rail_links_are_url_encoded_and_the_kicker_has_the_footage_length():
+    from fleet_review.pages import chapter_page, chapter_summary
+
+    scenes = [{"scene": "a b", "state": "new", "end": 172.0}]
+    html = chapter_page("d1", True, chapter_summary(scenes), scenes)
+    todo = html[html.index("<ul class=todo>") :]
+    assert "href='/scene/a%20b'" in todo
+    assert "Chapter d1 · 2:52 of footage" in html
+    assert "Whole chapter</a>" in html
