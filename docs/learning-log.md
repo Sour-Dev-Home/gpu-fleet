@@ -1181,3 +1181,26 @@ copy to trip on), cut 3 shots, enqueued, colab2 ran them, "3 done, 0 pending, 0 
 uploaded, 3 already there": the broker kept clips an earlier run had sent under 7 days ago (ADR 0069), so this run
 reused the upload and did not repeat it. **Lesson:** a drill can pass without exercising the step you meant to test.
 Read what each step did, not only that it finished; here the open-clip run had already proved the upload.
+
+## The names page on real data: two things 8 reviews and 42 browser steps missed (2026-12-06)
+
+First use on the real ch1 data (`names-migrate`: 30 speakers; then a 31-speaker view under ADR 0085, rewritten from
+the page). Two problems only a person using it found:
+
+- **No way back to the page.** The only links to `/names` were the queue's names item and links inside the page. Once
+  the item was gone (the rewrite cleared it), the page could be reached only by typing its address. Every review and
+  the browser check tested the page while it had work, so the link was always there. Fixed: a permanent **Names**
+  link beside "Next scene" on the queue, with the undecided count ("Names · 3 to decide"); the maintainer chose the
+  queue header over every page's header.
+- **The opened row hid under the sticky header bar.** Opening a row scrolled its top to 0, under the 52 px bar, and
+  names-check passed because its "in view" test accepted `top >= 0`. Fixed for every page in `review.js`: the root's
+  `scroll-padding-top` is the bar's measured height plus 8 px, so every `scrollIntoView` and `#anchor` jump stops
+  below the bar; the check now requires the row's top below the bar (red on the old code: row top 0, bar bottom 52).
+
+**Lesson:** a browser check proves what it asserts, and "in view" was the wrong assertion for a page with a sticky
+header. And a page that is reached only through a to-do item disappears when the to-do list is empty: test the empty
+state's navigation, not only the busy one.
+
+Also from that session: the queue and the page seemed to disagree about "out of date". An in-memory `TestClient` run
+against the real folder (printing only yes or no) showed both said yes; the warning box was there but missed, and the
+rewrite and the check build the same 31-speaker view, so the warning cannot flap.

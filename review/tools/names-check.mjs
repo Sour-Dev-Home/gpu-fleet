@@ -85,8 +85,14 @@ try {
   const first = await openOne();
   check("Next undecided opens an undecided row", ["Wren", "Pell"].includes(first)
         && await b.js("document.querySelector('article.nrow.open .detail').hidden === false"), first);
-  check("the opened row is in view", await b.js(`(() => { const r = document.querySelector('article.nrow.open').getBoundingClientRect();
-    return r.top >= -1 && r.top < innerHeight; })()`), await b.js("document.querySelector('article.nrow.open').getBoundingClientRect().top"));
+  // below the sticky header bar, not under it: "top >= 0" passed while the bar covered the row's head (maintainer,
+  // 2026-12-06)
+  const underBar = `(() => { const r = document.querySelector('article.nrow.open').getBoundingClientRect();
+    const bar = document.querySelector('header.bar').getBoundingClientRect().bottom;
+    return [Math.round(r.top), Math.round(bar)]; })()`;
+  const [rowTop, barBottom] = await b.js(underBar);
+  check("the opened row is in view, below the header bar", rowTop >= barBottom - 1 && rowTop < await b.js("innerHeight"),
+        `row top ${rowTop}, bar bottom ${barBottom}`);
   await click(b, "#next-undecided");
   const second = await openOne();
   check("Next undecided moves on and closes the last row", second !== first && !second.includes(","), `${first} -> ${second}`);
