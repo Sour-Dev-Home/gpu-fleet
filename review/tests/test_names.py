@@ -147,3 +147,27 @@ def test_migrate_chapter_refuses_when_the_round_trip_would_change_ch1(ch1, store
 def test_migrate_chapter_needs_the_table(ch1, store):
     with pytest.raises(names.RecordError, match="script table"):
         names.migrate_chapter(ch1, store, "ch1", None)
+
+
+def test_a_failed_mirror_write_logs_nothing_and_a_rerun_completes(ch1, store, monkeypatch):
+    from fleet_review import listen
+
+    def boom(path, obj):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(listen, "write_json_atomic", boom)
+    with pytest.raises(OSError):
+        names.migrate_chapter(ch1, store, "ch1", ch1 / "table")
+    assert names.current(store) == (None, None)
+    monkeypatch.undo()
+    assert "3 speaker(s)" in names.migrate_chapter(ch1, store, "ch1", ch1 / "table")
+    assert names.current(store)[0] is not None
+
+
+def test_a_stray_mirror_file_is_refused_and_left_alone(ch1, store):
+    names.record_path(ch1).parent.mkdir()
+    names.record_path(ch1).write_bytes(b'{"hand": "made"}\n')
+    with pytest.raises(names.RecordError, match="names/names.json exists"):
+        names.migrate_chapter(ch1, store, "ch1", ch1 / "table")
+    assert names.record_path(ch1).read_bytes() == b'{"hand": "made"}\n'
+    assert names.current(store) == (None, None)

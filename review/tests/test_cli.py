@@ -460,3 +460,76 @@ def test_cli_names_migrate_reports_and_refuses_a_second_run(data, capsys):
     assert cli.main(argv) == 1
     err = capsys.readouterr().err
     assert "exists already" in err and "Traceback" not in err
+
+
+def _names_argv(data, chapter="ch1", table=None):
+    return ["names-migrate", "--data", str(data), "--chapter", chapter,
+            "--table", str(table or data / "table")]  # fmt: skip
+
+
+def _names_setup(data):
+    from test_names import LINES, ROWS, TODAY, write_table
+
+    (data / "ch1" / "lines.json").write_text(
+        json.dumps({"chapter": "ch1", "lines": LINES}), "utf-8"
+    )
+    (data / "ch1" / "names.json").write_text(json.dumps(TODAY), "utf-8")
+    write_table(data, ROWS)
+
+
+def _refused(capsys, argv, needle):
+    assert cli.main(argv) == 1
+    err = capsys.readouterr().err
+    assert needle in err and "Traceback" not in err
+    return err
+
+
+def test_cli_names_migrate_unknown_chapter(data, capsys):
+    _names_setup(data)
+    _refused(capsys, _names_argv(data, "ch99"), "no chapter ch99")
+
+
+def test_cli_names_migrate_without_names_json(data, capsys):
+    _names_setup(data)
+    (data / "ch1" / "names.json").unlink()
+    _refused(capsys, _names_argv(data), "no ch1/names.json")
+
+
+def test_cli_names_migrate_missing_table_file(data, capsys):
+    _names_setup(data)
+    (data / "table" / "script-table.jsonl").unlink()
+    _refused(capsys, _names_argv(data), "script table")
+
+
+def test_cli_names_migrate_bad_table_line_does_not_echo_it(data, capsys):
+    _names_setup(data)
+    with (data / "table" / "script-table.jsonl").open("a", encoding="utf-8") as f:
+        f.write("Ask Wren about the lamps {not json\n")
+    err = _refused(capsys, _names_argv(data), "line 5 is not JSON")
+    assert "lamps" not in err
+
+
+def test_cli_names_migrate_malformed_names_json(data, capsys):
+    _names_setup(data)
+    (data / "ch1" / "names.json").write_text('{"chapter": "ch1"}', "utf-8")
+    _refused(capsys, _names_argv(data), "names.json")
+
+
+def test_cli_names_migrate_refusals_carry_no_line_text(data, capsys):
+    from test_names import ROWS
+
+    _names_setup(data)
+    assert cli.main(_names_argv(data)) == 0
+    capsys.readouterr()
+    err = _refused(capsys, _names_argv(data), "exists already")
+    assert not any(r["text"] in err for r in ROWS)
+
+
+def test_cli_names_migrate_rerun_leaves_the_record_byte_identical(data, capsys):
+    from fleet_review import names
+
+    _names_setup(data)
+    assert cli.main(_names_argv(data)) == 0
+    before = names.record_path(data).read_bytes()
+    _refused(capsys, _names_argv(data), "exists already")
+    assert names.record_path(data).read_bytes() == before

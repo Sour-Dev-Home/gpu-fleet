@@ -195,11 +195,11 @@ def save(data: Path, store: Store, record: dict, change: dict, *, producer: str,
          reason: str | None = None) -> Correction:  # fmt: skip
     check_record(record)
     before, _ = current(store)
-    c = store.add(SCOPE, TARGET, "set", {"record": record, "change": change},
-                  based_on=canonical_sha(before) if before is not None else None,
-                  producer=producer, reason=reason)  # fmt: skip
+    # the mirror first: if this write fails nothing is logged, so a rerun can still complete
     listen.write_json_atomic(record_path(data), record)
-    return c
+    return store.add(SCOPE, TARGET, "set", {"record": record, "change": change},
+                     based_on=canonical_sha(before) if before is not None else None,
+                     producer=producer, reason=reason)  # fmt: skip
 
 
 def migrate_chapter(data: Path, store: Store, chapter: str, table: Path | None) -> str:
@@ -228,6 +228,17 @@ def migrate_chapter(data: Path, store: Store, chapter: str, table: Path | None) 
         raise RecordError(
             f"the regenerated {chapter}/names.json would differ for: {', '.join(differ) or '(all)'}"
         )
+    if record_path(data).exists():
+        try:
+            same = json.loads(record_path(data).read_text("utf-8")) == rec
+        except (OSError, ValueError):
+            same = False
+        if (
+            not same
+        ):  # a leftover of a failed run is ours to finish; anything else is not ours to overwrite
+            raise RecordError(
+                "names/names.json exists but the log has no names record; move it aside or restore the log"
+            )
     save(
         data,
         store,
