@@ -304,7 +304,8 @@ def _guarded(names: list[dict] | None, rows: list[dict], roles: Iterable[str] = 
         [r["speakerName"] for r in rows if isinstance(r.get("speakerName"), str)], names, roles
     )
     stand_ins = [fb for sp in names or [] if (fb := token_fallback(sp))]
-    return [g for g in out if not any(pass2rules._names_in(fb, [g]) for fb in stand_ins)]
+    exact = pass2rules.exact_case_forms(names)
+    return [g for g in out if not any(pass2rules._names_in(fb, [g], exact) for fb in stand_ins)]
 
 
 def token_fallback(sp: dict) -> str | None:
@@ -328,6 +329,7 @@ def speaker_labels(entities: list[dict], names: list[dict] | None, rows: list[di
     forms, no token, and passing the same label checks problems() runs (the name guard holds every table speaker,
     so a role that is itself a speakerName is never suggested)."""
     guarded, literals = _guarded(names, rows, roles), [e["id"] for e in entities]
+    exact = pass2rules.exact_case_forms(names)
     out = {}
     for sp in names or []:
         locked = token_fallback(sp)
@@ -339,7 +341,7 @@ def speaker_labels(entities: list[dict], names: list[dict] | None, rows: list[di
             low = box.lower()
             cand = low if low.startswith("the ") else f"the {low}"
             probe = {"id": "probe", "label": cand, "full": "x"}
-            if not pass2rules.bible_problems([probe], guarded, script, literals, cfg):
+            if not pass2rules.bible_problems([probe], guarded, script, literals, cfg, exact):
                 suggest = cand
         out[sp["speaker"]] = {"suggest": suggest, "locked": locked}
     return out
@@ -361,7 +363,9 @@ def problems(entities: list[dict], names: list[dict] | None, rows: list[dict], s
     literals = [e["id"] for e in entities] + list(scene_ids)
     out = [
         p["message"]
-        for p in pass2rules.bible_problems(entities, guarded, script, literals, cfg)
+        for p in pass2rules.bible_problems(
+            entities, guarded, script, literals, cfg, pass2rules.exact_case_forms(names)
+        )
         if not (draft and p["code"] == "empty")
     ]
     locks = {sp["speaker"]: fb for sp in names or [] if (fb := token_fallback(sp))}

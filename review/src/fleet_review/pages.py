@@ -1365,6 +1365,8 @@ def _name_fields(row: dict) -> str:
         "<p class=hint>what the text box shows until then</p></div>"
         f"<div><label for='forms-{rid}'>Forms, one per line</label>"
         f"<textarea id='forms-{rid}' class=forms rows=3{ro}>{esc(chr(10).join(row['forms']))}</textarea>"
+        f"<label class=check><input type=checkbox class=exact-case{' checked' if row['exact_case'] else ''}"
+        f"{' disabled' if row['token'] else ''}> Also an ordinary word: count only this exact spelling</label>"
         f"{fixed}{probs}</div>"
         f"<div><label for='kind-{rid}'>Kind</label><select id='kind-{rid}' class=kind"
         f"{' disabled' if row['token'] else ''}>{kinds}</select>"

@@ -116,7 +116,8 @@ def _names(raw: bytes) -> list[dict]:
         at = sp.get("shown_from") if isinstance(sp, dict) else None
         ok = (
             isinstance(sp, dict)
-            and set(sp) == _SPEAKER_KEYS
+            # exact_case (ADR 0086) is written only when true; pass 2 still matches every name in any case
+            and (set(sp) == _SPEAKER_KEYS or (set(sp) == _SPEAKER_KEYS | {"exact_case"} and sp["exact_case"] is True))
             and isinstance(sp["speaker"], str)
             and sp["speaker"].strip() != ""
             and isinstance(sp["box"], str)

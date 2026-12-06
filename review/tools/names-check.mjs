@@ -138,6 +138,13 @@ try {
   check("Save reloads", await settled(), "reload");
   check("Save keeps the box and the focus stays on the row", await b.js(`document.querySelector(${JSON.stringify(BOX("Wren"))}).value`) === "Wren, the lamplighter"
         && await focusIn("Wren"), await b.js(`document.querySelector(${JSON.stringify(BOX("Wren"))}).value`));
+  // ADR 0086: the "also an ordinary word" box is one more field of the row's Save
+  const exact = `${row("Wren")} input.exact-case`;
+  await click(b, exact);
+  check("ticking the exact-case box enables Save", await b.js(`const s = document.querySelector(${JSON.stringify(save)}); !s.disabled && s.textContent === "Save"`), "enabled");
+  await arm();
+  await click(b, save);
+  check("Save stores the exact-case box", await settled() && await b.js(`document.querySelector(${JSON.stringify(exact)}).checked`), "unchecked");
 
   // ---- another tab: a stale based_on is refused (409); a stale Undo is refused and eats nothing ----
   const oldBasedOn = await b.js("document.getElementById('names-list').dataset.basedOn");

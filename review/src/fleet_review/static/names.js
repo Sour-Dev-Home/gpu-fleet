@@ -156,20 +156,22 @@
   });
 
   // ---- a row's controls ----
-  const fields = a => ({ box: $("input.box", a).value, formsText: $("textarea.forms", a).value });
+  const exactBox = a => $("input.exact-case", a);
+  const fields = a => ({ box: $("input.box", a).value, formsText: $("textarea.forms", a).value,
+                         exactCase: exactBox(a) ? exactBox(a).checked : undefined });
   function updateSave(a) {
     const btn = $("button.save-edit", a);
     if (!btn) return;
-    const box = $("input.box", a), forms = $("textarea.forms", a);
-    const st = P.editState({ box: box.defaultValue, forms: P.parseForms(forms.defaultValue) },
-                           { box: box.value, forms: P.parseForms(forms.value) });
+    const box = $("input.box", a), forms = $("textarea.forms", a), ex = exactBox(a);
+    const st = P.editState({ box: box.defaultValue, forms: P.parseForms(forms.defaultValue), exactCase: !!ex && ex.defaultChecked },
+                           { box: box.value, forms: P.parseForms(forms.value), exactCase: !!ex && ex.checked });
     btn.disabled = !st.changed;
     btn.classList.toggle("p", st.changed);
     btn.textContent = st.label;
   }
   list.addEventListener("input", e => {
     const a = e.target.closest("article.nrow");
-    if (a && e.target.matches("input.box, textarea.forms")) updateSave(a);
+    if (a && e.target.matches("input.box, textarea.forms, input.exact-case")) updateSave(a);
   });
   list.addEventListener("change", e => {
     const t = e.target, a = t.closest("article.nrow");

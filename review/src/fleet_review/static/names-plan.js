@@ -35,7 +35,8 @@
   }
   // A decided row's Save: accent only when the box (as the server trims it) or the forms changed.
   function editState(orig, cur) {
-    const changed = orig.box.trim() !== cur.box.trim() || JSON.stringify(orig.forms) !== JSON.stringify(cur.forms);
+    const changed = orig.box.trim() !== cur.box.trim() || JSON.stringify(orig.forms) !== JSON.stringify(cur.forms)
+      || !!orig.exactCase !== !!cur.exactCase; // ADR 0086's "also an ordinary word" box
     return { changed, label: changed ? "Save" : "Saved" };
   }
   // The undecided row after afterId: captured chapters first (their names.json waits), then the rest, each with the
@@ -72,6 +73,7 @@
     if (action === "decide" || action === "never" || action === "edit") {
       if (x.box !== undefined) b.box = x.box;
       if (x.formsText !== undefined) b.forms = parseForms(x.formsText);
+      if (x.exactCase !== undefined) b.exact_case = x.exactCase;
     }
     if (action === "kind") b.kind = x.kind;
     return b;

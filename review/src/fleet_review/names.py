@@ -38,8 +38,10 @@ def _known_ok(k) -> bool:
 
 
 def _row_ok(r) -> bool:
+    # exact_case (ADR 0086) is optional: absent is false, so records without it stay as they are
     return (
-        isinstance(r, dict) and set(r) == ROW_KEYS
+        isinstance(r, dict)
+        and (set(r) == ROW_KEYS or (set(r) == ROW_KEYS | {"exact_case"} and isinstance(r["exact_case"], bool)))
         and isinstance(r["speaker"], str) and r["speaker"].strip() != ""
         and isinstance(r["box"], str) and isinstance(r["forms"], list)
         and all(isinstance(f, str) and f.strip() != "" for f in r["forms"])
@@ -173,7 +175,8 @@ def chapter_view(
             return True
         if said is not None:
             return r["speaker"] in said
-        return any(pass2rules._names_in(t, [r["speaker"], *r["forms"]]) for t in texts)
+        own, exact = [r["speaker"], *r["forms"]], pass2rules.exact_case_forms([r])
+        return any(pass2rules._names_in(t, own, exact) for t in texts)
 
     speakers, gaps, roles = [], [], []
     for r in record["speakers"]:
@@ -210,9 +213,12 @@ def chapter_view(
                 at = {"scene": cs.order[0], "order": 0}
             else:
                 at = None  # a later chapter, or one the record cannot place: hidden (the safe side)
-        speakers.append(
-            {"speaker": r["speaker"], "box": r["box"], "forms": list(r["forms"]), "shown_from": at}
-        )
+        sp = {"speaker": r["speaker"], "box": r["box"], "forms": list(r["forms"]), "shown_from": at}
+        if r.get("exact_case") is True:
+            sp["exact_case"] = (
+                True  # written only when true: views without it stay byte-equal (ADR 0086)
+            )
+        speakers.append(sp)
     if gaps:
         return View(cs.chapter, None, "; ".join(gaps))
     if waiting:
@@ -497,6 +503,14 @@ def apply(
         if tok is not None and forms != row["forms"]:
             raise ValueError("the protagonist's forms are fixed")
         row["forms"] = forms
+    if "exact_case" in body:  # ADR 0086; a page that does not send it keeps the row's flag
+        if not isinstance(body["exact_case"], bool):
+            raise ValueError("exact_case is true or false")
+        if tok is not None and body["exact_case"]:
+            raise ValueError("the protagonist's name is matched in any case")
+        row.pop("exact_case", None)
+        if body["exact_case"]:
+            row["exact_case"] = True  # stored only when true: absent is false
     change: dict = {"action": action, "speaker": speaker}
     if action == "decide":
         if "known_from" not in body:
