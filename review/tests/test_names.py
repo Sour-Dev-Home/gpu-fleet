@@ -4,7 +4,7 @@ import json
 
 import pytest
 from conftest import SCENES, write_borders
-from fleet_review import names
+from fleet_review import listen, names, pass2rules
 from fleet_review.sources import load_scenes
 
 # conftest's ch1: ch1-s001 (event e01_006_001), ch1-s002 (e01_007_001), ch1-s003 (e01_008_001)
@@ -171,3 +171,138 @@ def test_a_stray_mirror_file_is_refused_and_left_alone(ch1, store):
         names.migrate_chapter(ch1, store, "ch1", ch1 / "table")
     assert names.record_path(ch1).read_bytes() == b'{"hand": "made"}\n'
     assert names.current(store) == (None, None)
+
+
+CH2 = [
+    {**SCENES[1], "scene": "ch2-s001", "event": "e02_001", "start": 0.0, "end": 20.0, "events": []},
+    {
+        **SCENES[1],
+        "scene": "ch2-s002",
+        "event": "e02_002",
+        "start": 20.0,
+        "end": 40.0,
+        "events": [],
+    },
+]
+ROWS2 = [
+    {"scene": "e02_001", "order": 0, "text": "Morning.", "speakerName": "Tamsin"},
+    {"scene": "e02_002", "order": 5, "text": "Thank you, Pell.", "speakerName": "Wren"},
+]
+
+
+def _row(speaker, known, kind="name", by="maintainer", forms=()):
+    return {"speaker": speaker, "box": "???", "forms": list(forms), "kind": kind, "known_from": known,
+            "decided_by": by}  # fmt: skip
+
+
+def _two(data):
+    write_borders(data, CH2, chapter="ch2")
+    scenes = load_scenes(data)
+    return names.chapter_scenes(data, scenes), {s.event: s.chapter for s in scenes}
+
+
+def _at(view, speaker):
+    return next(sp["shown_from"] for sp in view.doc["speakers"] if sp["speaker"] == speaker)
+
+
+def test_a_reveal_in_an_earlier_chapter_is_known_from_line_one_and_a_later_one_is_hidden(ch1):
+    chapters, captured = _two(ch1)
+    rec = {"speakers": [_row("Tamsin", {"event": "e01_007_001", "order": 4}),
+                        _row("Wren", {"event": "e02_002", "order": 5}), _row("Ferryman", None)],
+           "shared_forms": []}  # fmt: skip
+    v2 = names.chapter_view(rec, chapters["ch2"], ROWS2, captured)
+    assert _at(v2, "Tamsin") == {"scene": "ch2-s001", "order": 0}
+    assert _at(v2, "Wren") == {"scene": "ch2-s002", "order": 5}
+    v1 = names.chapter_view(rec, chapters["ch1"], ROWS, captured)
+    assert _at(v1, "Wren") is None and _at(v1, "Tamsin") == {"scene": "ch1-s002", "order": 4}
+
+
+def test_a_reveal_in_an_uncaptured_chapter_or_never_is_null(ch1):
+    chapters, captured = _two(ch1)
+    rec = {"speakers": [_row("Tamsin", {"event": "e09_012", "order": 34}), _row("Wren", None),
+                        _row("Ferryman", None)], "shared_forms": []}  # fmt: skip
+    v = names.chapter_view(rec, chapters["ch1"], ROWS, captured)
+    assert _at(v, "Tamsin") is None and _at(v, "Wren") is None
+
+
+def test_an_unset_speaker_who_talks_here_withholds_the_view_and_elsewhere_is_null(ch1):
+    chapters, captured = _two(ch1)
+    rec = {
+        "speakers": [_row("Tamsin", None), _row("Wren", "unset"), _row("Ferryman", None)],
+        "shared_forms": [],
+    }
+    v1 = names.chapter_view(rec, chapters["ch1"], ROWS, captured)
+    assert v1.doc is None and v1.waiting == ("Wren",) and "waits for 1" in v1.why
+    v2 = names.chapter_view(rec, chapters["ch2"], ROWS2, captured)
+    assert v2.doc is None and v2.waiting == ("Wren",)  # Wren talks in ch2 too
+    rec["speakers"][1]["known_from"] = None
+    rec["speakers"].append(_row("Ilse", "unset", forms=["Ilsa"]))  # said in no line, talks nowhere
+    assert names.chapter_view(rec, chapters["ch1"], ROWS, captured).doc is not None
+
+
+def test_a_table_speaker_with_no_record_row_who_talks_here_withholds_the_view(ch1):
+    chapters, captured = _two(ch1)
+    rec = {"speakers": [_row("Tamsin", None), _row("Ferryman", None)], "shared_forms": []}
+    v = names.chapter_view(rec, chapters["ch1"], ROWS, captured)
+    assert v.doc is None and v.waiting == ("Wren",)
+
+
+def test_a_reveal_in_a_segmentation_gap_withholds_the_view_and_says_why(ch1):
+    chapters, captured = _two(ch1)
+    rec = {"speakers": [_row("Tamsin", {"event": "e01_099", "order": 1}), _row("Wren", None),
+                        _row("Ferryman", None)], "shared_forms": []}  # fmt: skip
+    v = names.chapter_view(rec, chapters["ch1"], ROWS, captured)
+    assert v.doc is None and "Tamsin" in v.why and "e01_099:1" in v.why
+
+
+def test_a_view_lists_who_talks_who_is_said_and_migrated_rows_only(ch1):
+    chapters, captured = _two(ch1)
+    rec = {"speakers": [_row("Tamsin", None), _row("Wren", None), _row("Ferryman", None),
+                        _row("Pell", None),  # said in ch2 ("Thank you, Pell."), talks nowhere
+                        _row("Oswin", None),  # talks nowhere, said nowhere: in no view
+                        _row("Ada", None, by="migrated")]}  # fmt: skip
+    rec["shared_forms"] = []
+    v2 = names.chapter_view(rec, chapters["ch2"], ROWS2, captured)
+    assert [sp["speaker"] for sp in v2.doc["speakers"]] == ["Tamsin", "Wren", "Pell", "Ada"]
+
+
+def test_write_views_rewrites_only_changed_views_and_removes_withheld_ones(ch1):
+    chapters, captured = _two(ch1)
+    path1 = ch1 / "ch1" / "names.json"
+    cs1 = chapters["ch1"]
+    rec = names.migrate(TODAY["speakers"], cs1, ROWS)
+    before, mtime = path1.read_bytes(), path1.stat().st_mtime_ns
+    views = names.write_views(ch1, rec, chapters, {"ch1": ROWS, "ch2": ROWS2}, captured)
+    assert (
+        path1.read_bytes() == before and path1.stat().st_mtime_ns == mtime
+    )  # equal content: untouched
+    assert views["ch2"].doc is not None and (ch1 / "ch2" / "names.json").is_file()
+    rec["speakers"][1]["known_from"] = "unset"  # Wren undecided again (an Undo, say)
+    views = names.write_views(ch1, rec, chapters, {"ch1": ROWS, "ch2": ROWS2}, captured)
+    assert views["ch1"].doc is None and not path1.exists()  # never a stale view left behind
+    assert not (ch1 / "ch2" / "names.json").exists()
+
+
+# The order-0 pin: "known from an earlier chapter" is {first scene, order 0}; every consumer reads it as named from
+# line 1 of the chapter (every line's order is >= 0), and not before line 1 (the orientation is strict).
+EARLY = [
+    {
+        "speaker": "Tamsin",
+        "box": "???",
+        "forms": ["Tam"],
+        "shown_from": {"scene": "ch2-s001", "order": 0},
+    }
+]
+ORDER2 = ["ch2-s001", "ch2-s002"]
+
+
+def test_order_zero_means_named_from_line_one_in_the_room_and_the_rules():
+    assert listen.box_text(EARLY, ORDER2, "ch2-s001", "Tamsin", 0) == "Tamsin"
+    assert listen.box_text(EARLY, ORDER2, "ch2-s002", "Tamsin", 0) == "Tamsin"
+    assert "Tam" in pass2rules.shown_by(EARLY, ORDER2, "ch2-s001", 0, strict=False)
+    assert (
+        pass2rules.shown_by(EARLY, ORDER2, "ch2-s001", 0, strict=True) == []
+    )  # before line 1: not yet
+    assert "Tamsin" in pass2rules.shown_by(EARLY, ORDER2, "ch2-s002", None, strict=True)
+    got = pass2rules.shown_names(EARLY, ORDER2, "ch2-s001", 0, [("e02_001", 0)], before_line1=True)
+    assert got["summary"] == [] and "Tamsin" in got["e02_001:0"]

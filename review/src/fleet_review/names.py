@@ -7,7 +7,7 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import listen
+from . import listen, pass2rules
 from .chapter import chapter_dirs, load_run
 from .sources import SceneBorders, SourceError, canonical_sha, load_scenes
 from .store import Correction, Store
@@ -144,19 +144,72 @@ class View:
 def chapter_view(
     record: dict, cs: ChapterScenes, rows: list[dict], captured: dict[str, str]
 ) -> View:
-    """This task: a reveal in this chapter, or null. Task 2 adds the other cases."""
-    out = []
+    here = chapter_rank(cs.chapter)
+    talking = _talking(rows)
+    texts = [r["text"] for r in rows if isinstance(r.get("text"), str)]
+    known = {r["speaker"] for r in record["speakers"]}
+    waiting = sorted(talking - known, key=str.lower)  # a table speaker with no row yet is undecided
+    speakers, gaps = [], []
     for r in record["speakers"]:
+        own = [r["speaker"], *r["forms"]]
+        said = any(pass2rules._names_in(t, own) for t in texts)
+        if not (r["speaker"] in talking or said or r["decided_by"] == "migrated"):
+            continue
         k = r["known_from"]
-        at = (
-            None
-            if k is None
-            else {"scene": cs.scene_for(k["event"], k["order"]), "order": k["order"]}
-        )
-        out.append(
+        if k == UNSET:
+            if r["speaker"] in talking:
+                waiting.append(r["speaker"])
+                continue
+            at = None
+        elif k is None:
+            at = None
+        else:
+            where = chapter_of_event(k["event"], captured)
+            rank = chapter_rank(where)
+            if where == cs.chapter:
+                scene = cs.scene_for(k["event"], k["order"])
+                if scene is None:
+                    gaps.append(
+                        f"{r['speaker']}: {k['event']}:{k['order']} is in no scene of {cs.chapter}"
+                    )
+                    continue
+                at = {"scene": scene, "order": k["order"]}
+            elif rank is not None and here is not None and rank < here:
+                at = {"scene": cs.order[0], "order": 0}
+            else:
+                at = None  # a later chapter, or one the record cannot place: hidden (the safe side)
+        speakers.append(
             {"speaker": r["speaker"], "box": r["box"], "forms": list(r["forms"]), "shown_from": at}
         )
-    return View(cs.chapter, {"chapter": cs.chapter, "speakers": out}, "written")
+    if gaps:
+        return View(cs.chapter, None, "; ".join(gaps))
+    if waiting:
+        w = tuple(sorted(set(waiting), key=str.lower))
+        return View(cs.chapter, None, f"waits for {len(w)}: {', '.join(w)}", w)
+    return View(cs.chapter, {"chapter": cs.chapter, "speakers": speakers}, "written")
+
+
+def _same(path: Path, doc: dict) -> bool:
+    try:
+        return path.is_file() and listen._read_json(path) == doc
+    except SourceError:
+        return False  # an unreadable file is replaced
+
+
+def write_views(data: Path, record: dict, chapters: dict[str, ChapterScenes],
+                rows_by_chapter: dict[str, list[dict]], captured: dict[str, str]) -> dict[str, View]:  # fmt: skip
+    out = {}
+    for ch, cs in chapters.items():
+        v = chapter_view(record, cs, rows_by_chapter.get(ch, []), captured)
+        path = data / ch / listen.NAMES
+        if v.doc is None:
+            path.unlink(
+                missing_ok=True
+            )  # "names not confirmed": pass 2 refuses, the room names nobody
+        elif not _same(path, v.doc):
+            listen.write_json_atomic(path, v.doc)
+        out[ch] = v
+    return out
 
 
 def _talking(rows: list[dict]) -> set[str]:
