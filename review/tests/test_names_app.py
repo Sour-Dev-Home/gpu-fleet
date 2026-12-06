@@ -141,7 +141,7 @@ def test_re_deciding_a_migrated_row_checks_based_on_like_any_change(client, stor
     ({"action": "decide", "speaker": "Nobody", "known_from": None}, 404, "Nobody"),
     ({"action": "decide", "speaker": "Pell", "known_from": {"event": "e01_999", "order": 1}}, 400, "not a line"),
     ({"action": "decide", "speaker": "Pell", "known_from": None, "forms": ["", "x"]}, 400, "forms"),
-    ({"action": "edit", "speaker": "Pell", "box": "x", "forms": []}, 400, "undecided"),
+    ({"action": "edit", "speaker": "Pell", "box": "x", "forms": [], "exact_case": 1}, 400, "exact_case"),
     ({"action": "kind", "speaker": "Pell", "kind": "hero"}, 400, "kind"),
     ({"action": "fly"}, 400, "action"),
     ({"action": "decide", "speaker": "Pell"}, 400, "known_from"),
@@ -1189,3 +1189,49 @@ def test_the_bible_card_says_when_the_name_is_known_and_links_to_its_row(client,
     card = page.split("data-speaker='Tamsin'")[1].split("</article>")[0]
     assert "name known from:" in card and "/names#sp-" in card and "ch1 · ch1-s002 · 4" in card
     assert "<p class=known>" in card
+
+
+SAVE_LATER = "<button type=button class='btn save-later' disabled>Save, decide later</button>"
+
+
+def test_save_decide_later_stores_an_undecided_row_s_fields_and_it_stays_undecided(
+    client, app_data, store
+):
+    # ADR 0087: an undecided name saves its box, forms and exact-case box without a moment
+    pell = _article(client.get("/names").text, "Pell")
+    assert "data-group='undecided'" in pell and SAVE_LATER in pell
+    r = _post(
+        client,
+        store,
+        action="edit",
+        speaker="Pell",
+        box="the clerk",
+        forms=["Pell"],
+        exact_case=True,
+    )
+    assert r.status_code == 200, r.text
+    rec, row = names.current(store)
+    assert next(x for x in rec["speakers"] if x["speaker"] == "Pell") == {
+        "speaker": "Pell", "box": "the clerk", "forms": ["Pell"], "kind": "name", "known_from": "unset",
+        "decided_by": "maintainer", "exact_case": True}  # fmt: skip
+    assert row.value["change"] == {"action": "edit", "speaker": "Pell"} and r.json()[
+        "recorded"
+    ] == [row.id]
+    page = client.get("/names").text
+    pell = _article(page, "Pell")
+    assert "data-group='undecided'" in pell and "checked" in _exact_box(pell)
+    assert "waits for 1" in page.split("<div class=work>")[0]  # the queue still counts Pell
+    assert not (
+        app_data / "ch1" / "names.json"
+    ).exists()  # ch1's view still waits for Pell's decision
+    assert client.post(f"/api/correction/{row.id}/revert").status_code == 200  # Undo, like any edit
+    assert "Pell" not in names.record_path(app_data).read_text("utf-8")
+
+
+def test_a_proposed_role_s_hidden_name_buttons_hold_save_decide_later(app_data, client):
+    write_table(app_data, ROWS + [
+        {"scene": "e01_008_001", "order": 5, "text": "Thank you, Pell.", "speakerName": "Pell"},
+        {"scene": "e01_008_001", "order": 6, "text": "Mind the rope.", "speakerName": "Bram"}])  # fmt: skip
+    bram = _article(client.get("/names").text, "Bram")
+    assert "data-group='role?'" in bram
+    assert SAVE_LATER in bram.split("<span class='as-name' hidden>")[1].split("</span>")[0]

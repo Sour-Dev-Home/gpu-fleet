@@ -203,6 +203,23 @@ try {
   await settled();
   check("Looks right: keep it moves the row out of Check", await groupOf(mover) === "decided", `${mover}: ${await groupOf(mover)}`);
 
+  // ---- an undecided row: Save, decide later keeps its fields and leaves it undecided (ADR 0087) ----
+  await load(`/names#${await idOf("Pell")}`);
+  await b.until(`!document.querySelector(${JSON.stringify(row("Pell") + " .detail")}).hidden`, 3000);
+  const later = `${row("Pell")} button.save-later`, pellExact = `${row("Pell")} input.exact-case`;
+  check("an undecided row's Save, decide later waits for a change", await b.js(`const s = document.querySelector(${JSON.stringify(later)}); !!s && s.disabled && s.textContent === "Save, decide later"`), "disabled");
+  const nBefore = await pill();
+  await click(b, pellExact);
+  check("ticking the exact-case box on an undecided row enables Save, decide later", await b.js(`!document.querySelector(${JSON.stringify(later)}).disabled`), "enabled");
+  await arm();
+  await click(b, later);
+  check("Save, decide later saves and reloads", await settled(), (await toastText()) + " | " + errors.join(" | "));
+  await arm(); // a real reload: going to the same URL and hash would keep this document and its ticked box
+  await b.js("location.reload(); true");
+  await settled();
+  check("after a reload the box is still ticked and the row still undecided", await b.js(`document.querySelector(${JSON.stringify(pellExact)}).checked`)
+        && await groupOf("Pell") === "undecided" && await pill() === nBefore, `${await groupOf("Pell")}, pill ${nBefore} -> ${await pill()}`);
+
   // ---- the pill and the filter still agree, and Next undecided has one left to find ----
   await load("/names");
   const n1 = await pill();

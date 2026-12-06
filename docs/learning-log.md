@@ -1243,3 +1243,21 @@ Later: find what is slow in `listen-check`, or give it its own job.
 
 **Lesson:** a check that is not required and fails by timeout gets ignored. Look at the duration of the passes too:
 8 of 10 minutes was the warning, before the cancels started.
+
+## The exact-case checkbox could not be saved on the row it was built for (2026-12-06)
+
+ADR 0086's design had two gaps, and the maintainer's first real use found both within minutes. The checkbox was built
+for More, whose row is undecided (his reveal is in a later chapter). An undecided row saved its fields only with its
+decision (ADR 0070), so the box could not be saved at all without dating the reveal wrongly. And the moment finder
+still offered sentence-start lines for a marked name, because it shares the guard's fail-closed matcher.
+
+Fix (ADR 0087, Proposed): a "Save, decide later" button on undecided name rows sends a plain "edit" (known_from stays
+"unset", decided_by untouched, the row stays undecided and guarded), and the finder offers a marked name only where it
+is said as a name (`_said_as_name`: exact case, and at a sentence start only when called out). Guards, bible checks
+and views keep the fail-closed rule. 7 new pytest cases and 4 browser checks. One browser check first passed without
+the fix: going to the same URL and hash does not reload the page, so it read the ticked box that was never saved. It
+now forces a real reload.
+
+**Lesson:** walk a design through the real row's state before building it. ADR 0086's tests used a decided row; the
+row it was for was undecided. The second gap is the same lesson as 0086's: a guard's matcher and a finder's matcher
+want opposite failure modes.

@@ -534,14 +534,13 @@ def apply(
         ):
             raise ValueError("pick must be the moment chosen as known_from")
         change.update(known_from=k, pick=pick)
-    elif action == "edit":
-        if row["kind"] == "name" and row["known_from"] == UNSET:
-            raise ValueError("an undecided row saves its box and forms with its decision")
-    else:
+    elif action == "kind":
         if body.get("kind") not in KINDS:
             raise ValueError("kind is name or role")
         row.update(kind=body["kind"], decided_by="maintainer")
         change["kind"] = body["kind"]
+    # "edit" saves only the fields above, on any row. An undecided one (Save, decide later; ADR 0087 amends ADR 0070)
+    # keeps known_from "unset" and its decided_by: still undecided, counted and guarded everywhere (ADR 0085).
     out = [row if r["speaker"] == speaker else r for r in record["speakers"]]
     if speaker not in {r["speaker"] for r in record["speakers"]}:
         out.append(row)
