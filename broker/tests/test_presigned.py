@@ -25,6 +25,8 @@ class FakeBucket:
     def __init__(self) -> None:
         self.objects: dict[str, s3.ObjectInfo] = {}
         self.heads: list[str] = []
+        self.deleted: list[str] = []
+        self.delete_down = False
         self.targets: list[tuple[str, str, int]] = []
         self.unavailable = False
         self.credentials_down = False  # the STS or metadata server cannot be reached
@@ -52,6 +54,12 @@ class FakeBucket:
         if self.unavailable:
             raise s3.BucketUnavailable("500")
         return self.objects.get(key)
+
+    def delete(self, key: str) -> None:
+        if self.delete_down:
+            raise s3.BucketUnavailable("AccessDenied")
+        self.deleted.append(key)
+        self.objects.pop(key, None)
 
     def store(self, job: dict, data: bytes = RESULT, context: str | None = None) -> None:
         """Put `data` where a correct upload would have."""

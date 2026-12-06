@@ -70,6 +70,77 @@ def test_the_lock_principals_are_required_with_no_default():
         assert "data_allowed_principal_arns" in code(str(f.relative_to(AWS)))
 
 
+def _strs(text: str) -> list[str]:
+    return re.findall(r'"([^"]+)"', text)
+
+
+def _write_deny(sid: str) -> dict:
+    s = statement(sid)
+    return {
+        "effect": re.search(r'effect\s*=\s*"(\w+)"', s).group(1),
+        "actions": _strs(re.search(r"actions\s*=\s*\[(.*?)\]", s, re.DOTALL).group(1)),
+        "resources": set(_strs(re.search(r"resources\s*=\s*\[(.*?)\]", s, re.DOTALL).group(1))),
+        "principal": re.search(
+            r'principals\s*\{\s*type\s*=\s*"([^"]+)"\s*identifiers\s*=\s*\[([^\]]*)\]', s
+        ).groups(),
+        "conditions": [
+            (
+                re.search(r'test\s*=\s*"([^"]+)"', c).group(1),
+                re.search(r'variable\s*=\s*"([^"]+)"', c).group(1),
+                _strs(re.search(r"values\s*=\s*\[([^\]]*)\]", c).group(1)),
+            )
+            for c in re.findall(r"condition\s*\{(.*?)\n\s*\}", s, re.DOTALL)
+        ],
+    }
+
+
+BUCKET = "${aws_s3_bucket.this.arn}"
+WRITE_RESOURCES = {f"{BUCKET}/inputs/*", f"{BUCKET}/results/*"}
+
+
+def test_the_bucket_policy_denies_a_put_without_if_none_match_for_everyone():
+    # ADR 0069: unversioned bucket, so an overwrite is unrecoverable. Null "true" = header absent.
+    d = _write_deny("DenyUnconditionalWrites")
+    assert d["effect"] == "Deny" and d["actions"] == ["s3:PutObject"]
+    assert d["resources"] == WRITE_RESOURCES
+    assert d["principal"] == ("*", '"*"')
+    assert d["conditions"] == [("Null", "s3:if-none-match", ["true"])]
+
+
+def test_the_bucket_policy_denies_a_present_non_standard_storage_class_for_everyone():
+    # Allow-list: the two conditions are ANDed, so only "class sent AND not STANDARD" is denied.
+    d = _write_deny("DenyNonStandardStorageClass")
+    assert d["effect"] == "Deny" and d["actions"] == ["s3:PutObject"]
+    assert d["resources"] == WRITE_RESOURCES
+    assert d["principal"] == ("*", '"*"')
+    assert d["conditions"] == [
+        ("Null", "s3:x-amz-storage-class", ["false"]),
+        ("StringNotEquals", "s3:x-amz-storage-class", ["STANDARD"]),
+    ]
+
+
+def test_the_write_denies_are_off_by_default_and_only_the_results_bucket_turns_them_on():
+    v = code("modules/private-bucket/variables.tf")
+    m = re.search(r'variable\s+"require_conditional_standard_writes"\s*\{(.*?)\n\}', v, re.DOTALL)
+    assert m and re.search(r"default\s*=\s*false", m.group(1))
+    text = code("modules/private-bucket/main.tf")
+    for sid in ("DenyUnconditionalWrites", "DenyNonStandardStorageClass"):
+        before = text[: re.search(rf'sid\s*=\s*"{sid}"', text).start()]
+        assert before.rstrip().endswith("content {") or "content {" in before[-200:]
+        assert "var.require_conditional_standard_writes" in before[-300:]
+    main = code("fleet/main.tf")
+    assert re.search(
+        r"require_conditional_standard_writes\s*=\s*true", main[main.index('module "results"') :]
+    )
+    # no other caller of the module, and the bootstrap state bucket gets neither statement
+    for f in AWS.rglob("*.tf"):
+        t = code(str(f.relative_to(AWS)))
+        if "modules" in f.parts or f.name == "main.tf" and f.parent.name == "fleet":
+            continue
+        assert "require_conditional_standard_writes" not in t
+        assert "DenyUnconditionalWrites" not in t and "if-none-match" not in t, f
+
+
 def test_the_tls_only_denies_are_kept():
     text = code("modules/private-bucket/main.tf")
     assert 'sid       = "DenyInsecureTransport"' in text and "aws:SecureTransport" in text
