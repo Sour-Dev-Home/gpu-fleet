@@ -87,7 +87,8 @@ The tokens already exist (`--paper`, `--ink`, `--accent`, ...). Add:
 - `.pill.todo|ok|bad`
 - the card rule (`border-top: 3px solid var(--ink)`, accent when the card needs work)
 
-Under 900 px, the rail moves above the work area, and the header becomes one column. Light and dark both follow
+Under 900 px, the work area comes first and the rail moves below it (ADR 0084, which supersedes the earlier "rail
+above"), and the header becomes one column. Light and dark both follow
 `prefers-color-scheme`, as today.
 
 ## Page by page
