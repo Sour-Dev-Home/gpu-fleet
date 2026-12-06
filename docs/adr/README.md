@@ -83,6 +83,7 @@ updated to point to it.
 | [0079](0079-image-embeddings-match-people-across-shots.md) | Person crops and image embeddings decide "same person across shots"; the model only describes | Rejected |
 | [0080](0080-reviewer-places-speakers-code-cannot-locate.md) | A speaker code cannot locate gets a "place me" card: the reviewer clicks them once, the model only describes the crop | Accepted |
 | [0081](0081-character-names-may-be-committed.md) | Character names may be committed; dialogue, script-table text and derived output still may not | Accepted |
+| [0082](0082-pass2-model-url-local-hosts-only.md) | Pass 2 sends frames and dialogue only to a local model host unless `--allow-remote-model` | Proposed |
 
 The decisions by theme, with the reasoning in short form, are in [docs/decisions.md](../decisions.md).
 
