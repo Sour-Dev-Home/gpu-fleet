@@ -1,6 +1,7 @@
 """The FastAPI app (spec sections 2 and 3). Files are re-read on each request: they are small, and the pipeline may
 rewrite them while the app runs."""
 
+import datetime
 import threading
 from contextlib import asynccontextmanager
 from math import isfinite
@@ -398,12 +399,13 @@ def create_app(
         placed, stale_placed = bible.placed_descriptions(folder, st.draft_sha)
         places = bible.current_places(store, chapter, st.draft_sha, st.entities)
         placed, moved = bible.placed_for_clicks(placed, places, st.entities)
+        drafted = datetime.date.fromtimestamp((folder / bible.DRAFT).stat().st_mtime).isoformat()
         return pages.bible_page(
             chapter, st, [sp["speaker"] for sp in names or []], strips, cards,
             has_names=names is not None, has_lines=run.lines is not None, labels=labels,
             shown={sp["speaker"]: bible.display_name(sp) for sp in names or []},
-            cands=cands, places=places, placed=placed, stale_placed=stale_placed, moved=moved,
-            shotless=bible.warnings(st.entities),
+            frames=bible.card_frames(st.entities, strips, cands, bible.line_texts(rows), order),
+            places=places, placed=placed, stale_placed=stale_placed, moved=moved, drafted=drafted,
         )  # fmt: skip
 
     def _save_bible(chapter: str, body: dict):

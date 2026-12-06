@@ -59,10 +59,10 @@
 
   /* status roles on paper: one hue per queue reason; red is conflict only */
   --conflict: #c2362f;
-  --neighbour: #a8641a;
+  --neighbour: #96560f; /* 5.0:1 on --paper (was 4.06, UI review M-5) */
   --stale: #7a5b9e;
   --low: #2f6f8f;
-  --done: #3c7a4a;
+  --done: #386f44; /* 5.2:1 on --paper (was 4.49) */
 
   /* the gpu-fleet world, Night film (same in both themes) */
   --fleet-stage: #1b1813;
@@ -157,9 +157,6 @@ a:hover {
 .dim,
 .sub {
   color: var(--muted);
-}
-h1 .dim {
-  font-weight: 400;
 }
 .sub {
   margin: calc(-1 * var(--space-2)) 0 var(--space-5);
@@ -262,18 +259,6 @@ button:hover:not(:disabled),
 button:active:not(:disabled) {
   transform: translateY(1px);
 }
-button.primary,
-.btn.primary {
-  background: var(--accent);
-  border-color: var(--accent);
-  color: var(--on-accent);
-}
-button.primary:hover:not(:disabled),
-.btn.primary:hover {
-  background: var(--accent);
-  color: var(--on-accent);
-  filter: brightness(1.08);
-}
 button:disabled {
   opacity: 0.45;
   cursor: not-allowed;
@@ -324,14 +309,6 @@ button:disabled {
 }
 
 /* ---- queue ---- */
-.count {
-  font: 600 var(--step--1) / 1 var(--font-text);
-  padding: 0.3em 0.6em;
-  border-radius: 999px;
-  background: var(--accent);
-  color: var(--on-accent);
-  vertical-align: middle;
-}
 .queue {
   list-style: none;
   padding: 0;
@@ -418,7 +395,29 @@ tbody tr:hover {
   font-size: 0.75rem;
 }
 .kind.set {
-  color: var(--accent);
+  color: var(--ink); /* the accent is for the next action only (UI review M-6) */
+}
+/* every target's table shares these widths, so Start and End line up (UI review M-14) */
+.history table {
+  table-layout: fixed;
+}
+.history col.id {
+  width: 4rem;
+}
+.history col.kind {
+  width: 6rem;
+}
+.history col.value {
+  width: 9rem;
+}
+.history col.when {
+  width: 11rem;
+}
+.history col.act {
+  width: 10rem;
+}
+.history td {
+  overflow-wrap: anywhere;
 }
 .kind.confirm {
   color: var(--done);
@@ -427,18 +426,6 @@ tbody tr:hover {
   color: var(--stale);
 }
 
-/* ---- scene: workbench ---- */
-.workbench {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 17rem;
-  gap: var(--space-5);
-  align-items: start;
-}
-@media (max-width: 60rem) {
-  .workbench {
-    grid-template-columns: 1fr;
-  }
-}
 .stage {
   background: var(--fleet-stage);
   color: var(--fleet-ink);
@@ -664,9 +651,6 @@ tbody tr:hover {
   align-items: center;
   gap: var(--space-2);
   margin: var(--space-4) 0;
-}
-.side .actions button {
-  flex: 1 1 auto;
 }
 .dirty {
   flex-basis: 100%;
@@ -923,6 +907,43 @@ select {
   font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
+/* the run strip and the alignment plot on the Night film stage (spec, Chapter; UI review M-7) */
+.stage.plot {
+  margin-top: var(--space-4);
+  padding: var(--space-3) var(--space-4) var(--space-4);
+}
+.stage.plot .sect,
+.stage.plot .row-empty {
+  color: var(--fleet-dim);
+}
+.stage.plot .row-title:first-child {
+  margin-top: 0;
+}
+.stage.plot .acceptance .zero {
+  stroke: var(--fleet-line);
+}
+.stage.plot .acceptance .mark:not(.out) {
+  fill: var(--fleet-ink);
+}
+.stage.plot .alignment .scene-band {
+  fill: var(--fleet-line);
+  opacity: 0.7;
+}
+.stage.plot .alignment .dot {
+  stroke: var(--fleet-ink);
+}
+.stage.plot .alignment .dot.good {
+  fill: var(--fleet-ink);
+}
+.stage.plot .alignment .dot.weak {
+  fill: var(--fleet-stage);
+}
+.stage.plot .alignment .dot.sel {
+  stroke: var(--accent);
+}
+.stage.plot .axis text {
+  fill: var(--fleet-dim);
+}
 .line-panel dd {
   overflow-wrap: anywhere;
 }
@@ -989,32 +1010,16 @@ select {
 .speech-log li[data-state="unspoken"] {
   color: var(--fleet-dim);
 }
-.side fieldset {
-  border: 0;
-  border-top: 1px solid var(--rule-soft);
-  margin: 0 0 var(--space-3);
-  padding: var(--space-3) 0 0;
-  min-width: 0;
-}
-.side select {
-  max-width: 100%;
-}
-/* the room's rail (ADR 0083): its controls sit in rail sections and folds, not fieldsets */
-.side section label,
-.side details label {
-  display: block;
-  margin-bottom: var(--space-2);
-}
-.side details {
-  margin-top: var(--space-3);
-}
 .work > .sect,
 .work .stage ~ .sect {
   margin-top: var(--space-5);
 }
-.side fieldset label {
-  display: block;
-  margin-bottom: var(--space-2);
+/* the work area opens on its content: no section rule or gap above the first heading (UI review M-12) */
+.work > h2:first-child,
+.work > .bible > h2:first-child {
+  margin-top: 0;
+  padding-top: 0;
+  border-top: 0;
 }
 .switches .source {
   display: block;
@@ -1087,18 +1092,10 @@ select {
 }
 
 /* ---- links to the listening room ---- */
-.title-tools {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-3) var(--space-4);
-}
-.title-tools .note {
-  margin: 0;
-}
 .queue a.listen-link {
   min-width: 0;
 }
+.queue a.listen-link, .queue .listen-slot { width: 3.25rem; flex: none; }
 .scene-list {
   list-style: none;
   padding: 0;
@@ -1156,60 +1153,73 @@ select {
   border-radius: var(--radius);
   padding: var(--space-2) var(--space-3);
 }
-.bible .compare {
-  display: grid;
-  grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
-  gap: var(--space-4);
-  margin: var(--space-4) 0 var(--space-3);
-}
-.bible .compare aside {
-  border-left: 3px solid var(--accent);
-  padding-left: var(--space-3);
-}
-.bible .compare aside[hidden] {
-  display: none;
-}
-.bible .compare:has(aside[hidden]) {
-  grid-template-columns: 1fr;
-}
-.bible .scene-group {
-  margin-bottom: var(--space-3);
-}
-.bible .scene-group h4,
-.bible aside h4 {
-  display: flex;
-  gap: var(--space-4);
-  align-items: center;
-  margin: 0 0 var(--space-2);
-  font-size: var(--step--1);
-}
-.bible .scene-group:has(input.not-this:checked) .frames {
-  opacity: 0.45;
-  outline: 2px dashed var(--accent);
-  outline-offset: 2px;
-}
-/* speaker-first candidates: an even grid of tiles, frame on top, caption and add/remove beneath */
+/* each card's one frames grid on the Night film stage (spec 2026-12-05, Bible card): the frame, its caption (scene
+   and shot, then the dialogue line), then kept or not added with the add/remove toggle */
 .bible .cands .frames {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(15rem, 1fr));
   gap: var(--space-3);
-  margin-bottom: var(--space-3);
+  margin: 0 0 var(--space-3);
+  padding: var(--space-3);
+  background: var(--fleet-stage);
+  border: 1px solid var(--fleet-line);
+  border-radius: var(--radius);
+}
+.bible .cands.place .frames {
+  grid-template-columns: repeat(auto-fill, minmax(19rem, 1fr));
 }
 .bible .cands figure.cand {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: center;
-  gap: var(--space-1) var(--space-2);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
   margin: 0;
   padding: var(--space-1);
-  border: 2px solid var(--rule-soft);
+  border: 2px solid var(--fleet-line);
   border-radius: 6px;
+  background: var(--fleet-stage-2);
+  color: var(--fleet-ink);
 }
 .bible .cands figure.cand.picked {
-  border-color: var(--accent);
+  border-color: var(--fleet-head);
 }
-.bible .cands figure.cand > .thumb {
-  grid-column: 1 / -1;
+.bible .cands figure.cand.ticked {
+  opacity: 0.45;
+  outline: 2px dashed var(--fleet-dim);
+  outline-offset: 2px;
+}
+.bible .cands figcaption {
+  color: var(--fleet-ink);
+  line-height: 1.4;
+}
+.bible .cands figcaption a {
+  color: inherit;
+}
+.bible .cands figcaption .line {
+  color: var(--fleet-dim);
+}
+.bible .cands .row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  font-size: var(--step--1);
+  color: var(--fleet-dim);
+}
+.bible .cands .row button {
+  color: var(--fleet-ink);
+  border-color: var(--fleet-ink);
+  background: transparent;
+}
+.bible .cands .row button:hover:not(:disabled) {
+  background: var(--fleet-track);
+  color: var(--fleet-head);
+}
+.bible .cands .row label.check {
+  color: var(--fleet-ink);
+}
+.bible .cands .row input.not-this {
+  accent-color: var(--fleet-head);
 }
 .bible .cands button.thumb {
   width: 100%;
@@ -1229,7 +1239,6 @@ select {
 }
 /* place me (ADR 0080): click the speaker in a frame; the marker shows the click */
 .bible .cands .place-frame {
-  grid-column: 1 / -1;
   position: relative;
 }
 .bible .cands img.place-target,
@@ -1251,13 +1260,8 @@ select {
   background: rgb(255 255 255 / 0.35);
   pointer-events: none;
 }
-.bible .cands .place-note,
-.bible .place-offer {
+.bible .cands .place-note {
   margin: var(--space-1) 0;
-}
-/* an entity with no picked shots has an empty strip: let the speaker's lines take the row */
-.bible .compare:has(> .strip:empty) {
-  grid-template-columns: 1fr;
 }
 .bible .frames {
   display: flex;
@@ -1307,8 +1311,7 @@ select {
   font-size: var(--step--1);
 }
 .bible .box-name {
-  font-weight: 700;
-  color: var(--accent);
+  font-weight: 700; /* ink: the accent is for the next action only (UI review M-6) */
 }
 .bible .merge-choices {
   display: flex;
@@ -1358,8 +1361,7 @@ select {
   border-color: var(--fleet-ink);
 }
 @media (max-width: 60rem) {
-  .bible .fields,
-  .bible .compare {
+  .bible .fields {
     grid-template-columns: 1fr;
   }
 }
@@ -1371,12 +1373,28 @@ select {
 .kick { font-size: 0.8rem; font-weight: 600; letter-spacing: 0.1em; text-transform: uppercase; color: var(--muted);
   margin: 0 0 0.3rem; }
 .pstat { display: flex; gap: 0.6rem; align-items: center; flex-wrap: wrap; margin-top: 0.6rem; }
-.phead .primary { display: flex; gap: 0.5rem; justify-content: flex-end; flex-wrap: wrap; text-align: right; }
-.phead .why { flex-basis: 100%; font-size: 0.82rem; color: var(--muted); max-width: 22rem; margin-left: auto; }
+/* the header keeps one shape on every page (UI review I-3): the buttons on one row, the reason always on its own row
+   under them, and the block never wider than 28rem, so a long reason wraps instead of squeezing the title */
+.phead .primary { display: flex; gap: 0.5rem; justify-content: flex-end; flex-wrap: wrap; text-align: right;
+  max-width: 28rem; justify-self: end; }
+.phead .why { flex: 1 0 100%; font-size: 0.82rem; color: var(--muted); }
 .cols { display: grid; grid-template-columns: minmax(0, 1fr) 18rem; gap: 2rem; align-items: start; }
 .cols.no-rail { grid-template-columns: minmax(0, 1fr); }
-.rail { position: sticky; top: 1rem; max-height: calc(100vh - 2rem); overflow: auto; display: grid; gap: 1.25rem;
-  font-size: 0.92rem; }
+/* one column that may shrink below its widest control (UI review I-1): a long voice name or a key row wraps or
+   shrinks, never clips the rail behind a sideways scroll */
+.rail { position: sticky; top: 1rem; max-height: calc(100vh - 2rem); overflow: auto; display: grid;
+  grid-template-columns: minmax(0, 1fr); gap: 1.25rem; font-size: 0.92rem; }
+.rail > * { min-width: 0; }
+.rail select, .rail input, .rail output, .rail table { max-width: 100%; }
+/* break-word, not anywhere: anywhere also lowers min-content, so a To do row's mark shrank to one letter a line */
+.rail p, .rail li, .rail label { overflow-wrap: break-word; }
+.rail section label, .rail details label { display: block; margin-bottom: var(--space-2); }
+.rail section label.check, .rail details label.check { display: flex; }
+.rail details > :not(summary) { margin-top: var(--space-3); }
+.rail .actions button { flex: 1 1 auto; }
+.rail .t-new { color: var(--muted); font-size: var(--step--1); }
+.nowrap { white-space: nowrap; }
+.rail-links { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.35rem; }
 .rail h2, .sect { font: 600 0.78rem var(--font-text); letter-spacing: 0.1em; text-transform: uppercase;
   color: var(--muted); margin: 0 0 0.45rem; }
 .rail h2 { border-top: 0; padding-top: 0; }
@@ -1387,24 +1405,27 @@ ul.todo a { display: flex; justify-content: space-between; gap: 0.5rem; padding:
   text-decoration: none; }
 ul.todo a:hover { color: var(--accent); }
 ul.todo .n, .todo-none { color: var(--muted); }
+ul.todo .n { flex: none; white-space: nowrap; }
 .rail details { border-top: 1px solid var(--rule-soft); padding-top: 0.5rem; }
 .rail summary { cursor: pointer; font-weight: 600; color: var(--ink); }
 .btn.p, button.p { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
 button.p:hover:not(:disabled), .btn.p:hover { background: var(--accent); color: var(--on-accent); filter: brightness(1.08); }
 .strip .ring { fill: none; stroke: var(--accent); stroke-width: 2.5; pointer-events: none; }
-.rail table.agreement { font-size: 0.8rem; }
-.rail table.agreement th, .rail table.agreement td { padding: 0.25rem 0.3rem; }
 .pill { display: inline-block; padding: 0.08em 0.65em; border: 1px solid currentColor; border-radius: 999px;
   font-size: 0.8rem; font-weight: 600; color: var(--muted); white-space: nowrap; }
 .pill.todo { color: var(--accent); } .pill.ok { color: var(--done); } .pill.bad { color: var(--conflict); }
+.pill.stale { color: var(--stale); }
 .moved { font-size: 0.82rem; font-weight: 600; color: var(--accent); }
 .rail kbd { margin-right: 0.15rem; }
 .card-rule { border-top: 3px solid var(--ink); padding-top: 1rem; }
 .card-rule.needs { border-top-color: var(--accent); }
+/* under 900 px (ADR 0084): the header, one column, then the work, then the rail */
 @media (max-width: 900px) {
   .cols { grid-template-columns: minmax(0, 1fr); }
-  .rail { position: static; max-height: none; order: -1; }
-  .phead { grid-template-columns: 1fr; } .phead .primary { justify-content: flex-start; } .phead .why { margin-left: 0; }
+  .rail { position: static; max-height: none; }
+  .phead { grid-template-columns: 1fr; }
+  .phead .primary { justify-content: flex-start; justify-self: start; max-width: none; text-align: left; }
+  .queue .pill { white-space: normal; }
 }
 
 /* ---- bible card in the frame (ADR 0083): header with actions, Frames first, then fields ---- */

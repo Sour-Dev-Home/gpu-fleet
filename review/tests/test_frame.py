@@ -62,3 +62,48 @@ def test_rail_scrolls_itself_when_taller_than_the_window():
         and "overflow: auto" in rail[:400]
         and "max-height" in rail[:400]
     )
+
+
+def accent_buttons(html: str) -> list[str]:
+    """Every button or link the CSS fills with the accent (final review I1): class `p` (`.btn.p`, `button.p`) or the
+    older `primary` (`button.primary`), however the class attribute is quoted."""
+    import re
+
+    out = []
+    for tag in re.finditer(r"<(button|a)\b([^>]*)>", html):
+        m = re.search(r"""class=(?:'([^']*)'|"([^"]*)"|([^\s>]+))""", tag.group(2))
+        classes = set((m.group(1) or m.group(2) or m.group(3)).split()) if m else set()
+        if classes & {"p", "primary"}:
+            out.append(tag.group(0))
+    return out
+
+
+def test_accent_buttons_counts_every_accent_fill():
+    html = "<button id=a class=primary>x</button><a class='btn p' href=x>y</a><button class=p>z</button>"
+    assert len(accent_buttons(html + "<button class=btn>n</button><b class=p>no</b>")) == 3
+
+
+def test_the_header_reason_always_sits_under_the_actions_and_the_rail_never_scrolls_sideways():
+    # UI review I-1, I-3: the rail's one column may shrink below its widest control; the reason takes its own row
+    from fleet_review.pages import asset
+
+    css = asset("review.css").decode()
+    frame_css = css[css.index("/* ---- page frame (ADR 0083)") :]
+    rail = frame_css[frame_css.index(".rail {") :]
+    assert "grid-template-columns: minmax(0, 1fr)" in rail[: rail.index("}")]
+    assert ".rail select" in frame_css and "max-width: 100%" in frame_css
+    why = frame_css[frame_css.index(".phead .why {") :]
+    assert "flex: 1 0 100%" in why[: why.index("}")]
+
+
+def test_under_900_px_the_work_comes_before_the_rail():
+    # ADR 0084: header, then the work, then the rail; the header stays one column
+    from fleet_review.pages import asset
+
+    css = asset("review.css").decode()
+    narrow = css[
+        css.index("@media (max-width: 900px)", css.index("/* ---- page frame (ADR 0083)")) :
+    ]
+    narrow = narrow[: narrow.index("\n}\n")]
+    assert "order: -1" not in narrow
+    assert ".phead { grid-template-columns: 1fr; }" in narrow and "text-align: left" in narrow

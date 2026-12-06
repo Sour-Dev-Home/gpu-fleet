@@ -565,23 +565,7 @@ test("hero token: the room speaks the stand-in word, never the raw token", () =>
 
 // bible-plan.js: the story-bible page's choices (task 13g), pure over the data the page embeds
 const BP = load("bible-plan.js").BiblePlan;
-const CARDS = [
-  { speaker: "Tam", shown: "Tam", frames: [{ scene: "s1", t: 1, src: "/media/s1/frame?t=1.000", text: "Hi.", box: "???", listen: "/scene/s1/listen" }] },
-  { speaker: "<HERO_NAME>", shown: "the protagonist", frames: [] },
-];
-
-test("bible: choosing a speaker shows that speaker's frames; (none) shows nothing", () => {
-  const got = plain(BP.speakerFrames(CARDS, "Tam"));
-  assert.deepStrictEqual(got.frames.map(f => f.src), ["/media/s1/frame?t=1.000"]);
-  assert.equal(got.title, "Tam");
-  assert.deepStrictEqual(plain(BP.speakerFrames(CARDS, "")), { title: "", frames: [], note: "" });
-  const hero = plain(BP.speakerFrames(CARDS, "<HERO_NAME>"));
-  assert.equal(hero.title, "the protagonist"); // the stand-in, never the raw token
-  assert.match(hero.note, /no timed line/);
-  assert.match(plain(BP.speakerFrames(CARDS, "Pell")).note, /no timed line/);
-  assert.match(plain(BP.speakerFrames(null, "Tam")).note, /script table/);
-  assert.equal(plain(BP.speakerFrames(null, "Tam")).title, "Tam");
-});
+// (speakerFrames and its test went with the evidence column: the card's one frames grid replaced it, spec 2026-12-05)
 
 test("bible: split collects the ticked scenes and refuses none or all", () => {
   const groups = [{ scene: "s1", ticked: false }, { scene: "s2", ticked: true }, { scene: "s3", ticked: true }];
@@ -672,6 +656,47 @@ test("bible: a candidate shot is greyed with 'add' until picked, then 'remove'; 
     [[true, "remove", false, "/media/s1/frame?t=1.500"], [false, "add", true, null]]); // on: what a click posts
   assert.deepStrictEqual(plain(BP.candidateChoices({ picked: [], cands: [] })), []);
   assert.deepStrictEqual(plain(BP.candidateChoices({ picked: [] })), []); // an older draft has none
+});
+
+test("bible: a frame keeps its caption line, its end and whether it can be toggled (ADR 0083 one grid)", () => {
+  const e = { picked: [["s1", 2], ["s1", 4]], cands: [
+    { scene: "s1", shot: 2, t: 1.5, end: 3, src: "/f2", text: "Hello.", toggle: true },
+    { scene: "s1", shot: 4, t: 5, end: null, src: "/f4", text: "", toggle: false },
+  ] };
+  const got = plain(BP.candidateChoices(e));
+  assert.deepStrictEqual(got.map(c => [c.text, c.end, c.toggle]), [["Hello.", 3, true], ["", null, false]]);
+  // older embeds had no toggle: every candidate could be toggled
+  assert.equal(plain(BP.candidateChoices({ picked: [], cands: [{ scene: "s", shot: 1, src: null }] }))[0].toggle, true);
+});
+
+test("bible: a card's state pill is the first that applies: unsaved, needs placing, no shots, saved", () => {
+  assert.deepStrictEqual(plain(BP.cardState({ needs_place: true, picked: [] }, true)), { kind: "todo", text: "unsaved" });
+  assert.deepStrictEqual(plain(BP.cardState({ needs_place: true, picked: [] }, false)), { kind: "todo", text: "needs placing" });
+  assert.deepStrictEqual(plain(BP.cardState({ picked: [] }, false)), { kind: "plain", text: "no shots" });
+  assert.deepStrictEqual(plain(BP.cardState({ picked: [["s", 1]] }, false)), { kind: "ok", text: "saved" });
+});
+
+test("bible: Confirm's reason names the unsaved cards, else keeps the server's", () => {
+  assert.equal(BP.confirmWhy("Confirm locks the bible for pass 2.", 0), "Confirm locks the bible for pass 2.");
+  assert.equal(BP.confirmWhy("x", 1), "Save the 1 card in the list first. Confirm locks the bible for pass 2.");
+  assert.equal(BP.confirmWhy("x", 3), "Save the 3 cards in the list first. Confirm locks the bible for pass 2.");
+});
+
+test("bible: To do rows go in the spec's order, the page's own rows among the server's", () => {
+  // needs placing (and placed again), filled in not saved, no shots, unsaved edits
+  const kinds = ["unsaved", "shots", "filled", "moved", "place"];
+  assert.deepStrictEqual([...kinds].sort((a, b) => BP.TODO_ORDER.indexOf(a) - BP.TODO_ORDER.indexOf(b)),
+    ["place", "moved", "filled", "shots", "unsaved"]);
+  // where a new row goes: before the first row of a later kind
+  assert.equal(BP.todoInsertAt(["place", "shots"], "filled"), 1);
+  assert.equal(BP.todoInsertAt(["place", "shots"], "unsaved"), 2);
+  assert.equal(BP.todoInsertAt([], "filled"), 0);
+});
+
+test("bible: the header counts the saved cards", () => {
+  assert.equal(BP.savedLine(2, 3, "2 of 3 cards saved · m:1 · drafted 2026-12-05"), "2 of 3 cards saved · m:1 · drafted 2026-12-05");
+  assert.equal(BP.savedLine(0, 1, "1 of 1 card saved · m:1"), "0 of 1 card saved · m:1");
+  assert.equal(BP.savedLine(1, 2, "2 of 2 cards saved"), "1 of 2 cards saved");
 });
 
 test("bible: only a speaker-first draft locks the 'Who is this' select", () => {

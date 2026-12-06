@@ -84,6 +84,8 @@ try {
   const ta = (col, key, field) => `document.querySelector('textarea[data-col="${col}"][data-key="${key}"][data-field="${field}"]')`;
   const type = (col, key, field, text) => b.js(`(() => { const t = ${ta(col, key, field)}; t.value = ${JSON.stringify(text)};
     t.dispatchEvent(new Event('input')); return 0; })()`);
+  // the rail's "Timing and settings" fold (UI review M-10): open it before clicking a control inside
+  const unfold = () => b.js("[...document.querySelectorAll('.rail details')].forEach(d => { d.open = true; }), 0");
   const setT = t => b.js(`(() => { const s = document.getElementById('t-slider'); s.value = ${t};
     s.dispatchEvent(new Event('input')); return 0; })()`);
 
@@ -559,6 +561,7 @@ try {
   await setRate(1);
   await pickVoice("stub");
   await b.js("document.getElementById('pace-wait').click()"); // the default pacing, as the page offers it
+  await unfold();
   await click(b, "#copy-settings");
   await sleep(200);
   const settings = await b.js("document.getElementById('settings-text').textContent");
@@ -648,6 +651,7 @@ try {
   check("[T] new and lost entries are named", await b.js("document.getElementById('t-new').textContent")
         === "At T = 1.50 s, would get an entry: line 5; would lose its entry: line 4",
         await b.js("document.getElementById('t-new').textContent"));
+  await unfold(); // T and the settings fold away in the rail (UI review M-10): open the fold, as a person would
   await click(b, "#save-t");
   await b.until("document.getElementById('toast').textContent.startsWith('T saved')", 5000);
   check("[T] Save T", await toastText() === "T saved: 1.50 s; pass 2 reads it on its next run", await toastText());
@@ -808,6 +812,20 @@ try {
     why: document.querySelector('.phead .why').textContent }))()`);
   check("[mark] no pass 2 draft: the button is disabled with the reason",
         noDraft.off && noDraft.why === "No pass 2 draft for this scene yet", JSON.stringify(noDraft));
+  // final review M2: the server saw a pass 2 draft, but the room's own load came back without one (its machine
+  // column empty): the button says so instead of a click that throws half way and leaves it dead
+  const noMachine = await b.send("Page.addScriptToEvaluateOnNewDocument", { source: `(() => {
+    const real = window.fetch;
+    window.fetch = (u, o) => real(u, o).then(r => !/\\/api\\/scene\\/d1-s003\\/listen$/.test(String(u)) ? r
+      : r.json().then(d => new Response(JSON.stringify({ ...d, machine: null }), { status: 200,
+          headers: { "content-type": "application/json" } })));
+  })()` });
+  await open("d1-s003");
+  const lost = await b.js(`(() => ({ off: document.getElementById('mark-reviewed').disabled,
+    why: document.querySelector('.phead .why').textContent }))()`);
+  check("[mark] a pass 2 draft the room could not load: disabled, with the reason", lost.off
+        && /could not load this scene's pass 2 texts: reload/.test(lost.why), JSON.stringify(lost));
+  await b.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: noMachine.result.identifier });
   await open("d1-s003");
   const queueOf = () => b.js(`fetch('/api/queue').then(r => r.json()).then(q => q.filter(i => i.scene === 'd1-s003' && i.panel === 'pass2').map(i => i.reason))`);
   const queueBefore = await queueOf();
