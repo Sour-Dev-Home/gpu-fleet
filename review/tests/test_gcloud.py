@@ -1,7 +1,10 @@
 """Reading the admin token from Secret Manager (ADR 0069, spec section 6): the command, the panel's failure
 sentences, and a planted marker that leaves read_admin_token only as its return value."""
 
+import os
 import subprocess
+import sys
+import time
 
 import pytest
 from fleet_review.gcloud import ACCESS, INSTALL, LOGIN, SECRET, TokenError, read_admin_token
@@ -35,6 +38,8 @@ def test_the_command_reads_the_latest_version_of_the_secret():
     argv, kw = calls[0]
     assert argv == [EXE, "secrets", "versions", "access", "latest", f"--secret={SECRET}"]
     assert kw["timeout"] == 60 and kw["capture_output"] is True
+    assert kw["stdin"] is subprocess.DEVNULL and kw.get("shell") in (None, False)
+    assert kw["errors"] == "replace" and kw["encoding"] == "utf-8"
 
 
 def test_a_configured_project_is_passed():
@@ -100,7 +105,7 @@ def test_a_timeout_says_so():
     assert "did not answer" in failure(run=slow)
 
 
-@pytest.mark.parametrize("stdout", ["", "\n", "two words", "tab\tinside"])
+@pytest.mark.parametrize("stdout", ["", "\n", "two words", "tab\tinside", "tökén"])
 def test_an_empty_or_odd_value_is_refused_without_echoing_it(stdout):
     message = failure(run=fake_run(stdout=stdout))
     assert "empty or has spaces" in message and "words" not in message
@@ -118,3 +123,81 @@ def test_the_marker_leaves_only_as_the_return_value(capsys, tmp_path, monkeypatc
     out = capsys.readouterr()
     assert MARKER not in out.out and MARKER not in out.err and MARKER not in message
     assert not list(tmp_path.iterdir())
+
+
+def test_a_project_that_could_be_a_command_is_refused_before_gcloud_runs():
+    def never(*a, **k):
+        raise AssertionError("gcloud was run")
+
+    for project in ("x&calc", "Not A Project", "a b c d e f", ""):
+        with pytest.raises(TokenError, match="project id"):
+            read_admin_token(project, which=lambda name: EXE, run=never)
+
+
+@pytest.mark.parametrize("error", [PermissionError(13, "C:/private/path"), OSError(193, "bad exe")])
+def test_other_start_failures_are_a_sentence_without_the_path(error):
+    def broken(*a, **k):
+        raise error
+
+    message = failure(run=broken)
+    assert message.startswith("Could not start gcloud") and "private" not in message
+
+
+# --- the real run_tree against a real child tree (spawns only sys.executable) ---
+
+GRANDCHILD = "import time; time.sleep(120)"
+CHILD = (
+    "import subprocess, sys, time\n"
+    f"g = subprocess.Popen([sys.executable, '-c', {GRANDCHILD!r}])\n"
+    "open(sys.argv[1], 'w').write(str(g.pid))\n"
+    "time.sleep(120)\n"
+)
+
+
+def alive(pid: int) -> bool:
+    if sys.platform == "win32":
+        out = subprocess.run(
+            ["tasklist", "/FI", f"PID eq {pid}", "/NH"], capture_output=True, text=True, check=False
+        ).stdout
+        return str(pid) in out
+    try:
+        os.kill(pid, 0)
+    except OSError:
+        return False
+    return True
+
+
+def test_a_timeout_returns_in_time_and_kills_the_whole_tree(tmp_path, monkeypatch):
+    """gcloud.cmd -> cmd.exe -> python: killing only the first leaves the last holding the pipes."""
+    pidfile, script = tmp_path / "grandchild.pid", tmp_path / "child.py"
+    script.write_text(CHILD, encoding="utf-8")
+    if sys.platform == "win32":
+        exe = tmp_path / "fake-gcloud.cmd"
+        exe.write_text(f'@"{sys.executable}" "{script}" "{pidfile}"\r\n', encoding="utf-8")
+    else:
+        exe = tmp_path / "fake-gcloud"
+        exe.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{script}" "{pidfile}"\n')
+        exe.chmod(0o755)
+    # the wrapper ignores gcloud's own arguments by passing only the pidfile
+    monkeypatch.setattr("fleet_review.gcloud.TIMEOUT", 4)
+    grandchild = None
+    try:
+        t0 = time.monotonic()
+        with pytest.raises(TokenError, match="did not answer"):
+            read_admin_token(None, which=lambda name: str(exe))
+        took = time.monotonic() - t0
+        grandchild = int(pidfile.read_text()) if pidfile.exists() else None
+        assert took < 4 + 15
+        assert grandchild is not None, "the child never started its grandchild"
+        deadline = time.monotonic() + 5
+        while alive(grandchild) and time.monotonic() < deadline:
+            time.sleep(0.1)
+        assert not alive(grandchild)
+    finally:
+        if grandchild is not None and alive(grandchild):  # leave nothing running, by PID only
+            if sys.platform == "win32":
+                subprocess.run(
+                    ["taskkill", "/F", "/PID", str(grandchild)], capture_output=True, check=False
+                )
+            else:
+                os.kill(grandchild, 9)

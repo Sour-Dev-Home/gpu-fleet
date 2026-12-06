@@ -27,22 +27,36 @@ from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from .gcloud import TokenError, read_admin_token
+from .gcloud import PROJECT, TokenError, read_admin_token
 
 REPO = Path(__file__).resolve().parents[3]  # the checkout: review/src/fleet_review/runner.py
 CONFIG = "runner.json"
 RUNS = "runs"  # <data>/review/runs/<scene>.log
 QUIET_SECONDS = 300.0  # "Nothing leased for 5 min"
-NAME = re.compile(r"[A-Za-z0-9._:/+@-]{1,200}")  # the broker's rule for a model or prompt version
-PROJECT = re.compile(r"[a-z][a-z0-9-]{4,28}[a-z0-9]")  # a Google Cloud project id
-ITEM_ID = re.compile(r"[a-z0-9][a-z0-9_-]{0,62}")  # fleet_broker.jobtypes.ITEM_ID (no shared code)
+# Copies of broker rules (the review package cannot import fleet_broker): NAME is broker/src/fleet_broker/app.py:71
+# plus a length bound; ITEM_ID is fleet_broker.jobtypes.ITEM_ID.
+NAME = re.compile(r"[A-Za-z0-9._:/+@-]{1,200}")  # a model or prompt version
+ITEM_ID = re.compile(r"[a-z0-9][a-z0-9_-]{0,62}")
+# A counter id such as ch1-s007: no dot, slash or colon, and no Windows device name (con, nul, aux, prn, com1,
+# lpt1 ...), which a plain id rule would let become <data>/con or runs/con.log.
+SCENE = re.compile(r"ch\d{1,3}-s\d{1,4}")
+CHAPTER = re.compile(r"ch\d{1,3}")
 UPLOADABLE = ("open", "footage")  # the data classes the broker signs uploads for
 
-_UPLOADED = re.compile(r"fleet-enqueue: (\d+) uploaded, (\d+) already there")
-_ADDED = re.compile(r"fleet-enqueue: (\d+)/(\d+) jobs added")
-_PROGRESS = re.compile(r"progress: done=(\d+) leased=(\d+) queued=(\d+) dead=(\d+)")
-_DEAD = re.compile(r"dead: (\S+) attempts=(\d+)")
-_FETCHED = re.compile(r"^\S+: (\d+) done, (\d+) pending, (\d+) mismatched")
+# Anchored, and applied to stdout lines only: error text on stderr cannot add a phantom dead job.
+_UPLOADED = re.compile(r"^fleet-enqueue: (\d+) uploaded, (\d+) already there")
+_ADDED = re.compile(r"^fleet-enqueue: (\d+)/(\d+) jobs added")
+_PROGRESS = re.compile(r"^progress: done=(\d+) leased=(\d+) queued=(\d+) dead=(\d+)")
+_DEAD = re.compile(r"^dead: (\S+) attempts=(\d+)")
+
+
+def _fetched(scene: str) -> re.Pattern[str]:
+    return re.compile(rf"^{re.escape(scene)}: (\d+) done, (\d+) pending, (\d+) mismatched")
+
+
+def check_scene(scene: str) -> None:
+    if not SCENE.fullmatch(scene):
+        raise ValueError("scene is not a scene id such as ch1-s007")
 
 
 class ConfigError(Exception):
@@ -299,11 +313,19 @@ def spawn(argv: list[str], env: Mapping[str, str], on_line: OnLine) -> int:
         on_line(f"could not start {Path(argv[0]).name}: {type(e).__name__}", True)
         return 127
     gate = threading.Lock()
+    failures: list[BaseException] = []
 
     def pump(stream, is_err: bool) -> None:
+        # An on_line that raises must not stop the draining: a pipe nobody reads blocks the child, and the run
+        # would hang. Keep the first error, read to EOF, and raise it from spawn once the child has exited.
         for line in stream:
-            with gate:
-                on_line(line.rstrip("\r\n"), is_err)
+            if failures:
+                continue
+            try:
+                with gate:
+                    on_line(line.rstrip("\r\n"), is_err)
+            except Exception as e:  # noqa: BLE001
+                failures.append(e)
 
     with proc:
         readers = [
@@ -314,7 +336,10 @@ def spawn(argv: list[str], env: Mapping[str, str], on_line: OnLine) -> int:
             t.start()
         for t in readers:
             t.join()
-        return proc.wait()
+        code = proc.wait()
+    if failures:
+        raise failures[0]
+    return code
 
 
 def _skipped_reason(stdout: list[str], scene: str) -> str | None:
@@ -345,14 +370,16 @@ class Runner:
         self.env = dict(os.environ if env is None else env)
         self.spawn, self.read_token, self.clock = spawn, read_token, clock
         self.types: dict[str, JobType] = dict(TYPES if types is None else types)
+        self._log_lock = threading.Lock()  # one writer at a time to the run logs
         self._lock = threading.Lock()  # the table of runs; each Run has its own lock for its state
         self._runs: dict[str, Run] = {}  # by scene: one run per scene, whatever the type
 
     def start(self, scene: str, chapter: str, type_name: str) -> Run:
         """Start a run in a thread. KeyError for an unregistered type, ConfigError for a bad runner.json,
         ValueError for a scene id that is not a plain id, AlreadyRunning while this scene has a run going."""
-        if not ITEM_ID.fullmatch(scene):
-            raise ValueError("scene is not a plain scene id")
+        check_scene(scene)
+        if not CHAPTER.fullmatch(chapter):
+            raise ValueError("chapter is not a chapter id such as ch1")
         t = self.types[type_name]
         cfg = load_config(self.data, self.env, self.types)
         tc = cfg.types[type_name]
@@ -360,7 +387,11 @@ class Runner:
         plan = steps_for(t, tc, scope)
         with self._lock:
             current = self._runs.get(scene)
-            busy = current is not None and current.state == "running"
+            if current is not None:
+                with current.lock:
+                    busy = current.state == "running"
+            else:
+                busy = False
             if busy:
                 raise AlreadyRunning(f"{current.label} is already running for {scene}")
             steps = [StepState("token", "Signed in")] + [StepState(p.key, p.label) for p in plan]
@@ -380,14 +411,21 @@ class Runner:
         run.thread.start()
         return run
 
+    def _get(self, scene: str) -> Run | None:
+        with self._lock:
+            return self._runs.get(scene)
+
     def join(self, scene: str, timeout: float = 10.0) -> None:
-        run = self._runs.get(scene)
+        run = self._get(scene)
         if run is not None and run.thread is not None:
             run.thread.join(timeout)
 
     def _env(self, token: str | None, cfg: RunnerConfig) -> dict[str, str]:
         env = {k: v for k, v in self.env.items() if k != "FLEET_ADMIN_TOKEN"}
         env["FLEET_BROKER_URL"] = cfg.broker_url
+        # live progress lines (a pipe is block-buffered otherwise) and UTF-8 on Windows pipes (not cp1252)
+        env["PYTHONUNBUFFERED"] = "1"
+        env["PYTHONUTF8"] = "1"
         if token is not None:
             env["FLEET_ADMIN_TOKEN"] = token
         return env
@@ -435,7 +473,8 @@ class Runner:
 
                     rc = self.spawn(argv, env, on_line)
                     if rc != 0:
-                        last = step.last_err or step.last or f"exit {rc}"
+                        with run.lock:
+                            last = step.last_err or step.last or f"exit {rc}"
                         self._fail(run, step, f"{step.label}: {last}")
                         return
                     if step.key == "prepare" and (why := _skipped_reason(out, scope.scene)):
@@ -456,23 +495,24 @@ class Runner:
         line = line.replace(token, "[redacted]")
         with run.lock:
             self._parse(run, step, line, err)
-            try:
-                with run.log.open("a", encoding="utf-8") as f:
-                    f.write(f"[{step.key}{' err' if err else ''}] {line}\n")
-            except OSError:
-                pass
+        try:  # outside the run lock: the panel's polls must not wait for a disk (or a virus scanner)
+            with self._log_lock, run.log.open("a", encoding="utf-8") as f:
+                f.write(f"[{step.key}{' err' if err else ''}] {line}\n")
+        except OSError:
+            pass
 
     def _parse(self, run: Run, step: StepState, line: str, err: bool) -> None:
         step.last = line
         if err:
             step.last_err = line
+            return  # the counts and ids come from stdout only
         if step.key == "enqueue":
-            if m := _UPLOADED.search(line):
+            if m := _UPLOADED.match(line):
                 run.uploaded = (int(m[1]), int(m[2]))
-            elif m := _ADDED.search(line):
+            elif m := _ADDED.match(line):
                 run.added = int(m[1])
         elif step.key == "wait":
-            if m := _PROGRESS.search(line):
+            if m := _PROGRESS.match(line):
                 done, leased, queued, dead = (int(x) for x in m.groups())
                 step.summary = f"{done} done · {leased} leased · {queued} queued · {dead} dead"
                 now = self.clock()
@@ -486,9 +526,9 @@ class Runner:
                     if quiet
                     else None
                 )
-            elif (m := _DEAD.search(line)) and m[1] not in {d["job_id"] for d in run.dead}:
+            elif (m := _DEAD.match(line)) and m[1] not in {d["job_id"] for d in run.dead}:
                 run.dead.append({"job_id": m[1], "attempts": int(m[2])})
-        elif step.key == "fetch" and (m := _FETCHED.search(line)):
+        elif step.key == "fetch" and (m := _fetched(run.scene).match(line)):
             run.fetched_done = int(m[1])
 
     def _finish(self, run: Run, t: JobType, scope: Scope, step: StepState) -> bool:
@@ -511,20 +551,22 @@ class Runner:
                 return False
             summary = f"{total} {t.noun}"
         elif step.key == "enqueue":
-            up, already = run.uploaded
-            summary = f"{run.added} jobs · {up} uploaded · {already} already there"
+            with run.lock:
+                up, already = run.uploaded
+                summary = f"{run.added} jobs · {up} uploaded · {already} already there"
         elif step.key == "wait":
             with run.lock:
                 run.hint = None
         elif step.key == "fetch":
-            summary = f"{run.fetched_done} of {run.total} fetched"
             with run.lock:
+                summary = f"{run.fetched_done} of {run.total} fetched"
                 run.fetched = summary
         self._set(run, step, "ok", summary)
         return True
 
     def disk_state(self, scene: str, t: JobType) -> str:
         """After a restart: done when every current manifest item has its result file, else none."""
+        check_scene(scene)
         folder = self.data / scene
         try:
             ids = t.ids(folder / t.manifest)
@@ -535,8 +577,9 @@ class Runner:
 
     def snapshot(self, scene: str, type_name: str) -> dict:
         """What the panel and the chapter dots show; never the token, never raw output."""
+        check_scene(scene)
         t = self.types[type_name]
-        run = self._runs.get(scene)
+        run = self._get(scene)
         base = {"type": t.name, "label": t.label, "results": f"{scene}/{t.results}/"}
         if run is None or run.kind != type_name:
             return base | {
@@ -566,8 +609,10 @@ class Runner:
 
     def requeue(self, scene: str, type_name: str, job_id: str) -> None:
         """POST /jobs/{id}/requeue through `fleet-enqueue --requeue`, for a dead job of this scene's last run
-        only. The token is read again (it is never kept). The run's state changes under its lock."""
-        run = self._runs.get(scene)
+        only. The token is read again (it is never kept). The run's state changes under its lock. A second call
+        for the same job (a double click) that finds it already cleared returns without a second change."""
+        check_scene(scene)
+        run = self._get(scene)
         self._check_dead(run, type_name, job_id)
         cfg = load_config(self.data, self.env, self.types)
         token = self.read_token(cfg.gcp_project)
@@ -587,24 +632,19 @@ class Runner:
             # stderr has the reason; stdout's last line is only the "0/1 requeued" summary
             raise RequeueFailed((errs or lines or [f"fleet-enqueue exit {rc}"])[-1])
         with run.lock:
-            self._check_dead(run, type_name, job_id, locked=True)
+            if job_id not in {d["job_id"] for d in run.dead}:
+                return  # a double click: the first call cleared it and said so
             run.dead = [d for d in run.dead if d["job_id"] != job_id]
             run.message = "Requeued: press Run again to wait for it and fetch the results"
 
-    def _check_dead(
-        self, run: Run | None, type_name: str, job_id: str, *, locked: bool = False
-    ) -> None:
-        def check() -> None:
+    @staticmethod
+    def _check_dead(run: Run | None, type_name: str, job_id: str) -> None:
+        if run is None:
+            raise LookupError("that job is not dead in this scene's last run")
+        with run.lock:
             if (
-                run is None
-                or run.kind != type_name
+                run.kind != type_name
                 or run.state == "running"
                 or job_id not in {d["job_id"] for d in run.dead}
             ):
                 raise LookupError("that job is not dead in this scene's last run")
-
-        if run is None or locked:
-            check()
-        else:
-            with run.lock:
-                check()

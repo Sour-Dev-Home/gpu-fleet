@@ -303,11 +303,29 @@ def test_one_run_per_scene_whatever_the_type(tmp_path):
     assert run(r)["state"] == "done"  # finished: Run again is allowed
 
 
-@pytest.mark.parametrize("scene", ["../x", "a/b", "", "CH1", "x" * 64])
-def test_a_scene_that_could_leave_the_data_folder_is_refused(tmp_path, scene):
+BAD_SCENES = ["../x", "a/b", "", "CH1", "ch1-s1/..", "C:/x", "x" * 64, "con", "NUL", "aux.txt", "prn",
+              "com1", "lpt9", "ch1-s002.log"]  # fmt: skip
+
+
+@pytest.mark.parametrize("scene", BAD_SCENES)
+def test_a_scene_that_could_leave_the_data_folder_is_refused_everywhere(tmp_path, scene):
     r, sp = make(tmp_path)
     with pytest.raises(ValueError, match="scene"):
         r.start(scene, "ch1", "pass1")
+    with pytest.raises(ValueError, match="scene"):
+        r.snapshot(scene, "pass1")
+    with pytest.raises(ValueError, match="scene"):
+        r.disk_state(scene, R.PASS1)
+    with pytest.raises(ValueError, match="scene"):
+        r.requeue(scene, "pass1", "ch1-s002-pass1-abc")
+    assert sp.calls == []
+    assert not (tmp_path / "review" / "runs").exists()
+
+
+def test_a_chapter_that_is_not_a_chapter_id_is_refused(tmp_path):
+    r, sp = make(tmp_path)
+    with pytest.raises(ValueError, match="chapter"):
+        r.start("ch1-s002", "../x", "pass1")
     assert sp.calls == []
 
 
@@ -322,6 +340,8 @@ def test_the_token_reaches_only_the_broker_steps(tmp_path):
     assert "FLEET_ADMIN_TOKEN" not in envs["export"] and "FLEET_ADMIN_TOKEN" not in envs["shots"]
     assert all(envs[k]["FLEET_ADMIN_TOKEN"] == TOKEN for k in ("enqueue", "wait", "fetch"))
     assert all(e["FLEET_BROKER_URL"] == "https://broker.test" for e in envs.values())
+    # live lines and UTF-8 from every child, token steps or not
+    assert all(e["PYTHONUNBUFFERED"] == "1" and e["PYTHONUTF8"] == "1" for e in envs.values())
 
 
 def test_a_child_that_prints_the_token_leaves_it_nowhere(tmp_path):
@@ -484,31 +504,54 @@ def test_a_failed_requeue_says_why_from_stderr_not_the_stdout_summary(tmp_path):
     assert r.snapshot("ch1-s002", "pass1")["dead"] != []  # still dead: nothing was cleared
 
 
-def test_requeue_mutates_run_state_under_the_run_lock(tmp_path):
+def test_requeue_waits_for_the_run_lock_before_it_changes_the_run(tmp_path):
     sp = FakeSpawn(tmp_path, lines={"wait": DEAD})
     r, _ = make(tmp_path, spawn=sp)
     run(r)
-    held = []
-    real_spawn = r.spawn
+    state = r._runs["ch1-s002"]
+    holding, release = threading.Event(), threading.Event()
 
-    def spy(argv, env, on_line):
-        rc = real_spawn(argv, env, on_line)
-        held.append(r._runs["ch1-s002"].lock.locked())  # the spawn itself runs outside the lock
-        return rc
+    def hold():
+        with state.lock:
+            holding.set()
+            release.wait(5)
+
+    def spy(argv, env, on_line):  # another thread takes the run lock while the CLI "runs"
+        threading.Thread(target=hold, daemon=True).start()
+        assert holding.wait(5)
+        return 0
 
     r.spawn = spy
-    r.requeue("ch1-s002", "pass1", "ch1-s002-pass1-abc")
-    assert held == [False]
-    lock = r._runs["ch1-s002"].lock
-    lock.acquire()
-    done = threading.Event()
-    other = threading.Thread(
-        target=lambda: (r.snapshot("ch1-s002", "pass1"), done.set()), daemon=True
-    )
-    other.start()
-    assert not done.wait(0.2)  # snapshot waits for the run lock: readers and writers share it
-    lock.release()
-    assert done.wait(2)
+    t = threading.Thread(target=r.requeue, args=("ch1-s002", "pass1", "ch1-s002-pass1-abc"))
+    t.start()
+    t.join(0.3)
+    assert t.is_alive()  # blocked on the lock, not clearing the job under the other thread's feet
+    assert [d["job_id"] for d in state.dead] == ["ch1-s002-pass1-abc"]
+    release.set()
+    t.join(5)
+    assert not t.is_alive() and state.dead == []
+
+
+def test_a_double_click_requeues_once_and_does_not_raise(tmp_path):
+    sp = FakeSpawn(tmp_path, lines={"wait": DEAD})
+    r, _ = make(tmp_path, spawn=sp)
+    run(r)
+    state = r._runs["ch1-s002"]
+    calls = []
+    real = r.spawn
+
+    def spy(argv, env, on_line):
+        calls.append(argv)
+        if len(calls) == 1:  # the second click lands while the first call's CLI is running
+            r.requeue("ch1-s002", "pass1", "ch1-s002-pass1-abc")
+            with state.lock:
+                state.message = "SENTINEL"
+        return real(argv, env, on_line)
+
+    r.spawn = spy
+    r.requeue("ch1-s002", "pass1", "ch1-s002-pass1-abc")  # the first click: must not raise
+    assert len(calls) == 2 and state.dead == []
+    assert state.message == "SENTINEL"  # it did not clear and announce the same job a second time
 
 
 def test_requeue_while_the_scene_is_running_again_is_refused(tmp_path):
@@ -520,4 +563,118 @@ def test_requeue_while_the_scene_is_running_again_is_refused(tmp_path):
     with pytest.raises(LookupError):
         r.requeue("ch1-s002", "pass1", "ch1-s002-pass1-abc")
     sp.gate.set()
+    r.join("ch1-s002")
+
+
+# --- parsing: anchored, stdout only, deduplicated; the log starts afresh ---
+
+
+def test_a_dead_line_repeated_on_every_poll_is_listed_once(tmp_path):
+    lines = {"wait": [*DEAD, *DEAD, DEAD[1]]}
+    r, _ = make(tmp_path, spawn=FakeSpawn(tmp_path, lines=lines))
+    assert run(r)["dead"] == [{"job_id": "ch1-s002-pass1-abc", "attempts": 3}]
+
+
+def test_error_text_that_looks_like_a_dead_line_adds_nothing(tmp_path):
+    lines = {
+        "wait": [*WAITED, err("dead: ch1-s002-pass1-zzz attempts=1"), "note dead: x attempts=2"]
+    }
+    r, _ = make(tmp_path, spawn=FakeSpawn(tmp_path, lines=lines))
+    snap = run(r)
+    assert snap["dead"] == [] and snap["state"] == "done"
+
+
+def test_another_scenes_fetch_line_is_not_this_scenes_count(tmp_path):
+    lines = {"fetch": ["ch1-s009: 9 done, 0 pending, 0 mismatched", *FETCHED]}
+    r, _ = make(tmp_path, spawn=FakeSpawn(tmp_path, lines=lines))
+    assert run(r)["fetched"] == "3 of 3 fetched"
+
+
+def test_a_new_run_starts_a_new_log(tmp_path):
+    first = FakeSpawn(tmp_path, lines={"fetch": ["first-run-only line", *FETCHED]})
+    r, _ = make(tmp_path, spawn=first)
+    run(r)
+    assert "first-run-only line" in log_of(tmp_path)
+    first.lines["fetch"] = ["second-run-only line", *FETCHED]
+    run(r)
+    log = log_of(tmp_path)
+    assert "second-run-only line" in log and "first-run-only line" not in log
+
+
+# --- the real spawn, against real children (only sys.executable runs) ---
+
+import sys
+
+
+def spawn_py(code, on_line, timeout=30):
+    """R.spawn of a python -c child in a thread; returns (result_or_exception, finished)."""
+    box = []
+
+    def go():
+        try:
+            box.append(R.spawn([sys.executable, "-c", code], dict(R.os.environ), on_line))
+        except Exception as e:  # noqa: BLE001
+            box.append(e)
+
+    t = threading.Thread(target=go, daemon=True)
+    t.start()
+    t.join(timeout)
+    return (box[0] if box else None), not t.is_alive()
+
+
+def test_spawn_drains_both_pipes_tags_stderr_and_returns_the_exit_code():
+    code = (
+        "import sys\n"
+        "for i in range(1500):\n"
+        "    sys.stdout.write(f'out {i} ' + 'x' * 60 + chr(10))\n"
+        "    sys.stderr.write(f'err {i} ' + 'y' * 60 + chr(10))\n"
+        "sys.stdout.flush(); sys.stderr.flush(); sys.exit(3)\n"
+    )  # ~190 KiB per pipe: more than a pipe buffer, so a one-pipe reader would deadlock
+    got = []
+    result, finished = spawn_py(code, lambda line, err=False: got.append((line, err)))
+    assert finished and result == 3
+    outs = [line for line, e in got if not e]
+    errs = [line for line, e in got if e]
+    assert len(outs) == 1500 and len(errs) == 1500
+    assert all(line.startswith("out ") for line in outs) and all(
+        line.startswith("err ") for line in errs
+    )
+    assert not any(line.endswith("\r") for line, _ in got)
+
+
+def test_spawn_of_a_program_that_does_not_exist_says_so_once_and_returns_127():
+    got = []
+    rc = R.spawn(
+        ["no-such-program-invented"],
+        dict(R.os.environ),
+        lambda line, err=False: got.append((line, err)),
+    )
+    assert rc == 127 and len(got) == 1 and got[0][1] is True
+    assert got[0][0].startswith("could not start")
+
+
+def test_a_raising_on_line_cannot_hang_the_child_or_the_run():
+    code = (
+        "import sys\nfor i in range(4000):\n    print('line', i, 'x' * 60)\n"  # ~270 KiB on stdout
+    )
+
+    def boom(line, err=False):
+        raise RuntimeError("invented parser bug")
+
+    result, finished = spawn_py(code, boom, timeout=20)
+    assert finished, "spawn hung: the pipe was not drained after on_line raised"
+    assert isinstance(result, RuntimeError)
+
+
+def test_a_reader_failure_ends_the_run_as_failed_not_running(tmp_path):
+    def spawn(argv, env, on_line):
+        return R.spawn(
+            [sys.executable, "-c", "print('hello')"], dict(R.os.environ),
+            lambda line, err=False: (_ for _ in ()).throw(RuntimeError("invented")),
+        )  # fmt: skip
+
+    r = R.Runner(tmp_path, env=ENV, spawn=spawn, read_token=lambda p: TOKEN)
+    snap = run(r)
+    assert snap["state"] == "failed" and "runner stopped" in snap["message"]
+    r.start("ch1-s002", "ch1", "pass1")  # not locked "running" forever: Run again is allowed
     r.join("ch1-s002")
