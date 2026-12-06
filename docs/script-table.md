@@ -36,6 +36,6 @@ prefix rule with an explicit `chapter` field.
 ## Who reads what
 
 - `fleet-segment calibrate|run --table <folder>`: both files, every field above.
-- `fleet-review serve --table <folder>`: only `script-table.jsonl`, only `scene`, `order` and `text`, and only for the
-  one line whose panel is open in the chapter view. Also `speakerName` and `text` of every row, for the listening
-  room, the bible and the names page (ADR 0070).
+- `fleet-review serve --table <folder>`: `script-table.jsonl` only; the fields `scene`, `order`, `text` and
+  `speakerName`. The chapter view reads one line's detail, for the line whose panel is open; the listening room, the
+  bible and the names page read every row's `speakerName` and `text` (ADR 0070).

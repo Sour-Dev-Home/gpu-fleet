@@ -1470,6 +1470,15 @@ def names_page(model: dict) -> str:
             ),
         )
         return _page("Names", body, crumb="names")
+    if model.get("unreadable"):
+        body = frame(
+            kicker="Whole game",
+            title="Names",
+            status=("bad", "table unreadable"),
+            summary="no script table",
+            work=f"<p>The script table can't be read: {esc(model['unreadable'])}</p>",
+        )
+        return _page("Names", body, crumb="names")
     rows, captured, counts = model["rows"], model["captured"], model["counts"]
     groups = {}
     for r in rows:

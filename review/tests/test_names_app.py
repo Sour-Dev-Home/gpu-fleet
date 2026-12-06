@@ -890,20 +890,55 @@ def test_no_names_queue_item_without_a_record(data, store):
 def test_the_queue_count_is_the_rows_the_link_shows(app_data, client, store):
     import re
 
-    _add_joker(store)  # a proposed-role style undecided row also counts: one meaning
+    _add_joker(store)  # an undecided row in the record
+    rec, _ = names.current(store)
+    oswin = {"speaker": "Oswin", "box": "Oswin", "forms": [], "kind": "name", "known_from": "unset",
+             "decided_by": "migrated"}  # fmt: skip
+    store.add(names.SCOPE, names.TARGET, "set", {"record": {**rec, "speakers": rec["speakers"] + [oswin]},
+              "change": {"action": "test"}})  # fmt: skip
     write_table(app_data, ROWS + [
         {"scene": "e01_007_001", "order": 3, "text": "Lamps again.", "speakerName": "Joker"},
+        # Pell: a table speaker with no record row; Oswin: proposed as a role (box = speaker, never said)
+        {"scene": "e01_008_001", "order": 6, "text": "Row on.", "speakerName": "Oswin"},
         {"scene": "e01_008_001", "order": 5, "text": "Thank you, Pell.", "speakerName": "Pell"}])  # fmt: skip
     (item,) = _names_items(client)
     page = client.get("/names").text
+    assert "data-speaker='Oswin' data-group='role?'" in page  # a real role? row
     shown = [
         m
         for m in re.findall(
-            r"<article class=nrow[^>]*data-chapters='([^']*)'[^>]*data-unset=(\d)", page
+            r"<article class=nrow[^>]*data-speaker='([^']*)'[^>]*data-chapters='([^']*)'[^>]*data-unset=(\d)",
+            page,
         )
-        if m[1] == "1" and "ch1" in m[0].split()
+        if m[2] == "1" and "ch1" in m[1].split()
     ]
-    assert item["reason"] == f"names undecided: {len(shown)} speakers" and len(shown) == 2
+    assert {m[0] for m in shown} == {"Joker", "Oswin", "Pell"}
+    assert item["reason"] == f"names undecided: {len(shown)} speakers"
+
+
+def test_a_broken_table_is_one_skipped_item_and_the_names_page_says_so(client, app_data):
+    (app_data / "table" / "script-table.jsonl").write_text("{not json\n", "utf-8")
+    r = client.get("/api/queue")
+    assert r.status_code == 200
+    (item,) = _names_items(client)
+    assert (
+        item["rank"] == 1
+        and item["url"] == "/names"
+        and item["reason"].startswith("names skipped:")
+    )
+    page = client.get("/names")
+    assert page.status_code == 200 and "The script table can't be read:" in page.text
+    assert "is not JSON" in page.text and "btn p" not in page.text
+
+
+def test_a_gap_item_is_a_conflict_pill_on_the_queue_page(client, store):
+    rec, _ = names.current(store)
+    rec["speakers"][0]["known_from"] = {"event": "e01_099", "order": 77}
+    store.add(names.SCOPE, names.TARGET, "set", {"record": rec, "change": {"action": "test"}})
+    page = client.get("/").text
+    pill = page.split("e01_099:77")[1].split("</span>")[0]
+    assert "data-kind=conflict" in page.split("e01_099:77")[0].rsplit("<span class='pill", 1)[1]
+    assert pill == " is in no scene of ch1" or pill.startswith(" is in no scene")
 
 
 def test_the_names_item_is_a_new_pill_on_the_queue_page(client):

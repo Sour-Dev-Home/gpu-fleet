@@ -475,7 +475,10 @@ def create_app(
         if names.current(store)[0] is None:
             return pages.names_page({"migrated": False, "has_table": table is not None})
         scenes = load_scenes(data)
-        model = names_model(scenes)
+        try:
+            model = names_model(scenes)
+        except SourceError as e:  # a broken table: the page says so, never a 500
+            return pages.names_page({"migrated": True, "has_table": True, "unreadable": str(e)})
         if model is None:
             return pages.names_page({"migrated": True, "has_table": False})
         record, last, lines, rows, order, views, shown = model
