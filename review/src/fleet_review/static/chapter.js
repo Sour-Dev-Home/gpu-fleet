@@ -58,6 +58,13 @@ async function chapterView() {
     toast(`could not load the chapter: ${e.message}`, true);
     return;
   }
+  // The run dots (ADR 0069): one per job type on each scene block (run-plan.js). Without them the strip is drawn
+  // as before.
+  let runs = { types: [], scenes: {} };
+  try {
+    const rr = await fetch(`/api/chapter/${chapter}/runs`);
+    if (rr.ok) runs = await rr.json();
+  } catch { /* no dots */ }
   const full = [0, Math.max(data.duration, 1)]; // never a zero span, even for an empty chapter
   let view = full.slice();
   let w = 1; // the rows' width in px, set by each draw
@@ -160,6 +167,8 @@ async function chapterView() {
       // inset by half the widest stroke (a problem's 2 px) on each side, so two outlines never touch (UI review M-8)
       titled(svgEl("rect", { class: `fill ${sc.state}`, x: x0 + 1.5, y: 4, width: Math.max(x1 - x0 - 4, 1),
                              height: 34, rx: 3 }, a), `${sc.scene} · ${sc.reason}`);
+      for (const d of RunPlan.dots(runs, sc.scene))
+        titled(svgEl("circle", { class: d.cls, cx: x0 + 8 + 9 * d.k, cy: 13, r: 3.5 }, a), d.title);
       // the scene the page's primary opens next gets the accent focus ring (ADR 0083)
       if (sc.scene === sec.dataset.next)
         svgEl("rect", { class: "ring", x: x0 - 2, y: 2, width: Math.max(x1 - x0 + 3, 3), height: 38, rx: 5 }, s.svg);

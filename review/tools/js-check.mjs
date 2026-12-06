@@ -764,6 +764,49 @@ test("bible: a placed description fills only the empty boxes, so nothing the car
   assert.deepStrictEqual(plain(BP.placedFill(null, { label: "", full: "" })), {});
 });
 
+// run-plan.js: the run panel's and the chapter dots' choices (ADR 0069; ruling C8)
+const RP = load("run-plan.js").RunPlan;
+
+test("runs: the panel polls every 2 s while a run goes and stops once every run has ended", () => {
+  assert.equal(RP.RUN_POLL_MS, 2000);
+  assert.equal(RP.nextPoll([{ state: "done" }, { state: "running" }]), 2000);
+  for (const state of ["none", "done", "failed"]) assert.equal(RP.nextPoll([{ state }]), null, state);
+  assert.equal(RP.nextPoll([]), null);
+  assert.equal(RP.nextPoll(undefined), null);
+  assert.ok(RP.RETRY_MS > RP.RUN_POLL_MS); // a failing poll backs off
+});
+
+test("runs: a click is the POST it makes, to fleet-review's own routes only", () => {
+  assert.equal(RP.runUrl("ch1-s002"), "/api/run/ch1-s002");
+  assert.equal(RP.runUrl("a/../b"), "/api/run/a%2F..%2Fb"); // one path segment, whatever the id
+  assert.deepStrictEqual(plain(RP.request("ch1-s002", { run: "pass1" })),
+    { url: "/api/run/ch1-s002", body: { type: "pass1" } });
+  assert.deepStrictEqual(plain(RP.request("ch1-s002", { requeue: "ch1-s002-pass1-abc", type: "pass1" })),
+    { url: "/api/run/ch1-s002/requeue", body: { type: "pass1", job_id: "ch1-s002-pass1-abc" } });
+  assert.equal(RP.request("ch1-s002", {}), null); // another button in the panel
+  assert.equal(RP.request("ch1-s002", { requeue: "x" }), null); // a Requeue without its type
+  assert.equal(RP.request("ch1-s002", { run: "" }), null);
+});
+
+test("runs: a dot per scene and job type, in the registry's order; anything unknown is none", () => {
+  const runs = { types: [{ name: "pass1", label: "Pass 1" }, { name: "toy", label: "Toy" }],
+    scenes: { s1: { pass1: "done", toy: "running" }, s2: { pass1: "failed", toy: "<b>" } } };
+  assert.deepStrictEqual(plain(RP.dots(runs, "s1")), [
+    { k: 0, state: "done", cls: "run-dot done", title: "Pass 1: done" },
+    { k: 1, state: "running", cls: "run-dot running", title: "Toy: running" },
+  ]);
+  assert.deepStrictEqual(plain(RP.dots(runs, "s2")).map(d => d.cls), ["run-dot failed", "run-dot none"]);
+  assert.deepStrictEqual(plain(RP.dots(runs, "s3")).map(d => d.title), ["Pass 1: not run", "Toy: not run"]);
+  assert.deepStrictEqual(plain(RP.dots({ types: [], scenes: {} }, "s1")), []); // no runner: no dots
+  assert.deepStrictEqual(plain(RP.dots({ types: runs.types, scenes: { s1: { pass1: "toString" } } }, "s1"))
+    .map(d => d.title), ["Pass 1: not run", "Toy: not run"]); // a state that is an Object method is not a word
+});
+
+test("every static script of the run panel parses", () => {
+  for (const f of ["run-plan.js", "run-panel.js", "chapter.js"])
+    assert.doesNotThrow(() => new vm.Script(readFileSync(join(STATIC, f), "utf8"), { filename: f }), f);
+});
+
 test("every static script of the bible page parses", () => {
   for (const f of ["bible.js", "bible-plan.js"])
     assert.doesNotThrow(() => new vm.Script(readFileSync(join(STATIC, f), "utf8"), { filename: f }), f);

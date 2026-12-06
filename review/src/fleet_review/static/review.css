@@ -1434,3 +1434,25 @@ button.p:hover:not(:disabled), .btn.p:hover { background: var(--accent); color: 
 .bible input.filled, .bible textarea.filled { border-color: var(--accent); }
 .bible .flag { margin: 0.2rem 0 0; font: 400 0.8rem var(--font-text); color: var(--accent); }
 .bible button.save:disabled { opacity: 0.6; cursor: default; }
+
+/* ---- run panels and the chapter's run dots (ADR 0069): the frame's pills and tokens, no new colours ---- */
+.runs { margin-top: var(--space-5); }
+.run-panel { border-top: 1px solid var(--rule-soft); padding-top: var(--space-3); margin-bottom: var(--space-4); }
+.run-head { display: flex; flex-wrap: wrap; gap: var(--space-3); align-items: center; }
+.run-head .sect { margin: 0; }
+.run-panel .steps { list-style: none; margin: var(--space-3) 0; padding: 0; }
+.run-panel .step { display: grid; grid-template-columns: 9em 6.5em minmax(0, 1fr); gap: var(--space-2);
+  align-items: baseline; padding: var(--space-1) 0; }
+.run-panel .step.pending .step-label { color: var(--muted); }
+.run-panel .step-summary { overflow-wrap: anywhere; }
+.run-panel .dead { list-style: none; margin: var(--space-3) 0; padding: 0; }
+.run-panel .dead li { display: flex; flex-wrap: wrap; gap: var(--space-3); align-items: baseline; }
+.run-panel code { overflow-wrap: anywhere; }
+.strip .run-dot { fill: transparent; stroke: var(--muted); stroke-width: 1; }
+.strip .run-dot.running { fill: var(--ink-soft); stroke: var(--ink-soft); }
+.strip .run-dot.done { fill: var(--done); stroke: var(--done); }
+.strip .run-dot.failed { fill: var(--conflict); stroke: var(--conflict); }
+@media (max-width: 900px) {
+  .run-panel .step { grid-template-columns: minmax(0, 1fr) auto; }
+  .run-panel .step-summary { grid-column: 1 / -1; }
+}

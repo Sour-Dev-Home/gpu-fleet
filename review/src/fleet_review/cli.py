@@ -141,15 +141,16 @@ def main(argv: list[str] | None = None) -> int:
 
     import uvicorn
 
-    from .app import create_app, proxy_jobs
+    from . import app as app_module
     from .media import Media
+    from .runner import Runner
 
     check_bind(HOST)
     media = Media(a.data)
     # Chapter proxies (ADR 0056): built one at a time while the app runs; previews use them once they exist.
     media.clean_stale_tmp()  # half-written cuts a killed run left behind
     try:
-        jobs = proxy_jobs(a.data, store)
+        jobs = app_module.proxy_jobs(a.data, store)
     except SourceError as e:  # the app still starts and shows its "pipeline file problem" page
         print(f"fleet-review: no proxies built, pipeline file problem: {e}", file=sys.stderr)
         jobs = []
@@ -163,8 +164,13 @@ def main(argv: list[str] | None = None) -> int:
     print(f"fleet-review: {url}\n(Ctrl+C stops it; the address works only for this run)")
     if not a.no_browser:
         webbrowser.open(url)
+    # serve runs jobs from the scene page (ADR 0069); the demo's made-up data never runs one (ruling C10)
+    runner = None if a.cmd == "demo" else Runner(a.data.resolve())
+    app = app_module.create_app(
+        a.data, token, port, store=store, media=media, table=table, cues=cues, runner=runner
+    )
     uvicorn.run(
-        create_app(a.data, token, port, store=store, media=media, table=table, cues=cues),
+        app,
         host=HOST,
         port=port,
         log_level="warning",
