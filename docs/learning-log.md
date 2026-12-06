@@ -1175,3 +1175,9 @@ first time the urllib PUT and GET ran against real S3; every test before used a 
 
 **Numbers:** one clip, 991 KB, 10.0 s; 5 frames sampled; one result of 708 bytes. Cost: free (colab2's GPU; S3 well
 inside the free plan).
+
+**Then the panel, on footage.** One button on `ch1-s004`: signed in through Secret Manager (no vault, so no stale
+copy to trip on), cut 3 shots, enqueued, colab2 ran them, "3 done, 0 pending, 0 mismatched". The enqueue said "0
+uploaded, 3 already there": the broker kept clips an earlier run had sent under 7 days ago (ADR 0069), so this run
+reused the upload and did not repeat it. **Lesson:** a drill can pass without exercising the step you meant to test.
+Read what each step did, not only that it finished; here the open-clip run had already proved the upload.
