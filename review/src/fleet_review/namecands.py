@@ -79,15 +79,21 @@ def default_pick(c: dict) -> dict | None:
 
 
 def _said_as_name(text: str, word: str) -> bool:
-    """Case-sensitive, whole word, and not where a sentence starts (where any word is capitalised)."""
+    """Case-sensitive, whole word. At a sentence start (where any word is capitalised) it counts only when called
+    out: followed by a comma, "!" or "?" ("Wren, wait.")."""
     for m in re.finditer(rf"(?<!\w){re.escape(word)}(?!\w)", text):
         before = text[: m.start()].rstrip()
-        if before and before[-1] not in '.!?"“':
+        if not before or before[-1] in '.!?"“':
+            if text[m.end() : m.end() + 1] in (",", "!", "?"):
+                return True
+        else:
             return True
     return False
 
 
 def propose_role(row: dict, lines: list[Line]) -> bool:
+    # The exact-case rule is deliberate and differs from candidate matching (case-insensitive): a role is freed
+    # only by its exact speaker (ADR 0070, Task 3).
     if row["kind"] != "name" or (
         row["decided_by"] == "maintainer" and row["known_from"] != names.UNSET
     ):
@@ -97,6 +103,8 @@ def propose_role(row: dict, lines: list[Line]) -> bool:
         or row["box"].strip().casefold() != row["speaker"].casefold()
     ):
         return False
+    if not any(x.speaker == row["speaker"] for x in lines):
+        return False  # no first line to start the box from (spec decision 7)
     return not any(_said_as_name(x.text, row["speaker"]) for x in lines)
 
 
@@ -125,7 +133,16 @@ def last_picks(store: Store) -> dict[str, dict]:
 def check_reason(row: dict, pick: dict | None, c: dict) -> str | None:
     if row["decided_by"] == "migrated":
         return "moved from the hand-written chapter file"
-    if not pick or not pick.get("approximate"):
+    if pick is None:
+        return None
+    if not isinstance(pick, dict) or not (
+        isinstance(pick.get("kind"), str)
+        and isinstance(pick.get("index"), int)
+        and isinstance(pick.get("event"), str)
+        and isinstance(pick.get("order"), int)
+    ):
+        return "malformed pick in the log"
+    if not pick.get("approximate"):
         return None
     now = c.get(pick["kind"], [])
     at = now[pick["index"]] if pick["index"] < len(now) else None

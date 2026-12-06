@@ -80,8 +80,9 @@ def test_a_role_is_freed_only_by_its_exact_speaker_with_no_casefold():
     ln = namecands.Line((), None, "e9", 1, "Pell", "Tell the Ferryman.", None, None, None, True)
     low = namecands.Line((), None, "e9", 2, "Pell", "Ask Then ferryman.", None, None, None, True)
     ferry = {**WREN, "speaker": "Ferryman", "box": "Ferryman", "forms": []}
-    assert not namecands.propose_role(ferry, [ln])  # mid-sentence, exact case: said as a name
-    assert namecands.propose_role(ferry, [low])  # lower case "ferryman" does not free the role
+    own = namecands.Line((), None, "e9", 0, "Ferryman", "Hello.", None, None, None, True)
+    assert not namecands.propose_role(ferry, [own, ln])  # mid-sentence, exact case: said as a name
+    assert namecands.propose_role(ferry, [own, low])  # lower case "ferryman" does not free the role
 
 
 def test_a_candidate_carries_up_to_two_earlier_lines_of_its_own_event(lines):
@@ -164,3 +165,64 @@ def test_last_picks_follow_reverts(tmp_path):
     assert namecands.last_picks(store) == {"Wren": pick}
     store.revert(a.id)
     assert namecands.last_picks(store) == {}
+
+
+def _ln(order, speaker, text, event="e9"):
+    return namecands.Line((), None, event, order, speaker, text, None, None, None, True)
+
+
+def test_a_lower_case_name_counts_as_said_for_candidates(lines):
+    ferry = {**WREN, "speaker": "Ferryman", "forms": []}
+    c = namecands.candidates(ferry, lines)
+    assert [(x["event"], x["order"]) for x in c["said"]] == [("e02_001", 1)]  # "Ask the ferryman."
+    assert namecands.default_pick(c)["kind"] == "said"
+
+
+@pytest.mark.parametrize("text", ["Wren, wait.", "Wren! Stop.", "Where? Wren?"])
+def test_a_name_called_out_at_a_sentence_start_is_said_as_a_name(text):
+    row = {**WREN, "box": "Wren", "forms": []}
+    assert not namecands.propose_role(row, [_ln(1, "Wren", "Hello."), _ln(2, "Pell", text)])
+
+
+def test_a_sentence_start_word_that_is_not_called_out_is_not_a_name_said():
+    row = {**WREN, "box": "Wren", "forms": []}
+    assert namecands.propose_role(
+        row, [_ln(1, "Wren", "Hello."), _ln(2, "Pell", "Wren is a town.")]
+    )
+
+
+def test_no_role_is_proposed_for_a_speaker_with_no_lines():
+    row = {**WREN, "speaker": "Ghost", "box": "Ghost", "forms": []}
+    assert not namecands.propose_role(row, [_ln(1, "Pell", "Hello.")])
+
+
+def test_a_name_only_inside_other_words_is_not_said_and_falls_back_to_the_first_line():
+    row = {**WREN, "forms": []}
+    ls = [_ln(1, "Wren", "Hi."), _ln(2, "Pell", "Wrenna and Wrenfield.")]
+    c = namecands.candidates(row, ls)
+    assert c["said"] == [] and namecands.default_pick(c)["kind"] == "first"
+
+
+def test_an_empty_table_and_a_none_speaker():
+    assert namecands.candidates(WREN, []) == {"said": [], "said_more": 0, "first": []}
+    assert namecands.with_table_speakers({"speakers": [], "shared_forms": []}, []) == []
+    ls = [_ln(1, None, "Hi."), _ln(2, "  ", "Hi.")]
+    assert namecands.with_table_speakers({"speakers": [], "shared_forms": []}, ls) == []
+    assert namecands.candidates(WREN, ls)["first"] == []
+
+
+def test_ties_on_the_same_event_and_order_keep_the_table_order():
+    rows = [
+        {"scene": "e05", "order": 1, "text": "one", "speakerName": "A"},
+        {"scene": "e05", "order": 1, "text": "two", "speakerName": "B"},
+    ]
+    got = namecands.game_lines(rows, {}, {})
+    assert [x.text for x in got] == ["one", "two"]
+
+
+@pytest.mark.parametrize(
+    "pick", [{}, {"kind": "said"}, {"approximate": True}, {"approximate": True, "kind": "said"}]
+)
+def test_check_reason_on_a_malformed_pick_says_so_instead_of_raising(pick, lines):
+    c = namecands.candidates(WREN, lines)
+    assert "malformed" in namecands.check_reason(WREN, pick, c)
