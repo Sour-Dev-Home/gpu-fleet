@@ -37,9 +37,11 @@ QUIET_SECONDS = 300.0  # "Nothing leased for 5 min"
 # plus a length bound; ITEM_ID is fleet_broker.jobtypes.ITEM_ID.
 NAME = re.compile(r"[A-Za-z0-9._:/+@-]{1,200}")  # a model or prompt version
 ITEM_ID = re.compile(r"[a-z0-9][a-z0-9_-]{0,62}")
-# A counter id such as ch1-s007: no dot, slash or colon, and no Windows device name (con, nul, aux, prn, com1,
-# lpt1 ...), which a plain id rule would let become <data>/con or runs/con.log.
-SCENE = re.compile(r"ch\d{1,3}-s\d{1,4}")
+# The scene id rule of ADR 0039, copied from segmenter/src/fleet_segment/cutting.py:26 (this package cannot import
+# the segmenter). It has no dot, slash or colon; DEVICE adds the Windows device names that the rule would let
+# become <data>/con or runs/con.log.
+SCENE = re.compile(r"[a-z0-9][a-z0-9-]{0,62}")
+DEVICE = re.compile(r"con|prn|aux|nul|com[1-9]|lpt[1-9]", re.IGNORECASE)
 CHAPTER = re.compile(r"ch\d{1,3}")
 UPLOADABLE = ("open", "footage")  # the data classes the broker signs uploads for
 
@@ -55,7 +57,7 @@ def _fetched(scene: str) -> re.Pattern[str]:
 
 
 def check_scene(scene: str) -> None:
-    if not SCENE.fullmatch(scene):
+    if not SCENE.fullmatch(scene) or DEVICE.fullmatch(scene):
         raise ValueError("scene is not a scene id such as ch1-s007")
 
 

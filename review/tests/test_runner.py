@@ -303,8 +303,16 @@ def test_one_run_per_scene_whatever_the_type(tmp_path):
     assert run(r)["state"] == "done"  # finished: Run again is allowed
 
 
-BAD_SCENES = ["../x", "a/b", "", "CH1", "ch1-s1/..", "C:/x", "x" * 64, "con", "NUL", "aux.txt", "prn",
-              "com1", "lpt9", "ch1-s002.log"]  # fmt: skip
+BAD_SCENES = ["../x", "a/b", "a.b", "", "CH1", "Ch1-S002", "ch1-s1/..", "C:/x", "x" * 64, "con", "NUL",
+              "aux", "prn", "com1", "COM9", "lpt1", "Lpt9", "ch1-s002.log"]  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    "scene", ["d1-s006", "ch1-s007", "g2-scene-12", "x" * 63, "console", "com10"]
+)
+def test_the_project_scene_ids_are_accepted(tmp_path, scene):
+    r, _ = make(tmp_path)
+    assert r.snapshot(scene, "pass1")["state"] == "none"
 
 
 @pytest.mark.parametrize("scene", BAD_SCENES)
