@@ -663,11 +663,17 @@ def _speaker_card(c: dict) -> str:
     return f"<article class=speaker-card data-speaker='{esc(c['speaker'])}'><h3>{esc(c['shown'])}</h3><div class=frames>{figs}</div></article>"  # fmt: skip
 
 
-def bible_todo(st, shotless: list[str], moved: list[str]) -> list[tuple[str, str, str]]:
-    """What is left on the bible page (ADR 0083): each item is (href, text, mark). Order: cards that need placing,
-    cards placed again (the description is stale), cards with no shots. Unsaved cards are added by bible.js."""
+def bible_todo(
+    st, shotless: list[str], moved: list[str], shown: dict[str, str] | None = None
+) -> list[tuple[str, str, str]]:
+    """What is left on the bible page (ADR 0083): each item is (href, text, mark). shotless and moved are entity
+    ids. Order: cards that need placing, cards placed again (the description is stale), cards with no shots.
+    Unsaved cards are added by bible.js. shown maps a speaker to the name its card shows."""
+    shown = shown or {}
     name = {
-        e["id"]: e.get("speaker") or e.get("label") or e["id"] for e in getattr(st, "entities", [])
+        e["id"]: (shown.get(e["speaker"], e["speaker"]) if e.get("speaker") else e.get("label"))
+        or e["id"]
+        for e in st.entities
     }
     items = [
         (
@@ -679,10 +685,17 @@ def bible_todo(st, shotless: list[str], moved: list[str]) -> list[tuple[str, str
         if e.get("needs_place")
     ]
     items += [
-        (f"#card-{i}", f"{name.get(i, i)}: placed again: run fleet-pass2 bible --placed", "re-run")
+        (
+            f"#card-{i}",
+            f"{name.get(i, i)} was placed again: run fleet-pass2 bible --placed",
+            "re-run",
+        )
         for i in moved
     ]
-    items += [(f"#card-{w.split()[0]}", w, "shots") for w in shotless]
+    items += [
+        (f"#card-{i}", f"{name.get(i, i)} has no shots: pass 2 will never see it", "shots")
+        for i in shotless
+    ]
     return items
 
 
@@ -822,7 +835,9 @@ def bible_page(
             "place again and re-run <code>fleet-pass2 bible --placed</code>.</p></div>"
         )
     # needs placing, placed again (final review I2) and no shots (final review M5) are To do items, not paragraphs
-    todo = bible_todo(st, shotless or [], moved or [])
+    todo = bible_todo(
+        st, pass2rules.shotless_ids(st.entities) if shotless else [], moved or [], shown
+    )
     last = (
         " Pass 2 still uses the bible you last confirmed until you confirm again."
         if st.pending

@@ -276,7 +276,10 @@ def test_an_entity_with_no_shots_is_a_warning_not_an_error(client, data):
     none = {**ENTS[1], "appearances": []}
     draft(data / "ch1", [ENTS[0], none])
     warn = f"{none['id']} has no shots; pass 2 will never see it"
-    assert warn in client.get("/chapter/ch1/bible").text
+    page = client.get("/chapter/ch1/bible").text
+    # the To do row (ADR 0083) names the card as the card does and links to it by its id, not by parsing the warning
+    assert f"<a href='#card-{none['id']}'><span>" in page
+    assert f"{none['label']} has no shots: pass 2 will never see it" in page
     r = client.post("/api/chapter/ch1/bible", json={"action": "confirm"})
     assert r.status_code == 200 and r.json()["warnings"] == [warn]
 
@@ -1242,8 +1245,10 @@ def test_bible_todo_lists_placing_then_moved_then_shotless():
             {"id": "char-01", "speaker": "Ilse", "label": "y"},
         ]
     )
-    items = bible_todo(st, shotless=["char-01 has no shots"], moved=["char-01"])
+    items = bible_todo(st, shotless=["char-01"], moved=["char-01"], shown={"Ilse": "Ilse (shown)"})
     assert [i[0] for i in items] == ["#card-char-02", "#card-char-01", "#card-char-01"]
+    assert items[1][1] == "Ilse (shown) was placed again: run fleet-pass2 bible --placed"
+    assert items[2][1] == "Ilse (shown) has no shots: pass 2 will never see it"
     assert (
         "needs placing" in items[0][1]
         and "placed again" in items[1][1]

@@ -144,6 +144,21 @@ try {
   const kept = await b.until(`document.querySelector('${CASS} div.place-offer')?.hidden === true`, 5000);
   check("Save keeps it: the card no longer needs placing", kept && await b.js(`document.querySelector('${CASS} input.label').value`) === got.label,
         await b.js(`document.querySelector('${CASS} div.place-offer')?.textContent`));
+  // after a card Save the rail and Confirm come from the server again (ADR 0083 fix round): compare with a fresh GET.
+  // The demo keeps another item in To do (Bram has no shots), so the list cannot be emptied here: the rows (not the
+  // unsaved ones bible.js adds), Confirm's state and the reason must equal the fresh page's.
+  const railState = `(doc) => ({
+    rows: [...doc.querySelectorAll("aside.rail ul.todo li:not([data-unsaved])")].map(li => li.textContent.trim())
+      .concat([...doc.querySelectorAll("aside.rail .todo-none")].map(p => p.textContent.trim())),
+    confirm: doc.getElementById("confirm").disabled, why: doc.querySelector(".phead .why")?.textContent.trim() })`;
+  const stale = await b.js(`(async () => {
+    const state = ${railState};
+    const fresh = new DOMParser().parseFromString(await (await fetch(location.href, { credentials: "same-origin" })).text(), "text/html");
+    return JSON.stringify([state(document), state(fresh)]);
+  })()`);
+  const [live, fresh] = JSON.parse(stale);
+  check("after a Save the To do rows, Confirm and its reason match the server", JSON.stringify(live) === JSON.stringify(fresh)
+        && !live.rows.some(r => /needs placing/.test(r)), stale);
   check("no script errors on the page", errors.length === 0, errors.join(" | ") || "none");
 } catch (e) {
   check("harness", false, e.stack);

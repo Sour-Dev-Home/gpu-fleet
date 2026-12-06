@@ -39,6 +39,7 @@
     const fresh = cardOf(doc, id), old = cardOf(document, id);
     if (!fresh || !old) { location.reload(); return; } // the card is gone (merged): show the whole page
     entities.splice(0, entities.length, ...JSON.parse(doc.querySelector("div.bible").dataset.entities || "[]"));
+    syncRail(doc);
     const typed = keepTyped ? valuesOf(old) : null, fields = keepTyped ? unsaved(old) : [];
     const node = document.adoptNode(fresh);
     old.replaceWith(node);
@@ -51,8 +52,20 @@
     if (fields.includes("label")) node.querySelector("input.label").value = typed.label;
     if (fields.includes("full")) node.querySelector(".full").value = typed.full;
     updateState(node);
+    for (const c of document.querySelectorAll("article.entity")) updateState(c); // the fresh rail lost the unsaved rows
     const f = focus && node.querySelector(focus);
     if (f) f.focus({ preventScroll: true });
+  }
+  // After a card refresh the rail's To do, Confirm and its reason come from the same fetched page: a Save can finish
+  // an item. Confirm only ever takes the server's state, so this never enables it past the server's rule.
+  function syncRail(doc) {
+    const pick = d => d.querySelector("aside.rail ul.todo, aside.rail .todo-none");
+    const old = pick(document), fresh = pick(doc);
+    if (old && fresh) old.replaceWith(document.adoptNode(fresh));
+    const btn = document.getElementById("confirm"), theirs = doc.getElementById("confirm");
+    if (btn && theirs) btn.disabled = theirs.disabled;
+    const why = document.querySelector(".phead .why"), theirWhy = doc.querySelector(".phead .why");
+    if (why && theirWhy) why.textContent = theirWhy.textContent;
   }
   const el = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n; };
 
