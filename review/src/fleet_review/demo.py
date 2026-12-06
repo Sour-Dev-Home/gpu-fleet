@@ -617,8 +617,8 @@ def build(data: Path, run: Callable[[list[str]], None] | None = None) -> Path:
         raise DemoError(f"{db} is in use; stop the running demo first") from e
     store = Store(db)
     try:
-        # the page's record, from d1's names.json. First: the queue's "neighbour changed" follows the log's latest
-        # correction (store.latest), which _seed leaves as a border one
+        # the page's record, from d1's names.json (the queue's "neighbour changed" reads the newest border row,
+        # so the order no longer matters; review M1)
         names.migrate_chapter(data, store, "d1", data / "table")
         _seed(store, {s["scene"]: border_sha(s) for s in SCENES})
     finally:
