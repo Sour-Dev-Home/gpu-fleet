@@ -141,7 +141,9 @@ These override anything above that differs.
 
 1. **Candidates:**
    - Show 2-3 for now: "someone says the name" and "their first line".
-   - "The box shows the name" waits for `speakerShown`, which was requested from the Metaphor session on 2026-12-05.
+   - "The box shows the name" is not built: it needs `speakerShown`, requested from the Metaphor session on
+     2026-12-05. The page, the plan and the record read no such field today; a reveal that only the box shows is
+     picked by hand from the candidates that exist (said aloud, first line).
    - A chapter that isn't captured yet uses event-id order, and the page labels it "approximate".
 2. **The default pick** is the first moment someone says the name. "Their first line" is the default only when nobody
    ever says it.

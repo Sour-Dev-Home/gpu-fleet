@@ -769,6 +769,17 @@ test("every static script of the bible page parses", () => {
     assert.doesNotThrow(() => new vm.Script(readFileSync(join(STATIC, f), "utf8"), { filename: f }), f);
 });
 
+test("no page script declares a global that replaces a browser one the others use", () => {
+  // review.js once declared `function history()`, which replaced window.history: the names page's
+  // history.replaceState threw on every filter click (found by names-check, 2026-12-06)
+  const BROWSER = ["history", "location", "document", "window", "localStorage", "sessionStorage", "fetch", "name", "top", "parent", "event"];
+  for (const f of readdirSync(STATIC).filter(n => n.endsWith(".js"))) {
+    const top = [...readFileSync(join(STATIC, f), "utf8").matchAll(/^(?:async\s+)?function\s+(\w+)|^(?:var|let|const)\s+(\w+)/gm)]
+      .map(m => m[1] || m[2]);
+    assert.deepStrictEqual(top.filter(n => BROWSER.includes(n)), [], `${f} declares a browser global`);
+  }
+});
+
 // names-plan.js: the names page's choices (ADR 0070), pure over the rows' data attributes
 const NP = load("names-plan.js").NamesPlan;
 const ROWS = [

@@ -194,10 +194,10 @@ function card() {
   document.getElementById("card-save").addEventListener("click", () => send("save"));
 }
 
-function history() {
+function revertButtons() { // not "history": a global function of that name replaces window.history for every page script
   document.querySelectorAll("[data-revert]").forEach(b => b.addEventListener("click", () =>
     post(`/api/correction/${b.dataset.revert}/revert`).then(() => location.reload())
       .catch(e => toast(e.message, true))));
 }
 
-borders(); card(); history();
+borders(); card(); revertButtons();

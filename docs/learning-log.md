@@ -1059,3 +1059,57 @@ once.
 - **Per-task reviews can't see consistency.** Status words drifted between pages, two pages had two accent buttons,
   and the rail clipped text at 1440 px. Only the whole-branch and UI reviews, looking at every page at once, found
   them. **Lesson:** the final review exists for what no single task owns.
+
+## The names page: one game-wide record, built in 8 tasks (2026-12-06)
+
+**What was built (ADR 0070):**
+- **The record.** One game-wide `names/names.json` in the log, replacing each chapter's hand-written file. A migration
+  moves ch1's file into it without changing a byte of `ch1/names.json`.
+- **The views.** Each captured chapter's `names.json` is regenerated from the record, so the room and pass 2 read
+  what they always read.
+- **The candidates.** For every speaker the page offers "someone says the name" and "their first line", from the
+  script table, with a word index so a name is found in the lines that say it. Uncaptured chapters are ordered by
+  event id and labelled "approximate".
+- **The page.** `GET /names` in the shared frame: filters, one row open at a time, decide, edit, Undo, Next undecided,
+  and a Rewrite that heals a file the log row outran. `POST /api/names` answers a stale save with 409 and a failed
+  file write with a JSON 500.
+- **The links.** A queue item counts the undecided speakers, and the bible's cards link to a speaker's row.
+- **Task 8.** An invented demo (Wren, Pell, the Ferryman, and d1's migrated Ilse, Bram and Cass) and a 42-step real
+  browser check, now one of the five in `scripts/check.sh`.
+
+**Numbers:**
+- `GET /names` on synthetic data went from **50 s to 0.27 s** once one game-wide pass indexed each casefolded word to
+  its lines (`SaidIndex`) instead of scanning the lines again for every speaker. Speakers times lines is the
+  multiplication that turns a page into a hang.
+- Review suite 850 passed, 1 skipped; 102 Node tests; `names-check` 42 steps; the other three browser checks
+  unchanged.
+- The branch is about 20 commits over 8 tasks, each with its own review, then the closing reviews.
+
+**What went wrong, and what it taught:**
+- **A stale Undo ate an earlier decision.** The page's Undo button named the last change when the page loaded. If
+  another tab changed the names meanwhile, clicking it reverted a change the person had never seen, losing the other
+  tab's decision. The fix refuses an Undo whose change is no longer the latest (409) and says "nothing was undone".
+  **Lesson:** an undo is a write too, and needs the same "based on what you saw" guard as a save.
+- **Views left stale after a failed record write.** The log row was written, the record file failed, and the chapter
+  views kept showing the old names, so two files disagreed silently. The fix withdraws every view when the record
+  write fails and offers one action, Rewrite, that rebuilds the files from the log. **Lesson:** when two stores must
+  agree, decide which is the truth (the log), and make the healing path one click, not an investigation.
+- **The word index missed Turkish İ and ı, and U+0345.** The index folds words with `casefold()`, but the full scan it
+  must agree with matches with `re.IGNORECASE`, and the two disagree on those characters (and on the Kelvin sign), so
+  the fast path answered differently from the slow one. The index now answers only where the two rules agree and
+  falls back to the scan for anything cased beyond ASCII. **Lesson:** a fast path must give the slow path's answers;
+  when its fold differs, say where, and test with the awkward letters, not just ASCII.
+- **"Undecided" meant two things.** The header pill counted speakers with no reveal decided, while the Undecided
+  filter counted only the group of that name, so a speaker proposed as a role was counted by one and not the other.
+  The review caught it as a spec gap. **Lesson:** a word on a page needs one definition in one place (`isUndecided`),
+  and a browser check that compares the pill with the filter's row count pins it.
+- **A global function replaced `window.history`.** `review.js` declared `function history()`. In a classic script a
+  top-level function declaration becomes a property of `window`, so on every page that loads it `history.replaceState`
+  threw, and the names page's filters and row links never worked. Node tests of the pure plan cannot see this; the
+  first run of `names-check` in a real browser did. The function is renamed, and `js-check` now fails on a top-level
+  declaration named like a browser global. **Lesson:** unit tests of the logic do not prove the page runs; a browser
+  check on demo data finds what they cannot, and a bug found that way deserves a test one level down as well.
+- **The demo's own seed order mattered.** Migrating the names record added a log row after the border corrections,
+  and "neighbour changed" in the queue follows the latest log row of any kind, so a test of the queue's reasons lost
+  one. The migration now runs before the seed. The same quirk is real for a names save, which only a queue test
+  against the real log would show: noted, not changed here.

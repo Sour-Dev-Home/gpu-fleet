@@ -312,3 +312,24 @@ def test_demo_shows_the_model_agreement_table_without_touching_the_queue(tmp_pat
     assert not [
         i for i in c.get("/api/queue").json() if i["scene"] == "d1-s001" and i["panel"] == "pass2"
     ]
+
+
+def test_the_demo_has_a_names_record_migrated_from_d1(tmp_path, fake_ffmpeg):
+    from fleet_review import names
+    from fleet_review.store import Store
+
+    build(tmp_path / "d", run=fake_ffmpeg)
+    store = Store(tmp_path / "d" / "review" / "corrections.db")
+    rec, row = names.current(store)
+    assert row.producer == "names-migrate" and {r["speaker"] for r in rec["speakers"]} >= {
+        "Ilse",
+        "Bram",
+    }
+    assert names.record_path(tmp_path / "d").is_file()
+    store.close()
+    build(
+        tmp_path / "d", run=fake_ffmpeg
+    )  # a rebuild starts from a fresh log and record, not the last run's
+    store = Store(tmp_path / "d" / "review" / "corrections.db")
+    assert names.current(store)[1].producer == "names-migrate"
+    store.close()
