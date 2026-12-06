@@ -160,11 +160,13 @@
   const fields = a => ({ box: $("input.box", a).value, formsText: $("textarea.forms", a).value,
                          exactCase: exactBox(a) ? exactBox(a).checked : undefined });
   function updateSave(a) {
-    const btn = $("button.save-edit", a);
-    if (!btn) return;
     const box = $("input.box", a), forms = $("textarea.forms", a), ex = exactBox(a);
     const st = P.editState({ box: box.defaultValue, forms: P.parseForms(forms.defaultValue), exactCase: !!ex && ex.defaultChecked },
                            { box: box.value, forms: P.parseForms(forms.value), exactCase: !!ex && ex.checked });
+    const later = $("button.save-later", a); // an undecided row's Save, decide later (ADR 0087): its label stays
+    if (later) later.disabled = !st.changed;
+    const btn = $("button.save-edit", a);
+    if (!btn) return;
     btn.disabled = !st.changed;
     btn.classList.toggle("p", st.changed);
     btn.textContent = st.label;
@@ -201,7 +203,7 @@
       send(a, "decide", { cand: candOf(r), ...fields(a) });
     }
     else if (b.matches("button.never")) send(a, "never", undecided ? fields(a) : {});
-    else if (b.matches("button.save-edit")) send(a, "edit", fields(a));
+    else if (b.matches("button.save-edit, button.save-later")) send(a, "edit", fields(a));
     else if (b.matches("button.keep-moment")) send(a, "keep", { known: JSON.parse(a.dataset.known) });
     else if (b.matches("button.confirm-role")) send(a, "kind", { kind: "role" });
     else if (b.matches("button.keep-name")) {

@@ -1382,6 +1382,8 @@ def _decision(row: dict) -> str:
     as_name = (
         f"<button type=button class='btn p known'{no_moment}>{esc(label)}</button>"
         "<button type=button class='btn never'>Never in the game</button>"
+        # ADR 0087: the box, forms and exact-case box saved with no moment; the row stays undecided
+        "<button type=button class='btn save-later' disabled>Save, decide later</button>"
     )
     if row["group"] == "role?":
         buttons = (
