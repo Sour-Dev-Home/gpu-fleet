@@ -122,6 +122,15 @@ def test_borders_page_has_one_primary_and_the_keys_in_the_rail(data, store):
     assert "<kbd>S</kbd>" in rail and "<kbd>E</kbd>" in rail and "id=listen-btn" in rail
 
 
+def test_borders_header_has_origin_and_confidence_and_history_has_a_count(data, store):
+    view = scene_views(load_scenes(data), store)["ch1-s002"]
+    head = scene_page(view, None, False)
+    head = head[: head.index("class=cols") if "class=cols" in head else head.index("class='cols")]
+    assert "start from" in head and "confidence" in head
+    assert ">History</a>" in scene_page(view, None, False)
+    assert ">History (3)</a>" in scene_page(view, None, False, saves=3)
+
+
 def test_history_page_escapes_and_offers_revert(store):
     c = store.add("ch1-s002", "border.end", "set", 41.5, reason="<b>early</b>")
     html = history_page("ch1-s002", [c])

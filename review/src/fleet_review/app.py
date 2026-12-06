@@ -158,7 +158,13 @@ def create_app(
             raise HTTPException(400, "at must be a finite number of seconds")
         _, view, ds = view_of(scene)
         d = ds.get(scene)
-        return pages.scene_page(view, card_state(view, d, store) if d else None, bool(widen), at)
+        return pages.scene_page(
+            view,
+            card_state(view, d, store) if d else None,
+            bool(widen),
+            at,
+            saves=len(store.history(scene)),
+        )
 
     @app.get("/scene/{scene}/listen", response_class=HTMLResponse)
     def listen_page(scene: str):

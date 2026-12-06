@@ -127,6 +127,12 @@ function borders() {
       const t = video.currentTime + (e.key === "." ? FRAME : -FRAME);
       video.currentTime = Math.min(to - from, Math.max(0, t));
     }
+    const free = !e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey && !typing(e.target)
+      && !(e.target instanceof HTMLButtonElement);
+    if (free && e.key === " ") {
+      e.preventDefault();
+      if (video.paused) video.play(); else video.pause();
+    }
     if (!e.ctrlKey && !e.altKey && !e.metaKey && !typing(e.target) && !(e.target instanceof HTMLButtonElement)
         && (e.key === "s" || e.key === "S" || e.key === "e" || e.key === "E")) {
       e.preventDefault();

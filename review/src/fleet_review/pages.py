@@ -225,7 +225,11 @@ def window(view: SceneView, widen: bool) -> tuple[float, float]:
 
 
 def scene_page(
-    view: SceneView, card: CardState | None, widen: bool, at: float | None = None
+    view: SceneView,
+    card: CardState | None,
+    widen: bool,
+    at: float | None = None,
+    saves: int = 0,
 ) -> str:
     s = view.borders
     lo, hi = window(view, widen)
@@ -280,14 +284,13 @@ def scene_page(
         f"<p><a id=listen-btn href='/scene/{esc(s.scene)}/listen'>Listen to it</a></p>"
         "<span id=listen-hint class=note role=status hidden>F and A work in the listening room: "
         f"<a href='/scene/{esc(s.scene)}/listen'>open it</a></span>"
-        f"<p class=links><a href='/history/{esc(s.scene)}'>History</a>"
+        f"<p class=links><a href='/history/{esc(s.scene)}'>History{f' ({saves})' if saves else ''}</a>"
         f"<a href='/scene/{esc(s.scene)}?widen=1'>Widen to &plusmn;{WIDE:.0f} s</a>"
         "<a href='/next'>Skip</a></p>"
     )
     how = (
         "<p>Move a border with its slider or the Set buttons, then press Save. Looks right keeps the machine's borders as they are. "
-        f"Machine confidence: {esc(s.confidence)}; start from {esc(view.start.origin)}, "
-        f"end from {esc(view.end.origin)}.</p>"
+        "The header says where each border came from.</p>"
     )
     rail = (
         rail_section("Keys", keys)
@@ -315,7 +318,10 @@ def scene_page(
             kicker=f"Scene {s.scene} · {s.event} · {s.kind}",
             title="Borders",
             status=(_PILL_OF.get(badge, "plain"), status),
-            summary="",
+            summary=(
+                f"start from {view.start.origin}, end from {view.end.origin}; "
+                f"machine confidence {s.confidence}"
+            ),
             primary=primary,
             primary_why="Looks right keeps the machine's borders.",
             work=borders + (_card(s.scene, card) if card else ""),

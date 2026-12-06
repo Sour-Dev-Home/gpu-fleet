@@ -154,6 +154,17 @@ try {
   s = await state();
   check("S is ignored while typing in a text field", s.start === before, `start=${s.start} before=${before}`);
   await b.js(`document.getElementById('__t').remove(); document.activeElement.blur(); 0`);
+  await b.js(`document.body.dispatchEvent(new KeyboardEvent('keydown', {key: 's', ctrlKey: true, bubbles: true})); 0`);
+  s = await state();
+  check("Ctrl+S does not set the start", s.start === before, `start=${s.start} before=${before}`);
+  await b.js(`document.getElementById('confirm').dispatchEvent(new KeyboardEvent('keydown', {key: 's', bubbles: true})); 0`);
+  s = await state();
+  check("S with a button focused does not set the start", s.start === before, `start=${s.start} before=${before}`);
+  await b.js(`${V}.pause(); document.activeElement.blur(); 0`);
+  await keyDown(" ");
+  const playing = await b.until(`!${V}.paused`, 3000);
+  await keyDown(" ");
+  check("Space plays and pauses the video", playing && await b.js(`${V}.paused`), `playing=${playing}`);
 
   // a sensible pair, then Save: toast, Save disabled again, on to the next item
   await b.js(`${V}.currentTime = 31; 0`); await b.until(`!${V}.seeking`);
