@@ -1167,3 +1167,17 @@ def test_the_bible_card_says_when_the_name_is_known_and_links_to_its_row(client,
     card = page.split("data-speaker='Tamsin'")[1].split("</article>")[0]
     assert "name known from:" in card and "/names#sp-" in card and "ch1 · ch1-s002 · 4" in card
     assert "<p class=known>" in card
+
+
+def test_decided_names_with_an_out_of_date_file_are_open_not_also_done(client, app_data, store):
+    # fix wave 9: one unit per side. Decided names count as done only while no names card of the chapter is open
+    assert _post(client, store, action="decide", speaker="Pell", known_from=None).status_code == 200
+    done = client.app.state.queue_progress("ch1").stage_done[5]
+    view = app_data / "ch1" / "names.json"
+    doc = json.loads(view.read_text("utf-8"))
+    doc["speakers"] = [sp for sp in doc["speakers"] if sp["speaker"] != "Pell"]
+    view.write_text(json.dumps(doc), "utf-8")
+    assert len(_out_of_date(client)) == 1
+    assert client.app.state.queue_progress("ch1").stage_done[5] == done - 1
+    assert _post(client, store, action="rewrite").status_code == 200
+    assert client.app.state.queue_progress("ch1").stage_done[5] == done

@@ -379,9 +379,14 @@ def create_app(
             return None
         return q[0].url or f"/scene/{q[0].scene}#{q[0].panel}"
 
-    def stage_done(chapter: str, scenes, views, ds) -> dict[int, int]:
-        """The finished units of one chapter per stage (ADR 0092's progress), derived on each call."""
+    def stage_done(chapter: str, scenes, views, ds, items) -> dict[int, int]:
+        """The finished units of one chapter per stage (ADR 0092's progress), derived on each call. A unit with an
+        open item in `items` (the queue) is open, never done as well: a pass 2 scene whose texts are confirmed but
+        still flagged, or decided names whose file is out of date (fix wave 9)."""
         mine = [views[s.scene] for s in scenes if s.chapter == chapter and s.scene in views]
+        chapter_of = {s.scene: s.chapter for s in scenes}
+        open_at = {(i.panel, i.scene) for i in items if i.stage > 0}
+        names_open = any(p == "names" and chapter_of.get(sc) == chapter for p, sc in open_at)
         done = dict.fromkeys(STAGES, 0)
         done[2] = sum(1 for v in mine if confirmed(v) and v.borders.kind != "leftover")
         # a skipped stretch is done; a leftover made a scene only while that scene is confirmed (a stale one is
@@ -408,7 +413,7 @@ def create_app(
                 got = pass2review.load_v2(data / v.borders.scene)
             except pass2review.Unreadable:
                 got = None  # the queue carries the note
-            if got is not None:
+            if got is not None and ("pass2", v.borders.scene) not in open_at:
                 texts = pass2review.effective_on(store, v.borders.scene, pass2review.TEXTS, got[1])
                 done[5] += int(texts[0] is not None)
         folder = chapter_dirs(data, scenes).get(chapter)
@@ -422,15 +427,14 @@ def create_app(
         except SourceError:
             model = None
         view = model[5].get(chapter) if model is not None else None
-        done[5] += int(view is not None and view.doc is not None)
+        done[5] += int(view is not None and view.doc is not None and not names_open)
         return done
 
     def queue_progress(chapter: str) -> Progress:
         scenes, views, ds = state()
         chapter_of = {s.scene: s.chapter for s in scenes}
-        return progress(
-            queue(scenes, ds), chapter_of, chapter, stage_done(chapter, scenes, views, ds)
-        )
+        items = queue(scenes, ds)
+        return progress(items, chapter_of, chapter, stage_done(chapter, scenes, views, ds, items))
 
     # the card page's progress line (Task 7) reads it; so do the tests
     app.state.queue_progress = queue_progress
@@ -503,7 +507,7 @@ def create_app(
                 chapters=chapters,
                 chapter=chapter,
                 progress=progress(
-                    items, chapter_of, chapter, stage_done(chapter, scenes, views, ds)
+                    items, chapter_of, chapter, stage_done(chapter, scenes, views, ds, items)
                 )
                 if chapter
                 else None,

@@ -444,3 +444,28 @@ def test_describe_progress_counts_done_jobs_but_not_describe_again(data, store):
     confirm_s002_by_a_join(c, data, store)
     p = progress_of(c)
     assert (p.stage_done[4], p.stage_open[4]) == (1, 1)  # ch1-s001 done; ch1-s002 describes again
+
+
+def test_a_pass2_scene_with_an_open_item_is_not_also_counted_done(client, data, store):
+    # fix wave 9: done and open count the same units. ch1-s002's pass 2 texts are confirmed (a done pass 2 scene)
+    # but Pass 2 flagged it: while a pass 2 item of that scene is open, the scene is open, never done as well
+    import json
+
+    from fleet_review import pass2review as pr
+    from test_pass2review import DOC
+
+    d = data / "ch1-s002"
+    d.mkdir(exist_ok=True)
+    (d / "pass2.json").write_text(json.dumps(DOC), encoding="utf-8")
+    sha = pr.load_v2(d)[1]
+    store.add("ch1-s002", pr.TEXTS, "set", {"texts": {}}, based_on=sha)
+    open_pass2 = [i for i in queue(client) if i["panel"] == "pass2" and i["scene"] == "ch1-s002"]
+    assert open_pass2  # the flag (and the sampled verdicts) still wait
+    assert progress_of(client).stage_done[5] == 0
+    # the same scene with nothing open is one done unit
+    (d / "pass2.json").write_text(json.dumps(DOC | {"flags": [], "entries": []}), encoding="utf-8")
+    sha = pr.load_v2(d)[1]
+    store.add("ch1-s002", pr.TEXTS, "set", {"texts": {}}, based_on=sha)
+    store.add("ch1-s002", pr.IMPORTANCE_T, "set", {"entries": {}}, based_on=sha)
+    assert not [i for i in queue(client) if i["panel"] == "pass2"]
+    assert progress_of(client).stage_done[5] == 1
