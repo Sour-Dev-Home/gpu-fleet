@@ -1,0 +1,120 @@
+// The design check's rules (ADR 0091; spec "The size and consistency test"), pure so js-check.mjs can test them.
+// design-check.mjs gathers the records in the browser and calls findings() and judge(). No npm packages.
+export const RULES = ["size", "colour", "primary", "disabled", "preselect", "motion", "contrast"];
+
+// a control's canonical kind by selector, most specific first; a control matching none has no canonical kind
+export const KINDS = [
+  ["primary", ".btn.p, button.p"],
+  ["stage-button", ".stage button"],
+  ["segment", ".seg > button"],
+  ["link-button", ".linkish"],
+  ["image-button", "button.thumb"],
+  ["field-large", ".field-large"],
+  ["secondary", ".btn, button"],
+  ["field", "input:is([type=text], [type=search], [type=number], :not([type])), select, textarea"],
+  ["native", "input:is([type=checkbox], [type=radio], [type=range])"],
+  ["pill", ".pill"],
+];
+export const SIZED = ["primary", "stage-button", "segment", "secondary", "field", "field-large", "pill"];
+export const CONTROLS = "button, input:not([type=hidden]), select, textarea, [role=button], .btn";
+// what has an edge to judge at 3:1: controls (not image buttons, natives or disabled ones), segments, frame tiles
+export const EDGED = "button:not(.thumb), button.view-large, a.btn, input:not([type=hidden], [type=checkbox], [type=radio], [type=range]), "
+  + "select, textarea, [role=button], .seg, .bible .cands figure.cand";
+
+// the colour table as data (spec "The colour vocabulary"): a token on these properties only where `allow` matches.
+// Checked in the light theme only: there every token is a distinct colour (in dark, --accent equals --fleet-scene).
+export const COLOUR_RULES = [
+  { token: "accent", props: ["background-color"], allow: ".btn.p, button.p, .brand" },
+  { token: "accent", props: ["color"], allow: "a, a *, .linkish, .brand" },
+  { token: "accent", props: ["border-top-color"], allow: ".btn.p, button.p, .card-rule.needs" },
+  { token: "accent", props: ["border-right-color", "border-bottom-color", "border-left-color", "box-shadow", "fill", "stroke"],
+    allow: ".btn.p, button.p" },
+  { token: "stale", props: ["color", "background-color", "border-top-color", "border-left-color", "fill", "stroke"],
+    allow: ".pill.stale, .note.stale, .note.stale *" },
+];
+
+export function parseColor(s) {
+  const m = /rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)(?:\s*[,/]\s*([\d.]+%?))?\s*\)/.exec(s || "");
+  if (!m) return null;
+  const a = m[4] === undefined ? 1 : m[4].endsWith("%") ? parseFloat(m[4]) / 100 : parseFloat(m[4]);
+  return [Number(m[1]), Number(m[2]), Number(m[3]), a];
+}
+export function over(top, bottom) {
+  const a = top[3];
+  return [0, 1, 2].map(i => top[i] * a + bottom[i] * (1 - a)).concat(1);
+}
+export function luminance(c) {
+  const [r, g, b] = c.slice(0, 3).map(v => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; });
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+export function contrast(a, b) {
+  const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x);
+  return (hi + 0.05) / (lo + 0.05);
+}
+
+const ref = r => ({ page: r.page, sel: r.sel, drift: r.drift || [] });
+const groupBy = (xs, key) => {
+  const m = new Map();
+  for (const x of xs) m.set(key(x), [...(m.get(key(x)) || []), x]);
+  return m;
+};
+
+// rule 1 of the check: same kind, same size (0.5 px), against /styleguide's canonical sample at the same width
+export function sizeFindings(records, canon) {
+  const out = [];
+  for (const r of records) {
+    if (r.noKind) { out.push({ rule: "size", ...ref(r), got: "a control with no canonical kind" }); continue; }
+    if (!SIZED.includes(r.kind)) continue;
+    const c = canon[r.width]?.[r.kind];
+    if (!c) { out.push({ rule: "size", ...ref(r), got: `no canonical ${r.kind} on /styleguide at ${r.width}` }); continue; }
+    const off = (a, b) => Math.abs(a - b) > 0.5;
+    const bad = new Set();
+    if (r.h < c.h - 0.5 || (r.singleLine && off(r.h, c.h))) bad.add(`height ${r.h} (canonical ${c.h})`);
+    if (r.pad.some((p, i) => off(p, c.pad[i]))) bad.add(`padding ${r.pad.join("/")} (canonical ${c.pad.join("/")})`);
+    if (off(r.radius, c.radius)) bad.add(`radius ${r.radius} (canonical ${c.radius})`);
+    if (bad.size) out.push({ rule: "size", ...ref(r), got: [...bad].join(", ") });
+  }
+  return out;
+}
+export const colourFindings = rs =>
+  rs.flatMap(r => (r.colour || []).map(c => ({ rule: "colour", ...ref(r), got: `--${c.token} on ${c.prop}` })));
+// one enabled, visible primary per screen (samples on /styleguide do not count); a drift-excused one is the extra
+export function primaryFindings(records) {
+  const excused = r => ((r.drift || []).some(d => d.rules.includes("primary")) ? 1 : 0);
+  const out = [];
+  const live = records.filter(r => r.kind === "primary" && r.enabled && r.visible && !r.sample);
+  for (const rs of groupBy(live, r => r.page).values()) {
+    if (rs.length < 2) continue;
+    rs.sort((a, b) => excused(a) - excused(b));
+    for (const r of rs.slice(1)) out.push({ rule: "primary", ...ref(r), got: `${rs.length} enabled primaries: ${rs.map(x => x.sel).join(", ")}` });
+  }
+  return out;
+}
+export const disabledFindings = rs => rs.filter(r => r.disabled && !r.reasonOk)
+  .map(r => ({ rule: "disabled", ...ref(r), got: "disabled with no visible reason named by aria-describedby" }));
+export const preselectFindings = rs => rs.filter(r => r.decision && r.preset)
+  .map(r => ({ rule: "preselect", ...ref(r), got: "a decision starts with an option pressed or checked" }));
+export const motionFindings = rs => rs.filter(r => r.motion).map(r => ({ rule: "motion", ...ref(r), got: r.motion }));
+export function contrastFindings(records) {
+  const out = [];
+  for (const r of records) {
+    if (r.textRatio != null && r.textRatio < 4.5) out.push({ rule: "contrast", ...ref(r), got: `text ${r.textRatio.toFixed(2)}:1` });
+    if (r.edgeRatio != null && r.edgeRatio < 3) out.push({ rule: "contrast", ...ref(r), got: `edge ${r.edgeRatio.toFixed(2)}:1` });
+  }
+  return out;
+}
+export function findings(records, canon) {
+  return [...sizeFindings(records, canon), ...colourFindings(records), ...primaryFindings(records),
+          ...disabledFindings(records), ...preselectFindings(records), ...motionFindings(records),
+          ...contrastFindings(records)];
+}
+// findings: fails (no open drift case excuses them), drifts (excused, with the case id) and stale (checked cases
+// that excused nothing: the drift is gone, so the case must go too)
+export function judge(found, drift) {
+  const fails = [], drifts = [], used = new Set();
+  for (const f of found) {
+    const d = (f.drift || []).find(x => x.rules.includes(f.rule));
+    if (d) { drifts.push({ ...f, id: d.id }); used.add(d.id); } else fails.push(f);
+  }
+  return { fails, drifts, stale: drift.filter(d => d.rules.length && !used.has(d.id)).map(d => d.id) };
+}

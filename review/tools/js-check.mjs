@@ -7,6 +7,7 @@ import { dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import vm from "node:vm";
+import * as DR from "./design-rules.mjs";
 
 const REVIEW = join(dirname(fileURLToPath(import.meta.url)), "..");
 const STATIC = join(REVIEW, "src", "fleet_review", "static");
@@ -1208,4 +1209,66 @@ test("the inventory's measured line", () => {
   assert.equal(SG.format({ height: 40, padTop: "7.65px", padRight: "13.77px", padBottom: "7.65px",
                            padLeft: "13.77px", radius: "8px", fontSize: "15.3px" }),
                "40 high · pad 7.7/13.8 · radius 8 · 15.3px");
+});
+
+// design-rules.mjs: the design check's rules (ADR 0091)
+const rec = o => ({ page: "/ 1440 light", sel: "button", width: 1440, singleLine: true, pad: [7.7, 13.8, 7.7, 13.8],
+                    radius: 8, h: 40, drift: [], ...o });
+const CANON = { 1440: { secondary: rec({ kind: "secondary" }) } };
+test("contrast follows WCAG's formula", () => {
+  assert.equal(Math.round(DR.contrast([0, 0, 0, 1], [255, 255, 255, 1]) * 100) / 100, 21);
+  // --field-edge on the light --paper (ADR 0089: 3.54)
+  assert.equal(Math.round(DR.contrast(DR.parseColor("rgb(133, 125, 112)"), DR.parseColor("rgb(243, 239, 230)")) * 100) / 100, 3.54);
+});
+test("parseColor reads rgb, rgba and the slash form; over composites", () => {
+  assert.deepStrictEqual(DR.parseColor("rgba(20, 20, 20, 0.12)"), [20, 20, 20, 0.12]);
+  assert.deepStrictEqual(DR.parseColor("rgb(20 20 20 / 50%)"), [20, 20, 20, 0.5]);
+  assert.equal(DR.parseColor("transparent"), null);
+  assert.deepStrictEqual(DR.over([0, 0, 0, 0.5], [255, 255, 255, 1]), [127.5, 127.5, 127.5, 1]);
+});
+test("size: a single-line control off its kind's canonical height fails; a taller wrapped one does not", () => {
+  const f = DR.sizeFindings([rec({ kind: "secondary", h: 36 }), rec({ kind: "secondary", h: 58, singleLine: false }),
+                             rec({ kind: "secondary" })], CANON);
+  assert.equal(f.length, 1);
+  assert.match(f[0].got, /height 36 \(canonical 40\)/);
+});
+test("size: padding and radius within 0.5 px pass, beyond fail", () => {
+  assert.equal(DR.sizeFindings([rec({ kind: "secondary", pad: [8.1, 13.8, 7.7, 13.8] })], CANON).length, 0);
+  const f = DR.sizeFindings([rec({ kind: "secondary", pad: [6.1, 11.5, 6.1, 11.5], radius: 999 })], CANON);
+  assert.equal(f.length, 1);
+  assert.match(f[0].got, /padding 6.1\/11.5\/6.1\/11.5/);
+  assert.match(f[0].got, /radius 999/);
+});
+test("size: canonical values are per width", () => {
+  const canon = { ...CANON, 900: { secondary: rec({ kind: "secondary", width: 900, h: 38.6 }) } };
+  assert.equal(DR.sizeFindings([rec({ kind: "secondary", width: 900, h: 38.6 })], canon).length, 0);
+  assert.equal(DR.sizeFindings([rec({ kind: "secondary", width: 900, h: 40 })], canon).length, 1);
+});
+test("size: a control with no canonical kind fails", () => {
+  assert.match(DR.sizeFindings([rec({ kind: null, noKind: true })], CANON)[0].got, /no canonical kind/);
+});
+test("primary: two enabled visible primaries on one page fail, samples do not count, the excused one is reported", () => {
+  const p = o => rec({ kind: "primary", enabled: true, visible: true, sample: false, ...o });
+  const f = DR.primaryFindings([p({ sel: "a" }), p({ sel: "b", drift: [{ id: "D5", rules: ["primary"] }] }), p({ sel: "c", sample: true })]);
+  assert.deepStrictEqual(f.map(x => x.sel), ["b"]);
+  assert.equal(DR.primaryFindings([p({}), p({ page: "/names 1440 light" })]).length, 0);
+});
+test("disabled, pre-selected, motion, colour and contrast findings, in rule order", () => {
+  const f = DR.findings([
+    rec({ disabled: true, reasonOk: false }), rec({ disabled: true, reasonOk: true }),
+    rec({ decision: true, preset: true }), rec({ decision: true, preset: false }),
+    rec({ motion: "0.15s / none 0s 1" }),
+    rec({ colour: [{ token: "accent", prop: "background-color" }] }),
+    rec({ textRatio: 4.49 }), rec({ textRatio: 4.5 }), rec({ edgeRatio: 2.99 }), rec({ edgeRatio: 3 }),
+  ], CANON);
+  assert.deepStrictEqual(f.map(x => x.rule), ["colour", "disabled", "preselect", "motion", "contrast", "contrast"]);
+});
+test("judge: a drift case excuses only its own rules; a checked case that matched nothing is stale", () => {
+  const drift = [{ id: "D1", selectors: [".x"], rules: ["size"] }, { id: "D9", selectors: [".y"], rules: ["colour"] },
+                 { id: "R2", selectors: [], rules: [] }];
+  const on = [{ id: "D1", rules: ["size"] }];
+  const j = DR.judge([{ rule: "size", sel: ".x", drift: on }, { rule: "contrast", sel: ".x", drift: on }], drift);
+  assert.deepStrictEqual(j.drifts.map(x => x.id), ["D1"]);
+  assert.deepStrictEqual(j.fails.map(x => x.rule), ["contrast"]);
+  assert.deepStrictEqual(j.stale, ["D9"]);
 });
