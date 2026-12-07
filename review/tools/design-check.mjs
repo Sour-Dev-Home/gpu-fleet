@@ -17,11 +17,12 @@ const MUTATIONS = {
   preselect: "document.querySelector('.sg-theme.light [data-decision] button').setAttribute('aria-pressed', 'true')",
   motion: "document.head.insertAdjacentHTML('beforeend', '<style>@keyframes sg-x{to{opacity:.5}} .pill{animation:sg-x 1s infinite}</style>')",
   contrast: "document.head.insertAdjacentHTML('beforeend', '<style>.stage button{border-color:var(--fleet-line)!important}</style>')",
+  themes: "document.head.insertAdjacentHTML('beforeend', '<style>.sg-theme.dark{color-scheme:light!important}</style>')",
 };
 const V = "document.getElementById('video')";
-// not waited for: a loading=lazy image below the fold (it never loads without scrolling) and one with no src yet
+// not waited for: a loading=lazy image below the viewport (it never loads without scrolling) and one with no src yet
 // (the lightbox's image, filled when it opens)
-const images = "[...document.images].every(i => i.loading === 'lazy' || !i.currentSrc || (i.complete && i.naturalWidth > 0))";
+const images = "[...document.images].every(i => (i.loading === 'lazy' && i.getBoundingClientRect().top >= innerHeight) || !i.currentSrc || (i.complete && i.naturalWidth > 0))";
 // [path, ready, what to open first]; /styleguide first: it gives the canonical sizes and the drift list
 const ROUTES = [
   ["/styleguide", "!!document.querySelector('.sg-measure dd')"],
@@ -141,7 +142,7 @@ function collect(o) {
   }
   // the inventory's dark column must resolve the dark tokens (light-dark(), ADR 0091)
   const l = document.querySelector(".sg-theme.light"), d = document.querySelector(".sg-theme.dark");
-  const themesDiffer = !l || !d || getComputedStyle(l).backgroundColor !== getComputedStyle(d).backgroundColor;
+  const themesDiffer = !!l && !!d && getComputedStyle(l).backgroundColor !== getComputedStyle(d).backgroundColor;
   return { records, drift: DRIFT, themesDiffer, unparsed };
 }
 
