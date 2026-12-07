@@ -706,3 +706,27 @@ def test_listen_page_has_a_static_spoken_order_list_beside_the_live_log(data, st
     assert "<ol id=speech-plan " in html and "<ol id=speech-log " in html
     assert html.index("id=speech-plan") < html.index("id=speech-log")
     assert "voice not measured yet" in html
+
+
+def test_history_labels_the_leftover_target(store):
+    store.add("ch1-x001", "leftover", "set", {"chapter": "ch1", "as": "skip"})
+    html = history_page("ch1-x001", store.history("ch1-x001"))
+    assert "<h2>Leftover</h2>" in html
+
+
+def test_scene_page_kicker_words(data, store):
+    from fleet_review.pages import KIND_WORDS
+
+    assert KIND_WORDS == {"evt": "in-engine scene", "movie": "movie", "leftover": "leftover"}
+    store.add(
+        "ch1-x001",
+        "leftover",
+        "set",
+        {"chapter": "ch1", "as": "scene", "start": 25.0, "end": 30.0},
+        based_on=load_scenes(data)[0].source_sha256,
+    )
+    views = scene_views(load_scenes(data, store), store)
+    left = scene_page(views["ch1-x001"], None, False)
+    assert "Scene ch1-x001 · leftover</p>" in left
+    evt = scene_page(views["ch1-s002"], None, False)
+    assert "in-engine scene</p>" in evt

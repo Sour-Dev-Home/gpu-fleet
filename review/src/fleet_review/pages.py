@@ -261,6 +261,9 @@ def window(view: SceneView, widen: bool) -> tuple[float, float]:
     return max(0.0, lo - pad), hi + pad
 
 
+KIND_WORDS = {"evt": "in-engine scene", "movie": "movie", "leftover": "leftover"}
+
+
 def scene_page(
     view: SceneView,
     card: CardState | None,
@@ -357,7 +360,9 @@ def scene_page(
     return _page(
         s.scene,
         frame(
-            kicker=f"Scene {s.scene} · {s.event} · {s.kind}",
+            kicker=" · ".join(
+                x for x in (f"Scene {s.scene}", s.event, KIND_WORDS.get(s.kind, s.kind)) if x
+            ),
             title="Borders",
             status=(_PILL_OF.get(badge, "plain"), status),
             summary=(
@@ -627,7 +632,12 @@ def _card(scene: str, cs: CardState) -> str:
     )
 
 
-TARGETS = {"border.start": "Start", "border.end": "End", "card": "Scene card"}
+TARGETS = {
+    "border.start": "Start",
+    "border.end": "End",
+    "card": "Scene card",
+    "leftover": "Leftover",
+}
 
 
 def history_page(scene: str, corrections: list[Correction]) -> str:

@@ -175,3 +175,42 @@ def test_parse_address_refuses(span):
 def test_secs_and_clock():
     assert lv.secs(41.0) == "41" and lv.secs(28.5) == "28.5" and lv.secs(2.04) == "2"
     assert lv.clock(412.5) == "6:52" and lv.clock(3725) == "62:05"
+
+
+def _skip_and_scene(data, store):
+    base = load_scenes(data)[0]
+    for sid, as_, a, b in (("ch1-x001", "scene", 25.0, 30.0), ("ch1-x002", "skip", 30.0, 33.0)):
+        store.add(
+            sid,
+            "leftover",
+            "set",
+            {"chapter": "ch1", "as": as_, "start": a, "end": b},
+            based_on=base.source_sha256,
+            producer="fleet-review",
+        )
+    s = {x.scene: x for x in load_scenes(data, store)}["ch1-x001"]
+    store.add("ch1-x001", "border.start", "confirm", 25.0, based_on=s.sha256)
+    store.add("ch1-x001", "border.end", "confirm", 30.0, based_on=s.sha256)
+
+
+def test_export_writes_a_confirmed_leftover_scene_and_skipped_stretches(data, store):
+    import json
+
+    from fleet_review.export import export
+
+    _skip_and_scene(data, store)
+    export(data, store)
+    doc = json.loads((data / "ch1" / "borders.confirmed.json").read_text(encoding="utf-8"))
+    want = {"scene": "ch1-x001", "event": "", "kind": "leftover", "start": 25.0, "end": 30.0}
+    assert want in doc["scenes"]
+    assert doc["skipped"] == [{"id": "ch1-x002", "start": 30.0, "end": 33.0}]
+
+
+def test_export_has_no_skipped_key_without_skips(data, store):
+    import json
+
+    from fleet_review.export import export
+
+    export(data, store)
+    doc = json.loads((data / "ch1" / "borders.confirmed.json").read_text(encoding="utf-8"))
+    assert "skipped" not in doc

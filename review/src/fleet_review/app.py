@@ -75,7 +75,7 @@ def chapter_spans(views) -> dict[tuple[str, str], tuple[float, float]]:
 def proxy_jobs(data: Path, store: Store) -> list[tuple[Path, str, tuple[float, float]]]:
     """What `serve` builds at start: one proxy per chapter whose source video exists inside the data folder."""
     data = data.resolve()
-    views = scene_views(load_scenes(data), store)
+    views = scene_views(load_scenes(data, store), store)
     spans = chapter_spans(views.values())
     jobs, seen = [], set()
     for v in views.values():
@@ -133,7 +133,7 @@ def create_app(
         return {s.scene: d for s in scenes if (d := load_card_draft(data, s.scene)) is not None}
 
     def state():
-        scenes = load_scenes(data)
+        scenes = load_scenes(data, store)
         return scenes, scene_views(scenes, store), drafts(scenes)
 
     def view_of(scene: str):

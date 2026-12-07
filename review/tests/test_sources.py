@@ -139,3 +139,79 @@ def test_import_reads_a_segmenter_manifest(tmp_path):
     doc = json.loads(import_manifests(tmp_path, "ch1", "src.mkv", None).read_text(encoding="utf-8"))
     (scene,) = doc["scenes"]
     assert (scene["scene"], scene["start"], scene["end"]) == ("ch1-s001", 10.0, 45.5)
+
+
+def _leftover_row(store, data, as_="scene", sid="ch1-x001", start=25.0, end=30.0, based_on=None):
+    from fleet_review.sources import load_scenes as _load
+
+    sha = based_on or _load(data)[0].source_sha256
+    return store.add(
+        sid,
+        "leftover",
+        "set",
+        {"chapter": "ch1", "as": as_, "start": start, "end": end, "source_sha256": sha},
+        based_on=sha,
+        producer="fleet-review",
+    )
+
+
+def test_a_live_scene_row_is_a_leftover_scene(data, store):
+    from fleet_review.sources import border_sha
+
+    _leftover_row(store, data)
+    got = {s.scene: s for s in load_scenes(data, store)}["ch1-x001"]
+    base = load_scenes(data)[0]
+    assert (got.event, got.kind, got.confidence) == ("", "leftover", "high")
+    assert (got.cuts, got.events, got.reasons) == ((), (), ())
+    entry = {"scene": "ch1-x001", "event": "", "kind": "leftover", "start": 25.0, "end": 30.0}
+    assert got.sha256 == border_sha(entry)
+    assert got.producer == "fleet-review"
+    assert (got.source, got.source_sha256) == (base.source, base.source_sha256)
+    assert (got.start, got.end, got.chapter) == (25.0, 30.0, "ch1")
+
+
+def test_leftover_scenes_sort_by_chapter_and_start(data, store):
+    _leftover_row(store, data, sid="ch1-x001", start=25.0, end=30.0)
+    ids = [s.scene for s in load_scenes(data, store)]
+    assert ids == ["ch1-s001", "ch1-s002", "ch1-x001", "ch1-s003"]
+
+
+def test_without_a_store_no_leftover_scene_loads(data, store):
+    _leftover_row(store, data)
+    assert "ch1-x001" not in [s.scene for s in load_scenes(data)]
+
+
+def test_skip_revert_and_unknown_chapter_add_nothing(data, store):
+    _leftover_row(store, data, as_="skip", sid="ch1-x001")
+    r = _leftover_row(store, data, sid="ch1-x002", start=1.0, end=4.0)
+    store.revert(r.id)
+    store.add(
+        "ch9-x001",
+        "leftover",
+        "set",
+        {"chapter": "ch9", "as": "scene", "start": 1.0, "end": 4.0},
+        based_on="x",
+    )
+    assert [s.scene for s in load_scenes(data, store)] == [s.scene for s in load_scenes(data)]
+
+
+def test_a_borders_json_scene_with_the_same_id_wins(data, store):
+    _leftover_row(store, data, sid="ch1-s003", start=1.0, end=4.0)
+    got = {s.scene: s for s in load_scenes(data, store)}["ch1-s003"]
+    assert got.kind == "evt" and (got.start, got.end) == (30.0, 50.0)
+
+
+def test_a_leftover_scene_goes_stale_when_the_video_changes(data, store):
+    from conftest import write_borders
+    from fleet_review.state import scene_views
+
+    _leftover_row(store, data)
+    s = {x.scene: x for x in load_scenes(data, store)}["ch1-x001"]
+    store.add("ch1-x001", "border.start", "confirm", 25.0, based_on=s.sha256)
+    store.add("ch1-x001", "border.end", "confirm", 30.0, based_on=s.sha256)
+    v = scene_views(load_scenes(data, store), store)["ch1-x001"]
+    assert v.reviewed and not v.stale
+    (data / "src.mkv").write_bytes(b"other bytes")
+    write_borders(data, [])
+    v = scene_views(load_scenes(data, store), store)["ch1-x001"]
+    assert v.stale is True

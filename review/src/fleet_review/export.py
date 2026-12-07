@@ -6,6 +6,7 @@ import tempfile
 from pathlib import Path
 
 from . import choices, listen, pass2review, pass2rules
+from .leftovers import stretches
 from .sources import SourceError, load_card_draft, load_scenes
 from .state import card_state, scene_views
 from .store import Store
@@ -110,7 +111,7 @@ def _scene_card_for(data: Path, name: str, store: Store) -> dict | str:
 
 
 def export(data: Path, store: Store) -> list[Path]:
-    scenes = load_scenes(data)
+    scenes = load_scenes(data, store)
     views = scene_views(scenes, store)
     written: list[Path] = []
     for chapter in sorted({s.chapter for s in scenes}):
@@ -133,6 +134,12 @@ def export(data: Path, store: Store) -> list[Path]:
                 for v in sorted(done, key=lambda v: v.start.value)
             ],
         }
+        skipped = sorted(
+            (s for s in stretches(store) if s.as_ == "skip" and s.chapter == chapter),
+            key=lambda s: s.start,
+        )
+        if skipped:
+            doc["skipped"] = [{"id": s.id, "start": s.start, "end": s.end} for s in skipped]
         _write_atomic(out, json.dumps(doc, indent=1))
         written.append(out)
         marked = choices.write_choices(data / chapter, chapter, choices.marks(store, chapter))
