@@ -26,16 +26,55 @@ async function post(url, body) {
   return r.json();
 }
 
-// A short notice at the bottom of the page; errors stay until the next one.
-let toastTimer;
-function toast(message, error = false) {
+// A short notice at the bottom of the page (ADR 0091). toast(message) hides after a moment; toast(message, true) is
+// an error (role=alert) and stays until the next notice; toast(message, false, undo) carries an Undo button and stays
+// until the next action or 10 s after the pointer and focus leave it, whichever is later (toast-plan.js).
+let toastTimer, toastState = null;
+function toastHide() {
   const el = document.getElementById("toast");
-  el.textContent = message;
-  el.classList.toggle("error", error);
-  el.classList.add("show");
-  clearTimeout(toastTimer);
-  if (!error) toastTimer = setTimeout(() => el.classList.remove("show"), 2600);
+  el.classList.remove("show", "has-undo");
+  el.querySelector(".undo")?.remove(); // a hidden Undo must not stay in the tab order
+  toastState = null;
 }
+function toastSchedule() {
+  clearTimeout(toastTimer);
+  const at = ToastPlan.hideAt(toastState);
+  if (at !== null) toastTimer = setTimeout(toastHide, Math.max(0, at - Date.now()));
+}
+function toastEvent(event) {
+  if (!toastState) return;
+  toastState = ToastPlan.step(toastState, event, Date.now());
+  toastSchedule();
+}
+function toast(message, error = false, undo = null) {
+  const el = document.getElementById("toast");
+  el.textContent = message; // drops an earlier notice's Undo button with its text
+  el.setAttribute("role", error ? "alert" : "status");
+  el.classList.toggle("error", error);
+  el.classList.toggle("has-undo", !!undo);
+  if (undo) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "linkish undo";
+    b.textContent = "Undo";
+    b.addEventListener("click", () => { clearTimeout(toastTimer); toastHide(); undo(); });
+    el.append(" ", b);
+  }
+  el.classList.add("show");
+  toastState = ToastPlan.step(null, error ? "error" : undo ? "undo" : "plain", Date.now());
+  toastSchedule();
+}
+(() => {
+  const el = document.getElementById("toast");
+  if (!el) return;
+  el.addEventListener("pointerenter", () => toastEvent("pointerin"));
+  el.addEventListener("pointerleave", () => toastEvent("pointerout"));
+  el.addEventListener("focusin", () => toastEvent("focusin"));
+  el.addEventListener("focusout", e => { if (!el.contains(e.relatedTarget)) toastEvent("focusout"); });
+  // the next action: a click or a key anywhere but the toast itself
+  for (const type of ["click", "keydown"])
+    document.addEventListener(type, e => { if (!el.contains(e.target)) toastEvent("act"); }, true);
+})();
 
 function borders() {
   const sec = document.getElementById("borders");

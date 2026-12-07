@@ -1153,3 +1153,43 @@ test("v1: speechOf's summary hold is exactly the event's own (the typed derivati
   LP.speechOf({ at: 0, kind: "summary", key: "summary" }, q); // a movie's: no hold
   assert.deepStrictEqual(plain(said.map(a => a[3])), [true, null, null]);
 });
+
+// toast-plan.js: the toast's timing (ADR 0091, WCAG 2.2.1)
+const TP = load("toast-plan.js").ToastPlan;
+test("a plain notice hides after 2.6 s and an error never hides by itself", () => {
+  assert.equal(TP.hideAt(TP.step(null, "plain", 1000)), 3600);
+  assert.equal(TP.hideAt(TP.step(null, "error", 1000)), null);
+});
+test("an Undo notice waits for the next action, then 10 s after the pointer and focus left", () => {
+  let s = TP.step(null, "undo", 0);
+  assert.equal(TP.hideAt(s), null); // no action yet: it stays
+  s = TP.step(s, "act", 3000);
+  assert.equal(TP.hideAt(s), 10000); // never entered: 10 s after it appeared
+  s = TP.step(s, "pointerin", 4000);
+  assert.equal(TP.hideAt(s), null); // being read
+  s = TP.step(s, "pointerout", 5000);
+  assert.equal(TP.hideAt(s), 15000);
+});
+test("an Undo notice whose action comes late hides at the action", () => {
+  assert.equal(TP.hideAt(TP.step(TP.step(null, "undo", 0), "act", 60000)), 60000);
+});
+test("focus inside keeps an Undo notice even after the pointer leaves", () => {
+  let s = TP.step(TP.step(TP.step(null, "undo", 0), "act", 100), "focusin", 200);
+  s = TP.step(TP.step(s, "pointerin", 300), "pointerout", 400);
+  assert.equal(TP.hideAt(s), null);
+  s = TP.step(s, "focusout", 900);
+  assert.equal(TP.hideAt(s), 10900);
+});
+test("a new notice replaces an Undo notice and its timing", () => {
+  let s = TP.step(TP.step(null, "undo", 0), "pointerin", 10);
+  s = TP.step(s, "plain", 500);
+  assert.deepStrictEqual(plain(s), { kind: "plain", shownAt: 500, pointer: false, focus: false, leftAt: 500, actedAt: null });
+  assert.equal(TP.hideAt(s), 3100);
+});
+test("only the first action counts", () => {
+  assert.equal(TP.step(TP.step(TP.step(null, "undo", 0), "act", 100), "act", 200).actedAt, 100);
+});
+test("every static script of the toast parses", () => {
+  for (const f of ["toast-plan.js", "review.js"])
+    assert.doesNotThrow(() => new vm.Script(readFileSync(join(STATIC, f), "utf8"), { filename: f }), f);
+});

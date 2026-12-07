@@ -304,3 +304,12 @@ def test_error_toast_text_meets_4_5_in_both_themes():
     assert d["color"] == "var(--on-conflict)" and d["background"] == "var(--conflict)"
     for name, t in _themes().items():
         assert _contrast(t["on-conflict"], t["conflict"]) >= 4.5, name
+
+
+def test_every_page_has_one_toast_and_loads_its_timing_before_review_js():
+    from fleet_review.pages import _page, assets
+
+    html = _page("t", "<p>b</p>")
+    assert "<div id=toast class=toast role=status aria-live=polite></div>" in html
+    assert html.index("/static/toast-plan.js") < html.index("/static/review.js")
+    assert "toast-plan.js" in assets()
