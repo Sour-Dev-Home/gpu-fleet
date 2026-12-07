@@ -27,7 +27,7 @@ def assets() -> dict[str, str]:
     names += ["listen-strip.js", "listen-panel.js", "bible-plan.js", "bible.js", "pass2.js"]
     names += ["names-plan.js", "names.js"]
     names += ["run-plan.js", "run-panel.js", "toast-plan.js", "styleguide.js", "queue.js"]
-    names += ["leftover.js"]
+    names += ["leftover.js", "borders-plan.js"]
     names += [
         "fonts/" + f.name for f in _STATIC.joinpath("fonts").iterdir() if f.name.endswith(".woff2")
     ]
@@ -61,6 +61,7 @@ def _page(title: str, body: str, crumb: str = "", scripts: tuple[str, ...] = ())
         "<nav><a href='/'>Queue</a><a class=next href='/next'>Next &rarr;</a></nav></header>"
         f"<main>{body}</main><div id=toast class=toast role=status aria-live=polite></div>"
         f"<script src='{asset_url('toast-plan.js')}'></script>"
+        f"<script src='{asset_url('borders-plan.js')}'></script>"
         f"<script src='{asset_url('review.js')}'></script>{extra}</body></html>"
     )
 

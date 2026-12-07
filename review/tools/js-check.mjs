@@ -1243,8 +1243,34 @@ test("a key that only moves the focus, a modifier alone or a held key is not the
   assert.equal(TP.isAct("s", true), false);
   for (const k of ["s", "Enter", " ", "Escape", "ArrowRight"]) assert.equal(TP.isAct(k, false), true, k);
 });
+// borders-plan.js: the border editor's clock, moved words and save state (ADR 0093)
+const BDP = load("borders-plan.js").BordersPlan;
+test("the clock reads m:ss.ss and never shows 60 seconds", () => {
+  assert.equal(BDP.clock(90), "1:30.00");
+  assert.equal(BDP.clock(5.5), "0:05.50");
+  assert.equal(BDP.clock(59.999), "1:00.00");
+  assert.equal(BDP.clock(0), "0:00.00");
+  assert.equal(BDP.clock(754.126), "12:34.13");
+});
+test("moved is in words, empty below half a frame", () => {
+  assert.equal(BDP.moved(-6), "6.00 s earlier");
+  assert.equal(BDP.moved(0.25), "0.25 s later");
+  assert.equal(BDP.moved(0.004), "");
+  assert.equal(BDP.moved(0), "");
+});
+test("the save state: untouched, moved, moved back, invalid by end and by start", () => {
+  const base = { start: 10, end: 30, savedStart: 10, savedEnd: 30, last: "end" };
+  assert.deepStrictEqual(plain(BDP.state(base)), { bad: false, dirty: false, why: "No border moved", error: null });
+  assert.deepStrictEqual(plain(BDP.state({ ...base, end: 25 })), { bad: false, dirty: true, why: "", error: null });
+  assert.deepStrictEqual(plain(BDP.state({ ...base, end: 30.0002 })).dirty, false);
+  assert.deepStrictEqual(plain(BDP.state({ ...base, end: 8 })),
+    { bad: true, dirty: true, why: "Fix the end first", error: { row: "end", text: "Before the start" } });
+  assert.deepStrictEqual(plain(BDP.state({ ...base, start: 31, last: "start" })),
+    { bad: true, dirty: true, why: "Fix the start first", error: { row: "start", text: "After the end" } });
+  assert.equal(BDP.state({ ...base, start: 30, savedStart: 30, savedEnd: 30 }).bad, true); // equal is invalid
+});
 test("every static script of the toast and the leftover page parses", () => {
-  for (const f of ["toast-plan.js", "review.js", "leftover.js"])
+  for (const f of ["toast-plan.js", "review.js", "leftover.js", "borders-plan.js"])
     assert.doesNotThrow(() => new vm.Script(readFileSync(join(STATIC, f), "utf8"), { filename: f }), f);
 });
 

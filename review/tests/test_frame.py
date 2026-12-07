@@ -339,6 +339,8 @@ def test_every_page_has_one_toast_and_loads_its_timing_before_review_js():
     assert "<div id=toast class=toast role=status aria-live=polite></div>" in html
     assert html.index("/static/toast-plan.js") < html.index("/static/review.js")
     assert "toast-plan.js" in assets()
+    assert html.index("/static/borders-plan.js") < html.index("/static/review.js")
+    assert "borders-plan.js" in assets()
 
 
 def test_a_problem_on_the_stage_has_its_own_token():
