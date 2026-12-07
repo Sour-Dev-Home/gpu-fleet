@@ -1513,3 +1513,30 @@ panel's acceptance note switched off, the check for d1-s003's note failed and th
 
 **Failures along the way:**
 - The first full run failed on the dot click and the Undo click above; both were page bugs, not check bugs.
+
+## 2026-12-07: pass 2, one text at a time (ADR 0093)
+
+**Built:** the pass 2 page is a list beside one large text. A verdict moves to the next text without one; keys 1/2/3,
+E/D, J/K. One **Save review** sends a new `review` action (texts, importance and verdicts in one request) that writes
+through `Store.add_many` in one transaction; its toast has Undo, and the page stays put. In the queue a pass 2 scene is
+now one card (`pass2review.scene_cards`) whose reason lists every open part, so open and done count the same units.
+Six tasks, commits 07dc006, 4e45f06, 67ce4d4, a1d61a4, 786af77 + 991a9a3, 0e4e75b, each reviewed before the next.
+
+**Learned:**
+- *SQLite autocommit needs an explicit `BEGIN`/`COMMIT` for an all-or-nothing write.* Without them each INSERT commits
+  alone; the mutation that removed the transaction lines failed the atomicity tests while the happy-path test still
+  passed. In PostgreSQL the same is one `BEGIN; INSERT ...; INSERT ...; COMMIT;`, and a failed statement aborts the
+  whole transaction until `ROLLBACK`.
+- *A pattern written against the plan's example, not the real data, drops everything.* Check the real string first.
+- *A toast's Undo is global state.* Two live Undos mean a key press can target the wrong one.
+
+**Numbers:** pass2-check 28 checks, js-check 176 (all pass), listen-check 148, design-check ALL PASS (7); pytest 1485
+passed, 1 skipped after task 5; one fix round (task 5). Cost $0.
+
+**Failures along the way:**
+- The plan's flag-note pattern `(?![\w:])` would have dropped every gap-overflow note, because the real reason reads
+  "line KEY: ...". The task review caught it; the fix matches per flag kind. Lesson: test with the real reason strings.
+- The brief's `pass2.js` failed 5 browser checks: an earlier "Use suggested" toast's Undo stayed live, so U undid the
+  wrong thing. Fixed by dismissing the open toast when a save starts.
+- The brief's Node tests let two mutations survive in `pass2-plan.js`; two assertions were added to kill them.
+- design-check flagged `button.lrow` as a secondary button; the list rows use the canonical row-button kind instead.

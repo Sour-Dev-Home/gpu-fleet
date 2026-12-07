@@ -290,6 +290,15 @@ know which parts landed. The three existing actions stay for the listening room 
   and nothing changed ("Saved; nothing new").
 - The toast: "Review saved: 2 texts, 5 verdicts." with Undo, which reverts the recorded ids newest first. The page
   stays (no reload); the pill turns `ok` (today the page reloads).
+- The `review` action's `verdicts` **replace** the saved map (the page holds every verdict, so a cleared verdict
+  clears); the `verdicts` action keeps merging.
+
+### In the queue: one card per scene (maintainer, 2026-12-07)
+A pass 2 scene is **one Check card**, not one per reason. Its reason lists every sentence that applies (texts waiting,
+importance not confirmed, pass 2 ran again, the flags in one sentence, sampled verdicts, unsure verdicts, a wrong
+verdict in the chapter), in that order. The progress line's done count already counts a pass 2 scene once
+(`stage_done`), so open and done now count the same units. A file that cannot be read stays a note above the deck.
+`pass2review.scene_cards` folds the items; `queue_items` and `verdict_items` are unchanged otherwise.
 
 ### Controls, old → new
 | Today | New |

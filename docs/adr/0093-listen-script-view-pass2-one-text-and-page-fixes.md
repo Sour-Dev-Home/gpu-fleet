@@ -29,7 +29,7 @@ names and history as drawn, and approved the chapter re-mock with one change (re
    that opens in place; Voice, Rate and Pacing in one bar above the work. The text saves become one **Save edits**.
    The primary is **Play from start** until every text has been heard in place, then **Mark texts reviewed**.
 2. **Pass 2: "One text at a time".** A list beside one large text; a verdict moves to the next text without one;
-   keys 1/2/3, E/D, J/K. One **Save review** replaces Save texts, Confirm importance and Save verdicts.
+   keys 1/2/3, E/D, J/K. One **Save review** replaces Save texts, Confirm importance and Save verdicts. In the queue a pass 2 scene is one card whose reason lists every open part (maintainer, 2026-12-07), so the open and done counts count scenes.
 3. **Borders, names, history** follow their boards' change lists; **the chapter page** gets two columns with a
    sticky detail panel, no rail, the acceptance row dropped and the alignment plot folded; a selected leftover shows
    the queue's gap-card decision block.
@@ -48,6 +48,8 @@ and the strip block (a chart mark judged on colour and edge, not size), each wit
 - A review takes more clicks: every importance is pressed by hand, and the listening room asks for one full play
   before it can mark. The agreement measure (ADR 0067) stops counting unexamined defaults as confirmations.
 - The pass 2 review is all or nothing; the three single actions stay for the room and for scripts.
+- The queue's open count drops by the number of extra pass 2 reasons per scene; a reason sentence can be long when a
+  scene has several open parts.
 - History gains a copy row for each undone revert; the log stays append-only and `Store.effective` is unchanged.
 - The chapter page loses its To do rail and the acceptance picture; a flagged scene says the same in words.
 - `design-check.mjs` rule 5 reads `data-saved` as defined in the spec: only a value from the corrections log or a hand
@@ -64,6 +66,7 @@ and the strip block (a chart mark judged on colour and edge, not size), each wit
 | One atomic Save review (`review` action, one transaction) | Three requests behind one button | A new action and a store method | Never, unless the three parts get separate owners |
 | Undo a revert by a copy row | Allow a revert of a revert in `Store.revert` | A longer History; the copy's link to its revert is only its reason | History grows hard to read, or revert chains are needed elsewhere |
 | Two new kinds, the row button and the strip block (amends ADR 0091 rule 10) | Drift entries for the chapter's rows and strip blocks | Two more kinds in the canonical set to keep in /styleguide and design-check | A third page needs a whole-row target or a chart mark that neither kind fits |
+| One pass 2 card per scene | one card per reason (today) | a reason per card, easy to skip one part | the counts disagree: open counted reasons, done counted scenes |
 | Heard per tab, in `sessionStorage` | Heard stored on the server | A heard state that survives a new tab or another machine | More than one person reviews the same scene |
 
 ## Alternatives considered
