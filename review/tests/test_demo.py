@@ -338,7 +338,7 @@ def test_demo_d1_s003_ships_a_pass2_v2_draft_the_room_can_mark_reviewed(tmp_path
     p = c.get("/api/scene/d1-s003/listen").json()
     assert p["machine"]["schema"] == "pass2-v2" and p["machine"]["model"] == "demo-model"
     html = c.get("/scene/d1-s003/listen").text
-    assert "id=mark-reviewed class='btn p'>" in html and "texts not reviewed" in html
+    assert "id=primary class='btn p'" in html and ">not reviewed<" in html
 
 
 def test_demo_shows_the_model_agreement_table_without_touching_the_queue(tmp_path, fake_ffmpeg):

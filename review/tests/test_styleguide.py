@@ -213,6 +213,15 @@ def test_drift_lists_the_page_rules_task_3_left_non_canonical():  # addendum C
     assert ".filters input[type=search]" in by_id["D1"]
 
 
+def test_the_rebuilt_listening_room_has_no_drift_left():  # ADR 0093
+    # the room's rows and back link are canonical now: D19 and D20 keep only the pages still drifting
+    assert not [d.id for d in styleguide.DRIFT if "listen" in d.page]
+    assert not [d.id for d in styleguide.DRIFT if any(".entry-row" in s for s in d.selectors)]
+    by_id = {d.id: d for d in styleguide.DRIFT}
+    assert by_id["D19"].selectors == (".history tr.live td:first-child",)
+    assert by_id["D20"].page == "names, history"
+
+
 def test_the_inventory_has_the_progress_posbar_and_leftover_player():  # ADR 0092
     html = styleguide.page()
     for title in ("Progress bar", "Chapter-position bar", "Leftover player"):
