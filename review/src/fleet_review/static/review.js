@@ -97,14 +97,18 @@ function borders() {
   const lo = leftover ? +sec.dataset.lo : from, hi = leftover ? +sec.dataset.hi : to;
   const inside = t => Math.min(hi, Math.max(lo, t));
   const sliders = {start: document.getElementById("start"), end: document.getElementById("end")};
+  // The sliders span the whole window, as the track and its ticks do, so a thumb sits at pct(value); a leftover's
+  // limits are kept by clamping here (a drag, a key and a snap all come through this handler), never by min/max.
   for (const [name, el] of Object.entries(sliders)) {
-    Object.assign(el, {min: lo, max: hi, step: 0.001, value: sec.dataset[name]});
+    Object.assign(el, {min: from, max: to, step: 0.001, value: sec.dataset[name]});
     el.addEventListener("input", () => {
+      if (leftover) el.value = inside(+el.value);
       if (document.getElementById("snap").checked) {
         const near = ticks.map(t => t.t).concat([+sec.dataset[name]])
           .reduce((a, b) => Math.abs(b - el.value) < Math.abs(a - el.value) ? b : a);
         if (Math.abs(near - el.value) < (to - from) / 200) el.value = inside(near);
       }
+      if (leftover) el.value = inside(+el.value);
       show(); video.currentTime = el.value - from;
     });
   }
