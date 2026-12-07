@@ -319,9 +319,11 @@ def test_demo_resets_the_tuned_numbers(tmp_path, fake_ffmpeg):
     build(data, run=fake_ffmpeg)
     (data / "review" / "pass2-config.json").write_text('{"snap_t": 2.0}', encoding="utf-8")
     (data / "review" / "speech-rate.json").write_text("{}", encoding="utf-8")
+    (data / "review" / "speech-rate.prev.json").write_text("{}", encoding="utf-8")
     build(data, run=fake_ffmpeg)
     assert not (data / "review" / "pass2-config.json").exists()
     assert not (data / "review" / "speech-rate.json").exists()
+    assert not (data / "review" / "speech-rate.prev.json").exists()
 
 
 def test_demo_d1_s003_ships_a_pass2_v2_draft_the_room_can_mark_reviewed(tmp_path, fake_ffmpeg):

@@ -137,6 +137,14 @@ def _rate_path(data: Path) -> Path:
     return data / "review" / "speech-rate.json"
 
 
+def _rate_undo_path(data: Path) -> Path:
+    return data / "review" / "speech-rate.prev.json"
+
+
+class RateChanged(Exception):
+    """No speech-rate save to undo, or the file is no longer the one that save wrote (another tab, a hand edit)."""
+
+
 def load_config(data: Path) -> dict:
     """pass2-config.json's defaults with <data>/review/pass2-config.json laid over them. The data file may hold any
     subset of the same keys (the room writes only snap_t; pass 2 reads the same file); an unknown key is a pipeline
@@ -205,8 +213,36 @@ def write_rate(data: Path, body) -> dict:
         "chars_per_s": round(chars / seconds, 2),
         "samples": len(samples),
     }
+    try:  # what the Undo puts back; an unreadable file is not kept (the Undo then deletes the new one)
+        before = read_rate(data)
+    except SourceError:
+        before = None
+    write_json_atomic(_rate_undo_path(data), {"previous": before, "wrote": doc})
     write_json_atomic(_rate_path(data), doc)
     return doc
+
+
+def undo_rate(data: Path) -> dict | None:
+    """Puts back the speech rate the last write_rate replaced (ADR 0093), or deletes the file when there was none.
+    Returns what is in effect now (None: no file). One save, one Undo: the record goes with it."""
+    record_path = _rate_undo_path(data)
+    if not record_path.is_file():
+        raise RateChanged("no speech-rate save to undo")
+    record = _read_json(record_path)
+    if not isinstance(record, dict) or set(record) != {"previous", "wrote"}:
+        raise RateChanged(f"{record_path}: not a speech-rate undo record")
+    try:
+        now = read_rate(data)
+    except SourceError:
+        now = None
+    if now != record["wrote"]:
+        raise RateChanged("the speech rate changed since that save: reload the page")
+    if record["previous"] is None:
+        _rate_path(data).unlink(missing_ok=True)
+    else:
+        write_json_atomic(_rate_path(data), record["previous"])
+    record_path.unlink(missing_ok=True)
+    return record["previous"]
 
 
 def read_shots(scene_dir: Path) -> list[dict] | None:

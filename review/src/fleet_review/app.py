@@ -1683,6 +1683,13 @@ def create_app(
         except ValueError as e:
             raise HTTPException(400, str(e)) from e
 
+    @app.post("/api/speech-rate/undo")
+    def speech_rate_undo():
+        try:
+            return {"rate": listen.undo_rate(data)}
+        except (listen.RateChanged, SourceError) as e:
+            raise HTTPException(409, str(e)) from e
+
     @app.post("/api/pass2-config")
     def pass2_config(body: dict):
         if set(body) != set(pass2rules.TUNABLE):
