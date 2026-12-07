@@ -567,13 +567,13 @@ def queue_items(
     for chapter, folder in folders.items():
         try:
             st = bible_state(folder, chapter, store)
-        except (
-            BibleFileError
-        ) as e:  # final review M10: skip this chapter with a note, never fail the queue
-            out.append(QueueItem(first_scene[chapter], "bible", 5, f"bible skipped: {e}",
-                                 url=f"/chapter/{chapter}/bible"))  # fmt: skip
+        # final review M10: skip this chapter with a note (stage 0, ADR 0092), never fail the queue
+        except BibleFileError as e:
+            out.append(QueueItem(first_scene[chapter], "bible", 0, f"Can't read: {e}",
+                                 url=f"/chapter/{chapter}/bible", kind="problem"))  # fmt: skip
             continue
         if st is not None and not st.confirmed:
-            out.append(QueueItem(first_scene[chapter], "bible", 5, "bible not confirmed",
-                                 url=f"/chapter/{chapter}/bible"))  # fmt: skip
+            out.append(QueueItem(first_scene[chapter], "bible", 5,
+                                 f"The story bible for {chapter} is not confirmed yet.",
+                                 url=f"/chapter/{chapter}/bible", kind="bible"))  # fmt: skip
     return out

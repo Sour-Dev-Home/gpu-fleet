@@ -146,6 +146,13 @@ def test_canonical_kinds_no_page_uses_yet_exist(selector, decl):
     assert decls(selector).get(decl[0]) == decl[1], (selector, decls(selector))
 
 
+def test_an_undo_toast_takes_the_pointer_on_the_page_too():
+    # Task 10's walk: every page's toast is `#toast`, whose `pointer-events: none` (an id) outranked
+    # `.toast.has-undo.show` (three classes), so a mouse click on Undo fell through to the page
+    assert decls("#toast")["pointer-events"] == "none"
+    assert decls("#toast.has-undo.show").get("pointer-events") == "auto"
+
+
 UNDO_HOVER = ".toast .undo:is(:hover, [data-force~=hover])"
 UNDO_FOCUS = ".toast .undo:is(:focus-visible, [data-force~=focus])"
 

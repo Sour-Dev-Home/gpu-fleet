@@ -64,6 +64,8 @@ def samples_from(
     for c in confirmed:
         if c.get("kind") == "movie":
             continue  # a movie's first line is not an EVT text box: it never anchors the EVT offset
+        if c.get("kind") == "leftover":
+            continue  # a leftover has no event: it never anchors the EVT offset
         event = c.get("event") or events_by_scene.get(c["scene"], "")
         first = first_orders.get(event)
         anchor = next(

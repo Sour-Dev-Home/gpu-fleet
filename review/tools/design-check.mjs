@@ -28,6 +28,7 @@ const images = "[...document.images].every(i => (i.loading === 'lazy' && i.getBo
 const ROUTES = [
   ["/styleguide", "!!document.querySelector('.sg-measure dd')"],
   ["/", "true"],
+  ["/?view=all", "!!document.querySelector('.qlist')"],
   ["/scene/d1-s006", `${V}.readyState >= 2`],
   ["/scene/d1-s002", `${V}.readyState >= 2 && ${images}`],
   ["/scene/d1-s007", `${V}.readyState >= 2`],
@@ -36,6 +37,7 @@ const ROUTES = [
   ["/scene/d1-s003/pass2", `!!document.getElementById('save-texts') && ${images}`],
   ["/scene/d1-s003/listen", `document.getElementById('listen').dataset.ready === '1' && ${V}.readyState >= 2`],
   ["/history/d1-s003", "true"],
+  ["/leftover/d1/128.000-136.000", `${V}.readyState >= 2`],
   ["/names", "!!document.querySelector('article.nrow')", "open row"],
 ];
 

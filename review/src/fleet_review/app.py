@@ -18,7 +18,7 @@ from fastapi.responses import (
     Response,
 )
 
-from . import bible, choices, listen, namecands, names, pages, pass2review, pass2rules
+from . import bible, choices, leftovers, listen, namecands, names, pages, pass2review, pass2rules
 from . import styleguide as inventory
 from .chapter import chapter_dirs, chapter_payload, line_detail, load_run
 from .chapter import scene_state as chapter_scene_state
@@ -26,9 +26,30 @@ from .gcloud import TokenError
 from .media import Media, snap
 from .runner import AlreadyRunning, ConfigError, RequeueFailed, Runner, check_scene
 from .security import inside, install_guard
-from .sources import SourceError, canonical_sha, load_card_draft, load_scenes, validate_card
-from .state import EPS, QueueItem, SceneView, build_queue, card_state, confirmed, scene_views
+from .sources import (
+    SourceError,
+    border_sha,
+    canonical_sha,
+    load_card_draft,
+    load_scenes,
+    validate_card,
+)
+from .state import (
+    EPS,
+    STAGES,
+    Progress,
+    QueueItem,
+    SceneView,
+    build_queue,
+    card_state,
+    confirmed,
+    leftover_item,
+    progress,
+    scene_views,
+)
 from .store import Store
+
+LEFTOVER_LOCK = threading.Lock()  # the check that a leftover still exists and its rows are one step
 
 PLACES_LOCK = (
     threading.Lock()
@@ -72,10 +93,54 @@ def chapter_spans(views) -> dict[tuple[str, str], tuple[float, float]]:
     return spans
 
 
+def _neighbour(name: str | None, side: str, views, lines) -> pages.Neighbour | None:
+    if name is None or name not in views:
+        return None
+    v = views[name]
+    line = None
+    if lines is not None and v.borders.kind != "leftover" and v.borders.event:
+        mine = sorted((x for x in lines if x["event"] == v.borders.event), key=lambda x: x["t"])
+        if mine:
+            x = mine[-1] if side == "before" else mine[0]
+            line = (x["event"], x["order"])
+    return pages.Neighbour(side, name, v.borders.kind, v.end.value - v.start.value, line)
+
+
+def _spoken(lo, scenes, lines) -> str:
+    """The lines.json entries placed inside the leftover, and whose events they are (ADR 0090)."""
+    if lines is None:
+        return "Spoken lines not known"
+    inside = [x for x in lines if x["t"] < lo.end - EPS and x["end"] > lo.start + EPS]
+    if not inside:
+        return "No spoken lines"
+    mine = [s for s in scenes if s.chapter == lo.chapter]
+    order = {s.scene: i for i, s in enumerate(mine)}
+    by_event = {s.event: s.scene for s in mine if s.event}
+    names = {by_event.get(x["event"]) for x in inside}
+    known = sorted((n for n in names if n is not None), key=order.__getitem__)
+    said = [f"{n}'s" for n in known] + (["no scene's"] if None in names else [])
+    n = len(inside)
+    head = "1 spoken line" if n == 1 else f"{n} spoken lines"
+    return f"{head}, from {' and '.join(said)} event{'s' if len(said) > 1 else ''}"
+
+
+def decision_for(lo, scenes, views, lines: list[dict] | None, has_table: bool) -> pages.Decision:
+    """The leftover's decision block (ADR 0090): its neighbours as shown, each with its nearest placed line (the
+    before scene's last, the after scene's first), and the spoken lines inside it. `lines` is the chapter's
+    lines.json (None without one)."""
+    return pages.Decision(
+        leftover=lo,
+        before=_neighbour(lo.before, "before", views, lines),
+        after=_neighbour(lo.after, "after", views, lines),
+        spoken=_spoken(lo, scenes, lines),
+        has_table=has_table,
+    )
+
+
 def proxy_jobs(data: Path, store: Store) -> list[tuple[Path, str, tuple[float, float]]]:
     """What `serve` builds at start: one proxy per chapter whose source video exists inside the data folder."""
     data = data.resolve()
-    views = scene_views(load_scenes(data), store)
+    views = scene_views(load_scenes(data, store), store)
     spans = chapter_spans(views.values())
     jobs, seen = [], set()
     for v in views.values():
@@ -133,7 +198,7 @@ def create_app(
         return {s.scene: d for s in scenes if (d := load_card_draft(data, s.scene)) is not None}
 
     def state():
-        scenes = load_scenes(data)
+        scenes = load_scenes(data, store)
         return scenes, scene_views(scenes, store), drafts(scenes)
 
     def view_of(scene: str):
@@ -188,16 +253,21 @@ def create_app(
     def names_items(scenes, first):
         try:
             model = names_model(scenes)
-        except SourceError as e:  # never fail the whole queue for the table (as bible.queue_items)
-            return [QueueItem(next(iter(first.values())), "names", 1, f"names skipped: {e}", url="/names")] if first else []  # fmt: skip
+        # never fail the whole queue for the table (as bible.queue_items): a note above the deck
+        except SourceError as e:
+            return [QueueItem(next(iter(first.values())), "names", 0, f"Can't read: {e}", url="/names", kind="problem")] if first else []  # fmt: skip
         if model is None:
             return []
         return namecands.queue_items(model[5], first, model[6])
 
-    def extra_items(scenes):
+    def first_scenes(scenes) -> dict[str, str]:
         first = {}
         for s in sorted(scenes, key=lambda s: s.start):
             first.setdefault(s.chapter, s.scene)
+        return first
+
+    def extra_items(scenes):
+        first = first_scenes(scenes)
         return (
             bible.queue_items(chapter_dirs(data, scenes), first, store)
             + names_items(scenes, first)
@@ -218,27 +288,156 @@ def create_app(
         2026-12-06)."""
         return runner is not None and plain_id(view.borders.scene) and confirmed(view)
 
+    # "Skip for now" (ADR 0092): item key -> the stage it was skipped in, insertion order = oldest skip first. In
+    # memory like the runner's runs, so every page and /next agree; a restart forgets them.
+    skips: dict[tuple[str, str, str], int] = {}
+    skips_lock = threading.Lock()
+
+    def live_joins(scene: str, view: SceneView) -> list:
+        """The scene's leftover joins that still apply: live rows (leftovers.joined) whose border is not stale."""
+        return [
+            c
+            for c in leftovers.joined(store, scene)
+            if not (view.start if c.target == "border.start" else view.end).stale
+        ]
+
+    def described_before_join(scene: str, view: SceneView, t) -> bool:
+        """A job's results on disk are older than a live join: they do not cover the added seconds (ADR 0090)."""
+        rows = live_joins(scene, view)
+        folder = data / scene / t.results
+        if not rows or not folder.is_dir():
+            return False
+        newest = max((p.stat().st_mtime for p in folder.rglob("*") if p.is_file()), default=None)
+        made = max(datetime.datetime.fromisoformat(c.made_at).timestamp() for c in rows)
+        return newest is not None and made > newest
+
+    def job_states(scene: str, view: SceneView) -> list[tuple[str, object, str]]:
+        """(type name, type, state) per job type on a runnable scene; a done job described before a join is
+        "again". Empty without a runner or for a scene no job may run on."""
+        if not runnable(view):
+            return []
+        out = []
+        for name, t in runner.types.items():
+            st = runner.snapshot(scene, name)["state"]
+            if st == "done" and described_before_join(scene, view, t):
+                st = "again"
+            out.append((name, t, st))
+        return out
+
+    def leftover_items(scenes, views) -> list[QueueItem]:
+        first = first_scenes(scenes)
+        return [
+            leftover_item(lo, first[ch])
+            for ch, found in leftovers.all_leftovers(scenes, views, store).items()
+            for lo in found
+        ]
+
     def queue(scenes, ds):
-        """The review queue, then "<type> not run" per job type on a runnable scene (rank 6, ADR 0069)."""
+        """The review queue in stage order (ADR 0092): borders, leftovers, the jobs to run on confirmed scenes, then
+        the checks; skipped items last in their stage."""
+        views = scene_views(scenes, store)
 
         def not_run(scene: str) -> list[tuple[str, str]]:
-            # build_queue asks for confirmed scenes only; the id is checked before it reaches the runner
-            if runner is None or not plain_id(scene):
-                return []
-            return [
-                (f"run-{name}", f"{t.label.lower()} not run")
-                for name, t in runner.types.items()
-                if runner.snapshot(scene, name)["state"] == "none"
-            ]
+            out = []
+            for name, t, st in job_states(scene, views[scene]):
+                label = t.label.lower()
+                if st == "none":
+                    reason = f"The borders are confirmed; {label} has not run on this scene yet."
+                elif st == "again":
+                    reason = f"Described before the leftover was joined; {label} has to run again."
+                else:
+                    continue
+                out.append((f"run-{name}", reason))
+            return out
 
-        more = extra_items(scenes)
-        return build_queue(scenes, store, ds, more=more, not_run=not_run if runner else None)
+        with skips_lock:
+            skipped = dict(skips)
+        items = build_queue(
+            scenes,
+            store,
+            ds,
+            more=extra_items(scenes),
+            not_run=not_run if runner else None,
+            leftover_items=leftover_items(scenes, views),
+            skips=skipped,
+        )
+        # a skip ends when its item leaves the queue or changes stage
+        here = {(i.key, i.stage) for i in items}
+        with skips_lock:
+            for k, st in skipped.items():
+                if (k, st) not in here:
+                    skips.pop(k, None)
+        return items
+
+    def deck(items: list[QueueItem]) -> list[QueueItem]:
+        """The cards: file problems (stage 0) are notes, never a card, a skip or /next's target."""
+        return [i for i in items if i.stage > 0]
 
     def next_url(scenes, ds) -> str | None:
-        q = queue(scenes, ds)
+        q = deck(queue(scenes, ds))
         if not q:
             return None
         return q[0].url or f"/scene/{q[0].scene}#{q[0].panel}"
+
+    def stage_done(chapter: str, scenes, views, ds, items) -> dict[int, int]:
+        """The finished units of one chapter per stage (ADR 0092's progress), derived on each call. A unit with an
+        open item in `items` (the queue) is open, never done as well: a pass 2 scene whose texts are confirmed but
+        still flagged, or decided names whose file is out of date (fix wave 9)."""
+        mine = [views[s.scene] for s in scenes if s.chapter == chapter and s.scene in views]
+        chapter_of = {s.scene: s.chapter for s in scenes}
+        open_at = {(i.panel, i.scene) for i in items if i.stage > 0}
+        names_open = any(p == "names" and chapter_of.get(sc) == chapter for p, sc in open_at)
+        done = dict.fromkeys(STAGES, 0)
+        done[2] = sum(1 for v in mine if confirmed(v) and v.borders.kind != "leftover")
+        # a skipped stretch is done; a leftover made a scene only while that scene is confirmed (a stale one is
+        # open in Borders, never done here as well)
+        done[3] = sum(
+            1
+            for st in leftovers.stretches(store)
+            if st.chapter == chapter
+            and (st.as_ != "scene" or (st.id in views and confirmed(views[st.id])))
+        )
+        done[3] += sum(len(live_joins(v.borders.scene, v)) for v in mine)
+        if runner is not None:
+            done[4] = sum(
+                1
+                for v in mine
+                for _, _, st in job_states(v.borders.scene, v)
+                if st in ("done", "running")
+            )
+        for v in mine:
+            d = ds.get(v.borders.scene)
+            if d is not None and card_state(v, d, store).reviewed:
+                done[5] += 1
+            try:
+                got = pass2review.load_v2(data / v.borders.scene)
+            except pass2review.Unreadable:
+                got = None  # the queue carries the note
+            if got is not None and ("pass2", v.borders.scene) not in open_at:
+                texts = pass2review.effective_on(store, v.borders.scene, pass2review.TEXTS, got[1])
+                done[5] += int(texts[0] is not None)
+        folder = chapter_dirs(data, scenes).get(chapter)
+        try:
+            st = bible.bible_state(folder, chapter, store) if folder is not None else None
+        except bible.BibleFileError:
+            st = None
+        done[5] += int(st is not None and bool(st.confirmed))
+        try:
+            model = names_model(scenes)
+        except SourceError:
+            model = None
+        view = model[5].get(chapter) if model is not None else None
+        done[5] += int(view is not None and view.doc is not None and not names_open)
+        return done
+
+    def queue_progress(chapter: str) -> Progress:
+        scenes, views, ds = state()
+        chapter_of = {s.scene: s.chapter for s in scenes}
+        items = queue(scenes, ds)
+        return progress(items, chapter_of, chapter, stage_done(chapter, scenes, views, ds, items))
+
+    # the card page's progress line (Task 7) reads it; so do the tests
+    app.state.queue_progress = queue_progress
 
     def agreement_table():
         try:
@@ -253,15 +452,78 @@ def create_app(
         except pass2review.Unreadable as e:
             raise HTTPException(422, str(e)) from e
 
+    def last_chapter(chapter_of: dict[str, str], chapters: list[str]) -> str | None:
+        """The chapter of the newest correction on one of its scenes, else the first chapter (the all-clear link)."""
+        c = store.latest()
+        if c is not None and c.scene in chapter_of:
+            return chapter_of[c.scene]
+        return chapters[0] if chapters else None
+
+    def card_decision(item: QueueItem, scenes, views):
+        """The current leftover and its decision block, or None if the item's address no longer matches one."""
+        chapter, _, span = (item.url or "").removeprefix("/leftover/").partition("/")
+        try:
+            a, b = leftovers.parse_address(span)
+        except ValueError:
+            return None
+        lo = leftovers.match(leftovers.find(chapter, scenes, views, store), a, b)
+        if lo is None:
+            return None
+        return decision_of(lo, scenes, views)
+
+    def decision_of(lo, scenes, views) -> pages.Decision:
+        """The leftover's decision block, with its chapter's lines.json when it can be read."""
+        folder = chapter_dirs(data, scenes).get(lo.chapter)
+        sha = next(s.source_sha256 for s in scenes if s.chapter == lo.chapter)
+        try:
+            lines = load_run(folder, sha).lines if folder is not None else None
+        except SourceError:
+            lines = None  # an unreadable lines.json: the spoken lines are not known
+        return decision_for(lo, scenes, views, lines, has_table=table is not None)
+
     @app.get("/", response_class=HTMLResponse)
-    def home():
+    def home(view: str = ""):
+        """The queue as one card (ADR 0092), or every item grouped by stage with `?view=all`."""
         scenes, views, ds = state()
+        items = queue(scenes, ds)
+        cards = deck(items)
+        chapters = list(chapter_dirs(data, scenes))
+        chapter_of = {s.scene: s.chapter for s in scenes}
+        first = cards[0] if cards else None
+        chapter = chapter_of.get(first.scene) if first else last_chapter(chapter_of, chapters)
+        decision = span = run_label = None
+        if first is not None and first.panel == "leftover":
+            decision = card_decision(first, scenes, views)
+            if decision is not None:
+                span = (decision.leftover.start, decision.leftover.end)
+        elif first is not None and first.scene in views and first.panel not in pages.CHAPTER_ITEMS:
+            span = (views[first.scene].start.value, views[first.scene].end.value)
+        if first is not None and first.panel.startswith("run-") and runner is not None:
+            t = runner.types.get(first.panel.removeprefix("run-"))
+            run_label = t.label.lower() if t is not None else None
         return pages.queue_page(
-            queue(scenes, ds),
-            views,
-            list(chapter_dirs(data, scenes)),
-            agreement_table(),
-            names_todo(scenes),
+            pages.QueuePage(
+                items=items,
+                chapters=chapters,
+                chapter=chapter,
+                progress=progress(
+                    items, chapter_of, chapter, stage_done(chapter, scenes, views, ds, items)
+                )
+                if chapter
+                else None,
+                card_span=span,
+                scenes_spans=[
+                    (v.start.value, v.end.value)
+                    for s in scenes
+                    if s.chapter == chapter and (v := views.get(s.scene)) is not None
+                ],
+                extent=leftovers.extent(chapter, scenes, views) if chapter else None,
+                decision=decision,
+                run_label=run_label,
+                agreement=agreement_table() if view == "all" else {},
+                names_todo=names_todo(scenes),
+                view_all=view == "all",
+            )
         )
 
     if styleguide:
@@ -282,7 +544,30 @@ def create_app(
     @app.get("/api/queue")
     def api_queue():
         scenes, _, ds = state()
-        return [i.__dict__ for i in queue(scenes, ds)]
+        # `key` is the skip key, so the page never builds it
+        return [dict(i.__dict__) | {"key": list(i.key)} for i in queue(scenes, ds)]
+
+    @app.post("/api/queue/skip")
+    def skip_item(body: dict):
+        """Skip for now (`on: true`) or its Undo (`on: false`) for one deck item, by its key (ADR 0092)."""
+        k, on = body.get("key"), body.get("on")
+        if not (isinstance(k, list) and len(k) == 3 and all(isinstance(x, str) for x in k)):
+            raise HTTPException(400, "key must be [panel, scene, url], three strings")
+        if not isinstance(on, bool):
+            raise HTTPException(400, "on must be true or false")
+        k = tuple(k)
+        scenes, _, ds = state()
+        items = deck(queue(scenes, ds))
+        with skips_lock:
+            if on:
+                stage = next((i.stage for i in items if i.key == k), None)
+                if stage is None:
+                    raise HTTPException(400, "no such item in the queue")
+                skips.pop(k, None)  # a new skip is the newest: it goes behind every other skip
+                skips[k] = stage
+            elif skips.pop(k, None) is None:
+                raise HTTPException(400, "this item is not skipped")
+        return {"skipped": on}
 
     @app.get("/next")
     def next_item():
@@ -347,9 +632,14 @@ def create_app(
             )
         except bible.BibleFileError:
             bible_text = "unreadable"
-        return pages.chapter_page(
-            chapter, table is not None, pages.chapter_summary(listed), listed, bible_text
+        lefts = [
+            {"start": x.start, "end": x.end, "url": x.url}
+            for x in leftovers.find(chapter, scenes, views, store)
+        ]
+        summary = pages.chapter_summary(
+            listed, lefts, leftovers.coverage(chapter, scenes, views, store)
         )
+        return pages.chapter_page(chapter, table is not None, summary, listed, bible_text, lefts)
 
     @app.get("/history/{scene}", response_class=HTMLResponse)
     def history(scene: str):
@@ -391,6 +681,176 @@ def create_app(
         return FileResponse(
             out, media_type="video/mp4", headers={"X-Preview-Start": f"{start:.3f}"}
         )
+
+    def leftover_of(chapter: str, span: str):
+        """(scenes, views, ds, the current leftover) or 404/409; nothing is written before this passes."""
+        try:
+            a, b = leftovers.parse_address(span)
+        except ValueError as e:
+            raise HTTPException(404, str(e)) from e
+        scenes, views, ds = state()
+        if chapter not in {s.chapter for s in scenes}:
+            raise HTTPException(404, f"no chapter {chapter}")
+        lo = leftovers.match(leftovers.find(chapter, scenes, views, store), a, b)
+        if lo is None:
+            raise HTTPException(409, "This stretch changed: reload to see the current leftovers")
+        return scenes, views, ds, lo
+
+    @app.get("/leftover/{chapter}/{span}", response_class=HTMLResponse)
+    def leftover_page(chapter: str, span: str):
+        """The leftover page (ADR 0090), or "This stretch changed" when the address is no current leftover."""
+        try:
+            a, b = leftovers.parse_address(span)
+        except ValueError as e:
+            raise HTTPException(404, str(e)) from e
+        scenes, views, _ = state()
+        if chapter not in {s.chapter for s in scenes}:
+            raise HTTPException(404, f"no chapter {chapter}")
+        found = leftovers.find(chapter, scenes, views, store)
+        lo = leftovers.match(found, a, b)
+        if lo is None:
+            now = [
+                (x.url, "Leftover", x.start, x.end)
+                for x in found
+                if x.start < b - EPS and x.end > a + EPS
+            ] + [
+                (f"/scene/{v.borders.scene}", v.borders.scene, v.start.value, v.end.value)
+                for v in views.values()
+                if v.borders.chapter == chapter
+                and v.start.value < b - EPS
+                and v.end.value > a + EPS
+            ]
+            return pages.stretch_changed_page(chapter, a, b, sorted(now, key=lambda r: r[2]))
+        cuts = [
+            t
+            for name in (lo.before, lo.after)
+            if name is not None and name in views
+            for t in views[name].borders.cuts
+        ]
+        return pages.leftover_page(
+            decision_of(lo, scenes, views), cuts, [x for x in found if x != lo]
+        )
+
+    @app.get("/media/leftover/{chapter}/{span}/preview")
+    def leftover_preview(chapter: str, span: str, request: Request):
+        try:
+            _, views, _, lo = leftover_of(chapter, span)
+        except HTTPException as e:
+            if e.status_code == 409:
+                raise HTTPException(404, "no such leftover") from e
+            raise
+        first, hi = pages.leftover_window(lo)
+        try:
+            raw_start = float(request.query_params.get("from", first))
+            raw_end = float(request.query_params.get("to", hi))
+        except ValueError as e:
+            raise HTTPException(400, "from and to are seconds") from e
+        if not (isfinite(raw_start) and isfinite(raw_end)):
+            raise HTTPException(400, "from and to must be finite")
+        start, end = max(first, raw_start), min(hi, raw_end)
+        view = next(v for v in views.values() if v.borders.chapter == chapter)
+        path = source_of(view)
+        sha = view.borders.source_sha256
+        span_ = chapter_spans(views.values()).get((chapter, sha))
+        try:
+            out, start = media.preview(path, sha, start, end, span_)
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
+        return FileResponse(
+            out, media_type="video/mp4", headers={"X-Preview-Start": f"{start:.3f}"}
+        )
+
+    @app.post("/api/leftover/{chapter}/{span}")
+    def leftover_action(chapter: str, span: str, body: dict):
+        action = body.get("action")
+        if action not in ("before", "after", "scene", "skip"):
+            raise HTTPException(400, "action must be before, after, scene or skip")
+        if body.get("reason") is not None and not isinstance(body.get("reason"), str):
+            raise HTTPException(400, "reason is text")
+        with LEFTOVER_LOCK:  # the check and the rows are one step
+            scenes, views, _, lo = leftover_of(chapter, span)
+            n = leftovers.secs(lo.seconds)
+            if action in ("before", "after"):
+                name = lo.before if action == "before" else lo.after
+                if name is None:
+                    raise HTTPException(400, f"no scene {action} this leftover")
+                v = views[name]
+                target, value = (
+                    ("border.end", lo.end) if action == "before" else ("border.start", lo.start)
+                )
+                c = store.add(
+                    name,
+                    target,
+                    "set",
+                    round(value, 3),
+                    based_on=v.borders.sha256,
+                    producer=v.borders.producer,
+                    reason=f"{leftovers.JOINED}{lo.address}",
+                )
+                return {"recorded": [c.id], "said": f"Added {n} s to {name}."}
+            sha = next(s.source_sha256 for s in scenes if s.chapter == chapter)
+            new = leftovers.next_id(store, chapter)
+            if action == "skip":
+                c = store.add(
+                    new,
+                    leftovers.TARGET,
+                    "set",
+                    {
+                        "chapter": chapter,
+                        "as": "skip",
+                        "start": lo.start,
+                        "end": lo.end,
+                        "source_sha256": sha,
+                    },
+                    based_on=sha,
+                    producer="fleet-review",
+                    reason=body.get("reason") or "nothing to describe here",
+                )
+                return {"recorded": [c.id], "said": f"Marked {n} s as nothing to describe."}
+            try:
+                start = round(float(body.get("start", lo.start)), 3)
+                end = round(float(body.get("end", lo.end)), 3)
+            except (TypeError, ValueError) as e:
+                raise HTTPException(400, "start and end are seconds") from e
+            if not (
+                isfinite(start) and isfinite(end) and lo.start - EPS <= start < end <= lo.end + EPS
+            ):
+                raise HTTPException(
+                    400, "start and end must stay inside the leftover, start before end"
+                )
+            entry = {"scene": new, "event": "", "kind": "leftover", "start": start, "end": end}
+            rows = [
+                store.add(
+                    new,
+                    leftovers.TARGET,
+                    "set",
+                    {
+                        "chapter": chapter,
+                        "as": "scene",
+                        "start": start,
+                        "end": end,
+                        "source_sha256": sha,
+                    },
+                    based_on=sha,
+                    producer="fleet-review",
+                    reason=body.get("reason"),
+                )
+            ]
+            for k in ("start", "end"):
+                rows.append(
+                    store.add(
+                        new,
+                        f"border.{k}",
+                        "confirm",
+                        entry[k],
+                        based_on=border_sha(entry),
+                        producer="fleet-review",
+                    )
+                )
+            return {
+                "recorded": [c.id for c in rows],
+                "said": f"Made {new} from {leftovers.secs(end - start)} s.",
+            }
 
     @app.get("/media/{scene}/frame")
     def frame(scene: str, t: float):
@@ -882,7 +1342,20 @@ def create_app(
     @app.get("/api/chapter/{chapter}")
     def api_chapter(chapter: str):
         mine, items, run = chapter_of(chapter)
-        return chapter_payload(chapter, mine, items, run, choices.marks(store, chapter))
+        scenes, views, _ = state()
+        ext = leftovers.extent(chapter, scenes, views)
+        return chapter_payload(
+            chapter,
+            mine,
+            items,
+            run,
+            choices.marks(store, chapter),
+            leftovers=leftovers.find(chapter, scenes, views, store),
+            skipped=[
+                s for s in leftovers.stretches(store) if s.chapter == chapter and s.as_ == "skip"
+            ],
+            extent_end=ext[1] if ext else 0.0,
+        )
 
     @app.post("/api/chapter/{chapter}/choices")
     def save_choices(chapter: str, body: dict):

@@ -1155,6 +1155,18 @@ test("v1: speechOf's summary hold is exactly the event's own (the typed derivati
   assert.deepStrictEqual(plain(said.map(a => a[3])), [true, null, null]);
 });
 
+// queue.js: the stage-change line (ADR 0092); the file's DOM half does not run without a document
+const QP = load("queue.js").QueuePlan;
+test("the stage-change line: a stage that emptied, and what appeared after it", () => {
+  assert.equal(QP.stageLine(null, { 1: 0, 2: 3 }), ""); // a first visit says nothing
+  assert.equal(QP.stageLine({ 1: 0, 2: 3, 3: 0 }, { 1: 0, 2: 2, 3: 1 }), ""); // nothing emptied
+  assert.equal(QP.stageLine({ 1: 0, 2: 1, 3: 0, 4: 0, 5: 0 }, { 1: 0, 2: 0, 3: 2, 4: 0, 5: 0 }),
+               "✓ Borders done · 2 leftovers appeared");
+  assert.equal(QP.stageLine({ 1: 1, 2: 4, 3: 1 }, { 1: 0, 2: 5, 3: 1 }), "✓ Disagree done · 1 border appeared");
+  assert.equal(QP.stageLine({ 3: 1, 2: 0 }, { 3: 0, 2: 1 }), "✓ Leftovers done"); // an earlier stage is not "later"
+  assert.equal(QP.stageLine({ 4: 0, 5: 1 }, { 4: 0, 5: 0 }), "✓ Check done");
+});
+
 // toast-plan.js: the toast's timing (ADR 0091, WCAG 2.2.1)
 const TP = load("toast-plan.js").ToastPlan;
 test("a plain notice hides after 2.6 s and an error never hides by itself", () => {
@@ -1196,8 +1208,8 @@ test("a key that only moves the focus, a modifier alone or a held key is not the
   assert.equal(TP.isAct("s", true), false);
   for (const k of ["s", "Enter", " ", "Escape", "ArrowRight"]) assert.equal(TP.isAct(k, false), true, k);
 });
-test("every static script of the toast parses", () => {
-  for (const f of ["toast-plan.js", "review.js"])
+test("every static script of the toast and the leftover page parses", () => {
+  for (const f of ["toast-plan.js", "review.js", "leftover.js"])
     assert.doesNotThrow(() => new vm.Script(readFileSync(join(STATIC, f), "utf8"), { filename: f }), f);
 });
 

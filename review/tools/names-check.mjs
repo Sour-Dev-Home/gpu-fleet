@@ -48,8 +48,8 @@ try {
     window.fetch = (u, ...r) => { if (String(u) === "/api/names") window.__posts++; return f(u, ...r); }; } true`);
   const queueLink = async () => {
     await b.go(`${demo.base}/`);
-    await b.until(`!!document.querySelector("a.btn[href='/names']")`, 10000);
-    return b.js(`document.querySelector("a.btn[href='/names']").textContent`);
+    await b.until(`!!document.querySelector(".rail a[href='/names']")`, 10000); // the rail since ADR 0092
+    return b.js(`document.querySelector(".rail a[href='/names']").textContent`);
   };
   const step = () => b.js(`document.querySelector(${q(STEP)})?.dataset.step || ""`);
   const cardWho = () => b.js("document.getElementById('card').dataset.cardSpeaker || ''");

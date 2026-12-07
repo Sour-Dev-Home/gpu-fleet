@@ -198,6 +198,8 @@ def map_blank(
     """Map blank confirmed scenes to the earliest event inside; an EVT event beats a movie."""
     notes = []
     for b in blank:
+        if b.get("leftover"):
+            continue  # a leftover scene has no event: never mapped, its id stays reserved
         if b["scene"] in known.values():
             continue
         inside = sorted(

@@ -82,8 +82,10 @@ def _scene(path: Path, doc: dict, raw: dict) -> SceneBorders:
     return s
 
 
-def load_scenes(data: Path) -> list[SceneBorders]:
+def load_scenes(data: Path, store: Store | None = None) -> list[SceneBorders]:
+    """Every chapter's scenes. With a store, leftovers confirmed as scenes (ADR 0090) are appended."""
     out: list[SceneBorders] = []
+    docs: dict[str, dict] = {}
     for path in sorted(data.glob("*/borders.json")):
         try:
             doc = json.loads(path.read_text(encoding="utf-8"))
@@ -91,7 +93,45 @@ def load_scenes(data: Path) -> list[SceneBorders]:
         except (OSError, ValueError, KeyError, TypeError) as e:
             raise SourceError(f"{path}: cannot read: {e}") from e
         out += [_scene(path, doc, raw) for raw in scenes]
+        if isinstance(doc, dict) and {"chapter", "source", "source_sha256"} <= doc.keys():
+            docs[str(doc["chapter"])] = doc
+    if store is not None:
+        out += _leftover_scenes(docs, {s.scene for s in out}, store)
     return sorted(out, key=lambda s: (s.chapter, s.start))
+
+
+def _leftover_scenes(docs: dict[str, dict], taken: set[str], store: Store) -> list[SceneBorders]:
+    from . import leftovers  # leftovers imports this module
+
+    out = []
+    for st in leftovers.stretches(store):
+        doc = docs.get(st.chapter)
+        if st.as_ != "scene" or doc is None or st.id in taken:
+            continue
+        entry = {"scene": st.id, "event": "", "kind": "leftover", "start": st.start, "end": st.end}
+        sha = border_sha(entry)
+        if st.correction.based_on != doc["source_sha256"]:
+            sha += "|video-changed"  # R6: the video changed since this leftover was confirmed
+        taken.add(st.id)
+        out.append(
+            SceneBorders(
+                st.chapter,
+                st.id,
+                "",
+                "leftover",
+                st.start,
+                st.end,
+                "high",
+                (),
+                (),
+                (),
+                sha,
+                "fleet-review",
+                doc["source"],
+                doc["source_sha256"],
+            )
+        )
+    return out
 
 
 def validate_card(card: Any) -> dict:

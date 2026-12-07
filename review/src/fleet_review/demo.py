@@ -255,7 +255,7 @@ def _video_argv(out: Path) -> list[str]:
 
 
 def _seed(store: Store, sha: dict[str, str]) -> None:
-    """Corrections in an order that yields each queue reason (ranks in state.build_queue)."""
+    """Corrections in an order that yields each queue reason (kinds in state.build_queue)."""
 
     def add(scene, target, kind, value, **kw):
         store.add(
@@ -278,6 +278,8 @@ def _seed(store: Store, sha: dict[str, str]) -> None:
     )  # older of an overlap: conflict
     add("d1-s004", "start", "set", 59.25, reason="starts on the door opening")  # the newer one
     add("d1-s005", "start", "set", 81.0, based_on=OLD_SHA)  # made against old borders: stale
+    # d1-s007 starts after the walk: 128-136 s is in no scene, a leftover with one spoken line (ADR 0090)
+    add("d1-s007", "start", "set", 136.0, reason="starts after the walk")
     add("d1-s008", "start", "set", 151.2, reason="skip the fade-in")  # the latest scene: its
     add("d1-s008", "end", "confirm", 172.0)  # neighbour d1-s007 is queued as "neighbour changed"
     # d1-s004 is low confidence; d1-s006 is not reviewed; d1-s001 is a movie, reviewed like any scene.

@@ -147,34 +147,39 @@ def queue_items(data: Path, scenes, store: Store) -> list[QueueItem]:
     except Unreadable as e:
         refs = set()
         if scenes:
-            out.append(
-                QueueItem(scenes[0].scene, "pass2", 3, str(e), url=f"/scene/{scenes[0].scene}")
-            )
+            out.append(_problem(scenes[0].scene, e))
     trust = agreement_by_model(store, refs)
     for s in scenes:
         try:
             got = load_v2(data / s.scene)
         except Unreadable as e:
-            out.append(QueueItem(s.scene, "pass2", 3, str(e), url=f"/scene/{s.scene}"))
+            out.append(_problem(s.scene, e))
             continue
         if got is None:
             continue
         doc, sha = got
         url = f"/scene/{s.scene}/pass2"
+
+        def item(reason: str, scene: str = s.scene, url: str = url) -> QueueItem:
+            return QueueItem(scene, "pass2", 5, reason, url=url, kind="pass2")
+
         texts, stale_t = effective_on(store, s.scene, TEXTS, sha)
         imp, stale_i = effective_on(store, s.scene, IMPORTANCE_T, sha)
         if stale_t or stale_i:
-            out.append(
-                QueueItem(s.scene, "pass2", 3, "stale: pass 2 ran again since your review", url=url)
-            )
+            out.append(item("Pass 2 ran again after your review."))
         trusted = trust.get((doc["model"], doc["prompt_version"]), agreement([])).trusted
         if imp is None and (s.scene in refs or not trusted):
-            out.append(QueueItem(s.scene, "pass2", 5, "importance unconfirmed", url=url))
+            out.append(item("The importance of this scene's lines is not confirmed yet."))
         if texts is None:
-            out.append(QueueItem(s.scene, "pass2", 5, "pass 2 not reviewed", url=url))
+            out.append(item("The pass 2 texts are waiting for you."))
         for f in doc.get("flags", []):
-            out.append(QueueItem(s.scene, "pass2", 4, f"pass 2 {f['flag']}", url=url))
+            out.append(item(f"Pass 2 flagged this scene: {f['flag']}."))
     return out
+
+
+def _problem(scene: str, e: Exception) -> QueueItem:
+    """A file that cannot be read: a note above the deck (stage 0, ADR 0092), not a card."""
+    return QueueItem(scene, "pass2", 0, f"Can't read: {e}", url=f"/scene/{scene}", kind="problem")
 
 
 # spec section 8: other scenes, a random 10% of entries per chapter, at least 20
@@ -251,16 +256,16 @@ def verdict_items(data: Path, scenes, store: Store) -> list[QueueItem]:
             if wrong:
                 # an entry stays in full review until edited and set to correct (ADR 0046:23-24)
                 if any(verdicts[scene].get(i) != "correct" for i in _ids(doc)):
-                    out.append(QueueItem(scene, "pass2", 2, "full review: a sampled entry in this chapter was wrong",
-                                         url=url))  # fmt: skip
+                    reason = "A sampled entry in this chapter was wrong; review every entry here."
+                    out.append(QueueItem(scene, "pass2", 5, reason, url=url, kind="pass2"))
                 continue
             mine = [eid for s, eid in picked if s == scene]
             need = sum(1 for eid in mine if eid not in verdicts[scene])
             unsure = sum(1 for eid in mine if verdicts[scene].get(eid) == "unsure")
             if need:
-                reason = f"accuracy: {need} sampled entries need a verdict"
-                out.append(QueueItem(scene, "pass2", 4, reason, url=url))
+                reason = f"{need} sampled entries need a verdict."
+                out.append(QueueItem(scene, "pass2", 5, reason, url=url, kind="pass2"))
             if unsure:
-                reason = f"accuracy: {unsure} unsure verdicts need a decision"
-                out.append(QueueItem(scene, "pass2", 4, reason, url=url))
+                reason = f"{unsure} unsure verdicts need a decision."
+                out.append(QueueItem(scene, "pass2", 5, reason, url=url, kind="pass2"))
     return out

@@ -369,3 +369,32 @@ def test_calibrate_reports_cached_minutes(job):
     calibrate(job, make_tools([]))
     again = calibrate(job, make_tools([]))
     assert (again["minutes_transcribed"], again["minutes_cached"]) == (0.0, 30.0)
+
+
+def test_known_lists_a_leftover_scene_as_a_blank_one_marked_leftover(job):
+    _confirmed(
+        job,
+        json.dumps(
+            {"scenes": [{"scene": "ch1-x001", "kind": "leftover", "start": 1.0, "end": 9.0}]}
+        ),
+    )
+    known, blank = pipeline._known(job.data / "ch1")
+    assert known == {}
+    assert blank == [{"scene": "ch1-x001", "start": 1.0, "end": 9.0, "leftover": True}]
+
+
+def test_calibrate_never_maps_or_samples_a_leftover_scene(job):
+    _confirmed(
+        job,
+        json.dumps(
+            {
+                "scenes": [
+                    {"scene": "ch1-s002", "event": "e01_004_001", "start": 697.95, "end": 720.0},
+                    {"scene": "ch1-x001", "kind": "leftover", "start": 90.0, "end": 730.0},
+                ]
+            }
+        ),
+    )
+    report = calibrate(job, make_tools([]))
+    assert report["samples"] == 1  # the leftover would have claimed e01_001_001 and added a sample
+    assert all("ch1-x001" not in n for n in report["notes"])

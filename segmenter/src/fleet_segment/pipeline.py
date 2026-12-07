@@ -166,7 +166,12 @@ def _known(chapter_dir: Path) -> tuple[dict[str, str], list[dict]]:
                     known[s["event"]] = s["scene"]
             elif s["scene"] not in [b["scene"] for b in blank]:
                 blank.append(
-                    {"scene": s["scene"], "start": float(s["start"]), "end": float(s["end"])}
+                    {
+                        "scene": s["scene"],
+                        "start": float(s["start"]),
+                        "end": float(s["end"]),
+                        "leftover": s.get("kind") == "leftover",
+                    }
                 )
     return known, blank
 
@@ -188,7 +193,7 @@ def calibrate(job: Job, tools: Tools) -> dict:
         if s.get("event") and s["event"] not in known and s["scene"] not in known.values():
             known[s["event"]] = s["scene"]
     notes = map_blank(
-        [s for s in confirmed["scenes"] if not s.get("event")],
+        [s for s in confirmed["scenes"] if not s.get("event") and s.get("kind") != "leftover"],
         {ev: ms[0].start for ev, ms in by_event.items()},
         known,
         frozenset(s.event for s in scenes if s.kind == "evt"),

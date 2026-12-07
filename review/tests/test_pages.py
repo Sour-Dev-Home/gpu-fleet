@@ -1,5 +1,12 @@
 import pytest
-from fleet_review.pages import chapter_page, history_page, queue_page, scene_page, window
+from fleet_review.pages import (
+    QueuePage,
+    chapter_page,
+    history_page,
+    queue_page,
+    scene_page,
+    window,
+)
 from fleet_review.sources import load_scenes
 from fleet_review.state import QueueItem, scene_views
 
@@ -20,56 +27,290 @@ def test_every_module_imports_first_in_a_fresh_interpreter(first):
     assert r.returncode == 0, r.stderr[-400:]
 
 
-def test_queue_page_lists_items_with_reasons():
-    html = queue_page([QueueItem("ch1-s003", "borders", 4, "low confidence: <odd>")], {})
-    assert "href='/scene/ch1-s003#borders'" in html and "low confidence: &lt;odd&gt;" in html
-    assert "href='/next'" in html
+# ---- the queue page: one card in dependency order (ADR 0092) ----
 
-
-@pytest.mark.parametrize("items", [[QueueItem("ch1-s003", "borders", 4, "why")], []])
-def test_the_queue_always_links_the_names_page(items):
-    # the names page is game-wide: without this link it was reachable only while the queue had a names item
-    html = queue_page(items, {})
-    assert "<a class=btn href='/names'>Names</a>" in html
-
-
-@pytest.mark.parametrize(
-    ("todo", "label"), [(3, "Names &middot; 3 to decide"), (1, "Names &middot; 1 to decide")]
+STAGE_OPEN = {1: 0, 2: 3, 3: 0, 4: 0, 5: 0}
+WHY_ORDER = (
+    "<details><summary>Why this order?</summary><ol><li>Two saves that disagree come first: one has to "
+    "win.</li><li>Borders before leftovers: a moved border makes or removes time in no scene.</li><li>Leftovers "
+    "before describing: pass 1 describes what the borders hold.</li></ol></details>"
 )
-def test_the_names_link_counts_what_waits_for_a_decision(todo, label):
-    html = queue_page([], {}, names_todo=todo)
-    assert f"<a class=btn href='/names'>{label}</a>" in html
+SPANS = [(0.0, 10.0), (10.0, 30.0), (30.0, 50.0)]
 
 
-@pytest.mark.parametrize("todo", [0, None])
-def test_the_names_link_has_no_count_when_nothing_waits_or_it_is_unknown(todo):
-    html = queue_page([], {}, names_todo=todo)
-    assert "<a class=btn href='/names'>Names</a>" in html and "to decide" not in html
+def qpage(items, **kw):
+    base = {
+        "items": items,
+        "chapters": ["ch1"],
+        "chapter": "ch1",
+        "progress": None,
+        "card_span": None,
+        "scenes_spans": SPANS,
+        "extent": (0.0, 50.0),
+        "decision": None,
+        "run_label": None,
+        "agreement": {},
+        "names_todo": None,
+        "view_all": False,
+    }
+    return queue_page(QueuePage(**(base | kw)))
+
+
+def card_of(html):
+    return html[html.index("<article") : html.index("</article>") + len("</article>")]
+
+
+BORDER = QueueItem("ch1-s002", "borders", 2, "Nobody has checked these borders yet.", kind="new")
+
+
+def test_a_border_card_has_one_primary_that_opens_the_scene_and_posts_nothing():
+    from test_frame import accent_buttons
+
+    html = qpage([BORDER], card_span=(10.0, 30.0))
+    (btn,) = accent_buttons(html)
+    assert btn == "<a class='btn p' href='/scene/ch1-s002#borders'>"
+    assert "#borders'>Check this scene &rarr;</a>" in html
+    assert "data-choice" not in html and "<form" not in html
+    card = card_of(html)
+    assert card.startswith(
+        "<article class='qcard card-rule needs' data-key='[&quot;borders&quot;, &quot;ch1-s002&quot;, "
+        "&quot;&quot;]' data-stage=2><p class=sect>Borders</p><h2>ch1-s002</h2>"
+        "<p class=reason>Nobody has checked these borders yet.</p>"
+    )
+    assert "needs you" not in card
+    assert card.endswith(
+        "<button type=button class=linkish data-skip>Skip for now</button></div>"
+        + WHY_ORDER
+        + "</article>"
+    )
+    assert html.index("<article") > html.index("id=moment")
+
+
+def test_the_card_draws_the_chapter_position_bar():
+    card = card_of(qpage([BORDER], card_span=(10.0, 30.0)))
+    assert "<div class=posbar role=img aria-label='0:10 to 0:30 of 0:50'>" in card
+    assert "<span style='left:20.000%'></span><span style='left:60.000%'></span>" in card
+    assert "<b style='left:20.000%;width:40.000%'></b>" in card
+    assert "<p class=posbar-time>0:10 to 0:30 of 0:50</p>" in card
+
+
+def test_a_disagree_card_says_needs_you():
+    item = QueueItem("ch1-s002", "borders", 1, "Two saves disagree.", kind="conflict")
+    card = card_of(qpage([item], card_span=(10.0, 30.0)))
+    assert "<h2>ch1-s002</h2><span class='pill bad'>needs you</span><p class=reason>" in card
+    assert "<p class=sect>Disagree</p>" in card and "#borders'>Check this scene &rarr;</a>" in card
+
+
+def _decision(before=True, line=("e01_007_001", 5), has_table=True):
+    from fleet_review.leftovers import Leftover
+    from fleet_review.pages import Decision, Neighbour
+
+    lo = Leftover("ch1", 25.0, 30.0, "ch1-s002" if before else None, "ch1-s003")
+    if not before:
+        lo = Leftover("ch1", 0.0, 4.0, None, "ch1-s001")
+    return Decision(
+        leftover=lo,
+        before=Neighbour("before", "ch1-s002", "evt", 15.0, line) if before else None,
+        after=Neighbour("after", lo.after, "movie" if not before else "evt", 20.0, None),
+        spoken="1 spoken line, from ch1-s003's event",
+        has_table=has_table,
+    )
+
+
+def _leftover_item(d):
+    from fleet_review.state import leftover_item
+
+    return leftover_item(d.leftover, "ch1-s001")
+
+
+def test_a_leftover_card_has_four_equal_choices_the_player_and_the_neighbours():
+    import re
+
+    from test_frame import accent_buttons
+
+    d = _decision()
+    html = qpage([_leftover_item(d)], card_span=(25.0, 30.0), decision=d)
+    assert accent_buttons(html) == []
+    card = card_of(html)
+    assert re.findall(r"data-choice=(\w+)", card) == ["before", "after", "scene", "skip"]
+    assert "<h2><a href='/leftover/ch1/25.000-30.000'>5 s after ch1-s002</a></h2>" in card
+    assert (
+        "<div class=decision data-chapter='ch1' data-address='25.000-30.000'>"
+        "<div class='stage lplayer'><video controls preload=metadata "
+        "src='/media/leftover/ch1/25.000-30.000/preview'></video></div>"
+        "<p class=nb>Before: <a href='/scene/ch1-s002'>ch1-s002</a> &middot; in-engine scene &middot; 15 s"
+        "<q data-event='e01_007_001' data-order='5' hidden></q></p>"
+        "<p class=nb>After: <a href='/scene/ch1-s003'>ch1-s003</a> &middot; in-engine scene &middot; 20 s</p>"
+        "<p class=spoken>1 spoken line, from ch1-s003&#x27;s event</p></div><div class=acts>"
+    ) in card
+    assert "<b class=leftover style='left:50.000%;width:10.000%'></b>" in card
+    tail = card[card.rindex("data-choice=skip") :]
+    assert tail == (
+        "data-choice=skip>Nothing to describe here</button>"
+        "<button type=button class=linkish data-skip>Skip for now</button></div>"
+        + WHY_ORDER
+        + "</article>"
+    )
+
+
+def test_a_leftover_card_at_the_chapter_start_has_no_add_before():
+    d = _decision(before=False)
+    card = card_of(qpage([_leftover_item(d)], card_span=(0.0, 4.0), decision=d))
+    assert "data-choice=before" not in card and "data-choice=after" in card
+    assert "<h2><a href='/leftover/ch1/0.000-4.000'>4 s before ch1-s001</a></h2>" in card
+    assert (
+        "Before:" not in card
+        and "After: <a href='/scene/ch1-s001'>ch1-s001</a> &middot; movie" in card
+    )
+
+
+def test_a_quote_needs_the_script_table():
+    d = _decision(has_table=False)
+    card = card_of(qpage([_leftover_item(d)], card_span=(25.0, 30.0), decision=d))
+    assert "<q" not in card and "15 s</p>" in card
+
+
+def test_a_describe_card_runs_from_the_card():
+    from test_frame import accent_buttons
+
+    item = QueueItem("ch1-s002", "run-pass1", 4, "The borders are confirmed.", kind="not-run")
+    html = qpage([item], card_span=(10.0, 30.0), run_label="pass 1")
+    assert len(accent_buttons(html)) == 1
+    assert (
+        "<button type=button class='btn p' data-run='ch1-s002' data-type='pass1' data-label='pass 1'>"
+        "Run pass 1</button>"
+    ) in html
+    assert "<p class=sect>Describe</p>" in html
 
 
 @pytest.mark.parametrize(
-    ("rank", "kind", "word"),
-    [(1, "bad", "conflict"), (2, "todo", "neighbour"), (3, "stale", "stale"), (4, "todo", "low"),
-     (5, "todo", "new")],
+    ("item", "title", "link"),
+    [
+        (QueueItem("ch1-s002", "card", 5, "x", kind="card"), "ch1-s002",
+         "<a class='btn p' href='/scene/ch1-s002#card'>Open the scene card &rarr;</a>"),
+        (QueueItem("ch1-s001", "names", 5, "x", url="/names?filter=undecided&chapter=ch1", kind="names"),
+         "Chapter ch1 names",
+         "<a class='btn p' href='/names?filter=undecided&amp;chapter=ch1'>Open names &rarr;</a>"),
+        (QueueItem("ch1-s001", "bible", 5, "x", url="/chapter/ch1/bible", kind="bible"), "Chapter ch1 story bible",
+         "<a class='btn p' href='/chapter/ch1/bible'>Open the story bible &rarr;</a>"),
+        (QueueItem("ch1-s002", "pass2", 5, "x", url="/scene/ch1-s002/pass2", kind="pass2"), "ch1-s002",
+         "<a class='btn p' href='/scene/ch1-s002/pass2'>Open pass 2 &rarr;</a>"),
+    ],
 )  # fmt: skip
-def test_queue_reasons_get_a_pill_per_rank(rank, kind, word):
-    # final review M5: the frame's pills, not a second badge set; red is a problem, stale its own kind. The reason's
-    # own word stays on the pill for the checks.
-    html = queue_page([QueueItem("ch1-s003", "borders", rank, "why")], {})
-    assert f"<span class='pill {kind}' data-kind={word}>why</span>" in html
+def test_a_check_card_opens_its_page(item, title, link):
+    from test_frame import accent_buttons
+
+    span = None if item.panel in ("names", "bible") else (10.0, 30.0)
+    html = qpage([item], card_span=span)
+    assert len(accent_buttons(html)) == 1 and link in html
+    card = card_of(html)
+    assert f"<p class=sect>Check</p><h2>{title}</h2>" in card
+    assert ("posbar" in card) == (span is not None)
 
 
-def test_empty_queue_lists_every_scene_with_its_status_and_a_link(data, store):
-    # Acceptance, 2026-12-03: with nothing queued, the maintainer had to type a scene's address.
-    sha = load_scenes(data)[1].sha256
-    store.add("ch1-s002", "border.start", "confirm", 10.0, based_on=sha)
-    store.add("ch1-s002", "border.end", "confirm", 30.0, based_on=sha)
-    views = scene_views(load_scenes(data), store)
-    html = queue_page([], views)
-    assert "All caught up" in html
-    for name in views:
-        assert f"href='/scene/{name}'" in html, name
-    assert "confirmed" in html and "not reviewed" in html
+def test_the_stage_line_shows_the_current_stage_only_with_done_of_total():
+    import html as H
+    import json
+    import re
+
+    from fleet_review.state import Progress
+
+    p = Progress(9, 16, {1: 0, 2: 9, 3: 0, 4: 0, 5: 0}, {1: 0, 2: 5, 3: 2, 4: 0, 5: 0})
+    page = qpage([BORDER], card_span=(10.0, 30.0), progress=p)
+    m = re.search(r"<p class=stages data-chapter='ch1' data-open='([^']*)'>(.*?)</p>", page)
+    assert m and m.group(2) == "<b>Borders</b> <span class=n>9 of 14</span>"
+    assert json.loads(H.unescape(m.group(1))) == {"1": 0, "2": 5, "3": 2, "4": 0, "5": 0}
+    assert (
+        "<div class=progress><p class=progress-line>9 of 16 done in ch1</p><div class=progress-bar "
+        "role=progressbar aria-valuenow=9 aria-valuemax=16 aria-label='9 of 16 done in ch1'>"
+        "<i style='width:56.250%'></i></div></div>"
+    ) in page
+    assert page.index("class=progress>") < page.index("class=stages") < page.index("id=moment")
+
+
+def test_all_clear_has_no_primary():
+    from test_frame import accent_buttons
+
+    html = qpage([], chapter="ch1")
+    assert accent_buttons(html) == []
+    assert "<span class='pill ok'>All caught up</span>" in html
+    assert (
+        "<section class=empty><p>Nothing is waiting ✓</p><p>Every scene&#x27;s borders are confirmed, no time "
+        "sits outside a scene, and every job has run.</p><p><a href='/chapter/ch1'>Open chapter ch1 &rarr;</a>"
+        "</p></section>"
+    ) in html
+    assert "<article" not in html and "Keys" not in html
+
+
+def test_file_problems_are_notes_above_the_card_never_the_card():
+    note = QueueItem("ch1-s001", "bible", 0, "Can't read: bible.draft.json does not parse",
+                     url="/chapter/ch1/bible", kind="problem")  # fmt: skip
+    html = qpage([note, BORDER], card_span=(10.0, 30.0))
+    want = "<p class='note conflict'><a href='/chapter/ch1/bible'>Can&#x27;t read: bible.draft.json does not parse</a></p>"
+    assert want in html and html.index(want) < html.index("<article")
+    assert (
+        "<h2>ch1-s002</h2>" in card_of(html) and "<span class='pill todo'>1 waiting</span>" in html
+    )
+    alone = qpage([note])
+    assert want in alone and "<article" not in alone and "Nothing is waiting" in alone
+
+
+def test_the_list_view_groups_by_stage_in_order_and_marks_skipped():
+    import dataclasses
+
+    from test_frame import accent_buttons
+
+    items = [
+        QueueItem("ch1-s001", "borders", 1, "Two saves disagree.", kind="conflict"),
+        QueueItem("ch1-s002", "borders", 2, "Nobody has checked.", kind="new"),
+        dataclasses.replace(
+            QueueItem("ch1-s003", "borders", 2, "Unsure.", kind="low"), skipped=True
+        ),
+        QueueItem("ch1-s001", "card", 5, "The card waits.", kind="card"),
+    ]
+    html = qpage(items, view_all=True, agreement={("m:1", "pass2-v2"): _Agree()})
+    assert "<h1>All items</h1>" in html and "<article" not in html and accent_buttons(html) == []
+    heads = [
+        h
+        for h in ("Disagree", "Borders", "Leftovers", "Describe", "Check")
+        if f"<h2 class=sect>{h}</h2>" in html
+    ]
+    assert heads == ["Disagree", "Borders", "Check"]
+    assert (
+        "<li><a href='/scene/ch1-s001#borders'><b>ch1-s001</b> <span>Two saves disagree.</span></a> "
+        "<span class='pill bad'>needs you</span></li>"
+    ) in html
+    assert (
+        "<li><a href='/scene/ch1-s002#borders'><b>ch1-s002</b> <span>Nobody has checked.</span></a></li>"
+        in html
+    )
+    assert "<span>Unsure.</span></a> <span class=dim>skipped</span></li>" in html
+    assert html.index("<h2>Model agreement</h2>") > html.index("<h2 class=sect>Check</h2>")
+    assert "<table class=agreement>" in html
+
+
+@pytest.mark.parametrize("view_all", [False, True])
+def test_the_queue_page_has_no_all_scenes_table(view_all):
+    html = qpage([BORDER], card_span=(10.0, 30.0), view_all=view_all)
+    assert "All scenes" not in html and "table class=scenes" not in html
+
+
+def test_the_rail_links_chapters_all_items_names_and_the_card_keys():
+    html = qpage([BORDER], card_span=(10.0, 30.0), chapters=["ch1", "ch2"], names_todo=3)
+    rail = html[html.index("class=rail") :]
+    assert "href='/chapter/ch1'" in rail and "href='/chapter/ch2'" in rail
+    assert "<a href='/?view=all'>All items (1)</a>" in rail
+    assert "<a href='/names'>Names &middot; 3 to decide</a>" in rail
+    assert "<kbd>s</kbd> skip for now" in rail and "<kbd>u</kbd> undo" in rail
+    listed = qpage([BORDER], view_all=True, names_todo=None)
+    assert "<a href='/names'>Names</a>" in listed and "<kbd>s</kbd>" not in listed
+
+
+def test_the_queue_header_has_no_primary_and_loads_queue_js():
+    html = qpage([BORDER], card_span=(10.0, 30.0))
+    assert "<div class=primary></div>" in html and "<p class=kick>Chapter ch1</p>" in html
+    assert "/static/queue.js?v=" in html and "<h1>Review queue</h1>" in html
+    assert "<p class=kick>Review queue</p>" in qpage([], chapter=None)
 
 
 def test_history_is_grouped_by_border_newest_first_in_each(store):
@@ -237,11 +478,6 @@ def test_chapter_page_escapes_the_chapter_id():
     assert "<b>" not in html and "&lt;b&gt;" in html
 
 
-def test_queue_page_links_each_chapter():
-    html = queue_page([], {}, ["ch1", "ch2"])
-    assert "href='/chapter/ch1'" in html and "href='/chapter/ch2'" in html
-
-
 @pytest.mark.parametrize(("at", "want"), [(12.5, "12.500"), (-5.0, "0.000"), (999.0, "60.000")])
 def test_scene_page_opens_at_a_moment_clamped_into_the_window(data, store, at, want):
     v = scene_views(load_scenes(data), store)["ch1-s002"]  # window 0-60 s
@@ -382,13 +618,6 @@ def test_review_js_shows_the_hint_on_f_and_a_but_not_while_typing():
     assert "listen-hint" in js and '"f"' in js and '"a"' in js and "typing" in js
 
 
-def test_queue_and_table_rows_have_a_listen_link(data, store):
-    views = scene_views(load_scenes(data), store)
-    html = queue_page([QueueItem("ch1-s002", "borders", 4, "why")], views)
-    assert html.count("href='/scene/ch1-s002/listen'") == 2  # the queue row and the table row
-    assert "aria-label='Listen to ch1-s002'" in html
-
-
 def test_chapter_page_lists_every_scene_with_a_listen_link():
     from fleet_review.pages import asset
 
@@ -485,7 +714,41 @@ def test_chapter_summary_counts_and_picks_the_next_scene():
             {"scene": "d", "state": "muted"},
         ]
     )
-    assert s == {"total": 4, "done": 1, "to_review": 1, "problems": 1, "next": "b"}
+    assert s["total"] == 4 and s["done"] == 1 and s["to_review"] == 1 and s["problems"] == 1
+    assert s["next"] == "b" and s["leftovers"] == 0 and s["next_url"] is None
+
+
+_LO = [{"start": 25.0, "end": 30.0, "url": "/leftover/d1/25.000-30.000"}]
+
+
+def test_chapter_summary_line_counts_coverage_and_leftovers():
+    from fleet_review.pages import chapter_page, chapter_summary
+
+    done = [{"scene": "a", "state": "done"}, {"scene": "b", "state": "done"}]
+    html = chapter_page("d1", True, chapter_summary(done, _LO, 90), done)
+    assert "2 scenes · 2 confirmed · 0 with a problem · covered 90% · 1 leftover (5 s)" in html
+    two = _LO + [{"start": 40.0, "end": 42.5, "url": "/leftover/d1/40.000-42.500"}]
+    html = chapter_page("d1", True, chapter_summary(done, two, 80), done)
+    assert "covered 80% · 2 leftovers (7.5 s)" in html
+    html = chapter_page("d1", True, chapter_summary(done, [], 100), done)
+    assert "0 with a problem · covered 100%" in html and "leftover" not in html.lower()
+
+
+def test_a_leftover_keeps_the_chapter_from_being_all_confirmed():
+    from fleet_review.pages import chapter_page, chapter_summary
+
+    done = [{"scene": "a", "state": "done"}]
+    html = chapter_page("d1", True, chapter_summary(done, _LO, 90), done)
+    assert "1 to review" in html and "all confirmed" not in html
+    assert "<a class='btn p' href='/leftover/d1/25.000-30.000'>Review next →</a>" in html
+
+
+def test_a_scene_to_review_still_comes_before_a_leftover():
+    from fleet_review.pages import chapter_page, chapter_summary
+
+    sc = [{"scene": "a", "state": "new"}]
+    html = chapter_page("d1", True, chapter_summary(sc, _LO, 90), sc)
+    assert "<a class='btn p' href='/scene/a'>Review a →</a>" in html and "2 to review" in html
 
 
 def test_chapter_summary_with_everything_confirmed_has_no_next():
@@ -544,42 +807,26 @@ class _Agree:
     n, recall, kappa, trusted = 4, 0.9, 0.8, True
 
 
-def test_queue_has_exactly_one_primary_and_the_agreement_table_in_the_work():
-    # UI review I-2: six columns do not fit the 18rem rail; the table is reference data, under All scenes
-    from test_frame import accent_buttons
-
-    html = queue_page(
-        [QueueItem("ch1-s003", "borders", 4, "why")], {}, ["ch1"], {("m:1", "pass2-v2"): _Agree()}
-    )
-    assert len(accent_buttons(html)) == 1
-    assert "<a class='btn p' href='/next'>Next scene &rarr;</a>" in html
+def test_the_agreement_table_is_in_the_list_views_work_not_the_rail():
+    # UI review I-2: six columns do not fit the 18rem rail; the table is reference data, under the list view (ADR 0092)
+    html = qpage([BORDER], view_all=True, agreement={("m:1", "pass2-v2"): _Agree()})
     work, rail = html[: html.index("class=rail")], html[html.index("class=rail") :]
     assert "href='/chapter/ch1'" in rail and "agreement" not in rail
     assert "<h2>Model agreement</h2>" in work and "<table class=agreement>" in work
-    assert "class=chapters" not in html
-
-
-def test_an_empty_queue_shows_its_primary_disabled_with_the_reason():
-    from test_frame import accent_buttons
-
-    html = queue_page([], {})
-    (btn,) = accent_buttons(html)
-    assert "disabled" in btn and "Next scene" in html and "Nothing is waiting for review" in html
+    card = qpage([BORDER], card_span=(10.0, 30.0), agreement={("m:1", "pass2-v2"): _Agree()})
+    assert "agreement" not in card
 
 
 def test_the_queue_kicker_is_not_the_brand_again():
-    html = queue_page([QueueItem("ch1-s003", "borders", 4, "why")], {}, ["ch1"])
-    assert "<p class=kick>fleet-review</p>" not in html and "<p class=kick>1 chapter</p>" in html
+    html = qpage([BORDER], card_span=(10.0, 30.0))
+    assert "<p class=kick>fleet-review</p>" not in html
 
 
 def test_every_scene_status_uses_one_pill_vocabulary(data, store):
-    # final review M5: the queue's rows, the scenes table and the borders header use the same pills; stale is its own
+    # final review M5: the borders header and status_of use the same pills; stale is its own
     from fleet_review.pages import status_of
 
     views = scene_views(load_scenes(data), store)
-    html = queue_page([QueueItem("ch1-s003", "borders", 3, "stale")], views)
-    assert "class='badge" not in html and "<span class='pill stale' data-kind=stale>stale<" in html
-    assert "class='pill todo'>not reviewed<" in html
     from dataclasses import replace
 
     stale = replace(views["ch1-s002"], stale=True)
@@ -635,12 +882,6 @@ def test_history_tables_share_their_column_widths(store):
     store.add("ch1-s001", "border.end", "set", 400.0)
     html = history_page("ch1-s001", store.history("ch1-s001"))
     assert html.count("<colgroup>") == 2 and "class='pill ok'>in effect<" in html
-
-
-def test_queue_with_nothing_waiting_has_one_disabled_primary():
-    from test_frame import accent_buttons
-
-    assert len(accent_buttons(queue_page([], {}))) == 1
 
 
 @pytest.mark.parametrize(("n", "text"), [(0, "0 saves"), (1, "1 save"), (2, "2 saves")])
@@ -706,3 +947,195 @@ def test_listen_page_has_a_static_spoken_order_list_beside_the_live_log(data, st
     assert "<ol id=speech-plan " in html and "<ol id=speech-log " in html
     assert html.index("id=speech-plan") < html.index("id=speech-log")
     assert "voice not measured yet" in html
+
+
+def test_history_labels_the_leftover_target(store):
+    store.add("ch1-x001", "leftover", "set", {"chapter": "ch1", "as": "skip"})
+    html = history_page("ch1-x001", store.history("ch1-x001"))
+    assert "<h2>Leftover</h2>" in html
+
+
+def test_scene_page_kicker_words(data, store):
+    from fleet_review.pages import KIND_WORDS
+
+    assert KIND_WORDS == {"evt": "in-engine scene", "movie": "movie", "leftover": "leftover"}
+    store.add(
+        "ch1-x001",
+        "leftover",
+        "set",
+        {"chapter": "ch1", "as": "scene", "start": 25.0, "end": 30.0},
+        based_on=load_scenes(data)[0].source_sha256,
+    )
+    views = scene_views(load_scenes(data, store), store)
+    left = scene_page(views["ch1-x001"], None, False)
+    assert "Scene ch1-x001 · leftover</p>" in left
+    evt = scene_page(views["ch1-s002"], None, False)
+    assert "in-engine scene</p>" in evt
+
+
+# the leftover page (ADR 0090): the scene page's stage bounded to the leftover, four equal choices, no primary
+
+
+def _work_of(html):
+    return html[html.index("<div class=work>") : html.index("<aside")]
+
+
+def test_the_leftover_page_has_four_equal_choices_and_no_primary():
+    import re
+
+    from fleet_review.pages import leftover_page
+    from test_frame import accent_buttons
+
+    d = _decision()
+    html = leftover_page(d, cuts=[20.0, 26.5, 40.0], others=[])
+    assert accent_buttons(html) == [] and "class='btn p'" not in html
+    assert re.findall(r"data-choice=(\w+)", html) == ["before", "after", "scene", "skip"]
+    assert "id=confirm" not in html and "id=save" not in html
+    assert "<h1>5.0 s in no scene</h1>" in html and "<p class=kick>Leftover · ch1</p>" in html
+    assert (
+        "<span class='pill todo'>leftover</span><span>after ch1-s002, before ch1-s003</span>"
+        in html
+    )
+    work = _work_of(html)
+    # no text after the choices: the four buttons close the work area
+    assert work.endswith("data-choice=skip>Nothing to describe here</button></div></div>")
+    assert "Skip for now" not in work
+
+
+def test_the_leftover_page_stage_is_bounded_to_the_leftover():
+    import json
+    from html import unescape
+
+    from fleet_review.pages import leftover_page
+
+    html = leftover_page(_decision(), cuts=[20.0, 26.5, 40.0], others=[])
+    sec = html[
+        html.index("<section id=borders") : html.index(">", html.index("<section id=borders"))
+    ]
+    for attr in (
+        "data-mode=leftover",
+        "data-chapter='ch1'",
+        "data-address='25.000-30.000'",
+        "data-lo='25.000'",
+        "data-hi='30.000'",
+        "data-start='25.000'",
+        "data-end='30.000'",
+        "data-from='23.000'",
+        "data-to='32.000'",
+    ):
+        assert attr in sec, attr
+    ticks = json.loads(unescape(sec[sec.index("data-ticks='") + 12 : sec.rindex("'")]))
+    assert ticks == [{"t": 26.5, "kind": "cut"}]  # the neighbours' cuts inside the window only
+    assert (
+        "<video id=video controls preload=auto src='/media/leftover/ch1/25.000-30.000/preview'>"
+        in html
+    )
+    assert "<span class=k-scene>leftover</span>" in html and "game event" not in html
+    assert "id=start" in html and "id=end" in html and "id=snap" in html
+    assert "data-set=start" in html and "data-goto=end" in html
+    # the decision block without its player: the stage is the player
+    assert "lplayer" not in html and html.count("<video") == 1
+    assert "<p class=nb>Before: <a href='/scene/ch1-s002'>ch1-s002</a>" in html
+    assert "<p class=spoken>1 spoken line, from ch1-s003&#x27;s event</p>" in html
+    assert "/static/leftover.js?v=" in html
+    assert "comes back" not in _work_of(html)  # ruling R4 (the closed fold in the rail may say it)
+
+
+def test_the_leftover_page_at_the_chapter_start_has_no_add_before():
+    import re
+
+    from fleet_review.pages import leftover_page
+
+    html = leftover_page(_decision(before=False), cuts=[], others=[])
+    assert re.findall(r"data-choice=(\w+)", html) == ["after", "scene", "skip"]
+    assert "<span>before ch1-s001</span>" in html
+
+
+def test_the_leftover_page_summary_after_the_last_scene():
+    from fleet_review.leftovers import Leftover
+    from fleet_review.pages import Decision, Neighbour, leftover_page
+
+    lo = Leftover("ch1", 50.0, 53.0, "ch1-s003", None)
+    d = Decision(
+        lo, Neighbour("before", "ch1-s003", "evt", 20.0, None), None, "No spoken lines", False
+    )
+    html = leftover_page(d, cuts=[], others=[])
+    assert "<span>after ch1-s003</span>" in html and "data-choice=after" not in html
+
+
+def test_the_leftover_page_rail():
+    from fleet_review.leftovers import Leftover
+    from fleet_review.pages import leftover_page
+
+    other = Leftover("ch1", 0.0, 4.0, None, "ch1-s001")
+    html = leftover_page(_decision(), cuts=[], others=[other])
+    rail = html[html.index("<aside") :]
+    assert (
+        "<h2>To do</h2><ul class=todo><li><a href='/leftover/ch1/0.000-4.000'><span>before ch1-s001</span>"
+        "<span class=n>4 s</span></a></li></ul>"
+    ) in rail
+    assert "<h2>Keys</h2>" in rail and "Snap to cuts and events" in rail
+    assert (
+        "<details><summary>How this page works</summary><p>Trim with the sliders, then Make it a scene: what you "
+        "trim off comes back as a smaller leftover.</p><p>Add to the scene before or after takes the whole leftover; "
+        "to give a neighbour only part, move its border on its own page.</p></details>"
+    ) in rail
+    assert "<h2>To do</h2><p class='todo-none'>" in leftover_page(_decision(), cuts=[], others=[])
+
+
+def test_stretch_changed_lists_what_covers_it_now():
+    from fleet_review.pages import stretch_changed_page
+
+    html = stretch_changed_page(
+        "ch1",
+        25.0,
+        33.0,
+        [
+            ("/scene/ch1-s002", "ch1-s002", 10.0, 30.0),
+            ("/leftover/ch1/30.000-34.000", "Leftover", 30.0, 34.0),
+        ],
+    )
+    assert "<p class=kick>Leftover · ch1</p><h1>This stretch changed</h1>" in html
+    assert "<span class='pill stale'>changed</span><span>0:25 to 0:33</span>" in html
+    assert "<a href='/scene/ch1-s002'><b>ch1-s002</b>" in html
+    assert "<a href='/leftover/ch1/30.000-34.000'><b>Leftover</b>" in html
+    assert "data-choice" not in html and "class='btn p'" not in html
+    empty = stretch_changed_page("ch1", 25.0, 33.0, [])
+    assert "No scene or leftover covers it now." in empty
+
+
+def test_a_neighbour_of_an_unknown_kind_says_its_kind_as_the_scene_page_does():
+    # fix wave 15: one fallback on both pages (the kind itself), never "movie" for something that is not one
+    from fleet_review.pages import Neighbour, _neighbour_line
+
+    line = _neighbour_line(Neighbour("before", "ch1-s002", "cutscene", 15.0, None), "Before", False)
+    assert "&middot; cutscene &middot;" in line
+
+
+def test_a_reason_and_scene_id_are_escaped_on_the_card_and_in_the_list():
+    # fix wave 8: markup, quotes and & in a scene id or a reason are text, never markup
+    import json
+    from html.parser import HTMLParser
+
+    scene, reason = "ch1-<b>'q\"&", "Moved <b>it</b> & \"more\" 'here'."
+    item = QueueItem(scene, "borders", 2, reason, kind="new")
+
+    class Grab(HTMLParser):
+        def __init__(self):
+            super().__init__()
+            self.keys, self.text = [], []
+
+        def handle_starttag(self, tag, attrs):
+            self.keys += [v for k, v in attrs if k == "data-key"]
+
+        def handle_data(self, d):
+            self.text.append(d)
+
+    for html in (qpage([item], card_span=(10.0, 30.0)), qpage([item], view_all=True)):
+        g = Grab()
+        g.feed(html)
+        said = "".join(g.text)
+        assert reason in said and scene in said
+    g = Grab()
+    g.feed(card_of(qpage([item], card_span=(10.0, 30.0))))
+    assert [json.loads(k) for k in g.keys] == [list(item.key)]

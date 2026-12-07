@@ -233,9 +233,12 @@ def test_the_page_and_the_queue(client, data):
     assert {
         "scene": "ch1-s001",
         "panel": "bible",
-        "rank": 5,
-        "reason": "bible not confirmed",
+        "stage": 5,
+        "reason": "The story bible for ch1 is not confirmed yet.",
         "url": "/chapter/ch1/bible",
+        "kind": "bible",
+        "skipped": False,
+        "key": ["bible", "ch1-s001", "/chapter/ch1/bible"],
     } in q
     page = client.get("/chapter/ch1/bible").text
     assert "the courier" in page and "char-01" in page
@@ -300,7 +303,8 @@ def test_a_damaged_bible_file_skips_that_chapter_with_a_note_not_a_500(client, d
     r = client.get("/api/queue")
     assert r.status_code == 200
     (item,) = [i for i in r.json() if i["panel"] == "bible"]
-    assert "does not parse" in item["reason"] and name in item["reason"]
+    assert (item["stage"], item["kind"]) == (0, "problem")  # a note above the deck, not a card
+    assert item["reason"].startswith(f"Can't read: {name} does not parse")
     assert client.get("/").status_code == 200
 
 

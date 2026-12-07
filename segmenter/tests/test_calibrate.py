@@ -98,3 +98,11 @@ def test_fit_returns_plain_types_when_the_transcriber_gives_numpy_floats():
     assert type(cal.delay) is float and type(cal.fps) is float
     assert all(type(v) is float for v in residuals.values())
     json.dumps({"fallback": cal.fallback, "delay": cal.delay, "residuals": residuals})
+
+
+def test_samples_from_takes_none_from_a_leftover_scene():
+    line = Line("e1", 1, "x", 75)
+    match = Match(line, 781.0, 783.0, 0.9)
+    confirmed = [{"scene": "ch1-x001", "kind": "leftover", "start": 10.0, "end": 20.0}]
+    out = samples_from(confirmed, {"ch1-x001": "e1"}, {"e1": [match]}, {"e1": 1})
+    assert out == []

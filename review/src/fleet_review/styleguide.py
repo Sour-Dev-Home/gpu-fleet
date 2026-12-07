@@ -300,6 +300,67 @@ def _rows(ids: _Ids, light: bool) -> str:
                 ],
             ),
             _row(
+                "Progress bar",
+                ".progress-bar",
+                [
+                    _cell(
+                        "12 of 21",
+                        "<div class=progress><p class=progress-line>12 of 21 done in d1</p>"
+                        "<div class=progress-bar role=progressbar aria-valuenow=12 aria-valuemax=21 "
+                        "aria-label='12 of 21 done in d1' data-sg-measure>"
+                        "<i style='width:57%'></i></div></div>",
+                        canon=light,
+                    )
+                ],
+            ),
+            _row(
+                "Chapter-position bar",
+                ".posbar",
+                [
+                    _cell(
+                        "a scene",
+                        "<div class=posbar role=img aria-label='6:52 to 7:41 of 38:40' data-sg-measure>"
+                        "<span style='left:10%'></span><span style='left:30%'></span>"
+                        "<b style='left:17.8%;width:2.1%'></b></div>"
+                        "<p class=posbar-time>6:52 to 7:41 of 38:40</p>",
+                        canon=light,
+                    ),
+                    _cell(
+                        "a leftover",
+                        "<div class=posbar role=img aria-label='7:41 to 8:12 of 38:40' data-sg-measure>"
+                        "<span style='left:10%'></span><span style='left:30%'></span>"
+                        "<b class=leftover style='left:19.9%;width:1.3%'></b></div>"
+                        "<p class=posbar-time>7:41 to 8:12 of 38:40</p>",
+                    ),
+                ],
+            ),
+            _row(
+                "Leftover player",
+                ".lplayer",
+                [
+                    _cell(
+                        "rest",
+                        "<div class=lplayer data-sg-measure><div class=stage>"
+                        "<video controls preload=metadata></video></div></div>",
+                        canon=light,
+                    )
+                ],
+            ),
+            _row(
+                "Queue card",
+                ".qcard",
+                [
+                    _cell(
+                        "holds the next action",
+                        "<article class='qcard card-rule needs'><h3>d1-s004</h3>"
+                        "<p class=stages>Check <span class=n>3 of 8</span></p>"
+                        "<div class=acts><button type=button class='btn p'>Open</button>"
+                        "<button type=button class=linkish>Skip for now</button></div>"
+                        "<p class=moment role=status><span class=ok>&check;</span> Pass 1 is done.</p></article>",
+                    )
+                ],
+            ),
+            _row(
                 "Reference panel",
                 ".ref-panel",
                 [
@@ -513,15 +574,6 @@ DRIFT: tuple[Drift, ...] = (
         (),
         "<h3>box:demo_002:3 <span class=badge>sampled</span></h3>",
         "<h3>box:demo_002:3</h3><p class=dim>sampled</p>",
-    ),
-    Drift(
-        "D9",
-        "queue",
-        "pills that hold whole sentences",
-        (),
-        (),
-        "<span class='pill plain'>the start moved after pass 1 ran on this scene</span>",
-        "<span class='pill stale'>stale</span> the start moved after pass 1 ran",
     ),
     Drift(
         "D10",

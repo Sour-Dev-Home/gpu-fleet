@@ -994,8 +994,9 @@ def _names_items(client):
 
 def test_the_queue_points_at_the_names_page_for_a_chapter_waiting_on_a_speaker(client):
     (item,) = _names_items(client)
-    assert item["reason"] == "names undecided: 1 speakers"
-    assert item["url"] == "/names?filter=undecided&chapter=ch1" and item["rank"] == 5
+    assert item["reason"] == "1 speakers in ch1 have no name decided yet."
+    assert item["url"] == "/names?filter=undecided&chapter=ch1"
+    assert (item["stage"], item["kind"]) == (5, "names")
 
 
 def _out_of_date(client):
@@ -1024,9 +1025,9 @@ def test_a_hand_edited_view_is_out_of_date_on_the_page_and_in_the_queue_until_re
     assert "hidden" not in banner.split(">")[0] and "ch1" in banner
     assert f"data-based-on='{_sha(store)}'" in banner and "id=names-rewrite" in banner
     (item,) = _out_of_date(client)
-    assert (
-        item["rank"] == 1 and item["url"] == "/names#names-problem" and item["scene"] == "ch1-s001"
-    )
+    assert item["reason"] == "names.json for ch1 is out of date; rewrite it."
+    assert (item["stage"], item["kind"]) == (5, "names")  # a decision (Rewrite): a Check card
+    assert item["url"] == "/names#names-problem" and item["scene"] == "ch1-s001"
     assert _post(client, store, action="rewrite").status_code == 200
     assert not _out_of_date(client) and "written" in _ch1_file_mark(client.get("/names").text)
 
@@ -1043,7 +1044,8 @@ def test_a_leftover_file_for_a_withheld_view_is_out_of_date_too(client, app_data
     # ch1 waits for Pell, so its file must be gone; a leftover one would let pass 2 run unguarded
     (app_data / "ch1" / "names.json").write_text(json.dumps(TODAY), "utf-8")
     reasons = [i["reason"] for i in _names_items(client)]
-    assert any("out of date" in r for r in reasons) and "names undecided: 1 speakers" in reasons
+    assert any("out of date" in r for r in reasons)
+    assert "1 speakers in ch1 have no name decided yet." in reasons
     assert "out of date" in _ch1_file_mark(client.get("/names").text)
 
 
@@ -1090,7 +1092,7 @@ def test_the_queue_count_is_the_rows_the_link_shows(app_data, client, store):
         if m[2] == "1" and "ch1" in m[1].split()
     ]
     assert {m[0] for m in shown} == {"Joker", "Oswin", "Pell"}
-    assert item["reason"] == f"names undecided: {len(shown)} speakers"
+    assert item["reason"] == f"{len(shown)} speakers in ch1 have no name decided yet."
 
 
 def test_a_broken_table_is_one_skipped_item_and_the_names_page_says_so(client, app_data):
@@ -1098,42 +1100,35 @@ def test_a_broken_table_is_one_skipped_item_and_the_names_page_says_so(client, a
     r = client.get("/api/queue")
     assert r.status_code == 200
     (item,) = _names_items(client)
-    assert (
-        item["rank"] == 1
-        and item["url"] == "/names"
-        and item["reason"].startswith("names skipped:")
-    )
+    assert (item["stage"], item["kind"], item["url"]) == (0, "problem", "/names")  # a note
+    assert item["reason"].startswith("Can't read: ")
     page = client.get("/names")
     assert page.status_code == 200 and "The script table can't be read:" in page.text
     assert "is not JSON" in page.text and "btn p" not in page.text
 
 
-def test_a_gap_item_is_a_conflict_pill_on_the_queue_page(client, store):
+def test_a_gap_item_is_a_check_pill_on_the_queue_page(client, store):
+    # ADR 0092: names held back are a Check card (stage 5), no longer a conflict
     rec, _ = names.current(store)
     rec["speakers"][0]["known_from"] = {"event": "e01_099", "order": 77}
     store.add(names.SCOPE, names.TARGET, "set", {"record": rec, "change": {"action": "test"}})
-    page = client.get("/").text
-    pill = page.split("e01_099:77")[1].split("</span>")[0]
-    assert "data-kind=conflict" in page.split("e01_099:77")[0].rsplit("<span class='pill", 1)[1]
-    assert pill == " is in no scene of ch1" or pill.startswith(" is in no scene")
+    page = client.get("/?view=all").text  # the list view (ADR 0092): a row under Check, no pill
+    row = page.split("e01_099:77")[1].split("</li>")[0]
+    assert row == " is in no scene of ch1.</span></a>"
+    assert page.index("<h2 class=sect>Check</h2>") < page.index("e01_099:77")
 
 
 def test_the_queue_links_the_names_page_with_the_undecided_count(client):
     # the same count as the page's undecided filter (proposed roles included); here, the fixture's one speaker
-    assert "<a class=btn href='/names'>Names &middot; 1 to decide</a>" in client.get("/").text
+    assert "<a href='/names'>Names &middot; 1 to decide</a>" in client.get("/").text
 
 
-def test_the_names_item_is_a_new_pill_on_the_queue_page(client):
-    page = client.get("/").text
-    assert "names undecided: 1 speakers</span>" in page
-    assert (
-        "href='/names?filter=undecided&amp;chapter=ch1'" in page
-        or "href='/names?filter=undecided&chapter=ch1'" in page
-    )
-    assert (
-        page.split("names undecided")[0].rsplit("<span class='pill", 1)[1].count("data-kind=new")
-        == 1
-    )
+def test_the_names_item_is_a_names_row_on_the_list_view(client):
+    page = client.get("/?view=all").text
+    said = "1 speakers in ch1 have no name decided yet."
+    assert f"<span>{said}</span></a></li>" in page
+    assert "<a href='/names?filter=undecided&amp;chapter=ch1'><b>" in page
+    assert page.index("<h2 class=sect>Check</h2>") < page.index(said)
 
 
 def test_a_gap_in_a_chapters_scenes_is_one_item_to_the_names_page(client, store):
@@ -1144,8 +1139,8 @@ def test_a_gap_in_a_chapters_scenes_is_one_item_to_the_names_page(client, store)
     }  # Tamsin: an event no scene holds
     store.add(names.SCOPE, names.TARGET, "set", {"record": rec, "change": {"action": "test"}})
     (item,) = _names_items(client)
-    assert item["reason"].startswith("names: Tamsin: e01_099:77") and item["url"] == "/names"
-    assert item["rank"] == 1
+    assert item["reason"].startswith("Names for ch1 are held back: Tamsin: e01_099:77")
+    assert item["url"] == "/names" and (item["stage"], item["kind"]) == (5, "names")
 
 
 def test_a_gap_reason_never_shows_the_protagonists_default_name():
@@ -1155,10 +1150,10 @@ def test_a_gap_reason_never_shows_the_protagonists_default_name():
         "ch1", None, "Joker: e01_001:3 is in no scene of ch1; Wren: e01_002:1 is in no scene of ch1"
     )
     (item,) = namecands.queue_items({"ch1": v}, {"ch1": "ch1-s001"}, {"Joker": "the protagonist"})
-    assert "Joker" not in item.reason and item.reason.startswith(
-        "names: the protagonist: e01_001:3"
+    assert item.reason == (
+        "Names for ch1 are held back: the protagonist: e01_001:3 is in no scene of ch1; "
+        "Wren: e01_002:1 is in no scene of ch1."
     )
-    assert "Wren: e01_002:1" in item.reason
 
 
 def test_the_bible_card_says_when_the_name_is_known_and_links_to_its_row(client, app_data):
@@ -1172,3 +1167,17 @@ def test_the_bible_card_says_when_the_name_is_known_and_links_to_its_row(client,
     card = page.split("data-speaker='Tamsin'")[1].split("</article>")[0]
     assert "name known from:" in card and "/names#sp-" in card and "ch1 · ch1-s002 · 4" in card
     assert "<p class=known>" in card
+
+
+def test_decided_names_with_an_out_of_date_file_are_open_not_also_done(client, app_data, store):
+    # fix wave 9: one unit per side. Decided names count as done only while no names card of the chapter is open
+    assert _post(client, store, action="decide", speaker="Pell", known_from=None).status_code == 200
+    done = client.app.state.queue_progress("ch1").stage_done[5]
+    view = app_data / "ch1" / "names.json"
+    doc = json.loads(view.read_text("utf-8"))
+    doc["speakers"] = [sp for sp in doc["speakers"] if sp["speaker"] != "Pell"]
+    view.write_text(json.dumps(doc), "utf-8")
+    assert len(_out_of_date(client)) == 1
+    assert client.app.state.queue_progress("ch1").stage_done[5] == done - 1
+    assert _post(client, store, action="rewrite").status_code == 200
+    assert client.app.state.queue_progress("ch1").stage_done[5] == done

@@ -622,11 +622,12 @@ recovering a dead worker: live on 2026-11-29 (Colab run above).
    one-run address (`http://127.0.0.1:<port>/?t=...`); another tab or a restart needs the new address.
    The first start with a chapter builds its 540p preview proxy in the background (about 1 min, then cached; ADR 0056);
    until then previews use the slower path.
-2. **Next** opens the most urgent item; its reason is shown in the queue (conflict, neighbour changed, stale, low
-   confidence, not reviewed). Borders: drag the sliders (snap to the tick marks of shot cuts and game events),
-   `,` and `.` step the video one frame, "Set start here" / "Set end here" put the border at the video's time (a browser extension with
-   video shortcuts can steal `,` and `.`: turn it off for 127.0.0.1), "Go to saved start/end" moves the video to the saved
-   border's frame (it does not start or stop playback). **Looks right** confirms both;
+2. The queue's card opens the most urgent item (see "Fixing a border" below); its reason is shown on the card
+   (conflict, neighbour changed, stale, low confidence, not reviewed). Borders: drag the sliders (snap to the tick
+   marks of shot cuts and game events), `,` and `.` step the video one frame, "Set start here" / "Set end here" put
+   the border at the video's time (a browser extension with video shortcuts can steal `,` and `.`: turn it off for
+   127.0.0.1), "Go to saved start/end" moves the video to the saved border's frame (it does not start or stop
+   playback). **Looks right** confirms both;
    **Save** records what moved (it is enabled only when a border moved, and never for an end before the start).
    The dashed lines on the track are the machine's borders. Card: fix the fields, **Accept as is** or **Save**.
 3. Every decision is a row in `<footage folder>\review\corrections.db`; **History** groups them by border, newest
@@ -674,18 +675,46 @@ recovering a dead worker: live on 2026-11-29 (Colab run above).
    - **Copy settings** copies the switch values and the measured rate, for the Metaphor session.
    - Box close times are estimates (the next line's start), so window-close cuts are the worst case.
 
+### Fixing a border: the queue and leftovers (ADR 0090, 0092)
+**When:** every review session; the queue at `/` replaces **Next**.
+1. The queue shows one card, the first open item in stage order: Disagree, Borders, Leftovers, Describe, Check. A
+   stage line on top counts the current stage ("Borders 3 of 8"); when a stage empties since the last visit, a line
+   says so ("✓ Borders done · 2 leftovers appeared"). `/?view=all` lists every item under its stage.
+2. **Skip for now** (or `s`) moves the card to the end of its own stage; it never jumps a stage. A skip lasts until
+   the app restarts.
+3. A border card opens the scene page. **Looks right** or **Save** goes straight back to the queue, whose toast says
+   what was recorded ("Saved the borders of ch1-s004.") with **Undo**.
+4. **Leftovers:** any stretch of 2 s or more that no scene covers (a shortened scene leaves one) is queued at once, at
+   `/leftover/<chapter>/<start>-<end>`. The card plays it with about 2 s each side, names the scene before and after
+   (with their nearest line when `serve` has `--table`) and has five choices, none pre-selected:
+   - **Add to the scene before** / **after**: the neighbour's end (or start) moves over the whole leftover, one border
+     row under that neighbour's History. To give a neighbour only part, move its border on its scene page instead.
+   - **Make it a scene**: a new scene `<chapter>-x<NNN>` with its borders confirmed. On the leftover page, trim it
+     with the sliders first; what is trimmed off comes back as a smaller leftover.
+   - **Nothing to describe here**: the stretch is recorded as skipped (the chapter view shows it muted).
+   - **Skip for now**, as in step 2.
+5. **Undo:** the toast's **Undo** (or `u`) reverts what the choice recorded, newest row first, and the leftover is
+   back at the same address. Later, **History** (`/history/<chapter>-x<NNN>`, or the neighbour's) has Revert on the
+   row in effect. If a leftover changed under you (another tab, a reverted border), the choice says "This stretch
+   changed" and the queue reloads.
+6. A chapter is done when every scene is confirmed and nothing is left over: the chapter view says "all confirmed"
+   and "covered 100%", and the queue says "Nothing is waiting ✓".
+
 ### Demo, browser check and portfolio images (ADR 0047)
 Made-up data only: a 60 fps ffmpeg test pattern and invented scenes, so nothing from the game can appear. The demo also serves an invented segmenter run and script table.
 - `uv run --project review fleet-review demo` serves it (folder `<temp>\fleet-review-demo`; it refuses any folder
   that is not a demo, and resets the demo's log on each start).
 - `node review/tools/browser-check.mjs` checks the page in headless Edge (frame keys, Set and Go-to buttons, Save,
-  the timeline, History, `?at=`, the chapter view's rows, zoom, panel and keyboard path, no off-site requests). Run it
-  after any change to `review.js`, `chapter.js`, `review.css` or `pages.py`.
+  the timeline, History, `?at=`, the chapter view's rows, zoom, panel and keyboard path, no off-site requests), and
+  last the whole queue walk: the leftover card's choices, a mouse click on Undo, Make it a scene after a trim, History
+  Revert, coverage and the all-clear page. Run it after any change to `review.js`, `queue.js`, `leftover.js`,
+  `chapter.js`, `review.css` or `pages.py`.
 - `node review/tools/listen-check.mjs` checks the listening room with the speech API stubbed (both pacing modes, F,
   A, the window-close rule, the movie switches, a gamepad, no voices, the strip, a cap refusal, saves, the T
   preview). Run it after any change to a `listen*.js` file, `pass2join.js` or the room's routes. The demo video
   carries a tone at every invented voice, so the room can be heard.
-- `node review/tools/capture.mjs [out dir]` writes light and dark PNGs (the chapter view included) and `fix-a-border.gif`/`.mp4` to
+- `node review/tools/capture.mjs [out dir]` writes light and dark PNGs (the chapter view included; the queue, its list
+  view, the leftover page, the leftover card and the chapter view also at 1280 and 390 px) and `fix-a-border.gif`/`.mp4` to
   `<temp>\fleet-review-captures`. Both tools start their own demo and a throwaway Edge profile (no sign-in, sync
   or extensions). They need uv, ffmpeg, Node 22+ and Edge.
 
@@ -818,6 +847,12 @@ footage folder; the script table comes from the mod repo's export.
   confirmation goes stale only where the segmenter moved a border or changed the event or kind. New cuts, reasons or
   confidence do not. Re-confirm the stale ones. Stale scenes also leave
   `borders.confirmed.json`, which is why calibration must come first.
+- **Leftover scenes (ADR 0090):** scenes made from leftovers (`<chapter>-x<NNN>`, kind `leftover`) are kept by the
+  review app, in `corrections.db`, not in `borders.json`; a re-run never removes them. The segmenter skips kind
+  `leftover` when it maps blank scenes to events and when it calibrates. Never run a segmenter older than that change
+  (commit "never map or calibrate on leftover scenes") on a chapter with leftover scenes: it would map an event onto
+  one, or calibrate from a stretch that has no event. Skipped stretches go to `borders.confirmed.json`'s `skipped`
+  list, which the segmenter ignores.
 - **Check:** errors start with `fleet-segment:`. Exit code 2 means the input was rejected, a fixable
   problem (a bad `--chapter`, a non-positive `--max-hours`, a negative `--from`, or a missing prerequisite the message names); fix it and rerun. `--chapter` must look like
   `ch1` (`ch` and a number; the prologue would be `ch0`). Any other exit code is a bug: report it with the output.

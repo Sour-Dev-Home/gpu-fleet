@@ -212,3 +212,41 @@ def test_drift_lists_the_page_rules_task_3_left_non_canonical():  # addendum C
         ".cand .play:hover:not(:disabled)",
     } <= by_id["D7"]
     assert ".filters input[type=search]" in by_id["D1"]
+
+
+def test_the_inventory_has_the_progress_posbar_and_leftover_player():  # ADR 0092
+    html = styleguide.page()
+    for title in ("Progress bar", "Chapter-position bar", "Leftover player"):
+        assert f"sect>{title} <span>" in html, title
+    for mark in (
+        "class=progress-bar role=progressbar",
+        "aria-valuenow=12 aria-valuemax=21",
+        "class=posbar role=img",
+        "class=leftover",
+        "class=posbar-time",
+        "class=lplayer",
+        "<video controls preload=metadata",
+        "class='qcard card-rule needs'",
+    ):
+        assert mark in html, mark
+    for sample in re.findall(r"<[^>]*(?:progress-bar|class=posbar |class=lplayer)[^>]*>", html):
+        assert "data-sg-measure" in sample, sample
+
+
+def test_progress_and_position_bars_have_their_sizes_and_tokens():  # ADR 0092
+    from cssfacts import css, decls
+
+    assert decls(".progress-bar")["height"] == "6px"
+    assert decls(".posbar")["height"] == "8px"
+    assert decls(".progress-bar")["background"] == "var(--rule-soft)"
+    assert decls(".progress-bar i")["background"] == "var(--done)"
+    assert "var(--dur)" in decls(".progress-bar i")["transition"]
+    assert decls(".posbar b")["min-width"] == "3px"
+    assert (
+        "repeating-linear-gradient(135deg, var(--ink) 0 2px"
+        in decls(".posbar b.leftover")["background"]
+    )
+    assert decls(".qcard .acts")["gap"] == "var(--space-3)"
+    assert "margin-left: auto" in css()
+    assert decls(".stages")["font-weight"] == "600"
+    assert decls(".moment")["color"] == "var(--ink)"
