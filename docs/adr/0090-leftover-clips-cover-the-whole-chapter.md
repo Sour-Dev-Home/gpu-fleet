@@ -17,7 +17,7 @@ The maintainer wants a loop: review the queue, the uncovered time comes back as 
 
 ## Decision
 
-Approved by the maintainer on 2026-12-07 (items 1-5); the rest is proposed with the design spec.
+Approved by the maintainer on 2026-12-07 (items 1-5 and 8); the rest is proposed with the design spec.
 1. A **leftover** is any stretch of a chapter covered by no scene, 2 s or longer, between scenes or at the chapter's
    edges. Shorter stretches are ignored.
 2. The review app computes leftovers **live** from the shown borders on every page build, and queues each one at
@@ -33,6 +33,13 @@ Approved by the maintainer on 2026-12-07 (items 1-5); the rest is proposed with 
    with the segmenter's `<chapter>-sNNN`. The review app owns them; the segmenter skips kind `leftover` when it maps
    blank scenes to events, so a re-run neither steals the id nor calibrates from it.
 7. Proposed: a chapter's extent is the span of its scenes' machine and shown borders, not the video's length.
+8. A leftover can also be **added to the scene before** (its end moves to the leftover's end) or **to the scene
+   after** (its start moves back to the leftover's start), and the queue card can **skip it for now**. Wherever a
+   leftover is decided, it shows a player over it plus about 2 s each side, one line per neighbour scene, and whether
+   it holds spoken lines; nothing is pre-selected and the result is a toast with Undo.
+9. Proposed (needs the maintainer's OK): a join is one ordinary border correction of the neighbour (`border.end` or
+   `border.start`, the row `save_borders` writes), only the moved border, so nothing is confirmed blind and no schema
+   or new target is needed; Undo is the existing revert of that row.
 
 ## Consequences
 
@@ -43,6 +50,8 @@ Approved by the maintainer on 2026-12-07 (items 1-5); the rest is proposed with 
 - The segmenter gets one small change (skip kind `leftover` in `_known` and `calibrate`), shipped with the review
   change.
 - `borders.confirmed.json` gains an optional `skipped` list; the segmenter ignores it.
+- A joined leftover is a border correction like any other: History shows it under the neighbour, a re-run that
+  changes the neighbour makes it stale, and the leftover returns when it is reverted.
 - Pages change (leftover page, chapter strip and summary, queue rows), so mockups are approved before any code
   (ADR 0083).
 
@@ -54,6 +63,7 @@ Approved by the maintainer on 2026-12-07 (items 1-5); the rest is proposed with 
 | A leftover becomes a new scene, trimmed inward | A "Split here" button on a scene | A scene that really is two scenes still needs a shorten, then the leftover confirmed; two steps instead of one | Reviewers often shorten a scene only to confirm the rest as a new scene straight after |
 | Uncovered time is queued for a human decision | Extending neighbouring scenes automatically | The reviewer clicks once per leftover, even where the neighbour would obviously have been right | The queue fills with leftovers that are nearly always confirmed into the neighbour |
 | The chapter's extent is the span of its scenes' machine and shown borders | Recording the segmenter's searched span (`--from` to where it stopped) in `borders.json` | Chapter footage before the segmenter's first scene or after its last is never flagged | A chapter is found with story footage outside its machine borders |
+| Extend a neighbour: "Add to the scene before / after", one border correction of that scene | Only make-a-scene or skip | A wrong join quietly grows a scene that may stay confirmed, and pass 1 results cut from its shorter span are not re-queued; the join has no row of its own, only the neighbour's border row | Joins are often undone, or a joined scene's description misses what the join added |
 | A separate `x` id counter owned by the review app | Taking the next `sNNN` from `assign_ids`' counter | Ids no longer tell story order by number alone across `s` and `x` | The mod or the pipeline needs one numbering for all scenes |
 
 ## Alternatives considered
@@ -65,3 +75,6 @@ Approved by the maintainer on 2026-12-07 (items 1-5); the rest is proposed with 
   shortening a scene, or time no scene ever had. The trim loop covers both.
 - **Extending neighbouring scenes automatically.** No time is ever uncovered, but the shortening the reviewer just made
   is undone by the machine, and a loading screen would be described as part of a scene.
+- **Only make-a-scene or skip** (this ADR's first version). A leftover that belongs to a neighbour needs the
+  neighbour's border page instead: leaving the queue, finding the border, dragging it to the leftover's edge. The
+  Add buttons do that in one click, with the leftover and the neighbour's end in view.

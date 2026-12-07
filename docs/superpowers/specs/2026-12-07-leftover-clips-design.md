@@ -8,7 +8,8 @@
 1. **Leftover:** any stretch of a chapter's video covered by no scene that is 2 s or longer. Shorter stretches are
    ignored. **Spec approved as written, 2026-12-07:** the chapter runs from its earliest to its latest border, so only
    stretches between scenes are found (not before the first or after the last; recording the segmenter's span is the
-   rejected alternative). Every "(proposed, needs the maintainer's OK)" detail below is approved. Mockups come next.
+   rejected alternative). Every "(proposed, needs the maintainer's OK)" detail of that version is approved; the
+   ones added for decision 6 below, marked the same way, still need the OK. Mockups come next.
 2. **Live:** the review app computes leftovers from the current borders (confirmed borders plus corrections) whenever
    a page is built. A leftover is in the queue as soon as the save that made it lands, with no segmenter re-run. A
    leftover clip becomes a real scene with a new id when it is confirmed, in the blank-scene shape (no event) that
@@ -19,6 +20,14 @@
    It does not come back, and it can be undone like any correction.
 5. **Done:** the chapter view shows coverage ("covered 98% · 2 leftovers (41 s)") and the queue's border count
    includes leftovers. A chapter is done when no leftovers remain: every stretch is a confirmed scene or skipped.
+6. **Five choices (decided 2026-12-07, later the same day):** a leftover offers **Add to the scene before** (the
+   previous scene's end moves to the leftover's end), **Add to the scene after** (the next scene's start moves back to
+   the leftover's start), **Make it a scene**, **Nothing to describe here**, and, on the queue card only, **Skip for
+   now** (ADR 0092: the card goes to the end of its stage; nothing is written). Wherever a leftover is decided (the
+   queue card or the leftover page) it shows what the decision needs: a player over the leftover plus about 2 s on
+   each side, one line about each neighbour scene, and whether the leftover holds spoken lines (from the script
+   table). Nothing is pre-selected, the result comes after the click as a toast with Undo, no text explains what a
+   button will do, and nothing else is shown.
 
 Every other detail below is marked **(proposed, needs the maintainer's OK)**.
 
@@ -38,7 +47,8 @@ another pass until all are done."
 
 ## Goals
 1. Uncovered time shows up in the queue the moment it exists, and nowhere else needs to be checked.
-2. One pass through the queue either turns a leftover into a scene, skips it, or trims it into smaller leftovers.
+2. One pass through the queue either adds a leftover to a neighbour scene, turns it into a scene, skips it, or trims
+   it into smaller leftovers.
 3. A confirmed leftover scene goes through export, `fleet-segment shots` and the pass 1 runner like any scene.
 4. The chapter view says how much of the chapter is covered and when it is done.
 
@@ -54,6 +64,8 @@ another pass until all are done."
 - **Leftover:** a computed stretch, never stored. It has no scene id, only a chapter and two times.
 - **Leftover scene:** what a leftover becomes when confirmed: a real scene, kind `leftover`, id `<chapter>-x<NNN>`.
 - **Skipped stretch:** what a leftover becomes after "Nothing to describe here". Not a scene.
+- **Joined leftover:** one added to the scene before or after it. It leaves no stretch of its own: the neighbour's
+  border moved over it.
 - The pages say "leftover", never "gap": the listening room already has a "movie gap" legend (`pages.py`, the speech
   strip), which means a silence inside a movie. **(proposed, needs the maintainer's OK)**
 
@@ -105,14 +117,47 @@ mockups settle the look)**:
 - Kicker "Leftover · ch1", title "41.0 s in no scene", and the neighbours named as links: "after ch1-s004, before
   ch1-s005"; at an edge, "before ch1-s001" or "after ch1-s012". The header pill says "leftover".
 - The video, sliders and readout are the scene page's. Both sliders start at the leftover's edges and may move only
-  inward: the server refuses a start before the leftover's start or an end after its end (400, nothing saved). To give
-  time to a neighbour, the reviewer opens the neighbour's page; this keeps a leftover from ever creating an overlap.
-- The preview window is the leftover plus the usual ±50 s, so the neighbours' ends are visible. Slider ticks are the
-  neighbours' cuts that fall in the window; there is no event row (a leftover has no script event).
-- The primary action is **Make it a scene**: it saves the sliders as they are (untrimmed or trimmed). A second button,
-  **Nothing to describe here**, skips the whole leftover as shown (trimming first is not needed: whatever is skipped
-  is the leftover, not the slider range). Then the page goes to the next queue item, as `save_borders` does.
-- The rail's To do lists the chapter's other leftovers; "How this page works" explains the trim loop in two lines.
+  inward: the server refuses a start before the leftover's start or an end after its end (400, nothing saved). Time
+  goes to a neighbour only through the two Add buttons below, which take exactly the leftover, so a leftover never
+  creates an overlap.
+- **The decision block** (decision 6), the same one the queue card shows (ADR 0092):
+  - **The player** covers the leftover plus about 2 s on each side (decided): the window is the leftover ± 2 s, its
+    start snapped down to the 0.5 s preview grid (`media.snap`), so 2-2.5 s of each neighbour's end shows. This
+    replaces the scene page's ±50 s window here **(proposed, needs the maintainer's OK)**. It is served by a new
+    `GET /media/leftover/<chapter>/<start>-<end>/preview`, which calls the same `media.preview` as the scene preview
+    with that window and refuses an address that is not a current leftover (404) **(proposed, needs the maintainer's
+    OK)**. Slider ticks are the neighbours' cuts that fall in the window; there is no event row (a leftover has no
+    script event).
+  - **One line per neighbour (proposed, needs the maintainer's OK):** `Before: ch1-s004 · in-engine scene · 32 s ·
+    "…"`, the quoted part the script-table text of that scene's last placed line (its first, for the scene after),
+    the line a reviewer needs to hear whether the leftover continues it. The kind word is the page's ("in-engine
+    scene", "movie", "leftover"); with no placed line or no script table (`--table`), the quote is left out. At an
+    edge with no scene, that side's line is absent.
+  - **Spoken lines (proposed, needs the maintainer's OK):** the `lines.json` entries (script-table lines the
+    segmenter placed in time) whose `t`..`end` overlaps the leftover: "No spoken lines" or "2 spoken lines, from
+    ch1-s005's event" (the event's scene, from `borders.json`; "from no scene's event" when it has none). Without a
+    `lines.json` for the chapter: "Spoken lines not known". The text of each line is served one per request, as the
+    chapter view does today (`chapter.py`), so the page carries no script text in its payload.
+- **The choices**, four buttons of equal weight in this order: **Add to the scene before**, **Add to the scene
+  after**, **Make it a scene**, **Nothing to describe here** (decided). None is the primary (`.btn.p`) and focus
+  starts on the player, not on a button: a primary, or Enter on a focused button, would be a pre-selected answer
+  **(proposed, needs the maintainer's OK)**. "Skip for now" is the queue card's only (decided).
+  - **Make it a scene** saves the sliders as they are (untrimmed or trimmed).
+  - **Nothing to describe here** skips the whole leftover as shown (trimming first is not needed: whatever is skipped
+    is the leftover, not the slider range).
+  - **Add to the scene before / after** take the whole leftover too, whatever the sliders say: giving only part of it
+    to a neighbour is done on the neighbour's border page **(proposed, needs the maintainer's OK)**. A side with no
+    scene touching the leftover has no button (see "Adding to a neighbour").
+  - All four post `POST /api/leftover/<chapter>/<start>-<end>` with `{"action": "before" | "after" | "scene" |
+    "skip"}` (plus `start`/`end` for `scene`), which answers `{"recorded": [ids]}` like `save_borders`. The server
+    recomputes the leftovers first and refuses an address that is no longer one with 409 and nothing written ("This
+    stretch changed") **(proposed, needs the maintainer's OK)**.
+  - The result is shown after the click as a toast with **Undo** (decided), for example "Added 41 s to ch1-s004.",
+    "Made ch1-x001 from 41 s.", "Marked 41 s as nothing to describe." **(wording proposed, needs the maintainer's
+    OK)**. Undo posts `/api/correction/<id>/revert` for each recorded id, newest first. Then the page goes where a
+    border save goes: today the next queue item, as `save_borders` does; once ADR 0092 lands, back to `/`.
+- The rail's To do lists the chapter's other leftovers; "How this page works" explains the trim loop in two lines
+  (it is the page's closed fold, not text beside the buttons).
 - A confirmed leftover scene opens on the normal scene page afterwards, with the kind shown as "leftover" (today the
   page shows "in-engine scene" for `evt` and "movie" for everything else, `pages.py`).
 
@@ -145,12 +190,64 @@ conflict-free view, so a leftover scene is written with no change to the loop:
 `"skipped": [{"id": "ch1-x002", "start": 501.0, "end": 509.5}]`, so the pipeline (and later the mod) can tell
 "nothing here on purpose" from "never reviewed". `_scenes_of` reads only `scenes`, so the segmenter ignores it.
 
+## Adding to a neighbour
+**Recorded as an ordinary border correction of the neighbour (proposed, needs the maintainer's OK).** No schema
+change and no `leftover` row: "Add to the scene before" for 412.500-453.500 after ch1-s004 writes one row, the shape
+`save_borders` (`app.py`) writes for a moved border:
+`scene=ch1-s004, target=border.end, kind=set, value=453.5, based_on=<ch1-s004's SceneBorders.sha256>,
+producer=<ch1-s004's producer>, reason="leftover joined: 412.500-453.500"`. "Add to the scene after" writes
+`target=border.start` on the next scene with the leftover's start. The value is rounded to 1 ms as `save_borders`
+rounds; a neighbour's unrounded machine border then differs by under `EPS`, which the overlap check ignores. The
+`reason` prefix lets History say what the row was and lets the queue's progress (ADR 0092) count a joined leftover
+as done.
+
+**Only the moved border is written (proposed, needs the maintainer's OK).** `save_borders` writes both borders (the
+unmoved one as `confirm`); a join does not, because the reviewer saw only the leftover and the neighbour's touching
+end, never its other border. So nothing about the neighbour is confirmed blind:
+- A neighbour that was **not reviewed** stays not reviewed (`scene_views` needs both borders corrected) and stays in
+  the queue's Borders stage, now showing the new border.
+- A neighbour that was **confirmed** stays confirmed with the longer span: the moved border was decided with the
+  leftover in view, and its other border keeps its earlier confirmation. Making it unconfirmed instead would need a
+  row that undoes its other border's confirmation (a revert the reviewer did not ask for) or a new state rule; the
+  rejected alternative is to write both rows and confirm it blind. If it already has pass 1 results, they were cut
+  from the shorter span (Risks).
+- **"Neighbour changed":** the join is the newest `border.` row, so `build_queue`'s existing rule flags the moved
+  scene's own neighbours that are not confirmed (for "before", ch1-s005, which the leftover separated from ch1-s004,
+  and ch1-s003). A confirmed one is not flagged; that rule already skips confirmed scenes.
+- **Staleness:** the row's `based_on` is the neighbour's current hash, so a later segmenter re-run that changes the
+  neighbour makes the join stale like any border correction (ADR 0050): the machine value shows again and the
+  leftover comes back.
+
+**Undo (proposed, needs the maintainer's OK).** The toast's Undo reverts the one row through the existing
+`/api/correction/<id>/revert`; `Store.effective` falls back to the neighbour's previous live correction or its
+machine value, so the border returns where it was and the same leftover, at the same address, is back on the next
+page build. History lists the row under the neighbour (`/history/ch1-s004`), where Revert does the same. If the
+neighbour's border was moved again in between, reverting the join changes nothing shown (the newer row wins); the
+toast's Undo only lasts until the next action, so from the toast it is always the newest.
+
+**Edge cases (proposed, needs the maintainer's OK).**
+- **No scene before** (the leftover starts at the chapter's extent start, for example a first scene whose start was
+  moved later): no "Add to the scene before" button and no "Before" line; the server refuses `before` with 400.
+  "Add to the scene after" moves the first scene's start back, which undoes the shortening.
+- **No scene after** (the leftover runs to the extent's end): the mirror image; no "Add to the scene after".
+- **A touching stretch that is skipped, not a scene:** a side counts as having a scene only when a scene's shown
+  border equals the leftover's edge (within `EPS`). A skipped stretch on that side gives no Add button for it; the
+  reviewer can skip this leftover as well.
+- **The neighbour is a leftover scene** (`ch1-x001`): the same row on `ch1-x001`. Its `based_on` is its own
+  `SceneBorders.sha256`, which `load_scenes` derives from its `leftover` row, not from its current borders, so the
+  join does not make it stale. The inward-only rule is the leftover page's, not the scene's: growing `ch1-x001` into
+  uncovered time cannot overlap anything. Export then writes its longer span.
+- **A stale neighbour** (its correction no longer matches its machine output, so the machine border shows and
+  bounds the leftover): the join writes against the current hash, so that border is no longer stale; the other one
+  still is, and the scene stays in the queue as stale.
+
 ## Skipped stretches
 **Stored (proposed, needs the maintainer's OK)** as one `leftover` row with `"as": "skip"` under its own `x` id, the
 same shape as row 1 above, `reason` defaulting to "nothing to describe here". It is not a scene: it is never in
 `scene_views`, the queue's scene list, export's `scenes`, or a job. It counts as covered.
 
-**Undone (proposed, needs the maintainer's OK)** with the existing Revert: History (`/history/<id>`) accepts a
+**Undone (proposed, needs the maintainer's OK)** with the toast's Undo right after the click (decision 6), or later
+with the existing Revert: History (`/history/<id>`) accepts a
 leftover id as well as a scene id, and the chapter view's skipped block links to it. Reverting the row brings the
 leftover back on the next page build. Reverting a leftover scene's `leftover` row removes the scene the same way; its
 id is not reused, and any pass 1 results already under `<data>/ch1-x001/` stay on disk, out of export, until the
@@ -164,7 +261,7 @@ stretch is clipped for coverage; no conflict is raised, since a skip holds no de
   them as neighbours like any scene. Their borders are corrected, so a machine border that a re-run moves into one
   yields to it ("proposed"), and if the reviewer later moves a neighbour's corrected border into one, the older
   correction is flagged as a conflict (`state.py`, the existing rule). At creation no overlap is possible, because the
-  leftover page only trims inward.
+  leftover page only trims inward and a join moves a border only across uncovered time, to the next scene's edge.
 - **Segmenter re-run: a small segmenter change is required (proposed, needs the maintainer's OK).** Today `_known`
   puts every confirmed scene without an event into `blank`, and `map_blank` gives a blank scene's id to the first
   script event whose first heard line falls inside it; a blank scene with none is reported "not carried over", and
@@ -183,7 +280,8 @@ stretch is clipped for coverage; no conflict is raised, since a skip holds no de
 `scene` field is the neighbour before it (or the chapter's first scene for a leftover before it), so the existing sort
 (`order[i.scene]`) places it in chapter order right after that scene's own items and never fails on an unknown id.
 Every count built from the queue (the queue page's "N waiting", the chapter's "N to review") therefore includes
-leftovers, as decision 5 asks.
+leftovers, as decision 5 asks. On ADR 0092's queue the item is a stage 3 card that holds the decision block and the
+five choices itself (decision 6; the card's layout is in that spec); the leftover page is where trimming happens.
 
 **Chapter view (proposed, needs the maintainer's OK).**
 - Summary line: "14 scenes · 11 confirmed · 0 with a problem · covered 98% · 2 leftovers (41 s)".
@@ -214,8 +312,9 @@ No change to cutting or the runner **(proposed, needs the maintainer's OK)**:
 
 ## Design step (before any code)
 High-fidelity mockups in the design system (ADR 0047 look, ADR 0083 frame), invented data:
-1. the leftover page: untrimmed, trimmed (with the readout of what will come back), at the chapter's edge, and "This
-   stretch changed";
+1. the leftover page: untrimmed, trimmed (with the readout of what will come back), at the chapter's edge (three
+   choices plus the one Add button that applies), with and without spoken lines, the toast with Undo after each
+   choice, and "This stretch changed";
 2. the chapter view: summary with the coverage line, the strip with leftover and skipped blocks, the done state;
 3. the queue with leftover rows among scene rows;
 4. narrow screen (ADR 0084).
@@ -229,11 +328,24 @@ Published as private artifacts and approved by the maintainer before the impleme
   reuses a reverted id and never yields an `s` id; Revert brings the leftover back; export writes the scene in the
   blank shape and the `skipped` list; a leftover scene goes stale only when `source_sha256` changes; a queue with a
   leftover before the first scene sorts without error; coverage rounds down.
+- **Adding to a neighbour (each red without the change):** "before" writes exactly one `border.end` row on the
+  previous scene (kind `set`, the leftover's end, the neighbour's hash and producer, the `leftover joined:` reason)
+  and the leftover is gone; "after" the mirror on `border.start`; neither writes the other border, so a not-reviewed
+  neighbour stays not reviewed and a confirmed one stays confirmed; the scene beyond a not-confirmed neighbour gets
+  "neighbour changed"; reverting the row brings back the same leftover at the same address; `before` at the extent's
+  start and `after` at its end are refused with 400, as is a side where a skipped stretch touches; a join onto
+  `ch1-x001` leaves it not stale; a join onto a stale neighbour clears that border's staleness only; an address
+  that is no longer a leftover is refused with 409 and nothing written; the leftover preview refuses one with 404.
+- **The decision block:** spoken lines counted by overlap (a line ending exactly at the leftover's start does not
+  count), "Spoken lines not known" without `lines.json`, the neighbour line without a quote when `--table` is
+  absent; the page has no `.btn.p` among the choices and no text after the buttons until a click.
 - **Segmenter:** `_known`/`map_blank` never map a `leftover` entry to an event and `calibrate` takes no sample from
   one; `assign_ids` output is unchanged by `x` ids; `cut_chapter` cuts `ch1-x001`.
 - **Browser check:** walk one invented leftover through trim, "Make it a scene", the smaller leftover, "Nothing to
-  describe here" and Revert; the chapter view reaches "covered 100%" and "all confirmed".
-- Mutation checks (`scripts/mutate.py`) on the 2 s comparison, the extent and the inward-only check. `check.sh` in full.
+  describe here" and Revert; another through "Add to the scene before", its toast's Undo, then "Add to the scene
+  after"; the chapter view reaches "covered 100%" and "all confirmed".
+- Mutation checks (`scripts/mutate.py`) on the 2 s comparison, the extent, the inward-only check, the join's target
+  (`border.end` for before, `border.start` for after) and the "a scene touches this side" test. `check.sh` in full.
 
 ## Order
 1. Mockups, approved.
@@ -245,11 +357,18 @@ Published as private artifacts and approved by the maintainer before the impleme
 - **Edge footage the segmenter never placed is invisible** (the extent rule). Accepted for now; the span alternative is
   recorded in ADR 0090.
 - **Imprecise joins make many small leftovers.** Napkin math (illustrative numbers): a chapter of 40 scenes has 41
-  joins counting both edges; if one in eight drifts by 2 s or more, that is about 5 extra queue items, each one click ("Make it a scene" or "Nothing to
-  describe here"). If that proves noisy, raise the threshold; it is one constant.
+  joins counting both edges; if one in eight drifts by 2 s or more, that is about 5 extra queue items, each one click (most likely "Add to the scene
+  before" or "after", since a drifted join belongs to a neighbour). If that proves noisy, raise the threshold; it is one constant.
 - **Orphaned results** after a leftover scene is reverted (its `x` id is never reused, so they are never mistaken for a
   new scene's). Listed for the cleanup follow-up, not handled here.
 - **A segmenter run from before this change** could map a leftover scene to an event. Ship the segmenter change in the
   same PR, and do not run an older segmenter on a chapter with leftover scenes.
 - **Three rows per confirm are not one transaction.** A crash in between leaves an unreviewed scene in the queue; no
   data is lost.
+- **A wrong join grows a confirmed scene quietly.** It stays confirmed, and a scene that already ran pass 1 keeps
+  results cut from its shorter span: the runner's state is per scene (`runner.snapshot`), not per span, so nothing
+  queues a re-run. Moving a border on the border page has the same gap today. Napkin math (illustrative): a 41 s
+  join onto a 30 s scene more than doubles it, so the toast says the seconds added, and Undo is one click. A
+  follow-up can key run state to the scene's borders.
+- **A join is easy to mistake for its mirror** ("before" and "after" side by side). Both are undone from the toast,
+  and the toast names the scene that grew.
