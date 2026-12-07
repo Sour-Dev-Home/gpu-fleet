@@ -456,7 +456,8 @@ def _v2_draft(s: dict, rows: list[dict], cfg: dict) -> dict:
 def _bible_draft() -> dict:
     """An invented speaker-first bible (ADR 0072) for d1, so the bible page's add/remove can be driven in a browser:
     Ilse is picked in d1-s001 shot 1 with shot 2 offered; Bram is picked nowhere, with d1-s002 shot 1 offered; Cass
-    waits for a click; char-04 has no speaker and no candidates, placed in d1-s003 shots 1 and 2."""
+    waits for a click; char-04 has no speaker and no candidates, placed in d1-s003 shots 1 and 2; char-05 likewise,
+    placed in all nine shots of d1-s001..d1-s003."""
 
     def ent(n, speaker, label, full, picked, cands):  # fmt: skip
         apps = [{"scene": s, "shots": [k]} for s, k in picked]
@@ -480,6 +481,9 @@ def _bible_draft() -> dict:
                 # that name too (ADR 0085, re-review N1) and a card label holding it would be refused
                 {**ent(4, None, "the boatman", "A boatman leaning on a long pole.", [("d1-s003", 1)], []),
                  "appearances": [{"scene": "d1-s003", "shots": [1, 2]}]},
+                # ADR 0092: in every shot of d1-s001..d1-s003, so its card has 9 frames, 8 shown and "Show 1 more"
+                {**ent(5, None, "the lamplighter", "A lamplighter with a hooked brass rod.", [("d1-s001", 1)], []),
+                 "appearances": [{"scene": s, "shots": [1, 2, 3]} for s in ("d1-s001", "d1-s002", "d1-s003")]},
             ]}  # fmt: skip
 
 

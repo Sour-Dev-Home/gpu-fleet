@@ -343,4 +343,5 @@ def test_the_bible_breakpoint_has_no_width_where_both_layouts_apply():
     text = css()
     assert "@media (min-width: 44rem)" in text
     assert not re.search(r"max-width:\s*44rem", text)
-    assert text.count("@media (width < 44rem)") == 2
+    # only the header's: the tile row has one layout at every width (Task 7)
+    assert text.count("@media (width < 44rem)") == 1

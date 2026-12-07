@@ -206,7 +206,6 @@ def test_drift_lists_the_page_rules_task_3_left_non_canonical():  # addendum C
         ".ncard .field:focus",
     } <= by_id["D18"]
     assert {
-        ".bible .cands .row button:hover:not(:disabled)",
         "ul.todo a:hover",
         ".nrow .open-row:hover:not(:disabled)",
         ".cand .play:hover:not(:disabled)",
@@ -282,8 +281,13 @@ def test_frame_tile_and_keep_circle_css():  # ADR 0092, Task 3 (P1, P3, P10; rul
 
     tile = decls("figure.tile")
     assert (
-        tile["display"] == "grid" and tile["grid-template-rows"] == "auto calc(2 * 1.4em) 42px 40px"
+        tile["display"] == "grid" and tile["grid-template-rows"] == "auto calc(2 * 1.4em) auto 40px"
     )
+    # Task 7: the suggestion sits above Keep | Drop at every width, and the segment never shrinks below its content
+    # (.seg clips, so a squeezed one cut "Drop" on a ~200px tile)
+    assert decls(".trow")["grid-template-columns"] == "minmax(0, 1fr)"
+    assert decls(".trow .seg")["min-width"] == "max-content"
+    assert decls(".tsug.quiet")["visibility"] == "hidden"
     assert "cursor" not in tile
     cap = decls("figure.tile figcaption")
     assert cap["-webkit-line-clamp"] == "2" and cap["overflow"] == "hidden"

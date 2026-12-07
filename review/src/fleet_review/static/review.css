@@ -1197,6 +1197,7 @@ select {
 }
 .rest-row {
   margin: var(--space-3) 0 0;
+  min-height: 40px; /* the row stays when its button hides (the last answer), so the fields below do not move up */
 }
 .bible .fields {
   display: grid;
@@ -1309,7 +1310,7 @@ select {
    42px: the segment's 40px buttons inside its 1px edge. ---- */
 figure.tile {
   display: grid;
-  grid-template-rows: auto calc(2 * 1.4em) 42px 40px;
+  grid-template-rows: auto calc(2 * 1.4em) auto 40px;
   gap: var(--space-1);
   margin: 0;
   min-width: 0;
@@ -1376,37 +1377,29 @@ figure.tile figcaption a {
 figure.tile figcaption .line {
   color: var(--fleet-dim);
 }
+/* the suggestion has a line of its own above Keep | Drop at every width: beside them it needs about 66px that a
+   ~200px tile (four columns at 1440) does not have once Keep | Drop are whole */
 .trow {
   display: grid;
-  grid-template-columns: 1fr auto;
-  align-items: center;
-  gap: var(--space-2);
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-1);
   margin-top: auto;
+}
+.trow > :not(.tsug) {
+  justify-self: start;
 }
 .tsug {
   color: var(--fleet-dim); /* about 6.9:1 on --fleet-stage */
   font-size: var(--step--2);
-  line-height: 1.25; /* two lines fit the 42px row on a ~200px tile (four columns at 1440) */
+  line-height: 1.25;
+  min-height: 1.25em;
+}
+.tsug.quiet {
+  visibility: hidden; /* answered: the text keeps its room, so Keep | Drop do not move on a click */
 }
 .trow .seg {
-  flex-wrap: nowrap; /* Keep | Drop stay one 42px row; the suggestion wraps instead */
-}
-/* two ~160px columns: the suggestion takes a line of its own above Keep | Drop, kept (empty) after an answer so
-   the row never changes height */
-@media (width < 44rem) {
-  .tgrid figure.tile {
-    grid-template-rows: auto calc(2 * 1.4em) auto 40px;
-  }
-  .tgrid .trow {
-    grid-template-columns: minmax(0, 1fr);
-    gap: var(--space-1);
-  }
-  .tgrid .trow .tsug {
-    min-height: 1.25em;
-  }
-  .tgrid .trow > :not(.tsug) {
-    justify-self: start;
-  }
+  flex-wrap: nowrap; /* Keep | Drop stay one 40px row */
+  min-width: max-content; /* .seg clips (overflow: hidden), so a grid could shrink it and cut "Drop" */
 }
 .tsplit-toggle {
   justify-self: start;

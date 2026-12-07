@@ -46,7 +46,8 @@ The maintainer chose concept C for both pages on 2026-12-07, from three concepts
 4. **Proposed: tile answers are stored** as a new correction target `bible.marks` (the whole map per row, against the
    draft's hash). No schema change.
 5. **Proposed: ADR 0091 gains three components**: a progress bar, a chapter-position bar and the Keep circle (which
-   replaces the frame tile's 2px kept edge).
+   replaces the frame tile's 2px kept edge). It also gains one stage token, `--fleet-stale` (#b8a0e0, about 7.6:1 on
+   the stage), for the "Splits off" pill on a tile: the light theme's `--stale` is 3.2:1 there.
 
 ## Consequences
 

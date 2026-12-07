@@ -243,7 +243,10 @@
       b.toggleAttribute("data-saved", on && a.saved);
     }
     const sug = fig.querySelector(".tsug");
-    if (sug) sug.textContent = s.suggested;
+    if (sug) { // answered: the text stays, unseen, so Keep | Drop keep their place
+      sug.textContent = s.hint;
+      sug.classList.toggle("quiet", !s.suggested);
+    }
     fig.toggleAttribute("data-split", s.split);
     const t = fig.querySelector(".tsplit-toggle");
     t.setAttribute("aria-pressed", String(s.split));
@@ -469,6 +472,15 @@
         setTimeout(() => location.reload(), 1500);
       }
     });
+    // The Undo reverts exactly these rows, so it only stands while they are the newest action: the reviewer's next
+    // click anywhere but the toast takes it away (a later answer's row would otherwise be undone underneath it).
+    const note = document.getElementById("toast"), undoBtn = note && note.querySelector(".undo");
+    if (!undoBtn) return;
+    document.addEventListener("click", function withdraw(ev) {
+      if (undoBtn.isConnected && note.contains(ev.target)) return;
+      document.removeEventListener("click", withdraw, true);
+      if (undoBtn.isConnected) toastDismiss();
+    }, true);
   }
 
   // ---- each card: fields, actions, tiles ----

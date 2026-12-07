@@ -1412,3 +1412,49 @@ first screen and whole page) to its run. The demo has one leftover
   first once Disagree and Borders are empty (the check confirms them through the API). The demo's Check items cannot
   all be cleared through the API (pass 2's flags are in its file), so for the all-clear page the check removes two
   inputs from its own demo folder, which every demo start rebuilds.
+
+## 2026-12-07: the story bible, one character at a time (ADR 0092)
+
+**Built:** the bible page shows one character: "Ilse · 1 of 5" with ← Previous, Next → and a searchable "All
+characters" list (To mark first, Done folded); fixed-size frame tiles with Keep | Drop, a grease-pencil circle that
+draws itself on Keep, and "Splits off"; at most 8 tiles, then "Show N more"; "Keep the rest as suggested (N)" with
+Undo; a progress line; Confirm on the last character, disabled with its reason until every character is done. Each
+answer is a mark (`bible.marks`, the whole map per row against the draft's hash): no schema change, and a new draft
+resets them. The demo gained a lamplighter in all nine shots of d1-s001..d1-s003, so "Show 1 more" exists. The
+browser check was rewritten for the new page, and five design-drift cases the old page needed (D3, D4, D12, D22, A16)
+are gone.
+
+**Learned:**
+- *Every reply that carries the whole state must apply in the order it was asked for.* A mark's reply is the
+  entity's whole marks map. Keep and Drop clicked quickly on one tile sent two posts; if the Keep reply arrived
+  last, the tile showed an answer the server no longer held. One queue per entity (a promise chain) fixes it.
+  This is the same rule as optimistic concurrency in PostgreSQL: a whole-row write needs ordering or a version check.
+- *An Undo is only safe while its action is still the newest one.* "Keep the rest" writes one marks row; any later
+  answer writes another row holding the whole map. Undoing the older row after that would not bring back what the
+  reviewer saw. So the toast's Undo goes away at the next click anywhere else.
+- *Hidden is not the same as gone.* Clearing the "Suggested: …" text after an answer let Keep | Drop slide 12px to
+  the side, and hiding "Keep the rest" after the last answer pulled the fields up 53px. The text now stays in the
+  layout, unseen (`visibility: hidden`), and the button's row keeps its 40px.
+- *`overflow: hidden` changes how small a grid lets a box get.* A box that clips its overflow has a minimum size of
+  0 in a grid, so a 200px tile squeezed Keep | Drop from 130px to 118px and cut "Drop" in half. `min-width:
+  max-content` stops it. The suggestion now has its own line above the buttons, because beside them it needs about
+  66px that a four-column tile does not have.
+
+**Numbers:** on the demo's 16 frames (5 characters), answering one frame at a time takes 16 presses. With "Keep the
+rest" it takes 5 presses, plus one place click and one Save for Cass. `bible-check.mjs`: 55 checks (the old page's
+walk had 39), about 18 s per run: layout and contrast at 1440 and 900 in both themes, then the walk at 1440 light.
+`design-check.mjs` passes with 4 open drift cases on all pages (A15, D1, D5, D19); the bible page has no findings.
+js-check: 148 tests. Cost $0.
+
+**Failures along the way:**
+- The out-of-order mark replies above. A code review caught them before any check did. They are now covered by
+  js-check (the queue) and bible-check (Keep then Drop in one tick, compared with a fresh GET of the page).
+- A place click on Cass saved the click, but the marker never moved until a reload. The refresh repainted the tiles,
+  but the marker is only drawn when a tile is built. Now a refresh that changes the place, the frames or placing
+  rebuilds the tiles.
+- The stale `.cand` leak: the names page's unscoped `.cand` rules (a pointer cursor, a grid) also styled the bible's
+  old candidate tiles. Scoping them to `.ncard`/`.nrow` exposed one more leak: `.sg-cell figcaption` reached into
+  the inventory's tile sample and dropped its caption to 2.47:1.
+- The rewritten check found three layout faults in code that had passed its unit tests: the sliding Keep | Drop,
+  the fields jumping up, and the clipped "Drop". A screenshot found the fourth: the first fix for the clipped
+  "Drop" broke "Suggested:" in the middle of the word.

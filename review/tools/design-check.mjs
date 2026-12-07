@@ -35,7 +35,7 @@ const ROUTES = [
   ["/scene/d1-s002", `${V}.readyState >= 2 && ${images}`],
   ["/scene/d1-s007", `${V}.readyState >= 2`],
   ["/chapter/d1", "document.querySelectorAll('#alignment circle.dot').length > 0", "line panel"],
-  ["/chapter/d1/bible", `document.querySelectorAll('.cands figure.cand').length >= 3 && ${images}`, "lightbox"],
+  ["/chapter/d1/bible", `document.querySelectorAll('figure.tile').length >= 1 && ${images}`, "lightbox"],
   ["/scene/d1-s003/pass2", `!!document.getElementById('save-texts') && ${images}`],
   ["/scene/d1-s003/listen", `document.getElementById('listen').dataset.ready === '1' && ${V}.readyState >= 2`],
   ["/history/d1-s003", "true"],
@@ -191,7 +191,7 @@ try {
       await b.until("document.getElementById('p-heard') && document.getElementById('p-heard').textContent !== 'loading…'", 60000);
     },
     lightbox: async () => {
-      await click(b, ".cands button.thumb:not(.view-large)");
+      await click(b, "figure.tile button.thumb");
       await b.until("document.getElementById('lightbox').open", 5000);
     },
     "open row": async () => {

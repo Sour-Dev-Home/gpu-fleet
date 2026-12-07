@@ -27,9 +27,11 @@
     const open = entities.find(e => !e.done);
     return open ? open.id : entities.length ? entities[0].id : null;
   };
-  // A tile shows the suggestion only until it is answered; nothing is ever pre-pressed.
+  // A tile shows the suggestion only until it is answered; nothing is ever pre-pressed. `hint` is the suggestion's
+  // text either way: an answered tile keeps it in the layout, unseen, so Keep | Drop never shift on a click.
   const tileState = (choice, mark, ticked) => ({
     m: mark || "", pressed: mark || null,
+    hint: choice.picked ? "Suggested: keep" : "Suggested: drop",
     suggested: mark ? "" : choice.picked ? "Suggested: keep" : "Suggested: drop",
     split: !!ticked, canSplit: !!choice.picked,
   });

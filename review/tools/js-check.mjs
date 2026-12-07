@@ -657,9 +657,10 @@ test("bible: a character is done only when every frame is answered, hidden ones 
 });
 test("bible: tile state shows the suggestion only before an answer, nothing pressed", () => {
   assert.deepEqual(plain(BP.tileState({ picked: true }, undefined, false)),
-    { m: "", pressed: null, suggested: "Suggested: keep", split: false, canSplit: true });
+    { m: "", pressed: null, hint: "Suggested: keep", suggested: "Suggested: keep", split: false, canSplit: true });
+  // answered: nothing suggested, but the hint's text stays (unseen) so the row keeps its layout
   assert.deepEqual(plain(BP.tileState({ picked: false }, "keep", false)),
-    { m: "keep", pressed: "keep", suggested: "", split: false, canSplit: false });
+    { m: "keep", pressed: "keep", hint: "Suggested: drop", suggested: "", split: false, canSplit: false });
   assert.equal(BP.tileState({ picked: true }, "drop", true).split, true);
 });
 test("bible: keep the rest answers every unanswered frame with its suggestion", () => {
