@@ -353,26 +353,6 @@
     return warn(out, voiceSpans(room));
   }
 
-  // "Spoken, in order" (ADR 0083): one row per text the mod says, from spans (simulate's or the measured ones, run
-  // through warn), with a pill: ok, "talks over line N" or "cut off" (bad), and "F only" for a detail box that only
-  // cues and waits for F. The cue sounds have no text and no row.
-  function spokenRows(room, entries, sw, spans) {
-    const voices = voiceSpans(room), rows = [];
-    for (const s of spans) {
-      if (s.source === "cue") continue;
-      const v = s.overVoice ? voices.find(x => s.from < x.to && s.to > x.from) : null;
-      const pill = s.cut ? { kind: "bad", text: "cut off" }
-        : v ? { kind: "bad", text: `talks over line ${v.key.split(":").pop()}` } : { kind: "ok", text: "ok" };
-      rows.push({ at: s.from, type: s.source, text: s.text, pill });
-    }
-    const byKey = new Map(room.lines.map(l => [keyOf(l), l]));
-    for (const e of entries.typed || []) {
-      if (e.type !== "box" || audible(e, sw) !== "cue" || !byKey.has(e.key)) continue;
-      rows.push({ at: clipOf(room, byKey.get(e.key).t), type: "box", text: spoken(e, sw), pill: { kind: "plain", text: "F only" } });
-    }
-    return rows.sort((a, b) => a.at - b.at);
-  }
-
   function rateOf(samples) {
     const c = samples.reduce((a, s) => a + s.chars, 0), t = samples.reduce((a, s) => a + s.seconds, 0);
     return t > 0 ? c / t : null;
@@ -389,7 +369,7 @@
 
   root.ListenPlan = {
     ALL, keyOf, chars, byTime, emptyEntries, entriesOf, entryOf, readingText, unplacedText, clipOf, schedule, openLine,
-    inEffect, gapAt, fTexts, voiceSpans, warn, speechOf, holdOnA, simulate, spokenRows, rateOf, settingsText,
+    inEffect, gapAt, fTexts, voiceSpans, warn, speechOf, holdOnA, simulate, rateOf, settingsText,
     typedOf, scheduleTyped, audible, historyOf, entriesFromTyped, recapAfter, guard, standIn, isV2, sourceOf,
   };
 })(globalThis);
