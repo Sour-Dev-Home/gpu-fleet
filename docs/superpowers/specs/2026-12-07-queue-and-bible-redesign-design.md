@@ -1,5 +1,7 @@
 # Review queue as one card in dependency order; story bible as one character at a time
 
+Approved by the maintainer 2026-12-07.
+
 **Date:** 2026-12-07 · **ADR:** [0092](../../adr/0092-queue-one-card-in-dependency-order-and-bible-one-character.md)
 (Proposed) · **Amends:** ADR 0046 (the queue order in its spec, section 3), 0069 (rank 6 "not run"), 0091 (three
 additions to the canonical set) · **Builds on:** ADR 0083 (page frame), 0084 (work first), 0088 (names card), 0090
@@ -14,18 +16,22 @@ additions to the canonical set) · **Builds on:** ADR 0083 (page frame), 0084 (w
 - Bible: concept C, "one character at a time". Fixed-height frame tiles with a Keep | Drop segmented control and a
   "Splits off" toggle; Keep's feedback is a grease-pencil circle that draws itself (instant under reduced motion); a
   header "Wren · 3 of 31" with ← Previous, Next → and "All characters (31)", which opens a searchable list (To mark on
-  top, Done folded); at most 8 frames, then "Show N more"; a progress bar "12 of 31 characters done"; "Confirm bible"
+  top, Done folded); at most 8 frames, then "Show N more" (hidden frames are not silently kept: see "Show more"); a progress bar "12 of 31 characters done"; "Confirm bible"
   on the last character, disabled before that with a reason ("19 characters still to mark"). It must fix every problem
   in the bible audit (P1-P11).
 
-**Not yet approved as a whole.** Everything the maintainer has not decided is marked **(proposed, needs the
-maintainer's OK)**. Nothing is built until this spec and the high-fidelity mockups are approved.
+**Approved as a whole, 2026-12-07,** with one change: frames behind "Show N more" no longer keep the model's pick
+silently (see "Show more"). Items once marked proposed now read **(approved 2026-12-07)**. ADR 0092 stays Proposed.
+Nothing is built until the high-fidelity mockups are approved.
 
 **Mockups:** the concept boards (kept outside the repo): `queue-c.html` and `bible-c.html`, being revised to the
 decisions above. `queue-a`, `queue-b`, `bible-a` and `bible-b` are the rejected directions. Inputs, also local only:
 the design-system census and the story-bible page audit (problems P1-P11), both on demo data.
 
 ## Why
+
+**Rule (maintainer, 2026-12-07): show only what is needed to act; hide information that is not needed.** It applies
+to both pages; "Hidden or dropped" below lists what it changed.
 
 **The queue.** Today `/` is a list of every open item, sorted by six urgency ranks (`state.build_queue`: 1 conflict,
 2 neighbour changed, 3 stale, 4 low confidence, 5 not reviewed, 6 job not run), each row a scene id, a panel word and
@@ -77,13 +83,13 @@ order is today's `order[i.scene]` (the scene list's order: chapters in story ord
 | 2 | Borders | never checked ("not reviewed"), neighbour changed, low confidence, stale (borders) |
 | 3 | Leftovers | time in no scene (ADR 0090's `panel="leftover"` items) |
 | 4 | Describe | a job not run on a confirmed scene (ADR 0069's `run-<type>` items) |
-| 5 | Check | **(proposed, needs the maintainer's OK)** the review of what ran or was drafted: the scene card (`card`), names (`names`), the story bible (`bible`), pass 2 (`pass2`). Panel order inside it: card, names, bible, pass2 (names feed the bible, the bible feeds pass 2). |
+| 5 | Check | **(approved 2026-12-07)** the review of what ran or was drafted: the scene card (`card`), names (`names`), the story bible (`bible`), pass 2 (`pass2`). Panel order inside it: card, names, bible, pass2 (names feed the bible, the bible feeds pass 2). |
 
 Within stage 2 the four reasons are equal: only chapter order decides. This is what makes a border fix's
 "neighbour changed" item the very next card: d1-s005 follows d1-s004 in chapter order.
 
 **Items that are a file problem, not a decision** ("bible skipped: … does not parse", pass 2 "unreadable", "names
-skipped: …"): **(proposed, needs the maintainer's OK)** they leave the card deck and show as one `bad` note above the
+skipped: …"): **(approved 2026-12-07)** they leave the card deck and show as one `bad` note above the
 strip ("Can't read: d1/bible.draft.json does not parse"), with a link to the page that explains it. A card's Skip and
 Undo mean nothing for them, and nothing on a card can fix them. The names item "names.json out of date: Rewrite" is a
 decision (the Rewrite button) and stays a Check card.
@@ -95,14 +101,14 @@ leftover. The progress bar and strip describe the current card's chapter (see be
 One work card (ADR 0091: the card that holds the next action, `--accent` top rule) in the work area, under the strip:
 
 1. **Kicker** (`.sect` caps label): the stage name, "Borders".
-2. **Title** (`h2`): the scene id, then the event in muted text: "d1-s005 · EVT_0412". For a leftover: "41 s after
+2. **Title** (`h2`): the scene id, "d1-s005" (the event id is dropped; see "Hidden or dropped"). For a leftover: "41 s after
    d1-s004"; for a chapter item: "Chapter d1 story bible".
 3. **Pill**: only on stage 1, `bad` "needs you" (rule 7: a pill only when it changes what the user does next).
 4. **Reason**: one plain sentence (`p`, `--step-0`). The mapping, in `state.py` next to the item:
 
    | Today | The sentence |
    |---|---|
-   | `conflict: d1-s003 now ends at 412.500 s, after this start 410.000 s` | Two saves disagree: d1-s003 now ends at 412.5 s, after this scene starts at 410.0 s. |
+   | `conflict: d1-s003 now ends at 412.500 s, after this start 410.000 s` | Two saves disagree: d1-s003 now ends at 6:52, after this scene starts at 6:50. |
    | `neighbour changed: d1-s004 border.end moved +2.2 s` | You moved d1-s004's end by +2.2 s, so this start may need to follow. |
    | `not reviewed` | Nobody has checked these borders yet. |
    | `low confidence: <reasons>` | The machine is unsure here: <reasons>. |
@@ -123,23 +129,23 @@ One work card (ADR 0091: the card that holds the next action, `--accent` top rul
    |---|---|---|
    | Disagree, Borders | Review d1-s005 → | `/scene/d1-s005#borders` |
    | Leftovers | Review the leftover → | ADR 0090's `/leftover/<chapter>/<start>-<end>` |
-   | Describe | Run pass 1 **(proposed, needs the maintainer's OK: runs from the card)** | `POST /api/run/<scene>`, stays on the queue |
+   | Describe | Run pass 1 **(approved 2026-12-07: runs from the card)** | `POST /api/run/<scene>`, stays on the queue |
    | Check | Open the scene card → / Open names → / Open the story bible → / Open pass 2 → | the item's `url` or `#card` |
 
 7. **"Why this order?"**: a closed `details` under the actions (decided): the three reasons from the decision, in
    three short lines.
 
-Behind the card, nothing: no "stack" edges **(proposed, needs the maintainer's OK: the concept board draws two card
+Behind the card, nothing: no "stack" edges **(approved 2026-12-07: the concept board draws two card
 edges behind it; they are a new component and the progress bar already says more follow)**.
 
 ### The stage strip
 Above the card, one line of meta text (muted, `·` separators, ADR 0091's glyph list): `Disagree ✓ · Borders 9 of 14 ·
-Leftovers 2 · Describe 1 · Check 3`.
+Leftovers · Describe · Check`.
 - A stage with nothing open shows `✓` after its name (screen readers get "done").
-- The current card's stage is `--ink` 600 and shows **done of total** for that chapter; the others show their open
-  count **(proposed, needs the maintainer's OK: what "3 of 5" counts)**. "Done" uses the same predicates as the
+- The current card's stage is `--ink` 600 and shows **done of total** for that chapter; the others show only their
+  name (open counts dropped, nobody acts on them; the page still keeps them for the stage-change line) **(approved 2026-12-07: what "3 of 5" counts)**. "Done" uses the same predicates as the
   progress bar.
-- Stage names are plain text, not links **(proposed, needs the maintainer's OK)**: a link would let the maintainer
+- Stage names are plain text, not links **(approved 2026-12-07)**: a link would let the maintainer
   jump the order the stages exist to enforce; the list view is there for that.
 - Disagree, Borders and Describe are always shown (Describe only when a runner is configured). Leftovers and Check
   are shown only when the chapter has an open or done unit of theirs, so before ADR 0090 lands Leftovers is absent.
@@ -147,7 +153,7 @@ Leftovers 2 · Describe 1 · Check 3`.
 ### Progress
 Under the page header, one line: "12 of 21 done in d1" and a bar (6px, track `--rule-soft`, fill `--done`,
 `role="progressbar"` with `aria-valuenow`/`aria-valuemax`). The counts are derived per chapter, never stored
-**(proposed, needs the maintainer's OK)**:
+**(approved 2026-12-07)**:
 - **open** = the chapter's queue items (deck cards; file problems excluded);
 - **done** = one per finished unit: each scene whose borders are `confirmed()`, each leftover made a scene or skipped
   (ADR 0090's rows), each job type in state `done` or running on a runnable scene, each reviewed scene card and pass 2
@@ -156,8 +162,7 @@ Under the page header, one line: "12 of 21 done in d1" and a bar (6px, track `--
   scene goes stale), which is the truth.
 
 ### Skip for now
-"Skip for now" sends the card to the end of its own stage. **Where skips are kept (proposed, needs the maintainer's
-OK): in the server's memory**, a set in `create_app` like the runner's runs (ADR 0069), keyed by the item's identity
+"Skip for now" sends the card to the end of its own stage. **Where skips are kept (approved 2026-12-07): in the server's memory**, a set in `create_app` like the runner's runs (ADR 0069), keyed by the item's identity
 `(panel, scene, url)`. Order among skipped cards: oldest skip first, so repeated skips cycle through the stage like a
 deck.
 - `POST /api/queue/skip {"key": …, "on": true|false}`; `on: false` is the toast's Undo.
@@ -167,11 +172,11 @@ deck.
   computes, would not honour it) and a `corrections.db` row (a log of decisions would carry non-decisions, and export
   and History would have to skip them). Memory is the only one where every page and `/next` agree, at the cost of a
   restart.
-- Key `s` on the queue page **(proposed, needs the maintainer's OK: `s` sets the start on the scene page, so the same
+- Key `s` on the queue page **(approved 2026-12-07: `s` sets the start on the scene page, so the same
   key means two things on two pages; the alternative is `k`)**.
 
 ### After an action: Undo toast
-Work happens on the scene, leftover, bible, names and pass 2 pages. **(proposed, needs the maintainer's OK)** A save
+Work happens on the scene, leftover, bible, names and pass 2 pages. **(approved 2026-12-07)** A save
 on the scene page and an action on the leftover page return to `/` instead of jumping to the next item's page
 (today's `r.next`), so the next card's reason and the stage strip are seen before each item. One extra click per item,
 about a second.
@@ -185,7 +190,7 @@ about a second.
 
 ### Stage-change line
 When a stage of the current chapter empties, one line in the toast's place, `role="status"`: "Borders done · 2
-leftovers appeared". **(proposed, needs the maintainer's OK)** The page keeps the last strip counts per chapter in
+leftovers appeared". **(approved 2026-12-07)** The page keeps the last strip counts per chapter in
 `sessionStorage`; on load it compares: a stage that went from open to 0 is "<Stage> done", and a later stage that grew
 says how many appeared. When both an Undo toast and this line apply, the line is the toast's second sentence, so one
 toast carries both.
@@ -193,7 +198,7 @@ toast carries both.
 ### All clear
 No deck items: the header status is `ok` "All caught up"; the work area holds ADR 0091's empty state: "Nothing is
 waiting ✓" as its first line, then "Every scene's borders are confirmed, no time sits outside a scene, and every job
-has run." and "Open chapter d1 →" (the last chapter worked on). No animation **(proposed, needs the maintainer's OK:
+has run." and "Open chapter d1 →" (the last chapter worked on). No animation **(approved 2026-12-07:
 the concept board draws the check once; a static ✓ needs no new motion component)**. File problems still show their
 note above it.
 
@@ -202,10 +207,10 @@ note above it.
   item's work page, honouring skips (the chapter page's "Review next →" and old bookmarks keep working).
 - `/api/queue` gains `stage` and `skipped` on each item; `rank` goes.
 - Keys: Enter on the focused primary (focus starts there); `s` skip (see above); `u` Undo while a toast shows
-  **(proposed, needs the maintainer's OK)**. Keys are ignored while focus is in a field.
+  **(approved 2026-12-07)**. Keys are ignored while focus is in a field.
 
 ### What the "All scenes" table becomes
-**It leaves the queue page (proposed, needs the maintainer's OK).** Each chapter page already lists its scenes in
+**It leaves the queue page (approved 2026-12-07).** Each chapter page already lists its scenes in
 order with state and a Listen link (`chapter.js`); it gains the one column the queue table had and it lacks, a
 History link. The queue's rail keeps "Chapters" (links to those pages). The rail also gets "All items (N)", the
 list view at `/?view=all`: the same ordered queue as today's list, grouped under the stage names, one canonical list
@@ -224,9 +229,9 @@ queue. The header has no primary; the character card holds it (as the names card
 The character card, a work card, has a header of two fixed rows (audit P4):
 - **Row 1** (`grid-template-columns: 1fr auto`): the title "Wren" (`h2`, the shown name as today's `shown`, or the
   label for an entity with no speaker) with " · 3 of 31" in muted text; on the right ← Previous (`.btn`), Next →
-  (`.btn.p`), All characters (31) (`.btn`, `aria-expanded`).
-- **Row 2** (meta line, muted): the kind ("character" or "place"), the id (`char-007`), "8 shots in 3 scenes", and at
-  most one pill: `todo` "to mark", `ok` "done", or `stale` "placed again" (audit P9: one pill, no `.badge`).
+  (`.btn.p`), All characters (`.btn`, `aria-expanded`; no count, the title already says "of 31").
+- **Row 2** (meta line, muted): "8 shots in 3 scenes" (the kind is shown only for a "place", the id `char-007` is
+  dropped from the line and stays in the URL), and at most one pill: `todo` "to mark", `ok` "done", or `stale` "placed again" (audit P9: one pill, no `.badge`).
 
 "3 of 31" is the position in the draft's entity order, which never changes while the page is open. Previous and Next
 walk that order and wrap at neither end: on character 1 Previous is disabled with the reason "This is the first
@@ -234,18 +239,18 @@ character"; on the last, Next → is replaced (below).
 
 **Which character opens first:** the first one still to mark in entity order. The URL keeps it:
 `/chapter/d1/bible#c=char-007`, updated with `history.replaceState`, so a reload or a link returns to it
-**(proposed, needs the maintainer's OK)**. Navigation is client-side; the server still embeds every entity's data in
+**(approved 2026-12-07)**. Navigation is client-side; the server still embeds every entity's data in
 `data-entities`, and only the shown character's images are in the DOM.
 
-Keys **(proposed, needs the maintainer's OK)**: ← and → (or `[` and `]` when an image has focus) move between
+Keys **(approved 2026-12-07)**: ← and → (or `[` and `]` when an image has focus) move between
 characters while focus is not in a field; `/` opens All characters with the search focused. Ctrl+S saves the
 character, as today.
 
 ### The character list
-"All characters (31)" opens a reference panel (ADR 0091) **in place under the header**, not a dialog **(proposed,
-needs the maintainer's OK: a native dialog would be a new component kind)**:
-- A search field (the canonical field box, visible label "Find a character"), matching the shown name, the label and
-  the id, case-insensitive.
+"All characters (31)" opens a reference panel (ADR 0091) **in place under the header**, not a dialog **(approved 2026-12-07:
+a native dialog would be a new component kind)**:
+- A search field (the canonical field box, visible label "Find a character"), matching the shown name and the label,
+  case-insensitive (the id is not shown, so it is not searched).
 - **To mark (19)**: list rows in entity order, each the name, the reason in muted text ("6 frames to mark", "needs
   placing", "not saved"), the open character marked with the current-row bar. A click opens it and closes the panel.
 - **Done (12)**: a closed `details` with the same rows.
@@ -257,7 +262,7 @@ Every tile has the same fixed shape (audit P1, P10), on the stage panel:
 2. **The caption**, clamped to two lines with a reserved two-line height: the scene and shot link, then the line.
 3. **The action row**, pinned to the bottom (`margin-top: auto`), `grid-template-columns: 1fr auto`:
    - left: before an answer, muted "Suggested: keep" or "Suggested: drop" (the model's current pick, so nothing is
-     pre-selected, rule 4) **(proposed, needs the maintainer's OK)**; after an answer, empty (the pressed segment says
+     pre-selected, rule 4) **(approved 2026-12-07)**; after an answer, empty (the pressed segment says
      it once, rule 7);
    - right: the segmented choice **Keep | Drop** (`.seg`, stage variant: pressed `--fleet-head` fill and
      `--fleet-stage` text, edge `--fleet-dim`, 40px, `aria-pressed`, `data-decision`). Same size and place in every
@@ -289,8 +294,7 @@ draft and its edit rows, which ends `keepRemoved`'s page-only map.
 Keep's feedback (decided): an SVG ellipse drawn over the frame like a grease pencil.
 - One hand-drawn-looking path (a slightly open, slightly tilted loop, about 92% of the frame's width, overshooting its
   start), stroke `--fleet-head` 3px with a 1px `--fleet-stage` halo underneath, so it keeps 3:1 against any image.
-  It is the kept cue: it replaces the design system's 2px `--fleet-head` edge **(proposed, needs the maintainer's
-  OK)**.
+  It is the kept cue: it replaces the design system's 2px `--fleet-head` edge **(approved 2026-12-07)**.
 - On the Keep click it draws itself once by `stroke-dashoffset`, over `--dur` (about 300ms), ease-out. Under
   `prefers-reduced-motion: reduce`, `--dur` is 0, so it appears drawn. On page load and on navigation, kept tiles show
   it drawn, without motion. Undo or Drop removes it without motion.
@@ -299,8 +303,13 @@ Keep's feedback (decided): an SVG ellipse drawn over the frame like a grease pen
 ### Show more
 At most 8 tiles; the 8 are picked as `speaker_cards` picks frames today: the first frame of each scene, then the rest,
 in story order. Beyond 8, a stage button "Show 4 more" under the grid reveals the rest in place; it does not
-collapse again. **A character is done when every shown tile has an answer (proposed, needs the maintainer's OK):**
-tiles behind "Show N more" keep the model's pick until shown, so a speaker with 40 frames needs 8 answers, not 40.
+collapse again. **A character is done only when every frame has an answer, shown or not (changed by the maintainer,
+2026-12-07).** Hidden frames never keep the model's pick on their own. While frames are unanswered, the action row
+shows one secondary button (`.btn`), **"Keep the rest as suggested (N)"**, N being the unanswered frames, shown or
+hidden. The user presses it themselves: it records each remaining frame's suggestion as its answer (the same writes as
+pressing Keep or Drop on each) and shows an Undo toast ("Kept the rest as suggested (N).") that reverts them in one
+step. With no unanswered frames the button is absent. A speaker with 40 frames needs 8 answers and one press, or 40
+answers.
 
 ### Fields and actions
 Under the tiles, the fields row (audit P8): Label, Full and **Name in the script** (renamed from "Who is this (name in
@@ -313,22 +322,22 @@ Unsaved text survives navigation: bible.js keeps each character's typed fields i
 today, and the character stays "to mark" ("not saved") until saved.
 
 ### When a character is done
-Done = not needing placing, no unsaved fields, and every shown tile answered. A character with no frames at all has
+Done = not needing placing, no unsaved fields, and every frame answered (hidden ones too). A character with no frames at all has
 nothing to mark: it counts as done once its fields are saved on this draft, and the rail keeps today's "has no shots:
-pass 2 will never see it" warning **(proposed, needs the maintainer's OK)**.
+pass 2 will never see it" warning **(approved 2026-12-07)**.
 
 ### Confirm
 On the last character in entity order, **Confirm bible** (`.btn.p`) takes Next →'s place (decided). Before every
 character is done it is disabled, with the reason beside it (`aria-describedby`, rule 3): "19 characters still to
-mark", followed by a link "Go to the next one →". Today's server blockers keep their reasons and come first (no script
+mark" (a character with unanswered hidden frames counts), followed by a link "Go to the next one →". Today's server blockers keep their reasons and come first (no script
 table; a card to place). The skipped-scenes acknowledgement and `BIBLE_LOCK` move into "How this page works".
-The server refuses a confirm while characters are still to mark, with the same sentence **(proposed, needs the
-maintainer's OK)**, so a second tab cannot get around it.
+The server refuses a confirm while characters are still to mark, with the same sentence, **and while any frame of any character is unanswered** **(approved 2026-12-07)**, so a second tab cannot
+get around it.
 
 ### What else moves
 - **Characters in the script** (the speaker cards): a closed fold "Where <name> speaks (N frames)" under the
   character's fields shows that speaker's card; the full list of every speaker is a closed fold at the page's foot
-  for linking a name on an entity-method draft **(proposed, needs the maintainer's OK)**.
+  for linking a name on an entity-method draft **(approved 2026-12-07)**.
 - The rail's **To do** keeps the server's items (needs placing, placed again, no shots), linking to `#c=<id>`.
 - The intro paragraphs go into "How this page works" (ADR 0091), closed.
 
@@ -347,6 +356,16 @@ maintainer's OK)**, so a second tab cannot get around it.
 | P9 mixed chips | one pill in the meta row; kind, id and count as muted text |
 | P10 uneven tiles, pointer cursor | caption clamp, pinned row, no leaked `cursor: pointer` |
 | P11 faded disabled Confirm | disabled at .45 with its reason beside it (ADR 0091's disabled rule); 900px and dark checked |
+
+### Hidden or dropped
+Applying the rule "show only what is needed to act" to both pages:
+- **Dropped:** the event id (`EVT_0412`) from the queue card's title; the entity id (`char-007`) and the "character"
+  kind word from the bible's meta line (kept in the URL; "place" still shows its kind); the open counts of the
+  strip's other stages; the count on the "All characters" button; id matching in the character search.
+- **Changed to a clock time:** raw seconds in the conflict sentence (412.5 s becomes 6:52). A duration ("41 s after
+  d1-s004", "+2.2 s") stays, since it is the amount to act on.
+- **Already behind a fold:** the three reasons ("Why this order?"), the intro paragraphs and the lock note ("How this
+  page works"), each speaker's card, the model-agreement table (list view), the Done characters.
 
 ## Design system
 
@@ -402,7 +421,7 @@ No schema change. `corrections.db` keeps its one table and three kinds.
 - **ADR 0090 (leftover clips) before the queue's stage 3** has items. The queue redesign can merge first with stage 3
   empty (the strip hides Leftovers until a chapter has one), and ADR 0090's queue items then use `stage = 3`
   instead of its proposed rank 5.
-- **Order** **(proposed, needs the maintainer's OK)**:
+- **Order** **(approved 2026-12-07)**:
   1. Mockups at high fidelity in the real `review.css`, approved (ADR 0091's skill, steps 1-4).
   2. **Queue PR**: `QueueItem.stage`/`kind`, the sort, the sentences, skips, progress, the card, strip, list view,
      Undo toast, stage-change line, all clear; the chapter page's History link; the three inventory additions.
@@ -424,15 +443,17 @@ No schema change. `corrections.db` keeps its one table and three kinds.
 - skip endpoints: skip, unskip, unknown key 400, `/next` honours a skip.
 - `test_bible.py`: a `bible.marks` row is stored against the draft's hash and ignored for another draft; Keep on an
   unpicked candidate writes a `bible` row and a marks row, Keep on a picked one only a marks row; Undo reverts both;
-  done needs every shown tile answered; confirm refused with "N characters still to mark"; a removed placed shot is
-  still listed after a reload.
+  done needs every frame answered, hidden ones too (8 answered of 12 is not done); "Keep the rest as suggested"
+  writes one answer per unanswered frame and its Undo reverts them all; confirm refused with "N characters still to
+  mark" while any frame of any character is unanswered, even if every shown tile is answered; a removed placed shot
+  is still listed after a reload.
 - Mutation checks with `scripts/mutate.py` on the sort key, the stage map, `doneOf` and the confirm gate.
 
 **Browser** (existing tools through `cdp.mjs`, demo data):
 - `browser-check.mjs`: the queue card, skip and its Undo, a border save that returns to the queue with the toast and
   Undo, the stage-change line, the all-clear state.
 - `bible-check.mjs`: Next/Previous, the list's search and Done fold, Keep/Drop with no element moving more than 0.5px
-  (the audit's measure), the circle drawn and instant under emulated reduced motion, Show more, Splits off then Split,
+  (the audit's measure), the circle drawn and instant under emulated reduced motion, Show more and "Keep the rest as suggested" with its Undo (Confirm stays disabled until pressed), Splits off then Split,
   Confirm disabled with its reason and enabled on the last character once all are done; 1440 and 900, light and dark.
 - `js-check.mjs`: the new `bible-plan.js` functions in Node.
 - **`design-check.mjs`** passes on both pages with their drift entries removed: one primary, sizes per kind, colour
@@ -454,7 +475,8 @@ No schema change. `corrections.db` keeps its one table and three kinds.
   synthetic, so a real ch1 frame is checked by hand once.
 - **"Suggested: keep" invites agreeing without looking.** It is muted text, not a pressed segment, and Keep is one
   click either way; the alternative (hiding the model's pick) would make a 31-character review start from nothing.
-- **31 characters × up to 8 answers** is at most about 250 clicks per chapter (fewer for characters with fewer
-  frames; the real count is measured on ch1 during the build and goes in the learning log). It is the cost of the
-  page saying "done" honestly.
+- **31 characters × every frame** could be hundreds of clicks per chapter, so "Keep the rest as suggested (N)" is
+  the one-press way to accept the model for what the user has not looked at, chosen by the user and undoable. The
+  real count of presses versus answers is measured on ch1 during the build and goes in the learning log. It is the
+  cost of the page saying "done" honestly.
 - **ADR 0090's spec proposed rank 5 for leftovers.** Whichever merges second changes one line.
