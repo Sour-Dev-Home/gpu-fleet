@@ -835,16 +835,16 @@ def test_the_last_change_is_summarised_in_one_line_with_undo(client, store, body
     assert said in rail and "id=names-undo" in rail
 
 
-def test_the_rail_to_do_links_undecided_talk_per_chapter_and_the_chapter_file_waits(client):
+def test_the_rail_to_do_links_the_card_and_the_look_filter_and_the_chapter_file_waits(client):
     rail = client.get("/names").text.split("<aside")[1]
+    assert "<a href='#card'><span>To decide</span><span class=n>1</span></a>" in rail
+    assert "<a href='/names?filter=look'><span>Need a look</span><span class=n>3</span></a>" in rail
+    assert "Undecided, talk in ch1" not in rail
     assert (
-        "href='/names?filter=undecided&amp;chapter=ch1'><span>Undecided, talk in ch1</span>" in rail
-    )
-    assert "<span class='pill todo'>waits for 1</span>" in rail
-    assert "href='#grp-check'" in rail
-    assert (
-        "<summary>How this page works</summary>" in rail and "<summary>Settings</summary>" in rail
-    )
+        "<span class='pill todo'>waits for 1</span>" in rail
+    )  # the chapter file still waits for Pell
+    assert "<summary>How names work</summary>" in rail and "<summary>Settings</summary>" in rail
+    assert "id=per-kind" in rail and "id=hide-uncaptured" in rail
     assert "id=per-kind" in rail and "id=hide-uncaptured" in rail
 
 

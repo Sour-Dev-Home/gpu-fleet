@@ -1224,10 +1224,10 @@ def bible_page(
 # ---- the names page (ADR 0070): when the player first knows each name, decided once for the whole game ----
 
 NAMES_HOW = (
-    "<p>A name is guarded: no label or description may use it before the player knows it. You decide that moment "
-    "once here, for the whole game, and each captured chapter's names.json is written from it.</p>"
-    "<p>A role (&ldquo;Ferryman&rdquo;) is what the box shows from the first line. It is never guarded, so a "
-    "description may say &ldquo;the ferryman&rdquo;.</p>"
+    "<p>A <b>name</b> is hidden from descriptions until the line you pick. A <b>label</b> (&ldquo;Guard&rdquo;) is "
+    "shown from the start.</p><p>Until the reveal, descriptions use the text box's words instead.</p>"
+    "<p>A name waiting for later lines stays hidden everywhere, and comes back to the card when a newly loaded "
+    "script says it as a name.</p>"
     "<p>For chapters not captured yet the order comes from the event ids, so it is marked approximate.</p>"
 )
 NAMES_FILTERS = (("all", "All"), ("names", "Names"), ("labels", "Labels"), ("waiting", "Waiting"),
@@ -1638,20 +1638,13 @@ def names_card(rows: list[dict], want: str | None) -> str:
 
 def _names_rail(model: dict) -> str:
     rows, views, captured = model["rows"], model["views"], model["captured"]
-    by = {g: [r for r in rows if r["group"] == g] for g in _nc().GROUPS}
+    card = _nc().card_rows(rows)
+    look = sum(r["group"] == "check" for r in rows)
     todo = []
-    unset = [
-        r for r in rows if r["unset"]
-    ]  # undecided: no reveal decided, proposed roles included (review I1)
-    if unset:
-        todo.append((f"#{unset[0]['id']}", "Undecided", str(len(unset))))
-    for ch in captured:
-        v = views[ch]
-        if v.waiting:
-            todo.append((f"/names?filter=undecided&chapter={quote(ch)}", f"Undecided, talk in {ch}",
-                         str(len(v.waiting))))  # fmt: skip
-    if by["check"]:
-        todo.append(("#grp-check", "Check", str(len(by["check"]))))
+    if card:
+        todo.append(("#card", "To decide", str(len(card))))
+    if look:
+        todo.append(("/names?filter=look", "Need a look", str(look)))
     rail = rail_section("To do", todo_list(todo))
     shared: dict[str, tuple[str, list[dict]]] = {}
     for r in rows:
@@ -1692,7 +1685,7 @@ def _names_rail(model: dict) -> str:
             f"<p class=hint>{esc(model.get('last_text') or '')} "
             f"<button type=button class=btn id=names-undo data-id='{last.id}'>Undo</button></p>",
         )
-    rail += fold("How this page works", NAMES_HOW)
+    rail += fold("How names work", NAMES_HOW)
     rail += fold(
         "Settings",
         "<p><label for=per-kind>Candidates per kind</label><select id=per-kind>"

@@ -1,16 +1,17 @@
-// The names page in a real browser, on `fleet-review demo` data (ADR 0070): invented speakers in an uncaptured
-// chapter 2 (Wren and Pell undecided, the Ferryman proposed as a role) and d1's migrated Ilse, Bram and Cass
-// under Check.
+// The names page in a real browser, on `fleet-review demo` data (ADR 0070, ADR 0088): invented speakers in an
+// uncaptured chapter 2 (Wren, Pell and the Ferryman to decide; the Ferryman is said in lowercase once, "Ask the
+// ferryman.", so his card asks step 2) and d1's migrated Ilse, Bram and Cass, which need a look.
 //   node review/tools/names-check.mjs        (needs uv, ffmpeg, Node 22+ and Microsoft Edge)
-// Each save reloads the page on the row to show next, so every step waits for the reload, then looks at what a
-// person would: which row is open, where the focus is, what the note says.
-import { click, sleep, startDemo, startEdge } from "./cdp.mjs";
+// A card answer that changes the record reloads the page on the card; one that is already the row's value moves on
+// without a reload. Every check looks at what a person would: the step shown, the lit answer, the focus, the note.
+import { click, press, sleep, startDemo, startEdge } from "./cdp.mjs";
 
 const results = [];
 let ok = true;
 const check = (name, pass, got) => { ok &&= !!pass; results.push(`${pass ? "PASS" : "FAIL"} ${name}: ${got}`); };
 const row = who => `article.nrow[data-speaker='${who}']`;
-const BOX = who => `${row(who)} input.box`;
+const STEP = "#card .step:not([hidden])";
+const q = s => JSON.stringify(s);
 
 let demo, b;
 try {
@@ -20,7 +21,7 @@ try {
   b.on(e => {
     if (e.method === "Runtime.exceptionThrown") errors.push(`${e.params.exceptionDetails.text} ${e.params.exceptionDetails.exception?.description || ""}`.slice(0, 300));
     const en = e.method === "Log.entryAdded" && e.params.entry;
-    // the favicon request 404s on every page; a refused save (409) is what the stale steps below ask for
+    // the favicon request 404s on every page; a refused save (409) is what the stale step below asks for
     if (en && en.level === "error" && !(en.url || "").endsWith("/favicon.ico")
         && !/status of 409/.test(en.text)) errors.push(`${en.text} ${en.url || ""}`);
   });
@@ -29,8 +30,9 @@ try {
   await b.go(demo.login);
 
   // helpers: arm() marks this document; settled() waits until a reload has replaced it with a ready page
-  const ready = "document.readyState === 'complete' && !!document.getElementById('names-list') && !!document.querySelector('article.nrow')";
+  const ready = "document.readyState === 'complete' && !!document.getElementById('names-list') && !!document.getElementById('card')";
   const arm = () => b.js("window.__kept = 1; true");
+  const kept = () => b.js("window.__kept === 1");
   const settled = async (ms = 10000) => {
     for (let t = 0; t < ms; t += 100) {
       try { if (await b.js(`window.__kept === undefined && ${ready}`)) { await sleep(200); return true; } } catch { /* navigating */ }
@@ -39,202 +41,201 @@ try {
     return false;
   };
   const load = async path => { await b.go(`${demo.base}${path}`); await b.until(ready, 10000); await sleep(200); };
-  const groupOf = who => b.js(`document.querySelector(${JSON.stringify(row(who))})?.dataset.group`);
-  const focusIn = who => b.js(`document.activeElement?.closest('article.nrow')?.dataset.speaker === ${JSON.stringify(who)}`);
-  const openOne = () => b.js(`[...document.querySelectorAll('article.nrow.open')].map(a => a.dataset.speaker).join()`);
-  const toastText = () => b.js("document.getElementById('toast').textContent");
-  const pill = async () => Number((await b.js("document.querySelector('.phead .pstat .pill').textContent")).match(/\d+/)[0]);
-  const shown = `[...document.querySelectorAll("article.nrow")].filter(a => !a.hidden).map(a => a.dataset.speaker).join()`;
-  const idOf = who => b.js(`document.querySelector(${JSON.stringify(row(who))}).id`);
-  const open = async who => {
-    if (await b.js(`document.querySelector(${JSON.stringify(row(who) + " .detail")}).hidden`)) await click(b, `${row(who)} .open-row`);
-    await b.until(`!document.querySelector(${JSON.stringify(row(who) + " .detail")}).hidden`, 3000);
+  const queueLink = async () => {
+    await b.go(`${demo.base}/`);
+    await b.until(`!!document.querySelector("a.btn[href='/names']")`, 10000);
+    return b.js(`document.querySelector("a.btn[href='/names']").textContent`);
   };
-  // another tab: the same page's own body builder, with the based_on it chose
-  const otherTab = (action, who, extra, basedOn) => b.js(`(async () => {
-    const list = document.getElementById("names-list");
-    const a = [...document.querySelectorAll("article.nrow")].find(x => x.dataset.speaker === ${JSON.stringify(who)});
-    const body = NamesPlan.body(${JSON.stringify(action)}, ${JSON.stringify(who)}, { basedOn: ${JSON.stringify(basedOn)} || list.dataset.basedOn,
-      formsText: a.querySelector("textarea.forms").value, ...${JSON.stringify(extra)} });
+  const step = () => b.js(`document.querySelector(${q(STEP)})?.dataset.step || ""`);
+  const cardWho = () => b.js("document.getElementById('card').dataset.cardSpeaker || ''");
+  const kick = () => b.js("document.querySelector('#card .kick')?.textContent || ''");
+  const lit = () => b.js(`[...document.querySelectorAll(${q(STEP + " button.ans.p")})].map(x => x.dataset.answer).join()`);
+  const why = () => b.js(`document.querySelector(${q(STEP + " .why")})?.textContent || ""`);
+  const answer = a => click(b, `${STEP} button.ans[data-answer='${a}']`);
+  const toastText = () => b.js("document.getElementById('toast').textContent");
+  const pillText = () => b.js("document.querySelector('.phead .pstat .pill').textContent");
+  const groupOf = who => b.js(`document.querySelector(${q(row(who))})?.dataset.group`);
+  const whenOf = who => b.js(`document.querySelector(${q(row(who) + " .when")}).textContent`);
+  const focusQ = () => b.js(`document.activeElement?.classList.contains('q') && !!document.activeElement.closest(${q(STEP)})`);
+  const noneChecked = () => b.js("document.querySelectorAll('#card input[type=radio]:checked').length === 0");
+  const reasonsBeside = () => b.js(`[...document.querySelectorAll("button:disabled")].filter(x => x.offsetParent !== null)
+    .every(x => x.nextElementSibling?.classList.contains("reason") && x.nextElementSibling.textContent.trim() !== "")`);
+  const typeInto = (sel, text) => b.js(`(() => { const i = document.querySelector(${q(sel)}); i.focus(); i.value = ${q(text)};
+    i.dispatchEvent(new Event("input", { bubbles: true })); return true; })()`);
+  // what a review.css token paints, as the browser computes it (a probe element in the page)
+  const tokenPaint = sel => b.js(`(() => { const p = document.createElement("span"); p.style.cssText = "background:var(--raised);color:var(--ink)";
+    document.body.append(p); const t = getComputedStyle(p), f = getComputedStyle(document.querySelector(${q(sel)}));
+    const out = { bg: [f.backgroundColor, t.backgroundColor], fg: [f.color, t.color] }; p.remove(); return JSON.stringify(out); })()`);
+  // another tab: the same page's own body builder, with the based_on this page holds
+  const otherTab = (action, who, extra) => b.js(`(async () => {
+    const body = NamesPlan.body(${q(action)}, ${q(who)}, { basedOn: document.getElementById("names-list").dataset.basedOn, ...${JSON.stringify(extra)} });
     const r = await fetch("/api/names", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
-    if (r.status >= 400 && r.status !== 409) window.__why = await r.text();
-    return r.status;
-  })()`);
+    return r.status; })()`);
 
-  // ---- the first look: one accent button, the pill and the Undecided filter agree ----
+  // ---- the first look: the card asks about the Ferryman (d1's script says "the ferryman" before chapter 2 does, so
+  // he is first in game order), the counts agree, nothing is picked ----
+  const link0 = await queueLink();
+  check("the queue link counts the card's names", link0 === "Names · 3 to decide", link0);
   await load("/names");
-  check("one accent button in the header", await b.js("document.querySelectorAll('.phead .btn.p').length === 1"), "header");
-  const n0 = await pill();
-  await click(b, ".seg button[data-filter='undecided']");
-  const filtered = await b.js(shown);
-  check("the Undecided filter shows as many rows as the pill counts", n0 === 3 && filtered.split(",").length === n0
-        && ["Wren", "Pell", "Ferryman"].every(s => filtered.includes(s)), `pill ${n0}, rows ${filtered}`);
-  check("the Undecided filter is pressed and in the URL", await b.js(
-    "document.querySelector(\".seg button[data-filter='undecided']\").getAttribute('aria-pressed') === 'true' && location.search.includes('filter=undecided')"), "pressed");
-  await click(b, ".seg button[data-filter='all']");
+  check("the card opens on the Ferryman at step 1", await cardWho() === "Ferryman" && await step() === "kind" && /1 of 3/.test(await kick()),
+        `${await cardWho()} ${await step()} ${await kick()}`);
+  check("the pill counts the card", await pillText() === "3 to decide", await pillText());
+  check("step 1 lights the current kind and says why it asks", await lit() === "name" && /from their first line/.test(await why()),
+        `${await lit()} | ${await why()}`);
+  check("no line is picked in the card", await noneChecked(), "checked");
+  check("every disabled button has its reason beside it", await reasonsBeside(), "reasons");
 
-  // ---- a malformed hash does not stop the page ----
-  await load("/names#%E0");
-  await click(b, "#next-undecided");
-  check("a malformed URL hash leaves the page working", await b.until("document.querySelector('article.nrow.open') !== null", 3000)
-        && errors.length === 0, errors.join(" | ") || "opened a row");
-
-  // ---- Next undecided opens one row at a time, in view ----
-  await load("/names");
-  await click(b, "#next-undecided");
-  const first = await openOne();
-  check("Next undecided opens an undecided row", ["Wren", "Pell"].includes(first)
-        && await b.js("document.querySelector('article.nrow.open .detail').hidden === false"), first);
-  // below the sticky header bar, not under it: "top >= 0" passed while the bar covered the row's head (maintainer,
-  // 2026-12-06)
-  const underBar = `(() => { const r = document.querySelector('article.nrow.open').getBoundingClientRect();
-    const bar = document.querySelector('header.bar').getBoundingClientRect().bottom;
-    return [Math.round(r.top), Math.round(bar)]; })()`;
-  const [rowTop, barBottom] = await b.js(underBar);
-  check("the opened row is in view, below the header bar", rowTop >= barBottom - 1 && rowTop < await b.js("innerHeight"),
-        `row top ${rowTop}, bar bottom ${barBottom}`);
-  await click(b, "#next-undecided");
-  const second = await openOne();
-  check("Next undecided moves on and closes the last row", second !== first && !second.includes(","), `${first} -> ${second}`);
-
-  // ---- decide Wren from a candidate; the label follows the pick ----
-  await load(`/names#${await idOf("Wren")}`);
-  await b.until(`!document.querySelector(${JSON.stringify(row("Wren") + " .detail")}).hidden`, 3000);
-  check("the said candidate is the default", await b.js(`document.querySelector(${JSON.stringify(row("Wren") + " .cand input:checked")}).dataset.kind === "said"`), "pick");
-  check("uncaptured candidates say approximate", await b.js(`document.querySelector(${JSON.stringify(row("Wren") + " .cand")}).textContent.includes("approximate")`), "pill");
-  await click(b, `${row("Wren")} .cand input[data-kind='first']`);
-  check("the button follows the pick", await b.js(`document.querySelector(${JSON.stringify(row("Wren") + " button.known")}).textContent.includes("(approximate)")`),
-        await b.js(`document.querySelector(${JSON.stringify(row("Wren") + " button.known")}).textContent`));
+  // ---- the Ferryman's step 2: a changed answer saves; his first line moves, so the card moves to Wren ----
+  await answer("name");
+  check("an everyday word brings step 2 with its count", await step() === "case" && /\d+ lines?/.test(await why()) && await lit() === "no",
+        `${await step()} ${await lit()} | ${await why()}`);
   await arm();
-  await click(b, `${row("Wren")} button.known`);
-  check("a decision saves and the page reloads", await settled(), (await b.js("document.getElementById('toast').textContent")) + " | " + errors.join(" | "));
-  check("the decided row moves out of Undecided", await groupOf("Wren") === "decided", await groupOf("Wren"));
-  check("after a save the focus lands on the reopened row", await focusIn("Pell") && await openOne() === "Pell", `open ${await openOne()}`);
-  check("the reopened row is in view", await b.js(`(() => { const r = document.querySelector('article.nrow.open').getBoundingClientRect();
-    return r.top >= -1 && r.top < innerHeight; })()`), await b.js("document.querySelector('article.nrow.open').getBoundingClientRect().top"));
-  check("the save says so", (await toastText()) === "Saved", await toastText());
+  await answer("yes");
+  check("a capital-only answer saves, and with his lowercase line no longer his first the card moves to Wren at step 1",
+        await settled() && await cardWho() === "Wren" && await step() === "kind" && /1 of 3/.test(await kick()),
+        `${await cardWho()} ${await step()} ${await kick()}`);
 
-  // ---- Undo brings it back; the pill follows ----
+  // ---- Wren: answers that are already his values move on without a save; step 2 is skipped ----
+  await arm();
+  await answer("name");
+  check("an unchanged answer moves on without a reload, focus on the question", await kept() && await step() === "box" && await focusQ(), await step());
+  await answer("box");
+  check("keeping the box moves on to step 4", await kept() && await step() === "when", await step());
+  check("step 4 pre-selects nothing", await noneChecked(), "checked");
+  check("From this line waits for a pick and says so", await b.js(`document.querySelector(${q(STEP + " button.from")}).disabled`)
+        && await b.js(`document.querySelector(${q(STEP + " button.from")}).nextElementSibling.textContent`) === "Pick a line above first."
+        && await reasonsBeside(), "disabled");
+  await click(b, `${STEP} .cand input[type=radio]`);
+  const fromWhy = await b.js(`document.querySelector(${q(STEP + " button.from")}).nextElementSibling.textContent`);
+  check("picking a line enables From this line and names the line", await b.js(`!document.querySelector(${q(STEP + " button.from")}).disabled`)
+        && fromWhy.startsWith("Usable from "), fromWhy);
+  await arm();
+  await answer("pick");
+  check("From this line saves and the card moves to the next name", await settled() && await cardWho() === "Pell" && /1 of 2/.test(await kick()),
+        `${await cardWho()} ${await kick()} | ${errors.join(" | ")}`);
+  check("the decision shows in the table", await groupOf("Wren") === "decided" && !/to decide/.test(await whenOf("Wren")), await whenOf("Wren"));
+  check("the save says so", await toastText() === "Saved", await toastText());
+  const link1 = await queueLink();
+  check("a decided name leaves the queue count", link1 === "Names · 2 to decide", link1);
+
+  // ---- Pell waits for later lines: off the card and out of every count ----
+  await load("/names");
+  await answer("name");
+  await answer("box");
+  await arm();
+  await answer("wait");
+  check("waiting saves and the card moves on", await settled() && await cardWho() === "Ferryman" && /1 of 1/.test(await kick()), `${await cardWho()} ${await kick()}`);
+  check("a waiting name leaves the pill", await pillText() === "1 to decide", await pillText());
+  check("the table says Pell waits", await groupOf("Pell") === "waiting" && /waiting for later lines/.test(await whenOf("Pell")), await groupOf("Pell"));
+  const link2 = await queueLink();
+  check("a waiting name lowers the queue count", link2 === "Names · 1 to decide", link2);
+
+  // ---- the Ferryman again: Back after a save, a changed answer, the same answer ----
+  await load("/names");
+  await answer("name");
+  check("step 2 lights the saved capital-only answer", await step() === "case" && await lit() === "yes", `${await step()} ${await lit()}`);
+  await arm();
+  await answer("no");
+  check("a changed answer saves and the card comes back at the next step", await settled() && await step() === "box"
+        && await b.js("[...document.querySelectorAll('#card .steps li.done')].map(l => l.dataset.step).join()") === "kind,case", await step());
+  await click(b, `${STEP} button.back`);
+  check("Back after a save shows the saved answer", await step() === "case" && await lit() === "no", `${await step()} ${await lit()}`);
+  await arm();
+  await answer("yes");
+  check("answering again overwrites it", await settled() && await step() === "box", await step());
+  await click(b, `${STEP} button.back`);
+  check("the overwritten answer is the saved one", await lit() === "yes", await lit());
+  await arm();
+  await answer("yes");
+  check("the same answer again moves on without a save", await kept() && await step() === "box", await step());
+  check("after an answer the focus is on the next question", await focusQ(), "focus");
+  await typeInto("#card-box", "the ferryman");
+  const keepLabel = await b.js(`document.querySelector(${q(STEP + " button.ans[data-answer=box]")}).textContent`);
+  check("the keep button follows the field", keepLabel === "Keep “the ferryman”", keepLabel);
+  const paint = JSON.parse(await tokenPaint("#card-box"));
+  check("the field uses the page's raised background and ink, not the browser's grey and black",
+        paint.bg[0] === paint.bg[1] && paint.fg[0] === paint.fg[1], JSON.stringify(paint));
+  await arm();
+  await press(b, "Enter");
+  check("Enter in step 3's field saves the box and the card moves to step 4", await settled() && await step() === "when", await step());
+  check("step 4 still picks nothing after the reload", await noneChecked(), "checked");
+  check("From this line waits for a pick after the reload too", await b.js(`document.querySelector(${q(STEP + " button.from")}).disabled`)
+        && await reasonsBeside(), "disabled");
+  await arm();
+  await answer("never");
+  const cardText = () => b.js("document.getElementById('card').textContent");
+  check("Never empties the card", await settled() && /Nothing to decide/.test(await cardText()), await cardText());
+  check("the empty card links the waiting names", /1 name waiting for later lines/.test(await cardText()), await cardText());
+  check("the pill says nothing to decide", await pillText() === "nothing to decide", await pillText());
+
+  // ---- the table: one Save per open row, with its count of unsaved changes ----
+  await click(b, `${row("Wren")} .open-row`);
+  const save = `${row("Wren")} button.save-edit`, dirty = `${row("Wren")} .reason.dirty`, wbox = `${row("Wren")} input.box`;
+  const labels = await b.js(`[...document.querySelectorAll(${q(row("Wren") + " .fields > .lbl, " + row("Wren") + " .fields > label")})].map(l => l.textContent).join("|")`);
+  check("an open row shows every field with its label", labels === "Kind|Before the reveal|Other spellings|Capital only|Usable from", labels);
+  check("a clean row's Save is disabled with No changes beside it", await b.js(`document.querySelector(${q(save)}).disabled`)
+        && await b.js(`document.querySelector(${q(dirty)}).textContent`) === "No changes", "clean");
+  await typeInto(wbox, "Wren, the lamplighter");
+  check("an edit counts one change not saved", await b.js(`document.querySelector(${q(dirty)}).textContent`) === "1 change not saved"
+        && await b.js(`!document.querySelector(${q(save)}).disabled`)
+        && await b.js(`!document.querySelector(${q(row("Wren") + " p.changed")}).hidden`), await b.js(`document.querySelector(${q(dirty)}).textContent`));
+  check("every disabled button on the page has its reason beside it", await reasonsBeside(), "reasons");
+  await arm();
+  await click(b, save);
+  check("Save changes saves and reopens the row with the focus", await settled() && await b.js(`document.querySelector(${q(wbox)}).value`) === "Wren, the lamplighter"
+        && await b.js("document.activeElement?.closest('article.nrow')?.dataset.speaker === 'Wren'"), await b.js(`document.querySelector(${q(wbox)}).value`));
   await arm();
   await click(b, "#names-undo");
-  check("Undo reloads", await settled(), "reload");
-  check("Undo brings the row back to Undecided", await groupOf("Wren") === "undecided" && await pill() === 3, `${await groupOf("Wren")}, pill ${await pill()}`);
+  check("Undo brings the old box back", await settled() && await b.js(`document.querySelector(${q(wbox)}).value`) !== "Wren, the lamplighter",
+        await b.js(`document.querySelector(${q(wbox)}).value`));
 
-  // ---- decide again by the default pick, then a decided row's Save ----
-  await load(`/names#${await idOf("Wren")}`);
-  await b.until(`!document.querySelector(${JSON.stringify(row("Wren") + " .detail")}).hidden`, 3000);
+  // ---- Decide now puts a waiting name back on the card ----
+  await click(b, `${row("Pell")} .open-row`);
   await arm();
-  await click(b, `${row("Wren")} button.known`);
-  await settled();
-  check("deciding again by the default pick stores a decided row", await groupOf("Wren") === "decided", await groupOf("Wren"));
-  await load(`/names#${await idOf("Wren")}`);
-  await b.until(`!document.querySelector(${JSON.stringify(row("Wren") + " .detail")}).hidden`, 3000);
-  const save = `${row("Wren")} button.save-edit`;
-  check("a decided row's Save waits for a change", await b.js(`document.querySelector(${JSON.stringify(save)}).disabled && document.querySelector(${JSON.stringify(save)}).textContent === "Saved"`), "disabled");
-  await b.js(`const i = document.querySelector(${JSON.stringify(BOX("Wren"))}); i.value = "Wren, the lamplighter"; i.dispatchEvent(new Event("input", { bubbles: true })); true`);
-  check("an edit enables Save", await b.js(`const s = document.querySelector(${JSON.stringify(save)}); !s.disabled && s.textContent === "Save" && s.classList.contains("p")`), "enabled");
-  await arm();
-  await click(b, save);
-  check("Save reloads", await settled(), "reload");
-  check("Save keeps the box and the focus stays on the row", await b.js(`document.querySelector(${JSON.stringify(BOX("Wren"))}).value`) === "Wren, the lamplighter"
-        && await focusIn("Wren"), await b.js(`document.querySelector(${JSON.stringify(BOX("Wren"))}).value`));
-  // ADR 0086: the "also an ordinary word" box is one more field of the row's Save
-  const exact = `${row("Wren")} input.exact-case`;
-  await click(b, exact);
-  check("ticking the exact-case box enables Save", await b.js(`const s = document.querySelector(${JSON.stringify(save)}); !s.disabled && s.textContent === "Save"`), "enabled");
-  await arm();
-  await click(b, save);
-  check("Save stores the exact-case box", await settled() && await b.js(`document.querySelector(${JSON.stringify(exact)}).checked`), "unchecked");
+  await click(b, `${row("Pell")} button.unwait`);
+  check("Decide now puts Pell back on the card", await settled() && await cardWho() === "Pell" && await pillText() === "1 to decide",
+        `${await cardWho()} ${await pillText()}`);
 
-  // ---- another tab: a stale based_on is refused (409); a stale Undo is refused and eats nothing ----
-  const oldBasedOn = await b.js("document.getElementById('names-list').dataset.basedOn");
-  const st = await otherTab("edit", "Wren", { box: "Wren (other tab)" });
-  check("the other tab's change is stored", st === 200, `${st} ${await b.js("window.__why || ''")}`);
-  check("a post with the old based_on is a 409", await otherTab("edit", "Wren", { box: "never stored" }, oldBasedOn) === 409, "409");
+  // ---- another tab changed the names: the card's save is refused and the card starts again ----
   await arm();
-  await click(b, "#names-undo"); // this page's Undo names the change before the other tab's
-  check("a stale Undo reloads", await settled(), "reload");
-  check("a stale Undo says nothing was undone", /nothing was undone/.test(await toastText())
-        && await b.js("document.getElementById('toast').classList.contains('error')"), await toastText());
-  check("a stale Undo leaves the other tab's decision in place", await b.js(`document.querySelector(${JSON.stringify(BOX("Wren"))}).value`) === "Wren (other tab)",
-        await b.js(`document.querySelector(${JSON.stringify(BOX("Wren"))}).value`));
+  await answer("name"); // Pell is a name already: no save, on to step 3
+  check("the card is at step 3 before the stale save", await kept() && await step() === "box", await step());
+  check("the other tab's change is stored", await otherTab("edit", "Wren", { box: "Wren (other tab)", formsText: "" }) === 200, "200");
+  await typeInto("#card-box", "Pell (stale page)");
+  await arm();
+  await answer("box");
+  check("a stale card answer reloads and saves nothing", await settled() && /changed in another tab/.test(await toastText()), await toastText());
+  check("after a refused answer the card starts again at step 1", await step() === "kind", await step());
 
-  // ---- a save from a page that went stale: refused, reloaded, the other tab's value shown ----
-  await open("Wren");
-  await b.js(`const i = document.querySelector(${JSON.stringify(BOX("Wren"))}); i.value = "Wren (stale page)"; i.dispatchEvent(new Event("input", { bubbles: true })); true`);
-  await otherTab("edit", "Wren", { box: "Wren (third tab)" });
-  await arm();
-  await click(b, save);
-  check("a stale save reloads", await settled(), "reload");
-  check("a stale save says the names changed and saves nothing", /changed in another tab/.test(await toastText())
-        && await b.js(`document.querySelector(${JSON.stringify(BOX("Wren"))}).value`) === "Wren (third tab)", await toastText());
-  check("a refused save puts the focus on its row", await focusIn("Wren"), "focus");
-
-  // ---- the Ferryman: Keep as name needs a moment, Undo, then Confirm role ----
-  await load(`/names#${await idOf("Ferryman")}`);
-  await b.until(`!document.querySelector(${JSON.stringify(row("Ferryman") + " .detail")}).hidden`, 3000);
-  check("the Ferryman is proposed as a role", await groupOf("Ferryman") === "role?", await groupOf("Ferryman"));
-  await click(b, `${row("Ferryman")} .detail button.keep-name`);
-  check("Keep a name asks for the moment first", await b.js(`!document.querySelector(${JSON.stringify(row("Ferryman") + " .as-name")}).hidden`), "as-name");
-  await arm();
-  await click(b, `${row("Ferryman")} .as-name button.known`);
-  check("Keep a name with a moment saves", await settled() && await groupOf("Ferryman") === "decided", await groupOf("Ferryman"));
-  check("the Ferryman is now a name", await b.js(`document.querySelector(${JSON.stringify(row("Ferryman") + " .kd")}).textContent.trim() === "name"`), "kind");
-  await arm();
-  await click(b, "#names-undo");
-  await settled();
-  check("Undo puts the proposal back", await groupOf("Ferryman") === "role?", await groupOf("Ferryman"));
-  await open("Ferryman");
-  await arm();
-  await click(b, `${row("Ferryman")} .detail button.confirm-role`);
-  await settled();
-  check("Confirm role stores a role", await groupOf("Ferryman") !== "role?"
-        && await b.js(`document.querySelector(${JSON.stringify(row("Ferryman") + " .kd")}).textContent.trim() === "role"`), await groupOf("Ferryman"));
-
-  // ---- a migrated row: Looks right: keep it clears the Check ----
+  // ---- back to undecided from the table: one change, then the name is on the card ----
   await load("/names");
-  const checks = (await b.js(`[...document.querySelectorAll("article.nrow[data-group='check']")].map(a => a.dataset.speaker).join()`)).split(",").filter(Boolean);
-  check("d1's migrated speakers wait under Check", ["Ilse", "Bram", "Cass"].every(s => checks.includes(s)), checks.join());
-  const mover = checks[0];
-  await load(`/names#${await idOf(mover)}`);
-  await b.until(`!document.querySelector(${JSON.stringify(row(mover) + " .detail")}).hidden`, 3000);
+  await click(b, `${row("Wren")} .open-row`);
+  await click(b, `${row("Wren")} button.undecide`);
+  check("back to undecided counts as a change", await b.js(`document.querySelector(${q(row("Wren") + " .reason.dirty")}).textContent`) === "1 change not saved", "dirty");
   await arm();
-  await click(b, `${row(mover)} .detail button.keep-moment`);
-  await settled();
-  check("Looks right: keep it moves the row out of Check", await groupOf(mover) === "decided", `${mover}: ${await groupOf(mover)}`);
+  await click(b, `${row("Wren")} button.save-edit`);
+  check("back to undecided puts Wren on the card", await settled() && await groupOf("Wren") === "card" && await cardWho() === "Wren",
+        `${await groupOf("Wren")} ${await cardWho()}`);
 
-  // ---- an undecided row: Save, decide later keeps its fields and leaves it undecided (ADR 0087) ----
-  await load(`/names#${await idOf("Pell")}`);
-  await b.until(`!document.querySelector(${JSON.stringify(row("Pell") + " .detail")}).hidden`, 3000);
-  const later = `${row("Pell")} button.save-later`, pellExact = `${row("Pell")} input.exact-case`;
-  check("an undecided row's Save, decide later waits for a change", await b.js(`const s = document.querySelector(${JSON.stringify(later)}); !!s && s.disabled && s.textContent === "Save, decide later"`), "disabled");
-  const nBefore = await pill();
-  await click(b, pellExact);
-  check("ticking the exact-case box on an undecided row enables Save, decide later", await b.js(`!document.querySelector(${JSON.stringify(later)}).disabled`), "enabled");
-  await arm();
-  await click(b, later);
-  check("Save, decide later saves and reloads", await settled(), (await toastText()) + " | " + errors.join(" | "));
-  await arm(); // a real reload: going to the same URL and hash would keep this document and its ticked box
-  await b.js("location.reload(); true");
-  await settled();
-  check("after a reload the box is still ticked and the row still undecided", await b.js(`document.querySelector(${JSON.stringify(pellExact)}).checked`)
-        && await groupOf("Pell") === "undecided" && await pill() === nBefore, `${await groupOf("Pell")}, pill ${nBefore} -> ${await pill()}`);
+  // ---- the Needs a look filter and its count agree ----
+  await click(b, ".seg button[data-filter='look']");
+  const looks = (await b.js(`[...document.querySelectorAll("article.nrow")].filter(a => !a.hidden && !a.classList.contains("open")).map(a => a.dataset.speaker).join()`)).split(",").filter(Boolean);
+  const lookN = Number(await b.js(`document.querySelector(".seg button[data-filter='look'] .n").textContent`));
+  check("Needs a look lists d1's migrated speakers and its count", ["Ilse", "Bram", "Cass"].every(s => looks.includes(s)) && looks.length === lookN,
+        `${looks.join()} / ${lookN}`);
 
-  // ---- the pill and the filter still agree, and Next undecided has one left to find ----
-  await load("/names");
-  const n1 = await pill();
-  await click(b, ".seg button[data-filter='undecided']");
-  const left = (await b.js(shown)).split(",").filter(Boolean);
-  check("after the changes the Undecided filter still matches the pill", n1 === left.length && left.includes("Pell"), `pill ${n1}, rows ${left.join()}`);
-
-  // ---- at 900 px the work comes before the rail (ADR 0084) ----
-  await b.send("Emulation.setDeviceMetricsOverride", { width: 900, height: 900, deviceScaleFactor: 1, mobile: false });
-  await load("/names");
-  const lay = await b.js(`(() => { const w = document.querySelector(".cols .work").getBoundingClientRect(),
-    r = document.querySelector(".cols .rail").getBoundingClientRect();
-    return { workTop: Math.round(w.top), workBottom: Math.round(w.bottom), railTop: Math.round(r.top), scrollW: document.documentElement.scrollWidth }; })()`);
-  check("at 900 px the rail sits below the work", lay.workTop < lay.railTop && lay.railTop >= lay.workBottom - 1, JSON.stringify(lay));
-  check("at 900 px nothing scrolls sideways", lay.scrollW <= 900, String(lay.scrollW));
+  // ---- at 900 px and 390 px the card comes first, the rail after the work, nothing scrolls sideways (ADR 0084) ----
+  for (const width of [900, 390]) {
+    await b.send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: false });
+    await load("/names");
+    const lay = await b.js(`(() => { const w = document.querySelector(".cols .work").getBoundingClientRect(),
+      r = document.querySelector(".cols .rail").getBoundingClientRect(), c = document.getElementById("card").getBoundingClientRect(),
+      t = document.getElementById("names-list").getBoundingClientRect();
+      return { workBottom: Math.round(w.bottom), railTop: Math.round(r.top), cardTop: Math.round(c.top), listTop: Math.round(t.top),
+               scrollW: document.documentElement.scrollWidth }; })()`);
+    check(`at ${width} px the card comes before the table and the rail after the work`, lay.cardTop < lay.listTop && lay.railTop >= lay.workBottom - 1, JSON.stringify(lay));
+    check(`at ${width} px nothing scrolls sideways`, lay.scrollW <= width, String(lay.scrollW));
+  }
   check("no script errors on the page", errors.length === 0, errors.join(" | ") || "none");
 } catch (e) {
   check("harness", false, e.stack);

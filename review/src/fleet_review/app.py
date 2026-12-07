@@ -261,13 +261,13 @@ def create_app(
         )
 
     def names_todo(scenes) -> int | None:
-        """The names link's count: the page's undecided rows. None (a plain link) without a record or a readable
-        table, so the home page never fails for the names data."""
+        """The names link's count: the names on the card (ADR 0088: undecided and not waiting, or back from waiting).
+        None (a plain link) without a record or a readable table, so the home page never fails for the names data."""
         try:
             model = names_model(scenes)
         except SourceError:
             return None
-        return None if model is None else sum(r["unset"] for r in model[3])
+        return None if model is None else len(namecands.card_rows(model[3]))
 
     @app.get("/api/queue")
     def api_queue():

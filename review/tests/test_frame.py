@@ -146,6 +146,24 @@ def test_to_do_pills_are_not_the_accent_and_differ_from_problem_pills():
         assert sat < 0.3, f"{name}: the to-do pill {todo} is a hue, not a neutral"
 
 
+def test_every_status_pill_and_the_muted_text_pass_aa_on_paper_and_raised():
+    # ADR 0088's build note: the mockups flagged the done pill at ~4.4:1. review.css's --done has been #386f44 since
+    # #166: 5.19:1 on --paper (#f3efe6) and 5.57:1 on --raised (#faf7f0). Every pill and the muted reasons beside
+    # the names page's buttons stay at 4.5:1 or better, in both themes.
+    import re
+
+    from fleet_review.pages import asset
+
+    css = asset("review.css").decode()
+    for name, t in _themes().items():
+        for kind in ("todo", "ok", "bad", "stale"):
+            tok = re.search(rf"\.pill\.{kind} {{ color: var\(--([a-z0-9-]+)\); }}", css).group(1)
+            for bg in ("paper", "raised"):
+                assert _contrast(t[tok], t[bg]) >= 4.5, (name, kind, bg, t[tok])
+        for bg in ("paper", "raised"):
+            assert _contrast(t["muted"], t[bg]) >= 4.5, (name, "muted", bg)
+
+
 def test_under_900_px_the_work_comes_before_the_rail():
     # ADR 0084: header, then the work, then the rail; the header stays one column
     from fleet_review.pages import asset
