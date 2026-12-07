@@ -121,15 +121,31 @@ class SaidIndex:
         return self._said[key]
 
 
-def candidates(row: dict, lines: list[Line], per: int = 5, index: SaidIndex | None = None) -> dict:
+def said_lines(row: dict, lines: list[Line], index: SaidIndex | None = None) -> list[int]:
+    """The lines that say the name as the finder counts them, in game order: the guards' matcher, and for a marked
+    name (ADR 0087) only where it is said as a name."""
     own, exact = _own(row), pass2rules.exact_case_forms([row])
     if index is not None:
-        said, first = index.said(own, exact), index.first.get(row["speaker"])
+        said = index.said(own, exact)
     else:
         said = [i for i, x in enumerate(lines) if pass2rules._names_in(x.text, own, exact)]
-        first = next((i for i, x in enumerate(lines) if x.speaker == row["speaker"]), None)
     if exact:  # a marked name (ADR 0087): a reveal moment says it as a name, not as a sentence's first word
         said = [i for i in said if any(_said_as_name(lines[i].text, f) for f in exact)]
+    return said
+
+
+def said_count(row: dict, lines: list[Line], index: SaidIndex | None = None) -> int:
+    """ADR 0088: what `waiting.said` stores, and what a waiting name's return is measured against."""
+    return len(said_lines(row, lines, index))
+
+
+def candidates(row: dict, lines: list[Line], per: int = 5, index: SaidIndex | None = None) -> dict:
+    own, exact = _own(row), pass2rules.exact_case_forms([row])
+    said = said_lines(row, lines, index)
+    if index is not None:
+        first = index.first.get(row["speaker"])
+    else:
+        first = next((i for i, x in enumerate(lines) if x.speaker == row["speaker"]), None)
     return {
         "said": [_cand("said", lines, i, n, own, exact) for n, i in enumerate(said[:per])],
         "said_more": max(0, len(said) - per),

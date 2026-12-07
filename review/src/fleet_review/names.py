@@ -19,6 +19,10 @@ UNSET = "unset"
 KINDS = ("name", "role")
 DECIDERS = ("maintainer", "migrated")
 ROW_KEYS = {"speaker", "box", "forms", "kind", "known_from", "decided_by"}
+OPTIONAL_KEYS = {
+    "exact_case",
+    "waiting",
+}  # ADR 0086, ADR 0088: written only when set, so older records stay as they are
 _PREFIX = re.compile(r"e(\d+)_")
 
 
@@ -37,11 +41,22 @@ def _known_ok(k) -> bool:
     )  # fmt: skip
 
 
+def waiting_ok(w) -> bool:
+    """ADR 0088: {"said": n}, n the said-as-name lines the finder had when the name was set to wait."""
+    return (
+        isinstance(w, dict) and set(w) == {"said"} and isinstance(w["said"], int)
+        and not isinstance(w["said"], bool) and w["said"] >= 0
+    )  # fmt: skip
+
+
 def _row_ok(r) -> bool:
-    # exact_case (ADR 0086) is optional: absent is false, so records without it stay as they are
+    # exact_case (ADR 0086) and waiting (ADR 0088) are optional: absent is false / not waiting. Only an undecided name
+    # can wait.
     return (
         isinstance(r, dict)
-        and (set(r) == ROW_KEYS or (set(r) == ROW_KEYS | {"exact_case"} and isinstance(r["exact_case"], bool)))
+        and ROW_KEYS <= set(r) <= ROW_KEYS | OPTIONAL_KEYS
+        and ("exact_case" not in r or isinstance(r["exact_case"], bool))
+        and ("waiting" not in r or (waiting_ok(r["waiting"]) and r["kind"] == "name" and r["known_from"] == UNSET))
         and isinstance(r["speaker"], str) and r["speaker"].strip() != ""
         and isinstance(r["box"], str) and isinstance(r["forms"], list)
         and all(isinstance(f, str) and f.strip() != "" for f in r["forms"])
@@ -187,10 +202,12 @@ def chapter_view(
             roles.append(r["speaker"])
             at = {"scene": cs.order[0], "order": 0}  # the box shows it from line 1; never guarded
         elif k == UNSET:
-            if r["speaker"] in talking:
-                waiting.append(r["speaker"])
+            if r["speaker"] in talking and "waiting" not in r:
+                waiting.append(
+                    r["speaker"]
+                )  # undecided and talking here: the chapter waits for a decision
                 continue
-            at = None  # undecided: guarded in every chapter (ADR 0085)
+            at = None  # undecided, or waiting for later lines (ADR 0088): guarded in every chapter (ADR 0085)
         elif k is None:
             at = None  # never in the game: guarded in every chapter (ADR 0085)
         else:
@@ -453,6 +470,42 @@ def _pick(p) -> dict | None:
     return p
 
 
+def _with_row(record: dict, speaker: str, row: dict) -> dict:
+    """The record with `row` in place of the speaker's row, or added (a table speaker with no row yet), checked."""
+    out = [row if r["speaker"] == speaker else r for r in record["speakers"]]
+    if speaker not in {r["speaker"] for r in record["speakers"]}:
+        out.append(row)
+    return check_record({**record, "speakers": out})
+
+
+WAIT_KEYS = {"action", "speaker", "said", "based_on"}
+
+
+def _wait(record: dict, row: dict, body: dict, action: str) -> tuple[dict, dict]:
+    """ADR 0088: "Not in the lines loaded yet" (wait) and the table's "Decide now" (unwait). `said` is the finder's
+    count of said-as-name lines when the name was set to wait; the endpoint puts it in, never the page."""
+    extra = sorted(set(body) - WAIT_KEYS)
+    if extra:
+        raise ValueError(f"{action} takes the speaker only, not {', '.join(extra)}")
+    speaker = row["speaker"]
+    if action == "unwait":
+        if "waiting" not in row:
+            raise ValueError("unwait: this name is not waiting")
+        del row["waiting"]
+        return _with_row(record, speaker, row), {"action": "unwait", "speaker": speaker}
+    if row["kind"] != "name" or row["known_from"] != UNSET:
+        raise ValueError("only an undecided name can wait for later lines")
+    w = {"said": body.get("said")}
+    if not waiting_ok(w):
+        raise ValueError("wait needs said: how many lines say the name now (0 or more)")
+    row["waiting"] = w
+    return _with_row(record, speaker, row), {
+        "action": "wait",
+        "speaker": speaker,
+        "said": w["said"],
+    }
+
+
 def apply(
     record: dict, rows: list[dict], body: dict, keys: set[tuple[str, int]]
 ) -> tuple[dict, dict]:
@@ -478,14 +531,18 @@ def apply(
         kept = [f for f in record["shared_forms"] if f.casefold() != form.strip().casefold()]
         new = {**record, "shared_forms": kept + ([form.strip()] if on else [])}
         return check_record(new), {"action": "shared", "form": form.strip(), "on": on}
-    if action not in ("decide", "edit", "kind"):
-        raise ValueError("action must be decide, edit, kind, shared or rewrite")
+    if action not in ("decide", "edit", "kind", "wait", "unwait", "undecide"):
+        raise ValueError(
+            "action must be decide, edit, kind, wait, unwait, undecide, shared or rewrite"
+        )
     speaker = body.get("speaker")
     if not isinstance(speaker, str) or len(speaker) > MAX_SPEAKER:
         raise ValueError("speaker is a string")
     row = next((dict(r) for r in rows if r["speaker"] == speaker), None)
     if row is None:
         raise LookupError(f"no speaker {speaker!r} in the record or the script table")
+    if action in ("wait", "unwait"):
+        return _wait(record, row, body, action)
     if action == "edit" and not ("box" in body and "forms" in body):
         raise ValueError("edit saves a box and forms")
     # before any field changes: the box is how the protagonist is recognised
@@ -528,6 +585,7 @@ def apply(
                 "known_from is null or {event, order} of a line in the script table: not a line"
             )
         row.update(known_from=k, decided_by="maintainer")
+        row.pop("waiting", None)  # ADR 0088: any decision ends the wait
         pick = _pick(body.get("pick"))
         if pick is not None and (
             k is None or (pick["event"], pick["order"]) != (k["event"], k["order"])
@@ -538,13 +596,20 @@ def apply(
         if body.get("kind") not in KINDS:
             raise ValueError("kind is name or role")
         row.update(kind=body["kind"], decided_by="maintainer")
+        if body["kind"] == "role":
+            row.pop("waiting", None)  # ADR 0088: a label never waits
         change["kind"] = body["kind"]
-    # "edit" saves only the fields above, on any row. An undecided one (Save, decide later; ADR 0087 amends ADR 0070)
-    # keeps known_from "unset" and its decided_by: still undecided, counted and guarded everywhere (ADR 0085).
-    out = [row if r["speaker"] == speaker else r for r in record["speakers"]]
-    if speaker not in {r["speaker"] for r in record["speakers"]}:
-        out.append(row)
-    return check_record({**record, "speakers": out}), change
+    elif (
+        action == "undecide"
+    ):  # ADR 0088: the table's "back to undecided"; the name goes back to the card
+        if row["kind"] != "name":
+            raise ValueError("only a name can go back to undecided")
+        if row["known_from"] == UNSET:
+            raise ValueError("this name is already undecided")
+        row.update(known_from=UNSET, decided_by="maintainer")
+    # "edit" saves only the fields above, on any row. An undecided one (ADR 0087 amends ADR 0070) keeps known_from
+    # "unset", its decided_by and its `waiting`: still undecided, guarded everywhere (ADR 0085).
+    return _with_row(record, speaker, row), change
 
 
 def inputs(data: Path, table: Path | None, scenes: list[SceneBorders]):

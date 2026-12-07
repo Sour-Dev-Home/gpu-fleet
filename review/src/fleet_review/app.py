@@ -540,6 +540,11 @@ def create_app(
                 raise HTTPException(400, names.no_table(data, table))
             lines = namecands.game_lines(every, chapters, captured)
             rows = namecands.with_table_speakers(record, lines)
+            if (
+                body.get("action") == "wait"
+            ):  # ADR 0088: the count is the finder's, never the page's
+                who = next((r for r in rows if r["speaker"] == body.get("speaker")), None)
+                body = {**body, "said": namecands.said_count(who, lines) if who is not None else 0}
             try:
                 record, change = names.apply(
                     record, rows, body, {(x.event, x.order) for x in lines}
