@@ -255,7 +255,7 @@ def _video_argv(out: Path) -> list[str]:
 
 
 def _seed(store: Store, sha: dict[str, str]) -> None:
-    """Corrections in an order that yields each queue reason (ranks in state.build_queue)."""
+    """Corrections in an order that yields each queue reason (kinds in state.build_queue)."""
 
     def add(scene, target, kind, value, **kw):
         store.add(

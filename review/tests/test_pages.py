@@ -48,15 +48,15 @@ def test_the_names_link_has_no_count_when_nothing_waits_or_it_is_unknown(todo):
 
 
 @pytest.mark.parametrize(
-    ("rank", "kind", "word"),
-    [(1, "bad", "conflict"), (2, "todo", "neighbour"), (3, "stale", "stale"), (4, "todo", "low"),
-     (5, "todo", "new")],
+    ("stage", "word", "pill"),
+    [(1, "conflict", "bad"), (2, "neighbour", "todo"), (2, "stale", "stale"), (2, "low", "todo"),
+     (2, "new", "todo"), (3, "leftover", "todo"), (4, "not-run", "todo"), (5, "card", "todo")],
 )  # fmt: skip
-def test_queue_reasons_get_a_pill_per_rank(rank, kind, word):
-    # final review M5: the frame's pills, not a second badge set; red is a problem, stale its own kind. The reason's
-    # own word stays on the pill for the checks.
-    html = queue_page([QueueItem("ch1-s003", "borders", rank, "why")], {})
-    assert f"<span class='pill {kind}' data-kind={word}>why</span>" in html
+def test_queue_reasons_get_a_pill_per_stage(stage, word, pill):
+    # final review M5: the frame's pills, not a second badge set; until the card page (ADR 0092) Disagree is red and
+    # stale borders their own kind, everything else work waiting. The item's kind stays on the pill for the checks.
+    html = queue_page([QueueItem("ch1-s003", "borders", stage, "why", kind=word)], {})
+    assert f"<span class='pill {pill}' data-kind={word}>why</span>" in html
 
 
 def test_empty_queue_lists_every_scene_with_its_status_and_a_link(data, store):
@@ -577,7 +577,7 @@ def test_every_scene_status_uses_one_pill_vocabulary(data, store):
     from fleet_review.pages import status_of
 
     views = scene_views(load_scenes(data), store)
-    html = queue_page([QueueItem("ch1-s003", "borders", 3, "stale")], views)
+    html = queue_page([QueueItem("ch1-s003", "borders", 2, "stale", kind="stale")], views)
     assert "class='badge" not in html and "<span class='pill stale' data-kind=stale>stale<" in html
     assert "class='pill todo'>not reviewed<" in html
     from dataclasses import replace

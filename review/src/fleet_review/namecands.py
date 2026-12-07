@@ -454,14 +454,16 @@ def queue_items(views: dict[str, "names.View"], first_scene: dict[str, str],
     for ch, v in views.items():
         if ch not in first_scene:
             continue
-        if not v.on_disk:  # the file could name a character too early: first (review I2)
-            out.append(QueueItem(first_scene[ch], "names", 1, f"names: {ch} names.json out of date: Rewrite",
-                                 url=f"/names#{REWRITE_ANCHOR}"))  # fmt: skip
+        # the file could name a character too early (review I2): a Check card with Rewrite
+        if not v.on_disk:
+            out.append(QueueItem(first_scene[ch], "names", 5, f"names.json for {ch} is out of date; rewrite it.",
+                                 url=f"/names#{REWRITE_ANCHOR}", kind="names"))  # fmt: skip
         if v.doc is not None:
             continue
         if v.waiting:
-            out.append(QueueItem(first_scene[ch], "names", 5, f"names undecided: {len(v.waiting)} speakers",
-                                 url=f"/names?filter=undecided&chapter={quote(ch)}"))  # fmt: skip
+            out.append(QueueItem(first_scene[ch], "names", 5,
+                                 f"{len(v.waiting)} speakers in {ch} have no name decided yet.",
+                                 url=f"/names?filter=undecided&chapter={quote(ch)}", kind="names"))  # fmt: skip
             continue
         parts = []
         for part in v.why.split("; "):
@@ -469,9 +471,8 @@ def queue_items(views: dict[str, "names.View"], first_scene: dict[str, str],
                 if name != sp and part.startswith(f"{sp}: "):
                     part = f"{name}: {part[len(sp) + 2 :]}"
             parts.append(part)
-        out.append(
-            QueueItem(first_scene[ch], "names", 1, f"names: {'; '.join(parts)}", url="/names")
-        )
+        out.append(QueueItem(first_scene[ch], "names", 5, f"Names for {ch} are held back: {'; '.join(parts)}.",
+                             url="/names", kind="names"))  # fmt: skip
     return out
 
 

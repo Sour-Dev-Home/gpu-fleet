@@ -20,6 +20,7 @@ from test_frame import accent_buttons
 from test_runner import DEAD, TOY, WAITED, FakeSpawn, _alive, _kill_pid_tree, err
 
 MARKER = "PLANTED-ADMIN-TOKEN-0123456789abcdefghijklmn"
+NOT_RUN = "The borders are confirmed; pass 1 has not run on this scene yet."
 ENV = {"FLEET_BROKER_URL": "https://broker.test"}
 
 
@@ -94,7 +95,8 @@ def test_a_confirmed_movie_gets_the_panel_the_reason_and_a_real_dot(data, store)
     assert "id=runs" not in c.get("/scene/ch1-s001").text  # not confirmed yet
     confirm(c, "ch1-s001")
     assert "id='run-pass1'" in c.get("/scene/ch1-s001").text
-    item = {"scene": "ch1-s001", "panel": "run-pass1", "rank": 6, "reason": "pass 1 not run"}
+    item = {"scene": "ch1-s001", "panel": "run-pass1", "stage": 4, "reason": NOT_RUN,
+            "kind": "not-run", "skipped": False}  # fmt: skip
     assert item | {"url": None} in c.get("/api/queue").json()
     assert start(c, runner, scene="ch1-s001").status_code == 200
     assert runner.snapshot("ch1-s001", "pass1")["state"] == "done"
@@ -199,7 +201,7 @@ def test_a_loaded_scene_whose_id_is_not_a_plain_id_breaks_no_page_and_never_runs
     c = make_client(data, store, runner)
     confirm(c, "ch1_s004")
     assert c.get("/").status_code == 200
-    assert all(i["scene"] != "ch1_s004" or i["rank"] != 6 for i in c.get("/api/queue").json())
+    assert all(i["scene"] != "ch1_s004" or i["stage"] != 4 for i in c.get("/api/queue").json())
     page = c.get("/scene/ch1_s004")
     assert page.status_code == 200 and "id=runs" not in page.text
     assert c.get("/api/run/ch1_s004").status_code == 404
@@ -303,14 +305,16 @@ def test_the_queue_says_pass1_not_run_for_a_confirmed_scene_until_it_ran(client,
     item = {
         "scene": "ch1-s002",
         "panel": "run-pass1",
-        "rank": 6,
-        "reason": "pass 1 not run",
+        "stage": 4,
+        "reason": NOT_RUN,
         "url": None,
+        "kind": "not-run",
+        "skipped": False,
     }
     queue = client.get("/api/queue").json()
     assert item in queue and queue[-1] == item  # after every review reason
     home = client.get("/").text
-    assert "<span class='pill todo' data-kind=not-run>pass 1 not run</span>" in home
+    assert f"<span class='pill todo' data-kind=not-run>{NOT_RUN}</span>" in home
     assert "href='/scene/ch1-s002#run-pass1'" in home
     start(client, runner)
     assert all(i["panel"] != "run-pass1" for i in client.get("/api/queue").json())
@@ -321,7 +325,7 @@ def test_without_a_runner_no_panel_no_reason_no_routes(data, store):
     c = make_client(data, store, None)
     confirm(c)
     assert "id=runs" not in c.get("/scene/ch1-s002").text
-    assert all(i["rank"] != 6 for i in c.get("/api/queue").json())
+    assert all(i["stage"] != 4 for i in c.get("/api/queue").json())
     assert c.get("/api/run/ch1-s002").status_code == 404
     assert c.post("/api/run/ch1-s002", json={"type": "pass1"}).status_code == 404
     assert c.get("/api/chapter/ch1/runs").json() == {"types": [], "scenes": {}}

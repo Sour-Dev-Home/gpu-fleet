@@ -108,11 +108,12 @@ def test_chapter_payload_has_the_contract_shape_and_no_text(make_client, data):
 
 def test_strip_states_follow_the_queue_untouched(make_client):
     scenes = {s["scene"]: s for s in make_client().get("/api/chapter/ch1").json()["scenes"]}
-    assert (scenes["ch1-s001"]["state"], scenes["ch1-s001"]["reason"]) == ("new", "not reviewed")
-    assert (scenes["ch1-s002"]["state"], scenes["ch1-s002"]["reason"]) == ("new", "not reviewed")
+    new = ("new", "Nobody has checked these borders yet.")
+    assert (scenes["ch1-s001"]["state"], scenes["ch1-s001"]["reason"]) == new
+    assert (scenes["ch1-s002"]["state"], scenes["ch1-s002"]["reason"]) == new
     assert (scenes["ch1-s003"]["state"], scenes["ch1-s003"]["reason"]) == (
         "low",
-        "low confidence: 2 predicted cuts unmatched",
+        "The machine is unsure here: 2 predicted cuts unmatched.",
     )
 
 
@@ -124,7 +125,9 @@ def test_strip_states_confirmed_and_neighbour(make_client, data, store):
     assert (scenes["ch1-s002"]["state"], scenes["ch1-s002"]["reason"]) == ("done", "confirmed")
     assert scenes["ch1-s002"]["end"] == 29.0  # the effective border, not the machine's 30.0
     assert scenes["ch1-s003"]["state"] == "neighbour"
-    assert scenes["ch1-s003"]["reason"].startswith("neighbour changed: ch1-s002")
+    assert scenes["ch1-s003"]["reason"] == (
+        "You moved ch1-s002's end by -1.0 s, so this start may need to follow."
+    )
 
 
 def test_strip_states_conflict(make_client, data, store):
@@ -133,7 +136,9 @@ def test_strip_states_conflict(make_client, data, store):
     store.add("ch1-s003", "border.start", "set", 32.0, based_on=s[2].sha256)
     scenes = {x["scene"]: x for x in make_client().get("/api/chapter/ch1").json()["scenes"]}
     assert scenes["ch1-s002"]["state"] == "conflict"
-    assert scenes["ch1-s002"]["reason"].startswith("conflict: ch1-s003 now starts at 32.000 s")
+    assert scenes["ch1-s002"]["reason"] == (
+        "Two saves disagree: ch1-s003 now starts at 0:32, before this scene ends at 0:35."
+    )
 
 
 def test_strip_states_stale(make_client, store):

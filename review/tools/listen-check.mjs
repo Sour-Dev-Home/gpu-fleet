@@ -835,7 +835,7 @@ try {
   const queueOf = () => b.js(`fetch('/api/queue').then(r => r.json()).then(q => q.filter(i => i.scene === 'd1-s003' && i.panel === 'pass2').map(i => i.reason))`);
   const queueBefore = await queueOf();
   check("[mark] before the click the queue lists the texts as unreviewed, and the header agrees",
-        queueBefore.includes("pass 2 not reviewed") && (await b.js("document.querySelector('.phead .pstat .pill').textContent"))
+        queueBefore.includes("The pass 2 texts are waiting for you.") && (await b.js("document.querySelector('.phead .pstat .pill').textContent"))
         === "texts not reviewed", JSON.stringify(queueBefore));
   const markState = () => b.js(`(() => ({ off: document.getElementById('mark-reviewed').disabled,
     why: document.querySelector('.phead .why').textContent, pill: document.querySelector('.phead .pstat .pill').className,
@@ -859,7 +859,7 @@ try {
     + " && document.querySelector('.phead .pstat .pill').className === 'pill ok'", 5000), await toastText());
   const queue = await queueOf();
   check("[mark] the pass 2 review no longer lists the texts as unreviewed",
-        !queue.some(x => x.includes("pass 2 not reviewed")), JSON.stringify(queue));
+        !queue.includes("The pass 2 texts are waiting for you."), JSON.stringify(queue));
   await open("d1-s003");
   check("[mark] a reload says reviewed from the server", await b.js("document.querySelector('.phead .pstat .pill').className")
         === "pill ok", "");

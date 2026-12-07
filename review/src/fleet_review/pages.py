@@ -44,7 +44,6 @@ def asset_url(name: str) -> str:
 WINDOW = 30.0
 WIDE = 50.0
 TIMES = ("day", "night", "dusk-dawn", "indoors", "unclear")
-BADGES = {1: "conflict", 2: "neighbour", 3: "stale", 4: "low", 5: "new", 6: "not-run"}
 
 
 def _page(title: str, body: str, crumb: str = "", scripts: tuple[str, ...] = ()) -> str:
@@ -137,9 +136,14 @@ def frame(
 
 
 _PILL_OF = {"new": "todo", "done": "ok", "conflict": "bad", "stale": "stale"}
-# a queue reason's pill by its rank (final review M5: one pill set on every page): a conflict is a problem, stale
-# borders their own kind, everything else work waiting. The reason's own word stays on the pill as data-kind.
-_RANK_PILL = {1: "bad", 3: "stale"}
+
+
+def _queue_pill(i: QueueItem) -> str:
+    """A queue row's pill until the card page (ADR 0092; final review M5: one pill set on every page): Disagree is a
+    problem, stale borders their own kind, everything else work waiting."""
+    if i.stage == 1:
+        return "bad"
+    return "stale" if i.kind == "stale" else "todo"
 
 
 def status_of(v: SceneView) -> tuple[str, str]:
@@ -195,7 +199,7 @@ def queue_page(
             f"<span class=panel>{esc(i.panel)}</span></a>"
             # an empty slot where a row has no Listen link, so every reason starts in the same column
             f"{'<span class=listen-slot></span>' if i.url else _listen_link(i.scene)}"
-            f"<span class='pill {_RANK_PILL.get(i.rank, 'todo')}' data-kind={BADGES.get(i.rank, 'new')}>"
+            f"<span class='pill {_queue_pill(i)}' data-kind={esc(i.kind or 'new')}>"
             f"{esc(i.reason)}</span></li>"
             for i in items
         )

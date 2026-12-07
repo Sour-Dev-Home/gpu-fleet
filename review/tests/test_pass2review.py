@@ -86,11 +86,17 @@ def scene(data):
     return d
 
 
+IMPORTANCE = "The importance of this scene's lines is not confirmed yet."
+TEXTS_WAIT = "The pass 2 texts are waiting for you."
+
+
 def test_queue_reasons_for_an_unreviewed_reference_scene(scene, data, store):
     from fleet_review.sources import load_scenes
 
-    reasons = {i.reason for i in pr.queue_items(data, load_scenes(data), store)}
-    assert {"importance unconfirmed", "pass 2 not reviewed", "pass 2 silent-unsure"} <= reasons
+    items = pr.queue_items(data, load_scenes(data), store)
+    assert {(i.stage, i.kind) for i in items} == {(5, "pass2")}  # Check cards (ADR 0092)
+    reasons = {i.reason for i in items}
+    assert {IMPORTANCE, TEXTS_WAIT, "Pass 2 flagged this scene: silent-unsure."} <= reasons
 
 
 def test_confirming_importance_records_both_values_and_clears_the_reason(
@@ -109,9 +115,8 @@ def test_confirming_importance_records_both_values_and_clears_the_reason(
     }
     from fleet_review.sources import load_scenes
 
-    assert "importance unconfirmed" not in {
-        i.reason for i in pr.queue_items(data, load_scenes(data), store)
-    }
+    reasons = {i.reason for i in pr.queue_items(data, load_scenes(data), store)}
+    assert IMPORTANCE not in reasons and TEXTS_WAIT in reasons
 
 
 def test_importance_must_cover_every_box_and_silent_entry_and_nothing_else(scene, client):
@@ -133,10 +138,7 @@ def test_a_confirmation_on_an_old_pass2_is_not_shown(scene, data, store, client)
     from fleet_review.sources import load_scenes
 
     reasons = {i.reason for i in pr.queue_items(data, load_scenes(data), store)}
-    assert (
-        "importance unconfirmed" in reasons
-        and "stale: pass 2 ran again since your review" in reasons
-    )
+    assert IMPORTANCE in reasons and "Pass 2 ran again after your review." in reasons
 
 
 def test_edited_texts_are_checked_with_pass2s_own_checks(scene, client):
@@ -338,24 +340,28 @@ def test_a_trusted_model_needs_no_importance_confirmation_outside_the_reference_
 ):
     (data / "review" / pr.REFERENCE).write_text('{"scenes": ["ch1-s001"]}', encoding="utf-8")
     seed_trust(store, 60)
-    assert "importance unconfirmed" not in reasons_of(scene, data, store, "ch1-s002")
+    assert IMPORTANCE not in reasons_of(scene, data, store, "ch1-s002")
     (data / "review" / pr.REFERENCE).write_text(
         '{"scenes": ["ch1-s001", "ch1-s002"]}', encoding="utf-8"
     )  # a reference scene is always confirmed by hand
-    assert "importance unconfirmed" in reasons_of(scene, data, store, "ch1-s002")
+    assert IMPORTANCE in reasons_of(scene, data, store, "ch1-s002")
 
 
 def test_an_untrusted_model_still_needs_importance_confirmation(scene, data, store):
     (data / "review" / pr.REFERENCE).write_text('{"scenes": ["ch1-s001"]}', encoding="utf-8")
     seed_trust(store, 59)
-    assert "importance unconfirmed" in reasons_of(scene, data, store, "ch1-s002")
+    assert IMPORTANCE in reasons_of(scene, data, store, "ch1-s002")
 
 
 def test_a_corrupt_pass2_json_is_a_queue_reason_not_a_500(scene, data, store, client):
     (scene / "pass2.json").write_text("{not json", encoding="utf-8")
     with pytest.raises(pr.Unreadable):
         pr.load_v2(scene)
-    assert "pass2.json unreadable" in reasons_of(scene, data, store, "ch1-s002")
+    from fleet_review.sources import load_scenes
+
+    (item,) = [i for i in pr.queue_items(data, load_scenes(data), store) if i.scene == "ch1-s002"]
+    assert (item.stage, item.kind) == (0, "problem")  # a note above the deck (ADR 0092)
+    assert item.reason == "Can't read: pass2.json unreadable"
     assert client.get("/").status_code == 200
     assert client.get("/scene/ch1-s002/pass2").status_code == 422
     r = client.post("/api/scene/ch1-s002/pass2v2", json={"action": "importance", "entries": {}})
@@ -368,8 +374,8 @@ def test_a_corrupt_reference_list_is_a_queue_reason_not_a_500(scene, data, store
         pr.reference_scenes(data)
     from fleet_review.sources import load_scenes
 
-    got = {i.reason for i in pr.queue_items(data, load_scenes(data), store)}
-    assert f"{pr.REFERENCE} unreadable" in got
+    got = {(i.stage, i.reason) for i in pr.queue_items(data, load_scenes(data), store)}
+    assert (0, f"Can't read: {pr.REFERENCE} unreadable") in got
     assert client.get("/").status_code == 200
 
 
@@ -413,16 +419,17 @@ def test_a_wrong_verdict_sends_the_chapter_to_full_review(scene, data, store, cl
         json={"action": "verdicts", "entries": {"orientation": "wrong"}},
     )
     reasons = [i for i in pr.verdict_items(data, load_scenes(data), store) if i.scene == "ch1-s002"]
-    assert [(i.rank, i.reason) for i in reasons] == [
-        (2, "full review: a sampled entry in this chapter was wrong")
-    ]
+    assert [(i.stage, i.kind, i.reason) for i in reasons] == [(5, "pass2", FULL)]
+
+
+FULL = "A sampled entry in this chapter was wrong; review every entry here."
 
 
 def test_missing_verdicts_on_sampled_entries_are_queued(scene, data, store):
     from fleet_review.sources import load_scenes
 
     (i,) = [x for x in pr.verdict_items(data, load_scenes(data), store) if x.scene == "ch1-s002"]
-    assert (i.rank, i.reason) == (4, "accuracy: 2 sampled entries need a verdict")
+    assert (i.stage, i.kind, i.reason) == (5, "pass2", "2 sampled entries need a verdict.")
 
 
 def test_a_corrupt_pass2_or_reference_file_never_breaks_sampling(scene, data, store, client):
@@ -474,7 +481,7 @@ def picks(data, scn):
 
 
 def full_review(items):
-    return {i.scene for i in items if i.rank == 2}
+    return {i.scene for i in items if i.reason == FULL}
 
 
 @pytest.fixture
@@ -525,7 +532,7 @@ def test_a_verdict_outside_correct_wrong_unsure_counts_as_missing(two_scenes, da
     put_doc(data, "ch1-s003", 0)
     put_verdicts(store, data, "ch1-s001", {"e0": "bogus", "e1": ["wrong"], "e2": "correct"})
     (i,) = [x for x in chapter_items(data, store) if x.scene == "ch1-s001"]
-    assert (i.rank, i.reason) == (4, "accuracy: 2 sampled entries need a verdict")
+    assert (i.stage, i.reason) == (5, "2 sampled entries need a verdict.")
 
 
 def test_unsure_verdicts_are_queued_but_do_not_trigger_full_review(two_scenes, data, store):
@@ -533,9 +540,7 @@ def test_unsure_verdicts_are_queued_but_do_not_trigger_full_review(two_scenes, d
     put_doc(data, "ch1-s003", 0)
     put_verdicts(store, data, "ch1-s001", {"e0": "unsure", "e1": "correct", "e2": "correct"})
     items = [x for x in chapter_items(data, store) if x.scene == "ch1-s001"]
-    assert [(i.rank, i.reason) for i in items] == [
-        (4, "accuracy: 1 unsure verdicts need a decision")
-    ]
+    assert [(i.stage, i.reason) for i in items] == [(5, "1 unsure verdicts need a decision.")]
 
 
 def _room(client):

@@ -68,7 +68,7 @@ def test_after_writes_one_start_row_on_the_next_scene(client, data, store, lo):
 
 
 def test_a_join_does_not_confirm_the_neighbour(client, data, store, lo):
-    post(client, "before")
+    assert post(client, "before").status_code == 200
     assert not view(data, store, "ch1-s002").reviewed
 
 
@@ -261,7 +261,10 @@ def test_leftover_window_is_pure():
 
 
 def test_neighbour_changed_after_a_join(client, data, store, lo):
-    post(client, "before")
-    q = client.get("/api/queue").json()
-    border = [i for i in q if i["panel"] == "borders" and i["scene"] in ("ch1-s001", "ch1-s003")]
-    assert border and border[0]["reason"].startswith("neighbour changed")
+    # the fixture's own newest border row is ch1-s002's end; the join on ch1-s003's start must replace it
+    assert post(client, "after").status_code == 200
+    q = {i["scene"]: i for i in client.get("/api/queue").json() if i["panel"] == "borders"}
+    assert q["ch1-s002"]["kind"] == "neighbour"
+    assert q["ch1-s002"]["reason"] == (
+        "You moved ch1-s003's start by -5.0 s, so this end may need to follow."
+    )

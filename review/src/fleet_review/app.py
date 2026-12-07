@@ -34,7 +34,19 @@ from .sources import (
     load_scenes,
     validate_card,
 )
-from .state import EPS, QueueItem, SceneView, build_queue, card_state, confirmed, scene_views
+from .state import (
+    EPS,
+    STAGES,
+    Progress,
+    QueueItem,
+    SceneView,
+    build_queue,
+    card_state,
+    confirmed,
+    leftover_item,
+    progress,
+    scene_views,
+)
 from .store import Store
 
 LEFTOVER_LOCK = threading.Lock()  # the check that a leftover still exists and its rows are one step
@@ -197,16 +209,21 @@ def create_app(
     def names_items(scenes, first):
         try:
             model = names_model(scenes)
-        except SourceError as e:  # never fail the whole queue for the table (as bible.queue_items)
-            return [QueueItem(next(iter(first.values())), "names", 1, f"names skipped: {e}", url="/names")] if first else []  # fmt: skip
+        # never fail the whole queue for the table (as bible.queue_items): a note above the deck
+        except SourceError as e:
+            return [QueueItem(next(iter(first.values())), "names", 0, f"Can't read: {e}", url="/names", kind="problem")] if first else []  # fmt: skip
         if model is None:
             return []
         return namecands.queue_items(model[5], first, model[6])
 
-    def extra_items(scenes):
+    def first_scenes(scenes) -> dict[str, str]:
         first = {}
         for s in sorted(scenes, key=lambda s: s.start):
             first.setdefault(s.chapter, s.scene)
+        return first
+
+    def extra_items(scenes):
+        first = first_scenes(scenes)
         return (
             bible.queue_items(chapter_dirs(data, scenes), first, store)
             + names_items(scenes, first)
@@ -227,27 +244,145 @@ def create_app(
         2026-12-06)."""
         return runner is not None and plain_id(view.borders.scene) and confirmed(view)
 
+    # "Skip for now" (ADR 0092): item key -> the stage it was skipped in, insertion order = oldest skip first. In
+    # memory like the runner's runs, so every page and /next agree; a restart forgets them.
+    skips: dict[tuple[str, str, str], int] = {}
+    skips_lock = threading.Lock()
+
+    def live_joins(scene: str, view: SceneView) -> list:
+        """The scene's leftover joins that still apply: live rows (leftovers.joined) whose border is not stale."""
+        return [
+            c
+            for c in leftovers.joined(store, scene)
+            if not (view.start if c.target == "border.start" else view.end).stale
+        ]
+
+    def described_before_join(scene: str, view: SceneView, t) -> bool:
+        """A job's results on disk are older than a live join: they do not cover the added seconds (ADR 0090)."""
+        rows = live_joins(scene, view)
+        folder = data / scene / t.results
+        if not rows or not folder.is_dir():
+            return False
+        newest = max((p.stat().st_mtime for p in folder.rglob("*") if p.is_file()), default=None)
+        made = max(datetime.datetime.fromisoformat(c.made_at).timestamp() for c in rows)
+        return newest is not None and made > newest
+
+    def job_states(scene: str, view: SceneView) -> list[tuple[str, object, str]]:
+        """(type name, type, state) per job type on a runnable scene; a done job described before a join is
+        "again". Empty without a runner or for a scene no job may run on."""
+        if not runnable(view):
+            return []
+        out = []
+        for name, t in runner.types.items():
+            st = runner.snapshot(scene, name)["state"]
+            if st == "done" and described_before_join(scene, view, t):
+                st = "again"
+            out.append((name, t, st))
+        return out
+
+    def leftover_items(scenes, views) -> list[QueueItem]:
+        first = first_scenes(scenes)
+        return [
+            leftover_item(lo, first[ch])
+            for ch, found in leftovers.all_leftovers(scenes, views, store).items()
+            for lo in found
+        ]
+
     def queue(scenes, ds):
-        """The review queue, then "<type> not run" per job type on a runnable scene (rank 6, ADR 0069)."""
+        """The review queue in stage order (ADR 0092): borders, leftovers, the jobs to run on confirmed scenes, then
+        the checks; skipped items last in their stage."""
+        views = scene_views(scenes, store)
 
         def not_run(scene: str) -> list[tuple[str, str]]:
-            # build_queue asks for confirmed scenes only; the id is checked before it reaches the runner
-            if runner is None or not plain_id(scene):
-                return []
-            return [
-                (f"run-{name}", f"{t.label.lower()} not run")
-                for name, t in runner.types.items()
-                if runner.snapshot(scene, name)["state"] == "none"
-            ]
+            out = []
+            for name, t, st in job_states(scene, views[scene]):
+                label = t.label.lower()
+                if st == "none":
+                    reason = f"The borders are confirmed; {label} has not run on this scene yet."
+                elif st == "again":
+                    reason = f"Described before the leftover was joined; {label} has to run again."
+                else:
+                    continue
+                out.append((f"run-{name}", reason))
+            return out
 
-        more = extra_items(scenes)
-        return build_queue(scenes, store, ds, more=more, not_run=not_run if runner else None)
+        with skips_lock:
+            skipped = dict(skips)
+        items = build_queue(
+            scenes,
+            store,
+            ds,
+            more=extra_items(scenes),
+            not_run=not_run if runner else None,
+            leftover_items=leftover_items(scenes, views),
+            skips=skipped,
+        )
+        # a skip ends when its item leaves the queue or changes stage
+        here = {(i.key, i.stage) for i in items}
+        with skips_lock:
+            for k, st in skipped.items():
+                if (k, st) not in here:
+                    skips.pop(k, None)
+        return items
+
+    def deck(items: list[QueueItem]) -> list[QueueItem]:
+        """The cards: file problems (stage 0) are notes, never a card, a skip or /next's target."""
+        return [i for i in items if i.stage > 0]
 
     def next_url(scenes, ds) -> str | None:
-        q = queue(scenes, ds)
+        q = deck(queue(scenes, ds))
         if not q:
             return None
         return q[0].url or f"/scene/{q[0].scene}#{q[0].panel}"
+
+    def stage_done(chapter: str, scenes, views, ds) -> dict[int, int]:
+        """The finished units of one chapter per stage (ADR 0092's progress), derived on each call."""
+        mine = [views[s.scene] for s in scenes if s.chapter == chapter and s.scene in views]
+        done = dict.fromkeys(STAGES, 0)
+        done[2] = sum(1 for v in mine if confirmed(v) and v.borders.kind != "leftover")
+        done[3] = sum(1 for st in leftovers.stretches(store) if st.chapter == chapter)
+        done[3] += sum(len(live_joins(v.borders.scene, v)) for v in mine)
+        if runner is not None:
+            done[4] = sum(
+                1
+                for v in mine
+                for _, _, st in job_states(v.borders.scene, v)
+                if st in ("done", "running")
+            )
+        for v in mine:
+            d = ds.get(v.borders.scene)
+            if d is not None and card_state(v, d, store).reviewed:
+                done[5] += 1
+            try:
+                got = pass2review.load_v2(data / v.borders.scene)
+            except pass2review.Unreadable:
+                got = None  # the queue carries the note
+            if got is not None:
+                texts = pass2review.effective_on(store, v.borders.scene, pass2review.TEXTS, got[1])
+                done[5] += int(texts[0] is not None)
+        folder = chapter_dirs(data, scenes).get(chapter)
+        try:
+            st = bible.bible_state(folder, chapter, store) if folder is not None else None
+        except bible.BibleFileError:
+            st = None
+        done[5] += int(st is not None and bool(st.confirmed))
+        try:
+            model = names_model(scenes)
+        except SourceError:
+            model = None
+        view = model[5].get(chapter) if model is not None else None
+        done[5] += int(view is not None and view.doc is not None)
+        return done
+
+    def queue_progress(chapter: str) -> Progress:
+        scenes, views, ds = state()
+        chapter_of = {s.scene: s.chapter for s in scenes}
+        return progress(
+            queue(scenes, ds), chapter_of, chapter, stage_done(chapter, scenes, views, ds)
+        )
+
+    # the card page's progress line (Task 7) reads it; so do the tests
+    app.state.queue_progress = queue_progress
 
     def agreement_table():
         try:
@@ -291,7 +426,29 @@ def create_app(
     @app.get("/api/queue")
     def api_queue():
         scenes, _, ds = state()
-        return [i.__dict__ for i in queue(scenes, ds)]
+        return [dict(i.__dict__) for i in queue(scenes, ds)]
+
+    @app.post("/api/queue/skip")
+    def skip_item(body: dict):
+        """Skip for now (`on: true`) or its Undo (`on: false`) for one deck item, by its key (ADR 0092)."""
+        k, on = body.get("key"), body.get("on")
+        if not (isinstance(k, list) and len(k) == 3 and all(isinstance(x, str) for x in k)):
+            raise HTTPException(400, "key must be [panel, scene, url], three strings")
+        if not isinstance(on, bool):
+            raise HTTPException(400, "on must be true or false")
+        k = tuple(k)
+        scenes, _, ds = state()
+        items = deck(queue(scenes, ds))
+        with skips_lock:
+            if on:
+                stage = next((i.stage for i in items if i.key == k), None)
+                if stage is None:
+                    raise HTTPException(400, "no such item in the queue")
+                skips.pop(k, None)  # a new skip is the newest: it goes behind every other skip
+                skips[k] = stage
+            elif skips.pop(k, None) is None:
+                raise HTTPException(400, "this item is not skipped")
+        return {"skipped": on}
 
     @app.get("/next")
     def next_item():

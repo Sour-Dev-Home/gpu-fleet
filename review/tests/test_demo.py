@@ -30,7 +30,9 @@ def test_demo_shows_every_queue_reason_and_status(tmp_path, fake_ffmpeg):
     scenes = load_scenes(data)
     drafts = {s.scene: d for s in scenes if (d := load_card_draft(data, s.scene))}
     queue = build_queue(scenes, store, drafts)
-    assert sorted({i.rank for i in queue}) == [1, 2, 3, 4, 5]
+    kinds = {i.kind for i in queue if i.panel == "borders"}
+    assert kinds == {"conflict", "neighbour", "stale", "low", "new"}  # every border reason
+    assert {i.stage for i in queue if i.panel == "borders"} == {1, 2}
     assert any(i.panel == "card" for i in queue), "the card panel shows too"
     statuses = {status_of(v)[1] for v in scene_views(scenes, store).values()}
     assert {"confirmed", "conflict", "stale", "not reviewed"} <= statuses

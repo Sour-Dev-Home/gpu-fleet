@@ -11,7 +11,7 @@ import json
 from dataclasses import dataclass
 from pathlib import Path
 
-from .pages import BADGES, status_of
+from .pages import status_of
 from .sources import SceneBorders, SourceError
 from .state import QueueItem, SceneView
 
@@ -101,11 +101,11 @@ def load_run(folder: Path, source_sha256: str) -> Run:
 
 
 def scene_state(view: SceneView, borders_items: dict[str, QueueItem]) -> tuple[str, str]:
-    """(state, reason) as the queue shows it: a queued scene takes its queue badge and reason, any other its review
-    status (confirmed). So the strip and the queue never disagree."""
+    """(state, reason) as the queue shows it: a queued scene takes its queue item's kind and sentence, any other its
+    review status (confirmed). So the strip and the queue never disagree."""
     item = borders_items.get(view.borders.scene)
     if item is not None:
-        return BADGES.get(item.rank, "new"), item.reason
+        return item.kind, item.reason
     return status_of(view)
 
 

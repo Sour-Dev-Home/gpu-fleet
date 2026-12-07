@@ -17,13 +17,14 @@ CARD = {
 
 
 def test_queue_and_next(client):
+    # one stage (Borders), so chapter order decides (ADR 0092)
     assert [i["scene"] for i in client.get("/api/queue").json()] == [
-        "ch1-s003",
         "ch1-s001",
         "ch1-s002",
+        "ch1-s003",
     ]
     r = client.get("/next", follow_redirects=False)
-    assert r.status_code == 303 and r.headers["location"] == "/scene/ch1-s003#borders"
+    assert r.status_code == 303 and r.headers["location"] == "/scene/ch1-s001#borders"
     assert "ch1-s003" in client.get("/").text
 
 
