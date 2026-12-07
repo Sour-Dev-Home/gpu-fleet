@@ -644,7 +644,6 @@ def create_app(
             summary,
             listed,
             bible_text,
-            lefts,
             decisions=decisions,
             first=first,
         )

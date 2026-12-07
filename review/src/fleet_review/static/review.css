@@ -776,7 +776,7 @@ select {
   margin: var(--space-3) 0 var(--space-2); }
 .chapter-tools .sect { margin: 0 auto 0 0; }
 .cstrip { position: relative; height: 34px; margin: 0 0 4px; cursor: crosshair; user-select: none; } /* drag is mouse-only: a touch still pans */
-.sb { position: absolute; top: 0; bottom: 0; box-sizing: border-box; min-height: 0; padding: 0; overflow: hidden;
+.sb { position: absolute; top: 0; bottom: 0; box-sizing: border-box; min-height: 0; min-width: 4px; padding: 0; overflow: hidden;
   border: 1px solid var(--ink-soft); border-radius: 3px; background: transparent; cursor: pointer; }
 .sb:is(:hover, [data-force~=hover]):not(:disabled) { background: transparent; border-color: var(--ink); }
 /* muted (a movie, described by hand) is filled like done, as the old strip drew it */
@@ -855,6 +855,7 @@ details.timing > summary { min-height: 40px; box-sizing: border-box; padding: va
 .srow .listen { position: relative; z-index: 1; gap: 0.35em; margin-right: var(--space-2); border-color: var(--field-edge); opacity: 0; transition: opacity var(--dur-fast) var(--ease-out); }
 .srow:hover .listen, .srow:focus-within .listen, .srow.current-row .listen, .srow .listen:focus-visible { opacity: 1; }
 @media (hover: none) { .srow .listen { opacity: 1; } }
+.srow .listen.row-slot { visibility: hidden; pointer-events: none; }
 .listen .icon, .dpanel .acts .icon { width: 0.7rem; height: 0.7rem; flex: none; }
 
 /* the detail panel */

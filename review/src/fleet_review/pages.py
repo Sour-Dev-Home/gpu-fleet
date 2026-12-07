@@ -799,14 +799,13 @@ def chapter_page(
     summary: dict,
     scenes: Sequence[dict],
     bible: str = "",
-    leftovers: Sequence[dict] = (),
     decisions: Sequence[tuple[Decision, tuple[str, str, str]]] = (),
     first: str = "",
 ) -> str:
     """The chapter view's shell (ADR 0051, 0083, 0093); chapter.js draws the rows from /api/chapter/{chapter}.
     No text from the game is on this page: the panel fetches one line's text when it opens.
     `scenes` (scene + state + end) gives the header's footage length; `bible` is the bible's state in words;
-    `leftovers` (start, end, url) are counted in the header (ADR 0090); `decisions` are one (Decision, queue key)
+    the header's leftover counts come in with `summary` (ADR 0090); `decisions` are one (Decision, queue key)
     per leftover, rendered as a template chapter.js clones into the panel; `first` is the chapter's first scene."""
     legend = "".join(
         f"<li><span class='sw {cls}'></span>{word}</li>"

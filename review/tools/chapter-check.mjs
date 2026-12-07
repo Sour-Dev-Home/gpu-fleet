@@ -98,7 +98,29 @@ try {
   const shown = await opacityOf(`${ROW(sel0)} a.listen`), hidden = await opacityOf(`${ROW(other)} a.listen`);
   check("Listen shows on the selected row and not on an unselected, unhovered one", shown === "1" && hidden === "0", `${shown} / ${hidden}`);
 
+  // every row's pill sits in the same column, the leftover's and a scene's alike
+  const pillX = await b.js(`[...new Set([...document.querySelectorAll('li.srow')].filter(li => li.querySelector('.pill'))
+    .map(li => Math.round(li.querySelector('.pill').getBoundingClientRect().right)))]`);
+  check("the pills of all rows end at the same x", pillX.length === 1, JSON.stringify(pillX));
+
   // ---- 3. the strip ----
+  // one block per scene, leftover and skipped stretch, in story order (the items ChapterPlan makes from the payload)
+  const wantBlocks = await b.js(`ChapterPlan.items(${JSON.stringify(P)}).map(i => i.kind + ':' + i.key)`);
+  const gotBlocks = await b.js(`[...document.querySelectorAll('#strip .sb')].sort((a, c) => parseFloat(a.style.left) - parseFloat(c.style.left))
+    .map(x => x.dataset.kind + ':' + x.dataset.key)`);
+  check("one strip block per item, in story order", wantBlocks.length > 0 && same(gotBlocks, wantBlocks), `${gotBlocks.length} of ${wantBlocks.length}`);
+  const badLabels = [];
+  for (const s of scenes) {
+    const lab = await b.js(`document.querySelector('#strip .sb[data-kind=scene][data-key=${s.scene}]')?.getAttribute('aria-label') ?? null`);
+    const word = s.state === "done" ? "confirmed" : await b.js(`ChapterPlan.word(${q(s.state)})?.[1] ?? null`);
+    const want = word ? `${range(s.start, s.end)}, ${word}` : range(s.start, s.end);
+    if (lab !== want) badLabels.push(`${s.scene}: ${lab} want ${want}`);
+  }
+  check("every scene block names its range and state word", badLabels.length === 0, badLabels.join(" | ") || "ok");
+  const lb = await b.js(`(() => { const x = document.querySelector('#strip .sb.leftover'); return x && { label: x.getAttribute('aria-label'),
+    image: getComputedStyle(x).backgroundImage }; })()`);
+  check("the leftover block is hatched and labelled leftover <range>, to review",
+        lb && lb.image !== "none" && lb.label === `leftover ${range(left.start, left.end)}, to review`, JSON.stringify(lb));
   const strip = await b.js(`(() => { const probe = c => { const p = document.createElement('span'); p.style.background = c; p.style.color = c;
       document.body.append(p); const s = getComputedStyle(p), out = [s.backgroundColor, s.color]; p.remove(); return out; };
     const done = probe('var(--done)')[0], red = probe('var(--conflict)')[1];
@@ -178,6 +200,25 @@ try {
   await click(b, "#p-save");
   check("clearing the field clears the mark", await toastSays(`Choices cleared in ${mr}.`) && same(await markOf(), { keys: [], none: false }),
         `${await toastText()} ${JSON.stringify(await markOf())}`);
+  // an Undo pressed while another save is in flight says so (it was dropped silently before)
+  await typeInto("#p-keys", k1);
+  await click(b, "#p-save");
+  await toastSays("Saved 1 choice line in");
+  await b.js(`(() => { window.__fetch = window.fetch; window.fetch = (u, o) => (/\\/choices$/.test(String(u)) && o && o.method === "POST"
+    ? new Promise(r => setTimeout(r, 2500)).then(() => window.__fetch(u, o)) : window.__fetch(u, o)); return true; })()`);
+  await typeInto("#p-keys", `${k1}, ${k2}`);
+  await click(b, "#p-save");
+  await clickUndo();
+  check("an Undo during a save in flight says to wait",
+        await settled(`(t => t.classList.contains('show') && t.classList.contains('error') && t.textContent === 'Wait for the save to finish.')(document.getElementById('toast'))`),
+        await toastText());
+  await settled(`!document.querySelector('#p-marks[aria-busy]')`, 15000);
+  await b.js("window.fetch = window.__fetch; true");
+  check("the save that was in flight still lands", same(await markOf(), { keys: [k1, k2].sort(), none: false }), JSON.stringify(await markOf()));
+  await typeInto("#p-keys", "");
+  await click(b, "#p-save");
+  check("clearing the field clears the mark again", await toastSays(`Choices cleared in ${mr}.`) && same(await markOf(), { keys: [], none: false }),
+        `${await toastText()} ${JSON.stringify(await markOf())}`);
 
   // ---- 6. Timing details ----
   await click(b, "#timing summary");
@@ -254,9 +295,29 @@ try {
         && await b.js(`document.querySelector('#strip .sb.skipped').getAttribute('aria-current')`) === "true",
         `${await text("#panel .sub-id")} ${await b.js("document.getElementById('p-history')?.getAttribute('href')")}`);
   check("the leftover row is gone", await b.js(`!document.querySelector(${q(ROW(addr))})`), "");
+  check("after a choice's reload the focus is on the panel heading", await b.js("document.activeElement?.id === 'p-title'"), await b.js("document.activeElement?.id || document.activeElement?.tagName"));
+  // 5. a short skipped stretch keeps a clickable width
+  const sw = await b.js(`document.querySelector('#strip .sb.skipped').getBoundingClientRect().width`);
+  check("a skipped block is at least 3 px wide", sw >= 3, String(sw));
   await arm();
   await clickUndo();
+  const backHash = await b.js(`ChapterPlan.formatHash({ kind: "x", value: ${q(addr)} })`);
   check("Undo brings the leftover row back", await reloaded() && await b.js(`!!document.querySelector(${q(ROW(addr))})`) && (await payload()).leftovers.length === P.leftovers.length, "");
+  check("Undo keeps the place: the hash is the leftover's and the panel is its panel",
+        await b.js("location.hash") === backHash && (await text("#p-title")).startsWith(`Leftover ${range(left.start, left.end)}`)
+        && await selectedKey() === addr, `${await b.js("location.hash")} ${await text("#p-title")}`);
+  check("after Undo's reload the focus is on the panel heading", await b.js("document.activeElement?.id === 'p-title'"), await b.js("document.activeElement?.id || document.activeElement?.tagName"));
+
+  // 6. a breakpoint change moves the panel and keeps the focus in it
+  await b.js("document.getElementById('p-title').focus(); true");
+  await b.send("Emulation.setDeviceMetricsOverride", { width: 800, height: 800, deviceScaleFactor: 1, mobile: false });
+  check("the panel moves under its row at a narrow width, focus kept",
+        await settled("document.getElementById('panel').parentElement.classList.contains('panel-host') && document.activeElement?.id === 'p-title'"),
+        await b.js("document.getElementById('panel').parentElement.className + ' ' + (document.activeElement?.id || document.activeElement?.tagName)"));
+  await b.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+  check("and back to its column, focus kept",
+        await settled("document.getElementById('panel').parentElement.id === 'panel-col' && document.activeElement?.id === 'p-title'"),
+        await b.js("document.getElementById('panel').parentElement.id + ' ' + (document.activeElement?.id || document.activeElement?.tagName)"));
 
   // ---- 9. drag to zoom and Whole chapter ----
   await load();

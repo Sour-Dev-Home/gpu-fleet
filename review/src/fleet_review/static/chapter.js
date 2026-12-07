@@ -36,7 +36,13 @@ async function chapterView() {
   const note = takeToast();
   if (note && typeof note.said === "string") {
     if (note.error) toast(note.said, true);
-    else toast(note.said, false, undoFor(note, () => location.reload()));
+    else toast(note.said, false, undoFor(note, () => {
+      // the choice moved the hash to the new scene; Undo goes back to the leftover it restores
+      if (typeof note.back === "string" && note.back.startsWith("#")) history.replaceState(null, "", note.back);
+      // say so on the reloaded page (and keep focus in the panel) unless a failed revert left its own message
+      try { if (sessionStorage.getItem("fleet-toast") === null) keepToast({ said: "Undone." }); } catch { /* no storage */ }
+      location.reload();
+    }));
   }
 
   // ---- small builders: every string goes in as text ----
@@ -187,6 +193,11 @@ async function chapterView() {
       a.setAttribute("aria-label", `Listen to ${range(it.start, it.end)}`);
       a.append(playIcon(), " Listen");
       li.append(a);
+    } else { // no Listen here, but the slot stays so every row's pill sits in the same column
+      const ph = el("span", "btn listen row-slot");
+      ph.setAttribute("aria-hidden", "true");
+      ph.append(playIcon(), " Listen");
+      li.append(ph);
     }
     list.append(li);
   }
@@ -395,7 +406,7 @@ async function chapterView() {
     data.choices[scene] = { keys: [...new Set(keys)].sort(), none };
     renderPanel(keep);
     toast(message, false, () => {
-      if (saving) return;
+      if (saving) { toast("Wait for the save to finish.", true); return; }
       postMark(scene, before)
         .then(k => { data.choices[scene] = before; renderPanel(k); toast("Undone."); })
         .catch(e => { renderPanel(); toast(e.message, true); });
@@ -475,7 +486,10 @@ async function chapterView() {
     }
     panel.append(tpl.content.cloneNode(true));
     // once per fresh clone: one request at a time, a 409 reloads; success reloads with its toast kept
-    wireLeftover(panel, body => { keepToast({ said: body.said, recorded: body.recorded }); location.reload(); });
+    wireLeftover(panel, body => {
+      keepToast({ said: body.said, recorded: body.recorded, back: CP.formatHash({ kind: "x", value: it.key }) });
+      location.reload();
+    });
     const key = JSON.parse(tpl.dataset.key), skip = "/api/queue/skip";
     const skipBtn = panel.querySelector("[data-skip]"), acts = skipBtn?.closest(".acts");
     if (!skipBtn || !acts) return;
@@ -491,9 +505,12 @@ async function chapterView() {
       if (acts.getAttribute("aria-busy") === "true") return;
       lock(true);
       post(skip, { key, on: true })
-        .then(() => toast(`Skipped ${r} for now.`, false, () => post(skip, { key, on: false })
-          .then(() => toast("Undone."))
-          .catch(e => toast(e.message, true))))
+        .then(() => toast(`Skipped ${r} for now.`, false, () => {
+          if (acts.getAttribute("aria-busy") === "true") { toast("Wait for the save to finish.", true); return; }
+          post(skip, { key, on: false })
+            .then(() => toast("Undone."))
+            .catch(e => toast(e.message, true));
+        }))
         .catch(e => toast(e.message, true))
         .finally(() => lock(false));
     });
@@ -513,6 +530,11 @@ async function chapterView() {
   // ---- narrow: the panel opens under the selected row (ChapterPlan.anchorOf), else in its own column ----
   const narrow = matchMedia("(max-width: 60rem)"), col = $("panel-col");
   function placePanel() {
+    const had = panel.contains(document.activeElement) ? document.activeElement : null;
+    movePanel();
+    if (had && document.activeElement !== had && panel.contains(had)) had.focus({ preventScroll: true });
+  }
+  function movePanel() {
     let host = list.querySelector(":scope > li.panel-host");
     if (!narrow.matches) {
       if (panel.parentElement !== col) col.append(panel);
@@ -664,6 +686,8 @@ async function chapterView() {
 
   drawStrip();
   select(resolve(CP.parseHash(location.hash)));
+  // a reload that restored a kept toast (a leftover choice or its Undo): keep keyboard users in the panel
+  if (note && typeof note.said === "string") $("p-title")?.focus({ preventScroll: true });
 }
 
 chapterView();
