@@ -1,6 +1,6 @@
 # 0088: The names page asks one question at a time for the next name, and names can wait for later lines
 
-**Status:** Proposed
+**Status:** Accepted (maintainer, 2026-12-06: "approve")
 **Date:** 2026-12-06
 
 Changes the page of [ADR 0070](0070-names-page-game-wide-reveals.md) (groups of rows with their own buttons), replaces

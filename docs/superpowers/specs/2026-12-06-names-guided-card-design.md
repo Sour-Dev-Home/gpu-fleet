@@ -1,6 +1,6 @@
 # Names page: a guided card for the next name, a plain table for the rest
 
-**Date:** 2026-12-06 · **ADR:** [0088](../../adr/0088-names-page-guided-card.md) (Proposed) · **Builds on:** ADR 0070
+**Date:** 2026-12-06 · **ADR:** [0088](../../adr/0088-names-page-guided-card.md) (Accepted) · **Builds on:** ADR 0070
 (the names page), 0083 (the page frame), 0085 (guard every unrevealed name), 0086 (exact-case names), 0087 (save an
 undecided name)
 
