@@ -783,7 +783,9 @@ def test_listen_scripts_set_text_safely_and_are_served():
 
     assert pages.LISTEN_SCRIPTS == (
         "pass2join.js",
+        "pass2-plan.js",
         "listen-plan.js",
+        "listen-review.js",
         "listen.js",
         "listen-strip.js",
         "listen-panel.js",

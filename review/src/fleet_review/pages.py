@@ -28,6 +28,7 @@ def assets() -> dict[str, str]:
     names += ["names-plan.js", "names.js"]
     names += ["run-plan.js", "run-panel.js", "toast-plan.js", "styleguide.js", "queue.js"]
     names += ["leftover.js", "borders-plan.js", "chapter-plan.js", "pass2-plan.js"]
+    names += ["listen-review.js"]
     names += [
         "fonts/" + f.name for f in _STATIC.joinpath("fonts").iterdir() if f.name.endswith(".woff2")
     ]
@@ -1134,7 +1135,9 @@ RUN_PASS2_WHY = "Pass 2 is not built yet (ADR 0053); this runs it again once it 
 T_NOTE = "Previews which entries would move to another line. Texts stay with their shots until pass 2 runs again."  # fmt: skip
 LISTEN_SCRIPTS: tuple[str, ...] = (
     "pass2join.js",
+    "pass2-plan.js",
     "listen-plan.js",
+    "listen-review.js",
     "listen.js",
     "listen-strip.js",
     "listen-panel.js",

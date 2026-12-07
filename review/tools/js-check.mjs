@@ -1176,7 +1176,7 @@ test("names: an answer's status says what the page does next", () => {
 });
 
 test("every static script of the room parses (a syntax error would only show in the browser)", () => {
-  for (const f of ["listen.js", "listen-panel.js", "listen-plan.js", "listen-strip.js"])
+  for (const f of ["listen.js", "listen-panel.js", "listen-plan.js", "listen-strip.js", "listen-review.js"])
     assert.doesNotThrow(() => new vm.Script(readFileSync(join(STATIC, f), "utf8"), { filename: f }), f);
 });
 
@@ -1586,4 +1586,136 @@ test("pass2 keyAction: J K 1 2 3 E D U; nothing while typing or with a modifier;
   assert.equal(k("1", { typing: true }), null);
   assert.equal(k("j", { mods: true }), null);
   for (const x of ["4", "F1", "Enter", "x", ""]) assert.equal(k(x), null, x);
+});
+
+// listen-review.js: the listening room's page rules (ADR 0093)
+const LR = load("pass2join.js", "pass2-plan.js", "listen-plan.js", "listen-review.js").ListenReview;
+const DOC_V2 = { schema: "pass2-v2", kind: "evt", entries: [
+  { id: "orientation", seq: 1, type: "orientation", importance: "essential", brief: "Morning.", full: "Morning in a square.", shots: [1] },
+  { id: "box:demo_002:3", seq: 2, type: "box", event: "demo_002", order: 3, importance: "essential", brief: "A satchel.", full: "A satchel on the cobbles.", shots: [2] },
+  { id: "silent:1", seq: 3, type: "silent", importance: "detail", after: "demo_002:3", offset: 0, room: 2.5, fits_chars: 37, brief: "Pigeons.", full: "Pigeons circle.", shots: [3] },
+  { id: "box:demo_002:4", seq: 4, type: "box", event: "demo_002", order: 4, importance: "detail", brief: "A bell.", full: "A bell rings.", shots: [4] },
+] };
+const ROOM_B = { ...ROOM, lines: [{ ...ROOM.lines[0], speaker: "Bram" }, ROOM.lines[1]] };
+const V1_DOC = { summary: ENTRIES.summary, lines: ENTRIES.lines };
+
+test("mss: whole seconds rounded down, never 0:60", () => {
+  for (const [t, want] of [[0, "0:00"], [4.9, "0:04"], [59.99, "0:59"], [60, "1:00"], [754.2, "12:34"], [-1, "0:00"]])
+    assert.equal(LR.mss(t), want, String(t));
+});
+
+test("placeOf says where a text sits in words, never an id", () => {
+  const items = LR.itemsOf(DOC_V2);
+  assert.deepEqual(plain(items.map(i => LR.placeOf(i, ROOM_B))),
+    ["Scene opening", "At Bram's line", "Quiet moment after line 3", "At line 4"]);
+  assert.equal(LR.placeOf({ id: "c", type: "choice", key: "demo_002:3" }, ROOM_B), "At Bram's choice");
+  assert.equal(LR.placeOf({ id: "c", type: "choice", key: "demo_002:4" }, ROOM_B), "At the choice at line 4");
+  assert.equal(LR.placeOf({ id: "card", type: "card" }, ROOM_B), "Before playback");
+  assert.equal(LR.placeOf({ id: "recap", type: "recap" }, MOVIE), "After the movie");
+  assert.equal(LR.placeOf({ id: "silent:2", type: "silent", at: 6.2 }, MOVIE), "Quiet moment at 0:06");
+  assert.equal(LR.placeOf({ id: "silent:3", type: "silent" }, ROOM_B), "Quiet moment before line 1");
+  assert.equal(LR.placeOf({ id: "summary" }, EVT), "Scene opening");
+  assert.equal(LR.placeOf({ id: "demo_002:4", event: "demo_002", order: 4 }, EVT), "At Bram's line");
+  assert.equal(LR.placeOf({ id: "demo_001:1", event: "demo_001", order: 1, at: 6.2, gap: 1.3 }, MOVIE), "Quiet moment after line 1");
+  for (const i of items) assert.ok(!/demo_|box:|silent:/.test(LR.placeOf(i, ROOM_B)));
+});
+
+test("scriptRows: the lines and the texts in time order, a text after its line", () => {
+  const ids = rows => plain(rows.map(r => (r.kind === "line" ? `line ${r.key}` : r.id)));
+  assert.deepEqual(ids(LR.scriptRows(ROOM_B, LR.itemsOf(DOC_V2))),
+    ["orientation", "line demo_002:3", "box:demo_002:3", "silent:1", "line demo_002:4", "box:demo_002:4"]);
+  assert.deepEqual(ids(LR.scriptRows(EVT, LR.itemsOf(V1_DOC))),
+    ["summary", "line demo_002:3", "demo_002:3", "line demo_002:4", "demo_002:4", "line demo_002:5"]);
+});
+
+test("heard: the events that say a text in place, and the texts the mod says at these switches", () => {
+  const ent = LP.sourceOf(DOC_V2, null);
+  assert.equal(LR.heardIdOf({ kind: "describe", key: "box:demo_002:3" }, ent), "box:demo_002:3");
+  assert.equal(LR.heardIdOf({ kind: "summary", key: "orientation" }, ent), "orientation");
+  assert.equal(LR.heardIdOf({ kind: "gap", key: "silent:1" }, ent), "silent:1");
+  assert.equal(LR.heardIdOf({ kind: "open", key: "demo_002:4", entry: true }, ent), "box:demo_002:4");
+  assert.equal(LR.heardIdOf({ kind: "open", key: "demo_002:3", entry: false }, ent), null);
+  assert.equal(LR.heardIdOf({ kind: "voice-end", key: "demo_002:3" }, ent), null);
+  assert.equal(LR.idOf(ent, "demo_002:3"), "box:demo_002:3");
+  assert.equal(LR.idOf(LP.sourceOf(V1_DOC, null), "demo_002:3"), "demo_002:3");
+  // at verbosity essential the detail quiet moment is never said: it is not counted (spec Risks)
+  assert.deepEqual(plain([...LR.hearable(ROOM_B, ent, SWT)]),
+    [["orientation", 0], ["box:demo_002:3", 4], ["box:demo_002:4", 11]]);
+  assert.ok(LR.hearable(ROOM_B, ent, { ...SWT, verbosity: "every" }).has("silent:1"));
+  const hear = new Map([["a", 0], ["b", 4], ["c", 11]]);
+  assert.equal(LR.firstUnheardAt(hear, new Set(["a"])), 4);
+  assert.equal(LR.firstUnheardAt(hear, new Set(["a", "b", "c"])), null);
+  assert.equal(LR.heardCount(hear, new Set(["a", "gone"])), 1); // a text no longer said here does not count
+  assert.equal(LR.heardStoreKey("d1-s003", "ab12"), "fleet-listen-heard:d1-s003:ab12");
+  assert.equal(LR.heardStoreKey("d1-s003", ""), "fleet-listen-heard:d1-s003:none");
+});
+
+test("primaryState: listen first, then mark; edits, a missing importance and a done review block marking", () => {
+  const S = { hasV2: true, total: 3, heard: 0, dirty: 0, missing: 0, reviewed: false };
+  const p = s => plain(LR.primaryState({ ...S, ...s }));
+  const mark = (disabled, why) => ({ label: "Mark texts reviewed", act: "mark", disabled, why });
+  assert.deepEqual(p({ hasV2: false, heard: 1 }), { label: "Play from start", act: "play", disabled: false, why: "" });
+  assert.deepEqual(p({}), { label: "Play from start", act: "play", disabled: false, why: "0 of 3 texts heard" });
+  assert.deepEqual(p({ heard: 2 }), { label: "Keep listening", act: "keep", disabled: false, why: "2 of 3 texts heard" });
+  assert.deepEqual(p({ heard: 3, dirty: 2, missing: 1 }), mark(true, "Save your edits first"));
+  assert.deepEqual(p({ heard: 3, missing: 2 }), mark(true, "2 texts need an importance"));
+  assert.deepEqual(p({ heard: 3, missing: 1 }), mark(true, "1 text needs an importance"));
+  assert.deepEqual(p({ heard: 3, reviewed: true }), mark(true, "Reviewed on this pass 2 draft"));
+  assert.deepEqual(p({ heard: 3 }), mark(false, ""));
+  assert.equal(p({ total: 0 }).act, "mark"); // nothing said in place at these switches: nothing to wait for
+});
+
+test("the editor's counter shows only near the cap; the fit is a fact; caps by type", () => {
+  assert.deepEqual(plain(LR.counter(79, 100)), { text: "", over: false });
+  assert.deepEqual(plain(LR.counter(80, 100)), { text: "20 left", over: false });
+  assert.deepEqual(plain(LR.counter(100, 100)), { text: "0 left", over: false });
+  assert.deepEqual(plain(LR.counter(103, 100)), { text: "3 over", over: true });
+  assert.equal(LR.fitFact(DOC_V2.entries[2], 15), "The quiet moment fits about 37 characters");
+  assert.equal(LR.fitFact(DOC_V2.entries[1], 15), "");
+  assert.equal(LR.fitFact({ id: "demo_001:1", event: "demo_001", order: 1, at: 6.2, gap: 1.3 }, 15),
+    "The quiet moment fits about 19 characters");
+  assert.deepEqual(plain(LR.capsOf(DOC_V2.entries[2], DEFAULTS)), [100, 200]);
+  assert.deepEqual(plain(LR.capsOf({ id: "summary" }, DEFAULTS)), [120, 400]);
+  assert.deepEqual(plain(LR.capsOf({ id: "demo_002:3", event: "demo_002", order: 3 }, DEFAULTS)), [120, 200]);
+});
+
+test("answers: pass 2's importance is yours or empty (the model's is a suggestion); the draft's is its own", () => {
+  const corr = { entries: [
+    { id: "orientation", brief: "Dawn.", full: "Dawn in a square." },
+    { id: "box:demo_002:3", brief: "A satchel.", full: "A satchel on the cobbles.", importance: "detail" },
+    { id: "silent:1", brief: "Pigeons.", full: "Pigeons circle.", importance: "essential" },
+    { id: "box:demo_002:4", brief: "A bell.", full: "A bell rings.", importance: "detail" } ] };
+  const fresh = plain(LR.answersOf(DOC_V2, null, "machine"));
+  assert.deepEqual(fresh["box:demo_002:3"], { brief: "A satchel.", full: "A satchel on the cobbles.", importance: null });
+  assert.deepEqual(fresh.orientation, { brief: "Morning.", full: "Morning in a square." });
+  const saved = plain(LR.answersOf(DOC_V2, corr, "machine"));
+  assert.equal(saved.orientation.brief, "Dawn.");
+  assert.equal(saved["silent:1"].importance, "essential");
+  assert.equal(plain(LR.answersOf(DOC_V2, null, "draft"))["box:demo_002:3"].importance, "essential");
+  assert.deepEqual(plain(LR.suggestionsOf(DOC_V2)), { "box:demo_002:3": "essential", "silent:1": "detail", "box:demo_002:4": "detail" });
+  assert.equal(LR.missing(fresh, DOC_V2), 3);
+  assert.equal(LR.missingWhy(1), "1 text needs an importance");
+  const filled = LR.useSuggested(fresh, DOC_V2);
+  assert.equal(filled.n, 3);
+  assert.equal(plain(filled.answers)["silent:1"].importance, "detail");
+  assert.equal(fresh["silent:1"].importance, null); // a copy: the old answers stay for Undo
+  const one = { ...fresh, "silent:1": { ...fresh["silent:1"], importance: "essential" } };
+  assert.equal(LR.useSuggested(one, DOC_V2).n, 2);
+  assert.equal(plain(LR.useSuggested(one, DOC_V2).answers)["silent:1"].importance, "essential"); // an answer stays
+  assert.equal(LR.dirtyCount(fresh, fresh), 0);
+  const ed = { ...fresh, orientation: { ...fresh.orientation, brief: "Noon." }, "silent:1": { ...fresh["silent:1"], importance: "detail" } };
+  assert.equal(LR.dirtyCount(ed, fresh), 2);
+  assert.equal(LR.dirtyCount(ed, fresh, ["brief", "full"]), 1);
+  assert.deepEqual(plain(LR.bodyOf(DOC_V2, saved)).entries[0], { id: "orientation", brief: "Dawn.", full: "Dawn in a square." });
+  assert.deepEqual(plain(LR.bodyOf(DOC_V2, fresh)).entries[1],
+    { id: "box:demo_002:3", brief: "A satchel.", full: "A satchel on the cobbles.", importance: null });
+  assert.deepEqual(plain(LR.bodyOf(V1_DOC, LR.answersOf(V1_DOC, null, "draft"))), { summary: { brief: "Summary.", full: "Summary, in full." },
+    lines: [{ event: "demo_002", order: 3, brief: "Three.", full: "Three, in full." }, { event: "demo_002", order: 4, brief: "Four.", full: "Four, in full." }] });
+});
+
+test("save words, and the texts over a voice", () => {
+  assert.equal(LR.saveMessage(["draft", "machine"]), "Draft and pass 2 edits saved.");
+  assert.equal(LR.saveMessage(["draft"]), "Draft saved.");
+  assert.equal(LR.saveMessage(["machine"]), "Pass 2 edits saved.");
+  assert.deepEqual(plain([...LR.overVoiceIds([{ key: "a", overVoice: true }, { key: "b", overVoice: false }, { key: "", overVoice: true }])]), ["a"]);
 });
