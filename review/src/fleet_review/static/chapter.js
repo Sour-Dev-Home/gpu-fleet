@@ -170,24 +170,30 @@ async function chapterView() {
     const hatch = svgEl("pattern", { id: "leftover-hatch", width: 6, height: 6, patternUnits: "userSpaceOnUse",
                                      patternTransform: "rotate(45)" }, svgEl("defs", {}, s.svg));
     svgEl("line", { x1: 0, y1: 0, x2: 0, y2: 6 }, hatch);
-    for (const lo of data.leftovers) {
-      if (!inView(lo.start, lo.end)) continue;
+    // every block in story order (fix wave 7): the links are tabbed through in the order they are drawn
+    const blocks = [...data.leftovers.map(lo => ({ t: lo.start, k: 0, draw: () => drawLeftover(lo) })),
+                    ...data.skipped.map(sk => ({ t: sk.start, k: 1, draw: () => drawSkipped(sk) })),
+                    ...data.scenes.map(sc => ({ t: sc.start, k: 2, draw: () => drawScene(sc) }))]
+      .sort((p, q) => p.t - q.t || p.k - q.k);
+    for (const blk of blocks) blk.draw();
+    function drawLeftover(lo) {
+      if (!inView(lo.start, lo.end)) return;
       const a = svgEl("a", { href: lo.url, class: "block",
                              "aria-label": `leftover, ${secs(lo.end - lo.start)} s in no scene` }, s.svg);
       const x0 = clampX(x(lo.start)), x1 = clampX(x(lo.end));
       titled(svgEl("rect", { class: "fill leftover", x: x0 + 1.5, y: 4, width: Math.max(x1 - x0 - 4, 1),
                              height: 34, rx: 3 }, a), `leftover · ${secs(lo.end - lo.start)} s in no scene`);
     }
-    for (const sk of data.skipped) {
-      if (!inView(sk.start, sk.end)) continue;
+    function drawSkipped(sk) {
+      if (!inView(sk.start, sk.end)) return;
       const a = svgEl("a", { href: `/history/${encodeURIComponent(sk.id)}`, class: "block",
                              "aria-label": `${sk.id}: skipped, nothing to describe` }, s.svg);
       const x0 = clampX(x(sk.start)), x1 = clampX(x(sk.end));
       titled(svgEl("rect", { class: "fill skipped", x: x0 + 1.5, y: 4, width: Math.max(x1 - x0 - 4, 1),
                              height: 34, rx: 3 }, a), `${sk.id} · skipped, nothing to describe`);
     }
-    for (const sc of data.scenes) {
-      if (!inView(sc.start, sc.end)) continue;
+    function drawScene(sc) {
+      if (!inView(sc.start, sc.end)) return;
       const a = svgEl("a", { href: `/scene/${encodeURIComponent(sc.scene)}`, class: "block",
                              "aria-label": `${sc.scene}: ${STATE_WORDS[sc.state] || sc.state}` }, s.svg);
       const x0 = clampX(x(sc.start)), x1 = clampX(x(sc.end));
