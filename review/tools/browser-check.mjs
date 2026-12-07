@@ -94,15 +94,21 @@ try {
   const LEFT = "/leftover/d1/128.000-136.000";
   await b.go(`${demo.base}${LEFT}`);
   check("the leftover's video loads", await b.until(`${V}.readyState >= 1`, 90000), "readyState>=1");
-  const lp = await b.js(`(() => { const s = document.getElementById('start'), e = document.getElementById('end');
+  const lp = await b.js(`(() => { const s = document.getElementById('start'), e = document.getElementById('end'), w = document.getElementById('borders');
     return {primaries: document.querySelectorAll('.btn.p').length,
       choices: [...document.querySelectorAll('[data-choice]')].map(x => x.dataset.choice).join(','),
       bounds: [s.min, s.max, e.min, e.max].map(Number).join(','), focus: document.activeElement?.id,
+      win: [w.dataset.from, w.dataset.to].map(Number).join(','),
+      // where the thumb sits on its own scale against where the track draws the value (the range's left edge)
+      thumb: 100 * (s.value - s.min) / (s.max - s.min), drawn: parseFloat(document.getElementById('range').style.left),
       confirm: !!document.getElementById('confirm'), save: !!document.getElementById('save')}; })()`);
   check("the leftover page has four equal choices and no primary, focus on the video",
         lp.primaries === 0 && lp.choices === "before,after,scene,skip" && lp.focus === "video" && !lp.confirm && !lp.save,
         JSON.stringify(lp));
-  check("both sliders are bounded to the leftover", lp.bounds === "128,136,128,136", lp.bounds);
+  // fix wave 1: the sliders span the window as the track does (a thumb bounded to the leftover sat off its value's
+  // place); the leftover's limits are the input handler's clamp, checked just below
+  check("both sliders span the window, so a thumb sits where the track draws its value",
+        lp.bounds === `${lp.win},${lp.win}` && Math.abs(lp.thumb - lp.drawn) < 0.01, JSON.stringify(lp));
   // past the leftover's start by slider, then by Set start here with the video before it: both stop at data-lo
   const pushed = await b.js(`(() => { const s = document.getElementById('start');
     s.value = 127; s.dispatchEvent(new Event('input')); return +s.value; })()`);
@@ -110,13 +116,24 @@ try {
   await b.until(`${V}.currentTime === 0 && !${V}.seeking`, 5000);
   await click(b, "[data-set=start]");
   const setAt = await b.js("+document.getElementById('start').value");
-  check("the start cannot pass the leftover's start", pushed === 128 && setAt === 128, `${pushed} ${setAt}`);
+  // the keyboard goes through the same handler: Left from the leftover's start stays on it, Right from its end too
+  await b.js("document.getElementById('start').focus()");
+  await press(b, "ArrowLeft");
+  const keyed = await b.js("+document.getElementById('start').value");
+  await b.js("document.getElementById('end').focus()");
+  await press(b, "ArrowRight");
+  const keyedEnd = await b.js("+document.getElementById('end').value");
+  check("the start cannot pass the leftover's start", pushed === 128 && setAt === 128 && keyed === 128,
+        `${pushed} ${setAt} ${keyed}`);
+  check("the end cannot pass the leftover's end by key", keyedEnd === 136, keyedEnd);
   const trimmed = await b.js(`(() => { const s = document.getElementById('start');
     s.value = 130; s.dispatchEvent(new Event('input'));
     return {v: +s.value, moved: document.getElementById('start-moved').textContent}; })()`);
   check("the start trims inward", trimmed.v === 130 && trimmed.moved === "moved +120 frames", JSON.stringify(trimmed));
   // a double click sends once: the second click meets a disabled button, not a 409
-  await b.js("(() => { const m = document.querySelector('[data-choice=scene]'); m.click(); m.click(); })()");
+  const busyLp = await b.js(`(() => { const m = document.querySelector('[data-choice=scene]'); m.click();
+    const busy = m.closest('.acts').getAttribute('aria-busy'); m.click(); return busy; })()`);
+  check("a choice in flight marks its row busy (aria-busy)", busyLp === "true", busyLp);
   check("Make it a scene lands on the queue", await settled("location.pathname === '/'"), "");
   const made = await settled(`document.querySelector('#toast.show:not(.error)')?.textContent.startsWith('Made d1-x001 from 6 s.')
     && !!document.querySelector('#toast .undo')`);
@@ -414,6 +431,15 @@ try {
   check("a skipped stretch is a muted block linking its History",
         left.skipped.length === payload.skipped.length
           && left.skipped.every((h, i) => h === `/history/${payload.skipped[i].id}`), left.skipped.join(" "));
+  // fix wave 7: Tab walks the strip in story order, leftovers and skipped stretches in place among the scenes
+  const strip = await b.js("[...document.querySelectorAll('#strip a.block')].map(a => a.getAttribute('href'))");
+  const story = [...payload.leftovers.map(l => [l.start, 0, l.url]),
+                 ...payload.skipped.map(k => [k.start, 1, `/history/${k.id}`]),
+                 ...payload.scenes.map(s => [s.start, 2, `/scene/${s.scene}`])]
+    .sort((p, q) => p[0] - q[0] || p[1] - q[1]).map(p => p[2]);
+  check("the strip's links are in story order, a leftover among the scenes",
+        payload.leftovers.length + payload.skipped.length > 0 && strip.join(" ") === story.join(" ")
+          && strip[0].startsWith("/scene/"), strip.join(" "));
   check("every scene row links its History",
         left.history.length === payload.scenes.length
           && left.history.every((h, i) => h === `/history/${payload.scenes[i].scene}`), left.history.join(" "));
@@ -617,7 +643,22 @@ try {
   check("with Borders done, the first card is the leftover: four choices, no primary",
         lc?.stage === "Leftovers" && lc.address === "128.000-136.000" && lc.choices === "before,after,scene,skip"
           && lc.primaries === 0, JSON.stringify(lc));
-  await click(b, "article.qcard [data-choice=before]");
+  // fix wave 5: on a short window the leftover card's focus lands on its video without scrolling the title under
+  // the sticky header
+  await b.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 300, deviceScaleFactor: 1, mobile: false });
+  await b.go(`${demo.base}/`);
+  const lfocus = await b.js(`(() => { const h = document.querySelector('article.qcard h2').getBoundingClientRect();
+    return {focus: document.activeElement?.tagName, scrollY, below: h.top >= document.querySelector('header.bar').getBoundingClientRect().bottom}; })()`);
+  await b.send("Emulation.clearDeviceMetricsOverride");
+  check("the leftover card focuses its video without scrolling its title away",
+        lfocus.focus === "VIDEO" && lfocus.scrollY === 0 && lfocus.below, JSON.stringify(lfocus));
+  // fix wave 2: a double click sends once, and the row says it is busy while the request is in flight
+  const dbl = await b.js(`(() => { let n = 0; const f = window.fetch;
+    window.fetch = (u, o) => { if (String(u).includes('/api/leftover/')) n++; return f(u, o); };
+    const m = document.querySelector('article.qcard [data-choice=before]'); m.click();
+    const busy = m.closest('.acts').getAttribute('aria-busy'); m.click(); return {n, busy}; })()`);
+  check("a double click on a leftover card's choice sends one request, its row aria-busy",
+        dbl.n === 1 && dbl.busy === "true", JSON.stringify(dbl));
   check("Add to the scene before: the toast says Added 8 s to d1-s006. with Undo",
         await toastSays("Added 8 s to d1-s006."), await b.js("document.getElementById('toast').textContent"));
   await clickUndo();
@@ -640,6 +681,16 @@ try {
   await click(b, "article.qcard [data-choice=skip]");
   check("Nothing to describe here: the toast says Marked 3 s as nothing to describe.",
         await toastSays("Marked 3 s as nothing to describe."), await b.js("document.getElementById('toast').textContent"));
+  // fix wave 3: Undo pressed twice reverts once; a revert the server refuses (stubbed here, so the skip stays) still
+  // reloads the queue, which then says why
+  const undoes = await b.js(`(() => { window.__before = 1; let n = 0;
+    window.fetch = u => { if (String(u).includes('/revert')) n++;
+      return Promise.resolve(new Response(JSON.stringify({detail: 'nothing to undo'}),
+                                          {status: 409, headers: {'content-type': 'application/json'}})); };
+    const u = document.querySelector('#toast .undo'); u.click(); u.click(); return n; })()`);
+  check("a failed Undo, pressed twice, sends one revert, reloads and says why",
+        undoes === 1 && await settled(`!window.__before
+          && document.querySelector('#toast.show.error')?.textContent === 'nothing to undo'`), undoes);
   check("the marked leftover leaves the queue",
         !(await getQueue()).some(i => i.kind === "leftover"), JSON.stringify((await getQueue()).map(i => i.url)));
   // History's Revert on the skipped stretch (its id is the next one, d1-x003) brings the leftover back

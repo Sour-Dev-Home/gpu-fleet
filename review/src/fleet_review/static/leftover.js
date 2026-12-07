@@ -14,8 +14,11 @@
   let busy = false; // one request at a time: a second click must not meet the first one's 409
 
   // Make it a scene needs the start before the end; #dirty (review.js) says so while it is disabled (rule 3)
+  const acts = choices[0]?.closest(".acts");
   const settle = () => {
     for (const b of choices) b.disabled = busy || (b === make && bad());
+    // in flight the choices are disabled with no reason line: aria-busy says why (fix wave 2)
+    if (busy) acts?.setAttribute("aria-busy", "true"); else acts?.removeAttribute("aria-busy");
     if (make && !busy && bad()) make.setAttribute("aria-describedby", "dirty");
     else make?.removeAttribute("aria-describedby");
   };

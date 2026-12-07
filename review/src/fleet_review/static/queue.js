@@ -48,27 +48,40 @@ if (typeof document !== "undefined") (() => {
   let note = null;
   try { note = JSON.parse(sessionStorage.getItem(TOAST)); } catch { note = null; }
   sessionStorage.removeItem(TOAST);
-  if (note && typeof note.said === "string") {
-    let undo = null;
-    if (note.kind === "skip" && Array.isArray(note.key))
-      undo = () => post("/api/queue/skip", { key: note.key, on: false }).then(reload).catch(e => toast(e.message, true));
-    else if (Array.isArray(note.recorded) && note.recorded.length)
-      undo = async () => {
-        try {
-          for (const id of [...note.recorded].reverse()) await post(`/api/correction/${encodeURIComponent(id)}/revert`);
-          reload();
-        } catch (e) { toast(e.message, true); }
-      };
-    toast(line ? `${note.said} ${line}` : note.said, false, undo);
-  } else if (line && moment) {
+  const showLine = () => {
+    if (!line || !moment) return;
     const ok = document.createElement("span");
     ok.className = "ok";
     ok.textContent = line.slice(0, 1);
     moment.append(ok, document.createTextNode(line.slice(1)));
-  }
+  };
+  if (note && typeof note.said === "string" && note.error === true) {
+    toast(note.said, true); // a failed Undo, said after the reload it asked for
+    showLine();
+  } else if (note && typeof note.said === "string") {
+    let undo = null;
+    if (note.kind === "skip" && Array.isArray(note.key))
+      undo = () => post("/api/queue/skip", { key: note.key, on: false }).then(reload).catch(e => toast(e.message, true));
+    else if (Array.isArray(note.recorded) && note.recorded.length) {
+      // one Undo at a time (a second click would revert a revert); a failed revert still reloads, since earlier ones
+      // may have landed, and its error is kept for the reloaded page (fix wave 3)
+      let undoing = false;
+      undo = async () => {
+        if (undoing) return;
+        undoing = true;
+        try {
+          for (const id of [...note.recorded].reverse()) await post(`/api/correction/${encodeURIComponent(id)}/revert`);
+        } catch (e) {
+          keep({ said: e.message, error: true });
+        } finally { reload(); }
+      };
+    }
+    toast(line ? `${note.said} ${line}` : note.said, false, undo);
+  } else showLine();
 
   // 3. focus: the card's primary, else the leftover's player (a choice is never pre-selected)
-  (card?.querySelector(".btn.p") || card?.querySelector(".decision video"))?.focus();
+  // without scrolling: the card is at the top, and a scroll to the video put its title under the sticky header
+  (card?.querySelector(".btn.p") || card?.querySelector(".decision video"))?.focus({ preventScroll: true });
 
   // 4. Skip for now (`s`): to the end of its stage, with Undo; `u` presses the toast's Undo (the all-clear page too)
   const skip = () => {
@@ -94,22 +107,38 @@ if (typeof document !== "undefined") (() => {
   const block = card.querySelector(".decision");
   if (block) {
     const url = `/api/leftover/${encodeURIComponent(block.dataset.chapter)}/${encodeURIComponent(block.dataset.address)}`;
-    for (const b of card.querySelectorAll("[data-choice]"))
+    // one request at a time, as on the leftover page: a second click must not meet the first one's 409 (fix wave 2)
+    const choices = [...card.querySelectorAll("[data-choice]")], acts = choices[0]?.closest(".acts");
+    let busy = false;
+    const settle = () => {
+      for (const c of choices) c.disabled = busy;
+      if (busy) acts?.setAttribute("aria-busy", "true"); else acts?.removeAttribute("aria-busy");
+    };
+    for (const b of choices)
       b.addEventListener("click", async () => {
+        if (busy) return;
+        busy = true;
+        settle();
         const r = await fetch(url, { method: "POST", headers: { "content-type": "application/json" },
                                      body: JSON.stringify({ action: b.dataset.choice }) }).catch(() => null);
         if (r && r.ok) {
-          const body = await r.json();
-          keep({ said: body.said, recorded: body.recorded });
+          try {
+            const body = await r.json();
+            keep({ said: body.said, recorded: body.recorded });
+          } catch { /* recorded, but the answer was unreadable: the reloaded queue shows no toast */ }
           reload();
-        } else if (r && r.status === 409) {
+          return;
+        }
+        if (r && r.status === 409) {
           toast("This stretch changed", true);
           setTimeout(reload, 1500);
-        } else {
-          let detail = r ? `${r.status}` : "the app did not answer";
-          if (r) try { detail = (await r.json()).detail ?? detail; } catch { /* not JSON */ }
-          toast(typeof detail === "string" ? detail : JSON.stringify(detail), true);
+          return;
         }
+        let detail = r ? `${r.status}` : "the app did not answer";
+        if (r) try { detail = (await r.json()).detail ?? detail; } catch { /* not JSON */ }
+        toast(typeof detail === "string" ? detail : JSON.stringify(detail), true);
+        busy = false;
+        settle();
       });
     // 7. the neighbours' quotes, one line per request (the page carries no script text)
     for (const q of block.querySelectorAll("q[data-event]"))
