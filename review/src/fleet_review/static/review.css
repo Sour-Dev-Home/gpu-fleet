@@ -1578,6 +1578,10 @@ button.p:is(:hover, [data-force~=hover]):not(:disabled), .btn.p:is(:hover, [data
   text-decoration: underline; text-decoration-color: var(--accent); text-underline-offset: 0.2em; cursor: pointer; }
 .linkish:is(:hover, [data-force~=hover]):not(:disabled) { background: none; color: var(--accent); }
 .linkish[aria-pressed=true] { color: var(--ink); font-weight: 600; text-decoration-thickness: 2px; }
+/* Undo on the toast's inverted --ink fill: --accent there is 3.2:1 light, 2.4:1 dark, so hover thickens the line
+   and focus draws in the toast's text colour. After the .linkish hover rule: the same specificity, so order decides. */
+.toast .undo:is(:hover, [data-force~=hover]) { color: inherit; text-decoration-thickness: 2px; }
+.toast .undo:is(:focus-visible, [data-force~=focus]) { outline-color: currentColor; }
 @media (max-width: 600px) {
   .ncard .acts > button { width: 100%; }
   .ncard .cand { grid-template-columns: 1.6rem minmax(0, 1fr); }

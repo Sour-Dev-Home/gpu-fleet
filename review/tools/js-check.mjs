@@ -1190,6 +1190,12 @@ test("a new notice replaces an Undo notice and its timing", () => {
 test("only the first action counts", () => {
   assert.equal(TP.step(TP.step(TP.step(null, "undo", 0), "act", 100), "act", 200).actedAt, 100);
 });
+test("a key that only moves the focus, a modifier alone or a held key is not the next action", () => {
+  // Tab and Shift+Tab are how a keyboard user reaches Undo (final review)
+  for (const k of ["Tab", "Shift", "Control", "Alt", "Meta"]) assert.equal(TP.isAct(k, false), false, k);
+  assert.equal(TP.isAct("s", true), false);
+  for (const k of ["s", "Enter", " ", "Escape", "ArrowRight"]) assert.equal(TP.isAct(k, false), true, k);
+});
 test("every static script of the toast parses", () => {
   for (const f of ["toast-plan.js", "review.js"])
     assert.doesNotThrow(() => new vm.Script(readFileSync(join(STATIC, f), "utf8"), { filename: f }), f);

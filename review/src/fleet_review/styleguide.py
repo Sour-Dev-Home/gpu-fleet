@@ -80,7 +80,7 @@ def _states(make, ids: _Ids, light: bool, *, disabled: bool = True) -> list[str]
             _cell(
                 "disabled",
                 make(f" data-sg-measure disabled aria-describedby={rid}")
-                + f"<span class=why id={rid}>{esc(REASON)}</span>",
+                + f"<span class=reason id={rid}>{esc(REASON)}</span>",
             )
         )
     return cells
@@ -394,6 +394,14 @@ def _toasts(ids: _Ids, light: bool) -> str:
                         "with Undo",
                         "<div class='toast show has-undo' data-sg-measure>Confirmed d1-s003 "
                         "<button type=button class='linkish undo'>Undo</button></div>",
+                    ),
+                    *(  # Undo's states on the inverted fill, so the contrast rule sees them
+                        _cell(
+                            f"Undo {s}",
+                            "<div class='toast show has-undo' data-sg-measure>Confirmed d1-s003 "
+                            f"<button type=button class='linkish undo' data-force={s}>Undo</button></div>",
+                        )
+                        for s in ("hover", "focus")
                     ),
                     _cell(
                         "error",

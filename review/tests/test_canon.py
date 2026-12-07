@@ -144,3 +144,16 @@ NEW_KINDS = {  # selector: one declaration that makes it the canonical kind (spe
 @pytest.mark.parametrize(("selector", "decl"), NEW_KINDS.items())
 def test_canonical_kinds_no_page_uses_yet_exist(selector, decl):
     assert decls(selector).get(decl[0]) == decl[1], (selector, decls(selector))
+
+
+UNDO_HOVER = ".toast .undo:is(:hover, [data-force~=hover])"
+UNDO_FOCUS = ".toast .undo:is(:focus-visible, [data-force~=focus])"
+
+
+def test_undo_keeps_the_toast_text_colour_on_hover_and_focus():
+    # final review: --accent on the toast's --ink fill is about 3.2:1 light and 2.4:1 dark
+    assert decls(UNDO_HOVER)["color"] == "inherit"
+    assert decls(UNDO_FOCUS)["outline-color"] == "currentColor"
+    # the same specificity as the .linkish hover rule, so it must come after it to win
+    linkish = ".linkish:is(:hover, [data-force~=hover]):not(:disabled)"
+    assert css().index(UNDO_HOVER) > css().index(linkish)

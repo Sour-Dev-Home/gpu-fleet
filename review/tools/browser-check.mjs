@@ -59,6 +59,8 @@ try {
   let s = await state();
   check("Save starts disabled with no unsaved marker, its reason beside it", s.save && !s.dirty && s.why === "No border moved",
         `disabled=${s.save} dirty=${s.dirty} why=${s.why}`);
+  const confirmLink = () => b.js("document.getElementById('confirm').getAttribute('aria-describedby')");
+  check("an enabled Looks right links no reason", await confirmLink() === null, String(await confirmLink()));
   const ticks = await b.js("JSON.parse(document.getElementById('borders').dataset.ticks).length");
   check("every cut and event is drawn on the track",
         await b.js("document.querySelectorAll('#ticks .tick').length") === ticks, ticks);
@@ -115,6 +117,8 @@ try {
   check("an end before the start cannot be saved or confirmed, and the page says why",
         bad.save && bad.confirm && bad.shown && bad.note === "the start must be before the end" && bad.why === "Fix the end first",
         JSON.stringify(bad));
+  check("a disabled Looks right names its reason (Fix the end first) by aria-describedby", await confirmLink() === "save-why",
+        String(await confirmLink()));
   const refusal = await b.js("post('/api/scene/d1-s006/borders', {action: 'save', start: 110, end: 105})" +
                              ".then(() => 'accepted', e => e.message)");
   check("a refusal reads as a sentence, not JSON", refusal.startsWith("start must be before end"), refusal);
@@ -151,6 +155,8 @@ try {
   await keyDown("e");
   s = await state();
   check("E sets the end at the video's frame", near(s.end, s.from + s.t), `end=${s.end} video=${s.from + s.t}`);
+  check("Looks right enabled again drops the reason link", await confirmLink() === null
+        && !(await b.js("document.getElementById('confirm').disabled")), String(await confirmLink()));
   const before = s.start;
   await b.js(`(() => { const i = document.createElement('input'); i.type = 'text'; i.id = '__t';
     document.querySelector('.rail').appendChild(i); i.focus(); })()`);
@@ -190,6 +196,8 @@ try {
   check("Save shows a toast with the frames",
         await b.until("/^Saved · start frame \\d+ · end frame \\d+$/.test(document.getElementById('toast').textContent)", 5000),
         await b.js("document.getElementById('toast').textContent"));
+  const politeness = () => b.js("(t => `${t.getAttribute('role')} ${t.getAttribute('aria-live')}`)(document.getElementById('toast'))");
+  check("a notice is a polite status", await politeness() === "status polite", await politeness());
   check("after Save, Save is disabled again", await b.js("document.getElementById('save').disabled"), "");
   check("after Save, the page moves on", await b.until("location.pathname !== '/scene/d1-s006'", 5000),
         await b.js("location.pathname"));
@@ -414,6 +422,7 @@ try {
         await b.until("document.getElementById('toast').classList.contains('error') && " +
                       "document.getElementById('toast').textContent.startsWith('could not load the chapter')", 5000),
         await b.js("document.getElementById('toast').textContent"));
+  check("an error is announced at once (role=alert, aria-live=assertive)", await politeness() === "alert assertive", await politeness());
   await b.send("Fetch.disable");
 
   // the page frame on every page (ADR 0083), d1-s002 being the borders page with a scene card

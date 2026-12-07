@@ -48,8 +48,11 @@ function toastEvent(event) {
 }
 function toast(message, error = false, undo = null) {
   const el = document.getElementById("toast");
-  el.textContent = message; // drops an earlier notice's Undo button with its text
+  // role and politeness first, so the new text is announced the way it is meant: an error at once, a notice politely
+  // (an aria-live=polite left on the element would override role=alert's assertive)
   el.setAttribute("role", error ? "alert" : "status");
+  el.setAttribute("aria-live", error ? "assertive" : "polite");
+  el.textContent = message; // drops an earlier notice's Undo button with its text
   el.classList.toggle("error", error);
   el.classList.toggle("has-undo", !!undo);
   if (undo) {
@@ -71,9 +74,11 @@ function toast(message, error = false, undo = null) {
   el.addEventListener("pointerleave", () => toastEvent("pointerout"));
   el.addEventListener("focusin", () => toastEvent("focusin"));
   el.addEventListener("focusout", e => { if (!el.contains(e.relatedTarget)) toastEvent("focusout"); });
-  // the next action: a click or a key anywhere but the toast itself
-  for (const type of ["click", "keydown"])
-    document.addEventListener(type, e => { if (!el.contains(e.target)) toastEvent("act"); }, true);
+  // the next action: a click or a key anywhere but the toast itself; Tab on the way to Undo is not one (toast-plan.js)
+  document.addEventListener("click", e => { if (!el.contains(e.target)) toastEvent("act"); }, true);
+  document.addEventListener("keydown", e => {
+    if (!el.contains(e.target) && ToastPlan.isAct(e.key, e.repeat)) toastEvent("act");
+  }, true);
 })();
 
 function borders() {
@@ -114,7 +119,7 @@ function borders() {
   const range = document.getElementById("range"), save = document.getElementById("save");
   const confirm = document.getElementById("confirm");
   const dirtyNote = document.getElementById("dirty"), saveWhy = document.getElementById("save-why");
-  const why =document.querySelector(".phead .why"), whyText = why ? why.textContent : "";
+  const why = document.querySelector(".phead .why"), whyText = why ? why.textContent : "";
   // Unsaved: a slider differs from what the database holds (sec.dataset, updated on save).
   const dirty = () => ["start", "end"].some(n => Math.abs(+sliders[n].value - +sec.dataset[n]) > 0.0005);
   function show() {
@@ -131,6 +136,8 @@ function borders() {
     // rule 3 (ADR 0091): Save's reason, shown only while it is disabled (emptied too: a hidden line still describes)
     saveWhy.hidden = !save.disabled;
     saveWhy.textContent = !save.disabled ? "" : bad ? "Fix the end first" : "No border moved";
+    // Looks right is disabled only while the end is before the start: then the same line is its reason
+    if (bad) confirm.setAttribute("aria-describedby", "save-why"); else confirm.removeAttribute("aria-describedby");
     // The one primary action follows the state: Looks right until a border moves, then Save keeps the move.
     save.classList.toggle("p", d); confirm.classList.toggle("p", !d);
     const moved = n => frameOf(+sliders[n].value) - frameOf(+sec.dataset[n]);

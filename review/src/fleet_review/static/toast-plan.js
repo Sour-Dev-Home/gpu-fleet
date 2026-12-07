@@ -25,5 +25,9 @@
     if (s.pointer || s.focus || s.actedAt === null) return null;
     return Math.max(s.actedAt, s.leftAt + UNDO_MS);
   }
-  root.ToastPlan = { step, hideAt, PLAIN_MS, UNDO_MS };
+  // whether a keydown is the next action: not Tab (how a keyboard user reaches Undo), not a modifier alone, not a
+  // held key's repeats
+  const NOT_ACT = new Set(["Tab", "Shift", "Control", "Alt", "Meta"]);
+  const isAct = (key, repeat) => !repeat && !NOT_ACT.has(key);
+  root.ToastPlan = { step, hideAt, isAct, PLAIN_MS, UNDO_MS };
 })(globalThis);
