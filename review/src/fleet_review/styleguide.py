@@ -627,6 +627,24 @@ DRIFT: tuple[Drift, ...] = (
         "<span class=why>Looks right keeps the machine's borders.</span>",
         "<p class=dim>No line; the toast says what happened, with Undo.</p>",
     ),
+    Drift(  # removed by the names migration, one accent rule at a time
+        "A15",
+        "names",
+        "an open row's accent rule, and the names card's while a row is open",
+        (".nrow.open[data-group='card']", ".work:has(.nrow.open) > .ncard"),
+        ("colour",),
+        "<article class='nrow open' data-group=card><p>Wren</p></article>",
+        "<article class='nrow open'><p>Wren</p></article>",
+    ),
+    Drift(  # removed by the bible migration: Bible C replaces .ask
+        "A16",
+        "bible",
+        "the ask note's accent bar",
+        (".bible .ask",),
+        ("colour",),
+        "<div class=bible><p class=ask><b>Click the speaker</b> in one of these frames.</p></div>",
+        "<p class='note plain'><b>Ask</b>click the speaker in one of these frames.</p>",
+    ),
 )
 
 

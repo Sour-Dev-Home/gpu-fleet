@@ -159,7 +159,7 @@ because they mark where acting happens.) **(approved 2026-12-07)**
 
 | Meaning | Token | Where |
 |---|---|---|
-| act here | `--accent` | `.btn.p` fill, `:focus-visible` outline, link underline and hover, the work card that holds the next action |
+| act here | `--accent` | `.btn.p` fill, `:focus-visible` outline, link underline and hover, the work card that holds the next action, the names card (`.ncard`) while it holds the next step |
 | a problem or an error | `--conflict` (`--fleet-conflict` on the stage, about 5.4:1 on `--fleet-stage-2`) | `bad` pill, conflict note, validation text, error toast, failed run dot, over-limit counter, the rail's "problem" mark, acceptance out of band |
 | done | `--done` | `ok` pill, acceptance band, run done |
 | made against something that changed | `--stale` | `stale` pill and note only |
@@ -173,7 +173,7 @@ because they mark where acting happens.) **(approved 2026-12-07)**
 `--low` is deleted (used nowhere). In dark, `--accent` equals `--fleet-scene`; that stays acceptable because the stage
 is a bounded world and no stage control uses the accent fill.
 
-**What replaces accent's other uses** (census numbering, 1-14):
+**What replaces accent's other uses** (census numbering, 1-14; 15-16 named in the design check's first full run):
 
 | # | Was accent for | Now |
 |---|---|---|
@@ -191,6 +191,8 @@ is a bounded world and no stage control uses the accent fill.
 | 12 | textarea focus border | the global focus outline only; the edge stays `--field-edge` |
 | 13 | zoom band | `--ink` at 12% (a selected range) |
 | 14 | brand square | stays (brand) |
+| 15 | the names table's open row rule (and the names card's while a row is open) | `--ink`; named drift A15, removed by the names migration, one accent rule at a time |
+| 16 | the bible `.ask` note's left bar | a plain Note (`--ink` bar); named drift A16, removed by the bible migration (Bible C replaces `.ask`) |
 
 `--stale`'s other uses: history `revert` becomes ink text; "no voices" becomes a plain note (ink bar); the chapter's ⚠
 hint becomes a `stale` note without the glyph. `--neighbour`'s "moves" text on listen becomes `--ink-soft`.

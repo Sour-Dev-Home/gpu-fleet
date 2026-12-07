@@ -1263,6 +1263,14 @@ test("disabled, pre-selected, motion, colour and contrast findings, in rule orde
   ], CANON);
   assert.deepStrictEqual(f.map(x => x.rule), ["colour", "disabled", "preselect", "motion", "contrast", "contrast"]);
 });
+test("colour: the accent top rule admits the next-step card (.ncard, no row open), not another card", () => {
+  // spec "The colour vocabulary", act here: the work card that holds the next action. The names card holds it only
+  // while no table row is open (spec: its rule turns ink then); the open row's rule is drift A15.
+  const rule = DR.COLOUR_RULES.find(r => r.token === "accent" && r.props.includes("border-top-color"));
+  const parts = rule.allow.split(/,\s*(?![^(]*\))/);
+  const cards = parts.filter(p => /card|nrow|entity/.test(p));
+  assert.deepStrictEqual(cards, [".card-rule.needs", ".work:not(:has(.nrow.open)) > .ncard"]);
+});
 test("judge: a drift case excuses only its own rules; a checked case that matched nothing is stale", () => {
   const drift = [{ id: "D1", selectors: [".x"], rules: ["size"] }, { id: "D9", selectors: [".y"], rules: ["colour"] },
                  { id: "R2", selectors: [], rules: [] }];
