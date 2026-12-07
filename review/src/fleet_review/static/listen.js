@@ -450,6 +450,7 @@ async function listenRoom() {
     li.append(b, span);
     $("unplaced").appendChild(li);
   }
+  $("unplaced-sec").hidden = !data.unplaced.length; // show only what's needed: no heading over an empty list
 
   window.ListenRoom = {
     data, sw, pacing, clip, say, cut, nextBox, detail, sources,

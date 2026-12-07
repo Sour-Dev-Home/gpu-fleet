@@ -1245,7 +1245,7 @@ def listen_page(
         "<div id=script-empty hidden><p class=empty>No draft and no pass 2 output yet.</p>"
         "<button type=button id=draft-create>Start a draft</button></div>"
         "<div class=tail>"
-        "<section><h2 id=unplaced-title>Not placed</h2><ul id=unplaced class=unplaced></ul></section>"
+        "<section id=unplaced-sec hidden><h2 id=unplaced-title>Not placed</h2><ul id=unplaced class=unplaced></ul></section>"
         f"<section><h2>Keys</h2>{keys}</section>"
         f"<section><h2>This scene</h2><ul class=rail-links>{links}</ul></section>"
         + fold("The mod's open choices", "<div id=switches class=switches></div>")

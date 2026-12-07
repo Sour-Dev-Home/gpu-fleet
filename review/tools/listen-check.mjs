@@ -208,6 +208,11 @@ try {
   check("unplaced lines are listed under Not placed", await b.js("document.getElementById('unplaced-title').textContent")
         === "Not placed" && await b.js("document.querySelectorAll('#unplaced li').length") === 1,
         await b.js("document.getElementById('unplaced-title').textContent + ' | ' + document.getElementById('unplaced').textContent"));
+  check("the Not placed section shows when a line is unplaced", await b.js("!document.getElementById('unplaced-sec').hidden"), "");
+  await open("d1-s003", null);
+  check("the Not placed section is hidden when no line is unplaced", await b.js(
+    "document.querySelectorAll('#unplaced li').length === 0 && document.getElementById('unplaced-sec').hidden"), "");
+  await open("d1-s002");
 
   // the maintainer's defaults (2026-12-04): wait at boxes, and a description plays before its box
   check("[default] wait at boxes is the default pacing", await b.js(
