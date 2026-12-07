@@ -572,7 +572,7 @@ test("bible: split collects the ticked scenes and refuses none or all", () => {
   const groups = [{ scene: "s1", ticked: false }, { scene: "s2", ticked: true }, { scene: "s3", ticked: true }];
   assert.deepStrictEqual(plain(BP.tickedScenes(groups)), ["s2", "s3"]);
   assert.equal(BP.splitProblem(["s2", "s3"], 3), null);
-  assert.match(BP.splitProblem([], 3), /Tick/);
+  assert.equal(BP.splitProblem([], 3), "Mark Splits off on the scenes to move first.");
   assert.match(BP.splitProblem(["s1", "s2", "s3"], 3), /all/);
 });
 
@@ -644,84 +644,119 @@ test("bible: the protagonist locks the label to the fallback; unlinking restores
   assert.equal(BP.labelChoice(null, loaded.label, "the courier", null, loaded.kept).label, "the courier");
 });
 
-test("bible: a candidate shot is greyed with 'add' until picked, then 'remove'; a missing frame stays listed", () => {
-  const e = {
-    picked: [["s1", 2]],
-    cands: [
-      { scene: "s1", shot: 2, line: "e:1", t: 1.5, src: "/media/s1/frame?t=1.500" },
-      { scene: "s2", shot: 5, line: "e:2", t: null, src: null },
-    ],
-  };
-  const got = plain(BP.candidateChoices(e));
-  assert.deepStrictEqual(got.map(c => [c.picked, c.label, c.on, c.src]),
-    [[true, "remove", false, "/media/s1/frame?t=1.500"], [false, "add", true, null]]); // on: what a click posts
-  assert.deepStrictEqual(plain(BP.candidateChoices({ picked: [], cands: [] })), []);
-  assert.deepStrictEqual(plain(BP.candidateChoices({ picked: [] })), []); // an older draft has none
+test("bible: a character is done only when every frame is answered, hidden ones too", () => {
+  const e = { label: "x", full: "y", frames: Array.from({ length: 12 }, (_, i) => ({ scene: "a", shot: i + 1, picked: true })) };
+  const eight = Object.fromEntries(e.frames.slice(0, 8).map(f => [BP.key(f.scene, f.shot), "keep"]));
+  assert.equal(BP.doneOf(e, eight, false), false);
+  const all = Object.fromEntries(e.frames.map(f => [BP.key(f.scene, f.shot), "drop"]));
+  assert.equal(BP.doneOf(e, all, false), true);
+  assert.equal(BP.doneOf(e, all, true), false);
+  assert.equal(BP.doneOf({ ...e, needs_place: true }, all, false), false);
+  assert.equal(BP.doneOf({ label: "x", full: "y", frames: [] }, {}, false), true);
+  assert.equal(BP.doneOf({ label: "x", full: " ", frames: [] }, {}, false), false);
+});
+test("bible: tile state shows the suggestion only before an answer, nothing pressed", () => {
+  assert.deepEqual(plain(BP.tileState({ picked: true }, undefined, false)),
+    { m: "", pressed: null, hint: "Suggested: keep", suggested: "Suggested: keep", split: false, canSplit: true });
+  // answered: nothing suggested, but the hint's text stays (unseen) so the row keeps its layout
+  assert.deepEqual(plain(BP.tileState({ picked: false }, "keep", false)),
+    { m: "keep", pressed: "keep", hint: "Suggested: drop", suggested: "", split: false, canSplit: false });
+  assert.equal(BP.tileState({ picked: true }, "drop", true).split, true);
+});
+test("bible: keep the rest answers every unanswered frame with its suggestion", () => {
+  const e = { frames: [{ scene: "a", shot: 1, picked: true }, { scene: "a", shot: 2, picked: false }, { scene: "b", shot: 1, picked: true, shown: false }] };
+  assert.deepEqual(plain(BP.restAnswers(e, { "a:1": "drop" })), { "a:2": "drop", "b:1": "keep" });
+});
+test("bible: first to mark, row reasons, card state, confirm and labels", () => {
+  assert.equal(BP.firstToMark([{ id: "a", done: true }, { id: "b", done: false }]), "b");
+  assert.equal(BP.firstToMark([{ id: "a", done: true }]), "a");
+  assert.equal(BP.firstToMark([]), null);
+  const e = { label: "x", full: "y", frames: [{ scene: "a", shot: 1 }, { scene: "a", shot: 2 }] };
+  assert.equal(BP.rowReason(e, {}, false), "2 frames to mark");
+  assert.equal(BP.rowReason(e, { "a:1": "keep" }, false), "1 frame to mark");
+  assert.equal(BP.rowReason(e, {}, true), "not saved");
+  assert.equal(BP.rowReason({ ...e, needs_place: true }, {}, true), "needs placing");
+  assert.equal(BP.rowReason({ label: "", full: "y", frames: [] }, {}, false), "needs a label and a description");
+  assert.equal(BP.rowReason({ label: "x", full: "y", frames: [] }, {}, false), "");
+  assert.deepEqual(plain(BP.cardState({ ...e, moved: true }, {}, false)), { kind: "stale", text: "placed again" });
+  assert.deepEqual(plain(BP.cardState(e, { "a:1": "keep", "a:2": "drop" }, false)), { kind: "ok", text: "done" });
+  assert.deepEqual(plain(BP.cardState(e, {}, false)), { kind: "todo", text: "to mark" });
+  assert.deepEqual(plain(BP.confirmState({ disabled: true, why: "No script table." }, 3)), { disabled: true, why: "No script table." });
+  assert.deepEqual(plain(BP.confirmState({ disabled: false, why: "" }, 1)), { disabled: true, why: "1 character still to mark" });
+  assert.deepEqual(plain(BP.confirmState({ disabled: false, why: "" }, 19)), { disabled: true, why: "19 characters still to mark" });
+  assert.deepEqual(plain(BP.confirmState({ disabled: false, why: "" }, 0)), { disabled: false, why: "" });
+  assert.equal(BP.progressLine(12, 31), "12 of 31 characters done");
+  assert.equal(BP.moreLabel(4), "Show 4 more");
+  assert.equal(BP.restLabel(8), "Keep the rest as suggested (8)");
+  assert.equal(BP.splitLabel(1), "Split off 1 scene");
+  assert.equal(BP.splitLabel(2), "Split off 2 scenes");
+  assert.equal(BP.matches({ shown: "Wren", label: "the courier" }, " COUR "), true);
+  assert.equal(BP.matches({ shown: "Wren", label: "the courier" }, "char-01"), false);
+  assert.equal(BP.matches({ shown: "Wren", label: "x" }, ""), true);
+  assert.deepEqual(plain(BP.unanswered(e, { "a:1": "keep" }).map(f => f.shot)), [2]);
 });
 
-test("bible: a frame keeps its caption line, its end and whether it can be toggled (ADR 0083 one grid)", () => {
-  const e = { picked: [["s1", 2], ["s1", 4]], cands: [
-    { scene: "s1", shot: 2, t: 1.5, end: 3, src: "/f2", text: "Hello.", toggle: true },
-    { scene: "s1", shot: 4, t: 5, end: null, src: "/f4", text: "", toggle: false },
-  ] };
-  const got = plain(BP.candidateChoices(e));
-  assert.deepStrictEqual(got.map(c => [c.text, c.end, c.toggle]), [["Hello.", 3, true], ["", null, false]]);
-  // older embeds had no toggle: every candidate could be toggled
-  assert.equal(plain(BP.candidateChoices({ picked: [], cands: [{ scene: "s", shot: 1, src: null }] }))[0].toggle, true);
+test("bible: Keep the rest leaves a frame whose answer is in flight to that answer", () => {
+  const e = { frames: [{ scene: "a", shot: 1, picked: true }, { scene: "a", shot: 2, picked: false }, { scene: "a", shot: 3, picked: true }] };
+  assert.deepEqual(plain(BP.restAnswers(e, {}, ["a:2"])), { "a:1": "keep", "a:3": "keep" });
+  assert.deepEqual(plain(BP.restAnswers(e, { "a:1": "drop" })), { "a:2": "drop", "a:3": "keep" });
 });
 
-test("bible: a card's state pill is the first that applies: unsaved, needs placing, no shots, saved", () => {
-  assert.deepStrictEqual(plain(BP.cardState({ needs_place: true, picked: [] }, true)), { kind: "todo", text: "unsaved" });
-  assert.deepStrictEqual(plain(BP.cardState({ needs_place: true, picked: [] }, false)), { kind: "todo", text: "needs placing" });
-  assert.deepStrictEqual(plain(BP.cardState({ picked: [] }, false)), { kind: "plain", text: "no shots" });
-  assert.deepStrictEqual(plain(BP.cardState({ picked: [["s", 1]] }, false)), { kind: "ok", text: "saved" });
+test("bible: Keep the rest's N leaves out a frame whose answer is in flight, as the post does", () => {
+  const e = { frames: [{ scene: "a", shot: 1, picked: true }, { scene: "a", shot: 2, picked: false }, { scene: "a", shot: 3, picked: true }] };
+  assert.equal(BP.restCount(e, {}, ["a:2"]), 2);
+  assert.equal(BP.restCount(e, { "a:1": "keep" }, ["a:2"]), 1);
+  assert.equal(BP.restCount(e, {}, ["a:1", "a:2", "a:3"]), 0);
+});
+test("bible: a reply that recorded nothing offers no Undo", () => {
+  assert.equal(BP.undoable({ recorded: [] }), false);
+  assert.equal(BP.undoable({ recorded: [7, 8] }), true);
+  assert.equal(BP.undoable(null), false);
+});
+test("bible: the header's meta line follows the pick", () => {
+  assert.equal(BP.metaLine("character", [["d1-s001", 1]]), "1 shot in 1 scene");
+  assert.equal(BP.metaLine("character", [["a", 1], ["a", 2], ["b", 4]]), "3 shots in 2 scenes");
+  assert.equal(BP.metaLine("character", []), "0 shots in 0 scenes");
+  assert.equal(BP.metaLine("place", [["a", 1], ["b", 2]]), "place · 2 shots in 2 scenes");
+});
+test("bible: a Splits off tick on a scene with no picked shot left is dropped", () => {
+  assert.deepEqual(plain(BP.liveTicks(new Set(["a", "b"]), [["a", 1]])), ["a"]);
+  assert.deepEqual(plain(BP.liveTicks(new Set(["a"]), [])), []);
+});
+test("bible: a malformed #c= escape reads as no hash", () => {
+  assert.equal(BP.hashId("#c=%E0"), null);
+  assert.equal(BP.hashId("#c=char-01"), "char-01");
+  assert.equal(BP.hashId("#c=a%20b"), "a b");
+  assert.equal(BP.hashId(""), null);
+});
+test("bible: an unticked acknowledgement of skipped scenes blocks Confirm, after the server's and the count's", () => {
+  const why = "Tick the acknowledgement in How this page works first.";
+  assert.equal(BP.ACK_WHY, why);
+  assert.deepEqual(plain(BP.confirmState({ disabled: false, why: "" }, 0, true)), { disabled: true, why });
+  assert.deepEqual(plain(BP.confirmState({ disabled: false, why: "" }, 0, false)), { disabled: false, why: "" });
+  assert.deepEqual(plain(BP.confirmState({ disabled: false, why: "" }, 2, true)), { disabled: true, why: "2 characters still to mark" });
+  assert.deepEqual(plain(BP.confirmState({ disabled: true, why: "No script table." }, 0, true)), { disabled: true, why: "No script table." });
 });
 
-test("bible: a frame removed from a card without candidates stays in its grid, with add (final re-review N1)", () => {
-  const f = (scene, shot) => ({ scene, shot, t: shot, end: null, src: `/f/${scene}/${shot}`, text: "", toggle: true });
-  const now = [{ ...f("s1", 1), picked: true, label: "remove", on: false },
-               { ...f("s2", 4), picked: true, label: "remove", on: false }];
-  const removed = [{ ...f("s1", 2), at: 1 }];
-  const got = JSON.parse(JSON.stringify(BP.keepRemoved(now, removed)));
-  assert.deepEqual(got.map(c => `${c.scene}:${c.shot}`), ["s1:1", "s1:2", "s2:4"], "back where it was");
-  assert.deepEqual(got[1], { ...f("s1", 2), at: 1, picked: false, removed: true, toggle: true, label: "add", on: true });
-  // once added again the server lists it, so it is not shown twice
-  const again = [now[0], { ...f("s1", 2), picked: true, label: "remove", on: false }, now[1]];
-  assert.equal(BP.keepRemoved(again, removed).length, 3);
-  assert.equal(BP.keepRemoved(now, []).length, 2);
+test("bible: one entity's mark posts run one after another, so replies apply in click order", async () => {
+  const run = BP.serial(), order = [];
+  const wait = ms => new Promise(r => setTimeout(r, ms));
+  const first = run(async () => { await wait(30); order.push("first"); return 1; }); // the slower reply
+  const failed = run(async () => { order.push("second"); throw new Error("refused"); });
+  const third = run(async () => { order.push("third"); return 3; });
+  assert.equal(await first, 1);
+  await assert.rejects(failed, /refused/); // the caller still sees its own failure
+  assert.equal(await third, 3); // and a failure does not stop the queue
+  assert.deepEqual(order, ["first", "second", "third"]);
 });
 
-test("bible: Confirm is disabled until every card is saved; a server blocker's reason comes first", () => {
-  const open = { disabled: false, why: "Confirm locks the bible for pass 2." };
-  const placing = { disabled: true, why: "Place the 1 card in To do first. Confirm locks the bible for pass 2." };
-  const BPc = { confirmState: (s, n) => ({ ...BP.confirmState(s, n) }) }; // a plain object of this realm
-  // spec: "disabled until every card is saved", the reason naming the count (final re-review I2)
-  assert.deepEqual(BPc.confirmState(open, 0), open);
-  assert.deepEqual(BPc.confirmState(open, 1),
-    { disabled: true, why: "Save the 1 card in the list first. Confirm locks the bible for pass 2." });
-  assert.deepEqual(BPc.confirmState(open, 3),
-    { disabled: true, why: "Save the 3 cards in the list first. Confirm locks the bible for pass 2." });
-  // N3: a server blocker (no table, a card to place) is the one reason shown: saving would not unblock it
-  assert.deepEqual(BPc.confirmState(placing, 2), placing);
-  assert.deepEqual(BPc.confirmState(placing, 0), placing);
-  assert.equal(BP.confirmWhy, undefined, "one rule, not two");
-});
-
-test("bible: To do rows go in the spec's order, the page's own rows among the server's", () => {
-  // needs placing (and placed again), filled in not saved, no shots, unsaved edits
-  const kinds = ["unsaved", "shots", "filled", "moved", "place"];
-  assert.deepStrictEqual([...kinds].sort((a, b) => BP.TODO_ORDER.indexOf(a) - BP.TODO_ORDER.indexOf(b)),
-    ["place", "moved", "filled", "shots", "unsaved"]);
-  // where a new row goes: before the first row of a later kind
-  assert.equal(BP.todoInsertAt(["place", "shots"], "filled"), 1);
-  assert.equal(BP.todoInsertAt(["place", "shots"], "unsaved"), 2);
-  assert.equal(BP.todoInsertAt([], "filled"), 0);
-});
-
-test("bible: the header counts the saved cards", () => {
-  assert.equal(BP.savedLine(2, 3, "2 of 3 cards saved · m:1 · drafted 2026-12-05"), "2 of 3 cards saved · m:1 · drafted 2026-12-05");
-  assert.equal(BP.savedLine(0, 1, "1 of 1 card saved · m:1"), "0 of 1 card saved · m:1");
-  assert.equal(BP.savedLine(1, 2, "2 of 2 cards saved"), "1 of 2 cards saved");
+test("bible: a refresh redraws the tiles when the frames, placing or the place click changed", () => {
+  const e = { frames: [{ scene: "a", shot: 1 }], needs_place: true, place: { scene: "a", shot: 1, x: 0.2, y: 0.3 } };
+  assert.equal(BP.redrawNeeded(e, { ...e }), false);
+  assert.equal(BP.redrawNeeded(e, { ...e, place: { ...e.place, x: 0.6 } }), true); // the marker moves
+  assert.equal(BP.redrawNeeded({ ...e, place: null }, e), true); // the first click
+  assert.equal(BP.redrawNeeded(e, { ...e, needs_place: false }), true);
+  assert.equal(BP.redrawNeeded(e, { ...e, frames: [...e.frames, { scene: "a", shot: 2 }] }), true);
 });
 
 test("bible: only a speaker-first draft locks the 'Who is this' select", () => {
@@ -1305,6 +1340,27 @@ test("judge: a case whose selectors matched nothing on any page is stale, whatev
   const j = DR.judge([], drift, new Set(["D8"]));
   assert.deepStrictEqual(j.stale.map(x => x.id), ["D7", "D1"]);
   assert.match(j.stale[0].why, /matched nothing/);
+});
+test("keep circle: ink off --fleet-head or halo off --fleet-stage is colour; a drawing time is motion", () => {
+  // ADR 0092 Task 3: the check runs under reduced motion, where --dur is 0
+  const HEAD = "rgb(243, 239, 230)", STAGE = "rgb(27, 24, 19)";
+  const c = o => rec({ circle: { ink: HEAD, halo: STAGE, dur: "0s", want: { ink: HEAD, halo: STAGE }, ...o } });
+  assert.deepStrictEqual(DR.circleFindings([c({})]), []);
+  const f = DR.circleFindings([c({ ink: "rgb(194, 80, 31)" }), c({ halo: HEAD }), c({ dur: "0s, 0.25s" }), rec({})]);
+  assert.deepStrictEqual(f.map(x => x.rule), ["colour", "colour", "motion"]);
+  assert.match(f[0].got, /ink rgb\(194, 80, 31\).*--fleet-head/);
+  assert.match(f[1].got, /halo .*--fleet-stage/);
+  assert.match(f[2].got, /0\.25s/);
+  assert.deepStrictEqual(DR.findings([c({ ink: STAGE })], CANON).map(x => x.rule), ["colour"]);
+  assert.deepStrictEqual(DR.CIRCLE, { sel: ".gp", ink: ".gp-ink", halo: ".gp-halo", tokens: { ink: "fleet-head", halo: "fleet-stage" } });
+  assert.ok(DR.KINDS.some(([k, s]) => k === "keep-circle" && s === DR.CIRCLE.sel));
+});
+test("kinds: an image button on the stage is an image button, not a stage button; the tile's frame is edged", () => {
+  const at = k => DR.KINDS.findIndex(([x]) => x === k);
+  assert.ok(at("image-button") >= 0 && at("image-button") < at("stage-button"));
+  assert.ok(at("segment") < at("stage-button"));
+  assert.match(DR.EDGED, /figure\.tile \.tframe/);
+  assert.doesNotMatch(DR.EDGED, /figure\.cand/);
 });
 test("stripUserAction: hover, focus and active go; a bare state becomes *; other pseudo-classes stay", () => {
   assert.equal(DR.stripUserAction(".bible .cands .row button:hover:not(:disabled)"), ".bible .cands .row button:not(:disabled)");

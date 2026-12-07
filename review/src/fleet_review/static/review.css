@@ -82,6 +82,7 @@
   --fleet-conflict: #ef6b5f; /* a problem, on the stage (ADR 0091): about 5.9:1 on --fleet-stage, 5.4:1 on --fleet-stage-2 */
   --fleet-head: #f3efe6;
   --fleet-ghost: #8a7f6c;
+  --fleet-stale: #b8a0e0; /* stale, on the stage (ADR 0092): the light --stale is 3.2:1 there; this is about 7.6:1 */
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -1108,10 +1109,9 @@ select {
   justify-self: start; /* a pill hugs its word, not the whole column */
 }
 
-/* ---- story bible (task 13g): entity cards with every shot, speaker cards with line frames ---- */
-.bible h2 {
-  margin-top: var(--space-6);
-}
+/* ---- story bible (ADR 0092): one character at a time. The header is two fixed rows (P4): the name and the
+   navigation, then the meta, the state pill and a disabled control's reason; the stage of frame tiles; "Keep the
+   rest"; the fields; the actions. Speaker cards (line frames) sit in the folds. ---- */
 .bible article.entity,
 .bible article.speaker-card {
   border: 1px solid var(--rule-soft);
@@ -1120,151 +1120,356 @@ select {
   padding: var(--space-4);
   margin: 0 0 var(--space-4);
 }
-.bible article header {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: var(--space-3);
+.chead {
+  display: grid;
+  grid-template-rows: auto auto;
+  gap: var(--space-1);
   margin-bottom: var(--space-3);
 }
-.bible article header h3 {
+.chead-1 {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: center;
+  gap: var(--space-2) var(--space-4);
+}
+.chead h2 {
+  justify-self: start; /* the focus ring on arrival hugs the name */
   margin: 0;
+  padding: 0;
+  border: 0;
+}
+.bible .btn[hidden] {
+  display: none; /* .btn's inline-flex would show a hidden "Show N more" or "Keep the rest" */
+}
+.cpos {
+  color: var(--muted);
+  font-weight: 400;
+}
+.cnav {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--space-2);
+}
+/* row 2 is one 40px line whatever it holds: the meta and the pill on the left, a reason (and "Go to the next one")
+   on the right, each reason in a column of its own (no wrapping to a second row) */
+.chead-2 {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  grid-template-rows: 40px;
+  grid-auto-flow: column;
+  grid-auto-columns: auto;
+  align-items: center;
+  gap: 0 var(--space-3);
+  min-height: 40px;
+}
+.chead-2 .state {
+  justify-self: start;
+}
+.cmeta {
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--step--1);
+  min-width: 20ch; /* a Keep or Drop rewrites the meta ("0 shots in 0 scenes"): the pill beside it stays put */
+}
+.bible .why,
+.bible .next-todo {
+  font-size: var(--step--2);
+  color: var(--muted);
+}
+.bible .next-todo {
+  color: var(--ink);
+  text-decoration-color: var(--accent);
+}
+.bible .why[hidden],
+.bible .next-todo[hidden] {
+  display: none;
+}
+.stage.tiles {
+  margin: 0;
+}
+.tgrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-4) var(--space-3);
+}
+.stage.tiles .more {
+  margin-top: var(--space-3);
+}
+.rest-row {
+  margin: var(--space-3) 0 0;
+  min-height: 40px; /* the row stays when its button hides (the last answer), so the fields below do not move up */
 }
 .bible .fields {
   display: grid;
-  grid-template-columns: minmax(12rem, 1fr) minmax(16rem, 2fr) minmax(12rem, 1fr);
+  grid-template-columns: 1fr 2fr 1fr;
   gap: var(--space-3);
-  align-items: start;
+  align-items: end;
+  margin-top: var(--space-4);
 }
 .bible .fields label {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: var(--space-1);
   font-size: var(--step--1);
   font-weight: 600;
+  min-width: 0;
 }
-.bible input.label {
-  font: var(--step--1) / 1.5 var(--font-text);
-  color: var(--ink);
-  background: var(--paper);
-  border: 1px solid var(--field-edge);
-  border-radius: var(--radius);
-  padding: var(--space-2) var(--space-3);
+/* "set from the script" sits under the select, out of the flow, so the three field boxes share one bottom edge */
+.bible .fields .speaker-note {
+  position: absolute;
+  top: calc(100% + 2px);
+  font-size: var(--step--2);
+  font-weight: 400;
 }
-/* each card's one frames grid on the Night film stage (spec 2026-12-05, Bible card): the frame, its caption (scene
-   and shot, then the dialogue line), then kept or not added with the add/remove toggle */
-.bible .cands .frames {
+.bible .fields {
+  margin-bottom: var(--space-5);
+}
+.bible .actions .dirty {
+  flex-basis: auto; /* "Not saved" sits beside Save, not on a line of its own */
+}
+.bible .actions .merge-choices {
+  flex-basis: 100%;
+}
+/* the character list, in place under the header */
+#clist {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(15rem, 1fr));
-  gap: var(--space-3);
-  margin: 0 0 var(--space-3);
-  padding: var(--space-3);
-  background: var(--fleet-stage);
-  border: 1px solid var(--fleet-line);
-  border-radius: var(--radius);
-}
-.bible .cands.place .frames {
-  grid-template-columns: repeat(auto-fill, minmax(19rem, 1fr));
-}
-.bible .cands figure.cand {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-1);
-  margin: 0;
-  padding: var(--space-1);
-  border: 2px solid var(--fleet-dim); /* census failure 2: 1.48:1 on the dark paper */
-  border-radius: 6px;
-  background: var(--fleet-stage-2);
-  color: var(--fleet-ink);
-}
-.bible .cands figure.cand.picked {
-  border-color: var(--fleet-head);
-}
-.bible .cands figure.cand.removed {
-  border-style: dashed; /* removed on this page, "add" brings it back (final re-review N1) */
-}
-.bible .cands figure.cand.ticked {
-  opacity: 0.45;
-  outline: 2px dashed var(--fleet-dim);
-  outline-offset: 2px;
-}
-.bible .cands figcaption {
-  color: var(--fleet-ink);
-  line-height: 1.4;
-}
-.bible .cands figcaption a {
-  color: inherit;
-}
-.bible .cands figcaption .line {
-  color: var(--fleet-dim);
-}
-.bible .cands .row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
   gap: var(--space-2);
+  margin: 0 0 var(--space-3);
+}
+#clist[hidden] {
+  display: none;
+}
+#clist label {
   font-size: var(--step--1);
-  color: var(--fleet-dim);
+  font-weight: 600;
 }
-.bible .cands .row button {
-  color: var(--fleet-ink);
-  border-color: var(--fleet-ink);
-  background: transparent;
+#clist ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
 }
-.bible .cands .row button:hover:not(:disabled) {
-  background: var(--fleet-track);
-  color: var(--fleet-head);
+#clist .lrow {
+  min-height: 0;
+  padding: 0;
 }
-.bible .cands .row label.check {
-  color: var(--fleet-ink);
+#clist .lrow[hidden] {
+  display: none;
 }
-.bible .cands .row input.not-this {
-  accent-color: var(--fleet-head);
-}
-.bible .cands button.thumb {
-  width: 100%;
-  cursor: zoom-in;
-}
-/* "view large" is a stage button, not an image (bible audit P5): button.thumb's line-height 0 collapsed its text and
-   left it --ink on the stage, 1.04:1 (census failure 5, ADR 0091) */
-.bible .cands button.thumb.view-large {
-  width: auto;
-  min-height: 40px;
-  padding: 0.5em 0.9em;
-  line-height: 1.2;
-  color: var(--fleet-ink);
-  background: var(--fleet-stage-2);
-  border: 1px solid var(--fleet-dim);
-  border-radius: var(--radius);
-  cursor: pointer;
-}
-.bible .cands button.thumb img,
-.bible .cands .thumb.none {
-  width: 100%;
-  height: auto;
-  aspect-ratio: 16 / 9;
-}
-.bible .cands figure.cand:not(.picked) img {
-  opacity: 0.45;
-}
-.bible .cands figure.cand:not(.picked):hover img {
-  opacity: 0.85;
-}
-/* place me (ADR 0080): click the speaker in a frame; the marker shows the click */
-.bible .cands .place-frame {
-  position: relative;
-}
-.bible .cands img.place-target,
-.bible .cands figure.cand:not(.picked) img.place-target {
+#clist .lrow button {
   display: block;
   width: 100%;
-  height: auto;
+  min-height: 44px;
+  padding: 0 var(--space-2);
+  text-align: left;
+  border: 0;
+  border-radius: 0;
+  background: none;
+}
+#clist .lrow button .dim {
+  font-weight: 400;
+  color: var(--muted);
+}
+#clist .sect {
+  margin: var(--space-2) 0 0;
+}
+#clist summary {
+  cursor: pointer;
+  min-height: 40px;
+  display: flex;
+  align-items: center;
+  font-weight: 600;
+}
+@media (min-width: 44rem) {
+  .tgrid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+@media (width < 44rem) { /* not max-width: at exactly 44rem both it and min-width matched */
+  .chead-1 {
+    grid-template-columns: 1fr;
+  }
+  .cnav {
+    justify-content: flex-start;
+  }
+  /* too narrow for one line: the reasons get a row of their own */
+  .chead-2 {
+    grid-auto-flow: row;
+    grid-template-rows: none;
+  }
+  .chead-2 > .why,
+  .chead-2 > .next-todo {
+    grid-column: 1 / -1;
+  }
+  .bible .fields {
+    grid-template-columns: 1fr;
+  }
+}
+/* ---- the frame tile and the Keep circle (ADR 0092; canonical, on /styleguide). One fixed shape in every state
+   (audit P1, P10): the frame, a caption clamped to two lines, the action row, the Splits off line. The action row is
+   42px: the segment's 40px buttons inside its 1px edge. ---- */
+figure.tile {
+  display: grid;
+  grid-template-rows: auto calc(2 * 1.4em) auto 40px;
+  gap: var(--space-1);
+  margin: 0;
+  min-width: 0;
+  font-size: var(--step--1);
+  color: var(--fleet-ink);
+}
+.tframe {
+  position: relative;
   aspect-ratio: 16 / 9;
-  cursor: crosshair;
+  border: 1px solid var(--fleet-dim);
+  border-radius: 3px;
+}
+figure.tile[data-m=keep] .tframe {
+  border-color: transparent; /* the circle is the kept cue */
+}
+.tframe .thumb {
+  display: block;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 2px;
+  background: none;
+  line-height: 0;
+  cursor: zoom-in;
+}
+.tframe .thumb img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  border-radius: 2px;
+}
+/* only the image fades (P3): the controls keep full contrast */
+figure.tile[data-m=drop] .tframe img,
+figure.tile[data-split] .tframe img {
+  opacity: .45;
+}
+.tframe .tsplit {
+  display: none; /* above .pill's inline-block, which comes later in this file */
+  position: absolute;
+  top: var(--space-1);
+  left: var(--space-1);
+  background: var(--fleet-stage);
+}
+figure.tile[data-split] .tsplit {
+  display: inline-block;
+}
+.stage .pill.stale {
+  color: var(--fleet-stale);
+}
+figure.tile figcaption {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+  line-height: 1.4;
+}
+figure.tile figcaption a {
+  color: inherit;
+}
+figure.tile figcaption .line {
+  color: var(--fleet-dim);
+}
+/* the suggestion has a line of its own above Keep | Drop at every width: beside them it needs about 66px that a
+   ~200px tile (four columns at 1440) does not have once Keep | Drop are whole */
+.trow {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-1);
+  margin-top: auto;
+}
+.trow > :not(.tsug) {
+  justify-self: start;
+}
+.tsug {
+  color: var(--fleet-dim); /* about 6.9:1 on --fleet-stage */
+  font-size: var(--step--2);
+  line-height: 1.25;
+  min-height: 1.25em;
+}
+.tsug.quiet {
+  visibility: hidden; /* answered: the text keeps its room, so Keep | Drop do not move on a click */
+}
+.trow .seg {
+  flex-wrap: nowrap; /* Keep | Drop stay one 40px row */
+  min-width: max-content; /* .seg clips (overflow: hidden), so a grid could shrink it and cut "Drop" */
+}
+.tsplit-toggle {
+  justify-self: start;
+}
+figure.tile .tsplit-toggle[aria-pressed=true] {
+  background: var(--fleet-head);
+  color: var(--fleet-stage);
+  border-color: var(--fleet-head);
+}
+/* a shot not in the card: no toggle, but the line keeps its height */
+figure.tile .tsplit-toggle[hidden] {
+  display: inline-block;
+  visibility: hidden;
+}
+/* the grease-pencil Keep circle: drawn round the frame, ink over a thin stage halo so it reads over any image.
+   Stroke widths are SVG user units (preserveAspectRatio=none, no vector-effect: it cut the stroke short on wide
+   tiles), measured on the bible page (ruling B12): ink 3.0px on its 200px tiles at 1440 (four columns beside the
+   rail), 2.45px on the 160px ones at 390 */
+.gp {
+  position: absolute;
+  inset: -7px;
+  width: calc(100% + 14px);
+  height: calc(100% + 14px);
+  overflow: visible;
+  pointer-events: none;
+}
+.gp path {
+  fill: none;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-dasharray: 1 1;
+  stroke-dashoffset: 1;
+  opacity: 0;
+  transition: stroke-dashoffset var(--dur) var(--ease-out);
+}
+.gp-halo {
+  stroke: var(--fleet-stage);
+  stroke-width: 3.8;
+}
+.gp-ink {
+  stroke: var(--fleet-head);
+  stroke-width: 2.25;
+}
+figure.tile[data-m=keep] .gp path {
+  stroke-dashoffset: 0;
   opacity: 1;
 }
-.bible .cands .place-marker {
+.still .gp path {
+  transition: none; /* a card that just arrived shows its circles already drawn */
+}
+
+/* a tile with no frame file, and the place-frame tile (ADR 0080): on a card that needs placing the image itself takes
+   the click (the speaker), the marker shows it, and "View large" (ruling B9) opens the lightbox */
+.tframe .thumb.none {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--fleet-dim);
+  cursor: default;
+}
+.tframe img.place-target {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  border-radius: 2px;
+  cursor: crosshair;
+}
+.tframe .place-marker {
   position: absolute;
   width: 1.5rem;
   height: 1.5rem;
@@ -1274,15 +1479,16 @@ select {
   background: rgb(255 255 255 / 0.35);
   pointer-events: none;
 }
-.bible .cands .place-note {
-  margin: var(--space-1) 0;
+.trow .view-large {
+  justify-self: start;
 }
-.bible .frames {
+/* speaker cards: the frames at the start of a character's lines */
+.bible .speaker-card .frames {
   display: flex;
   flex-wrap: wrap;
   gap: var(--space-2);
 }
-.bible button.thumb {
+.speaker-card button.thumb {
   padding: 0;
   border: 0; /* census failure 4: an image button has no edge of its own (ADR 0091) */
   border-radius: 4px;
@@ -1290,12 +1496,12 @@ select {
   line-height: 0;
   background: var(--fleet-stage);
 }
-.bible button.thumb img {
+.speaker-card button.thumb img {
   width: 160px;
   height: 90px;
   object-fit: cover;
 }
-.bible .thumb.none {
+.speaker-card .thumb.none {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -1307,7 +1513,7 @@ select {
   font-size: var(--step--1);
   text-align: center;
 }
-.bible figure {
+.speaker-card figure {
   margin: 0 0 var(--space-2);
   display: flex;
   gap: var(--space-3);
@@ -1373,11 +1579,6 @@ select {
 #lightbox button {
   color: var(--fleet-ink);
   border-color: var(--fleet-ink);
-}
-@media (max-width: 60rem) {
-  .bible .fields {
-    grid-template-columns: 1fr;
-  }
 }
 
 /* ---- page frame (ADR 0083) ---- */
@@ -1448,6 +1649,8 @@ button.p:is(:hover, [data-force~=hover]):not(:disabled), .btn.p:is(:hover, [data
 .progress-line { margin: 0 0 var(--space-1); }
 .progress-bar { height: 6px; border-radius: 3px; background: var(--rule-soft); overflow: hidden; }
 .progress-bar i { display: block; height: 100%; background: var(--done); transition: width var(--dur) var(--ease-out); }
+/* the bible page: the work card's 3px accent rule would sit flush under the bar and read as a filled bar */
+.progress:has(~ .bible) { margin-bottom: var(--space-5); }
 .posbar { position: relative; height: 8px; border-radius: 3px; background: var(--rule-soft); }
 .posbar span { position: absolute; top: 0; bottom: 0; width: 1px; background: var(--rule); }
 .posbar b { position: absolute; top: 0; bottom: 0; min-width: 3px; background: var(--ink); }
@@ -1480,19 +1683,13 @@ button.p:is(:hover, [data-force~=hover]):not(:disabled), .btn.p:is(:hover, [data
   .queue .pill { white-space: normal; }
 }
 
-/* ---- bible card in the frame (ADR 0083): header with actions, Frames first, then fields ---- */
+/* ---- bible card in the frame (ADR 0083, 0092): the shown card carries the accent rule ---- */
 .bible article.entity.card-rule { border-radius: 0; border-left: 0; border-right: 0; border-bottom: 0; background: transparent;
   padding: 1rem 0 0; margin-bottom: var(--space-6); }
 .bible article.entity.needs { border-top: 3px solid var(--accent); }
-.bible article.entity > header .card-actions { margin-left: auto; display: flex; gap: 0.5rem; flex-wrap: wrap; }
-.bible article.entity > header .merge-choices { flex-basis: 100%; }
 .bible article.entity .state { display: inline-flex; }
-.bible .ask { margin: 0 0 0.6rem; padding-left: 0.75rem; border-left: 3px solid var(--accent); }
 .bible .sect { margin: 0.9rem 0 0.4rem; }
-.bible .fields { margin-top: var(--space-4); }
 .bible input.filled, .bible textarea.filled { border-color: var(--accent); }
-.bible .flag { margin: 0.2rem 0 0; font: 400 0.8rem var(--font-text); color: var(--accent); }
-.bible button.save:disabled { opacity: 0.6; cursor: default; }
 
 /* ---- the names page (ADR 0070, ADR 0088) in the frame: a table of every name, one row open at a time with every
    field labelled and one Save. Ink marks a saved open row and a picked line; the accent marks the actions and the
@@ -1544,9 +1741,11 @@ button.p:is(:hover, [data-force~=hover]):not(:disabled), .btn.p:is(:hover, [data
 .nrow .fields label.check { display: inline-flex; gap: 0.45rem; align-items: center; padding-top: 0.5rem; }
 .nrow .choose { margin-top: 0.7rem; }
 .cands { display: grid; gap: 0.7rem; margin-bottom: 0.6rem; }
-.cand { display: grid; grid-template-columns: 1.6rem 13rem minmax(0, 1fr); gap: 0.9rem; align-items: start;
-  padding: 0.75rem; border: 1px solid var(--field-edge); border-radius: var(--radius); cursor: pointer; }
-.cand.sel { border-color: var(--ink); box-shadow: inset 3px 0 0 var(--ink); }
+/* the names page's candidates only (audit P1/P10: unscoped, they gave other pages' frames cursor: pointer) */
+.ncard .cand, .nrow .cand { display: grid; grid-template-columns: 1.6rem 13rem minmax(0, 1fr); gap: 0.9rem;
+  align-items: start; padding: 0.75rem; border: 1px solid var(--field-edge); border-radius: var(--radius);
+  cursor: pointer; }
+.ncard .cand.sel, .nrow .cand.sel { border-color: var(--ink); box-shadow: inset 3px 0 0 var(--ink); }
 .cand input[type=radio] { width: 1.1rem; height: 1.1rem; margin: 0.2rem 0 0; accent-color: var(--ink); }
 .cand .what { font-weight: 600; color: var(--ink); display: flex; gap: 0.4rem; align-items: center; flex-wrap: wrap; }
 .cand .where { font: 0.85rem ui-monospace, "Cascadia Code", Consolas, monospace; color: var(--muted);
@@ -1588,8 +1787,8 @@ button.p:is(:hover, [data-force~=hover]):not(:disabled), .btn.p:is(:hover, [data
   .nrow .rsum .nnote { grid-column: 1 / -1; }
   .nrow .fields { grid-template-columns: minmax(0, 1fr); gap: 0.3rem; }
   .nrow .fields > .lbl, .nrow .fields > label { padding-top: 0.7rem; }
-  .cand { grid-template-columns: 1.6rem minmax(0, 1fr); }
-  .cand > :not(input) { grid-column: 2; }
+  .ncard .cand, .nrow .cand { grid-template-columns: 1.6rem minmax(0, 1fr); }
+  .ncard .cand > :not(input), .nrow .cand > :not(input) { grid-column: 2; }
   .cand .fr, .cand .nofr { max-width: 18rem; }
 }
 
@@ -1692,7 +1891,8 @@ p.empty { margin: var(--space-4) 0; padding: 0; color: var(--muted); }
 .sg-row { margin: 0 0 var(--space-5); }
 .sg-cells { display: flex; flex-wrap: wrap; gap: var(--space-4); align-items: flex-start; }
 .sg-cell { margin: 0; display: grid; gap: var(--space-1); justify-items: start; min-width: 0; }
-.sg-cell figcaption, .sg-measure { font-size: var(--step--2); color: var(--muted); }
+.sg-cell > figcaption, .sg-measure { font-size: var(--step--2); color: var(--muted); }
 .sg-measure { margin: 0; display: grid; grid-template-columns: auto 1fr; gap: 0 var(--space-2); }
 .sg-measure dd { margin: 0; }
 .sg-sample .toast { position: static; transform: none; opacity: 1; }
+.sg-sample figure.tile { width: 14rem; } /* about a tile of the bible's four-column grid at 1440 */

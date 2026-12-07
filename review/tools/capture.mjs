@@ -82,7 +82,7 @@ try {
     ["scene-d1-s006", "/scene/d1-s006", `${V}.readyState >= 2`],
     ["scene-d1-s002", "/scene/d1-s002", `${V}.readyState >= 2 && ${images}`],
     ["chapter-d1", "/chapter/d1", "document.querySelectorAll('#alignment circle.dot').length > 0"],
-    ["bible-d1", "/chapter/d1/bible", `document.querySelectorAll('.cands figure.cand').length >= 3 && ${images}`],
+    ["bible-d1", "/chapter/d1/bible", `document.querySelectorAll('figure.tile').length >= 1 && ${images}`],
     ["pass2-d1-s003", "/scene/d1-s003/pass2", `document.getElementById('save-texts') && ${images}`],
     ["listen-d1-s003", "/scene/d1-s003/listen", `document.getElementById('listen').dataset.ready === '1' && ${V}.readyState >= 2`],
     ["history-d1-s003", "/history/d1-s003", "true"],

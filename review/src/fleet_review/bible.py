@@ -203,6 +203,68 @@ def placed_for_clicks(
     return keep, sorted(moved)
 
 
+MARKS = "bible.marks"  # ADR 0092: the reviewer's Keep/Drop answers, the whole map per row, against the draft's hash
+SHOW = 8  # tiles shown before "Show N more"
+ANSWERS = ("keep", "drop")
+
+
+def frame_key(scene: str, shot: int) -> str:
+    return f"{scene}:{int(shot)}"
+
+
+def current_marks(
+    store: Store, chapter: str, sha: str, entities: list[dict]
+) -> dict[str, dict[str, str]]:
+    """The answers in effect for this draft: the newest live marks row made on it. A row from another draft, an
+    entity merged away, or a value that is not an answer is ignored."""
+    c = store.effective(chapter, MARKS)
+    if c is None or c.based_on != sha or not isinstance(c.value, dict):
+        return {}
+    ids = {e["id"] for e in entities}
+    return {i: {k: v for k, v in m.items() if isinstance(k, str) and v in ANSWERS}
+            for i, m in c.value.items() if i in ids and isinstance(m, dict)}  # fmt: skip
+
+
+def with_answers(marks: dict, id_: str, answers: dict[str, str]) -> dict:
+    out = {i: dict(m) for i, m in marks.items()}
+    out.setdefault(id_, {}).update(answers)
+    return out
+
+
+def without_scenes(marks: dict, id_: str, scenes: list[str]) -> dict:
+    """After a split: the moved scenes' answers leave the old entity (the new one starts unmarked)."""
+    out = {i: dict(m) for i, m in marks.items()}
+    if id_ in out:
+        out[id_] = {k: v for k, v in out[id_].items() if k.rpartition(":")[0] not in scenes}
+    return out
+
+
+def flag_shown(frames: list[dict], n: int = SHOW) -> list[dict]:
+    """The first n tiles: each scene's first frame in story order, then the rest in story order."""
+    firsts, seen = [], set()
+    for i, f in enumerate(frames):
+        if f["scene"] not in seen:
+            seen.add(f["scene"])
+            firsts.append(i)
+    first_set = set(firsts)
+    rest = [i for i in range(len(frames)) if i not in first_set]
+    keep = set(firsts[:n] + rest[: max(0, n - len(firsts))])
+    return [{**f, "shown": i in keep} for i, f in enumerate(frames)]
+
+
+def done_of(e: dict, frames: list[dict], mine: dict[str, str]) -> bool:
+    if e.get("needs_place"):
+        return False
+    if not frames:  # nothing to mark: done once its texts are written (ruling B5)
+        return bool(e["label"].strip() and e["full"].strip())
+    return all(frame_key(f["scene"], f["shot"]) in mine for f in frames)
+
+
+def to_mark(entities: list[dict], frames: dict[str, list[dict]], marks: dict) -> list[str]:
+    return [e["id"] for e in entities
+            if not done_of(e, frames.get(e["id"], []), marks.get(e["id"], {}))]  # fmt: skip
+
+
 def merge(entities: list[dict], keep: str, drop: str, scene_order: list[str]) -> list[dict]:
     if keep == drop:
         raise ValueError("an entity cannot merge into itself")
@@ -236,20 +298,26 @@ def merge(entities: list[dict], keep: str, drop: str, scene_order: list[str]) ->
 
 def set_shot(
     entities: list[dict], id_: str, scene: str, shot: int, on: bool, scene_order: list[str],
-    known: dict[str, set[int]] | None = None,
+    known: dict[str, set[int]] | None = None, also: frozenset[tuple[str, int]] = frozenset(),
 ) -> list[dict]:  # fmt: skip
-    """Add or remove one shot of an entity's appearances (the page's add/remove on a speaker card). The scene is in
-    the chapter; the shot is one of the entity's candidates, or (no candidates) in `known`, each scene's shot
-    numbers. Removing a shot that is not picked is refused. Messages hold the id and numbers only."""
+    """Add or remove one shot of an entity's appearances (the page's Keep/Drop on a frame). The scene is in the
+    chapter. Adding: the shot is one of the entity's candidates, or (no candidates) in `known`, each scene's shot
+    numbers, or in `also` (shots the reviewer already marked, so a dropped one can come back). Removing any picked
+    shot is allowed; removing one that is not picked is refused (ADR 0092). Messages hold the id and numbers only."""
     out = copy.deepcopy(entities)
     e = next(x for x in out if x["id"] == id_)
     if scene not in scene_order:
         raise ValueError(f"{id_}: scene is not in this chapter")
-    if e.get("candidates"):  # an empty list (a split-off half) falls back to the scene's shots
-        if not any(c["scene"] == scene and c["shot"] == shot for c in e["candidates"]):
-            raise ValueError(f"{id_}: shot {shot} is not one of its candidates")
-    elif known is not None and shot not in known.get(scene, ()):
-        raise ValueError(f"{id_}: shot {shot} is not a shot of the scene")
+    if on:
+        if e.get("candidates"):  # an empty list (a split-off half) falls back to the scene's shots
+            ok = (
+                any(c["scene"] == scene and c["shot"] == shot for c in e["candidates"])
+                or (scene, shot) in also
+            )
+            if not ok:
+                raise ValueError(f"{id_}: shot {shot} is not one of its candidates")
+        elif known is not None and shot not in known.get(scene, ()) and (scene, shot) not in also:
+            raise ValueError(f"{id_}: shot {shot} is not a shot of the scene")
     by = {a["scene"]: set(a["shots"]) for a in e["appearances"]}
     if on:
         by.setdefault(scene, set()).add(int(shot))
@@ -441,6 +509,17 @@ def entity_strips(
     return out
 
 
+def _shot_times(
+    scene: str, shot: int, shots: dict[str, list[dict] | None]
+) -> tuple[float | None, float | None]:
+    """(start, end) of one shot: its start and the next shot's start; None, None for a shot the table does not know."""
+    table = sorted(shots.get(scene) or [], key=lambda s: s["start"])
+    at = next((i for i, s in enumerate(table) if s["shot"] == shot), None)
+    if at is None:
+        return None, None
+    return table[at]["start"], table[at + 1]["start"] if at + 1 < len(table) else None
+
+
 def candidate_frames(
     entities: list[dict], shots: dict[str, list[dict] | None]
 ) -> dict[str, list[dict]]:
@@ -450,13 +529,7 @@ def candidate_frames(
     for e in entities:
         row = []
         for c in e.get("candidates") or []:
-            table = sorted(shots.get(c["scene"]) or [], key=lambda s: s["start"])
-            starts = [s["start"] for s in table]
-            at = next((i for i, s in enumerate(table) if s["shot"] == c["shot"]), None)
-            start = starts[at] if at is not None else None
-            end = (
-                starts[at + 1] if at is not None and at + 1 < len(starts) else None
-            )  # the lightbox plays the shot
+            start, end = _shot_times(c["scene"], c["shot"], shots)  # the lightbox plays start..end
             # final review I1: a place-me candidate carries the time the worker crops at (`t`, source seconds); the
             # page shows that frame for the click. Anything else shows the shot's start.
             own = c.get("t")
@@ -477,35 +550,51 @@ def line_texts(rows: list[dict] | None) -> dict[str, str]:
     }
 
 
+def _shot_frame(scene: str, shot: int, shots: dict[str, list[dict] | None] | None) -> dict:
+    """{t, end, src} of one shot as candidate_frames computes them; all None for a shot the table does not know."""
+    start, end = _shot_times(scene, shot, shots or {})
+    return {"t": start, "end": end, "src": frame_url(scene, start) if start is not None else None}
+
+
 def card_frames(
     entities: list[dict],
     strips: dict[str, list[dict]],
     cands: dict[str, list[dict]],
     texts: dict[str, str],
     scene_order: list[str],
+    marks: dict[str, dict[str, str]] | None = None,
+    shots: dict[str, list[dict] | None] | None = None,
 ) -> dict[str, list[dict]]:
-    """Each card's one frames grid (spec 2026-12-05, Bible card): every shot it is placed in (entity_strips) and every
-    candidate shot (candidate_frames), once each, in story order: {id: [{scene, shot, t, end, src, text, picked,
-    toggle}]}. text is the candidate's dialogue line ("" when none); toggle says whether add/remove can change it,
-    which set_shot allows for a candidate, or for any shot of an entity with no candidates."""
+    """Each card's one frames grid (ADR 0092): every shot it is placed in (entity_strips), every candidate shot
+    (candidate_frames) and every shot the reviewer marked (a dropped shot stays listed, unpicked), once each, in story
+    order: {id: [{scene, shot, t, end, src, text, picked}]}. text is the candidate's dialogue line ("" when none).
+    A marked shot gets its frame from `shots` (listen.read_shots) as candidate_frames does; one `shots` does not know
+    has t, end and src None. Malformed mark keys and keys of scenes outside the chapter are skipped."""
     pos = {s: i for i, s in enumerate(scene_order)}
     out = {}
     for e in entities:
-        has_cands = bool(e.get("candidates"))
         got: dict[tuple[str, int], dict] = {}
         for c in cands.get(e["id"], []):
             got[(c["scene"], c["shot"])] = {
                 "scene": c["scene"], "shot": c["shot"], "t": c["t"], "end": c["end"], "src": c["src"],
-                "text": texts.get(c.get("line") or "", ""), "picked": False, "toggle": True,
+                "text": texts.get(c.get("line") or "", ""), "picked": False,
             }  # fmt: skip
         for g in strips.get(e["id"], []):
             for f in g["frames"]:
                 key = (g["scene"], f["shot"])
                 base = got.get(key) or {
                     "scene": g["scene"], "shot": f["shot"], "t": f["t"], "end": f["end"], "src": f["src"],
-                    "text": "", "toggle": not has_cands,
+                    "text": "",
                 }  # fmt: skip
                 got[key] = {**base, "picked": True}
+        for k in (marks or {}).get(e["id"], {}):
+            scene, _, num = k.rpartition(":")
+            if scene not in pos or not num.isdecimal() or (scene, int(num)) in got:
+                continue
+            got[(scene, int(num))] = {
+                "scene": scene, "shot": int(num), **_shot_frame(scene, int(num), shots),
+                "text": "", "picked": False,
+            }  # fmt: skip
         out[e["id"]] = sorted(
             got.values(), key=lambda f: (pos.get(f["scene"], len(pos)), f["shot"])
         )

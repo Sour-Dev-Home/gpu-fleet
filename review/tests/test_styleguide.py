@@ -206,7 +206,6 @@ def test_drift_lists_the_page_rules_task_3_left_non_canonical():  # addendum C
         ".ncard .field:focus",
     } <= by_id["D18"]
     assert {
-        ".bible .cands .row button:hover:not(:disabled)",
         "ul.todo a:hover",
         ".nrow .open-row:hover:not(:disabled)",
         ".cand .play:hover:not(:disabled)",
@@ -231,6 +230,111 @@ def test_the_inventory_has_the_progress_posbar_and_leftover_player():  # ADR 009
         assert mark in html, mark
     for sample in re.findall(r"<[^>]*(?:progress-bar|class=posbar |class=lplayer)[^>]*>", html):
         assert "data-sg-measure" in sample, sample
+
+
+def _row_html(html: str, title: str) -> str:
+    """The first (light column) inventory row titled `title`, up to the next row."""
+    return next(p for p in html.split("<div class=sg-row>") if f"sect>{title} <span>" in p)
+
+
+def test_the_inventory_has_the_frame_tile_in_four_states_on_the_stage():  # ADR 0092, Task 3
+    html = styleguide.page()
+    assert "sect>Frame tile <span>figure.tile</span>" in html
+    row = _row_html(html, "Frame tile")
+    cells = row.split("<figure class=sg-cell>")[1:]
+    assert len(cells) == 4
+    for cell in cells:
+        assert "<div class=stage><figure class=tile " in cell, cell
+        assert "<div class=tframe><button type=button class=thumb " in cell
+        assert "<div class=trow>" in cell and "class=tsplit-toggle" in cell
+    states = ['data-m=""', "data-m=keep", "data-m=drop", "data-split"]
+    for cell, state in zip(cells, states, strict=True):
+        assert state in cell, state
+    assert (
+        "Suggested: keep" in cells[0] and "aria-pressed=true" not in cells[0]
+    )  # rule 4: nothing pressed
+    for cell, answer in ((cells[1], "keep"), (cells[2], "drop")):  # a saved answer, from the server
+        assert f"aria-pressed=true data-saved data-answer={answer}" in cell
+    assert "class=tsplit-toggle aria-pressed=true" in cells[3]
+    assert "class='pill stale tsplit'>Splits off</span>" in cells[3]
+    assert row.count("data-sg-measure") == 1 and row.count("data-canon") == 1
+    assert "data-canon><div class=stage><figure class=tile data-sg-measure" in cells[0]
+
+
+def test_the_inventory_has_the_keep_circle():  # ADR 0092, Task 3
+    html = styleguide.page()
+    assert "sect>Keep circle <span>.gp</span>" in html
+    row = _row_html(html, "Keep circle")
+    assert "data-m=keep" in row and row.count("data-sg-measure") == 1
+    svg = "<svg class=gp viewBox='0 0 160 90' preserveAspectRatio=none aria-hidden=true focusable=false"
+    for mark in (
+        f"{svg} data-sg-measure>",
+        "<path class=gp-halo pathLength=1 d=",
+        "<path class=gp-ink pathLength=1 d=",
+    ):
+        assert mark in row, mark
+    assert "vector-effect" not in html  # it cut the stroke short on wide tiles
+
+
+def test_frame_tile_and_keep_circle_css():  # ADR 0092, Task 3 (P1, P3, P10; ruling B12)
+    from cssfacts import contrast, css, decls, themes
+
+    tile = decls("figure.tile")
+    assert (
+        tile["display"] == "grid" and tile["grid-template-rows"] == "auto calc(2 * 1.4em) auto 40px"
+    )
+    # Task 7: the suggestion sits above Keep | Drop at every width, and the segment never shrinks below its content
+    # (.seg clips, so a squeezed one cut "Drop" on a ~200px tile)
+    assert decls(".trow")["grid-template-columns"] == "minmax(0, 1fr)"
+    assert decls(".trow .seg")["min-width"] == "max-content"
+    assert decls(".tsug.quiet")["visibility"] == "hidden"
+    assert "cursor" not in tile
+    cap = decls("figure.tile figcaption")
+    assert cap["-webkit-line-clamp"] == "2" and cap["overflow"] == "hidden"
+    assert decls(".tframe")["border"] == "1px solid var(--fleet-dim)"
+    assert decls(".tframe")["aspect-ratio"] == "16 / 9"
+    assert decls("figure.tile[data-m=keep] .tframe")["border-color"] == "transparent"
+    for sel in ("figure.tile[data-m=drop] .tframe img", "figure.tile[data-split] .tframe img"):
+        assert decls(sel)["opacity"] == ".45", sel
+    # two classes, so it outranks .pill's inline-block (later in the file): a bare .tsplit showed the pill on every tile
+    assert decls(".tframe .tsplit")["display"] == "none" and decls(".tsplit") == {}
+    assert decls("figure.tile[data-split] .tsplit")["display"] == "inline-block"
+    assert decls(".tsug")["color"] == "var(--fleet-dim)"
+    pressed = decls("figure.tile .tsplit-toggle[aria-pressed=true]")
+    assert pressed["background"] == "var(--fleet-head)" and pressed["color"] == "var(--fleet-stage)"
+    assert decls("figure.tile .tsplit-toggle[hidden]")["visibility"] == "hidden"
+    gp = decls(".gp path")
+    assert (
+        gp["stroke-dasharray"] == "1 1" and gp["stroke-dashoffset"] == "1" and gp["opacity"] == "0"
+    )
+    assert gp["transition"] == "stroke-dashoffset var(--dur) var(--ease-out)"
+    assert decls("figure.tile[data-m=keep] .gp path") == {"stroke-dashoffset": "0", "opacity": "1"}
+    assert decls(".still .gp path")["transition"] == "none"
+    assert decls(".gp-ink")["stroke"] == "var(--fleet-head)"
+    assert decls(".gp-halo")["stroke"] == "var(--fleet-stage)"
+    assert float(decls(".gp-halo")["stroke-width"]) > float(decls(".gp-ink")["stroke-width"])
+    for sel in (".gp", ".gp path", ".gp-ink", ".gp-halo", "figure.tile[data-m=keep] .gp path"):
+        assert "vector-effect" not in decls(sel), sel
+    assert not re.search(r"\.gp[^{]*\{[^}]*vector-effect", css())
+    for theme in (
+        themes().values()
+    ):  # on the stage, both themes: muted text and the Splits off pill at 4.5:1
+        assert contrast(theme["fleet-dim"], theme["fleet-stage"]) >= 4.5
+        assert contrast(theme["fleet-stale"], theme["fleet-stage"]) >= 4.5
+    assert decls(".stage .pill.stale")["color"] == "var(--fleet-stale)"
+    # the inventory's own cell caption must not reach a sample's figcaption (it made the tile caption 2.47:1)
+    assert (
+        decls(".sg-cell figcaption") == {}
+        and decls(".sg-cell > figcaption")["color"] == "var(--muted)"
+    )
+
+
+def test_the_names_pages_candidate_rules_are_scoped_to_the_names_page():  # audit P1/P10
+    from cssfacts import decls
+
+    assert decls(".cand") == {}  # a frame tile elsewhere never inherits cursor: pointer
+    assert decls(".ncard .cand")["cursor"] == "pointer"
+    assert decls(".nrow .cand")["align-items"] == "start"
 
 
 def test_progress_and_position_bars_have_their_sizes_and_tokens():  # ADR 0092

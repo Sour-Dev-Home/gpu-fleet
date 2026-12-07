@@ -36,6 +36,11 @@ function toastHide() {
   el.querySelector(".undo")?.remove(); // a hidden Undo must not stay in the tab order
   toastState = null;
 }
+// Hides the notice now, its Undo with it (bible.js: an Undo that would no longer revert the newest action).
+function toastDismiss() {
+  clearTimeout(toastTimer);
+  toastHide();
+}
 function toastSchedule() {
   clearTimeout(toastTimer);
   const at = ToastPlan.hideAt(toastState);

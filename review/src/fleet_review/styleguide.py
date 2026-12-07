@@ -273,6 +273,57 @@ def _fields(ids: _Ids, light: bool) -> str:
     )
 
 
+# the Keep circle's grease-pencil stroke, in the frame's 160x90 box (ADR 0092)
+_GP = "M40 10C78 0 140 4 152 36C162 70 104 92 52 86C14 82 2 58 12 34C20 18 40 10 66 8"
+
+
+def _tile(m: str = "", *, split: bool = False, measure: str = "", circle: str = "") -> str:
+    """A frame tile as the bible page builds it (ADR 0092). `m` is the saved answer ("", keep or drop), pressed with
+    data-saved (rule 4); `measure` and `circle` put attributes on the figure and on the circle's svg."""
+    seg = "".join(
+        f"<button type=button aria-pressed={'true data-saved' if a == m else 'false'} data-answer={a}>"
+        f"{a.title()}</button>"
+        for a in ("keep", "drop")
+    )
+    # after an answer the pressed segment says it (rule 7): the hint stays, unseen, so Keep | Drop never move
+    sug = "<span class='tsug quiet'>" if m else "<span class=tsug>"
+    data_m = m or '""'
+    return (
+        f"<figure class=tile{measure} data-key='d1-s001:2' data-m={data_m}"
+        f"{' data-split' if split else ''}>"
+        "<div class=tframe><button type=button class=thumb aria-label='Show d1-s001 shot 2 large'>"
+        f"<img loading=lazy src=\"{_FRAME}\" alt='d1-s001 shot 2' width=320 height=180></button>"
+        f"<svg class=gp viewBox='0 0 160 90' preserveAspectRatio=none aria-hidden=true focusable=false{circle}>"
+        f"<path class=gp-halo pathLength=1 d='{_GP}'/><path class=gp-ink pathLength=1 d='{_GP}'/></svg>"
+        "<span class='pill stale tsplit'>Splits off</span></div>"
+        "<figcaption title='d1-s001 shot 2 · &ldquo;Hold the rope, the ferry will not wait for the tide.&rdquo;'>"
+        "<a href='#'>d1-s001 shot 2</a><span class=line> · &ldquo;Hold the rope, the ferry will not wait for the "
+        "tide.&rdquo;</span></figcaption>"
+        f"<div class=trow>{sug}Suggested: keep</span>"
+        f"<div class=seg role=group aria-label='d1-s001 shot 2' data-decision>{seg}</div></div>"
+        f"<button type=button class=tsplit-toggle aria-pressed={'true' if split else 'false'}>Splits off</button>"
+        "</figure>"
+    )
+
+
+def _tiles(light: bool) -> str:
+    stage = "<div class=stage>{}</div>".format
+    return _row(
+        "Frame tile",
+        "figure.tile",
+        [
+            _cell("unanswered", stage(_tile(measure=" data-sg-measure")), canon=light),
+            _cell("Keep, the circle drawn", stage(_tile("keep"))),
+            _cell("Drop", stage(_tile("drop"))),
+            _cell("Splits off", stage(_tile("keep", split=True))),
+        ],
+    ) + _row(
+        "Keep circle",
+        ".gp",
+        [_cell("drawn", stage(_tile("keep", circle=" data-sg-measure")))],
+    )
+
+
 def _rows(ids: _Ids, light: bool) -> str:
     rows = (
         "<div class=lrow>Ch. 1, scene 3 " + pages.pill("todo", "to review") + "</div>"
@@ -381,6 +432,7 @@ def _rows(ids: _Ids, light: bool) -> str:
                     )
                 ],
             ),
+            _tiles(light),
             _row(
                 "Note",
                 ".note",
@@ -498,7 +550,6 @@ DRIFT: tuple[Drift, ...] = (
         "controls 33 to 58px high; canonical is 40",
         (
             ".cand .play",
-            ".bible .cands .row button",
             "#lightbox button",
             ".filters input[type=search]",
             ".nrow .fields input.box",
@@ -511,31 +562,13 @@ DRIFT: tuple[Drift, ...] = (
         "<div class=stage><button type=button>Play</button></div>",
     ),
     Drift(
-        "D3",
-        "bible",
-        "Save fades to .6 when saved; canonical is .45 with a reason",
-        (),
-        (),
-        "<div class=bible><button type=button class=save>Saved</button></div>",
-        "<button type=button class=btn>Save</button>",
-    ),
-    Drift(
-        "D4",
-        "bible",
-        "stage-like buttons outside .stage, edged in --fleet-ink",
-        ("#lightbox button", ".bible .cands .row button"),
-        (),  # D1 excuses their size; no contrast finding: shown, not checked
-        "<div class=bible><div class=cands><div class=row><button type=button>Not this one</button></div></div></div>",
-        "<div class=stage><button type=button>Not this one</button></div>",
-    ),
-    Drift(
         "D5",
         "names, chapter, bible",
         "five selected styles; canonical is the pressed segment",
         (
             ".ncard button.ans.p",
             ".strip .ring",
-            ".bible .cands .place-marker",
+            ".tframe .place-marker",  # the place click's marker (ADR 0080), not yet a canonical kind
             ".alignment .dot.sel",
         ),
         ("primary", "colour"),
@@ -554,10 +587,9 @@ DRIFT: tuple[Drift, ...] = (
     ),
     Drift(  # plain unforced hovers (Task 3 review): shown, not checked
         "D7",
-        "bible, names, queue",
+        "names, queue",
         "hover rules the forced-state check cannot reach",
         (
-            ".bible .cands .row button:hover:not(:disabled)",
             "ul.todo a:hover",
             ".nrow .open-row:hover:not(:disabled)",
             ".cand .play:hover:not(:disabled)",
@@ -583,15 +615,6 @@ DRIFT: tuple[Drift, ...] = (
         (),
         "<table class=history><tr><td><span class='kind revert'>revert</span></td></tr></table>",
         "<p>Revert</p>",
-    ),
-    Drift(
-        "D12",
-        "bible",
-        "unsaved marked in --accent",
-        (),  # the demo draws no filled, unsaved card; the rules are still in review.css: shown, not checked
-        (),
-        "<div class=bible><p class=flag>edited</p></div>",
-        "<span class=dirty>Not saved</span>",
     ),
     Drift(
         "D15",
@@ -652,15 +675,6 @@ DRIFT: tuple[Drift, ...] = (
         "<button type=button class=linkish>&larr; Back to the queue</button>",
     ),
     Drift(
-        "D22",
-        "bible",
-        "buttons with no gap between them",
-        (".bible .card-actions",),
-        (),
-        "<div class=bible><span class=card-actions><button type=button>Split</button> <button type=button>Merge</button></span></div>",
-        "<div class=actions><button type=button class=btn>Split</button><button type=button class=btn>Merge</button></div>",
-    ),
-    Drift(
         "D23",
         "all",
         "three empty states",
@@ -695,15 +709,6 @@ DRIFT: tuple[Drift, ...] = (
         ("colour",),
         "<article class='nrow open' data-group=card><p>Wren</p></article>",
         "<article class='nrow open'><p>Wren</p></article>",
-    ),
-    Drift(  # removed by the bible migration: Bible C replaces .ask
-        "A16",
-        "bible",
-        "the ask note's accent bar",
-        (".bible .ask",),
-        ("colour",),
-        "<div class=bible><p class=ask><b>Click the speaker</b> in one of these frames.</p></div>",
-        "<p class='note plain'><b>Ask</b>click the speaker in one of these frames.</p>",
     ),
 )
 
