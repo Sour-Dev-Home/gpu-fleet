@@ -214,3 +214,19 @@ def test_export_has_no_skipped_key_without_skips(data, store):
     export(data, store)
     doc = json.loads((data / "ch1" / "borders.confirmed.json").read_text(encoding="utf-8"))
     assert "skipped" not in doc
+
+
+def test_next_id_keeps_counting_past_999(store):
+    for sid in ("ch1-x999", "ch1-x1000"):
+        store.add(
+            sid, "leftover", "set", {"chapter": "ch1", "as": "skip", "start": 1.0, "end": 4.0}
+        )
+    assert lv.next_id(store, "ch1") == "ch1-x1001"
+
+
+def test_match_takes_a_difference_of_exactly_eps():
+    from fleet_review.state import EPS
+
+    lo = lv.Leftover("ch1", 0.0, 2.0, None, None)
+    assert lv.match([lo], EPS, 2.0) == lo
+    assert lv.match([lo], 0.0006, 2.0) is None

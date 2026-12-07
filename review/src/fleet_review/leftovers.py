@@ -137,7 +137,7 @@ def coverage(chapter, scenes, views, store) -> int:
 
 def match(leftovers, start, end):
     return next(
-        (x for x in leftovers if abs(x.start - start) < EPS and abs(x.end - end) < EPS), None
+        (x for x in leftovers if abs(x.start - start) <= EPS and abs(x.end - end) <= EPS), None
     )
 
 
@@ -152,7 +152,7 @@ def parse_address(span: str) -> tuple[float, float]:
 
 
 def next_id(store: Store, chapter: str) -> str:
-    pat = re.compile(rf"{re.escape(chapter)}-x(\d{{3}})")
+    pat = re.compile(rf"{re.escape(chapter)}-x(\d{{3,}})")  # x1000 and on keep counting
     n = max(
         (
             int(m.group(1))
