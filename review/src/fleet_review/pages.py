@@ -66,8 +66,9 @@ PILLS = {"todo", "ok", "bad", "stale", "plain"}
 
 
 def pill(kind: str, text: str) -> str:
-    """A status pill (ADR 0083): todo = accent (work waiting), ok = done, bad = a problem (red), stale = made against
-    something that changed since (it needs the maintainer again), plain = muted."""
+    """A status pill (ADR 0083, ADR 0091): one to three words the user acts on. todo = still yours to do (--ink-soft),
+    ok = done, confirmed, saved or in effect, bad = a problem (red), stale = made against something that changed.
+    plain (muted) is drift: a fact belongs in the meta text, and pages drop it as they migrate."""
     return f"<span class='pill {kind if kind in PILLS else 'plain'}'>{esc(text)}</span>"
 
 
