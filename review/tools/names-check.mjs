@@ -5,6 +5,7 @@
 // A card answer that changes the record reloads the page on the card; one that is already the row's value moves on
 // without a reload. Every check looks at what a person would: the step shown, the lit answer, the focus, the note.
 import { click, press, sleep, startDemo, startEdge } from "./cdp.mjs";
+import { COLOUR_RULES } from "./design-rules.mjs";
 
 const results = [];
 let ok = true;
@@ -210,8 +211,15 @@ try {
   await load("/names");
 
   // ---- the table: one Save per open row, with its count of unsaved changes ----
+  // the design check's accent allowance (ADR 0091): the names card holds the next step only while no row is open
+  const accentTop = q(COLOUR_RULES.find(r => r.token === "accent" && r.props.includes("border-top-color")).allow);
+  const cardAccentOk = () => b.js(`document.getElementById("card").matches(${accentTop})`);
+  const shut = await cardAccentOk();
   await click(b, `${row("Wren")} .open-row`);
+  check("the names card may carry the accent rule only while no row is open", shut && !(await cardAccentOk()), `${shut}`);
   const save = `${row("Wren")} button.save-edit`, dirty = `${row("Wren")} .reason.dirty`, wbox = `${row("Wren")} input.box`;
+  check("a row's Save names its reason by aria-describedby", await b.js(`(() => { const s = document.querySelector(${q(save)});
+    return document.getElementById(s.getAttribute("aria-describedby")) === document.querySelector(${q(dirty)}); })()`), "link");
   const labels = await b.js(`[...document.querySelectorAll(${q(row("Wren") + " .fields > .lbl, " + row("Wren") + " .fields > label")})].map(l => l.textContent).join("|")`);
   check("an open row shows every field with its label", labels === "Kind|Before the reveal|Other spellings|Capital only|Usable from", labels);
   check("a clean row's Save is disabled with No changes beside it", await b.js(`document.querySelector(${q(save)}).disabled`)
@@ -220,10 +228,14 @@ try {
   check("an edit counts one change not saved", await b.js(`document.querySelector(${q(dirty)}).textContent`) === "1 change not saved"
         && await b.js(`!document.querySelector(${q(save)}).disabled`)
         && await b.js(`!document.querySelector(${q(row("Wren") + " p.changed")}).hidden`), await b.js(`document.querySelector(${q(dirty)}).textContent`));
+  check("an enabled Save links no reason (the count beside it is not one)",
+        await b.js(`document.querySelector(${q(save)}).getAttribute("aria-describedby")`) === null,
+        String(await b.js(`document.querySelector(${q(save)}).getAttribute("aria-describedby")`)));
   check("every disabled button on the page has its reason beside it", await reasonsBeside(), "reasons");
   await typeInto(wbox, "  ");
   check("a blank box disables the row's Save and says why", await b.js(`document.querySelector(${q(save)}).disabled`)
-        && await b.js(`document.querySelector(${q(dirty)}).textContent`) === "Type what the text box shows" && await reasonsBeside(), "blank");
+        && await b.js(`document.querySelector(${q(dirty)}).textContent`) === "Type what the text box shows" && await reasonsBeside()
+        && await b.js(`document.querySelector(${q(save)}).getAttribute("aria-describedby")`) !== null, "blank");
   // a refused save (the server says no; no reload) on a row that went clean during the flight: Save stays off, with
   // "No changes" beside it, instead of coming back from the state it had when the save began (ADR 0089)
   await typeInto(wbox, "Wren, the lamplighter");

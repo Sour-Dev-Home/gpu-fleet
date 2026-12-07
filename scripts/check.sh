@@ -17,7 +17,8 @@ failed=0
 mode=${1:-all}
 
 # The review pages' own JavaScript: the Node unit check (Node only), then the checks that start `fleet-review demo`
-# (need uv and ffmpeg) and, for the page checks, a headless Microsoft Edge; about a minute. A page fault the
+# (need uv and ffmpeg) and, for the page checks, a headless Microsoft Edge; a few minutes (design-check visits every
+# route at two widths in both themes). A page fault the
 # maintainer found by hand (2026-12-05: every add reloaded the bible page) had no check wired in here.
 # Locally a missing tool skips that check with a note. `review-js` mode (the CI job of that name) fails instead, so
 # a runner that lost Edge or ffmpeg cannot go green. In CI the other modes skip this block (the review-js job runs
@@ -36,7 +37,7 @@ review_js() {
     if [ -n "$strict" ]; then echo "review js: FAILED (no node)"; failed=1; else echo "review js: skipped (no node)"; fi
     return
   fi
-  for t in js-check cleanup-check bible-check names-check browser-check listen-check; do
+  for t in js-check cleanup-check bible-check names-check design-check browser-check listen-check; do
     missing=""
     if [ "$t" != js-check ]; then
       command -v uv >/dev/null || missing="$missing uv"

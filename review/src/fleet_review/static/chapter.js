@@ -239,7 +239,11 @@ async function chapterView() {
         .textContent = fmt(t);
     }
     document.getElementById("axis-range").textContent = `${clock(view[0])} – ${clock(view[1])}`;
-    document.getElementById("whole").disabled = view[0] === full[0] && view[1] === full[1];
+    const whole = document.getElementById("whole"), why = document.getElementById("whole-why");
+    whole.disabled = view[0] === full[0] && view[1] === full[1];
+    // rule 3 (ADR 0091): the reason only while disabled (emptied too: a hidden line still describes)
+    why.hidden = !whole.disabled;
+    why.textContent = whole.disabled ? "Not zoomed" : "";
   }
 
   function draw() { drawStrip(); drawAcceptance(); drawAlignment(); drawAxis(); }

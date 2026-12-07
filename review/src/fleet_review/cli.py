@@ -182,7 +182,15 @@ def main(argv: list[str] | None = None) -> int:
     # serve runs jobs from the scene page (ADR 0069); the demo's made-up data never runs one (ruling C10)
     runner = None if a.cmd == "demo" else Runner(a.data.resolve())
     app = app_module.create_app(
-        a.data, token, port, store=store, media=media, table=table, cues=cues, runner=runner
+        a.data,
+        token,
+        port,
+        store=store,
+        media=media,
+        table=table,
+        cues=cues,
+        runner=runner,
+        styleguide=a.cmd == "demo",  # the inventory is demo-only (ADR 0091)
     )
     uvicorn.run(
         app,

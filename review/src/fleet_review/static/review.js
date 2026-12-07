@@ -26,16 +26,60 @@ async function post(url, body) {
   return r.json();
 }
 
-// A short notice at the bottom of the page; errors stay until the next one.
-let toastTimer;
-function toast(message, error = false) {
+// A short notice at the bottom of the page (ADR 0091). toast(message) hides after a moment; toast(message, true) is
+// an error (role=alert) and stays until the next notice; toast(message, false, undo) carries an Undo button and stays
+// until the next action or 10 s after the pointer and focus leave it, whichever is later (toast-plan.js).
+let toastTimer, toastState = null;
+function toastHide() {
   const el = document.getElementById("toast");
-  el.textContent = message;
-  el.classList.toggle("error", error);
-  el.classList.add("show");
-  clearTimeout(toastTimer);
-  if (!error) toastTimer = setTimeout(() => el.classList.remove("show"), 2600);
+  el.classList.remove("show", "has-undo");
+  el.querySelector(".undo")?.remove(); // a hidden Undo must not stay in the tab order
+  toastState = null;
 }
+function toastSchedule() {
+  clearTimeout(toastTimer);
+  const at = ToastPlan.hideAt(toastState);
+  if (at !== null) toastTimer = setTimeout(toastHide, Math.max(0, at - Date.now()));
+}
+function toastEvent(event) {
+  if (!toastState) return;
+  toastState = ToastPlan.step(toastState, event, Date.now());
+  toastSchedule();
+}
+function toast(message, error = false, undo = null) {
+  const el = document.getElementById("toast");
+  // role and politeness first, so the new text is announced the way it is meant: an error at once, a notice politely
+  // (an aria-live=polite left on the element would override role=alert's assertive)
+  el.setAttribute("role", error ? "alert" : "status");
+  el.setAttribute("aria-live", error ? "assertive" : "polite");
+  el.textContent = message; // drops an earlier notice's Undo button with its text
+  el.classList.toggle("error", error);
+  el.classList.toggle("has-undo", !!undo);
+  if (undo) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "linkish undo";
+    b.textContent = "Undo";
+    b.addEventListener("click", () => { clearTimeout(toastTimer); toastHide(); undo(); });
+    el.append(" ", b);
+  }
+  el.classList.add("show");
+  toastState = ToastPlan.step(null, error ? "error" : undo ? "undo" : "plain", Date.now());
+  toastSchedule();
+}
+(() => {
+  const el = document.getElementById("toast");
+  if (!el) return;
+  el.addEventListener("pointerenter", () => toastEvent("pointerin"));
+  el.addEventListener("pointerleave", () => toastEvent("pointerout"));
+  el.addEventListener("focusin", () => toastEvent("focusin"));
+  el.addEventListener("focusout", e => { if (!el.contains(e.relatedTarget)) toastEvent("focusout"); });
+  // the next action: a click or a key anywhere but the toast itself; Tab on the way to Undo is not one (toast-plan.js)
+  document.addEventListener("click", e => { if (!el.contains(e.target)) toastEvent("act"); }, true);
+  document.addEventListener("keydown", e => {
+    if (!el.contains(e.target) && ToastPlan.isAct(e.key, e.repeat)) toastEvent("act");
+  }, true);
+})();
 
 function borders() {
   const sec = document.getElementById("borders");
@@ -74,7 +118,7 @@ function borders() {
   }
   const range = document.getElementById("range"), save = document.getElementById("save");
   const confirm = document.getElementById("confirm");
-  const dirtyNote = document.getElementById("dirty");
+  const dirtyNote = document.getElementById("dirty"), saveWhy = document.getElementById("save-why");
   const why = document.querySelector(".phead .why"), whyText = why ? why.textContent : "";
   // Unsaved: a slider differs from what the database holds (sec.dataset, updated on save).
   const dirty = () => ["start", "end"].some(n => Math.abs(+sliders[n].value - +sec.dataset[n]) > 0.0005);
@@ -89,6 +133,11 @@ function borders() {
     // An end before the start cannot be saved (the server refuses it too): say so instead of offering Save.
     const d = dirty(), bad = +sliders.start.value >= +sliders.end.value;
     save.disabled = !d || bad; confirm.disabled = bad;
+    // rule 3 (ADR 0091): Save's reason, shown only while it is disabled (emptied too: a hidden line still describes)
+    saveWhy.hidden = !save.disabled;
+    saveWhy.textContent = !save.disabled ? "" : bad ? "Fix the end first" : "No border moved";
+    // Looks right is disabled only while the end is before the start: then the same line is its reason
+    if (bad) confirm.setAttribute("aria-describedby", "save-why"); else confirm.removeAttribute("aria-describedby");
     // The one primary action follows the state: Looks right until a border moves, then Save keeps the move.
     save.classList.toggle("p", d); confirm.classList.toggle("p", !d);
     const moved = n => frameOf(+sliders[n].value) - frameOf(+sec.dataset[n]);

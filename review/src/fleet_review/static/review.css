@@ -27,20 +27,24 @@
 
 :root {
   color-scheme: light dark;
-  /* the site's base (portfolio src/design/tokens.css) */
-  --paper: #f3efe6;
-  --raised: #faf7f0;
-  --ink: #141414;
-  --ink-soft: #26241f;
-  --muted: #5c574f;
-  --accent: #b83a14;
-  --on-accent: #ffffff;
-  --rule: #141414;
-  --rule-soft: #d8d1c2;
-  --field-edge: #857d70; /* control borders, 3:1 on paper and raised (ADR 0089); dividers stay on --rule-soft */
+  /* the site's base (portfolio src/design/tokens.css). Each theme token is light-dark(light, dark) (ADR 0091): one
+     place per token, the system theme picks on the pages, and a box with color-scheme: dark shows the dark theme
+     beside a light one (/styleguide) */
+  --paper: light-dark(#f3efe6, #17150f);
+  --raised: light-dark(#faf7f0, #211e17);
+  --ink: light-dark(#141414, #f3efe6);
+  --ink-soft: light-dark(#26241f, #ddd6c8);
+  --muted: light-dark(#5c574f, #a59d8f);
+  --accent: light-dark(#b83a14, #f2794a); /* act here: the primary, focus, links, the card with the next action */
+  --on-accent: light-dark(#ffffff, #17150f);
+  --rule: light-dark(#141414, #f3efe6);
+  --rule-soft: light-dark(#d8d1c2, #3a352b);
+  /* control borders, 3:1 on paper and raised (ADR 0089); dividers stay on --rule-soft */
+  --field-edge: light-dark(#857d70, #7a7263);
   --font-display: "Fraunces", Georgia, "Times New Roman", serif;
   --font-text: "Public Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
   --display-axes: "SOFT" 50, "WONK" 1;
+  --step--2: 0.82rem; /* the one small size: .why, hints, pills, the caps label (ADR 0091) */
   --step--1: clamp(0.83rem, 0.8rem + 0.15vw, 0.9rem);
   --step-0: clamp(1rem, 0.97rem + 0.15vw, 1.0625rem);
   --step-1: clamp(1.3rem, 1.2rem + 0.5vw, 1.5rem);
@@ -58,12 +62,12 @@
   --dur: 250ms;
   --ease-out: cubic-bezier(0.2, 0.7, 0.2, 1);
 
-  /* status roles on paper: one hue per queue reason; red is conflict only */
-  --conflict: #c2362f;
-  --neighbour: #96560f; /* 5.0:1 on --paper (was 4.06, UI review M-5) */
-  --stale: #7a5b9e;
-  --low: #2f6f8f;
-  --done: #386f44; /* 5.2:1 on --paper (was 4.49) */
+  /* status roles: one meaning per colour (ADR 0091); red is a problem only */
+  --conflict: light-dark(#c2362f, #ef6b5f);
+  --on-conflict: light-dark(#ffffff, #17150f); /* text on --conflict: about 5.4:1 light, 6:1 dark */
+  --event: light-dark(#96560f, #e0a050); /* a game event (was --neighbour); 5.0:1 on the light --paper */
+  --stale: light-dark(#7a5b9e, #b8a0e0);
+  --done: light-dark(#386f44, #7cc68e); /* 5.2:1 on --paper (was 4.49) */
 
   /* the gpu-fleet world, Night film (same in both themes) */
   --fleet-stage: #1b1813;
@@ -75,28 +79,9 @@
   --fleet-scene: #f2794a;
   --fleet-cut: #b9ad97;
   --fleet-event: #e0b44c;
+  --fleet-conflict: #ef6b5f; /* a problem, on the stage (ADR 0091): about 5.9:1 on --fleet-stage, 5.4:1 on --fleet-stage-2 */
   --fleet-head: #f3efe6;
   --fleet-ghost: #8a7f6c;
-}
-
-@media (prefers-color-scheme: dark) {
-  :root {
-    --paper: #17150f;
-    --raised: #211e17;
-    --ink: #f3efe6;
-    --ink-soft: #ddd6c8;
-    --muted: #a59d8f;
-    --accent: #f2794a;
-    --on-accent: #17150f;
-    --rule: #f3efe6;
-    --rule-soft: #3a352b;
-    --field-edge: #7a7263;
-    --conflict: #ef6b5f;
-    --neighbour: #e0a050;
-    --stale: #b8a0e0;
-    --low: #7cbad6;
-    --done: #7cc68e;
-  }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -153,7 +138,7 @@ a {
   text-decoration-color: var(--accent);
   text-underline-offset: 0.2em;
 }
-a:hover {
+a:is(:hover, [data-force~=hover]) {
   color: var(--accent);
 }
 .dim,
@@ -168,10 +153,9 @@ a:hover {
 output {
   font-variant-numeric: tabular-nums;
 }
-:focus-visible {
+:is(:focus-visible, [data-force~=focus]) {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
-  border-radius: 2px;
 }
 .sr-only {
   position: absolute;
@@ -235,7 +219,7 @@ kbd {
   text-decoration: none;
 }
 
-/* ---- buttons ---- */
+/* ---- buttons (ADR 0091: one control height; every state can be forced with data-force for /styleguide) ---- */
 button,
 .btn,
 select {
@@ -245,6 +229,7 @@ select {
   border: 1px solid var(--rule);
   border-radius: var(--radius);
   padding: 0.5em 0.9em;
+  min-height: 40px;
   cursor: pointer;
   text-decoration: none;
   display: inline-block;
@@ -253,12 +238,17 @@ select {
     color var(--dur-fast) var(--ease-out),
     transform var(--dur-fast) var(--ease-out);
 }
-button:hover:not(:disabled),
-.btn:hover {
-  background: var(--raised);
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+button:is(:hover, [data-force~=hover]):not(:disabled),
+.btn:is(:hover, [data-force~=hover]) {
+  background: var(--rule-soft);
   color: var(--ink);
 }
-button:active:not(:disabled) {
+button:is(:active, [data-force~=active]):not(:disabled) {
   transform: translateY(1px);
 }
 button:disabled {
@@ -601,16 +591,17 @@ tbody tr:hover {
   display: flex;
   gap: var(--space-2);
 }
+/* census failure 1: the edge was --fleet-line, 1.48:1 (ADR 0091) */
 .stage button {
   color: var(--fleet-ink);
-  border-color: var(--fleet-line);
+  border-color: var(--fleet-dim);
   background: var(--fleet-stage-2);
-  padding: 0.4em 0.75em;
+  padding: 0.5em 0.9em;
 }
-.stage button:hover:not(:disabled) {
+.stage button:is(:hover, [data-force~=hover]):not(:disabled) {
   background: var(--fleet-track);
   color: var(--fleet-head);
-  border-color: var(--fleet-ghost);
+  border-color: var(--fleet-head);
 }
 
 /* ---- the chapter's line panel ---- */
@@ -639,30 +630,11 @@ tbody tr:hover {
   gap: var(--space-2);
   margin: var(--space-4) 0;
 }
+/* "Not saved" in words (ADR 0091, rule 8): no dot, no pulse */
 .dirty {
   flex-basis: 100%;
-  color: var(--accent);
+  color: var(--ink-soft);
   font-weight: 600;
-}
-.dirty::before {
-  content: "";
-  display: inline-block;
-  width: 0.55em;
-  height: 0.55em;
-  margin-right: 0.45em;
-  border-radius: 50%;
-  background: currentColor;
-  animation: pulse 1.6s var(--ease-out) infinite;
-}
-@keyframes pulse {
-  50% {
-    opacity: 0.35;
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  .dirty::before {
-    animation: none;
-  }
 }
 .keys {
   color: var(--muted);
@@ -673,9 +645,9 @@ tbody tr:hover {
   gap: var(--space-2);
   align-items: center;
 }
-.check input {
-  accent-color: var(--accent);
-}
+input:is([type=checkbox], [type=radio], [type=range]) { accent-color: var(--ink); }
+input:is([type=checkbox], [type=radio]) { width: 1.1rem; height: 1.1rem; margin: 0; }
+.stage input:is([type=checkbox], [type=radio], [type=range]) { accent-color: var(--fleet-head); }
 .links {
   display: flex;
   flex-wrap: wrap;
@@ -708,24 +680,33 @@ tbody tr:hover {
   font-size: var(--step--1);
   font-weight: 600;
 }
+/* one field box (ADR 0091): focus is the global outline only, the edge stays --field-edge */
+input:is([type=text], [type=search], [type=number], :not([type])),
 textarea {
-  width: 100%;
   font: var(--step--1) / 1.5 var(--font-text);
   color: var(--ink);
   background: var(--raised);
   border: 1px solid var(--field-edge);
   border-radius: var(--radius);
   padding: var(--space-2) var(--space-3);
+  min-height: 40px;
+}
+textarea {
+  width: 100%;
   resize: vertical;
 }
-textarea:focus {
-  border-color: var(--accent);
-}
 select {
+  font: 400 var(--step--1) / 1.5 var(--font-text);
   background: var(--raised);
-  font-weight: 400;
-  margin-top: var(--space-1);
+  border: 1px solid var(--field-edge);
+  padding: var(--space-2) var(--space-3);
+  /* a select ignores line-height: its height is the text field's box (1.5 lines + padding + edge), and the spec's
+     40px minimum holds under it, as for the text field */
+  min-height: 40px;
+  height: calc(1.5 * var(--step--1) + 2 * var(--space-2) + 2px);
+  margin-top: 0;
 }
+.field-large { font-size: var(--step-0); }
 .person-row {
   display: grid;
   grid-template-columns: 2rem 1fr;
@@ -735,7 +716,8 @@ select {
 }
 
 /* ---- toast ---- */
-#toast {
+#toast,
+.toast {
   position: fixed;
   left: 50%;
   bottom: var(--space-5);
@@ -752,14 +734,19 @@ select {
     opacity var(--dur) var(--ease-out),
     transform var(--dur) var(--ease-out);
 }
-#toast.show {
+#toast.show,
+.toast.show {
   opacity: 1;
   transform: translate(-50%, 0);
 }
-#toast.error {
+#toast.error,
+.toast.error {
   background: var(--conflict);
-  color: #fff;
+  color: var(--on-conflict); /* census failure 7: #fff was 3.03:1 on the dark --conflict */
 }
+/* an Undo notice takes the pointer while it shows (ADR 0091); a plain one never blocks the page under it */
+.toast.has-undo.show { pointer-events: auto; }
+.toast .undo { margin-left: var(--space-3); }
 
 /* ---- chapter view (ADR 0051): three rows on one time axis, and the line panel ---- */
 .chapter-tools {
@@ -1053,7 +1040,7 @@ select {
   background: var(--raised);
 }
 .entry-row.moving {
-  border-left-color: var(--neighbour);
+  border-left-color: var(--event);
 }
 .entry-cell textarea {
   width: 100%;
@@ -1074,7 +1061,7 @@ select {
   font-weight: 600;
 }
 .moves {
-  color: var(--neighbour);
+  color: var(--event);
   font-size: var(--step--1);
 }
 
@@ -1164,7 +1151,7 @@ select {
   gap: var(--space-1);
   margin: 0;
   padding: var(--space-1);
-  border: 2px solid var(--fleet-line);
+  border: 2px solid var(--fleet-dim); /* census failure 2: 1.48:1 on the dark paper */
   border-radius: 6px;
   background: var(--fleet-stage-2);
   color: var(--fleet-ink);
@@ -1218,6 +1205,19 @@ select {
   width: 100%;
   cursor: zoom-in;
 }
+/* "view large" is a stage button, not an image (bible audit P5): button.thumb's line-height 0 collapsed its text and
+   left it --ink on the stage, 1.04:1 (census failure 5, ADR 0091) */
+.bible .cands button.thumb.view-large {
+  width: auto;
+  min-height: 40px;
+  padding: 0.5em 0.9em;
+  line-height: 1.2;
+  color: var(--fleet-ink);
+  background: var(--fleet-stage-2);
+  border: 1px solid var(--fleet-dim);
+  border-radius: var(--radius);
+  cursor: pointer;
+}
 .bible .cands button.thumb img,
 .bible .cands .thumb.none {
   width: 100%;
@@ -1263,7 +1263,7 @@ select {
 }
 .bible button.thumb {
   padding: 0;
-  border: 1px solid var(--rule-soft);
+  border: 0; /* census failure 4: an image button has no edge of its own (ADR 0091) */
   border-radius: 4px;
   overflow: hidden;
   line-height: 0;
@@ -1363,14 +1363,14 @@ select {
 .phead { display: grid; grid-template-columns: 1fr auto; gap: 0.4rem 2rem; align-items: end;
   padding-bottom: 1.1rem; border-bottom: 1px solid var(--rule); margin-bottom: 1.5rem; }
 .phead h1 { margin: 0; }
-.kick { font-size: 0.8rem; font-weight: 600; letter-spacing: 0.1em; text-transform: uppercase; color: var(--muted);
+.kick { font-size: var(--step--2); font-weight: 600; letter-spacing: 0.1em; text-transform: uppercase; color: var(--muted);
   margin: 0 0 0.3rem; }
 .pstat { display: flex; gap: 0.6rem; align-items: center; flex-wrap: wrap; margin-top: 0.6rem; }
 /* the header keeps one shape on every page (UI review I-3): the buttons on one row, the reason always on its own row
    under them, and the block never wider than 28rem, so a long reason wraps instead of squeezing the title */
 .phead .primary { display: flex; gap: 0.5rem; justify-content: flex-end; flex-wrap: wrap; text-align: right;
   max-width: 28rem; justify-self: end; }
-.phead .why { flex: 1 0 100%; font-size: 0.82rem; color: var(--muted); }
+.phead .why { flex: 1 0 100%; font-size: var(--step--2); color: var(--muted); }
 .cols { display: grid; grid-template-columns: minmax(0, 1fr) 18rem; gap: 2rem; align-items: start; }
 .cols.no-rail { grid-template-columns: minmax(0, 1fr); }
 /* one column that may shrink below its widest control (UI review I-1): a long voice name or a key row wraps or
@@ -1388,7 +1388,7 @@ select {
 .rail .t-new { color: var(--muted); font-size: var(--step--1); }
 .nowrap { white-space: nowrap; }
 .rail-links { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.35rem; }
-.rail h2, .sect { font: 600 0.78rem var(--font-text); letter-spacing: 0.1em; text-transform: uppercase;
+.rail h2, .sect { font: 600 var(--step--2) var(--font-text); letter-spacing: 0.1em; text-transform: uppercase;
   color: var(--muted); margin: 0 0 0.45rem; }
 .rail h2 { border-top: 0; padding-top: 0; }
 .sect span { text-transform: none; letter-spacing: 0; font-weight: 400; }
@@ -1402,15 +1402,17 @@ ul.todo .n { flex: none; white-space: nowrap; }
 .rail details { border-top: 1px solid var(--rule-soft); padding-top: 0.5rem; }
 .rail summary { cursor: pointer; font-weight: 600; color: var(--ink); }
 .btn.p, button.p { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
-button.p:hover:not(:disabled), .btn.p:hover { background: var(--accent); color: var(--on-accent); filter: brightness(1.08); }
+button.p:is(:hover, [data-force~=hover]):not(:disabled), .btn.p:is(:hover, [data-force~=hover]) { background: var(--accent); color: var(--on-accent); filter: brightness(1.08); }
 .strip .ring { fill: none; stroke: var(--accent); stroke-width: 2.5; pointer-events: none; }
 .pill { display: inline-block; padding: 0.08em 0.65em; border: 1px solid currentColor; border-radius: 999px;
-  font-size: 0.8rem; font-weight: 600; color: var(--muted); white-space: nowrap; }
+  font-size: var(--step--2); font-weight: 600; color: var(--muted); white-space: nowrap; }
 /* to do is ink, not the accent (the accent is the primary action and the focus ring only), so a problem's red pill
    stands out from it (final re-review N2) */
 .pill.todo { color: var(--ink-soft); } .pill.ok { color: var(--done); } .pill.bad { color: var(--conflict); }
+.stage .pill.bad { color: var(--fleet-conflict); }
+.stage .pill.todo { color: var(--fleet-dim); } /* --ink-soft is dark paper ink: 1.14:1 on the stage */
 .pill.stale { color: var(--stale); }
-.moved { font-size: 0.82rem; font-weight: 600; color: var(--accent); }
+.moved { font-size: var(--step--2); font-weight: 600; color: var(--fleet-ink); } /* census failure 6: accent was 3.08:1 */
 .rail kbd { margin-right: 0.15rem; }
 .card-rule { border-top: 3px solid var(--ink); padding-top: 1rem; }
 .card-rule.needs { border-top-color: var(--accent); }
@@ -1445,11 +1447,14 @@ button.p:hover:not(:disabled), .btn.p:hover { background: var(--accent); color: 
   background: var(--raised); border: 1px solid var(--field-edge); border-radius: var(--radius); padding: 0.5rem 0.65rem; }
 .filters select { width: auto; margin-top: 0; }
 .seg { display: inline-flex; flex-wrap: wrap; border: 1px solid var(--field-edge); border-radius: var(--radius); overflow: hidden; }
-.seg button { font: 600 0.85rem var(--font-text); background: transparent; color: var(--ink); border: 0;
-  border-right: 1px solid var(--rule-soft); border-radius: 0; padding: 0.5em 0.9em; min-height: 40px; }
+.seg button { font: 600 var(--step--1) / 1.2 var(--font-text); background: transparent; color: var(--ink); border: 0;
+  border-right: 1px solid var(--field-edge); border-radius: 0; padding: 0.5em 0.9em; min-height: 40px; }
 .seg button:last-child { border-right: 0; }
 .seg button[aria-pressed=true] { background: var(--ink); color: var(--paper); }
 .seg button .n { font-weight: 400; margin-left: 0.2rem; font-variant-numeric: tabular-nums; }
+.stage .seg { border-color: var(--fleet-dim); }
+.stage .seg button { color: var(--fleet-ink); border-right-color: var(--fleet-dim); }
+.stage .seg button[aria-pressed=true] { background: var(--fleet-head); color: var(--fleet-stage); }
 .nhead, .nrow .rsum { display: grid; gap: 0.8rem; align-items: center;
   grid-template-columns: minmax(0, 1fr) 6rem minmax(0, 1.1fr) minmax(0, 1.2fr) minmax(0, 1.5fr); }
 .nhead { font: 600 0.75rem var(--font-text); letter-spacing: 0.1em; text-transform: uppercase; color: var(--muted);
@@ -1568,11 +1573,15 @@ button.p:hover:not(:disabled), .btn.p:hover { background: var(--accent); color: 
   flex-wrap: wrap; }
 .ncard.none-left .none-t { color: var(--ink); font-weight: 600; }
 .ncard.none-left a { font-size: 0.92rem; }
-.reason { font-size: 0.82rem; color: var(--muted); }
+.reason { font-size: var(--step--2); color: var(--muted); }
 .linkish { font: inherit; color: inherit; background: none; border: 0; border-radius: 0; padding: 0; min-height: 0;
   text-decoration: underline; text-decoration-color: var(--accent); text-underline-offset: 0.2em; cursor: pointer; }
-.linkish:hover:not(:disabled) { background: none; color: var(--accent); }
+.linkish:is(:hover, [data-force~=hover]):not(:disabled) { background: none; color: var(--accent); }
 .linkish[aria-pressed=true] { color: var(--ink); font-weight: 600; text-decoration-thickness: 2px; }
+/* Undo on the toast's inverted --ink fill: --accent there is 3.2:1 light, 2.4:1 dark, so hover thickens the line
+   and focus draws in the toast's text colour. After the .linkish hover rule: the same specificity, so order decides. */
+.toast .undo:is(:hover, [data-force~=hover]) { color: inherit; text-decoration-thickness: 2px; }
+.toast .undo:is(:focus-visible, [data-force~=focus]) { outline-color: currentColor; }
 @media (max-width: 600px) {
   .ncard .acts > button { width: 100%; }
   .ncard .cand { grid-template-columns: 1.6rem minmax(0, 1fr); }
@@ -1600,3 +1609,35 @@ button.p:hover:not(:disabled), .btn.p:hover { background: var(--accent); color: 
   .run-panel .step { grid-template-columns: minmax(0, 1fr) auto; }
   .run-panel .step-summary { grid-column: 1 / -1; }
 }
+
+/* ---- canonical kinds no page uses yet (ADR 0091): /styleguide shows them; pages adopt them as they migrate ---- */
+details.how { margin: 0 0 var(--space-5); border-bottom: 1px solid var(--rule-soft); font-size: var(--step--1);
+  color: var(--ink-soft); }
+details.how > summary { cursor: pointer; font-weight: 600; color: var(--ink); padding: var(--space-2) 0; }
+details.how > :not(summary) { margin: 0 0 var(--space-3); }
+p.empty { margin: var(--space-4) 0; padding: 0; color: var(--muted); }
+.note.plain { color: var(--ink); }
+.lrow { min-height: 44px; padding: var(--space-3) 0; border-bottom: 1px solid var(--rule-soft); }
+.lrow[aria-current=true] { box-shadow: inset 3px 0 0 var(--ink); padding-left: var(--space-3); }
+.stage .lrow { border-bottom-color: var(--fleet-line); }
+.stage .lrow[aria-current=true] { box-shadow: inset 3px 0 0 var(--fleet-head); }
+.ref-panel { background: var(--raised); border: 1px solid var(--rule-soft); border-radius: var(--radius);
+  padding: var(--space-3) var(--space-4); }
+.field-error { color: var(--conflict); font-size: var(--step--1); }
+.stage .row-title { font: 600 var(--step--1) var(--font-text); color: var(--fleet-dim); text-transform: none;
+  letter-spacing: 0; }
+
+/* ---- /styleguide sample grid (ADR 0091): layout only; every sample uses the rules above ---- */
+.sg { --sg-w: none; }
+.sg-themes { display: flex; flex-wrap: wrap; gap: var(--space-4); margin-bottom: var(--space-6); }
+.sg-theme { flex: 1 1 24rem; max-width: var(--sg-w); min-width: 0; padding: var(--space-4); background: var(--paper);
+  color: var(--ink); border: 1px solid var(--rule-soft); border-radius: var(--radius); }
+.sg-theme.light { color-scheme: light; }
+.sg-theme.dark { color-scheme: dark; }
+.sg-row { margin: 0 0 var(--space-5); }
+.sg-cells { display: flex; flex-wrap: wrap; gap: var(--space-4); align-items: flex-start; }
+.sg-cell { margin: 0; display: grid; gap: var(--space-1); justify-items: start; min-width: 0; }
+.sg-cell figcaption, .sg-measure { font-size: var(--step--2); color: var(--muted); }
+.sg-measure { margin: 0; display: grid; grid-template-columns: auto 1fr; gap: 0 var(--space-2); }
+.sg-measure dd { margin: 0; }
+.sg-sample .toast { position: static; transform: none; opacity: 1; }

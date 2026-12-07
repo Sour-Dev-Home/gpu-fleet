@@ -24,7 +24,7 @@ def assets() -> dict[str, str]:
     names = ["review.js", "chapter.js", "review.css", "pass2join.js", "listen-plan.js", "listen.js"]
     names += ["listen-strip.js", "listen-panel.js", "bible-plan.js", "bible.js", "pass2.js"]
     names += ["names-plan.js", "names.js"]
-    names += ["run-plan.js", "run-panel.js"]
+    names += ["run-plan.js", "run-panel.js", "toast-plan.js", "styleguide.js"]
     names += [
         "fonts/" + f.name for f in _STATIC.joinpath("fonts").iterdir() if f.name.endswith(".woff2")
     ]
@@ -57,7 +57,8 @@ def _page(title: str, body: str, crumb: str = "", scripts: tuple[str, ...] = ())
         "<header class=bar><a class=brand href='/'>fleet-review</a>"
         f"<span class=crumb>{crumb}</span>"
         "<nav><a href='/'>Queue</a><a class=next href='/next'>Next &rarr;</a></nav></header>"
-        f"<main>{body}</main><div id=toast role=status aria-live=polite></div>"
+        f"<main>{body}</main><div id=toast class=toast role=status aria-live=polite></div>"
+        f"<script src='{asset_url('toast-plan.js')}'></script>"
         f"<script src='{asset_url('review.js')}'></script>{extra}</body></html>"
     )
 
@@ -66,8 +67,9 @@ PILLS = {"todo", "ok", "bad", "stale", "plain"}
 
 
 def pill(kind: str, text: str) -> str:
-    """A status pill (ADR 0083): todo = accent (work waiting), ok = done, bad = a problem (red), stale = made against
-    something that changed since (it needs the maintainer again), plain = muted."""
+    """A status pill (ADR 0083, ADR 0091): one to three words the user acts on. todo = still yours to do (--ink-soft),
+    ok = done, confirmed, saved or in effect, bad = a problem (red), stale = made against something that changed.
+    plain (muted) is drift: a fact belongs in the meta text, and pages drop it as they migrate."""
     return f"<span class='pill {kind if kind in PILLS else 'plain'}'>{esc(text)}</span>"
 
 
@@ -114,13 +116,15 @@ def frame(
     summary: str,
     primary: str = "",
     primary_why: str = "",
+    why_id: str = "",
     work: str,
     rail: str = "",
 ) -> str:
     """The shared page layout (ADR 0083): a header (kicker, title, status pill and summary, the page's one primary
     action and why), then the work area and the rail. kicker/title/summary/primary_why are plain text (escaped);
-    primary/work/rail are HTML built by the caller."""
-    why = f"<span class=why>{esc(primary_why)}</span>" if primary_why else ""
+    primary/work/rail are HTML built by the caller. why_id gives the why an id, for the primary's aria-describedby."""
+    ident = f" id={why_id}" if why_id else ""
+    why = f"<span class=why{ident}>{esc(primary_why)}</span>" if primary_why else ""
     head = (
         "<div class=phead><div>"
         f"<p class=kick>{esc(kicker)}</p><h1>{esc(title)}</h1>"
@@ -336,7 +340,8 @@ def scene_page(
     )
     primary = (
         "<button id=confirm class='btn p'>Looks right</button>"
-        "<button id=save class=btn disabled>Save borders</button>"
+        "<button id=save class=btn disabled aria-describedby=save-why>Save borders</button>"
+        "<span id=save-why class=reason>No border moved</span>"  # rule 3; review.js keeps it in step
     )
     # ?at= (the chapter view's "Open scene at this moment"): clamped into the preview's window
     at_attr = f"data-at='{min(hi, max(lo, at)):.3f}' " if at is not None else ""
@@ -425,7 +430,8 @@ def chapter_page(
     body = (
         f"<section id=chapter data-chapter='{esc(chapter)}' data-table='{int(has_table)}' "
         f"data-next='{esc(summary['next'] or '', quote=True)}'>"
-        "<div class=chapter-tools><button id=whole disabled>Whole chapter</button>"
+        "<div class=chapter-tools><button id=whole disabled aria-describedby=whole-why>Whole chapter</button>"
+        "<span id=whole-why class=reason>Not zoomed</span>"  # rule 3; chapter.js shows it only while disabled
         "<span id=axis-range class='num dim'></span></div>"
         "<div id=notes></div>"
         f"<div class=chapter-grid>{rows}{panel}</div></section>"
@@ -762,7 +768,8 @@ def listen_page(
         "<label>Voice <select id=voice></select></label>"
         "<label>Rate <input type=range id=rate min=0.5 max=2 step=0.1 value=1>"
         "<output id=rate-value for=rate>1.0</output></label>"
-        "<p id=rate-out class=dim></p><button id=save-rate disabled>Save speech rate</button>"
+        "<p id=rate-out class=dim></p>"
+        "<button id=save-rate disabled aria-describedby=rate-out>Save speech rate</button>"
     )  # fmt: skip
     keys = (
         f"<p class=keys>{kbd('F')} detail &middot; {kbd('A')} or {kbd('Enter')} next box &middot; "
@@ -1080,15 +1087,19 @@ def bible_page(
             f"<span class=dim>{count(shots, 'shot')} in {count(len(groups), 'scene')}</span>"
             "<span class=card-actions><button type=button class=split>Split ticked scenes</button> "
             "<button type=button class=merge aria-expanded=false>Merge into&hellip;</button> "
-            "<button type=button class=save>Save</button></span>"
+            f"<button type=button class=save aria-describedby='card-{esc(e['id'])}-save-why'>Save</button>"
+            # rule 3: bible.js shows it only while Save is disabled
+            f"<span class=reason id='card-{esc(e['id'])}-save-why' hidden>Nothing changed</span></span>"
             f"<div class=merge-choices hidden></div></header>{ask}"
             # one captioned grid on the Night film stage (bible.js draws it from data-entities' cands)
             f"<p class=sect>Frames <span>{hint}</span></p><div class=cands></div>"
             "<div class=fields>"
             f"<label>Label<input class=label maxlength=40 value='{esc(e['label'])}'></label>"
             f"<label>Full<textarea class=full maxlength=200 rows=2>{esc(e['full'])}</textarea></label>"
-            f"<label>Who is this (name in the script)<select class=speaker><option value=''>(none)</option>{opts}</select>"
-            "<span class='dim speaker-note'></span></label></div></article>"
+            "<label>Who is this (name in the script)"
+            f"<select class=speaker aria-describedby='card-{esc(e['id'])}-speaker-why'><option value=''>(none)</option>"
+            f"{opts}</select><span class='dim speaker-note' id='card-{esc(e['id'])}-speaker-why'></span></label>"
+            "</div></article>"
         )
     if cards is None:
         spk = (
@@ -1185,7 +1196,8 @@ def bible_page(
         why = f"Place the {count(placing, 'card')} in To do first. {BIBLE_LOCK}"
     else:
         why = BIBLE_LOCK
-    blocked = " disabled" if cards is None or placing else ""
+    # the reason is linked only while Confirm is disabled; enabled, its text would read as what Confirm does
+    blocked = " aria-describedby=confirm-why disabled" if cards is None or placing else ""
     # built as every other rail (final review M6): To do, Shortcuts, then How this page works folded
     rail = (
         rail_section("To do", todo_list(todo))
@@ -1213,6 +1225,7 @@ def bible_page(
         ),
         primary=f"<button id=confirm class='btn p'{blocked}>Confirm bible</button>",
         primary_why=why,
+        why_id="confirm-why",
         work=body,
         rail=rail,
     )
@@ -1376,9 +1389,12 @@ def _capital_only(row: dict) -> str:
     else:
         off = True
         why = f"Not needed: &ldquo;{esc(row['name'].lower())}&rdquo; is not an everyday word in the script (0 lines)."
+    # off: the reason is linked (rule 3, ADR 0091); on, the line is the evidence and stays part of the label
+    rid = f"{row['id']}-exact-why"
+    lock = f" aria-describedby='{rid}' disabled" if off else ""
     return (
         "<span class=lbl>Capital only</span><div><label class=check><input type=checkbox class=exact-case"
-        f"{' checked' if ex else ''}{' disabled' if off else ''}> <span class=reason>{why}</span></label></div>"
+        f"{' checked' if ex else ''}{lock}> <span class=reason id='{rid}'>{why}</span></label></div>"
     )
 
 
@@ -1454,8 +1470,9 @@ def _row_detail(row: dict) -> str:
         f"{esc(chr(10).join(row['forms']))}</textarea><p class=hint>One per line. &ldquo;{name}'s&rdquo; and "
         f"&ldquo;{name},&rdquo; are already covered.</p>{_shared_notes(row)}</div>"
         f"{_capital_only(row)}{_usable_cell(row)}</div>"
-        "<div class=decide><button type=button class='btn p save-edit' disabled>Save changes</button>"
-        f"<span class='reason dirty'>No changes</span><span class=grow></span>{keep}</div>"
+        f"<div class=decide><button type=button class='btn p save-edit' aria-describedby='{rid}-save-why' disabled>"
+        f"Save changes</button><span class='reason dirty' id='{rid}-save-why'>No changes</span>"
+        f"<span class=grow></span>{keep}</div>"
         f"<p class=hint>{esc(hint)}</p></div>"
     )
 

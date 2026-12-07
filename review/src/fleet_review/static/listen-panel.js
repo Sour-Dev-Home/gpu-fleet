@@ -331,11 +331,13 @@ function listenPanel(room) {
     if (data.kind !== "evt" || !data.shots || !data.lines.length || !doc || P.isV2(doc)) {
       slider.disabled = true;
       $("save-t").disabled = true;
+      $("save-t").setAttribute("aria-describedby", "t-new"); // the reason is linked only while Save T is disabled
       $("t-new").textContent = P.isV2(doc)
         ? "The T preview does not read pass2-v2 entries yet: code builds their skeleton (change T in pass2-config)."
         : "The T preview needs an in-engine scene with shots, lines and a draft or pass 2 output.";
       return;
     }
+    $("save-t").removeAttribute("aria-describedby"); // enabled: the preview line says what Save would do, so no link
     const now = new Map(), later = new Map();
     for (const e of doc.lines) for (const s of e.shots || []) now.set(s, J.keyOf(e));
     const j = J.join(data.kind, data.start, data.end, data.lines, data.shots, { ...data.config, snap_t: T });
@@ -376,7 +378,11 @@ function listenPanel(room) {
     const now = cps ? `Measured: ${cps.toFixed(1)} characters a second over ${n} utterances.` :
       "Not measured yet: play the scene with a voice.";
     $("rate-out").textContent = `${now} ${saved}`;
-    $("save-rate").disabled = !cps || !room.hasVoices();
+    const off = !cps || !room.hasVoices();
+    $("save-rate").disabled = off;
+    // the reasons are linked only while disabled; #no-voices only when there are no voices
+    if (!off) $("save-rate").removeAttribute("aria-describedby");
+    else $("save-rate").setAttribute("aria-describedby", room.hasVoices() ? "rate-out" : "rate-out no-voices");
   }
   room.on("pass", rateText);
   setInterval(rateText, 1000);

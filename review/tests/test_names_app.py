@@ -811,8 +811,11 @@ def test_a_decided_row_offers_save_changes_another_line_and_back_to_undecided(cl
     _post(client, store, action="decide", speaker="Tamsin", known_from=None)
     tam = _article(client.get("/names").text, "Tamsin")
     assert "data-group='decided'" in tam and "<span class=when>never</span>" in tam
-    assert ("<button type=button class='btn p save-edit' disabled>Save changes</button>"
-            "<span class='reason dirty'>No changes</span>") in tam  # fmt: skip
+    assert re.search(
+        r"<button type=button class='btn p save-edit' aria-describedby='([^']+)-save-why' disabled>"
+        r"Save changes</button><span class='reason dirty' id='\1-save-why'>No changes</span>",
+        tam,
+    )
     assert "choose another line</button>" in tam and "back to undecided</button>" in tam
 
 

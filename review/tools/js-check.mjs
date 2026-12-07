@@ -7,6 +7,7 @@ import { dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import vm from "node:vm";
+import * as DR from "./design-rules.mjs";
 
 const REVIEW = join(dirname(fileURLToPath(import.meta.url)), "..");
 const STATIC = join(REVIEW, "src", "fleet_review", "static");
@@ -1152,4 +1153,152 @@ test("v1: speechOf's summary hold is exactly the event's own (the typed derivati
   LP.speechOf({ at: 0, kind: "summary", key: "summary", hold: false }, q);
   LP.speechOf({ at: 0, kind: "summary", key: "summary" }, q); // a movie's: no hold
   assert.deepStrictEqual(plain(said.map(a => a[3])), [true, null, null]);
+});
+
+// toast-plan.js: the toast's timing (ADR 0091, WCAG 2.2.1)
+const TP = load("toast-plan.js").ToastPlan;
+test("a plain notice hides after 2.6 s and an error never hides by itself", () => {
+  assert.equal(TP.hideAt(TP.step(null, "plain", 1000)), 3600);
+  assert.equal(TP.hideAt(TP.step(null, "error", 1000)), null);
+});
+test("an Undo notice waits for the next action, then 10 s after the pointer and focus left", () => {
+  let s = TP.step(null, "undo", 0);
+  assert.equal(TP.hideAt(s), null); // no action yet: it stays
+  s = TP.step(s, "act", 3000);
+  assert.equal(TP.hideAt(s), 10000); // never entered: 10 s after it appeared
+  s = TP.step(s, "pointerin", 4000);
+  assert.equal(TP.hideAt(s), null); // being read
+  s = TP.step(s, "pointerout", 5000);
+  assert.equal(TP.hideAt(s), 15000);
+});
+test("an Undo notice whose action comes late hides at the action", () => {
+  assert.equal(TP.hideAt(TP.step(TP.step(null, "undo", 0), "act", 60000)), 60000);
+});
+test("focus inside keeps an Undo notice even after the pointer leaves", () => {
+  let s = TP.step(TP.step(TP.step(null, "undo", 0), "act", 100), "focusin", 200);
+  s = TP.step(TP.step(s, "pointerin", 300), "pointerout", 400);
+  assert.equal(TP.hideAt(s), null);
+  s = TP.step(s, "focusout", 900);
+  assert.equal(TP.hideAt(s), 10900);
+});
+test("a new notice replaces an Undo notice and its timing", () => {
+  let s = TP.step(TP.step(null, "undo", 0), "pointerin", 10);
+  s = TP.step(s, "plain", 500);
+  assert.deepStrictEqual(plain(s), { kind: "plain", shownAt: 500, pointer: false, focus: false, leftAt: 500, actedAt: null });
+  assert.equal(TP.hideAt(s), 3100);
+});
+test("only the first action counts", () => {
+  assert.equal(TP.step(TP.step(TP.step(null, "undo", 0), "act", 100), "act", 200).actedAt, 100);
+});
+test("a key that only moves the focus, a modifier alone or a held key is not the next action", () => {
+  // Tab and Shift+Tab are how a keyboard user reaches Undo (final review)
+  for (const k of ["Tab", "Shift", "Control", "Alt", "Meta"]) assert.equal(TP.isAct(k, false), false, k);
+  assert.equal(TP.isAct("s", true), false);
+  for (const k of ["s", "Enter", " ", "Escape", "ArrowRight"]) assert.equal(TP.isAct(k, false), true, k);
+});
+test("every static script of the toast parses", () => {
+  for (const f of ["toast-plan.js", "review.js"])
+    assert.doesNotThrow(() => new vm.Script(readFileSync(join(STATIC, f), "utf8"), { filename: f }), f);
+});
+
+// styleguide.js: the inventory's measured line and token names (ADR 0091)
+const SG = load("styleguide.js").Styleguide;
+test("the inventory names every token a colour resolves to, and none for transparent", () => {
+  const resolved = { ink: "rgb(20, 20, 20)", rule: "rgb(20, 20, 20)", paper: "rgb(243, 239, 230)" };
+  assert.deepStrictEqual(plain(SG.tokenNames("rgb(20, 20, 20)", resolved)), ["ink", "rule"]);
+  assert.deepStrictEqual(plain(SG.tokenNames("rgba(0, 0, 0, 0)", resolved)), []);
+});
+test("the inventory knows the stage's problem token", () => {
+  assert.ok(SG.TOKENS.includes("fleet-conflict"));
+});
+test("the inventory's measured line", () => {
+  assert.equal(SG.format({ height: 40, padTop: "7.65px", padRight: "13.77px", padBottom: "7.65px",
+                           padLeft: "13.77px", radius: "8px", fontSize: "15.3px" }),
+               "40 high · pad 7.7/13.8 · radius 8 · 15.3px");
+});
+
+// design-rules.mjs: the design check's rules (ADR 0091)
+const rec = o => ({ page: "/ 1440 light", sel: "button", width: 1440, singleLine: true, pad: [7.7, 13.8, 7.7, 13.8],
+                    radius: 8, h: 40, drift: [], ...o });
+const CANON = { 1440: { secondary: rec({ kind: "secondary" }) } };
+test("contrast follows WCAG's formula", () => {
+  assert.equal(Math.round(DR.contrast([0, 0, 0, 1], [255, 255, 255, 1]) * 100) / 100, 21);
+  // --field-edge on the light --paper (ADR 0089: 3.54)
+  assert.equal(Math.round(DR.contrast(DR.parseColor("rgb(133, 125, 112)"), DR.parseColor("rgb(243, 239, 230)")) * 100) / 100, 3.54);
+});
+test("parseColor reads rgb, rgba and the slash form; over composites", () => {
+  assert.deepStrictEqual(DR.parseColor("rgba(20, 20, 20, 0.12)"), [20, 20, 20, 0.12]);
+  assert.deepStrictEqual(DR.parseColor("rgb(20 20 20 / 50%)"), [20, 20, 20, 0.5]);
+  assert.equal(DR.parseColor("transparent"), null);
+  assert.deepStrictEqual(DR.over([0, 0, 0, 0.5], [255, 255, 255, 1]), [127.5, 127.5, 127.5, 1]);
+});
+test("size: a single-line control off its kind's canonical height fails; a taller wrapped one does not", () => {
+  const f = DR.sizeFindings([rec({ kind: "secondary", h: 36 }), rec({ kind: "secondary", h: 58, singleLine: false }),
+                             rec({ kind: "secondary" })], CANON);
+  assert.equal(f.length, 1);
+  assert.match(f[0].got, /height 36 \(canonical 40\)/);
+});
+test("size: padding and radius within 0.5 px pass, beyond fail", () => {
+  assert.equal(DR.sizeFindings([rec({ kind: "secondary", pad: [8.1, 13.8, 7.7, 13.8] })], CANON).length, 0);
+  const f = DR.sizeFindings([rec({ kind: "secondary", pad: [6.1, 11.5, 6.1, 11.5], radius: 999 })], CANON);
+  assert.equal(f.length, 1);
+  assert.match(f[0].got, /padding 6.1\/11.5\/6.1\/11.5/);
+  assert.match(f[0].got, /radius 999/);
+});
+test("size: canonical values are per width", () => {
+  const canon = { ...CANON, 900: { secondary: rec({ kind: "secondary", width: 900, h: 38.6 }) } };
+  assert.equal(DR.sizeFindings([rec({ kind: "secondary", width: 900, h: 38.6 })], canon).length, 0);
+  assert.equal(DR.sizeFindings([rec({ kind: "secondary", width: 900, h: 40 })], canon).length, 1);
+});
+test("size: a control with no canonical kind fails", () => {
+  assert.match(DR.sizeFindings([rec({ kind: null, noKind: true })], CANON)[0].got, /no canonical kind/);
+});
+test("primary: two enabled visible primaries on one page fail, samples do not count, the excused one is reported", () => {
+  const p = o => rec({ kind: "primary", enabled: true, visible: true, sample: false, ...o });
+  const f = DR.primaryFindings([p({ sel: "a" }), p({ sel: "b", drift: [{ id: "D5", rules: ["primary"] }] }), p({ sel: "c", sample: true })]);
+  assert.deepStrictEqual(f.map(x => x.sel), ["b"]);
+  assert.equal(DR.primaryFindings([p({}), p({ page: "/names 1440 light" })]).length, 0);
+});
+test("disabled, pre-selected, motion, colour and contrast findings, in rule order", () => {
+  const f = DR.findings([
+    rec({ disabled: true, reasonOk: false }), rec({ disabled: true, reasonOk: true }),
+    rec({ decision: true, preset: true }), rec({ decision: true, preset: false }),
+    rec({ motion: "0.15s / none 0s 1" }),
+    rec({ colour: [{ token: "accent", prop: "background-color" }] }),
+    rec({ textRatio: 4.49 }), rec({ textRatio: 4.5 }), rec({ edgeRatio: 2.99 }), rec({ edgeRatio: 3 }),
+  ], CANON);
+  assert.deepStrictEqual(f.map(x => x.rule), ["colour", "disabled", "preselect", "motion", "contrast", "contrast"]);
+});
+test("colour: the accent top rule admits the next-step card (.ncard, no row open), not another card", () => {
+  // spec "The colour vocabulary", act here: the work card that holds the next action. The names card holds it only
+  // while no table row is open (spec: its rule turns ink then); the open row's rule is drift A15.
+  const rule = DR.COLOUR_RULES.find(r => r.token === "accent" && r.props.includes("border-top-color"));
+  const parts = rule.allow.split(/,\s*(?![^(]*\))/);
+  const cards = parts.filter(p => /card|nrow|entity/.test(p));
+  assert.deepStrictEqual(cards, [".card-rule.needs", ".work:not(:has(.nrow.open)) > .ncard"]);
+});
+test("judge: a drift case excuses only its own rules; a checked case that matched nothing is stale", () => {
+  const drift = [{ id: "D1", selectors: [".x"], rules: ["size"] }, { id: "D9", selectors: [".y"], rules: ["colour"] },
+                 { id: "R2", selectors: [], rules: [] }];
+  const on = [{ id: "D1", rules: ["size"] }];
+  const j = DR.judge([{ rule: "size", sel: ".x", drift: on }, { rule: "contrast", sel: ".x", drift: on }], drift, ["D1", "D9"]);
+  assert.deepStrictEqual(j.drifts.map(x => x.id), ["D1"]);
+  assert.deepStrictEqual(j.fails.map(x => x.rule), ["contrast"]);
+  assert.deepStrictEqual(j.stale.map(x => x.id), ["D9"]);
+});
+test("judge: a case whose selectors matched nothing on any page is stale, whatever its rules; no selectors, never", () => {
+  // spec "The size and consistency test": a drift entry that no longer matches anything fails as stale
+  const drift = [{ id: "D7", selectors: [".gone:hover"], rules: [] }, { id: "D8", selectors: ["h3 .badge"], rules: [] },
+                 { id: "R2", selectors: [], rules: [] }, { id: "D1", selectors: [".x"], rules: ["size"] }];
+  const j = DR.judge([], drift, new Set(["D8"]));
+  assert.deepStrictEqual(j.stale.map(x => x.id), ["D7", "D1"]);
+  assert.match(j.stale[0].why, /matched nothing/);
+});
+test("stripUserAction: hover, focus and active go; a bare state becomes *; other pseudo-classes stay", () => {
+  assert.equal(DR.stripUserAction(".bible .cands .row button:hover:not(:disabled)"), ".bible .cands .row button:not(:disabled)");
+  assert.equal(DR.stripUserAction(".ncard .field:focus"), ".ncard .field");
+  assert.equal(DR.stripUserAction("a:focus-visible, b:active"), "a, b");
+  assert.equal(DR.stripUserAction(".a > :hover"), ".a > *");
+  assert.equal(DR.stripUserAction(":focus-visible"), "*");
+  assert.equal(DR.stripUserAction(".w:focus-within"), ".w:focus-within");
 });

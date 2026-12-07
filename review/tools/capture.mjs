@@ -88,6 +88,7 @@ try {
     ["names", "/names", "document.querySelector('article.nrow') !== null"],
     // the first table row opened by its name button, as a person would
     ["names-open", "/names", `(document.querySelector('article.nrow.open') || document.querySelector('article.nrow .open-row')?.click(), document.querySelector('article.nrow.open') !== null)`],
+    ["styleguide", "/styleguide", "!!document.querySelector('.sg-measure dd')"],
   ];
   for (const width of [1440, 900]) {
     await b.send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: false });

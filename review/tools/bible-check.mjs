@@ -98,17 +98,22 @@ try {
   await b.until(`document.querySelector(${JSON.stringify(SAVE)})?.textContent === "Saved"`, 5000);
   // Bram is saved but still has no shots: its pill keeps the warning (final review I3, the card's "no shots" pill)
   const savedState = await b.js(`document.querySelector('${BRAM} .state').textContent`);
-  check("a saved card with no shots says no shots, with Save disabled", savedState === "no shots"
-        && await b.js(`document.querySelector(${JSON.stringify(SAVE)}).disabled`) === true, savedState);
+  // rule 3 (ADR 0091): the disabled Save names its reason, shown only while disabled
+  const saveWhy = `document.getElementById(document.querySelector(${JSON.stringify(SAVE)}).getAttribute("aria-describedby"))`;
+  const why0 = await b.js(`(${saveWhy}.hidden ? "hidden: " : "") + ${saveWhy}.textContent`);
+  check("a saved card with no shots says no shots, with Save disabled and its reason linked", savedState === "no shots"
+        && await b.js(`document.querySelector(${JSON.stringify(SAVE)}).disabled`) === true && why0 === "Nothing changed",
+        `${savedState} / ${why0}`);
   const edit = text => b.js(`(() => { const i = document.querySelector('${LABEL}'); i.value = ${JSON.stringify(text)};
     i.dispatchEvent(new Event("input", { bubbles: true })); return true; })()`);
   await edit("the tallest guard, edited");
   const dirty = await b.js(`({ state: document.querySelector('${BRAM} .state').textContent,
     needs: document.querySelector('${BRAM}').classList.contains("needs"),
     p: document.querySelector(${JSON.stringify(SAVE)}).classList.contains("p"),
-    row: [...document.querySelectorAll("aside.rail ul.todo li")].some(li => /not saved/.test(li.textContent)) })`);
-  check("an edited card shows unsaved, needs, accent Save and a To do row", dirty.state === "unsaved" && dirty.needs && dirty.p && dirty.row,
-        JSON.stringify(dirty));
+    row: [...document.querySelectorAll("aside.rail ul.todo li")].some(li => /not saved/.test(li.textContent)),
+    whyHidden: ${saveWhy}.hidden })`);
+  check("an edited card shows unsaved, needs, accent Save and a To do row; Save's reason hides",
+        dirty.state === "unsaved" && dirty.needs && dirty.p && dirty.row && dirty.whyHidden, JSON.stringify(dirty));
   await click(b, SAVE);
   const clean = await b.until(`document.querySelector(${JSON.stringify(SAVE)})?.textContent === "Saved"
     && document.querySelector(${JSON.stringify(SAVE)}).disabled
@@ -209,16 +214,19 @@ try {
   // spec: Confirm is disabled until every card is saved, its reason naming the count (final re-review I2). Its click
   // guard for a page that let one through anyway is reloadProblem, pinned in js-check.
   const confirmNow = () => b.js(`({ off: document.getElementById('confirm').disabled,
+    link: document.getElementById('confirm').getAttribute('aria-describedby'),
     why: document.querySelector('.phead .why').textContent })`);
   await edit("the tallest guard, unsaved");
   const unsavedState = await confirmNow();
   check("an unsaved card disables Confirm, and the reason gives the count", unsavedState.off
         && unsavedState.why === "Save the 1 card in the list first. Confirm locks the bible for pass 2.", JSON.stringify(unsavedState));
+  check("a disabled Confirm links its reason (aria-describedby=confirm-why)", unsavedState.link === "confirm-why", JSON.stringify(unsavedState));
   await click(b, `${BRAM} button.save`);
   await b.until(`document.querySelector('${BRAM} button.save')?.textContent === "Saved"`, 5000);
   const savedAll = await confirmNow();
   check("saving the last card enables Confirm again, with the server's reason", !savedAll.off
         && savedAll.why === live.why, JSON.stringify(savedAll));
+  check("an enabled Confirm has no aria-describedby link", savedAll.link === null, JSON.stringify(savedAll));
   check("no script errors on the page", errors.length === 0, errors.join(" | ") || "none");
 } catch (e) {
   check("harness", false, e.stack);
