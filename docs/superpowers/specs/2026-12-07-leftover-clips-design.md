@@ -5,8 +5,10 @@
 0052 (confirmed borders to pass 1), 0069 (job queue items), 0083 (the page frame)
 
 **Approved by the maintainer, 2026-12-07:**
-1. **Leftover:** any stretch of a chapter's video covered by no scene (between two scenes, before the first or after
-   the last) that is 2 s or longer. Shorter stretches are ignored.
+1. **Leftover:** any stretch of a chapter's video covered by no scene that is 2 s or longer. Shorter stretches are
+   ignored. **Spec approved as written, 2026-12-07:** the chapter runs from its earliest to its latest border, so only
+   stretches between scenes are found (not before the first or after the last; recording the segmenter's span is the
+   rejected alternative). Every "(proposed, needs the maintainer's OK)" detail below is approved. Mockups come next.
 2. **Live:** the review app computes leftovers from the current borders (confirmed borders plus corrections) whenever
    a page is built. A leftover is in the queue as soon as the save that made it lands, with no segmenter re-run. A
    leftover clip becomes a real scene with a new id when it is confirmed, in the blank-scene shape (no event) that
