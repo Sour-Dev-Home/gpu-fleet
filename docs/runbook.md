@@ -623,10 +623,11 @@ recovering a dead worker: live on 2026-11-29 (Colab run above).
    The first start with a chapter builds its 540p preview proxy in the background (about 1 min, then cached; ADR 0056);
    until then previews use the slower path.
 2. The queue's card opens the most urgent item (see "Fixing a border" below); its reason is shown on the card
-   (conflict, neighbour changed, stale, low confidence, not reviewed). Borders: drag the sliders (snap to the tick marks of shot cuts and game events),
-   `,` and `.` step the video one frame, "Set start here" / "Set end here" put the border at the video's time (a browser extension with
-   video shortcuts can steal `,` and `.`: turn it off for 127.0.0.1), "Go to saved start/end" moves the video to the saved
-   border's frame (it does not start or stop playback). **Looks right** confirms both;
+   (conflict, neighbour changed, stale, low confidence, not reviewed). Borders: drag the sliders (snap to the tick
+   marks of shot cuts and game events), `,` and `.` step the video one frame, "Set start here" / "Set end here" put
+   the border at the video's time (a browser extension with video shortcuts can steal `,` and `.`: turn it off for
+   127.0.0.1), "Go to saved start/end" moves the video to the saved border's frame (it does not start or stop
+   playback). **Looks right** confirms both;
    **Save** records what moved (it is enabled only when a border moved, and never for an end before the start).
    The dashed lines on the track are the machine's borders. Card: fix the fields, **Accept as is** or **Save**.
 3. Every decision is a row in `<footage folder>\review\corrections.db`; **History** groups them by border, newest

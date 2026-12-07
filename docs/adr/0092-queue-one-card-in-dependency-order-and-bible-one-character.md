@@ -88,3 +88,14 @@ The maintainer chose concept C for both pages on 2026-12-07, from three concepts
   at 31 characters: the scroll and the missing progress are the problems the audit started from.
 - **Lightroom flags (bible B).** A filmstrip with flag keys. Fast with a keyboard, but flags are a new control kind,
   and the state lives in keys the maintainer must learn; Keep | Drop is the canonical segmented choice.
+
+## Amendment (2026-12-07, Proposed): the stage line shows the current stage only
+
+Ruling R1 while planning (from the approved Queue C mockup): the card's stage line reads `<Stage> <done> of <total>`
+for the current stage only, not a strip of all five stage names with a ✓ on each finished one. "✓" appears in the
+stage-change line and on the all-clear page instead.
+
+**Trade-off:** one short line keeps the card calm and fits a narrow screen without wrapping, and the "Why this
+order?" fold and the list view at `/?view=all` still show every stage. What it costs: the reviewer no longer sees at a
+glance which later stages are waiting or how far the chapter is overall from the stage line; the progress bar carries
+the overall count.

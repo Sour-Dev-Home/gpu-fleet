@@ -1391,21 +1391,21 @@ and coverage. The browser check now walks the whole loop on the demo.
 - *An idempotent choice is a 409, not a second write.* Two tabs, or a double click, can send the same leftover choice
   twice; the second finds no leftover at that address and writes nothing.
 
-**Numbers:** the review suite was at 1355 passed after Task 9; Task 10 adds 2 tests (the neighbour order, the toast's
-pointer rule). `browser-check.mjs`: 166 checks before the walk, 179 after it, 26 to 28 s a run. `capture.mjs` adds 40 PNGs (5 views, 2 widths, 2 themes,
+**Numbers:** the review suite was at 1355 passed before the browser walk; the walk added 2 tests (the neighbour order,
+the toast's pointer rule). `browser-check.mjs`: 166 checks before the walk, 179 after it, 26 to 28 s a run. `capture.mjs` adds 40 PNGs (5 views, 2 widths, 2 themes,
 first screen and whole page) to its run. The demo has one leftover
 (8 s, 128-136 s); the walk makes `d1-x002` from 5 s of it and marks the other 3 s as nothing to describe. Cost $0.
 
 **Failures along the way:**
-- The Undo click: an earlier task's mouse click on the toast's Undo did nothing, and it was put down to the toast
+- The Undo click: an earlier check's mouse click on the toast's Undo did nothing, and it was put down to the toast
   still sliding in, so that check pressed `u` instead. The walk clicks only after the slide-in has finished, and the
   click still fell through. `elementFromPoint` at the button's centre returned `<html>` with `pointer-events: none`
   computed on the toast: the specificity bug above, live since the canonical toast rules. A keyboard workaround had
-  hidden a mouse bug for a whole task.
+  hidden a mouse bug through a whole round of work.
 - The walk's first "Make it a scene" turned the queue's first card into a Disagree card: the new `d1-x002` (131-136 s)
   sorted after `d1-s007`, whose machine start is 128 s but whose shown start is 136 s, so both confirmed borders
   "disagreed". The earlier check had undone its scene before looking at the queue, so it never saw this.
-- Task 5's far-neighbour sentence: when a border moved, both neighbours are flagged, and the far one first read as if
+- The far-neighbour sentence: when a border moved, both neighbours are flagged, and the far one first read as if
   its own border should follow. It now says "You moved ch1-s002's end by +2.2 s; check that this scene still meets
   ch1-s002."
 - The brief's walk did not fit the demo as written: a skip never leaves its stage, so the leftover card can only come
