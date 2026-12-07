@@ -4,23 +4,26 @@
 (function (root) {
   // The table's filters (ADR 0088). "undecided" has no button: the queue's "names undecided" item and the chapter
   // files' "waits for N" link to it, and it means what they count (no reveal decided, waiting or not).
-  const FILTERS = new Map([
-    ["names", r => r.kind === "name"],
-    ["labels", r => r.kind === "role"],
-    ["waiting", r => r.group === "waiting"],
-    ["look", r => r.group === "check"],
-    ["undecided", r => !!r.unset],
-  ]);
+  // A switch, not a lookup table: the filter word comes from the URL, so no table entry is ever called by name.
+  function inFilter(r, filter) {
+    switch (filter) {
+      case "names": return r.kind === "name";
+      case "labels": return r.kind === "role";
+      case "waiting": return r.group === "waiting";
+      case "look": return r.group === "check";
+      case "undecided": return !!r.unset;
+      default: return true; // "all", none or an unknown word: every row
+    }
+  }
   // The chapter list holds "chN" (talks there) and "reveal:chN" (the name is revealed there, spec 5).
   const REVEAL = "reveal:";
   const inChapter = (r, ch) => !ch
     || (ch.startsWith(REVEAL) ? r.revealIn === ch.slice(REVEAL.length) : r.chapters.includes(ch));
   function filterRows(rows, { query, filter, chapter, hideUncaptured }) {
     const q = (query || "").trim().toLowerCase();
-    const keep = FILTERS.get(filter) || (() => true); // "all", none or an unknown word: every row
     return rows.filter(r =>
       (!q || [r.speaker, ...r.forms].some(s => s.toLowerCase().includes(q))) &&
-      keep(r) && inChapter(r, chapter) && (!hideUncaptured || r.captured)).map(r => r.id);
+      inFilter(r, filter) && inChapter(r, chapter) && (!hideUncaptured || r.captured)).map(r => r.id);
   }
   // A candidate line in one phrase: the reason beside "From this line" once a line is picked.
   const lineLabel = c => `${c.chapter || "no chapter"} · ${c.event} · ${c.order}${c.approximate ? " (approximate)" : ""}`;
