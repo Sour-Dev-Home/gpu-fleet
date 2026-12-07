@@ -769,7 +769,7 @@ def listen_page(
         "<label>Rate <input type=range id=rate min=0.5 max=2 step=0.1 value=1>"
         "<output id=rate-value for=rate>1.0</output></label>"
         "<p id=rate-out class=dim></p>"
-        "<button id=save-rate disabled aria-describedby='rate-out no-voices'>Save speech rate</button>"
+        "<button id=save-rate disabled aria-describedby=rate-out>Save speech rate</button>"
     )  # fmt: skip
     keys = (
         f"<p class=keys>{kbd('F')} detail &middot; {kbd('A')} or {kbd('Enter')} next box &middot; "
@@ -780,7 +780,7 @@ def listen_page(
         "<input type=range id=t-slider min=0 max=3 step=0.05 aria-describedby=t-note>"
         "<output id=t-out for=t-slider></output>"
         f"<p id=t-note class=dim>{esc(T_NOTE)}</p><p id=t-new class=t-new></p>"
-        "<button id=save-t aria-describedby=t-new>Save T</button></div>"
+        "<button id=save-t>Save T</button></div>"
         "<div class=actions><button id=copy-settings>Copy settings</button>"
         "<button id=run-pass2 disabled aria-describedby=run-pass2-why>Run pass 2 again</button></div>"
         f"<p id=run-pass2-why class=dim>{esc(RUN_PASS2_WHY)}</p>"
@@ -1196,7 +1196,8 @@ def bible_page(
         why = f"Place the {count(placing, 'card')} in To do first. {BIBLE_LOCK}"
     else:
         why = BIBLE_LOCK
-    blocked = " disabled" if cards is None or placing else ""
+    # the reason is linked only while Confirm is disabled; enabled, its text would read as what Confirm does
+    blocked = " aria-describedby=confirm-why disabled" if cards is None or placing else ""
     # built as every other rail (final review M6): To do, Shortcuts, then How this page works folded
     rail = (
         rail_section("To do", todo_list(todo))
@@ -1222,7 +1223,7 @@ def bible_page(
             )
             if x
         ),
-        primary=f"<button id=confirm class='btn p' aria-describedby=confirm-why{blocked}>Confirm bible</button>",
+        primary=f"<button id=confirm class='btn p'{blocked}>Confirm bible</button>",
         primary_why=why,
         why_id="confirm-why",
         work=body,

@@ -284,7 +284,12 @@
     const saved = all.filter(c => ["saved", "no shots"].includes(c.querySelector(".state .pill").textContent)).length;
     if (summary) summary.textContent = P.savedLine(saved, all.length, summary.textContent);
     const c = P.confirmState(server, dirty);
-    if (confirmBtn) confirmBtn.disabled = c.disabled;
+    if (confirmBtn) {
+      confirmBtn.disabled = c.disabled;
+      // the reason is linked only while Confirm is disabled; enabled, it would read as what Confirm does
+      if (c.disabled) confirmBtn.setAttribute("aria-describedby", "confirm-why");
+      else confirmBtn.removeAttribute("aria-describedby");
+    }
     if (whyEl) whyEl.textContent = c.why;
   }
   function updateState(card) {

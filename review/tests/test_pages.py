@@ -301,10 +301,12 @@ def test_listen_saves_name_their_visible_reasons(data, store):
 
     html = pages.listen_page(_view(data, store))
     assert (
-        "<button id=save-rate disabled aria-describedby='rate-out no-voices'>Save speech rate</button>"
-        in html
+        "<button id=save-rate disabled aria-describedby=rate-out>Save speech rate</button>" in html
     )
-    assert "<button id=save-t aria-describedby=t-new>Save T</button>" in html
+    # listen-panel.js links #t-new and #no-voices only while their button is disabled (an enabled Save T would be
+    # described by what it will do; #no-voices is hidden while voices exist), so the markup carries neither
+    assert "<button id=save-t>Save T</button>" in html
+    assert "no-voices'" not in html.split("id=save-rate")[1].split("</button>")[0]
 
 
 def test_listen_page_carries_the_room(data, store):

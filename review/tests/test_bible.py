@@ -249,7 +249,9 @@ def test_bible_disabled_controls_name_their_reasons(client, data):
     # shows the Save reason only while Save is disabled and fills the speaker note while the select is locked
     draft(data / "ch1")
     page = client.get("/chapter/ch1/bible").text
-    assert "<button id=confirm class='btn p' aria-describedby=confirm-why" in page
+    assert (
+        "<button id=confirm class='btn p'" in page and "aria-describedby=confirm-why" not in page
+    )  # enabled here
     assert "<span class=why id=confirm-why>" in page
     assert (
         "<button type=button class=save aria-describedby='card-char-01-save-why'>Save</button>"
@@ -1371,7 +1373,9 @@ def test_confirm_is_disabled_with_the_reason_while_a_card_needs_placing(bible_cl
 def test_confirm_is_enabled_when_nothing_is_left(bible_client_all_done):
     html = bible_client_all_done.get("/chapter/ch1/bible").text
     assert (
-        "id=confirm class='btn p' aria-describedby=confirm-why>" in html
+        "id=confirm class='btn p'>"
+        in html  # enabled: no link, its text would say what Confirm does
+        and "aria-describedby=confirm-why" not in html
         and "Nothing left to do" in html
     )
 
@@ -1383,7 +1387,9 @@ def test_warnings_in_to_do_do_not_disable_confirm(client, data):
     draft(data / "ch1", [ENTS[0], none])
     page = client.get("/chapter/ch1/bible").text
     assert (
-        "has no shots" in page and "id=confirm class='btn p' aria-describedby=confirm-why>" in page
+        "has no shots" in page
+        and "id=confirm class='btn p'>" in page
+        and "aria-describedby=confirm-why" not in page
     )
     assert "<li data-kind='shots'><a href='#card-char-02'>" in page  # final re-review N4: quoted
     assert client.post("/api/chapter/ch1/bible", json={"action": "confirm"}).status_code == 200

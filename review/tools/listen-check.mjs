@@ -540,6 +540,8 @@ try {
   // the speech rate and copy settings
   check("[rate] a play with a voice measures the rate", await b.until("!document.getElementById('save-rate').disabled", 3000),
         await b.js("document.getElementById('rate-out').textContent"));
+  check("[rate] an enabled Save speech rate has no aria-describedby link",
+        await b.js("document.getElementById('save-rate').getAttribute('aria-describedby') === null"), "");
   await click(b, "#save-rate");
   await b.until("document.getElementById('toast').textContent.startsWith('Speech rate saved')", 5000);
   check("[rate] the rate is saved", /^Speech rate saved: \d+(\.\d+)? characters a second$/.test(await toastText()),
@@ -652,6 +654,8 @@ try {
         === "At T = 1.50 s, would get an entry: line 5; would lose its entry: line 4",
         await b.js("document.getElementById('t-new').textContent"));
   await unfold(); // T and the settings fold away in the rail (UI review M-10): open the fold, as a person would
+  check("[T] an enabled Save T has no aria-describedby link",
+        await b.js("!document.getElementById('save-t').disabled && document.getElementById('save-t').getAttribute('aria-describedby') === null"), "");
   await click(b, "#save-t");
   await b.until("document.getElementById('toast').textContent.startsWith('T saved')", 5000);
   check("[T] Save T", await toastText() === "T saved: 1.50 s; pass 2 reads it on its next run", await toastText());

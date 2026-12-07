@@ -214,16 +214,19 @@ try {
   // spec: Confirm is disabled until every card is saved, its reason naming the count (final re-review I2). Its click
   // guard for a page that let one through anyway is reloadProblem, pinned in js-check.
   const confirmNow = () => b.js(`({ off: document.getElementById('confirm').disabled,
+    link: document.getElementById('confirm').getAttribute('aria-describedby'),
     why: document.querySelector('.phead .why').textContent })`);
   await edit("the tallest guard, unsaved");
   const unsavedState = await confirmNow();
   check("an unsaved card disables Confirm, and the reason gives the count", unsavedState.off
         && unsavedState.why === "Save the 1 card in the list first. Confirm locks the bible for pass 2.", JSON.stringify(unsavedState));
+  check("a disabled Confirm links its reason (aria-describedby=confirm-why)", unsavedState.link === "confirm-why", JSON.stringify(unsavedState));
   await click(b, `${BRAM} button.save`);
   await b.until(`document.querySelector('${BRAM} button.save')?.textContent === "Saved"`, 5000);
   const savedAll = await confirmNow();
   check("saving the last card enables Confirm again, with the server's reason", !savedAll.off
         && savedAll.why === live.why, JSON.stringify(savedAll));
+  check("an enabled Confirm has no aria-describedby link", savedAll.link === null, JSON.stringify(savedAll));
   check("no script errors on the page", errors.length === 0, errors.join(" | ") || "none");
 } catch (e) {
   check("harness", false, e.stack);
