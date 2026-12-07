@@ -331,3 +331,16 @@ def test_a_problem_on_the_stage_has_its_own_token():
     for bg in STAGE_BACKS:
         assert _contrast(t["fleet-conflict"], t[bg]) >= 4.5, bg
     assert decls(".stage .pill.bad")["color"] == "var(--fleet-conflict)"
+
+
+def test_the_bible_breakpoint_has_no_width_where_both_layouts_apply():
+    # ADR 0092: two tile columns under 44rem, four from 44rem. min-width and max-width at the same length both match
+    # at exactly that width (704px), so the narrow rules use the strict range form.
+    import re
+
+    from cssfacts import css
+
+    text = css()
+    assert "@media (min-width: 44rem)" in text
+    assert not re.search(r"max-width:\s*44rem", text)
+    assert text.count("@media (width < 44rem)") == 2

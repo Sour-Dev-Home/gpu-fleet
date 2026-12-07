@@ -695,6 +695,33 @@ test("bible: first to mark, row reasons, card state, confirm and labels", () => 
   assert.deepEqual(plain(BP.unanswered(e, { "a:1": "keep" }).map(f => f.shot)), [2]);
 });
 
+test("bible: Keep the rest leaves a frame whose answer is in flight to that answer", () => {
+  const e = { frames: [{ scene: "a", shot: 1, picked: true }, { scene: "a", shot: 2, picked: false }, { scene: "a", shot: 3, picked: true }] };
+  assert.deepEqual(plain(BP.restAnswers(e, {}, ["a:2"])), { "a:1": "keep", "a:3": "keep" });
+  assert.deepEqual(plain(BP.restAnswers(e, { "a:1": "drop" })), { "a:2": "drop", "a:3": "keep" });
+});
+
+test("bible: one entity's mark posts run one after another, so replies apply in click order", async () => {
+  const run = BP.serial(), order = [];
+  const wait = ms => new Promise(r => setTimeout(r, ms));
+  const first = run(async () => { await wait(30); order.push("first"); return 1; }); // the slower reply
+  const failed = run(async () => { order.push("second"); throw new Error("refused"); });
+  const third = run(async () => { order.push("third"); return 3; });
+  assert.equal(await first, 1);
+  await assert.rejects(failed, /refused/); // the caller still sees its own failure
+  assert.equal(await third, 3); // and a failure does not stop the queue
+  assert.deepEqual(order, ["first", "second", "third"]);
+});
+
+test("bible: a refresh redraws the tiles when the frames, placing or the place click changed", () => {
+  const e = { frames: [{ scene: "a", shot: 1 }], needs_place: true, place: { scene: "a", shot: 1, x: 0.2, y: 0.3 } };
+  assert.equal(BP.redrawNeeded(e, { ...e }), false);
+  assert.equal(BP.redrawNeeded(e, { ...e, place: { ...e.place, x: 0.6 } }), true); // the marker moves
+  assert.equal(BP.redrawNeeded({ ...e, place: null }, e), true); // the first click
+  assert.equal(BP.redrawNeeded(e, { ...e, needs_place: false }), true);
+  assert.equal(BP.redrawNeeded(e, { ...e, frames: [...e.frames, { scene: "a", shot: 2 }] }), true);
+});
+
 test("bible: only a speaker-first draft locks the 'Who is this' select", () => {
   assert.deepStrictEqual(plain(BP.speakerLock("speaker-first", "Tam")), { disabled: true, note: "set from the script" });
   assert.deepStrictEqual(plain(BP.speakerLock(undefined, "Tam")), { disabled: false, note: "" });

@@ -1284,7 +1284,7 @@ select {
     grid-template-columns: repeat(4, minmax(0, 1fr));
   }
 }
-@media (max-width: 44rem) {
+@media (width < 44rem) { /* not max-width: at exactly 44rem both it and min-width matched */
   .chead-1 {
     grid-template-columns: 1fr;
   }
@@ -1393,7 +1393,7 @@ figure.tile figcaption .line {
 }
 /* two ~160px columns: the suggestion takes a line of its own above Keep | Drop, kept (empty) after an answer so
    the row never changes height */
-@media (max-width: 44rem) {
+@media (width < 44rem) {
   .tgrid figure.tile {
     grid-template-rows: auto calc(2 * 1.4em) auto 40px;
   }

@@ -33,9 +33,31 @@
     suggested: mark ? "" : choice.picked ? "Suggested: keep" : "Suggested: drop",
     split: !!ticked, canSplit: !!choice.picked,
   });
-  // "Keep the rest as suggested": every unanswered frame, hidden ones too, gets keep when picked, else drop.
-  const restAnswers = (e, marks) => Object.fromEntries(
-    unanswered(e, marks).map(f => [key(f.scene, f.shot), f.picked ? "keep" : "drop"]));
+  // "Keep the rest as suggested": every unanswered frame, hidden ones too, gets keep when picked, else drop. `busy`
+  // holds the keys with an answer still in flight: the reviewer's own answer, never overwritten by the suggestion.
+  const restAnswers = (e, marks, busy) => {
+    const skip = new Set(busy || []);
+    return Object.fromEntries(unanswered(e, marks).filter(f => !skip.has(key(f.scene, f.shot)))
+      .map(f => [key(f.scene, f.shot), f.picked ? "keep" : "drop"]));
+  };
+  // One entity's mark posts, one after another: each reply is the whole marks map, so a reply applied out of order
+  // would show answers the server no longer holds. run(job) starts job after every earlier one has settled and
+  // returns job's own promise; a failed job does not stop the next.
+  const serial = () => {
+    let last = Promise.resolve();
+    return job => {
+      const p = last.then(() => job());
+      last = p.catch(() => {});
+      return p;
+    };
+  };
+  // After a refresh from the server: the tiles are redrawn (not only repainted) when what tile() builds from
+  // changed: the frames listed, placing on or off, or the place click (the marker).
+  const redrawNeeded = (old, fresh) => {
+    const keys = x => (x.frames || []).map(f => key(f.scene, f.shot)).join(",");
+    const at = x => JSON.stringify(x.place || null);
+    return keys(old) !== keys(fresh) || !!old.needs_place !== !!fresh.needs_place || at(old) !== at(fresh);
+  };
   // The list's reason, first that applies (pages._clist renders the same before the page is live).
   const rowReason = (e, marks, dirty) => {
     if (e.needs_place) return "needs placing";
@@ -137,5 +159,5 @@
   const placedFill = (offer, now) => !offer ? {} : Object.fromEntries(
     ["label", "full"].filter(k => !String(now[k] || "").trim()).map(k => [k, offer[k]]));
 
-  root.BiblePlan = { placeFromClick, placeNote, markerAt, placedOffer, placedFill, GRID, MAX_CLIP, NO_END, LINE_LEAD, tickedScenes, splitProblem, mergeChoices, clipOf, clipUrl, labelChoice, speakerLock, unsavedFields, reloadProblem, key, doneOf, firstToMark, tileState, unanswered, restAnswers, rowReason, cardState, confirmState, progressLine, matches, moreLabel, restLabel, splitLabel };
+  root.BiblePlan = { placeFromClick, placeNote, markerAt, placedOffer, placedFill, GRID, MAX_CLIP, NO_END, LINE_LEAD, tickedScenes, splitProblem, mergeChoices, clipOf, clipUrl, labelChoice, speakerLock, unsavedFields, reloadProblem, key, doneOf, firstToMark, tileState, unanswered, restAnswers, rowReason, cardState, confirmState, progressLine, matches, moreLabel, restLabel, splitLabel, serial, redrawNeeded };
 })(globalThis);

@@ -36,23 +36,23 @@
     if (problem) { toast(problem, true); return; }
     try {
       await post(url, body);
-      history.replaceState(null, "", "#c=" + (landOn || cur));
+      history.replaceState(null, "", "#c=" + encodeURIComponent(landOn || cur));
       location.reload();
     } catch (e) { toast(String(e.message || e), true); }
   }
   // Fresh data for one entity from the server's page (after an Undo, a Save or a place click).
-  async function refreshEntity(id) {
+  // `done` is what happened ("saved", "undone", "placed"), for the sentence when the refresh itself fails.
+  async function refreshEntity(id, done) {
     const r = await fetch(location.pathname, { credentials: "same-origin" });
-    if (!r.ok) throw new Error(`saved, but the page could not refresh (${r.status}): reload it`);
+    if (!r.ok) throw new Error(`${done}, but the page could not refresh (${r.status}): reload it`);
     const doc = new DOMParser().parseFromString(await r.text(), "text/html");
     const fresh = JSON.parse(doc.querySelector("div.bible")?.dataset.entities || "[]").find(x => x.id === id);
     const e = byId(id);
     if (!fresh || !e) { location.reload(); return null; }
-    const keys = x => (x.frames || []).map(f => P.key(f.scene, f.shot)).join(",");
-    const same = keys(e) === keys(fresh) && !!e.needs_place === !!fresh.needs_place;
+    const redraw = P.redrawNeeded(e, fresh); // a place click moves the marker, which only tile() draws
     Object.keys(e).forEach(k => delete e[k]);
     Object.assign(e, fresh);
-    if (id === cur) { if (same) paintAll(); else drawTiles(id); }
+    if (id === cur) { if (redraw) drawTiles(id); else paintAll(); }
     update();
     return e;
   }
@@ -276,7 +276,7 @@
     }
     cur = id;
     drawTiles(id);
-    history.replaceState(null, "", "#c=" + id);
+    history.replaceState(null, "", "#c=" + encodeURIComponent(id));
     update();
     if (opts.focus !== false) {
       const h = cardOf(id).querySelector("h2");
@@ -390,6 +390,7 @@
     const rest = card.querySelector("button.rest"), left = P.unanswered(e, e.marks).length;
     rest.textContent = P.restLabel(left);
     rest.hidden = left === 0;
+    rest.disabled = restBusy.has(e.id);
     const placed = [...new Set((e.picked || []).map(p => p[0]))];
     const marked = placed.filter(s => ticked(e.id).has(s));
     const split = card.querySelector("button.split"), why = card.querySelector(".actions .why");
@@ -408,6 +409,12 @@
     const on = new Set(r.picked.map(([s, n]) => P.key(s, n)));
     for (const f of e.frames || []) f.picked = on.has(P.key(f.scene, f.shot));
   }
+  // Each entity's mark posts run one after another (P.serial): every reply is the whole marks map, so replies must
+  // apply in click order.
+  const queues = new Map();
+  const queueOf = id => { if (!queues.has(id)) queues.set(id, P.serial()); return queues.get(id); };
+  const busyKeys = id => [...pending.keys()].filter(s => s.startsWith(id + "|")).map(s => s.slice(id.length + 1));
+  const restBusy = new Set(); // ids whose "Keep the rest" post is in flight: a double click sends one
   async function answer(fig, ans) {
     const e = byId(cur), key = fig.dataset.key;
     if (answerOf(e, key).mark === ans) return; // pressing the pressed one does nothing
@@ -415,7 +422,8 @@
     pending.set(slot, { answer: ans, seq: mine });
     paint(fig); // optimistic: the circle draws at once; nothing else on the page moves
     try {
-      applyReply(e, await post(url, { action: "mark", id: e.id, marks: { [key]: ans } }));
+      const r = await queueOf(e.id)(() => post(url, { action: "mark", id: e.id, marks: { [key]: ans } }));
+      applyReply(e, r);
     } catch (err) {
       toast(String(err.message || err), true);
     } finally {
@@ -425,12 +433,25 @@
     }
   }
   async function keepRest(e) {
-    const marks = P.restAnswers(e, e.marks), n = Object.keys(marks).length;
-    if (!n) return;
-    let r;
+    if (restBusy.has(e.id)) return;
+    restBusy.add(e.id);
+    update();
+    let r, n = 0;
     try {
-      r = await post(url, { action: "mark", id: e.id, marks });
-    } catch (err) { toast(String(err.message || err), true); return; }
+      // after every earlier answer has landed; an answer clicked meanwhile (still in flight) is left to itself
+      r = await queueOf(e.id)(() => {
+        const marks = P.restAnswers(e, e.marks, busyKeys(e.id));
+        n = Object.keys(marks).length;
+        return n ? post(url, { action: "mark", id: e.id, marks }) : null;
+      });
+    } catch (err) {
+      toast(String(err.message || err), true);
+      return;
+    } finally {
+      restBusy.delete(e.id);
+      update();
+    }
+    if (!r) return;
     applyReply(e, r);
     if (cur === e.id) paintAll();
     update();
@@ -442,7 +463,7 @@
       undoing = true;
       try {
         for (const id of [...r.recorded].reverse()) await post(`/api/correction/${encodeURIComponent(id)}/revert`);
-        await refreshEntity(e.id);
+        await refreshEntity(e.id, "undone");
       } catch (err) {
         toast(String(err.message || err), true);
         setTimeout(() => location.reload(), 1500);
@@ -497,7 +518,7 @@
         if (!at) return;
         try {
           await post(url, { action: "place", id, scene: img.dataset.scene, shot: Number(img.dataset.shot), ...at });
-          await refreshEntity(id);
+          await refreshEntity(id, "placed");
         } catch (err) { toast(String(err.message || err), true); }
       } else if (t.closest("button.split")) {
         const e = byId(id), placed = [...new Set((e.picked || []).map(p => p[0]))];
@@ -519,7 +540,7 @@
     for (const f of card.querySelectorAll(".filled")) f.classList.remove("filled");
     card.querySelector("header.chead").dataset.label = v.label;
     retitle(card);
-    try { await refreshEntity(id); } catch (err) { toast(String(err.message || err), true); return; }
+    try { await refreshEntity(id, "saved"); } catch (err) { toast(String(err.message || err), true); return; }
     update();
     toast(`Saved ${nameOf(id)}.`);
   }
