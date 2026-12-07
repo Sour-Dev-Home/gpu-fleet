@@ -894,6 +894,15 @@ def test_the_bar_height_feeds_the_rooms_sticky_offsets():
     assert "top: var(--bar-h, 3.5rem)" in css
 
 
+def test_the_room_hides_what_carries_hidden():
+    # the global button rule and .vfield's grid outrank the UA's [hidden]: #use-rate, #use-suggested, #save-edits
+    # and #hearing showed on every load (task 3 review); an id-scoped rule outranks both
+    from fleet_review import pages
+
+    css = pages.asset("review.css").decode("utf-8")
+    assert "#listen [hidden] { display: none; }" in css
+
+
 def test_names_scripts_set_text_safely_and_are_served():
     # the route's error sentences echo what was sent (a 404 names the speaker): they reach the page as text only
     from fleet_review import pages

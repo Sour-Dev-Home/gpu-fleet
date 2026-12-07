@@ -138,9 +138,9 @@ def frame(
     action and why), then the work area and the rail. kicker/title/summary/primary_why are plain text (escaped);
     primary/work/rail are HTML built by the caller. why_id gives the why an id, for the primary's aria-describedby.
     how is the page's optional "How this works" fold, HTML built by the caller. muted_summary renders the summary
-    as one muted count, and nothing at all when it is empty (the chapter page). status None: no pill; an empty
-    summary draws no span unless the page passed one before (kept byte-identical); fact: a muted fact in the status
-    line (the listening room's "No pass 2 draft")."""
+    as one muted count, and nothing at all when it is empty (the chapter page). status None: no pill, and an
+    empty summary then draws no span (with a status, an empty summary still draws an empty span, as before);
+    fact: a muted fact in the status line (the listening room's "No pass 2 draft")."""
     ident = f" id={why_id}" if why_id else ""
     if muted_summary:
         count_html = f"<span class=dim>{esc(summary)}</span>" if summary else ""

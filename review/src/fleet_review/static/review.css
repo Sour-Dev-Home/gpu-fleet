@@ -1046,6 +1046,8 @@ details.timing > summary { min-height: 40px; box-sizing: border-box; padding: va
 }
 
 /* the listening room, "The script" (ADR 0093): the Listen with bar, the sticky player beside the script */
+/* the global button rule and .vfield's grid outrank the UA's [hidden]: the id scope outranks both */
+#listen [hidden] { display: none; }
 .backline { margin: 0 0 var(--space-2); }
 .withbar { display: flex; flex-wrap: wrap; gap: var(--space-3) var(--space-5); align-items: end;
   padding: 0 0 var(--space-4); border-bottom: 1px solid var(--rule-soft); margin-bottom: var(--space-5); }
