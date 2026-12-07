@@ -1363,3 +1363,52 @@ excuse a check rule (the other 17 are shown, not checked). Contrast, before to a
   cases that excuse a rule (now a case whose selectors match nothing on any page is stale too); Tab on the way to Undo
   counted as the next action, so a keyboard user had about 10 s to reach it; and Undo's hover and focus turned
   `--accent` on the toast's `--ink` fill (3.2:1 light, 2.4:1 dark).
+
+## 2026-12-07: leftover clips and a one-card queue (ADR 0090, 0092)
+
+**Built:** leftovers (every stretch of 2 s or more that no scene covers) computed live from the shown borders on each
+page build, so nothing is written until the reviewer acts; the leftover page and the queue card with four equal
+choices (add to the scene before or after, make it a scene, nothing to describe here) plus Skip for now; leftover
+scenes with their own ids (`<chapter>-x<NNN>`) that the segmenter skips; the queue as one card in dependency order
+(Disagree, Borders, Leftovers, Describe, Check) with a stage line, a stage-change line and a toast with Undo that
+survives the reload; saves that return to the queue; the chapter view's hatched leftovers, muted skipped stretches
+and coverage. The browser check now walks the whole loop on the demo.
+
+**Learned:**
+- *Derive, don't store, what the log already implies.* A leftover is the complement of the shown borders inside the
+  chapter's extent: one pass over tens of scenes per page build. Storing it would need an invalidation rule for every
+  border save and every revert; deriving it needs none, and a revert brings the same leftover back at the same address.
+  The PostgreSQL mapping is a view over the corrections table rather than a second table kept in sync by triggers.
+- *A float in a URL is matched within a tolerance, not as a string.* `412.5-453.5` and `412.500-453.500` name the same
+  leftover; the address is parsed and compared within `EPS` (0.5 ms).
+- *Neighbours are a question about now.* Scenes were ordered by the machine's starts. A leftover scene fills time a
+  moved border left, which can start after that neighbour's machine start, so the two looked like they overlapped.
+  Ordering by the current start fixed it.
+- *CSS specificity beats source order.* `#toast { pointer-events: none }` (an id) outranks
+  `.toast.has-undo.show { pointer-events: auto }` (three classes) wherever it sits in the file. Every page's toast has
+  the id, so a mouse click on Undo fell through to the page. The design-system inventory used the class only, so it
+  never showed the problem.
+- *An idempotent choice is a 409, not a second write.* Two tabs, or a double click, can send the same leftover choice
+  twice; the second finds no leftover at that address and writes nothing.
+
+**Numbers:** the review suite was at 1355 passed after Task 9; Task 10 adds 2 tests (the neighbour order, the toast's
+pointer rule). `browser-check.mjs`: 166 checks before the walk, 179 after it, 26 to 28 s a run. `capture.mjs` adds 40 PNGs (5 views, 2 widths, 2 themes,
+first screen and whole page) to its run. The demo has one leftover
+(8 s, 128-136 s); the walk makes `d1-x002` from 5 s of it and marks the other 3 s as nothing to describe. Cost $0.
+
+**Failures along the way:**
+- The Undo click: an earlier task's mouse click on the toast's Undo did nothing, and it was put down to the toast
+  still sliding in, so that check pressed `u` instead. The walk clicks only after the slide-in has finished, and the
+  click still fell through. `elementFromPoint` at the button's centre returned `<html>` with `pointer-events: none`
+  computed on the toast: the specificity bug above, live since the canonical toast rules. A keyboard workaround had
+  hidden a mouse bug for a whole task.
+- The walk's first "Make it a scene" turned the queue's first card into a Disagree card: the new `d1-x002` (131-136 s)
+  sorted after `d1-s007`, whose machine start is 128 s but whose shown start is 136 s, so both confirmed borders
+  "disagreed". The earlier check had undone its scene before looking at the queue, so it never saw this.
+- Task 5's far-neighbour sentence: when a border moved, both neighbours are flagged, and the far one first read as if
+  its own border should follow. It now says "You moved ch1-s002's end by +2.2 s; check that this scene still meets
+  ch1-s002."
+- The brief's walk did not fit the demo as written: a skip never leaves its stage, so the leftover card can only come
+  first once Disagree and Borders are empty (the check confirms them through the API). The demo's Check items cannot
+  all be cleared through the API (pass 2's flags are in its file), so for the all-clear page the check removes two
+  inputs from its own demo folder, which every demo start rebuilds.
