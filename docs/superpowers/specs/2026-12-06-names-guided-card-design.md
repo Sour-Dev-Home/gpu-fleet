@@ -68,7 +68,8 @@ undecided sort). When there is none, the card shrinks to one line: "Nothing to d
 later lines" linking to that table filter.
 
 **The card stays on one name until that name's last answer.** A non-final answer redraws with `?decide=<row id>`; the
-pin stays in the URL until a last answer clears it, so an abandoned walk keeps its name on the card on the next visit.
+pin lasts while the URL carries it (a plain reload, a table save and a 409 refresh keep it) until a last answer clears
+it, so an abandoned walk keeps its name on the card in that tab. The queue link never carries a pin.
 The usual order picks the next name only when a walk starts or finishes (a step-2 answer can move a name's first line
 later, which would otherwise make the card jump to another name). `card_rows` is ordered by `next_key` alone.
 
@@ -79,7 +80,8 @@ answering it again overwrites the earlier answer.
 `name`; keeping the box changes nothing). The card always opens at step 1, and each step shows the row's **current
 value as the highlighted answer** (step 1: "A name" when kind is name; step 2: the current `exact_case`; step 3: the
 current box), so walking through an already-set name is three quick clicks. Within one visit the page keeps the steps
-done and Back; a reload starts at step 1 again. Step 4 is the exception to highlighting: no line is ever pre-selected.
+done and Back; a reload starts at step 1 again, except the reload that follows a save, which resumes at the next step
+for the same name. Step 4 is the exception to highlighting: no line is ever pre-selected.
 
 ### Step 1: name or label?
 "Is "<box text>" one person's name, or a label anyone could have?"
@@ -182,7 +184,9 @@ High-fidelity mockups in the design system (ADR 0047 look, ADR 0083 frame) with 
 2. the table with each filter and an opened row, in the dirty and clean states;
 3. narrow screen (ADR 0084: work first).
 Fields use the system's input style and colours (the wireframes' black-on-grey field is not the target), with
-contrast checked to WCAG AA. Mockups are published as private artifacts and approved by the maintainer before the
+text contrast checked to WCAG AA. The field's border is the one known gap: about 1.3:1 against the page, below WCAG
+1.4.11's 3:1 for a control's edge. It is kept to match the site's other inputs; a site-wide field-border token is a
+follow-up (ADR 0088, Trade-offs). Mockups are published as private artifacts and approved by the maintainer before the
 implementation plan is written.
 
 ## Verification

@@ -41,7 +41,10 @@ before it) was right; the page made you know the model before you could use it.
 - A chapter no longer waits for a name the maintainer has marked as waiting; pass 2 runs with that name hidden all
   chapter. An undecided name that is not waiting and talks still withholds the view (ADR 0087).
 - The card stays on one name until that name's last answer (`?decide=<row id>` on non-final answers). The pin stays
-  in the URL until a last answer clears it, so an abandoned walk keeps its name on the card on the next visit.
+  in the URL while the URL carries it (a plain reload, a table save and a 409 refresh keep it) until a last answer
+  clears it. The queue link never carries a pin.
+- A name that comes back from waiting keeps its `waiting` field until a decision, so it too is written guarded
+  rather than withholding a view.
 - A waiting name revealed only at a sentence start with no comma, "!" or "?" never returns by itself (ADR 0087's
   accepted gap); the table's waiting filter keeps it findable.
 - names.js grows: each step posts one action and the page reloads on the card, so the browser holds no decisions.
@@ -54,6 +57,7 @@ before it) was right; the page made you know the model before you could use it.
 | A card for the next name, a table for the rest | Steps inside the opened row | The card is a second place that holds the same row | Never: a job hidden in a list is how Save got lost |
 | A card and a table | Keep the grouped rows, only relabel | More code than a relabel | Someone who knows the model is the only user |
 | A `waiting` field on the record row | Waiting names stay on the card (no field) | One new optional field and three actions | Waiting names fail to return too often |
+| The card's field keeps the site's input border | A darker border on this page only | The border is about 1.3:1 against the page, below WCAG 1.4.11's 3:1; the field is labelled, pre-filled and takes an ink border on focus | A site-wide field-border token (at least 3:1 on both backgrounds, light and dark) is made |
 
 ## Alternatives considered
 
