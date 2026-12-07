@@ -129,7 +129,15 @@ try {
   const trimmed = await b.js(`(() => { const s = document.getElementById('start');
     s.value = 130; s.dispatchEvent(new Event('input'));
     return {v: +s.value, moved: document.getElementById('start-moved').textContent}; })()`);
-  check("the start trims inward", trimmed.v === 130 && trimmed.moved === "moved +120 frames", JSON.stringify(trimmed));
+  check("the start trims inward", trimmed.v === 130 && trimmed.moved === "2.00 s later", JSON.stringify(trimmed));
+  const lbad = await b.js(`(() => { const s = document.getElementById('start'), e = document.getElementById('end');
+    s.value = 135; s.dispatchEvent(new Event('input')); e.value = 133; e.dispatchEvent(new Event('input'));
+    const r = id => { const x = document.getElementById(id); return x.hidden ? 'hidden' : x.textContent; };
+    const out = {dirty: r('dirty'), sb: r('start-bad'), eb: r('end-bad')};
+    s.value = 130; s.dispatchEvent(new Event('input')); e.value = 136; e.dispatchEvent(new Event('input'));
+    return out; })()`);
+  check("a leftover with the start past the end shows only its reason, no row error",
+        lbad.dirty === "the start must be before the end" && lbad.sb === "hidden" && lbad.eb === "hidden", JSON.stringify(lbad));
   // a double click sends once: the second click meets a disabled button, not a 409
   const busyLp = await b.js(`(() => { const m = document.querySelector('[data-choice=scene]'); m.click();
     const busy = m.closest('.acts').getAttribute('aria-busy'); m.click(); return busy; })()`);
@@ -148,7 +156,7 @@ try {
   const state = () => b.js(`({t: ${V}.currentTime, from: +document.getElementById('borders').dataset.from,
     to: +document.getElementById('borders').dataset.to,
     start: +document.getElementById('start').value, end: +document.getElementById('end').value,
-    playhead: document.getElementById('playhead').textContent,
+    playhead: document.getElementById('playhead').textContent, fHead: document.getElementById('f-head').textContent,
     endLabel: document.getElementById('end-label').textContent,
     save: document.getElementById('save').disabled, dirty: !document.getElementById('dirty').hidden,
     why: (document.getElementById('save-why').hidden ? 'hidden: ' : '') + document.getElementById('save-why').textContent,
@@ -163,6 +171,14 @@ try {
   check("every cut and event is drawn on the track",
         await b.js("document.querySelectorAll('#ticks .tick').length") === ticks, ticks);
   check("the scene range is drawn", s.range > 50, `${s.range.toFixed(0)} px`);
+  const misc = await b.js(`({setH: document.querySelector('[data-set=start]').getBoundingClientRect().height,
+    fold: document.querySelector('details.frames').open,
+    ticks: [...document.querySelectorAll('#ticks .tick')].map(t => t.title).every(t => t === 'cut' || t === 'game event'),
+    ghosts: ['start', 'end'].map(n => document.getElementById('ghost-' + n).title).join()})`);
+  check("stage buttons are at least 40px tall", misc.setH >= 40, misc.setH);
+  check("the Exact frames fold is closed on load", misc.fold === false, String(misc.fold));
+  check("tick titles are cut or game event; ghosts are machine start, machine end",
+        misc.ticks && misc.ghosts === "machine start,machine end", JSON.stringify(misc));
 
   // "swallowed": something on the page stops key events at the slider, as a video-shortcut extension did in
   // acceptance; the page's frame keys listen in the capture phase, so they still work.
@@ -180,8 +196,9 @@ try {
     await press(b, ","); await press(b, ",");
     s = await state();
     check(`[focus ${focus}] ',' twice steps -2 frames`, near(s.t, 31.5 - 1 / 60), s.t.toFixed(4));
-    check(`[focus ${focus}] the playhead shows the frame`,
-          s.playhead.startsWith(`frame ${Math.round((s.from + s.t) * 60)} `), s.playhead);
+    check(`[focus ${focus}] the playhead shows a clock and the frame fold the frame`,
+          /^\d+:\d\d\.\d\d$/.test(s.playhead) && s.fHead === String(Math.round((s.from + s.t) * 60)),
+          `${s.playhead} ${s.fHead}`);
     check(`[focus ${focus}] the playhead line follows the video`,
           Math.abs(s.head - 100 * s.t / (s.to - s.from)) < 0.2, `${s.head.toFixed(2)}%`);
   }
@@ -200,23 +217,40 @@ try {
   check("Set end here puts the end on the video's time", near(s.end, s.from + s.t), `end=${s.end}`);
   check("an unsaved change enables Save, shows the marker and hides Save's reason", !s.save && s.dirty && s.why === "hidden: ",
         `disabled=${s.save} dirty=${s.dirty} why=${s.why}`);
-  check("the end label is in frames", /^frame \d+ \(/.test(s.endLabel), s.endLabel);
+  check("the end label is a clock", /^\d+:\d\d\.\d\d$/.test(s.endLabel), s.endLabel);
   const spoken = await b.js("document.getElementById('end').getAttribute('aria-valuetext')");
-  check("a screen reader hears the end slider in frames", spoken === `end frame ${Math.round(s.end * 60)}`, spoken);
+  const spokenWant = await b.js(`'end ' + BordersPlan.clock(+document.getElementById('end').value)`);
+  check("a screen reader hears the end slider as a clock", spoken === spokenWant, `${spoken} / ${spokenWant}`);
 
   // Found by the capture clip (2026-12-03): an end before the start was offered for saving, and the server's
   // refusal showed as raw JSON.
   await b.js(`${V}.currentTime = 20; 0`); await b.until(`!${V}.seeking`);
   await click(b, "[data-set=end]");
+  const row = id => `(() => { const e = document.getElementById('${id}'); return e.hidden ? 'hidden' : e.textContent; })()`;
   const bad = await b.js(`({save: document.getElementById('save').disabled,
-    confirm: document.getElementById('confirm').disabled, note: document.getElementById('dirty').textContent,
-    shown: !document.getElementById('dirty').hidden,
+    confirm: document.getElementById('confirm').disabled, dirty: ${row("dirty")},
+    endBad: ${row("end-bad")}, startBad: ${row("start-bad")},
+    moved: [${row("start-moved")}, ${row("end-moved")}], oldText: !![...document.querySelectorAll('#borders *')]
+      .find(e => e.children.length === 0 && e.textContent.includes('the start must be before the end')),
     why: (document.getElementById('save-why').hidden ? 'hidden: ' : '') + document.getElementById('save-why').textContent})`);
-  check("an end before the start cannot be saved or confirmed, and the page says why",
-        bad.save && bad.confirm && bad.shown && bad.note === "the start must be before the end" && bad.why === "Fix the end first",
+  check("an end before the start cannot be saved or confirmed; the error sits on the End row",
+        bad.save && bad.confirm && bad.why === "Fix the end first" && bad.endBad === "Before the start"
+        && bad.startBad === "hidden" && bad.dirty === "hidden" && bad.moved.join() === "hidden,hidden" && !bad.oldText,
         JSON.stringify(bad));
   check("a disabled Looks right names its reason (Fix the end first) by aria-describedby", await confirmLink() === "save-why",
         String(await confirmLink()));
+  // the other way round: the start dragged past the end by slider, Snap off
+  const startPast = await b.js(`(() => { document.getElementById('snap').checked = false;
+    const s = document.getElementById('start'), e = document.getElementById('end');
+    s.value = +e.value + 2; s.dispatchEvent(new Event('input'));
+    return {startBad: ${row("start-bad")}, endBad: ${row("end-bad")},
+      why: document.getElementById('save-why').textContent}; })()`);
+  check("a start past the end: After the end on the Start row, Fix the start first",
+        startPast.startBad === "After the end" && startPast.endBad === "hidden" && startPast.why === "Fix the start first",
+        JSON.stringify(startPast));
+  await b.js(`(() => { for (const n of ['start', 'end']) { const s = document.getElementById(n);
+    s.value = document.getElementById('borders').dataset[n]; s.dispatchEvent(new Event('input')); }
+    document.getElementById('snap').checked = true; })()`); // put both back
   const refusal = await b.js("post('/api/scene/d1-s006/borders', {action: 'save', start: 110, end: 105})" +
                              ".then(() => 'accepted', e => e.message)");
   check("a refusal reads as a sentence, not JSON", refusal.startsWith("start must be before end"), refusal);
@@ -245,10 +279,20 @@ try {
   check("S sets the start at the video's frame", near(s.start, s.from + s.t), `start=${s.start} video=${s.from + s.t}`);
   const prim = await b.js(`({save: document.getElementById('save').classList.contains('p'),
     confirm: document.getElementById('confirm').classList.contains('p'),
-    why: document.querySelector('.phead .why').textContent, moved: document.getElementById('start-moved').textContent})`);
-  check("an unsaved move makes Save the primary button and says how far", prim.save && !prim.confirm
-        && /^You moved the start by \d+ frames?: Save keeps it\.$|^You moved the start by \d+ frames? and the end/.test(prim.why)
-        && /^moved [+−]\d+ frames?$/.test(prim.moved), JSON.stringify(prim));
+    noWhy: !document.querySelector('.phead .why'),
+    dirty: document.getElementById('dirty').hidden ? 'hidden' : document.getElementById('dirty').textContent,
+    moved: document.getElementById('start-moved').textContent})`);
+  check("an unsaved move makes Save the primary button, shows Not saved and says how far", prim.save && !prim.confirm
+        && prim.noWhy && prim.dirty === "Not saved" && /^\d+\.\d\d s (earlier|later)$/.test(prim.moved), JSON.stringify(prim));
+  // moved back by slider: nothing differs from the saved borders
+  const movedBack = await b.js(`(() => { for (const n of ['start', 'end']) { const s = document.getElementById(n);
+      s.value = document.getElementById('borders').dataset[n]; s.dispatchEvent(new Event('input')); }
+    return {save: document.getElementById('save').disabled, why: document.getElementById('save-why').textContent,
+      dirty: document.getElementById('dirty').hidden, moved: document.getElementById('start-moved').hidden}; })()`);
+  check("a border moved back to its saved value disables Save: No border moved, no marker, no moved words",
+        movedBack.save && movedBack.why === "No border moved" && movedBack.dirty && movedBack.moved, JSON.stringify(movedBack));
+  await b.js(`${V}.currentTime = 25; 0`); await b.until(`!${V}.seeking`);
+  await keyDown("s"); // moved again, as the rest of the walk expects
   await b.js(`${V}.currentTime = 45; 0`); await b.until(`!${V}.seeking`);
   await keyDown("e");
   s = await state();
@@ -275,7 +319,7 @@ try {
   await keyDown(" ");
   check("Space plays and pauses the video", playing && await b.js(`${V}.paused`), `playing=${playing}`);
   // final review M1: Space on a focused checkbox, summary or link is that control's, not the video's
-  for (const [what, sel] of [["the Snap checkbox", "#snap"], ["a fold's summary", ".rail summary"],
+  for (const [what, sel] of [["the Snap checkbox", "#snap"], ["a fold's summary", "details.how > summary"],
                              ["a link", "#listen-btn"]]) {
     const got = await b.js(`(() => { ${V}.pause(); const t = document.querySelector(${JSON.stringify(sel)}); t.focus();
       const ev = new KeyboardEvent('keydown', {key: ' ', bubbles: true, cancelable: true}); t.dispatchEvent(ev);
@@ -298,6 +342,20 @@ try {
         await b.until(`document.querySelector('#toast.show')?.textContent.startsWith('Saved the borders of d1-s006.')
           && !!document.querySelector('#toast .undo')`, 5000),
         await b.js("document.getElementById('toast').textContent"));
+  // Looks right: confirms, returns to the queue with the toast and Undo; u undoes it
+  await b.go(`${demo.base}/scene/d1-s007`);
+  check("d1-s007 starts not confirmed", await b.js(`fetch('/scene/d1-s007').then(r => r.text()).then(t => !t.includes('>confirmed<'))`), "");
+  await click(b, "#confirm");
+  check("Looks right returns to the queue", await b.until("location.pathname === '/'", 5000), await b.js("location.pathname"));
+  check("Looks right toasts Confirmed the borders of d1-s007 with Undo",
+        await b.until(`document.querySelector('#toast.show')?.textContent.startsWith('Confirmed the borders of d1-s007.')
+          && !!document.querySelector('#toast .undo')`, 5000), await b.js("document.getElementById('toast').textContent"));
+  check("the scene is confirmed after Looks right",
+        await b.js(`fetch('/scene/d1-s007').then(r => r.text()).then(t => t.includes('>confirmed<'))`), "");
+  await tap("u");
+  check("u on the toast undoes the confirmation", await settled(
+        `fetch('/scene/d1-s007').then(r => r.text()).then(t => !t.includes('>confirmed<'))`), "");
+  await b.go(`${demo.base}/`);
   const politeness = () => b.js("(t => `${t.getAttribute('role')} ${t.getAttribute('aria-live')}`)(document.getElementById('toast'))");
   check("a notice is a polite status", await politeness() === "status polite", await politeness());
 
@@ -310,8 +368,8 @@ try {
   check("a Listen button by the title reaches the room and takes focus",
         lb.href === "/scene/d1-s006/listen" && lb.text === "Listen to it" && lb.focus, lb.href);
   check("the hint is hidden until F or A", lb.hidden === true, "");
-  check("the History link gives its count", /^History \(\d+ saves?\)$/.test(await b.js(
-    "document.querySelector(\".rail a[href^='/history/']\").textContent")), "");
+  check("the History link says History, no count", await b.js(
+    "document.querySelector(\".rail a[href^='/history/']\").textContent.trim()") === "History", "");
   await b.js(`(() => { const i = document.createElement('input'); i.type = 'text'; i.id = 'probe';
     document.body.appendChild(i); i.focus(); })()`);
   await press(b, "f"); await press(b, "a");

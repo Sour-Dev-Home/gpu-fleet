@@ -102,12 +102,14 @@ function borders() {
   const lo = leftover ? +sec.dataset.lo : from, hi = leftover ? +sec.dataset.hi : to;
   const inside = t => Math.min(hi, Math.max(lo, t));
   const sliders = {start: document.getElementById("start"), end: document.getElementById("end")};
+  let last = "end"; // the border moved last: BordersPlan names the other one when the pair is wrong
   // The sliders span the whole window, as the track and its ticks do, so a thumb sits at pct(value); a leftover's
   // limits are kept by clamping here (a drag, a key and a snap all come through this handler), never by min/max.
   for (const [name, el] of Object.entries(sliders)) {
     Object.assign(el, {min: from, max: to, step: 0.001, value: sec.dataset[name]});
     el.addEventListener("input", () => {
       if (leftover) el.value = inside(+el.value);
+      last = name;
       if (document.getElementById("snap").checked) {
         const near = ticks.map(t => t.t).concat([+sec.dataset[name]])
           .reduce((a, b) => Math.abs(b - el.value) < Math.abs(a - el.value) ? b : a);
@@ -121,62 +123,62 @@ function borders() {
   for (const t of ticks) {
     const d = document.createElement("div");
     d.className = "tick" + (t.kind === "cut" ? "" : " evt");
-    d.title = (t.kind === "cut" ? "cut" : "game event " + t.kind) + " · frame " + frameOf(t.t);
+    d.title = t.kind === "cut" ? "cut" : "game event";
     d.style.left = pct(t.t);
     box.appendChild(d);
   }
   for (const n of ["start", "end"]) {
     const g = document.getElementById("ghost-" + n), t = +sec.dataset["machine" + (n === "start" ? "Start" : "End")];
     if (!g) continue; // a leftover has no machine borders
-    g.style.left = pct(t); g.title = `machine ${n} · frame ${frameOf(t)}`;
+    g.style.left = pct(t); g.title = "machine " + n;
   }
   const range = document.getElementById("range"), save = document.getElementById("save");
   const confirm = document.getElementById("confirm");
   const dirtyNote = document.getElementById("dirty"), saveWhy = document.getElementById("save-why");
-  const why = document.querySelector(".phead .why"), whyText = why ? why.textContent : "";
   // Unsaved: a slider differs from what the database holds (sec.dataset, updated on save).
   const dirty = () => ["start", "end"].some(n => Math.abs(+sliders[n].value - +sec.dataset[n]) > 0.0005);
   function show() {
     for (const n of ["start", "end"]) {
       const t = +sliders[n].value;
-      document.getElementById(n + "-label").textContent = `frame ${frameOf(t)} (${t.toFixed(3)} s)`;
-      sliders[n].setAttribute("aria-valuetext", `${n} frame ${frameOf(t)}`); // read out frames, not seconds
+      document.getElementById(n + "-label").textContent = BordersPlan.clock(t);
+      sliders[n].setAttribute("aria-valuetext", `${n} ${BordersPlan.clock(t)}`);
+      document.getElementById("f-" + n).textContent = frameOf(t);
     }
     const a = Math.min(+sliders.start.value, +sliders.end.value), b = Math.max(+sliders.start.value, +sliders.end.value);
     range.style.left = pct(a); range.style.width = `calc(${pct(b)} - ${pct(a)})`;
-    // An end before the start cannot be saved (the server refuses it too): say so instead of offering Save.
-    const moved = n => frameOf(+sliders[n].value) - frameOf(+sec.dataset[n]);
+    // An end before the start cannot be saved (the server refuses it too): the error sits on the row that is wrong.
+    const st = BordersPlan.state({ start: +sliders.start.value, end: +sliders.end.value,
+                                   savedStart: +sec.dataset.start, savedEnd: +sec.dataset.end, last });
     for (const n of ["start", "end"]) {
-      const m = document.getElementById(n + "-moved"), k = moved(n);
-      if (m) { m.hidden = k === 0; m.textContent = k === 0 ? "" : `moved ${k > 0 ? "+" : "−"}${Math.abs(k)} frame${Math.abs(k) === 1 ? "" : "s"}`; }
+      const m = document.getElementById(n + "-moved");
+      m.textContent = st.bad ? "" : BordersPlan.moved(+sliders[n].value - +sec.dataset[n]);
+      m.hidden = !m.textContent;
+      const e = document.getElementById(n + "-bad");
+      const mine = !leftover && st.error?.row === n;
+      e.hidden = !mine; e.textContent = mine ? st.error.text : "";
     }
-    const d = dirty(), bad = +sliders.start.value >= +sliders.end.value;
     if (leftover) { // no Save here: only the reason for Make it a scene (leftover.js listens for "trim")
-      dirtyNote.hidden = !bad;
-      dirtyNote.textContent = bad ? "the start must be before the end" : "";
+      dirtyNote.hidden = !st.bad;
+      dirtyNote.textContent = st.bad ? "the start must be before the end" : "";
       sec.dispatchEvent(new Event("trim"));
       return;
     }
-    save.disabled = !d || bad; confirm.disabled = bad;
+    save.disabled = !st.dirty || st.bad; confirm.disabled = st.bad;
     // rule 3 (ADR 0091): Save's reason, shown only while it is disabled (emptied too: a hidden line still describes)
-    saveWhy.hidden = !save.disabled;
-    saveWhy.textContent = !save.disabled ? "" : bad ? "Fix the end first" : "No border moved";
-    // Looks right is disabled only while the end is before the start: then the same line is its reason
-    if (bad) confirm.setAttribute("aria-describedby", "save-why"); else confirm.removeAttribute("aria-describedby");
+    saveWhy.hidden = !save.disabled; saveWhy.textContent = save.disabled ? st.why : "";
+    // Looks right is disabled only while the pair is wrong: then the same line is its reason
+    if (st.bad) confirm.setAttribute("aria-describedby", "save-why"); else confirm.removeAttribute("aria-describedby");
     // The one primary action follows the state: Looks right until a border moves, then Save keeps the move.
-    save.classList.toggle("p", d); confirm.classList.toggle("p", !d);
-    const parts = ["start", "end"].filter(n => moved(n) !== 0)
-      .map(n => `the ${n} by ${Math.abs(moved(n))} frame${Math.abs(moved(n)) === 1 ? "" : "s"}`);
-    if (why) why.textContent = parts.length ? `You moved ${parts.join(" and ")}: Save keeps ${parts.length > 1 ? "them" : "it"}.` : whyText;
-    dirtyNote.hidden = !d && !bad;
-    dirtyNote.textContent = bad ? "the start must be before the end" : "unsaved changes";
+    save.classList.toggle("p", st.dirty); confirm.classList.toggle("p", !st.dirty);
+    dirtyNote.hidden = !st.dirty || st.bad;
   }
   // a trimmed leftover is not unsaved work: a choice sends it, and the page then leaves for the queue
   if (!leftover) window.addEventListener("beforeunload", e => { if (dirty()) e.preventDefault(); });
   const playhead = document.getElementById("playhead"), head = document.getElementById("head");
   const showPlayhead = () => {
     const t = from + video.currentTime;
-    playhead.textContent = `frame ${frameOf(t)} · ${t.toFixed(3)} s`;
+    playhead.textContent = BordersPlan.clock(t);
+    document.getElementById("f-head").textContent = frameOf(t);
     head.style.left = pct(t);
   };
   for (const ev of ["timeupdate", "seeked", "loadedmetadata"]) video.addEventListener(ev, showPlayhead);
@@ -189,6 +191,7 @@ function borders() {
   const setHere = name => {
     const t = inside(from + video.currentTime);
     sliders[name].value = t.toFixed(3);
+    last = name;
     show();
   };
   document.querySelectorAll("[data-set]").forEach(b =>

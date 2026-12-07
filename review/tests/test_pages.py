@@ -406,11 +406,7 @@ def test_borders_header_says_whose_borders_and_no_consequence(data, store):
     assert "class=why" not in head and "keeps" not in html
     assert "<span id=dirty class=dirty hidden>Not saved</span>" in head
     assert "<details class=how><summary>How this page works</summary>" in html
-    assert (
-        html.index("<details class=how>") < html.index("class=cols")
-        if "class=cols" in html
-        else True
-    )
+    assert html.index("<details class=how>") < html.index("class='cols")
 
 
 def test_borders_summary_follows_the_origins(data, store):

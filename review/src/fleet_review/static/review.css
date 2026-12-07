@@ -584,9 +584,10 @@ tbody tr:hover {
   min-width: 3rem;
   color: var(--fleet-scene);
 }
-.border-row output {
-  min-width: 12rem;
-}
+.border-row .state { min-width: 8rem; }
+.border-row output { min-width: 5rem; }       /* was 12rem for "frame N (s)"; the clock is short */
+.invalid { color: var(--conflict); font-weight: 600; font-size: var(--step--1); }
+.stage .invalid { color: var(--fleet-conflict); }
 .border-row .tools {
   margin-left: auto;
   display: flex;
@@ -599,6 +600,14 @@ tbody tr:hover {
   background: var(--fleet-stage-2);
   padding: 0.5em 0.9em;
 }
+.stage button { min-height: 40px; }           /* canonical size, stated on the stage too */
+.stage details.frames { border-top: 1px solid var(--fleet-line); font-size: var(--step--1); }
+.stage details.frames > summary { min-height: 40px; display: flex; align-items: center; cursor: pointer;
+  color: var(--fleet-ink); font-weight: 600; }
+.stage details.frames dl { display: grid; grid-template-columns: auto 1fr; gap: var(--space-1) var(--space-4);
+  margin: 0 0 var(--space-3); color: var(--fleet-dim); }
+.stage details.frames dd { margin: 0; color: var(--fleet-ink); }
+.phead .dirty { flex-basis: auto; }
 .stage button:is(:hover, [data-force~=hover]):not(:disabled) {
   background: var(--fleet-track);
   color: var(--fleet-head);
@@ -855,7 +864,7 @@ select {
   stroke-width: 1.5;
 }
 .tick-evt {
-  stroke: var(--accent);
+  stroke: var(--event);
   stroke-width: 2;
 }
 .acceptance .band {
