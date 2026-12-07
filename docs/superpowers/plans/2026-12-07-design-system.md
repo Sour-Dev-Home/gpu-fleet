@@ -2756,7 +2756,8 @@ glyph tables and the migration order are in `docs/superpowers/specs/2026-12-07-d
    keeps it"). Long explanations go in the closed "How this page works" fold.
 3. **Reason beside every disabled control**, visible and linked with `aria-describedby`: one short line that states
    the blocker ("Start must be before end."), shown only while the control is disabled.
-4. **Nothing pre-selected.** A decision starts empty; only a view filter shows its current value.
+4. **Nothing pre-selected.** A decision starts empty; only a view filter shows its current value, and a saved answer
+   (from the server) shows as pressed with `data-saved`.
 5. **Work first** on narrow screens (ADR 0084): the header, then the work, then the rail.
 6. **AA contrast**: text 4.5:1, control edges 3:1 (`--field-edge`), in both themes and on the stage.
 7. **One meaning, said once**: one colour per meaning (the spec's colour table), one of colour, pill or sentence per

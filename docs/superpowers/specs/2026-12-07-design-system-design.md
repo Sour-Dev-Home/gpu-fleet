@@ -43,7 +43,7 @@ The maintainer's rules, numbered so the rest of the spec, the skill and the chec
 3. **No disabled control without a reason** next to it: one short line that states the blocker ("Start must be
    before end."), shown only while the control is disabled. This is not rule 2's consequence text: it says why the
    control cannot be used, not what it would do.
-4. **Nothing pre-selected** for the user.
+4. **Nothing pre-selected** for the user. A saved answer (from the server) shows as pressed and carries `data-saved`.
 5. **Work first** on narrow screens (ADR 0084).
 6. **WCAG AA**: text 4.5:1, control edges 3:1 (`--field-edge`, ADR 0089).
 7. **Say each meaning once** (colour OR pill OR sentence); fewer tags, each one something the user needs.
@@ -160,7 +160,7 @@ because they mark where acting happens.) **(approved 2026-12-07)**
 | Meaning | Token | Where |
 |---|---|---|
 | act here | `--accent` | `.btn.p` fill, `:focus-visible` outline, link underline and hover, the work card that holds the next action |
-| a problem or an error | `--conflict` | `bad` pill, conflict note, validation text, error toast, failed run dot, over-limit counter, the rail's "problem" mark, acceptance out of band |
+| a problem or an error | `--conflict` (`--fleet-conflict` on the stage, about 5.4:1 on `--fleet-stage-2`) | `bad` pill, conflict note, validation text, error toast, failed run dot, over-limit counter, the rail's "problem" mark, acceptance out of band |
 | done | `--done` | `ok` pill, acceptance band, run done |
 | made against something that changed | `--stale` | `stale` pill and note only |
 | still yours to do (to review, or not saved) | `--ink-soft` | `todo` pill, `.dirty` "Not saved", strip outline of scenes to review, running run dot |
@@ -288,7 +288,8 @@ glyph tables and the migration order are in `docs/superpowers/specs/2026-12-07-d
    keeps it"). Long explanations go in the closed "How this page works" fold.
 3. **Reason beside every disabled control**, visible and linked with `aria-describedby`: one short line that states
    the blocker ("Start must be before end."), shown only while the control is disabled.
-4. **Nothing pre-selected.** A decision starts empty; only a view filter shows its current value.
+4. **Nothing pre-selected.** A decision starts empty; only a view filter shows its current value, and a saved answer
+   (from the server) shows as pressed with `data-saved`.
 5. **Work first** on narrow screens (ADR 0084): the header, then the work, then the rail.
 6. **AA contrast**: text 4.5:1, control edges 3:1 (`--field-edge`), in both themes and on the stage.
 7. **One meaning, said once**: one colour per meaning (the spec's colour table), one of colour, pill or sentence per
@@ -330,7 +331,8 @@ fails when:
    `stale` pills and notes).
 3. **One primary**: more than one visible, enabled `.btn.p`.
 4. **Disabled**: a disabled control without a visible element named by its `aria-describedby`.
-5. **Pre-selected**: a decision group (`[data-decision]`) with a pressed or checked option on load.
+5. **Pre-selected**: a decision group (`[data-decision]`) with a pressed or checked option on load that lacks `data-saved` (a saved answer from the server is not a
+   pre-selection).
 6. **Motion**: under emulated `prefers-reduced-motion: reduce`, any non-zero transition or animation duration, or any
    infinite animation at all.
 7. **Contrast**: text below 4.5:1 or a control edge below 3:1 against its real backdrop (the census's method).
