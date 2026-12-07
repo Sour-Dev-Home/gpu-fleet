@@ -15,6 +15,10 @@ undecided name)
 - **Design step before code:** high-fidelity mockups in the design system are approved before any implementation.
   The brainstorm wireframes' look (for example black text on a grey input) is **not** the target.
 
+**Spec approved 2026-12-06. Mockups approved 2026-12-06** (invented data except More; the app's own `review.css` and
+fonts): https://claude.ai/artifact/N9Gkm6187BJXnZuG4oMJ92. Build note from the mockups: the green `done` pill is
+~4.4:1 on light paper (the design system flags it); darken `--done` in `review.css` to pass 4.5:1, or use a plain pill.
+
 **Wireframes** (local only, not committed): `.superpowers/brainstorm/995-1796597062/content/` (`flow-placement.html`,
 `card-steps.html`, `table.html`).
 
