@@ -261,13 +261,13 @@ def create_app(
         )
 
     def names_todo(scenes) -> int | None:
-        """The names link's count: the page's undecided rows. None (a plain link) without a record or a readable
-        table, so the home page never fails for the names data."""
+        """The names link's count: the names on the card (ADR 0088: undecided and not waiting, or back from waiting).
+        None (a plain link) without a record or a readable table, so the home page never fails for the names data."""
         try:
             model = names_model(scenes)
         except SourceError:
             return None
-        return None if model is None else sum(r["unset"] for r in model[3])
+        return None if model is None else len(namecands.card_rows(model[3]))
 
     @app.get("/api/queue")
     def api_queue():
@@ -540,6 +540,11 @@ def create_app(
                 raise HTTPException(400, names.no_table(data, table))
             lines = namecands.game_lines(every, chapters, captured)
             rows = namecands.with_table_speakers(record, lines)
+            if (
+                body.get("action") == "wait"
+            ):  # ADR 0088: the count is the finder's, never the page's
+                who = next((r for r in rows if r["speaker"] == body.get("speaker")), None)
+                body = {**body, "said": namecands.said_count(who, lines) if who is not None else 0}
             try:
                 record, change = names.apply(
                     record, rows, body, {(x.event, x.order) for x in lines}
@@ -564,8 +569,9 @@ def create_app(
                     "views": {ch: v.why for ch, v in views.items()}}  # fmt: skip
 
     @app.get("/names", response_class=HTMLResponse)
-    def names_page():
-        """The names page (ADR 0070). It only reads: the chapter files' state is computed, never written."""
+    def names_page(decide: str | None = None):
+        """The names page (ADR 0070, ADR 0088). It only reads: the chapter files' state is computed, never written.
+        `decide`: a row id to put on the card (the table's "decide it in the card"), when that name is to decide."""
         if names.current(store)[0] is None:
             return pages.names_page({"migrated": False, "has_table": table is not None})
         scenes = load_scenes(data)
@@ -584,7 +590,7 @@ def create_app(
             "chapters_total": len({x.chapter for x in lines if x.chapter} | set(order)),
             "captured": order, "last": live, "shown": shown,
             "last_text": namecands.describe_change(live.value.get("change", {}), lines, shown) if live else None,
-            "migrated": True, "has_table": True,
+            "migrated": True, "has_table": True, "decide": decide,
         })  # fmt: skip
 
     def chapter_of(chapter: str):

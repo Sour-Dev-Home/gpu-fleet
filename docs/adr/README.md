@@ -91,7 +91,8 @@ updated to point to it.
 | [0084](0084-narrow-screens-work-first.md) | On narrow screens the work comes first and the rail below | Accepted |
 | [0085](0085-guard-every-unrevealed-name-in-every-chapter.md) | Every chapter's names view guards every name not yet revealed by that chapter, not only those who talk or are named there | Accepted |
 | [0086](0086-exact-case-names-for-ordinary-words.md) | A name that is also an ordinary word ("More") can be marked on the names page so it matches only its exact spelling | Accepted |
-| [0087](0087-save-undecided-names-and-a-strict-finder.md) | An undecided name saves its box, forms and exact-case box without a decision; the moment finder offers a marked name only where it is said as a name | Accepted |
+| [0087](0087-save-undecided-names-and-a-strict-finder.md) | An undecided name saves its box, forms and exact-case box without a decision; the moment finder offers a marked name only where it is said as a name | Accepted (the "Save, decide later" button replaced by 0088) |
+| [0088](0088-names-page-guided-card.md) | The names page asks one question at a time for the next name in a card above a table of every name; a name can wait for later lines | Accepted |
 
 The decisions by theme, with the reasoning in short form, are in [docs/decisions.md](../decisions.md).
 

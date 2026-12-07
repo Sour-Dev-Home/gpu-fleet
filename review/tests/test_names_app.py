@@ -563,29 +563,25 @@ def test_a_pick_must_be_sane_and_match_the_decision(client, store, pick, known_f
     assert names.current(store)[1].id == before
 
 
-def test_the_page_uses_the_frame_with_one_header_primary_and_undecided_first(client, store):
+def test_the_page_uses_the_frame_with_no_header_primary_and_the_card_first(client, store):
     page = client.get("/names").text
     head = page.split("<div class=work>")[0]
-    assert head.count("btn p") == 1 and "id=next-undecided" in head
-    assert "Next undecided" in head and "waits for 1" in head  # ch1 waits for Pell
+    assert "btn p" not in head and "id=next-undecided" not in page
+    assert "waits for 1" in head  # ch1 waits for Pell: the reason stays in the header
+    work = page.split("<div class=work>")[1]
+    assert work.index("<section id=card") < work.index("id=names-list")
     order = [page.index(f"data-speaker='{s}'") for s in ("Pell", "Tamsin")]
-    assert order[0] < order[1]  # Pell is undecided; Tamsin is migrated (Check)
-    assert "id=grp-check" in page and "moved from the hand-written chapter file" in page
+    assert order[0] < order[1]  # Pell is to decide; Tamsin is migrated (needs a look)
+    assert "moved from the hand-written chapter file" in page
 
 
-def test_an_open_row_offers_the_two_candidate_kinds_with_the_said_one_picked(client):
+def test_an_open_row_offers_the_two_candidate_kinds_with_none_picked(client):
     page = client.get("/names").text
-    pell = page.split("data-speaker='Pell'")[1].split("</article>")[0]
-    assert "Their first line" in pell and "class='btn p known'" in pell
-    assert "run-time capture from the mod (not filed)" in pell
-    import re
-
-    wren = page.split("data-speaker='Wren'")[1].split("</article>")[
-        0
-    ]  # "Ask Wren about the lamps."
-    radios = re.findall(r"<input[^>]*type=radio[^>]*>", wren)
-    first_said = next(r for r in radios if "data-kind='said'" in r)
-    assert " checked" in first_said and not any(" checked" in r for r in radios if r != first_said)
+    assert "Their first line" in _article(page, "Pell")
+    radios = re.findall(
+        r"<input[^>]*type=radio[^>]*>", _article(page, "Wren")
+    )  # "Ask Wren about the lamps."
+    assert any("data-kind='said'" in r for r in radios) and not any(" checked" in r for r in radios)
 
 
 def test_the_rail_lists_chapter_files_and_offers_undo_after_a_change(client, store):
@@ -676,13 +672,6 @@ def test_without_a_table_the_page_is_read_only(app_data, store):
     assert "read only" in page and "--table" in page and "btn p" not in page
 
 
-def test_the_header_primary_is_disabled_with_its_reason_when_nothing_is_undecided(client, store):
-    _post(client, store, action="decide", speaker="Pell", known_from=None)
-    head = client.get("/names").text.split("<div class=work>")[0]
-    assert "id=next-undecided disabled" in head and "Every speaker is decided" in head
-    assert "every speaker decided" in head  # the status pill
-
-
 def test_accent_buttons_are_the_header_one_and_one_per_closed_row_detail(client):
     import re
 
@@ -747,18 +736,10 @@ def test_a_candidate_shows_its_frame_where_and_context_or_says_not_captured(ch4,
 def test_the_candidates_are_in_game_order_and_a_shared_moment_is_shown_once(ch4, client):
     pell = _article(client.get("/names").text, "Pell")
     # Pell's first line is also where the name is said: one candidate, picked
-    assert pell.count("type=radio") == 1 and "Their first line" in pell and " checked" in pell
+    assert pell.count("type=radio") == 1 and "Their first line" in pell and " checked" not in pell
     wren = _article(client.get("/names").text, "Wren")
     first, said = wren.index("data-kind='first'"), wren.index("data-kind='said' data-index='0'")
     assert said < first  # ch1 e01_007 (said) before ch1 e01_008 (Wren's first line)
-
-
-def test_a_proposed_role_row_offers_confirm_and_keep_a_name(client):
-    ferry = _article(client.get("/names").text, "Ferryman")
-    assert "data-group='role?'" in ferry and "class='pill todo'>role?" in ferry
-    assert "class='btn confirm-role'" in ferry and "class='btn keep-name'" in ferry
-    # as in the mockup, Confirm role is also on the closed row's line, so a list of roles is quick to confirm
-    assert "class='btn confirm-role quick'" in ferry.split("<div class=detail")[0]
 
 
 def test_the_chapter_list_offers_talks_in_and_revealed_in(client, store):
@@ -782,7 +763,7 @@ def test_the_protagonist_row_has_fixed_forms_and_shows_the_stand_in(client, stor
     joker = _article(client.get("/names").text, "Joker")
     assert "the protagonist&#x27;s forms are fixed: &lt;HERO_NAME&gt;" in joker
     assert "class=forms" in joker and "readonly" in joker.split("class=forms")[1].split(">")[0]
-    assert ">protagonist<" in joker and "<span class=nm>the protagonist" in joker
+    assert "<small>protagonist</small>" in joker and ">the protagonist</button>" in joker
 
 
 def _exact_box(article):
@@ -796,7 +777,7 @@ def test_the_exact_case_box_is_shown_and_its_save_is_stored_and_written_to_the_v
     _post(client, store, action="decide", speaker="Pell", known_from=None)
     _post(client, store, action="decide", speaker="Wren", known_from=None)
     wren = _article(client.get("/names").text, "Wren")
-    assert "Also an ordinary word: count only this exact spelling" in wren
+    assert "<span class=lbl>Capital only</span>" in wren
     assert "checked" not in _exact_box(wren)
     r = _post(
         client, store, action="edit", speaker="Wren", box="the stranger", forms=[], exact_case=True
@@ -826,13 +807,13 @@ def test_the_protagonists_exact_case_box_is_disabled(client, store):
     assert "disabled" in _exact_box(joker)
 
 
-def test_a_decided_row_offers_save_and_move_the_moment(client, store):
+def test_a_decided_row_offers_save_changes_another_line_and_back_to_undecided(client, store):
     _post(client, store, action="decide", speaker="Tamsin", known_from=None)
     tam = _article(client.get("/names").text, "Tamsin")
-    assert "data-group='decided'" in tam and "btn p" not in tam
-    assert "<button type=button class='btn save-edit' disabled>Saved</button>" in tam
-    assert "class='btn known'" in tam and "Move the moment here" in tam
-    assert "never in the game" in tam  # the reveal column
+    assert "data-group='decided'" in tam and "<span class=when>never</span>" in tam
+    assert ("<button type=button class='btn p save-edit' disabled>Save changes</button>"
+            "<span class='reason dirty'>No changes</span>") in tam  # fmt: skip
+    assert "choose another line</button>" in tam and "back to undecided</button>" in tam
 
 
 def test_the_decision_names_the_chapter_files_it_rewrites(client):
@@ -854,16 +835,16 @@ def test_the_last_change_is_summarised_in_one_line_with_undo(client, store, body
     assert said in rail and "id=names-undo" in rail
 
 
-def test_the_rail_to_do_links_undecided_talk_per_chapter_and_the_chapter_file_waits(client):
+def test_the_rail_to_do_links_the_card_and_the_look_filter_and_the_chapter_file_waits(client):
     rail = client.get("/names").text.split("<aside")[1]
+    assert "<a href='#card'><span>To decide</span><span class=n>1</span></a>" in rail
+    assert "<a href='/names?filter=look'><span>Need a look</span><span class=n>3</span></a>" in rail
+    assert "Undecided, talk in ch1" not in rail
     assert (
-        "href='/names?filter=undecided&amp;chapter=ch1'><span>Undecided, talk in ch1</span>" in rail
-    )
-    assert "<span class='pill todo'>waits for 1</span>" in rail
-    assert "Roles to confirm" in rail and "href='#grp-check'" in rail
-    assert (
-        "<summary>How this page works</summary>" in rail and "<summary>Settings</summary>" in rail
-    )
+        "<span class='pill todo'>waits for 1</span>" in rail
+    )  # the chapter file still waits for Pell
+    assert "<summary>How names work</summary>" in rail and "<summary>Settings</summary>" in rail
+    assert "id=per-kind" in rail and "id=hide-uncaptured" in rail
     assert "id=per-kind" in rail and "id=hide-uncaptured" in rail
 
 
@@ -932,27 +913,24 @@ def test_keeping_a_migrated_from_line_one_moment_confirms_the_row_as_it_is(clien
 def test_undecided_counts_the_same_everywhere_including_a_proposed_role(app_data, client):
     import re
 
-    # Bram is new in the table, box = speaker and nobody says his name: proposed as a role, and still undecided
+    # Bram is new in the table, box = speaker and nobody says his name: proposed as a role, and still to decide
     write_table(app_data, ROWS + [
         {"scene": "e01_008_001", "order": 5, "text": "Thank you, Pell.", "speakerName": "Pell"},
         {"scene": "e01_008_001", "order": 6, "text": "Mind the rope.", "speakerName": "Bram"}])  # fmt: skip
     page = client.get("/names").text
     head, rail = page.split("<div class=work>")[0], page.split("<aside")[1]
     bram = _article(page, "Bram")
-    assert "data-group='role?'" in bram and "data-unset=1" in bram
-    pill = int(re.search(r"<span class='pill todo'>(\d+) undecided</span>", head).group(1))
+    assert "data-group='card'" in bram and "data-unset=1" in bram
+    pill = int(re.search(r"<span class='pill todo'>(\d+) to decide</span>", head).group(1))
     why = int(re.search(r"waits for (\d+) of them", head).group(1))
-    todo = int(re.search(r"<span>Undecided</span><span class=n>(\d+)</span>", rail).group(1))
-    talk = int(
-        re.search(r"<span>Undecided, talk in ch1</span><span class=n>(\d+)</span>", rail).group(1)
-    )
+    card = int(re.search(r"To decide &middot; 1 of (\d+)</p>", page).group(1))
     file = int(re.search(r"<span class='pill todo'>waits for (\d+)</span>", rail).group(1))
     # what ?filter=undecided&chapter=ch1 shows: NamesPlan.filterRows keeps data-unset=1 rows talking in ch1
     listed = sum(
         "data-unset=1" in a and "ch1" in re.search(r"data-chapters='([^']*)'", a).group(1).split()
         for a in re.findall(r"<article.*?</article>", page, re.DOTALL)
     )
-    assert pill == why == todo == talk == file == listed == 2  # Pell and Bram
+    assert pill == why == card == file == listed == 2  # Pell and Bram
 
 
 def test_the_page_renders_a_game_sized_table_within_its_bound(data, store, monkeypatch):
@@ -1097,7 +1075,9 @@ def test_the_queue_count_is_the_rows_the_link_shows(app_data, client, store):
         {"scene": "e01_008_001", "order": 5, "text": "Thank you, Pell.", "speakerName": "Pell"}])  # fmt: skip
     (item,) = _names_items(client)
     page = client.get("/names").text
-    assert "data-speaker='Oswin' data-group='role?'" in page  # a real role? row
+    assert (
+        "data-speaker='Oswin' data-group='card'" in page
+    )  # proposed as a role, and still to decide
     shown = [
         m
         for m in re.findall(
@@ -1189,49 +1169,3 @@ def test_the_bible_card_says_when_the_name_is_known_and_links_to_its_row(client,
     card = page.split("data-speaker='Tamsin'")[1].split("</article>")[0]
     assert "name known from:" in card and "/names#sp-" in card and "ch1 · ch1-s002 · 4" in card
     assert "<p class=known>" in card
-
-
-SAVE_LATER = "<button type=button class='btn save-later' disabled>Save, decide later</button>"
-
-
-def test_save_decide_later_stores_an_undecided_row_s_fields_and_it_stays_undecided(
-    client, app_data, store
-):
-    # ADR 0087: an undecided name saves its box, forms and exact-case box without a moment
-    pell = _article(client.get("/names").text, "Pell")
-    assert "data-group='undecided'" in pell and SAVE_LATER in pell
-    r = _post(
-        client,
-        store,
-        action="edit",
-        speaker="Pell",
-        box="the clerk",
-        forms=["Pell"],
-        exact_case=True,
-    )
-    assert r.status_code == 200, r.text
-    rec, row = names.current(store)
-    assert next(x for x in rec["speakers"] if x["speaker"] == "Pell") == {
-        "speaker": "Pell", "box": "the clerk", "forms": ["Pell"], "kind": "name", "known_from": "unset",
-        "decided_by": "maintainer", "exact_case": True}  # fmt: skip
-    assert row.value["change"] == {"action": "edit", "speaker": "Pell"} and r.json()[
-        "recorded"
-    ] == [row.id]
-    page = client.get("/names").text
-    pell = _article(page, "Pell")
-    assert "data-group='undecided'" in pell and "checked" in _exact_box(pell)
-    assert "waits for 1" in page.split("<div class=work>")[0]  # the queue still counts Pell
-    assert not (
-        app_data / "ch1" / "names.json"
-    ).exists()  # ch1's view still waits for Pell's decision
-    assert client.post(f"/api/correction/{row.id}/revert").status_code == 200  # Undo, like any edit
-    assert "Pell" not in names.record_path(app_data).read_text("utf-8")
-
-
-def test_a_proposed_role_s_hidden_name_buttons_hold_save_decide_later(app_data, client):
-    write_table(app_data, ROWS + [
-        {"scene": "e01_008_001", "order": 5, "text": "Thank you, Pell.", "speakerName": "Pell"},
-        {"scene": "e01_008_001", "order": 6, "text": "Mind the rope.", "speakerName": "Bram"}])  # fmt: skip
-    bram = _article(client.get("/names").text, "Bram")
-    assert "data-group='role?'" in bram
-    assert SAVE_LATER in bram.split("<span class='as-name' hidden>")[1].split("</span>")[0]

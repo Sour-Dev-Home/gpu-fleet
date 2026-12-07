@@ -121,15 +121,31 @@ class SaidIndex:
         return self._said[key]
 
 
-def candidates(row: dict, lines: list[Line], per: int = 5, index: SaidIndex | None = None) -> dict:
+def said_lines(row: dict, lines: list[Line], index: SaidIndex | None = None) -> list[int]:
+    """The lines that say the name as the finder counts them, in game order: the guards' matcher, and for a marked
+    name (ADR 0087) only where it is said as a name."""
     own, exact = _own(row), pass2rules.exact_case_forms([row])
     if index is not None:
-        said, first = index.said(own, exact), index.first.get(row["speaker"])
+        said = index.said(own, exact)
     else:
         said = [i for i, x in enumerate(lines) if pass2rules._names_in(x.text, own, exact)]
-        first = next((i for i, x in enumerate(lines) if x.speaker == row["speaker"]), None)
     if exact:  # a marked name (ADR 0087): a reveal moment says it as a name, not as a sentence's first word
         said = [i for i in said if any(_said_as_name(lines[i].text, f) for f in exact)]
+    return said
+
+
+def said_count(row: dict, lines: list[Line], index: SaidIndex | None = None) -> int:
+    """ADR 0088: what `waiting.said` stores, and what a waiting name's return is measured against."""
+    return len(said_lines(row, lines, index))
+
+
+def candidates(row: dict, lines: list[Line], per: int = 5, index: SaidIndex | None = None) -> dict:
+    own, exact = _own(row), pass2rules.exact_case_forms([row])
+    said = said_lines(row, lines, index)
+    if index is not None:
+        first = index.first.get(row["speaker"])
+    else:
+        first = next((i for i, x in enumerate(lines) if x.speaker == row["speaker"]), None)
     return {
         "said": [_cand("said", lines, i, n, own, exact) for n, i in enumerate(said[:per])],
         "said_more": max(0, len(said) - per),
@@ -193,7 +209,10 @@ def last_picks(store: Store) -> dict[str, dict]:
     out: dict[str, dict] = {}
     for c in rows:
         ch = c.value.get("change", {}) if c.kind != "revert" and c.id not in undone else {}
-        if ch.get("action") == "decide":
+        if ch.get("action") in (
+            "decide",
+            "undecide",
+        ):  # ADR 0088: back to undecided drops the pick too
             if ch.get("pick"):
                 out[ch["speaker"]] = ch["pick"]
             else:
@@ -231,7 +250,12 @@ def check_reason(row: dict, pick: dict | None, c: dict) -> str | None:
     return None
 
 
-GROUPS = ("undecided", "role?", "check", "decided")
+GROUPS = (
+    "card",
+    "waiting",
+    "check",
+    "decided",
+)  # ADR 0088: a proposed role is step 1's reason, not a group
 
 
 def row_id(speaker: str) -> str:
@@ -266,12 +290,66 @@ def _reveal(row: dict, at: dict[tuple[str, int], Line]) -> str:
     return out + (" (approximate)" if ln.approximate else "")
 
 
+def _around(text: str, m: re.Match, words: int = 3) -> str:
+    """A few words either side of a match, with "…" where the line goes on: step 2's example (ADR 0088)."""
+    pre = re.search(rf"(?:\S+\s+){{0,{words}}}$", text[: m.start()]).group(0)
+    post = re.match(rf"\S*(?:\s+\S+){{0,{words}}}", text[m.end() :]).group(0)
+    lead = "…" if len(pre) < m.start() else ""
+    tail = "…" if m.end() + len(post) < len(text) else ""
+    return f"{lead}{pre}{m.group(0)}{post}{tail}"
+
+
+def lowercase(row: dict, lines: list[Line], index: SaidIndex | None = None) -> dict:
+    """Step 2's evidence (ADR 0088): the lines where the speaker or a form occurs, whole word, in a spelling other than
+    its own (a case-insensitive match minus the exact one), counted once per line, with the first such spelling and a
+    few words around it. For the page only: never logged or written."""
+    own = _own(row)
+    if index is not None:
+        where = index.said(own)
+    else:
+        where = [i for i, x in enumerate(lines) if pass2rules._names_in(x.text, own)]
+    forms = sorted(set(own), key=len, reverse=True)  # "Wren Halloway" before "Wren"
+    pat = re.compile("|".join(rf"(?<!\w){re.escape(f)}(?!\w)" for f in forms), re.IGNORECASE)
+    hits = []
+    for i in where:
+        m = next((m for m in pat.finditer(lines[i].text) if m.group(0) not in own), None)
+        if m is not None:
+            hits.append((i, m))
+    if not hits:
+        return {"count": 0, "word": "", "example": ""}
+    i, m = hits[0]
+    return {"count": len(hits), "word": m.group(0), "example": _around(lines[i].text, m)}
+
+
+def _usable(row: dict, group: str, reveal: str) -> str:
+    """The table's "Usable from" (ADR 0088): a result, not a state name."""
+    if row["kind"] == "role":
+        return "from the start"
+    if row["known_from"] == names.UNSET:
+        return "waiting for later lines" if group == "waiting" else "to decide"
+    if row["known_from"] is None:
+        return "never"
+    return reveal
+
+
+def card_rows(rows: list[dict]) -> list[dict]:
+    """ADR 0088: the names the card asks about, next first: by the first line that speaks or says the name; a row the
+    table no longer has (no line speaks or says it, so no `next_key`) comes last. Not `not_in_table`: a name only
+    said, never speaking, has no first line yet belongs where its first mention falls."""
+    return sorted(
+        (r for r in rows if r["group"] == "card"), key=lambda r: r["next_key"] or (1, FAR)
+    )
+
+
 def page_rows(record: dict, lines: list[Line], picks: dict[str, dict],
               captured_chapters: list[str]) -> list[dict]:  # fmt: skip
-    """One row per speaker for the names page (ADR 0070), sorted undecided, role?, check, decided, then by first
-    line in game order; rows the table no longer has come last (kept, never deleted). `affects` is the captured
+    """One row per speaker for the names page (ADR 0070, ADR 0088), sorted card, waiting, check, decided, then by
+    first line in game order; rows the table no longer has come last (kept, never deleted). `affects` is the captured
     chapters whose view lists the speaker (names.chapter_view: who talks there, whose name is said there, and every
-    migrated row), so the page can say which chapter files a change rewrites."""
+    migrated row), so the page can say which chapter files a change rewrites. ADR 0088 adds `waiting` (the record's
+    field on an undecided name), `returned` (the finder now has more said-as-name lines than when it was set to wait:
+    back on the card), `proposed_role` (step 1's reason), `lowercase` (step 2's evidence), `usable` (the table's
+    "Usable from") and `next_key` (the card's order: the first line that speaks or says the name)."""
     every = with_table_speakers(record, lines)
     shared = shared_forms(every)
     marked = {f.casefold() for f in record["shared_forms"]}
@@ -292,6 +370,7 @@ def page_rows(record: dict, lines: list[Line], picks: dict[str, dict],
     shown = display_names(every)
     out = []
     for r in every:
+        said_idx = said_lines(r, lines, index)
         c = candidates(r, lines, index=index)
         own = _own(r)
         said_in = {
@@ -302,14 +381,15 @@ def page_rows(record: dict, lines: list[Line], picks: dict[str, dict],
         token = bible.token_fallback(r) is not None
         check = check_reason(r, picks.get(r["speaker"]), c)
         unset = r["kind"] == "name" and r["known_from"] == names.UNSET
-        if r["kind"] == "name" and propose_role(r, lines, index):
-            group = "role?"
-        elif unset:
-            group = "undecided"
+        waiting = r.get("waiting") if unset else None
+        returned = waiting is not None and len(said_idx) > waiting["said"]
+        if unset:
+            group = "waiting" if waiting is not None and not returned else "card"
         elif check:
             group = "check"
         else:
             group = "decided"
+        reveal = _reveal(r, at)
         mine = talks.get(r["speaker"], set())
         cap = set(captured_chapters)
         affects = cap if r["decided_by"] == "migrated" else cap & (mine | said_in)
@@ -322,6 +402,11 @@ def page_rows(record: dict, lines: list[Line], picks: dict[str, dict],
             f: [shown[s] for s in shared[f.casefold()] if s != r["speaker"]] for f in sh + sh_ok
         }
         fl = first.get(r["speaker"])
+        firsts = [
+            k
+            for k in (fl.key if fl else None, lines[said_idx[0]].key if said_idx else None)
+            if k is not None
+        ]
         out.append({
             "speaker": r["speaker"], "id": row_id(r["speaker"]), "box": r["box"], "forms": list(r["forms"]),
             "kind": r["kind"], "known_from": r["known_from"], "decided_by": r["decided_by"], "group": group,
@@ -329,10 +414,14 @@ def page_rows(record: dict, lines: list[Line], picks: dict[str, dict],
             "chapters": sorted(mine, key=chapter_order), "first_key": fl.key if fl else None,
             "first": where(fl.chapter, fl.scene, fl.event, fl.order) if fl else None,
             "cands": c, "pick": _picked(r, c), "shared": sh, "shared_ok": sh_ok, "shared_with": others,
-            "reveal": _reveal(r, at), "affects": sorted(affects, key=chapter_order),
+            "reveal": reveal, "affects": sorted(affects, key=chapter_order),
             "name": shown[r["speaker"]], "moments": _moments(c, pos, shown),
             "reveal_chapter": _reveal_chapter(r, at), "unset": unset,
             "said_in": sorted(said_in, key=chapter_order), "exact_case": r.get("exact_case") is True,
+            "waiting": waiting, "returned": returned,
+            "proposed_role": r["kind"] == "name" and propose_role(r, lines, index),
+            "lowercase": lowercase(r, lines, index), "usable": _usable(r, group, reveal),
+            "next_key": min(firsts) if firsts else None,
         })  # fmt: skip
     far = (1, FAR)
     out.sort(key=lambda x: (x["not_in_table"], GROUPS.index(x["group"]), x["first_key"] or far))
@@ -438,6 +527,12 @@ def describe_change(change: dict, lines: list[Line], shown: dict | None = None) 
         return f"{who}: known from {at}"
     if action == "kind":
         return f"{who}: {change.get('kind')}"
+    if action == "wait":
+        return f"{who}: waiting for later lines"
+    if action == "unwait":
+        return f"{who}: back on the card"
+    if action == "undecide":
+        return f"{who}: back to undecided"
     return f"{who}: {action}" if who else str(action)
 
 

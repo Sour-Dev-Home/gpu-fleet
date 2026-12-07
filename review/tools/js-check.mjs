@@ -886,31 +886,39 @@ test("no page script declares a global that replaces a browser one the others us
 // names-plan.js: the names page's choices (ADR 0070), pure over the rows' data attributes
 const NP = load("names-plan.js").NamesPlan;
 const ROWS = [
-  { id: "sp-a", speaker: "Wren", forms: ["Halloway"], group: "undecided", chapters: ["ch2"], captured: true },
-  { id: "sp-b", speaker: "Pell", forms: [], group: "undecided", chapters: ["ch4"], captured: false },
-  { id: "sp-c", speaker: "Ferryman", forms: [], group: "role?", chapters: ["ch2"], captured: true },
-  { id: "sp-d", speaker: "Tamsin", forms: ["Tam"], group: "decided", chapters: ["ch1"], captured: true },
+  { id: "sp-a", speaker: "Wren", forms: ["Halloway"], group: "card", kind: "name", unset: true, chapters: ["ch2"], captured: true },
+  { id: "sp-b", speaker: "Pell", forms: [], group: "waiting", kind: "name", unset: true, chapters: ["ch4"], captured: false },
+  { id: "sp-c", speaker: "Ferryman", forms: [], group: "decided", kind: "role", unset: false, chapters: ["ch2"], captured: true },
+  { id: "sp-d", speaker: "Tamsin", forms: ["Tam"], group: "check", kind: "name", unset: false, chapters: ["ch1"], captured: true },
 ];
+const only = (filter, chapter = "", hideUncaptured = false) =>
+  plain(NP.filterRows(ROWS, { query: "", filter, chapter, hideUncaptured }));
 test("names: search matches a name or a form, case-insensitively", () => {
   assert.deepEqual(plain(NP.filterRows(ROWS, { query: "halloway", filter: "all", chapter: "", hideUncaptured: false })), ["sp-a"]);
 });
+test("names: the table's filters are names, labels, waiting and needs a look (ADR 0088)", () => {
+  assert.deepEqual(only("names"), ["sp-a", "sp-b", "sp-d"]);
+  assert.deepEqual(only("labels"), ["sp-c"]);
+  assert.deepEqual(only("waiting"), ["sp-b"]);
+  assert.deepEqual(only("look"), ["sp-d"]);
+});
+test("names: no filter, all or an unknown word keeps every row, even an Object.prototype name", () => {
+  const every = ROWS.map(r => r.id);
+  for (const f of ["all", "", undefined, null, "nope", "constructor", "__proto__", "toString", "hasOwnProperty"])
+    assert.deepEqual(only(f), every, String(f));
+});
 test("names: the filters and the chapter combine", () => {
-  assert.deepEqual(plain(NP.filterRows(ROWS, { query: "", filter: "undecided", chapter: "ch2", hideUncaptured: false })), ["sp-a"]);
-  assert.deepEqual(plain(NP.filterRows(ROWS, { query: "", filter: "undecided", chapter: "", hideUncaptured: true })), ["sp-a"]);
-  assert.deepEqual(plain(NP.filterRows(ROWS, { query: "", filter: "roles", chapter: "", hideUncaptured: false })), ["sp-c"]);
+  assert.deepEqual(only("names", "ch2"), ["sp-a"]);
+  assert.deepEqual(only("names", "", true), ["sp-a", "sp-d"]);
 });
 test("names: the chapter list also filters by where the name is revealed (spec 5)", () => {
   const rows = ROWS.map(r => ({ ...r, revealIn: r.id === "sp-d" ? "ch3" : "" }));
   assert.deepEqual(plain(NP.filterRows(rows, { query: "", filter: "all", chapter: "reveal:ch3", hideUncaptured: false })), ["sp-d"]);
   assert.deepEqual(plain(NP.filterRows(rows, { query: "", filter: "all", chapter: "reveal:ch1", hideUncaptured: false })), []);
 });
-test("names: undecided means no reveal decided, also for a row proposed as a role (review I1)", () => {
-  const rows = [...ROWS, { id: "sp-e", speaker: "Bram", forms: [], group: "role?", unset: true, chapters: ["ch2"], captured: true }];
-  assert.deepEqual(plain(NP.filterRows(rows, { query: "", filter: "undecided", chapter: "ch2", hideUncaptured: false })), ["sp-a", "sp-e"]);
-  assert.deepEqual(plain(NP.filterRows(rows, { query: "", filter: "roles", chapter: "", hideUncaptured: false })), ["sp-c", "sp-e"]);
-  assert.equal(NP.nextUndecided(rows, "sp-a"), "sp-e"); // captured first, then the uncaptured Pell
-  assert.equal(NP.nextUndecided(rows, "sp-e"), "sp-b");
-  assert.equal(NP.nextUndecided(rows.filter(r => r.id === "sp-e"), null), "sp-e");
+test("names: the queue's undecided link lists every name with no reveal, waiting or not", () => {
+  assert.deepEqual(only("undecided"), ["sp-a", "sp-b"]);
+  assert.deepEqual(only("undecided", "ch2"), ["sp-a"]);
 });
 test("names: a malformed URL hash is read as it is instead of throwing (review M3)", () => {
   assert.equal(NP.hashId("#sp-0a1b"), "sp-0a1b");
@@ -951,46 +959,124 @@ test("names: after a save's reload the row gets the focus, and the note is shown
   assert.deepEqual(plain(NP.onLoad("Saved")), { focus: true, note: "Saved", error: false });
   assert.deepEqual(plain(NP.onLoad(NP.NOTES.stale)), { focus: true, note: NP.NOTES.stale, error: true });
   assert.deepEqual(plain(NP.onLoad(null)), { focus: false, note: null, error: false });
+  assert.deepEqual(plain(NP.onLoad(NP.NOTES.waited)), { focus: true, note: NP.NOTES.waited, error: false });
 });
 test("names: an unknown filter shows every row instead of none", () => {
-  assert.equal(NP.filterRows(ROWS, { query: "", filter: "bogus", chapter: "", hideUncaptured: false }).length, 4);
+  for (const f of ["bogus", "constructor", "__proto__", "all", undefined]) assert.equal(only(f).length, 4, String(f));
 });
-test("names: the button names the picked moment", () => {
-  assert.equal(NP.knownLabel({ chapter: "ch2", event: "e02_019", order: 14, approximate: false }), "Known from here: ch2 · e02_019 · 14");
-  assert.equal(NP.knownLabel({ chapter: "ch4", event: "e04_012", order: 34, approximate: true }), "Known from here: ch4 · e04_012 · 34 (approximate)");
+test("names: a line in one phrase, for the reason beside From this line", () => {
+  assert.equal(NP.lineLabel({ chapter: "ch2", event: "e02_019", order: 14, approximate: false }), "ch2 · e02_019 · 14");
+  assert.equal(NP.lineLabel({ chapter: null, event: "e04_012", order: 34, approximate: true }), "no chapter · e04_012 · 34 (approximate)");
 });
 test("names: forms are one per line, trimmed, without blanks or repeats", () => {
   assert.deepEqual(plain(NP.parseForms(" Wren \n\nHalloway\nwren\n")), ["Wren", "Halloway"]);
   assert.deepEqual(plain(NP.parseForms("Wren\r\nHalloway\r\n")), ["Wren", "Halloway"]); // a pasted Windows line end
 });
-test("names: Save turns accent only when box or forms changed", () => {
-  assert.deepEqual(plain(NP.editState({ box: "a", forms: ["x"] }, { box: "a", forms: ["x"] })), { changed: false, label: "Saved" });
-  assert.deepEqual(plain(NP.editState({ box: "a", forms: ["x"] }, { box: "b", forms: ["x"] })), { changed: true, label: "Save" });
-  assert.deepEqual(plain(NP.editState({ box: "a", forms: ["x"] }, { box: " a ", forms: ["x"] })), { changed: false, label: "Saved" }); // the server trims
+test("names: an open row counts its unsaved changes, one per field, and says it (ADR 0088)", () => {
+  const was = { box: "Hooded Girl", forms: ["Wrennie"], exactCase: false };
+  assert.equal(NP.dirtyCount(was, { ...was, moment: null }), 0);
+  assert.equal(NP.dirtyCount(was, { ...was, box: " Hooded Girl ", moment: null }), 0); // the server trims
+  assert.equal(NP.dirtyCount(was, { ...was, box: "Hooded Girl in Grey", moment: null }), 1);
+  assert.equal(NP.dirtyCount(was, { ...was, exactCase: true }), 1);
+  assert.equal(NP.dirtyCount(was, { box: "x", forms: [], exactCase: true, moment: "unset" }), 4);
+  assert.equal(NP.dirtyText(0), "No changes");
+  assert.equal(NP.dirtyText(1), "1 change not saved");
+  assert.equal(NP.dirtyText(3), "3 changes not saved");
 });
-test("names: the exact-case box makes the row dirty and is sent with the box and forms (ADR 0086)", () => {
-  const was = { box: "a", forms: ["x"], exactCase: false };
-  assert.deepEqual(plain(NP.editState(was, { ...was, exactCase: true })), { changed: true, label: "Save" });
-  assert.deepEqual(plain(NP.editState(was, { ...was })), { changed: false, label: "Saved" });
+test("names: an open row's one Save decides with a chosen line, undecides, or edits", () => {
+  assert.equal(NP.saveAction(null), "edit");
+  assert.equal(NP.saveAction("unset"), "undecide");
+  assert.equal(NP.saveAction({ kind: "said", index: 0, event: "e1", order: 2, approximate: false }), "decide");
+  assert.deepEqual(plain(NP.body("undecide", "Wren", { basedOn: "h", box: "b", formsText: "W", exactCase: false })),
+    { action: "undecide", speaker: "Wren", based_on: "h", box: "b", forms: ["W"], exact_case: false });
+});
+test("names: the exact-case box is sent with the box and forms (ADR 0086)", () => {
   assert.deepEqual(plain(NP.body("edit", "More", { basedOn: "h", box: "b", formsText: "", exactCase: true })),
     { action: "edit", speaker: "More", based_on: "h", box: "b", forms: [], exact_case: true });
   assert.deepEqual(plain(NP.body("never", "More", { basedOn: "h", box: "b", formsText: "", exactCase: false })),
     { action: "decide", speaker: "More", based_on: "h", known_from: null, box: "b", forms: [], exact_case: false });
   assert.equal("exact_case" in NP.body("kind", "More", { basedOn: "h", kind: "role", exactCase: true }), false);
 });
-test("names: next undecided prefers captured chapters, then wraps", () => {
-  assert.equal(NP.nextUndecided(ROWS, null), "sp-a");
-  assert.equal(NP.nextUndecided(ROWS, "sp-a"), "sp-b");
-  assert.equal(NP.nextUndecided(ROWS, "sp-b"), "sp-a");
-  assert.equal(NP.nextUndecided(ROWS.filter(r => r.group !== "undecided"), null), null);
+test("names: wait and unwait send the speaker only; the server counts the lines itself", () => {
+  assert.deepEqual(plain(NP.body("wait", "Pell", { basedOn: "h", box: "x", said: 9 })), { action: "wait", speaker: "Pell", based_on: "h" });
+  assert.deepEqual(plain(NP.body("unwait", "Pell", { basedOn: "h" })), { action: "unwait", speaker: "Pell", based_on: "h" });
 });
-test("names: after a save the page opens the next undecided row, or this one after an edit", () => {
-  assert.equal(NP.afterSave("decide", ROWS, "sp-a"), "sp-b");
-  assert.equal(NP.afterSave("never", ROWS, "sp-a"), "sp-b");
-  assert.equal(NP.afterSave("decide", ROWS.slice(0, 1), "sp-a"), "sp-a"); // the last undecided: stay on it
-  assert.equal(NP.afterSave("edit", ROWS, "sp-a"), "sp-a");
-  assert.equal(NP.afterSave("kind", ROWS, "sp-c"), "sp-c");
-  assert.equal(NP.afterSave("decide", ROWS, "sp-d"), "sp-d"); // a decided row moved: stay on it
+test("names: a card redraw keeps the same name until its last answer (ADR 0088)", () => {
+  assert.equal(NP.cardSearch("", "sp-a"), "?decide=sp-a");
+  assert.equal(NP.cardSearch("?filter=look&decide=old", "sp-a"), "?filter=look&decide=sp-a");
+  assert.equal(NP.cardSearch("?filter=look&decide=sp-a", null), "?filter=look");
+  assert.equal(NP.cardSearch("?decide=sp-a", null), "");
+  assert.equal(NP.cardSearch("", "a b&c"), "?decide=a+b%26c");
+});
+test("names: the pin survives filter rewrites of the URL, and a last answer still clears it (ADR 0088)", () => {
+  assert.equal(NP.decideOf("?q=a&decide=sp-a"), "sp-a");
+  assert.equal(NP.decideOf("?decide=a+b%26c"), "a b&c");
+  assert.equal(NP.decideOf("?q=a"), "");
+  assert.equal(NP.decideOf(""), "");
+  // applyFilters rebuilds the filters, then carries the pin over
+  assert.equal(NP.cardSearch("q=a&filter=look", NP.decideOf("?decide=sp-a&q=old")), "?q=a&filter=look&decide=sp-a");
+  assert.equal(NP.cardSearch("", NP.decideOf("?decide=sp-a")), "?decide=sp-a");
+  assert.equal(NP.cardSearch("q=a", NP.decideOf("?q=a")), "?q=a");
+});
+test("names: a blank box is never an answer; the reason is said beside the button (ADR 0088)", () => {
+  assert.equal(NP.boxBlank(""), true);
+  assert.equal(NP.boxBlank("  \t"), true);
+  assert.equal(NP.boxBlank(" Wren "), false);
+  assert.equal(NP.BOX_REASON, "Type what the text box shows");
+  const cur = { box: "Wren", forms: [], exact: false, kind: "name" };
+  assert.deepEqual(plain(NP.cardAnswer("box", "box", cur, { basedOn: "h", box: "   ", formsText: "", cand: null })),
+    { post: null, last: false, refuse: true });
+  assert.equal(NP.cardAnswer("box", "box", cur, { basedOn: "h", box: "Wren", formsText: "", cand: null }).refuse, undefined);
+});
+test("names: only an answer that reloads the page leaves the buttons blocked (ADR 0088)", () => {
+  for (const [s, j] of [[200, {}], [409, {}], [0, null], [503, null]]) assert.equal(NP.reloads(NP.onAnswer(s, j, "save", "card")), true, String(s));
+  assert.equal(NP.reloads(NP.onAnswer(400, { detail: "no" }, "save", "card")), false);
+  assert.equal(NP.reloads(NP.onAnswer(500, { detail: "rewrite it", record_sha: "x" }, "save", "card")), false);
+});
+test("names: the card resumes a save's step for the same name only (ADR 0088)", () => {
+  const steps = ["kind", "case", "box", "when"];
+  assert.deepEqual(plain(NP.cardResume(null, "sp-a", steps)), { step: "kind", done: [] });
+  assert.deepEqual(plain(NP.cardResume(JSON.stringify({ id: "sp-a", step: "box", done: ["kind", "case"] }), "sp-a", steps)),
+    { step: "box", done: ["kind", "case"] });
+  assert.deepEqual(plain(NP.cardResume(JSON.stringify({ id: "sp-b", step: "box", done: ["kind"] }), "sp-a", steps)),
+    { step: "kind", done: [] }); // another name (decided in another tab, say): start again
+  assert.deepEqual(plain(NP.cardResume(JSON.stringify({ id: "sp-a", step: "case", done: ["kind"] }), "sp-a", ["when"])),
+    { step: "when", done: [] }); // a step this name does not have
+  assert.deepEqual(plain(NP.cardResume("{not json", "sp-a", steps)), { step: "kind", done: [] });
+  assert.equal(NP.nextStep(steps, "kind"), "case");
+  assert.equal(NP.nextStep(["kind", "box", "when"], "kind"), "box");
+  assert.equal(NP.nextStep(steps, "when"), null);
+  assert.equal(NP.nextStep(steps, "bogus"), null);
+});
+test("names: a card answer that is already the row's value saves nothing and moves on", () => {
+  const cur = { box: "Mysterious Stranger", forms: ["Mo"], exact: true, kind: "name" };
+  const x = { basedOn: "h", box: "Mysterious Stranger", formsText: "", cand: null };
+  assert.deepEqual(plain(NP.cardAnswer("kind", "name", cur, x)), { post: null, last: false });
+  assert.deepEqual(plain(NP.cardAnswer("case", "yes", cur, x)), { post: null, last: false });
+  assert.deepEqual(plain(NP.cardAnswer("box", "box", cur, { ...x, box: " Mysterious Stranger " })), { post: null, last: false });
+});
+test("names: a changed card answer posts one action; a label or a step-4 answer ends the card", () => {
+  const cur = { box: "the stranger", forms: ["Mo"], exact: false, kind: "name" };
+  const x = { basedOn: "h", box: "the tall stranger", formsText: "Mo\nMr More",
+              cand: { kind: "said", index: 0, event: "e1", order: 2, approximate: false } };
+  const bodyOf = r => plain(NP.body(r.post[0], "More", r.post[1]));
+  const role = NP.cardAnswer("kind", "role", cur, x);
+  assert.deepEqual(bodyOf(role), { action: "kind", speaker: "More", based_on: "h", kind: "role" });
+  assert.equal(role.last, true);
+  assert.deepEqual(bodyOf(NP.cardAnswer("case", "yes", cur, x)),
+    { action: "edit", speaker: "More", based_on: "h", box: "the stranger", forms: ["Mo"], exact_case: true });
+  assert.deepEqual(bodyOf(NP.cardAnswer("box", "box", cur, x)),
+    { action: "edit", speaker: "More", based_on: "h", box: "the tall stranger", forms: ["Mo"] });
+  const forms = NP.cardAnswer("when", "forms", cur, x);
+  assert.deepEqual(bodyOf(forms), { action: "edit", speaker: "More", based_on: "h", box: "the stranger", forms: ["Mo", "Mr More"] });
+  assert.equal(forms.last, false);
+  assert.equal(forms.stay, true);
+  for (const [a, want] of [["pick", "decide"], ["wait", "wait"], ["never", "decide"]]) {
+    const r = NP.cardAnswer("when", a, cur, x);
+    assert.equal(r.last, true, a);
+    assert.equal(bodyOf(r).action, want, a);
+  }
+  assert.deepEqual(bodyOf(NP.cardAnswer("when", "never", cur, x)), { action: "decide", speaker: "More", based_on: "h", known_from: null });
 });
 test("names: a decision body carries based_on, the moment and the pick", () => {
   const cand = { kind: "said", index: 0, event: "e02_019", order: 14, approximate: false };

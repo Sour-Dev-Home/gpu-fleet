@@ -1224,33 +1224,23 @@ def bible_page(
 # ---- the names page (ADR 0070): when the player first knows each name, decided once for the whole game ----
 
 NAMES_HOW = (
-    "<p>A name is guarded: no label or description may use it before the player knows it. You decide that moment "
-    "once here, for the whole game, and each captured chapter's names.json is written from it.</p>"
-    "<p>A role (&ldquo;Ferryman&rdquo;) is what the box shows from the first line. It is never guarded, so a "
-    "description may say &ldquo;the ferryman&rdquo;.</p>"
+    "<p>A <b>name</b> is hidden from descriptions until the line you pick. A <b>label</b> (&ldquo;Guard&rdquo;) is "
+    "shown from the start.</p><p>Until the reveal, descriptions use the text box's words instead.</p>"
+    "<p>A name waiting for later lines stays hidden everywhere, and comes back to the card when a newly loaded "
+    "script says it as a name.</p>"
     "<p>For chapters not captured yet the order comes from the event ids, so it is marked approximate.</p>"
 )
-NAMES_FILTERS = (("undecided", "Undecided"), ("roles", "Roles to confirm"), ("check", "Check"),
-                 ("decided", "Decided"), ("all", "All"))  # fmt: skip
-NAMES_GROUPS = {
-    "undecided": (
-        "grp-undecided",
-        "Undecided",
-        "nobody has decided when the player learns these names",
-    ),
-    "role?": ("grp-roles", "Roles to confirm", "the box shows this from the first line"),
-    "check": (
-        "grp-check",
-        "Check",
-        "moved from a hand-written chapter file, or a moment that moved since",
-    ),
-    "decided": ("grp-decided", "Decided", ""),
-    "gone": (
-        "grp-gone",
-        "Not in the table",
-        "kept: a new export may have renamed them; nothing is deleted",
-    ),
-}
+NAMES_FILTERS = (("all", "All"), ("names", "Names"), ("labels", "Labels"), ("waiting", "Waiting"),
+                 ("look", "Needs a look"))  # fmt: skip
+NAMES_COLUMNS = ("Name", "Kind", "Before the reveal", "Usable from", "")
+
+
+def _filter_counts(rows: list[dict]) -> dict[str, int]:
+    """Each table filter's row count (ADR 0088): the same rules as NamesPlan.filterRows."""
+    return {"all": len(rows), "names": sum(r["kind"] == "name" for r in rows),
+            "labels": sum(r["kind"] == "role" for r in rows),
+            "waiting": sum(r["group"] == "waiting" for r in rows),
+            "look": sum(r["group"] == "check" for r in rows)}  # fmt: skip
 
 
 PROTAGONIST_FIXED = "the protagonist's forms are fixed: "
@@ -1277,16 +1267,11 @@ def _marked(text: str, hits: list[str]) -> str:
     return "".join(out) + esc(text[i:])
 
 
-def known_label(c: dict) -> str:
-    """Known from here's label for a candidate (NamesPlan.knownLabel says the same once the page is live)."""
-    tail = " (approximate)" if c["approximate"] else ""
-    return f"Known from here: {c['chapter'] or 'no chapter'} · {c['event']} · {c['order']}{tail}"
-
-
-def _moment(row: dict, m: dict) -> str:
-    c, rid = m["cand"], row["id"]
-    pick = row["pick"]
-    on = pick is not None and (pick["kind"], pick["index"]) == (c["kind"], c["index"])
+def _moment(row: dict, m: dict, *, picked: dict | None, group: str) -> str:
+    """One candidate line as a radio row. `picked`: the candidate to check, or None: the card and the table pick
+    nothing for you (ADR 0088). `group`: the radio group's name."""
+    c = m["cand"]
+    on = picked is not None and (picked["kind"], picked["index"]) == (c["kind"], c["index"])
     what = "Someone says the name"
     if c["kind"] == "first":
         what = "Their first line"
@@ -1317,7 +1302,7 @@ def _moment(row: dict, m: dict) -> str:
         f"&ldquo;{_marked(c['text'], c['hits'])}&rdquo;</li>"
     )
     return (
-        f"<label class='cand{' sel' if on else ''}'><input type=radio name='pick-{rid}' "
+        f"<label class='cand{' sel' if on else ''}'><input type=radio name='{esc(group)}' "
         f"data-kind='{esc(c['kind'])}' data-index='{c['index']}' data-event='{esc(c['event'])}' "
         f"data-order='{c['order']}' data-approximate='{'true' if c['approximate'] else 'false'}' "
         f"data-chapter='{esc(c['chapter'] or '')}'{' checked' if on else ''}>{fr}"
@@ -1326,25 +1311,16 @@ def _moment(row: dict, m: dict) -> str:
     )
 
 
-def _kind_pill(row: dict) -> str:
-    if row["shared"]:
-        return pill("bad", "shared form")
-    if row["token"]:
-        return pill("plain", "protagonist")
-    if row["group"] == "role?":
-        return pill("todo", "role?")
-    return pill("ok", "role") if row["kind"] == "role" else pill("plain", "name")
-
-
-def _name_fields(row: dict) -> str:
-    rid, ro = row["id"], " readonly" if row["token"] else ""
-    token = next(
+def _token(row: dict) -> str:
+    """The protagonist's token, for the fixed-forms hint ("" for anyone else)."""
+    return next(
         (t for t in (row["speaker"], row["box"].strip()) if t in pass2rules.TOKEN_FALLBACKS), ""
     )
-    fixed = ""
-    if row["token"]:
-        fixed = f"<p class=hint>{esc(PROTAGONIST_FIXED + token)}</p>"
-    probs = "".join(
+
+
+def _shared_notes(row: dict) -> str:
+    """A form shared with another speaker: red until marked shared on purpose (ADR 0070), with its checkbox."""
+    return "".join(
         f"<p class=prob>&ldquo;{esc(f)}&rdquo; is also a form of {esc(', '.join(row['shared_with'][f]))}. "
         f"<label class=check><input type=checkbox class=shared-ok data-form='{esc(f)}'> shared on purpose</label></p>"
         for f in row["shared"]
@@ -1354,156 +1330,321 @@ def _name_fields(row: dict) -> str:
         "</label></p>"
         for f in row["shared_ok"]
     )  # fmt: skip
-    kinds = "".join(
-        f"<option value={v}{' selected' if row['kind'] == v else ''}>{t}</option>"
-        for v, t in (("name", "Name (guarded)"), ("role", "Role (not guarded)"))
-    )
-    return (
-        "<p class=sect>The name <span>used by every chapter</span></p><div class=texts>"
-        f"<div><label for='box-{rid}'>Box before the reveal</label>"
-        f"<input id='box-{rid}' class=box maxlength=200 value='{esc(row['box'])}'{ro}>"
-        "<p class=hint>what the text box shows until then</p></div>"
-        f"<div><label for='forms-{rid}'>Forms, one per line</label>"
-        f"<textarea id='forms-{rid}' class=forms rows=3{ro}>{esc(chr(10).join(row['forms']))}</textarea>"
-        f"<label class=check><input type=checkbox class=exact-case{' checked' if row['exact_case'] else ''}"
-        f"{' disabled' if row['token'] else ''}> Also an ordinary word: count only this exact spelling</label>"
-        f"{fixed}{probs}</div>"
-        f"<div><label for='kind-{rid}'>Kind</label><select id='kind-{rid}' class=kind"
-        f"{' disabled' if row['token'] else ''}>{kinds}</select>"
-        "<p class=hint>guarded: no text may use it before the moment you pick</p></div></div>"
-    )
 
 
-def _decision(row: dict) -> str:
-    pick = row["pick"]
-    unset = row["known_from"] == "unset"
-    no_moment = "" if pick else " disabled"
-    label = known_label(pick) if pick else "Known from here: no moment found"
-    as_name = (
-        f"<button type=button class='btn p known'{no_moment}>{esc(label)}</button>"
-        "<button type=button class='btn never'>Never in the game</button>"
-        # ADR 0087: the box, forms and exact-case box saved with no moment; the row stays undecided
-        "<button type=button class='btn save-later' disabled>Save, decide later</button>"
-    )
-    if row["group"] == "role?":
-        buttons = (
-            "<button type=button class='btn confirm-role'>Confirm role</button>"
-            f"<button type=button class='btn keep-name' data-unset={1 if unset else 0}>Keep a name</button>"
+def _decide_link(row: dict) -> str:
+    return f"<a href='/names?decide={quote(row['id'])}#card'>decide it in the card</a>"
+
+
+def _note(row: dict, card_id: str | None) -> str:
+    """The table's last column (ADR 0088): why a row needs a look, or where a name to decide is decided."""
+    if row["group"] == "check":
+        return f"{pill('todo', 'needs a look')}<span class=why>{esc(row['check'])}</span>"
+    if row["group"] == "card":
+        return (
+            "<span class=why>in the card above</span>"
+            if row["id"] == card_id
+            else _decide_link(row)
         )
-        if unset:  # keeping a name still needs its moment: Keep a name shows these
-            buttons += f"<span class='as-name' hidden>{as_name}</span>"
-    elif unset and row["kind"] == "name":
-        buttons = as_name
+    if row["not_in_table"]:
+        return "<span class=why>not in the table</span>"
+    return ""
+
+
+def _kind_cell(row: dict) -> str:
+    out = "label" if row["kind"] == "role" else "name"
+    if row["token"]:
+        out += " <small>protagonist</small>"
+    if row["shared"]:
+        out += " " + pill("bad", "shared form")
+    return out
+
+
+def _capital_only(row: dict) -> str:
+    """ADR 0086's exact-case box with its evidence (step 2's count), or why it is off, beside it."""
+    lc, ex = row["lowercase"], row["exact_case"]
+    if row["token"]:
+        off, why = True, "The protagonist's name is matched in any case."
+    elif lc["count"]:
+        off = False
+        why = (
+            f"&ldquo;{esc(lc['word'])}&rdquo; turns up in {count(lc['count'], 'line')} of the loaded script, e.g. "
+            f"&ldquo;{esc(lc['example'])}&rdquo;."
+        )
+    elif ex:
+        off, why = False, "No other spelling is in the loaded script now (0 lines)."
     else:
-        buttons = "<button type=button class='btn save-edit' disabled>Saved</button>"
-        if row["kind"] == "name":
-            buttons += (
-                f"<button type=button class='btn known'{no_moment}>Move the moment here</button>"
+        off = True
+        why = f"Not needed: &ldquo;{esc(row['name'].lower())}&rdquo; is not an everyday word in the script (0 lines)."
+    return (
+        "<span class=lbl>Capital only</span><div><label class=check><input type=checkbox class=exact-case"
+        f"{' checked' if ex else ''}{' disabled' if off else ''}> <span class=reason>{why}</span></label></div>"
+    )
+
+
+def _usable_cell(row: dict) -> str:
+    """Usable from, with its actions: decide in the card, choose a line (the step 4 list, inline), Decide now for a
+    waiting name, back to undecided for a decided one."""
+    rid, links, choose = row["id"], [], ""
+    if row["kind"] == "name":
+        if row["group"] == "card":
+            links.append(_decide_link(row))
+        if row["moments"]:
+            label = "choose a line" if row["unset"] else "choose another line"
+            links.append(
+                f"<button type=button class='linkish choose' aria-expanded=false aria-controls='{rid}-c'>{label}"
+                "</button>"
             )
-            if row["known_from"] is not None:
-                buttons += "<button type=button class='btn never'>Never in the game</button>"
-            if row["check"]:
-                buttons += (
-                    "<button type=button class='btn keep-moment'>Looks right: keep it</button>"
-                )
+            more = row["cands"]["said_more"]
+            cands = "".join(
+                _moment(row, m, picked=None, group=f"pick-{rid}") for m in row["moments"]
+            )
+            choose = (
+                f"<div id='{rid}-c' class=choose hidden><div class=cands role=radiogroup aria-label=Lines>{cands}"
+                f"</div><p class=more data-more={more}{'' if more else ' hidden'}>"
+                f"{count(more, 'more moment')} where the name is said</p></div>"
+            )
+        if row["group"] == "waiting":
+            links.append(
+                "<button type=button class='btn unwait'>Decide now</button>"
+                "<span class=reason>puts it back on the card</span>"
+            )
+        elif not row["unset"]:
+            links.append(
+                "<button type=button class='linkish undecide' aria-pressed=false>back to undecided</button>"
+            )
+    tail = " &middot; ".join([f"<span class=now-when>{esc(row['usable'])}</span>", *links])
+    return f"<span class=lbl>Usable from</span><div class=val>{tail}{choose}</div>"
+
+
+def _row_detail(row: dict) -> str:
+    """An opened row (ADR 0088): every field with its label, always shown, and one Save with its count of changes."""
+    rid, name = row["id"], esc(row["name"])
+    if row["token"]:
+        kind = "Name (the protagonist): hidden until the line below"
+    elif row["kind"] == "name":
+        kind = (
+            "Name: hidden until the line below &middot; <button type=button class='linkish to-kind' data-kind=role>"
+            "make it a label</button> <span class=reason>saves now</span>"
+        )
+    else:
+        kind = (
+            "Label: shown from the start &middot; <button type=button class='linkish to-kind' data-kind=name>"
+            "make it a name</button> <span class=reason>saves now</span>"
+        )
+    ro = " readonly" if row["token"] else ""
+    fixed = f"<p class=hint>{esc(PROTAGONIST_FIXED + _token(row))}</p>" if row["token"] else ""
     files = ", ".join(row["affects"])
     hint = (
         f"Rewrites the names.json of: {files}"
         if files
         else "No captured chapter's names.json lists them yet: nothing is rewritten now."
     )
-    return f"<div class=decide>{buttons}<span class=hint>{esc(hint)}</span></div>"
-
-
-def _ask(row: dict) -> str:
-    if row["group"] == "role?":
-        return (
-            f"<p class=ask><strong>Is &ldquo;{esc(row['box'])}&rdquo; a role?</strong> The box shows it from their "
-            "first line and nobody says it as a name. A role is never guarded; keep a name if the game reveals it.</p>"
-        )
-    if row["kind"] == "role":
-        return (
-            "<p class=ask><strong>A role</strong>: shown from the first line and never guarded.</p>"
-        )
-    if row["known_from"] == "unset":
-        return (
-            "<p class=ask><strong>When does the player first know this name?</strong> Pick a moment. The first time "
-            "the name is said is picked for you; nothing is saved until you click Known from here.</p>"
-        )
+    keep = (
+        "<button type=button class='btn keep-moment'>Looks right: keep it</button>"
+        if row["check"]
+        else ""
+    )
     return (
-        f"<p class=ask><strong>Known from: {esc(row['reveal'])}.</strong> Pick another moment and click Move the "
-        "moment here, or fix the box and forms and Save.</p>"
+        f"<div class=detail hidden id='{rid}-d'><div class=fields>"
+        f"<span class=lbl>Kind</span><span class=val>{kind}</span>"
+        f"<label for='box-{rid}'>Before the reveal</label><div><input id='box-{rid}' class=box maxlength=200 "
+        f"value='{esc(row['box'])}'{ro}><p class='hint changed' hidden></p>{fixed}</div>"
+        f"<label for='forms-{rid}'>Other spellings</label><div><textarea id='forms-{rid}' class=forms rows=2{ro}>"
+        f"{esc(chr(10).join(row['forms']))}</textarea><p class=hint>One per line. &ldquo;{name}'s&rdquo; and "
+        f"&ldquo;{name},&rdquo; are already covered.</p>{_shared_notes(row)}</div>"
+        f"{_capital_only(row)}{_usable_cell(row)}</div>"
+        "<div class=decide><button type=button class='btn p save-edit' disabled>Save changes</button>"
+        f"<span class='reason dirty'>No changes</span><span class=grow></span>{keep}</div>"
+        f"<p class=hint>{esc(hint)}</p></div>"
     )
 
 
-def _names_row(row: dict, captured: set[str]) -> str:
+def _names_row(row: dict, captured: set[str], card_id: str | None) -> str:
     rid = row["id"]
-    small = []
-    if row["token"]:
-        small.append("forms fixed: " + ", ".join(row["forms"] or ["(none)"]))
-    elif row["forms"]:
-        small.append("forms: " + ", ".join(row["forms"]))
-    if row["not_in_table"]:
-        small.append("not in the table")
-    if row["check"]:
-        small.append("check: " + row["check"])
-    sub = f"<small>{esc(' · '.join(small))}</small>" if small else ""
     search = "\n".join([row["speaker"], row["name"], *row["forms"]]).lower()
-    shown = len(row["moments"])
-    more = row["cands"]["said_more"]
-    head = []
-    if row["first"]:
-        head.append(f"first line {row['first']}")
-    head.append(count(len(row["chapters"]), "chapter") + " with lines")
-    cands = "".join(_moment(row, m) for m in row["moments"])
-    if not cands:
-        cands = "<p class=hint>No line says this name and they never speak: no moment to offer.</p>"
-    more_line = (
-        f"<p class=more data-more={more}{'' if more else ' hidden'}>"
-        f"{count(more, 'more moment')} where the name is said</p>"
-    )
-    detail = (
-        f"<div class=detail hidden id='{rid}-d'><p class=hint>{esc(' · '.join(head))}</p>{_ask(row)}"
-        f"<p class=sect>Candidates <span>in game order, {shown} of {shown + more}</span></p>"
-        f"<div class=cands role=radiogroup aria-label='Candidate moments'>{cands}</div>{more_line}"
-        "<p class=later>&ldquo;The box shows the name&rdquo; would need a run-time capture from the mod "
-        "(not filed).</p>"
-        f"{_name_fields(row)}{_decision(row)}</div>"
-    )
-    und = " und" if row["reveal"] == "undecided" else ""
-    when = esc(row["reveal"])
-    if row["group"] == "role?":  # the mockup's quick confirm on the closed row
-        when = "<button type=button class='btn confirm-role quick'>Confirm role</button>"
+    aa = "<abbr class=aa title='Matched with a capital only'>Aa</abbr>" if row["exact_case"] else ""
+    before = "-" if row["kind"] == "role" else esc(row["box"])
+    when = "<span class='when und'>" if row["group"] == "card" else "<span class=when>"
     return (
         f"<article class=nrow id='{rid}' data-speaker='{esc(row['speaker'])}' data-group='{esc(row['group'])}' "
-        f"data-chapters='{esc(' '.join(row['chapters']))}' data-search='{esc(search)}' "
-        f"data-captured={1 if captured & set(row['chapters']) else 0} data-unset={1 if row['unset'] else 0} "
-        f"data-known='{esc(json.dumps(row['known_from']))}' data-reveal='{esc(row['reveal_chapter'] or '')}'>"
-        f"<div class=rsum><span class=nm>{esc(row['name'])}{sub}</span><span class=kd>{_kind_pill(row)}</span>"
-        f"<span class=box>{esc(row['box'])}</span><span class='when{und}'>{when}</span>"
-        f"<button type=button class=open-row aria-expanded=false aria-controls='{rid}-d' "
-        f"aria-label='Open {esc(row['name'])}'>&rsaquo;</button></div>{detail}</article>"
+        f"data-kind='{esc(row['kind'])}' data-chapters='{esc(' '.join(row['chapters']))}' "
+        f"data-search='{esc(search)}' data-captured={1 if captured & set(row['chapters']) else 0} "
+        f"data-unset={1 if row['unset'] else 0} data-known='{esc(json.dumps(row['known_from']))}' "
+        f"data-reveal='{esc(row['reveal_chapter'] or '')}'>"
+        f"<div class=rsum><span class=nm><button type=button class=open-row aria-expanded=false "
+        f"aria-controls='{rid}-d'>{esc(row['name'])}</button>{aa}</span><span class=kd>{_kind_cell(row)}</span>"
+        f"<span class=box>{before}</span>{when}{esc(row['usable'])}</span>"
+        f"<span class=nnote>{_note(row, card_id)}</span></div>{_row_detail(row)}</article>"
+    )
+
+
+# ---- the card (ADR 0088): the next name to decide, one question at a time ----
+
+CARD_STEPS = {"kind": (1, "Name or label"), "case": (2, "Everyday word"), "box": (3, "Box text"),
+              "when": (4, "From which line")}  # fmt: skip
+BACK = "<button type=button class='linkish back'>&larr; Back</button>"
+
+
+def card_steps(row: dict) -> list[str]:
+    """The card's steps for a row, in order. The protagonist is always a name with a fixed box and any-case matching,
+    so only step 4 is asked; step 2 only when another spelling of the name occurs in the loaded script."""
+    if row["token"]:
+        return ["when"]
+    return ["kind", *(["case"] if row["lowercase"]["count"] else []), "box", "when"]
+
+
+def _card_pick(rows: list[dict], want: str | None) -> tuple[list[dict], int]:
+    """The card's names, next first, and the index of the one shown: `want` (?decide=) when it is on the card."""
+    card = _nc().card_rows(rows)
+    return card, next((n for n, r in enumerate(card) if r["id"] == want), 0)
+
+
+def _answers(*buttons: tuple[str, str, bool], note: str = "") -> str:
+    """One step's answers: (data-answer, label HTML, lit). The lit one is the row's current value (the step is not
+    stored, the value is); `note` sits beside them."""
+    out = "".join(
+        f"<button type=button class='btn ans{' p' if lit else ''}' data-answer={a}>{label}</button>"
+        for a, label, lit in buttons
+    )
+    return f"<div class=acts>{out}{f'<span class=reason>{note}</span>' if note else ''}</div>"
+
+
+def _card_step(row: dict, step: str) -> str:
+    """One step of the card (spec "The card"); every value from the record or the table goes through esc()."""
+    name, box = esc(row["name"]), esc(row["box"])
+    q = f"<p class=q id=card-q-{step} tabindex=-1>"
+    nav = f"<p class=nav>{BACK}</p>"
+    if step == "kind":
+        why = (
+            f"the text box shows &ldquo;{box}&rdquo; from their first line, and no line in the loaded script calls "
+            "them by it."
+            if row["proposed_role"]
+            else "names stay hidden until a line reveals them; labels are shown from the start."
+        )
+        now = "a name" if row["kind"] == "name" else "a label"
+        return (
+            f"{q}Is &ldquo;{name}&rdquo; one person's name, or a label anyone could have?</p>"
+            f"<p class=why>Why we ask: {why}</p>"
+            + _answers(("name", "A name: hide it until it's revealed", row["kind"] == "name"),
+                       ("role", "A label: show it from the start", row["kind"] == "role"),
+                       note=f"Now: {now}. Each answer saves when you click it.")
+        )  # fmt: skip
+    if step == "case":
+        lc = row["lowercase"]
+        word = esc(lc["word"])
+        lower = " in lowercase" if lc["word"] == lc["word"].lower() else ""
+        return (
+            f"{q}&ldquo;{word}&rdquo; is also an everyday word. Treat only &ldquo;{name}&rdquo; with a capital as "
+            "their name?</p>"
+            f"<p class=why>Why we ask: &ldquo;{word}&rdquo; turns up{lower} in <b>{count(lc['count'], 'line')}</b> "
+            f"of the loaded script, e.g. &ldquo;{esc(lc['example'])}&rdquo;. With yes, &ldquo;{word}&rdquo; stays "
+            f"free to use, but a sentence that starts &ldquo;{name} &hellip;&rdquo; is still checked.</p>"
+            + _answers(("yes", f"Yes, capital &ldquo;{name}&rdquo; only", row["exact_case"]),
+                       ("no", "No, any spelling", not row["exact_case"]))
+            + nav
+        )  # fmt: skip
+    if step == "box":
+        return (
+            "<label for=card-box class=q id=card-q-box tabindex=-1>Until then, what does the text box call them?"
+            "</label><p class=why>Descriptions use these words before the reveal. Filled in from the script; change "
+            "it if the game shows something else.</p>"
+            f"<input id=card-box class=field maxlength=200 value='{box}'>"
+            f"<div class=acts><button type=button class='btn p ans' data-answer=box>Keep &ldquo;{box}&rdquo;</button>"
+            "<span class=reason>Enter does the same.</span></div>" + nav
+        )
+    moments = "".join(_moment(row, m, picked=None, group="card-pick") for m in row["moments"])
+    if moments:
+        lines = (
+            "<p class=why>Lines where someone says it as a name, or their first line, earliest first. None is "
+            f"picked for you.</p><div class=cands role=radiogroup aria-label=Lines>{moments}</div>"
+            "<div class='acts first'><button type=button class='btn p ans from' data-answer=pick disabled>From this "
+            "line</button><span class=reason>Pick a line above first.</span></div>"
+            + _answers(
+                ("wait", "Not in the lines loaded yet", False),
+                ("never", "Never: never named", False),
+            )
+        )
+    else:
+        lines = (
+            f"<p class=none>No line in the loaded script says &ldquo;{name}&rdquo; as a name yet.</p>"
+            + _answers(
+                ("wait", "Not in the lines loaded yet", True),
+                ("never", "Never: never named", False),
+            )
+            + "<p class=reason>&ldquo;Not in the lines loaded yet&rdquo; keeps them hidden everywhere. They come "
+            "back here when a new script says their name.</p>"
+        )
+    fixed = (
+        f"<p class=reason>{esc(PROTAGONIST_FIXED + _token(row))}; the name is matched in any case.</p>"
+        if row["token"] else ""
+    )  # fmt: skip
+    links, spell = [], ""
+    if not row["token"]:
+        links.append(
+            "<button type=button class=linkish data-open=card-forms aria-expanded=false aria-controls=card-forms>"
+            "Other spellings&hellip;</button>"
+        )
+        spell = (
+            "<div id=card-forms class=spellings hidden><label for=card-forms-t>Other spellings, one per line</label>"
+            f"<textarea id=card-forms-t class=field rows=3>{esc(chr(10).join(row['forms']))}</textarea>"
+            f"{_shared_notes(row)}<div class=acts><button type=button class='btn ans' data-answer=forms>Save "
+            "spellings</button><span class=reason>Saves the spellings only; this step stays open.</span></div></div>"
+        )
+    if len(card_steps(row)) > 1:
+        links.append(BACK)
+    nav = f"<p class=nav>{' &middot; '.join(links)}</p>" if links else ""
+    return f"{q}From which line may descriptions use &ldquo;{name}&rdquo;?</p>{fixed}{lines}{nav}{spell}"
+
+
+def names_card(rows: list[dict], want: str | None) -> str:
+    """The card (ADR 0088): the next name to decide, all its steps in the page and names.js showing one. With nothing
+    to decide, one line, and a link to the names waiting for later lines when there are any."""
+    card, i = _card_pick(rows, want)
+    if not card:
+        waiting = sum(r["group"] == "waiting" for r in rows)
+        link = (
+            f"<a href='/names?filter=waiting#names-list'>{count(waiting, 'name')} waiting for later lines</a>"
+            if waiting else ""
+        )  # fmt: skip
+        return (
+            f"<section id=card class='ncard none-left' aria-label='To decide'>{pill('ok', 'done')}"
+            f"<span class=none-t>Nothing to decide.</span>{link}</section>"
+        )
+    row = card[i]
+    steps = card_steps(row)
+    marks = "".join(f"<li data-step={s}>{CARD_STEPS[s][0]} {CARD_STEPS[s][1]}</li>" for s in steps)
+    back = ""
+    if row["returned"]:
+        n = len(row["cands"]["said"]) + row["cands"]["said_more"]
+        back = (
+            f"<p class=returned>Back from waiting: {count(n, 'line')} in the loaded script now "
+            f"say{'s' if n == 1 else ''} &ldquo;{esc(row['name'])}&rdquo; as a name.</p>"
+        )
+    body = "".join(
+        f"<div class=step data-step={s}{'' if s == steps[0] else ' hidden'}>{_card_step(row, s)}</div>"
+        for s in steps
+    )
+    return (
+        f"<section id=card class=ncard aria-labelledby=card-name data-id='{esc(row['id'])}' "
+        f"data-card-speaker='{esc(row['speaker'])}' data-box='{esc(row['box'])}' "
+        f"data-forms='{esc(json.dumps(row['forms']))}' data-exact={1 if row['exact_case'] else 0} "
+        f"data-kind='{esc(row['kind'])}' data-steps='{' '.join(steps)}'>"
+        f"<div class=card-head><p class=kick>To decide &middot; {i + 1} of {len(card)}</p>"
+        f"<ol class=steps aria-label=Steps>{marks}</ol></div>"
+        f"<h2 id=card-name class=card-name>{esc(row['name'])}</h2>{back}{body}</section>"
     )
 
 
 def _names_rail(model: dict) -> str:
     rows, views, captured = model["rows"], model["views"], model["captured"]
-    by = {g: [r for r in rows if r["group"] == g] for g in _nc().GROUPS}
+    card = _nc().card_rows(rows)
+    look = sum(r["group"] == "check" for r in rows)
     todo = []
-    unset = [
-        r for r in rows if r["unset"]
-    ]  # undecided: no reveal decided, proposed roles included (review I1)
-    if unset:
-        todo.append((f"#{unset[0]['id']}", "Undecided", str(len(unset))))
-    for ch in captured:
-        v = views[ch]
-        if v.waiting:
-            todo.append((f"/names?filter=undecided&chapter={quote(ch)}", f"Undecided, talk in {ch}",
-                         str(len(v.waiting))))  # fmt: skip
-    if by["role?"]:
-        todo.append(("#grp-roles", "Roles to confirm", str(len(by["role?"]))))
-    if by["check"]:
-        todo.append(("#grp-check", "Check", str(len(by["check"]))))
+    if card:
+        todo.append(("#card", "To decide", str(len(card))))
+    if look:
+        todo.append(("/names?filter=look", "Need a look", str(look)))
     rail = rail_section("To do", todo_list(todo))
     shared: dict[str, tuple[str, list[dict]]] = {}
     for r in rows:
@@ -1544,7 +1685,7 @@ def _names_rail(model: dict) -> str:
             f"<p class=hint>{esc(model.get('last_text') or '')} "
             f"<button type=button class=btn id=names-undo data-id='{last.id}'>Undo</button></p>",
         )
-    rail += fold("How this page works", NAMES_HOW)
+    rail += fold("How names work", NAMES_HOW)
     rail += fold(
         "Settings",
         "<p><label for=per-kind>Candidates per kind</label><select id=per-kind>"
@@ -1557,7 +1698,7 @@ def _names_rail(model: dict) -> str:
 def names_page(model: dict) -> str:
     """GET /names (ADR 0070) in the ADR 0083 frame. model: rows (namecands.page_rows), based_on, views (captured
     chapter -> names.View), counts, chapters_total, captured (sorted ids), last (the latest live non-migration log
-    row or None) and last_text, migrated, has_table. Every value from the record or the table goes through esc()."""
+    row or None) and last_text, migrated, has_table, decide (a row id from ?decide=, or None). Every value from the record or the table goes through esc()."""
     scripts = ("bible-plan.js", "names-plan.js", "names.js")
     if not model.get("migrated"):
         body = frame(
@@ -1593,18 +1734,14 @@ def names_page(model: dict) -> str:
         )
         return _page("Names", body, crumb="names")
     rows, captured, counts = model["rows"], model["captured"], model["counts"]
-    groups = {}
-    for r in rows:
-        groups.setdefault("gone" if r["not_in_table"] else r["group"], []).append(r)
     cap = set(captured)
-    listing = ""
-    for g, (gid, title, sub) in NAMES_GROUPS.items():
-        if groups.get(g):
-            note = f" <span>&middot; {esc(sub)}</span>" if sub else ""
-            listing += f"<div class=grp id={gid}>{esc(title)}{note}</div>"
-            listing += "".join(_names_row(r, cap) for r in groups[g])
+    card, i = _card_pick(rows, model.get("decide"))
+    card_id = card[i]["id"] if card else None
+    listing = "".join(_names_row(r, cap, card_id) for r in rows)
+    n = _filter_counts(rows)
     segs = "".join(
-        f"<button type=button data-filter={k} aria-pressed={'true' if k == 'all' else 'false'}>{t}</button>"
+        f"<button type=button data-filter={k} aria-pressed={'true' if k == 'all' else 'false'}>{t} "
+        f"<span class=n>{n[k]}</span></button>"
         for k, t in NAMES_FILTERS
     )
     chapters = sorted({c for r in rows for c in r["chapters"]}, key=_nc().chapter_order)
@@ -1630,50 +1767,49 @@ def names_page(model: dict) -> str:
             "<div id=names-problem class='note conflict' role=alert hidden><p></p>"
             "<button type=button class=btn id=names-rewrite hidden>Rewrite the files</button></div>"
         )
-    work = problem + (
-        "<div class=filters role=search>"
-        "<input type=search id=names-search placeholder='Search a name or form' aria-label='Search a name or form'>"
-        f"<div class=seg role=group aria-label=Show>{segs}</div>"
-        f"<select id=names-chapter aria-label=Chapter><option value=''>Any chapter</option>{opts}</select></div>"
-        "<div class=nhead aria-hidden=true><span>Speaker</span><span>Kind</span>"
-        "<span class=box>Box before the reveal</span><span>Known from</span><span></span></div>"
-        f"<div id=names-list data-based-on='{esc(model['based_on'])}' class=list>{listing}</div>"
-        "<p id=names-none class=hint hidden>No speaker matches these filters.</p>"
-        "<dialog id=lightbox aria-label='Play the line'><video controls preload=none></video>"
-        "<p class=dim></p><p><button type=button class=close>Close</button></p></dialog>"
+    work = (
+        problem
+        + names_card(rows, model.get("decide"))
+        + (
+            "<div class=filters><input type=search id=names-search placeholder='Find a name' aria-label='Find a name'>"
+            f"<div class=seg role=group aria-label=Show>{segs}</div>"
+            f"<select id=names-chapter aria-label=Chapter><option value=''>Any chapter</option>{opts}</select></div>"
+            "<div class=nhead aria-hidden=true>"
+            + "".join(f"<span>{c}</span>" for c in NAMES_COLUMNS)
+            + "</div>"
+            f"<div id=names-list data-based-on='{esc(model['based_on'])}' class=list>{listing}</div>"
+            "<p id=names-none class=hint hidden>No name matches these filters.</p>"
+            "<p class=hint>Click a name to open it.</p>"
+            "<dialog id=lightbox aria-label='Play the line'><video controls preload=none></video>"
+            "<p class=dim></p><p><button type=button class=close>Close</button></p></dialog>"
+        )
     )
+    shown = model.get("shown") or {}
     waiting = next(
         ((ch, model["views"][ch].waiting) for ch in captured if model["views"][ch].waiting), None
     )
-    open_rows = [
-        r for r in rows if r["unset"]
-    ]  # the same "undecided" as the pill and the filter (review I1)
-    shown = model.get("shown") or {}
-    if not open_rows:
-        why = "Every speaker is decided"
-    elif waiting:
+    why = ""
+    if waiting:  # the chapter file that waits: the one reason pass 2 refuses that chapter
         ch, who = waiting
         named = ", ".join(
             shown.get(s, s) for s in who
         )  # the protagonist by its stand-in (review M1)
         why = f"{ch}'s names.json waits for {len(who)} of them: {named}"
-    else:
-        why = f"{count(len(open_rows), 'speaker')} undecided, none talking in a captured chapter"
+    bits = [count(counts["total"], "speaker"), f"{counts['card']} to decide",
+            count(counts["check"], "needs a look", "need a look")]  # fmt: skip
+    if counts["waiting"]:
+        bits.append(f"{counts['waiting']} waiting for later lines")
+    summary = " · ".join(bits)
     last = model.get("last")
-    summary = f"{counts['total'] - counts['unset']} of {count(counts['total'], 'speaker')} decided"
     if last is not None:
         summary += f" · last change {last.made_at[:16].replace('T', ' ')}"
     body = frame(
         kicker=f"Whole game · {count(model['chapters_total'], 'chapter')} in the script, {len(captured)} captured",
         title="Names",
-        status=("todo", f"{counts['unset']} undecided")
-        if counts["unset"]
-        else ("ok", "every speaker decided"),
+        status=("todo", f"{counts['card']} to decide")
+        if counts["card"]
+        else ("ok", "nothing to decide"),
         summary=summary,
-        primary=(
-            f"<button type=button class='btn p' id=next-undecided{'' if open_rows else ' disabled'}>"
-            "Next undecided &rarr;</button>"
-        ),
         primary_why=why,
         work=work,
         rail=_names_rail(model),

@@ -423,7 +423,7 @@ def test_an_open_names_row_that_needs_work_has_the_accent_rule():
     )
     assert rule is not None
     sel = rule.group(1)
-    assert ".nrow.open[data-unset='1']" in sel and ".nrow.open[data-group='role?']" in sel
+    assert ".nrow.open[data-group='card']" in sel
 
 
 def test_names_page_without_a_record_still_renders_in_the_frame():

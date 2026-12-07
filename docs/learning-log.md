@@ -1261,3 +1261,47 @@ now forces a real reload.
 **Lesson:** walk a design through the real row's state before building it. ADR 0086's tests used a decided row; the
 row it was for was undecided. The second gap is the same lesson as 0086's: a guard's matcher and a finder's matcher
 want opposite failure modes.
+
+## The names page asks one question at a time (2026-12-06, ADR 0088)
+
+**What was built:** a card at the top of `/names` holds the next name to decide and asks four questions, one at a
+time: name or label; also an everyday word (only when another spelling occurs in the loaded script); the box text
+before the reveal; from which line. Each answer saves when clicked, and Back reopens the step before. A name can wait
+for later lines (`waiting: {"said": n}` on its record row, never in a view) and comes back when the finder has more
+said-as-name lines than `n`. Below the card, a table of every name reads as results (before the reveal, usable from)
+with one Save per open row and a count of unsaved changes. New record actions: `wait`, `unwait`, `undecide`.
+
+**Why:** the first real session on the page (31 ch1 speakers) needed a walkthrough for nearly every action. The worst
+case, More, needed a button that sat behind a question about roles, started disabled, and came with a wrong line
+pre-selected.
+
+**What was learned:**
+- *A step is not state.* The record cannot tell "answered step 1" from "never asked" (most rows are names already),
+  so the card stores nothing: it opens at step 1 and lights each step's current value. A save's reload carries the
+  step in sessionStorage once; a refused save drops it.
+- *An answer that changes nothing saves nothing.* Posting "A name" for a name would log an empty row and an Undo
+  that undoes nothing; the card moves on instead.
+- *Count on the server.* The page shows the said-as-name count, but `wait` stores the server's own count, so a stale
+  or edited page cannot make a name return early or never.
+- *Waiting is a to-do state, not a guard state.* A waiting name is still unset: guarded everywhere. The maintainer
+  ruled that a waiting name that talks in a chapter is written into that chapter's view guarded all chapter
+  (`shown_from: null`) instead of withholding the view, so a chapter no longer waits for it; an undecided name that is
+  not waiting still withholds the view (ADR 0087).
+- *Check the token before acting on a flag.* The mockups flagged the green pill at ~4.4:1, but `--done` has been
+  `#386f44` (5.19:1 on paper) since #166; a test now pins every pill at 4.5:1 or better instead of a new colour.
+- *The first order is not stable across an answer (a failure the browser check caught).* The card picked the next
+  name by "first line that speaks or says it". A step-2 "capital only" answer moves that name's first line later, so
+  the redraw jumped to a different name in the middle of its own walk. The fix: a non-final answer redraws with
+  `?decide=<row id>`, and the card stays on that name until its last answer; the usual order picks a name only when a
+  walk starts or finishes. The pin stays in the URL while the URL carries it, until a last answer clears it. The unit
+  tests had passed: only walking the real page showed it.
+- *A plan's sort key can fail its own test.* The plan ordered `card_rows` by `(not_in_table, next_key)`; the test
+  written from the same plan failed. `next_key` alone, the spec's order, passes.
+
+**Numbers:** new Python tests: 75; browser checks: 61 steps; GET /names on the synthetic 300-speaker, 30,000-line
+table: 0.41 s; build time: about 1 h 53 min (18:30 to 20:23 on 2026-12-06, first to last commit); cost $0 (local
+only).
+
+A fix round followed the final whole-branch review. The page's own filter code dropped `?decide=` from the URL on every
+load, so the pin it was built to keep did not survive a reload, and a double click or a held Enter reported a good save
+as a conflict. It now carries the pin, blocks the buttons while a save is in flight, and refuses a blank box.
