@@ -575,19 +575,13 @@ def test_the_page_uses_the_frame_with_no_header_primary_and_the_card_first(clien
     assert "moved from the hand-written chapter file" in page
 
 
-def test_an_open_row_offers_the_two_candidate_kinds_with_the_said_one_picked(client):
+def test_an_open_row_offers_the_two_candidate_kinds_with_none_picked(client):
     page = client.get("/names").text
-    pell = page.split("data-speaker='Pell'")[1].split("</article>")[0]
-    assert "Their first line" in pell and "class='btn p known'" in pell
-    assert "run-time capture from the mod (not filed)" in pell
-    import re
-
-    wren = page.split("data-speaker='Wren'")[1].split("</article>")[
-        0
-    ]  # "Ask Wren about the lamps."
-    radios = re.findall(r"<input[^>]*type=radio[^>]*>", wren)
-    first_said = next(r for r in radios if "data-kind='said'" in r)
-    assert " checked" in first_said and not any(" checked" in r for r in radios if r != first_said)
+    assert "Their first line" in _article(page, "Pell")
+    radios = re.findall(
+        r"<input[^>]*type=radio[^>]*>", _article(page, "Wren")
+    )  # "Ask Wren about the lamps."
+    assert any("data-kind='said'" in r for r in radios) and not any(" checked" in r for r in radios)
 
 
 def test_the_rail_lists_chapter_files_and_offers_undo_after_a_change(client, store):
@@ -742,7 +736,7 @@ def test_a_candidate_shows_its_frame_where_and_context_or_says_not_captured(ch4,
 def test_the_candidates_are_in_game_order_and_a_shared_moment_is_shown_once(ch4, client):
     pell = _article(client.get("/names").text, "Pell")
     # Pell's first line is also where the name is said: one candidate, picked
-    assert pell.count("type=radio") == 1 and "Their first line" in pell and " checked" in pell
+    assert pell.count("type=radio") == 1 and "Their first line" in pell and " checked" not in pell
     wren = _article(client.get("/names").text, "Wren")
     first, said = wren.index("data-kind='first'"), wren.index("data-kind='said' data-index='0'")
     assert said < first  # ch1 e01_007 (said) before ch1 e01_008 (Wren's first line)
@@ -769,7 +763,7 @@ def test_the_protagonist_row_has_fixed_forms_and_shows_the_stand_in(client, stor
     joker = _article(client.get("/names").text, "Joker")
     assert "the protagonist&#x27;s forms are fixed: &lt;HERO_NAME&gt;" in joker
     assert "class=forms" in joker and "readonly" in joker.split("class=forms")[1].split(">")[0]
-    assert ">protagonist<" in joker and "<span class=nm>the protagonist" in joker
+    assert "<small>protagonist</small>" in joker and ">the protagonist</button>" in joker
 
 
 def _exact_box(article):
@@ -783,7 +777,7 @@ def test_the_exact_case_box_is_shown_and_its_save_is_stored_and_written_to_the_v
     _post(client, store, action="decide", speaker="Pell", known_from=None)
     _post(client, store, action="decide", speaker="Wren", known_from=None)
     wren = _article(client.get("/names").text, "Wren")
-    assert "Also an ordinary word: count only this exact spelling" in wren
+    assert "<span class=lbl>Capital only</span>" in wren
     assert "checked" not in _exact_box(wren)
     r = _post(
         client, store, action="edit", speaker="Wren", box="the stranger", forms=[], exact_case=True
@@ -813,13 +807,13 @@ def test_the_protagonists_exact_case_box_is_disabled(client, store):
     assert "disabled" in _exact_box(joker)
 
 
-def test_a_decided_row_offers_save_and_move_the_moment(client, store):
+def test_a_decided_row_offers_save_changes_another_line_and_back_to_undecided(client, store):
     _post(client, store, action="decide", speaker="Tamsin", known_from=None)
     tam = _article(client.get("/names").text, "Tamsin")
-    assert "data-group='decided'" in tam and "btn p" not in tam
-    assert "<button type=button class='btn save-edit' disabled>Saved</button>" in tam
-    assert "class='btn known'" in tam and "Move the moment here" in tam
-    assert "never in the game" in tam  # the reveal column
+    assert "data-group='decided'" in tam and "<span class=when>never</span>" in tam
+    assert ("<button type=button class='btn p save-edit' disabled>Save changes</button>"
+            "<span class='reason dirty'>No changes</span>") in tam  # fmt: skip
+    assert "choose another line</button>" in tam and "back to undecided</button>" in tam
 
 
 def test_the_decision_names_the_chapter_files_it_rewrites(client):
@@ -1175,40 +1169,3 @@ def test_the_bible_card_says_when_the_name_is_known_and_links_to_its_row(client,
     card = page.split("data-speaker='Tamsin'")[1].split("</article>")[0]
     assert "name known from:" in card and "/names#sp-" in card and "ch1 · ch1-s002 · 4" in card
     assert "<p class=known>" in card
-
-
-SAVE_LATER = "<button type=button class='btn save-later' disabled>Save, decide later</button>"
-
-
-def test_save_decide_later_stores_an_undecided_row_s_fields_and_it_stays_undecided(
-    client, app_data, store
-):
-    # ADR 0087: an undecided name saves its box, forms and exact-case box without a moment
-    pell = _article(client.get("/names").text, "Pell")
-    assert "data-group='card'" in pell and SAVE_LATER in pell
-    r = _post(
-        client,
-        store,
-        action="edit",
-        speaker="Pell",
-        box="the clerk",
-        forms=["Pell"],
-        exact_case=True,
-    )
-    assert r.status_code == 200, r.text
-    rec, row = names.current(store)
-    assert next(x for x in rec["speakers"] if x["speaker"] == "Pell") == {
-        "speaker": "Pell", "box": "the clerk", "forms": ["Pell"], "kind": "name", "known_from": "unset",
-        "decided_by": "maintainer", "exact_case": True}  # fmt: skip
-    assert row.value["change"] == {"action": "edit", "speaker": "Pell"} and r.json()[
-        "recorded"
-    ] == [row.id]
-    page = client.get("/names").text
-    pell = _article(page, "Pell")
-    assert "data-group='card'" in pell and "checked" in _exact_box(pell)
-    assert "waits for 1" in page.split("<div class=work>")[0]  # the queue still counts Pell
-    assert not (
-        app_data / "ch1" / "names.json"
-    ).exists()  # ch1's view still waits for Pell's decision
-    assert client.post(f"/api/correction/{row.id}/revert").status_code == 200  # Undo, like any edit
-    assert "Pell" not in names.record_path(app_data).read_text("utf-8")

@@ -1435,9 +1435,9 @@ button.p:hover:not(:disabled), .btn.p:hover { background: var(--accent); color: 
 .bible .flag { margin: 0.2rem 0 0; font: 400 0.8rem var(--font-text); color: var(--accent); }
 .bible button.save:disabled { opacity: 0.6; cursor: default; }
 
-/* ---- the names page (ADR 0070) in the frame: one row per speaker, one row open with its candidate moments. Ink
-   marks the picked moment and a saved open row; the accent marks the actions and the rule of an open row that needs
-   work (ADR 0083's card rule); red is a problem (a shared form) only ---- */
+/* ---- the names page (ADR 0070, ADR 0088) in the frame: a table of every name, one row open at a time with every
+   field labelled and one Save. Ink marks a saved open row and a picked line; the accent marks the actions and the
+   rule of an open row still to decide (ADR 0083's card rule); red is a problem (a shared form) only ---- */
 .filters { display: flex; gap: 0.6rem; align-items: center; flex-wrap: wrap; margin-bottom: 1rem; }
 .filters input[type=search] { max-width: 16rem; font: var(--step--1) / 1.4 var(--font-text); color: var(--ink);
   background: var(--raised); border: 1px solid var(--rule-soft); border-radius: var(--radius); padding: 0.5rem 0.65rem; }
@@ -1447,31 +1447,40 @@ button.p:hover:not(:disabled), .btn.p:hover { background: var(--accent); color: 
   border-right: 1px solid var(--rule-soft); border-radius: 0; padding: 0.5em 0.9em; min-height: 40px; }
 .seg button:last-child { border-right: 0; }
 .seg button[aria-pressed=true] { background: var(--ink); color: var(--paper); }
-.nhead, .nrow .rsum { display: grid; grid-template-columns: minmax(0, 1.4fr) 7rem minmax(0, 1fr) minmax(0, 1.3fr) 4rem;
-  gap: 0.8rem; align-items: center; }
+.seg button .n { font-weight: 400; margin-left: 0.2rem; font-variant-numeric: tabular-nums; }
+.nhead, .nrow .rsum { display: grid; gap: 0.8rem; align-items: center;
+  grid-template-columns: minmax(0, 1fr) 6rem minmax(0, 1.1fr) minmax(0, 1.2fr) minmax(0, 1.5fr); }
 .nhead { font: 600 0.75rem var(--font-text); letter-spacing: 0.1em; text-transform: uppercase; color: var(--muted);
   padding: 0.5rem 0; }
 .list { border-top: 1px solid var(--rule); }
-.grp { font: 600 0.78rem var(--font-text); letter-spacing: 0.1em; text-transform: uppercase; color: var(--muted);
-  padding: 1.1rem 0 0.3rem; border-bottom: 1px solid var(--rule-soft); }
-.grp span { text-transform: none; letter-spacing: 0; font-weight: 400; }
-.grp[hidden], .nrow[hidden], .nrow [hidden] { display: none; }
+.nrow[hidden], .nrow [hidden] { display: none; }
 .nrow { border-bottom: 1px solid var(--rule-soft); }
 .nrow .rsum { padding: 0.7rem 0; cursor: pointer; }
 .nrow .nm { font-weight: 600; color: var(--ink); overflow-wrap: anywhere; }
-.nrow .nm small { display: block; font-weight: 400; font-size: 0.82rem; color: var(--muted); }
+.nrow .open-row { font: inherit; color: inherit; background: none; border: 0; border-radius: 0; padding: 0;
+  min-height: 0; text-align: left; cursor: pointer; }
+.nrow .open-row:hover:not(:disabled) { background: none; color: var(--accent); }
+.nrow .aa { margin-left: 0.35rem; font-size: 0.75rem; font-weight: 400; color: var(--muted); text-decoration: none;
+  cursor: help; }
+.nrow .kd small { display: block; font-size: 0.78rem; color: var(--muted); }
 .nrow .when { font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .nrow .when.und { color: var(--ink); font-weight: 600; }
-.nrow .confirm-role.quick { min-height: 32px; padding: 0.3em 0.8em; justify-self: start; }
-.nrow .open-row { justify-self: end; min-height: 32px; padding: 0.25em 0.7em; border-color: var(--rule-soft); }
+.nrow .nnote { display: flex; gap: 0.5rem; align-items: center; flex-wrap: wrap; font-size: 0.82rem; color: var(--muted); }
 .nrow.open { border-top: 3px solid var(--ink); padding-bottom: 1.5rem; }
-/* the card rule (ADR 0083): accent while the open row needs work (no reveal decided, or a role to confirm) */
-.nrow.open[data-unset='1'], .nrow.open[data-group='role?'] { border-top-color: var(--accent); }
+/* the card rule (ADR 0083): accent while the open row is still to decide */
+.nrow.open[data-group='card'] { border-top-color: var(--accent); }
 .nrow.open .rsum .nm { font: 500 var(--step-1) var(--font-display); font-variation-settings: var(--display-axes); }
-.nrow .detail > .hint:first-child { margin-top: 0; }
-.nrow .ask { font-size: 1rem; color: var(--ink); margin: 0.4rem 0 0.7rem; }
-.nrow .ask strong { color: var(--ink); }
-.nrow .sect { margin: 0.9rem 0 0.45rem; }
+.nrow .fields { display: grid; grid-template-columns: 11rem minmax(0, 1fr); gap: 0.9rem 1.2rem; align-items: start;
+  padding-top: 0.4rem; }
+.nrow .fields > .lbl, .nrow .fields > label { font-weight: 600; color: var(--ink); padding-top: 0.5rem; }
+.nrow .fields .val { padding-top: 0.5rem; }
+.nrow .fields input.box, .nrow .fields textarea.forms { display: block; width: 100%; max-width: 26rem; box-sizing: border-box;
+  font: var(--step--1) / 1.4 var(--font-text); color: var(--ink); background: var(--raised);
+  border: 1px solid var(--rule-soft); border-radius: var(--radius); padding: 0.5rem 0.65rem; margin: 0; }
+.nrow .fields input.box:focus, .nrow .fields textarea.forms:focus { border-color: var(--ink); }
+.nrow .fields [readonly] { color: var(--muted); }
+.nrow .fields label.check { display: inline-flex; gap: 0.45rem; align-items: center; padding-top: 0.5rem; }
+.nrow .choose { margin-top: 0.7rem; }
 .cands { display: grid; gap: 0.7rem; margin-bottom: 0.6rem; }
 .cand { display: grid; grid-template-columns: 1.6rem 13rem minmax(0, 1fr); gap: 0.9rem; align-items: start;
   padding: 0.75rem; border: 1px solid var(--rule-soft); border-radius: var(--radius); cursor: pointer; }
@@ -1497,31 +1506,26 @@ button.p:hover:not(:disabled), .btn.p:hover { background: var(--accent); color: 
 .cand .play:hover:not(:disabled) { background: var(--fleet-stage-2); color: var(--fleet-ink); }
 .cand .nofr { border: 1px dashed var(--rule-soft); border-radius: 4px; aspect-ratio: 16 / 9; display: grid;
   place-items: center; text-align: center; font-size: 0.8rem; color: var(--muted); padding: 0.5rem; }
-.nrow .more, .nrow .later { font-size: 0.85rem; color: var(--muted); margin: 0 0 0.8rem; }
-.nrow .texts { display: grid; grid-template-columns: minmax(0, 14rem) minmax(0, 1fr) minmax(0, 14rem); gap: 0.9rem;
-  margin-bottom: 1rem; }
-.nrow .texts label { display: block; font-size: 0.85rem; font-weight: 600; color: var(--ink); margin-bottom: 0.25rem; }
-.nrow .texts input.box, .nrow .texts select { width: 100%; font: var(--step--1) / 1.4 var(--font-text); color: var(--ink);
-  background: var(--raised); border: 1px solid var(--rule-soft); border-radius: var(--radius); padding: 0.5rem 0.65rem;
-  margin-top: 0; }
-.nrow .texts [readonly] { color: var(--muted); }
+.nrow .more { font-size: 0.85rem; color: var(--muted); margin: 0 0 0.8rem; }
 .nrow .hint { font-size: 0.8rem; color: var(--muted); margin: 0.25rem 0 0; }
 .nrow .prob { font-size: 0.8rem; color: var(--conflict); font-weight: 600; margin: 0.25rem 0 0; }
 .nrow .prob label.check, .nrow .hint label.check { display: inline-flex; gap: 0.3rem; align-items: center;
   font-weight: 400; color: var(--ink); margin-left: 0.3rem; }
 .decide { display: flex; gap: 0.6rem; align-items: center; flex-wrap: wrap; border-top: 1px solid var(--rule-soft);
-  padding-top: 0.9rem; }
-.decide .as-name { display: contents; }
-.decide .as-name[hidden] { display: none; }
-.decide .hint { margin: 0; }
+  padding-top: 0.9rem; margin-top: 1.1rem; }
+.decide .grow { flex: 1; }
+.decide .reason.dirty { color: var(--ink-soft); }
 .rail ul.todo li.bad a, .rail ul.todo li.bad .n { color: var(--conflict); }
 .rail ul.files .pill { white-space: normal; text-align: right; }
 .rail .hint { font-size: 0.85rem; color: var(--muted); }
 @media (max-width: 900px) {
   .nhead { display: none; }
-  .nrow .rsum { grid-template-columns: minmax(0, 1fr) 6.5rem minmax(0, 1fr) 4rem; }
-  .nrow .rsum .box { display: none; }
-  .nrow .texts { grid-template-columns: minmax(0, 1fr); }
+  .nrow .rsum { grid-template-columns: minmax(0, 1fr) auto; row-gap: 0.2rem; }
+  .nrow .rsum .box, .nrow .rsum .when { font-size: 0.85rem; color: var(--muted); }
+  .nrow .rsum .when { text-align: right; }
+  .nrow .rsum .nnote { grid-column: 1 / -1; }
+  .nrow .fields { grid-template-columns: minmax(0, 1fr); gap: 0.3rem; }
+  .nrow .fields > .lbl, .nrow .fields > label { padding-top: 0.7rem; }
   .cand { grid-template-columns: 1.6rem minmax(0, 1fr); }
   .cand > :not(input) { grid-column: 2; }
   .cand .fr, .cand .nofr { max-width: 18rem; }
