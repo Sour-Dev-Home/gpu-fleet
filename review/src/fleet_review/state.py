@@ -53,13 +53,16 @@ def scene_views(scenes: list[SceneBorders], store: Store) -> dict[str, SceneView
     views: dict[str, SceneView] = {}
     # neighbours by where the scenes start now, not by the machine's starts: a leftover scene (ADR 0090) fills the
     # time a neighbour's moved border left, which can be after that neighbour's machine start (Task 10's walk)
+    rank: dict[str, int] = {}
+    for s in scenes:
+        rank.setdefault(s.chapter, len(rank))
     order = sorted(
-        range(len(scenes)), key=lambda i: (scenes[i].chapter, first[scenes[i].scene][0].value, i)
+        range(len(scenes)),
+        key=lambda i: (rank[scenes[i].chapter], first[scenes[i].scene][0].value, i),
     )
-    at = {k: n for n, k in enumerate(order)}
     near = [scenes[k] for k in order]
-    for s_i, s in enumerate(scenes):
-        i = at[s_i]
+    # the views come out in this story order, so build_queue sorts a stage by it too (fix wave 10)
+    for i, s in enumerate(near):
         prev = near[i - 1] if i > 0 and near[i - 1].chapter == s.chapter else None
         nxt = near[i + 1] if i + 1 < len(near) and near[i + 1].chapter == s.chapter else None
         start, end = first[s.scene]
@@ -269,7 +272,7 @@ def build_queue(
     near: set[str] = set()
     if last is not None and last.scene in views:
         near = {n for n in (views[last.scene].prev, views[last.scene].next) if n}
-    order = {s.scene: i for i, s in enumerate(scenes)}
+    order = {name: i for i, name in enumerate(views)}  # story order: chapters, then current starts
     items: list[QueueItem] = []
     for name, v in views.items():
         if confirmed(v):

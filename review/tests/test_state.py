@@ -449,3 +449,26 @@ def test_progress_counts_open_items_of_the_chapter():
     assert p.stage_open == {1: 1, 2: 1, 3: 1, 4: 0, 5: 0}
     assert p.stage_done == {1: 0, 2: 3, 3: 0, 4: 0, 5: 1}
     assert p.done + sum(p.stage_open.values()) == p.total
+
+
+def test_two_scenes_whose_corrected_starts_swap_still_meet_their_conflict(data, store):
+    # fix wave 6: neighbours by current start. ch1-s003 now starts before ch1-s002 (12 < 15) and its corrected end
+    # (20, the older row) overlaps ch1-s002's corrected start: by machine order the two were never neighbours there
+    scenes = load_scenes(data)
+    store.add("ch1-s003", "border.start", "set", 12.0, based_on=scenes[2].sha256)
+    store.add("ch1-s003", "border.end", "set", 20.0, based_on=scenes[2].sha256)
+    store.add("ch1-s002", "border.start", "set", 15.0, based_on=scenes[1].sha256)
+    views = scene_views(scenes, store)
+    assert (views["ch1-s003"].next, views["ch1-s002"].prev) == ("ch1-s002", "ch1-s003")
+    assert "ch1-s002" in views["ch1-s003"].conflict  # the older correction is flagged
+    assert views["ch1-s002"].conflict is None
+    i = by_scene(build_queue(scenes, store, {}))["ch1-s003"]
+    assert (i.stage, i.kind) == (1, "conflict")
+
+
+def test_queue_order_inside_a_stage_follows_the_current_starts(data, store):
+    # fix wave 10: build_queue orders by where scenes start now, as scene_views does; ch1-s003's start moved to 5
+    scenes = load_scenes(data)
+    store.add("ch1-s003", "border.start", "set", 5.0, based_on=scenes[2].sha256)
+    q = build_queue(scenes, store, {})
+    assert [i.scene for i in q if i.stage == 2] == ["ch1-s001", "ch1-s003", "ch1-s002"]
