@@ -11,7 +11,8 @@ let ok = true;
 const check = (name, pass, got) => { ok &&= !!pass; results.push(`${pass ? "PASS" : "FAIL"} ${name}: ${got}`); };
 const row = who => `article.nrow[data-speaker='${who}']`;
 const STEP = "#card .step:not([hidden])";
-const q = s => JSON.stringify(s);
+const ESC = { "<": "\\u003C", ">": "\\u003E", "/": "\\u002F", "\u{2028}": "\\u2028", "\u{2029}": "\\u2029" };
+const q = s => JSON.stringify(s).replace(/[<>/\u{2028}\u{2029}]/gu, c => ESC[c]);
 
 let demo, b;
 try {
@@ -71,7 +72,7 @@ try {
     const out = { bg: [f.backgroundColor, t.backgroundColor], fg: [f.color, t.color] }; p.remove(); return JSON.stringify(out); })()`);
   // another tab: the same page's own body builder, with the based_on this page holds
   const otherTab = (action, who, extra) => b.js(`(async () => {
-    const body = NamesPlan.body(${q(action)}, ${q(who)}, { basedOn: document.getElementById("names-list").dataset.basedOn, ...${JSON.stringify(extra)} });
+    const body = NamesPlan.body(${q(action)}, ${q(who)}, { basedOn: document.getElementById("names-list").dataset.basedOn, ...JSON.parse(${q(JSON.stringify(extra ?? {}))}) });
     const r = await fetch("/api/names", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
     return r.status; })()`);
 

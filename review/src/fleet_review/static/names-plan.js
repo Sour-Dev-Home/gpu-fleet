@@ -4,21 +4,20 @@
 (function (root) {
   // The table's filters (ADR 0088). "undecided" has no button: the queue's "names undecided" item and the chapter
   // files' "waits for N" link to it, and it means what they count (no reveal decided, waiting or not).
-  const FILTERS = {
-    names: r => r.kind === "name",
-    labels: r => r.kind === "role",
-    waiting: r => r.group === "waiting",
-    look: r => r.group === "check",
-    undecided: r => !!r.unset,
-  };
-  const has = (o, k) => typeof k === "string" && Object.prototype.hasOwnProperty.call(o, k);
+  const FILTERS = new Map([
+    ["names", r => r.kind === "name"],
+    ["labels", r => r.kind === "role"],
+    ["waiting", r => r.group === "waiting"],
+    ["look", r => r.group === "check"],
+    ["undecided", r => !!r.unset],
+  ]);
   // The chapter list holds "chN" (talks there) and "reveal:chN" (the name is revealed there, spec 5).
   const REVEAL = "reveal:";
   const inChapter = (r, ch) => !ch
     || (ch.startsWith(REVEAL) ? r.revealIn === ch.slice(REVEAL.length) : r.chapters.includes(ch));
   function filterRows(rows, { query, filter, chapter, hideUncaptured }) {
     const q = (query || "").trim().toLowerCase();
-    const keep = has(FILTERS, filter) ? FILTERS[filter] : () => true; // "all", none or an unknown word: every row
+    const keep = FILTERS.get(filter) || (() => true); // "all", none or an unknown word: every row
     return rows.filter(r =>
       (!q || [r.speaker, ...r.forms].some(s => s.toLowerCase().includes(q))) &&
       keep(r) && inChapter(r, chapter) && (!hideUncaptured || r.captured)).map(r => r.id);

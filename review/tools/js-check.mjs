@@ -902,6 +902,11 @@ test("names: the table's filters are names, labels, waiting and needs a look (AD
   assert.deepEqual(only("waiting"), ["sp-b"]);
   assert.deepEqual(only("look"), ["sp-d"]);
 });
+test("names: no filter, all or an unknown word keeps every row, even an Object.prototype name", () => {
+  const every = ROWS.map(r => r.id);
+  for (const f of ["all", "", undefined, null, "nope", "constructor", "__proto__", "toString", "hasOwnProperty"])
+    assert.deepEqual(only(f), every, String(f));
+});
 test("names: the filters and the chapter combine", () => {
   assert.deepEqual(only("names", "ch2"), ["sp-a"]);
   assert.deepEqual(only("names", "", true), ["sp-a", "sp-d"]);
