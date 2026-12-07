@@ -229,7 +229,11 @@ def undo_rate(data: Path) -> dict | None:
     if not record_path.is_file():
         raise RateChanged("no speech-rate save to undo")
     record = _read_json(record_path)
-    if not isinstance(record, dict) or set(record) != {"previous", "wrote"}:
+    if (
+        not isinstance(record, dict)
+        or set(record) != {"previous", "wrote"}
+        or not (record["previous"] is None or isinstance(record["previous"], dict))
+    ):
         raise RateChanged(f"{record_path}: not a speech-rate undo record")
     try:
         now = read_rate(data)

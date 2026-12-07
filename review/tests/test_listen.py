@@ -487,6 +487,22 @@ def test_speech_rate_undo_refuses_when_the_file_changed_or_twice(make_client, ro
     assert c.post("/api/speech-rate/undo").status_code == 409  # one save, one Undo
 
 
+@pytest.mark.parametrize("previous", [[1, 2], "fast", 14.0])
+def test_speech_rate_undo_refuses_a_record_whose_previous_is_not_a_rate(
+    make_client, room, previous
+):
+    c = make_client()
+    wrote = c.post("/api/speech-rate", json=RATE_A).json()
+    record = room / "review" / "speech-rate.prev.json"
+    record.write_text(
+        json.dumps({"previous": previous, "wrote": wrote}), encoding="utf-8"
+    )  # a hand edit
+    r = c.post("/api/speech-rate/undo")
+    assert r.status_code == 409, r.text
+    path = room / "review" / "speech-rate.json"
+    assert json.loads(path.read_text(encoding="utf-8")) == wrote  # the rate file is not overwritten
+
+
 def test_save_t_writes_the_local_config(make_client, room):
     c = make_client()
     assert c.post("/api/pass2-config", json={"snap_t": 1.25}).json()["snap_t"] == 1.25
