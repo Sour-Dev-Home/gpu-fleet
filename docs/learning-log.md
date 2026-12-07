@@ -1319,3 +1319,43 @@ change during the wait; asking the rule again is right. Red first: the refused-s
 enabled on a clean row) and the double click on the shared box sent 2 POSTs instead of 1.
 
 **Numbers:** 2 new Python tests, 1 new Node unit test, 3 new browser checks (64 total); cost $0.
+
+## 2026-12-07: one canonical set, an inventory page, and a check that holds it (ADR 0091)
+
+**Built:** theme tokens as `light-dark()` pairs; the seven contrast failures fixed globally; canonical shared
+rules with forceable states; `/styleguide` (demo only) showing every kind in both themes with the open drift cases;
+`design-check.mjs` (eight rules, the seven plus `themes`, each proven red with `--mutate`); the `fleet-design` skill.
+
+**Learned:**
+- *`light-dark()` resolves per element, so it needs `color-scheme`.* The function picks its side from the
+  `color-scheme` of the element it is used on. One token written as a pair replaces a light block plus a dark override
+  block, and the `/styleguide` page can show both themes side by side by setting `color-scheme` on two columns.
+- *WCAG 1.4.11: a fill can be the edge.* A control whose fill against the page is under 3:1 needs a border that
+  is 3:1; a solid fill that is itself 3:1 against the page needs none. The contrast list has both cases.
+- *A size check compares at the same viewport width.* With fluid type (`clamp()`), two copies of the same heading
+  measured at different widths differ for no reason. The check measures every record at one width, then compares.
+- *`aria-describedby` reads hidden text.* A reason for a disabled control must exist only while the control is
+  disabled, or it describes a state the control is not in.
+- *A drift sample that matches its own selector can never go stale.* The check skips samples outside the theme
+  columns, so a fixed page shows up as a stale allowlist entry.
+
+**Numbers:** `design-check`: 8 rules, a full run of about 26 s over 8,628 records. Findings on the first full run: 17
+FAIL, then 12 after reconciliation (Task 8, first pass), then 0 after the maintainer-approved page fixes (ALL PASS
+(8)); the DRIFT findings were A15 4, A16 2, D1 36, D19 4, D5 4. Open drift cases in `styleguide.DRIFT`: 22, of which 5
+excuse a check rule (the other 17 are shown, not checked). Contrast, before to after: 1.48 to about 6, 1.32 to 3.5,
+1.42 to none (the fill is the edge), 1.04 to over 10, 3.08 to over 10, 3.03 to about 6. The stage problem token
+`--fleet-conflict` is 5.9:1 (light) and 5.4:1 (dark); `.stage .pill.todo` was 1.14:1. Cost $0.
+
+**Failures along the way:**
+- The images-ready wait first skipped every lazy image, and every frame image is lazy, so it waited for nothing. The
+  skip had cut the run from 429 s to 25 s, which looked like a win. The fix waits for lazy images in view only: 26 s.
+  Lesson: a fast check is a suspect, not a result.
+- Task 7 changed the select's `min-height` to a `calc()` (37.9 to 39.6 px, under the 40 px floor), which broke two
+  pins from Task 3. The per-task reviews ran only the narrow tests, so it surfaced at the next full pytest run. Fixed
+  with `min-height: 40px` and a `height` calc.
+- The first reason links were static: a hidden "no voices" note still described Save speech rate, and an enabled Save T
+  was described by what it would do. The link must exist only while the control is disabled.
+- The drift section's own "today" samples would have matched their own DRIFT selectors, so no case could go stale.
+- `bible-check`'s lightbox click flaked once in four runs (Task 2).
+- The 12 findings no spec case named (3 accent uses, 9 disabled controls without a linked reason) stopped the run for
+  a ruling; the rulings applied the approved rules and mockups.
