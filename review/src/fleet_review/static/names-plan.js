@@ -1,31 +1,30 @@
-// The names page's choices (ADR 0070), pure over the rows' data attributes; names.js does the DOM and
-// review/tools/js-check.mjs tests these in Node.
+// The names page's choices (ADR 0070, ADR 0088), pure over the rows' and the card's data attributes; names.js does
+// the DOM and review/tools/js-check.mjs tests these in Node.
 "use strict";
 (function (root) {
-  const GROUP = { undecided: "undecided", roles: "role?", check: "check", decided: "decided" };
-
-  // The rows a search, a filter button, the chapter and the "hide not captured" setting leave on screen. The chapter
-  // list holds "chN" (talks there) and "reveal:chN" (the name is revealed there, spec 5).
+  // The table's filters (ADR 0088). "undecided" has no button: the queue's "names undecided" item and the chapter
+  // files' "waits for N" link to it, and it means what they count (no reveal decided, waiting or not).
+  const FILTERS = {
+    names: r => r.kind === "name",
+    labels: r => r.kind === "role",
+    waiting: r => r.group === "waiting",
+    look: r => r.group === "check",
+    undecided: r => !!r.unset,
+  };
+  const has = (o, k) => typeof k === "string" && Object.prototype.hasOwnProperty.call(o, k);
+  // The chapter list holds "chN" (talks there) and "reveal:chN" (the name is revealed there, spec 5).
   const REVEAL = "reveal:";
   const inChapter = (r, ch) => !ch
     || (ch.startsWith(REVEAL) ? r.revealIn === ch.slice(REVEAL.length) : r.chapters.includes(ch));
-  // Undecided means no reveal decided (known_from "unset"), whatever the row's group: a speaker proposed as a role
-  // is listed under Roles to confirm and is still undecided (review I1). One meaning for the filter, Next undecided,
-  // the header's pill and the chapter files' "waits for N".
-  const isUndecided = r => r.group === "undecided" || !!r.unset;
-  const inGroup = (r, group) => !group || (group === "undecided" ? isUndecided(r) : r.group === group);
   function filterRows(rows, { query, filter, chapter, hideUncaptured }) {
     const q = (query || "").trim().toLowerCase();
-    const group = GROUP[filter]; // "all", none or an unknown word: every group
+    const keep = has(FILTERS, filter) ? FILTERS[filter] : () => true; // "all", none or an unknown word: every row
     return rows.filter(r =>
       (!q || [r.speaker, ...r.forms].some(s => s.toLowerCase().includes(q))) &&
-      inGroup(r, group) &&
-      inChapter(r, chapter) &&
-      (!hideUncaptured || r.captured)).map(r => r.id);
+      keep(r) && inChapter(r, chapter) && (!hideUncaptured || r.captured)).map(r => r.id);
   }
-  // The same label pages.known_label renders before the page is live.
-  const knownLabel = c =>
-    `Known from here: ${c.chapter || "no chapter"} · ${c.event} · ${c.order}${c.approximate ? " (approximate)" : ""}`;
+  // A candidate line in one phrase: the reason beside "From this line" once a line is picked.
+  const lineLabel = c => `${c.chapter || "no chapter"} · ${c.event} · ${c.order}${c.approximate ? " (approximate)" : ""}`;
   // One form per line, trimmed, no blanks, no repeats ignoring case (the server's rule, names._forms).
   function parseForms(text) {
     const seen = new Set(), out = [];
@@ -33,34 +32,26 @@
       if (!seen.has(f.toLowerCase())) { seen.add(f.toLowerCase()); out.push(f); }
     return out;
   }
-  // A decided row's Save: accent only when the box (as the server trims it) or the forms changed.
-  function editState(orig, cur) {
-    const changed = orig.box.trim() !== cur.box.trim() || JSON.stringify(orig.forms) !== JSON.stringify(cur.forms)
-      || !!orig.exactCase !== !!cur.exactCase; // ADR 0086's "also an ordinary word" box
-    return { changed, label: changed ? "Save" : "Saved" };
+  // An open row (ADR 0088): how many fields differ from what the server holds. `moment` is a chosen line, "unset"
+  // for back to undecided, or null for no change.
+  function dirtyCount(orig, cur) {
+    let n = 0;
+    if (orig.box.trim() !== cur.box.trim()) n += 1;
+    if (JSON.stringify(orig.forms) !== JSON.stringify(cur.forms)) n += 1;
+    if (!!orig.exactCase !== !!cur.exactCase) n += 1;
+    if (cur.moment != null) n += 1;
+    return n;
   }
-  // The undecided row after afterId: captured chapters first (their names.json waits), then the rest, each with the
-  // Undecided group before proposed roles; wraps.
-  function nextUndecided(rows, afterId) {
-    const und = rows.filter(isUndecided);
-    const rank = r => (r.captured ? 0 : 2) + (r.group === "undecided" ? 0 : 1);
-    const ranked = und.map((r, i) => [rank(r), i, r]).sort((a, b) => a[0] - b[0] || a[1] - b[1]).map(x => x[2]);
-    if (!ranked.length) return null;
-    const next = ranked[(ranked.findIndex(r => r.id === afterId) + 1) % ranked.length].id;
-    return next === afterId ? null : next;
-  }
-  // Where the page goes after a save: a decision on an undecided row moves on to the next one; an edit, a kind, or a
-  // change to a row that was already decided stays on that row.
-  function afterSave(action, rows, id) {
-    const row = rows.find(r => r.id === id);
-    if ((action === "decide" || action === "never") && row && isUndecided(row))
-      return nextUndecided(rows, id) || id;
-    return id;
-  }
-  // The POST /api/names body. The pick is exactly {kind, index, event, order, approximate} (names._pick).
+  const dirtyText = n => n === 0 ? "No changes" : `${n} change${n === 1 ? "" : "s"} not saved`;
+  // The one Save of an open row: a chosen line decides, back to undecided undecides, anything else is an edit; the
+  // box, the forms and the exact-case box go with it.
+  const saveAction = moment => moment === "unset" ? "undecide" : moment ? "decide" : "edit";
+  // The POST /api/names body. The pick is exactly {kind, index, event, order, approximate} (names._pick). wait and
+  // unwait carry the speaker only: the server counts the said-as-name lines itself (ADR 0088).
   function body(action, speaker, x) {
     if (action === "shared") return { action, based_on: x.basedOn, form: x.form, on: x.on };
     if (action === "rewrite") return { action, based_on: x.basedOn };
+    if (action === "wait" || action === "unwait") return { action, speaker, based_on: x.basedOn };
     const plainAction = action === "never" || action === "keep" ? "decide" : action;
     const b = { action: plainAction, speaker, based_on: x.basedOn };
     if (action === "never") b.known_from = null;
@@ -70,13 +61,51 @@
       b.known_from = { event: c.event, order: c.order };
       b.pick = { kind: c.kind, index: c.index, event: c.event, order: c.order, approximate: c.approximate };
     }
-    if (action === "decide" || action === "never" || action === "edit") {
+    if (["decide", "never", "edit", "undecide"].includes(action)) {
       if (x.box !== undefined) b.box = x.box;
       if (x.formsText !== undefined) b.forms = parseForms(x.formsText);
       if (x.exactCase !== undefined) b.exact_case = x.exactCase;
     }
     if (action === "kind") b.kind = x.kind;
     return b;
+  }
+  // ---- the card (ADR 0088) ----
+  // The step after `step`, or null after the last (or for a step the name does not have).
+  function nextStep(steps, step) {
+    const i = steps.indexOf(step);
+    return i >= 0 && i + 1 < steps.length ? steps[i + 1] : null;
+  }
+  // Where the card opens: the step a save's reload stored for this same name, else its first step. A stored step for
+  // another name, or a step this name does not have, is ignored.
+  function cardResume(saved, id, steps) {
+    let s = null;
+    try { s = saved ? JSON.parse(saved) : null; } catch { s = null; }
+    if (!s || s.id !== id || !steps.includes(s.step)) return { step: steps[0], done: [] };
+    const done = (Array.isArray(s.done) ? s.done : []).filter(d => steps.includes(d) && d !== s.step);
+    return { step: s.step, done };
+  }
+  // What one answer does: `post` is [action, body fields] (null when the answer is the row's value already: nothing to
+  // save, the card moves on); `last` when the name leaves the card; `stay` when the card stays on this step.
+  // cur: the card's data (box, forms, exact, kind); x: basedOn and what the step's fields hold.
+  function cardAnswer(step, answer, cur, x) {
+    const base = { basedOn: x.basedOn };
+    const formsText = cur.forms.join("\n");
+    if (step === "kind")
+      return answer === cur.kind ? { post: null, last: false }
+        : { post: ["kind", { ...base, kind: answer }], last: answer === "role" };
+    if (step === "case") {
+      const want = answer === "yes";
+      return want === cur.exact ? { post: null, last: false }
+        : { post: ["edit", { ...base, box: cur.box, formsText, exactCase: want }], last: false };
+    }
+    if (step === "box")
+      return x.box.trim() === cur.box.trim() ? { post: null, last: false }
+        : { post: ["edit", { ...base, box: x.box, formsText }], last: false };
+    if (answer === "forms") return { post: ["edit", { ...base, box: cur.box, formsText: x.formsText }], last: false, stay: true };
+    if (answer === "pick") return { post: ["decide", { ...base, cand: x.cand }], last: true };
+    if (answer === "wait") return { post: ["wait", base], last: true };
+    if (answer === "never") return { post: ["never", base], last: true };
+    return { post: null, last: false };
   }
   // The "Candidates per kind" setting: later "someone says it" moments fold away; the checked one and a first line
   // always stay.
@@ -91,6 +120,7 @@
            "check this row and decide again.",
     staleUndo: "The names changed in another tab, so nothing was undone.",
     saved: "Saved",
+    waited: "Waiting for later lines: it comes back to the card when a newly loaded script says the name.",
     undone: "Undone",
     rewritten: "The record file and the chapter files were rewritten from the log",
     unsure: "The server did not say whether the change was stored, so the page now shows the saved names: " +
@@ -100,8 +130,8 @@
   // with a note (409: another tab changed the names), offer Rewrite (a JSON 500: the change is logged but a file
   // was not rewritten; Rewrite comes back to `rowId`), reload the row from the server (no answer, or another 5xx:
   // the change may have been stored before the failure, so the page shows the stored truth, re-review N4), or say
-  // the server's sentence (a 4xx). `undoControl`: a control flipped for this change (a checkbox, the kind) goes
-  // back, which only a 4xx allows, as it stored nothing. names.js shows `message` with textContent only.
+  // the server's sentence (a 4xx). `undoControl`: a control flipped for this change (a checkbox) goes back, which
+  // only a 4xx allows, as it stored nothing. names.js shows `message` with textContent only.
   function onAnswer(status, json, what, rowId) {
     if (status >= 200 && status < 300) return { do: "go", undoControl: false };
     const d = json && json.detail;
@@ -119,10 +149,10 @@
     const raw = String(hash || "").replace(/^#/, "");
     try { return decodeURIComponent(raw); } catch { return raw; }
   }
-  // On load: a note means a save (or a refused one) reloaded the page, so the reopened row takes the focus.
+  // On load: a note means a save (or a refused one) reloaded the page, so the row or the card takes the focus.
   const onLoad = note => ({ focus: !!note, note: note || null,
                             error: note === NOTES.stale || note === NOTES.staleUndo ||
                                    (typeof note === "string" && note.startsWith(NOTES.unsure)) });
-  root.NamesPlan = { filterRows, knownLabel, parseForms, editState, nextUndecided, afterSave, body, candVisible,
-                     moreText, onAnswer, hashId, onLoad, NOTES };
+  root.NamesPlan = { filterRows, lineLabel, parseForms, dirtyCount, dirtyText, saveAction, body, nextStep, cardResume,
+                     cardAnswer, candVisible, moreText, onAnswer, hashId, onLoad, NOTES };
 })(globalThis);

@@ -1,5 +1,6 @@
-// The names page (ADR 0070): the DOM only. Every rule (filters, labels, bodies, where to go next, what an answer
-// means) is in names-plan.js, tested in Node. Every string from the server reaches the page through textContent.
+// The names page (ADR 0070, ADR 0088): the DOM only. Every rule (filters, bodies, the card's steps, an open row's
+// changes, what an answer means) is in names-plan.js, tested in Node. Every string from the server reaches the page
+// through textContent.
 "use strict";
 (function () {
   if (!document.getElementById("names-list")) return;
@@ -8,11 +9,14 @@
   const list = $("#names-list");
   const articles = () => [...list.querySelectorAll("article.nrow")];
   const rowOf = a => ({ id: a.id, speaker: a.dataset.speaker, forms: a.dataset.search.split("\n"), group: a.dataset.group,
-                        chapters: a.dataset.chapters ? a.dataset.chapters.split(" ") : [], captured: a.dataset.captured === "1",
-                        revealIn: a.dataset.reveal || "", unset: a.dataset.unset === "1" });
-  const NOTE = "fleet-names-note", PER = "fleet-names-per", HIDE = "fleet-names-hide";
+                        kind: a.dataset.kind, chapters: a.dataset.chapters ? a.dataset.chapters.split(" ") : [],
+                        captured: a.dataset.captured === "1", revealIn: a.dataset.reveal || "", unset: a.dataset.unset === "1" });
+  const candOf = i => ({ kind: i.dataset.kind, index: Number(i.dataset.index), event: i.dataset.event,
+                         order: Number(i.dataset.order), approximate: i.dataset.approximate === "true",
+                         chapter: i.dataset.chapter });
+  const NOTE = "fleet-names-note", CARD = "fleet-names-card", PER = "fleet-names-per", HIDE = "fleet-names-hide";
 
-  // ---- after a save the page reloads on the row to show next; a note set before the reload is shown after it ----
+  // ---- after a save the page reloads on the row or the card; a note set before the reload is shown after it ----
   // The page puts the reopened row in view itself: the browser's own restoration would scroll elsewhere (review M2).
   history.scrollRestoration = "manual";
   function reloadAt(id, note) {
@@ -21,11 +25,12 @@
     location.reload();
   }
   const problem = $("#names-problem"), rewrite = $("#names-rewrite");
-  // what: "undo" for the rail's Undo; undoControl puts back a control flipped for a change that was refused
-  function answer(status, json, row, ok, what, undoControl) {
-    const r = P.onAnswer(status, json, what, row ? row.id : null);
+  // rowId: the row (or "card") to come back to; undoControl puts back a control flipped for a refused change
+  function answer(status, json, rowId, ok, what, undoControl) {
+    const r = P.onAnswer(status, json, what, rowId);
     if (r.do === "go") return ok();
-    if (r.do === "refresh") return reloadAt(row ? row.id : null, r.note);
+    if (rowId === "card") sessionStorage.removeItem(CARD); // not saved, or not known: the card starts again
+    if (r.do === "refresh") return reloadAt(rowId, r.note);
     if (r.do === "reload") return reloadAt(r.rowId, r.note); // maybe stored: show the server's state (re-review N4)
     if (r.undoControl && undoControl) undoControl();
     toast(r.message, true);
@@ -48,26 +53,105 @@
       return [0, { detail: `the server did not answer (${e.message})` }];
     }
   }
-  async function send(row, action, extra, undoControl) {
-    const body = P.body(action, row ? row.dataset.speaker : null, { basedOn: list.dataset.basedOn, ...extra });
+  async function send(a, action, extra, undoControl) {
+    const body = P.body(action, a.dataset.speaker, { basedOn: list.dataset.basedOn, ...extra });
     const [status, json] = await call("/api/names", body);
-    answer(status, json, row, () => {
-      if (!row) return reloadAt(null, P.NOTES.saved);
-      const shown = articles().filter(a => !a.hidden || a === row).map(rowOf);
-      reloadAt(P.afterSave(action, shown, row.id), P.NOTES.saved);
-    }, "save", undoControl);
+    answer(status, json, a.id, () => reloadAt(a.id, P.NOTES.saved), "save", undoControl);
   }
   rewrite.addEventListener("click", async () => {
     const [status, json] = await call("/api/names", P.body("rewrite", null, { basedOn: rewrite.dataset.basedOn }));
     answer(status, json, null, () => reloadAt(rewrite.dataset.row || null, P.NOTES.rewritten));
   });
 
-  // ---- filters: search, the group buttons, the chapter, and the "hide not captured" setting ----
+  // ---- the card (ADR 0088): the next name, one step shown at a time; Back is the page's own ----
+  const card = $("#card[data-steps]");
+  let focusCard = () => {};
+  if (card) {
+    const steps = card.dataset.steps.split(" ");
+    const cur = { box: card.dataset.box, forms: JSON.parse(card.dataset.forms), exact: card.dataset.exact === "1",
+                  kind: card.dataset.kind };
+    const stepEl = s => $(`.step[data-step='${s}']`, card);
+    const state = P.cardResume(sessionStorage.getItem(CARD), card.dataset.id, steps);
+    sessionStorage.removeItem(CARD);
+    const show = (step, focus) => {
+      state.step = step;
+      for (const s of steps) stepEl(s).hidden = s !== step;
+      for (const li of card.querySelectorAll(".steps li")) {
+        li.classList.toggle("done", state.done.includes(li.dataset.step));
+        if (li.dataset.step === step) li.setAttribute("aria-current", "step"); else li.removeAttribute("aria-current");
+      }
+      if (focus) $(".q", stepEl(step)).focus();
+    };
+    focusCard = () => show(state.step, true);
+    const markDone = step => { state.done = [...state.done.filter(d => d !== step), step]; };
+    // the step a save's reload comes back to, for this name only (NamesPlan.cardResume)
+    const keep = step => sessionStorage.setItem(CARD, JSON.stringify({ id: card.dataset.id, step, done: state.done }));
+    async function post(step, r) {
+      const [action, x] = r.post;
+      const [status, json] = await call("/api/names", P.body(action, card.dataset.cardSpeaker, x));
+      answer(status, json, "card", () => {
+        if (r.last) sessionStorage.removeItem(CARD);
+        else if (r.stay) keep(step);
+        else { markDone(step); keep(P.nextStep(steps, step)); }
+        reloadAt("card", action === "wait" ? P.NOTES.waited : P.NOTES.saved);
+      }, "save");
+    }
+    card.addEventListener("click", e => {
+      const b = e.target.closest("button");
+      if (!b) return;
+      const step = b.closest(".step")?.dataset.step;
+      if (b.matches(".play")) { e.preventDefault(); play(b); return; }
+      if (b.matches(".back")) { // the step before, with its saved answer lit (the server rendered it)
+        const prev = state.done.at(-1) || steps[steps.indexOf(state.step) - 1];
+        if (prev) { state.done = state.done.filter(d => d !== prev); show(prev, true); }
+        return;
+      }
+      if (b.matches("[data-open]")) {
+        const panel = document.getElementById(b.dataset.open);
+        panel.hidden = !panel.hidden;
+        b.setAttribute("aria-expanded", String(!panel.hidden));
+        if (!panel.hidden) $("textarea", panel).focus();
+        return;
+      }
+      if (!b.matches("button.ans") || b.disabled) return;
+      const picked = $(".cand input:checked", card), field = $("#card-box"), spell = $("#card-forms-t");
+      const r = P.cardAnswer(step, b.dataset.answer, cur, { basedOn: list.dataset.basedOn,
+        box: field ? field.value : cur.box, formsText: spell ? spell.value : "", cand: picked ? candOf(picked) : null });
+      if (r.post) { post(step, r); return; }
+      markDone(step);
+      const next = P.nextStep(steps, step);
+      if (next) show(next, true);
+    });
+    card.addEventListener("change", async e => {
+      const t = e.target;
+      if (t.matches(".cand input[type=radio]")) {
+        for (const lab of card.querySelectorAll("label.cand")) lab.classList.toggle("sel", lab.contains(t));
+        const from = $("button.ans.from", card);
+        from.disabled = false;
+        from.nextElementSibling.textContent = `Usable from ${P.lineLabel(candOf(t))}`;
+      } else if (t.matches("input.shared-ok")) {
+        const [status, json] = await call("/api/names", P.body("shared", null,
+          { basedOn: list.dataset.basedOn, form: t.dataset.form, on: t.checked }));
+        answer(status, json, "card", () => { keep(state.step); reloadAt("card", P.NOTES.saved); }, "save",
+               () => { t.checked = !t.checked; });
+      }
+    });
+    const field = $("#card-box");
+    if (field) {
+      const keepBtn = $("button.ans[data-answer=box]", card); // its label follows the field
+      field.addEventListener("input", () => { keepBtn.textContent = `Keep “${field.value.trim()}”`; });
+      field.addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); keepBtn.click(); } });
+    }
+    show(state.step, false);
+  }
+
+  // ---- filters: search, the filter buttons, the chapter, and the "hide not captured" setting ----
   const params = new URLSearchParams(location.search);
   const search = $("#names-search"), chapter = $("#names-chapter"), none = $("#names-none");
   const hide = $("#hide-uncaptured"), per = $("#per-kind");
   const segs = [...document.querySelectorAll(".seg button[data-filter]")];
-  let filter = segs.some(b => b.dataset.filter === params.get("filter")) ? params.get("filter") : "all";
+  const asked = params.get("filter"); // "undecided" has no button: the queue's names item links to it
+  let filter = segs.some(b => b.dataset.filter === asked) || asked === "undecided" ? asked : "all";
   search.value = params.get("q") || "";
   if ([...chapter.options].some(o => o.value === params.get("chapter"))) chapter.value = params.get("chapter");
   hide.checked = localStorage.getItem(HIDE) === "1";
@@ -76,11 +160,6 @@
     const shown = new Set(P.filterRows(articles().map(rowOf),
       { query: search.value, filter, chapter: chapter.value, hideUncaptured: hide.checked }));
     for (const a of articles()) a.hidden = !shown.has(a.id) && !a.classList.contains("open");
-    for (const g of list.querySelectorAll(".grp")) { // a group header goes with its rows
-      let n = g.nextElementSibling, any = false;
-      for (; n && !n.classList.contains("grp"); n = n.nextElementSibling) any = any || !n.hidden;
-      g.hidden = !any;
-    }
     none.hidden = articles().some(a => !a.hidden);
     for (const b of segs) b.setAttribute("aria-pressed", String(b.dataset.filter === filter));
     const p = new URLSearchParams(); // the URL keeps the filters, so a save comes back to the same list
@@ -96,9 +175,6 @@
   for (const b of segs) b.addEventListener("click", () => { filter = b.dataset.filter; applyFilters(); });
 
   // ---- the "Candidates per kind" setting ----
-  const candOf = i => ({ kind: i.dataset.kind, index: Number(i.dataset.index), event: i.dataset.event,
-                         order: Number(i.dataset.order), approximate: i.dataset.approximate === "true",
-                         chapter: i.dataset.chapter });
   function applyPer() {
     const n = Number(per.value);
     for (const a of articles()) {
@@ -115,61 +191,45 @@
   per.addEventListener("change", () => { localStorage.setItem(PER, per.value); applyPer(); });
 
   // ---- one row open at a time: its detail, the URL hash, the focus ----
-  const nameOf = a => $(".nm", a).firstChild.textContent;
   function closeRow(a) {
     a.classList.remove("open");
     $(".detail", a).hidden = true;
-    const b = $(".open-row", a);
-    b.setAttribute("aria-expanded", "false");
-    b.setAttribute("aria-label", `Open ${nameOf(a)}`);
-    b.textContent = "›";
+    $(".open-row", a).setAttribute("aria-expanded", "false");
   }
   function openRow(a, focus) {
     for (const o of articles()) if (o !== a && o.classList.contains("open")) closeRow(o);
     if (a.hidden) { filter = "all"; search.value = ""; chapter.value = ""; hide.checked = false; }
     a.classList.add("open");
     $(".detail", a).hidden = false;
-    const b = $(".open-row", a);
-    b.setAttribute("aria-expanded", "true");
-    b.setAttribute("aria-label", `Close ${nameOf(a)}`);
-    b.textContent = "Close";
+    $(".open-row", a).setAttribute("aria-expanded", "true");
     applyFilters();
     history.replaceState(null, "", `${location.pathname}${location.search}#${a.id}`);
     a.scrollIntoView({ block: "start" });
-    if (focus) ($(".cand input:checked", a) || $(".decide button:not([disabled])", a) || b).focus({ preventScroll: true });
+    if (focus) $(".open-row", a).focus({ preventScroll: true });
   }
   const toggle = a => a.classList.contains("open") ? (closeRow(a), applyFilters()) : openRow(a, true);
   function openHash(focus) {
     const id = P.hashId(location.hash);
+    if (id === "card") { if (focus) focusCard(); return; }
     const a = id && document.getElementById(id);
     if (a && a.matches("article.nrow")) openRow(a, !!focus);
   }
-  window.addEventListener("hashchange", () => openHash(true)); // a To do link: the row it names takes the focus
-  const next = $("#next-undecided");
-  if (next) next.addEventListener("click", () => {
-    const cur = articles().find(a => a.classList.contains("open"));
-    const after = cur ? cur.id : null;
-    const id = P.nextUndecided(articles().filter(a => !a.hidden).map(rowOf), after)
-      || P.nextUndecided(articles().map(rowOf), after)
-      || (cur && cur.dataset.unset === "1" ? cur.id : null);
-    if (id) openRow(document.getElementById(id), true);
-  });
+  window.addEventListener("hashchange", () => openHash(true)); // a To do link: what it names takes the focus
 
-  // ---- a row's controls ----
+  // ---- an open row: its fields, its one Save and the count of unsaved changes (ADR 0088) ----
+  const pending = new Map(); // row id -> the chosen line, or "unset" for back to undecided
   const exactBox = a => $("input.exact-case", a);
-  const fields = a => ({ box: $("input.box", a).value, formsText: $("textarea.forms", a).value,
-                         exactCase: exactBox(a) ? exactBox(a).checked : undefined });
+  const now = a => ({ box: $("input.box", a).value, forms: P.parseForms($("textarea.forms", a).value),
+                      exactCase: !!exactBox(a) && exactBox(a).checked, moment: pending.get(a.id) ?? null });
+  const held = a => ({ box: $("input.box", a).defaultValue, forms: P.parseForms($("textarea.forms", a).defaultValue),
+                       exactCase: !!exactBox(a) && exactBox(a).defaultChecked });
   function updateSave(a) {
-    const box = $("input.box", a), forms = $("textarea.forms", a), ex = exactBox(a);
-    const st = P.editState({ box: box.defaultValue, forms: P.parseForms(forms.defaultValue), exactCase: !!ex && ex.defaultChecked },
-                           { box: box.value, forms: P.parseForms(forms.value), exactCase: !!ex && ex.checked });
-    const later = $("button.save-later", a); // an undecided row's Save, decide later (ADR 0087): its label stays
-    if (later) later.disabled = !st.changed;
-    const btn = $("button.save-edit", a);
-    if (!btn) return;
-    btn.disabled = !st.changed;
-    btn.classList.toggle("p", st.changed);
-    btn.textContent = st.label;
+    const n = P.dirtyCount(held(a), now(a));
+    $("button.save-edit", a).disabled = n === 0;
+    $(".reason.dirty", a).textContent = P.dirtyText(n);
+    const box = $("input.box", a), was = $("p.changed", a);
+    was.textContent = `Changed from “${box.defaultValue}”.`;
+    was.hidden = box.value.trim() === box.defaultValue.trim();
   }
   list.addEventListener("input", e => {
     const a = e.target.closest("article.nrow");
@@ -180,37 +240,39 @@
     if (!a) return;
     if (t.matches(".cand input[type=radio]")) {
       for (const lab of a.querySelectorAll("label.cand")) lab.classList.toggle("sel", lab.contains(t));
-      const k = $("button.known.p", a); // an undecided row's button names the moment; "Move the moment here" stays
-      if (k) k.textContent = P.knownLabel(candOf(t));
+      pending.set(a.id, candOf(t));
+      const u = $("button.undecide", a);
+      if (u) u.setAttribute("aria-pressed", "false");
+      updateSave(a);
     } else if (t.matches("input.shared-ok")) {
       send(a, "shared", { form: t.dataset.form, on: t.checked }, () => { t.checked = !t.checked; });
-    } else if (t.matches("select.kind")) {
-      const saved = [...t.options].find(o => o.defaultSelected); // what the server holds
-      send(a, "kind", { kind: t.value }, () => { if (saved) t.value = saved.value; });
-    }
+    } else if (t.matches("input.exact-case")) updateSave(a);
   });
   list.addEventListener("click", e => {
     const a = e.target.closest("article.nrow");
     if (!a) return;
     const b = e.target.closest("button");
-    if (!b) { if (e.target.closest(".rsum")) toggle(a); return; }
-    const undecided = a.dataset.group === "undecided" || a.dataset.group === "role?";
+    if (!b) { if (e.target.closest(".rsum") && !e.target.closest("a")) toggle(a); return; }
     if (b.matches(".open-row")) toggle(a);
     else if (b.matches(".play")) { e.preventDefault(); play(b); }
-    else if (b.matches("button.known")) {
-      const r = $(".cand input:checked", a);
-      if (!r) { toast("Pick a moment first", true); return; }
-      send(a, "decide", { cand: candOf(r), ...fields(a) });
-    }
-    else if (b.matches("button.never")) send(a, "never", undecided ? fields(a) : {});
-    else if (b.matches("button.save-edit, button.save-later")) send(a, "edit", fields(a));
+    else if (b.matches("button.choose")) {
+      const c = document.getElementById(b.getAttribute("aria-controls"));
+      c.hidden = !c.hidden;
+      b.setAttribute("aria-expanded", String(!c.hidden));
+    } else if (b.matches("button.undecide")) {
+      const on = b.getAttribute("aria-pressed") !== "true";
+      b.setAttribute("aria-pressed", String(on));
+      for (const i of a.querySelectorAll(".cand input:checked")) i.checked = false;
+      for (const lab of a.querySelectorAll("label.cand")) lab.classList.remove("sel");
+      if (on) pending.set(a.id, "unset"); else pending.delete(a.id);
+      updateSave(a);
+    } else if (b.matches("button.save-edit")) {
+      const m = pending.get(a.id) ?? null, ex = exactBox(a);
+      send(a, P.saveAction(m), { box: $("input.box", a).value, formsText: $("textarea.forms", a).value,
+        exactCase: ex ? ex.checked : undefined, ...(m && m !== "unset" ? { cand: m } : {}) });
+    } else if (b.matches("button.to-kind")) send(a, "kind", { kind: b.dataset.kind });
+    else if (b.matches("button.unwait")) send(a, "unwait", {});
     else if (b.matches("button.keep-moment")) send(a, "keep", { known: JSON.parse(a.dataset.known) });
-    else if (b.matches("button.confirm-role")) send(a, "kind", { kind: "role" });
-    else if (b.matches("button.keep-name")) {
-      const asName = $(".as-name", a);
-      if (b.dataset.unset === "1" && asName) { asName.hidden = false; b.disabled = true; $("button.known", asName).focus(); }
-      else send(a, "kind", { kind: "name" });
-    }
   });
 
   // ---- Undo the last change (the rail) ----
@@ -240,6 +302,6 @@
   applyPer();
   const load = P.onLoad(sessionStorage.getItem(NOTE));
   sessionStorage.removeItem(NOTE);
-  openHash(load.focus); // after a save's reload the reopened row takes the focus (review M2)
+  openHash(load.focus); // after a save's reload the reopened row, or the card's question, takes the focus (review M2)
   if (load.note) toast(load.note, load.error);
 })();
