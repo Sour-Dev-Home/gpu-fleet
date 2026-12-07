@@ -447,6 +447,60 @@ OK_SAMPLE = [{"chars": 10, "seconds": 1.0}]
 def test_speech_rate_refuses_bad_bodies(make_client, room, body):
     assert make_client().post("/api/speech-rate", json=body).status_code == 400
     assert not (room / "review" / "speech-rate.json").exists()
+    assert not (room / "review" / "speech-rate.prev.json").exists()
+
+
+RATE_A = {"voice": "Test voice", "rate_setting": 1.0, "samples": [{"chars": 30, "seconds": 2.0}]}
+RATE_B = {"voice": "Test voice", "rate_setting": 1.0, "samples": [{"chars": 12, "seconds": 1.0}]}
+
+
+def test_speech_rate_undo_deletes_the_file_when_there_was_none(make_client, room):
+    c = make_client()
+    assert c.post("/api/speech-rate", json=RATE_A).status_code == 200
+    r = c.post("/api/speech-rate/undo")
+    assert r.status_code == 200 and r.json() == {"rate": None}
+    assert not (room / "review" / "speech-rate.json").exists()
+    assert c.get("/api/scene/ch1-s002/listen").json()["rate"] is None
+
+
+def test_speech_rate_undo_restores_the_earlier_file(make_client, room):
+    c = make_client()
+    first = c.post("/api/speech-rate", json=RATE_A).json()
+    assert c.post("/api/speech-rate", json=RATE_B).json()["chars_per_s"] == 12.0
+    r = c.post("/api/speech-rate/undo")
+    assert r.status_code == 200 and r.json() == {"rate": first}
+    path = room / "review" / "speech-rate.json"
+    assert json.loads(path.read_text(encoding="utf-8")) == first
+
+
+def test_speech_rate_undo_refuses_when_the_file_changed_or_twice(make_client, room):
+    c = make_client()
+    c.post("/api/speech-rate", json=RATE_A)
+    path = room / "review" / "speech-rate.json"
+    hand = {"voice": "hand", "rate_setting": 1.0, "chars_per_s": 9.0, "samples": 1}
+    path.write_text(json.dumps(hand), encoding="utf-8")  # another tab, or a hand edit
+    r = c.post("/api/speech-rate/undo")
+    assert r.status_code == 409 and "changed" in r.text
+    assert json.loads(path.read_text(encoding="utf-8")) == hand  # untouched
+    c.post("/api/speech-rate", json=RATE_B)
+    assert c.post("/api/speech-rate/undo").json() == {"rate": hand}
+    assert c.post("/api/speech-rate/undo").status_code == 409  # one save, one Undo
+
+
+@pytest.mark.parametrize("previous", [[1, 2], "fast", 14.0])
+def test_speech_rate_undo_refuses_a_record_whose_previous_is_not_a_rate(
+    make_client, room, previous
+):
+    c = make_client()
+    wrote = c.post("/api/speech-rate", json=RATE_A).json()
+    record = room / "review" / "speech-rate.prev.json"
+    record.write_text(
+        json.dumps({"previous": previous, "wrote": wrote}), encoding="utf-8"
+    )  # a hand edit
+    r = c.post("/api/speech-rate/undo")
+    assert r.status_code == 409, r.text
+    path = room / "review" / "speech-rate.json"
+    assert json.loads(path.read_text(encoding="utf-8")) == wrote  # the rate file is not overwritten
 
 
 def test_save_t_writes_the_local_config(make_client, room):
@@ -575,7 +629,7 @@ def test_cue_files_are_served_from_the_allow_list_only(make_client, tmp_path):
 def test_the_listen_page_is_served_and_404_for_an_unknown_scene(make_client):
     c = make_client()
     r = c.get("/scene/ch1-s002/listen")
-    assert r.status_code == 200 and "id=entries-body" in r.text
+    assert r.status_code == 200 and "<ol id=script class=script>" in r.text
     assert c.get("/scene/nope/listen").status_code == 404
 
 

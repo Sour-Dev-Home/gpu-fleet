@@ -610,17 +610,18 @@ def create_app(
     def listen_page(scene: str):
         _, view, _ = view_of(scene)
         has_v2 = reviewed = unreadable = False
+        sha = ""
         try:  # an unreadable pass2.json must not break the room: it just cannot mark texts reviewed
             got = load_v2(scene)
         except HTTPException:
             got, unreadable = None, True
         if got is not None:
-            has_v2 = True
+            has_v2, sha = True, got[1]
             # the same reading as the queue's "pass 2 not reviewed": a review made on this pass2.json
-            reviewed = (
-                pass2review.effective_on(store, scene, pass2review.TEXTS, got[1])[0] is not None
-            )
-        return pages.listen_page(view, has_v2=has_v2, reviewed=reviewed, unreadable=unreadable)
+            reviewed = pass2review.effective_on(store, scene, pass2review.TEXTS, sha)[0] is not None
+        return pages.listen_page(
+            view, has_v2=has_v2, reviewed=reviewed, unreadable=unreadable, sha=sha
+        )
 
     @app.get("/chapter/{chapter}", response_class=HTMLResponse)
     def chapter_page(chapter: str):
@@ -1682,6 +1683,13 @@ def create_app(
             return listen.write_rate(data, body)
         except ValueError as e:
             raise HTTPException(400, str(e)) from e
+
+    @app.post("/api/speech-rate/undo")
+    def speech_rate_undo():
+        try:
+            return {"rate": listen.undo_rate(data)}
+        except (listen.RateChanged, SourceError) as e:
+            raise HTTPException(409, str(e)) from e
 
     @app.post("/api/pass2-config")
     def pass2_config(body: dict):

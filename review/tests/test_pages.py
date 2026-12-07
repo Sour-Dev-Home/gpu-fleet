@@ -615,36 +615,13 @@ def _view(data, store, scene="ch1-s002"):
 
 
 LISTEN_IDS = (
-    "listen", "notes", "video", "clock", "box", "strip-title", "strip-mode", "strip", "close-note",
-    "unplaced-title", "unplaced", "speech-log", "pace-recorded", "pace-wait", "pacing-note", "no-voices", "voice",
-    "rate", "rate-value", "rate-out", "save-rate", "switches", "t-slider", "t-out", "t-note", "t-new", "save-t",
-    "copy-settings", "run-pass2", "run-pass2-why", "settings-text", "entries-body", "said",
+    "listen", "back-borders", "primary", "primary-why", "notes", "withbar", "voice", "rate", "rate-value",
+    "pace-recorded", "pace-wait", "use-rate", "no-voices", "video", "box", "clock", "strip-title", "strip-mode",
+    "strip", "script-sec", "hearing", "hear-seg", "dirty", "use-suggested", "save-edits", "save-why", "script",
+    "script-empty", "draft-create", "unplaced-title", "unplaced", "switches", "t-slider", "t-out", "t-note", "t-new",
+    "save-t", "t-why", "copy-settings", "settings-text", "run-pass2", "run-pass2-why", "close-note",
+    "presswait-note", "said",
 )  # fmt: skip
-
-
-def test_listen_page_waits_at_boxes_by_default_and_notes_the_unverified_hold(data, store):
-    from fleet_review import pages
-
-    html = pages.listen_page(_view(data, store))
-    assert "id=pace-wait value=wait checked>" in html
-    assert "id=pace-recorded value=recorded checked>" not in html
-    assert "id=pace-recorded value=recorded>" in html
-    assert "#1413" in html and "PressWait" in html and "unverified" in html
-    assert pages.PRESSWAIT_NOTE in html
-
-
-def test_listen_saves_name_their_visible_reasons(data, store):
-    # rule 3 (ADR 0091): #rate-out ("Not measured yet ...") and #t-new (why the T preview cannot run) are the reasons
-    from fleet_review import pages
-
-    html = pages.listen_page(_view(data, store))
-    assert (
-        "<button id=save-rate disabled aria-describedby=rate-out>Save speech rate</button>" in html
-    )
-    # listen-panel.js links #t-new and #no-voices only while their button is disabled (an enabled Save T would be
-    # described by what it will do; #no-voices is hidden while voices exist), so the markup carries neither
-    assert "<button id=save-t>Save T</button>" in html
-    assert "no-voices'" not in html.split("id=save-rate")[1].split("</button>")[0]
 
 
 def test_listen_page_carries_the_room(data, store):
@@ -658,13 +635,132 @@ def test_listen_page_carries_the_room(data, store):
         assert f"id={name} " in html or f"id={name}>" in html, name
     assert (
         "data-scene='ch1-s002' data-kind='evt' data-start='10.000' data-clip-start='10.000' "
-        "data-end='30.000'" in html
+        "data-end='30.000' data-has-v2='0' data-pass2-sha=''" in html
     )
     assert "<div id=said class=sr-only aria-live=polite></div>" in html
-    assert "<button id=run-pass2 disabled aria-describedby=run-pass2-why>" in html
-    for text in (pages.RUN_PASS2_WHY, pages.CLOSE_NOTE, pages.NO_VOICES, pages.T_NOTE):
+    assert "<button type=button id=run-pass2 disabled aria-describedby=run-pass2-why>" in html
+    for text in (
+        pages.RUN_PASS2_WHY,
+        pages.CLOSE_NOTE,
+        pages.NO_VOICES,
+        pages.T_NOTE,
+        pages.PRESSWAIT_NOTE,
+    ):
         assert text in html
-    assert "in-engine scene" in html and "pass2join.js" in html
+    assert "pass2join.js" in html and "listen-review.js" in html
+
+
+def test_listen_page_carries_the_pass2_sha(data, store):
+    from fleet_review import pages
+
+    html = pages.listen_page(_view(data, store), has_v2=True, sha="ab" * 32)
+    assert f"data-has-v2='1' data-pass2-sha='{'ab' * 32}'" in html
+
+
+def test_listen_page_has_one_primary_play_from_start_and_no_rail_or_log(data, store):
+    html = _listen_html(data, store, True)
+    assert html.count("class='btn p'") == 1
+    assert (
+        "<button type=button id=primary class='btn p' data-act=play aria-describedby=primary-why>Play from start</button>"
+        in html
+    )
+    for gone in (
+        "id=mark-reviewed",
+        "id=play-start",
+        "id=speech-plan",
+        "id=speech-log",
+        "<aside class=rail",
+        "Spoken, in order",
+        "Heard so far",
+        "id=save-rate",
+        "id=rate-out",
+        "id=entries",
+    ):
+        assert gone not in html, gone
+
+
+def test_listen_page_header_kicker_back_link_and_pill(data, store):
+    from fleet_review import pages
+
+    html = _listen_html(data, store, True)
+    assert "<p class=kick>Scene ch1-s002 · 0:20</p><h1>Listening room</h1>" in html
+    back = html.index("id=back-borders")
+    assert back < html.index("<h1>") and "&larr; Back to borders" in html[back : back + 80]
+    assert "href='/scene/ch1-s002'" in html[back - 40 : back + 80]
+    assert "<span class='pill todo'>not reviewed</span>" in html
+    reviewed = pages.listen_page(_view(data, store), has_v2=True, reviewed=True)
+    assert "<span class='pill ok'>texts reviewed</span>" in reviewed
+    none = _listen_html(data, store, False)
+    pstat = none[none.index("<div class=pstat>") :].split("</div>")[0]
+    assert "pill" not in pstat and "<span class=dim>No pass 2 draft</span>" in pstat
+    bad = pages.listen_page(_view(data, store), unreadable=True)
+    assert (
+        "<span class='pill bad'>pass 2 draft unreadable</span>" in bad
+        and "No pass 2 draft" not in bad
+    )
+
+
+def test_listen_page_bar_how_fold_and_order(data, store):
+    html = _listen_html(data, store, True)
+    assert "<details class=how><summary>How this page works</summary>" in html
+    # heard counts with or without a voice (ADR 0093): the fold must not say a voice is needed
+    how = html[html.index("class=how>") : html.index("</details>", html.index("class=how>"))]
+    assert "Play the scene." in how and "with a voice or without one" in how
+    assert "Play the scene with a voice" not in how
+    assert (
+        html.index("class=how>")
+        < html.index("id=withbar")
+        < html.index("class=player")
+        < html.index("id=script ")
+    )
+    assert "<output id=rate-value for=rate>1.0&times;</output>" in html
+    assert "<button type=button id=use-rate hidden>Use this rate</button>" in html
+    assert "<button type=button id=pace-wait aria-pressed=true>Wait at boxes</button>" in html
+    assert "<button type=button id=pace-recorded aria-pressed=false>As recorded</button>" in html
+    assert "<p id=no-voices class=note hidden><b>No voices.</b>" in html
+    tail = html[html.index("id=script ") :]
+    for heading in (
+        ">Not placed</h2>",
+        "<h2>Keys</h2>",
+        "<h2>This scene</h2>",
+        "<summary>The mod&#x27;s open choices</summary>",
+        "<summary>Timing and settings</summary>",
+    ):
+        assert heading in tail, heading
+    assert "href='/scene/ch1-s002/pass2'>Pass 2 texts</a>" in tail
+    assert "Pass 2 texts" not in _listen_html(data, store, False)
+
+
+def test_listen_page_movie_pacing_is_as_recorded_with_the_reason(data, store):
+    from dataclasses import replace
+
+    from fleet_review import pages
+
+    view = _view(data, store)
+    html = pages.listen_page(replace(view, borders=replace(view.borders, kind="movie")))
+    assert "<button type=button id=pace-recorded aria-pressed=true>As recorded</button>" in html
+    assert (
+        "<button type=button id=pace-wait aria-pressed=false disabled aria-describedby=pace-why>Wait at boxes</button>"
+        in html
+    )
+    assert "<span id=pace-why class=reason>Movies have no text boxes</span>" in html
+
+
+def test_listen_page_save_t_starts_disabled_with_its_reason(data, store):
+    from fleet_review import pages
+
+    html = _listen_html(data, store, True)
+    assert "<button type=button id=save-t disabled aria-describedby=t-why>Save T</button>" in html
+    assert f"<span id=t-why class=reason>{pages.T_UNCHANGED}</span>" in html
+
+
+def test_frame_draws_no_pill_without_a_status_and_a_muted_fact():
+    from fleet_review.pages import frame
+
+    html = frame(kicker="k", title="t", status=None, summary="", fact="Nothing yet", work="")
+    assert (
+        "<div class=pstat><span class=dim>Nothing yet</span></div>" in html and "pill" not in html
+    )
 
 
 def test_listen_page_cuts_the_clip_from_the_snapped_start(data, store):
@@ -686,7 +782,8 @@ def test_listen_page_escapes_the_scene(data, store):
     view = _view(data, store)
     view = replace(view, borders=replace(view.borders, scene="a'b<c", event="e<1>"))
     html = pages.listen_page(view)
-    assert "a'b<c" not in html and "a&#x27;b&lt;c" in html and "e&lt;1&gt;" in html
+    # the header shows the scene and its length, not the event (ADR 0093): the event must not leak raw either
+    assert "a'b<c" not in html and "a&#x27;b&lt;c" in html and "e<1>" not in html
 
 
 def test_the_scene_page_and_the_chapter_panel_link_the_room(data, store):
@@ -769,21 +866,14 @@ def test_chapter_js_row_buttons_one_save_at_a_time_and_the_ring_on_lines():
     assert 'sel?.kind === "l"' in js and "document.activeElement === plot" in js
 
 
-def test_listen_page_links_back_to_review(data, store):
-    from fleet_review import pages
-
-    html = pages.listen_page(_view(data, store))
-    assert "id=back-review" in html and "&larr; Review" in html
-    assert html.index("id=back-review") < html.index("class=stage")
-    assert "href='/scene/ch1-s002'" in html[html.index("id=back-review") - 40 :][:120]
-
-
 def test_listen_scripts_set_text_safely_and_are_served():
     from fleet_review import pages
 
     assert pages.LISTEN_SCRIPTS == (
         "pass2join.js",
+        "pass2-plan.js",
         "listen-plan.js",
+        "listen-review.js",
         "listen.js",
         "listen-strip.js",
         "listen-panel.js",
@@ -793,6 +883,28 @@ def test_listen_scripts_set_text_safely_and_are_served():
         js = pages.asset(name).decode("utf-8")
         for sink in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write"):
             assert sink not in js, (name, sink)
+
+
+def test_the_bar_height_feeds_the_rooms_sticky_offsets():
+    # the room's player and script head stick under the header bar, whose height wraps on narrow screens: review.js
+    # measures it into --bar-h, and the sticky rules read it (with a fallback for the first paint)
+    from fleet_review import pages
+
+    js = pages.asset("review.js").decode("utf-8")
+    pad = js[js.index("function padUnderBar") :].split("\n}\n")[0]
+    assert 'setProperty("--bar-h", `${h}px`)' in pad
+    css = pages.asset("review.css").decode("utf-8")
+    assert "top: calc(var(--bar-h, 3.5rem) + var(--space-3))" in css
+    assert "top: var(--bar-h, 3.5rem)" in css
+
+
+def test_the_room_hides_what_carries_hidden():
+    # the global button rule and .vfield's grid outrank the UA's [hidden]: #use-rate, #use-suggested, #save-edits
+    # and #hearing showed on every load (task 3 review); an id-scoped rule outranks both
+    from fleet_review import pages
+
+    css = pages.asset("review.css").decode("utf-8")
+    assert "#listen [hidden] { display: none; }" in css
 
 
 def test_names_scripts_set_text_safely_and_are_served():
@@ -1030,49 +1142,6 @@ def _listen_html(data, store, has_v2):
     from fleet_review import pages
 
     return pages.listen_page(_view(data, store), has_v2=has_v2)
-
-
-def test_listen_page_has_mark_reviewed_as_its_one_primary(data, store):
-    html = _listen_html(data, store, True)
-    assert html.count("class='btn p'") == 1 and "id=mark-reviewed class='btn p'>" in html
-    assert "id=play-start class=btn>Play from start</button>" in html
-    assert "Play the scene through once with a voice first" in html
-
-
-def test_mark_reviewed_is_disabled_without_a_pass2_draft(data, store):
-    html = _listen_html(data, store, False)
-    assert (
-        "id=mark-reviewed class='btn p' disabled" in html
-        and "No pass 2 draft for this scene yet" in html
-    )
-
-
-def test_listen_page_rail_folds_the_open_choices_and_how_it_works(data, store):
-    html = _listen_html(data, store, True)
-    assert "<h2>Pacing</h2>" in html and "<h2>Voice</h2>" in html and "<h2>Keys</h2>" in html
-    assert "<summary>The mod&#x27;s open choices</summary>" in html
-    assert "<summary>How this page works</summary>" in html
-    assert "id=log-title>Spoken, in order</h2>" in html and ">Not placed</h2>" in html
-
-
-def test_listen_page_rail_is_built_like_every_other_rail(data, store):
-    # final review M6: no extra .side wrapper (it shrank the room's text); the T settings fold away (UI review M-10)
-    from fleet_review import pages
-
-    html = _listen_html(data, store, True)
-    rail = html[html.index("<aside class=rail") :]
-    assert "<div class=side>" not in rail
-    assert "<summary>Timing and settings</summary>" in rail
-    assert rail.index("<summary>Timing and settings</summary>") < rail.index("id=t-slider")
-    reviewed = pages.listen_page(_view(data, store), has_v2=True, reviewed=True)
-    assert "<span class='pill ok'>texts reviewed</span>" in reviewed  # the pass 2 page's word
-
-
-def test_listen_page_has_a_static_spoken_order_list_beside_the_live_log(data, store):
-    html = _listen_html(data, store, True)
-    assert "<ol id=speech-plan " in html and "<ol id=speech-log " in html
-    assert html.index("id=speech-plan") < html.index("id=speech-log")
-    assert "voice not measured yet" in html
 
 
 def test_history_labels_the_leftover_target(store):

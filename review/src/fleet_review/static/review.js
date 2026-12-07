@@ -9,7 +9,10 @@ const frameOf = sec => Math.round(sec * FPS); // a source frame number from sour
 // opened row lost its first 52 px; maintainer, 2026-12-06). Measured, so a wrapped bar on a narrow screen still fits.
 function padUnderBar() {
   const bar = document.querySelector("header.bar");
-  if (bar) document.documentElement.style.scrollPaddingTop = `${Math.ceil(bar.getBoundingClientRect().height) + 8}px`;
+  if (!bar) return;
+  const h = Math.ceil(bar.getBoundingClientRect().height);
+  document.documentElement.style.scrollPaddingTop = `${h + 8}px`;
+  document.documentElement.style.setProperty("--bar-h", `${h}px`); // the room's sticky player and script head
 }
 padUnderBar();
 addEventListener("resize", padUnderBar);

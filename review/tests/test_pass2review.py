@@ -1,3 +1,4 @@
+import hashlib
 import json
 
 import pytest
@@ -635,7 +636,9 @@ def _room(client):
 
 def test_the_room_header_reads_the_reviewed_state_from_the_store(scene, client):
     html = _room(client)
-    assert "class='pill todo'>texts not reviewed<" in html
+    assert "class='pill todo'>not reviewed<" in html
+    sha = hashlib.sha256((scene / "pass2.json").read_bytes()).hexdigest()
+    assert f"data-has-v2='1' data-pass2-sha='{sha}'" in html
     entries = [
         {"id": "orientation", "brief": "Morning.", "full": "Morning in a square."},
         {
@@ -648,8 +651,8 @@ def test_the_room_header_reads_the_reviewed_state_from_the_store(scene, client):
     r = client.post("/api/scene/ch1-s002/pass2v2", json={"action": "texts", "entries": entries})
     assert r.status_code == 200, r.text
     html = _room(client)
-    assert "class='pill ok'>texts reviewed<" in html and "texts not reviewed" not in html
-    assert "id=mark-reviewed class='btn p'>" in html
+    assert "class='pill ok'>texts reviewed<" in html and ">not reviewed<" not in html
+    assert "id=primary class='btn p'" in html
 
 
 def test_a_review_of_an_older_pass2_does_not_show_as_reviewed_in_the_room(scene, data, client):
@@ -664,13 +667,13 @@ def test_a_review_of_an_older_pass2_does_not_show_as_reviewed_in_the_room(scene,
     ]
     client.post("/api/scene/ch1-s002/pass2v2", json={"action": "texts", "entries": entries})
     (scene / "pass2.json").write_text(json.dumps({**DOC, "model": "m:2"}), encoding="utf-8")
-    assert "class='pill todo'>texts not reviewed<" in _room(client)
+    assert "class='pill todo'>not reviewed<" in _room(client)
 
 
 def test_an_unreadable_pass2_json_gets_its_own_reason_in_the_room(scene, client):
     (scene / "pass2.json").write_text("{not json", encoding="utf-8")
     html = _room(client)
-    assert "id=mark-reviewed class='btn p' disabled" in html
+    assert "id=primary class='btn p' data-act=play aria-describedby" in html
     assert "pass 2 draft unreadable" in html and "No pass 2 draft" not in html
 
 

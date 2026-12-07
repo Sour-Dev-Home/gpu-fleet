@@ -65,10 +65,10 @@ try {
     await b.until(`document.getElementById('listen').dataset.ready === '1' && ${V}.readyState >= 2`, 90000);
     await seekTo(b, 3.0);
     await shot(b, `listen-${t}`);
-    // the entries panel (Draft and Pass 2 side by side, line 3's row open) is below the fold: a taller frame, scrolled to it
+    // the script with a text's editor open, scrolled to it (ADR 0093): a taller frame
     await b.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 1100, deviceScaleFactor: 2, mobile: false });
-    await b.js("document.getElementById('entries').scrollIntoView({block: 'start', behavior: 'instant'})");
-    await shot(b, `listen-entries-${t}`);
+    await b.js("document.querySelector('#script li.text button')?.click(); document.getElementById('script-sec').scrollIntoView({block: 'start', behavior: 'instant'}); 0");
+    await shot(b, `listen-script-${t}`);
     await b.js("window.scrollTo(0, 0)");
     await b.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 2, mobile: false });
   }

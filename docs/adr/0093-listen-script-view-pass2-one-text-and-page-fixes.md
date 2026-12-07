@@ -74,3 +74,24 @@ and the strip block (a chart mark judged on colour and edge, not size), each wit
   the pass 2 page's three saves would stay; the maintainer chose new layouts for those two.
 - **A "reviewed" flag in a new store table** for heard and reviewed: a second source of truth beside the corrections
   log, rejected for the same reasons as ADR 0083's "new reviewed endpoint".
+
+## Build rulings: the listening room (2026-12-07)
+Made while building, for the maintainer to accept with this ADR:
+- "Every text heard" counts the texts the mod says in place at the current switches (a summary, describe or gap
+  event, or a detail box's cue as its box opens); F at the box and A's hold count, Speak and Play from here never do.
+  A text never said at these switches (a detail quiet moment at verbosity essential) is not counted.
+- Speak and Play from here never mark a text heard by the click; playback that Play from here starts marks what the
+  mod then says in place, as Keep listening does.
+- Heard counts only while hearing Pass 2 (the texts Mark texts reviewed marks); the room starts on Pass 2.
+- Pass 2's unsaved importance answers go with Mark texts reviewed; text edits and draft edits block it.
+- Save edits with a pass 2 importance missing is disabled with the same reason; a half-saved Save edits shows an
+  error toast that keeps the draft's Undo.
+- On a scene with a pass 2 draft, Save edits on pass 2 also marks the texts reviewed: it writes the same pass 2
+  correction the pill reads, as saving pass 2 always has.
+- On a movie, Wait at boxes is shown disabled with "Movies have no text boxes".
+- A script text row is the design check's existing `row-button` kind (`.rowbtn`, 44px min), shared with pass 2 and
+  chapter.
+- The room reuses pass 2's pieces: the editor's counter is `Pass2Plan.counter`; U clicks the live toast's Undo,
+  page-local as on pass 2.
+- An Undo that would put answers back is dismissed by the next edit, so it never drops later work; a save that worked
+  but whose reload failed shows the normal save toast.

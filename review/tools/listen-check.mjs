@@ -2,7 +2,7 @@
 //   node review/tools/listen-check.mjs        (needs uv, ffmpeg, Node 22+ and Microsoft Edge)
 // The speech API is stubbed: it records what is said and when (video time), and "speaks" at __stubCps characters per
 // second, so the checks can assert the mod's rules without a voice. Nothing leaves the machine.
-import { mkdirSync, readdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
@@ -49,12 +49,16 @@ const STUB = `(() => {
   Object.defineProperty(navigator, "getGamepads", { value: () => (window.__pad ? [window.__pad] : []), configurable: true });
 })();`;
 
+class Stop extends Error {} // LISTEN_CHECK_PART=room ends the run before the panel's checks (Task 4 of ADR 0093's plan)
+const PART = process.env.LISTEN_CHECK_PART || "all";
+
 let demo, b;
 try {
   demo = await startDemo("fleet-review-listen-check");
   b = await startEdge();
-  const offsite = [];
+  const offsite = [], posts = []; // posts: every POST the page sends (a step that saves nothing sends none)
   b.on(e => {
+    if (e.method === "Network.requestWillBeSent" && e.params.request.method === "POST") posts.push(e.params.request.url);
     if (e.method === "Network.requestWillBeSent" && !e.params.request.url.startsWith(demo.base)
         && !e.params.request.url.startsWith("data:")) offsite.push(e.params.request.url);
   });
@@ -63,12 +67,15 @@ try {
   await b.go(demo.login);
 
   const READY = `${V}.readyState >= 1 && document.getElementById('listen').dataset.ready === '1'`;
-  const open = async scene => {
+  // ADR 0093: the room hears pass 2 first; the speech checks below were written against the draft's texts
+  const open = async (scene, hear = "draft") => {
     await b.go(`${demo.base}/scene/${scene}/listen`);
-    return b.until(READY, 90000);
+    const ready = await b.until(READY, 90000);
+    if (hear) await b.js(`(ListenRoom.sources[${JSON.stringify(hear)}] && ListenRoom.speakFrom(${JSON.stringify(hear)}), 0)`);
+    return ready;
   };
   const said = () => b.js("window.__said.map(s => ({ ...s }))");
-  const log = () => b.js("[...document.querySelectorAll('#speech-log li')].map(li => ({ ...li.dataset, text: li.textContent }))");
+  const log = () => b.js("ListenRoom.log()"); // ADR 0093 drops the on-page log; the room keeps it for the checks
   const setSwitch = (name, value) => b.js(`(() => { const el = document.getElementById('sw-${name}');
     if (el.type === 'checkbox') el.checked = ${JSON.stringify(value)}; else el.value = ${JSON.stringify(value)};
     el.dispatchEvent(new Event('change')); return 0; })()`);
@@ -82,10 +89,7 @@ try {
   const clipIs = t => `${V}.currentTime >= ${t}`;
   const toastText = () => b.js("document.getElementById('toast').textContent");
   const ta = (col, key, field) => `document.querySelector('textarea[data-col="${col}"][data-key="${key}"][data-field="${field}"]')`;
-  const type = (col, key, field, text) => b.js(`(() => { const t = ${ta(col, key, field)}; t.value = ${JSON.stringify(text)};
-    t.dispatchEvent(new Event('input')); return 0; })()`);
-  // the rail's "Timing and settings" fold (UI review M-10): open it before clicking a control inside
-  const unfold = () => b.js("[...document.querySelectorAll('.rail details')].forEach(d => { d.open = true; }), 0");
+  const unfold = () => b.js("[...document.querySelectorAll('#listen details')].forEach(d => { d.open = true; }), 0");
   const setT = t => b.js(`(() => { const s = document.getElementById('t-slider'); s.value = ${t};
     s.dispatchEvent(new Event('input')); return 0; })()`);
 
@@ -112,16 +116,107 @@ try {
   golden.forEach((c, i) => check(`[page join] ${c.name}`,
     isDeepStrictEqual(JSON.parse(got[i]), { ...c.expect, flags: [...c.expect.flags].sort() }), got[i]));
 
+  // -- ADR 0093 "Heard": a text counts once its speech event fires in place, on pass 2's texts; a reload keeps it
+  await open("d1-s003", null);
+  await b.js("sessionStorage.clear(), 0");
+  await open("d1-s003", null);
+  check("[heard] the room hears pass 2 by default", await b.js("ListenRoom.speaking()") === "machine",
+        await b.js("ListenRoom.speaking()"));
+  check("[log] the page has no Spoken, in order and no Heard so far", await b.js(
+    "!document.getElementById('speech-plan') && !document.getElementById('speech-log')"), "");
+  await b.js("ListenRoom.say('A cart wheel wobbles.', 'description', 'box:demo_003:6'), 0");
+  await sleep(300);
+  check("[heard] Speak does not count as heard", await b.js("ListenRoom.heard().size") === 0,
+        await b.js("[...ListenRoom.heard()].join()"));
+  await b.js("document.getElementById('pace-recorded').click()");
+  await pauseAt(0);
+  await b.js(`${V}.playbackRate = 4; ${V}.play().then(() => 0)`);
+  await b.until(`${V}.ended`, 30000);
+  await b.js(`${V}.playbackRate = 1; 0`);
+  const hearWant = await b.js("[...ListenReview.hearable(ListenRoom.data, ListenRoom.sources.machine, ListenRoom.sw).keys()].sort().join()");
+  const hearGot = await b.js("[...ListenRoom.heard()].sort().join()");
+  check("[heard] a full play hears every text the mod says in place", hearWant.split(",").length === 3 && hearGot === hearWant,
+        `${hearGot} (wanted ${hearWant})`);
+  await open("d1-s003", null);
+  check("[heard] a reload keeps what was heard", await b.js("[...ListenRoom.heard()].sort().join()") === hearWant, "");
+  await b.js("ListenRoom.speakFrom('draft'), 0");
+  await pauseAt(0);
+  await b.js("sessionStorage.clear(), 0");
+  await open("d1-s003", "draft");
+  await b.js(`${V}.playbackRate = 4; ${V}.play().then(() => 0)`);
+  await b.until(`${V}.ended`, 30000);
+  await b.js(`${V}.playbackRate = 1; 0`);
+  check("[heard] hearing the draft does not mark pass 2's texts", await b.js("ListenRoom.heard().size") === 0, "");
+  await pauseAt(3.0);
+  const clock = await b.js("document.getElementById('clock').textContent");
+  check("[clock] the clock reads m:ss / m:ss", clock === await b.js(
+    "'0:03 / ' + ListenReview.mss(ListenPlan.clipOf(ListenRoom.data, ListenRoom.data.end))"), clock);
+  await b.js("sessionStorage.clear(), 0");
+
+  // F and A's hold are in place too (ruling 1): each marks its text heard, with the video paused so no schedule
+  // event can; the draft column is made the counted one so the draft's demo texts are used
+  const heardNew = async (act, settle) => {
+    const before = new Set(await b.js("[...ListenRoom.heard()]"));
+    await act();
+    await b.until(settle, 5000);
+    return (await b.js("[...ListenRoom.heard()]")).filter(id => !before.has(id));
+  };
+  await open("d1-s002", "draft");
+  await b.js("ListenRoom.setCountCol('draft'), 0");
+  await pauseAt(3.0);
+  const fWant = await b.js("ListenReview.idOf(ListenRoom.entries(), ListenPlan.inEffect(ListenRoom.data, ListenRoom.entries(), 3.0).key)");
+  const fGot = await heardNew(() => press(b, "f"), "window.__said.length >= 1");
+  check("[heard, F] F at an open box hears the description in effect", fGot.join() === fWant, `${fGot} (wanted ${fWant})`);
+  await b.js("sessionStorage.clear(), 0");
+  await open("d1-s002", "draft");
+  await b.js("ListenRoom.setCountCol('draft'); ListenRoom.sw.description_placement = 'before the box'; ListenRoom.speakFrom('draft'), 0");
+  await b.js("document.getElementById('pace-wait').click()");
+  await playFrom(0);
+  await b.until(`${V}.paused && ${V}.currentTime > 5`, 15000); // waiting at line 3's box
+  const aWant = await b.js(`(() => { const ls = ListenPlan.byTime(ListenRoom.data.lines), i = ls.findIndex(l => l.order === 3);
+    const h = ListenPlan.holdOnA(ListenRoom.sw, ListenRoom.entries(), ls[i], ls[i + 1], new Set());
+    return ListenReview.idOf(ListenRoom.entries(), h.key); })()`);
+  const aGot = await heardNew(() => press(b, "a"), `${V}.paused && window.__said.some(x => x.end === undefined)`);
+  check("[heard, A's hold] A's held description is heard", aGot.join() === aWant, `${aGot} (wanted ${aWant})`);
+  await b.js(`ListenRoom.cut(ListenPlan.ALL); ${V}.pause(); 0`);
+  await b.js("sessionStorage.clear(), 0");
+  // a movie: F reads the gap text (with its switch on, this visit only), and after the end, the recap
+  await open("d1-s001", null);
+  const recapCol = await b.js("Object.keys(ListenRoom.sources).find(c => (ListenRoom.sources[c].typed || []).some(e => e.type === 'recap' && e.brief)) || ''");
+  await b.js(`ListenRoom.speakFrom(${JSON.stringify(recapCol || "draft")}); ListenRoom.setCountCol(ListenRoom.speaking()); ListenRoom.sw.movie_f_reads_gap = true; 0`);
+  await pauseAt(7.0);
+  const gWant = await b.js("(g => g ? g.id || ListenPlan.keyOf(g) : '')(ListenPlan.gapAt(ListenRoom.data, ListenRoom.entries(), 7.0))");
+  const gGot = await heardNew(() => press(b, "f"), "window.__said.length >= 1");
+  check("[heard, movie F] F in a movie hears the current gap text", gWant !== "" && gGot.join() === gWant, `${gGot} (wanted ${gWant})`);
+  // the demo's movie columns carry no typed recap on load: the page's copy gets one for this check (nothing is saved)
+  const typedWas = await b.js("ListenRoom.entries().typed === undefined ? 'none' : 'kept'");
+  if (!recapCol) await b.js(`ListenRoom.entries().typed = [{ type: "recap", id: "check:recap",
+    brief: "The courier leaves the square.", full: "" }]; 0`);
+  const endClip = await b.js("ListenPlan.clipOf(ListenRoom.data, ListenRoom.data.end)");
+  await pauseAt(endClip);
+  const rWant = await b.js(`ListenPlan.recapAfter(ListenRoom.data, ListenRoom.entries(), ${V}.currentTime)?.key || ''`);
+  const rGot = await heardNew(() => press(b, "f"), "window.__said.length >= 1");
+  check("[heard, recap F] F after a movie's end hears its recap", rWant !== "" && rGot.join() === rWant,
+        `${rGot} (wanted ${rWant}; recap from ${recapCol || "the check"})`);
+  if (!recapCol && typedWas === "none") await b.js("delete ListenRoom.entries().typed; 0");
+  await b.js("ListenRoom.sw.movie_f_reads_gap = false; sessionStorage.clear(), 0");
+
   // -- Task 6: the room's behaviour --
   await open("d1-s002");
   const room = await b.js("ListenRoom.data");
   const draft = room.draft, brief3 = draft.lines.find(e => e.order === 3).brief;
-  check("unplaced lines are counted and listed", await b.js("document.getElementById('unplaced-title').textContent")
-        === "Not placed: 1 line", await b.js("document.getElementById('unplaced').textContent"));
+  check("unplaced lines are listed under Not placed", await b.js("document.getElementById('unplaced-title').textContent")
+        === "Not placed" && await b.js("document.querySelectorAll('#unplaced li').length") === 1,
+        await b.js("document.getElementById('unplaced-title').textContent + ' | ' + document.getElementById('unplaced').textContent"));
+  check("the Not placed section shows when a line is unplaced", await b.js("!document.getElementById('unplaced-sec').hidden"), "");
+  await open("d1-s003", null);
+  check("the Not placed section is hidden when no line is unplaced", await b.js(
+    "document.querySelectorAll('#unplaced li').length === 0 && document.getElementById('unplaced-sec').hidden"), "");
+  await open("d1-s002");
 
   // the maintainer's defaults (2026-12-04): wait at boxes, and a description plays before its box
   check("[default] wait at boxes is the default pacing", await b.js(
-    "document.getElementById('pace-wait').checked && ListenRoom.pacing() === 'wait'"), "");
+    "document.getElementById('pace-wait').getAttribute('aria-pressed') === 'true' && ListenRoom.pacing() === 'wait'"), "");
   check("[default] descriptions are on demand (F)", await b.js("ListenRoom.sw.description_placement")
         === "on demand (F)", await b.js("ListenRoom.sw.description_placement"));
   check("[default] the page offers the placement for comparison", await b.js(
@@ -129,6 +224,18 @@ try {
   check("[default] the page says holding on A is unverified", (await b.js(
     "document.getElementById('presswait-note').textContent")).includes("#1413"), "");
   const J = JSON.stringify, brief4 = draft.lines.find(e => e.order === 4).brief;
+  // the script (ADR 0093): a text's row, its editor opened in place, the Hearing segment, the header's primary
+  const row = id => `[...document.querySelectorAll('#script li.text')].find(li => li.dataset.id === ${J(id)})`;
+  const openText = id => b.js(`(() => { const li = ${row(id)}; if (!li.querySelector('.editor')) li.querySelector('button').click(); return 0; })()`);
+  const hearCol = col => b.js(`(document.querySelector('#hear-seg [data-col=${col}]')?.click(), 0)`);
+  const type = async (col, key, field, text) => {
+    if (await b.js(`ListenRoom.speaking() !== ${J(col)}`)) await hearCol(col);
+    await openText(key);
+    return b.js(`(() => { const t = ${ta(col, key, field)}; t.value = ${J(text)}; t.dispatchEvent(new Event('input')); return 0; })()`);
+  };
+  const prim = () => b.js(`(() => { const p = document.getElementById('primary');
+    return { label: p.textContent, act: p.dataset.act, off: p.disabled, why: document.getElementById('primary-why').textContent }; })()`);
+  const pillOf = () => b.js("document.querySelector('.phead .pstat .pill')?.className + ' ' + document.querySelector('.phead .pstat .pill')?.textContent");
   const placeAndRebuild = p => b.js(`ListenRoom.sw.description_placement = ${J(p)}; ListenRoom.speakFrom('draft'); 0`);
 
   // on demand: nothing description-like plays by itself; F reads the open box's, a second F repeats it; A does not hold
@@ -302,7 +409,9 @@ try {
 
   // description placement: before the box (the default). Line 3's box opens at 2.0 s, line 4's at 9.0 s; A jumps to
   // a box's start less 0.3 s, and the video holds there while the description plays
-  const clearLog = () => b.js("document.getElementById('speech-log').replaceChildren(); 0");
+  // the log is off the page (ADR 0093): mark where it ends and read past the mark (it keeps 200, far more than here)
+  let logMark = 0;
+  const clearLog = async () => { logMark = (await log()).length; };
   const speakingNow = text => `window.__said.some(x => x.text === ${J(text)} && x.end === undefined)`;
   await placeAndRebuild("before the box");
   await b.js("document.getElementById('pace-wait').click()");
@@ -317,9 +426,9 @@ try {
   const d3 = s.find(x => x.text === brief3), ilse1 = s.find(x => x.text === "Ilse");
   check("[before the box] line 1's name follows its description", d3?.end !== undefined && ilse1.at >= d3.end - 0.05,
         JSON.stringify([d3, ilse1]));
-  const cues = (await log()).filter(l => l.source === "cue" && +l.at < 4);
+  const cues = (await log()).slice(logMark).filter(l => l.source === "cue" && +l.at < 4);
   check("[before the box] one cue, ahead of the description, none again as the box opens",
-        cues.length === 1 && +cues[0].at < d3.at + 0.05, JSON.stringify(cues));
+        logMark < 190 && cues.length === 1 && +cues[0].at < d3.at + 0.05, `${JSON.stringify(cues)} (mark ${logMark})`);
 
   // A at box N-1 holds its press: the description plays with the video waiting, then box N opens
   await b.until(`${V}.paused && ${V}.currentTime > 5`, 15000);
@@ -518,10 +627,11 @@ try {
   check("[strip] the strip is an image with a name", await b.js(
     "document.querySelector('#strip svg')?.getAttribute('role') === 'img'"
     + " && document.querySelector('#strip svg').getAttribute('aria-label').length > 10"), "");
-  const names = await b.js("[...document.querySelectorAll('.entry-grid textarea')].map(t => t.getAttribute('aria-label'))");
-  check("[panel] each textarea is named by its row and column, and the names are unique",
-        names.length === 12 && new Set(names).size === 12 && names.includes("line 3, Draft, brief")
-        && names.includes("summary, Pass 2, full"), JSON.stringify(names));
+  await openText("demo_002:3");
+  const names = await b.js("[...document.querySelectorAll('#script .editor textarea')].map(t => t.labels[0]?.firstChild.textContent)");
+  check("[editor] each textarea is named by its own label, Brief and Full", names.join() === "Brief,Full"
+        && await b.js("new Set([...document.querySelectorAll('#script .editor textarea')].map(t => t.id)).size === 2"), J(names));
+  await press(b, "Escape");
   // a long voice name (Edge lists "Microsoft ... Online (Natural) - English (United States)") must not widen the page
   await b.js(`(() => { const o = document.createElement("option"); o.value = "long";
     o.textContent = "Microsoft Aria Online (Natural) - English (United States) ".repeat(3);
@@ -537,15 +647,22 @@ try {
         await b.js("document.getElementById('strip-mode').textContent") === "measured on the last play", "");
   await b.js(`${V}.playbackRate = 1; 0`);
 
-  // the speech rate and copy settings
-  check("[rate] a play with a voice measures the rate", await b.until("!document.getElementById('save-rate').disabled", 3000),
-        await b.js("document.getElementById('rate-out').textContent"));
-  check("[rate] an enabled Save speech rate has no aria-describedby link",
-        await b.js("document.getElementById('save-rate').getAttribute('aria-describedby') === null"), "");
-  await click(b, "#save-rate");
+  if (PART === "room") throw new Stop();
+  // the speech rate (ADR 0093): nothing saves by itself; after a full play with a voice, Use this rate, with Undo
+  const rateFile = join(demoFolder("fleet-review-listen-check"), "review", "speech-rate.json");
+  check("[rate] after a full play with a voice, Use this rate shows", await b.until("!document.getElementById('use-rate').hidden", 3000), "");
+  check("[rate] nothing was saved by itself", !existsSync(rateFile), "");
+  await click(b, "#use-rate");
   await b.until("document.getElementById('toast').textContent.startsWith('Speech rate saved')", 5000);
-  check("[rate] the rate is saved", /^Speech rate saved: \d+(\.\d+)? characters a second$/.test(await toastText()),
-        await toastText());
+  check("[rate] the rate is saved, with Undo", /^Speech rate saved: \d+\.\d characters a second\. Undo$/.test(await toastText())
+        && existsSync(rateFile), await toastText());
+  await press(b, "u");
+  await b.until("document.getElementById('toast').textContent === 'Undone.'", 5000);
+  check("[rate] U undoes it: there was no rate before, so the file is gone", !existsSync(rateFile), "");
+  check("[style] the Rate and T sliders are ink, not the browser's blue", (await b.js(`(() => {
+    const p = document.createElement('span'); p.style.color = 'var(--ink)'; document.body.append(p);
+    const ink = getComputedStyle(p).color; p.remove();
+    return ['rate', 't-slider'].every(id => getComputedStyle(document.getElementById(id)).accentColor === ink); })()`)), "");
   // a rate is saved for one voice at one rate setting, so a change of either starts the measurement again
   const pickVoice = uri => b.js(`(() => { const s = document.getElementById('voice'); s.value = '${uri}';
     s.dispatchEvent(new Event('change')); return 0; })()`);
@@ -558,6 +675,9 @@ try {
         `${before} -> ${await nSamples()}`);
   await b.js("ListenRoom.say('a short line', 'reading'); 0");
   await b.until("ListenRoom.samples().length === 1", 3000);
+  // a rate measured on one utterance is not a full play's: Use this rate waits for the next full play
+  check("[rate] after a voice change, Use this rate waits for a full play", await b.js(
+    "document.getElementById('use-rate').hidden && !ListenRoom.passDone()"), await b.js("ListenRoom.passDone()"));
   await setRate(1.5);
   check("[rate] another rate setting starts the measurement again", await nSamples() === 0, await nSamples());
   await setRate(1);
@@ -571,130 +691,181 @@ try {
         settings.includes("summary_mode = queue") && settings.includes("Pacing: wait at boxes."), settings);
   await b.js("document.getElementById('pace-recorded').click()");
 
-  // the panel: side by side, the open row, cap refusal, a saved edit that is spoken, a pass 2 correction
-  check("[panel] the draft and pass 2 side by side", await b.js(
-    "document.querySelector('.entry-grid.cols-2') !== null && document.querySelectorAll('.entry-row[data-key]').length === 3"), "");
-  check("[panel] the draft is spoken by default", await b.js("document.getElementById('speak-draft').checked"), "");
+  // the script (ADR 0093): lines and texts in time order beside the player; an editor in place, one at a time
+  await open("d1-s002", null);
+  const order = await b.js("[...document.querySelectorAll('#script > li')].map(li => li.dataset.id || 'line ' + li.dataset.line).join()");
+  check("[script] the lines and the texts in time order", order === await b.js(
+    "ListenReview.scriptRows(ListenRoom.data, ListenReview.itemsOf(ListenRoom.data.machine)).map(r => r.kind === 'line' ? 'line ' + r.key : r.id).join()")
+    && order.startsWith("summary,line "), order);
+  check("[script] a text's place is in words", await b.js(`${row("demo_002:4")}.querySelector('.k').textContent`) === "At Bram's line",
+        await b.js(`${row("demo_002:4")}.querySelector('.k').textContent`));
+  check("[script] Hearing starts on Pass 2", await b.js("document.querySelector('#hear-seg [data-col=machine]').getAttribute('aria-pressed')") === "true", "");
+  await openText("demo_002:3");
+  await openText("demo_002:4");
+  check("[script] one editor at a time, aria-expanded on its row", await b.js(`document.querySelectorAll('#script .editor').length === 1
+    && ${row("demo_002:4")}.querySelector('button').getAttribute('aria-expanded') === 'true'
+    && ${row("demo_002:3")}.querySelector('button').getAttribute('aria-expanded') === 'false'`), "");
+  await press(b, "Escape");
+  check("[script] Esc closes the editor and returns focus to its row", await b.js(
+    `document.querySelectorAll('#script .editor').length === 0 && document.activeElement === ${row("demo_002:4")}.querySelector('button')`), "");
+  await b.js("(document.querySelector('#strip rect.speech[data-key]')?.dispatchEvent(new MouseEvent('click', { bubbles: true })), 0)");
+  check("[strip] a speech block opens its text", await b.js("document.querySelectorAll('#script .editor').length") === 1, "");
+
+  // an edit: counter near the cap, Save edits appears; a refused save; a saved one with Undo
+  await open("d1-s002"); // hearing the draft
   await pauseAt(3.0);
-  await sleep(200);
-  check("[panel] the open box's entry is highlighted",
-        await b.js("document.querySelector('.entry-row.open')?.dataset.key") === "demo_002:3",
-        await b.js("document.querySelector('.entry-row.open')?.dataset.key"));
   await type("draft", "demo_002:3", "brief", "x".repeat(121));
-  check("[panel] the counter marks a brief over its cap", await b.js(
-    `${ta("draft", "demo_002:3", "brief")}.closest('.field').querySelector('.counter.over') !== null`), "");
-  await click(b, "#draft-save");
-  // wait for the cap message itself: a headless clipboard refusal (copy settings) may already have left .error
+  check("[editor] the counter says how far over the cap", await b.js(
+    `${ta("draft", "demo_002:3", "brief")}.closest('.field').querySelector('.count').textContent`) === "1 over", "");
+  check("[editor] an edit shows Save edits and the count", await b.js(
+    "!document.getElementById('save-edits').hidden && document.getElementById('dirty').textContent === '1 change not saved'"
+    + " && !document.getElementById('save-edits').disabled && document.getElementById('save-edits').getAttribute('aria-describedby') === null"), "");
+  await click(b, "#save-edits");
   const CAP = "line demo_002:3 brief is 121 characters; the cap is 120";
-  await b.until(`document.getElementById('toast').textContent.includes(${JSON.stringify(CAP)})`, 5000);
-  check("[panel] an edit over its cap is refused", (await toastText()).includes(CAP)
+  await b.until(`document.getElementById('toast').textContent.includes(${J(CAP)})`, 5000);
+  check("[editor] an edit over its cap is refused", (await toastText()).includes(CAP)
         && await b.js("document.getElementById('toast').classList.contains('error')"), await toastText());
   const edited = "The courier lifts a satchel from the cobbles.";
   await type("draft", "demo_002:3", "brief", edited);
   await press(b, "f");
-  check("[panel] an edit is spoken before it is saved",
-        await b.until(`window.__said.some(x => x.text === ${JSON.stringify(edited)})`, 3000), JSON.stringify(await said()));
-  await click(b, "#draft-save");
-  await b.until("document.getElementById('toast').textContent === 'Draft saved'", 5000);
+  check("[editor] an edit is spoken before it is saved",
+        await b.until(`window.__said.some(x => x.text === ${J(edited)})`, 3000), JSON.stringify(await said()));
+  await click(b, "#save-edits");
+  await b.until("document.getElementById('toast').textContent.startsWith('Draft saved.')", 5000);
+  check("[save] Save edits says what it saved, with Undo", await toastText() === "Draft saved. Undo", await toastText());
+  await press(b, "u");
+  await b.until("document.getElementById('toast').textContent === 'Undone.'", 5000);
+  check("[save] Undo puts the earlier draft back", await b.js("ListenRoom.data.draft.lines.find(e => e.order === 3).brief") === brief3,
+        await b.js("ListenRoom.data.draft.lines.find(e => e.order === 3).brief"));
+  await type("draft", "demo_002:3", "brief", edited);
+  await click(b, "#save-edits");
+  await b.until("document.getElementById('toast').textContent.startsWith('Draft saved.')", 5000);
   await open("d1-s002");
-  check("[panel] the saved draft is read back", await b.js(`${ta("draft", "demo_002:3", "brief")}.value`) === edited,
-        await b.js(`${ta("draft", "demo_002:3", "brief")}.value`));
-  await click(b, '.use-draft[data-key="demo_002:3"]');
-  check("[panel] 'Use the draft's text' copies it into pass 2's column",
-        await b.js(`${ta("machine", "demo_002:3", "brief")}.value`) === edited, "");
-  await click(b, "#pass2-save");
-  await b.until("document.getElementById('toast').textContent === 'Pass 2 edit recorded in the corrections log'", 5000);
-  await open("d1-s002");
-  check("[panel] a pass 2 edit is shown from the corrections log",
-        await b.js(`${ta("machine", "demo_002:3", "brief")}.value`) === edited, "");
+  await openText("demo_002:3");
+  check("[save] the saved draft is read back", await b.js(`${ta("draft", "demo_002:3", "brief")}.value`) === edited, "");
+  await hearCol("machine");
+  await openText("demo_002:3");
+  const postsBefore = posts.length;
+  await click(b, "#script .editor [data-act=use]");
+  check("[editor] Use the draft's text copies it in, nothing saved", await b.js(`${ta("machine", "demo_002:3", "brief")}.value`) === edited
+        && (await toastText()).startsWith("Draft's text copied in.") && posts.length === postsBefore
+        && /^\d changes? not saved$/.test(await b.js("document.getElementById('dirty').textContent")),
+        `${await toastText()} | ${await b.js("document.getElementById('dirty').textContent")} | ${posts.slice(postsBefore).join(" ")}`);
+  check("[editor] after Use the draft's text, focus is on the brief", await b.js(
+    `document.activeElement === ${ta("machine", "demo_002:3", "brief")}`), await b.js("document.activeElement?.outerHTML.slice(0, 80)"));
+  // an edit after it drops its Undo: the Undo would put back a snapshot and lose the edit (the same text is typed back)
+  await type("machine", "demo_002:3", "brief", edited);
+  check("[editor] an edit after Use the draft's text drops its Undo", await b.js("!document.querySelector('#toast .undo')"), await toastText());
+  await click(b, "#save-edits");
+  await b.until("document.getElementById('toast').textContent.startsWith('Pass 2 edits saved.')", 5000);
+  await open("d1-s002", null);
+  await openText("demo_002:3");
+  check("[save] a pass 2 edit is shown from the corrections log", await b.js(`${ta("machine", "demo_002:3", "brief")}.value`) === edited, "");
 
-  // one entry on its own, from the pass 2 column: its brief, then its full text
-  const m4 = { brief: await b.js(`${ta("machine", "demo_002:4", "brief")}.value`),
-               full: await b.js(`${ta("machine", "demo_002:4", "full")}.value`) };
+  // half-saved (Review Focus 3): the draft saves, pass 2 is refused; the error toast keeps the draft's Undo
+  // (d1-s002's pass 2 is v1: its route checks the caps, not the scaffolding guard, so pass 2's brief is over its cap)
+  await type("draft", "demo_002:4", "brief", "The bell rings once.");
+  await type("machine", "demo_002:4", "brief", "x".repeat(121));
+  await click(b, "#save-edits");
+  await b.until("document.getElementById('toast').textContent.startsWith('Draft saved; pass 2 edits not saved:')", 5000);
+  check("[save] half-saved: says which part, keeps the draft's Undo, pass 2 stays unsaved", await b.js(
+    "document.getElementById('toast').classList.contains('error') && !!document.querySelector('#toast .undo')"
+    + " && document.getElementById('dirty').textContent !== ''"), await toastText());
+  await press(b, "u");
+  await b.until("document.getElementById('toast').textContent === 'Undone.'", 5000);
+  const halfUndo = await b.js(`({ draft: ListenRoom.data.draft.lines.find(e => e.order === 4).brief,
+    machine: ${ta("machine", "demo_002:4", "brief")}?.value, dirty: document.getElementById('dirty').textContent })`);
+  check("[save] the half-saved Undo puts the draft back and leaves pass 2's edit unsaved", halfUndo.draft === brief4
+        && halfUndo.machine === "x".repeat(121) && halfUndo.dirty === "1 change not saved", J(halfUndo));
+  // a save that worked is said as saved even when the reload after it fails (the page's next GET .../listen fails once)
+  await open("d1-s002");
+  await type("draft", "demo_002:4", "brief", "The bell rings twice.");
+  await b.js(`(() => { const real = window.fetch;
+    window.fetch = (u, o) => /\\/listen$/.test(String(u)) ? (window.fetch = real, Promise.resolve(new Response("down", { status: 503 }))) : real(u, o);
+    return 0; })()`);
+  await click(b, "#save-edits");
+  await b.until("document.getElementById('toast').textContent.startsWith('Draft saved')", 5000);
+  check("[save] a failed reload after a save still says what saved, with Undo", await toastText() === "Draft saved. Undo"
+        && await b.js("document.getElementById('dirty').textContent") === "", await toastText());
+  await press(b, "u");
+  await b.until("document.getElementById('toast').textContent === 'Undone.'", 5000);
+
+  // Speak and Play from here, in the open editor only
+  await open("d1-s002", null);
+  await openText("demo_002:4");
+  const m4 = { brief: await b.js(`${ta("machine", "demo_002:4", "brief")}.value`), full: await b.js(`${ta("machine", "demo_002:4", "full")}.value`) };
+  check("[editor] Speak and Play from here live in the open editor only", await b.js(
+    "document.querySelectorAll('#script [data-act=speak]').length === 1 && document.querySelectorAll('#script [data-act=from]').length === 1"), "");
   await pauseAt(3.0);
-  await click(b, '.speak[data-col="machine"][data-key="demo_002:4"]');
+  await click(b, "#script .editor [data-act=speak]");
   await b.until("window.__said.length === 2", 10000);
-  check("[panel] Speak says that entry's brief and full text on its own",
-        (await said()).map(x => x.text).join("|") === `${m4.brief}|${m4.full}`, JSON.stringify(await said()));
-  // Play from here: the line's start minus the lead
+  check("[editor] Speak says that text's brief and full text", (await said()).map(x => x.text).join("|") === `${m4.brief}|${m4.full}`,
+        JSON.stringify(await said()));
   await pauseAt(0.5);
-  const want = await b.js("ListenRoom.data.lines.find(l => l.order === 4).t - ListenRoom.data.clip_start"
-                          + " - ListenRoom.data.model.next_line_lead_s.value");
-  await b.js(`${V}.playbackRate = 0.25; 0`); // slow, so the time it takes to click barely moves the clock
-  await click(b, '.play[data-key="demo_002:4"]');
+  const want = await b.js("ListenRoom.data.lines.find(l => l.order === 4).t - ListenRoom.data.clip_start - ListenRoom.data.model.next_line_lead_s.value");
+  await b.js(`${V}.playbackRate = 0.25; 0`);
+  await click(b, "#script .editor [data-act=from]");
   const at = await b.js(`${V}.currentTime`);
   await b.js(`${V}.pause(); ${V}.playbackRate = 1; ListenRoom.cut(ListenPlan.ALL); 0`);
-  check("[panel] Play from here starts at the line's start minus the lead", at >= want - 0.05 && at < want + 0.2,
-        `${at} (wanted ${want})`);
-  // the other source: with Speak the pass 2 column chosen, F reads pass 2's text
+  check("[editor] Play from here starts at the line's start minus the lead", at >= want - 0.05 && at < want + 0.2, `${at} (wanted ${want})`);
   const typed = "A satchel rests by the courier.";
   await type("machine", "demo_002:3", "brief", typed);
-  await click(b, "#speak-machine");
   await pauseAt(3.0);
   await press(b, "f");
-  check("[panel] choosing Speak the pass 2 text makes the room speak that column",
-        await b.until(`window.__said[0]?.text === ${JSON.stringify(typed)}`, 3000), JSON.stringify(await said()));
-  // a shot that the draft joined to a line but T would leave in the summary (the demo's data never reaches this by
-  // itself, so the page's copy of the draft is changed: nothing is saved)
+  check("[script] F reads the column being heard", await b.until(`window.__said[0]?.text === ${J(typed)}`, 3000), JSON.stringify(await said()));
+
+  // T: the preview's sentence names the moved shots and entries; Save T with Undo; its reason while unchanged
+  await open("d1-s002");
+  await unfold();
+  check("[T] Save T starts disabled, T is unchanged", await b.js(
+    "document.getElementById('save-t').disabled && document.getElementById('t-why').textContent === 'T is unchanged'"
+    + " && document.getElementById('save-t').getAttribute('aria-describedby') === 't-why'"), "");
   await b.js("ListenRoom.data.draft.lines.find(l => l.order === 3).shots.push(1); 0");
   await setT(1.0);
-  check("[T] a shot that falls back to the summary is named", await b.js(
-    "document.querySelector('.entry-row[data-key=\"demo_002:3\"] .moves').textContent")
-    === "shot 1 moves to the summary at T = 1.00 s",
-    await b.js("document.querySelector('.entry-row[data-key=\"demo_002:3\"] .moves').textContent"));
-
-  // T: line 4's shot (26.5 s) moves to line 5 when T reaches 1.5 s (line 5 at 28.0 s)
+  check("[T] a shot that falls back to the summary is named", (await b.js("document.getElementById('t-new').textContent"))
+        .includes("shot 1 moves to the summary"), await b.js("document.getElementById('t-new').textContent"));
   await setT(1.5);
-  check("[T] the slider moves an entry to another line", await b.js(
-    "document.querySelector('.entry-row[data-key=\"demo_002:4\"]').classList.contains('moving')")
-    && (await b.js("document.querySelector('.entry-row[data-key=\"demo_002:4\"] .moves').textContent"))
-      === "shot 3 moves to line 5 at T = 1.50 s",
-    await b.js("document.querySelector('.entry-row[data-key=\"demo_002:4\"] .moves').textContent"));
-  check("[T] new and lost entries are named", await b.js("document.getElementById('t-new').textContent")
-        === "At T = 1.50 s, would get an entry: line 5; would lose its entry: line 4",
-        await b.js("document.getElementById('t-new').textContent"));
-  await unfold(); // T and the settings fold away in the rail (UI review M-10): open the fold, as a person would
+  const tNew = await b.js("document.getElementById('t-new').textContent");
+  check("[T] the slider names a moved shot and new and lost entries", tNew.startsWith("At T = 1.50 s, ")
+        && tNew.includes("shot 3 moves to line 5") && tNew.includes("would get an entry: line 5")
+        && tNew.includes("would lose its entry: line 4"), tNew);
+  const tBefore = await b.js("ListenRoom.data.config.snap_t");
   check("[T] an enabled Save T has no aria-describedby link",
         await b.js("!document.getElementById('save-t').disabled && document.getElementById('save-t').getAttribute('aria-describedby') === null"), "");
   await click(b, "#save-t");
   await b.until("document.getElementById('toast').textContent.startsWith('T saved')", 5000);
-  check("[T] Save T", await toastText() === "T saved: 1.50 s; pass 2 reads it on its next run", await toastText());
-  await setT(1.0);
-  await click(b, "#save-t");
-  // the reset must land before the next page load, or a later run of this check starts at T = 1.5
-  await b.until("document.getElementById('toast').textContent.startsWith('T saved: 1.00 s')", 5000);
+  check("[T] Save T, with Undo", await toastText() === "T saved: 1.50 s. Undo", await toastText());
+  await press(b, "u");
+  await b.until("document.getElementById('toast').textContent === 'Undone.'", 5000);
+  check("[T] Undo puts the earlier T back", await b.js("ListenRoom.data.config.snap_t") === tBefore, "");
 
-  // a scene with no draft: the panel offers to start one, and the T preview does not sit half-lit. The movie's draft
-  // file is taken away for this and written back, byte for byte, before the next page load.
+  // a scene with no draft: the empty state's one button
   const draftFile = join(demoFolder("fleet-review-listen-check"), "d1-s001", "pass2-draft.json");
   const original = readFileSync(draftFile);
   try {
     unlinkSync(draftFile);
     await open("d1-s001");
-    check("[panel] with no draft and no pass 2 output the panel offers to start a draft",
-          await b.js("document.getElementById('draft-create') !== null"), "");
-    check("[T] with nothing to preview the readout is filled and Save T is off, its reason linked", await b.js(
-      "document.getElementById('t-out').textContent !== '' && document.getElementById('save-t').disabled"
-      + " && document.getElementById(document.getElementById('save-t').getAttribute('aria-describedby')).textContent.trim() !== ''"),
-      await b.js("document.getElementById('t-out').textContent"));
+    check("[empty] with no draft and no pass 2 output, Start a draft", await b.js(
+      "!document.getElementById('script-empty').hidden && document.getElementById('draft-create') !== null"), "");
     await click(b, "#draft-create");
-    // a new draft is pass2-v2 (Task 13): the movie's skeleton is the card, two silent entries and the recap
-    check("[panel] Start a draft says so and shows the draft's rows",
-          await b.until("document.getElementById('toast').textContent === 'Draft started'", 5000)
-          && await b.js("document.getElementById('draft-save') !== null"
-                        + " && document.querySelectorAll('.entry-row[data-key]').length === 4"), await toastText());
+    check("[empty] Start a draft says so and shows the draft's texts",
+          await b.until("document.getElementById('toast').textContent === 'Draft started.'", 5000)
+          && await b.js("document.querySelectorAll('#script li.text').length === 4"), await toastText());
   } finally {
     writeFileSync(draftFile, original);
   }
 
-  // the movie: the overrunning brief is marked
+  // the movie
   await open("d1-s001");
   check("[strip] a gap per movie entry", await b.js("document.querySelectorAll('#strip rect.gap').length") === 2, "");
   check("[strip] the overrunning brief is marked", await b.js(
     "[...document.querySelectorAll('#strip rect.overrun')].map(r => r.dataset.key).join()") === "demo_001:1"
     && await b.js("document.querySelector('#strip rect.gap[data-overrun]')?.dataset.key") === "demo_001:1", "");
-  check("[panel] the movie entry says how long its brief needs", await b.js(
-    `${ta("draft", "demo_001:1", "brief")}.closest('.field').querySelector('.gapinfo.over') !== null`), "");
+  await openText("demo_001:1");
+  check("[editor] a quiet moment's fit is a fact", (await b.js("document.querySelector('#script .editor p.dim')?.textContent || ''"))
+        .startsWith("The quiet moment fits about "), "");
+  check("[pacing] a movie offers As recorded only, with the reason", await b.js(
+    "document.getElementById('pace-wait').disabled && document.getElementById('pace-why').textContent === 'Movies have no text boxes'"), "");
   check("[T] the T preview is off for a movie", await b.js("document.getElementById('t-slider').disabled"), "");
 
   // -- ADR 0056 off the grid: d1-s008's start is corrected to 151.2, so its clip is cut from snap(151.2) = 151.0 and
@@ -742,13 +913,13 @@ try {
       ...[[151.2, 2.8], [154.0, 10.0], [164.0, 8.0]].map(([t, n], i) =>
         `00${i + 1}\t1\t${t.toFixed(3)}\t${n.toFixed(3)}\tshots/${zero64}.mp4\t${zero64}`)].join("\n") + "\n");
     await click(b, "#draft-create");
-    await b.until("document.getElementById('toast').textContent === 'Draft started'", 5000);
-    const row16 = await b.js("document.querySelector('.entry-row[data-key$=\":16\"] .entry-label .dim')?.textContent");
-    check("[off grid] a row's time is clip time (line 16 at 3.00 s)", row16?.startsWith("3.00 s"),
-          `${row16} (${await toastText()})`);
+    await b.until("document.getElementById('toast').textContent === 'Draft started.'", 5000);
+    const row16 = await b.js("[...document.querySelectorAll('#script li.line')].find(li => li.dataset.line.endsWith(':16'))?.querySelector('.t').textContent");
+    check("[off grid] a line's time is clip time (line 16 at 0:03)", row16 === "0:03", `${row16} (${await toastText()})`);
     await pauseAt(0.5);
     await b.js(`${V}.playbackRate = 0.1; 0`);
-    await click(b, '.play[data-key$=":16"]');
+    await openText(await b.js("ListenRoom.data.draft.entries.find(e => e.order === 16).id"));
+    await click(b, "#script .editor [data-act=from]");
     const offPlay = await b.js(`${V}.currentTime`);
     await b.js(`${V}.pause(); ${V}.playbackRate = 1; ListenRoom.cut(ListenPlan.ALL); 0`);
     check("[off grid] Play from here starts at line 16's clip start minus 0.3 s (2.7 s)",
@@ -765,11 +936,6 @@ try {
   const gapX = await b.js("document.querySelector('#strip rect.gap[data-key=\"demo_001:1\"]').getAttribute('x')");
   check("[off grid] a movie's gap is drawn at scene start + at, in clip seconds",
         gapX === ((0.3 + gapAt1) * 100).toFixed(1), `${gapX} (wanted ${((0.3 + gapAt1) * 100).toFixed(1)})`);
-  // the panel's gap line says the same clip time (an edit redraws it; the same text is typed back)
-  await type("draft", "demo_001:1", "brief", await b.js(`${ta("draft", "demo_001:1", "brief")}.value`));
-  const gapLine = await b.js(`${ta("draft", "demo_001:1", "brief")}.closest('.field').querySelector('.gapinfo').textContent`);
-  check("[off grid] a movie entry's gap line gives its at in clip seconds",
-        gapLine.startsWith(`at ${(0.3 + gapAt1).toFixed(2)} s`), gapLine);
 
   // -- Task 13: a pass2-v2 scene (d1-s003: orientation, one detail box, one essential silent entry), beside the v1 ones
   const v2File = join(demoFolder("fleet-review-listen-check"), "d1-s003", "pass2-draft.json");
@@ -777,12 +943,12 @@ try {
   await open("d1-s003");
   const v2Doc = await b.js("ListenRoom.data.draft"), orient = v2Doc.entries.find(e => e.id === "orientation");
   const boxId = "box:demo_003:6", boxBrief = v2Doc.entries.find(e => e.id === boxId).brief;
-  check("[v2] the typed rows render, a row per entry", await b.js(
-    "[...document.querySelectorAll('.entry-row[data-key]')].map(r => r.dataset.key).join()")
-    === ["orientation", boxId, "silent:1"].join(), await b.js(
-    "[...document.querySelectorAll('.entry-row[data-key]')].map(r => r.dataset.key).join()"));
-  const v2Time = await b.js(`document.querySelector('.entry-row[data-key="${boxId}"] .entry-label .dim')?.textContent`);
-  check("[v2] a box row gives its clip time first (line at 3.00 s)", v2Time?.startsWith("3.00 s"), v2Time);
+  const v2Rows = await b.js("[...document.querySelectorAll('#script li.text')].map(li => li.dataset.id).join()");
+  check("[v2] the typed rows render, a row per entry, in the script's order", v2Rows === await b.js(
+    "ListenReview.scriptRows(ListenRoom.data, ListenReview.itemsOf(ListenRoom.data.draft)).filter(r => r.kind === 'text').map(r => r.id).join()")
+    && [...v2Rows.split(",")].sort().join() === ["orientation", boxId, "silent:1"].sort().join(), v2Rows);
+  const v2Time = await b.js("[...document.querySelectorAll('#script li.line')].find(li => li.dataset.line.endsWith(':6'))?.querySelector('.t').textContent");
+  check("[v2] the box's line gives its clip time (line 6 at 0:03)", v2Time === "0:03", v2Time);
   await setSwitch("verbosity", "essential");
   await playFrom(0);
   check("[v2] the orientation is said", await b.until(
@@ -804,83 +970,156 @@ try {
   await b.js(`ListenRoom.cut(ListenPlan.ALL); ${V}.pause(); 0`);
   // the guard: a spoken text with a line number is refused on save, and the file stays as it was
   await type("draft", boxId, "brief", "As in line 12.");
-  await click(b, "#draft-save");
+  await click(b, "#save-edits");
   check("[v2] the guard refuses scaffolding on save", await b.until(
     "document.getElementById('toast').textContent.includes('holds scaffolding')", 5000), await toastText());
   check("[v2] the refused draft file is unchanged", readFileSync(v2File).equals(v2Before), "");
   await b.js("ListenRoom.cut(ListenPlan.ALL); 0");
 
-  // -- Mark texts reviewed (ADR 0083). d1-s003 ships an invented pass2.json (demo.py), which is what the room marks
-  // reviewed; d1-s001 has none.
-  await open("d1-s001");
-  const noDraft = await b.js(`(() => ({ off: document.getElementById('mark-reviewed').disabled,
-    why: document.querySelector('.phead .why').textContent }))()`);
-  check("[mark] no pass 2 draft: the button is disabled with the reason",
-        noDraft.off && noDraft.why === "No pass 2 draft for this scene yet", JSON.stringify(noDraft));
-  // final review M2: the server saw a pass 2 draft, but the room's own load came back without one (its machine
-  // column empty): the button says so instead of a click that throws half way and leaves it dead
+  // -- the current-row bar and the playing line (ADR 0093): the text being said carries aria-current until its speech
+  // ends; the open box's line row is on (ink)
+  await open("d1-s002", "draft");
+  await pauseAt(3.0);
+  const curWant = await b.js("ListenReview.idOf(ListenRoom.entries(), ListenPlan.inEffect(ListenRoom.data, ListenRoom.entries(), 3.0).key)");
+  const curRows = () => b.js("[...document.querySelectorAll('#script li.text[aria-current=true]')].map(li => li.dataset.id).join()");
+  await press(b, "f");
+  await b.until("window.__said.some(x => x.end === undefined)", 3000);
+  check("[script] the text being said carries the current-row bar", !!curWant && await curRows() === curWant,
+        `${await curRows()} (wanted ${curWant})`);
+  await b.until("window.__said.length >= 1 && window.__said.every(x => x.end !== undefined)", 10000);
+  await sleep(100);
+  check("[script] the bar leaves when its speech ends", await curRows() === "", await curRows());
+  const lineWant = await b.js("(l => l ? ListenPlan.keyOf(l) : '')(ListenRoom.openLine())");
+  await sleep(200); // a tick or two
+  const linesOn = await b.js("[...document.querySelectorAll('#script li.line.on')].map(li => li.dataset.line).join()");
+  check("[script] the open box's line row is on", lineWant !== "" && linesOn === lineWant, `${linesOn} (wanted ${lineWant})`);
+
+  // -- the primary (ADR 0093): Play from start until every text is heard, then Mark texts reviewed; Undo reverts it
+  await open("d1-s001", null);
+  const noV2 = await b.js(`(() => ({ p: document.getElementById('primary').textContent, off: document.getElementById('primary').disabled,
+    fact: document.querySelector('.phead .pstat .dim')?.textContent, pill: !!document.querySelector('.phead .pstat .pill') }))()`);
+  check("[primary] no pass 2 draft: Play from start, and a muted fact instead of a pill",
+        noV2.p === "Play from start" && !noV2.off && noV2.fact === "No pass 2 draft" && !noV2.pill, J(noV2));
+  const linkOf = () => b.js("document.getElementById('primary').getAttribute('aria-describedby')");
+  check("[primary] with no reason, no aria-describedby link", await linkOf() === null, await linkOf());
+  // nothing is counted with no pass 2 v2 draft, so Play from start leaves Hearing where the maintainer put it
+  // (d1-s002: a v1 pass2.json beside the hand draft, so there are two columns to pick from)
+  await open("d1-s002", null);
+  const picked = await b.js("Object.keys(ListenRoom.sources).find(c => c !== ListenRoom.countCol()) || ''");
+  if (picked) await b.js(`ListenRoom.speakFrom(${J(picked)}), 0`);
+  await click(b, "#primary");
+  const hearingNow = await b.js("ListenRoom.speaking()");
+  await b.js(`${V}.pause(); ListenRoom.cut(ListenPlan.ALL); 0`);
+  check("[primary] no pass 2 draft: Play from start does not switch Hearing", picked !== "" && hearingNow === picked,
+        `${hearingNow} (picked ${picked || "none: one column only"}, counted ${await b.js("ListenRoom.countCol()")})`);
   const noMachine = await b.send("Page.addScriptToEvaluateOnNewDocument", { source: `(() => {
     const real = window.fetch;
     window.fetch = (u, o) => real(u, o).then(r => !/\\/api\\/scene\\/d1-s003\\/listen$/.test(String(u)) ? r
       : r.json().then(d => new Response(JSON.stringify({ ...d, machine: null }), { status: 200,
           headers: { "content-type": "application/json" } })));
   })()` });
-  await open("d1-s003");
-  const lost = await b.js(`(() => ({ off: document.getElementById('mark-reviewed').disabled,
-    why: document.querySelector('.phead .why').textContent }))()`);
-  check("[mark] a pass 2 draft the room could not load: disabled, with the reason", lost.off
-        && /could not load this scene's pass 2 texts: reload/.test(lost.why), JSON.stringify(lost));
+  await open("d1-s003", null);
+  check("[primary] a pass 2 draft the room could not load: disabled, with the reason", (p => p.off
+    && /could not load this scene's pass 2 texts: reload/.test(p.why))(await prim()), J(await prim()));
   await b.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: noMachine.result.identifier });
-  await open("d1-s003");
-  const queueOf = () => b.js(`fetch('/api/queue').then(r => r.json()).then(q => q.filter(i => i.scene === 'd1-s003' && i.panel === 'pass2').map(i => i.reason).join(" "))`);
-  const queueBefore = await queueOf();
-  check("[mark] before the click the queue lists the texts as unreviewed, and the header agrees",
-        queueBefore.includes("The pass 2 texts are waiting for you.") && (await b.js("document.querySelector('.phead .pstat .pill').textContent"))
-        === "texts not reviewed", JSON.stringify(queueBefore));
-  const markState = () => b.js(`(() => ({ off: document.getElementById('mark-reviewed').disabled,
-    why: document.querySelector('.phead .why').textContent, pill: document.querySelector('.phead .pstat .pill').className,
-    dirty: ListenRoom.dirty }))()`);
-  check("[mark] a scene with a pass 2 draft can be marked, and nothing is unsaved", (s => !s.off && !s.dirty
-    && s.why.startsWith("Play the scene through once"))(await markState()), JSON.stringify(await markState()));
-  const m1 = await b.js(`${ta("machine", boxId, "brief")}.value`);
-  await type("machine", boxId, "brief", m1);
-  check("[mark] an edit disables it: save your text edits first", (s => s.off && s.dirty
-    && s.why === "Save your text edits first.")(await markState()), JSON.stringify(await markState()));
-  await click(b, "#pass2-save");
-  check("[mark] saving the edit enables it again", await b.until(
-    "!document.getElementById('mark-reviewed').disabled && !ListenRoom.dirty", 5000), await toastText());
-  await b.js(`(() => { const v = ${V}; v.currentTime = 2; return 0; })()`);
-  await click(b, "#play-start");
-  check("[mark] Play from start seeks to 0 and plays", await b.until(`!${V}.paused && ${V}.currentTime < 1.5`, 5000), "");
-  await b.js(`ListenRoom.cut(ListenPlan.ALL); ${V}.pause(); 0`);
-  await click(b, "#mark-reviewed");
-  check("[mark] marking reviewed toasts and turns the pill green", await b.until(
-    "document.getElementById('toast').textContent === 'Texts marked reviewed'"
-    + " && document.querySelector('.phead .pstat .pill').className === 'pill ok'", 5000), await toastText());
-  const queue = await queueOf();
-  check("[mark] the pass 2 review no longer lists the texts as unreviewed",
-        !queue.includes("The pass 2 texts are waiting for you."), JSON.stringify(queue));
-  await open("d1-s003");
-  check("[mark] a reload says reviewed from the server", await b.js("document.querySelector('.phead .pstat .pill').className")
-        === "pill ok", "");
+  await b.js("sessionStorage.clear(), 0");
+  await open("d1-s003", null);
+  // the queue's reason for unreviewed pass 2 texts (pass2review.py); one card per scene joins its sentences
+  const WAITING = "The pass 2 texts are waiting for you.";
+  const queueOf = () => b.js(`fetch('/api/queue').then(r => r.json()).then(q => q.filter(i => i.scene === 'd1-s003').map(i => i.reason).join(' '))`);
+  check("[primary] before anything is heard: Play from start, the count, the pill says not reviewed", (p => p.label === "Play from start"
+    && !p.off && p.why === "0 of 3 texts heard")(await prim()) && (await pillOf()) === "pill todo not reviewed"
+    && (await queueOf()).includes(WAITING), J(await prim()));
+  check("[primary] its reason is linked while it holds one", await linkOf() === "primary-why", await linkOf());
+  await b.js("document.getElementById('pace-recorded').click()");
+  await click(b, "#primary");
+  await b.until("ListenRoom.heard().size >= 1", 15000);
+  await b.js(`${V}.pause(); ListenRoom.cut(ListenPlan.ALL); 0`);
+  check("[primary] part way: Keep listening, with the count", (p => p.label === "Keep listening" && /^[12] of 3 texts heard$/.test(p.why))(await prim()),
+        J(await prim()));
+  const keepAt = await b.js("Math.max(0, ListenReview.firstUnheardAt(ListenReview.hearable(ListenRoom.data, ListenRoom.sources.machine, ListenRoom.sw), ListenRoom.heard()) - ListenRoom.data.model.next_line_lead_s.value)");
+  await b.js(`${V}.playbackRate = 0.1; 0`);
+  await click(b, "#primary");
+  const keptAt = await b.js(`${V}.currentTime`);
+  check("[primary] Keep listening starts at the first unheard text, less the lead", Math.abs(keptAt - keepAt) < 0.2, `${keptAt} (wanted ${keepAt})`);
+  await b.js(`${V}.playbackRate = 4; 0`);
+  await b.until(`${V}.ended`, 30000);
+  await b.js(`${V}.playbackRate = 1; 0`);
+  check("[script] every text says ✓ heard (or over a voice)", await b.js(
+    "(s => s.length === 3 && s.every(s => s.textContent === '✓ heard' || !!s.querySelector('.pill.bad')))([...document.querySelectorAll('#script li.text .st')])"),
+    await b.js("document.querySelectorAll('#script li.text').length"));
+  // nothing pressed on load: the model's importance is a suggestion; Mark waits for every importance
+  check("[importance] all heard: Mark texts reviewed waits for 2 importances", (p => p.label === "Mark texts reviewed" && p.off
+    && p.why === "2 texts need an importance")(await prim()), J(await prim()));
+  await openText("box:demo_003:6");
+  check("[importance] nothing pressed on load, the suggestion is a fact", await b.js(
+    "!document.querySelector('#script .editor [data-decision] [aria-pressed=true]')"
+    + " && document.querySelector('#script .editor .imp .dim').textContent === 'Suggested: detail'"), "");
+  const m1 = await b.js(`${ta("machine", "box:demo_003:6", "brief")}.value`);
+  await type("machine", "box:demo_003:6", "brief", `${m1} Again.`);
+  check("[save] Save edits waits for every importance in pass 2", await b.js(
+    "document.getElementById('save-edits').disabled && document.getElementById('save-why').textContent === '2 texts need an importance'"
+    + " && document.getElementById('save-edits').getAttribute('aria-describedby') === 'save-why'"), "");
+  check("[primary] a text edit blocks marking: Save your edits first", (await prim()).why === "Save your edits first", J(await prim()));
+  await type("machine", "box:demo_003:6", "brief", m1);
+  await click(b, "#use-suggested");
+  check("[importance] Use suggested for the rest, with Undo", (await toastText()) === "Suggested importance used for 2 texts. Undo", await toastText());
+  check("[primary] importance answers go with the mark: Mark texts reviewed is enabled", (p => p.label === "Mark texts reviewed" && !p.off)(await prim()),
+        J(await prim()));
+  await click(b, "#primary");
+  await b.until("document.getElementById('toast').textContent.startsWith('Texts marked reviewed.')", 5000);
+  check("[mark] the toast, the pill and the primary", (await pillOf()) === "pill ok texts reviewed"
+        && (await prim()).why === "Reviewed on this pass 2 draft" && !(await queueOf()).includes(WAITING), await toastText());
+  await press(b, "u");
+  await b.until("document.getElementById('toast').textContent === 'Undone.'", 5000);
+  check("[mark] U reverts the mark: not reviewed, the importances empty again", (await pillOf()) === "pill todo not reviewed"
+        && (await prim()).why === "2 texts need an importance" && (await queueOf()).includes(WAITING), J(await prim()));
+  // controller ruling: on a pass2-v2 scene, Save edits on pass 2 is itself a review (the /pass2 correction is the one
+  // the pill reads), so the pill says texts reviewed, from the server's GET after the save; its Undo reverts that too
+  await click(b, "#use-suggested");
+  await type("machine", "box:demo_003:6", "brief", m1.slice(0, -1));
+  await click(b, "#save-edits");
+  await b.until("document.getElementById('toast').textContent.startsWith('Pass 2 edits saved.')", 5000);
+  check("[save] on a v2 scene, Save edits on pass 2 marks the texts reviewed", (await pillOf()) === "pill ok texts reviewed"
+        && !(await queueOf()).includes(WAITING), `${await pillOf()} | ${await toastText()}`);
+  await press(b, "u");
+  await b.until("document.getElementById('toast').textContent === 'Undone.'", 5000);
+  check("[save] U reverts that save: not reviewed again", (await pillOf()) === "pill todo not reviewed"
+        && (await queueOf()).includes(WAITING), await pillOf());
+  // Mark, then a page load: the pill and the pressed importance come from the server
+  await click(b, "#use-suggested");
+  await click(b, "#primary");
+  await b.until("document.getElementById('toast').textContent.startsWith('Texts marked reviewed.')", 5000);
+  await open("d1-s003", null);
+  check("[mark] a reload says reviewed from the server", (await pillOf()) === "pill ok texts reviewed", await pillOf());
+  await openText("box:demo_003:6");
+  check("[importance] an answer saved before is pressed on load, with data-saved", await b.js(
+    "!!document.querySelector('#script .editor [data-decision] [data-imp=detail][aria-pressed=true][data-saved]')"
+    + " && !document.querySelector('#script .editor [data-decision] [data-imp=essential][aria-pressed=true]')"), "");
+  await b.js("sessionStorage.clear(), 0");
 
-  // -- Spoken, in order: one row per text with a pill (ok, talks over line N, F only), and the header's status line
-  const plan = await b.js("[...document.querySelectorAll('#speech-plan li')].map(li => li.dataset.pill)");
-  check("[plan] every row of Spoken, in order has a pill, and some say ok", plan.length > 0 && plan.every(Boolean)
-        && plan.includes("ok"), JSON.stringify(plan));
-  await setSwitch("verbosity", "essential");
-  check("[plan] a detail box is F only at essential", await b.until(
-    "[...document.querySelectorAll('#speech-plan li')].some(li => li.dataset.pill === 'F only')", 3000), "");
-  const stat = await b.js("document.querySelector('.phead .pstat span:not(.pill)').textContent");
-  check("[plan] the header counts texts and unplaced lines and says the voice was not measured",
-        /3 texts · 0 lines not placed · voice not measured yet/.test(stat), stat);
-  await open("d1-s002");
-  const talks = await b.js("[...document.querySelectorAll('#speech-plan li')].map(li => li.dataset.pill)");
-  check("[plan] d1-s002 lists its rows", talks.length > 0 && talks.every(Boolean), JSON.stringify(talks));
+  // over a voice: the row's pill follows the plan. The defaults run nothing over a voice ([strip] above), so the
+  // reading pause is set for this visit (nothing is saved); a switch change rebuilds the plan and the rows' marks
+  await open("d1-s002", null);
+  await b.js("ListenRoom.sw.description_placement = 'reading pause'; ListenRoom.speakFrom(ListenRoom.speaking()); 0");
+  const overVoice = await b.js(`(() => {
+    const want = [...ListenReview.overVoiceIds(ListenPlan.simulate(ListenRoom.data, ListenRoom.entries(), ListenRoom.sw, ListenRoom.cps()))].sort().join();
+    const got = [...document.querySelectorAll('#script li.text')].filter(li => li.querySelector('.st .pill.bad')).map(li => li.dataset.id).sort().join();
+    return { want, got }; })()`);
+  check("[script] a text over a voice carries the bad pill", overVoice.want !== "" && overVoice.want === overVoice.got, J(overVoice));
+
+  // narrow screens (Review Focus 5): the player above the script, not sticky, nothing sideways
+  await b.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
+  await open("d1-s003", null);
+  check("[narrow] the player is above the script and not sticky; no sideways scroll", await b.js(`(() => {
+    const pl = document.querySelector('.player'), sc = document.getElementById('script');
+    return getComputedStyle(pl).position !== 'sticky' && pl.getBoundingClientRect().bottom <= sc.getBoundingClientRect().top + 1
+      && document.documentElement.scrollWidth <= window.innerWidth; })()`), "");
+  await b.send("Emulation.clearDeviceMetricsOverride");
 
   check("nothing was fetched from outside the app", offsite.length === 0, offsite.join(" ") || "none");
 } catch (e) {
-  check("harness", false, e.stack);
+  if (!(e instanceof Stop)) check("harness", false, e.stack);
 } finally {
   b?.close();
   demo?.stop();

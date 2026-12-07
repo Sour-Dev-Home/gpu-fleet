@@ -1548,3 +1548,33 @@ passed, 1 skipped after task 5; fix rounds after task 5, task 6 and the final re
   connection and every later BEGIN raised. COMMIT is now inside the try (a failed COMMIT rolls back). The same wave
   escaped `seq` in attributes (now `int()`, a bad value raises), corrected the page's agreement-score copy, kept focus
   after Save review, and kept Save off while an Undo runs. Lesson: the cleanup path must cover the last statement too.
+
+## 2026-12-07: the listening room as a script (ADR 0093)
+
+**Built:** the listening room is "The script": the texts in time order beside a sticky player, each with a "✓ heard"
+mark and an editor that opens in place. One header primary (Play from start, then Keep listening, then Mark texts
+reviewed) and one Save edits. The speech rate no longer saves by itself: after a full play with a voice, **Use this
+rate** saves it, and its toast has Undo through a new `POST /api/speech-rate/undo`. Six tasks, each reviewed before the
+next, plus a fix round after each of tasks 3, 4 and 5 and a final fix wave after the whole-branch review.
+
+**Time:** about one working session, split by a stop: the branch's commits run from 13:49 to 18:06 (UTC-5, author
+times), with the stop between 15:29 and 17:46, mid task 5's fix round; about two hours of build time.
+
+**Learned:**
+- *A pure rules file keeps a 450-line DOM script testable.* `listen-review.js` holds script order, heard, the primary's
+  state and the answers; Node tests cover it without a browser, and the browser check only covers wiring.
+- *A "heard" rule must be defined over what the schedule actually says.* Counting every text would block the primary
+  at default verbosity, since a detail quiet moment is never spoken at essential. Heard counts what the mod says in
+  place at the current switches; Speak and Play from here never count by the click.
+- *Reuse the existing design kind.* design-check flagged the script's rows as 12.8px padding against the canonical
+  8.5/12.8 of `row-button`; the page's CSS was wrong, not the rule, so the fix was one padding value.
+
+**Failures along the way:**
+- The plan's new `list-row` kind was not needed: `.rowbtn` already existed from pass 2 and chapter. Check the merged
+  tree before adding a kind.
+- A stopped fix round left two mutation breakages in the working tree (`if (false)` in `marks()`, a removed
+  `syncRate` call). The next implementer found and undid them. Lesson: a mutation is applied and reverted inside one
+  command, never left across a stop.
+
+**Numbers:** pytest 1497 passed, 1 skipped; js-check 183 (fail 0); listen-check ALL PASS (186); design-check ALL PASS
+(7) after one padding fix (after the final fix wave). Cost $0.

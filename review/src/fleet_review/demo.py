@@ -567,7 +567,7 @@ def build(data: Path, run: Callable[[list[str]], None] | None = None) -> Path:
                "d1/names.json", "d1/bible.draft.json", "d1-s001", "d1-s001/manifest.tsv", "d1-s001/pass2-draft.json",
                "d1-s002", "d1-s002/card-draft.json", "d1-s002/manifest.tsv", "d1-s002/pass2-draft.json",
                "d1-s002/pass2.json", "d1-s003", "d1-s003/manifest.tsv", "d1-s003/pass2-draft.json", "d1-s003/pass2.json", "review", "review/corrections.db", "review/pass2-config.json",
-               "review/speech-rate.json", "review/reference-scenes.json", "table", "table/script-table.jsonl",
+               "review/speech-rate.json", "review/speech-rate.prev.json", "review/reference-scenes.json", "table", "table/script-table.jsonl",
                "table/evt-timeline.jsonl", "names", "names/names.json"]  # fmt: skip
     # resolving follows symlinks and junctions alike (os.path.isjunction needs 3.12): a written path must stay put
     if linked := [p for p in written if (data / p).resolve() != data.joinpath(*p.split("/"))]:
@@ -614,6 +614,7 @@ def build(data: Path, run: Callable[[list[str]], None] | None = None) -> Path:
         for tuned in (
             "pass2-config.json",
             "speech-rate.json",
+            "speech-rate.prev.json",
         ):  # a demo starts from the provisional numbers
             (data / "review" / tuned).unlink(missing_ok=True)
         for state in (

@@ -28,6 +28,7 @@ def assets() -> dict[str, str]:
     names += ["names-plan.js", "names.js"]
     names += ["run-plan.js", "run-panel.js", "toast-plan.js", "styleguide.js", "queue.js"]
     names += ["leftover.js", "borders-plan.js", "chapter-plan.js", "pass2-plan.js"]
+    names += ["listen-review.js"]
     names += [
         "fonts/" + f.name for f in _STATIC.joinpath("fonts").iterdir() if f.name.endswith(".woff2")
     ]
@@ -122,7 +123,7 @@ def frame(
     *,
     kicker: str,
     title: str,
-    status: tuple[str, str],
+    status: tuple[str, str] | None,
     summary: str,
     primary: str = "",
     primary_why: str = "",
@@ -131,22 +132,29 @@ def frame(
     rail: str = "",
     how: str = "",
     muted_summary: bool = False,
+    fact: str = "",
 ) -> str:
     """The shared page layout (ADR 0083): a header (kicker, title, status pill and summary, the page's one primary
     action and why), then the work area and the rail. kicker/title/summary/primary_why are plain text (escaped);
     primary/work/rail are HTML built by the caller. why_id gives the why an id, for the primary's aria-describedby.
     how is the page's optional "How this works" fold, HTML built by the caller. muted_summary renders the summary
-    as one muted count, and nothing at all when it is empty (the chapter page)."""
+    as one muted count, and nothing at all when it is empty (the chapter page). status None: no pill, and an
+    empty summary then draws no span (with a status, an empty summary still draws an empty span, as before);
+    fact: a muted fact in the status line (the listening room's "No pass 2 draft")."""
     ident = f" id={why_id}" if why_id else ""
     if muted_summary:
         count_html = f"<span class=dim>{esc(summary)}</span>" if summary else ""
+    elif status is None and not summary:
+        count_html = ""
     else:
         count_html = f"<span>{esc(summary)}</span>"
     why = f"<span class=why{ident}>{esc(primary_why)}</span>" if primary_why else ""
+    stat = (pill(*status) if status else "") + count_html
+    stat += f"<span class=dim>{esc(fact)}</span>" if fact else ""
     head = (
         "<div class=phead><div>"
         f"<p class=kick>{esc(kicker)}</p><h1>{esc(title)}</h1>"
-        f"<div class=pstat>{pill(*status)}{count_html}</div></div>"
+        f"<div class=pstat>{stat}</div></div>"
         f"<div class=primary>{primary}{why}</div></div>"
     )
     cols = "cols" if rail else "cols no-rail"
@@ -1126,138 +1134,160 @@ PRESSWAIT_NOTE = (
     "Holding on A while a description plays (before or after the box) depends on the mod PressWait hook "
     "(mod issue #1413), which is unverified."
 )  # fmt: skip
-NO_VOICES = (
-    "No speech voices are installed, so nothing is spoken; the log and the strip still show what the mod would "
-    "say. Add a voice in Windows Settings, Time and language, Speech."
-)  # fmt: skip
+NO_VOICES = "Nothing is spoken; add a voice in Windows Settings, Time and language, Speech."
+MOVIE_PACING_WHY = "Movies have no text boxes"
+T_UNCHANGED = "T is unchanged"
+LISTEN_HOW = (
+    (
+        "Play the scene. Each text counts as heard once it has played in place, with a voice or without one; when "
+        "all are heard, mark them reviewed."
+    ),
+    "Click a text to edit it. Edits to pass 2 and to the draft are saved together with Save edits.",
+)
 RUN_PASS2_WHY = "Pass 2 is not built yet (ADR 0053); this runs it again once it is."
 T_NOTE = "Previews which entries would move to another line. Texts stay with their shots until pass 2 runs again."  # fmt: skip
 LISTEN_SCRIPTS: tuple[str, ...] = (
     "pass2join.js",
+    "pass2-plan.js",
     "listen-plan.js",
+    "listen-review.js",
     "listen.js",
     "listen-strip.js",
     "listen-panel.js",
 )
 
 
-LISTEN_WHY = (
-    "Play the scene through once with a voice first: reviewed means you heard every text in place."
-)
-NO_V2_WHY = "No pass 2 draft for this scene yet"
 UNREADABLE_WHY = "pass 2 draft unreadable"
 
 
+def _mss(seconds: float) -> str:
+    """m:ss, whole seconds rounded (the kicker's scene length)."""
+    s = max(0, round(seconds))
+    return f"{s // 60}:{s % 60:02d}"
+
+
 def listen_page(
-    view: SceneView, has_v2: bool = False, reviewed: bool = False, unreadable: bool = False
+    view: SceneView,
+    has_v2: bool = False,
+    reviewed: bool = False,
+    unreadable: bool = False,
+    sha: str = "",
 ) -> str:
-    """The listening room's shell (ADR 0054, 0083); its scripts fill it from /api/scene/{scene}/listen.
-    The clip runs from the scene's start snapped down to the proxy's 0.5 s grid (ADR 0056, as the
-    scene page does) to its end, so the video's time is source seconds minus that clip start.
-    has_v2: the scene has a pass2-v2 draft, so its texts can be marked reviewed here; reviewed: they already were
-    (a review made on this pass2.json); unreadable: pass2.json is there but cannot be read."""
+    """The listening room's shell, direction A "The script" (ADR 0093): the Listen with bar, the sticky player
+    beside the script, and the tail; listen.js and listen-panel.js fill it from /api/scene/{scene}/listen.
+    The clip runs from the scene's start snapped down to the proxy's 0.5 s grid (ADR 0056) to its end, so the
+    video's time is source seconds minus that clip start. has_v2: a pass2-v2 pass2.json the texts can be marked
+    reviewed on; sha: its SHA-256 (the heard set's key); reviewed: a review made on it; unreadable: pass2.json is
+    there but cannot be read."""
     s = view.borders
     start, hi = view.start.value, view.end.value
     lo = snap(start)
     scene = esc(s.scene)
-    stage = (
-        "<div class=stage>"
+    movie = s.kind != "evt"
+    has_v2 = has_v2 and not unreadable
+    wait = (
+        " aria-pressed=false disabled aria-describedby=pace-why" if movie else " aria-pressed=true"
+    )
+    withbar = (
+        "<section id=withbar class=withbar aria-label='Listen with'>"
+        "<label class=vfield>Voice <select id=voice></select></label>"
+        "<div class=vfield><label for=rate>Rate</label><span class=rate>"
+        "<input type=range id=rate min=0.5 max=2 step=0.1 value=1>"
+        "<output id=rate-value for=rate>1.0&times;</output></span></div>"
+        "<div class=vfield><span id=pace-lab>Pacing</span><span class=seg role=group aria-labelledby=pace-lab>"
+        f"<button type=button id=pace-recorded aria-pressed={'true' if movie else 'false'}>As recorded</button>"
+        f"<button type=button id=pace-wait{wait}>Wait at boxes</button></span>"
+        + (f"<span id=pace-why class=reason>{esc(MOVIE_PACING_WHY)}</span>" if movie else "")
+        + "</div><button type=button id=use-rate hidden>Use this rate</button></section>"
+        f"<p id=no-voices class=note hidden><b>No voices.</b> {esc(NO_VOICES)}</p>"
+    )  # fmt: skip
+    player = (
+        "<div class=player><div class=stage><div class=screen>"
         f"<video id=video controls preload=auto src='/media/{scene}/preview?from={lo:.3f}&to={hi:.3f}'></video>"
-        "<div class=readout><span id=clock class=num>0.00 s</span><span id=box class=dim></span></div>"
+        "<p id=box class=caption></p></div>"
+        "<p class=transport><span id=clock class='num dim'></span></p>"
         "<h2 class=row-title id=strip-title>Overlap <span id=strip-mode class=dim></span></h2>"
         "<div id=strip class=overlap role=img aria-labelledby=strip-title></div>"
-        "<div class=legend><span class=k-voice>voice</span><span class=k-speech>the mod's speech</span>"
-        "<span class=k-warn>cut off, or over a voice</span><span class=k-gap>movie gap</span></div>"
-        "</div>"
-        "<h2 class=sect id=log-title>Spoken, in order</h2>"
-        "<ol id=speech-plan class=speech-log aria-labelledby=log-title></ol>"
-        "<p class=sect>Heard so far</p>"
-        "<ol id=speech-log class=speech-log aria-label='Heard so far'></ol>"
-        "<h2 class=sect id=unplaced-title>Not placed</h2>"
-        "<ul id=unplaced class=unplaced aria-labelledby=unplaced-title></ul>"
-    )  # fmt: skip
-    pacing = (
-        "<label class=check><input type=radio name=pacing id=pace-recorded value=recorded> "
-        "As recorded</label>"
-        "<label class=check><input type=radio name=pacing id=pace-wait value=wait checked> Wait at boxes</label>"
-        "<p id=pacing-note class=dim hidden></p>"
-        f"<p id=presswait-note class=dim>{esc(PRESSWAIT_NOTE)}</p>"
-    )  # fmt: skip
-    voice = (
-        f"<p id=no-voices class='note stale' hidden>{esc(NO_VOICES)}</p>"
-        "<label>Voice <select id=voice></select></label>"
-        "<label>Rate <input type=range id=rate min=0.5 max=2 step=0.1 value=1>"
-        "<output id=rate-value for=rate>1.0</output></label>"
-        "<p id=rate-out class=dim></p>"
-        "<button id=save-rate disabled aria-describedby=rate-out>Save speech rate</button>"
+        "<p class=legend><span class=k-voice>voice</span><span class=k-speech>the mod's speech</span>"
+        "<span class=k-warn>over a voice or cut off</span><span class=k-gap>quiet moment</span></p>"
+        "</div></div>"
     )  # fmt: skip
     keys = (
         f"<p class=keys>{kbd('F')} detail &middot; {kbd('A')} or {kbd('Enter')} next box &middot; "
-        f"{kbd('Space')} play or pause &middot; on a pad, R3 and A</p>"
+        f"{kbd('Space')} play or pause &middot; {kbd('U')} undo &middot; {kbd('Esc')} closes a text &middot; "
+        "on a pad, R3 and A</p>"
+    )
+    links = (
+        f"<li><a href='/scene/{scene}'>Borders</a></li><li><a href='/history/{scene}'>History</a></li>"
+        + (f"<li><a href='/scene/{scene}/pass2'>Pass 2 texts</a></li>" if has_v2 else "")
     )
     timing = (
-        "<div class=t-slider><p class=sect>T (snap forward)</p>"
+        "<div class=timing><label for=t-slider class=tlab>T, snap forward <output id=t-out for=t-slider></output></label>"
         "<input type=range id=t-slider min=0 max=3 step=0.05 aria-describedby=t-note>"
-        "<output id=t-out for=t-slider></output>"
-        f"<p id=t-note class=dim>{esc(T_NOTE)}</p><p id=t-new class=t-new></p>"
-        "<button id=save-t>Save T</button></div>"
-        "<div class=actions><button id=copy-settings>Copy settings</button>"
-        "<button id=run-pass2 disabled aria-describedby=run-pass2-why>Run pass 2 again</button></div>"
-        f"<p id=run-pass2-why class=dim>{esc(RUN_PASS2_WHY)}</p>"
+        f"<p id=t-note class=dim>{esc(T_NOTE)}</p><p id=t-new class=dim></p>"
+        "<div class=btns><button type=button id=save-t disabled aria-describedby=t-why>Save T</button>"
+        f"<span id=t-why class=reason>{esc(T_UNCHANGED)}</span></div>"
+        "<div class=btns><button type=button id=copy-settings>Copy settings</button></div>"
         "<output id=settings-text class=settings-text></output>"
+        "<div class=btns><button type=button id=run-pass2 disabled aria-describedby=run-pass2-why>Run pass 2 again</button>"
+        f"<span id=run-pass2-why class=reason>{esc(RUN_PASS2_WHY)}</span></div></div>"
     )  # fmt: skip
-    # built as every other rail (final review M6): sections and folds straight in the rail, no wrapper; T and the
-    # settings are rarely used, so they fold away (UI review M-10)
-    rail = (
-        rail_section("Pacing", pacing)
-        + rail_section("Voice", voice)
-        + rail_section("Keys", keys)
-        + rail_section(
-            "This scene",
-            f"<ul class=rail-links><li><a href='/scene/{scene}'>Borders</a></li>"
-            f"<li><a href='/history/{scene}'>History</a></li></ul>",
-        )
+    script = (
+        "<section id=script-sec class=script-sec aria-labelledby=script-title>"
+        "<div class=script-head><h2 id=script-title>The scene, as the mod reads it</h2><div class=script-tools>"
+        "<span id=hearing class=vfield hidden><span id=hear-lab>Hearing</span>"
+        "<span id=hear-seg class=seg role=group aria-labelledby=hear-lab></span></span>"
+        "<span id=dirty class=dirty aria-live=polite></span>"
+        "<button type=button id=use-suggested hidden></button>"
+        "<button type=button id=save-edits hidden>Save edits</button>"
+        "<span id=save-why class=reason hidden></span></div></div>"
+        "<ol id=script class=script></ol>"
+        "<div id=script-empty hidden><p class=empty>No draft and no pass 2 output yet.</p>"
+        "<button type=button id=draft-create>Start a draft</button></div>"
+        "<div class=tail>"
+        "<section id=unplaced-sec hidden><h2 id=unplaced-title>Not placed</h2><ul id=unplaced class=unplaced></ul></section>"
+        f"<section><h2>Keys</h2>{keys}</section>"
+        f"<section><h2>This scene</h2><ul class=rail-links>{links}</ul></section>"
         + fold("The mod's open choices", "<div id=switches class=switches></div>")
         + fold("Timing and settings", timing)
-        + fold("How this page works", f"<p id=close-note class=keys>{esc(CLOSE_NOTE)}</p>")
-    )
-    kind = "in-engine scene" if s.kind == "evt" else "movie"
-    work = (
-        f"<p><a id=back-review class=back href='/scene/{scene}'>&larr; Review</a></p>"
-        "<div id=notes></div>"
-        f"{stage}"
-        "<section id=entries class=entries aria-labelledby=entries-title>"
-        "<h2 id=entries-title class=sect>Entries</h2><div id=entries-body></div></section>"
-        "<div id=said class=sr-only aria-live=polite></div>"
+        + "</div></section>"
     )  # fmt: skip
-    has_v2 = has_v2 and not unreadable
-    off = "" if has_v2 else " disabled"
-    primary = (
-        "<button id=play-start class=btn>Play from start</button>"
-        f"<button id=mark-reviewed class='btn p'{off}>Mark texts reviewed</button>"
+    work = (
+        f"<div id=notes></div>{withbar}<div class=split>{player}{script}</div>"
+        "<div id=said class=sr-only aria-live=polite></div>"
     )
+    how = (
+        "".join(f"<p>{esc(p)}</p>" for p in LISTEN_HOW)
+        + f"<p id=close-note>{esc(CLOSE_NOTE)}</p><p id=presswait-note>{esc(PRESSWAIT_NOTE)}</p>"
+    )
+    status: tuple[str, str] | None
     if unreadable:
-        status, why = ("bad", UNREADABLE_WHY), UNREADABLE_WHY
+        status, fact = ("bad", UNREADABLE_WHY), ""
     elif not has_v2:
-        status, why = ("plain", "no pass 2 draft"), NO_V2_WHY
-    else:
-        # the pass 2 page's words for the same stored review (final review M5)
-        status = ("ok", "texts reviewed") if reviewed else ("todo", "texts not reviewed")
-        why = LISTEN_WHY
+        status, fact = None, "No pass 2 draft"
+    else:  # the pass 2 page's words for the same stored review
+        status, fact = (("ok", "texts reviewed") if reviewed else ("todo", "not reviewed")), ""
+    primary = (
+        "<button type=button id=primary class='btn p' data-act=play aria-describedby=primary-why>Play from start</button>"
+        "<span id=primary-why class=why></span>"
+    )
     body = frame(
-        kicker=f"Scene {s.scene} · {kind} · {hi - start:.0f} s",
+        kicker=f"Scene {s.scene} · {_mss(hi - start)}",
         title="Listening room",
         status=status,
-        summary=f"{s.event} · voice not measured yet",
+        summary="",
+        muted_summary=True,  # no summary span at all (frame keeps other pages' empty span byte-identical)
+        fact=fact,
         primary=primary,
-        primary_why=why,
         work=work,
-        rail=rail,
+        how=how,
     )
     body = (
         f"<section id=listen data-scene='{scene}' data-kind='{esc(s.kind)}' "
         f"data-start='{start:.3f}' data-clip-start='{lo:.3f}' data-end='{hi:.3f}' "
-        f"data-has-v2='{int(has_v2)}'>{body}</section>"
+        f"data-has-v2='{int(has_v2)}' data-pass2-sha='{esc(sha)}'>"
+        f"<p class=backline><a id=back-borders class=back href='/scene/{scene}'>&larr; Back to borders</a></p>"
+        f"{body}</section>"
     )
     return _page(f"Listen {s.scene}", body, crumb=scene, scripts=LISTEN_SCRIPTS)
 
