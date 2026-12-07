@@ -18,7 +18,18 @@ from fastapi.responses import (
     Response,
 )
 
-from . import bible, choices, leftovers, listen, namecands, names, pages, pass2review, pass2rules
+from . import (
+    bible,
+    choices,
+    leftovers,
+    listen,
+    namecands,
+    names,
+    pages,
+    pass2page,
+    pass2review,
+    pass2rules,
+)
 from . import styleguide as inventory
 from .chapter import chapter_dirs, chapter_payload, line_detail, load_run
 from .chapter import scene_state as chapter_scene_state
@@ -1354,7 +1365,7 @@ def create_app(
         imp, _ = pass2review.effective_on(store, scene, pass2review.IMPORTANCE_T, sha)
         ver, _ = pass2review.effective_on(store, scene, pass2review.VERDICT_T, sha)
         shots = {s["shot"]: s["start"] for s in listen.read_shots(data / scene) or []}
-        return pages.pass2_page(
+        return pass2page.render(
             view,
             doc,
             texts.value if texts else None,

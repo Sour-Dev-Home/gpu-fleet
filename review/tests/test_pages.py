@@ -1003,15 +1003,6 @@ def test_chapter_plots_sit_on_the_night_film_stage():
     assert html.index("class='stage plot'") > html.index("id=strip ")
 
 
-def test_pass2_summary_names_the_model_once(data, store):
-    # UI review M-13: the header says model and prompt; the work area keeps only the flags
-    from fleet_review import pages
-
-    doc = {"model": "demo-model", "prompt_version": "pass2-v2", "entries": [], "flags": []}
-    html = pages.pass2_page(_view(data, store), doc, None, None, None, {}, {})
-    assert html.count("demo-model, pass2-v2") == 1 and "Flags: none" in html
-
-
 def test_history_tables_share_their_column_widths(store):
     # UI review M-14: Start and End are separate tables; fixed columns keep them aligned
     store.add("ch1-s001", "border.start", "set", 270.0)

@@ -608,15 +608,6 @@ DRIFT: tuple[Drift, ...] = (
         "<div class=stage><button type=button data-force=hover>Play</button></div>",
     ),
     Drift(
-        "D8",
-        "pass 2",
-        "a badge inside a small heading",
-        ("h3 .badge",),
-        (),
-        "<h3>box:demo_002:3 <span class=badge>sampled</span></h3>",
-        "<h3>box:demo_002:3</h3><p class=dim>sampled</p>",
-    ),
-    Drift(
         "D10",
         "history",
         "kinds as coloured chips; revert in --stale",
@@ -685,21 +676,12 @@ DRIFT: tuple[Drift, ...] = (
     ),
     Drift(
         "T1",
-        "pass 2, bible, names",
+        "bible, names",
         "facts as chips: the plain pill and .badge",
         (".pill.plain", ".badge"),
         (),
         "<span class='pill plain'>sampled</span>",
         "<span class=dim>sampled</span>",
-    ),
-    Drift(
-        "R2",
-        "pass 2",
-        "a header line that says what the button will do (rule 2)",
-        (),
-        (),
-        "<span class=why>Looks right keeps the machine's borders.</span>",
-        "<p class=dim>No line; the toast says what happened, with Undo.</p>",
     ),
     Drift(  # removed by the names migration, one accent rule at a time
         "A15",

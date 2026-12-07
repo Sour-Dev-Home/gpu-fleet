@@ -182,34 +182,124 @@ def test_the_checks_pass2_stored_carry_its_exact_case_names(scene, client):
     assert r.status_code == 400 and "names someone" in r.text
 
 
-def test_pass2_page_has_exactly_one_primary_and_it_is_save_texts(scene, client):
-    page = client.get("/scene/ch1-s002/pass2").text
-    assert page.count("class='btn p'") == 1 and "id=save-texts class='btn p'>Save texts<" in page
-    assert "id=save-importance>" in page and "id=save-verdicts>" in page
-    assert "texts not reviewed" in page
+def page(client):
+    r = client.get("/scene/ch1-s002/pass2")
+    assert r.status_code == 200, r.text
+    return r.text
+
+
+def test_the_page_has_one_primary_save_review_and_none_of_the_three_old_saves(scene, client):
+    html = page(client)
+    assert html.count("class='btn p'") == 1
+    assert (
+        "<button id=save-review class='btn p' aria-describedby=save-why disabled>Save review</button>"
+        in html
+    )
+    assert "<span class=why id=save-why>1 text needs an importance</span>" in html
+    for old in (
+        "save-texts",
+        "save-importance",
+        "save-verdicts",
+        "type=radio",
+        "maxlength",
+        "class=badge",
+    ):
+        assert old not in html, old
+    assert "class='pill todo'>not reviewed<" in html and "0 of 2 have a verdict." in html
+
+
+def test_nothing_is_pressed_on_load_and_the_model_s_importance_is_a_fact(scene, client):
+    html = page(client)
+    assert "aria-pressed=true" not in html and "data-saved" not in html
+    assert "<span class=dim>Suggested: detail</span>" in html
+    assert "data-decision=importance" in html and html.count("data-decision=verdict") == 2
+
+
+def test_saved_answers_are_pressed_with_data_saved(scene, client):
+    texts = [REVIEW_TEXTS[0], {**REVIEW_TEXTS[1], "importance": "detail"}]
+    r = review(
+        client,
+        texts=texts,
+        importance={"box:demo_002:3": "detail"},
+        verdicts={"orientation": "correct"},
+    )
+    assert r.status_code == 200, r.text
+    html = page(client)
+    assert "data-v=detail aria-pressed=true data-saved" in html
+    assert "data-v=correct aria-pressed=true data-saved" in html
+    assert "class='pill ok'>texts reviewed<" in html and "1 of 2 have a verdict." in html
+    assert "<span class=why id=save-why>Saved; nothing new</span>" in html
+
+
+def test_an_answered_unreviewed_draft_can_be_saved(scene, client):
     client.post(
         "/api/scene/ch1-s002/pass2v2",
-        json={
-            "action": "texts",
-            "entries": [
-                {"id": "orientation", "brief": "Morning.", "full": "Morning in a square."},
-                {
-                    "id": "box:demo_002:3",
-                    "brief": "A satchel.",
-                    "full": "A satchel on the cobbles.",
-                    "importance": "detail",
-                },
-            ],
-        },
+        json={"action": "importance", "entries": {"box:demo_002:3": "detail"}},
     )
-    assert "texts reviewed" in client.get("/scene/ch1-s002/pass2").text
+    html = page(client)
+    assert (
+        "<button id=save-review class='btn p' aria-describedby=save-why>Save review</button>"
+        in html
+    )
+    assert "<span class=why id=save-why hidden></span>" in html
 
 
-def test_the_page_lists_entries_by_seq_with_type_caps_and_toggles(scene, client):
-    page = client.get("/scene/ch1-s002/pass2").text
-    assert page.index("orientation") < page.index("box:demo_002:3")
-    assert "name='imp-box:demo_002:3'" in page and "name='imp-orientation'" not in page
-    assert "120" in page  # the box brief cap is shown
+def test_answers_on_an_older_pass2_are_not_pressed(scene, client):
+    review(client, importance={"box:demo_002:3": "essential"}, verdicts={"orientation": "correct"})
+    (scene / "pass2.json").write_text(
+        json.dumps({**DOC, "key": "k2"}), encoding="utf-8"
+    )  # pass 2 ran again
+    html = page(client)
+    assert "aria-pressed=true" not in html and "class='pill todo'>not reviewed<" in html
+
+
+def test_fields_are_labelled_and_places_are_words(scene, client):
+    html = page(client)
+    assert (
+        "<label for=p2-brief-1>Brief</label>" in html
+        and "<textarea id=p2-brief-1 class=brief" in html
+    )
+    assert "<label for=p2-full-2>Full</label>" in html
+    assert (
+        "<h2 id=p2-h-1>Before the first line</h2>" in html
+        and "<h2 id=p2-h-2>At line 1</h2>" in html
+    )
+    assert html.index("id=p2-t-1 ") < html.index("id=p2-t-2 ")  # by seq
+    assert (
+        html.count("· in the sample") == 2
+    )  # a reference scene is sampled whole (the how fold says it too)
+    assert "<span class=p2-pos>1 of 2</span>" in html
+
+
+def test_flags_are_notes_and_the_draft_is_in_about(scene, client):
+    doc = {
+        **DOC,
+        "flags": [{"flag": "join-low", "reasons": ["line demo_002:3 scores 0.40, under 0.6"]}],
+    }
+    (scene / "pass2.json").write_text(json.dumps(doc), encoding="utf-8")
+    html = page(client)
+    t2 = html[html.index("id=p2-t-2 ") :]
+    assert (
+        "<p class=note><b>Check.</b>Pass 2 was not sure which frames go with this line.</p>" in t2
+    )
+    assert "<summary>About this draft</summary>" in html and "Model m:1, prompt pass2-v2." in html
+    assert "Flags:" not in html
+
+
+def test_labels_and_ids_are_escaped(scene, client):
+    doc = json.loads(json.dumps(DOC))
+    doc["entries"][1]["label"] = "<b>x</b>'"
+    (scene / "pass2.json").write_text(json.dumps(doc), encoding="utf-8")
+    html = page(client)
+    assert "<b>x</b>" not in html and "&lt;b&gt;x&lt;/b&gt;" in html
+
+
+def test_a_draft_without_texts_still_renders(scene, client):
+    (scene / "pass2.json").write_text(
+        json.dumps({**DOC, "entries": [], "flags": []}), encoding="utf-8"
+    )
+    html = page(client)
+    assert "No texts in this draft." in html and "class=p2-text" not in html
 
 
 @pytest.mark.parametrize(
@@ -438,10 +528,6 @@ def test_a_corrupt_pass2_or_reference_file_never_breaks_sampling(scene, data, st
     (scene / "pass2.json").write_text("{not json", encoding="utf-8")
     assert pr.verdict_items(data, load_scenes(data), store) == []
     assert client.get("/").status_code == 200
-
-
-def test_the_page_badges_sampled_entries(scene, client):
-    assert client.get("/scene/ch1-s002/pass2").text.count("class=badge>sampled") == 2
 
 
 @pytest.mark.parametrize(
