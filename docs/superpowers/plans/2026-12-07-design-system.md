@@ -2763,7 +2763,8 @@ glyph tables and the migration order are in `docs/superpowers/specs/2026-12-07-d
    fact, and a tag only when it changes what the user does next.
 8. **Calm motion**: durations from `--dur`/`--dur-fast` (zero under `prefers-reduced-motion`), no pulse or flash, and
    every state readable in greyscale.
-9. **Canonical only**: every control is a canonical kind at its canonical size. A new kind or a new meaning needs an
+9. **Only what's needed to act.** Put anything only occasionally useful behind a closed fold or a link, or drop it: internal ids, raw log text, counts nobody acts on.
+10. **Canonical only**: every control is a canonical kind at its canonical size. A new kind or a new meaning needs an
    ADR that amends 0091 and an inventory entry first.
 
 ## Steps for any page change
@@ -2772,7 +2773,7 @@ glyph tables and the migration order are in `docs/superpowers/specs/2026-12-07-d
    rule it breaks. Done when every visible control is named as a canonical kind or a drift id.
 2. **Mock up in the canonical set**, with invented data and the real `review.css`. Done when the mockup uses no value
    absent from the inventory page.
-3. **Screenshot and critique** both themes and both widths against rules 1-9, one line per rule. Done when every rule
+3. **Screenshot and critique** both themes and both widths against rules 1-10, one line per rule. Done when every rule
    has a pass or a fix.
 4. **Get the maintainer's approval** of the mockup (a private artifact). Done when the maintainer has said yes.
 5. **Build**, then delete the page's entries from `styleguide.DRIFT` and run `design-check.mjs`. Done when the check
