@@ -1555,7 +1555,10 @@ passed, 1 skipped after task 5; fix rounds after task 5, task 6 and the final re
 mark and an editor that opens in place. One header primary (Play from start, then Keep listening, then Mark texts
 reviewed) and one Save edits. The speech rate no longer saves by itself: after a full play with a voice, **Use this
 rate** saves it, and its toast has Undo through a new `POST /api/speech-rate/undo`. Six tasks, each reviewed before the
-next, plus fix rounds after tasks 4 and 5.
+next, plus a fix round after each of tasks 3, 4 and 5 and a final fix wave after the whole-branch review.
+
+**Time:** about one working session, split by a stop: the branch's commits run from 13:49 to 18:06 (UTC-5, author
+times), with the stop between 15:29 and 17:46, mid task 5's fix round; about two hours of build time.
 
 **Learned:**
 - *A pure rules file keeps a 450-line DOM script testable.* `listen-review.js` holds script order, heard, the primary's
@@ -1573,5 +1576,5 @@ next, plus fix rounds after tasks 4 and 5.
   `syncRate` call). The next implementer found and undid them. Lesson: a mutation is applied and reverted inside one
   command, never left across a stop.
 
-**Numbers:** pytest 1494 passed, 1 skipped; js-check 184 (fail 0); listen-check ALL PASS (181); design-check ALL PASS
-(7) after one padding fix. Cost $0.
+**Numbers:** pytest 1497 passed, 1 skipped; js-check 183 (fail 0); listen-check ALL PASS (186); design-check ALL PASS
+(7) after one padding fix (after the final fix wave). Cost $0.
