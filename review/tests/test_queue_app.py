@@ -11,7 +11,7 @@ from fleet_review.app import create_app
 from fleet_review.media import Media
 from fleet_review.sources import load_scenes
 
-FIELDS = {"scene", "panel", "stage", "reason", "url", "kind", "skipped"}
+FIELDS = {"scene", "panel", "stage", "reason", "url", "kind", "skipped", "key"}
 
 
 def sha_of(data, store, scene):
@@ -36,6 +36,16 @@ def test_items_carry_stage_and_kind_and_no_rank(client):
         ("ch1-s002", 2, "new"),
         ("ch1-s003", 2, "low"),
     ]
+
+
+def test_items_carry_their_skip_key(client, data, store):
+    store.add("ch1-s002", "border.end", "set", 25.0, based_on=sha_of(data, store, "ch1-s002"))
+    q = queue(client)
+    assert all(i["key"] == [i["panel"], i["scene"], i["url"] or ""] for i in q)
+    assert ["borders", "ch1-s001", ""] in [i["key"] for i in q]
+    assert ["leftover", "ch1-s002", "/leftover/ch1/25.000-30.000"] in [i["key"] for i in q]
+    (lo,) = [i for i in q if i["panel"] == "leftover"]
+    assert skip(client, lo["key"]).status_code == 200  # the key as served is the key the skip takes
 
 
 def test_skip_sends_an_item_to_the_end_of_its_stage_and_back(client):
@@ -114,6 +124,7 @@ def test_a_leftover_item(client, data, store):
         "url": "/leftover/ch1/25.000-30.000",
         "kind": "leftover",
         "skipped": False,
+        "key": ["leftover", "ch1-s002", "/leftover/ch1/25.000-30.000"],
     }
 
 
@@ -194,6 +205,24 @@ def test_describe_again_after_a_join(data, store):
     assert len(run_items(c)) == 1
     assert c.post(f"/api/correction/{join}/revert").status_code == 200
     assert run_items(c) == []
+
+
+def test_a_leftover_scene_whose_video_changed_moves_from_done_to_open(client, data, store):
+    from conftest import SCENES, write_borders
+
+    store.add("ch1-s002", "border.end", "set", 25.0, based_on=sha_of(data, store, "ch1-s002"))
+    r = client.post("/api/leftover/ch1/25.000-30.000", json={"action": "scene"})
+    assert r.status_code == 200
+    before = progress_of(client)
+    assert (before.stage_done[3], before.stage_open[2]) == (1, 3)
+    (data / "src.mkv").write_bytes(b"other bytes")  # R6: the video changed
+    write_borders(data, SCENES)
+    after = progress_of(client)
+    assert (after.stage_done[3], after.stage_open[2]) == (
+        0,
+        4,
+    )  # ch1-x001 is stale: open in Borders
+    assert (after.done, after.total) == (before.done - 1, before.total)
 
 
 def test_a_stale_join_is_not_counted_done(client, data, store):

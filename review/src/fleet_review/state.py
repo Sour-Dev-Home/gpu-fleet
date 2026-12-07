@@ -152,17 +152,24 @@ def _side(target: str) -> str:
 
 
 def _neighbour_reason(c: Correction, view: SceneView, name: str) -> str:
-    """Why `name` should follow `c`, the newest border row, on its neighbour `view`. The neighbour's moved border is
-    `c.target`; this scene's touching border is its start when it comes after the neighbour, else its end."""
-    this = "start" if view.next == name else "end"
+    """Why `name` should follow `c`, the newest border row, on its neighbour `view`. The touching neighbour (the
+    next scene when an end moved, the previous one when a start moved) follows with its own border; the far one is
+    asked to check it still meets the neighbour (both are flagged, leftover spec "Adding to a neighbour")."""
     s, side = c.scene, _side(c.target)
+    touching = view.next == name if side == "end" else view.prev == name
+    this = "start" if view.next == name else "end"
+    tail = (
+        f", so this {this} may need to follow."
+        if touching
+        else f"; check that this scene still meets {s}."
+    )
     if c.kind == "revert":
-        return f"You undid a change to {s}'s {side}, so this {this} may need to follow."
+        return f"You undid a change to {s}'s {side}{tail}"
     machine = view.borders.start if side == "start" else view.borders.end
     delta = float(c.value) - machine
     if c.kind == "confirm" or abs(delta) < EPS:
-        return f"You confirmed {s}'s {side}, so this {this} may need to follow."
-    return f"You moved {s}'s {side} by {delta:+.1f} s, so this {this} may need to follow."
+        return f"You confirmed {s}'s {side}{tail}"
+    return f"You moved {s}'s {side} by {delta:+.1f} s{tail}"
 
 
 def _conflict_reason(v: SceneView, views: dict[str, SceneView]) -> str:

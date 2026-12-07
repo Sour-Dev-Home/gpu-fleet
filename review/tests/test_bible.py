@@ -238,6 +238,7 @@ def test_the_page_and_the_queue(client, data):
         "url": "/chapter/ch1/bible",
         "kind": "bible",
         "skipped": False,
+        "key": ["bible", "ch1-s001", "/chapter/ch1/bible"],
     } in q
     page = client.get("/chapter/ch1/bible").text
     assert "the courier" in page and "char-01" in page

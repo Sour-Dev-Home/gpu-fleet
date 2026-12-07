@@ -112,18 +112,23 @@ def test_a_neighbour_of_a_moved_border(data, store):
     assert q["ch1-s003"].reason == (
         "You moved ch1-s002's end by +2.2 s, so this start may need to follow."
     )
-    # the movie before it is a neighbour too; its end touches ch1-s002's start
+    # the movie before it is a neighbour too, but its end touches ch1-s002's start, which did not move
+    assert q["ch1-s001"].kind == "neighbour"
     assert q["ch1-s001"].reason == (
-        "You moved ch1-s002's end by +2.2 s, so this end may need to follow."
+        "You moved ch1-s002's end by +2.2 s; check that this scene still meets ch1-s002."
     )
 
 
 def test_a_neighbour_of_a_confirmed_border(data, store):
     scenes = load_scenes(data)
     store.add("ch1-s002", "border.end", "confirm", 30.0, based_on=scenes[1].sha256)
-    i = by_scene(build_queue(scenes, store, {}))["ch1-s003"]
+    q = by_scene(build_queue(scenes, store, {}))
+    i = q["ch1-s003"]
     assert (i.stage, i.kind) == (2, "neighbour")
     assert i.reason == "You confirmed ch1-s002's end, so this start may need to follow."
+    assert q["ch1-s001"].reason == (
+        "You confirmed ch1-s002's end; check that this scene still meets ch1-s002."
+    )
 
 
 def test_a_neighbour_of_a_start_move_follows_with_its_end(data, store):
@@ -131,6 +136,15 @@ def test_a_neighbour_of_a_start_move_follows_with_its_end(data, store):
     store.add("ch1-s003", "border.start", "set", 28.0, based_on=scenes[2].sha256)
     i = by_scene(build_queue(scenes, store, {}))["ch1-s002"]
     assert i.reason == "You moved ch1-s003's start by -2.0 s, so this end may need to follow."
+    # a start move on ch1-s002: ch1-s001 touches it, ch1-s003 is the far neighbour
+    store.add("ch1-s002", "border.start", "set", 11.0, based_on=scenes[1].sha256)
+    q = by_scene(build_queue(scenes, store, {}))
+    assert q["ch1-s001"].reason == (
+        "You moved ch1-s002's start by +1.0 s, so this end may need to follow."
+    )
+    assert q["ch1-s003"].reason == (
+        "You moved ch1-s002's start by +1.0 s; check that this scene still meets ch1-s002."
+    )
 
 
 def _other_saves(store):
@@ -163,9 +177,13 @@ def test_a_reverted_border_row_still_counts_as_the_latest_border_change(data, st
     c = store.add("ch1-s002", "border.end", "set", 32.2, based_on=scenes[1].sha256)
     store.revert(c.id)
     _other_saves(store)
-    i = by_scene(build_queue(scenes, store, {}))["ch1-s003"]
+    q = by_scene(build_queue(scenes, store, {}))
+    i = q["ch1-s003"]
     assert (i.stage, i.kind) == (2, "neighbour")
     assert i.reason == "You undid a change to ch1-s002's end, so this start may need to follow."
+    assert q["ch1-s001"].reason == (
+        "You undid a change to ch1-s002's end; check that this scene still meets ch1-s002."
+    )
 
 
 def test_latest_takes_a_literal_target_prefix(store):

@@ -340,7 +340,14 @@ def create_app(
         mine = [views[s.scene] for s in scenes if s.chapter == chapter and s.scene in views]
         done = dict.fromkeys(STAGES, 0)
         done[2] = sum(1 for v in mine if confirmed(v) and v.borders.kind != "leftover")
-        done[3] = sum(1 for st in leftovers.stretches(store) if st.chapter == chapter)
+        # a skipped stretch is done; a leftover made a scene only while that scene is confirmed (a stale one is
+        # open in Borders, never done here as well)
+        done[3] = sum(
+            1
+            for st in leftovers.stretches(store)
+            if st.chapter == chapter
+            and (st.as_ != "scene" or (st.id in views and confirmed(views[st.id])))
+        )
         done[3] += sum(len(live_joins(v.borders.scene, v)) for v in mine)
         if runner is not None:
             done[4] = sum(
@@ -426,7 +433,8 @@ def create_app(
     @app.get("/api/queue")
     def api_queue():
         scenes, _, ds = state()
-        return [dict(i.__dict__) for i in queue(scenes, ds)]
+        # `key` is the skip key, so the page never builds it
+        return [dict(i.__dict__) | {"key": list(i.key)} for i in queue(scenes, ds)]
 
     @app.post("/api/queue/skip")
     def skip_item(body: dict):
