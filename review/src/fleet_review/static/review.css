@@ -1005,8 +1005,7 @@ details.timing > summary { min-height: 40px; box-sizing: border-box; padding: va
   padding-left: var(--space-5);
   font-size: var(--step--1);
 }
-.work > .sect,
-.work .stage ~ .sect {
+.work > .sect {
   margin-top: var(--space-5);
 }
 /* the work area opens on its content: no section rule or gap above the first heading (UI review M-12) */
@@ -1035,14 +1034,9 @@ details.timing > summary { min-height: 40px; box-sizing: border-box; padding: va
   margin-bottom: var(--space-2);
   font-size: var(--step--1);
 }
-.counter.over,
-.gapinfo.over {
+.counter.over {
   color: var(--conflict);
   font-weight: 600;
-}
-.moves {
-  color: var(--event);
-  font-size: var(--step--1);
 }
 
 /* the listening room, "The script" (ADR 0093): the Listen with bar, the sticky player beside the script */
@@ -1608,8 +1602,6 @@ figure.tile[data-m=keep] .gp path {
 .rail section label, .rail details label { display: block; margin-bottom: var(--space-2); }
 .rail section label.check, .rail details label.check { display: flex; }
 .rail details > :not(summary) { margin-top: var(--space-3); }
-.rail .actions button { flex: 1 1 auto; }
-.rail .t-new { color: var(--muted); font-size: var(--step--1); }
 .nowrap { white-space: nowrap; }
 .rail-links { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.35rem; }
 .rail h2, .sect { font: 600 var(--step--2) var(--font-text); letter-spacing: 0.1em; text-transform: uppercase;
