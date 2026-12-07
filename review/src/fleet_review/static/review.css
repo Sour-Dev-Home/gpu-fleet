@@ -585,9 +585,10 @@ tbody tr:hover {
   display: flex;
   gap: var(--space-2);
 }
+/* census failure 1: the edge was --fleet-line, 1.48:1 (ADR 0091) */
 .stage button {
   color: var(--fleet-ink);
-  border-color: var(--fleet-line);
+  border-color: var(--fleet-dim);
   background: var(--fleet-stage-2);
   padding: 0.4em 0.75em;
 }
@@ -742,7 +743,7 @@ select {
 }
 #toast.error {
   background: var(--conflict);
-  color: #fff;
+  color: var(--on-conflict); /* census failure 7: #fff was 3.03:1 on the dark --conflict */
 }
 
 /* ---- chapter view (ADR 0051): three rows on one time axis, and the line panel ---- */
@@ -1148,7 +1149,7 @@ select {
   gap: var(--space-1);
   margin: 0;
   padding: var(--space-1);
-  border: 2px solid var(--fleet-line);
+  border: 2px solid var(--fleet-dim); /* census failure 2: 1.48:1 on the dark paper */
   border-radius: 6px;
   background: var(--fleet-stage-2);
   color: var(--fleet-ink);
@@ -1202,6 +1203,19 @@ select {
   width: 100%;
   cursor: zoom-in;
 }
+/* "view large" is a stage button, not an image (bible audit P5): button.thumb's line-height 0 collapsed its text and
+   left it --ink on the stage, 1.04:1 (census failure 5, ADR 0091) */
+.bible .cands button.thumb.view-large {
+  width: auto;
+  min-height: 40px;
+  padding: 0.5em 0.9em;
+  line-height: 1.2;
+  color: var(--fleet-ink);
+  background: var(--fleet-stage-2);
+  border: 1px solid var(--fleet-dim);
+  border-radius: var(--radius);
+  cursor: pointer;
+}
 .bible .cands button.thumb img,
 .bible .cands .thumb.none {
   width: 100%;
@@ -1247,7 +1261,7 @@ select {
 }
 .bible button.thumb {
   padding: 0;
-  border: 1px solid var(--rule-soft);
+  border: 0; /* census failure 4: an image button has no edge of its own (ADR 0091) */
   border-radius: 4px;
   overflow: hidden;
   line-height: 0;
@@ -1394,7 +1408,7 @@ button.p:hover:not(:disabled), .btn.p:hover { background: var(--accent); color: 
    stands out from it (final re-review N2) */
 .pill.todo { color: var(--ink-soft); } .pill.ok { color: var(--done); } .pill.bad { color: var(--conflict); }
 .pill.stale { color: var(--stale); }
-.moved { font-size: 0.82rem; font-weight: 600; color: var(--accent); }
+.moved { font-size: var(--step--2); font-weight: 600; color: var(--fleet-ink); } /* census failure 6: accent was 3.08:1 */
 .rail kbd { margin-right: 0.15rem; }
 .card-rule { border-top: 3px solid var(--ink); padding-top: 1rem; }
 .card-rule.needs { border-top-color: var(--accent); }
@@ -1430,7 +1444,7 @@ button.p:hover:not(:disabled), .btn.p:hover { background: var(--accent); color: 
 .filters select { width: auto; margin-top: 0; }
 .seg { display: inline-flex; flex-wrap: wrap; border: 1px solid var(--field-edge); border-radius: var(--radius); overflow: hidden; }
 .seg button { font: 600 0.85rem var(--font-text); background: transparent; color: var(--ink); border: 0;
-  border-right: 1px solid var(--rule-soft); border-radius: 0; padding: 0.5em 0.9em; min-height: 40px; }
+  border-right: 1px solid var(--field-edge); border-radius: 0; padding: 0.5em 0.9em; min-height: 40px; }
 .seg button:last-child { border-right: 0; }
 .seg button[aria-pressed=true] { background: var(--ink); color: var(--paper); }
 .seg button .n { font-weight: 400; margin-left: 0.2rem; font-variant-numeric: tabular-nums; }

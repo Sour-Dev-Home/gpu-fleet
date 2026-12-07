@@ -230,3 +230,77 @@ def test_event_replaces_neighbour_and_low_is_gone():
 
     assert not re.search(r"--neighbour\b|--low\b", css())
     assert "var(--event)" in css()
+
+
+STAGE_BACKS = ("fleet-stage", "fleet-stage-2")
+
+
+def test_stage_button_edge_meets_3_to_1():
+    # census failure 1: --fleet-line on the stage, 1.48:1; --fleet-dim is about 6:1 (spec, Buttons)
+    from cssfacts import decls
+
+    assert decls(".stage button")["border-color"] == "var(--fleet-dim)"
+    t = _themes()["light"]
+    for bg in STAGE_BACKS:
+        assert _contrast(t["fleet-dim"], t[bg]) >= 3.0, bg
+
+
+def test_unpicked_frame_tile_edge_meets_3_to_1():
+    # census failure 2: the tile's 2px --fleet-line edge on the dark paper, 1.48:1. On the light paper the tile's dark
+    # fill is its edge.
+    from cssfacts import decls
+
+    assert decls(".bible .cands figure.cand")["border"] == "2px solid var(--fleet-dim)"
+    th = _themes()
+    for bg in ("paper", "raised"):
+        assert _contrast(th["dark"]["fleet-dim"], th["dark"][bg]) >= 3.0, bg
+        assert _contrast(th["light"]["fleet-stage-2"], th["light"][bg]) >= 3.0, bg
+
+
+def test_segment_dividers_meet_3_to_1():
+    # census failure 3: --rule-soft dividers, 1.32:1
+    from cssfacts import decls
+
+    assert decls(".seg button")["border-right"] == "1px solid var(--field-edge)"
+
+
+def test_image_buttons_have_no_edge_of_their_own():
+    # census failure 4: a --rule-soft edge, 1.42:1; the frame's container gives the edge (spec, Buttons)
+    from cssfacts import decls
+
+    assert decls(".bible button.thumb")["border"] == "0"
+
+
+def test_view_large_is_a_readable_stage_button():
+    # census failure 5: "view large" took button.thumb's line-height 0 and the --ink text on the stage, 1.04:1
+    from cssfacts import decls
+
+    d = decls(".bible .cands button.thumb.view-large")
+    assert d["line-height"] == "1.2" and d["color"] == "var(--fleet-ink)"
+    assert d["border"] == "1px solid var(--fleet-dim)" and d["min-height"] == "40px"
+    t = _themes()["light"]
+    assert _contrast(t["fleet-ink"], t["fleet-stage-2"]) >= 4.5
+
+
+def test_moved_on_the_stage_reads_at_4_5():
+    # census failure 6: --accent on the stage, 3.08:1
+    from cssfacts import decls
+
+    d = decls(".moved")
+    assert (
+        d["color"] == "var(--fleet-ink)"
+        and d["font-weight"] == "600"
+        and d["font-size"] == "var(--step--2)"
+    )
+    t = _themes()["light"]
+    assert _contrast(t["fleet-ink"], t["fleet-stage"]) >= 4.5
+
+
+def test_error_toast_text_meets_4_5_in_both_themes():
+    # census failure 7: #fff on the dark theme's --conflict, 3.03:1
+    from cssfacts import decls
+
+    d = decls("#toast.error")
+    assert d["color"] == "var(--on-conflict)" and d["background"] == "var(--conflict)"
+    for name, t in _themes().items():
+        assert _contrast(t["on-conflict"], t["conflict"]) >= 4.5, name
