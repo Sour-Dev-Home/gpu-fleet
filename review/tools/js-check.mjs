@@ -1208,8 +1208,8 @@ test("a key that only moves the focus, a modifier alone or a held key is not the
   assert.equal(TP.isAct("s", true), false);
   for (const k of ["s", "Enter", " ", "Escape", "ArrowRight"]) assert.equal(TP.isAct(k, false), true, k);
 });
-test("every static script of the toast parses", () => {
-  for (const f of ["toast-plan.js", "review.js"])
+test("every static script of the toast and the leftover page parses", () => {
+  for (const f of ["toast-plan.js", "review.js", "leftover.js"])
     assert.doesNotThrow(() => new vm.Script(readFileSync(join(STATIC, f), "utf8"), { filename: f }), f);
 });
 

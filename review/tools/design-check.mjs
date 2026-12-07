@@ -37,6 +37,7 @@ const ROUTES = [
   ["/scene/d1-s003/pass2", `!!document.getElementById('save-texts') && ${images}`],
   ["/scene/d1-s003/listen", `document.getElementById('listen').dataset.ready === '1' && ${V}.readyState >= 2`],
   ["/history/d1-s003", "true"],
+  ["/leftover/d1/128.000-136.000", `${V}.readyState >= 2`],
   ["/names", "!!document.querySelector('article.nrow')", "open row"],
 ];
 

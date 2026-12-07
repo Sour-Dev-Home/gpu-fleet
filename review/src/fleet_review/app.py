@@ -465,8 +465,12 @@ def create_app(
         lo = leftovers.match(leftovers.find(chapter, scenes, views, store), a, b)
         if lo is None:
             return None
-        folder = chapter_dirs(data, scenes).get(chapter)
-        sha = next(s.source_sha256 for s in scenes if s.chapter == chapter)
+        return decision_of(lo, scenes, views)
+
+    def decision_of(lo, scenes, views) -> pages.Decision:
+        """The leftover's decision block, with its chapter's lines.json when it can be read."""
+        folder = chapter_dirs(data, scenes).get(lo.chapter)
+        sha = next(s.source_sha256 for s in scenes if s.chapter == lo.chapter)
         try:
             lines = load_run(folder, sha).lines if folder is not None else None
         except SourceError:
@@ -682,6 +686,41 @@ def create_app(
         if lo is None:
             raise HTTPException(409, "This stretch changed: reload to see the current leftovers")
         return scenes, views, ds, lo
+
+    @app.get("/leftover/{chapter}/{span}", response_class=HTMLResponse)
+    def leftover_page(chapter: str, span: str):
+        """The leftover page (ADR 0090), or "This stretch changed" when the address is no current leftover."""
+        try:
+            a, b = leftovers.parse_address(span)
+        except ValueError as e:
+            raise HTTPException(404, str(e)) from e
+        scenes, views, _ = state()
+        if chapter not in {s.chapter for s in scenes}:
+            raise HTTPException(404, f"no chapter {chapter}")
+        found = leftovers.find(chapter, scenes, views, store)
+        lo = leftovers.match(found, a, b)
+        if lo is None:
+            now = [
+                (x.url, "Leftover", x.start, x.end)
+                for x in found
+                if x.start < b - EPS and x.end > a + EPS
+            ] + [
+                (f"/scene/{v.borders.scene}", v.borders.scene, v.start.value, v.end.value)
+                for v in views.values()
+                if v.borders.chapter == chapter
+                and v.start.value < b - EPS
+                and v.end.value > a + EPS
+            ]
+            return pages.stretch_changed_page(chapter, a, b, sorted(now, key=lambda r: r[2]))
+        cuts = [
+            t
+            for name in (lo.before, lo.after)
+            if name is not None and name in views
+            for t in views[name].borders.cuts
+        ]
+        return pages.leftover_page(
+            decision_of(lo, scenes, views), cuts, [x for x in found if x != lo]
+        )
 
     @app.get("/media/leftover/{chapter}/{span}/preview")
     def leftover_preview(chapter: str, span: str, request: Request):

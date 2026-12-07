@@ -27,6 +27,7 @@ def assets() -> dict[str, str]:
     names += ["listen-strip.js", "listen-panel.js", "bible-plan.js", "bible.js", "pass2.js"]
     names += ["names-plan.js", "names.js"]
     names += ["run-plan.js", "run-panel.js", "toast-plan.js", "styleguide.js", "queue.js"]
+    names += ["leftover.js"]
     names += [
         "fonts/" + f.name for f in _STATIC.joinpath("fonts").iterdir() if f.name.endswith(".woff2")
     ]
@@ -270,9 +271,10 @@ def _neighbour_line(n: Neighbour, label: str, has_table: bool) -> str:
     )
 
 
-def leftover_block(d: Decision) -> str:
+def leftover_block(d: Decision, player: bool = True) -> str:
     """The leftover's decision block: the player over the leftover and 2 s each side, one line per neighbour scene
-    (queue.js fills the quote one line per request), and the spoken lines. No other text (ADR 0090)."""
+    (queue.js and leftover.js fill the quote one line per request), and the spoken lines. No other text (ADR 0090).
+    The leftover page has no player here: its stage is the player."""
     lo = d.leftover
     ch, addr = esc(lo.chapter), esc(lo.address)
     sides = "".join(
@@ -280,11 +282,25 @@ def leftover_block(d: Decision) -> str:
         for n, label in ((d.before, "Before"), (d.after, "After"))
         if n is not None
     )
-    return (
-        f"<div class=decision data-chapter='{ch}' data-address='{addr}'>"
+    video = (
         f"<div class='stage lplayer'><video controls preload=metadata "
         f"src='/media/leftover/{ch}/{addr}/preview'></video></div>"
-        f"{sides}<p class=spoken>{esc(d.spoken)}</p></div>"
+        if player
+        else ""
+    )
+    return (
+        f"<div class=decision data-chapter='{ch}' data-address='{addr}'>"
+        f"{video}{sides}<p class=spoken>{esc(d.spoken)}</p></div>"
+    )
+
+
+def leftover_choices(lo: Leftover) -> str:
+    """The four equal choices, none primary (ADR 0090); an Add is missing where the leftover has no scene that side."""
+    absent = {"before": lo.before is None, "after": lo.after is None}
+    return "".join(
+        f"<button type=button class=btn data-choice={k}>{esc(label)}</button>"
+        for k, label in CHOICES
+        if not absent.get(k, False)
     )
 
 
@@ -301,13 +317,7 @@ def _leftover_title(lo: Leftover) -> str:
 
 def _card_actions(i: QueueItem, q: QueuePage) -> str:
     if i.panel == "leftover" and q.decision is not None:
-        lo = q.decision.leftover
-        absent = {"before": lo.before is None, "after": lo.after is None}
-        return "".join(
-            f"<button type=button class=btn data-choice={k}>{esc(label)}</button>"
-            for k, label in CHOICES
-            if not absent.get(k, False)
-        )
+        return leftover_choices(q.decision.leftover)
     if i.stage in (1, 2):
         return f"<a class='btn p' href='/scene/{esc(i.scene)}#borders'>Check this scene &rarr;</a>"
     if i.panel.startswith("run-"):
@@ -481,6 +491,55 @@ def leftover_window(lo) -> tuple[float, float]:
 KIND_WORDS = {"evt": "in-engine scene", "movie": "movie", "leftover": "leftover"}
 
 
+def _border_row(name: str, label: str, goto: str) -> str:
+    return (
+        f"<div class=border-row><span class=border-name>{label}</span>"
+        f"<output id={name}-label for={name} class=num></output>"
+        f"<span id={name}-moved class=moved hidden></span>"
+        f"<span class=tools><button data-goto={name}>{goto} {name}</button>"
+        f"<button data-set={name}>Set {name} here</button></span></div>"
+    )
+
+
+def _stage(src: str, lo: float, hi: float, *, leftover: bool) -> str:
+    """The border editor's stage (review.js borders()): the preview, the readout, the track with its sliders, the
+    legend and a row per border. `src` is already escaped. A leftover's stage has no machine borders (ghosts) and no
+    game events; its range is the leftover (ADR 0090)."""
+    ghosts = (
+        ""
+        if leftover
+        else "<div class='ghost' id=ghost-start></div><div class='ghost' id=ghost-end></div>"
+    )
+    legend = (
+        "<span class=k-scene>leftover</span><span class=k-cut>cut</span>"
+        if leftover
+        else "<span class=k-scene>scene</span><span class=k-cut>cut</span>"
+        "<span class=k-evt>game event</span><span class=k-ghost>machine border</span>"
+    )
+    goto = "Go to leftover" if leftover else "Go to saved"
+    return (
+        "<div class=stage>"
+        f"<video id=video controls preload=auto src='{src}'></video>"
+        "<div class=readout><span id=playhead class=num>frame -</span>"
+        f"<span class=dim>window {lo:.1f} &ndash; {hi:.1f} s</span></div>"
+        "<div id=timeline class=timeline>"
+        f"<div id=range class=range></div><div id=ticks class=ticks></div>{ghosts}"
+        "<div id=head class=head></div>"
+        "<input type=range id=start aria-label='Start border'>"
+        "<input type=range id=end aria-label='End border'></div>"
+        f"<div class=legend>{legend}<span class=k-head>playhead</span></div>"
+        f"{_border_row('start', 'Start', goto)}{_border_row('end', 'End', goto)}</div>"
+    )
+
+
+def _border_keys() -> str:
+    return (
+        f"<p>{kbd(',')} {kbd('.')} step a frame<br>{kbd('S')} set the start at the video's frame<br>"
+        f"{kbd('E')} set the end<br>{kbd('Space')} play or pause</p>"
+        "<label class=check><input type=checkbox id=snap checked> Snap to cuts and events</label>"
+    )
+
+
 def scene_page(
     view: SceneView,
     card: CardState | None,
@@ -508,37 +567,10 @@ def scene_page(
         )
     badge, status = status_of(view)
 
-    def border(name: str, label: str) -> str:
-        return (
-            f"<div class=border-row><span class=border-name>{label}</span>"
-            f"<output id={name}-label for={name} class=num></output>"
-            f"<span id={name}-moved class=moved hidden></span>"
-            f"<span class=tools><button data-goto={name}>Go to saved {name}</button>"
-            f"<button data-set={name}>Set {name} here</button></span></div>"
-        )
-
-    stage = (
-        "<div class=stage>"
-        f"<video id=video controls preload=auto "
-        f"src='/media/{esc(s.scene)}/preview?from={lo:.3f}&to={hi:.3f}'></video>"
-        "<div class=readout><span id=playhead class=num>frame -</span>"
-        f"<span class=dim>window {lo:.1f} &ndash; {hi:.1f} s</span></div>"
-        "<div id=timeline class=timeline>"
-        "<div id=range class=range></div><div id=ticks class=ticks></div>"
-        "<div class='ghost' id=ghost-start></div><div class='ghost' id=ghost-end></div>"
-        "<div id=head class=head></div>"
-        "<input type=range id=start aria-label='Start border'>"
-        "<input type=range id=end aria-label='End border'></div>"
-        "<div class=legend><span class=k-scene>scene</span><span class=k-cut>cut</span>"
-        "<span class=k-evt>game event</span><span class=k-ghost>machine border</span>"
-        "<span class=k-head>playhead</span></div>"
-        f"{border('start', 'Start')}{border('end', 'End')}</div>"
+    stage = _stage(
+        f"/media/{esc(s.scene)}/preview?from={lo:.3f}&to={hi:.3f}", lo, hi, leftover=False
     )
-    keys = (
-        f"<p>{kbd(',')} {kbd('.')} step a frame<br>{kbd('S')} set the start at the video's frame<br>"
-        f"{kbd('E')} set the end<br>{kbd('Space')} play or pause</p>"
-        "<label class=check><input type=checkbox id=snap checked> Snap to cuts and events</label>"
-    )
+    keys = _border_keys()
     # one vertical list, History with its count (spec, Borders rail; UI review M-9)
     scene_links = (
         "<ul class=rail-links>"
@@ -593,6 +625,91 @@ def scene_page(
         ),
         crumb=esc(s.scene),
         scripts=("run-plan.js", "run-panel.js") if runs else (),
+    )
+
+
+LEFTOVER_HOW = (
+    "<p>Trim with the sliders, then Make it a scene: what you trim off comes back as a smaller leftover.</p>"
+    "<p>Add to the scene before or after takes the whole leftover; to give a neighbour only part, move its border "
+    "on its own page.</p>"
+)
+
+
+def _sides(lo: Leftover) -> str:
+    """'after ch1-s004, before ch1-s005', 'before ch1-s001' or 'after ch1-s012': the leftover's neighbours."""
+    return ", ".join(
+        f"{w} {n}" for w, n in (("after", lo.before), ("before", lo.after)) if n is not None
+    )
+
+
+def leftover_page(d: Decision, cuts: Sequence[float], others: Sequence[Leftover]) -> str:
+    """The leftover page (ADR 0090): the scene page's stage over the leftover and 2 s each side, its sliders bounded
+    to the leftover (review.js, data-mode=leftover), the decision block without its player, and the four equal
+    choices (leftover.js). `cuts` are the neighbour scenes' cuts; `others` the chapter's other leftovers."""
+    lo = d.leftover
+    first, hi = leftover_window(lo)
+    ch, addr = esc(lo.chapter), esc(lo.address)
+    ticks = [{"t": t, "kind": "cut"} for t in sorted(cuts) if first <= t <= hi]
+    stage = _stage(f"/media/leftover/{ch}/{addr}/preview", first, hi, leftover=True)
+    section = (
+        f"<section id=borders data-mode=leftover data-chapter='{ch}' data-address='{addr}' "
+        f"data-lo='{lo.start:.3f}' data-hi='{lo.end:.3f}' data-start='{lo.start:.3f}' data-end='{lo.end:.3f}' "
+        f"data-from='{first:.3f}' data-to='{hi:.3f}' "
+        f"data-machine-start='{lo.start:.3f}' data-machine-end='{lo.end:.3f}' "
+        f"data-ticks='{esc(json.dumps(ticks))}'>{stage}"
+        "<p><span id=dirty class=dirty hidden></span></p></section>"
+    )
+    todo = todo_list(
+        [
+            (x.url, _sides(x).split(", ")[0] or f"at {clock(x.start)}", f"{secs(x.seconds)} s")
+            for x in others
+        ]
+    )
+    rail = (
+        rail_section("To do", todo)
+        + rail_section("Keys", _border_keys())
+        + fold("How this page works", LEFTOVER_HOW)
+    )
+    return _page(
+        f"{lo.chapter} leftover",
+        frame(
+            kicker=f"Leftover · {lo.chapter}",
+            title=f"{lo.seconds:.1f} s in no scene",
+            status=("todo", "leftover"),
+            summary=_sides(lo),
+            primary="",
+            work=f"{section}{leftover_block(d, player=False)}<div class=acts>{leftover_choices(lo)}</div>",
+            rail=rail,
+        ),
+        crumb=esc(f"{lo.chapter} leftover"),
+        scripts=("leftover.js",),
+    )
+
+
+def stretch_changed_page(
+    chapter: str, start: float, end: float, now: Sequence[tuple[str, str, float, float]]
+) -> str:
+    """A leftover address that no longer matches one (ADR 0090): what covers the old stretch now, each a link.
+    `now` is (url, name, start, end) per current scene or leftover overlapping it, in time order."""
+    rows = "".join(
+        f"<li><a href='{esc(url)}'><b>{esc(name)}</b> <span>{clock(a)} to {clock(b)}</span></a></li>"
+        for url, name, a, b in now
+    )
+    work = (
+        f"<h2>What covers it now</h2><ol class=qlist>{rows}</ol>"
+        if rows
+        else "<p class=empty>No scene or leftover covers it now.</p>"
+    )
+    return _page(
+        f"{chapter} leftover",
+        frame(
+            kicker=f"Leftover · {chapter}",
+            title="This stretch changed",
+            status=("stale", "changed"),
+            summary=f"{clock(start)} to {clock(end)}",
+            work=work,
+        ),
+        crumb=esc(f"{chapter} leftover"),
     )
 
 

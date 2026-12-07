@@ -937,3 +937,134 @@ def test_scene_page_kicker_words(data, store):
     assert "Scene ch1-x001 · leftover</p>" in left
     evt = scene_page(views["ch1-s002"], None, False)
     assert "in-engine scene</p>" in evt
+
+
+# the leftover page (ADR 0090): the scene page's stage bounded to the leftover, four equal choices, no primary
+
+
+def _work_of(html):
+    return html[html.index("<div class=work>") : html.index("<aside")]
+
+
+def test_the_leftover_page_has_four_equal_choices_and_no_primary():
+    import re
+
+    from fleet_review.pages import leftover_page
+    from test_frame import accent_buttons
+
+    d = _decision()
+    html = leftover_page(d, cuts=[20.0, 26.5, 40.0], others=[])
+    assert accent_buttons(html) == [] and "class='btn p'" not in html
+    assert re.findall(r"data-choice=(\w+)", html) == ["before", "after", "scene", "skip"]
+    assert "id=confirm" not in html and "id=save" not in html
+    assert "<h1>5.0 s in no scene</h1>" in html and "<p class=kick>Leftover · ch1</p>" in html
+    assert (
+        "<span class='pill todo'>leftover</span><span>after ch1-s002, before ch1-s003</span>"
+        in html
+    )
+    work = _work_of(html)
+    # no text after the choices: the four buttons close the work area
+    assert work.endswith("data-choice=skip>Nothing to describe here</button></div></div>")
+    assert "Skip for now" not in work
+
+
+def test_the_leftover_page_stage_is_bounded_to_the_leftover():
+    import json
+    from html import unescape
+
+    from fleet_review.pages import leftover_page
+
+    html = leftover_page(_decision(), cuts=[20.0, 26.5, 40.0], others=[])
+    sec = html[
+        html.index("<section id=borders") : html.index(">", html.index("<section id=borders"))
+    ]
+    for attr in (
+        "data-mode=leftover",
+        "data-chapter='ch1'",
+        "data-address='25.000-30.000'",
+        "data-lo='25.000'",
+        "data-hi='30.000'",
+        "data-start='25.000'",
+        "data-end='30.000'",
+        "data-from='23.000'",
+        "data-to='32.000'",
+    ):
+        assert attr in sec, attr
+    ticks = json.loads(unescape(sec[sec.index("data-ticks='") + 12 : sec.rindex("'")]))
+    assert ticks == [{"t": 26.5, "kind": "cut"}]  # the neighbours' cuts inside the window only
+    assert (
+        "<video id=video controls preload=auto src='/media/leftover/ch1/25.000-30.000/preview'>"
+        in html
+    )
+    assert "<span class=k-scene>leftover</span>" in html and "game event" not in html
+    assert "id=start" in html and "id=end" in html and "id=snap" in html
+    assert "data-set=start" in html and "data-goto=end" in html
+    # the decision block without its player: the stage is the player
+    assert "lplayer" not in html and html.count("<video") == 1
+    assert "<p class=nb>Before: <a href='/scene/ch1-s002'>ch1-s002</a>" in html
+    assert "<p class=spoken>1 spoken line, from ch1-s003&#x27;s event</p>" in html
+    assert "/static/leftover.js?v=" in html
+    assert "comes back" not in _work_of(html)  # ruling R4 (the closed fold in the rail may say it)
+
+
+def test_the_leftover_page_at_the_chapter_start_has_no_add_before():
+    import re
+
+    from fleet_review.pages import leftover_page
+
+    html = leftover_page(_decision(before=False), cuts=[], others=[])
+    assert re.findall(r"data-choice=(\w+)", html) == ["after", "scene", "skip"]
+    assert "<span>before ch1-s001</span>" in html
+
+
+def test_the_leftover_page_summary_after_the_last_scene():
+    from fleet_review.leftovers import Leftover
+    from fleet_review.pages import Decision, Neighbour, leftover_page
+
+    lo = Leftover("ch1", 50.0, 53.0, "ch1-s003", None)
+    d = Decision(
+        lo, Neighbour("before", "ch1-s003", "evt", 20.0, None), None, "No spoken lines", False
+    )
+    html = leftover_page(d, cuts=[], others=[])
+    assert "<span>after ch1-s003</span>" in html and "data-choice=after" not in html
+
+
+def test_the_leftover_page_rail():
+    from fleet_review.leftovers import Leftover
+    from fleet_review.pages import leftover_page
+
+    other = Leftover("ch1", 0.0, 4.0, None, "ch1-s001")
+    html = leftover_page(_decision(), cuts=[], others=[other])
+    rail = html[html.index("<aside") :]
+    assert (
+        "<h2>To do</h2><ul class=todo><li><a href='/leftover/ch1/0.000-4.000'><span>before ch1-s001</span>"
+        "<span class=n>4 s</span></a></li></ul>"
+    ) in rail
+    assert "<h2>Keys</h2>" in rail and "Snap to cuts and events" in rail
+    assert (
+        "<details><summary>How this page works</summary><p>Trim with the sliders, then Make it a scene: what you "
+        "trim off comes back as a smaller leftover.</p><p>Add to the scene before or after takes the whole leftover; "
+        "to give a neighbour only part, move its border on its own page.</p></details>"
+    ) in rail
+    assert "<h2>To do</h2><p class='todo-none'>" in leftover_page(_decision(), cuts=[], others=[])
+
+
+def test_stretch_changed_lists_what_covers_it_now():
+    from fleet_review.pages import stretch_changed_page
+
+    html = stretch_changed_page(
+        "ch1",
+        25.0,
+        33.0,
+        [
+            ("/scene/ch1-s002", "ch1-s002", 10.0, 30.0),
+            ("/leftover/ch1/30.000-34.000", "Leftover", 30.0, 34.0),
+        ],
+    )
+    assert "<p class=kick>Leftover · ch1</p><h1>This stretch changed</h1>" in html
+    assert "<span class='pill stale'>changed</span><span>0:25 to 0:33</span>" in html
+    assert "<a href='/scene/ch1-s002'><b>ch1-s002</b>" in html
+    assert "<a href='/leftover/ch1/30.000-34.000'><b>Leftover</b>" in html
+    assert "data-choice" not in html and "class='btn p'" not in html
+    empty = stretch_changed_page("ch1", 25.0, 33.0, [])
+    assert "No scene or leftover covers it now." in empty

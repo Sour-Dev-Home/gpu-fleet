@@ -92,14 +92,18 @@ function borders() {
     const seek = () => { video.currentTime = +sec.dataset.at - from; };
     if (video.readyState >= 1) seek(); else video.addEventListener("loadedmetadata", seek, { once: true });
   }
+  // A leftover page (ADR 0090) trims inward only: both borders stay inside [data-lo, data-hi], the leftover's edges.
+  const leftover = sec.dataset.mode === "leftover";
+  const lo = leftover ? +sec.dataset.lo : from, hi = leftover ? +sec.dataset.hi : to;
+  const inside = t => Math.min(hi, Math.max(lo, t));
   const sliders = {start: document.getElementById("start"), end: document.getElementById("end")};
   for (const [name, el] of Object.entries(sliders)) {
-    Object.assign(el, {min: from, max: to, step: 0.001, value: sec.dataset[name]});
+    Object.assign(el, {min: lo, max: hi, step: 0.001, value: sec.dataset[name]});
     el.addEventListener("input", () => {
       if (document.getElementById("snap").checked) {
         const near = ticks.map(t => t.t).concat([+sec.dataset[name]])
           .reduce((a, b) => Math.abs(b - el.value) < Math.abs(a - el.value) ? b : a);
-        if (Math.abs(near - el.value) < (to - from) / 200) el.value = near;
+        if (Math.abs(near - el.value) < (to - from) / 200) el.value = inside(near);
       }
       show(); video.currentTime = el.value - from;
     });
@@ -114,6 +118,7 @@ function borders() {
   }
   for (const n of ["start", "end"]) {
     const g = document.getElementById("ghost-" + n), t = +sec.dataset["machine" + (n === "start" ? "Start" : "End")];
+    if (!g) continue; // a leftover has no machine borders
     g.style.left = pct(t); g.title = `machine ${n} · frame ${frameOf(t)}`;
   }
   const range = document.getElementById("range"), save = document.getElementById("save");
@@ -131,7 +136,18 @@ function borders() {
     const a = Math.min(+sliders.start.value, +sliders.end.value), b = Math.max(+sliders.start.value, +sliders.end.value);
     range.style.left = pct(a); range.style.width = `calc(${pct(b)} - ${pct(a)})`;
     // An end before the start cannot be saved (the server refuses it too): say so instead of offering Save.
+    const moved = n => frameOf(+sliders[n].value) - frameOf(+sec.dataset[n]);
+    for (const n of ["start", "end"]) {
+      const m = document.getElementById(n + "-moved"), k = moved(n);
+      if (m) { m.hidden = k === 0; m.textContent = k === 0 ? "" : `moved ${k > 0 ? "+" : "−"}${Math.abs(k)} frame${Math.abs(k) === 1 ? "" : "s"}`; }
+    }
     const d = dirty(), bad = +sliders.start.value >= +sliders.end.value;
+    if (leftover) { // no Save here: only the reason for Make it a scene (leftover.js listens for "trim")
+      dirtyNote.hidden = !bad;
+      dirtyNote.textContent = bad ? "the start must be before the end" : "";
+      sec.dispatchEvent(new Event("trim"));
+      return;
+    }
     save.disabled = !d || bad; confirm.disabled = bad;
     // rule 3 (ADR 0091): Save's reason, shown only while it is disabled (emptied too: a hidden line still describes)
     saveWhy.hidden = !save.disabled;
@@ -140,18 +156,14 @@ function borders() {
     if (bad) confirm.setAttribute("aria-describedby", "save-why"); else confirm.removeAttribute("aria-describedby");
     // The one primary action follows the state: Looks right until a border moves, then Save keeps the move.
     save.classList.toggle("p", d); confirm.classList.toggle("p", !d);
-    const moved = n => frameOf(+sliders[n].value) - frameOf(+sec.dataset[n]);
     const parts = ["start", "end"].filter(n => moved(n) !== 0)
       .map(n => `the ${n} by ${Math.abs(moved(n))} frame${Math.abs(moved(n)) === 1 ? "" : "s"}`);
-    for (const n of ["start", "end"]) {
-      const m = document.getElementById(n + "-moved"), k = moved(n);
-      if (m) { m.hidden = k === 0; m.textContent = k === 0 ? "" : `moved ${k > 0 ? "+" : "−"}${Math.abs(k)} frame${Math.abs(k) === 1 ? "" : "s"}`; }
-    }
     if (why) why.textContent = parts.length ? `You moved ${parts.join(" and ")}: Save keeps ${parts.length > 1 ? "them" : "it"}.` : whyText;
     dirtyNote.hidden = !d && !bad;
     dirtyNote.textContent = bad ? "the start must be before the end" : "unsaved changes";
   }
-  window.addEventListener("beforeunload", e => { if (dirty()) e.preventDefault(); });
+  // a trimmed leftover is not unsaved work: a choice sends it, and the page then leaves for the queue
+  if (!leftover) window.addEventListener("beforeunload", e => { if (dirty()) e.preventDefault(); });
   const playhead = document.getElementById("playhead"), head = document.getElementById("head");
   const showPlayhead = () => {
     const t = from + video.currentTime;
@@ -162,11 +174,11 @@ function borders() {
   // Jump to the saved border's frame without changing play/pause.
   // The saved border, not an unsaved drag (maintainer's choices, 2026-12-03).
   document.querySelectorAll("[data-goto]").forEach(b => b.addEventListener("click", () => {
-    video.currentTime = +sec.dataset[b.dataset.goto] - from;
+    video.currentTime = inside(+sec.dataset[b.dataset.goto]) - from;
   }));
-  // A border takes the video's current time (in source seconds), clamped to the window.
+  // A border takes the video's current time (in source seconds), clamped to the window (a leftover: to the leftover).
   const setHere = name => {
-    const t = Math.min(to, Math.max(from, from + video.currentTime));
+    const t = inside(from + video.currentTime);
     sliders[name].value = t.toFixed(3);
     show();
   };
@@ -219,8 +231,8 @@ function borders() {
       if (r.next) setTimeout(() => { location.href = r.next; }, 700);
     })
     .catch(e => { status.textContent = e.message; toast(e.message, true); });
-  document.getElementById("confirm").addEventListener("click", () => send("confirm"));
-  document.getElementById("save").addEventListener("click", () => send("save"));
+  confirm?.addEventListener("click", () => send("confirm")); // a leftover page has neither (leftover.js sends)
+  save?.addEventListener("click", () => send("save"));
   show();
 }
 

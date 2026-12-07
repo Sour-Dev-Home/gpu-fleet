@@ -260,6 +260,87 @@ def test_leftover_window_is_pure():
     assert pages.leftover_window(x) == (0.0, 7.0)
 
 
+PAGE = "/leftover/ch1/25.000-30.000"
+
+
+def test_the_leftover_page_serves_the_current_leftover(client, lo):
+    import re
+
+    r = client.get(PAGE)
+    assert r.status_code == 200
+    assert "<h1>5.0 s in no scene</h1>" in r.text
+    assert "<span>after ch1-s002, before ch1-s003</span>" in r.text
+    assert re.findall(r"data-choice=(\w+)", r.text) == ["before", "after", "scene", "skip"]
+    assert "data-mode=leftover" in r.text and "data-lo='25.000' data-hi='30.000'" in r.text
+    assert "class='btn p'" not in r.text
+    assert "<p class=spoken>Spoken lines not known</p>" in r.text  # the fixture has no lines.json
+
+
+def test_the_leftover_page_ticks_are_the_neighbours_cuts_in_its_window(client, data, store):
+    shorten(data, store, "ch1-s002", "border.end", 20.0)  # leftover 20..30, window 18..32
+    r = client.get("/leftover/ch1/20.000-30.000")
+    assert r.status_code == 200
+    # ch1-s002's cut at 20 (15 is outside), never its game event at 30; ch1-s003's cut at 40 is outside
+    assert "data-ticks='[{&quot;t&quot;: 20.0, &quot;kind&quot;: &quot;cut&quot;}]'" in r.text
+
+
+def test_the_leftover_page_lists_the_chapters_other_leftovers(client, data, store, lo):
+    shorten(data, store, "ch1-s001", "border.start", 4.0)
+    r = client.get(PAGE)
+    assert (
+        "<a href='/leftover/ch1/0.000-4.000'><span>before ch1-s001</span><span class=n>4 s</span>"
+        in r.text
+    )
+    assert "<a href='/leftover/ch1/25.000-30.000'>" not in r.text  # not itself
+
+
+def test_the_leftover_page_at_the_chapter_start_has_no_add_before(client, data, store):
+    import re
+
+    shorten(data, store, "ch1-s001", "border.start", 4.0)
+    r = client.get("/leftover/ch1/0.000-4.000")
+    assert re.findall(r"data-choice=(\w+)", r.text) == ["after", "scene", "skip"]
+
+
+def test_a_changed_address_says_this_stretch_changed(client, lo):
+    assert post(client, "before").status_code == 200  # ch1-s002 now ends at 30
+    r = client.get(PAGE)
+    assert r.status_code == 200
+    assert "<h1>This stretch changed</h1>" in r.text and "data-choice" not in r.text
+    assert "<a href='/scene/ch1-s002'><b>ch1-s002</b>" in r.text
+    assert "/scene/ch1-s003" not in r.text  # it only touches the old stretch
+
+
+def test_a_trimmed_leftover_links_its_pieces(client, data, store):
+    shorten(data, store, "ch1-s002", "border.end", 20.0)
+    assert (
+        post(
+            client, "scene", url="/api/leftover/ch1/20.000-30.000", start=22.5, end=27.0
+        ).status_code
+        == 200
+    )
+    r = client.get("/leftover/ch1/20.000-30.000")
+    assert "<h1>This stretch changed</h1>" in r.text
+    links = [
+        "/leftover/ch1/20.000-22.500",
+        "/scene/ch1-x001",
+        "/leftover/ch1/27.000-30.000",
+    ]
+    at = [r.text.index(f"<a href='{u}'>") for u in links]
+    assert at == sorted(at)
+
+
+def test_the_leftover_page_404s(client, lo):
+    for u in ("/leftover/ch1/bad", "/leftover/ch9/25.000-30.000", "/leftover/ch1/30.000-25.000"):
+        assert client.get(u).status_code == 404, u
+
+
+def test_the_scene_page_keeps_its_save_and_confirm(client, lo):
+    r = client.get("/scene/ch1-s002")
+    assert "<button id=confirm class='btn p'>Looks right</button>" in r.text
+    assert "<button id=save class=btn disabled" in r.text and "data-mode" not in r.text
+
+
 def test_neighbour_changed_after_a_join(client, data, store, lo):
     # the fixture's own newest border row is ch1-s002's end; the join on ch1-s003's start must replace it
     assert post(client, "after").status_code == 200

@@ -88,6 +88,42 @@ try {
         list.rows === list.deck && list.rows > 8 && list.heads === "Disagree,Borders,Leftovers,Check", JSON.stringify(list));
   await b.go(`${demo.base}/`);
 
+  // the leftover page (ADR 0090): the stage bounded to the leftover, four equal choices, the toast on the queue
+  const LEFT = "/leftover/d1/128.000-136.000";
+  await b.go(`${demo.base}${LEFT}`);
+  check("the leftover's video loads", await b.until(`${V}.readyState >= 1`, 90000), "readyState>=1");
+  const lp = await b.js(`(() => { const s = document.getElementById('start'), e = document.getElementById('end');
+    return {primaries: document.querySelectorAll('.btn.p').length,
+      choices: [...document.querySelectorAll('[data-choice]')].map(x => x.dataset.choice).join(','),
+      bounds: [s.min, s.max, e.min, e.max].map(Number).join(','), focus: document.activeElement?.id,
+      confirm: !!document.getElementById('confirm'), save: !!document.getElementById('save')}; })()`);
+  check("the leftover page has four equal choices and no primary, focus on the video",
+        lp.primaries === 0 && lp.choices === "before,after,scene,skip" && lp.focus === "video" && !lp.confirm && !lp.save,
+        JSON.stringify(lp));
+  check("both sliders are bounded to the leftover", lp.bounds === "128,136,128,136", lp.bounds);
+  // past the leftover's start by slider, then by Set start here with the video before it: both stop at data-lo
+  const pushed = await b.js(`(() => { const s = document.getElementById('start');
+    s.value = 127; s.dispatchEvent(new Event('input')); return +s.value; })()`);
+  await b.js(`${V}.pause(), ${V}.currentTime = 0`);
+  await b.until(`${V}.currentTime === 0 && !${V}.seeking`, 5000);
+  await click(b, "[data-set=start]");
+  const setAt = await b.js("+document.getElementById('start').value");
+  check("the start cannot pass the leftover's start", pushed === 128 && setAt === 128, `${pushed} ${setAt}`);
+  const trimmed = await b.js(`(() => { const s = document.getElementById('start');
+    s.value = 130; s.dispatchEvent(new Event('input'));
+    return {v: +s.value, moved: document.getElementById('start-moved').textContent}; })()`);
+  check("the start trims inward", trimmed.v === 130 && trimmed.moved === "moved +120 frames", JSON.stringify(trimmed));
+  // a double click sends once: the second click meets a disabled button, not a 409
+  await b.js("(() => { const m = document.querySelector('[data-choice=scene]'); m.click(); m.click(); })()");
+  check("Make it a scene lands on the queue", await settled("location.pathname === '/'"), "");
+  const made = await settled(`document.querySelector('#toast.show:not(.error)')?.textContent.startsWith('Made d1-x001 from 6 s.')
+    && !!document.querySelector('#toast .undo')`);
+  check("the queue says Made d1-x001 from 6 s. with Undo", made, await b.js("document.getElementById('toast').textContent"));
+  await tap("u"); // presses the toast's Undo: the recorded rows are reverted newest first
+  check("after Undo the leftover is back at the same address",
+        await settled(`fetch('${LEFT}').then(r => r.text()).then(t => t.includes('data-mode=leftover'))`), "");
+  await b.go(`${demo.base}/`);
+
   await b.go(`${demo.base}/scene/d1-s006`);
   check("video metadata loads", await b.until(`${V}.readyState >= 1`, 90000), "readyState>=1");
   const state = () => b.js(`({t: ${V}.currentTime, from: +document.getElementById('borders').dataset.from,
@@ -464,7 +500,7 @@ try {
 
   // the page frame on every page (ADR 0083), d1-s002 being the borders page with a scene card
   const PAGES = ["/", "/scene/d1-s006", "/scene/d1-s002", "/chapter/d1", "/chapter/d1/bible", "/scene/d1-s003/pass2",
-                 "/scene/d1-s003/listen", "/history/d1-s003"];
+                 "/scene/d1-s003/listen", "/history/d1-s003", "/leftover/d1/128.000-136.000"];
   const settle = async () => {
     await b.until("document.readyState === 'complete' && (!document.getElementById('listen') "
                   + "|| document.getElementById('listen').dataset.ready === '1')", 90000);
@@ -495,7 +531,8 @@ try {
                  && [...document.querySelectorAll('ul.todo .n')].every(oneLine),
                whyUnder: !why || btns.every(x => why.getBoundingClientRect().top >= x.getBoundingClientRect().bottom - 1) };
     })()`);
-    const want = path.startsWith("/history") ? 0 : 1; // history has no primary action (spec)
+    // history has no primary action (spec); a leftover's four choices are equal (ADR 0090)
+    const want = path.startsWith("/history") || path.startsWith("/leftover") ? 0 : 1;
     check(`wide ${path}: exactly ${want} accent-filled button`, f.filled.length === want, JSON.stringify(f.filled));
     check(`wide ${path}: the rail never scrolls sideways`, f.railOk, JSON.stringify(f.wide));
     check(`wide ${path}: the reason sits under the buttons`, f.whyUnder, path);
