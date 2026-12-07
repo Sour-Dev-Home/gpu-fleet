@@ -63,11 +63,28 @@
   }
   function show(k) {
     if (!sections.length) return;
+    const old = sections[at], focused = document.activeElement;
+    const moving = old && focused && focused !== old && old.contains(focused);
     at = Math.max(0, Math.min(sections.length - 1, k));
     sections.forEach((s, j) => { s.hidden = j !== at; });
     rows.forEach((r, j) => r.setAttribute("aria-current", String(j === at)));
-    sections[at].querySelector(".p2-prev").hidden = at === 0;
-    sections[at].querySelector(".p2-next").hidden = at === sections.length - 1;
+    const s = sections[at];
+    s.querySelector(".p2-prev").hidden = at === 0;
+    s.querySelector(".p2-next").hidden = at === sections.length - 1;
+    if (moving && s !== old) refocus(focused, s);
+  }
+  // the focused control was in the text just hidden: focus the same kind of control in the text shown, else its heading
+  function refocus(was, s) {
+    const step = [".p2-next", ".p2-prev"].find(c => was.matches(c));
+    const d = was.closest("[data-decision]")?.dataset.decision;
+    let to = step ? [step, ".p2-next", ".p2-prev"].map(c => s.querySelector(c)).find(x => x && !x.hidden) : null;
+    if (d) to = s.querySelector(`[data-decision=${d}] button[aria-pressed=true]`)
+      || s.querySelector(`[data-decision=${d}] button`);
+    if (!to) {
+      to = s.querySelector(".p2-head h2");
+      to.tabIndex = -1;
+    }
+    to.focus();
   }
   // a verdict moves on to the next text without one; clearing one (the pressed value again) stays
   function answer(k, kind, value) {
@@ -89,7 +106,8 @@
   }
   async function saveReview() {
     if (busy || save.disabled) return;
-    const c = P.changes(texts, cur, saved), body = P.reviewBody(texts, cur, saved);
+    // what is sent is what becomes saved: an answer changed while the request is out stays unsaved
+    const c = P.changes(texts, cur, saved), body = P.reviewBody(texts, cur, saved), sent = copy(cur);
     busy = true;
     toastDismiss(); // an older Undo (the rest button's) must not stay live: U undoes the newest action
     update();
@@ -104,7 +122,7 @@
       update();
     }
     const before = { saved, reviewed };
-    saved = copy(cur);
+    saved = sent;
     reviewed = true;
     update();
     let undoing = false;

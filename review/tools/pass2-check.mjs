@@ -134,6 +134,32 @@ try {
   check("a reload shows every saved answer pressed with data-saved", s.saved === s.n + need && s.pill === "texts reviewed"
         && s.why === "Saved; nothing new", JSON.stringify(s));
 
+  // an answer changed while the save is in flight is not sent, so it stays unsaved (review fix F1)
+  await click(b, ".p2-list li:first-child .lrow");
+  await press(b, "2");
+  await b.js(`document.getElementById('save-review').click();
+    document.querySelector('section.p2-text [data-decision=verdict] button[data-v=unsure]').click(); 0`);
+  await b.until("document.getElementById('toast').textContent.startsWith('Review saved')", 5000);
+  s = await S();
+  check("an answer changed during the save stays unsaved", s.ver[0] === "unsure" && s.dirty === "1 change not saved" && !s.off,
+        JSON.stringify(s));
+
+  // focus follows the work when the pane swaps (review fix F2)
+  const inShown = `(() => { const a = document.activeElement; return !!a && !!a.closest(${JSON.stringify(SHOWN)}); })()`;
+  await b.js(`document.querySelector(${JSON.stringify(SHOWN + " .p2-next")}).focus(); 0`);
+  await press(b, "Enter");
+  s = await S();
+  check("Next keeps the focus in the text it shows", s.at === 1 && await b.js(inShown),
+        `${s.at} ${await b.js("document.activeElement?.outerHTML.slice(0, 80)")}`);
+  await click(b, ".p2-list li:nth-child(3) .lrow");
+  await press(b, "1"); // clears the third text's verdict, so a verdict on the second moves on to it
+  await click(b, ".p2-list li:nth-child(2) .lrow");
+  await b.js(`document.querySelector(${JSON.stringify(SHOWN + " [data-decision=verdict] button")}).focus(); 0`);
+  await press(b, "2");
+  s = await S();
+  check("a verdict that moves on keeps the focus in the text it shows", s.at === 2 && await b.js(inShown),
+        `${s.at} ${await b.js("document.activeElement?.outerHTML.slice(0, 80)")}`);
+
   await b.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: false });
   await load();
   const lay = await b.js(`(() => { const s = document.querySelector(${JSON.stringify(SHOWN)});
