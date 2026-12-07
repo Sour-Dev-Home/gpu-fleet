@@ -42,9 +42,9 @@ async function listenRoom() {
   let queue = [], cur = null, audio = null, voices = [], voice = null, rate = 1, measuring = 0;
   const named = new Set(), measured = [], samples = [], padDown = new Map();
   // the speech rate is saved for one voice at one rate setting, so a change of either starts the measurement again
-  // (and an utterance begun before the change is not counted)
+  // (and an utterance begun before the change is not counted), and Use this rate waits for a new full play
   function setVoiceAndRate(v, r) {
-    if (v?.voiceURI !== voice?.voiceURI || r !== rate) { samples.length = 0; measuring++; }
+    if (v?.voiceURI !== voice?.voiceURI || r !== rate) { samples.length = 0; measuring++; passDone = false; }
     voice = v;
     rate = r;
     emit("rate");

@@ -294,7 +294,8 @@ function listenPanel(room) {
     if (btn.disabled || busy || btn.dataset.act === "none") return;
     if (btn.dataset.act === "mark") { markReviewed(); return; }
     const c = room.countCol();
-    if (c && room.speaking() !== c) room.speakFrom(c); // heard counts on the texts the primary marks
+    // heard counts on the texts the primary marks; with no pass 2 draft nothing is counted, so Hearing stays as picked
+    if (hasV2 && c && room.speaking() !== c) room.speakFrom(c);
     const at = btn.dataset.act === "keep" ? R.firstUnheardAt(hear, room.heard()) : null;
     const v = $("video");
     room.cut(P.ALL);

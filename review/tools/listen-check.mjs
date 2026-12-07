@@ -670,6 +670,9 @@ try {
         `${before} -> ${await nSamples()}`);
   await b.js("ListenRoom.say('a short line', 'reading'); 0");
   await b.until("ListenRoom.samples().length === 1", 3000);
+  // a rate measured on one utterance is not a full play's: Use this rate waits for the next full play
+  check("[rate] after a voice change, Use this rate waits for a full play", await b.js(
+    "document.getElementById('use-rate').hidden && !ListenRoom.passDone()"), await b.js("ListenRoom.passDone()"));
   await setRate(1.5);
   check("[rate] another rate setting starts the measurement again", await nSamples() === 0, await nSamples());
   await setRate(1);
@@ -968,6 +971,24 @@ try {
   check("[v2] the refused draft file is unchanged", readFileSync(v2File).equals(v2Before), "");
   await b.js("ListenRoom.cut(ListenPlan.ALL); 0");
 
+  // -- the current-row bar and the playing line (ADR 0093): the text being said carries aria-current until its speech
+  // ends; the open box's line row is on (ink)
+  await open("d1-s002", "draft");
+  await pauseAt(3.0);
+  const curWant = await b.js("ListenReview.idOf(ListenRoom.entries(), ListenPlan.inEffect(ListenRoom.data, ListenRoom.entries(), 3.0).key)");
+  const curRows = () => b.js("[...document.querySelectorAll('#script li.text[aria-current=true]')].map(li => li.dataset.id).join()");
+  await press(b, "f");
+  await b.until("window.__said.some(x => x.end === undefined)", 3000);
+  check("[script] the text being said carries the current-row bar", !!curWant && await curRows() === curWant,
+        `${await curRows()} (wanted ${curWant})`);
+  await b.until("window.__said.length >= 1 && window.__said.every(x => x.end !== undefined)", 10000);
+  await sleep(100);
+  check("[script] the bar leaves when its speech ends", await curRows() === "", await curRows());
+  const lineWant = await b.js("(l => l ? ListenPlan.keyOf(l) : '')(ListenRoom.openLine())");
+  await sleep(200); // a tick or two
+  const linesOn = await b.js("[...document.querySelectorAll('#script li.line.on')].map(li => li.dataset.line).join()");
+  check("[script] the open box's line row is on", lineWant !== "" && linesOn === lineWant, `${linesOn} (wanted ${lineWant})`);
+
   // -- the primary (ADR 0093): Play from start until every text is heard, then Mark texts reviewed; Undo reverts it
   await open("d1-s001", null);
   const noV2 = await b.js(`(() => ({ p: document.getElementById('primary').textContent, off: document.getElementById('primary').disabled,
@@ -976,6 +997,16 @@ try {
         noV2.p === "Play from start" && !noV2.off && noV2.fact === "No pass 2 draft" && !noV2.pill, J(noV2));
   const linkOf = () => b.js("document.getElementById('primary').getAttribute('aria-describedby')");
   check("[primary] with no reason, no aria-describedby link", await linkOf() === null, await linkOf());
+  // nothing is counted with no pass 2 v2 draft, so Play from start leaves Hearing where the maintainer put it
+  // (d1-s002: a v1 pass2.json beside the hand draft, so there are two columns to pick from)
+  await open("d1-s002", null);
+  const picked = await b.js("Object.keys(ListenRoom.sources).find(c => c !== ListenRoom.countCol()) || ''");
+  if (picked) await b.js(`ListenRoom.speakFrom(${J(picked)}), 0`);
+  await click(b, "#primary");
+  const hearingNow = await b.js("ListenRoom.speaking()");
+  await b.js(`${V}.pause(); ListenRoom.cut(ListenPlan.ALL); 0`);
+  check("[primary] no pass 2 draft: Play from start does not switch Hearing", picked !== "" && hearingNow === picked,
+        `${hearingNow} (picked ${picked || "none: one column only"}, counted ${await b.js("ListenRoom.countCol()")})`);
   const noMachine = await b.send("Page.addScriptToEvaluateOnNewDocument", { source: `(() => {
     const real = window.fetch;
     window.fetch = (u, o) => real(u, o).then(r => !/\\/api\\/scene\\/d1-s003\\/listen$/.test(String(u)) ? r
