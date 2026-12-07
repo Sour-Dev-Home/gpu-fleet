@@ -399,8 +399,8 @@ try {
   await press(b, "f");
   check("F shows the hint too", await b.js("!document.getElementById('listen-hint').hidden"), "");
   await b.go(`${demo.base}/scene/d1-s006/listen`);
-  const backLink = await b.js("(() => { const a = document.getElementById('back-review'); return [a.getAttribute('href'), a.textContent]; })()");
-  check("the room links back to the scene's review page", backLink[0] === "/scene/d1-s006" && /Review/.test(backLink[1]), backLink.join(" "));
+  const backLink = await b.js("(() => { const a = document.getElementById('back-borders'); return a ? [a.getAttribute('href'), a.textContent] : ['missing', '']; })()");
+  check("the room links back to the scene's borders page", backLink[0] === "/scene/d1-s006" && /Back to borders/.test(backLink[1]), backLink.join(" "));
 
   // History: grouped by border, Revert only on the row in effect
   await b.go(`${demo.base}/history/d1-s006`);
