@@ -1727,12 +1727,26 @@ def test_mark_uses_the_servers_current_pick(make_client, room, store):  # noqa: 
     c = make_client()
     assert len(_mark(c, "char-01", {"ch1-s003:5": "keep"}).json()["recorded"]) == 2
     r = _mark(c, "char-01", {"ch1-s003:5": "keep"})  # a second tab that still shows it unpicked
-    assert r.status_code == 200 and len(r.json()["recorded"]) == 1
+    assert (
+        r.status_code == 200 and r.json()["recorded"] == []
+    )  # the same answer again: nothing new (item 8)
     ent = store.effective("ch1", bible.TARGET).value[0]
     assert ent["appearances"] == [
         {"scene": "ch1-s002", "shots": [2]},
         {"scene": "ch1-s003", "shots": [5]},
     ]
+
+
+def test_a_mark_that_repeats_the_stored_answers_writes_nothing(make_client, room, store):  # noqa: F811
+    _sf_draft(room / "ch1")
+    c = make_client(table=False)  # an answer that changes no pick needs no table
+    assert len(_mark(c, "char-01", {"ch1-s002:2": "keep"}).json()["recorded"]) == 1
+    rows = len(store.history("ch1"))
+    r = _mark(c, "char-01", {"ch1-s002:2": "keep"})
+    assert r.status_code == 200, r.text
+    assert r.json() == {"recorded": [], "picked": [["ch1-s002", 2]], "marks": {"ch1-s002:2": "keep"},
+                        "warnings": []}  # fmt: skip
+    assert len(store.history("ch1")) == rows
 
 
 def test_drop_on_a_picked_shot_keeps_it_listed_after_a_reload(make_client, room):  # noqa: F811

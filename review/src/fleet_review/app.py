@@ -1149,7 +1149,8 @@ def create_app(
     def _mark(chapter: str, folder: Path, st, body: dict, mine, views, rows, order):
         """ADR 0092 (ruling B1): the reviewer's Keep/Drop answers for one card. A Keep on an unpicked shot or a Drop
         on a picked one changes the pick (today's bible row, through the checks); every answer then writes one marks
-        row. What changes is computed from the server's entity, not the page's (two tabs)."""
+        row, unless it repeats the stored answers and changes no pick (then nothing is written and `recorded` is
+        empty). What changes is computed from the server's entity, not the page's (two tabs)."""
         answers, id_ = body.get("marks"), body.get("id")
         if not (isinstance(answers, dict) and answers
                 and all(isinstance(k, str) and v in bible.ANSWERS for k, v in answers.items())):  # fmt: skip
@@ -1179,11 +1180,17 @@ def create_app(
             raise HTTPException(400, f"bad mark: {err}") from err
         recorded = []
         changed = new != st.entities
+        after = bible.with_answers(marks, id_, answers)
+        if (
+            not changed and after == marks
+        ):  # the stored answers again: nothing to write (and nothing to undo)
+            return {"recorded": [],
+                    "picked": [[a["scene"], n] for a in e["appearances"] for n in a["shots"]],
+                    "marks": marks.get(id_, {}), "warnings": bible.warnings(st.entities)}  # fmt: skip
         if changed:  # a pick changed: today's shot path (ruling B2)
             _checked(folder, new, rows, order, draft=True)
             recorded.append(store.add(chapter, bible.TARGET, "set", new,
                                       based_on=st.draft_sha, producer=st.draft["model"]).id)  # fmt: skip
-        after = bible.with_answers(marks, id_, answers)
         recorded.append(store.add(chapter, bible.MARKS, "set", after,
                                   based_on=st.draft_sha, producer=st.draft["model"]).id)  # fmt: skip
         # both rows first: a failed mirror write cannot leave a bible row without its marks row

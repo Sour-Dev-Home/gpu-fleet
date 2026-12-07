@@ -587,7 +587,7 @@ DRIFT: tuple[Drift, ...] = (
     ),
     Drift(  # plain unforced hovers (Task 3 review): shown, not checked
         "D7",
-        "bible, names, queue",
+        "names, queue",
         "hover rules the forced-state check cannot reach",
         (
             "ul.todo a:hover",

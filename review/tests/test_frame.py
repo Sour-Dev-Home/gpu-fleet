@@ -171,6 +171,25 @@ def test_every_rule_that_borders_a_text_field_uses_field_edge():
     assert checked >= 4  # ADR 0092 dropped .bible input.label: the global field box covers it
 
 
+def test_the_bible_progress_has_clear_space_above_the_work_card():
+    # ADR 0092 final review: flush under the 6px bar, the card's 3px accent rule read as an accent-filled bar even at
+    # "0 of 5"; the progress block before the bible keeps at least --space-4 below it.
+    import re
+
+    from fleet_review.pages import asset
+
+    css = re.sub(r"/\*.*?\*/", "", asset("review.css").decode(), flags=re.DOTALL)
+    rules = re.findall(r"([^{}]+)\{([^{}]*)\}", css)
+    gaps = [
+        m.group(1)
+        for sel, body in rules
+        if any(re.fullmatch(r"\.progress:has\(~ \.bible\)", p.strip()) for p in sel.split(","))
+        for m in [re.search(r"margin-bottom:\s*var\(--space-(\d)\)", body)]
+        if m
+    ]
+    assert gaps and int(gaps[-1]) >= 4, gaps
+
+
 def test_under_900_px_the_work_comes_before_the_rail():
     # ADR 0084: header, then the work, then the rail; the header stays one column
     from fleet_review.pages import asset

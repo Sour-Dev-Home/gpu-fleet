@@ -100,3 +100,21 @@ stage-change line and on the all-clear page instead.
 order?" fold and the list view at `/?view=all` still show every stage. What it costs: the reviewer no longer sees at a
 glance which later stages are waiting or how far the chapter is overall from the stage line; the progress bar carries
 the overall count.
+
+## Amendment (2026-12-07, Proposed): rulings from building the bible page
+
+Rulings made while planning and building the bible page that change the spec above. Each line is a consequence.
+
+- **"Suggested: …" sits on its own line above Keep | Drop**, not beside them: on a tile about 200px wide, a whole 40px
+  segment at canonical padding does not fit next to the suggestion. Each tile is one line taller; nothing is cut off.
+- **A character with no frames is done when its label and full are non-empty.** There is no per-entity "saved on this
+  draft" record to check, so the texts stand in for it; an unsaved edit still keeps it "to mark" on the page.
+- **Keep and Drop show no toast and no Undo.** The circle and the pressed segment are the feedback, and pressing the
+  other segment changes the answer. "Keep the rest", Save, Split and Merge keep their toasts.
+- **The Undo of "Keep the rest" is withdrawn at the reviewer's next click** anywhere but the toast, so it only ever
+  reverts the newest marks row and never a later answer's row underneath it.
+- **A dropped placed shot stays listed through its Drop mark** (every answer writes a mark, and the card lists every
+  marked frame); **a split moves that scene's marks off the old character**, so its frames do not reappear there.
+- **One `mark` action writes the bible row and the marks row together**, under one lock, instead of two posts; an
+  answer that changes no pick writes only the marks row and needs no script table, and one that repeats the stored
+  answers writes nothing.

@@ -29,6 +29,9 @@
   const pending = new Map(); // "id|key" -> {answer, seq}: an answer posted, not yet acknowledged
   let seq = 0;
   const ticked = id => { if (!splits.has(id)) splits.set(id, new Set()); return splits.get(id); };
+  // a tick on a scene whose last pick was dropped could never be taken off (its toggle is hidden): it goes, before
+  // the tiles repaint
+  const pruneTicks = e => { if (splits.has(e.id)) splits.set(e.id, new Set(P.liveTicks(splits.get(e.id), e.picked))); };
 
   // ---- whole-page actions (split, merge, confirm) reload; refused while any card has unsaved fields ----
   async function sendPage(body, landOn) {
@@ -52,6 +55,7 @@
     const redraw = P.redrawNeeded(e, fresh); // a place click moves the marker, which only tile() draws
     Object.keys(e).forEach(k => delete e[k]);
     Object.assign(e, fresh);
+    pruneTicks(e);
     if (id === cur) { if (redraw) drawTiles(id); else paintAll(); }
     update();
     return e;
@@ -288,7 +292,7 @@
     }
   }
   const step = d => { const i = ids.indexOf(cur) + d; if (i >= 0 && i < ids.length) show(ids[i]); }; // never wraps
-  const fromHash = () => { const m = /^#c=(.+)$/.exec(location.hash); return m ? decodeURIComponent(m[1]) : null; };
+  const fromHash = () => P.hashId(location.hash); // a malformed escape is no hash, never a dead page
   window.addEventListener("hashchange", () => { const id = fromHash(); if (id && id !== cur) show(id); });
 
   // ---- the character list ("All characters"): in place under the shown card's header ----
@@ -351,6 +355,8 @@
   const rendered = { disabled: !!(confirmBtn && confirmBtn.disabled), why: confirmWhy ? confirmWhy.textContent : "" };
   const server = rendered.disabled && rendered.why === P.confirmState({ disabled: false }, notDone0).why
     ? { disabled: false, why: "" } : rendered;
+  const ack = document.getElementById("ack-skipped"); // present only when the draft skipped scenes
+  if (ack) ack.addEventListener("change", () => update());
   function update() {
     for (const e of entities) e.done = P.doneOf(e, e.marks, dirty(e.id));
     const done = entities.filter(e => e.done).length, total = entities.length;
@@ -360,7 +366,7 @@
       bar.setAttribute("aria-label", P.progressLine(done, total));
       bar.querySelector("i").style.width = `${total ? (100 * done) / total : 0}%`;
     }
-    const c = P.confirmState(server, total - done);
+    const c = P.confirmState(server, total - done, !!ack && !ack.checked);
     if (confirmBtn) {
       confirmBtn.disabled = c.disabled;
       // the reason is linked only while Confirm is disabled; enabled, it would read as what Confirm does
@@ -380,6 +386,7 @@
       pill.className = `pill ${s.kind}`;
       pill.textContent = s.text;
       card.querySelector("span.dirty").hidden = !d;
+      card.querySelector(".cmeta").textContent = P.metaLine(e.kind, e.picked); // a Keep or Drop can change the pick
     }
     if (cur) updateCard(byId(cur));
     if (!clist.hidden) renderList();
@@ -390,7 +397,8 @@
     const more = card.querySelector("button.more"), n = hiddenCount(e);
     more.textContent = P.moreLabel(n);
     more.hidden = n === 0;
-    const rest = card.querySelector("button.rest"), left = P.unanswered(e, e.marks).length;
+    // N counts what the click would post: a frame whose answer is in flight is left out, as restAnswers does
+    const rest = card.querySelector("button.rest"), left = P.restCount(e, e.marks, busyKeys(e.id));
     rest.textContent = P.restLabel(left);
     rest.hidden = left === 0;
     rest.disabled = restBusy.has(e.id);
@@ -411,6 +419,7 @@
     e.picked = r.picked;
     const on = new Set(r.picked.map(([s, n]) => P.key(s, n)));
     for (const f of e.frames || []) f.picked = on.has(P.key(f.scene, f.shot));
+    pruneTicks(e);
   }
   // Each entity's mark posts run one after another (P.serial): every reply is the whole marks map, so replies must
   // apply in click order.
@@ -424,6 +433,7 @@
     const slot = `${e.id}|${key}`, mine = ++seq;
     pending.set(slot, { answer: ans, seq: mine });
     paint(fig); // optimistic: the circle draws at once; nothing else on the page moves
+    update(); // "Keep the rest"'s N leaves this frame out while its answer is in flight
     try {
       const r = await queueOf(e.id)(() => post(url, { action: "mark", id: e.id, marks: { [key]: ans } }));
       applyReply(e, r);
@@ -458,6 +468,7 @@
     applyReply(e, r);
     if (cur === e.id) paintAll();
     update();
+    if (!P.undoable(r)) { toast(`Kept the rest as suggested (${n}).`); return; } // the stored answers: nothing to undo
     // one Undo at a time (a second click would revert a revert); a failed revert reloads, since earlier ones may
     // have landed
     let undoing = false;
@@ -558,7 +569,6 @@
   }
 
   if (confirmBtn) confirmBtn.addEventListener("click", () => {
-    const ack = document.getElementById("ack-skipped"); // present only when the draft skipped scenes
     sendPage({ action: "confirm", ack_skipped: ack ? ack.checked : false });
   });
 

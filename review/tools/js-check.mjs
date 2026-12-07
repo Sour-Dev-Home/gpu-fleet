@@ -702,6 +702,42 @@ test("bible: Keep the rest leaves a frame whose answer is in flight to that answ
   assert.deepEqual(plain(BP.restAnswers(e, { "a:1": "drop" })), { "a:2": "drop", "a:3": "keep" });
 });
 
+test("bible: Keep the rest's N leaves out a frame whose answer is in flight, as the post does", () => {
+  const e = { frames: [{ scene: "a", shot: 1, picked: true }, { scene: "a", shot: 2, picked: false }, { scene: "a", shot: 3, picked: true }] };
+  assert.equal(BP.restCount(e, {}, ["a:2"]), 2);
+  assert.equal(BP.restCount(e, { "a:1": "keep" }, ["a:2"]), 1);
+  assert.equal(BP.restCount(e, {}, ["a:1", "a:2", "a:3"]), 0);
+});
+test("bible: a reply that recorded nothing offers no Undo", () => {
+  assert.equal(BP.undoable({ recorded: [] }), false);
+  assert.equal(BP.undoable({ recorded: [7, 8] }), true);
+  assert.equal(BP.undoable(null), false);
+});
+test("bible: the header's meta line follows the pick", () => {
+  assert.equal(BP.metaLine("character", [["d1-s001", 1]]), "1 shot in 1 scene");
+  assert.equal(BP.metaLine("character", [["a", 1], ["a", 2], ["b", 4]]), "3 shots in 2 scenes");
+  assert.equal(BP.metaLine("character", []), "0 shots in 0 scenes");
+  assert.equal(BP.metaLine("place", [["a", 1], ["b", 2]]), "place · 2 shots in 2 scenes");
+});
+test("bible: a Splits off tick on a scene with no picked shot left is dropped", () => {
+  assert.deepEqual(plain(BP.liveTicks(new Set(["a", "b"]), [["a", 1]])), ["a"]);
+  assert.deepEqual(plain(BP.liveTicks(new Set(["a"]), [])), []);
+});
+test("bible: a malformed #c= escape reads as no hash", () => {
+  assert.equal(BP.hashId("#c=%E0"), null);
+  assert.equal(BP.hashId("#c=char-01"), "char-01");
+  assert.equal(BP.hashId("#c=a%20b"), "a b");
+  assert.equal(BP.hashId(""), null);
+});
+test("bible: an unticked acknowledgement of skipped scenes blocks Confirm, after the server's and the count's", () => {
+  const why = "Tick the acknowledgement in How this page works first.";
+  assert.equal(BP.ACK_WHY, why);
+  assert.deepEqual(plain(BP.confirmState({ disabled: false, why: "" }, 0, true)), { disabled: true, why });
+  assert.deepEqual(plain(BP.confirmState({ disabled: false, why: "" }, 0, false)), { disabled: false, why: "" });
+  assert.deepEqual(plain(BP.confirmState({ disabled: false, why: "" }, 2, true)), { disabled: true, why: "2 characters still to mark" });
+  assert.deepEqual(plain(BP.confirmState({ disabled: true, why: "No script table." }, 0, true)), { disabled: true, why: "No script table." });
+});
+
 test("bible: one entity's mark posts run one after another, so replies apply in click order", async () => {
   const run = BP.serial(), order = [];
   const wait = ms => new Promise(r => setTimeout(r, ms));

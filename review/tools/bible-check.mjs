@@ -172,9 +172,19 @@ try {
   await b.js(`document.querySelector(${q(T2)}).scrollIntoView({ block: "center" }); true`);
   const before = await b.js("__bc.boxes()");
   const off0 = await b.js(`getComputedStyle(document.querySelector(${q(T2)} + ' .gp-ink')).strokeDashoffset`);
-  await b.js(`document.querySelector(${q(T2)} + ' [data-answer=keep]').click(), true`);
-  await sleep(60);
-  const offMid = await b.js(`getComputedStyle(document.querySelector(${q(T2)} + ' .gp-ink')).strokeDashoffset`);
+  const meta0 = await b.js(`document.querySelector('${card("char-01")} .cmeta').textContent`);
+  // the click and the mid-stroke sample in one page script: every frame until a value strictly between the start
+  // and 0 shows (or 1.5s pass), so a slow machine cannot miss the animation by sampling too late
+  const offMid = await b.js(`new Promise(done => {
+    const ink = document.querySelector(${q(T2)} + ' .gp-ink'), start = parseFloat(getComputedStyle(ink).strokeDashoffset);
+    document.querySelector(${q(T2)} + ' [data-answer=keep]').click();
+    const t0 = performance.now();
+    const tick = () => {
+      const v = getComputedStyle(ink).strokeDashoffset, n = parseFloat(v);
+      if ((n > 0 && n < start) || performance.now() - t0 > 1500) done(v); else requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  })`);
   const after = await b.js("__bc.boxes()");
   await settled("char-01");
   await sleep(400);
@@ -186,9 +196,16 @@ try {
   const after2 = await b.js("__bc.boxes()");
   const moved2 = before.length !== after2.length ? ["count"]
     : before.flatMap((r, i) => shift(r, after2[i]) ? [`${r[4]} ${q(r.slice(0, 2))} -> ${q(after2[i].slice(0, 2))}`] : []);
-  // her last frame: the reply also hides "Keep the rest", and the fields below must not move up
-  check("4. Keep on an unpicked candidate (her last frame) moves nothing in the card (0.5px), at once or after the reply",
+  // whatever the reply changes ("Keep the rest" hides once nothing is left to answer), the fields below stay put
+  check("4. Keep on an unpicked candidate (Ilse's d1-s001:2) moves nothing in the card (0.5px), at once or after the reply",
         !moved.length && !moved2.length, moved.concat(moved2).slice(0, 6).join("; ") || `${before.length} boxes`);
+  // the Keep added a shot to the pick: the header's meta follows it, as a reload would render it
+  const meta = await b.js(`(async () => {
+    const doc = new DOMParser().parseFromString(await (await fetch(location.pathname)).text(), "text/html");
+    return { live: document.querySelector('${card("char-01")} .cmeta').textContent,
+             server: doc.querySelector('${card("char-01")} .cmeta').textContent }; })()`);
+  check("4. the header's meta line follows the new pick (as the server renders it)", meta.live === meta.server
+        && meta.live !== meta0, `${meta0} -> ${q(meta)}`);
   const px = s => parseFloat(s);
   check("4. the circle's stroke-dashoffset animates to 0", px(off0) > 0.9 && px(offMid) > 0 && px(offMid) < px(off0) && px(offEnd) === 0,
         `${off0} -> ${offMid} -> ${offEnd}`);

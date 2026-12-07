@@ -42,6 +42,26 @@
     return Object.fromEntries(unanswered(e, marks).filter(f => !skip.has(key(f.scene, f.shot)))
       .map(f => [key(f.scene, f.shot), f.picked ? "keep" : "drop"]));
   };
+  // The button's N: the frames restAnswers would post, so it never counts one whose answer is in flight.
+  const restCount = (e, marks, busy) => Object.keys(restAnswers(e, marks, busy)).length;
+  // A reply that wrote nothing (the stored answers again) has nothing to undo.
+  const undoable = r => !!(r && Array.isArray(r.recorded) && r.recorded.length);
+  // The header's meta line from the current pick (pages.bible_page renders the same before the page is live):
+  // "8 shots in 3 scenes"; anything but a character has its kind first ("place · 8 shots in 3 scenes").
+  const metaLine = (kind, picked) => {
+    const p = picked || [];
+    const text = `${plural(p.length, "shot")} in ${plural(new Set(p.map(x => x[0])).size, "scene")}`;
+    return kind !== "character" ? `${kind} · ${text}` : text;
+  };
+  // "Splits off" ticks only on scenes that still have a picked shot: a scene whose last pick was dropped hides its
+  // toggle, so a tick left on it could never be taken off.
+  const liveTicks = (ticked, picked) => [...(ticked || [])].filter(s => (picked || []).some(p => p[0] === s));
+  // The character in the URL (#c=<id>), or null; a malformed escape (#c=%E0) is no hash, not an error.
+  const hashId = hash => {
+    const m = /^#c=(.+)$/.exec(hash || "");
+    if (!m) return null;
+    try { return decodeURIComponent(m[1]); } catch { return null; }
+  };
   // One entity's mark posts, one after another: each reply is the whole marks map, so a reply applied out of order
   // would show answers the server no longer holds. run(job) starts job after every earlier one has settled and
   // returns job's own promise; a failed job does not stop the next.
@@ -71,9 +91,12 @@
   };
   const cardState = (e, marks, dirty) => e.moved ? { kind: "stale", text: "placed again" }
     : doneOf(e, marks, dirty) ? { kind: "ok", text: "done" } : { kind: "todo", text: "to mark" };
-  // Confirm: the server's blocker first (a mark does not lift it); else characters still to mark disable it.
-  const confirmState = (server, notDone) => server.disabled ? server
+  // Confirm: the server's blocker first (a mark does not lift it); else characters still to mark disable it; else,
+  // when the draft skipped scenes, the unticked acknowledgement (the server would refuse the confirm without it).
+  const ACK_WHY = "Tick the acknowledgement in How this page works first.";
+  const confirmState = (server, notDone, ackMissing) => server.disabled ? server
     : notDone ? { disabled: true, why: `${notDone} ${notDone === 1 ? "character" : "characters"} still to mark` }
+    : ackMissing ? { disabled: true, why: ACK_WHY }
     : { disabled: false, why: "" };
   const progressLine = (done, total) => `${done} of ${total} characters done`;
   const matches = (e, q) => {
@@ -161,5 +184,5 @@
   const placedFill = (offer, now) => !offer ? {} : Object.fromEntries(
     ["label", "full"].filter(k => !String(now[k] || "").trim()).map(k => [k, offer[k]]));
 
-  root.BiblePlan = { placeFromClick, placeNote, markerAt, placedOffer, placedFill, GRID, MAX_CLIP, NO_END, LINE_LEAD, tickedScenes, splitProblem, mergeChoices, clipOf, clipUrl, labelChoice, speakerLock, unsavedFields, reloadProblem, key, doneOf, firstToMark, tileState, unanswered, restAnswers, rowReason, cardState, confirmState, progressLine, matches, moreLabel, restLabel, splitLabel, serial, redrawNeeded };
+  root.BiblePlan = { placeFromClick, placeNote, markerAt, placedOffer, placedFill, GRID, MAX_CLIP, NO_END, LINE_LEAD, tickedScenes, splitProblem, mergeChoices, clipOf, clipUrl, labelChoice, speakerLock, unsavedFields, reloadProblem, key, doneOf, firstToMark, tileState, unanswered, restAnswers, rowReason, cardState, confirmState, progressLine, matches, moreLabel, restLabel, splitLabel, serial, redrawNeeded, restCount, undoable, metaLine, liveTicks, hashId, ACK_WHY };
 })(globalThis);
