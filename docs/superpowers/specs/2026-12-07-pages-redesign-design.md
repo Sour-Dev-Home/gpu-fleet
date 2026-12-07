@@ -19,8 +19,7 @@ chapter-view part of 0090 · **Builds on:** ADR 0084 (work first), 0089 (`--fiel
 - **Chapter page: the re-mock is approved** (relayed by the coordinator, 2026-12-07), with one change: a selected
   leftover's panel shows the queue's gap-card decision block.
 
-Choices the maintainer has not made are marked **(proposed, needs the maintainer's OK)**. ADR 0093 stays Proposed
-until the PR is approved.
+The maintainer approved every choice in this spec (2026-12-07). ADR 0093 stays Proposed until the PR is approved.
 
 **Mockups** (kept outside the repo; invented data, the real `review.css`): `listen-a.html` and `pass2-b.html` (the
 concept boards; each has a closed note at the bottom listing every real control and where it went), and the
@@ -74,8 +73,7 @@ the next action or 10 s after pointer and focus leave it. One helper in `review.
 `toast(message, {undo: () => Promise})`, so every page wires Undo the same way. An error toast (`role="alert"`) has
 no Undo. Undo itself answers with a toast ("Undone."), without Undo.
 
-Key **U** runs the visible toast's Undo on every page in this spec, as on the queue (ADR 0092), ignored while typing
-**(proposed, needs the maintainer's OK)**.
+Key **U** runs the visible toast's Undo on every page in this spec, as on the queue (ADR 0092), ignored while typing.
 
 | Page | Action | Undo does |
 |---|---|---|
@@ -99,7 +97,7 @@ No Undo: Copy settings (nothing saved), Start a draft (creates a file; the toast
 A pressed segment on load is a saved answer, never a pre-selection (ADR 0091 rule 4). Decision groups carry
 `data-decision`; a pressed option in one carries `data-saved` only when the value comes from the corrections log or
 a file the maintainer wrote (a hand draft). A value the model wrote (`pass2.json`) is never `data-saved`: it is shown
-as a fact ("Model proposed essential"). View settings (Hearing, Pacing, filters) are not decision groups and keep
+as a muted fact ("Suggested: essential"). View settings (Hearing, Pacing, filters) are not decision groups and keep
 their current value pressed. This is the rule `design-check.mjs` rule 5 reads; the pages below follow it.
 
 ## Listening room (`/scene/{scene}/listen`)
@@ -119,8 +117,7 @@ their current value pressed. This is the rule `design-check.mjs` rule 5 reads; t
   | every text heard, an importance missing | Mark texts reviewed | no | "2 texts need an importance" (see Importance) |
   | every text heard, clean | Mark texts reviewed | yes | — |
   | reviewed on this draft, clean | Mark texts reviewed | no | "Reviewed on this pass 2 draft" |
-  "Keep listening" seeks to the first unheard text's place minus the line lead and plays **(proposed, needs the
-  maintainer's OK)**; "Play from start" seeks to 0, as today's `#play-start`.
+  "Keep listening" seeks to the first unheard text's place minus the line lead and plays; "Play from start" seeks to 0, as today's `#play-start`.
 - **"Listen with" bar** above the split: Voice (select), Rate (range with its `×` output), Pacing (segment "As
   recorded | Wait at boxes"; movies show only "As recorded" with the reason "Movies have no text boxes"). Under it,
   the "No voices" note, only when there are none (ADR 0091 note, ink bar; was a `stale` note).
@@ -153,14 +150,15 @@ A text counts as heard when its speech event fires in place during playback (the
 event for that text's key), whether or not a voice is installed, since with no voices the strip and the script
 still show what the mod would say. Speak and Play from here do not count: heard means heard in place. The set is
 kept per tab in `sessionStorage` under the scene and the `pass2.json` hash, so a reload keeps it and a new draft
-resets it **(proposed, needs the maintainer's OK)**. Nothing about heard is stored on the server.
+resets it. Nothing about heard is stored on the server.
 
 ### Importance
 Box and quiet-moment texts carry importance. In the pass 2 column, a value from the effective `pass2` correction
-on this draft is pressed with `data-saved`; the model's value alone is not pressed and shows as "Model proposed
-detail" beside the segment. **Mark texts reviewed** sends the texts action, which needs an importance on every box
-and quiet-moment text (`pass2rules.validate_answer`), so it waits for every one to be answered: "2 texts need an
-importance" **(proposed, needs the maintainer's OK: today the model's value is sent unless changed)**. Pressing the
+on this draft is pressed with `data-saved`; the model's value alone is not pressed and shows as a muted "Suggested: detail" beside the segment. One secondary
+button, **Use suggested for the rest (N)**, answers every text still unanswered with its suggestion and shows a toast
+with Undo. **Save review** and **Mark texts reviewed** send the texts action, which needs an importance on every box
+and quiet-moment text (`pass2rules.validate_answer`), so they stay disabled, with the reason "2 texts need an
+importance", until every one is answered (today the model's value is sent unless changed). Pressing the
 pressed value clears it. In the draft column, unset stays allowed (a hand draft may keep it unset, as today).
 
 ### Controls, old → new
@@ -182,7 +180,7 @@ pressed value clears it. In the draft column, unset stays allowed (a hand draft 
 | pacing radios, `#pacing-note` | Pacing segment in the Listen with bar; the note becomes the disabled option's reason |
 | `#presswait-note`, `#close-note` | How this page works |
 | `#voice`, `#rate`, `#rate-value` | the Listen with bar |
-| `#rate-out` (Measured / Saved sentence), `#save-rate` Save speech rate | the rate saves itself (below); the sentence goes, the toast says what was saved |
+| `#rate-out` (Measured / Saved sentence), `#save-rate` Save speech rate | **Use this rate** (secondary, shown only after a full play with a voice; below); the sentence goes, the toast says what was saved |
 | `#no-voices` | note under the bar, only when true |
 | Keys | after the script, unchanged |
 | Borders, History links | This scene, after the script, plus "Pass 2 texts" |
@@ -194,10 +192,9 @@ pressed value clears it. In the draft column, unset stays allowed (a hand draft 
 
 ### The speech rate
 Today `Save speech rate` posts the **measured** rate (`{voice, rate_setting, samples}` from what was spoken); the
-slider alone is not a rate pass 2 can use. The board's "Rate saves when you let go" therefore becomes: **the measured
-rate is saved by itself when a pass with a voice ends** (the `pass` event, at least one sample), with the toast
-"Speech rate saved: 14.2 characters a second" and Undo **(proposed, needs the maintainer's OK: today it is saved only
-on a click)**. The Rate slider sets the voice's speed for this visit, as today. Undo needs a new server action
+slider alone is not a rate pass 2 can use. The board's "Rate saves when you let go" therefore becomes (decided 2026-12-07): **nothing saves by itself**. After a full play with a voice (the `pass` event, at least one
+sample) a secondary **Use this rate** button appears; clicking it saves the measured rate, with the toast
+"Speech rate saved: 14.2 characters a second" and Undo. The Rate slider sets the voice's speed for this visit, as today. Undo needs a new server action
 (below), because the earlier file cannot be rebuilt from samples the page no longer has.
 
 ### Data and endpoints
@@ -209,26 +206,25 @@ on a click)**. The Rate slider sets the voice's speed for this visit, as today. 
 | `POST /api/scene/{scene}/pass2` `save` | the pass 2 half of Save edits (unchanged) |
 | `POST /api/scene/{scene}/pass2v2` `texts` | Mark texts reviewed (unchanged, ADR 0083) |
 | `POST /api/speech-rate` | the automatic rate save (unchanged body) |
-| **`POST /api/speech-rate/undo`** (new) | puts back the file as it was before the last save: `write_rate` keeps the previous `speech-rate.json` as `speech-rate.prev.json` and the undo restores it (or deletes the file when there was none); 409 when the current file is not the one the last save wrote **(proposed, needs the maintainer's OK)** |
+| **`POST /api/speech-rate/undo`** (new) | puts back the file as it was before the last save: `write_rate` keeps the previous `speech-rate.json` as `speech-rate.prev.json` and the undo restores it (or deletes the file when there was none); 409 when the current file is not the one the last save wrote |
 | `POST /api/pass2-config` | Save T and its Undo |
 | `POST /api/correction/{id}/revert` | Undo of a pass 2 edit and of Mark texts reviewed |
 
 **Save edits is two requests, not atomic:** the draft is a file and the pass 2 edits a corrections row, so one
 transaction cannot hold both. It posts the draft first, then pass 2. If the second fails, the toast (error) says
-"Draft saved; pass 2 edits not saved: <reason>", the pass 2 column stays dirty, and the draft's Undo is still offered
-**(proposed, needs the maintainer's OK)**.
+"Draft saved; pass 2 edits not saved: <reason>", the pass 2 column stays dirty, and the draft's Undo is still offered.
 
 **A pass 2 edit is already a review.** `POST .../pass2` and Mark texts reviewed both write the `pass2` target on the
 same `pass2.json` hash (`listen.TARGET == pass2review.TEXTS`), so saving a pass 2 edit marks the texts reviewed for the
 queue today. This spec keeps that; the pill shows the server's state after each save, and the primary still follows
-heard **(proposed, needs the maintainer's OK)**.
+heard.
 
 v1 documents (summary and lines) render in the same script: the summary as the "Scene opening" row, each line text at
-its line **(proposed, needs the maintainer's OK)**.
+its line.
 
 ### Keyboard
 Unchanged: F detail, A or Enter next box, Space play or pause (all ignored while typing or on a button); the pad's A
-and R3. New: U for the toast's Undo (shared, proposed). Esc closes the open editor and returns focus to its row.
+and R3. New: U for the toast's Undo (shared). Esc closes the open editor and returns focus to its row.
 
 ### Narrow screens (below 62rem)
 The header and its primary, then the Listen with bar (wrapping), then the player (not sticky), then the script, then
@@ -248,7 +244,7 @@ the sections after it. Below 40rem a text row stacks its place above its brief; 
   Previous", "2 of 7", "Next →" at the right. Then: the frames large (one column of frames beside the fields at
   70rem and wider), a note when a flag concerns this text ("Check. The model was not sure this moment is quiet."),
   labelled Brief and Full fields (counter near the cap), and the answers: Importance (segment, box and quiet-moment
-  texts only, with "Model proposed essential" as a fact) and Verdict (segment Correct | Wrong | Unsure with `kbd` 1 2
+  texts only, with a muted "Suggested: essential" as a fact, and one secondary "Use suggested for the rest (N)" with an Undo toast) and Verdict (segment Correct | Wrong | Unsure with `kbd` 1 2
   3). Under the pane, the `.dirty` line "N changes not saved".
 - **A verdict moves on:** choosing a verdict (click or key) shows the next text after this one with no verdict,
   wrapping to the first; when every text has one, it stays. Pressing the pressed verdict clears it and does not
@@ -282,7 +278,7 @@ POST /api/scene/{scene}/pass2v2
 It runs the three existing validations first (the texts action's `validate_answer`, `importance_value`, the verdict
 check) and writes nothing if any fails (400, every message). It then writes the rows (`pass2`, `pass2.importance`,
 `pass2.verdict`, in that order, the same values today's three actions write) **in one SQLite transaction**, through a
-new `Store.add_many`, and answers `{"recorded": [ids]}`. **Atomic** **(proposed, needs the maintainer's OK)**: three
+new `Store.add_many`, and answers `{"recorded": [ids]}`. **Atomic**: three
 separate requests could leave the texts reviewed with the verdicts lost, and the toast's Undo would then have to
 know which parts landed. The three existing actions stay for the listening room and for scripts.
 
@@ -290,10 +286,10 @@ know which parts landed. The three existing actions stay for the listening room 
   answer differs from the saved row (every one is answered, or Save review is disabled, below); `verdicts` when one
   changed.
 - **Disabled with a reason** while: a text is over its cap ("Bram's line: the brief is 12 over"), an importance is
-  missing ("2 texts need an importance", the same rule as the listening room, proposed above), or the review is saved
+  missing ("2 texts need an importance", the same rule as the listening room, with the same "Use suggested for the rest (N)" button), or the review is saved
   and nothing changed ("Saved; nothing new").
 - The toast: "Review saved: 2 texts, 5 verdicts." with Undo, which reverts the recorded ids newest first. The page
-  stays (no reload); the pill turns `ok` **(proposed, needs the maintainer's OK: today the page reloads)**.
+  stays (no reload); the pill turns `ok` (today the page reloads).
 
 ### Controls, old → new
 | Today | New |
@@ -324,7 +320,7 @@ survive), and the script shows one at a time.
 ### Keyboard
 J and K next and previous; 1, 2, 3 correct, wrong, unsure (then on to the next without a verdict); E and D essential,
 detail (box and quiet-moment texts). Ignored while typing in a field or with Ctrl, Alt or Meta. **Esc** leaves a field
-so the keys work again **(proposed, needs the maintainer's OK)**. U for the toast's Undo (shared).
+so the keys work again. U for the toast's Undo (shared).
 
 ### Narrow screens (below 60rem)
 The header, then the focused text with ← Previous, "2 of 7", Next →; the list and the keys are hidden (the count and
@@ -424,18 +420,16 @@ ADR 0084, unchanged.
 |---|---|
 | `[data-revert]` Revert on the in-effect row of each target | unchanged place; toast with Undo; the page redraws without a full reload |
 | "Back to the scene" inside a muted sentence | "← Back to the scene" above the tables |
-| (new) Show record ids | a checkbox under the tables; a view setting, not remembered **(proposed, needs the maintainer's OK)** |
+| (new) Show record ids | a checkbox under the tables; a view setting, not remembered |
 | (new) How this page works | closed fold under the header |
 
 Values: a number is `m:ss.ss`; a text, verdict or importance row says what it holds ("7 texts", "5 verdicts", "the
-scene card") instead of up to 200 characters of JSON, and the JSON shows with the record ids **(proposed, needs the
-maintainer's OK)**. Every target gets a name (Start, End, Scene card, Pass 2 texts, Importance, Verdicts, Placed
-speakers, Story bible, Frame marks, Leftover), so the tables for ADR 0090 and 0092's rows read the same way
-**(proposed, needs the maintainer's OK)**.
+scene card") instead of up to 200 characters of JSON, and the JSON shows with the record ids. Every target gets a name (Start, End, Scene card, Pass 2 texts, Importance, Verdicts, Placed
+speakers, Story bible, Frame marks, Leftover), so the tables for ADR 0090 and 0092's rows read the same way.
 
 ### Undo of a Revert: a new server action
 `Store.revert` refuses a revert of a revert ("make a new correction instead", ADR 0046), so the toast's Undo needs a
-new action **(proposed, needs the maintainer's OK)**:
+new action:
 
 ```
 POST /api/correction/{revert_id}/undo
@@ -489,12 +483,11 @@ The re-mock, approved with one change (the leftover's decision block):
   scene after, Make it a scene, Nothing to describe here, Skip for now. None is primary and focus starts on the
   player (ADR 0090). The four post `POST /api/leftover/<chapter>/<start>-<end>`; Skip for now posts `POST
   /api/queue/skip`. Each answers with ADR 0090's toast and Undo; the chapter page stays and redraws (the leftover
-  becomes a scene block, a skipped block, or joins a neighbour) **(proposed, needs the maintainer's OK: the leftover
-  page returns to `/`, the chapter stays where the maintainer is)**. "Open leftover" links to the leftover page for
+  becomes a scene block, a skipped block, or joins a neighbour); the leftover
+  page returns to `/`, the chapter stays where the maintainer is (decided: the choice stays on the chapter page). "Open leftover" links to the leftover page for
   trimming.
 - **A skipped stretch:** its range, "Skipped", a frame, "Nothing to describe.", and a History link to its row
-  (ADR 0090). The board shows ▶ Listen here, but the listening room needs a scene, so it is left out
-  **(proposed, needs the maintainer's OK)**.
+  (ADR 0090). The board shows ▶ Listen here, but the listening room needs a scene, so it is left out.
 
 ### Controls, old → new
 | Today | New |
@@ -517,7 +510,7 @@ The re-mock, approved with one change (the leftover's decision block):
 `chapter.js` words an out-of-band one as the scene's note, "The run moved the start 0:41 from your border"), `GET /api/chapter/{chapter}/runs`, `GET /api/chapter/{chapter}/line/{event}/{order}`, `POST
 /api/chapter/{chapter}/choices` (unchanged; Undo posts the previous mark), and ADR 0090's leftover endpoints and ADR
 0092's skip. The page's selection is in the URL hash (`#s=d1-s003`, `#l=d1:4`, `#x=412.500-453.500`) so a reload keeps
-it **(proposed, needs the maintainer's OK)**. **Depends on ADR 0090 and 0092** for the leftover block; until they land
+it. **Depends on ADR 0090 and 0092** for the leftover block; until they land
 the leftover rows are absent and the panel has three kinds.
 
 ### Keyboard and narrow
