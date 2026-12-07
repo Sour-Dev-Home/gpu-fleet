@@ -1,11 +1,13 @@
 # fleet-review design system: one canonical set, an inventory page, and a design-rules skill
 
+Approved by the maintainer 2026-12-07.
+
 **Date:** 2026-12-07 · **ADR:** [0091](../../adr/0091-fleet-review-design-system-inventory-and-rules.md) (Proposed) ·
 **Amends:** ADR 0047 (the look) · **Builds on:** ADR 0083 (page frame), 0084 (narrow screens, work first), 0088 (names
 card), 0089 (`--field-edge`)
 
-**Not yet approved.** Nothing here is built until the maintainer approves this spec. Choices the maintainer has not
-made are marked **(proposed, needs the maintainer's OK)**.
+The choices that were open are marked **(approved 2026-12-07)**: the maintainer answered yes to each of them. ADR
+0091 stays Proposed until its PR is approved.
 
 **Inputs** (local only, not committed; demo data only): a component census of main `fa300a3` (every page at 1440 and
 900 wide, light and dark, measured with `getComputedStyle` in headless Edge through `review/tools/cdp.mjs`) and a
@@ -36,8 +38,11 @@ The maintainer's rules, numbered so the rest of the spec, the skill and the chec
 
 1. **One primary** action per view.
 2. **Act, then confirm**: no explanation before a click unless the action is hard to undo; afterwards a toast with
-   **Undo**. Long explanations go in a closed "How this page works" fold.
-3. **No disabled control without a reason** next to it.
+   **Undo**. A line that says what a button will do ("Save keeps it") is removed; the result is shown afterwards in
+   the toast. Long explanations go in a closed "How this page works" fold.
+3. **No disabled control without a reason** next to it: one short line that states the blocker ("Start must be
+   before end."), shown only while the control is disabled. This is not rule 2's consequence text: it says why the
+   control cannot be used, not what it would do.
 4. **Nothing pre-selected** for the user.
 5. **Work first** on narrow screens (ADR 0084).
 6. **WCAG AA**: text 4.5:1, control edges 3:1 (`--field-edge`, ADR 0089).
@@ -56,7 +61,7 @@ Sizes are at 1440 wide (1rem = 17px, `--step--1` = 15.3px, `--step-0` = 17px). T
 |---|---|---|
 | Single-line control height | **40px** min (button, segment, input, select, stage button) | 33, 36, 37, 42, ~44, 58 (D1) |
 | Control text | buttons and segments `--step--1` 600 lh 1.2; fields `--step--1` 400 lh 1.5 | 14.5 seg, 13.3 pill-button, lh 1.4/normal (D2) |
-| Small text | **one new token `--step--2` = 0.82rem (13.9px)** for `.why`, hints, pills and the caps label **(proposed, needs the maintainer's OK)** | 0.78, 0.8, 0.82, 0.85, 0.92rem (D15, D17) |
+| Small text | **one new token `--step--2` = 0.82rem (13.9px)** for `.why`, hints, pills and the caps label **(approved 2026-12-07)** | 0.78, 0.8, 0.82, 0.85, 0.92rem (D15, D17) |
 | Body | `--step-0`; rail body `--step--1` | 0.92rem rail body |
 | Padding | buttons `0.5em 0.9em`; fields `var(--space-2) var(--space-3)` | 6.1/11.5, 7.7/13.8, 8.5/11.1 |
 | Radius | `--radius` (8px) for controls and boxes; 999px for pills only; 4px for `kbd` and frames | the pill-shaped button (D6) |
@@ -89,7 +94,7 @@ words**. The word carries the meaning and the colour repeats it, so it survives 
 
 - **At most one pill per row or card header**, and only when the state changes what the user does next (rule 7).
 - **The `plain` kind and `.badge` go**: a fact ("character", "sampled", "F only") is muted text in the meta line, not a
-  chip **(proposed, needs the maintainer's OK)**; the census kept `plain`, but it is the tag that tells the user
+  chip **(approved 2026-12-07)**; the census kept `plain`, but it is the tag that tells the user
   nothing to act on.
 - Queue reasons: the pill is the kind's word ("conflict", "stale", "to review"); the sentence is the row's text (D9).
 - History kinds become sentence-case text, not chips (D10); the live row keeps only its `ok` "in effect" pill.
@@ -119,11 +124,13 @@ words**. The word carries the meaning and the colour repeats it, so it survives 
 | **Frame tile** | the bible audit's proposal (one tile, one Keep \| Drop segment, two states), except **ticked** is the image at .45 plus a `stale` "Splits off" pill, no accent rule | C6 (audit P1-P10) |
 | **Note** | 3px left bar in the meaning's token (`--conflict`, `--stale`, or `--ink` for a plain ask), `--raised` fill, bold first word | C9, C10 `.ask` |
 | **Empty state** | one `p.empty`, muted, no rules, says what to do next | C11 (D23) |
-| **How this page works** | a closed `details.how` directly under `.phead` (work first: it costs one line) **(proposed, needs the maintainer's OK)** | long `.why` sentences and intro paragraphs |
+| **How this page works** | a closed `details.how` directly under `.phead` (work first: it costs one line) **(approved 2026-12-07)** | long `.why` sentences and intro paragraphs |
 
 ### Headings and labels (folds H1-H12)
 
-`.phead` unchanged (kicker, title, state, one primary, its reason). Section heading: Fraunces `h2` with the 1px ink
+`.phead` unchanged (kicker, title, state, one primary, and its reason only while the primary is disabled: one line
+that states the blocker, never what the button will do; for example the borders header keeps "Start must be before
+end." while Confirm is disabled and drops any line describing what Confirm does). Section heading: Fraunces `h2` with the 1px ink
 rule. Small heading: Fraunces `h3`, nothing inside it but text (pass 2's badge leaves, D8). **One caps label**,
 `.sect` (`--step--2` 600, 0.1em, `--muted`), for the kicker, rail titles and column heads (folds `.kick`, `.nhead`,
 `.kind`; D15). On the stage: sentence-case `.row-title` in Public Sans 600, `--fleet-dim` (D16). The names card name
@@ -133,11 +140,11 @@ uses the title's weight, 600.
 
 - **Toast** (`#toast`, `role="status"`): unchanged look. For an action that can be undone it carries an **Undo** link
   button and stays until the next action or 10 seconds after the pointer and focus leave it, whichever is later
-  (WCAG 2.2.1) **(proposed, needs the maintainer's OK)**. Each page wires its own Undo when it is migrated; the
+  (WCAG 2.2.1) **(approved 2026-12-07)**. Each page wires its own Undo when it is migrated; the
   inventory shows the component.
 - **Error toast** (`role="alert"`): text `--on-conflict` (#fff light, `--paper` dark, about 6:1; fixes failure 7).
 - **Not saved**: one style, `.dirty`, the words "Not saved" (or "N changes not saved") in `--ink-soft`, no dot, no
-  pulse (folds T3, T6, M2, M3; D12) **(proposed, needs the maintainer's OK: the census kept a still dot)**.
+  pulse (folds T3, T6, M2, M3; D12) **(approved 2026-12-07)**.
 - **Validation error**: `--conflict` text next to the control that caused it; the primary's reason says why it is
   disabled (T3's accent error goes).
 - **Moved**: `--fleet-ink` 600 on the stage (fixes failure 6).
@@ -147,7 +154,7 @@ uses the title's weight, 600.
 **One meaning per colour** (rule 7). From now on **`--accent` means "act here": the next action and where a click or
 key acts.** It is the primary fill, the focus outline, link underlines and hover, and the card rule of the one card
 that holds the next action. Nothing else. (The census phrased it as "the next action only"; focus and links are kept
-because they mark where acting happens.) **(proposed, needs the maintainer's OK)**
+because they mark where acting happens.) **(approved 2026-12-07)**
 
 | Meaning | Token | Where |
 |---|---|---|
@@ -160,7 +167,7 @@ because they mark where acting happens.) **(proposed, needs the maintainer's OK)
 | a secondary fact | `--muted` | meta text, `.why`, `.sect`, facts that used to be `plain` pills |
 | a game event | `--event` (rename of `--neighbour`, same amber; `--fleet-event` on the stage) | chapter strip event ticks, stage event ticks |
 | stage data | `--fleet-scene`, `--fleet-cut`, `--fleet-ghost` | scene range and speech, cuts and voices, machine border; each named in the stage legend |
-| brand | `--accent` | the brand square only; identity, not state **(proposed, needs the maintainer's OK)** |
+| brand | `--accent` | the brand square only; identity, not state **(approved 2026-12-07)** |
 
 `--low` is deleted (used nowhere). In dark, `--accent` equals `--fleet-scene`; that stays acceptable because the stage
 is a bounded world and no stage control uses the accent fill.
@@ -189,7 +196,7 @@ hint becomes a `stale` note without the glyph. `--neighbour`'s "moves" text on l
 
 **Without colour** (rule 8): every colour above also has a word (pills, notes, "Not saved"), a shape (pressed fill,
 current-row bar, ring) or a legend entry. The strip's conflict outline is 2px where the others are 1px
-**(proposed, needs the maintainer's OK)**.
+**(approved 2026-12-07)**.
 
 ## The glyph vocabulary
 
@@ -206,12 +213,12 @@ Each glyph is always paired with a word; a glyph never stands alone as a control
 | ▶ | the native fold marker | the summary's text |
 
 Dropped: ⚠ (the note's colour and bold word already say it), the "Not saved" dot, and "Aa" in the names table, which
-becomes the words "capital only" **(proposed, needs the maintainer's OK)**. "???" in the names table is the game's own
+becomes the words "capital only" **(approved 2026-12-07)**. "???" in the names table is the game's own
 text for a hidden name (data, not a glyph) and stays. No emoji.
 
 ## The inventory page
 
-**Route `/styleguide`, registered only by `fleet-review demo`** **(proposed, needs the maintainer's OK)**. `create_app`
+**Route `/styleguide`, registered only by `fleet-review demo`** **(approved 2026-12-07)**. `create_app`
 gains `styleguide: bool = False`; the CLI passes `True` for `demo` only, the way it passes `runner=None` for the demo
 today. Why demo-only: the page needs no data, the demo is where `capture.mjs` and every `*-check.mjs` already run, and
 `fleet-review serve` on real data keeps its route surface unchanged (ADR 0046's strict localhost posture). The cost is
@@ -227,7 +234,7 @@ in the order above. Each sample row shows the component in every state it has:
 | State | How it is shown |
 |---|---|
 | rest | as rendered |
-| hover, focus, pressed | forced: the canonical rules are written `:is(:hover, [data-force~=hover])` and the same for `focus-visible` and `active`, so one selector list serves the page and the inventory **(proposed, needs the maintainer's OK)** |
+| hover, focus, pressed | forced: the canonical rules are written `:is(:hover, [data-force~=hover])` and the same for `focus-visible` and `active`, so one selector list serves the page and the inventory **(approved 2026-12-07)** |
 | disabled | always with its reason beside it (rule 3) |
 | error | for fields and the toast |
 
@@ -235,7 +242,7 @@ Beside each sample a small script (`static/styleguide.js`) prints the **measured
 size from `getBoundingClientRect`/`getComputedStyle`, and the **token names** it uses (computed colours mapped back to
 the resolved token values, as the census did).
 
-**Both themes side by side** **(proposed, needs the maintainer's OK)**: the theme tokens move to CSS `light-dark()`
+**Both themes side by side** **(approved 2026-12-07)**: the theme tokens move to CSS `light-dark()`
 (one value pair per token, one place), so a container with `color-scheme: dark` shows the dark theme next to a light
 one. The pages keep following the system theme. If the maintainer prefers not to touch the token block, the fallback
 is a page that follows the system theme, with `capture.mjs` screenshots of both.
@@ -276,8 +283,10 @@ glyph tables and the migration order are in `docs/superpowers/specs/2026-12-07-d
 
 1. **One primary.** At most one enabled `.btn.p` per screen; it follows the state.
 2. **Act, then confirm.** The click does the thing; a toast confirms it, with **Undo** when it can be undone. Explain
-   before the click only when the action is hard to undo. Long explanations go in the closed "How this page works" fold.
-3. **Reason beside every disabled control**, visible and linked with `aria-describedby`.
+   before the click only when the action is hard to undo. Delete any line that says what a button will do ("Save
+   keeps it"). Long explanations go in the closed "How this page works" fold.
+3. **Reason beside every disabled control**, visible and linked with `aria-describedby`: one short line that states
+   the blocker ("Start must be before end."), shown only while the control is disabled.
 4. **Nothing pre-selected.** A decision starts empty; only a view filter shows its current value.
 5. **Work first** on narrow screens (ADR 0084): the header, then the work, then the rail.
 6. **AA contrast**: text 4.5:1, control edges 3:1 (`--field-edge`), in both themes and on the stage.
@@ -335,10 +344,10 @@ on a segment, enables a second `.p`, drops a reason, and pre-presses a segment; 
 0. **Foundation** (one PR): the inventory page, `design-check.mjs` with every D-case in the allowlist, the skill, the
    `--step--2` token, the `--neighbour` → `--event` rename and `--low` removal. No page changes look.
 1. **AA failures first**, globally: stage button edge, segment dividers, error toast, "moved", image-button edges
-   (rule 6 is not a style choice) **(proposed, needs the maintainer's OK: they would otherwise wait for their page)**.
+   (rule 6 is not a style choice) **(approved 2026-12-07)**.
 2. **Queue** (the maintainer's choice).
 3. **Story bible** (the maintainer's choice), with the bible audit's P1-P11.
-4. **The rest**: borders, listen, pass 2, chapter, names, history **(order proposed, needs the maintainer's OK)**.
+4. **The rest**: borders, listen, pass 2, chapter, names, history **(order approved 2026-12-07)**.
 
 Each page is its own PR through the skill's five steps, and each shrinks `styleguide.DRIFT`.
 
