@@ -60,8 +60,8 @@ def _row(r: tuple) -> Correction:
 class Store:
     def __init__(self, path: Path):
         path.parent.mkdir(parents=True, exist_ok=True)
-        # isolation_level=None: autocommit; each INSERT is its own transaction. check_same_thread=False with a
-        # lock: FastAPI runs sync endpoints on a thread pool.
+        # isolation_level=None: autocommit; `add_many` opens its own transaction with BEGIN ... COMMIT.
+        # check_same_thread=False with a lock: FastAPI runs sync endpoints on a thread pool.
         self._db = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
         self._db.execute("PRAGMA foreign_keys = ON")
         self._db.executescript(SCHEMA)
@@ -83,27 +83,54 @@ class Store:
         reason: str | None = None,
         supersedes: int | None = None,
     ) -> Correction:
-        if kind not in KINDS:
-            raise ValueError(f"kind must be one of {KINDS}, not {kind!r}")
+        return self.add_many(
+            [
+                {
+                    "scene": scene,
+                    "target": target,
+                    "kind": kind,
+                    "value": value,
+                    "based_on": based_on,
+                    "producer": producer,
+                    "reason": reason,
+                    "supersedes": supersedes,
+                }
+            ]
+        )[0]
+
+    def add_many(self, rows: list[dict]) -> list[Correction]:
+        """Several rows in one transaction, all or none (the pass 2 page's Save review, ADR 0093): three separate
+        INSERTs could leave the texts reviewed with the verdicts lost. Every row shares one made_at."""
+        for r in rows:
+            if r["kind"] not in KINDS:
+                raise ValueError(f"kind must be one of {KINDS}, not {r['kind']!r}")
         made_at = datetime.now(UTC).isoformat(timespec="seconds")
+        ids = []
         with self._lock:
-            cur = self._db.execute(
-                "INSERT INTO correction (made_at, scene, target, kind, value, based_on, producer, reason,"
-                " supersedes) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (
-                    made_at,
-                    scene,
-                    target,
-                    kind,
-                    json.dumps(value),
-                    based_on,
-                    producer,
-                    reason,
-                    supersedes,
-                ),
-            )
-            new_id = cur.lastrowid
-        return self.get(new_id)
+            self._db.execute("BEGIN")
+            try:
+                for r in rows:
+                    cur = self._db.execute(
+                        "INSERT INTO correction (made_at, scene, target, kind, value, based_on, producer, reason,"
+                        " supersedes) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        (
+                            made_at,
+                            r["scene"],
+                            r["target"],
+                            r["kind"],
+                            json.dumps(r["value"]),
+                            r.get("based_on"),
+                            r.get("producer"),
+                            r.get("reason"),
+                            r.get("supersedes"),
+                        ),
+                    )
+                    ids.append(cur.lastrowid)
+            except BaseException:
+                self._db.execute("ROLLBACK")
+                raise
+            self._db.execute("COMMIT")
+        return [self.get(i) for i in ids]
 
     def revert(self, correction_id: int, reason: str | None = None) -> Correction:
         c = self.get(correction_id)

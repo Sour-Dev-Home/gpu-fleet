@@ -71,3 +71,70 @@ def test_history_and_latest_survive_a_reopen(store, tmp_path):
     assert [c.scene for c in again.history()] == ["a", "b"]
     assert [c.scene for c in again.history("b")] == ["b"]
     assert again.latest().value == {"setting": "x"}
+
+
+def test_add_many_writes_every_row_in_order_with_one_time(store):
+    got = store.add_many(
+        [
+            {
+                "scene": "s",
+                "target": "pass2",
+                "kind": "set",
+                "value": {"a": 1},
+                "based_on": "h",
+                "producer": "m",
+            },
+            {
+                "scene": "s",
+                "target": "pass2.verdict",
+                "kind": "set",
+                "value": {"b": 2},
+                "based_on": "h",
+            },
+        ]
+    )
+    assert [c.target for c in got] == ["pass2", "pass2.verdict"] and got[0].id < got[1].id
+    assert got[0].made_at == got[1].made_at and got[0].producer == "m" and got[1].producer is None
+    assert store.history("s") == got
+
+
+def test_add_many_leaves_no_row_when_one_fails_mid_list(store):
+    # the second row breaks the table's CHECK (only a revert supersedes): the first must not stay
+    with pytest.raises(sqlite3.IntegrityError):
+        store.add_many(
+            [
+                {"scene": "s", "target": "pass2", "kind": "set", "value": 1},
+                {
+                    "scene": "s",
+                    "target": "pass2.verdict",
+                    "kind": "set",
+                    "value": 2,
+                    "supersedes": 1,
+                },
+            ]
+        )
+    assert store.history() == []
+    store.add("s", "pass2", "set", 1)  # the connection still works after the rollback
+    assert len(store.history()) == 1
+
+
+def test_add_many_leaves_no_row_when_a_value_cannot_be_stored(store):
+    with pytest.raises(TypeError):
+        store.add_many(
+            [
+                {"scene": "s", "target": "a", "kind": "set", "value": 1},
+                {"scene": "s", "target": "b", "kind": "set", "value": object()},
+            ]
+        )
+    assert store.history() == []
+
+
+def test_add_many_refuses_an_unknown_kind_before_writing(store):
+    with pytest.raises(ValueError):
+        store.add_many(
+            [
+                {"scene": "s", "target": "a", "kind": "set", "value": 1},
+                {"scene": "s", "target": "b", "kind": "edit", "value": 2},
+            ]
+        )
+    assert store.history() == []
