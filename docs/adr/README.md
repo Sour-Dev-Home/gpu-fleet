@@ -94,6 +94,7 @@ updated to point to it.
 | [0087](0087-save-undecided-names-and-a-strict-finder.md) | An undecided name saves its box, forms and exact-case box without a decision; the moment finder offers a marked name only where it is said as a name | Accepted (the "Save, decide later" button replaced by 0088) |
 | [0088](0088-names-page-guided-card.md) | The names page asks one question at a time for the next name in a card above a table of every name; a name can wait for later lines | Accepted |
 | [0089](0089-form-control-edges-meet-3-to-1.md) | Form-control borders get their own token, `--field-edge`, at 3:1 or better on both backgrounds in both themes; dividers stay on `--rule-soft` (amends the look of 0047) | Accepted |
+| [0093](0093-listen-script-view-pass2-one-text-and-page-fixes.md) | The listening room becomes a script beside a sticky player and marks texts reviewed only after all are heard; pass 2 shows one text at a time with one atomic Save review; borders, names, history and the chapter page move to the design system; a revert can be undone (amends 0046, 0051, 0054, 0083, 0088) | Proposed |
 
 The decisions by theme, with the reasoning in short form, are in [docs/decisions.md](../decisions.md).
 
