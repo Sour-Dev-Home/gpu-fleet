@@ -744,7 +744,9 @@ select {
   background: var(--conflict);
   color: var(--on-conflict); /* census failure 7: #fff was 3.03:1 on the dark --conflict */
 }
-/* an Undo notice takes the pointer while it shows (ADR 0091); a plain one never blocks the page under it */
+/* an Undo notice takes the pointer while it shows (ADR 0091); a plain one never blocks the page under it. #toast too:
+   the id rule above outranks three classes, and a click on Undo fell through to the page (Task 10's walk) */
+#toast.has-undo.show,
 .toast.has-undo.show { pointer-events: auto; }
 .toast .undo { margin-left: var(--space-3); }
 
