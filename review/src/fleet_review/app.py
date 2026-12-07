@@ -18,7 +18,7 @@ from fastapi.responses import (
     Response,
 )
 
-from . import bible, choices, listen, namecands, names, pages, pass2review, pass2rules
+from . import bible, choices, leftovers, listen, namecands, names, pages, pass2review, pass2rules
 from . import styleguide as inventory
 from .chapter import chapter_dirs, chapter_payload, line_detail, load_run
 from .chapter import scene_state as chapter_scene_state
@@ -26,9 +26,18 @@ from .gcloud import TokenError
 from .media import Media, snap
 from .runner import AlreadyRunning, ConfigError, RequeueFailed, Runner, check_scene
 from .security import inside, install_guard
-from .sources import SourceError, canonical_sha, load_card_draft, load_scenes, validate_card
+from .sources import (
+    SourceError,
+    border_sha,
+    canonical_sha,
+    load_card_draft,
+    load_scenes,
+    validate_card,
+)
 from .state import EPS, QueueItem, SceneView, build_queue, card_state, confirmed, scene_views
 from .store import Store
+
+LEFTOVER_LOCK = threading.Lock()  # the check that a leftover still exists and its rows are one step
 
 PLACES_LOCK = (
     threading.Lock()
@@ -391,6 +400,139 @@ def create_app(
         return FileResponse(
             out, media_type="video/mp4", headers={"X-Preview-Start": f"{start:.3f}"}
         )
+
+    def leftover_of(chapter: str, span: str):
+        """(scenes, views, ds, the current leftover) or 404/409; nothing is written before this passes."""
+        try:
+            a, b = leftovers.parse_address(span)
+        except ValueError as e:
+            raise HTTPException(404, str(e)) from e
+        scenes, views, ds = state()
+        if chapter not in {s.chapter for s in scenes}:
+            raise HTTPException(404, f"no chapter {chapter}")
+        lo = leftovers.match(leftovers.find(chapter, scenes, views, store), a, b)
+        if lo is None:
+            raise HTTPException(409, "This stretch changed: reload to see the current leftovers")
+        return scenes, views, ds, lo
+
+    @app.get("/media/leftover/{chapter}/{span}/preview")
+    def leftover_preview(chapter: str, span: str, request: Request):
+        try:
+            _, views, _, lo = leftover_of(chapter, span)
+        except HTTPException as e:
+            if e.status_code == 409:
+                raise HTTPException(404, "no such leftover") from e
+            raise
+        first, hi = pages.leftover_window(lo)
+        try:
+            raw_start = float(request.query_params.get("from", first))
+            raw_end = float(request.query_params.get("to", hi))
+        except ValueError as e:
+            raise HTTPException(400, "from and to are seconds") from e
+        if not (isfinite(raw_start) and isfinite(raw_end)):
+            raise HTTPException(400, "from and to must be finite")
+        start, end = max(first, raw_start), min(hi, raw_end)
+        view = next(v for v in views.values() if v.borders.chapter == chapter)
+        path = source_of(view)
+        sha = view.borders.source_sha256
+        span_ = chapter_spans(views.values()).get((chapter, sha))
+        try:
+            out, start = media.preview(path, sha, start, end, span_)
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
+        return FileResponse(
+            out, media_type="video/mp4", headers={"X-Preview-Start": f"{start:.3f}"}
+        )
+
+    @app.post("/api/leftover/{chapter}/{span}")
+    def leftover_action(chapter: str, span: str, body: dict):
+        action = body.get("action")
+        if action not in ("before", "after", "scene", "skip"):
+            raise HTTPException(400, "action must be before, after, scene or skip")
+        with LEFTOVER_LOCK:  # the check and the rows are one step
+            scenes, views, _, lo = leftover_of(chapter, span)
+            n = leftovers.secs(lo.seconds)
+            if action in ("before", "after"):
+                name = lo.before if action == "before" else lo.after
+                if name is None:
+                    raise HTTPException(400, f"no scene {action} this leftover")
+                v = views[name]
+                target, value = (
+                    ("border.end", lo.end) if action == "before" else ("border.start", lo.start)
+                )
+                c = store.add(
+                    name,
+                    target,
+                    "set",
+                    round(value, 3),
+                    based_on=v.borders.sha256,
+                    producer=v.borders.producer,
+                    reason=f"{leftovers.JOINED}{lo.address}",
+                )
+                return {"recorded": [c.id], "said": f"Added {n} s to {name}."}
+            sha = next(s.source_sha256 for s in scenes if s.chapter == chapter)
+            new = leftovers.next_id(store, chapter)
+            if action == "skip":
+                c = store.add(
+                    new,
+                    leftovers.TARGET,
+                    "set",
+                    {
+                        "chapter": chapter,
+                        "as": "skip",
+                        "start": lo.start,
+                        "end": lo.end,
+                        "source_sha256": sha,
+                    },
+                    based_on=sha,
+                    producer="fleet-review",
+                    reason=body.get("reason") or "nothing to describe here",
+                )
+                return {"recorded": [c.id], "said": f"Marked {n} s as nothing to describe."}
+            try:
+                start = round(float(body.get("start", lo.start)), 3)
+                end = round(float(body.get("end", lo.end)), 3)
+            except (TypeError, ValueError) as e:
+                raise HTTPException(400, "start and end are seconds") from e
+            if not (
+                isfinite(start) and isfinite(end) and lo.start - EPS <= start < end <= lo.end + EPS
+            ):
+                raise HTTPException(
+                    400, "start and end must stay inside the leftover, start before end"
+                )
+            entry = {"scene": new, "event": "", "kind": "leftover", "start": start, "end": end}
+            rows = [
+                store.add(
+                    new,
+                    leftovers.TARGET,
+                    "set",
+                    {
+                        "chapter": chapter,
+                        "as": "scene",
+                        "start": start,
+                        "end": end,
+                        "source_sha256": sha,
+                    },
+                    based_on=sha,
+                    producer="fleet-review",
+                    reason=body.get("reason"),
+                )
+            ]
+            for k in ("start", "end"):
+                rows.append(
+                    store.add(
+                        new,
+                        f"border.{k}",
+                        "confirm",
+                        entry[k],
+                        based_on=border_sha(entry),
+                        producer="fleet-review",
+                    )
+                )
+            return {
+                "recorded": [c.id for c in rows],
+                "said": f"Made {new} from {leftovers.secs(end - start)} s.",
+            }
 
     @app.get("/media/{scene}/frame")
     def frame(scene: str, t: float):

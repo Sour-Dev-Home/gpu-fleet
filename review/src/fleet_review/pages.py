@@ -261,6 +261,11 @@ def window(view: SceneView, widen: bool) -> tuple[float, float]:
     return max(0.0, lo - pad), hi + pad
 
 
+def leftover_window(lo) -> tuple[float, float]:
+    """The preview window of a leftover: 2 s of context each side; the start is on the keyframe grid."""
+    return snap(max(0.0, lo.start - 2.0)), lo.end + 2.0
+
+
 KIND_WORDS = {"evt": "in-engine scene", "movie": "movie", "leftover": "leftover"}
 
 
