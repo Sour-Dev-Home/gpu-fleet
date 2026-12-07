@@ -586,3 +586,124 @@ def test_an_unreadable_pass2_json_gets_its_own_reason_in_the_room(scene, client)
     html = _room(client)
     assert "id=mark-reviewed class='btn p' disabled" in html
     assert "pass 2 draft unreadable" in html and "No pass 2 draft" not in html
+
+
+REVIEW_TEXTS = [
+    {"id": "orientation", "brief": "Morning.", "full": "Morning in a square."},
+    {
+        "id": "box:demo_002:3",
+        "brief": "A satchel.",
+        "full": "A satchel on the cobbles.",
+        "importance": "essential",
+    },
+]
+
+
+def review(client, texts=REVIEW_TEXTS, **extra):
+    return client.post(
+        "/api/scene/ch1-s002/pass2v2", json={"action": "review", "texts": texts, **extra}
+    )
+
+
+def test_review_writes_texts_importance_and_verdicts_in_that_order(scene, store, client):
+    r = review(client, importance={"box:demo_002:3": "essential"},
+               verdicts={"orientation": "correct", "box:demo_002:3": "unsure"})  # fmt: skip
+    assert r.status_code == 200, r.text
+    rows = [store.get(i) for i in r.json()["recorded"]]
+    assert [c.target for c in rows] == [pr.TEXTS, pr.IMPORTANCE_T, pr.VERDICT_T]
+    sha = pr.load_v2(scene)[1]
+    assert all(c.based_on == sha for c in rows) and rows[0].made_at == rows[2].made_at
+    assert rows[0].kind == "set" and rows[0].value == {
+        "entries": REVIEW_TEXTS
+    }  # essential differs from the model
+    assert rows[1].kind == "set" and rows[1].value["entries"] == {
+        "box:demo_002:3": {"model": "detail", "confirmed": "essential"}
+    }
+    assert rows[2].value == {"model": "m:1", "prompt_version": "pass2-v2",
+                             "entries": {"orientation": "correct", "box:demo_002:3": "unsure"}}  # fmt: skip
+
+
+def test_review_without_importance_or_verdicts_writes_the_texts_row_only(scene, store, client):
+    texts = [REVIEW_TEXTS[0], {**REVIEW_TEXTS[1], "importance": "detail"}]
+    r = review(client, texts=texts)
+    assert r.status_code == 200, r.text
+    (c,) = [store.get(i) for i in r.json()["recorded"]]
+    assert (
+        c.target == pr.TEXTS and c.kind == "confirm"
+    )  # unchanged texts confirm, as the texts action does
+
+
+def test_review_writes_through_add_many_once(scene, store, client, monkeypatch):
+    sizes, real = [], store.add_many
+    monkeypatch.setattr(store, "add_many", lambda rows: sizes.append(len(rows)) or real(rows))
+    monkeypatch.setattr(
+        store, "add", lambda *a, **k: pytest.fail("Save review writes through add_many only")
+    )
+    assert (
+        review(
+            client, importance={"box:demo_002:3": "essential"}, verdicts={"orientation": "wrong"}
+        ).status_code
+        == 200
+    )
+    assert sizes == [3]
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"verdicts": {"orientation": "maybe"}},
+        {"verdicts": {"nobody": "correct"}},
+        {"verdicts": ["correct"]},
+        {"importance": {"orientation": "essential"}},  # not a box or quiet-moment text
+        {"importance": {"box:demo_002:3": "detail"}},  # disagrees with the texts' essential
+        {"importance": "essential"},
+        {
+            "texts": [
+                {"id": "orientation", "brief": "Morning at box:demo_002:3.", "full": "x"},
+                REVIEW_TEXTS[1],
+            ]
+        },
+        {"texts": "x"},
+    ],
+)
+def test_a_bad_part_writes_nothing_not_even_the_texts(scene, store, client, extra):
+    body = {
+        "action": "review",
+        "texts": REVIEW_TEXTS,
+        "verdicts": {"orientation": "correct"},
+        **extra,
+    }
+    r = client.post("/api/scene/ch1-s002/pass2v2", json=body)
+    assert r.status_code == 400, r.text
+    assert store.history("ch1-s002") == []
+
+
+def test_a_review_with_two_bad_parts_names_both(scene, client):
+    r = review(client, importance={"orientation": "essential"}, verdicts={"orientation": "maybe"})
+    assert r.status_code == 400
+    assert (
+        "a verdict is correct, wrong or unsure" in r.text and "every box and silent entry" in r.text
+    )
+
+
+def test_review_verdicts_replace_the_saved_map_so_a_cleared_verdict_clears(scene, store, client):
+    review(client, importance={"box:demo_002:3": "essential"},
+           verdicts={"orientation": "correct", "box:demo_002:3": "wrong"})  # fmt: skip
+    assert review(client, verdicts={"orientation": "correct"}).status_code == 200
+    assert store.effective("ch1-s002", pr.VERDICT_T).value["entries"] == {"orientation": "correct"}
+
+
+def test_the_single_actions_still_work(scene, store, client):
+    # the listening room and scripts keep texts, importance and verdicts (merging) as before
+    client.post(
+        "/api/scene/ch1-s002/pass2v2",
+        json={"action": "verdicts", "entries": {"orientation": "correct"}},
+    )
+    client.post(
+        "/api/scene/ch1-s002/pass2v2",
+        json={"action": "verdicts", "entries": {"box:demo_002:3": "wrong"}},
+    )
+    assert store.effective("ch1-s002", pr.VERDICT_T).value["entries"] == {
+        "orientation": "correct",
+        "box:demo_002:3": "wrong",
+    }

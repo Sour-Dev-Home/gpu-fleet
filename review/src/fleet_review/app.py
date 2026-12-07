@@ -1363,6 +1363,88 @@ def create_app(
             frozenset(pass2review.sampled(data, scenes, scene)),
         )
 
+    VERDICT_WHY = "a verdict is correct, wrong or unsure, on an entry of this scene"
+    IMPORTANCE_WHY = "entries must map entry ids to essential or detail"
+
+    def texts_answer(doc: dict, entries) -> tuple[str, dict]:
+        """The texts row (kind, value) as the texts action writes it, checked with pass 2's own rules;
+        ValueError naming every problem."""
+        if not isinstance(entries, list) or not all(
+            isinstance(e, dict) and isinstance(e.get("id"), str) for e in entries
+        ):
+            raise ValueError("entries must be a list of {id, brief, full} objects")
+        answer = {"entries": entries}
+        skeleton = [
+            {k: v for k, v in e.items() if k not in ("brief", "full")} for e in doc["entries"]
+        ]
+        for e in skeleton:  # pass 2's skeleton, with importance only where it is fixed
+            if e["type"] in pass2rules.PROPOSES:
+                e.pop("importance", None)
+        found = pass2rules.validate_answer(answer, doc["kind"], skeleton, pass2rules.Checks(**doc["checks"]),
+                                           listen.load_config(data))  # fmt: skip
+        if found:
+            raise ValueError("; ".join(p["message"] for p in found))
+        mine = {e["id"]: e for e in entries}
+
+        def unchanged(e: dict) -> bool:
+            m = mine[e["id"]]
+            same_imp = e["type"] not in pass2rules.PROPOSES or m.get("importance") == e.get(
+                "importance"
+            )
+            return m["brief"] == e["brief"] and m["full"] == e["full"] and same_imp
+
+        return ("confirm" if all(unchanged(e) for e in doc["entries"]) else "set"), answer
+
+    def verdicts_ok(doc: dict, entries) -> bool:
+        ids = {e["id"] for e in doc["entries"]}
+        return (
+            isinstance(entries, dict)
+            and set(entries) <= ids
+            and all(isinstance(v, str) and v in pass2review.VERDICTS for v in entries.values())
+        )
+
+    def review_rows(scene: str, doc: dict, sha: str, body: dict) -> list[dict]:
+        """Save review (ADR 0093): the texts row, then the importance and verdict rows when sent, with the
+        values the single actions write; every check runs first and HTTPException(400) names every problem,
+        nothing written. The verdicts replace the saved map: the page holds every verdict, so a cleared one
+        must clear."""
+        problems: list[str] = []
+        rows: list[dict] = []
+        texts, imp, ver = body.get("texts"), body.get("importance"), body.get("verdicts")
+        try:
+            kind, answer = texts_answer(doc, texts)
+            rows.append({"scene": scene, "target": pass2review.TEXTS, "kind": kind, "value": answer,
+                         "based_on": sha, "producer": doc["model"]})  # fmt: skip
+        except ValueError as e:
+            problems.append(str(e))
+        if imp is not None:
+            if not isinstance(imp, dict) or not all(isinstance(v, str) for v in imp.values()):
+                problems.append(IMPORTANCE_WHY)
+            else:
+                try:
+                    value = pass2review.importance_value(doc, imp)
+                except ValueError as e:
+                    problems.append(str(e))
+                else:
+                    said = {e.get("id"): e.get("importance") for e in texts if isinstance(e, dict)} if isinstance(
+                        texts, list) else {}  # fmt: skip
+                    if any(said.get(i) != v for i, v in imp.items()):
+                        problems.append("the texts and the importance answers disagree")
+                    agree = all(x["model"] == x["confirmed"] for x in value["entries"].values())
+                    rows.append({"scene": scene, "target": pass2review.IMPORTANCE_T,
+                                 "kind": "confirm" if agree else "set", "value": value, "based_on": sha,
+                                 "producer": doc["model"]})  # fmt: skip
+        if ver is not None:
+            if not verdicts_ok(doc, ver):
+                problems.append(VERDICT_WHY)
+            else:
+                rows.append({"scene": scene, "target": pass2review.VERDICT_T, "kind": "set", "based_on": sha,
+                             "value": {"model": doc["model"], "prompt_version": doc["prompt_version"],
+                                       "entries": ver}})  # fmt: skip
+        if problems:
+            raise HTTPException(400, "; ".join(problems))
+        return rows
+
     @app.post("/api/scene/{scene}/pass2v2")
     def save_pass2v2(scene: str, body: dict):
         view_of(scene)
@@ -1372,32 +1454,13 @@ def create_app(
         doc, sha = got
         action = body.get("action")
         entries = body.get("entries")
+        if action == "review":
+            return {"recorded": [c.id for c in store.add_many(review_rows(scene, doc, sha, body))]}
         if action == "texts":
-            if not isinstance(entries, list) or not all(
-                isinstance(e, dict) and isinstance(e.get("id"), str) for e in entries
-            ):
-                raise HTTPException(400, "entries must be a list of {id, brief, full} objects")
-            answer = {"entries": entries}
-            skeleton = [
-                {k: v for k, v in e.items() if k not in ("brief", "full")} for e in doc["entries"]
-            ]
-            for e in skeleton:  # pass 2's skeleton, with importance only where it is fixed
-                if e["type"] in pass2rules.PROPOSES:
-                    e.pop("importance", None)
-            found = pass2rules.validate_answer(answer, doc["kind"], skeleton, pass2rules.Checks(**doc["checks"]),
-                                               listen.load_config(data))  # fmt: skip
-            if found:
-                raise HTTPException(400, "; ".join(p["message"] for p in found))
-            mine = {e["id"]: e for e in answer["entries"]}
-
-            def unchanged(e: dict) -> bool:
-                m = mine[e["id"]]
-                same_imp = e["type"] not in pass2rules.PROPOSES or m.get("importance") == e.get(
-                    "importance"
-                )
-                return m["brief"] == e["brief"] and m["full"] == e["full"] and same_imp
-
-            kind = "confirm" if all(unchanged(e) for e in doc["entries"]) else "set"
+            try:
+                kind, answer = texts_answer(doc, entries)
+            except ValueError as e:
+                raise HTTPException(400, str(e)) from e
             c = store.add(
                 scene, pass2review.TEXTS, kind, answer, based_on=sha, producer=doc["model"]
             )
@@ -1405,7 +1468,7 @@ def create_app(
             if not isinstance(entries, dict) or not all(
                 isinstance(v, str) for v in entries.values()
             ):
-                raise HTTPException(400, "entries must map entry ids to essential or detail")
+                raise HTTPException(400, IMPORTANCE_WHY)
             try:
                 value = pass2review.importance_value(doc, entries)
             except ValueError as e:
@@ -1414,21 +1477,14 @@ def create_app(
             c = store.add(scene, pass2review.IMPORTANCE_T, "confirm" if agree else "set", value, based_on=sha,
                           producer=doc["model"])  # fmt: skip
         elif action == "verdicts":
-            ids = {e["id"] for e in doc["entries"]}
-            if (
-                not isinstance(entries, dict)
-                or not set(entries) <= ids
-                or any(v not in ("correct", "wrong", "unsure") for v in entries.values())
-            ):
-                raise HTTPException(
-                    400, "a verdict is correct, wrong or unsure, on an entry of this scene"
-                )
+            if not verdicts_ok(doc, entries):
+                raise HTTPException(400, VERDICT_WHY)
             prev, _ = pass2review.effective_on(store, scene, pass2review.VERDICT_T, sha)
             merged = {**(prev.value["entries"] if prev else {}), **entries}
             c = store.add(scene, pass2review.VERDICT_T, "set", {"model": doc["model"],
                           "prompt_version": doc["prompt_version"], "entries": merged}, based_on=sha)  # fmt: skip
         else:
-            raise HTTPException(400, "action must be texts, importance or verdicts")
+            raise HTTPException(400, "action must be texts, importance, verdicts or review")
         return {"recorded": [c.id]}
 
     @app.get("/api/chapter/{chapter}")
