@@ -610,9 +610,9 @@ def test_the_page_shows_every_shot_lazily_and_says_when_the_table_is_missing(tab
     )
     page = client.get("/chapter/ch1/bible").text
     # the card's one frames grid (ADR 0083) is drawn by bible.js, lazily, from the embedded frames
-    got = [(f["src"], f["picked"], f["toggle"]) for f in _embedded(page)["char-01"]["cands"]]
-    assert got == [("/media/ch1-s002/frame?t=10.000", True, True),
-                   ("/media/ch1-s002/frame?t=15.000", True, True)]  # fmt: skip
+    got = [(f["src"], f["picked"]) for f in _embedded(page)["char-01"]["cands"]]
+    assert got == [("/media/ch1-s002/frame?t=10.000", True),
+                   ("/media/ch1-s002/frame?t=15.000", True)]  # fmt: skip
     assert "No script table" in page  # the speakers section says so; the entity cards still render
     assert "data-id='char-02'" in page
     assert client.get("/static/bible.js").status_code == 200  # the page's scripts are served
@@ -1457,15 +1457,16 @@ def test_card_frames_merge_picked_shots_and_candidates_with_their_lines():
         "candidates": [1],
     }
     got = bible.card_frames([ent], strips, cands, {"e01:1": "First.", "e01:2": "Second."}, ORDER)
-    rows = [(f["scene"], f["shot"], f["text"], f["picked"], f["toggle"]) for f in got["char-01"]]
-    # story order; a picked shot that is not a candidate cannot be removed (set_shot refuses it), so no toggle
-    assert rows == [("ch1-s002", 2, "First.", False, True), ("ch1-s003", 5, "Second.", True, True),
-                    ("ch1-s003", 7, "", True, False)]  # fmt: skip
+    rows = [(f["scene"], f["shot"], f["text"], f["picked"]) for f in got["char-01"]]
+    # story order; every picked shot can be dropped now (ADR 0092), so there is no toggle field
+    assert rows == [("ch1-s002", 2, "First.", False), ("ch1-s003", 5, "Second.", True),
+                    ("ch1-s003", 7, "", True)]  # fmt: skip
+    assert all("toggle" not in f for f in got["char-01"])
     plain = {"id": "char-02", "appearances": [{"scene": "ch1-s003", "shots": [5]}]}
     (only,) = bible.card_frames([plain], {"char-02": strips["char-01"][:1]}, {}, {}, ORDER)[
         "char-02"
     ][:1]
-    assert only["picked"] and only["toggle"]  # no candidates: any known shot can be removed
+    assert only["picked"] and "toggle" not in only  # no candidates: picked, nothing else to say
 
 
 def test_line_texts_key_the_table_by_event_and_order_with_tokens_stood_in():
@@ -1475,3 +1476,113 @@ def test_line_texts_key_the_table_by_event_and_order_with_tokens_stood_in():
     ]
     assert bible.line_texts(rows) == {"e01:3": "Hello."}
     assert bible.line_texts(None) == {}
+
+
+def _ent(id_="char-01", picked=(("d1-s001", 1),), cands=(), **kw):
+    apps = {}
+    for s, n in picked:
+        apps.setdefault(s, []).append(n)
+    return {
+        "id": id_,
+        "kind": "character",
+        "label": "the courier",
+        "full": "A courier.",
+        "speaker": None,
+        "first": {"scene": "d1-s001", "shot": 1},
+        "appearances": [{"scene": s, "shots": v} for s, v in apps.items()],
+        "candidates": [{"scene": s, "shot": n} for s, n in cands],
+        **kw,
+    }
+
+
+def test_marks_of_another_draft_are_ignored(store):
+    ents = [_ent()]
+    store.add("d1", bible.MARKS, "set", {"char-01": {"d1-s001:1": "keep"}}, based_on="old")
+    assert bible.current_marks(store, "d1", "new", ents) == {}
+    store.add(
+        "d1",
+        bible.MARKS,
+        "set",
+        {"char-01": {"d1-s001:1": "keep"}, "char-99": {"x:1": "keep"}},
+        based_on="new",
+    )
+    assert bible.current_marks(store, "d1", "new", ents) == {"char-01": {"d1-s001:1": "keep"}}
+
+
+def test_a_reverted_marks_row_falls_back_to_the_one_before(store):
+    store.add("d1", bible.MARKS, "set", {"char-01": {"d1-s001:1": "keep"}}, based_on="s")
+    c = store.add("d1", bible.MARKS, "set", {"char-01": {"d1-s001:1": "drop"}}, based_on="s")
+    store.revert(c.id)
+    assert bible.current_marks(store, "d1", "s", [_ent()]) == {"char-01": {"d1-s001:1": "keep"}}
+
+
+def test_with_answers_and_without_scenes_return_new_maps():
+    m = {"char-01": {"d1-s001:1": "keep"}}
+    out = bible.with_answers(m, "char-01", {"d1-s002:3": "drop"})
+    assert out == {"char-01": {"d1-s001:1": "keep", "d1-s002:3": "drop"}} and m == {
+        "char-01": {"d1-s001:1": "keep"}
+    }
+    assert bible.without_scenes(out, "char-01", ["d1-s002"]) == {"char-01": {"d1-s001:1": "keep"}}
+
+
+def test_card_frames_list_a_marked_shot_that_is_no_longer_picked():
+    e = _ent(picked=(("d1-s001", 1),))
+    shots = {"d1-s001": [{"shot": 1, "start": 0.0}, {"shot": 2, "start": 4.0}]}
+    strips = bible.entity_strips([e], ["d1-s001"], shots, {"d1-s001": 12.0})
+    out = bible.card_frames(
+        [e],
+        strips,
+        {"char-01": []},
+        {},
+        ["d1-s001"],
+        marks={"char-01": {"d1-s001:2": "drop"}},
+        shots=shots,
+    )["char-01"]
+    assert [(f["scene"], f["shot"], f["picked"]) for f in out] == [
+        ("d1-s001", 1, True),
+        ("d1-s001", 2, False),
+    ]
+    assert out[1]["src"] == bible.frame_url("d1-s001", 4.0) and out[1]["end"] is None
+    assert "toggle" not in out[0]
+
+
+def test_flag_shown_takes_each_scenes_first_frame_then_the_rest():
+    fr = [{"scene": s, "shot": n} for s in ("a", "b", "c") for n in (1, 2, 3, 4)]  # 12 frames
+    shown = [(f["scene"], f["shot"]) for f in bible.flag_shown(fr) if f["shown"]]
+    assert shown == [("a", 1), ("a", 2), ("a", 3), ("a", 4), ("b", 1), ("b", 2), ("b", 3), ("c", 1)]
+    fr10 = [{"scene": f"s{i:02d}", "shot": 1} for i in range(10)]
+    assert [f["shown"] for f in bible.flag_shown(fr10)] == [True] * 8 + [False] * 2
+
+
+def test_done_needs_every_frame_answered_hidden_ones_too():
+    fr = [{"scene": "a", "shot": n} for n in range(1, 13)]
+    e = _ent()
+    eight = {f"a:{n}": "keep" for n in range(1, 9)}
+    assert not bible.done_of(e, fr, eight)
+    assert bible.done_of(e, fr, {f"a:{n}": "drop" for n in range(1, 13)})
+    assert not bible.done_of(
+        {**e, "needs_place": True}, fr, {f"a:{n}": "keep" for n in range(1, 13)}
+    )
+
+
+def test_a_character_with_no_frames_is_done_once_its_texts_are_filled():
+    assert bible.done_of(_ent(), [], {})
+    assert not bible.done_of({**_ent(), "full": " "}, [], {})
+
+
+def test_to_mark_lists_ids_in_entity_order():
+    a, b = _ent("char-01"), _ent("char-02")
+    fr = {"char-01": [{"scene": "a", "shot": 1}], "char-02": [{"scene": "a", "shot": 1}]}
+    assert bible.to_mark([a, b], fr, {"char-02": {"a:1": "keep"}}) == ["char-01"]
+
+
+def test_set_shot_removes_a_picked_non_candidate_and_adds_back_a_marked_one():
+    e = _ent(picked=(("d1-s001", 1), ("d1-s001", 3)), cands=(("d1-s001", 1), ("d1-s001", 2)))
+    out = bible.set_shot([e], "char-01", "d1-s001", 3, False, ["d1-s001"])
+    assert out[0]["appearances"] == [{"scene": "d1-s001", "shots": [1]}]
+    with pytest.raises(ValueError):
+        bible.set_shot(out, "char-01", "d1-s001", 3, True, ["d1-s001"])
+    back = bible.set_shot(
+        out, "char-01", "d1-s001", 3, True, ["d1-s001"], also=frozenset({("d1-s001", 3)})
+    )
+    assert back[0]["appearances"] == [{"scene": "d1-s001", "shots": [1, 3]}]
