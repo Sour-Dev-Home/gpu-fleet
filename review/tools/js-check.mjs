@@ -1399,3 +1399,73 @@ test("stripUserAction: hover, focus and active go; a bare state becomes *; other
   assert.equal(DR.stripUserAction(":focus-visible"), "*");
   assert.equal(DR.stripUserAction(".w:focus-within"), ".w:focus-within");
 });
+
+// chapter-plan.js: the chapter view's words, ranges, hash and anchors (ADR 0093)
+const CP = load("chapter-plan.js").ChapterPlan;
+test("ChapterPlan.clock and range floor whole seconds", () => {
+  assert.equal(CP.clock(59.9), "0:59");
+  assert.equal(CP.clock(252), "4:12");
+  assert.equal(CP.range(84, 252), "1:24 to 4:12");
+});
+test("ChapterPlan.word: a word only when the scene needs you", () => {
+  assert.deepEqual(plain(CP.word("conflict")), ["bad", "problem"]);
+  assert.deepEqual(plain(CP.word("new")), ["todo", "to review"]);
+  assert.deepEqual(plain(CP.word("low")), ["todo", "to review"]);
+  assert.deepEqual(plain(CP.word("neighbour")), ["todo", "neighbour changed"]);
+  assert.deepEqual(plain(CP.word("stale")), ["stale", "stale"]);
+  assert.deepEqual(plain(CP.word("leftover")), ["todo", "to review"]);
+  assert.equal(CP.word("done"), null);
+  assert.equal(CP.word("muted"), null);
+});
+test("ChapterPlan.acceptanceNote words only the sides outside the band", () => {
+  assert.equal(CP.acceptanceNote({ start_frames: -1, end_frames: 4, start_out: false, end_out: true }),
+    "The run moved the end 0.07 s from your border.");
+  assert.equal(CP.acceptanceNote({ start_frames: -3, end_frames: 4, start_out: true, end_out: true }),
+    "The run moved the start 0.05 s and the end 0.07 s from your border.");
+  assert.equal(CP.acceptanceNote({ start_frames: 1, end_frames: 0, start_out: false, end_out: false }), null);
+  assert.equal(CP.acceptanceNote(null), null);
+});
+const DATA = {
+  scenes: [{ scene: "d1-s001", start: 0, end: 12 }, { scene: "d1-s002", start: 12, end: 34 },
+           { scene: "d1-s003", start: 40, end: 58 }],
+  leftovers: [{ start: 34, end: 38, url: "/leftover/d1/34.000-38.000" }],
+  skipped: [{ id: "d1-x001", start: 38, end: 40 }],
+};
+test("ChapterPlan.items are in story order with their keys", () => {
+  assert.deepEqual(plain(CP.items(DATA).map(i => [i.kind, i.key])),
+    [["scene", "d1-s001"], ["scene", "d1-s002"], ["leftover", "34.000-38.000"], ["skipped", "d1-x001"],
+     ["scene", "d1-s003"]]);
+  assert.equal(CP.address("/leftover/d1/34.000-38.000"), "34.000-38.000");
+});
+test("ChapterPlan hash round-trips and rejects junk", () => {
+  assert.deepEqual(plain(CP.parseHash("#s=d1-s003")), { kind: "s", value: "d1-s003" });
+  assert.deepEqual(plain(CP.parseHash("#l=Wp__%3A4")), { kind: "l", value: "Wp__:4" });
+  assert.equal(CP.parseHash("#q=1"), null);
+  assert.equal(CP.parseHash(""), null);
+  assert.equal(CP.formatHash({ kind: "l", value: "Wp__:4" }), "#l=Wp__%3A4");
+});
+test("ChapterPlan.resolve keeps, re-finds by midpoint, or falls back", () => {
+  const items = CP.items(DATA), lines = [{ event: "E", order: 4, t: 14 }];
+  assert.deepEqual(plain(CP.resolve({ kind: "s", value: "d1-x001" }, items, lines, "d1-s002")), { kind: "s", value: "d1-x001" });
+  assert.deepEqual(plain(CP.resolve({ kind: "l", value: "E:4" }, items, lines, null)), { kind: "l", value: "E:4" });
+  // a leftover made into a scene: its old range now lies in d1-s002
+  assert.deepEqual(plain(CP.resolve({ kind: "x", value: "20.000-30.000" }, items, lines, null)), { kind: "s", value: "d1-s002" });
+  assert.deepEqual(plain(CP.resolve({ kind: "x", value: "34.000-38.000" }, items, lines, null)), { kind: "x", value: "34.000-38.000" });
+  assert.deepEqual(plain(CP.resolve({ kind: "s", value: "gone" }, items, lines, "d1-s003")), { kind: "s", value: "d1-s003" });
+  assert.deepEqual(plain(CP.resolve(null, items, lines, null)), { kind: "s", value: "d1-s001" });
+  assert.equal(CP.resolve(null, [], [], null), null);
+});
+test("ChapterPlan.anchorOf puts the narrow panel under a row", () => {
+  const items = CP.items(DATA);
+  assert.equal(CP.anchorOf(items, "d1-s002"), "d1-s002");
+  assert.equal(CP.anchorOf(items, "34.000-38.000"), "34.000-38.000");
+  assert.equal(CP.anchorOf(items, "d1-x001"), "34.000-38.000");
+  assert.equal(CP.anchorOf([{ kind: "skipped", key: "k" }], "k"), null);
+});
+test("ChapterPlan.parseKeys and choiceFact", () => {
+  assert.deepEqual(plain(CP.parseKeys(" E:4, ,E:5,E:4 ")), ["E:4", "E:5"]);
+  assert.equal(CP.choiceFact({ keys: [], none: true }), "No choices");
+  assert.equal(CP.choiceFact({ keys: ["E:4"], none: false }), "1 choice line");
+  assert.equal(CP.choiceFact({ keys: ["E:4", "E:5"], none: false }), "2 choice lines");
+  assert.equal(CP.choiceFact({ keys: [], none: false }), "");
+});
