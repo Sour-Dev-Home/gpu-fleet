@@ -273,8 +273,11 @@
   function updateSave(a) {
     const n = P.dirtyCount(held(a), now(a));
     const box = $("input.box", a), blank = P.boxBlank(box.value), was = $("p.changed", a);
-    if (!busy) $("button.save-edit", a).disabled = P.saveBlocked(n, blank);
-    $(".reason.dirty", a).textContent = blank ? P.BOX_REASON : P.dirtyText(n);
+    const save = $("button.save-edit", a), why = $(".reason.dirty", a);
+    if (!busy) save.disabled = P.saveBlocked(n, blank);
+    why.textContent = blank ? P.BOX_REASON : P.dirtyText(n);
+    // rule 3 (ADR 0091): the line is Save's reason only while Save is disabled; enabled, the count is not a reason
+    if (save.disabled) save.setAttribute("aria-describedby", why.id); else save.removeAttribute("aria-describedby");
     was.textContent = `Changed from “${box.defaultValue}”.`;
     was.hidden = box.value.trim() === box.defaultValue.trim();
   }

@@ -228,10 +228,14 @@ try {
   check("an edit counts one change not saved", await b.js(`document.querySelector(${q(dirty)}).textContent`) === "1 change not saved"
         && await b.js(`!document.querySelector(${q(save)}).disabled`)
         && await b.js(`!document.querySelector(${q(row("Wren") + " p.changed")}).hidden`), await b.js(`document.querySelector(${q(dirty)}).textContent`));
+  check("an enabled Save links no reason (the count beside it is not one)",
+        await b.js(`document.querySelector(${q(save)}).getAttribute("aria-describedby")`) === null,
+        String(await b.js(`document.querySelector(${q(save)}).getAttribute("aria-describedby")`)));
   check("every disabled button on the page has its reason beside it", await reasonsBeside(), "reasons");
   await typeInto(wbox, "  ");
   check("a blank box disables the row's Save and says why", await b.js(`document.querySelector(${q(save)}).disabled`)
-        && await b.js(`document.querySelector(${q(dirty)}).textContent`) === "Type what the text box shows" && await reasonsBeside(), "blank");
+        && await b.js(`document.querySelector(${q(dirty)}).textContent`) === "Type what the text box shows" && await reasonsBeside()
+        && await b.js(`document.querySelector(${q(save)}).getAttribute("aria-describedby")`) !== null, "blank");
   // a refused save (the server says no; no reload) on a row that went clean during the flight: Save stays off, with
   // "No changes" beside it, instead of coming back from the state it had when the save began (ADR 0089)
   await typeInto(wbox, "Wren, the lamplighter");
