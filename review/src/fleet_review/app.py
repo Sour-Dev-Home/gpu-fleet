@@ -761,6 +761,8 @@ def create_app(
         action = body.get("action")
         if action not in ("before", "after", "scene", "skip"):
             raise HTTPException(400, "action must be before, after, scene or skip")
+        if body.get("reason") is not None and not isinstance(body.get("reason"), str):
+            raise HTTPException(400, "reason is text")
         with LEFTOVER_LOCK:  # the check and the rows are one step
             scenes, views, _, lo = leftover_of(chapter, span)
             n = leftovers.secs(lo.seconds)

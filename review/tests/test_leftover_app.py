@@ -349,3 +349,12 @@ def test_neighbour_changed_after_a_join(client, data, store, lo):
     assert q["ch1-s002"]["reason"] == (
         "You moved ch1-s003's start by -5.0 s, so this end may need to follow."
     )
+
+
+@pytest.mark.parametrize("action", ["skip", "scene"])
+@pytest.mark.parametrize("reason", [7, ["x"], {"a": 1}, True])
+def test_a_reason_that_is_not_text_is_400(client, store, lo, action, reason):
+    n = len(rows(store))
+    r = post(client, action, reason=reason)
+    assert r.status_code == 400 and "reason is text" in r.text
+    assert len(rows(store)) == n
