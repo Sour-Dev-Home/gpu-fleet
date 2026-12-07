@@ -106,15 +106,24 @@ try {
   // a double click sends one request (Review Focus 2)
   await b.js(`window.__posts = 0; const f = window.fetch; window.fetch = (u, ...r) => {
     if (/\\/pass2v2$/.test(String(u))) window.__posts++; return f(u, ...r); }; 0`);
-  await b.js("const x = document.getElementById('save-review'); x.click(); x.click(); 0");
+  await b.js("const x = document.getElementById('save-review'); x.focus(); x.click(); x.click(); 0");
   await b.until("!!document.querySelector('#toast.show .undo')", 5000);
+  check("after Save review, focus is on the shown text, not <body>",
+        await b.js(`(() => { const a = document.activeElement; return a !== document.body && !!a.closest(${JSON.stringify(SHOWN)}); })()`),
+        await b.js("document.activeElement.tagName + '#' + document.activeElement.id"));
   check("a double click on Save review sends one request", await b.js("window.__posts") === 1, String(await b.js("window.__posts")));
   s = await S();
   check("Save review toasts what it saved, with Undo", /^Review saved: .*3 verdicts\. Undo$/.test(await toastText()), await toastText());
   check("the pill turns texts reviewed without a reload; Save says nothing new", s.pill === "texts reviewed" && s.off
         && s.why === "Saved; nothing new" && s.dirty === "", JSON.stringify(s));
 
-  await press(b, "u");
+  // slow the reverts, then change an answer mid-Undo: Save would be enabled, but must stay off until the Undo ends
+  await b.js(`const f2 = window.fetch; window.fetch = (u, ...r) => /\\/revert$/.test(String(u))
+    ? new Promise(ok => setTimeout(ok, 400)).then(() => f2(u, ...r)) : f2(u, ...r);
+    document.querySelector('#toast .undo').click();
+    document.querySelector('section.p2-text:not([hidden]) [data-decision=verdict] button[data-v=unsure]').click(); 0`);
+  const offDuringUndo = await b.js("document.getElementById('save-review').disabled");
+  check("Save review is off while an Undo is in flight", offDuringUndo === true, String(offDuringUndo));
   await b.until("document.getElementById('toast').textContent === 'Undone.'", 5000);
   s = await S();
   check("U undoes the review: the pill is back and the answers are unsaved again", s.pill === "not reviewed" && !s.off

@@ -126,10 +126,10 @@ class Store:
                         ),
                     )
                     ids.append(cur.lastrowid)
+                self._db.execute("COMMIT")
             except BaseException:
                 self._db.execute("ROLLBACK")
                 raise
-            self._db.execute("COMMIT")
         return [self.get(i) for i in ids]
 
     def revert(self, correction_id: int, reason: str | None = None) -> Correction:

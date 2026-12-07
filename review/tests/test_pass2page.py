@@ -92,3 +92,20 @@ def test_progress_line():
     assert pp.progress_line(es, {"a": "correct"}) == "1 of 2 have a verdict."
     assert pp.progress_line(es, {"a": "correct", "b": "wrong"}) == "Every text has a verdict."
     assert pp.progress_line([], {}) == "No texts in this draft."
+
+
+CAPS = {"box_brief_cap": 100, "box_full_cap": 300}
+
+
+def test_a_seq_that_is_not_a_number_never_reaches_the_html():
+    from types import SimpleNamespace
+
+    view = SimpleNamespace(borders=SimpleNamespace(scene="s"))
+    e = box(1, seq="1 onclick=x") | {"brief": "b", "full": "f"}
+    try:
+        html = pp.render(
+            view, {"entries": [e], "model": "m", "prompt_version": "p"}, None, None, None, {}, CAPS
+        )
+    except ValueError:
+        return  # failing loudly is the contract
+    assert "onclick=x" not in html

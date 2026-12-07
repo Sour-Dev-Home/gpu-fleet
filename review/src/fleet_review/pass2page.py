@@ -28,7 +28,7 @@ HOW = (
     "<p>Read each text against its frames, fix the wording, answer importance where it is asked and give a verdict, "
     "then Save review. The server checks the texts with pass 2's own rules.</p>"
     "<p>A verdict moves you to the next text without one. Keys: J and K, 1 2 3, E and D, U for Undo; Esc leaves a "
-    "field.</p><p>Texts in the sample also count toward the model's agreement score.</p>"
+    "field.</p><p>Sampled texts decide whether the chapter needs a full review.</p>"
 )
 KEYS = (
     f"<div class=p2-keys><p>{kbd('J')} {kbd('K')} next, previous</p>"
@@ -153,7 +153,8 @@ def render(view, doc: dict, texts: dict | None, imp: dict | None, verdicts: dict
            shots: dict[int, float], cfg: dict, sampled: frozenset = frozenset()) -> str:  # fmt: skip
     scene = view.borders.scene
     sid = esc(scene, quote=True)
-    entries = sorted(doc["entries"], key=lambda e: e["seq"])
+    # seq lands unquoted in id= attributes: a non-integer raises ValueError (the doc comes from the runner)
+    entries = sorted(({**e, "seq": int(e["seq"])} for e in doc["entries"]), key=lambda e: e["seq"])
     t_by = {e["id"]: e for e in (texts or {}).get("entries", [])}
     conf = {i: x["confirmed"] for i, x in (imp or {}).get("entries", {}).items()}
     ver = {i: v for i, v in (verdicts or {}).get("entries", {}).items() if v in VERDICTS}

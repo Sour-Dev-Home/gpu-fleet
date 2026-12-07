@@ -108,6 +108,14 @@
     if (busy || save.disabled) return;
     // what is sent is what becomes saved: an answer changed while the request is out stays unsaved
     const c = P.changes(texts, cur, saved), body = P.reviewBody(texts, cur, saved), sent = copy(cur);
+    const hadFocus = document.activeElement === save;
+    // a disabled button drops focus to <body>: put it on the shown text's heading instead
+    const keepFocus = () => {
+      if (!hadFocus || !save.disabled) return;
+      const h = sections[at].querySelector(".p2-head h2");
+      h.tabIndex = -1;
+      h.focus();
+    };
     busy = true;
     toastDismiss(); // an older Undo (the rest button's) must not stay live: U undoes the newest action
     update();
@@ -120,23 +128,31 @@
     } finally {
       busy = false;
       update();
+      keepFocus();
     }
     const before = { saved, reviewed };
     saved = sent;
     reviewed = true;
     update();
+    keepFocus();
     let undoing = false;
     toast(P.savedMessage(c), false, async () => {
       if (undoing) return;
       undoing = true;
+      busy = true; // Save stays off while the reverts land
+      update();
       try {
         for (const id of [...r.recorded].reverse()) await post(`/api/correction/${encodeURIComponent(id)}/revert`);
         ({ saved, reviewed } = before);
+        busy = false;
         update();
         toast("Undone.");
       } catch (err) { // some reverts may have landed: the server's state is the truth
         toast(String(err.message || err), true);
         setTimeout(() => location.reload(), 1500);
+      } finally {
+        busy = false;
+        update();
       }
     });
   }

@@ -118,6 +118,29 @@ def test_add_many_leaves_no_row_when_one_fails_mid_list(store):
     assert len(store.history()) == 1
 
 
+def test_add_many_rolls_back_when_commit_itself_fails(store):
+    real = store._db
+
+    class FailCommitOnce:
+        failed = False
+
+        def execute(self, sql, *a):
+            if sql == "COMMIT" and not self.failed:
+                self.failed = True
+                raise sqlite3.OperationalError("disk I/O error")
+            return real.execute(sql, *a)
+
+        def __getattr__(self, name):
+            return getattr(real, name)
+
+    store._db = FailCommitOnce()
+    with pytest.raises(sqlite3.OperationalError):
+        store.add_many([{"scene": "s", "target": "a", "kind": "set", "value": 1}])
+    assert store.history() == []
+    store.add("s", "pass2", "set", 1)  # no transaction left open on the only connection
+    assert len(store.history()) == 1
+
+
 def test_add_many_leaves_no_row_when_a_value_cannot_be_stored(store):
     with pytest.raises(TypeError):
         store.add_many(

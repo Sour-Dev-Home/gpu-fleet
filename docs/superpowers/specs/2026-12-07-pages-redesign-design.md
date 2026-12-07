@@ -252,8 +252,8 @@ the sections after it. Below 40rem a text row stacks its place above its brief; 
 - **After the work:** This scene (Listen to the scene, Borders, History) and a closed "About this draft" fold (model,
   prompt version, the flags as words).
 - **How this page works** (closed): read each text against its frames, fix the wording, answer importance and a
-  verdict, then Save review; the server checks the texts with pass 2's rules; texts in the sample count toward the
-  agreement score.
+  verdict, then Save review; the server checks the texts with pass 2's rules; sampled texts decide whether the
+  chapter needs a full review.
 - **Dropped:** the entry id in headings, the type as a code word (said in words), the fixed importance (`, essential`
   after an orientation), the "caps 140 / 400 characters" line (the counter near the cap), the room line (the fit fact
   where it matters), the `badge` "sampled" (the muted fact), the raw "Flags: join-low" line (a note on the text it

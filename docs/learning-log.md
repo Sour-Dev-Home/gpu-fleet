@@ -1520,7 +1520,8 @@ panel's acceptance note switched off, the check for d1-s003's note failed and th
 E/D, J/K. One **Save review** sends a new `review` action (texts, importance and verdicts in one request) that writes
 through `Store.add_many` in one transaction; its toast has Undo, and the page stays put. In the queue a pass 2 scene is
 now one card (`pass2review.scene_cards`) whose reason lists every open part, so open and done count the same units.
-Six tasks, commits 07dc006, 4e45f06, 67ce4d4, a1d61a4, 786af77 + 991a9a3, 0e4e75b, each reviewed before the next.
+Six tasks, commits 07dc006, 4e45f06, 67ce4d4, a1d61a4, 786af77 + 991a9a3, 0e4e75b, 0d1de5e (task 6 fix), then a final fix wave after the whole-branch
+review; each reviewed before the next.
 
 **Learned:**
 - *SQLite autocommit needs an explicit `BEGIN`/`COMMIT` for an all-or-nothing write.* Without them each INSERT commits
@@ -1531,7 +1532,8 @@ Six tasks, commits 07dc006, 4e45f06, 67ce4d4, a1d61a4, 786af77 + 991a9a3, 0e4e75
 - *A toast's Undo is global state.* Two live Undos mean a key press can target the wrong one.
 
 **Numbers:** pass2-check 28 checks, js-check 176 (all pass), listen-check 148, design-check ALL PASS (7); pytest 1485
-passed, 1 skipped after task 5; one fix round (task 5). Cost $0.
+passed, 1 skipped after task 5; fix rounds after task 5, task 6 and the final review. pass2-check is now 33 checks
+(31 before the final wave). Cost $0.
 
 **Failures along the way:**
 - The plan's flag-note pattern `(?![\w:])` would have dropped every gap-overflow note, because the real reason reads
@@ -1540,3 +1542,9 @@ passed, 1 skipped after task 5; one fix round (task 5). Cost $0.
   wrong thing. Fixed by dismissing the open toast when a save starts.
 - The brief's Node tests let two mutations survive in `pass2-plan.js`; two assertions were added to kill them.
 - design-check flagged `button.lrow` as a secondary button; the list rows use the canonical row-button kind instead.
+- Task 6 fix 0d1de5e: an answer changed during a save was marked saved but never sent, and focus dropped to the body
+  when the shown text changed. The task review caught both; three browser checks were red first.
+- Final review: `add_many` ran COMMIT outside its `try`, so a failed COMMIT left the transaction open on the app's only
+  connection and every later BEGIN raised. COMMIT is now inside the try (a failed COMMIT rolls back). The same wave
+  escaped `seq` in attributes (now `int()`, a bad value raises), corrected the page's agreement-score copy, kept focus
+  after Save review, and kept Save off while an Undo runs. Lesson: the cleanup path must cover the last statement too.
