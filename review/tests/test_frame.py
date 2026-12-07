@@ -164,6 +164,39 @@ def test_every_status_pill_and_the_muted_text_pass_aa_on_paper_and_raised():
             assert _contrast(t["muted"], t[bg]) >= 4.5, (name, "muted", bg)
 
 
+def test_field_edge_meets_3_to_1_on_paper_and_raised_in_both_themes():
+    # ADR 0089 (WCAG 1.4.11): the border of a control is a graphical object and needs 3:1. --rule-soft stays quiet
+    # for dividers; --field-edge is light #857d70 (3.80 on raised, 3.54 on paper) and dark #7a7263 (3.50 / 3.84).
+    for name, t in _themes().items():
+        assert "field-edge" in t, name
+        for bg in ("paper", "raised"):
+            assert _contrast(t["field-edge"], t[bg]) >= 3.0, (name, bg, t["field-edge"])
+
+
+def test_every_rule_that_borders_a_text_field_uses_field_edge():
+    # ADR 0089: any rule whose selector ends in an input/textarea/select-like control and sets a `border:` uses the
+    # control-edge token, never the divider token.
+    import re
+
+    from fleet_review.pages import asset
+
+    css = asset("review.css").decode()
+    css = re.sub(r"/\*.*?\*/", "", css, flags=re.DOTALL)
+    checked = 0
+    for sel, body in re.findall(r"([^{}]+)\{([^{}]*)\}", css):
+        parts = [p.strip() for p in sel.split(",")]
+        if not any(
+            re.search(r"(^|[\s.])(input|textarea)\b|\.field\b|\.box\b|\.forms\b", p) for p in parts
+        ):
+            continue
+        m = re.search(r"(?<![-\w])border:\s*1px solid var\(--([a-z-]+)\)", body)
+        if not m:
+            continue
+        checked += 1
+        assert m.group(1) == "field-edge", (sel.strip(), m.group(1))
+    assert checked >= 5
+
+
 def test_under_900_px_the_work_comes_before_the_rail():
     # ADR 0084: header, then the work, then the rail; the header stays one column
     from fleet_review.pages import asset

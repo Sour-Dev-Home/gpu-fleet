@@ -49,8 +49,11 @@
   }
   // One save at a time: while one is in flight the card's answer buttons and the table Save are blocked (a double click
   // or a held Enter would send it twice, and the second post meets a 409 for a save that worked). A save that ends in
-  // a reload keeps them blocked until the new page replaces this one; a refused one lets them go again.
+  // a reload keeps them blocked until the new page replaces this one; a refused one lets them go again, each in the
+  // state the page says now (a box emptied or a row put back to clean during the flight stays off), never a saved one.
   let busy = false;
+  let settleCard = () => {}; // set by the card: Keep follows its box
+  const settleRow = a => { if (a) updateSave(a); };
   const BLOCKS = "#card button.ans, #names-list button.save-edit";
   async function guarded(fn) {
     if (busy) return;
@@ -60,7 +63,10 @@
     try { reloading = await fn(); } finally {
       if (!reloading) {
         busy = false;
-        for (const b of document.querySelectorAll("[data-busy]")) { b.disabled = false; delete b.dataset.busy; }
+        const locked = [...document.querySelectorAll("[data-busy]")];
+        for (const b of locked) { b.disabled = false; delete b.dataset.busy; }
+        settleCard(); // then the rules decide again, from the page as it is now
+        for (const b of locked) if (b.matches("button.save-edit")) settleRow(b.closest("article.nrow"));
       }
     }
   }
@@ -156,16 +162,21 @@
         from.disabled = false;
         from.nextElementSibling.textContent = `Usable from ${P.lineLabel(candOf(t))}`;
       } else if (t.matches("input.shared-ok")) {
-        const [status, json] = await call("/api/names", P.body("shared", null,
-          { basedOn: list.dataset.basedOn, form: t.dataset.form, on: t.checked }));
-        answer(status, json, "card", () => { keep(state.step); reloadAt("card", P.NOTES.saved, card.dataset.id); }, "save",
-               () => { t.checked = !t.checked; });
+        if (busy) { t.checked = !t.checked; return; } // a second click while a save is in flight: not sent, put it back
+        const undoBox = () => { t.checked = !t.checked; };
+        await guarded(async () => {
+          const [status, json] = await call("/api/names", P.body("shared", null,
+            { basedOn: list.dataset.basedOn, form: t.dataset.form, on: t.checked }));
+          return answer(status, json, "card", () => { keep(state.step); reloadAt("card", P.NOTES.saved, card.dataset.id); }, "save",
+                        undoBox);
+        });
       }
     });
     const field = $("#card-box");
     if (field) {
       const keepBtn = $("button.ans[data-answer=box]", card); // its label follows the field
       const hint = keepBtn.nextElementSibling, hintWas = hint.textContent;
+      settleCard = () => { keepBtn.disabled = P.boxBlank(field.value); };
       field.addEventListener("input", () => {
         keepBtn.textContent = `Keep “${field.value.trim()}”`;
         const blank = P.boxBlank(field.value);
@@ -260,7 +271,7 @@
   function updateSave(a) {
     const n = P.dirtyCount(held(a), now(a));
     const box = $("input.box", a), blank = P.boxBlank(box.value), was = $("p.changed", a);
-    if (!busy) $("button.save-edit", a).disabled = n === 0 || blank;
+    if (!busy) $("button.save-edit", a).disabled = P.saveBlocked(n, blank);
     $(".reason.dirty", a).textContent = blank ? P.BOX_REASON : P.dirtyText(n);
     was.textContent = `Changed from “${box.defaultValue}”.`;
     was.hidden = box.value.trim() === box.defaultValue.trim();

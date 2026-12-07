@@ -37,6 +37,7 @@
   --on-accent: #ffffff;
   --rule: #141414;
   --rule-soft: #d8d1c2;
+  --field-edge: #857d70; /* control borders, 3:1 on paper and raised (ADR 0089); dividers stay on --rule-soft */
   --font-display: "Fraunces", Georgia, "Times New Roman", serif;
   --font-text: "Public Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
   --display-axes: "SOFT" 50, "WONK" 1;
@@ -89,6 +90,7 @@
     --on-accent: #17150f;
     --rule: #f3efe6;
     --rule-soft: #3a352b;
+    --field-edge: #7a7263;
     --conflict: #ef6b5f;
     --neighbour: #e0a050;
     --stale: #b8a0e0;
@@ -711,7 +713,7 @@ textarea {
   font: var(--step--1) / 1.5 var(--font-text);
   color: var(--ink);
   background: var(--raised);
-  border: 1px solid var(--rule-soft);
+  border: 1px solid var(--field-edge);
   border-radius: var(--radius);
   padding: var(--space-2) var(--space-3);
   resize: vertical;
@@ -1137,7 +1139,7 @@ select {
   font: var(--step--1) / 1.5 var(--font-text);
   color: var(--ink);
   background: var(--paper);
-  border: 1px solid var(--rule-soft);
+  border: 1px solid var(--field-edge);
   border-radius: var(--radius);
   padding: var(--space-2) var(--space-3);
 }
@@ -1440,9 +1442,9 @@ button.p:hover:not(:disabled), .btn.p:hover { background: var(--accent); color: 
    rule of an open row still to decide (ADR 0083's card rule); red is a problem (a shared form) only ---- */
 .filters { display: flex; gap: 0.6rem; align-items: center; flex-wrap: wrap; margin-bottom: 1rem; }
 .filters input[type=search] { max-width: 16rem; font: var(--step--1) / 1.4 var(--font-text); color: var(--ink);
-  background: var(--raised); border: 1px solid var(--rule-soft); border-radius: var(--radius); padding: 0.5rem 0.65rem; }
+  background: var(--raised); border: 1px solid var(--field-edge); border-radius: var(--radius); padding: 0.5rem 0.65rem; }
 .filters select { width: auto; margin-top: 0; }
-.seg { display: inline-flex; flex-wrap: wrap; border: 1px solid var(--rule-soft); border-radius: var(--radius); overflow: hidden; }
+.seg { display: inline-flex; flex-wrap: wrap; border: 1px solid var(--field-edge); border-radius: var(--radius); overflow: hidden; }
 .seg button { font: 600 0.85rem var(--font-text); background: transparent; color: var(--ink); border: 0;
   border-right: 1px solid var(--rule-soft); border-radius: 0; padding: 0.5em 0.9em; min-height: 40px; }
 .seg button:last-child { border-right: 0; }
@@ -1476,7 +1478,7 @@ button.p:hover:not(:disabled), .btn.p:hover { background: var(--accent); color: 
 .nrow .fields .val { padding-top: 0.5rem; }
 .nrow .fields input.box, .nrow .fields textarea.forms { display: block; width: 100%; max-width: 26rem; box-sizing: border-box;
   font: var(--step--1) / 1.4 var(--font-text); color: var(--ink); background: var(--raised);
-  border: 1px solid var(--rule-soft); border-radius: var(--radius); padding: 0.5rem 0.65rem; margin: 0; }
+  border: 1px solid var(--field-edge); border-radius: var(--radius); padding: 0.5rem 0.65rem; margin: 0; }
 .nrow .fields input.box:focus, .nrow .fields textarea.forms:focus { border-color: var(--ink); }
 .nrow .fields [readonly] { color: var(--muted); }
 .nrow .fields label.check { display: inline-flex; gap: 0.45rem; align-items: center; padding-top: 0.5rem; }
@@ -1555,7 +1557,7 @@ button.p:hover:not(:disabled), .btn.p:hover { background: var(--accent); color: 
 .ncard .none { font-size: 0.95rem; color: var(--ink-soft); margin: 0 0 1rem; padding: 0.8rem 0;
   border-top: 1px solid var(--rule-soft); border-bottom: 1px solid var(--rule-soft); }
 .ncard .field { display: block; width: 100%; box-sizing: border-box; font: var(--step-0) / 1.4 var(--font-text);
-  color: var(--ink); background: var(--raised); border: 1px solid var(--rule-soft); border-radius: var(--radius);
+  color: var(--ink); background: var(--raised); border: 1px solid var(--field-edge); border-radius: var(--radius);
   padding: 0.6rem 0.75rem; margin: 0 0 0.8rem; }
 .ncard .field:focus { border-color: var(--ink); }
 .ncard .cand { grid-template-columns: 1.6rem 9rem minmax(0, 1fr); }

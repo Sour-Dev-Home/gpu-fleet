@@ -93,6 +93,7 @@ updated to point to it.
 | [0086](0086-exact-case-names-for-ordinary-words.md) | A name that is also an ordinary word ("More") can be marked on the names page so it matches only its exact spelling | Accepted |
 | [0087](0087-save-undecided-names-and-a-strict-finder.md) | An undecided name saves its box, forms and exact-case box without a decision; the moment finder offers a marked name only where it is said as a name | Accepted (the "Save, decide later" button replaced by 0088) |
 | [0088](0088-names-page-guided-card.md) | The names page asks one question at a time for the next name in a card above a table of every name; a name can wait for later lines | Accepted |
+| [0089](0089-form-control-edges-meet-3-to-1.md) | Form-control borders get their own token, `--field-edge`, at 3:1 or better on both backgrounds in both themes; dividers stay on `--rule-soft` (amends the look of 0047) | Proposed |
 
 The decisions by theme, with the reasoning in short form, are in [docs/decisions.md](../decisions.md).
 

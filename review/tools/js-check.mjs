@@ -1018,6 +1018,13 @@ test("names: the pin survives filter rewrites of the URL, and a last answer stil
   assert.equal(NP.cardSearch("", NP.decideOf("?decide=sp-a")), "?decide=sp-a");
   assert.equal(NP.cardSearch("q=a", NP.decideOf("?q=a")), "?q=a");
 });
+test("names: after a save settles, a button's state is what the page says now, not what it was (ADR 0089)", () => {
+  // the table Save: off for a clean row and for a blank box, on only for a real change
+  assert.equal(NP.saveBlocked(0, false), true);
+  assert.equal(NP.saveBlocked(2, true), true);
+  assert.equal(NP.saveBlocked(0, true), true);
+  assert.equal(NP.saveBlocked(1, false), false);
+});
 test("names: a blank box is never an answer; the reason is said beside the button (ADR 0088)", () => {
   assert.equal(NP.boxBlank(""), true);
   assert.equal(NP.boxBlank("  \t"), true);
