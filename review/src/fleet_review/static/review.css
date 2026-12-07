@@ -27,20 +27,24 @@
 
 :root {
   color-scheme: light dark;
-  /* the site's base (portfolio src/design/tokens.css) */
-  --paper: #f3efe6;
-  --raised: #faf7f0;
-  --ink: #141414;
-  --ink-soft: #26241f;
-  --muted: #5c574f;
-  --accent: #b83a14;
-  --on-accent: #ffffff;
-  --rule: #141414;
-  --rule-soft: #d8d1c2;
-  --field-edge: #857d70; /* control borders, 3:1 on paper and raised (ADR 0089); dividers stay on --rule-soft */
+  /* the site's base (portfolio src/design/tokens.css). Each theme token is light-dark(light, dark) (ADR 0091): one
+     place per token, the system theme picks on the pages, and a box with color-scheme: dark shows the dark theme
+     beside a light one (/styleguide) */
+  --paper: light-dark(#f3efe6, #17150f);
+  --raised: light-dark(#faf7f0, #211e17);
+  --ink: light-dark(#141414, #f3efe6);
+  --ink-soft: light-dark(#26241f, #ddd6c8);
+  --muted: light-dark(#5c574f, #a59d8f);
+  --accent: light-dark(#b83a14, #f2794a); /* act here: the primary, focus, links, the card with the next action */
+  --on-accent: light-dark(#ffffff, #17150f);
+  --rule: light-dark(#141414, #f3efe6);
+  --rule-soft: light-dark(#d8d1c2, #3a352b);
+  /* control borders, 3:1 on paper and raised (ADR 0089); dividers stay on --rule-soft */
+  --field-edge: light-dark(#857d70, #7a7263);
   --font-display: "Fraunces", Georgia, "Times New Roman", serif;
   --font-text: "Public Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
   --display-axes: "SOFT" 50, "WONK" 1;
+  --step--2: 0.82rem; /* the one small size: .why, hints, pills, the caps label (ADR 0091) */
   --step--1: clamp(0.83rem, 0.8rem + 0.15vw, 0.9rem);
   --step-0: clamp(1rem, 0.97rem + 0.15vw, 1.0625rem);
   --step-1: clamp(1.3rem, 1.2rem + 0.5vw, 1.5rem);
@@ -58,12 +62,12 @@
   --dur: 250ms;
   --ease-out: cubic-bezier(0.2, 0.7, 0.2, 1);
 
-  /* status roles on paper: one hue per queue reason; red is conflict only */
-  --conflict: #c2362f;
-  --neighbour: #96560f; /* 5.0:1 on --paper (was 4.06, UI review M-5) */
-  --stale: #7a5b9e;
-  --low: #2f6f8f;
-  --done: #386f44; /* 5.2:1 on --paper (was 4.49) */
+  /* status roles: one meaning per colour (ADR 0091); red is a problem only */
+  --conflict: light-dark(#c2362f, #ef6b5f);
+  --on-conflict: light-dark(#ffffff, #17150f); /* text on --conflict: about 5.4:1 light, 6:1 dark */
+  --event: light-dark(#96560f, #e0a050); /* a game event (was --neighbour); 5.0:1 on the light --paper */
+  --stale: light-dark(#7a5b9e, #b8a0e0);
+  --done: light-dark(#386f44, #7cc68e); /* 5.2:1 on --paper (was 4.49) */
 
   /* the gpu-fleet world, Night film (same in both themes) */
   --fleet-stage: #1b1813;
@@ -77,26 +81,6 @@
   --fleet-event: #e0b44c;
   --fleet-head: #f3efe6;
   --fleet-ghost: #8a7f6c;
-}
-
-@media (prefers-color-scheme: dark) {
-  :root {
-    --paper: #17150f;
-    --raised: #211e17;
-    --ink: #f3efe6;
-    --ink-soft: #ddd6c8;
-    --muted: #a59d8f;
-    --accent: #f2794a;
-    --on-accent: #17150f;
-    --rule: #f3efe6;
-    --rule-soft: #3a352b;
-    --field-edge: #7a7263;
-    --conflict: #ef6b5f;
-    --neighbour: #e0a050;
-    --stale: #b8a0e0;
-    --low: #7cbad6;
-    --done: #7cc68e;
-  }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -1053,7 +1037,7 @@ select {
   background: var(--raised);
 }
 .entry-row.moving {
-  border-left-color: var(--neighbour);
+  border-left-color: var(--event);
 }
 .entry-cell textarea {
   width: 100%;
@@ -1074,7 +1058,7 @@ select {
   font-weight: 600;
 }
 .moves {
-  color: var(--neighbour);
+  color: var(--event);
   font-size: var(--step--1);
 }
 
