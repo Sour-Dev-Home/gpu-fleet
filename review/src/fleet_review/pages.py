@@ -1471,9 +1471,13 @@ def bible_page(
     todo_ids = bible.to_mark(ents, frames, marks)
     open_id = todo_ids[0] if todo_ids else (ents[0]["id"] if ents else "")
     by_speaker = {c["speaker"]: c for c in cards or []}
+    # a blank unlinked card still has a name: its id, as in bible_todo
     name_of = {
-        e["id"]: shown.get(e["speaker"], e["speaker"]) if e["speaker"] else e["label"] for e in ents
+        e["id"]: (shown.get(e["speaker"], e["speaker"]) if e["speaker"] else e["label"]) or e["id"]
+        for e in ents
     }
+    # "Go to the next one" never points at the card the page opens on (bible.js keeps it current)
+    next_id = next((i for i in todo_ids if i != open_id), None)
     if cards is None:
         confirm_why = "No script table was given (--table): Confirm needs it to run the checks."
     else:
@@ -1522,10 +1526,8 @@ def bible_page(
             gate = " disabled aria-describedby=confirm-why" if blocked else ""
             nxt = f"<button type=button id=confirm class='btn p'{gate}>Confirm bible</button>"
             whys += f"<span class=why id=confirm-why{'' if blocked else ' hidden'}>{esc(confirm_why if blocked else '')}</span>"
-            if todo_ids:
-                whys += (
-                    f"<a class=next-todo href='#c={esc(todo_ids[0])}'>Go to the next one &rarr;</a>"
-                )
+            target = f" href='#c={esc(next_id)}'" if next_id else " hidden"
+            whys += f"<a class=next-todo{target}>Go to the next one &rarr;</a>"
         else:
             nxt = "<button type=button class='btn p next'>Next &rarr;</button>"
         speaks = ""

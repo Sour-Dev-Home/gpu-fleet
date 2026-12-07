@@ -1991,12 +1991,23 @@ def test_only_the_last_card_has_confirm_with_the_count_of_characters_to_mark(cli
     assert page.count("id=confirm ") == 1 and "Next &rarr;" not in last
     assert "id=confirm class='btn p' disabled aria-describedby=confirm-why>Confirm bible" in last
     assert "<span class=why id=confirm-why>2 characters still to mark</span>" in last
-    assert "<a class=next-todo href='#c=char-01'>Go to the next one &rarr;</a>" in last
+    # never the open card (char-01): the next one still to mark after it
+    assert "<a class=next-todo href='#c=char-02'>Go to the next one &rarr;</a>" in last
     _mark(client, "char-01", {"ch1-s002:2": "keep"})
-    assert (
-        "<span class=why id=confirm-why>1 character still to mark</span>"
-        in client.get("/chapter/ch1/bible").text
-    )
+    page = client.get("/chapter/ch1/bible").text
+    assert "<span class=why id=confirm-why>1 character still to mark</span>" in page
+    # char-02 is now both the open card and the only one to mark: nothing else to go to
+    assert "data-open='char-02'" in page
+    assert "<a class=next-todo hidden>Go to the next one &rarr;</a>" in page
+    assert "next-todo href" not in page
+
+
+def test_a_blank_unlinked_card_is_named_by_its_id(client, data):
+    draft(data / "ch1", [ENTS[0], {**ENTS[1], "label": ""}])
+    page = client.get("/chapter/ch1/bible").text
+    second = _cards(page)[1]
+    assert "<h2><span class=cname>char-02</span>" in second
+    assert "<button type=button data-id='char-02'>char-02 <span class=dim>" in page
 
 
 def test_confirm_names_the_missing_table_and_is_enabled_when_all_is_answered(
@@ -2014,7 +2025,7 @@ def test_confirm_names_the_missing_table_and_is_enabled_when_all_is_answered(
         "id=confirm class='btn p'>Confirm bible" in page
         and "aria-describedby=confirm-why" not in page
     )
-    assert "<a class=next-todo" not in page
+    assert "<a class=next-todo hidden>" in page and "next-todo href" not in page
 
 
 def test_the_removed_markup_is_gone_and_the_speaker_field_is_named_plainly(client, data):
