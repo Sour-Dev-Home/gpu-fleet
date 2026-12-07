@@ -201,7 +201,7 @@ def render(view, doc: dict, texts: dict | None, imp: dict | None, verdicts: dict
         st = ("<span class='st ok'>✓ judged</span>" if eid in ver
               else "<span class='st pill bad'>too long</span>" if over else "<span class=st>to check</span>")  # fmt: skip
         rows.append(
-            f"<li><button type=button class=lrow data-id='{esc(eid, quote=True)}' "
+            f"<li><button type=button class='lrow rowbtn' data-id='{esc(eid, quote=True)}' "
             f"aria-current={'true' if k == 0 else 'false'}><span class=place>{esc(place)}</span>{st}</button></li>"
         )
     reviewed = texts is not None
