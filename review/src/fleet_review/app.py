@@ -271,8 +271,10 @@ def create_app(
         return (
             bible.queue_items(chapter_dirs(data, scenes), first, store)
             + names_items(scenes, first)
-            + pass2review.queue_items(data, scenes, store)
-            + pass2review.verdict_items(data, scenes, store)
+            + pass2review.scene_cards(
+                pass2review.queue_items(data, scenes, store)
+                + pass2review.verdict_items(data, scenes, store)
+            )
         )
 
     def plain_id(scene: str) -> bool:

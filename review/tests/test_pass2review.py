@@ -707,3 +707,48 @@ def test_the_single_actions_still_work(scene, store, client):
         "orientation": "correct",
         "box:demo_002:3": "wrong",
     }
+
+
+def test_the_queue_shows_one_pass2_card_per_scene_with_every_reason(scene, data, store):
+    from fleet_review.sources import load_scenes
+
+    scenes = load_scenes(data)
+    items = pr.scene_cards(
+        pr.queue_items(data, scenes, store) + pr.verdict_items(data, scenes, store)
+    )
+    (card,) = [i for i in items if i.scene == "ch1-s002"]
+    assert (card.stage, card.panel, card.kind, card.url) == (
+        5,
+        "pass2",
+        "pass2",
+        "/scene/ch1-s002/pass2",
+    )
+    for said in (IMPORTANCE, TEXTS_WAIT, "Pass 2 flagged this scene: silent-unsure.",
+                 "2 sampled entries need a verdict."):  # fmt: skip
+        assert said in card.reason
+
+
+def test_a_file_problem_stays_a_note_beside_the_card():
+    from fleet_review.state import QueueItem
+
+    note = QueueItem("s1", "pass2", 0, "Can't read: x", url="/scene/s1", kind="problem")
+    a = QueueItem("s1", "pass2", 5, "A.", url="/scene/s1/pass2", kind="pass2")
+    b = QueueItem("s1", "pass2", 5, "B.", url="/scene/s1/pass2", kind="pass2")
+    other = QueueItem("s2", "bible", 5, "C.", url="/chapter/ch1/bible", kind="bible")
+    got = pr.scene_cards([note, a, b, a, other])
+    assert [(i.scene, i.stage, i.reason) for i in got] == [
+        ("s1", 0, "Can't read: x"),
+        ("s2", 5, "C."),
+        ("s1", 5, "A. B."),
+    ]
+
+
+def test_several_flags_are_one_sentence(scene, data, store):
+    doc = {
+        **DOC,
+        "flags": [{"flag": "join-low", "reasons": []}, {"flag": "silent-unsure", "reasons": []}],
+    }
+    (scene / "pass2.json").write_text(json.dumps(doc), encoding="utf-8")
+    assert "Pass 2 flagged this scene: join-low, silent-unsure." in reasons_of(
+        scene, data, store, "ch1-s002"
+    )
