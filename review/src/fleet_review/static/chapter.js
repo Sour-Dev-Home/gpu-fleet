@@ -585,6 +585,9 @@ async function chapterView() {
     $("selection").textContent = `line ${l.order} at ${clock(l.t)}`;
   }
   plot.addEventListener("focus", () => {
+    // a pointer press focuses the plot too: redrawing then would replace the dot under the pointer before the
+    // click lands on it; the ring only follows the keyboard (:focus-visible)
+    if (!plot.matches(":focus-visible")) return;
     if (sel?.kind === "l" && visible.some(l => keyOf(l) === sel.value)) cursor = sel.value; // start at the open line
     if (at() < 0 && visible.length) moveCursor(0); else drawPlot();
   });

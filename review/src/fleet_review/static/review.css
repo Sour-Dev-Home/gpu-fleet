@@ -725,6 +725,7 @@ select {
 #toast,
 .toast {
   position: fixed;
+  z-index: 10; /* above the chapter rows' Listen links (z-index 1): an Undo under one took the click */
   left: 50%;
   bottom: var(--space-5);
   transform: translate(-50%, 1rem);

@@ -586,21 +586,6 @@ DRIFT: tuple[Drift, ...] = (
         "<div class=stage><button type=button>Play</button></div>",
     ),
     Drift(
-        "D5",
-        "names, chapter, bible",
-        "five selected styles; canonical is the pressed segment",
-        (
-            ".ncard button.ans.p",
-            ".strip .ring",
-            ".tframe .place-marker",  # the place click's marker (ADR 0080), not yet a canonical kind
-            ".alignment .dot.sel",
-        ),
-        ("primary", "colour"),
-        "<div class=ncard><button type=button class='ans p'>Name</button></div>",
-        "<div class=seg role=group aria-label=Kind><button type=button aria-pressed=true>Name</button>"
-        "<button type=button aria-pressed=false>Label</button></div>",
-    ),
-    Drift(
         "D6",
         "names",
         "a pill-shaped button",
@@ -648,15 +633,6 @@ DRIFT: tuple[Drift, ...] = (
         (),
         "<div class=nhead><span>Name</span></div>",
         "<p class=sect>Name</p>",
-    ),
-    Drift(
-        "D16",
-        "chapter",
-        "uppercase labels on the stage",
-        (".stage.plot .sect",),
-        (),
-        "<div class='stage plot'><p class=sect>Alignment</p></div>",
-        "<div class=stage><p class=row-title>Alignment</p></div>",
     ),
     Drift(
         "D17",
