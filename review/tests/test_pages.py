@@ -486,33 +486,93 @@ def test_disabled_whole_chapter_states_its_reason_linked():
     # rule 3 (ADR 0091): a disabled control has a visible reason beside it, named by aria-describedby
     html = chapter_page("ch1", has_table=False, summary=_SUM, scenes=_SC)
     assert (
-        "<button id=whole disabled aria-describedby=whole-why>Whole chapter</button>"
         "<span id=whole-why class=reason>Not zoomed</span>"
+        "<button id=whole disabled aria-describedby=whole-why>Whole chapter</button>"
     ) in html
 
 
-def test_chapter_page_carries_its_rows_and_scripts():
+def test_chapter_shell_has_two_columns_no_rail_and_no_acceptance():
     html = chapter_page("ch1", has_table=False, summary=_SUM, scenes=_SC)
     for needle in [
-        "data-chapter='ch1'",
-        "data-table='0'",
         "id=strip",
         "id=zoom-band",
-        "id=acceptance",
-        "At the run (frames moved from your confirmed borders)",
+        "id=cticks",
+        "id=timing",
         "id=alignment",
-        "tabindex=0",
+        "id=axis",
+        "id=scene-list",
         "id=panel",
-        "id=p-script",
-        "id=p-heard",
-        "id=p-frame",
-        "Open scene at this moment",
-        "Whole chapter",
-        "/static/review.js?v=",
+        "class=dpanel",
+        "id=panel-col",
+        "/static/chapter-plan.js?v=",
         "/static/chapter.js?v=",
+        "data-chapter='ch1'",
+        "data-table='0'",
     ]:
         assert needle in html, needle
+    assert html.index("chapter-plan.js") < html.index("/static/chapter.js")
+    assert html.index("run-plan.js") < html.index("chapter-plan.js")
+    assert "class=rail" not in html and "id=acceptance" not in html
+    assert "At the run" not in html and "To do" not in html
+    assert "<details class=timing id=timing>" in html  # closed: no open attribute
+    assert "<summary>Timing details</summary>" in html
     assert "data-table='1'" in chapter_page("ch1", has_table=True, summary=_SUM, scenes=_SC)
+
+
+def test_chapter_nav_is_queue_and_story_bible():
+    html = chapter_page("ch1", has_table=False, summary=_SUM, scenes=_SC)
+    nav = html[html.index("<nav>") : html.index("</nav>")]
+    assert "href='/'>Queue</a>" in nav and "href='/chapter/ch1/bible'>Story bible</a>" in nav
+    assert "/next" not in nav
+
+
+def test_chapter_header_has_one_pill_one_count_and_review_next():
+    html = chapter_page(
+        "ch1", False, {**_SUM, "problems": 1, "to_review": 2, "next": "ch1-s002"}, _SC
+    )
+    head = html[html.index("class=phead") : html.index("</h1>") + 400]
+    assert "<p class=kick>Chapter</p>" in head
+    assert "3 to review" in head  # to_review + problems + leftovers (none in _SUM)
+    assert "<span class=dim>1 with a problem</span>" in head
+    assert "href='/scene/ch1-s002'>Review next →</a>" in html
+    assert "class=why" not in head  # the reason only while disabled
+
+
+def test_chapter_header_has_no_count_text_without_a_problem():
+    html = chapter_page("ch1", False, _SUM, _SC)
+    head = html[html.index("class=pstat") : html.index("class=primary")]
+    assert "problem" not in head and "<span class=dim>" not in head
+
+
+def test_chapter_review_next_disabled_says_why():
+    html = chapter_page("ch1", False, {**_SUM, "next": None, "to_review": 0, "problems": 0}, _SC)
+    assert (
+        "<button class='btn p' disabled aria-describedby=next-why>Review next →</button>"
+        "<span class=why id=next-why>Every scene is confirmed</span>"
+    ) in html
+
+
+def test_chapter_how_fold_carries_footage_coverage_and_bible():
+    html = chapter_page(
+        "ch1",
+        False,
+        {**_SUM, "coverage": 95, "leftovers": 1, "leftover_secs": 8.0},
+        _SC,
+        bible="draft",
+    )
+    fold = html[html.index("How this page works") :]
+    assert "1:30 of footage; scenes cover 95% of it." in fold
+    assert "1 leftover (8 s)." in fold and "Story bible: draft." in fold
+
+
+def test_queue_and_chapter_share_the_leftover_acts():
+    from pathlib import Path
+
+    from fleet_review import pages
+
+    assert pages.leftover_acts.__doc__  # one helper, used by both pages
+    src = Path(pages.__file__).read_text(encoding="utf-8")
+    assert src.count("data-skip>Skip for now") == 1
 
 
 def test_chapter_page_escapes_the_chapter_id():
@@ -634,7 +694,6 @@ def test_the_scene_page_and_the_chapter_panel_link_the_room(data, store):
     from fleet_review.pages import asset
 
     assert "href='/scene/ch1-s002/listen'" in pages.scene_page(_view(data, store), None, False)
-    assert "id=p-listen" in pages.chapter_page("ch1", False, _SUM, _SC)
     js = asset("chapter.js").decode("utf-8")
     assert 'getElementById("p-listen").href = `/scene/${encodeURIComponent(l.scene)}/listen`' in js
 
@@ -768,12 +827,12 @@ def test_chapter_summary_line_counts_coverage_and_leftovers():
 
     done = [{"scene": "a", "state": "done"}, {"scene": "b", "state": "done"}]
     html = chapter_page("d1", True, chapter_summary(done, _LO, 90), done)
-    assert "2 scenes · 2 confirmed · 0 with a problem · covered 90% · 1 leftover (5 s)" in html
+    assert "scenes cover 90% of it." in html and "1 leftover (5 s)." in html
     two = _LO + [{"start": 40.0, "end": 42.5, "url": "/leftover/d1/40.000-42.500"}]
     html = chapter_page("d1", True, chapter_summary(done, two, 80), done)
-    assert "covered 80% · 2 leftovers (7.5 s)" in html
+    assert "scenes cover 80% of it." in html and "2 leftovers (7.5 s)." in html
     html = chapter_page("d1", True, chapter_summary(done, [], 100), done)
-    assert "0 with a problem · covered 100%" in html and "leftover" not in html.lower()
+    assert "scenes cover 100% of it." in html and "leftover (" not in html.lower()
 
 
 def test_a_leftover_keeps_the_chapter_from_being_all_confirmed():
@@ -790,7 +849,7 @@ def test_a_scene_to_review_still_comes_before_a_leftover():
 
     sc = [{"scene": "a", "state": "new"}]
     html = chapter_page("d1", True, chapter_summary(sc, _LO, 90), sc)
-    assert "<a class='btn p' href='/scene/a'>Review a →</a>" in html and "2 to review" in html
+    assert "<a class='btn p' href='/scene/a'>Review next →</a>" in html and "2 to review" in html
 
 
 def test_chapter_summary_with_everything_confirmed_has_no_next():
@@ -812,37 +871,32 @@ def test_chapter_page_header_primary_and_rail_todo():
         {"scene": "c", "state": "stale"},
     ]
     html = chapter_page("d1", True, chapter_summary(scenes), scenes)
-    assert "2 to review" in html and "3 scenes · 1 confirmed · 1 with a problem" in html
-    assert "<a class='btn p' href='/scene/b'>Review b →</a>" in html
-    assert "href='/chapter/d1/bible'" in html and "id=alignment-keys" in html
-    assert "Scenes in order" in html
+    assert "2 to review" in html and "<span class=dim>1 with a problem</span>" in html
+    assert "<a class='btn p' href='/scene/b'>Review next →</a>" in html
+    assert "href='/chapter/d1/bible'>Story bible</a>" in html and "id=alignment-keys" in html
+    assert "In story order" in html
 
 
-def test_rail_todo_lists_conflicts_before_to_review_scenes():
-    import re
-
+def test_review_next_puts_a_problem_before_story_order():
     from fleet_review.pages import chapter_page, chapter_summary
 
-    # "a" (stale) comes first in story order, "z" (conflict) last: the rail must still put z first
+    # "a" (stale) comes first in story order, "z" (conflict) last: Review next still opens z
     scenes = [
         {"scene": "a", "state": "stale"},
         {"scene": "m", "state": "done"},
         {"scene": "z", "state": "conflict"},
     ]
     html = chapter_page("d1", True, chapter_summary(scenes), scenes)
-    todo = html[html.index("<ul class=todo>") : html.index("</ul>", html.index("<ul class=todo>"))]
-    assert re.findall(r"href='/scene/(\w+)'", todo) == ["z", "a"]
+    assert "href='/scene/z'>Review next →</a>" in html and "class=todo" not in html
 
 
-def test_rail_links_are_url_encoded_and_the_kicker_has_the_footage_length():
+def test_review_next_is_url_encoded_and_the_fold_has_the_footage_length():
     from fleet_review.pages import chapter_page, chapter_summary
 
     scenes = [{"scene": "a b", "state": "new", "end": 172.0}]
     html = chapter_page("d1", True, chapter_summary(scenes), scenes)
-    todo = html[html.index("<ul class=todo>") :]
-    assert "href='/scene/a%20b'" in todo
-    assert "Chapter d1 · 2:52 of footage" in html
-    assert "Whole chapter</a>" in html
+    assert "href='/scene/a%20b'>Review next →</a>" in html
+    assert "2:52 of footage" in html[html.index("How this page works") :]
 
 
 class _Agree:
@@ -895,9 +949,7 @@ def test_chapter_primary_goes_to_the_first_to_do_item_url_encoded():
 
     scenes = [{"scene": "a", "state": "stale"}, {"scene": "z #1", "state": "conflict"}]
     html = chapter_page("d1", True, chapter_summary(scenes), scenes)
-    assert "<a class='btn p' href='/scene/z%20%231'>Review z #1 →</a>" in html
-    todo = html[html.index("<ul class=todo>") :]
-    assert todo.index("href='/scene/z%20%231'") < todo.index("href='/scene/a'")
+    assert "<a class='btn p' href='/scene/z%20%231'>Review next →</a>" in html
     assert "data-next='z #1'" in html
 
 
@@ -905,7 +957,7 @@ def test_chapter_plots_sit_on_the_night_film_stage():
     # UI review M-7: the run strip and the alignment plot on the stage, each with its .sect label
     html = chapter_page("ch1", True, _SUM, _SC)
     stage = html[html.index("class='stage plot'") :]
-    assert "id=acceptance " in stage and "id=alignment " in stage
+    assert "id=alignment " in stage and "id=axis " in stage
     assert html.index("class='stage plot'") > html.index("id=strip ")
 
 
@@ -936,8 +988,7 @@ def test_history_pill_counts_saves_in_the_singular_and_plural(store, n, text):
 
 def test_chapter_header_names_the_bible_state_and_the_open_scene_has_a_ring_hook():
     html = chapter_page("ch1", False, _SUM, _SC, bible="draft, not confirmed")
-    head = html[: html.index("class='cols")]
-    assert "1 confirmed · 0 with a problem · bible draft, not confirmed" in head
+    assert "Story bible: draft, not confirmed." in html[html.index("How this page works") :]
     assert "data-next='ch1-s002'" in html
     assert "data-next=''" in chapter_page("ch1", False, {**_SUM, "next": None}, _SC)
 

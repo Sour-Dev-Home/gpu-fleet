@@ -27,7 +27,7 @@ def assets() -> dict[str, str]:
     names += ["listen-strip.js", "listen-panel.js", "bible-plan.js", "bible.js", "pass2.js"]
     names += ["names-plan.js", "names.js"]
     names += ["run-plan.js", "run-panel.js", "toast-plan.js", "styleguide.js", "queue.js"]
-    names += ["leftover.js", "borders-plan.js"]
+    names += ["leftover.js", "borders-plan.js", "chapter-plan.js"]
     names += [
         "fonts/" + f.name for f in _STATIC.joinpath("fonts").iterdir() if f.name.endswith(".woff2")
     ]
@@ -49,7 +49,14 @@ WIDE = 50.0
 TIMES = ("day", "night", "dusk-dawn", "indoors", "unclear")
 
 
-def _page(title: str, body: str, crumb: str = "", scripts: tuple[str, ...] = ()) -> str:
+def _page(
+    title: str, body: str, crumb: str = "", scripts: tuple[str, ...] = (), nav: str | None = None
+) -> str:
+    nav_html = (
+        nav
+        if nav is not None
+        else "<a href='/'>Queue</a><a class=next href='/next'>Next &rarr;</a>"
+    )
     extra = "".join(f"<script src='{asset_url(s)}'></script>" for s in scripts)
     return (
         "<!doctype html><html lang=en><head><meta charset=utf-8>"
@@ -58,7 +65,7 @@ def _page(title: str, body: str, crumb: str = "", scripts: tuple[str, ...] = ())
         f"<link rel=stylesheet href='{asset_url('review.css')}'></head><body>"
         "<header class=bar><a class=brand href='/'>fleet-review</a>"
         f"<span class=crumb>{crumb}</span>"
-        "<nav><a href='/'>Queue</a><a class=next href='/next'>Next &rarr;</a></nav></header>"
+        f"<nav>{nav_html}</nav></header>"
         f"<main>{body}</main><div id=toast class=toast role=status aria-live=polite></div>"
         f"<script src='{asset_url('toast-plan.js')}'></script>"
         f"<script src='{asset_url('borders-plan.js')}'></script>"
@@ -123,17 +130,23 @@ def frame(
     work: str,
     rail: str = "",
     how: str = "",
+    muted_summary: bool = False,
 ) -> str:
     """The shared page layout (ADR 0083): a header (kicker, title, status pill and summary, the page's one primary
     action and why), then the work area and the rail. kicker/title/summary/primary_why are plain text (escaped);
     primary/work/rail are HTML built by the caller. why_id gives the why an id, for the primary's aria-describedby.
-    how is the page's optional "How this works" fold, HTML built by the caller."""
+    how is the page's optional "How this works" fold, HTML built by the caller. muted_summary renders the summary
+    as one muted count, and nothing at all when it is empty (the chapter page)."""
     ident = f" id={why_id}" if why_id else ""
+    if muted_summary:
+        count_html = f"<span class=dim>{esc(summary)}</span>" if summary else ""
+    else:
+        count_html = f"<span>{esc(summary)}</span>"
     why = f"<span class=why{ident}>{esc(primary_why)}</span>" if primary_why else ""
     head = (
         "<div class=phead><div>"
         f"<p class=kick>{esc(kicker)}</p><h1>{esc(title)}</h1>"
-        f"<div class=pstat>{pill(*status)}<span>{esc(summary)}</span></div></div>"
+        f"<div class=pstat>{pill(*status)}{count_html}</div></div>"
         f"<div class=primary>{primary}{why}</div></div>"
     )
     cols = "cols" if rail else "cols no-rail"
@@ -322,9 +335,16 @@ def _leftover_title(lo: Leftover) -> str:
     return f"<a href='{esc(lo.url)}'>{esc(said)}</a>"
 
 
+def _acts(inner: str) -> str:
+    return f"<div class=acts>{inner}<button type=button class=linkish data-skip>Skip for now</button></div>"
+
+
+def leftover_acts(lo: Leftover) -> str:
+    """The leftover's choices and Skip for now, as the queue card and the chapter panel show them (ADR 0090, 0092)."""
+    return _acts(leftover_choices(lo))
+
+
 def _card_actions(i: QueueItem, q: QueuePage) -> str:
-    if i.panel == "leftover" and q.decision is not None:
-        return leftover_choices(q.decision.leftover)
     if i.stage in (1, 2):
         return f"<a class='btn p' href='/scene/{esc(i.scene)}#borders'>Check this scene &rarr;</a>"
     if i.panel.startswith("run-"):
@@ -354,11 +374,15 @@ def _queue_card(i: QueueItem, q: QueuePage) -> str:
     )
     block = leftover_block(q.decision) if i.panel == "leftover" and q.decision else ""
     why = "".join(f"<li>{esc(x)}</li>" for x in WHY_ORDER)
+    acts = (
+        leftover_acts(q.decision.leftover)
+        if i.panel == "leftover" and q.decision is not None
+        else _acts(_card_actions(i, q))
+    )
     return (
         f"<article class='qcard card-rule needs' data-key='{esc(json.dumps(list(i.key)))}' "
         f"data-stage={i.stage}><p class=sect>{esc(STAGES[i.stage])}</p><h2>{title}</h2>{needs}"
-        f"<p class=reason>{esc(i.reason)}</p>{bar}{block}<div class=acts>{_card_actions(i, q)}"
-        "<button type=button class=linkish data-skip>Skip for now</button></div>"
+        f"<p class=reason>{esc(i.reason)}</p>{bar}{block}{acts}"
         f"{fold('Why this order?', f'<ol>{why}</ol>')}</article>"
     )
 
@@ -776,49 +800,56 @@ def chapter_page(
     scenes: Sequence[dict],
     bible: str = "",
     leftovers: Sequence[dict] = (),
+    decisions: Sequence[tuple[Decision, tuple[str, str, str]]] = (),
+    first: str = "",
 ) -> str:
-    """The chapter view's shell (ADR 0051, 0083); chapter.js draws the rows from /api/chapter/{chapter}.
+    """The chapter view's shell (ADR 0051, 0083, 0093); chapter.js draws the rows from /api/chapter/{chapter}.
     No text from the game is on this page: the panel fetches one line's text when it opens.
-    `scenes` (scene + state only) feeds the rail's To do; `bible` is the bible's state in words (bible_status);
-    `leftovers` (start, end, url; in time order) follow the scenes there, as the header counts them (ADR 0090)."""
-    rows = (
-        "<div class=rows>"
-        "<h2 class='row-title sect' id=strip-title>Scenes</h2>"
-        "<div id=strip class=strip aria-labelledby=strip-title>"
-        "<div id=zoom-band class=zoom-band hidden></div></div>"
-        # the run strip and the plot are on the Night film stage, each with its label (spec, Chapter; UI review M-7)
-        "<div class='stage plot'>"
-        "<h2 class='row-title sect' id=acceptance-title>"
-        "At the run (frames moved from your confirmed borders)</h2>"
-        "<div id=acceptance class=acceptance aria-labelledby=acceptance-title></div>"
-        "<h2 class='row-title sect' id=alignment-title>Alignment <span>video time against "
-        "table order; filled: aligned, hollow: weak</span></h2>"
-        "<div id=alignment class=alignment tabindex=0 role=application "
-        "aria-labelledby=alignment-title aria-describedby=alignment-keys></div>"
-        "<div id=axis class=axis></div></div>"
-        "<h2 class='row-title sect' id=scene-list-title>Scenes in order</h2>"
-        "<ul id=scene-list class=scene-list aria-labelledby=scene-list-title></ul>"
-        "<span id=selection class=sr-only aria-live=polite></span>"
-        "</div>"
+    `scenes` (scene + state + end) gives the header's footage length; `bible` is the bible's state in words;
+    `leftovers` (start, end, url) are counted in the header (ADR 0090); `decisions` are one (Decision, queue key)
+    per leftover, rendered as a template chapter.js clones into the panel; `first` is the chapter's first scene."""
+    legend = "".join(
+        f"<li><span class='sw {cls}'></span>{word}</li>"
+        for cls, word in (
+            ("todo", "to review"),
+            ("done", "confirmed"),
+            ("conflict", "problem"),
+            ("leftover", "leftover"),
+            ("skipped", "skipped"),
+            ("event", "game event"),
+            ("cut", "cut"),
+        )
     )
-    panel = (
-        "<aside id=panel class=line-panel hidden>"
-        "<h2>Line <span id=p-order class=num></span></h2>"
-        "<dl class=meta><dt>Scene</dt><dd id=p-scene></dd><dt>Score</dt>"
-        "<dd id=p-score class=num></dd><dt>Time</dt><dd id=p-time class=num></dd>"
-        "<dt>Script</dt><dd id=p-script></dd><dt>Heard</dt><dd id=p-heard></dd></dl>"
-        "<img id=p-frame alt=''>"
-        "<p class=links><a id=p-open href='#'>Open scene at this moment</a>"
-        "<a id=p-listen href='#'>Listen to this scene</a></p></aside>"
+    templates = "".join(
+        f"<template class=lo-tpl data-address='{esc(d.leftover.address)}' "
+        f"data-key='{esc(json.dumps(list(key)))}'>{leftover_block(d)}{leftover_acts(d.leftover)}"
+        f"<p><a href='{esc(d.leftover.url)}'>Open leftover</a></p></template>"
+        for d, key in decisions
     )
-    body = (
+    work = (
         f"<section id=chapter data-chapter='{esc(chapter)}' data-table='{int(has_table)}' "
-        f"data-next='{esc(summary['next'] or '', quote=True)}'>"
-        "<div class=chapter-tools><button id=whole disabled aria-describedby=whole-why>Whole chapter</button>"
-        "<span id=whole-why class=reason>Not zoomed</span>"  # rule 3; chapter.js shows it only while disabled
-        "<span id=axis-range class='num dim'></span></div>"
+        f"data-next='{esc(summary['next'] or '', quote=True)}' data-first='{esc(first, quote=True)}'>"
         "<div id=notes></div>"
-        f"<div class=chapter-grid>{rows}{panel}</div></section>"
+        "<div class=cols2><div class=cwork>"
+        "<div class=chapter-tools><h2 class=sect id=strip-title>Scenes "
+        "<span id=axis-range class=num></span></h2>"
+        "<span id=whole-why class=reason>Not zoomed</span>"  # rule 3; chapter.js shows it only while disabled
+        "<button id=whole disabled aria-describedby=whole-why>Whole chapter</button></div>"
+        "<div id=strip class=cstrip aria-labelledby=strip-title>"
+        "<div id=zoom-band class=zband hidden></div></div>"
+        "<div id=cticks class=cticks aria-hidden=true></div>"
+        f"<ul class=clegend>{legend}</ul>"
+        "<details class=timing id=timing><summary>Timing details</summary>"
+        "<div class='stage plot'><h3 class=row-title id=al-title>Alignment "
+        "<span>video time against script order; hollow: weak match</span></h3>"
+        "<div id=alignment class=alignment tabindex=0 role=application "
+        "aria-labelledby=al-title aria-describedby=alignment-keys></div>"
+        "<div id=axis class=axis></div></div></details>"
+        "<div class=list-head><h2 class=sect id=scene-list-title>In story order</h2></div>"
+        "<ul id=scene-list class=slist aria-labelledby=scene-list-title></ul>"
+        "<span id=selection class=sr-only aria-live=polite></span></div>"
+        "<div id=panel-col><aside id=panel class=dpanel aria-label=Selected></aside></div></div>"
+        f"{templates}</section>"
     )
     k = summary.get("leftovers", 0)
     open_n = summary["to_review"] + summary["problems"] + k
@@ -827,67 +858,52 @@ def chapter_page(
         primary = (
             f"<a class='btn p' href='{esc(summary['next_url'], quote=True)}'>Review next →</a>"
         )
-        why = "Every scene is confirmed; a leftover is in no scene."
+        why = ""
     elif nxt is None:
-        primary = "<button class='btn p' disabled>Review next →</button>"
+        primary = "<button class='btn p' disabled aria-describedby=next-why>Review next →</button>"
         why = "Every scene is confirmed"
     else:
-        primary = f"<a class='btn p' href='/scene/{quote(nxt, safe='')}'>Review {esc(nxt)} →</a>"
-        why = (
-            "A scene with a problem first, then story order."
-            if summary["problems"]
-            else "The first scene in story order still to review."
-        )
-    todo = [
-        (
-            f"/scene/{quote(s['scene'], safe='')}",
-            s["scene"],
-            "problem" if s["state"] == "conflict" else "to review",
-        )
-        for kind in (("conflict",), _TO_REVIEW)
-        for s in scenes
-        if s["state"] in kind
-    ] + [
-        (x["url"], f"{secs(x['end'] - x['start'])} s at {clock(x['start'])}", "leftover")
-        for x in sorted(leftovers, key=lambda x: x["start"])
-    ]
+        primary = f"<a class='btn p' href='/scene/{quote(nxt, safe='')}'>Review next →</a>"
+        why = ""
     footage = max((s.get("end", 0.0) for s in scenes), default=0.0)
-    footage_text = f" · {int(footage) // 60}:{int(footage) % 60:02d} of footage" if footage else ""
-    chap_url = f"/chapter/{quote(chapter, safe='')}"
+    facts = f"{int(footage) // 60}:{int(footage) % 60:02d} of footage"
+    facts += (
+        f"; scenes cover {summary['coverage']}% of it."
+        if summary.get("coverage") is not None
+        else "."
+    )
+    if k:
+        facts += f" {count(k, 'leftover')} ({secs(summary['leftover_secs'])} s)."
+    if bible:
+        facts += f" Story bible: {bible}."
     how = (
-        "<p>Every scene, the acceptance check and every matched line on one time axis. "
-        "Drag across the scenes to zoom.</p>"
-        "<p id=alignment-keys class=keys>Click a dot, or focus the plot: the arrow keys move "
-        "between lines in time order and Enter opens one.</p>"
+        "<p>Every scene on one time axis. Pick a block or a row to see it beside the list. "
+        "Drag across the strip to zoom; Whole chapter zooms out.</p>"
+        "<p>Review next opens a scene with a problem first, then story order.</p>"
+        "<p id=alignment-keys>In Timing details, click a dot, or focus the plot: the arrow keys "
+        "move between lines in time order and Enter opens one.</p>"
+        f"<p>{esc(facts)}</p>"
     )
-    rail = (
-        rail_section("To do", todo_list(todo))
-        + rail_section(
-            "Links",
-            f"<ul class=rail-links><li><a href='{chap_url}/bible'>The story bible</a></li>"
-            f"<li><a href='{chap_url}'>Whole chapter</a></li></ul>",
-        )
-        + fold("How this page works", how)
-    )
+    problems = summary["problems"]
     body = frame(
-        kicker=f"Chapter {chapter}{footage_text}",
+        kicker="Chapter",
         title=f"Chapter {chapter}",
         status=("todo", f"{open_n} to review") if open_n else ("ok", "all confirmed"),
-        summary=f"{summary['total']} scenes · {summary['done']} confirmed · {summary['problems']} with a problem"
-        + (f" · covered {summary['coverage']}%" if summary.get("coverage") is not None else "")
-        + (
-            f" · {k} leftover{'s' if k != 1 else ''} ({secs(summary['leftover_secs'])} s)"
-            if k
-            else ""
-        )
-        + (f" · bible {bible}" if bible else ""),
+        summary=f"{problems} with a problem" if problems else "",
         primary=primary,
         primary_why=why,
-        work=body,
-        rail=rail,
+        why_id="next-why",
+        work=work,
+        how=how,
+        muted_summary=True,
     )
+    nav = f"<a href='/'>Queue</a><a href='/chapter/{quote(chapter, safe='')}/bible'>Story bible</a>"
     return _page(
-        f"Chapter {chapter}", body, crumb=esc(chapter), scripts=("run-plan.js", "chapter.js")
+        f"Chapter {chapter}",
+        body,
+        crumb=esc(chapter),
+        scripts=("run-plan.js", "chapter-plan.js", "chapter.js"),
+        nav=nav,
     )
 
 

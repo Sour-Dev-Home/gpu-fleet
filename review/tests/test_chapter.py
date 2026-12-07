@@ -377,8 +377,32 @@ def test_chapter_page_is_served_for_a_loaded_chapter(make_client, data):
 def test_chapter_page_counts_coverage_and_leftovers(make_client, data, store):
     _shorten(data, store, "ch1-s002", "border.end", 25.0)  # 5 s of 50 in no scene
     text = make_client().get("/chapter/ch1").text
-    assert "3 scenes · 0 confirmed · 0 with a problem · covered 90% · 1 leftover (5 s)" in text
+    assert "scenes cover 90% of it." in text and "1 leftover (5 s)." in text
+    assert "class='pill todo'>4 to review<" in text  # 3 scenes + the leftover
     assert "all confirmed" not in text
+
+
+def test_chapter_page_carries_the_queue_decision_block_per_leftover(make_client, data, store):
+    _shorten(data, store, "ch1-s002", "border.end", 25.0)
+    text = make_client().get("/chapter/ch1").text
+    tpl = text[text.index("<template class=lo-tpl") : text.index("</template>")]
+    assert "data-address='25.000-30.000'" in tpl
+    assert "src='/media/leftover/ch1/25.000-30.000/preview'" in tpl
+    assert "data-choice=before" in tpl and "data-choice=skip" in tpl and "data-skip" in tpl
+    assert "class='btn p'" not in tpl  # four equal choices, none primary
+    assert "&quot;leftover&quot;" in tpl  # the skip key, JSON in an attribute
+
+
+def test_the_chapter_template_key_is_the_queue_key(make_client, data, store):
+    import html as h
+    import json as j
+
+    _shorten(data, store, "ch1-s002", "border.end", 25.0)
+    c = make_client()
+    text = c.get("/chapter/ch1").text
+    raw = text.split("<template class=lo-tpl")[1].split("data-key='")[1].split("'")[0]
+    key = j.loads(h.unescape(raw))
+    assert key in [i["key"] for i in c.get("/api/queue").json() if i["panel"] == "leftover"]
 
 
 def test_chapter_page_review_next_goes_to_the_leftover_when_no_scene_is_left(
@@ -422,11 +446,9 @@ def test_chapter_script_is_served(make_client):
     assert r.status_code == 200 and r.headers["content-type"].startswith("text/javascript")
 
 
-def test_the_rail_lists_a_leftover_after_the_scenes(make_client, data, store):
-    # fix wave 4: the To do rail lists what the header counts, leftovers included, after the scenes
+def test_the_header_counts_a_leftover_and_the_page_has_no_rail(make_client, data, store):
+    # the To do rail is gone (ADR 0093): the leftover is in the header count and in its panel template
     _shorten(data, store, "ch1-s002", "border.end", 25.0)
     text = make_client().get("/chapter/ch1").text
-    todo = text[text.index("<ul class=todo>") :]
-    todo = todo[: todo.index("</ul>")]
-    assert "href='/leftover/ch1/25.000-30.000'" in todo
-    assert todo.index("/scene/ch1-s003") < todo.index("/leftover/ch1/25.000-30.000")
+    assert "class=rail" not in text and "class=todo" not in text
+    assert "href='/leftover/ch1/25.000-30.000'>Open leftover</a>" in text

@@ -631,14 +631,23 @@ def create_app(
             )
         except bible.BibleFileError:
             bible_text = "unreadable"
-        lefts = [
-            {"start": x.start, "end": x.end, "url": x.url}
-            for x in leftovers.find(chapter, scenes, views, store)
-        ]
+        found = leftovers.find(chapter, scenes, views, store)
+        lefts = [{"start": x.start, "end": x.end, "url": x.url} for x in found]
         summary = pages.chapter_summary(
             listed, lefts, leftovers.coverage(chapter, scenes, views, store)
         )
-        return pages.chapter_page(chapter, table is not None, summary, listed, bible_text, lefts)
+        first = first_scenes(scenes)[chapter]  # the value the queue passes to leftover_item
+        decisions = [(decision_of(lo, scenes, views), leftover_item(lo, first).key) for lo in found]
+        return pages.chapter_page(
+            chapter,
+            table is not None,
+            summary,
+            listed,
+            bible_text,
+            lefts,
+            decisions=decisions,
+            first=first,
+        )
 
     @app.get("/history/{scene}", response_class=HTMLResponse)
     def history(scene: str):
