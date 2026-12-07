@@ -832,7 +832,7 @@ try {
         && /could not load this scene's pass 2 texts: reload/.test(lost.why), JSON.stringify(lost));
   await b.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: noMachine.result.identifier });
   await open("d1-s003");
-  const queueOf = () => b.js(`fetch('/api/queue').then(r => r.json()).then(q => q.filter(i => i.scene === 'd1-s003' && i.panel === 'pass2').map(i => i.reason))`);
+  const queueOf = () => b.js(`fetch('/api/queue').then(r => r.json()).then(q => q.filter(i => i.scene === 'd1-s003' && i.panel === 'pass2').map(i => i.reason).join(" "))`);
   const queueBefore = await queueOf();
   check("[mark] before the click the queue lists the texts as unreviewed, and the header agrees",
         queueBefore.includes("The pass 2 texts are waiting for you.") && (await b.js("document.querySelector('.phead .pstat .pill').textContent"))

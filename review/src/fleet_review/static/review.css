@@ -286,6 +286,50 @@ button:disabled {
   color: var(--stale);
 }
 
+/* ---- pass 2: one text at a time (ADR 0093) ---- */
+.p2 { display: grid; gap: var(--space-5); }
+@media (min-width: 60rem) {
+  .p2 { grid-template-columns: 16rem minmax(0, 1fr); align-items: start; }
+  .p2-nav { position: sticky; top: 1rem; }
+}
+@media (max-width: 59.99rem) { .p2-nav { display: none; } }
+.p2-list { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--rule); }
+.p2-list .lrow { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0.1rem var(--space-2); width: 100%;
+  box-sizing: border-box; padding: var(--space-2) var(--space-3); background: transparent; border: 0;
+  border-bottom: 1px solid var(--rule-soft); border-radius: 0; text-align: left; align-items: center;
+  font: 400 var(--step--1) / 1.3 var(--font-text); color: var(--ink); cursor: pointer; }
+.p2-list .lrow:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+/* the fill sits on the row, not the row button (a button's fill is an edge judged at 3:1), as the chapter's .srow */
+.p2-list li:has(> .lrow:is(:hover, [data-force~=hover], [aria-current=true])) { background: var(--raised); }
+.p2-list .lrow[aria-current=true] { font-weight: 600; }
+.p2-list .st { color: var(--muted); font-weight: 400; }
+.p2-list .st.ok { color: var(--done); font-weight: 600; }
+.p2-keys { font-size: var(--step--1); color: var(--muted); margin-top: var(--space-4); }
+.p2-keys p { margin: 0 0 0.3rem; }
+.p2-text[hidden], .p2 .btn[hidden], .p2-step [hidden], .p2 .why[hidden] { display: none; }
+.p2-head { display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-3); align-items: center;
+  border-bottom: 1px solid var(--rule); padding-bottom: var(--space-2); }
+.p2-head h2 { margin: 0; padding: 0; border: 0; font-size: var(--step-2); }
+.p2-step { margin-left: auto; display: flex; gap: var(--space-2); align-items: center; }
+.p2-pos { font-size: var(--step--1); color: var(--muted); min-width: 4.5rem; text-align: center; }
+.p2-pane { display: grid; gap: var(--space-4); padding-top: var(--space-4); }
+.p2-frames { display: grid; gap: var(--space-2); grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr)); }
+.p2-frames img { display: block; width: 100%; height: auto; border-radius: var(--radius); }
+@media (min-width: 70rem) {
+  .p2-pane { grid-template-columns: 22rem minmax(0, 1fr); align-items: start; }
+  .p2-frames { grid-template-columns: 1fr; grid-row: 1 / span 3; }
+  .p2-pane > :not(.p2-frames) { grid-column: 2; }
+}
+.p2-pane .note { margin: 0; }
+.p2-fields { display: grid; gap: var(--space-3); }
+.p2-answers { display: grid; gap: var(--space-3); padding: var(--space-3) 0; border-top: 1px solid var(--rule-soft); }
+.p2-answer { display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-3); align-items: center; }
+.p2-answer .q { font-weight: 600; min-width: 6rem; }
+.p2-answer .seg kbd { margin-left: 0.4rem; font-size: var(--step--2); }
+.p2-answer .seg button[aria-pressed=true] kbd { background: transparent; color: inherit; border-color: currentColor; }
+.p2-after { margin-top: var(--space-5); display: grid; gap: var(--space-4); font-size: var(--step--1); }
+.p2-after h2 { font-size: var(--step-0); margin: 0 0 var(--space-2); }
+
 /* ---- queue ---- */
 .queue {
   list-style: none;

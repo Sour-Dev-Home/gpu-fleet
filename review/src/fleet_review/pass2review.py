@@ -4,7 +4,7 @@ SHA-256 of pass2.json's bytes; a rerun of pass 2 makes them stale (kept in the l
 
 import hashlib
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from . import pass2rules
@@ -172,14 +172,35 @@ def queue_items(data: Path, scenes, store: Store) -> list[QueueItem]:
             out.append(item("The importance of this scene's lines is not confirmed yet."))
         if texts is None:
             out.append(item("The pass 2 texts are waiting for you."))
-        for f in doc.get("flags", []):
-            out.append(item(f"Pass 2 flagged this scene: {f['flag']}."))
+        names = [
+            f["flag"]
+            for f in doc.get("flags", [])
+            if isinstance(f, dict) and isinstance(f.get("flag"), str)
+        ]
+        if names:  # one sentence for every flag: the card lists reasons, not one per flag
+            out.append(item(f"Pass 2 flagged this scene: {', '.join(names)}."))
     return out
 
 
 def _problem(scene: str, e: Exception) -> QueueItem:
     """A file that cannot be read: a note above the deck (stage 0, ADR 0092), not a card."""
     return QueueItem(scene, "pass2", 0, f"Can't read: {e}", url=f"/scene/{scene}", kind="problem")
+
+
+def scene_cards(items: list[QueueItem]) -> list[QueueItem]:
+    """One Check card per pass 2 scene (maintainer, 2026-12-07): stage_done counts a pass 2 scene once, so the open
+    count must count scenes too. The card's reason is every distinct sentence of the scene's items, in order; a file
+    problem (stage 0) stays a note of its own."""
+    cards: dict[str, QueueItem] = {}
+    out: list[QueueItem] = []
+    for i in items:
+        if i.stage == 0 or i.panel != "pass2":
+            out.append(i)
+        elif i.scene not in cards:
+            cards[i.scene] = i
+        elif i.reason not in cards[i.scene].reason:
+            cards[i.scene] = replace(cards[i.scene], reason=f"{cards[i.scene].reason} {i.reason}")
+    return out + list(cards.values())
 
 
 # spec section 8: other scenes, a random 10% of entries per chapter, at least 20

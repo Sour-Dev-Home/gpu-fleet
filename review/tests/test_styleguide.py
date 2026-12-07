@@ -387,4 +387,4 @@ def test_drift_page_lists_name_every_page_they_reach():
         "D5" not in pages_of
     )  # its last users, the chapter's ring and selected dot, are canonical (ADR 0093)
     assert not {".strip .ring", ".alignment .dot.sel"} & {s for d in DRIFT for s in d.selectors}
-    assert pages_of["R2"] == "pass 2"  # the borders page lost its consequence line (ADR 0093)
+    assert "R2" not in pages_of  # the pass 2 page lost its consequence line (ADR 0093)

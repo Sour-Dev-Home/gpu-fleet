@@ -36,7 +36,7 @@ const ROUTES = [
   ["/scene/d1-s007", `${V}.readyState >= 2`],
   ["/chapter/d1", "!!document.querySelector('#scene-list li.srow') && !!document.getElementById('p-title')", "line panel"],
   ["/chapter/d1/bible", `document.querySelectorAll('figure.tile').length >= 1 && ${images}`, "lightbox"],
-  ["/scene/d1-s003/pass2", `!!document.getElementById('save-texts') && ${images}`],
+  ["/scene/d1-s003/pass2", `!!document.getElementById('save-review') && ${images}`],
   ["/scene/d1-s003/listen", `document.getElementById('listen').dataset.ready === '1' && ${V}.readyState >= 2`],
   ["/history/d1-s003", "true"],
   ["/leftover/d1/128.000-136.000", `${V}.readyState >= 2`],

@@ -469,3 +469,21 @@ def test_a_pass2_scene_with_an_open_item_is_not_also_counted_done(client, data, 
     store.add("ch1-s002", pr.IMPORTANCE_T, "set", {"entries": {}}, based_on=sha)
     assert not [i for i in queue(client) if i["panel"] == "pass2"]
     assert progress_of(client).stage_done[5] == 1
+
+
+def test_a_pass2_scene_is_one_card_so_open_and_done_count_the_same_units(client, data, store):
+    # maintainer, 2026-12-07: one card per scene, not one per reason. stage_done counts a pass 2 scene once, so the
+    # open count must too, or "done of total" drifts by the number of reasons
+    import json
+
+    from test_pass2review import DOC, TEXTS_WAIT
+
+    before = progress_of(client).stage_open[5]
+    d = data / "ch1-s002"
+    d.mkdir(exist_ok=True)
+    (d / "pass2.json").write_text(
+        json.dumps(DOC), encoding="utf-8"
+    )  # texts, importance, a flag, verdicts all wait
+    cards = [i for i in queue(client) if i["panel"] == "pass2" and i["scene"] == "ch1-s002"]
+    assert len(cards) == 1 and TEXTS_WAIT in cards[0]["reason"]
+    assert progress_of(client).stage_open[5] == before + 1
