@@ -1,0 +1,253 @@
+# Leftover clips: every second of a chapter is a scene or skipped on purpose
+
+**Date:** 2026-12-07 · **ADR:** [0090](../../adr/0090-leftover-clips-cover-the-whole-chapter.md) (Proposed) ·
+**Builds on:** ADR 0046 (review app and corrections log), 0048 (segmenter), 0050 (staleness from border fields),
+0052 (confirmed borders to pass 1), 0069 (job queue items), 0083 (the page frame)
+
+**Approved by the maintainer, 2026-12-07:**
+1. **Leftover:** any stretch of a chapter's video covered by no scene (between two scenes, before the first or after
+   the last) that is 2 s or longer. Shorter stretches are ignored.
+2. **Live:** the review app computes leftovers from the current borders (confirmed borders plus corrections) whenever
+   a page is built. A leftover is in the queue as soon as the save that made it lands, with no segmenter re-run. A
+   leftover clip becomes a real scene with a new id when it is confirmed, in the blank-scene shape (no event) that
+   the segmenter already reads (`_known`).
+3. **Starting borders:** a leftover clip starts at exactly the leftover's edges. The reviewer trims it with the same
+   sliders; anything trimmed off comes back as a smaller leftover. This is the loop.
+4. **Nothing to describe here:** a button on a leftover clip records the stretch as skipped (loading screens, menus).
+   It does not come back, and it can be undone like any correction.
+5. **Done:** the chapter view shows coverage ("covered 98% · 2 leftovers (41 s)") and the queue's border count
+   includes leftovers. A chapter is done when no leftovers remain: every stretch is a confirmed scene or skipped.
+
+Every other detail below is marked **(proposed, needs the maintainer's OK)**.
+
+**Design step before code:** this changes three pages (scene borders, chapter view, queue), so mockups in the design
+system come next and are approved before the implementation plan (ADR 0083).
+
+## Why
+The borders page moves one existing scene's start and end (`save_borders` in `review/src/fleet_review/app.py`).
+Shortening a scene frees time that no scene covers. Only scenes in `borders.confirmed.json` are cut and described
+(`cut_chapter` in `segmenter/src/fleet_segment/cutting.py`; the pass 1 runner exports first), so that time gets no
+descriptions, and nothing on any page says so. A segmenter re-run places scenes only for script-table events
+(`run` in `segmenter/src/fleet_segment/pipeline.py`), so it never fills the hole either. The maintainer has already
+shortened one ch1 scene this way.
+
+The maintainer's goal: "ideally i just run through the queue, and another pass generates the leftover clips and i do
+another pass until all are done."
+
+## Goals
+1. Uncovered time shows up in the queue the moment it exists, and nowhere else needs to be checked.
+2. One pass through the queue either turns a leftover into a scene, skips it, or trims it into smaller leftovers.
+3. A confirmed leftover scene goes through export, `fleet-segment shots` and the pass 1 runner like any scene.
+4. The chapter view says how much of the chapter is covered and when it is done.
+
+## Non-goals
+- **Splitting a scene** ("Split here"). Rejected in ADR 0090; a leftover is only uncovered time.
+- **Pass 2 for leftover scenes.** They have no script event and no lines; pass 2 and the listening room keep requiring
+  `evt` or `movie` (`listen.py`). A follow-up decides whether gameplay stretches get a pass 2 of their own.
+- **Detecting cuts inside a leftover.** Its slider ticks come from what the app already has (see The leftover page).
+- **Footage outside the segmenter's scenes,** for example a prologue before the first scene the segmenter placed (see
+  Computing leftovers, extent).
+
+## Terms
+- **Leftover:** a computed stretch, never stored. It has no scene id, only a chapter and two times.
+- **Leftover scene:** what a leftover becomes when confirmed: a real scene, kind `leftover`, id `<chapter>-x<NNN>`.
+- **Skipped stretch:** what a leftover becomes after "Nothing to describe here". Not a scene.
+- The pages say "leftover", never "gap": the listening room already has a "movie gap" legend (`pages.py`, the speech
+  strip), which means a silence inside a movie. **(proposed, needs the maintainer's OK)**
+
+## Computing leftovers
+A pure function in a new `review/src/fleet_review/leftovers.py`, called from `state()` in `app.py` and from the chapter
+API, so the queue, the chapter view and the leftover page always agree.
+
+**Which borders count. (proposed, needs the maintainer's OK)** Every scene of the chapter covers its *shown* borders,
+`SceneView.start.value` .. `SceneView.end.value`, whatever its state: machine, proposed, corrected, stale (which shows
+the machine value) or in conflict. Unreviewed scenes count as covering: they are in the queue already, and if their
+review shortens them the freed time appears then. Leftover scenes count like any scene; skipped stretches count as
+covered. Covered intervals are merged (overlaps are the conflict check's job, not this one), and what remains between
+them, inside the chapter's extent, is the candidate list.
+
+**The chapter's extent. (proposed, needs the maintainer's OK)** From the earliest to the latest of: every scene's
+machine borders in `borders.json`, and every shown border. The review app does not know the video's length
+(`borders.json` has no duration, and the segmenter's `--from`/`--max-hours` mean one longplay file can hold several
+chapters), and the stretch before the segmenter's first scene may be the previous chapter. With this extent, a first
+or last scene that was shortened leaves a leftover at the chapter's edge (decision 1), and another chapter's footage
+never does. Recording the segmenter's searched span in `borders.json` and using it instead is the alternative
+(ADR 0090, Trade-offs).
+
+**The 2 s rule and rounding. (proposed, needs the maintainer's OK)** Borders are saved rounded to 1 ms
+(`save_borders`). A candidate is a leftover when `end - start >= 2.0 - EPS` (`EPS` = 0.0005, as in `state.py`); 1.999 s
+is ignored, 2.000 s is listed. A leftover's edges are its neighbours' exact borders, not snapped to the 0.5 s preview
+keyframe grid (`media.snap`): snapping would leave slivers or overlap a neighbour. Only the preview window is snapped,
+as on the scene page.
+
+**Example (invented):** ch1-s004 shows 380.000-412.500 and ch1-s005 shows 453.500-501.000: one leftover,
+412.500-453.500 (41.0 s), "after ch1-s004, before ch1-s005". A 1.2 s hole between ch1-s005 and ch1-s006 is ignored.
+
+## Leftover addresses and scene ids
+**A leftover's address. (proposed, needs the maintainer's OK)** `/leftover/<chapter>/<start>-<end>` with 3-decimal
+seconds, for example `/leftover/ch1/412.500-453.500`. It has no id because it is not stored. If the address no longer
+matches a current leftover (a neighbour moved meanwhile), the page says "This stretch changed" and links the leftovers
+and scenes that overlap it now; it never saves against an old stretch.
+
+**A leftover scene's id. (proposed, needs the maintainer's OK)** `<chapter>-x<NNN>` (for example `ch1-x001`), its own
+counter per chapter: one more than the highest `x` id in any `leftover` row of `corrections.db`, reverted rows
+included, so an id is never handed out twice. The segmenter's `assign_ids` (`borders.py`) only counts ids that
+fully match `<chapter>-s\d{3}`, so it can never hand out an `x` id, and the review app never hands out an `s` id: the
+two counters cannot collide even if export has not run before a segmenter run. `ch1-x001` passes the scene id rule of
+ADR 0039 (`SCENE` in `runner.py`, `SCENE_ID` in `cutting.py`). Skipped stretches draw from the same counter, so every
+row in History has its own id.
+
+## The leftover page
+The scene borders page (`scene_page` in `pages.py`) with these changes **(proposed, needs the maintainer's OK; the
+mockups settle the look)**:
+- Kicker "Leftover · ch1", title "41.0 s in no scene", and the neighbours named as links: "after ch1-s004, before
+  ch1-s005"; at an edge, "before ch1-s001" or "after ch1-s012". The header pill says "leftover".
+- The video, sliders and readout are the scene page's. Both sliders start at the leftover's edges and may move only
+  inward: the server refuses a start before the leftover's start or an end after its end (400, nothing saved). To give
+  time to a neighbour, the reviewer opens the neighbour's page; this keeps a leftover from ever creating an overlap.
+- The preview window is the leftover plus the usual ±50 s, so the neighbours' ends are visible. Slider ticks are the
+  neighbours' cuts that fall in the window; there is no event row (a leftover has no script event).
+- The primary action is **Make it a scene**: it saves the sliders as they are (untrimmed or trimmed). A second button,
+  **Nothing to describe here**, skips the whole leftover as shown (trimming first is not needed: whatever is skipped
+  is the leftover, not the slider range). Then the page goes to the next queue item, as `save_borders` does.
+- The rail's To do lists the chapter's other leftovers; "How this page works" explains the trim loop in two lines.
+- A confirmed leftover scene opens on the normal scene page afterwards, with the kind shown as "leftover" (today the
+  page shows "in-engine scene" for `evt` and "movie" for everything else, `pages.py`).
+
+## What confirming writes
+**corrections.db (proposed, needs the maintainer's OK).** No schema change. One request writes three rows:
+1. `scene=ch1-x001, target=leftover, kind=set, value={"chapter": "ch1", "as": "scene", "start": 412.5, "end": 453.5,
+   "source_sha256": "<the chapter's borders.json source hash>"}, based_on=<that same source hash>,
+   producer=fleet-review`.
+2. and 3. `border.start` and `border.end`, `kind=confirm`, the same values, `based_on=border_sha(entry)` of the entry
+   below. With both borders confirmed, `scene_views` treats the scene as reviewed, and every existing rule (History,
+   Revert, later moves, staleness) works unchanged.
+
+**The scene list (proposed, needs the maintainer's OK).** `load_scenes` (`sources.py`) gains the store's live
+`leftover` rows with `"as": "scene"` as `SceneBorders`: `event=""`, `kind="leftover"`, `confidence="high"`, no cuts or
+events, `sha256=border_sha({"scene", "event": "", "kind": "leftover", "start", "end"})` from the row,
+`producer="fleet-review"`, and `source`/`source_sha256` from the chapter's `borders.json`. A `borders.json` scene with
+the same id wins (it cannot happen with the `x` counter; the rule only makes it safe). The merged list is re-sorted by
+`(chapter, start)`. The app stays the only owner of leftover scenes: the segmenter never writes them.
+
+**Staleness (ADR 0050) (proposed, needs the maintainer's OK).** A leftover scene has no machine output, so a segmenter
+re-run cannot make its own confirmation stale. It goes stale only if the chapter's video changes: when its `leftover`
+row's `based_on` differs from the chapter's current `source_sha256`, it is shown and queued as stale, with the reason
+"the video changed since this leftover was confirmed". A crash between rows 1 and 3 leaves a scene that is not
+reviewed; it is queued as "not reviewed" and nothing is lost.
+
+**borders.confirmed.json (proposed, needs the maintainer's OK).** `export` already writes every reviewed, non-stale,
+conflict-free view, so a leftover scene is written with no change to the loop:
+`{"scene": "ch1-x001", "event": "", "kind": "leftover", "start": 412.5, "end": 453.5}`. This is the blank-scene shape
+`_known` reads (decision 2). Export also writes skipped stretches in a new optional list,
+`"skipped": [{"id": "ch1-x002", "start": 501.0, "end": 509.5}]`, so the pipeline (and later the mod) can tell
+"nothing here on purpose" from "never reviewed". `_scenes_of` reads only `scenes`, so the segmenter ignores it.
+
+## Skipped stretches
+**Stored (proposed, needs the maintainer's OK)** as one `leftover` row with `"as": "skip"` under its own `x` id, the
+same shape as row 1 above, `reason` defaulting to "nothing to describe here". It is not a scene: it is never in
+`scene_views`, the queue's scene list, export's `scenes`, or a job. It counts as covered.
+
+**Undone (proposed, needs the maintainer's OK)** with the existing Revert: History (`/history/<id>`) accepts a
+leftover id as well as a scene id, and the chapter view's skipped block links to it. Reverting the row brings the
+leftover back on the next page build. Reverting a leftover scene's `leftover` row removes the scene the same way; its
+id is not reused, and any pass 1 results already under `<data>/ch1-x001/` stay on disk, out of export, until the
+maintainer removes them (Risks).
+
+**A neighbour grows into a skipped stretch (proposed, needs the maintainer's OK):** the scene wins and the skipped
+stretch is clipped for coverage; no conflict is raised, since a skip holds no description that could disagree.
+
+## The overlap check and a segmenter re-run
+- **Overlap (proposed, needs the maintainer's OK).** Leftover scenes are in the scene list, so `scene_views` treats
+  them as neighbours like any scene. Their borders are corrected, so a machine border that a re-run moves into one
+  yields to it ("proposed"), and if the reviewer later moves a neighbour's corrected border into one, the older
+  correction is flagged as a conflict (`state.py`, the existing rule). At creation no overlap is possible, because the
+  leftover page only trims inward.
+- **Segmenter re-run: a small segmenter change is required (proposed, needs the maintainer's OK).** Today `_known`
+  puts every confirmed scene without an event into `blank`, and `map_blank` gives a blank scene's id to the first
+  script event whose first heard line falls inside it; a blank scene with none is reported "not carried over", and
+  blank scenes are never written to the new `borders.json`. A leftover scene with a misheard line inside it would
+  therefore hand its id to an event scene, and `calibrate` would then use it as a voice-delay sample. The change:
+  `_known` and `calibrate` skip entries of kind `leftover` when mapping (their ids stay reserved in `taken`). The
+  review app keeps the scene from `corrections.db`, so it survives every re-run; `cut_chapter` already cuts every id in
+  `borders.confirmed.json`, placed by the segmenter or not. This ships in the same PR as the review change.
+- **Stale neighbours.** When a re-run moves a neighbour's machine border, that neighbour's confirmation goes stale
+  (ADR 0050) and shows the new machine value. If it now leaves new uncovered time, that is a new leftover; if it now
+  reaches into a leftover scene, it yields as above.
+
+## Queue and chapter view
+**Queue item (proposed, needs the maintainer's OK).** One `QueueItem` per leftover: `panel="leftover"`, rank 5 (the
+"not reviewed" rank), `url` the leftover's address, reason "leftover: 41.0 s in no scene, after ch1-s004". Its
+`scene` field is the neighbour before it (or the chapter's first scene for a leftover before it), so the existing sort
+(`order[i.scene]`) places it in chapter order right after that scene's own items and never fails on an unknown id.
+Every count built from the queue (the queue page's "N waiting", the chapter's "N to review") therefore includes
+leftovers, as decision 5 asks.
+
+**Chapter view (proposed, needs the maintainer's OK).**
+- Summary line: "14 scenes · 11 confirmed · 0 with a problem · covered 98% · 2 leftovers (41 s)".
+- Covered = 1 − (seconds in leftovers) ÷ (the chapter's extent), rounded **down** to a whole per cent, so it reads
+  100% only when no leftover remains; holes under 2 s do not hold it below 100%.
+- Status pill: "all confirmed" (done) only when every scene is confirmed **and** there are no leftovers; otherwise
+  "N to review", leftovers included.
+- The scene strip (`chapter.js`) draws leftovers as hatched blocks labelled "leftover" that open the leftover page,
+  and skipped stretches as plain muted blocks that open their History. `/api/chapter/<chapter>` gains `leftovers` and
+  `skipped` lists, and `duration` becomes the extent's end.
+- The "Next" link and "Review next →" reach a leftover when it is the first item, through its `url`.
+
+## The leftover that already exists
+Nothing to migrate **(proposed, needs the maintainer's OK)**. The maintainer's shortened ch1 scene left its freed time
+uncovered; because leftovers are computed live, it appears in the queue the first time the app starts with this
+change, provided it is 2 s or longer. If it is at the chapter's edge, the extent rule above (machine borders) is what
+makes it visible. If it is under 2 s it is ignored, as decision 1 says.
+
+## How the description pipeline picks it up
+No change to cutting or the runner **(proposed, needs the maintainer's OK)**:
+1. The leftover scene is confirmed in `scene_views`, so `runnable()` (`app.py`) is true and the queue shows "pass 1
+   not run" (rank 6, ADR 0069) on it, like any scene.
+2. The pass 1 runner's prepare step runs `fleet-review export` (which writes the scene into
+   `borders.confirmed.json`), then `fleet-segment shots --scene ch1-x001`.
+3. `cut_chapter` finds `ch1-x001` in `borders.confirmed.json`, takes the video from `borders.json`'s `source`, and
+   cuts it like any scene; the id passes `SCENE_ID`.
+4. Pass 1 describes its shots; the scene's `kind` is never read on this path.
+
+## Design step (before any code)
+High-fidelity mockups in the design system (ADR 0047 look, ADR 0083 frame), invented data:
+1. the leftover page: untrimmed, trimmed (with the readout of what will come back), at the chapter's edge, and "This
+   stretch changed";
+2. the chapter view: summary with the coverage line, the strip with leftover and skipped blocks, the done state;
+3. the queue with leftover rows among scene rows;
+4. narrow screen (ADR 0084).
+Published as private artifacts and approved by the maintainer before the implementation plan is written.
+
+## Verification
+- **Python (each test red without the change):** leftovers between scenes, at both edges of the extent, none inside a
+  scene; 1.999 s ignored and 2.000 s listed; unreviewed and stale scenes cover their shown borders; a skipped stretch
+  covers; "Make it a scene" writes the three rows and the scene is confirmed; a trimmed save leaves exactly the
+  trimmed-off pieces as leftovers; a save outside the leftover is refused with nothing written; the `x` counter never
+  reuses a reverted id and never yields an `s` id; Revert brings the leftover back; export writes the scene in the
+  blank shape and the `skipped` list; a leftover scene goes stale only when `source_sha256` changes; a queue with a
+  leftover before the first scene sorts without error; coverage rounds down.
+- **Segmenter:** `_known`/`map_blank` never map a `leftover` entry to an event and `calibrate` takes no sample from
+  one; `assign_ids` output is unchanged by `x` ids; `cut_chapter` cuts `ch1-x001`.
+- **Browser check:** walk one invented leftover through trim, "Make it a scene", the smaller leftover, "Nothing to
+  describe here" and Revert; the chapter view reaches "covered 100%" and "all confirmed".
+- Mutation checks (`scripts/mutate.py`) on the 2 s comparison, the extent and the inward-only check. `check.sh` in full.
+
+## Order
+1. Mockups, approved.
+2. Implementation plan, approved, with its execution method.
+3. One PR, held for the maintainer, with ADR 0090 (then Accepted), the runbook's "Fixing a border" and "Segmenter"
+   sections updated, and a learning-log entry.
+
+## Risks
+- **Edge footage the segmenter never placed is invisible** (the extent rule). Accepted for now; the span alternative is
+  recorded in ADR 0090.
+- **Imprecise joins make many small leftovers.** Napkin math (illustrative numbers): a chapter of 40 scenes has 41
+  joins counting both edges; if one in eight drifts by 2 s or more, that is about 5 extra queue items, each one click ("Make it a scene" or "Nothing to
+  describe here"). If that proves noisy, raise the threshold; it is one constant.
+- **Orphaned results** after a leftover scene is reverted (its `x` id is never reused, so they are never mistaken for a
+  new scene's). Listed for the cleanup follow-up, not handled here.
+- **A segmenter run from before this change** could map a leftover scene to an event. Ship the segmenter change in the
+  same PR, and do not run an older segmenter on a chapter with leftover scenes.
+- **Three rows per confirm are not one transaction.** A crash in between leaves an unreviewed scene in the queue; no
+  data is lost.
