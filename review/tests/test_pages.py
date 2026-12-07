@@ -1241,3 +1241,19 @@ def test_leftover_stage_has_frames_without_confidence_and_keeps_its_dirty_reason
     assert "<details class=frames><summary>Exact frames</summary>" in html
     assert "Machine confidence" not in html and "id=row-start" in html
     assert "<p><span id=dirty class=dirty hidden></span></p>" in html
+
+
+def test_leftover_wiring_and_toast_restore_live_in_review_js_once():
+    from fleet_review.pages import asset
+
+    review = asset("review.js").decode("utf-8")
+    queue = asset("queue.js").decode("utf-8")
+    for name in (
+        "function keepToast(",
+        "function takeToast(",
+        "function undoFor(",
+        "function wireLeftover(",
+    ):
+        assert name in review, name
+    assert "wireLeftover(" in queue and "takeToast()" in queue and "undoFor(" in queue
+    assert "This stretch changed" not in queue and "/revert`" not in queue
