@@ -93,6 +93,8 @@
   }
   // A box with nothing in it is never the true answer to "what does the text box call them".
   const boxBlank = text => !String(text).trim();
+  // The table Save is off for a row with no change and for a blank box (the card's Keep is boxBlank alone).
+  const saveBlocked = (dirty, blank) => dirty === 0 || blank;
   const BOX_REASON = "Type what the text box shows";
   // Where the card opens: the step a save's reload stored for this same name, else its first step. A stored step for
   // another name, or a step this name does not have, is ignored.
@@ -176,5 +178,5 @@
                             error: note === NOTES.stale || note === NOTES.staleUndo ||
                                    (typeof note === "string" && note.startsWith(NOTES.unsure)) });
   root.NamesPlan = { filterRows, lineLabel, parseForms, dirtyCount, dirtyText, saveAction, body, nextStep, cardResume, cardSearch,
-                     decideOf, boxBlank, BOX_REASON, reloads, cardAnswer, candVisible, moreText, onAnswer, hashId, onLoad, NOTES };
+                     decideOf, boxBlank, saveBlocked, BOX_REASON, reloads, cardAnswer, candVisible, moreText, onAnswer, hashId, onLoad, NOTES };
 })(globalThis);

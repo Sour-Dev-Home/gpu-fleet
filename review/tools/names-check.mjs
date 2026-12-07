@@ -138,6 +138,18 @@ try {
   const rep = await b.js(`(() => { const f = document.getElementById("card-box");
     f.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", repeat: true, bubbles: true, cancelable: true })); return window.__posts; })()`);
   check("a repeated Enter keydown sends nothing", rep === 0 && await step() === "box", String(rep));
+  // the card's "shared on purpose" box goes through the same guard (ADR 0089). The demo card has no shared form, so
+  // one is added to the card the way the server renders it; the page's own delegated listener handles the clicks. The
+  // server's refusal (400) is stubbed in the page: the box goes back, and no reload follows.
+  await countPosts();
+  const dbl = await b.js(`(async () => { const f = window.fetch; window.fetch = async (u, ...r) => { if (String(u) !== "/api/names") return f(u, ...r);
+      window.__posts++; await new Promise(s => setTimeout(s, 150));
+      return new Response(JSON.stringify({ detail: "shared: no speaker has that form" }), { status: 400, headers: { "content-type": "application/json" } }); };
+    const p = document.createElement("p"); p.innerHTML = "<label><input type=checkbox class=shared-ok data-form='nobody'> shared</label>";
+    document.getElementById("card").append(p); const x = p.querySelector("input"); x.click(); x.click();
+    await new Promise(s => setTimeout(s, 700)); const out = [window.__posts, x.checked]; p.remove(); window.fetch = f; return JSON.stringify(out); })()`);
+  check("a double click on the shared-form box sends one POST, and a refused one puts it back", dbl === "[1,false]", dbl);
+  await countPosts();
   await arm();
   await press(b, "Enter");
   check("Enter in step 3's field saves the box and the card stays for step 4", await settled() && await cardWho() === "Ferryman" && await step() === "when",
@@ -212,6 +224,43 @@ try {
   await typeInto(wbox, "  ");
   check("a blank box disables the row's Save and says why", await b.js(`document.querySelector(${q(save)}).disabled`)
         && await b.js(`document.querySelector(${q(dirty)}).textContent`) === "Type what the text box shows" && await reasonsBeside(), "blank");
+  // a refused save (the server says no; no reload) on a row that went clean during the flight: Save stays off, with
+  // "No changes" beside it, instead of coming back from the state it had when the save began (ADR 0089)
+  await typeInto(wbox, "Wren, the lamplighter");
+  await b.js(`(async () => {
+    const f = window.fetch, box = document.querySelector(${q(wbox)});
+    window.fetch = async (u, ...r) => {
+      if (String(u) !== "/api/names") return f(u, ...r);
+      window.fetch = f; await new Promise(s => setTimeout(s, 150));
+      return new Response(JSON.stringify({ detail: "refused by the check" }), { status: 400, headers: { "content-type": "application/json" } });
+    };
+    document.querySelector(${q(save)}).click();
+    box.value = box.defaultValue; box.dispatchEvent(new Event("input", { bubbles: true }));
+    await new Promise(s => setTimeout(s, 700)); return true; })()`);
+  check("a refused save on a row that went clean leaves Save disabled with No changes", /refused by the check/.test(await toastText())
+        && await b.js(`document.querySelector(${q(save)}).disabled`)
+        && await b.js(`document.querySelector(${q(dirty)}).textContent`) === "No changes",
+        `${await toastText()} / ${await b.js(`document.querySelector(${q(save)}).disabled`)}`);
+  // the other way round: a different, clean row is edited while a refused save is in flight. Its Save was never locked
+  // and the input handler waits while busy, so only the settle step can enable it
+  await typeInto(wbox, "Wren, the lamplighter");
+  const other = await b.js(`(async () => {
+    const a = [...document.querySelectorAll("article.nrow")].find(x => x.dataset.speaker !== "Wren" && x.querySelector("input.box") && x.querySelector("button.save-edit"));
+    const sv = a.querySelector("button.save-edit"), ob = a.querySelector("input.box"), f = window.fetch;
+    if (!sv.disabled) return JSON.stringify({ err: "not clean" });
+    window.fetch = async (u, ...r) => {
+      if (String(u) !== "/api/names") return f(u, ...r);
+      window.fetch = f; await new Promise(s => setTimeout(s, 150));
+      return new Response(JSON.stringify({ detail: "refused by the check" }), { status: 400, headers: { "content-type": "application/json" } });
+    };
+    document.querySelector(${q(save)}).click();
+    ob.value = ob.defaultValue + " (edited)"; ob.dispatchEvent(new Event("input", { bubbles: true }));
+    await new Promise(s => setTimeout(s, 700));
+    const out = { disabled: sv.disabled, reason: a.querySelector(".reason.dirty").textContent };
+    ob.value = ob.defaultValue; ob.dispatchEvent(new Event("input", { bubbles: true })); // leave the page as it was
+    return JSON.stringify(out); })()`);
+  check("a row edited during a refused save has its Save enabled with 1 change not saved afterwards",
+        other === JSON.stringify({ disabled: false, reason: "1 change not saved" }), other);
   await typeInto(wbox, "Wren, the lamplighter");
   await arm();
   await click(b, save);

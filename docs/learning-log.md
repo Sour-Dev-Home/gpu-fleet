@@ -1305,3 +1305,17 @@ only).
 A fix round followed the final whole-branch review. The page's own filter code dropped `?decide=` from the URL on every
 load, so the pin it was built to keep did not survive a reload, and a double click or a held Enter reported a good save
 as a conflict. It now carries the pin, blocks the buttons while a save is in flight, and refuses a blank box.
+
+## 2026-12-06: field borders at 3:1, and two button states after a refused save (ADR 0089)
+
+**Built:** a `--field-edge` token (light `#857d70`, dark `#7a7263`) for every border a user types into (7 of the 34
+`--rule-soft` uses; the other 27 are dividers and card outlines). The settle step of `guarded()` now re-runs the
+rules that decide Keep and every row's Save instead of restoring the state from before the save; the card's
+shared-form box goes through `guarded()`.
+
+**Learned:** the old border was 1.42:1 (light) and 1.37:1 (dark) on `--raised`; the new one is 3.80 / 3.50, and 3.54 /
+3.84 on `--paper`. The same bug showed up twice in one function: "put it back as it was" is wrong whenever the page can
+change during the wait; asking the rule again is right. Red first: the refused-save check failed (`Save` came back
+enabled on a clean row) and the double click on the shared box sent 2 POSTs instead of 1.
+
+**Numbers:** 2 new Python tests, 1 new Node unit test, 3 new browser checks (64 total); cost $0.
