@@ -16,8 +16,14 @@ undecided name)
   The brainstorm wireframes' look (for example black text on a grey input) is **not** the target.
 
 **Spec approved 2026-12-06. Mockups approved 2026-12-06** (invented data except More; the app's own `review.css` and
-fonts): https://claude.ai/artifact/N9Gkm6187BJXnZuG4oMJ92. Build note from the mockups: the green `done` pill is
-~4.4:1 on light paper (the design system flags it); darken `--done` in `review.css` to pass 4.5:1, or use a plain pill.
+fonts): https://claude.ai/artifact/N9Gkm6187BJXnZuG4oMJ92. Build note from the mockups (corrected during the build):
+the design system flagged the green `done` pill at ~4.4:1, but `--done` was already `#386f44`, which passes 4.5:1; no
+colour change was needed, and a contrast test now pins every pill.
+
+**Implementation plan:** [2026-12-06-names-guided-card.md](../plans/2026-12-06-names-guided-card.md) (its "Choices"
+section records where it settled what this spec left open: the `undecide` action, the server-side `said` count, and
+the step resumed after a save's reload). Rulings made during the build: a waiting name that talks in a chapter is
+written guarded all chapter (see Non-goals); the card stays on one name until its last answer (see The card).
 
 **Wireframes** (local only, not committed): `.superpowers/brainstorm/995-1796597062/content/` (`flow-placement.html`,
 `card-steps.html`, `table.html`).
@@ -49,7 +55,9 @@ makes you know that model before you can use it.
 
 ## Non-goals
 - No change to the guard, the bible checks, pass 2, or the chapter views' format, beyond the one new record field
-  below (which the views never carry).
+  below (which the views never carry); except: a waiting name that talks in a chapter is written into that chapter's
+  view guarded all chapter (`shown_from: null`) instead of withholding the view (maintainer, 2026-12-06). An
+  undecided name that is not waiting and talks still withholds the view (ADR 0087).
 - No change to how candidates are found (ADR 0086/0087 rules stay).
 - No other page changes. The queue link keeps its place; only its count's meaning changes (below).
 
@@ -58,6 +66,11 @@ Shown at the top of `/names`, inside the ADR 0083 frame's work area, above the t
 decide**: an undecided name row that is not waiting, in the order of the first line that speaks or says it (today's
 undecided sort). When there is none, the card shrinks to one line: "Nothing to decide" plus, if any, "N waiting for
 later lines" linking to that table filter.
+
+**The card stays on one name until that name's last answer.** A non-final answer redraws with `?decide=<row id>`; the
+pin stays in the URL until a last answer clears it, so an abandoned walk keeps its name on the card on the next visit.
+The usual order picks the next name only when a walk starts or finishes (a step-2 answer can move a name's first line
+later, which would otherwise make the card jump to another name). `card_rows` is ordered by `next_key` alone.
 
 The card header: "To decide: i of n · <speaker>", and the steps done (1 ✓ · 2 ✓ …). **Back** reopens the step before;
 answering it again overwrites the earlier answer.
@@ -145,8 +158,10 @@ An opened row shows every field with its label, always visible (no hidden spans)
 The protagonist row keeps its fixed forms and disabled fields, with the existing hint.
 
 ## Server: `names.py`, `namecands.py`, `pages.py`, `app.py`
-- `names.apply`: actions `wait` and `unwait`; `waiting` validated as `{"said": int >= 0}`, only on undecided name rows;
-  removed on decide/kind-to-role/unwait. `_row_ok` accepts it. The change log records `wait`/`unwait` like the others.
+- `names.apply`: actions `wait`, `unwait` and `undecide` (the table's "back to undecided"); `waiting` validated as
+  `{"said": int >= 0}`, only on undecided name rows; removed on decide/kind-to-role/unwait. `_row_ok` accepts it. The
+  change log records `wait`/`unwait`/`undecide` like the others. `/api/names` counts `said` itself
+  (`namecands.said_count`); a page's number is ignored.
 - `namecands`: the row dict gains `waiting`, `returned` (candidates > said), `lowercase` (count and one example) for
   step 2 and the table. The groups become: `card` (undecided, not waiting or returned), `waiting`, `check`, `decided`;
   `role?` is gone (its reason feeds step 1).
@@ -155,8 +170,8 @@ The protagonist row keeps its fixed forms and disabled fields, with the existing
 - `app.py` `names_todo` counts the card's names.
 
 ## Client: `static/names.js`
-- Each step's buttons post one action and redraw the card from the server's answer (the page already re-renders rows
-  this way).
+- Each step's buttons post one action; the page reloads on the card (as it does after every save) and resumes at the
+  next step for the same name. An answer that is already the row's value posts nothing and moves on.
 - Back is client-side: it shows the previous step with the saved answer selected.
 - The table's open row tracks dirty fields for the "N changes not saved" count.
 - Keyboard: every step's buttons are reachable by Tab; Enter submits step 3; focus moves to the next step's question.

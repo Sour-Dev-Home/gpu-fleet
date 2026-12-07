@@ -24,8 +24,10 @@ before it) was right; the page made you know the model before you could use it.
 2. **Nothing is pre-selected** in step 4, and every question shows its evidence (the flag's reason, the lowercase
    count, the candidate lines).
 3. **A name can wait for later lines**: "Not in the lines loaded yet" stores `waiting: {"said": n}` on the record row
-   (written only when set; views never carry it). It leaves the card and the to-decide count, and returns when the
-   finder has more said-as-name candidates than `n`. A waiting name is an unset name: guarded everywhere (ADR 0085).
+   (written only when set; views never carry it). The server counts `said`; the page never sends it. It leaves the
+   card and the to-decide count, and returns when the finder has more said-as-name candidates than `n`. A waiting name
+   is an unset name: guarded everywhere (ADR 0085). A waiting name that talks in a chapter is written into that
+   chapter's view guarded all chapter (`shown_from: null`) instead of withholding the view (maintainer, 2026-12-06).
 4. **A table of every name** below the card shows results in plain columns (before the reveal, usable from), the
    "needs a look" reason in the row, and one Save per opened row with a count of unsaved changes.
 5. The "Roles to confirm" group and ADR 0087's Save, decide later button are removed: step 1 and step 4 replace them.
@@ -34,20 +36,24 @@ before it) was right; the page made you know the model before you could use it.
 
 - The queue's "Names · N to decide" counts only names on the card. With More waiting, today's count drops to 0 and
   the link reads "Names".
-- A new record field (`waiting`) and two actions (`wait`, `unwait`). Records and views without it are byte-identical.
+- A new record field (`waiting`) and three actions (`wait`, `unwait`, and `undecide` for the table's "back to
+  undecided"; `decide` still refuses "unset"). Records and views without the field are byte-identical.
+- A chapter no longer waits for a name the maintainer has marked as waiting; pass 2 runs with that name hidden all
+  chapter. An undecided name that is not waiting and talks still withholds the view (ADR 0087).
+- The card stays on one name until that name's last answer (`?decide=<row id>` on non-final answers). The pin stays
+  in the URL until a last answer clears it, so an abandoned walk keeps its name on the card on the next visit.
 - A waiting name revealed only at a sentence start with no comma, "!" or "?" never returns by itself (ADR 0087's
   accepted gap); the table's waiting filter keeps it findable.
-- names.js grows: each step posts one action and redraws from the server's answer, so the browser holds no decisions.
+- names.js grows: each step posts one action and the page reloads on the card, so the browser holds no decisions.
 
 ## Trade-offs
 
-| Option | Gain | Cost |
-|---|---|---|
-| **Card for the next name, table for the rest (chosen)** | The next job is where you look; decided names read as results | Two views of the same rows to keep consistent |
-| A separate decide page | A focused, full-page flow | A second page and route; the decided names are a click away |
-| Steps inside the opened row | Closest to today | The job stays hidden in a list (how Save got lost) |
-| Keep the grouped rows, only relabel | Least work | You still need to know the model to use the page |
-| Waiting names stay on the card (no `waiting` field) | No new field | The card nags about a name nobody can decide yet |
+| Chosen | Rejected | What we give up | Revisit when |
+|---|---|---|---|
+| A card for the next name, a table for the rest | A separate decide page | Two views of the same rows to keep consistent; decided names are not on the card | The table is used more than the card |
+| A card for the next name, a table for the rest | Steps inside the opened row | The card is a second place that holds the same row | Never: a job hidden in a list is how Save got lost |
+| A card and a table | Keep the grouped rows, only relabel | More code than a relabel | Someone who knows the model is the only user |
+| A `waiting` field on the record row | Waiting names stay on the card (no field) | One new optional field and three actions | Waiting names fail to return too often |
 
 ## Alternatives considered
 
