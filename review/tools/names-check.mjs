@@ -241,6 +241,26 @@ try {
         && await b.js(`document.querySelector(${q(save)}).disabled`)
         && await b.js(`document.querySelector(${q(dirty)}).textContent`) === "No changes",
         `${await toastText()} / ${await b.js(`document.querySelector(${q(save)}).disabled`)}`);
+  // the other way round: a different, clean row is edited while a refused save is in flight. Its Save was never locked
+  // and the input handler waits while busy, so only the settle step can enable it
+  await typeInto(wbox, "Wren, the lamplighter");
+  const other = await b.js(`(async () => {
+    const a = [...document.querySelectorAll("article.nrow")].find(x => x.dataset.speaker !== "Wren" && x.querySelector("input.box") && x.querySelector("button.save-edit"));
+    const sv = a.querySelector("button.save-edit"), ob = a.querySelector("input.box"), f = window.fetch;
+    if (!sv.disabled) return JSON.stringify({ err: "not clean" });
+    window.fetch = async (u, ...r) => {
+      if (String(u) !== "/api/names") return f(u, ...r);
+      window.fetch = f; await new Promise(s => setTimeout(s, 150));
+      return new Response(JSON.stringify({ detail: "refused by the check" }), { status: 400, headers: { "content-type": "application/json" } });
+    };
+    document.querySelector(${q(save)}).click();
+    ob.value = ob.defaultValue + " (edited)"; ob.dispatchEvent(new Event("input", { bubbles: true }));
+    await new Promise(s => setTimeout(s, 700));
+    const out = { disabled: sv.disabled, reason: a.querySelector(".reason.dirty").textContent };
+    ob.value = ob.defaultValue; ob.dispatchEvent(new Event("input", { bubbles: true })); // leave the page as it was
+    return JSON.stringify(out); })()`);
+  check("a row edited during a refused save has its Save enabled with 1 change not saved afterwards",
+        other === JSON.stringify({ disabled: false, reason: "1 change not saved" }), other);
   await typeInto(wbox, "Wren, the lamplighter");
   await arm();
   await click(b, save);

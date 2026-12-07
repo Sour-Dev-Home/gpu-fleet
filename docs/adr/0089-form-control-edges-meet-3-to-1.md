@@ -19,9 +19,11 @@ make a site-wide token. This is that token.
 1. **A new token, `--field-edge`**, used for the border of anything the user types into or chooses from, and nothing
    else. Light `#857d70`, dark `#7a7263`.
 2. **`--rule-soft` stays as it is**, for dividers, card outlines, table rules and decoration.
-3. The switched rules (6 of the 33 `--rule-soft` uses) are: `textarea`, `.bible input.label`, `.filters input[type=search]`, `.ncard .field`,
-   `.nrow .fields input.box` and `textarea.forms`, and the outer edge of the `.seg` filter group. Buttons and `select`
-   already use `--rule`.
+3. Seven of the 34 `--rule-soft` uses are switched: `textarea`, `.bible input.label`, `.filters input[type=search]`,
+   `.ncard .field`, `.nrow .fields input.box` and `textarea.forms` (one rule), the clickable candidate card `.cand`
+   (a choice control), and the outer edge of the `.seg` filter group. The other 27 stay on `--rule-soft`: dividers,
+   card outlines, table rules, SVG fills and strokes, and the `.seg` inner separators (each button's label and the
+   outer edge already mark that control). Buttons and `select` already use `--rule`.
 4. Two tests pin it: the token is at least 3:1 against `--raised` and `--paper` in both themes, and every rule that
    borders an input or textarea uses it.
 

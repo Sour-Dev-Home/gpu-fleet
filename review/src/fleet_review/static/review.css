@@ -1485,7 +1485,7 @@ button.p:hover:not(:disabled), .btn.p:hover { background: var(--accent); color: 
 .nrow .choose { margin-top: 0.7rem; }
 .cands { display: grid; gap: 0.7rem; margin-bottom: 0.6rem; }
 .cand { display: grid; grid-template-columns: 1.6rem 13rem minmax(0, 1fr); gap: 0.9rem; align-items: start;
-  padding: 0.75rem; border: 1px solid var(--rule-soft); border-radius: var(--radius); cursor: pointer; }
+  padding: 0.75rem; border: 1px solid var(--field-edge); border-radius: var(--radius); cursor: pointer; }
 .cand.sel { border-color: var(--ink); box-shadow: inset 3px 0 0 var(--ink); }
 .cand input[type=radio] { width: 1.1rem; height: 1.1rem; margin: 0.2rem 0 0; accent-color: var(--ink); }
 .cand .what { font-weight: 600; color: var(--ink); display: flex; gap: 0.4rem; align-items: center; flex-wrap: wrap; }

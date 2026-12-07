@@ -1308,9 +1308,9 @@ as a conflict. It now carries the pin, blocks the buttons while a save is in fli
 
 ## 2026-12-06: field borders at 3:1, and two button states after a refused save (ADR 0089)
 
-**Built:** a `--field-edge` token (light `#857d70`, dark `#7a7263`) for every border a user types into (6 of the 33
+**Built:** a `--field-edge` token (light `#857d70`, dark `#7a7263`) for every border a user types into (7 of the 34
 `--rule-soft` uses; the other 27 are dividers and card outlines). The settle step of `guarded()` now re-runs the
-rules that decide Keep and the table Save instead of restoring the state from before the save; the card's
+rules that decide Keep and every row's Save instead of restoring the state from before the save; the card's
 shared-form box goes through `guarded()`.
 
 **Learned:** the old border was 1.42:1 (light) and 1.37:1 (dark) on `--raised`; the new one is 3.80 / 3.50, and 3.54 /
@@ -1318,4 +1318,4 @@ shared-form box goes through `guarded()`.
 change during the wait; asking the rule again is right. Red first: the refused-save check failed (`Save` came back
 enabled on a clean row) and the double click on the shared box sent 2 POSTs instead of 1.
 
-**Numbers:** 2 new Python tests, 1 new Node unit test, 2 new browser checks (63 total); cost $0.
+**Numbers:** 2 new Python tests, 1 new Node unit test, 3 new browser checks (64 total); cost $0.

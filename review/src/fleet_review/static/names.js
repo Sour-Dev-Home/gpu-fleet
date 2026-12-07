@@ -66,7 +66,9 @@
         const locked = [...document.querySelectorAll("[data-busy]")];
         for (const b of locked) { b.disabled = false; delete b.dataset.busy; }
         settleCard(); // then the rules decide again, from the page as it is now
-        for (const b of locked) if (b.matches("button.save-edit")) settleRow(b.closest("article.nrow"));
+        // every row, not only the ones whose Save was locked: a clean row's Save was never locked, and an edit made
+        // during the flight was skipped by the input handler (it waits while busy)
+        for (const a of articles()) settleRow(a);
       }
     }
   }
