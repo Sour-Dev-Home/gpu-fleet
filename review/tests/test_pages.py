@@ -703,6 +703,10 @@ def test_listen_page_header_kicker_back_link_and_pill(data, store):
 def test_listen_page_bar_how_fold_and_order(data, store):
     html = _listen_html(data, store, True)
     assert "<details class=how><summary>How this page works</summary>" in html
+    # heard counts with or without a voice (ADR 0093): the fold must not say a voice is needed
+    how = html[html.index("class=how>") : html.index("</details>", html.index("class=how>"))]
+    assert "Play the scene." in how and "with a voice or without one" in how
+    assert "Play the scene with a voice" not in how
     assert (
         html.index("class=how>")
         < html.index("id=withbar")

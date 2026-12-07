@@ -1139,8 +1139,8 @@ MOVIE_PACING_WHY = "Movies have no text boxes"
 T_UNCHANGED = "T is unchanged"
 LISTEN_HOW = (
     (
-        "Play the scene with a voice. Each text counts as heard once it has played in place; when all are heard, "
-        "mark them reviewed."
+        "Play the scene. Each text counts as heard once it has played in place, with a voice or without one; when "
+        "all are heard, mark them reviewed."
     ),
     "Click a text to edit it. Edits to pass 2 and to the draft are saved together with Save edits.",
 )
