@@ -168,7 +168,7 @@ def test_every_rule_that_borders_a_text_field_uses_field_edge():
             continue
         checked += 1
         assert m.group(1) == "field-edge", (sel.strip(), m.group(1))
-    assert checked >= 5
+    assert checked >= 4  # ADR 0092 dropped .bible input.label: the global field box covers it
 
 
 def test_under_900_px_the_work_comes_before_the_rail():
@@ -246,15 +246,16 @@ def test_stage_button_edge_meets_3_to_1():
 
 
 def test_unpicked_frame_tile_edge_meets_3_to_1():
-    # census failure 2: the tile's 2px --fleet-line edge on the dark paper, 1.48:1. On the light paper the tile's dark
-    # fill is its edge.
-    from cssfacts import decls
+    # census failure 2: the old tile's 2px --fleet-line edge, 1.48:1. ADR 0092: the frame tile sits on the stage and
+    # its frame's edge is --fleet-dim, 3:1 there in both themes.
+    from cssfacts import css, decls
 
-    assert decls(".bible .cands figure.cand")["border"] == "2px solid var(--fleet-dim)"
-    th = _themes()
-    for bg in ("paper", "raised"):
-        assert _contrast(th["dark"]["fleet-dim"], th["dark"][bg]) >= 3.0, bg
-        assert _contrast(th["light"]["fleet-stage-2"], th["light"][bg]) >= 3.0, bg
+    assert decls(".tframe")["border"] == "1px solid var(--fleet-dim)"
+    assert "figure.cand" not in css()  # the old candidate tile is gone
+    for name in ("light", "dark"):
+        t = _themes()[name]
+        for bg in STAGE_BACKS:
+            assert _contrast(t["fleet-dim"], t[bg]) >= 3.0, (name, bg)
 
 
 def test_segment_dividers_meet_3_to_1():
@@ -268,16 +269,22 @@ def test_image_buttons_have_no_edge_of_their_own():
     # census failure 4: a --rule-soft edge, 1.42:1; the frame's container gives the edge (spec, Buttons)
     from cssfacts import decls
 
-    assert decls(".bible button.thumb")["border"] == "0"
+    assert decls(".speaker-card button.thumb")["border"] == "0"
+    assert decls(".tframe .thumb")["border"] == "0"  # the frame tile's image (ADR 0092)
 
 
 def test_view_large_is_a_readable_stage_button():
-    # census failure 5: "view large" took button.thumb's line-height 0 and the --ink text on the stage, 1.04:1
-    from cssfacts import decls
+    # census failure 5: "view large" took button.thumb's line-height 0 and the --ink text on the stage, 1.04:1.
+    # ADR 0092: it is a plain stage button (button.view-large, no .thumb), so it keeps the button's line-height.
+    import re
 
-    d = decls(".bible .cands button.thumb.view-large")
-    assert d["line-height"] == "1.2" and d["color"] == "var(--fleet-ink)"
-    assert d["border"] == "1px solid var(--fleet-dim)" and d["min-height"] == "40px"
+    from cssfacts import css, decls
+
+    assert not re.search(r"\.thumb\.view-large|\.view-large[^{]*\{[^}]*line-height:\s*0", css())
+    assert decls("button")["font"] == "600 var(--step--1) / 1.2 var(--font-text)"
+    assert decls("button")["min-height"] == "40px"
+    d = decls(".stage button")
+    assert d["color"] == "var(--fleet-ink)" and d["border-color"] == "var(--fleet-dim)"
     t = _themes()["light"]
     assert _contrast(t["fleet-ink"], t["fleet-stage-2"]) >= 4.5
 

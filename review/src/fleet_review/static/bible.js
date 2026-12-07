@@ -1,6 +1,8 @@
-// The bible page (spec 2026-12-04 section 3; task 13g): every action is one POST; the server checks and logs it.
-// post() (review.js) throws the server's sentence on a non-2xx answer, which toast() shows. The choices are in
-// bible-plan.js (tested in Node); this file only reads and writes the DOM, every string through textContent.
+// The story-bible page (ADR 0092): one character at a time. Every card is server-rendered and all but one hidden;
+// only the shown card's tiles (and images) are in the DOM. Keep | Drop answers one frame (the grease-pencil circle
+// is the feedback, no toast); every action is one POST and the server checks and logs it. post() and toast() are
+// review.js's; the choices are bible-plan.js's (tested in Node); this file reads and writes the DOM, every string
+// through textContent.
 "use strict";
 (function () {
   const root = document.querySelector("div.bible");
@@ -8,75 +10,52 @@
   const P = window.BiblePlan;
   const url = `/api/chapter/${root.dataset.chapter}/bible`;
   const entities = JSON.parse(root.dataset.entities || "[]");
-  // A one-card action (save, add, remove) refreshes only that card from the server's page: no reload, no scroll
-  // jump. A multi-card action (split, merge, confirm) reloads, and comes back to where the reviewer was.
-  const SCROLL = "fleet-bible-scroll";
-  // Typed text lives only in the page until Save: a refresh carries it over, and a whole-page reload waits for it.
+  const byId = id => entities.find(e => e.id === id) || null;
+  const cardOf = id => root.querySelector(`article.entity[data-id="${CSS.escape(id)}"]`);
+  const el = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n; };
+  const SVG = "http://www.w3.org/2000/svg";
+  const GP = "M40 10C78 0 140 4 152 36C162 70 104 92 52 86C14 82 2 58 12 34C20 18 40 10 66 8"; // styleguide._GP
+
+  // Typed text lives only in its (hidden) article until Save, so it survives navigation.
   const valuesOf = card => ({ label: card.querySelector("input.label").value, full: card.querySelector(".full").value,
                               speaker: card.querySelector("select.speaker").value });
   const unsaved = card => P.unsavedFields(card._saved || {}, valuesOf(card));
-  const send = async (body, id, focus, done) => {
-    if (!id) {
-      const problem = P.reloadProblem([...document.querySelectorAll("article.entity")]
-        .filter(c => unsaved(c).length).map(c => c.dataset.id));
-      if (problem) { toast(problem, true); return; }
-    }
+  const dirty = id => { const c = cardOf(id); return !!c && unsaved(c).length > 0; };
+  const nameOf = id => { const c = cardOf(id); return (c && c.querySelector(".cname").textContent) || id; };
+
+  let cur = null; // the shown character's id
+  const opened = new Set(); // ids whose "Show N more" was pressed this session
+  const splits = new Map(); // id -> Set of scenes marked "Splits off"
+  const pending = new Map(); // "id|key" -> {answer, seq}: an answer posted, not yet acknowledged
+  let seq = 0;
+  const ticked = id => { if (!splits.has(id)) splits.set(id, new Set()); return splits.get(id); };
+
+  // ---- whole-page actions (split, merge, confirm) reload; refused while any card has unsaved fields ----
+  async function sendPage(body, landOn) {
+    const problem = P.reloadProblem(entities.filter(e => dirty(e.id)).map(e => nameOf(e.id)));
+    if (problem) { toast(problem, true); return; }
     try {
       await post(url, body);
-      // a save sends the card's fields, so nothing typed is left to carry over
-      if (id) { await refreshCard(id, focus, body.action !== "edit"); if (done) toast(done); }
-      else { sessionStorage.setItem(SCROLL, String(window.scrollY)); location.reload(); }
+      history.replaceState(null, "", "#c=" + (landOn || cur));
+      location.reload();
     } catch (e) { toast(String(e.message || e), true); }
-  };
-  const back = sessionStorage.getItem(SCROLL);
-  if (back != null) { sessionStorage.removeItem(SCROLL); window.scrollTo(0, Number(back)); }
-  const cardOf = (doc, id) => doc.querySelector(`article.entity[data-id="${CSS.escape(id)}"]`);
-  async function refreshCard(id, focus, keepTyped) {
-    const r = await fetch(location.href, { credentials: "same-origin" });
+  }
+  // Fresh data for one entity from the server's page (after an Undo, a Save or a place click).
+  async function refreshEntity(id) {
+    const r = await fetch(location.pathname, { credentials: "same-origin" });
     if (!r.ok) throw new Error(`saved, but the page could not refresh (${r.status}): reload it`);
     const doc = new DOMParser().parseFromString(await r.text(), "text/html");
-    const fresh = cardOf(doc, id), old = cardOf(document, id);
-    if (!fresh || !old) { location.reload(); return; } // the card is gone (merged): show the whole page
-    entities.splice(0, entities.length, ...JSON.parse(doc.querySelector("div.bible").dataset.entities || "[]"));
-    syncRail(doc);
-    const typed = keepTyped ? valuesOf(old) : null, fields = keepTyped ? unsaved(old) : [];
-    // keep the clicked control where it was on screen: the card's header can reflow (a pill, a count) above it
-    // When the control is gone from the refreshed card, the card itself is the anchor on both sides (final re-review
-    // N1: mixing the old control's top with the new card's jumped the page by the control's offset in the card).
-    const ctl = card => (focus && card.querySelector(focus)) || null;
-    const top = n => n.getBoundingClientRect().top;
-    const before = { ctl: ctl(old) && top(ctl(old)), card: top(old) };
-    const node = document.adoptNode(fresh);
-    old.replaceWith(node);
-    wire(node);
-    // the speaker first: changing it can refill an untouched label, which the typed label then overrides
-    if (fields.includes("speaker")) {
-      node.querySelector("select.speaker").value = typed.speaker;
-      node.querySelector("select.speaker").dispatchEvent(new Event("change"));
-    }
-    if (fields.includes("label")) node.querySelector("input.label").value = typed.label;
-    if (fields.includes("full")) node.querySelector(".full").value = typed.full;
-    updateState(node);
-    for (const c of document.querySelectorAll("article.entity")) updateState(c); // the fresh rail lost the unsaved rows
-    const now = ctl(node);
-    window.scrollBy(0, now && before.ctl != null ? top(now) - before.ctl : top(node) - before.card);
-    const f = focus && node.querySelector(focus);
-    if (f) f.focus({ preventScroll: true });
+    const fresh = JSON.parse(doc.querySelector("div.bible")?.dataset.entities || "[]").find(x => x.id === id);
+    const e = byId(id);
+    if (!fresh || !e) { location.reload(); return null; }
+    const keys = x => (x.frames || []).map(f => P.key(f.scene, f.shot)).join(",");
+    const same = keys(e) === keys(fresh) && !!e.needs_place === !!fresh.needs_place;
+    Object.keys(e).forEach(k => delete e[k]);
+    Object.assign(e, fresh);
+    if (id === cur) { if (same) paintAll(); else drawTiles(id); }
+    update();
+    return e;
   }
-  // After a card refresh the rail's To do, Confirm and its reason come from the same fetched page: a Save can finish
-  // an item. The server's state is kept apart (`server`), and updatePage applies P.confirmState on top of it: unsaved
-  // cards can only disable Confirm, never enable it past the server's rule.
-  const whyEl = document.querySelector(".phead .why"), confirmBtn = document.getElementById("confirm");
-  const server = { disabled: !!(confirmBtn && confirmBtn.disabled), why: whyEl ? whyEl.textContent : "" };
-  function syncRail(doc) {
-    const pick = d => d.querySelector("aside.rail ul.todo, aside.rail .todo-none");
-    const old = pick(document), fresh = pick(doc);
-    if (old && fresh) old.replaceWith(document.adoptNode(fresh));
-    const theirs = doc.getElementById("confirm"), theirWhy = doc.querySelector(".phead .why");
-    if (theirs) server.disabled = theirs.disabled;
-    if (theirWhy) server.why = theirWhy.textContent;
-  }
-  const el = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n; };
 
   // ---- the lightbox: one at a time, video only on click (preload=none), Esc or Close stops it ----
   const box = document.getElementById("lightbox");
@@ -114,7 +93,7 @@
   box.addEventListener("close", stop); // Esc closes a modal dialog too
   video.addEventListener("timeupdate", () => { if (clip && video.currentTime >= clip.to - clip.from) video.pause(); });
   document.addEventListener("click", e => {
-    const thumb = e.target.closest("button.thumb");
+    const thumb = e.target.closest("button.thumb, button.view-large");
     if (thumb && !box.contains(thumb)) open(thumb, thumb.dataset.kind === "line"); // a speaker's line plays at once
   });
 
@@ -125,7 +104,7 @@
     panel.hidden = !opening;
     btn.setAttribute("aria-expanded", String(opening));
     if (!opening) return;
-    panel.replaceChildren(el("p", "dim", `Merge ${card.dataset.id} into:`));
+    panel.replaceChildren(el("p", "dim", `Merge ${nameOf(card.dataset.id)} into:`));
     const choices = P.mergeChoices(entities, card.dataset.id);
     if (!choices.length) panel.append(el("p", "dim", "No other entity of this kind."));
     for (const c of choices) {
@@ -137,243 +116,441 @@
         Object.assign(img, { loading: "lazy", src: c.thumb, alt: "", width: 96, height: 54 });
         b.append(img);
       }
-      b.append(el("span", null, `${c.label} (${c.id})`));
+      b.append(el("span", null, nameOf(c.id)));
       panel.append(b);
     }
   }
 
-  // ---- the label follows "Who is this": the protagonist locks it, a role box fills it while untouched ----
+  // ---- the label follows "Name in the script": the protagonist locks it, a role box fills it while untouched ----
   const labels = JSON.parse(root.dataset.labels || "{}");
   function applyLabel(card, st) {
     const input = card.querySelector("input.label"), sel = card.querySelector("select.speaker");
-    const draft = (entities.find(e => e.id === card.dataset.id) || {}).draft ?? null;
+    const draft = (byId(card.dataset.id) || {}).draft ?? null;
     const r = P.labelChoice(labels[sel.value] || null, input.value, draft, st.last, st.kept);
     input.value = r.label;
     input.readOnly = r.readOnly;
     input.title = r.readOnly ? "Set by the link: unlink to edit the label." : "";
-    card.querySelector("header h3").dataset.label = r.label;
+    card.querySelector("header.chead").dataset.label = r.label;
     return r;
   }
-
-  // ---- the card's one frames grid (spec 2026-12-05, Bible card): every candidate and placed shot, captioned with
-  // its scene, shot and dialogue line; picked ones offer "remove", greyed ones "add"; "not this one" per scene ----
-  // the frames this page removed from a card, by card id: kept in its grid with "add" (P.keepRemoved)
-  const removedOf = new Map();
-  function showCandidates(card) {
-    const e = entities.find(x => x.id === card.dataset.id), panel = card.querySelector("div.cands");
-    const list = e ? P.keepRemoved(P.candidateChoices(e), removedOf.get(card.dataset.id)) : [];
-    panel._list = list; // what a remove records (removedOf)
-    panel.replaceChildren();
-    const place = !!(e && e.needs_place); // ADR 0080: code could not locate this speaker; the reviewer clicks them
-    panel.classList.toggle("place", place);
-    if (!list.length) return;
-    if (place && e.place) panel.append(el("p", "place-note", P.placeNote(e.place)));
-    const frames = el("div", "frames");
-    const ticks = new Set(); // the scenes whose first picked frame carries "not this one"
-    for (const c of list) {
-      const fig = el("figure", c.picked ? "cand picked" : c.removed ? "cand removed" : "cand");
-      fig.dataset.scene = c.scene;
-      const alt = `${c.scene} shot ${c.shot}`;
-      if (place && c.src) {
-        const wrap = el("div", "place-frame");
-        const img = el("img", "place-target");
-        Object.assign(img, { loading: "lazy", src: c.src, alt: `${alt}: click the speaker`, width: 320, height: 180 });
-        Object.assign(img.dataset, { scene: c.scene, shot: String(c.shot) });
-        wrap.append(img);
-        const at = P.markerAt(e.place, c.scene, c.shot);
-        if (at) { const m = el("span", "place-marker"); Object.assign(m.style, at); wrap.append(m); }
-        fig.append(wrap);
-        const t = el("button", "thumb view-large", "view large"); // the lightbox, as on the other cards
-        t.type = "button";
-        Object.assign(t.dataset, { scene: c.scene, t: c.t.toFixed(3), end: c.end == null ? "" : c.end.toFixed(3), kind: "shot", src: c.src, alt });
-        fig.append(t);
-      } else if (c.src) {
-        // the same lightbox as the strips: click to see it large and play the shot with sound
-        const t = el("button", "thumb");
-        t.type = "button";
-        Object.assign(t.dataset, { scene: c.scene, t: c.t.toFixed(3), end: c.end == null ? "" : c.end.toFixed(3), kind: "shot", src: c.src, alt });
-        t.setAttribute("aria-label", `Show ${alt} large`);
-        const img = el("img");
-        Object.assign(img, { loading: "lazy", src: c.src, alt, width: 320, height: 180 });
-        t.append(img);
-        fig.append(t);
-      } else fig.append(el("span", "thumb none", "no frame"));
-      const cap = el("figcaption"), where = el("a", null, alt);
-      where.href = `/scene/${encodeURIComponent(c.scene)}/listen`;
-      cap.append(where);
-      if (c.text) cap.append(el("span", "line", ` · “${c.text}”`));
-      const row = el("div", "row");
-      row.append(el("span", null, place ? "click the speaker" : c.picked ? "kept" : c.removed ? "removed" : "not added"));
-      if (!place && c.picked && !ticks.has(c.scene)) { // a split moves whole scenes: one tick per scene
-        ticks.add(c.scene);
-        const lab = el("label", "check"), box = el("input", "not-this");
-        box.type = "checkbox";
-        box.dataset.scene = c.scene;
-        lab.append(box, " not this one");
-        row.append(lab);
-      }
-      if (c.toggle) {
-        const b = el("button", "cand-toggle", c.label);
-        b.type = "button";
-        Object.assign(b.dataset, { scene: c.scene, shot: String(c.shot), on: String(c.on) });
-        row.append(b);
-      }
-      fig.append(cap, row);
-      frames.append(fig);
-    }
-    panel.append(frames);
+  // The title is who the card is once linked, else its label, else its id (pages.bible_page's name_of).
+  function retitle(card) {
+    const sel = card.querySelector("select.speaker");
+    const label = card.querySelector("input.label").value.trim();
+    card.querySelector(".cname").textContent = sel.value ? sel.selectedOptions[0].textContent : label || card.dataset.id;
   }
 
   // ADR 0080: the description fleet-pass2 bible --placed wrote for this card goes into its empty boxes, unsaved:
-  // the reviewer reads it where it will live and keeps it with the ordinary Save
-  // (ADR 0083: the note sits under each filled box; the card's "filled in, not saved" To do row says the rest)
+  // the reviewer reads it where it will live and keeps it with the ordinary Save ("Not saved" says the rest).
   function fillPlaced(card) {
-    const e = entities.find(x => x.id === card.dataset.id);
+    const e = byId(card.dataset.id);
     const got = e ? P.placedOffer(e) : null, fill = P.placedFill(got, valuesOf(card));
     if (!got) return;
     for (const [sel, text] of [["input.label", fill.label], [".full", fill.full]]) {
       if (text == null) continue;
-      const box = card.querySelector(sel);
-      box.value = text;
-      box.classList.add("filled");
-      box.after(el("p", "flag", "filled from your click, not saved"));
+      const input = card.querySelector(sel);
+      input.value = text;
+      input.classList.add("filled");
     }
   }
 
-  // ---- the card's state (ADR 0083): unsaved cards say so, carry the accent, and are listed in To do ----
-  function todoList() {
-    const rail = document.querySelector("aside.rail");
-    if (!rail) return null;
-    let ul = rail.querySelector("ul.todo");
-    if (!ul) {
-      ul = el("ul", "todo");
-      const none = rail.querySelector(".todo-none");
-      if (none) none.replaceWith(ul); else return null;
+  // ---- tiles: exactly the /styleguide "Frame tile" markup ----
+  const frameOf = (e, key) => (e.frames || []).find(f => P.key(f.scene, f.shot) === key);
+  function lightboxData(n, f, alt) {
+    Object.assign(n.dataset, { scene: f.scene, t: Number(f.t).toFixed(3), end: f.end == null ? "" : Number(f.end).toFixed(3),
+                               kind: "shot", src: f.src, alt });
+  }
+  function tile(e, f) {
+    const key = P.key(f.scene, f.shot), alt = `${f.scene} shot ${f.shot}`, place = !!e.needs_place;
+    const fig = el("figure", "tile");
+    fig.dataset.key = key;
+    fig.dataset.m = "";
+    const frame = el("div", "tframe");
+    if (place && f.src) { // ADR 0080: click the speaker in the frame; the marker shows the click
+      const img = el("img", "place-target");
+      Object.assign(img, { loading: "lazy", src: f.src, alt: `${alt}: click the speaker`, width: 320, height: 180 });
+      Object.assign(img.dataset, { scene: f.scene, shot: String(f.shot) });
+      frame.append(img);
+      const at = P.markerAt(e.place, f.scene, f.shot);
+      if (at) { const m = el("span", "place-marker"); Object.assign(m.style, at); frame.append(m); }
+    } else if (f.src) {
+      const b = el("button", "thumb");
+      b.type = "button";
+      b.setAttribute("aria-label", `Show ${alt} large`);
+      lightboxData(b, f, alt);
+      const img = el("img");
+      Object.assign(img, { loading: "lazy", src: f.src, alt, width: 320, height: 180 });
+      b.append(img);
+      frame.append(b);
+    } else frame.append(el("span", "thumb none", "no frame"));
+    const svg = document.createElementNS(SVG, "svg");
+    svg.setAttribute("class", "gp");
+    svg.setAttribute("viewBox", "0 0 160 90");
+    svg.setAttribute("preserveAspectRatio", "none");
+    svg.setAttribute("aria-hidden", "true");
+    svg.setAttribute("focusable", "false");
+    for (const cls of ["gp-halo", "gp-ink"]) {
+      const p = document.createElementNS(SVG, "path");
+      p.setAttribute("class", cls);
+      p.setAttribute("pathLength", "1");
+      p.setAttribute("d", GP);
+      svg.append(p);
     }
-    return ul;
+    frame.append(svg, el("span", "pill stale tsplit", "Splits off"));
+    const caption = el("figcaption"), where = el("a", null, alt);
+    where.href = `/scene/${encodeURIComponent(f.scene)}/listen`;
+    caption.append(where);
+    if (f.text) caption.append(el("span", "line", ` · “${f.text}”`));
+    caption.title = f.text ? `${alt} · “${f.text}”` : alt;
+    const row = el("div", "trow");
+    if (place && f.src) { // ruling B9: the left cell opens the lightbox instead of "Suggested: …"
+      const v = el("button", "view-large", "View large");
+      v.type = "button";
+      lightboxData(v, f, alt);
+      row.append(v);
+    } else row.append(el("span", "tsug"));
+    const seg = el("div", "seg");
+    seg.setAttribute("role", "group");
+    seg.setAttribute("aria-label", alt);
+    seg.dataset.decision = "";
+    for (const a of ["keep", "drop"]) {
+      const b = el("button", null, a === "keep" ? "Keep" : "Drop");
+      b.type = "button";
+      b.dataset.answer = a;
+      b.setAttribute("aria-pressed", "false");
+      seg.append(b);
+    }
+    row.append(seg);
+    const toggle = el("button", "tsplit-toggle", "Splits off");
+    toggle.type = "button";
+    toggle.setAttribute("aria-pressed", "false");
+    fig.append(frame, caption, row, toggle);
+    return fig;
   }
-  // The page's own row for a card: kind "filled" (a description filled from the click, not saved yet: it stands in
-  // for the server's "needs placing" row, which is hidden meanwhile), "unsaved" (typed edits), or null for none.
-  // Rows keep the spec's order among the server's (bible-plan.TODO_ORDER).
-  const TEXT = { filled: "filled in, not saved", unsaved: "not saved" };
-  function setTodoRow(id, name, kind) {
-    const ul = todoList();
-    if (!ul) return;
-    const href = `#card-${id}`;
-    for (const li of ul.querySelectorAll("li[data-kind=place]"))
-      if (li.querySelector("a")?.getAttribute("href") === href) li.hidden = kind === "filled";
-    let mine = [...ul.querySelectorAll("li[data-unsaved]")].find(li => li.dataset.unsaved === id);
-    if (mine && mine.dataset.kind !== kind) { mine.remove(); mine = null; }
-    if (kind && !mine) {
-      const li = el("li"), a = el("a");
-      li.dataset.unsaved = id;
-      li.dataset.kind = kind;
-      a.href = href;
-      a.append(el("span", null, `${name}: ${TEXT[kind]}`), el("span", "n", "save"));
-      li.append(a);
-      const rows = [...ul.children];
-      ul.insertBefore(li, rows[P.todoInsertAt(rows.map(r => r.dataset.kind || ""), kind)] || null);
-    } else if (kind) mine.querySelector("span").textContent = `${name}: ${TEXT[kind]}`;
-    if (!ul.children.length) ul.replaceWith(el("p", "todo-none", "Nothing left to do."));
+  // The answer a tile shows: the one in flight, else the server's.
+  function answerOf(e, key) {
+    const p = pending.get(`${e.id}|${key}`);
+    return p ? { mark: p.answer, saved: false } : { mark: (e.marks || {})[key] || null, saved: key in (e.marks || {}) };
   }
-  // The header follows the cards: "N of M cards saved", and Confirm's reason names the unsaved ones
-  const summary = document.querySelector(".phead .pstat span:not(.pill)");
-  function updatePage() {
-    const all = [...root.querySelectorAll("article.entity")];
-    const dirty = all.filter(c => unsaved(c).length).length;
-    const saved = all.filter(c => ["saved", "no shots"].includes(c.querySelector(".state .pill").textContent)).length;
-    if (summary) summary.textContent = P.savedLine(saved, all.length, summary.textContent);
-    const c = P.confirmState(server, dirty);
+  function paint(fig) {
+    const e = byId(cur), key = fig.dataset.key, f = e && frameOf(e, key);
+    if (!f) return;
+    const a = answerOf(e, key), s = P.tileState(f, a.mark, ticked(e.id).has(f.scene));
+    fig.dataset.m = s.m;
+    for (const b of fig.querySelectorAll(".seg button")) {
+      const on = b.dataset.answer === s.pressed;
+      b.setAttribute("aria-pressed", String(on));
+      b.toggleAttribute("data-saved", on && a.saved);
+    }
+    const sug = fig.querySelector(".tsug");
+    if (sug) sug.textContent = s.suggested;
+    fig.toggleAttribute("data-split", s.split);
+    const t = fig.querySelector(".tsplit-toggle");
+    t.setAttribute("aria-pressed", String(s.split));
+    t.hidden = !s.canSplit;
+  }
+  const gridOf = id => cardOf(id).querySelector(".tgrid");
+  const paintAll = () => { if (cur) for (const t of gridOf(cur).querySelectorAll("figure.tile")) paint(t); };
+  function drawTiles(id) {
+    const e = byId(id), grid = gridOf(id);
+    const all = opened.has(id) ? e.frames || [] : (e.frames || []).filter(f => f.shown);
+    grid.classList.add("still"); // circles already kept show drawn, without the stroke animation
+    grid.replaceChildren(...all.map(f => tile(e, f)));
+    for (const t of grid.children) paint(t);
+    requestAnimationFrame(() => requestAnimationFrame(() => grid.classList.remove("still")));
+  }
+  const hiddenCount = e => opened.has(e.id) ? 0 : (e.frames || []).filter(f => !f.shown).length;
+
+  // ---- navigation ----
+  const ids = entities.map(e => e.id);
+  const clist = document.getElementById("clist");
+  if (!clist) return; // no characters: only the lightbox (speaker cards) is live
+  function show(id, opts = {}) {
+    if (!byId(id) || !cardOf(id)) return;
+    closeList(false);
+    for (const c of root.querySelectorAll("article.entity")) {
+      const on = c.dataset.id === id;
+      c.hidden = !on;
+      c.classList.toggle("needs", on);
+      if (!on) c.querySelector(".tgrid").replaceChildren(); // only the shown card's images are in the DOM
+    }
+    cur = id;
+    drawTiles(id);
+    history.replaceState(null, "", "#c=" + id);
+    update();
+    if (opts.focus !== false) {
+      const h = cardOf(id).querySelector("h2");
+      h.focus({ preventScroll: true });
+      if (h.getBoundingClientRect().top < 0) cardOf(id).scrollIntoView({ block: "start" });
+    }
+  }
+  const step = d => { const i = ids.indexOf(cur) + d; if (i >= 0 && i < ids.length) show(ids[i]); }; // never wraps
+  const fromHash = () => { const m = /^#c=(.+)$/.exec(location.hash); return m ? decodeURIComponent(m[1]) : null; };
+  window.addEventListener("hashchange", () => { const id = fromHash(); if (id && id !== cur) show(id); });
+
+  // ---- the character list ("All characters"): in place under the shown card's header ----
+  const q = clist.querySelector("#clist-q");
+  function renderList() {
+    const s = q.value;
+    const row = e => {
+      const li = el("li", "lrow"), b = el("button");
+      b.type = "button";
+      b.dataset.id = e.id;
+      b.append(nameOf(e.id));
+      const why = P.rowReason(e, e.marks, dirty(e.id));
+      if (why) b.append(" ", el("span", "dim", why));
+      li.append(b);
+      if (e.id === cur) li.setAttribute("aria-current", "true");
+      li.hidden = !P.matches({ shown: nameOf(e.id), label: e.label }, s);
+      return li;
+    };
+    const todo = entities.filter(e => !e.done), ok = entities.filter(e => e.done);
+    const todoRows = todo.map(row), okRows = ok.map(row);
+    clist.querySelector(".clist-todo ul").replaceChildren(...todoRows);
+    clist.querySelector(".clist-todo .sect").textContent = `To mark (${todo.length})`;
+    const done = clist.querySelector("details.clist-done");
+    done.querySelector("ul").replaceChildren(...okRows);
+    done.querySelector("summary").textContent = `Done (${ok.length})`;
+    const seenTodo = todoRows.some(li => !li.hidden), seenOk = okRows.some(li => !li.hidden);
+    if (s.trim()) done.open = seenOk && !seenTodo;
+    clist.querySelector("p.empty").hidden = seenTodo || seenOk;
+  }
+  function openList() {
+    const card = cardOf(cur);
+    card.querySelector("header.chead").after(clist);
+    clist.hidden = false;
+    card.querySelector("button.all").setAttribute("aria-expanded", "true");
+    q.value = "";
+    clist.querySelector("details.clist-done").open = false;
+    renderList();
+    q.focus();
+  }
+  function closeList(refocus) {
+    if (clist.hidden) return;
+    clist.hidden = true;
+    for (const b of root.querySelectorAll("button.all")) b.setAttribute("aria-expanded", "false");
+    if (refocus && cur) cardOf(cur).querySelector("button.all").focus();
+  }
+  q.addEventListener("input", renderList);
+  clist.addEventListener("keydown", e => { if (e.key === "Escape") { e.preventDefault(); closeList(true); } });
+  clist.addEventListener("click", e => {
+    const b = e.target.closest("button[data-id]");
+    if (b) { closeList(false); show(b.dataset.id); }
+  });
+
+  // ---- the header, progress, list and Confirm follow every change ----
+  const confirmBtn = document.getElementById("confirm"), confirmWhy = document.getElementById("confirm-why");
+  const nextTodo = root.querySelector("a.next-todo");
+  const line = document.querySelector(".progress-line"), bar = document.querySelector(".progress-bar");
+  for (const e of entities) e.done = P.doneOf(e, e.marks, false);
+  // The server's own blocker (no script table) stays; "N characters still to mark" is the page's to recompute.
+  const notDone0 = entities.filter(e => !e.done).length;
+  const rendered = { disabled: !!(confirmBtn && confirmBtn.disabled), why: confirmWhy ? confirmWhy.textContent : "" };
+  const server = rendered.disabled && rendered.why === P.confirmState({ disabled: false }, notDone0).why
+    ? { disabled: false, why: "" } : rendered;
+  function update() {
+    for (const e of entities) e.done = P.doneOf(e, e.marks, dirty(e.id));
+    const done = entities.filter(e => e.done).length, total = entities.length;
+    if (line) line.textContent = P.progressLine(done, total);
+    if (bar) {
+      bar.setAttribute("aria-valuenow", String(done));
+      bar.setAttribute("aria-label", P.progressLine(done, total));
+      bar.querySelector("i").style.width = `${total ? (100 * done) / total : 0}%`;
+    }
+    const c = P.confirmState(server, total - done);
     if (confirmBtn) {
       confirmBtn.disabled = c.disabled;
       // the reason is linked only while Confirm is disabled; enabled, it would read as what Confirm does
       if (c.disabled) confirmBtn.setAttribute("aria-describedby", "confirm-why");
       else confirmBtn.removeAttribute("aria-describedby");
     }
-    if (whyEl) whyEl.textContent = c.why;
+    if (confirmWhy) { confirmWhy.textContent = c.why; confirmWhy.hidden = !c.disabled; }
+    if (nextTodo) {
+      const to = entities.find(e => !e.done && e.id !== cur);
+      if (to) nextTodo.href = "#c=" + encodeURIComponent(to.id); else nextTodo.removeAttribute("href");
+      nextTodo.hidden = !c.disabled || !to;
+    }
+    for (const e of entities) {
+      const card = cardOf(e.id);
+      if (!card) continue;
+      const d = dirty(e.id), s = P.cardState(e, e.marks, d), pill = card.querySelector(".state .pill");
+      pill.className = `pill ${s.kind}`;
+      pill.textContent = s.text;
+      card.querySelector("span.dirty").hidden = !d;
+    }
+    if (cur) updateCard(byId(cur));
+    if (!clist.hidden) renderList();
   }
-  function updateState(card) {
-    const e = entities.find(x => x.id === card.dataset.id) || {};
-    const dirty = unsaved(card).length > 0;
-    const pill = card.querySelector(".state .pill"), save = card.querySelector("button.save");
-    const s = P.cardState(e, dirty);
-    card.classList.toggle("needs", dirty || !!e.needs_place);
-    pill.className = `pill ${s.kind}`;
-    pill.textContent = s.text;
-    save.classList.toggle("p", dirty);
-    save.disabled = !dirty;
-    save.textContent = dirty ? "Save" : "Saved";
-    // rule 3 (ADR 0091): the reason only while Save is disabled (emptied too: a hidden line still describes)
-    const why = card.querySelector(".card-actions .reason");
-    if (why) { why.hidden = dirty; why.textContent = dirty ? "" : "Nothing changed"; }
-    const filled = dirty && card.querySelector(".filled") !== null;
-    setTodoRow(card.dataset.id, card.querySelector("header h3").textContent, filled ? "filled" : dirty ? "unsaved" : null);
-    updatePage();
+  // The shown card's own controls: Show more, Keep the rest, Split off.
+  function updateCard(e) {
+    const card = cardOf(e.id);
+    const more = card.querySelector("button.more"), n = hiddenCount(e);
+    more.textContent = P.moreLabel(n);
+    more.hidden = n === 0;
+    const rest = card.querySelector("button.rest"), left = P.unanswered(e, e.marks).length;
+    rest.textContent = P.restLabel(left);
+    rest.hidden = left === 0;
+    const placed = [...new Set((e.picked || []).map(p => p[0]))];
+    const marked = placed.filter(s => ticked(e.id).has(s));
+    const split = card.querySelector("button.split"), why = card.querySelector(".actions .why");
+    const problem = P.splitProblem(marked, placed.length);
+    split.textContent = P.splitLabel(marked.length);
+    split.disabled = !!problem;
+    if (problem) split.setAttribute("aria-describedby", why.id); else split.removeAttribute("aria-describedby");
+    why.textContent = problem || "";
+    why.hidden = !problem;
   }
 
+  // ---- answers: Keep | Drop on one frame, Keep the rest with Undo ----
+  function applyReply(e, r) {
+    e.marks = r.marks;
+    e.picked = r.picked;
+    const on = new Set(r.picked.map(([s, n]) => P.key(s, n)));
+    for (const f of e.frames || []) f.picked = on.has(P.key(f.scene, f.shot));
+  }
+  async function answer(fig, ans) {
+    const e = byId(cur), key = fig.dataset.key;
+    if (answerOf(e, key).mark === ans) return; // pressing the pressed one does nothing
+    const slot = `${e.id}|${key}`, mine = ++seq;
+    pending.set(slot, { answer: ans, seq: mine });
+    paint(fig); // optimistic: the circle draws at once; nothing else on the page moves
+    try {
+      applyReply(e, await post(url, { action: "mark", id: e.id, marks: { [key]: ans } }));
+    } catch (err) {
+      toast(String(err.message || err), true);
+    } finally {
+      if (pending.get(slot)?.seq === mine) pending.delete(slot);
+      if (cur === e.id) paintAll();
+      update();
+    }
+  }
+  async function keepRest(e) {
+    const marks = P.restAnswers(e, e.marks), n = Object.keys(marks).length;
+    if (!n) return;
+    let r;
+    try {
+      r = await post(url, { action: "mark", id: e.id, marks });
+    } catch (err) { toast(String(err.message || err), true); return; }
+    applyReply(e, r);
+    if (cur === e.id) paintAll();
+    update();
+    // one Undo at a time (a second click would revert a revert); a failed revert reloads, since earlier ones may
+    // have landed
+    let undoing = false;
+    toast(`Kept the rest as suggested (${n}).`, false, async () => {
+      if (undoing) return;
+      undoing = true;
+      try {
+        for (const id of [...r.recorded].reverse()) await post(`/api/correction/${encodeURIComponent(id)}/revert`);
+        await refreshEntity(e.id);
+      } catch (err) {
+        toast(String(err.message || err), true);
+        setTimeout(() => location.reload(), 1500);
+      }
+    });
+  }
+
+  // ---- each card: fields, actions, tiles ----
   for (const card of root.querySelectorAll("article.entity")) wire(card);
-
   function wire(card) {
-    showCandidates(card);
+    const id = card.dataset.id;
+    card.querySelector("h2").tabIndex = -1;
     const sp = card.querySelector("select.speaker");
-    const lock = P.speakerLock(root.dataset.method, (entities.find(x => x.id === card.dataset.id) || {}).speaker);
+    const lock = P.speakerLock(root.dataset.method, (byId(id) || {}).speaker);
     sp.disabled = lock.disabled;
     card.querySelector("span.speaker-note").textContent = lock.note;
-    const sel0 = card.querySelector("select.speaker"), info0 = labels[sel0.value] || null;
-    const label0 = card.querySelector("input.label").value;
+    const info0 = labels[sp.value] || null, label0 = card.querySelector("input.label").value;
     // on load only a lock applies; a label equal to the linked role's suggestion still counts as untouched
     let st = { last: info0 && info0.suggest === label0 ? label0 : null, kept: null };
     if (info0 && info0.locked) st = applyLabel(card, st);
     card._saved = valuesOf(card); // what the server rendered (after a lock's label): the base for "unsaved"
     fillPlaced(card); // after the snapshot, so a filled-in description counts as unsaved until Save
-    updateState(card);
-    card.addEventListener("input", () => updateState(card));
-    card.addEventListener("keydown", e => { // Ctrl+S (Cmd+S on a Mac) saves this card, not the page
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") { e.preventDefault(); card.querySelector("button.save").click(); }
-    });
-    card.addEventListener("change", e => { // "not this one" greys that scene's frames
-      const box = e.target.closest("input.not-this");
-      if (box) for (const f of card.querySelectorAll("figure.cand"))
-        if (f.dataset.scene === box.dataset.scene) f.classList.toggle("ticked", box.checked);
-    });
-    card.querySelector("select.speaker").addEventListener("change", () => {
+    card.addEventListener("input", e => { if (e.target.closest(".fields")) update(); });
+    sp.addEventListener("change", () => {
       st = applyLabel(card, st);
-      // the card's title follows "Who is this"; unlinked, it shows the label again
-      const sel = card.querySelector("select.speaker"), h = card.querySelector("header h3");
-      h.textContent = sel.value ? sel.selectedOptions[0].textContent : h.dataset.label;
-      updateState(card);
+      retitle(card);
+      update();
     });
-    card.addEventListener("click", e => {
-      const id = card.dataset.id;
-      if (e.target.closest("button.save"))
-        send({ action: "edit", id, label: card.querySelector(".label").value, full: card.querySelector(".full").value,
-               speaker: card.querySelector(".speaker").value || null }, id, "button.save", "Saved");
-      else if (e.target.closest("img.place-target")) {
-        const img = e.target.closest("img.place-target"), at = P.placeFromClick(img.getBoundingClientRect(), e.clientX, e.clientY);
-        if (at) send({ action: "place", id, scene: img.dataset.scene, shot: Number(img.dataset.shot), ...at }, id, "img.place-target");
-      } else if (e.target.closest("button.cand-toggle")) {
-        const d = e.target.closest("button.cand-toggle").dataset;
-        const list = card.querySelector("div.cands")._list || [];
-        const at = list.findIndex(c => c.scene === d.scene && String(c.shot) === d.shot);
-        const kept = (removedOf.get(id) || []).filter(r => !(r.scene === d.scene && String(r.shot) === d.shot));
-        if (d.on === "false" && at >= 0) kept.push({ ...list[at], at }); // a remove: keep it listed, with add
-        removedOf.set(id, kept);
-        send({ action: "shot", id, scene: d.scene, shot: Number(d.shot), on: d.on === "true" }, id,
-             `button.cand-toggle[data-scene="${CSS.escape(d.scene)}"][data-shot="${CSS.escape(d.shot)}"]`);
-      } else if (e.target.closest("button.split")) {
-        const groups = [...card.querySelectorAll("input.not-this")] // one per scene the card is placed in
-          .map(box => ({ scene: box.dataset.scene, ticked: box.checked }));
-        const scenes = P.tickedScenes(groups), problem = P.splitProblem(scenes, groups.length);
-        if (problem) toast(problem, true);
-        else send({ action: "split", id, scenes });
-      } else if (e.target.closest("button.merge")) showMerge(card, e.target.closest("button.merge"));
-      else if (e.target.closest("button.merge-choice"))
-        send({ action: "merge", keep: e.target.closest("button.merge-choice").dataset.keep, drop: id });
+    card.addEventListener("click", async ev => {
+      const t = ev.target;
+      if (t.closest("button.prev")) step(-1);
+      else if (t.closest("button.next")) step(1);
+      else if (t.closest("button.all")) { if (clist.hidden) openList(); else closeList(true); }
+      else if (t.closest(".seg button[data-answer]")) answer(t.closest("figure.tile"), t.closest("button").dataset.answer);
+      else if (t.closest("button.tsplit-toggle")) {
+        const scene = frameOf(byId(id), t.closest("figure.tile").dataset.key).scene, set = ticked(id);
+        if (set.has(scene)) set.delete(scene); else set.add(scene);
+        paintAll(); // every tile of that scene follows
+        update();
+      } else if (t.closest("button.more")) {
+        const e = byId(id), grid = gridOf(id), add = (e.frames || []).filter(f => !f.shown);
+        opened.add(id);
+        const tiles = add.map(f => tile(e, f));
+        grid.append(...tiles);
+        tiles.forEach(paint);
+        update();
+        tiles[0]?.querySelector(".seg button[data-answer=keep]").focus();
+      } else if (t.closest("button.rest")) keepRest(byId(id));
+      else if (t.closest("button.save")) save(card);
+      else if (t.closest("img.place-target")) {
+        const img = t.closest("img.place-target"), at = P.placeFromClick(img.getBoundingClientRect(), ev.clientX, ev.clientY);
+        if (!at) return;
+        try {
+          await post(url, { action: "place", id, scene: img.dataset.scene, shot: Number(img.dataset.shot), ...at });
+          await refreshEntity(id);
+        } catch (err) { toast(String(err.message || err), true); }
+      } else if (t.closest("button.split")) {
+        const e = byId(id), placed = [...new Set((e.picked || []).map(p => p[0]))];
+        const scenes = placed.filter(s => ticked(id).has(s)), problem = P.splitProblem(scenes, placed.length);
+        if (problem) toast(problem, true); else sendPage({ action: "split", id, scenes }, id);
+      } else if (t.closest("button.merge")) showMerge(card, t.closest("button.merge"));
+      else if (t.closest("button.merge-choice")) {
+        const keep = t.closest("button.merge-choice").dataset.keep;
+        sendPage({ action: "merge", keep, drop: id }, keep);
+      }
     });
   }
+  async function save(card) {
+    const id = card.dataset.id, v = valuesOf(card);
+    try {
+      await post(url, { action: "edit", id, label: v.label, full: v.full, speaker: v.speaker || null });
+    } catch (err) { toast(String(err.message || err), true); return; }
+    card._saved = v;
+    for (const f of card.querySelectorAll(".filled")) f.classList.remove("filled");
+    card.querySelector("header.chead").dataset.label = v.label;
+    retitle(card);
+    try { await refreshEntity(id); } catch (err) { toast(String(err.message || err), true); return; }
+    update();
+    toast(`Saved ${nameOf(id)}.`);
+  }
 
-  document.getElementById("confirm").addEventListener("click", () => {
+  if (confirmBtn) confirmBtn.addEventListener("click", () => {
     const ack = document.getElementById("ack-skipped"); // present only when the draft skipped scenes
-    send({ action: "confirm", ack_skipped: ack ? ack.checked : false });
+    sendPage({ action: "confirm", ack_skipped: ack ? ack.checked : false });
   });
+
+  // ---- keys on the document ----
+  const inField = n => !!(n && n.closest && n.closest("input, textarea, select"));
+  document.addEventListener("keydown", e => {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") { // saves the shown card, not the page
+      e.preventDefault();
+      if (cur) cardOf(cur).querySelector("button.save").click();
+      return;
+    }
+    if (e.ctrlKey || e.metaKey || e.altKey || inField(e.target) || document.querySelector("dialog[open]")) return;
+    const onImage = !!e.target.closest?.("button.thumb, img.place-target");
+    if ((e.key === "ArrowLeft" || e.key === "ArrowRight") && !onImage) {
+      e.preventDefault();
+      step(e.key === "ArrowLeft" ? -1 : 1);
+    } else if (e.key === "[" || e.key === "]") {
+      e.preventDefault();
+      step(e.key === "[" ? -1 : 1);
+    } else if (e.key === "/") {
+      e.preventDefault();
+      openList();
+    }
+  });
+
+  const first = fromHash();
+  show(first && byId(first) ? first : root.dataset.open || ids[0], { focus: false });
 })();

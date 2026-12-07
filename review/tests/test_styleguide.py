@@ -292,7 +292,8 @@ def test_frame_tile_and_keep_circle_css():  # ADR 0092, Task 3 (P1, P3, P10; rul
     assert decls("figure.tile[data-m=keep] .tframe")["border-color"] == "transparent"
     for sel in ("figure.tile[data-m=drop] .tframe img", "figure.tile[data-split] .tframe img"):
         assert decls(sel)["opacity"] == ".45", sel
-    assert decls(".tsplit")["display"] == "none"
+    # two classes, so it outranks .pill's inline-block (later in the file): a bare .tsplit showed the pill on every tile
+    assert decls(".tframe .tsplit")["display"] == "none" and decls(".tsplit") == {}
     assert decls("figure.tile[data-split] .tsplit")["display"] == "inline-block"
     assert decls(".tsug")["color"] == "var(--fleet-dim)"
     pressed = decls("figure.tile .tsplit-toggle[aria-pressed=true]")
