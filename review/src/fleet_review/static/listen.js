@@ -25,7 +25,8 @@ async function listenRoom() {
   const model = data.model;
   const clip = () => video.currentTime;
   const byKey = new Map(data.lines.map(l => [P.keyOf(l), l]));
-  const listeners = { tick: [], change: [], pass: [], heard: [], speak: [], hearing: [] };
+  // rate: what the speech-rate measurement rests on changed (a sample, the voice, the rate setting, a new pass)
+  const listeners = { tick: [], change: [], pass: [], heard: [], speak: [], hearing: [], rate: [] };
   const emit = (name, ...args) => listeners[name].forEach(f => f(...args));
   const synth = window.speechSynthesis || null;
   const firstOpen = data.lines.length ? P.clipOf(data, Math.min(...data.lines.map(l => l.t))) : Infinity;
@@ -46,6 +47,7 @@ async function listenRoom() {
     if (v?.voiceURI !== voice?.voiceURI || r !== rate) { samples.length = 0; measuring++; }
     voice = v;
     rate = r;
+    emit("rate");
   }
 
   // switches: the model's defaults, then the maintainer's last values for undecided entries
@@ -134,7 +136,7 @@ async function listenRoom() {
     const t0 = performance.now(), run = measuring;
     u.onend = () => {
       if (cur !== it) return;
-      if (run === measuring) samples.push({ chars: P.chars(it.text), seconds: (performance.now() - t0) / 1000 });
+      if (run === measuring) { samples.push({ chars: P.chars(it.text), seconds: (performance.now() - t0) / 1000 }); emit("rate"); }
       finish(it);
     };
     u.onerror = () => finish(it);
@@ -369,7 +371,7 @@ async function listenRoom() {
       // a description ahead of the new position plays again (0.05 s of slack: A's own jump back lands on its event)
       for (const ev of events) if (ev.kind === "describe" && ev.at > now + 0.05) described.delete(ev.key);
       if (now < 0.2) described.clear();
-      if (now < 0.2) { measured.length = 0; passDone = false; }
+      if (now < 0.2) { measured.length = 0; if (passDone) { passDone = false; emit("rate"); } }
     } else if (!video.paused && now > last) {
       for (const e of events) if (e.at > last && e.at <= now) fire(e);
       last = now;

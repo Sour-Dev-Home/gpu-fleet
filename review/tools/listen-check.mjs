@@ -56,8 +56,9 @@ let demo, b;
 try {
   demo = await startDemo("fleet-review-listen-check");
   b = await startEdge();
-  const offsite = [];
+  const offsite = [], posts = []; // posts: every POST the page sends (a step that saves nothing sends none)
   b.on(e => {
+    if (e.method === "Network.requestWillBeSent" && e.params.request.method === "POST") posts.push(e.params.request.url);
     if (e.method === "Network.requestWillBeSent" && !e.params.request.url.startsWith(demo.base)
         && !e.params.request.url.startsWith("data:")) offsite.push(e.params.request.url);
   });
@@ -736,9 +737,17 @@ try {
   check("[save] the saved draft is read back", await b.js(`${ta("draft", "demo_002:3", "brief")}.value`) === edited, "");
   await hearCol("machine");
   await openText("demo_002:3");
+  const postsBefore = posts.length;
   await click(b, "#script .editor [data-act=use]");
   check("[editor] Use the draft's text copies it in, nothing saved", await b.js(`${ta("machine", "demo_002:3", "brief")}.value`) === edited
-        && (await toastText()).startsWith("Draft's text copied in."), await toastText());
+        && (await toastText()).startsWith("Draft's text copied in.") && posts.length === postsBefore
+        && /^\d changes? not saved$/.test(await b.js("document.getElementById('dirty').textContent")),
+        `${await toastText()} | ${await b.js("document.getElementById('dirty').textContent")} | ${posts.slice(postsBefore).join(" ")}`);
+  check("[editor] after Use the draft's text, focus is on the brief", await b.js(
+    `document.activeElement === ${ta("machine", "demo_002:3", "brief")}`), await b.js("document.activeElement?.outerHTML.slice(0, 80)"));
+  // an edit after it drops its Undo: the Undo would put back a snapshot and lose the edit (the same text is typed back)
+  await type("machine", "demo_002:3", "brief", edited);
+  check("[editor] an edit after Use the draft's text drops its Undo", await b.js("!document.querySelector('#toast .undo')"), await toastText());
   await click(b, "#save-edits");
   await b.until("document.getElementById('toast').textContent.startsWith('Pass 2 edits saved.')", 5000);
   await open("d1-s002", null);
@@ -754,6 +763,22 @@ try {
   check("[save] half-saved: says which part, keeps the draft's Undo, pass 2 stays unsaved", await b.js(
     "document.getElementById('toast').classList.contains('error') && !!document.querySelector('#toast .undo')"
     + " && document.getElementById('dirty').textContent !== ''"), await toastText());
+  await press(b, "u");
+  await b.until("document.getElementById('toast').textContent === 'Undone.'", 5000);
+  const halfUndo = await b.js(`({ draft: ListenRoom.data.draft.lines.find(e => e.order === 4).brief,
+    machine: ${ta("machine", "demo_002:4", "brief")}?.value, dirty: document.getElementById('dirty').textContent })`);
+  check("[save] the half-saved Undo puts the draft back and leaves pass 2's edit unsaved", halfUndo.draft === brief4
+        && halfUndo.machine === "x".repeat(121) && halfUndo.dirty === "1 change not saved", J(halfUndo));
+  // a save that worked is said as saved even when the reload after it fails (the page's next GET .../listen fails once)
+  await open("d1-s002");
+  await type("draft", "demo_002:4", "brief", "The bell rings twice.");
+  await b.js(`(() => { const real = window.fetch;
+    window.fetch = (u, o) => /\\/listen$/.test(String(u)) ? (window.fetch = real, Promise.resolve(new Response("down", { status: 503 }))) : real(u, o);
+    return 0; })()`);
+  await click(b, "#save-edits");
+  await b.until("document.getElementById('toast').textContent.startsWith('Draft saved')", 5000);
+  check("[save] a failed reload after a save still says what saved, with Undo", await toastText() === "Draft saved. Undo"
+        && await b.js("document.getElementById('dirty').textContent") === "", await toastText());
   await press(b, "u");
   await b.until("document.getElementById('toast').textContent === 'Undone.'", 5000);
 
@@ -985,7 +1010,8 @@ try {
   await b.until(`${V}.ended`, 30000);
   await b.js(`${V}.playbackRate = 1; 0`);
   check("[script] every text says ✓ heard (or over a voice)", await b.js(
-    "[...document.querySelectorAll('#script li.text .st')].every(s => s.textContent === '✓ heard' || !!s.querySelector('.pill.bad'))"), "");
+    "(s => s.length === 3 && s.every(s => s.textContent === '✓ heard' || !!s.querySelector('.pill.bad')))([...document.querySelectorAll('#script li.text .st')])"),
+    await b.js("document.querySelectorAll('#script li.text').length"));
   // nothing pressed on load: the model's importance is a suggestion; Mark waits for every importance
   check("[importance] all heard: Mark texts reviewed waits for 2 importances", (p => p.label === "Mark texts reviewed" && p.off
     && p.why === "2 texts need an importance")(await prim()), J(await prim()));
@@ -1012,14 +1038,39 @@ try {
   await b.until("document.getElementById('toast').textContent === 'Undone.'", 5000);
   check("[mark] U reverts the mark: not reviewed, the importances empty again", (await pillOf()) === "pill todo not reviewed"
         && (await prim()).why === "2 texts need an importance" && (await queueOf()).includes(WAITING), J(await prim()));
+  // controller ruling: on a pass2-v2 scene, Save edits on pass 2 is itself a review (the /pass2 correction is the one
+  // the pill reads), so the pill says texts reviewed, from the server's GET after the save; its Undo reverts that too
+  await click(b, "#use-suggested");
+  await type("machine", "box:demo_003:6", "brief", m1.slice(0, -1));
+  await click(b, "#save-edits");
+  await b.until("document.getElementById('toast').textContent.startsWith('Pass 2 edits saved.')", 5000);
+  check("[save] on a v2 scene, Save edits on pass 2 marks the texts reviewed", (await pillOf()) === "pill ok texts reviewed"
+        && !(await queueOf()).includes(WAITING), `${await pillOf()} | ${await toastText()}`);
+  await press(b, "u");
+  await b.until("document.getElementById('toast').textContent === 'Undone.'", 5000);
+  check("[save] U reverts that save: not reviewed again", (await pillOf()) === "pill todo not reviewed"
+        && (await queueOf()).includes(WAITING), await pillOf());
+  // Mark, then a page load: the pill and the pressed importance come from the server
+  await click(b, "#use-suggested");
+  await click(b, "#primary");
+  await b.until("document.getElementById('toast').textContent.startsWith('Texts marked reviewed.')", 5000);
+  await open("d1-s003", null);
+  check("[mark] a reload says reviewed from the server", (await pillOf()) === "pill ok texts reviewed", await pillOf());
+  await openText("box:demo_003:6");
+  check("[importance] an answer saved before is pressed on load, with data-saved", await b.js(
+    "!!document.querySelector('#script .editor [data-decision] [data-imp=detail][aria-pressed=true][data-saved]')"
+    + " && !document.querySelector('#script .editor [data-decision] [data-imp=essential][aria-pressed=true]')"), "");
   await b.js("sessionStorage.clear(), 0");
 
-  // over a voice: the row's pill follows the plan
+  // over a voice: the row's pill follows the plan. The defaults run nothing over a voice ([strip] above), so the
+  // reading pause is set for this visit (nothing is saved); a switch change rebuilds the plan and the rows' marks
   await open("d1-s002", null);
-  check("[script] a text over a voice carries the bad pill", await b.js(`(() => {
+  await b.js("ListenRoom.sw.description_placement = 'reading pause'; ListenRoom.speakFrom(ListenRoom.speaking()); 0");
+  const overVoice = await b.js(`(() => {
     const want = [...ListenReview.overVoiceIds(ListenPlan.simulate(ListenRoom.data, ListenRoom.entries(), ListenRoom.sw, ListenRoom.cps()))].sort().join();
     const got = [...document.querySelectorAll('#script li.text')].filter(li => li.querySelector('.st .pill.bad')).map(li => li.dataset.id).sort().join();
-    return want === got; })()`), "");
+    return { want, got }; })()`);
+  check("[script] a text over a voice carries the bad pill", overVoice.want !== "" && overVoice.want === overVoice.got, J(overVoice));
 
   // narrow screens (Review Focus 5): the player above the script, not sticky, nothing sideways
   await b.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });

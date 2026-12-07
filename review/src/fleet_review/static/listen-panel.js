@@ -151,6 +151,7 @@ function listenPanel(room) {
       Object.assign(ta.dataset, { col, key: id, field });
       const show = () => { const c = R.counter(J.chars(ta.value), cap); shown.textContent = c.text; shown.classList.toggle("over", c.over); };
       ta.addEventListener("input", () => {
+        edited();
         answers[col][id][field] = ta.value;
         show();
         const t = field === "brief" ? rowOf(id)?.querySelector(".txt") : null;
@@ -199,6 +200,7 @@ function listenPanel(room) {
     });
     for (const v of ["essential", "detail"]) {
       const b = button(v, () => {
+        edited();
         answers[col][id].importance = answers[col][id].importance === v ? null : v; // pressing the pressed value clears it
         paint();
         feed(col);
@@ -213,19 +215,34 @@ function listenPanel(room) {
   }
 
   // ---- toasts with Undo: one Undo at a time (a second click would revert a revert); Undo answers "Undone." ----
-  function undoable(message, undo, error = false) {
+  // A save or a mark dismisses the live Undo when it starts (as pass 2's page does), so U during a save finds none;
+  // any other Undo waits for a save in flight (it never swaps the answers under a request) and holds `busy` while it
+  // runs. An Undo that puts answers back (`answers`: true) is dismissed once the answers change after its action: it
+  // would restore a snapshot (or the server's state) and silently lose the later edit.
+  let answerUndo = null; // the toast's Undo button of the live answer-restoring Undo
+  const idle = () => new Promise(r => { const t = () => (busy ? setTimeout(t, 50) : r()); t(); });
+  function edited() {
+    if (answerUndo?.isConnected) toastDismiss();
+    answerUndo = null;
+  }
+  function undoable(message, undo, { error = false, answers: restores = true } = {}) {
     let undoing = false;
     toast(message, error, async () => {
       if (undoing) return;
       undoing = true;
-      try { await undo(); toast("Undone."); } catch (e) { toast(e.message, true); }
+      await idle();
+      busy = true;
+      sync();
+      try { await undo(); toast("Undone."); } catch (e) { toast(e.message, true); } finally { busy = false; sync(); }
     });
+    answerUndo = restores ? document.querySelector("#toast .undo") : null;
   }
   function useDraft(id) {
     const before = clone(answers.machine), d = answers.draft[id];
     answers.machine[id] = { ...answers.machine[id], brief: d.brief, full: d.full };
     feed("machine");
     draw();
+    rowOf(id)?.querySelector("textarea[data-field=brief]")?.focus(); // the clicked button left with the old editor
     undoable("Draft's text copied in.", () => { answers.machine = before; feed("machine"); draw(); });
   }
   // the server's state after a save or an Undo (ADR 0093: the pill tells the server's truth); `reset`: the columns
@@ -286,42 +303,51 @@ function listenPanel(room) {
   });
   async function markReviewed() {
     busy = true;
+    toastDismiss(); // an older Undo must not stay live: U undoes the newest action, never one under a request
     sync();
-    try {
-      const r = await post(`${url}/pass2v2`, { action: "texts", ...R.bodyOf(data.machine, answers.machine) });
-      await refresh(["machine"]);
-      undoable("Texts marked reviewed.", async () => { await revert(r.recorded); await refresh(["machine"]); });
-    } catch (e) { toast(e.message, true); } finally { busy = false; sync(); }
+    let r = null;
+    try { r = await post(`${url}/pass2v2`, { action: "texts", ...R.bodyOf(data.machine, answers.machine) }); }
+    catch (e) { toast(e.message, true); }
+    if (r) await refresh(["machine"]).catch(() => {}); // a failed reload leaves the mark made: its toast keeps its Undo
+    busy = false;
+    sync();
+    if (r) undoable("Texts marked reviewed.", async () => { await revert(r.recorded); await refresh(["machine"]); });
   }
   $("save-edits").addEventListener("click", async () => {
     const todo = cols.filter(c => count(c) > 0);
     if (!todo.length || busy) return;
     busy = true;
+    toastDismiss(); // an older Undo must not stay live: U undoes the newest action, never one under a request
     sync();
     const done = [], undos = [];
     const undoAll = async () => { for (const u of [...undos].reverse()) await u(); await refresh(done); };
+    let failed = null; // a refused save; a failed reload after the saves is not one (the toast says what saved)
     try {
       if (todo.includes("draft")) {
-        const before = R.bodyOf(data.draft, saved.draft);
-        const r = await post(`${url}/draft`, { action: "save", ...R.bodyOf(data.draft, answers.draft) });
+        const before = R.bodyOf(data.draft, saved.draft), sent = clone(answers.draft);
+        const r = await post(`${url}/draft`, { action: "save", ...R.bodyOf(data.draft, sent) });
         data.draft = r.draft;
+        saved.draft = sent; // until the reload below says otherwise: what the server took
         done.push("draft");
         undos.push(() => post(`${url}/draft`, { action: "save", ...before }));
       }
       if (todo.includes("machine")) {
-        const r = await post(`${url}/pass2`, { action: "save", ...R.bodyOf(data.machine, answers.machine) });
+        const sent = clone(answers.machine);
+        const r = await post(`${url}/pass2`, { action: "save", ...R.bodyOf(data.machine, sent) });
+        saved.machine = sent;
         done.push("machine");
         undos.push(() => revert(r.recorded));
       }
-      await refresh();
-      undoable(R.saveMessage(done), undoAll);
-    } catch (e) {
-      if (!done.length) toast(e.message, true);
-      else { // two requests, not atomic (ADR 0093): say which part is still unsaved; the draft's Undo stays
-        await refresh().catch(() => {});
-        undoable(`Draft saved; pass 2 edits not saved: ${e.message}`, undoAll, true);
-      }
-    } finally { busy = false; sync(); }
+    } catch (e) { failed = e; }
+    // the reload is not part of the save: a failed reload still leaves the saves made (their toast keeps its Undo;
+    // the dirty count already follows what was sent)
+    await refresh().catch(() => {});
+    busy = false;
+    sync();
+    if (!done.length) toast(failed.message, true);
+    else if (!failed) undoable(R.saveMessage(done), undoAll);
+    // two requests, not atomic (ADR 0093): the draft saves first, so a half save is always the draft without pass 2
+    else undoable(`Draft saved; pass 2 edits not saved: ${failed.message}`, undoAll, { error: true });
   });
   $("use-suggested").addEventListener("click", () => {
     const before = clone(answers.machine), r = R.useSuggested(answers.machine, data.machine);
@@ -370,19 +396,22 @@ function listenPanel(room) {
 
   // ---- the speech rate: nothing saves by itself; Use this rate after a full play with a voice, with Undo ----
   const useRate = $("use-rate");
+  // shown or hidden on the room's events: a full play ends (`pass`), a sample, a voice or a rate change (`rate`)
   function syncRate() { useRate.hidden = rateSaved || !(room.passDone() && room.hasVoices() && room.samples().length > 0); }
-  setInterval(syncRate, 1000);
+  room.on("rate", syncRate);
+  syncRate();
   useRate.addEventListener("click", () => {
+    if (rateSaved) return; // a second click while the first is saving
     const samples = room.samples().slice(-500).map(s => ({ chars: s.chars, seconds: Math.max(0.001, s.seconds) }));
+    rateSaved = true;
+    syncRate();
     post("/api/speech-rate", { voice: room.voiceName(), rate_setting: room.rate(), samples })
       .then(r => {
         data.rate = r;
-        rateSaved = true;
-        syncRate();
         undoable(`Speech rate saved: ${Number(r.chars_per_s).toFixed(1)} characters a second.`, () =>
-          post("/api/speech-rate/undo").then(u => { data.rate = u.rate; rateSaved = false; syncRate(); }));
+          post("/api/speech-rate/undo").then(u => { data.rate = u.rate; rateSaved = false; syncRate(); }), { answers: false });
       })
-      .catch(e => toast(e.message, true));
+      .catch(e => { rateSaved = false; syncRate(); toast(e.message, true); });
   });
 
   // ---- Timing and settings: T's preview in one sentence; Save T with Undo; copy settings ----
@@ -424,7 +453,7 @@ function listenPanel(room) {
         data.config = cfg;
         preview();
         undoable(`T saved: ${cfg.snap_t.toFixed(2)} s.`, () =>
-          post("/api/pass2-config", { snap_t: prev }).then(c => { data.config = c; slider.value = c.snap_t; preview(); }));
+          post("/api/pass2-config", { snap_t: prev }).then(c => { data.config = c; slider.value = c.snap_t; preview(); }), { answers: false });
       })
       .catch(e => toast(e.message, true));
   });
