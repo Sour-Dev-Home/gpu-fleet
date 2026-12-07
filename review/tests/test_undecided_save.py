@@ -65,12 +65,12 @@ def test_the_finder_offers_a_marked_name_only_where_it_is_said_as_a_name(indexed
     assert [c["order"] for c in w["said"]] == [1, 2, 3]
 
 
-def test_no_moment_found_shows_when_the_strict_rule_leaves_no_candidate():
+def test_no_line_found_shows_in_step_four_when_the_strict_rule_leaves_none():
     lines = LINES[:3]  # More never talks and is never said as a name
     rec = {"speakers": [{**MORE, "exact_case": True}], "shared_forms": []}
     row = next(r for r in namecands.page_rows(rec, lines, {}, []) if r["speaker"] == "More")
     assert row["group"] == "card"
     assert row["pick"] is None and row["cands"]["said"] == [] and row["cands"]["first"] == []
-    html = pages._decision(row)
-    assert "class='btn p known' disabled>Known from here: no moment found" in html
-    assert "Save, decide later" in html
+    html = pages._card_step(row, "when")
+    assert "No line in the loaded script says &ldquo;More&rdquo; as a name yet." in html
+    assert "From this line" not in html and "class='btn ans p' data-answer=wait>" in html

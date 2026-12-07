@@ -1527,6 +1527,52 @@ button.p:hover:not(:disabled), .btn.p:hover { background: var(--accent); color: 
   .cand .fr, .cand .nofr { max-width: 18rem; }
 }
 
+/* ---- the names card (ADR 0088): the next name to decide, one question at a time, above the table. The mockups'
+   inline styles, as rules: accent rule on top, one lit answer per step, reasons in muted text beside buttons ---- */
+.ncard { border-top: 3px solid var(--accent); border-bottom: 1px solid var(--rule-soft); padding: 1.1rem 0 1.4rem;
+  margin-bottom: 2.2rem; }
+.ncard .card-head { display: flex; justify-content: space-between; align-items: baseline; gap: 1rem; flex-wrap: wrap; }
+.ncard .card-head .kick { margin: 0; }
+.ncard .steps { display: flex; flex-wrap: wrap; gap: 0.4rem 1.1rem; list-style: none; margin: 0; padding: 0;
+  font-size: 0.85rem; color: var(--muted); }
+.ncard .steps li[aria-current=step] { color: var(--ink); font-weight: 600; }
+.ncard .steps li.done::after { content: " \2713"; }
+.ncard h2.card-name { font: 500 var(--step-2) / 1.05 var(--font-display); font-variation-settings: var(--display-axes);
+  color: var(--ink); margin: 0.5rem 0 0.9rem; padding: 0; border: 0; }
+.ncard .q { display: block; font-size: 1.15rem; font-weight: 600; color: var(--ink); margin: 0 0 0.35rem; }
+.ncard .q:focus:not(:focus-visible) { outline: none; }
+.ncard .why { font-size: 0.92rem; color: var(--muted); margin: 0 0 1.1rem; max-width: 64ch; }
+.ncard .why b { color: var(--ink-soft); }
+.ncard .returned { font-size: 0.92rem; color: var(--ink-soft); margin: 0 0 0.9rem; }
+.ncard .acts { display: flex; gap: 0.6rem; flex-wrap: wrap; align-items: center; }
+.ncard .acts + .acts { margin-top: 0.6rem; }
+.ncard .acts.first { border-top: 1px solid var(--rule-soft); padding-top: 0.9rem; }
+.ncard p.reason { margin: 0.6rem 0 0; }
+.ncard .none { font-size: 0.95rem; color: var(--ink-soft); margin: 0 0 1rem; padding: 0.8rem 0;
+  border-top: 1px solid var(--rule-soft); border-bottom: 1px solid var(--rule-soft); }
+.ncard .field { display: block; width: 100%; box-sizing: border-box; font: var(--step-0) / 1.4 var(--font-text);
+  color: var(--ink); background: var(--raised); border: 1px solid var(--rule-soft); border-radius: var(--radius);
+  padding: 0.6rem 0.75rem; margin: 0 0 0.8rem; }
+.ncard .field:focus { border-color: var(--ink); }
+.ncard .cand { grid-template-columns: 1.6rem 9rem minmax(0, 1fr); }
+.ncard .nav { margin: 0.9rem 0 0; font-size: 0.85rem; }
+.ncard .spellings { margin-top: 0.9rem; }
+.ncard .spellings label { display: block; font-size: 0.85rem; font-weight: 600; color: var(--ink); margin-bottom: 0.25rem; }
+.ncard.none-left { border-top: 1px solid var(--rule); padding: 0.9rem 0; display: flex; gap: 1rem; align-items: center;
+  flex-wrap: wrap; }
+.ncard.none-left .none-t { color: var(--ink); font-weight: 600; }
+.ncard.none-left a { font-size: 0.92rem; }
+.reason { font-size: 0.82rem; color: var(--muted); }
+.linkish { font: inherit; color: inherit; background: none; border: 0; border-radius: 0; padding: 0; min-height: 0;
+  text-decoration: underline; text-decoration-color: var(--accent); text-underline-offset: 0.2em; cursor: pointer; }
+.linkish:hover:not(:disabled) { background: none; color: var(--accent); }
+.linkish[aria-pressed=true] { color: var(--ink); font-weight: 600; text-decoration-thickness: 2px; }
+@media (max-width: 600px) {
+  .ncard .acts > button { width: 100%; }
+  .ncard .cand { grid-template-columns: 1.6rem minmax(0, 1fr); }
+  .ncard .cand > :not(input) { grid-column: 2; }
+}
+
 /* ---- run panels and the chapter's run dots (ADR 0069): the frame's pills and tokens, no new colours ---- */
 .runs { margin-top: var(--space-5); }
 .run-panel { border-top: 1px solid var(--rule-soft); padding-top: var(--space-3); margin-bottom: var(--space-4); }

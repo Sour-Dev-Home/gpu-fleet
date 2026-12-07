@@ -563,14 +563,16 @@ def test_a_pick_must_be_sane_and_match_the_decision(client, store, pick, known_f
     assert names.current(store)[1].id == before
 
 
-def test_the_page_uses_the_frame_with_one_header_primary_and_undecided_first(client, store):
+def test_the_page_uses_the_frame_with_no_header_primary_and_the_card_first(client, store):
     page = client.get("/names").text
     head = page.split("<div class=work>")[0]
-    assert head.count("btn p") == 1 and "id=next-undecided" in head
-    assert "Next undecided" in head and "waits for 1" in head  # ch1 waits for Pell
+    assert "btn p" not in head and "id=next-undecided" not in page
+    assert "waits for 1" in head  # ch1 waits for Pell: the reason stays in the header
+    work = page.split("<div class=work>")[1]
+    assert work.index("<section id=card") < work.index("id=names-list")
     order = [page.index(f"data-speaker='{s}'") for s in ("Pell", "Tamsin")]
-    assert order[0] < order[1]  # Pell is undecided; Tamsin is migrated (Check)
-    assert "id=grp-check" in page and "moved from the hand-written chapter file" in page
+    assert order[0] < order[1]  # Pell is to decide; Tamsin is migrated (needs a look)
+    assert "moved from the hand-written chapter file" in page
 
 
 def test_an_open_row_offers_the_two_candidate_kinds_with_the_said_one_picked(client):
@@ -674,13 +676,6 @@ def test_every_value_from_the_record_and_the_table_is_escaped(client, app_data, 
 def test_without_a_table_the_page_is_read_only(app_data, store):
     page = _client(app_data, store, table=False).get("/names").text
     assert "read only" in page and "--table" in page and "btn p" not in page
-
-
-def test_the_header_primary_is_disabled_with_its_reason_when_nothing_is_undecided(client, store):
-    _post(client, store, action="decide", speaker="Pell", known_from=None)
-    head = client.get("/names").text.split("<div class=work>")[0]
-    assert "id=next-undecided disabled" in head and "Every speaker is decided" in head
-    assert "every speaker decided" in head  # the status pill
 
 
 def test_accent_buttons_are_the_header_one_and_one_per_closed_row_detail(client):
@@ -924,7 +919,7 @@ def test_keeping_a_migrated_from_line_one_moment_confirms_the_row_as_it_is(clien
 def test_undecided_counts_the_same_everywhere_including_a_proposed_role(app_data, client):
     import re
 
-    # Bram is new in the table, box = speaker and nobody says his name: proposed as a role, and still undecided
+    # Bram is new in the table, box = speaker and nobody says his name: proposed as a role, and still to decide
     write_table(app_data, ROWS + [
         {"scene": "e01_008_001", "order": 5, "text": "Thank you, Pell.", "speakerName": "Pell"},
         {"scene": "e01_008_001", "order": 6, "text": "Mind the rope.", "speakerName": "Bram"}])  # fmt: skip
@@ -932,19 +927,16 @@ def test_undecided_counts_the_same_everywhere_including_a_proposed_role(app_data
     head, rail = page.split("<div class=work>")[0], page.split("<aside")[1]
     bram = _article(page, "Bram")
     assert "data-group='card'" in bram and "data-unset=1" in bram
-    pill = int(re.search(r"<span class='pill todo'>(\d+) undecided</span>", head).group(1))
+    pill = int(re.search(r"<span class='pill todo'>(\d+) to decide</span>", head).group(1))
     why = int(re.search(r"waits for (\d+) of them", head).group(1))
-    todo = int(re.search(r"<span>Undecided</span><span class=n>(\d+)</span>", rail).group(1))
-    talk = int(
-        re.search(r"<span>Undecided, talk in ch1</span><span class=n>(\d+)</span>", rail).group(1)
-    )
+    card = int(re.search(r"To decide &middot; 1 of (\d+)</p>", page).group(1))
     file = int(re.search(r"<span class='pill todo'>waits for (\d+)</span>", rail).group(1))
     # what ?filter=undecided&chapter=ch1 shows: NamesPlan.filterRows keeps data-unset=1 rows talking in ch1
     listed = sum(
         "data-unset=1" in a and "ch1" in re.search(r"data-chapters='([^']*)'", a).group(1).split()
         for a in re.findall(r"<article.*?</article>", page, re.DOTALL)
     )
-    assert pill == why == todo == talk == file == listed == 2  # Pell and Bram
+    assert pill == why == card == file == listed == 2  # Pell and Bram
 
 
 def test_the_page_renders_a_game_sized_table_within_its_bound(data, store, monkeypatch):

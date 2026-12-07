@@ -569,8 +569,9 @@ def create_app(
                     "views": {ch: v.why for ch, v in views.items()}}  # fmt: skip
 
     @app.get("/names", response_class=HTMLResponse)
-    def names_page():
-        """The names page (ADR 0070). It only reads: the chapter files' state is computed, never written."""
+    def names_page(decide: str | None = None):
+        """The names page (ADR 0070, ADR 0088). It only reads: the chapter files' state is computed, never written.
+        `decide`: a row id to put on the card (the table's "decide it in the card"), when that name is to decide."""
         if names.current(store)[0] is None:
             return pages.names_page({"migrated": False, "has_table": table is not None})
         scenes = load_scenes(data)
@@ -589,7 +590,7 @@ def create_app(
             "chapters_total": len({x.chapter for x in lines if x.chapter} | set(order)),
             "captured": order, "last": live, "shown": shown,
             "last_text": namecands.describe_change(live.value.get("change", {}), lines, shown) if live else None,
-            "migrated": True, "has_table": True,
+            "migrated": True, "has_table": True, "decide": decide,
         })  # fmt: skip
 
     def chapter_of(chapter: str):
