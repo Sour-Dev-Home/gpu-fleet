@@ -420,3 +420,13 @@ def test_scene_page_takes_a_moment_and_refuses_non_finite_ones(make_client):
 def test_chapter_script_is_served(make_client):
     r = make_client().get("/static/chapter.js")
     assert r.status_code == 200 and r.headers["content-type"].startswith("text/javascript")
+
+
+def test_the_rail_lists_a_leftover_after_the_scenes(make_client, data, store):
+    # fix wave 4: the To do rail lists what the header counts, leftovers included, after the scenes
+    _shorten(data, store, "ch1-s002", "border.end", 25.0)
+    text = make_client().get("/chapter/ch1").text
+    todo = text[text.index("<ul class=todo>") :]
+    todo = todo[: todo.index("</ul>")]
+    assert "href='/leftover/ch1/25.000-30.000'" in todo
+    assert todo.index("/scene/ch1-s003") < todo.index("/leftover/ch1/25.000-30.000")

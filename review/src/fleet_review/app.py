@@ -635,7 +635,7 @@ def create_app(
         summary = pages.chapter_summary(
             listed, lefts, leftovers.coverage(chapter, scenes, views, store)
         )
-        return pages.chapter_page(chapter, table is not None, summary, listed, bible_text)
+        return pages.chapter_page(chapter, table is not None, summary, listed, bible_text, lefts)
 
     @app.get("/history/{scene}", response_class=HTMLResponse)
     def history(scene: str):

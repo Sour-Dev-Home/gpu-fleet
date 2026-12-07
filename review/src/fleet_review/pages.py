@@ -267,7 +267,7 @@ def _neighbour_line(n: Neighbour, label: str, has_table: bool) -> str:
     )
     return (
         f"<p class=nb>{label}: <a href='/scene/{esc(n.scene)}'>{esc(n.scene)}</a> &middot; "
-        f"{esc(KIND_WORDS.get(n.kind, 'movie'))} &middot; {secs(n.seconds)} s{quote}</p>"
+        f"{esc(KIND_WORDS.get(n.kind, n.kind))} &middot; {secs(n.seconds)} s{quote}</p>"
     )
 
 
@@ -740,11 +740,17 @@ def chapter_summary(
 
 
 def chapter_page(
-    chapter: str, has_table: bool, summary: dict, scenes: Sequence[dict], bible: str = ""
+    chapter: str,
+    has_table: bool,
+    summary: dict,
+    scenes: Sequence[dict],
+    bible: str = "",
+    leftovers: Sequence[dict] = (),
 ) -> str:
     """The chapter view's shell (ADR 0051, 0083); chapter.js draws the rows from /api/chapter/{chapter}.
     No text from the game is on this page: the panel fetches one line's text when it opens.
-    `scenes` (scene + state only) feeds the rail's To do; `bible` is the bible's state in words (bible_status)."""
+    `scenes` (scene + state only) feeds the rail's To do; `bible` is the bible's state in words (bible_status);
+    `leftovers` (start, end, url; in time order) follow the scenes there, as the header counts them (ADR 0090)."""
     rows = (
         "<div class=rows>"
         "<h2 class='row-title sect' id=strip-title>Scenes</h2>"
@@ -811,6 +817,9 @@ def chapter_page(
         for kind in (("conflict",), _TO_REVIEW)
         for s in scenes
         if s["state"] in kind
+    ] + [
+        (x["url"], f"{secs(x['end'] - x['start'])} s at {clock(x['start'])}", "leftover")
+        for x in sorted(leftovers, key=lambda x: x["start"])
     ]
     footage = max((s.get("end", 0.0) for s in scenes), default=0.0)
     footage_text = f" · {int(footage) // 60}:{int(footage) % 60:02d} of footage" if footage else ""

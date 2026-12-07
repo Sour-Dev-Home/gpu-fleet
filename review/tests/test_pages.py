@@ -1102,3 +1102,40 @@ def test_stretch_changed_lists_what_covers_it_now():
     assert "data-choice" not in html and "class='btn p'" not in html
     empty = stretch_changed_page("ch1", 25.0, 33.0, [])
     assert "No scene or leftover covers it now." in empty
+
+
+def test_a_neighbour_of_an_unknown_kind_says_its_kind_as_the_scene_page_does():
+    # fix wave 15: one fallback on both pages (the kind itself), never "movie" for something that is not one
+    from fleet_review.pages import Neighbour, _neighbour_line
+
+    line = _neighbour_line(Neighbour("before", "ch1-s002", "cutscene", 15.0, None), "Before", False)
+    assert "&middot; cutscene &middot;" in line
+
+
+def test_a_reason_and_scene_id_are_escaped_on_the_card_and_in_the_list():
+    # fix wave 8: markup, quotes and & in a scene id or a reason are text, never markup
+    import json
+    from html.parser import HTMLParser
+
+    scene, reason = "ch1-<b>'q\"&", "Moved <b>it</b> & \"more\" 'here'."
+    item = QueueItem(scene, "borders", 2, reason, kind="new")
+
+    class Grab(HTMLParser):
+        def __init__(self):
+            super().__init__()
+            self.keys, self.text = [], []
+
+        def handle_starttag(self, tag, attrs):
+            self.keys += [v for k, v in attrs if k == "data-key"]
+
+        def handle_data(self, d):
+            self.text.append(d)
+
+    for html in (qpage([item], card_span=(10.0, 30.0)), qpage([item], view_all=True)):
+        g = Grab()
+        g.feed(html)
+        said = "".join(g.text)
+        assert reason in said and scene in said
+    g = Grab()
+    g.feed(card_of(qpage([item], card_span=(10.0, 30.0))))
+    assert [json.loads(k) for k in g.keys] == [list(item.key)]
