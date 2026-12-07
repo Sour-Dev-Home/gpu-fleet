@@ -75,8 +75,6 @@
     const i = steps.indexOf(step);
     return i >= 0 && i + 1 < steps.length ? steps[i + 1] : null;
   }
-  // Where the card opens: the step a save's reload stored for this same name, else its first step. A stored step for
-  // another name, or a step this name does not have, is ignored.
   // The page's query string with the card pinned to one name (?decide=id), or unpinned (id null): a redraw in the
   // middle of a name's walk stays on that name; only its last answer lets the card move on (ADR 0088).
   function cardSearch(search, id) {
@@ -84,6 +82,18 @@
     if (id) parts.push(`decide=${encodeURIComponent(id).replace(/%20/g, "+")}`);
     return parts.length ? `?${parts.join("&")}` : "";
   }
+  // The name the URL pins ("" when none): applyFilters rewrites the URL's filters and carries this over, so the pin
+  // lasts while the URL carries it (a plain reload, a table save, a 409 refresh) until a last answer clears it.
+  function decideOf(search) {
+    const p = String(search).replace(/^\?/, "").split("&").find(x => x.split("=")[0] === "decide");
+    if (!p) return "";
+    try { return decodeURIComponent(p.slice(p.indexOf("=") + 1).replace(/\+/g, " ")); } catch { return ""; }
+  }
+  // A box with nothing in it is never the true answer to "what does the text box call them".
+  const boxBlank = text => !String(text).trim();
+  const BOX_REASON = "Type what the text box shows";
+  // Where the card opens: the step a save's reload stored for this same name, else its first step. A stored step for
+  // another name, or a step this name does not have, is ignored.
   function cardResume(saved, id, steps) {
     let s = null;
     try { s = saved ? JSON.parse(saved) : null; } catch { s = null; }
@@ -106,7 +116,7 @@
         : { post: ["edit", { ...base, box: cur.box, formsText, exactCase: want }], last: false };
     }
     if (step === "box")
-      return x.box.trim() === cur.box.trim() ? { post: null, last: false }
+      return boxBlank(x.box) ? { post: null, last: false, refuse: true } : x.box.trim() === cur.box.trim() ? { post: null, last: false }
         : { post: ["edit", { ...base, box: x.box, formsText }], last: false };
     if (answer === "forms") return { post: ["edit", { ...base, box: cur.box, formsText: x.formsText }], last: false, stay: true };
     if (answer === "pick") return { post: ["decide", { ...base, cand: x.cand }], last: true };
@@ -151,6 +161,9 @@
       return { do: "reload", message, note: `${NOTES.unsure} (${message})`, rowId: rowId || null, undoControl: false };
     return { do: "say", message, undoControl: true };
   }
+  // Does this answer end in a page reload? Then the save's buttons stay blocked until the new page replaces this one;
+  // otherwise (a refused change, Rewrite offered) names.js lets them go again.
+  const reloads = r => r.do === "go" || r.do === "refresh" || r.do === "reload";
   // The row id in a URL hash; a malformed escape ("#%E0") is read as it is rather than stopping the page.
   function hashId(hash) {
     const raw = String(hash || "").replace(/^#/, "");
@@ -161,5 +174,5 @@
                             error: note === NOTES.stale || note === NOTES.staleUndo ||
                                    (typeof note === "string" && note.startsWith(NOTES.unsure)) });
   root.NamesPlan = { filterRows, lineLabel, parseForms, dirtyCount, dirtyText, saveAction, body, nextStep, cardResume, cardSearch,
-                     cardAnswer, candVisible, moreText, onAnswer, hashId, onLoad, NOTES };
+                     decideOf, boxBlank, BOX_REASON, reloads, cardAnswer, candVisible, moreText, onAnswer, hashId, onLoad, NOTES };
 })(globalThis);

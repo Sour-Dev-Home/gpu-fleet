@@ -1003,6 +1003,31 @@ test("names: a card redraw keeps the same name until its last answer (ADR 0088)"
   assert.equal(NP.cardSearch("?decide=sp-a", null), "");
   assert.equal(NP.cardSearch("", "a b&c"), "?decide=a+b%26c");
 });
+test("names: the pin survives filter rewrites of the URL, and a last answer still clears it (ADR 0088)", () => {
+  assert.equal(NP.decideOf("?q=a&decide=sp-a"), "sp-a");
+  assert.equal(NP.decideOf("?decide=a+b%26c"), "a b&c");
+  assert.equal(NP.decideOf("?q=a"), "");
+  assert.equal(NP.decideOf(""), "");
+  // applyFilters rebuilds the filters, then carries the pin over
+  assert.equal(NP.cardSearch("q=a&filter=look", NP.decideOf("?decide=sp-a&q=old")), "?q=a&filter=look&decide=sp-a");
+  assert.equal(NP.cardSearch("", NP.decideOf("?decide=sp-a")), "?decide=sp-a");
+  assert.equal(NP.cardSearch("q=a", NP.decideOf("?q=a")), "?q=a");
+});
+test("names: a blank box is never an answer; the reason is said beside the button (ADR 0088)", () => {
+  assert.equal(NP.boxBlank(""), true);
+  assert.equal(NP.boxBlank("  \t"), true);
+  assert.equal(NP.boxBlank(" Wren "), false);
+  assert.equal(NP.BOX_REASON, "Type what the text box shows");
+  const cur = { box: "Wren", forms: [], exact: false, kind: "name" };
+  assert.deepEqual(plain(NP.cardAnswer("box", "box", cur, { basedOn: "h", box: "   ", formsText: "", cand: null })),
+    { post: null, last: false, refuse: true });
+  assert.equal(NP.cardAnswer("box", "box", cur, { basedOn: "h", box: "Wren", formsText: "", cand: null }).refuse, undefined);
+});
+test("names: only an answer that reloads the page leaves the buttons blocked (ADR 0088)", () => {
+  for (const [s, j] of [[200, {}], [409, {}], [0, null], [503, null]]) assert.equal(NP.reloads(NP.onAnswer(s, j, "save", "card")), true, String(s));
+  assert.equal(NP.reloads(NP.onAnswer(400, { detail: "no" }, "save", "card")), false);
+  assert.equal(NP.reloads(NP.onAnswer(500, { detail: "rewrite it", record_sha: "x" }, "save", "card")), false);
+});
 test("names: the card resumes a save's step for the same name only (ADR 0088)", () => {
   const steps = ["kind", "case", "box", "when"];
   assert.deepEqual(plain(NP.cardResume(null, "sp-a", steps)), { step: "kind", done: [] });

@@ -28,12 +28,13 @@
   }
   const problem = $("#names-problem"), rewrite = $("#names-rewrite");
   // rowId: the row (or "card") to come back to; undoControl puts back a control flipped for a refused change
+  // Returns true when the page is about to reload (P.reloads), so the caller keeps its buttons blocked.
   function answer(status, json, rowId, ok, what, undoControl) {
     const r = P.onAnswer(status, json, what, rowId);
-    if (r.do === "go") return ok();
+    if (r.do === "go") { ok(); return true; }
     if (rowId === "card") sessionStorage.removeItem(CARD); // not saved, or not known: the card starts again
-    if (r.do === "refresh") return reloadAt(rowId, r.note);
-    if (r.do === "reload") return reloadAt(r.rowId, r.note); // maybe stored: show the server's state (re-review N4)
+    if (r.do === "refresh") { reloadAt(rowId, r.note); return true; }
+    if (r.do === "reload") { reloadAt(r.rowId, r.note); return true; } // maybe stored: show the server's state (re-review N4)
     if (r.undoControl && undoControl) undoControl();
     toast(r.message, true);
     if (r.do === "rewrite") { // the change is in the log; a file was not rewritten: offer the one action that heals it
@@ -43,6 +44,24 @@
       rewrite.hidden = false;
       problem.hidden = false;
       problem.scrollIntoView({ block: "nearest" });
+    }
+    return false;
+  }
+  // One save at a time: while one is in flight the card's answer buttons and the table Save are blocked (a double click
+  // or a held Enter would send it twice, and the second post meets a 409 for a save that worked). A save that ends in
+  // a reload keeps them blocked until the new page replaces this one; a refused one lets them go again.
+  let busy = false;
+  const BLOCKS = "#card button.ans, #names-list button.save-edit";
+  async function guarded(fn) {
+    if (busy) return;
+    busy = true;
+    for (const b of document.querySelectorAll(BLOCKS)) if (!b.disabled) { b.disabled = true; b.dataset.busy = "1"; }
+    let reloading = false;
+    try { reloading = await fn(); } finally {
+      if (!reloading) {
+        busy = false;
+        for (const b of document.querySelectorAll("[data-busy]")) { b.disabled = false; delete b.dataset.busy; }
+      }
     }
   }
   async function call(url, body) {
@@ -55,11 +74,15 @@
       return [0, { detail: `the server did not answer (${e.message})` }];
     }
   }
-  async function send(a, action, extra, undoControl) {
+  const send = (a, action, extra, undoControl) => {
+    if (busy && undoControl) undoControl(); // a checkbox flipped while a save is in flight: not sent, so put it back
+    return guarded(() => sendNow(a, action, extra, undoControl));
+  };
+  const sendNow = async (a, action, extra, undoControl) => {
     const body = P.body(action, a.dataset.speaker, { basedOn: list.dataset.basedOn, ...extra });
     const [status, json] = await call("/api/names", body);
-    answer(status, json, a.id, () => reloadAt(a.id, P.NOTES.saved), "save", undoControl);
-  }
+    return answer(status, json, a.id, () => reloadAt(a.id, P.NOTES.saved), "save", undoControl);
+  };
   rewrite.addEventListener("click", async () => {
     const [status, json] = await call("/api/names", P.body("rewrite", null, { basedOn: rewrite.dataset.basedOn }));
     answer(status, json, null, () => reloadAt(rewrite.dataset.row || null, P.NOTES.rewritten));
@@ -88,16 +111,16 @@
     const markDone = step => { state.done = [...state.done.filter(d => d !== step), step]; };
     // the step a save's reload comes back to, for this name only (NamesPlan.cardResume)
     const keep = step => sessionStorage.setItem(CARD, JSON.stringify({ id: card.dataset.id, step, done: state.done }));
-    async function post(step, r) {
+    const post = (step, r) => guarded(async () => {
       const [action, x] = r.post;
       const [status, json] = await call("/api/names", P.body(action, card.dataset.cardSpeaker, x));
-      answer(status, json, "card", () => {
+      return answer(status, json, "card", () => {
         if (r.last) sessionStorage.removeItem(CARD);
         else if (r.stay) keep(step);
         else { markDone(step); keep(P.nextStep(steps, step)); }
         reloadAt("card", action === "wait" ? P.NOTES.waited : P.NOTES.saved, r.last ? null : card.dataset.id);
       }, "save");
-    }
+    });
     card.addEventListener("click", e => {
       const b = e.target.closest("button");
       if (!b) return;
@@ -119,6 +142,7 @@
       const picked = $(".cand input:checked", card), field = $("#card-box"), spell = $("#card-forms-t");
       const r = P.cardAnswer(step, b.dataset.answer, cur, { basedOn: list.dataset.basedOn,
         box: field ? field.value : cur.box, formsText: spell ? spell.value : "", cand: picked ? candOf(picked) : null });
+      if (r.refuse) return; // a blank box: the button is disabled with its reason, this is only a backstop
       if (r.post) { post(step, r); return; }
       markDone(step);
       const next = P.nextStep(steps, step);
@@ -141,8 +165,16 @@
     const field = $("#card-box");
     if (field) {
       const keepBtn = $("button.ans[data-answer=box]", card); // its label follows the field
-      field.addEventListener("input", () => { keepBtn.textContent = `Keep “${field.value.trim()}”`; });
-      field.addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); keepBtn.click(); } });
+      const hint = keepBtn.nextElementSibling, hintWas = hint.textContent;
+      field.addEventListener("input", () => {
+        keepBtn.textContent = `Keep “${field.value.trim()}”`;
+        const blank = P.boxBlank(field.value);
+        if (!busy) keepBtn.disabled = blank; // a save in flight keeps it blocked itself
+        hint.textContent = blank ? P.BOX_REASON : hintWas;
+      });
+      // a held key repeats Enter: only the first press answers
+      field.addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); if (!e.repeat) keepBtn.click(); } });
+      if (P.boxBlank(field.value)) field.dispatchEvent(new Event("input"));
     }
     show(state.step, false);
   }
@@ -168,7 +200,7 @@
     if (search.value) p.set("q", search.value);
     if (filter !== "all") p.set("filter", filter);
     if (chapter.value) p.set("chapter", chapter.value);
-    const q = p.toString();
+    const q = P.cardSearch(p.toString(), P.decideOf(location.search)).replace(/^\?/, ""); // the card's pin stays (ADR 0088)
     history.replaceState(null, "", `${location.pathname}${q ? "?" + q : ""}${location.hash}`);
   }
   search.addEventListener("input", applyFilters);
@@ -227,9 +259,9 @@
                        exactCase: !!exactBox(a) && exactBox(a).defaultChecked });
   function updateSave(a) {
     const n = P.dirtyCount(held(a), now(a));
-    $("button.save-edit", a).disabled = n === 0;
-    $(".reason.dirty", a).textContent = P.dirtyText(n);
-    const box = $("input.box", a), was = $("p.changed", a);
+    const box = $("input.box", a), blank = P.boxBlank(box.value), was = $("p.changed", a);
+    if (!busy) $("button.save-edit", a).disabled = n === 0 || blank;
+    $(".reason.dirty", a).textContent = blank ? P.BOX_REASON : P.dirtyText(n);
     was.textContent = `Changed from “${box.defaultValue}”.`;
     was.hidden = box.value.trim() === box.defaultValue.trim();
   }

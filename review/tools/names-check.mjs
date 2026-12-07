@@ -41,6 +41,9 @@ try {
     return false;
   };
   const load = async path => { await b.go(`${demo.base}${path}`); await b.until(ready, 10000); await sleep(200); };
+  // counts this document's POSTs to /api/names in window.__posts (a reload drops it: call again on the new page)
+  const countPosts = () => b.js(`window.__posts = 0; if (!window.__counting) { window.__counting = true; const f = window.fetch;
+    window.fetch = (u, ...r) => { if (String(u) === "/api/names") window.__posts++; return f(u, ...r); }; } true`);
   const queueLink = async () => {
     await b.go(`${demo.base}/`);
     await b.until(`!!document.querySelector("a.btn[href='/names']")`, 10000);
@@ -98,10 +101,13 @@ try {
         `${await cardWho()} ${await step()} ${await doneSteps()}`);
   await click(b, `${STEP} button.back`);
   check("Back after a save shows the saved answer", await step() === "case" && await lit() === "yes", `${await step()} ${await lit()}`);
+  // a double click is one save: the second click meets a blocked button, not a 409 "changed in another tab"
+  await countPosts();
   await arm();
-  await answer("no");
-  check("answering again overwrites it and stays on the Ferryman", await settled() && await cardWho() === "Ferryman" && await step() === "box",
-        `${await cardWho()} ${await step()}`);
+  const sent = await b.js(`(() => { const x = document.querySelector(${q(STEP + " button.ans[data-answer='no']")}); x.click(); x.click(); return window.__posts; })()`);
+  check("a double click sends one POST", sent === 1, String(sent));
+  check("answering again overwrites it and stays on the Ferryman", await settled() && await cardWho() === "Ferryman" && await step() === "box"
+        && !/another tab/.test(await toastText()), `${await cardWho()} ${await step()} ${await toastText()}`);
   await click(b, `${STEP} button.back`);
   check("the overwritten answer is the saved one", await lit() === "no", await lit());
   await arm();
@@ -114,6 +120,23 @@ try {
   const paint = JSON.parse(await tokenPaint("#card-box"));
   check("the field uses the page's raised background and ink, not the browser's grey and black",
         paint.bg[0] === paint.bg[1] && paint.fg[0] === paint.fg[1], JSON.stringify(paint));
+  // a blank box is never an answer: Keep is disabled with its reason beside it, and Enter does nothing
+  const keepSel = STEP + " button.ans[data-answer=box]";
+  await typeInto("#card-box", "   ");
+  check("a blank box disables Keep and says why", await b.js(`document.querySelector(${q(keepSel)}).disabled`)
+        && await b.js(`document.querySelector(${q(keepSel)}).nextElementSibling.textContent`) === "Type what the text box shows"
+        && await reasonsBeside(), "blank");
+  await countPosts();
+  await press(b, "Enter");
+  await sleep(300);
+  check("Enter on a blank box sends nothing", await kept() && await b.js("window.__posts") === 0 && await step() === "box", await step());
+  await typeInto("#card-box", "the ferryman");
+  check("typing a box enables Keep again", await b.js(`!document.querySelector(${q(keepSel)}).disabled`)
+        && await b.js(`document.querySelector(${q(keepSel)}).nextElementSibling.textContent`) === "Enter does the same.", "enabled");
+  // a held Enter repeats keydown: only the first press answers
+  const rep = await b.js(`(() => { const f = document.getElementById("card-box");
+    f.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", repeat: true, bubbles: true, cancelable: true })); return window.__posts; })()`);
+  check("a repeated Enter keydown sends nothing", rep === 0 && await step() === "box", String(rep));
   await arm();
   await press(b, "Enter");
   check("Enter in step 3's field saves the box and the card stays for step 4", await settled() && await cardWho() === "Ferryman" && await step() === "when",
@@ -122,6 +145,16 @@ try {
   check("From this line waits for a pick and says so", await b.js(`document.querySelector(${q(STEP + " button.from")}).disabled`)
         && await b.js(`document.querySelector(${q(STEP + " button.from")}).nextElementSibling.textContent`) === "Pick a line above first."
         && await reasonsBeside(), "disabled");
+  // the pin lasts while the URL carries it: a plain reload keeps the Ferryman on the card (it starts at step 1 again)
+  const pinned = await b.js("new URLSearchParams(location.search).get('decide') || ''");
+  check("the URL still carries the card's pin after the page loaded", pinned !== "", pinned);
+  await load(await b.js("location.pathname + location.search"));
+  check("a plain reload mid-walk keeps the Ferryman on the card, at step 1", await cardWho() === "Ferryman" && await step() === "kind",
+        `${await cardWho()} ${await step()}`);
+  await answer("name");
+  await answer("no");
+  await answer("box");
+  check("the walk is back at step 4 after the reload", await step() === "when", await step());
   await arm();
   await answer("never");
   check("his last answer lets the card move on to Wren at step 1", await settled() && await cardWho() === "Wren" && await step() === "kind" && /1 of 2/.test(await kick()),
@@ -175,6 +208,10 @@ try {
         && await b.js(`!document.querySelector(${q(save)}).disabled`)
         && await b.js(`!document.querySelector(${q(row("Wren") + " p.changed")}).hidden`), await b.js(`document.querySelector(${q(dirty)}).textContent`));
   check("every disabled button on the page has its reason beside it", await reasonsBeside(), "reasons");
+  await typeInto(wbox, "  ");
+  check("a blank box disables the row's Save and says why", await b.js(`document.querySelector(${q(save)}).disabled`)
+        && await b.js(`document.querySelector(${q(dirty)}).textContent`) === "Type what the text box shows" && await reasonsBeside(), "blank");
+  await typeInto(wbox, "Wren, the lamplighter");
   await arm();
   await click(b, save);
   check("Save changes saves and reopens the row with the focus", await settled() && await b.js(`document.querySelector(${q(wbox)}).value`) === "Wren, the lamplighter"
