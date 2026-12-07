@@ -65,5 +65,6 @@ before it) was right; the page made you know the model before you could use it.
   evidence, so the choice stays visible and the maintainer's.
 - **Store the card's current step**: rejected. The record cannot say whether step 1 or 3 was answered (most rows are
   already kind `name`, and keeping the box changes nothing), and a stored step can disagree with the record. Instead
-  the card always opens at step 1 and highlights each step's current value as its answer, so walking through is a
-  few clicks; within one visit, Back and the steps done are kept in the page.
+  the card always opens at step 1, except that a reload after a save resumes at the next step for the same name, and
+  it highlights each step's current value as its answer, so walking through is a few clicks; within one visit, Back
+  and the steps done are kept in the page.

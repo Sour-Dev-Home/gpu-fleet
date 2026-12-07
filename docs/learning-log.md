@@ -1298,7 +1298,7 @@ pre-selected.
 - *A plan's sort key can fail its own test.* The plan ordered `card_rows` by `(not_in_table, next_key)`; the test
   written from the same plan failed. `next_key` alone, the spec's order, passes.
 
-**Numbers:** new Python tests: 75; browser checks: 52 steps; GET /names on the synthetic 300-speaker, 30,000-line
+**Numbers:** new Python tests: 75; browser checks: 61 steps; GET /names on the synthetic 300-speaker, 30,000-line
 table: 0.41 s; build time: about 1 h 53 min (18:30 to 20:23 on 2026-12-06, first to last commit); cost $0 (local
 only).
 
