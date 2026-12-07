@@ -84,12 +84,40 @@ Also covered: step 2's count when the name has forms (Task 2,
 9. **A table row on the card** says "in the card above", or links `/names?decide=<id>#card`, which puts that name on
    the card (the `i` of "i of n").
 
-**Conflict with the existing code (flag to the maintainer, not changed here):** `names.chapter_view` withholds a
-chapter's view while an unset name talks there (ADR 0087: "a chapter where it talks still waits for its decision").
-A waiting name is unset, so a waiting name that talks in a captured chapter still withholds that chapter's
-`names.json`: pass 2 refuses the chapter and the queue keeps its "names undecided: N speakers" item, while the
-"Names" link shows no count. The spec's non-goal (no change to the views) keeps this; Task 1 pins it in
-`test_the_endpoint_counts_said_itself_and_ignores_the_page_s_number`.
+**Ruling (maintainer, 2026-12-06, option a): waiting counts as a decision for the views.** `names.chapter_view`
+withholds a chapter's view while an unset name talks there ("waits for N: …"). A **waiting** name that talks is
+instead written into the view guarded for the whole chapter (`shown_from: null`), exactly as an unset name that does
+not talk: pass 2 can run, and descriptions use the box text throughout. Unset names that are **not** waiting keep
+withholding the view as today. Views with no waiting row stay byte-identical. Task 1 makes this change in
+`names.chapter_view` (its `elif k == UNSET:` branch):
+
+```python
+        elif k == UNSET:
+            if r["speaker"] in talking and "waiting" not in r:
+                waiting.append(r["speaker"])  # undecided and talking here: the chapter waits for a decision
+                continue
+            at = None  # undecided, or waiting for later lines (ADR 0088): guarded in every chapter (ADR 0085)
+```
+
+and pins it in `test_the_endpoint_counts_said_itself_and_ignores_the_page_s_number` (below) plus
+`test_a_waiting_name_that_talks_is_written_guarded_and_an_undecided_one_still_withholds` in
+`review/tests/test_names_waiting.py`:
+
+```python
+def test_a_waiting_name_that_talks_is_written_guarded_and_an_undecided_one_still_withholds(
+    client, app_data, store
+):  # noqa: F811
+    # Pell talks in ch1 and is undecided: ch1's view is withheld
+    assert _post(client, store, action="rewrite").status_code == 200
+    assert not (app_data / "ch1" / "names.json").exists()
+    # waiting for later lines is a decision for the views: ch1 is written, Pell guarded all chapter
+    assert _post(client, store, action="wait", speaker="Pell").status_code == 200
+    view = json.loads((app_data / "ch1" / "names.json").read_text("utf-8"))
+    pell = next(s for s in view["speakers"] if s["speaker"] == "Pell")
+    assert pell["shown_from"] is None and "waiting" not in pell
+```
+
+The spec's non-goal and ADR 0088's Consequences are updated in Task 7 to say this.
 
 ---
 
@@ -279,8 +307,9 @@ def test_the_endpoint_counts_said_itself_and_ignores_the_page_s_number(client, a
     rec, row = names.current(store)
     assert _row(rec, "Pell")["waiting"] == {"said": 1}
     assert row.value["change"] == {"action": "wait", "speaker": "Pell", "said": 1}
-    # Pell talks in ch1: a waiting name is unset, so ch1's view still waits for it (ADR 0087, kept by ADR 0088)
-    assert not (app_data / "ch1" / "names.json").exists()
+    # Pell talks in ch1 and now waits: ch1's view is written with Pell guarded all chapter (ruling a, ADR 0088)
+    view = json.loads((app_data / "ch1" / "names.json").read_text("utf-8"))
+    assert next(s for s in view["speakers"] if s["speaker"] == "Pell")["shown_from"] is None
 
 
 def test_a_wait_from_a_stale_tab_is_refused_and_logs_nothing(client, store):  # noqa: F811
@@ -565,7 +594,7 @@ def test_an_undecided_name_is_on_the_card_and_a_waiting_one_is_not():
     assert by["Ilse"]["group"] == "waiting" and by["Ilse"]["returned"] is False
     assert (
         by["Ilse"]["unset"] is True
-    )  # still undecided: guarded, and a chapter file's "waits for" counts it
+    )  # still undecided and guarded; waiting does not withhold a chapter's view (ruling a)
 
 
 def test_a_waiting_name_returns_when_the_finder_has_more_lines_than_it_had():
@@ -3228,6 +3257,11 @@ EOF
 - Modify: `docs/superpowers/specs/2026-12-06-names-guided-card-design.md` (header lines 3-20; "Server" and "Client"
   sections)
 - Modify: `docs/adr/0088-names-page-guided-card.md` (Decision item 3, Consequences)
+
+Ruling (a) must be written into both: the spec's Non-goals gain "except: a waiting name that talks in a chapter is
+written into that chapter's view guarded all chapter (`shown_from: null`) instead of withholding the view (maintainer,
+2026-12-06)"; ADR 0088 Decision item 3 gains the same sentence, and its Consequences gain "a chapter no longer waits
+for a name the maintainer has marked as waiting; pass 2 runs with that name hidden all chapter".
 
 **Interfaces:**
 - Consumes: the numbers the commands in Step 1 print.
