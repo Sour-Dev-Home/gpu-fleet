@@ -2052,7 +2052,7 @@ def test_the_actions_row_has_save_split_and_merge_with_the_splits_reason(client,
         in acts
     )
     assert (
-        "<span class=why id='card-char-01-split-why'>Tick &quot;not this one&quot;"
+        "<span class=why id='card-char-01-split-why'>Mark Splits off on the scenes to move first."
         in acts.replace("&#x27;", "'")
     )
     assert (

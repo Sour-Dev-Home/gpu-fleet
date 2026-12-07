@@ -1,6 +1,6 @@
-// The story-bible page's choices (task 13g), pure over the data pages.bible_page embeds; bible.js does the DOM and
-// review/tools/js-check.mjs tests these in Node. Speaker cards come from bible.speaker_cards: {speaker, shown,
-// frames: [{scene, t, end, src, text, box, listen}]}, shown already the token's stand-in.
+// The story-bible page's choices (ADR 0092), pure over the data pages.bible_page embeds (data-entities: {id, kind,
+// label, full, speaker, shown, needs_place, moved, frames: [{scene, shot, t, end, src, text, picked, shown}], ...});
+// bible.js does the DOM and review/tools/js-check.mjs tests these in Node. Marks are {"scene:shot": "keep"|"drop"}.
 "use strict";
 (function (root) {
   const GRID = 0.5; // the preview proxy's keyframe grid (media.snap): a clip from a grid time starts exactly there
@@ -11,35 +11,59 @@
   const snap = t => Math.max(0, Math.floor(t / GRID + 1e-6) * GRID);
   const plural = (n, one) => `${n} ${n === 1 ? one : one + "s"}`;
 
-  // ---- the card's state and the page's To do (ADR 0083; spec 2026-12-05, Bible) ----
-  // The state pill, first that applies (pages.bible_page renders the same before the page is live).
-  const cardState = (e, dirty) => dirty ? { kind: "todo", text: "unsaved" }
-    : e.needs_place ? { kind: "todo", text: "needs placing" }
-    : !(e.picked || []).length ? { kind: "plain", text: "no shots" }
-    : { kind: "ok", text: "saved" };
-  const LOCK = "Confirm locks the bible for pass 2.";
-  // Confirm (spec: "disabled until every card is saved"): the server's state first, since a blocker there (no
-  // table, a card to place) is not lifted by a save, so it is the one reason shown (final re-review N3); otherwise
-  // unsaved cards disable it and the reason names their count. Warnings never reach here: the server leaves Confirm on.
-  const confirmState = (server, unsaved) => server.disabled || !unsaved ? server
-    : { disabled: true, why: `Save the ${plural(unsaved, "card")} in the list first. ${LOCK}` };
-  // To do, in the spec's order: needs placing (with placed again), filled in not saved, no shots, unsaved edits.
-  // The server renders place, moved and shots (pages.bible_todo); bible.js adds filled and unsaved.
-  const TODO_ORDER = ["place", "moved", "filled", "shots", "unsaved"];
-  const todoInsertAt = (kinds, kind) => {
-    const i = kinds.findIndex(k => TODO_ORDER.indexOf(k) > TODO_ORDER.indexOf(kind));
-    return i < 0 ? kinds.length : i;
+  // ---- marks, done, tiles and the list (ADR 0092). Marks are {"scene:shot": "keep"|"drop"}; entities are the
+  // shape pages.bible_page embeds as data-entities. ----
+  const key = (scene, shot) => `${scene}:${shot}`;
+  const frameOf = e => e.frames || [];
+  const unanswered = (e, marks) => frameOf(e).filter(f => !(key(f.scene, f.shot) in (marks || {})));
+  // Same rule as bible.done_of, plus the page's unsaved fields: placed, saved, and every frame (shown or hidden)
+  // answered; a character with no frames is done once its label and full are written.
+  const doneOf = (e, marks, dirty) => {
+    if (e.needs_place || dirty) return false;
+    if (!frameOf(e).length) return !!(String(e.label || "").trim() && String(e.full || "").trim());
+    return unanswered(e, marks).length === 0;
   };
-  // The header's "N of M cards saved", the rest of the line (prompt version, date) kept.
-  const savedLine = (saved, total, line) => {
-    const rest = line.includes(" · ") ? line.slice(line.indexOf(" · ")) : "";
-    return `${saved} of ${plural(total, "card")} saved${rest}`;
+  const firstToMark = entities => {
+    const open = entities.find(e => !e.done);
+    return open ? open.id : entities.length ? entities[0].id : null;
   };
+  // A tile shows the suggestion only until it is answered; nothing is ever pre-pressed.
+  const tileState = (choice, mark, ticked) => ({
+    m: mark || "", pressed: mark || null,
+    suggested: mark ? "" : choice.picked ? "Suggested: keep" : "Suggested: drop",
+    split: !!ticked, canSplit: !!choice.picked,
+  });
+  // "Keep the rest as suggested": every unanswered frame, hidden ones too, gets keep when picked, else drop.
+  const restAnswers = (e, marks) => Object.fromEntries(
+    unanswered(e, marks).map(f => [key(f.scene, f.shot), f.picked ? "keep" : "drop"]));
+  // The list's reason, first that applies (pages._clist renders the same before the page is live).
+  const rowReason = (e, marks, dirty) => {
+    if (e.needs_place) return "needs placing";
+    if (dirty) return "not saved";
+    const n = unanswered(e, marks).length;
+    if (n) return `${plural(n, "frame")} to mark`;
+    if (!frameOf(e).length && !doneOf(e, marks, false)) return "needs a label and a description";
+    return "";
+  };
+  const cardState = (e, marks, dirty) => e.moved ? { kind: "stale", text: "placed again" }
+    : doneOf(e, marks, dirty) ? { kind: "ok", text: "done" } : { kind: "todo", text: "to mark" };
+  // Confirm: the server's blocker first (a mark does not lift it); else characters still to mark disable it.
+  const confirmState = (server, notDone) => server.disabled ? server
+    : notDone ? { disabled: true, why: `${notDone} ${notDone === 1 ? "character" : "characters"} still to mark` }
+    : { disabled: false, why: "" };
+  const progressLine = (done, total) => `${done} of ${total} characters done`;
+  const matches = (e, q) => {
+    const s = String(q || "").trim().toLowerCase();
+    return !s || [e.shown, e.label].some(v => String(v || "").toLowerCase().includes(s));
+  };
+  const moreLabel = hidden => `Show ${hidden} more`;
+  const restLabel = n => `Keep the rest as suggested (${n})`;
+  const splitLabel = n => `Split off ${plural(n, "scene")}`;
 
   const tickedScenes = groups => groups.filter(g => g.ticked).map(g => g.scene);
 
   function splitProblem(ticked, total) {
-    if (!ticked.length) return "Tick \"not this one\" on the scenes to move to a new entity first.";
+    if (!ticked.length) return "Mark Splits off on the scenes to move first.";
     if (ticked.length >= total) return "A split moves some scenes, not all: untick at least one.";
     return null;
   }
@@ -78,32 +102,6 @@
     return { label: base, readOnly: false, last, kept: null };
   }
 
-  // A card's frames (e.cands, from bible.card_frames: its candidate shots and every shot it is placed in, in story
-  // order) against what is picked (e.picked: [scene, shot] pairs). A picked frame offers "remove", a greyed one
-  // "add"; `on` is what a click posts; `toggle` false (a placed shot that is not a candidate) offers neither. A frame
-  // whose shot is unknown (src null) stays listed, without a picture. `text` is the caption's dialogue line.
-  function candidateChoices(e) {
-    const picked = new Set((e.picked || []).map(p => `${p[0]}:${p[1]}`));
-    return (e.cands || []).map(c => {
-      const is = picked.has(`${c.scene}:${c.shot}`);
-      return { scene: c.scene, shot: c.shot, line: c.line, t: c.t, end: c.end ?? null, src: c.src, text: c.text || "",
-               toggle: c.toggle !== false, picked: is, label: is ? "remove" : "add", on: !is };
-    });
-  }
-
-  // A card with no candidates lists only the shots it is placed in, so a removed one would leave its grid with no
-  // way back (final re-review N1). The page keeps what it removed ({...choice, at: its index then}) and shows it
-  // there again, marked removed, with "add"; once the server lists it again it is not added twice.
-  const keepRemoved = (list, removed) => {
-    const out = list.slice(), have = new Set(list.map(c => `${c.scene}:${c.shot}`));
-    for (const r of removed || []) {
-      if (have.has(`${r.scene}:${r.shot}`)) continue;
-      out.splice(Math.min(r.at ?? out.length, out.length), 0,
-        { ...r, picked: false, removed: true, toggle: true, label: "add", on: true });
-    }
-    return out;
-  };
-
   // "Who is this" is set by the script, not by hand, on a speaker-first draft, for an entity that has a speaker
   // (a split-off one has none, and may be linked by hand).
   const speakerLock = (method, speaker) =>
@@ -139,5 +137,5 @@
   const placedFill = (offer, now) => !offer ? {} : Object.fromEntries(
     ["label", "full"].filter(k => !String(now[k] || "").trim()).map(k => [k, offer[k]]));
 
-  root.BiblePlan = { placeFromClick, placeNote, markerAt, placedOffer, placedFill, GRID, MAX_CLIP, NO_END, LINE_LEAD, tickedScenes, splitProblem, mergeChoices, clipOf, clipUrl, labelChoice, candidateChoices, keepRemoved, speakerLock, unsavedFields, reloadProblem, cardState, confirmState, TODO_ORDER, todoInsertAt, savedLine };
+  root.BiblePlan = { placeFromClick, placeNote, markerAt, placedOffer, placedFill, GRID, MAX_CLIP, NO_END, LINE_LEAD, tickedScenes, splitProblem, mergeChoices, clipOf, clipUrl, labelChoice, speakerLock, unsavedFields, reloadProblem, key, doneOf, firstToMark, tileState, unanswered, restAnswers, rowReason, cardState, confirmState, progressLine, matches, moreLabel, restLabel, splitLabel };
 })(globalThis);

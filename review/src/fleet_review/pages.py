@@ -1386,9 +1386,7 @@ def bible_todo(
     return items
 
 
-SPLIT_WHY = (
-    'Tick "not this one" on the scenes to move to a new entity first.'  # bible-plan.splitProblem's
-)
+SPLIT_WHY = "Mark Splits off on the scenes to move first."  # bible-plan.splitProblem's
 
 
 def _clist(ents, name_of, left, done, todo_ids) -> str:
