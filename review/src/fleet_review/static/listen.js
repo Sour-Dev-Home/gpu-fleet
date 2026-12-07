@@ -10,6 +10,7 @@ async function listenRoom() {
   const sec = document.getElementById("listen");
   if (!sec) return;
   const P = window.ListenPlan;
+  const R = window.ListenReview;
   const $ = id => document.getElementById(id);
   const video = $("video");
   let data;
@@ -24,7 +25,7 @@ async function listenRoom() {
   const model = data.model;
   const clip = () => video.currentTime;
   const byKey = new Map(data.lines.map(l => [P.keyOf(l), l]));
-  const listeners = { tick: [], change: [], pass: [] };
+  const listeners = { tick: [], change: [], pass: [], heard: [], speak: [], hearing: [] };
   const emit = (name, ...args) => listeners[name].forEach(f => f(...args));
   const synth = window.speechSynthesis || null;
   const firstOpen = data.lines.length ? P.clipOf(data, Math.min(...data.lines.map(l => l.t))) : Infinity;
@@ -63,29 +64,37 @@ async function listenRoom() {
   // `fleet-review migrate-drafts` has converted every draft)
   if (data.draft) sources.draft = P.sourceOf(data.draft, null);
   if (data.machine) sources.machine = P.sourceOf(data.machine, data.corrected);
-  let speaking = sources.draft ? "draft" : sources.machine ? "machine" : null;
+  // ADR 0093: the room hears pass 2 first (the texts the primary marks), else the draft
+  let speaking = sources.machine ? "machine" : sources.draft ? "draft" : null;
+  let countCol = speaking; // the column whose texts count as heard (listen-panel.js may set it)
+  const heardKey = R.heardStoreKey(data.scene, sec.dataset.pass2Sha || "");
+  const heard = new Set();
+  try { for (const id of JSON.parse(sessionStorage.getItem(heardKey) || "[]")) if (typeof id === "string") heard.add(id); }
+  catch { /* nothing kept */ }
+  // heard means heard in place (ADR 0093): only the schedule's events, F at the box and A's hold call this
+  function hear(id) {
+    if (!id || speaking !== countCol || heard.has(id)) return;
+    heard.add(id);
+    try { sessionStorage.setItem(heardKey, JSON.stringify([...heard])); } catch { /* storage refused: this visit only */ }
+    emit("heard", id);
+  }
   let entries = speaking ? sources[speaking] : P.emptyEntries();
   const rebuild = () => { events = entries.typed ? P.scheduleTyped(data, entries.typed, sw) : P.schedule(data, entries, sw); emit("change"); };
 
   for (const n of [...data.notes, data.draft_error, data.machine_error].filter(Boolean)) {
     const p = document.createElement("p");
-    p.className = "note stale";
+    p.className = "note";
     p.textContent = n;
     $("notes").appendChild(p);
   }
 
-  // the log of what was said; the live region repeats it for a screen reader
-  const logEl = $("speech-log");
+  // what was said, for the checks (ListenRoom.log()); the page shows ✓ heard instead (ADR 0093)
+  const logged = [];
   function logItem(it, state) {
-    if (!it.li) {
-      it.li = document.createElement("li");
-      logEl.appendChild(it.li);
-      while (logEl.children.length > 200) logEl.firstChild.remove();
-      logEl.scrollTop = logEl.scrollHeight;
-    }
-    Object.assign(it.li.dataset, { source: it.source, key: it.key || "", at: it.from.toFixed(2), state });
+    if (!it.rec) { it.rec = {}; logged.push(it.rec); if (logged.length > 200) logged.shift(); }
     const tail = state === "cut" ? " (cut)" : state === "unspoken" ? " (not spoken: no voice)" : "";
-    it.li.textContent = `${it.from.toFixed(2)} s · ${it.source} · ${it.source === "cue" ? "(cue)" : it.text}${tail}`;
+    Object.assign(it.rec, { source: it.source, key: it.key || "", at: it.from.toFixed(2), state,
+      text: `${it.from.toFixed(2)} s · ${it.source} · ${it.source === "cue" ? "(cue)" : it.text}${tail}` });
   }
   function note(text) {
     logItem({ source: "note", key: "", from: clip(), text }, "note");
@@ -116,6 +125,7 @@ async function listenRoom() {
     measured.push(it);
     if (it.source === "cue") { logItem(it, "said"); playCue().then(() => finish(it)); return; }
     $("said").textContent = it.text;
+    if (DESCRIBES.includes(it.source)) emit("speak", it.key);
     if (!synth || !voices.length) { logItem(it, "unspoken"); setTimeout(() => finish(it), 0); return; }
     logItem(it, "said");
     const u = new SpeechSynthesisUtterance(it.text);
@@ -141,6 +151,7 @@ async function listenRoom() {
     if (cur !== it) return;
     it.to = clip();
     cur = null;
+    if (DESCRIBES.includes(it.source)) emit("speak", null);
     if (heldForGap && it.source === "gap" && it.key === heldForGap) { heldForGap = null; video.play(); }
     release(it);
     startNext();
@@ -169,6 +180,7 @@ async function listenRoom() {
     it.to = clip();
     it.cut = true;
     cur = null;
+    if (DESCRIBES.includes(it.source)) emit("speak", null);
     logItem(it, "cut");
     if (heldForGap && it.source === "gap") { heldForGap = null; video.play(); }
     release(it);
@@ -199,20 +211,19 @@ async function listenRoom() {
   $("voice").addEventListener("change", e => setVoiceAndRate(voices.find(v => v.voiceURI === e.target.value) || voice, rate));
   $("rate").addEventListener("input", () => {
     setVoiceAndRate(voice, Number($("rate").value));
-    $("rate-value").textContent = rate.toFixed(1);
+    $("rate-value").textContent = `${rate.toFixed(1)}×`;
   });
 
-  const pacing = () => ($("pace-wait").checked && data.kind === "evt" ? "wait" : "recorded");
-  if (data.kind !== "evt") {
-    $("pace-wait").disabled = true;
-    $("pace-recorded").checked = true;
-    $("pacing-note").hidden = false;
-    $("pacing-note").textContent = "Movies have no text boxes: they play as recorded.";
-  }
+  const pacing = () => ($("pace-wait").getAttribute("aria-pressed") === "true" && data.kind === "evt" ? "wait" : "recorded");
+  for (const b of [$("pace-recorded"), $("pace-wait")]) b.addEventListener("click", () => {
+    if (b.disabled) return; // a movie: Wait at boxes is off, with its reason
+    for (const x of [$("pace-recorded"), $("pace-wait")]) x.setAttribute("aria-pressed", String(x === b));
+  });
 
   // one schedule event: the speech by the mod's rules (listen-plan.js's speechOf, which the estimate shares), then
   // what only the room does: wait at a box, hold a movie while its gap text runs over
   function fire(e) {
+    hear(R.heardIdOf(e, entries));
     if (e.kind === "describe") {
       const again = described.has(e.key);
       described.add(e.key);
@@ -266,6 +277,7 @@ async function listenRoom() {
     const op = { next, key: h.key };
     opening = op;
     described.add(h.key);
+    hear(R.idOf(entries, h.key));
     video.pause();
     if (h.cue && sw.cue_sound !== "off") say("", "cue", h.key);
     say(h.text, "description", h.key, () => { if (opening !== op) return; opening = null; moveTo(next, h.key); });
@@ -284,6 +296,7 @@ async function listenRoom() {
     // a movie's recap is read after the movie's end (the clock is past room.end)
     const recap = P.recapAfter(data, entries, clip());
     if (recap) {
+      hear(R.idOf(entries, recap.key));
       cut(["description"]);
       for (const text of P.fTexts(recap, sw)) say(text, "description", recap.key);
       return;
@@ -292,12 +305,14 @@ async function listenRoom() {
       if (!sw.movie_f_reads_gap) { note("F: nothing during a movie (switch off)"); return; }
       const g = P.gapAt(data, entries, clip());
       if (!g) { note("F: no gap text yet"); return; }
+      hear(g.id || P.keyOf(g));
       cut(["description"]);
       say(g.brief, "description", P.keyOf(g));
       return;
     }
     const d = P.inEffect(data, entries, clip());
     if (!d) { note("F: no description in effect at this box"); return; }
+    hear(R.idOf(entries, d.key));
     abandonHold();
     cut(["description"]);
     for (const text of P.fTexts(d, sw)) say(text, "description", d.key);
@@ -317,6 +332,7 @@ async function listenRoom() {
       abandonHold();
       if (video.paused) { waiting = null; video.play(); } else video.pause();
     }
+    else if (k === "u") { const u = document.querySelector("#toast.show .undo"); if (u) { e.preventDefault(); u.click(); } }
   }, true);
 
   function pollPad() {
@@ -358,10 +374,10 @@ async function listenRoom() {
       for (const e of events) if (e.at > last && e.at <= now) fire(e);
       last = now;
     }
-    $("clock").textContent = `${now.toFixed(2)} s`;
+    $("clock").textContent = `${R.mss(now)} / ${R.mss(P.clipOf(data, data.end))}`;
     if (!waiting && !opening) {
       const open = P.openLine(data, now);
-      $("box").textContent = open ? `box open: line ${open.order}${open.speaker ? `, ${open.speaker}` : ""}` : "no box open";
+      $("box").textContent = open ? `box open: line ${open.order}${open.speaker ? `, ${open.speaker}` : ""}` : "";
     }
     pollPad();
     emit("tick", now);
@@ -438,9 +454,13 @@ async function listenRoom() {
     entries: () => entries,
     speaking: () => speaking,
     setSource(which, e) { sources[which] = e; if (speaking === which) { entries = e; rebuild(); } },
-    speakFrom(which) { if (sources[which]) { speaking = which; entries = sources[which]; rebuild(); } },
+    speakFrom(which) { if (sources[which]) { speaking = which; entries = sources[which]; rebuild(); emit("hearing", which); } },
+    heard: () => new Set(heard),
+    countCol: () => countCol,
+    setCountCol(c) { countCol = c; },
+    log: () => logged.map(r => ({ ...r })),
     openLine: () => P.openLine(data, clip()),
-    spans: () => measured.filter(i => i.to !== undefined).map(({ li, ...s }) => s),
+    spans: () => measured.filter(i => i.to !== undefined).map(({ rec, ...s }) => s),
     passDone: () => passDone,
     samples: () => samples.slice(),
     cps: () => P.rateOf(samples) ?? data.cps,

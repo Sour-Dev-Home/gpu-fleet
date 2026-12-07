@@ -2,7 +2,7 @@
 //   node review/tools/listen-check.mjs        (needs uv, ffmpeg, Node 22+ and Microsoft Edge)
 // The speech API is stubbed: it records what is said and when (video time), and "speaks" at __stubCps characters per
 // second, so the checks can assert the mod's rules without a voice. Nothing leaves the machine.
-import { mkdirSync, readdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
@@ -49,6 +49,9 @@ const STUB = `(() => {
   Object.defineProperty(navigator, "getGamepads", { value: () => (window.__pad ? [window.__pad] : []), configurable: true });
 })();`;
 
+class Stop extends Error {} // LISTEN_CHECK_PART=room ends the run before the panel's checks (Task 4 of ADR 0093's plan)
+const PART = process.env.LISTEN_CHECK_PART || "all";
+
 let demo, b;
 try {
   demo = await startDemo("fleet-review-listen-check");
@@ -63,12 +66,15 @@ try {
   await b.go(demo.login);
 
   const READY = `${V}.readyState >= 1 && document.getElementById('listen').dataset.ready === '1'`;
-  const open = async scene => {
+  // ADR 0093: the room hears pass 2 first; the speech checks below were written against the draft's texts
+  const open = async (scene, hear = "draft") => {
     await b.go(`${demo.base}/scene/${scene}/listen`);
-    return b.until(READY, 90000);
+    const ready = await b.until(READY, 90000);
+    if (hear) await b.js(`(ListenRoom.sources[${JSON.stringify(hear)}] && ListenRoom.speakFrom(${JSON.stringify(hear)}), 0)`);
+    return ready;
   };
   const said = () => b.js("window.__said.map(s => ({ ...s }))");
-  const log = () => b.js("[...document.querySelectorAll('#speech-log li')].map(li => ({ ...li.dataset, text: li.textContent }))");
+  const log = () => b.js("ListenRoom.log()"); // ADR 0093 drops the on-page log; the room keeps it for the checks
   const setSwitch = (name, value) => b.js(`(() => { const el = document.getElementById('sw-${name}');
     if (el.type === 'checkbox') el.checked = ${JSON.stringify(value)}; else el.value = ${JSON.stringify(value)};
     el.dispatchEvent(new Event('change')); return 0; })()`);
@@ -84,8 +90,7 @@ try {
   const ta = (col, key, field) => `document.querySelector('textarea[data-col="${col}"][data-key="${key}"][data-field="${field}"]')`;
   const type = (col, key, field, text) => b.js(`(() => { const t = ${ta(col, key, field)}; t.value = ${JSON.stringify(text)};
     t.dispatchEvent(new Event('input')); return 0; })()`);
-  // the rail's "Timing and settings" fold (UI review M-10): open it before clicking a control inside
-  const unfold = () => b.js("[...document.querySelectorAll('.rail details')].forEach(d => { d.open = true; }), 0");
+  const unfold = () => b.js("[...document.querySelectorAll('#listen details')].forEach(d => { d.open = true; }), 0");
   const setT = t => b.js(`(() => { const s = document.getElementById('t-slider'); s.value = ${t};
     s.dispatchEvent(new Event('input')); return 0; })()`);
 
@@ -112,6 +117,43 @@ try {
   golden.forEach((c, i) => check(`[page join] ${c.name}`,
     isDeepStrictEqual(JSON.parse(got[i]), { ...c.expect, flags: [...c.expect.flags].sort() }), got[i]));
 
+  // -- ADR 0093 "Heard": a text counts once its speech event fires in place, on pass 2's texts; a reload keeps it
+  await open("d1-s003", null);
+  await b.js("sessionStorage.clear(), 0");
+  await open("d1-s003", null);
+  check("[heard] the room hears pass 2 by default", await b.js("ListenRoom.speaking()") === "machine",
+        await b.js("ListenRoom.speaking()"));
+  check("[log] the page has no Spoken, in order and no Heard so far", await b.js(
+    "!document.getElementById('speech-plan') && !document.getElementById('speech-log')"), "");
+  await b.js("ListenRoom.say('A cart wheel wobbles.', 'description', 'box:demo_003:6'), 0");
+  await sleep(300);
+  check("[heard] Speak does not count as heard", await b.js("ListenRoom.heard().size") === 0,
+        await b.js("[...ListenRoom.heard()].join()"));
+  await b.js("document.getElementById('pace-recorded').click()");
+  await pauseAt(0);
+  await b.js(`${V}.playbackRate = 4; ${V}.play().then(() => 0)`);
+  await b.until(`${V}.ended`, 30000);
+  await b.js(`${V}.playbackRate = 1; 0`);
+  const hearWant = await b.js("[...ListenReview.hearable(ListenRoom.data, ListenRoom.sources.machine, ListenRoom.sw).keys()].sort().join()");
+  const hearGot = await b.js("[...ListenRoom.heard()].sort().join()");
+  check("[heard] a full play hears every text the mod says in place", hearWant.split(",").length === 3 && hearGot === hearWant,
+        `${hearGot} (wanted ${hearWant})`);
+  await open("d1-s003", null);
+  check("[heard] a reload keeps what was heard", await b.js("[...ListenRoom.heard()].sort().join()") === hearWant, "");
+  await b.js("ListenRoom.speakFrom('draft'), 0");
+  await pauseAt(0);
+  await b.js("sessionStorage.clear(), 0");
+  await open("d1-s003", "draft");
+  await b.js(`${V}.playbackRate = 4; ${V}.play().then(() => 0)`);
+  await b.until(`${V}.ended`, 30000);
+  await b.js(`${V}.playbackRate = 1; 0`);
+  check("[heard] hearing the draft does not mark pass 2's texts", await b.js("ListenRoom.heard().size") === 0, "");
+  await pauseAt(3.0);
+  const clock = await b.js("document.getElementById('clock').textContent");
+  check("[clock] the clock reads m:ss / m:ss", clock === await b.js(
+    "'0:03 / ' + ListenReview.mss(ListenPlan.clipOf(ListenRoom.data, ListenRoom.data.end))"), clock);
+  await b.js("sessionStorage.clear(), 0");
+
   // -- Task 6: the room's behaviour --
   await open("d1-s002");
   const room = await b.js("ListenRoom.data");
@@ -121,7 +163,7 @@ try {
 
   // the maintainer's defaults (2026-12-04): wait at boxes, and a description plays before its box
   check("[default] wait at boxes is the default pacing", await b.js(
-    "document.getElementById('pace-wait').checked && ListenRoom.pacing() === 'wait'"), "");
+    "document.getElementById('pace-wait').getAttribute('aria-pressed') === 'true' && ListenRoom.pacing() === 'wait'"), "");
   check("[default] descriptions are on demand (F)", await b.js("ListenRoom.sw.description_placement")
         === "on demand (F)", await b.js("ListenRoom.sw.description_placement"));
   check("[default] the page offers the placement for comparison", await b.js(
@@ -302,7 +344,9 @@ try {
 
   // description placement: before the box (the default). Line 3's box opens at 2.0 s, line 4's at 9.0 s; A jumps to
   // a box's start less 0.3 s, and the video holds there while the description plays
-  const clearLog = () => b.js("document.getElementById('speech-log').replaceChildren(); 0");
+  // the log is off the page (ADR 0093): mark where it ends and read past the mark (it keeps 200, far more than here)
+  let logMark = 0;
+  const clearLog = async () => { logMark = (await log()).length; };
   const speakingNow = text => `window.__said.some(x => x.text === ${J(text)} && x.end === undefined)`;
   await placeAndRebuild("before the box");
   await b.js("document.getElementById('pace-wait').click()");
@@ -317,9 +361,9 @@ try {
   const d3 = s.find(x => x.text === brief3), ilse1 = s.find(x => x.text === "Ilse");
   check("[before the box] line 1's name follows its description", d3?.end !== undefined && ilse1.at >= d3.end - 0.05,
         JSON.stringify([d3, ilse1]));
-  const cues = (await log()).filter(l => l.source === "cue" && +l.at < 4);
+  const cues = (await log()).slice(logMark).filter(l => l.source === "cue" && +l.at < 4);
   check("[before the box] one cue, ahead of the description, none again as the box opens",
-        cues.length === 1 && +cues[0].at < d3.at + 0.05, JSON.stringify(cues));
+        logMark < 190 && cues.length === 1 && +cues[0].at < d3.at + 0.05, `${JSON.stringify(cues)} (mark ${logMark})`);
 
   // A at box N-1 holds its press: the description plays with the video waiting, then box N opens
   await b.until(`${V}.paused && ${V}.currentTime > 5`, 15000);
@@ -518,10 +562,12 @@ try {
   check("[strip] the strip is an image with a name", await b.js(
     "document.querySelector('#strip svg')?.getAttribute('role') === 'img'"
     + " && document.querySelector('#strip svg').getAttribute('aria-label').length > 10"), "");
-  const names = await b.js("[...document.querySelectorAll('.entry-grid textarea')].map(t => t.getAttribute('aria-label'))");
-  check("[panel] each textarea is named by its row and column, and the names are unique",
-        names.length === 12 && new Set(names).size === 12 && names.includes("line 3, Draft, brief")
-        && names.includes("summary, Pass 2, full"), JSON.stringify(names));
+  if (PART !== "room") { // a panel check (Task 5 rewrites the panel); the room part skips it
+    const names = await b.js("[...document.querySelectorAll('.entry-grid textarea')].map(t => t.getAttribute('aria-label'))");
+    check("[panel] each textarea is named by its row and column, and the names are unique",
+          names.length === 12 && new Set(names).size === 12 && names.includes("line 3, Draft, brief")
+          && names.includes("summary, Pass 2, full"), JSON.stringify(names));
+  }
   // a long voice name (Edge lists "Microsoft ... Online (Natural) - English (United States)") must not widen the page
   await b.js(`(() => { const o = document.createElement("option"); o.value = "long";
     o.textContent = "Microsoft Aria Online (Natural) - English (United States) ".repeat(3);
@@ -537,6 +583,7 @@ try {
         await b.js("document.getElementById('strip-mode').textContent") === "measured on the last play", "");
   await b.js(`${V}.playbackRate = 1; 0`);
 
+  if (PART === "room") throw new Stop();
   // the speech rate and copy settings
   check("[rate] a play with a voice measures the rate", await b.until("!document.getElementById('save-rate').disabled", 3000),
         await b.js("document.getElementById('rate-out').textContent"));
@@ -880,7 +927,7 @@ try {
 
   check("nothing was fetched from outside the app", offsite.length === 0, offsite.join(" ") || "none");
 } catch (e) {
-  check("harness", false, e.stack);
+  if (!(e instanceof Stop)) check("harness", false, e.stack);
 } finally {
   b?.close();
   demo?.stop();
