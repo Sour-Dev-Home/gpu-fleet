@@ -217,6 +217,25 @@ def test_a_stale_leftover_scene(data, store):
     assert i.reason == "The video changed since this leftover was confirmed."
 
 
+def test_a_leftover_scene_sits_between_its_neighbours_by_their_current_starts(data, store):
+    # Task 10's walk: ch1-s003's machine start (30) is before the leftover scene's (31), but its start was moved to
+    # 35, so the leftover scene sits between s002 and s003; ordered by machine start it followed s003 and the two
+    # confirmed borders "disagreed"
+    scenes = load_scenes(data)
+    confirm_both(store, scenes, "ch1-s002")
+    store.add("ch1-s003", "border.start", "set", 35.0, based_on=scenes[2].sha256)
+    store.add("ch1-s003", "border.end", "confirm", 50.0, based_on=scenes[2].sha256)
+    entry = {"scene": "ch1-x001", "event": "", "kind": "leftover", "start": 31.0, "end": 35.0}
+    value = {"chapter": "ch1", "start": 31.0, "end": 35.0, "as": "scene"}
+    store.add("ch1-x001", "leftover", "set", value, based_on=scenes[0].source_sha256)
+    for target, v in (("border.start", 31.0), ("border.end", 35.0)):
+        store.add("ch1-x001", target, "confirm", v, based_on=border_sha(entry))
+    views = scene_views(load_scenes(data, store), store)
+    assert (views["ch1-x001"].prev, views["ch1-x001"].next) == ("ch1-s002", "ch1-s003")
+    assert (views["ch1-s002"].next, views["ch1-s003"].prev) == ("ch1-x001", "ch1-x001")
+    assert [v.conflict for v in views.values()] == [None] * len(views)
+
+
 def test_a_neighbour_outranks_stale(data, store):
     scenes = load_scenes(data)
     store.add("ch1-s002", "border.start", "set", 11.0, based_on="an older segmenter run")

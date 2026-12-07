@@ -51,9 +51,17 @@ def _pass1(s: SceneBorders, store: Store, target: str) -> Border:
 def scene_views(scenes: list[SceneBorders], store: Store) -> dict[str, SceneView]:
     first = {s.scene: (_pass1(s, store, "start"), _pass1(s, store, "end")) for s in scenes}
     views: dict[str, SceneView] = {}
-    for i, s in enumerate(scenes):
-        prev = scenes[i - 1] if i > 0 and scenes[i - 1].chapter == s.chapter else None
-        nxt = scenes[i + 1] if i + 1 < len(scenes) and scenes[i + 1].chapter == s.chapter else None
+    # neighbours by where the scenes start now, not by the machine's starts: a leftover scene (ADR 0090) fills the
+    # time a neighbour's moved border left, which can be after that neighbour's machine start (Task 10's walk)
+    order = sorted(
+        range(len(scenes)), key=lambda i: (scenes[i].chapter, first[scenes[i].scene][0].value, i)
+    )
+    at = {k: n for n, k in enumerate(order)}
+    near = [scenes[k] for k in order]
+    for s_i, s in enumerate(scenes):
+        i = at[s_i]
+        prev = near[i - 1] if i > 0 and near[i - 1].chapter == s.chapter else None
+        nxt = near[i + 1] if i + 1 < len(near) and near[i + 1].chapter == s.chapter else None
         start, end = first[s.scene]
         conflicts = []
         # A conflict needs two corrected borders that overlap; only the older correction is flagged (the newer
