@@ -19,9 +19,11 @@
   // ---- after a save the page reloads on the row or the card; a note set before the reload is shown after it ----
   // The page puts the reopened row in view itself: the browser's own restoration would scroll elsewhere (review M2).
   history.scrollRestoration = "manual";
-  function reloadAt(id, note) {
+  // pin (card saves only): a name's id keeps the card on that name through the reload, null lets it move on
+  function reloadAt(id, note, pin) {
     if (note) sessionStorage.setItem(NOTE, note);
-    history.replaceState(null, "", `${location.pathname}${location.search}${id ? "#" + id : ""}`);
+    const search = pin === undefined ? location.search : P.cardSearch(location.search, pin);
+    history.replaceState(null, "", `${location.pathname}${search}${id ? "#" + id : ""}`);
     location.reload();
   }
   const problem = $("#names-problem"), rewrite = $("#names-rewrite");
@@ -93,7 +95,7 @@
         if (r.last) sessionStorage.removeItem(CARD);
         else if (r.stay) keep(step);
         else { markDone(step); keep(P.nextStep(steps, step)); }
-        reloadAt("card", action === "wait" ? P.NOTES.waited : P.NOTES.saved);
+        reloadAt("card", action === "wait" ? P.NOTES.waited : P.NOTES.saved, r.last ? null : card.dataset.id);
       }, "save");
     }
     card.addEventListener("click", e => {
@@ -132,7 +134,7 @@
       } else if (t.matches("input.shared-ok")) {
         const [status, json] = await call("/api/names", P.body("shared", null,
           { basedOn: list.dataset.basedOn, form: t.dataset.form, on: t.checked }));
-        answer(status, json, "card", () => { keep(state.step); reloadAt("card", P.NOTES.saved); }, "save",
+        answer(status, json, "card", () => { keep(state.step); reloadAt("card", P.NOTES.saved, card.dataset.id); }, "save",
                () => { t.checked = !t.checked; });
       }
     });

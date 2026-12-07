@@ -85,68 +85,27 @@ try {
   check("no line is picked in the card", await noneChecked(), "checked");
   check("every disabled button has its reason beside it", await reasonsBeside(), "reasons");
 
-  // ---- the Ferryman's step 2: a changed answer saves; his first line moves, so the card moves to Wren ----
+  // ---- the Ferryman's walk: a saved answer never switches names in the middle of a walk ----
+  // (his lowercase line stops counting as his first once he is capital-only, which would move him down the order)
   await answer("name");
   check("an everyday word brings step 2 with its count", await step() === "case" && /\d+ lines?/.test(await why()) && await lit() === "no",
         `${await step()} ${await lit()} | ${await why()}`);
   await arm();
   await answer("yes");
-  check("a capital-only answer saves, and with his lowercase line no longer his first the card moves to Wren at step 1",
-        await settled() && await cardWho() === "Wren" && await step() === "kind" && /1 of 3/.test(await kick()),
-        `${await cardWho()} ${await step()} ${await kick()}`);
-
-  // ---- Wren: answers that are already his values move on without a save; step 2 is skipped ----
-  await arm();
-  await answer("name");
-  check("an unchanged answer moves on without a reload, focus on the question", await kept() && await step() === "box" && await focusQ(), await step());
-  await answer("box");
-  check("keeping the box moves on to step 4", await kept() && await step() === "when", await step());
-  check("step 4 pre-selects nothing", await noneChecked(), "checked");
-  check("From this line waits for a pick and says so", await b.js(`document.querySelector(${q(STEP + " button.from")}).disabled`)
-        && await b.js(`document.querySelector(${q(STEP + " button.from")}).nextElementSibling.textContent`) === "Pick a line above first."
-        && await reasonsBeside(), "disabled");
-  await click(b, `${STEP} .cand input[type=radio]`);
-  const fromWhy = await b.js(`document.querySelector(${q(STEP + " button.from")}).nextElementSibling.textContent`);
-  check("picking a line enables From this line and names the line", await b.js(`!document.querySelector(${q(STEP + " button.from")}).disabled`)
-        && fromWhy.startsWith("Usable from "), fromWhy);
-  await arm();
-  await answer("pick");
-  check("From this line saves and the card moves to the next name", await settled() && await cardWho() === "Pell" && /1 of 2/.test(await kick()),
-        `${await cardWho()} ${await kick()} | ${errors.join(" | ")}`);
-  check("the decision shows in the table", await groupOf("Wren") === "decided" && !/to decide/.test(await whenOf("Wren")), await whenOf("Wren"));
-  check("the save says so", await toastText() === "Saved", await toastText());
-  const link1 = await queueLink();
-  check("a decided name leaves the queue count", link1 === "Names · 2 to decide", link1);
-
-  // ---- Pell waits for later lines: off the card and out of every count ----
-  await load("/names");
-  await answer("name");
-  await answer("box");
-  await arm();
-  await answer("wait");
-  check("waiting saves and the card moves on", await settled() && await cardWho() === "Ferryman" && /1 of 1/.test(await kick()), `${await cardWho()} ${await kick()}`);
-  check("a waiting name leaves the pill", await pillText() === "1 to decide", await pillText());
-  check("the table says Pell waits", await groupOf("Pell") === "waiting" && /waiting for later lines/.test(await whenOf("Pell")), await groupOf("Pell"));
-  const link2 = await queueLink();
-  check("a waiting name lowers the queue count", link2 === "Names · 1 to decide", link2);
-
-  // ---- the Ferryman again: Back after a save, a changed answer, the same answer ----
-  await load("/names");
-  await answer("name");
-  check("step 2 lights the saved capital-only answer", await step() === "case" && await lit() === "yes", `${await step()} ${await lit()}`);
+  const doneSteps = () => b.js("[...document.querySelectorAll('#card .steps li.done')].map(l => l.dataset.step).join()");
+  check("a saved step-2 answer keeps the card on the Ferryman at step 3 with steps 1-2 done",
+        await settled() && await cardWho() === "Ferryman" && await step() === "box" && await doneSteps() === "kind,case",
+        `${await cardWho()} ${await step()} ${await doneSteps()}`);
+  await click(b, `${STEP} button.back`);
+  check("Back after a save shows the saved answer", await step() === "case" && await lit() === "yes", `${await step()} ${await lit()}`);
   await arm();
   await answer("no");
-  check("a changed answer saves and the card comes back at the next step", await settled() && await step() === "box"
-        && await b.js("[...document.querySelectorAll('#card .steps li.done')].map(l => l.dataset.step).join()") === "kind,case", await step());
+  check("answering again overwrites it and stays on the Ferryman", await settled() && await cardWho() === "Ferryman" && await step() === "box",
+        `${await cardWho()} ${await step()}`);
   await click(b, `${STEP} button.back`);
-  check("Back after a save shows the saved answer", await step() === "case" && await lit() === "no", `${await step()} ${await lit()}`);
+  check("the overwritten answer is the saved one", await lit() === "no", await lit());
   await arm();
-  await answer("yes");
-  check("answering again overwrites it", await settled() && await step() === "box", await step());
-  await click(b, `${STEP} button.back`);
-  check("the overwritten answer is the saved one", await lit() === "yes", await lit());
-  await arm();
-  await answer("yes");
+  await answer("no");
   check("the same answer again moves on without a save", await kept() && await step() === "box", await step());
   check("after an answer the focus is on the next question", await focusQ(), "focus");
   await typeInto("#card-box", "the ferryman");
@@ -157,16 +116,52 @@ try {
         paint.bg[0] === paint.bg[1] && paint.fg[0] === paint.fg[1], JSON.stringify(paint));
   await arm();
   await press(b, "Enter");
-  check("Enter in step 3's field saves the box and the card moves to step 4", await settled() && await step() === "when", await step());
-  check("step 4 still picks nothing after the reload", await noneChecked(), "checked");
-  check("From this line waits for a pick after the reload too", await b.js(`document.querySelector(${q(STEP + " button.from")}).disabled`)
+  check("Enter in step 3's field saves the box and the card stays for step 4", await settled() && await cardWho() === "Ferryman" && await step() === "when",
+        `${await cardWho()} ${await step()}`);
+  check("step 4 pre-selects nothing after the reload", await noneChecked(), "checked");
+  check("From this line waits for a pick and says so", await b.js(`document.querySelector(${q(STEP + " button.from")}).disabled`)
+        && await b.js(`document.querySelector(${q(STEP + " button.from")}).nextElementSibling.textContent`) === "Pick a line above first."
         && await reasonsBeside(), "disabled");
   await arm();
   await answer("never");
+  check("his last answer lets the card move on to Wren at step 1", await settled() && await cardWho() === "Wren" && await step() === "kind" && /1 of 2/.test(await kick()),
+        `${await cardWho()} ${await step()} ${await kick()}`);
+  check("the pill counts what is left", await pillText() === "2 to decide", await pillText());
+
+  // ---- Wren: answers that are already his values move on without a save; step 2 is skipped ----
+  await arm();
+  await answer("name");
+  check("an unchanged answer moves on without a reload, focus on the question", await kept() && await step() === "box" && await focusQ(), await step());
+  await answer("box");
+  check("keeping the box moves on to step 4", await kept() && await step() === "when", await step());
+  check("step 4 pre-selects nothing", await noneChecked(), "checked");
+  await click(b, `${STEP} .cand input[type=radio]`);
+  const fromWhy = await b.js(`document.querySelector(${q(STEP + " button.from")}).nextElementSibling.textContent`);
+  check("picking a line enables From this line and names the line", await b.js(`!document.querySelector(${q(STEP + " button.from")}).disabled`)
+        && fromWhy.startsWith("Usable from "), fromWhy);
+  await arm();
+  await answer("pick");
+  check("From this line saves and the card moves to the next name", await settled() && await cardWho() === "Pell" && /1 of 1/.test(await kick()),
+        `${await cardWho()} ${await kick()} | ${errors.join(" | ")}`);
+  check("the decision shows in the table", await groupOf("Wren") === "decided" && !/to decide/.test(await whenOf("Wren")), await whenOf("Wren"));
+  check("the save says so", await toastText() === "Saved", await toastText());
+  const link1 = await queueLink();
+  check("a decided name leaves the queue count", link1 === "Names · 1 to decide", link1);
+
+  // ---- Pell waits for later lines: off the card and out of every count ----
+  await load("/names");
+  await answer("name");
+  await answer("box");
+  await arm();
+  await answer("wait");
   const cardText = () => b.js("document.getElementById('card').textContent");
-  check("Never empties the card", await settled() && /Nothing to decide/.test(await cardText()), await cardText());
+  check("waiting saves and empties the card", await settled() && /Nothing to decide/.test(await cardText()), await cardText());
   check("the empty card links the waiting names", /1 name waiting for later lines/.test(await cardText()), await cardText());
-  check("the pill says nothing to decide", await pillText() === "nothing to decide", await pillText());
+  check("a waiting name leaves the pill", await pillText() === "nothing to decide", await pillText());
+  check("the table says Pell waits", await groupOf("Pell") === "waiting" && /waiting for later lines/.test(await whenOf("Pell")), await groupOf("Pell"));
+  const link2 = await queueLink();
+  check("a waiting name lowers the queue count", link2 === "Names", link2);
+  await load("/names");
 
   // ---- the table: one Save per open row, with its count of unsaved changes ----
   await click(b, `${row("Wren")} .open-row`);

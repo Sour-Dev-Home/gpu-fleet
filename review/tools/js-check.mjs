@@ -996,6 +996,13 @@ test("names: wait and unwait send the speaker only; the server counts the lines 
   assert.deepEqual(plain(NP.body("wait", "Pell", { basedOn: "h", box: "x", said: 9 })), { action: "wait", speaker: "Pell", based_on: "h" });
   assert.deepEqual(plain(NP.body("unwait", "Pell", { basedOn: "h" })), { action: "unwait", speaker: "Pell", based_on: "h" });
 });
+test("names: a card redraw keeps the same name until its last answer (ADR 0088)", () => {
+  assert.equal(NP.cardSearch("", "sp-a"), "?decide=sp-a");
+  assert.equal(NP.cardSearch("?filter=look&decide=old", "sp-a"), "?filter=look&decide=sp-a");
+  assert.equal(NP.cardSearch("?filter=look&decide=sp-a", null), "?filter=look");
+  assert.equal(NP.cardSearch("?decide=sp-a", null), "");
+  assert.equal(NP.cardSearch("", "a b&c"), "?decide=a+b%26c");
+});
 test("names: the card resumes a save's step for the same name only (ADR 0088)", () => {
   const steps = ["kind", "case", "box", "when"];
   assert.deepEqual(plain(NP.cardResume(null, "sp-a", steps)), { step: "kind", done: [] });

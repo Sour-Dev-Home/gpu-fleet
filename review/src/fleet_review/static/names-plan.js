@@ -77,6 +77,13 @@
   }
   // Where the card opens: the step a save's reload stored for this same name, else its first step. A stored step for
   // another name, or a step this name does not have, is ignored.
+  // The page's query string with the card pinned to one name (?decide=id), or unpinned (id null): a redraw in the
+  // middle of a name's walk stays on that name; only its last answer lets the card move on (ADR 0088).
+  function cardSearch(search, id) {
+    const parts = String(search).replace(/^\?/, "").split("&").filter(x => x && x.split("=")[0] !== "decide");
+    if (id) parts.push(`decide=${encodeURIComponent(id).replace(/%20/g, "+")}`);
+    return parts.length ? `?${parts.join("&")}` : "";
+  }
   function cardResume(saved, id, steps) {
     let s = null;
     try { s = saved ? JSON.parse(saved) : null; } catch { s = null; }
@@ -153,6 +160,6 @@
   const onLoad = note => ({ focus: !!note, note: note || null,
                             error: note === NOTES.stale || note === NOTES.staleUndo ||
                                    (typeof note === "string" && note.startsWith(NOTES.unsure)) });
-  root.NamesPlan = { filterRows, lineLabel, parseForms, dirtyCount, dirtyText, saveAction, body, nextStep, cardResume,
+  root.NamesPlan = { filterRows, lineLabel, parseForms, dirtyCount, dirtyText, saveAction, body, nextStep, cardResume, cardSearch,
                      cardAnswer, candVisible, moreText, onAnswer, hashId, onLoad, NOTES };
 })(globalThis);
