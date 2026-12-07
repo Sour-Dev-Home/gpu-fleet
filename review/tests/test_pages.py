@@ -695,7 +695,8 @@ def test_the_scene_page_and_the_chapter_panel_link_the_room(data, store):
 
     assert "href='/scene/ch1-s002/listen'" in pages.scene_page(_view(data, store), None, False)
     js = asset("chapter.js").decode("utf-8")
-    assert 'getElementById("p-listen").href = `/scene/${encodeURIComponent(l.scene)}/listen`' in js
+    # the scene panel and the line view both carry ▶ Listen (#p-listen) into the scene's room
+    assert 'link("p-listen", `/scene/${enc(' in js and "/listen`" in js
 
 
 def test_scene_page_has_a_listen_button_by_the_title_and_a_hidden_hint(data, store):
@@ -724,7 +725,35 @@ def test_chapter_page_lists_every_scene_with_a_listen_link():
 
     assert "id=scene-list" in chapter_page("ch1", False, _SUM, _SC)
     js = asset("chapter.js").decode("utf-8")
-    assert "scene-list" in js and "/listen`" in js and "Listen to ${" in js
+    # one row per scene: a.btn.listen to the room, named by the scene's range
+    assert "scene-list" in js and '"btn listen"' in js and "/listen`" in js
+    assert "`Listen to ${range(" in js
+
+
+def test_chapter_js_draws_the_new_page():
+    from fleet_review.pages import asset
+
+    js = asset("chapter.js").decode("utf-8")
+    for needle in (
+        "ChapterPlan.items(",
+        "ChapterPlan.resolve(",
+        "wireLeftover(",
+        "takeToast()",
+        "lo-tpl",
+        "/api/queue/skip",
+        "No choices is ticked",
+        "panel-host",
+        "(max-width: 60rem)",
+        '"game event"',
+        "/listen`",
+        "history.replaceState",
+    ):
+        assert needle in js, needle
+    assert (
+        "ev.code" not in js
+        and 'getElementById("acceptance")' not in js
+        and "drawAcceptance" not in js
+    )
 
 
 def test_listen_page_links_back_to_review(data, store):

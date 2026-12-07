@@ -34,7 +34,7 @@ const ROUTES = [
   ["/scene/d1-s006", `${V}.readyState >= 2`],
   ["/scene/d1-s002", `${V}.readyState >= 2 && ${images}`],
   ["/scene/d1-s007", `${V}.readyState >= 2`],
-  ["/chapter/d1", "document.querySelectorAll('#alignment circle.dot').length > 0", "line panel"],
+  ["/chapter/d1", "!!document.querySelector('#scene-list li.srow') && !!document.getElementById('p-title')", "line panel"],
   ["/chapter/d1/bible", `document.querySelectorAll('figure.tile').length >= 1 && ${images}`, "lightbox"],
   ["/scene/d1-s003/pass2", `!!document.getElementById('save-texts') && ${images}`],
   ["/scene/d1-s003/listen", `document.getElementById('listen').dataset.ready === '1' && ${V}.readyState >= 2`],
@@ -186,7 +186,9 @@ try {
   const media = dark => b.send("Emulation.setEmulatedMedia", { features: [
     { name: "prefers-color-scheme", value: dark ? "dark" : "light" }, { name: "prefers-reduced-motion", value: "reduce" }] });
   const OPEN = {
-    "line panel": async () => {
+    "line panel": async () => { // the plot draws when its closed Timing details fold opens (ADR 0093)
+      await click(b, "#timing > summary");
+      await b.until("document.querySelectorAll('#alignment circle.dot').length > 0", 5000);
       await click(b, "#alignment circle.dot[data-order='4']");
       await b.until("document.getElementById('p-heard') && document.getElementById('p-heard').textContent !== 'loading…'", 60000);
     },
