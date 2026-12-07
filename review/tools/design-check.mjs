@@ -28,6 +28,7 @@ const images = "[...document.images].every(i => (i.loading === 'lazy' && i.getBo
 const ROUTES = [
   ["/styleguide", "!!document.querySelector('.sg-measure dd')"],
   ["/", "true"],
+  ["/?view=all", "!!document.querySelector('.qlist')"],
   ["/scene/d1-s006", `${V}.readyState >= 2`],
   ["/scene/d1-s002", `${V}.readyState >= 2 && ${images}`],
   ["/scene/d1-s007", `${V}.readyState >= 2`],

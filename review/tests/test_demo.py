@@ -38,6 +38,38 @@ def test_demo_shows_every_queue_reason_and_status(tmp_path, fake_ffmpeg):
     assert {"confirmed", "conflict", "stale", "not reviewed"} <= statuses
 
 
+def test_demo_has_one_leftover_with_a_spoken_line(tmp_path, fake_ffmpeg):
+    # ADR 0090/0092: d1-s007 starts 8 s late, so 128-136 s is in no scene; the queue card shows its decision block
+    from conftest import BASE, PORT, TOKEN
+    from fastapi.testclient import TestClient
+    from fleet_review import leftovers
+    from fleet_review.app import create_app, decision_for
+    from fleet_review.chapter import load_run
+
+    data = tmp_path / "demo"
+    build(data, run=fake_ffmpeg)
+    store = Store(data / "review" / "corrections.db")
+    scenes = load_scenes(data)
+    found = leftovers.all_leftovers(scenes, scene_views(scenes, store), store)
+    assert [(x.address, x.before, x.after) for x in found["d1"]] == [
+        ("128.000-136.000", "d1-s006", "d1-s007")
+    ]
+    lines = load_run(data / "d1", scenes[0].source_sha256).lines
+    d = decision_for(found["d1"][0], scenes, scene_views(scenes, store), lines, has_table=True)
+    assert d.spoken == "1 spoken line, from d1-s007's event"
+    assert (d.before.scene, d.before.line, d.after.scene, d.after.line) == (
+        "d1-s006",
+        ("demo_006", 13),
+        "d1-s007",
+        ("demo_007", 14),
+    )
+    c = TestClient(create_app(data, TOKEN, PORT, table=data / "table"), base_url=BASE)
+    assert c.get(f"/?t={TOKEN}", follow_redirects=False).status_code == 303
+    (item,) = [i for i in c.get("/api/queue").json() if i["panel"] == "leftover"]
+    assert (item["stage"], item["reason"]) == (3, "8 s after d1-s006 are in no scene.")
+    store.close()
+
+
 def test_the_demos_chapter_names_files_are_not_out_of_date(tmp_path, fake_ffmpeg):
     # the names page and the queue flag a file that differs from its view (review I2): the demo starts clean
     from fleet_review import names
@@ -318,7 +350,7 @@ def test_demo_shows_the_model_agreement_table_without_touching_the_queue(tmp_pat
     build(data, run=fake_ffmpeg)
     c = TestClient(create_app(data, TOKEN, PORT, table=data / "table"), base_url=BASE)
     assert c.get(f"/?t={TOKEN}", follow_redirects=False).status_code == 303
-    html = c.get("/").text
+    html = c.get("/?view=all").text  # the list view holds it (ADR 0092)
     table = html[html.index("<table class=agreement>") :]
     assert "<td>demo-model-old</td><td>pass2-v1</td>" in table and "not yet" in table
     assert table.count("<tr><td>") == 2  # a trusted pair and one not yet trusted

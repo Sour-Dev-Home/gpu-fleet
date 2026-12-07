@@ -248,10 +248,8 @@ def test_verdicts_merge_and_the_queue_page_shows_the_agreement_table(scene, stor
         "/api/scene/ch1-s002/pass2v2",
         json={"action": "importance", "entries": {"box:demo_002:3": "essential"}},
     )
-    home = client.get("/").text
-    assert (
-        "Model agreement" in home and "m:1" in home
-    )  # the rail section's title since ADR 0083 (was a heading)
+    home = client.get("/?view=all").text
+    assert "Model agreement" in home and "m:1" in home  # under the list view since ADR 0092
 
 
 # --- the bar exactly, the grouping, trust in the queue, and unreadable files ---

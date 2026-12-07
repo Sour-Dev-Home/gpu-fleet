@@ -1112,28 +1112,23 @@ def test_a_gap_item_is_a_check_pill_on_the_queue_page(client, store):
     rec, _ = names.current(store)
     rec["speakers"][0]["known_from"] = {"event": "e01_099", "order": 77}
     store.add(names.SCOPE, names.TARGET, "set", {"record": rec, "change": {"action": "test"}})
-    page = client.get("/").text
-    pill = page.split("e01_099:77")[1].split("</span>")[0]
-    head = page.split("e01_099:77")[0].rsplit("<span class='pill", 1)[1]
-    assert head.startswith(" todo'") and "data-kind=names" in head
-    assert pill == " is in no scene of ch1."
+    page = client.get("/?view=all").text  # the list view (ADR 0092): a row under Check, no pill
+    row = page.split("e01_099:77")[1].split("</li>")[0]
+    assert row == " is in no scene of ch1.</span></a>"
+    assert page.index("<h2 class=sect>Check</h2>") < page.index("e01_099:77")
 
 
 def test_the_queue_links_the_names_page_with_the_undecided_count(client):
     # the same count as the page's undecided filter (proposed roles included); here, the fixture's one speaker
-    assert "<a class=btn href='/names'>Names &middot; 1 to decide</a>" in client.get("/").text
+    assert "<a href='/names'>Names &middot; 1 to decide</a>" in client.get("/").text
 
 
-def test_the_names_item_is_a_names_pill_on_the_queue_page(client):
-    page = client.get("/").text
+def test_the_names_item_is_a_names_row_on_the_list_view(client):
+    page = client.get("/?view=all").text
     said = "1 speakers in ch1 have no name decided yet."
-    assert f"{said}</span>" in page
-    assert (
-        "href='/names?filter=undecided&amp;chapter=ch1'" in page
-        or "href='/names?filter=undecided&chapter=ch1'" in page
-    )
-    head = page.split(said)[0].rsplit("<span class='pill", 1)[1]
-    assert head.startswith(" todo'") and head.count("data-kind=names") == 1
+    assert f"<span>{said}</span></a></li>" in page
+    assert "<a href='/names?filter=undecided&amp;chapter=ch1'><b>" in page
+    assert page.index("<h2 class=sect>Check</h2>") < page.index(said)
 
 
 def test_a_gap_in_a_chapters_scenes_is_one_item_to_the_names_page(client, store):

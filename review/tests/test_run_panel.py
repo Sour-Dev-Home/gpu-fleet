@@ -315,9 +315,11 @@ def test_the_queue_says_pass1_not_run_for_a_confirmed_scene_until_it_ran(client,
     }
     queue = client.get("/api/queue").json()
     assert item in queue and queue[-1] == item  # after every review reason
-    home = client.get("/").text
-    assert f"<span class='pill todo' data-kind=not-run>{NOT_RUN}</span>" in home
-    assert "href='/scene/ch1-s002#run-pass1'" in home
+    home = client.get("/?view=all").text
+    assert (
+        f"<a href='/scene/ch1-s002#run-pass1'><b>ch1-s002</b> <span>{NOT_RUN}</span></a></li>"
+        in home
+    )
     start(client, runner)
     assert all(i["panel"] != "run-pass1" for i in client.get("/api/queue").json())
 

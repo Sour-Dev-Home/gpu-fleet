@@ -32,18 +32,61 @@ try {
   await b.send("Network.enable");
   await b.go(demo.login);
 
-  // queue: every reason has its pill (final review M5: the frame's pills; the reason's kind is data-kind)
-  const q = await b.js(`({badges: [...document.querySelectorAll('.queue .pill')].map(e => "badge " + e.dataset.kind),
-    scenes: document.querySelectorAll('table.scenes tbody tr').length,
-    font: getComputedStyle(document.querySelector('h1')).fontFamily,
+  // queue (ADR 0092): one card in dependency order; the demo's first is its one Disagree item
+  // a reload may be under way: an evaluation that lands mid-navigation is retried, not a failure
+  const settled = async (expr, ms = 10000) => {
+    for (let t = 0; t < ms; t += 100) {
+      try { if (await b.js(expr)) return true; } catch { /* the page is reloading */ }
+      await sleep(100);
+    }
+    return false;
+  };
+  const card = () => b.js(`(() => { const c = document.querySelector('article.qcard'), p = c?.querySelector('.btn.p');
+    return c && {stage: c.querySelector('.sect').textContent, title: c.querySelector('h2').textContent,
+      needs: c.querySelector('.pill.bad')?.textContent, text: p?.textContent, href: p?.getAttribute('href'),
+      primaries: document.querySelectorAll('.btn.p').length, focus: document.activeElement === p}; })()`);
+  const q = await b.js(`({font: getComputedStyle(document.querySelector('h1')).fontFamily,
     loaded: [...document.fonts].filter(f => f.status === 'loaded').map(f => f.family)})`);
-  for (const c of ["conflict", "neighbour", "stale", "low", "new"])
-    check(`queue shows a '${c}' badge`, q.badges.includes(`badge ${c}`), q.badges.join(","));
-  check("queue lists all 8 demo scenes", q.scenes === 8, q.scenes);
+  const c1 = await card();
+  check("the first card is a Disagree card that needs you",
+        c1 && c1.stage === "Disagree" && c1.needs === "needs you", JSON.stringify(c1));
+  check("its one primary is 'Check this scene →' to the scene's borders, focused",
+        c1 && c1.primaries === 1 && c1.text === "Check this scene →" && c1.href === `/scene/${c1.title}#borders` && c1.focus,
+        JSON.stringify(c1));
   check("the queue links the chapter view",
         await b.js("!!document.querySelector(\"a[href='/chapter/d1']\")"), "");
   check("headings use the bundled Fraunces", q.loaded.includes("Fraunces") && /^"?Fraunces/.test(q.font),
         `${q.font} / loaded ${q.loaded}`);
+  // Skip for now: the demo's Disagree stage has one item, so it stays first (a skip never leaves its stage); the
+  // toast says so with Undo, the list view marks it skipped, and `u` undoes it
+  await click(b, "article.qcard [data-skip]");
+  const skippedSaid = `Skipped ${c1?.title} for now.`;
+  check("Skip shows its toast with Undo",
+        await settled(`document.querySelector('#toast.show')?.textContent.startsWith(${JSON.stringify(skippedSaid)})
+          && !!document.querySelector('#toast .undo')`),
+        await b.js("document.getElementById('toast').textContent"));
+  const c2 = await card();
+  check("a skipped card stays in its own stage: still the one Disagree card", c2?.title === c1?.title, c2?.title);
+  await b.go(`${demo.base}/?view=all`);
+  check("the list view marks it skipped", await b.js("document.querySelectorAll('.qlist .dim').length") === 1,
+        await b.js("document.querySelectorAll('.qlist .dim').length"));
+  await b.go(`${demo.base}/`);
+  // the toast was spent on the first load; skip again with the key, then undo with the key
+  const tap = async k => { try { await press(b, k); } catch { /* the key reloaded the page under press's wait */ } };
+  await tap("s");
+  check("the s key skips too", await settled("!!document.querySelector('#toast.show .undo')"), "");
+  await tap("u");
+  await settled("fetch('/api/queue').then(r => r.json()).then(q => !q.some(i => i.skipped))");
+  await b.go(`${demo.base}/?view=all`);
+  const list = await b.js(`(async () => {
+    const q = await fetch('/api/queue').then(r => r.json());
+    return {rows: document.querySelectorAll('.qlist li').length, deck: q.filter(i => i.stage > 0).length,
+            skipped: document.querySelectorAll('.qlist .dim').length,
+            heads: [...document.querySelectorAll('h2.sect')].map(h => h.textContent).join(',')}; })()`);
+  check("s skips and u undoes it: nothing is marked skipped", list.skipped === 0, list.skipped);
+  check("the list view lists every demo item under its stage",
+        list.rows === list.deck && list.rows > 8 && list.heads === "Disagree,Borders,Leftovers,Check", JSON.stringify(list));
+  await b.go(`${demo.base}/`);
 
   await b.go(`${demo.base}/scene/d1-s006`);
   check("video metadata loads", await b.until(`${V}.readyState >= 1`, 90000), "readyState>=1");
@@ -202,14 +245,8 @@ try {
   check("after Save, the page moves on", await b.until("location.pathname !== '/scene/d1-s006'", 5000),
         await b.js("location.pathname"));
 
-  // Finding the listening room (maintainer's demo test, 2026-12-04): a button by the title, F/A hint, links in lists
-  await b.go(demo.base);
-  const rows = await b.js(`({queue: document.querySelectorAll('.queue li a.listen-link').length,
-    table: document.querySelectorAll('.scenes a.listen-link').length,
-    names: [...document.querySelectorAll('.scenes a.listen-link')].map(a => a.getAttribute('aria-label'))})`);
-  check("every table row has a named Listen link",
-        rows.table > 0 && rows.names.every(n => /^Listen to d1-s00\d$/.test(n)), `${rows.table} ${rows.names[0]}`);
-  check("every queue row has a Listen link", rows.queue > 0 || (await b.js("!document.querySelector('.queue')")), rows.queue);
+  // Finding the listening room (maintainer's demo test, 2026-12-04): a button by the title, F/A hint, links in the
+  // chapter view's list (the queue page's scenes table left it, ADR 0092)
   await b.go(`${demo.base}/scene/d1-s006`);
   const lb = await b.js(`(() => { const a = document.getElementById('listen-btn'); a.focus();
     return {href: a.getAttribute('href'), text: a.textContent, focus: document.activeElement === a,

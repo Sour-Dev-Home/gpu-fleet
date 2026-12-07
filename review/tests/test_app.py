@@ -25,7 +25,7 @@ def test_queue_and_next(client):
     ]
     r = client.get("/next", follow_redirects=False)
     assert r.status_code == 303 and r.headers["location"] == "/scene/ch1-s001#borders"
-    assert "ch1-s003" in client.get("/").text
+    assert "ch1-s003" in client.get("/?view=all").text
 
 
 def test_save_records_set_for_moved_and_confirm_for_unmoved(client, store, data):

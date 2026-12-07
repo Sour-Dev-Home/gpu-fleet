@@ -4,14 +4,16 @@ import hashlib
 import json
 import re
 from collections.abc import Sequence
+from dataclasses import dataclass
 from functools import cache
 from html import escape as esc
 from importlib import resources
 from urllib.parse import quote
 
 from . import pass2rules
+from .leftovers import Leftover, clock, secs
 from .media import snap
-from .state import CardState, QueueItem, SceneView
+from .state import STAGES, CardState, Progress, QueueItem, SceneView
 from .store import Correction
 
 _STATIC = resources.files("fleet_review").joinpath("static")
@@ -24,7 +26,7 @@ def assets() -> dict[str, str]:
     names = ["review.js", "chapter.js", "review.css", "pass2join.js", "listen-plan.js", "listen.js"]
     names += ["listen-strip.js", "listen-panel.js", "bible-plan.js", "bible.js", "pass2.js"]
     names += ["names-plan.js", "names.js"]
-    names += ["run-plan.js", "run-panel.js", "toast-plan.js", "styleguide.js"]
+    names += ["run-plan.js", "run-panel.js", "toast-plan.js", "styleguide.js", "queue.js"]
     names += [
         "fonts/" + f.name for f in _STATIC.joinpath("fonts").iterdir() if f.name.endswith(".woff2")
     ]
@@ -138,14 +140,6 @@ def frame(
 _PILL_OF = {"new": "todo", "done": "ok", "conflict": "bad", "stale": "stale"}
 
 
-def _queue_pill(i: QueueItem) -> str:
-    """A queue row's pill until the card page (ADR 0092; final review M5: one pill set on every page): Disagree is a
-    problem, stale borders their own kind, everything else work waiting."""
-    if i.stage == 1:
-        return "bad"
-    return "stale" if i.kind == "stale" else "todo"
-
-
 def status_of(v: SceneView) -> tuple[str, str]:
     """A scene's review status as (badge class, text)."""
     if v.conflict:
@@ -155,13 +149,6 @@ def status_of(v: SceneView) -> tuple[str, str]:
     if v.reviewed:
         return "done", "confirmed"
     return "new", "not reviewed"
-
-
-def _listen_link(scene: str) -> str:
-    return (
-        f"<a class='listen-link' href='/scene/{esc(scene)}/listen' "
-        f"aria-label='Listen to {esc(scene)}'>Listen</a>"
-    )
 
 
 def _agreement_table(agreement: dict) -> str:
@@ -184,74 +171,295 @@ def _agreement_table(agreement: dict) -> str:
     )
 
 
-def queue_page(
-    items: list[QueueItem],
-    views: dict[str, SceneView],
-    chapters: Sequence[str] = (),
-    agreement: dict | None = None,
-    names_todo: int | None = None,
+@dataclass(frozen=True)
+class Neighbour:
+    side: str  # before | after
+    scene: str
+    kind: str  # the borders kind: evt | movie | leftover
+    seconds: float  # its shown span
+    line: (
+        tuple[str, int] | None
+    )  # (event, order) of its nearest placed line, for the quote queue.js fetches
+
+
+@dataclass(frozen=True)
+class Decision:
+    """The leftover decision block (ADR 0090), shared by the queue card and the leftover page."""
+
+    leftover: Leftover
+    before: Neighbour | None
+    after: Neighbour | None
+    spoken: str  # "No spoken lines", "1 spoken line, from d1-s007's event", "Spoken lines not known", ...
+    has_table: bool  # a script table to quote from (--table)
+
+
+@dataclass(frozen=True)
+class QueuePage:
+    items: list[QueueItem]  # the whole sorted queue, file problems (stage 0) included
+    chapters: list[str]
+    chapter: str | None  # the current card's chapter, or the last worked on when all is clear
+    progress: Progress | None
+    card_span: tuple[float, float] | None  # the current card's span; None for a chapter item
+    scenes_spans: list[tuple[float, float]]  # the chapter's scene spans, for the position bar
+    extent: tuple[float, float] | None
+    decision: Decision | None  # set when the first deck item is a leftover
+    run_label: str | None  # "pass 1" for a Describe card
+    agreement: dict
+    names_todo: int | None  # the names page's undecided count; None when it cannot be computed
+    view_all: bool
+
+
+WHY_ORDER = (
+    "Two saves that disagree come first: one has to win.",
+    "Borders before leftovers: a moved border makes or removes time in no scene.",
+    "Leftovers before describing: pass 1 describes what the borders hold.",
+)
+CHOICES = (
+    ("before", "Add to the scene before"),
+    ("after", "Add to the scene after"),
+    ("scene", "Make it a scene"),
+    ("skip", "Nothing to describe here"),
+)
+CHECK_LINKS = {
+    "card": "Open the scene card",
+    "names": "Open names",
+    "bible": "Open the story bible",
+    "pass2": "Open pass 2",
+}
+CHAPTER_ITEMS = {
+    "bible": "story bible",
+    "names": "names",
+}  # a chapter's item, not a scene's: no position bar
+
+
+def _pct(t: float, ext: tuple[float, float]) -> str:
+    return f"{100 * (t - ext[0]) / (ext[1] - ext[0]):.3f}%"
+
+
+def position_bar(
+    span: tuple[float, float],
+    scenes_spans: Sequence[tuple[float, float]],
+    ext: tuple[float, float],
+    leftover: bool,
 ) -> str:
-    """`names_todo`: the names page's undecided count (proposed roles included), None when it cannot be computed (no
-    record or table yet; the page itself says what to do)."""
-    if items:
-        rows = "".join(
-            f"<li><a href='{esc(i.url or f'/scene/{i.scene}#{i.panel}')}'><b>{esc(i.scene)}</b>"
-            f"<span class=panel>{esc(i.panel)}</span></a>"
-            # an empty slot where a row has no Listen link, so every reason starts in the same column
-            f"{'<span class=listen-slot></span>' if i.url else _listen_link(i.scene)}"
-            f"<span class='pill {_queue_pill(i)}' data-kind={esc(i.kind or 'new')}>"
-            f"{esc(i.reason)}</span></li>"
-            for i in items
-        )
-        head = f"<ol class=queue>{rows}</ol>"
-        status = ("todo", f"{len(items)} waiting")
-        primary = "<a class='btn p' href='/next'>Next scene &rarr;</a>"
-        why = ""
-    else:
-        head = "<div class=empty><p>Every scene is listed below.</p></div>"
-        status = ("ok", "All caught up")
-        # Goal 2: a primary that cannot be used is shown disabled, with the reason under it
-        primary = "<button class='btn p' disabled>Next scene &rarr;</button>"
-        why = "Nothing is waiting for review."
-    # the game-wide names page, always one click from home: its queue item exists only while names need work
-    names_label = f"Names &middot; {names_todo} to decide" if names_todo else "Names"
-    primary += f" <a class=btn href='/names'>{names_label}</a>"
-    scenes = "".join(
-        f"<tr><td><a href='/scene/{esc(name)}'>{esc(name)}</a></td>"
-        f"<td class=dim>{esc(v.borders.event)}</td>"
-        f"<td class=num>{v.start.value:.3f} &ndash; {v.end.value:.3f} s</td>"
-        f"<td>{pill(_PILL_OF.get(status_of(v)[0], 'plain'), status_of(v)[1])}</td>"
-        f"<td><a class=dim href='/history/{esc(name)}'>history</a> {_listen_link(name)}</td></tr>"
-        for name, v in views.items()
+    """The chapter-position bar (ADR 0092): a divider at each scene border, the card's span filled, and under it the
+    span as clock times against the chapter's length."""
+    if ext[1] <= ext[0]:
+        return ""
+    said = f"{clock(span[0])} to {clock(span[1])} of {clock(ext[1])}"
+    cuts = sorted({a for a, _ in scenes_spans if ext[0] < a < ext[1]})
+    marks = "".join(f"<span style='left:{_pct(a, ext)}'></span>" for a in cuts)
+    width = f"{100 * (span[1] - span[0]) / (ext[1] - ext[0]):.3f}%"
+    cls = " class=leftover" if leftover else ""
+    return (
+        f"<div class=posbar role=img aria-label='{esc(said)}'>{marks}"
+        f"<b{cls} style='left:{_pct(span[0], ext)};width:{width}'></b></div>"
+        f"<p class=posbar-time>{esc(said)}</p>"
     )
-    table = (
-        f"<h2>All scenes</h2><table class=scenes><thead><tr><th>Scene</th><th>Event</th>"
-        f"<th>Borders</th><th>Status</th><th></th></tr></thead><tbody>{scenes}</tbody></table>"
-        if views
+
+
+def _neighbour_line(n: Neighbour, label: str, has_table: bool) -> str:
+    quote = (
+        f"<q data-event='{esc(n.line[0])}' data-order='{n.line[1]}' hidden></q>"
+        if has_table and n.line is not None
         else ""
     )
-    rail = rail_section(
+    return (
+        f"<p class=nb>{label}: <a href='/scene/{esc(n.scene)}'>{esc(n.scene)}</a> &middot; "
+        f"{esc(KIND_WORDS.get(n.kind, 'movie'))} &middot; {secs(n.seconds)} s{quote}</p>"
+    )
+
+
+def leftover_block(d: Decision) -> str:
+    """The leftover's decision block: the player over the leftover and 2 s each side, one line per neighbour scene
+    (queue.js fills the quote one line per request), and the spoken lines. No other text (ADR 0090)."""
+    lo = d.leftover
+    ch, addr = esc(lo.chapter), esc(lo.address)
+    sides = "".join(
+        _neighbour_line(n, label, d.has_table)
+        for n, label in ((d.before, "Before"), (d.after, "After"))
+        if n is not None
+    )
+    return (
+        f"<div class=decision data-chapter='{ch}' data-address='{addr}'>"
+        f"<div class='stage lplayer'><video controls preload=metadata "
+        f"src='/media/leftover/{ch}/{addr}/preview'></video></div>"
+        f"{sides}<p class=spoken>{esc(d.spoken)}</p></div>"
+    )
+
+
+def _leftover_title(lo: Leftover) -> str:
+    n = secs(lo.seconds)
+    if lo.before:
+        said = f"{n} s after {lo.before}"
+    elif lo.after:
+        said = f"{n} s before {lo.after}"
+    else:
+        said = f"{n} s in no scene"
+    return f"<a href='{esc(lo.url)}'>{esc(said)}</a>"
+
+
+def _card_actions(i: QueueItem, q: QueuePage) -> str:
+    if i.panel == "leftover" and q.decision is not None:
+        lo = q.decision.leftover
+        absent = {"before": lo.before is None, "after": lo.after is None}
+        return "".join(
+            f"<button type=button class=btn data-choice={k}>{esc(label)}</button>"
+            for k, label in CHOICES
+            if not absent.get(k, False)
+        )
+    if i.stage in (1, 2):
+        return f"<a class='btn p' href='/scene/{esc(i.scene)}#borders'>Check this scene &rarr;</a>"
+    if i.panel.startswith("run-"):
+        label = q.run_label or i.panel.removeprefix("run-")
+        return (
+            f"<button type=button class='btn p' data-run='{esc(i.scene)}' "
+            f"data-type='{esc(i.panel.removeprefix('run-'))}' data-label='{esc(label)}'>"
+            f"Run {esc(label)}</button>"
+        )
+    href = i.url or f"/scene/{i.scene}#{i.panel}"
+    text = CHECK_LINKS.get(i.panel, "Open it")
+    return f"<a class='btn p' href='{esc(href)}'>{esc(text)} &rarr;</a>"
+
+
+def _queue_card(i: QueueItem, q: QueuePage) -> str:
+    if i.panel == "leftover" and q.decision is not None:
+        title = _leftover_title(q.decision.leftover)
+    elif i.panel in CHAPTER_ITEMS and q.chapter:
+        title = esc(f"Chapter {q.chapter} {CHAPTER_ITEMS[i.panel]}")
+    else:
+        title = esc(i.scene)
+    needs = pill("bad", "needs you") if i.stage == 1 else ""
+    bar = (
+        position_bar(q.card_span, q.scenes_spans, q.extent, i.panel == "leftover")
+        if q.card_span is not None and q.extent is not None and i.panel not in CHAPTER_ITEMS
+        else ""
+    )
+    block = leftover_block(q.decision) if i.panel == "leftover" and q.decision else ""
+    why = "".join(f"<li>{esc(x)}</li>" for x in WHY_ORDER)
+    return (
+        f"<article class='qcard card-rule needs' data-key='{esc(json.dumps(list(i.key)))}' "
+        f"data-stage={i.stage}><p class=sect>{esc(STAGES[i.stage])}</p><h2>{title}</h2>{needs}"
+        f"<p class=reason>{esc(i.reason)}</p>{bar}{block}<div class=acts>{_card_actions(i, q)}"
+        "<button type=button class=linkish data-skip>Skip for now</button></div>"
+        f"{fold('Why this order?', f'<ol>{why}</ol>')}</article>"
+    )
+
+
+def _stage_line(q: QueuePage, stage: int | None) -> str:
+    """One line of meta text: the current card's stage and done of total in its chapter (ruling R1). It carries the
+    open counts per stage for queue.js's stage-change line; with nothing open it is empty."""
+    if q.progress is None or q.chapter is None:
+        return ""
+    p = q.progress
+    open_ = esc(json.dumps({str(s): p.stage_open.get(s, 0) for s in STAGES}))
+    text = ""
+    if stage is not None:
+        done = p.stage_done.get(stage, 0)
+        text = (
+            f"<b>{esc(STAGES[stage])}</b> <span class=n>{done} of "
+            f"{done + p.stage_open.get(stage, 0)}</span>"
+        )
+    hide = "" if text else " hidden"  # all clear: only the counts, for the stage-change line
+    return f"<p class=stages data-chapter='{esc(q.chapter)}' data-open='{open_}'{hide}>{text}</p>"
+
+
+def _progress(q: QueuePage) -> str:
+    if q.progress is None or q.chapter is None or q.progress.total == 0:
+        return ""
+    p = q.progress
+    said = f"{p.done} of {p.total} done in {q.chapter}"
+    return (
+        f"<div class=progress><p class=progress-line>{esc(said)}</p><div class=progress-bar "
+        f"role=progressbar aria-valuenow={p.done} aria-valuemax={p.total} aria-label='{esc(said)}'>"
+        f"<i style='width:{100 * p.done / p.total:.3f}%'></i></div></div>"
+    )
+
+
+def _list_view(deck: list[QueueItem], agreement: dict) -> str:
+    out = ""
+    for stage, name in STAGES.items():
+        rows = "".join(
+            f"<li><a href='{esc(i.url or f'/scene/{i.scene}#{i.panel}')}'><b>{esc(i.scene)}</b> "
+            f"<span>{esc(i.reason)}</span></a>"
+            + (" " + pill("bad", "needs you") if i.stage == 1 else "")
+            + (" <span class=dim>skipped</span>" if i.skipped else "")
+            + "</li>"
+            for i in deck
+            if i.stage == stage
+        )
+        if rows:
+            out += f"<h2 class=sect>{esc(name)}</h2><ol class=qlist>{rows}</ol>"
+    if not deck:
+        out += "<p class=empty>Nothing is waiting.</p>"
+    agree = _agreement_table(agreement)
+    if agree:  # reference data, not a next action (UI review I-2; ADR 0092)
+        out += f"<h2>Model agreement</h2>{agree}"
+    return out
+
+
+def queue_page(q: QueuePage) -> str:
+    """The review queue (ADR 0092): one work card for the first deck item, in stage order, or the list view
+    (`/?view=all`). File problems (stage 0) are notes above it, never a card. The header has no primary: the card
+    holds the page's one (a leftover card none)."""
+    deck = [i for i in q.items if i.stage > 0]
+    notes = "".join(
+        f"<p class='note conflict'><a href='{esc(i.url or f'/scene/{i.scene}')}'>{esc(i.reason)}</a></p>"
+        for i in q.items
+        if i.stage == 0
+    )
+    if q.view_all:
+        work = notes + _list_view(deck, q.agreement)
+    else:
+        first = deck[0] if deck else None
+        top = _progress(q) + _stage_line(q, first.stage if first else None)
+        top += "<p id=moment class=moment role=status></p>"
+        if first is not None:
+            body = _queue_card(first, q)
+        else:
+            more = (
+                f"<p><a href='/chapter/{esc(q.chapter)}'>Open chapter {esc(q.chapter)} &rarr;</a></p>"
+                if q.chapter
+                else ""
+            )
+            body = (
+                "<section class=empty><p>Nothing is waiting ✓</p><p>"
+                + esc(
+                    "Every scene's borders are confirmed, no time sits outside a scene, and every job has run."
+                )
+                + f"</p>{more}</section>"
+            )
+        work = notes + top + body
+    chapters = rail_section(
         "Chapters",
         "<ul class=rail-links>"
-        + "".join(f"<li><a href='/chapter/{esc(c)}'>{esc(c)}</a></li>" for c in chapters)
+        + "".join(f"<li><a href='/chapter/{esc(c)}'>{esc(c)}</a></li>" for c in q.chapters)
         + "</ul>",
-    ) if chapters else ""  # fmt: skip
-    # reference data, not a To do item: under All scenes, where its six columns fit (UI review I-2)
-    agree = _agreement_table(agreement or {})
-    if agree:
-        table += f"<h2>Model agreement</h2>{agree}"
+    ) if q.chapters else ""  # fmt: skip
+    # the game-wide names page, always one click from home: its queue item exists only while names need work
+    names_label = f"Names &middot; {q.names_todo} to decide" if q.names_todo else "Names"
+    lists = rail_section(
+        "Lists",
+        f"<ul class=rail-links><li><a href='/?view=all'>All items ({len(deck)})</a></li>"
+        f"<li><a href='/names'>{names_label}</a></li></ul>",
+    )
+    keys = (
+        rail_section("Keys", f"<p>{kbd('s')} skip for now<br>{kbd('u')} undo</p>")
+        if deck and not q.view_all
+        else ""
+    )
+    status = ("todo", f"{len(deck)} waiting") if deck else ("ok", "All caught up")
     return _page(
-        "Review queue",
+        "All items" if q.view_all else "Review queue",
         frame(
-            kicker=count(len(chapters), "chapter"),
-            title="Review queue",
+            kicker=f"Chapter {q.chapter}" if q.chapter else "Review queue",
+            title="All items" if q.view_all else "Review queue",
             status=status,
-            summary=f"{len(views)} scenes" if views else "",
-            primary=primary,
-            primary_why=why,
-            work=head + table,
-            rail=rail,
+            summary="",
+            work=work,
+            rail=chapters + lists + keys,
         ),
+        scripts=("queue.js",),
     )
 
 

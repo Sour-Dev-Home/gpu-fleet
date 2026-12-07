@@ -576,15 +576,6 @@ DRIFT: tuple[Drift, ...] = (
         "<h3>box:demo_002:3</h3><p class=dim>sampled</p>",
     ),
     Drift(
-        "D9",
-        "queue",
-        "pills that hold whole sentences",
-        (),
-        (),
-        "<span class='pill plain'>the start moved after pass 1 ran on this scene</span>",
-        "<span class='pill stale'>stale</span> the start moved after pass 1 ran",
-    ),
-    Drift(
         "D10",
         "history",
         "kinds as coloured chips; revert in --stale",

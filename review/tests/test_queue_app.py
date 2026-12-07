@@ -279,6 +279,162 @@ def test_a_leftover_made_a_scene_counts_as_done_and_not_as_a_border(client, data
     assert (p.stage_done[3], p.stage_open[3], p.stage_done[2]) == (1, 0, 0)
 
 
+# ---- the page (ADR 0092): one card, the leftover's decision block, the list view, all clear ----
+
+
+def confirm(store, data, scene, start, end):
+    for k, v in (("start", start), ("end", end)):
+        store.add(scene, f"border.{k}", "confirm", v, based_on=sha_of(data, store, scene))
+
+
+def leftover_first(data, store):
+    """Every scene confirmed except that ch1-s002 now ends at 25 s: the deck is one leftover, 25-30 s."""
+    confirm(store, data, "ch1-s001", 0.0, 10.0)
+    confirm(store, data, "ch1-s003", 30.0, 50.0)
+    store.add("ch1-s002", "border.start", "confirm", 10.0, based_on=sha_of(data, store, "ch1-s002"))
+    store.add("ch1-s002", "border.end", "set", 25.0, based_on=sha_of(data, store, "ch1-s002"))
+
+
+def write_lines(data, lines):
+    import json
+
+    rows = [
+        {"scene": sc, "event": ev, "order": o, "t": t, "end": e, "score": 0.9}
+        for sc, ev, o, t, e in lines
+    ]
+    (data / "ch1" / "lines.json").write_text(
+        json.dumps({"chapter": "ch1", "lines": rows}), encoding="utf-8"
+    )
+
+
+LINES = [
+    ("ch1-s002", "e01_007_001", 3, 12.0, 14.0),
+    ("ch1-s002", "e01_007_001", 4, 20.0, 22.0),
+    ("ch1-s003", "e01_008_001", 6, 35.0, 37.0),
+    ("ch1-s003", "e01_008_001", 5, 26.0, 28.0),  # placed in the leftover, from ch1-s003's event
+]
+
+
+def table_client(data, store):
+    app = create_app(
+        data,
+        TOKEN,
+        PORT,
+        store=store,
+        media=Media(data, run=lambda argv: None),
+        table=data / "table",
+    )
+    c = TestClient(app, base_url=BASE, raise_server_exceptions=False)
+    assert c.get(f"/?t={TOKEN}", follow_redirects=False).status_code == 303
+    return c
+
+
+def test_home_renders_the_decision_block_for_a_leftover_first_in_the_deck(data, store):
+    leftover_first(data, store)
+    write_lines(data, LINES)
+    html = table_client(data, store).get("/").text
+    assert "<div class=decision data-chapter='ch1' data-address='25.000-30.000'>" in html
+    assert "src='/media/leftover/ch1/25.000-30.000/preview'" in html
+    assert (
+        "<p class=nb>Before: <a href='/scene/ch1-s002'>ch1-s002</a> &middot; in-engine scene &middot; 15 s"
+        "<q data-event='e01_007_001' data-order='4' hidden></q></p>"
+    ) in html
+    assert (
+        "<p class=nb>After: <a href='/scene/ch1-s003'>ch1-s003</a> &middot; in-engine scene &middot; 20 s"
+        "<q data-event='e01_008_001' data-order='5' hidden></q></p>"
+    ) in html
+    assert "<p class=spoken>1 spoken line, from ch1-s003&#x27;s event</p>" in html
+    assert "<h2><a href='/leftover/ch1/25.000-30.000'>5 s after ch1-s002</a></h2>" in html
+
+
+def test_spoken_lines_without_lines_json_are_not_known_and_have_no_quote(client, data, store):
+    leftover_first(data, store)
+    html = client.get("/").text
+    assert "<p class=spoken>Spoken lines not known</p>" in html and "<q " not in html
+
+
+def test_no_spoken_lines_and_no_quote_without_the_table(client, data, store):
+    leftover_first(data, store)
+    write_lines(data, LINES[:3])
+    html = client.get("/").text
+    assert "<p class=spoken>No spoken lines</p>" in html and "<q " not in html
+
+
+def test_two_spoken_lines_name_each_event(data, store):
+    leftover_first(data, store)
+    write_lines(data, [*LINES, ("ch1-s002", "e01_007_001", 7, 29.0, 31.0)])
+    html = table_client(data, store).get("/").text
+    assert (
+        "<p class=spoken>2 spoken lines, from ch1-s002&#x27;s and ch1-s003&#x27;s events</p>"
+        in html
+    )
+
+
+def test_a_spoken_line_from_an_event_in_no_scene(data, store):
+    leftover_first(data, store)
+    write_lines(data, [("ch1-s003", "e09_999_001", 1, 26.0, 28.0)])
+    html = table_client(data, store).get("/").text
+    assert "<p class=spoken>1 spoken line, from no scene&#x27;s event</p>" in html
+
+
+def test_home_shows_the_first_card_and_progress(client):
+    html = client.get("/").text
+    assert html.count("<article") == 1 and "<h2>ch1-s001</h2>" in html
+    assert "<p class=progress-line>0 of 3 done in ch1</p>" in html
+    assert "<b>Borders</b> <span class=n>0 of 3</span>" in html
+    assert "<span class='pill todo'>3 waiting</span>" in html
+
+
+def test_home_follows_a_skip(client):
+    assert skip(client, ["borders", "ch1-s001", ""]).status_code == 200
+    assert "<h2>ch1-s002</h2>" in client.get("/").text
+
+
+def test_the_list_view_lists_every_item_with_skips(client):
+    assert skip(client, ["borders", "ch1-s001", ""]).status_code == 200
+    html = client.get("/?view=all").text
+    assert "<h1>All items</h1>" in html and "<article" not in html
+    assert [s for s in ("ch1-s001", "ch1-s002", "ch1-s003") if f"<b>{s}</b>" in html] == [
+        "ch1-s001", "ch1-s002", "ch1-s003",
+    ]  # fmt: skip
+    assert html.index("<b>ch1-s003</b>") < html.index(
+        "<b>ch1-s001</b>"
+    )  # skipped: last in its stage
+    assert html.count("<span class=dim>skipped</span>") == 1
+
+
+def test_all_clear_over_http_and_next_goes_home(client, data, store):
+    from test_frame import accent_buttons
+
+    confirm(store, data, "ch1-s001", 0.0, 10.0)
+    confirm(store, data, "ch1-s002", 10.0, 30.0)
+    confirm(store, data, "ch1-s003", 30.0, 50.0)
+    html = client.get("/").text
+    assert "Nothing is waiting ✓" in html and accent_buttons(html) == []
+    assert "<span class='pill ok'>All caught up</span>" in html
+    assert "<a href='/chapter/ch1'>Open chapter ch1 &rarr;</a>" in html
+    # the counts stay for queue.js's "✓ Borders done" line, the line itself hidden
+    assert "<p class=stages data-chapter='ch1' data-open='" in html
+    assert (
+        "&quot;2&quot;: 0, &quot;3&quot;: 0, &quot;4&quot;: 0, &quot;5&quot;: 0}' hidden></p>"
+        in html
+    )
+    r = client.get("/next", follow_redirects=False)
+    assert r.status_code == 303 and r.headers["location"] == "/"
+
+
+def test_a_describe_card_over_http(data, store):
+    c = runner_client(data, store, FakeRunner("none"))
+    confirm(store, data, "ch1-s001", 0.0, 10.0)
+    confirm(store, data, "ch1-s002", 10.0, 30.0)
+    confirm(store, data, "ch1-s003", 30.0, 50.0)
+    html = c.get("/").text
+    assert (
+        "<button type=button class='btn p' data-run='ch1-s001' data-type='pass1' data-label='pass 1'>"
+        "Run pass 1</button>"
+    ) in html
+
+
 def test_describe_progress_counts_done_jobs_but_not_describe_again(data, store):
     c = runner_client(data, store, FakeRunner("done"))
     results(data, -3600)

@@ -93,6 +93,50 @@ def chapter_spans(views) -> dict[tuple[str, str], tuple[float, float]]:
     return spans
 
 
+def _neighbour(name: str | None, side: str, views, lines) -> pages.Neighbour | None:
+    if name is None or name not in views:
+        return None
+    v = views[name]
+    line = None
+    if lines is not None and v.borders.kind != "leftover" and v.borders.event:
+        mine = sorted((x for x in lines if x["event"] == v.borders.event), key=lambda x: x["t"])
+        if mine:
+            x = mine[-1] if side == "before" else mine[0]
+            line = (x["event"], x["order"])
+    return pages.Neighbour(side, name, v.borders.kind, v.end.value - v.start.value, line)
+
+
+def _spoken(lo, scenes, lines) -> str:
+    """The lines.json entries placed inside the leftover, and whose events they are (ADR 0090)."""
+    if lines is None:
+        return "Spoken lines not known"
+    inside = [x for x in lines if x["t"] < lo.end - EPS and x["end"] > lo.start + EPS]
+    if not inside:
+        return "No spoken lines"
+    mine = [s for s in scenes if s.chapter == lo.chapter]
+    order = {s.scene: i for i, s in enumerate(mine)}
+    by_event = {s.event: s.scene for s in mine if s.event}
+    names = {by_event.get(x["event"]) for x in inside}
+    known = sorted((n for n in names if n is not None), key=order.__getitem__)
+    said = [f"{n}'s" for n in known] + (["no scene's"] if None in names else [])
+    n = len(inside)
+    head = "1 spoken line" if n == 1 else f"{n} spoken lines"
+    return f"{head}, from {' and '.join(said)} event{'s' if len(said) > 1 else ''}"
+
+
+def decision_for(lo, scenes, views, lines: list[dict] | None, has_table: bool) -> pages.Decision:
+    """The leftover's decision block (ADR 0090): its neighbours as shown, each with its nearest placed line (the
+    before scene's last, the after scene's first), and the spoken lines inside it. `lines` is the chapter's
+    lines.json (None without one)."""
+    return pages.Decision(
+        leftover=lo,
+        before=_neighbour(lo.before, "before", views, lines),
+        after=_neighbour(lo.after, "after", views, lines),
+        spoken=_spoken(lo, scenes, lines),
+        has_table=has_table,
+    )
+
+
 def proxy_jobs(data: Path, store: Store) -> list[tuple[Path, str, tuple[float, float]]]:
     """What `serve` builds at start: one proxy per chapter whose source video exists inside the data folder."""
     data = data.resolve()
@@ -404,15 +448,74 @@ def create_app(
         except pass2review.Unreadable as e:
             raise HTTPException(422, str(e)) from e
 
+    def last_chapter(chapter_of: dict[str, str], chapters: list[str]) -> str | None:
+        """The chapter of the newest correction on one of its scenes, else the first chapter (the all-clear link)."""
+        c = store.latest()
+        if c is not None and c.scene in chapter_of:
+            return chapter_of[c.scene]
+        return chapters[0] if chapters else None
+
+    def card_decision(item: QueueItem, scenes, views):
+        """The current leftover and its decision block, or None if the item's address no longer matches one."""
+        chapter, _, span = (item.url or "").removeprefix("/leftover/").partition("/")
+        try:
+            a, b = leftovers.parse_address(span)
+        except ValueError:
+            return None
+        lo = leftovers.match(leftovers.find(chapter, scenes, views, store), a, b)
+        if lo is None:
+            return None
+        folder = chapter_dirs(data, scenes).get(chapter)
+        sha = next(s.source_sha256 for s in scenes if s.chapter == chapter)
+        try:
+            lines = load_run(folder, sha).lines if folder is not None else None
+        except SourceError:
+            lines = None  # an unreadable lines.json: the spoken lines are not known
+        return decision_for(lo, scenes, views, lines, has_table=table is not None)
+
     @app.get("/", response_class=HTMLResponse)
-    def home():
+    def home(view: str = ""):
+        """The queue as one card (ADR 0092), or every item grouped by stage with `?view=all`."""
         scenes, views, ds = state()
+        items = queue(scenes, ds)
+        cards = deck(items)
+        chapters = list(chapter_dirs(data, scenes))
+        chapter_of = {s.scene: s.chapter for s in scenes}
+        first = cards[0] if cards else None
+        chapter = chapter_of.get(first.scene) if first else last_chapter(chapter_of, chapters)
+        decision = span = run_label = None
+        if first is not None and first.panel == "leftover":
+            decision = card_decision(first, scenes, views)
+            if decision is not None:
+                span = (decision.leftover.start, decision.leftover.end)
+        elif first is not None and first.scene in views and first.panel not in pages.CHAPTER_ITEMS:
+            span = (views[first.scene].start.value, views[first.scene].end.value)
+        if first is not None and first.panel.startswith("run-") and runner is not None:
+            t = runner.types.get(first.panel.removeprefix("run-"))
+            run_label = t.label.lower() if t is not None else None
         return pages.queue_page(
-            queue(scenes, ds),
-            views,
-            list(chapter_dirs(data, scenes)),
-            agreement_table(),
-            names_todo(scenes),
+            pages.QueuePage(
+                items=items,
+                chapters=chapters,
+                chapter=chapter,
+                progress=progress(
+                    items, chapter_of, chapter, stage_done(chapter, scenes, views, ds)
+                )
+                if chapter
+                else None,
+                card_span=span,
+                scenes_spans=[
+                    (v.start.value, v.end.value)
+                    for s in scenes
+                    if s.chapter == chapter and (v := views.get(s.scene)) is not None
+                ],
+                extent=leftovers.extent(chapter, scenes, views) if chapter else None,
+                decision=decision,
+                run_label=run_label,
+                agreement=agreement_table() if view == "all" else {},
+                names_todo=names_todo(scenes),
+                view_all=view == "all",
+            )
         )
 
     if styleguide:

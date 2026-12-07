@@ -14,7 +14,7 @@ def _counts(client) -> dict:  # noqa: F811
     home = client.get("/").text
     page = client.get("/names").text
     head, rail = page.split("<div class=work>")[0], page.split("<aside")[1]
-    link = re.search(r"<a class=btn href='/names'>Names(?: &middot; (\d+) to decide)?</a>", home)
+    link = re.search(r"<a href='/names'>Names(?: &middot; (\d+) to decide)?</a>", home)
     pill = re.search(r"<span class='pill (?:todo|ok)'>(\d+|nothing) to decide</span>", head)
     card = re.search(r"To decide &middot; \d+ of (\d+)</p>", page)
     todo = re.search(r"<span>To decide</span><span class=n>(\d+)</span>", rail)
