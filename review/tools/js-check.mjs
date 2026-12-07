@@ -1306,6 +1306,27 @@ test("judge: a case whose selectors matched nothing on any page is stale, whatev
   assert.deepStrictEqual(j.stale.map(x => x.id), ["D7", "D1"]);
   assert.match(j.stale[0].why, /matched nothing/);
 });
+test("keep circle: ink off --fleet-head or halo off --fleet-stage is colour; a drawing time is motion", () => {
+  // ADR 0092 Task 3: the check runs under reduced motion, where --dur is 0
+  const HEAD = "rgb(243, 239, 230)", STAGE = "rgb(27, 24, 19)";
+  const c = o => rec({ circle: { ink: HEAD, halo: STAGE, dur: "0s", want: { ink: HEAD, halo: STAGE }, ...o } });
+  assert.deepStrictEqual(DR.circleFindings([c({})]), []);
+  const f = DR.circleFindings([c({ ink: "rgb(194, 80, 31)" }), c({ halo: HEAD }), c({ dur: "0s, 0.25s" }), rec({})]);
+  assert.deepStrictEqual(f.map(x => x.rule), ["colour", "colour", "motion"]);
+  assert.match(f[0].got, /ink rgb\(194, 80, 31\).*--fleet-head/);
+  assert.match(f[1].got, /halo .*--fleet-stage/);
+  assert.match(f[2].got, /0\.25s/);
+  assert.deepStrictEqual(DR.findings([c({ ink: STAGE })], CANON).map(x => x.rule), ["colour"]);
+  assert.deepStrictEqual(DR.CIRCLE, { sel: ".gp", ink: ".gp-ink", halo: ".gp-halo", tokens: { ink: "fleet-head", halo: "fleet-stage" } });
+  assert.ok(DR.KINDS.some(([k, s]) => k === "keep-circle" && s === DR.CIRCLE.sel));
+});
+test("kinds: an image button on the stage is an image button, not a stage button; the tile's frame is edged", () => {
+  const at = k => DR.KINDS.findIndex(([x]) => x === k);
+  assert.ok(at("image-button") >= 0 && at("image-button") < at("stage-button"));
+  assert.ok(at("segment") < at("stage-button"));
+  assert.match(DR.EDGED, /figure\.tile \.tframe/);
+  assert.doesNotMatch(DR.EDGED, /figure\.cand/);
+});
 test("stripUserAction: hover, focus and active go; a bare state becomes *; other pseudo-classes stay", () => {
   assert.equal(DR.stripUserAction(".bible .cands .row button:hover:not(:disabled)"), ".bible .cands .row button:not(:disabled)");
   assert.equal(DR.stripUserAction(".ncard .field:focus"), ".ncard .field");

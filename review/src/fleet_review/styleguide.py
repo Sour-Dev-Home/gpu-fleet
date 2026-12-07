@@ -273,6 +273,56 @@ def _fields(ids: _Ids, light: bool) -> str:
     )
 
 
+# the Keep circle's grease-pencil stroke, in the frame's 160x90 box (ADR 0092)
+_GP = "M40 10C78 0 140 4 152 36C162 70 104 92 52 86C14 82 2 58 12 34C20 18 40 10 66 8"
+
+
+def _tile(m: str = "", *, split: bool = False, measure: str = "", circle: str = "") -> str:
+    """A frame tile as the bible page builds it (ADR 0092). `m` is the saved answer ("", keep or drop), pressed with
+    data-saved (rule 4); `measure` and `circle` put attributes on the figure and on the circle's svg."""
+    seg = "".join(
+        f"<button type=button aria-pressed={'true data-saved' if a == m else 'false'} data-answer={a}>"
+        f"{a.title()}</button>"
+        for a in ("keep", "drop")
+    )
+    left = "" if m else "Suggested: keep"  # after an answer the pressed segment says it (rule 7)
+    data_m = m or '""'
+    return (
+        f"<figure class=tile{measure} data-key='d1-s001:2' data-m={data_m}"
+        f"{' data-split' if split else ''}>"
+        "<div class=tframe><button type=button class=thumb aria-label='Show d1-s001 shot 2 large'>"
+        f"<img loading=lazy src=\"{_FRAME}\" alt='d1-s001 shot 2' width=320 height=180></button>"
+        f"<svg class=gp viewBox='0 0 160 90' preserveAspectRatio=none aria-hidden=true focusable=false{circle}>"
+        f"<path class=gp-halo pathLength=1 d='{_GP}'/><path class=gp-ink pathLength=1 d='{_GP}'/></svg>"
+        "<span class='pill stale tsplit'>Splits off</span></div>"
+        "<figcaption title='d1-s001 shot 2 · &ldquo;Hold the rope, the ferry will not wait for the tide.&rdquo;'>"
+        "<a href='#'>d1-s001 shot 2</a><span class=line> · &ldquo;Hold the rope, the ferry will not wait for the "
+        "tide.&rdquo;</span></figcaption>"
+        f"<div class=trow><span class=tsug>{left}</span>"
+        f"<div class=seg role=group aria-label='d1-s001 shot 2' data-decision>{seg}</div></div>"
+        f"<button type=button class=tsplit-toggle aria-pressed={'true' if split else 'false'}>Splits off</button>"
+        "</figure>"
+    )
+
+
+def _tiles(light: bool) -> str:
+    stage = "<div class=stage>{}</div>".format
+    return _row(
+        "Frame tile",
+        "figure.tile",
+        [
+            _cell("unanswered", stage(_tile(measure=" data-sg-measure")), canon=light),
+            _cell("Keep, the circle drawn", stage(_tile("keep"))),
+            _cell("Drop", stage(_tile("drop"))),
+            _cell("Splits off", stage(_tile("keep", split=True))),
+        ],
+    ) + _row(
+        "Keep circle",
+        ".gp",
+        [_cell("drawn", stage(_tile("keep", circle=" data-sg-measure")))],
+    )
+
+
 def _rows(ids: _Ids, light: bool) -> str:
     rows = (
         "<div class=lrow>Ch. 1, scene 3 " + pages.pill("todo", "to review") + "</div>"
@@ -381,6 +431,7 @@ def _rows(ids: _Ids, light: bool) -> str:
                     )
                 ],
             ),
+            _tiles(light),
             _row(
                 "Note",
                 ".note",
