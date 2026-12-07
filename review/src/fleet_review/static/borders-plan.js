@@ -13,7 +13,7 @@
   // last: the border moved last ("start" or "end"); the error sits on its row
   function state({ start, end, savedStart, savedEnd, last }) {
     const bad = start >= end;
-    const dirty = Math.abs(start - savedStart) > 0.0005 || Math.abs(end - savedEnd) > 0.0005;
+    const dirty = Math.abs(start - savedStart) >= HALF_FRAME || Math.abs(end - savedEnd) >= HALF_FRAME;
     const why = bad ? `Fix the ${last} first` : dirty ? "" : "No border moved";
     const error = bad ? { row: last, text: last === "end" ? "Before the start" : "After the end" } : null;
     return { bad, dirty, why, error };

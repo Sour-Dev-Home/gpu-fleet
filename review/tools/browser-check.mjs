@@ -177,6 +177,10 @@ try {
     ghosts: ['start', 'end'].map(n => document.getElementById('ghost-' + n).title).join()})`);
   check("stage buttons are at least 40px tall", misc.setH >= 40, misc.setH);
   check("the Exact frames fold is closed on load", misc.fold === false, String(misc.fold));
+  const sum = await b.js(`(() => { const s = document.querySelector('details.frames > summary');
+    return {display: getComputedStyle(s).display, h: s.getBoundingClientRect().height}; })()`);
+  check("the Exact frames summary keeps its disclosure triangle (list-item) and is 40px tall",
+        sum.display === "list-item" && sum.h >= 40, JSON.stringify(sum));
   check("tick titles are cut or game event; ghosts are machine start, machine end",
         misc.ticks && misc.ghosts === "machine start,machine end", JSON.stringify(misc));
 
@@ -196,7 +200,7 @@ try {
     await press(b, ","); await press(b, ",");
     s = await state();
     check(`[focus ${focus}] ',' twice steps -2 frames`, near(s.t, 31.5 - 1 / 60), s.t.toFixed(4));
-    check(`[focus ${focus}] the playhead shows a clock and the frame fold the frame`,
+    check(`[focus ${focus}] the playhead shows a clock, the fold its frame`,
           /^\d+:\d\d\.\d\d$/.test(s.playhead) && s.fHead === String(Math.round((s.from + s.t) * 60)),
           `${s.playhead} ${s.fHead}`);
     check(`[focus ${focus}] the playhead line follows the video`,
@@ -239,6 +243,13 @@ try {
         JSON.stringify(bad));
   check("a disabled Looks right names its reason (Fix the end first) by aria-describedby", await confirmLink() === "save-why",
         String(await confirmLink()));
+  const ariaOf = () => b.js(`['start', 'end'].map(n => { const s = document.getElementById(n);
+    return n + ':' + s.getAttribute('aria-invalid') + '/' + s.getAttribute('aria-describedby'); }).join(' ')`);
+  const ariaBad = await ariaOf();
+  check("the wrong row's slider is aria-invalid and described by its error; the other has neither",
+        ariaBad === "start:null/null end:true/end-bad", ariaBad);
+  check("the row error is the canonical field-error kind",
+        await b.js("document.getElementById('end-bad').className") === "field-error");
   // the other way round: the start dragged past the end by slider, Snap off
   const startPast = await b.js(`(() => { document.getElementById('snap').checked = false;
     const s = document.getElementById('start'), e = document.getElementById('end');
@@ -251,6 +262,8 @@ try {
   await b.js(`(() => { for (const n of ['start', 'end']) { const s = document.getElementById(n);
     s.value = document.getElementById('borders').dataset[n]; s.dispatchEvent(new Event('input')); }
     document.getElementById('snap').checked = true; })()`); // put both back
+  const ariaOk = await ariaOf();
+  check("fixed: neither slider keeps aria-invalid or aria-describedby", ariaOk === "start:null/null end:null/null", ariaOk);
   const refusal = await b.js("post('/api/scene/d1-s006/borders', {action: 'save', start: 110, end: 105})" +
                              ".then(() => 'accepted', e => e.message)");
   check("a refusal reads as a sentence, not JSON", refusal.startsWith("start must be before end"), refusal);

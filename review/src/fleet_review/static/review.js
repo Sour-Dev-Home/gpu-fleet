@@ -136,7 +136,8 @@ function borders() {
   const confirm = document.getElementById("confirm");
   const dirtyNote = document.getElementById("dirty"), saveWhy = document.getElementById("save-why");
   // Unsaved: a slider differs from what the database holds (sec.dataset, updated on save).
-  const dirty = () => ["start", "end"].some(n => Math.abs(+sliders[n].value - +sec.dataset[n]) > 0.0005);
+  const dirty = () => BordersPlan.state({ start: +sliders.start.value, end: +sliders.end.value,
+    savedStart: +sec.dataset.start, savedEnd: +sec.dataset.end, last }).dirty;
   function show() {
     for (const n of ["start", "end"]) {
       const t = +sliders[n].value;
@@ -156,6 +157,8 @@ function borders() {
       const e = document.getElementById(n + "-bad");
       const mine = !leftover && st.error?.row === n;
       e.hidden = !mine; e.textContent = mine ? st.error.text : "";
+      if (mine) { sliders[n].setAttribute("aria-invalid", "true"); sliders[n].setAttribute("aria-describedby", n + "-bad"); }
+      else { sliders[n].removeAttribute("aria-invalid"); sliders[n].removeAttribute("aria-describedby"); }
     }
     if (leftover) { // no Save here: only the reason for Make it a scene (leftover.js listens for "trim")
       dirtyNote.hidden = !st.bad;

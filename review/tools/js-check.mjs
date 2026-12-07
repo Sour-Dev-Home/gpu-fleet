@@ -1263,6 +1263,9 @@ test("the save state: untouched, moved, moved back, invalid by end and by start"
   assert.deepStrictEqual(plain(BDP.state(base)), { bad: false, dirty: false, why: "No border moved", error: null });
   assert.deepStrictEqual(plain(BDP.state({ ...base, end: 25 })), { bad: false, dirty: true, why: "", error: null });
   assert.deepStrictEqual(plain(BDP.state({ ...base, end: 30.0002 })).dirty, false);
+  assert.equal(BDP.state({ ...base, end: 30.004 }).dirty, false); // under half a frame: the same threshold as moved()
+  assert.equal(BDP.state({ ...base, end: 30 + 1 / 60 }).dirty, true); // a whole frame
+  assert.equal(BDP.state({ ...base, start: 10 - 1 / 60 }).dirty, true);
   assert.deepStrictEqual(plain(BDP.state({ ...base, end: 8 })),
     { bad: true, dirty: true, why: "Fix the end first", error: { row: "end", text: "Before the start" } });
   assert.deepStrictEqual(plain(BDP.state({ ...base, start: 31, last: "start" })),

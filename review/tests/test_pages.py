@@ -424,7 +424,7 @@ def test_border_rows_have_an_error_slot_and_frames_sit_in_a_closed_fold(data, st
     for n in ("start", "end"):
         assert f"<div class=border-row id=row-{n}>" in html
         assert (
-            f"<span id={n}-moved class=moved hidden></span><span id={n}-bad class=invalid hidden></span>"
+            f"<span id={n}-moved class=moved hidden></span><span id={n}-bad class=field-error hidden></span>"
             in html
         )
     assert "<details class=frames><summary>Exact frames</summary>" in html

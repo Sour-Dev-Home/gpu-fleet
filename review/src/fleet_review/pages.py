@@ -126,7 +126,8 @@ def frame(
 ) -> str:
     """The shared page layout (ADR 0083): a header (kicker, title, status pill and summary, the page's one primary
     action and why), then the work area and the rail. kicker/title/summary/primary_why are plain text (escaped);
-    primary/work/rail are HTML built by the caller. why_id gives the why an id, for the primary's aria-describedby."""
+    primary/work/rail are HTML built by the caller. why_id gives the why an id, for the primary's aria-describedby.
+    how is the page's optional "How this works" fold, HTML built by the caller."""
     ident = f" id={why_id}" if why_id else ""
     why = f"<span class=why{ident}>{esc(primary_why)}</span>" if primary_why else ""
     head = (
@@ -508,7 +509,7 @@ def _border_row(name: str, label: str, goto: str) -> str:
         f"<div class=border-row id=row-{name}><span class=border-name>{label}</span>"
         f"<output id={name}-label for={name} class=num></output>"
         f"<span class=state><span id={name}-moved class=moved hidden></span>"
-        f"<span id={name}-bad class=invalid hidden></span></span>"
+        f"<span id={name}-bad class=field-error hidden></span></span>"
         f"<span class=tools><button data-goto={name}>{goto} {name}</button>"
         f"<button data-set={name}>Set {name} here</button></span></div>"
     )
@@ -638,7 +639,7 @@ def scene_page(
         f"data-machine-start='{s.start:.3f}' data-machine-end='{s.end:.3f}' "
         f"data-ticks='{esc(json.dumps(ticks))}'>"
         f"{''.join(notes)}{stage}"
-        "<span id=status class=sr-only aria-live=polite></span></section>"
+        "<span id=status class=sr-only></span></section>"
     )
     return _page(
         s.scene,
