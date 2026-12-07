@@ -246,7 +246,8 @@ def flag_shown(frames: list[dict], n: int = SHOW) -> list[dict]:
         if f["scene"] not in seen:
             seen.add(f["scene"])
             firsts.append(i)
-    rest = [i for i in range(len(frames)) if i not in set(firsts)]
+    first_set = set(firsts)
+    rest = [i for i in range(len(frames)) if i not in first_set]
     keep = set(firsts[:n] + rest[: max(0, n - len(firsts))])
     return [{**f, "shown": i in keep} for i, f in enumerate(frames)]
 
@@ -508,6 +509,17 @@ def entity_strips(
     return out
 
 
+def _shot_times(
+    scene: str, shot: int, shots: dict[str, list[dict] | None]
+) -> tuple[float | None, float | None]:
+    """(start, end) of one shot: its start and the next shot's start; None, None for a shot the table does not know."""
+    table = sorted(shots.get(scene) or [], key=lambda s: s["start"])
+    at = next((i for i, s in enumerate(table) if s["shot"] == shot), None)
+    if at is None:
+        return None, None
+    return table[at]["start"], table[at + 1]["start"] if at + 1 < len(table) else None
+
+
 def candidate_frames(
     entities: list[dict], shots: dict[str, list[dict] | None]
 ) -> dict[str, list[dict]]:
@@ -517,13 +529,7 @@ def candidate_frames(
     for e in entities:
         row = []
         for c in e.get("candidates") or []:
-            table = sorted(shots.get(c["scene"]) or [], key=lambda s: s["start"])
-            starts = [s["start"] for s in table]
-            at = next((i for i, s in enumerate(table) if s["shot"] == c["shot"]), None)
-            start = starts[at] if at is not None else None
-            end = (
-                starts[at + 1] if at is not None and at + 1 < len(starts) else None
-            )  # the lightbox plays the shot
+            start, end = _shot_times(c["scene"], c["shot"], shots)  # the lightbox plays start..end
             # final review I1: a place-me candidate carries the time the worker crops at (`t`, source seconds); the
             # page shows that frame for the click. Anything else shows the shot's start.
             own = c.get("t")
@@ -546,16 +552,8 @@ def line_texts(rows: list[dict] | None) -> dict[str, str]:
 
 def _shot_frame(scene: str, shot: int, shots: dict[str, list[dict] | None] | None) -> dict:
     """{t, end, src} of one shot as candidate_frames computes them; all None for a shot the table does not know."""
-    table = sorted((shots or {}).get(scene) or [], key=lambda s: s["start"])
-    starts = [s["start"] for s in table]
-    at = next((i for i, s in enumerate(table) if s["shot"] == shot), None)
-    if at is None:
-        return {"t": None, "end": None, "src": None}
-    return {
-        "t": starts[at],
-        "end": starts[at + 1] if at + 1 < len(starts) else None,
-        "src": frame_url(scene, starts[at]),
-    }
+    start, end = _shot_times(scene, shot, shots or {})
+    return {"t": start, "end": end, "src": frame_url(scene, start) if start is not None else None}
 
 
 def card_frames(
@@ -591,7 +589,7 @@ def card_frames(
                 got[key] = {**base, "picked": True}
         for k in (marks or {}).get(e["id"], {}):
             scene, _, num = k.rpartition(":")
-            if scene not in pos or not num.isdigit() or (scene, int(num)) in got:
+            if scene not in pos or not num.isdecimal() or (scene, int(num)) in got:
                 continue
             got[(scene, int(num))] = {
                 "scene": scene, "shot": int(num), **_shot_frame(scene, int(num), shots),

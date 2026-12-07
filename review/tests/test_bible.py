@@ -1586,3 +1586,38 @@ def test_set_shot_removes_a_picked_non_candidate_and_adds_back_a_marked_one():
         out, "char-01", "d1-s001", 3, True, ["d1-s001"], also=frozenset({("d1-s001", 3)})
     )
     assert back[0]["appearances"] == [{"scene": "d1-s001", "shots": [1, 3]}]
+
+
+def _frames_with(marks, shots, picked=(("d1-s001", 1),), cands=()):
+    e = _ent(picked=picked, cands=cands)
+    strips = bible.entity_strips([e], ["d1-s001"], shots or {}, {"d1-s001": 12.0})
+    cf = {"char-01": bible.candidate_frames([e], shots or {})["char-01"]}
+    return bible.card_frames(
+        [e], strips, cf, {}, ["d1-s001"], marks={"char-01": marks}, shots=shots
+    )["char-01"]
+
+
+D1_SHOTS = {"d1-s001": [{"shot": 1, "start": 0.0}, {"shot": 2, "start": 4.0}]}
+
+
+def test_card_frames_skip_malformed_and_out_of_chapter_mark_keys():
+    marks = {"nocolon": "keep", "d1-s001:x": "keep", "d1-s001:\u00b2": "keep", "zz-s9:1": "keep"}
+    out = _frames_with(marks, D1_SHOTS)
+    assert [(f["scene"], f["shot"]) for f in out] == [("d1-s001", 1)]
+
+
+def test_card_frames_list_a_marked_shot_unknown_to_the_table_without_a_frame():
+    (f,) = [f for f in _frames_with({"d1-s001:9": "drop"}, D1_SHOTS) if f["shot"] == 9]
+    assert (f["t"], f["end"], f["src"], f["picked"]) == (None, None, None, False)
+
+
+def test_card_frames_list_a_marked_picked_or_candidate_shot_once():
+    out = _frames_with(
+        {"d1-s001:1": "keep", "d1-s001:2": "drop"}, D1_SHOTS, cands=(("d1-s001", 2),)
+    )
+    assert [(f["shot"], f["picked"]) for f in out] == [(1, True), (2, False)]
+
+
+def test_card_frames_without_shots_still_list_marked_shots():
+    out = _frames_with({"d1-s001:2": "drop"}, None)
+    assert [(f["shot"], f["src"]) for f in out if f["shot"] == 2] == [(2, None)]
