@@ -154,6 +154,54 @@ try {
     "'0:03 / ' + ListenReview.mss(ListenPlan.clipOf(ListenRoom.data, ListenRoom.data.end))"), clock);
   await b.js("sessionStorage.clear(), 0");
 
+  // F and A's hold are in place too (ruling 1): each marks its text heard, with the video paused so no schedule
+  // event can; the draft column is made the counted one so the draft's demo texts are used
+  const heardNew = async (act, settle) => {
+    const before = new Set(await b.js("[...ListenRoom.heard()]"));
+    await act();
+    await b.until(settle, 5000);
+    return (await b.js("[...ListenRoom.heard()]")).filter(id => !before.has(id));
+  };
+  await open("d1-s002", "draft");
+  await b.js("ListenRoom.setCountCol('draft'), 0");
+  await pauseAt(3.0);
+  const fWant = await b.js("ListenReview.idOf(ListenRoom.entries(), ListenPlan.inEffect(ListenRoom.data, ListenRoom.entries(), 3.0).key)");
+  const fGot = await heardNew(() => press(b, "f"), "window.__said.length >= 1");
+  check("[heard, F] F at an open box hears the description in effect", fGot.join() === fWant, `${fGot} (wanted ${fWant})`);
+  await b.js("sessionStorage.clear(), 0");
+  await open("d1-s002", "draft");
+  await b.js("ListenRoom.setCountCol('draft'); ListenRoom.sw.description_placement = 'before the box'; ListenRoom.speakFrom('draft'), 0");
+  await b.js("document.getElementById('pace-wait').click()");
+  await playFrom(0);
+  await b.until(`${V}.paused && ${V}.currentTime > 5`, 15000); // waiting at line 3's box
+  const aWant = await b.js(`(() => { const ls = ListenPlan.byTime(ListenRoom.data.lines), i = ls.findIndex(l => l.order === 3);
+    const h = ListenPlan.holdOnA(ListenRoom.sw, ListenRoom.entries(), ls[i], ls[i + 1], new Set());
+    return ListenReview.idOf(ListenRoom.entries(), h.key); })()`);
+  const aGot = await heardNew(() => press(b, "a"), `${V}.paused && window.__said.some(x => x.end === undefined)`);
+  check("[heard, A's hold] A's held description is heard", aGot.join() === aWant, `${aGot} (wanted ${aWant})`);
+  await b.js(`ListenRoom.cut(ListenPlan.ALL); ${V}.pause(); 0`);
+  await b.js("sessionStorage.clear(), 0");
+  // a movie: F reads the gap text (with its switch on, this visit only), and after the end, the recap
+  await open("d1-s001", null);
+  const recapCol = await b.js("Object.keys(ListenRoom.sources).find(c => (ListenRoom.sources[c].typed || []).some(e => e.type === 'recap' && e.brief)) || ''");
+  await b.js(`ListenRoom.speakFrom(${JSON.stringify(recapCol || "draft")}); ListenRoom.setCountCol(ListenRoom.speaking()); ListenRoom.sw.movie_f_reads_gap = true; 0`);
+  await pauseAt(7.0);
+  const gWant = await b.js("(g => g ? g.id || ListenPlan.keyOf(g) : '')(ListenPlan.gapAt(ListenRoom.data, ListenRoom.entries(), 7.0))");
+  const gGot = await heardNew(() => press(b, "f"), "window.__said.length >= 1");
+  check("[heard, movie F] F in a movie hears the current gap text", gWant !== "" && gGot.join() === gWant, `${gGot} (wanted ${gWant})`);
+  // the demo's movie columns carry no typed recap on load: the page's copy gets one for this check (nothing is saved)
+  const typedWas = await b.js("ListenRoom.entries().typed === undefined ? 'none' : 'kept'");
+  if (!recapCol) await b.js(`ListenRoom.entries().typed = [{ type: "recap", id: "check:recap",
+    brief: "The courier leaves the square.", full: "" }]; 0`);
+  const endClip = await b.js("ListenPlan.clipOf(ListenRoom.data, ListenRoom.data.end)");
+  await pauseAt(endClip);
+  const rWant = await b.js(`ListenPlan.recapAfter(ListenRoom.data, ListenRoom.entries(), ${V}.currentTime)?.key || ''`);
+  const rGot = await heardNew(() => press(b, "f"), "window.__said.length >= 1");
+  check("[heard, recap F] F after a movie's end hears its recap", rWant !== "" && rGot.join() === rWant,
+        `${rGot} (wanted ${rWant}; recap from ${recapCol || "the check"})`);
+  if (!recapCol && typedWas === "none") await b.js("delete ListenRoom.entries().typed; 0");
+  await b.js("ListenRoom.sw.movie_f_reads_gap = false; sessionStorage.clear(), 0");
+
   // -- Task 6: the room's behaviour --
   await open("d1-s002");
   const room = await b.js("ListenRoom.data");
