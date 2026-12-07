@@ -120,6 +120,15 @@ def test_scene_page_carries_the_slider_data(data, store):
         assert needle in html, needle
 
 
+def test_disabled_save_borders_states_its_reason_linked(data, store):
+    # rule 3 (ADR 0091): review.js keeps the line in step ("Fix the end first" while the border is invalid)
+    html = scene_page(scene_views(load_scenes(data), store)["ch1-s002"], None, False)
+    assert (
+        "<button id=save class=btn disabled aria-describedby=save-why>Save borders</button>"
+        "<span id=save-why class=reason>No border moved</span>"
+    ) in html
+
+
 def test_scene_page_offers_set_border_to_video_time(data, store):
     # `,`/`.` step the video; `[`/`]` (or these buttons) set a border to the video's time.
     v = scene_views(load_scenes(data), store)["ch1-s002"]
@@ -188,6 +197,15 @@ _SC = [
     {"scene": "ch1-s001", "state": "done", "end": 40.0},
     {"scene": "ch1-s002", "state": "new", "end": 90.0},
 ]
+
+
+def test_disabled_whole_chapter_states_its_reason_linked():
+    # rule 3 (ADR 0091): a disabled control has a visible reason beside it, named by aria-describedby
+    html = chapter_page("ch1", has_table=False, summary=_SUM, scenes=_SC)
+    assert (
+        "<button id=whole disabled aria-describedby=whole-why>Whole chapter</button>"
+        "<span id=whole-why class=reason>Not zoomed</span>"
+    ) in html
 
 
 def test_chapter_page_carries_its_rows_and_scripts():
@@ -275,6 +293,18 @@ def test_listen_page_waits_at_boxes_by_default_and_notes_the_unverified_hold(dat
     assert "id=pace-recorded value=recorded>" in html
     assert "#1413" in html and "PressWait" in html and "unverified" in html
     assert pages.PRESSWAIT_NOTE in html
+
+
+def test_listen_saves_name_their_visible_reasons(data, store):
+    # rule 3 (ADR 0091): #rate-out ("Not measured yet ...") and #t-new (why the T preview cannot run) are the reasons
+    from fleet_review import pages
+
+    html = pages.listen_page(_view(data, store))
+    assert (
+        "<button id=save-rate disabled aria-describedby='rate-out no-voices'>Save speech rate</button>"
+        in html
+    )
+    assert "<button id=save-t aria-describedby=t-new>Save T</button>" in html
 
 
 def test_listen_page_carries_the_room(data, store):

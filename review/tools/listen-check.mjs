@@ -669,8 +669,9 @@ try {
     await open("d1-s001");
     check("[panel] with no draft and no pass 2 output the panel offers to start a draft",
           await b.js("document.getElementById('draft-create') !== null"), "");
-    check("[T] with nothing to preview the readout is filled and Save T is off", await b.js(
-      "document.getElementById('t-out').textContent !== '' && document.getElementById('save-t').disabled"),
+    check("[T] with nothing to preview the readout is filled and Save T is off, its reason linked", await b.js(
+      "document.getElementById('t-out').textContent !== '' && document.getElementById('save-t').disabled"
+      + " && document.getElementById(document.getElementById('save-t').getAttribute('aria-describedby')).textContent.trim() !== ''"),
       await b.js("document.getElementById('t-out').textContent"));
     await click(b, "#draft-create");
     // a new draft is pass2-v2 (Task 13): the movie's skeleton is the card, two silent entries and the recap

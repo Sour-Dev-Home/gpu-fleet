@@ -53,10 +53,12 @@ try {
     playhead: document.getElementById('playhead').textContent,
     endLabel: document.getElementById('end-label').textContent,
     save: document.getElementById('save').disabled, dirty: !document.getElementById('dirty').hidden,
+    why: (document.getElementById('save-why').hidden ? 'hidden: ' : '') + document.getElementById('save-why').textContent,
     head: parseFloat(document.getElementById('head').style.left),
     range: document.getElementById('range').getBoundingClientRect().width})`);
   let s = await state();
-  check("Save starts disabled with no unsaved marker", s.save && !s.dirty, `disabled=${s.save} dirty=${s.dirty}`);
+  check("Save starts disabled with no unsaved marker, its reason beside it", s.save && !s.dirty && s.why === "No border moved",
+        `disabled=${s.save} dirty=${s.dirty} why=${s.why}`);
   const ticks = await b.js("JSON.parse(document.getElementById('borders').dataset.ticks).length");
   check("every cut and event is drawn on the track",
         await b.js("document.querySelectorAll('#ticks .tick').length") === ticks, ticks);
@@ -96,7 +98,8 @@ try {
   await click(b, "[data-set=end]");
   s = await state();
   check("Set end here puts the end on the video's time", near(s.end, s.from + s.t), `end=${s.end}`);
-  check("an unsaved change enables Save and shows the marker", !s.save && s.dirty, `disabled=${s.save} dirty=${s.dirty}`);
+  check("an unsaved change enables Save, shows the marker and hides Save's reason", !s.save && s.dirty && s.why === "hidden: ",
+        `disabled=${s.save} dirty=${s.dirty} why=${s.why}`);
   check("the end label is in frames", /^frame \d+ \(/.test(s.endLabel), s.endLabel);
   const spoken = await b.js("document.getElementById('end').getAttribute('aria-valuetext')");
   check("a screen reader hears the end slider in frames", spoken === `end frame ${Math.round(s.end * 60)}`, spoken);
@@ -107,9 +110,11 @@ try {
   await click(b, "[data-set=end]");
   const bad = await b.js(`({save: document.getElementById('save').disabled,
     confirm: document.getElementById('confirm').disabled, note: document.getElementById('dirty').textContent,
-    shown: !document.getElementById('dirty').hidden})`);
+    shown: !document.getElementById('dirty').hidden,
+    why: (document.getElementById('save-why').hidden ? 'hidden: ' : '') + document.getElementById('save-why').textContent})`);
   check("an end before the start cannot be saved or confirmed, and the page says why",
-        bad.save && bad.confirm && bad.shown && bad.note === "the start must be before the end", JSON.stringify(bad));
+        bad.save && bad.confirm && bad.shown && bad.note === "the start must be before the end" && bad.why === "Fix the end first",
+        JSON.stringify(bad));
   const refusal = await b.js("post('/api/scene/d1-s006/borders', {action: 'save', start: 110, end: 105})" +
                              ".then(() => 'accepted', e => e.message)");
   check("a refusal reads as a sentence, not JSON", refusal.startsWith("start must be before end"), refusal);
@@ -376,10 +381,10 @@ try {
   };
   await dragAcross(g.x0, g.x1, g.y);
   const z = await b.js(`({range: document.getElementById('axis-range').textContent,
-    whole: document.getElementById('whole').disabled, path: location.pathname,
+    whole: document.getElementById('whole').disabled, path: location.pathname, whyHidden: document.getElementById('whole-why').hidden,
     dots: document.querySelectorAll('#alignment circle.dot').length})`);
-  check("a drag across the strip zooms every row (and opens no scene)",
-        z.range !== r0 && !z.whole && z.dots < payload.lines.length && z.path === "/chapter/d1", JSON.stringify(z));
+  check("a drag across the strip zooms every row (and opens no scene); Whole chapter's reason hides",
+        z.range !== r0 && !z.whole && z.whyHidden && z.dots < payload.lines.length && z.path === "/chapter/d1", JSON.stringify(z));
   // zoom again (about 11 s across), then drag 12 px inside one block: under 0.5 s, so nothing redraws and the
   // release lands on the same link; the click that follows must not open the scene
   await dragAcross(g.x0, g.x1, g.y);
@@ -395,8 +400,10 @@ try {
         JSON.stringify({ r2, ...short }));
   await click(b, "#whole");
   const back = await b.js(`({range: document.getElementById('axis-range').textContent,
+    why: document.getElementById('whole-why').hidden ? '' : document.getElementById('whole-why').textContent,
     dots: document.querySelectorAll('#alignment circle.dot').length})`);
-  check("Whole chapter restores the axis", back.range === r0 && back.dots === payload.lines.length, JSON.stringify(back));
+  check("Whole chapter restores the axis and says Not zoomed beside it",
+        back.range === r0 && back.why === "Not zoomed" && back.dots === payload.lines.length, JSON.stringify(back));
 
   // the chapter's request fails at the network: the page says so instead of staying blank
   await b.send("Fetch.enable", { patterns: [{ urlPattern: "*/api/chapter/d1" }] });

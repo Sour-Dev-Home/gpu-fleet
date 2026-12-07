@@ -298,6 +298,9 @@
     save.classList.toggle("p", dirty);
     save.disabled = !dirty;
     save.textContent = dirty ? "Save" : "Saved";
+    // rule 3 (ADR 0091): the reason only while Save is disabled (emptied too: a hidden line still describes)
+    const why = card.querySelector(".card-actions .reason");
+    if (why) { why.hidden = dirty; why.textContent = dirty ? "" : "Nothing changed"; }
     const filled = dirty && card.querySelector(".filled") !== null;
     setTodoRow(card.dataset.id, card.querySelector("header h3").textContent, filled ? "filled" : dirty ? "unsaved" : null);
     updatePage();

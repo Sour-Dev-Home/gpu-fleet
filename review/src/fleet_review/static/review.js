@@ -113,8 +113,8 @@ function borders() {
   }
   const range = document.getElementById("range"), save = document.getElementById("save");
   const confirm = document.getElementById("confirm");
-  const dirtyNote = document.getElementById("dirty");
-  const why = document.querySelector(".phead .why"), whyText = why ? why.textContent : "";
+  const dirtyNote = document.getElementById("dirty"), saveWhy = document.getElementById("save-why");
+  const why =document.querySelector(".phead .why"), whyText = why ? why.textContent : "";
   // Unsaved: a slider differs from what the database holds (sec.dataset, updated on save).
   const dirty = () => ["start", "end"].some(n => Math.abs(+sliders[n].value - +sec.dataset[n]) > 0.0005);
   function show() {
@@ -128,6 +128,9 @@ function borders() {
     // An end before the start cannot be saved (the server refuses it too): say so instead of offering Save.
     const d = dirty(), bad = +sliders.start.value >= +sliders.end.value;
     save.disabled = !d || bad; confirm.disabled = bad;
+    // rule 3 (ADR 0091): Save's reason, shown only while it is disabled (emptied too: a hidden line still describes)
+    saveWhy.hidden = !save.disabled;
+    saveWhy.textContent = !save.disabled ? "" : bad ? "Fix the end first" : "No border moved";
     // The one primary action follows the state: Looks right until a border moves, then Save keeps the move.
     save.classList.toggle("p", d); confirm.classList.toggle("p", !d);
     const moved = n => frameOf(+sliders[n].value) - frameOf(+sec.dataset[n]);
