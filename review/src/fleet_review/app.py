@@ -1178,15 +1178,17 @@ def create_app(
         except ValueError as err:
             raise HTTPException(400, f"bad mark: {err}") from err
         recorded = []
-        if new != st.entities:  # a pick changed: today's shot path (ruling B2)
+        changed = new != st.entities
+        if changed:  # a pick changed: today's shot path (ruling B2)
             _checked(folder, new, rows, order, draft=True)
             recorded.append(store.add(chapter, bible.TARGET, "set", new,
                                       based_on=st.draft_sha, producer=st.draft["model"]).id)  # fmt: skip
-            if (folder / bible.PLACES).exists():
-                bible.mirror_places(folder, chapter, st.draft_sha, store, new)
         after = bible.with_answers(marks, id_, answers)
         recorded.append(store.add(chapter, bible.MARKS, "set", after,
                                   based_on=st.draft_sha, producer=st.draft["model"]).id)  # fmt: skip
+        # both rows first: a failed mirror write cannot leave a bible row without its marks row
+        if changed and (folder / bible.PLACES).exists():
+            bible.mirror_places(folder, chapter, st.draft_sha, store, new)
         ne = next(x for x in new if x["id"] == id_)
         return {"recorded": recorded,
                 "picked": [[a["scene"], n] for a in ne["appearances"] for n in a["shots"]],
@@ -1285,7 +1287,11 @@ def create_app(
                 f"{len(st.skipped)} scene(s) were not read: tick the acknowledgement to confirm anyway",
             )
         _checked(folder, new, rows, order, draft=action != "confirm")
-        marks = bible.current_marks(store, chapter, st.draft_sha, st.entities)
+        marks = (
+            bible.current_marks(store, chapter, st.draft_sha, st.entities)
+            if action in ("confirm", "split")
+            else {}
+        )
         if action == "confirm":
             # ADR 0092: every listed frame of every card is answered, hidden ones too
             frames, _ = _bible_frames(st, mine, views, rows, marks)
@@ -1298,7 +1304,9 @@ def create_app(
         )
         recorded = [c.id]
         moved = body["scenes"] if action == "split" else []
-        if any(k.rpartition(":")[0] in moved for k in marks.get(body.get("id"), {})):
+        if action == "split" and any(
+            k.rpartition(":")[0] in moved for k in marks.get(body["id"], {})
+        ):
             # the moved scenes' answers leave the old card (ruling B3); the new card starts unmarked
             recorded.append(store.add(chapter, bible.MARKS, "set",
                                       bible.without_scenes(marks, body["id"], moved),

@@ -1796,25 +1796,89 @@ def test_a_split_without_marks_in_the_moved_scenes_writes_one_row(client, data):
     assert r.status_code == 200 and len(r.json()["recorded"]) == 1
 
 
+BAD_MARKS = 'marks maps frame keys to "keep" or "drop"'
+
+
 @pytest.mark.parametrize(
-    "body",
+    ("body", "detail"),
     [
-        {"id": "char-01", "marks": ["ch1-s002:2"]},
-        {"id": "char-01", "marks": {"ch1-s002:2": "maybe"}},
-        {"id": "char-01", "marks": {"ch1-s009:1": "keep"}},  # not a frame of that card
-        {"id": "char-01", "marks": {"ch1-s003:1": "keep"}},  # a frame of another card
-        {"id": "char-99", "marks": {"ch1-s002:2": "keep"}},
-        {"id": "char-01", "marks": {}},
-        {"id": "char-01"},
-        {"marks": {"ch1-s002:2": "keep"}},
+        ({"id": "char-01", "marks": ["ch1-s002:2"]}, BAD_MARKS),
+        ({"id": "char-01", "marks": {"ch1-s002:2": "maybe"}}, BAD_MARKS),
+        ({"id": "char-01", "marks": {"ch1-s009:1": "keep"}}, "not a frame of char-01: ch1-s009:1"),
+        ({"id": "char-01", "marks": {"ch1-s003:1": "keep"}}, "not a frame of char-01: ch1-s003:1"),
+        ({"id": "char-99", "marks": {"ch1-s002:2": "keep"}}, "no entity char-99"),
+        ({"id": "char-01", "marks": {}}, BAD_MARKS),
+        ({"id": "char-01"}, BAD_MARKS),
+        ({"marks": {"ch1-s002:2": "keep"}}, "no entity None"),
     ],
 )
-def test_bad_mark_bodies_are_400_and_write_nothing(client, data, store, body):
+def test_bad_mark_bodies_are_400_and_write_nothing(client, data, store, body, detail):
     draft(data / "ch1")
     n = len(store.history("ch1"))
     r = client.post(URL, json={"action": "mark", **body})
-    assert r.status_code == 400, r.text
+    assert (
+        r.status_code == 400 and r.json()["detail"] == detail
+    )  # mark's own check, not "action must be"
     assert len(store.history("ch1")) == n
+
+
+def test_a_pick_changing_mark_without_the_table_is_refused_and_writes_nothing(
+    make_client,  # noqa: F811
+    room,  # noqa: F811
+    store,
+):
+    # ruling B2's other half: a Keep that adds a shot goes through today's shot path, table first
+    _sf_draft(room / "ch1")
+    r = _mark(make_client(table=False), "char-01", {"ch1-s003:5": "keep"})
+    assert r.status_code == 400 and r.json()["detail"] == pass2rules.NO_SCRIPT
+    assert store.history("ch1") == []
+
+
+def test_a_pick_changing_mark_is_refused_by_the_checks_but_an_answer_alone_is_not(
+    client, data, store
+):
+    # a draft whose text already holds a scene id: the checks refuse any new bible row
+    bad = {**ENTS[0], "full": "Seen in ch1-s002 by the gate.",
+           "candidates": [{"scene": "ch1-s003", "shot": 1, "line": "e:1"}]}  # fmt: skip
+    draft(data / "ch1", [bad])
+    r = _mark(client, "char-01", {"ch1-s003:1": "keep"})
+    assert r.status_code == 400 and "scaffolding" in r.json()["detail"]
+    assert store.history("ch1") == []
+    r = _mark(
+        client, "char-01", {"ch1-s002:2": "keep"}
+    )  # changes no pick: only the answer is stored
+    assert r.status_code == 200 and len(r.json()["recorded"]) == 1
+
+
+def test_a_failed_mirror_never_leaves_a_bible_row_without_its_marks_row(
+    make_client,  # noqa: F811
+    room,  # noqa: F811
+    store,
+    monkeypatch,
+):
+    _place_draft(room / "ch1")
+    c = make_client()
+    assert c.post(URL, json=CLICK).status_code == 200  # bible.places.json now exists
+    n = len(store.history("ch1"))
+
+    def boom(*_):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(bible, "mirror_places", boom)
+    r = _mark(c, "char-01", {"ch1-s003:5": "keep"})  # changes a pick, so the mirror runs
+    assert r.status_code == 500
+    assert [x.target for x in store.history("ch1")[n:]] in ([], [bible.TARGET, bible.MARKS])
+
+
+@pytest.mark.parametrize("action", ["confirm", "merge"])
+def test_a_list_id_on_another_action_is_a_400_that_writes_nothing(client, data, store, action):
+    draft(data / "ch1")
+    _answer_all(client)
+    n = len(store.history("ch1"))
+    body = {"action": action, "id": ["x"], "keep": "char-01", "drop": "char-02"}
+    r = client.post(URL, json=body)
+    assert r.status_code == 400, r.text
+    assert len(store.history("ch1")) == n and not (data / "ch1" / bible.CONFIRMED).exists()
 
 
 def test_an_unknown_action_lists_mark(client, data):
