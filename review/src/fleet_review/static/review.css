@@ -700,6 +700,8 @@ select {
   background: var(--raised);
   border: 1px solid var(--field-edge);
   padding: var(--space-2) var(--space-3);
+  /* a select ignores line-height: size it as the text field's box, 1.5 lines + padding + edge */
+  min-height: calc(1.5 * var(--step--1) + 2 * var(--space-2) + 2px);
   margin-top: 0;
 }
 .field-large { font-size: var(--step-0); }
@@ -1406,6 +1408,7 @@ button.p:is(:hover, [data-force~=hover]):not(:disabled), .btn.p:is(:hover, [data
    stands out from it (final re-review N2) */
 .pill.todo { color: var(--ink-soft); } .pill.ok { color: var(--done); } .pill.bad { color: var(--conflict); }
 .stage .pill.bad { color: var(--fleet-conflict); }
+.stage .pill.todo { color: var(--fleet-dim); } /* --ink-soft is dark paper ink: 1.14:1 on the stage */
 .pill.stale { color: var(--stale); }
 .moved { font-size: var(--step--2); font-weight: 600; color: var(--fleet-ink); } /* census failure 6: accent was 3.08:1 */
 .rail kbd { margin-right: 0.15rem; }

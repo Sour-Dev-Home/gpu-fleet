@@ -5,8 +5,8 @@ export const RULES = ["size", "colour", "primary", "disabled", "preselect", "mot
 // a control's canonical kind by selector, most specific first; a control matching none has no canonical kind
 export const KINDS = [
   ["primary", ".btn.p, button.p"],
+  ["segment", ".seg > button"], // before stage-button: a segmented control on the stage is still a segment
   ["stage-button", ".stage button"],
-  ["segment", ".seg > button"],
   ["link-button", ".linkish"],
   ["image-button", "button.thumb"],
   ["field-large", ".field-large"],

@@ -24,6 +24,8 @@ SECTIONS = (
     "Toast and inline status",
 )
 FORCED = ("hover", "focus", "active")
+# a plain 160x90 frame for the image-button sample (a real thumbnail is an <img>, never text inside the button)
+_FRAME = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='90'%3E%3Crect width='160' height='90' fill='%23555'/%3E%3C/svg%3E"
 REASON = "Start must be before end."  # a blocker, never what the button would do (rules 2 and 3)
 
 
@@ -167,7 +169,8 @@ def _buttons(ids: _Ids, light: bool) -> str:
                 _states(
                     lambda a: (
                         "<div class=bible><div class=frames><button type=button class=thumb "
-                        f"aria-label='Show the frame large'{a}><span class='thumb none'>no frame</span></button></div></div>"
+                        f"aria-label='Show the frame large'{a}><img alt='' width=160 height=90 src=\"{_FRAME}\"></button>"
+                        "</div></div>"
                     ),
                     ids,
                     light,
