@@ -20,6 +20,16 @@ additions to the canonical set) · **Builds on:** ADR 0083 (page frame), 0084 (w
   on the last character, disabled before that with a reason ("19 characters still to mark"). It must fix every problem
   in the bible audit (P1-P11).
 
+**Decided later on 2026-12-07 (cards show what's needed to decide):**
+- The leftover card offers five choices: Add to the scene before, Add to the scene after, Make it a scene, Nothing to
+  describe here, Skip for now. It shows a player over the leftover plus about 2 s each side, one line about each
+  neighbour scene, and whether the leftover holds spoken lines (from the script table). ADR 0090 records how each
+  choice is saved.
+- The border card's primary is **Check this scene →**, which opens the border page. A border is never confirmed
+  blind from the card.
+- The rules still hold: nothing pre-selected, the result after the click as a toast with Undo, no text explaining
+  what a button will do, only what is needed to act.
+
 **Approved as a whole, 2026-12-07,** with one change: frames behind "Show N more" no longer keep the model's pick
 silently (see "Show more"). Items once marked proposed now read **(approved 2026-12-07)**. ADR 0092 stays Proposed.
 Nothing is built until the high-fidelity mockups are approved.
@@ -63,8 +73,10 @@ of several thousand pixels with no sense of how far along the review is.
 - **No change to what is saved or how it is checked.** Border saves, leftover actions (ADR 0090), runs (ADR 0069),
   bible edits, splits, merges, placing (ADR 0080) and confirm keep their endpoints and checks. The new things stored
   are the bible's tile marks and nothing else (see "Data and state").
-- **No resolving a conflict, trimming a leftover or reviewing borders on the queue card.** The card opens the page
-  that does the work; the queue never shows a player.
+- **No resolving a conflict, trimming a leftover or reviewing borders on the queue card.** A border or conflict card
+  opens the border page ("Check this scene →"); nothing on it confirms or moves a border. The leftover card is the
+  one card that decides on the queue (its five choices, ADR 0090), and the only one with a player; trimming stays on
+  the leftover page.
 - **No schema change** to `corrections.db`.
 - **No new pages besides the queue's list view** (`/?view=all`).
 - The names, pass 2, listen, history and chapter pages are not redesigned here (ADR 0091's migration order); the
@@ -123,16 +135,35 @@ One work card (ADR 0091: the card that holds the next action, `--accent` top rul
 5. **Chapter-position bar**: a thin bar (8px) the width of the card; each scene of the chapter a segment with a 1px
    `--rule` divider, the card's span filled `--ink` (selected/current), a leftover's span the same. Under it, muted:
    "6:52 to 7:41 of 38:40". `role="img"` with that sentence as its label. A chapter item (bible, names) has no bar.
-6. **Actions**: one primary, then "Skip for now" as a link button (`.linkish`) at the right.
+6. **The leftover's decision block** (Leftovers only, decided), between the bar and the actions; the same block the
+   leftover page shows (ADR 0090, "The leftover page", which holds the details):
+   - a player over the leftover plus about 2 s on each side (ADR 0090's leftover preview), with the video's own
+     controls and no autoplay **(proposed, needs the maintainer's OK)**;
+   - one line per neighbour scene, `Before: d1-s004 · in-engine scene · 32 s · "…"` and `After: …`, the quote being
+     the script-table text of that scene's nearest placed line; a side with no scene has no line;
+   - one line on spoken lines: "No spoken lines", "2 spoken lines, from d1-s005's event", or "Spoken lines not
+     known".
+   Nothing else: no times beyond the bar's sentence, no explanation of the choices.
+7. **Actions**: one primary, then "Skip for now" as a link button (`.linkish`) at the right. The leftover card is the
+   exception: four choices of equal weight and no primary (below).
 
    | Stage | Primary (`.btn.p`) | Where it goes |
    |---|---|---|
-   | Disagree, Borders | Review d1-s005 → | `/scene/d1-s005#borders` |
-   | Leftovers | Review the leftover → | ADR 0090's `/leftover/<chapter>/<start>-<end>` |
+   | Disagree, Borders | Check this scene → (decided) | `/scene/d1-s005#borders`; the card never confirms a border |
+   | Leftovers | none: Add to the scene before · Add to the scene after · Make it a scene · Nothing to describe here (`.btn` each, decided) | `POST /api/leftover/<chapter>/<start>-<end>` (ADR 0090), stays on the queue |
    | Describe | Run pass 1 **(approved 2026-12-07: runs from the card)** | `POST /api/run/<scene>`, stays on the queue |
    | Check | Open the scene card → / Open names → / Open the story bible → / Open pass 2 → | the item's `url` or `#card` |
 
-7. **"Why this order?"**: a closed `details` under the actions (decided): the three reasons from the decision, in
+   **The leftover card's choices (proposed, needs the maintainer's OK where marked):**
+   - No primary: a `.btn.p` on one choice would be a pre-selected answer. This is an exception to ADR 0091's "one
+     primary per work card" **(proposed, needs the maintainer's OK)**.
+   - From the card, "Make it a scene" and "Nothing to describe here" take the whole leftover (there are no sliders);
+     an Add button is absent on a side with no scene (ADR 0090's edge cases).
+   - Trimming: the card's title, "41 s after d1-s004", links to the leftover page, where the sliders are **(proposed,
+     needs the maintainer's OK)**. No extra button or hint.
+   - Each choice shows its result as the Undo toast (below) and the next card replaces this one.
+
+8. **"Why this order?"**: a closed `details` under the actions (decided): the three reasons from the decision, in
    three short lines.
 
 Behind the card, nothing: no "stack" edges **(approved 2026-12-07: the concept board draws two card
@@ -156,7 +187,8 @@ Under the page header, one line: "12 of 21 done in d1" and a bar (6px, track `--
 **(approved 2026-12-07)**:
 - **open** = the chapter's queue items (deck cards; file problems excluded);
 - **done** = one per finished unit: each scene whose borders are `confirmed()`, each leftover made a scene or skipped
-  (ADR 0090's rows), each job type in state `done` or running on a runnable scene, each reviewed scene card and pass 2
+  (ADR 0090's rows) or added to a neighbour (its live border row with the `leftover joined:` reason, ADR 0090)
+  **(the join count proposed, needs the maintainer's OK)**, each job type in state `done` or running on a runnable scene, each reviewed scene card and pass 2
   scene, a confirmed bible, decided names;
 - **total** = done + open. It can grow (a leftover appears) and a unit can move back from done to open (a confirmed
   scene goes stale), which is the truth.
@@ -176,7 +208,8 @@ deck.
   key means two things on two pages; the alternative is `k`)**.
 
 ### After an action: Undo toast
-Work happens on the scene, leftover, bible, names and pass 2 pages. **(approved 2026-12-07)** A save
+Work happens on the scene, leftover, bible, names and pass 2 pages, and a leftover's choices also on its card.
+**(approved 2026-12-07)** A save
 on the scene page and an action on the leftover page return to `/` instead of jumping to the next item's page
 (today's `r.next`), so the next card's reason and the stage strip are seen before each item. One extra click per item,
 about a second.
@@ -184,6 +217,10 @@ about a second.
   d1-s004."; `recorded`: the correction ids the save returned). The queue page shows ADR 0091's toast with **Undo**,
   which posts `/api/correction/<id>/revert` for each id (newest first) and reloads.
 - Skip's toast: "Skipped d1-s004 for now." with Undo (unskip).
+- A leftover choice on the card stays on the queue: its toast says the result, "Added 41 s to d1-s004.", "Made
+  d1-x001 from 41 s.", "Marked 41 s as nothing to describe." **(wording proposed, needs the maintainer's OK)**, with
+  Undo reverting the ids the request returned, newest first (ADR 0090: a join is one border row, a new scene three,
+  a skip one).
 - Run's toast: "Started pass 1 on d1-s004." **without** Undo: a started run cannot be taken back (ADR 0091's rule 2
   exception); the run panel on the scene page shows its progress.
 - Bible confirm returns to `/` with "Confirmed the d1 story bible.", no Undo (it writes `bible.json`).
@@ -206,7 +243,8 @@ note above it.
 - `/`: the card for the first item. `/?view=all`: the list view (below). `/next` stays: a redirect to the first
   item's work page, honouring skips (the chapter page's "Review next →" and old bookmarks keep working).
 - `/api/queue` gains `stage` and `skipped` on each item; `rank` goes.
-- Keys: Enter on the focused primary (focus starts there); `s` skip (see above); `u` Undo while a toast shows
+- Keys: Enter on the focused primary (focus starts there; on a leftover card, which has no primary, focus starts on
+  the player, so Enter picks nothing **(proposed, needs the maintainer's OK)**); `s` skip (see above); `u` Undo while a toast shows
   **(approved 2026-12-07)**. Keys are ignored while focus is in a field.
 
 ### What the "All scenes" table becomes
@@ -372,7 +410,9 @@ Applying the rule "show only what is needed to act" to both pages:
 Components used, all from ADR 0091: page frame (`.phead`), work card (one `--accent` rule), list row, current row,
 reference panel, stage panel, frame tile, note, empty state, toast with Undo, primary, secondary, stage button, link
 button, segmented choice (stage variant), image button, field box, pill (`todo`, `ok`, `bad`, `stale`), `.sect`
-label, `details` fold, the glyphs → ← ✓ · …
+label, `details` fold, the glyphs → ← ✓ · …, and on the leftover card the scene page's video player. If ADR 0091's
+inventory has no entry for the player, it joins the additions below as a fourth **(proposed, needs the maintainer's
+OK)**.
 
 Colour meanings used: `--accent` act here (the primary, the work card's rule, focus, links); `--conflict` the `bad`
 "needs you" pill and file-problem note; `--done` the `ok` pills and the progress fill; `--stale` the "Splits off" and
@@ -437,7 +477,11 @@ No schema change. `corrections.db` keeps its one table and three kinds.
   pass2 order; a skipped item last in its stage and nowhere else; a skip that ends when the item changes stage.
 - the sentences: one test per reason, exact text.
 - progress: done + open = total; a stale confirmed scene moves a unit from done to open; a leftover adds one.
-- `test_pages.py`: the card has one enabled `.btn.p`; the strip shows `✓` for an empty stage; the all-clear page has
+- `test_pages.py`: a border or conflict card has one enabled `.btn.p`, "Check this scene →", linking to
+  `#borders`, and no control that posts a border; a leftover card has no `.btn.p`, the four choice buttons (an Add
+  button missing on a side with no scene), a player whose window is the leftover ± about 2 s, the two neighbour lines
+  and the spoken-lines line, and no text after the buttons before a click; a Describe or Check card has one enabled
+  `.btn.p`; the strip shows `✓` for an empty stage; the all-clear page has
   no primary; the list view groups by stage; the queue page has no "All scenes" table; the chapter page's scene list
   links History.
 - skip endpoints: skip, unskip, unknown key 400, `/next` honours a skip.
@@ -450,14 +494,16 @@ No schema change. `corrections.db` keeps its one table and three kinds.
 - Mutation checks with `scripts/mutate.py` on the sort key, the stage map, `doneOf` and the confirm gate.
 
 **Browser** (existing tools through `cdp.mjs`, demo data):
-- `browser-check.mjs`: the queue card, skip and its Undo, a border save that returns to the queue with the toast and
-  Undo, the stage-change line, the all-clear state.
+- `browser-check.mjs`: the queue card, skip and its Undo, a border card's "Check this scene →" opening the border
+  page, a border save there that returns to the queue with the toast and Undo, each leftover choice from the card
+  with its toast and Undo (the leftover is back after Undo), the stage-change line, the all-clear state.
 - `bible-check.mjs`: Next/Previous, the list's search and Done fold, Keep/Drop with no element moving more than 0.5px
   (the audit's measure), the circle drawn and instant under emulated reduced motion, Show more and "Keep the rest as suggested" with its Undo (Confirm stays disabled until pressed), Splits off then Split,
   Confirm disabled with its reason and enabled on the last character once all are done; 1440 and 900, light and dark.
 - `js-check.mjs`: the new `bible-plan.js` functions in Node.
-- **`design-check.mjs`** passes on both pages with their drift entries removed: one primary, sizes per kind, colour
-  meanings, disabled reasons, nothing pre-selected (the Keep | Drop groups), motion (the circle's duration is 0 under
+- **`design-check.mjs`** passes on both pages with their drift entries removed: one primary (none on a leftover card),
+  sizes per kind, colour meanings, disabled reasons, nothing pre-selected (the Keep | Drop groups, the leftover
+  card's four choices), motion (the circle's duration is 0 under
   reduced motion), contrast (the circle's halo and the `--fleet-dim` edges).
 - `scripts/check.sh` in full; `capture.mjs` screenshots of both pages in both themes for the PRs.
 
