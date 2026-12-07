@@ -1,6 +1,6 @@
 # 0091: fleet-review gets a canonical component set, an inventory page, a design-rules skill and a consistency check
 
-**Status:** Proposed
+**Status:** Accepted (2026-12-07)
 **Date:** 2026-12-07
 
 Amends the look of [ADR 0047](0047-review-app-look-demo-and-browser-check.md) (one stylesheet, no written component
