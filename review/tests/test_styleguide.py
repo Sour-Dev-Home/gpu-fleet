@@ -354,3 +354,11 @@ def test_progress_and_position_bars_have_their_sizes_and_tokens():  # ADR 0092
     assert "margin-left: auto" in css()
     assert decls(".stages")["font-weight"] == "600"
     assert decls(".moment")["color"] == "var(--ink)"
+
+
+def test_drift_page_lists_name_every_page_they_reach():
+    from fleet_review.styleguide import DRIFT
+
+    pages_of = {d.id: d.page for d in DRIFT}
+    assert pages_of["D7"] == "bible, names, queue"  # ul.todo a:hover reaches the bible rail
+    assert pages_of["R2"] == "pass 2"  # the borders page lost its consequence line (ADR 0093)

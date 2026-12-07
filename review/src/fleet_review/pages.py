@@ -122,6 +122,7 @@ def frame(
     why_id: str = "",
     work: str,
     rail: str = "",
+    how: str = "",
 ) -> str:
     """The shared page layout (ADR 0083): a header (kicker, title, status pill and summary, the page's one primary
     action and why), then the work area and the rail. kicker/title/summary/primary_why are plain text (escaped);
@@ -136,7 +137,11 @@ def frame(
     )
     cols = "cols" if rail else "cols no-rail"
     side = f"<aside class=rail aria-label='To do and help'>{rail}</aside>" if rail else ""
-    return f"{head}<div class='{cols}'><div class=work>{work}</div>{side}</div>"
+    # how: primary-width help under the header, before the columns (ADR 0093)
+    fold_how = (
+        f"<details class=how><summary>How this page works</summary>{how}</details>" if how else ""
+    )
+    return f"{head}{fold_how}<div class='{cols}'><div class=work>{work}</div>{side}</div>"
 
 
 _PILL_OF = {"new": "todo", "done": "ok", "conflict": "bad", "stale": "stale"}
@@ -500,15 +505,16 @@ KIND_WORDS = {"evt": "in-engine scene", "movie": "movie", "leftover": "leftover"
 
 def _border_row(name: str, label: str, goto: str) -> str:
     return (
-        f"<div class=border-row><span class=border-name>{label}</span>"
+        f"<div class=border-row id=row-{name}><span class=border-name>{label}</span>"
         f"<output id={name}-label for={name} class=num></output>"
-        f"<span id={name}-moved class=moved hidden></span>"
+        f"<span class=state><span id={name}-moved class=moved hidden></span>"
+        f"<span id={name}-bad class=invalid hidden></span></span>"
         f"<span class=tools><button data-goto={name}>{goto} {name}</button>"
         f"<button data-set={name}>Set {name} here</button></span></div>"
     )
 
 
-def _stage(src: str, lo: float, hi: float, *, leftover: bool) -> str:
+def _stage(src: str, lo: float, hi: float, *, leftover: bool, confidence: str = "") -> str:
     """The border editor's stage (review.js borders()): the preview, the readout, the track with its sliders, the
     legend and a row per border. `src` is already escaped. A leftover's stage has no machine borders (ghosts) and no
     game events; its range is the leftover (ADR 0090)."""
@@ -527,24 +533,45 @@ def _stage(src: str, lo: float, hi: float, *, leftover: bool) -> str:
     return (
         "<div class=stage>"
         f"<video id=video controls preload=auto src='{src}'></video>"
-        "<div class=readout><span id=playhead class=num>frame -</span>"
-        f"<span class=dim>window {lo:.1f} &ndash; {hi:.1f} s</span></div>"
+        "<div class=readout><span>Playhead <b id=playhead class=num></b></span>"
+        f"<span class=dim>window {clock(lo)} &ndash; {clock(hi)}</span></div>"
         "<div id=timeline class=timeline>"
         f"<div id=range class=range></div><div id=ticks class=ticks></div>{ghosts}"
         "<div id=head class=head></div>"
         "<input type=range id=start aria-label='Start border'>"
         "<input type=range id=end aria-label='End border'></div>"
         f"<div class=legend>{legend}<span class=k-head>playhead</span></div>"
-        f"{_border_row('start', 'Start', goto)}{_border_row('end', 'End', goto)}</div>"
+        f"{_border_row('start', 'Start', goto)}{_border_row('end', 'End', goto)}"
+        "<details class=frames><summary>Exact frames</summary><dl>"
+        "<dt>Playhead</dt><dd id=f-head class=num></dd><dt>Start</dt><dd id=f-start class=num></dd>"
+        "<dt>End</dt><dd id=f-end class=num></dd>"
+        + (f"<dt>Machine confidence</dt><dd>{esc(confidence)}</dd>" if confidence else "")
+        + "</dl></details></div>"
     )
 
 
 def _border_keys() -> str:
     return (
-        f"<p>{kbd(',')} {kbd('.')} step a frame<br>{kbd('S')} set the start at the video's frame<br>"
+        f"<p>{kbd(',')} {kbd('.')} step a frame<br>{kbd('S')} set the start at the playhead<br>"
         f"{kbd('E')} set the end<br>{kbd('Space')} play or pause</p>"
         "<label class=check><input type=checkbox id=snap checked> Snap to cuts and events</label>"
     )
+
+
+_ORIGIN_WORD = {"machine": "machine", "proposed": "proposed", "corrected": "yours"}
+_ORIGIN_TITLE = {
+    "machine": "Machine borders",
+    "proposed": "Proposed borders",
+    "corrected": "Your borders",
+}
+
+
+def border_summary(start: str, end: str) -> str:
+    """Whose borders these are, in words (ADR 0093): one phrase when both agree."""
+    if start == end:
+        return _ORIGIN_TITLE.get(start, f"{start} borders")
+    w = lambda o: _ORIGIN_WORD.get(o, o)
+    return f"Start {w(start)}, end {w(end)}"
 
 
 def scene_page(
@@ -552,7 +579,6 @@ def scene_page(
     card: CardState | None,
     widen: bool,
     at: float | None = None,
-    saves: int = 0,
     runs: str = "",
 ) -> str:
     """The borders page; `runs` is run_section's HTML for a confirmed scene (ADR 0069), under the border editor."""
@@ -575,32 +601,34 @@ def scene_page(
     badge, status = status_of(view)
 
     stage = _stage(
-        f"/media/{esc(s.scene)}/preview?from={lo:.3f}&to={hi:.3f}", lo, hi, leftover=False
+        f"/media/{esc(s.scene)}/preview?from={lo:.3f}&to={hi:.3f}",
+        lo,
+        hi,
+        leftover=False,
+        confidence=str(s.confidence),
     )
     keys = _border_keys()
-    # one vertical list, History with its count (spec, Borders rail; UI review M-9)
+    # one vertical list; History has no count (ADR 0093)
     scene_links = (
         "<ul class=rail-links>"
         f"<li><a id=listen-btn href='/scene/{esc(s.scene)}/listen'>Listen to it</a></li>"
-        f"<li><a href='/history/{esc(s.scene)}'>History ({count(saves, 'save')})</a></li>"
+        f"<li><a href='/history/{esc(s.scene)}'>History</a></li>"
         f"<li><a href='/scene/{esc(s.scene)}?widen=1'>Widen to &plusmn;{WIDE:.0f} s</a></li>"
         "<li><a href='/next'>Skip</a></li></ul>"
         "<span id=listen-hint class=note role=status hidden>F and A work in the listening room: "
         f"<a href='/scene/{esc(s.scene)}/listen'>open it</a></span>"
     )
     how = (
-        "<p>Move a border with its slider or the Set buttons, then press Save. Looks right keeps the machine's borders as they are. "
-        "The header says where each border came from.</p>"
+        "<p>Move a border with its slider, a Set button or the S and E keys, then save. "
+        "If the machine's borders already fit, confirm them.</p>"
+        "<p>Snap pulls a border to the nearest cut or game event.</p>"
     )
-    rail = (
-        rail_section("Keys", keys)
-        + rail_section("This scene", scene_links)
-        + fold("How this page works", how)
-    )
+    rail = rail_section("Keys", keys) + rail_section("This scene", scene_links)
     primary = (
         "<button id=confirm class='btn p'>Looks right</button>"
         "<button id=save class=btn disabled aria-describedby=save-why>Save borders</button>"
         "<span id=save-why class=reason>No border moved</span>"  # rule 3; review.js keeps it in step
+        "<span id=dirty class=dirty hidden>Not saved</span>"
     )
     # ?at= (the chapter view's "Open scene at this moment"): clamped into the preview's window
     at_attr = f"data-at='{min(hi, max(lo, at)):.3f}' " if at is not None else ""
@@ -610,25 +638,19 @@ def scene_page(
         f"data-machine-start='{s.start:.3f}' data-machine-end='{s.end:.3f}' "
         f"data-ticks='{esc(json.dumps(ticks))}'>"
         f"{''.join(notes)}{stage}"
-        "<p><span id=dirty class=dirty hidden>unsaved changes</span>"
-        "<span id=status class=sr-only></span></p></section>"
+        "<span id=status class=sr-only aria-live=polite></span></section>"
     )
     return _page(
         s.scene,
         frame(
-            kicker=" · ".join(
-                x for x in (f"Scene {s.scene}", s.event, KIND_WORDS.get(s.kind, s.kind)) if x
-            ),
+            kicker=f"Scene {s.scene}",
             title="Borders",
             status=(_PILL_OF.get(badge, "plain"), status),
-            summary=(
-                f"start from {view.start.origin}, end from {view.end.origin}; "
-                f"machine confidence {s.confidence}"
-            ),
+            summary=border_summary(view.start.origin, view.end.origin),
             primary=primary,
-            primary_why="Looks right keeps the machine's borders.",
             work=borders + runs + (_card(s.scene, card) if card else ""),
             rail=rail,
+            how=how,
         ),
         crumb=esc(s.scene),
         scripts=("run-plan.js", "run-panel.js") if runs else (),
@@ -965,7 +987,7 @@ def _card(scene: str, cs: CardState) -> str:
     if cs.blocked:
         return (
             "<section id=card class=card><h2>Scene card</h2>"
-            "<p class=dim>Confirm the borders first.</p></section>"
+            "<p class=empty>Confirm the borders to open the scene card.</p></section>"
         )
     c = cs.card
     frames = "".join(

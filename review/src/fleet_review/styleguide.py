@@ -533,7 +533,7 @@ def _toasts(ids: _Ids, light: bool) -> str:
                     ),
                     _cell(
                         "moved",
-                        "<div class=stage><span class=moved data-sg-measure>moved +12 frames</span></div>",
+                        "<div class=stage><span class=moved data-sg-measure>6.00 s earlier</span></div>",
                     ),
                 ],
             ),
@@ -587,7 +587,7 @@ DRIFT: tuple[Drift, ...] = (
     ),
     Drift(  # plain unforced hovers (Task 3 review): shown, not checked
         "D7",
-        "names, queue",
+        "bible, names, queue",
         "hover rules the forced-state check cannot reach",
         (
             "ul.todo a:hover",
@@ -694,7 +694,7 @@ DRIFT: tuple[Drift, ...] = (
     ),
     Drift(
         "R2",
-        "borders, pass 2",
+        "pass 2",
         "a header line that says what the button will do (rule 2)",
         (),
         (),

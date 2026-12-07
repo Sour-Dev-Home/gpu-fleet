@@ -590,7 +590,6 @@ def create_app(
             card_state(view, d, store) if d else None,
             bool(widen),
             at,
-            saves=len(store.history(scene)),
             runs=runs,
         )
 
