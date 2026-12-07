@@ -1275,8 +1275,24 @@ test("judge: a drift case excuses only its own rules; a checked case that matche
   const drift = [{ id: "D1", selectors: [".x"], rules: ["size"] }, { id: "D9", selectors: [".y"], rules: ["colour"] },
                  { id: "R2", selectors: [], rules: [] }];
   const on = [{ id: "D1", rules: ["size"] }];
-  const j = DR.judge([{ rule: "size", sel: ".x", drift: on }, { rule: "contrast", sel: ".x", drift: on }], drift);
+  const j = DR.judge([{ rule: "size", sel: ".x", drift: on }, { rule: "contrast", sel: ".x", drift: on }], drift, ["D1", "D9"]);
   assert.deepStrictEqual(j.drifts.map(x => x.id), ["D1"]);
   assert.deepStrictEqual(j.fails.map(x => x.rule), ["contrast"]);
-  assert.deepStrictEqual(j.stale, ["D9"]);
+  assert.deepStrictEqual(j.stale.map(x => x.id), ["D9"]);
+});
+test("judge: a case whose selectors matched nothing on any page is stale, whatever its rules; no selectors, never", () => {
+  // spec "The size and consistency test": a drift entry that no longer matches anything fails as stale
+  const drift = [{ id: "D7", selectors: [".gone:hover"], rules: [] }, { id: "D8", selectors: ["h3 .badge"], rules: [] },
+                 { id: "R2", selectors: [], rules: [] }, { id: "D1", selectors: [".x"], rules: ["size"] }];
+  const j = DR.judge([], drift, new Set(["D8"]));
+  assert.deepStrictEqual(j.stale.map(x => x.id), ["D7", "D1"]);
+  assert.match(j.stale[0].why, /matched nothing/);
+});
+test("stripUserAction: hover, focus and active go; a bare state becomes *; other pseudo-classes stay", () => {
+  assert.equal(DR.stripUserAction(".bible .cands .row button:hover:not(:disabled)"), ".bible .cands .row button:not(:disabled)");
+  assert.equal(DR.stripUserAction(".ncard .field:focus"), ".ncard .field");
+  assert.equal(DR.stripUserAction("a:focus-visible, b:active"), "a, b");
+  assert.equal(DR.stripUserAction(".a > :hover"), ".a > *");
+  assert.equal(DR.stripUserAction(":focus-visible"), "*");
+  assert.equal(DR.stripUserAction(".w:focus-within"), ".w:focus-within");
 });

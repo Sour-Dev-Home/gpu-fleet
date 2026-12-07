@@ -110,13 +110,24 @@ export function findings(records, canon) {
           ...disabledFindings(records), ...preselectFindings(records), ...motionFindings(records),
           ...contrastFindings(records)];
 }
-// findings: fails (no open drift case excuses them), drifts (excused, with the case id) and stale (checked cases
-// that excused nothing: the drift is gone, so the case must go too)
-export function judge(found, drift) {
-  const fails = [], drifts = [], used = new Set();
+// A selector without its user-action states (:hover, :focus, :focus-visible, :active), so a drift case written for
+// a hover still finds the element it styles; a bare state becomes `*`. Sent into the page with collect().
+export function stripUserAction(sel) {
+  return sel.replace(/:(?:hover|focus-visible|focus|active)(?![\w-])/g, (m, i, s) => (i === 0 || /[\s>+~(,]/.test(s[i - 1]) ? "*" : ""));
+}
+// findings: fails (no open drift case excuses them), drifts (excused, with the case id) and stale, { id, why }: a case
+// with selectors none of which matched an element on any page (`matched`: the ids that did), or a checked case that
+// excused nothing. Either way the drift is gone, so the case must go too. A case with no selectors is never stale.
+export function judge(found, drift, matched) {
+  const fails = [], drifts = [], used = new Set(), hit = new Set(matched);
   for (const f of found) {
     const d = (f.drift || []).find(x => x.rules.includes(f.rule));
     if (d) { drifts.push({ ...f, id: d.id }); used.add(d.id); } else fails.push(f);
   }
-  return { fails, drifts, stale: drift.filter(d => d.rules.length && !used.has(d.id)).map(d => d.id) };
+  const stale = [];
+  for (const d of drift) {
+    if (d.selectors.length && !hit.has(d.id)) stale.push({ id: d.id, why: "its selectors matched nothing on any page" });
+    else if (d.rules.length && !used.has(d.id)) stale.push({ id: d.id, why: "it excused nothing" });
+  }
+  return { fails, drifts, stale };
 }

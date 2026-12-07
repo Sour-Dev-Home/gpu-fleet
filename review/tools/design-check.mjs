@@ -2,11 +2,12 @@
 // dark, under prefers-reduced-motion: reduce, against the canonical set /styleguide shows. Fails on a size off its
 // kind, a colour outside its meaning, a second primary, a disabled control without its reason, a pre-selected
 // decision, motion, or low contrast. An element an open styleguide.DRIFT case names is reported as DRIFT, and a case
-// that excused nothing fails as stale. The rules are design-rules.mjs (unit-checked in js-check.mjs).
+// whose selectors match nothing on any page, or that excused nothing, fails as stale. The rules are design-rules.mjs (unit-checked in js-check.mjs).
 //   node review/tools/design-check.mjs                 (needs uv, ffmpeg, Node 22+ and Microsoft Edge)
 //   node review/tools/design-check.mjs --mutate NAME   (proves one rule red on /styleguide; NAME in MUTATIONS)
 import { click, sleep, startDemo, startEdge } from "./cdp.mjs";
-import { COLOUR_RULES, CONTROLS, EDGED, KINDS, contrast, findings, judge, luminance, over, parseColor } from "./design-rules.mjs";
+import { COLOUR_RULES, CONTROLS, EDGED, KINDS, contrast, findings, judge, luminance, over, parseColor, stripUserAction }
+  from "./design-rules.mjs";
 
 // one per rule; each must make the check fail (ADR 0091's red proofs)
 const MUTATIONS = {
@@ -47,6 +48,11 @@ function collect(o) {
   const short = el => el.tagName.toLowerCase() + (el.id ? `#${el.id}` : "") + [...el.classList].map(c => `.${c}`).join("");
   const path = el => { const p = []; for (let e = el; e && e !== document.body && p.length < 3; e = e.parentElement) p.unshift(short(e)); return p.join(" > "); };
   const DRIFT = JSON.parse(document.getElementById("sg-drift")?.textContent || "null") || o.drift;
+  const driftSample = el => !!el.closest("[data-sg-sample]") && !el.closest(".sg-theme");
+  // the cases whose selectors, without their user-action states, match any element here (stale detection, judge())
+  const matched = DRIFT.filter(d => d.selectors.some(s => {
+    try { return [...document.querySelectorAll(stripUserAction(s))].some(el => !driftSample(el)); } catch { return false; }
+  })).map(d => d.id);
   const driftOf = el => DRIFT.filter(d => d.selectors.some(s => { try { return el.matches(s); } catch { return false; } }))
     .map(d => ({ id: d.id, rules: d.rules }));
   const kindOf = el => (o.KINDS.find(([, s]) => el.matches(s)) || [null])[0];
@@ -77,7 +83,7 @@ function collect(o) {
   for (const el of document.body.querySelectorAll("*")) {
     if (el.closest("script, style, template") || !vis(el)) continue;
     // the drift section's samples sit outside any .sg-theme: today's markup is non-canonical on purpose, and judging it would keep a case from ever going stale
-    if (el.closest("[data-sg-sample]") && !el.closest(".sg-theme")) continue;
+    if (driftSample(el)) continue;
     const cs = getComputedStyle(el);
     const rec = { page: o.page, width: o.width, sel: path(el), drift: driftOf(el), sample: !!el.closest("[data-sg-sample]"),
                   canon: !!el.closest("[data-canon]") && el.hasAttribute("data-sg-measure") };
@@ -143,7 +149,7 @@ function collect(o) {
   // the inventory's dark column must resolve the dark tokens (light-dark(), ADR 0091)
   const l = document.querySelector(".sg-theme.light"), d = document.querySelector(".sg-theme.dark");
   const themesDiffer = !!l && !!d && getComputedStyle(l).backgroundColor !== getComputedStyle(d).backgroundColor;
-  return { records, drift: DRIFT, themesDiffer, unparsed };
+  return { records, drift: DRIFT, matched, themesDiffer, unparsed };
 }
 
 const args = process.argv.slice(2);
@@ -155,7 +161,7 @@ if (args[0] === "--mutate" && !MUTATIONS[mutate]) {
 const results = [];
 let ok = true;
 const check = (name, pass, got) => { ok &&= !!pass; results.push(`${pass ? "PASS" : "FAIL"} ${name}: ${got}`); };
-const LIB = [parseColor, over, luminance, contrast].map(f => f.toString()).join("\n");
+const LIB = [parseColor, over, luminance, contrast, stripUserAction].map(f => f.toString()).join("\n");
 
 let demo, b;
 try {
@@ -181,7 +187,7 @@ try {
   await b.go(demo.login);
   const routes = mutate ? ROUTES.slice(0, 1) : ROUTES;
   const records = [], canon = {};
-  const unparsed = { n: 0, examples: [] };
+  const unparsed = { n: 0, examples: [] }, matched = new Set();
   let drift = [];
   for (const width of mutate ? [1440] : [1440, 900]) {
     await b.send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: false });
@@ -197,6 +203,7 @@ try {
         const opts = { page, width, drift, colourCheck: !dark, KINDS, CONTROLS, EDGED, COLOUR_RULES };
         const got = await b.js(`(() => { ${LIB}\nreturn (${collect.toString()})(${JSON.stringify(opts)}); })()`);
         records.push(...got.records);
+        for (const id of got.matched) matched.add(id);
         unparsed.n += got.unparsed.n;
         for (const x of got.unparsed.examples) if (unparsed.examples.length < 3 && !unparsed.examples.includes(x)) unparsed.examples.push(x);
         if (path === "/styleguide") {
@@ -210,18 +217,18 @@ try {
     }
   }
   check("records gathered", records.length > 0, String(records.length));
-  const j = judge(findings(records, canon), drift);
-  // one line per rule and element path, with how many pages it showed on
+  const j = judge(findings(records, canon), drift, matched);
+  // one line per rule and element path, with the first page it showed on and how many it showed on
   const fails = new Map();
   for (const f of j.fails) {
     const k = `${f.rule} ${f.sel}`;
-    fails.set(k, { ...f, n: (fails.get(k)?.n || 0) + 1 });
+    fails.set(k, { ...(fails.get(k) || f), n: (fails.get(k)?.n || 0) + 1 });
   }
   for (const [k, f] of fails) check(k, false, `${f.got} (first on ${f.page}; ${f.n} time(s))`);
   const tally = new Map();
   for (const d of j.drifts) tally.set(d.id, (tally.get(d.id) || 0) + 1);
   for (const [id, n] of [...tally].sort()) results.push(`DRIFT ${id}: ${n} finding(s)`);
-  if (!mutate) for (const id of j.stale) check(`DRIFT ${id} is stale`, false, "it excused nothing: delete it from styleguide.DRIFT");
+  if (!mutate) for (const s of j.stale) check(`DRIFT ${s.id} is stale`, false, `${s.why}: delete it from styleguide.DRIFT`);
   if (unparsed.n) results.push(`NOTE ${unparsed.n} colours not parsed (their contrast check was skipped), e.g. ${unparsed.examples.join(" | ")}`);
 } catch (e) {
   check("harness", false, e.stack);
