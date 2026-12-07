@@ -261,6 +261,27 @@ def test_the_inventory_has_the_frame_tile_in_four_states_on_the_stage():  # ADR 
     assert "data-canon><div class=stage><figure class=tile data-sg-measure" in cells[0]
 
 
+def test_the_inventory_has_the_row_button_and_the_strip_block():  # ADR 0093 amends 0091 rule 10
+    html = styleguide.page()
+    row = _row_html(html, "Row button")
+    assert "sect>Row button <span>.rowbtn</span>" in html
+    assert "data-canon" in row and "class=rowbtn data-sg-measure" in row
+    strip = _row_html(html, "Strip block")
+    for state in ("new", "done", "conflict", "leftover", "skipped"):
+        assert f"class='sb {state}'" in strip, state
+    assert "aria-current=true" in strip and "class=cstrip" in strip
+
+
+def test_row_buttons_share_one_box_and_the_strip_takes_vertical_pans():
+    from cssfacts import decls
+
+    box = decls(".rowbtn")
+    assert box["min-height"] == "44px" and box["padding"] == "var(--space-2) var(--space-3)"
+    assert box["border-radius"] == "0"
+    assert "touch-action" not in decls(".cstrip")
+    assert "var(--done)" in decls(".sb.muted")["background"]
+
+
 def test_the_inventory_has_the_keep_circle():  # ADR 0092, Task 3
     html = styleguide.page()
     assert "sect>Keep circle <span>.gp</span>" in html
@@ -361,4 +382,9 @@ def test_drift_page_lists_name_every_page_they_reach():
 
     pages_of = {d.id: d.page for d in DRIFT}
     assert pages_of["D7"] == "bible, names, queue"  # ul.todo a:hover reaches the bible rail
+    assert "D16" not in pages_of  # the chapter page's stage labels are canonical now (ADR 0093)
+    assert (
+        "D5" not in pages_of
+    )  # its last users, the chapter's ring and selected dot, are canonical (ADR 0093)
+    assert not {".strip .ring", ".alignment .dot.sel"} & {s for d in DRIFT for s in d.selectors}
     assert pages_of["R2"] == "pass 2"  # the borders page lost its consequence line (ADR 0093)

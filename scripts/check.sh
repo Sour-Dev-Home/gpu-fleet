@@ -37,7 +37,7 @@ review_js() {
     if [ -n "$strict" ]; then echo "review js: FAILED (no node)"; failed=1; else echo "review js: skipped (no node)"; fi
     return
   fi
-  for t in js-check cleanup-check bible-check names-check design-check browser-check listen-check; do
+  for t in js-check cleanup-check bible-check names-check design-check browser-check chapter-check listen-check; do
     missing=""
     if [ "$t" != js-check ]; then
       command -v uv >/dev/null || missing="$missing uv"

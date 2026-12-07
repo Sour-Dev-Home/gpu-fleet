@@ -257,6 +257,87 @@ function backToQueue(said, recorded) {
   location.href = "/";
 }
 
+// The toast a save or a choice leaves for the next load (ADR 0092/0093), shared by the queue and the chapter page.
+function keepToast(note) {
+  try { sessionStorage.setItem("fleet-toast", JSON.stringify(note)); }
+  catch { /* storage refused: the next page shows no toast */ }
+}
+
+// Reads and removes the kept toast; null when there is none or it is junk.
+function takeToast() {
+  let note = null;
+  try { note = JSON.parse(sessionStorage.getItem("fleet-toast")); } catch { note = null; }
+  try { sessionStorage.removeItem("fleet-toast"); } catch { /* nothing to remove */ }
+  return note;
+}
+
+// The Undo for a kept toast, or null where nothing can be undone. `reload` redraws the page after it.
+function undoFor(note, reload) {
+  if (!note) return null;
+  if (note.kind === "skip" && Array.isArray(note.key))
+    return () => post("/api/queue/skip", { key: note.key, on: false }).then(reload).catch(e => toast(e.message, true));
+  if (Array.isArray(note.recorded) && note.recorded.length) {
+    // one Undo at a time (a second click would revert a revert); a failed revert still reloads, since earlier ones
+    // may have landed, and its error is kept for the reloaded page (fix wave 3)
+    let undoing = false;
+    return async () => {
+      if (undoing) return;
+      undoing = true;
+      try {
+        for (const id of [...note.recorded].reverse()) await post(`/api/correction/${encodeURIComponent(id)}/revert`);
+      } catch (e) {
+        keepToast({ said: e.message, error: true });
+      } finally { reload(); }
+    };
+  }
+  return null;
+}
+
+// A leftover's decision block (`.decision[data-chapter][data-address]` with `[data-choice]` buttons) inside `root`:
+// one request at a time, a 409 means the stretch changed under us, success calls done(answer). Also fills the
+// neighbours' quotes, one line per request (the page carries no script text).
+function wireLeftover(root, done) {
+  const block = root.matches(".decision") ? root : root.querySelector(".decision");
+  if (!block) return;
+  const url = `/api/leftover/${encodeURIComponent(block.dataset.chapter)}/${encodeURIComponent(block.dataset.address)}`;
+  // one request at a time, as on the leftover page: a second click must not meet the first one's 409 (fix wave 2)
+  const choices = [...root.querySelectorAll("[data-choice]")], acts = choices[0]?.closest(".acts");
+  let busy = false;
+  const settle = () => {
+    for (const c of choices) c.disabled = busy;
+    if (busy) acts?.setAttribute("aria-busy", "true"); else acts?.removeAttribute("aria-busy");
+  };
+  for (const b of choices)
+    b.addEventListener("click", async () => {
+      if (busy) return;
+      busy = true;
+      settle();
+      const r = await fetch(url, { method: "POST", headers: { "content-type": "application/json" },
+                                   body: JSON.stringify({ action: b.dataset.choice }) }).catch(() => null);
+      if (r && r.ok) {
+        let body = {};
+        try { body = await r.json(); } catch { /* recorded, but the answer was unreadable */ }
+        done(body);
+        return;
+      }
+      if (r && r.status === 409) {
+        toast("This stretch changed", true);
+        setTimeout(() => location.reload(), 1500);
+        return;
+      }
+      let detail = r ? `${r.status}` : "the app did not answer";
+      if (r) try { detail = (await r.json()).detail ?? detail; } catch { /* not JSON */ }
+      toast(typeof detail === "string" ? detail : JSON.stringify(detail), true);
+      busy = false;
+      settle();
+    });
+  for (const q of block.querySelectorAll("q[data-event]"))
+    fetch(`/api/chapter/${encodeURIComponent(block.dataset.chapter)}/line/${encodeURIComponent(q.dataset.event)}/${encodeURIComponent(q.dataset.order)}`)
+      .then(r => (r.ok ? r.json() : null))
+      .then(d => { if (d && typeof d.script === "string" && d.script) { q.textContent = d.script; q.hidden = false; } })
+      .catch(() => {});
+}
+
 function card() {
   const sec = document.getElementById("card");
   if (!sec || !document.getElementById("setting")) return;

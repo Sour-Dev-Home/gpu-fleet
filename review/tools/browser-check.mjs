@@ -401,10 +401,6 @@ try {
   await b.go(`${demo.base}/scene/d1-s006/listen`);
   const backLink = await b.js("(() => { const a = document.getElementById('back-review'); return [a.getAttribute('href'), a.textContent]; })()");
   check("the room links back to the scene's review page", backLink[0] === "/scene/d1-s006" && /Review/.test(backLink[1]), backLink.join(" "));
-  await b.go(`${demo.base}/chapter/d1`);
-  await b.until("document.querySelectorAll('#scene-list li').length > 0", 10000);
-  const cl = await b.js("[...document.querySelectorAll('#scene-list a[aria-label^=Listen]')].map(a => a.getAttribute('href'))");
-  check("the chapter view lists a Listen link per scene", cl.length === (await b.js("fetch('/api/chapter/d1').then(r => r.json()).then(d => d.scenes.length)")) &&cl[0].endsWith("/listen"), cl.length);
 
   // History: grouped by border, Revert only on the row in effect
   await b.go(`${demo.base}/history/d1-s006`);
@@ -429,197 +425,6 @@ try {
         return r.status + ' range ' + r.headers.get('content-range') + ' length ' + r.headers.get('content-length') +
           ' got ' + n + ' bytes, ' + v.error?.message; })()`));
   }
-
-  // The chapter view (ADR 0051)
-  await b.go(`${demo.base}/chapter/d1`);
-  check("the chapter page shows the whole chapter's range",
-        await b.until("document.getElementById('axis-range').textContent === '0:00 – 2:52'", 10000),
-        await b.js("document.getElementById('axis-range').textContent"));
-  check("a chapter with a matching run shows no notes",
-        await b.js("document.querySelectorAll('#notes .note').length") === 0, "");
-  const payload = await b.js("fetch('/api/chapter/d1').then(r => r.json())");
-  check("one dot per matched line",
-        await b.until(`document.querySelectorAll('#alignment circle.dot').length === ${payload.lines.length}`, 10000),
-        payload.lines.length);
-  const SB = "#strip a.block:not(:has(.leftover, .skipped))"; // scene blocks (leftovers and skipped are checked below)
-  const ch = await b.js(`({blocks: [...document.querySelectorAll('${SB}')].map(a => a.getAttribute('aria-label')),
-    hrefs: [...document.querySelectorAll('${SB}')].map(a => a.getAttribute('href')),
-    good: document.querySelectorAll('#alignment circle.dot.good').length,
-    weak: document.querySelectorAll('#alignment circle.dot.weak').length})`);
-  check("one strip block per scene", ch.blocks.length === payload.scenes.length, ch.blocks.length);
-  check("a block is named by its scene and state", ch.blocks.every(n => /^d1-s00\d: \S/.test(n)), ch.blocks.join(" | "));
-  check("a block links to its scene page", ch.hrefs.every(h => /^\/scene\/d1-s00\d$/.test(h)), ch.hrefs.join(" "));
-  check("Tab can reach a block",
-        await b.js("(() => { const a = document.querySelector('#strip a.block'); a.focus(); return document.activeElement === a; })()"), "");
-  check("a score of 0.6 or more is filled, below is hollow", ch.good === 13 && ch.weak === 4,
-        `good=${ch.good} weak=${ch.weak}`);
-  const acc = await b.js(`(() => { const probe = document.createElement('span'); probe.style.color = 'var(--conflict)';
-    document.body.appendChild(probe); const red = getComputedStyle(probe).color; probe.remove();
-    const marks = [...document.querySelectorAll('#acceptance rect.mark')];
-    return {marks: marks.length, red: marks.filter(m => getComputedStyle(m).fill === red)
-      .map(m => m.dataset.scene + ' ' + m.dataset.which)}; })()`);
-  check("a start and an end mark per confirmed scene the run placed", acc.marks === 8, acc.marks);
-  check("only the mark outside ±2 frames is red", acc.red.length === 1 && acc.red[0] === "d1-s003 end",
-        acc.red.join(",") || "none");
-
-  // The chapter page in the frame (ADR 0083): next scene on top, a pill per row, ink and one red in the strip
-  const fr = await b.js(`(() => {
-    const p = document.querySelector('.phead a.btn.p');
-    const probe = document.createElement('span'); probe.style.color = 'var(--ink-soft)';
-    document.body.appendChild(probe); const ink = getComputedStyle(probe).color; probe.remove();
-    const fills = [...document.querySelectorAll('.strip .fill')].map(r => { const s = getComputedStyle(r);
-      return {state: r.getAttribute('class'), fill: s.fill, stroke: s.stroke}; });
-    const cprobe = document.createElement('span'); cprobe.style.color = 'var(--conflict)';
-    document.body.appendChild(cprobe); const red = getComputedStyle(cprobe).color; cprobe.remove();
-    const hollow = f => f.fill === 'none' || f.fill === 'rgba(0, 0, 0, 0)';
-    const conflicts = fills.filter(f => f.state.includes('conflict'));
-    const own = f => /leftover|skipped/.test(f.state); // hatched / muted blocks are checked on their own below
-    const odd = fills.filter(f => !own(f) && !f.state.includes('conflict') && !hollow(f) && f.fill !== ink);
-    const badConflict = conflicts.filter(f => !(hollow(f) && f.stroke === red));
-    return {href: p && p.getAttribute('href'), rows: document.querySelectorAll('#scene-list li').length,
-      pills: document.querySelectorAll('#scene-list li .pill').length, odd: odd.map(f => f.state + ' ' + f.fill),
-      conflicts: conflicts.length, badConflict: badConflict.map(f => f.fill + ' / ' + f.stroke),
-      cells: [...document.querySelectorAll('#scene-list li')].every(li => li.children.length === 5)}; })()`);
-  // final review: the primary goes to the first To do item, a scene with a problem first, then story order
-  const nextScene = payload.scenes.find(s => s.state === "conflict")
-    || payload.scenes.find(s => s.state !== "done" && s.state !== "muted");
-  check("the primary button links to the first To do scene (a problem first)",
-        nextScene && fr.href === `/scene/${nextScene.scene}`, `${fr.href} vs ${nextScene && nextScene.scene}`);
-  check("every scene row has a state pill", fr.rows === payload.scenes.length && fr.pills === fr.rows, `${fr.pills}/${fr.rows}`);
-  check("strip fills are ink or hollow", fr.odd.length === 0, fr.odd.join(" | "));
-  // Task 9: leftovers hatched and linked, skipped stretches muted and linked to History, a History link per row
-  const left = await b.js(`(() => ({
-    hatched: [...document.querySelectorAll('#strip a.block rect.fill.leftover')].map(r => ({
-      href: r.closest('a').getAttribute('href'), label: r.closest('a').getAttribute('aria-label'),
-      fill: getComputedStyle(r).fill, dash: getComputedStyle(r).strokeDasharray})),
-    skipped: [...document.querySelectorAll('#strip a.block rect.fill.skipped')].map(r => r.closest('a').getAttribute('href')),
-    history: [...document.querySelectorAll('#scene-list li')].map(li => li.querySelector("a[href^='/history/']")?.getAttribute('href')),
-    summary: document.querySelector('.phead')?.textContent || ''}))()`);
-  check("a leftover is a hatched block linking its page, labelled with its seconds",
-        left.hatched.length === payload.leftovers.length
-          && left.hatched.every((h, i) => h.href === payload.leftovers[i].url && /^leftover, [\d.]+ s in no scene$/.test(h.label)
-            && h.fill.includes('leftover-hatch') && h.dash !== 'none'), JSON.stringify(left.hatched));
-  check("a skipped stretch is a muted block linking its History",
-        left.skipped.length === payload.skipped.length
-          && left.skipped.every((h, i) => h === `/history/${payload.skipped[i].id}`), left.skipped.join(" "));
-  // fix wave 7: Tab walks the strip in story order, leftovers and skipped stretches in place among the scenes
-  const strip = await b.js("[...document.querySelectorAll('#strip a.block')].map(a => a.getAttribute('href'))");
-  const story = [...payload.leftovers.map(l => [l.start, 0, l.url]),
-                 ...payload.skipped.map(k => [k.start, 1, `/history/${k.id}`]),
-                 ...payload.scenes.map(s => [s.start, 2, `/scene/${s.scene}`])]
-    .sort((p, q) => p[0] - q[0] || p[1] - q[1]).map(p => p[2]);
-  check("the strip's links are in story order, a leftover among the scenes",
-        payload.leftovers.length + payload.skipped.length > 0 && strip.join(" ") === story.join(" ")
-          && strip[0].startsWith("/scene/"), strip.join(" "));
-  check("every scene row links its History",
-        left.history.length === payload.scenes.length
-          && left.history.every((h, i) => h === `/history/${payload.scenes[i].scene}`), left.history.join(" "));
-  check("the summary line carries the coverage",
-        /covered \d+%/.test(left.summary) && (payload.leftovers.length === 0 || /\d+ leftovers? \([\d.]+ s\)/.test(left.summary)),
-        left.summary.slice(0, 200));
-  const wantConflicts = payload.scenes.filter(s => s.state === "conflict").length;
-  check("conflict blocks render hollow with a red outline",
-        fr.conflicts === wantConflicts && fr.badConflict.length === 0, `${fr.conflicts}/${wantConflicts} ${fr.badConflict.join(" | ")}`);
-  check("the next scene's band has the one accent ring",
-        await b.js(`document.querySelectorAll('#strip rect.ring').length === 1 &&
-          getComputedStyle(document.querySelector('#strip rect.ring')).stroke !== 'none'`), "");
-  check("a scene row has Scene, Status, Lines, Choices, Listen", fr.cells, "");
-  check("the demo chapter has a scene to mark", await b.js("!!document.querySelector('#scene-list li button.btn')"), "");
-  await b.js("document.querySelector('#scene-list li button.btn').click()");
-  check("Mark choices shows the choice inputs in its row",
-        await b.js("document.querySelectorAll('#scene-list li .choice-marks').length") === 1, "");
-  // mark that scene "none", reload: the plain text is back and a small Edit control reopens the same inputs
-  await b.js("document.querySelector('#scene-list li .choice-marks input[type=checkbox]').click()");
-  check("the mark is saved", await b.until(
-        "fetch('/api/chapter/d1').then(r => r.json()).then(d => Object.values(d.choices).some(c => c.none))", 10000), "");
-  await b.go(`${demo.base}/chapter/d1`);
-  await b.until("document.querySelectorAll('#scene-list li').length > 0", 10000);
-  check("a marked row reads none and keeps an Edit control",
-        await b.js("(() => { const c = document.querySelector('#scene-list li .choices-cell'); " +
-                   "return /^none/.test(c.textContent) && !!c.querySelector('button.btn'); })()"), "");
-  await b.js("[...document.querySelectorAll('#scene-list li button.btn')].find(x => x.textContent === 'Edit').click()");
-  check("Edit reopens the choice inputs in that row",
-        await b.js("document.querySelectorAll('#scene-list li .choice-marks').length") === 1, "");
-  await b.until(`document.querySelectorAll('#alignment circle.dot').length === ${payload.lines.length}`, 10000);
-
-  // the keyboard path: focus the plot (selects the first dot in time), three steps right, Enter
-  await b.js("document.getElementById('alignment').focus()");
-  for (let i = 0; i < 3; i++) await press(b, "ArrowRight");
-  await press(b, "Enter");
-  const byTime = payload.lines.slice().sort((p, q) => p.t - q.t || p.order - q.order);
-  check("the arrow keys and Enter open a line",
-        await b.until(`!document.getElementById('panel').hidden && ` +
-                      `document.getElementById('p-order').textContent === '${byTime[3].order}'`, 5000),
-        await b.js("document.getElementById('p-order').textContent"));
-  // the open panel takes a grid column: the rows redraw narrower instead of running under it
-  const fit = await b.js(`new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => {
-    const p = document.getElementById('panel').getBoundingClientRect().left;
-    r(['strip', 'acceptance', 'alignment', 'axis'].map(id => {
-      const s = document.querySelector('#' + id + ' > svg'); return id + ':' + Math.round(s.getBoundingClientRect().right - p);
-    })); })))`);
-  check("the rows stop short of the open panel", fit.every(s => +s.split(":")[1] < 0), fit.join(" "));
-
-  // a click opens the invented line's script and heard text, a frame and a link to that moment
-  await click(b, "#alignment circle.dot[data-order='3']");
-  check("clicking a dot shows the script and heard text",
-        await b.until("document.getElementById('p-script').textContent === 'Morning came late to the square.' && " +
-                      "document.getElementById('p-heard').textContent === 'morning came late to the square'", 5000),
-        await b.js("document.getElementById('p-script').textContent + ' / ' + document.getElementById('p-heard').textContent"));
-  check("the panel shows a frame",
-        await b.until("document.getElementById('p-frame').complete && document.getElementById('p-frame').naturalWidth > 0", 60000), "");
-  const open = await b.js("document.getElementById('p-open').getAttribute('href')");
-  check("the panel opens the scene at that moment", open === "/scene/d1-s002?at=14.000", open);
-
-  // drag across the strip: every row zooms; Whole chapter restores
-  const r0 = await b.js("document.getElementById('axis-range').textContent");
-  const g = await b.js(`(() => { const s = document.getElementById('strip');
-    s.scrollIntoView({block: 'center', behavior: 'instant'}); const q = s.getBoundingClientRect();
-    return {x0: q.x + q.width * 0.25, x1: q.x + q.width * 0.5, y: q.y + 20}; })()`);
-  const dragAcross = async (x0, x1, y) => {
-    await b.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: x0, y });
-    await b.send("Input.dispatchMouseEvent", { type: "mousePressed", x: x0, y, button: "left", clickCount: 1 });
-    for (let i = 1; i <= 10; i++)
-      await b.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: x0 + (x1 - x0) * i / 10, y, button: "left" });
-    await b.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: x1, y, button: "left", clickCount: 1 });
-    await sleep(300);
-  };
-  await dragAcross(g.x0, g.x1, g.y);
-  const z = await b.js(`({range: document.getElementById('axis-range').textContent,
-    whole: document.getElementById('whole').disabled, path: location.pathname, whyHidden: document.getElementById('whole-why').hidden,
-    dots: document.querySelectorAll('#alignment circle.dot').length})`);
-  check("a drag across the strip zooms every row (and opens no scene); Whole chapter's reason hides",
-        z.range !== r0 && !z.whole && z.whyHidden && z.dots < payload.lines.length && z.path === "/chapter/d1", JSON.stringify(z));
-  // zoom again (about 11 s across), then drag 12 px inside one block: under 0.5 s, so nothing redraws and the
-  // release lands on the same link; the click that follows must not open the scene
-  await dragAcross(g.x0, g.x1, g.y);
-  const blk = await b.js(`(() => { const r = [...document.querySelectorAll('${SB} rect')]
-    .map(e => e.getBoundingClientRect()).reduce((a, c) => c.width > a.width ? c : a);
-    return {x: r.x + r.width / 2, y: r.y + r.height / 2}; })()`);
-  const r2 = await b.js("document.getElementById('axis-range').textContent");
-  // 12 px stays under 0.5 s only because the view is ~11 s wide at the 1280 px viewport
-  await dragAcross(blk.x, blk.x + 12, blk.y);
-  await sleep(700);
-  const short = await b.js(`({path: location.pathname, range: document.getElementById('axis-range')?.textContent})`);
-  check("a short drag on one block opens no scene", short.path === "/chapter/d1" && short.range === r2,
-        JSON.stringify({ r2, ...short }));
-  await click(b, "#whole");
-  const back = await b.js(`({range: document.getElementById('axis-range').textContent,
-    why: document.getElementById('whole-why').hidden ? '' : document.getElementById('whole-why').textContent,
-    dots: document.querySelectorAll('#alignment circle.dot').length})`);
-  check("Whole chapter restores the axis and says Not zoomed beside it",
-        back.range === r0 && back.why === "Not zoomed" && back.dots === payload.lines.length, JSON.stringify(back));
-
-  // the chapter's request fails at the network: the page says so instead of staying blank
-  await b.send("Fetch.enable", { patterns: [{ urlPattern: "*/api/chapter/d1" }] });
-  b.on(e => { if (e.method === "Fetch.requestPaused")
-    b.send("Fetch.failRequest", { requestId: e.params.requestId, errorReason: "Failed" }); });
-  await b.go(`${demo.base}/chapter/d1`);
-  check("a chapter that cannot load says so",
-        await b.until("document.getElementById('toast').classList.contains('error') && " +
-                      "document.getElementById('toast').textContent.startsWith('could not load the chapter')", 5000),
-        await b.js("document.getElementById('toast').textContent"));
-  check("an error is announced at once (role=alert, aria-live=assertive)", await politeness() === "alert assertive", await politeness());
-  await b.send("Fetch.disable");
 
   // the page frame on every page (ADR 0083), d1-s002 being the borders page with a scene card
   const PAGES = ["/", "/scene/d1-s006", "/scene/d1-s002", "/chapter/d1", "/chapter/d1/bible", "/scene/d1-s003/pass2",
@@ -774,9 +579,11 @@ try {
   // marked again: no time outside a scene, and every scene confirmed
   await api("/api/leftover/d1/128.000-131.000", { action: "skip" });
   await b.go(`${demo.base}/chapter/d1`);
-  const head = await b.js("document.querySelector('.phead').textContent");
-  check("the chapter view reaches covered 100%", /covered 100%/.test(head) && !/leftover/.test(head), head.slice(0, 200));
-  check("and, every scene confirmed, says all confirmed", /all confirmed/.test(head), head.slice(0, 200));
+  const how = await b.js("document.querySelector('details.how').textContent");
+  const pillWord = await b.js("document.querySelector('.phead .pstat .pill').textContent");
+  check("the chapter page's How fold reaches scenes cover 100% of it., with no leftover sentence",
+        how.includes("scenes cover 100% of it.") && !/leftover/.test(how), how.slice(-200));
+  check("and, every scene confirmed, the pill says all confirmed", pillWord === "all confirmed", pillWord);
   // All clear: the demo's Check items cannot all be cleared through the API (pass 2's flags live in its file), so
   // the card is accepted and the other two inputs leave this check's own demo folder (rebuilt on every start)
   await api("/api/scene/d1-s002/card", { action: "accept" });

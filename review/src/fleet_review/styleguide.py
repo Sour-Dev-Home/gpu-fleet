@@ -329,12 +329,36 @@ def _rows(ids: _Ids, light: bool) -> str:
         "<div class=lrow>Ch. 1, scene 3 " + pages.pill("todo", "to review") + "</div>"
         "<div class=lrow aria-current=true>Ch. 1, scene 4</div>"
     )
+    rowbtn = lambda a: (  # the chapter's whole-row target (ADR 0093): time range, muted id, a pill
+        f"<ul class=slist><li><button type=button class=rowbtn{a}>"
+        "1:24 to 4:12 <span class=dim>d1-s003</span> "
+        + pages.pill("todo", "to review")
+        + "</button></li></ul>"
+    )
+    block = lambda state, word, cur="": (  # one strip block, as chapter.js draws it (ADR 0093)
+        "<div class=cstrip><button type=button class='sb "
+        f"{state}' style='left:1px;width:calc(100% - 2px)' aria-label='1:24 to 4:12, {word}'{cur}>"
+        "</button></div>"
+    )
     return "".join(
         [
             _row(
                 "List row, current row",
                 ".lrow",
                 [_cell("paper", rows), _cell("on the stage", f"<div class=stage>{rows}</div>")],
+            ),
+            _row("Row button", ".rowbtn", _states(rowbtn, ids, light, disabled=False)),
+            _row(
+                "Strip block",
+                ".cstrip .sb",
+                [
+                    _cell("to review", block("new", "to review")),
+                    _cell("confirmed", block("done", "confirmed")),
+                    _cell("problem", block("conflict", "problem")),
+                    _cell("leftover", block("leftover", "to review")),
+                    _cell("skipped", block("skipped", "skipped")),
+                    _cell("selected", block("new", "to review", " aria-current=true")),
+                ],
             ),
             _row(
                 "Work card",
@@ -562,21 +586,6 @@ DRIFT: tuple[Drift, ...] = (
         "<div class=stage><button type=button>Play</button></div>",
     ),
     Drift(
-        "D5",
-        "names, chapter, bible",
-        "five selected styles; canonical is the pressed segment",
-        (
-            ".ncard button.ans.p",
-            ".strip .ring",
-            ".tframe .place-marker",  # the place click's marker (ADR 0080), not yet a canonical kind
-            ".alignment .dot.sel",
-        ),
-        ("primary", "colour"),
-        "<div class=ncard><button type=button class='ans p'>Name</button></div>",
-        "<div class=seg role=group aria-label=Kind><button type=button aria-pressed=true>Name</button>"
-        "<button type=button aria-pressed=false>Label</button></div>",
-    ),
-    Drift(
         "D6",
         "names",
         "a pill-shaped button",
@@ -624,15 +633,6 @@ DRIFT: tuple[Drift, ...] = (
         (),
         "<div class=nhead><span>Name</span></div>",
         "<p class=sect>Name</p>",
-    ),
-    Drift(
-        "D16",
-        "chapter",
-        "uppercase labels on the stage",
-        (".stage.plot .sect",),
-        (),
-        "<div class='stage plot'><p class=sect>Alignment</p></div>",
-        "<div class=stage><p class=row-title>Alignment</p></div>",
     ),
     Drift(
         "D17",

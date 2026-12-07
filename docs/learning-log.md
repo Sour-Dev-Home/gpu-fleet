@@ -1487,3 +1487,29 @@ from it.
 **Failures along the way:**
 - The fold without a marker and the reason floating at the top of the buttons got past three task reviews that read
   the diff; the screenshots found them.
+
+## 2026-12-07: the chapter page in the design system (ADR 0093)
+
+**Built:** the chapter page is one list and one panel. The header names the next scene (`Review next →`), the strip
+and the rows in story order share one selection, and a detail panel shows the selected scene, leftover, skipped
+stretch or line (beside the list, or under the row at 390 px). Marking choices, the leftover's four choices and Skip
+for now work in the panel, each with Undo; Timing details holds the alignment plot. Its own browser check,
+`chapter-check.mjs`, replaces the chapter section of `browser-check.mjs`. The shared drift list lost D16 and D5.
+
+**Learned:**
+- *A click can be lost before it lands.* Pressing a dot focused the plot, the focus handler redrew the dots, and the
+  dot under the pointer was gone when the mouse came up. The plot now redraws on focus only for the keyboard
+  (`:focus-visible`).
+- *A fixed toast needs a z-index.* The Listen links (`z-index: 1`) sat above the toast, so a click on Undo opened the
+  scene's listening room instead. The check now asks which element is topmost at Undo's centre.
+- *Two saves, one Undo, is a test of its own.* Undo posts the mark captured before its own save; the check marks twice
+  and undoes once and reads the mark back from the API.
+- *A drift entry that excuses nothing is a failure.* Deleting the chapter's two D5 selectors left D5 excusing
+  nothing, so design-check failed until the whole case went.
+
+**Numbers:** chapter-check 57 checks, 13 s; browser-check 163 checks, 27 s (was 200 with the chapter section);
+design-check ALL PASS (7), 30 s; js-check green; review pytest 1454 passed. Proof the new check can fail: with the
+panel's acceptance note switched off, the check for d1-s003's note failed and the rest passed; reverted.
+
+**Failures along the way:**
+- The first full run failed on the dot click and the Undo click above; both were page bugs, not check bugs.

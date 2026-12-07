@@ -275,10 +275,10 @@ def test_the_progress_says_1_character_not_characters_s(client, data):
 
 def test_chapter_header_shows_the_bible_state(client, data):
     draft(data / "ch1")
-    assert "bible draft, not confirmed" in client.get("/chapter/ch1").text
+    assert "Story bible: draft, not confirmed." in client.get("/chapter/ch1").text
     _answer_all(client)
     client.post("/api/chapter/ch1/bible", json={"action": "confirm"})
-    assert "bible confirmed" in client.get("/chapter/ch1").text
+    assert "Story bible: confirmed." in client.get("/chapter/ch1").text
 
 
 def test_edit_then_confirm_through_the_routes_keeps_the_edit(client, data):

@@ -613,10 +613,7 @@ tbody tr:hover {
   border-color: var(--fleet-head);
 }
 
-/* ---- the chapter's line panel ---- */
-.line-panel {
-  font-size: var(--step--1);
-}
+/* ---- a term and its value (the chapter's line view) ---- */
 .meta {
   display: grid;
   grid-template-columns: auto 1fr;
@@ -728,6 +725,7 @@ select {
 #toast,
 .toast {
   position: fixed;
+  z-index: 10; /* above the chapter rows' Listen links (z-index 1): an Undo under one took the click */
   left: 50%;
   bottom: var(--space-5);
   transform: translate(-50%, 1rem);
@@ -759,27 +757,8 @@ select {
 .toast.has-undo.show { pointer-events: auto; }
 .toast .undo { margin-left: var(--space-3); }
 
-/* ---- chapter view (ADR 0051): three rows on one time axis, and the line panel ---- */
-.chapter-tools {
-  display: flex;
-  align-items: center;
-  gap: var(--space-4);
-  margin: var(--space-3) 0;
-}
-.chapter-grid {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 20rem;
-  gap: var(--space-5);
-  align-items: start;
-}
-.chapter-grid:has(> .line-panel[hidden]) {
-  grid-template-columns: minmax(0, 1fr);
-}
-@media (max-width: 60rem) {
-  .chapter-grid {
-    grid-template-columns: minmax(0, 1fr);
-  }
-}
+/* ---- chapter view (ADR 0051, 0093): the work (strip, then the scenes in story order) and one sticky detail panel
+   for the selection; under 60rem the panel opens under the selected row (li.panel-host) ---- */
 .row-title {
   font-size: var(--step-0);
   margin: var(--space-4) 0 var(--space-2);
@@ -788,174 +767,143 @@ select {
   margin: var(--space-2) 0;
   font-size: var(--step--1);
 }
-.strip,
-.acceptance,
-.alignment,
-.axis {
-  position: relative;
-}
-.strip svg,
-.acceptance svg,
-.alignment svg,
-.axis svg {
-  display: block;
-}
-.strip {
-  cursor: crosshair;
-  user-select: none;
-}
-.zoom-band {
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  background: var(--accent);
-  opacity: 0.18;
-  pointer-events: none;
-}
-.strip .fill {
-  fill: var(--rule-soft);
-}
-.strip .fill.done,
-.strip .fill.muted {
-  fill: var(--ink-soft);
-}
-.strip .fill.new,
-.strip .fill.low,
-.strip .fill.neighbour,
-.strip .fill.stale {
-  fill: transparent;
-  stroke: var(--ink-soft);
-  stroke-width: 1.5;
-}
-.strip .fill.conflict {
-  fill: transparent;
-  stroke: var(--conflict);
-  stroke-width: 2;
-}
-.strip .fill.leftover {
-  fill: url(#leftover-hatch);
-  stroke: var(--ink-soft);
-  stroke-width: 1.5;
-  stroke-dasharray: 4 3;
-}
-.strip #leftover-hatch line {
-  stroke: var(--muted);
-  stroke-width: 1;
-}
-.strip .fill.skipped {
-  fill: var(--rule-soft);
-  stroke: var(--muted);
-  stroke-width: 1;
-}
-.scene-list .row-links {
-  display: flex;
-  gap: var(--space-3);
-}
-.strip .block:focus {
-  outline: none;
-}
-.strip .block:focus-visible .fill {
-  stroke: var(--ink);
-  stroke-width: 3;
-}
-.tick-cut {
-  stroke: var(--muted);
-  stroke-width: 1.5;
-}
-.tick-evt {
-  stroke: var(--event);
-  stroke-width: 2;
-}
-.acceptance .band {
-  fill: var(--done);
-  opacity: 0.16;
-}
-.acceptance .zero {
-  stroke: var(--rule-soft);
-}
-.acceptance .mark {
-  fill: var(--ink-soft);
-}
-.acceptance .mark.out {
-  fill: var(--conflict);
-}
-.alignment {
-  border-radius: var(--radius);
-}
-.alignment:focus-visible {
-  outline: 3px solid var(--accent);
-  outline-offset: 2px;
-}
-.alignment .scene-band {
-  fill: var(--rule-soft);
-  opacity: 0.35;
-}
-.alignment .dot {
-  stroke: var(--ink);
-  stroke-width: 1.5;
-  cursor: pointer;
-}
-.alignment .dot.good {
-  fill: var(--ink);
-}
-.alignment .dot.weak {
-  fill: var(--paper);
-}
-.alignment .dot.sel {
-  stroke: var(--accent);
-  stroke-width: 3.5;
-}
-.axis text {
-  fill: var(--muted);
-  font-family: var(--font-text);
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
-}
-/* the run strip and the alignment plot on the Night film stage (spec, Chapter; UI review M-7) */
-.stage.plot {
-  margin-top: var(--space-4);
-  padding: var(--space-3) var(--space-4) var(--space-4);
-}
-.stage.plot .sect,
-.stage.plot .row-empty {
-  color: var(--fleet-dim);
-}
-.stage.plot .row-title:first-child {
-  margin-top: 0;
-}
-.stage.plot .acceptance .zero {
-  stroke: var(--fleet-line);
-}
-.stage.plot .acceptance .mark:not(.out) {
-  fill: var(--fleet-ink);
-}
-.stage.plot .alignment .scene-band {
-  fill: var(--fleet-line);
-  opacity: 0.7;
-}
-.stage.plot .alignment .dot {
-  stroke: var(--fleet-ink);
-}
-.stage.plot .alignment .dot.good {
-  fill: var(--fleet-ink);
-}
-.stage.plot .alignment .dot.weak {
-  fill: var(--fleet-stage);
-}
-.stage.plot .alignment .dot.sel {
-  stroke: var(--accent);
-}
-.stage.plot .axis text {
-  fill: var(--fleet-dim);
-}
-.line-panel dd {
-  overflow-wrap: anywhere;
-}
-.line-panel img {
-  display: block;
-  width: 100%;
-  margin-top: var(--space-3);
-  border-radius: var(--radius);
+#chapter .cols2 { display: grid; grid-template-columns: minmax(0, 1fr) 23rem; gap: var(--space-6); align-items: start; }
+@media (max-width: 60rem) { #chapter .cols2 { grid-template-columns: minmax(0, 1fr); } }
+#chapter .cwork { min-width: 0; }
+
+/* the strip, in HTML so its labels never stretch */
+.chapter-tools { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-4); min-height: 40px;
+  margin: var(--space-3) 0 var(--space-2); }
+.chapter-tools .sect { margin: 0 auto 0 0; }
+.cstrip { position: relative; height: 34px; margin: 0 0 4px; cursor: crosshair; user-select: none; } /* drag is mouse-only: a touch still pans */
+.sb { position: absolute; top: 0; bottom: 0; box-sizing: border-box; min-height: 0; min-width: 4px; padding: 0; overflow: hidden;
+  border: 1px solid var(--ink-soft); border-radius: 3px; background: transparent; cursor: pointer; }
+.sb:is(:hover, [data-force~=hover]):not(:disabled) { background: transparent; border-color: var(--ink); }
+/* muted (a movie, described by hand) is filled like done, as the old strip drew it */
+.sb.done, .sb.done:is(:hover, [data-force~=hover]):not(:disabled),
+.sb.muted, .sb.muted:is(:hover, [data-force~=hover]):not(:disabled) { background: var(--done); border-color: var(--done); }
+.sb.conflict, .sb.conflict:is(:hover, [data-force~=hover]):not(:disabled) { border: 2px solid var(--conflict); }
+.sb.leftover, .sb.leftover:is(:hover, [data-force~=hover]):not(:disabled) { border-color: var(--ink-soft);
+  background: repeating-linear-gradient(135deg, var(--ink-soft) 0 1.5px, transparent 1.5px 6px); }
+.sb.skipped, .sb.skipped:is(:hover, [data-force~=hover]):not(:disabled) {
+  background: color-mix(in srgb, var(--muted) 45%, transparent); border-color: var(--muted); }
+.sb[aria-current=true] { outline: 2px solid var(--ink); outline-offset: 2px; }
+.sb:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.zband { position: absolute; top: -3px; bottom: -3px; background: color-mix(in srgb, var(--ink) 12%, transparent);
+  pointer-events: none; }
+.cticks { position: relative; height: 16px; }
+.cticks i { position: absolute; top: 0; width: 2px; margin-left: -1px; border-radius: 1px; }
+.cticks .cut { height: 8px; background: var(--muted); }
+.cticks .evt { height: 14px; background: var(--event); }
+.clegend { display: flex; flex-wrap: wrap; gap: 0.3rem 1rem; margin: 0.3rem 0 0; padding: 0; list-style: none;
+  font-size: var(--step--2); color: var(--muted); }
+.clegend li { display: inline-flex; align-items: center; gap: 0.35rem; }
+/* a swatch: the legend's, a leftover row's mark and the panel heading's */
+.sw { display: inline-block; flex: none; width: 0.95rem; height: 0.7rem; box-sizing: border-box; border-radius: 2px;
+  border: 1px solid var(--ink-soft); }
+.sw.done { background: var(--done); border-color: var(--done); }
+.sw.conflict { border: 2px solid var(--conflict); }
+.sw.leftover { background: repeating-linear-gradient(135deg, var(--ink-soft) 0 1.5px, transparent 1.5px 5px); }
+.sw.skipped { background: color-mix(in srgb, var(--muted) 45%, transparent); border-color: var(--muted); }
+.sw.event { width: 2px; height: 0.9rem; border: 0; background: var(--event); }
+.sw.cut { width: 2px; height: 0.55rem; border: 0; background: var(--muted); }
+
+/* the closed Timing details fold: the alignment plot on the Night film stage */
+details.timing { margin: var(--space-3) 0 0; font-size: var(--step--1); }
+details.timing > summary { min-height: 40px; box-sizing: border-box; padding: var(--space-2) 0; cursor: pointer;
+  font-weight: 600; }  /* no flex: it would drop the native disclosure triangle */
+.stage.plot { margin-top: var(--space-2); padding: var(--space-3) var(--space-4) var(--space-4); }
+.stage.plot .row-title { color: var(--fleet-dim); font: 600 var(--step--1) var(--font-text); margin: 0 0 0.4rem; }
+.stage.plot .row-title span { font-weight: 400; }
+.stage.plot .row-empty { color: var(--fleet-dim); }
+.alignment, .axis { position: relative; }
+.alignment svg, .axis svg { display: block; }
+.alignment { border-radius: var(--radius); }
+.alignment .scene-band { fill: var(--fleet-line); opacity: 0.7; }
+.alignment .dot { stroke: var(--fleet-ink); stroke-width: 1.5; cursor: pointer; }
+.alignment .dot.good { fill: var(--fleet-ink); }
+.alignment .dot.weak { fill: var(--fleet-stage); }
+.alignment .dot-ring { fill: none; stroke: var(--fleet-head); stroke-width: 2.5; pointer-events: none; }
+.axis text { fill: var(--fleet-dim); font-family: var(--font-text); font-size: 12px; font-variant-numeric: tabular-nums; }
+
+/* the scenes list: the whole row opens it in the panel; ▶ Listen is the one row action */
+#chapter .list-head { display: flex; align-items: baseline; justify-content: space-between; margin: var(--space-5) 0 var(--space-2); }
+#chapter .list-head .sect { margin: 0; }
+.slist { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--rule); }
+.srow { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center;
+  gap: var(--space-3); min-height: 44px; border-bottom: 1px solid var(--rule-soft); }
+.srow:hover { background: color-mix(in srgb, var(--rule-soft) 45%, transparent); }
+.srow.current-row { background: var(--raised); }
+/* the row button (ADR 0093 amends 0091 rule 10): a whole list row as one 44px target, no edge, left-aligned; the
+   chapter's scene rows and the panel's line rows share this box, /styleguide shows it */
+.rowbtn { all: unset; box-sizing: border-box; display: block; width: 100%; min-height: 44px; padding: var(--space-2) var(--space-3);
+  border-radius: 0; cursor: pointer; text-align: left; font: var(--step--1) / 1.3 var(--font-text); color: var(--ink); }
+.rowbtn:is(:focus-visible, [data-force~=focus]) { outline: 2px solid var(--accent); outline-offset: -2px; }
+/* no fill of its own (a fill would be an edge to judge at 3:1): the row it sits in shows the hover */
+.rowbtn:is(:hover, [data-force~=hover]):not(:disabled) { background: transparent; }
+.row-open { display: grid; grid-template-columns: 1.4rem 7.6rem minmax(0, 1fr) auto; align-items: center;
+  gap: 0 var(--space-3); }
+.row-open::after { content: ""; position: absolute; inset: 0; }              /* the whole row is the target */
+.row-open:focus-visible { outline: none; }
+.srow:has(.row-open:focus-visible) { outline: 2px solid var(--accent); outline-offset: -2px; border-radius: 2px; }
+.row-open .t { font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.row-open .id { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted);
+  font-size: var(--step--2); }
+.row-open .st { justify-self: end; }
+.row-open .mark { display: inline-flex; }
+.ok-mark { width: 1rem; height: 1rem; color: var(--done); }
+.srow .listen { position: relative; z-index: 1; gap: 0.35em; margin-right: var(--space-2); border-color: var(--field-edge); opacity: 0; transition: opacity var(--dur-fast) var(--ease-out); }
+.srow:hover .listen, .srow:focus-within .listen, .srow.current-row .listen, .srow .listen:focus-visible { opacity: 1; }
+@media (hover: none) { .srow .listen { opacity: 1; } }
+.srow .listen.row-slot { visibility: hidden; pointer-events: none; }
+.listen .icon, .dpanel .acts .icon { width: 0.7rem; height: 0.7rem; flex: none; }
+
+/* the detail panel */
+.dpanel { position: sticky; top: var(--space-4); border-top: 3px solid var(--ink); padding-top: var(--space-3);
+  font-size: var(--step--1); }
+.dpanel h2 { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin: 0; padding: 0; border: 0;
+  font-size: var(--step-1); }
+/* a pill keeps its canonical box (line-height 1.5, as on html) inside a tighter row or heading */
+.dpanel h2 .pill, .rowbtn .pill { font-family: var(--font-text); line-height: 1.5; }
+.dpanel .sub-id { margin: 0.25rem 0 var(--space-3); color: var(--muted); font-size: var(--step--2); }
+.dpanel .pframe { display: block; width: 100%; aspect-ratio: 16 / 9; object-fit: cover; margin: 0 0 var(--space-3);
+  border-radius: var(--radius); background: var(--fleet-stage); }
+.dpanel .note { margin: 0 0 var(--space-3); color: var(--ink); }
+.dpanel .note.conflict { border-color: var(--conflict); }
+.dpanel .note.stale { border-color: var(--stale); }
+.dpanel .note.todo { border-color: var(--ink-soft); }
+.dpanel .fact { display: flex; align-items: center; gap: var(--space-2); margin: 0 0 var(--space-3); color: var(--muted); }
+.dpanel .acts { display: flex; flex-wrap: wrap; gap: var(--space-2); margin: 0 0 var(--space-3); }
+.dpanel .acts .btn { gap: 0.35em; }
+.dpanel .decision { margin: 0 0 var(--space-3); }
+.dpanel .reason { margin: 0; }
+.choice-marks { display: grid; gap: var(--space-2); margin: 0 0 var(--space-3); padding: var(--space-3);
+  border-radius: var(--radius); background: var(--raised); }
+.choice-marks[hidden] { display: none; }
+.choice-marks label.f { display: grid; gap: 0.2rem; font-size: var(--step--2); font-weight: 600; }
+.choice-marks button { justify-self: start; }
+.dpanel .plines-title { margin: var(--space-4) 0 0; }
+.plines { list-style: none; margin: var(--space-2) 0 0; padding: 0; border-top: 1px solid var(--rule-soft); }
+.plines li { border-bottom: 1px solid var(--rule-soft); }
+.plines .rowbtn { display: grid; grid-template-columns: 2.6rem minmax(0, 1fr) auto; gap: var(--space-2); align-items: center; }
+.plines li:hover { background: color-mix(in srgb, var(--rule-soft) 45%, transparent); }
+.plines .num, .plines .w { color: var(--muted); }
+.plines .w { font-size: var(--step--2); }
+.dpanel .meta { margin-bottom: var(--space-3); padding-bottom: var(--space-3); }
+.dpanel .meta dd { overflow-wrap: anywhere; }
+.dpanel .check { margin: 0 0 var(--space-2); min-height: 40px; }
+.dpanel details { margin-top: var(--space-2); }
+.dpanel details summary { min-height: 40px; box-sizing: border-box; padding: var(--space-2) 0; cursor: pointer;
+  font-weight: 600; }
+.dpanel details p { margin: 0; color: var(--muted); }
+.panel-host { list-style: none; padding: var(--space-3) 0 var(--space-4); border-bottom: 1px solid var(--rule-soft); }
+.panel-host .dpanel { position: static; }
+@media (max-width: 600px) {
+  .row-open { grid-template-columns: 1.4rem fit-content(9rem) minmax(0, 1fr); gap: 0.1rem var(--space-2); }
+  .row-open > :first-child { grid-row: 1 / 3; }
+  .row-open .t { grid-column: 2 / -1; grid-row: 1; }
+  .row-open .id { grid-column: 2; grid-row: 2; }
+  .row-open .st { grid-column: 3; grid-row: 2; justify-self: start; }
 }
 
 /* The listening room (ADR 0054) */
@@ -1100,22 +1048,6 @@ select {
   min-width: 0;
 }
 .queue a.listen-link, .queue .listen-slot { width: 3.25rem; flex: none; }
-.scene-list {
-  list-style: none;
-  padding: 0;
-  margin: 0;
-}
-.scene-list li {
-  display: grid;
-  grid-template-columns: 8rem 10rem 4rem 1fr auto;
-  align-items: center;
-  gap: var(--space-3);
-  padding: var(--space-2) 0;
-  border-bottom: 1px solid var(--rule-soft);
-}
-.scene-list li .pill {
-  justify-self: start; /* a pill hugs its word, not the whole column */
-}
 
 /* ---- story bible (ADR 0092): one character at a time. The header is two fixed rows (P4): the name and the
    navigation, then the meta, the state pill and a disabled control's reason; the stage of frame tiles; "Keep the
@@ -1633,7 +1565,6 @@ ul.todo .n { flex: none; white-space: nowrap; }
 .rail summary { cursor: pointer; font-weight: 600; color: var(--ink); }
 .btn.p, button.p { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
 button.p:is(:hover, [data-force~=hover]):not(:disabled), .btn.p:is(:hover, [data-force~=hover]) { background: var(--accent); color: var(--on-accent); filter: brightness(1.08); }
-.strip .ring { fill: none; stroke: var(--accent); stroke-width: 2.5; pointer-events: none; }
 .pill { display: inline-block; padding: 0.08em 0.65em; border: 1px solid currentColor; border-radius: 999px;
   font-size: var(--step--2); font-weight: 600; color: var(--muted); white-space: nowrap; }
 /* to do is ink, not the accent (the accent is the primary action and the focus ring only), so a problem's red pill
@@ -1863,10 +1794,13 @@ button.p:is(:hover, [data-force~=hover]):not(:disabled), .btn.p:is(:hover, [data
 .run-panel .dead { list-style: none; margin: var(--space-3) 0; padding: 0; }
 .run-panel .dead li { display: flex; flex-wrap: wrap; gap: var(--space-3); align-items: baseline; }
 .run-panel code { overflow-wrap: anywhere; }
-.strip .run-dot { fill: transparent; stroke: var(--muted); stroke-width: 1; }
-.strip .run-dot.running { fill: var(--ink-soft); stroke: var(--ink-soft); }
-.strip .run-dot.done { fill: var(--done); stroke: var(--done); }
-.strip .run-dot.failed { fill: var(--conflict); stroke: var(--conflict); }
+/* a scene block's run dots (ADR 0069), one per job type; a done block is --done, so its dots take the paper */
+.cstrip .run-dot { position: absolute; top: 5px; width: 7px; height: 7px; box-sizing: border-box; border-radius: 50%;
+  background: transparent; border: 1px solid var(--muted); pointer-events: none; }
+.cstrip .run-dot.running { background: var(--ink-soft); border-color: var(--ink-soft); }
+.cstrip .run-dot.done { background: var(--done); border-color: var(--done); }
+.cstrip .run-dot.failed { background: var(--conflict); border-color: var(--conflict); }
+.cstrip .sb.done .run-dot { border-color: var(--paper); }
 @media (max-width: 900px) {
   .run-panel .step { grid-template-columns: minmax(0, 1fr) auto; }
   .run-panel .step-summary { grid-column: 1 / -1; }
