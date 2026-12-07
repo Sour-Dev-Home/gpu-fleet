@@ -166,7 +166,7 @@ async function chapterView() {
     const li = el("li", "srow");
     li.dataset.key = it.key;
     li.dataset.kind = it.kind;
-    const open = el("button", "row-open");
+    const open = el("button", "row-open rowbtn");
     open.type = "button";
     let mark;
     if (it.kind === "leftover") mark = swatch("leftover");
@@ -246,9 +246,11 @@ async function chapterView() {
     img.alt = `frame at ${clock(t)}`;
     return img;
   }
-  function renderPanel() {
-    // a redraw keeps focus on the control that had it, else on the heading (never lost to the page)
-    const had = panel.contains(document.activeElement) ? document.activeElement.id || "p-title" : null;
+  const focusedIn = () => (panel.contains(document.activeElement) ? document.activeElement.id || "p-title" : null);
+  function renderPanel(keep = null) {
+    // a redraw keeps focus on the control that had it (or `keep`: the one a pending save disabled), else on the
+    // heading (never lost to the page)
+    const had = keep ?? focusedIn();
     panelKey = null;
     panel.replaceChildren();
     if (sel && sel.kind === "l") {
@@ -302,7 +304,7 @@ async function chapterView() {
     const ul = el("ul", "plines");
     ul.setAttribute("aria-labelledby", "pl-title");
     for (const l of mine) {
-      const b = el("button");
+      const b = el("button", "rowbtn");
       b.type = "button";
       b.dataset.line = keyOf(l);
       b.append(el("span", "num", clock(l.t)), el("span", "s", `Line ${l.order}`),
@@ -341,8 +343,9 @@ async function chapterView() {
     save.id = "p-save";
     const sync = () => {
       const off = none.checked;
-      keys.disabled = off;
-      save.disabled = off;
+      none.disabled = saving;
+      keys.disabled = off || saving;
+      save.disabled = off || saving;
       why.hidden = !off;
       why.textContent = off ? "No choices is ticked" : "";
       for (const c of [keys, save])
@@ -363,21 +366,40 @@ async function chapterView() {
     return form;
   }
 
+  // One choice save at a time (an Undo is a save too): while one is pending the form's controls and the line box are
+  // disabled and the form is aria-busy; the redraw after it settles enables them again and gives focus back.
+  let saving = false;
+  async function postMark(scene, mark) {
+    const keep = focusedIn();
+    saving = true;
+    for (const c of panel.querySelectorAll("#p-none, #p-keys, #p-save, #p-choice")) c.disabled = true;
+    panel.querySelector("#p-marks")?.setAttribute("aria-busy", "true");
+    try {
+      await post(`/api/chapter/${chapter}/choices`, { scene, keys: mark.keys, none: mark.none });
+    } finally {
+      saving = false;
+    }
+    return keep;
+  }
   // Each save posts the scene's whole mark; its Undo posts the mark captured before *this* save (review focus 2).
   async function saveMark(scene, keys, none, message) {
-    const url = `/api/chapter/${chapter}/choices`, before = markOf(scene);
+    if (saving) return;
+    const before = markOf(scene), keep = focusedIn();
     try {
-      await post(url, { scene, keys, none });
+      await postMark(scene, { keys, none });
     } catch (e) {
       toast(`could not save the choice marks: ${e.message}`, true);
-      renderPanel(); // the controls go back to the saved mark
+      renderPanel(keep); // the controls go back to the saved mark
       return;
     }
     data.choices[scene] = { keys: [...new Set(keys)].sort(), none };
-    renderPanel();
-    toast(message, false, () => post(url, { scene, keys: before.keys, none: before.none })
-      .then(() => { data.choices[scene] = before; renderPanel(); toast("Undone."); })
-      .catch(e => toast(e.message, true)));
+    renderPanel(keep);
+    toast(message, false, () => {
+      if (saving) return;
+      postMark(scene, before)
+        .then(k => { data.choices[scene] = before; renderPanel(k); toast("Undone."); })
+        .catch(e => { renderPanel(); toast(e.message, true); });
+    });
   }
 
   function lineView(l) {
@@ -396,7 +418,7 @@ async function chapterView() {
     box.type = "checkbox";
     box.id = "p-choice";
     box.checked = m.keys.includes(k);
-    box.disabled = m.none;
+    box.disabled = m.none || saving;
     const label = el("label", "check");
     label.append(box, " This line leads to a choice");
     const why = el("p", "reason", m.none ? "No choices is ticked for this scene" : "");
@@ -455,16 +477,25 @@ async function chapterView() {
     // once per fresh clone: one request at a time, a 409 reloads; success reloads with its toast kept
     wireLeftover(panel, body => { keepToast({ said: body.said, recorded: body.recorded }); location.reload(); });
     const key = JSON.parse(tpl.dataset.key), skip = "/api/queue/skip";
-    let busy = false;
-    panel.querySelector("[data-skip]")?.addEventListener("click", () => {
-      if (busy) return;
-      busy = true;
+    const skipBtn = panel.querySelector("[data-skip]"), acts = skipBtn?.closest(".acts");
+    if (!skipBtn || !acts) return;
+    // Skip for now and the four choices share one lock, aria-busy on .acts: wireLeftover sets it while a choice is
+    // in flight (and Skip follows it here); Skip in flight disables them all the same way
+    new MutationObserver(() => { skipBtn.disabled = acts.getAttribute("aria-busy") === "true"; })
+      .observe(acts, { attributes: true, attributeFilter: ["aria-busy"] });
+    const lock = on => {
+      for (const c of panel.querySelectorAll("[data-choice], [data-skip]")) c.disabled = on;
+      if (on) acts.setAttribute("aria-busy", "true"); else acts.removeAttribute("aria-busy");
+    };
+    skipBtn.addEventListener("click", () => {
+      if (acts.getAttribute("aria-busy") === "true") return;
+      lock(true);
       post(skip, { key, on: true })
         .then(() => toast(`Skipped ${r} for now.`, false, () => post(skip, { key, on: false })
           .then(() => toast("Undone."))
           .catch(e => toast(e.message, true))))
         .catch(e => toast(e.message, true))
-        .finally(() => { busy = false; });
+        .finally(() => lock(false));
     });
   }
 
@@ -523,11 +554,13 @@ async function chapterView() {
       svgEl("rect", { class: "scene-band", x: x0, y: PAD / 2, width: Math.max(x1 - x0 - 1, 1), height: PLOT_H - PAD }, svg);
     }
     visible = byTime.filter(l => l.t >= view[0] && l.t <= view[1]);
+    // the ring: the keyboard cursor while the plot has focus, else the selected line (none for a scene or leftover)
+    const ringed = document.activeElement === plot ? cursor : sel?.kind === "l" ? sel.value : null;
     visible.forEach((l, i) => {
       const c = svgEl("circle", { class: `dot ${l.score >= GOOD ? "good" : "weak"}`, cx: x(l.t), cy: y(l.order), r: 5,
                                   "data-order": l.order, "data-i": i }, svg);
       svgEl("title", {}, c).textContent = `line ${l.order} · ${l.scene} · score ${l.score.toFixed(2)}`;
-      if (keyOf(l) === cursor) svgEl("circle", { class: "dot-ring", cx: x(l.t), cy: y(l.order), r: 9 }, svg);
+      if (keyOf(l) === ringed) svgEl("circle", { class: "dot-ring", cx: x(l.t), cy: y(l.order), r: 9 }, svg);
     });
     const span = view[1] - view[0], fmt = span < 60 ? (t => `${t.toFixed(1)} s`) : clock;
     const ax = svgEl("svg", { width: w, height: AXIS_H, viewBox: `0 0 ${w} ${AXIS_H}` }, axis);
@@ -551,7 +584,11 @@ async function chapterView() {
     drawPlot();
     $("selection").textContent = `line ${l.order} at ${clock(l.t)}`;
   }
-  plot.addEventListener("focus", () => { if (at() < 0 && visible.length) moveCursor(0); });
+  plot.addEventListener("focus", () => {
+    if (sel?.kind === "l" && visible.some(l => keyOf(l) === sel.value)) cursor = sel.value; // start at the open line
+    if (at() < 0 && visible.length) moveCursor(0); else drawPlot();
+  });
+  plot.addEventListener("blur", () => { if (timing.open) drawPlot(); }); // the ring goes back to the selected line
   plot.addEventListener("keydown", e => {
     const i = at();
     if (e.key === "ArrowRight") moveCursor(i + 1);

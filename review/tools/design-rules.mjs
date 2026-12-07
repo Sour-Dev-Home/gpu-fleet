@@ -10,13 +10,15 @@ export const KINDS = [
   ["stage-button", ".stage button"],
   ["link-button", ".linkish"],
   ["field-large", ".field-large"],
+  ["row-button", ".rowbtn"], // a whole list row as one 44px target (ADR 0093 amends 0091 rule 10)
+  ["strip-block", ".cstrip .sb"], // a chart mark on the chapter strip: judged on colour and edge, not sized (ADR 0093)
   ["secondary", ".btn, button"],
   ["field", "input:is([type=text], [type=search], [type=number], :not([type])), select, textarea"],
   ["native", "input:is([type=checkbox], [type=radio], [type=range])"],
   ["pill", ".pill"],
   ["keep-circle", ".gp"], // not a control: judged on colour and motion (circleFindings), so not in SIZED
 ];
-export const SIZED = ["primary", "stage-button", "segment", "secondary", "field", "field-large", "pill"];
+export const SIZED = ["primary", "stage-button", "segment", "row-button", "secondary", "field", "field-large", "pill"];
 export const CONTROLS = "button, input:not([type=hidden]), select, textarea, [role=button], .btn";
 // what has an edge to judge at 3:1: controls (not image buttons, natives or disabled ones), segments, a frame tile's
 // frame (a kept one has no edge: the circle is its cue)

@@ -329,12 +329,36 @@ def _rows(ids: _Ids, light: bool) -> str:
         "<div class=lrow>Ch. 1, scene 3 " + pages.pill("todo", "to review") + "</div>"
         "<div class=lrow aria-current=true>Ch. 1, scene 4</div>"
     )
+    rowbtn = lambda a: (  # the chapter's whole-row target (ADR 0093): time range, muted id, a pill
+        f"<ul class=slist><li><button type=button class=rowbtn{a}>"
+        "1:24 to 4:12 <span class=dim>d1-s003</span> "
+        + pages.pill("todo", "to review")
+        + "</button></li></ul>"
+    )
+    block = lambda state, word, cur="": (  # one strip block, as chapter.js draws it (ADR 0093)
+        "<div class=cstrip><button type=button class='sb "
+        f"{state}' style='left:1px;width:calc(100% - 2px)' aria-label='1:24 to 4:12, {word}'{cur}>"
+        "</button></div>"
+    )
     return "".join(
         [
             _row(
                 "List row, current row",
                 ".lrow",
                 [_cell("paper", rows), _cell("on the stage", f"<div class=stage>{rows}</div>")],
+            ),
+            _row("Row button", ".rowbtn", _states(rowbtn, ids, light, disabled=False)),
+            _row(
+                "Strip block",
+                ".cstrip .sb",
+                [
+                    _cell("to review", block("new", "to review")),
+                    _cell("confirmed", block("done", "confirmed")),
+                    _cell("problem", block("conflict", "problem")),
+                    _cell("leftover", block("leftover", "to review")),
+                    _cell("skipped", block("skipped", "skipped")),
+                    _cell("selected", block("new", "to review", " aria-current=true")),
+                ],
             ),
             _row(
                 "Work card",

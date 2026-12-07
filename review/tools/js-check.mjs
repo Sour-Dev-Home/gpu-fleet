@@ -1384,6 +1384,14 @@ test("keep circle: ink off --fleet-head or halo off --fleet-stage is colour; a d
   assert.deepStrictEqual(DR.CIRCLE, { sel: ".gp", ink: ".gp-ink", halo: ".gp-halo", tokens: { ink: "fleet-head", halo: "fleet-stage" } });
   assert.ok(DR.KINDS.some(([k, s]) => k === "keep-circle" && s === DR.CIRCLE.sel));
 });
+test("kinds: the chapter's row button is sized before secondary; its strip block is a chart mark, not sized", () => {
+  const at = k => DR.KINDS.findIndex(([x]) => x === k);
+  assert.ok(at("row-button") >= 0 && at("row-button") < at("secondary"));
+  assert.ok(at("strip-block") >= 0 && at("strip-block") < at("secondary"));
+  assert.ok(DR.SIZED.includes("row-button") && !DR.SIZED.includes("strip-block"));
+  assert.deepStrictEqual(DR.KINDS.filter(([k]) => k === "row-button" || k === "strip-block"),
+                         [["row-button", ".rowbtn"], ["strip-block", ".cstrip .sb"]]);
+});
 test("kinds: an image button on the stage is an image button, not a stage button; the tile's frame is edged", () => {
   const at = k => DR.KINDS.findIndex(([x]) => x === k);
   assert.ok(at("image-button") >= 0 && at("image-button") < at("stage-button"));

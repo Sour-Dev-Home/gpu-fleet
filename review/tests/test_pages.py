@@ -756,6 +756,19 @@ def test_chapter_js_draws_the_new_page():
     )
 
 
+def test_chapter_js_row_buttons_one_save_at_a_time_and_the_ring_on_lines():
+    from fleet_review.pages import asset
+
+    js = asset("chapter.js").decode("utf-8")
+    assert '"row-open rowbtn"' in js and '"rowbtn"' in js  # the canonical row-button kind
+    # one choice save at a time: the form and the line box are disabled while one is pending
+    assert "let saving = false;" in js and "if (saving) return;" in js
+    # Skip for now and the leftover choices share one lock, with aria-busy on .acts
+    assert "aria-busy" in js and "[data-choice], [data-skip]" in js
+    # the ring marks the selected line, or the keyboard cursor while the plot has focus
+    assert 'sel?.kind === "l"' in js and "document.activeElement === plot" in js
+
+
 def test_listen_page_links_back_to_review(data, store):
     from fleet_review import pages
 

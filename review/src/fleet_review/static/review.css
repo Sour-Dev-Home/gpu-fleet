@@ -774,11 +774,13 @@ select {
 .chapter-tools { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-4); min-height: 40px;
   margin: var(--space-3) 0 var(--space-2); }
 .chapter-tools .sect { margin: 0 auto 0 0; }
-.cstrip { position: relative; height: 34px; margin: 0 0 4px; cursor: crosshair; user-select: none; touch-action: none; }
+.cstrip { position: relative; height: 34px; margin: 0 0 4px; cursor: crosshair; user-select: none; } /* drag is mouse-only: a touch still pans */
 .sb { position: absolute; top: 0; bottom: 0; box-sizing: border-box; min-height: 0; padding: 0; overflow: hidden;
   border: 1px solid var(--ink-soft); border-radius: 3px; background: transparent; cursor: pointer; }
 .sb:is(:hover, [data-force~=hover]):not(:disabled) { background: transparent; border-color: var(--ink); }
-.sb.done, .sb.done:is(:hover, [data-force~=hover]):not(:disabled) { background: var(--done); border-color: var(--done); }
+/* muted (a movie, described by hand) is filled like done, as the old strip drew it */
+.sb.done, .sb.done:is(:hover, [data-force~=hover]):not(:disabled),
+.sb.muted, .sb.muted:is(:hover, [data-force~=hover]):not(:disabled) { background: var(--done); border-color: var(--done); }
 .sb.conflict, .sb.conflict:is(:hover, [data-force~=hover]):not(:disabled) { border: 2px solid var(--conflict); }
 .sb.leftover, .sb.leftover:is(:hover, [data-force~=hover]):not(:disabled) { border-color: var(--ink-soft);
   background: repeating-linear-gradient(135deg, var(--ink-soft) 0 1.5px, transparent 1.5px 6px); }
@@ -831,10 +833,15 @@ details.timing > summary { min-height: 40px; box-sizing: border-box; padding: va
   gap: var(--space-3); min-height: 44px; border-bottom: 1px solid var(--rule-soft); }
 .srow:hover { background: color-mix(in srgb, var(--rule-soft) 45%, transparent); }
 .srow.current-row { background: var(--raised); }
-.row-open { all: unset; box-sizing: border-box; cursor: pointer; display: grid;
-  grid-template-columns: 1.4rem 7.6rem minmax(0, 1fr) auto; align-items: center; gap: 0 var(--space-3);
-  min-height: 44px; padding: var(--space-2) 0 var(--space-2) var(--space-3); font: var(--step--1) / 1.3 var(--font-text);
-  color: var(--ink); }
+/* the row button (ADR 0093 amends 0091 rule 10): a whole list row as one 44px target, no edge, left-aligned; the
+   chapter's scene rows and the panel's line rows share this box, /styleguide shows it */
+.rowbtn { all: unset; box-sizing: border-box; display: block; width: 100%; min-height: 44px; padding: var(--space-2) var(--space-3);
+  border-radius: 0; cursor: pointer; text-align: left; font: var(--step--1) / 1.3 var(--font-text); color: var(--ink); }
+.rowbtn:is(:focus-visible, [data-force~=focus]) { outline: 2px solid var(--accent); outline-offset: -2px; }
+/* no fill of its own (a fill would be an edge to judge at 3:1): the row it sits in shows the hover */
+.rowbtn:is(:hover, [data-force~=hover]):not(:disabled) { background: transparent; }
+.row-open { display: grid; grid-template-columns: 1.4rem 7.6rem minmax(0, 1fr) auto; align-items: center;
+  gap: 0 var(--space-3); }
 .row-open::after { content: ""; position: absolute; inset: 0; }              /* the whole row is the target */
 .row-open:focus-visible { outline: none; }
 .srow:has(.row-open:focus-visible) { outline: 2px solid var(--accent); outline-offset: -2px; border-radius: 2px; }
@@ -855,7 +862,7 @@ details.timing > summary { min-height: 40px; box-sizing: border-box; padding: va
 .dpanel h2 { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin: 0; padding: 0; border: 0;
   font-size: var(--step-1); }
 /* a pill keeps its canonical box (line-height 1.5, as on html) inside a tighter row or heading */
-.dpanel h2 .pill, .row-open .pill { font-family: var(--font-text); line-height: 1.5; }
+.dpanel h2 .pill, .rowbtn .pill { font-family: var(--font-text); line-height: 1.5; }
 .dpanel .sub-id { margin: 0.25rem 0 var(--space-3); color: var(--muted); font-size: var(--step--2); }
 .dpanel .pframe { display: block; width: 100%; aspect-ratio: 16 / 9; object-fit: cover; margin: 0 0 var(--space-3);
   border-radius: var(--radius); background: var(--fleet-stage); }
@@ -875,11 +882,9 @@ details.timing > summary { min-height: 40px; box-sizing: border-box; padding: va
 .choice-marks button { justify-self: start; }
 .dpanel .plines-title { margin: var(--space-4) 0 0; }
 .plines { list-style: none; margin: var(--space-2) 0 0; padding: 0; border-top: 1px solid var(--rule-soft); }
-.plines button { all: unset; box-sizing: border-box; cursor: pointer; width: 100%; display: grid;
-  grid-template-columns: 2.6rem minmax(0, 1fr) auto; gap: var(--space-2); align-items: center; min-height: 44px;
-  padding: var(--space-1) var(--space-2); border-bottom: 1px solid var(--rule-soft); }
-.plines button:hover { background: color-mix(in srgb, var(--rule-soft) 45%, transparent); }
-.plines button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.plines li { border-bottom: 1px solid var(--rule-soft); }
+.plines .rowbtn { display: grid; grid-template-columns: 2.6rem minmax(0, 1fr) auto; gap: var(--space-2); align-items: center; }
+.plines li:hover { background: color-mix(in srgb, var(--rule-soft) 45%, transparent); }
 .plines .num, .plines .w { color: var(--muted); }
 .plines .w { font-size: var(--step--2); }
 .dpanel .meta { margin-bottom: var(--space-3); padding-bottom: var(--space-3); }
@@ -892,8 +897,7 @@ details.timing > summary { min-height: 40px; box-sizing: border-box; padding: va
 .panel-host { list-style: none; padding: var(--space-3) 0 var(--space-4); border-bottom: 1px solid var(--rule-soft); }
 .panel-host .dpanel { position: static; }
 @media (max-width: 600px) {
-  .row-open { grid-template-columns: 1.4rem fit-content(9rem) minmax(0, 1fr); gap: 0.1rem var(--space-2);
-    padding-left: var(--space-2); }
+  .row-open { grid-template-columns: 1.4rem fit-content(9rem) minmax(0, 1fr); gap: 0.1rem var(--space-2); }
   .row-open > :first-child { grid-row: 1 / 3; }
   .row-open .t { grid-column: 2 / -1; grid-row: 1; }
   .row-open .id { grid-column: 2; grid-row: 2; }

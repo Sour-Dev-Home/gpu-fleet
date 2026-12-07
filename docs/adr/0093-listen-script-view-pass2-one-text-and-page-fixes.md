@@ -41,6 +41,9 @@ names and history as drawn, and approved the chapter re-mock with one change (re
    review needs an answer on every box and quiet-moment text.
 6. Every undoable save shows ADR 0091's toast with **Undo**; one page per PR, in ADR 0091's order.
 
+Amends ADR 0091 (rule 10): two new kinds for the chapter page — the row button (a whole list row as one 44px target)
+and the strip block (a chart mark judged on colour and edge, not size), each with a /styleguide sample.
+
 ## Consequences
 - A review takes more clicks: every importance is pressed by hand, and the listening room asks for one full play
   before it can mark. The agreement measure (ADR 0067) stops counting unexamined defaults as confirmations.
@@ -60,6 +63,7 @@ names and history as drawn, and approved the chapter re-mock with one change (re
 | Pass 2 B | Pass 2 C, "Sheet": one row per text (place, a frame, the brief, importance, verdict), the rest opening under the row, a Show filter, and "Agree with every proposal" with Undo | Density, a whole scene on one screen, and a one-press way to accept the model's importances | A bulk pass (for example importance only on reference scenes) becomes a common task |
 | One atomic Save review (`review` action, one transaction) | Three requests behind one button | A new action and a store method | Never, unless the three parts get separate owners |
 | Undo a revert by a copy row | Allow a revert of a revert in `Store.revert` | A longer History; the copy's link to its revert is only its reason | History grows hard to read, or revert chains are needed elsewhere |
+| Two new kinds, the row button and the strip block (amends ADR 0091 rule 10) | Drift entries for the chapter's rows and strip blocks | Two more kinds in the canonical set to keep in /styleguide and design-check | A third page needs a whole-row target or a chart mark that neither kind fits |
 | Heard per tab, in `sessionStorage` | Heard stored on the server | A heard state that survives a new tab or another machine | More than one person reviews the same scene |
 
 ## Alternatives considered
