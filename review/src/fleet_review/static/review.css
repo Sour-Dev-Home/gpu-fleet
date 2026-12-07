@@ -821,6 +821,25 @@ select {
   stroke: var(--conflict);
   stroke-width: 2;
 }
+.strip .fill.leftover {
+  fill: url(#leftover-hatch);
+  stroke: var(--ink-soft);
+  stroke-width: 1.5;
+  stroke-dasharray: 4 3;
+}
+.strip #leftover-hatch line {
+  stroke: var(--muted);
+  stroke-width: 1;
+}
+.strip .fill.skipped {
+  fill: var(--rule-soft);
+  stroke: var(--muted);
+  stroke-width: 1;
+}
+.scene-list .row-links {
+  display: flex;
+  gap: var(--space-3);
+}
 .strip .block:focus {
   outline: none;
 }

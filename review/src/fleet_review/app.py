@@ -628,9 +628,14 @@ def create_app(
             )
         except bible.BibleFileError:
             bible_text = "unreadable"
-        return pages.chapter_page(
-            chapter, table is not None, pages.chapter_summary(listed), listed, bible_text
+        lefts = [
+            {"start": x.start, "end": x.end, "url": x.url}
+            for x in leftovers.find(chapter, scenes, views, store)
+        ]
+        summary = pages.chapter_summary(
+            listed, lefts, leftovers.coverage(chapter, scenes, views, store)
         )
+        return pages.chapter_page(chapter, table is not None, summary, listed, bible_text)
 
     @app.get("/history/{scene}", response_class=HTMLResponse)
     def history(scene: str):
@@ -1331,7 +1336,20 @@ def create_app(
     @app.get("/api/chapter/{chapter}")
     def api_chapter(chapter: str):
         mine, items, run = chapter_of(chapter)
-        return chapter_payload(chapter, mine, items, run, choices.marks(store, chapter))
+        scenes, views, _ = state()
+        ext = leftovers.extent(chapter, scenes, views)
+        return chapter_payload(
+            chapter,
+            mine,
+            items,
+            run,
+            choices.marks(store, chapter),
+            leftovers=leftovers.find(chapter, scenes, views, store),
+            skipped=[
+                s for s in leftovers.stretches(store) if s.chapter == chapter and s.as_ == "skip"
+            ],
+            extent_end=ext[1] if ext else 0.0,
+        )
 
     @app.post("/api/chapter/{chapter}/choices")
     def save_choices(chapter: str, body: dict):

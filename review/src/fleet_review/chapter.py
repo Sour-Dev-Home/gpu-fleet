@@ -8,9 +8,11 @@ run writes it with borders.json).
 """
 
 import json
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+from .leftovers import Leftover, Stretch
 from .pages import status_of
 from .sources import SceneBorders, SourceError
 from .state import QueueItem, SceneView
@@ -140,8 +142,12 @@ def chapter_payload(
     borders_items: dict[str, QueueItem],
     run: Run,
     choices: dict[str, dict] | None = None,
+    leftovers: Sequence[Leftover] = (),
+    skipped: Sequence[Stretch] = (),
+    extent_end: float = 0.0,
 ) -> dict:
-    """GET /api/chapter/{chapter}: ids, numbers and states only; never script or heard text."""
+    """GET /api/chapter/{chapter}: ids, numbers and states only; never script or heard text. `leftovers` and
+    `skipped` are this chapter's (ADR 0090); `extent_end` is where its scenes end, so a leftover there is inside."""
     scenes = []
     for v in views:
         s = v.borders
@@ -167,7 +173,9 @@ def chapter_payload(
     lines = [{k: x[k] for k in keys} for x in run.lines or []]
     return {
         "chapter": chapter,
-        "duration": max([s["end"] for s in scenes] + [x["end"] for x in lines], default=0.0),
+        "duration": max(
+            [s["end"] for s in scenes] + [x["end"] for x in lines] + [extent_end], default=0.0
+        ),
         "scenes": scenes,
         "lines": lines,
         "choices": {  # every scene, its current mark (unmarked: no keys, not none)
@@ -175,6 +183,11 @@ def chapter_payload(
         },
         "acceptance": acceptance(run),
         "notes": run.notes,
+        "leftovers": [
+            {"start": x.start, "end": x.end, "url": x.url, "before": x.before, "after": x.after}
+            for x in leftovers
+        ],
+        "skipped": [{"id": x.id, "start": x.start, "end": x.end} for x in skipped],
     }
 
 

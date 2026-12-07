@@ -226,14 +226,20 @@ function borders() {
       sec.dataset.start = sliders.start.value; sec.dataset.end = sliders.end.value; // now saved
       show();
       status.textContent = "saved";
-      toast(`${action === "confirm" ? "Confirmed" : "Saved"} · start frame ${frameOf(+sliders.start.value)}` +
-            ` · end frame ${frameOf(+sliders.end.value)}`);
-      if (r.next) setTimeout(() => { location.href = r.next; }, 700);
+      backToQueue(`${action === "confirm" ? "Confirmed" : "Saved"} the borders of ${sec.dataset.scene}.`, r.recorded);
     })
     .catch(e => { status.textContent = e.message; toast(e.message, true); });
   confirm?.addEventListener("click", () => send("confirm")); // a leftover page has neither (leftover.js sends)
   save?.addEventListener("click", () => send("save"));
   show();
+}
+
+// A saved border or card goes back to the queue with its toast: the queue restores `fleet-toast` and shows Undo for
+// `recorded` (the same key leftover.js writes). The reply's `next` stays for other callers; the page no longer follows it.
+function backToQueue(said, recorded) {
+  try { sessionStorage.setItem("fleet-toast", JSON.stringify({ said, recorded: recorded ?? [] })); }
+  catch { /* storage refused: the queue shows no toast */ }
+  location.href = "/";
 }
 
 function card() {
@@ -250,8 +256,8 @@ function card() {
   });
   const send = action => post(`/api/scene/${sec.dataset.scene}/card`, {action, card: value()})
     .then(r => {
-      status.textContent = "saved"; toast("Scene card saved");
-      if (r.next) setTimeout(() => { location.href = r.next; }, 700);
+      status.textContent = "saved";
+      backToQueue(`Saved the scene card of ${sec.dataset.scene}.`, r.recorded);
     })
     .catch(e => { status.textContent = e.message; toast(e.message, true); });
   document.getElementById("add-person").addEventListener("click", () => {

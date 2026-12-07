@@ -716,17 +716,26 @@ def stretch_changed_page(
 _TO_REVIEW = ("new", "low", "neighbour", "stale")
 
 
-def chapter_summary(scenes: list[dict]) -> dict:
+def chapter_summary(
+    scenes: list[dict], leftovers: Sequence[dict] = (), coverage: int | None = None
+) -> dict:
     """What the chapter page's header says (ADR 0083): counts by state and the scene to open next, the first of the
     rail's To do (a problem first, then story order; UI review M-3: the primary and the list agree).
-    `scenes` is the /api/chapter/{chapter} list: each has `scene` and `state`."""
+    `scenes` is the /api/chapter/{chapter} list: each has `scene` and `state`. `leftovers` (start, end, url) and
+    `coverage` (percent of the chapter in a scene) are ADR 0090's; with no scene left to review, the next is the
+    first leftover."""
     first = next((s["scene"] for s in scenes if s["state"] == "conflict"), None)
+    nxt = first or next((s["scene"] for s in scenes if s["state"] in _TO_REVIEW), None)
     return {
         "total": len(scenes),
         "done": sum(s["state"] == "done" for s in scenes),
         "to_review": sum(s["state"] in _TO_REVIEW for s in scenes),
         "problems": sum(s["state"] == "conflict" for s in scenes),
-        "next": first or next((s["scene"] for s in scenes if s["state"] in _TO_REVIEW), None),
+        "next": nxt,
+        "leftovers": len(leftovers),
+        "leftover_secs": sum(x["end"] - x["start"] for x in leftovers),
+        "coverage": coverage,
+        "next_url": leftovers[0]["url"] if nxt is None and leftovers else None,
     }
 
 
@@ -775,9 +784,15 @@ def chapter_page(
         "<div id=notes></div>"
         f"<div class=chapter-grid>{rows}{panel}</div></section>"
     )
-    open_n = summary["to_review"] + summary["problems"]
+    k = summary.get("leftovers", 0)
+    open_n = summary["to_review"] + summary["problems"] + k
     nxt = summary["next"]
-    if nxt is None:
+    if nxt is None and summary.get("next_url"):
+        primary = (
+            f"<a class='btn p' href='{esc(summary['next_url'], quote=True)}'>Review next →</a>"
+        )
+        why = "Every scene is confirmed; a leftover is in no scene."
+    elif nxt is None:
         primary = "<button class='btn p' disabled>Review next →</button>"
         why = "Every scene is confirmed"
     else:
@@ -820,6 +835,12 @@ def chapter_page(
         title=f"Chapter {chapter}",
         status=("todo", f"{open_n} to review") if open_n else ("ok", "all confirmed"),
         summary=f"{summary['total']} scenes · {summary['done']} confirmed · {summary['problems']} with a problem"
+        + (f" · covered {summary['coverage']}%" if summary.get("coverage") is not None else "")
+        + (
+            f" · {k} leftover{'s' if k != 1 else ''} ({secs(summary['leftover_secs'])} s)"
+            if k
+            else ""
+        )
         + (f" · bible {bible}" if bible else ""),
         primary=primary,
         primary_why=why,

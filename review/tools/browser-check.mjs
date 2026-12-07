@@ -272,14 +272,15 @@ try {
   await b.js(`${V}.currentTime = 53; 0`); await b.until(`!${V}.seeking`);
   await click(b, "[data-set=end]");
   await click(b, "#save");
-  check("Save shows a toast with the frames",
-        await b.until("/^Saved · start frame \\d+ · end frame \\d+$/.test(document.getElementById('toast').textContent)", 5000),
+  // Task 9: a save goes straight back to the queue, whose toast says what was saved and carries Undo
+  check("after Save, the page returns to the queue", await b.until("location.pathname === '/'", 5000),
+        await b.js("location.pathname"));
+  check("Save shows the toast on the queue, with Undo",
+        await b.until(`document.querySelector('#toast.show')?.textContent.startsWith('Saved the borders of d1-s006.')
+          && !!document.querySelector('#toast .undo')`, 5000),
         await b.js("document.getElementById('toast').textContent"));
   const politeness = () => b.js("(t => `${t.getAttribute('role')} ${t.getAttribute('aria-live')}`)(document.getElementById('toast'))");
   check("a notice is a polite status", await politeness() === "status polite", await politeness());
-  check("after Save, Save is disabled again", await b.js("document.getElementById('save').disabled"), "");
-  check("after Save, the page moves on", await b.until("location.pathname !== '/scene/d1-s006'", 5000),
-        await b.js("location.pathname"));
 
   // Finding the listening room (maintainer's demo test, 2026-12-04): a button by the title, F/A hint, links in the
   // chapter view's list (the queue page's scenes table left it, ADR 0092)
@@ -350,8 +351,9 @@ try {
   check("one dot per matched line",
         await b.until(`document.querySelectorAll('#alignment circle.dot').length === ${payload.lines.length}`, 10000),
         payload.lines.length);
-  const ch = await b.js(`({blocks: [...document.querySelectorAll('#strip a.block')].map(a => a.getAttribute('aria-label')),
-    hrefs: [...document.querySelectorAll('#strip a.block')].map(a => a.getAttribute('href')),
+  const SB = "#strip a.block:not(:has(.leftover, .skipped))"; // scene blocks (leftovers and skipped are checked below)
+  const ch = await b.js(`({blocks: [...document.querySelectorAll('${SB}')].map(a => a.getAttribute('aria-label')),
+    hrefs: [...document.querySelectorAll('${SB}')].map(a => a.getAttribute('href')),
     good: document.querySelectorAll('#alignment circle.dot.good').length,
     weak: document.querySelectorAll('#alignment circle.dot.weak').length})`);
   check("one strip block per scene", ch.blocks.length === payload.scenes.length, ch.blocks.length);
@@ -381,7 +383,8 @@ try {
     document.body.appendChild(cprobe); const red = getComputedStyle(cprobe).color; cprobe.remove();
     const hollow = f => f.fill === 'none' || f.fill === 'rgba(0, 0, 0, 0)';
     const conflicts = fills.filter(f => f.state.includes('conflict'));
-    const odd = fills.filter(f => !f.state.includes('conflict') && !hollow(f) && f.fill !== ink);
+    const own = f => /leftover|skipped/.test(f.state); // hatched / muted blocks are checked on their own below
+    const odd = fills.filter(f => !own(f) && !f.state.includes('conflict') && !hollow(f) && f.fill !== ink);
     const badConflict = conflicts.filter(f => !(hollow(f) && f.stroke === red));
     return {href: p && p.getAttribute('href'), rows: document.querySelectorAll('#scene-list li').length,
       pills: document.querySelectorAll('#scene-list li .pill').length, odd: odd.map(f => f.state + ' ' + f.fill),
@@ -394,6 +397,27 @@ try {
         nextScene && fr.href === `/scene/${nextScene.scene}`, `${fr.href} vs ${nextScene && nextScene.scene}`);
   check("every scene row has a state pill", fr.rows === payload.scenes.length && fr.pills === fr.rows, `${fr.pills}/${fr.rows}`);
   check("strip fills are ink or hollow", fr.odd.length === 0, fr.odd.join(" | "));
+  // Task 9: leftovers hatched and linked, skipped stretches muted and linked to History, a History link per row
+  const left = await b.js(`(() => ({
+    hatched: [...document.querySelectorAll('#strip a.block rect.fill.leftover')].map(r => ({
+      href: r.closest('a').getAttribute('href'), label: r.closest('a').getAttribute('aria-label'),
+      fill: getComputedStyle(r).fill, dash: getComputedStyle(r).strokeDasharray})),
+    skipped: [...document.querySelectorAll('#strip a.block rect.fill.skipped')].map(r => r.closest('a').getAttribute('href')),
+    history: [...document.querySelectorAll('#scene-list li')].map(li => li.querySelector("a[href^='/history/']")?.getAttribute('href')),
+    summary: document.querySelector('.phead')?.textContent || ''}))()`);
+  check("a leftover is a hatched block linking its page, labelled with its seconds",
+        left.hatched.length === payload.leftovers.length
+          && left.hatched.every((h, i) => h.href === payload.leftovers[i].url && /^leftover, [\d.]+ s in no scene$/.test(h.label)
+            && h.fill.includes('leftover-hatch') && h.dash !== 'none'), JSON.stringify(left.hatched));
+  check("a skipped stretch is a muted block linking its History",
+        left.skipped.length === payload.skipped.length
+          && left.skipped.every((h, i) => h === `/history/${payload.skipped[i].id}`), left.skipped.join(" "));
+  check("every scene row links its History",
+        left.history.length === payload.scenes.length
+          && left.history.every((h, i) => h === `/history/${payload.scenes[i].scene}`), left.history.join(" "));
+  check("the summary line carries the coverage",
+        /covered \d+%/.test(left.summary) && (payload.leftovers.length === 0 || /\d+ leftovers? \([\d.]+ s\)/.test(left.summary)),
+        left.summary.slice(0, 200));
   const wantConflicts = payload.scenes.filter(s => s.state === "conflict").length;
   check("conflict blocks render hollow with a red outline",
         fr.conflicts === wantConflicts && fr.badConflict.length === 0, `${fr.conflicts}/${wantConflicts} ${fr.badConflict.join(" | ")}`);
@@ -469,7 +493,7 @@ try {
   // zoom again (about 11 s across), then drag 12 px inside one block: under 0.5 s, so nothing redraws and the
   // release lands on the same link; the click that follows must not open the scene
   await dragAcross(g.x0, g.x1, g.y);
-  const blk = await b.js(`(() => { const r = [...document.querySelectorAll('#strip a.block rect')]
+  const blk = await b.js(`(() => { const r = [...document.querySelectorAll('${SB} rect')]
     .map(e => e.getBoundingClientRect()).reduce((a, c) => c.width > a.width ? c : a);
     return {x: r.x + r.width / 2, y: r.y + r.height / 2}; })()`);
   const r2 = await b.js("document.getElementById('axis-range').textContent");

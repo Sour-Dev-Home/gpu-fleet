@@ -13,6 +13,7 @@ const STATE_WORDS = {
   conflict: "conflict", neighbour: "neighbour changed", stale: "stale", low: "low confidence",
   new: "not reviewed", done: "confirmed", muted: "movie, described by hand",
 };
+const secs = x => x.toFixed(1).replace(/\.0$/, ""); // leftovers.secs
 const clock = t => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, "0")}`;
 
 function svgEl(name, attrs = {}, parent = null) {
@@ -153,12 +154,38 @@ async function chapterView() {
     const lineCount = document.createElement("span");
     lineCount.className = "num";
     lineCount.textContent = String(data.lines.filter(l => l.scene === sc.scene).length);
-    li.append(open, pill, lineCount, choices, listen);
+    const history = document.createElement("a");
+    history.href = `/history/${name}`; history.textContent = "History";
+    history.setAttribute("aria-label", `History of ${sc.scene}`);
+    const links = document.createElement("span");
+    links.className = "row-links";
+    links.append(listen, history);
+    li.append(open, pill, lineCount, choices, links);
     list.appendChild(li);
   }
 
   function drawStrip() {
     const s = surface("strip"); w = s.w;
+    // a leftover is hatched (the pattern's strokes come from CSS tokens); a skipped stretch is a muted block
+    const hatch = svgEl("pattern", { id: "leftover-hatch", width: 6, height: 6, patternUnits: "userSpaceOnUse",
+                                     patternTransform: "rotate(45)" }, svgEl("defs", {}, s.svg));
+    svgEl("line", { x1: 0, y1: 0, x2: 0, y2: 6 }, hatch);
+    for (const lo of data.leftovers) {
+      if (!inView(lo.start, lo.end)) continue;
+      const a = svgEl("a", { href: lo.url, class: "block",
+                             "aria-label": `leftover, ${secs(lo.end - lo.start)} s in no scene` }, s.svg);
+      const x0 = clampX(x(lo.start)), x1 = clampX(x(lo.end));
+      titled(svgEl("rect", { class: "fill leftover", x: x0 + 1.5, y: 4, width: Math.max(x1 - x0 - 4, 1),
+                             height: 34, rx: 3 }, a), `leftover · ${secs(lo.end - lo.start)} s in no scene`);
+    }
+    for (const sk of data.skipped) {
+      if (!inView(sk.start, sk.end)) continue;
+      const a = svgEl("a", { href: `/history/${encodeURIComponent(sk.id)}`, class: "block",
+                             "aria-label": `${sk.id}: skipped, nothing to describe` }, s.svg);
+      const x0 = clampX(x(sk.start)), x1 = clampX(x(sk.end));
+      titled(svgEl("rect", { class: "fill skipped", x: x0 + 1.5, y: 4, width: Math.max(x1 - x0 - 4, 1),
+                             height: 34, rx: 3 }, a), `${sk.id} · skipped, nothing to describe`);
+    }
     for (const sc of data.scenes) {
       if (!inView(sc.start, sc.end)) continue;
       const a = svgEl("a", { href: `/scene/${encodeURIComponent(sc.scene)}`, class: "block",

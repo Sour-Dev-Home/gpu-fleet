@@ -714,7 +714,41 @@ def test_chapter_summary_counts_and_picks_the_next_scene():
             {"scene": "d", "state": "muted"},
         ]
     )
-    assert s == {"total": 4, "done": 1, "to_review": 1, "problems": 1, "next": "b"}
+    assert s["total"] == 4 and s["done"] == 1 and s["to_review"] == 1 and s["problems"] == 1
+    assert s["next"] == "b" and s["leftovers"] == 0 and s["next_url"] is None
+
+
+_LO = [{"start": 25.0, "end": 30.0, "url": "/leftover/d1/25.000-30.000"}]
+
+
+def test_chapter_summary_line_counts_coverage_and_leftovers():
+    from fleet_review.pages import chapter_page, chapter_summary
+
+    done = [{"scene": "a", "state": "done"}, {"scene": "b", "state": "done"}]
+    html = chapter_page("d1", True, chapter_summary(done, _LO, 90), done)
+    assert "2 scenes · 2 confirmed · 0 with a problem · covered 90% · 1 leftover (5 s)" in html
+    two = _LO + [{"start": 40.0, "end": 42.5, "url": "/leftover/d1/40.000-42.500"}]
+    html = chapter_page("d1", True, chapter_summary(done, two, 80), done)
+    assert "covered 80% · 2 leftovers (7.5 s)" in html
+    html = chapter_page("d1", True, chapter_summary(done, [], 100), done)
+    assert "0 with a problem · covered 100%" in html and "leftover" not in html.lower()
+
+
+def test_a_leftover_keeps_the_chapter_from_being_all_confirmed():
+    from fleet_review.pages import chapter_page, chapter_summary
+
+    done = [{"scene": "a", "state": "done"}]
+    html = chapter_page("d1", True, chapter_summary(done, _LO, 90), done)
+    assert "1 to review" in html and "all confirmed" not in html
+    assert "<a class='btn p' href='/leftover/d1/25.000-30.000'>Review next →</a>" in html
+
+
+def test_a_scene_to_review_still_comes_before_a_leftover():
+    from fleet_review.pages import chapter_page, chapter_summary
+
+    sc = [{"scene": "a", "state": "new"}]
+    html = chapter_page("d1", True, chapter_summary(sc, _LO, 90), sc)
+    assert "<a class='btn p' href='/scene/a'>Review a →</a>" in html and "2 to review" in html
 
 
 def test_chapter_summary_with_everything_confirmed_has_no_next():
