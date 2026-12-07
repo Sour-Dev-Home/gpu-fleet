@@ -161,6 +161,9 @@ if (args[0] === "--mutate" && !MUTATIONS[mutate]) {
 const results = [];
 let ok = true;
 const check = (name, pass, got) => { ok &&= !!pass; results.push(`${pass ? "PASS" : "FAIL"} ${name}: ${got}`); };
+// A JSON literal safe to splice into page code: escapes characters that could end a script or a line.
+const ESC = { "<": "\\u003C", ">": "\\u003E", "/": "\\u002F", "\u{2028}": "\\u2028", "\u{2029}": "\\u2029" };
+const lit = s => JSON.stringify(s).replace(/[<>/\u{2028}\u{2029}]/gu, c => ESC[c]);
 const LIB = [parseColor, over, luminance, contrast, stripUserAction].map(f => f.toString()).join("\n");
 
 let demo, b;
@@ -201,7 +204,7 @@ try {
         if (mutate) await b.js(`(() => { ${MUTATIONS[mutate]}; return true; })()`);
         await sleep(300);
         const opts = { page, width, drift, colourCheck: !dark, KINDS, CONTROLS, EDGED, COLOUR_RULES };
-        const got = await b.js(`(() => { ${LIB}\nreturn (${collect.toString()})(${JSON.stringify(opts)}); })()`);
+        const got = await b.js(`(() => { ${LIB}\nreturn (${collect.toString()})(${lit(opts)}); })()`);
         records.push(...got.records);
         for (const id of got.matched) matched.add(id);
         unparsed.n += got.unparsed.n;
