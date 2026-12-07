@@ -55,6 +55,38 @@ def test_flag_notes_match_whole_line_keys():
     }
 
 
+def test_gap_overflow_reason_with_a_trailing_colon_lands_on_its_line_not_demo_1():
+    doc = {
+        "entries": [box(1, seq=2), box(12, seq=3)],
+        "flags": [
+            {
+                "flag": "gap-overflow",
+                "reasons": ["line demo:12: the brief needs 3.1 s; the gap is 2.0 s less a 0.3 s margin"],
+            }
+        ],
+    }  # fmt: skip
+    assert pp.flag_notes(doc) == {"box:demo:12": ["The brief may run into the next voice."]}
+
+
+def test_silent_unsure_lands_on_the_silent_texts_never_on_the_box_it_follows():
+    doc = {
+        "entries": [
+            box(12, seq=2),
+            {"id": "silent:1", "type": "silent", "seq": 3},
+            {"id": "silent:2", "type": "silent", "seq": 4},
+            {"id": "silent:10", "type": "silent", "seq": 5},
+        ],
+        "flags": [
+            {
+                "flag": "silent-unsure",
+                "reasons": ["silent:1, silent:2 follow line demo:12: the gap may include the recorder's wait"],
+            }
+        ],
+    }  # fmt: skip
+    note = ["The model was not sure this moment is quiet."]
+    assert pp.flag_notes(doc) == {"silent:1": note, "silent:2": note}
+
+
 def test_progress_line():
     es = [{"id": "a"}, {"id": "b"}]
     assert pp.progress_line(es, {"a": "correct"}) == "1 of 2 have a verdict."

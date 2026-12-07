@@ -83,9 +83,10 @@ def flag_notes(doc: dict) -> dict[str, list[str]]:
             continue
         text = " ".join(r for r in f.get("reasons", []) if isinstance(r, str))
         for e in doc["entries"]:
-            if e["type"] in ("box", "choice"):
-                pat = rf"\bline {re.escape(_line_key(e))}(?![\w:])"
-            elif e["type"] == "silent":
+            if e["type"] in ("box", "choice") and f["flag"] != "silent-unsure":
+                # `line demo:12: ...` (a trailing colon) matches; demo:1 is not demo:12
+                pat = rf"\bline {re.escape(_line_key(e))}(?!\w)(?!:\w)"
+            elif e["type"] == "silent" and f["flag"] == "silent-unsure":
                 pat = rf"(?<![\w:]){re.escape(e['id'])}(?![\w:])"
             else:
                 continue
