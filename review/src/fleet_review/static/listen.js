@@ -437,8 +437,8 @@ async function listenRoom() {
   const choices = $("switches").closest("details")?.querySelector("summary");
   if (choices) choices.textContent = `The mod's open choices (${$("switches").children.length})`;
 
-  // unplaced lines: no time, so not on the timeline; a click speaks them as the mod would read them
-  $("unplaced-title").textContent = `Not placed: ${data.unplaced.length} ${data.unplaced.length === 1 ? "line" : "lines"}`;
+  // unplaced lines: no time, so not on the timeline; a click speaks them as the mod would read them (the heading is
+  // the page's "Not placed": the list itself is the count)
   for (const u of data.unplaced) {
     const li = document.createElement("li"), b = document.createElement("button"), span = document.createElement("span");
     const text = P.unplacedText(u, data.table);
