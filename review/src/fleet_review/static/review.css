@@ -79,6 +79,7 @@
   --fleet-scene: #f2794a;
   --fleet-cut: #b9ad97;
   --fleet-event: #e0b44c;
+  --fleet-conflict: #ef6b5f; /* a problem, on the stage (ADR 0091): about 5.9:1 on --fleet-stage, 5.4:1 on --fleet-stage-2 */
   --fleet-head: #f3efe6;
   --fleet-ghost: #8a7f6c;
 }
@@ -1404,6 +1405,7 @@ button.p:is(:hover, [data-force~=hover]):not(:disabled), .btn.p:is(:hover, [data
 /* to do is ink, not the accent (the accent is the primary action and the focus ring only), so a problem's red pill
    stands out from it (final re-review N2) */
 .pill.todo { color: var(--ink-soft); } .pill.ok { color: var(--done); } .pill.bad { color: var(--conflict); }
+.stage .pill.bad { color: var(--fleet-conflict); }
 .pill.stale { color: var(--stale); }
 .moved { font-size: var(--step--2); font-weight: 600; color: var(--fleet-ink); } /* census failure 6: accent was 3.08:1 */
 .rail kbd { margin-right: 0.15rem; }
@@ -1615,3 +1617,18 @@ p.empty { margin: var(--space-4) 0; padding: 0; color: var(--muted); }
 .field-error { color: var(--conflict); font-size: var(--step--1); }
 .stage .row-title { font: 600 var(--step--1) var(--font-text); color: var(--fleet-dim); text-transform: none;
   letter-spacing: 0; }
+
+/* ---- /styleguide sample grid (ADR 0091): layout only; every sample uses the rules above ---- */
+.sg { --sg-w: none; }
+.sg-themes { display: flex; flex-wrap: wrap; gap: var(--space-4); margin-bottom: var(--space-6); }
+.sg-theme { flex: 1 1 24rem; max-width: var(--sg-w); min-width: 0; padding: var(--space-4); background: var(--paper);
+  color: var(--ink); border: 1px solid var(--rule-soft); border-radius: var(--radius); }
+.sg-theme.light { color-scheme: light; }
+.sg-theme.dark { color-scheme: dark; }
+.sg-row { margin: 0 0 var(--space-5); }
+.sg-cells { display: flex; flex-wrap: wrap; gap: var(--space-4); align-items: flex-start; }
+.sg-cell { margin: 0; display: grid; gap: var(--space-1); justify-items: start; min-width: 0; }
+.sg-cell figcaption, .sg-measure { font-size: var(--step--2); color: var(--muted); }
+.sg-measure { margin: 0; display: grid; grid-template-columns: auto 1fr; gap: 0 var(--space-2); }
+.sg-measure dd { margin: 0; }
+.sg-sample .toast { position: static; transform: none; opacity: 1; }

@@ -19,6 +19,7 @@ from fastapi.responses import (
 )
 
 from . import bible, choices, listen, namecands, names, pages, pass2review, pass2rules
+from . import styleguide as inventory
 from .chapter import chapter_dirs, chapter_payload, line_detail, load_run
 from .chapter import scene_state as chapter_scene_state
 from .gcloud import TokenError
@@ -101,8 +102,11 @@ def create_app(
     table: Path | None = None,
     cues: Path | None = None,
     runner: Runner | None = None,
+    styleguide: bool = False,
 ) -> FastAPI:
-    """`runner` runs jobs from the scene page (ADR 0069); None (the demo, ruling C10) offers no run anywhere."""
+    """`runner` runs jobs from the scene page (ADR 0069); None (the demo, ruling C10) offers no run anywhere.
+    `styleguide` registers /styleguide, the design inventory (ADR 0091): the demo only, so `fleet-review serve` on
+    real data keeps its route surface (ADR 0046)."""
     data = data.resolve()
     table = (
         table.resolve() if table is not None else None
@@ -259,6 +263,12 @@ def create_app(
             agreement_table(),
             names_todo(scenes),
         )
+
+    if styleguide:
+
+        @app.get("/styleguide", response_class=HTMLResponse)
+        def styleguide_page():
+            return inventory.page()
 
     def names_todo(scenes) -> int | None:
         """The names link's count: the names on the card (ADR 0088: undecided and not waiting, or back from waiting).

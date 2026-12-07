@@ -313,3 +313,14 @@ def test_every_page_has_one_toast_and_loads_its_timing_before_review_js():
     assert "<div id=toast class=toast role=status aria-live=polite></div>" in html
     assert html.index("/static/toast-plan.js") < html.index("/static/review.js")
     assert "toast-plan.js" in assets()
+
+
+def test_a_problem_on_the_stage_has_its_own_token():
+    # ADR 0091: --conflict is dark on the dark stage; the stage's own red is 4.5:1 on both stage fills
+    from cssfacts import decls
+
+    t = _themes()["light"]
+    assert t["fleet-conflict"] == "#ef6b5f"
+    for bg in STAGE_BACKS:
+        assert _contrast(t["fleet-conflict"], t[bg]) >= 4.5, bg
+    assert decls(".stage .pill.bad")["color"] == "var(--fleet-conflict)"

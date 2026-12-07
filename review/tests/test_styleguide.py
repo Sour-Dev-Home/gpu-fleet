@@ -1,0 +1,214 @@
+"""/styleguide (ADR 0091): demo only, behind the token, every canonical kind in both themes, and the drift data."""
+
+import json
+import re
+
+from conftest import BASE, PORT, TOKEN
+from fastapi.testclient import TestClient
+from fleet_review import styleguide
+from fleet_review.app import create_app
+from fleet_review.media import Media
+
+
+def _app(data, store, **kw):
+    return create_app(
+        data, TOKEN, PORT, store=store, media=Media(data, run=lambda argv: None), **kw
+    )
+
+
+def _client(data, store, **kw):
+    c = TestClient(_app(data, store, **kw), base_url=BASE, raise_server_exceptions=False)
+    assert c.get(f"/?t={TOKEN}", follow_redirects=False).status_code == 303
+    return c
+
+
+def test_styleguide_is_not_served_by_default(data, store):
+    assert _client(data, store).get("/styleguide").status_code == 404
+
+
+def test_styleguide_is_served_when_asked_and_only_with_the_token(data, store):
+    assert _client(data, store, styleguide=True).get("/styleguide").status_code == 200
+    assert (
+        TestClient(_app(data, store, styleguide=True), base_url=BASE).get("/styleguide").status_code
+        == 403
+    )
+
+
+def test_only_the_demo_asks_for_the_styleguide(tmp_path, data, monkeypatch):
+    import uvicorn
+    from fleet_review import app as app_module
+    from fleet_review import cli
+
+    seen: dict = {}
+    monkeypatch.setattr(
+        cli, "build_demo", lambda d: (d / "table").mkdir(parents=True, exist_ok=True)
+    )
+    monkeypatch.setattr(
+        Media, "build_proxies_in_background", lambda self, jobs, on_error=None: None
+    )
+    monkeypatch.setattr(app_module, "create_app", lambda *a, **kw: seen.update(kw) or object())
+    monkeypatch.setattr(uvicorn, "run", lambda app, **kw: None)
+    assert cli.main(["demo", "--data", str(tmp_path / "demo"), "--no-browser"]) == 0
+    assert seen["styleguide"] is True
+    assert cli.main(["serve", "--data", str(data), "--no-browser"]) == 0
+    assert seen["styleguide"] is False
+
+
+def test_the_inventory_shows_every_canonical_kind_in_both_themes():
+    html = styleguide.page()
+    for title in styleguide.SECTIONS:
+        assert f">{title}</h2>" in html, title
+    for mark in (
+        "btn p",
+        "class=btn ",
+        "class=seg ",
+        "class=linkish",
+        "class=thumb",
+        "pill todo",
+        "pill ok",
+        "pill bad",
+        "pill stale",
+        "field-large",
+        "class=lrow",
+        "aria-current=true",
+        "card-rule needs",
+        "ref-panel",
+        "class=stage",
+        "note conflict",
+        "note stale",
+        "note plain",
+        "p class=empty",
+        "details class=how",
+        "class=sect",
+        "row-title",
+        "toast show has-undo",
+        "toast show error",
+        "class=dirty",
+        "field-error",
+        "class=moved",
+        "type=checkbox",
+        "type=radio",
+        "type=range",
+    ):
+        assert mark in html, mark
+    assert (
+        html.count("class='sg-theme light'")
+        == html.count("class='sg-theme dark'")
+        == len(styleguide.SECTIONS)
+    )
+
+
+def test_a_problem_pill_is_shown_on_the_stage():  # ADR 0091: --fleet-conflict
+    html = styleguide.page()
+    assert "<div class=stage><span data-sg-measure class='pill bad'>conflict</span></div>" in html
+    assert ">on the stage</figcaption>" in html
+
+
+def test_forced_states_and_canonical_samples_are_marked():
+    html = styleguide.page()
+    for s in ("hover", "focus", "active"):
+        assert f"data-force={s}" in html, s
+    assert "data-canon" in html and "data-sg-measure" in html
+
+
+def test_every_disabled_sample_names_a_visible_reason():  # rule 3
+    html = styleguide.page()
+    found = re.findall(r"<(?:button|input|select|textarea)\b[^>]*\sdisabled\b[^>]*>", html)
+    assert found
+    for tag in found:
+        rid = re.search(r"aria-describedby=([\w-]+)", tag)
+        assert rid and f"id={rid.group(1)}>" in html, tag
+
+
+def _decision_groups(html: str) -> list[str]:
+    return re.findall(r"<div class=seg [^>]*data-decision[^>]*>.*?</div>", html)
+
+
+def _unsaved_pressed(groups: list[str]) -> list[str]:
+    """Pressed or checked options in decision groups that do not carry data-saved."""
+    bad = []
+    for g in groups:
+        for tag in re.findall(r"<(?:button|input)\b[^>]*>", g):
+            if ("aria-pressed=true" in tag or " checked" in tag) and "data-saved" not in tag:
+                bad.append(tag)
+    return bad
+
+
+def test_no_decision_sample_is_pre_selected():  # rule 4: only a saved answer shows as pressed
+    groups = _decision_groups(styleguide.page())
+    assert groups
+    assert _unsaved_pressed(groups) == []
+    assert any("aria-pressed=true" not in g for g in groups)  # the empty start
+    assert any("data-saved" in g for g in groups)  # the saved answer
+    assert styleguide.page().count("data-saved") == sum(g.count("data-saved") for g in groups)
+
+
+def test_a_pre_selected_decision_option_is_caught():
+    bad = "<div class=seg role=group data-decision><button aria-pressed=true>A</button></div>"
+    assert _unsaved_pressed(_decision_groups(bad)) != []
+
+
+def test_ids_are_unique_on_the_page():
+    ids = re.findall(r"\bid=([\w-]+)", styleguide.page())
+    assert len(ids) == len(set(ids))
+    assert ids.count("toast") == 1  # the page's own toast; the samples never reuse it
+
+
+def _drift_data(html: str):
+    return json.loads(
+        re.search(
+            r"<script type=application/json id=sg-drift>(.*?)</script>", html, re.DOTALL
+        ).group(1)
+    )
+
+
+def test_the_drift_section_shows_each_open_case_and_carries_it_as_data(monkeypatch):
+    d = styleguide.Drift(
+        "D99",
+        "queue",
+        "an invented case",
+        (".x-today",),
+        ("size",),
+        "<span class=x-today>a</span>",
+        "<span>b</span>",
+    )
+    monkeypatch.setattr(styleguide, "DRIFT", (d,))
+    html = styleguide.page()
+    assert (
+        ">D99 <span>queue · an invented case</span></p>" in html
+        and "<span class=x-today>a</span>" in html
+    )
+    assert _drift_data(html) == [{"id": "D99", "selectors": [".x-today"], "rules": ["size"]}]
+
+
+def test_no_drift_left_says_so(monkeypatch):
+    monkeypatch.setattr(styleguide, "DRIFT", ())
+    html = styleguide.page()
+    assert "<p class=empty>No drift left.</p>" in html and _drift_data(html) == []
+
+
+def test_drift_cases_are_unique_known_and_checked_ones_name_selectors():
+    ids = [d.id for d in styleguide.DRIFT]
+    assert len(ids) == len(set(ids))
+    for d in styleguide.DRIFT:
+        assert set(d.rules) <= set(styleguide.RULES), d.id
+        assert d.selectors or not d.rules, d.id
+        assert " disabled" not in d.today, (
+            d.id
+        )  # a drift sample never shows a disabled control without its reason
+
+
+def test_drift_lists_the_page_rules_task_3_left_non_canonical():  # addendum C
+    by_id = {d.id: set(d.selectors) for d in styleguide.DRIFT}
+    assert {
+        ".nrow .fields input.box:focus",
+        ".nrow .fields textarea.forms:focus",
+        ".ncard .field:focus",
+    } <= by_id["D18"]
+    assert {
+        ".bible .cands .row button:hover:not(:disabled)",
+        "ul.todo a:hover",
+        ".nrow .open-row:hover:not(:disabled)",
+        ".cand .play:hover:not(:disabled)",
+    } <= by_id["D7"]
+    assert ".filters input[type=search]" in by_id["D1"]

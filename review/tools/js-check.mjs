@@ -1193,3 +1193,19 @@ test("every static script of the toast parses", () => {
   for (const f of ["toast-plan.js", "review.js"])
     assert.doesNotThrow(() => new vm.Script(readFileSync(join(STATIC, f), "utf8"), { filename: f }), f);
 });
+
+// styleguide.js: the inventory's measured line and token names (ADR 0091)
+const SG = load("styleguide.js").Styleguide;
+test("the inventory names every token a colour resolves to, and none for transparent", () => {
+  const resolved = { ink: "rgb(20, 20, 20)", rule: "rgb(20, 20, 20)", paper: "rgb(243, 239, 230)" };
+  assert.deepStrictEqual(plain(SG.tokenNames("rgb(20, 20, 20)", resolved)), ["ink", "rule"]);
+  assert.deepStrictEqual(plain(SG.tokenNames("rgba(0, 0, 0, 0)", resolved)), []);
+});
+test("the inventory knows the stage's problem token", () => {
+  assert.ok(SG.TOKENS.includes("fleet-conflict"));
+});
+test("the inventory's measured line", () => {
+  assert.equal(SG.format({ height: 40, padTop: "7.65px", padRight: "13.77px", padBottom: "7.65px",
+                           padLeft: "13.77px", radius: "8px", fontSize: "15.3px" }),
+               "40 high · pad 7.7/13.8 · radius 8 · 15.3px");
+});
