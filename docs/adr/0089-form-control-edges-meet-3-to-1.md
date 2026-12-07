@@ -1,6 +1,6 @@
 # 0089: Form-control borders get their own token and meet 3:1
 
-**Status:** Proposed
+**Status:** Accepted (maintainer, 2026-12-06: "approve both")
 **Date:** 2026-12-06
 
 Amends the look of [ADR 0047](0047-review-app-look-demo-and-browser-check.md) (one soft rule colour for every border)
