@@ -396,14 +396,56 @@ def test_borders_page_has_one_primary_and_the_keys_in_the_rail(data, store):
     assert "<kbd>S</kbd>" in rail and "<kbd>E</kbd>" in rail and "id=listen-btn" in rail
 
 
-def test_borders_header_has_origin_and_confidence_and_history_has_a_count(data, store):
+def test_borders_header_says_whose_borders_and_no_consequence(data, store):
     view = scene_views(load_scenes(data), store)["ch1-s002"]
-    head = scene_page(view, None, False)
-    head = head[: head.index("class=cols") if "class=cols" in head else head.index("class='cols")]
-    assert "start from" in head and "confidence" in head
-    assert ">History (0 saves)</a>" in scene_page(view, None, False)
-    assert ">History (1 save)</a>" in scene_page(view, None, False, saves=1)
-    assert ">History (3 saves)</a>" in scene_page(view, None, False, saves=3)
+    html = scene_page(view, None, False)
+    head = html[: html.index("class=cols") if "class=cols" in html else html.index("class='cols")]
+    assert "<p class=kick>Scene ch1-s002</p>" in head  # no event id, no kind words
+    assert "<span>Machine borders</span>" in head
+    assert "confidence" not in head and "start from" not in head
+    assert "class=why" not in head and "keeps" not in html
+    assert "<span id=dirty class=dirty hidden>Not saved</span>" in head
+    assert "<details class=how><summary>How this page works</summary>" in html
+    assert html.index("<details class=how>") < html.index("class='cols")
+
+
+def test_borders_summary_follows_the_origins(data, store):
+    sha = next(s for s in load_scenes(data) if s.scene == "ch1-s002").sha256
+    store.add("ch1-s002", "border.start", "set", 11.0, based_on=sha)
+    view = scene_views(load_scenes(data, store), store)["ch1-s002"]
+    assert "<span>Start yours, end machine</span>" in scene_page(view, None, False)
+    store.add("ch1-s002", "border.end", "set", 29.0, based_on=sha)
+    view = scene_views(load_scenes(data, store), store)["ch1-s002"]
+    assert "<span>Your borders</span>" in scene_page(view, None, False)
+
+
+def test_border_rows_have_an_error_slot_and_frames_sit_in_a_closed_fold(data, store):
+    html = scene_page(scene_views(load_scenes(data), store)["ch1-s002"], None, False)
+    for n in ("start", "end"):
+        assert f"<div class=border-row id=row-{n}>" in html
+        assert (
+            f"<span id={n}-moved class=moved hidden></span><span id={n}-bad class=field-error hidden></span>"
+            in html
+        )
+    assert "<details class=frames><summary>Exact frames</summary>" in html
+    assert "<details class=frames open" not in html
+    assert "<dt>Machine confidence</dt>" in html
+    assert "window 0:00 &ndash; 1:00" in html
+    assert "id=f-head" in html and "id=f-start" in html and "id=f-end" in html
+    assert "<span>Playhead <b id=playhead class=num></b></span>" in html
+    assert "<p><span id=dirty" not in html  # the reason lives in the header on the scene page
+
+
+def test_borders_rail_history_has_no_count_and_the_card_waits_for_confirm(data, store):
+    from fleet_review.state import card_state
+    from test_state import draft
+
+    view = scene_views(load_scenes(data), store)["ch1-s002"]
+    html = scene_page(view, card_state(view, draft(), store), widen=False)
+    assert ">History</a>" in html and "saves)" not in html
+    rail = html[html.index("class=rail") :]
+    assert "How this page works" not in rail
+    assert "<p class=empty>Confirm the borders to open the scene card.</p>" in html
 
 
 def test_history_page_escapes_and_offers_revert(store):
@@ -968,9 +1010,9 @@ def test_scene_page_kicker_words(data, store):
     )
     views = scene_views(load_scenes(data, store), store)
     left = scene_page(views["ch1-x001"], None, False)
-    assert "Scene ch1-x001 · leftover</p>" in left
+    assert "Scene ch1-x001</p>" in left and "leftover</p>" not in left
     evt = scene_page(views["ch1-s002"], None, False)
-    assert "in-engine scene</p>" in evt
+    assert "Scene ch1-s002</p>" in evt and "in-engine scene</p>" not in evt
 
 
 # the leftover page (ADR 0090): the scene page's stage bounded to the leftover, four equal choices, no primary
@@ -1139,3 +1181,12 @@ def test_a_reason_and_scene_id_are_escaped_on_the_card_and_in_the_list():
     g = Grab()
     g.feed(card_of(qpage([item], card_span=(10.0, 30.0))))
     assert [json.loads(k) for k in g.keys] == [list(item.key)]
+
+
+def test_leftover_stage_has_frames_without_confidence_and_keeps_its_dirty_reason():
+    from fleet_review.pages import leftover_page
+
+    html = leftover_page(_decision(), cuts=[], others=[])
+    assert "<details class=frames><summary>Exact frames</summary>" in html
+    assert "Machine confidence" not in html and "id=row-start" in html
+    assert "<p><span id=dirty class=dirty hidden></span></p>" in html

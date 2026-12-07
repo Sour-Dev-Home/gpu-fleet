@@ -1458,3 +1458,32 @@ js-check: 148 tests. Cost $0.
 - The rewritten check found three layout faults in code that had passed its unit tests: the sliding Keep | Drop,
   the fields jumping up, and the clipped "Drop". A screenshot found the fourth: the first fix for the clipped
   "Drop" broke "Suggested:" in the middle of the word.
+
+## 2026-12-07: the border editor in the design system (ADR 0093)
+
+**Built:** the scene border editor follows its approved "After" board. An invalid pair shows one red line on the row
+that caused it ("Before the start" on End, "After the end" on Start) instead of the accent line under the stage. A
+disabled Save says only what blocks it ("Fix the end first", "No border moved"), and the "Save keeps it" line is
+gone. Times read `1:30.00`, a move reads "6.00 s earlier", and frame numbers sit in a closed "Exact frames" fold. The
+kicker is just the scene, the summary says whose borders these are, and History has no count. The rules live in a
+small pure script, `borders-plan.js` (the clock, the moved words, the save state), tested in Node; the page draws
+from it.
+
+**Learned:**
+- *A `summary` with `display: flex` loses its triangle* in Chromium and Edge. The "Exact frames" fold looked like a
+  bold label, not something to open; the screenshots showed it and the final review named it. The fix keeps the
+  summary a `list-item` and reaches 40px with padding, as the other fold on the page does.
+- *Round once, from the smallest unit.* A clock built from seconds and `toFixed(2)` prints 59.999 s as `0:60.00`;
+  built from rounded centiseconds it prints `1:00.00`.
+- *What counts as "changed" must match what is shown.* Save was enabled by a 1 ms difference (a slider step) while
+  the clock and the moved words showed nothing. Now "changed" means at least half a frame, the same threshold the
+  words use.
+- *Use the canonical kind, not a near copy.* The row error first got a new `.invalid` class; the inventory already
+  had `.field-error` for exactly this.
+
+**Numbers:** browser-check 200 checks (was 185 on the queue run); js-check 157 tests; review pytest 1441 passed.
+`scripts/check.sh` exit 0. Three tasks and one final fix wave, each reviewed. Cost $0.
+
+**Failures along the way:**
+- The fold without a marker and the reason floating at the top of the buttons got past three task reviews that read
+  the diff; the screenshots found them.
