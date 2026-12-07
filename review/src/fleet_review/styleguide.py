@@ -455,7 +455,7 @@ DRIFT: tuple[Drift, ...] = (
         "bible",
         "stage-like buttons outside .stage, edged in --fleet-ink",
         ("#lightbox button", ".bible .cands .row button"),
-        ("size", "contrast"),
+        (),  # D1 excuses their size; no contrast finding: shown, not checked
         "<div class=bible><div class=cands><div class=row><button type=button>Not this one</button></div></div></div>",
         "<div class=stage><button type=button>Not this one</button></div>",
     ),
@@ -463,7 +463,12 @@ DRIFT: tuple[Drift, ...] = (
         "D5",
         "names, chapter, bible",
         "five selected styles; canonical is the pressed segment",
-        (".ncard button.ans.p", ".strip .ring", ".bible .cands .place-marker"),
+        (
+            ".ncard button.ans.p",
+            ".strip .ring",
+            ".bible .cands .place-marker",
+            ".alignment .dot.sel",
+        ),
         ("primary", "colour"),
         "<div class=ncard><button type=button class='ans p'>Name</button></div>",
         "<div class=seg role=group aria-label=Kind><button type=button aria-pressed=true>Name</button>"
@@ -474,7 +479,7 @@ DRIFT: tuple[Drift, ...] = (
         "names",
         "a pill-shaped button",
         (".cand .play",),
-        ("size",),
+        (),  # D1 excuses its size; the radius is not a checked rule: shown, not checked
         "<div class=cand><button type=button class=play>Play</button></div>",
         "<div class=stage><button type=button>Play</button></div>",
     ),
@@ -514,8 +519,8 @@ DRIFT: tuple[Drift, ...] = (
         "D10",
         "history",
         "kinds as coloured chips; revert in --stale",
-        (".kind.revert",),
-        ("colour",),
+        (),  # the demo draws no revert row; the rule is still in review.css: shown, not checked
+        (),
         "<table class=history><tr><td><span class='kind revert'>revert</span></td></tr></table>",
         "<p>Revert</p>",
     ),
@@ -523,8 +528,8 @@ DRIFT: tuple[Drift, ...] = (
         "D12",
         "bible",
         "unsaved marked in --accent",
-        (".bible input.filled", ".bible textarea.filled", ".bible .flag"),
-        ("colour",),
+        (),  # the demo draws no filled, unsaved card; the rules are still in review.css: shown, not checked
+        (),
         "<div class=bible><p class=flag>edited</p></div>",
         "<span class=dirty>Not saved</span>",
     ),
