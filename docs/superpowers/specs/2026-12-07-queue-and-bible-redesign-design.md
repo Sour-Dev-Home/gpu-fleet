@@ -32,9 +32,10 @@ additions to the canonical set) · **Builds on:** ADR 0083 (page frame), 0084 (w
 
 **Approved as a whole, 2026-12-07,** with one change: frames behind "Show N more" no longer keep the model's pick
 silently (see "Show more"). Items once marked proposed now read **(approved 2026-12-07)**. ADR 0092 stays Proposed.
-Nothing is built until the high-fidelity mockups are approved.
+**Queue C and Bible C mockups approved 2026-12-07 (border card primary: "Check this scene →").** The implementation
+plan comes next; nothing is built before it is approved.
 
-**Mockups:** the concept boards (kept outside the repo): `queue-c.html` and `bible-c.html`, being revised to the
+**Mockups:** the concept boards (kept outside the repo): `queue-c.html` and `bible-c.html`, approved 2026-12-07, matching the
 decisions above. `queue-a`, `queue-b`, `bible-a` and `bible-b` are the rejected directions. Inputs, also local only:
 the design-system census and the story-bible page audit (problems P1-P11), both on demo data.
 
@@ -94,7 +95,7 @@ order is today's `order[i.scene]` (the scene list's order: chapters in story ord
 | 1 | Disagree | conflict (two saves overlap). Marked **needs you**: a `bad` pill. |
 | 2 | Borders | never checked ("not reviewed"), neighbour changed, low confidence, stale (borders) |
 | 3 | Leftovers | time in no scene (ADR 0090's `panel="leftover"` items) |
-| 4 | Describe | a job not run on a confirmed scene (ADR 0069's `run-<type>` items) |
+| 4 | Describe | a job not run on a confirmed scene (ADR 0069's `run-<type>` items); also a scene grown by a leftover join that already had pass 1 output, because its descriptions do not cover the added seconds (ADR 0090, decided 2026-12-07) |
 | 5 | Check | **(approved 2026-12-07)** the review of what ran or was drafted: the scene card (`card`), names (`names`), the story bible (`bible`), pass 2 (`pass2`). Panel order inside it: card, names, bible, pass2 (names feed the bible, the bible feeds pass 2). |
 
 Within stage 2 the four reasons are equal: only chapter order decides. This is what makes a border fix's
@@ -138,7 +139,7 @@ One work card (ADR 0091: the card that holds the next action, `--accent` top rul
 6. **The leftover's decision block** (Leftovers only, decided), between the bar and the actions; the same block the
    leftover page shows (ADR 0090, "The leftover page", which holds the details):
    - a player over the leftover plus about 2 s on each side (ADR 0090's leftover preview), with the video's own
-     controls and no autoplay **(proposed, needs the maintainer's OK)**;
+     controls and no autoplay **(approved 2026-12-07)**;
    - one line per neighbour scene, `Before: d1-s004 · in-engine scene · 32 s · "…"` and `After: …`, the quote being
      the script-table text of that scene's nearest placed line; a side with no scene has no line;
    - one line on spoken lines: "No spoken lines", "2 spoken lines, from d1-s005's event", or "Spoken lines not
@@ -154,13 +155,13 @@ One work card (ADR 0091: the card that holds the next action, `--accent` top rul
    | Describe | Run pass 1 **(approved 2026-12-07: runs from the card)** | `POST /api/run/<scene>`, stays on the queue |
    | Check | Open the scene card → / Open names → / Open the story bible → / Open pass 2 → | the item's `url` or `#card` |
 
-   **The leftover card's choices (proposed, needs the maintainer's OK where marked):**
+   **The leftover card's choices (approved 2026-12-07):**
    - No primary: a `.btn.p` on one choice would be a pre-selected answer. This is an exception to ADR 0091's "one
-     primary per work card" **(proposed, needs the maintainer's OK)**.
+     primary per work card" **(approved 2026-12-07)**.
    - From the card, "Make it a scene" and "Nothing to describe here" take the whole leftover (there are no sliders);
      an Add button is absent on a side with no scene (ADR 0090's edge cases).
-   - Trimming: the card's title, "41 s after d1-s004", links to the leftover page, where the sliders are **(proposed,
-     needs the maintainer's OK)**. No extra button or hint.
+   - Trimming: the card's title, "41 s after d1-s004", links to the leftover page, where the sliders are **(approved 2026-12-07)**.
+     No extra button or hint.
    - Each choice shows its result as the Undo toast (below) and the next card replaces this one.
 
 8. **"Why this order?"**: a closed `details` under the actions (decided): the three reasons from the decision, in
@@ -188,7 +189,7 @@ Under the page header, one line: "12 of 21 done in d1" and a bar (6px, track `--
 - **open** = the chapter's queue items (deck cards; file problems excluded);
 - **done** = one per finished unit: each scene whose borders are `confirmed()`, each leftover made a scene or skipped
   (ADR 0090's rows) or added to a neighbour (its live border row with the `leftover joined:` reason, ADR 0090)
-  **(the join count proposed, needs the maintainer's OK)**, each job type in state `done` or running on a runnable scene, each reviewed scene card and pass 2
+  **(the join count approved 2026-12-07)**, each job type in state `done` or running on a runnable scene, each reviewed scene card and pass 2
   scene, a confirmed bible, decided names;
 - **total** = done + open. It can grow (a leftover appears) and a unit can move back from done to open (a confirmed
   scene goes stale), which is the truth.
@@ -218,7 +219,7 @@ about a second.
   which posts `/api/correction/<id>/revert` for each id (newest first) and reloads.
 - Skip's toast: "Skipped d1-s004 for now." with Undo (unskip).
 - A leftover choice on the card stays on the queue: its toast says the result, "Added 41 s to d1-s004.", "Made
-  d1-x001 from 41 s.", "Marked 41 s as nothing to describe." **(wording proposed, needs the maintainer's OK)**, with
+  d1-x001 from 41 s.", "Marked 41 s as nothing to describe." **(wording approved 2026-12-07)**, with
   Undo reverting the ids the request returned, newest first (ADR 0090: a join is one border row, a new scene three,
   a skip one).
 - Run's toast: "Started pass 1 on d1-s004." **without** Undo: a started run cannot be taken back (ADR 0091's rule 2
@@ -244,7 +245,7 @@ note above it.
   item's work page, honouring skips (the chapter page's "Review next →" and old bookmarks keep working).
 - `/api/queue` gains `stage` and `skipped` on each item; `rank` goes.
 - Keys: Enter on the focused primary (focus starts there; on a leftover card, which has no primary, focus starts on
-  the player, so Enter picks nothing **(proposed, needs the maintainer's OK)**); `s` skip (see above); `u` Undo while a toast shows
+  the player, so Enter picks nothing **(approved 2026-12-07)**); `s` skip (see above); `u` Undo while a toast shows
   **(approved 2026-12-07)**. Keys are ignored while focus is in a field.
 
 ### What the "All scenes" table becomes
@@ -411,8 +412,7 @@ Components used, all from ADR 0091: page frame (`.phead`), work card (one `--acc
 reference panel, stage panel, frame tile, note, empty state, toast with Undo, primary, secondary, stage button, link
 button, segmented choice (stage variant), image button, field box, pill (`todo`, `ok`, `bad`, `stale`), `.sect`
 label, `details` fold, the glyphs → ← ✓ · …, and on the leftover card the scene page's video player. If ADR 0091's
-inventory has no entry for the player, it joins the additions below as a fourth **(proposed, needs the maintainer's
-OK)**.
+inventory has no entry for the player, it joins the additions below as a fourth **(approved 2026-12-07)**.
 
 Colour meanings used: `--accent` act here (the primary, the work card's rule, focus, links); `--conflict` the `bad`
 "needs you" pill and file-problem note; `--done` the `ok` pills and the progress fill; `--stale` the "Splits off" and
