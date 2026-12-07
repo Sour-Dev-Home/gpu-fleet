@@ -1073,6 +1073,25 @@ def create_app(
         items = {i.scene: i for i in build_queue(scenes, store, ds) if i.panel == "borders"}
         return mine, items, load_run(folder, mine[0].borders.source_sha256)
 
+    def _bible_frames(st, mine, views, rows, marks):
+        """Each card's frames (ADR 0092): current picks, candidates and every marked shot, the first 8 flagged.
+        Also the strips (entity_strips), which the page's card header still counts."""
+        order = [s.scene for s in mine]
+        wanted = {a["scene"] for e in st.entities for a in e["appearances"]} & set(order)
+        extra = {k.rpartition(":")[0] for m in marks.values() for k in m}
+        cand_scenes = {c["scene"] for e in st.entities for c in e.get("candidates") or []}
+        read = {
+            s: listen.read_shots(inside(data, data / s))
+            for s in (wanted | cand_scenes | extra) & set(order)
+        }
+        cands = bible.candidate_frames(st.entities, read)
+        strips = bible.entity_strips(st.entities, order, {s: read[s] for s in wanted},
+                                     {s: views[s].end.value for s in wanted if s in views})  # fmt: skip
+        frames = bible.card_frames(
+            st.entities, strips, cands, bible.line_texts(rows), order, marks, read
+        )
+        return {i: bible.flag_shown(f) for i, f in frames.items()}, strips
+
     @app.get("/chapter/{chapter}/bible", response_class=HTMLResponse)
     def bible_page(chapter: str):
         scenes, views, _ = state()
@@ -1083,24 +1102,10 @@ def create_app(
         if st is None:
             return HTMLResponse(pages.bible_page(chapter, None, [], {}, None), status_code=404)
         mine = sorted((s for s in scenes if s.chapter == chapter), key=lambda s: s.start)
-        order = [s.scene for s in mine]
-        wanted = {a["scene"] for e in st.entities for a in e["appearances"]} & set(order)
-        cand_scenes = {c["scene"] for e in st.entities for c in e.get("candidates") or []}
-        read = {
-            s: listen.read_shots(inside(data, data / s))
-            for s in wanted | (cand_scenes & set(order))
-        }
-        cands = bible.candidate_frames(st.entities, read)
-        strips = bible.entity_strips(
-            st.entities,
-            order,
-            {s: read[s] for s in wanted},
-            {
-                s: views[s].end.value for s in wanted if s in views
-            },  # the reviewed end, as the room's
-        )
         names, roles = listen.read_names_and_roles(folder)
         rows = listen.table_rows(table, {s.event for s in mine})
+        marks = bible.current_marks(store, chapter, st.draft_sha, st.entities)
+        frames, strips = _bible_frames(st, mine, views, rows, marks)
         run = load_run(folder, mine[0].source_sha256)
         cards = bible.speaker_cards([(s.scene, s.event) for s in mine], run.lines, rows, names)
         if cards:  # "name known from", the names page's own label (ADR 0070)
@@ -1123,12 +1128,72 @@ def create_app(
             chapter, st, [sp["speaker"] for sp in names or []], strips, cards,
             has_names=names is not None, has_lines=run.lines is not None, labels=labels,
             shown={sp["speaker"]: bible.display_name(sp) for sp in names or []},
-            frames=bible.card_frames(st.entities, strips, cands, bible.line_texts(rows), order),
-            places=places, placed=placed, stale_placed=stale_placed, moved=moved, drafted=drafted,
+            frames=frames, marks=marks, places=places, placed=placed, stale_placed=stale_placed, moved=moved,
+            drafted=drafted,
         )  # fmt: skip
 
+    def _checked(
+        folder: Path, new: list[dict], rows: list[dict] | None, order: list[str], draft: bool
+    ):
+        """Today's blockers before a bible row: the script table (final review I4) and bible.problems."""
+        if rows is None:  # the script-run and table-name checks need it, as the room's do
+            raise HTTPException(400, pass2rules.NO_SCRIPT)
+        names, roles = listen.read_names_and_roles(folder)
+        found = bible.problems(new, names, rows,
+                               [r["text"] for r in rows if isinstance(r.get("text"), str)],
+                               listen.load_config(data), draft=draft,
+                               scene_ids=order, roles=roles)  # fmt: skip
+        if found:
+            raise HTTPException(400, "; ".join(found))
+
+    def _mark(chapter: str, folder: Path, st, body: dict, mine, views, rows, order):
+        """ADR 0092 (ruling B1): the reviewer's Keep/Drop answers for one card. A Keep on an unpicked shot or a Drop
+        on a picked one changes the pick (today's bible row, through the checks); every answer then writes one marks
+        row. What changes is computed from the server's entity, not the page's (two tabs)."""
+        answers, id_ = body.get("marks"), body.get("id")
+        if not (isinstance(answers, dict) and answers
+                and all(isinstance(k, str) and v in bible.ANSWERS for k, v in answers.items())):  # fmt: skip
+            raise HTTPException(400, 'marks maps frame keys to "keep" or "drop"')
+        e = next((x for x in st.entities if x["id"] == id_), None)
+        if e is None:
+            raise HTTPException(400, f"no entity {id_}")
+        marks = bible.current_marks(store, chapter, st.draft_sha, st.entities)
+        frames, _ = _bible_frames(st, mine, views, rows, marks)
+        listed = {
+            bible.frame_key(f["scene"], f["shot"]): (f["scene"], f["shot"]) for f in frames[id_]
+        }
+        if bad := sorted(k for k in answers if k not in listed):
+            raise HTTPException(400, f"not a frame of {id_}: {', '.join(bad)}")
+        picked = {(a["scene"], n) for a in e["appearances"] for n in a["shots"]}
+        # any listed tile may be kept, a dropped one too (ruling B4)
+        also = frozenset(listed.values())
+        new = st.entities
+        try:
+            for k, answer in answers.items():
+                scene, shot = listed[k]
+                if answer == "keep" and (scene, shot) not in picked:
+                    new = bible.set_shot(new, id_, scene, shot, True, order, also=also)
+                elif answer == "drop" and (scene, shot) in picked:
+                    new = bible.set_shot(new, id_, scene, shot, False, order)
+        except ValueError as err:
+            raise HTTPException(400, f"bad mark: {err}") from err
+        recorded = []
+        if new != st.entities:  # a pick changed: today's shot path (ruling B2)
+            _checked(folder, new, rows, order, draft=True)
+            recorded.append(store.add(chapter, bible.TARGET, "set", new,
+                                      based_on=st.draft_sha, producer=st.draft["model"]).id)  # fmt: skip
+            if (folder / bible.PLACES).exists():
+                bible.mirror_places(folder, chapter, st.draft_sha, store, new)
+        after = bible.with_answers(marks, id_, answers)
+        recorded.append(store.add(chapter, bible.MARKS, "set", after,
+                                  based_on=st.draft_sha, producer=st.draft["model"]).id)  # fmt: skip
+        ne = next(x for x in new if x["id"] == id_)
+        return {"recorded": recorded,
+                "picked": [[a["scene"], n] for a in ne["appearances"] for n in a["shots"]],
+                "marks": after[id_], "warnings": bible.warnings(new)}  # fmt: skip
+
     def _save_bible(chapter: str, body: dict):
-        scenes, _, _ = state()
+        scenes, views, _ = state()
         folder = chapter_dirs(data, scenes).get(chapter)
         if folder is None:
             raise HTTPException(404, f"no chapter {chapter}")
@@ -1175,6 +1240,10 @@ def create_app(
             )  # fmt: skip
             bible.mirror_places(folder, chapter, st.draft_sha, store, st.entities)
             return {"recorded": [c.id]}
+        mine = sorted((s for s in scenes if s.chapter == chapter), key=lambda s: s.start)
+        rows = listen.table_rows(table, {s.event for s in mine})
+        if action == "mark":
+            return _mark(chapter, folder, st, body, mine, views, rows, order)
         try:
             if action == "edit":
                 if st.draft.get("method") == "speaker-first":
@@ -1198,7 +1267,7 @@ def create_app(
                 new = st.entities
             else:
                 raise HTTPException(
-                    400, "action must be edit, merge, split, shot, place or confirm"
+                    400, "action must be edit, merge, split, shot, place, mark or confirm"
                 )
         except (KeyError, StopIteration, ValueError, TypeError, AttributeError) as e:
             raise HTTPException(400, f"bad {action}: {type(e).__name__}: {e}") from e
@@ -1215,29 +1284,30 @@ def create_app(
                 400,
                 f"{len(st.skipped)} scene(s) were not read: tick the acknowledgement to confirm anyway",
             )
-        rows = listen.table_rows(table, {s.event for s in scenes if s.chapter == chapter})
-        if (
-            rows is None
-        ):  # final review I4: the script-run and table-name checks need it, as the room's do
-            raise HTTPException(400, pass2rules.NO_SCRIPT)
-        names, roles = listen.read_names_and_roles(folder)
-        found = bible.problems(new, names, rows,
-                               [r["text"] for r in rows if isinstance(r.get("text"), str)],
-                               listen.load_config(data), draft=action != "confirm",
-                               scene_ids=order, roles=roles)  # fmt: skip
-        if found:
-            raise HTTPException(400, "; ".join(found))
+        _checked(folder, new, rows, order, draft=action != "confirm")
+        marks = bible.current_marks(store, chapter, st.draft_sha, st.entities)
         if action == "confirm":
+            # ADR 0092: every listed frame of every card is answered, hidden ones too
+            frames, _ = _bible_frames(st, mine, views, rows, marks)
+            if left := bible.to_mark(new, frames, marks):
+                raise HTTPException(400, f"{pages.count(len(left), 'character')} still to mark")
             bible.confirm(folder, st, new)  # first: a failed write leaves no confirm row
         kind = "confirm" if action == "confirm" else "set"
         c = store.add(
             chapter, bible.TARGET, kind, new, based_on=st.draft_sha, producer=st.draft["model"]
         )
+        recorded = [c.id]
+        moved = body["scenes"] if action == "split" else []
+        if any(k.rpartition(":")[0] in moved for k in marks.get(body.get("id"), {})):
+            # the moved scenes' answers leave the old card (ruling B3); the new card starts unmarked
+            recorded.append(store.add(chapter, bible.MARKS, "set",
+                                      bible.without_scenes(marks, body["id"], moved),
+                                      based_on=st.draft_sha, producer=st.draft["model"]).id)  # fmt: skip
         if (
             folder / bible.PLACES
         ).exists():  # a card an edit filled is no longer waiting for the worker
             bible.mirror_places(folder, chapter, st.draft_sha, store, new)
-        return {"recorded": [c.id], "warnings": bible.warnings(new)}
+        return {"recorded": recorded, "warnings": bible.warnings(new)}
 
     @app.post("/api/chapter/{chapter}/bible")
     def save_bible(chapter: str, body: dict):

@@ -41,6 +41,24 @@ def test_export_writes_only_reviewed_items(data, store):
     assert card["setting"] == "fixed" and len(paths) == 2
 
 
+def test_export_ignores_marks(data, store):
+    # ADR 0092: the reviewer's Keep/Drop answers stay in the review store; bible.json and pass 2 never see them
+    scenes = load_scenes(data)
+    for target, value in (("start", 10.0), ("end", 30.0)):
+        store.add("ch1-s002", f"border.{target}", "confirm", value, based_on=scenes[1].sha256)
+    before = {p: p.read_bytes() for p in export(data, store)}
+    store.add(
+        "ch1",
+        "bible.marks",
+        "set",
+        {"char-01": {"ch1-s002:2": "keep"}},
+        based_on="x",
+        producer="m:1",
+    )
+    after = {p: p.read_bytes() for p in export(data, store)}
+    assert before and after == before
+
+
 def test_export_writes_movies_and_every_scenes_kind(data, store):
     scenes = load_scenes(data)
     for scene in ("ch1-s001", "ch1-s002"):

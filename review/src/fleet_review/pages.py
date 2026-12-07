@@ -1001,6 +1001,7 @@ TARGETS = {
     "border.end": "End",
     "card": "Scene card",
     "leftover": "Leftover",
+    "bible.marks": "Marked frames",
 }
 
 
@@ -1395,6 +1396,7 @@ def bible_page(
     stale_placed: bool = False,
     moved: list[str] | None = None,
     drafted: str = "",
+    marks: dict[str, dict[str, str]] | None = None,
 ) -> str:
     """Task 13g: an entity card answers "are these the same person?" (one captioned grid of its shots and candidate
     shots, bible.card_frames); the speakers section answers "who is this?" (frames at the start of each speaker's
@@ -1423,7 +1425,7 @@ def bible_page(
         # draft: the model's label, so a speaker's role fills only a label nobody typed (bible-plan.labelChoice)
         meta.append({"id": e["id"], "kind": e["kind"], "label": e["label"], "thumb": first,
                      "draft": drafted_labels.get(e["id"]), "speaker": e["speaker"],
-                     "cands": (frames or {}).get(e["id"], []),
+                     "cands": (frames or {}).get(e["id"], []), "marks": (marks or {}).get(e["id"], {}),
                      "needs_place": bool(e.get("needs_place")),
                      "place": (places or {}).get(e["id"]), "placed": (placed or {}).get(e["id"]),
                      "picked": [[a["scene"], n] for a in e["appearances"] for n in a["shots"]]})  # fmt: skip
