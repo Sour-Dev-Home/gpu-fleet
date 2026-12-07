@@ -1,7 +1,9 @@
 // The review page's behaviour in a real browser, on `fleet-review demo` data (ADR 0047).
 //   node review/tools/browser-check.mjs        (needs uv, ffmpeg, Node 22+ and Microsoft Edge)
 // Each check pins a fault found by hand in acceptance (2026-12-03) or a promise of the polished page.
-import { click, press, sleep, startDemo, startEdge } from "./cdp.mjs";
+import { rmSync } from "node:fs";
+import { join } from "node:path";
+import { click, demoFolder, press, sleep, startDemo, startEdge } from "./cdp.mjs";
 
 const results = [];
 let ok = true;
@@ -576,6 +578,94 @@ try {
     check(`narrow ${path}: the header is one column, its reason left-aligned`, n.oneColumn && n.whyLeft, JSON.stringify(n));
   }
   await b.send("Emulation.clearDeviceMetricsOverride");
+
+  // The whole walk (Task 10, ADR 0090 + 0092), last because it confirms the chapter. A skip never leaves its stage, so
+  // the leftover card comes first only once Disagree and Borders are empty: those are confirmed through the API.
+  const refused = []; // every API call of the walk must be accepted, or a later check fails for the wrong reason
+  const api = async (url, body) => {
+    const status = await b.js(`fetch(${JSON.stringify(url)}, {method: 'POST', headers: {'content-type':
+      'application/json'}, body: ${JSON.stringify(JSON.stringify(body ?? {}))}}).then(r => r.status)`);
+    if (status !== 200) refused.push(`${status} ${url}`);
+  };
+  const getQueue = () => b.js("fetch('/api/queue').then(r => r.json())");
+  const leftCard = () => b.js(`(() => { const c = document.querySelector('article.qcard'), d = c?.querySelector('.decision');
+    return c && {stage: c.querySelector('.sect')?.textContent, address: d?.dataset.address,
+      choices: [...c.querySelectorAll('[data-choice]')].map(x => x.dataset.choice).join(','),
+      primaries: document.querySelectorAll('.btn.p').length}; })()`);
+  // a toast's Undo, pressed with the mouse once the slide-in has finished. An earlier task blamed the slide-in for a
+  // click that did nothing and pressed u instead; the cause was `#toast`'s pointer-events: none outranking the
+  // has-undo rule, so this click is the one that fails without that fix
+  const clickUndo = async () => {
+    await b.js("Promise.all(document.getElementById('toast').getAnimations().map(a => a.finished)).then(() => true)");
+    await click(b, "#toast .undo");
+  };
+  const toastSays = said => settled(`document.querySelector('#toast.show:not(.error)')?.textContent.startsWith(${JSON.stringify(said)})
+    && !!document.querySelector('#toast .undo')`);
+  // d1-s006 back on its machine borders (the Save above moved them), so the demo's leftover is 128-136 again
+  await api("/api/scene/d1-s006/borders", { action: "save", start: 104, end: 128 });
+  await b.go(`${demo.base}/`); // the stage counts of this visit are what the stage-change line compares with
+  await api("/api/scene/d1-s003/borders", { action: "save", start: 34, end: 59.25 }); // the Disagree card resolved
+  for (let i = 0; i < 15; i++) {
+    const open = (await getQueue()).find(x => x.stage === 1 || x.stage === 2);
+    if (!open) break;
+    await api(`/api/scene/${open.scene}/borders`, { action: "confirm" });
+  }
+  await b.go(`${demo.base}/`);
+  const moment = await b.js("document.getElementById('moment').textContent");
+  check("the stage-change line says Borders is done", moment === "✓ Disagree done · ✓ Borders done", moment);
+  let lc = await leftCard();
+  check("with Borders done, the first card is the leftover: four choices, no primary",
+        lc?.stage === "Leftovers" && lc.address === "128.000-136.000" && lc.choices === "before,after,scene,skip"
+          && lc.primaries === 0, JSON.stringify(lc));
+  await click(b, "article.qcard [data-choice=before]");
+  check("Add to the scene before: the toast says Added 8 s to d1-s006. with Undo",
+        await toastSays("Added 8 s to d1-s006."), await b.js("document.getElementById('toast').textContent"));
+  await clickUndo();
+  check("a mouse click on Undo brings the leftover card back",
+        await settled(`(c => c?.dataset.address === '128.000-136.000')(document.querySelector('article.qcard .decision'))`),
+        JSON.stringify(await leftCard()));
+
+  // Make it a scene after trimming the start to 131: d1-x002 (x001 was made and undone above), and the trimmed-off
+  // 128-131 comes back as a smaller leftover
+  await b.go(`${demo.base}${LEFT}`);
+  await b.until(`${V}.readyState >= 1`, 90000);
+  await b.js("(() => { const s = document.getElementById('start'); s.value = 131; s.dispatchEvent(new Event('input')); })()");
+  await click(b, "[data-choice=scene]");
+  check("Make it a scene after a trim: Made d1-x002 from 5 s. on the queue",
+        await settled("location.pathname === '/'") && await toastSays("Made d1-x002 from 5 s."),
+        await b.js("document.getElementById('toast').textContent"));
+  lc = await leftCard();
+  check("the trimmed-off 3 s are the next card, a smaller leftover", lc?.address === "128.000-131.000",
+        JSON.stringify(lc) + " " + (await getQueue()).filter(i => i.stage < 3).map(i => `${i.scene}: ${i.reason}`).join(" | "));
+  await click(b, "article.qcard [data-choice=skip]");
+  check("Nothing to describe here: the toast says Marked 3 s as nothing to describe.",
+        await toastSays("Marked 3 s as nothing to describe."), await b.js("document.getElementById('toast').textContent"));
+  check("the marked leftover leaves the queue",
+        !(await getQueue()).some(i => i.kind === "leftover"), JSON.stringify((await getQueue()).map(i => i.url)));
+  // History's Revert on the skipped stretch (its id is the next one, d1-x003) brings the leftover back
+  await b.go(`${demo.base}/history/d1-x003`);
+  const reverts = await b.js("document.querySelectorAll('[data-revert]').length");
+  if (reverts) await click(b, "[data-revert]");
+  check("History's Revert of the skip brings the leftover back", reverts === 1 && await settled(
+        "fetch('/api/queue').then(r => r.json()).then(q => q.some(i => i.url === '/leftover/d1/128.000-131.000'))"),
+        `${reverts} revert buttons`);
+  // marked again: no time outside a scene, and every scene confirmed
+  await api("/api/leftover/d1/128.000-131.000", { action: "skip" });
+  await b.go(`${demo.base}/chapter/d1`);
+  const head = await b.js("document.querySelector('.phead').textContent");
+  check("the chapter view reaches covered 100%", /covered 100%/.test(head) && !/leftover/.test(head), head.slice(0, 200));
+  check("and, every scene confirmed, says all confirmed", /all confirmed/.test(head), head.slice(0, 200));
+  // All clear: the demo's Check items cannot all be cleared through the API (pass 2's flags live in its file), so
+  // the card is accepted and the other two inputs leave this check's own demo folder (rebuilt on every start)
+  await api("/api/scene/d1-s002/card", { action: "accept" });
+  const folder = demoFolder("fleet-review-check");
+  for (const f of [["d1-s003", "pass2.json"], ["d1", "bible.draft.json"]]) rmSync(join(folder, ...f));
+  await b.go(`${demo.base}/`);
+  const clear = await b.js(`({empty: document.querySelector('section.empty p')?.textContent,
+    primaries: document.querySelectorAll('.btn.p').length, cards: document.querySelectorAll('article.qcard').length})`);
+  check("all clear shows Nothing is waiting ✓, no card and no primary",
+        clear.empty === "Nothing is waiting ✓" && clear.primaries === 0 && clear.cards === 0, JSON.stringify(clear));
+  check("the walk's API calls were all accepted", refused.length === 0, refused.join(" | ") || "all 200");
 
   check("nothing was fetched from outside the app", offsite.length === 0, offsite.join(" ") || "none");
 } catch (e) {

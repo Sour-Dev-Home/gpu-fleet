@@ -1,7 +1,8 @@
 // Portfolio images of the review app, from `fleet-review demo` data only (ADR 0047): no game footage can appear.
 //   node review/tools/capture.mjs [out dir]     (default: <temp>/fleet-review-captures; needs ffmpeg and Edge)
 // Writes PNG screenshots (light and dark, the chapter view included; plus every page at 1440 and 900 px wide, named
-// <page>-<light|dark>-<width>.png) and a short clip of a border being fixed, as GIF and MP4.
+// <page>-<light|dark>-<width>.png), a short clip of a border being fixed, as GIF and MP4, and last the queue, its list
+// view, the leftover page, the leftover card and the chapter view at 1280 and 390 px.
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -177,6 +178,43 @@ try {
       "[b][p]paletteuse=dither=bayer:bayer_scale=4", join(out, "fix-a-border.gif")]);
   rmSync(work, { recursive: true, force: true });
   console.log(`  fix-a-border.gif, fix-a-border.mp4 (${frames.length} frames)`);
+
+  // The queue and its leftovers (ADR 0090, 0092) at 1280 and 390 px, light and dark, each as its first screen and
+  // the whole page. Last, because the leftover card is first only once Disagree and Borders are confirmed (through
+  // the API here); the leftover's address comes from the queue, since the clip above moved d1-s006's end.
+  const leftoverUrl = async () => (await b.js("fetch('/api/queue').then(r => r.json())")).find(i => i.kind === "leftover")?.url;
+  const QUEUE_WIDTHS = [1280, 390];
+  const queueShots = async list => {
+    for (const width of QUEUE_WIDTHS) {
+      await b.send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: false });
+      for (const dark of [false, true]) {
+        await b.theme(dark);
+        for (const [name, path, ready] of list) {
+          await b.go(`${demo.base}${path}`);
+          await b.until(ready, 90000);
+          await shot(b, `${name}-${dark ? "dark" : "light"}-${width}`);
+          await fullShot(b, `${name}-${dark ? "dark" : "light"}-${width}-full`);
+        }
+      }
+    }
+  };
+  const left = await leftoverUrl();
+  if (!left) throw new Error("the demo has no leftover to capture");
+  await queueShots([
+    ["queue", "/", "true"],
+    ["queue-all", "/?view=all", "true"],
+    ["leftover", left, `${V}.readyState >= 2`],
+    ["chapter-d1", "/chapter/d1", "document.querySelectorAll('#alignment circle.dot').length > 0"],
+  ]);
+  const post = (url, body) => b.js(`fetch(${JSON.stringify(url)}, {method: 'POST', headers: {'content-type':
+    'application/json'}, body: ${JSON.stringify(JSON.stringify(body))}}).then(r => r.status)`);
+  await post("/api/scene/d1-s003/borders", { action: "save", start: 34, end: 59.25 }); // the Disagree card resolved
+  for (let i = 0; i < 15; i++) {
+    const open = (await b.js("fetch('/api/queue').then(r => r.json())")).find(x => x.stage === 1 || x.stage === 2);
+    if (!open) break;
+    await post(`/api/scene/${open.scene}/borders`, { action: "confirm" });
+  }
+  await queueShots([["queue-leftover-card", "/", "document.querySelector('.decision video')?.readyState >= 1"]]); // preload=metadata
 } catch (e) {
   console.error(e.stack);
   process.exitCode = 1;
