@@ -38,5 +38,5 @@ glyph tables and the migration order are in `docs/superpowers/specs/2026-12-07-d
 3. **Screenshot and critique** both themes and both widths against rules 1-10, one line per rule. Done when every rule
    has a pass or a fix.
 4. **Get the maintainer's approval** of the mockup (a private artifact). Done when the maintainer has said yes.
-5. **Build**, then delete the page's entries from `styleguide.DRIFT` and run `design-check.mjs`. Done when the check
-   passes with the shorter allowlist.
+5. **Build**, then delete the page's entries from `styleguide.DRIFT` and run `node review/tools/design-check.mjs`.
+   Done when the check passes with the shorter allowlist.

@@ -1340,22 +1340,26 @@ rules with forceable states; `/styleguide` (demo only) showing every kind in bot
   columns, so a fixed page shows up as a stale allowlist entry.
 
 **Numbers:** `design-check`: 8 rules, a full run of about 26 s over 8,628 records. Findings on the first full run: 17
-FAIL, then 12 after reconciliation (Task 8, first pass), then 0 after the maintainer-approved page fixes (ALL PASS
-(8)); the DRIFT findings were A15 4, A16 2, D1 36, D19 4, D5 4. Open drift cases in `styleguide.DRIFT`: 22, of which 5
+FAIL, then 12 after the first pass of reconciling the drift list with the findings, then 0 after the page fixes from
+the coordinator's rulings, which applied the maintainer's approved rules and mockups (ALL PASS (8)); the DRIFT findings were A15 4, A16 2, D1 36, D19 4, D5 4. Open drift cases in `styleguide.DRIFT`: 22, of which 5
 excuse a check rule (the other 17 are shown, not checked). Contrast, before to after: 1.48 to about 6, 1.32 to 3.5,
 1.42 to none (the fill is the edge), 1.04 to over 10, 3.08 to over 10, 3.03 to about 6. The stage problem token
-`--fleet-conflict` is 5.9:1 (light) and 5.4:1 (dark); `.stage .pill.todo` was 1.14:1. Cost $0.
+`--fleet-conflict` is 5.9:1 against `--fleet-stage` and 5.4:1 against `--fleet-stage-2`; `.stage .pill.todo` was 1.14:1. Cost $0.
 
 **Failures along the way:**
 - The images-ready wait first skipped every lazy image, and every frame image is lazy, so it waited for nothing. The
   skip had cut the run from 429 s to 25 s, which looked like a win. The fix waits for lazy images in view only: 26 s.
   Lesson: a fast check is a suspect, not a result.
-- Task 7 changed the select's `min-height` to a `calc()` (37.9 to 39.6 px, under the 40 px floor), which broke two
-  pins from Task 3. The per-task reviews ran only the narrow tests, so it surfaced at the next full pytest run. Fixed
+- The select min-height change set it to a `calc()` (37.9 to 39.6 px, under the 40 px floor), which broke two pins
+  from the canonical shared rules change. The per-task reviews ran only the narrow tests, so it surfaced at the next full pytest run. Fixed
   with `min-height: 40px` and a `height` calc.
 - The first reason links were static: a hidden "no voices" note still described Save speech rate, and an enabled Save T
   was described by what it would do. The link must exist only while the control is disabled.
 - The drift section's own "today" samples would have matched their own DRIFT selectors, so no case could go stale.
-- `bible-check`'s lightbox click flaked once in four runs (Task 2).
+- `bible-check`'s lightbox click flaked once in four runs (during the global contrast fixes).
 - The 12 findings no spec case named (3 accent uses, 9 disabled controls without a linked reason) stopped the run for
   a ruling; the rulings applied the approved rules and mockups.
+- The final whole-branch review caught three misses every earlier check passed: stale detection covered only drift
+  cases that excuse a rule (now a case whose selectors match nothing on any page is stale too); Tab on the way to Undo
+  counted as the next action, so a keyboard user had about 10 s to reach it; and Undo's hover and focus turned
+  `--accent` on the toast's `--ink` fill (3.2:1 light, 2.4:1 dark).
