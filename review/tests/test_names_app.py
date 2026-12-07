@@ -753,14 +753,6 @@ def test_the_candidates_are_in_game_order_and_a_shared_moment_is_shown_once(ch4,
     assert said < first  # ch1 e01_007 (said) before ch1 e01_008 (Wren's first line)
 
 
-def test_a_proposed_role_row_offers_confirm_and_keep_a_name(client):
-    ferry = _article(client.get("/names").text, "Ferryman")
-    assert "data-group='role?'" in ferry and "class='pill todo'>role?" in ferry
-    assert "class='btn confirm-role'" in ferry and "class='btn keep-name'" in ferry
-    # as in the mockup, Confirm role is also on the closed row's line, so a list of roles is quick to confirm
-    assert "class='btn confirm-role quick'" in ferry.split("<div class=detail")[0]
-
-
 def test_the_chapter_list_offers_talks_in_and_revealed_in(client, store):
     _post(
         client,
@@ -860,7 +852,7 @@ def test_the_rail_to_do_links_undecided_talk_per_chapter_and_the_chapter_file_wa
         "href='/names?filter=undecided&amp;chapter=ch1'><span>Undecided, talk in ch1</span>" in rail
     )
     assert "<span class='pill todo'>waits for 1</span>" in rail
-    assert "Roles to confirm" in rail and "href='#grp-check'" in rail
+    assert "href='#grp-check'" in rail
     assert (
         "<summary>How this page works</summary>" in rail and "<summary>Settings</summary>" in rail
     )
@@ -939,7 +931,7 @@ def test_undecided_counts_the_same_everywhere_including_a_proposed_role(app_data
     page = client.get("/names").text
     head, rail = page.split("<div class=work>")[0], page.split("<aside")[1]
     bram = _article(page, "Bram")
-    assert "data-group='role?'" in bram and "data-unset=1" in bram
+    assert "data-group='card'" in bram and "data-unset=1" in bram
     pill = int(re.search(r"<span class='pill todo'>(\d+) undecided</span>", head).group(1))
     why = int(re.search(r"waits for (\d+) of them", head).group(1))
     todo = int(re.search(r"<span>Undecided</span><span class=n>(\d+)</span>", rail).group(1))
@@ -1097,7 +1089,9 @@ def test_the_queue_count_is_the_rows_the_link_shows(app_data, client, store):
         {"scene": "e01_008_001", "order": 5, "text": "Thank you, Pell.", "speakerName": "Pell"}])  # fmt: skip
     (item,) = _names_items(client)
     page = client.get("/names").text
-    assert "data-speaker='Oswin' data-group='role?'" in page  # a real role? row
+    assert (
+        "data-speaker='Oswin' data-group='card'" in page
+    )  # proposed as a role, and still to decide
     shown = [
         m
         for m in re.findall(
@@ -1199,7 +1193,7 @@ def test_save_decide_later_stores_an_undecided_row_s_fields_and_it_stays_undecid
 ):
     # ADR 0087: an undecided name saves its box, forms and exact-case box without a moment
     pell = _article(client.get("/names").text, "Pell")
-    assert "data-group='undecided'" in pell and SAVE_LATER in pell
+    assert "data-group='card'" in pell and SAVE_LATER in pell
     r = _post(
         client,
         store,
@@ -1219,19 +1213,10 @@ def test_save_decide_later_stores_an_undecided_row_s_fields_and_it_stays_undecid
     ] == [row.id]
     page = client.get("/names").text
     pell = _article(page, "Pell")
-    assert "data-group='undecided'" in pell and "checked" in _exact_box(pell)
+    assert "data-group='card'" in pell and "checked" in _exact_box(pell)
     assert "waits for 1" in page.split("<div class=work>")[0]  # the queue still counts Pell
     assert not (
         app_data / "ch1" / "names.json"
     ).exists()  # ch1's view still waits for Pell's decision
     assert client.post(f"/api/correction/{row.id}/revert").status_code == 200  # Undo, like any edit
     assert "Pell" not in names.record_path(app_data).read_text("utf-8")
-
-
-def test_a_proposed_role_s_hidden_name_buttons_hold_save_decide_later(app_data, client):
-    write_table(app_data, ROWS + [
-        {"scene": "e01_008_001", "order": 5, "text": "Thank you, Pell.", "speakerName": "Pell"},
-        {"scene": "e01_008_001", "order": 6, "text": "Mind the rope.", "speakerName": "Bram"}])  # fmt: skip
-    bram = _article(client.get("/names").text, "Bram")
-    assert "data-group='role?'" in bram
-    assert SAVE_LATER in bram.split("<span class='as-name' hidden>")[1].split("</span>")[0]

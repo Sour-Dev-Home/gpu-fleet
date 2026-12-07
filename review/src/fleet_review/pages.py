@@ -1230,15 +1230,19 @@ NAMES_HOW = (
     "description may say &ldquo;the ferryman&rdquo;.</p>"
     "<p>For chapters not captured yet the order comes from the event ids, so it is marked approximate.</p>"
 )
-NAMES_FILTERS = (("undecided", "Undecided"), ("roles", "Roles to confirm"), ("check", "Check"),
-                 ("decided", "Decided"), ("all", "All"))  # fmt: skip
+NAMES_FILTERS = (
+    ("undecided", "Undecided"),
+    ("check", "Check"),
+    ("decided", "Decided"),
+    ("all", "All"),
+)
 NAMES_GROUPS = {
-    "undecided": (
-        "grp-undecided",
-        "Undecided",
-        "nobody has decided when the player learns these names",
+    "card": ("grp-card", "To decide", "nobody has decided when the player learns these names"),
+    "waiting": (
+        "grp-waiting",
+        "Waiting for later lines",
+        "off the card until a newly loaded line says the name",
     ),
-    "role?": ("grp-roles", "Roles to confirm", "the box shows this from the first line"),
     "check": (
         "grp-check",
         "Check",
@@ -1331,8 +1335,6 @@ def _kind_pill(row: dict) -> str:
         return pill("bad", "shared form")
     if row["token"]:
         return pill("plain", "protagonist")
-    if row["group"] == "role?":
-        return pill("todo", "role?")
     return pill("ok", "role") if row["kind"] == "role" else pill("plain", "name")
 
 
@@ -1385,14 +1387,7 @@ def _decision(row: dict) -> str:
         # ADR 0087: the box, forms and exact-case box saved with no moment; the row stays undecided
         "<button type=button class='btn save-later' disabled>Save, decide later</button>"
     )
-    if row["group"] == "role?":
-        buttons = (
-            "<button type=button class='btn confirm-role'>Confirm role</button>"
-            f"<button type=button class='btn keep-name' data-unset={1 if unset else 0}>Keep a name</button>"
-        )
-        if unset:  # keeping a name still needs its moment: Keep a name shows these
-            buttons += f"<span class='as-name' hidden>{as_name}</span>"
-    elif unset and row["kind"] == "name":
+    if unset and row["kind"] == "name":
         buttons = as_name
     else:
         buttons = "<button type=button class='btn save-edit' disabled>Saved</button>"
@@ -1416,11 +1411,6 @@ def _decision(row: dict) -> str:
 
 
 def _ask(row: dict) -> str:
-    if row["group"] == "role?":
-        return (
-            f"<p class=ask><strong>Is &ldquo;{esc(row['box'])}&rdquo; a role?</strong> The box shows it from their "
-            "first line and nobody says it as a name. A role is never guarded; keep a name if the game reveals it.</p>"
-        )
     if row["kind"] == "role":
         return (
             "<p class=ask><strong>A role</strong>: shown from the first line and never guarded.</p>"
@@ -1472,8 +1462,6 @@ def _names_row(row: dict, captured: set[str]) -> str:
     )
     und = " und" if row["reveal"] == "undecided" else ""
     when = esc(row["reveal"])
-    if row["group"] == "role?":  # the mockup's quick confirm on the closed row
-        when = "<button type=button class='btn confirm-role quick'>Confirm role</button>"
     return (
         f"<article class=nrow id='{rid}' data-speaker='{esc(row['speaker'])}' data-group='{esc(row['group'])}' "
         f"data-chapters='{esc(' '.join(row['chapters']))}' data-search='{esc(search)}' "
@@ -1500,8 +1488,6 @@ def _names_rail(model: dict) -> str:
         if v.waiting:
             todo.append((f"/names?filter=undecided&chapter={quote(ch)}", f"Undecided, talk in {ch}",
                          str(len(v.waiting))))  # fmt: skip
-    if by["role?"]:
-        todo.append(("#grp-roles", "Roles to confirm", str(len(by["role?"]))))
     if by["check"]:
         todo.append(("#grp-check", "Check", str(len(by["check"]))))
     rail = rail_section("To do", todo_list(todo))

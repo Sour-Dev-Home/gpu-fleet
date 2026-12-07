@@ -174,10 +174,16 @@ def test_page_rows_group_sort_and_describe_each_speaker(lines):
     }
     rec = {"speakers": [tamsin, ada, WREN], "shared_forms": []}
     rows = namecands.page_rows(rec, lines, {}, ["ch1"])
-    assert [r["speaker"] for r in rows] == ["Wren", "Pell", "Ferryman", "Tamsin", "Ada"]
+    # ADR 0088: every undecided name is on the card, by first line; a proposed role is a reason, not a group
+    assert [r["speaker"] for r in rows] == ["Pell", "Wren", "Ferryman", "Tamsin", "Ada"]
     by = {r["speaker"]: r for r in rows}
     assert [by[s]["group"] for s in ("Wren", "Pell", "Ferryman", "Tamsin", "Ada")] == [
-        "undecided", "role?", "role?", "check", "decided"]  # fmt: skip
+        "card", "card", "card", "check", "decided"]  # fmt: skip
+    assert (
+        by["Pell"]["proposed_role"]
+        and by["Ferryman"]["proposed_role"]
+        and not by["Wren"]["proposed_role"]
+    )
     assert by["Wren"]["id"] == "sp-" + hashlib.sha256(b"Wren").hexdigest()[:10]
     assert by["Wren"]["shared"] == ["Halloway"] and by["Ada"]["shared"] == ["halloway"]
     assert (

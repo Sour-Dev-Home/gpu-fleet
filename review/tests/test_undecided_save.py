@@ -69,7 +69,7 @@ def test_no_moment_found_shows_when_the_strict_rule_leaves_no_candidate():
     lines = LINES[:3]  # More never talks and is never said as a name
     rec = {"speakers": [{**MORE, "exact_case": True}], "shared_forms": []}
     row = next(r for r in namecands.page_rows(rec, lines, {}, []) if r["speaker"] == "More")
-    assert row["group"] == "undecided"
+    assert row["group"] == "card"
     assert row["pick"] is None and row["cands"]["said"] == [] and row["cands"]["first"] == []
     html = pages._decision(row)
     assert "class='btn p known' disabled>Known from here: no moment found" in html
