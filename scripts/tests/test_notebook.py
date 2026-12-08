@@ -2,10 +2,15 @@
 hash-verified bytes. Generated lock file must match worker/uv.lock."""
 
 import ast
+import hashlib
+import io
 import json
 import re
 import shutil
 import subprocess
+import urllib.error
+import urllib.request
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -39,18 +44,168 @@ def test_has_no_outputs_and_no_execution_counts():
             assert cell["execution_count"] is None
 
 
+OLLAMA_DIGEST = "8eb99f9dd91c82f4c51a2c891415bfbdf07bd43f627d82514c47dfd613d2070f"  # v0.40.19 linux-amd64 tar.zst
+CURRENT_LINK = "https://colab.research.google.com/github/Sour-Dev-Home/gpu-fleet/blob/main/notebooks/fleet-worker.ipynb"
+PINNED_OLLAMA_LINE = f'OLLAMA_SHA256 = "{OLLAMA_DIGEST}"'
+
+
 def test_contains_no_token_like_literal_or_url_with_credentials():
-    assert not re.search(r"\b[0-9a-fA-F]{40,}\b", ALL), (
+    # The one long hex literal allowed: Ollama's public archive digest, pinned so only RESULTS_HOST is left to fill.
+    text = ALL.replace(PINNED_OLLAMA_LINE, "")
+    assert not re.search(r"\b[0-9a-fA-F]{40,}\b", text), (
         "a long hex literal (a hash must be a placeholder)"
     )
-    assert not re.search(r"[A-Za-z0-9_-]{32,}", ALL), "a long token-like literal"
+    assert not re.search(r"[A-Za-z0-9_-]{32,}", text.replace(CURRENT_LINK, "")), (
+        "a long token-like literal"
+    )
     assert not re.search(r"(?i)bearer\s+\S{8,}|://[^/\s]*:[^/\s]*@", ALL)
 
 
-def test_config_cell_has_the_four_placeholders_to_fill():
-    cfg = next(c for c in CODE if "WHEEL_URL" in c and "=" in c)
-    for name in ("WHEEL_URL", "WHEEL_SHA256", "OLLAMA_VERSION", "OLLAMA_SHA256"):
-        assert re.search(rf"^{name}\s*=\s*\"<[^\">]+>\"", cfg, re.MULTILINE), name
+def config_cell() -> str:
+    return next(c for c in CODE if "WHEEL_URL" in c and "=" in c)
+
+
+def test_only_the_results_host_is_left_to_fill():
+    cfg = config_cell()
+    assert re.findall(r'^([A-Z_0-9]+)\s*=\s*"<', cfg, re.MULTILINE) == ["RESULTS_HOST"]
+    assert re.search(r'^WHEEL\s*=\s*"announced"', cfg, re.MULTILINE)
+    for name in ("WHEEL_URL", "WHEEL_SHA256", "REQUIREMENTS_URL", "REQUIREMENTS_SHA256"):
+        assert re.search(rf'^{name}\s*=\s*""', cfg, re.MULTILINE), name
+    pins = json.loads((ROOT / "installer/windows/pins.json").read_text(encoding="utf-8"))
+    assert f'OLLAMA_VERSION = "{pins["ollama_version"]}"' in cfg  # the same Ollama as the installer
+    assert PINNED_OLLAMA_LINE in cfg
+
+
+def test_the_first_cell_links_the_current_version():
+    assert CURRENT_LINK in source(NB["cells"][0])
+
+
+def test_the_runner_is_a_choice_and_auto_is_the_default():
+    assert re.search(r'^RUNNER\s*=\s*"auto"', config_cell(), re.MULTILINE)
+    last = CODE[-1]
+    assert "FLEET_RUNNER=RUNNER" in last and "RUNNER not in RUNNER_CHOICES" in last
+    assert re.search(r'RUNNER_CHOICES = \("auto",', last)
+    # auto includes pass1 and render: the pinned model is pulled and Blender's libraries installed.
+    assert 'names = ["pass1", "render"] if RUNNER == "auto" else RUNNER.split(",")' in last
+
+
+def test_the_announced_install_runs_in_the_last_cell_after_the_secrets():
+    last = CODE[-1]
+    assert (
+        last.index("userdata.get")
+        < last.index("announced_release(")
+        < last.index("install_worker(")
+    )
+    assert last.index("install_worker(") < last.index("subprocess.Popen")
+    assert 'worker_env["FLEET_WORKER_TOKEN"]' in last
+
+
+def helpers() -> dict:
+    """The install cell's functions and constants, run outside Colab."""
+    cell = next(c for c in CODE if "def announced_release" in c)
+    tree = ast.parse(cell)
+    keep = [
+        n
+        for n in tree.body
+        if isinstance(n, (ast.FunctionDef, ast.ClassDef))
+        or (
+            isinstance(n, ast.Assign)
+            and ast.unparse(n.targets[0]) in {"RELEASE_PREFIX", "VERSION_RE"}
+        )
+    ]
+    ns = {}
+    exec("import hashlib, io, json, pathlib, re, urllib.error, urllib.request, zipfile", ns)  # noqa: S102
+    exec(compile(ast.Module(body=keep, type_ignores=[]), "install-cell", "exec"), ns)  # noqa: S102
+    return ns
+
+
+class Answer:
+    def __init__(self, status, body=b""):
+        self.status, self.body = status, body
+
+    def read(self, n=-1):
+        return self.body
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *e):
+        pass
+
+
+class Opener:
+    def __init__(self, answer):
+        self.answer, self.requests = answer, []
+
+    def open(self, req, timeout):
+        self.requests.append(req)
+        return self.answer
+
+
+TOKEN = "t" * 43
+V = "0.0.13"
+URL = f"https://github.com/Sour-Dev-Home/gpu-fleet/releases/download/worker-v{V}/fleet-worker-app-{V}.zip"
+
+
+def test_announced_release_sends_the_token_and_checks_the_answer():
+    h = helpers()
+    good = {"version": V, "app_url": URL, "app_sha256": "a" * 64}
+    opener = Opener(Answer(200, json.dumps(good).encode()))
+    assert h["announced_release"]("https://broker.example", TOKEN, opener) == good
+    assert opener.requests[0].get_header("Authorization") == f"Bearer {TOKEN}"
+    assert opener.requests[0].full_url == "https://broker.example/worker-release"
+    for bad in (
+        {**good, "version": "../x"},
+        {**good, "app_url": URL.replace("Sour-Dev-Home", "x")},
+        {**good, "app_sha256": "A" * 64},
+    ):
+        with pytest.raises(SystemExit, match="malformed"):
+            h["announced_release"](
+                "https://broker.example", TOKEN, Opener(Answer(200, json.dumps(bad).encode()))
+            )
+    with pytest.raises(SystemExit, match="WHEEL_URL"):
+        h["announced_release"]("https://broker.example", TOKEN, Opener(Answer(204)))
+
+
+def test_the_broker_call_refuses_redirects():
+    h = helpers()
+    req = urllib.request.Request(
+        "https://broker.example/worker-release", headers={"Authorization": "Bearer x"}
+    )
+    with pytest.raises(urllib.error.HTTPError):
+        h["NoRedirect"]().redirect_request(
+            req, None, 302, "Found", {}, "https://elsewhere.example/"
+        )
+
+
+def bundle_bytes(extra=None) -> bytes:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        z.writestr("requirements.txt", "httpx==1 --hash=sha256:00\n")
+        z.writestr(f"fleet_worker-{V}-py3-none-any.whl", "wheel")
+        for name, data in (extra or {}).items():
+            z.writestr(name, data)
+    return buf.getvalue()
+
+
+def test_fetch_bundle_checks_the_hash_before_opening_the_zip(tmp_path):
+    h = helpers()
+    data = bundle_bytes()
+    release = {"version": V, "app_url": URL, "app_sha256": hashlib.sha256(b"other").hexdigest()}
+    with pytest.raises(SystemExit, match="SHA-256"):
+        h["fetch_bundle"](release, tmp_path / "b", urlopen=lambda url, timeout: Answer(200, data))
+    assert not (tmp_path / "b").exists()
+
+
+def test_fetch_bundle_extracts_only_the_two_files(tmp_path):
+    h = helpers()
+    data = bundle_bytes({"../evil.txt": "x", "run.ps1": "x"})
+    release = {"version": V, "app_url": URL, "app_sha256": hashlib.sha256(data).hexdigest()}
+    req, wheel = h["fetch_bundle"](
+        release, tmp_path / "b", urlopen=lambda url, timeout: Answer(200, data)
+    )
+    assert sorted(p.name for p in (tmp_path / "b").iterdir()) == sorted([req.name, wheel.name])
+    assert wheel.name == f"fleet_worker-{V}-py3-none-any.whl" and not list(tmp_path.rglob("evil*"))
 
 
 def test_secrets_come_from_colab_userdata_and_are_never_printed():
@@ -158,7 +313,7 @@ def test_ollama_archive_is_hashed_before_it_is_extracted_and_binds_to_loopback()
 
 
 def test_wheel_install_requires_hashes_and_resolves_no_dependencies_by_itself():
-    cell = next(c for c in CODE if "--require-hashes" in c)
+    cell = next(c for c in CODE if "def install_worker" in c)
     assert cell.count("--require-hashes") >= 2  # the wheel, and the dependency lock
     assert "--no-deps" in cell
     assert "WHEEL_SHA256" in cell and "requirements-colab.txt" in cell
@@ -213,15 +368,11 @@ def test_lock_has_a_hash_for_every_package_and_no_otel_or_dev_tools():
 # --- pass 1 on Colab (Q157) ---
 
 
-def test_the_runner_is_a_choice_and_smoke_stays_the_default():
-    cfg = next(c for c in CODE if "WHEEL_URL" in c and "=" in c)
-    assert re.search(r"^RUNNER\s*=\s*\"smoke\"", cfg, re.MULTILINE)
+def test_runner_choices_name_every_kind_and_the_comment_lists_them():
+    cfg = config_cell()
     assert "pass1" in cfg and "render" in cfg  # the comment next to it names the other choices
     last = CODE[-1]
-    assert "FLEET_RUNNER=RUNNER" in last and 'FLEET_RUNNER="smoke"' not in last
-    assert (
-        "RUNNER not in RUNNER_CHOICES" in last
-    )  # a typo stops the notebook before anything is pulled
+    assert 'FLEET_RUNNER="smoke"' not in last
     assert '"pass1,render"' in last and '"render"' in last
 
 
