@@ -398,23 +398,25 @@ tbody tr:hover {
 .work > a.back { display: inline-flex; align-items: center; min-height: 40px; font-size: var(--step--1); }
 .history { overflow-x: auto; }               /* narrow: the table scrolls inside its section */
 .history h2 { margin-top: var(--space-5); }
-.history table { table-layout: fixed; min-width: 30rem; }
+.history table { table-layout: fixed; min-width: 48rem; }   /* what + value + why + when + act, ids hidden */
 .history col.what { width: 7rem; }
+.history col.why { width: 10rem; }
 .history col.value { width: 9.5rem; }
 .history col.when { width: 9rem; }
 .history col.act { width: 12rem; }
-.history col.id { width: 0; }
+.history col.id, .history td.id { display: none; }   /* out of the accessibility tree too, until the switch */
 .history td { overflow-wrap: anywhere; padding: var(--space-3) var(--space-3) var(--space-3) 0; }
-.history td.id { padding: 0; overflow: hidden; white-space: nowrap; }
+.history td.id { white-space: nowrap; }
 .history td.act { text-align: right; white-space: nowrap; }
 .history .in-effect { display: inline-flex; gap: var(--space-2); align-items: center; }
 .history tr.reverted td.v, .history tr.reverted td.w { text-decoration: line-through; color: var(--muted); }
 .history .json { display: none; }
-.show-ids .history col.id { width: 5rem; }
-.show-ids .history td.id { padding-right: var(--space-3); }
+.show-ids .history col.id { display: table-column; width: 5rem; }
+.show-ids .history td.id { display: table-cell; }
 .show-ids .history .json { display: block; color: var(--muted); font-size: var(--step--2); }
 .ids { margin-top: var(--space-5); }
 @media (max-width: 40rem) {
+  .history table { min-width: 39rem; }
   .history col.when, .history td.when { display: none; }
 }
 
