@@ -242,7 +242,7 @@ requires-dist = [
     { name = "opentelemetry-instrumentation-logging", marker = "extra == 'otel'", specifier = ">=0.66b2" },
     { name = "opentelemetry-sdk", marker = "extra == 'otel'", specifier = ">=1.45.2" },
 ]
-provides-extras = ["otel", "pass1"]
+provides-extras = ["otel", "pass1", "render"]
 
 [package.metadata.requires-dev]
 dev = [
