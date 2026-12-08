@@ -79,7 +79,7 @@ try {
       await click(b, `${tileSel("char-01", "d1-s001:1")} button.tsplit-toggle`);
       const lay = await b.js(`(() => {
         const c = document.querySelector('${OPEN}'), tiles = [...c.querySelectorAll('figure.tile')].map(f => f.getBoundingClientRect());
-        const segs = [...c.querySelectorAll('.seg button')].map(x => x.getBoundingClientRect().height);
+        const segs = [...c.querySelectorAll('figure.tile .seg button')].map(x => x.getBoundingClientRect().height);
         const texts = ['h2 .cpos', '.cmeta', '.state .pill', 'figure.tile figcaption a', '.tsug', '.seg button',
                        '.tsplit-toggle', 'figure.tile[data-split] .tsplit', '.chead-2 .why']
           .flatMap(s => [...c.querySelectorAll(s)].filter(e => e.getClientRects().length && !e.closest('[hidden]'))
