@@ -163,7 +163,10 @@ that checkout holds.
    It prints the bundle's SHA-256, which must equal the release's. Build on Linux from `git archive`, as here: a
    wheel built on Windows, or from a folder mounted into the container, holds different zip metadata and never
    matches (checked 2026-12-08 against the worker-v0.0.12 wheel: only this way matched). A mismatch means the
-   release is not what the tag builds: don't announce it.
+   release is not what the tag builds: don't announce it. The image's digest stays as it is on purpose: the image
+   only runs the build, whose backend the build constraints pin by hash, and a fixed image keeps rebuilds
+   comparable. Dependabot can't see it here. Change it only when a rebuild of a release that matched before stops
+   matching, or the image is withdrawn; then re-check against the last release before announcing a new one.
 4. Put the version and that SHA-256 in `worker_release` in the git-ignored tfvars of `infra/gcp/fleet` (the
    `app_url` is `https://github.com/Sour-Dev-Home/gpu-fleet/releases/download/worker-vX.Y.Z/fleet-worker-app-X.Y.Z.zip`;
    Terraform refuses any other).
@@ -453,7 +456,9 @@ arrives with PR #58.
    runtime and rotate the notebook token if the session was shared or long-lived.
 
 **To pin a wheel instead.** On the PC: confirm there is a release wheel (`gh release list -R <repo>`), then
-`gh attestation verify <wheel> -R <repo>` and `sha256sum <wheel>` (and of `requirements-colab.txt`); paste all four
+`gh attestation verify <wheel> -R Sour-Dev-Home/gpu-fleet --source-ref refs/tags/worker-vX.Y.Z --source-digest "$(git rev-parse 'worker-vX.Y.Z^{commit}')" --signer-workflow Sour-Dev-Home/gpu-fleet/.github/workflows/release-worker.yml`
+(the same pins as announcing a release: only the release workflow on that tag can vouch for the wheel) and
+`sha256sum <wheel>` (and of `requirements-colab.txt`); paste all four
 `WHEEL_*` and `REQUIREMENTS_*` values into the config cell (not copied from the release page). They win over the
 broker's announcement. A pasted wheel older than 0.0.13 does not know `FLEET_RUNNER=auto`: set `RUNNER` explicitly
 (for example `"pass1,render"`), not `"auto"`.

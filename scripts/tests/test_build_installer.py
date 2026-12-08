@@ -148,6 +148,8 @@ def test_builds_a_zip_with_the_release_values_filled_in(tmp_path):
     assert Path(after(rev_parse, "-C")) == ROOT and rev_parse[-1] == "worker-v0.0.6^{commit}"
     assert after(verify, "--source-ref") == "refs/tags/worker-v0.0.6"
     assert after(verify, "--source-digest") == COMMIT
+    # ...and the release workflow as its signer: another workflow in the same tagged commit cannot vouch for it.
+    assert after(verify, "--signer-workflow") == "owner/repo/.github/workflows/release-worker.yml"
     assert calls.index(rev_parse) < calls.index(verify)
     archive = next(c for c in calls if c[0] == "git" and "archive" in c)
     assert Path(after(archive, "-C")) == ROOT

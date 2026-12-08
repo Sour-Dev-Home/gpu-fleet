@@ -2,6 +2,7 @@
 its commit and the release workflow (an attestation from any other workflow or ref is refused), and a local rebuild
 of the tag must give the release's bytes before its hash is announced."""
 
+import json
 import re
 import shlex
 from pathlib import Path
@@ -44,6 +45,29 @@ def test_the_attestation_check_pins_the_tag_its_commit_and_the_workflow(path):
             "--signer-workflow": WORKFLOW,
         }, command
     assert (ROOT / WORKFLOW_PATH).is_file()
+
+
+PASTED = re.compile(r"`(gh attestation verify <[^`]*)`")
+
+
+def test_the_pasted_wheel_check_pins_the_tag_its_commit_and_the_workflow():
+    """A wheel pasted into the notebook skips the announcement, so its own check needs the same three pins."""
+    cells = json.loads(text("notebooks/fleet-worker.ipynb"))["cells"]
+    nb = "\n".join("".join(c["source"]) for c in cells)  # the cells' text, not the escaped JSON
+    sources = {"docs/runbook.md": text("docs/runbook.md"), "notebooks/fleet-worker.ipynb": nb}
+    for path, body in sources.items():
+        commands = PASTED.findall(body)
+        assert commands, f"{path} has no gh attestation verify for a pasted wheel"
+        for command in commands:
+            words = shlex.split(command.replace("\n", " "))
+            assert words[:4] == ["gh", "attestation", "verify", "<wheel>"], command
+            flags = dict(zip(words[4::2], words[5::2], strict=True))
+            assert flags == {
+                "-R": "Sour-Dev-Home/gpu-fleet",
+                "--source-ref": "refs/tags/worker-vX.Y.Z",
+                "--source-digest": "$(git rev-parse 'worker-vX.Y.Z^{commit}')",
+                "--signer-workflow": WORKFLOW,
+            }, (path, command)
 
 
 def test_the_runbook_rebuilds_the_tag_like_the_workflow_before_announcing():

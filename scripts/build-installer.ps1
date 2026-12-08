@@ -50,7 +50,8 @@ try {
   # installer files below come from this commit, not from whatever the local tag points at.
   $commit = git -C $repoRoot rev-parse --verify --end-of-options "$tag^{commit}"
   if ($LASTEXITCODE -ne 0 -or [string]$commit -cnotmatch '^[0-9a-f]{40}\z') { throw "$tag is not a tag here (git fetch --tags first?)" }
-  gh attestation verify $app -R $repo --source-ref "refs/tags/$tag" --source-digest $commit
+  gh attestation verify $app -R $repo --source-ref "refs/tags/$tag" --source-digest $commit `
+    --signer-workflow "$repo/.github/workflows/release-worker.yml"
   if ($LASTEXITCODE -ne 0) { throw "gh attestation verify refused ${appName} for $tag at ${commit}: do not ship it" }
   $sha = (Get-FileHash -LiteralPath $app -Algorithm SHA256).Hash.ToLowerInvariant()
   $listed = ((Get-Content -LiteralPath "$app.sha256" -Raw).Trim() -split '\s+')[0]
