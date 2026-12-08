@@ -369,10 +369,16 @@ function card() {
   document.getElementById("card-save").addEventListener("click", () => send("save"));
 }
 
-function revertButtons() { // not "history": a global function of that name replaces window.history for every page script
-  document.querySelectorAll("[data-revert]").forEach(b => b.addEventListener("click", () =>
-    post(`/api/correction/${b.dataset.revert}/revert`).then(() => location.reload())
-      .catch(e => toast(e.message, true))));
-}
+borders(); card();
 
-borders(); card(); revertButtons();
+// U presses the visible toast's Undo (ADR 0093 "The toast with Undo"), ignored while typing or with a modifier. A
+// fallback: on `window` in the bubble phase, it runs after every page's own `document` handler (queue, chapter,
+// listen, pass 2), and one that acted called preventDefault, so U never presses two Undos.
+window.addEventListener("keydown", e => {
+  if (e.defaultPrevented || e.key !== "u" || e.ctrlKey || e.metaKey || e.altKey || e.repeat) return;
+  const t = e.target;
+  if (t instanceof HTMLInputElement || t instanceof HTMLTextAreaElement || t instanceof HTMLSelectElement
+      || (t instanceof HTMLElement && t.isContentEditable)) return;
+  const u = document.querySelector("#toast.show .undo");
+  if (u) { e.preventDefault(); u.click(); }
+});

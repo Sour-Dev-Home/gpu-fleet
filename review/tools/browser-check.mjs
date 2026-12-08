@@ -409,6 +409,30 @@ try {
   check("History groups by border", h.groups.join(",") === "Start,End", h.groups.join(","));
   check("History offers Revert once per border in effect", h.reverts === 2, h.reverts);
 
+  // History (ADR 0093): Revert redraws without a reload, the toast says which value is back; U undoes it by a copy
+  await b.js("window.__kept = 1; true");
+  const rowsBefore = await b.js("document.querySelectorAll('.history tbody tr').length");
+  await click(b, ".history [data-revert]");
+  const reverted = await b.until("!!document.querySelector('#toast.show .undo')", 5000);
+  const said = await b.js("document.getElementById('toast').textContent");
+  check("History's Revert redraws without a reload and says which value is back",
+        reverted && await b.js("window.__kept === 1") && /^(Start|End) is .+ again\.\s*Undo$/.test(said), said);
+  check("the revert is a new row and the reverted row says so",
+        await b.js("document.querySelectorAll('.history tbody tr').length") === rowsBefore + 1
+          && await b.js("!!document.querySelector('.history tr.reverted')"), "rows");
+  await tap("u");
+  check("U undoes the revert with a copy row, without a reload",
+        await b.until("document.querySelectorAll('[data-revert]').length === 2 && /Undone\\./.test(document.getElementById('toast').textContent)", 5000)
+          && await b.js("document.querySelectorAll('.history tbody tr').length") === rowsBefore + 2
+          && await b.js("window.__kept === 1"), await b.js("document.getElementById('toast').textContent"));
+  check("record ids stay hidden until Show record ids",
+        await b.js("document.querySelector('.history td.id').getBoundingClientRect().width < 1"), "hidden");
+  await click(b, "#show-ids");
+  check("Show record ids shows them", await b.js("document.querySelector('.history td.id').getBoundingClientRect().width > 20"), "shown");
+  check("the way back is a link above the tables", await b.js(`(() => { const a = document.querySelector('main a.back');
+    return !!a && a.getAttribute('href') === '/scene/d1-s006'
+      && !!(a.compareDocumentPosition(document.getElementById('history-tables')) & Node.DOCUMENT_POSITION_FOLLOWING); })()`), "back");
+
   // ?at= opens a scene with the video at that moment, clamped into the window (d1-s007's window is 98-180 s)
   for (const [at, want] of [[140, 140], [20, 98]]) {
     await b.go(`${demo.base}/scene/d1-s007?at=${at}`);

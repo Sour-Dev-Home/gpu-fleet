@@ -1240,6 +1240,20 @@ def test_history_labels_the_leftover_target(store):
     assert "<h2 tabindex=-1>Leftover</h2>" in html
 
 
+def test_history_page_loads_its_script_and_review_js_no_longer_reloads_on_revert(store):
+    from fleet_review.pages import asset, asset_url
+
+    store.add("ch1-s001", "border.start", "set", 270.0)
+    html = history_page("ch1-s001", store.history("ch1-s001"))
+    assert asset_url("history.js") in html
+    js = asset("history.js").decode()
+    assert "/undo`" in js and "location.reload" not in js
+    review = asset("review.js").decode()
+    assert "revertButtons" not in review
+    # U is a fallback: a page's own U handler (queue, chapter, listen, pass 2) prevents the default and wins
+    assert "e.defaultPrevented" in review and 'querySelector("#toast.show .undo")' in review
+
+
 def test_scene_page_kicker_words(data, store):
     from fleet_review.pages import KIND_WORDS
 
