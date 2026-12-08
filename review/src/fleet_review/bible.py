@@ -54,7 +54,10 @@ def _parsed(raw: bytes, name: str) -> dict:
     return doc
 
 
-def bible_state(folder: Path, chapter: str, store: Store) -> BibleState | None:
+def bible_state(
+    folder: Path, chapter: str, store: Store, scene_order: list[str] | None = None
+) -> BibleState | None:
+    """`scene_order` (the chapter's scenes) orders accepted seen appearances (ADR 0097) as Confirm wrote them."""
     path = folder / DRAFT
     if not path.is_file():
         return None
@@ -74,7 +77,11 @@ def bible_state(folder: Path, chapter: str, store: Store) -> BibleState | None:
     done = _parsed(conf.read_bytes(), CONFIRMED) if conf.is_file() else {}
     # an edit made after Confirm leaves bible.json behind, so the bible is unconfirmed again
     same_draft = done.get("draft_sha256") == sha
-    confirmed = same_draft and done.get("entities") == entities
+    # ADR 0097: bible.json holds the cards with their accepted seen appearances (a seen answer after Confirm leaves
+    # it behind too); one confirmed before `via` existed reads as all spoken
+    confirmed = same_draft and _via_spoken(done.get("entities")) == with_seen(
+        entities, current_seen(store, chapter, sha, entities), scene_order
+    )
     return BibleState(
         doc, sha, entities, edited, confirmed, frozenset(seen), same_draft and not confirmed
     )
@@ -203,6 +210,162 @@ def placed_for_clicks(
     return keep, sorted(moved)
 
 
+# ---- ADR 0097: the event data suggests where a character is seen silent; the reviewer confirms per scene ----
+SEEN = "seen"  # the correction target of a seen answer: {id, scene, accept}; the latest per (id, scene) wins
+LEVELS = ("likely", "possible")
+
+
+def check_seen(entities: list[dict], id_: str, scene: str, accept: object) -> None:
+    """Refuse an answer that cannot be one: the entity exists, the scene is one of its seen suggestions, and accept
+    is true or false. Messages hold ids only."""
+    e = next((e for e in entities if e["id"] == id_), None)
+    if e is None:
+        raise ValueError(f"no entity {id_}")
+    if not any(s["scene"] == scene for s in e.get("seen_suggestions") or []):
+        raise ValueError(f"{scene} is not a seen suggestion of {id_}")
+    if not isinstance(accept, bool):
+        raise TypeError("accept must be true or false")
+
+
+def current_seen(
+    store: Store, chapter: str, sha: str, entities: list[dict]
+) -> dict[str, dict[str, bool]]:
+    """{entity id: {scene: accepted}}: each (id, scene)'s latest answer on this draft that no revert undid, for the
+    suggestions the current cards still hold (a card merged away takes its answers with it)."""
+    sugs = {e["id"]: {s["scene"] for s in e.get("seen_suggestions") or []} for e in entities}
+    rows = [c for c in store.history(chapter) if c.target == SEEN]
+    undone = {c.supersedes for c in rows if c.kind == "revert"}
+    out: dict[str, dict[str, bool]] = {}
+    for c in rows:
+        if c.kind == "revert" or c.id in undone or c.based_on != sha:
+            continue
+        v = c.value
+        if v["scene"] in sugs.get(v["id"], ()):
+            out.setdefault(v["id"], {})[v["scene"]] = v["accept"]
+    return out
+
+
+def with_seen(
+    entities: list[dict], answers: dict[str, dict[str, bool]], scene_order: list[str] | None
+) -> list[dict]:
+    """The entities as bible.json holds them (ADR 0097): every appearance with `via`, "spoken" (the reviewed picks)
+    or "seen" (an accepted suggestion's shots less the spoken ones: spoken wins for a shot that is both), a scene's
+    spoken before its seen; `first` the earliest of either. Suggestions, answered or not, are left out. Without
+    `scene_order` scenes sort by id (only bible_state's check of an older caller uses that)."""
+    out = copy.deepcopy(entities)
+    for e in out:
+        sugs = e.pop("seen_suggestions", None) or []
+        spoken = {a["scene"]: set(a["shots"]) for a in e["appearances"]}
+        apps = [
+            {"scene": a["scene"], "shots": list(a["shots"]), "via": "spoken"}
+            for a in e["appearances"]
+        ]
+        mine = answers.get(e["id"], {})
+        for s in sugs:
+            shots = sorted(set(s["shots"]) - spoken.get(s["scene"], set()))
+            if mine.get(s["scene"]) is True and shots:
+                apps.append({"scene": s["scene"], "shots": shots, "via": "seen"})
+        if len(apps) == len(
+            e["appearances"]
+        ):  # nothing seen added: the reviewed order and first stand
+            e["appearances"] = apps
+            continue
+        pos = {s: i for i, s in enumerate(scene_order)} if scene_order else None
+
+        def at(scene: str, pos=pos) -> tuple:
+            return (pos.get(scene, len(pos)),) if pos is not None else (scene,)
+
+        apps.sort(key=lambda a: (*at(a["scene"]), a["via"] != "spoken"))
+        e["appearances"] = apps
+        e["first"] = min(({"scene": a["scene"], "shot": min(a["shots"])} for a in apps),
+                         key=lambda f: (*at(f["scene"]), f["shot"]))  # fmt: skip
+    return out
+
+
+def _via_spoken(entities: object) -> object:
+    """bible.json's entities with a missing `via` read as spoken: a bible confirmed before ADR 0097 has none."""
+    if not isinstance(entities, list):
+        return entities
+    out = copy.deepcopy(entities)
+    for e in out:
+        for a in e.get("appearances", []) if isinstance(e, dict) else []:
+            if isinstance(a, dict):
+                a.setdefault("via", "spoken")
+    return out
+
+
+def merge_suggestions(a: list[dict], b: list[dict], scene_order: list[str]) -> list[dict]:
+    """Two cards' seen suggestions as one: per scene the union of shots, likely when either is."""
+    by: dict[str, dict] = {}
+    for s in [*a, *b]:
+        cur = by.setdefault(s["scene"], {"scene": s["scene"], "shots": set(), "level": "possible"})
+        cur["shots"] |= set(s["shots"])
+        if s["level"] == "likely":
+            cur["level"] = "likely"
+    pos = {s: i for i, s in enumerate(scene_order)}
+    return [{**v, "shots": sorted(v["shots"])}
+            for _, v in sorted(by.items(), key=lambda kv: pos.get(kv[0], len(pos)))]  # fmt: skip
+
+
+def merged_answers(
+    before: list[dict], after: list[dict], answers: dict[str, dict[str, bool]], keep: str, drop: str
+) -> dict[str, bool]:
+    """The kept card's seen answers after a merge. An answer covers only the shots it was given for, so it survives
+    only where the merged scene holds exactly that card's shots; the dropped card's carry over, the kept card's win
+    where both still apply, and a scene the union grew past an answer is unanswered again."""
+
+    def shots(ents: list[dict], id_: str) -> dict[str, set[int]]:
+        e = next((x for x in ents if x["id"] == id_), {})
+        return {s["scene"]: set(s["shots"]) for s in e.get("seen_suggestions") or []}
+
+    now = shots(after, keep)
+    mine, theirs = answers.get(keep, {}), answers.get(drop, {})
+    was, dropped = shots(before, keep), shots(before, drop)
+    # a scene the kept card answered is decided by that answer alone: kept, or cleared when the scene grew past it
+    # (never the dropped card's answer instead: two answers for one person that disagree go back to the reviewer)
+    out = {s: v for s, v in mine.items() if s in now and now[s] == was.get(s)}
+    out.update(
+        {s: v for s, v in theirs.items() if s not in mine and s in now and now[s] == dropped.get(s)}
+    )
+    return out
+
+
+def apply_merged_answers(
+    store: Store, chapter: str, sha: str, producer: str, before: list[dict], after: list[dict],
+    keep: str, drop: str,
+) -> list[int]:  # fmt: skip
+    """Write what `merged_answers` says as corrections on the kept card (a set row, or a revert of each live row of
+    a cleared scene). Returns the new correction ids."""
+    answers = current_seen(store, chapter, sha, before)
+    want = merged_answers(before, after, answers, keep, drop)
+    have = answers.get(keep, {})
+    ids = []
+    for scene, v in want.items():
+        if have.get(scene) != v:
+            value = {"id": keep, "scene": scene, "accept": v}
+            ids.append(store.add(chapter, SEEN, "set", value, based_on=sha, producer=producer).id)
+    for scene in set(have) - set(want):
+        hist = store.history(chapter)
+        undone = {c.supersedes for c in hist if c.kind == "revert"}
+        for c in hist:
+            if (c.target == SEEN and c.kind != "revert" and c.id not in undone and c.based_on == sha
+                    and c.value["id"] == keep and c.value["scene"] == scene):  # fmt: skip
+                ids.append(store.revert(c.id).id)
+    return ids
+
+
+def seen_rows(
+    e: dict, answers: dict[str, bool], shots: dict[str, list[dict] | None] | None = None
+) -> list[dict]:
+    """A card's suggestions as the page lists them: likely first, then possible, each in chapter order (the draft's
+    order), with the saved answer (None while unanswered) and each suggested shot's frame (`_shot_frame`, from
+    listen.read_shots), so the reviewer looks before answering (the maintainer, 2026-12-08)."""
+    sugs = e.get("seen_suggestions") or []
+    return [{**s, "answer": answers.get(s["scene"]),
+             "frames": [{"shot": n, **_shot_frame(s["scene"], n, shots)} for n in s["shots"]]}
+            for lvl in LEVELS for s in sugs if s["level"] == lvl]  # fmt: skip
+
+
 MARKS = "bible.marks"  # ADR 0092: the reviewer's Keep/Drop answers, the whole map per row, against the draft's hash
 SHOW = 8  # tiles shown before "Show N more"
 ANSWERS = ("keep", "drop")
@@ -293,6 +456,12 @@ def merge(entities: list[dict], keep: str, drop: str, scene_order: list[str]) ->
         k["candidates"] = merged
     if "seen" in k or "seen" in d:
         k["seen"] = bool(k.get("seen") or d.get("seen"))
+    if k.get("seen_suggestions") or d.get(
+        "seen_suggestions"
+    ):  # ADR 0097: one person, both cards' suggestions
+        k["seen_suggestions"] = merge_suggestions(
+            k.get("seen_suggestions") or [], d.get("seen_suggestions") or [], scene_order
+        )
     return [x for x in out if x["id"] != drop]
 
 
@@ -356,6 +525,8 @@ def split(entities: list[dict], id_: str, scenes: list[str], scene_order: list[s
     new = {**copy.deepcopy(e), "id": f"{prefix}-{n:02d}", "label": f"{e['label']} ({n})", "appearances": moved,
            "first": {"scene": moved[0]["scene"], "shot": min(moved[0]["shots"])}, "speaker": None}  # fmt: skip
     new.pop("also_speakers", None)  # the script's names stay with the entity that keeps them
+    # the event data placed the script's speaker, who stays with the old card: so do its seen suggestions (ADR 0097)
+    new.pop("seen_suggestions", None)
     if "candidates" in new:
         new["candidates"] = []
     if "seen" in new:
@@ -456,21 +627,39 @@ def problems(entities: list[dict], names: list[dict] | None, rows: list[dict], s
     return out
 
 
-def warnings(entities: list[dict]) -> list[str]:
+def shotless(entities: list[dict], seen: dict[str, dict[str, bool]] | None = None) -> list[str]:
+    """The ids with no shot pass 2 would get: no spoken shot and no seen scene accepted "On screen" (ADR 0097; the
+    maintainer, 2026-12-08: a character only ever seen silent still reaches pass 2)."""
+    seen = seen or {}
+
+    def on_screen(e: dict) -> bool:
+        return any(s.get("shots") and seen.get(e["id"], {}).get(s["scene"]) is True
+                   for s in e.get("seen_suggestions") or [])  # fmt: skip
+
+    by_id = {e["id"]: e for e in entities}
+    return [i for i in pass2rules.shotless_ids(entities) if not on_screen(by_id[i])]
+
+
+def warnings(entities: list[dict], seen: dict[str, dict[str, bool]] | None = None) -> list[str]:
     """What the checks allow but the maintainer should know (final review M5): pass 2 gives each scene the bible
     entities that appear in it, so an entity with no shots never reaches pass 2."""
-    return [
-        f"{i} has no shots; pass 2 will never see it" for i in pass2rules.shotless_ids(entities)
-    ]
+    return [f"{i} has no shots; pass 2 will never see it" for i in shotless(entities, seen)]
 
 
-def confirm(folder: Path, st: BibleState, entities: list[dict]) -> Path:
+def confirm(
+    folder: Path,
+    st: BibleState,
+    entities: list[dict],
+    seen: dict[str, dict[str, bool]] | None = None,
+    scene_order: list[str] | None = None,
+) -> Path:
     """bible.json's draft_sha256 is the SHA-256 of bible.draft.json's raw bytes (st.draft_sha), never of re-serialised
-    JSON: the worker compares it with the hash of the file it reads."""
+    JSON: the worker compares it with the hash of the file it reads. The entities go through `with_seen` (ADR 0097):
+    `seen` holds the reviewer's answers to the seen suggestions."""
     path = folder / CONFIRMED
     write_json_atomic(path, {"schema": "bible-v1", "chapter": st.draft["chapter"], "draft_sha256": st.draft_sha,
                              "model": st.draft["model"], "model_digest": st.draft["model_digest"],
-                             "entities": entities})  # fmt: skip
+                             "entities": with_seen(entities, seen or {}, scene_order)})  # fmt: skip
     return path
 
 
@@ -650,12 +839,16 @@ def speaker_cards(
 
 
 def queue_items(
-    folders: dict[str, Path], first_scene: dict[str, str], store: Store
+    folders: dict[str, Path],
+    first_scene: dict[str, str],
+    store: Store,
+    orders: dict[str, list[str]] | None = None,
 ) -> list[QueueItem]:
+    """`orders`: each chapter's scenes in order (bible_state's scene_order)."""
     out = []
     for chapter, folder in folders.items():
         try:
-            st = bible_state(folder, chapter, store)
+            st = bible_state(folder, chapter, store, (orders or {}).get(chapter))
         # final review M10: skip this chapter with a note (stage 0, ADR 0092), never fail the queue
         except BibleFileError as e:
             out.append(QueueItem(first_scene[chapter], "bible", 0, f"Can't read: {e}",

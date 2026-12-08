@@ -117,3 +117,28 @@ def cast(
             }
         )
     return out
+
+
+def spoken_shots(ch: Chapter, data: Path) -> dict[str, set[tuple[str, int]]]:
+    """ADR 0097: per script speaker, every shot whose time span overlaps one of their lines [t, end], so the middle
+    shot of a line over three or more shots counts too (`cast` records a line's start and end shot only). A scene
+    whose shots cannot be read adds nothing."""
+    row = {(r["scene"], r["order"]): r for r in ch.rows}
+    known = {sp["speaker"] for sp in ch.names}
+    out: dict[str, set[tuple[str, int]]] = {}
+    for s in ch.scenes:
+        shots = scene_shots(data, s["scene"], s["start"])
+        if isinstance(shots, Skip):
+            continue
+        mine = sorted(shots, key=lambda x: x["start"])
+        ends = [n["start"] for n in mine[1:]] + [s["end"] - s["start"]]
+        spans = [(x["shot"], x["start"], e) for x, e in zip(mine, ends, strict=True)]
+        for x in (x for x in ch.lines if x["scene"] == s["scene"]):
+            who = (row.get((x["event"], x["order"])) or {}).get("speakerName")
+            if who not in known:
+                continue
+            t, end = x["t"] - s["start"], x["end"] - s["start"]
+            for n, a, b in spans:
+                if a < max(end, t + 1e-9) and t < b:
+                    out.setdefault(who, set()).add((s["scene"], n))
+    return out

@@ -16,7 +16,7 @@ from ..packaged import load_schema
 from . import evt
 from .bible import BIBLE_ATTEMPTS, BibleError, bible_problems
 from .bundle import Chapter, Skip, canonical, estimate, scene_shots
-from .cast import cast, speaker_ids
+from .cast import cast, speaker_ids, spoken_shots
 from .config import BIBLE_VERSION, GEOMETRY_BIBLE_VERSION, TEXT_BIBLE_VERSION
 from .evt import Evt
 from .frames import Frames, FramesError, crop_rect, frame_time
@@ -164,6 +164,39 @@ def stage_facts(
             "other_actors": sum(1 for a in e.actors if a.resource not in by_resource),
             "shots": shots,
         }
+    return out
+
+
+def seen_suggestions(
+    ch: Chapter,
+    staging: dict[str, dict],
+    spoken: dict[str, set[tuple[str, int]]],
+    sids: dict[str, str],
+) -> dict[str, list[dict]]:
+    """ADR 0097: per speaker, the confirmed EVT scenes where the event data says the camera shows them in a shot
+    where they do not speak: [{scene, shots, level}] in chapter order, level "likely" when any of the shots is likely,
+    else "possible". `spoken` holds every shot of each speaker's own lines (uncapped). A movie scene has no event
+    data, so no suggestion; a speaker with none is left out."""
+    out: dict[str, list[dict]] = {}
+    for name, sid in sids.items():
+        mine = []
+        for s in ch.scenes:
+            facts = staging.get(s["scene"])
+            if s.get("kind") != "evt" or facts is None:
+                continue
+            likely, possible = set(), set()
+            for shot, seen in facts["shots"].items():
+                if (s["scene"], shot) in spoken.get(name, set()):
+                    continue  # spoken wins for a shot that is both
+                if sid in seen.get(evt.LIKELY, []):
+                    likely.add(shot)
+                elif sid in seen.get(evt.POSSIBLE, []):
+                    possible.add(shot)
+            if likely or possible:
+                mine.append({"scene": s["scene"], "shots": sorted(likely | possible),
+                             "level": evt.LIKELY if likely else evt.POSSIBLE})  # fmt: skip
+        if mine:
+            out[name] = mine
     return out
 
 
@@ -680,6 +713,19 @@ def run(
                          "candidates": [{k: c[k] for k in ("scene", "shot", "line")} for c in entry["candidates"]],
                          "seen": False})  # fmt: skip
     entities.extend(place_cards)
+    if staging:  # ADR 0097: where the event data says each speaker is seen silent, for the reviewer to confirm
+        # uncapped (not bible_candidates): every shot of each speaker's own lines is spoken
+        every = cast(ch, data, len(ch.lines) + 1)
+        spoken = {e["speaker"]: {(c["scene"], c["shot"]) for c in e["candidates"]}
+                  for e in (every if not isinstance(every, Skip) else [])}  # fmt: skip
+        for who, shots in spoken_shots(
+            ch, data
+        ).items():  # a line over 3+ shots also speaks in the middle ones
+            spoken.setdefault(who, set()).update(shots)
+        sugs = seen_suggestions(ch, staging, spoken, sids)
+        for e in entities:
+            if e.get("speaker") in sugs:
+                e["seen_suggestions"] = sugs[e["speaker"]]
     entities.sort(key=lambda e: e["id"])
     skipped.sort(key=lambda s: s["entity"])
     return {"schema": "bible-v1", "method": "speaker-first", "chapter": ch.chapter,

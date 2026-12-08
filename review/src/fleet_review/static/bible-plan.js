@@ -184,5 +184,11 @@
   const placedFill = (offer, now) => !offer ? {} : Object.fromEntries(
     ["label", "full"].filter(k => !String(now[k] || "").trim()).map(k => [k, offer[k]]));
 
-  root.BiblePlan = { placeFromClick, placeNote, markerAt, placedOffer, placedFill, GRID, MAX_CLIP, NO_END, LINE_LEAD, tickedScenes, splitProblem, mergeChoices, clipOf, clipUrl, labelChoice, speakerLock, unsavedFields, reloadProblem, key, doneOf, firstToMark, tileState, unanswered, restAnswers, rowReason, cardState, confirmState, progressLine, matches, moreLabel, restLabel, splitLabel, serial, redrawNeeded, restCount, undoable, metaLine, liveTicks, hashId, ACK_WHY };
+  // ADR 0097: one answer per suggested scene. The page's buttons carry "yes" (On screen) and "no" (Not here).
+  const SEEN = { yes: true, no: false };
+  const seenBody = (id, scene, value) => value in SEEN ? { action: "seen", id, scene, accept: SEEN[value] } : null;
+  const seenToast = (name, scene, accept) => accept ? `${name} is on screen in ${scene}.` : `${name} is not in ${scene}.`;
+  const seenPressed = answer => answer === true ? "yes" : answer === false ? "no" : null;
+
+  root.BiblePlan = { seenBody, seenToast, seenPressed, placeFromClick, placeNote, markerAt, placedOffer, placedFill, GRID, MAX_CLIP, NO_END, LINE_LEAD, tickedScenes, splitProblem, mergeChoices, clipOf, clipUrl, labelChoice, speakerLock, unsavedFields, reloadProblem, key, doneOf, firstToMark, tileState, unanswered, restAnswers, rowReason, cardState, confirmState, progressLine, matches, moreLabel, restLabel, splitLabel, serial, redrawNeeded, restCount, undoable, metaLine, liveTicks, hashId, ACK_WHY };
 })(globalThis);

@@ -11,7 +11,10 @@ from typing import Any
 
 
 def _shots(e: dict) -> set[tuple[str, int]]:
-    return {(a["scene"], int(n)) for a in e.get("appearances", []) for n in a["shots"]}
+    """The shots a line is in: ADR 0097's `seen` appearances come from event data, not lines, so they are no cast
+    candidate and no cast-stage miss (a missing `via` is spoken)."""
+    return {(a["scene"], int(n)) for a in e.get("appearances", [])
+            if a.get("via", "spoken") == "spoken" for n in a["shots"]}  # fmt: skip
 
 
 def _keys(e: dict) -> set[str]:

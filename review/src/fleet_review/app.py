@@ -271,6 +271,13 @@ def create_app(
             return []
         return namecands.queue_items(model[5], first, model[6])
 
+    def scene_orders(scenes) -> dict[str, list[str]]:
+        """Each chapter's scenes in time order: how bible.json orders seen appearances (ADR 0097)."""
+        out: dict[str, list[str]] = {}
+        for s in sorted(scenes, key=lambda s: s.start):
+            out.setdefault(s.chapter, []).append(s.scene)
+        return out
+
     def first_scenes(scenes) -> dict[str, str]:
         first = {}
         for s in sorted(scenes, key=lambda s: s.start):
@@ -280,7 +287,7 @@ def create_app(
     def extra_items(scenes):
         first = first_scenes(scenes)
         return (
-            bible.queue_items(chapter_dirs(data, scenes), first, store)
+            bible.queue_items(chapter_dirs(data, scenes), first, store, scene_orders(scenes))
             + names_items(scenes, first)
             + pass2review.scene_cards(
                 pass2review.queue_items(data, scenes, store)
@@ -431,7 +438,11 @@ def create_app(
                 done[5] += int(texts[0] is not None)
         folder = chapter_dirs(data, scenes).get(chapter)
         try:
-            st = bible.bible_state(folder, chapter, store) if folder is not None else None
+            st = (
+                bible.bible_state(folder, chapter, store, scene_orders(scenes).get(chapter))
+                if folder is not None
+                else None
+            )
         except bible.BibleFileError:
             st = None
         done[5] += int(st is not None and bool(st.confirmed))
@@ -641,7 +652,12 @@ def create_app(
         ]
         try:  # an unreadable bible file must not break the chapter page: the header says so
             bible_text = pages.bible_status(
-                bible.bible_state(chapter_dirs(data, scenes)[chapter], chapter, store)
+                bible.bible_state(
+                    chapter_dirs(data, scenes)[chapter],
+                    chapter,
+                    store,
+                    scene_orders(scenes).get(chapter),
+                )
             )
         except bible.BibleFileError:
             bible_text = "unreadable"
@@ -1136,10 +1152,10 @@ def create_app(
         folder = chapter_dirs(data, scenes).get(chapter)
         if folder is None:
             raise HTTPException(404, f"no chapter {chapter}")
-        st = bible.bible_state(folder, chapter, store)
+        mine = sorted((s for s in scenes if s.chapter == chapter), key=lambda s: s.start)
+        st = bible.bible_state(folder, chapter, store, [s.scene for s in mine])
         if st is None:
             return HTMLResponse(pages.bible_page(chapter, None, [], {}, None), status_code=404)
-        mine = sorted((s for s in scenes if s.chapter == chapter), key=lambda s: s.start)
         names, roles = listen.read_names_and_roles(folder)
         rows = listen.table_rows(table, {s.event for s in mine})
         marks = bible.current_marks(store, chapter, st.draft_sha, st.entities)
@@ -1167,7 +1183,10 @@ def create_app(
             has_names=names is not None, has_lines=run.lines is not None, labels=labels,
             shown={sp["speaker"]: bible.display_name(sp) for sp in names or []},
             frames=frames, marks=marks, places=places, placed=placed, stale_placed=stale_placed, moved=moved,
-            drafted=drafted,
+            drafted=drafted, seen=bible.current_seen(store, chapter, st.draft_sha, st.entities),
+            seen_shots={s: listen.read_shots(inside(data, data / s))
+                        for s in {g["scene"] for e in st.entities for g in e.get("seen_suggestions") or []}
+                        & {m.scene for m in mine}},
         )  # fmt: skip
 
     def _checked(
@@ -1224,7 +1243,7 @@ def create_app(
         ):  # the stored answers again: nothing to write (and nothing to undo)
             return {"recorded": [],
                     "picked": [[a["scene"], n] for a in e["appearances"] for n in a["shots"]],
-                    "marks": marks.get(id_, {}), "warnings": bible.warnings(st.entities)}  # fmt: skip
+                    "marks": marks.get(id_, {}), "warnings": bible.warnings(st.entities, bible.current_seen(store, chapter, st.draft_sha, st.entities))}  # fmt: skip
         if changed:  # a pick changed: today's shot path (ruling B2)
             _checked(folder, new, rows, order, draft=True)
             recorded.append(store.add(chapter, bible.TARGET, "set", new,
@@ -1237,18 +1256,29 @@ def create_app(
         ne = next(x for x in new if x["id"] == id_)
         return {"recorded": recorded,
                 "picked": [[a["scene"], n] for a in ne["appearances"] for n in a["shots"]],
-                "marks": after[id_], "warnings": bible.warnings(new)}  # fmt: skip
+                "marks": after[id_], "warnings": bible.warnings(new, bible.current_seen(store, chapter, st.draft_sha, new))}  # fmt: skip
 
     def _save_bible(chapter: str, body: dict):
         scenes, views, _ = state()
         folder = chapter_dirs(data, scenes).get(chapter)
         if folder is None:
             raise HTTPException(404, f"no chapter {chapter}")
-        st = bible.bible_state(folder, chapter, store)
+        order = [s.scene for s in scenes if s.chapter == chapter]
+        st = bible.bible_state(folder, chapter, store, scene_orders(scenes).get(chapter))
         if st is None:
             raise HTTPException(404, "no bible.draft.json: run fleet-pass2 bible")
-        order = [s.scene for s in scenes if s.chapter == chapter]
         action = body.get("action")
+        if action == "seen":  # ADR 0097: one answer per suggested scene, a correction of its own
+            try:
+                bible.check_seen(st.entities, body["id"], body["scene"], body["accept"])
+            except (KeyError, ValueError, TypeError) as e:
+                raise HTTPException(400, f"bad seen: {type(e).__name__}: {e}") from e
+            c = store.add(
+                chapter, bible.SEEN, "set",
+                {k: body[k] for k in ("id", "scene", "accept")},
+                based_on=st.draft_sha, producer=st.draft["model"],
+            )  # fmt: skip
+            return {"recorded": [c.id]}
         speaker = body.get("speaker") or None
         scenes_arg = body.get("scenes")
         strings = [
@@ -1342,12 +1372,19 @@ def create_app(
             frames, _ = _bible_frames(st, mine, views, rows, marks)
             if left := bible.to_mark(new, frames, marks):
                 raise HTTPException(400, f"{pages.count(len(left), 'character')} still to mark")
-            bible.confirm(folder, st, new)  # first: a failed write leaves no confirm row
+            # first: a failed write leaves no confirm row. Unanswered seen suggestions do not block (ADR 0097)
+            bible.confirm(folder, st, new, bible.current_seen(store, chapter, st.draft_sha, new),
+                          scene_orders(scenes).get(chapter))  # fmt: skip
         kind = "confirm" if action == "confirm" else "set"
         c = store.add(
             chapter, bible.TARGET, kind, new, based_on=st.draft_sha, producer=st.draft["model"]
         )
         recorded = [c.id]
+        if action == "merge":  # ADR 0097: the dropped card's seen answers move to the kept card
+            recorded += bible.apply_merged_answers(
+                store, chapter, st.draft_sha, st.draft["model"], st.entities, new,
+                body["keep"], body["drop"],
+            )  # fmt: skip
         moved = body["scenes"] if action == "split" else []
         if action == "split" and any(
             k.rpartition(":")[0] in moved for k in marks.get(body["id"], {})
@@ -1360,7 +1397,10 @@ def create_app(
             folder / bible.PLACES
         ).exists():  # a card an edit filled is no longer waiting for the worker
             bible.mirror_places(folder, chapter, st.draft_sha, store, new)
-        return {"recorded": recorded, "warnings": bible.warnings(new)}
+        return {
+            "recorded": recorded,
+            "warnings": bible.warnings(new, bible.current_seen(store, chapter, st.draft_sha, new)),
+        }
 
     @app.post("/api/chapter/{chapter}/bible")
     def save_bible(chapter: str, body: dict):
