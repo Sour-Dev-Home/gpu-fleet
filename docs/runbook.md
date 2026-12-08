@@ -373,16 +373,25 @@ arrives with PR #58.
 **When.** A batch of jobs should run on a Colab GPU. It is an attended batch: keep the tab open.
 
 **Steps.** The notebook's first cell and [ADR 0030](adr/0030-colab-notebook-workers.md) are the source of truth.
-1. On the PC: confirm there is a release wheel (`gh release list -R <repo>`), then `gh attestation verify <wheel> -R <repo>`
-   and `sha256sum <wheel>`; the hash goes into the notebook's `WHEEL_SHA256` (not copied from the release page).
-2. In Colab (Pro, positive unit balance): open your private copy of `notebooks/fleet-worker.ipynb`, runtime type GPU (T4).
+1. Open the current notebook:
+   `https://colab.research.google.com/github/Sour-Dev-Home/gpu-fleet/blob/main/notebooks/fleet-worker.ipynb` (a copy
+   saved earlier keeps its old code: the maintainer's had drifted to worker 0.0.5). Save it to your Drive as a private
+   copy only to keep `RESULTS_HOST`.
+2. In Colab (Pro, positive unit balance): runtime type GPU (T4).
 3. Secrets panel: `FLEET_WORKER_TOKEN` (the `colab2` named token) and `FLEET_BROKER_URL`, Notebook access on for both
    ([workstation.md](workstation.md)).
 4. Enqueue jobs from the PC with the admin token: `fleet-enqueue` against the cloud broker, `--data-class` given
    (`fleet-enqueue --upload-inputs <bucket>` puts the inputs there first, ADR 0031).
-5. Fill the config cell, run the cells in order, watch the worker's start line and its lease lines.
+5. Set `RESULTS_HOST`, run the cells in order; the last cell prints `worker <version> installed (announced)`. Watch the
+   worker's start line and its lease lines.
 6. It exits by itself after 15 minutes without a job (`--idle-exit`) and stops claiming after 11 hours. Then disconnect the
    runtime and rotate the notebook token if the session was shared or long-lived.
+
+**To pin a wheel instead.** On the PC: confirm there is a release wheel (`gh release list -R <repo>`), then
+`gh attestation verify <wheel> -R <repo>` and `sha256sum <wheel>` (and of `requirements-colab.txt`); paste all four
+`WHEEL_*` and `REQUIREMENTS_*` values into the config cell (not copied from the release page). They win over the
+broker's announcement. A pasted wheel older than 0.0.13 does not know `FLEET_RUNNER=auto`: set `RUNNER` explicitly
+(for example `"pass1,render"`), not `"auto"`.
 
 **Expected.** The start line states the worker's declared capabilities and models; jobs go leased to done in seconds
 (about 1.5-3 s warm for `smoke-v1`); results appear under `results/<data class>/` in the bucket; the worker ends with
