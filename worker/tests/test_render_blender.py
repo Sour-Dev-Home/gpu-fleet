@@ -7,6 +7,7 @@ import re
 import tarfile
 import zipfile
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import httpx
 import pytest
@@ -16,7 +17,9 @@ from fleet_worker.render.paths import cache_root
 
 V = "9.9.9"
 TOP = f"blender-{V}-linux-x64"
-URL = f"https://download.blender.org/release/Blender9.9/{TOP}.tar.xz"
+URL = f"https://mirrors.ocf.berkeley.edu/blender/release/Blender9.9/{TOP}.tar.xz"
+URL2 = f"https://ftp.nluug.nl/pub/graphics/blender/release/Blender9.9/{TOP}.tar.xz"
+URL3 = f"https://download.blender.org/release/Blender9.9/{TOP}.tar.xz"
 ZIP_TOP = f"blender-{V}-windows-x64"
 ZIP_URL = f"https://download.blender.org/release/Blender9.9/{ZIP_TOP}.zip"
 
@@ -39,19 +42,23 @@ def a_zip() -> bytes:
 
 
 class Server:
-    def __init__(self, body: bytes, status: int = 200) -> None:
-        self.body, self.status, self.requests = body, status, []
+    """Answers every URL with `body`/`status`, except URLs in `routes` (url -> (status, body, headers))."""
+
+    def __init__(self, body: bytes, status: int = 200, routes: dict | None = None) -> None:
+        self.body, self.status, self.routes, self.requests = body, status, routes or {}, []
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(str(request.url))
-        return httpx.Response(self.status, content=self.body)
+        status, body, headers = self.routes.get(str(request.url), (self.status, self.body, {}))
+        return httpx.Response(status, content=body, headers=headers)
 
     def client(self) -> httpx.Client:
         return httpx.Client(transport=httpx.MockTransport(self))
 
 
-def pins(body: bytes, sha: str | None = None, url: str = URL) -> dict:
-    return {V: {"linux-x64": Build(url, sha or hashlib.sha256(body).hexdigest(), TOP, "blender")}}
+def pins(body: bytes, sha: str | None = None, url: str | tuple[str, ...] = URL) -> dict:
+    urls = (url,) if isinstance(url, str) else url
+    return {V: {"linux-x64": Build(urls, sha or hashlib.sha256(body).hexdigest(), TOP, "blender")}}
 
 
 def env(tmp_path: Path) -> dict[str, str]:
@@ -100,19 +107,94 @@ def test_an_http_error_is_render_unavailable_and_leaves_nothing(tmp_path):
     assert list((tmp_path / "cache" / "blender").iterdir()) == []
 
 
-def test_a_url_off_the_official_site_is_refused_without_a_request(tmp_path):
+def test_a_url_off_the_allowed_hosts_is_refused_without_a_request(tmp_path):
     body = tar_xz()
     server = Server(body)
-    with pytest.raises(RenderUnavailable, match="download.blender.org"):
-        get(tmp_path, server, pins(body, url="https://evil.example/blender.tar.xz"))
+    with pytest.raises(RenderUnavailable, match="allowed"):
+        get(tmp_path, server, pins(body, url=(URL, "https://evil.example/blender.tar.xz")))
     assert server.requests == []
+
+
+def test_a_403_falls_through_to_the_next_mirror(tmp_path, caplog):
+    body = tar_xz()
+    server = Server(body, routes={URL: (403, b"Just a moment...", {})})
+    exe = get(tmp_path, server, pins(body, url=(URL, URL2, URL3)))
+    assert exe.read_bytes().startswith(b"#!/bin/sh")
+    assert server.requests == [URL, URL2]
+    assert "mirrors.ocf.berkeley.edu" in caplog.text and "403" in caplog.text
+
+
+def test_a_transport_error_falls_through_to_the_next_mirror(tmp_path):
+    body = tar_xz()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if str(request.url) == URL:
+            raise httpx.ConnectError("down")
+        return httpx.Response(200, content=body)
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    exe = ensure_blender(env(tmp_path), V, client, pins(body, url=(URL, URL2)), "linux-x64")
+    assert exe.is_file()
+
+
+def test_a_wrong_hash_from_one_mirror_falls_through_to_the_next(tmp_path):
+    body = tar_xz()
+    server = Server(body, routes={URL: (200, b"not the archive", {})})
+    exe = get(tmp_path, server, pins(body, url=(URL, URL2)))
+    assert exe.is_file()
+    assert server.requests == [URL, URL2]
+    assert [p.name for p in (tmp_path / "cache" / "blender").iterdir()] == [f"{V}-linux-x64"]
+
+
+def test_when_every_mirror_fails_it_is_render_unavailable_with_no_partial_cache(tmp_path):
+    body = tar_xz()
+    server = Server(b"", status=403, routes={URL2: (200, b"wrong bytes", {})})
+    with pytest.raises(RenderUnavailable, match="every mirror"):
+        get(tmp_path, server, pins(body, url=(URL, URL2, URL3)))
+    assert server.requests == [URL, URL2, URL3]
+    assert list((tmp_path / "cache" / "blender").iterdir()) == []
+
+
+def test_a_redirect_to_an_unlisted_host_is_refused_and_never_followed(tmp_path):
+    body = tar_xz()
+    evil = "https://evil.example/blender.tar.xz"
+    server = Server(body, routes={URL: (302, b"", {"location": evil})})
+    exe = get(tmp_path, server, pins(body, url=(URL, URL2)))
+    assert evil not in server.requests  # refused before the request, not just after the response
+    assert server.requests == [URL, URL2]
+    assert exe.is_file()
+
+
+def test_a_redirect_to_another_allowed_host_is_followed(tmp_path):
+    body = tar_xz()
+    server = Server(body, routes={URL: (302, b"", {"location": URL3})})
+    get(tmp_path, server, pins(body, url=(URL,)))
+    assert server.requests == [URL, URL3]
+
+
+def test_a_redirect_to_plain_http_is_refused(tmp_path):
+    body = tar_xz()
+    plain = URL3.replace("https://", "http://")
+    server = Server(body, routes={URL: (302, b"", {"location": plain})})
+    with pytest.raises(RenderUnavailable):
+        get(tmp_path, server, pins(body, url=(URL,)))
+    assert plain not in server.requests
+
+
+def test_a_pin_that_is_not_64_lowercase_hex_fails_before_any_request(tmp_path):
+    body = tar_xz()
+    for bad in ("sha256 of blender-5.2.3-linux-x64.tar.xz", "A" * 64, "0" * 63, ""):
+        server = Server(body)
+        p = {V: {"linux-x64": Build((URL,), bad, TOP, "blender")}}
+        with pytest.raises(RenderUnavailable, match="pin"):
+            get(tmp_path, server, p)
+        assert server.requests == []
 
 
 def test_a_windows_zip_build_works_too(tmp_path):
     body = a_zip()
-    p = {
-        V: {"windows-x64": Build(ZIP_URL, hashlib.sha256(body).hexdigest(), ZIP_TOP, "blender.exe")}
-    }
+    sha = hashlib.sha256(body).hexdigest()
+    p = {V: {"windows-x64": Build((ZIP_URL,), sha, ZIP_TOP, "blender.exe")}}
     exe = get(tmp_path, Server(body), p, key="windows-x64")
     assert exe.read_bytes() == b"MZ fake"
 
@@ -152,10 +234,12 @@ def test_only_a_pinned_version_is_accepted():
     assert blender.model_name("5.2.3") == "blender-5.2.3"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="sha256 pins not fetched yet; maintainer fills them (Task 1 Step 1)",
-)
+OFFICIAL_SHA256 = {
+    "linux-x64": "78486c018b4443efe5e75ab54c290ed8c15abafd249b862c2c9ce2530a918eec",
+    "windows-x64": "723f08a4401502561eb763cdeacf8745b31e5f3f154d287d3830d97cf75dc2fb",
+}
+
+
 def test_the_pinned_table_is_complete_and_official():
     assert list(blender.PINS) == ["5.2.3"]  # a second version later is one more row
     assert blender.DEFAULT_VERSION == "5.2.3"
@@ -165,8 +249,18 @@ def test_the_pinned_table_is_complete_and_official():
         for key, b in builds.items():
             name = f"blender-{version}-{key}"
             ext = ".zip" if key == "windows-x64" else ".tar.xz"
-            assert b.url == f"https://download.blender.org/release/Blender{series}/{name}{ext}"
-            assert re.fullmatch(r"[0-9a-f]{64}", b.sha256), (
-                f"{name}: fill the sha256 from Task 1 Step 1"
-            )
+            assert len(b.urls) == 3 and len(set(b.urls)) == 3
+            for url in b.urls:
+                assert url.startswith("https://")
+                assert urlsplit(url).hostname in blender.ALLOWED_HOSTS
+                assert url.endswith(f"/Blender{series}/{name}{ext}")
+            assert [urlsplit(u).hostname for u in b.urls] == [
+                "mirrors.ocf.berkeley.edu",
+                "ftp.nluug.nl",
+                "download.blender.org",
+            ]
+            assert re.fullmatch(r"[0-9a-f]{64}", b.sha256), name
+            assert (
+                b.sha256 == OFFICIAL_SHA256[key]
+            )  # blender-5.2.3.sha256, same on two official mirrors
             assert (b.top, b.exe) == (name, "blender.exe" if key == "windows-x64" else "blender")

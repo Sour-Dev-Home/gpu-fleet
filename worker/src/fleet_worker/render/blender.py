@@ -6,8 +6,10 @@ so a new pin is a new model and a new result key: results from another Blender a
 One row today (5.2.3, the version the first user's pipeline needs); a second version is one more row."""
 
 import hashlib
+import logging
 import os
 import platform
+import re
 import secrets
 import shutil
 import sys
@@ -16,20 +18,32 @@ import zipfile
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import httpx
 
 from .extract import UnsafeArchive, extract_tar, extract_zip
 from .paths import cache_root
 
-OFFICIAL = "https://download.blender.org/release/"
+# download.blender.org answers automated clients with a Cloudflare challenge (HTTP 403), so two official mirrors come
+# first and the main site last. The sha256 pin is the only trust anchor: a mirror is just a place to fetch bytes.
+MIRRORS = (
+    "https://mirrors.ocf.berkeley.edu/blender/release/",
+    "https://ftp.nluug.nl/pub/graphics/blender/release/",
+    "https://download.blender.org/release/",
+)
+ALLOWED_HOSTS = frozenset(urlsplit(m).hostname for m in MIRRORS)
+MAX_REDIRECTS = 5
 MARKER = ".fleet-complete"  # written last, holding the archive's sha256: a folder without it is never used
 DEFAULT_VERSION = "5.2.3"
+_SHA256 = re.compile(r"[0-9a-f]{64}")
+
+log = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
 class Build:
-    url: str
+    urls: tuple[str, ...]  # tried in order; every one must be https on an ALLOWED_HOSTS host
     sha256: str
     top: str  # the archive's top folder
     exe: str  # the binary inside it
@@ -37,13 +51,19 @@ class Build:
 
 def _builds(version: str, linux_sha256: str, windows_sha256: str) -> dict[str, Build]:
     series = ".".join(version.split(".")[:2])
-    base = f"{OFFICIAL}Blender{series}/blender-{version}"
+
+    def urls(file: str) -> tuple[str, ...]:
+        return tuple(f"{m}Blender{series}/{file}" for m in MIRRORS)
+
     return {
         "linux-x64": Build(
-            f"{base}-linux-x64.tar.xz", linux_sha256, f"blender-{version}-linux-x64", "blender"
+            urls(f"blender-{version}-linux-x64.tar.xz"),
+            linux_sha256,
+            f"blender-{version}-linux-x64",
+            "blender",
         ),
         "windows-x64": Build(
-            f"{base}-windows-x64.zip",
+            urls(f"blender-{version}-windows-x64.zip"),
             windows_sha256,
             f"blender-{version}-windows-x64",
             "blender.exe",
@@ -51,13 +71,12 @@ def _builds(version: str, linux_sha256: str, windows_sha256: str) -> dict[str, B
     }
 
 
-# Task 1 Step 1: the hashes from blender-5.2.3.sha256, checked against the downloaded archives.
-# NOT FILLED YET: download.blender.org refused the plain fetch (HTTP 403); the maintainer fills these.
+# The hashes from the official blender-5.2.3.sha256 (identical on two official mirrors).
 PINS: dict[str, dict[str, Build]] = {
     "5.2.3": _builds(
         "5.2.3",
-        linux_sha256="sha256 of blender-5.2.3-linux-x64.tar.xz from Step 1",
-        windows_sha256="sha256 of blender-5.2.3-windows-x64.zip from Step 1",
+        linux_sha256="78486c018b4443efe5e75ab54c290ed8c15abafd249b862c2c9ce2530a918eec",
+        windows_sha256="723f08a4401502561eb763cdeacf8745b31e5f3f154d287d3830d97cf75dc2fb",
     ),
 }
 
@@ -91,27 +110,44 @@ def platform_key(system: str = sys.platform, machine: str | None = None) -> str:
     )
 
 
+class _Failed(Exception):
+    """One mirror did not give a usable archive; the message is the reason (safe to log: no URL query, no secrets)."""
+
+
+def _allowed(url: str) -> bool:
+    parts = urlsplit(url)
+    return parts.scheme == "https" and parts.hostname in ALLOWED_HOSTS
+
+
 def _download(http: httpx.Client, url: str, dest: Path) -> str:
-    if not url.startswith(OFFICIAL):
-        raise RenderUnavailable(
-            "fleet-worker: a Blender URL not on download.blender.org; render is off"
-        )
+    """Stream `url` into `dest` and return its sha256. Redirects are followed by hand so that every hop is checked
+    against the allow-list BEFORE it is requested. Raises _Failed."""
     digest = hashlib.sha256()
     try:
-        with http.stream("GET", url, follow_redirects=True) as r:
-            if r.status_code != 200 or r.url.scheme != "https":
-                raise RenderUnavailable(
-                    f"fleet-worker: Blender download failed (HTTP {r.status_code})"
-                )
-            with dest.open("wb") as out:
-                for chunk in r.iter_bytes(1 << 20):
-                    digest.update(chunk)
-                    out.write(chunk)
+        request = http.build_request("GET", url)
+        for _ in range(MAX_REDIRECTS + 1):
+            r = http.send(request, stream=True)
+            try:
+                if r.has_redirect_location:
+                    nxt = r.next_request
+                    if nxt is None or not _allowed(str(nxt.url)):
+                        raise _Failed(
+                            f"redirect to a host not allowed ({urlsplit(str(nxt.url)).hostname if nxt else '?'})"
+                        )
+                    request = nxt
+                    continue
+                if r.status_code != 200:
+                    raise _Failed(f"HTTP {r.status_code}")
+                with dest.open("wb") as out:
+                    for chunk in r.iter_bytes(1 << 20):
+                        digest.update(chunk)
+                        out.write(chunk)
+                return digest.hexdigest()
+            finally:
+                r.close()
     except httpx.HTTPError as e:
-        raise RenderUnavailable(
-            f"fleet-worker: Blender download failed ({type(e).__name__})"
-        ) from None
-    return digest.hexdigest()
+        raise _Failed(type(e).__name__) from None
+    raise _Failed("too many redirects")
 
 
 def _complete(folder: Path, sha256: str, exe: Path) -> bool:
@@ -138,6 +174,14 @@ def ensure_blender(
         raise RenderUnavailable(
             f"fleet-worker: no pinned Blender {version} for {key}; render is off"
         )
+    if not _SHA256.fullmatch(build.sha256):
+        raise RenderUnavailable(
+            f"fleet-worker: the Blender {version} {key} pin is not a sha256; render is off"
+        )
+    if not build.urls or not all(_allowed(u) for u in build.urls):
+        raise RenderUnavailable(
+            "fleet-worker: a Blender URL is not https on an allowed host; render is off"
+        )
     root = cache_root(env) / "blender"
     final = root / f"{version}-{key}"
     exe = final / build.top / build.exe
@@ -149,12 +193,23 @@ def ensure_blender(
     own = http is None
     http = http or httpx.Client(timeout=httpx.Timeout(30.0, read=300.0))
     try:
-        if _download(http, build.url, part) != build.sha256:
+        last = "no URL"
+        for url in build.urls:
+            host = urlsplit(url).hostname
+            try:
+                if _download(http, url, part) == build.sha256:
+                    break
+                last = "the download does not match its pinned sha256"
+            except _Failed as e:
+                last = str(e)
+            part.unlink(missing_ok=True)
+            log.warning("Blender %s: %s failed (%s)", version, host, last)
+        else:
             raise RenderUnavailable(
-                f"fleet-worker: the Blender {version} download does not match its pinned sha256; render is off"
+                f"fleet-worker: every mirror failed for Blender {version} (last: {last}); render is off"
             )
         try:
-            if build.url.endswith(".zip"):
+            if build.urls[0].endswith(".zip"):
                 extract_zip(part, work)
             else:
                 extract_tar(part, work, links=True)
