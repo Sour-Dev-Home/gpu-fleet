@@ -154,10 +154,22 @@ def test_importance_on_a_type_that_does_not_propose_it_is_dropped_not_refused(in
 def test_pass2_asks_with_the_prompt_that_names_the_caps():
     from fleet_worker.packaged import load_prompt, load_schema
 
-    assert run.PROMPT == "pass2-v3"
     prompt = load_prompt(run.PROMPT)
     assert '"brief_max"' in prompt and '"full_max"' in prompt
     assert load_schema(run.PROMPT) == load_schema("pass2-v2")  # the answer's shape did not change
+
+
+def test_pass2_v4_tells_the_model_a_seen_character_is_present_and_silent():
+    # ADR 0097: the bundle marks each cast member's via; the prompt says what "seen" means
+    from fleet_worker.packaged import load_prompt
+    from fleet_worker.pass2.config import OPTIONS
+
+    assert run.PROMPT == "pass2-v4"
+    prompt = load_prompt(run.PROMPT)
+    assert '"via"' in prompt and '"seen"' in prompt and "does not speak" in prompt
+    assert OPTIONS["pass2-v4"] == OPTIONS["pass2-v3"]  # only the prompt and the bundle changed
+    # v3's text stays as it was: a prompt version is never edited in place
+    assert '"via"' not in load_prompt("pass2-v3")
 
 
 def test_a_failure_mid_chapter_keeps_finished_scenes_and_the_old_file(inp, tmp_path, monkeypatch):

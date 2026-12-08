@@ -167,6 +167,39 @@ def stage_facts(
     return out
 
 
+def seen_suggestions(
+    ch: Chapter,
+    staging: dict[str, dict],
+    spoken: dict[str, set[tuple[str, int]]],
+    sids: dict[str, str],
+) -> dict[str, list[dict]]:
+    """ADR 0097: per speaker, the confirmed EVT scenes where the event data says the camera shows them in a shot
+    where they do not speak: [{scene, shots, level}] in chapter order, level "likely" when any of the shots is likely,
+    else "possible". `spoken` holds every shot of each speaker's own lines (uncapped). A movie scene has no event
+    data, so no suggestion; a speaker with none is left out."""
+    out: dict[str, list[dict]] = {}
+    for name, sid in sids.items():
+        mine = []
+        for s in ch.scenes:
+            facts = staging.get(s["scene"])
+            if s.get("kind") != "evt" or facts is None:
+                continue
+            likely, possible = set(), set()
+            for shot, seen in facts["shots"].items():
+                if (s["scene"], shot) in spoken.get(name, set()):
+                    continue  # spoken wins for a shot that is both
+                if sid in seen.get(evt.LIKELY, []):
+                    likely.add(shot)
+                elif sid in seen.get(evt.POSSIBLE, []):
+                    possible.add(shot)
+            if likely or possible:
+                mine.append({"scene": s["scene"], "shots": sorted(likely | possible),
+                             "level": evt.LIKELY if likely else evt.POSSIBLE})  # fmt: skip
+        if mine:
+            out[name] = mine
+    return out
+
+
 def _shape() -> dict:
     s = copy.deepcopy(load_schema(BIBLE_VERSION))
     for key in ("label", "full"):  # caps are reported by bible_problems, with messages that teach
@@ -680,6 +713,16 @@ def run(
                          "candidates": [{k: c[k] for k in ("scene", "shot", "line")} for c in entry["candidates"]],
                          "seen": False})  # fmt: skip
     entities.extend(place_cards)
+    if staging:  # ADR 0097: where the event data says each speaker is seen silent, for the reviewer to confirm
+        every = cast(
+            ch, data, len(ch.lines) + 1
+        )  # uncapped: every shot of each speaker's own lines
+        spoken = {e["speaker"]: {(c["scene"], c["shot"]) for c in e["candidates"]}
+                  for e in (every if not isinstance(every, Skip) else [])}  # fmt: skip
+        sugs = seen_suggestions(ch, staging, spoken, sids)
+        for e in entities:
+            if e.get("speaker") in sugs:
+                e["seen_suggestions"] = sugs[e["speaker"]]
     entities.sort(key=lambda e: e["id"])
     skipped.sort(key=lambda s: s["entity"])
     return {"schema": "bible-v1", "method": "speaker-first", "chapter": ch.chapter,

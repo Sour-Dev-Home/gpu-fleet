@@ -523,6 +523,61 @@ def test_a_scene_without_an_evt_has_no_staging(tmp_path):
     assert all("staging" not in c for p in seen for c in p["candidates"])
 
 
+def _staged_run(tmp_path, ch=None):
+    return speaker_bible.run(ch or _ch(tmp_path), tmp_path / "data", _good, "m:1", "d" * 64, config.defaults(),
+                             evts={"ch1-s002": _staged()})  # fmt: skip
+
+
+def test_the_event_data_suggests_where_each_character_is_seen_but_does_not_speak(tmp_path):
+    # ADR 0097. _staged's camera: shots 2-4 likely show Ilse (Bram possible), shot 5 likely Bram (Ilse possible).
+    # Ilse speaks in shot 2, Bram in shot 5: a shot where the character speaks is never suggested as seen.
+    ilse, bram = _staged_run(tmp_path)["entities"]
+    assert ilse["seen_suggestions"] == [
+        {"scene": "ch1-s002", "shots": [3, 4, 5], "level": "likely"}
+    ]
+    assert bram["seen_suggestions"] == [
+        {"scene": "ch1-s002", "shots": [2, 3, 4], "level": "possible"}
+    ]
+    # a suggestion is not an appearance until the reviewer confirms it
+    assert ilse["appearances"] == [{"scene": "ch1-s002", "shots": [2]}]
+    assert bram["appearances"] == [{"scene": "ch1-s002", "shots": [5]}]
+
+
+def test_a_shot_where_the_character_speaks_outside_the_candidate_cap_is_still_spoken(tmp_path):
+    # the candidate cap (bible_candidates) limits what the model sees, not which shots count as spoken
+    import dataclasses
+
+    ch = _ch(
+        tmp_path
+    )  # Ilse's line 5 placed in shot 4 (7.0 s): with a cap of 1 her one candidate is shot 2
+    more = {
+        "scene": "ch1-s002",
+        "event": "demo_002",
+        "order": 5,
+        "t": 107.0,
+        "end": 108.0,
+        "score": 0.9,
+    }
+    ch = dataclasses.replace(ch, lines=[*ch.lines, more])
+    cfg = {**config.defaults(), "bible_candidates": 1}
+    doc = speaker_bible.run(
+        ch, tmp_path / "data", _good, "m:1", "d" * 64, cfg, evts={"ch1-s002": _staged()}
+    )
+    ilse = doc["entities"][0]
+    assert [c["shot"] for c in ilse["candidates"]] == [2]
+    # (the extra line moves the event's clock, so the levels differ from the test above; the shots are the point)
+    assert [s["shots"] for s in ilse["seen_suggestions"]] == [[3, 5]]
+
+
+def test_a_movie_scene_and_a_run_without_event_data_get_no_suggestions(tmp_path):
+    import dataclasses
+
+    ch = _ch(tmp_path)
+    movie = dataclasses.replace(ch, scenes=[{**s, "kind": "movie"} for s in ch.scenes])
+    assert all("seen_suggestions" not in e for e in _staged_run(tmp_path, movie)["entities"])
+    assert all("seen_suggestions" not in e for e in run(tmp_path, _good)["entities"])
+
+
 def _lore(tmp_path, groups=None):
     import json
 

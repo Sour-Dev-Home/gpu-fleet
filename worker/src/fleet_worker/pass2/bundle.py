@@ -342,8 +342,15 @@ def build_scene(ch: Chapter, data: Path, scene: str, cfg: dict, cps: float) -> S
         holding = [e for e in sk["entries"] if b["first"]["shot"] in e["shots"]]
         return min(holding, key=lambda e: e["seq"])["id"] if holding else None
 
+    def via(b: dict) -> str:
+        """ADR 0097: "spoken" when the character speaks in this scene (an appearance with no `via`, as in a bible
+        confirmed before it, is spoken), else "seen": present and silent."""
+        kinds = {a.get("via", "spoken") for a in b["appearances"] if a["scene"] == scene}
+        return "spoken" if "spoken" in kinds else "seen"
+
     bible = [{"id": b["id"], "label": b["label"], "full": b["full"], "first_here": b["first"]["scene"] == scene,
-              "first_entry": first_entry(b) if b["first"]["scene"] == scene else None} for b in here]  # fmt: skip
+              "first_entry": first_entry(b) if b["first"]["scene"] == scene else None, "via": via(b)}
+             for b in here]  # fmt: skip
     card_path = data / scene / "card.json"
     bundle = {"scene": scene, "kind": kind, "length": round(end - start, 3), "shots": shots, "dialogue": dialogue,
               "entries": model_entries, "bible": bible,

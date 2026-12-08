@@ -10,7 +10,7 @@ from pathlib import Path
 from .bundle import SceneInput, budget, cache_key, checks_doc
 from .rules import PROPOSES, validate_answer
 
-PROMPT = "pass2-v3"  # v2 plus each entry's brief_max/full_max (ADR 0096)
+PROMPT = "pass2-v4"  # v3 plus each bible entity's via, seen or spoken (ADR 0097); v3 added the caps (ADR 0096)
 SOFT = frozenset({"cap"})  # problems that flag a written scene instead of failing it (ADR 0096)
 
 

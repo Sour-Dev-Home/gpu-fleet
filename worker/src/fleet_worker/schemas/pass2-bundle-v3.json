@@ -1,0 +1,76 @@
+{
+  "$comment": "pass2-v4 input bundle: pass2-bundle-v2 plus each bible entry's via for the scene (ADR 0097). Times are seconds from the scene's start.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["scene", "kind", "length", "shots", "dialogue", "entries", "bible", "card", "choices"],
+  "properties": {
+    "scene": { "type": "string", "minLength": 1 },
+    "kind": { "enum": ["evt", "movie"] },
+    "length": { "type": "number" },
+    "shots": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["shot", "start", "length", "setting", "people", "actions", "on_screen_text", "camera", "confidence"],
+        "properties": {
+          "shot": { "type": "integer" }, "start": { "type": "number" }, "length": { "type": "number" },
+          "setting": { "type": "string" },
+          "people": { "type": "array", "items": { "type": "object" } },
+          "actions": { "type": "array", "items": { "type": "string" } },
+          "on_screen_text": { "type": "array", "items": { "type": "string" } },
+          "camera": { "type": "string" },
+          "confidence": { "enum": ["low", "medium", "high"] }
+        }
+      }
+    },
+    "dialogue": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["key", "speaker_as_shown", "text", "voiced", "placed"],
+        "properties": {
+          "key": { "type": "string" }, "speaker_as_shown": { "type": ["string", "null"] },
+          "text": { "type": "string" }, "voiced": { "type": ["boolean", "null"] }, "placed": { "type": "boolean" },
+          "t": { "type": "number" }, "end": { "type": "number" }
+        }
+      }
+    },
+    "entries": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "type", "shots", "refer_as"],
+        "properties": {
+          "id": { "type": "string" },
+          "type": { "enum": ["orientation", "box", "silent", "choice", "card", "recap"] },
+          "shots": { "type": "array", "items": { "type": "integer" } },
+          "key": { "type": "string" }, "after": { "type": ["string", "null"] },
+          "offset": { "type": "number" }, "at": { "type": "number" },
+          "room": { "type": "number" }, "fits_chars": { "type": "integer" },
+          "brief_max": { "type": "integer", "minimum": 1 }, "full_max": { "type": "integer", "minimum": 1 },
+          "brief_words": { "type": "integer", "minimum": 1 }, "full_words": { "type": "integer", "minimum": 1 },
+          "refer_as": { "type": "object" }
+        }
+      }
+    },
+    "bible": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "label", "full", "first_here", "first_entry", "via"],
+        "properties": {
+          "id": { "type": "string" }, "label": { "type": "string" }, "full": { "type": "string" },
+          "first_here": { "type": "boolean" }, "first_entry": { "type": ["string", "null"] },
+          "via": { "enum": ["spoken", "seen"] }
+        }
+      }
+    },
+    "card": { "type": ["object", "null"] },
+    "choices": { "type": "array", "items": { "type": "string" } }
+  }
+}

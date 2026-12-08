@@ -22,7 +22,7 @@ def entry(inp, eid):
 
 def test_a_complete_scene_builds_a_bundle_that_meets_the_schema(tmp_path):
     _, inp = built(tmp_path)
-    assert validate_doc(inp.bundle, load_schema("pass2-bundle-v2")) == []
+    assert validate_doc(inp.bundle, load_schema("pass2-bundle-v3")) == []
     assert [e["id"] for e in inp.skeleton] == [
         "orientation",
         "box:demo_002:3",
@@ -44,7 +44,7 @@ def test_every_entry_tells_the_model_its_length_caps(tmp_path):
         assert e["brief_words"] == e["brief_max"] // 7 and e["full_words"] == e["full_max"] // 7, e[
             "id"
         ]
-    assert validate_doc(inp.bundle, load_schema("pass2-bundle-v2")) == []
+    assert validate_doc(inp.bundle, load_schema("pass2-bundle-v3")) == []
 
 
 def test_dialogue_holds_unplaced_lines_and_the_speaker_as_the_box_shows_it(tmp_path):
@@ -79,8 +79,57 @@ def test_first_here_points_to_the_entry_holding_the_first_shot(tmp_path):
             "full": "A courier in a red scarf.",
             "first_here": True,
             "first_entry": "box:demo_002:3",
+            "via": "spoken",  # ADR 0097: a bible without `via` (ch1's confirmed one) reads as spoken
         }
     ]
+
+
+def _with_bible(tmp_path, entities):
+    make_chapter(tmp_path / "data", tmp_path / "table")
+    write(
+        tmp_path / "data" / "ch1" / "bible.json",
+        {"schema": "bible-v1", "chapter": "ch1", "entities": entities},
+    )
+    ch = bundle.load_chapter(tmp_path / "data", "ch1", tmp_path / "table")
+    return bundle.build_scene(ch, tmp_path / "data", "ch1-s002", CFG, 15.0)
+
+
+COURIER = {"id": "char-01", "kind": "character", "label": "the courier", "full": "A courier in a red scarf.",
+           "speaker": "Ilse", "first": {"scene": "ch1-s002", "shot": 2},
+           "appearances": [{"scene": "ch1-s002", "shots": [2], "via": "spoken"}]}  # fmt: skip
+GUARD = {"id": "char-02", "kind": "character", "label": "the guard", "full": "A tall guard in grey mail.",
+         "speaker": "Bram", "first": {"scene": "ch1-s002", "shot": 4},
+         "appearances": [{"scene": "ch1-s002", "shots": [4], "via": "seen"}]}  # fmt: skip
+
+
+def test_a_character_only_seen_in_the_scene_is_in_the_cast_marked_seen(tmp_path):
+    # ADR 0097: a silent character on screen can be named; the model is told they are seen, not heard
+    inp = _with_bible(tmp_path, [COURIER, GUARD])
+    via = {b["id"]: b["via"] for b in inp.bundle["bible"]}
+    assert via == {"char-01": "spoken", "char-02": "seen"}
+    assert entry(inp, "orientation")["refer_as"] == {
+        "char-01": "the courier",
+        "char-02": "the guard",
+    }
+    guard = next(b for b in inp.bundle["bible"] if b["id"] == "char-02")
+    assert guard["first_here"] is True and guard["first_entry"] is not None
+    assert validate_doc(inp.bundle, load_schema("pass2-bundle-v3")) == []
+
+
+def test_a_character_both_spoken_and_seen_in_a_scene_is_spoken_there(tmp_path):
+    both = {**COURIER, "appearances": [*COURIER["appearances"],
+                                       {"scene": "ch1-s002", "shots": [4], "via": "seen"}]}  # fmt: skip
+    inp = _with_bible(tmp_path, [both])
+    assert [b["via"] for b in inp.bundle["bible"]] == ["spoken"]
+
+
+def test_the_v3_bundle_schema_requires_via_on_every_bible_entry(tmp_path):
+    _, inp = built(tmp_path)
+    doc = json.loads(json.dumps(inp.bundle))
+    del doc["bible"][0]["via"]
+    assert validate_doc(doc, load_schema("pass2-bundle-v3")) != []
+    doc["bible"][0]["via"] = "heard"
+    assert validate_doc(doc, load_schema("pass2-bundle-v3")) != []
 
 
 def test_a_missing_pass1_result_skips_the_scene_with_its_reason(tmp_path):
