@@ -1,0 +1,244 @@
+"""The render runner (blender-v1, ADR 0094), against a fake blender executable."""
+
+import hashlib
+import io
+import json
+import sys
+import tarfile
+import zipfile
+from pathlib import Path
+
+import pytest
+from fleet_worker.loop import JobFailed
+from fleet_worker.protocol import Job
+from fleet_worker.render import runner as render_runner
+from fleet_worker.render.blender import RenderUnavailable
+from fleet_worker.render.chunk import Chunk, encode_chunk
+from fleet_worker.render.input_cache import InputCache
+from fleet_worker.render.runner import make_render
+
+FAKE = Path(__file__).with_name("fake_blender.py")
+VERSIONS = ["9.8.1", "9.9.9"]
+MODEL = "blender-9.9.9"
+
+
+def scene_tar(entries=None) -> bytes:
+    entries = [("scene.blend", b"BLENDER-fake")] if entries is None else entries
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w") as tf:
+        for name, data in entries:
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            tf.addfile(info, io.BytesIO(data))
+    return buf.getvalue()
+
+
+def sha(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+class Setup:
+    def __init__(self, tmp_path, archive=None, chunk=None, model=MODEL, **kw):
+        self.archive = scene_tar() if archive is None else archive
+        self.ctx = encode_chunk(chunk or Chunk(1, 3, "scene.blend"))
+        self.job = Job("j1", sha(self.archive), model, "blender-v1", sha(self.ctx))
+        self.fetches, self.provisioned = 0, []
+        self.runner = make_render(self.provision, VERSIONS, InputCache(tmp_path / "cache"), **kw)
+
+    def provision(self, version):
+        self.provisioned.append(version)
+        return [sys.executable, str(FAKE)]
+
+    def fetch_input(self, dest: Path) -> None:
+        self.fetches += 1
+        dest.write_bytes(self.archive)
+
+    def __call__(self, job=None) -> bytes:
+        return self.runner(
+            job or self.job,
+            lambda: None,
+            fetch_input=self.fetch_input,
+            fetch_context=lambda: self.ctx,
+        )
+
+
+def unzip(raw: bytes):
+    with zipfile.ZipFile(io.BytesIO(raw)) as z:
+        frames = {n: z.read(n) for n in z.namelist() if n.startswith("frames/")}
+        return json.loads(z.read("manifest.json")), frames
+
+
+@pytest.fixture(autouse=True)
+def fake_mode(monkeypatch, tmp_path):
+    monkeypatch.setenv("FAKE_BLENDER_MODE", "ok")
+    monkeypatch.setenv("FAKE_BLENDER_RECORD", str(tmp_path / "calls.jsonl"))
+
+
+def calls(tmp_path) -> list[dict]:
+    path = tmp_path / "calls.jsonl"
+    return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+
+def failure(tmp_path, **kw) -> JobFailed:
+    with pytest.raises(JobFailed) as e:
+        Setup(tmp_path, **kw)()
+    return e.value
+
+
+def test_the_runner_declares_its_kind_every_pinned_version_and_its_wants(tmp_path):
+    runner = Setup(tmp_path).runner
+    assert runner.prompt_versions == {"blender-v1"}
+    assert runner.models == {"blender-9.8.1", "blender-9.9.9"}
+    assert runner.wants_input is True and runner.wants_context is True
+
+
+def test_a_chunk_renders_every_frame_into_a_zip_with_a_manifest(tmp_path):
+    manifest, frames = unzip(Setup(tmp_path)())
+    assert sorted(frames) == [f"frames/frame_0000{n}.png" for n in (1, 2, 3)]
+    assert [f["frame"] for f in manifest["frames"]] == [1, 2, 3]
+    for f in manifest["frames"]:
+        assert f["sha256"] == sha(frames[f"frames/{f['file']}"])
+    assert (manifest["schema"], manifest["blender"], manifest["device"]) == (
+        "render-result-v1",
+        "9.9.9",
+        "CPU",
+    )
+    assert (manifest["start"], manifest["end"]) == (1, 3)
+
+
+def test_the_jobs_model_selects_the_blender_version(tmp_path):
+    s = Setup(tmp_path, model="blender-9.8.1")
+    assert unzip(s())[0]["blender"] == "9.8.1"
+    assert s.provisioned == ["9.8.1"]
+
+
+def test_a_model_this_worker_has_no_pin_for_is_left_for_another_worker(tmp_path):
+    f = failure(tmp_path, model="blender-0.0.1")
+    assert (f.reason, f.retryable) == ("model_error", True)
+
+
+def test_a_version_that_cannot_be_provisioned_fails_the_job_not_the_worker(tmp_path):
+    s = Setup(tmp_path)
+
+    def broken(version):
+        raise RenderUnavailable("fleet-worker: Blender download failed (HTTP 503)")
+
+    s.runner = make_render(broken, VERSIONS, InputCache(tmp_path / "cache"))
+    with pytest.raises(JobFailed) as e:
+        s()
+    assert (e.value.reason, e.value.retryable) == ("model_error", True)
+
+
+def test_blender_runs_headless_with_scripts_off_and_renders_last(tmp_path):
+    Setup(tmp_path)()
+    (only,) = calls(tmp_path)
+    args = only["args"]
+    assert args[:4] == ["-b", "-noaudio", "--factory-startup", "-Y"]
+    assert args[4].endswith("scene.blend")
+    assert args[5] == "--python-expr" and "FLEET_DEVICE=" in args[6]
+    assert (args[args.index("-s") + 1], args[args.index("-e") + 1]) == ("1", "3")
+    assert "-S" not in args
+    assert args[-1] == "-a"
+
+
+def test_a_named_scene_is_selected_before_the_output_and_range(tmp_path):
+    Setup(tmp_path, chunk=Chunk(1, 3, "scene.blend", "Overlay"))()
+    args = calls(tmp_path)[0]["args"]
+    assert args[args.index("-S") + 1] == "Overlay"
+    assert (
+        args.index("-S") < args.index("-o") < args.index("-s") < args.index("-e") < args.index("-a")
+    )
+
+
+def test_the_worker_token_never_reaches_blender(tmp_path, monkeypatch):
+    monkeypatch.setenv("FLEET_WORKER_TOKEN", "test-token-not-a-secret")
+    Setup(tmp_path)()
+    assert not [k for k in calls(tmp_path)[0]["env"] if k.startswith("FLEET_")]
+
+
+def test_a_failed_gpu_render_is_run_again_on_the_cpu(tmp_path, monkeypatch):
+    monkeypatch.setenv("FAKE_BLENDER_MODE", "gpu-fails")
+    monkeypatch.setenv("FAKE_BLENDER_DEVICE", "HIP")
+    manifest, _ = unzip(Setup(tmp_path)())
+    assert manifest["device"] == "CPU"
+    first, second = calls(tmp_path)
+    assert (
+        "FLEET_RENDER_FORCE_CPU" not in first["env"] and "FLEET_RENDER_FORCE_CPU" in second["env"]
+    )
+
+
+def test_force_cpu_renders_on_the_cpu_from_the_start(tmp_path, monkeypatch):
+    monkeypatch.setenv("FAKE_BLENDER_DEVICE", "HIP")
+    assert unzip(Setup(tmp_path, force_cpu=True)())[0]["device"] == "CPU"
+    assert len(calls(tmp_path)) == 1
+
+
+def test_a_nonzero_exit_on_the_cpu_reports_the_exit_code_and_logs_the_tail(
+    tmp_path, monkeypatch, caplog
+):
+    monkeypatch.setenv("FAKE_BLENDER_MODE", "fail")
+    f = failure(tmp_path)
+    assert (f.reason, f.detail, f.retryable) == ("model_error", "blender exit 1", True)
+    assert "blender: Error: fake failure" in caplog.text
+    assert len(calls(tmp_path)) == 1  # the CPU already failed: no second run
+
+
+@pytest.mark.parametrize(
+    "mode, detail", [("skip:2", "frame 2: 0 files"), ("empty:3", "frame 3 is empty")]
+)
+def test_a_missing_or_empty_frame_fails_the_job(tmp_path, monkeypatch, mode, detail):
+    monkeypatch.setenv("FAKE_BLENDER_MODE", mode)
+    f = failure(tmp_path)
+    assert (f.reason, f.detail, f.retryable) == ("bad_output", detail, True)
+
+
+def test_a_blend_that_writes_a_movie_is_bad_input_and_not_retried(tmp_path, monkeypatch):
+    monkeypatch.setenv("FAKE_BLENDER_MODE", "movie")
+    f = failure(tmp_path)
+    assert (f.reason, f.retryable) == ("bad_input", False)
+    assert "image format" in f.detail
+
+
+def test_an_archive_that_escapes_its_folder_is_refused_before_blender_runs(tmp_path):
+    f = failure(tmp_path, archive=scene_tar([("scene.blend", b"B"), ("../escaped.txt", b"x")]))
+    assert (f.reason, f.retryable) == ("bad_input", False)
+    assert calls(tmp_path) == []
+
+
+def test_a_blend_missing_from_the_archive_is_bad_input(tmp_path):
+    f = failure(tmp_path, chunk=Chunk(1, 3, "other.blend"))
+    assert (f.reason, f.retryable) == ("bad_input", False)
+
+
+def test_without_s3_mode_the_runner_refuses(tmp_path):
+    s = Setup(tmp_path)
+    with pytest.raises(JobFailed) as e:
+        s.runner(s.job, lambda: None)
+    assert e.value.reason == "bad_input"
+
+
+def test_a_bad_context_is_bad_input(tmp_path):
+    s = Setup(tmp_path)
+    with pytest.raises(JobFailed) as e:
+        s.runner(s.job, lambda: None, fetch_input=s.fetch_input, fetch_context=lambda: b"{}")
+    assert (e.value.reason, e.value.retryable) == ("bad_input", False)
+
+
+def test_a_hung_blender_times_out(tmp_path, monkeypatch):
+    monkeypatch.setenv("FAKE_BLENDER_MODE", "hang")
+    f = failure(tmp_path, limit_seconds=1.0)
+    assert (f.reason, f.retryable) == ("timeout", True)
+
+
+def test_a_result_over_the_cap_is_refused_with_a_hint(tmp_path, monkeypatch):
+    monkeypatch.setattr(render_runner, "MAX_RESULT_BYTES", 10)
+    f = failure(tmp_path)
+    assert (f.reason, f.retryable) == ("bad_output", False)
+    assert "smaller --chunk" in f.detail
+
+
+def test_two_chunks_of_one_scene_download_the_archive_once(tmp_path):
+    s = Setup(tmp_path)
+    s()
+    s(Job("j2", s.job.input_sha256, MODEL, "blender-v1", s.job.context_sha256))
+    assert s.fetches == 1
