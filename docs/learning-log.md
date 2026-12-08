@@ -1617,3 +1617,39 @@ minors). Cost $0.
 - CodeQL py/polynomial-redos on the leftover address regex (`\d+`): digits are now bounded to 7, and a test refuses an 8-digit address.
 
 **Learned:** a check that reads computed style depends on the browser's media features; local Windows has a mouse, CI has none. The draft PR's CI ran but nobody looked at it until the merge.
+
+## 2026-12-07: Blender render jobs on the fleet (ADR 0094)
+
+**Built:** a second job kind, `blender-v1`: the worker downloads a pinned Blender (5.2.3) itself, takes several
+kinds from one process (`FLEET_RUNNER=pass1,render`), caches render inputs by hash, and `fleet-render` submits a
+`.blend` as chunked jobs and fetches hash-checked frames. No broker code changed: the result cap is configuration.
+
+**Learned:**
+- A job kind can be nothing more than a prompt version plus a "model" that means something else (the Blender
+  version): the content-addressed result key did the rest, including reuse on re-submit, once job ids came from it.
+- Blender runs its command-line arguments in order: `-S`, `-o`, `-s`, `-e` before `-a`, or they apply to nothing.
+- tarfile's `data` filter (3.11.4+) checks links against the disk as it extracts; a name-only check misses chains.
+- A lease heartbeat has to cover everything that holds the lease, not just the work: the upload and the completion
+  too. Pass 1's kilobyte results hid that for months; a 512 MiB render chunk would not.
+- Killing a child is three problems, not one: the timeout (kill the tree), the worker's own exit (os._exit runs no
+  finally, so the exit path must do it) and a kill from outside (only the kernel can help: a Windows Job Object).
+
+**Numbers:**
+- Smoke run (real Blender, Windows, CPU): 2 passed in 30.65 s; seconds_per_frame 1.745 at 64x64, 4 samples
+  (includes Blender's start-up); download + verify + extract 16.8 s; the Windows zip's hash verified.
+- Linux archive: hash verified, 6546 entries, 79 symlinks (all inside), 0 hard links.
+- End-to-end run on the fleet (archive size, chunk zips, wall time, per-device seconds per frame): not run yet.
+
+**Failed / surprised:**
+- download.blender.org answers automated clients with a Cloudflare 403 (even from my own shell). The pins now list
+  two mirrors first and blender.org last, and the sha256 is the only trust anchor: a bad mirror can only cause a
+  refusal.
+- The first timeout killed only the direct child: on Windows a launcher process sat between the worker and the real
+  interpreter and held the output pipe, so a 1 s timeout took 60 s. The fix kills the whole tree by PID, which
+  brought its own hazard: killing a PID after the child was reaped could hit a reused PID, so the tree is killed only
+  while the child still runs. The same launcher fooled the first version of the new hard-kill test (the venv's
+  `python.exe` holds its own kill-on-close job), so the test now runs its stand-in worker on the base interpreter.
+- An unbounded unzip of worker results (a zip bomb) was caught in review: fetch now checks declared sizes and the
+  bytes actually read before writing anything.
+- The final review found the heartbeat stopped before the upload: with the broker's 60 s lease, a large chunk could
+  expire mid-upload and be rendered again, or go dead after three tries.
