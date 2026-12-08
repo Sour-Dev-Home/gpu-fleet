@@ -91,6 +91,19 @@ def test_a_missing_pass1_result_skips_the_scene_with_its_reason(tmp_path):
     assert got == bundle.Skip("ch1-s002", "no pass 1 result for shot 3 piece 1")
 
 
+def test_a_manifest_from_before_pieces_skips_the_scene_and_says_to_cut_it_again(tmp_path):
+    make_chapter(tmp_path / "data", tmp_path / "table")
+    (tmp_path / "data" / "ch1-s002" / "manifest.tsv").write_text(
+        "shot\tstart\tlength\tsha256\tfile\n001\t100.000\t3.300\tab\tclips/ab.mp4\n",
+        encoding="utf-8",
+    )
+    ch = bundle.load_chapter(tmp_path / "data", "ch1", tmp_path / "table")
+    got = bundle.build_scene(ch, tmp_path / "data", "ch1-s002", CFG, 15.0)
+    assert got == bundle.Skip(
+        "ch1-s002", "manifest.tsv has no piece column (an old cut): run fleet-segment shots again"
+    )
+
+
 @pytest.mark.parametrize(
     "kw, reason",
     [

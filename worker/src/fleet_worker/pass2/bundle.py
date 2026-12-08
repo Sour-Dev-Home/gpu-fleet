@@ -246,9 +246,13 @@ def scene_shots(data: Path, scene: str, start: float) -> list[dict] | Skip:
     if not path.is_file():
         return Skip(scene, "no manifest.tsv: run fleet-segment shots")
     with path.open(encoding="utf-8", newline="") as f:
-        rows = sorted(
-            csv.DictReader(f, delimiter="\t"), key=lambda r: (int(r["shot"]), int(r["piece"]))
-        )
+        reader = csv.DictReader(f, delimiter="\t")
+        if "piece" not in (reader.fieldnames or []):  # cut before shots were split into pieces
+            return Skip(
+                scene,
+                "manifest.tsv has no piece column (an old cut): run fleet-segment shots again",
+            )
+        rows = sorted(reader, key=lambda r: (int(r["shot"]), int(r["piece"])))
     by_shot: dict[int, list[dict]] = {}
     for r in rows:
         shot, piece = int(r["shot"]), int(r["piece"])
