@@ -309,9 +309,10 @@ try {
   // 5. a short skipped stretch keeps a clickable width
   const sw = await b.js(`document.querySelector('#strip .sb.skipped').getBoundingClientRect().width`);
   check("a skipped block is at least 3 px wide", sw >= 3, String(sw));
+  // read the expected hash before Undo: Undo reloads the page, and on a slow runner ChapterPlan is not defined yet
+  const backHash = await b.js(`ChapterPlan.formatHash({ kind: "x", value: ${q(addr)} })`);
   await arm();
   await clickUndo();
-  const backHash = await b.js(`ChapterPlan.formatHash({ kind: "x", value: ${q(addr)} })`);
   check("Undo brings the leftover row back", await reloaded() && await b.js(`!!document.querySelector(${q(ROW(addr))})`) && (await payload()).leftovers.length === P.leftovers.length, "");
   check("Undo keeps the place: the hash is the leftover's and the panel is its panel",
         await b.js("location.hash") === backHash && (await text("#p-title")).startsWith(`Leftover ${range(left.start, left.end)}`)
