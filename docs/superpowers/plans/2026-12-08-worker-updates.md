@@ -89,8 +89,9 @@ maintainer approves it).
     certain to work; a multi-path `subject-path` in one step was not confirmed in the docs.
 11. **`auto` and Ollama on installed workers.** The worker drops `pass1` when the model server is missing or
     unreachable (spec section 1). `run.ps1` still stops when the private Ollama fails to start or the model does not
-    fit (today's behaviour, `start.ps1@183:57-75`). Not changed here; **maintainer decision** whether `auto` should
-    then start render-only.
+    fit (today's behaviour, `start.ps1@183:57-75`). **Maintainer decision (2026-12-08): yes.** With `-Runner auto`,
+    Task 6's `run.ps1` logs one line naming why Ollama is unavailable and starts the worker anyway (the worker then
+    drops `pass1` itself); an explicit `-Runner pass1` or `pass1,render` still stops as today. Task 6 adds a test.
 12. **Validation strictness.** Broker, Terraform, launcher and notebook all require the exact bundle URL for the
     version, not just the prefix.
 13. **The real rollback drill.** The spec rolls back to 0.0.11, which has no app bundle (bundles start with 0.0.13).
@@ -2459,8 +2460,8 @@ Broker tests need a throwaway PostgreSQL per worktree on its own random loopback
 - PR #183 is open: Task 6 builds on its branch. Merge #183 first, or this branch supersedes it.
 - Ruling 8: the notebook now pins Ollama v0.40.19's Linux digest in the repo, so only `RESULTS_HOST` and the Colab
   secrets are left to set.
-- Ruling 11: with `auto`, an installed worker whose private Ollama fails still stops instead of rendering only. Say if
-  `auto` should fall back to render-only there.
+- Ruling 11: decided 2026-12-08: with `auto`, a failed private Ollama starts the worker render-only (Task 6).
+- Ruling 8: approved 2026-12-08 (the notebook pins Ollama's digest).
 - After merge: tag 0.0.13, build the last manual installer for the laptop, then announce 0.0.13 by plan and apply.
   Ruling 13: the spec's drill rolls back to 0.0.11, but 0.0.11 has no app bundle (bundles start with 0.0.13), so
   that announcement would only fall back. The real rollback drill needs two bundle releases: announce 0.0.14, then
