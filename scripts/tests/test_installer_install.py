@@ -62,13 +62,22 @@ def test_every_download_is_pinned():
     # A URL literal: a dotted host name (so regex patterns like https://[a-z0-9] and URLs built from
     # variables like http://$ollamaHost are not URLs), then an optional port and path.
     url = re.compile(r"https?://[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+(?::\d+)?(?:/[^\s'\"`)]*)?")
+    # Worker updates (ADR 0095): the launcher downloads an announced, hash-checked bundle from these, and only the
+    # module names them.
+    trusted = {
+        "https://github.com",
+        "https://release-assets.githubusercontent.com",
+        "https://objects.githubusercontent.com",
+        "https://github.com/Sour-Dev-Home/gpu-fleet/releases/download/",
+    }
     for path in WIN.iterdir():
         if path.suffix in {".ps1", ".psm1", ".cmd"}:
             urls = set(url.findall(path.read_text(encoding="ascii")))
             loopback = {u for u in urls if re.match(r"http://127\.0\.0\.1:(11434|11535)\b", u)}
-            assert urls - loopback - pinned == set(), (
+            allowed = trusted if path.name == "FleetInstaller.psm1" else set()
+            assert urls - loopback - pinned - allowed == set(), (
                 path.name
-            )  # every download comes from pins.json
+            )  # every download comes from pins.json or an announced release
     assert "Save-PinnedFile -Url $pins.uv.url -Sha256 $pins.uv.sha256" in INSTALL
     assert "Save-PinnedFile -Url $pins.ollama.url -Sha256 $pins.ollama.sha256" in INSTALL
     assert "Save-PinnedFile -Url $pins.ollama_rocm.url -Sha256 $pins.ollama_rocm.sha256" in INSTALL
