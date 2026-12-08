@@ -121,7 +121,9 @@ def test_a_403_falls_through_to_the_next_mirror(tmp_path, caplog):
     exe = get(tmp_path, server, pins(body, url=(URL, URL2, URL3)))
     assert exe.read_bytes().startswith(b"#!/bin/sh")
     assert server.requests == [URL, URL2]
-    assert "mirrors.ocf.berkeley.edu" in caplog.text and "403" in caplog.text
+    # the structured record, not a substring of the log text: the first mirror's host and its 403 are logged
+    failures = [r.args for r in caplog.records if r.levelname == "WARNING"]
+    assert [(host, "403" in why) for _, host, why in failures] == [(urlsplit(URL).hostname, True)]
 
 
 def test_a_transport_error_falls_through_to_the_next_mirror(tmp_path):
