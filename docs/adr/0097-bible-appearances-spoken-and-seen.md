@@ -61,11 +61,19 @@ crowds are not modelled. Movie scenes have no event file.
   `via` as spoken, so ch1's confirmed bible (no `via`) still reads as confirmed, and an answer after Confirm makes the
   bible unconfirmed as an edit does. A merge unions both cards' suggestions (likely wins); a split-off card gets none
   (the event data placed the script speaker, who stays on the old card).
-- **Pass 2** (`bundle.py`): a scene's cast is still every bible entity with an appearance there, now of either kind;
-  each bible entry carries `via` for the scene, `spoken` if any appearance there is spoken (or has no `via`), else
-  `seen`. The bundle schema is `pass2-bundle-v3` (v2 plus a required `via`); the prompt is `pass2-v4` (v3 plus one
-  paragraph: a `seen` person is present and silent, never the speaker of a line), with v3's options and answer schema.
-  `spike` keeps pass2-v2 and its v2 bundles.
+- **Merging cards carries answers** (`bible.merged_answers`, review fix round): an answer covers only the shots it was
+  given for. A scene the kept card answered keeps that answer while its shots are unchanged, and goes back to
+  unanswered when the merge grew it; a scene only the dropped card answered carries over when the merged scene holds
+  exactly its shots. Known limit: undoing the merge in History brings the cards back but not an answer the merge
+  cleared; that scene shows as unanswered (never a wrong answer, since answers only count for shots a card holds).
+- **Pass 2** (`bundle.py`): a scene's cast is still every bible entity with an appearance there, now of either kind.
+  Each bible entry carries `via` for the scene: `spoken` when the scene's script rows give the character (speaker or
+  `also_speakers`) a line, else from its appearances there (missing `via` reads as spoken); and `shots`, the scene's
+  shots it appears in, both kinds. `load_chapter` refuses a bible.json appearance that is not an object or has another
+  `via`. The bundle schema is `pass2-bundle-v3` (v2 plus required `via` and `shots`); the prompt is `pass2-v4` (v3 plus
+  one paragraph: a `seen` person is present and silent, named in the entries holding their shots, never the speaker of
+  a line), with v3's options and answer schema. `spike` keeps pass2-v2 and its v2 bundles. Bible scoring counts only
+  spoken appearances, and a shot in the middle of a long line counts as spoken (`cast.spoken_shots`).
 
 ## Consequences
 - More of each chapter's cast is named in pass 2, and the first full description lands where the character first

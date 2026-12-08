@@ -148,9 +148,9 @@ def _checked_bible(entities):
     other value is refused, naming the entity, rather than read as seen."""
     for e in entities if isinstance(entities, list) else []:
         for a in e.get("appearances", []) if isinstance(e, dict) else []:
-            if a.get("via", "spoken") not in ("spoken", "seen"):
+            if not isinstance(a, dict) or a.get("via", "spoken") not in ("spoken", "seen"):
                 raise ChapterError(
-                    f"bible.json: {e.get('id')}: an appearance's via is not spoken or seen"
+                    f"bible.json: {e.get('id')}: an appearance is not an object with via spoken or seen"
                 )
     return entities
 

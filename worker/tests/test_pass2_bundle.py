@@ -444,6 +444,15 @@ def test_an_unknown_via_in_bible_json_is_refused_naming_the_entity(tmp_path):
         bundle.load_chapter(tmp_path / "data", "ch1", tmp_path / "table")
 
 
+def test_an_appearance_that_is_not_an_object_is_refused_not_a_crash(tmp_path):
+    ent = {**COURIER, "appearances": ["ch1-s002"]}
+    make_chapter(tmp_path / "data", tmp_path / "table")
+    write(tmp_path / "data" / "ch1" / "bible.json",
+          {"schema": "bible-v1", "chapter": "ch1", "entities": [ent]})  # fmt: skip
+    with pytest.raises(bundle.ChapterError, match="char-01"):
+        bundle.load_chapter(tmp_path / "data", "ch1", tmp_path / "table")
+
+
 def test_each_bible_entry_names_the_scene_shots_it_appears_in_both_kinds(tmp_path):
     both = {**COURIER, "appearances": [{"scene": "ch1-s002", "shots": [2, 3], "via": "spoken"},
                                        {"scene": "ch1-s002", "shots": [5], "via": "seen"},
