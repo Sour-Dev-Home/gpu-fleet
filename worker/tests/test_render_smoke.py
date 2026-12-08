@@ -63,11 +63,16 @@ def exe(version) -> Path:
     return blender.ensure_blender(version=version)
 
 
+def clean_env() -> dict[str, str]:
+    """Blender never sees a FLEET_* variable (the tokens live there), in the tests too."""
+    return {k: v for k, v in os.environ.items() if not k.startswith("FLEET_")}
+
+
 def make_scene(exe: Path, path: Path, missing: bool) -> None:
     subprocess.run(
         [str(exe), "-b", "-noaudio", "--factory-startup", "--python-expr", MAKE_SCENE, "--", str(path),
          "1" if missing else "0"],
-        check=True, stdin=subprocess.DEVNULL, capture_output=True,
+        check=True, stdin=subprocess.DEVNULL, capture_output=True, env=clean_env(),
     )  # fmt: skip
 
 
@@ -94,6 +99,8 @@ def test_the_real_blender_renders_three_frames_on_the_cpu(exe, version, tmp_path
         assert all(z.read(n).startswith(b"\x89PNG") for n in names)
         manifest = json.loads(z.read("manifest.json"))
     assert manifest["device"] == "CPU" and manifest["blender"] == version
+    assert [f["frame"] for f in manifest["frames"]] == [1, 2, 3]
+    assert manifest["seconds_per_frame"] > 0
     print(f"seconds_per_frame={manifest['seconds_per_frame']}")
 
 
@@ -102,11 +109,14 @@ def test_the_pack_script_lists_a_missing_texture_and_saves_a_copy(exe, tmp_path)
     make_scene(exe, blend, missing=True)
     copy, report = tmp_path / ".copy.blend", tmp_path / "report.json"
     script = Path(chunk_module.__file__).with_name("pack_blend.py")
+    original = sha(blend.read_bytes())
     subprocess.run(
         [str(exe), "-b", "-noaudio", "--factory-startup", "-Y", str(blend), "--python", str(script),
          "--", str(copy), str(report)],
-        check=True, stdin=subprocess.DEVNULL, capture_output=True,
+        check=True, stdin=subprocess.DEVNULL, capture_output=True, env=clean_env(),
     )  # fmt: skip
     doc = json.loads(report.read_text(encoding="utf-8"))
     assert [Path(p).name for p in doc["missing"]] == ["not-here.png"]
-    assert doc["fps"] == 24 and doc["scenes"] == ["Scene"] and copy.is_file()
+    assert doc["fps"] == 24 and doc["scenes"] == ["Scene"] and doc["caches"] == []
+    assert copy.is_file() and copy.stat().st_size > 0
+    assert sha(blend.read_bytes()) == original  # packing writes a copy, never the maintainer's file
