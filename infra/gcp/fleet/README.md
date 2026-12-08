@@ -219,6 +219,18 @@ the legacy setup.
 4. Set `rotation_in_progress` back to false and apply (the env refs go). Then disable and destroy superseded versions
    (`gcloud secrets versions disable N --secret=...`, then `gcloud secrets versions destroy N --secret=...`): the free tier is 6 active versions.
 
+## Announcing a worker release (ADR 0095)
+
+After a `worker-v<version>` tag builds the release, verify the bundle before trusting its hash: a tampered release
+would carry a matching `.sha256` file too. Download `fleet-worker-app-<version>.zip`, run
+`gh attestation verify fleet-worker-app-<version>.zip -R Sour-Dev-Home/gpu-fleet`, then `sha256sum` that verified
+file and check it equals the release's `.sha256`. Copy the version and that SHA-256 into `worker_release` in the
+git-ignored tfvars (`app_url` is
+`https://github.com/Sour-Dev-Home/gpu-fleet/releases/download/worker-v<version>/fleet-worker-app-<version>.zip`; the
+variable's validation refuses any other URL). Then `terraform plan` (the only change should be the broker's
+`FLEET_WORKER_RELEASE` env), `infra-reviewer`, and the maintainer applies. Never `apply` from an agent session. A
+rollback is an older release in the same variable; `null` announces nothing.
+
 ## Named worker tokens (ADR 0029)
 
 Each worker (your PC, Colab, a volunteer) gets its own token with its own clearance, and can be revoked alone. The

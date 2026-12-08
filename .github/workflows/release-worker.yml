@@ -58,6 +58,15 @@ jobs:
           cd worker/dist
           sha256sum -- *.whl > "$(ls -- *.whl).sha256"
           cat -- *.sha256
+      - name: Build the app bundle
+        # What installed workers update to (ADR 0095): the launcher's scripts, the hash-pinned requirements and the
+        # wheel, from this tagged commit. Deterministic: the same tag gives the same SHA-256. `worker-v` tags must be
+        # plain X.Y.Z: the bundle builder refuses a pre-release version, which fails the whole release (closed).
+        env:
+          TAG: ${{ github.ref_name }} # data in an env var, never pasted into the script
+        run: >-
+          python scripts/build_app_bundle.py --version "${TAG#worker-v}"
+          --wheel "worker/dist/fleet_worker-${TAG#worker-v}-py3-none-any.whl" --out worker/dist
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: worker-dist
@@ -84,8 +93,12 @@ jobs:
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: dist/*.whl
+      - name: Build provenance attestation (app bundle)
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/fleet-worker-app-*.zip
       - name: Create the release
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
-        run: gh release create "$TAG" dist/*.whl dist/*.whl.sha256 --repo "$GITHUB_REPOSITORY" --title "$TAG" --notes "Worker wheel. Verify with gh attestation verify, then check the .sha256 file."
+        run: gh release create "$TAG" dist/*.whl dist/*.whl.sha256 dist/fleet-worker-app-*.zip dist/fleet-worker-app-*.zip.sha256 --repo "$GITHUB_REPOSITORY" --title "$TAG" --notes "Worker wheel and app bundle (ADR 0095). Verify with gh attestation verify, then check the .sha256 files. Announce the bundle by copying its version and SHA-256 into Terraform's worker_release."

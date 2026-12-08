@@ -127,6 +127,19 @@ jobs:
           if ("$($out | Select-Object -Last 1)" -match '\d+ skipped') {
             throw 'The Windows console tests were skipped: on this runner they must run.'
           }
+      - name: Launcher update tests (Windows PowerShell 5.1 and pwsh 7)
+        # ADR 0095: the launcher's downloads, hash checks and zip guards on the PowerShell volunteers have.
+        shell: pwsh
+        env:
+          UV_PYTHON_DOWNLOADS: never
+        run: |
+          $out = uv run -q --no-project --python 3.12 --with pytest==9.2.0 pytest scripts/tests/test_installer_update.py -q -p no:cacheprovider -rs 2>&1
+          $code = $LASTEXITCODE
+          $out
+          if ($code) { exit $code }
+          if ("$($out | Select-Object -Last 1)" -match '\d+ skipped') {
+            throw 'The launcher tests were skipped: on this runner they must run.'
+          }
 
   # The review pages' JavaScript (ADR 0047): the Node unit check and the real-browser checks, which drive headless
   # Microsoft Edge over CDP against `fleet-review demo` data. A page fault found by hand on 2026-12-05 had these

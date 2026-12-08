@@ -64,6 +64,7 @@ def test_the_release_job_runs_no_repository_or_third_party_code():
     assert [u.split("@")[0] for u in uses] == [
         "actions/download-artifact",
         "actions/attest-build-provenance",
+        "actions/attest-build-provenance",
     ]
 
 
@@ -114,6 +115,7 @@ def test_build_order_checks_then_tests_then_build_then_hash_then_upload():
         "pytest",
         "uv build",
         "sha256sum",
+        "build_app_bundle.py",
         "actions/upload-artifact",
     ]
     positions = [BUILD.index(needle) for needle in order]
@@ -131,6 +133,23 @@ def test_release_attaches_the_wheel_and_its_sha256_file():
     assert ".whl" in create and ".sha256" in create
 
 
-def test_attestation_subject_is_the_wheel():
-    m = re.search(r"attest-build-provenance@\S+[^\n]*\n\s+with:\n\s+subject-path: (\S+)", RELEASE)
-    assert m and m.group(1).endswith(".whl"), m
+def test_the_app_bundle_is_built_from_the_tag_and_attested_and_released():
+    step = BUILD[
+        BUILD.index("build_app_bundle.py") - 400 : BUILD.index("build_app_bundle.py") + 200
+    ]
+    assert "TAG: ${{ github.ref_name }}" in step and '"${TAG#worker-v}"' in step
+    subjects = re.findall(
+        r"attest-build-provenance@\S+[^\n]*\n\s+with:\n\s+subject-path: (\S+)", RELEASE
+    )
+    assert subjects == ["dist/*.whl", "dist/fleet-worker-app-*.zip"]
+    create = RELEASE[RELEASE.index("gh release create") :]
+    assert (
+        "dist/fleet-worker-app-*.zip" in create and "dist/fleet-worker-app-*.zip.sha256" in create
+    )
+
+
+def test_the_windows_job_runs_the_launcher_tests_and_fails_if_skipped():
+    ci = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+    job = ci[ci.index("  windows-console:") : ci.index("\n  review-js:")]
+    assert "scripts/tests/test_installer_update.py" in job
+    assert job.count("skipped") >= 2  # both steps throw when their tests were skipped
