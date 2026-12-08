@@ -1114,7 +1114,9 @@ def history_page(scene: str, corrections: list[Correction]) -> str:
         if c.kind != "revert" and c.id not in reverted_by:
             live_rows.setdefault(group(c), []).append(c)
     live = {rows[-1].id for rows in live_rows.values()}
-    name = lambda t: TARGETS.get(t, t)
+
+    def name(t: str) -> str:
+        return TARGETS.get(t, t)
 
     def back(c: Correction) -> str:
         earlier = live_rows[group(c)][:-1]
