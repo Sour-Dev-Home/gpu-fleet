@@ -1,9 +1,12 @@
 """fleet-render fetch (ADR 0094): download the finished chunks, check each frame against its manifest hash, write
 the frames in order, list what is missing, and exit 3 until every frame is there (scripts poll it)."""
 
+import copy
 import hashlib
+import io
 import json
 import subprocess
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -219,3 +222,66 @@ def test_an_ffmpeg_failure_exits_1(tmp_path, broker, monkeypatch, capsys):
 def test_without_a_record_fetch_is_a_usage_error(tmp_path, broker, capsys):
     assert fetch(tmp_path / "nowhere") == 2
     assert "run `fleet-render submit` first" in capsys.readouterr().err
+
+
+def raw_zip(manifest_text: str) -> bytes:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_STORED) as z:
+        z.writestr("manifest.json", manifest_text)
+    return buf.getvalue()
+
+
+def test_frames_whose_declared_sizes_exceed_the_cap_are_refused_with_nothing_written(
+    tmp_path, monkeypatch
+):
+    raw = result_zip(tmp_path, 1, 3)  # three frames of 5 bytes each: 15 bytes in all
+    monkeypatch.setattr(render._chunk, "MAX_RESULT_BYTES", 10)
+    frames_dir = tmp_path / "frames"
+    frames_dir.mkdir()
+    with pytest.raises(render.Refused, match="over the size cap"):
+        render.unpack_result(raw, 1, 3, frames_dir)
+    assert list(frames_dir.iterdir()) == []
+
+
+def test_a_frame_smaller_than_its_declared_size_is_refused_with_nothing_written(
+    tmp_path, monkeypatch
+):
+    raw = result_zip(tmp_path, 1, 3)
+    real = zipfile.ZipFile.getinfo
+
+    def lying(self, name):  # the central directory declares frame 2 at 50 bytes; its data is 5
+        info = real(self, name)
+        if name == "frames/frame_00002.png":
+            info = copy.copy(info)
+            info.file_size = 50
+        return info
+
+    monkeypatch.setattr(zipfile.ZipFile, "getinfo", lying)
+    frames_dir = tmp_path / "frames"
+    frames_dir.mkdir()
+    with pytest.raises(
+        render.Refused
+    ):  # zipfile itself may refuse first; either way nothing is written
+        render.unpack_result(raw, 1, 3, frames_dir)
+    assert list(frames_dir.iterdir()) == []
+
+
+def test_an_oversize_manifest_is_refused(tmp_path):
+    raw = raw_zip('{"pad": "' + "x" * (1 << 20) + '"}')
+    with pytest.raises(render.Refused, match="manifest.json is over its size cap"):
+        render.unpack_result(raw, 1, 3, tmp_path)
+
+
+@pytest.mark.parametrize(
+    "manifest",
+    [
+        "[]",
+        '{"start": 1, "end": 1, "frames": null}',
+        '{"start": 1, "end": 1, "frames": [[1]]}',
+        '{"start": 1, "end": 1, "frames": [{"frame": [1], "file": "frame_00001.png"}]}',
+        '{"start": 1, "end": 1, "frames": [{"frame": 1, "file": ["frame_00001.png"]}]}',
+    ],
+)
+def test_a_valid_json_manifest_of_the_wrong_shape_is_a_refusal_not_a_traceback(tmp_path, manifest):
+    with pytest.raises(render.Refused):
+        render.unpack_result(raw_zip(manifest), 1, 1, tmp_path)

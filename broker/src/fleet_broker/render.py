@@ -275,6 +275,25 @@ def _have_all(frames_dir: Path, start: int, end: int) -> bool:
     )
 
 
+MANIFEST_MAX_BYTES = (
+    1024**2
+)  # one row per frame: far below this for any chunk of at most 500 frames
+
+
+def _read_entry(z: zipfile.ZipFile, name: str, cap: int, label: str) -> bytes:
+    """One zip entry, bounded twice: its declared size must be within cap, and the bytes it really holds must be
+    exactly that size. A result is made by a worker machine, so its declared sizes can lie and a deflate bomb
+    can expand far past them."""
+    declared = z.getinfo(name).file_size
+    if declared > cap:
+        raise Refused(f"{label}: {name} is over its size cap")
+    with z.open(name) as f:
+        data = f.read(declared + 1)
+    if len(data) != declared:
+        raise Refused(f"{label}: {name} does not match its declared size")
+    return data
+
+
 def unpack_result(raw: bytes, start: int, end: int, frames_dir: Path) -> None:
     """Check every frame of one chunk's zip against its manifest, then write them all; nothing on any refusal.
     A frame name must be exactly frame_NNNNN.<ext> for its own number: no folder, no drive, no backslash, no `..`
@@ -282,22 +301,37 @@ def unpack_result(raw: bytes, start: int, end: int, frames_dir: Path) -> None:
     label = f"chunk {start}-{end}"
     try:
         with zipfile.ZipFile(io.BytesIO(raw)) as z:
-            manifest = json.loads(z.read("manifest.json"))
+            manifest = json.loads(_read_entry(z, "manifest.json", MANIFEST_MAX_BYTES, label))
+            if not isinstance(manifest, dict):
+                raise Refused(f"{label}: the manifest is not an object")
             if (manifest.get("start"), manifest.get("end")) != (start, end):
                 raise Refused(f"{label}: the result is for another frame range")
-            listed = {f.get("frame"): f for f in manifest.get("frames", []) if isinstance(f, dict)}
-            verified = []
+            rows = manifest.get("frames")
+            if not isinstance(rows, list):
+                raise Refused(f"{label}: the manifest lists no frames")
+            listed = {
+                f.get("frame"): f
+                for f in rows
+                if isinstance(f, dict) and isinstance(f.get("frame"), int)
+            }
+            picked = []
             for n in range(start, end + 1):
                 entry = listed.get(n) or {}
                 name = entry.get("file") if isinstance(entry.get("file"), str) else ""
                 m = _FRAME_FILE.fullmatch(name)
                 if m is None or int(m[1]) != n:
                     raise Refused(f"{label}: frame {n} is not in the result")
-                data = z.read(f"frames/{name}")
+                picked.append((n, name, entry))
+            cap = _chunk.MAX_RESULT_BYTES
+            if sum(z.getinfo(f"frames/{name}").file_size for _, name, _ in picked) > cap:
+                raise Refused(f"{label}: the frames are over the size cap")
+            verified = []
+            for n, name, entry in picked:
+                data = _read_entry(z, f"frames/{name}", cap, label)
                 if hashlib.sha256(data).hexdigest() != entry.get("sha256"):
                     raise Refused(f"{label}: frame {n} does not match its manifest hash")
                 verified.append((name, data))
-    except (zipfile.BadZipFile, KeyError, ValueError) as e:
+    except (zipfile.BadZipFile, KeyError, ValueError, TypeError, AttributeError) as e:
         raise Refused(f"{label}: not a readable render result ({type(e).__name__})") from None
     for name, data in verified:
         _write_atomic(frames_dir / name, data)
