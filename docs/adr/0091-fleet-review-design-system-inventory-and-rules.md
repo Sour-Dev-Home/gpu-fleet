@@ -22,7 +22,8 @@ Per-page audits fix one page (the bible audit, ADR 0089) but leave nothing the n
 1. **A canonical set** (the spec's "The canonical set"): one 40px control height; four button kinds plus the segmented
    choice and the image button; one pill with four kinds (`todo`, `ok`, `bad`, `stale`); one field box; list row,
    current row, work card, reference panel, stage panel, frame tile, note and empty state; one caps label. Today's
-   variants fold into these.
+   variants fold into these. Added by ADR 0092: the progress bar (`.progress-bar`, 6px), the chapter-position bar
+   (`.posbar`, 8px) and the leftover player (`.lplayer`), each with an inventory row.
 2. **One meaning per colour.** `--accent` means "act here": the primary fill, the focus outline, links, and the one
    card that holds the next action. Every other use moves to the token of its meaning (the spec's colour table).
    `--neighbour` is renamed `--event`; `--low` is deleted; a new `--step--2` and `--on-conflict` are added.

@@ -1363,3 +1363,257 @@ excuse a check rule (the other 17 are shown, not checked). Contrast, before to a
   cases that excuse a rule (now a case whose selectors match nothing on any page is stale too); Tab on the way to Undo
   counted as the next action, so a keyboard user had about 10 s to reach it; and Undo's hover and focus turned
   `--accent` on the toast's `--ink` fill (3.2:1 light, 2.4:1 dark).
+
+## 2026-12-07: leftover clips and a one-card queue (ADR 0090, 0092)
+
+**Built:** leftovers (every stretch of 2 s or more that no scene covers) computed live from the shown borders on each
+page build, so nothing is written until the reviewer acts; the leftover page and the queue card with four equal
+choices (add to the scene before or after, make it a scene, nothing to describe here) plus Skip for now; leftover
+scenes with their own ids (`<chapter>-x<NNN>`) that the segmenter skips; the queue as one card in dependency order
+(Disagree, Borders, Leftovers, Describe, Check) with a stage line, a stage-change line and a toast with Undo that
+survives the reload; saves that return to the queue; the chapter view's hatched leftovers, muted skipped stretches
+and coverage. The browser check now walks the whole loop on the demo.
+
+**Learned:**
+- *Derive, don't store, what the log already implies.* A leftover is the complement of the shown borders inside the
+  chapter's extent: one pass over tens of scenes per page build. Storing it would need an invalidation rule for every
+  border save and every revert; deriving it needs none, and a revert brings the same leftover back at the same address.
+  The PostgreSQL mapping is a view over the corrections table rather than a second table kept in sync by triggers.
+- *A float in a URL is matched within a tolerance, not as a string.* `412.5-453.5` and `412.500-453.500` name the same
+  leftover; the address is parsed and compared within `EPS` (0.5 ms).
+- *Neighbours are a question about now.* Scenes were ordered by the machine's starts. A leftover scene fills time a
+  moved border left, which can start after that neighbour's machine start, so the two looked like they overlapped.
+  Ordering by the current start fixed it.
+- *CSS specificity beats source order.* `#toast { pointer-events: none }` (an id) outranks
+  `.toast.has-undo.show { pointer-events: auto }` (three classes) wherever it sits in the file. Every page's toast has
+  the id, so a mouse click on Undo fell through to the page. The design-system inventory used the class only, so it
+  never showed the problem.
+- *An idempotent choice is a 409, not a second write.* Two tabs, or a double click, can send the same leftover choice
+  twice; the second finds no leftover at that address and writes nothing.
+
+**Numbers:** the review suite was at 1355 passed before the browser walk; the walk added 2 tests (the neighbour order,
+the toast's pointer rule). `browser-check.mjs`: 166 checks before the walk, 179 after it, 26 to 28 s a run. `capture.mjs` adds 40 PNGs (5 views, 2 widths, 2 themes,
+first screen and whole page) to its run. The demo has one leftover
+(8 s, 128-136 s); the walk makes `d1-x002` from 5 s of it and marks the other 3 s as nothing to describe. Cost $0.
+
+**Failures along the way:**
+- The Undo click: an earlier check's mouse click on the toast's Undo did nothing, and it was put down to the toast
+  still sliding in, so that check pressed `u` instead. The walk clicks only after the slide-in has finished, and the
+  click still fell through. `elementFromPoint` at the button's centre returned `<html>` with `pointer-events: none`
+  computed on the toast: the specificity bug above, live since the canonical toast rules. A keyboard workaround had
+  hidden a mouse bug through a whole round of work.
+- The walk's first "Make it a scene" turned the queue's first card into a Disagree card: the new `d1-x002` (131-136 s)
+  sorted after `d1-s007`, whose machine start is 128 s but whose shown start is 136 s, so both confirmed borders
+  "disagreed". The earlier check had undone its scene before looking at the queue, so it never saw this.
+- The far-neighbour sentence: when a border moved, both neighbours are flagged, and the far one first read as if
+  its own border should follow. It now says "You moved ch1-s002's end by +2.2 s; check that this scene still meets
+  ch1-s002."
+- The brief's walk did not fit the demo as written: a skip never leaves its stage, so the leftover card can only come
+  first once Disagree and Borders are empty (the check confirms them through the API). The demo's Check items cannot
+  all be cleared through the API (pass 2's flags are in its file), so for the all-clear page the check removes two
+  inputs from its own demo folder, which every demo start rebuilds.
+
+## 2026-12-07: the story bible, one character at a time (ADR 0092)
+
+**Built:** the bible page shows one character: "Ilse · 1 of 5" with ← Previous, Next → and a searchable "All
+characters" list (To mark first, Done folded); fixed-size frame tiles with Keep | Drop, a grease-pencil circle that
+draws itself on Keep, and "Splits off"; at most 8 tiles, then "Show N more"; "Keep the rest as suggested (N)" with
+Undo; a progress line; Confirm on the last character, disabled with its reason until every character is done. Each
+answer is a mark (`bible.marks`, the whole map per row against the draft's hash): no schema change, and a new draft
+resets them. The demo gained a lamplighter in all nine shots of d1-s001..d1-s003, so "Show 1 more" exists. The
+browser check was rewritten for the new page, and five design-drift cases the old page needed (D3, D4, D12, D22, A16)
+are gone.
+
+**Learned:**
+- *Every reply that carries the whole state must apply in the order it was asked for.* A mark's reply is the
+  entity's whole marks map. Keep and Drop clicked quickly on one tile sent two posts; if the Keep reply arrived
+  last, the tile showed an answer the server no longer held. One queue per entity (a promise chain) fixes it.
+  This is the same rule as optimistic concurrency in PostgreSQL: a whole-row write needs ordering or a version check.
+- *An Undo is only safe while its action is still the newest one.* "Keep the rest" writes one marks row; any later
+  answer writes another row holding the whole map. Undoing the older row after that would not bring back what the
+  reviewer saw. So the toast's Undo goes away at the next click anywhere else.
+- *Hidden is not the same as gone.* Clearing the "Suggested: …" text after an answer let Keep | Drop slide 12px to
+  the side, and hiding "Keep the rest" after the last answer pulled the fields up 53px. The text now stays in the
+  layout, unseen (`visibility: hidden`), and the button's row keeps its 40px.
+- *`overflow: hidden` changes how small a grid lets a box get.* A box that clips its overflow has a minimum size of
+  0 in a grid, so a 200px tile squeezed Keep | Drop from 130px to 118px and cut "Drop" in half. `min-width:
+  max-content` stops it. The suggestion now has its own line above the buttons, because beside them it needs about
+  66px that a four-column tile does not have.
+
+**Numbers:** on the demo's 16 frames (5 characters), answering one frame at a time takes 16 presses. With "Keep the
+rest" it takes 5 presses, plus one place click and one Save for Cass. `bible-check.mjs`: 55 checks (the old page's
+walk had 39), about 18 s per run: layout and contrast at 1440 and 900 in both themes, then the walk at 1440 light.
+`design-check.mjs` passes with 4 open drift cases on all pages (A15, D1, D5, D19); the bible page has no findings.
+js-check: 148 tests. Cost $0.
+
+**Failures along the way:**
+- The out-of-order mark replies above. A code review caught them before any check did. They are now covered by
+  js-check (the queue) and bible-check (Keep then Drop in one tick, compared with a fresh GET of the page).
+- A place click on Cass saved the click, but the marker never moved until a reload. The refresh repainted the tiles,
+  but the marker is only drawn when a tile is built. Now a refresh that changes the place, the frames or placing
+  rebuilds the tiles.
+- The stale `.cand` leak: the names page's unscoped `.cand` rules (a pointer cursor, a grid) also styled the bible's
+  old candidate tiles. Scoping them to `.ncard`/`.nrow` exposed one more leak: `.sg-cell figcaption` reached into
+  the inventory's tile sample and dropped its caption to 2.47:1.
+- The rewritten check found three layout faults in code that had passed its unit tests: the sliding Keep | Drop,
+  the fields jumping up, and the clipped "Drop". A screenshot found the fourth: the first fix for the clipped
+  "Drop" broke "Suggested:" in the middle of the word.
+
+## 2026-12-07: the border editor in the design system (ADR 0093)
+
+**Built:** the scene border editor follows its approved "After" board. An invalid pair shows one red line on the row
+that caused it ("Before the start" on End, "After the end" on Start) instead of the accent line under the stage. A
+disabled Save says only what blocks it ("Fix the end first", "No border moved"), and the "Save keeps it" line is
+gone. Times read `1:30.00`, a move reads "6.00 s earlier", and frame numbers sit in a closed "Exact frames" fold. The
+kicker is just the scene, the summary says whose borders these are, and History has no count. The rules live in a
+small pure script, `borders-plan.js` (the clock, the moved words, the save state), tested in Node; the page draws
+from it.
+
+**Learned:**
+- *A `summary` with `display: flex` loses its triangle* in Chromium and Edge. The "Exact frames" fold looked like a
+  bold label, not something to open; the screenshots showed it and the final review named it. The fix keeps the
+  summary a `list-item` and reaches 40px with padding, as the other fold on the page does.
+- *Round once, from the smallest unit.* A clock built from seconds and `toFixed(2)` prints 59.999 s as `0:60.00`;
+  built from rounded centiseconds it prints `1:00.00`.
+- *What counts as "changed" must match what is shown.* Save was enabled by a 1 ms difference (a slider step) while
+  the clock and the moved words showed nothing. Now "changed" means at least half a frame, the same threshold the
+  words use.
+- *Use the canonical kind, not a near copy.* The row error first got a new `.invalid` class; the inventory already
+  had `.field-error` for exactly this.
+
+**Numbers:** browser-check 200 checks (was 185 on the queue run); js-check 157 tests; review pytest 1441 passed.
+`scripts/check.sh` exit 0. Three tasks and one final fix wave, each reviewed. Cost $0.
+
+**Failures along the way:**
+- The fold without a marker and the reason floating at the top of the buttons got past three task reviews that read
+  the diff; the screenshots found them.
+
+## 2026-12-07: the chapter page in the design system (ADR 0093)
+
+**Built:** the chapter page is one list and one panel. The header names the next scene (`Review next →`), the strip
+and the rows in story order share one selection, and a detail panel shows the selected scene, leftover, skipped
+stretch or line (beside the list, or under the row at 390 px). Marking choices, the leftover's four choices and Skip
+for now work in the panel, each with Undo; Timing details holds the alignment plot. Its own browser check,
+`chapter-check.mjs`, replaces the chapter section of `browser-check.mjs`. The shared drift list lost D16 and D5.
+
+**Learned:**
+- *A click can be lost before it lands.* Pressing a dot focused the plot, the focus handler redrew the dots, and the
+  dot under the pointer was gone when the mouse came up. The plot now redraws on focus only for the keyboard
+  (`:focus-visible`).
+- *A fixed toast needs a z-index.* The Listen links (`z-index: 1`) sat above the toast, so a click on Undo opened the
+  scene's listening room instead. The check now asks which element is topmost at Undo's centre.
+- *Two saves, one Undo, is a test of its own.* Undo posts the mark captured before its own save; the check marks twice
+  and undoes once and reads the mark back from the API.
+- *A drift entry that excuses nothing is a failure.* Deleting the chapter's two D5 selectors left D5 excusing
+  nothing, so design-check failed until the whole case went.
+
+**Numbers:** chapter-check 57 checks, 13 s; browser-check 163 checks, 27 s (was 200 with the chapter section);
+design-check ALL PASS (7), 30 s; js-check green; review pytest 1454 passed. Proof the new check can fail: with the
+panel's acceptance note switched off, the check for d1-s003's note failed and the rest passed; reverted.
+
+**Failures along the way:**
+- The first full run failed on the dot click and the Undo click above; both were page bugs, not check bugs.
+
+## 2026-12-07: pass 2, one text at a time (ADR 0093)
+
+**Built:** the pass 2 page is a list beside one large text. A verdict moves to the next text without one; keys 1/2/3,
+E/D, J/K. One **Save review** sends a new `review` action (texts, importance and verdicts in one request) that writes
+through `Store.add_many` in one transaction; its toast has Undo, and the page stays put. In the queue a pass 2 scene is
+now one card (`pass2review.scene_cards`) whose reason lists every open part, so open and done count the same units.
+Six tasks, commits 07dc006, 4e45f06, 67ce4d4, a1d61a4, 786af77 + 991a9a3, 0e4e75b, 0d1de5e (task 6 fix), then a final fix wave after the whole-branch
+review; each reviewed before the next.
+
+**Learned:**
+- *SQLite autocommit needs an explicit `BEGIN`/`COMMIT` for an all-or-nothing write.* Without them each INSERT commits
+  alone; the mutation that removed the transaction lines failed the atomicity tests while the happy-path test still
+  passed. In PostgreSQL the same is one `BEGIN; INSERT ...; INSERT ...; COMMIT;`, and a failed statement aborts the
+  whole transaction until `ROLLBACK`.
+- *A pattern written against the plan's example, not the real data, drops everything.* Check the real string first.
+- *A toast's Undo is global state.* Two live Undos mean a key press can target the wrong one.
+
+**Numbers:** pass2-check 28 checks, js-check 176 (all pass), listen-check 148, design-check ALL PASS (7); pytest 1485
+passed, 1 skipped after task 5; fix rounds after task 5, task 6 and the final review. pass2-check is now 33 checks
+(31 before the final wave). Cost $0.
+
+**Failures along the way:**
+- The plan's flag-note pattern `(?![\w:])` would have dropped every gap-overflow note, because the real reason reads
+  "line KEY: ...". The task review caught it; the fix matches per flag kind. Lesson: test with the real reason strings.
+- The brief's `pass2.js` failed 5 browser checks: an earlier "Use suggested" toast's Undo stayed live, so U undid the
+  wrong thing. Fixed by dismissing the open toast when a save starts.
+- The brief's Node tests let two mutations survive in `pass2-plan.js`; two assertions were added to kill them.
+- design-check flagged `button.lrow` as a secondary button; the list rows use the canonical row-button kind instead.
+- Task 6 fix 0d1de5e: an answer changed during a save was marked saved but never sent, and focus dropped to the body
+  when the shown text changed. The task review caught both; three browser checks were red first.
+- Final review: `add_many` ran COMMIT outside its `try`, so a failed COMMIT left the transaction open on the app's only
+  connection and every later BEGIN raised. COMMIT is now inside the try (a failed COMMIT rolls back). The same wave
+  escaped `seq` in attributes (now `int()`, a bad value raises), corrected the page's agreement-score copy, kept focus
+  after Save review, and kept Save off while an Undo runs. Lesson: the cleanup path must cover the last statement too.
+
+## 2026-12-07: the listening room as a script (ADR 0093)
+
+**Built:** the listening room is "The script": the texts in time order beside a sticky player, each with a "✓ heard"
+mark and an editor that opens in place. One header primary (Play from start, then Keep listening, then Mark texts
+reviewed) and one Save edits. The speech rate no longer saves by itself: after a full play with a voice, **Use this
+rate** saves it, and its toast has Undo through a new `POST /api/speech-rate/undo`. Six tasks, each reviewed before the
+next, plus a fix round after each of tasks 3, 4 and 5 and a final fix wave after the whole-branch review.
+
+**Time:** about one working session, split by a stop: the branch's commits run from 13:49 to 18:06 (UTC-5, author
+times), with the stop between 15:29 and 17:46, mid task 5's fix round; about two hours of build time.
+
+**Learned:**
+- *A pure rules file keeps a 450-line DOM script testable.* `listen-review.js` holds script order, heard, the primary's
+  state and the answers; Node tests cover it without a browser, and the browser check only covers wiring.
+- *A "heard" rule must be defined over what the schedule actually says.* Counting every text would block the primary
+  at default verbosity, since a detail quiet moment is never spoken at essential. Heard counts what the mod says in
+  place at the current switches; Speak and Play from here never count by the click.
+- *Reuse the existing design kind.* design-check flagged the script's rows as 12.8px padding against the canonical
+  8.5/12.8 of `row-button`; the page's CSS was wrong, not the rule, so the fix was one padding value.
+
+**Failures along the way:**
+- The plan's new `list-row` kind was not needed: `.rowbtn` already existed from pass 2 and chapter. Check the merged
+  tree before adding a kind.
+- A stopped fix round left two mutation breakages in the working tree (`if (false)` in `marks()`, a removed
+  `syncRate` call). The next implementer found and undid them. Lesson: a mutation is applied and reverted inside one
+  command, never left across a stop.
+
+**Numbers:** pytest 1497 passed, 1 skipped; js-check 183 (fail 0); listen-check ALL PASS (186); design-check ALL PASS
+(7) after one padding fix (after the final fix wave). Cost $0.
+
+## 2026-12-07: Names and History in the design system (ADR 0093)
+
+**Built:** History says "in effect" once, shows kinds as text, links back to the scene and hides record ids behind a
+switch; Revert now answers with a toast whose Undo calls a new `POST /api/correction/{id}/undo`. The Undo is a new
+row that copies the reverted one (the log stays append-only, no new kind), refused with 409 when the target moved on.
+Names shows saved answers as pressed segments, says "Not saved" only when true, keeps one accent rule and one primary,
+and answers a saved reload with a toast and Undo. A global U key presses the visible toast's Undo where a page has no
+handler of its own. Two extra tasks: the chapter panel's lines show their script text (maintainer: yes), and
+`capture.mjs` works again on the rebuilt chapter page and shoots names and History at 1280/390.
+
+**Time:** the branch's commits run from 19:07 to 20:12 (UTC-5); `scripts/check.sh` took 17 min 23 s.
+
+**Learned:**
+- *Undo by copy beats undo by delete in an append-only log.* The copy needs one rule (the revert must still be the
+  newest row on its scene and target), and History shows both rows, so nothing is lost and nothing is rewritten.
+- *A shared key needs one owner per keypress.* Four pages already handled U; the global handler listens on `window`
+  after them and skips when `defaultPrevented`, so one press never fires two Undos.
+- *A default is not a saved answer.* The names card pressed "No, any spelling" for rows with no `exact_case` key; the
+  final review caught it as a pre-selection, and the fix presses an answer only when it was saved.
+
+**Failures along the way:**
+- The plan was written three merges back; a refresh pass found the U key already owned by four pages, D5 already
+  deleted and a test asserting the old label. Lesson: re-read shared files at the current tip before executing.
+- `capture.mjs` failed twice in a row: first on the chapter's removed dot, then on a bible ready test that could never
+  hold on the one-card page, hidden until then by a wait that returned false silently. Every wait now throws.
+- Task 4 left names.js reading a selector the new markup no longer had, so the page threw on input until Task 5.
+
+**Numbers:** check.sh exit 0: review pytest 1528 passed, 1 skipped; names-check 72, chapter-check 71, browser-check
+171, design-check 5; js-check 185 (fail 0). Seven tasks, fix rounds after tasks 2, 3 and 7, one final fix wave (six
+minors). Cost $0.
+
+## 2026-12-07: the rebuild PR's first CI run (#180)
+
+**Failed:** two checks that local check.sh never saw.
+- chapter-check: CI's headless browser matches `(hover: none)`, and the page then shows Listen on every row on purpose. The check expected it hidden on unselected rows. It now asks the browser which case applies.
+- CodeQL py/polynomial-redos on the leftover address regex (`\d+`): digits are now bounded to 7, and a test refuses an 8-digit address.
+
+**Learned:** a check that reads computed style depends on the browser's media features; local Windows has a mouse, CI has none. The draft PR's CI ran but nobody looked at it until the merge.

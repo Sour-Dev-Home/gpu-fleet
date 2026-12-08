@@ -1,4 +1,5 @@
-"""The chapter view (ADR 0051). Invented lines only; "SECRET" marks text that must never reach the chapter payload."""
+"""The chapter view (ADR 0051, 0093). Invented lines only. "SECRET heard" and "SECRET wrong scene" mark text that must
+never reach the chapter payload; the script text does since ADR 0093 (the scene panel lists it)."""
 
 import json
 
@@ -89,12 +90,18 @@ def make_client(data, store):
     return make
 
 
-def test_chapter_payload_has_the_contract_shape_and_no_text(make_client, data):
+def test_chapter_payload_has_the_contract_shape_and_the_script_text(make_client, data):
+    # ADR 0093 amends 0051 (maintainer, 2026-12-07): the scene panel lists each line's script text, so the payload
+    # carries it, matched on event and order; heard text stays one line per request
     write_run(data)
     r = make_client(write_table(data / "table")).get("/api/chapter/ch1")
     assert r.status_code == 200
     body = r.json()
-    assert set(body) == {"chapter", "duration", "scenes", "lines", "choices", "acceptance", "notes"}
+    assert set(body) == {
+        "chapter", "duration", "scenes", "lines", "choices", "acceptance", "notes",
+        "leftovers", "skipped",
+    }  # fmt: skip
+    assert body["leftovers"] == [] and body["skipped"] == []
     assert body["chapter"] == "ch1" and body["duration"] == 50.0 and body["notes"] == []
     assert [s["scene"] for s in body["scenes"]] == ["ch1-s001", "ch1-s002", "ch1-s003"]
     assert set(body["scenes"][1]) == {
@@ -102,17 +109,32 @@ def test_chapter_payload_has_the_contract_shape_and_no_text(make_client, data):
     }  # fmt: skip
     assert body["scenes"][1]["cuts"] == [15.0, 20.0]
     assert body["scenes"][1]["events"] == [{"t": 30.0, "code": "Wp__"}]
-    assert [set(x) for x in body["lines"]] == [{"scene", "event", "order", "t", "end", "score"}] * 3
-    assert "SECRET" not in r.text
+    assert [set(x) for x in body["lines"]] == [
+        {"scene", "event", "order", "t", "end", "score", "text"}
+    ] * 3
+    assert [x["text"] for x in body["lines"]] == [
+        "SECRET script seven",
+        "SECRET script eight",
+        None,
+    ]
+    assert "SECRET heard" not in r.text and "SECRET wrong scene" not in r.text
+
+
+def test_chapter_payload_without_a_table_has_no_text(make_client, data):
+    write_run(data)
+    body = make_client().get("/api/chapter/ch1").json()
+    assert [x["text"] for x in body["lines"]] == [None, None, None]
+    assert "SECRET" not in json.dumps(body)
 
 
 def test_strip_states_follow_the_queue_untouched(make_client):
     scenes = {s["scene"]: s for s in make_client().get("/api/chapter/ch1").json()["scenes"]}
-    assert (scenes["ch1-s001"]["state"], scenes["ch1-s001"]["reason"]) == ("new", "not reviewed")
-    assert (scenes["ch1-s002"]["state"], scenes["ch1-s002"]["reason"]) == ("new", "not reviewed")
+    new = ("new", "Nobody has checked these borders yet.")
+    assert (scenes["ch1-s001"]["state"], scenes["ch1-s001"]["reason"]) == new
+    assert (scenes["ch1-s002"]["state"], scenes["ch1-s002"]["reason"]) == new
     assert (scenes["ch1-s003"]["state"], scenes["ch1-s003"]["reason"]) == (
         "low",
-        "low confidence: 2 predicted cuts unmatched",
+        "The machine is unsure here: 2 predicted cuts unmatched.",
     )
 
 
@@ -124,7 +146,9 @@ def test_strip_states_confirmed_and_neighbour(make_client, data, store):
     assert (scenes["ch1-s002"]["state"], scenes["ch1-s002"]["reason"]) == ("done", "confirmed")
     assert scenes["ch1-s002"]["end"] == 29.0  # the effective border, not the machine's 30.0
     assert scenes["ch1-s003"]["state"] == "neighbour"
-    assert scenes["ch1-s003"]["reason"].startswith("neighbour changed: ch1-s002")
+    assert scenes["ch1-s003"]["reason"] == (
+        "You moved ch1-s002's end by -1.0 s, so this start may need to follow."
+    )
 
 
 def test_strip_states_conflict(make_client, data, store):
@@ -133,7 +157,9 @@ def test_strip_states_conflict(make_client, data, store):
     store.add("ch1-s003", "border.start", "set", 32.0, based_on=s[2].sha256)
     scenes = {x["scene"]: x for x in make_client().get("/api/chapter/ch1").json()["scenes"]}
     assert scenes["ch1-s002"]["state"] == "conflict"
-    assert scenes["ch1-s002"]["reason"].startswith("conflict: ch1-s003 now starts at 32.000 s")
+    assert scenes["ch1-s002"]["reason"] == (
+        "Two saves disagree: ch1-s003 now starts at 0:32, before this scene ends at 0:35."
+    )
 
 
 def test_strip_states_stale(make_client, store):
@@ -147,6 +173,50 @@ def test_strip_states_stale(make_client, store):
 def test_duration_is_the_largest_scene_or_line_end(make_client, data):
     write_run(data, lines=[*LINES, {**LINES[2], "order": 10, "t": 52.0, "end": 55.5}])
     assert make_client().get("/api/chapter/ch1").json()["duration"] == 55.5
+
+
+def _shorten(data, store, scene, target, value):
+    sha = next(s for s in load_scenes(data, store) if s.scene == scene).sha256
+    store.add(scene, target, "set", value, based_on=sha)
+
+
+def test_payload_lists_leftovers_with_their_neighbours_and_urls(make_client, data, store):
+    _shorten(data, store, "ch1-s002", "border.end", 25.0)  # leftover 25..30 between s002 and s003
+    body = make_client().get("/api/chapter/ch1").json()
+    assert body["leftovers"] == [
+        {
+            "start": 25.0,
+            "end": 30.0,
+            "url": "/leftover/ch1/25.000-30.000",
+            "before": "ch1-s002",
+            "after": "ch1-s003",
+        }
+    ]
+    assert body["skipped"] == []
+
+
+def test_duration_includes_a_leftover_at_the_end(make_client, data, store):
+    write_run(data)
+    _shorten(data, store, "ch1-s003", "border.end", 45.0)  # leftover 45..50, past every line
+    body = make_client().get("/api/chapter/ch1").json()
+    assert [x["start"] for x in body["leftovers"]] == [45.0]
+    assert body["duration"] == 50.0
+
+
+def test_payload_lists_skipped_stretches_of_this_chapter(make_client, data, store):
+    _shorten(data, store, "ch1-s002", "border.end", 25.0)
+    sha = load_scenes(data, store)[0].source_sha256
+    store.add(
+        "ch1-x001",
+        "leftover",
+        "set",
+        {"chapter": "ch1", "as": "skip", "start": 25.0, "end": 30.0, "source_sha256": sha},
+        based_on=sha,
+        producer="fleet-review",
+    )
+    body = make_client().get("/api/chapter/ch1").json()
+    assert body["leftovers"] == []
+    assert body["skipped"] == [{"id": "ch1-x001", "start": 25.0, "end": 30.0}]
 
 
 @pytest.mark.parametrize(
@@ -321,6 +391,50 @@ def test_chapter_page_is_served_for_a_loaded_chapter(make_client, data):
     assert "data-table='1'" in make_client(write_table(data / "table")).get("/chapter/ch1").text
 
 
+def test_chapter_page_counts_coverage_and_leftovers(make_client, data, store):
+    _shorten(data, store, "ch1-s002", "border.end", 25.0)  # 5 s of 50 in no scene
+    text = make_client().get("/chapter/ch1").text
+    assert "scenes cover 90% of it." in text and "1 leftover (5 s)." in text
+    assert "class='pill todo'>4 to review<" in text  # 3 scenes + the leftover
+    assert "all confirmed" not in text
+
+
+def test_chapter_page_carries_the_queue_decision_block_per_leftover(make_client, data, store):
+    _shorten(data, store, "ch1-s002", "border.end", 25.0)
+    text = make_client().get("/chapter/ch1").text
+    tpl = text[text.index("<template class=lo-tpl") : text.index("</template>")]
+    assert "data-address='25.000-30.000'" in tpl
+    assert "src='/media/leftover/ch1/25.000-30.000/preview'" in tpl
+    assert "data-choice=before" in tpl and "data-choice=skip" in tpl and "data-skip" in tpl
+    assert "class='btn p'" not in tpl  # four equal choices, none primary
+    assert "&quot;leftover&quot;" in tpl  # the skip key, JSON in an attribute
+
+
+def test_the_chapter_template_key_is_the_queue_key(make_client, data, store):
+    import html as h
+    import json as j
+
+    _shorten(data, store, "ch1-s002", "border.end", 25.0)
+    c = make_client()
+    text = c.get("/chapter/ch1").text
+    raw = text.split("<template class=lo-tpl")[1].split("data-key='")[1].split("'")[0]
+    key = j.loads(h.unescape(raw))
+    assert key in [i["key"] for i in c.get("/api/queue").json() if i["panel"] == "leftover"]
+
+
+def test_chapter_page_review_next_goes_to_the_leftover_when_no_scene_is_left(
+    make_client, data, store
+):
+    _shorten(data, store, "ch1-s002", "border.end", 25.0)
+    c = make_client()
+    for s in load_scenes(data, store):
+        r = c.post(f"/api/scene/{s.scene}/borders", json={"action": "confirm"})
+        assert r.status_code == 200
+    text = c.get("/chapter/ch1").text
+    assert "href='/leftover/ch1/25.000-30.000'" in text and "Review next →" in text
+    assert "1 to review" in text
+
+
 @pytest.mark.parametrize("chapter", ["ch9", "review", "stray", "%2e%2e"])
 def test_chapter_page_is_404_for_an_unknown_chapter(make_client, data, chapter):
     (data / "stray").mkdir()
@@ -347,3 +461,11 @@ def test_scene_page_takes_a_moment_and_refuses_non_finite_ones(make_client):
 def test_chapter_script_is_served(make_client):
     r = make_client().get("/static/chapter.js")
     assert r.status_code == 200 and r.headers["content-type"].startswith("text/javascript")
+
+
+def test_the_header_counts_a_leftover_and_the_page_has_no_rail(make_client, data, store):
+    # the To do rail is gone (ADR 0093): the leftover is in the header count and in its panel template
+    _shorten(data, store, "ch1-s002", "border.end", 25.0)
+    text = make_client().get("/chapter/ch1").text
+    assert "class=rail" not in text and "class=todo" not in text
+    assert "href='/leftover/ch1/25.000-30.000'>Open leftover</a>" in text

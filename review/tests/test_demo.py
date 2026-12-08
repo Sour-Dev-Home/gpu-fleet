@@ -30,10 +30,44 @@ def test_demo_shows_every_queue_reason_and_status(tmp_path, fake_ffmpeg):
     scenes = load_scenes(data)
     drafts = {s.scene: d for s in scenes if (d := load_card_draft(data, s.scene))}
     queue = build_queue(scenes, store, drafts)
-    assert sorted({i.rank for i in queue}) == [1, 2, 3, 4, 5]
+    kinds = {i.kind for i in queue if i.panel == "borders"}
+    assert kinds == {"conflict", "neighbour", "stale", "low", "new"}  # every border reason
+    assert {i.stage for i in queue if i.panel == "borders"} == {1, 2}
     assert any(i.panel == "card" for i in queue), "the card panel shows too"
     statuses = {status_of(v)[1] for v in scene_views(scenes, store).values()}
     assert {"confirmed", "conflict", "stale", "not reviewed"} <= statuses
+
+
+def test_demo_has_one_leftover_with_a_spoken_line(tmp_path, fake_ffmpeg):
+    # ADR 0090/0092: d1-s007 starts 8 s late, so 128-136 s is in no scene; the queue card shows its decision block
+    from conftest import BASE, PORT, TOKEN
+    from fastapi.testclient import TestClient
+    from fleet_review import leftovers
+    from fleet_review.app import create_app, decision_for
+    from fleet_review.chapter import load_run
+
+    data = tmp_path / "demo"
+    build(data, run=fake_ffmpeg)
+    store = Store(data / "review" / "corrections.db")
+    scenes = load_scenes(data)
+    found = leftovers.all_leftovers(scenes, scene_views(scenes, store), store)
+    assert [(x.address, x.before, x.after) for x in found["d1"]] == [
+        ("128.000-136.000", "d1-s006", "d1-s007")
+    ]
+    lines = load_run(data / "d1", scenes[0].source_sha256).lines
+    d = decision_for(found["d1"][0], scenes, scene_views(scenes, store), lines, has_table=True)
+    assert d.spoken == "1 spoken line, from d1-s007's event"
+    assert (d.before.scene, d.before.line, d.after.scene, d.after.line) == (
+        "d1-s006",
+        ("demo_006", 13),
+        "d1-s007",
+        ("demo_007", 14),
+    )
+    c = TestClient(create_app(data, TOKEN, PORT, table=data / "table"), base_url=BASE)
+    assert c.get(f"/?t={TOKEN}", follow_redirects=False).status_code == 303
+    (item,) = [i for i in c.get("/api/queue").json() if i["panel"] == "leftover"]
+    assert (item["stage"], item["reason"]) == (3, "8 s after d1-s006 are in no scene.")
+    store.close()
 
 
 def test_the_demos_chapter_names_files_are_not_out_of_date(tmp_path, fake_ffmpeg):
@@ -121,7 +155,9 @@ def test_demo_rebuild_drops_the_last_runs_place_me_files(tmp_path, fake_ffmpeg):
     assert not (data / "d1" / "bible.placed.json").exists()
 
 
-def test_demo_has_a_chapter_run_with_invented_text_kept_out_of_the_payload(tmp_path, fake_ffmpeg):
+def test_demo_has_a_chapter_run_with_invented_text_and_only_the_script_in_the_payload(
+    tmp_path, fake_ffmpeg
+):
     from conftest import BASE, PORT, TOKEN
     from fastapi.testclient import TestClient
     from fleet_review.app import create_app
@@ -153,8 +189,11 @@ def test_demo_has_a_chapter_run_with_invented_text_kept_out_of_the_payload(tmp_p
     }  # fmt: skip
     assert sum(x["score"] < 0.6 for x in body["lines"]) == 4
     lines_json = (data / "d1" / "lines.json").read_text(encoding="utf-8")
+    by_order = {x["order"]: x["text"] for x in body["lines"]}
     for _, order, *_, script, heard in LINES:
-        assert script not in r.text and heard not in r.text and script not in lines_json, order
+        # ADR 0093: the payload carries the script text, never the heard text; lines.json holds neither
+        assert by_order[order] == script, order
+        assert heard not in r.text and script not in lines_json, order
     event = next(
         x["event"] for x in body["lines"] if x["order"] == 3
     )  # a line is its event plus its order
@@ -285,9 +324,11 @@ def test_demo_resets_the_tuned_numbers(tmp_path, fake_ffmpeg):
     build(data, run=fake_ffmpeg)
     (data / "review" / "pass2-config.json").write_text('{"snap_t": 2.0}', encoding="utf-8")
     (data / "review" / "speech-rate.json").write_text("{}", encoding="utf-8")
+    (data / "review" / "speech-rate.prev.json").write_text("{}", encoding="utf-8")
     build(data, run=fake_ffmpeg)
     assert not (data / "review" / "pass2-config.json").exists()
     assert not (data / "review" / "speech-rate.json").exists()
+    assert not (data / "review" / "speech-rate.prev.json").exists()
 
 
 def test_demo_d1_s003_ships_a_pass2_v2_draft_the_room_can_mark_reviewed(tmp_path, fake_ffmpeg):
@@ -302,7 +343,7 @@ def test_demo_d1_s003_ships_a_pass2_v2_draft_the_room_can_mark_reviewed(tmp_path
     p = c.get("/api/scene/d1-s003/listen").json()
     assert p["machine"]["schema"] == "pass2-v2" and p["machine"]["model"] == "demo-model"
     html = c.get("/scene/d1-s003/listen").text
-    assert "id=mark-reviewed class='btn p'>" in html and "texts not reviewed" in html
+    assert "id=primary class='btn p'" in html and ">not reviewed<" in html
 
 
 def test_demo_shows_the_model_agreement_table_without_touching_the_queue(tmp_path, fake_ffmpeg):
@@ -316,7 +357,7 @@ def test_demo_shows_the_model_agreement_table_without_touching_the_queue(tmp_pat
     build(data, run=fake_ffmpeg)
     c = TestClient(create_app(data, TOKEN, PORT, table=data / "table"), base_url=BASE)
     assert c.get(f"/?t={TOKEN}", follow_redirects=False).status_code == 303
-    html = c.get("/").text
+    html = c.get("/?view=all").text  # the list view holds it (ADR 0092)
     table = html[html.index("<table class=agreement>") :]
     assert "<td>demo-model-old</td><td>pass2-v1</td>" in table and "not yet" in table
     assert table.count("<tr><td>") == 2  # a trusted pair and one not yet trusted

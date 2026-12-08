@@ -255,7 +255,7 @@ def _video_argv(out: Path) -> list[str]:
 
 
 def _seed(store: Store, sha: dict[str, str]) -> None:
-    """Corrections in an order that yields each queue reason (ranks in state.build_queue)."""
+    """Corrections in an order that yields each queue reason (kinds in state.build_queue)."""
 
     def add(scene, target, kind, value, **kw):
         store.add(
@@ -278,6 +278,8 @@ def _seed(store: Store, sha: dict[str, str]) -> None:
     )  # older of an overlap: conflict
     add("d1-s004", "start", "set", 59.25, reason="starts on the door opening")  # the newer one
     add("d1-s005", "start", "set", 81.0, based_on=OLD_SHA)  # made against old borders: stale
+    # d1-s007 starts after the walk: 128-136 s is in no scene, a leftover with one spoken line (ADR 0090)
+    add("d1-s007", "start", "set", 136.0, reason="starts after the walk")
     add("d1-s008", "start", "set", 151.2, reason="skip the fade-in")  # the latest scene: its
     add("d1-s008", "end", "confirm", 172.0)  # neighbour d1-s007 is queued as "neighbour changed"
     # d1-s004 is low confidence; d1-s006 is not reviewed; d1-s001 is a movie, reviewed like any scene.
@@ -454,7 +456,8 @@ def _v2_draft(s: dict, rows: list[dict], cfg: dict) -> dict:
 def _bible_draft() -> dict:
     """An invented speaker-first bible (ADR 0072) for d1, so the bible page's add/remove can be driven in a browser:
     Ilse is picked in d1-s001 shot 1 with shot 2 offered; Bram is picked nowhere, with d1-s002 shot 1 offered; Cass
-    waits for a click; char-04 has no speaker and no candidates, placed in d1-s003 shots 1 and 2."""
+    waits for a click; char-04 has no speaker and no candidates, placed in d1-s003 shots 1 and 2; char-05 likewise,
+    placed in all nine shots of d1-s001..d1-s003."""
 
     def ent(n, speaker, label, full, picked, cands):  # fmt: skip
         apps = [{"scene": s, "shots": [k]} for s, k in picked]
@@ -478,6 +481,9 @@ def _bible_draft() -> dict:
                 # that name too (ADR 0085, re-review N1) and a card label holding it would be refused
                 {**ent(4, None, "the boatman", "A boatman leaning on a long pole.", [("d1-s003", 1)], []),
                  "appearances": [{"scene": "d1-s003", "shots": [1, 2]}]},
+                # ADR 0092: in every shot of d1-s001..d1-s003, so its card has 9 frames, 8 shown and "Show 1 more"
+                {**ent(5, None, "the lamplighter", "A lamplighter with a hooked brass rod.", [("d1-s001", 1)], []),
+                 "appearances": [{"scene": s, "shots": [1, 2, 3]} for s in ("d1-s001", "d1-s002", "d1-s003")]},
             ]}  # fmt: skip
 
 
@@ -561,7 +567,7 @@ def build(data: Path, run: Callable[[list[str]], None] | None = None) -> Path:
                "d1/names.json", "d1/bible.draft.json", "d1-s001", "d1-s001/manifest.tsv", "d1-s001/pass2-draft.json",
                "d1-s002", "d1-s002/card-draft.json", "d1-s002/manifest.tsv", "d1-s002/pass2-draft.json",
                "d1-s002/pass2.json", "d1-s003", "d1-s003/manifest.tsv", "d1-s003/pass2-draft.json", "d1-s003/pass2.json", "review", "review/corrections.db", "review/pass2-config.json",
-               "review/speech-rate.json", "review/reference-scenes.json", "table", "table/script-table.jsonl",
+               "review/speech-rate.json", "review/speech-rate.prev.json", "review/reference-scenes.json", "table", "table/script-table.jsonl",
                "table/evt-timeline.jsonl", "names", "names/names.json"]  # fmt: skip
     # resolving follows symlinks and junctions alike (os.path.isjunction needs 3.12): a written path must stay put
     if linked := [p for p in written if (data / p).resolve() != data.joinpath(*p.split("/"))]:
@@ -608,6 +614,7 @@ def build(data: Path, run: Callable[[list[str]], None] | None = None) -> Path:
         for tuned in (
             "pass2-config.json",
             "speech-rate.json",
+            "speech-rate.prev.json",
         ):  # a demo starts from the provisional numbers
             (data / "review" / tuned).unlink(missing_ok=True)
         for state in (

@@ -233,48 +233,52 @@ def test_the_page_and_the_queue(client, data):
     assert {
         "scene": "ch1-s001",
         "panel": "bible",
-        "rank": 5,
-        "reason": "bible not confirmed",
+        "stage": 5,
+        "reason": "The story bible for ch1 is not confirmed yet.",
         "url": "/chapter/ch1/bible",
+        "kind": "bible",
+        "skipped": False,
+        "key": ["bible", "ch1-s001", "/chapter/ch1/bible"],
     } in q
     page = client.get("/chapter/ch1/bible").text
     assert "the courier" in page and "char-01" in page
+    _answer_all(client)
     r = client.post("/api/chapter/ch1/bible", json={"action": "confirm"})
     assert r.status_code == 200 and (data / "ch1" / "bible.json").is_file()
     assert all(i["panel"] != "bible" for i in client.get("/api/queue").json())
 
 
 def test_bible_disabled_controls_name_their_reasons(client, data):
-    # rule 3 (ADR 0091): Confirm, a card's Save and its speaker select each name a reason beside them; bible.js
-    # shows the Save reason only while Save is disabled and fills the speaker note while the select is locked
+    # rule 3 (ADR 0091): Confirm, Previous, Split and the speaker select each name a reason; bible.js fills the
+    # speaker note while the select is locked
     draft(data / "ch1")
     page = client.get("/chapter/ch1/bible").text
+    first, last = _cards(page)
+    assert "id=confirm class='btn p' disabled aria-describedby=confirm-why>" in last
+    assert "<span class=why id=confirm-why>2 characters still to mark</span>" in last
     assert (
-        "<button id=confirm class='btn p'" in page and "aria-describedby=confirm-why" not in page
-    )  # enabled here
-    assert "<span class=why id=confirm-why>" in page
-    assert (
-        "<button type=button class=save aria-describedby='card-char-01-save-why'>Save</button>"
-        in page
+        "aria-describedby='card-char-01-prev-why'" in first
+        and "id='card-char-01-split-why'" in first
     )
-    assert "<span class=reason id='card-char-01-save-why' hidden>Nothing changed</span>" in page
     assert "<select class=speaker aria-describedby='card-char-01-speaker-why'>" in page
     assert "<span class='dim speaker-note' id='card-char-01-speaker-why'></span>" in page
 
 
-def test_bible_header_says_1_card_not_card_s(client, data):
+def test_the_progress_says_1_character_not_characters_s(client, data):
     draft(data / "ch1", ENTS[:1])
     page = client.get("/chapter/ch1/bible").text
-    assert "card(s)" not in page and "1 of 1 card saved" in page
+    assert "(s)" not in page and "0 of 1 character done" in page
+    assert "<span class=cpos> · 1 of 1</span>" in page
     draft(data / "ch1", ENTS[:2])
-    assert "2 of 2 cards saved" in client.get("/chapter/ch1/bible").text
+    assert "0 of 2 characters done" in client.get("/chapter/ch1/bible").text
 
 
 def test_chapter_header_shows_the_bible_state(client, data):
     draft(data / "ch1")
-    assert "bible draft, not confirmed" in client.get("/chapter/ch1").text
+    assert "Story bible: draft, not confirmed." in client.get("/chapter/ch1").text
+    _answer_all(client)
     client.post("/api/chapter/ch1/bible", json={"action": "confirm"})
-    assert "bible confirmed" in client.get("/chapter/ch1").text
+    assert "Story bible: confirmed." in client.get("/chapter/ch1").text
 
 
 def test_edit_then_confirm_through_the_routes_keeps_the_edit(client, data):
@@ -284,6 +288,7 @@ def test_edit_then_confirm_through_the_routes_keeps_the_edit(client, data):
         url, json={"action": "edit", "id": "char-01", "label": "the courier", "full": "Edited."}
     )
     assert r.status_code == 200
+    _answer_all(client)
     assert client.post(url, json={"action": "confirm"}).status_code == 200
     doc = json.loads((data / "ch1" / "bible.json").read_text(encoding="utf-8"))
     assert doc["entities"][0]["full"] == "Edited."
@@ -300,7 +305,8 @@ def test_a_damaged_bible_file_skips_that_chapter_with_a_note_not_a_500(client, d
     r = client.get("/api/queue")
     assert r.status_code == 200
     (item,) = [i for i in r.json() if i["panel"] == "bible"]
-    assert "does not parse" in item["reason"] and name in item["reason"]
+    assert (item["stage"], item["kind"]) == (0, "problem")  # a note above the deck, not a card
+    assert item["reason"].startswith(f"Can't read: {name} does not parse")
     assert client.get("/").status_code == 200
 
 
@@ -311,8 +317,9 @@ def test_an_entity_with_no_shots_is_a_warning_not_an_error(client, data):
     warn = f"{none['id']} has no shots; pass 2 will never see it"
     page = client.get("/chapter/ch1/bible").text
     # the To do row (ADR 0083) names the card as the card does and links to it by its id, not by parsing the warning
-    assert f"<a href='#card-{none['id']}'><span>" in page
+    assert f"<a href='#c={none['id']}'><span>" in page
     assert f"{none['label']} has no shots: pass 2 will never see it" in page
+    _answer_all(client)
     r = client.post("/api/chapter/ch1/bible", json={"action": "confirm"})
     assert r.status_code == 200 and r.json()["warnings"] == [warn]
 
@@ -330,6 +337,7 @@ def test_confirm_hashes_the_raw_draft_bytes(client, data):
     path = data / "ch1" / bible.DRAFT
     path.write_bytes(path.read_bytes() + b"\n\n")  # bytes json.dumps would never reproduce
     raw = path.read_bytes()
+    _answer_all(client)
     assert client.post("/api/chapter/ch1/bible", json={"action": "confirm"}).status_code == 200
     doc = json.loads((data / "ch1" / "bible.json").read_text(encoding="utf-8"))
     assert doc["draft_sha256"] == hashlib.sha256(raw).hexdigest()
@@ -346,6 +354,7 @@ def test_a_split_never_reuses_an_id_across_requests(client, data):
     )
     r = client.post(url, json={"action": "split", "id": "char-01", "scenes": ["ch1-s003"]})
     assert r.status_code == 200
+    _answer_all(client)
     assert client.post(url, json={"action": "confirm"}).status_code == 200
     doc = json.loads((data / "ch1" / "bible.json").read_text(encoding="utf-8"))
     assert [e["id"] for e in doc["entities"]] == ["char-01", "char-03"]
@@ -421,6 +430,7 @@ def test_skipped_scenes_show_in_a_banner_and_confirm_needs_an_acknowledgement(cl
     url = "/api/chapter/ch1/bible"
     r = client.post(url, json={"action": "confirm"})
     assert r.status_code == 400 and not (data / "ch1" / "bible.json").exists()
+    _answer_all(client)
     r = client.post(url, json={"action": "confirm", "ack_skipped": True})
     assert r.status_code == 200 and (data / "ch1" / "bible.json").is_file()
 
@@ -432,14 +442,15 @@ def test_the_page_says_pass_2_uses_the_last_confirmed_bible_while_edits_are_pend
     draft(data / "ch1")
     url = "/api/chapter/ch1/bible"
     assert LAST not in client.get("/chapter/ch1/bible").text  # never confirmed
-    client.post(url, json={"action": "confirm"})
+    _answer_all(client)
+    assert client.post(url, json={"action": "confirm"}).status_code == 200
     assert LAST not in client.get("/chapter/ch1/bible").text  # confirmed, nothing pending
     r = client.post(
         url, json={"action": "edit", "id": "char-01", "label": "the courier", "full": "Later."}
     )
     assert r.status_code == 200
     assert LAST in client.get("/chapter/ch1/bible").text  # edits pending over a confirmed bible
-    client.post(url, json={"action": "confirm"})
+    assert client.post(url, json={"action": "confirm"}).status_code == 200
     assert LAST not in client.get("/chapter/ch1/bible").text
 
 
@@ -464,6 +475,7 @@ def test_a_failed_bible_json_write_leaves_no_confirm_row(client, data, store, mo
         raise OSError("disk full")
 
     monkeypatch.setattr(bible, "confirm", boom)
+    _answer_all(client)
     r = client.post("/api/chapter/ch1/bible", json={"action": "confirm"})
     assert r.status_code == 500
     assert [c for c in store.history("ch1") if c.target == bible.TARGET] == []
@@ -606,9 +618,9 @@ def test_the_page_shows_every_shot_lazily_and_says_when_the_table_is_missing(tab
     )
     page = client.get("/chapter/ch1/bible").text
     # the card's one frames grid (ADR 0083) is drawn by bible.js, lazily, from the embedded frames
-    got = [(f["src"], f["picked"], f["toggle"]) for f in _embedded(page)["char-01"]["cands"]]
-    assert got == [("/media/ch1-s002/frame?t=10.000", True, True),
-                   ("/media/ch1-s002/frame?t=15.000", True, True)]  # fmt: skip
+    got = [(f["src"], f["picked"]) for f in _embedded(page)["char-01"]["frames"]]
+    assert got == [("/media/ch1-s002/frame?t=10.000", True),
+                   ("/media/ch1-s002/frame?t=15.000", True)]  # fmt: skip
     assert "No script table" in page  # the speakers section says so; the entity cards still render
     assert "data-id='char-02'" in page
     assert client.get("/static/bible.js").status_code == 200  # the page's scripts are served
@@ -638,10 +650,13 @@ def test_a_linked_card_is_titled_by_who_it_is(make_client, room):  # noqa: F811
                json={"action": "edit", "id": "char-01", "label": "the courier", "full": "A courier.", "speaker": "Tam"})  # fmt: skip
     assert r.status_code == 200, r.text
     page = c.get("/chapter/ch1/bible").text
+    first, second = _cards(page)
+    # linked: the name; the label kept for unlinking (data-label)
+    assert "data-label='the courier'" in first and "<span class=cname>Tam</span>" in first
     assert (
-        "<h3 data-label='the courier'>Tam</h3>" in page
-    )  # linked: the name; the label kept for unlinking
-    assert "<h3 data-label='the woman in red'>the woman in red</h3>" in page  # unlinked: the label
+        "data-label='the woman in red'" in second
+        and "<span class=cname>the woman in red</span>" in second
+    )
 
 
 def test_the_page_embeds_each_speakers_label_rule_and_each_draft_label(make_client, room):  # noqa: F811
@@ -758,7 +773,7 @@ def test_a_speaker_first_draft_refuses_a_changed_speaker_link_but_takes_a_shot(
     )
     assert r.status_code == 200, r.text
     page = c.get("/chapter/ch1/bible").text
-    assert "data-method='speaker-first'" in page and "Who is this" in page
+    assert "data-method='speaker-first'" in page and "Name in the script" in page
 
 
 def test_an_old_draft_keeps_an_editable_speaker_select(make_client, room):  # noqa: F811
@@ -795,6 +810,7 @@ def test_split_then_confirm_of_a_speaker_first_entity_is_accepted(make_client, r
         c.post(url, json={"action": "split", "id": "char-01", "scenes": ["ch1-s003"]}).status_code
         == 200
     )
+    _answer_all(c)
     assert c.post(url, json={"action": "confirm"}).status_code == 200
 
 
@@ -960,6 +976,18 @@ def test_reverting_a_click_updates_the_mirror(make_client, room, store):  # noqa
     assert mirror["places"]["char-02"]["x"] == 0.8  # back to the first click
     assert c.post(f"/api/correction/{first}/revert").status_code == 200
     assert json.loads((room / "ch1" / bible.PLACES).read_text(encoding="utf-8"))["places"] == {}
+
+
+def test_undoing_a_reverted_click_mirrors_it_again(make_client, room, store):  # noqa: F811
+    _place_draft(room / "ch1")
+    c = make_client()
+    c.post(URL, json=CLICK)
+    click = store.effective("ch1", bible.PLACE).id
+    rid = c.post(f"/api/correction/{click}/revert").json()["recorded"][0]
+    assert json.loads((room / "ch1" / bible.PLACES).read_text(encoding="utf-8"))["places"] == {}
+    assert c.post(f"/api/correction/{rid}/undo").status_code == 200
+    mirror = json.loads((room / "ch1" / bible.PLACES).read_text(encoding="utf-8"))
+    assert mirror["places"]["char-02"]["x"] == CLICK["x"]
 
 
 def test_a_described_card_is_an_ordinary_card_and_is_not_placeable_again(make_client, room):  # noqa: F811
@@ -1348,7 +1376,7 @@ def test_bible_todo_lists_placing_then_moved_then_shotless():
         ]
     )
     items = bible_todo(st, shotless=["char-01"], moved=["char-01"], shown={"Ilse": "Ilse (shown)"})
-    assert [i[0] for i in items] == ["#card-char-02", "#card-char-01", "#card-char-01"]
+    assert [i[0] for i in items] == ["#c=char-02", "#c=char-01", "#c=char-01"]
     assert items[1][1] == "Ilse (shown) was placed again: run fleet-pass2 bible --placed"
     assert items[2][1] == "Ilse (shown) has no shots: pass 2 will never see it"
     assert (
@@ -1362,15 +1390,18 @@ def test_confirm_is_disabled_with_the_reason_while_a_card_needs_placing(bible_cl
     # the server's confirm refuses a card with no description, so the page says so before the click
     html = bible_client_with_place_me.get("/chapter/ch1/bible").text
     assert (
-        "id=confirm class='btn p' aria-describedby=confirm-why disabled" in html
-        and "Place the 1 card in To do first" in html
+        "id=confirm class='btn p' disabled aria-describedby=confirm-why" in html
+        and "<span class=why id=confirm-why>2 characters still to mark</span>" in html
         and "(s)" not in html
     )
-    assert "<article class='entity card-rule needs' id='card-char-02'" in html
-    assert "<b>Click the speaker</b> in one of these frames" in html
+    # the first one to mark is open; char-02 needs placing and says so in the list panel
+    assert "<article class='entity card-rule needs' id='card-char-01'" in html
+    assert "data-id='char-02'>" in html and "<span class=dim>needs placing</span>" in html
+    assert "class=ask" not in html
 
 
 def test_confirm_is_enabled_when_nothing_is_left(bible_client_all_done):
+    _answer_all(bible_client_all_done)  # every frame answered: the server's gate is open
     html = bible_client_all_done.get("/chapter/ch1/bible").text
     assert (
         "id=confirm class='btn p'>"
@@ -1385,13 +1416,16 @@ def test_warnings_in_to_do_do_not_disable_confirm(client, data):
     # only heard can be confirmed from the page
     none = {**ENTS[1], "appearances": []}
     draft(data / "ch1", [ENTS[0], none])
+    _answer_all(
+        client
+    )  # the frameless card needs no answers (ruling B5), the other one is answered here
     page = client.get("/chapter/ch1/bible").text
     assert (
         "has no shots" in page
         and "id=confirm class='btn p'>" in page
         and "aria-describedby=confirm-why" not in page
     )
-    assert "<li data-kind='shots'><a href='#card-char-02'>" in page  # final re-review N4: quoted
+    assert "<li data-kind='shots'><a href='#c=char-02'>" in page  # final re-review N4: quoted
     assert client.post("/api/chapter/ch1/bible", json={"action": "confirm"}).status_code == 200
 
 
@@ -1402,23 +1436,30 @@ def test_the_mac_shortcut_stays_on_one_line(client, data):
     assert "<span class=nowrap>(<kbd>Cmd+S</kbd> on a Mac)</span>" in page
 
 
-def test_bible_header_counts_saved_cards_and_names_the_draft(bible_client_with_place_me, room):  # noqa: F811
-    # final review I3: "N of M cards saved", the prompt version (the model when the draft has none) and the date
+def test_bible_header_names_the_draft_without_a_saved_count(bible_client_with_place_me, room):  # noqa: F811
+    # final review I3, ADR 0092: the prompt version (the model when the draft has none) and the date; the count of
+    # done characters is the progress line's now
     import datetime
 
     page = bible_client_with_place_me.get("/chapter/ch1/bible").text
     head = page[: page.index("class='cols")]
     day = datetime.date.fromtimestamp((room / "ch1" / bible.DRAFT).stat().st_mtime).isoformat()
-    assert f"1 of 2 cards saved · m:1 · drafted {day}" in head
+    assert f"<span>m:1 · drafted {day}</span>" in head and "cards saved" not in head
 
 
-def test_a_card_with_no_shots_has_its_own_pill(client, data):
+def test_a_card_with_no_shots_is_done_once_its_texts_are_written(client, data):
     none = {**ENTS[1], "appearances": []}
     draft(data / "ch1", [ENTS[0], none])
-    page = client.get("/chapter/ch1/bible").text
-    card = page[page.index("id='card-char-02'") :]
-    assert card.index("<span class='pill plain'>no shots</span>") < card.index("</header>")
-    assert "0 shots in 0 scenes" in card and "shot(s)" not in page
+    card = _cards(client.get("/chapter/ch1/bible").text)[1]
+    head = card[: card.index("</header>")]
+    assert (
+        "<span class='pill ok'>done</span>" in head
+        and "<p class=cmeta>0 shots in 0 scenes</p>" in head
+    )
+    blank = {**none, "label": "", "full": ""}
+    draft(data / "ch1", [ENTS[0], blank])
+    card = _cards(client.get("/chapter/ch1/bible").text)[1]
+    assert "<span class='pill todo'>to mark</span>" in card[: card.index("</header>")]
 
 
 def test_the_bible_rail_is_to_do_then_shortcuts_then_how_folded(bible_client_with_place_me):
@@ -1439,7 +1480,7 @@ def test_the_card_has_one_frames_grid_and_no_strip_or_evidence_column(bible_clie
     page = bible_client_with_place_me.get("/chapter/ch1/bible").text
     for gone in ("scene-group", "speaker-frames", "place-offer", "class=compare", "class=strip"):
         assert gone not in page, gone
-    assert page.count("<div class=cands>") == 2
+    assert page.count("<div class=tgrid></div>") == 2  # bible.js fills each card's grid with tiles
 
 
 def test_card_frames_merge_picked_shots_and_candidates_with_their_lines():
@@ -1453,15 +1494,16 @@ def test_card_frames_merge_picked_shots_and_candidates_with_their_lines():
         "candidates": [1],
     }
     got = bible.card_frames([ent], strips, cands, {"e01:1": "First.", "e01:2": "Second."}, ORDER)
-    rows = [(f["scene"], f["shot"], f["text"], f["picked"], f["toggle"]) for f in got["char-01"]]
-    # story order; a picked shot that is not a candidate cannot be removed (set_shot refuses it), so no toggle
-    assert rows == [("ch1-s002", 2, "First.", False, True), ("ch1-s003", 5, "Second.", True, True),
-                    ("ch1-s003", 7, "", True, False)]  # fmt: skip
+    rows = [(f["scene"], f["shot"], f["text"], f["picked"]) for f in got["char-01"]]
+    # story order; every picked shot can be dropped now (ADR 0092), so there is no toggle field
+    assert rows == [("ch1-s002", 2, "First.", False), ("ch1-s003", 5, "Second.", True),
+                    ("ch1-s003", 7, "", True)]  # fmt: skip
+    assert all("toggle" not in f for f in got["char-01"])
     plain = {"id": "char-02", "appearances": [{"scene": "ch1-s003", "shots": [5]}]}
     (only,) = bible.card_frames([plain], {"char-02": strips["char-01"][:1]}, {}, {}, ORDER)[
         "char-02"
     ][:1]
-    assert only["picked"] and only["toggle"]  # no candidates: any known shot can be removed
+    assert only["picked"] and "toggle" not in only  # no candidates: picked, nothing else to say
 
 
 def test_line_texts_key_the_table_by_event_and_order_with_tokens_stood_in():
@@ -1471,3 +1513,711 @@ def test_line_texts_key_the_table_by_event_and_order_with_tokens_stood_in():
     ]
     assert bible.line_texts(rows) == {"e01:3": "Hello."}
     assert bible.line_texts(None) == {}
+
+
+def _ent(id_="char-01", picked=(("d1-s001", 1),), cands=(), **kw):
+    apps = {}
+    for s, n in picked:
+        apps.setdefault(s, []).append(n)
+    return {
+        "id": id_,
+        "kind": "character",
+        "label": "the courier",
+        "full": "A courier.",
+        "speaker": None,
+        "first": {"scene": "d1-s001", "shot": 1},
+        "appearances": [{"scene": s, "shots": v} for s, v in apps.items()],
+        "candidates": [{"scene": s, "shot": n} for s, n in cands],
+        **kw,
+    }
+
+
+def test_marks_of_another_draft_are_ignored(store):
+    ents = [_ent()]
+    store.add("d1", bible.MARKS, "set", {"char-01": {"d1-s001:1": "keep"}}, based_on="old")
+    assert bible.current_marks(store, "d1", "new", ents) == {}
+    store.add(
+        "d1",
+        bible.MARKS,
+        "set",
+        {"char-01": {"d1-s001:1": "keep"}, "char-99": {"x:1": "keep"}},
+        based_on="new",
+    )
+    assert bible.current_marks(store, "d1", "new", ents) == {"char-01": {"d1-s001:1": "keep"}}
+
+
+def test_a_reverted_marks_row_falls_back_to_the_one_before(store):
+    store.add("d1", bible.MARKS, "set", {"char-01": {"d1-s001:1": "keep"}}, based_on="s")
+    c = store.add("d1", bible.MARKS, "set", {"char-01": {"d1-s001:1": "drop"}}, based_on="s")
+    store.revert(c.id)
+    assert bible.current_marks(store, "d1", "s", [_ent()]) == {"char-01": {"d1-s001:1": "keep"}}
+
+
+def test_with_answers_and_without_scenes_return_new_maps():
+    m = {"char-01": {"d1-s001:1": "keep"}}
+    out = bible.with_answers(m, "char-01", {"d1-s002:3": "drop"})
+    assert out == {"char-01": {"d1-s001:1": "keep", "d1-s002:3": "drop"}} and m == {
+        "char-01": {"d1-s001:1": "keep"}
+    }
+    assert bible.without_scenes(out, "char-01", ["d1-s002"]) == {"char-01": {"d1-s001:1": "keep"}}
+
+
+def test_card_frames_list_a_marked_shot_that_is_no_longer_picked():
+    e = _ent(picked=(("d1-s001", 1),))
+    shots = {"d1-s001": [{"shot": 1, "start": 0.0}, {"shot": 2, "start": 4.0}]}
+    strips = bible.entity_strips([e], ["d1-s001"], shots, {"d1-s001": 12.0})
+    out = bible.card_frames(
+        [e],
+        strips,
+        {"char-01": []},
+        {},
+        ["d1-s001"],
+        marks={"char-01": {"d1-s001:2": "drop"}},
+        shots=shots,
+    )["char-01"]
+    assert [(f["scene"], f["shot"], f["picked"]) for f in out] == [
+        ("d1-s001", 1, True),
+        ("d1-s001", 2, False),
+    ]
+    assert out[1]["src"] == bible.frame_url("d1-s001", 4.0) and out[1]["end"] is None
+    assert "toggle" not in out[0]
+
+
+def test_flag_shown_takes_each_scenes_first_frame_then_the_rest():
+    fr = [{"scene": s, "shot": n} for s in ("a", "b", "c") for n in (1, 2, 3, 4)]  # 12 frames
+    shown = [(f["scene"], f["shot"]) for f in bible.flag_shown(fr) if f["shown"]]
+    assert shown == [("a", 1), ("a", 2), ("a", 3), ("a", 4), ("b", 1), ("b", 2), ("b", 3), ("c", 1)]
+    fr10 = [{"scene": f"s{i:02d}", "shot": 1} for i in range(10)]
+    assert [f["shown"] for f in bible.flag_shown(fr10)] == [True] * 8 + [False] * 2
+
+
+def test_done_needs_every_frame_answered_hidden_ones_too():
+    fr = [{"scene": "a", "shot": n} for n in range(1, 13)]
+    e = _ent()
+    eight = {f"a:{n}": "keep" for n in range(1, 9)}
+    assert not bible.done_of(e, fr, eight)
+    assert bible.done_of(e, fr, {f"a:{n}": "drop" for n in range(1, 13)})
+    assert not bible.done_of(
+        {**e, "needs_place": True}, fr, {f"a:{n}": "keep" for n in range(1, 13)}
+    )
+
+
+def test_a_character_with_no_frames_is_done_once_its_texts_are_filled():
+    assert bible.done_of(_ent(), [], {})
+    assert not bible.done_of({**_ent(), "full": " "}, [], {})
+
+
+def test_to_mark_lists_ids_in_entity_order():
+    a, b = _ent("char-01"), _ent("char-02")
+    fr = {"char-01": [{"scene": "a", "shot": 1}], "char-02": [{"scene": "a", "shot": 1}]}
+    assert bible.to_mark([a, b], fr, {"char-02": {"a:1": "keep"}}) == ["char-01"]
+
+
+def test_set_shot_removes_a_picked_non_candidate_and_adds_back_a_marked_one():
+    e = _ent(picked=(("d1-s001", 1), ("d1-s001", 3)), cands=(("d1-s001", 1), ("d1-s001", 2)))
+    out = bible.set_shot([e], "char-01", "d1-s001", 3, False, ["d1-s001"])
+    assert out[0]["appearances"] == [{"scene": "d1-s001", "shots": [1]}]
+    with pytest.raises(ValueError):
+        bible.set_shot(out, "char-01", "d1-s001", 3, True, ["d1-s001"])
+    back = bible.set_shot(
+        out, "char-01", "d1-s001", 3, True, ["d1-s001"], also=frozenset({("d1-s001", 3)})
+    )
+    assert back[0]["appearances"] == [{"scene": "d1-s001", "shots": [1, 3]}]
+
+
+def _frames_with(marks, shots, picked=(("d1-s001", 1),), cands=()):
+    e = _ent(picked=picked, cands=cands)
+    strips = bible.entity_strips([e], ["d1-s001"], shots or {}, {"d1-s001": 12.0})
+    cf = {"char-01": bible.candidate_frames([e], shots or {})["char-01"]}
+    return bible.card_frames(
+        [e], strips, cf, {}, ["d1-s001"], marks={"char-01": marks}, shots=shots
+    )["char-01"]
+
+
+D1_SHOTS = {"d1-s001": [{"shot": 1, "start": 0.0}, {"shot": 2, "start": 4.0}]}
+
+
+def test_card_frames_skip_malformed_and_out_of_chapter_mark_keys():
+    marks = {"nocolon": "keep", "d1-s001:x": "keep", "d1-s001:\u00b2": "keep", "zz-s9:1": "keep"}
+    out = _frames_with(marks, D1_SHOTS)
+    assert [(f["scene"], f["shot"]) for f in out] == [("d1-s001", 1)]
+
+
+def test_card_frames_list_a_marked_shot_unknown_to_the_table_without_a_frame():
+    (f,) = [f for f in _frames_with({"d1-s001:9": "drop"}, D1_SHOTS) if f["shot"] == 9]
+    assert (f["t"], f["end"], f["src"], f["picked"]) == (None, None, None, False)
+
+
+def test_card_frames_list_a_marked_picked_or_candidate_shot_once():
+    out = _frames_with(
+        {"d1-s001:1": "keep", "d1-s001:2": "drop"}, D1_SHOTS, cands=(("d1-s001", 2),)
+    )
+    assert [(f["shot"], f["picked"]) for f in out] == [(1, True), (2, False)]
+
+
+def test_card_frames_without_shots_still_list_marked_shots():
+    out = _frames_with({"d1-s001:2": "drop"}, None)
+    assert [(f["shot"], f["src"]) for f in out if f["shot"] == 2] == [(2, None)]
+
+
+# --- ADR 0092 Task 2: the mark action, the confirm gate, split/merge and History ---
+
+
+def _answer_all(c, chapter="ch1"):
+    """Answer every listed frame of every card as suggested (keep a picked shot, drop the rest): one mark post per
+    card, from the frames the page embeds (data-entities' `frames`, the flagged card frames)."""
+    for id_, e in _embedded(c.get(f"/chapter/{chapter}/bible").text).items():
+        if e["frames"]:
+            answers = {bible.frame_key(f["scene"], f["shot"]): "keep" if f["picked"] else "drop"
+                       for f in e["frames"]}  # fmt: skip
+            r = c.post(f"/api/chapter/{chapter}/bible",
+                       json={"action": "mark", "id": id_, "marks": answers})  # fmt: skip
+            assert r.status_code == 200, r.text
+
+
+def _mark(c, id_, marks):
+    return c.post(URL, json={"action": "mark", "id": id_, "marks": marks})
+
+
+def _sha(folder):
+    return hashlib.sha256((folder / bible.DRAFT).read_bytes()).hexdigest()
+
+
+def _marks_now(store, folder):
+    st = bible.bible_state(folder, "ch1", store)
+    return bible.current_marks(store, "ch1", st.draft_sha, st.entities)
+
+
+# one card with 10 frames: 8 picked shots in two scenes, 2 candidates in a third
+TEN = {**ENTS[0], "first": {"scene": "ch1-s001", "shot": 1},
+       "appearances": [{"scene": "ch1-s001", "shots": [1, 2, 3, 4]}, {"scene": "ch1-s002", "shots": [1, 2, 3, 4]}],
+       "candidates": [{"scene": "ch1-s003", "shot": 1, "line": "e:1"}, {"scene": "ch1-s003", "shot": 2, "line": "e:2"}]}  # fmt: skip
+TEN_KEYS = [f"ch1-s00{s}:{n}" for s in (1, 2) for n in (1, 2, 3, 4)] + ["ch1-s003:1", "ch1-s003:2"]
+
+
+def _suggested(keys):
+    return {k: "drop" if k.startswith("ch1-s003") else "keep" for k in keys}
+
+
+def test_keep_on_an_unpicked_candidate_writes_a_bible_row_and_a_marks_row(make_client, room, store):  # noqa: F811
+    _sf_draft(room / "ch1")
+    c = make_client()
+    r = _mark(c, "char-01", {"ch1-s003:5": "keep"})
+    assert r.status_code == 200, r.text
+    got = r.json()
+    rec = got["recorded"]
+    assert len(rec) == 2
+    assert store.get(rec[0]).target == "bible" and store.get(rec[1]).target == "bible.marks"
+    ent = store.effective("ch1", bible.TARGET).value[0]
+    assert {"scene": "ch1-s003", "shots": [5]} in ent["appearances"]
+    assert store.get(rec[1]).based_on == _sha(room / "ch1")
+    assert got["picked"] == [["ch1-s002", 2], ["ch1-s003", 5]]
+    assert got["marks"] == {"ch1-s003:5": "keep"} and got["warnings"] == []
+
+
+def test_keep_on_a_picked_frame_writes_only_a_marks_row(make_client, room, store):  # noqa: F811
+    _sf_draft(room / "ch1")
+    # ruling B2: an answer that changes no pick needs no script table
+    r = _mark(make_client(table=False), "char-01", {"ch1-s002:2": "keep"})
+    assert r.status_code == 200, r.text
+    (only,) = r.json()["recorded"]
+    assert store.get(only).target == "bible.marks"
+
+
+def test_undo_reverts_both_rows(make_client, room, store):  # noqa: F811
+    _sf_draft(room / "ch1")
+    c = make_client()
+    rec = _mark(c, "char-01", {"ch1-s003:5": "keep"}).json()["recorded"]
+    for i in reversed(rec):
+        assert c.post(f"/api/correction/{i}/revert").status_code == 200
+    assert _embedded(c.get("/chapter/ch1/bible").text)["char-01"]["picked"] == [["ch1-s002", 2]]
+    assert _marks_now(store, room / "ch1") == {}
+
+
+def test_mark_uses_the_servers_current_pick(make_client, room, store):  # noqa: F811
+    _sf_draft(room / "ch1")
+    c = make_client()
+    assert len(_mark(c, "char-01", {"ch1-s003:5": "keep"}).json()["recorded"]) == 2
+    r = _mark(c, "char-01", {"ch1-s003:5": "keep"})  # a second tab that still shows it unpicked
+    assert (
+        r.status_code == 200 and r.json()["recorded"] == []
+    )  # the same answer again: nothing new (item 8)
+    ent = store.effective("ch1", bible.TARGET).value[0]
+    assert ent["appearances"] == [
+        {"scene": "ch1-s002", "shots": [2]},
+        {"scene": "ch1-s003", "shots": [5]},
+    ]
+
+
+def test_a_mark_that_repeats_the_stored_answers_writes_nothing(make_client, room, store):  # noqa: F811
+    _sf_draft(room / "ch1")
+    c = make_client(table=False)  # an answer that changes no pick needs no table
+    assert len(_mark(c, "char-01", {"ch1-s002:2": "keep"}).json()["recorded"]) == 1
+    rows = len(store.history("ch1"))
+    r = _mark(c, "char-01", {"ch1-s002:2": "keep"})
+    assert r.status_code == 200, r.text
+    assert r.json() == {"recorded": [], "picked": [["ch1-s002", 2]], "marks": {"ch1-s002:2": "keep"},
+                        "warnings": []}  # fmt: skip
+    assert len(store.history("ch1")) == rows
+
+
+def test_drop_on_a_picked_shot_keeps_it_listed_after_a_reload(make_client, room):  # noqa: F811
+    _sf_two_scene(room / "ch1")  # char-02 has no candidates, one placed shot
+    c = make_client()
+    r = _mark(c, "char-02", {"ch1-s003:1": "drop"})
+    assert r.status_code == 200, r.text
+    assert len(r.json()["recorded"]) == 2 and r.json()["picked"] == []
+    e = _embedded(c.get("/chapter/ch1/bible").text)["char-02"]
+    assert [(f["scene"], f["shot"], f["picked"]) for f in e["frames"]] == [("ch1-s003", 1, False)]
+    assert e["marks"] == {"ch1-s003:1": "drop"}
+    r = _mark(c, "char-02", {"ch1-s003:1": "keep"})  # and Keep brings it back
+    assert r.status_code == 200 and r.json()["picked"] == [["ch1-s003", 1]]
+
+
+def test_keep_the_rest_and_its_undo(client, data, store):
+    draft(data / "ch1", [TEN])
+    first = {"ch1-s001:1": "keep", "ch1-s003:2": "drop"}
+    assert _mark(client, "char-01", first).status_code == 200
+    rest = [k for k in TEN_KEYS if k not in first]
+    r = _mark(client, "char-01", _suggested(rest))
+    assert r.status_code == 200, r.text
+    (row,) = r.json()["recorded"]  # nothing changes a pick: no bible row
+    assert set(_marks_now(store, data / "ch1")["char-01"]) == set(TEN_KEYS)
+    assert client.post(f"/api/correction/{row}/revert").status_code == 200
+    assert set(TEN_KEYS) - set(_marks_now(store, data / "ch1")["char-01"]) == set(rest)
+
+
+def test_confirm_refused_while_any_frame_is_unanswered(client, data):
+    draft(data / "ch1", [TEN])
+    frames = _embedded(client.get("/chapter/ch1/bible").text)["char-01"]["frames"]
+    shown = [bible.frame_key(f["scene"], f["shot"]) for f in frames if f["shown"]]
+    hidden = [bible.frame_key(f["scene"], f["shot"]) for f in frames if not f["shown"]]
+    assert len(shown) == 8 and len(hidden) == 2
+    assert _mark(client, "char-01", _suggested(shown + hidden[:1])).status_code == 200
+    r = client.post(URL, json={"action": "confirm"})
+    assert r.status_code == 400 and r.json()["detail"] == "1 character still to mark"
+    assert not (data / "ch1" / bible.CONFIRMED).exists()
+    assert _mark(client, "char-01", _suggested(hidden[1:])).status_code == 200
+    assert client.post(URL, json={"action": "confirm"}).status_code == 200
+
+
+def test_new_draft_resets_marks_and_confirm_gate(client, data):
+    draft(data / "ch1")
+    _answer_all(client)
+    path = data / "ch1" / bible.DRAFT
+    path.write_bytes(path.read_bytes() + b"\n")  # a new draft: changed bytes
+    r = client.post(URL, json={"action": "confirm"})
+    assert r.status_code == 400 and r.json()["detail"] == "2 characters still to mark"
+
+
+def test_split_and_merge_and_marks(client, data, store):
+    two = {**ENTS[0], "first": {"scene": "ch1-s001", "shot": 1},
+           "appearances": [{"scene": "ch1-s001", "shots": [1]}, {"scene": "ch1-s002", "shots": [1]}]}  # fmt: skip
+    draft(data / "ch1", [two, ENTS[1]])
+    assert _mark(client, "char-01", {"ch1-s001:1": "keep", "ch1-s002:1": "keep"}).status_code == 200
+    r = client.post(URL, json={"action": "split", "id": "char-01", "scenes": ["ch1-s002"]})
+    assert r.status_code == 200, r.text
+    rec = r.json()["recorded"]
+    assert len(rec) == 2 and store.get(rec[1]).target == bible.MARKS
+    marks = _marks_now(store, data / "ch1")
+    assert marks["char-01"] == {"ch1-s001:1": "keep"} and marks.get("char-03", {}) == {}
+    assert _mark(client, "char-02", {"ch1-s003:1": "keep"}).status_code == 200
+    r = client.post(URL, json={"action": "merge", "keep": "char-01", "drop": "char-02"})
+    assert r.status_code == 200, r.text
+    assert "char-02" not in _marks_now(store, data / "ch1")
+
+
+def test_a_split_without_marks_in_the_moved_scenes_writes_one_row(client, data):
+    two = {**ENTS[0], "first": {"scene": "ch1-s001", "shot": 1},
+           "appearances": [{"scene": "ch1-s001", "shots": [1]}, {"scene": "ch1-s002", "shots": [1]}]}  # fmt: skip
+    draft(data / "ch1", [two, ENTS[1]])
+    assert _mark(client, "char-01", {"ch1-s001:1": "keep"}).status_code == 200
+    r = client.post(URL, json={"action": "split", "id": "char-01", "scenes": ["ch1-s002"]})
+    assert r.status_code == 200 and len(r.json()["recorded"]) == 1
+
+
+BAD_MARKS = 'marks maps frame keys to "keep" or "drop"'
+
+
+@pytest.mark.parametrize(
+    ("body", "detail"),
+    [
+        ({"id": "char-01", "marks": ["ch1-s002:2"]}, BAD_MARKS),
+        ({"id": "char-01", "marks": {"ch1-s002:2": "maybe"}}, BAD_MARKS),
+        ({"id": "char-01", "marks": {"ch1-s009:1": "keep"}}, "not a frame of char-01: ch1-s009:1"),
+        ({"id": "char-01", "marks": {"ch1-s003:1": "keep"}}, "not a frame of char-01: ch1-s003:1"),
+        ({"id": "char-99", "marks": {"ch1-s002:2": "keep"}}, "no entity char-99"),
+        ({"id": "char-01", "marks": {}}, BAD_MARKS),
+        ({"id": "char-01"}, BAD_MARKS),
+        ({"marks": {"ch1-s002:2": "keep"}}, "no entity None"),
+    ],
+)
+def test_bad_mark_bodies_are_400_and_write_nothing(client, data, store, body, detail):
+    draft(data / "ch1")
+    n = len(store.history("ch1"))
+    r = client.post(URL, json={"action": "mark", **body})
+    assert (
+        r.status_code == 400 and r.json()["detail"] == detail
+    )  # mark's own check, not "action must be"
+    assert len(store.history("ch1")) == n
+
+
+def test_a_pick_changing_mark_without_the_table_is_refused_and_writes_nothing(
+    make_client,  # noqa: F811
+    room,  # noqa: F811
+    store,
+):
+    # ruling B2's other half: a Keep that adds a shot goes through today's shot path, table first
+    _sf_draft(room / "ch1")
+    r = _mark(make_client(table=False), "char-01", {"ch1-s003:5": "keep"})
+    assert r.status_code == 400 and r.json()["detail"] == pass2rules.NO_SCRIPT
+    assert store.history("ch1") == []
+
+
+def test_a_pick_changing_mark_is_refused_by_the_checks_but_an_answer_alone_is_not(
+    client, data, store
+):
+    # a draft whose text already holds a scene id: the checks refuse any new bible row
+    bad = {**ENTS[0], "full": "Seen in ch1-s002 by the gate.",
+           "candidates": [{"scene": "ch1-s003", "shot": 1, "line": "e:1"}]}  # fmt: skip
+    draft(data / "ch1", [bad])
+    r = _mark(client, "char-01", {"ch1-s003:1": "keep"})
+    assert r.status_code == 400 and "scaffolding" in r.json()["detail"]
+    assert store.history("ch1") == []
+    r = _mark(
+        client, "char-01", {"ch1-s002:2": "keep"}
+    )  # changes no pick: only the answer is stored
+    assert r.status_code == 200 and len(r.json()["recorded"]) == 1
+
+
+def test_a_failed_mirror_never_leaves_a_bible_row_without_its_marks_row(
+    make_client,  # noqa: F811
+    room,  # noqa: F811
+    store,
+    monkeypatch,
+):
+    _place_draft(room / "ch1")
+    c = make_client()
+    assert c.post(URL, json=CLICK).status_code == 200  # bible.places.json now exists
+    n = len(store.history("ch1"))
+
+    def boom(*_):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(bible, "mirror_places", boom)
+    r = _mark(c, "char-01", {"ch1-s003:5": "keep"})  # changes a pick, so the mirror runs
+    assert r.status_code == 500
+    assert [x.target for x in store.history("ch1")[n:]] in ([], [bible.TARGET, bible.MARKS])
+
+
+@pytest.mark.parametrize("action", ["confirm", "merge"])
+def test_a_list_id_on_another_action_is_a_400_that_writes_nothing(client, data, store, action):
+    draft(data / "ch1")
+    _answer_all(client)
+    n = len(store.history("ch1"))
+    body = {"action": action, "id": ["x"], "keep": "char-01", "drop": "char-02"}
+    r = client.post(URL, json=body)
+    assert r.status_code == 400, r.text
+    assert len(store.history("ch1")) == n and not (data / "ch1" / bible.CONFIRMED).exists()
+
+
+def test_an_unknown_action_lists_mark(client, data):
+    draft(data / "ch1")
+    r = client.post(URL, json={"action": "nope"})
+    assert r.status_code == 400
+    assert r.json()["detail"] == "action must be edit, merge, split, shot, place, mark or confirm"
+
+
+def test_history_names_marked_frames(store):
+    from fleet_review import pages
+
+    store.add(
+        "ch1", bible.MARKS, "set", {"char-01": {"ch1-s002:2": "keep"}}, based_on="x", producer="m:1"
+    )
+    assert "<h2 tabindex=-1>Frame marks</h2>" in pages.history_page("ch1", store.history("ch1"))
+
+
+# --- ADR 0092, task 4: one character card at a time ---
+
+
+def _cards(page):
+    """Each entity article's markup, from its opening tag to the next card (the last runs to the page's end)."""
+    return ["<article class='entity" + p for p in page.split("<article class='entity")[1:]]
+
+
+def _open(page):
+    got = [c for c in _cards(page) if " hidden>" not in c[: c.index(">") + 1]]
+    assert len(got) == 1, [c[:90] for c in got]
+    return got[0]
+
+
+def _enabled_primaries(markup):
+    import re
+
+    return [
+        b
+        for b in re.findall(r"<button[^>]*class='btn p[^']*'[^>]*>", markup)
+        if " disabled" not in b
+    ]
+
+
+def test_the_first_character_still_to_mark_is_the_open_card(client, data):
+    draft(data / "ch1")
+    page = client.get("/chapter/ch1/bible").text
+    assert "id='card-char-01'" in _open(page) and "data-open='char-01'" in page
+    assert _open(page).startswith("<article class='entity card-rule needs'")
+    assert _mark(client, "char-01", {"ch1-s002:2": "keep"}).status_code == 200
+    page = client.get("/chapter/ch1/bible").text
+    assert "id='card-char-02'" in _open(page) and "data-open='char-02'" in page
+    assert len(_cards(page)) == 2
+
+
+def test_the_header_has_two_rows_with_the_position_and_the_meta(client, data):
+    import re
+
+    draft(data / "ch1")
+    card = _open(client.get("/chapter/ch1/bible").text)
+    head = card[card.index("<header") : card.index("</header>")]
+    assert (
+        head.count("<div class=chead-") == 2
+        and "<div class=chead-1>" in head
+        and "<div class=chead-2>" in head
+    )
+    assert "<h2><span class=cname>the courier</span><span class=cpos> · 1 of 2</span></h2>" in head
+    assert ">char-01" not in head and "badge" not in head and "<code>" not in head
+    meta = re.search(r"<p class=cmeta>(.*?)</p>", head).group(1)
+    assert meta == "1 shot in 1 scene" and "character" not in meta
+    assert "<span class=state><span class='pill todo'>to mark</span></span>" in head
+    assert "all characters" in head.lower() and "aria-expanded=false aria-controls=clist" in head
+    place = {**ENTS[1], "kind": "place"}
+    draft(data / "ch1", [ENTS[0], place])
+    _mark(client, "char-01", {"ch1-s002:2": "keep"})
+    assert "<p class=cmeta>place · 1 shot in 1 scene</p>" in _open(
+        client.get("/chapter/ch1/bible").text
+    )
+
+
+def test_the_first_cards_previous_is_disabled_with_its_reason_in_row_two(client, data):
+    draft(data / "ch1")
+    cards = _cards(client.get("/chapter/ch1/bible").text)
+    assert (
+        "class='btn prev' disabled aria-describedby='card-char-01-prev-why'>&larr; Previous"
+        in cards[0]
+    )
+    why = "<span class=why id='card-char-01-prev-why'>This is the first character</span>"
+    assert why in cards[0][cards[0].index("<div class=chead-2>") :]
+    assert "prev-why" not in cards[1] and "class='btn prev'>&larr; Previous" in cards[1]
+
+
+def test_only_the_last_card_has_confirm_with_the_count_of_characters_to_mark(client, data):
+    draft(data / "ch1")
+    page = client.get("/chapter/ch1/bible").text
+    first, last = _cards(page)
+    assert "id=confirm" not in first and "class='btn p next'>Next &rarr;" in first
+    assert page.count("id=confirm ") == 1 and "Next &rarr;" not in last
+    assert "id=confirm class='btn p' disabled aria-describedby=confirm-why>Confirm bible" in last
+    assert "<span class=why id=confirm-why>2 characters still to mark</span>" in last
+    # never the open card (char-01): the next one still to mark after it
+    assert "<a class=next-todo href='#c=char-02'>Go to the next one &rarr;</a>" in last
+    _mark(client, "char-01", {"ch1-s002:2": "keep"})
+    page = client.get("/chapter/ch1/bible").text
+    assert "<span class=why id=confirm-why>1 character still to mark</span>" in page
+    # char-02 is now both the open card and the only one to mark: nothing else to go to
+    assert "data-open='char-02'" in page
+    assert "<a class=next-todo hidden>Go to the next one &rarr;</a>" in page
+    assert "next-todo href" not in page
+
+
+def test_a_blank_unlinked_card_is_named_by_its_id(client, data):
+    draft(data / "ch1", [ENTS[0], {**ENTS[1], "label": ""}])
+    page = client.get("/chapter/ch1/bible").text
+    second = _cards(page)[1]
+    assert "<h2><span class=cname>char-02</span>" in second
+    assert "<button type=button data-id='char-02'>char-02 <span class=dim>" in page
+
+
+def test_confirm_names_the_missing_table_and_is_enabled_when_all_is_answered(
+    tableless, client, data
+):
+    draft(data / "ch1")
+    last = _cards(tableless.get("/chapter/ch1/bible").text)[-1]
+    assert (
+        "No script table was given (--table)" in last
+        and "id=confirm class='btn p' disabled" in last
+    )
+    _answer_all(client)
+    page = client.get("/chapter/ch1/bible").text
+    assert (
+        "id=confirm class='btn p'>Confirm bible" in page
+        and "aria-describedby=confirm-why" not in page
+    )
+    assert "<a class=next-todo hidden>" in page and "next-todo href" not in page
+
+
+def test_the_removed_markup_is_gone_and_the_speaker_field_is_named_plainly(client, data):
+    draft(data / "ch1")
+    page = client.get("/chapter/ch1/bible").text
+    for gone in (
+        "class=badge",
+        "<code>char-",
+        "class=ask",
+        "card-actions",
+        "Who is this",
+        "<p class=sect>Frames",
+    ):
+        assert gone not in page, gone
+    card = _open(page)
+    assert "<label>Name in the script<select class=speaker" in card
+    assert "<label>Label<input class=label" in card and "<textarea class=full" in card
+    assert (
+        "<div class='stage tiles'><div class=tgrid></div><button type=button class='btn more' hidden>"
+        in card
+    )
+    assert "<div class=rest-row><button type=button class='btn rest' hidden>" in card
+
+
+def test_the_actions_row_has_save_split_and_merge_with_the_splits_reason(client, data):
+    draft(data / "ch1")
+    card = _open(client.get("/chapter/ch1/bible").text)
+    acts = card[card.index("<div class=actions>") :]
+    assert (
+        "<button type=button class='btn save'>Save</button><span class=dirty hidden>Not saved</span>"
+        in acts
+    )
+    assert (
+        "class='btn split' disabled aria-describedby='card-char-01-split-why'>Split off 0 scenes"
+        in acts
+    )
+    assert (
+        "<span class=why id='card-char-01-split-why'>Mark Splits off on the scenes to move first."
+        in acts.replace("&#x27;", "'")
+    )
+    assert (
+        "class='btn merge' aria-expanded=false>Merge into&hellip;" in acts
+        and "<div class=merge-choices hidden>" in acts
+    )
+
+
+def test_one_enabled_primary_in_the_open_card_and_none_in_the_page_header(client, data):
+    draft(data / "ch1")
+    page = client.get("/chapter/ch1/bible").text
+    assert len(_enabled_primaries(_open(page))) == 1
+    assert "btn p" not in page[: page.index("class='cols")]
+
+
+def test_the_page_embeds_frames_with_shown_flags_marks_and_done(client, data):
+    draft(data / "ch1")
+    _mark(client, "char-01", {"ch1-s002:2": "keep"})
+    e = _embedded(client.get("/chapter/ch1/bible").text)
+    assert e["char-01"]["done"] is True and e["char-02"]["done"] is False
+    assert e["char-01"]["marks"] == {"ch1-s002:2": "keep"} and e["char-02"]["marks"] == {}
+    (f,) = e["char-02"]["frames"]
+    assert set(f) == {"scene", "shot", "t", "end", "src", "text", "picked", "shown"}
+    assert (f["scene"], f["shot"], f["picked"], f["shown"]) == ("ch1-s003", 1, True, True)
+    assert {"shown", "moved", "needs_place", "full", "draft", "thumb", "picked"} <= set(
+        e["char-01"]
+    )
+
+
+def test_the_character_list_panel_counts_to_mark_and_done(client, data):
+    draft(data / "ch1")
+    _mark(client, "char-01", {"ch1-s002:2": "keep"})
+    page = client.get("/chapter/ch1/bible").text
+    start = page.index("<div id=clist")
+    panel = page[
+        start : page.index("<article class='entity", start)
+    ]  # directly before the open card
+    assert (
+        panel.startswith("<div id=clist class=ref-panel hidden>") and panel.count("<article") == 0
+    )
+    assert "<label for=clist-q>Find a character</label>" in panel
+    assert "<input id=clist-q type=search autocomplete=off>" in panel
+    assert "<p class=sect>To mark (1)</p>" in panel and "<summary>Done (1)</summary>" in panel
+    assert (
+        "<li class=lrow><button type=button data-id='char-02'>the woman in red <span class=dim>1 frame to mark</span>"
+        in panel
+    )
+    assert (
+        panel.count("class=lrow") == 2
+        and "<p class=empty hidden>No character by that name.</p>" in panel
+    )
+    assert start < page.index("id='card-char-02'") and "id='card-char-02'" in _open(page)
+
+
+def test_the_progress_sits_above_the_cards(client, data):
+    draft(data / "ch1")
+    _mark(client, "char-01", {"ch1-s002:2": "keep"})
+    page = client.get("/chapter/ch1/bible").text
+    assert (
+        "<p class=progress-line>1 of 2 characters done</p>" in page
+        and "aria-valuenow=1 aria-valuemax=2" in page
+    )
+    assert "aria-label='1 of 2 characters done'" in page and "<i style='width:50.000%'>" in page
+    assert page.index("class=progress-line") < page.index("<div class=bible")
+
+
+def test_progress_html_is_the_queues_markup_and_empty_for_nothing():
+    from fleet_review.pages import progress_html
+
+    assert progress_html(0, 0, "x") == ""
+    assert progress_html(1, 4, "1 of 4") == (
+        "<div class=progress><p class=progress-line>1 of 4</p><div class=progress-bar role=progressbar "
+        "aria-valuenow=1 aria-valuemax=4 aria-label='1 of 4'><i style='width:25.000%'></i></div></div>"
+    )
+
+
+def test_the_rail_links_by_character_and_holds_the_lock_and_the_acknowledgement(client, data):
+    draft(data / "ch1", skipped=[{"scene": "ch1-s001", "reason": "invalid"}])
+    page = client.get("/chapter/ch1/bible").text
+    rail = page[page.index("<aside class=rail") :]
+    fold = rail[rail.index("<summary>How this page works</summary>") :]
+    fold = fold[: fold.index("</details>")]
+    assert bible_confirm_lock() in fold and "id=ack-skipped" in fold
+    assert "id=ack-skipped" not in page[: page.index("<aside class=rail")]
+    assert "<kbd>/</kbd>" in rail and "<kbd>Ctrl+S</kbd>" in rail
+
+
+def bible_confirm_lock():
+    from fleet_review.pages import BIBLE_LOCK
+
+    return BIBLE_LOCK
+
+
+def test_to_do_items_link_by_character(bible_client_with_place_me):
+    page = bible_client_with_place_me.get("/chapter/ch1/bible").text
+    assert "<li data-kind='place'><a href='#c=char-02'>" in page
+
+
+def test_a_speaker_with_a_card_gets_a_where_they_speak_fold(make_client, room):  # noqa: F811
+    draft(room / "ch1")
+    c = make_client()
+    c.post(
+        URL,
+        json={
+            "action": "edit",
+            "id": "char-01",
+            "label": "the courier",
+            "full": "A courier.",
+            "speaker": "Tam",
+        },
+    )
+    cards = _cards(c.get("/chapter/ch1/bible").text)
+    assert "<details class=speaks><summary>Where Tam speaks (2 frames)</summary>" in cards[0]
+    assert "data-speaker='Tam'" in cards[0] and "speaks" not in cards[1]
+
+
+def test_undoing_a_reverted_card_edit_mirrors_it_again(make_client, room, store):  # noqa: F811
+    # the TARGET branch of mirror_places_after (the click test above covers PLACE only)
+    _place_draft(room / "ch1")
+    c = make_client()
+    mirror = lambda: json.loads((room / "ch1" / bible.PLACES).read_text(encoding="utf-8"))
+    c.post(URL, json=CLICK)
+    r = c.post(URL, json={"action": "edit", "id": "char-02", "label": "the tall guard", "full": "A tall guard.",
+                          "speaker": "Wren"})  # fmt: skip
+    assert r.status_code == 200, r.text
+    edit = store.effective("ch1", bible.TARGET).id
+    assert mirror()["places"] == {}  # described: no longer a placed card
+    rid = c.post(f"/api/correction/{edit}/revert").json()["recorded"][0]
+    assert mirror()["places"]["char-02"]["x"] == CLICK["x"]  # the revert brings the click back
+    assert c.post(f"/api/correction/{rid}/undo").status_code == 200
+    assert mirror()["places"] == {}  # the undo (a copy of the edit) mirrors the edit again

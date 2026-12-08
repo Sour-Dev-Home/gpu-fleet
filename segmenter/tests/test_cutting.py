@@ -405,3 +405,11 @@ def test_real_cut_is_h264_720p_yuv420p_without_audio(pattern, tmp_path):
     assert [(s["codec_type"], s["codec_name"], s["height"], s["pix_fmt"]) for s in streams] == [
         ("video", "h264", 720, "yuv420p")
     ]
+
+
+def test_a_confirmed_leftover_scene_is_cut(tmp_path):
+    # guard: the cutter keys on the confirmed window and a counter id, so an x id needs no special case
+    confirmed = [{"scene": "ch1-x001", "kind": "leftover", "start": 10.0, "end": 45.5}]
+    write_chapter(tmp_path, confirmed=confirmed, placed=[])
+    report = cut_chapter(tmp_path, "ch1", [], tools([]))
+    assert [s["scene"] for s in report["scenes"]] == ["ch1-x001"]

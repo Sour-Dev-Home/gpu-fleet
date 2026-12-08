@@ -43,7 +43,8 @@ function listenStrip(room) {
     const spans = measured ? P.warn(room.spans(), P.voiceSpans(data)) : P.simulate(data, entries, room.sw, cps);
     for (const s of spans) {
       const why = s.cut ? ", cut off" : s.overVoice ? ", over a voice" : "";
-      rect(s.warn ? "speech warn" : "speech", s.from, s.to, 15, 10, `${s.source}${why}: ${s.text || "cue"}`);
+      const key = s.key && !["cue", "reading"].includes(s.source) ? { "data-key": s.key } : {};
+      rect(s.warn ? "speech warn" : "speech", s.from, s.to, 15, 10, `${s.source}${why}: ${s.text || "cue"}`, key);
     }
     if (data.kind === "movie") {
       const margin = data.config.gap_margin, zero = P.clipOf(data, data.start); // at counts from the scene's start
@@ -56,15 +57,6 @@ function listenStrip(room) {
                        `the brief needs ${(J.chars(e.brief) / cps).toFixed(1)} s`, { "data-key": key });
       }
     }
-    const plan = document.getElementById("speech-plan");
-    plan.replaceChildren(...P.spokenRows(data, entries, room.sw, spans).map(r => {
-      const li = document.createElement("li"), pill = document.createElement("span");
-      pill.className = `pill ${r.pill.kind}`;
-      pill.textContent = r.pill.text;
-      li.dataset.pill = r.pill.text;
-      li.append(`${r.at.toFixed(2)} s · ${r.type} · ${r.text} `, pill);
-      return li;
-    }));
     mode.textContent = measured ? "measured on the last play" : `estimated at ${cps.toFixed(1)} characters a second`;
   }
   room.on("change", draw);

@@ -18,7 +18,18 @@ from fastapi.responses import (
     Response,
 )
 
-from . import bible, choices, listen, namecands, names, pages, pass2review, pass2rules
+from . import (
+    bible,
+    choices,
+    leftovers,
+    listen,
+    namecands,
+    names,
+    pages,
+    pass2page,
+    pass2review,
+    pass2rules,
+)
 from . import styleguide as inventory
 from .chapter import chapter_dirs, chapter_payload, line_detail, load_run
 from .chapter import scene_state as chapter_scene_state
@@ -26,9 +37,30 @@ from .gcloud import TokenError
 from .media import Media, snap
 from .runner import AlreadyRunning, ConfigError, RequeueFailed, Runner, check_scene
 from .security import inside, install_guard
-from .sources import SourceError, canonical_sha, load_card_draft, load_scenes, validate_card
-from .state import EPS, QueueItem, SceneView, build_queue, card_state, confirmed, scene_views
-from .store import Store
+from .sources import (
+    SourceError,
+    border_sha,
+    canonical_sha,
+    load_card_draft,
+    load_scenes,
+    validate_card,
+)
+from .state import (
+    EPS,
+    STAGES,
+    Progress,
+    QueueItem,
+    SceneView,
+    build_queue,
+    card_state,
+    confirmed,
+    leftover_item,
+    progress,
+    scene_views,
+)
+from .store import StaleUndo, Store
+
+LEFTOVER_LOCK = threading.Lock()  # the check that a leftover still exists and its rows are one step
 
 PLACES_LOCK = (
     threading.Lock()
@@ -72,10 +104,54 @@ def chapter_spans(views) -> dict[tuple[str, str], tuple[float, float]]:
     return spans
 
 
+def _neighbour(name: str | None, side: str, views, lines) -> pages.Neighbour | None:
+    if name is None or name not in views:
+        return None
+    v = views[name]
+    line = None
+    if lines is not None and v.borders.kind != "leftover" and v.borders.event:
+        mine = sorted((x for x in lines if x["event"] == v.borders.event), key=lambda x: x["t"])
+        if mine:
+            x = mine[-1] if side == "before" else mine[0]
+            line = (x["event"], x["order"])
+    return pages.Neighbour(side, name, v.borders.kind, v.end.value - v.start.value, line)
+
+
+def _spoken(lo, scenes, lines) -> str:
+    """The lines.json entries placed inside the leftover, and whose events they are (ADR 0090)."""
+    if lines is None:
+        return "Spoken lines not known"
+    inside = [x for x in lines if x["t"] < lo.end - EPS and x["end"] > lo.start + EPS]
+    if not inside:
+        return "No spoken lines"
+    mine = [s for s in scenes if s.chapter == lo.chapter]
+    order = {s.scene: i for i, s in enumerate(mine)}
+    by_event = {s.event: s.scene for s in mine if s.event}
+    names = {by_event.get(x["event"]) for x in inside}
+    known = sorted((n for n in names if n is not None), key=order.__getitem__)
+    said = [f"{n}'s" for n in known] + (["no scene's"] if None in names else [])
+    n = len(inside)
+    head = "1 spoken line" if n == 1 else f"{n} spoken lines"
+    return f"{head}, from {' and '.join(said)} event{'s' if len(said) > 1 else ''}"
+
+
+def decision_for(lo, scenes, views, lines: list[dict] | None, has_table: bool) -> pages.Decision:
+    """The leftover's decision block (ADR 0090): its neighbours as shown, each with its nearest placed line (the
+    before scene's last, the after scene's first), and the spoken lines inside it. `lines` is the chapter's
+    lines.json (None without one)."""
+    return pages.Decision(
+        leftover=lo,
+        before=_neighbour(lo.before, "before", views, lines),
+        after=_neighbour(lo.after, "after", views, lines),
+        spoken=_spoken(lo, scenes, lines),
+        has_table=has_table,
+    )
+
+
 def proxy_jobs(data: Path, store: Store) -> list[tuple[Path, str, tuple[float, float]]]:
     """What `serve` builds at start: one proxy per chapter whose source video exists inside the data folder."""
     data = data.resolve()
-    views = scene_views(load_scenes(data), store)
+    views = scene_views(load_scenes(data, store), store)
     spans = chapter_spans(views.values())
     jobs, seen = [], set()
     for v in views.values():
@@ -133,7 +209,7 @@ def create_app(
         return {s.scene: d for s in scenes if (d := load_card_draft(data, s.scene)) is not None}
 
     def state():
-        scenes = load_scenes(data)
+        scenes = load_scenes(data, store)
         return scenes, scene_views(scenes, store), drafts(scenes)
 
     def view_of(scene: str):
@@ -188,21 +264,28 @@ def create_app(
     def names_items(scenes, first):
         try:
             model = names_model(scenes)
-        except SourceError as e:  # never fail the whole queue for the table (as bible.queue_items)
-            return [QueueItem(next(iter(first.values())), "names", 1, f"names skipped: {e}", url="/names")] if first else []  # fmt: skip
+        # never fail the whole queue for the table (as bible.queue_items): a note above the deck
+        except SourceError as e:
+            return [QueueItem(next(iter(first.values())), "names", 0, f"Can't read: {e}", url="/names", kind="problem")] if first else []  # fmt: skip
         if model is None:
             return []
         return namecands.queue_items(model[5], first, model[6])
 
-    def extra_items(scenes):
+    def first_scenes(scenes) -> dict[str, str]:
         first = {}
         for s in sorted(scenes, key=lambda s: s.start):
             first.setdefault(s.chapter, s.scene)
+        return first
+
+    def extra_items(scenes):
+        first = first_scenes(scenes)
         return (
             bible.queue_items(chapter_dirs(data, scenes), first, store)
             + names_items(scenes, first)
-            + pass2review.queue_items(data, scenes, store)
-            + pass2review.verdict_items(data, scenes, store)
+            + pass2review.scene_cards(
+                pass2review.queue_items(data, scenes, store)
+                + pass2review.verdict_items(data, scenes, store)
+            )
         )
 
     def plain_id(scene: str) -> bool:
@@ -218,27 +301,156 @@ def create_app(
         2026-12-06)."""
         return runner is not None and plain_id(view.borders.scene) and confirmed(view)
 
+    # "Skip for now" (ADR 0092): item key -> the stage it was skipped in, insertion order = oldest skip first. In
+    # memory like the runner's runs, so every page and /next agree; a restart forgets them.
+    skips: dict[tuple[str, str, str], int] = {}
+    skips_lock = threading.Lock()
+
+    def live_joins(scene: str, view: SceneView) -> list:
+        """The scene's leftover joins that still apply: live rows (leftovers.joined) whose border is not stale."""
+        return [
+            c
+            for c in leftovers.joined(store, scene)
+            if not (view.start if c.target == "border.start" else view.end).stale
+        ]
+
+    def described_before_join(scene: str, view: SceneView, t) -> bool:
+        """A job's results on disk are older than a live join: they do not cover the added seconds (ADR 0090)."""
+        rows = live_joins(scene, view)
+        folder = data / scene / t.results
+        if not rows or not folder.is_dir():
+            return False
+        newest = max((p.stat().st_mtime for p in folder.rglob("*") if p.is_file()), default=None)
+        made = max(datetime.datetime.fromisoformat(c.made_at).timestamp() for c in rows)
+        return newest is not None and made > newest
+
+    def job_states(scene: str, view: SceneView) -> list[tuple[str, object, str]]:
+        """(type name, type, state) per job type on a runnable scene; a done job described before a join is
+        "again". Empty without a runner or for a scene no job may run on."""
+        if not runnable(view):
+            return []
+        out = []
+        for name, t in runner.types.items():
+            st = runner.snapshot(scene, name)["state"]
+            if st == "done" and described_before_join(scene, view, t):
+                st = "again"
+            out.append((name, t, st))
+        return out
+
+    def leftover_items(scenes, views) -> list[QueueItem]:
+        first = first_scenes(scenes)
+        return [
+            leftover_item(lo, first[ch])
+            for ch, found in leftovers.all_leftovers(scenes, views, store).items()
+            for lo in found
+        ]
+
     def queue(scenes, ds):
-        """The review queue, then "<type> not run" per job type on a runnable scene (rank 6, ADR 0069)."""
+        """The review queue in stage order (ADR 0092): borders, leftovers, the jobs to run on confirmed scenes, then
+        the checks; skipped items last in their stage."""
+        views = scene_views(scenes, store)
 
         def not_run(scene: str) -> list[tuple[str, str]]:
-            # build_queue asks for confirmed scenes only; the id is checked before it reaches the runner
-            if runner is None or not plain_id(scene):
-                return []
-            return [
-                (f"run-{name}", f"{t.label.lower()} not run")
-                for name, t in runner.types.items()
-                if runner.snapshot(scene, name)["state"] == "none"
-            ]
+            out = []
+            for name, t, st in job_states(scene, views[scene]):
+                label = t.label.lower()
+                if st == "none":
+                    reason = f"The borders are confirmed; {label} has not run on this scene yet."
+                elif st == "again":
+                    reason = f"Described before the leftover was joined; {label} has to run again."
+                else:
+                    continue
+                out.append((f"run-{name}", reason))
+            return out
 
-        more = extra_items(scenes)
-        return build_queue(scenes, store, ds, more=more, not_run=not_run if runner else None)
+        with skips_lock:
+            skipped = dict(skips)
+        items = build_queue(
+            scenes,
+            store,
+            ds,
+            more=extra_items(scenes),
+            not_run=not_run if runner else None,
+            leftover_items=leftover_items(scenes, views),
+            skips=skipped,
+        )
+        # a skip ends when its item leaves the queue or changes stage
+        here = {(i.key, i.stage) for i in items}
+        with skips_lock:
+            for k, st in skipped.items():
+                if (k, st) not in here:
+                    skips.pop(k, None)
+        return items
+
+    def deck(items: list[QueueItem]) -> list[QueueItem]:
+        """The cards: file problems (stage 0) are notes, never a card, a skip or /next's target."""
+        return [i for i in items if i.stage > 0]
 
     def next_url(scenes, ds) -> str | None:
-        q = queue(scenes, ds)
+        q = deck(queue(scenes, ds))
         if not q:
             return None
         return q[0].url or f"/scene/{q[0].scene}#{q[0].panel}"
+
+    def stage_done(chapter: str, scenes, views, ds, items) -> dict[int, int]:
+        """The finished units of one chapter per stage (ADR 0092's progress), derived on each call. A unit with an
+        open item in `items` (the queue) is open, never done as well: a pass 2 scene whose texts are confirmed but
+        still flagged, or decided names whose file is out of date (fix wave 9)."""
+        mine = [views[s.scene] for s in scenes if s.chapter == chapter and s.scene in views]
+        chapter_of = {s.scene: s.chapter for s in scenes}
+        open_at = {(i.panel, i.scene) for i in items if i.stage > 0}
+        names_open = any(p == "names" and chapter_of.get(sc) == chapter for p, sc in open_at)
+        done = dict.fromkeys(STAGES, 0)
+        done[2] = sum(1 for v in mine if confirmed(v) and v.borders.kind != "leftover")
+        # a skipped stretch is done; a leftover made a scene only while that scene is confirmed (a stale one is
+        # open in Borders, never done here as well)
+        done[3] = sum(
+            1
+            for st in leftovers.stretches(store)
+            if st.chapter == chapter
+            and (st.as_ != "scene" or (st.id in views and confirmed(views[st.id])))
+        )
+        done[3] += sum(len(live_joins(v.borders.scene, v)) for v in mine)
+        if runner is not None:
+            done[4] = sum(
+                1
+                for v in mine
+                for _, _, st in job_states(v.borders.scene, v)
+                if st in ("done", "running")
+            )
+        for v in mine:
+            d = ds.get(v.borders.scene)
+            if d is not None and card_state(v, d, store).reviewed:
+                done[5] += 1
+            try:
+                got = pass2review.load_v2(data / v.borders.scene)
+            except pass2review.Unreadable:
+                got = None  # the queue carries the note
+            if got is not None and ("pass2", v.borders.scene) not in open_at:
+                texts = pass2review.effective_on(store, v.borders.scene, pass2review.TEXTS, got[1])
+                done[5] += int(texts[0] is not None)
+        folder = chapter_dirs(data, scenes).get(chapter)
+        try:
+            st = bible.bible_state(folder, chapter, store) if folder is not None else None
+        except bible.BibleFileError:
+            st = None
+        done[5] += int(st is not None and bool(st.confirmed))
+        try:
+            model = names_model(scenes)
+        except SourceError:
+            model = None
+        view = model[5].get(chapter) if model is not None else None
+        done[5] += int(view is not None and view.doc is not None and not names_open)
+        return done
+
+    def queue_progress(chapter: str) -> Progress:
+        scenes, views, ds = state()
+        chapter_of = {s.scene: s.chapter for s in scenes}
+        items = queue(scenes, ds)
+        return progress(items, chapter_of, chapter, stage_done(chapter, scenes, views, ds, items))
+
+    # the card page's progress line (Task 7) reads it; so do the tests
+    app.state.queue_progress = queue_progress
 
     def agreement_table():
         try:
@@ -253,15 +465,78 @@ def create_app(
         except pass2review.Unreadable as e:
             raise HTTPException(422, str(e)) from e
 
+    def last_chapter(chapter_of: dict[str, str], chapters: list[str]) -> str | None:
+        """The chapter of the newest correction on one of its scenes, else the first chapter (the all-clear link)."""
+        c = store.latest()
+        if c is not None and c.scene in chapter_of:
+            return chapter_of[c.scene]
+        return chapters[0] if chapters else None
+
+    def card_decision(item: QueueItem, scenes, views):
+        """The current leftover and its decision block, or None if the item's address no longer matches one."""
+        chapter, _, span = (item.url or "").removeprefix("/leftover/").partition("/")
+        try:
+            a, b = leftovers.parse_address(span)
+        except ValueError:
+            return None
+        lo = leftovers.match(leftovers.find(chapter, scenes, views, store), a, b)
+        if lo is None:
+            return None
+        return decision_of(lo, scenes, views)
+
+    def decision_of(lo, scenes, views) -> pages.Decision:
+        """The leftover's decision block, with its chapter's lines.json when it can be read."""
+        folder = chapter_dirs(data, scenes).get(lo.chapter)
+        sha = next(s.source_sha256 for s in scenes if s.chapter == lo.chapter)
+        try:
+            lines = load_run(folder, sha).lines if folder is not None else None
+        except SourceError:
+            lines = None  # an unreadable lines.json: the spoken lines are not known
+        return decision_for(lo, scenes, views, lines, has_table=table is not None)
+
     @app.get("/", response_class=HTMLResponse)
-    def home():
+    def home(view: str = ""):
+        """The queue as one card (ADR 0092), or every item grouped by stage with `?view=all`."""
         scenes, views, ds = state()
+        items = queue(scenes, ds)
+        cards = deck(items)
+        chapters = list(chapter_dirs(data, scenes))
+        chapter_of = {s.scene: s.chapter for s in scenes}
+        first = cards[0] if cards else None
+        chapter = chapter_of.get(first.scene) if first else last_chapter(chapter_of, chapters)
+        decision = span = run_label = None
+        if first is not None and first.panel == "leftover":
+            decision = card_decision(first, scenes, views)
+            if decision is not None:
+                span = (decision.leftover.start, decision.leftover.end)
+        elif first is not None and first.scene in views and first.panel not in pages.CHAPTER_ITEMS:
+            span = (views[first.scene].start.value, views[first.scene].end.value)
+        if first is not None and first.panel.startswith("run-") and runner is not None:
+            t = runner.types.get(first.panel.removeprefix("run-"))
+            run_label = t.label.lower() if t is not None else None
         return pages.queue_page(
-            queue(scenes, ds),
-            views,
-            list(chapter_dirs(data, scenes)),
-            agreement_table(),
-            names_todo(scenes),
+            pages.QueuePage(
+                items=items,
+                chapters=chapters,
+                chapter=chapter,
+                progress=progress(
+                    items, chapter_of, chapter, stage_done(chapter, scenes, views, ds, items)
+                )
+                if chapter
+                else None,
+                card_span=span,
+                scenes_spans=[
+                    (v.start.value, v.end.value)
+                    for s in scenes
+                    if s.chapter == chapter and (v := views.get(s.scene)) is not None
+                ],
+                extent=leftovers.extent(chapter, scenes, views) if chapter else None,
+                decision=decision,
+                run_label=run_label,
+                agreement=agreement_table() if view == "all" else {},
+                names_todo=names_todo(scenes),
+                view_all=view == "all",
+            )
         )
 
     if styleguide:
@@ -282,7 +557,30 @@ def create_app(
     @app.get("/api/queue")
     def api_queue():
         scenes, _, ds = state()
-        return [i.__dict__ for i in queue(scenes, ds)]
+        # `key` is the skip key, so the page never builds it
+        return [dict(i.__dict__) | {"key": list(i.key)} for i in queue(scenes, ds)]
+
+    @app.post("/api/queue/skip")
+    def skip_item(body: dict):
+        """Skip for now (`on: true`) or its Undo (`on: false`) for one deck item, by its key (ADR 0092)."""
+        k, on = body.get("key"), body.get("on")
+        if not (isinstance(k, list) and len(k) == 3 and all(isinstance(x, str) for x in k)):
+            raise HTTPException(400, "key must be [panel, scene, url], three strings")
+        if not isinstance(on, bool):
+            raise HTTPException(400, "on must be true or false")
+        k = tuple(k)
+        scenes, _, ds = state()
+        items = deck(queue(scenes, ds))
+        with skips_lock:
+            if on:
+                stage = next((i.stage for i in items if i.key == k), None)
+                if stage is None:
+                    raise HTTPException(400, "no such item in the queue")
+                skips.pop(k, None)  # a new skip is the newest: it goes behind every other skip
+                skips[k] = stage
+            elif skips.pop(k, None) is None:
+                raise HTTPException(400, "this item is not skipped")
+        return {"skipped": on}
 
     @app.get("/next")
     def next_item():
@@ -305,7 +603,6 @@ def create_app(
             card_state(view, d, store) if d else None,
             bool(widen),
             at,
-            saves=len(store.history(scene)),
             runs=runs,
         )
 
@@ -313,17 +610,18 @@ def create_app(
     def listen_page(scene: str):
         _, view, _ = view_of(scene)
         has_v2 = reviewed = unreadable = False
+        sha = ""
         try:  # an unreadable pass2.json must not break the room: it just cannot mark texts reviewed
             got = load_v2(scene)
         except HTTPException:
             got, unreadable = None, True
         if got is not None:
-            has_v2 = True
+            has_v2, sha = True, got[1]
             # the same reading as the queue's "pass 2 not reviewed": a review made on this pass2.json
-            reviewed = (
-                pass2review.effective_on(store, scene, pass2review.TEXTS, got[1])[0] is not None
-            )
-        return pages.listen_page(view, has_v2=has_v2, reviewed=reviewed, unreadable=unreadable)
+            reviewed = pass2review.effective_on(store, scene, pass2review.TEXTS, sha)[0] is not None
+        return pages.listen_page(
+            view, has_v2=has_v2, reviewed=reviewed, unreadable=unreadable, sha=sha
+        )
 
     @app.get("/chapter/{chapter}", response_class=HTMLResponse)
     def chapter_page(chapter: str):
@@ -347,8 +645,21 @@ def create_app(
             )
         except bible.BibleFileError:
             bible_text = "unreadable"
+        found = leftovers.find(chapter, scenes, views, store)
+        lefts = [{"start": x.start, "end": x.end, "url": x.url} for x in found]
+        summary = pages.chapter_summary(
+            listed, lefts, leftovers.coverage(chapter, scenes, views, store)
+        )
+        first = first_scenes(scenes)[chapter]  # the value the queue passes to leftover_item
+        decisions = [(decision_of(lo, scenes, views), leftover_item(lo, first).key) for lo in found]
         return pages.chapter_page(
-            chapter, table is not None, pages.chapter_summary(listed), listed, bible_text
+            chapter,
+            table is not None,
+            summary,
+            listed,
+            bible_text,
+            decisions=decisions,
+            first=first,
         )
 
     @app.get("/history/{scene}", response_class=HTMLResponse)
@@ -391,6 +702,176 @@ def create_app(
         return FileResponse(
             out, media_type="video/mp4", headers={"X-Preview-Start": f"{start:.3f}"}
         )
+
+    def leftover_of(chapter: str, span: str):
+        """(scenes, views, ds, the current leftover) or 404/409; nothing is written before this passes."""
+        try:
+            a, b = leftovers.parse_address(span)
+        except ValueError as e:
+            raise HTTPException(404, str(e)) from e
+        scenes, views, ds = state()
+        if chapter not in {s.chapter for s in scenes}:
+            raise HTTPException(404, f"no chapter {chapter}")
+        lo = leftovers.match(leftovers.find(chapter, scenes, views, store), a, b)
+        if lo is None:
+            raise HTTPException(409, "This stretch changed: reload to see the current leftovers")
+        return scenes, views, ds, lo
+
+    @app.get("/leftover/{chapter}/{span}", response_class=HTMLResponse)
+    def leftover_page(chapter: str, span: str):
+        """The leftover page (ADR 0090), or "This stretch changed" when the address is no current leftover."""
+        try:
+            a, b = leftovers.parse_address(span)
+        except ValueError as e:
+            raise HTTPException(404, str(e)) from e
+        scenes, views, _ = state()
+        if chapter not in {s.chapter for s in scenes}:
+            raise HTTPException(404, f"no chapter {chapter}")
+        found = leftovers.find(chapter, scenes, views, store)
+        lo = leftovers.match(found, a, b)
+        if lo is None:
+            now = [
+                (x.url, "Leftover", x.start, x.end)
+                for x in found
+                if x.start < b - EPS and x.end > a + EPS
+            ] + [
+                (f"/scene/{v.borders.scene}", v.borders.scene, v.start.value, v.end.value)
+                for v in views.values()
+                if v.borders.chapter == chapter
+                and v.start.value < b - EPS
+                and v.end.value > a + EPS
+            ]
+            return pages.stretch_changed_page(chapter, a, b, sorted(now, key=lambda r: r[2]))
+        cuts = [
+            t
+            for name in (lo.before, lo.after)
+            if name is not None and name in views
+            for t in views[name].borders.cuts
+        ]
+        return pages.leftover_page(
+            decision_of(lo, scenes, views), cuts, [x for x in found if x != lo]
+        )
+
+    @app.get("/media/leftover/{chapter}/{span}/preview")
+    def leftover_preview(chapter: str, span: str, request: Request):
+        try:
+            _, views, _, lo = leftover_of(chapter, span)
+        except HTTPException as e:
+            if e.status_code == 409:
+                raise HTTPException(404, "no such leftover") from e
+            raise
+        first, hi = pages.leftover_window(lo)
+        try:
+            raw_start = float(request.query_params.get("from", first))
+            raw_end = float(request.query_params.get("to", hi))
+        except ValueError as e:
+            raise HTTPException(400, "from and to are seconds") from e
+        if not (isfinite(raw_start) and isfinite(raw_end)):
+            raise HTTPException(400, "from and to must be finite")
+        start, end = max(first, raw_start), min(hi, raw_end)
+        view = next(v for v in views.values() if v.borders.chapter == chapter)
+        path = source_of(view)
+        sha = view.borders.source_sha256
+        span_ = chapter_spans(views.values()).get((chapter, sha))
+        try:
+            out, start = media.preview(path, sha, start, end, span_)
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
+        return FileResponse(
+            out, media_type="video/mp4", headers={"X-Preview-Start": f"{start:.3f}"}
+        )
+
+    @app.post("/api/leftover/{chapter}/{span}")
+    def leftover_action(chapter: str, span: str, body: dict):
+        action = body.get("action")
+        if action not in ("before", "after", "scene", "skip"):
+            raise HTTPException(400, "action must be before, after, scene or skip")
+        if body.get("reason") is not None and not isinstance(body.get("reason"), str):
+            raise HTTPException(400, "reason is text")
+        with LEFTOVER_LOCK:  # the check and the rows are one step
+            scenes, views, _, lo = leftover_of(chapter, span)
+            n = leftovers.secs(lo.seconds)
+            if action in ("before", "after"):
+                name = lo.before if action == "before" else lo.after
+                if name is None:
+                    raise HTTPException(400, f"no scene {action} this leftover")
+                v = views[name]
+                target, value = (
+                    ("border.end", lo.end) if action == "before" else ("border.start", lo.start)
+                )
+                c = store.add(
+                    name,
+                    target,
+                    "set",
+                    round(value, 3),
+                    based_on=v.borders.sha256,
+                    producer=v.borders.producer,
+                    reason=f"{leftovers.JOINED}{lo.address}",
+                )
+                return {"recorded": [c.id], "said": f"Added {n} s to {name}."}
+            sha = next(s.source_sha256 for s in scenes if s.chapter == chapter)
+            new = leftovers.next_id(store, chapter)
+            if action == "skip":
+                c = store.add(
+                    new,
+                    leftovers.TARGET,
+                    "set",
+                    {
+                        "chapter": chapter,
+                        "as": "skip",
+                        "start": lo.start,
+                        "end": lo.end,
+                        "source_sha256": sha,
+                    },
+                    based_on=sha,
+                    producer="fleet-review",
+                    reason=body.get("reason") or "nothing to describe here",
+                )
+                return {"recorded": [c.id], "said": f"Marked {n} s as nothing to describe."}
+            try:
+                start = round(float(body.get("start", lo.start)), 3)
+                end = round(float(body.get("end", lo.end)), 3)
+            except (TypeError, ValueError) as e:
+                raise HTTPException(400, "start and end are seconds") from e
+            if not (
+                isfinite(start) and isfinite(end) and lo.start - EPS <= start < end <= lo.end + EPS
+            ):
+                raise HTTPException(
+                    400, "start and end must stay inside the leftover, start before end"
+                )
+            entry = {"scene": new, "event": "", "kind": "leftover", "start": start, "end": end}
+            rows = [
+                store.add(
+                    new,
+                    leftovers.TARGET,
+                    "set",
+                    {
+                        "chapter": chapter,
+                        "as": "scene",
+                        "start": start,
+                        "end": end,
+                        "source_sha256": sha,
+                    },
+                    based_on=sha,
+                    producer="fleet-review",
+                    reason=body.get("reason"),
+                )
+            ]
+            for k in ("start", "end"):
+                rows.append(
+                    store.add(
+                        new,
+                        f"border.{k}",
+                        "confirm",
+                        entry[k],
+                        based_on=border_sha(entry),
+                        producer="fleet-review",
+                    )
+                )
+            return {
+                "recorded": [c.id for c in rows],
+                "said": f"Made {new} from {leftovers.secs(end - start)} s.",
+            }
 
     @app.get("/media/{scene}/frame")
     def frame(scene: str, t: float):
@@ -471,6 +952,17 @@ def create_app(
         )
         return {"recorded": [c.id], "next": next_url(scenes, ds)}
 
+    def mirror_places_after(row) -> None:
+        """A place click or a bible card that a revert or its undo changed: bible.places.json follows (ADR 0080),
+        only for the draft the row was made on."""
+        if row.target not in (bible.PLACE, bible.TARGET):
+            return
+        folder = chapter_dirs(data, state()[0]).get(row.scene)
+        with PLACES_LOCK:
+            cur = bible.bible_state(folder, row.scene, store) if folder is not None else None
+            if cur is not None and cur.draft_sha == row.based_on:
+                bible.mirror_places(folder, row.scene, row.based_on, store, cur.entities)
+
     @app.post("/api/correction/{correction_id}/revert")
     def revert(correction_id: int):
         c0 = store.get(correction_id)
@@ -507,19 +999,25 @@ def create_app(
             raise HTTPException(404, "no such correction") from e
         except ValueError as e:
             raise HTTPException(400, str(e)) from e
-        if c.supersedes is not None and (old := store.get(c.supersedes)).target in (
-            bible.PLACE,
-            bible.TARGET,
-        ):
-            folder = chapter_dirs(data, state()[0]).get(
-                old.scene
-            )  # a reverted click (or a reverted edit of a card) changes bible.places.json
-            with PLACES_LOCK:
-                cur = bible.bible_state(folder, old.scene, store) if folder is not None else None
-                if (
-                    cur is not None and cur.draft_sha == old.based_on
-                ):  # only for the draft it was made on
-                    bible.mirror_places(folder, old.scene, old.based_on, store, cur.entities)
+        if c.supersedes is not None:
+            mirror_places_after(store.get(c.supersedes))
+        return JSONResponse({"recorded": [c.id]})
+
+    @app.post("/api/correction/{correction_id}/undo")
+    def undo_revert(correction_id: int):
+        """ADR 0093 (amends 0046): History's Undo of a Revert, a copy of the reverted row."""
+        r0 = store.get(correction_id)
+        if r0 is not None and r0.target == names.TARGET:
+            raise HTTPException(400, "the names keep their own Undo")
+        try:
+            c = store.undo_revert(correction_id)
+        except KeyError as e:
+            raise HTTPException(404, "no such correction") from e
+        except StaleUndo as e:
+            raise HTTPException(409, "changed since: reload") from e
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
+        mirror_places_after(c)
         return JSONResponse({"recorded": [c.id]})
 
     @app.post("/api/names")
@@ -613,6 +1111,25 @@ def create_app(
         items = {i.scene: i for i in build_queue(scenes, store, ds) if i.panel == "borders"}
         return mine, items, load_run(folder, mine[0].borders.source_sha256)
 
+    def _bible_frames(st, mine, views, rows, marks):
+        """Each card's frames (ADR 0092): current picks, candidates and every marked shot, the first 8 flagged.
+        Also the strips (entity_strips), which the page's card header still counts."""
+        order = [s.scene for s in mine]
+        wanted = {a["scene"] for e in st.entities for a in e["appearances"]} & set(order)
+        extra = {k.rpartition(":")[0] for m in marks.values() for k in m}
+        cand_scenes = {c["scene"] for e in st.entities for c in e.get("candidates") or []}
+        read = {
+            s: listen.read_shots(inside(data, data / s))
+            for s in (wanted | cand_scenes | extra) & set(order)
+        }
+        cands = bible.candidate_frames(st.entities, read)
+        strips = bible.entity_strips(st.entities, order, {s: read[s] for s in wanted},
+                                     {s: views[s].end.value for s in wanted if s in views})  # fmt: skip
+        frames = bible.card_frames(
+            st.entities, strips, cands, bible.line_texts(rows), order, marks, read
+        )
+        return {i: bible.flag_shown(f) for i, f in frames.items()}, strips
+
     @app.get("/chapter/{chapter}/bible", response_class=HTMLResponse)
     def bible_page(chapter: str):
         scenes, views, _ = state()
@@ -623,24 +1140,10 @@ def create_app(
         if st is None:
             return HTMLResponse(pages.bible_page(chapter, None, [], {}, None), status_code=404)
         mine = sorted((s for s in scenes if s.chapter == chapter), key=lambda s: s.start)
-        order = [s.scene for s in mine]
-        wanted = {a["scene"] for e in st.entities for a in e["appearances"]} & set(order)
-        cand_scenes = {c["scene"] for e in st.entities for c in e.get("candidates") or []}
-        read = {
-            s: listen.read_shots(inside(data, data / s))
-            for s in wanted | (cand_scenes & set(order))
-        }
-        cands = bible.candidate_frames(st.entities, read)
-        strips = bible.entity_strips(
-            st.entities,
-            order,
-            {s: read[s] for s in wanted},
-            {
-                s: views[s].end.value for s in wanted if s in views
-            },  # the reviewed end, as the room's
-        )
         names, roles = listen.read_names_and_roles(folder)
         rows = listen.table_rows(table, {s.event for s in mine})
+        marks = bible.current_marks(store, chapter, st.draft_sha, st.entities)
+        frames, strips = _bible_frames(st, mine, views, rows, marks)
         run = load_run(folder, mine[0].source_sha256)
         cards = bible.speaker_cards([(s.scene, s.event) for s in mine], run.lines, rows, names)
         if cards:  # "name known from", the names page's own label (ADR 0070)
@@ -663,12 +1166,81 @@ def create_app(
             chapter, st, [sp["speaker"] for sp in names or []], strips, cards,
             has_names=names is not None, has_lines=run.lines is not None, labels=labels,
             shown={sp["speaker"]: bible.display_name(sp) for sp in names or []},
-            frames=bible.card_frames(st.entities, strips, cands, bible.line_texts(rows), order),
-            places=places, placed=placed, stale_placed=stale_placed, moved=moved, drafted=drafted,
+            frames=frames, marks=marks, places=places, placed=placed, stale_placed=stale_placed, moved=moved,
+            drafted=drafted,
         )  # fmt: skip
 
+    def _checked(
+        folder: Path, new: list[dict], rows: list[dict] | None, order: list[str], draft: bool
+    ):
+        """Today's blockers before a bible row: the script table (final review I4) and bible.problems."""
+        if rows is None:  # the script-run and table-name checks need it, as the room's do
+            raise HTTPException(400, pass2rules.NO_SCRIPT)
+        names, roles = listen.read_names_and_roles(folder)
+        found = bible.problems(new, names, rows,
+                               [r["text"] for r in rows if isinstance(r.get("text"), str)],
+                               listen.load_config(data), draft=draft,
+                               scene_ids=order, roles=roles)  # fmt: skip
+        if found:
+            raise HTTPException(400, "; ".join(found))
+
+    def _mark(chapter: str, folder: Path, st, body: dict, mine, views, rows, order):
+        """ADR 0092 (ruling B1): the reviewer's Keep/Drop answers for one card. A Keep on an unpicked shot or a Drop
+        on a picked one changes the pick (today's bible row, through the checks); every answer then writes one marks
+        row, unless it repeats the stored answers and changes no pick (then nothing is written and `recorded` is
+        empty). What changes is computed from the server's entity, not the page's (two tabs)."""
+        answers, id_ = body.get("marks"), body.get("id")
+        if not (isinstance(answers, dict) and answers
+                and all(isinstance(k, str) and v in bible.ANSWERS for k, v in answers.items())):  # fmt: skip
+            raise HTTPException(400, 'marks maps frame keys to "keep" or "drop"')
+        e = next((x for x in st.entities if x["id"] == id_), None)
+        if e is None:
+            raise HTTPException(400, f"no entity {id_}")
+        marks = bible.current_marks(store, chapter, st.draft_sha, st.entities)
+        frames, _ = _bible_frames(st, mine, views, rows, marks)
+        listed = {
+            bible.frame_key(f["scene"], f["shot"]): (f["scene"], f["shot"]) for f in frames[id_]
+        }
+        if bad := sorted(k for k in answers if k not in listed):
+            raise HTTPException(400, f"not a frame of {id_}: {', '.join(bad)}")
+        picked = {(a["scene"], n) for a in e["appearances"] for n in a["shots"]}
+        # any listed tile may be kept, a dropped one too (ruling B4)
+        also = frozenset(listed.values())
+        new = st.entities
+        try:
+            for k, answer in answers.items():
+                scene, shot = listed[k]
+                if answer == "keep" and (scene, shot) not in picked:
+                    new = bible.set_shot(new, id_, scene, shot, True, order, also=also)
+                elif answer == "drop" and (scene, shot) in picked:
+                    new = bible.set_shot(new, id_, scene, shot, False, order)
+        except ValueError as err:
+            raise HTTPException(400, f"bad mark: {err}") from err
+        recorded = []
+        changed = new != st.entities
+        after = bible.with_answers(marks, id_, answers)
+        if (
+            not changed and after == marks
+        ):  # the stored answers again: nothing to write (and nothing to undo)
+            return {"recorded": [],
+                    "picked": [[a["scene"], n] for a in e["appearances"] for n in a["shots"]],
+                    "marks": marks.get(id_, {}), "warnings": bible.warnings(st.entities)}  # fmt: skip
+        if changed:  # a pick changed: today's shot path (ruling B2)
+            _checked(folder, new, rows, order, draft=True)
+            recorded.append(store.add(chapter, bible.TARGET, "set", new,
+                                      based_on=st.draft_sha, producer=st.draft["model"]).id)  # fmt: skip
+        recorded.append(store.add(chapter, bible.MARKS, "set", after,
+                                  based_on=st.draft_sha, producer=st.draft["model"]).id)  # fmt: skip
+        # both rows first: a failed mirror write cannot leave a bible row without its marks row
+        if changed and (folder / bible.PLACES).exists():
+            bible.mirror_places(folder, chapter, st.draft_sha, store, new)
+        ne = next(x for x in new if x["id"] == id_)
+        return {"recorded": recorded,
+                "picked": [[a["scene"], n] for a in ne["appearances"] for n in a["shots"]],
+                "marks": after[id_], "warnings": bible.warnings(new)}  # fmt: skip
+
     def _save_bible(chapter: str, body: dict):
-        scenes, _, _ = state()
+        scenes, views, _ = state()
         folder = chapter_dirs(data, scenes).get(chapter)
         if folder is None:
             raise HTTPException(404, f"no chapter {chapter}")
@@ -715,6 +1287,10 @@ def create_app(
             )  # fmt: skip
             bible.mirror_places(folder, chapter, st.draft_sha, store, st.entities)
             return {"recorded": [c.id]}
+        mine = sorted((s for s in scenes if s.chapter == chapter), key=lambda s: s.start)
+        rows = listen.table_rows(table, {s.event for s in mine})
+        if action == "mark":
+            return _mark(chapter, folder, st, body, mine, views, rows, order)
         try:
             if action == "edit":
                 if st.draft.get("method") == "speaker-first":
@@ -738,7 +1314,7 @@ def create_app(
                 new = st.entities
             else:
                 raise HTTPException(
-                    400, "action must be edit, merge, split, shot, place or confirm"
+                    400, "action must be edit, merge, split, shot, place, mark or confirm"
                 )
         except (KeyError, StopIteration, ValueError, TypeError, AttributeError) as e:
             raise HTTPException(400, f"bad {action}: {type(e).__name__}: {e}") from e
@@ -755,29 +1331,36 @@ def create_app(
                 400,
                 f"{len(st.skipped)} scene(s) were not read: tick the acknowledgement to confirm anyway",
             )
-        rows = listen.table_rows(table, {s.event for s in scenes if s.chapter == chapter})
-        if (
-            rows is None
-        ):  # final review I4: the script-run and table-name checks need it, as the room's do
-            raise HTTPException(400, pass2rules.NO_SCRIPT)
-        names, roles = listen.read_names_and_roles(folder)
-        found = bible.problems(new, names, rows,
-                               [r["text"] for r in rows if isinstance(r.get("text"), str)],
-                               listen.load_config(data), draft=action != "confirm",
-                               scene_ids=order, roles=roles)  # fmt: skip
-        if found:
-            raise HTTPException(400, "; ".join(found))
+        _checked(folder, new, rows, order, draft=action != "confirm")
+        marks = (
+            bible.current_marks(store, chapter, st.draft_sha, st.entities)
+            if action in ("confirm", "split")
+            else {}
+        )
         if action == "confirm":
+            # ADR 0092: every listed frame of every card is answered, hidden ones too
+            frames, _ = _bible_frames(st, mine, views, rows, marks)
+            if left := bible.to_mark(new, frames, marks):
+                raise HTTPException(400, f"{pages.count(len(left), 'character')} still to mark")
             bible.confirm(folder, st, new)  # first: a failed write leaves no confirm row
         kind = "confirm" if action == "confirm" else "set"
         c = store.add(
             chapter, bible.TARGET, kind, new, based_on=st.draft_sha, producer=st.draft["model"]
         )
+        recorded = [c.id]
+        moved = body["scenes"] if action == "split" else []
+        if action == "split" and any(
+            k.rpartition(":")[0] in moved for k in marks.get(body["id"], {})
+        ):
+            # the moved scenes' answers leave the old card (ruling B3); the new card starts unmarked
+            recorded.append(store.add(chapter, bible.MARKS, "set",
+                                      bible.without_scenes(marks, body["id"], moved),
+                                      based_on=st.draft_sha, producer=st.draft["model"]).id)  # fmt: skip
         if (
             folder / bible.PLACES
         ).exists():  # a card an edit filled is no longer waiting for the worker
             bible.mirror_places(folder, chapter, st.draft_sha, store, new)
-        return {"recorded": [c.id], "warnings": bible.warnings(new)}
+        return {"recorded": recorded, "warnings": bible.warnings(new)}
 
     @app.post("/api/chapter/{chapter}/bible")
     def save_bible(chapter: str, body: dict):
@@ -800,7 +1383,7 @@ def create_app(
         imp, _ = pass2review.effective_on(store, scene, pass2review.IMPORTANCE_T, sha)
         ver, _ = pass2review.effective_on(store, scene, pass2review.VERDICT_T, sha)
         shots = {s["shot"]: s["start"] for s in listen.read_shots(data / scene) or []}
-        return pages.pass2_page(
+        return pass2page.render(
             view,
             doc,
             texts.value if texts else None,
@@ -811,6 +1394,88 @@ def create_app(
             frozenset(pass2review.sampled(data, scenes, scene)),
         )
 
+    VERDICT_WHY = "a verdict is correct, wrong or unsure, on an entry of this scene"
+    IMPORTANCE_WHY = "entries must map entry ids to essential or detail"
+
+    def texts_answer(doc: dict, entries) -> tuple[str, dict]:
+        """The texts row (kind, value) as the texts action writes it, checked with pass 2's own rules;
+        ValueError naming every problem."""
+        if not isinstance(entries, list) or not all(
+            isinstance(e, dict) and isinstance(e.get("id"), str) for e in entries
+        ):
+            raise ValueError("entries must be a list of {id, brief, full} objects")
+        answer = {"entries": entries}
+        skeleton = [
+            {k: v for k, v in e.items() if k not in ("brief", "full")} for e in doc["entries"]
+        ]
+        for e in skeleton:  # pass 2's skeleton, with importance only where it is fixed
+            if e["type"] in pass2rules.PROPOSES:
+                e.pop("importance", None)
+        found = pass2rules.validate_answer(answer, doc["kind"], skeleton, pass2rules.Checks(**doc["checks"]),
+                                           listen.load_config(data))  # fmt: skip
+        if found:
+            raise ValueError("; ".join(p["message"] for p in found))
+        mine = {e["id"]: e for e in entries}
+
+        def unchanged(e: dict) -> bool:
+            m = mine[e["id"]]
+            same_imp = e["type"] not in pass2rules.PROPOSES or m.get("importance") == e.get(
+                "importance"
+            )
+            return m["brief"] == e["brief"] and m["full"] == e["full"] and same_imp
+
+        return ("confirm" if all(unchanged(e) for e in doc["entries"]) else "set"), answer
+
+    def verdicts_ok(doc: dict, entries) -> bool:
+        ids = {e["id"] for e in doc["entries"]}
+        return (
+            isinstance(entries, dict)
+            and set(entries) <= ids
+            and all(isinstance(v, str) and v in pass2review.VERDICTS for v in entries.values())
+        )
+
+    def review_rows(scene: str, doc: dict, sha: str, body: dict) -> list[dict]:
+        """Save review (ADR 0093): the texts row, then the importance and verdict rows when sent, with the
+        values the single actions write; every check runs first and HTTPException(400) names every problem,
+        nothing written. The verdicts replace the saved map: the page holds every verdict, so a cleared one
+        must clear."""
+        problems: list[str] = []
+        rows: list[dict] = []
+        texts, imp, ver = body.get("texts"), body.get("importance"), body.get("verdicts")
+        try:
+            kind, answer = texts_answer(doc, texts)
+            rows.append({"scene": scene, "target": pass2review.TEXTS, "kind": kind, "value": answer,
+                         "based_on": sha, "producer": doc["model"]})  # fmt: skip
+        except ValueError as e:
+            problems.append(str(e))
+        if imp is not None:
+            if not isinstance(imp, dict) or not all(isinstance(v, str) for v in imp.values()):
+                problems.append(IMPORTANCE_WHY)
+            else:
+                try:
+                    value = pass2review.importance_value(doc, imp)
+                except ValueError as e:
+                    problems.append(str(e))
+                else:
+                    said = {e.get("id"): e.get("importance") for e in texts if isinstance(e, dict)} if isinstance(
+                        texts, list) else {}  # fmt: skip
+                    if any(said.get(i) != v for i, v in imp.items()):
+                        problems.append("the texts and the importance answers disagree")
+                    agree = all(x["model"] == x["confirmed"] for x in value["entries"].values())
+                    rows.append({"scene": scene, "target": pass2review.IMPORTANCE_T,
+                                 "kind": "confirm" if agree else "set", "value": value, "based_on": sha,
+                                 "producer": doc["model"]})  # fmt: skip
+        if ver is not None:
+            if not verdicts_ok(doc, ver):
+                problems.append(VERDICT_WHY)
+            else:
+                rows.append({"scene": scene, "target": pass2review.VERDICT_T, "kind": "set", "based_on": sha,
+                             "value": {"model": doc["model"], "prompt_version": doc["prompt_version"],
+                                       "entries": ver}})  # fmt: skip
+        if problems:
+            raise HTTPException(400, "; ".join(problems))
+        return rows
+
     @app.post("/api/scene/{scene}/pass2v2")
     def save_pass2v2(scene: str, body: dict):
         view_of(scene)
@@ -820,32 +1485,13 @@ def create_app(
         doc, sha = got
         action = body.get("action")
         entries = body.get("entries")
+        if action == "review":
+            return {"recorded": [c.id for c in store.add_many(review_rows(scene, doc, sha, body))]}
         if action == "texts":
-            if not isinstance(entries, list) or not all(
-                isinstance(e, dict) and isinstance(e.get("id"), str) for e in entries
-            ):
-                raise HTTPException(400, "entries must be a list of {id, brief, full} objects")
-            answer = {"entries": entries}
-            skeleton = [
-                {k: v for k, v in e.items() if k not in ("brief", "full")} for e in doc["entries"]
-            ]
-            for e in skeleton:  # pass 2's skeleton, with importance only where it is fixed
-                if e["type"] in pass2rules.PROPOSES:
-                    e.pop("importance", None)
-            found = pass2rules.validate_answer(answer, doc["kind"], skeleton, pass2rules.Checks(**doc["checks"]),
-                                               listen.load_config(data))  # fmt: skip
-            if found:
-                raise HTTPException(400, "; ".join(p["message"] for p in found))
-            mine = {e["id"]: e for e in answer["entries"]}
-
-            def unchanged(e: dict) -> bool:
-                m = mine[e["id"]]
-                same_imp = e["type"] not in pass2rules.PROPOSES or m.get("importance") == e.get(
-                    "importance"
-                )
-                return m["brief"] == e["brief"] and m["full"] == e["full"] and same_imp
-
-            kind = "confirm" if all(unchanged(e) for e in doc["entries"]) else "set"
+            try:
+                kind, answer = texts_answer(doc, entries)
+            except ValueError as e:
+                raise HTTPException(400, str(e)) from e
             c = store.add(
                 scene, pass2review.TEXTS, kind, answer, based_on=sha, producer=doc["model"]
             )
@@ -853,7 +1499,7 @@ def create_app(
             if not isinstance(entries, dict) or not all(
                 isinstance(v, str) for v in entries.values()
             ):
-                raise HTTPException(400, "entries must map entry ids to essential or detail")
+                raise HTTPException(400, IMPORTANCE_WHY)
             try:
                 value = pass2review.importance_value(doc, entries)
             except ValueError as e:
@@ -862,27 +1508,41 @@ def create_app(
             c = store.add(scene, pass2review.IMPORTANCE_T, "confirm" if agree else "set", value, based_on=sha,
                           producer=doc["model"])  # fmt: skip
         elif action == "verdicts":
-            ids = {e["id"] for e in doc["entries"]}
-            if (
-                not isinstance(entries, dict)
-                or not set(entries) <= ids
-                or any(v not in ("correct", "wrong", "unsure") for v in entries.values())
-            ):
-                raise HTTPException(
-                    400, "a verdict is correct, wrong or unsure, on an entry of this scene"
-                )
+            if not verdicts_ok(doc, entries):
+                raise HTTPException(400, VERDICT_WHY)
             prev, _ = pass2review.effective_on(store, scene, pass2review.VERDICT_T, sha)
             merged = {**(prev.value["entries"] if prev else {}), **entries}
             c = store.add(scene, pass2review.VERDICT_T, "set", {"model": doc["model"],
                           "prompt_version": doc["prompt_version"], "entries": merged}, based_on=sha)  # fmt: skip
         else:
-            raise HTTPException(400, "action must be texts, importance or verdicts")
+            raise HTTPException(400, "action must be texts, importance, verdicts or review")
         return {"recorded": [c.id]}
 
     @app.get("/api/chapter/{chapter}")
     def api_chapter(chapter: str):
         mine, items, run = chapter_of(chapter)
-        return chapter_payload(chapter, mine, items, run, choices.marks(store, chapter))
+        scenes, views, _ = state()
+        ext = leftovers.extent(chapter, scenes, views)
+        # the script table's text per line (ADR 0093), as the listening room reads it; None without --table
+        rows = listen.table_rows(table, {x["event"] for x in run.lines or []})
+        texts = {
+            (r["scene"], r["order"]): r["text"]
+            for r in rows or []
+            if isinstance(r.get("text"), str)
+        }
+        return chapter_payload(
+            chapter,
+            mine,
+            items,
+            run,
+            choices.marks(store, chapter),
+            leftovers=leftovers.find(chapter, scenes, views, store),
+            skipped=[
+                s for s in leftovers.stretches(store) if s.chapter == chapter and s.as_ == "skip"
+            ],
+            extent_end=ext[1] if ext else 0.0,
+            texts=texts,
+        )
 
     @app.post("/api/chapter/{chapter}/choices")
     def save_choices(chapter: str, body: dict):
@@ -1048,6 +1708,13 @@ def create_app(
             return listen.write_rate(data, body)
         except ValueError as e:
             raise HTTPException(400, str(e)) from e
+
+    @app.post("/api/speech-rate/undo")
+    def speech_rate_undo():
+        try:
+            return {"rate": listen.undo_rate(data)}
+        except (listen.RateChanged, SourceError) as e:
+            raise HTTPException(409, str(e)) from e
 
     @app.post("/api/pass2-config")
     def pass2_config(body: dict):

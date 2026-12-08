@@ -212,22 +212,6 @@ test("simulate: a held description is not marked as over a voice; a reading-paus
   assert.equal(pause.overVoice, true); // 10 s from about 6 s runs into line 4 (9 s)
 });
 
-test("spokenRows: ok, talks over line N (bad), cut off (bad), F only; cues have no row", () => {
-  const long = { ...ENTRIES, lines: [{ event: "demo_002", order: 4, brief: "x".repeat(150), full: "", shots: [3] }] };
-  const pause = { ...AFTER, description_placement: "reading pause" };
-  const spans = LP.simulate(EVT, long, pause, 15);
-  const rows = plain(LP.spokenRows(EVT, long, pause, spans));
-  const over = rows.find(r => r.type === "gap");
-  assert.deepStrictEqual(over.pill, { kind: "bad", text: "talks over line 4" });
-  assert.ok(rows.every(r => r.type !== "cue") && rows.some(r => r.pill.text === "ok"));
-  assert.deepStrictEqual(rows.map(r => r.at), rows.map(r => r.at).sort((a, b) => a - b));
-  const cut = plain(LP.spokenRows(EVT, long, pause, [{ source: "reading", from: 1, to: 2, text: "t", cut: true }]));
-  assert.deepStrictEqual(cut[0].pill, { kind: "bad", text: "cut off" });
-  const typed = { ...long, typed: [{ type: "box", key: "demo_002:4", brief: "Detail.", importance: "detail" }] };
-  const f = plain(LP.spokenRows(EVT, typed, { ...pause, verbosity: "essential" }, []));
-  assert.deepStrictEqual(f.map(r => r.pill.text), ["F only"]);
-});
-
 test("simulate: the clock stops during a held description, so later events shift by its length", () => {
   const room = { kind: "evt", start: 0, clip_start: 0, end: 20, lines: [
     { event: "e", order: 1, t: 1, end: 4, speaker: "A" }, { event: "e", order: 2, t: 5, end: 8, speaker: "B" },
@@ -572,7 +556,7 @@ test("bible: split collects the ticked scenes and refuses none or all", () => {
   const groups = [{ scene: "s1", ticked: false }, { scene: "s2", ticked: true }, { scene: "s3", ticked: true }];
   assert.deepStrictEqual(plain(BP.tickedScenes(groups)), ["s2", "s3"]);
   assert.equal(BP.splitProblem(["s2", "s3"], 3), null);
-  assert.match(BP.splitProblem([], 3), /Tick/);
+  assert.equal(BP.splitProblem([], 3), "Mark Splits off on the scenes to move first.");
   assert.match(BP.splitProblem(["s1", "s2", "s3"], 3), /all/);
 });
 
@@ -644,84 +628,119 @@ test("bible: the protagonist locks the label to the fallback; unlinking restores
   assert.equal(BP.labelChoice(null, loaded.label, "the courier", null, loaded.kept).label, "the courier");
 });
 
-test("bible: a candidate shot is greyed with 'add' until picked, then 'remove'; a missing frame stays listed", () => {
-  const e = {
-    picked: [["s1", 2]],
-    cands: [
-      { scene: "s1", shot: 2, line: "e:1", t: 1.5, src: "/media/s1/frame?t=1.500" },
-      { scene: "s2", shot: 5, line: "e:2", t: null, src: null },
-    ],
-  };
-  const got = plain(BP.candidateChoices(e));
-  assert.deepStrictEqual(got.map(c => [c.picked, c.label, c.on, c.src]),
-    [[true, "remove", false, "/media/s1/frame?t=1.500"], [false, "add", true, null]]); // on: what a click posts
-  assert.deepStrictEqual(plain(BP.candidateChoices({ picked: [], cands: [] })), []);
-  assert.deepStrictEqual(plain(BP.candidateChoices({ picked: [] })), []); // an older draft has none
+test("bible: a character is done only when every frame is answered, hidden ones too", () => {
+  const e = { label: "x", full: "y", frames: Array.from({ length: 12 }, (_, i) => ({ scene: "a", shot: i + 1, picked: true })) };
+  const eight = Object.fromEntries(e.frames.slice(0, 8).map(f => [BP.key(f.scene, f.shot), "keep"]));
+  assert.equal(BP.doneOf(e, eight, false), false);
+  const all = Object.fromEntries(e.frames.map(f => [BP.key(f.scene, f.shot), "drop"]));
+  assert.equal(BP.doneOf(e, all, false), true);
+  assert.equal(BP.doneOf(e, all, true), false);
+  assert.equal(BP.doneOf({ ...e, needs_place: true }, all, false), false);
+  assert.equal(BP.doneOf({ label: "x", full: "y", frames: [] }, {}, false), true);
+  assert.equal(BP.doneOf({ label: "x", full: " ", frames: [] }, {}, false), false);
+});
+test("bible: tile state shows the suggestion only before an answer, nothing pressed", () => {
+  assert.deepEqual(plain(BP.tileState({ picked: true }, undefined, false)),
+    { m: "", pressed: null, hint: "Suggested: keep", suggested: "Suggested: keep", split: false, canSplit: true });
+  // answered: nothing suggested, but the hint's text stays (unseen) so the row keeps its layout
+  assert.deepEqual(plain(BP.tileState({ picked: false }, "keep", false)),
+    { m: "keep", pressed: "keep", hint: "Suggested: drop", suggested: "", split: false, canSplit: false });
+  assert.equal(BP.tileState({ picked: true }, "drop", true).split, true);
+});
+test("bible: keep the rest answers every unanswered frame with its suggestion", () => {
+  const e = { frames: [{ scene: "a", shot: 1, picked: true }, { scene: "a", shot: 2, picked: false }, { scene: "b", shot: 1, picked: true, shown: false }] };
+  assert.deepEqual(plain(BP.restAnswers(e, { "a:1": "drop" })), { "a:2": "drop", "b:1": "keep" });
+});
+test("bible: first to mark, row reasons, card state, confirm and labels", () => {
+  assert.equal(BP.firstToMark([{ id: "a", done: true }, { id: "b", done: false }]), "b");
+  assert.equal(BP.firstToMark([{ id: "a", done: true }]), "a");
+  assert.equal(BP.firstToMark([]), null);
+  const e = { label: "x", full: "y", frames: [{ scene: "a", shot: 1 }, { scene: "a", shot: 2 }] };
+  assert.equal(BP.rowReason(e, {}, false), "2 frames to mark");
+  assert.equal(BP.rowReason(e, { "a:1": "keep" }, false), "1 frame to mark");
+  assert.equal(BP.rowReason(e, {}, true), "not saved");
+  assert.equal(BP.rowReason({ ...e, needs_place: true }, {}, true), "needs placing");
+  assert.equal(BP.rowReason({ label: "", full: "y", frames: [] }, {}, false), "needs a label and a description");
+  assert.equal(BP.rowReason({ label: "x", full: "y", frames: [] }, {}, false), "");
+  assert.deepEqual(plain(BP.cardState({ ...e, moved: true }, {}, false)), { kind: "stale", text: "placed again" });
+  assert.deepEqual(plain(BP.cardState(e, { "a:1": "keep", "a:2": "drop" }, false)), { kind: "ok", text: "done" });
+  assert.deepEqual(plain(BP.cardState(e, {}, false)), { kind: "todo", text: "to mark" });
+  assert.deepEqual(plain(BP.confirmState({ disabled: true, why: "No script table." }, 3)), { disabled: true, why: "No script table." });
+  assert.deepEqual(plain(BP.confirmState({ disabled: false, why: "" }, 1)), { disabled: true, why: "1 character still to mark" });
+  assert.deepEqual(plain(BP.confirmState({ disabled: false, why: "" }, 19)), { disabled: true, why: "19 characters still to mark" });
+  assert.deepEqual(plain(BP.confirmState({ disabled: false, why: "" }, 0)), { disabled: false, why: "" });
+  assert.equal(BP.progressLine(12, 31), "12 of 31 characters done");
+  assert.equal(BP.moreLabel(4), "Show 4 more");
+  assert.equal(BP.restLabel(8), "Keep the rest as suggested (8)");
+  assert.equal(BP.splitLabel(1), "Split off 1 scene");
+  assert.equal(BP.splitLabel(2), "Split off 2 scenes");
+  assert.equal(BP.matches({ shown: "Wren", label: "the courier" }, " COUR "), true);
+  assert.equal(BP.matches({ shown: "Wren", label: "the courier" }, "char-01"), false);
+  assert.equal(BP.matches({ shown: "Wren", label: "x" }, ""), true);
+  assert.deepEqual(plain(BP.unanswered(e, { "a:1": "keep" }).map(f => f.shot)), [2]);
 });
 
-test("bible: a frame keeps its caption line, its end and whether it can be toggled (ADR 0083 one grid)", () => {
-  const e = { picked: [["s1", 2], ["s1", 4]], cands: [
-    { scene: "s1", shot: 2, t: 1.5, end: 3, src: "/f2", text: "Hello.", toggle: true },
-    { scene: "s1", shot: 4, t: 5, end: null, src: "/f4", text: "", toggle: false },
-  ] };
-  const got = plain(BP.candidateChoices(e));
-  assert.deepStrictEqual(got.map(c => [c.text, c.end, c.toggle]), [["Hello.", 3, true], ["", null, false]]);
-  // older embeds had no toggle: every candidate could be toggled
-  assert.equal(plain(BP.candidateChoices({ picked: [], cands: [{ scene: "s", shot: 1, src: null }] }))[0].toggle, true);
+test("bible: Keep the rest leaves a frame whose answer is in flight to that answer", () => {
+  const e = { frames: [{ scene: "a", shot: 1, picked: true }, { scene: "a", shot: 2, picked: false }, { scene: "a", shot: 3, picked: true }] };
+  assert.deepEqual(plain(BP.restAnswers(e, {}, ["a:2"])), { "a:1": "keep", "a:3": "keep" });
+  assert.deepEqual(plain(BP.restAnswers(e, { "a:1": "drop" })), { "a:2": "drop", "a:3": "keep" });
 });
 
-test("bible: a card's state pill is the first that applies: unsaved, needs placing, no shots, saved", () => {
-  assert.deepStrictEqual(plain(BP.cardState({ needs_place: true, picked: [] }, true)), { kind: "todo", text: "unsaved" });
-  assert.deepStrictEqual(plain(BP.cardState({ needs_place: true, picked: [] }, false)), { kind: "todo", text: "needs placing" });
-  assert.deepStrictEqual(plain(BP.cardState({ picked: [] }, false)), { kind: "plain", text: "no shots" });
-  assert.deepStrictEqual(plain(BP.cardState({ picked: [["s", 1]] }, false)), { kind: "ok", text: "saved" });
+test("bible: Keep the rest's N leaves out a frame whose answer is in flight, as the post does", () => {
+  const e = { frames: [{ scene: "a", shot: 1, picked: true }, { scene: "a", shot: 2, picked: false }, { scene: "a", shot: 3, picked: true }] };
+  assert.equal(BP.restCount(e, {}, ["a:2"]), 2);
+  assert.equal(BP.restCount(e, { "a:1": "keep" }, ["a:2"]), 1);
+  assert.equal(BP.restCount(e, {}, ["a:1", "a:2", "a:3"]), 0);
+});
+test("bible: a reply that recorded nothing offers no Undo", () => {
+  assert.equal(BP.undoable({ recorded: [] }), false);
+  assert.equal(BP.undoable({ recorded: [7, 8] }), true);
+  assert.equal(BP.undoable(null), false);
+});
+test("bible: the header's meta line follows the pick", () => {
+  assert.equal(BP.metaLine("character", [["d1-s001", 1]]), "1 shot in 1 scene");
+  assert.equal(BP.metaLine("character", [["a", 1], ["a", 2], ["b", 4]]), "3 shots in 2 scenes");
+  assert.equal(BP.metaLine("character", []), "0 shots in 0 scenes");
+  assert.equal(BP.metaLine("place", [["a", 1], ["b", 2]]), "place · 2 shots in 2 scenes");
+});
+test("bible: a Splits off tick on a scene with no picked shot left is dropped", () => {
+  assert.deepEqual(plain(BP.liveTicks(new Set(["a", "b"]), [["a", 1]])), ["a"]);
+  assert.deepEqual(plain(BP.liveTicks(new Set(["a"]), [])), []);
+});
+test("bible: a malformed #c= escape reads as no hash", () => {
+  assert.equal(BP.hashId("#c=%E0"), null);
+  assert.equal(BP.hashId("#c=char-01"), "char-01");
+  assert.equal(BP.hashId("#c=a%20b"), "a b");
+  assert.equal(BP.hashId(""), null);
+});
+test("bible: an unticked acknowledgement of skipped scenes blocks Confirm, after the server's and the count's", () => {
+  const why = "Tick the acknowledgement in How this page works first.";
+  assert.equal(BP.ACK_WHY, why);
+  assert.deepEqual(plain(BP.confirmState({ disabled: false, why: "" }, 0, true)), { disabled: true, why });
+  assert.deepEqual(plain(BP.confirmState({ disabled: false, why: "" }, 0, false)), { disabled: false, why: "" });
+  assert.deepEqual(plain(BP.confirmState({ disabled: false, why: "" }, 2, true)), { disabled: true, why: "2 characters still to mark" });
+  assert.deepEqual(plain(BP.confirmState({ disabled: true, why: "No script table." }, 0, true)), { disabled: true, why: "No script table." });
 });
 
-test("bible: a frame removed from a card without candidates stays in its grid, with add (final re-review N1)", () => {
-  const f = (scene, shot) => ({ scene, shot, t: shot, end: null, src: `/f/${scene}/${shot}`, text: "", toggle: true });
-  const now = [{ ...f("s1", 1), picked: true, label: "remove", on: false },
-               { ...f("s2", 4), picked: true, label: "remove", on: false }];
-  const removed = [{ ...f("s1", 2), at: 1 }];
-  const got = JSON.parse(JSON.stringify(BP.keepRemoved(now, removed)));
-  assert.deepEqual(got.map(c => `${c.scene}:${c.shot}`), ["s1:1", "s1:2", "s2:4"], "back where it was");
-  assert.deepEqual(got[1], { ...f("s1", 2), at: 1, picked: false, removed: true, toggle: true, label: "add", on: true });
-  // once added again the server lists it, so it is not shown twice
-  const again = [now[0], { ...f("s1", 2), picked: true, label: "remove", on: false }, now[1]];
-  assert.equal(BP.keepRemoved(again, removed).length, 3);
-  assert.equal(BP.keepRemoved(now, []).length, 2);
+test("bible: one entity's mark posts run one after another, so replies apply in click order", async () => {
+  const run = BP.serial(), order = [];
+  const wait = ms => new Promise(r => setTimeout(r, ms));
+  const first = run(async () => { await wait(30); order.push("first"); return 1; }); // the slower reply
+  const failed = run(async () => { order.push("second"); throw new Error("refused"); });
+  const third = run(async () => { order.push("third"); return 3; });
+  assert.equal(await first, 1);
+  await assert.rejects(failed, /refused/); // the caller still sees its own failure
+  assert.equal(await third, 3); // and a failure does not stop the queue
+  assert.deepEqual(order, ["first", "second", "third"]);
 });
 
-test("bible: Confirm is disabled until every card is saved; a server blocker's reason comes first", () => {
-  const open = { disabled: false, why: "Confirm locks the bible for pass 2." };
-  const placing = { disabled: true, why: "Place the 1 card in To do first. Confirm locks the bible for pass 2." };
-  const BPc = { confirmState: (s, n) => ({ ...BP.confirmState(s, n) }) }; // a plain object of this realm
-  // spec: "disabled until every card is saved", the reason naming the count (final re-review I2)
-  assert.deepEqual(BPc.confirmState(open, 0), open);
-  assert.deepEqual(BPc.confirmState(open, 1),
-    { disabled: true, why: "Save the 1 card in the list first. Confirm locks the bible for pass 2." });
-  assert.deepEqual(BPc.confirmState(open, 3),
-    { disabled: true, why: "Save the 3 cards in the list first. Confirm locks the bible for pass 2." });
-  // N3: a server blocker (no table, a card to place) is the one reason shown: saving would not unblock it
-  assert.deepEqual(BPc.confirmState(placing, 2), placing);
-  assert.deepEqual(BPc.confirmState(placing, 0), placing);
-  assert.equal(BP.confirmWhy, undefined, "one rule, not two");
-});
-
-test("bible: To do rows go in the spec's order, the page's own rows among the server's", () => {
-  // needs placing (and placed again), filled in not saved, no shots, unsaved edits
-  const kinds = ["unsaved", "shots", "filled", "moved", "place"];
-  assert.deepStrictEqual([...kinds].sort((a, b) => BP.TODO_ORDER.indexOf(a) - BP.TODO_ORDER.indexOf(b)),
-    ["place", "moved", "filled", "shots", "unsaved"]);
-  // where a new row goes: before the first row of a later kind
-  assert.equal(BP.todoInsertAt(["place", "shots"], "filled"), 1);
-  assert.equal(BP.todoInsertAt(["place", "shots"], "unsaved"), 2);
-  assert.equal(BP.todoInsertAt([], "filled"), 0);
-});
-
-test("bible: the header counts the saved cards", () => {
-  assert.equal(BP.savedLine(2, 3, "2 of 3 cards saved · m:1 · drafted 2026-12-05"), "2 of 3 cards saved · m:1 · drafted 2026-12-05");
-  assert.equal(BP.savedLine(0, 1, "1 of 1 card saved · m:1"), "0 of 1 card saved · m:1");
-  assert.equal(BP.savedLine(1, 2, "2 of 2 cards saved"), "1 of 2 cards saved");
+test("bible: a refresh redraws the tiles when the frames, placing or the place click changed", () => {
+  const e = { frames: [{ scene: "a", shot: 1 }], needs_place: true, place: { scene: "a", shot: 1, x: 0.2, y: 0.3 } };
+  assert.equal(BP.redrawNeeded(e, { ...e }), false);
+  assert.equal(BP.redrawNeeded(e, { ...e, place: { ...e.place, x: 0.6 } }), true); // the marker moves
+  assert.equal(BP.redrawNeeded({ ...e, place: null }, e), true); // the first click
+  assert.equal(BP.redrawNeeded(e, { ...e, needs_place: false }), true);
+  assert.equal(BP.redrawNeeded(e, { ...e, frames: [...e.frames, { scene: "a", shot: 2 }] }), true);
 });
 
 test("bible: only a speaker-first draft locks the 'Who is this' select", () => {
@@ -980,9 +999,24 @@ test("names: an open row counts its unsaved changes, one per field, and says it 
   assert.equal(NP.dirtyCount(was, { ...was, box: "Hooded Girl in Grey", moment: null }), 1);
   assert.equal(NP.dirtyCount(was, { ...was, exactCase: true }), 1);
   assert.equal(NP.dirtyCount(was, { box: "x", forms: [], exactCase: true, moment: "unset" }), 4);
-  assert.equal(NP.dirtyText(0), "No changes");
-  assert.equal(NP.dirtyText(1), "1 change not saved");
-  assert.equal(NP.dirtyText(3), "3 changes not saved");
+});
+test("names: the open row's line says No changes while Save is off, Not saved only when true", () => {
+  assert.deepEqual(plain(NP.saveLine(0, false)), { reason: "No changes", dirty: false });
+  assert.deepEqual(plain(NP.saveLine(2, false)), { reason: null, dirty: true });
+  assert.deepEqual(plain(NP.saveLine(1, true)), { reason: "Type what the text box shows", dirty: true });
+  assert.deepEqual(plain(NP.saveLine(0, true)), { reason: "Type what the text box shows", dirty: false });
+  assert.equal(NP.dirtyText, undefined);
+});
+test("names: a saved reload's toast carries Undo; any other note never does", () => {
+  assert.deepEqual(plain(NP.loadToast("Saved", "Pell: label")), { message: "Saved. Pell: label", error: false, undo: true });
+  assert.deepEqual(plain(NP.loadToast(NP.NOTES.waited, "Pell: waiting for later lines")),
+                   { message: NP.NOTES.waited, error: false, undo: true });
+  assert.deepEqual(plain(NP.loadToast("Saved", "")), { message: "Saved", error: false, undo: false });
+  for (const n of [NP.NOTES.undone, NP.NOTES.rewritten])
+    assert.deepEqual(plain(NP.loadToast(n, "Pell: label")), { message: n, error: false, undo: false });
+  for (const n of [NP.NOTES.stale, NP.NOTES.staleUndo, `${NP.NOTES.unsure} (x)`])
+    assert.deepEqual(plain(NP.loadToast(n, "Pell: label")), { message: n, error: true, undo: false });
+  assert.equal(NP.loadToast(null, "Pell: label"), null);
 });
 test("names: an open row's one Save decides with a chosen line, undecides, or edits", () => {
   assert.equal(NP.saveAction(null), "edit");
@@ -1141,7 +1175,7 @@ test("names: an answer's status says what the page does next", () => {
 });
 
 test("every static script of the room parses (a syntax error would only show in the browser)", () => {
-  for (const f of ["listen.js", "listen-panel.js", "listen-plan.js", "listen-strip.js"])
+  for (const f of ["listen.js", "listen-panel.js", "listen-plan.js", "listen-strip.js", "listen-review.js"])
     assert.doesNotThrow(() => new vm.Script(readFileSync(join(STATIC, f), "utf8"), { filename: f }), f);
 });
 
@@ -1153,6 +1187,18 @@ test("v1: speechOf's summary hold is exactly the event's own (the typed derivati
   LP.speechOf({ at: 0, kind: "summary", key: "summary", hold: false }, q);
   LP.speechOf({ at: 0, kind: "summary", key: "summary" }, q); // a movie's: no hold
   assert.deepStrictEqual(plain(said.map(a => a[3])), [true, null, null]);
+});
+
+// queue.js: the stage-change line (ADR 0092); the file's DOM half does not run without a document
+const QP = load("queue.js").QueuePlan;
+test("the stage-change line: a stage that emptied, and what appeared after it", () => {
+  assert.equal(QP.stageLine(null, { 1: 0, 2: 3 }), ""); // a first visit says nothing
+  assert.equal(QP.stageLine({ 1: 0, 2: 3, 3: 0 }, { 1: 0, 2: 2, 3: 1 }), ""); // nothing emptied
+  assert.equal(QP.stageLine({ 1: 0, 2: 1, 3: 0, 4: 0, 5: 0 }, { 1: 0, 2: 0, 3: 2, 4: 0, 5: 0 }),
+               "✓ Borders done · 2 leftovers appeared");
+  assert.equal(QP.stageLine({ 1: 1, 2: 4, 3: 1 }, { 1: 0, 2: 5, 3: 1 }), "✓ Disagree done · 1 border appeared");
+  assert.equal(QP.stageLine({ 3: 1, 2: 0 }, { 3: 0, 2: 1 }), "✓ Leftovers done"); // an earlier stage is not "later"
+  assert.equal(QP.stageLine({ 4: 0, 5: 1 }, { 4: 0, 5: 0 }), "✓ Check done");
 });
 
 // toast-plan.js: the toast's timing (ADR 0091, WCAG 2.2.1)
@@ -1196,8 +1242,37 @@ test("a key that only moves the focus, a modifier alone or a held key is not the
   assert.equal(TP.isAct("s", true), false);
   for (const k of ["s", "Enter", " ", "Escape", "ArrowRight"]) assert.equal(TP.isAct(k, false), true, k);
 });
-test("every static script of the toast parses", () => {
-  for (const f of ["toast-plan.js", "review.js"])
+// borders-plan.js: the border editor's clock, moved words and save state (ADR 0093)
+const BDP = load("borders-plan.js").BordersPlan;
+test("the clock reads m:ss.ss and never shows 60 seconds", () => {
+  assert.equal(BDP.clock(90), "1:30.00");
+  assert.equal(BDP.clock(5.5), "0:05.50");
+  assert.equal(BDP.clock(59.999), "1:00.00");
+  assert.equal(BDP.clock(0), "0:00.00");
+  assert.equal(BDP.clock(754.126), "12:34.13");
+});
+test("moved is in words, empty below half a frame", () => {
+  assert.equal(BDP.moved(-6), "6.00 s earlier");
+  assert.equal(BDP.moved(0.25), "0.25 s later");
+  assert.equal(BDP.moved(0.004), "");
+  assert.equal(BDP.moved(0), "");
+});
+test("the save state: untouched, moved, moved back, invalid by end and by start", () => {
+  const base = { start: 10, end: 30, savedStart: 10, savedEnd: 30, last: "end" };
+  assert.deepStrictEqual(plain(BDP.state(base)), { bad: false, dirty: false, why: "No border moved", error: null });
+  assert.deepStrictEqual(plain(BDP.state({ ...base, end: 25 })), { bad: false, dirty: true, why: "", error: null });
+  assert.deepStrictEqual(plain(BDP.state({ ...base, end: 30.0002 })).dirty, false);
+  assert.equal(BDP.state({ ...base, end: 30.004 }).dirty, false); // under half a frame: the same threshold as moved()
+  assert.equal(BDP.state({ ...base, end: 30 + 1 / 60 }).dirty, true); // a whole frame
+  assert.equal(BDP.state({ ...base, start: 10 - 1 / 60 }).dirty, true);
+  assert.deepStrictEqual(plain(BDP.state({ ...base, end: 8 })),
+    { bad: true, dirty: true, why: "Fix the end first", error: { row: "end", text: "Before the start" } });
+  assert.deepStrictEqual(plain(BDP.state({ ...base, start: 31, last: "start" })),
+    { bad: true, dirty: true, why: "Fix the start first", error: { row: "start", text: "After the end" } });
+  assert.equal(BDP.state({ ...base, start: 30, savedStart: 30, savedEnd: 30 }).bad, true); // equal is invalid
+});
+test("every static script of the toast and the leftover page parses", () => {
+  for (const f of ["toast-plan.js", "review.js", "leftover.js", "borders-plan.js"])
     assert.doesNotThrow(() => new vm.Script(readFileSync(join(STATIC, f), "utf8"), { filename: f }), f);
 });
 
@@ -1269,13 +1344,12 @@ test("disabled, pre-selected, motion, colour and contrast findings, in rule orde
   ], CANON);
   assert.deepStrictEqual(f.map(x => x.rule), ["colour", "disabled", "preselect", "motion", "contrast", "contrast"]);
 });
-test("colour: the accent top rule admits the next-step card (.ncard, no row open), not another card", () => {
-  // spec "The colour vocabulary", act here: the work card that holds the next action. The names card holds it only
-  // while no table row is open (spec: its rule turns ink then); the open row's rule is drift A15.
+test("colour: one accent rule on the names page: the card while no row is open, else an open row still to decide", () => {
+  // ADR 0093 Names 2: with a row open the card's rule turns ink and the open to-decide row holds the accent
   const rule = DR.COLOUR_RULES.find(r => r.token === "accent" && r.props.includes("border-top-color"));
   const parts = rule.allow.split(/,\s*(?![^(]*\))/);
   const cards = parts.filter(p => /card|nrow|entity/.test(p));
-  assert.deepStrictEqual(cards, [".card-rule.needs", ".work:not(:has(.nrow.open)) > .ncard"]);
+  assert.deepStrictEqual(cards, [".card-rule.needs", ".work:not(:has(.nrow.open)) > .ncard", ".nrow.open[data-group='card']"]);
 });
 test("judge: a drift case excuses only its own rules; a checked case that matched nothing is stale", () => {
   const drift = [{ id: "D1", selectors: [".x"], rules: ["size"] }, { id: "D9", selectors: [".y"], rules: ["colour"] },
@@ -1294,6 +1368,35 @@ test("judge: a case whose selectors matched nothing on any page is stale, whatev
   assert.deepStrictEqual(j.stale.map(x => x.id), ["D7", "D1"]);
   assert.match(j.stale[0].why, /matched nothing/);
 });
+test("keep circle: ink off --fleet-head or halo off --fleet-stage is colour; a drawing time is motion", () => {
+  // ADR 0092 Task 3: the check runs under reduced motion, where --dur is 0
+  const HEAD = "rgb(243, 239, 230)", STAGE = "rgb(27, 24, 19)";
+  const c = o => rec({ circle: { ink: HEAD, halo: STAGE, dur: "0s", want: { ink: HEAD, halo: STAGE }, ...o } });
+  assert.deepStrictEqual(DR.circleFindings([c({})]), []);
+  const f = DR.circleFindings([c({ ink: "rgb(194, 80, 31)" }), c({ halo: HEAD }), c({ dur: "0s, 0.25s" }), rec({})]);
+  assert.deepStrictEqual(f.map(x => x.rule), ["colour", "colour", "motion"]);
+  assert.match(f[0].got, /ink rgb\(194, 80, 31\).*--fleet-head/);
+  assert.match(f[1].got, /halo .*--fleet-stage/);
+  assert.match(f[2].got, /0\.25s/);
+  assert.deepStrictEqual(DR.findings([c({ ink: STAGE })], CANON).map(x => x.rule), ["colour"]);
+  assert.deepStrictEqual(DR.CIRCLE, { sel: ".gp", ink: ".gp-ink", halo: ".gp-halo", tokens: { ink: "fleet-head", halo: "fleet-stage" } });
+  assert.ok(DR.KINDS.some(([k, s]) => k === "keep-circle" && s === DR.CIRCLE.sel));
+});
+test("kinds: the chapter's row button is sized before secondary; its strip block is a chart mark, not sized", () => {
+  const at = k => DR.KINDS.findIndex(([x]) => x === k);
+  assert.ok(at("row-button") >= 0 && at("row-button") < at("secondary"));
+  assert.ok(at("strip-block") >= 0 && at("strip-block") < at("secondary"));
+  assert.ok(DR.SIZED.includes("row-button") && !DR.SIZED.includes("strip-block"));
+  assert.deepStrictEqual(DR.KINDS.filter(([k]) => k === "row-button" || k === "strip-block"),
+                         [["row-button", ".rowbtn"], ["strip-block", ".cstrip .sb"]]);
+});
+test("kinds: an image button on the stage is an image button, not a stage button; the tile's frame is edged", () => {
+  const at = k => DR.KINDS.findIndex(([x]) => x === k);
+  assert.ok(at("image-button") >= 0 && at("image-button") < at("stage-button"));
+  assert.ok(at("segment") < at("stage-button"));
+  assert.match(DR.EDGED, /figure\.tile \.tframe/);
+  assert.doesNotMatch(DR.EDGED, /figure\.cand/);
+});
 test("stripUserAction: hover, focus and active go; a bare state becomes *; other pseudo-classes stay", () => {
   assert.equal(DR.stripUserAction(".bible .cands .row button:hover:not(:disabled)"), ".bible .cands .row button:not(:disabled)");
   assert.equal(DR.stripUserAction(".ncard .field:focus"), ".ncard .field");
@@ -1301,4 +1404,316 @@ test("stripUserAction: hover, focus and active go; a bare state becomes *; other
   assert.equal(DR.stripUserAction(".a > :hover"), ".a > *");
   assert.equal(DR.stripUserAction(":focus-visible"), "*");
   assert.equal(DR.stripUserAction(".w:focus-within"), ".w:focus-within");
+});
+
+// chapter-plan.js: the chapter view's words, ranges, hash and anchors (ADR 0093)
+const CP = load("chapter-plan.js").ChapterPlan;
+test("ChapterPlan.clock and range floor whole seconds", () => {
+  assert.equal(CP.clock(59.9), "0:59");
+  assert.equal(CP.clock(252), "4:12");
+  assert.equal(CP.range(84, 252), "1:24 to 4:12");
+});
+test("ChapterPlan.word: a word only when the scene needs you", () => {
+  assert.deepEqual(plain(CP.word("conflict")), ["bad", "problem"]);
+  assert.deepEqual(plain(CP.word("new")), ["todo", "to review"]);
+  assert.deepEqual(plain(CP.word("low")), ["todo", "to review"]);
+  assert.deepEqual(plain(CP.word("neighbour")), ["todo", "neighbour changed"]);
+  assert.deepEqual(plain(CP.word("stale")), ["stale", "stale"]);
+  assert.deepEqual(plain(CP.word("leftover")), ["todo", "to review"]);
+  assert.equal(CP.word("done"), null);
+  assert.equal(CP.word("muted"), null);
+});
+test("ChapterPlan.acceptanceNote words only the sides outside the band", () => {
+  assert.equal(CP.acceptanceNote({ start_frames: -1, end_frames: 4, start_out: false, end_out: true }),
+    "The run moved the end 0.07 s from your border.");
+  assert.equal(CP.acceptanceNote({ start_frames: -3, end_frames: 4, start_out: true, end_out: true }),
+    "The run moved the start 0.05 s and the end 0.07 s from your border.");
+  assert.equal(CP.acceptanceNote({ start_frames: 1, end_frames: 0, start_out: false, end_out: false }), null);
+  assert.equal(CP.acceptanceNote(null), null);
+});
+const DATA = {
+  scenes: [{ scene: "d1-s001", start: 0, end: 12 }, { scene: "d1-s002", start: 12, end: 34 },
+           { scene: "d1-s003", start: 40, end: 58 }],
+  leftovers: [{ start: 34, end: 38, url: "/leftover/d1/34.000-38.000" }],
+  skipped: [{ id: "d1-x001", start: 38, end: 40 }],
+};
+test("ChapterPlan.items are in story order with their keys", () => {
+  assert.deepEqual(plain(CP.items(DATA).map(i => [i.kind, i.key])),
+    [["scene", "d1-s001"], ["scene", "d1-s002"], ["leftover", "34.000-38.000"], ["skipped", "d1-x001"],
+     ["scene", "d1-s003"]]);
+  assert.equal(CP.address("/leftover/d1/34.000-38.000"), "34.000-38.000");
+});
+test("ChapterPlan hash round-trips and rejects junk", () => {
+  assert.deepEqual(plain(CP.parseHash("#s=d1-s003")), { kind: "s", value: "d1-s003" });
+  assert.deepEqual(plain(CP.parseHash("#l=Wp__%3A4")), { kind: "l", value: "Wp__:4" });
+  assert.equal(CP.parseHash("#q=1"), null);
+  assert.equal(CP.parseHash(""), null);
+  assert.equal(CP.formatHash({ kind: "l", value: "Wp__:4" }), "#l=Wp__%3A4");
+});
+test("ChapterPlan.resolve keeps, re-finds by midpoint, or falls back", () => {
+  const items = CP.items(DATA), lines = [{ event: "E", order: 4, t: 14 }];
+  assert.deepEqual(plain(CP.resolve({ kind: "s", value: "d1-x001" }, items, lines, "d1-s002")), { kind: "s", value: "d1-x001" });
+  assert.deepEqual(plain(CP.resolve({ kind: "l", value: "E:4" }, items, lines, null)), { kind: "l", value: "E:4" });
+  // a leftover made into a scene: its old range now lies in d1-s002
+  assert.deepEqual(plain(CP.resolve({ kind: "x", value: "20.000-30.000" }, items, lines, null)), { kind: "s", value: "d1-s002" });
+  assert.deepEqual(plain(CP.resolve({ kind: "x", value: "34.000-38.000" }, items, lines, null)), { kind: "x", value: "34.000-38.000" });
+  assert.deepEqual(plain(CP.resolve({ kind: "s", value: "gone" }, items, lines, "d1-s003")), { kind: "s", value: "d1-s003" });
+  assert.deepEqual(plain(CP.resolve(null, items, lines, null)), { kind: "s", value: "d1-s001" });
+  assert.equal(CP.resolve(null, [], [], null), null);
+});
+test("ChapterPlan.anchorOf puts the narrow panel under a row", () => {
+  const items = CP.items(DATA);
+  assert.equal(CP.anchorOf(items, "d1-s002"), "d1-s002");
+  assert.equal(CP.anchorOf(items, "34.000-38.000"), "34.000-38.000");
+  assert.equal(CP.anchorOf(items, "d1-x001"), "34.000-38.000");
+  assert.equal(CP.anchorOf([{ kind: "skipped", key: "k" }], "k"), null);
+});
+test("ChapterPlan.parseKeys and choiceFact", () => {
+  assert.deepEqual(plain(CP.parseKeys(" E:4, ,E:5,E:4 ")), ["E:4", "E:5"]);
+  assert.equal(CP.choiceFact({ keys: [], none: true }), "No choices");
+  assert.equal(CP.choiceFact({ keys: ["E:4"], none: false }), "1 choice line");
+  assert.equal(CP.choiceFact({ keys: ["E:4", "E:5"], none: false }), "2 choice lines");
+  assert.equal(CP.choiceFact({ keys: [], none: false }), "");
+});
+
+// pass2-plan.js: the pass 2 page's rules, one text at a time (ADR 0093)
+const P2 = load("pass2-plan.js").Pass2Plan;
+const P2T = [
+  { id: "orientation", place: "Before the first line", proposes: false, suggested: null, bcap: 10, fcap: 20 },
+  { id: "box:e:3", place: "At Bram's line", proposes: true, suggested: "detail", bcap: 10, fcap: 20 },
+  { id: "silent:1", place: "After line 1", proposes: true, suggested: "essential", bcap: 10, fcap: 20 },
+];
+const p2state = () => ({
+  texts: { orientation: { brief: "a", full: "b" }, "box:e:3": { brief: "c", full: "d" }, "silent:1": { brief: "e", full: "f" } },
+  imp: { orientation: null, "box:e:3": null, "silent:1": null },
+  ver: { orientation: null, "box:e:3": null, "silent:1": null },
+});
+const p2clone = o => JSON.parse(JSON.stringify(o));
+const P2IDS = P2T.map(t => t.id);
+
+test("pass2 nextOpen: the next text after this one without a verdict, wrapping; it stays when all have one", () => {
+  assert.equal(P2.nextOpen(P2IDS, { orientation: "correct" }, 0), 1);
+  assert.equal(P2.nextOpen(P2IDS, { orientation: "correct", "box:e:3": "wrong" }, 0), 2); // skips a judged one
+  assert.equal(P2.nextOpen(P2IDS, { "silent:1": "unsure" }, 2), 0); // wraps to the first
+  assert.equal(P2.nextOpen(P2IDS, { orientation: "correct", "box:e:3": "wrong", "silent:1": "unsure" }, 1), 1);
+  assert.equal(P2.nextOpen(P2IDS, {}, 0), 1); // moves on even when this text has no verdict either
+  assert.equal(P2.nextOpen([], {}, 0), 0);
+});
+test("pass2 toggle: pressing the pressed value clears it", () => {
+  assert.equal(P2.toggle(null, "correct"), "correct");
+  assert.equal(P2.toggle("correct", "correct"), null);
+  assert.equal(P2.toggle("correct", "wrong"), "wrong");
+});
+test("pass2 counter: nothing far from the cap, 'N left' from 80%, 'N over' past it", () => {
+  assert.deepEqual(plain(P2.counter(7, 10)), { text: "", over: false });
+  assert.deepEqual(plain(P2.counter(8, 10)), { text: "2 left", over: false });
+  assert.deepEqual(plain(P2.counter(10, 10)), { text: "0 left", over: false });
+  assert.deepEqual(plain(P2.counter(22, 10)), { text: "12 over", over: true });
+});
+test("pass2 primaryState: over a cap first, then a missing importance, then saved with nothing new", () => {
+  const cur = p2state(), saved = p2clone(cur);
+  assert.deepEqual(plain(P2.primaryState(P2T, cur, saved, false)), { disabled: true, why: "2 texts need an importance" });
+  cur.imp["box:e:3"] = "detail";
+  assert.equal(P2.primaryState(P2T, cur, saved, false).why, "1 text needs an importance");
+  cur.imp["silent:1"] = "essential";
+  assert.deepEqual(plain(P2.primaryState(P2T, cur, saved, false)), { disabled: false, why: "" });
+  cur.texts["box:e:3"].brief = "x".repeat(22);
+  assert.equal(P2.primaryState(P2T, cur, saved, false).why, "At Bram's line: the brief is 12 over");
+  cur.texts["box:e:3"].brief = "c";
+  cur.texts.orientation.full = "y".repeat(21);
+  assert.equal(P2.primaryState(P2T, cur, saved, false).why, "Before the first line: the full text is 1 over");
+  cur.texts.orientation.full = "b";
+  const same = p2clone(cur);
+  assert.equal(P2.primaryState(P2T, cur, same, false).disabled, false); // never reviewed: a first confirm is allowed
+  assert.deepEqual(plain(P2.primaryState(P2T, cur, same, true)), { disabled: true, why: "Saved; nothing new" });
+  cur.ver.orientation = "correct";
+  assert.deepEqual(plain(P2.primaryState(P2T, cur, same, true)), { disabled: false, why: "" });
+});
+test("pass2 changes: texts, importance and verdicts counted apart", () => {
+  const saved = p2state(), cur = p2clone(saved);
+  assert.deepEqual(plain(P2.changes(P2T, cur, saved)), { t: 0, i: 0, v: 0, n: 0 });
+  cur.texts.orientation.brief = "z"; cur.texts.orientation.full = "zz"; // one text, however many fields
+  cur.imp["box:e:3"] = "detail"; cur.ver.orientation = "correct"; cur.ver["silent:1"] = "wrong";
+  assert.deepEqual(plain(P2.changes(P2T, cur, saved)), { t: 1, i: 1, v: 2, n: 4 });
+});
+test("pass2 reviewBody: every text; importance and verdicts only when one changed, each as the whole map", () => {
+  const saved = p2state();
+  saved.imp = { orientation: null, "box:e:3": "detail", "silent:1": "essential" };
+  const cur = p2clone(saved);
+  assert.deepEqual(plain(P2.reviewBody(P2T, cur, saved)), { action: "review", texts: [
+    { id: "orientation", brief: "a", full: "b" },
+    { id: "box:e:3", brief: "c", full: "d", importance: "detail" },
+    { id: "silent:1", brief: "e", full: "f", importance: "essential" }] });
+  cur.imp["box:e:3"] = "essential"; cur.ver.orientation = "correct";
+  const body = plain(P2.reviewBody(P2T, cur, saved));
+  assert.deepEqual(body.importance, { "box:e:3": "essential", "silent:1": "essential" });
+  assert.deepEqual(body.verdicts, { orientation: "correct" });
+  const was = p2clone(cur);
+  cur.ver.orientation = null; // pressing the pressed verdict cleared it: the whole map, now empty
+  assert.deepEqual(plain(P2.reviewBody(P2T, cur, was)).verdicts, {});
+});
+test("pass2 restAnswers: the suggestion for each unanswered text that asks for importance", () => {
+  const cur = p2state();
+  cur.imp["box:e:3"] = "essential";
+  assert.deepEqual(plain(P2.restAnswers(P2T, cur)), { "silent:1": "essential" });
+  assert.deepEqual(plain(P2.restAnswers([{ ...P2T[1], suggested: null }], p2state())), {});
+});
+test("pass2 savedMessage: the parts that changed, or Review saved.", () => {
+  assert.equal(P2.savedMessage({ t: 2, i: 0, v: 5 }), "Review saved: 2 texts, 5 verdicts.");
+  assert.equal(P2.savedMessage({ t: 1, i: 2, v: 1 }), "Review saved: 1 text, 2 importance, 1 verdict.");
+  assert.equal(P2.savedMessage({ t: 0, i: 0, v: 0 }), "Review saved.");
+});
+test("pass2 progressLine and rowStatus", () => {
+  assert.equal(P2.progressLine(P2T, { orientation: "correct" }), "1 of 3 have a verdict.");
+  assert.equal(P2.progressLine(P2T, { orientation: "correct", "box:e:3": "wrong", "silent:1": "unsure" }),
+               "Every text has a verdict.");
+  assert.equal(P2.progressLine([], {}), "No texts in this draft.");
+  const cur = p2state();
+  cur.texts["box:e:3"].brief = "x".repeat(11);
+  assert.equal(P2.rowStatus(P2T[0], cur), "todo");
+  assert.equal(P2.rowStatus(P2T[1], cur), "over");
+  cur.ver["box:e:3"] = "wrong";
+  assert.equal(P2.rowStatus(P2T[1], cur), "judged"); // a verdict wins: the list says what is left to judge
+});
+test("pass2 keyAction: J K 1 2 3 E D U; nothing while typing or with a modifier; E and D only where asked", () => {
+  const k = (key, o = {}) => P2.keyAction(key, { typing: false, mods: false, proposes: true, ...o });
+  assert.deepEqual(["j", "J", "k", "u", "1", "2", "3", "e", "d"].map(x => k(x)),
+                   ["next", "next", "prev", "undo", "verdict:correct", "verdict:wrong", "verdict:unsure",
+                    "importance:essential", "importance:detail"]);
+  assert.equal(k("e", { proposes: false }), null);
+  assert.equal(k("1", { typing: true }), null);
+  assert.equal(k("j", { mods: true }), null);
+  for (const x of ["4", "F1", "Enter", "x", ""]) assert.equal(k(x), null, x);
+});
+
+// listen-review.js: the listening room's page rules (ADR 0093)
+const LR = load("pass2join.js", "pass2-plan.js", "listen-plan.js", "listen-review.js").ListenReview;
+const DOC_V2 = { schema: "pass2-v2", kind: "evt", entries: [
+  { id: "orientation", seq: 1, type: "orientation", importance: "essential", brief: "Morning.", full: "Morning in a square.", shots: [1] },
+  { id: "box:demo_002:3", seq: 2, type: "box", event: "demo_002", order: 3, importance: "essential", brief: "A satchel.", full: "A satchel on the cobbles.", shots: [2] },
+  { id: "silent:1", seq: 3, type: "silent", importance: "detail", after: "demo_002:3", offset: 0, room: 2.5, fits_chars: 37, brief: "Pigeons.", full: "Pigeons circle.", shots: [3] },
+  { id: "box:demo_002:4", seq: 4, type: "box", event: "demo_002", order: 4, importance: "detail", brief: "A bell.", full: "A bell rings.", shots: [4] },
+] };
+const ROOM_B = { ...ROOM, lines: [{ ...ROOM.lines[0], speaker: "Bram" }, ROOM.lines[1]] };
+const V1_DOC = { summary: ENTRIES.summary, lines: ENTRIES.lines };
+
+test("mss: whole seconds rounded down, never 0:60", () => {
+  for (const [t, want] of [[0, "0:00"], [4.9, "0:04"], [59.99, "0:59"], [60, "1:00"], [754.2, "12:34"], [-1, "0:00"]])
+    assert.equal(LR.mss(t), want, String(t));
+});
+
+test("placeOf says where a text sits in words, never an id", () => {
+  const items = LR.itemsOf(DOC_V2);
+  assert.deepEqual(plain(items.map(i => LR.placeOf(i, ROOM_B))),
+    ["Scene opening", "At Bram's line", "Quiet moment after line 3", "At line 4"]);
+  assert.equal(LR.placeOf({ id: "c", type: "choice", key: "demo_002:3" }, ROOM_B), "At Bram's choice");
+  assert.equal(LR.placeOf({ id: "c", type: "choice", key: "demo_002:4" }, ROOM_B), "At the choice at line 4");
+  assert.equal(LR.placeOf({ id: "card", type: "card" }, ROOM_B), "Before playback");
+  assert.equal(LR.placeOf({ id: "recap", type: "recap" }, MOVIE), "After the movie");
+  assert.equal(LR.placeOf({ id: "silent:2", type: "silent", at: 6.2 }, MOVIE), "Quiet moment at 0:06");
+  assert.equal(LR.placeOf({ id: "silent:3", type: "silent" }, ROOM_B), "Quiet moment before line 1");
+  assert.equal(LR.placeOf({ id: "summary" }, EVT), "Scene opening");
+  assert.equal(LR.placeOf({ id: "demo_002:4", event: "demo_002", order: 4 }, EVT), "At Bram's line");
+  assert.equal(LR.placeOf({ id: "demo_001:1", event: "demo_001", order: 1, at: 6.2, gap: 1.3 }, MOVIE), "Quiet moment after line 1");
+  for (const i of items) assert.ok(!/demo_|box:|silent:/.test(LR.placeOf(i, ROOM_B)));
+});
+
+test("scriptRows: the lines and the texts in time order, a text after its line", () => {
+  const ids = rows => plain(rows.map(r => (r.kind === "line" ? `line ${r.key}` : r.id)));
+  assert.deepEqual(ids(LR.scriptRows(ROOM_B, LR.itemsOf(DOC_V2))),
+    ["orientation", "line demo_002:3", "box:demo_002:3", "silent:1", "line demo_002:4", "box:demo_002:4"]);
+  assert.deepEqual(ids(LR.scriptRows(EVT, LR.itemsOf(V1_DOC))),
+    ["summary", "line demo_002:3", "demo_002:3", "line demo_002:4", "demo_002:4", "line demo_002:5"]);
+});
+
+test("heard: the events that say a text in place, and the texts the mod says at these switches", () => {
+  const ent = LP.sourceOf(DOC_V2, null);
+  assert.equal(LR.heardIdOf({ kind: "describe", key: "box:demo_002:3" }, ent), "box:demo_002:3");
+  assert.equal(LR.heardIdOf({ kind: "summary", key: "orientation" }, ent), "orientation");
+  assert.equal(LR.heardIdOf({ kind: "gap", key: "silent:1" }, ent), "silent:1");
+  assert.equal(LR.heardIdOf({ kind: "open", key: "demo_002:4", entry: true }, ent), "box:demo_002:4");
+  assert.equal(LR.heardIdOf({ kind: "open", key: "demo_002:3", entry: false }, ent), null);
+  assert.equal(LR.heardIdOf({ kind: "voice-end", key: "demo_002:3" }, ent), null);
+  assert.equal(LR.idOf(ent, "demo_002:3"), "box:demo_002:3");
+  assert.equal(LR.idOf(LP.sourceOf(V1_DOC, null), "demo_002:3"), "demo_002:3");
+  // at verbosity essential the detail quiet moment is never said: it is not counted (spec Risks)
+  assert.deepEqual(plain([...LR.hearable(ROOM_B, ent, SWT)]),
+    [["orientation", 0], ["box:demo_002:3", 4], ["box:demo_002:4", 11]]);
+  assert.ok(LR.hearable(ROOM_B, ent, { ...SWT, verbosity: "every" }).has("silent:1"));
+  const hear = new Map([["a", 0], ["b", 4], ["c", 11]]);
+  assert.equal(LR.firstUnheardAt(hear, new Set(["a"])), 4);
+  assert.equal(LR.firstUnheardAt(hear, new Set(["a", "b", "c"])), null);
+  assert.equal(LR.heardCount(hear, new Set(["a", "gone"])), 1); // a text no longer said here does not count
+  assert.equal(LR.heardStoreKey("d1-s003", "ab12"), "fleet-listen-heard:d1-s003:ab12");
+  assert.equal(LR.heardStoreKey("d1-s003", ""), "fleet-listen-heard:d1-s003:none");
+});
+
+test("primaryState: listen first, then mark; edits, a missing importance and a done review block marking", () => {
+  const S = { hasV2: true, total: 3, heard: 0, dirty: 0, missing: 0, reviewed: false };
+  const p = s => plain(LR.primaryState({ ...S, ...s }));
+  const mark = (disabled, why) => ({ label: "Mark texts reviewed", act: "mark", disabled, why });
+  assert.deepEqual(p({ hasV2: false, heard: 1 }), { label: "Play from start", act: "play", disabled: false, why: "" });
+  assert.deepEqual(p({}), { label: "Play from start", act: "play", disabled: false, why: "0 of 3 texts heard" });
+  assert.deepEqual(p({ heard: 2 }), { label: "Keep listening", act: "keep", disabled: false, why: "2 of 3 texts heard" });
+  assert.deepEqual(p({ heard: 3, dirty: 2, missing: 1 }), mark(true, "Save your edits first"));
+  assert.deepEqual(p({ heard: 3, missing: 2 }), mark(true, "2 texts need an importance"));
+  assert.deepEqual(p({ heard: 3, missing: 1 }), mark(true, "1 text needs an importance"));
+  assert.deepEqual(p({ heard: 3, reviewed: true }), mark(true, "Reviewed on this pass 2 draft"));
+  assert.deepEqual(p({ heard: 3 }), mark(false, ""));
+  assert.equal(p({ total: 0 }).act, "mark"); // nothing said in place at these switches: nothing to wait for
+});
+
+test("the editor's counter shows only near the cap; the fit is a fact; caps by type", () => {
+  assert.deepEqual(plain(LR.counter(79, 100)), { text: "", over: false });
+  assert.deepEqual(plain(LR.counter(80, 100)), { text: "20 left", over: false });
+  assert.deepEqual(plain(LR.counter(100, 100)), { text: "0 left", over: false });
+  assert.deepEqual(plain(LR.counter(103, 100)), { text: "3 over", over: true });
+  assert.equal(LR.fitFact(DOC_V2.entries[2], 15), "The quiet moment fits about 37 characters");
+  assert.equal(LR.fitFact(DOC_V2.entries[1], 15), "");
+  assert.equal(LR.fitFact({ id: "demo_001:1", event: "demo_001", order: 1, at: 6.2, gap: 1.3 }, 15),
+    "The quiet moment fits about 19 characters");
+  assert.deepEqual(plain(LR.capsOf(DOC_V2.entries[2], DEFAULTS)), [100, 200]);
+  assert.deepEqual(plain(LR.capsOf({ id: "summary" }, DEFAULTS)), [120, 400]);
+  assert.deepEqual(plain(LR.capsOf({ id: "demo_002:3", event: "demo_002", order: 3 }, DEFAULTS)), [120, 200]);
+});
+
+test("answers: pass 2's importance is yours or empty (the model's is a suggestion); the draft's is its own", () => {
+  const corr = { entries: [
+    { id: "orientation", brief: "Dawn.", full: "Dawn in a square." },
+    { id: "box:demo_002:3", brief: "A satchel.", full: "A satchel on the cobbles.", importance: "detail" },
+    { id: "silent:1", brief: "Pigeons.", full: "Pigeons circle.", importance: "essential" },
+    { id: "box:demo_002:4", brief: "A bell.", full: "A bell rings.", importance: "detail" } ] };
+  const fresh = plain(LR.answersOf(DOC_V2, null, "machine"));
+  assert.deepEqual(fresh["box:demo_002:3"], { brief: "A satchel.", full: "A satchel on the cobbles.", importance: null });
+  assert.deepEqual(fresh.orientation, { brief: "Morning.", full: "Morning in a square." });
+  const saved = plain(LR.answersOf(DOC_V2, corr, "machine"));
+  assert.equal(saved.orientation.brief, "Dawn.");
+  assert.equal(saved["silent:1"].importance, "essential");
+  assert.equal(plain(LR.answersOf(DOC_V2, null, "draft"))["box:demo_002:3"].importance, "essential");
+  assert.deepEqual(plain(LR.suggestionsOf(DOC_V2)), { "box:demo_002:3": "essential", "silent:1": "detail", "box:demo_002:4": "detail" });
+  assert.equal(LR.missing(fresh, DOC_V2), 3);
+  assert.equal(LR.missingWhy(1), "1 text needs an importance");
+  const filled = LR.useSuggested(fresh, DOC_V2);
+  assert.equal(filled.n, 3);
+  assert.equal(plain(filled.answers)["silent:1"].importance, "detail");
+  assert.equal(fresh["silent:1"].importance, null); // a copy: the old answers stay for Undo
+  const one = { ...fresh, "silent:1": { ...fresh["silent:1"], importance: "essential" } };
+  assert.equal(LR.useSuggested(one, DOC_V2).n, 2);
+  assert.equal(plain(LR.useSuggested(one, DOC_V2).answers)["silent:1"].importance, "essential"); // an answer stays
+  assert.equal(LR.dirtyCount(fresh, fresh), 0);
+  const ed = { ...fresh, orientation: { ...fresh.orientation, brief: "Noon." }, "silent:1": { ...fresh["silent:1"], importance: "detail" } };
+  assert.equal(LR.dirtyCount(ed, fresh), 2);
+  assert.equal(LR.dirtyCount(ed, fresh, ["brief", "full"]), 1);
+  assert.deepEqual(plain(LR.bodyOf(DOC_V2, saved)).entries[0], { id: "orientation", brief: "Dawn.", full: "Dawn in a square." });
+  assert.deepEqual(plain(LR.bodyOf(DOC_V2, fresh)).entries[1],
+    { id: "box:demo_002:3", brief: "A satchel.", full: "A satchel on the cobbles.", importance: null });
+  assert.deepEqual(plain(LR.bodyOf(V1_DOC, LR.answersOf(V1_DOC, null, "draft"))), { summary: { brief: "Summary.", full: "Summary, in full." },
+    lines: [{ event: "demo_002", order: 3, brief: "Three.", full: "Three, in full." }, { event: "demo_002", order: 4, brief: "Four.", full: "Four, in full." }] });
+});
+
+test("save words, and the texts over a voice", () => {
+  assert.equal(LR.saveMessage(["draft", "machine"]), "Draft and pass 2 edits saved.");
+  assert.equal(LR.saveMessage(["draft"]), "Draft saved.");
+  assert.equal(LR.saveMessage(["machine"]), "Pass 2 edits saved.");
+  assert.deepEqual(plain([...LR.overVoiceIds([{ key: "a", overVoice: true }, { key: "b", overVoice: false }, { key: "", overVoice: true }])]), ["a"]);
 });

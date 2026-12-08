@@ -273,10 +273,72 @@ def _fields(ids: _Ids, light: bool) -> str:
     )
 
 
+# the Keep circle's grease-pencil stroke, in the frame's 160x90 box (ADR 0092)
+_GP = "M40 10C78 0 140 4 152 36C162 70 104 92 52 86C14 82 2 58 12 34C20 18 40 10 66 8"
+
+
+def _tile(m: str = "", *, split: bool = False, measure: str = "", circle: str = "") -> str:
+    """A frame tile as the bible page builds it (ADR 0092). `m` is the saved answer ("", keep or drop), pressed with
+    data-saved (rule 4); `measure` and `circle` put attributes on the figure and on the circle's svg."""
+    seg = "".join(
+        f"<button type=button aria-pressed={'true data-saved' if a == m else 'false'} data-answer={a}>"
+        f"{a.title()}</button>"
+        for a in ("keep", "drop")
+    )
+    # after an answer the pressed segment says it (rule 7): the hint stays, unseen, so Keep | Drop never move
+    sug = "<span class='tsug quiet'>" if m else "<span class=tsug>"
+    data_m = m or '""'
+    return (
+        f"<figure class=tile{measure} data-key='d1-s001:2' data-m={data_m}"
+        f"{' data-split' if split else ''}>"
+        "<div class=tframe><button type=button class=thumb aria-label='Show d1-s001 shot 2 large'>"
+        f"<img loading=lazy src=\"{_FRAME}\" alt='d1-s001 shot 2' width=320 height=180></button>"
+        f"<svg class=gp viewBox='0 0 160 90' preserveAspectRatio=none aria-hidden=true focusable=false{circle}>"
+        f"<path class=gp-halo pathLength=1 d='{_GP}'/><path class=gp-ink pathLength=1 d='{_GP}'/></svg>"
+        "<span class='pill stale tsplit'>Splits off</span></div>"
+        "<figcaption title='d1-s001 shot 2 · &ldquo;Hold the rope, the ferry will not wait for the tide.&rdquo;'>"
+        "<a href='#'>d1-s001 shot 2</a><span class=line> · &ldquo;Hold the rope, the ferry will not wait for the "
+        "tide.&rdquo;</span></figcaption>"
+        f"<div class=trow>{sug}Suggested: keep</span>"
+        f"<div class=seg role=group aria-label='d1-s001 shot 2' data-decision>{seg}</div></div>"
+        f"<button type=button class=tsplit-toggle aria-pressed={'true' if split else 'false'}>Splits off</button>"
+        "</figure>"
+    )
+
+
+def _tiles(light: bool) -> str:
+    stage = "<div class=stage>{}</div>".format
+    return _row(
+        "Frame tile",
+        "figure.tile",
+        [
+            _cell("unanswered", stage(_tile(measure=" data-sg-measure")), canon=light),
+            _cell("Keep, the circle drawn", stage(_tile("keep"))),
+            _cell("Drop", stage(_tile("drop"))),
+            _cell("Splits off", stage(_tile("keep", split=True))),
+        ],
+    ) + _row(
+        "Keep circle",
+        ".gp",
+        [_cell("drawn", stage(_tile("keep", circle=" data-sg-measure")))],
+    )
+
+
 def _rows(ids: _Ids, light: bool) -> str:
     rows = (
         "<div class=lrow>Ch. 1, scene 3 " + pages.pill("todo", "to review") + "</div>"
         "<div class=lrow aria-current=true>Ch. 1, scene 4</div>"
+    )
+    rowbtn = lambda a: (  # the chapter's whole-row target (ADR 0093): time range, muted id, a pill
+        f"<ul class=slist><li><button type=button class=rowbtn{a}>"
+        "1:24 to 4:12 <span class=dim>d1-s003</span> "
+        + pages.pill("todo", "to review")
+        + "</button></li></ul>"
+    )
+    block = lambda state, word, cur="": (  # one strip block, as chapter.js draws it (ADR 0093)
+        "<div class=cstrip><button type=button class='sb "
+        f"{state}' style='left:1px;width:calc(100% - 2px)' aria-label='1:24 to 4:12, {word}'{cur}>"
+        "</button></div>"
     )
     return "".join(
         [
@@ -284,6 +346,19 @@ def _rows(ids: _Ids, light: bool) -> str:
                 "List row, current row",
                 ".lrow",
                 [_cell("paper", rows), _cell("on the stage", f"<div class=stage>{rows}</div>")],
+            ),
+            _row("Row button", ".rowbtn", _states(rowbtn, ids, light, disabled=False)),
+            _row(
+                "Strip block",
+                ".cstrip .sb",
+                [
+                    _cell("to review", block("new", "to review")),
+                    _cell("confirmed", block("done", "confirmed")),
+                    _cell("problem", block("conflict", "problem")),
+                    _cell("leftover", block("leftover", "to review")),
+                    _cell("skipped", block("skipped", "skipped")),
+                    _cell("selected", block("new", "to review", " aria-current=true")),
+                ],
             ),
             _row(
                 "Work card",
@@ -297,6 +372,67 @@ def _rows(ids: _Ids, light: bool) -> str:
                         "other",
                         "<article class=card-rule><h3>Pell</h3><p class=dim>Market, chapter 1</p></article>",
                     ),
+                ],
+            ),
+            _row(
+                "Progress bar",
+                ".progress-bar",
+                [
+                    _cell(
+                        "12 of 21",
+                        "<div class=progress><p class=progress-line>12 of 21 done in d1</p>"
+                        "<div class=progress-bar role=progressbar aria-valuenow=12 aria-valuemax=21 "
+                        "aria-label='12 of 21 done in d1' data-sg-measure>"
+                        "<i style='width:57%'></i></div></div>",
+                        canon=light,
+                    )
+                ],
+            ),
+            _row(
+                "Chapter-position bar",
+                ".posbar",
+                [
+                    _cell(
+                        "a scene",
+                        "<div class=posbar role=img aria-label='6:52 to 7:41 of 38:40' data-sg-measure>"
+                        "<span style='left:10%'></span><span style='left:30%'></span>"
+                        "<b style='left:17.8%;width:2.1%'></b></div>"
+                        "<p class=posbar-time>6:52 to 7:41 of 38:40</p>",
+                        canon=light,
+                    ),
+                    _cell(
+                        "a leftover",
+                        "<div class=posbar role=img aria-label='7:41 to 8:12 of 38:40' data-sg-measure>"
+                        "<span style='left:10%'></span><span style='left:30%'></span>"
+                        "<b class=leftover style='left:19.9%;width:1.3%'></b></div>"
+                        "<p class=posbar-time>7:41 to 8:12 of 38:40</p>",
+                    ),
+                ],
+            ),
+            _row(
+                "Leftover player",
+                ".lplayer",
+                [
+                    _cell(
+                        "rest",
+                        "<div class=lplayer data-sg-measure><div class=stage>"
+                        "<video controls preload=metadata></video></div></div>",
+                        canon=light,
+                    )
+                ],
+            ),
+            _row(
+                "Queue card",
+                ".qcard",
+                [
+                    _cell(
+                        "holds the next action",
+                        "<article class='qcard card-rule needs'><h3>d1-s004</h3>"
+                        "<p class=stages>Check <span class=n>3 of 8</span></p>"
+                        "<div class=acts><button type=button class='btn p'>Open</button>"
+                        "<button type=button class=linkish>Skip for now</button></div>"
+                        "<p class=moment role=status><span class=ok>&check;</span> Pass 1 is done.</p></article>",
+                    )
                 ],
             ),
             _row(
@@ -320,6 +456,7 @@ def _rows(ids: _Ids, light: bool) -> str:
                     )
                 ],
             ),
+            _tiles(light),
             _row(
                 "Note",
                 ".note",
@@ -420,7 +557,7 @@ def _toasts(ids: _Ids, light: bool) -> str:
                     ),
                     _cell(
                         "moved",
-                        "<div class=stage><span class=moved data-sg-measure>moved +12 frames</span></div>",
+                        "<div class=stage><span class=moved data-sg-measure>6.00 s earlier</span></div>",
                     ),
                 ],
             ),
@@ -437,7 +574,6 @@ DRIFT: tuple[Drift, ...] = (
         "controls 33 to 58px high; canonical is 40",
         (
             ".cand .play",
-            ".bible .cands .row button",
             "#lightbox button",
             ".filters input[type=search]",
             ".nrow .fields input.box",
@@ -448,39 +584,6 @@ DRIFT: tuple[Drift, ...] = (
         ("size",),
         "<div class=cand><button type=button class=play>Play</button></div>",
         "<div class=stage><button type=button>Play</button></div>",
-    ),
-    Drift(
-        "D3",
-        "bible",
-        "Save fades to .6 when saved; canonical is .45 with a reason",
-        (),
-        (),
-        "<div class=bible><button type=button class=save>Saved</button></div>",
-        "<button type=button class=btn>Save</button>",
-    ),
-    Drift(
-        "D4",
-        "bible",
-        "stage-like buttons outside .stage, edged in --fleet-ink",
-        ("#lightbox button", ".bible .cands .row button"),
-        (),  # D1 excuses their size; no contrast finding: shown, not checked
-        "<div class=bible><div class=cands><div class=row><button type=button>Not this one</button></div></div></div>",
-        "<div class=stage><button type=button>Not this one</button></div>",
-    ),
-    Drift(
-        "D5",
-        "names, chapter, bible",
-        "five selected styles; canonical is the pressed segment",
-        (
-            ".ncard button.ans.p",
-            ".strip .ring",
-            ".bible .cands .place-marker",
-            ".alignment .dot.sel",
-        ),
-        ("primary", "colour"),
-        "<div class=ncard><button type=button class='ans p'>Name</button></div>",
-        "<div class=seg role=group aria-label=Kind><button type=button aria-pressed=true>Name</button>"
-        "<button type=button aria-pressed=false>Label</button></div>",
     ),
     Drift(
         "D6",
@@ -496,7 +599,6 @@ DRIFT: tuple[Drift, ...] = (
         "bible, names, queue",
         "hover rules the forced-state check cannot reach",
         (
-            ".bible .cands .row button:hover:not(:disabled)",
             "ul.todo a:hover",
             ".nrow .open-row:hover:not(:disabled)",
             ".cand .play:hover:not(:disabled)",
@@ -506,42 +608,6 @@ DRIFT: tuple[Drift, ...] = (
         "<div class=stage><button type=button data-force=hover>Play</button></div>",
     ),
     Drift(
-        "D8",
-        "pass 2",
-        "a badge inside a small heading",
-        ("h3 .badge",),
-        (),
-        "<h3>box:demo_002:3 <span class=badge>sampled</span></h3>",
-        "<h3>box:demo_002:3</h3><p class=dim>sampled</p>",
-    ),
-    Drift(
-        "D9",
-        "queue",
-        "pills that hold whole sentences",
-        (),
-        (),
-        "<span class='pill plain'>the start moved after pass 1 ran on this scene</span>",
-        "<span class='pill stale'>stale</span> the start moved after pass 1 ran",
-    ),
-    Drift(
-        "D10",
-        "history",
-        "kinds as coloured chips; revert in --stale",
-        (),  # the demo draws no revert row; the rule is still in review.css: shown, not checked
-        (),
-        "<table class=history><tr><td><span class='kind revert'>revert</span></td></tr></table>",
-        "<p>Revert</p>",
-    ),
-    Drift(
-        "D12",
-        "bible",
-        "unsaved marked in --accent",
-        (),  # the demo draws no filled, unsaved card; the rules are still in review.css: shown, not checked
-        (),
-        "<div class=bible><p class=flag>edited</p></div>",
-        "<span class=dirty>Not saved</span>",
-    ),
-    Drift(
         "D15",
         "names",
         "a caps label at its own size",
@@ -549,15 +615,6 @@ DRIFT: tuple[Drift, ...] = (
         (),
         "<div class=nhead><span>Name</span></div>",
         "<p class=sect>Name</p>",
-    ),
-    Drift(
-        "D16",
-        "chapter",
-        "uppercase labels on the stage",
-        (".stage.plot .sect",),
-        (),
-        "<div class='stage plot'><p class=sect>Alignment</p></div>",
-        "<div class=stage><p class=row-title>Alignment</p></div>",
     ),
     Drift(
         "D17",
@@ -582,31 +639,13 @@ DRIFT: tuple[Drift, ...] = (
         "<input type=text value='Wren' aria-label=Name>",
     ),
     Drift(
-        "D19",
-        "listen, history",
-        "current rows marked with an --accent bar",
-        (".entry-row.open", ".history tr.live td:first-child"),
-        ("colour",),
-        "<div class='entry-row open'>Line 4</div>",
-        "<div class=lrow aria-current=true>Line 4</div>",
-    ),
-    Drift(
         "D20",
-        "names, listen, history",
+        "names",
         "back links worded three ways",
         (".linkish.back",),
         (),
         "<button type=button class='linkish back'>&larr; Back</button>",
         "<button type=button class=linkish>&larr; Back to the queue</button>",
-    ),
-    Drift(
-        "D22",
-        "bible",
-        "buttons with no gap between them",
-        (".bible .card-actions",),
-        (),
-        "<div class=bible><span class=card-actions><button type=button>Split</button> <button type=button>Merge</button></span></div>",
-        "<div class=actions><button type=button class=btn>Split</button><button type=button class=btn>Merge</button></div>",
     ),
     Drift(
         "D23",
@@ -619,39 +658,12 @@ DRIFT: tuple[Drift, ...] = (
     ),
     Drift(
         "T1",
-        "pass 2, bible, names",
+        "bible, names",
         "facts as chips: the plain pill and .badge",
         (".pill.plain", ".badge"),
         (),
         "<span class='pill plain'>sampled</span>",
         "<span class=dim>sampled</span>",
-    ),
-    Drift(
-        "R2",
-        "borders, pass 2",
-        "a header line that says what the button will do (rule 2)",
-        (),
-        (),
-        "<span class=why>Looks right keeps the machine's borders.</span>",
-        "<p class=dim>No line; the toast says what happened, with Undo.</p>",
-    ),
-    Drift(  # removed by the names migration, one accent rule at a time
-        "A15",
-        "names",
-        "an open row's accent rule, and the names card's while a row is open",
-        (".nrow.open[data-group='card']", ".work:has(.nrow.open) > .ncard"),
-        ("colour",),
-        "<article class='nrow open' data-group=card><p>Wren</p></article>",
-        "<article class='nrow open'><p>Wren</p></article>",
-    ),
-    Drift(  # removed by the bible migration: Bible C replaces .ask
-        "A16",
-        "bible",
-        "the ask note's accent bar",
-        (".bible .ask",),
-        ("colour",),
-        "<div class=bible><p class=ask><b>Click the speaker</b> in one of these frames.</p></div>",
-        "<p class='note plain'><b>Ask</b>click the speaker in one of these frames.</p>",
     ),
 )
 

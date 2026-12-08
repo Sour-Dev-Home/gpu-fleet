@@ -1,7 +1,9 @@
 // Portfolio images of the review app, from `fleet-review demo` data only (ADR 0047): no game footage can appear.
-//   node review/tools/capture.mjs [out dir]     (default: <temp>/fleet-review-captures; needs ffmpeg and Edge)
+//   node review/tools/capture.mjs [out dir]     (default: <temp>/fleet-review-captures; needs uv, ffmpeg and Edge)
 // Writes PNG screenshots (light and dark, the chapter view included; plus every page at 1440 and 900 px wide, named
-// <page>-<light|dark>-<width>.png) and a short clip of a border being fixed, as GIF and MP4.
+// <page>-<light|dark>-<width>.png), a short clip of a border being fixed, as GIF and MP4, and last the queue, its list
+// view, the leftover page, the leftover card, the chapter view, names (as loaded and with Wren open) and History (as
+// loaded, and after a Revert with its toast) at 1280 and 390 px. A page that never gets ready stops the run.
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -11,6 +13,11 @@ import { click, press, sleep, startDemo, startEdge } from "./cdp.mjs";
 const out = resolve(process.argv[2] || join(tmpdir(), "fleet-review-captures"));
 mkdirSync(out, { recursive: true });
 const V = "document.getElementById('video')";
+// the chapter page has its payload: rows drawn and the panel titled (chapter-check.mjs READY)
+const CHAPTER = "document.querySelectorAll('li.srow').length > 0 && !!document.getElementById('p-title')";
+const WREN = "article.nrow[data-speaker='Wren']";
+const WREN_OPEN = `(document.querySelector("${WREN}.open") || document.querySelector("${WREN} .open-row")?.click(),` +
+  ` !!document.querySelector("${WREN}.open"))`;
 
 async function shot(b, name) {
   await sleep(250); // let transitions settle
@@ -31,8 +38,13 @@ async function fullShot(b, name) {
 
 async function seekTo(b, t) {
   await b.js(`${V}.currentTime = ${t}; 0`);
-  await b.until(`!${V}.seeking && ${V}.readyState >= 3`);
+  await waitReady(b, `!${V}.seeking && ${V}.readyState >= 3`);
   await sleep(700); // the browser's own loading spinner fades out after the frame arrives
+}
+
+// b.until answers false on a timeout: a shot of a page that never got ready is worse than none
+async function waitReady(b, expr, ms = 90000) {
+  if (!(await b.until(expr, ms))) throw new Error(`never ready: ${expr}`);
 }
 
 let demo, b;
@@ -47,27 +59,30 @@ try {
     await b.go(`${demo.base}/`);
     await shot(b, `queue-${t}`);
     await b.go(`${demo.base}/scene/d1-s006`);
-    await b.until(`${V}.readyState >= 2`, 90000);
+    await waitReady(b, `${V}.readyState >= 2`);
     await seekTo(b, 38.4);
     await shot(b, `scene-${t}`);
     await b.go(`${demo.base}/chapter/d1`);
-    await b.until("document.querySelectorAll('#alignment circle.dot').length > 0", 15000);
+    await waitReady(b, CHAPTER, 15000);
+    // the rebuilt page draws the alignment plot only while Timing details is open (ADR 0093)
+    await b.js("document.getElementById('timing').open = true; true");
+    await waitReady(b, "document.querySelectorAll('#alignment circle.dot').length > 0", 15000);
     await click(b, "#alignment circle.dot[data-order='4']"); // a weak line: the panel shows why
-    await b.until("document.getElementById('p-frame').complete && document.getElementById('p-frame').naturalWidth > 0" +
-                  " && document.getElementById('p-heard').textContent !== 'loading…'", 60000);
+    await waitReady(b, "document.getElementById('p-frame').complete && document.getElementById('p-frame').naturalWidth > 0" +
+                       " && document.getElementById('p-heard').textContent !== 'loading…'", 60000);
     await b.js("window.scrollTo(0, 0)");
     // taller viewport for this shot only, so the whole alignment plot and its time axis are in frame
     await b.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 1100, deviceScaleFactor: 2, mobile: false });
     await shot(b, `chapter-${t}`);
     await b.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 2, mobile: false });
     await b.go(`${demo.base}/scene/d1-s002/listen`);
-    await b.until(`document.getElementById('listen').dataset.ready === '1' && ${V}.readyState >= 2`, 90000);
+    await waitReady(b, `document.getElementById('listen').dataset.ready === '1' && ${V}.readyState >= 2`);
     await seekTo(b, 3.0);
     await shot(b, `listen-${t}`);
-    // the entries panel (Draft and Pass 2 side by side, line 3's row open) is below the fold: a taller frame, scrolled to it
+    // the script with a text's editor open, scrolled to it (ADR 0093): a taller frame
     await b.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 1100, deviceScaleFactor: 2, mobile: false });
-    await b.js("document.getElementById('entries').scrollIntoView({block: 'start', behavior: 'instant'})");
-    await shot(b, `listen-entries-${t}`);
+    await b.js("document.querySelector('#script li.text button')?.click(); document.getElementById('script-sec').scrollIntoView({block: 'start', behavior: 'instant'}); 0");
+    await shot(b, `listen-script-${t}`);
     await b.js("window.scrollTo(0, 0)");
     await b.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 2, mobile: false });
   }
@@ -76,13 +91,16 @@ try {
   // scene that ships a pass2.json, so pass 2 and the room show real rows; the queue's Model agreement table is the
   // demo's invented agreement fixture; d1-s002 is the borders page with a scene card.
   const images = "[...document.images].every(i => i.complete && i.naturalWidth > 0)";
+  // the bible page lazy-loads its tiles' images below the fold (bible-check.mjs READY)
+  const lazyImages = "[...document.images].every(i => (i.loading === 'lazy' && i.getBoundingClientRect().top >= innerHeight)" +
+    " || !i.currentSrc || (i.complete && i.naturalWidth > 0))";
   const PAGES = [
     ["queue", "/", "true"],
     ["scene-d1-s006", "/scene/d1-s006", `${V}.readyState >= 2`],
     ["scene-d1-s002", "/scene/d1-s002", `${V}.readyState >= 2 && ${images}`],
-    ["chapter-d1", "/chapter/d1", "document.querySelectorAll('#alignment circle.dot').length > 0"],
-    ["bible-d1", "/chapter/d1/bible", `document.querySelectorAll('.cands figure.cand').length >= 3 && ${images}`],
-    ["pass2-d1-s003", "/scene/d1-s003/pass2", `document.getElementById('save-texts') && ${images}`],
+    ["chapter-d1", "/chapter/d1", CHAPTER],
+    ["bible-d1", "/chapter/d1/bible", `document.querySelectorAll('article.entity:not([hidden]) figure.tile').length >= 1 && ${lazyImages}`],
+    ["pass2-d1-s003", "/scene/d1-s003/pass2", `document.getElementById('save-review') && ${images}`],
     ["listen-d1-s003", "/scene/d1-s003/listen", `document.getElementById('listen').dataset.ready === '1' && ${V}.readyState >= 2`],
     ["history-d1-s003", "/history/d1-s003", "true"],
     ["names", "/names", "document.querySelector('article.nrow') !== null"],
@@ -96,7 +114,7 @@ try {
       await b.theme(dark);
       for (const [name, path, ready] of PAGES) {
         await b.go(`${demo.base}${path}`);
-        await b.until(ready, 90000);
+        await waitReady(b, ready);
         if (name === "scene-d1-s006") await seekTo(b, 38.4);
         await shot(b, `${name}-${dark ? "dark" : "light"}-${width}`);
         await fullShot(b, `${name}-${dark ? "dark" : "light"}-${width}-full`);
@@ -106,13 +124,13 @@ try {
   await b.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 2, mobile: false });
   await b.theme(false);
   await b.go(`${demo.base}/scene/d1-s003`);
-  await b.until(`${V}.readyState >= 2`, 90000);
+  await waitReady(b, `${V}.readyState >= 2`);
   await seekTo(b, 30);
   await shot(b, "conflict");
   await b.go(`${demo.base}/history/d1-s003`);
   await shot(b, "history");
   await b.go(`${demo.base}/scene/d1-s002`);
-  await b.until("[...document.querySelectorAll('#card img')].every(i => i.complete && i.naturalWidth)", 60000);
+  await waitReady(b, "[...document.querySelectorAll('#card img')].every(i => i.complete && i.naturalWidth)", 60000);
   await b.js("document.getElementById('card').scrollIntoView({block: 'start', behavior: 'instant'})");
   await shot(b, "card");
   b.close();
@@ -123,7 +141,7 @@ try {
   await b.theme(false); // the site's default paper
   await b.go(demo.login);
   await b.go(`${demo.base}/scene/d1-s006`);
-  await b.until(`${V}.readyState >= 2`, 90000);
+  await waitReady(b, `${V}.readyState >= 2`);
   await seekTo(b, 45.5); // inside the scene (window from 74 s): the end is pulled in from 128 s to about 121 s
   const frames = [];
   b.on(e => {
@@ -177,6 +195,60 @@ try {
       "[b][p]paletteuse=dither=bayer:bayer_scale=4", join(out, "fix-a-border.gif")]);
   rmSync(work, { recursive: true, force: true });
   console.log(`  fix-a-border.gif, fix-a-border.mp4 (${frames.length} frames)`);
+
+  // The queue and its leftovers (ADR 0090, 0092) at 1280 and 390 px, light and dark, each as its first screen and
+  // the whole page. Last, because the leftover card is first only once Disagree and Borders are confirmed (through
+  // the API here); the leftover's address comes from the queue, since the clip above moved d1-s006's end.
+  const leftoverUrl = async () => (await b.js("fetch('/api/queue').then(r => r.json())")).find(i => i.kind === "leftover")?.url;
+  const QUEUE_WIDTHS = [1280, 390];
+  const queueShots = async list => {
+    for (const width of QUEUE_WIDTHS) {
+      await b.send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: false });
+      for (const dark of [false, true]) {
+        await b.theme(dark);
+        for (const [name, path, ready] of list) {
+          await b.go(`${demo.base}${path}`);
+          await waitReady(b, ready);
+          await shot(b, `${name}-${dark ? "dark" : "light"}-${width}`);
+          await fullShot(b, `${name}-${dark ? "dark" : "light"}-${width}-full`);
+        }
+      }
+    }
+  };
+  const left = await leftoverUrl();
+  if (!left) throw new Error("the demo has no leftover to capture");
+  await queueShots([
+    ["queue", "/", "true"],
+    ["queue-all", "/?view=all", "true"],
+    ["leftover", left, `${V}.readyState >= 2`],
+    ["chapter-d1", "/chapter/d1", CHAPTER],
+    ["names", "/names", "document.querySelector('article.nrow') !== null"],
+    ["names-wren", "/names", WREN_OPEN],
+    ["history-d1-s003", "/history/d1-s003", "!!document.getElementById('history-tables')"],
+  ]);
+  // History's Revert answered by its toast (ADR 0093), then undone by the toast's Undo. Undo writes a copy
+  // row, so the log grows by two rows per shot; the shots differ only in those extra rows (d1-s003's Start is the demo's confirm at 34.0 s: "Start is the machine's again.")
+  for (const width of QUEUE_WIDTHS) {
+    await b.send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: false });
+    for (const dark of [false, true]) {
+      await b.theme(dark);
+      await b.go(`${demo.base}/history/d1-s003`);
+      await click(b, ".history [data-revert]");
+      await waitReady(b, "!!document.querySelector('#toast.show .undo')", 10000);
+      await shot(b, `history-revert-${dark ? "dark" : "light"}-${width}`);
+      await b.js("document.querySelector('#toast .undo').click(); true");
+      await waitReady(b, "/Undone\\./.test(document.getElementById('toast').textContent)", 10000);
+    }
+  }
+  const post = (url, body) => b.js(`fetch(${JSON.stringify(url)}, {method: 'POST', headers: {'content-type':
+    'application/json'}, body: ${JSON.stringify(JSON.stringify(body))}}).then(r => r.status)`);
+  await post("/api/scene/d1-s003/borders", { action: "save", start: 34, end: 59.25 }); // the Disagree card resolved
+  for (let i = 0; i < 15; i++) {
+    const open = (await b.js("fetch('/api/queue').then(r => r.json())")).find(x => x.stage === 1 || x.stage === 2);
+    if (!open) break;
+    await post(`/api/scene/${open.scene}/borders`, { action: "confirm" });
+  }
+  await queueShots([["queue-leftover-card", "/", "document.querySelector('.decision video')?.readyState >= 1"]]); // preload=metadata
 } catch (e) {
   console.error(e.stack);
   process.exitCode = 1;

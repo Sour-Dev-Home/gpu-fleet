@@ -4,14 +4,17 @@ import hashlib
 import json
 import re
 from collections.abc import Sequence
+from dataclasses import dataclass
+from datetime import datetime
 from functools import cache
 from html import escape as esc
 from importlib import resources
 from urllib.parse import quote
 
 from . import pass2rules
+from .leftovers import Leftover, clock, secs
 from .media import snap
-from .state import CardState, QueueItem, SceneView
+from .state import STAGES, CardState, Progress, QueueItem, SceneView
 from .store import Correction
 
 _STATIC = resources.files("fleet_review").joinpath("static")
@@ -24,7 +27,9 @@ def assets() -> dict[str, str]:
     names = ["review.js", "chapter.js", "review.css", "pass2join.js", "listen-plan.js", "listen.js"]
     names += ["listen-strip.js", "listen-panel.js", "bible-plan.js", "bible.js", "pass2.js"]
     names += ["names-plan.js", "names.js"]
-    names += ["run-plan.js", "run-panel.js", "toast-plan.js", "styleguide.js"]
+    names += ["run-plan.js", "run-panel.js", "toast-plan.js", "styleguide.js", "queue.js"]
+    names += ["leftover.js", "borders-plan.js", "chapter-plan.js", "pass2-plan.js"]
+    names += ["listen-review.js", "history.js"]
     names += [
         "fonts/" + f.name for f in _STATIC.joinpath("fonts").iterdir() if f.name.endswith(".woff2")
     ]
@@ -44,10 +49,16 @@ def asset_url(name: str) -> str:
 WINDOW = 30.0
 WIDE = 50.0
 TIMES = ("day", "night", "dusk-dawn", "indoors", "unclear")
-BADGES = {1: "conflict", 2: "neighbour", 3: "stale", 4: "low", 5: "new", 6: "not-run"}
 
 
-def _page(title: str, body: str, crumb: str = "", scripts: tuple[str, ...] = ()) -> str:
+def _page(
+    title: str, body: str, crumb: str = "", scripts: tuple[str, ...] = (), nav: str | None = None
+) -> str:
+    nav_html = (
+        nav
+        if nav is not None
+        else "<a href='/'>Queue</a><a class=next href='/next'>Next &rarr;</a>"
+    )
     extra = "".join(f"<script src='{asset_url(s)}'></script>" for s in scripts)
     return (
         "<!doctype html><html lang=en><head><meta charset=utf-8>"
@@ -56,9 +67,10 @@ def _page(title: str, body: str, crumb: str = "", scripts: tuple[str, ...] = ())
         f"<link rel=stylesheet href='{asset_url('review.css')}'></head><body>"
         "<header class=bar><a class=brand href='/'>fleet-review</a>"
         f"<span class=crumb>{crumb}</span>"
-        "<nav><a href='/'>Queue</a><a class=next href='/next'>Next &rarr;</a></nav></header>"
+        f"<nav>{nav_html}</nav></header>"
         f"<main>{body}</main><div id=toast class=toast role=status aria-live=polite></div>"
         f"<script src='{asset_url('toast-plan.js')}'></script>"
+        f"<script src='{asset_url('borders-plan.js')}'></script>"
         f"<script src='{asset_url('review.js')}'></script>{extra}</body></html>"
     )
 
@@ -112,34 +124,50 @@ def frame(
     *,
     kicker: str,
     title: str,
-    status: tuple[str, str],
+    status: tuple[str, str] | None,
     summary: str,
     primary: str = "",
     primary_why: str = "",
     why_id: str = "",
     work: str,
     rail: str = "",
+    how: str = "",
+    muted_summary: bool = False,
+    fact: str = "",
 ) -> str:
     """The shared page layout (ADR 0083): a header (kicker, title, status pill and summary, the page's one primary
     action and why), then the work area and the rail. kicker/title/summary/primary_why are plain text (escaped);
-    primary/work/rail are HTML built by the caller. why_id gives the why an id, for the primary's aria-describedby."""
+    primary/work/rail are HTML built by the caller. why_id gives the why an id, for the primary's aria-describedby.
+    how is the page's optional "How this works" fold, HTML built by the caller. muted_summary renders the summary
+    as one muted count, and nothing at all when it is empty (the chapter page). status None: no pill, and an
+    empty summary then draws no span (with a status, an empty summary still draws an empty span, as before);
+    fact: a muted fact in the status line (the listening room's "No pass 2 draft")."""
     ident = f" id={why_id}" if why_id else ""
+    if muted_summary:
+        count_html = f"<span class=dim>{esc(summary)}</span>" if summary else ""
+    elif status is None and not summary:
+        count_html = ""
+    else:
+        count_html = f"<span>{esc(summary)}</span>"
     why = f"<span class=why{ident}>{esc(primary_why)}</span>" if primary_why else ""
+    stat = (pill(*status) if status else "") + count_html
+    stat += f"<span class=dim>{esc(fact)}</span>" if fact else ""
     head = (
         "<div class=phead><div>"
         f"<p class=kick>{esc(kicker)}</p><h1>{esc(title)}</h1>"
-        f"<div class=pstat>{pill(*status)}<span>{esc(summary)}</span></div></div>"
+        f"<div class=pstat>{stat}</div></div>"
         f"<div class=primary>{primary}{why}</div></div>"
     )
     cols = "cols" if rail else "cols no-rail"
     side = f"<aside class=rail aria-label='To do and help'>{rail}</aside>" if rail else ""
-    return f"{head}<div class='{cols}'><div class=work>{work}</div>{side}</div>"
+    # how: primary-width help under the header, before the columns (ADR 0093)
+    fold_how = (
+        f"<details class=how><summary>How this page works</summary>{how}</details>" if how else ""
+    )
+    return f"{head}{fold_how}<div class='{cols}'><div class=work>{work}</div>{side}</div>"
 
 
 _PILL_OF = {"new": "todo", "done": "ok", "conflict": "bad", "stale": "stale"}
-# a queue reason's pill by its rank (final review M5: one pill set on every page): a conflict is a problem, stale
-# borders their own kind, everything else work waiting. The reason's own word stays on the pill as data-kind.
-_RANK_PILL = {1: "bad", 3: "stale"}
 
 
 def status_of(v: SceneView) -> tuple[str, str]:
@@ -151,13 +179,6 @@ def status_of(v: SceneView) -> tuple[str, str]:
     if v.reviewed:
         return "done", "confirmed"
     return "new", "not reviewed"
-
-
-def _listen_link(scene: str) -> str:
-    return (
-        f"<a class='listen-link' href='/scene/{esc(scene)}/listen' "
-        f"aria-label='Listen to {esc(scene)}'>Listen</a>"
-    )
 
 
 def _agreement_table(agreement: dict) -> str:
@@ -180,74 +201,321 @@ def _agreement_table(agreement: dict) -> str:
     )
 
 
-def queue_page(
-    items: list[QueueItem],
-    views: dict[str, SceneView],
-    chapters: Sequence[str] = (),
-    agreement: dict | None = None,
-    names_todo: int | None = None,
+@dataclass(frozen=True)
+class Neighbour:
+    side: str  # before | after
+    scene: str
+    kind: str  # the borders kind: evt | movie | leftover
+    seconds: float  # its shown span
+    line: (
+        tuple[str, int] | None
+    )  # (event, order) of its nearest placed line, for the quote queue.js fetches
+
+
+@dataclass(frozen=True)
+class Decision:
+    """The leftover decision block (ADR 0090), shared by the queue card and the leftover page."""
+
+    leftover: Leftover
+    before: Neighbour | None
+    after: Neighbour | None
+    spoken: str  # "No spoken lines", "1 spoken line, from d1-s007's event", "Spoken lines not known", ...
+    has_table: bool  # a script table to quote from (--table)
+
+
+@dataclass(frozen=True)
+class QueuePage:
+    items: list[QueueItem]  # the whole sorted queue, file problems (stage 0) included
+    chapters: list[str]
+    chapter: str | None  # the current card's chapter, or the last worked on when all is clear
+    progress: Progress | None
+    card_span: tuple[float, float] | None  # the current card's span; None for a chapter item
+    scenes_spans: list[tuple[float, float]]  # the chapter's scene spans, for the position bar
+    extent: tuple[float, float] | None
+    decision: Decision | None  # set when the first deck item is a leftover
+    run_label: str | None  # "pass 1" for a Describe card
+    agreement: dict
+    names_todo: int | None  # the names page's undecided count; None when it cannot be computed
+    view_all: bool
+
+
+WHY_ORDER = (
+    "Two saves that disagree come first: one has to win.",
+    "Borders before leftovers: a moved border makes or removes time in no scene.",
+    "Leftovers before describing: pass 1 describes what the borders hold.",
+)
+CHOICES = (
+    ("before", "Add to the scene before"),
+    ("after", "Add to the scene after"),
+    ("scene", "Make it a scene"),
+    ("skip", "Nothing to describe here"),
+)
+CHECK_LINKS = {
+    "card": "Open the scene card",
+    "names": "Open names",
+    "bible": "Open the story bible",
+    "pass2": "Open pass 2",
+}
+CHAPTER_ITEMS = {
+    "bible": "story bible",
+    "names": "names",
+}  # a chapter's item, not a scene's: no position bar
+
+
+def _pct(t: float, ext: tuple[float, float]) -> str:
+    return f"{100 * (t - ext[0]) / (ext[1] - ext[0]):.3f}%"
+
+
+def position_bar(
+    span: tuple[float, float],
+    scenes_spans: Sequence[tuple[float, float]],
+    ext: tuple[float, float],
+    leftover: bool,
 ) -> str:
-    """`names_todo`: the names page's undecided count (proposed roles included), None when it cannot be computed (no
-    record or table yet; the page itself says what to do)."""
-    if items:
-        rows = "".join(
-            f"<li><a href='{esc(i.url or f'/scene/{i.scene}#{i.panel}')}'><b>{esc(i.scene)}</b>"
-            f"<span class=panel>{esc(i.panel)}</span></a>"
-            # an empty slot where a row has no Listen link, so every reason starts in the same column
-            f"{'<span class=listen-slot></span>' if i.url else _listen_link(i.scene)}"
-            f"<span class='pill {_RANK_PILL.get(i.rank, 'todo')}' data-kind={BADGES.get(i.rank, 'new')}>"
-            f"{esc(i.reason)}</span></li>"
-            for i in items
-        )
-        head = f"<ol class=queue>{rows}</ol>"
-        status = ("todo", f"{len(items)} waiting")
-        primary = "<a class='btn p' href='/next'>Next scene &rarr;</a>"
-        why = ""
-    else:
-        head = "<div class=empty><p>Every scene is listed below.</p></div>"
-        status = ("ok", "All caught up")
-        # Goal 2: a primary that cannot be used is shown disabled, with the reason under it
-        primary = "<button class='btn p' disabled>Next scene &rarr;</button>"
-        why = "Nothing is waiting for review."
-    # the game-wide names page, always one click from home: its queue item exists only while names need work
-    names_label = f"Names &middot; {names_todo} to decide" if names_todo else "Names"
-    primary += f" <a class=btn href='/names'>{names_label}</a>"
-    scenes = "".join(
-        f"<tr><td><a href='/scene/{esc(name)}'>{esc(name)}</a></td>"
-        f"<td class=dim>{esc(v.borders.event)}</td>"
-        f"<td class=num>{v.start.value:.3f} &ndash; {v.end.value:.3f} s</td>"
-        f"<td>{pill(_PILL_OF.get(status_of(v)[0], 'plain'), status_of(v)[1])}</td>"
-        f"<td><a class=dim href='/history/{esc(name)}'>history</a> {_listen_link(name)}</td></tr>"
-        for name, v in views.items()
+    """The chapter-position bar (ADR 0092): a divider at each scene border, the card's span filled, and under it the
+    span as clock times against the chapter's length."""
+    if ext[1] <= ext[0]:
+        return ""
+    said = f"{clock(span[0])} to {clock(span[1])} of {clock(ext[1])}"
+    cuts = sorted({a for a, _ in scenes_spans if ext[0] < a < ext[1]})
+    marks = "".join(f"<span style='left:{_pct(a, ext)}'></span>" for a in cuts)
+    width = f"{100 * (span[1] - span[0]) / (ext[1] - ext[0]):.3f}%"
+    cls = " class=leftover" if leftover else ""
+    return (
+        f"<div class=posbar role=img aria-label='{esc(said)}'>{marks}"
+        f"<b{cls} style='left:{_pct(span[0], ext)};width:{width}'></b></div>"
+        f"<p class=posbar-time>{esc(said)}</p>"
     )
-    table = (
-        f"<h2>All scenes</h2><table class=scenes><thead><tr><th>Scene</th><th>Event</th>"
-        f"<th>Borders</th><th>Status</th><th></th></tr></thead><tbody>{scenes}</tbody></table>"
-        if views
+
+
+def _neighbour_line(n: Neighbour, label: str, has_table: bool) -> str:
+    quote = (
+        f"<q data-event='{esc(n.line[0])}' data-order='{n.line[1]}' hidden></q>"
+        if has_table and n.line is not None
         else ""
     )
-    rail = rail_section(
+    return (
+        f"<p class=nb>{label}: <a href='/scene/{esc(n.scene)}'>{esc(n.scene)}</a> &middot; "
+        f"{esc(KIND_WORDS.get(n.kind, n.kind))} &middot; {secs(n.seconds)} s{quote}</p>"
+    )
+
+
+def leftover_block(d: Decision, player: bool = True) -> str:
+    """The leftover's decision block: the player over the leftover and 2 s each side, one line per neighbour scene
+    (queue.js and leftover.js fill the quote one line per request), and the spoken lines. No other text (ADR 0090).
+    The leftover page has no player here: its stage is the player."""
+    lo = d.leftover
+    ch, addr = esc(lo.chapter), esc(lo.address)
+    sides = "".join(
+        _neighbour_line(n, label, d.has_table)
+        for n, label in ((d.before, "Before"), (d.after, "After"))
+        if n is not None
+    )
+    video = (
+        f"<div class='stage lplayer'><video controls preload=metadata "
+        f"src='/media/leftover/{ch}/{addr}/preview'></video></div>"
+        if player
+        else ""
+    )
+    return (
+        f"<div class=decision data-chapter='{ch}' data-address='{addr}'>"
+        f"{video}{sides}<p class=spoken>{esc(d.spoken)}</p></div>"
+    )
+
+
+def leftover_choices(lo: Leftover) -> str:
+    """The four equal choices, none primary (ADR 0090); an Add is missing where the leftover has no scene that side."""
+    absent = {"before": lo.before is None, "after": lo.after is None}
+    return "".join(
+        f"<button type=button class=btn data-choice={k}>{esc(label)}</button>"
+        for k, label in CHOICES
+        if not absent.get(k, False)
+    )
+
+
+def _leftover_title(lo: Leftover) -> str:
+    n = secs(lo.seconds)
+    if lo.before:
+        said = f"{n} s after {lo.before}"
+    elif lo.after:
+        said = f"{n} s before {lo.after}"
+    else:
+        said = f"{n} s in no scene"
+    return f"<a href='{esc(lo.url)}'>{esc(said)}</a>"
+
+
+def _acts(inner: str) -> str:
+    return f"<div class=acts>{inner}<button type=button class=linkish data-skip>Skip for now</button></div>"
+
+
+def leftover_acts(lo: Leftover) -> str:
+    """The leftover's choices and Skip for now, as the queue card and the chapter panel show them (ADR 0090, 0092)."""
+    return _acts(leftover_choices(lo))
+
+
+def _card_actions(i: QueueItem, q: QueuePage) -> str:
+    if i.stage in (1, 2):
+        return f"<a class='btn p' href='/scene/{esc(i.scene)}#borders'>Check this scene &rarr;</a>"
+    if i.panel.startswith("run-"):
+        label = q.run_label or i.panel.removeprefix("run-")
+        return (
+            f"<button type=button class='btn p' data-run='{esc(i.scene)}' "
+            f"data-type='{esc(i.panel.removeprefix('run-'))}' data-label='{esc(label)}'>"
+            f"Run {esc(label)}</button>"
+        )
+    href = i.url or f"/scene/{i.scene}#{i.panel}"
+    text = CHECK_LINKS.get(i.panel, "Open it")
+    return f"<a class='btn p' href='{esc(href)}'>{esc(text)} &rarr;</a>"
+
+
+def _queue_card(i: QueueItem, q: QueuePage) -> str:
+    if i.panel == "leftover" and q.decision is not None:
+        title = _leftover_title(q.decision.leftover)
+    elif i.panel in CHAPTER_ITEMS and q.chapter:
+        title = esc(f"Chapter {q.chapter} {CHAPTER_ITEMS[i.panel]}")
+    else:
+        title = esc(i.scene)
+    needs = pill("bad", "needs you") if i.stage == 1 else ""
+    bar = (
+        position_bar(q.card_span, q.scenes_spans, q.extent, i.panel == "leftover")
+        if q.card_span is not None and q.extent is not None and i.panel not in CHAPTER_ITEMS
+        else ""
+    )
+    block = leftover_block(q.decision) if i.panel == "leftover" and q.decision else ""
+    why = "".join(f"<li>{esc(x)}</li>" for x in WHY_ORDER)
+    acts = (
+        leftover_acts(q.decision.leftover)
+        if i.panel == "leftover" and q.decision is not None
+        else _acts(_card_actions(i, q))
+    )
+    return (
+        f"<article class='qcard card-rule needs' data-key='{esc(json.dumps(list(i.key)))}' "
+        f"data-stage={i.stage}><p class=sect>{esc(STAGES[i.stage])}</p><h2>{title}</h2>{needs}"
+        f"<p class=reason>{esc(i.reason)}</p>{bar}{block}{acts}"
+        f"{fold('Why this order?', f'<ol>{why}</ol>')}</article>"
+    )
+
+
+def _stage_line(q: QueuePage, stage: int | None) -> str:
+    """One line of meta text: the current card's stage and done of total in its chapter (ruling R1). It carries the
+    open counts per stage for queue.js's stage-change line; with nothing open it is empty."""
+    if q.progress is None or q.chapter is None:
+        return ""
+    p = q.progress
+    open_ = esc(json.dumps({str(s): p.stage_open.get(s, 0) for s in STAGES}))
+    text = ""
+    if stage is not None:
+        done = p.stage_done.get(stage, 0)
+        text = (
+            f"<b>{esc(STAGES[stage])}</b> <span class=n>{done} of "
+            f"{done + p.stage_open.get(stage, 0)}</span>"
+        )
+    hide = "" if text else " hidden"  # all clear: only the counts, for the stage-change line
+    return f"<p class=stages data-chapter='{esc(q.chapter)}' data-open='{open_}'{hide}>{text}</p>"
+
+
+def progress_html(done: int, total: int, said: str) -> str:
+    """The progress line and bar (the queue's and the bible page's): said is the line and the bar's label."""
+    if total == 0:
+        return ""
+    return (
+        f"<div class=progress><p class=progress-line>{esc(said)}</p><div class=progress-bar "
+        f"role=progressbar aria-valuenow={done} aria-valuemax={total} aria-label='{esc(said)}'>"
+        f"<i style='width:{100 * done / total:.3f}%'></i></div></div>"
+    )
+
+
+def _progress(q: QueuePage) -> str:
+    if q.progress is None or q.chapter is None:
+        return ""
+    p = q.progress
+    return progress_html(p.done, p.total, f"{p.done} of {p.total} done in {q.chapter}")
+
+
+def _list_view(deck: list[QueueItem], agreement: dict) -> str:
+    out = ""
+    for stage, name in STAGES.items():
+        rows = "".join(
+            f"<li><a href='{esc(i.url or f'/scene/{i.scene}#{i.panel}')}'><b>{esc(i.scene)}</b> "
+            f"<span>{esc(i.reason)}</span></a>"
+            + (" " + pill("bad", "needs you") if i.stage == 1 else "")
+            + (" <span class=dim>skipped</span>" if i.skipped else "")
+            + "</li>"
+            for i in deck
+            if i.stage == stage
+        )
+        if rows:
+            out += f"<h2 class=sect>{esc(name)}</h2><ol class=qlist>{rows}</ol>"
+    if not deck:
+        out += "<p class=empty>Nothing is waiting.</p>"
+    agree = _agreement_table(agreement)
+    if agree:  # reference data, not a next action (UI review I-2; ADR 0092)
+        out += f"<h2>Model agreement</h2>{agree}"
+    return out
+
+
+def queue_page(q: QueuePage) -> str:
+    """The review queue (ADR 0092): one work card for the first deck item, in stage order, or the list view
+    (`/?view=all`). File problems (stage 0) are notes above it, never a card. The header has no primary: the card
+    holds the page's one (a leftover card none)."""
+    deck = [i for i in q.items if i.stage > 0]
+    notes = "".join(
+        f"<p class='note conflict'><a href='{esc(i.url or f'/scene/{i.scene}')}'>{esc(i.reason)}</a></p>"
+        for i in q.items
+        if i.stage == 0
+    )
+    if q.view_all:
+        work = notes + _list_view(deck, q.agreement)
+    else:
+        first = deck[0] if deck else None
+        top = _progress(q) + _stage_line(q, first.stage if first else None)
+        top += "<p id=moment class=moment role=status></p>"
+        if first is not None:
+            body = _queue_card(first, q)
+        else:
+            more = (
+                f"<p><a href='/chapter/{esc(q.chapter)}'>Open chapter {esc(q.chapter)} &rarr;</a></p>"
+                if q.chapter
+                else ""
+            )
+            body = (
+                "<section class=empty><p>Nothing is waiting ✓</p><p>"
+                + esc(
+                    "Every scene's borders are confirmed, no time sits outside a scene, and every job has run."
+                )
+                + f"</p>{more}</section>"
+            )
+        work = notes + top + body
+    chapters = rail_section(
         "Chapters",
         "<ul class=rail-links>"
-        + "".join(f"<li><a href='/chapter/{esc(c)}'>{esc(c)}</a></li>" for c in chapters)
+        + "".join(f"<li><a href='/chapter/{esc(c)}'>{esc(c)}</a></li>" for c in q.chapters)
         + "</ul>",
-    ) if chapters else ""  # fmt: skip
-    # reference data, not a To do item: under All scenes, where its six columns fit (UI review I-2)
-    agree = _agreement_table(agreement or {})
-    if agree:
-        table += f"<h2>Model agreement</h2>{agree}"
+    ) if q.chapters else ""  # fmt: skip
+    # the game-wide names page, always one click from home: its queue item exists only while names need work
+    names_label = f"Names &middot; {q.names_todo} to decide" if q.names_todo else "Names"
+    lists = rail_section(
+        "Lists",
+        f"<ul class=rail-links><li><a href='/?view=all'>All items ({len(deck)})</a></li>"
+        f"<li><a href='/names'>{names_label}</a></li></ul>",
+    )
+    keys = (
+        rail_section("Keys", f"<p>{kbd('s')} skip for now<br>{kbd('u')} undo</p>")
+        if deck and not q.view_all
+        else ""
+    )
+    status = ("todo", f"{len(deck)} waiting") if deck else ("ok", "All caught up")
     return _page(
-        "Review queue",
+        "All items" if q.view_all else "Review queue",
         frame(
-            kicker=count(len(chapters), "chapter"),
-            title="Review queue",
+            kicker=f"Chapter {q.chapter}" if q.chapter else "Review queue",
+            title="All items" if q.view_all else "Review queue",
             status=status,
-            summary=f"{len(views)} scenes" if views else "",
-            primary=primary,
-            primary_why=why,
-            work=head + table,
-            rail=rail,
+            summary="",
+            work=work,
+            rail=chapters + lists + keys,
         ),
+        scripts=("queue.js",),
     )
 
 
@@ -261,12 +529,90 @@ def window(view: SceneView, widen: bool) -> tuple[float, float]:
     return max(0.0, lo - pad), hi + pad
 
 
+def leftover_window(lo) -> tuple[float, float]:
+    """The preview window of a leftover: 2 s of context each side; the start is on the keyframe grid."""
+    return snap(max(0.0, lo.start - 2.0)), lo.end + 2.0
+
+
+KIND_WORDS = {"evt": "in-engine scene", "movie": "movie", "leftover": "leftover"}
+
+
+def _border_row(name: str, label: str, goto: str) -> str:
+    return (
+        f"<div class=border-row id=row-{name}><span class=border-name>{label}</span>"
+        f"<output id={name}-label for={name} class=num></output>"
+        f"<span class=state><span id={name}-moved class=moved hidden></span>"
+        f"<span id={name}-bad class=field-error hidden></span></span>"
+        f"<span class=tools><button data-goto={name}>{goto} {name}</button>"
+        f"<button data-set={name}>Set {name} here</button></span></div>"
+    )
+
+
+def _stage(src: str, lo: float, hi: float, *, leftover: bool, confidence: str = "") -> str:
+    """The border editor's stage (review.js borders()): the preview, the readout, the track with its sliders, the
+    legend and a row per border. `src` is already escaped. A leftover's stage has no machine borders (ghosts) and no
+    game events; its range is the leftover (ADR 0090)."""
+    ghosts = (
+        ""
+        if leftover
+        else "<div class='ghost' id=ghost-start></div><div class='ghost' id=ghost-end></div>"
+    )
+    legend = (
+        "<span class=k-scene>leftover</span><span class=k-cut>cut</span>"
+        if leftover
+        else "<span class=k-scene>scene</span><span class=k-cut>cut</span>"
+        "<span class=k-evt>game event</span><span class=k-ghost>machine border</span>"
+    )
+    goto = "Go to leftover" if leftover else "Go to saved"
+    return (
+        "<div class=stage>"
+        f"<video id=video controls preload=auto src='{src}'></video>"
+        "<div class=readout><span>Playhead <b id=playhead class=num></b></span>"
+        f"<span class=dim>window {clock(lo)} &ndash; {clock(hi)}</span></div>"
+        "<div id=timeline class=timeline>"
+        f"<div id=range class=range></div><div id=ticks class=ticks></div>{ghosts}"
+        "<div id=head class=head></div>"
+        "<input type=range id=start aria-label='Start border'>"
+        "<input type=range id=end aria-label='End border'></div>"
+        f"<div class=legend>{legend}<span class=k-head>playhead</span></div>"
+        f"{_border_row('start', 'Start', goto)}{_border_row('end', 'End', goto)}"
+        "<details class=frames><summary>Exact frames</summary><dl>"
+        "<dt>Playhead</dt><dd id=f-head class=num></dd><dt>Start</dt><dd id=f-start class=num></dd>"
+        "<dt>End</dt><dd id=f-end class=num></dd>"
+        + (f"<dt>Machine confidence</dt><dd>{esc(confidence)}</dd>" if confidence else "")
+        + "</dl></details></div>"
+    )
+
+
+def _border_keys() -> str:
+    return (
+        f"<p>{kbd(',')} {kbd('.')} step a frame<br>{kbd('S')} set the start at the playhead<br>"
+        f"{kbd('E')} set the end<br>{kbd('Space')} play or pause</p>"
+        "<label class=check><input type=checkbox id=snap checked> Snap to cuts and events</label>"
+    )
+
+
+_ORIGIN_WORD = {"machine": "machine", "proposed": "proposed", "corrected": "yours"}
+_ORIGIN_TITLE = {
+    "machine": "Machine borders",
+    "proposed": "Proposed borders",
+    "corrected": "Your borders",
+}
+
+
+def border_summary(start: str, end: str) -> str:
+    """Whose borders these are, in words (ADR 0093): one phrase when both agree."""
+    if start == end:
+        return _ORIGIN_TITLE.get(start, f"{start} borders")
+    w = lambda o: _ORIGIN_WORD.get(o, o)
+    return f"Start {w(start)}, end {w(end)}"
+
+
 def scene_page(
     view: SceneView,
     card: CardState | None,
     widen: bool,
     at: float | None = None,
-    saves: int = 0,
     runs: str = "",
 ) -> str:
     """The borders page; `runs` is run_section's HTML for a confirmed scene (ADR 0069), under the border editor."""
@@ -288,60 +634,35 @@ def scene_page(
         )
     badge, status = status_of(view)
 
-    def border(name: str, label: str) -> str:
-        return (
-            f"<div class=border-row><span class=border-name>{label}</span>"
-            f"<output id={name}-label for={name} class=num></output>"
-            f"<span id={name}-moved class=moved hidden></span>"
-            f"<span class=tools><button data-goto={name}>Go to saved {name}</button>"
-            f"<button data-set={name}>Set {name} here</button></span></div>"
-        )
-
-    stage = (
-        "<div class=stage>"
-        f"<video id=video controls preload=auto "
-        f"src='/media/{esc(s.scene)}/preview?from={lo:.3f}&to={hi:.3f}'></video>"
-        "<div class=readout><span id=playhead class=num>frame -</span>"
-        f"<span class=dim>window {lo:.1f} &ndash; {hi:.1f} s</span></div>"
-        "<div id=timeline class=timeline>"
-        "<div id=range class=range></div><div id=ticks class=ticks></div>"
-        "<div class='ghost' id=ghost-start></div><div class='ghost' id=ghost-end></div>"
-        "<div id=head class=head></div>"
-        "<input type=range id=start aria-label='Start border'>"
-        "<input type=range id=end aria-label='End border'></div>"
-        "<div class=legend><span class=k-scene>scene</span><span class=k-cut>cut</span>"
-        "<span class=k-evt>game event</span><span class=k-ghost>machine border</span>"
-        "<span class=k-head>playhead</span></div>"
-        f"{border('start', 'Start')}{border('end', 'End')}</div>"
+    stage = _stage(
+        f"/media/{esc(s.scene)}/preview?from={lo:.3f}&to={hi:.3f}",
+        lo,
+        hi,
+        leftover=False,
+        confidence=str(s.confidence),
     )
-    keys = (
-        f"<p>{kbd(',')} {kbd('.')} step a frame<br>{kbd('S')} set the start at the video's frame<br>"
-        f"{kbd('E')} set the end<br>{kbd('Space')} play or pause</p>"
-        "<label class=check><input type=checkbox id=snap checked> Snap to cuts and events</label>"
-    )
-    # one vertical list, History with its count (spec, Borders rail; UI review M-9)
+    keys = _border_keys()
+    # one vertical list; History has no count (ADR 0093)
     scene_links = (
         "<ul class=rail-links>"
         f"<li><a id=listen-btn href='/scene/{esc(s.scene)}/listen'>Listen to it</a></li>"
-        f"<li><a href='/history/{esc(s.scene)}'>History ({count(saves, 'save')})</a></li>"
+        f"<li><a href='/history/{esc(s.scene)}'>History</a></li>"
         f"<li><a href='/scene/{esc(s.scene)}?widen=1'>Widen to &plusmn;{WIDE:.0f} s</a></li>"
         "<li><a href='/next'>Skip</a></li></ul>"
         "<span id=listen-hint class=note role=status hidden>F and A work in the listening room: "
         f"<a href='/scene/{esc(s.scene)}/listen'>open it</a></span>"
     )
     how = (
-        "<p>Move a border with its slider or the Set buttons, then press Save. Looks right keeps the machine's borders as they are. "
-        "The header says where each border came from.</p>"
+        "<p>Move a border with its slider, a Set button or the S and E keys, then save. "
+        "If the machine's borders already fit, confirm them.</p>"
+        "<p>Snap pulls a border to the nearest cut or game event.</p>"
     )
-    rail = (
-        rail_section("Keys", keys)
-        + rail_section("This scene", scene_links)
-        + fold("How this page works", how)
-    )
+    rail = rail_section("Keys", keys) + rail_section("This scene", scene_links)
     primary = (
         "<button id=confirm class='btn p'>Looks right</button>"
         "<button id=save class=btn disabled aria-describedby=save-why>Save borders</button>"
         "<span id=save-why class=reason>No border moved</span>"  # rule 3; review.js keeps it in step
+        "<span id=dirty class=dirty hidden>Not saved</span>"
     )
     # ?at= (the chapter view's "Open scene at this moment"): clamped into the preview's window
     at_attr = f"data-at='{min(hi, max(lo, at)):.3f}' " if at is not None else ""
@@ -351,144 +672,246 @@ def scene_page(
         f"data-machine-start='{s.start:.3f}' data-machine-end='{s.end:.3f}' "
         f"data-ticks='{esc(json.dumps(ticks))}'>"
         f"{''.join(notes)}{stage}"
-        "<p><span id=dirty class=dirty hidden>unsaved changes</span>"
-        "<span id=status class=sr-only></span></p></section>"
+        "<span id=status class=sr-only></span></section>"
     )
     return _page(
         s.scene,
         frame(
-            kicker=f"Scene {s.scene} · {s.event} · {s.kind}",
+            kicker=f"Scene {s.scene}",
             title="Borders",
             status=(_PILL_OF.get(badge, "plain"), status),
-            summary=(
-                f"start from {view.start.origin}, end from {view.end.origin}; "
-                f"machine confidence {s.confidence}"
-            ),
+            summary=border_summary(view.start.origin, view.end.origin),
             primary=primary,
-            primary_why="Looks right keeps the machine's borders.",
             work=borders + runs + (_card(s.scene, card) if card else ""),
             rail=rail,
+            how=how,
         ),
         crumb=esc(s.scene),
         scripts=("run-plan.js", "run-panel.js") if runs else (),
     )
 
 
+LEFTOVER_HOW = (
+    "<p>Trim with the sliders, then Make it a scene: what you trim off comes back as a smaller leftover.</p>"
+    "<p>Add to the scene before or after takes the whole leftover; to give a neighbour only part, move its border "
+    "on its own page.</p>"
+)
+
+
+def _sides(lo: Leftover) -> str:
+    """'after ch1-s004, before ch1-s005', 'before ch1-s001' or 'after ch1-s012': the leftover's neighbours."""
+    return ", ".join(
+        f"{w} {n}" for w, n in (("after", lo.before), ("before", lo.after)) if n is not None
+    )
+
+
+def leftover_page(d: Decision, cuts: Sequence[float], others: Sequence[Leftover]) -> str:
+    """The leftover page (ADR 0090): the scene page's stage over the leftover and 2 s each side, its sliders bounded
+    to the leftover (review.js, data-mode=leftover), the decision block without its player, and the four equal
+    choices (leftover.js). `cuts` are the neighbour scenes' cuts; `others` the chapter's other leftovers."""
+    lo = d.leftover
+    first, hi = leftover_window(lo)
+    ch, addr = esc(lo.chapter), esc(lo.address)
+    ticks = [{"t": t, "kind": "cut"} for t in sorted(cuts) if first <= t <= hi]
+    stage = _stage(f"/media/leftover/{ch}/{addr}/preview", first, hi, leftover=True)
+    section = (
+        f"<section id=borders data-mode=leftover data-chapter='{ch}' data-address='{addr}' "
+        f"data-lo='{lo.start:.3f}' data-hi='{lo.end:.3f}' data-start='{lo.start:.3f}' data-end='{lo.end:.3f}' "
+        f"data-from='{first:.3f}' data-to='{hi:.3f}' "
+        f"data-machine-start='{lo.start:.3f}' data-machine-end='{lo.end:.3f}' "
+        f"data-ticks='{esc(json.dumps(ticks))}'>{stage}"
+        "<p><span id=dirty class=dirty hidden></span></p></section>"
+    )
+    todo = todo_list(
+        [
+            (x.url, _sides(x).split(", ")[0] or f"at {clock(x.start)}", f"{secs(x.seconds)} s")
+            for x in others
+        ]
+    )
+    rail = (
+        rail_section("To do", todo)
+        + rail_section("Keys", _border_keys())
+        + fold("How this page works", LEFTOVER_HOW)
+    )
+    return _page(
+        f"{lo.chapter} leftover",
+        frame(
+            kicker=f"Leftover · {lo.chapter}",
+            title=f"{lo.seconds:.1f} s in no scene",
+            status=("todo", "leftover"),
+            summary=_sides(lo),
+            primary="",
+            work=f"{section}{leftover_block(d, player=False)}<div class=acts>{leftover_choices(lo)}</div>",
+            rail=rail,
+        ),
+        crumb=esc(f"{lo.chapter} leftover"),
+        scripts=("leftover.js",),
+    )
+
+
+def stretch_changed_page(
+    chapter: str, start: float, end: float, now: Sequence[tuple[str, str, float, float]]
+) -> str:
+    """A leftover address that no longer matches one (ADR 0090): what covers the old stretch now, each a link.
+    `now` is (url, name, start, end) per current scene or leftover overlapping it, in time order."""
+    rows = "".join(
+        f"<li><a href='{esc(url)}'><b>{esc(name)}</b> <span>{clock(a)} to {clock(b)}</span></a></li>"
+        for url, name, a, b in now
+    )
+    work = (
+        f"<h2>What covers it now</h2><ol class=qlist>{rows}</ol>"
+        if rows
+        else "<p class=empty>No scene or leftover covers it now.</p>"
+    )
+    return _page(
+        f"{chapter} leftover",
+        frame(
+            kicker=f"Leftover · {chapter}",
+            title="This stretch changed",
+            status=("stale", "changed"),
+            summary=f"{clock(start)} to {clock(end)}",
+            work=work,
+        ),
+        crumb=esc(f"{chapter} leftover"),
+    )
+
+
 _TO_REVIEW = ("new", "low", "neighbour", "stale")
 
 
-def chapter_summary(scenes: list[dict]) -> dict:
+def chapter_summary(
+    scenes: list[dict], leftovers: Sequence[dict] = (), coverage: int | None = None
+) -> dict:
     """What the chapter page's header says (ADR 0083): counts by state and the scene to open next, the first of the
     rail's To do (a problem first, then story order; UI review M-3: the primary and the list agree).
-    `scenes` is the /api/chapter/{chapter} list: each has `scene` and `state`."""
+    `scenes` is the /api/chapter/{chapter} list: each has `scene` and `state`. `leftovers` (start, end, url) and
+    `coverage` (percent of the chapter in a scene) are ADR 0090's; with no scene left to review, the next is the
+    first leftover."""
     first = next((s["scene"] for s in scenes if s["state"] == "conflict"), None)
+    nxt = first or next((s["scene"] for s in scenes if s["state"] in _TO_REVIEW), None)
     return {
         "total": len(scenes),
         "done": sum(s["state"] == "done" for s in scenes),
         "to_review": sum(s["state"] in _TO_REVIEW for s in scenes),
         "problems": sum(s["state"] == "conflict" for s in scenes),
-        "next": first or next((s["scene"] for s in scenes if s["state"] in _TO_REVIEW), None),
+        "next": nxt,
+        "leftovers": len(leftovers),
+        "leftover_secs": sum(x["end"] - x["start"] for x in leftovers),
+        "coverage": coverage,
+        "next_url": leftovers[0]["url"] if nxt is None and leftovers else None,
     }
 
 
 def chapter_page(
-    chapter: str, has_table: bool, summary: dict, scenes: Sequence[dict], bible: str = ""
+    chapter: str,
+    has_table: bool,
+    summary: dict,
+    scenes: Sequence[dict],
+    bible: str = "",
+    decisions: Sequence[tuple[Decision, tuple[str, str, str]]] = (),
+    first: str = "",
 ) -> str:
-    """The chapter view's shell (ADR 0051, 0083); chapter.js draws the rows from /api/chapter/{chapter}.
+    """The chapter view's shell (ADR 0051, 0083, 0093); chapter.js draws the rows from /api/chapter/{chapter}.
     No text from the game is on this page: the panel fetches one line's text when it opens.
-    `scenes` (scene + state only) feeds the rail's To do; `bible` is the bible's state in words (bible_status)."""
-    rows = (
-        "<div class=rows>"
-        "<h2 class='row-title sect' id=strip-title>Scenes</h2>"
-        "<div id=strip class=strip aria-labelledby=strip-title>"
-        "<div id=zoom-band class=zoom-band hidden></div></div>"
-        # the run strip and the plot are on the Night film stage, each with its label (spec, Chapter; UI review M-7)
-        "<div class='stage plot'>"
-        "<h2 class='row-title sect' id=acceptance-title>"
-        "At the run (frames moved from your confirmed borders)</h2>"
-        "<div id=acceptance class=acceptance aria-labelledby=acceptance-title></div>"
-        "<h2 class='row-title sect' id=alignment-title>Alignment <span>video time against "
-        "table order; filled: aligned, hollow: weak</span></h2>"
-        "<div id=alignment class=alignment tabindex=0 role=application "
-        "aria-labelledby=alignment-title aria-describedby=alignment-keys></div>"
-        "<div id=axis class=axis></div></div>"
-        "<h2 class='row-title sect' id=scene-list-title>Scenes in order</h2>"
-        "<ul id=scene-list class=scene-list aria-labelledby=scene-list-title></ul>"
-        "<span id=selection class=sr-only aria-live=polite></span>"
-        "</div>"
+    `scenes` (scene + state + end) gives the header's footage length; `bible` is the bible's state in words;
+    the header's leftover counts come in with `summary` (ADR 0090); `decisions` are one (Decision, queue key)
+    per leftover, rendered as a template chapter.js clones into the panel; `first` is the chapter's first scene."""
+    legend = "".join(
+        f"<li><span class='sw {cls}'></span>{word}</li>"
+        for cls, word in (
+            ("todo", "to review"),
+            ("done", "confirmed"),
+            ("conflict", "problem"),
+            ("leftover", "leftover"),
+            ("skipped", "skipped"),
+            ("event", "game event"),
+            ("cut", "cut"),
+        )
     )
-    panel = (
-        "<aside id=panel class=line-panel hidden>"
-        "<h2>Line <span id=p-order class=num></span></h2>"
-        "<dl class=meta><dt>Scene</dt><dd id=p-scene></dd><dt>Score</dt>"
-        "<dd id=p-score class=num></dd><dt>Time</dt><dd id=p-time class=num></dd>"
-        "<dt>Script</dt><dd id=p-script></dd><dt>Heard</dt><dd id=p-heard></dd></dl>"
-        "<img id=p-frame alt=''>"
-        "<p class=links><a id=p-open href='#'>Open scene at this moment</a>"
-        "<a id=p-listen href='#'>Listen to this scene</a></p></aside>"
+    templates = "".join(
+        f"<template class=lo-tpl data-address='{esc(d.leftover.address)}' "
+        f"data-key='{esc(json.dumps(list(key)))}'>{leftover_block(d)}{leftover_acts(d.leftover)}"
+        f"<p><a href='{esc(d.leftover.url)}'>Open leftover</a></p></template>"
+        for d, key in decisions
     )
-    body = (
+    work = (
         f"<section id=chapter data-chapter='{esc(chapter)}' data-table='{int(has_table)}' "
-        f"data-next='{esc(summary['next'] or '', quote=True)}'>"
-        "<div class=chapter-tools><button id=whole disabled aria-describedby=whole-why>Whole chapter</button>"
-        "<span id=whole-why class=reason>Not zoomed</span>"  # rule 3; chapter.js shows it only while disabled
-        "<span id=axis-range class='num dim'></span></div>"
+        f"data-next='{esc(summary['next'] or '', quote=True)}' data-first='{esc(first, quote=True)}'>"
         "<div id=notes></div>"
-        f"<div class=chapter-grid>{rows}{panel}</div></section>"
+        "<div class=cols2><div class=cwork>"
+        "<div class=chapter-tools><h2 class=sect id=strip-title>Scenes "
+        "<span id=axis-range class=num></span></h2>"
+        "<span id=whole-why class=reason>Not zoomed</span>"  # rule 3; chapter.js shows it only while disabled
+        "<button id=whole disabled aria-describedby=whole-why>Whole chapter</button></div>"
+        "<div id=strip class=cstrip aria-labelledby=strip-title>"
+        "<div id=zoom-band class=zband hidden></div></div>"
+        "<div id=cticks class=cticks aria-hidden=true></div>"
+        f"<ul class=clegend>{legend}</ul>"
+        "<details class=timing id=timing><summary>Timing details</summary>"
+        "<div class='stage plot'><h3 class=row-title id=al-title>Alignment "
+        "<span>video time against script order; hollow: weak match</span></h3>"
+        "<div id=alignment class=alignment tabindex=0 role=application "
+        "aria-labelledby=al-title aria-describedby=alignment-keys></div>"
+        "<div id=axis class=axis></div></div></details>"
+        "<div class=list-head><h2 class=sect id=scene-list-title>In story order</h2></div>"
+        "<ul id=scene-list class=slist aria-labelledby=scene-list-title></ul>"
+        "<span id=selection class=sr-only aria-live=polite></span></div>"
+        "<div id=panel-col><aside id=panel class=dpanel aria-label=Selected></aside></div></div>"
+        f"{templates}</section>"
     )
-    open_n = summary["to_review"] + summary["problems"]
+    k = summary.get("leftovers", 0)
+    open_n = summary["to_review"] + summary["problems"] + k
     nxt = summary["next"]
-    if nxt is None:
-        primary = "<button class='btn p' disabled>Review next →</button>"
+    if nxt is None and summary.get("next_url"):
+        primary = (
+            f"<a class='btn p' href='{esc(summary['next_url'], quote=True)}'>Review next →</a>"
+        )
+        why = ""
+    elif nxt is None:
+        primary = "<button class='btn p' disabled aria-describedby=next-why>Review next →</button>"
         why = "Every scene is confirmed"
     else:
-        primary = f"<a class='btn p' href='/scene/{quote(nxt, safe='')}'>Review {esc(nxt)} →</a>"
-        why = (
-            "A scene with a problem first, then story order."
-            if summary["problems"]
-            else "The first scene in story order still to review."
-        )
-    todo = [
-        (
-            f"/scene/{quote(s['scene'], safe='')}",
-            s["scene"],
-            "problem" if s["state"] == "conflict" else "to review",
-        )
-        for kind in (("conflict",), _TO_REVIEW)
-        for s in scenes
-        if s["state"] in kind
-    ]
+        primary = f"<a class='btn p' href='/scene/{quote(nxt, safe='')}'>Review next →</a>"
+        why = ""
     footage = max((s.get("end", 0.0) for s in scenes), default=0.0)
-    footage_text = f" · {int(footage) // 60}:{int(footage) % 60:02d} of footage" if footage else ""
-    chap_url = f"/chapter/{quote(chapter, safe='')}"
+    facts = f"{int(footage) // 60}:{int(footage) % 60:02d} of footage"
+    facts += (
+        f"; scenes cover {summary['coverage']}% of it."
+        if summary.get("coverage") is not None
+        else "."
+    )
+    if k:
+        facts += f" {count(k, 'leftover')} ({secs(summary['leftover_secs'])} s)."
+    if bible:
+        facts += f" Story bible: {bible}."
     how = (
-        "<p>Every scene, the acceptance check and every matched line on one time axis. "
-        "Drag across the scenes to zoom.</p>"
-        "<p id=alignment-keys class=keys>Click a dot, or focus the plot: the arrow keys move "
-        "between lines in time order and Enter opens one.</p>"
+        "<p>Every scene on one time axis. Pick a block or a row to see it beside the list. "
+        "Drag across the strip to zoom; Whole chapter zooms out.</p>"
+        "<p>Review next opens a scene with a problem first, then story order.</p>"
+        "<p id=alignment-keys>In Timing details, click a dot, or focus the plot: the arrow keys "
+        "move between lines in time order and Enter opens one.</p>"
+        f"<p>{esc(facts)}</p>"
     )
-    rail = (
-        rail_section("To do", todo_list(todo))
-        + rail_section(
-            "Links",
-            f"<ul class=rail-links><li><a href='{chap_url}/bible'>The story bible</a></li>"
-            f"<li><a href='{chap_url}'>Whole chapter</a></li></ul>",
-        )
-        + fold("How this page works", how)
-    )
+    problems = summary["problems"]
     body = frame(
-        kicker=f"Chapter {chapter}{footage_text}",
+        kicker="Chapter",
         title=f"Chapter {chapter}",
         status=("todo", f"{open_n} to review") if open_n else ("ok", "all confirmed"),
-        summary=f"{summary['total']} scenes · {summary['done']} confirmed · {summary['problems']} with a problem"
-        + (f" · bible {bible}" if bible else ""),
+        summary=f"{problems} with a problem" if problems else "",
         primary=primary,
         primary_why=why,
-        work=body,
-        rail=rail,
+        why_id="next-why",
+        work=work,
+        how=how,
+        muted_summary=True,
     )
+    nav = f"<a href='/'>Queue</a><a href='/chapter/{quote(chapter, safe='')}/bible'>Story bible</a>"
     return _page(
-        f"Chapter {chapter}", body, crumb=esc(chapter), scripts=("run-plan.js", "chapter.js")
+        f"Chapter {chapter}",
+        body,
+        crumb=esc(chapter),
+        scripts=("run-plan.js", "chapter-plan.js", "chapter.js"),
+        nav=nav,
     )
 
 
@@ -589,7 +1012,7 @@ def _card(scene: str, cs: CardState) -> str:
     if cs.blocked:
         return (
             "<section id=card class=card><h2>Scene card</h2>"
-            "<p class=dim>Confirm the borders first.</p></section>"
+            "<p class=empty>Confirm the borders to open the scene card.</p></section>"
         )
     c = cs.card
     frames = "".join(
@@ -627,75 +1050,148 @@ def _card(scene: str, cs: CardState) -> str:
     )
 
 
-TARGETS = {"border.start": "Start", "border.end": "End", "card": "Scene card"}
+TARGETS = {
+    "border.start": "Start",
+    "border.end": "End",
+    "card": "Scene card",
+    "pass2": "Pass 2 texts",
+    "pass2.importance": "Importance",
+    "pass2.verdict": "Verdicts",
+    "place": "Placed speakers",
+    "bible": "Story bible",
+    "bible.marks": "Frame marks",
+    "leftover": "Leftover",
+}
+KIND_WORD = {"set": "Set", "confirm": "Confirm", "revert": "Revert"}
+HISTORY_HOW = (
+    "<p>Every correction is kept. Revert takes the value before it back; the revert is a new row, so nothing is "
+    "lost.</p>"
+)
+UNDO_REASON = re.compile(r"undoes revert #\d+")
+
+
+def fine_clock(t: float) -> str:
+    """`m:ss.ss` from rounded centiseconds (59.999 s is 1:00.00), the borders page's clock (borders-plan.js)."""
+    cs = round(t * 100)
+    return f"{cs // 6000}:{cs // 100 % 60:02d}.{cs % 100:02d}"
+
+
+def _held(target: str, value) -> str | None:
+    """What a row holds, in words (ADR 0093 History): a time, a count of texts or verdicts, the scene card, a
+    leftover's choice; None when there are no short words for it. Plain text: callers escape it."""
+    if isinstance(value, int | float) and not isinstance(value, bool):
+        return fine_clock(value)
+    if target == "card":
+        return "the scene card"
+    if isinstance(value, dict):
+        items = value.get("entries", value.get("lines"))
+        if isinstance(items, list | dict):
+            return count(len(items), "verdict" if target == "pass2.verdict" else "text")
+        if target == "leftover" and isinstance(value.get("as"), str):
+            return value["as"]
+    return None
+
+
+def _stamp(made_at: str) -> str:
+    """`7 Dec, 05:43`: the stored time (UTC) without year or seconds."""
+    d = datetime.fromisoformat(made_at)
+    return f"{d.day} {d:%b}, {d:%H:%M}"
 
 
 def history_page(scene: str, corrections: list[Correction]) -> str:
-    """One section per target (the maintainer's pick, 2026-12-03), newest first in each. Revert is
-    offered only on the correction each target currently uses (the latest one not reverted, as
-    Store.effective); a reverted row says which revert undid it."""
+    """One table per target, newest first (the maintainer's pick, 2026-12-03; ADR 0093). Revert only on the row each
+    target uses now (as Store.effective; a bible click per entity, ADR 0080), carrying the toast that says which value
+    comes back. Record ids and raw values show only behind "Show record ids"."""
+    by_id = {c.id: c for c in corrections}
     reverted_by = {c.supersedes: c.id for c in corrections if c.kind == "revert"}
-    in_effect: dict[tuple, int] = {}
+
+    def group(c: Correction) -> tuple:
+        who = c.value.get("id") if c.target == "place" and isinstance(c.value, dict) else None
+        return (c.target, who)
+
+    live_rows: dict[tuple, list[Correction]] = {}
     for c in sorted(corrections, key=lambda c: c.id):
         if c.kind != "revert" and c.id not in reverted_by:
-            # a bible click is one correction per entity (ADR 0080): each entity's latest live click is in effect
-            who = c.value.get("id") if c.target == "place" and isinstance(c.value, dict) else None
-            in_effect[(c.target, who)] = c.id
-    live = set(in_effect.values())
+            live_rows.setdefault(group(c), []).append(c)
+    live = {rows[-1].id for rows in live_rows.values()}
 
-    def action(c: Correction) -> str:
-        if c.id in live:
-            return f"{pill('ok', 'in effect')} <button data-revert='{c.id}'>Revert</button>"
-        if c.id in reverted_by:
-            return f"<span class=dim>reverted by #{reverted_by[c.id]}</span>"
-        return ""
+    def name(t: str) -> str:
+        return TARGETS.get(t, t)
+
+    def back(c: Correction) -> str:
+        earlier = live_rows[group(c)][:-1]
+        if not earlier:
+            return f"{name(c.target)} is the machine's again."
+        held = _held(c.target, earlier[-1].value)
+        return (
+            f"{name(c.target)} is {held} again."
+            if held
+            else f"{name(c.target)}: the earlier value is back."
+        )
 
     def value(c: Correction) -> str:
         if c.kind == "revert":
-            return f"undoes #{c.supersedes}"
-        if isinstance(c.value, float | int):
-            return f"{c.value:.3f} s"
-        return esc(json.dumps(c.value)[:200])  # shorten, then escape: a cut never splits an entity
+            old = by_id.get(c.supersedes)
+            return f"<td class=v>undoes {esc(_held(old.target, old.value) or 'a change') if old else 'a row'}</td>"
+        if isinstance(c.value, int | float) and not isinstance(c.value, bool):
+            return f"<td class='v num'>{fine_clock(c.value)}</td>"
+        raw = esc(json.dumps(c.value)[:200])  # shorten, then escape: a cut never splits an entity
+        return f"<td class=v>{esc(_held(c.target, c.value) or 'a change')}<span class=json>{raw}</span></td>"
+
+    def why(c: Correction) -> str:
+        return (
+            "undid a revert" if c.reason and UNDO_REASON.fullmatch(c.reason) else (c.reason or "")
+        )
+
+    def action(c: Correction) -> str:
+        if c.id in live:
+            # the names keep their own Undo (the server answers 400): no toast Undo for them
+            no_undo = " data-no-undo" if c.target == "names" else ""
+            return (
+                f"<span class=in-effect>{pill('ok', 'in effect')}<button type=button class=btn "
+                f"data-revert='{c.id}' data-back='{esc(back(c))}'{no_undo}>Revert</button></span>"
+            )
+        return "<span class=dim>reverted</span>" if c.id in reverted_by else ""
 
     def row(c: Correction) -> str:
-        cls = "reverted" if c.id in reverted_by else ("live" if c.id in live else "")
+        arrow = f" <span>&rarr; #{c.supersedes}</span>" if c.kind == "revert" else ""
         return (
-            f"<tr class='{cls}'><td class=num>#{c.id}</td>"
-            f"<td><span class='kind {esc(c.kind)}'>{esc(c.kind)}</span></td>"
-            f"<td class=num>{value(c)}</td><td class=dim>{esc(c.reason or c.producer or '')}</td>"
-            f"<td class=dim>{esc(c.made_at[:19].replace('T', ' '))}</td><td>{action(c)}</td></tr>"
+            f"<tr{' class=reverted' if c.id in reverted_by else ''}><td class=id>#{c.id}{arrow}</td>"
+            f"<td class=w>{KIND_WORD.get(c.kind, esc(c.kind))}</td>{value(c)}"
+            f"<td class='why dim'>{esc(why(c))}</td><td class='when dim'>{_stamp(c.made_at)}</td>"
+            f"<td class=act>{action(c)}</td></tr>"
         )
 
     order = list(TARGETS)
-    targets = sorted(
-        {c.target for c in corrections},
-        key=lambda t: (order.index(t) if t in order else len(order), t),
-    )
-    # one set of column widths for every target's table, so Start and End line up (UI review M-14)
+    targets = sorted({c.target for c in corrections},
+                     key=lambda t: (order.index(t) if t in order else len(order), t))  # fmt: skip
     cols = "<colgroup>" + "".join(
-        f"<col class={c}>" for c in ("id", "kind", "value", "why", "when", "act")
+        f"<col class={c}>" for c in ("id", "what", "value", "why", "when", "act")
     )
     sections = "".join(
-        f"<section class=history><h2>{esc(TARGETS.get(t, t))}</h2><table>{cols}</colgroup><tbody>"
+        f"<section class=history data-target='{esc(t)}'><h2 tabindex=-1>{esc(name(t))}</h2><table>{cols}"
+        "</colgroup><tbody>"
         + "".join(
             row(c) for c in sorted(corrections, key=lambda c: c.id, reverse=True) if c.target == t
         )
         + "</tbody></table></section>"
         for t in targets
     )
+    switch = (
+        "<p class=ids><label class=check><input type=checkbox id=show-ids> Show record ids</label></p>"
+        if sections else ""
+    )  # fmt: skip
+    work = (
+        f"<a class=back href='/scene/{esc(scene)}'>&larr; Back to the scene</a>"
+        f"<div id=history-tables>{sections or '<p class=empty>No corrections yet.</p>'}</div>{switch}"
+    )
     return _page(
         f"History {scene}",
-        frame(
-            kicker=f"Scene {scene}",
-            title="History",
-            status=("plain", count(len(corrections), "save")),
-            summary="",
-            work=f"<p class=sub>Every correction is kept; a revert is a new row. "
-            f"<a href='/scene/{esc(scene)}'>Back to the scene</a></p>"
-            + (sections or "<p class=dim>No corrections yet.</p>"),
-        ),
+        frame(kicker=f"Scene {scene}", title="History", status=None,
+              summary="Your corrections, newest first", work=work, how=HISTORY_HOW),
         crumb=esc(scene),
-    )
+        scripts=("history.js",),
+    )  # fmt: skip
 
 
 CLOSE_NOTE = (
@@ -706,225 +1202,162 @@ PRESSWAIT_NOTE = (
     "Holding on A while a description plays (before or after the box) depends on the mod PressWait hook "
     "(mod issue #1413), which is unverified."
 )  # fmt: skip
-NO_VOICES = (
-    "No speech voices are installed, so nothing is spoken; the log and the strip still show what the mod would "
-    "say. Add a voice in Windows Settings, Time and language, Speech."
-)  # fmt: skip
+NO_VOICES = "Nothing is spoken; add a voice in Windows Settings, Time and language, Speech."
+MOVIE_PACING_WHY = "Movies have no text boxes"
+T_UNCHANGED = "T is unchanged"
+LISTEN_HOW = (
+    (
+        "Play the scene. Each text counts as heard once it has played in place, with a voice or without one; when "
+        "all are heard, mark them reviewed."
+    ),
+    "Click a text to edit it. Edits to pass 2 and to the draft are saved together with Save edits.",
+)
 RUN_PASS2_WHY = "Pass 2 is not built yet (ADR 0053); this runs it again once it is."
 T_NOTE = "Previews which entries would move to another line. Texts stay with their shots until pass 2 runs again."  # fmt: skip
 LISTEN_SCRIPTS: tuple[str, ...] = (
     "pass2join.js",
+    "pass2-plan.js",
     "listen-plan.js",
+    "listen-review.js",
     "listen.js",
     "listen-strip.js",
     "listen-panel.js",
 )
 
 
-LISTEN_WHY = (
-    "Play the scene through once with a voice first: reviewed means you heard every text in place."
-)
-NO_V2_WHY = "No pass 2 draft for this scene yet"
 UNREADABLE_WHY = "pass 2 draft unreadable"
 
 
+def _mss(seconds: float) -> str:
+    """m:ss, whole seconds rounded (the kicker's scene length)."""
+    s = max(0, round(seconds))
+    return f"{s // 60}:{s % 60:02d}"
+
+
 def listen_page(
-    view: SceneView, has_v2: bool = False, reviewed: bool = False, unreadable: bool = False
+    view: SceneView,
+    has_v2: bool = False,
+    reviewed: bool = False,
+    unreadable: bool = False,
+    sha: str = "",
 ) -> str:
-    """The listening room's shell (ADR 0054, 0083); its scripts fill it from /api/scene/{scene}/listen.
-    The clip runs from the scene's start snapped down to the proxy's 0.5 s grid (ADR 0056, as the
-    scene page does) to its end, so the video's time is source seconds minus that clip start.
-    has_v2: the scene has a pass2-v2 draft, so its texts can be marked reviewed here; reviewed: they already were
-    (a review made on this pass2.json); unreadable: pass2.json is there but cannot be read."""
+    """The listening room's shell, direction A "The script" (ADR 0093): the Listen with bar, the sticky player
+    beside the script, and the tail; listen.js and listen-panel.js fill it from /api/scene/{scene}/listen.
+    The clip runs from the scene's start snapped down to the proxy's 0.5 s grid (ADR 0056) to its end, so the
+    video's time is source seconds minus that clip start. has_v2: a pass2-v2 pass2.json the texts can be marked
+    reviewed on; sha: its SHA-256 (the heard set's key); reviewed: a review made on it; unreadable: pass2.json is
+    there but cannot be read."""
     s = view.borders
     start, hi = view.start.value, view.end.value
     lo = snap(start)
     scene = esc(s.scene)
-    stage = (
-        "<div class=stage>"
+    movie = s.kind != "evt"
+    has_v2 = has_v2 and not unreadable
+    wait = (
+        " aria-pressed=false disabled aria-describedby=pace-why" if movie else " aria-pressed=true"
+    )
+    withbar = (
+        "<section id=withbar class=withbar aria-label='Listen with'>"
+        "<label class=vfield>Voice <select id=voice></select></label>"
+        "<div class=vfield><label for=rate>Rate</label><span class=rate>"
+        "<input type=range id=rate min=0.5 max=2 step=0.1 value=1>"
+        "<output id=rate-value for=rate>1.0&times;</output></span></div>"
+        "<div class=vfield><span id=pace-lab>Pacing</span><span class=seg role=group aria-labelledby=pace-lab>"
+        f"<button type=button id=pace-recorded aria-pressed={'true' if movie else 'false'}>As recorded</button>"
+        f"<button type=button id=pace-wait{wait}>Wait at boxes</button></span>"
+        + (f"<span id=pace-why class=reason>{esc(MOVIE_PACING_WHY)}</span>" if movie else "")
+        + "</div><button type=button id=use-rate hidden>Use this rate</button></section>"
+        f"<p id=no-voices class=note hidden><b>No voices.</b> {esc(NO_VOICES)}</p>"
+    )  # fmt: skip
+    player = (
+        "<div class=player><div class=stage><div class=screen>"
         f"<video id=video controls preload=auto src='/media/{scene}/preview?from={lo:.3f}&to={hi:.3f}'></video>"
-        "<div class=readout><span id=clock class=num>0.00 s</span><span id=box class=dim></span></div>"
+        "<p id=box class=caption></p></div>"
+        "<p class=transport><span id=clock class='num dim'></span></p>"
         "<h2 class=row-title id=strip-title>Overlap <span id=strip-mode class=dim></span></h2>"
         "<div id=strip class=overlap role=img aria-labelledby=strip-title></div>"
-        "<div class=legend><span class=k-voice>voice</span><span class=k-speech>the mod's speech</span>"
-        "<span class=k-warn>cut off, or over a voice</span><span class=k-gap>movie gap</span></div>"
-        "</div>"
-        "<h2 class=sect id=log-title>Spoken, in order</h2>"
-        "<ol id=speech-plan class=speech-log aria-labelledby=log-title></ol>"
-        "<p class=sect>Heard so far</p>"
-        "<ol id=speech-log class=speech-log aria-label='Heard so far'></ol>"
-        "<h2 class=sect id=unplaced-title>Not placed</h2>"
-        "<ul id=unplaced class=unplaced aria-labelledby=unplaced-title></ul>"
-    )  # fmt: skip
-    pacing = (
-        "<label class=check><input type=radio name=pacing id=pace-recorded value=recorded> "
-        "As recorded</label>"
-        "<label class=check><input type=radio name=pacing id=pace-wait value=wait checked> Wait at boxes</label>"
-        "<p id=pacing-note class=dim hidden></p>"
-        f"<p id=presswait-note class=dim>{esc(PRESSWAIT_NOTE)}</p>"
-    )  # fmt: skip
-    voice = (
-        f"<p id=no-voices class='note stale' hidden>{esc(NO_VOICES)}</p>"
-        "<label>Voice <select id=voice></select></label>"
-        "<label>Rate <input type=range id=rate min=0.5 max=2 step=0.1 value=1>"
-        "<output id=rate-value for=rate>1.0</output></label>"
-        "<p id=rate-out class=dim></p>"
-        "<button id=save-rate disabled aria-describedby=rate-out>Save speech rate</button>"
+        "<p class=legend><span class=k-voice>voice</span><span class=k-speech>the mod's speech</span>"
+        "<span class=k-warn>over a voice or cut off</span><span class=k-gap>quiet moment</span></p>"
+        "</div></div>"
     )  # fmt: skip
     keys = (
         f"<p class=keys>{kbd('F')} detail &middot; {kbd('A')} or {kbd('Enter')} next box &middot; "
-        f"{kbd('Space')} play or pause &middot; on a pad, R3 and A</p>"
+        f"{kbd('Space')} play or pause &middot; {kbd('U')} undo &middot; {kbd('Esc')} closes a text &middot; "
+        "on a pad, R3 and A</p>"
+    )
+    links = (
+        f"<li><a href='/scene/{scene}'>Borders</a></li><li><a href='/history/{scene}'>History</a></li>"
+        + (f"<li><a href='/scene/{scene}/pass2'>Pass 2 texts</a></li>" if has_v2 else "")
     )
     timing = (
-        "<div class=t-slider><p class=sect>T (snap forward)</p>"
+        "<div class=timing><label for=t-slider class=tlab>T, snap forward <output id=t-out for=t-slider></output></label>"
         "<input type=range id=t-slider min=0 max=3 step=0.05 aria-describedby=t-note>"
-        "<output id=t-out for=t-slider></output>"
-        f"<p id=t-note class=dim>{esc(T_NOTE)}</p><p id=t-new class=t-new></p>"
-        "<button id=save-t>Save T</button></div>"
-        "<div class=actions><button id=copy-settings>Copy settings</button>"
-        "<button id=run-pass2 disabled aria-describedby=run-pass2-why>Run pass 2 again</button></div>"
-        f"<p id=run-pass2-why class=dim>{esc(RUN_PASS2_WHY)}</p>"
+        f"<p id=t-note class=dim>{esc(T_NOTE)}</p><p id=t-new class=dim></p>"
+        "<div class=btns><button type=button id=save-t disabled aria-describedby=t-why>Save T</button>"
+        f"<span id=t-why class=reason>{esc(T_UNCHANGED)}</span></div>"
+        "<div class=btns><button type=button id=copy-settings>Copy settings</button></div>"
         "<output id=settings-text class=settings-text></output>"
+        "<div class=btns><button type=button id=run-pass2 disabled aria-describedby=run-pass2-why>Run pass 2 again</button>"
+        f"<span id=run-pass2-why class=reason>{esc(RUN_PASS2_WHY)}</span></div></div>"
     )  # fmt: skip
-    # built as every other rail (final review M6): sections and folds straight in the rail, no wrapper; T and the
-    # settings are rarely used, so they fold away (UI review M-10)
-    rail = (
-        rail_section("Pacing", pacing)
-        + rail_section("Voice", voice)
-        + rail_section("Keys", keys)
-        + rail_section(
-            "This scene",
-            f"<ul class=rail-links><li><a href='/scene/{scene}'>Borders</a></li>"
-            f"<li><a href='/history/{scene}'>History</a></li></ul>",
-        )
+    script = (
+        "<section id=script-sec class=script-sec aria-labelledby=script-title>"
+        "<div class=script-head><h2 id=script-title>The scene, as the mod reads it</h2><div class=script-tools>"
+        "<span id=hearing class=vfield hidden><span id=hear-lab>Hearing</span>"
+        "<span id=hear-seg class=seg role=group aria-labelledby=hear-lab></span></span>"
+        "<span id=dirty class=dirty aria-live=polite></span>"
+        "<button type=button id=use-suggested hidden></button>"
+        "<button type=button id=save-edits hidden>Save edits</button>"
+        "<span id=save-why class=reason hidden></span></div></div>"
+        "<ol id=script class=script></ol>"
+        "<div id=script-empty hidden><p class=empty>No draft and no pass 2 output yet.</p>"
+        "<button type=button id=draft-create>Start a draft</button></div>"
+        "<div class=tail>"
+        "<section id=unplaced-sec hidden><h2 id=unplaced-title>Not placed</h2><ul id=unplaced class=unplaced></ul></section>"
+        f"<section><h2>Keys</h2>{keys}</section>"
+        f"<section><h2>This scene</h2><ul class=rail-links>{links}</ul></section>"
         + fold("The mod's open choices", "<div id=switches class=switches></div>")
         + fold("Timing and settings", timing)
-        + fold("How this page works", f"<p id=close-note class=keys>{esc(CLOSE_NOTE)}</p>")
-    )
-    kind = "in-engine scene" if s.kind == "evt" else "movie"
-    work = (
-        f"<p><a id=back-review class=back href='/scene/{scene}'>&larr; Review</a></p>"
-        "<div id=notes></div>"
-        f"{stage}"
-        "<section id=entries class=entries aria-labelledby=entries-title>"
-        "<h2 id=entries-title class=sect>Entries</h2><div id=entries-body></div></section>"
-        "<div id=said class=sr-only aria-live=polite></div>"
+        + "</div></section>"
     )  # fmt: skip
-    has_v2 = has_v2 and not unreadable
-    off = "" if has_v2 else " disabled"
-    primary = (
-        "<button id=play-start class=btn>Play from start</button>"
-        f"<button id=mark-reviewed class='btn p'{off}>Mark texts reviewed</button>"
+    work = (
+        f"<div id=notes></div>{withbar}<div class=split>{player}{script}</div>"
+        "<div id=said class=sr-only aria-live=polite></div>"
     )
+    how = (
+        "".join(f"<p>{esc(p)}</p>" for p in LISTEN_HOW)
+        + f"<p id=close-note>{esc(CLOSE_NOTE)}</p><p id=presswait-note>{esc(PRESSWAIT_NOTE)}</p>"
+    )
+    status: tuple[str, str] | None
     if unreadable:
-        status, why = ("bad", UNREADABLE_WHY), UNREADABLE_WHY
+        status, fact = ("bad", UNREADABLE_WHY), ""
     elif not has_v2:
-        status, why = ("plain", "no pass 2 draft"), NO_V2_WHY
-    else:
-        # the pass 2 page's words for the same stored review (final review M5)
-        status = ("ok", "texts reviewed") if reviewed else ("todo", "texts not reviewed")
-        why = LISTEN_WHY
+        status, fact = None, "No pass 2 draft"
+    else:  # the pass 2 page's words for the same stored review
+        status, fact = (("ok", "texts reviewed") if reviewed else ("todo", "not reviewed")), ""
+    primary = (
+        "<button type=button id=primary class='btn p' data-act=play aria-describedby=primary-why>Play from start</button>"
+        "<span id=primary-why class=why></span>"
+    )
     body = frame(
-        kicker=f"Scene {s.scene} · {kind} · {hi - start:.0f} s",
+        kicker=f"Scene {s.scene} · {_mss(hi - start)}",
         title="Listening room",
         status=status,
-        summary=f"{s.event} · voice not measured yet",
+        summary="",
+        muted_summary=True,  # no summary span at all (frame keeps other pages' empty span byte-identical)
+        fact=fact,
         primary=primary,
-        primary_why=why,
         work=work,
-        rail=rail,
+        how=how,
     )
     body = (
         f"<section id=listen data-scene='{scene}' data-kind='{esc(s.kind)}' "
         f"data-start='{start:.3f}' data-clip-start='{lo:.3f}' data-end='{hi:.3f}' "
-        f"data-has-v2='{int(has_v2)}'>{body}</section>"
+        f"data-has-v2='{int(has_v2)}' data-pass2-sha='{esc(sha)}'>"
+        f"<p class=backline><a id=back-borders class=back href='/scene/{scene}'>&larr; Back to borders</a></p>"
+        f"{body}</section>"
     )
     return _page(f"Listen {s.scene}", body, crumb=scene, scripts=LISTEN_SCRIPTS)
-
-
-FIXED_ANCHOR = {
-    "orientation": "before line 1",
-    "card": "before playback",
-    "recap": "on F after the movie",
-}
-
-
-def _anchor(e: dict) -> str:
-    if e["type"] in FIXED_ANCHOR:
-        return FIXED_ANCHOR[e["type"]]
-    if e["type"] in ("box", "choice"):
-        return f"line {e['event']}:{e['order']}"
-    if "offset" in e:  # an in-engine silent entry
-        base = f"line {e['after']}'s box close" if e["after"] else "the scene start"
-        return f"{e['offset']:.1f} s after {base}" + (
-            " (estimated: no box times)" if e.get("estimated") else ""
-        )
-    return f"at {e['at']:.1f} s, gap {e['gap']:.1f} s"
-
-
-def pass2_page(view, doc: dict, texts: dict | None, imp: dict | None, verdicts: dict | None,
-               shots: dict[int, float], cfg: dict, sampled: frozenset = frozenset()) -> str:  # fmt: skip
-    scene = view.borders.scene
-    t_by = {e["id"]: e for e in (texts or {}).get("entries", [])}
-    conf = {i: x["confirmed"] for i, x in (imp or {}).get("entries", {}).items()}
-    ver = (verdicts or {}).get("entries", {})
-    parts = []
-    for e in sorted(doc["entries"], key=lambda e: e["seq"]):
-        eid, t = e["id"], e["type"]
-        bcap, fcap = pass2rules.caps_of(t, cfg)
-        cur = t_by.get(eid, e)
-        room = (
-            f"; room {e['room']:.1f} s, fits {e['fits_chars']} characters"
-            if "fits_chars" in e
-            else ""
-        )
-        frames = "".join(f"<img src='/media/{esc(scene)}/frame?t={shots[s]:.3f}' alt='' width=200>"
-                         for s in e["shots"] if s in shots)  # fmt: skip
-        radios = ""
-        if t in pass2rules.PROPOSES:
-            chosen = conf.get(eid, cur.get("importance"))
-            radios = "Importance: " + "".join(
-                f"<label><input type=radio name='imp-{esc(eid)}' value={v}{' checked' if v == chosen else ''}>{v}</label>"
-                for v in pass2rules.IMPORTANCE)  # fmt: skip
-        verdict = "Verdict: " + "".join(
-            f"<label><input type=radio name='ver-{esc(eid)}' value={v}{' checked' if ver.get(eid) == v else ''}>{v}</label>"
-            for v in ("correct", "wrong", "unsure"))  # fmt: skip
-        fixed = f", {e['importance']}" if t not in pass2rules.PROPOSES else ""
-        badge = " <span class=badge>sampled</span>" if eid in sampled else ""
-        parts.append(
-            f"<section data-id='{esc(eid)}'><h3>{esc(eid)} <small>{esc(t)}{fixed}</small>{badge}</h3>"
-            f"<p>{esc(_anchor(e))}{esc(room)}; caps {bcap} / {fcap} characters</p><div>{frames}</div>"
-            f"<textarea class=brief maxlength={bcap}>{esc(cur['brief'])}</textarea>"
-            f"<textarea class=full maxlength={fcap}>{esc(cur['full'])}</textarea>"
-            f"<div>{radios}</div><div>{verdict}</div></section>"
-        )
-    flags = ", ".join(f["flag"] for f in doc.get("flags", [])) or "none"
-    # the header names the model and prompt; the work area keeps only the flags (UI review M-13)
-    body = (f"<p class=dim>Flags: {esc(flags)}</p><div data-pass2='{esc(scene)}'>{''.join(parts)}"
-            "<p><button id=save-importance>Confirm importance</button> "
-            "<button id=save-verdicts>Save verdicts</button></p></div>")  # fmt: skip
-    sid = esc(scene, quote=True)
-    rail = rail_section(
-        "This scene",
-        f"<ul class=rail-links><li><a href='/scene/{sid}/listen'>Listen to the scene</a></li>"
-        f"<li><a href='/scene/{sid}'>Borders</a></li><li><a href='/history/{sid}'>History</a></li></ul>",
-    ) + fold(
-        "How this page works",
-        "<p>Edit the brief and full text of each entry, then Save texts: the server checks them with pass 2's own "
-        "rules. Confirm importance and Save verdicts each save only their own answers.</p>",
-    )
-    body = frame(
-        kicker=f"Scene {scene}",
-        title="Pass 2 texts",
-        status=("ok", "texts reviewed") if texts else ("todo", "texts not reviewed"),
-        summary=count(len(doc["entries"]), "entry", "entries")
-        + f" · {doc['model']}, {doc['prompt_version']}",
-        primary="<button id=save-texts class='btn p'>Save texts</button>",
-        primary_why="Saves the texts as shown and marks them reviewed",
-        work=body,
-        rail=rail,
-    )
-    return _page(f"{scene} pass 2", body, crumb=esc(scene), scripts=("pass2.js",))
 
 
 def _thumb(scene: str, f: dict, alt: str, kind: str) -> str:
@@ -981,7 +1414,7 @@ def bible_todo(
     }
     items = [
         (
-            f"#card-{e['id']}",
+            f"#c={e['id']}",
             f"{name[e['id']]}: needs placing, click the speaker in a frame",
             "place",
             "place",
@@ -991,7 +1424,7 @@ def bible_todo(
     ]
     items += [
         (
-            f"#card-{i}",
+            f"#c={i}",
             f"{name.get(i, i)} was placed again: run fleet-pass2 bible --placed",
             "re-run",
             "moved",
@@ -999,10 +1432,40 @@ def bible_todo(
         for i in moved
     ]
     items += [
-        (f"#card-{i}", f"{name.get(i, i)} has no shots: pass 2 will never see it", "shots", "shots")
+        (f"#c={i}", f"{name.get(i, i)} has no shots: pass 2 will never see it", "shots", "shots")
         for i in shotless
     ]
     return items
+
+
+SPLIT_WHY = "Mark Splits off on the scenes to move first."  # bible-plan.splitProblem's
+
+
+def _clist(ents, name_of, left, done, todo_ids) -> str:
+    """The character list panel (opened by "All characters"): the ones to mark, then a fold of the done ones.
+    left maps an entity id to its count of unanswered frames."""
+    by_id = {e["id"]: e for e in ents}
+
+    def row(i: str) -> str:
+        if done[i]:
+            why = ""
+        elif by_id[i].get("needs_place"):
+            why = "needs placing"
+        else:
+            n = left[i]
+            why = f"{count(n, 'frame')} to mark" if n else "needs a label and a description"
+        tail = f" <span class=dim>{esc(why)}</span>" if why else ""
+        return f"<li class=lrow><button type=button data-id='{esc(i)}'>{esc(name_of[i])}{tail}</button></li>"
+
+    ok = [e["id"] for e in ents if done[e["id"]]]
+    return (
+        "<div id=clist class=ref-panel hidden><label for=clist-q>Find a character</label>"
+        "<input id=clist-q type=search autocomplete=off>"
+        f"<section class=clist-todo><p class=sect>To mark ({len(todo_ids)})</p>"
+        f"<ul>{''.join(row(i) for i in todo_ids)}</ul></section>"
+        f"<details class=clist-done><summary>Done ({len(ok)})</summary><ul>{''.join(row(i) for i in ok)}</ul></details>"
+        "<p class=empty hidden>No character by that name.</p></div>"
+    )
 
 
 def bible_page(
@@ -1021,11 +1484,14 @@ def bible_page(
     stale_placed: bool = False,
     moved: list[str] | None = None,
     drafted: str = "",
+    marks: dict[str, dict[str, str]] | None = None,
 ) -> str:
     """Task 13g: an entity card answers "are these the same person?" (one captioned grid of its shots and candidate
     shots, bible.card_frames); the speakers section answers "who is this?" (frames at the start of each speaker's
     lines, where an in-engine box shows the name). bible.js and bible-plan.js do the rest from the data attributes.
     drafted is the draft file's date, for the header."""
+    from . import bible  # not at the top: bible -> listen -> chapter -> pages is an import cycle
+
     if st is None:
         return _page(
             f"{chapter} bible",
@@ -1040,19 +1506,50 @@ def bible_page(
     status = bible_status(st)
     # how each speaker reads on the page (bible.display_name: the protagonist never by default name or token)
     shown = {s: (shown or {}).get(s) or pass2rules.TOKEN_FALLBACKS.get(s, s) for s in speakers}
+    frames, marks, moved = frames or {}, marks or {}, moved or []
+    ents = st.entities
+    left = {  # frames still without an answer, per entity (the list panel's reasons)
+        e["id"]: sum(
+            bible.frame_key(f["scene"], f["shot"]) not in marks.get(e["id"], {})
+            for f in frames.get(e["id"], [])
+        )
+        for e in ents
+    }
+    total = len(ents)
+    # server-side done ignores unsaved text (bible.js adds that); the open card is the first one still to mark
+    done = {
+        e["id"]: bible.done_of(e, frames.get(e["id"], []), marks.get(e["id"], {})) for e in ents
+    }
+    todo_ids = bible.to_mark(ents, frames, marks)
+    open_id = todo_ids[0] if todo_ids else (ents[0]["id"] if ents else "")
+    by_speaker = {c["speaker"]: c for c in cards or []}
+    # a blank unlinked card still has a name: its id, as in bible_todo
+    name_of = {
+        e["id"]: (shown.get(e["speaker"], e["speaker"]) if e["speaker"] else e["label"]) or e["id"]
+        for e in ents
+    }
+    # "Go to the next one" never points at the card the page opens on (bible.js keeps it current)
+    next_id = next((i for i in todo_ids if i != open_id), None)
+    if cards is None:
+        confirm_why = "No script table was given (--table): Confirm needs it to run the checks."
+    else:
+        confirm_why = f"{count(len(todo_ids), 'character')} still to mark"
+    blocked = cards is None or bool(todo_ids)
     cards_out = []
     meta = []
     drafted_labels = {d["id"]: d["label"] for d in st.draft.get("entities", [])}
-    for e in st.entities:
+    for n, e in enumerate(ents, 1):
+        eid = esc(e["id"])
         groups = strips.get(e["id"], [])
+        mine = frames.get(e["id"], [])
         first = next((f["src"] for g in groups for f in g["frames"] if f["src"]), None)
         # draft: the model's label, so a speaker's role fills only a label nobody typed (bible-plan.labelChoice)
-        meta.append({"id": e["id"], "kind": e["kind"], "label": e["label"], "thumb": first,
-                     "draft": drafted_labels.get(e["id"]), "speaker": e["speaker"],
-                     "cands": (frames or {}).get(e["id"], []),
-                     "needs_place": bool(e.get("needs_place")),
+        meta.append({"id": e["id"], "kind": e["kind"], "label": e["label"], "full": e["full"], "thumb": first,
+                     "draft": drafted_labels.get(e["id"]), "speaker": e["speaker"], "shown": name_of[e["id"]],
+                     "frames": mine, "marks": marks.get(e["id"], {}), "done": done[e["id"]],
+                     "moved": e["id"] in moved, "needs_place": bool(e.get("needs_place")),
                      "place": (places or {}).get(e["id"]), "placed": (placed or {}).get(e["id"]),
-                     "picked": [[a["scene"], n] for a in e["appearances"] for n in a["shots"]]})  # fmt: skip
+                     "picked": [[a["scene"], s] for a in e["appearances"] for s in a["shots"]]})  # fmt: skip
         opts = "".join(
             f"<option value='{esc(s)}'{' selected' if s == e['speaker'] else ''}>{esc(shown[s])}</option>"
             for s in speakers
@@ -1061,45 +1558,64 @@ def bible_page(
             e["speaker"] is not None and e["speaker"] not in shown
         ):  # a link names.json lost: show it
             opts += f"<option value='{esc(e['speaker'])}' selected>{esc(e['speaker'])} (not in names.json)</option>"
-        shots = sum(len(g["frames"]) for g in groups)
-        waiting = bool(e.get("needs_place"))
-        ask = (
-            "<p class=ask><b>Click the speaker</b> in one of these frames. Then run "
-            "<code>fleet-pass2 bible --placed</code> and reload: the description fills in here.</p>"
-            if waiting
-            else ""
-        )
-        hint = "click the speaker in a frame" if waiting else "add the shots that show this person"
-        # the card's state, first that applies (bible-plan.cardState does the same once the page is live)
-        if waiting:
-            state = pill("todo", "needs placing")
-        elif not shots:
-            state = pill("plain", "no shots")
+        shots = sum(len(a["shots"]) for a in e["appearances"])
+        scenes = len(e["appearances"])
+        is_open, is_last = e["id"] == open_id, n == total
+        if e["id"] in moved:
+            state = pill("stale", "placed again")
         else:
-            state = pill("ok", "saved")
+            state = pill("ok", "done") if done[e["id"]] else pill("todo", "to mark")
+        meta_text = f"{count(shots, 'shot')} in {count(scenes, 'scene')}"
+        if e["kind"] != "character":
+            meta_text = f"{e['kind']} · {meta_text}"
+        whys = ""
+        if n == 1:
+            whys += f"<span class=why id='card-{eid}-prev-why'>This is the first character</span>"
+            prev = f"<button type=button class='btn prev' disabled aria-describedby='card-{eid}-prev-why'>&larr; Previous</button>"
+        else:
+            prev = "<button type=button class='btn prev'>&larr; Previous</button>"
+        if is_last:
+            gate = " disabled aria-describedby=confirm-why" if blocked else ""
+            nxt = f"<button type=button id=confirm class='btn p'{gate}>Confirm bible</button>"
+            whys += f"<span class=why id=confirm-why{'' if blocked else ' hidden'}>{esc(confirm_why if blocked else '')}</span>"
+            target = f" href='#c={esc(next_id)}'" if next_id else " hidden"
+            whys += f"<a class=next-todo{target}>Go to the next one &rarr;</a>"
+        else:
+            nxt = "<button type=button class='btn p next'>Next &rarr;</button>"
+        speaks = ""
+        if (c := by_speaker.get(e["speaker"])) is not None:
+            speaks = (
+                f"<details class=speaks><summary>Where {esc(name_of[e['id']])} speaks "
+                f"({count(len(c['frames']), 'frame')})</summary>{_speaker_card(c)}</details>"
+            )
         cards_out.append(
+            (_clist(ents, name_of, left, done, todo_ids) if is_open else "")
             # the card is titled by who it is once linked; the label stays what descriptions say before the name
-            f"<article class='entity card-rule{' needs' if waiting else ''}' id='card-{esc(e['id'])}' "
-            f"data-id='{esc(e['id'])}'><header><h3 data-label='{esc(e['label'])}'>"
-            f"{esc(shown.get(e['speaker'], e['speaker']) if e['speaker'] else e['label'])}</h3>"
-            f"<span class=badge>{esc(e['kind'])}</span> <code>{esc(e['id'])}</code> "
-            f"<span class=state>{state}</span> "
-            f"<span class=dim>{count(shots, 'shot')} in {count(len(groups), 'scene')}</span>"
-            "<span class=card-actions><button type=button class=split>Split ticked scenes</button> "
-            "<button type=button class=merge aria-expanded=false>Merge into&hellip;</button> "
-            f"<button type=button class=save aria-describedby='card-{esc(e['id'])}-save-why'>Save</button>"
-            # rule 3: bible.js shows it only while Save is disabled
-            f"<span class=reason id='card-{esc(e['id'])}-save-why' hidden>Nothing changed</span></span>"
-            f"<div class=merge-choices hidden></div></header>{ask}"
-            # one captioned grid on the Night film stage (bible.js draws it from data-entities' cands)
-            f"<p class=sect>Frames <span>{hint}</span></p><div class=cands></div>"
+            + f"<article class='entity card-rule{' needs' if is_open else ''}' id='card-{eid}' "
+            f"data-id='{eid}'{'' if is_open else ' hidden'}>"
+            f"<header class=chead data-label='{esc(e['label'])}'><div class=chead-1>"
+            f"<h2><span class=cname>{esc(name_of[e['id']])}</span><span class=cpos> · {n} of {total}</span></h2>"
+            f"<div class=cnav>{prev}{nxt}<button type=button class='btn all' aria-expanded=false "
+            "aria-controls=clist>All characters</button></div></div>"
+            f"<div class=chead-2><p class=cmeta>{esc(meta_text)}</p><span class=state>{state}</span>{whys}</div>"
+            "</header>"
+            # the tiles are drawn by bible.js from data-entities' frames: the server sends the empty stage
+            "<div class='stage tiles'><div class=tgrid></div>"
+            "<button type=button class='btn more' hidden></button></div>"
+            "<div class=rest-row><button type=button class='btn rest' hidden></button></div>"
             "<div class=fields>"
             f"<label>Label<input class=label maxlength=40 value='{esc(e['label'])}'></label>"
             f"<label>Full<textarea class=full maxlength=200 rows=2>{esc(e['full'])}</textarea></label>"
-            "<label>Who is this (name in the script)"
-            f"<select class=speaker aria-describedby='card-{esc(e['id'])}-speaker-why'><option value=''>(none)</option>"
-            f"{opts}</select><span class='dim speaker-note' id='card-{esc(e['id'])}-speaker-why'></span></label>"
-            "</div></article>"
+            "<label>Name in the script"
+            f"<select class=speaker aria-describedby='card-{eid}-speaker-why'><option value=''>(none)</option>"
+            f"{opts}</select><span class='dim speaker-note' id='card-{eid}-speaker-why'></span></label>"
+            "</div><div class=actions>"
+            "<button type=button class='btn save'>Save</button><span class=dirty hidden>Not saved</span>"
+            f"<button type=button class='btn split' disabled aria-describedby='card-{eid}-split-why'>"
+            f"Split off {count(0, 'scene')}</button>"
+            f"<span class=why id='card-{eid}-split-why'>{esc(SPLIT_WHY)}</span>"
+            "<button type=button class='btn merge' aria-expanded=false>Merge into&hellip;</button>"
+            f"<div class=merge-choices hidden></div></div>{speaks}</article>"
         )
     if cards is None:
         spk = (
@@ -1114,7 +1630,7 @@ def bible_page(
         spk = "<p class=note>No names.json speaker has a timed line in this chapter's scenes.</p>"
     else:
         spk = "".join(_speaker_card(c) for c in cards)
-    skipped = ""
+    skipped = ack = ""
     speaker_first = st.draft.get("method") == "speaker-first"
     if st.skipped and speaker_first:
         # a skipped speaker has a blank card; its empty texts block confirm, so no acknowledgement is needed
@@ -1132,9 +1648,12 @@ def bible_page(
         items = ", ".join(f"{esc(s['scene'])} ({esc(s['reason'])})" for s in st.skipped)
         skipped = (
             f"<div class='note stale' role=alert><p>{count(len(st.skipped), 'scene')} "
-            f"{'was' if len(st.skipped) == 1 else 'were'} not read: {items}.</p>"
-            "<label><input type=checkbox id=ack-skipped> I know these scenes are missing from the "
-            "bible; confirm anyway</label></div>"
+            f"{'was' if len(st.skipped) == 1 else 'were'} not read: {items}.</p></div>"
+        )
+        # the acknowledgement lives in the rail's "How this page works" fold (ADR 0092)
+        ack = (
+            "<p><label><input type=checkbox id=ack-skipped> I know these scenes are missing from the "
+            "bible; confirm anyway</label></p>"
         )
     if stale_placed:
         skipped += (
@@ -1157,75 +1676,55 @@ def bible_page(
             "shows it. Save each card, then Confirm at the end."
         )
         how = (
-            "If one card mixes two people, tick <i>not this one</i> on the scenes that are someone else and split "
+            "If one card mixes two people, turn on <i>Splits off</i> on the frames that are someone else and split "
             "them off. Merge two cards only when two script names are the same person."
         )
     else:
         intro = (
-            "Labels and descriptions never name anyone. <i>Who is this</i> links a person to a character name in "
+            "Labels and descriptions never name anyone. <i>Name in the script</i> links a person to a character name in "
             "the script, once for the whole chapter (not per shot): from the moment the game shows that name, "
             "descriptions use the name instead of the label. Leave it at (none) unless you are sure: a wrong link "
             "puts the wrong name on someone. Each card has its own Save; Confirm at the end."
         )
         how = (
-            "Are these the same person? Each card shows every shot the model placed the entity in. Tick "
-            "<i>not this one</i> on the scenes that are someone else, then split them off. To link a name, compare "
+            "Are these the same person? Each card shows every shot the model placed the entity in. Turn on "
+            "<i>Splits off</i> on the frames that are someone else, then split them off. To link a name, compare "
             "with that character's frames under <i>Characters in the script</i>."
         )
+    said = f"{sum(done.values())} of {total} {'character' if total == 1 else 'characters'} done"
     body = (
-        f"{skipped}"
-        f"<div class=bible data-chapter='{esc(chapter)}' data-method='{esc(st.draft.get('method') or '')}' data-entities='{esc(json.dumps(meta))}' "
+        f"{progress_html(sum(done.values()), total, said)}{skipped}"
+        f"<div class=bible data-chapter='{esc(chapter)}' data-method='{esc(st.draft.get('method') or '')}' "
+        f"data-open='{esc(open_id)}' data-entities='{esc(json.dumps(meta))}' "
         f"data-labels='{esc(json.dumps(labels or {}))}'>"
-        f"<h2>{'Speakers' if speaker_first else 'Entities'}</h2>"
         f"{''.join(cards_out)}"
-        "<h2 id=speakers>Characters in the script</h2><p class=dim>Each card is one name from the script, with "
+        "<details class=all-speakers><summary>Characters in the script</summary>"
+        "<p class=dim>Each card is one name from the script, with "
         "frames at the start of that character's lines: an in-engine scene shows the dialogue box with the name "
-        f"there, so you can match a face to a name.</p><div class=speaker-cards>{spk}</div></div>"
+        f"there, so you can match a face to a name.</p><div class=speaker-cards>{spk}</div></details></div>"
         "<dialog id=lightbox aria-label='Enlarged frame'><img alt=''>"
         "<video controls preload=none hidden></video><p class=dim></p>"
         "<p><button type=button class=play>Play with sound</button> "
         "<button type=button class=close>Close</button></p></dialog>"
     )  # fmt: skip
-    # Confirm is disabled only for what the server's confirm refuses (final review I2): no script table, or a card
-    # still waiting for its description. "no shots" and "placed again" are warnings it accepts. Unsaved cards keep
-    # it enabled and bible.js names their count here; its click guard (reloadProblem) stops the reload.
-    placing = sum(bool(e.get("needs_place")) for e in st.entities)
-    if cards is None:
-        why = "No script table was given (--table): Confirm needs it to run the checks."
-    elif placing:
-        why = f"Place the {count(placing, 'card')} in To do first. {BIBLE_LOCK}"
-    else:
-        why = BIBLE_LOCK
-    # the reason is linked only while Confirm is disabled; enabled, its text would read as what Confirm does
-    blocked = " aria-describedby=confirm-why disabled" if cards is None or placing else ""
     # built as every other rail (final review M6): To do, Shortcuts, then How this page works folded
     rail = (
         rail_section("To do", todo_list(todo))
         + rail_section(
             "Shortcuts",
-            f"<p>Click a frame to see it large. <span class=nowrap>{kbd('Ctrl+S')}</span> saves the card you are "
+            f"<p><span class=nowrap>{kbd('←')} {kbd('→')}</span> move between characters. "
+            f"<span class=nowrap>{kbd('/')}</span> finds a character. "
+            f"<span class=nowrap>{kbd('Ctrl+S')}</span> saves the card you are "
             f"in <span class=nowrap>({kbd('Cmd+S')} on a Mac)</span>.</p>",
         )
-        + fold("How this page works", f"<p>{intro}{last}</p><p>{how}</p>")
+        + fold("How this page works", f"<p>{intro}{last}</p><p>{how}</p><p>{BIBLE_LOCK}</p>{ack}")
     )
-    saved = len(st.entities) - placing  # bible.js takes the unsaved cards off once the page is live
     version = st.draft.get("prompt_version") or st.draft.get("model") or ""
     body = frame(
         kicker=f"Chapter {chapter}",
         title="Story bible",
         status=("ok", "confirmed") if st.confirmed else ("todo", status),
-        summary=" · ".join(
-            x
-            for x in (
-                f"{saved} of {count(len(st.entities), 'card')} saved",
-                str(version),
-                f"drafted {drafted}" if drafted else "",
-            )
-            if x
-        ),
-        primary=f"<button id=confirm class='btn p'{blocked}>Confirm bible</button>",
-        primary_why=why,
-        why_id="confirm-why",
+        summary=" · ".join(x for x in (str(version), f"drafted {drafted}" if drafted else "") if x),
         work=body,
         rail=rail,
     )
@@ -1241,7 +1740,7 @@ NAMES_HOW = (
     "shown from the start.</p><p>Until the reveal, descriptions use the text box's words instead.</p>"
     "<p>A name waiting for later lines stays hidden everywhere, and comes back to the card when a newly loaded "
     "script says it as a name.</p>"
-    "<p>For chapters not captured yet the order comes from the event ids, so it is marked approximate.</p>"
+    "<p>For chapters with no scenes yet the order comes from the event ids, so it is marked approximate.</p>"
 )
 NAMES_FILTERS = (("all", "All"), ("names", "Names"), ("labels", "Labels"), ("waiting", "Waiting"),
                  ("look", "Needs a look"))  # fmt: skip
@@ -1291,11 +1790,10 @@ def _moment(row: dict, m: dict, *, picked: dict | None, group: str) -> str:
     elif m["also_first"]:
         what = "Their first line, where the name is said"
     approx = " " + pill("plain", "approximate") if c["approximate"] else ""
-    tail = f"scene {c['scene']}" if c["scene"] else "order by event id"
-    at = f"{c['chapter'] or 'no chapter'} · {c['event']} · line {c['order']} · {tail}"
+    at = _nc().at_label(c["chapter"], c["scene"], c["event"], c["t"])
     if c["scene"] and c["t"] is not None:
         end = "" if c["end"] is None else f"{c['end']:.3f}"
-        when = f"{c['scene']} · {_nc().clock(c['t'])}"
+        when = at
         fr = (
             f"<div class=fr><img loading=lazy src='{esc(_nc().bible.frame_url(c['scene'], c['t']))}' "
             f"alt='{esc(when)}' width=208 height=117><div class=frow><span>{esc(when)}</span>"
@@ -1421,10 +1919,7 @@ def _usable_cell(row: dict) -> str:
                 f"{count(more, 'more moment')} where the name is said</p></div>"
             )
         if row["group"] == "waiting":
-            links.append(
-                "<button type=button class='btn unwait'>Decide now</button>"
-                "<span class=reason>puts it back on the card</span>"
-            )
+            links.append("<button type=button class='btn unwait'>Decide now</button>")
         elif not row["unset"]:
             links.append(
                 "<button type=button class='linkish undecide' aria-pressed=false>back to undecided</button>"
@@ -1441,21 +1936,15 @@ def _row_detail(row: dict) -> str:
     elif row["kind"] == "name":
         kind = (
             "Name: hidden until the line below &middot; <button type=button class='linkish to-kind' data-kind=role>"
-            "make it a label</button> <span class=reason>saves now</span>"
+            "make it a label</button>"
         )
     else:
         kind = (
             "Label: shown from the start &middot; <button type=button class='linkish to-kind' data-kind=name>"
-            "make it a name</button> <span class=reason>saves now</span>"
+            "make it a name</button>"
         )
     ro = " readonly" if row["token"] else ""
     fixed = f"<p class=hint>{esc(PROTAGONIST_FIXED + _token(row))}</p>" if row["token"] else ""
-    files = ", ".join(row["affects"])
-    hint = (
-        f"Rewrites the names.json of: {files}"
-        if files
-        else "No captured chapter's names.json lists them yet: nothing is rewritten now."
-    )
     keep = (
         "<button type=button class='btn keep-moment'>Looks right: keep it</button>"
         if row["check"]
@@ -1471,9 +1960,8 @@ def _row_detail(row: dict) -> str:
         f"&ldquo;{name},&rdquo; are already covered.</p>{_shared_notes(row)}</div>"
         f"{_capital_only(row)}{_usable_cell(row)}</div>"
         f"<div class=decide><button type=button class='btn p save-edit' aria-describedby='{rid}-save-why' disabled>"
-        f"Save changes</button><span class='reason dirty' id='{rid}-save-why'>No changes</span>"
-        f"<span class=grow></span>{keep}</div>"
-        f"<p class=hint>{esc(hint)}</p></div>"
+        f"Save changes</button><span class=reason id='{rid}-save-why'>No changes</span>"
+        f"<span class=dirty hidden>Not saved</span><span class=grow></span>{keep}</div></div>"
     )
 
 
@@ -1517,14 +2005,24 @@ def _card_pick(rows: list[dict], want: str | None) -> tuple[list[dict], int]:
     return card, next((n for n, r in enumerate(card) if r["id"] == want), 0)
 
 
-def _answers(*buttons: tuple[str, str, bool], note: str = "") -> str:
-    """One step's answers: (data-answer, label HTML, lit). The lit one is the row's current value (the step is not
-    stored, the value is); `note` sits beside them."""
+def _answers(*buttons: tuple[str, str, bool]) -> str:
+    """Step 4's actions (data-answer, label HTML, lit): each one posts; the lit one is the step's primary."""
     out = "".join(
         f"<button type=button class='btn ans{' p' if lit else ''}' data-answer={a}>{label}</button>"
         for a, label, lit in buttons
     )
-    return f"<div class=acts>{out}{f'<span class=reason>{note}</span>' if note else ''}</div>"
+    return f"<div class=acts>{out}</div>"
+
+
+def _seg(label: str, *buttons: tuple[str, str, bool]) -> str:
+    """A step's answers as one segmented choice (ADR 0093 Names 1): the row's current value pressed, and marked saved:
+    it comes from the names record, never a pre-selection (ADR 0091 rule 4)."""
+    out = "".join(
+        f"<button type=button class=ans data-answer={a} aria-pressed={'true' if on else 'false'}"
+        f"{' data-saved' if on else ''}>{text}</button>"
+        for a, text, on in buttons
+    )
+    return f"<div class=seg role=group aria-label='{esc(label)}' data-decision>{out}</div>"
 
 
 def _card_step(row: dict, step: str) -> str:
@@ -1539,26 +2037,28 @@ def _card_step(row: dict, step: str) -> str:
             if row["proposed_role"]
             else "names stay hidden until a line reveals them; labels are shown from the start."
         )
-        now = "a name" if row["kind"] == "name" else "a label"
         return (
             f"{q}Is &ldquo;{name}&rdquo; one person's name, or a label anyone could have?</p>"
             f"<p class=why>Why we ask: {why}</p>"
-            + _answers(("name", "A name: hide it until it's revealed", row["kind"] == "name"),
-                       ("role", "A label: show it from the start", row["kind"] == "role"),
-                       note=f"Now: {now}. Each answer saves when you click it.")
+            + _seg("Name or label", ("name", "A name: hide it until it's revealed", row["kind"] == "name"),
+                   ("role", "A label: show it from the start", row["kind"] == "role"))
         )  # fmt: skip
     if step == "case":
         lc = row["lowercase"]
         word = esc(lc["word"])
         lower = " in lowercase" if lc["word"] == lc["word"].lower() else ""
+        # exact_case is stored only when true (absent is false): "No" is a saved answer only on a decided name, and
+        # a row without the key has no answer to show, so neither option is pressed (ADR 0091 rule 4)
+        ex = row.get("exact_case")
+        no_saved = ex is False and not row.get("unset")
         return (
             f"{q}&ldquo;{word}&rdquo; is also an everyday word. Treat only &ldquo;{name}&rdquo; with a capital as "
             "their name?</p>"
             f"<p class=why>Why we ask: &ldquo;{word}&rdquo; turns up{lower} in <b>{count(lc['count'], 'line')}</b> "
             f"of the loaded script, e.g. &ldquo;{esc(lc['example'])}&rdquo;. With yes, &ldquo;{word}&rdquo; stays "
             f"free to use, but a sentence that starts &ldquo;{name} &hellip;&rdquo; is still checked.</p>"
-            + _answers(("yes", f"Yes, capital &ldquo;{name}&rdquo; only", row["exact_case"]),
-                       ("no", "No, any spelling", not row["exact_case"]))
+            + _seg("Capital only", ("yes", f"Yes, capital &ldquo;{name}&rdquo; only", ex is True),
+                   ("no", "No, any spelling", no_saved))
             + nav
         )  # fmt: skip
     if step == "box":
@@ -1568,7 +2068,7 @@ def _card_step(row: dict, step: str) -> str:
             "it if the game shows something else.</p>"
             f"<input id=card-box class=field maxlength=200 value='{box}'>"
             f"<div class=acts><button type=button class='btn p ans' data-answer=box>Keep &ldquo;{box}&rdquo;</button>"
-            "<span class=reason>Enter does the same.</span></div>" + nav
+            "<span class=reason id=card-box-why hidden></span></div>" + nav
         )
     moments = "".join(_moment(row, m, picked=None, group="card-pick") for m in row["moments"])
     if moments:
@@ -1606,7 +2106,7 @@ def _card_step(row: dict, step: str) -> str:
             "<div id=card-forms class=spellings hidden><label for=card-forms-t>Other spellings, one per line</label>"
             f"<textarea id=card-forms-t class=field rows=3>{esc(chr(10).join(row['forms']))}</textarea>"
             f"{_shared_notes(row)}<div class=acts><button type=button class='btn ans' data-answer=forms>Save "
-            "spellings</button><span class=reason>Saves the spellings only; this step stays open.</span></div></div>"
+            "spellings</button></div></div>"
         )
     if len(card_steps(row)) > 1:
         links.append(BACK)
@@ -1689,20 +2189,20 @@ def _names_rail(model: dict) -> str:
         else:
             href, mark = "#names-list", pill("bad", v.why)
         files += f"<li><a href='{esc(href)}'><span>{esc(ch)} names.json</span>{mark}</a></li>"
-    if files:
+    last = model.get("last")
+    if last is not None:
+        said = esc(model.get("last_text") or "")
         rail += rail_section(
+            "Last change",
+            f"<p class=hint>{said} <button type=button class=btn id=names-undo data-id='{last.id}' "
+            f"data-said='{said}'>Undo</button></p>",
+        )
+    if files:
+        rail += fold(
             "Chapter files",
             f"<ul class='todo files'>{files}</ul><p class=hint>Only captured chapters get a file. A moved moment "
             "makes their pass 2 drafts stale.</p>",
         )
-    last = model.get("last")
-    if last is not None:
-        rail += rail_section(
-            "Last change",
-            f"<p class=hint>{esc(model.get('last_text') or '')} "
-            f"<button type=button class=btn id=names-undo data-id='{last.id}'>Undo</button></p>",
-        )
-    rail += fold("How names work", NAMES_HOW)
     rail += fold(
         "Settings",
         "<p><label for=per-kind>Candidates per kind</label><select id=per-kind>"
@@ -1796,7 +2296,6 @@ def names_page(model: dict) -> str:
             + "</div>"
             f"<div id=names-list data-based-on='{esc(model['based_on'])}' class=list>{listing}</div>"
             "<p id=names-none class=hint hidden>No name matches these filters.</p>"
-            "<p class=hint>Click a name to open it.</p>"
             "<dialog id=lightbox aria-label='Play the line'><video controls preload=none></video>"
             "<p class=dim></p><p><button type=button class=close>Close</button></p></dialog>"
         )
@@ -1812,16 +2311,12 @@ def names_page(model: dict) -> str:
             shown.get(s, s) for s in who
         )  # the protagonist by its stand-in (review M1)
         why = f"{ch}'s names.json waits for {len(who)} of them: {named}"
-    bits = [count(counts["total"], "speaker"), f"{counts['card']} to decide",
-            count(counts["check"], "needs a look", "need a look")]  # fmt: skip
+    bits = [count(counts["check"], "needs a look", "need a look")] if counts["check"] else []
     if counts["waiting"]:
         bits.append(f"{counts['waiting']} waiting for later lines")
     summary = " · ".join(bits)
-    last = model.get("last")
-    if last is not None:
-        summary += f" · last change {last.made_at[:16].replace('T', ' ')}"
     body = frame(
-        kicker=f"Whole game · {count(model['chapters_total'], 'chapter')} in the script, {len(captured)} captured",
+        kicker="Whole game",
         title="Names",
         status=("todo", f"{counts['card']} to decide")
         if counts["card"]
@@ -1830,5 +2325,6 @@ def names_page(model: dict) -> str:
         primary_why=why,
         work=work,
         rail=_names_rail(model),
+        how=NAMES_HOW,
     )
     return _page("Names", body, crumb="names", scripts=scripts)

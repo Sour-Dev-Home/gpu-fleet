@@ -222,3 +222,17 @@ def test_map_blank_prefers_an_evt_event_over_an_earlier_movie():
     )
     assert known == {"e5": "ch1-s001"}
     assert notes == ["ch1-s001: also contains m1; mapped to e5"]
+
+
+def test_map_blank_never_maps_a_leftover_scene():
+    known = {}
+    notes = map_blank(
+        [{"scene": "ch1-x001", "start": 0, "end": 10, "leftover": True}], {"e1": 5.0}, known
+    )
+    assert known == {}
+    assert notes == []
+
+
+def test_an_x_id_does_not_move_the_s_counter():
+    ids = assign_ids("ch1", ["e1"], {}, ["ch1-x001"])
+    assert ids == {"e1": "ch1-s001"}

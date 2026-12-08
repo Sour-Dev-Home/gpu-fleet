@@ -225,7 +225,10 @@ export async function startEdge({ width = 1280, height = 800, scale = 1 } = {}) 
 // [Windows virtual key, code, text]; keys without text go as rawKeyDown, as a keyboard sends them.
 const KEYS = { ",": [188, "Comma", ","], ".": [190, "Period", "."], ArrowLeft: [37, "ArrowLeft"],
                ArrowRight: [39, "ArrowRight"], Enter: [13, "Enter", "\r"],
-               f: [70, "KeyF", "f"], a: [65, "KeyA", "a"], " ": [32, "Space", " "] };
+               f: [70, "KeyF", "f"], a: [65, "KeyA", "a"], s: [83, "KeyS", "s"], u: [85, "KeyU", "u"],
+               "1": [49, "Digit1", "1"], "2": [50, "Digit2", "2"], "3": [51, "Digit3", "3"],
+               j: [74, "KeyJ", "j"], k: [75, "KeyK", "k"], e: [69, "KeyE", "e"], d: [68, "KeyD", "d"],
+               " ": [32, "Space", " "], "/": [191, "Slash", "/"], Escape: [27, "Escape"], Tab: [9, "Tab"] };
 export async function press(b, k) {
   const [vk, code, text] = KEYS[k];
   await b.send("Input.dispatchKeyEvent", { type: text ? "keyDown" : "rawKeyDown", key: k, code,

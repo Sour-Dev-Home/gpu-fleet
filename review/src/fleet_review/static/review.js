@@ -9,7 +9,10 @@ const frameOf = sec => Math.round(sec * FPS); // a source frame number from sour
 // opened row lost its first 52 px; maintainer, 2026-12-06). Measured, so a wrapped bar on a narrow screen still fits.
 function padUnderBar() {
   const bar = document.querySelector("header.bar");
-  if (bar) document.documentElement.style.scrollPaddingTop = `${Math.ceil(bar.getBoundingClientRect().height) + 8}px`;
+  if (!bar) return;
+  const h = Math.ceil(bar.getBoundingClientRect().height);
+  document.documentElement.style.scrollPaddingTop = `${h + 8}px`;
+  document.documentElement.style.setProperty("--bar-h", `${h}px`); // the room's sticky player and script head
 }
 padUnderBar();
 addEventListener("resize", padUnderBar);
@@ -35,6 +38,11 @@ function toastHide() {
   el.classList.remove("show", "has-undo");
   el.querySelector(".undo")?.remove(); // a hidden Undo must not stay in the tab order
   toastState = null;
+}
+// Hides the notice now, its Undo with it (bible.js: an Undo that would no longer revert the newest action).
+function toastDismiss() {
+  clearTimeout(toastTimer);
+  toastHide();
 }
 function toastSchedule() {
   clearTimeout(toastTimer);
@@ -92,15 +100,25 @@ function borders() {
     const seek = () => { video.currentTime = +sec.dataset.at - from; };
     if (video.readyState >= 1) seek(); else video.addEventListener("loadedmetadata", seek, { once: true });
   }
+  // A leftover page (ADR 0090) trims inward only: both borders stay inside [data-lo, data-hi], the leftover's edges.
+  const leftover = sec.dataset.mode === "leftover";
+  const lo = leftover ? +sec.dataset.lo : from, hi = leftover ? +sec.dataset.hi : to;
+  const inside = t => Math.min(hi, Math.max(lo, t));
   const sliders = {start: document.getElementById("start"), end: document.getElementById("end")};
+  let last = "end"; // the border moved last: BordersPlan names the other one when the pair is wrong
+  // The sliders span the whole window, as the track and its ticks do, so a thumb sits at pct(value); a leftover's
+  // limits are kept by clamping here (a drag, a key and a snap all come through this handler), never by min/max.
   for (const [name, el] of Object.entries(sliders)) {
     Object.assign(el, {min: from, max: to, step: 0.001, value: sec.dataset[name]});
     el.addEventListener("input", () => {
+      if (leftover) el.value = inside(+el.value);
+      last = name;
       if (document.getElementById("snap").checked) {
         const near = ticks.map(t => t.t).concat([+sec.dataset[name]])
           .reduce((a, b) => Math.abs(b - el.value) < Math.abs(a - el.value) ? b : a);
-        if (Math.abs(near - el.value) < (to - from) / 200) el.value = near;
+        if (Math.abs(near - el.value) < (to - from) / 200) el.value = inside(near);
       }
+      if (leftover) el.value = inside(+el.value);
       show(); video.currentTime = el.value - from;
     });
   }
@@ -108,66 +126,78 @@ function borders() {
   for (const t of ticks) {
     const d = document.createElement("div");
     d.className = "tick" + (t.kind === "cut" ? "" : " evt");
-    d.title = (t.kind === "cut" ? "cut" : "game event " + t.kind) + " · frame " + frameOf(t.t);
+    d.title = t.kind === "cut" ? "cut" : "game event";
     d.style.left = pct(t.t);
     box.appendChild(d);
   }
   for (const n of ["start", "end"]) {
     const g = document.getElementById("ghost-" + n), t = +sec.dataset["machine" + (n === "start" ? "Start" : "End")];
-    g.style.left = pct(t); g.title = `machine ${n} · frame ${frameOf(t)}`;
+    if (!g) continue; // a leftover has no machine borders
+    g.style.left = pct(t); g.title = "machine " + n;
   }
   const range = document.getElementById("range"), save = document.getElementById("save");
   const confirm = document.getElementById("confirm");
   const dirtyNote = document.getElementById("dirty"), saveWhy = document.getElementById("save-why");
-  const why = document.querySelector(".phead .why"), whyText = why ? why.textContent : "";
   // Unsaved: a slider differs from what the database holds (sec.dataset, updated on save).
-  const dirty = () => ["start", "end"].some(n => Math.abs(+sliders[n].value - +sec.dataset[n]) > 0.0005);
+  const dirty = () => BordersPlan.state({ start: +sliders.start.value, end: +sliders.end.value,
+    savedStart: +sec.dataset.start, savedEnd: +sec.dataset.end, last }).dirty;
   function show() {
     for (const n of ["start", "end"]) {
       const t = +sliders[n].value;
-      document.getElementById(n + "-label").textContent = `frame ${frameOf(t)} (${t.toFixed(3)} s)`;
-      sliders[n].setAttribute("aria-valuetext", `${n} frame ${frameOf(t)}`); // read out frames, not seconds
+      document.getElementById(n + "-label").textContent = BordersPlan.clock(t);
+      sliders[n].setAttribute("aria-valuetext", `${n} ${BordersPlan.clock(t)}`);
+      document.getElementById("f-" + n).textContent = frameOf(t);
     }
     const a = Math.min(+sliders.start.value, +sliders.end.value), b = Math.max(+sliders.start.value, +sliders.end.value);
     range.style.left = pct(a); range.style.width = `calc(${pct(b)} - ${pct(a)})`;
-    // An end before the start cannot be saved (the server refuses it too): say so instead of offering Save.
-    const d = dirty(), bad = +sliders.start.value >= +sliders.end.value;
-    save.disabled = !d || bad; confirm.disabled = bad;
-    // rule 3 (ADR 0091): Save's reason, shown only while it is disabled (emptied too: a hidden line still describes)
-    saveWhy.hidden = !save.disabled;
-    saveWhy.textContent = !save.disabled ? "" : bad ? "Fix the end first" : "No border moved";
-    // Looks right is disabled only while the end is before the start: then the same line is its reason
-    if (bad) confirm.setAttribute("aria-describedby", "save-why"); else confirm.removeAttribute("aria-describedby");
-    // The one primary action follows the state: Looks right until a border moves, then Save keeps the move.
-    save.classList.toggle("p", d); confirm.classList.toggle("p", !d);
-    const moved = n => frameOf(+sliders[n].value) - frameOf(+sec.dataset[n]);
-    const parts = ["start", "end"].filter(n => moved(n) !== 0)
-      .map(n => `the ${n} by ${Math.abs(moved(n))} frame${Math.abs(moved(n)) === 1 ? "" : "s"}`);
+    // An end before the start cannot be saved (the server refuses it too): the error sits on the row that is wrong.
+    const st = BordersPlan.state({ start: +sliders.start.value, end: +sliders.end.value,
+                                   savedStart: +sec.dataset.start, savedEnd: +sec.dataset.end, last });
     for (const n of ["start", "end"]) {
-      const m = document.getElementById(n + "-moved"), k = moved(n);
-      if (m) { m.hidden = k === 0; m.textContent = k === 0 ? "" : `moved ${k > 0 ? "+" : "−"}${Math.abs(k)} frame${Math.abs(k) === 1 ? "" : "s"}`; }
+      const m = document.getElementById(n + "-moved");
+      m.textContent = st.bad ? "" : BordersPlan.moved(+sliders[n].value - +sec.dataset[n]);
+      m.hidden = !m.textContent;
+      const e = document.getElementById(n + "-bad");
+      const mine = !leftover && st.error?.row === n;
+      e.hidden = !mine; e.textContent = mine ? st.error.text : "";
+      if (mine) { sliders[n].setAttribute("aria-invalid", "true"); sliders[n].setAttribute("aria-describedby", n + "-bad"); }
+      else { sliders[n].removeAttribute("aria-invalid"); sliders[n].removeAttribute("aria-describedby"); }
     }
-    if (why) why.textContent = parts.length ? `You moved ${parts.join(" and ")}: Save keeps ${parts.length > 1 ? "them" : "it"}.` : whyText;
-    dirtyNote.hidden = !d && !bad;
-    dirtyNote.textContent = bad ? "the start must be before the end" : "unsaved changes";
+    if (leftover) { // no Save here: only the reason for Make it a scene (leftover.js listens for "trim")
+      dirtyNote.hidden = !st.bad;
+      dirtyNote.textContent = st.bad ? "the start must be before the end" : "";
+      sec.dispatchEvent(new Event("trim"));
+      return;
+    }
+    save.disabled = !st.dirty || st.bad; confirm.disabled = st.bad;
+    // rule 3 (ADR 0091): Save's reason, shown only while it is disabled (emptied too: a hidden line still describes)
+    saveWhy.hidden = !save.disabled; saveWhy.textContent = save.disabled ? st.why : "";
+    // Looks right is disabled only while the pair is wrong: then the same line is its reason
+    if (st.bad) confirm.setAttribute("aria-describedby", "save-why"); else confirm.removeAttribute("aria-describedby");
+    // The one primary action follows the state: Looks right until a border moves, then Save keeps the move.
+    save.classList.toggle("p", st.dirty); confirm.classList.toggle("p", !st.dirty);
+    dirtyNote.hidden = !st.dirty || st.bad;
   }
-  window.addEventListener("beforeunload", e => { if (dirty()) e.preventDefault(); });
+  // a trimmed leftover is not unsaved work: a choice sends it, and the page then leaves for the queue
+  if (!leftover) window.addEventListener("beforeunload", e => { if (dirty()) e.preventDefault(); });
   const playhead = document.getElementById("playhead"), head = document.getElementById("head");
   const showPlayhead = () => {
     const t = from + video.currentTime;
-    playhead.textContent = `frame ${frameOf(t)} · ${t.toFixed(3)} s`;
+    playhead.textContent = BordersPlan.clock(t);
+    document.getElementById("f-head").textContent = frameOf(t);
     head.style.left = pct(t);
   };
   for (const ev of ["timeupdate", "seeked", "loadedmetadata"]) video.addEventListener(ev, showPlayhead);
   // Jump to the saved border's frame without changing play/pause.
   // The saved border, not an unsaved drag (maintainer's choices, 2026-12-03).
   document.querySelectorAll("[data-goto]").forEach(b => b.addEventListener("click", () => {
-    video.currentTime = +sec.dataset[b.dataset.goto] - from;
+    video.currentTime = inside(+sec.dataset[b.dataset.goto]) - from;
   }));
-  // A border takes the video's current time (in source seconds), clamped to the window.
+  // A border takes the video's current time (in source seconds), clamped to the window (a leftover: to the leftover).
   const setHere = name => {
-    const t = Math.min(to, Math.max(from, from + video.currentTime));
+    const t = inside(from + video.currentTime);
     sliders[name].value = t.toFixed(3);
+    last = name;
     show();
   };
   document.querySelectorAll("[data-set]").forEach(b =>
@@ -214,14 +244,101 @@ function borders() {
       sec.dataset.start = sliders.start.value; sec.dataset.end = sliders.end.value; // now saved
       show();
       status.textContent = "saved";
-      toast(`${action === "confirm" ? "Confirmed" : "Saved"} · start frame ${frameOf(+sliders.start.value)}` +
-            ` · end frame ${frameOf(+sliders.end.value)}`);
-      if (r.next) setTimeout(() => { location.href = r.next; }, 700);
+      backToQueue(`${action === "confirm" ? "Confirmed" : "Saved"} the borders of ${sec.dataset.scene}.`, r.recorded);
     })
     .catch(e => { status.textContent = e.message; toast(e.message, true); });
-  document.getElementById("confirm").addEventListener("click", () => send("confirm"));
-  document.getElementById("save").addEventListener("click", () => send("save"));
+  confirm?.addEventListener("click", () => send("confirm")); // a leftover page has neither (leftover.js sends)
+  save?.addEventListener("click", () => send("save"));
   show();
+}
+
+// A saved border or card goes back to the queue with its toast: the queue restores `fleet-toast` and shows Undo for
+// `recorded` (the same key leftover.js writes). The reply's `next` stays for other callers; the page no longer follows it.
+function backToQueue(said, recorded) {
+  try { sessionStorage.setItem("fleet-toast", JSON.stringify({ said, recorded: recorded ?? [] })); }
+  catch { /* storage refused: the queue shows no toast */ }
+  location.href = "/";
+}
+
+// The toast a save or a choice leaves for the next load (ADR 0092/0093), shared by the queue and the chapter page.
+function keepToast(note) {
+  try { sessionStorage.setItem("fleet-toast", JSON.stringify(note)); }
+  catch { /* storage refused: the next page shows no toast */ }
+}
+
+// Reads and removes the kept toast; null when there is none or it is junk.
+function takeToast() {
+  let note = null;
+  try { note = JSON.parse(sessionStorage.getItem("fleet-toast")); } catch { note = null; }
+  try { sessionStorage.removeItem("fleet-toast"); } catch { /* nothing to remove */ }
+  return note;
+}
+
+// The Undo for a kept toast, or null where nothing can be undone. `reload` redraws the page after it.
+function undoFor(note, reload) {
+  if (!note) return null;
+  if (note.kind === "skip" && Array.isArray(note.key))
+    return () => post("/api/queue/skip", { key: note.key, on: false }).then(reload).catch(e => toast(e.message, true));
+  if (Array.isArray(note.recorded) && note.recorded.length) {
+    // one Undo at a time (a second click would revert a revert); a failed revert still reloads, since earlier ones
+    // may have landed, and its error is kept for the reloaded page (fix wave 3)
+    let undoing = false;
+    return async () => {
+      if (undoing) return;
+      undoing = true;
+      try {
+        for (const id of [...note.recorded].reverse()) await post(`/api/correction/${encodeURIComponent(id)}/revert`);
+      } catch (e) {
+        keepToast({ said: e.message, error: true });
+      } finally { reload(); }
+    };
+  }
+  return null;
+}
+
+// A leftover's decision block (`.decision[data-chapter][data-address]` with `[data-choice]` buttons) inside `root`:
+// one request at a time, a 409 means the stretch changed under us, success calls done(answer). Also fills the
+// neighbours' quotes, one line per request (the page carries no script text).
+function wireLeftover(root, done) {
+  const block = root.matches(".decision") ? root : root.querySelector(".decision");
+  if (!block) return;
+  const url = `/api/leftover/${encodeURIComponent(block.dataset.chapter)}/${encodeURIComponent(block.dataset.address)}`;
+  // one request at a time, as on the leftover page: a second click must not meet the first one's 409 (fix wave 2)
+  const choices = [...root.querySelectorAll("[data-choice]")], acts = choices[0]?.closest(".acts");
+  let busy = false;
+  const settle = () => {
+    for (const c of choices) c.disabled = busy;
+    if (busy) acts?.setAttribute("aria-busy", "true"); else acts?.removeAttribute("aria-busy");
+  };
+  for (const b of choices)
+    b.addEventListener("click", async () => {
+      if (busy) return;
+      busy = true;
+      settle();
+      const r = await fetch(url, { method: "POST", headers: { "content-type": "application/json" },
+                                   body: JSON.stringify({ action: b.dataset.choice }) }).catch(() => null);
+      if (r && r.ok) {
+        let body = {};
+        try { body = await r.json(); } catch { /* recorded, but the answer was unreadable */ }
+        done(body);
+        return;
+      }
+      if (r && r.status === 409) {
+        toast("This stretch changed", true);
+        setTimeout(() => location.reload(), 1500);
+        return;
+      }
+      let detail = r ? `${r.status}` : "the app did not answer";
+      if (r) try { detail = (await r.json()).detail ?? detail; } catch { /* not JSON */ }
+      toast(typeof detail === "string" ? detail : JSON.stringify(detail), true);
+      busy = false;
+      settle();
+    });
+  for (const q of block.querySelectorAll("q[data-event]"))
+    fetch(`/api/chapter/${encodeURIComponent(block.dataset.chapter)}/line/${encodeURIComponent(q.dataset.event)}/${encodeURIComponent(q.dataset.order)}`)
+      .then(r => (r.ok ? r.json() : null))
+      .then(d => { if (d && typeof d.script === "string" && d.script) { q.textContent = d.script; q.hidden = false; } })
+      .catch(() => {});
 }
 
 function card() {
@@ -238,8 +355,8 @@ function card() {
   });
   const send = action => post(`/api/scene/${sec.dataset.scene}/card`, {action, card: value()})
     .then(r => {
-      status.textContent = "saved"; toast("Scene card saved");
-      if (r.next) setTimeout(() => { location.href = r.next; }, 700);
+      status.textContent = "saved";
+      backToQueue(`Saved the scene card of ${sec.dataset.scene}.`, r.recorded);
     })
     .catch(e => { status.textContent = e.message; toast(e.message, true); });
   document.getElementById("add-person").addEventListener("click", () => {
@@ -252,10 +369,16 @@ function card() {
   document.getElementById("card-save").addEventListener("click", () => send("save"));
 }
 
-function revertButtons() { // not "history": a global function of that name replaces window.history for every page script
-  document.querySelectorAll("[data-revert]").forEach(b => b.addEventListener("click", () =>
-    post(`/api/correction/${b.dataset.revert}/revert`).then(() => location.reload())
-      .catch(e => toast(e.message, true))));
-}
+borders(); card();
 
-borders(); card(); revertButtons();
+// U presses the visible toast's Undo (ADR 0093 "The toast with Undo"), ignored while typing or with a modifier. A
+// fallback: on `window` in the bubble phase, it runs after every page's own `document` handler (queue, chapter,
+// listen, pass 2), and one that acted called preventDefault, so U never presses two Undos.
+window.addEventListener("keydown", e => {
+  if (e.defaultPrevented || e.key !== "u" || e.ctrlKey || e.metaKey || e.altKey || e.repeat) return;
+  const t = e.target;
+  if (t instanceof HTMLInputElement || t instanceof HTMLTextAreaElement || t instanceof HTMLSelectElement
+      || (t instanceof HTMLElement && t.isContentEditable)) return;
+  const u = document.querySelector("#toast.show .undo");
+  if (u) { e.preventDefault(); u.click(); }
+});

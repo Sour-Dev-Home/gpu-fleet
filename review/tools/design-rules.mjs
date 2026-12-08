@@ -6,29 +6,35 @@ export const RULES = ["size", "colour", "primary", "disabled", "preselect", "mot
 export const KINDS = [
   ["primary", ".btn.p, button.p"],
   ["segment", ".seg > button"], // before stage-button: a segmented control on the stage is still a segment
+  ["image-button", "button.thumb"], // before stage-button: a frame tile's image sits on the stage
   ["stage-button", ".stage button"],
   ["link-button", ".linkish"],
-  ["image-button", "button.thumb"],
   ["field-large", ".field-large"],
+  ["row-button", ".rowbtn"], // a whole list row as one 44px target (ADR 0093 amends 0091 rule 10)
+  ["strip-block", ".cstrip .sb"], // a chart mark on the chapter strip: judged on colour and edge, not sized (ADR 0093)
   ["secondary", ".btn, button"],
   ["field", "input:is([type=text], [type=search], [type=number], :not([type])), select, textarea"],
   ["native", "input:is([type=checkbox], [type=radio], [type=range])"],
   ["pill", ".pill"],
+  ["keep-circle", ".gp"], // not a control: judged on colour and motion (circleFindings), so not in SIZED
 ];
-export const SIZED = ["primary", "stage-button", "segment", "secondary", "field", "field-large", "pill"];
+export const SIZED = ["primary", "stage-button", "segment", "row-button", "secondary", "field", "field-large", "pill"];
 export const CONTROLS = "button, input:not([type=hidden]), select, textarea, [role=button], .btn";
-// what has an edge to judge at 3:1: controls (not image buttons, natives or disabled ones), segments, frame tiles
+// what has an edge to judge at 3:1: controls (not image buttons, natives or disabled ones), segments, a frame tile's
+// frame (a kept one has no edge: the circle is its cue)
 export const EDGED = "button:not(.thumb), button.view-large, a.btn, input:not([type=hidden], [type=checkbox], [type=radio], [type=range]), "
-  + "select, textarea, [role=button], .seg, .bible .cands figure.cand";
+  + "select, textarea, [role=button], .seg, figure.tile .tframe";
+// the Keep circle (ADR 0092): ink --fleet-head over a --fleet-stage halo, drawn in --dur
+export const CIRCLE = { sel: ".gp", ink: ".gp-ink", halo: ".gp-halo", tokens: { ink: "fleet-head", halo: "fleet-stage" } };
 
 // the colour table as data (spec "The colour vocabulary"): a token on these properties only where `allow` matches.
 // Checked in the light theme only: there every token is a distinct colour (in dark, --accent equals --fleet-scene).
 export const COLOUR_RULES = [
   { token: "accent", props: ["background-color"], allow: ".btn.p, button.p, .brand" },
   { token: "accent", props: ["color"], allow: "a, a *, .linkish, .brand" },
-  // the work card that holds the next action: a card marked `needs`, or the names card while no table row is open
-  // (with a row open its rule should be ink: drift A15)
-  { token: "accent", props: ["border-top-color"], allow: ".btn.p, button.p, .card-rule.needs, .work:not(:has(.nrow.open)) > .ncard" },
+  // the work card that holds the next action: a card marked `needs`, the names card while no table row is open, else
+  // the open row still to decide (ADR 0093 Names 2)
+  { token: "accent", props: ["border-top-color"], allow: ".btn.p, button.p, .card-rule.needs, .work:not(:has(.nrow.open)) > .ncard, .nrow.open[data-group='card']" },
   { token: "accent", props: ["border-right-color", "border-bottom-color", "border-left-color", "box-shadow", "fill", "stroke"],
     allow: ".btn.p, button.p" },
   { token: "stale", props: ["color", "background-color", "border-top-color", "border-left-color", "fill", "stroke"],
@@ -105,10 +111,24 @@ export function contrastFindings(records) {
   }
   return out;
 }
+// the Keep circle: collect() records `circle: { ink, halo, dur, want: { ink, halo } }` for each visible ink path
+// (computed colours; `want` the CIRCLE tokens resolved there). The check runs under reduced motion, so any drawing
+// time is motion.
+export function circleFindings(records) {
+  const out = [];
+  for (const r of records) {
+    const c = r.circle;
+    if (!c) continue;
+    if (c.ink !== c.want.ink) out.push({ rule: "colour", ...ref(r), got: `keep circle ink ${c.ink} (want --fleet-head, ${c.want.ink})` });
+    if (c.halo !== c.want.halo) out.push({ rule: "colour", ...ref(r), got: `keep circle halo ${c.halo} (want --fleet-stage, ${c.want.halo})` });
+    if (String(c.dur).split(",").some(x => parseFloat(x) > 0)) out.push({ rule: "motion", ...ref(r), got: `keep circle draws in ${c.dur}` });
+  }
+  return out;
+}
 export function findings(records, canon) {
   return [...sizeFindings(records, canon), ...colourFindings(records), ...primaryFindings(records),
           ...disabledFindings(records), ...preselectFindings(records), ...motionFindings(records),
-          ...contrastFindings(records)];
+          ...contrastFindings(records), ...circleFindings(records)];
 }
 // A selector without its user-action states (:hover, :focus, :focus-visible, :active), so a drift case written for
 // a hover still finds the element it styles; a bare state becomes `*`. Sent into the page with collect().

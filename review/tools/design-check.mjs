@@ -1,12 +1,13 @@
 // The design system's rendered-page check (ADR 0091): every route the census reached, at 1440 and 900, light and
 // dark, under prefers-reduced-motion: reduce, against the canonical set /styleguide shows. Fails on a size off its
 // kind, a colour outside its meaning, a second primary, a disabled control without its reason, a pre-selected
-// decision, motion, or low contrast. An element an open styleguide.DRIFT case names is reported as DRIFT, and a case
-// whose selectors match nothing on any page, or that excused nothing, fails as stale. The rules are design-rules.mjs (unit-checked in js-check.mjs).
+// decision, motion, low contrast, or a Keep circle off --fleet-head/--fleet-stage or not instant. An element an open
+// styleguide.DRIFT case names is reported as DRIFT, and a case whose selectors match nothing on any page, or that
+// excused nothing, fails as stale. The rules are design-rules.mjs (unit-checked in js-check.mjs).
 //   node review/tools/design-check.mjs                 (needs uv, ffmpeg, Node 22+ and Microsoft Edge)
 //   node review/tools/design-check.mjs --mutate NAME   (proves one rule red on /styleguide; NAME in MUTATIONS)
 import { click, sleep, startDemo, startEdge } from "./cdp.mjs";
-import { COLOUR_RULES, CONTROLS, EDGED, KINDS, contrast, findings, judge, luminance, over, parseColor, stripUserAction }
+import { CIRCLE, COLOUR_RULES, CONTROLS, EDGED, KINDS, contrast, findings, judge, luminance, over, parseColor, stripUserAction }
   from "./design-rules.mjs";
 
 // one per rule; each must make the check fail (ADR 0091's red proofs)
@@ -19,6 +20,7 @@ const MUTATIONS = {
   motion: "document.head.insertAdjacentHTML('beforeend', '<style>@keyframes sg-x{to{opacity:.5}} .pill{animation:sg-x 1s infinite}</style>')",
   contrast: "document.head.insertAdjacentHTML('beforeend', '<style>.stage button{border-color:var(--fleet-line)!important}</style>')",
   themes: "document.head.insertAdjacentHTML('beforeend', '<style>.sg-theme.dark{color-scheme:light!important}</style>')",
+  circle: "document.head.insertAdjacentHTML('beforeend', '<style>.gp-ink{stroke:var(--accent)!important}</style>')",
 };
 const V = "document.getElementById('video')";
 // not waited for: a loading=lazy image below the viewport (it never loads without scrolling) and one with no src yet
@@ -28,14 +30,16 @@ const images = "[...document.images].every(i => (i.loading === 'lazy' && i.getBo
 const ROUTES = [
   ["/styleguide", "!!document.querySelector('.sg-measure dd')"],
   ["/", "true"],
+  ["/?view=all", "!!document.querySelector('.qlist')"],
   ["/scene/d1-s006", `${V}.readyState >= 2`],
   ["/scene/d1-s002", `${V}.readyState >= 2 && ${images}`],
   ["/scene/d1-s007", `${V}.readyState >= 2`],
-  ["/chapter/d1", "document.querySelectorAll('#alignment circle.dot').length > 0", "line panel"],
-  ["/chapter/d1/bible", `document.querySelectorAll('.cands figure.cand').length >= 3 && ${images}`, "lightbox"],
-  ["/scene/d1-s003/pass2", `!!document.getElementById('save-texts') && ${images}`],
+  ["/chapter/d1", "!!document.querySelector('#scene-list li.srow') && !!document.getElementById('p-title')", "line panel"],
+  ["/chapter/d1/bible", `document.querySelectorAll('figure.tile').length >= 1 && ${images}`, "lightbox"],
+  ["/scene/d1-s003/pass2", `!!document.getElementById('save-review') && ${images}`],
   ["/scene/d1-s003/listen", `document.getElementById('listen').dataset.ready === '1' && ${V}.readyState >= 2`],
   ["/history/d1-s003", "true"],
+  ["/leftover/d1/128.000-136.000", `${V}.readyState >= 2`],
   ["/names", "!!document.querySelector('article.nrow')", "open row"],
 ];
 
@@ -77,7 +81,9 @@ function collect(o) {
     return base;
   };
   const probe = document.body.appendChild(document.createElement("i")), tok = {};
-  for (const t of new Set(o.COLOUR_RULES.map(r => r.token))) { probe.style.color = `var(--${t})`; tok[t] = getComputedStyle(probe).color; }
+  for (const t of new Set([...o.COLOUR_RULES.map(r => r.token), ...Object.values(o.CIRCLE.tokens)])) {
+    probe.style.color = `var(--${t})`; tok[t] = getComputedStyle(probe).color;
+  }
   probe.remove();
   const records = [];
   for (const el of document.body.querySelectorAll("*")) {
@@ -114,6 +120,12 @@ function collect(o) {
     const moving = `${cs.transitionDuration},${cs.animationDuration}`.split(",").some(x => parseFloat(x) > 0);
     if (moving || (cs.animationName !== "none" && cs.animationIterationCount === "infinite")) {
       rec.motion = `transition ${cs.transitionDuration}; animation ${cs.animationName} ${cs.animationDuration} ${cs.animationIterationCount}`;
+      keep = true;
+    }
+    if (el.matches(`${o.CIRCLE.sel} ${o.CIRCLE.ink}`)) { // the Keep circle, drawn (an undrawn one is not visible)
+      const halo = el.parentElement.querySelector(o.CIRCLE.halo);
+      rec.circle = { ink: cs.stroke, halo: halo ? getComputedStyle(halo).stroke : "none", dur: cs.transitionDuration,
+                     want: { ink: tok[o.CIRCLE.tokens.ink], halo: tok[o.CIRCLE.tokens.halo] } };
       keep = true;
     }
     const ownText = [...el.childNodes].some(n => n.nodeType === 3 && n.textContent.trim());
@@ -174,12 +186,14 @@ try {
   const media = dark => b.send("Emulation.setEmulatedMedia", { features: [
     { name: "prefers-color-scheme", value: dark ? "dark" : "light" }, { name: "prefers-reduced-motion", value: "reduce" }] });
   const OPEN = {
-    "line panel": async () => {
+    "line panel": async () => { // the plot draws when its closed Timing details fold opens (ADR 0093)
+      await click(b, "#timing > summary");
+      await b.until("document.querySelectorAll('#alignment circle.dot').length > 0", 5000);
       await click(b, "#alignment circle.dot[data-order='4']");
       await b.until("document.getElementById('p-heard') && document.getElementById('p-heard').textContent !== 'loading…'", 60000);
     },
     lightbox: async () => {
-      await click(b, ".cands button.thumb:not(.view-large)");
+      await click(b, "figure.tile button.thumb");
       await b.until("document.getElementById('lightbox').open", 5000);
     },
     "open row": async () => {
@@ -203,7 +217,7 @@ try {
         if (open) await OPEN[open]();
         if (mutate) await b.js(`(() => { ${MUTATIONS[mutate]}; return true; })()`);
         await sleep(300);
-        const opts = { page, width, drift, colourCheck: !dark, KINDS, CONTROLS, EDGED, COLOUR_RULES };
+        const opts = { page, width, drift, colourCheck: !dark, KINDS, CONTROLS, EDGED, COLOUR_RULES, CIRCLE };
         const got = await b.js(`(() => { ${LIB}\nreturn (${collect.toString()})(${lit(opts)}); })()`);
         records.push(...got.records);
         for (const id of got.matched) matched.add(id);

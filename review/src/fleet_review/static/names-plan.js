@@ -44,7 +44,6 @@
     if (cur.moment != null) n += 1;
     return n;
   }
-  const dirtyText = n => n === 0 ? "No changes" : `${n} change${n === 1 ? "" : "s"} not saved`;
   // The one Save of an open row: a chosen line decides, back to undecided undecides, anything else is an edit; the
   // box, the forms and the exact-case box go with it.
   const saveAction = moment => moment === "unset" ? "undecide" : moment ? "decide" : "edit";
@@ -96,6 +95,9 @@
   // The table Save is off for a row with no change and for a blank box (the card's Keep is boxBlank alone).
   const saveBlocked = (dirty, blank) => dirty === 0 || blank;
   const BOX_REASON = "Type what the text box shows";
+  // An open row's line beside Save (ADR 0093 Names 4): the disabled Save's reason ("No changes", or the blank box),
+  // and "Not saved" only while something differs from the server.
+  const saveLine = (n, blank) => ({ reason: blank ? BOX_REASON : n === 0 ? "No changes" : null, dirty: n > 0 });
   // Where the card opens: the step a save's reload stored for this same name, else its first step. A stored step for
   // another name, or a step this name does not have, is ignored.
   function cardResume(saved, id, steps) {
@@ -177,6 +179,16 @@
   const onLoad = note => ({ focus: !!note, note: note || null,
                             error: note === NOTES.stale || note === NOTES.staleUndo ||
                                    (typeof note === "string" && note.startsWith(NOTES.unsure)) });
-  root.NamesPlan = { filterRows, lineLabel, parseForms, dirtyCount, dirtyText, saveAction, body, nextStep, cardResume, cardSearch,
+  // The toast after a reload (ADR 0093): a save says what it saved, from the rail's Last change, with Undo (the rail's
+  // revert). A refused, unsure, undone or rewritten reload never carries Undo: it would revert some other change.
+  function loadToast(note, said) {
+    const l = onLoad(note);
+    if (!l.note) return null;
+    if (l.error) return { message: l.note, error: true, undo: false };
+    const undoable = (l.note === NOTES.saved || l.note === NOTES.waited) && !!said;
+    const message = undoable && l.note === NOTES.saved ? `Saved. ${said}` : l.note;
+    return { message, error: false, undo: undoable };
+  }
+  root.NamesPlan = { filterRows, lineLabel, parseForms, dirtyCount, saveLine, loadToast, saveAction, body, nextStep, cardResume, cardSearch,
                      decideOf, boxBlank, saveBlocked, BOX_REASON, reloads, cardAnswer, candVisible, moreText, onAnswer, hashId, onLoad, NOTES };
 })(globalThis);
