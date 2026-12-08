@@ -353,3 +353,15 @@ def test_readme_pins_the_two_apply_order_and_colab_clearance():
     assert "worker_token_registry` still false" in section
     assert "-Name colab -Clearance footage,derived,open" in section
     assert "-Name colab -Clearance open" not in section
+
+
+def test_the_result_cap_holds_a_render_chunk_and_comes_from_a_variable():
+    # 512 MiB: about 10 frames of 4K PNG per chunk (ADR 0094); S3's single-PUT ceiling is 5 GiB.
+    run = block("cloudrun.tf", 'resource "google_cloud_run_v2_service" "broker"')
+    assert re.search(
+        r'name\s*=\s*"FLEET_MAX_RESULT_BYTES"\s*\n\s*value\s*=\s*tostring\(var\.max_result_bytes\)',
+        run,
+    )
+    var = block("variables.tf", 'variable "max_result_bytes"')
+    assert re.search(r"default\s*=\s*536870912\b", var)
+    assert "5368709120" in var  # the validation's upper bound: S3's single PUT

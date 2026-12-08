@@ -1012,6 +1012,66 @@ and a stale vault token (see above). The same day, the panel's first footage run
 vault; the token from Secret Manager), worker `colab2`: "3 done, 0 pending, 0 mismatched", 3 well-formed results. Its
 clips were "already there" (an earlier run under 7 days old), so it did not upload; the open run above proved the PUT.
 
+## Rendering on the fleet (ADR 0094)
+
+Renders a `.blend` animation (Cycles) across whichever of your machines run a worker with `render` in its runner
+list. Data class `open`: only the scene's own files leave the PC.
+
+**Before the first render (the maintainer, once).**
+- The sha256 pins for Blender 5.2.3 are not filled in yet (download.blender.org refused a plain fetch with HTTP 403).
+  Until they are, `render` refuses every build. Download the official portable builds, record their sha256, and fill
+  the pin table (`PINS` in `worker/src/fleet_worker/render/blender.py`); the pin test in
+  `worker/tests/test_render_blender.py` is `xfail(strict)` and fails once the hashes are real, so remove its marker
+  in the same change.
+- The notebook's Ubuntu library list (`RENDER_PACKAGES`) is the likely set, not a verified one. Check it once with
+  the Linux archive extracted in its own empty folder `$X`:
+  `docker run --rm -v "$X:/b:ro" ubuntu:22.04 sh -c 'ldd /b/blender-5.2.3-linux-x64/blender | grep "not found"'`,
+  then install the list in the container and expect no `not found`. Correct the list in the notebook if it differs.
+
+**Workers.** Each machine downloads the pinned Blender (about 400 MB per version, sha256-checked) into its cache on
+first use: `FLEET_CACHE`, else `%LOCALAPPDATA%\fleet` (Windows) or `~/.cache/fleet`. Inputs are cached there too
+(`FLEET_INPUT_CACHE_GB`, default 5), so a machine downloads each scene once. Needs worker 0.0.10 or later (the
+`worker-v0.0.10` release; the Colab notebook installs a release wheel).
+- Laptop (Windows): `FLEET_RUNNER=pass1,render` (or `render`), then start the worker as usual.
+- Colab: set `RUNNER = "pass1,render"` (or `"render"`) in the notebook's config cell. Blender downloads again each
+  session.
+- The PC: the same as the laptop, when the maintainer turns it on (`scripts/pc-worker.ps1`; ADR 0063: on demand only).
+- Homelab: rendering there is a later follow-up (a VM resize, a memory cap, a worker-v0.0.10 pin bump).
+
+**Submit** (on the PC, from the folder you want `renders\` in):
+
+```powershell
+./scripts/with-secrets.ps1 -- uv run --project broker fleet-render submit <path>\shot.blend --frames 1-240 --chunk 10
+```
+
+`--blender VERSION` picks a pinned Blender (default and only pin today: 5.2.3; another version is refused);
+`--scene NAME` for a scene other than the active one; `--batch NAME` for a label (default `render-<12 hex>`). It
+packs the file with the same Blender; any missing file is listed and nothing is uploaded. Image, clip, volume and
+cache sequences are refused for now; a movie clip, volume or cache that cannot be packed is sent beside the `.blend`
+if it sits under the `.blend`'s folder. The archive may be at most 200 MiB. The last line printed is the batch name.
+
+**Watch:** `fleet-dash` or `fleet-progress` with the batch name.
+
+**Fetch:**
+
+```powershell
+./scripts/with-secrets.ps1 -- uv run --project broker fleet-render fetch <batch> --mp4
+```
+
+Frames land in `renders\<batch>\frames\` in order, each checked against its manifest hash. Exit 3 while frames are
+missing (it lists them); a script can poll it. `--mp4` encodes `renders\<batch>\<batch>.mp4` with ffmpeg (on PATH)
+once every frame is there, at the file's frame rate.
+
+**Re-submit.** The same file, Blender and range queue nothing new: finished chunks are reused. A dead chunk:
+`uv run --project broker fleet-enqueue --requeue <job id>` (fetch prints the id).
+
+**Sizes.** A chunk's zip may be at most 512 MiB (`max_result_bytes`, infra/gcp/fleet; the broker needs the Terraform
+apply before it signs that much): for 4K EXR use `--chunk 2` or smaller. A job is given up after 6 hours.
+
+**When it fails.** `model_error: blender exit N`: the worker log holds Blender's last 20 lines. A GPU failure is
+retried on the CPU by itself (the manifest records the device). `bad_input: ... movie file`: set an image format
+in the file's output settings.
+
 ## A chapter through pass 2 v2 (ADR 0067)
 **When:** a chapter's pass 1 results are fetched and you want the mod's `scene-card.json` per scene. Order:
 1. Export the borders (movies included): `fleet-review export --data <footage folder>`.

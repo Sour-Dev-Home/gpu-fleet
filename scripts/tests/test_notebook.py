@@ -216,10 +216,21 @@ def test_lock_has_a_hash_for_every_package_and_no_otel_or_dev_tools():
 def test_the_runner_is_a_choice_and_smoke_stays_the_default():
     cfg = next(c for c in CODE if "WHEEL_URL" in c and "=" in c)
     assert re.search(r"^RUNNER\s*=\s*\"smoke\"", cfg, re.MULTILINE)
-    assert "pass1" in cfg  # the comment next to it names the other choice
+    assert "pass1" in cfg and "render" in cfg  # the comment next to it names the other choices
     last = CODE[-1]
     assert "FLEET_RUNNER=RUNNER" in last and 'FLEET_RUNNER="smoke"' not in last
-    assert "RUNNER not in" in last  # a typo stops the notebook before anything is pulled
+    assert (
+        "RUNNER not in RUNNER_CHOICES" in last
+    )  # a typo stops the notebook before anything is pulled
+    assert '"pass1,render"' in last and '"render"' in last
+
+
+def test_render_installs_blenders_libraries_without_secrets_and_caches_in_content():
+    last = CODE[-1]
+    assert 'if "render" in names:' in last
+    assert "RENDER_PACKAGES" in last and "env=clean_env" in last
+    assert 'FLEET_CACHE="/content/fleet-cache"' in last
+    assert 'if "smoke" in names or "pass1" in names:' in last  # render alone pulls no model
 
 
 def test_pass1_pulls_the_model_pinned_in_models_lock_and_the_worker_checks_its_digest():

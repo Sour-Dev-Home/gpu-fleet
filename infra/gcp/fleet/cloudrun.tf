@@ -126,6 +126,12 @@ resource "google_cloud_run_v2_service" "broker" {
         }
       }
 
+      # The result cap (ADR 0094): render chunks are zips of frames, hundreds of MB.
+      env {
+        name  = "FLEET_MAX_RESULT_BYTES"
+        value = tostring(var.max_result_bytes)
+      }
+
       # S3 mode (ADR 0025): all four together or none. The bucket and role come from the AWS stack's state.
       dynamic "env" {
         for_each = local.s3_env
