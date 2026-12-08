@@ -270,6 +270,12 @@ class Worker:
             raise RuntimeError("the broker sent presigned URLs but this worker has no URL store")
         return self.url_store(lease)
 
+    def _target(self, job: Job) -> Runner:
+        """The runner that does this job: a MultiRunner picks one by prompt version (ADR 0094), and that runner's
+        own flags (wants_input, wants_context) decide how its input arrives."""
+        route = getattr(self.runner, "route", None)
+        return route(job) if route is not None else self.runner
+
     def _run_with_heartbeat(self, job: Job, store: ResultStore) -> bytes:
         """Fetch and check the input if it comes by URL, then run the runner, while a background
         thread keeps the lease alive (a large download can outlast the lease TTL).
@@ -293,24 +299,25 @@ class Worker:
                     problem.append(e)
                     return
 
+        target = self._target(job)
         thread = threading.Thread(target=beat, name="heartbeat", daemon=True)
         thread.start()
         try:
-            if getattr(self.runner, "wants_input", False):
+            if getattr(target, "wants_input", False):
                 # The runner needs the input as a file (pass 1 decodes an mp4) and owns its
                 # lifetime: it asks for the download, which still checks the hash. None when the
                 # store has no input to give (the local DirStore): the runner then refuses.
                 extra = {"fetch_input": getattr(store, "fetch_input_to", None)}
-                if getattr(self.runner, "wants_context", False):
+                if getattr(target, "wants_context", False):
                     # Such a runner reads the job's context through the store too (a render chunk,
                     # ADR 0094). Pass 1 has none and is called exactly as before.
                     extra["fetch_context"] = getattr(store, "fetch_context", None)
-                result = self.runner(job, self.keepalive, **extra)
+                result = target(job, self.keepalive, **extra)
             else:
                 fetch = getattr(store, "fetch_inputs", None)
                 if fetch is not None:
                     fetch()  # raises InvalidInput: the runner never sees unverified bytes
-                result = self.runner(job, self.keepalive)
+                result = target(job, self.keepalive)
         finally:
             done.set()
             thread.join()
