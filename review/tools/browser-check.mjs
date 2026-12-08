@@ -425,6 +425,20 @@ try {
         await b.until("document.querySelectorAll('[data-revert]').length === 2 && /Undone\\./.test(document.getElementById('toast').textContent)", 5000)
           && await b.js("document.querySelectorAll('.history tbody tr').length") === rowsBefore + 2
           && await b.js("window.__kept === 1"), await b.js("document.getElementById('toast').textContent"));
+  // Undo after the border moved on: the server answers 409, nothing is written, the page redraws, an error toast
+  await click(b, ".history [data-revert]");
+  await b.until("!!document.querySelector('#toast.show .undo')", 5000);
+  // the newest row is the revert the toast's Undo would undo; the border "moves on" by undoing it behind the toast
+  const revId = await b.js("document.querySelector('.history tbody tr td.id').textContent.match(/#(\\d+)/)[1]");
+  await b.js(`fetch('/api/correction/${revId}/undo', {method: 'POST'}).then(r => { window.__moved = r.status; })`);
+  check("the border moves on behind the toast's back", await b.until("window.__moved === 200", 5000), await b.js("window.__moved"));
+  const rowsMoved = await b.js("document.querySelectorAll('.history tbody tr').length");
+  await b.js("document.querySelector('#toast.show .undo').click(); true");
+  const stale = await b.until("/changed since/.test(document.getElementById('toast').textContent)", 5000);
+  check("Undo after the border moved on says so, writes nothing and redraws without a reload",
+        stale && await b.js("document.querySelectorAll('.history tbody tr').length") === rowsMoved + 1 // only the fetch-made copy: the stale Undo wrote nothing
+          && await b.js("document.querySelector('.history [data-revert]').closest('tr').querySelector('.why').textContent === 'undid a revert'")
+          && await b.js("window.__kept === 1"), await b.js("document.getElementById('toast').textContent"));
   check("record ids stay hidden until Show record ids",
         await b.js("document.querySelector('.history td.id').getBoundingClientRect().width < 1"), "hidden");
   await click(b, "#show-ids");

@@ -31,7 +31,7 @@
     const target = b.closest("section.history").dataset.target, said = b.dataset.back;
     try {
       const r = await post(`/api/correction/${encodeURIComponent(b.dataset.revert)}/revert`);
-      await redraw(target);
+      try { await redraw(target); } catch (_) { /* the revert is written: Undo must show anyway */ }
       toast(said, false, () => undo(r.recorded[0], target));
     } catch (err) {
       toast(err.message, true);
