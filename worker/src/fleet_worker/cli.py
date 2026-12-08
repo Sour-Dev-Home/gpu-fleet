@@ -3,13 +3,20 @@
   FLEET_BROKER_URL    broker base URL (https, or http to loopback / with FLEET_ALLOW_HTTP=1)
   FLEET_WORKER_TOKEN  bearer token (from the vault or the platform's secret store)
   FLEET_RESULTS_DIR   where results are written (default: results)
-  FLEET_RUNNER        which runner to use: echo (default, no GPU), smoke (asks the model server) or
-                      pass1 (describes one mp4 shot; needs the [pass1] extra and S3 mode, and refuses
-                      a model whose digest differs from models.lock)
+  FLEET_RUNNER        which runners to use, one name or a comma list (echo,render): echo (default, no GPU),
+                      smoke (asks the model server), pass1 (describes one mp4 shot; needs the [pass1] extra and
+                      S3 mode, and refuses a model whose digest differs from models.lock) or render (renders a
+                      chunk of a Blender animation; downloads the pinned Blender into FLEET_CACHE, ADR 0094).
+                      A listed runner that cannot start is left out with one log line; none left stops the
+                      worker.
+  FLEET_CACHE         where render keeps Blender builds and job inputs (default: the platform's cache folder)
+  FLEET_INPUT_CACHE_GB
+                      the cap on cached render inputs, in GB (default 5)
   FLEET_MODEL_URL     model server base URL, for runners that use one (smoke, pass1)
   FLEET_MODEL         the model the startup check expects on the model server (default: qwen3:8b);
                       each job names the model it is run with
-  Each runner implements fixed prompt versions (echo: echo-v1, smoke: smoke-v1, pass1: pass1-v2); a job with
+  Each runner implements fixed prompt versions (echo: echo-v1, smoke: smoke-v1, pass1: pass1-v2, render:
+  blender-v1); a job with
   another prompt_version stops the worker (misconfiguration, ADR 0014 amendment).
   FLEET_RESULTS_HOST  the results bucket's host, e.g. <bucket>.s3.amazonaws.com (us-east-1) or
                       <bucket>.s3.<region>.amazonaws.com. Required for S3 mode: the worker refuses a
@@ -56,6 +63,7 @@ from .dir_store import DirStore
 from .exit_policy import ExitPolicy, parse_duration
 from .http_broker import HttpBroker
 from .loop import Runner, Worker
+from .multi import MultiRunner
 from .protocol import Job
 from .smoke import check_model_server, make_smoke
 from .url_store import UrlStore
@@ -106,11 +114,32 @@ def _pass1(config: "Config") -> Runner:
     return pass1.make_pass1(client, digests)
 
 
+def _render(config: "Config") -> Runner:
+    from .render import blender  # module attributes, so tests can replace ensure_blender
+    from .render.input_cache import InputCache, max_bytes_from_env
+    from .render.paths import cache_root
+    from .render.runner import make_render
+
+    blender.platform_key()  # RenderUnavailable on a platform with no pinned build
+    # The default (5.2.3) is provisioned now, so a bad download stops render before any lease; any other pinned
+    # version downloads on its first job.
+    blender.ensure_blender(config.cache_env, version=blender.DEFAULT_VERSION)
+    cache = InputCache(
+        cache_root(config.cache_env) / "inputs", max_bytes_from_env(config.cache_env)
+    )
+    return make_render(
+        lambda version: [str(blender.ensure_blender(config.cache_env, version=version))],
+        sorted(blender.PINS),
+        cache,
+    )
+
+
 # Each entry builds its runner from the config, so runners that need a model server get one.
 RUNNERS: dict[str, Callable[["Config"], Runner]] = {
     "echo": lambda config: echo,
     "smoke": _smoke,
     "pass1": _pass1,
+    "render": _render,
 }
 NEEDS_MODEL_SERVER = {"smoke", "pass1"}
 
@@ -152,23 +181,45 @@ def _count(flag: str, given: str | None, from_env: str | None) -> int | None:
     return int(text)
 
 
+# What render reads from the environment to find its cache; the rest of the environment (the token) stays out.
+CACHE_ENV = (
+    "FLEET_CACHE",
+    "FLEET_INPUT_CACHE_GB",
+    "LOCALAPPDATA",
+    "XDG_CACHE_HOME",
+    "HOME",
+    "USERPROFILE",
+)
+
+
+def runner_names(raw: str) -> list[str]:
+    """FLEET_RUNNER: one name, or a comma list (ADR 0094). Empty names, repeats and unknown names stop the worker."""
+    names = [n.strip() for n in raw.split(",")]
+    if any(not n for n in names):
+        raise SystemExit(f"fleet-worker: FLEET_RUNNER has an empty name: {raw!r}")
+    if len(set(names)) != len(names):
+        raise SystemExit(f"fleet-worker: FLEET_RUNNER names a runner twice: {raw!r}")
+    for n in names:
+        if n not in RUNNERS:
+            raise SystemExit(f"fleet-worker: unknown FLEET_RUNNER {n!r}; have {sorted(RUNNERS)}")
+    return names
+
+
 class Config:
     def __init__(self, env: Mapping[str, str], argv: Sequence[str] = ()) -> None:
-        runner = env.get("FLEET_RUNNER", "echo")
+        names = runner_names(env.get("FLEET_RUNNER", "echo"))
         required = ["FLEET_BROKER_URL", "FLEET_WORKER_TOKEN"]
-        if runner in NEEDS_MODEL_SERVER:
+        if any(n in NEEDS_MODEL_SERVER for n in names):
             required.append("FLEET_MODEL_URL")
         missing = [n for n in required if not env.get(n, "").strip()]
         if missing:
             raise SystemExit(f"fleet-worker: missing {', '.join(missing)}")
-        if runner not in RUNNERS:
-            raise SystemExit(
-                f"fleet-worker: unknown FLEET_RUNNER {runner!r}; have {sorted(RUNNERS)}"
-            )
         self.broker_url = env["FLEET_BROKER_URL"]
         self.token = env["FLEET_WORKER_TOKEN"].strip()  # "token\n" from a secret store
         self.results_dir = env.get("FLEET_RESULTS_DIR", "results")
-        self.runner_name = runner
+        self.runner_names = names
+        self.runner_name = ",".join(names)
+        self.cache_env = {k: env[k] for k in CACHE_ENV if k in env}
         self.model_url = env.get("FLEET_MODEL_URL", "")
         self.model = env.get("FLEET_MODEL", "qwen3:8b")
         self.allow_http = env.get("FLEET_ALLOW_HTTP") == "1"
@@ -267,13 +318,30 @@ class _Clients:
         self.close()
 
 
+def build_runner(config: Config) -> Runner:
+    """The runner for FLEET_RUNNER. One name: built as before, and its setup error stops the worker. A list: a
+    runner whose setup fails (Ollama unreachable, RenderUnavailable) is left out with one log line; none left stops
+    the worker; two or more are joined in a MultiRunner."""
+    if len(config.runner_names) == 1:
+        return RUNNERS[config.runner_names[0]](config)
+    built = []
+    for name in config.runner_names:
+        try:
+            built.append(RUNNERS[name](config))
+        except SystemExit as e:
+            log.warning("runner %s is off: %s", name, e)
+    if not built:
+        raise SystemExit("fleet-worker: no runner in FLEET_RUNNER could start; see the lines above")
+    return built[0] if len(built) == 1 else MultiRunner(built)
+
+
 def build(config: Config, metrics: telemetry.Metrics | None = None) -> tuple[Worker, _Clients]:
     client = httpx.Client(
         base_url=config.broker_url,
         headers={"Authorization": f"Bearer {config.token}"},
         timeout=10.0,
     )
-    runner = RUNNERS[config.runner_name](config)
+    runner = build_runner(config)
     broker = HttpBroker(client, runner.prompt_versions, runner.models, allow_http=config.allow_http)
     # For S3 transfers by presigned URL (ADR 0025), used only for leases that carry URLs. Its own
     # client: no base URL and, above all, no Authorization header, because the URLs point at S3.
