@@ -38,7 +38,7 @@ async function fullShot(b, name) {
 
 async function seekTo(b, t) {
   await b.js(`${V}.currentTime = ${t}; 0`);
-  await b.until(`!${V}.seeking && ${V}.readyState >= 3`);
+  await waitReady(b, `!${V}.seeking && ${V}.readyState >= 3`);
   await sleep(700); // the browser's own loading spinner fades out after the frame arrives
 }
 
@@ -59,7 +59,7 @@ try {
     await b.go(`${demo.base}/`);
     await shot(b, `queue-${t}`);
     await b.go(`${demo.base}/scene/d1-s006`);
-    await b.until(`${V}.readyState >= 2`, 90000);
+    await waitReady(b, `${V}.readyState >= 2`);
     await seekTo(b, 38.4);
     await shot(b, `scene-${t}`);
     await b.go(`${demo.base}/chapter/d1`);
@@ -76,7 +76,7 @@ try {
     await shot(b, `chapter-${t}`);
     await b.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 2, mobile: false });
     await b.go(`${demo.base}/scene/d1-s002/listen`);
-    await b.until(`document.getElementById('listen').dataset.ready === '1' && ${V}.readyState >= 2`, 90000);
+    await waitReady(b, `document.getElementById('listen').dataset.ready === '1' && ${V}.readyState >= 2`);
     await seekTo(b, 3.0);
     await shot(b, `listen-${t}`);
     // the script with a text's editor open, scrolled to it (ADR 0093): a taller frame
@@ -124,13 +124,13 @@ try {
   await b.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 2, mobile: false });
   await b.theme(false);
   await b.go(`${demo.base}/scene/d1-s003`);
-  await b.until(`${V}.readyState >= 2`, 90000);
+  await waitReady(b, `${V}.readyState >= 2`);
   await seekTo(b, 30);
   await shot(b, "conflict");
   await b.go(`${demo.base}/history/d1-s003`);
   await shot(b, "history");
   await b.go(`${demo.base}/scene/d1-s002`);
-  await b.until("[...document.querySelectorAll('#card img')].every(i => i.complete && i.naturalWidth)", 60000);
+  await waitReady(b, "[...document.querySelectorAll('#card img')].every(i => i.complete && i.naturalWidth)", 60000);
   await b.js("document.getElementById('card').scrollIntoView({block: 'start', behavior: 'instant'})");
   await shot(b, "card");
   b.close();
@@ -141,7 +141,7 @@ try {
   await b.theme(false); // the site's default paper
   await b.go(demo.login);
   await b.go(`${demo.base}/scene/d1-s006`);
-  await b.until(`${V}.readyState >= 2`, 90000);
+  await waitReady(b, `${V}.readyState >= 2`);
   await seekTo(b, 45.5); // inside the scene (window from 74 s): the end is pulled in from 128 s to about 121 s
   const frames = [];
   b.on(e => {
@@ -226,8 +226,8 @@ try {
     ["names-wren", "/names", WREN_OPEN],
     ["history-d1-s003", "/history/d1-s003", "!!document.getElementById('history-tables')"],
   ]);
-  // History's Revert answered by its toast (ADR 0093), then undone by the toast's Undo, so each shot starts from the
-  // same rows (d1-s003's Start is the demo's confirm at 34.0 s: "Start is the machine's again.")
+  // History's Revert answered by its toast (ADR 0093), then undone by the toast's Undo. Undo writes a copy
+  // row, so the log grows by two rows per shot; the shots differ only in those extra rows (d1-s003's Start is the demo's confirm at 34.0 s: "Start is the machine's again.")
   for (const width of QUEUE_WIDTHS) {
     await b.send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: false });
     for (const dark of [false, true]) {
