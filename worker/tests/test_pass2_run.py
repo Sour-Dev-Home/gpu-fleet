@@ -77,13 +77,14 @@ def test_a_cap_repair_tells_the_model_the_length_and_the_cap(inp, tmp_path):
     bad = good_answer(inp)
     bad["entries"][0]["brief"] = "x" * 400
     bad["entries"][0]["full"] = "y" * 500
+    bad["entries"][1]["brief"] = "Ilse waits."  # a hard problem, so there is a repair at all
 
     def ask(b, note):
         notes.append(note)
         return bad if len(notes) == 1 else good_answer(inp)
 
     got = run.run_scene(inp, ask, "m:1", "d" * 64, CFG, 15.0, tmp_path / "pass2.json")
-    assert got.status == "written" and got.first_codes == ["cap"]
+    assert got.status == "written" and got.first_codes == ["cap", "name"]
     full_cap = CFG["orientation_full_cap"]
     assert (
         f"$.entries[0].full cap: orientation full is 500 characters; the cap is {full_cap}"
@@ -93,6 +94,37 @@ def test_a_cap_repair_tells_the_model_the_length_and_the_cap(inp, tmp_path):
     assert (
         f"$.entries[0].brief cap: orientation brief is 400 characters; the cap is {cap}" in notes[1]
     )
+
+
+def test_a_text_over_its_cap_is_written_and_flagged_not_refused(inp, tmp_path):
+    # ADR 0096: over-length is soft. The scene is written with an over-cap flag naming the entry (ids and numbers,
+    # never text), so the reviewer shortens it on the pass 2 page; the export still refuses an over-cap text.
+    calls = []
+    over = good_answer(inp)
+    over["entries"][0]["brief"] = "x" * (CFG["orientation_brief_cap"] + 5)
+    over["entries"][0]["full"] = (
+        "y" * CFG["orientation_full_cap"]
+    )  # within its cap, and not shorter than brief
+
+    def ask(b, note):
+        calls.append(note)
+        return over
+
+    got = run.run_scene(inp, ask, "m:1", "d" * 64, CFG, 15.0, tmp_path / "pass2.json")
+    assert got.status == "written" and got.first_codes == ["cap"]
+    assert len(calls) == 1  # a length alone is not worth a repair that may break a hard rule
+    doc = json.loads((tmp_path / "pass2.json").read_text(encoding="utf-8"))
+    flag = next(f for f in doc["flags"] if f["flag"] == "over-cap")
+    cap = CFG["orientation_brief_cap"]
+    assert flag["reasons"] == [f"orientation brief is {cap + 5} characters; the cap is {cap}"]
+    assert doc["entries"][0]["brief"] == over["entries"][0]["brief"]
+
+
+def test_a_hard_problem_after_the_repair_still_fails_the_scene(inp, tmp_path):
+    bad = good_answer(inp)
+    bad["entries"][0]["brief"] = "Ilse waits."
+    got = run.run_scene(inp, lambda b, n: bad, "m:1", "d" * 64, CFG, 15.0, tmp_path / "pass2.json")
+    assert got.status == "failed" and not (tmp_path / "pass2.json").exists()
 
 
 def test_importance_on_a_type_that_does_not_propose_it_is_dropped_not_refused(inp, tmp_path):

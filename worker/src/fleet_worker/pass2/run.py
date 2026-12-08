@@ -11,6 +11,7 @@ from .bundle import SceneInput, budget, cache_key, checks_doc
 from .rules import PROPOSES, validate_answer
 
 PROMPT = "pass2-v3"  # v2 plus each entry's brief_max/full_max (ADR 0096)
+SOFT = frozenset({"cap"})  # problems that flag a written scene instead of failing it (ADR 0096)
 
 
 @dataclass(frozen=True)
@@ -94,24 +95,29 @@ def run_scene(inp: SceneInput, ask_fn: Callable[[dict, str], dict | None], model
                     else [{"path": "$", "code": "json", "message": "not JSON"}])  # fmt: skip
         if attempt == 1:
             first = sorted({p["code"] for p in problems})
-        if not problems:
+        # ADR 0096: a text over its cap is soft (flagged; the reviewer shortens it and the export refuses it until
+        # then); every other problem is hard. A length alone is not worth a repair that may break a hard rule.
+        if not [p for p in problems if p["code"] not in SOFT]:
             break
         # each message holds ids, lengths and caps, never game text (rules.validate_answer), so it can go back
         note = "your previous output was invalid: " + "; ".join(
             f"{p['path']} {p['code']}: {p['message']}" for p in problems[:8]
         )
-    if problems:
+    hard = [p for p in problems if p["code"] not in SOFT]
+    if hard:
         return Outcome(
             inp.scene,
             "failed",
-            f"invalid after repair: {sorted({p['code'] for p in problems})}",
+            f"invalid after repair: {sorted({p['code'] for p in hard})}",
             first,
         )
     entries = merge_entries(inp.skeleton, answer)
+    over = [p["message"] for p in problems if p["code"] == "cap"]
     doc = {"schema": "pass2-v2", "scene": inp.scene, "kind": inp.kind, "key": key, "model": model,
            "model_digest": digest, "prompt_version": PROMPT, "names_sha256": inp.names_sha256,
            "bible_sha256": inp.bible_sha256, "checks": checks_doc(inp.checks),
-           "flags": inp.flags + answer_flags(entries, cps, cfg["gap_margin"]), "entries": entries}  # fmt: skip
+           "flags": inp.flags + answer_flags(entries, cps, cfg["gap_margin"])
+           + ([{"flag": "over-cap", "reasons": over}] if over else []), "entries": entries}  # fmt: skip
     if inp.first_line_at is not None:
         doc["firstLineAt"] = inp.first_line_at
     _write_atomic(out_path, doc)

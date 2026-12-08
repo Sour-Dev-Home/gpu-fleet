@@ -20,6 +20,7 @@ FLAG_WORDS = {
     "join-low": "Pass 2 was not sure which frames go with this line.",
     "silent-unsure": "The model was not sure this moment is quiet.",
     "gap-overflow": "The brief may run into the next voice.",
+    "over-cap": "A text is longer than its cap: shorten it before export.",  # ADR 0096; the counter shows which
 }
 IMPORTANCE_WORDS = (("essential", "Essential", "E"), ("detail", "Detail", "D"))
 VERDICT_WORDS = (("correct", "Correct", "1"), ("wrong", "Wrong", "2"), ("unsure", "Unsure", "3"))
