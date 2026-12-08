@@ -107,7 +107,10 @@ notebook's own reaction to a 401.
    delete `tfplan`, then disable and destroy the unserved version N+1 (killed windows included).
 4. Once per worker release, build the installer: `./scripts/build-installer.ps1 -Version <x.y.z> -BrokerUrl <broker
    URL> -ResultsHost <bucket>.s3.amazonaws.com` (needs `gh auth login`); it prints the zip's SHA-256. The
-   `-BrokerUrl` must be the same text as the invite's: the installer refuses an invite whose URL differs.
+   `-BrokerUrl` must be the same text as the invite's: the installer refuses an invite whose URL differs. The zip
+   carries that release's app bundle `fleet-worker-app-<x.y.z>.zip` (ADR 0095), so it needs a `worker-v0.0.13` tag
+   or later; after that, the contributor's machine updates itself to the release the broker announces ("Releasing a
+   worker update" below), and a new installer is needed only when `start.ps1`, the model or the Ollama pins change.
 5. Send the zip and the invite privately (not a shared channel), with the zip's SHA-256; delete your copy of the
    invite. Tell them: unzip, put the invite next to `install.cmd`, double-click it (Windows asks to confirm a
    downloaded file); about 8 GB is downloaded on the first run; "Fleet - contribute GPU" in the Start menu; Ctrl+C
@@ -127,8 +130,59 @@ starts clean.
 **Model updates.** The model is pulled by tag, and `start.ps1` does not pull again a tag it already has. If upstream
 re-publishes the tag, or `models.lock` moves to another model, the contributor must uninstall and reinstall.
 
+**What the installer leaves (ADR 0095).** In `%LOCALAPPDATA%\FleetWorker`: `config.json` (the broker URL, results
+host, model and Python pins), `token.dpapi`, `app\` (the stable launcher `start.ps1`, `uninstall.ps1`,
+`FleetInstaller.psm1`; the Start-menu shortcuts point here), one or two versions side by side as `app-<v>\` (the
+unpacked bundle, `bundle.sha256` written last) and `venv-<v>\`, `current.txt` (the version that runs; a version
+counts only when complete), `ollama\` and `logs\`. The shortcut runs `start.ps1` with `-Runner auto`: every job kind
+the version can set up (pass 1 and render today); `-Runner pass1` (or `render`, `pass1,render`) restricts it.
+
 **Last drilled.** Never with a real contributor. The installer itself: see "Testing the installer in Windows
 Sandbox" below.
+
+## Releasing a worker update (ADR 0095)
+
+**When.** A worker change is merged to `main` and the installed workers (laptop, PC, contributors) and the Colab
+notebook should run it. Nothing is installed by hand: each machine checks the broker's announcement when it starts.
+
+**Steps.**
+1. Bump `worker/pyproject.toml` (and `uv lock` in `worker/` and `broker/`), merge, then tag `worker-vX.Y.Z` on
+   `main`. The release workflow builds the wheel and the app bundle `fleet-worker-app-X.Y.Z.zip`, their `.sha256`
+   files and an attestation for each.
+2. Download the zip and check where it came from:
+   `gh release download worker-vX.Y.Z -R Sour-Dev-Home/gpu-fleet -p 'fleet-worker-app-*'`, then
+   `gh attestation verify fleet-worker-app-X.Y.Z.zip -R Sour-Dev-Home/gpu-fleet`. Only a verified zip's hash is
+   announced: `sha256sum fleet-worker-app-X.Y.Z.zip` must match the release's `.sha256`.
+3. Put the version and that SHA-256 in `worker_release` in the git-ignored tfvars of `infra/gcp/fleet` (the
+   `app_url` is `https://github.com/Sour-Dev-Home/gpu-fleet/releases/download/worker-vX.Y.Z/fleet-worker-app-X.Y.Z.zip`;
+   Terraform refuses any other).
+4. `terraform plan`, review it with the `infra-reviewer` agent, and the maintainer applies. The broker now answers
+   `GET /worker-release` with that release.
+5. Workers update on their next start: an installed worker downloads the bundle (GitHub's release hosts only), checks
+   the SHA-256, builds `venv-X.Y.Z` beside the running version, then switches `current.txt`. The notebook installs
+   the announced bundle in its last cell. A running worker is never interrupted: restart it to update now.
+
+**Rollback.** The same steps with the older version's values: the launcher allows downgrades, and a version still
+kept on the machine (the last two) switches without a download. Bundles start with 0.0.13, so 0.0.13 is the oldest
+version that can be announced. **Nothing announced:** `worker_release = null`; the broker answers 204 and every
+machine keeps what it has.
+
+**Reading `logs\update.log`.** One line per start, newest last, `<date> <message>`:
+- `Updated from 0.0.13 to 0.0.14.`: the new version installed (or a kept one switched to) and runs.
+- `Up to date (0.0.13).`, `No update announced; starting 0.0.13.`: nothing to do.
+- `Update to X.Y.Z failed (<reason>); starting <v>.`: the download, the hash or the venv failed; the half-made
+  version was deleted and the installed one runs. A hash mismatch means the announced hash and the release's bytes
+  differ: check step 2.
+- `Could not check for updates (<reason>)`, `Update skipped (<reason>)`: the broker was unreachable or its answer
+  was malformed; the installed version runs.
+- `Could not read current.txt`: run `install.cmd` again; the launcher never reinstalls on its own.
+
+**Expected.** The laptop's window shows `Updated from <old> to <new>.` once, then the usual start; the broker's
+worker list shows it leasing jobs.
+
+**Last drilled.** Never. The maintainer's first real update fills this in: install 0.0.13 on the laptop with the
+last manual installer, announce 0.0.13 (`Up to date (0.0.13).`) and let it lease a render job; later announce 0.0.14, then 0.0.13 again, and it rolls back (0.0.11 has no app bundle, so it
+can't be the rollback target).
 
 ## Testing the installer in Windows Sandbox
 
@@ -1041,12 +1095,13 @@ list. Data class `open`: only the scene's own files leave the PC.
 first use: `FLEET_CACHE`, else `%LOCALAPPDATA%\fleet` (Windows) or `~/.cache/fleet`. Inputs are cached there too
 (`FLEET_INPUT_CACHE_GB`, default 5), so a machine downloads each scene once. Needs worker 0.0.10 or later (the
 `worker-v0.0.10` release; the Colab notebook installs a release wheel).
-- Laptop (Windows, installed with the installer): update it to 0.0.11 or later (build the installer for that version,
-  as in "Adding a contributor" step 4, and run `install.cmd` on the laptop: an update keeps the token and the model,
-  no invite needed), then start it from a terminal with the job kinds:
-  `powershell -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\FleetWorker\app\start.ps1" -Runner pass1,render`
-  (or `-Runner render`). The Start-menu shortcut still starts pass 1 only. Setting `FLEET_RUNNER` has no effect:
-  `start.ps1` sets it for the worker.
+- Laptop (Windows, installed with the installer): update it once with the 0.0.13 installer (build it as in "Adding a
+  contributor" step 4 and run `install.cmd` on the laptop: an update keeps the token and the model, no invite
+  needed). That is the last manual update: from then on it installs the release the broker announces when it starts
+  ("Releasing a worker update"). The Start-menu shortcut offers every kind (`-Runner auto`: pass 1 and render);
+  to restrict it, start from a terminal:
+  `powershell -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\FleetWorker\app\start.ps1" -Runner pass1`
+  (or `render`, `pass1,render`). Setting `FLEET_RUNNER` has no effect: `start.ps1` sets it for the worker.
 - Colab: set `RUNNER = "pass1,render"` (or `"render"`) in the notebook's config cell. Blender downloads again each
   session.
 - The PC: the same as the laptop, when the maintainer turns it on (`scripts/pc-worker.ps1`; ADR 0063: on demand only).

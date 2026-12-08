@@ -526,7 +526,7 @@ dev = [
 
 [[package]]
 name = "fleet-worker"
-version = "0.0.12"
+version = "0.0.13"
 source = { editable = "../worker" }
 dependencies = [
     { name = "httpx" },

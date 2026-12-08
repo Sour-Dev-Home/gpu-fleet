@@ -1,10 +1,12 @@
 """GET /worker-release (ADR 0095): the release installed workers update to, for worker tokens only."""
 
+import hashlib
 import json
 
 import pytest
 from fastapi.testclient import TestClient
-from fleet_broker.app import _from_env, create_app
+from fleet_broker.app import DATA_CLASSES, _from_env, create_app
+from fleet_broker.registry import parse_registry
 from fleet_broker.release import WorkerRelease, app_url_for, parse_worker_release
 from tokens import ADMIN, WORKER
 
@@ -27,6 +29,25 @@ def test_needs_a_worker_token(db_url):
     for token in (None, "wrong", ADMIN):
         r = client(db_url, token, worker_release=GOOD).get("/worker-release")
         assert r.status_code == 401, token
+
+
+def test_scaler_and_viewer_tokens_are_refused(db_url):
+    def sha(token: str) -> str:
+        return hashlib.sha256(token.encode()).hexdigest()
+
+    worker, scaler, viewer = (
+        f"{n}-token-0123456789abcdefghijklmnopq" for n in ("work", "scal", "view")
+    )
+    entries = [
+        {"name": "w", "sha256": sha(worker), "clearance": ["open"]},
+        {"name": "s", "sha256": sha(scaler), "clearance": ["open"], "role": "scaler"},
+        {"name": "v", "sha256": sha(viewer), "clearance": ["open"], "role": "viewer"},
+    ]
+    registry = parse_registry(json.dumps({"tokens": entries}), DATA_CLASSES)
+    app = create_app(db_url, "", ADMIN, (), registry=registry, worker_release=GOOD)
+    for token, status in ((worker, 200), (scaler, 401), (viewer, 401)):
+        r = TestClient(app, headers={"Authorization": f"Bearer {token}"}).get("/worker-release")
+        assert r.status_code == status, token
 
 
 def test_answers_the_announcement(db_url):

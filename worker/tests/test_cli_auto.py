@@ -1,6 +1,7 @@
 """FLEET_RUNNER=auto (ADR 0095): every runner but the test ones, each dropped if it can't set up."""
 
 import logging
+import sys
 
 import pytest
 from fakes import declares
@@ -71,6 +72,29 @@ def test_auto_with_nothing_left_exits_with_each_reason(monkeypatch):
     assert message.startswith("fleet-worker: no runner in FLEET_RUNNER could start: ")
     assert "pass1: fleet-worker: model server at http://127.0.0.1:9 unreachable" in message
     assert "render: fleet-worker: no pinned Blender build for darwin/arm64" in message
+
+
+def test_auto_with_no_runner_to_offer_says_so(monkeypatch):
+    monkeypatch.setattr(cli, "RUNNERS", {"echo": stub("echo-v1"), "smoke": stub("smoke-v1")})
+    with pytest.raises(SystemExit) as e:
+        build_runner(Config(AUTO))
+    assert str(e.value) == "fleet-worker: FLEET_RUNNER=auto has no runner to offer"
+
+
+def test_auto_without_the_pass1_extra_names_the_extra_not_an_explicit_choice(monkeypatch, caplog):
+    import fleet_worker
+
+    monkeypatch.delattr(fleet_worker, "pass1", raising=False)
+    monkeypatch.setitem(sys.modules, "fleet_worker.pass1", None)  # PyAV's extra not installed
+    render = stub("blender-v1")
+    monkeypatch.setitem(cli.RUNNERS, "render", lambda config: render)
+    with caplog.at_level(logging.WARNING, logger="fleet_worker"):
+        assert build_runner(Config(AUTO | {"FLEET_MODEL_URL": "http://127.0.0.1:9"})) is render
+    (line,) = [r.getMessage() for r in caplog.records if "is off:" in r.getMessage()]
+    assert line.startswith(
+        "runner pass1 is off: fleet-worker: the pass1 runner needs the [pass1] extra ("
+    )
+    assert "FLEET_RUNNER=pass1" not in line
 
 
 def test_an_explicit_list_still_needs_the_model_url_and_echo_stays_the_default():

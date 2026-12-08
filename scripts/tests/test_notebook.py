@@ -277,6 +277,29 @@ def test_fetch_bundle_reads_at_most_the_cap_plus_one_and_refuses_an_oversized_bu
     assert not (tmp_path / "b").exists()
 
 
+@pytest.mark.parametrize(
+    "exc",
+    [
+        TimeoutError("timed out"),
+        urllib.error.URLError("nope"),
+        urllib.error.HTTPError(URL, 404, "Not Found", {}, None),
+        ConnectionResetError("reset"),
+    ],
+)
+def test_a_bundle_download_failure_is_a_clear_exit_with_the_type_name_only(tmp_path, exc):
+    h = helpers()
+    release = {"version": V, "app_url": URL, "app_sha256": "0" * 64}
+
+    def failing(url, timeout):
+        raise exc
+
+    with pytest.raises(SystemExit, match=r"Could not download the app bundle \((\w+Error)\)") as e:
+        h["fetch_bundle"](release, tmp_path / "b", urlopen=failing)
+    assert "nope" not in str(e.value) and "timed out" not in str(e.value)
+    assert e.value.__suppress_context__  # no traceback chained under the message
+    assert not (tmp_path / "b").exists()
+
+
 def test_fetch_bundle_with_a_missing_entry_is_a_clear_exit(tmp_path):
     h = helpers()
     buf = io.BytesIO()

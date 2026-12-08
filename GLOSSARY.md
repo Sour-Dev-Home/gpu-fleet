@@ -136,3 +136,14 @@ _Avoid_: Backend, inference engine, model runtime
 **Backend**:
 A place a **Worker** runs: the local PC, a free notebook, Cloud Run, Kubernetes or a homelab VM.
 _Avoid_: Host, platform, provider
+
+**Announced release**:
+The worker version and **App bundle** SHA-256 the **Broker** serves at `GET /worker-release`, taken from Terraform's
+`worker_release` (ADR 0095). Installed workers and the notebook install it when they start; none announced: they
+keep what they have.
+_Avoid_: Latest release, current version
+
+**App bundle**:
+`fleet-worker-app-<version>.zip`, one per release: the launcher scripts, the hash-pinned requirements and the wheel,
+flat, and nothing per-machine (ADR 0095).
+_Avoid_: Installer, package, wheel

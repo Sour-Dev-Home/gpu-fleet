@@ -115,7 +115,7 @@ def _pass1(config: "Config") -> Runner:
         from . import pass1  # PyAV is the [pass1] extra: only this runner needs it
     except ImportError as e:
         raise SystemExit(
-            f"fleet-worker: FLEET_RUNNER=pass1 needs the [pass1] extra ({e}); "
+            f"fleet-worker: the pass1 runner needs the [pass1] extra ({e}); "
             "install `fleet-worker[pass1]`"
         ) from None
     client = _model_client(config)
@@ -362,6 +362,8 @@ def build_runner(config: Config) -> Runner:
     the worker; two or more are joined in a MultiRunner."""
     if len(config.runner_names) == 1 and not config.auto:
         return RUNNERS[config.runner_names[0]](config)
+    if not config.runner_names:
+        raise SystemExit("fleet-worker: FLEET_RUNNER=auto has no runner to offer")
     built, reasons = [], []
     for name in config.runner_names:
         try:

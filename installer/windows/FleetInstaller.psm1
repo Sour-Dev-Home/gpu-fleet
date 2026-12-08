@@ -574,7 +574,7 @@ function Get-WorkerRelease {
     $client = Get-FleetHttpClient -TimeoutSec $TimeoutSec
     $client.MaxResponseContentBufferSize = 65536  # a huge answer fails at its header, never buffered (the cap is 4096)
     try {
-        $request =New-Object System.Net.Http.HttpRequestMessage([System.Net.Http.HttpMethod]::Get, ($BrokerUrl + '/worker-release'))
+        $request = New-Object System.Net.Http.HttpRequestMessage([System.Net.Http.HttpMethod]::Get, ($BrokerUrl + '/worker-release'))
         $request.Headers.Authorization = New-Object System.Net.Http.Headers.AuthenticationHeaderValue('Bearer', $Token)
         try { $response = $client.SendAsync($request).GetAwaiter().GetResult() }
         catch { throw 'the broker could not be reached' }

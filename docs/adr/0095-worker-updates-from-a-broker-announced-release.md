@@ -28,6 +28,28 @@ The maintainer approved the direction on 2026-12-08; the ADR waits for their rev
 4. **The release workflow adds a deterministic, attested app bundle** (installer scripts, the hash-pinned
    requirements, the wheel). Per-machine settings stay on the machine.
 
+### As built (2026-12-08)
+
+- **`auto` without Ollama (Ruling 11).** Under `-Runner auto`, only a failure of Fleet's own Ollama (it won't
+  start, or the model doesn't fit) starts the worker without pass 1: `run.ps1` logs one line naming why and the
+  worker drops `pass1` itself. "Your own Ollama has a model loaded" still stops, under `auto` too: the owner is using
+  the GPU. An explicit `-Runner pass1` or `pass1,render` stops on any Ollama failure, as before.
+- **Launcher contracts.** `start.ps1` takes the installer lock first; the update (`Update-FleetVersion`) and the
+  session both run inside it. The lock is released before any prompt, so a window left open on "Press Enter to
+  close" never blocks `install.cmd` or another start. `run.ps1` ends by returning `@{ FleetEnd = '<message>' }`;
+  `start.ps1` keeps only that hashtable, streams everything else to the window, and shows the message after the
+  release (no `FleetEnd`: "Stopped."). These shapes are frozen per installer build, because `start.ps1` never
+  replaces itself from a bundle. A Ctrl+C before the worker starts closes the window without a prompt; after it
+  starts, the worker finishes the job in hand.
+- **Download hosts.** A release asset redirects from `github.com` to `release-assets.githubusercontent.com`
+  (seen 2026-12-08), so downloads are allowed from `https://github.com`,
+  `https://release-assets.githubusercontent.com` and `https://objects.githubusercontent.com`, every hop checked
+  before it is requested.
+- **The rollback drill is 0.0.14 back to 0.0.13.** Bundles start with 0.0.13, so announcing 0.0.11 would only fall
+  back to the installed version.
+- **Attestation before announcing.** The maintainer runs `gh attestation verify` on the app zip before copying its
+  SHA-256 into `worker_release`: the hash the broker serves is then one that GitHub's build provenance vouches for.
+
 ## Consequences
 
 - A release reaches the laptop and volunteers with a tag and one reviewed apply. A rollback is the same move.
@@ -42,6 +64,7 @@ The maintainer approved the direction on 2026-12-08; the ADR waits for their rev
 | Broker-announced hash plus GitHub-hosted bytes | Follow the latest GitHub release; keep manual installers | An apply per release; a broker compromise can force a downgrade to an older real release | Releases become frequent enough that an apply each is a burden |
 | Update on start | A background updater service | Long-running workers stay on the old version until restarted | Volunteers run for days without restarting |
 | `auto` runner default | An explicit list per machine | A machine may take a kind its owner didn't think about (within its clearance) | A volunteer asks to restrict kinds (`-Runner` still does) |
+| Under `auto`, a failed Fleet Ollama starts the worker without pass 1; the owner's own Ollama with a model loaded still stops | Stop on any Ollama problem; or start render-only whenever pass 1 can't run | The laptop renders nothing while its owner's Ollama holds a model, even though render might fit beside it | The owner wants render jobs while using their own Ollama (a one-line change in `run.ps1`) |
 | Keep two versions, fall back on failure | One version, fail hard | Disk for a second venv (a few hundred MB) | Disk becomes tight on volunteers' machines |
 
 ## Alternatives considered
