@@ -516,6 +516,16 @@ function Get-FleetHttpClient {
     return $client
 }
 
+function Resolve-RedirectUrl {
+    <# The next hop of a redirect, from the raw Location text: a path on this host ('/x') is joined to the current
+       origin by hand, because .NET on Linux reads '/x' as file:///x. Anything else is resolved against the current
+       URL; the caller still checks the result's origin. #>
+    param([Parameter(Mandatory)][string]$Current, [Parameter(Mandatory)][AllowEmptyString()][string]$Location)
+    $base = [System.Uri]$Current
+    if ($Location -cmatch '^/[^/\\]') { return ($base.Scheme + '://' + $base.Authority + $Location) }
+    return (New-Object System.Uri ($base, $Location)).AbsoluteUri
+}
+
 function Test-ReleaseOrigin {
     # True when $Url is on one of $Origins: scheme, host and port exactly, with no user name or password in it.
     param([AllowEmptyString()][string]$Url, [Parameter(Mandatory)][string[]]$Origins)
@@ -548,8 +558,9 @@ function Get-WorkerRelease {
        in this process: never a command line, a log line or a redirect (a 3xx is an error). #>
     param([Parameter(Mandatory)][string]$BrokerUrl, [Parameter(Mandatory)][string]$Token, [int]$TimeoutSec = 10)
     $client = Get-FleetHttpClient -TimeoutSec $TimeoutSec
+    $client.MaxResponseContentBufferSize = 65536  # a huge answer fails at its header, never buffered (the cap is 4096)
     try {
-        $request = New-Object System.Net.Http.HttpRequestMessage([System.Net.Http.HttpMethod]::Get, ($BrokerUrl + '/worker-release'))
+        $request =New-Object System.Net.Http.HttpRequestMessage([System.Net.Http.HttpMethod]::Get, ($BrokerUrl + '/worker-release'))
         $request.Headers.Authorization = New-Object System.Net.Http.Headers.AuthenticationHeaderValue('Bearer', $Token)
         try { $response = $client.SendAsync($request).GetAwaiter().GetResult() }
         catch { throw 'the broker could not be reached' }
@@ -564,8 +575,8 @@ function Get-WorkerRelease {
 
 function Save-AnnouncedFile {
     <# Downloads $Url to $Path through at most 5 redirects, each hop checked against $Origins before it is
-       requested, at most $MaxBytes, and keeps the file only if its SHA-256 is $Sha256. The bytes go to $Path.part;
-       on any failure the .part is deleted and nothing is at $Path. #>
+       requested, at most $MaxBytes, within $TimeoutSec overall for the body, and keeps the file only if its SHA-256
+       is $Sha256. The bytes go to $Path.part; on any failure the .part is deleted and nothing is at $Path. #>
     param(
         [Parameter(Mandatory)][string]$Url,
         [Parameter(Mandatory)][string]$Sha256,
@@ -590,7 +601,7 @@ function Save-AnnouncedFile {
                 $location = $response.Headers.Location
                 $response.Dispose()
                 if ($null -eq $location) { throw "a redirect ($code) without a Location" }
-                $next = (New-Object System.Uri ([System.Uri]$next), $location).AbsoluteUri
+                $next = Resolve-RedirectUrl -Current $next -Location $location.OriginalString
                 $hops += 1
                 continue
             }
@@ -598,9 +609,17 @@ function Save-AnnouncedFile {
             $in = $response.Content.ReadAsStreamAsync().GetAwaiter().GetResult()
             $out = [System.IO.File]::Create($part)
             try {
+                # HttpClient.Timeout stops at the headers (ResponseHeadersRead): each read waits only until the
+                # deadline, and a stalled body fails instead of hanging the launcher.
+                $deadline = [DateTime]::UtcNow.AddSeconds($TimeoutSec)
                 $buffer = New-Object byte[] 81920
                 $total = 0L
-                while (($n = $in.Read($buffer, 0, $buffer.Length)) -gt 0) {
+                while ($true) {
+                    $left = [int][Math]::Max(0, ($deadline - [DateTime]::UtcNow).TotalMilliseconds)
+                    $read = $in.ReadAsync($buffer, 0, $buffer.Length)
+                    if (-not $read.Wait($left)) { throw "the download took longer than $TimeoutSec seconds" }
+                    $n = $read.GetAwaiter().GetResult()
+                    if ($n -le 0) { break }
                     $total += $n
                     if ($total -gt $MaxBytes) { throw "the download is larger than $MaxBytes bytes" }
                     $out.Write($buffer, 0, $n)
@@ -630,7 +649,7 @@ function Expand-AppBundle {
         $names = @($archive.Entries | ForEach-Object { $_.FullName })
         foreach ($e in $archive.Entries) {
             if ($expected -cnotcontains $e.FullName) { throw 'the bundle holds an entry it should not' }
-            if ($e.Length -gt $MaxBytes) { throw 'a bundle entry is too large' }
+            if ($e.Length -gt $MaxBytes) { throw 'a bundle entry is too large' }  # the header's size; the bytes are hash-pinned
         }
         if ($names.Count -ne $expected.Count) { throw 'the bundle lacks a file or holds one twice' }
         foreach ($n in $expected) { if ($names -cnotcontains $n) { throw "the bundle lacks $n" } }
@@ -711,8 +730,11 @@ function Switch-FleetVersion {
     param([Parameter(Mandatory)][string]$Root, [Parameter(Mandatory)][string]$Version)
     if (-not (Test-FleetVersionComplete -Root $Root -Version $Version)) { throw "app-$Version is not complete" }
     $tmp = Join-Path $Root 'current.txt.tmp'
+    $file = Join-Path $Root 'current.txt'
     [System.IO.File]::WriteAllText($tmp, $Version)
-    Move-Item -LiteralPath $tmp -Destination (Join-Path $Root 'current.txt') -Force
+    # One atomic replace: Move-Item -Force deletes current.txt first, and a crash there leaves no version at all.
+    if (Test-Path -LiteralPath $file -PathType Leaf) { [System.IO.File]::Replace($tmp, $file, [NullString]::Value) }
+    else { [System.IO.File]::Move($tmp, $file) }
 }
 
 function Remove-OldFleetVersions {
@@ -731,7 +753,7 @@ function Remove-OldFleetVersions {
 function Update-FleetVersion {
     <# The launcher's update step (ADR 0095, spec section 4). Asks the broker which release to run and installs it
        when it differs from current.txt; downgrades too (the rollback). Any failure keeps current.txt. Never throws
-       (except for a bad -TestOrigin): returns one {Version; Message}, Version $null when none is installed.
+       (except for a bad -TestOrigin): returns one {Version; Message}, Version $null when none is installed or current.txt cannot be read.
        -TestOrigin, tests only, a plain-http origin on 127.0.0.1 with a port: replaces GitHub's hosts and the release prefix. #>
     param(
         [Parameter(Mandatory)][string]$Root,
@@ -747,9 +769,17 @@ function Update-FleetVersion {
         $origins = @($TestOrigin)
         $prefix = $TestOrigin + '/releases/download/'
     }
-    $current = Get-CurrentFleetVersion -Root $Root
+    try { $current = Get-CurrentFleetVersion -Root $Root }
+    catch {
+        # Not "nothing installed": an unreadable current.txt must not start an install over the top of it.
+        return [pscustomobject]@{ Version = $null; Message = "Could not read current.txt ($($_.Exception.Message)); run install.cmd again." }
+    }
     $shown = $current
     if (-not $shown) { $shown = 'nothing' }
+    # The token only ever goes to an https broker (plain http on 127.0.0.1 only with -TestOrigin, for the tests).
+    $brokerOk = Test-BrokerUrl $BrokerUrl
+    if (-not $brokerOk -and $TestOrigin) { $brokerOk = $BrokerUrl -cmatch '^http://127\.0\.0\.1:[0-9]{1,5}\z' }
+    if (-not $brokerOk) { return [pscustomobject]@{ Version = $current; Message = "Update skipped (the broker URL is not https); starting $shown." } }
     try { $answer = Get-WorkerRelease -BrokerUrl $BrokerUrl -Token $Token }
     catch { return [pscustomobject]@{ Version = $current; Message = "Could not check for updates ($($_.Exception.Message)); starting $shown." } }
     if ($null -eq $answer) { return [pscustomobject]@{ Version = $current; Message = "No update announced; starting $shown." } }

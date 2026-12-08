@@ -5,6 +5,7 @@ import hashlib
 import io
 import json
 import socket
+import time
 import zipfile
 
 import pytest
@@ -204,7 +205,140 @@ def test_a_redirect_on_an_allowed_origin_is_followed(shell, server, root):
     )  # github.com -> release-assets
     server.routes["/assets/x.zip"] = (200, {}, data)
     result, _ = update(shell, root, server.origin)
-    assert result["Version"] == "0.0.13"
+    assert result["Version"] == "0.0.13" and "/assets/x.zip" in server.paths()
+
+
+REDIRECTS = [
+    # A path on this host is joined by hand (.NET on Linux reads '/x' as file:///x); the rest resolve as URLs.
+    ("/assets/x.zip", "https://github.com/assets/x.zip"),
+    ("/assets/x.zip?a=1", "https://github.com/assets/x.zip?a=1"),
+    (
+        "https://release-assets.githubusercontent.com/x",
+        "https://release-assets.githubusercontent.com/x",
+    ),
+    ("//evil.example/x", "https://evil.example/x"),
+    ("x.zip", "https://github.com/o/r/x.zip"),
+]
+
+
+def test_a_redirect_resolves_against_the_current_url(shell):
+    proc = run_ps(
+        shell,
+        "$c = $env:C | ConvertFrom-Json; @($c | ForEach-Object { "
+        "Resolve-RedirectUrl -Current 'https://github.com/o/r/a' -Location $_ }) | ConvertTo-Json -Compress",
+        C=json.dumps([raw for raw, _ in REDIRECTS]),
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert json.loads(proc.stdout) == [want for _, want in REDIRECTS]
+
+
+def test_a_redirect_loop_stops(shell, server, root):
+    announce(server, "0.0.13", make_bundle("0.0.13"))
+    server.routes[zip_path("0.0.13")] = (302, {"Location": zip_path("0.0.13")}, b"")
+    result, _ = update(shell, root, server.origin)
+    assert result["Version"] == "0.0.11" and "too many redirects" in result["Message"]
+    assert server.paths().count(zip_path("0.0.13")) == 6  # the first request and 5 redirects
+
+
+def test_a_bundle_entry_over_the_size_cap_is_refused(shell, tmp_path):
+    (tmp_path / "b.zip").write_bytes(make_bundle("0.0.13"))
+    proc = run_ps(
+        shell,
+        "Expand-AppBundle -Zip $env:Z -Destination $env:D -Version 0.0.13 -MaxBytes 5",
+        Z=str(tmp_path / "b.zip"),
+        D=str(tmp_path / "app"),
+    )
+    assert proc.returncode != 0 and "too large" in proc.stderr
+    assert not (tmp_path / "app").exists()
+
+
+def test_a_broker_answer_over_4096_bytes_is_refused(shell, server, root):
+    body = json.dumps({"version": "0.0.13", "pad": "x" * 5000}).encode()
+    server.routes["/worker-release"] = (200, {}, body)
+    result, _ = update(shell, root, server.origin)
+    assert result["Version"] == "0.0.11" and "too long" in result["Message"]
+
+
+def test_a_huge_broker_answer_fails_at_its_header(shell, server, root):
+    # It promises 100 MB and sends nothing: with the 64 KB buffer cap the client refuses at the header; without it
+    # the client would wait for the body until its 10 s timeout (and would buffer up to 2 GB of a real one).
+    server.routes["/worker-release"] = (200, {"Content-Length": str(100_000_000)}, b"")
+    start = time.monotonic()
+    result, _ = update(shell, root, server.origin)
+    assert result["Version"] == "0.0.11" and time.monotonic() - start < 8
+
+
+@pytest.mark.parametrize("test_origin", [False, True])
+def test_a_plain_http_broker_is_never_called(shell, server, root, test_origin):
+    # Without -TestOrigin no http broker at all; with it, only 127.0.0.1 (localhost is this same server).
+    broker = f"http://localhost:{server.port}"
+    script = "Update-FleetVersion -Root $env:R -BrokerUrl $env:B -Token $env:T"
+    if test_origin:
+        script += " -TestOrigin $env:O"
+    proc = run_ps(
+        shell,
+        script + " | ConvertTo-Json -Compress",
+        R=str(root),
+        B=broker,
+        T=TOKEN,
+        O=server.origin,
+    )
+    assert proc.returncode == 0, proc.stderr
+    result = json.loads(proc.stdout)
+    assert result["Version"] == "0.0.11" and "not https" in result["Message"]
+    assert server.paths() == []
+
+
+def test_an_unreadable_current_txt_is_reported_not_overwritten(shell, server, root):
+    announce(server, "0.0.13", make_bundle("0.0.13"))
+    proc = run_ps(
+        shell,
+        "& (Get-Module FleetInstaller) { function script:Get-CurrentFleetVersion { "
+        "throw (New-Object System.IO.IOException 'the disk is busy') } }; "
+        f"Update-FleetVersion -Root $env:R -BrokerUrl $env:O -Token $env:T -TestOrigin $env:O -InstallVenv {FAKE_VENV} "
+        "| ConvertTo-Json -Compress",
+        R=str(root),
+        T=TOKEN,
+        O=server.origin,
+    )
+    assert proc.returncode == 0, proc.stderr
+    result = json.loads(proc.stdout)
+    assert (
+        result["Version"] is None
+        and "current.txt" in result["Message"]
+        and "disk is busy" in result["Message"]
+    )
+    assert server.paths() == [] and current(root) == "0.0.11"
+
+
+def test_the_switch_replaces_current_txt_in_one_step(shell, tmp_path):
+    # Move-Item -Force deletes current.txt before the move (Windows PowerShell 5.1): it must not be used.
+    installed(tmp_path, "0.0.11")
+    installed(tmp_path, "0.0.13")
+    proc = run_ps(
+        shell,
+        "& (Get-Module FleetInstaller) { function script:Move-Item { throw 'Move-Item is not one step' } }; "
+        "Switch-FleetVersion -Root $env:R -Version 0.0.11; Switch-FleetVersion -Root $env:R -Version 0.0.13",
+        R=str(tmp_path),
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert current(tmp_path) == "0.0.13" and not (tmp_path / "current.txt.tmp").exists()
+
+
+def test_a_stalled_download_fails_by_its_deadline(shell, server, tmp_path):
+    # The headers come at once, then 10 of 1000 bytes and nothing more: HttpClient.Timeout no longer applies.
+    server.routes["/slow"] = (200, {"Content-Length": "1000"}, b"x" * 10)
+    target = tmp_path / "slow.zip"
+    start = time.monotonic()
+    proc = run_ps(
+        shell,
+        "Save-AnnouncedFile -Url ($env:O + '/slow') -Sha256 ('a' * 64) -Path $env:P -Origins @($env:O) -TimeoutSec 2",
+        O=server.origin,
+        P=str(target),
+    )
+    assert proc.returncode != 0 and "took longer than 2 seconds" in proc.stderr
+    assert time.monotonic() - start < 20
+    assert not target.exists() and not (tmp_path / "slow.zip.part").exists()
 
 
 ENTRIES = [
