@@ -1722,3 +1722,10 @@ bundle builder. Eight tasks in three waves of concurrent builders, one worktree 
 The app bundle for 0.0.13 is 220,158 bytes (the wheel 152,793 of it); a version on disk is that plus its venv (a few
 hundred MB). One day of work, 2026-12-08. Not yet measured: the real update and rollback (0.0.14 back to 0.0.13),
 which fill in the runbook's "Last drilled".
+
+## 2026-12-08: the first real pass 2 run on ch1 wrote nothing (ADR 0096)
+
+- **What failed:** all 5 scenes. The model never saw the length caps it was checked against, so it wrote about twice the allowed length (box briefs 154-269 characters against 120). The repair note held only codes, so the second try guessed; on s008 it began copying the dialogue (`script-run`). The answer schema let it add `importance` to the orientation.
+- **What helped, measured on s008:** caps in the prompt brought box briefs under 120 and box full texts from about 400 to about 230. A word budget (the cap divided by 7) brought box full texts to 213-221 against 200. Raising two caps (orientation brief 160, box full 260) then moved the failure to briefs and quoting: a deterministic model reshuffles its whole answer when its input changes.
+- **The comparison:** the same four scenes, prompt, checks and repair. `qwen3-vl:8b-instruct` passed 1/4 in 9-29 s per scene, `qwen3:14b` 0/4 in 20-86 s, `gpt-oss:20b` 1/4 in 37-75 s. Bigger was slower and broke the name rule more often.
+- **The lesson:** a check the model can't see is not a rule it can follow, and all-or-nothing validation throws away 20 good texts for one long one when a person reviews every text anyway. Length became soft (flagged), and spoilers and copying stay hard. ch1 went from 0 to 3 of 5 scenes written. s008 still copies dialogue; s007 is too big for the 16k context.

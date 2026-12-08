@@ -2,7 +2,7 @@ import json
 
 import httpx
 import pytest
-from fleet_worker.pass2 import bundle, cli
+from fleet_worker.pass2 import bundle, cli, config
 
 
 def write(path, doc):
@@ -94,7 +94,15 @@ def test_spike_run_writes_one_file_per_model_and_scene_with_the_code_metrics(tmp
         "entries": [{"id": "orientation", "type": "orientation", "shots": [], "refer_as": {}}],
     }
     write(tmp_path / "bundles" / "s1.bundle.json", bundle)
-    answer = {"entries": [{"id": "orientation", "brief": "x" * 121, "full": "y"}]}
+    answer = {
+        "entries": [
+            {
+                "id": "orientation",
+                "brief": "x" * (config.defaults()["orientation_brief_cap"] + 1),
+                "full": "y",
+            }
+        ]
+    }
 
     def handler(request):
         if request.url.path == "/api/tags":

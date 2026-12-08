@@ -332,6 +332,10 @@ def build_scene(ch: Chapter, data: Path, scene: str, cfg: dict, cps: float) -> S
         for k in ("after", "offset", "at", "room", "fits_chars"):
             if k in e:
                 m[k] = e[k]
+        # the caps the answer is checked against (ADR 0096): a model never told them wrote twice the length
+        m["brief_max"], m["full_max"] = cfg[f"{e['type']}_brief_cap"], cfg[f"{e['type']}_full_cap"]
+        # a model plans in words, not characters: at 7 characters a word the budget lands under the cap
+        m["brief_words"], m["full_words"] = m["brief_max"] // 7, m["full_max"] // 7
         model_entries.append(m)
 
     def first_entry(b: dict) -> str | None:

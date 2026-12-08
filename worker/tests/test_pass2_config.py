@@ -10,8 +10,9 @@ REVIEW_COPY = Path(__file__).parents[2] / "review" / "src" / "fleet_review" / "p
 def test_defaults_hold_every_key_and_the_spec_caps():
     cfg = config.defaults()
     assert set(cfg) == set(config.CONFIG_KEYS)
-    assert config.caps_of("orientation", cfg) == (120, 400)
-    assert config.caps_of("box", cfg) == (120, 200)
+    # ADR 0096: orientation brief 120 -> 160 and box full 200 -> 260; the 8B model's texts ran just over on ch1
+    assert config.caps_of("orientation", cfg) == (160, 400)
+    assert config.caps_of("box", cfg) == (120, 260)
     assert config.caps_of("silent", cfg) == (100, 200)
     assert config.caps_of("choice", cfg) == (120, 200)
     assert config.caps_of("card", cfg) == (150, 400)

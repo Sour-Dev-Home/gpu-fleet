@@ -33,6 +33,20 @@ def test_a_complete_scene_builds_a_bundle_that_meets_the_schema(tmp_path):
     ]
 
 
+def test_every_entry_tells_the_model_its_length_caps(tmp_path):
+    # The answer is checked against these caps; a model never told them wrote twice the length on every scene
+    # (ch1, 2026-12-08). Each entry carries its own type's caps.
+    _, inp = built(tmp_path)
+    for e in inp.bundle["entries"]:
+        assert e["brief_max"] == CFG[f"{e['type']}_brief_cap"], e["id"]
+        assert e["full_max"] == CFG[f"{e['type']}_full_cap"], e["id"]
+        # a model plans in words, not characters: the word budget lands under the cap at 7 characters a word
+        assert e["brief_words"] == e["brief_max"] // 7 and e["full_words"] == e["full_max"] // 7, e[
+            "id"
+        ]
+    assert validate_doc(inp.bundle, load_schema("pass2-bundle-v2")) == []
+
+
 def test_dialogue_holds_unplaced_lines_and_the_speaker_as_the_box_shows_it(tmp_path):
     _, inp = built(tmp_path)
     d = {x["key"]: x for x in inp.bundle["dialogue"]}

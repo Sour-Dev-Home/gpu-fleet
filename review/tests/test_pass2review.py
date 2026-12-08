@@ -287,6 +287,20 @@ def test_flags_are_notes_and_the_draft_is_in_about(scene, client):
     assert "Flags:" not in html
 
 
+def test_an_over_cap_flag_says_in_plain_words_what_to_do(scene, client):
+    # ADR 0096: pass 2 writes a scene with an over-long text and flags it; the page says to shorten it
+    doc = {
+        **DOC,
+        "flags": [
+            {"flag": "over-cap", "reasons": ["orientation brief is 165 characters; the cap is 160"]}
+        ],
+    }
+    (scene / "pass2.json").write_text(json.dumps(doc), encoding="utf-8")
+    html = page(client)
+    assert "<p>A text is longer than its cap: shorten it before export.</p>" in html
+    assert "Pass 2 flagged over-cap" not in html
+
+
 def test_labels_and_ids_are_escaped(scene, client):
     doc = json.loads(json.dumps(DOC))
     doc["entries"][1]["label"] = "<b>x</b>'"
