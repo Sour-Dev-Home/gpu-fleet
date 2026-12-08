@@ -60,7 +60,8 @@ jobs:
           cat -- *.sha256
       - name: Build the app bundle
         # What installed workers update to (ADR 0095): the launcher's scripts, the hash-pinned requirements and the
-        # wheel, from this tagged commit. Deterministic: the same tag gives the same SHA-256.
+        # wheel, from this tagged commit. Deterministic: the same tag gives the same SHA-256. `worker-v` tags must be
+        # plain X.Y.Z: the bundle builder refuses a pre-release version, which fails the whole release (closed).
         env:
           TAG: ${{ github.ref_name }} # data in an env var, never pasted into the script
         run: >-

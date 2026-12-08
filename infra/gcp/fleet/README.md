@@ -221,8 +221,11 @@ the legacy setup.
 
 ## Announcing a worker release (ADR 0095)
 
-After a `worker-v<version>` tag builds the release, copy its version and the SHA-256 in
-`fleet-worker-app-<version>.zip.sha256` into `worker_release` in the git-ignored tfvars (`app_url` is
+After a `worker-v<version>` tag builds the release, verify the bundle before trusting its hash: a tampered release
+would carry a matching `.sha256` file too. Download `fleet-worker-app-<version>.zip`, run
+`gh attestation verify fleet-worker-app-<version>.zip -R Sour-Dev-Home/gpu-fleet`, then `sha256sum` that verified
+file and check it equals the release's `.sha256`. Copy the version and that SHA-256 into `worker_release` in the
+git-ignored tfvars (`app_url` is
 `https://github.com/Sour-Dev-Home/gpu-fleet/releases/download/worker-v<version>/fleet-worker-app-<version>.zip`; the
 variable's validation refuses any other URL). Then `terraform plan` (the only change should be the broker's
 `FLEET_WORKER_RELEASE` env), `infra-reviewer`, and the maintainer applies. Never `apply` from an agent session. A
