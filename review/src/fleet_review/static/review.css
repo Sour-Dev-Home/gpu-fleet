@@ -905,6 +905,7 @@ details.timing > summary { min-height: 40px; box-sizing: border-box; padding: va
 .plines li:hover { background: color-mix(in srgb, var(--rule-soft) 45%, transparent); }
 .plines .num, .plines .w { color: var(--muted); }
 .plines .w { font-size: var(--step--2); }
+.plines .s { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } /* one line; the line view has it all */
 .dpanel .meta { margin-bottom: var(--space-3); padding-bottom: var(--space-3); }
 .dpanel .meta dd { overflow-wrap: anywhere; }
 .dpanel .check { margin: 0 0 var(--space-2); min-height: 40px; }

@@ -1523,6 +1523,13 @@ def create_app(
         mine, items, run = chapter_of(chapter)
         scenes, views, _ = state()
         ext = leftovers.extent(chapter, scenes, views)
+        # the script table's text per line (ADR 0093), as the listening room reads it; None without --table
+        rows = listen.table_rows(table, {x["event"] for x in run.lines or []})
+        texts = {
+            (r["scene"], r["order"]): r["text"]
+            for r in rows or []
+            if isinstance(r.get("text"), str)
+        }
         return chapter_payload(
             chapter,
             mine,
@@ -1534,6 +1541,7 @@ def create_app(
                 s for s in leftovers.stretches(store) if s.chapter == chapter and s.as_ == "skip"
             ],
             extent_end=ext[1] if ext else 0.0,
+            texts=texts,
         )
 
     @app.post("/api/chapter/{chapter}/choices")
