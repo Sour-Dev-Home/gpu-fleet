@@ -365,3 +365,28 @@ def test_the_result_cap_holds_a_render_chunk_and_comes_from_a_variable():
     var = block("variables.tf", 'variable "max_result_bytes"')
     assert re.search(r"default\s*=\s*536870912\b", var)
     assert "5368709120" in var  # the validation's upper bound: S3's single PUT
+
+
+def test_the_worker_release_comes_from_a_validated_variable():
+    # ADR 0095: the one reviewed place that decides what installed workers run.
+    run = block("cloudrun.tf", 'resource "google_cloud_run_v2_service" "broker"')
+    assert re.search(
+        r'name\s*=\s*"FLEET_WORKER_RELEASE"\s*\n\s*value\s*=\s*var\.worker_release == null \? "" : '
+        r"jsonencode\(var\.worker_release\)",
+        run,
+    )
+    var = block("variables.tf", 'variable "worker_release"')
+    assert re.search(r"default\s*=\s*null\b", var)
+    for key in ("version", "app_url", "app_sha256"):
+        assert re.search(rf"{key}\s*=\s*string", var), key
+    # The same rules as the broker's release.py (read as text: these tests import no package).
+    broker = (ROOT / "broker/src/fleet_broker/release.py").read_text(encoding="utf-8")
+    prefix = re.search(r'RELEASE_PREFIX = "([^"]+)"', broker).group(1)
+    version = re.search(r'VERSION = re\.compile\(r"([^"]+)"\)', broker).group(1)
+    assert (
+        f'"{prefix}worker-v${{var.worker_release.version}}/fleet-worker-app-'
+        f'${{var.worker_release.version}}.zip"'
+    ) in var
+    tf_version = re.search(r'regex\("\^(.+?)\$", var\.worker_release\.version\)', var).group(1)
+    assert tf_version.replace("\\\\", "\\") == version
+    assert 'regex("^[0-9a-f]{64}$", var.worker_release.app_sha256)' in var

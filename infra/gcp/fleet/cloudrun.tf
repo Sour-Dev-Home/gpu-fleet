@@ -132,6 +132,12 @@ resource "google_cloud_run_v2_service" "broker" {
         value = tostring(var.max_result_bytes)
       }
 
+      # The worker release installed workers update to on start (ADR 0095); "" when none is announced.
+      env {
+        name  = "FLEET_WORKER_RELEASE"
+        value = var.worker_release == null ? "" : jsonencode(var.worker_release)
+      }
+
       # S3 mode (ADR 0025): all four together or none. The bucket and role come from the AWS stack's state.
       dynamic "env" {
         for_each = local.s3_env

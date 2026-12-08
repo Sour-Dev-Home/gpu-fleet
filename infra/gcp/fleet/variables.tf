@@ -257,6 +257,30 @@ variable "max_result_bytes" {
   }
 }
 
+variable "worker_release" {
+  description = <<-EOT
+    The worker release installed workers and the notebook run (ADR 0095), served by GET /worker-release as
+    FLEET_WORKER_RELEASE. Copy the version and fleet-worker-app-<version>.zip's SHA-256 from the worker-v<version>
+    release page. null: nothing announced, every worker keeps what it has. A rollback is an older release here.
+  EOT
+  type = object({
+    version    = string
+    app_url    = string
+    app_sha256 = string
+  })
+  default = null
+
+  validation {
+    # can() and try() keep the null case from erroring: Terraform evaluates both sides of ||.
+    condition = var.worker_release == null || (
+      can(regex("^(0|[1-9][0-9]{0,3})\\.(0|[1-9][0-9]{0,3})\\.(0|[1-9][0-9]{0,3})$", var.worker_release.version)) &&
+      try(var.worker_release.app_url == "https://github.com/Sour-Dev-Home/gpu-fleet/releases/download/worker-v${var.worker_release.version}/fleet-worker-app-${var.worker_release.version}.zip", false) &&
+      can(regex("^[0-9a-f]{64}$", var.worker_release.app_sha256))
+    )
+    error_message = "worker_release needs a version like 0.0.13, app_url = this repository's release asset fleet-worker-app-<version>.zip for that version, and app_sha256 = 64 lower-case hex characters."
+  }
+}
+
 variable "enable_cloudsql_cpu_alert" {
   description = "Cloud SQL high-CPU alert (ADR 0061). On by default (maintainer, 2026-12-04, Q24): alert conditions are billed per metric reference, about $0.35 a month each. Set false to drop it."
   type        = bool
