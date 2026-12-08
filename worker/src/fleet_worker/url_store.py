@@ -50,6 +50,9 @@ log = logging.getLogger(__name__)
 # enqueue). A bucket object that is bigger was not put there by the maintainer's tools.
 MAX_INPUT_BYTES = 200 * 1024 * 1024
 
+# A render chunk's context is a few hundred bytes of JSON; anything near this is not one (ADR 0094).
+MAX_CONTEXT_BYTES = 64 * 1024
+
 
 class InputGone(InputMissing):
     """The input's key does not exist (HTTP 404), as opposed to a URL that no longer works (403)."""
@@ -116,11 +119,19 @@ class UrlStore:
         self._sleep, self._rng = sleep, rng
 
     def _download_and_hash(
-        self, url: str, what: str, dest: Path | None = None, max_bytes: int | None = None
+        self,
+        url: str,
+        what: str,
+        dest: Path | None = None,
+        max_bytes: int | None = None,
+        keep: list[bytes] | None = None,
     ) -> str:
         """Stream the object and return its SHA-256; with `dest`, also write it there (restarted
-        from empty on every attempt). With `max_bytes`, stop at the first byte over it."""
+        from empty on every attempt); with `keep`, also collect its bytes there (emptied first, for the
+        same reason). With `max_bytes`, stop at the first byte over it."""
         check_url(url, self.results_host)
+        if keep is not None:
+            keep.clear()
         digest = hashlib.sha256()
         started = self._clock()
         total = 0
@@ -140,6 +151,8 @@ class UrlStore:
                     if max_bytes is not None and total > max_bytes:
                         raise InputTooLarge(f"{self.lease.job.job_id}: {what} is over the cap")
                     digest.update(chunk)
+                    if keep is not None:
+                        keep.append(chunk)
                     if out is not None:
                         out.write(chunk)
         except httpx.TransportError as e:
@@ -170,6 +183,30 @@ class UrlStore:
             raise InputMismatch(
                 f"{job.job_id}: the downloaded input does not hash to the job's input_sha256"
             )
+
+    def fetch_context(self) -> bytes:
+        """Download the job's context, check its hash and return it, for a runner that fetches its own input
+        and also needs the context (a render chunk, ADR 0094). Raises InputMissing / InputMismatch, or JobFailed
+        bad_input for a context that is gone or over MAX_CONTEXT_BYTES."""
+        job, url = self.lease.job, self.lease.context_url
+        if job.context_sha256 is None or url is None:
+            raise InputMissing(f"{job.job_id}: the job has no context to fetch")
+        held: list[bytes] = []
+        try:
+            got = retry_transient(
+                lambda: self._download_and_hash(url, "context", None, MAX_CONTEXT_BYTES, held),
+                self._sleep,
+                self._rng,
+            )
+        except InputGone:
+            raise JobFailed("bad_input", "context gone (HTTP 404)", retryable=False) from None
+        except InputTooLarge:
+            raise JobFailed("bad_input", "context over the size cap", retryable=False) from None
+        if got != job.context_sha256:
+            raise InputMismatch(
+                f"{job.job_id}: the downloaded context does not hash to the job's context_sha256"
+            )
+        return b"".join(held)
 
     def fetch_inputs(self) -> None:
         job = self.lease.job

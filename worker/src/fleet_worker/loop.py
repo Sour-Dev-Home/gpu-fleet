@@ -300,9 +300,12 @@ class Worker:
                 # The runner needs the input as a file (pass 1 decodes an mp4) and owns its
                 # lifetime: it asks for the download, which still checks the hash. None when the
                 # store has no input to give (the local DirStore): the runner then refuses.
-                result = self.runner(
-                    job, self.keepalive, fetch_input=getattr(store, "fetch_input_to", None)
-                )
+                extra = {"fetch_input": getattr(store, "fetch_input_to", None)}
+                if getattr(self.runner, "wants_context", False):
+                    # Such a runner reads the job's context through the store too (a render chunk,
+                    # ADR 0094). Pass 1 has none and is called exactly as before.
+                    extra["fetch_context"] = getattr(store, "fetch_context", None)
+                result = self.runner(job, self.keepalive, **extra)
             else:
                 fetch = getattr(store, "fetch_inputs", None)
                 if fetch is not None:
