@@ -251,6 +251,14 @@ class Config:
         )
 
 
+def _kill_children() -> None:
+    """Kill every Blender this worker started (ADR 0094) before an exit that runs no cleanup. Only once render was
+    loaded: a worker that never rendered has none, and the exit path should not import anything."""
+    runner = sys.modules.get("fleet_worker.render.runner")
+    if runner is not None:
+        runner.kill_live()
+
+
 class Stopper:
     """Turns SIGTERM / SIGINT into a clean stop, and on a console a second Ctrl+C into an exit now.
 
@@ -261,16 +269,22 @@ class Stopper:
 
     On a console (the contributor installer, ADR 0044) a second Ctrl+C exits at once, and so
     does SIGBREAK on Windows: Ctrl+Break, or the console window closing (Windows then ends the
-    process within seconds anyway). The unfinished job returns when its lease expires. Python
+    process within seconds anyway), after killing any Blender it started (os._exit runs no finally;
+    ADR 0094). The unfinished job returns when its lease expires. Python
     runs the handler when the main thread next runs Python code, so on Windows "at once" can
     wait for the model request in flight. For the same reason sleep() waits in short slices:
     on Windows an Event.wait does not return for a signal, so one 60 s backoff wait left an
     idle worker deaf to Ctrl+C for up to a minute (the Windows Sandbox drill).
     """
 
-    def __init__(self, exit_now: Callable[[int], object] = os._exit) -> None:
+    def __init__(
+        self,
+        exit_now: Callable[[int], object] = os._exit,
+        kill_children: Callable[[], None] | None = None,
+    ) -> None:
         self.event = threading.Event()
         self.exit_now = exit_now  # os._exit: no cleanup, the point is to stop now
+        self.kill_children = kill_children or _kill_children
 
     def install(self) -> None:
         signals = [signal.SIGTERM, signal.SIGINT]
@@ -286,7 +300,10 @@ class Stopper:
                 "received signal %s: exiting now; the job in hand returns when its lease expires",
                 signum,
             )
-            self.exit_now(EXIT_INTERRUPTED)
+            try:
+                self.kill_children()
+            finally:
+                self.exit_now(EXIT_INTERRUPTED)
             return
         log.info("received signal %s: stopping after the current job", signum)
         self.event.set()

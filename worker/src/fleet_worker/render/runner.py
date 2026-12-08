@@ -11,6 +11,7 @@
 Blender's output goes to the worker log at debug level (Cycles prints a line per sample update); on a failure its
 last LOG_TAIL lines are logged as warnings. /fail gets codes and counts only (JobFailed), never Blender's text."""
 
+import atexit
 import collections
 import hashlib
 import json
@@ -94,6 +95,123 @@ def _blender_env(force_cpu: bool) -> dict[str, str]:
     return env
 
 
+# Every Blender this process has running, with the call that stops its tree (I2, ADR 0094). The worker's exit-now
+# path (cli.Stopper) and the interpreter's exit kill them: os._exit runs no finally, and a child in its own process
+# group no longer gets the console's Ctrl+C. RLock: a signal handler can run on a thread that already holds it.
+_LIVE: dict[subprocess.Popen, Callable[[], None]] = {}
+_LIVE_LOCK = threading.RLock()
+# On Windows a signal handler runs only between waits, so the wait is cut in slices.
+WAIT_SLICE_SECONDS = 0.5
+_USE_JOB = os.name == "nt"
+
+
+def kill_live() -> None:
+    """Kill the tree of every Blender still running, by PID, never by name. A finished one is skipped: its PID may
+    belong to another process by now."""
+    with _LIVE_LOCK:
+        stops = list(_LIVE.values())
+    for stop in stops:
+        try:
+            stop()
+        # The exit path must go on to the next child and to the exit itself.
+        except Exception:
+            log.warning("could not stop a blender process", exc_info=True)
+
+
+atexit.register(kill_live)
+
+
+if os.name == "nt":
+    import ctypes
+    from ctypes import wintypes
+
+    class _BasicLimit(ctypes.Structure):
+        _fields_ = [
+            ("PerProcessUserTimeLimit", ctypes.c_int64),
+            ("PerJobUserTimeLimit", ctypes.c_int64),
+            ("LimitFlags", wintypes.DWORD),
+            ("MinimumWorkingSetSize", ctypes.c_size_t),
+            ("MaximumWorkingSetSize", ctypes.c_size_t),
+            ("ActiveProcessLimit", wintypes.DWORD),
+            ("Affinity", ctypes.c_size_t),
+            ("PriorityClass", wintypes.DWORD),
+            ("SchedulingClass", wintypes.DWORD),
+        ]
+
+    class _IoCounters(ctypes.Structure):
+        _fields_ = [
+            (name, ctypes.c_uint64)
+            for name in ("Read", "Write", "Other", "ReadBytes", "WriteBytes", "OtherBytes")
+        ]
+
+    class _ExtendedLimit(ctypes.Structure):
+        _fields_ = [
+            ("BasicLimitInformation", _BasicLimit),
+            ("IoInfo", _IoCounters),
+            ("ProcessMemoryLimit", ctypes.c_size_t),
+            ("JobMemoryLimit", ctypes.c_size_t),
+            ("PeakProcessMemoryUsed", ctypes.c_size_t),
+            ("PeakJobMemoryUsed", ctypes.c_size_t),
+        ]
+
+    _JOB_EXTENDED_LIMIT_INFORMATION = 9
+    _KILL_ON_JOB_CLOSE = 0x2000
+    _PROCESS_SET_QUOTA_AND_TERMINATE = 0x0100 | 0x0001
+    _kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    _kernel32.CreateJobObjectW.restype = wintypes.HANDLE
+    _kernel32.CreateJobObjectW.argtypes = [wintypes.LPVOID, wintypes.LPCWSTR]
+    _kernel32.SetInformationJobObject.restype = wintypes.BOOL
+    _kernel32.SetInformationJobObject.argtypes = [
+        wintypes.HANDLE, ctypes.c_int, wintypes.LPVOID, wintypes.DWORD,
+    ]  # fmt: skip
+    _kernel32.OpenProcess.restype = wintypes.HANDLE
+    _kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    _kernel32.AssignProcessToJobObject.restype = wintypes.BOOL
+    _kernel32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+    _kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+
+# This process's one Job Object; the kernel closes it, and kills its members, at our exit.
+_job: list[int] = []
+
+
+def _job_handle() -> int:
+    if not _job:
+        job = _kernel32.CreateJobObjectW(None, None)
+        if not job:
+            raise ctypes.WinError(ctypes.get_last_error())
+        info = _ExtendedLimit()
+        info.BasicLimitInformation.LimitFlags = _KILL_ON_JOB_CLOSE
+        if not _kernel32.SetInformationJobObject(
+            job, _JOB_EXTENDED_LIMIT_INFORMATION, ctypes.byref(info), ctypes.sizeof(info)
+        ):
+            error = ctypes.get_last_error()
+            _kernel32.CloseHandle(job)
+            raise ctypes.WinError(error)
+        _job.append(job)  # never closed by hand: it lives exactly as long as this process
+    return _job[0]
+
+
+def _contain(proc: subprocess.Popen) -> None:
+    """Windows: put the child in this process's Job Object (kill on close), so a worker killed from outside
+    (Task Manager, TerminateProcess) takes Blender with it. Best effort: the registry still covers every stop that
+    runs Python. A helper Blender starts in its first instant, before this call, stays outside the job."""
+    if not _USE_JOB:
+        return
+    try:
+        job = _job_handle()
+        # The Popen object holds the child's handle, so this PID cannot belong to another process yet.
+        handle = _kernel32.OpenProcess(_PROCESS_SET_QUOTA_AND_TERMINATE, False, proc.pid)
+        if not handle:
+            raise ctypes.WinError(ctypes.get_last_error())
+        try:
+            if not _kernel32.AssignProcessToJobObject(job, handle):
+                raise ctypes.WinError(ctypes.get_last_error())
+        finally:
+            _kernel32.CloseHandle(handle)
+    except OSError:
+        log.warning("could not tie blender to the worker's lifetime (job object)", exc_info=True)
+
+
 def _kill_tree(proc: subprocess.Popen) -> None:
     """Kill the child and everything it started (a wrapper, a Blender helper): its process group on POSIX, its
     tree by PID on Windows. Never by name."""
@@ -127,9 +245,20 @@ def _run(
         cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
         text=True, encoding="utf-8", errors="replace", env=env, **group,
     )  # fmt: skip
+    _contain(proc)
     timed_out = threading.Event()
-    lock = threading.Lock()  # the timer's kill and the cleanup never overlap
+    # The timer's kill, the exit path's stop and the cleanup never overlap. RLock: the exit path is a signal handler
+    # that can run on this thread while it holds the lock.
+    lock = threading.RLock()
     finished = [False]
+
+    def stop() -> None:
+        with lock:
+            if not finished[0] and proc.poll() is None:
+                _kill_tree(proc)
+
+    with _LIVE_LOCK:
+        _LIVE[proc] = stop
 
     def read() -> None:
         assert proc.stdout is not None
@@ -142,8 +271,8 @@ def _run(
 
     def kill() -> None:
         with lock:
-            if finished[0]:
-                return
+            if finished[0] or proc.poll() is not None:
+                return  # it ended on its own: not a timeout, and its PID is no longer ours
             timed_out.set()
             _kill_tree(proc)
 
@@ -153,7 +282,12 @@ def _run(
     timer.daemon = True
     timer.start()
     try:
-        rc = proc.wait()
+        while True:
+            try:
+                rc = proc.wait(WAIT_SLICE_SECONDS)
+                break
+            except subprocess.TimeoutExpired:
+                continue
     finally:
         with lock:
             finished[0] = True
@@ -163,6 +297,8 @@ def _run(
             if proc.poll() is None:
                 _kill_tree(proc)
                 proc.wait()
+        with _LIVE_LOCK:
+            _LIVE.pop(proc, None)
         reader.join(timeout=READER_JOIN_SECONDS)
     return (None if timed_out.is_set() else rc), device[0], list(tail)
 

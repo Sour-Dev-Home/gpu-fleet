@@ -4,9 +4,11 @@ import hashlib
 import io
 import json
 import os
+import signal
 import subprocess
 import sys
 import tarfile
+import threading
 import time
 import zipfile
 from pathlib import Path
@@ -296,6 +298,119 @@ def test_a_timed_out_run_kills_the_tree_exactly_once(tmp_path, monkeypatch):
     killed = _record_tree_kills(monkeypatch)
     failure(tmp_path, limit_seconds=1.0)
     assert len(killed) == 1
+
+
+def _wait_until(check, seconds=10.0) -> bool:
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if check():
+            return True
+        time.sleep(0.05)
+    return check()
+
+
+def _hanging_args(tmp_path, python=sys.executable) -> list[str]:
+    return [python, str(FAKE), "-o", str(tmp_path / "out" / "frame_#####"), "-s", "1", "-e", "1"]
+
+
+def test_exiting_now_kills_a_running_blender(tmp_path, monkeypatch):
+    """A second Ctrl+C (or SIGBREAK) ends the worker with os._exit, which runs no finally: the exit path itself
+    kills every live Blender tree first (ADR 0094), by PID."""
+    from fleet_worker.cli import EXIT_INTERRUPTED, Stopper
+
+    monkeypatch.setenv("FAKE_BLENDER_MODE", "hang")
+    thread = threading.Thread(
+        target=render_runner._run,
+        args=(_hanging_args(tmp_path), dict(os.environ), 60.0),
+        daemon=True,
+    )
+    thread.start()
+    assert _wait_until(lambda: bool(render_runner._LIVE))
+    pid = next(iter(render_runner._LIVE)).pid
+    try:
+        exits: list[int] = []
+        stopper = Stopper(exit_now=exits.append)
+        stopper.handle(signal.SIGINT)  # the first: finish the job in hand
+        assert _alive(pid)
+        stopper.handle(signal.SIGINT)  # the second: exit now
+        assert exits == [EXIT_INTERRUPTED]
+        assert _wait_until(lambda: not _alive(pid))
+        thread.join(10)
+        assert not thread.is_alive()
+    finally:
+        if _alive(pid):
+            _kill_by_pid(pid)  # cleanup only
+
+
+def test_a_finished_blender_is_deregistered_and_never_killed(tmp_path, monkeypatch):
+    killed = _record_tree_kills(monkeypatch)
+    Setup(tmp_path)()
+    assert render_runner._LIVE == {}
+    render_runner.kill_live()
+    assert killed == []
+
+
+# A stand-in worker: runs a hanging fake Blender through _run on a thread, prints its PID once Blender's device line
+# has been read (ending earlier would kill it by a broken pipe, not by the code under test), then ends as told.
+_PARENT = """
+import logging, os, sys, threading, time
+from fleet_worker.render import runner
+runner._USE_JOB = {use_job}
+cmd = {cmd!r}
+seen = threading.Event()
+class Seen(logging.Handler):
+    def emit(self, record):
+        if "FLEET_DEVICE=" in record.getMessage():
+            seen.set()
+runner.log.setLevel(logging.DEBUG)
+runner.log.addHandler(Seen())
+threading.Thread(target=runner._run, args=(cmd, dict(os.environ), 60.0), daemon=True).start()
+assert seen.wait(30)
+print(next(iter(runner._LIVE)).pid, flush=True)
+if {exit_now}:
+    sys.exit(0)
+time.sleep(60)
+"""
+
+
+def _stand_in_worker(tmp_path, monkeypatch, *, use_job: bool, exit_now: bool):
+    """On the base interpreter, not the venv's python.exe: on Windows that is a launcher whose own job object kills
+    every descendant when it ends, which would hide whether the code under test did it."""
+    monkeypatch.setenv("FAKE_BLENDER_MODE", "hang")
+    monkeypatch.setenv("PYTHONPATH", os.pathsep.join(p for p in sys.path if p))
+    python = sys._base_executable
+    code = _PARENT.format(use_job=use_job, cmd=_hanging_args(tmp_path, python), exit_now=exit_now)
+    parent = subprocess.Popen([python, "-c", code], stdout=subprocess.PIPE, text=True)
+    assert parent.stdout is not None
+    return parent, int(parent.stdout.readline())
+
+
+def test_a_normal_interpreter_exit_kills_a_running_blender(tmp_path, monkeypatch):
+    parent, pid = _stand_in_worker(tmp_path, monkeypatch, use_job=False, exit_now=True)
+    try:
+        assert parent.wait(30) == 0
+        assert _wait_until(lambda: not _alive(pid)), "atexit did not kill the live Blender"
+    finally:
+        if parent.poll() is None:
+            parent.kill()
+        if _alive(pid):
+            _kill_by_pid(pid)  # cleanup only
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows Job Objects")
+def test_a_hard_killed_worker_takes_blender_with_it_on_windows(tmp_path, monkeypatch):
+    """TerminateProcess (Task Manager, a killed console) runs no Python at all: the Job Object, closed by the kernel
+    with the worker's last handle, ends Blender (JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE)."""
+    parent, pid = _stand_in_worker(tmp_path, monkeypatch, use_job=True, exit_now=False)
+    try:
+        parent.kill()  # TerminateProcess: no atexit, no finally
+        parent.wait(30)
+        assert _wait_until(lambda: not _alive(pid)), "Blender outlived the hard-killed worker"
+    finally:
+        if parent.poll() is None:
+            parent.kill()
+        if _alive(pid):
+            _kill_by_pid(pid)  # cleanup only
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX process groups")
