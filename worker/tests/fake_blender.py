@@ -1,5 +1,5 @@
 """Stands in for the blender executable in the render runner's tests: reads the arguments the runner passes and
-acts out FAKE_BLENDER_MODE (ok, fail, gpu-fails, gpu-silent, hang, movie, skip:N, empty:N). With FAKE_BLENDER_RECORD set, each
+acts out FAKE_BLENDER_MODE (ok, fail, gpu-fails, gpu-silent, hang, movie, no-camera:RC, skip:N, empty:N). With FAKE_BLENDER_RECORD set, each
 call appends {"args", "env"} (env: variable names only) to that file."""
 
 import json
@@ -26,6 +26,10 @@ print(f"FLEET_DEVICE={device}", flush=True)
 if mode == "fail" or (mode == "gpu-fails" and device != "CPU"):
     print("Error: fake failure", flush=True)
     sys.exit(1)
+if mode.startswith("no-camera:"):
+    # Blender 5.2.3's real line from a scene without a camera (Colab run, 2026-12-08), then the given exit code
+    print("00:02.510  reports          | ERROR Cannot render, no camera", flush=True)
+    sys.exit(int(mode.split(":")[1]))
 if mode == "gpu-silent" and device != "CPU":
     print("Error: out of GPU memory (fake), exit 0 without frames", flush=True)
     sys.exit(0)

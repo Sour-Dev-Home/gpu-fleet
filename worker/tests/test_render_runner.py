@@ -200,6 +200,25 @@ def test_a_movie_from_the_gpu_is_bad_input_without_a_cpu_run(tmp_path, monkeypat
     assert len(calls(tmp_path)) == 1
 
 
+@pytest.mark.parametrize("rc", [0, 1])
+def test_a_scene_without_a_camera_is_bad_input_without_a_cpu_run_or_a_retry(
+    tmp_path, monkeypatch, caplog, rc
+):
+    """The 2026-12-08 Colab run: no camera failed on OPTIX, again on the CPU, and the broker re-leased it as a
+    model_error. A scene error fails the same way on every device and every attempt."""
+    monkeypatch.setenv("FAKE_BLENDER_MODE", f"no-camera:{rc}")
+    monkeypatch.setenv("FAKE_BLENDER_DEVICE", "OPTIX")
+    f = failure(tmp_path)
+    assert (f.reason, f.detail, f.retryable) == (
+        "bad_input",
+        "scene: Cannot render, no camera",
+        False,
+    )
+    assert len(calls(tmp_path)) == 1
+    assert "rendering again on the CPU" not in caplog.text
+    assert "Cannot render, no camera" in caplog.text
+
+
 def test_force_cpu_renders_on_the_cpu_from_the_start(tmp_path, monkeypatch):
     monkeypatch.setenv("FAKE_BLENDER_DEVICE", "HIP")
     assert unzip(Setup(tmp_path, force_cpu=True)())[0]["device"] == "CPU"
