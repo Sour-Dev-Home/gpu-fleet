@@ -226,3 +226,24 @@ def test_build_tar_is_deterministic(tmp_path):
     os.utime(a, (1, 1))
     second = render.build_tar([("a.bin", a), ("x/b.bin", b)], tmp_path / "2.tar")
     assert first == second == hashlib.sha256((tmp_path / "1.tar").read_bytes()).hexdigest()
+
+
+def test_a_transfer_error_on_submit_still_says_no_job_was_registered(tmp_path, monkeypatch, capsys):
+    blend = tmp_path / "shot.blend"
+    blend.write_bytes(b"x")
+
+    def fake_pack(cmd, blend, copy, report):
+        copy.write_bytes(b"packed")
+        return render.PackReport([], [], [], 24.0, ["Scene"])
+
+    def refused(*args, **kwargs):
+        raise render.transfer.TransferError("POST /uploads: the broker refused")
+
+    monkeypatch.setattr(render, "pack", fake_pack)
+    monkeypatch.setattr(render, "_blender_cmd", lambda env, version: ["blender"])
+    monkeypatch.setattr(render.transfer, "upload_via_broker", refused)
+    rc = render.main(
+        ["submit", str(blend), "--frames", "1-2", "--out", str(tmp_path / "out")], env=ENV
+    )
+    assert rc == 1
+    assert "upload failed, no job registered: POST /uploads" in capsys.readouterr().err
