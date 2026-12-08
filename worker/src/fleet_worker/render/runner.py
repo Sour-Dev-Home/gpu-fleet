@@ -5,7 +5,8 @@
   2. The archive comes through the input cache (downloaded once per machine, hash-checked) and is extracted into a
      fresh temp dir, refusing any path outside it.
   3. Blender runs headless with -Y, so the file's own scripts never run; the device choice is a --python-expr
-     written here: OPTIX, CUDA, HIP, then CPU. A GPU run that fails runs again on the CPU. Blender never sees a
+     written here: OPTIX, CUDA, HIP, then CPU. A GPU run that fails (a nonzero exit, or a frame missing or empty)
+     runs again on the CPU, once, in the time left. Blender never sees a
      FLEET_* variable (the worker token lives there).
   4. Every frame must exist and be non-empty; the zip holds frames/frame_NNNNN.<ext> and manifest.json.
 Blender's output goes to the worker log at debug level (Cycles prints a line per sample update); on a failure its
@@ -398,18 +399,34 @@ def make_render(
                 raise JobFailed("bad_input", "the .blend is not in the archive", retryable=False)
             args = blender_args(blend, out, chunk)
             rc, device, tail = _run([*cmd, *args], _blender_env(force_cpu), limit_seconds)
-            if rc not in (0, None) and device not in (None, "CPU"):
-                log.warning("blender failed on %s; rendering again on the CPU", device)
-                shutil.rmtree(out, ignore_errors=True)
-                left = max(1.0, limit_seconds - (clock() - started))
-                rc, device, tail = _run([*cmd, *args], _blender_env(True), left)
+            frames: list[tuple[int, Path]] | None = None
+            if rc is not None and device not in (None, "CPU"):
+                # A GPU failure: a nonzero exit, or exit 0 with a frame missing or empty (Cycles can log a device
+                # error, out of GPU memory, and still exit 0). A movie output is the file's fault: no CPU run.
+                failed = rc != 0
+                if not failed:
+                    try:
+                        frames = _collect(out, chunk)
+                    except JobFailed as e:
+                        if e.reason != "bad_output":
+                            raise
+                        failed = True
+                if failed:
+                    for line in tail:
+                        log.warning("blender: %s", line)
+                    log.warning("blender failed on %s; rendering again on the CPU", device)
+                    shutil.rmtree(out, ignore_errors=True)
+                    left = max(1.0, limit_seconds - (clock() - started))
+                    rc, device, tail = _run([*cmd, *args], _blender_env(True), left)
+                    frames = None
             if rc is None:
                 raise JobFailed("timeout", "time limit", retryable=True)
             if rc != 0:
                 for line in tail:
                     log.warning("blender: %s", line)
                 raise JobFailed("model_error", f"blender exit {rc}", retryable=True)
-            frames = _collect(out, chunk)
+            if frames is None:
+                frames = _collect(out, chunk)
             seconds = clock() - started
             manifest = {
                 "schema": RESULT_SCHEMA,

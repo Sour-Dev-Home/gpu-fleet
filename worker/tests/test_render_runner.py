@@ -173,6 +173,33 @@ def test_a_failed_gpu_render_is_run_again_on_the_cpu(tmp_path, monkeypatch):
     )
 
 
+def test_a_gpu_run_that_exits_0_without_frames_is_run_again_on_the_cpu(tmp_path, monkeypatch):
+    """Cycles can log a device error (out of GPU memory) and still exit 0 without writing a frame (I3)."""
+    monkeypatch.setenv("FAKE_BLENDER_MODE", "gpu-silent")
+    monkeypatch.setenv("FAKE_BLENDER_DEVICE", "OPTIX")
+    manifest, frames = unzip(Setup(tmp_path)())
+    assert manifest["device"] == "CPU" and len(frames) == 3
+    first, second = calls(tmp_path)
+    assert "FLEET_RENDER_FORCE_CPU" not in first["env"]
+    assert "FLEET_RENDER_FORCE_CPU" in second["env"]
+
+
+def test_a_gpu_run_with_an_empty_frame_is_run_again_on_the_cpu(tmp_path, monkeypatch):
+    monkeypatch.setenv("FAKE_BLENDER_MODE", "empty:2")
+    monkeypatch.setenv("FAKE_BLENDER_DEVICE", "CUDA")
+    f = failure(tmp_path)  # the fake writes the empty frame on the CPU too
+    assert (f.reason, f.detail) == ("bad_output", "frame 2 is empty")
+    assert len(calls(tmp_path)) == 2
+
+
+def test_a_movie_from_the_gpu_is_bad_input_without_a_cpu_run(tmp_path, monkeypatch):
+    monkeypatch.setenv("FAKE_BLENDER_MODE", "movie")
+    monkeypatch.setenv("FAKE_BLENDER_DEVICE", "HIP")
+    f = failure(tmp_path)
+    assert (f.reason, f.retryable) == ("bad_input", False)
+    assert len(calls(tmp_path)) == 1
+
+
 def test_force_cpu_renders_on_the_cpu_from_the_start(tmp_path, monkeypatch):
     monkeypatch.setenv("FAKE_BLENDER_DEVICE", "HIP")
     assert unzip(Setup(tmp_path, force_cpu=True)())[0]["device"] == "CPU"
