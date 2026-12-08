@@ -310,17 +310,24 @@ def merge_suggestions(a: list[dict], b: list[dict], scene_order: list[str]) -> l
 def merged_answers(
     before: list[dict], after: list[dict], answers: dict[str, dict[str, bool]], keep: str, drop: str
 ) -> dict[str, bool]:
-    """The kept card's seen answers after a merge: the dropped card's carry over, the kept card's win where both
-    answered a scene, and a scene the union gave more shots than the kept card's answer covered is unanswered again."""
+    """The kept card's seen answers after a merge. An answer covers only the shots it was given for, so it survives
+    only where the merged scene holds exactly that card's shots; the dropped card's carry over, the kept card's win
+    where both still apply, and a scene the union grew past an answer is unanswered again."""
 
     def shots(ents: list[dict], id_: str) -> dict[str, set[int]]:
         e = next((x for x in ents if x["id"] == id_), {})
         return {s["scene"]: set(s["shots"]) for s in e.get("seen_suggestions") or []}
 
-    was, now = shots(before, keep), shots(after, keep)
-    mine = answers.get(keep, {})
-    out = {**answers.get(drop, {}), **mine}
-    return {s: v for s, v in out.items() if s in now and not (s in mine and now[s] != was.get(s))}
+    now = shots(after, keep)
+    mine, theirs = answers.get(keep, {}), answers.get(drop, {})
+    was, dropped = shots(before, keep), shots(before, drop)
+    # a scene the kept card answered is decided by that answer alone: kept, or cleared when the scene grew past it
+    # (never the dropped card's answer instead: two answers for one person that disagree go back to the reviewer)
+    out = {s: v for s, v in mine.items() if s in now and now[s] == was.get(s)}
+    out.update(
+        {s: v for s, v in theirs.items() if s not in mine and s in now and now[s] == dropped.get(s)}
+    )
+    return out
 
 
 def apply_merged_answers(

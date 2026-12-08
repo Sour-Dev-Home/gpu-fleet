@@ -224,6 +224,18 @@ def test_merge_answers_carry_over_keep_wins_and_grown_scenes_are_cleared():
                                 {"char-01": {"ch1-s001": True}, "char-02": {"ch1-s001": False}},
                                 "char-01", "char-02")  # fmt: skip
     assert both == {"ch1-s001": True}  # both answered, no new shots: the kept card's answer wins
+    # only the dropped card answered s001 and it held shot 1 of the merged [1, 2]: the answer never covered shot 2,
+    # so the scene is unanswered again (an answer covers only the shots it was given for)
+    reverse = bible.merge(before, "char-02", "char-01", ORDER)
+    dropped_only = bible.merged_answers(
+        before, reverse, {"char-01": {"ch1-s001": True}}, "char-02", "char-01"
+    )
+    assert dropped_only == {}
+    # and where the dropped card's answer covered every shot of the merged scene, it carries over
+    covering = bible.merged_answers(
+        before, after, {"char-02": {"ch1-s001": False}}, "char-01", "char-02"
+    )
+    assert covering == {"ch1-s001": False}
 
 
 def test_merging_in_the_app_keeps_the_dropped_cards_answers(client, data, store):  # noqa: F811
