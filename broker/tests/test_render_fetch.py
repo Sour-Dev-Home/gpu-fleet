@@ -114,6 +114,17 @@ def test_a_dead_chunk_names_the_requeue_command(tmp_path, broker, capsys):
     assert f"fleet-enqueue --requeue {jid(7)}" in capsys.readouterr().out
 
 
+def test_a_download_over_the_result_cap_is_refused_and_nothing_written(
+    tmp_path, broker, monkeypatch, capsys
+):
+    out = setup(tmp_path, broker)
+    monkeypatch.setattr(render._chunk, "MAX_RESULT_BYTES", 64)  # every result zip here is larger
+    assert fetch(out) == 1
+    err = capsys.readouterr().err
+    assert err.count("the result is over the size cap") == len(CHUNKS)
+    assert frames(out) == []
+
+
 def test_a_frame_that_does_not_match_its_hash_is_not_written(tmp_path, broker, capsys):
     out = setup(tmp_path, broker, bad_hash=True)
     assert fetch(out) == 1

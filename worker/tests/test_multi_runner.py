@@ -47,6 +47,9 @@ class CheckingStore(FakeStore):
     def fetch_input_to(self, dest):
         pass
 
+    def fetch_context(self):
+        return b"ctx"
+
 
 def test_the_union_of_kinds_and_models_is_declared():
     m = MultiRunner([plain("echo-v1", "echo"), file_wanting("blender-v1", "blender-9")])
@@ -69,6 +72,27 @@ def test_each_leased_job_goes_to_its_runner_with_that_runners_input_path():
     assert a.calls == ["e1"]
     assert [(j, f is not None) for j, f in b.calls] == [("r1", True)]
     assert store.checked == 1  # only the echo job went through fetch_inputs
+
+
+def test_through_a_multi_runner_render_gets_fetch_context_and_pass1_does_not():
+    """The seam render depends on (T5): Worker._target reads the routed runner's own wants_context."""
+    pass1 = file_wanting(
+        "pass1-v2", "qwen"
+    )  # pass 1's signature: an extra keyword would be a TypeError
+
+    def render(job, keepalive, fetch_input=None, fetch_context=None):
+        render.calls.append((job.job_id, fetch_input is not None, fetch_context()))
+        return b"zip"
+
+    render.calls, render.wants_input, render.wants_context = [], True, True
+    declares(render, "blender-v1", models=("blender-9",))
+    clock, store = FakeClock(), CheckingStore()
+    jobs = [Job("p1", "a" * 64, "qwen", "pass1-v2"), Job("r1", "b" * 64, "blender-9", "blender-v1")]
+    broker = FakeBroker([Lease(j, "t", 60, clock()) for j in jobs], store, clock)
+    worker = Worker(broker, store, MultiRunner([pass1, render]), clock)
+    assert (worker.run_once(), worker.run_once()) == ("ran", "ran")
+    assert [j for j, _ in pass1.calls] == ["p1"]
+    assert render.calls == [("r1", True, b"ctx")]
 
 
 def test_a_comma_list_names_several_runners():

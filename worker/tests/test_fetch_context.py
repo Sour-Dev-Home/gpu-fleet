@@ -39,6 +39,30 @@ def test_a_job_without_a_context_has_none_to_fetch():
         store(FakeS3()).fetch_context()
 
 
+def test_a_job_with_a_context_but_no_context_url_has_none_to_fetch():
+    s3 = FakeS3()
+    with pytest.raises(InputMissing):
+        store(s3, lse=lease(JOB_CTX)).fetch_context()  # context_sha256 set, the lease has no URL
+    assert s3.requests == []
+
+
+def test_a_context_that_is_gone_is_bad_input_and_not_retried():
+    class Gone(FakeS3):
+        def __call__(self, request):
+            self.requests.append(request)
+            return httpx.Response(404)
+
+    s3 = Gone()
+    with pytest.raises(JobFailed) as e:
+        ctx_store(s3).fetch_context()
+    assert (e.value.reason, e.value.detail, e.value.retryable) == (
+        "bad_input",
+        "context gone (HTTP 404)",
+        False,
+    )
+    assert len(s3.requests) == 1  # a 404 is not retried
+
+
 def test_a_context_over_its_cap_is_bad_input(monkeypatch):
     monkeypatch.setattr(url_store, "MAX_CONTEXT_BYTES", 4)
     with pytest.raises(JobFailed) as e:
