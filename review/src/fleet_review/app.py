@@ -58,7 +58,7 @@ from .state import (
     progress,
     scene_views,
 )
-from .store import Store
+from .store import StaleUndo, Store
 
 LEFTOVER_LOCK = threading.Lock()  # the check that a leftover still exists and its rows are one step
 
@@ -952,6 +952,17 @@ def create_app(
         )
         return {"recorded": [c.id], "next": next_url(scenes, ds)}
 
+    def mirror_places_after(row) -> None:
+        """A place click or a bible card that a revert or its undo changed: bible.places.json follows (ADR 0080),
+        only for the draft the row was made on."""
+        if row.target not in (bible.PLACE, bible.TARGET):
+            return
+        folder = chapter_dirs(data, state()[0]).get(row.scene)
+        with PLACES_LOCK:
+            cur = bible.bible_state(folder, row.scene, store) if folder is not None else None
+            if cur is not None and cur.draft_sha == row.based_on:
+                bible.mirror_places(folder, row.scene, row.based_on, store, cur.entities)
+
     @app.post("/api/correction/{correction_id}/revert")
     def revert(correction_id: int):
         c0 = store.get(correction_id)
@@ -988,19 +999,25 @@ def create_app(
             raise HTTPException(404, "no such correction") from e
         except ValueError as e:
             raise HTTPException(400, str(e)) from e
-        if c.supersedes is not None and (old := store.get(c.supersedes)).target in (
-            bible.PLACE,
-            bible.TARGET,
-        ):
-            folder = chapter_dirs(data, state()[0]).get(
-                old.scene
-            )  # a reverted click (or a reverted edit of a card) changes bible.places.json
-            with PLACES_LOCK:
-                cur = bible.bible_state(folder, old.scene, store) if folder is not None else None
-                if (
-                    cur is not None and cur.draft_sha == old.based_on
-                ):  # only for the draft it was made on
-                    bible.mirror_places(folder, old.scene, old.based_on, store, cur.entities)
+        if c.supersedes is not None:
+            mirror_places_after(store.get(c.supersedes))
+        return JSONResponse({"recorded": [c.id]})
+
+    @app.post("/api/correction/{correction_id}/undo")
+    def undo_revert(correction_id: int):
+        """ADR 0093 (amends 0046): History's Undo of a Revert, a copy of the reverted row."""
+        r0 = store.get(correction_id)
+        if r0 is not None and r0.target == names.TARGET:
+            raise HTTPException(400, "the names keep their own Undo")
+        try:
+            c = store.undo_revert(correction_id)
+        except KeyError as e:
+            raise HTTPException(404, "no such correction") from e
+        except StaleUndo as e:
+            raise HTTPException(409, "changed since: reload") from e
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
+        mirror_places_after(c)
         return JSONResponse({"recorded": [c.id]})
 
     @app.post("/api/names")

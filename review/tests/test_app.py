@@ -283,3 +283,25 @@ def test_shutdown_closes_the_media(data, store):
     with TestClient(create_app(data, TOKEN, PORT, store=store, media=M(data)), base_url=BASE):
         assert closed == []
     assert closed == [True]
+
+
+def test_undo_of_a_revert_via_api(client, store):
+    client.post("/api/scene/ch1-s002/borders", json={"action": "save", "start": 10.0, "end": 32.2})
+    cid = store.effective("ch1-s002", "border.end").id
+    rid = client.post(f"/api/correction/{cid}/revert").json()["recorded"][0]
+    r = client.post(f"/api/correction/{rid}/undo")
+    assert r.status_code == 200
+    new = r.json()["recorded"][0]
+    assert store.effective("ch1-s002", "border.end").id == new
+    assert store.get(new).value == store.get(cid).value
+    assert client.post(f"/api/correction/{rid}/undo").status_code == 409  # the copy is newer now
+    assert client.post(f"/api/correction/{cid}/undo").status_code == 400  # not a revert
+    assert client.post("/api/correction/99999/undo").status_code == 404
+
+
+def test_undo_refuses_the_names_target(client, store):
+    # the names keep their own Undo (the rail's, through names.after_revert); this action never touches them
+    c = store.add("names", "names", "set", {"speakers": []})
+    r = store.revert(c.id)
+    assert client.post(f"/api/correction/{r.id}/undo").status_code == 400
+    assert store.history("names")[-1].id == r.id  # nothing written

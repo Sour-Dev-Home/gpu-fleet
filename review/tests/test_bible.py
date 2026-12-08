@@ -978,6 +978,18 @@ def test_reverting_a_click_updates_the_mirror(make_client, room, store):  # noqa
     assert json.loads((room / "ch1" / bible.PLACES).read_text(encoding="utf-8"))["places"] == {}
 
 
+def test_undoing_a_reverted_click_mirrors_it_again(make_client, room, store):  # noqa: F811
+    _place_draft(room / "ch1")
+    c = make_client()
+    c.post(URL, json=CLICK)
+    click = store.effective("ch1", bible.PLACE).id
+    rid = c.post(f"/api/correction/{click}/revert").json()["recorded"][0]
+    assert json.loads((room / "ch1" / bible.PLACES).read_text(encoding="utf-8"))["places"] == {}
+    assert c.post(f"/api/correction/{rid}/undo").status_code == 200
+    mirror = json.loads((room / "ch1" / bible.PLACES).read_text(encoding="utf-8"))
+    assert mirror["places"]["char-02"]["x"] == CLICK["x"]
+
+
 def test_a_described_card_is_an_ordinary_card_and_is_not_placeable_again(make_client, room):  # noqa: F811
     _place_draft(room / "ch1")
     c = make_client()

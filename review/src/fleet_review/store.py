@@ -57,6 +57,10 @@ def _row(r: tuple) -> Correction:
     return Correction(r[0], r[1], r[2], r[3], r[4], json.loads(r[5]), *r[6:])
 
 
+class StaleUndo(Exception):
+    """An Undo of a revert that is no longer the newest row on its scene and target (ADR 0093)."""
+
+
 class Store:
     def __init__(self, path: Path):
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -141,6 +145,28 @@ class Store:
         if any(x.kind == "revert" and x.supersedes == c.id for x in self.history(c.scene)):
             raise ValueError(f"correction {c.id} is already reverted")
         return self.add(c.scene, c.target, "revert", None, reason=reason, supersedes=c.id)
+
+    def undo_revert(self, revert_id: int) -> Correction:
+        """ADR 0093 (amends 0046): undo a revert by a new row that copies the row it reverted (same target, kind,
+        value, based_on and producer). Only while the revert is still the newest row on its scene and target."""
+        r = self.get(revert_id)
+        if r is None:
+            raise KeyError(revert_id)
+        if r.kind != "revert":
+            raise ValueError("only a revert can be undone here")
+        rows = [c for c in self.history(r.scene) if c.target == r.target]
+        if rows[-1].id != r.id:
+            raise StaleUndo("changed since: reload")
+        old = self.get(r.supersedes)
+        return self.add(
+            old.scene,
+            old.target,
+            old.kind,
+            old.value,
+            based_on=old.based_on,
+            producer=old.producer,
+            reason=f"undoes revert #{r.id}",
+        )
 
     def get(self, correction_id: int) -> Correction | None:
         with self._lock:
