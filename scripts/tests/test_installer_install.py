@@ -17,8 +17,8 @@ PLACEHOLDERS = {
     "__VERSION__",
     "__BROKER_URL__",
     "__RESULTS_HOST__",
-    "__WHEEL_FILE__",
-    "__WHEEL_SHA256__",
+    "__APP_FILE__",
+    "__APP_SHA256__",
 }
 
 
@@ -49,8 +49,8 @@ def test_the_release_values_are_placeholders_in_the_repo():
         PINS["version"],
         PINS["broker_url"],
         PINS["results_host"],
-        PINS["wheel"]["file"],
-        PINS["wheel"]["sha256"],
+        PINS["app"]["file"],
+        PINS["app"]["sha256"],
     }
     assert values == PLACEHOLDERS
 
@@ -81,8 +81,33 @@ def test_every_download_is_pinned():
     assert "Save-PinnedFile -Url $pins.uv.url -Sha256 $pins.uv.sha256" in INSTALL
     assert "Save-PinnedFile -Url $pins.ollama.url -Sha256 $pins.ollama.sha256" in INSTALL
     assert "Save-PinnedFile -Url $pins.ollama_rocm.url -Sha256 $pins.ollama_rocm.sha256" in INSTALL
-    assert "--require-hashes" in INSTALL and "--only-binary" in INSTALL
-    assert "Test-FileHash -Path $wheel -Sha256 $pins.wheel.sha256" in INSTALL
+    # The requirements install moved into the bundle's venv step (ADR 0095), which install.ps1 runs too.
+    module = WIN.joinpath("FleetInstaller.psm1").read_text(encoding="ascii")
+    venv_step = module[
+        module.index("$script:NewFleetVenv = {") : module.index("function Install-FleetVersion")
+    ]
+    requirements = next(l for l in venv_step.splitlines() if "requirements.txt" in l)
+    assert "--require-hashes" in requirements and "--only-binary ':all:'" in requirements
+    assert "Test-FileHash -Path $bundle -Sha256 $pins.app.sha256" in INSTALL
+
+
+def test_install_puts_the_bundle_side_by_side_and_migrates_the_old_layout():
+    for line in (
+        "Write-FleetConfig -Pins $pins -Root $root",
+        "Install-FleetVersion -Root $root -Version $pins.version -Zip $bundle -Sha256 $pins.app.sha256",
+        "Switch-FleetVersion -Root $root -Version $pins.version",
+        "Remove-OldFleetVersions -Root $root -Keep $keep",
+    ):
+        assert line in INSTALL, line
+    assert INSTALL.index("Write-FleetConfig") < INSTALL.index(
+        "Install-FleetVersion"
+    )  # the venv step reads config
+    assert (
+        "foreach ($f in 'start.ps1', 'uninstall.ps1', 'FleetInstaller.psm1')" in INSTALL
+    )  # no pins.json copied
+    assert (
+        "Remove-Item -LiteralPath (Join-Path $root 'venv') -Recurse" in INSTALL
+    )  # the pre-0095 venv
 
 
 def test_uv_installs_python_only_inside_fleetworker():
@@ -121,22 +146,28 @@ def test_release_pins_refuse_placeholders_and_accept_a_built_set(shell, tmp_path
         broker_url="https://fleet-broker-abc123-uc.a.run.app",
         results_host="bucket.s3.amazonaws.com",
     )
-    built["wheel"] = {"file": "fleet_worker-0.0.6-py3-none-any.whl", "sha256": "a" * 64}
+    built["app"] = {"file": "fleet-worker-app-0.0.6.zip", "sha256": "a" * 64}
     good = tmp_path / "good.json"
     good.write_text(json.dumps(built), encoding="utf-8")
+    # Another release's bundle beside this version's pins: install.ps1 would record the wrong version.
+    other = json.loads(json.dumps(built))
+    other["app"]["file"] = "fleet-worker-app-0.0.5.zip"
+    mismatched = tmp_path / "other.json"
+    mismatched.write_text(json.dumps(other), encoding="utf-8")
     script = (
-        "@{ repo = @(Test-ReleasePins -Pins (Read-Pins -Path $env:REPO)); built = @(Test-ReleasePins -Pins (Read-Pins -Path $env:BUILT)) }"
-        " | ConvertTo-Json -Compress"
+        "@{ repo = @(Test-ReleasePins -Pins (Read-Pins -Path $env:REPO)); built = @(Test-ReleasePins -Pins (Read-Pins -Path $env:BUILT));"
+        " other = @(Test-ReleasePins -Pins (Read-Pins -Path $env:OTHER)) } | ConvertTo-Json -Compress"
     )
-    got = ps(shell, script, REPO=str(WIN / "pins.json"), BUILT=str(good))
+    got = ps(shell, script, REPO=str(WIN / "pins.json"), BUILT=str(good), OTHER=str(mismatched))
     assert sorted(got["repo"]) == [
+        "app.file",
+        "app.sha256",
         "broker_url",
         "results_host",
         "version",
-        "wheel.file",
-        "wheel.sha256",
     ]
     assert got["built"] == []
+    assert got["other"] == ["app.file"]
 
 
 @pytest.mark.skipif(sys.platform != "win32" or not SHELLS, reason="DPAPI is Windows-only")

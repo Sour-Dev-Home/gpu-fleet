@@ -90,17 +90,24 @@ Write-Host "Installing Python $($pins.python)..."
 # No python3.12.exe in ~\.local\bin and no registry entry: nothing outside FleetWorker for uninstall to miss.
 & $uv python install --no-bin --no-registry $pins.python
 Assert-Exit 'Installing Python'
-$venv = Join-Path $root 'venv'
-& $uv venv --clear --python $pins.python $venv
-Assert-Exit 'Making the virtual environment'
-$python = Join-Path $venv 'Scripts\python.exe'
+# The worker (ADR 0095): this release's app bundle side by side as app-<v> and venv-<v>, by the same code path as
+# the launcher's updates, then current.txt points at it.
+Write-FleetConfig -Pins $pins -Root $root  # before the venv step, which reads the Python pin from it
+$bundle = Join-Path $PSScriptRoot $pins.app.file
+if (-not (Test-FileHash -Path $bundle -Sha256 $pins.app.sha256)) { Stop-Install 'The worker bundle in this zip does not match its pinned SHA-256. Ask the maintainer for a fresh copy.' }
 Write-Host 'Installing the worker and its dependencies (about 150 MB)...'
-& $uv pip install --python $python --require-hashes --only-binary ':all:' -r (Join-Path $PSScriptRoot 'requirements.txt')
-Assert-Exit 'Installing the dependencies'
-$wheel = Join-Path $PSScriptRoot $pins.wheel.file
-if (-not (Test-FileHash -Path $wheel -Sha256 $pins.wheel.sha256)) { Stop-Install 'The worker package in this zip does not match its pinned SHA-256. Ask the maintainer for a fresh copy.' }
-& $uv pip install --python $python --no-deps --only-binary ':all:' $wheel
-Assert-Exit 'Installing the worker'
+$previous = Get-CurrentFleetVersion -Root $root
+if (-not (Test-FleetVersionComplete -Root $root -Version $pins.version -Sha256 $pins.app.sha256)) {
+    if ($previous -ceq $pins.version) { $previous = $null }  # reinstalling the same version: nothing else to keep
+    Install-FleetVersion -Root $root -Version $pins.version -Zip $bundle -Sha256 $pins.app.sha256
+}
+Switch-FleetVersion -Root $root -Version $pins.version
+$keep = @($pins.version)
+if ($previous) { $keep += $previous }
+Remove-OldFleetVersions -Root $root -Keep $keep
+# The layout before ADR 0095: one venv, and pins.json beside the scripts.
+Remove-Item -LiteralPath (Join-Path $root 'venv') -Recurse -Force -ErrorAction SilentlyContinue
+Remove-Item -LiteralPath (Join-Path (Join-Path $root 'app') 'pins.json') -Force -ErrorAction SilentlyContinue
 
 # 5. The private Ollama (spec section 1): its own copy, so the contributor's Ollama, if any, is untouched.
 $ollamaDir = Join-Path $root 'ollama'
@@ -127,7 +134,7 @@ if ($have -cne $want) {
 }
 
 # 6. The app files and the shortcuts.
-foreach ($f in 'start.ps1', 'uninstall.ps1', 'FleetInstaller.psm1', 'pins.json') {
+foreach ($f in 'start.ps1', 'uninstall.ps1', 'FleetInstaller.psm1') {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot $f) -Destination (Join-Path $root 'app') -Force
 }
 Get-ChildItem -LiteralPath (Join-Path $root 'app') -File | Unblock-File

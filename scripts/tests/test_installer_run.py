@@ -1,5 +1,6 @@
-"""start.ps1 and uninstall.ps1 (ADR 0044, spec section 3): one human line per job, exit messages, the private
-Ollama in its own console, the token only in the worker's environment, and an uninstall that cannot miss."""
+"""start.ps1, run.ps1 and uninstall.ps1 (ADR 0044, ADR 0095, spec section 3): a launcher that updates under the lock,
+one human line per job, exit messages, the private Ollama in its own console, the token only in the worker's
+environment, and an uninstall that cannot miss."""
 
 import ast
 import json
@@ -10,6 +11,7 @@ import pytest
 from pwsh import MODULE, ROOT, SHELLS, WIN, ps, run_ps, shell_id
 
 START = (WIN / "start.ps1").read_text(encoding="ascii")
+RUN = (WIN / "run.ps1").read_text(encoding="ascii")
 UNINSTALL = (WIN / "uninstall.ps1").read_text(encoding="ascii")
 needs_ps = pytest.mark.skipif(not SHELLS, reason="PowerShell (pwsh or powershell) is not installed")
 
@@ -121,13 +123,13 @@ def test_exit_now_does_not_claim_a_shot_was_running(shell):
     assert "If a shot was in progress" in message and "The unfinished shot" not in message
 
 
-def test_start_hands_ctrl_c_to_the_worker_once_it_runs():
-    # Before the worker starts, a Ctrl+C (say, during the model download) must still stop start.ps1; after, the
+def test_run_hands_ctrl_c_to_the_worker_once_it_runs():
+    # Before the worker starts, a Ctrl+C (say, during the model download) must still stop run.ps1; after, the
     # window must keep reading the worker's lines (worker/tests/test_windows_console.py tests the handler itself).
-    started = START.index("[System.Diagnostics.Process]::Start($psi)")
-    registered = START.index("Register-FleetCtrlHandler")
-    assert started < registered < START.index("Read-WorkerOutput -Process")
-    assert START.count("Register-FleetCtrlHandler") == 2  # the call and the comment in finally
+    started = RUN.index("[System.Diagnostics.Process]::Start($psi)")
+    registered = RUN.index("Register-FleetCtrlHandler")
+    assert started < registered < RUN.index("Read-WorkerOutput -Process")
+    assert RUN.count("Register-FleetCtrlHandler") == 2  # the call and the comment in finally
 
 
 @needs_ps
@@ -279,39 +281,41 @@ def test_uninstall_deletes_only_the_marked_fleetworker_folder(shell, tmp_path):
     assert ps(shell, script, P=str(path)) == {k: v[2] for k, v in cases.items()}
 
 
-def test_start_runs_ollama_on_loopback_in_its_own_hidden_console():
-    assert "$ollamaHost = '127.0.0.1:11535'" in START and "$env:OLLAMA_HOST = $ollamaHost" in START
-    serve = next(l for l in START.splitlines() if "Start-Process" in l and "serve" in l)
+def test_run_runs_ollama_on_loopback_in_its_own_hidden_console():
+    assert "$ollamaHost = '127.0.0.1:11535'" in RUN and "$env:OLLAMA_HOST = $ollamaHost" in RUN
+    serve = next(l for l in RUN.splitlines() if "Start-Process" in l and "serve" in l)
     assert "-WindowStyle Hidden" in serve  # its own console: Ctrl+C here must not stop it mid-shot
-    assert "Stop-PrivateOllama -Root $root" in START
+    assert "Stop-PrivateOllama -Root $root" in RUN
     # Decision 6: a leftover is stopped before the new Ollama starts, and only through Get-LeftoverOllama.
-    assert START.index("Get-LeftoverOllama") < START.index(serve)
-    assert START.count("Stop-PrivateOllama") == 1  # only in finally, never before the start
+    assert RUN.index("Get-LeftoverOllama") < RUN.index(serve)
+    # Never before the start: in finally, and when -Runner auto goes on without it (Ruling 11).
+    assert RUN.index("Stop-PrivateOllama") > RUN.index(serve)
 
 
-def test_start_refuses_when_the_port_is_still_busy_after_the_leftover_is_stopped():
-    serve = next(l for l in START.splitlines() if "Start-Process" in l and "serve" in l)
-    check = START.index("if (@(Get-PortListener -Port $ollamaPort).Count -gt 0) {")
+def test_run_refuses_when_the_port_is_still_busy_after_the_leftover_is_stopped():
+    serve = next(l for l in RUN.splitlines() if "Start-Process" in l and "serve" in l)
+    check = RUN.index("if (@(Get-PortListener -Port $ollamaPort).Count -gt 0) {")
     # Decision 6 stops only Fleet's own Ollama; anything else still listening is refused, never stopped.
-    assert START.index("Stop-Process -Id $id") < check < START.index(serve)
-    refusal = START[check:].splitlines()[1].strip()
+    assert RUN.index("Stop-Process -Id $id") < check < RUN.index(serve)
+    refusal = RUN[check:].splitlines()[1].strip()
     assert refusal.startswith('return "Another program is using port $ollamaPort')
 
 
-def test_start_refuses_when_its_ollama_exited_during_the_readiness_wait():
-    lines = START.splitlines()
+def test_run_refuses_when_its_ollama_exited_during_the_readiness_wait():
+    lines = RUN.splitlines()
     wait = next(i for i, l in enumerate(lines) if "Wait-Ollama" in l)
     # Another program that took the port answers /api/version too; our exited Ollama must not pass for it.
     assert "-or $script:ollama.HasExited" in lines[wait]
     assert lines[wait + 1].strip().startswith('return "Ollama did not start.')
 
 
-def test_a_throw_while_draining_the_worker_still_stops_ollama_and_releases_the_lock():
-    fin = START[START.index("} finally {") :]
+def test_a_throw_while_draining_the_worker_still_stops_ollama():
+    # The launcher releases the lock in its own finally (test_start_updates_under_the_lock_then_runs_the_current_version).
+    fin = RUN[RUN.index("} finally {") :]
     drain = fin.index("Read-WorkerOutput")
     catch = fin.index("} catch {", drain)
     assert fin.rindex("try {", 0, drain) < drain < catch
-    assert catch < fin.index("Stop-PrivateOllama") < fin.index("$lock.ReleaseMutex()")
+    assert catch < fin.index("Stop-PrivateOllama")
     body = fin[catch : fin.index("}", catch + len("} catch {"))]
     assert "throw" not in body and "$message = " in body
 
@@ -327,7 +331,7 @@ def in_its_own_try(text, needle):
 
 
 def test_a_drain_that_throws_kills_the_worker_and_waits_a_bounded_time():
-    fin = START[START.index("} finally {") :]
+    fin = RUN[RUN.index("} finally {") :]
     drain = fin.index("Read-WorkerOutput")
     catch = fin.index("} catch {", drain)
     # Left running, the worker would keep its stderr open and the window would wait on it for ever.
@@ -335,7 +339,7 @@ def test_a_drain_that_throws_kills_the_worker_and_waits_a_bounded_time():
         "if (-not $script:worker.HasExited) { $script:worker.Kill() }"
         in fin[catch : fin.index("$script:errors")]
     )
-    results = [l for l in START.splitlines() if "$script:errors.Result" in l]
+    results = [l for l in RUN.splitlines() if "$script:errors.Result" in l]
     assert (
         results
         and all(  # never .Result without a bounded wait before it
@@ -344,18 +348,16 @@ def test_a_drain_that_throws_kills_the_worker_and_waits_a_bounded_time():
     )
 
 
-def test_a_failed_log_write_still_stops_ollama_and_releases_the_lock():
-    fin = START[START.index("} finally {") :]
+def test_a_failed_log_write_still_stops_ollama():
+    fin = RUN[RUN.index("} finally {") :]
     for needle in ("$script:log.Write(", "$script:log.Dispose()"):
         assert in_its_own_try(fin, needle), needle
-        assert (
-            fin.index(needle) < fin.index("Stop-PrivateOllama") < fin.index("$lock.ReleaseMutex()")
-        )
+        assert fin.index(needle) < fin.index("Stop-PrivateOllama")
 
 
 @needs_ps
-def test_start_gives_its_ollama_none_of_the_users_ollama_settings(shell):
-    lines = START.splitlines()
+def test_run_gives_its_ollama_none_of_the_users_ollama_settings(shell):
+    lines = RUN.splitlines()
     strip = next(l.strip() for l in lines if "Env:OLLAMA_*" in l)
     names = ps(
         shell,
@@ -370,35 +372,137 @@ def test_start_gives_its_ollama_none_of_the_users_ollama_settings(shell):
     # Before the two it sets itself, and before both `ollama serve` and `ollama pull` inherit this environment.
     serve = next(l for l in lines if "Start-Process" in l and "serve" in l)
     pull = next(l for l in lines if "Start-Process" in l and "'pull'" in l)
-    order = [START.index(strip), START.index("$env:OLLAMA_HOST = $ollamaHost")]
-    order += [START.index("$env:OLLAMA_MODELS = "), START.index(serve), START.index(pull)]
+    order = [RUN.index(strip), RUN.index("$env:OLLAMA_HOST = $ollamaHost")]
+    order += [RUN.index("$env:OLLAMA_MODELS = "), RUN.index(serve), RUN.index(pull)]
     assert order == sorted(order)
 
 
-def test_start_runs_the_worker_python_isolated():
+def test_run_runs_the_worker_python_isolated():
     # A user-wide PYTHONHOME breaks the venv; PYTHONPATH would import unchecked packages ahead of it.
-    assert "$psi.Arguments = '-I -u -X utf8 -m fleet_worker.cli " in START
-    strip = next(l for l in START.splitlines() if "$psi.EnvironmentVariables.Remove($k)" in l)
+    assert "$psi.Arguments = '-I -u -X utf8 -m fleet_worker.cli " in RUN
+    strip = next(l for l in RUN.splitlines() if "$psi.EnvironmentVariables.Remove($k)" in l)
     assert all(f"$k -like '{p}'" in strip for p in ("FLEET_*", "OTEL_*", "PYTHON*"))
-    assert "EnvironmentVariables['PYTHON" not in START  # -I would ignore it anyway
+    assert "EnvironmentVariables['PYTHON" not in RUN  # -I would ignore it anyway
 
 
-def test_start_passes_the_token_through_the_workers_environment_only():
-    assert "$env:FLEET_WORKER_TOKEN" not in START
-    assert "EnvironmentVariables['FLEET_WORKER_TOKEN'] = Unprotect-FleetToken" in START
-    assert "EnvironmentVariables.Remove('FLEET_WORKER_TOKEN')" in START
-    assert "EnvironmentVariables['FLEET_BROKER_URL'] = $pins.broker_url" in START
-    assert "fleet_worker.cli --idle-exit 20m --max-consecutive-failures 3'" in START
+def test_run_passes_the_token_through_the_workers_environment_only():
+    assert "$env:FLEET_WORKER_TOKEN" not in RUN
+    assert "EnvironmentVariables['FLEET_WORKER_TOKEN'] = Unprotect-FleetToken" in RUN
+    assert "EnvironmentVariables.Remove('FLEET_WORKER_TOKEN')" in RUN
+    assert "EnvironmentVariables['FLEET_BROKER_URL'] = $config.broker_url" in RUN
+    assert "fleet_worker.cli --idle-exit 20m --max-consecutive-failures 3'" in RUN
 
 
-def test_start_takes_a_runner_choice_from_a_fixed_list_and_defaults_to_pass1():
-    # ADR 0094: the maintainer's machines add `render`; volunteers and the shortcut keep pass 1. A free-text runner
-    # would let a typo (or another script) start a worker that leases nothing, so the choices are a closed set.
+def test_start_takes_auto_by_default_from_a_fixed_list():
     param = next(l for l in START.splitlines() if l.startswith("param("))
-    assert "[ValidateSet('pass1', 'render', 'pass1,render')][string]$Runner = 'pass1'" in param
-    assert "$runner = $Runner" in START
-    assert "$runner = 'pass1'" not in START
-    assert "EnvironmentVariables['FLEET_RUNNER'] = $runner" in START
+    assert (
+        "[ValidateSet('auto', 'pass1', 'render', 'pass1,render')][string]$Runner = 'auto'" in param
+    )
+
+
+def test_start_updates_under_the_lock_then_runs_the_current_version():
+    order = [
+        "$lock = Enter-FleetLock",
+        "Update-FleetVersion -Root $root -BrokerUrl $config.broker_url -Token $token",
+        "& $run -Root $root -Version $version -Runner $Runner -TestMode:$TestMode",
+        "$lock.ReleaseMutex()",
+    ]
+    positions = [START.index(s) for s in order]
+    assert positions == sorted(positions), positions
+    assert START.index("} finally {") < START.index("$lock.ReleaseMutex()")
+    # The launcher trusts GitHub's hosts only: the test seams are never used here.
+    assert "-TestOrigin" not in START and "-InstallVenv" not in START
+
+
+def test_start_stops_when_no_version_is_installed_and_never_reinstalls():
+    # Update-FleetVersion returns Version $null for "nothing installed" and for "current.txt unreadable" alike:
+    # either way the launcher stops with a message, and never runs Install-FleetVersion itself.
+    check = START.index("if (-not $update.Version) {")
+    assert (
+        "Stop-Launcher 'No worker version is installed. Run install.cmd again.'"
+        in START[check:].splitlines()[1]
+    )
+    assert "Install-FleetVersion" not in START and "Switch-FleetVersion" not in START
+
+
+def test_start_calls_no_module_function_after_run():
+    # run.ps1 re-imports its own version's FleetInstaller.psm1 with -Force, replacing the launcher's functions.
+    after = START[START.index("& $run ") :]
+    assert not re.search(r"\b[A-Z][a-z]+-Fleet\w*|\bUpdate-|\bRead-|\bGet-", after), after
+
+
+def test_start_keeps_the_token_off_command_lines_and_logs():
+    lines = [l for l in START.splitlines() if "$token" in l]
+    assert lines and all(
+        ("Unprotect-FleetToken" in l or "Update-FleetVersion" in l) for l in lines
+    ), lines
+    log = next(l for l in START.splitlines() if "update.log" in l)
+    assert "$update.Message" in log and "$token" not in log
+
+
+def test_run_takes_the_launchers_contract_and_no_lock():
+    param = RUN[RUN.index("param(") : RUN.index(")\n", RUN.index("param("))]
+    for p in (
+        "[Parameter(Mandatory)][string]$Root",
+        "[Parameter(Mandatory)][string]$Version",
+        "[switch]$TestMode",
+        "[string]$Runner = 'auto'",
+    ):
+        assert p in param, p
+    assert "Enter-FleetLock" not in RUN and "ReleaseMutex" not in RUN
+    assert "$config = Read-FleetConfig -Root $root" in RUN
+    assert "Join-Path $root ('venv-' + $Version)" in RUN
+    assert "EnvironmentVariables['FLEET_BROKER_URL'] = $config.broker_url" in RUN
+    assert "EnvironmentVariables['FLEET_RUNNER'] = $runner" in RUN
+
+
+def test_run_sets_the_test_runner_in_a_function_scope():
+    # $Runner carries the ValidateSet: assigning 'smoke' to it at script level throws ("The variable cannot be
+    # validated"), so -TestMode would never start. A function-local $runner has no such attribute.
+    session = RUN[RUN.index("function Invoke-FleetSession {") :]
+    assert (
+        "$runner = 'smoke'" in session and "$runner = 'smoke'" not in RUN[: RUN.index("function ")]
+    )
+    assert session.index("$runner = $Runner") < session.index("$runner = 'smoke'")
+
+
+@needs_ps
+@pytest.mark.parametrize(
+    "runner, goes_on",
+    [
+        ("auto", True),
+        ("pass1", False),
+        ("pass1,render", False),
+        ("render", False),
+        ("smoke", False),
+    ],
+)
+def test_only_auto_goes_on_without_ollama(shell, runner, goes_on):
+    # Ruling 11 (2026-12-08): under auto, no private Ollama or a model that does not fit is one logged line and
+    # a worker without pass 1; an explicit choice stops, as before.
+    got = ps(
+        shell,
+        "ConvertTo-Json -InputObject (Get-OllamaFallback -Runner $env:R -Why 'Ollama did not start.')",
+        R=runner,
+    )
+    if goes_on:
+        assert "Ollama did not start." in got and "\n" not in got
+    else:
+        assert got is None
+
+
+def test_run_goes_on_without_ollama_only_through_the_fallback():
+    session = RUN[RUN.index("function Invoke-FleetSession {") :]
+    why = session.index("$why = Start-FleetOllama")
+    fallback = session.index("$fallback = Get-OllamaFallback -Runner $runner -Why $why", why)
+    stop = session.index("if (-not $fallback) { return $why }", fallback)
+    # Without a model server the worker drops pass 1 itself: no model URL, and Fleet's Ollama stopped (a model
+    # that does not fit must not be served from the CPU).
+    assert stop < session.index("Stop-PrivateOllama -Root $root", stop)
+    assert "$script:log.WriteLine($fallback)" in session
+    url = session.index("$psi.EnvironmentVariables['FLEET_MODEL_URL'] = ")
+    guard = session.rindex("if (-not $fallback) {", 0, url)
+    assert session[guard:url].count("}") == 0
 
 
 def test_start_and_uninstall_take_the_installers_lock():
