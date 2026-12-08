@@ -1182,7 +1182,11 @@ that ends it when the worker process ends in any way, even from Task Manager. On
    with `--table`: Save and Confirm need the script table). After placing speakers, `fleet-pass2 bible --placed`
    describes them. A plain re-run refuses while `bible.draft.json` exists, because a new draft leaves every review
    edit and click behind; `--replace` makes a new draft anyway and keeps the old one as
-   `bible.draft.<first 12 hex of its sha256>.json`.
+   `bible.draft.<first 12 hex of its sha256>.json`. To get "Seen without speaking" suggestions (ADR 0097) for a
+   draft made without `--evt-dir` or before ADR 0097, run `fleet-pass2 bible --data <footage folder> --chapter <id>
+   --table <table folder> --evt-dir <extracted events> --seen`: no model call; it writes `bible.seen.json` beside the
+   draft (keyed by the draft's hash) and never touches the draft, so the review and its confirmation stay. Reload
+   the bible page to answer them; a confirmed bible stays confirmed until you answer one.
 4. Mark choices on the choices page, then run pass 2 (the next section).
 5. Open the pass 2 page: confirm the texts per scene, confirm importance on the reference scenes, give verdicts on
    the sample.

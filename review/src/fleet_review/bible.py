@@ -21,6 +21,7 @@ from .store import Store
 DRAFT = "bible.draft.json"
 CONFIRMED = "bible.json"
 TARGET = "bible"
+SEEN_FILE = "bible.seen.json"  # `fleet-pass2 bible --seen`: seen suggestions for a draft, keyed by its sha256
 _ID = re.compile(r"(char|place)-(\d+)")
 _EDITS = ("set", "confirm")  # a confirm row carries the whole list too, so it never reverts an edit
 
@@ -34,6 +35,7 @@ class BibleState:
     confirmed: bool  # bible.json exists and was confirmed from this draft
     seen_ids: frozenset[str] = frozenset()  # every id the draft or any edit of it ever had
     pending: bool = False  # bible.json confirms this draft, but later edits are not confirmed yet
+    stale_seen: bool = False  # a bible.seen.json for another draft was ignored (ADR 0097 amendment)
 
     @property
     def skipped(self) -> list[dict]:
@@ -69,6 +71,10 @@ def bible_state(
     c = store.effective(chapter, TARGET)
     edited = c is not None and c.based_on == sha and c.kind in _EDITS
     entities = c.value if edited else doc["entities"]
+    # the one place bible.seen.json reaches the cards, so every reader (the page, answers, Confirm, the confirmed
+    # check, merges, warnings) sees the same suggestions
+    extra, stale_seen = seen_file(folder, sha, scene_order or [])
+    entities = with_seen_file(entities, extra, scene_order or [])
     seen = {e["id"] for e in doc["entities"]}
     for r in rows:
         if r.kind in _EDITS:
@@ -82,9 +88,59 @@ def bible_state(
     confirmed = same_draft and _via_spoken(done.get("entities")) == with_seen(
         entities, current_seen(store, chapter, sha, entities), scene_order
     )
-    return BibleState(
-        doc, sha, entities, edited, confirmed, frozenset(seen), same_draft and not confirmed
-    )
+    return BibleState(doc, sha, entities, edited, confirmed, frozenset(seen),
+                      same_draft and not confirmed, stale_seen)  # fmt: skip
+
+
+def _good_suggestion(s: object, scenes: set[str]) -> bool:
+    return (isinstance(s, dict) and s.get("scene") in scenes and s.get("level") in LEVELS
+            and isinstance(s.get("shots"), list) and bool(s["shots"])
+            and all(isinstance(n, int) and not isinstance(n, bool) for n in s["shots"]))  # fmt: skip
+
+
+def seen_file(folder: Path, sha: str, scene_order: list[str]) -> tuple[dict[str, list[dict]], bool]:
+    """(bible.seen.json's suggestions by entity id when it was made on this draft, whether a file for another draft
+    was ignored). The file is not trusted: one that does not parse or has another schema counts as absent, and an
+    entry that is not {scene of this chapter, shots: non-empty list of ints, level likely|possible} is left out."""
+    path = folder / SEEN_FILE
+    if not path.is_file():
+        return {}, False
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}, False
+    if not isinstance(doc, dict) or doc.get("schema") != "bible-seen-v1":
+        return {}, False
+    if doc.get("draft_sha256") != sha:
+        return {}, True
+    sugs = doc.get("suggestions")
+    if not isinstance(sugs, dict):
+        return {}, False
+    scenes = set(scene_order)
+    out = {}
+    for id_, v in sugs.items():
+        good = [{"scene": s["scene"], "shots": sorted(set(s["shots"])), "level": s["level"]}
+                for s in v if _good_suggestion(s, scenes)] if isinstance(v, list) else []  # fmt: skip
+        if good:
+            out[id_] = good
+    return out, False
+
+
+def with_seen_file(
+    entities: list[dict], extra: dict[str, list[dict]], scene_order: list[str]
+) -> list[dict]:
+    """The cards with bible.seen.json's suggestions merged into their own (`merge_suggestions`): a card the file
+    does not name keeps its own, an id that is not a card is ignored, and a merged card keeps what the dropped card
+    brought (its stored suggestions already hold the union)."""
+    if not extra:
+        return entities
+    out = copy.deepcopy(entities)
+    for e in out:
+        if e.get("id") in extra:
+            e["seen_suggestions"] = merge_suggestions(
+                e.get("seen_suggestions") or [], extra[e["id"]], scene_order
+            )
+    return out
 
 
 def _pos(scene_order: list[str], first: dict) -> tuple[int, int]:

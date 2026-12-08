@@ -36,8 +36,8 @@ crowds are not modelled. Movie scenes have no event file.
   does not speak, so the model does not give them a line.
 - **Movie scenes** get no suggestions in this ADR (no event data). The reviewer can still read their frames.
 - **Existing bibles.** The suggestions come from a new draft. Re-drafting ch1 replaces the confirmed draft's hash, so
-  it needs the maintainer's yes, as every draft overwrite in `D:/fleet-footage/ch1` does; the reviewed text carries
-  over as in ADR 0080.
+  it needs the maintainer's yes, as every draft overwrite in `D:/fleet-footage/ch1` does. *(Corrected 2026-12-08: this
+  line first said "the reviewed text carries over as in ADR 0080". It does not: see the amendment below.)*
 
 ## Implementation (2026-12-08)
 - **Worker draft** (`speaker_bible.seen_suggestions`, called by `run` when event data is given): per character, the
@@ -77,6 +77,38 @@ crowds are not modelled. Movie scenes have no event file.
   one paragraph: a `seen` person is present and silent, named in the entries holding their shots, never the speaker of
   a line), with v3's options and answer schema. `spike` keeps pass2-v2 and its v2 bundles. Bible scoring counts only
   spoken appearances, and a shot in the middle of a long line counts as spoken (`cast.spoken_shots`).
+
+## Amendment (2026-12-08): suggestions beside a reviewed draft
+**Status of this amendment:** Proposed.
+
+- **What `--replace` really does.** Every review row (edits, merges, splits, shot adds, place clicks, Keep/Drop
+  marks, seen answers) is stored against the draft's sha256 (`based_on`). A new draft has a new hash, so the page
+  starts again from the new draft's own cards: nothing the reviewer did carries over, and bible.json no longer
+  matches, so the bible is unconfirmed. The old draft is kept as `bible.draft.<12 hex>.json`, so its rows still
+  have the draft they were made on; they are not applied to the new one. ADR 0080 never carried reviewed text across drafts; it avoided a new draft.
+- **Decision.** Copy ADR 0080's pattern: `fleet-pass2 bible --seen --evt-dir DIR` reads the existing
+  `bible.draft.json` (exit 1 when there is none), computes each draft entity's suggestions with the draft run's own
+  function (`speaker_bible.chapter_seen`, through `seen_beside`), and writes `bible.seen.json` atomically:
+  `{schema: "bible-seen-v1", draft_sha256, suggestions: {entity id: [{scene, shots, level}]}}`. No model call; the
+  draft's bytes never change; a rerun overwrites the file. With `--placed`, `--replace`, `--pick` or `--no-frames`,
+  or without `--evt-dir`, it is an argument error. It prints counts only.
+- **The review app lays the file over the cards in one place** (`bible.bible_state`, `seen_file` then
+  `with_seen_file`), so the page, the answers, Confirm, the confirmed check, merges and the no-shots warning all see
+  the same suggestions. A file made on this draft is merged into each named card's own suggestions
+  (`merge_suggestions`: union of shots per scene, likely wins); an id that is not a current card is ignored; a card the
+  file does not name keeps its own. Merging rather than replacing keeps a merged card's union: the dropped card's
+  suggestions live in the kept card's stored row, not under the kept id in the file.
+- **The review app does not trust the file**: one that does not parse, is not an object, has another schema or no
+  `suggestions` object counts as absent; an entry whose scene is not one of the chapter's, whose level is not
+  `likely` or `possible`, or whose shots are not a non-empty list of integers is left out. A file for another draft is
+  ignored with a note on the page, as for `bible.placed.json`.
+- **A confirmed bible stays confirmed** when the file appears: unanswered suggestions are dropped at Confirm, so
+  bible.json still equals the cards with their answers. The first answer unconfirms it, as an edit does.
+
+| Chosen | Rejected | What we give up | Revisit when |
+|---|---|---|---|
+| A sidecar keyed by the draft's hash | `--replace` to get the suggestions | One more file and one more command | Never for a reviewed chapter: a re-draft costs the whole review |
+| Merge the file into the card's suggestions | Replace the card's suggestions with the file's | A rerun of `--seen` cannot take back a suggestion an edit already stored | The suggestion logic changes enough that old suggestions mislead |
 
 ## Consequences
 - More of each chapter's cast is named in pass 2, and the first full description lands where the character first

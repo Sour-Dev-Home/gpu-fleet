@@ -4,6 +4,7 @@
   spike seal --runs DIR --bundles DIR --models SMALL LARGE --out DIR
   spike tally --key FILE --scores FILE --incumbent NAME
   bible --data DIR --chapter ID --table DIR [--model NAME] [--ollama-url URL] [--placed | --replace] ...
+  bible --data DIR --chapter ID --table DIR --evt-dir DIR --seen   (no model: bible.seen.json beside the draft)
   run --data DIR --chapter ID --table DIR [--scene ID ...] [--ollama-url URL]   (the model pass2/models.lock pins)
   bible-score --draft FILE --gold FILE [--json]
 Frames and derived text go only to the --ollama-url given (a loopback or private-network host unless
@@ -315,6 +316,13 @@ def _parser() -> argparse.ArgumentParser:
         "describe path; writes bible.placed.json and never rewrites bible.draft.json (ADR 0080)",
     )
     b.add_argument(
+        "--seen",
+        action="store_true",
+        help="no model call: write the ADR 0097 seen suggestions for the existing bible.draft.json's entities to "
+        "bible.seen.json (keyed by the draft's sha256), so a reviewed draft gets them without a new draft; needs "
+        "--evt-dir and never rewrites bible.draft.json (ADR 0097 amendment)",
+    )
+    b.add_argument(
         "--pick",
         action="store_true",
         help="keep the old bible-sf5 whole-frame pick for speakers code cannot locate, instead of leaving a "
@@ -375,6 +383,13 @@ def main(argv: list[str] | None = None) -> int:
         p.error(
             "--placed describes from frames with the bible-sf6 path; it cannot go with --no-frames or --pick"
         )
+    if a.cmd == "bible" and a.seen:
+        if a.placed or a.replace or a.pick or not a.frames:
+            p.error(
+                "--seen cannot go with --placed, --replace, --pick or --no-frames: it only reads the existing draft"
+            )
+        if a.evt_dir is None:
+            p.error("--seen needs --evt-dir: the suggestions come from the event data (ADR 0097)")
     if a.cmd == "spike":
         try:
             return {"check-bundle": _check_bundle, "run": _spike_run, "seal": _spike_seal,
@@ -386,6 +401,8 @@ def main(argv: list[str] | None = None) -> int:
         return _bible_score(a)
     if a.cmd == "run":
         return _run(a)
+    if a.cmd == "bible" and a.seen:
+        return _bible_seen(a)  # no model, so no model lock read
     if a.cmd == "bible":
         if a.model is None:
             a.model = _lock_model()[0]
@@ -585,6 +602,47 @@ def _bible_placed(a) -> int:
         f"{a.chapter}: {len(entities)} placed descriptions in bible.placed.json; apply them in fleet-review"
     )
     return 3 if skipped else 0
+
+
+def _bible_seen(a) -> int:
+    """ADR 0097 amendment: the draft run's seen suggestions for the existing draft's entities, in bible.seen.json
+    keyed by the draft's sha256 (the bible.placed.json pattern, ADR 0080). No model call; the draft is only read."""
+    import hashlib
+
+    from .bundle import ChapterError, load_chapter
+
+    folder = a.data / a.chapter
+    try:
+        raw = (folder / "bible.draft.json").read_bytes()
+    except OSError:
+        print(
+            f"{a.chapter}: skipped: no bible.draft.json to suggest for; make a draft first",
+            file=sys.stderr,
+        )
+        return 1
+    try:
+        draft = json.loads(raw)
+        if not isinstance(draft, dict) or not isinstance(draft.get("entities"), list):
+            print(
+                f"{a.chapter}: skipped: bible.draft.json is not the expected shape", file=sys.stderr
+            )
+            return 1
+        ch = load_chapter(a.data, a.chapter, a.table, need_bible=False)
+        evts = evt.load_scenes(ch.scenes, a.evt_dir)
+        suggestions = speaker_bible.seen_beside(ch, a.data, draft, evts)
+    except bible.BibleError as e:
+        print(f"{a.chapter}: skipped: {sorted({p['code'] for p in e.problems})}", file=sys.stderr)
+        return 1
+    except (ChapterError, ValueError, OSError) as e:  # EvtError is a ValueError
+        print(f"{a.chapter}: skipped: {e}", file=sys.stderr)
+        return 1
+    _write(folder / "bible.seen.json", {"schema": "bible-seen-v1",
+                                        "draft_sha256": hashlib.sha256(raw).hexdigest(),
+                                        "suggestions": suggestions})  # fmt: skip
+    n = sum(len(v) for v in suggestions.values())
+    print(f"{a.chapter}: {n} seen suggestions for {len(suggestions)} of {len(draft['entities'])} entities "
+          "in bible.seen.json; answer them in fleet-review")  # fmt: skip
+    return 0
 
 
 def _keep_old_draft(path: Path) -> None:

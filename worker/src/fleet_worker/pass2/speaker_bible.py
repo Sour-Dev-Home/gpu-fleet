@@ -200,6 +200,38 @@ def seen_suggestions(
     return out
 
 
+def chapter_seen(
+    ch: Chapter, data: Path, staging: dict[str, dict], sids: dict[str, str]
+) -> dict[str, list[dict]]:
+    """ADR 0097: `seen_suggestions` per speaker name, as the draft run and `--seen` (`seen_beside`) both make them.
+    Every shot of each speaker's own lines counts as spoken, uncapped (not bible_candidates)."""
+    every = cast(ch, data, len(ch.lines) + 1)
+    spoken = {e["speaker"]: {(c["scene"], c["shot"]) for c in e["candidates"]}
+              for e in (every if not isinstance(every, Skip) else [])}  # fmt: skip
+    for who, shots in spoken_shots(
+        ch, data
+    ).items():  # a line over 3+ shots also speaks in the middle ones
+        spoken.setdefault(who, set()).update(shots)
+    return seen_suggestions(ch, staging, spoken, sids)
+
+
+def seen_beside(
+    ch: Chapter, data: Path, draft: dict, evts: dict[str, Evt]
+) -> dict[str, list[dict]]:
+    """ADR 0097 amendment: the suggestions a draft run with these event files would give each of `draft`'s entities,
+    by entity id, without a model call and without touching the draft (`fleet-pass2 bible --seen`)."""
+    shots_by_scene: dict[str, list[dict]] = {}
+    for s in ch.scenes:
+        got = scene_shots(data, s["scene"], s["start"])
+        if isinstance(got, Skip):
+            raise BibleError([_p("$", "input", f"{got.scene}: {got.reason}")])
+        shots_by_scene[s["scene"]] = got
+    *_, sids, _, _ = _text_rules(ch, len(draft["entities"]))
+    staging = stage_facts(ch, evts, shots_by_scene, sids) if evts else None
+    sugs = chapter_seen(ch, data, staging, sids) if staging else {}
+    return {e["id"]: sugs[e["speaker"]] for e in draft["entities"] if e.get("speaker") in sugs}
+
+
 def _shape() -> dict:
     s = copy.deepcopy(load_schema(BIBLE_VERSION))
     for key in ("label", "full"):  # caps are reported by bible_problems, with messages that teach
@@ -714,15 +746,7 @@ def run(
                          "seen": False})  # fmt: skip
     entities.extend(place_cards)
     if staging:  # ADR 0097: where the event data says each speaker is seen silent, for the reviewer to confirm
-        # uncapped (not bible_candidates): every shot of each speaker's own lines is spoken
-        every = cast(ch, data, len(ch.lines) + 1)
-        spoken = {e["speaker"]: {(c["scene"], c["shot"]) for c in e["candidates"]}
-                  for e in (every if not isinstance(every, Skip) else [])}  # fmt: skip
-        for who, shots in spoken_shots(
-            ch, data
-        ).items():  # a line over 3+ shots also speaks in the middle ones
-            spoken.setdefault(who, set()).update(shots)
-        sugs = seen_suggestions(ch, staging, spoken, sids)
+        sugs = chapter_seen(ch, data, staging, sids)
         for e in entities:
             if e.get("speaker") in sugs:
                 e["seen_suggestions"] = sugs[e["speaker"]]
