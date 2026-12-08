@@ -108,6 +108,11 @@ def test_install_puts_the_bundle_side_by_side_and_migrates_the_old_layout():
     assert (
         "Remove-Item -LiteralPath (Join-Path $root 'venv') -Recurse" in INSTALL
     )  # the pre-0095 venv
+    # The old layout goes last: an install cut short before then (the Ollama download, say) still has the old
+    # start.ps1 behind the shortcut, and that one needs venv and app\pins.json.
+    shortcuts = INSTALL.index("New-FleetShortcuts -AppDir")
+    assert INSTALL.index("Remove-Item -LiteralPath (Join-Path $root 'venv')") > shortcuts
+    assert INSTALL.index("'app') 'pins.json') -Force") > shortcuts
 
 
 def test_uv_installs_python_only_inside_fleetworker():
@@ -154,11 +159,25 @@ def test_release_pins_refuse_placeholders_and_accept_a_built_set(shell, tmp_path
     other["app"]["file"] = "fleet-worker-app-0.0.5.zip"
     mismatched = tmp_path / "other.json"
     mismatched.write_text(json.dumps(other), encoding="utf-8")
+    # A version Install-FleetVersion would refuse (its VersionPattern: no leading zeros): caught at build time.
+    padded = json.loads(json.dumps(built))
+    padded.update(version="0.0.06")
+    padded["app"]["file"] = "fleet-worker-app-0.0.06.zip"
+    zeros = tmp_path / "padded.json"
+    zeros.write_text(json.dumps(padded), encoding="utf-8")
     script = (
         "@{ repo = @(Test-ReleasePins -Pins (Read-Pins -Path $env:REPO)); built = @(Test-ReleasePins -Pins (Read-Pins -Path $env:BUILT));"
-        " other = @(Test-ReleasePins -Pins (Read-Pins -Path $env:OTHER)) } | ConvertTo-Json -Compress"
+        " other = @(Test-ReleasePins -Pins (Read-Pins -Path $env:OTHER));"
+        " padded = @(Test-ReleasePins -Pins (Read-Pins -Path $env:PADDED)) } | ConvertTo-Json -Compress"
     )
-    got = ps(shell, script, REPO=str(WIN / "pins.json"), BUILT=str(good), OTHER=str(mismatched))
+    got = ps(
+        shell,
+        script,
+        REPO=str(WIN / "pins.json"),
+        BUILT=str(good),
+        OTHER=str(mismatched),
+        PADDED=str(zeros),
+    )
     assert sorted(got["repo"]) == [
         "app.file",
         "app.sha256",
@@ -168,6 +187,7 @@ def test_release_pins_refuse_placeholders_and_accept_a_built_set(shell, tmp_path
     ]
     assert got["built"] == []
     assert got["other"] == ["app.file"]
+    assert got["padded"] == ["version"]
 
 
 @pytest.mark.skipif(sys.platform != "win32" or not SHELLS, reason="DPAPI is Windows-only")

@@ -185,7 +185,8 @@ function Test-ReleasePins {
     $notReady = @()
     if (-not (Test-BrokerUrl $Pins.broker_url)) { $notReady += 'broker_url' }
     if ([string]$Pins.results_host -cnotmatch $script:HostPattern) { $notReady += 'results_host' }
-    if ([string]$Pins.version -cnotmatch '^\d+\.\d+\.\d+\z') { $notReady += 'version' }
+    # The same pattern Install-FleetVersion enforces: a version it would refuse must fail the build, not the install.
+    if ([string]$Pins.version -cnotmatch $script:VersionPattern) { $notReady += 'version' }
     # The app bundle (ADR 0095) of this very version: install.ps1 records $Pins.version as the one installed.
     $app = [string]$Pins.app.file
     if ($app -cnotmatch '^fleet-worker-app-\d+\.\d+\.\d+\.zip\z' -or $app -cne "fleet-worker-app-$($Pins.version).zip") { $notReady += 'app.file' }
@@ -461,9 +462,11 @@ function Get-OffloadVerdict {
 }
 
 function Get-OllamaFallback {
-    <# Ruling 11 (ADR 0095, maintainer's decision 2026-12-08): under -Runner auto, a private Ollama that could not
-       start or a model that did not load stops nothing: the worker starts without a model server and drops pass 1
-       itself. The one line to log then, or $null to stop with $Why (an explicit runner choice, as before). #>
+    <# Ruling 11 (ADR 0095, maintainer's decision 2026-12-08): under -Runner auto, Fleet's own private Ollama that
+       could not start or a model that did not load stops nothing: the worker starts without a model server and
+       drops pass 1 itself. The one line to log then, or $null to stop with $Why (an explicit runner choice, as
+       before). Never for the user's own Ollama with a model loaded: run.ps1 stops before asking (they are using
+       the GPU). #>
     param([Parameter(Mandatory)][string]$Runner, [Parameter(Mandatory)][string]$Why)
     if ($Runner -cne 'auto') { return $null }
     return "No pass 1 this session: $Why The worker takes the other job kinds."

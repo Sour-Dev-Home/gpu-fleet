@@ -5,10 +5,12 @@ environment, and an uninstall that cannot miss."""
 import ast
 import json
 import re
+import shutil
+import subprocess
 import sys
 
 import pytest
-from pwsh import MODULE, ROOT, SHELLS, WIN, ps, run_ps, shell_id
+from pwsh import MODULE, ROOT, SHELLS, WIN, ps, ps_command, run_ps, shell_id
 
 START = (WIN / "start.ps1").read_text(encoding="ascii")
 RUN = (WIN / "run.ps1").read_text(encoding="ascii")
@@ -419,7 +421,7 @@ def test_start_stops_when_no_version_is_installed_and_never_reinstalls():
     # either way the launcher stops with a message, and never runs Install-FleetVersion itself.
     check = START.index("if (-not $update.Version) {")
     assert (
-        "Stop-Launcher 'No worker version is installed. Run install.cmd again.'"
+        "$script:end = 'No worker version is installed. Run install.cmd again.'"
         in START[check:].splitlines()[1]
     )
     assert "Install-FleetVersion" not in START and "Switch-FleetVersion" not in START
@@ -503,6 +505,150 @@ def test_run_goes_on_without_ollama_only_through_the_fallback():
     url = session.index("$psi.EnvironmentVariables['FLEET_MODEL_URL'] = ")
     guard = session.rindex("if (-not $fallback) {", 0, url)
     assert session[guard:url].count("}") == 0
+
+
+def test_a_users_ollama_with_a_model_loaded_stops_even_under_auto():
+    # Ruling 11 covers Fleet's own Ollama only (coordinator's ruling, 2026-12-08): a model loaded in the user's
+    # Ollama means they are using the GPU, so the launcher stops rather than render beside them.
+    session = RUN[RUN.index("function Invoke-FleetSession {") :]
+    busy = session.index("$busy = Get-OllamaBusyVerdict")
+    refuse = session.index("if (-not $busy.Ok) { return $busy.Message }", busy)
+    assert refuse < session.index("$why = Start-FleetOllama")
+    own = RUN[
+        RUN.index("function Start-FleetOllama {") : RUN.index("function Invoke-FleetSession {")
+    ]
+    assert "Get-OllamaBusyVerdict" not in own
+
+
+def test_run_returns_its_end_message_and_never_prompts():
+    # The launcher holds the lock while run.ps1 runs: a prompt in here would keep it held while the window waits.
+    assert "ReadLine" not in RUN and "Read-Host" not in RUN
+    assert RUN.rstrip().endswith("return $message")
+
+
+on_windows = pytest.mark.skipif(
+    sys.platform != "win32" or not SHELLS, reason="DPAPI and the lock are Windows-only"
+)
+VERSION = "0.0.13"
+# A stand-in for one version's run.ps1: records how the launcher called it, then does what the test asks.
+STUB_RUN = (
+    "param([string]$Root, [string]$Version, [switch]$TestMode, [string]$Runner)\n"
+    "$got = @{ Version = $Version; Runner = $Runner; TestMode = [bool]$TestMode } | ConvertTo-Json -Compress\n"
+    "[System.IO.File]::WriteAllText((Join-Path $Root 'ran.json'), $got)\n"
+)
+
+
+def fake_install(shell, tmp_path, run_body):
+    """A FleetWorker folder under a fake LOCALAPPDATA: the real launcher, VERSION installed with a stub run.ps1,
+    and a broker that cannot be reached (nothing listens on 127.0.0.1:443)."""
+    local = tmp_path / "local"
+    root = local / "FleetWorker"
+    (root / "app").mkdir(parents=True)
+    (root / "logs").mkdir()
+    for f in ("start.ps1", "FleetInstaller.psm1"):
+        shutil.copy(WIN / f, root / "app" / f)
+    config = {
+        "broker_url": "https://127.0.0.1",
+        "results_host": "bucket.example",
+        "model": "m",
+        "python": "3.12",
+    }
+    (root / "config.json").write_text(json.dumps(config), encoding="ascii")
+    app = root / f"app-{VERSION}"
+    app.mkdir()
+    (app / "bundle.sha256").write_text("a" * 64, encoding="ascii")
+    (app / "run.ps1").write_text(STUB_RUN + run_body, encoding="ascii")
+    (root / f"venv-{VERSION}" / "Scripts").mkdir(parents=True)
+    (root / f"venv-{VERSION}" / "Scripts" / "python.exe").write_bytes(b"")
+    (root / "current.txt").write_text(VERSION, encoding="ascii")
+    ps(
+        shell,
+        "Protect-FleetToken -Token 'not-a-real-token' -Path $env:P",
+        P=str(root / "token.dpapi"),
+    )
+    return local, root
+
+
+def launch(shell, local, *args):
+    _, env = ps_command(shell, "")
+    env["LOCALAPPDATA"] = str(local)
+    start = local / "FleetWorker" / "app" / "start.ps1"
+    argv = [
+        shell,
+        "-NoProfile",
+        "-NonInteractive",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        str(start),
+        *args,
+    ]
+    return subprocess.Popen(
+        argv,
+        env=env,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        encoding="utf-8",
+    )
+
+
+def finish(proc):
+    try:
+        return proc.communicate("\n", timeout=120)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.communicate()
+        raise
+
+
+@on_windows
+@pytest.mark.parametrize("shell", SHELLS, ids=shell_id)
+@pytest.mark.parametrize("args, runner", [((), "auto"), (("-Runner", "render"), "render")])
+def test_start_runs_the_installed_version_when_the_broker_is_unreachable(
+    shell, tmp_path, args, runner
+):
+    local, root = fake_install(shell, tmp_path, "return 'Stopped.'\n")
+    out, err = finish(launch(shell, local, *args))
+    assert "Could not check for updates" in out, (out, err)
+    ran = json.loads((root / "ran.json").read_text(encoding="utf-8"))
+    assert ran == {"Version": VERSION, "Runner": runner, "TestMode": False}
+
+
+@on_windows
+@pytest.mark.parametrize("shell", SHELLS, ids=shell_id)
+@pytest.mark.parametrize(
+    "run_body, no_version, shown",
+    [
+        # run.ps1 hands its end message back: the launcher shows it once the lock is free.
+        ("return 'The worker stopped: the end.'\n", False, "The worker stopped: the end."),
+        # A broken bundle must not take the launcher down with it.
+        ("throw 'a broken bundle'\n", False, "Something went wrong: a broken bundle"),
+        # No version installed: told so, with the lock free for install.cmd.
+        ("return 'Stopped.'\n", True, "No worker version is installed. Run install.cmd again."),
+    ],
+    ids=["end-message", "run-throws", "no-version"],
+)
+def test_start_prompts_only_after_releasing_the_lock(shell, tmp_path, run_body, no_version, shown):
+    local, root = fake_install(shell, tmp_path, run_body)
+    if no_version:
+        (root / "current.txt").unlink()
+    proc = launch(shell, local)
+    try:
+        lines = []
+        for got in iter(proc.stdout.readline, ""):
+            lines.append(got.rstrip())
+            if got.strip() == "Press Enter to close.":
+                break
+        assert lines[-2:] == [shown, "Press Enter to close."], (
+            lines,
+            proc.stderr.read() if proc.poll() is not None else "",
+        )
+        # The window waits at the prompt: install.cmd or a second launch can take the lock now.
+        script = "$m = Enter-FleetLock; $ok = $null -ne $m; if ($ok) { $m.ReleaseMutex(); $m.Dispose() }; $ok | ConvertTo-Json"
+        assert ps(shell, script) is True
+    finally:
+        finish(proc)
 
 
 def test_start_and_uninstall_take_the_installers_lock():

@@ -28,12 +28,12 @@ if ($null -eq $lock) {
 }
 
 function Invoke-Update {
-    # The version to run, or $null after telling the user why there is none. The token lives in this function only.
+    # The version to run, or $null with the reason in $script:end. The token lives in this function only.
     try {
         $config = Read-FleetConfig -Root $root
         $token = Unprotect-FleetToken -Path (Join-Path $root 'token.dpapi')
     } catch {
-        Stop-Launcher 'Fleet cannot read its settings or its token. Run install.cmd again; if it repeats, ask the maintainer for a new invite.'
+        $script:end = 'Fleet cannot read its settings or its token. Run install.cmd again; if it repeats, ask the maintainer for a new invite.'
         return $null
     }
     $update = Update-FleetVersion -Root $root -BrokerUrl $config.broker_url -Token $token
@@ -42,22 +42,33 @@ function Invoke-Update {
     [Console]::WriteLine($update.Message)
     # Version $null: nothing installed, or current.txt unreadable. Either way, never reinstall from here.
     if (-not $update.Version) {
-        Stop-Launcher 'No worker version is installed. Run install.cmd again.'
+        $script:end = 'No worker version is installed. Run install.cmd again.'
         return $null
     }
     return $update.Version
 }
 
+# What to tell the user at the end. Shown only after the lock is released: a window waiting for Enter must not
+# block install.cmd or another start.
+$script:end = $null
 $version = $null
 try {
-    try { $version = Invoke-Update } catch { Stop-Launcher "Something went wrong: $($_.Exception.Message)" }
-    if ($version) {
-        $run = Join-Path (Join-Path $root ('app-' + $version)) 'run.ps1'
-        # That version's session (Ollama, the worker, Ctrl+C), in this window and under this lock.
-        & $run -Root $root -Version $version -Runner $Runner -TestMode:$TestMode
+    try {
+        $version = Invoke-Update
+        if ($version) {
+            $run = Join-Path (Join-Path $root ('app-' + $version)) 'run.ps1'
+            # That version's session (Ollama, the worker, Ctrl+C), in this window and under this lock. It returns
+            # its end message (its last output).
+            $out = @(& $run -Root $root -Version $version -Runner $Runner -TestMode:$TestMode)
+            if ($out.Count -gt 0) { $script:end = [string]$out[$out.Count - 1] }
+        }
+    } catch {
+        # Any version's run.ps1, a broken one too: the launcher still ends with a message and a prompt.
+        $script:end = "Something went wrong: $($_.Exception.Message)"
     }
 } finally {
     $lock.ReleaseMutex()
     $lock.Dispose()
 }
+if ($script:end) { Stop-Launcher $script:end }
 if (-not $version) { exit 1 }

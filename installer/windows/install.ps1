@@ -105,9 +105,6 @@ Switch-FleetVersion -Root $root -Version $pins.version
 $keep = @($pins.version)
 if ($previous) { $keep += $previous }
 Remove-OldFleetVersions -Root $root -Keep $keep
-# The layout before ADR 0095: one venv, and pins.json beside the scripts.
-Remove-Item -LiteralPath (Join-Path $root 'venv') -Recurse -Force -ErrorAction SilentlyContinue
-Remove-Item -LiteralPath (Join-Path (Join-Path $root 'app') 'pins.json') -Force -ErrorAction SilentlyContinue
 
 # 5. The private Ollama (spec section 1): its own copy, so the contributor's Ollama, if any, is untouched.
 $ollamaDir = Join-Path $root 'ollama'
@@ -139,6 +136,10 @@ foreach ($f in 'start.ps1', 'uninstall.ps1', 'FleetInstaller.psm1') {
 }
 Get-ChildItem -LiteralPath (Join-Path $root 'app') -File | Unblock-File
 New-FleetShortcuts -AppDir (Join-Path $root 'app')
+# The layout before ADR 0095: one venv, and pins.json beside the scripts. Removed only now, once the new launcher
+# is in place: an install cut short before here leaves the old start.ps1 and everything it needs.
+Remove-Item -LiteralPath (Join-Path $root 'venv') -Recurse -Force -ErrorAction SilentlyContinue
+Remove-Item -LiteralPath (Join-Path (Join-Path $root 'app') 'pins.json') -Force -ErrorAction SilentlyContinue
 
 # 7. Last: the token, stored with DPAPI for this Windows user; then the invite is deleted (spec section 2).
 if ($null -ne $accepted) {

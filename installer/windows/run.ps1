@@ -11,7 +11,6 @@ param([Parameter(Mandatory)][string]$Root, [Parameter(Mandatory)][string]$Versio
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 Import-Module (Join-Path $PSScriptRoot 'FleetInstaller.psm1') -Force
-$root = $Root
 $config = Read-FleetConfig -Root $root
 $ollamaHost = '127.0.0.1:11535'  # loopback only: nothing else on the network can reach it
 $ollamaPort = 11535
@@ -28,9 +27,6 @@ $script:errors = $null
 
 function Start-FleetOllama {
     # Returns why the private Ollama cannot serve the model, or $null when it can.
-    $busy = Get-OllamaBusyVerdict -Ps (Get-OllamaJson -Uri 'http://127.0.0.1:11434/api/ps')
-    if (-not $busy.Ok) { return $busy.Message }
-
     # One left behind by a closed window: only FleetWorker\ollama\ollama.exe on this port, never another process.
     foreach ($id in @(Get-LeftoverOllama -Records @(Get-PortListener -Port $ollamaPort) -Root $root -Port $ollamaPort)) {
         Stop-Process -Id $id -Force -ErrorAction SilentlyContinue
@@ -77,6 +73,10 @@ function Invoke-FleetSession {
     Get-ChildItem -LiteralPath (Join-Path $root 'logs') -Filter 'worker-*.log' |
         Where-Object { $_.LastWriteTime -lt (Get-Date).AddDays(-14) } | Remove-Item -Force
 
+    # The user's own Ollama with a model loaded: they are using the GPU, so stop, under auto too (Ruling 11 covers
+    # Fleet's own Ollama only).
+    $busy = Get-OllamaBusyVerdict -Ps (Get-OllamaJson -Uri 'http://127.0.0.1:11434/api/ps')
+    if (-not $busy.Ok) { return $busy.Message }
     try { $why = Start-FleetOllama }
     catch { $why = "Ollama failed: $($_.Exception.Message) The logs are in $root\logs." }
     $fallback = $null
@@ -159,7 +159,7 @@ try {
     Stop-PrivateOllama -Root $root  # its runner processes too: frees the graphics memory
     if (-not $message) { $message = 'Stopped.' }
     [Console]::WriteLine('')
-    [Console]::WriteLine($message)
-    [Console]::WriteLine('Press Enter to close.')
-    [void][Console]::ReadLine()
 }
+# The launcher shows it and waits for Enter, after releasing its lock: a window left open must not block install.cmd
+# or another start.
+return $message
