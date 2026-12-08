@@ -1668,3 +1668,57 @@ on the CPU, and the broker re-leased it: 8 Blender runs per chunk for an error n
 reach the CPU fallback (worker 0.0.12).
 
 **Numbers:** first lease 3.4 min after the worker started; each failed attempt took about 1 s per device.
+
+## 2026-12-08: workers update to a release the broker announces (ADR 0095)
+
+**Built:** worker 0.0.13, the first release installed workers update to by themselves. `FLEET_RUNNER=auto` (every
+job kind but the test ones; a kind that can't set up is dropped). The broker's `GET /worker-release` (worker tokens
+only) serves the version and the app bundle's SHA-256 from Terraform's `worker_release`. A deterministic, attested
+app bundle (`fleet-worker-app-<v>.zip`: launcher scripts, hash-pinned requirements, the wheel). A stable `start.ps1`
+that, under the installer lock, downloads the announced bundle from GitHub's release hosts only, checks the hash
+before unpacking, builds `venv-<v>` beside the running one, switches `current.txt`, keeps two versions and falls
+back on any failure; `run.ps1` is one version's session. The Colab notebook installs the same bundle. A parity test
+pins the release prefix and the version rule across the broker, the launcher, the notebook, Terraform and the
+bundle builder. Eight tasks in three waves of concurrent builders, one worktree each.
+
+**Learned:**
+- A redirect is a second host. The plan's `curl -sI` on a real release asset showed GitHub now redirects to
+  `release-assets.githubusercontent.com`, which the spec didn't list; without it no update would ever have
+  downloaded. Every hop is checked before it is requested, and the broker call follows none (urllib forwards
+  `Authorization` on a redirect).
+- The trust anchor is the review gate, not a new key: new code runs only when GitHub's bytes match a hash that went
+  through a reviewed plan, and the maintainer checks the attestation before copying the hash in.
+- A launcher that never replaces itself needs frozen contracts: `run.ps1` returns `@{ FleetEnd = ... }`, and the lock
+  is released before any prompt, because the `start.ps1` on a machine is the one its installer shipped.
+
+**Failed:**
+- #183's `start.ps1 -TestMode` crashed on main: PowerShell names are case-insensitive, so `$runner = 'smoke'` wrote
+  to the `[ValidateSet]` parameter `$Runner` and threw. The tests only read the script's text, so they passed;
+  Task 6 found it by running the script, and the fix moved the variable into a function scope.
+- Task 5's review found three tests that survived mutation: the redirect test called `NoRedirect` directly
+  (dropping it from `build_opener` survived), the cell-order tests checked string order only (`if False:` survived),
+  and the 64 MiB cap was untested (`.read()` survived). The fix round made 12 of 12 mutants CAUGHT.
+- The same review caught a token gap: the notebook sent `Bearer <token>` to whatever scheme `FLEET_BROKER_URL` had,
+  `http` included, before the worker's own https guard ran. It now refuses a non-https broker before the request.
+- Task 4's first mutation run (four copies in parallel) was killed for low memory before any verdict; it re-ran one
+  mutant at a time.
+- Builders corrected their briefs three times: the bundle's zip order (plain sorted, the wheel not last; nothing reads
+  the order), the rate-limit test's 0.001/s (the limiter's floor is 0.01/s), and `start.ps1`'s order (the brief
+  called the update before taking the lock its own test demanded).
+
+**Numbers:**
+
+| Task | Tests at merge | Mutation verdicts |
+|---|---|---|
+| 1 worker `auto` | 39 (cli + auto) | 1/1 CAUGHT |
+| 2 broker endpoint | 22 endpoint, 129 with app + clearance | 1/1 CAUGHT |
+| 3 bundle builder | 8 | 3 CAUGHT; `date_time` mutant SURVIVED, equivalent (zip's default is the same date) |
+| 4 update functions | 209 (98 update) | 21/21 CAUGHT; fix round 10/12, SF2a/b SURVIVED on Windows (a Linux-only .NET behaviour) |
+| 5 notebook | 49 | 12/12 CAUGHT after the fix round (3 SURVIVED before it) |
+| 6 launcher split | 293 passed, 2 skipped | 3 CAUGHT |
+| 7 infra | 55 | 1 CAUGHT (by hand) |
+| 8 parity + nits | 2 parity, 4 nit tests (7 cases) | 4/4 CAUGHT (3 parity, 1 role check) |
+
+The app bundle for 0.0.13 is 220,158 bytes (the wheel 152,793 of it); a version on disk is that plus its venv (a few
+hundred MB). One day of work, 2026-12-08. Not yet measured: the real update and rollback (0.0.14 back to 0.0.13),
+which fill in the runbook's "Last drilled".

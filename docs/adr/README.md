@@ -99,6 +99,7 @@ updated to point to it.
 | [0092](0092-queue-one-card-in-dependency-order-and-bible-one-character.md) | The review queue shows one card at a time in dependency order (disagree, borders, leftovers, describe; chapter order inside each); the story bible shows one character at a time with Keep \| Drop tiles (amends the queue order of 0046 and 0069 and the canonical set of 0091) | Accepted |
 | [0093](0093-listen-script-view-pass2-one-text-and-page-fixes.md) | The listening room becomes a script beside a sticky player and marks texts reviewed only after all are heard; pass 2 shows one text at a time with one atomic Save review; borders, names, history and the chapter page move to the design system; a revert can be undone (amends 0046, 0051, 0054, 0083, 0088) | Accepted |
 | [0094](0094-blender-render-jobs-and-multi-kind-workers.md) | Blender render jobs (`blender-v1`, `open`, frame-range chunks) on the maintainer's machines; the worker downloads a pinned Blender 5.2 LTS; one worker offers several job kinds; no broker service code change | Accepted |
+| [0095](0095-worker-updates-from-a-broker-announced-release.md) | Installed workers update on start to the release the broker announces (version + app-bundle sha256 from a reviewed Terraform variable, bytes from this repo's GitHub releases), keep two versions and fall back; `FLEET_RUNNER=auto` offers every job kind a worker can set up | Proposed |
 
 The decisions by theme, with the reasoning in short form, are in [docs/decisions.md](../decisions.md).
 

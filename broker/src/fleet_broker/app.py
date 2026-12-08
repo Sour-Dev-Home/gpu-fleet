@@ -47,6 +47,7 @@ from .registry import (
     legacy_entries,
     parse_registry,
 )
+from .release import WorkerRelease, worker_release_from_env
 from .s3 import ResultBucket
 from .store import (
     POOL_TIMEOUT,
@@ -289,6 +290,7 @@ def create_app(
     claimability: Claimability | None = None,
     flush_oidc: Callable[[str], bool] | None = None,
     registry: Sequence[WorkerToken] | None = None,
+    worker_release: WorkerRelease | None = None,
 ) -> FastAPI:
     """`database`: the PostgreSQL URL, or an open pool made by store.make_pool. The app owns the
     pool either way: its lifespan closes it, so shutdown (SIGTERM) releases the connections.
@@ -305,6 +307,7 @@ def create_app(
     same object to telemetry.setup so the gauge reads what /lease records (ADR 0026).
     `flush_oidc`: accepts a Google ID token (oidc.OidcVerifier) on POST /telemetry/flush as well as
     the admin token; None means the admin token only (ADR 0027).
+    `worker_release`: what GET /worker-release announces (ADR 0095); None answers 204.
     `registry`: named worker tokens, each with its own clearance (registry.parse_registry, ADR 0029).
     Then `worker_token`, `previous_worker_token` and `clearance` must be empty: setting both is an
     error. Without it, the legacy tokens plus the one global clearance are a single entry
@@ -468,6 +471,18 @@ def create_app(
         # No auth, so it must reveal nothing: no body, no version, no database status (ADR 0014).
         # Not /healthz: Cloud Run's front end reserves paths ending in "z" on run.app URLs (Q106).
         return Response(status_code=204)
+
+    @app.get("/worker-release", dependencies=worker, response_model=None)
+    def get_worker_release() -> Response | dict:
+        """The release installed workers update to on start (ADR 0095). The worker routes' token check and rate
+        limit; 204 when nothing is announced, and workers keep what they have."""
+        if worker_release is None:
+            return Response(status_code=204)
+        return {
+            "version": worker_release.version,
+            "app_url": worker_release.app_url,
+            "app_sha256": worker_release.app_sha256,
+        }
 
     @app.get("/queue", dependencies=scaler)
     def queue(
@@ -894,6 +909,8 @@ def _from_env() -> FastAPI | None:
     # S3 mode (ADR 0025) is all-or-nothing; a half-set deployment stops here, before any pool.
     bucket = s3.bucket_from_env(os.environ)
     max_result_bytes = s3.max_result_bytes_from_env(os.environ)
+    # The announced worker release (ADR 0095): a malformed one stops the broker here, before any pool.
+    worker_release = worker_release_from_env(os.environ)
     # Grafana Cloud auth (ADR 0027): built here, before any exporter exists, and never logged. A
     # half-set pair, or a half-set scheduler identity, stops the broker before the pool opens.
     telemetry.apply_grafana_auth(os.environ)
@@ -947,6 +964,7 @@ def _from_env() -> FastAPI | None:
             worker_burst=int(os.environ.get("FLEET_WORKER_BURST", "100")),
             bucket=bucket,
             max_result_bytes=max_result_bytes,
+            worker_release=worker_release,
         )
     except BaseException:
         pool.close()  # a refused configuration (weak token, bad rate) leaves no pool or threads

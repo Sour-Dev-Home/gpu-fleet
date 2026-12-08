@@ -2,7 +2,7 @@
   "version": "__VERSION__",
   "broker_url": "__BROKER_URL__",
   "results_host": "__RESULTS_HOST__",
-  "wheel": { "file": "__WHEEL_FILE__", "sha256": "__WHEEL_SHA256__" },
+  "app": { "file": "__APP_FILE__", "sha256": "__APP_SHA256__" },
   "python": "3.12",
   "model": "qwen3-vl:8b-instruct",
   "ollama_version": "v0.40.19",

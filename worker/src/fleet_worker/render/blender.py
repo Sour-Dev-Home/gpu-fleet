@@ -14,6 +14,7 @@ import secrets
 import shutil
 import sys
 import tarfile
+import time
 import zipfile
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -157,6 +158,22 @@ def _complete(folder: Path, sha256: str, exe: Path) -> bool:
     )
 
 
+_RENAME_PAUSE = 0.2  # seconds between tries; five tries wait at most 0.8 s
+
+
+def _rename(work: Path, final: Path) -> None:
+    # On Windows a virus scanner or the indexer can hold a file inside the fresh folder for a moment, and the folder's
+    # rename then fails with WinError 5. A few short tries outlast it; a lock that stays still fails.
+    for attempt in range(5):
+        try:
+            os.replace(work, final)
+            return
+        except PermissionError:
+            if attempt == 4:
+                raise
+            time.sleep(_RENAME_PAUSE)
+
+
 def ensure_blender(
     env: Mapping[str, str] = os.environ,
     version: str | None = None,
@@ -225,7 +242,7 @@ def ensure_blender(
         if final.exists() and not _complete(final, build.sha256, exe):
             shutil.rmtree(final)  # a marker that does not match: never trusted
         try:
-            os.replace(work, final)
+            _rename(work, final)
         except OSError:
             if not _complete(
                 final, build.sha256, exe

@@ -8,7 +8,9 @@
                       S3 mode, and refuses a model whose digest differs from models.lock) or render (renders a
                       chunk of a Blender animation; downloads the pinned Blender into FLEET_CACHE, ADR 0094).
                       A listed runner that cannot start is left out with one log line; none left stops the
-                      worker.
+                      worker. Or `auto`: every runner but echo and smoke (today pass1 and render); a runner
+                      that cannot set up, including pass1 without a reachable model server, is left out with
+                      one log line.
   FLEET_CACHE         where render keeps Blender builds and job inputs (default: the platform's cache folder)
   FLEET_INPUT_CACHE_GB
                       the cap on cached render inputs, in GB (default 5)
@@ -94,18 +96,26 @@ def _model_client(config: "Config") -> httpx.Client:
     return httpx.Client(base_url=config.model_url, timeout=httpx.Timeout(10.0, read=300.0))
 
 
+def _need_model_url(config: "Config") -> None:
+    # Under auto, Config lets a missing FLEET_MODEL_URL through: the runner that needs it is the one dropped.
+    if not config.model_url.strip():
+        raise SystemExit("fleet-worker: missing FLEET_MODEL_URL")
+
+
 def _smoke(config: "Config") -> Runner:
+    _need_model_url(config)
     client = _model_client(config)
     names = check_model_server(client, config.model)  # the models this worker can run
     return make_smoke(client, names)
 
 
 def _pass1(config: "Config") -> Runner:
+    _need_model_url(config)
     try:
         from . import pass1  # PyAV is the [pass1] extra: only this runner needs it
     except ImportError as e:
         raise SystemExit(
-            f"fleet-worker: FLEET_RUNNER=pass1 needs the [pass1] extra ({e}); "
+            f"fleet-worker: the pass1 runner needs the [pass1] extra ({e}); "
             "install `fleet-worker[pass1]`"
         ) from None
     client = _model_client(config)
@@ -142,6 +152,9 @@ RUNNERS: dict[str, Callable[["Config"], Runner]] = {
     "render": _render,
 }
 NEEDS_MODEL_SERVER = {"smoke", "pass1"}
+# Never offered by FLEET_RUNNER=auto (ADR 0095): checks and stand-ins, not job kinds a volunteer serves.
+TEST_RUNNERS = {"echo", "smoke"}
+AUTO = "auto"
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -193,10 +206,15 @@ CACHE_ENV = (
 
 
 def runner_names(raw: str) -> list[str]:
-    """FLEET_RUNNER: one name, or a comma list (ADR 0094). Empty names, repeats and unknown names stop the worker."""
+    """FLEET_RUNNER: one name, a comma list (ADR 0094), or `auto`: every runner but the test ones (ADR 0095).
+    Empty names, repeats, unknown names and `auto` inside a list stop the worker."""
+    if raw.strip() == AUTO:
+        return [n for n in RUNNERS if n not in TEST_RUNNERS]
     names = [n.strip() for n in raw.split(",")]
     if any(not n for n in names):
         raise SystemExit(f"fleet-worker: FLEET_RUNNER has an empty name: {raw!r}")
+    if AUTO in names:
+        raise SystemExit(f"fleet-worker: FLEET_RUNNER=auto stands alone, not in a list: {raw!r}")
     if len(set(names)) != len(names):
         raise SystemExit(f"fleet-worker: FLEET_RUNNER names a runner twice: {raw!r}")
     for n in names:
@@ -207,9 +225,12 @@ def runner_names(raw: str) -> list[str]:
 
 class Config:
     def __init__(self, env: Mapping[str, str], argv: Sequence[str] = ()) -> None:
-        names = runner_names(env.get("FLEET_RUNNER", "echo"))
+        raw = env.get("FLEET_RUNNER", "echo")
+        names = runner_names(raw)
+        self.auto = raw.strip() == AUTO
         required = ["FLEET_BROKER_URL", "FLEET_WORKER_TOKEN"]
-        if any(n in NEEDS_MODEL_SERVER for n in names):
+        # An explicit model runner needs the URL now; under auto the runner is dropped instead (build_runner).
+        if not self.auto and any(n in NEEDS_MODEL_SERVER for n in names):
             required.append("FLEET_MODEL_URL")
         missing = [n for n in required if not env.get(n, "").strip()]
         if missing:
@@ -339,16 +360,21 @@ def build_runner(config: Config) -> Runner:
     """The runner for FLEET_RUNNER. One name: built as before, and its setup error stops the worker. A list: a
     runner whose setup fails (Ollama unreachable, RenderUnavailable) is left out with one log line; none left stops
     the worker; two or more are joined in a MultiRunner."""
-    if len(config.runner_names) == 1:
+    if len(config.runner_names) == 1 and not config.auto:
         return RUNNERS[config.runner_names[0]](config)
-    built = []
+    if not config.runner_names:
+        raise SystemExit("fleet-worker: FLEET_RUNNER=auto has no runner to offer")
+    built, reasons = [], []
     for name in config.runner_names:
         try:
             built.append(RUNNERS[name](config))
         except SystemExit as e:
             log.warning("runner %s is off: %s", name, e)
+            reasons.append(f"{name}: {e}")
     if not built:
-        raise SystemExit("fleet-worker: no runner in FLEET_RUNNER could start; see the lines above")
+        raise SystemExit(
+            "fleet-worker: no runner in FLEET_RUNNER could start: " + "; ".join(reasons)
+        )
     return built[0] if len(built) == 1 else MultiRunner(built)
 
 
