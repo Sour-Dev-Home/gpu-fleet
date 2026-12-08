@@ -1182,6 +1182,9 @@ details.timing > summary { min-height: 40px; box-sizing: border-box; padding: va
   gap: var(--space-2) var(--space-3);
   margin: 0 0 var(--space-2);
 }
+.seen-sug .frames {
+  flex-basis: 100%; /* the suggested shots on their own line under the answer */
+}
 .bible .fields {
   display: grid;
   grid-template-columns: 1fr 2fr 1fr;
@@ -1465,12 +1468,14 @@ figure.tile[data-m=keep] .gp path {
   justify-self: start;
 }
 /* speaker cards: the frames at the start of a character's lines */
-.bible .speaker-card .frames {
+.bible .speaker-card .frames,
+.seen-sug .frames {
   display: flex;
   flex-wrap: wrap;
   gap: var(--space-2);
 }
-.speaker-card button.thumb {
+.speaker-card button.thumb,
+.seen-sug button.thumb {
   padding: 0;
   border: 0; /* census failure 4: an image button has no edge of its own (ADR 0091) */
   border-radius: 4px;
@@ -1478,12 +1483,14 @@ figure.tile[data-m=keep] .gp path {
   line-height: 0;
   background: var(--fleet-stage);
 }
-.speaker-card button.thumb img {
+.speaker-card button.thumb img,
+.seen-sug button.thumb img {
   width: 160px;
   height: 90px;
   object-fit: cover;
 }
-.speaker-card .thumb.none {
+.speaker-card .thumb.none,
+.seen-sug .thumb.none {
   display: inline-flex;
   align-items: center;
   justify-content: center;

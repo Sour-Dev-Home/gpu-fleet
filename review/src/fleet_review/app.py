@@ -1184,6 +1184,9 @@ def create_app(
             shown={sp["speaker"]: bible.display_name(sp) for sp in names or []},
             frames=frames, marks=marks, places=places, placed=placed, stale_placed=stale_placed, moved=moved,
             drafted=drafted, seen=bible.current_seen(store, chapter, st.draft_sha, st.entities),
+            seen_shots={s: listen.read_shots(inside(data, data / s))
+                        for s in {g["scene"] for e in st.entities for g in e.get("seen_suggestions") or []}
+                        & {m.scene for m in mine}},
         )  # fmt: skip
 
     def _checked(

@@ -84,6 +84,35 @@ def _seen(c, scene, accept, id_="char-01"):
     return c.post(URL, json={"action": "seen", "id": id_, "scene": scene, "accept": accept})
 
 
+def test_each_suggestion_carries_its_shots_frames_so_the_reviewer_can_look():
+    # the maintainer, 2026-12-08: "add the thumbnails" - deciding "On screen" needs the frame, not a scene link
+    from test_bible import SHOTS
+
+    rows = bible.seen_rows({"seen_suggestions": [SUGS[1], SUGS[2]]}, {}, SHOTS)
+    assert [r["frames"] for r in rows] == [
+        [{"shot": 2, "t": 15.0, "end": 20.25, "src": "/media/ch1-s002/frame?t=15.000"},
+         {"shot": 3, "t": 20.25, "end": None, "src": "/media/ch1-s002/frame?t=20.250"}],
+        [{"shot": 4, "t": None, "end": None, "src": None}],  # a shot the manifest lacks: listed, no frame
+    ]  # fmt: skip
+
+
+def test_the_page_draws_a_thumbnail_per_suggested_shot(client, data):  # noqa: F811
+    from test_listen import manifest
+
+    draft(data / "ch1", SEEN_ENTS)
+    (data / "ch1-s002").mkdir(exist_ok=True)
+    (data / "ch1-s002" / "manifest.tsv").write_text(
+        manifest((10.0, 5.0), (15.0, 5.0), (20.0, 5.0)), encoding="utf-8"
+    )
+    page = client.get("/chapter/ch1/bible").text
+    row = page.split("<li class='seen-sug' data-scene='ch1-s002'>")[1].split("</li>")[0]
+    assert (
+        "data-scene='ch1-s002' data-t='15.000'" in row
+        and "data-scene='ch1-s002' data-t='20.000'" in row
+    )
+    assert "src='/media/ch1-s002/frame?t=15.000'" in row and "data-kind=shot" in row
+
+
 def test_a_card_seen_on_screen_is_not_warned_as_having_no_shots(client, data):  # noqa: F811
     # the maintainer, 2026-12-08: a character only ever seen silent still reaches pass 2, so an accepted seen scene
     # counts as shots; an unanswered or rejected one does not

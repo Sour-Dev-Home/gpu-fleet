@@ -1492,10 +1492,15 @@ def _seen_list(eid: str, rows: list[dict]) -> str:
         )
         what = f"{count(len(s['shots']), 'shot')} · {s['level']}"
         href = "/scene/" + s["scene"] + "/listen"
+        thumbs = "".join(
+            _thumb(s["scene"], f, f"{s['scene']} shot {f['shot']}", "shot")
+            for f in s.get("frames") or []
+        )
         out.append(
             f"<li class='seen-sug' data-scene='{esc(s['scene'])}'>"
             f"<a href='{esc(href)}'>{esc(s['scene'])}</a> <span class=dim>{esc(what)}</span>"
-            f"<div class=seg role=group aria-label='{esc(s['scene'])}'>{btns}</div></li>"
+            f"<div class=seg role=group aria-label='{esc(s['scene'])}'>{btns}</div>"
+            f"{f'<div class=frames>{thumbs}</div>' if thumbs else ''}</li>"
         )
     return (
         f"<section class=seen-list aria-labelledby='card-{esc(eid)}-seen'>"
@@ -1521,6 +1526,8 @@ def bible_page(
     drafted: str = "",
     marks: dict[str, dict[str, str]] | None = None,
     seen: dict[str, dict[str, bool]] | None = None,
+    seen_shots: dict[str, list[dict] | None]
+    | None = None,  # listen.read_shots of the suggested scenes (thumbnails)
 ) -> str:
     """Task 13g: an entity card answers "are these the same person?" (one captioned grid of its shots and candidate
     shots, bible.card_frames); the speakers section answers "who is this?" (frames at the start of each speaker's
@@ -1586,7 +1593,7 @@ def bible_page(
                      "moved": e["id"] in moved, "needs_place": bool(e.get("needs_place")),
                      "place": (places or {}).get(e["id"]), "placed": (placed or {}).get(e["id"]),
                      "picked": [[a["scene"], s] for a in e["appearances"] for s in a["shots"]],
-                     "seen": bible.seen_rows(e, (seen or {}).get(e["id"], {}))})  # fmt: skip
+                     "seen": bible.seen_rows(e, (seen or {}).get(e["id"], {}), seen_shots)})  # fmt: skip
         opts = "".join(
             f"<option value='{esc(s)}'{' selected' if s == e['speaker'] else ''}>{esc(shown[s])}</option>"
             for s in speakers

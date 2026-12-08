@@ -354,11 +354,15 @@ def apply_merged_answers(
     return ids
 
 
-def seen_rows(e: dict, answers: dict[str, bool]) -> list[dict]:
+def seen_rows(
+    e: dict, answers: dict[str, bool], shots: dict[str, list[dict] | None] | None = None
+) -> list[dict]:
     """A card's suggestions as the page lists them: likely first, then possible, each in chapter order (the draft's
-    order), with the saved answer (None while unanswered)."""
+    order), with the saved answer (None while unanswered) and each suggested shot's frame (`_shot_frame`, from
+    listen.read_shots), so the reviewer looks before answering (the maintainer, 2026-12-08)."""
     sugs = e.get("seen_suggestions") or []
-    return [{**s, "answer": answers.get(s["scene"])}
+    return [{**s, "answer": answers.get(s["scene"]),
+             "frames": [{"shot": n, **_shot_frame(s["scene"], n, shots)} for n in s["shots"]]}
             for lvl in LEVELS for s in sugs if s["level"] == lvl]  # fmt: skip
 
 
