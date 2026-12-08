@@ -1578,3 +1578,34 @@ times), with the stop between 15:29 and 17:46, mid task 5's fix round; about two
 
 **Numbers:** pytest 1497 passed, 1 skipped; js-check 183 (fail 0); listen-check ALL PASS (186); design-check ALL PASS
 (7) after one padding fix (after the final fix wave). Cost $0.
+
+## 2026-12-07: Names and History in the design system (ADR 0093)
+
+**Built:** History says "in effect" once, shows kinds as text, links back to the scene and hides record ids behind a
+switch; Revert now answers with a toast whose Undo calls a new `POST /api/correction/{id}/undo`. The Undo is a new
+row that copies the reverted one (the log stays append-only, no new kind), refused with 409 when the target moved on.
+Names shows saved answers as pressed segments, says "Not saved" only when true, keeps one accent rule and one primary,
+and answers a saved reload with a toast and Undo. A global U key presses the visible toast's Undo where a page has no
+handler of its own. Two extra tasks: the chapter panel's lines show their script text (maintainer: yes), and
+`capture.mjs` works again on the rebuilt chapter page and shoots names and History at 1280/390.
+
+**Time:** the branch's commits run from 19:07 to 20:12 (UTC-5); `scripts/check.sh` took 17 min 23 s.
+
+**Learned:**
+- *Undo by copy beats undo by delete in an append-only log.* The copy needs one rule (the revert must still be the
+  newest row on its scene and target), and History shows both rows, so nothing is lost and nothing is rewritten.
+- *A shared key needs one owner per keypress.* Four pages already handled U; the global handler listens on `window`
+  after them and skips when `defaultPrevented`, so one press never fires two Undos.
+- *A default is not a saved answer.* The names card pressed "No, any spelling" for rows with no `exact_case` key; the
+  final review caught it as a pre-selection, and the fix presses an answer only when it was saved.
+
+**Failures along the way:**
+- The plan was written three merges back; a refresh pass found the U key already owned by four pages, D5 already
+  deleted and a test asserting the old label. Lesson: re-read shared files at the current tip before executing.
+- `capture.mjs` failed twice in a row: first on the chapter's removed dot, then on a bible ready test that could never
+  hold on the one-card page, hidden until then by a wait that returned false silently. Every wait now throws.
+- Task 4 left names.js reading a selector the new markup no longer had, so the page threw on input until Task 5.
+
+**Numbers:** check.sh exit 0: review pytest 1528 passed, 1 skipped; names-check 72, chapter-check 71, browser-check
+171, design-check 5; js-check 185 (fail 0). Seven tasks, fix rounds after tasks 2, 3 and 7, one final fix wave (six
+minors). Cost $0.
