@@ -34,7 +34,8 @@ def test_a_valid_answer_is_merged_into_the_skeleton_and_written(inp, tmp_path):
     got = run.run_scene(inp, lambda b, n: good_answer(inp), "m:1", "d" * 64, CFG, 15.0, out)
     assert got.status == "written" and got.first_codes == []
     doc = json.loads(out.read_text(encoding="utf-8"))
-    assert doc["schema"] == "pass2-v2" and doc["key"] == bundle.cache_key(inp, "d" * 64, "pass2-v2")
+    assert doc["schema"] == "pass2-v2" and doc["key"] == bundle.cache_key(inp, "d" * 64, run.PROMPT)
+    assert doc["prompt_version"] == run.PROMPT
     assert [e["id"] for e in doc["entries"]] == [e["id"] for e in inp.skeleton]
     box = next(e for e in doc["entries"] if e["type"] == "box")
     assert box["importance"] == "detail" and box["event"] == "demo_002" and box["shots"] == [2]
@@ -62,10 +63,69 @@ def test_one_repair_with_paths_and_codes_then_success(inp, tmp_path):
 
     got = run.run_scene(inp, ask, "m:1", "d" * 64, CFG, 15.0, tmp_path / "pass2.json")
     assert got.status == "written" and got.first_codes == ["name"]
-    assert (
-        notes[1] == "your previous output was invalid: $.entries[0].brief name"
-        and "Ilse" not in notes[1]
+    # The note carries each problem's message (ids, lengths and caps, never game text): with the code alone the
+    # model could not tell how much to cut (ch1, 2026-12-08).
+    assert notes[1] == (
+        "your previous output was invalid: $.entries[0].brief name: orientation brief names someone the game has "
+        "not shown yet"
     )
+    assert "Ilse" not in notes[1]
+
+
+def test_a_cap_repair_tells_the_model_the_length_and_the_cap(inp, tmp_path):
+    notes = []
+    bad = good_answer(inp)
+    bad["entries"][0]["brief"] = "x" * 400
+    bad["entries"][0]["full"] = "y" * 500
+
+    def ask(b, note):
+        notes.append(note)
+        return bad if len(notes) == 1 else good_answer(inp)
+
+    got = run.run_scene(inp, ask, "m:1", "d" * 64, CFG, 15.0, tmp_path / "pass2.json")
+    assert got.status == "written" and got.first_codes == ["cap"]
+    full_cap = CFG["orientation_full_cap"]
+    assert (
+        f"$.entries[0].full cap: orientation full is 500 characters; the cap is {full_cap}"
+        in notes[1]
+    )
+    cap = CFG["orientation_brief_cap"]
+    assert (
+        f"$.entries[0].brief cap: orientation brief is 400 characters; the cap is {cap}" in notes[1]
+    )
+
+
+def test_importance_on_a_type_that_does_not_propose_it_is_dropped_not_refused(inp, tmp_path):
+    # The answer schema allows importance on every entry, so the model kept adding it to the orientation and the
+    # whole scene failed (ch1, 2026-12-08). Code drops it there; box and silent keep theirs.
+    answer = good_answer(inp)
+    skeleton = {e["id"]: e for e in inp.skeleton}
+    for e in answer["entries"]:
+        if skeleton[e["id"]]["type"] not in ("box", "silent"):
+            e["importance"] = (
+                "unasked"  # not even a valid value: it must never reach the checks or the file
+            )
+
+    got = run.run_scene(
+        inp, lambda b, n: answer, "m:1", "d" * 64, CFG, 15.0, tmp_path / "pass2.json"
+    )
+    assert got.status == "written" and got.first_codes == []
+    entries = json.loads((tmp_path / "pass2.json").read_text(encoding="utf-8"))["entries"]
+    for e in entries:
+        if skeleton[e["id"]]["type"] not in (
+            "box",
+            "silent",
+        ):  # code's importance (or none), never the model's
+            assert e.get("importance") == skeleton[e["id"]].get("importance"), e["id"]
+
+
+def test_pass2_asks_with_the_prompt_that_names_the_caps():
+    from fleet_worker.packaged import load_prompt, load_schema
+
+    assert run.PROMPT == "pass2-v3"
+    prompt = load_prompt(run.PROMPT)
+    assert '"brief_max"' in prompt and '"full_max"' in prompt
+    assert load_schema(run.PROMPT) == load_schema("pass2-v2")  # the answer's shape did not change
 
 
 def test_a_failure_mid_chapter_keeps_finished_scenes_and_the_old_file(inp, tmp_path, monkeypatch):
@@ -115,7 +175,7 @@ def test_answer_flags_split_essential_and_detail_overflow():
 
 
 def test_an_oversized_bundle_is_skipped_not_sent(inp, tmp_path, monkeypatch):
-    monkeypatch.setitem(config.OPTIONS, "pass2-v2", {**config.OPTIONS["pass2-v2"], "num_ctx": 4200})
+    monkeypatch.setitem(config.OPTIONS, run.PROMPT, {**config.OPTIONS[run.PROMPT], "num_ctx": 4200})
     got = run.run_scene(
         inp, lambda b, n: pytest.fail("sent"), "m:1", "d" * 64, CFG, 15.0, tmp_path / "p.json"
     )

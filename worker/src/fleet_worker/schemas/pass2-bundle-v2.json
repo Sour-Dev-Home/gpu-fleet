@@ -51,6 +51,8 @@
           "key": { "type": "string" }, "after": { "type": ["string", "null"] },
           "offset": { "type": "number" }, "at": { "type": "number" },
           "room": { "type": "number" }, "fits_chars": { "type": "integer" },
+          "brief_max": { "type": "integer", "minimum": 1 }, "full_max": { "type": "integer", "minimum": 1 },
+          "brief_words": { "type": "integer", "minimum": 1 }, "full_words": { "type": "integer", "minimum": 1 },
           "refer_as": { "type": "object" }
         }
       }

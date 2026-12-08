@@ -32,6 +32,13 @@ OPTIONS: dict[str, dict] = {
         "num_predict": 4096,
         "use_mmap": False,
     },
+    "pass2-v3": {  # v2's options; the prompt and bundle name each entry's caps (ADR 0096)
+        "temperature": 0,
+        "seed": 0,
+        "num_ctx": 16384,
+        "num_predict": 4096,
+        "use_mmap": False,
+    },
     "bible-v1": {  # history; kept so old runs stay explainable
         "temperature": 0,
         "seed": 0,

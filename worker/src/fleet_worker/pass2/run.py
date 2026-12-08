@@ -8,9 +8,9 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .bundle import SceneInput, budget, cache_key, checks_doc
-from .rules import validate_answer
+from .rules import PROPOSES, validate_answer
 
-PROMPT = "pass2-v2"
+PROMPT = "pass2-v3"  # v2 plus each entry's brief_max/full_max (ADR 0096)
 
 
 @dataclass(frozen=True)
@@ -59,6 +59,20 @@ def _write_atomic(path: Path, doc: dict) -> None:
         raise
 
 
+def _without_unasked_importance(answer: dict | None, proposes: set[str]) -> dict | None:
+    """The answer schema allows importance on every entry, so the model adds it where none is asked (an orientation);
+    code drops it there instead of failing the scene (ADR 0096). Anything malformed goes to the checks unchanged."""
+    if not isinstance(answer, dict) or not isinstance(answer.get("entries"), list):
+        return answer
+    entries = [
+        {k: v for k, v in e.items() if k != "importance"}
+        if isinstance(e, dict) and "importance" in e and e.get("id") not in proposes
+        else e
+        for e in answer["entries"]
+    ]
+    return {**answer, "entries": entries}
+
+
 def run_scene(inp: SceneInput, ask_fn: Callable[[dict, str], dict | None], model: str, digest: str, cfg: dict,
               cps: float, out_path: Path) -> Outcome:  # fmt: skip
     """ask_fn(bundle, note) -> the parsed answer, or None when it was not JSON."""
@@ -73,16 +87,18 @@ def run_scene(inp: SceneInput, ask_fn: Callable[[dict, str], dict | None], model
     if not fits:
         return Outcome(inp.scene, "skipped", f"bundle too large for num_ctx: ~{tokens} tokens", [])
     note, first, problems, answer = "", [], [], None
+    proposes = {e["id"] for e in inp.skeleton if e["type"] in PROPOSES}
     for attempt in (1, 2):
-        answer = ask_fn(inp.bundle, note)
+        answer = _without_unasked_importance(ask_fn(inp.bundle, note), proposes)
         problems = (validate_answer(answer, inp.kind, inp.skeleton, inp.checks, cfg) if answer is not None
                     else [{"path": "$", "code": "json", "message": "not JSON"}])  # fmt: skip
         if attempt == 1:
             first = sorted({p["code"] for p in problems})
         if not problems:
             break
+        # each message holds ids, lengths and caps, never game text (rules.validate_answer), so it can go back
         note = "your previous output was invalid: " + "; ".join(
-            f"{p['path']} {p['code']}" for p in problems[:8]
+            f"{p['path']} {p['code']}: {p['message']}" for p in problems[:8]
         )
     if problems:
         return Outcome(

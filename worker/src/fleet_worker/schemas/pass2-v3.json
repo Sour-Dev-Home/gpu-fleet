@@ -1,0 +1,24 @@
+{
+  "$comment": "pass2-v2 answer: the model fills text (and importance on box/silent) for the ids code gives it",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["entries"],
+  "properties": {
+    "entries": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 200,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "brief", "full"],
+        "properties": {
+          "id": { "type": "string", "minLength": 1, "maxLength": 80 },
+          "brief": { "type": "string", "maxLength": 800 },
+          "full": { "type": "string", "maxLength": 800 },
+          "importance": { "enum": ["essential", "detail"] }
+        }
+      }
+    }
+  }
+}
