@@ -54,3 +54,69 @@ Approved in conversation by the maintainer on 2026-12-07; the ADR as written wai
 - **A Blender worker image** (homelab and GKE only): rejected for the first version. Colab and the Windows laptop
   can't run it.
 - **A priority field on jobs:** deferred. It is a broker schema change, and there is no crowding yet.
+
+## Amendment, 2026-12-07 (planning and build; Proposed with the rest)
+
+Rulings made while planning (docs/superpowers/plans/2026-12-07-blender-render-jobs.md):
+1. `fleet-render` is a console script of the broker package, run with `uv run --project broker`: the admin
+   transfer clients it reuses live there. The worker's `[render]` extra is empty.
+2. A runner that downloads its own input can declare `wants_context` and gets `fetch_context()`.
+3. `/fail` carries `blender exit N`; Blender's last 20 lines go to the worker log (JobFailed details are codes only).
+4. Render job ids are `render-<start>-<16 hex of the result key>`, independent of the batch, so a re-submit reuses
+   finished chunks; a job keeps its first batch label.
+5. Render inputs are cached by sha256 (FLEET_INPUT_CACHE_GB, default 5), re-hashed on reuse. Footage never is.
+6. The pin table is keyed by version, with one row: 5.2.3 (the official portable builds). The job's model selects
+   the build, so a second version is one more row; `submit --blender` defaults to 5.2.3 and refuses others.
+7. The chunk context may name a scene (`-S`, placed before `-o`/`-s`/`-e`).
+8. `fleet-render fetch` exits 3 while frames are missing.
+9. The homelab is out of the first version (maintainer, 2026-12-07). Rendering there is a later follow-up that needs
+   a VM resize (the VMs have 1 GB and 1 core), a memory cap on the unit, and a worker-v0.0.10 pin bump.
+10. The homelab pins worker wheel 0.0.2, so rendering there needs a `worker-v0.0.10` release (the maintainer tags
+    it; tags are restricted) and a pin bump; the Colab notebook also installs a release wheel.
+
+The result cap: a `max_result_bytes` Terraform variable (default 512 MiB, at most S3's 5 GiB single PUT) feeds the
+broker's existing `FLEET_MAX_RESULT_BYTES`. 512 MiB is about 10 frames of 4K PNG. Accepted trade-offs:
+- **Results never expire.** Only `inputs/footage/` has a 14-day lifecycle (infra/aws/fleet/main.tf). At about
+  $0.023 per GB-month, full 512 MiB chunks cost about $11.5 a month per 1,000 chunks and about $115 a month per
+  10,000. No expiry is added: results are content-addressed and re-submit reuse depends on them. Follow-ups for the
+  maintainer: a render-results expiry and an S3 budget alert.
+- **One global cap for every job kind.** Any open-cleared worker token can now sign a 512 MiB result instead of
+  10 MB. A per-kind cap needs a broker service change, which this plan excludes; S3 enforces the signed size.
+- **The Terraform default differs from the broker's built-in one** (536870912 against 10_000_000), so applying
+  without setting the variable raises the cap. That is intended.
+- **The admin results-sync CLI** (`broker/src/fleet_broker/results.py`) still reads with the 10 MB
+  `DEFAULT_MAX_RESULT_BYTES`, so a render batch through it reports "over the size cap". `fleet-render fetch` is the
+  render path.
+
+Controller rulings made while building, for the maintainer to approve:
+- **a. Download source.** The pin entry holds an ordered URL list: the Berkeley OCF mirror
+  (`mirrors.ocf.berkeley.edu/blender/release/Blender5.2/<file>`), then the NLUUG mirror
+  (`ftp.nluug.nl/pub/graphics/blender/release/Blender5.2/<file>`), then download.blender.org last, because
+  download.blender.org answers automated clients with a Cloudflare challenge (HTTP 403), even from the maintainer's
+  own shell. `ensure_blender` tries them in order and moves on after an HTTP error or a hash mismatch; the pinned
+  sha256 (from the official `blender-5.2.3.sha256`, identical on both mirrors) stays the only trust anchor. This
+  replaces the earlier wording "official archives from download.blender.org only". The hashes are filled by a
+  separate small task before merge; until then the pin test is `xfail(strict)` and `render` refuses every build.
+  Trade-off: two third-party mirrors join the supply path; a compromised mirror can only cause a refusal, never a
+  wrong build.
+- **b. Sequences refused.** `submit` refuses image, clip, volume and cache sequences. The spec is silent; it fails
+  closed with a clear message. Trade-off: scenes that use sequences can't render yet; the alternative, sending whole
+  folders, risks uploading far more than the scene.
+- **c. The broker package imports the worker package.** Only the admin `fleet-render` CLI imports `fleet_worker`; the
+  broker service never does. This departs from ADR 0012's "share no code". Trade-off: the two packages now version
+  together for that CLI; the alternative, copying the pack and chunk code, would let the two drift apart.
+- **d. "No broker code change" means no broker service code change.** The admin CLI is new code in the broker
+  package. Trade-off: the package grows; the running service is untouched and needs no redeploy for the CLI.
+- **e. Timeout kills the process tree.** A render timeout kills Blender's whole process tree while it runs (its own
+  process group or session; `taskkill /T` on Windows). Helpers that outlive a clean exit are not killed; the output
+  reader is bounded at 5 s instead. Trade-off: a stray helper can survive a clean exit; the alternative, killing
+  by name, could hit unrelated processes.
+- **f. Commits written by an agent name the writing model in their trailer** (a process note). Trade-off: none for
+  the product; it keeps history honest about who wrote what.
+
+| Chosen | Rejected | What we give up | Revisit when |
+|---|---|---|---|
+| Content-derived render job ids | Batch-scoped ids | A job shows under its first batch only | Two batches share chunks often |
+| Input cache for render only | Cache every input | Nothing for pass 1 (footage must not persist) | Another `open` kind reuses inputs |
+| Lazy download of non-default Blender versions | Provision every pin at startup | A first job on a new version starts slower | A version's download fails often mid-job |
+| Homelab out of the first version | Render on the 1 GB VMs | No render capacity there until a resize | The laptop, Colab and PC are not enough |

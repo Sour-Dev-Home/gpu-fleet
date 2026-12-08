@@ -52,12 +52,16 @@ _Avoid_: API key, password
 
 **Capability**:
 A prompt version a **Worker**'s **Runner** implements, declared by the **Worker** when it asks for a **Lease**,
-together with the models its **Model server** holds.
+together with the models it can run (for `blender-v1`, the pinned Blender versions).
 _Avoid_: Skill, feature, job class
 
 **Context**:
 Everything besides the input that the prompt depends on, such as Metaphor's story bible and earlier descriptions.
 _Avoid_: Background, history
+
+**Render chunk**:
+The frame range (and optionally the scene) one `blender-v1` **Job** renders, carried as its **Context** (ADR 0094).
+_Avoid_: Tile, slice
 
 **Result**:
 The bytes a **Job** produces, stored under its **Result key**.
