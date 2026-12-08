@@ -68,10 +68,10 @@ def test_config_defaults_are_the_spec_values():
         "script_run_words": 6,
         "summary_before_line1": False,
         # the v2 keys (ADR 0067), same values as the worker's copy; the room reads them from Task 6 on
-        "orientation_brief_cap": 120,
+        "orientation_brief_cap": 160,
         "orientation_full_cap": 400,
         "box_brief_cap": 120,
-        "box_full_cap": 200,
+        "box_full_cap": 260,
         "silent_brief_cap": 100,
         "silent_full_cap": 200,
         "choice_brief_cap": 120,
