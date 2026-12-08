@@ -104,7 +104,10 @@ def _kill_tree(proc: subprocess.Popen) -> None:
         return
     try:
         os.killpg(proc.pid, signal.SIGKILL)
-    except ProcessLookupError:
+    except (
+        ProcessLookupError,
+        PermissionError,
+    ):  # gone already, or not ours to signal: nothing left to stop
         pass
 
 
@@ -125,6 +128,8 @@ def _run(
         text=True, encoding="utf-8", errors="replace", env=env, **group,
     )  # fmt: skip
     timed_out = threading.Event()
+    lock = threading.Lock()  # the timer's kill and the cleanup never overlap
+    finished = [False]
 
     def read() -> None:
         assert proc.stdout is not None
@@ -136,8 +141,11 @@ def _run(
             log.debug("blender: %s", line)
 
     def kill() -> None:
-        timed_out.set()
-        _kill_tree(proc)
+        with lock:
+            if finished[0]:
+                return
+            timed_out.set()
+            _kill_tree(proc)
 
     reader = threading.Thread(target=read, daemon=True)
     reader.start()
@@ -147,9 +155,14 @@ def _run(
     try:
         rc = proc.wait()
     finally:
-        timer.cancel()
-        _kill_tree(proc)  # also the helpers of a run that exited normally
-        proc.wait()
+        with lock:
+            finished[0] = True
+            timer.cancel()
+            # the tree is killed only while the child still runs (wait() was interrupted): after it has been
+            # reaped, its PID may belong to another process by now
+            if proc.poll() is None:
+                _kill_tree(proc)
+                proc.wait()
         reader.join(timeout=READER_JOIN_SECONDS)
     return (None if timed_out.is_set() else rc), device[0], list(tail)
 

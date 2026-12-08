@@ -10,6 +10,7 @@ import tarfile
 import time
 import zipfile
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from fleet_worker.loop import JobFailed
@@ -269,6 +270,41 @@ def test_a_helper_that_holds_the_output_cannot_hold_the_run(tmp_path, monkeypatc
     assert (f.reason, f.retryable) == ("timeout", True)
     assert elapsed < 10, f"the run took {elapsed:.1f} s: the helper held the output"
     assert pid is not None and not _alive(pid)
+
+
+def _record_tree_kills(monkeypatch) -> list[int]:
+    killed: list[int] = []
+    real = render_runner._kill_tree
+
+    def record(proc):
+        killed.append(proc.pid)
+        real(proc)
+
+    monkeypatch.setattr(render_runner, "_kill_tree", record)
+    return killed
+
+
+def test_a_clean_run_never_kills_the_tree(tmp_path, monkeypatch):
+    """After the child has exited, no tree kill runs: the PID could already belong to another process (N1)."""
+    killed = _record_tree_kills(monkeypatch)
+    Setup(tmp_path)()
+    assert killed == []
+
+
+def test_a_timed_out_run_kills_the_tree_exactly_once(tmp_path, monkeypatch):
+    monkeypatch.setenv("FAKE_BLENDER_MODE", "hang")
+    killed = _record_tree_kills(monkeypatch)
+    failure(tmp_path, limit_seconds=1.0)
+    assert len(killed) == 1
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX process groups")
+def test_a_group_the_worker_may_not_signal_is_not_an_error(monkeypatch):
+    def denied(pgid, sig):
+        raise PermissionError(1, "not permitted")
+
+    monkeypatch.setattr(render_runner.os, "killpg", denied)
+    render_runner._kill_tree(SimpleNamespace(pid=1))
 
 
 def test_a_result_over_the_cap_is_refused_with_a_hint(tmp_path, monkeypatch):
