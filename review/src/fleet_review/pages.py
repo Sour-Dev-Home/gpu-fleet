@@ -1738,7 +1738,7 @@ NAMES_HOW = (
     "shown from the start.</p><p>Until the reveal, descriptions use the text box's words instead.</p>"
     "<p>A name waiting for later lines stays hidden everywhere, and comes back to the card when a newly loaded "
     "script says it as a name.</p>"
-    "<p>For chapters not captured yet the order comes from the event ids, so it is marked approximate.</p>"
+    "<p>For chapters with no scenes yet the order comes from the event ids, so it is marked approximate.</p>"
 )
 NAMES_FILTERS = (("all", "All"), ("names", "Names"), ("labels", "Labels"), ("waiting", "Waiting"),
                  ("look", "Needs a look"))  # fmt: skip
@@ -1788,11 +1788,10 @@ def _moment(row: dict, m: dict, *, picked: dict | None, group: str) -> str:
     elif m["also_first"]:
         what = "Their first line, where the name is said"
     approx = " " + pill("plain", "approximate") if c["approximate"] else ""
-    tail = f"scene {c['scene']}" if c["scene"] else "order by event id"
-    at = f"{c['chapter'] or 'no chapter'} · {c['event']} · line {c['order']} · {tail}"
+    at = _nc().at_label(c["chapter"], c["scene"], c["event"], c["t"])
     if c["scene"] and c["t"] is not None:
         end = "" if c["end"] is None else f"{c['end']:.3f}"
-        when = f"{c['scene']} · {_nc().clock(c['t'])}"
+        when = at
         fr = (
             f"<div class=fr><img loading=lazy src='{esc(_nc().bible.frame_url(c['scene'], c['t']))}' "
             f"alt='{esc(when)}' width=208 height=117><div class=frow><span>{esc(when)}</span>"
@@ -1918,10 +1917,7 @@ def _usable_cell(row: dict) -> str:
                 f"{count(more, 'more moment')} where the name is said</p></div>"
             )
         if row["group"] == "waiting":
-            links.append(
-                "<button type=button class='btn unwait'>Decide now</button>"
-                "<span class=reason>puts it back on the card</span>"
-            )
+            links.append("<button type=button class='btn unwait'>Decide now</button>")
         elif not row["unset"]:
             links.append(
                 "<button type=button class='linkish undecide' aria-pressed=false>back to undecided</button>"
@@ -1938,21 +1934,15 @@ def _row_detail(row: dict) -> str:
     elif row["kind"] == "name":
         kind = (
             "Name: hidden until the line below &middot; <button type=button class='linkish to-kind' data-kind=role>"
-            "make it a label</button> <span class=reason>saves now</span>"
+            "make it a label</button>"
         )
     else:
         kind = (
             "Label: shown from the start &middot; <button type=button class='linkish to-kind' data-kind=name>"
-            "make it a name</button> <span class=reason>saves now</span>"
+            "make it a name</button>"
         )
     ro = " readonly" if row["token"] else ""
     fixed = f"<p class=hint>{esc(PROTAGONIST_FIXED + _token(row))}</p>" if row["token"] else ""
-    files = ", ".join(row["affects"])
-    hint = (
-        f"Rewrites the names.json of: {files}"
-        if files
-        else "No captured chapter's names.json lists them yet: nothing is rewritten now."
-    )
     keep = (
         "<button type=button class='btn keep-moment'>Looks right: keep it</button>"
         if row["check"]
@@ -1968,9 +1958,8 @@ def _row_detail(row: dict) -> str:
         f"&ldquo;{name},&rdquo; are already covered.</p>{_shared_notes(row)}</div>"
         f"{_capital_only(row)}{_usable_cell(row)}</div>"
         f"<div class=decide><button type=button class='btn p save-edit' aria-describedby='{rid}-save-why' disabled>"
-        f"Save changes</button><span class='reason dirty' id='{rid}-save-why'>No changes</span>"
-        f"<span class=grow></span>{keep}</div>"
-        f"<p class=hint>{esc(hint)}</p></div>"
+        f"Save changes</button><span class=reason id='{rid}-save-why'>No changes</span>"
+        f"<span class=dirty hidden>Not saved</span><span class=grow></span>{keep}</div></div>"
     )
 
 
@@ -2014,14 +2003,24 @@ def _card_pick(rows: list[dict], want: str | None) -> tuple[list[dict], int]:
     return card, next((n for n, r in enumerate(card) if r["id"] == want), 0)
 
 
-def _answers(*buttons: tuple[str, str, bool], note: str = "") -> str:
-    """One step's answers: (data-answer, label HTML, lit). The lit one is the row's current value (the step is not
-    stored, the value is); `note` sits beside them."""
+def _answers(*buttons: tuple[str, str, bool]) -> str:
+    """Step 4's actions (data-answer, label HTML, lit): each one posts; the lit one is the step's primary."""
     out = "".join(
         f"<button type=button class='btn ans{' p' if lit else ''}' data-answer={a}>{label}</button>"
         for a, label, lit in buttons
     )
-    return f"<div class=acts>{out}{f'<span class=reason>{note}</span>' if note else ''}</div>"
+    return f"<div class=acts>{out}</div>"
+
+
+def _seg(label: str, *buttons: tuple[str, str, bool]) -> str:
+    """A step's answers as one segmented choice (ADR 0093 Names 1): the row's current value pressed, and marked saved:
+    it comes from the names record, never a pre-selection (ADR 0091 rule 4)."""
+    out = "".join(
+        f"<button type=button class=ans data-answer={a} aria-pressed={'true' if on else 'false'}"
+        f"{' data-saved' if on else ''}>{text}</button>"
+        for a, text, on in buttons
+    )
+    return f"<div class=seg role=group aria-label='{esc(label)}' data-decision>{out}</div>"
 
 
 def _card_step(row: dict, step: str) -> str:
@@ -2036,13 +2035,11 @@ def _card_step(row: dict, step: str) -> str:
             if row["proposed_role"]
             else "names stay hidden until a line reveals them; labels are shown from the start."
         )
-        now = "a name" if row["kind"] == "name" else "a label"
         return (
             f"{q}Is &ldquo;{name}&rdquo; one person's name, or a label anyone could have?</p>"
             f"<p class=why>Why we ask: {why}</p>"
-            + _answers(("name", "A name: hide it until it's revealed", row["kind"] == "name"),
-                       ("role", "A label: show it from the start", row["kind"] == "role"),
-                       note=f"Now: {now}. Each answer saves when you click it.")
+            + _seg("Name or label", ("name", "A name: hide it until it's revealed", row["kind"] == "name"),
+                   ("role", "A label: show it from the start", row["kind"] == "role"))
         )  # fmt: skip
     if step == "case":
         lc = row["lowercase"]
@@ -2054,8 +2051,8 @@ def _card_step(row: dict, step: str) -> str:
             f"<p class=why>Why we ask: &ldquo;{word}&rdquo; turns up{lower} in <b>{count(lc['count'], 'line')}</b> "
             f"of the loaded script, e.g. &ldquo;{esc(lc['example'])}&rdquo;. With yes, &ldquo;{word}&rdquo; stays "
             f"free to use, but a sentence that starts &ldquo;{name} &hellip;&rdquo; is still checked.</p>"
-            + _answers(("yes", f"Yes, capital &ldquo;{name}&rdquo; only", row["exact_case"]),
-                       ("no", "No, any spelling", not row["exact_case"]))
+            + _seg("Capital only", ("yes", f"Yes, capital &ldquo;{name}&rdquo; only", row["exact_case"]),
+                   ("no", "No, any spelling", not row["exact_case"]))
             + nav
         )  # fmt: skip
     if step == "box":
@@ -2065,7 +2062,7 @@ def _card_step(row: dict, step: str) -> str:
             "it if the game shows something else.</p>"
             f"<input id=card-box class=field maxlength=200 value='{box}'>"
             f"<div class=acts><button type=button class='btn p ans' data-answer=box>Keep &ldquo;{box}&rdquo;</button>"
-            "<span class=reason>Enter does the same.</span></div>" + nav
+            "<span class=reason id=card-box-why hidden></span></div>" + nav
         )
     moments = "".join(_moment(row, m, picked=None, group="card-pick") for m in row["moments"])
     if moments:
@@ -2103,7 +2100,7 @@ def _card_step(row: dict, step: str) -> str:
             "<div id=card-forms class=spellings hidden><label for=card-forms-t>Other spellings, one per line</label>"
             f"<textarea id=card-forms-t class=field rows=3>{esc(chr(10).join(row['forms']))}</textarea>"
             f"{_shared_notes(row)}<div class=acts><button type=button class='btn ans' data-answer=forms>Save "
-            "spellings</button><span class=reason>Saves the spellings only; this step stays open.</span></div></div>"
+            "spellings</button></div></div>"
         )
     if len(card_steps(row)) > 1:
         links.append(BACK)
@@ -2186,20 +2183,20 @@ def _names_rail(model: dict) -> str:
         else:
             href, mark = "#names-list", pill("bad", v.why)
         files += f"<li><a href='{esc(href)}'><span>{esc(ch)} names.json</span>{mark}</a></li>"
-    if files:
+    last = model.get("last")
+    if last is not None:
+        said = esc(model.get("last_text") or "")
         rail += rail_section(
+            "Last change",
+            f"<p class=hint>{said} <button type=button class=btn id=names-undo data-id='{last.id}' "
+            f"data-said='{said}'>Undo</button></p>",
+        )
+    if files:
+        rail += fold(
             "Chapter files",
             f"<ul class='todo files'>{files}</ul><p class=hint>Only captured chapters get a file. A moved moment "
             "makes their pass 2 drafts stale.</p>",
         )
-    last = model.get("last")
-    if last is not None:
-        rail += rail_section(
-            "Last change",
-            f"<p class=hint>{esc(model.get('last_text') or '')} "
-            f"<button type=button class=btn id=names-undo data-id='{last.id}'>Undo</button></p>",
-        )
-    rail += fold("How names work", NAMES_HOW)
     rail += fold(
         "Settings",
         "<p><label for=per-kind>Candidates per kind</label><select id=per-kind>"
@@ -2293,7 +2290,6 @@ def names_page(model: dict) -> str:
             + "</div>"
             f"<div id=names-list data-based-on='{esc(model['based_on'])}' class=list>{listing}</div>"
             "<p id=names-none class=hint hidden>No name matches these filters.</p>"
-            "<p class=hint>Click a name to open it.</p>"
             "<dialog id=lightbox aria-label='Play the line'><video controls preload=none></video>"
             "<p class=dim></p><p><button type=button class=close>Close</button></p></dialog>"
         )
@@ -2309,16 +2305,12 @@ def names_page(model: dict) -> str:
             shown.get(s, s) for s in who
         )  # the protagonist by its stand-in (review M1)
         why = f"{ch}'s names.json waits for {len(who)} of them: {named}"
-    bits = [count(counts["total"], "speaker"), f"{counts['card']} to decide",
-            count(counts["check"], "needs a look", "need a look")]  # fmt: skip
+    bits = [count(counts["check"], "needs a look", "need a look")] if counts["check"] else []
     if counts["waiting"]:
         bits.append(f"{counts['waiting']} waiting for later lines")
     summary = " · ".join(bits)
-    last = model.get("last")
-    if last is not None:
-        summary += f" · last change {last.made_at[:16].replace('T', ' ')}"
     body = frame(
-        kicker=f"Whole game · {count(model['chapters_total'], 'chapter')} in the script, {len(captured)} captured",
+        kicker="Whole game",
         title="Names",
         status=("todo", f"{counts['card']} to decide")
         if counts["card"]
@@ -2327,5 +2319,6 @@ def names_page(model: dict) -> str:
         primary_why=why,
         work=work,
         rail=_names_rail(model),
+        how=NAMES_HOW,
     )
     return _page("Names", body, crumb="names", scripts=scripts)

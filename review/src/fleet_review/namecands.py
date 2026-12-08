@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from urllib.parse import quote
 
 from . import bible, names, pass2rules
+from .leftovers import clock as mmss
 from .state import QueueItem
 from .store import Store
 
@@ -234,7 +235,7 @@ def pick_ok(pick) -> bool:
 
 def check_reason(row: dict, pick: dict | None, c: dict) -> str | None:
     if row["decided_by"] == "migrated":
-        return "moved from the hand-written chapter file"
+        return "moment moved"
     if pick is None:
         return None
     if not pick_ok(pick):
@@ -271,6 +272,27 @@ def clock(t: float) -> str:
 def where(chapter: str | None, scene: str | None, event: str, order: int) -> str:
     """A moment in one line: `ch1 · ch1-s003 · 5` once captured, else `ch4 · e04_012 · 34`."""
     return f"{chapter or 'no chapter'} · {scene or event} · {order}"
+
+
+def at_label(chapter: str | None, scene: str | None, event: str, t: float | None) -> str:
+    """A moment as a person reads it (ADR 0093 Names 6): `d1-s001 at 0:03` once captured and timed, else the scene
+    alone, else the chapter and event (`ch4 · e04_012_001`). No line numbers."""
+    if scene and t is not None:
+        return f"{scene} at {mmss(t)}"
+    if scene:
+        return scene
+    return f"{chapter or 'no chapter'} · {event}"
+
+
+def _when(row: dict, at: dict[tuple[str, int], Line]) -> str:
+    """Usable from for a decided name: `_reveal` in at_label's words (the bible card keeps `reveal`)."""
+    k = row["known_from"]
+    ln = at.get((k["event"], k["order"]))
+    if ln is None:
+        return at_label(names.chapter_of_event(k["event"], {}), None, k["event"], None)
+    return at_label(ln.chapter, ln.scene, ln.event, ln.t) + (
+        " (approximate)" if ln.approximate else ""
+    )
 
 
 def _reveal(row: dict, at: dict[tuple[str, int], Line]) -> str:
@@ -321,7 +343,7 @@ def lowercase(row: dict, lines: list[Line], index: SaidIndex | None = None) -> d
     return {"count": len(hits), "word": m.group(0), "example": _around(lines[i].text, m)}
 
 
-def _usable(row: dict, group: str, reveal: str) -> str:
+def _usable(row: dict, group: str, at: dict[tuple[str, int], Line]) -> str:
     """The table's "Usable from" (ADR 0088): a result, not a state name."""
     if row["kind"] == "role":
         return "from the start"
@@ -329,7 +351,7 @@ def _usable(row: dict, group: str, reveal: str) -> str:
         return "waiting for later lines" if group == "waiting" else "to decide"
     if row["known_from"] is None:
         return "never"
-    return reveal
+    return _when(row, at)
 
 
 def card_rows(rows: list[dict]) -> list[dict]:
@@ -420,7 +442,7 @@ def page_rows(record: dict, lines: list[Line], picks: dict[str, dict],
             "said_in": sorted(said_in, key=chapter_order), "exact_case": r.get("exact_case") is True,
             "waiting": waiting, "returned": returned,
             "proposed_role": r["kind"] == "name" and propose_role(r, lines, index),
-            "lowercase": lowercase(r, lines, index), "usable": _usable(r, group, reveal),
+            "lowercase": lowercase(r, lines, index), "usable": _usable(r, group, at),
             "next_key": min(firsts) if firsts else None,
         })  # fmt: skip
     far = (1, FAR)
@@ -520,14 +542,10 @@ def describe_change(change: dict, lines: list[Line], shown: dict | None = None) 
         ln = next(
             (x for x in lines if (x.event, x.order) == (k.get("event"), k.get("order"))), None
         )
-        at = (
-            where(ln.chapter, ln.scene, ln.event, ln.order)
-            if ln
-            else f"{k.get('event')} · {k.get('order')}"
-        )
+        at = at_label(ln.chapter, ln.scene, ln.event, ln.t) if ln else str(k.get("event"))
         return f"{who}: known from {at}"
     if action == "kind":
-        return f"{who}: {change.get('kind')}"
+        return f"{who}: {'label' if change.get('kind') == 'role' else 'name'}"
     if action == "wait":
         return f"{who}: waiting for later lines"
     if action == "unwait":

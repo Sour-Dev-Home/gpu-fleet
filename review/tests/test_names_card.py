@@ -1,5 +1,7 @@
 """The names card (ADR 0088): the next name to decide, one question at a time. Invented names and lines only."""
 
+import re
+
 from fleet_review.namecands import row_id
 from test_names import ROWS, write_table
 from test_names_app import _add_joker, _post, app_data, client  # noqa: F401  (fixtures)
@@ -31,10 +33,33 @@ def test_the_card_holds_the_next_name_and_opens_at_step_one(client):  # noqa: F8
 
 def test_step_one_lights_the_current_kind_and_says_why(client):  # noqa: F811
     kind = _step(_card(client.get("/names").text), "kind")
-    assert "class='btn ans p' data-answer=name>A name: hide it until it's revealed</button>" in kind
-    assert "class='btn ans' data-answer=role>A label: show it from the start</button>" in kind
+    assert (
+        "<div class=seg role=group aria-label='Name or label' data-decision>"
+        "<button type=button class=ans data-answer=name aria-pressed=true data-saved>A name: hide it until it's "
+        "revealed</button><button type=button class=ans data-answer=role aria-pressed=false>A label: show it "
+        "from the start</button></div>"
+    ) in kind
     assert "Why we ask: names stay hidden until a line reveals them" in kind
-    assert "<span class=reason>Now: a name. Each answer saves when you click it.</span>" in kind
+    assert "Each answer saves" not in kind and "Now: a name" not in kind and "btn ans p" not in kind
+
+
+def test_every_pressed_card_answer_is_marked_saved(client):  # noqa: F811
+    # ADR 0091 rule 4 / design-check rule 5: a pressed option in a decision group is a saved answer, never a preset
+    card = _card(client.get("/names").text)
+    groups = re.findall(r"<div class=seg role=group[^>]*data-decision>(.*?)</div>", card)
+    assert groups
+    for g in groups:
+        for b in re.findall(r"<button[^>]*>", g):
+            assert ("aria-pressed=true" in b) == ("data-saved" in b), b
+
+
+def test_the_box_step_keeps_no_consequence_line(client):  # noqa: F811
+    box = _step(_card(client.get("/names").text), "box")
+    assert (
+        "data-answer=box>Keep &ldquo;Pell&rdquo;</button><span class=reason id=card-box-why hidden></span>"
+        in box
+    )
+    assert "Enter does the same" not in box
 
 
 def test_step_one_gives_the_role_proposal_as_its_reason(app_data, client):  # noqa: F811
@@ -59,14 +84,16 @@ def test_step_two_shows_only_for_another_spelling_with_its_count_and_example(app
         "turns up in lowercase in <b>1 line</b>" in case
         and "e.g. &ldquo;We need more rope.&rdquo;" in case
     )
-    assert "class='btn ans p' data-answer=no>No, any spelling</button>" in case  # the current value
+    assert (
+        "data-answer=no aria-pressed=true data-saved>No, any spelling</button>" in case
+    )  # the current value
 
 
 def test_step_three_is_the_box_field_with_its_keep_button(client):  # noqa: F811
     box = _step(_card(client.get("/names").text), "box")
     assert "<input id=card-box class=field maxlength=200 value='Pell'>" in box
     assert (
-        "data-answer=box>Keep &ldquo;Pell&rdquo;</button><span class=reason>Enter does the same.</span>"
+        "data-answer=box>Keep &ldquo;Pell&rdquo;</button><span class=reason id=card-box-why hidden></span>"
         in box
     )
     assert "class='linkish back'>&larr; Back</button>" in box
@@ -96,7 +123,7 @@ def test_step_four_follows_the_saved_exact_case(app_data, client, store):  # noq
     r = _post(client, store, action="edit", speaker="More", box="More", forms=[], exact_case=True)
     assert r.status_code == 200, r.text
     card = _card(client.get(url).text)
-    assert "class='btn ans p' data-answer=yes>" in _step(
+    assert "data-answer=yes aria-pressed=true data-saved>" in _step(
         card, "case"
     )  # Back shows the saved answer
     when = _step(card, "when")
@@ -150,7 +177,7 @@ def test_the_header_has_no_primary_and_counts_the_card(client):  # noqa: F811
     head = client.get("/names").text.split("<div class=work>")[0]
     assert "btn p" not in head and "next-undecided" not in head
     assert "<span class='pill todo'>1 to decide</span>" in head
-    assert "4 speakers · 1 to decide · 3 need a look" in head
+    assert "<span>3 need a look</span>" in head and "speakers" not in head
 
 
 def test_decide_only_picks_a_name_that_is_on_the_card(client):  # noqa: F811

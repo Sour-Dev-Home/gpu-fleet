@@ -32,7 +32,7 @@ def test_the_table_has_five_columns_and_reads_as_results(client):  # noqa: F811
 
 def test_needs_a_look_shows_its_reason_beside_and_looks_right_in_the_row(client):  # noqa: F811
     tam = _article(client.get("/names").text, "Tamsin")
-    assert ("<span class='pill todo'>needs a look</span><span class=why>moved from the hand-written chapter file"
+    assert ("<span class='pill todo'>needs a look</span><span class=why>moment moved"
             "</span>") in tam  # fmt: skip
     assert "<button type=button class='btn keep-moment'>Looks right: keep it</button>" in tam
 
@@ -59,7 +59,7 @@ def test_an_open_row_shows_every_field_with_its_label_and_one_save(client):  # n
     assert labels == ["Kind", "Before the reveal", "Other spellings", "Capital only", "Usable from"]
     rid = re.match(r" hidden id='([^']+)-d'>", d).group(1)
     assert (f"<button type=button class='btn p save-edit' aria-describedby='{rid}-save-why' disabled>Save changes"
-            f"</button><span class='reason dirty' id='{rid}-save-why'>No changes</span>") in d  # fmt: skip
+            f"</button><span class=reason id='{rid}-save-why'>No changes</span><span class=dirty hidden>Not saved</span>") in d  # fmt: skip
     fields = d.split("<div class=fields>")[1].split("<div class=decide>")[0]
     assert "<span hidden" not in fields and "<label hidden" not in fields
 
@@ -86,8 +86,8 @@ def test_a_waiting_row_offers_decide_now_and_a_line_and_a_decision_ends_the_wait
     assert (
         "data-group='waiting'" in pell and "<span class=when>waiting for later lines</span>" in pell
     )
-    assert ("<button type=button class='btn unwait'>Decide now</button><span class=reason>puts it back on the "
-            "card</span>") in pell  # fmt: skip
+    assert "<button type=button class='btn unwait'>Decide now</button>" in pell
+    assert "puts it back on the card" not in pell
     assert "class='linkish choose'" in pell
     r = _post(
         client,
