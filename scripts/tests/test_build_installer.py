@@ -1,5 +1,5 @@
-"""scripts/build-installer.ps1 (ADR 0044): the zip for one worker-v* release, with the verified wheel's hash and
-the broker URL written into pins.json. gh and git are stand-ins here."""
+"""scripts/build-installer.ps1 (ADR 0044, ADR 0095): the zip for one worker-v* release, with the verified app
+bundle's hash and the broker URL written into pins.json. gh and git are stand-ins here."""
 
 import hashlib
 import json
@@ -16,7 +16,7 @@ SCRIPT = ROOT / "scripts" / "build-installer.ps1"
 PWSH = shutil.which("pwsh")  # a maintainer tool: pwsh 7 only
 BROKER = "https://fleet-broker-abc123-uc.a.run.app"
 RESULTS = "bucket.s3.amazonaws.com"
-WHEEL = "fleet_worker-0.0.6-py3-none-any.whl"
+APP = "fleet-worker-app-0.0.6.zip"
 
 pytestmark = pytest.mark.skipif(PWSH is None, reason="pwsh is not installed")
 
@@ -33,8 +33,8 @@ function gh {
   if ($args[0] -eq 'release') {
     $i = [array]::IndexOf($args, '-D'); $d = $args[$i + 1]
     New-Item -ItemType Directory -Force -Path $d | Out-Null
-    Copy-Item -LiteralPath $env:FAKE_WHEEL -Destination $d
-    Copy-Item -LiteralPath ($env:FAKE_WHEEL + '.sha256') -Destination $d
+    Copy-Item -LiteralPath $env:FAKE_APP -Destination $d
+    Copy-Item -LiteralPath ($env:FAKE_APP + '.sha256') -Destination $d
     Set-Content -LiteralPath $env:FAKE_CALLED -Value 'yes'
     return
   }
@@ -66,12 +66,12 @@ def build(
 ):
     """Runs the script with gh and git stand-ins. `tag_files` replaces files of the tag's installer/windows."""
     tag_files = tag_files or {}
-    wheel = tmp_path / "rel" / WHEEL
-    wheel.parent.mkdir()
-    wheel.write_bytes(b"not really a wheel")
-    digest = hashlib.sha256(wheel.read_bytes()).hexdigest()
-    (tmp_path / "rel" / (WHEEL + ".sha256")).write_text(
-        f"{sha_file or digest}  {WHEEL}\n", encoding="ascii"
+    app = tmp_path / "rel" / APP
+    app.parent.mkdir()
+    app.write_bytes(b"not really a bundle")
+    digest = hashlib.sha256(app.read_bytes()).hexdigest()
+    (tmp_path / "rel" / (APP + ".sha256")).write_text(
+        f"{sha_file or digest}  {APP}\n", encoding="ascii"
     )
     src = tmp_path / "src.zip"
     with zipfile.ZipFile(src, "w") as z:
@@ -80,13 +80,12 @@ def build(
                 z.writestr(f"installer/windows/{f.name}", tag_files[f.name])
             else:
                 z.write(f, f"installer/windows/{f.name}")
-        z.write(ROOT / "notebooks" / "requirements-colab.txt", "notebooks/requirements-colab.txt")
     stand_ins = tmp_path / "stand-ins.ps1"
     stand_ins.write_text(STAND_INS, encoding="utf-8")
     out = tmp_path / "out"
     env = {
         **os.environ,
-        "FAKE_WHEEL": str(wheel),
+        "FAKE_APP": str(app),
         "FAKE_SRC_ZIP": str(src),
         "FAKE_ATTEST_EXIT": str(attest_exit),
         "FAKE_CALLED": str(tmp_path / "called"),
@@ -116,21 +115,20 @@ def test_builds_a_zip_with_the_release_values_filled_in(tmp_path):
     with zipfile.ZipFile(zip_path) as z:
         names = set(z.namelist())
         pins = json.loads(z.read("pins.json"))
-        requirements = z.read("requirements.txt")
     assert {
         "install.cmd",
         "install.ps1",
         "start.ps1",
+        "run.ps1",
         "uninstall.ps1",
         "FleetInstaller.psm1",
         "pins.json",
-        "requirements.txt",
-        WHEEL,
+        APP,
     } <= names
-    assert requirements == (ROOT / "notebooks" / "requirements-colab.txt").read_bytes()
+    assert "requirements.txt" not in names  # it rides in the bundle now
     assert pins["version"] == "0.0.6" and pins["broker_url"] == BROKER
     assert pins["results_host"] == RESULTS
-    assert pins["wheel"] == {"file": WHEEL, "sha256": digest}
+    assert pins["app"] == {"file": APP, "sha256": digest}
     last = proc.stdout.strip().splitlines()[-1]
     assert last == f"{hashlib.sha256(zip_path.read_bytes()).hexdigest()}  {zip_path.name}"
 
@@ -140,9 +138,10 @@ def test_builds_a_zip_with_the_release_values_filled_in(tmp_path):
     assert download[3] == "worker-v0.0.6" and after(download, "-R") == "owner/repo"
     verify = next(c for c in calls if c[:3] == ["gh", "attestation", "verify"])
     assert (
-        Path(verify[3]) == Path(after(download, "-D")) / WHEEL
-        and after(verify, "-R") == "owner/repo"
+        Path(verify[3]) == Path(after(download, "-D")) / APP and after(verify, "-R") == "owner/repo"
     )
+    patterns = [download[i + 1] for i, a in enumerate(download) if a == "-p"]
+    assert patterns == ["fleet-worker-app-*.zip", "fleet-worker-app-*.zip.sha256"]
     # The attestation must name this tag and the commit the local tag points at, and the files come from that
     # commit: a local tag moved elsewhere fails the verify instead of shipping other installer files.
     rev_parse = next(c for c in calls if c[0] == "git" and "rev-parse" in c)
@@ -152,7 +151,7 @@ def test_builds_a_zip_with_the_release_values_filled_in(tmp_path):
     assert calls.index(rev_parse) < calls.index(verify)
     archive = next(c for c in calls if c[0] == "git" and "archive" in c)
     assert Path(after(archive, "-C")) == ROOT
-    assert archive[-3:] == [COMMIT, "installer/windows", "notebooks/requirements-colab.txt"]
+    assert archive[-2:] == [COMMIT, "installer/windows"]
 
 
 def logged_calls(tmp_path):
@@ -181,7 +180,7 @@ def test_a_failed_attestation_ships_nothing(tmp_path):
     assert proc.returncode != 0 and not zip_path.exists()
 
 
-def test_a_wheel_that_differs_from_its_sha256_file_ships_nothing(tmp_path):
+def test_a_bundle_that_differs_from_its_sha256_file_ships_nothing(tmp_path):
     proc, zip_path, _ = build(tmp_path, sha_file="0" * 64)
     assert proc.returncode != 0 and not zip_path.exists()
 

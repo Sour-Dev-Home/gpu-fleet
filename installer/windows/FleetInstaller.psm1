@@ -185,9 +185,12 @@ function Test-ReleasePins {
     $notReady = @()
     if (-not (Test-BrokerUrl $Pins.broker_url)) { $notReady += 'broker_url' }
     if ([string]$Pins.results_host -cnotmatch $script:HostPattern) { $notReady += 'results_host' }
-    if ([string]$Pins.version -cnotmatch '^\d+\.\d+\.\d+\z') { $notReady += 'version' }
-    if ([string]$Pins.wheel.file -cnotmatch '^fleet_worker-\d+\.\d+\.\d+-py3-none-any\.whl\z') { $notReady += 'wheel.file' }
-    if ([string]$Pins.wheel.sha256 -cnotmatch '^[0-9a-f]{64}\z') { $notReady += 'wheel.sha256' }
+    # The same pattern Install-FleetVersion enforces: a version it would refuse must fail the build, not the install.
+    if ([string]$Pins.version -cnotmatch $script:VersionPattern) { $notReady += 'version' }
+    # The app bundle (ADR 0095) of this very version: install.ps1 records $Pins.version as the one installed.
+    $app = [string]$Pins.app.file
+    if ($app -cnotmatch '^fleet-worker-app-\d+\.\d+\.\d+\.zip\z' -or $app -cne "fleet-worker-app-$($Pins.version).zip") { $notReady += 'app.file' }
+    if ([string]$Pins.app.sha256 -cnotmatch '^[0-9a-f]{64}\z') { $notReady += 'app.sha256' }
     foreach ($k in 'uv', 'ollama', 'ollama_rocm') {
         $entry = $Pins.$k
         if ($null -eq $entry -or [string]$entry.sha256 -cnotmatch '^[0-9a-f]{64}\z' -or
@@ -456,6 +459,17 @@ function Get-OffloadVerdict {
         return [pscustomobject]@{ Ok = $true; Warning = $true; Message = "the model does not fully fit in this GPU's memory; shots will be slower" }
     }
     [pscustomobject]@{ Ok = $true; Warning = $false; Message = 'The model is on the graphics card.' }
+}
+
+function Get-OllamaFallback {
+    <# Ruling 11 (ADR 0095, maintainer's decision 2026-12-08): under -Runner auto, Fleet's own private Ollama that
+       could not start or a model that did not load stops nothing: the worker starts without a model server and
+       drops pass 1 itself. The one line to log then, or $null to stop with $Why (an explicit runner choice, as
+       before). Never for the user's own Ollama with a model loaded: run.ps1 stops before asking (they are using
+       the GPU). #>
+    param([Parameter(Mandatory)][string]$Runner, [Parameter(Mandatory)][string]$Why)
+    if ($Runner -cne 'auto') { return $null }
+    return "No pass 1 this session: $Why The worker takes the other job kinds."
 }
 
 function Get-PortListener {
