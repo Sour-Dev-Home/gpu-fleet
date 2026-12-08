@@ -1,6 +1,6 @@
 # 0097. A character appears where they are seen, not only where they speak; the reviewer confirms what is seen
 
-**Status:** Proposed
+**Status:** Accepted (the maintainer, 2026-12-08: "approve, merge 187", as drafted)
 **Date:** 2026-12-08
 **Builds on:** [0072](0072-speaker-first-story-bible.md) (speaker-first bible), [0076](0076-game-event-data-as-bible-ground-truth.md)
 (event data), [0080](0080-reviewer-places-speakers-code-cannot-locate.md) (the reviewer confirms what code suggests).

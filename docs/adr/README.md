@@ -101,7 +101,7 @@ updated to point to it.
 | [0094](0094-blender-render-jobs-and-multi-kind-workers.md) | Blender render jobs (`blender-v1`, `open`, frame-range chunks) on the maintainer's machines; the worker downloads a pinned Blender 5.2 LTS; one worker offers several job kinds; no broker service code change | Accepted |
 | [0095](0095-worker-updates-from-a-broker-announced-release.md) | Installed workers update on start to the release the broker announces (version + app-bundle sha256 from a reviewed Terraform variable, bytes from this repo's GitHub releases), keep two versions and fall back; `FLEET_RUNNER=auto` offers every job kind a worker can set up | Proposed |
 | [0096](0096-pass2-tells-the-model-its-caps-and-length-is-soft.md) | Pass 2 (prompt pass2-v3) tells the model each entry's caps and a word budget, repairs with the problem messages, and writes a scene whose only problem is length with an `over-cap` flag the reviewer resolves; orientation brief cap 160, box full cap 260 | Accepted |
-| [0097](0097-bible-appearances-spoken-and-seen.md) | A bible appearance is `spoken` (the character's own lines) or `seen` (the game's event data places them in the shot); code suggests `seen` shots, the reviewer confirms them on the bible page, and pass 2 names a seen character without giving them a line | Proposed |
+| [0097](0097-bible-appearances-spoken-and-seen.md) | A bible appearance is `spoken` (the character's own lines) or `seen` (the game's event data places them in the shot); code suggests `seen` shots, the reviewer confirms them on the bible page, and pass 2 names a seen character without giving them a line | Accepted |
 
 The decisions by theme, with the reasoning in short form, are in [docs/decisions.md](../decisions.md).
 
