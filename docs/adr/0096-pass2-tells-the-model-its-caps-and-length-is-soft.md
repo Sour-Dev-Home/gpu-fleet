@@ -1,6 +1,6 @@
 # 0096: Pass 2 tells the model its caps, and an over-long text is flagged instead of failing the scene
 
-**Status:** Proposed
+**Status:** Accepted
 **Date:** 2026-12-08
 
 **Amends:** [0067](0067-pass2-v2-typed-entries-dialogue-importance-bible.md) (pass 2 v2: the checks and their one repair).
