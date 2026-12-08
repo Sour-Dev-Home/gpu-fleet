@@ -3,6 +3,8 @@
 **Status:** Accepted (maintainer, 2026-12-03); its hand-described movies are superseded by
 [0067](0067-pass2-v2-typed-entries-dialogue-importance-bible.md) (2026-12-04: movies go through pass 2).
 **Date:** 2026-12-03
+**Amended by:** [0093](0093-listen-script-view-pass2-one-text-and-page-fixes.md): a revert can be undone, by a new
+row that copies the reverted one (`POST /api/correction/{id}/undo`).
 **Spec:** [docs/superpowers/specs/2026-12-03-review-app-design.md](../superpowers/specs/2026-12-03-review-app-design.md)
 
 ## Context

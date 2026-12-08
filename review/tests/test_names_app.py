@@ -572,7 +572,7 @@ def test_the_page_uses_the_frame_with_no_header_primary_and_the_card_first(clien
     assert work.index("<section id=card") < work.index("id=names-list")
     order = [page.index(f"data-speaker='{s}'") for s in ("Pell", "Tamsin")]
     assert order[0] < order[1]  # Pell is to decide; Tamsin is migrated (needs a look)
-    assert "moved from the hand-written chapter file" in page
+    assert "moment moved" in page
 
 
 def test_an_open_row_offers_the_two_candidate_kinds_with_none_picked(client):
@@ -724,11 +724,11 @@ def test_a_candidate_shows_its_frame_where_and_context_or_says_not_captured(ch4,
     # the captured one: a frame at the line's start, Play, the where line and the hit marked
     assert "<img loading=lazy src='/media/ch1-s002/frame?t=12.000'" in wren
     assert "class=play data-scene='ch1-s002' data-t='12.000' data-end='14.000'" in wren
-    assert "ch1 · e01_007_001 · line 4 · scene ch1-s002" in wren
+    assert "ch1-s002 at " in wren and "line 4" not in wren
     assert "Ask <mark>Wren</mark> about the lamps." in wren
     # the uncaptured ones: no frame, approximate, ordered by event id; two lines of context before the hit
     assert "not captured yet" in wren and "approximate" in wren
-    assert "ch4 · e04_012_001 · line 30 · order by event id" in wren
+    assert "ch4 · e04_012_001" in wren and "line 30" not in wren
     assert "<mark>Wren</mark>, wait 32." in wren and "wait 30." in wren.split("wait 32.")[0]
     assert "2 more" in wren  # 7 said, 5 shown
 
@@ -813,22 +813,39 @@ def test_a_decided_row_offers_save_changes_another_line_and_back_to_undecided(cl
     assert "data-group='decided'" in tam and "<span class=when>never</span>" in tam
     assert re.search(
         r"<button type=button class='btn p save-edit' aria-describedby='([^']+)-save-why' disabled>"
-        r"Save changes</button><span class='reason dirty' id='\1-save-why'>No changes</span>",
+        r"Save changes</button><span class=reason id='\1-save-why'>No changes</span><span class=dirty hidden>Not saved</span>",
         tam,
     )
     assert "choose another line</button>" in tam and "back to undecided</button>" in tam
 
 
+def test_names_header_says_only_what_to_act_on(client):
+    page = client.get("/names").text
+    head = page[: page.index("<div class=work>")]
+    assert (
+        "<p class=kick>Whole game</p>" in head and "captured" not in head and "speaker" not in head
+    )
+    assert "last change" not in head
+    assert "<details class=how><summary>How this page works</summary>" in page
+    assert "Click a name to open it" not in page and "saves now" not in page
+
+
+def test_the_rail_undo_carries_what_it_undoes(client, store):
+    assert _post(client, store, action="kind", speaker="Ferryman", kind="role").status_code == 200
+    rail = client.get("/names").text.split("class=rail")[1]
+    assert re.search(r"id=names-undo data-id='\d+' data-said='Ferryman: label'", rail)
+
+
 def test_the_decision_names_the_chapter_files_it_rewrites(client):
     pell = _article(client.get("/names").text, "Pell")
-    assert "Rewrites the names.json of: ch1" in pell
+    assert "Rewrites the names.json" not in pell and "nothing is rewritten" not in pell
 
 
 @pytest.mark.parametrize("body, said", [
     ({"action": "decide", "speaker": "Pell", "known_from": None}, "Pell: never in the game"),
     ({"action": "decide", "speaker": "Pell", "known_from": {"event": "e01_008_001", "order": 5}},
-     "Pell: known from ch1 · ch1-s003 · 5"),
-    ({"action": "kind", "speaker": "Ferryman", "kind": "role"}, "Ferryman: role"),
+     "Pell: known from ch1-s003"),
+    ({"action": "kind", "speaker": "Ferryman", "kind": "role"}, "Ferryman: label"),
     ({"action": "shared", "form": "Tam", "on": True}, "Tam: shared on purpose"),
     ({"action": "edit", "speaker": "Wren", "box": "the stranger", "forms": ["W"]}, "Wren: edit"),
 ])  # fmt: skip
@@ -846,7 +863,11 @@ def test_the_rail_to_do_links_the_card_and_the_look_filter_and_the_chapter_file_
     assert (
         "<span class='pill todo'>waits for 1</span>" in rail
     )  # the chapter file still waits for Pell
-    assert "<summary>How names work</summary>" in rail and "<summary>Settings</summary>" in rail
+    assert (
+        "How names work" not in rail
+        and "<summary>Chapter files</summary>" in rail
+        and "<summary>Settings</summary>" in rail
+    )
     assert "id=per-kind" in rail and "id=hide-uncaptured" in rail
     assert "id=per-kind" in rail and "id=hide-uncaptured" in rail
 

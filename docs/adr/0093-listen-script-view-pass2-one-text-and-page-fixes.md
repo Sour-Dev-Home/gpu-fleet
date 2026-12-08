@@ -5,7 +5,8 @@
 
 **Amends:** [0046](0046-local-review-app-and-corrections-log.md) (a revert can now be undone, by a copy row),
 [0051](0051-chapter-view-and-script-table-contract.md) (the chapter view drops the acceptance row and folds the
-alignment plot), [0054](0054-listening-room.md) (the room's layout and the speech-rate save),
+alignment plot; its scene panel lists each line's script text, so the chapter payload carries it: the maintainer's
+yes, 2026-12-07), [0054](0054-listening-room.md) (the room's layout and the speech-rate save),
 [0083](0083-one-page-frame-review-where-heard.md) (texts are marked reviewed only after every text is heard; the pass
 2 page's save becomes one Save review), [0088](0088-names-page-guided-card.md) (the card's answers are pressed
 segments, not primaries); and, once accepted, the chapter-view part of
@@ -35,7 +36,8 @@ names and history as drawn, and approved the chapter re-mock with one change (re
    the queue's gap-card decision block.
 4. **Three new server actions,** each proposed in the spec: a `review` action on `POST /api/scene/{scene}/pass2v2`
    that validates all three parts and writes their rows in **one SQLite transaction** (`Store.add_many`);
-   `POST /api/correction/{id}/undo`, which undoes a revert by copying the reverted row (append-only, no new kind);
+   `POST /api/correction/{id}/undo`, which undoes a revert by copying the reverted row (append-only, no new kind). Its stale check is per scene+target, not per entity: on bible
+   `place` clicks, reverting entity B makes A's Undo answer 409 (`changed since: reload`), the safe direction;
    `POST /api/speech-rate/undo`, which restores the earlier speech-rate file.
 5. **Importance is answered, never inherited** (proposed): the model's proposal is a fact beside the segment, and a
    review needs an answer on every box and quiet-moment text.
@@ -68,6 +70,7 @@ and the strip block (a chart mark judged on colour and edge, not size), each wit
 | Two new kinds, the row button and the strip block (amends ADR 0091 rule 10) | Drift entries for the chapter's rows and strip blocks | Two more kinds in the canonical set to keep in /styleguide and design-check | A third page needs a whole-row target or a chart mark that neither kind fits |
 | One pass 2 card per scene | one card per reason (today) | a reason per card, easy to skip one part | the counts disagree: open counted reasons, done counted scenes |
 | Heard per tab, in `sessionStorage` | Heard stored on the server | A heard state that survives a new tab or another machine | More than one person reviews the same scene |
+| Script text in the chapter payload, for the scene panel's line rows (maintainer, 2026-12-07) | Text per click only (ADR 0051) | 0051's text-free payload: it now holds derived text, still served only by the local app | The chapter page is served beyond the maintainer's machine |
 
 ## Alternatives considered
 - **Keep each page's layout and only swap parts** (ADR 0091's migration alone): the listening room's buried texts and

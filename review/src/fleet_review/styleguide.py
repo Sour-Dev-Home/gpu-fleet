@@ -608,15 +608,6 @@ DRIFT: tuple[Drift, ...] = (
         "<div class=stage><button type=button data-force=hover>Play</button></div>",
     ),
     Drift(
-        "D10",
-        "history",
-        "kinds as coloured chips; revert in --stale",
-        (),  # the demo draws no revert row; the rule is still in review.css: shown, not checked
-        (),
-        "<table class=history><tr><td><span class='kind revert'>revert</span></td></tr></table>",
-        "<p>Revert</p>",
-    ),
-    Drift(
         "D15",
         "names",
         "a caps label at its own size",
@@ -648,17 +639,8 @@ DRIFT: tuple[Drift, ...] = (
         "<input type=text value='Wren' aria-label=Name>",
     ),
     Drift(
-        "D19",
-        "history",
-        "current rows marked with an --accent bar",
-        (".history tr.live td:first-child",),
-        ("colour",),
-        "<table class=history><tr class=live><td>Line 4</td></tr></table>",
-        "<div class=lrow aria-current=true>Line 4</div>",
-    ),
-    Drift(
         "D20",
-        "names, history",
+        "names",
         "back links worded three ways",
         (".linkish.back",),
         (),
@@ -682,15 +664,6 @@ DRIFT: tuple[Drift, ...] = (
         (),
         "<span class='pill plain'>sampled</span>",
         "<span class=dim>sampled</span>",
-    ),
-    Drift(  # removed by the names migration, one accent rule at a time
-        "A15",
-        "names",
-        "an open row's accent rule, and the names card's while a row is open",
-        (".nrow.open[data-group='card']", ".work:has(.nrow.open) > .ncard"),
-        ("colour",),
-        "<article class='nrow open' data-group=card><p>Wren</p></article>",
-        "<article class='nrow open'><p>Wren</p></article>",
     ),
 )
 

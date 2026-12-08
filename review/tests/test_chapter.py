@@ -1,4 +1,5 @@
-"""The chapter view (ADR 0051). Invented lines only; "SECRET" marks text that must never reach the chapter payload."""
+"""The chapter view (ADR 0051, 0093). Invented lines only. "SECRET heard" and "SECRET wrong scene" mark text that must
+never reach the chapter payload; the script text does since ADR 0093 (the scene panel lists it)."""
 
 import json
 
@@ -89,7 +90,9 @@ def make_client(data, store):
     return make
 
 
-def test_chapter_payload_has_the_contract_shape_and_no_text(make_client, data):
+def test_chapter_payload_has_the_contract_shape_and_the_script_text(make_client, data):
+    # ADR 0093 amends 0051 (maintainer, 2026-12-07): the scene panel lists each line's script text, so the payload
+    # carries it, matched on event and order; heard text stays one line per request
     write_run(data)
     r = make_client(write_table(data / "table")).get("/api/chapter/ch1")
     assert r.status_code == 200
@@ -106,8 +109,22 @@ def test_chapter_payload_has_the_contract_shape_and_no_text(make_client, data):
     }  # fmt: skip
     assert body["scenes"][1]["cuts"] == [15.0, 20.0]
     assert body["scenes"][1]["events"] == [{"t": 30.0, "code": "Wp__"}]
-    assert [set(x) for x in body["lines"]] == [{"scene", "event", "order", "t", "end", "score"}] * 3
-    assert "SECRET" not in r.text
+    assert [set(x) for x in body["lines"]] == [
+        {"scene", "event", "order", "t", "end", "score", "text"}
+    ] * 3
+    assert [x["text"] for x in body["lines"]] == [
+        "SECRET script seven",
+        "SECRET script eight",
+        None,
+    ]
+    assert "SECRET heard" not in r.text and "SECRET wrong scene" not in r.text
+
+
+def test_chapter_payload_without_a_table_has_no_text(make_client, data):
+    write_run(data)
+    body = make_client().get("/api/chapter/ch1").json()
+    assert [x["text"] for x in body["lines"]] == [None, None, None]
+    assert "SECRET" not in json.dumps(body)
 
 
 def test_strip_states_follow_the_queue_untouched(make_client):

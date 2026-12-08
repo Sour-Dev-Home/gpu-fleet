@@ -394,58 +394,30 @@ tbody tr:hover {
   background: var(--raised);
 }
 
-/* ---- history ---- */
-.history h2 {
-  margin-top: var(--space-5);
-}
-.history tr.reverted td:nth-child(-n + 3) {
-  text-decoration: line-through;
-  color: var(--muted);
-}
-.history tr.live td:first-child {
-  box-shadow: inset 3px 0 0 var(--accent);
-  padding-left: var(--space-2);
-}
-.history td:last-child {
-  text-align: right;
-  white-space: nowrap;
-}
-.kind {
-  font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
-  font-size: 0.75rem;
-}
-.kind.set {
-  color: var(--ink); /* the accent is for the next action only (UI review M-6) */
-}
-/* every target's table shares these widths, so Start and End line up (UI review M-14) */
-.history table {
-  table-layout: fixed;
-}
-.history col.id {
-  width: 4rem;
-}
-.history col.kind {
-  width: 6rem;
-}
-.history col.value {
-  width: 9rem;
-}
-.history col.when {
-  width: 11rem;
-}
-.history col.act {
-  width: 10rem;
-}
-.history td {
-  overflow-wrap: anywhere;
-}
-.kind.confirm {
-  color: var(--done);
-}
-.kind.revert {
-  color: var(--stale);
+/* ---- history (ADR 0093): in effect said once, kinds as text, ids behind "Show record ids" ---- */
+.work > a.back { display: inline-flex; align-items: center; min-height: 40px; font-size: var(--step--1); }
+.history { overflow-x: auto; }               /* narrow: the table scrolls inside its section */
+.history h2 { margin-top: var(--space-5); }
+.history table { table-layout: fixed; min-width: 48rem; }   /* what + value + why + when + act, ids hidden */
+.history col.what { width: 7rem; }
+.history col.why { width: 10rem; }
+.history col.value { width: 9.5rem; }
+.history col.when { width: 9rem; }
+.history col.act { width: 12rem; }
+.history col.id, .history td.id { display: none; }   /* out of the accessibility tree too, until the switch */
+.history td { overflow-wrap: anywhere; padding: var(--space-3) var(--space-3) var(--space-3) 0; }
+.history td.id { white-space: nowrap; }
+.history td.act { text-align: right; white-space: nowrap; }
+.history .in-effect { display: inline-flex; gap: var(--space-2); align-items: center; }
+.history tr.reverted td.v, .history tr.reverted td.w { text-decoration: line-through; color: var(--muted); }
+.history .json { display: none; }
+.show-ids .history col.id { display: table-column; width: 5rem; }
+.show-ids .history td.id { display: table-cell; }
+.show-ids .history .json { display: block; color: var(--muted); font-size: var(--step--2); }
+.ids { margin-top: var(--space-5); }
+@media (max-width: 40rem) {
+  .history table { min-width: 39rem; }
+  .history col.when, .history td.when { display: none; }
 }
 
 .stage {
@@ -933,6 +905,7 @@ details.timing > summary { min-height: 40px; box-sizing: border-box; padding: va
 .plines li:hover { background: color-mix(in srgb, var(--rule-soft) 45%, transparent); }
 .plines .num, .plines .w { color: var(--muted); }
 .plines .w { font-size: var(--step--2); }
+.plines .s { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } /* one line; the line view has it all */
 .dpanel .meta { margin-bottom: var(--space-3); padding-bottom: var(--space-3); }
 .dpanel .meta dd { overflow-wrap: anywhere; }
 .dpanel .check { margin: 0 0 var(--space-2); min-height: 40px; }
@@ -1721,6 +1694,7 @@ button.p:is(:hover, [data-force~=hover]):not(:disabled), .btn.p:is(:hover, [data
 .nrow.open { border-top: 3px solid var(--ink); padding-bottom: 1.5rem; }
 /* the card rule (ADR 0083): accent while the open row is still to decide */
 .nrow.open[data-group='card'] { border-top-color: var(--accent); }
+.work:has(.nrow.open) > .ncard { border-top-color: var(--ink); }  /* one accent rule (ADR 0093 Names 2) */
 .nrow.open .rsum .nm { font: 500 var(--step-1) var(--font-display); font-variation-settings: var(--display-axes); }
 .nrow .fields { display: grid; grid-template-columns: 11rem minmax(0, 1fr); gap: 0.9rem 1.2rem; align-items: start;
   padding-top: 0.4rem; }
@@ -1768,7 +1742,7 @@ button.p:is(:hover, [data-force~=hover]):not(:disabled), .btn.p:is(:hover, [data
 .decide { display: flex; gap: 0.6rem; align-items: center; flex-wrap: wrap; border-top: 1px solid var(--rule-soft);
   padding-top: 0.9rem; margin-top: 1.1rem; }
 .decide .grow { flex: 1; }
-.decide .reason.dirty { color: var(--ink-soft); }
+.decide .dirty { flex-basis: auto; }
 .rail ul.todo li.bad a, .rail ul.todo li.bad .n { color: var(--conflict); }
 .rail ul.files .pill { white-space: normal; text-align: right; }
 .rail .hint { font-size: 0.85rem; color: var(--muted); }
@@ -1805,6 +1779,7 @@ button.p:is(:hover, [data-force~=hover]):not(:disabled), .btn.p:is(:hover, [data
 .ncard .acts { display: flex; gap: 0.6rem; flex-wrap: wrap; align-items: center; }
 .ncard .acts + .acts { margin-top: 0.6rem; }
 .ncard .acts.first { border-top: 1px solid var(--rule-soft); padding-top: 0.9rem; }
+.ncard .seg { margin: 0 0 0.2rem; }
 .ncard p.reason { margin: 0.6rem 0 0; }
 .ncard .none { font-size: 0.95rem; color: var(--ink-soft); margin: 0 0 1rem; padding: 0.8rem 0;
   border-top: 1px solid var(--rule-soft); border-bottom: 1px solid var(--rule-soft); }

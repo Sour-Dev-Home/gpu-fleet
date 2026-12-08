@@ -90,7 +90,7 @@ def test_the_card_order_is_the_first_line_that_speaks_or_says_the_name():
     (WREN, "to decide"),
     ({**WREN, "waiting": {"said": 0}}, "waiting for later lines"),
     ({**WREN, "known_from": None}, "never"),
-    ({**WREN, "known_from": {"event": "e9", "order": 1}}, "no chapter · e9 · 1 (approximate)"),
+    ({**WREN, "known_from": {"event": "e9", "order": 1}}, "no chapter · e9 (approximate)"),
 ])  # fmt: skip
 def test_usable_from_reads_as_a_result(row, want):
     assert _rows([row], [_line(1, "Hello.")])["Wren"]["usable"] == want

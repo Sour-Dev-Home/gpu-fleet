@@ -999,9 +999,24 @@ test("names: an open row counts its unsaved changes, one per field, and says it 
   assert.equal(NP.dirtyCount(was, { ...was, box: "Hooded Girl in Grey", moment: null }), 1);
   assert.equal(NP.dirtyCount(was, { ...was, exactCase: true }), 1);
   assert.equal(NP.dirtyCount(was, { box: "x", forms: [], exactCase: true, moment: "unset" }), 4);
-  assert.equal(NP.dirtyText(0), "No changes");
-  assert.equal(NP.dirtyText(1), "1 change not saved");
-  assert.equal(NP.dirtyText(3), "3 changes not saved");
+});
+test("names: the open row's line says No changes while Save is off, Not saved only when true", () => {
+  assert.deepEqual(plain(NP.saveLine(0, false)), { reason: "No changes", dirty: false });
+  assert.deepEqual(plain(NP.saveLine(2, false)), { reason: null, dirty: true });
+  assert.deepEqual(plain(NP.saveLine(1, true)), { reason: "Type what the text box shows", dirty: true });
+  assert.deepEqual(plain(NP.saveLine(0, true)), { reason: "Type what the text box shows", dirty: false });
+  assert.equal(NP.dirtyText, undefined);
+});
+test("names: a saved reload's toast carries Undo; any other note never does", () => {
+  assert.deepEqual(plain(NP.loadToast("Saved", "Pell: label")), { message: "Saved. Pell: label", error: false, undo: true });
+  assert.deepEqual(plain(NP.loadToast(NP.NOTES.waited, "Pell: waiting for later lines")),
+                   { message: NP.NOTES.waited, error: false, undo: true });
+  assert.deepEqual(plain(NP.loadToast("Saved", "")), { message: "Saved", error: false, undo: false });
+  for (const n of [NP.NOTES.undone, NP.NOTES.rewritten])
+    assert.deepEqual(plain(NP.loadToast(n, "Pell: label")), { message: n, error: false, undo: false });
+  for (const n of [NP.NOTES.stale, NP.NOTES.staleUndo, `${NP.NOTES.unsure} (x)`])
+    assert.deepEqual(plain(NP.loadToast(n, "Pell: label")), { message: n, error: true, undo: false });
+  assert.equal(NP.loadToast(null, "Pell: label"), null);
 });
 test("names: an open row's one Save decides with a chosen line, undecides, or edits", () => {
   assert.equal(NP.saveAction(null), "edit");
@@ -1329,13 +1344,12 @@ test("disabled, pre-selected, motion, colour and contrast findings, in rule orde
   ], CANON);
   assert.deepStrictEqual(f.map(x => x.rule), ["colour", "disabled", "preselect", "motion", "contrast", "contrast"]);
 });
-test("colour: the accent top rule admits the next-step card (.ncard, no row open), not another card", () => {
-  // spec "The colour vocabulary", act here: the work card that holds the next action. The names card holds it only
-  // while no table row is open (spec: its rule turns ink then); the open row's rule is drift A15.
+test("colour: one accent rule on the names page: the card while no row is open, else an open row still to decide", () => {
+  // ADR 0093 Names 2: with a row open the card's rule turns ink and the open to-decide row holds the accent
   const rule = DR.COLOUR_RULES.find(r => r.token === "accent" && r.props.includes("border-top-color"));
   const parts = rule.allow.split(/,\s*(?![^(]*\))/);
   const cards = parts.filter(p => /card|nrow|entity/.test(p));
-  assert.deepStrictEqual(cards, [".card-rule.needs", ".work:not(:has(.nrow.open)) > .ncard"]);
+  assert.deepStrictEqual(cards, [".card-rule.needs", ".work:not(:has(.nrow.open)) > .ncard", ".nrow.open[data-group='card']"]);
 });
 test("judge: a drift case excuses only its own rules; a checked case that matched nothing is stale", () => {
   const drift = [{ id: "D1", selectors: [".x"], rules: ["size"] }, { id: "D9", selectors: [".y"], rules: ["colour"] },

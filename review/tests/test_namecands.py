@@ -1,6 +1,7 @@
 """Candidate moments for the names page (ADR 0070, spec 4 and 12). Invented names and lines."""
 
 import json
+import re
 
 import pytest
 from conftest import SCENES, write_borders
@@ -194,7 +195,7 @@ def test_page_rows_group_sort_and_describe_each_speaker(lines):
     assert by["Pell"]["chapters"] == ["ch1", "ch2"] and by["Ada"]["chapters"] == []
     assert by["Ada"]["first_key"] is None and by["Wren"]["first_key"] == lines[1].key
     assert by["Wren"]["pick"]["kind"] == "said" and by["Wren"]["cands"]["said"]
-    assert by["Tamsin"]["check"] == "moved from the hand-written chapter file"
+    assert by["Tamsin"]["check"] == "moment moved"
     assert by["Wren"]["affects"] == ["ch1"] and by["Ferryman"]["affects"] == []
     assert by["Tamsin"]["affects"] == ["ch1"]  # a migrated row is in every captured chapter's view
     assert by["Wren"]["reveal"] == "undecided" and by["Tamsin"]["reveal"] == "never in the game"
@@ -215,16 +216,36 @@ def test_a_reveal_at_no_table_line_still_names_its_chapter_event_and_order(lines
     assert next(r for r in rows if r["speaker"] == "Bram")["reveal"] == "ch1 · e01_006_001 · 0"
 
 
+@pytest.mark.parametrize(
+    ("args", "text"),
+    [
+        (("d1", "d1-s001", "e01_001", 3.4), "d1-s001 at 0:03"),
+        (("d1", "d1-s001", "e01_001", None), "d1-s001"),
+        (("ch4", None, "e04_012_001", None), "ch4 · e04_012_001"),
+        ((None, None, "e9", None), "no chapter · e9"),
+    ],
+)
+def test_at_label_has_no_line_numbers(args, text):
+    assert namecands.at_label(*args) == text
+
+
 def test_describe_change_says_one_line_without_line_text(lines):
     d = namecands.describe_change
-    assert d(
-        {"action": "decide", "speaker": "Wren", "known_from": {"event": "e01_008_001", "order": 1}},
-        lines,
-    ) == ("Wren: known from ch1 · ch1-s003 · 1")
+    assert re.fullmatch(
+        r"Wren: known from ch1-s003 at \d+:\d\d",
+        d(
+            {
+                "action": "decide",
+                "speaker": "Wren",
+                "known_from": {"event": "e01_008_001", "order": 1},
+            },
+            lines,
+        ),
+    )
     assert d(
         {"action": "decide", "speaker": "Wren", "known_from": {"event": "e09_001", "order": 3}},
         lines,
-    ) == ("Wren: known from e09_001 · 3")
+    ) == ("Wren: known from e09_001")
     assert (
         d({"action": "shared", "form": "Halloway", "on": False}, lines)
         == "Halloway: no longer shared on purpose"

@@ -1,7 +1,7 @@
 import sqlite3
 
 import pytest
-from fleet_review.store import Store
+from fleet_review.store import StaleUndo, Store
 
 
 @pytest.fixture
@@ -161,3 +161,51 @@ def test_add_many_refuses_an_unknown_kind_before_writing(store):
             ]
         )
     assert store.history() == []
+
+
+def test_undo_revert_copies_the_reverted_row(store):
+    # ADR 0093 (amends 0046): Undo of a Revert is a new row copying the reverted one; append-only, no new kind
+    c = store.add(
+        "ch1-s001", "border.start", "set", 274.0, based_on="abc", producer="me", reason="why"
+    )
+    r = store.revert(c.id)
+    u = store.undo_revert(r.id)
+    assert (u.scene, u.target, u.kind, u.value, u.based_on, u.producer) == (
+        "ch1-s001",
+        "border.start",
+        "set",
+        274.0,
+        "abc",
+        "me",
+    )
+    assert u.reason == f"undoes revert #{r.id}" and u.supersedes is None and u.id > r.id
+    assert store.effective("ch1-s001", "border.start").id == u.id
+
+
+def test_undo_revert_refuses_a_revert_that_is_not_the_newest_on_its_target(store):
+    c = store.add("ch1-s001", "border.start", "set", 274.0)
+    r = store.revert(c.id)
+    store.add("ch1-s001", "border.start", "set", 275.0)
+    with pytest.raises(StaleUndo):
+        store.undo_revert(r.id)
+    assert store.effective("ch1-s001", "border.start").value == 275.0  # nothing written
+
+
+def test_undo_revert_looks_only_at_its_own_scene_and_target(store):
+    c = store.add("ch1-s001", "border.start", "set", 274.0)
+    r = store.revert(c.id)
+    store.add("ch1-s001", "border.end", "set", 400.0)
+    store.add("ch1-s002", "border.start", "set", 10.0)
+    assert store.undo_revert(r.id).value == 274.0
+
+
+def test_undo_revert_refuses_a_non_revert_a_missing_row_and_a_second_undo(store):
+    c = store.add("ch1-s001", "border.start", "set", 274.0)
+    with pytest.raises(ValueError):
+        store.undo_revert(c.id)
+    with pytest.raises(KeyError):
+        store.undo_revert(99999)
+    r = store.revert(c.id)
+    store.undo_revert(r.id)
+    with pytest.raises(StaleUndo):  # the copy is the newest row now
+        store.undo_revert(r.id)

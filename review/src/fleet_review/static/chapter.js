@@ -1,7 +1,8 @@
 // fleet-review's chapter view (ADR 0051, 0093): the strip, the scenes in story order and one detail panel for the
 // selection (a scene, a leftover, a skipped stretch or a line). chapter-plan.js holds the words, ranges, hash and
-// anchors; this file does the DOM. The payload has no text: a line's script and heard text are fetched one line at a
-// time when its view opens, and every string is set with textContent, never parsed as markup.
+// anchors; this file does the DOM. The payload carries each line's script text (ADR 0093), never heard text: a line's
+// view fetches its script and heard text one line at a time when it opens, and every string is set with textContent,
+// never parsed as markup.
 "use strict";
 const GOOD = 0.6;
 const BAND = 2;
@@ -318,8 +319,9 @@ async function chapterView() {
       const b = el("button", "rowbtn");
       b.type = "button";
       b.dataset.line = keyOf(l);
-      b.append(el("span", "num", clock(l.t)), el("span", "s", `Line ${l.order}`),
-               el("span", "w", l.score < GOOD ? "weak match" : ""));
+      const s = el("span", "s", l.text ?? `Line ${l.order}`);
+      if (l.text) s.title = l.text; // the row cuts the text to one line: the full line on hover
+      b.append(el("span", "num", clock(l.t)), s, el("span", "w", l.score < GOOD ? "weak match" : ""));
       b.addEventListener("click", () => openLine(l, "panel"));
       const li = el("li");
       li.append(b);

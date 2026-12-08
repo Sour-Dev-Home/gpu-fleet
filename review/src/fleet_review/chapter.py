@@ -1,8 +1,9 @@
 """The chapter view's data (ADR 0051): every scene in its queue state, a segmenter run's lines and acceptance deltas,
 and one line's script and heard text on request.
 
-The chapter payload carries no text from the game. Script lines (from the --table folder) and heard text (heard.json,
-derived text) are served one line per request, only on the maintainer's machine. The run files are optional;
+The chapter payload carries each line's script text (ADR 0093 amends 0051, the maintainer's yes: the scene panel lists
+it), never heard text. Heard text (heard.json, derived text) and the line view's script line are served one line per
+request, only on the maintainer's machine. The run files are optional;
 heard.json and report.json count only when their source_sha256 is borders.json's (lines.json has no hash: the same
 run writes it with borders.json).
 """
@@ -145,9 +146,11 @@ def chapter_payload(
     leftovers: Sequence[Leftover] = (),
     skipped: Sequence[Stretch] = (),
     extent_end: float = 0.0,
+    texts: dict[tuple[str, int], str] | None = None,
 ) -> dict:
-    """GET /api/chapter/{chapter}: ids, numbers and states only; never script or heard text. `leftovers` and
-    `skipped` are this chapter's (ADR 0090); `extent_end` is where its scenes end, so a leftover there is inside."""
+    """GET /api/chapter/{chapter}: ids, numbers, states and each line's script text (`texts`, keyed by event and
+    order; ADR 0093), never heard text. `leftovers` and `skipped` are this chapter's (ADR 0090); `extent_end` is
+    where its scenes end, so a leftover there is inside."""
     scenes = []
     for v in views:
         s = v.borders
@@ -170,7 +173,10 @@ def chapter_payload(
             }
         )
     keys = ("scene", "event", "order", "t", "end", "score")
-    lines = [{k: x[k] for k in keys} for x in run.lines or []]
+    lines = [
+        {**{k: x[k] for k in keys}, "text": (texts or {}).get((x["event"], x["order"]))}
+        for x in run.lines or []
+    ]
     return {
         "chapter": chapter,
         "duration": max(

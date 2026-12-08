@@ -155,7 +155,9 @@ def test_demo_rebuild_drops_the_last_runs_place_me_files(tmp_path, fake_ffmpeg):
     assert not (data / "d1" / "bible.placed.json").exists()
 
 
-def test_demo_has_a_chapter_run_with_invented_text_kept_out_of_the_payload(tmp_path, fake_ffmpeg):
+def test_demo_has_a_chapter_run_with_invented_text_and_only_the_script_in_the_payload(
+    tmp_path, fake_ffmpeg
+):
     from conftest import BASE, PORT, TOKEN
     from fastapi.testclient import TestClient
     from fleet_review.app import create_app
@@ -187,8 +189,11 @@ def test_demo_has_a_chapter_run_with_invented_text_kept_out_of_the_payload(tmp_p
     }  # fmt: skip
     assert sum(x["score"] < 0.6 for x in body["lines"]) == 4
     lines_json = (data / "d1" / "lines.json").read_text(encoding="utf-8")
+    by_order = {x["order"]: x["text"] for x in body["lines"]}
     for _, order, *_, script, heard in LINES:
-        assert script not in r.text and heard not in r.text and script not in lines_json, order
+        # ADR 0093: the payload carries the script text, never the heard text; lines.json holds neither
+        assert by_order[order] == script, order
+        assert heard not in r.text and script not in lines_json, order
     event = next(
         x["event"] for x in body["lines"] if x["order"] == 3
     )  # a line is its event plus its order

@@ -2,6 +2,7 @@ import pytest
 from fleet_review.pages import (
     QueuePage,
     chapter_page,
+    fine_clock,
     history_page,
     queue_page,
     scene_page,
@@ -321,8 +322,9 @@ def test_history_is_grouped_by_border_newest_first_in_each(store):
     e2 = store.add("ch1-s001", "border.end", "set", 436.013)
     html = history_page("ch1-s001", store.history("ch1-s001"))
     pos = {c.id: html.index(f">#{c.id}<") for c in (s1, e1, s2, e2)}
-    assert html.index("<h2>Start</h2>") < pos[s2.id] < pos[s1.id] < html.index("<h2>End</h2>")
-    assert html.index("<h2>End</h2>") < pos[e2.id] < pos[e1.id]
+    start, end = "<h2 tabindex=-1>Start</h2>", "<h2 tabindex=-1>End</h2>"
+    assert html.index(start) < pos[s2.id] < pos[s1.id] < html.index(end)
+    assert html.index(end) < pos[e2.id] < pos[e1.id]
 
 
 def test_window_is_30_s_or_50_s_and_never_negative(data, store):
@@ -457,7 +459,7 @@ def test_history_page_escapes_and_offers_revert(store):
 def test_history_shortens_long_values_without_breaking_an_entity(store):
     c = store.add("ch1-s002", "card", "set", "&" * 300)
     html = history_page("ch1-s002", [c])
-    assert "&amp</td>" not in html and "&am</td>" not in html and "&a</td>" not in html
+    assert "&amp</span>" not in html and "&am</span>" not in html and "&a</span>" not in html
 
 
 def test_history_offers_revert_only_on_what_is_in_effect(store):
@@ -468,10 +470,10 @@ def test_history_offers_revert_only_on_what_is_in_effect(store):
     end = store.add("ch1-s001", "border.end", "set", 436.013)
     undo = store.revert(old.id)
     html = history_page("ch1-s001", store.history("ch1-s001"))
-    assert html.index(f">#{undo.id}<") < html.index(f">#{old.id}<"), "newest first"
+    assert html.index(f"<td class=id>#{undo.id} ") < html.index(f">#{old.id}<"), "newest first"
     assert f"data-revert='{new.id}'" in html and f"data-revert='{end.id}'" in html
     assert f"data-revert='{old.id}'" not in html and f"data-revert='{undo.id}'" not in html
-    assert f"reverted by #{undo.id}" in html
+    assert f"<td class=id>#{undo.id} <span>&rarr; #{old.id}</span></td>" in html
     assert html.count("in effect") == 2
 
 
@@ -1115,6 +1117,94 @@ def test_chapter_plots_sit_on_the_night_film_stage():
     assert html.index("class='stage plot'") > html.index("id=strip ")
 
 
+@pytest.mark.parametrize(
+    ("t", "text"), [(84.0, "1:24.00"), (59.999, "1:00.00"), (0.5, "0:00.50"), (274.043, "4:34.04")]
+)
+def test_fine_clock_rounds_centiseconds(t, text):
+    assert fine_clock(t) == text
+
+
+def test_history_says_in_effect_once_and_kinds_in_sentence_case(store):
+    store.add("ch1-s001", "border.start", "confirm", 273.0)
+    store.add("ch1-s001", "border.start", "set", 274.043)
+    html = history_page("ch1-s001", store.history("ch1-s001"))
+    assert "<td class=w>Confirm</td>" in html and "<td class=w>Set</td>" in html
+    assert "class='kind" not in html and "class='live'" not in html
+    assert html.count("in effect") == 1 and "<span class='pill ok'>in effect</span>" in html
+    assert "<button type=button class=btn data-revert=" in html  # ink, not a chip colour
+
+
+def test_history_header_link_fold_and_switch(store):
+    store.add("ch1-s001", "border.start", "set", 270.0)
+    store.add("ch1-s001", "border.end", "set", 400.0)
+    html = history_page("ch1-s001", store.history("ch1-s001"))
+    head = html[: html.index("<div class=work>")]
+    assert "pill" not in head and "save" not in head and "Your corrections, newest first" in head
+    assert "<details class=how><summary>How this page works</summary>" in html
+    back = "<a class=back href='/scene/ch1-s001'>&larr; Back to the scene</a>"
+    assert html.index(back) < html.index("<div id=history-tables>")
+    assert html.index(
+        "</div><p class=ids><label class=check><input type=checkbox id=show-ids> Show record ids</label></p>"
+    ) > html.index("<div id=history-tables>")
+
+
+def test_history_values_are_clock_times_and_counts_with_json_behind_the_ids(store):
+    import re
+
+    store.add("ch1-s001", "border.start", "set", 84.0)
+    store.add("ch1-s001", "pass2", "set", {"entries": [{"id": f"e{i}"} for i in range(7)]})
+    store.add(
+        "ch1-s001",
+        "pass2.verdict",
+        "set",
+        {"model": "m", "entries": {f"e{i}": "correct" for i in range(5)}},
+    )
+    store.add("ch1-s001", "card", "set", {"time_of_day": "day"})
+    html = history_page("ch1-s001", store.history("ch1-s001"))
+    assert "<td class='v num'>1:24.00</td>" in html
+    assert (
+        "<td class=v>7 texts<span class=json>" in html
+        and "<td class=v>5 verdicts<span class=json>" in html
+    )
+    assert "<td class=v>the scene card<span class=json>" in html
+    for name in ("Start", "Pass 2 texts", "Verdicts", "Scene card"):
+        assert f"<h2 tabindex=-1>{name}</h2>" in html
+    assert re.search(r"<td class='when dim'>\d{1,2} [A-Z][a-z]{2}, \d\d:\d\d</td>", html)
+
+
+def test_revert_names_the_value_that_comes_back(store):
+    store.add("ch1-s001", "border.start", "confirm", 84.0)
+    store.add("ch1-s001", "border.start", "set", 85.5)
+    store.add("ch1-s001", "border.end", "set", 120.0)
+    html = history_page("ch1-s001", store.history("ch1-s001"))
+    assert "data-back='Start is 1:24.00 again.'" in html
+    assert "data-back='End is the machine&#x27;s again.'" in html
+
+
+def test_history_place_clicks_revert_per_entity_with_their_own_message(store):
+    a1 = store.add("ch1", "place", "set", {"id": "char-01", "x": 0.1, "y": 0.1})
+    b1 = store.add("ch1", "place", "set", {"id": "char-02", "x": 0.2, "y": 0.2})
+    b2 = store.add("ch1", "place", "set", {"id": "char-02", "x": 0.3, "y": 0.3})
+    html = history_page("ch1", store.history("ch1"))
+    assert f"data-revert='{a1.id}' data-back='Placed speakers is the machine&#x27;s again.'" in html
+    assert f"data-revert='{b2.id}' data-back='Placed speakers: the earlier value is back.'" in html
+    assert f"data-revert='{b1.id}'" not in html
+
+
+def test_history_ids_and_an_undo_copy(store):
+    c = store.add("ch1-s001", "border.start", "set", 84.0)
+    r = store.revert(c.id)
+    u = store.undo_revert(r.id)
+    html = history_page("ch1-s001", store.history("ch1-s001"))
+    assert f"<td class=id>#{r.id} <span>&rarr; #{c.id}</span></td>" in html
+    assert "<span class=dim>reverted</span>" in html and "reverted by" not in html
+    assert "<td class=v>undoes 1:24.00</td>" in html
+    assert (
+        "<td class='why dim'>undid a revert</td>" in html and f"undoes revert #{r.id}" not in html
+    )
+    assert f"data-revert='{u.id}'" in html
+
+
 def test_history_tables_share_their_column_widths(store):
     # UI review M-14: Start and End are separate tables; fixed columns keep them aligned
     store.add("ch1-s001", "border.start", "set", 270.0)
@@ -1123,11 +1213,11 @@ def test_history_tables_share_their_column_widths(store):
     assert html.count("<colgroup>") == 2 and "class='pill ok'>in effect<" in html
 
 
-@pytest.mark.parametrize(("n", "text"), [(0, "0 saves"), (1, "1 save"), (2, "2 saves")])
-def test_history_pill_counts_saves_in_the_singular_and_plural(store, n, text):
+@pytest.mark.parametrize("n", [0, 1, 2])
+def test_history_header_has_no_count_and_no_primary(store, n):
     cs = [store.add("ch1-s001", "border.start", "set", 270.0 + i) for i in range(n)]
     html = history_page("ch1-s001", cs)
-    assert f"<span class='pill plain'>{text}</span>" in html
+    assert "pill plain" not in html
     assert "class='btn p'" not in html
 
 
@@ -1147,7 +1237,21 @@ def _listen_html(data, store, has_v2):
 def test_history_labels_the_leftover_target(store):
     store.add("ch1-x001", "leftover", "set", {"chapter": "ch1", "as": "skip"})
     html = history_page("ch1-x001", store.history("ch1-x001"))
-    assert "<h2>Leftover</h2>" in html
+    assert "<h2 tabindex=-1>Leftover</h2>" in html
+
+
+def test_history_page_loads_its_script_and_review_js_no_longer_reloads_on_revert(store):
+    from fleet_review.pages import asset, asset_url
+
+    store.add("ch1-s001", "border.start", "set", 270.0)
+    html = history_page("ch1-s001", store.history("ch1-s001"))
+    assert asset_url("history.js") in html
+    js = asset("history.js").decode()
+    assert "/undo`" in js and "location.reload" not in js
+    review = asset("review.js").decode()
+    assert "revertButtons" not in review
+    # U is a fallback: a page's own U handler (queue, chapter, listen, pass 2) prevents the default and wins
+    assert "e.defaultPrevented" in review and 'querySelector("#toast.show .undo")' in review
 
 
 def test_scene_page_kicker_words(data, store):
@@ -1359,3 +1463,26 @@ def test_leftover_wiring_and_toast_restore_live_in_review_js_once():
         assert name in review, name
     assert "wireLeftover(" in queue and "takeToast()" in queue and "undoFor(" in queue
     assert "This stretch changed" not in queue and "/revert`" not in queue
+
+
+def test_history_names_target_offers_revert_without_a_toast_undo(store):
+    # the server refuses Undo for names (400: the names keep their own Undo), so the button must not promise one
+    n = store.add("ch1", "names", "set", {"id": "char-01", "name": "Ada"})
+    html = history_page("ch1", store.history("ch1"))
+    assert f"data-revert='{n.id}'" in html and "data-no-undo" in html
+    other = store.add("ch1", "place", "set", {"id": "char-01", "x": 0.1, "y": 0.1})
+    html = history_page("ch1", store.history("ch1"))
+    assert f"data-revert='{other.id}' data-back=" in html
+    assert html.count("data-no-undo") == 1
+
+
+def test_history_js_checks_ok_on_redraw_and_keeps_the_undone_answer():
+    from fleet_review.pages import asset
+
+    js = asset("history.js").decode()
+    assert "if (!r.ok) throw" in js
+    assert "data-no-undo" in js or "noUndo" in js
+    undo = js[js.index("async function undo") : js.index("let busy")]
+    # the Undo is written once the POST returns: a failing redraw must not turn "Undone." into an error
+    assert undo.index("try { await redraw") < undo.index('toast("Undone.")')
+    assert "catch (_)" in undo and undo.count("catch (") == 2
