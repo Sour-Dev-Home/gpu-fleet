@@ -58,9 +58,12 @@ try {
         if ($version) {
             $run = Join-Path (Join-Path $root ('app-' + $version)) 'run.ps1'
             # That version's session (Ollama, the worker, Ctrl+C), in this window and under this lock. It returns
-            # its end message (its last output).
-            $out = @(& $run -Root $root -Version $version -Runner $Runner -TestMode:$TestMode)
-            if ($out.Count -gt 0) { $script:end = [string]$out[$out.Count - 1] }
+            # its end message as @{ FleetEnd = '...' } (the last one wins). Its output streams to the window; only
+            # that hashtable is kept, anything else passes through. No FleetEnd: 'Stopped.'.
+            $script:end = 'Stopped.'
+            & $run -Root $root -Version $version -Runner $Runner -TestMode:$TestMode | ForEach-Object {
+                if ($_ -is [hashtable] -and $_.ContainsKey('FleetEnd')) { $script:end = [string]$_['FleetEnd'] } else { $_ }
+            }
         }
     } catch {
         # Any version's run.ps1, a broken one too: the launcher still ends with a message and a prompt.

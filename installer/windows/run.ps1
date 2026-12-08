@@ -162,4 +162,4 @@ try {
 }
 # The launcher shows it and waits for Enter, after releasing its lock: a window left open must not block install.cmd
 # or another start.
-return $message
+return @{ FleetEnd = $message }

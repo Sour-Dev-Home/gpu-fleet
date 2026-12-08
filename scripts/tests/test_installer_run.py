@@ -523,7 +523,12 @@ def test_a_users_ollama_with_a_model_loaded_stops_even_under_auto():
 def test_run_returns_its_end_message_and_never_prompts():
     # The launcher holds the lock while run.ps1 runs: a prompt in here would keep it held while the window waits.
     assert "ReadLine" not in RUN and "Read-Host" not in RUN
-    assert RUN.rstrip().endswith("return $message")
+    assert RUN.rstrip().endswith("return @{ FleetEnd = $message }")
+
+
+def test_start_keeps_only_a_fleetend_hashtable_and_streams_the_rest():
+    assert "$_ -is [hashtable]" in START and "ContainsKey('FleetEnd')" in START
+    assert "@(& $run" not in START
 
 
 on_windows = pytest.mark.skipif(
@@ -569,6 +574,17 @@ def fake_install(shell, tmp_path, run_body):
     return local, root
 
 
+def skip_unless_lock_free(shell):
+    """These tests take the real Local\\FleetWorker lock (no production override of its name): when it is held,
+    skip rather than fail."""
+    script = (
+        "$m = Enter-FleetLock; $ok = $null -ne $m; "
+        "if ($ok) { $m.ReleaseMutex(); $m.Dispose() }; $ok | ConvertTo-Json"
+    )
+    if ps(shell, script) is not True:
+        pytest.skip("a Fleet window or another test run holds the lock")
+
+
 def launch(shell, local, *args):
     _, env = ps_command(shell, "")
     env["LOCALAPPDATA"] = str(local)
@@ -608,7 +624,8 @@ def finish(proc):
 def test_start_runs_the_installed_version_when_the_broker_is_unreachable(
     shell, tmp_path, args, runner
 ):
-    local, root = fake_install(shell, tmp_path, "return 'Stopped.'\n")
+    skip_unless_lock_free(shell)
+    local, root = fake_install(shell, tmp_path, "return @{ FleetEnd = 'Stopped.' }\n")
     out, err = finish(launch(shell, local, *args))
     assert "Could not check for updates" in out, (out, err)
     ran = json.loads((root / "ran.json").read_text(encoding="utf-8"))
@@ -621,15 +638,32 @@ def test_start_runs_the_installed_version_when_the_broker_is_unreachable(
     "run_body, no_version, shown",
     [
         # run.ps1 hands its end message back: the launcher shows it once the lock is free.
-        ("return 'The worker stopped: the end.'\n", False, "The worker stopped: the end."),
+        (
+            "return @{ FleetEnd = 'The worker stopped: the end.' }\n",
+            False,
+            "The worker stopped: the end.",
+        ),
+        # Stray output is shown, and only the FleetEnd hashtable is the message.
+        (
+            "'stray line'\n@{ other = 1 } | Out-Null\nreturn @{ FleetEnd = 'x' }\n",
+            False,
+            "x",
+        ),
+        # No FleetEnd at all: 'Stopped.'.
+        ("return\n", False, "Stopped."),
         # A broken bundle must not take the launcher down with it.
         ("throw 'a broken bundle'\n", False, "Something went wrong: a broken bundle"),
         # No version installed: told so, with the lock free for install.cmd.
-        ("return 'Stopped.'\n", True, "No worker version is installed. Run install.cmd again."),
+        (
+            "return @{ FleetEnd = 'Stopped.' }\n",
+            True,
+            "No worker version is installed. Run install.cmd again.",
+        ),
     ],
-    ids=["end-message", "run-throws", "no-version"],
+    ids=["end-message", "stray-output", "no-fleetend", "run-throws", "no-version"],
 )
 def test_start_prompts_only_after_releasing_the_lock(shell, tmp_path, run_body, no_version, shown):
+    skip_unless_lock_free(shell)
     local, root = fake_install(shell, tmp_path, run_body)
     if no_version:
         (root / "current.txt").unlink()
@@ -649,6 +683,15 @@ def test_start_prompts_only_after_releasing_the_lock(shell, tmp_path, run_body, 
         assert ps(shell, script) is True
     finally:
         finish(proc)
+
+
+@on_windows
+@pytest.mark.parametrize("shell", SHELLS, ids=shell_id)
+def test_start_shows_the_stray_output_of_run(shell, tmp_path):
+    skip_unless_lock_free(shell)
+    local, _root = fake_install(shell, tmp_path, "'stray line'\nreturn @{ FleetEnd = 'x' }\n")
+    out, err = finish(launch(shell, local))
+    assert "stray line" in out and out.index("stray line") < out.index("x\n"), (out, err)
 
 
 def test_start_and_uninstall_take_the_installers_lock():
