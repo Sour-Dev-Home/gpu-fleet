@@ -80,3 +80,13 @@ def test_the_cli_prints_ids_and_counts_never_names(tmp_path, capsys):
     )
     out = capsys.readouterr().out
     assert "char-01" in out and "precision" in out and "Gallica" not in out and "Russell" not in out
+
+
+def test_seen_appearances_are_not_counted_as_outside_cast_misses():
+    # ADR 0097: a seen shot the reviewer confirmed is no line's shot, so it is no cast-stage miss
+    gold = _e("char-01", "Gallica", {"s2": [3]}, [])
+    gold["appearances"] = [{"scene": "s2", "shots": [3], "via": "spoken"},
+                           {"scene": "s2", "shots": [7], "via": "seen"}]  # fmt: skip
+    draft = {"entities": [_e("char-01", "Gallica", {"s2": [3]}, [("s2", 3)])]}
+    row = score.score(draft, {"entities": [gold]})["rows"][0]
+    assert (row["tp"], row["fp"], row["fn"], row["outside"]) == (1, 0, 0, 0)

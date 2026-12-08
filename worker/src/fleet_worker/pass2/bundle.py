@@ -140,6 +140,18 @@ def _names(raw: bytes) -> list[dict]:
     return speakers
 
 
+def _checked_bible(entities):
+    """bible.json's entities (ADR 0097): an appearance's `via` is "spoken" or "seen" (missing reads as spoken); any
+    other value is refused, naming the entity, rather than read as seen."""
+    for e in entities if isinstance(entities, list) else []:
+        for a in e.get("appearances", []) if isinstance(e, dict) else []:
+            if a.get("via", "spoken") not in ("spoken", "seen"):
+                raise ChapterError(
+                    f"bible.json: {e.get('id')}: an appearance's via is not spoken or seen"
+                )
+    return entities
+
+
 def _roles(raw: bytes) -> list[str]:
     """names.json's roles (ADR 0070), checked by _names: speakers whose box shows a role from line 1."""
     return list(_doc(raw, "names.json").get("roles", []))
@@ -217,7 +229,9 @@ def load_chapter(data: Path, chapter: str, table: Path, *, need_bible: bool = Tr
         names=_names(names_raw),
         roles=_roles(names_raw),
         names_sha256=hashlib.sha256(names_raw).hexdigest(),
-        bible=_doc(bible_raw, "bible.json", "entities") if bible_raw is not None else [],
+        bible=_checked_bible(_doc(bible_raw, "bible.json", "entities"))
+        if bible_raw is not None
+        else [],
         bible_sha256=hashlib.sha256(bible_raw).hexdigest() if bible_raw is not None else "",
         boxes=boxes,
         choices=_doc(choices_raw, "choices.json", "scenes") if choices_raw is not None else {},
@@ -345,11 +359,19 @@ def build_scene(ch: Chapter, data: Path, scene: str, cfg: dict, cps: float) -> S
     def via(b: dict) -> str:
         """ADR 0097: "spoken" when the character speaks in this scene (an appearance with no `via`, as in a bible
         confirmed before it, is spoken), else "seen": present and silent."""
+        # a line in this scene's dialogue is theirs even when they are off camera (no spoken appearance)
+        who = {s.casefold() for s in [b["speaker"], *b.get("also_speakers", [])] if s}
+        if any(
+            isinstance(r.get("speakerName"), str) and r["speakerName"].casefold() in who
+            for r in rows
+        ):
+            return "spoken"
         kinds = {a.get("via", "spoken") for a in b["appearances"] if a["scene"] == scene}
         return "spoken" if "spoken" in kinds else "seen"
 
     bible = [{"id": b["id"], "label": b["label"], "full": b["full"], "first_here": b["first"]["scene"] == scene,
-              "first_entry": first_entry(b) if b["first"]["scene"] == scene else None, "via": via(b)}
+              "first_entry": first_entry(b) if b["first"]["scene"] == scene else None, "via": via(b),
+              "shots": sorted({n for a in b["appearances"] if a["scene"] == scene for n in a["shots"]})}
              for b in here]  # fmt: skip
     card_path = data / scene / "card.json"
     bundle = {"scene": scene, "kind": kind, "length": round(end - start, 3), "shots": shots, "dialogue": dialogue,

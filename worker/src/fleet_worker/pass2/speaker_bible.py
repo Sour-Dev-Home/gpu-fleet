@@ -16,7 +16,7 @@ from ..packaged import load_schema
 from . import evt
 from .bible import BIBLE_ATTEMPTS, BibleError, bible_problems
 from .bundle import Chapter, Skip, canonical, estimate, scene_shots
-from .cast import cast, speaker_ids
+from .cast import cast, speaker_ids, spoken_shots
 from .config import BIBLE_VERSION, GEOMETRY_BIBLE_VERSION, TEXT_BIBLE_VERSION
 from .evt import Evt
 from .frames import Frames, FramesError, crop_rect, frame_time
@@ -718,6 +718,10 @@ def run(
         every = cast(ch, data, len(ch.lines) + 1)
         spoken = {e["speaker"]: {(c["scene"], c["shot"]) for c in e["candidates"]}
                   for e in (every if not isinstance(every, Skip) else [])}  # fmt: skip
+        for who, shots in spoken_shots(
+            ch, data
+        ).items():  # a line over 3+ shots also speaks in the middle ones
+            spoken.setdefault(who, set()).update(shots)
         sugs = seen_suggestions(ch, staging, spoken, sids)
         for e in entities:
             if e.get("speaker") in sugs:

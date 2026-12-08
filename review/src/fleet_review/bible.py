@@ -307,6 +307,46 @@ def merge_suggestions(a: list[dict], b: list[dict], scene_order: list[str]) -> l
             for _, v in sorted(by.items(), key=lambda kv: pos.get(kv[0], len(pos)))]  # fmt: skip
 
 
+def merged_answers(
+    before: list[dict], after: list[dict], answers: dict[str, dict[str, bool]], keep: str, drop: str
+) -> dict[str, bool]:
+    """The kept card's seen answers after a merge: the dropped card's carry over, the kept card's win where both
+    answered a scene, and a scene the union gave more shots than the kept card's answer covered is unanswered again."""
+
+    def shots(ents: list[dict], id_: str) -> dict[str, set[int]]:
+        e = next((x for x in ents if x["id"] == id_), {})
+        return {s["scene"]: set(s["shots"]) for s in e.get("seen_suggestions") or []}
+
+    was, now = shots(before, keep), shots(after, keep)
+    mine = answers.get(keep, {})
+    out = {**answers.get(drop, {}), **mine}
+    return {s: v for s, v in out.items() if s in now and not (s in mine and now[s] != was.get(s))}
+
+
+def apply_merged_answers(
+    store: Store, chapter: str, sha: str, producer: str, before: list[dict], after: list[dict],
+    keep: str, drop: str,
+) -> list[int]:  # fmt: skip
+    """Write what `merged_answers` says as corrections on the kept card (a set row, or a revert of each live row of
+    a cleared scene). Returns the new correction ids."""
+    answers = current_seen(store, chapter, sha, before)
+    want = merged_answers(before, after, answers, keep, drop)
+    have = answers.get(keep, {})
+    ids = []
+    for scene, v in want.items():
+        if have.get(scene) != v:
+            value = {"id": keep, "scene": scene, "accept": v}
+            ids.append(store.add(chapter, SEEN, "set", value, based_on=sha, producer=producer).id)
+    for scene in set(have) - set(want):
+        hist = store.history(chapter)
+        undone = {c.supersedes for c in hist if c.kind == "revert"}
+        for c in hist:
+            if (c.target == SEEN and c.kind != "revert" and c.id not in undone and c.based_on == sha
+                    and c.value["id"] == keep and c.value["scene"] == scene):  # fmt: skip
+                ids.append(store.revert(c.id).id)
+    return ids
+
+
 def seen_rows(e: dict, answers: dict[str, bool]) -> list[dict]:
     """A card's suggestions as the page lists them: likely first, then possible, each in chapter order (the draft's
     order), with the saved answer (None while unanswered)."""

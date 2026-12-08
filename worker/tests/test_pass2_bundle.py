@@ -79,6 +79,7 @@ def test_first_here_points_to_the_entry_holding_the_first_shot(tmp_path):
             "full": "A courier in a red scarf.",
             "first_here": True,
             "first_entry": "box:demo_002:3",
+            "shots": [2, 3],
             "via": "spoken",  # ADR 0097: a bible without `via` (ch1's confirmed one) reads as spoken
         }
     ]
@@ -98,7 +99,7 @@ COURIER = {"id": "char-01", "kind": "character", "label": "the courier", "full":
            "speaker": "Ilse", "first": {"scene": "ch1-s002", "shot": 2},
            "appearances": [{"scene": "ch1-s002", "shots": [2], "via": "spoken"}]}  # fmt: skip
 GUARD = {"id": "char-02", "kind": "character", "label": "the guard", "full": "A tall guard in grey mail.",
-         "speaker": "Bram", "first": {"scene": "ch1-s002", "shot": 4},
+         "speaker": "Cato", "first": {"scene": "ch1-s002", "shot": 4},
          "appearances": [{"scene": "ch1-s002", "shots": [4], "via": "seen"}]}  # fmt: skip
 
 
@@ -114,6 +115,15 @@ def test_a_character_only_seen_in_the_scene_is_in_the_cast_marked_seen(tmp_path)
     guard = next(b for b in inp.bundle["bible"] if b["id"] == "char-02")
     assert guard["first_here"] is True and guard["first_entry"] is not None
     assert validate_doc(inp.bundle, load_schema("pass2-bundle-v3")) == []
+
+
+def test_a_speaker_with_only_a_seen_appearance_is_spoken_when_a_line_is_theirs(tmp_path):
+    # Bram has a line in ch1-s002 but is off camera there: the model must not be told he is silent
+    bram = {**GUARD, "speaker": "Bram"}
+    also = {**GUARD, "id": "char-03", "speaker": "Nobody", "also_speakers": ["bram"]}
+    inp = _with_bible(tmp_path, [COURIER, bram, also])
+    assert {b["id"]: b["via"] for b in inp.bundle["bible"]} == {
+        "char-01": "spoken", "char-02": "spoken", "char-03": "spoken"}  # fmt: skip
 
 
 def test_a_character_both_spoken_and_seen_in_a_scene_is_spoken_there(tmp_path):
@@ -384,3 +394,24 @@ def test_the_speaker_bible_guard_leaves_a_role_out(tmp_path):
 def test_names_json_refuses_bad_roles(tmp_path, bad):
     with pytest.raises(bundle.ChapterError, match="roles"):
         _with_roles(tmp_path, bad)
+
+
+def test_an_unknown_via_in_bible_json_is_refused_naming_the_entity(tmp_path):
+    ent = {**COURIER, "appearances": [{"scene": "ch1-s002", "shots": [2], "via": "Spoken"}]}
+    make_chapter(tmp_path / "data", tmp_path / "table")
+    write(tmp_path / "data" / "ch1" / "bible.json",
+          {"schema": "bible-v1", "chapter": "ch1", "entities": [ent]})  # fmt: skip
+    with pytest.raises(bundle.ChapterError, match="char-01"):
+        bundle.load_chapter(tmp_path / "data", "ch1", tmp_path / "table")
+
+
+def test_each_bible_entry_names_the_scene_shots_it_appears_in_both_kinds(tmp_path):
+    both = {**COURIER, "appearances": [{"scene": "ch1-s002", "shots": [2, 3], "via": "spoken"},
+                                       {"scene": "ch1-s002", "shots": [5], "via": "seen"},
+                                       {"scene": "ch1-s009", "shots": [1]}]}  # fmt: skip
+    inp = _with_bible(tmp_path, [both, GUARD])
+    assert {b["id"]: b["shots"] for b in inp.bundle["bible"]} == {
+        "char-01": [2, 3, 5],
+        "char-02": [4],
+    }
+    assert validate_doc(inp.bundle, load_schema("pass2-bundle-v3")) == []

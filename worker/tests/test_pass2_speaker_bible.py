@@ -695,3 +695,24 @@ def test_a_speaker_with_no_answer_is_recorded_with_none(tmp_path):
         "attempts": [],
         "answer": None,
     }
+
+
+def test_a_line_spanning_three_shots_makes_its_middle_shot_spoken_too(tmp_path):
+    import dataclasses
+
+    ch = _ch(
+        tmp_path
+    )  # shots start at 0, 2, 4, 6.5, 9 s: Ilse's line from 3.0 s to 7.0 s covers shots 2, 3, 4
+    long = {
+        "scene": "ch1-s002",
+        "event": "demo_002",
+        "order": 5,
+        "t": 103.0,
+        "end": 107.0,
+        "score": 0.9,
+    }
+    ch = dataclasses.replace(ch, lines=[*ch.lines, long])
+    ilse = speaker_bible.run(ch, tmp_path / "data", _good, "m:1", "d" * 64, config.defaults(),
+                             evts={"ch1-s002": _staged()})["entities"][0]  # fmt: skip
+    suggested = {n for s in ilse["seen_suggestions"] for n in s["shots"]}
+    assert not suggested & {2, 3, 4}, suggested  # shot 3 is in the middle of her line

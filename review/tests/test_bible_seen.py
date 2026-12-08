@@ -185,3 +185,58 @@ def test_merging_keeps_both_cards_suggestions_and_a_split_off_card_gets_none():
     out = bible.split([two], "char-01", ["ch1-s003"], ORDER)
     new = next(e for e in out if e["id"] != "char-01")
     assert "seen_suggestions" not in new
+
+
+# ---- a merge carries the answers (ADR 0097) ----
+
+A = {
+    **ENTS[0],
+    "seen_suggestions": [
+        {"scene": "ch1-s001", "shots": [1], "level": "likely"},
+        {"scene": "ch1-s003", "shots": [4], "level": "possible"},
+    ],
+}
+B = {**ENTS[1], "seen_suggestions": [{"scene": "ch1-s001", "shots": [1, 2], "level": "possible"},
+                                     {"scene": "ch1-s002", "shots": [3], "level": "likely"}]}  # fmt: skip
+
+
+def test_merge_answers_carry_over_keep_wins_and_grown_scenes_are_cleared():
+    before = [A, B]
+    after = bible.merge(before, "char-01", "char-02", ORDER)
+    answers = {"char-01": {"ch1-s001": True, "ch1-s003": False},
+               "char-02": {"ch1-s001": False, "ch1-s002": True}}  # fmt: skip
+    got = bible.merged_answers(before, after, answers, "char-01", "char-02")
+    # s001 grew from [1] to [1, 2] under the kept card's answer: unanswered again; s002 comes from the dropped card
+    assert got == {"ch1-s002": True, "ch1-s003": False}
+    same = bible.merged_answers(
+        before,
+        after,
+        {"char-01": {"ch1-s001": True}, "char-02": {"ch1-s001": False}},
+        "char-01",
+        "char-02",
+    )
+    assert same == {}  # nothing but the grown scene
+    ungrown = [
+        {**A, "seen_suggestions": [{"scene": "ch1-s001", "shots": [1, 2], "level": "likely"}]},
+        B,
+    ]
+    both = bible.merged_answers(ungrown, bible.merge(ungrown, "char-01", "char-02", ORDER),
+                                {"char-01": {"ch1-s001": True}, "char-02": {"ch1-s001": False}},
+                                "char-01", "char-02")  # fmt: skip
+    assert both == {"ch1-s001": True}  # both answered, no new shots: the kept card's answer wins
+
+
+def test_merging_in_the_app_keeps_the_dropped_cards_answers(client, data, store):  # noqa: F811
+    draft(data / "ch1", [A, B])
+    assert _seen(client, "ch1-s003", False).status_code == 200  # on char-01
+    r = client.post(
+        URL, json={"action": "seen", "id": "char-02", "scene": "ch1-s002", "accept": True}
+    )
+    assert r.status_code == 200, r.text
+    assert _seen(client, "ch1-s001", True).status_code == 200  # char-01's [1]: will grow
+    r = client.post(URL, json={"action": "merge", "keep": "char-01", "drop": "char-02"})
+    assert r.status_code == 200, r.text
+    st = bible.bible_state(data / "ch1", "ch1", store, ORDER)
+    assert bible.current_seen(store, "ch1", st.draft_sha, st.entities) == {
+        "char-01": {"ch1-s002": True, "ch1-s003": False}
+    }

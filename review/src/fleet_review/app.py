@@ -1377,6 +1377,11 @@ def create_app(
             chapter, bible.TARGET, kind, new, based_on=st.draft_sha, producer=st.draft["model"]
         )
         recorded = [c.id]
+        if action == "merge":  # ADR 0097: the dropped card's seen answers move to the kept card
+            recorded += bible.apply_merged_answers(
+                store, chapter, st.draft_sha, st.draft["model"], st.entities, new,
+                body["keep"], body["drop"],
+            )  # fmt: skip
         moved = body["scenes"] if action == "split" else []
         if action == "split" and any(
             k.rpartition(":")[0] in moved for k in marks.get(body["id"], {})

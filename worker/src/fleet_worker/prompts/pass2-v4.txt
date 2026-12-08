@@ -9,7 +9,7 @@ where timed, "room" (seconds) and "fits_chars" (how many characters fit), "brief
 characters its "brief" and "full" may hold, and "brief_words" and "full_words", the most words that fit in them.
 "bible" lists the people and places seen. Each bible entity has "via": "spoken" when it speaks in this scene, or
 "seen" when it is on screen but does not speak in this scene: a "seen" person is present and silent, so name them
-where they are visible, never as the speaker of a line, and never give them words.
+in the entries holding the shots in the entity's "shots", never as the speaker of a line, and never give them words.
 
 Describe what the audio does not carry: who appears, what they do, where, what changes, and on-screen text that
 carries story. Do not restate what a line says and never quote the dialogue. When a line refers to something visible

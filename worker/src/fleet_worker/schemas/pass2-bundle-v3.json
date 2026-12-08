@@ -62,11 +62,12 @@
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["id", "label", "full", "first_here", "first_entry", "via"],
+        "required": ["id", "label", "full", "first_here", "first_entry", "via", "shots"],
         "properties": {
           "id": { "type": "string" }, "label": { "type": "string" }, "full": { "type": "string" },
           "first_here": { "type": "boolean" }, "first_entry": { "type": ["string", "null"] },
-          "via": { "enum": ["spoken", "seen"] }
+          "via": { "enum": ["spoken", "seen"] },
+          "shots": { "type": "array", "items": { "type": "integer" } }
         }
       }
     },
