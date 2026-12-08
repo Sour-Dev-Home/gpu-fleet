@@ -1032,7 +1032,7 @@ list. Data class `open`: only the scene's own files leave the PC.
 first use: `FLEET_CACHE`, else `%LOCALAPPDATA%\fleet` (Windows) or `~/.cache/fleet`. Inputs are cached there too
 (`FLEET_INPUT_CACHE_GB`, default 5), so a machine downloads each scene once. Needs worker 0.0.10 or later (the
 `worker-v0.0.10` release; the Colab notebook installs a release wheel).
-- Laptop (Windows, installed with the installer): update it to 0.0.10 or later (build the installer for that version,
+- Laptop (Windows, installed with the installer): update it to 0.0.11 or later (build the installer for that version,
   as in "Adding a contributor" step 4, and run `install.cmd` on the laptop: an update keeps the token and the model,
   no invite needed), then start it from a terminal with the job kinds:
   `powershell -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\FleetWorker\app\start.ps1" -Runner pass1,render`
