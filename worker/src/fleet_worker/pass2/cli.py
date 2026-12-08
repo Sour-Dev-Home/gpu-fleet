@@ -432,10 +432,14 @@ def _run(a) -> int:
         except ValueError:
             return None
 
-    for s in ch.scenes:
-        if a.scene and s["scene"] not in a.scene:
+    for name in [s["scene"] for s in ch.scenes] + ch.leftovers:
+        if a.scene and name not in a.scene:
             continue
-        inp = build_scene(ch, a.data, s["scene"], cfg, cps)
+        inp = (
+            Skip(name, "a leftover scene (ADR 0090): pass 2 does not describe leftovers yet")
+            if name in ch.leftovers
+            else build_scene(ch, a.data, name, cfg, cps)
+        )
         if isinstance(inp, Skip):
             print(f"{inp.scene}: skipped: {inp.reason}")
             out = runner.Outcome(inp.scene, "skipped", "", [])
@@ -444,10 +448,10 @@ def _run(a) -> int:
             seconds[0] = 0.0
             try:
                 out = runner.run_scene(
-                    inp, ask, model, digest, cfg, cps, a.data / s["scene"] / "pass2.json"
+                    inp, ask, model, digest, cfg, cps, a.data / name / "pass2.json"
                 )
             except JobFailed as e:
-                out = runner.Outcome(s["scene"], "failed", f"model: {e.reason}", [])
+                out = runner.Outcome(name, "failed", f"model: {e.reason}", [])
             failed += out.status == "failed"
             print(f"{out.scene}: {out.status} {out.detail} ({seconds[0]:.0f} s)")
         log = a.data / "review" / "pass2-runs.jsonl"

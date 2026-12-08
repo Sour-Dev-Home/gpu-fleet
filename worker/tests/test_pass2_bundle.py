@@ -105,6 +105,13 @@ def test_a_chapter_input_missing_stops_with_its_reason(tmp_path, kw, reason):
         bundle.load_chapter(tmp_path / "data", "ch1", tmp_path / "table")
 
 
+def test_a_confirmed_leftover_scene_is_kept_apart_and_the_chapter_still_loads(tmp_path):
+    make_chapter(tmp_path / "data", tmp_path / "table", leftover=True)
+    ch = bundle.load_chapter(tmp_path / "data", "ch1", tmp_path / "table")
+    assert [s["scene"] for s in ch.scenes] == ["ch1-s002"]
+    assert ch.leftovers == ["ch1-x001"]
+
+
 def test_a_bible_counts_as_confirmed_only_if_it_matches_its_draft(tmp_path):
     make_chapter(tmp_path / "data", tmp_path / "table")
     ch_dir = tmp_path / "data" / "ch1"

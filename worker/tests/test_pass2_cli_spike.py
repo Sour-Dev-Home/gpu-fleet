@@ -309,11 +309,11 @@ def test_clips_fall_back_to_a_file_uri_when_no_relative_path_exists(tmp_path, mo
     assert got[1].startswith("file:///") and got[1].endswith("/s1/shots/a.mp4")
 
 
-def _run_fixture(tmp_path):
+def _run_fixture(tmp_path, **kw):
     from fleet_worker.pass2 import bundle, config
     from pass2_fixtures import make_chapter
 
-    make_chapter(tmp_path / "data", tmp_path / "table")
+    make_chapter(tmp_path / "data", tmp_path / "table", **kw)
     ch = bundle.load_chapter(tmp_path / "data", "ch1", tmp_path / "table")
     inp = bundle.build_scene(ch, tmp_path / "data", "ch1-s002", config.defaults(), 15.0)
     entries = []
@@ -356,6 +356,44 @@ def test_run_writes_pass2_json_and_one_log_line_and_prints_no_dialogue(
     lines = (data / "review" / "pass2-runs.jsonl").read_text(encoding="utf-8").splitlines()
     assert len(lines) == 1 and json.loads(lines[0])["status"] == "written"
     assert "Morning came late" not in capsys.readouterr().out
+
+
+def test_a_leftover_scene_is_skipped_by_name_and_the_other_scenes_still_run(
+    tmp_path, monkeypatch, capsys
+):
+    from fleet_worker.packaged import load_model_lock
+
+    ((name, digest),) = load_model_lock("pass2/models.lock").items()
+    answer = _run_fixture(tmp_path, leftover=True)
+
+    def handler(request):
+        if request.url.path == "/api/tags":
+            return httpx.Response(
+                200, json={"models": [{"name": name, "digest": "sha256:" + digest}]}
+            )
+        if request.url.path == "/api/show":
+            return httpx.Response(200, json={"capabilities": ["completion", "vision"]})
+        done = {"message": {"content": json.dumps(answer)}, "done": True, "done_reason": "stop"}
+        return httpx.Response(200, text=json.dumps(done))
+
+    monkeypatch.setattr(
+        cli,
+        "_client",
+        lambda url, limit=900.0: httpx.Client(base_url=url, transport=httpx.MockTransport(handler)),
+    )
+    data = tmp_path / "data"
+    argv = ["run", "--data", str(data), "--chapter", "ch1", "--table", str(tmp_path / "table")]
+    assert cli.main(argv) == 0
+    assert (data / "ch1-s002" / "pass2.json").exists()
+    assert "ch1-x001: skipped: a leftover scene" in capsys.readouterr().out
+    rows = [
+        json.loads(x)
+        for x in (data / "review" / "pass2-runs.jsonl").read_text(encoding="utf-8").splitlines()
+    ]
+    assert {(r["scene"], r["status"]) for r in rows} == {
+        ("ch1-s002", "written"),
+        ("ch1-x001", "skipped"),
+    }
 
 
 def test_run_refuses_a_remote_model_host_without_the_flag(tmp_path, capsys):

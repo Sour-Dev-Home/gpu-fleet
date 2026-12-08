@@ -58,6 +58,9 @@ class Chapter:
     boxes: dict | None  # key -> (box_open, box_close), from a boxes.json that matches lines.json
     choices: dict  # scene -> {"keys": [typed event:order strings], "none": bool}, from fleet-review's choices.json
     roles: list[str] = field(default_factory=list)  # names.json's roles (ADR 0070): not guarded
+    # ADR 0090 leftover scenes (no event): kept out of `scenes`, which every pass 2 and bible step reads as
+    # in-engine or movie scenes; `fleet-pass2 run` names each one as skipped until pass 2 describes leftovers
+    leftovers: list[str] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -170,11 +173,12 @@ def load_chapter(data: Path, chapter: str, table: Path, *, need_bible: bool = Tr
         raise ChapterError(
             "no borders.confirmed.json: confirm the scenes and run fleet-review export"
         )
-    scenes = sorted(json.loads(raw)["scenes"], key=lambda s: s["start"])
-    if any(s.get("kind") not in ("evt", "movie") for s in scenes):
+    every = sorted(json.loads(raw)["scenes"], key=lambda s: s["start"])
+    if any(s.get("kind") not in ("evt", "movie", "leftover") for s in every):
         raise ChapterError(
             "borders.confirmed.json has a scene with no kind: run fleet-review export again"
         )
+    scenes = [s for s in every if s["kind"] != "leftover"]
     lines_raw = _bytes(ch / "lines.json")
     if lines_raw is None:
         raise ChapterError("no lines.json: run the segmenter")
@@ -221,6 +225,7 @@ def load_chapter(data: Path, chapter: str, table: Path, *, need_bible: bool = Tr
         bible_sha256=hashlib.sha256(bible_raw).hexdigest() if bible_raw is not None else "",
         boxes=boxes,
         choices=_doc(choices_raw, "choices.json", "scenes") if choices_raw is not None else {},
+        leftovers=[s["scene"] for s in every if s["kind"] == "leftover"],
     )
 
 
