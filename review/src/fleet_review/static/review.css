@@ -1169,6 +1169,19 @@ details.timing > summary { min-height: 40px; box-sizing: border-box; padding: va
   margin: var(--space-3) 0 0;
   min-height: 40px; /* the row stays when its button hides (the last answer), so the fields below do not move up */
 }
+/* ADR 0097: seen without speaking, one row per suggested scene */
+.seen-list ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.seen-sug {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+  margin: 0 0 var(--space-2);
+}
 .bible .fields {
   display: grid;
   grid-template-columns: 1fr 2fr 1fr;

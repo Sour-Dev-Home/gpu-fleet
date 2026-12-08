@@ -56,6 +56,7 @@
     Object.keys(e).forEach(k => delete e[k]);
     Object.assign(e, fresh);
     pruneTicks(e);
+    paintSeen(id);
     if (id === cur) { if (redraw) drawTiles(id); else paintAll(); }
     update();
     return e;
@@ -494,6 +495,41 @@
     }, true);
   }
 
+  // ---- ADR 0097: seen without speaking, one answer per suggested scene, with Undo ----
+  function paintSeen(id) {
+    const card = cardOf(id), e = byId(id);
+    if (!card || !e) return;
+    for (const li of card.querySelectorAll("li.seen-sug")) {
+      const row = (e.seen || []).find(s => s.scene === li.dataset.scene);
+      const pressed = P.seenPressed(row ? row.answer : null);
+      for (const b of li.querySelectorAll("button[data-seen]")) {
+        const on = b.dataset.seen === pressed;
+        b.setAttribute("aria-pressed", String(on));
+        b.toggleAttribute("data-saved", on);
+      }
+    }
+  }
+  const seenBusy = new Set(); // "id|scene" with a post in flight: a double click sends one
+  async function answerSeen(id, scene, value) {
+    const e = byId(id), row = (e.seen || []).find(s => s.scene === scene), body = P.seenBody(id, scene, value);
+    const slot = `${id}|${scene}`;
+    if (!row || !body || seenBusy.has(slot) || P.seenPressed(row.answer) === value) return;
+    seenBusy.add(slot);
+    let r;
+    try { r = await post(url, body); } catch (err) { toast(String(err.message || err), true); return; } finally { seenBusy.delete(slot); }
+    row.answer = body.accept;
+    paintSeen(id);
+    let undoing = false;
+    toast(P.seenToast(nameOf(id), scene, body.accept), false, async () => {
+      if (undoing) return;
+      undoing = true;
+      try {
+        await post(`/api/correction/${encodeURIComponent(r.recorded[0])}/revert`);
+        await refreshEntity(id, "undone");
+      } catch (err) { toast(String(err.message || err), true); }
+    });
+  }
+
   // ---- each card: fields, actions, tiles ----
   for (const card of root.querySelectorAll("article.entity")) wire(card);
   function wire(card) {
@@ -520,7 +556,9 @@
       if (t.closest("button.prev")) step(-1);
       else if (t.closest("button.next")) step(1);
       else if (t.closest("button.all")) { if (clist.hidden) openList(); else closeList(true); }
-      else if (t.closest(".seg button[data-answer]")) answer(t.closest("figure.tile"), t.closest("button").dataset.answer);
+      else if (t.closest("li.seen-sug button[data-seen]")) {
+        answerSeen(id, t.closest("li.seen-sug").dataset.scene, t.closest("button").dataset.seen);
+      } else if (t.closest(".seg button[data-answer]")) answer(t.closest("figure.tile"), t.closest("button").dataset.answer);
       else if (t.closest("button.tsplit-toggle")) {
         const scene = frameOf(byId(id), t.closest("figure.tile").dataset.key).scene, set = ticked(id);
         if (set.has(scene)) set.delete(scene); else set.add(scene);

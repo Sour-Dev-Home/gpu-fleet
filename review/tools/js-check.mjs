@@ -758,6 +758,18 @@ test("bible: a click in a frame is two fractions of the image, y down, kept insi
   assert.deepStrictEqual(plain(BP.placeFromClick({ ...rect, width: 0 }, 100, 100)), null); // no layout yet
 });
 
+test("bible: a seen answer posts true or false and its toast says what was recorded (ADR 0097)", () => {
+  assert.deepStrictEqual(plain(BP.seenBody("char-01", "s2", "yes")), { action: "seen", id: "char-01", scene: "s2", accept: true });
+  assert.deepStrictEqual(plain(BP.seenBody("char-01", "s2", "no")), { action: "seen", id: "char-01", scene: "s2", accept: false });
+  assert.equal(BP.seenBody("char-01", "s2", "maybe"), null);
+  assert.equal(BP.seenToast("Ilse", "s2", true), "Ilse is on screen in s2.");
+  assert.equal(BP.seenToast("Ilse", "s2", false), "Ilse is not in s2.");
+  // the pressed button follows the saved answer; nothing is pressed while unanswered
+  assert.equal(BP.seenPressed(true), "yes");
+  assert.equal(BP.seenPressed(false), "no");
+  assert.equal(BP.seenPressed(null), null);
+});
+
 test("bible: the placed note and marker belong to the shot that was clicked", () => {
   const place = { scene: "s1", shot: 3, x: 0.8, y: 0.25 };
   assert.equal(BP.placeNote(place), "placed: s1 shot 3");

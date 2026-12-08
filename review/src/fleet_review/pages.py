@@ -1058,6 +1058,7 @@ TARGETS = {
     "pass2.importance": "Importance",
     "pass2.verdict": "Verdicts",
     "place": "Placed speakers",
+    "seen": "Seen without speaking",
     "bible": "Story bible",
     "bible.marks": "Frame marks",
     "leftover": "Leftover",
@@ -1107,6 +1108,10 @@ def history_page(scene: str, corrections: list[Correction]) -> str:
 
     def group(c: Correction) -> tuple:
         who = c.value.get("id") if c.target == "place" and isinstance(c.value, dict) else None
+        if c.target == "seen" and isinstance(
+            c.value, dict
+        ):  # ADR 0097: one live answer per (character, scene)
+            who = (c.value.get("id"), c.value.get("scene"))
         return (c.target, who)
 
     live_rows: dict[tuple, list[Correction]] = {}
@@ -1468,6 +1473,36 @@ def _clist(ents, name_of, left, done, todo_ids) -> str:
     )
 
 
+SEEN_ANSWERS = (("yes", "On screen"), ("no", "Not here"))
+
+
+def _seen_list(eid: str, rows: list[dict]) -> str:
+    """ADR 0097: a card's seen suggestions (bible.seen_rows: likely first), one row per scene with its shot count, the
+    event data's level and an On screen | Not here pair. A saved answer shows pressed with data-saved; nothing is
+    pre-selected. bible.js posts the click and offers Undo."""
+    if not rows:
+        return ""
+    out = []
+    for s in rows:
+        saved = {True: "yes", False: "no"}.get(s["answer"])
+        btns = "".join(
+            f"<button type=button data-seen={v} aria-pressed={'true' if v == saved else 'false'}"
+            f"{' data-saved' if v == saved else ''}>{w}</button>"
+            for v, w in SEEN_ANSWERS
+        )
+        what = f"{count(len(s['shots']), 'shot')} · {s['level']}"
+        href = "/scene/" + s["scene"] + "/listen"
+        out.append(
+            f"<li class='seen-sug' data-scene='{esc(s['scene'])}'>"
+            f"<a href='{esc(href)}'>{esc(s['scene'])}</a> <span class=dim>{esc(what)}</span>"
+            f"<div class=seg role=group aria-label='{esc(s['scene'])}'>{btns}</div></li>"
+        )
+    return (
+        f"<section class=seen-list aria-labelledby='card-{esc(eid)}-seen'>"
+        f"<p class=sect id='card-{esc(eid)}-seen'>Seen without speaking</p><ul>{''.join(out)}</ul></section>"
+    )
+
+
 def bible_page(
     chapter: str,
     st,
@@ -1485,6 +1520,7 @@ def bible_page(
     moved: list[str] | None = None,
     drafted: str = "",
     marks: dict[str, dict[str, str]] | None = None,
+    seen: dict[str, dict[str, bool]] | None = None,
 ) -> str:
     """Task 13g: an entity card answers "are these the same person?" (one captioned grid of its shots and candidate
     shots, bible.card_frames); the speakers section answers "who is this?" (frames at the start of each speaker's
@@ -1549,7 +1585,8 @@ def bible_page(
                      "frames": mine, "marks": marks.get(e["id"], {}), "done": done[e["id"]],
                      "moved": e["id"] in moved, "needs_place": bool(e.get("needs_place")),
                      "place": (places or {}).get(e["id"]), "placed": (placed or {}).get(e["id"]),
-                     "picked": [[a["scene"], s] for a in e["appearances"] for s in a["shots"]]})  # fmt: skip
+                     "picked": [[a["scene"], s] for a in e["appearances"] for s in a["shots"]],
+                     "seen": bible.seen_rows(e, (seen or {}).get(e["id"], {}))})  # fmt: skip
         opts = "".join(
             f"<option value='{esc(s)}'{' selected' if s == e['speaker'] else ''}>{esc(shown[s])}</option>"
             for s in speakers
@@ -1603,7 +1640,8 @@ def bible_page(
             "<div class='stage tiles'><div class=tgrid></div>"
             "<button type=button class='btn more' hidden></button></div>"
             "<div class=rest-row><button type=button class='btn rest' hidden></button></div>"
-            "<div class=fields>"
+            + _seen_list(e["id"], meta[-1]["seen"])
+            + "<div class=fields>"
             f"<label>Label<input class=label maxlength=40 value='{esc(e['label'])}'></label>"
             f"<label>Full<textarea class=full maxlength=200 rows=2>{esc(e['full'])}</textarea></label>"
             "<label>Name in the script"

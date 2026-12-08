@@ -469,8 +469,11 @@ def _bible_draft() -> dict:
     return {"schema": "bible-v1", "method": "speaker-first", "chapter": "d1", "inputs_sha256": "0" * 64,
             "model": "demo:1", "model_digest": "0" * 64, "reference": None, "skipped": [],
             "entities": [
-                ent(1, "Ilse", "the courier", "A courier in a red scarf.", [("d1-s001", 1)],
-                    [("d1-s001", 1), ("d1-s001", 2)]),
+                # ADR 0097: the event data's guesses where Ilse is on screen without speaking
+                {**ent(1, "Ilse", "the courier", "A courier in a red scarf.", [("d1-s001", 1)],
+                       [("d1-s001", 1), ("d1-s001", 2)]),
+                 "seen_suggestions": [{"scene": "d1-s002", "shots": [1, 2], "level": "likely"},
+                                      {"scene": "d1-s003", "shots": [3], "level": "possible"}]},
                 ent(2, "Bram", "the tall guard", "A tall guard in grey mail.", [], [("d1-s002", 1)]),
                 # ADR 0080: code could not locate Cass, so the card is blank and waits for a click
                 {**ent(3, "Cass", "", "", [], [("d1-s003", 1), ("d1-s003", 2)]), "seen": True,

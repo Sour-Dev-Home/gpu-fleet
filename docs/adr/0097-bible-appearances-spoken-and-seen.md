@@ -39,6 +39,34 @@ crowds are not modelled. Movie scenes have no event file.
   it needs the maintainer's yes, as every draft overwrite in `D:/fleet-footage/ch1` does; the reviewed text carries
   over as in ADR 0080.
 
+## Implementation (2026-12-08)
+- **Worker draft** (`speaker_bible.seen_suggestions`, called by `run` when event data is given): per character, the
+  confirmed scenes of kind `evt` with an event file, the shots `stage_facts` lists the character as `likely` or
+  `possible` in, less every shot of the character's own lines (all of them, not only the `bible_candidates` the model
+  saw). The entity gets `seen_suggestions: [{scene, shots, level}]` in chapter order, `level` `likely` if any shot is
+  likely, else `possible`; a character with none has no key. Movie scenes and a run without `--evt-dir` give none.
+  `appearances` are unchanged.
+- **Review** (`fleet_review/bible.py`, `app.py`, `pages.py`, `static/bible.js`, `bible-plan.js`): `{action: "seen",
+  id, scene, accept}` is stored as a `seen` correction (`bible.check_seen` refuses an unknown id, a scene that is not
+  one of the card's suggestions, an `accept` that is not true or false). The latest answer per (id, scene) on this
+  draft wins (`current_seen`); a revert through `/api/correction/{id}/revert` takes it back; History keeps one live
+  row per (id, scene). Nothing is mirrored for the worker: bible.json carries the result. The card lists its
+  suggestions under "Seen without speaking", likely first, each with an On screen | Not here pair (a saved answer
+  pressed, nothing pre-selected); a click posts at once and the toast carries Undo.
+- **Confirm** writes `with_seen(entities, answers, scene order)`: every appearance gets `via`; an accepted scene adds
+  `{scene, shots, via: "seen"}` with the suggestion's shots less the spoken ones (none left: nothing added); `first`
+  is the earliest of either; `seen_suggestions` are dropped, so unanswered and rejected ones never reach bible.json
+  and do not block Confirm. The review store's bible rows keep the cards without `via` (merge, split and Keep/Drop work
+  as before). `bible_state` compares bible.json with `with_seen` of the current cards and answers, reading a missing
+  `via` as spoken, so ch1's confirmed bible (no `via`) still reads as confirmed, and an answer after Confirm makes the
+  bible unconfirmed as an edit does. A merge unions both cards' suggestions (likely wins); a split-off card gets none
+  (the event data placed the script speaker, who stays on the old card).
+- **Pass 2** (`bundle.py`): a scene's cast is still every bible entity with an appearance there, now of either kind;
+  each bible entry carries `via` for the scene, `spoken` if any appearance there is spoken (or has no `via`), else
+  `seen`. The bundle schema is `pass2-bundle-v3` (v2 plus a required `via`); the prompt is `pass2-v4` (v3 plus one
+  paragraph: a `seen` person is present and silent, never the speaker of a line), with v3's options and answer schema.
+  `spike` keeps pass2-v2 and its v2 bundles.
+
 ## Consequences
 - More of each chapter's cast is named in pass 2, and the first full description lands where the character first
   appears.

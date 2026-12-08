@@ -714,9 +714,8 @@ def run(
                          "seen": False})  # fmt: skip
     entities.extend(place_cards)
     if staging:  # ADR 0097: where the event data says each speaker is seen silent, for the reviewer to confirm
-        every = cast(
-            ch, data, len(ch.lines) + 1
-        )  # uncapped: every shot of each speaker's own lines
+        # uncapped (not bible_candidates): every shot of each speaker's own lines is spoken
+        every = cast(ch, data, len(ch.lines) + 1)
         spoken = {e["speaker"]: {(c["scene"], c["shot"]) for c in e["candidates"]}
                   for e in (every if not isinstance(every, Skip) else [])}  # fmt: skip
         sugs = seen_suggestions(ch, staging, spoken, sids)
