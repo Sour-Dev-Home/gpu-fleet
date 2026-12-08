@@ -389,7 +389,16 @@ def test_start_passes_the_token_through_the_workers_environment_only():
     assert "EnvironmentVariables.Remove('FLEET_WORKER_TOKEN')" in START
     assert "EnvironmentVariables['FLEET_BROKER_URL'] = $pins.broker_url" in START
     assert "fleet_worker.cli --idle-exit 20m --max-consecutive-failures 3'" in START
-    assert "$runner = 'pass1'" in START
+
+
+def test_start_takes_a_runner_choice_from_a_fixed_list_and_defaults_to_pass1():
+    # ADR 0094: the maintainer's machines add `render`; volunteers and the shortcut keep pass 1. A free-text runner
+    # would let a typo (or another script) start a worker that leases nothing, so the choices are a closed set.
+    param = next(l for l in START.splitlines() if l.startswith("param("))
+    assert "[ValidateSet('pass1', 'render', 'pass1,render')][string]$Runner = 'pass1'" in param
+    assert "$runner = $Runner" in START
+    assert "$runner = 'pass1'" not in START
+    assert "EnvironmentVariables['FLEET_RUNNER'] = $runner" in START
 
 
 def test_start_and_uninstall_take_the_installers_lock():
