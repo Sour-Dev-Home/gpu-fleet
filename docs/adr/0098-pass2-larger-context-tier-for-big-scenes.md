@@ -1,6 +1,6 @@
 # 0098. A pass 2 scene too big for the pinned context is asked once at 32768
 
-**Status:** Proposed
+**Status:** Accepted (the maintainer, 2026-12-08: "approve 0098, merge 188", as drafted)
 **Date:** 2026-12-08
 **Builds on:** [0068](0068-pass2-model-8b-provisional.md) (the pinned 8B and its options), [0096](0096-pass2-tells-the-model-its-caps-and-length-is-soft.md).
 
