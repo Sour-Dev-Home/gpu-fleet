@@ -1018,11 +1018,11 @@ Renders a `.blend` animation (Cycles) across whichever of your machines run a wo
 list. Data class `open`: only the scene's own files leave the PC.
 
 **Before the first render (the maintainer, once).**
-- The sha256 pins for Blender 5.2.3 are not filled in yet (download.blender.org refused a plain fetch with HTTP 403).
-  Until they are, `render` refuses every build. Download the official portable builds, record their sha256, and fill
-  the pin table (`PINS` in `worker/src/fleet_worker/render/blender.py`); the pin test in
-  `worker/tests/test_render_blender.py` is `xfail(strict)` and fails once the hashes are real, so remove its marker
-  in the same change.
+- The sha256 pins for Blender 5.2.3 are filled in by a separate small task before merge (`PINS` in
+  `worker/src/fleet_worker/render/blender.py`; the pin test in `worker/tests/test_render_blender.py` is
+  `xfail(strict)` until then, and `render` refuses every build). Builds download from two mirrors first (Berkeley
+  OCF, NLUUG) and download.blender.org last, because download.blender.org answers automated clients with HTTP 403;
+  only the pinned sha256 is trusted.
 - The notebook's Ubuntu library list (`RENDER_PACKAGES`) is the likely set, not a verified one. Check it once with
   the Linux archive extracted in its own empty folder `$X`:
   `docker run --rm -v "$X:/b:ro" ubuntu:22.04 sh -c 'ldd /b/blender-5.2.3-linux-x64/blender | grep "not found"'`,

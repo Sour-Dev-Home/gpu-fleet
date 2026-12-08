@@ -79,10 +79,16 @@ broker's existing `FLEET_MAX_RESULT_BYTES`. Trade-off: a larger cap lets a fault
 about 10 frames of 4K PNG, and results are still checked against the manifest.
 
 Controller rulings made while building, for the maintainer to approve:
-- **a. Blender hashes not filled.** The sha256 pins for 5.2.3 are empty: download.blender.org returned 403 to a plain
-  fetch. The pin test is `xfail(strict)` and `render` refuses every build until the maintainer fills the hashes.
-  Trade-off: nothing renders until then, but no unchecked binary is ever run; the alternative, trusting a hash taken
-  from an unverified fetch, was rejected.
+- **a. Download source.** The pin entry holds an ordered URL list: the Berkeley OCF mirror
+  (`mirrors.ocf.berkeley.edu/blender/release/Blender5.2/<file>`), then the NLUUG mirror
+  (`ftp.nluug.nl/pub/graphics/blender/release/Blender5.2/<file>`), then download.blender.org last, because
+  download.blender.org answers automated clients with a Cloudflare challenge (HTTP 403), even from the maintainer's
+  own shell. `ensure_blender` tries them in order and moves on after an HTTP error or a hash mismatch; the pinned
+  sha256 (from the official `blender-5.2.3.sha256`, identical on both mirrors) stays the only trust anchor. This
+  replaces the earlier wording "official archives from download.blender.org only". The hashes are filled by a
+  separate small task before merge; until then the pin test is `xfail(strict)` and `render` refuses every build.
+  Trade-off: two third-party mirrors join the supply path; a compromised mirror can only cause a refusal, never a
+  wrong build.
 - **b. Sequences refused.** `submit` refuses image, clip, volume and cache sequences. The spec is silent; it fails
   closed with a clear message. Trade-off: scenes that use sequences can't render yet; the alternative, sending whole
   folders, risks uploading far more than the scene.
