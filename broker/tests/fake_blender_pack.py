@@ -18,6 +18,6 @@ blend = args[args.index("-Y") + 1]
 assert args[args.index("--python") + 1].endswith("pack_blend.py")
 copy, report = args[args.index("--") + 1 :][:2]
 shutil.copyfile(blend, copy)
-default = '{"missing": [], "external": [], "unsupported": [], "fps": 24, "scenes": ["Scene"]}'
+default = '{"missing": [], "external": [], "unsupported": [], "caches": [], "fps": 24, "scenes": ["Scene"]}'
 with open(report, "w", encoding="utf-8") as f:
     f.write(os.environ.get("FAKE_PACK_REPORT", default))

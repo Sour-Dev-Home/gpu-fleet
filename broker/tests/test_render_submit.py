@@ -22,6 +22,7 @@ DEFAULT_REPORT = {
     "missing": [],
     "external": [],
     "unsupported": [],
+    "caches": [],
     "fps": 24,
     "scenes": ["Scene", "Overlay"],
 }
@@ -73,6 +74,18 @@ def test_a_sequence_is_refused_before_upload(monkeypatch, broker, scene, tmp_pat
     report(monkeypatch, unsupported=["/renders/smoke_0001.vdb"])
     assert run(scene, tmp_path / "out") == 1
     assert "not supported" in capsys.readouterr().err and broker.log == []
+
+
+def test_a_simulation_cache_on_disk_is_refused_before_upload(
+    monkeypatch, broker, scene, tmp_path, capsys
+):
+    """A fluid cache, a geometry-nodes bake or a disk point cache is a folder outside the .blend: without it Blender
+    renders the frames without the simulation and no error (I4), so submit refuses, like a sequence."""
+    report(monkeypatch, caches=["Domain: fluid cache /proj/cache_fluid"])
+    assert run(scene, tmp_path / "out") == 1
+    err = capsys.readouterr().err
+    assert "simulation cache on disk" in err and "Domain: fluid cache /proj/cache_fluid" in err
+    assert "nothing was uploaded" in err and broker.log == []
 
 
 def test_an_external_file_outside_the_folder_is_refused(
@@ -234,7 +247,7 @@ def test_a_transfer_error_on_submit_still_says_no_job_was_registered(tmp_path, m
 
     def fake_pack(cmd, blend, copy, report):
         copy.write_bytes(b"packed")
-        return render.PackReport([], [], [], 24.0, ["Scene"])
+        return render.PackReport([], [], [], 24.0, ["Scene"], [])
 
     def refused(*args, **kwargs):
         raise render.transfer.TransferError("POST /uploads: the broker refused")

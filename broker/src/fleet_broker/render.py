@@ -65,6 +65,8 @@ class PackReport:
     unsupported: list[str]
     fps: float
     scenes: list[str]
+    # simulation caches kept on disk (fluid, geometry-nodes bakes, disk point caches): "<object>: <what> <path>"
+    caches: list[str]
 
 
 def _blender_cmd(env: dict[str, str], version: str) -> list[str]:  # tests replace it
@@ -105,7 +107,12 @@ def pack(cmd: list[str], blend: Path, copy: Path, report: Path) -> PackReport:
         raise Refused(f"packing the scene failed (Blender exit {done.returncode}):\n{tail}")
     doc = json.loads(report.read_text(encoding="utf-8"))
     return PackReport(
-        doc["missing"], doc["external"], doc["unsupported"], float(doc["fps"]), doc["scenes"]
+        doc["missing"],
+        doc["external"],
+        doc["unsupported"],
+        float(doc["fps"]),
+        doc["scenes"],
+        doc["caches"],
     )
 
 
@@ -181,10 +188,17 @@ def submit(a: argparse.Namespace, env: dict[str, str]) -> int:
     staging = Path(tempfile.mkdtemp(prefix="fleet-render-"))
     try:
         rep = pack(_blender_cmd(env, version), blend, copy, report)
-        problems = [f"  missing: {p}" for p in rep.missing] + [
-            f"  not supported (an image, clip, volume or cache sequence): {p}"
-            for p in rep.unsupported
-        ]
+        problems = (
+            [f"  missing: {p}" for p in rep.missing]
+            + [
+                f"  not supported (an image, clip, volume or cache sequence): {p}"
+                for p in rep.unsupported
+            ]
+            + [
+                f"  not supported (a simulation cache on disk; frames would render without it): {c}"
+                for c in rep.caches
+            ]
+        )
         if problems:
             raise Refused(
                 "nothing was uploaded; fix these and submit again:\n" + "\n".join(problems)
