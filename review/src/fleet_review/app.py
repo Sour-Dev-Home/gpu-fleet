@@ -1273,9 +1273,10 @@ def create_app(
                 bible.check_seen(st.entities, body["id"], body["scene"], body["accept"])
             except (KeyError, ValueError, TypeError) as e:
                 raise HTTPException(400, f"bad seen: {type(e).__name__}: {e}") from e
+            # the answer covers the shots the card suggests now (ADR 0097 amendment); a client's `shots` is ignored
             c = store.add(
                 chapter, bible.SEEN, "set",
-                {k: body[k] for k in ("id", "scene", "accept")},
+                bible.seen_value(st.entities, body["id"], body["scene"], body["accept"]),
                 based_on=st.draft_sha, producer=st.draft["model"],
             )  # fmt: skip
             return {"recorded": [c.id]}

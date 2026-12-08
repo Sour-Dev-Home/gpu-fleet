@@ -80,6 +80,9 @@ def test_an_unreadable_file_is_ignored_whole_never_a_500(client, data, store, te
         {**S1, "shots": []},
         {**S1, "scene": "ch2-s001"},
         {**S1, "scene": 3},
+        {**S1, "shots": [-5]},
+        {**S1, "shots": [0]},
+        {**S1, "shots": [1, -5]},
         {"scene": "ch1-s001", "level": "likely"},
         "ch1-s001",
     ],
@@ -133,3 +136,130 @@ def test_a_merge_after_the_file_keeps_both_cards_suggestions(client, data, store
     r = client.post(URL, json={"action": "merge", "keep": "char-01", "drop": "char-02"})
     assert r.status_code == 200, r.text
     assert _sugs(_state(data / "ch1", store)) == {"char-01": [S1, S3]}
+
+
+# ---- review fixes: a hostile file, answers per shot, merged-away ids, shot checks ----
+
+DEEP = '{"schema": "bible-seen-v1", "suggestions": ' + "[" * 100_000 + "]" * 100_000 + "}"
+
+
+def _file(entry):
+    return json.dumps(
+        {"schema": "bible-seen-v1", "draft_sha256": "SHA", "suggestions": {"char-01": [entry, S3]}}
+    )
+
+
+@pytest.mark.parametrize(
+    "text",
+    [_file({**S1, "scene": ["ch1-s001"]}), _file({**S1, "scene": {"a": 1}}), DEEP],
+    ids=["list-scene", "dict-scene", "deep"],
+)
+def test_a_hostile_file_never_breaks_a_page(client, data, store, text):  # noqa: F811
+    draft(data / "ch1")
+    sha = _state(data / "ch1", store).draft_sha
+    (data / "ch1" / bible.SEEN_FILE).write_text(text.replace("SHA", sha), encoding="utf-8")
+    for url in ("/chapter/ch1/bible", "/chapter/ch1", "/"):
+        assert client.get(url).status_code == 200, url
+    assert _sugs(_state(data / "ch1", store))["char-02"] is None
+
+
+def _seen_rows(store):
+    return [c.value for c in store.history("ch1") if c.target == bible.SEEN and c.kind != "revert"]
+
+
+def test_an_answer_covers_only_the_shots_it_was_given_for(client, data, store):  # noqa: F811
+    folder = data / "ch1"
+    draft(folder)
+    sha = _state(folder, store).draft_sha
+    _sidecar(folder, sha, {"char-02": [S3]})  # ch1-s003 shots [4]
+    _answer_all(client)
+    body = {"action": "seen", "id": "char-02", "scene": "ch1-s003", "accept": True, "shots": [99]}
+    assert client.post(URL, json=body).status_code == 200
+    assert _seen_rows(store)[-1]["shots"] == [4]  # from the card, never from the client
+    assert client.post(URL, json={"action": "confirm"}).status_code == 200
+    seen = [a for a in json.loads((folder / bible.CONFIRMED).read_text(encoding="utf-8"))["entities"][1]
+            ["appearances"] if a["via"] == "seen"]  # fmt: skip
+    assert seen == [{"scene": "ch1-s003", "shots": [4], "via": "seen"}]
+    # a rerun of --seen adds shot 7: the "On screen" was given for [4] only, so the scene is unanswered again
+    _sidecar(folder, sha, {"char-02": [{**S3, "shots": [4, 7]}]})
+    st = _state(folder, store)
+    assert bible.current_seen(store, "ch1", sha, st.entities) == {}
+    assert client.post(URL, json={"action": "confirm"}).status_code == 200
+    e = json.loads((folder / bible.CONFIRMED).read_text(encoding="utf-8"))["entities"][1]
+    assert [a for a in e["appearances"] if a["via"] == "seen"] == []
+
+
+def test_a_legacy_answer_without_shots_still_counts(tmp_path, store):
+    folder = tmp_path / "ch1"
+    draft(folder, [ENTS[0], {**ENTS[1], "seen_suggestions": [S3]}])
+    st = _state(folder, store)
+    store.add("ch1", bible.SEEN, "set", {"id": "char-02", "scene": "ch1-s003", "accept": True},
+              based_on=st.draft_sha, producer="m:1")  # fmt: skip
+    assert bible.current_seen(store, "ch1", st.draft_sha, st.entities) == {
+        "char-02": {"ch1-s003": True}
+    }
+
+
+def test_a_merge_records_the_shots_on_the_answers_it_writes(client, data, store):  # noqa: F811
+    draft(data / "ch1")
+    sha = _state(data / "ch1", store).draft_sha
+    _sidecar(data / "ch1", sha, {"char-02": [S3]})
+    body = {"action": "seen", "id": "char-02", "scene": "ch1-s003", "accept": True}
+    assert client.post(URL, json=body).status_code == 200
+    r = client.post(URL, json={"action": "merge", "keep": "char-01", "drop": "char-02"})
+    assert r.status_code == 200, r.text
+    assert _seen_rows(store)[-1] == {
+        "id": "char-01",
+        "scene": "ch1-s003",
+        "accept": True,
+        "shots": [4],
+    }
+    st = _state(data / "ch1", store)
+    assert bible.current_seen(store, "ch1", sha, st.entities) == {"char-01": {"ch1-s003": True}}
+
+
+SPEAKERS = [{**ENTS[0], "speaker": "Tam"}, {**ENTS[1], "speaker": "Wren"}]
+
+
+@pytest.mark.parametrize("keep", ["char-01", "char-02"])
+def test_a_merged_away_id_goes_to_the_card_holding_its_speaker(tmp_path, store, keep):
+    folder = tmp_path / "ch1"
+    draft(folder, SPEAKERS)
+    sha = _state(folder, store).draft_sha
+    drop = "char-02" if keep == "char-01" else "char-01"
+    store.add("ch1", bible.TARGET, "set", bible.merge(SPEAKERS, keep, drop, ORDER),
+              based_on=sha, producer="m:1")  # fmt: skip
+    _sidecar(folder, sha, {drop: [S3], "char-09": [S1]})  # char-09 was never a card: ignored
+    assert _sugs(_state(folder, store)) == {keep: [S3]}
+
+
+def test_a_merged_away_id_without_a_speaker_is_ignored(tmp_path, store):
+    folder = tmp_path / "ch1"
+    draft(folder)
+    sha = _state(folder, store).draft_sha
+    store.add("ch1", bible.TARGET, "set", bible.merge(ENTS, "char-01", "char-02", ORDER),
+              based_on=sha, producer="m:1")  # fmt: skip
+    _sidecar(folder, sha, {"char-02": [S3]})
+    assert _sugs(_state(folder, store)) == {"char-01": None}
+
+
+def test_confirm_writes_no_seen_shot_the_manifest_does_not_list(client, data, store):  # noqa: F811
+    from test_listen import manifest
+
+    folder = data / "ch1"
+    draft(folder)
+    (data / "ch1-s003").mkdir(exist_ok=True)
+    (data / "ch1-s003" / "manifest.tsv").write_text(
+        manifest((30.0, 5.0), (35.0, 5.0)), encoding="utf-8"
+    )
+    _sidecar(folder, _state(folder, store).draft_sha,
+             {"char-02": [{**S3, "shots": [2, 10**30]}]})  # fmt: skip
+    _answer_all(client)
+    body = {"action": "seen", "id": "char-02", "scene": "ch1-s003", "accept": True}
+    assert client.post(URL, json=body).status_code == 200
+    assert client.post(URL, json={"action": "confirm"}).status_code == 200
+    e = json.loads((folder / bible.CONFIRMED).read_text(encoding="utf-8"))["entities"][1]
+    assert [a for a in e["appearances"] if a["via"] == "seen"] == [
+        {"scene": "ch1-s003", "shots": [2], "via": "seen"}
+    ]
+    assert _state(folder, store).confirmed is True  # the confirmed check uses the same manifest

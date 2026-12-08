@@ -106,11 +106,30 @@ def test_the_page_draws_a_thumbnail_per_suggested_shot(client, data):  # noqa: F
     )
     page = client.get("/chapter/ch1/bible").text
     row = page.split("<li class='seen-sug' data-scene='ch1-s002'>")[1].split("</li>")[0]
+    # shot 2 is spoken there: not asked about (with_seen would drop it anyway)
     assert (
-        "data-scene='ch1-s002' data-t='15.000'" in row
+        "data-scene='ch1-s002' data-t='15.000'" not in row
         and "data-scene='ch1-s002' data-t='20.000'" in row
     )
-    assert "src='/media/ch1-s002/frame?t=15.000'" in row and "data-kind=shot" in row
+    assert "src='/media/ch1-s002/frame?t=20.000'" in row and "data-kind=shot" in row
+    assert "1 shot · likely" in row
+
+
+def test_a_suggested_shot_the_character_speaks_in_is_not_listed():
+    from test_bible import SHOTS
+
+    e = {
+        "appearances": [{"scene": "ch1-s002", "shots": [2]}],
+        "seen_suggestions": [SUGS[1], SUGS[2]],
+    }
+    rows = bible.seen_rows(e, {}, SHOTS)
+    assert [(r["scene"], r["shots"], [f["shot"] for f in r["frames"]]) for r in rows] == [
+        ("ch1-s002", [3], [3]),
+        ("ch1-s003", [4], [4]),
+    ]
+    # a suggestion whose shots are all spoken has nothing to ask
+    e["appearances"].append({"scene": "ch1-s003", "shots": [4]})
+    assert [r["scene"] for r in bible.seen_rows(e, {}, SHOTS)] == ["ch1-s002"]
 
 
 def test_a_card_seen_on_screen_is_not_warned_as_having_no_shots(client, data):  # noqa: F811
@@ -142,6 +161,7 @@ def test_a_seen_click_is_a_correction_and_confirm_writes_it(client, data, store)
         "id": "char-01",
         "scene": "ch1-s001",
         "accept": False,
+        "shots": [1, 2],  # the shots the answer covers (ADR 0097 amendment)
     }
     assert _seen(client, "ch1-s001", True).status_code == 200  # changes its mind: the latest wins
     assert _seen(client, "ch1-s003", False).status_code == 200
