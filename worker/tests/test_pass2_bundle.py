@@ -150,6 +150,35 @@ def test_a_missing_pass1_result_skips_the_scene_with_its_reason(tmp_path):
     assert got == bundle.Skip("ch1-s002", "no pass 1 result for shot 3 piece 1")
 
 
+def test_a_bundle_too_big_for_the_pinned_context_gets_the_larger_tier_and_no_more():
+    o = config.OPTIONS["pass2-v3"]
+    per_token = bundle.CHARS_PER_TOKEN_FLOOR
+
+    def sized(tokens: int) -> dict:  # a payload whose estimate is about `tokens`, prompt included
+        base = bundle.estimate("pass2-v3", {"x": ""})[1]
+        return {"x": "a" * max(0, (tokens - base) * per_token)}
+
+    small = sized(o["num_ctx"] - o["num_predict"] - 50)
+    middle = sized(o["num_ctx"] - o["num_predict"] + 50)
+    huge = sized(config.MAX_NUM_CTX - o["num_predict"] + 50)
+    assert bundle.num_ctx_for("pass2-v3", small) == o["num_ctx"]
+    assert bundle.num_ctx_for("pass2-v3", middle) == config.MAX_NUM_CTX
+    assert bundle.num_ctx_for("pass2-v3", huge) is None
+
+
+def test_a_manifest_from_before_pieces_skips_the_scene_and_says_to_cut_it_again(tmp_path):
+    make_chapter(tmp_path / "data", tmp_path / "table")
+    (tmp_path / "data" / "ch1-s002" / "manifest.tsv").write_text(
+        "shot\tstart\tlength\tsha256\tfile\n001\t100.000\t3.300\tab\tclips/ab.mp4\n",
+        encoding="utf-8",
+    )
+    ch = bundle.load_chapter(tmp_path / "data", "ch1", tmp_path / "table")
+    got = bundle.build_scene(ch, tmp_path / "data", "ch1-s002", CFG, 15.0)
+    assert got == bundle.Skip(
+        "ch1-s002", "manifest.tsv has no piece column (an old cut): run fleet-segment shots again"
+    )
+
+
 @pytest.mark.parametrize(
     "kw, reason",
     [
@@ -162,6 +191,13 @@ def test_a_chapter_input_missing_stops_with_its_reason(tmp_path, kw, reason):
     make_chapter(tmp_path / "data", tmp_path / "table", **kw)
     with pytest.raises(bundle.ChapterError, match=reason):
         bundle.load_chapter(tmp_path / "data", "ch1", tmp_path / "table")
+
+
+def test_a_confirmed_leftover_scene_is_kept_apart_and_the_chapter_still_loads(tmp_path):
+    make_chapter(tmp_path / "data", tmp_path / "table", leftover=True)
+    ch = bundle.load_chapter(tmp_path / "data", "ch1", tmp_path / "table")
+    assert [s["scene"] for s in ch.scenes] == ["ch1-s002"]
+    assert ch.leftovers == ["ch1-x001"]
 
 
 def test_a_bible_counts_as_confirmed_only_if_it_matches_its_draft(tmp_path):
@@ -265,6 +301,9 @@ def test_an_oversized_bundle_is_refused(tmp_path, monkeypatch):
     _, inp = built(tmp_path)
     assert bundle.budget(inp, "pass2-v2")[0] is True
     monkeypatch.setitem(config.OPTIONS, "pass2-v2", {**config.OPTIONS["pass2-v2"], "num_ctx": 4200})
+    monkeypatch.setattr(
+        bundle, "MAX_NUM_CTX", 4200
+    )  # too big for the larger tier as well (ADR 0098)
     ok, tokens = bundle.budget(inp, "pass2-v2")
     assert ok is False and tokens > 100
 

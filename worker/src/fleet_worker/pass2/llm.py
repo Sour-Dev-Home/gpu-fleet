@@ -38,8 +38,10 @@ def ask(
     clock: Callable[[], float] = time.monotonic,
     limit: float = 900.0,
     images: list[bytes] | None = None,
+    num_ctx: int | None = None,
 ) -> Reply:
-    """Raises fleet_worker.loop.JobFailed on a model or transport failure (the caller reports codes, never text).
+    """`num_ctx` replaces only the version's pinned context size (ADR 0098); every other option stays pinned.
+    Raises fleet_worker.loop.JobFailed on a model or transport failure (the caller reports codes, never text).
     `images` (JPEG bytes, in the order the prompt names them) go in Ollama's `images` field, base64 as pass 1 sends
     them."""
     message: dict = {"role": "user", "content": content_of(version, payload, note)}
@@ -51,7 +53,9 @@ def ask(
         "stream": True,
         "think": False,
         "format": load_schema(version),
-        "options": OPTIONS[version],
+        "options": OPTIONS[version]
+        if num_ctx is None
+        else {**OPTIONS[version], "num_ctx": num_ctx},
     }
     t0 = clock()
     answer = chat(client, body, lambda: None, lambda: clock() - t0 > limit)

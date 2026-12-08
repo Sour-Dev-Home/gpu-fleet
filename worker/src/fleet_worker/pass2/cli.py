@@ -403,6 +403,7 @@ def _lock_model() -> tuple[str, str]:
 
 def _run(a) -> int:
     """fleet-pass2 run: one pass2.json per scene; console and log carry codes and numbers, never text."""
+    from . import bundle as bundle_mod
     from . import run as runner
     from .bundle import ChapterError, Skip, build_scene, load_chapter
     from .config import load_config, read_rate, speech_cps
@@ -423,31 +424,38 @@ def _run(a) -> int:
     cps = speech_cps(read_rate(a.data), cfg)
     failed = 0
     seconds = [0.0]  # model time of the scene in flight
+    ctx = [0]  # the largest num_ctx the scene in flight was asked with (ADR 0098)
 
     def ask(bundle_doc: dict, note: str) -> dict | None:
-        reply = llm.ask(client, model, runner.PROMPT, bundle_doc, note=note)
+        # run_scene already skipped a scene too big for any size; a repair note past the largest gets the largest
+        size = bundle_mod.num_ctx_for(runner.PROMPT, bundle_doc, note) or config.MAX_NUM_CTX
+        ctx[0] = max(ctx[0], size)
+        reply = llm.ask(client, model, runner.PROMPT, bundle_doc, note=note, num_ctx=size)
         seconds[0] += reply.seconds
         try:
             return json.loads(reply.text)
         except ValueError:
             return None
 
-    for s in ch.scenes:
-        if a.scene and s["scene"] not in a.scene:
+    for name in [s["scene"] for s in ch.scenes] + ch.leftovers:
+        if a.scene and name not in a.scene:
             continue
-        inp = build_scene(ch, a.data, s["scene"], cfg, cps)
+        inp = (
+            Skip(name, "a leftover scene (ADR 0090): pass 2 does not describe leftovers yet")
+            if name in ch.leftovers
+            else build_scene(ch, a.data, name, cfg, cps)
+        )
+        seconds[0], ctx[0] = 0.0, 0
         if isinstance(inp, Skip):
             print(f"{inp.scene}: skipped: {inp.reason}")
             out = runner.Outcome(inp.scene, "skipped", "", [])
-            seconds[0] = 0.0
         else:
-            seconds[0] = 0.0
             try:
                 out = runner.run_scene(
-                    inp, ask, model, digest, cfg, cps, a.data / s["scene"] / "pass2.json"
+                    inp, ask, model, digest, cfg, cps, a.data / name / "pass2.json"
                 )
             except JobFailed as e:
-                out = runner.Outcome(s["scene"], "failed", f"model: {e.reason}", [])
+                out = runner.Outcome(name, "failed", f"model: {e.reason}", [])
             failed += out.status == "failed"
             print(f"{out.scene}: {out.status} {out.detail} ({seconds[0]:.0f} s)")
         log = a.data / "review" / "pass2-runs.jsonl"
@@ -455,7 +463,8 @@ def _run(a) -> int:
         with log.open("a", encoding="utf-8") as f:
             f.write(json.dumps({"chapter": a.chapter, "scene": out.scene, "model": model,
                                 "prompt_version": runner.PROMPT, "status": out.status,
-                                "first_codes": out.first_codes, "seconds": round(seconds[0], 1)}) + "\n")  # fmt: skip
+                                "first_codes": out.first_codes, "seconds": round(seconds[0], 1),
+                                "num_ctx": ctx[0] or None}) + "\n")  # fmt: skip
     return 1 if failed else 0
 
 

@@ -8,7 +8,7 @@ import math
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from .config import OPTIONS
+from .config import MAX_NUM_CTX, OPTIONS
 from .llm import content_of
 from .rules import (
     Checks,
@@ -58,6 +58,9 @@ class Chapter:
     boxes: dict | None  # key -> (box_open, box_close), from a boxes.json that matches lines.json
     choices: dict  # scene -> {"keys": [typed event:order strings], "none": bool}, from fleet-review's choices.json
     roles: list[str] = field(default_factory=list)  # names.json's roles (ADR 0070): not guarded
+    # ADR 0090 leftover scenes (no event): kept out of `scenes`, which every pass 2 and bible step reads as
+    # in-engine or movie scenes; `fleet-pass2 run` names each one as skipped until pass 2 describes leftovers
+    leftovers: list[str] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -182,11 +185,12 @@ def load_chapter(data: Path, chapter: str, table: Path, *, need_bible: bool = Tr
         raise ChapterError(
             "no borders.confirmed.json: confirm the scenes and run fleet-review export"
         )
-    scenes = sorted(json.loads(raw)["scenes"], key=lambda s: s["start"])
-    if any(s.get("kind") not in ("evt", "movie") for s in scenes):
+    every = sorted(json.loads(raw)["scenes"], key=lambda s: s["start"])
+    if any(s.get("kind") not in ("evt", "movie", "leftover") for s in every):
         raise ChapterError(
             "borders.confirmed.json has a scene with no kind: run fleet-review export again"
         )
+    scenes = [s for s in every if s["kind"] != "leftover"]
     lines_raw = _bytes(ch / "lines.json")
     if lines_raw is None:
         raise ChapterError("no lines.json: run the segmenter")
@@ -235,6 +239,7 @@ def load_chapter(data: Path, chapter: str, table: Path, *, need_bible: bool = Tr
         bible_sha256=hashlib.sha256(bible_raw).hexdigest() if bible_raw is not None else "",
         boxes=boxes,
         choices=_doc(choices_raw, "choices.json", "scenes") if choices_raw is not None else {},
+        leftovers=[s["scene"] for s in every if s["kind"] == "leftover"],
     )
 
 
@@ -255,9 +260,13 @@ def scene_shots(data: Path, scene: str, start: float) -> list[dict] | Skip:
     if not path.is_file():
         return Skip(scene, "no manifest.tsv: run fleet-segment shots")
     with path.open(encoding="utf-8", newline="") as f:
-        rows = sorted(
-            csv.DictReader(f, delimiter="\t"), key=lambda r: (int(r["shot"]), int(r["piece"]))
-        )
+        reader = csv.DictReader(f, delimiter="\t")
+        if "piece" not in (reader.fieldnames or []):  # cut before shots were split into pieces
+            return Skip(
+                scene,
+                "manifest.tsv has no piece column (an old cut): run fleet-segment shots again",
+            )
+        rows = sorted(reader, key=lambda r: (int(r["shot"]), int(r["piece"])))
     by_shot: dict[int, list[dict]] = {}
     for r in rows:
         shot, piece = int(r["shot"]), int(r["piece"])
@@ -429,7 +438,17 @@ def estimate(version: str, payload: dict, note: str = "", images: int = 0) -> tu
     return tokens <= room, tokens, room
 
 
+def num_ctx_for(version: str, payload: dict, note: str = "") -> int | None:
+    """ADR 0098: the version's pinned num_ctx if the prompt fits it, else MAX_NUM_CTX if it fits that, else None.
+    The same 3-characters-a-token floor as `estimate`; the repair note counts, so a repair may need the larger size."""
+    fits, tokens, _ = estimate(version, payload, note)
+    if fits:
+        return OPTIONS[version]["num_ctx"]
+    return MAX_NUM_CTX if tokens <= MAX_NUM_CTX - OPTIONS[version]["num_predict"] else None
+
+
 def budget(inp: SceneInput, version: str) -> tuple[bool, int]:
-    """(fits, estimated prompt tokens): the prompt and bundle must leave num_predict free in num_ctx."""
-    fits, tokens, _ = estimate(version, inp.bundle)
-    return fits, tokens
+    """(fits, estimated prompt tokens): the prompt and bundle must leave num_predict free in the num_ctx the scene
+    gets (ADR 0098: the pinned size or MAX_NUM_CTX)."""
+    _, tokens, _ = estimate(version, inp.bundle)
+    return num_ctx_for(version, inp.bundle) is not None, tokens
