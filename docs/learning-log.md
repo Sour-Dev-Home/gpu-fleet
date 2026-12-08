@@ -1653,3 +1653,18 @@ kinds from one process (`FLEET_RUNNER=pass1,render`), caches render inputs by ha
   bytes actually read before writing anything.
 - The final review found the heartbeat stopped before the upload: with the broker's 60 s lease, a large chunk could
   expire mid-upload and be rendered again, or go dead after three tries.
+
+## 2026-12-08: the first render on the fleet, and a scene with no camera
+
+The first real render batch (24 frames, chunks of 6) went to a Colab T4 worker running `RUNNER = "render"`.
+Everything up to Blender worked: lease, scene download, Blender 5.2.3 started (so the `RENDER_PACKAGES` list is
+enough on Colab), and Blender picked OPTIX on the T4. The test scene, a course exercise file, had no camera.
+
+**Failed:** "Cannot render, no camera" was reported as `model_error`, so each chunk ran Blender on the GPU, again
+on the CPU, and the broker re-leased it: 8 Blender runs per chunk for an error no device or retry can fix.
+
+**Learned:** a fallback or a retry only helps a transient failure. Blender's scene errors are now `bad_input`
+(not retried, no CPU rerun), matched by an allow-list of exact messages, so GPU driver and memory errors still
+reach the CPU fallback (worker 0.0.12).
+
+**Numbers:** first lease 3.4 min after the worker started; each failed attempt took about 1 s per device.
