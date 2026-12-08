@@ -95,9 +95,9 @@ Controller rulings made while building, for the maintainer to approve:
   download.blender.org answers automated clients with a Cloudflare challenge (HTTP 403), even from the maintainer's
   own shell. `ensure_blender` tries them in order and moves on after an HTTP error or a hash mismatch; the pinned
   sha256 (from the official `blender-5.2.3.sha256`, identical on both mirrors) stays the only trust anchor. This
-  replaces the earlier wording "official archives from download.blender.org only". The hashes are filled by a
-  separate small task before merge; until then the pin test is `xfail(strict)` and `render` refuses every build.
-  Trade-off: two third-party mirrors join the supply path; a compromised mirror can only cause a refusal, never a
+  replaces the earlier wording "official archives from download.blender.org only". Both hashes are filled: the
+  Windows zip was downloaded, verified and rendered by the opt-in smoke run, and the Linux archive's hash and link
+  pre-check (79 symlinks, all inside, no hard links) were verified. Trade-off: two third-party mirrors join the supply path; a compromised mirror can only cause a refusal, never a
   wrong build.
 - **b. Sequences refused.** `submit` refuses image, clip, volume and cache sequences. The spec is silent; it fails
   closed with a clear message. Trade-off: scenes that use sequences can't render yet; the alternative, sending whole
@@ -113,6 +113,26 @@ Controller rulings made while building, for the maintainer to approve:
   by name, could hit unrelated processes.
 - **f. Commits written by an agent name the writing model in their trailer** (a process note). Trade-off: none for
   the product; it keeps history honest about who wrote what.
+
+Final-review rulings (same day, for the maintainer to approve with the rest):
+- **g. The lease heartbeat runs until the completion is accepted**, through the result upload, for every runner.
+  A 512 MiB chunk on a home uplink outlasts the 60 s lease. Trade-off: one more background thread per job for the
+  upload's length; the alternative, a longer TTL, would slow the recovery of every crashed worker's jobs.
+- **h. No Blender outlives the worker.** The runner registers each live Blender; the exit-now path (second Ctrl+C,
+  SIGBREAK) and the interpreter's exit kill their trees by PID, only while they run. On Windows each Blender also
+  joins one Job Object per worker with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, so a worker killed from outside
+  (Task Manager, TerminateProcess) takes Blender with it. Trade-offs: a helper Blender starts in the instant before
+  it is assigned to the job stays outside it; on POSIX a SIGKILL of the worker can still orphan Blender (no
+  `PR_SET_PDEATHSIG`: it needs a `preexec_fn`, unsafe with threads); helpers left after a clean exit (e) now end
+  with the worker on Windows.
+- **i. A GPU run that exits 0 with a frame missing or empty is re-run on the CPU**, like a nonzero exit (once, in
+  the time left). A movie output stays `bad_input`. Trade-off: a scene that is broken on every device renders twice
+  before failing.
+- **j. Simulation caches on disk are refused at submit**: fluid domain caches, geometry-nodes bakes set to disk,
+  and point caches with disk cache on (cloth, soft body, particles, rigid body world). Fails closed like (b). The
+  survey guards every `bpy` access, so an API difference in another Blender version skips that one item (printed),
+  never the packing. Trade-off: those scenes can't render yet, and a skipped survey item could let one through;
+  simulation zones that are not baked at all are not detected (they also render wrong per chunk).
 
 | Chosen | Rejected | What we give up | Revisit when |
 |---|---|---|---|

@@ -1018,11 +1018,11 @@ Renders a `.blend` animation (Cycles) across whichever of your machines run a wo
 list. Data class `open`: only the scene's own files leave the PC.
 
 **Before the first render (the maintainer, once).**
-- The sha256 pins for Blender 5.2.3 are filled in by a separate small task before merge (`PINS` in
-  `worker/src/fleet_worker/render/blender.py`; the pin test in `worker/tests/test_render_blender.py` is
-  `xfail(strict)` until then, and `render` refuses every build). Builds download from two mirrors first (Berkeley
-  OCF, NLUUG) and download.blender.org last, because download.blender.org answers automated clients with HTTP 403;
-  only the pinned sha256 is trusted.
+- Nothing to fill in: the Blender 5.2.3 pins (`PINS` in `worker/src/fleet_worker/render/blender.py`) hold the real
+  sha256 of both official builds. The Windows zip was downloaded, hash-checked and rendered by the opt-in smoke run;
+  the Linux archive's hash and its link pre-check (79 symlinks, all inside, no hard links) were verified too. Builds
+  download from two mirrors first (Berkeley OCF, NLUUG) and download.blender.org last, because download.blender.org
+  answers automated clients with HTTP 403; only the pinned sha256 is trusted.
 - The notebook's Ubuntu library list (`RENDER_PACKAGES`) is the likely set, not a verified one. Check it once with
   the Linux archive extracted in its own empty folder `$X`:
   `docker run --rm -v "$X:/b:ro" ubuntu:22.04 sh -c 'ldd /b/blender-5.2.3-linux-x64/blender | grep "not found"'`,
@@ -1038,16 +1038,22 @@ first use: `FLEET_CACHE`, else `%LOCALAPPDATA%\fleet` (Windows) or `~/.cache/fle
 - The PC: the same as the laptop, when the maintainer turns it on (`scripts/pc-worker.ps1`; ADR 0063: on demand only).
 - Homelab: rendering there is a later follow-up (a VM resize, a memory cap, a worker-v0.0.10 pin bump).
 
-**Submit** (on the PC, from the folder you want `renders\` in):
+**Submit** (on the PC, from the repo root: `--project broker` and `./scripts/` are relative):
 
 ```powershell
-./scripts/with-secrets.ps1 -- uv run --project broker fleet-render submit <path>\shot.blend --frames 1-240 --chunk 10
+./scripts/with-secrets.ps1 -Names FLEET_ADMIN_TOKEN,FLEET_BROKER_URL -- uv run --project broker fleet-render submit <path>\shot.blend --frames 1-240 --chunk 10
 ```
+
+The batch record (`jobs.json`) and later the frames go to `renders\<batch>\` under the repo root, which git ignores;
+pass `--out <folder>` to both submit and fetch to keep them elsewhere.
 
 `--blender VERSION` picks a pinned Blender (default and only pin today: 5.2.3; another version is refused);
 `--scene NAME` for a scene other than the active one; `--batch NAME` for a label (default `render-<12 hex>`). It
 packs the file with the same Blender; any missing file is listed and nothing is uploaded. Image, clip, volume and
-cache sequences are refused for now; a movie clip, volume or cache that cannot be packed is sent beside the `.blend`
+cache sequences are refused for now, and so are simulation caches kept in folders on disk (a fluid domain's cache,
+a geometry-nodes bake set to disk, a cloth, soft-body, particle or rigid-body point cache with disk cache on):
+without them Blender would render the frames without the simulation and no error. Bake geometry nodes into the
+file (packed) or remove the simulation. A movie clip, volume or cache that cannot be packed is sent beside the `.blend`
 if it sits under the `.blend`'s folder. The archive may be at most 200 MiB. The last line printed is the batch name.
 
 **Watch:** `fleet-dash` or `fleet-progress` with the batch name.
@@ -1055,10 +1061,10 @@ if it sits under the `.blend`'s folder. The archive may be at most 200 MiB. The 
 **Fetch:**
 
 ```powershell
-./scripts/with-secrets.ps1 -- uv run --project broker fleet-render fetch <batch> --mp4
+./scripts/with-secrets.ps1 -Names FLEET_ADMIN_TOKEN,FLEET_BROKER_URL -- uv run --project broker fleet-render fetch <batch> --mp4
 ```
 
-Frames land in `renders\<batch>\frames\` in order, each checked against its manifest hash. Exit 3 while frames are
+From the repo root again. Frames land in `renders\<batch>\frames\` in order, each checked against its manifest hash. Exit 3 while frames are
 missing (it lists them); a script can poll it. `--mp4` encodes `renders\<batch>\<batch>.mp4` with ffmpeg (on PATH)
 once every frame is there, at the file's frame rate.
 
@@ -1073,8 +1079,15 @@ cap is one number for every job kind (any open-cleared token may sign 512 MiB), 
 sync) still uses the 10 MB cap, so fetch renders with `fleet-render fetch`.
 
 **When it fails.** `model_error: blender exit N`: the worker log holds Blender's last 20 lines. A GPU failure is
-retried on the CPU by itself (the manifest records the device). `bad_input: ... movie file`: set an image format
-in the file's output settings.
+retried on the CPU by itself, once, in the time left: a nonzero exit, or an exit 0 with a frame missing or empty
+(Cycles can log out of GPU memory and still exit 0); the manifest records the device. `bad_input: ... movie file`:
+set an image format in the file's output settings (no CPU run for that).
+
+**Stopping a worker mid-render.** One Ctrl+C finishes the chunk in hand. A second Ctrl+C (or Ctrl+Break, or closing
+the console) exits at once and kills the Blender it started, by PID. On Windows Blender also sits in a Job Object
+that ends it when the worker process ends in any way, even from Task Manager. On Linux a SIGKILL of the worker
+(`kill -9`, an out-of-memory kill) can still leave Blender running: stop it by its PID (`ps -o pid,cmd --ppid
+<worker pid>` before the kill, or find the `blender` under the worker's session).
 
 ## A chapter through pass 2 v2 (ADR 0067)
 **When:** a chapter's pass 1 results are fetched and you want the mod's `scene-card.json` per scene. Order:
