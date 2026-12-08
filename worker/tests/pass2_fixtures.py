@@ -13,13 +13,26 @@ def write(path: Path, doc) -> None:
 
 
 def make_chapter(
-    data: Path, table: Path, *, bible: bool = True, names: bool = True, kind_field: bool = True
+    data: Path,
+    table: Path,
+    *,
+    bible: bool = True,
+    names: bool = True,
+    kind_field: bool = True,
+    leftover: bool = False,
 ) -> None:
     ch = data / "ch1"
     scene = {"scene": "ch1-s002", "event": "demo_002", "start": 100.0, "end": 115.0}
     if kind_field:
         scene["kind"] = "evt"
-    write(ch / "borders.confirmed.json", {"chapter": "ch1", "scenes": [scene]})
+    scenes = [scene]
+    if (
+        leftover
+    ):  # ADR 0090: a confirmed leftover is a scene with no event, written before s002 in time
+        scenes.insert(
+            0, {"scene": "ch1-x001", "event": "", "kind": "leftover", "start": 90.0, "end": 100.0}
+        )
+    write(ch / "borders.confirmed.json", {"chapter": "ch1", "scenes": scenes})
     write(
         ch / "lines.json",
         {

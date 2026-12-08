@@ -40,6 +40,19 @@ def test_ask_sends_think_false_the_schema_the_options_and_the_payload():
     assert '"scene":"demo_002"' in seen["messages"][0]["content"]
 
 
+def test_ask_with_num_ctx_overrides_only_the_context_size():
+    seen = {}
+
+    def handler(request):
+        seen.update(json.loads(request.content))
+        done = {"message": {"content": "{}"}, "done": True, "done_reason": "stop"}
+        return httpx.Response(200, text=json.dumps(done))
+
+    llm.ask(server(handler), "m:1", "pass2-v3", {"scene": "s"}, num_ctx=32768)
+    assert seen["options"]["num_ctx"] == 32768
+    assert seen["options"]["use_mmap"] is False and seen["options"]["num_predict"] == 4096
+
+
 def test_a_repair_note_is_appended_after_the_input():
     seen = {}
 

@@ -208,7 +208,19 @@ def test_answer_flags_split_essential_and_detail_overflow():
 
 def test_an_oversized_bundle_is_skipped_not_sent(inp, tmp_path, monkeypatch):
     monkeypatch.setitem(config.OPTIONS, run.PROMPT, {**config.OPTIONS[run.PROMPT], "num_ctx": 4200})
+    monkeypatch.setattr(
+        bundle, "MAX_NUM_CTX", 4200
+    )  # too big for the larger tier as well (ADR 0098)
     got = run.run_scene(
         inp, lambda b, n: pytest.fail("sent"), "m:1", "d" * 64, CFG, 15.0, tmp_path / "p.json"
     )
     assert got.status == "skipped" and "too large" in got.detail
+
+
+def test_a_bundle_over_the_pinned_size_but_within_the_larger_tier_is_sent(
+    inp, tmp_path, monkeypatch
+):
+    monkeypatch.setitem(config.OPTIONS, run.PROMPT, {**config.OPTIONS[run.PROMPT], "num_ctx": 4200})
+    sent = []
+    run.run_scene(inp, lambda b, n: sent.append(1), "m:1", "d" * 64, CFG, 15.0, tmp_path / "p.json")
+    assert sent  # ADR 0098: asked at MAX_NUM_CTX instead of skipped
