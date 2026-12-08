@@ -165,7 +165,17 @@ def test_next_id_counts_reverted_rows_and_never_s_ids(store):
 
 
 @pytest.mark.parametrize(
-    "span", ["1-2", "a-b", "1.000", "-1.000-2.000", "nan-2.000", "2.000-1.000"]
+    "span",
+    [
+        "1-2",
+        "a-b",
+        "1.000",
+        "-1.000-2.000",
+        "nan-2.000",
+        "2.000-1.000",
+        "12345678.000-12345679.000",  # more than 7 digits of seconds: bounded, so the regex stays linear
+        "0" * 5000,
+    ],
 )
 def test_parse_address_refuses(span):
     with pytest.raises(ValueError):

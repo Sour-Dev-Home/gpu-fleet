@@ -1609,3 +1609,11 @@ handler of its own. Two extra tasks: the chapter panel's lines show their script
 **Numbers:** check.sh exit 0: review pytest 1528 passed, 1 skipped; names-check 72, chapter-check 71, browser-check
 171, design-check 5; js-check 185 (fail 0). Seven tasks, fix rounds after tasks 2, 3 and 7, one final fix wave (six
 minors). Cost $0.
+
+## 2026-12-07: the rebuild PR's first CI run (#180)
+
+**Failed:** two checks that local check.sh never saw.
+- chapter-check: CI's headless browser matches `(hover: none)`, and the page then shows Listen on every row on purpose. The check expected it hidden on unselected rows. It now asks the browser which case applies.
+- CodeQL py/polynomial-redos on the leftover address regex (`\d+`): digits are now bounded to 7, and a test refuses an 8-digit address.
+
+**Learned:** a check that reads computed style depends on the browser's media features; local Windows has a mouse, CI has none. The draft PR's CI ran but nobody looked at it until the merge.

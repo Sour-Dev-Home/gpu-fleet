@@ -10,7 +10,8 @@ from .store import Correction, Store
 MIN_LEFTOVER = 2.0
 TARGET = "leftover"
 JOINED = "leftover joined: "
-_ADDRESS = re.compile(r"(\d+\.\d{3})-(\d+\.\d{3})")
+# Bounded digits (7 = 115 days of seconds) keep the match linear on long user input (CodeQL py/polynomial-redos).
+_ADDRESS = re.compile(r"(\d{1,7}\.\d{3})-(\d{1,7}\.\d{3})")
 
 
 @dataclass(frozen=True)

@@ -96,7 +96,10 @@ try {
   check("done rows have the tick and no pill, others the planned word, each scene a Listen link", bad.length === 0, bad.join(" | ") || "ok");
   const sel0 = await selectedKey(), other = scenes.find(s => s.scene !== sel0)?.scene;
   const shown = await opacityOf(`${ROW(sel0)} a.listen`), hidden = await opacityOf(`${ROW(other)} a.listen`);
-  check("Listen shows on the selected row and not on an unselected, unhovered one", shown === "1" && hidden === "0", `${shown} / ${hidden}`);
+  // with no hover (touch, or a headless browser with no pointer, as on CI) every row shows Listen
+  const noHover = await b.js("matchMedia('(hover: none)').matches");
+  check("Listen shows on the selected row and not on an unselected, unhovered one (always, with no hover)",
+        shown === "1" && hidden === (noHover ? "1" : "0"), `${shown} / ${hidden} (hover: none ${noHover})`);
 
   // every row's pill sits in the same column, the leftover's and a scene's alike
   const pillX = await b.js(`[...new Set([...document.querySelectorAll('li.srow')].filter(li => li.querySelector('.pill'))
