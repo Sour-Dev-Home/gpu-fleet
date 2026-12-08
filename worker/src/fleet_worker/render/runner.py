@@ -304,6 +304,19 @@ def _run(
     return (None if timed_out.is_set() else rc), device[0], list(tail)
 
 
+# Blender's reports for a scene that cannot render on any device: the file's fault, so no CPU rerun and no retry.
+# An allow-list, not every "ERROR": GPU driver and memory errors must still reach the CPU fallback.
+SCENE_ERRORS = ("Cannot render, no camera", "No camera found in scene")
+
+
+def _scene_error(tail: list[str]) -> JobFailed | None:
+    for line in tail:
+        for message in SCENE_ERRORS:
+            if message in line:
+                return JobFailed("bad_input", f"scene: {message}", retryable=False)
+    return None
+
+
 def _sha256(path: Path) -> str:
     digest = hashlib.sha256()
     with path.open("rb") as handle:
@@ -399,6 +412,10 @@ def make_render(
                 raise JobFailed("bad_input", "the .blend is not in the archive", retryable=False)
             args = blender_args(blend, out, chunk)
             rc, device, tail = _run([*cmd, *args], _blender_env(force_cpu), limit_seconds)
+            if rc is not None and (scene := _scene_error(tail)) is not None:
+                for line in tail:
+                    log.warning("blender: %s", line)
+                raise scene
             frames: list[tuple[int, Path]] | None = None
             if rc is not None and device not in (None, "CPU"):
                 # A GPU failure: a nonzero exit, or exit 0 with a frame missing or empty (Cycles can log a device
