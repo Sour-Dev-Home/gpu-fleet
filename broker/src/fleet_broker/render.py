@@ -464,11 +464,9 @@ def main(argv: list[str] | None = None, env: dict[str, str] | None = None) -> in
     except Refused as e:
         print(f"fleet-render: {e}", file=sys.stderr)
         return 1
-    except UploadFailed as e:
-        print(f"fleet-render: upload failed, no job registered: {e}", file=sys.stderr)
-        return 1
-    except transfer.TransferError as e:
-        print(f"fleet-render: {e}", file=sys.stderr)
+    except (UploadFailed, transfer.TransferError) as e:
+        where = "upload failed, no job registered: " if a.command == "submit" else ""
+        print(f"fleet-render: {where}{e}", file=sys.stderr)
         return 1
     except _blender.RenderUnavailable as e:
         print(e, file=sys.stderr)
