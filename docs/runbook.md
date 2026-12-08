@@ -142,23 +142,34 @@ Sandbox" below.
 
 ## Releasing a worker update (ADR 0095)
 
-**When.** A worker change is merged to `main` and the installed workers (laptop, PC, contributors) and the Colab
-notebook should run it. Nothing is installed by hand: each machine checks the broker's announcement when it starts.
+**When.** A worker change is merged to `main` and the installed workers (the laptop, contributors) and the Colab
+notebook should run it. Nothing is installed by hand: each of them checks the broker's announcement when it starts.
+The PC is not one of them: it runs the worker from the repo checkout (`scripts/pc-worker.ps1`), so it runs whatever
+that checkout holds.
 
 **Steps.**
 1. Bump `worker/pyproject.toml` (and `uv lock` in `worker/` and `broker/`), merge, then tag `worker-vX.Y.Z` on
    `main`. The release workflow builds the wheel and the app bundle `fleet-worker-app-X.Y.Z.zip`, their `.sha256`
    files and an attestation for each.
-2. Download the zip and check where it came from:
+2. Download the zip and check where it came from (after `git fetch --tags`, so the local tag is the pushed one):
    `gh release download worker-vX.Y.Z -R Sour-Dev-Home/gpu-fleet -p 'fleet-worker-app-*'`, then
-   `gh attestation verify fleet-worker-app-X.Y.Z.zip -R Sour-Dev-Home/gpu-fleet`. Only a verified zip's hash is
-   announced: `sha256sum fleet-worker-app-X.Y.Z.zip` must match the release's `.sha256`.
-3. Put the version and that SHA-256 in `worker_release` in the git-ignored tfvars of `infra/gcp/fleet` (the
+   `gh attestation verify fleet-worker-app-X.Y.Z.zip -R Sour-Dev-Home/gpu-fleet --source-ref refs/tags/worker-vX.Y.Z --source-digest "$(git rev-parse 'worker-vX.Y.Z^{commit}')" --signer-workflow Sour-Dev-Home/gpu-fleet/.github/workflows/release-worker.yml`.
+   All four flags matter: without them, an attestation made by any workflow on any branch of the repository passes
+   (someone with write access could attest and upload a hostile zip). `sha256sum fleet-worker-app-X.Y.Z.zip` must
+   match the release's `.sha256`.
+3. Rebuild the tag yourself and compare: the attestation proves where the zip was built, not that the build was
+   clean. In Git Bash (Windows PowerShell 5.1 mangles a binary pipe), from the repo root:
+   `git archive --format=tar worker-vX.Y.Z | docker run --rm -i ghcr.io/astral-sh/uv:python3.11-bookworm-slim@sha256:4f5d923c9dcea037f57bda425dd209f3ec643da2f0b74227f68d09dab0b3bb36 sh -c 'mkdir /s && tar -x -C /s && cd /s && uv build -q --wheel --require-hashes --build-constraint .github/ci/build-constraints.txt --out-dir dist worker && python scripts/build_app_bundle.py --version X.Y.Z --wheel dist/fleet_worker-X.Y.Z-py3-none-any.whl --out dist && cat dist/fleet-worker-app-X.Y.Z.zip.sha256'`.
+   It prints the bundle's SHA-256, which must equal the release's. Build on Linux from `git archive`, as here: a
+   wheel built on Windows, or from a folder mounted into the container, holds different zip metadata and never
+   matches (checked 2026-12-08 against the worker-v0.0.12 wheel: only this way matched). A mismatch means the
+   release is not what the tag builds: don't announce it.
+4. Put the version and that SHA-256 in `worker_release` in the git-ignored tfvars of `infra/gcp/fleet` (the
    `app_url` is `https://github.com/Sour-Dev-Home/gpu-fleet/releases/download/worker-vX.Y.Z/fleet-worker-app-X.Y.Z.zip`;
    Terraform refuses any other).
-4. `terraform plan`, review it with the `infra-reviewer` agent, and the maintainer applies. The broker now answers
+5. `terraform plan`, review it with the `infra-reviewer` agent, and the maintainer applies. The broker now answers
    `GET /worker-release` with that release.
-5. Workers update on their next start: an installed worker downloads the bundle (GitHub's release hosts only), checks
+6. Workers update on their next start: an installed worker downloads the bundle (GitHub's release hosts only), checks
    the SHA-256, builds `venv-X.Y.Z` beside the running version, then switches `current.txt`. The notebook installs
    the announced bundle in its last cell. A running worker is never interrupted: restart it to update now.
 

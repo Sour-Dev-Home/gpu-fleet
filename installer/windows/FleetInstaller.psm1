@@ -25,6 +25,7 @@ $script:Invariant = [System.Globalization.CultureInfo]::InvariantCulture
 # release-assets.githubusercontent.com (seen 2026-12-08); objects.githubusercontent.com is the older host.
 $script:ReleaseOrigins = @('https://github.com', 'https://release-assets.githubusercontent.com', 'https://objects.githubusercontent.com')
 $script:ReleasePrefix = 'https://github.com/Sour-Dev-Home/gpu-fleet/releases/download/'
+$script:ReleaseKeys = @('app_sha256', 'app_url', 'version')  # sorted: the broker announces exactly these
 $script:VersionPattern = '^(0|[1-9][0-9]{0,3})\.(0|[1-9][0-9]{0,3})\.(0|[1-9][0-9]{0,3})\z'
 $script:MaxBundleBytes = 64MB
 $script:BundleScripts = @('FleetInstaller.psm1', 'requirements.txt', 'run.ps1', 'start.ps1', 'uninstall.ps1')
@@ -557,6 +558,9 @@ function Test-AnnouncedRelease {
     param([AllowNull()][object]$Release, [string]$Prefix = $script:ReleasePrefix)
     $bad = [pscustomobject]@{ Ok = $false; Message = 'the broker announced a malformed release'; Version = $null; Url = $null; Sha256 = $null }
     if ($null -eq $Release) { return $bad }
+    # Exactly the three keys, compared case-sensitively (PowerShell's $Release.version would also read 'Version').
+    $names = @($Release.PSObject.Properties | ForEach-Object { [string]$_.Name } | Sort-Object)
+    if (($names -join ',') -cne ($script:ReleaseKeys -join ',')) { return $bad }
     $v = $Release.version
     $u = $Release.app_url
     $s = $Release.app_sha256

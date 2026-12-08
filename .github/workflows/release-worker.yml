@@ -1,6 +1,6 @@
 name: release-worker
-# A tag `worker-vX.Y.Z` builds the worker wheel and publishes it as a GitHub release, with its
-# SHA-256 and a build provenance attestation (ADR 0030). Two jobs, so that code which runs
+# A tag `worker-vX.Y.Z` builds the worker wheel and the app bundle (ADR 0095) and publishes them as a
+# GitHub release, each with its SHA-256 and a build provenance attestation (ADR 0030). Two jobs, so that code which runs
 # repository and package-index code (build) has no write permission, and the job that has
 # write permissions (release) runs none of it: it only attests and publishes the artifact.
 # Restrict who can create `worker-v*` tags with a tag ruleset (ADR 0030, Consequences).
@@ -61,7 +61,8 @@ jobs:
       - name: Build the app bundle
         # What installed workers update to (ADR 0095): the launcher's scripts, the hash-pinned requirements and the
         # wheel, from this tagged commit. Deterministic: the same tag gives the same SHA-256. `worker-v` tags must be
-        # plain X.Y.Z: the bundle builder refuses a pre-release version, which fails the whole release (closed).
+        # plain X.Y.Z: the bundle builder refuses a pre-release version only here, after the tests and the wheel (a
+        # late failure, but closed: the release job never runs, so nothing is published).
         env:
           TAG: ${{ github.ref_name }} # data in an env var, never pasted into the script
         run: >-

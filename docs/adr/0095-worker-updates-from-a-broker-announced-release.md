@@ -48,7 +48,18 @@ The maintainer approved the direction on 2026-12-08; the ADR waits for their rev
 - **The rollback drill is 0.0.14 back to 0.0.13.** Bundles start with 0.0.13, so announcing 0.0.11 would only fall
   back to the installed version.
 - **Attestation before announcing.** The maintainer runs `gh attestation verify` on the app zip before copying its
-  SHA-256 into `worker_release`: the hash the broker serves is then one that GitHub's build provenance vouches for.
+  SHA-256 into `worker_release`, pinned to the tag (`--source-ref`), its commit (`--source-digest`) and
+  `release-worker.yml` (`--signer-workflow`): without those, an attestation from any workflow on any branch of the
+  repository passes. The hash the broker serves is then one that GitHub's build provenance vouches for.
+- **A local rebuild before announcing.** Provenance says where the zip was built, not that the build was clean, so
+  the runbook rebuilds the tag on Linux from `git archive` (the same `uv build` and `build_app_bundle.py`) and
+  compares the SHA-256 with the release's. A Windows build doesn't match: its wheel carries different zip metadata.
+- **The notebook commits the Ollama pins (Ruling 8).** `OLLAMA_VERSION` and `OLLAMA_SHA256` are in the notebook in
+  the repo, the same version as `installer/windows/pins.json`, so a Colab user sets only `RESULTS_HOST` and the
+  secrets. They change with a notebook commit, not with a release.
+- **No 3-crash fallback (Ruling 9).** The spec's optional "after 3 failed starts, run the previous version" was not
+  built: a version that installs but crashes on start keeps crashing on every start until a rollback is announced
+  (one reviewed `terraform apply`). The launcher only falls back when the download, the hash or the venv fails.
 
 ## Consequences
 
@@ -66,6 +77,8 @@ The maintainer approved the direction on 2026-12-08; the ADR waits for their rev
 | `auto` runner default | An explicit list per machine | A machine may take a kind its owner didn't think about (within its clearance) | A volunteer asks to restrict kinds (`-Runner` still does) |
 | Under `auto`, a failed Fleet Ollama starts the worker without pass 1; the owner's own Ollama with a model loaded still stops | Stop on any Ollama problem; or start render-only whenever pass 1 can't run | The laptop renders nothing while its owner's Ollama holds a model, even though render might fit beside it | The owner wants render jobs while using their own Ollama (a one-line change in `run.ps1`) |
 | Keep two versions, fall back on failure | One version, fail hard | Disk for a second venv (a few hundred MB) | Disk becomes tight on volunteers' machines |
+| No 3-crash fallback (Ruling 9): a crash on start is fixed by a rollback announcement | The launcher runs the previous version after 3 failed starts | Every machine on a version that crashes at start stays down until the rollback apply, and nobody is told until someone looks | Volunteers run unattended, or a release crashes on start once |
+| Attestation pinned to the tag, its commit and `release-worker.yml`, plus a local rebuild compared by SHA-256 | Trust the attestation alone | A Docker run per release (a few minutes). A build-time compromise (a poisoned build dependency or runner) yields valid provenance from the right workflow and tag; only the rebuild catches it, and only if the compromise is not also in what the rebuild uses (the tag's code, the pinned build constraints, the uv image) | Releases are frequent enough to automate the rebuild in a second, independent CI |
 
 ## Alternatives considered
 

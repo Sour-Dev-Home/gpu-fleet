@@ -96,21 +96,25 @@ def test_a_briefly_locked_folder_is_renamed_on_a_retry(tmp_path, monkeypatch):
         real(src, dst)
 
     monkeypatch.setattr(blender.os, "replace", flaky)
-    monkeypatch.setattr(blender, "_RENAME_PAUSE", 0.0, raising=False)
+    monkeypatch.setattr(blender, "_RENAME_PAUSE", 0.0)
     body = tar_xz()
     exe = get(tmp_path, Server(body), pins(body))
     assert len(calls) == 3 and exe.is_file()
 
 
 def test_a_folder_that_stays_locked_still_fails(tmp_path, monkeypatch):
+    calls = []
+
     def locked(src, dst):
+        calls.append(src)
         raise PermissionError(5, "Access is denied")
 
     monkeypatch.setattr(blender.os, "replace", locked)
-    monkeypatch.setattr(blender, "_RENAME_PAUSE", 0.0, raising=False)
+    monkeypatch.setattr(blender, "_RENAME_PAUSE", 0.0)
     body = tar_xz()
     with pytest.raises(PermissionError):
         get(tmp_path, Server(body), pins(body))
+    assert len(calls) == 5  # five tries, then the error: bounded, never a hang
 
 
 def test_a_wrong_hash_refuses_the_build_and_leaves_no_partial_cache(tmp_path):

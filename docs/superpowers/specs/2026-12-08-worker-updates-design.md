@@ -93,7 +93,7 @@ shape.
 ## Trust
 | Attacker controls | Can they make machines run new code? |
 |---|---|
-| GitHub release pipeline only (the HashiCorp case) | No: the broker's announced sha256 doesn't match their new file |
+| GitHub release pipeline only (the HashiCorp case) | No, for tampering after the build: the broker's announced sha256 doesn't match their new file. A build-time compromise (a poisoned build dependency or runner) yields a zip with valid provenance from the right workflow and tag; only the maintainer's local rebuild of the tag, compared by sha256 before announcing (runbook), catches it. |
 | The broker's Cloud Run config only | No: the URL must be this repo's GitHub releases, and only content with the announced hash installs. They could announce an older real release, a forced downgrade. That's accepted: every old release was reviewed. |
 | Both, or the maintainer's Terraform plus GitHub | Yes. Same as today's manual installer. |
 | A network attacker | No: HTTPS to both, and the hash check |

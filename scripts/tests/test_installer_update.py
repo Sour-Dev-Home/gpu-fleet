@@ -448,6 +448,9 @@ ANNOUNCEMENTS = [
     ({**GOOD, "app_sha256": "A" * 64}, False),
     ({**GOOD, "app_sha256": "a" * 63}, False),
     ({**GOOD, "app_sha256": "a" * 64 + "\n"}, False),
+    # Exactly the three keys, as the broker and the notebook require: no extra one, and names are case-sensitive.
+    ({**GOOD, "extra": "x"}, False),
+    ({"Version": "0.0.13", "app_url": bundle_url("0.0.13"), "app_sha256": "a" * 64}, False),
 ]
 
 

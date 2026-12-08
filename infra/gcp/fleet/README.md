@@ -222,9 +222,11 @@ the legacy setup.
 ## Announcing a worker release (ADR 0095)
 
 After a `worker-v<version>` tag builds the release, verify the bundle before trusting its hash: a tampered release
-would carry a matching `.sha256` file too. Download `fleet-worker-app-<version>.zip`, run
-`gh attestation verify fleet-worker-app-<version>.zip -R Sour-Dev-Home/gpu-fleet`, then `sha256sum` that verified
-file and check it equals the release's `.sha256`. Copy the version and that SHA-256 into `worker_release` in the
+would carry a matching `.sha256` file too. Download `fleet-worker-app-<version>.zip`, run (after `git fetch --tags`)
+`gh attestation verify fleet-worker-app-<version>.zip -R Sour-Dev-Home/gpu-fleet --source-ref refs/tags/worker-v<version> --source-digest "$(git rev-parse 'worker-v<version>^{commit}')" --signer-workflow Sour-Dev-Home/gpu-fleet/.github/workflows/release-worker.yml`
+(without the last three flags, an attestation from any workflow on any branch passes), then `sha256sum` that
+verified file and check it equals the release's `.sha256`, and that a rebuild of the tag gives the same SHA-256
+(docs/runbook.md, "Releasing a worker update", step 3). Copy the version and that SHA-256 into `worker_release` in the
 git-ignored tfvars (`app_url` is
 `https://github.com/Sour-Dev-Home/gpu-fleet/releases/download/worker-v<version>/fleet-worker-app-<version>.zip`; the
 variable's validation refuses any other URL). Then `terraform plan` (the only change should be the broker's

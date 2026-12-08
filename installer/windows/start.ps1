@@ -40,7 +40,9 @@ function Invoke-Update {
     # One line per start; a full disk must not stop the start.
     try { Add-Content -LiteralPath (Join-Path (Join-Path $root 'logs') 'update.log') -Value ((Get-Date -Format 's') + ' ' + $update.Message) -Encoding Ascii } catch { }
     [Console]::WriteLine($update.Message)
-    # Version $null: nothing installed, or current.txt unreadable. Either way, never reinstall from here.
+    # Version $null: current.txt exists but can't be read (Update-FleetVersion installs nothing over it), or nothing
+    # is installed and no announced version could be installed. Only an unreadable current.txt is never reinstalled
+    # from here: a missing one was already repaired above when a release is announced.
     if (-not $update.Version) {
         $script:end = 'No worker version is installed. Run install.cmd again.'
         return $null
