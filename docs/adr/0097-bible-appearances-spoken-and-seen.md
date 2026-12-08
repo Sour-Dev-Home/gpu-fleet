@@ -61,6 +61,9 @@ crowds are not modelled. Movie scenes have no event file.
   `via` as spoken, so ch1's confirmed bible (no `via`) still reads as confirmed, and an answer after Confirm makes the
   bible unconfirmed as an edit does. A merge unions both cards' suggestions (likely wins); a split-off card gets none
   (the event data placed the script speaker, who stays on the old card).
+- **The maintainer's answers (2026-12-08):** the section's look and wording approved; each suggestion shows a
+  thumbnail per suggested shot (`seen_rows` frames, the page's `_thumb`); a card with an accepted seen scene is not
+  warned as having no shots (`bible.shotless`); a split-off card gets no suggestions.
 - **Merging cards carries answers** (`bible.merged_answers`, review fix round): an answer covers only the shots it was
   given for. A scene the kept card answered keeps that answer while its shots are unchanged, and goes back to
   unanswered when the merge grew it; a scene only the dropped card answered carries over when the merged scene holds
