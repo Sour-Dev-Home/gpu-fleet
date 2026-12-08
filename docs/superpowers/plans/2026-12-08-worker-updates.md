@@ -6,8 +6,11 @@
 
 > **Base for `start.ps1`:** PR #183 (`fix/installer-runner-choice`, the `start.ps1 -Runner` ValidateSet and worker
 > 0.0.11) was **OPEN, not merged** when this plan was written (2026-12-08). Task 6 plans against that branch's
-> `installer/windows/start.ps1` (cited below as `start.ps1@183`) and merges it first. Task 8 bumps to 0.0.12 on top of
+> `installer/windows/start.ps1` (cited below as `start.ps1@183`) and merges it first. Task 8 bumps to 0.0.13 on top of
 > #183's 0.0.11. If #183 has merged by then, merge `origin/main` instead (Task 6 Step 0, Task 8 Step 0).
+> **Versions (coordinator, 2026-12-08):** #183 merged (f1b18ce, merged into this branch). PR #184 (Blender scene
+> errors) takes 0.0.12, so every version in this plan moved up by one: the launcher release is 0.0.13, the rollback
+> drill goes 0.0.14 back to 0.0.13.
 
 **Goal:** Installed workers and the Colab notebook run the worker release the broker announces, verified by an
 announced SHA-256 and fetched only from this repository's GitHub releases, and every worker offers every job kind it
@@ -90,8 +93,8 @@ maintainer approves it).
     then start render-only.
 12. **Validation strictness.** Broker, Terraform, launcher and notebook all require the exact bundle URL for the
     version, not just the prefix.
-13. **The real rollback drill.** The spec rolls back to 0.0.11, which has no app bundle (bundles start with 0.0.12).
-    Announcing it would only fall back to the installed version. Ruling: drill with 0.0.13 then 0.0.12 (Task 8
+13. **The real rollback drill.** The spec rolls back to 0.0.11, which has no app bundle (bundles start with 0.0.13).
+    Announcing it would only fall back to the installed version. Ruling: drill with 0.0.14 then 0.0.13 (Task 8
     runbook text, "For the maintainer").
 
 ## Review Focus
@@ -343,8 +346,8 @@ from tokens import ADMIN, WORKER
 
 ALL = {"footage", "derived", "open"}
 SHA = "a" * 64
-URL = "https://github.com/Sour-Dev-Home/gpu-fleet/releases/download/worker-v0.0.12/fleet-worker-app-0.0.12.zip"
-GOOD = WorkerRelease("0.0.12", URL, SHA)
+URL = "https://github.com/Sour-Dev-Home/gpu-fleet/releases/download/worker-v0.0.13/fleet-worker-app-0.0.13.zip"
+GOOD = WorkerRelease("0.0.13", URL, SHA)
 
 
 def client(db_url, token, **kw) -> TestClient:
@@ -353,7 +356,7 @@ def client(db_url, token, **kw) -> TestClient:
 
 
 def test_the_url_is_this_repositorys_release_asset():
-    assert app_url_for("0.0.12") == URL
+    assert app_url_for("0.0.13") == URL
 
 
 def test_needs_a_worker_token(db_url):
@@ -365,7 +368,7 @@ def test_needs_a_worker_token(db_url):
 def test_answers_the_announcement(db_url):
     r = client(db_url, WORKER, worker_release=GOOD).get("/worker-release")
     assert r.status_code == 200
-    assert r.json() == {"version": "0.0.12", "app_url": URL, "app_sha256": SHA}
+    assert r.json() == {"version": "0.0.13", "app_url": URL, "app_sha256": SHA}
 
 
 def test_answers_204_when_nothing_is_announced(db_url):
@@ -381,7 +384,7 @@ def test_is_under_the_worker_rate_limit(db_url):
 
 
 def good(**change) -> str:
-    return json.dumps({"version": "0.0.12", "app_url": URL, "app_sha256": SHA} | change)
+    return json.dumps({"version": "0.0.13", "app_url": URL, "app_sha256": SHA} | change)
 
 
 def test_parses_a_good_value_and_empty_is_none():
@@ -392,13 +395,13 @@ def test_parses_a_good_value_and_empty_is_none():
 BAD = {
     "not json": "{",
     "a list": "[]",
-    "a missing key": json.dumps({"version": "0.0.12", "app_url": URL}),
+    "a missing key": json.dumps({"version": "0.0.13", "app_url": URL}),
     "an extra key": good(note="x"),
     "a number version": good(version=12),
-    "a prerelease": good(version="0.0.12-rc1"),
-    "a v prefix": good(version="v0.0.12"),
-    "a leading zero": good(version="00.0.12"),
-    "a path in the version": good(version="0.0.12/../x"),
+    "a prerelease": good(version="0.0.13-rc1"),
+    "a v prefix": good(version="v0.0.13"),
+    "a leading zero": good(version="00.0.13"),
+    "a path in the version": good(version="0.0.13/../x"),
     "another repository": good(app_url=URL.replace("Sour-Dev-Home/gpu-fleet", "someone/gpu-fleet")),
     "http": good(app_url=URL.replace("https://", "http://")),
     "another version's bundle": good(app_url=app_url_for("0.0.11")),
@@ -419,7 +422,7 @@ def test_a_malformed_release_stops_the_broker_at_startup(monkeypatch, db_url):
     monkeypatch.setenv("FLEET_ADMIN_TOKEN", ADMIN)
     monkeypatch.setenv("FLEET_DATABASE_URL", db_url)
     monkeypatch.setenv("FLEET_WORKER_CLEARANCE", "open")
-    monkeypatch.setenv("FLEET_WORKER_RELEASE", json.dumps({"version": "0.0.12"}))
+    monkeypatch.setenv("FLEET_WORKER_RELEASE", json.dumps({"version": "0.0.13"}))
     with pytest.raises(ValueError, match="FLEET_WORKER_RELEASE"):
         _from_env()
 ```
@@ -480,7 +483,7 @@ def parse_worker_release(raw: str) -> WorkerRelease | None:
         )
     version = data["version"]
     if not VERSION.fullmatch(version):
-        raise ValueError(f"FLEET_WORKER_RELEASE version must look like 0.0.12, got {version!r}")
+        raise ValueError(f"FLEET_WORKER_RELEASE version must look like 0.0.13, got {version!r}")
     if data["app_url"] != app_url_for(version):
         raise ValueError(f"FLEET_WORKER_RELEASE app_url must be {app_url_for(version)}")
     if not SHA256.fullmatch(data["app_sha256"]):
@@ -561,7 +564,7 @@ spec = importlib.util.spec_from_file_location(
 bundle = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(bundle)
 
-V = "0.0.12"
+V = "0.0.13"
 WHEEL = f"fleet_worker-{V}-py3-none-any.whl"
 EXPECTED = [
     "FleetInstaller.psm1",
@@ -632,7 +635,7 @@ def test_writes_the_sha256_file(tmp_path):
     assert line == f"{hashlib.sha256(out.read_bytes()).hexdigest()}  {out.name}\n"
 
 
-@pytest.mark.parametrize("version", ["v0.0.12", "0.0.12-rc1", "0.0", "00.0.1"])
+@pytest.mark.parametrize("version", ["v0.0.13", "0.0.13-rc1", "0.0", "00.0.1"])
 def test_refuses_a_bad_version(tmp_path, version):
     root, wheel = tree(tmp_path)
     with pytest.raises(SystemExit, match="version"):
@@ -658,7 +661,7 @@ def test_refuses_another_versions_wheel_and_an_existing_zip(tmp_path):
 ```python
 """Builds fleet-worker-app-<version>.zip, the app bundle installed workers update to (ADR 0095), and its .sha256.
 
-  python scripts/build_app_bundle.py --version 0.0.12 --wheel worker/dist/fleet_worker-0.0.12-py3-none-any.whl \
+  python scripts/build_app_bundle.py --version 0.0.13 --wheel worker/dist/fleet_worker-0.0.13-py3-none-any.whl \
       --out worker/dist
 
 Holds exactly the launcher's scripts, the hash-pinned requirements and the wheel, flat. Nothing per-machine (broker
@@ -681,7 +684,7 @@ ENTRY_TIME = (1980, 1, 1, 0, 0, 0)  # the earliest a zip can hold
 
 def build(root: Path, version: str, wheel: Path, out_dir: Path) -> Path:
     if not VERSION.fullmatch(version):
-        raise SystemExit(f"build_app_bundle: the version must look like 0.0.12, got {version!r}")
+        raise SystemExit(f"build_app_bundle: the version must look like 0.0.13, got {version!r}")
     expected = f"fleet_worker-{version}-py3-none-any.whl"
     if wheel.name != expected:
         raise SystemExit(f"build_app_bundle: the wheel must be {expected}, got {wheel.name}")
@@ -915,21 +918,21 @@ def current(root) -> str:
 
 
 def test_update_installs_the_announced_version_and_switches(shell, server, root):
-    data = make_bundle("0.0.12")
-    announce(server, "0.0.12", data)
+    data = make_bundle("0.0.13")
+    announce(server, "0.0.13", data)
     result, _ = update(shell, root, server.origin)
-    assert result["Version"] == "0.0.12" and current(root) == "0.0.12"
-    assert (root / "app-0.0.12" / "run.ps1").read_text() == "run.ps1 0.0.12"
-    assert (root / "app-0.0.12" / "bundle.sha256").read_text().strip() == sha(data)
+    assert result["Version"] == "0.0.13" and current(root) == "0.0.13"
+    assert (root / "app-0.0.13" / "run.ps1").read_text() == "run.ps1 0.0.13"
+    assert (root / "app-0.0.13" / "bundle.sha256").read_text().strip() == sha(data)
     assert not list((root / "downloads").iterdir())  # the zip is deleted after the install
 
 
 def test_the_token_goes_to_the_broker_only(shell, server, root):
-    announce(server, "0.0.12", make_bundle("0.0.12"))
+    announce(server, "0.0.13", make_bundle("0.0.13"))
     update(shell, root, server.origin)
     headers = dict(server.requests)
     assert headers["/worker-release"]["Authorization"] == f"Bearer {TOKEN}"
-    assert "Authorization" not in headers[zip_path("0.0.12")]
+    assert "Authorization" not in headers[zip_path("0.0.13")]
 
 
 def test_up_to_date_touches_nothing(shell, server, root):
@@ -942,7 +945,7 @@ def test_up_to_date_touches_nothing(shell, server, root):
 def test_rollback_to_a_kept_version_downloads_nothing(shell, server, tmp_path):
     r = tmp_path / "FW"
     installed(r, "0.0.11", digest="1" * 64)
-    installed(r, "0.0.12", current=True)
+    installed(r, "0.0.13", current=True)
     body = {
         "version": "0.0.11",
         "app_url": server.origin + zip_path("0.0.11"),
@@ -961,12 +964,12 @@ def test_downgrade_to_a_version_not_kept_installs_it(shell, server, root):
 
 
 def test_a_hash_mismatch_keeps_the_installed_version(shell, server, root):
-    data = make_bundle("0.0.12")
-    announce(server, "0.0.12", data, digest=sha(b"other bytes"))
+    data = make_bundle("0.0.13")
+    announce(server, "0.0.13", data, digest=sha(b"other bytes"))
     result, _ = update(shell, root, server.origin)
     assert result["Version"] == "0.0.11" and current(root) == "0.0.11"
     assert sha(data) in result["Message"] and sha(b"other bytes") in result["Message"]
-    assert not (root / "app-0.0.12").exists() and not (root / "venv-0.0.12").exists()
+    assert not (root / "app-0.0.13").exists() and not (root / "venv-0.0.13").exists()
     assert not list((root / "downloads").iterdir())  # no .part, no zip
 
 
@@ -992,10 +995,10 @@ def test_the_broker_call_follows_no_redirect(shell, server, root):
 
 
 def test_a_redirect_to_another_host_is_refused_before_it_is_requested(shell, server, root):
-    data = make_bundle("0.0.12")
-    announce(server, "0.0.12", data)
+    data = make_bundle("0.0.13")
+    announce(server, "0.0.13", data)
     # localhost is this same server under another host name: a request there would be recorded.
-    server.routes[zip_path("0.0.12")] = (
+    server.routes[zip_path("0.0.13")] = (
         302,
         {"Location": f"http://localhost:{server.port}/stolen.zip"},
         b"",
@@ -1006,16 +1009,16 @@ def test_a_redirect_to_another_host_is_refused_before_it_is_requested(shell, ser
 
 
 def test_a_redirect_on_an_allowed_origin_is_followed(shell, server, root):
-    data = make_bundle("0.0.12")
-    announce(server, "0.0.12", data)
-    server.routes[zip_path("0.0.12")] = (
+    data = make_bundle("0.0.13")
+    announce(server, "0.0.13", data)
+    server.routes[zip_path("0.0.13")] = (
         302,
         {"Location": "/assets/x.zip"},
         b"",
     )  # github.com -> release-assets
     server.routes["/assets/x.zip"] = (200, {}, data)
     result, _ = update(shell, root, server.origin)
-    assert result["Version"] == "0.0.12"
+    assert result["Version"] == "0.0.13"
 
 
 ENTRIES = [
@@ -1031,31 +1034,31 @@ ENTRIES = [
 
 @pytest.mark.parametrize("name", ENTRIES)
 def test_a_bundle_with_any_other_entry_is_refused(shell, server, root, tmp_path, name):
-    announce(server, "0.0.12", make_bundle("0.0.12", extra={name: b"evil"}))
+    announce(server, "0.0.13", make_bundle("0.0.13", extra={name: b"evil"}))
     result, _ = update(shell, root, server.origin)
-    assert result["Version"] == "0.0.11" and not (root / "app-0.0.12").exists()
+    assert result["Version"] == "0.0.11" and not (root / "app-0.0.13").exists()
     assert not [p for p in tmp_path.rglob("*evil*")]
 
 
 def test_a_bundle_missing_a_file_is_refused(shell, server, root):
-    announce(server, "0.0.12", make_bundle("0.0.12", drop="run.ps1"))
+    announce(server, "0.0.13", make_bundle("0.0.13", drop="run.ps1"))
     result, _ = update(shell, root, server.origin)
-    assert result["Version"] == "0.0.11" and not (root / "app-0.0.12").exists()
+    assert result["Version"] == "0.0.11" and not (root / "app-0.0.13").exists()
 
 
 def test_a_failed_venv_is_deleted(shell, server, root):
-    announce(server, "0.0.12", make_bundle("0.0.12"))
+    announce(server, "0.0.13", make_bundle("0.0.13"))
     result, _ = update(shell, root, server.origin, venv=FAILING_VENV)
     assert result["Version"] == "0.0.11" and "uv pip install failed" in result["Message"]
-    assert not (root / "app-0.0.12").exists() and not (root / "venv-0.0.12").exists()
+    assert not (root / "app-0.0.13").exists() and not (root / "venv-0.0.13").exists()
 
 
 def test_a_half_made_version_is_replaced(shell, server, root):
-    (root / "app-0.0.12").mkdir()
-    (root / "app-0.0.12" / "junk").write_text("left by a crash")  # no bundle.sha256: not complete
-    announce(server, "0.0.12", make_bundle("0.0.12"))
+    (root / "app-0.0.13").mkdir()
+    (root / "app-0.0.13" / "junk").write_text("left by a crash")  # no bundle.sha256: not complete
+    announce(server, "0.0.13", make_bundle("0.0.13"))
     result, _ = update(shell, root, server.origin)
-    assert result["Version"] == "0.0.12" and not (root / "app-0.0.12" / "junk").exists()
+    assert result["Version"] == "0.0.13" and not (root / "app-0.0.13" / "junk").exists()
 
 
 def test_only_two_versions_are_kept(shell, server, root):
@@ -1063,19 +1066,19 @@ def test_only_two_versions_are_kept(shell, server, root):
     installed(root, "0.0.10")
     for other in ("app", "models", "venv-notes", "app-0.0.11-old", "venv"):
         (root / other).mkdir()
-    announce(server, "0.0.12", make_bundle("0.0.12"))
+    announce(server, "0.0.13", make_bundle("0.0.13"))
     update(shell, root, server.origin)
     names = {p.name for p in root.iterdir() if p.is_dir()}
-    assert {"app-0.0.11", "venv-0.0.11", "app-0.0.12", "venv-0.0.12"} <= names
+    assert {"app-0.0.11", "venv-0.0.11", "app-0.0.13", "venv-0.0.13"} <= names
     assert not names & {"app-0.0.9", "venv-0.0.9", "app-0.0.10", "venv-0.0.10"}
     assert {"app", "models", "venv-notes", "app-0.0.11-old", "venv"} <= names
 
 
-@pytest.mark.parametrize("version", ["../../evil", "0.0.12/../x", "v0.0.12", "0.0.12\n"])
+@pytest.mark.parametrize("version", ["../../evil", "0.0.13/../x", "v0.0.13", "0.0.13\n"])
 def test_a_malformed_announcement_creates_nothing(shell, server, root, tmp_path, version):
     body = {
         "version": version,
-        "app_url": server.origin + zip_path("0.0.12"),
+        "app_url": server.origin + zip_path("0.0.13"),
         "app_sha256": "a" * 64,
     }
     server.routes["/worker-release"] = (200, {}, json.dumps(body).encode())
@@ -1172,7 +1175,7 @@ def test_test_origin_is_loopback_only(shell, tmp_path, origin):
 
 def test_config_holds_the_four_values_and_never_the_token(shell, tmp_path):
     pins = {
-        "version": "0.0.12",
+        "version": "0.0.13",
         "broker_url": "https://fleet-broker-abc.a.run.app",
         "results_host": "b.s3.amazonaws.com",
         "model": "qwen3-vl:8b-instruct",
@@ -1663,7 +1666,7 @@ class Opener:
 
 
 TOKEN = "t" * 43
-V = "0.0.12"
+V = "0.0.13"
 URL = f"https://github.com/Sour-Dev-Home/gpu-fleet/releases/download/worker-v{V}/fleet-worker-app-{V}.zip"
 
 
@@ -2150,7 +2153,7 @@ Remove-Item -LiteralPath (Join-Path (Join-Path $root 'app') 'pins.json') -Force 
     `--source-ref`/`--source-digest` (`:52-53`); compare with its `.sha256` (`:54-56`); `git archive` only
     `installer/windows` (`:59`, requirements now ride in the bundle); stage the app zip instead of the wheel and
     `requirements.txt` (`:65-66`); `$values` gets `'__APP_FILE__' = $appName; '__APP_SHA256__' = $sha` (`:70-73`).
-    Update the header steps 1-3 (`:6-13`) to say so, and that the tag must be 0.0.12 or later (its `install.ps1` must
+    Update the header steps 1-3 (`:6-13`) to say so, and that the tag must be 0.0.13 or later (its `install.ps1` must
     know the bundle).
 
 - [ ] **Step 6: Run, expect PASS** (the three files of Step 2 plus `test_installer_checks.py`,
@@ -2260,7 +2263,7 @@ variable "worker_release" {
       try(var.worker_release.app_url == "https://github.com/Sour-Dev-Home/gpu-fleet/releases/download/worker-v${var.worker_release.version}/fleet-worker-app-${var.worker_release.version}.zip", false) &&
       can(regex("^[0-9a-f]{64}$", var.worker_release.app_sha256))
     )
-    error_message = "worker_release needs a version like 0.0.12, app_url = this repository's release asset fleet-worker-app-<version>.zip for that version, and app_sha256 = 64 lower-case hex characters."
+    error_message = "worker_release needs a version like 0.0.13, app_url = this repository's release asset fleet-worker-app-<version>.zip for that version, and app_sha256 = 64 lower-case hex characters."
   }
 }
 ```
@@ -2335,7 +2338,7 @@ variable "worker_release" {
 
 ---
 
-### Task 8: Version 0.0.12, docs, cross-file parity, the full check
+### Task 8: Version 0.0.13, docs, cross-file parity, the full check
 
 **Files:**
 - Modify: `worker/pyproject.toml:3`, `worker/uv.lock`, `broker/uv.lock`; `docs/runbook.md` ("Rendering on the fleet"
@@ -2383,9 +2386,9 @@ def test_the_real_repository_builds_the_listed_bundle(tmp_path):
     spec = importlib.util.spec_from_file_location("b", ROOT / "scripts" / "build_app_bundle.py")
     b = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(b)
-    wheel = tmp_path / "fleet_worker-0.0.12-py3-none-any.whl"
+    wheel = tmp_path / "fleet_worker-0.0.13-py3-none-any.whl"
     wheel.write_bytes(b"w")
-    out = b.build(ROOT, "0.0.12", wheel, tmp_path / "out")
+    out = b.build(ROOT, "0.0.13", wheel, tmp_path / "out")
     with zipfile.ZipFile(out) as z:
         assert z.namelist() == [
             "FleetInstaller.psm1",
@@ -2403,7 +2406,7 @@ def test_the_real_repository_builds_the_listed_bundle(tmp_path):
 
   Run it (`... pytest scripts/tests/test_release_parity.py`); it must pass on the merged branch; if a place disagrees,
   fix that place, not the test.
-- [ ] **Step 2: Version.** `worker/pyproject.toml` `version = "0.0.12"`; `cd worker && uv lock`; `cd broker && uv lock`
+- [ ] **Step 2: Version.** `worker/pyproject.toml` `version = "0.0.13"`; `cd worker && uv lock`; `cd broker && uv lock`
   (#183 changed `broker/uv.lock` for 0.0.11 the same way). Check `git diff --stat` shows only the version lines in the
   locks.
 - [ ] **Step 3: Docs.**
@@ -2411,13 +2414,13 @@ def test_the_real_repository_builds_the_listed_bundle(tmp_path):
     `worker-vX.Y.Z` (the release workflow builds the wheel, the app bundle, their `.sha256` and attestations);
     2. `gh attestation verify fleet-worker-app-X.Y.Z.zip -R Sour-Dev-Home/gpu-fleet` and copy the version and the
     zip's SHA-256 into `worker_release` (git-ignored tfvars); 3. `terraform plan`, `infra-reviewer`, the maintainer
-    applies; 4. start the laptop worker and read `logs\update.log` (`Updated from 0.0.11 to 0.0.12.`). Rollback: the
+    applies; 4. start the laptop worker and read `logs\update.log` (`Updated from 0.0.11 to 0.0.13.`). Rollback: the
     same with the older version. Nothing announced: `worker_release = null`.
-    **Last drilled:** never; the maintainer's first real update (announce 0.0.12, the laptop updates and leases a
-    render job; later announce 0.0.13 then 0.0.12, it rolls back: 0.0.11 has no app bundle) fills this in.
-  - Runbook "Rendering on the fleet": the laptop line becomes "update once with the 0.0.12 installer (the last manual
+    **Last drilled:** never; the maintainer's first real update (announce 0.0.13, the laptop updates and leases a
+    render job; later announce 0.0.14 then 0.0.13, it rolls back: 0.0.11 has no app bundle) fills this in.
+  - Runbook "Rendering on the fleet": the laptop line becomes "update once with the 0.0.13 installer (the last manual
     one), then the shortcut offers every kind (`auto`); `start.ps1 -Runner pass1` restricts it".
-  - Runbook "Adding a contributor": the installer zip carries `fleet-worker-app-<v>.zip`, needs a tag of 0.0.12 or
+  - Runbook "Adding a contributor": the installer zip carries `fleet-worker-app-<v>.zip`, needs a tag of 0.0.13 or
     later.
   - `GLOSSARY.md`: "Announced release" (the version and app-bundle SHA-256 the broker serves at `/worker-release`,
     from Terraform's `worker_release`, ADR 0095) and "App bundle" (`fleet-worker-app-<v>.zip`: launcher scripts,
@@ -2426,7 +2429,7 @@ def test_the_real_repository_builds_the_listed_bundle(tmp_path):
     the numbers (bundle size from `ls -l` of a local `build_app_bundle.py` run, test counts, time).
 - [ ] **Step 4: Full check, once:** `scripts/check.sh` (needs docker for the broker's PostgreSQL). Read its summary
   lines; `set -o pipefail` if piping. Every stage must say passed.
-- [ ] **Step 5: Commit** `chore(worker): 0.0.12, the first release installed workers update to (ADR 0095)` and push
+- [ ] **Step 5: Commit** `chore(worker): 0.0.13, the first release installed workers update to (ADR 0095)` and push
   `docs/worker-updates`. Ship with `scripts/ship-pr.sh --hold` (ADR 0095 is Proposed: the maintainer approves the ADR,
   runs the plan, and does the one real update).
 
@@ -2458,8 +2461,8 @@ Broker tests need a throwaway PostgreSQL per worktree on its own random loopback
   secrets are left to set.
 - Ruling 11: with `auto`, an installed worker whose private Ollama fails still stops instead of rendering only. Say if
   `auto` should fall back to render-only there.
-- After merge: tag 0.0.12, build the last manual installer for the laptop, then announce 0.0.12 by plan and apply.
-  Ruling 13: the spec's drill rolls back to 0.0.11, but 0.0.11 has no app bundle (bundles start with 0.0.12), so
-  that announcement would only fall back. The real rollback drill needs two bundle releases: announce 0.0.13, then
-  0.0.12. That first run fills "Last drilled".
+- After merge: tag 0.0.13, build the last manual installer for the laptop, then announce 0.0.13 by plan and apply.
+  Ruling 13: the spec's drill rolls back to 0.0.11, but 0.0.11 has no app bundle (bundles start with 0.0.13), so
+  that announcement would only fall back. The real rollback drill needs two bundle releases: announce 0.0.14, then
+  0.0.13. That first run fills "Last drilled".
 - Checkpoint questions and the learning-log numbers come after that run (Learning mode steps 5-6).
