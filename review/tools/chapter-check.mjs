@@ -160,9 +160,10 @@ try {
   // ADR 0093 (maintainer, 2026-12-07): each row reads its line's script text, here the demo's invented table
   const rowTexts = await b.js("[...document.querySelectorAll('#panel .plines .s')].map(s => s.textContent)");
   const wantTexts = P.lines.filter(l => l.scene === accScene).sort((x, y) => x.t - y.t || x.order - y.order).map(l => l.text);
-  check("the scene's line rows read their script text",
-        same(rowTexts, wantTexts) && same(wantTexts, ["The bridge will not hold two carts.", "Ask the ferryman for his price."]),
-        JSON.stringify(rowTexts));
+  const rowTitles = await b.js("[...document.querySelectorAll('#panel .plines .s')].map(s => s.title)");
+  check("the scene's line rows read their script text, the full line on hover",
+        same(rowTexts, wantTexts) && same(wantTexts, ["The bridge will not hold two carts.", "Ask the ferryman for his price."]) && same(rowTitles, wantTexts),
+        JSON.stringify([rowTexts, rowTitles]));
 
   // ---- 5. Mark choices ----
   const markScene = P.lines.find(l => l.order === 3).scene;

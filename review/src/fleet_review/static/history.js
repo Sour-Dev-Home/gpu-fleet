@@ -7,6 +7,7 @@
   if (!tables) return;
   async function redraw(target) {
     const r = await fetch(location.pathname, { cache: "no-store" });
+    if (!r.ok) throw new Error("The table could not be refreshed: reload the page.");
     const fresh = new DOMParser().parseFromString(await r.text(), "text/html").getElementById("history-tables");
     if (fresh) tables.replaceChildren(...fresh.childNodes);
     // the clicked button is gone: the focus goes to its section's Revert, else its heading
@@ -16,12 +17,13 @@
   async function undo(id, target) {
     try {
       await post(`/api/correction/${encodeURIComponent(id)}/undo`);
-      await redraw(target);
-      toast("Undone.");
     } catch (e) {
       toast(e.message, true);
       redraw(target).catch(() => {});
+      return;
     }
+    try { await redraw(target); } catch (_) { /* the Undo is written: say so anyway */ }
+    toast("Undone.");
   }
   let busy = false; // one Revert at a time: a double click must not meet its own "already reverted"
   tables.addEventListener("click", async e => {
@@ -32,7 +34,8 @@
     try {
       const r = await post(`/api/correction/${encodeURIComponent(b.dataset.revert)}/revert`);
       try { await redraw(target); } catch (_) { /* the revert is written: Undo must show anyway */ }
-      toast(said, false, () => undo(r.recorded[0], target));
+      // the names keep their own Undo (the server refuses this one): the toast answers without it
+      toast(said, false, b.hasAttribute("data-no-undo") ? null : () => undo(r.recorded[0], target));
     } catch (err) {
       toast(err.message, true);
     } finally {

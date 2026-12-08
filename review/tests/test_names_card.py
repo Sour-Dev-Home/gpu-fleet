@@ -84,9 +84,25 @@ def test_step_two_shows_only_for_another_spelling_with_its_count_and_example(app
         "turns up in lowercase in <b>1 line</b>" in case
         and "e.g. &ldquo;We need more rope.&rdquo;" in case
     )
-    assert (
-        "data-answer=no aria-pressed=true data-saved>No, any spelling</button>" in case
-    )  # the current value
+    # an undecided name has no saved answer to show: "No, any spelling" is the default, not a saved value
+    assert "aria-pressed=true" not in case and "data-saved" not in case
+    assert "data-answer=no aria-pressed=false>No, any spelling</button>" in case
+
+
+def test_the_case_step_presses_no_only_with_a_saved_exact_case_key():
+    from fleet_review.pages import _card_step
+
+    row = {
+        "name": "More",
+        "box": "More",
+        "lowercase": {"word": "more", "count": 1, "example": "more"},
+    }
+    keyless = _card_step(row, "case")
+    assert "aria-pressed=true" not in keyless and "data-saved" not in keyless
+    decided = _card_step({**row, "exact_case": False, "unset": False}, "case")
+    assert "data-answer=no aria-pressed=true data-saved>" in decided
+    yes = _card_step({**row, "exact_case": True, "unset": True}, "case")
+    assert "data-answer=yes aria-pressed=true data-saved>" in yes
 
 
 def test_step_three_is_the_box_field_with_its_keep_button(client):  # noqa: F811

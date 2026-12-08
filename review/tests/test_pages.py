@@ -1463,3 +1463,26 @@ def test_leftover_wiring_and_toast_restore_live_in_review_js_once():
         assert name in review, name
     assert "wireLeftover(" in queue and "takeToast()" in queue and "undoFor(" in queue
     assert "This stretch changed" not in queue and "/revert`" not in queue
+
+
+def test_history_names_target_offers_revert_without_a_toast_undo(store):
+    # the server refuses Undo for names (400: the names keep their own Undo), so the button must not promise one
+    n = store.add("ch1", "names", "set", {"id": "char-01", "name": "Ada"})
+    html = history_page("ch1", store.history("ch1"))
+    assert f"data-revert='{n.id}'" in html and "data-no-undo" in html
+    other = store.add("ch1", "place", "set", {"id": "char-01", "x": 0.1, "y": 0.1})
+    html = history_page("ch1", store.history("ch1"))
+    assert f"data-revert='{other.id}' data-back=" in html
+    assert html.count("data-no-undo") == 1
+
+
+def test_history_js_checks_ok_on_redraw_and_keeps_the_undone_answer():
+    from fleet_review.pages import asset
+
+    js = asset("history.js").decode()
+    assert "if (!r.ok) throw" in js
+    assert "data-no-undo" in js or "noUndo" in js
+    undo = js[js.index("async function undo") : js.index("let busy")]
+    # the Undo is written once the POST returns: a failing redraw must not turn "Undone." into an error
+    assert undo.index("try { await redraw") < undo.index('toast("Undone.")')
+    assert "catch (_)" in undo and undo.count("catch (") == 2

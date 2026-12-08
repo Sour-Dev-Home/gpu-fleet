@@ -319,8 +319,9 @@ async function chapterView() {
       const b = el("button", "rowbtn");
       b.type = "button";
       b.dataset.line = keyOf(l);
-      b.append(el("span", "num", clock(l.t)), el("span", "s", l.text ?? `Line ${l.order}`),
-               el("span", "w", l.score < GOOD ? "weak match" : ""));
+      const s = el("span", "s", l.text ?? `Line ${l.order}`);
+      if (l.text) s.title = l.text; // the row cuts the text to one line: the full line on hover
+      b.append(el("span", "num", clock(l.t)), s, el("span", "w", l.score < GOOD ? "weak match" : ""));
       b.addEventListener("click", () => openLine(l, "panel"));
       const li = el("li");
       li.append(b);

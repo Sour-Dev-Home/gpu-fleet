@@ -36,7 +36,8 @@ names and history as drawn, and approved the chapter re-mock with one change (re
    the queue's gap-card decision block.
 4. **Three new server actions,** each proposed in the spec: a `review` action on `POST /api/scene/{scene}/pass2v2`
    that validates all three parts and writes their rows in **one SQLite transaction** (`Store.add_many`);
-   `POST /api/correction/{id}/undo`, which undoes a revert by copying the reverted row (append-only, no new kind);
+   `POST /api/correction/{id}/undo`, which undoes a revert by copying the reverted row (append-only, no new kind). Its stale check is per scene+target, not per entity: on bible
+   `place` clicks, reverting entity B makes A's Undo answer 409 (`changed since: reload`), the safe direction;
    `POST /api/speech-rate/undo`, which restores the earlier speech-rate file.
 5. **Importance is answered, never inherited** (proposed): the model's proposal is a fact beside the segment, and a
    review needs an answer on every box and quiet-moment text.

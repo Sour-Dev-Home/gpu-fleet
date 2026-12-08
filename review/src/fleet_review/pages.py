@@ -1145,9 +1145,11 @@ def history_page(scene: str, corrections: list[Correction]) -> str:
 
     def action(c: Correction) -> str:
         if c.id in live:
+            # the names keep their own Undo (the server answers 400): no toast Undo for them
+            no_undo = " data-no-undo" if c.target == "names" else ""
             return (
                 f"<span class=in-effect>{pill('ok', 'in effect')}<button type=button class=btn "
-                f"data-revert='{c.id}' data-back='{esc(back(c))}'>Revert</button></span>"
+                f"data-revert='{c.id}' data-back='{esc(back(c))}'{no_undo}>Revert</button></span>"
             )
         return "<span class=dim>reverted</span>" if c.id in reverted_by else ""
 
@@ -2045,14 +2047,18 @@ def _card_step(row: dict, step: str) -> str:
         lc = row["lowercase"]
         word = esc(lc["word"])
         lower = " in lowercase" if lc["word"] == lc["word"].lower() else ""
+        # exact_case is stored only when true (absent is false): "No" is a saved answer only on a decided name, and
+        # a row without the key has no answer to show, so neither option is pressed (ADR 0091 rule 4)
+        ex = row.get("exact_case")
+        no_saved = ex is False and not row.get("unset")
         return (
             f"{q}&ldquo;{word}&rdquo; is also an everyday word. Treat only &ldquo;{name}&rdquo; with a capital as "
             "their name?</p>"
             f"<p class=why>Why we ask: &ldquo;{word}&rdquo; turns up{lower} in <b>{count(lc['count'], 'line')}</b> "
             f"of the loaded script, e.g. &ldquo;{esc(lc['example'])}&rdquo;. With yes, &ldquo;{word}&rdquo; stays "
             f"free to use, but a sentence that starts &ldquo;{name} &hellip;&rdquo; is still checked.</p>"
-            + _seg("Capital only", ("yes", f"Yes, capital &ldquo;{name}&rdquo; only", row["exact_case"]),
-                   ("no", "No, any spelling", not row["exact_case"]))
+            + _seg("Capital only", ("yes", f"Yes, capital &ldquo;{name}&rdquo; only", ex is True),
+                   ("no", "No, any spelling", no_saved))
             + nav
         )  # fmt: skip
     if step == "box":

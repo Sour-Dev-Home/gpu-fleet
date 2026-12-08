@@ -106,7 +106,7 @@ try {
   // ---- the Ferryman's walk: a saved answer never switches names in the middle of a walk ----
   // (his lowercase line stops counting as his first once he is capital-only, which would move him down the order)
   await answer("name");
-  check("an everyday word brings step 2 with its count", await step() === "case" && /\d+ lines?/.test(await why()) && await lit() === "no",
+  check("an everyday word brings step 2 with its count", await step() === "case" && /\d+ lines?/.test(await why()) && await lit() === "",  // undecided: "No" is the default, not a saved answer
         `${await step()} ${await lit()} | ${await why()}`);
   await arm();
   await answer("yes");
@@ -124,7 +124,8 @@ try {
   check("answering again overwrites it and stays on the Ferryman", await settled() && await cardWho() === "Ferryman" && await step() === "box"
         && !/another tab/.test(await toastText()), `${await cardWho()} ${await step()} ${await toastText()}`);
   await click(b, `${STEP} button.back`);
-  check("the overwritten answer is the saved one", await lit() === "no", await lit());
+  // exact_case is stored only when true: on a still-undecided name "No" leaves nothing to light (never a default)
+  check("the overwritten answer lights no default on an undecided name", await lit() === "", await lit());
   await arm();
   await answer("no");
   check("the same answer again moves on without a save", await kept() && await step() === "box", await step());

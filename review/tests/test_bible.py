@@ -2204,3 +2204,20 @@ def test_a_speaker_with_a_card_gets_a_where_they_speak_fold(make_client, room): 
     cards = _cards(c.get("/chapter/ch1/bible").text)
     assert "<details class=speaks><summary>Where Tam speaks (2 frames)</summary>" in cards[0]
     assert "data-speaker='Tam'" in cards[0] and "speaks" not in cards[1]
+
+
+def test_undoing_a_reverted_card_edit_mirrors_it_again(make_client, room, store):  # noqa: F811
+    # the TARGET branch of mirror_places_after (the click test above covers PLACE only)
+    _place_draft(room / "ch1")
+    c = make_client()
+    mirror = lambda: json.loads((room / "ch1" / bible.PLACES).read_text(encoding="utf-8"))
+    c.post(URL, json=CLICK)
+    r = c.post(URL, json={"action": "edit", "id": "char-02", "label": "the tall guard", "full": "A tall guard.",
+                          "speaker": "Wren"})  # fmt: skip
+    assert r.status_code == 200, r.text
+    edit = store.effective("ch1", bible.TARGET).id
+    assert mirror()["places"] == {}  # described: no longer a placed card
+    rid = c.post(f"/api/correction/{edit}/revert").json()["recorded"][0]
+    assert mirror()["places"]["char-02"]["x"] == CLICK["x"]  # the revert brings the click back
+    assert c.post(f"/api/correction/{rid}/undo").status_code == 200
+    assert mirror()["places"] == {}  # the undo (a copy of the edit) mirrors the edit again
