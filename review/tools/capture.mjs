@@ -1,8 +1,9 @@
 // Portfolio images of the review app, from `fleet-review demo` data only (ADR 0047): no game footage can appear.
-//   node review/tools/capture.mjs [out dir]     (default: <temp>/fleet-review-captures; needs ffmpeg and Edge)
+//   node review/tools/capture.mjs [out dir]     (default: <temp>/fleet-review-captures; needs uv, ffmpeg and Edge)
 // Writes PNG screenshots (light and dark, the chapter view included; plus every page at 1440 and 900 px wide, named
 // <page>-<light|dark>-<width>.png), a short clip of a border being fixed, as GIF and MP4, and last the queue, its list
-// view, the leftover page, the leftover card and the chapter view at 1280 and 390 px.
+// view, the leftover page, the leftover card, the chapter view, names (as loaded and with Wren open) and History (as
+// loaded, and after a Revert with its toast) at 1280 and 390 px. A page that never gets ready stops the run.
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -12,6 +13,11 @@ import { click, press, sleep, startDemo, startEdge } from "./cdp.mjs";
 const out = resolve(process.argv[2] || join(tmpdir(), "fleet-review-captures"));
 mkdirSync(out, { recursive: true });
 const V = "document.getElementById('video')";
+// the chapter page has its payload: rows drawn and the panel titled (chapter-check.mjs READY)
+const CHAPTER = "document.querySelectorAll('li.srow').length > 0 && !!document.getElementById('p-title')";
+const WREN = "article.nrow[data-speaker='Wren']";
+const WREN_OPEN = `(document.querySelector("${WREN}.open") || document.querySelector("${WREN} .open-row")?.click(),` +
+  ` !!document.querySelector("${WREN}.open"))`;
 
 async function shot(b, name) {
   await sleep(250); // let transitions settle
@@ -36,6 +42,11 @@ async function seekTo(b, t) {
   await sleep(700); // the browser's own loading spinner fades out after the frame arrives
 }
 
+// b.until answers false on a timeout: a shot of a page that never got ready is worse than none
+async function waitReady(b, expr, ms = 90000) {
+  if (!(await b.until(expr, ms))) throw new Error(`never ready: ${expr}`);
+}
+
 let demo, b;
 try {
   demo = await startDemo("fleet-review-capture");
@@ -52,10 +63,13 @@ try {
     await seekTo(b, 38.4);
     await shot(b, `scene-${t}`);
     await b.go(`${demo.base}/chapter/d1`);
-    await b.until("document.querySelectorAll('#alignment circle.dot').length > 0", 15000);
+    await waitReady(b, CHAPTER, 15000);
+    // the rebuilt page draws the alignment plot only while Timing details is open (ADR 0093)
+    await b.js("document.getElementById('timing').open = true; true");
+    await waitReady(b, "document.querySelectorAll('#alignment circle.dot').length > 0", 15000);
     await click(b, "#alignment circle.dot[data-order='4']"); // a weak line: the panel shows why
-    await b.until("document.getElementById('p-frame').complete && document.getElementById('p-frame').naturalWidth > 0" +
-                  " && document.getElementById('p-heard').textContent !== 'loading…'", 60000);
+    await waitReady(b, "document.getElementById('p-frame').complete && document.getElementById('p-frame').naturalWidth > 0" +
+                       " && document.getElementById('p-heard').textContent !== 'loading…'", 60000);
     await b.js("window.scrollTo(0, 0)");
     // taller viewport for this shot only, so the whole alignment plot and its time axis are in frame
     await b.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 1100, deviceScaleFactor: 2, mobile: false });
@@ -77,12 +91,15 @@ try {
   // scene that ships a pass2.json, so pass 2 and the room show real rows; the queue's Model agreement table is the
   // demo's invented agreement fixture; d1-s002 is the borders page with a scene card.
   const images = "[...document.images].every(i => i.complete && i.naturalWidth > 0)";
+  // the bible page lazy-loads its tiles' images below the fold (bible-check.mjs READY)
+  const lazyImages = "[...document.images].every(i => (i.loading === 'lazy' && i.getBoundingClientRect().top >= innerHeight)" +
+    " || !i.currentSrc || (i.complete && i.naturalWidth > 0))";
   const PAGES = [
     ["queue", "/", "true"],
     ["scene-d1-s006", "/scene/d1-s006", `${V}.readyState >= 2`],
     ["scene-d1-s002", "/scene/d1-s002", `${V}.readyState >= 2 && ${images}`],
-    ["chapter-d1", "/chapter/d1", "document.querySelectorAll('#alignment circle.dot').length > 0"],
-    ["bible-d1", "/chapter/d1/bible", `document.querySelectorAll('figure.tile').length >= 1 && ${images}`],
+    ["chapter-d1", "/chapter/d1", CHAPTER],
+    ["bible-d1", "/chapter/d1/bible", `document.querySelectorAll('article.entity:not([hidden]) figure.tile').length >= 1 && ${lazyImages}`],
     ["pass2-d1-s003", "/scene/d1-s003/pass2", `document.getElementById('save-review') && ${images}`],
     ["listen-d1-s003", "/scene/d1-s003/listen", `document.getElementById('listen').dataset.ready === '1' && ${V}.readyState >= 2`],
     ["history-d1-s003", "/history/d1-s003", "true"],
@@ -97,7 +114,7 @@ try {
       await b.theme(dark);
       for (const [name, path, ready] of PAGES) {
         await b.go(`${demo.base}${path}`);
-        await b.until(ready, 90000);
+        await waitReady(b, ready);
         if (name === "scene-d1-s006") await seekTo(b, 38.4);
         await shot(b, `${name}-${dark ? "dark" : "light"}-${width}`);
         await fullShot(b, `${name}-${dark ? "dark" : "light"}-${width}-full`);
@@ -191,7 +208,7 @@ try {
         await b.theme(dark);
         for (const [name, path, ready] of list) {
           await b.go(`${demo.base}${path}`);
-          await b.until(ready, 90000);
+          await waitReady(b, ready);
           await shot(b, `${name}-${dark ? "dark" : "light"}-${width}`);
           await fullShot(b, `${name}-${dark ? "dark" : "light"}-${width}-full`);
         }
@@ -204,8 +221,25 @@ try {
     ["queue", "/", "true"],
     ["queue-all", "/?view=all", "true"],
     ["leftover", left, `${V}.readyState >= 2`],
-    ["chapter-d1", "/chapter/d1", "document.querySelectorAll('#alignment circle.dot').length > 0"],
+    ["chapter-d1", "/chapter/d1", CHAPTER],
+    ["names", "/names", "document.querySelector('article.nrow') !== null"],
+    ["names-wren", "/names", WREN_OPEN],
+    ["history-d1-s003", "/history/d1-s003", "!!document.getElementById('history-tables')"],
   ]);
+  // History's Revert answered by its toast (ADR 0093), then undone by the toast's Undo, so each shot starts from the
+  // same rows (d1-s003's Start is the demo's confirm at 34.0 s: "Start is the machine's again.")
+  for (const width of QUEUE_WIDTHS) {
+    await b.send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: false });
+    for (const dark of [false, true]) {
+      await b.theme(dark);
+      await b.go(`${demo.base}/history/d1-s003`);
+      await click(b, ".history [data-revert]");
+      await waitReady(b, "!!document.querySelector('#toast.show .undo')", 10000);
+      await shot(b, `history-revert-${dark ? "dark" : "light"}-${width}`);
+      await b.js("document.querySelector('#toast .undo').click(); true");
+      await waitReady(b, "/Undone\\./.test(document.getElementById('toast').textContent)", 10000);
+    }
+  }
   const post = (url, body) => b.js(`fetch(${JSON.stringify(url)}, {method: 'POST', headers: {'content-type':
     'application/json'}, body: ${JSON.stringify(JSON.stringify(body))}}).then(r => r.status)`);
   await post("/api/scene/d1-s003/borders", { action: "save", start: 34, end: 59.25 }); // the Disagree card resolved
