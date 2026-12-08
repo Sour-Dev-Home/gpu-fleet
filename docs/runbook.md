@@ -390,7 +390,8 @@ arrives with PR #58.
 **To pin a wheel instead.** On the PC: confirm there is a release wheel (`gh release list -R <repo>`), then
 `gh attestation verify <wheel> -R <repo>` and `sha256sum <wheel>` (and of `requirements-colab.txt`); paste all four
 `WHEEL_*` and `REQUIREMENTS_*` values into the config cell (not copied from the release page). They win over the
-broker's announcement.
+broker's announcement. A pasted wheel older than 0.0.13 does not know `FLEET_RUNNER=auto`: set `RUNNER` explicitly
+(for example `"pass1,render"`), not `"auto"`.
 
 **Expected.** The start line states the worker's declared capabilities and models; jobs go leased to done in seconds
 (about 1.5-3 s warm for `smoke-v1`); results appear under `results/<data class>/` in the bucket; the worker ends with

@@ -89,6 +89,16 @@ def test_the_runner_is_a_choice_and_auto_is_the_default():
     assert 'names = ["pass1", "render"] if RUNNER == "auto" else RUNNER.split(",")' in last
 
 
+def test_the_gates_are_the_exact_conditions():
+    # Order alone passed with `if False:`; the exact lines are the contract.
+    last_lines = CODE[-1].splitlines()
+    assert 'if WHEEL == "announced" and not all(PASTED):' in last_lines
+    install_lines = next(c for c in CODE if "def install_worker" in c).splitlines()
+    assert "if any(PASTED) and not all(PASTED):" in install_lines
+    assert "if all(PASTED):" in install_lines
+    assert 'elif WHEEL == "announced":' in install_lines
+
+
 def test_the_announced_install_runs_in_the_last_cell_after_the_secrets():
     last = CODE[-1]
     assert (
@@ -110,21 +120,26 @@ def helpers() -> dict:
         if isinstance(n, (ast.FunctionDef, ast.ClassDef))
         or (
             isinstance(n, ast.Assign)
-            and ast.unparse(n.targets[0]) in {"RELEASE_PREFIX", "VERSION_RE"}
+            and ast.unparse(n.targets[0])
+            in {"RELEASE_PREFIX", "VERSION_RE", "ALLOWED_ORIGINS", "RELEASE_KEYS"}
         )
     ]
     ns = {}
-    exec("import hashlib, io, json, pathlib, re, urllib.error, urllib.request, zipfile", ns)  # noqa: S102
+    exec(  # noqa: S102
+        "import hashlib, io, json, pathlib, re, urllib.error, urllib.parse, urllib.request, zipfile",
+        ns,
+    )
     exec(compile(ast.Module(body=keep, type_ignores=[]), "install-cell", "exec"), ns)  # noqa: S102
     return ns
 
 
 class Answer:
     def __init__(self, status, body=b""):
-        self.status, self.body = status, body
+        self.status, self.body, self.reads = status, body, []
 
     def read(self, n=-1):
-        return self.body
+        self.reads.append(n)
+        return self.body if n is None or n < 0 else self.body[:n]
 
     def __enter__(self):
         return self
@@ -158,6 +173,8 @@ def test_announced_release_sends_the_token_and_checks_the_answer():
         {**good, "version": "../x"},
         {**good, "app_url": URL.replace("Sour-Dev-Home", "x")},
         {**good, "app_sha256": "A" * 64},
+        {**good, "extra": "x"},
+        {"version": V, "app_url": URL},
     ):
         with pytest.raises(SystemExit, match="malformed"):
             h["announced_release"](
@@ -178,6 +195,57 @@ def test_the_broker_call_refuses_redirects():
         )
 
 
+def test_the_broker_call_builds_its_opener_with_noredirect(monkeypatch):
+    h = helpers()
+    built = []
+    opener = Opener(Answer(204))
+
+    def fake_build_opener(*handlers):
+        built.append(handlers)
+        return opener
+
+    monkeypatch.setattr(urllib.request, "build_opener", fake_build_opener)
+    with pytest.raises(SystemExit, match="WHEEL_URL"):
+        h["announced_release"]("https://broker.example", TOKEN)
+    assert built == [(h["NoRedirect"],)]
+
+
+def test_a_non_https_broker_url_is_refused_before_the_token_is_used():
+    h = helpers()
+    for url in ("http://broker.example", "ftp://broker.example", "broker.example", ""):
+        opener = Opener(Answer(204))
+        with pytest.raises(SystemExit, match="https") as e:
+            h["announced_release"](url, TOKEN, opener)
+        assert opener.requests == [], url
+        assert url not in str(e.value) or url == ""
+
+
+class Failing:
+    def __init__(self, exc):
+        self.exc = exc
+
+    def open(self, req, timeout):
+        raise self.exc
+
+
+@pytest.mark.parametrize(
+    "opener",
+    [
+        Failing(TimeoutError("timed out")),
+        Failing(urllib.error.URLError("nope")),
+        Failing(ValueError("unknown url type: 'secret-broker.example'")),
+        Opener(Answer(200, b"not json")),
+        Opener(Answer(200, b"\xff\xfe")),
+    ],
+)
+def test_transport_and_parse_failures_are_a_clear_exit_with_the_type_name_only(opener):
+    h = helpers()
+    with pytest.raises(SystemExit, match=r"Could not ask the broker") as e:
+        h["announced_release"]("https://secret-broker.example", TOKEN, opener)
+    assert "secret-broker" not in str(e.value) and "timed out" not in str(e.value)
+    assert re.search(r"\((\w+Error|\w+Exception)\)", str(e.value))
+
+
 def bundle_bytes(extra=None) -> bytes:
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as z:
@@ -195,6 +263,72 @@ def test_fetch_bundle_checks_the_hash_before_opening_the_zip(tmp_path):
     with pytest.raises(SystemExit, match="SHA-256"):
         h["fetch_bundle"](release, tmp_path / "b", urlopen=lambda url, timeout: Answer(200, data))
     assert not (tmp_path / "b").exists()
+
+
+def test_fetch_bundle_reads_at_most_the_cap_plus_one_and_refuses_an_oversized_bundle(tmp_path):
+    h = helpers()
+    cap = 64 * 1024 * 1024
+    data = b"x" * (cap + 1)
+    release = {"version": V, "app_url": URL, "app_sha256": hashlib.sha256(data).hexdigest()}
+    answer = Answer(200, data)
+    with pytest.raises(SystemExit):
+        h["fetch_bundle"](release, tmp_path / "b", urlopen=lambda url, timeout: answer)
+    assert answer.reads == [cap + 1]  # a bare .read() would pull the whole body into memory
+    assert not (tmp_path / "b").exists()
+
+
+def test_fetch_bundle_with_a_missing_entry_is_a_clear_exit(tmp_path):
+    h = helpers()
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        z.writestr("requirements.txt", "x")
+    data = buf.getvalue()
+    release = {"version": V, "app_url": URL, "app_sha256": hashlib.sha256(data).hexdigest()}
+    with pytest.raises(SystemExit, match=r"lacks fleet_worker-0\.0\.13-py3-none-any\.whl"):
+        h["fetch_bundle"](release, tmp_path / "b", urlopen=lambda url, timeout: Answer(200, data))
+    assert not (tmp_path / "b").exists()
+
+
+@pytest.mark.parametrize(
+    "target,allowed",
+    [
+        ("https://github.com/x", True),
+        ("https://release-assets.githubusercontent.com/x", True),
+        ("https://objects.githubusercontent.com/x", True),
+        ("http://github.com/x", False),
+        ("http://objects.githubusercontent.com/x", False),
+        ("https://evil.example/x", False),
+        ("https://github.com.evil.example/x", False),
+        ("https://github.com@evil.example/x", False),
+    ],
+)
+def test_every_bundle_redirect_hop_must_be_https_on_an_allowed_origin(target, allowed):
+    h = helpers()
+    req = urllib.request.Request(URL)
+    handler = h["AllowedRedirect"]()
+    if allowed:
+        assert handler.redirect_request(req, None, 302, "Found", {}, target).full_url == target
+    else:
+        with pytest.raises(urllib.error.HTTPError):
+            handler.redirect_request(req, None, 302, "Found", {}, target)
+
+
+def test_the_default_bundle_download_uses_the_origin_checking_redirect_handler(monkeypatch):
+    h = helpers()
+    data = bundle_bytes()
+    release = {"version": V, "app_url": URL, "app_sha256": hashlib.sha256(data).hexdigest()}
+    built = []
+
+    def fake_build_opener(*handlers):
+        built.append(handlers)
+        return type("O", (), {"open": staticmethod(lambda url, timeout: Answer(200, data))})()
+
+    monkeypatch.setattr(urllib.request, "build_opener", fake_build_opener)
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as d:
+        h["fetch_bundle"](release, d)
+    assert built == [(h["AllowedRedirect"],)]
 
 
 def test_fetch_bundle_extracts_only_the_two_files(tmp_path):
@@ -314,8 +448,24 @@ def test_ollama_archive_is_hashed_before_it_is_extracted_and_binds_to_loopback()
 
 def test_wheel_install_requires_hashes_and_resolves_no_dependencies_by_itself():
     cell = next(c for c in CODE if "def install_worker" in c)
-    assert cell.count("--require-hashes") >= 2  # the wheel, and the dependency lock
-    assert "--no-deps" in cell
+    fn = next(
+        n
+        for n in ast.parse(cell).body
+        if isinstance(n, ast.FunctionDef) and n.name == "install_worker"
+    )
+    # real pip arguments, not comments: the shared command line carries the flag once, and both installs use it
+    flags = [
+        n for n in ast.walk(fn) if isinstance(n, ast.Constant) and n.value == "--require-hashes"
+    ]
+    assert len(flags) == 1
+    runs = [
+        n
+        for n in ast.walk(fn)
+        if isinstance(n, ast.Call) and ast.unparse(n.func) == "subprocess.run"
+    ]
+    pip_runs = [r for r in runs if ast.unparse(r.args[0]).startswith("[*pip,")]
+    assert len(pip_runs) == 2
+    assert any("'--no-deps'" in ast.unparse(r.args[0]) for r in pip_runs)
     assert "WHEEL_SHA256" in cell and "requirements-colab.txt" in cell
 
 
