@@ -85,6 +85,34 @@ def test_a_cached_build_is_not_downloaded_again(tmp_path):
     assert len(server.requests) == 1
 
 
+def test_a_briefly_locked_folder_is_renamed_on_a_retry(tmp_path, monkeypatch):
+    # Windows: a scanner holding a file inside the fresh folder makes the rename fail with WinError 5 for a moment.
+    real, calls = blender.os.replace, []
+
+    def flaky(src, dst):
+        calls.append(src)
+        if len(calls) < 3:
+            raise PermissionError(5, "Access is denied")
+        real(src, dst)
+
+    monkeypatch.setattr(blender.os, "replace", flaky)
+    monkeypatch.setattr(blender, "_RENAME_PAUSE", 0.0, raising=False)
+    body = tar_xz()
+    exe = get(tmp_path, Server(body), pins(body))
+    assert len(calls) == 3 and exe.is_file()
+
+
+def test_a_folder_that_stays_locked_still_fails(tmp_path, monkeypatch):
+    def locked(src, dst):
+        raise PermissionError(5, "Access is denied")
+
+    monkeypatch.setattr(blender.os, "replace", locked)
+    monkeypatch.setattr(blender, "_RENAME_PAUSE", 0.0, raising=False)
+    body = tar_xz()
+    with pytest.raises(PermissionError):
+        get(tmp_path, Server(body), pins(body))
+
+
 def test_a_wrong_hash_refuses_the_build_and_leaves_no_partial_cache(tmp_path):
     body = tar_xz()
     with pytest.raises(RenderUnavailable, match="sha256"):
