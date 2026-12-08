@@ -1,6 +1,7 @@
 # FleetInstaller.psm1: the logic of the contributor installer (ADR 0044; spec
-# docs/superpowers/specs/2026-12-01-contributor-installer-design.md), shared by install.ps1, start.ps1 and
-# uninstall.ps1, and tested from scripts/tests with pwsh and, where it exists, Windows PowerShell 5.1.
+# docs/superpowers/specs/2026-12-01-contributor-installer-design.md), shared by install.ps1, start.ps1 (the launcher,
+# which also installs a broker-announced worker release, ADR 0095), run.ps1 and uninstall.ps1, and tested from
+# scripts/tests with pwsh and, where it exists, Windows PowerShell 5.1.
 #
 # Rules for this folder (scripts/tests/test_installer_checks.py checks them):
 # - Windows PowerShell 5.1 is the target: every Windows 10 and 11 has it, pwsh 7 is optional. No ??, ?., ternary,
@@ -20,6 +21,13 @@ $script:BrokerUrlPattern = '^https://[a-z0-9]([a-z0-9.-]*[a-z0-9])?\z'
 $script:MinVramBytes = 7.5GB
 $script:MaxInviteChars = 4096
 $script:Invariant = [System.Globalization.CultureInfo]::InvariantCulture
+# Worker updates (ADR 0095): where an announced app bundle may come from. github.com redirects release downloads to
+# release-assets.githubusercontent.com (seen 2026-12-08); objects.githubusercontent.com is the older host.
+$script:ReleaseOrigins = @('https://github.com', 'https://release-assets.githubusercontent.com', 'https://objects.githubusercontent.com')
+$script:ReleasePrefix = 'https://github.com/Sour-Dev-Home/gpu-fleet/releases/download/'
+$script:VersionPattern = '^(0|[1-9][0-9]{0,3})\.(0|[1-9][0-9]{0,3})\.(0|[1-9][0-9]{0,3})\z'
+$script:MaxBundleBytes = 64MB
+$script:BundleScripts = @('FleetInstaller.psm1', 'requirements.txt', 'run.ps1', 'start.ps1', 'uninstall.ps1')
 
 function New-Verdict {
     param([bool]$Ok, [string]$Message)
@@ -122,15 +130,19 @@ function Test-FreeDisk {
         "it has $(Format-Gigabytes $FreeBytes) GB. Nothing was downloaded.")
 }
 
+function Get-FileSha256 {
+    param([Parameter(Mandatory)][string]$Path)
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    $stream = [System.IO.File]::OpenRead($Path)
+    try { $bytes = $sha.ComputeHash($stream) } finally { $stream.Dispose(); $sha.Dispose() }
+    return (-join ($bytes | ForEach-Object { $_.ToString('x2') }))
+}
+
 function Test-FileHash {
     param([Parameter(Mandatory)][string]$Path, [Parameter(Mandatory)][string]$Sha256)
     if ($Sha256 -cnotmatch '^[0-9a-f]{64}\z') { throw "Not a lower-case SHA-256: $Sha256" }
     if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return $false }
-    $sha = [System.Security.Cryptography.SHA256]::Create()
-    $stream = [System.IO.File]::OpenRead($Path)
-    try { $bytes = $sha.ComputeHash($stream) } finally { $stream.Dispose(); $sha.Dispose() }
-    $got = -join ($bytes | ForEach-Object { $_.ToString('x2') })
-    return ($got -ceq $Sha256)
+    return ((Get-FileSha256 -Path $Path) -ceq $Sha256)
 }
 
 $script:CurlDownload = {
@@ -490,6 +502,299 @@ function Test-UninstallTarget {
     $given = [System.IO.Path]::GetFullPath($Path).TrimEnd($separators)
     if (-not [string]::Equals($given, $expected, [System.StringComparison]::OrdinalIgnoreCase)) { return $false }
     return (Test-Path -LiteralPath (Join-Path $given '.fleetworker') -PathType Leaf)
+}
+
+function Get-FleetHttpClient {
+    # No automatic redirects: Save-AnnouncedFile checks every hop, and the broker's token is never sent on.
+    param([int]$TimeoutSec = 10)
+    Add-Type -AssemblyName System.Net.Http
+    $handler = New-Object System.Net.Http.HttpClientHandler
+    $handler.AllowAutoRedirect = $false
+    $handler.UseCookies = $false
+    $client = New-Object System.Net.Http.HttpClient($handler)
+    $client.Timeout = [TimeSpan]::FromSeconds($TimeoutSec)
+    return $client
+}
+
+function Test-ReleaseOrigin {
+    # True when $Url is on one of $Origins: scheme, host and port exactly, with no user name or password in it.
+    param([AllowEmptyString()][string]$Url, [Parameter(Mandatory)][string[]]$Origins)
+    $uri = $null
+    if (-not [Uri]::TryCreate($Url, [UriKind]::Absolute, [ref]$uri)) { return $false }
+    if ($uri.UserInfo) { return $false }
+    $origin = ($uri.Scheme + '://' + $uri.Authority).ToLowerInvariant()
+    return ($Origins -ccontains $origin)
+}
+
+function Test-AnnouncedRelease {
+    <# The broker's answer, checked before anything is downloaded or named after it: a version that is safe in a
+       folder name, exactly that version's bundle URL on this repository's releases, and a SHA-256. The message is
+       fixed text: nothing from the answer is echoed. #>
+    param([AllowNull()][object]$Release, [string]$Prefix = $script:ReleasePrefix)
+    $bad = [pscustomobject]@{ Ok = $false; Message = 'the broker announced a malformed release'; Version = $null; Url = $null; Sha256 = $null }
+    if ($null -eq $Release) { return $bad }
+    $v = $Release.version
+    $u = $Release.app_url
+    $s = $Release.app_sha256
+    if (-not ($v -is [string]) -or $v -cnotmatch $script:VersionPattern) { return $bad }
+    if (-not ($u -is [string]) -or $u -cne ($Prefix + "worker-v$v/fleet-worker-app-$v.zip")) { return $bad }
+    if (-not ($s -is [string]) -or $s -cnotmatch '^[0-9a-f]{64}\z') { return $bad }
+    return [pscustomobject]@{ Ok = $true; Message = "release $v"; Version = $v; Url = $u; Sha256 = $s }
+}
+
+function Get-WorkerRelease {
+    <# GET <broker>/worker-release with the worker token (ADR 0095): $null for 204 (nothing announced), the parsed
+       answer for 200, a throw with a fixed message for anything else. The token is in this one request's header,
+       in this process: never a command line, a log line or a redirect (a 3xx is an error). #>
+    param([Parameter(Mandatory)][string]$BrokerUrl, [Parameter(Mandatory)][string]$Token, [int]$TimeoutSec = 10)
+    $client = Get-FleetHttpClient -TimeoutSec $TimeoutSec
+    try {
+        $request = New-Object System.Net.Http.HttpRequestMessage([System.Net.Http.HttpMethod]::Get, ($BrokerUrl + '/worker-release'))
+        $request.Headers.Authorization = New-Object System.Net.Http.Headers.AuthenticationHeaderValue('Bearer', $Token)
+        try { $response = $client.SendAsync($request).GetAwaiter().GetResult() }
+        catch { throw 'the broker could not be reached' }
+        $code = [int]$response.StatusCode
+        if ($code -eq 204) { return $null }
+        if ($code -ne 200) { throw "the broker answered $code" }
+        $text = $response.Content.ReadAsStringAsync().GetAwaiter().GetResult()
+        if ($text.Length -gt 4096) { throw 'the broker answer is too long' }
+        try { return ($text | ConvertFrom-Json) } catch { throw 'the broker answer is not JSON' }
+    } finally { $client.Dispose() }
+}
+
+function Save-AnnouncedFile {
+    <# Downloads $Url to $Path through at most 5 redirects, each hop checked against $Origins before it is
+       requested, at most $MaxBytes, and keeps the file only if its SHA-256 is $Sha256. The bytes go to $Path.part;
+       on any failure the .part is deleted and nothing is at $Path. #>
+    param(
+        [Parameter(Mandatory)][string]$Url,
+        [Parameter(Mandatory)][string]$Sha256,
+        [Parameter(Mandatory)][string]$Path,
+        [string[]]$Origins = $script:ReleaseOrigins,
+        [long]$MaxBytes = $script:MaxBundleBytes,
+        [int]$TimeoutSec = 300
+    )
+    if ($Sha256 -cnotmatch '^[0-9a-f]{64}\z') { throw "Not a lower-case SHA-256: $Sha256" }
+    $part = "$Path.part"
+    Remove-Item -LiteralPath $part, $Path -Force -ErrorAction SilentlyContinue
+    $client = Get-FleetHttpClient -TimeoutSec $TimeoutSec
+    try {
+        $next = $Url
+        $hops = 0
+        while ($true) {
+            if (-not (Test-ReleaseOrigin -Url $next -Origins $Origins)) { throw 'refused a download from a host that is not a GitHub release host' }
+            if ($hops -gt 5) { throw 'too many redirects' }
+            $response = $client.GetAsync($next, [System.Net.Http.HttpCompletionOption]::ResponseHeadersRead).GetAwaiter().GetResult()
+            $code = [int]$response.StatusCode
+            if ($code -ge 300 -and $code -lt 400) {
+                $location = $response.Headers.Location
+                $response.Dispose()
+                if ($null -eq $location) { throw "a redirect ($code) without a Location" }
+                $next = (New-Object System.Uri ([System.Uri]$next), $location).AbsoluteUri
+                $hops += 1
+                continue
+            }
+            if ($code -ne 200) { $response.Dispose(); throw "the download answered $code" }
+            $in = $response.Content.ReadAsStreamAsync().GetAwaiter().GetResult()
+            $out = [System.IO.File]::Create($part)
+            try {
+                $buffer = New-Object byte[] 81920
+                $total = 0L
+                while (($n = $in.Read($buffer, 0, $buffer.Length)) -gt 0) {
+                    $total += $n
+                    if ($total -gt $MaxBytes) { throw "the download is larger than $MaxBytes bytes" }
+                    $out.Write($buffer, 0, $n)
+                }
+            } finally { $out.Dispose(); $in.Dispose(); $response.Dispose() }
+            break
+        }
+        $got = Get-FileSha256 -Path $part
+        if ($got -cne $Sha256) { throw "the download's SHA-256 is $got, the broker announced $Sha256; it was deleted" }
+        Move-Item -LiteralPath $part -Destination $Path -Force
+    } catch {
+        Remove-Item -LiteralPath $part -Force -ErrorAction SilentlyContinue
+        throw
+    } finally { $client.Dispose() }
+}
+
+function Expand-AppBundle {
+    <# Unpacks a hash-checked app bundle into $Destination: exactly the bundle's files (the scripts, requirements.txt
+       and this version's wheel), flat, each at most $MaxBytes. Any other entry (a folder, a .. or a drive in a name,
+       an unknown file, a repeat) refuses the whole bundle before one byte is written. #>
+    param([Parameter(Mandatory)][string]$Zip, [Parameter(Mandatory)][string]$Destination,
+          [Parameter(Mandatory)][string]$Version, [long]$MaxBytes = $script:MaxBundleBytes)
+    Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
+    $expected = @($script:BundleScripts) + @("fleet_worker-$Version-py3-none-any.whl")
+    $archive = [System.IO.Compression.ZipFile]::OpenRead($Zip)
+    try {
+        $names = @($archive.Entries | ForEach-Object { $_.FullName })
+        foreach ($e in $archive.Entries) {
+            if ($expected -cnotcontains $e.FullName) { throw 'the bundle holds an entry it should not' }
+            if ($e.Length -gt $MaxBytes) { throw 'a bundle entry is too large' }
+        }
+        if ($names.Count -ne $expected.Count) { throw 'the bundle lacks a file or holds one twice' }
+        foreach ($n in $expected) { if ($names -cnotcontains $n) { throw "the bundle lacks $n" } }
+        New-Item -ItemType Directory -Force -Path $Destination | Out-Null
+        foreach ($e in $archive.Entries) {
+            [System.IO.Compression.ZipFileExtensions]::ExtractToFile($e, (Join-Path $Destination $e.FullName), $false)
+        }
+    } finally { $archive.Dispose() }
+}
+
+function Test-FleetVersionComplete {
+    # app-<v>\bundle.sha256 (written last) and venv-<v>'s python, and the bundle hash if one is given.
+    param([Parameter(Mandatory)][string]$Root, [AllowEmptyString()][string]$Version, [string]$Sha256 = '')
+    if ($Version -cnotmatch $script:VersionPattern) { return $false }
+    $mark = Join-Path (Join-Path $Root "app-$Version") 'bundle.sha256'
+    $python = Join-Path (Join-Path (Join-Path $Root "venv-$Version") 'Scripts') 'python.exe'
+    if (-not (Test-Path -LiteralPath $mark -PathType Leaf)) { return $false }
+    if (-not (Test-Path -LiteralPath $python -PathType Leaf)) { return $false }
+    if ($Sha256 -and ([System.IO.File]::ReadAllText($mark).Trim() -cne $Sha256)) { return $false }
+    return $true
+}
+
+function Get-CurrentFleetVersion {
+    # current.txt's version when that version is complete; $null otherwise (install.cmd puts one back).
+    param([Parameter(Mandatory)][string]$Root)
+    $file = Join-Path $Root 'current.txt'
+    if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { return $null }
+    $v = [System.IO.File]::ReadAllText($file).Trim()
+    if (-not (Test-FleetVersionComplete -Root $Root -Version $v)) { return $null }
+    return $v
+}
+
+$script:NewFleetVenv = {
+    # The default venv step: install.ps1's (uv, the installer's Python, hash-checked requirements, the bundle's
+    # wheel), into a new folder, so the running version's venv is never touched.
+    param([string]$AppDir, [string]$VenvDir)
+    $root = Split-Path -Parent $AppDir
+    $config = Read-FleetConfig -Root $root
+    $uv = (Get-ChildItem -LiteralPath (Join-Path $root 'uv') -Recurse -Filter 'uv.exe' | Select-Object -First 1).FullName
+    if (-not $uv) { throw 'uv is missing; run install.cmd again' }
+    $env:UV_NO_CONFIG = '1'
+    $env:UV_PYTHON_DOWNLOADS = 'never'  # the installer's Python, never a new download
+    $env:UV_PYTHON_INSTALL_DIR = Join-Path $root 'python'
+    $env:UV_CACHE_DIR = Join-Path (Join-Path $root 'downloads') 'uv-cache'
+    & $uv venv --python $config.python $VenvDir | Out-Host
+    if ($LASTEXITCODE -ne 0) { throw "making the venv failed (exit $LASTEXITCODE)" }
+    $python = Join-Path (Join-Path $VenvDir 'Scripts') 'python.exe'
+    & $uv pip install --python $python --require-hashes --only-binary ':all:' -r (Join-Path $AppDir 'requirements.txt') | Out-Host
+    if ($LASTEXITCODE -ne 0) { throw "installing the requirements failed (exit $LASTEXITCODE)" }
+    $wheel = @(Get-ChildItem -LiteralPath $AppDir -Filter 'fleet_worker-*-py3-none-any.whl')[0].FullName
+    & $uv pip install --python $python --no-deps --only-binary ':all:' $wheel | Out-Host
+    if ($LASTEXITCODE -ne 0) { throw "installing the worker failed (exit $LASTEXITCODE)" }
+}
+
+function Install-FleetVersion {
+    <# Makes app-<Version> and venv-<Version> under $Root from a bundle zip whose SHA-256 was already checked, and
+       marks them complete last (app-<Version>\bundle.sha256). Any failure deletes both. Callers never pass the
+       running version: its folders are deleted first. #>
+    param([Parameter(Mandatory)][string]$Root, [Parameter(Mandatory)][string]$Version,
+          [Parameter(Mandatory)][string]$Zip, [Parameter(Mandatory)][string]$Sha256,
+          [scriptblock]$InstallVenv = $script:NewFleetVenv)
+    if ($Version -cnotmatch $script:VersionPattern) { throw "Not a version: $Version" }
+    $app = Join-Path $Root "app-$Version"
+    $venv = Join-Path $Root "venv-$Version"
+    Remove-Item -LiteralPath $app, $venv -Recurse -Force -ErrorAction SilentlyContinue
+    try {
+        Expand-AppBundle -Zip $Zip -Destination $app -Version $Version
+        & $InstallVenv $app $venv | Out-Host
+        if (-not (Test-Path -LiteralPath (Join-Path (Join-Path $venv 'Scripts') 'python.exe') -PathType Leaf)) { throw 'the new venv has no python' }
+        [System.IO.File]::WriteAllText((Join-Path $app 'bundle.sha256'), $Sha256)
+    } catch {
+        Remove-Item -LiteralPath $app, $venv -Recurse -Force -ErrorAction SilentlyContinue
+        throw
+    }
+}
+
+function Switch-FleetVersion {
+    param([Parameter(Mandatory)][string]$Root, [Parameter(Mandatory)][string]$Version)
+    if (-not (Test-FleetVersionComplete -Root $Root -Version $Version)) { throw "app-$Version is not complete" }
+    $tmp = Join-Path $Root 'current.txt.tmp'
+    [System.IO.File]::WriteAllText($tmp, $Version)
+    Move-Item -LiteralPath $tmp -Destination (Join-Path $Root 'current.txt') -Force
+}
+
+function Remove-OldFleetVersions {
+    <# Deletes app-<v> and venv-<v> for every version not in $Keep. Only names that are exactly app- or venv- plus a
+       version: the launcher's app folder, the model, Ollama and the logs are never touched. #>
+    param([Parameter(Mandatory)][string]$Root, [Parameter(Mandatory)][string[]]$Keep)
+    foreach ($d in @(Get-ChildItem -LiteralPath $Root -Directory)) {
+        if ($d.Name -cnotmatch '^(app|venv)-(.+)\z') { continue }
+        $v = $Matches[2]  # read before the next -cmatch overwrites $Matches
+        if ($v -cmatch $script:VersionPattern -and $Keep -cnotcontains $v) {
+            Remove-Item -LiteralPath $d.FullName -Recurse -Force
+        }
+    }
+}
+
+function Update-FleetVersion {
+    <# The launcher's update step (ADR 0095, spec section 4). Asks the broker which release to run and installs it
+       when it differs from current.txt; downgrades too (the rollback). Any failure keeps current.txt. Never throws
+       (except for a bad -TestOrigin): returns one {Version; Message}, Version $null when none is installed.
+       -TestOrigin, tests only, a plain-http origin on 127.0.0.1 with a port: replaces GitHub's hosts and the release prefix. #>
+    param(
+        [Parameter(Mandatory)][string]$Root,
+        [Parameter(Mandatory)][string]$BrokerUrl,
+        [Parameter(Mandatory)][string]$Token,
+        [scriptblock]$InstallVenv = $script:NewFleetVenv,
+        [string]$TestOrigin = ''
+    )
+    $origins = $script:ReleaseOrigins
+    $prefix = $script:ReleasePrefix
+    if ($TestOrigin) {
+        if ($TestOrigin -cnotmatch '^http://127\.0\.0\.1:[0-9]{1,5}\z') { throw '-TestOrigin must be a plain-http origin on 127.0.0.1 with a port' }
+        $origins = @($TestOrigin)
+        $prefix = $TestOrigin + '/releases/download/'
+    }
+    $current = Get-CurrentFleetVersion -Root $Root
+    $shown = $current
+    if (-not $shown) { $shown = 'nothing' }
+    try { $answer = Get-WorkerRelease -BrokerUrl $BrokerUrl -Token $Token }
+    catch { return [pscustomobject]@{ Version = $current; Message = "Could not check for updates ($($_.Exception.Message)); starting $shown." } }
+    if ($null -eq $answer) { return [pscustomobject]@{ Version = $current; Message = "No update announced; starting $shown." } }
+    $release = Test-AnnouncedRelease -Release $answer -Prefix $prefix
+    if (-not $release.Ok) { return [pscustomobject]@{ Version = $current; Message = "Update skipped ($($release.Message)); starting $shown." } }
+    $v = $release.Version
+    if ($v -ceq $current) { return [pscustomobject]@{ Version = $current; Message = "Up to date ($v)." } }
+    try {
+        if (-not (Test-FleetVersionComplete -Root $Root -Version $v -Sha256 $release.Sha256)) {
+            $drive = New-Object System.IO.DriveInfo ([System.IO.Path]::GetPathRoot($Root))
+            if ($drive.AvailableFreeSpace -lt 2GB) { throw 'less than 2 GB free' }
+            $downloads = Join-Path $Root 'downloads'
+            New-Item -ItemType Directory -Force -Path $downloads | Out-Null
+            $zip = Join-Path $downloads "fleet-worker-app-$v.zip"
+            Save-AnnouncedFile -Url $release.Url -Sha256 $release.Sha256 -Path $zip -Origins $origins
+            try { Install-FleetVersion -Root $Root -Version $v -Zip $zip -Sha256 $release.Sha256 -InstallVenv $InstallVenv }
+            finally { Remove-Item -LiteralPath $zip -Force -ErrorAction SilentlyContinue }
+        }
+        Switch-FleetVersion -Root $Root -Version $v
+    } catch {
+        return [pscustomobject]@{ Version = $current; Message = "Update to $v failed ($($_.Exception.Message)); starting $shown." }
+    }
+    $keep = @($v)
+    if ($current) { $keep += $current }
+    try { Remove-OldFleetVersions -Root $Root -Keep $keep } catch { }  # tidying only: never stops a start
+    return [pscustomobject]@{ Version = $v; Message = "Updated from $shown to $v." }
+}
+
+function Write-FleetConfig {
+    <# config.json (ADR 0095): this machine's broker and results host, and the installer's model and Python pins.
+       Never the token (token.dpapi) and nothing else. #>
+    param([Parameter(Mandatory)][object]$Pins, [Parameter(Mandatory)][string]$Root)
+    $config = [ordered]@{
+        broker_url = [string]$Pins.broker_url; results_host = [string]$Pins.results_host
+        model = [string]$Pins.model; python = [string]$Pins.python
+    }
+    [System.IO.File]::WriteAllText((Join-Path $Root 'config.json'), ($config | ConvertTo-Json), (New-Object System.Text.UTF8Encoding $false))
+}
+
+function Read-FleetConfig {
+    param([Parameter(Mandatory)][string]$Root)
+    $config = [System.IO.File]::ReadAllText((Join-Path $Root 'config.json')) | ConvertFrom-Json
+    if (-not (Test-BrokerUrl $config.broker_url)) { throw 'config.json has no valid broker_url; run install.cmd again' }
+    if ([string]$config.results_host -cnotmatch $script:HostPattern) { throw 'config.json has no valid results_host; run install.cmd again' }
+    return $config
 }
 
 Export-ModuleMember -Function *-*
