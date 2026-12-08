@@ -1,0 +1,303 @@
+"""fleet-render (ADR 0094): render a .blend animation on the fleet's workers, and fetch the frames.
+
+  fleet-render submit SCENE.blend --frames 1-240 [--chunk 10] [--blender 5.2.3] [--scene NAME] [--batch NAME]
+                      [--out DIR]
+  fleet-render fetch BATCH [--out DIR] [--mp4]
+
+submit packs the scene with the local Blender of the chosen version (the same pinned build the workers download),
+refuses before uploading anything when a file is missing, builds a deterministic tar, uploads it and one context per
+chunk as `open` inputs through the broker's signed URLs, and queues one blender-v1 job per chunk. Job ids come from
+each chunk's content address, not the batch name, so submitting the same file, Blender and range again queues
+nothing new and finished chunks are reused (a job keeps the batch label of its first submit). The record
+(DIR/jobs.json, default renders/<batch>/) is what fetch reads.
+
+FLEET_ADMIN_TOKEN and FLEET_BROKER_URL as for fleet-enqueue (scripts/with-secrets.ps1). Run it as
+`uv run --project broker fleet-render ...`: it uses the worker package, a dev dependency of this one."""
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import secrets
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+from dataclasses import dataclass
+from pathlib import Path
+
+from . import enqueue, transfer
+from .enqueue import InputFile, UploadFailed
+from .limits import MAX_FOOTAGE_BYTES
+
+try:
+    from fleet_worker.protocol import result_key
+    from fleet_worker.render import blender as _blender
+    from fleet_worker.render import chunk as _chunk
+    from fleet_worker.render.runner import _blender_env, _sha256
+except (
+    ImportError
+):  # the broker image has no worker package; fleet-render runs on the maintainer's PC
+    _blender = _chunk = None
+
+DATA_CLASS = "open"
+RECORD = "jobs.json"
+MAX_CHUNKS = 9999  # each job's `shot` orders its chunk, and the broker caps a shot at 9999
+_FRAMES = re.compile(r"(\d{1,5})-(\d{1,5})")
+
+
+class Refused(Exception):
+    """submit or fetch cannot go on; the message is for the maintainer and holds no token or URL."""
+
+
+@dataclass(frozen=True)
+class PackReport:
+    missing: list[str]
+    external: list[str]
+    unsupported: list[str]
+    fps: float
+    scenes: list[str]
+
+
+def _blender_cmd(env: dict[str, str], version: str) -> list[str]:  # tests replace it
+    return [str(_blender.ensure_blender(env, version=version))]
+
+
+def _write_json(path: Path, doc: dict) -> None:
+    tmp = path.with_name(path.name + ".part")
+    tmp.write_text(json.dumps(doc, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def pack(cmd: list[str], blend: Path, copy: Path, report: Path) -> PackReport:
+    script = Path(_chunk.__file__).with_name("pack_blend.py")
+    args = [
+        *cmd, "-b", "-noaudio", "--factory-startup", "-Y", str(blend),
+        "--python", str(script), "--", str(copy), str(report),
+    ]  # fmt: skip
+    # no FLEET_* variable reaches Blender: the admin token lives in the environment
+    done = subprocess.run(
+        args,
+        check=False,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        env=_blender_env(force_cpu=False),
+    )
+    if done.returncode != 0 or not report.is_file() or not copy.is_file():
+        tail = "\n".join((done.stdout.splitlines() + done.stderr.splitlines())[-20:])
+        raise Refused(f"packing the scene failed (Blender exit {done.returncode}):\n{tail}")
+    doc = json.loads(report.read_text(encoding="utf-8"))
+    return PackReport(
+        doc["missing"], doc["external"], doc["unsupported"], float(doc["fps"]), doc["scenes"]
+    )
+
+
+def archive_members(blend: Path, copy: Path, external: list[str]) -> list[tuple[str, Path]]:
+    """The packed copy as the .blend's own name, and each existing external file at its path relative to the
+    .blend's folder. Refuses files outside that folder and folders."""
+    folder = blend.parent.resolve()
+    members, outside = {blend.name: copy}, []
+    for raw in external:
+        path = Path(raw).resolve()
+        try:
+            rel = path.relative_to(folder).as_posix()
+        except ValueError:
+            outside.append(raw)
+            continue
+        if not path.is_file():
+            outside.append(raw)
+            continue
+        members[rel] = path
+    if outside:
+        listed = "\n".join(f"  {p}" for p in outside)
+        raise Refused(
+            f"these files are outside the .blend's folder (or are folders) and cannot be sent:\n{listed}"
+        )
+    return sorted(members.items())
+
+
+def build_tar(members: list[tuple[str, Path]], dest: Path) -> str:
+    """A tar whose bytes depend only on the names and contents: sorted entries, mtime 0, fixed owner and mode."""
+    with tarfile.open(dest, "w", format=tarfile.GNU_FORMAT) as tf:
+        for name, path in sorted(members):
+            info = tarfile.TarInfo(name)
+            info.size = path.stat().st_size
+            info.mtime, info.mode, info.uid, info.gid, info.uname, info.gname = (
+                0,
+                0o644,
+                0,
+                0,
+                "",
+                "",
+            )
+            with path.open("rb") as handle:
+                tf.addfile(info, handle)
+    return _sha256(dest)
+
+
+def parse_frames(text: str) -> tuple[int, int]:
+    m = _FRAMES.fullmatch(text.strip())
+    if m is None:
+        raise ValueError("--frames is FIRST-LAST, e.g. 1-240")
+    return int(m[1]), int(m[2])
+
+
+def job_id(input_sha: str, model: str, ctx_sha: str, start: int) -> str:
+    return f"render-{start:05d}-{result_key(input_sha, model, _chunk.PROMPT_VERSION, ctx_sha)[:16]}"
+
+
+def submit(a: argparse.Namespace, env: dict[str, str]) -> int:
+    blend = Path(a.blend)
+    if not blend.is_file() or blend.suffix != ".blend":
+        raise ValueError(f"{blend} is not a .blend file")
+    _chunk.check_blend_path(blend.name)
+    scene_name = _chunk.check_scene_name(a.scene) if a.scene is not None else None
+    version = _blender.pinned_version(a.blender or _blender.DEFAULT_VERSION)
+    model = _blender.model_name(version)
+    ranges = _chunk.split_frames(*parse_frames(a.frames), a.chunk)
+    if len(ranges) > MAX_CHUNKS:
+        raise ValueError(f"{len(ranges)} chunks; at most {MAX_CHUNKS}: use a bigger --chunk")
+    base_url, token, allow_http = transfer.broker_from_env(env)  # before any Blender run
+    tag = secrets.token_hex(4)
+    copy = blend.with_name(f".fleet-pack-{tag}.blend")
+    report = blend.with_name(f".fleet-pack-{tag}.json")
+    staging = Path(tempfile.mkdtemp(prefix="fleet-render-"))
+    try:
+        rep = pack(_blender_cmd(env, version), blend, copy, report)
+        problems = [f"  missing: {p}" for p in rep.missing] + [
+            f"  not supported (an image, clip, volume or cache sequence): {p}"
+            for p in rep.unsupported
+        ]
+        if problems:
+            raise Refused(
+                "nothing was uploaded; fix these and submit again:\n" + "\n".join(problems)
+            )
+        if scene_name is not None and scene_name not in rep.scenes:
+            raise Refused(
+                f"{blend.name} has no scene {scene_name!r}; it has {', '.join(rep.scenes)}"
+            )
+        tar = staging / "scene.tar"
+        sha = build_tar(archive_members(blend, copy, rep.external), tar)
+        size = tar.stat().st_size
+        if size > MAX_FOOTAGE_BYTES:
+            raise Refused(
+                f"the archive is {size} bytes; an input may be at most {MAX_FOOTAGE_BYTES} bytes "
+                f"({MAX_FOOTAGE_BYTES // 1024**2} MiB, MAX_FOOTAGE_BYTES)"
+            )
+        batch = a.batch or f"render-{sha[:12]}"
+        out = Path(a.out) if a.out else Path("renders") / batch
+        (out / "contexts").mkdir(parents=True, exist_ok=True)
+        files, chunks = [InputFile(tar, sha, 0)], []
+        for i, (start, end) in enumerate(ranges):
+            raw = _chunk.encode_chunk(_chunk.Chunk(start, end, blend.name, scene_name))
+            ctx_sha = hashlib.sha256(raw).hexdigest()
+            ctx_path = out / "contexts" / f"{ctx_sha}.json"
+            ctx_path.write_bytes(raw)
+            files.append(InputFile(ctx_path, ctx_sha, i + 1))
+            chunks.append(
+                {
+                    "job_id": job_id(sha, model, ctx_sha, start),
+                    "start": start,
+                    "end": end,
+                    "context_sha256": ctx_sha,
+                }
+            )
+        uploaded, already = transfer.upload_via_broker(
+            base_url, token, DATA_CLASS, files, allow_http
+        )
+        print(f"fleet-render: {uploaded} uploaded, {already} already there", flush=True)
+        _write_json(
+            out / RECORD,
+            {
+                "batch": batch, "blend": blend.name, "blender": version, "input_sha256": sha, "model": model,
+                "prompt_version": _chunk.PROMPT_VERSION, "fps": rep.fps, "scene": scene_name, "chunks": chunks,
+            },
+        )  # fmt: skip
+        statuses = [
+            enqueue.post_job_with_retries(
+                base_url,
+                token,
+                {
+                    "job_id": c["job_id"],
+                    "input_sha256": sha,
+                    "model": model,
+                    "prompt_version": _chunk.PROMPT_VERSION,
+                    "context_sha256": c["context_sha256"],
+                    "data_class": DATA_CLASS,
+                    "batch": batch,
+                    "shot": i,
+                },
+                allow_http,
+            )
+            for i, c in enumerate(chunks)
+        ]
+    finally:
+        copy.unlink(missing_ok=True)
+        report.unlink(missing_ok=True)
+        shutil.rmtree(staging, ignore_errors=True)
+    bad = sorted({int(s) for s in statuses if s != 201})
+    if bad:
+        print(
+            f"fleet-render: unexpected statuses {bad}; submit again (it is idempotent)",
+            file=sys.stderr,
+        )
+        return 1
+    print(f"fleet-render: {len(chunks)} chunks queued as batch {batch} (record: {out / RECORD})")
+    print(batch)
+    return 0
+
+
+def _batch(text: str) -> str:
+    if not enqueue.BATCH.fullmatch(text):
+        raise argparse.ArgumentTypeError(
+            "a batch is lowercase letters, digits and -, up to 63 characters"
+        )
+    return text
+
+
+def _parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(
+        prog="fleet-render", description="Render a .blend animation on the fleet."
+    )
+    sub = p.add_subparsers(dest="command", required=True)
+    s = sub.add_parser("submit", help="pack, upload and queue a .blend animation")
+    s.add_argument("blend")
+    s.add_argument("--frames", required=True, help="FIRST-LAST, e.g. 1-240")
+    s.add_argument("--chunk", type=int, default=10, help="frames per job (default 10)")
+    s.add_argument("--blender", help="a pinned Blender version (default 5.2.3, the only pin today)")
+    s.add_argument("--scene", help="render this scene of the file (default: its active scene)")
+    s.add_argument(
+        "--batch", type=_batch, help="batch label (default render-<12 hex of the archive>)"
+    )
+    s.add_argument("--out", help="where the record goes (default renders/<batch>)")
+    return p
+
+
+def main(argv: list[str] | None = None, env: dict[str, str] | None = None) -> int:
+    env = dict(os.environ) if env is None else env
+    a = _parser().parse_args(argv)
+    if _chunk is None:
+        print(
+            "fleet-render: the worker package is missing; run `uv run --project broker fleet-render`",
+            file=sys.stderr,
+        )
+        return 2
+    try:
+        return submit(a, env)
+    except Refused as e:
+        print(f"fleet-render: {e}", file=sys.stderr)
+        return 1
+    except (UploadFailed, transfer.TransferError) as e:
+        print(f"fleet-render: upload failed, no job registered: {e}", file=sys.stderr)
+        return 1
+    except _blender.RenderUnavailable as e:
+        print(e, file=sys.stderr)
+        return 1
+    except ValueError as e:  # BadChunk too; messages never hold the token
+        print(f"fleet-render: {e}", file=sys.stderr)
+        return 2

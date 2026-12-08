@@ -66,6 +66,7 @@ class FakeBroker:
         )
         self.signed_at: dict[str, float] = {}
         self.broker_body = b""  # the JSON body of a broker_status answer
+        self.posted: dict[str, dict] = {}  # job_id -> the first POST /jobs body
 
     def clock(self) -> float:
         return self.now
@@ -138,7 +139,13 @@ class FakeBroker:
             return Resp(200, json.dumps({"jobs": out}).encode())
         if path == "/jobs":
             self.log.append(("post", body["job_id"]))
-            key = addressing.result_key(body["input_sha256"], body["model"], body["prompt_version"])
+            self.posted.setdefault(body["job_id"], body)
+            key = addressing.result_key(
+                body["input_sha256"],
+                body["model"],
+                body["prompt_version"],
+                body.get("context_sha256"),
+            )
             self.jobs.setdefault(
                 body["job_id"],
                 {
