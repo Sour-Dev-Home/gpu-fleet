@@ -68,6 +68,35 @@ def test_a_transient_heartbeat_failure_is_retried():
     assert len(calls) >= 2
 
 
+class SlowStore(FakeStore):
+    """A store whose upload outlasts the lease (a 512 MiB render chunk on a home uplink, ADR 0094)."""
+
+    def __init__(self, broker_heartbeats: list, seconds: float) -> None:
+        super().__init__()
+        self.seconds = seconds
+        self.heartbeats = broker_heartbeats
+        self.beats_during_put = 0
+
+    def put(self, key: str, data: bytes) -> None:
+        before = len(self.heartbeats)
+        time.sleep(self.seconds)
+        self.beats_during_put = len(self.heartbeats) - before
+        super().put(key, data)
+
+
+def test_the_lease_is_kept_alive_while_the_result_uploads():
+    clock = time.monotonic
+    store = SlowStore([], 1.0)  # more than 3 TTLs
+    broker = FakeBroker([Lease(JOB, "t", TTL, clock())], store, clock)
+    store.heartbeats = broker.heartbeats
+    worker = Worker(
+        broker, store, declares(blocking(0.0), "v1"), clock, heartbeat_poll_seconds=0.02
+    )
+    assert worker.run_once() == "ran"
+    assert store.beats_during_put >= 3
+    assert len(broker.completed) == 1
+
+
 def test_a_fatal_heartbeat_error_stops_the_worker():
     worker, broker, store = setup(blocking(0.5))
 

@@ -1,6 +1,6 @@
 [project]
 name = "fleet-worker"
-version = "0.0.9"
+version = "0.0.10"
 description = "Fleet worker: leases jobs from the broker, runs them, uploads content-addressed results"
 readme = "README.md"
 license = "GPL-3.0-or-later"
@@ -25,6 +25,10 @@ otel = [
 pass1 = [
     "av>=18.1.1,<19",
 ]
+# Render jobs (ADR 0094): no third-party package. The worker downloads a pinned Blender itself
+# (fleet_worker.render.blender); the extra names the feature, so `pip install fleet-worker[render]` reads the same
+# on every machine.
+render = []
 
 [project.scripts]
 fleet-worker = "fleet_worker.cli:entry"

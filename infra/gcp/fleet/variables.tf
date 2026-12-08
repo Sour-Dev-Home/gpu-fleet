@@ -243,6 +243,20 @@ variable "job_stop_claiming_after" {
   }
 }
 
+variable "max_result_bytes" {
+  description = <<-EOT
+    The largest result /upload-url signs for (FLEET_MAX_RESULT_BYTES). 512 MiB holds a render chunk of about 10
+    frames of 4K PNG (ADR 0094); a description is kilobytes. S3's single PUT caps it at 5 GiB.
+  EOT
+  type        = number
+  default     = 536870912
+
+  validation {
+    condition     = var.max_result_bytes >= 1 && var.max_result_bytes <= 5368709120
+    error_message = "max_result_bytes must be 1 to 5368709120 (S3's single-PUT ceiling)."
+  }
+}
+
 variable "enable_cloudsql_cpu_alert" {
   description = "Cloud SQL high-CPU alert (ADR 0061). On by default (maintainer, 2026-12-04, Q24): alert conditions are billed per metric reference, about $0.35 a month each. Set false to drop it."
   type        = bool

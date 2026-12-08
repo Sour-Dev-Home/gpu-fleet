@@ -262,6 +262,8 @@ models/
 # worker output, local credentials, agent worktrees
 results/
 **/results/
+# fleet-render's default --out (renders/<batch>/: frames, the record, the mp4; ADR 0094)
+renders/
 .claude/worktrees/
 credentials.json
 *-key.json

@@ -8,7 +8,8 @@ import logging
 import random
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from typing import Literal, Protocol, TypeVar
 
 from . import telemetry
@@ -270,12 +271,18 @@ class Worker:
             raise RuntimeError("the broker sent presigned URLs but this worker has no URL store")
         return self.url_store(lease)
 
-    def _run_with_heartbeat(self, job: Job, store: ResultStore) -> bytes:
-        """Fetch and check the input if it comes by URL, then run the runner, while a background
-        thread keeps the lease alive (a large download can outlast the lease TTL).
+    def _target(self, job: Job) -> Runner:
+        """The runner that does this job: a MultiRunner picks one by prompt version (ADR 0094), and that runner's
+        own flags (wants_input, wants_context) decide how its input arrives."""
+        route = getattr(self.runner, "route", None)
+        return route(job) if route is not None else self.runner
 
-        Raises LeaseLost (after the runner returns) if the broker refused a renewal, and
-        re-raises anything fatal the heartbeat hit. A TransientError (broker briefly
+    @contextmanager
+    def _heartbeat(self) -> Iterator[list[Exception]]:
+        """Keep the lease alive from a background thread for the duration of the block.
+
+        Yields a list that holds the first fatal error the heartbeat hit (LeaseLost, a 401, a
+        bug), for the caller to act on after the block. A TransientError (broker briefly
         unreachable) is retried at the next poll: the lease usually has a third of its TTL left.
         """
         done = threading.Event()
@@ -296,21 +303,35 @@ class Worker:
         thread = threading.Thread(target=beat, name="heartbeat", daemon=True)
         thread.start()
         try:
-            if getattr(self.runner, "wants_input", False):
+            yield problem
+        finally:
+            done.set()
+            thread.join()
+
+    def _run_with_heartbeat(self, job: Job, store: ResultStore) -> bytes:
+        """Fetch and check the input if it comes by URL, then run the runner, while a background
+        thread keeps the lease alive (a large download can outlast the lease TTL).
+
+        Raises LeaseLost (after the runner returns) if the broker refused a renewal, and
+        re-raises anything fatal the heartbeat hit.
+        """
+        target = self._target(job)
+        with self._heartbeat() as problem:
+            if getattr(target, "wants_input", False):
                 # The runner needs the input as a file (pass 1 decodes an mp4) and owns its
                 # lifetime: it asks for the download, which still checks the hash. None when the
                 # store has no input to give (the local DirStore): the runner then refuses.
-                result = self.runner(
-                    job, self.keepalive, fetch_input=getattr(store, "fetch_input_to", None)
-                )
+                extra = {"fetch_input": getattr(store, "fetch_input_to", None)}
+                if getattr(target, "wants_context", False):
+                    # Such a runner reads the job's context through the store too (a render chunk,
+                    # ADR 0094). Pass 1 has none and is called exactly as before.
+                    extra["fetch_context"] = getattr(store, "fetch_context", None)
+                result = target(job, self.keepalive, **extra)
             else:
                 fetch = getattr(store, "fetch_inputs", None)
                 if fetch is not None:
                     fetch()  # raises InvalidInput: the runner never sees unverified bytes
-                result = self.runner(job, self.keepalive)
-        finally:
-            done.set()
-            thread.join()
+                result = target(job, self.keepalive)
         if problem:
             if isinstance(problem[0], LeaseLost):
                 # The work is done and valid bytes are content-addressed: keep them, so whoever
@@ -408,12 +429,21 @@ class Worker:
                 self._report_failure(e)
                 raise
         self.validate(self.lease.job, result)  # raises InvalidResult: nothing stored or completed
-        with telemetry.span("store"):
-            self._retry(lambda: store.put(key, result))
-        with telemetry.span(
-            "complete"
-        ):  # its POST carries traceparent: the broker's span nests here
-            self._retry(lambda: self.broker.complete(self.lease, key))
+        # The upload can outlast the lease too (a render chunk is up to 512 MiB, the TTL 60 s):
+        # keep beating until the broker has the completion (ADR 0094).
+        with self._heartbeat() as problem:
+            with telemetry.span("store"):
+                self._retry(lambda: store.put(key, result))
+            with telemetry.span(
+                "complete"
+            ):  # its POST carries traceparent: the broker's span nests here
+                self._retry(lambda: self.broker.complete(self.lease, key))
+        if problem:
+            # The broker accepted the completion, so the job is done; whatever the heartbeat hit
+            # (a renewal refused just before the completion landed) shows again on the next call.
+            log.warning(
+                "heartbeat failed during the upload; the job completed anyway: %s", problem[0]
+            )
         log.info("job completed", extra={**fields, "status": "ran"})
         return "ran"
 
