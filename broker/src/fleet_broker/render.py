@@ -30,6 +30,7 @@ import sys
 import tarfile
 import tempfile
 import zipfile
+import zlib
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -312,7 +313,9 @@ def unpack_result(raw: bytes, start: int, end: int, frames_dir: Path) -> None:
             listed = {
                 f.get("frame"): f
                 for f in rows
-                if isinstance(f, dict) and isinstance(f.get("frame"), int)
+                if isinstance(f, dict)
+                and isinstance(f.get("frame"), int)
+                and not isinstance(f.get("frame"), bool)
             }
             picked = []
             for n in range(start, end + 1):
@@ -331,7 +334,17 @@ def unpack_result(raw: bytes, start: int, end: int, frames_dir: Path) -> None:
                 if hashlib.sha256(data).hexdigest() != entry.get("sha256"):
                     raise Refused(f"{label}: frame {n} does not match its manifest hash")
                 verified.append((name, data))
-    except (zipfile.BadZipFile, KeyError, ValueError, TypeError, AttributeError) as e:
+    except (
+        zipfile.BadZipFile,
+        zlib.error,
+        EOFError,
+        RuntimeError,
+        NotImplementedError,
+        KeyError,
+        ValueError,
+        TypeError,
+        AttributeError,
+    ) as e:
         raise Refused(f"{label}: not a readable render result ({type(e).__name__})") from None
     for name, data in verified:
         _write_atomic(frames_dir / name, data)

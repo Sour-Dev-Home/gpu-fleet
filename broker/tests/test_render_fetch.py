@@ -5,6 +5,7 @@ import copy
 import hashlib
 import io
 import json
+import struct
 import subprocess
 import zipfile
 from pathlib import Path
@@ -285,3 +286,52 @@ def test_an_oversize_manifest_is_refused(tmp_path):
 def test_a_valid_json_manifest_of_the_wrong_shape_is_a_refusal_not_a_traceback(tmp_path, manifest):
     with pytest.raises(render.Refused):
         render.unpack_result(raw_zip(manifest), 1, 1, tmp_path)
+
+
+def test_a_corrupt_deflate_stream_is_a_refusal_not_a_traceback(tmp_path):
+    payload = bytes(range(256)) * 64
+    manifest = {
+        "start": 1,
+        "end": 1,
+        "frames": [
+            {"frame": 1, "file": "frame_00001.png", "sha256": hashlib.sha256(payload).hexdigest()}
+        ],
+    }
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("frames/frame_00001.png", payload)
+        z.writestr("manifest.json", json.dumps(manifest))
+    raw = bytearray(buf.getvalue())
+    with zipfile.ZipFile(io.BytesIO(bytes(raw))) as z:
+        info = z.getinfo("frames/frame_00001.png")
+    # the deflate bytes start after the local header (30 bytes + its name and extra fields)
+    name_len, extra_len = struct.unpack(
+        "<HH", bytes(raw[info.header_offset + 26 : info.header_offset + 30])
+    )
+    start = info.header_offset + 30 + name_len + extra_len
+    raw[start : start + info.compress_size] = (
+        b"\xff" * info.compress_size
+    )  # block type 3 is invalid
+    with pytest.raises(render.Refused):
+        render.unpack_result(bytes(raw), 1, 1, tmp_path)
+
+
+def test_a_boolean_frame_number_does_not_match_frame_one(tmp_path):
+    payload = b"png 1"
+    manifest = {
+        "start": 1,
+        "end": 1,
+        "frames": [
+            {
+                "frame": True,
+                "file": "frame_00001.png",
+                "sha256": hashlib.sha256(payload).hexdigest(),
+            }
+        ],
+    }
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_STORED) as z:
+        z.writestr("frames/frame_00001.png", payload)
+        z.writestr("manifest.json", json.dumps(manifest))
+    with pytest.raises(render.Refused, match="not in the result"):
+        render.unpack_result(buf.getvalue(), 1, 1, tmp_path)
