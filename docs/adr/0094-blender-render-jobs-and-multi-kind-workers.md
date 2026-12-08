@@ -1,6 +1,6 @@
 # 0094: Blender render jobs, a worker-downloaded Blender, and workers that take several job kinds
 
-**Status:** Proposed
+**Status:** Accepted (2026-12-08)
 **Date:** 2026-12-07
 
 **Builds on:** [0003](0003-content-addressed-results.md) (content-addressed results),
@@ -55,7 +55,7 @@ Approved in conversation by the maintainer on 2026-12-07; the ADR as written wai
   can't run it.
 - **A priority field on jobs:** deferred. It is a broker schema change, and there is no crowding yet.
 
-## Amendment, 2026-12-07 (planning and build; Proposed with the rest)
+## Amendment, 2026-12-07 (planning and build; Accepted with the rest)
 
 Rulings made while planning (docs/superpowers/plans/2026-12-07-blender-render-jobs.md):
 1. `fleet-render` is a console script of the broker package, run with `uv run --project broker`: the admin
