@@ -75,8 +75,18 @@ Rulings made while planning (docs/superpowers/plans/2026-12-07-blender-render-jo
     it; tags are restricted) and a pin bump; the Colab notebook also installs a release wheel.
 
 The result cap: a `max_result_bytes` Terraform variable (default 512 MiB, at most S3's 5 GiB single PUT) feeds the
-broker's existing `FLEET_MAX_RESULT_BYTES`. Trade-off: a larger cap lets a faulty worker upload more; 512 MiB is
-about 10 frames of 4K PNG, and results are still checked against the manifest.
+broker's existing `FLEET_MAX_RESULT_BYTES`. 512 MiB is about 10 frames of 4K PNG. Accepted trade-offs:
+- **Results never expire.** Only `inputs/footage/` has a 14-day lifecycle (infra/aws/fleet/main.tf). At about
+  $0.023 per GB-month, full 512 MiB chunks cost about $11.5 a month per 1,000 chunks and about $115 a month per
+  10,000. No expiry is added: results are content-addressed and re-submit reuse depends on them. Follow-ups for the
+  maintainer: a render-results expiry and an S3 budget alert.
+- **One global cap for every job kind.** Any open-cleared worker token can now sign a 512 MiB result instead of
+  10 MB. A per-kind cap needs a broker service change, which this plan excludes; S3 enforces the signed size.
+- **The Terraform default differs from the broker's built-in one** (536870912 against 10_000_000), so applying
+  without setting the variable raises the cap. That is intended.
+- **The admin results-sync CLI** (`broker/src/fleet_broker/results.py`) still reads with the 10 MB
+  `DEFAULT_MAX_RESULT_BYTES`, so a render batch through it reports "over the size cap". `fleet-render fetch` is the
+  render path.
 
 Controller rulings made while building, for the maintainer to approve:
 - **a. Download source.** The pin entry holds an ordered URL list: the Berkeley OCF mirror
@@ -101,8 +111,8 @@ Controller rulings made while building, for the maintainer to approve:
   process group or session; `taskkill /T` on Windows). Helpers that outlive a clean exit are not killed; the output
   reader is bounded at 5 s instead. Trade-off: a stray helper can survive a clean exit; the alternative, killing
   by name, could hit unrelated processes.
-- **f. Commit trailers name the writer.** Workers' commit trailers name the model that wrote the commit. Trade-off:
-  none for the product; it keeps history honest about who wrote what.
+- **f. Commits written by an agent name the writing model in their trailer** (a process note). Trade-off: none for
+  the product; it keeps history honest about who wrote what.
 
 | Chosen | Rejected | What we give up | Revisit when |
 |---|---|---|---|

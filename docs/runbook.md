@@ -1066,7 +1066,11 @@ once every frame is there, at the file's frame rate.
 `uv run --project broker fleet-enqueue --requeue <job id>` (fetch prints the id).
 
 **Sizes.** A chunk's zip may be at most 512 MiB (`max_result_bytes`, infra/gcp/fleet; the broker needs the Terraform
-apply before it signs that much): for 4K EXR use `--chunk 2` or smaller. A job is given up after 6 hours.
+apply before it signs that much): for 4K EXR use `--chunk 2` or smaller. A job is given up after 6 hours. Results never expire (only
+`inputs/footage/` has a 14-day lifecycle): full chunks cost about $11.5 a month per 1,000 and $115 per 10,000 at
+$0.023 per GB-month, so delete old render results by hand; an expiry rule and an S3 budget alert are follow-ups. The
+cap is one number for every job kind (any open-cleared token may sign 512 MiB), and `fleet-results` (the results
+sync) still uses the 10 MB cap, so fetch renders with `fleet-render fetch`.
 
 **When it fails.** `model_error: blender exit N`: the worker log holds Blender's last 20 lines. A GPU failure is
 retried on the CPU by itself (the manifest records the device). `bad_input: ... movie file`: set an image format
