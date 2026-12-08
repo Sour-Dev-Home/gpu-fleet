@@ -1,6 +1,6 @@
 # 0092: The review queue shows one card in dependency order; the story bible shows one character at a time
 
-**Status:** Proposed
+**Status:** Accepted (2026-12-07)
 **Date:** 2026-12-07
 **Amends:** 0046, 0069, 0091
 **Builds on:** 0083, 0084, 0088, 0090
@@ -90,7 +90,7 @@ The maintainer chose concept C for both pages on 2026-12-07, from three concepts
 - **Lightroom flags (bible B).** A filmstrip with flag keys. Fast with a keyboard, but flags are a new control kind,
   and the state lives in keys the maintainer must learn; Keep | Drop is the canonical segmented choice.
 
-## Amendment (2026-12-07, Proposed): the stage line shows the current stage only
+## Amendment (2026-12-07, Accepted): the stage line shows the current stage only
 
 Ruling R1 while planning (from the approved Queue C mockup): the card's stage line reads `<Stage> <done> of <total>`
 for the current stage only, not a strip of all five stage names with a ✓ on each finished one. "✓" appears in the
@@ -101,7 +101,7 @@ order?" fold and the list view at `/?view=all` still show every stage. What it c
 glance which later stages are waiting or how far the chapter is overall from the stage line; the progress bar carries
 the overall count.
 
-## Amendment (2026-12-07, Proposed): rulings from building the bible page
+## Amendment (2026-12-07, Accepted): rulings from building the bible page
 
 Rulings made while planning and building the bible page that change the spec above. Each line is a consequence.
 

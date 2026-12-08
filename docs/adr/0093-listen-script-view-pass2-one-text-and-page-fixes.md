@@ -1,6 +1,6 @@
 # 0093: The listening room becomes a script, pass 2 shows one text at a time, and four pages move to the design system
 
-**Status:** Proposed
+**Status:** Accepted (2026-12-07)
 **Date:** 2026-12-07
 
 **Amends:** [0046](0046-local-review-app-and-corrections-log.md) (a revert can now be undone, by a copy row),

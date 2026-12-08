@@ -1,6 +1,6 @@
 # 0090: Leftover clips: uncovered time is queued live until every stretch is a scene or skipped
 
-**Status:** Proposed
+**Status:** Accepted (2026-12-07)
 **Date:** 2026-12-07
 
 **Builds on:** [0046](0046-local-review-app-and-corrections-log.md) (corrections log),
