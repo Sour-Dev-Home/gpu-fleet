@@ -163,6 +163,26 @@ def test_a_hostile_file_never_breaks_a_page(client, data, store, text):  # noqa:
     assert _sugs(_state(data / "ch1", store))["char-02"] is None
 
 
+def test_a_manifest_csv_cannot_parse_never_breaks_a_page(client, data, store):  # noqa: F811
+    # re-review, 2026-12-08: a field over csv's 131072-char limit raised csv.Error past read_shots' except
+    draft(data / "ch1")
+    _sidecar(data / "ch1", _state(data / "ch1", store).draft_sha, {"char-02": [S3]})
+    (data / "ch1-s003").mkdir(exist_ok=True)
+    (data / "ch1-s003" / "manifest.tsv").write_text(
+        "shot\tstart\tend\n1\t0\t" + "9" * 200_000 + "\n", encoding="utf-8"
+    )
+    for url in ("/chapter/ch1", "/"):  # pages that show no frames are untouched
+        assert client.get(url).status_code == 200, url
+    r = client.get(
+        "/chapter/ch1/bible"
+    )  # the page that draws the frames names the broken file (app-wide rule)
+    assert (
+        r.status_code == 500
+        and r.text.startswith("pipeline file problem:")
+        and "manifest.tsv" in r.text
+    )
+
+
 def _seen_rows(store):
     return [c.value for c in store.history("ch1") if c.target == bible.SEEN and c.kind != "revert"]
 
