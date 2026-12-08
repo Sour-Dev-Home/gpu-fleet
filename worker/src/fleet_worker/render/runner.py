@@ -18,6 +18,7 @@ import logging
 import os
 import re
 import shutil
+import signal
 import subprocess
 import tarfile
 import tempfile
@@ -41,6 +42,9 @@ JOB_TIME_LIMIT_SECONDS = (
     6 * 3600.0
 )  # a stalled GPU driver must not hold a heartbeated lease for ever
 LOG_TAIL = 20
+READER_JOIN_SECONDS = (
+    5.0  # after the tree is killed the output closes at once; this only bounds a stray holder
+)
 FORCE_CPU = "FLEET_RENDER_FORCE_CPU"
 _DEVICE = "FLEET_DEVICE="
 _MOVIE = re.compile(r"frame_\d+-\d+\.[A-Za-z0-9]+")
@@ -90,40 +94,64 @@ def _blender_env(force_cpu: bool) -> dict[str, str]:
     return env
 
 
+def _kill_tree(proc: subprocess.Popen) -> None:
+    """Kill the child and everything it started (a wrapper, a Blender helper): its process group on POSIX, its
+    tree by PID on Windows. Never by name."""
+    if os.name == "nt":
+        subprocess.run(
+            ["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True, check=False
+        )
+        return
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+
+
 def _run(
     cmd: list[str], env: dict[str, str], seconds: float
 ) -> tuple[int | None, str | None, list[str]]:
-    """(exit code or None on timeout, the device it reported, its last LOG_TAIL lines)."""
+    """(exit code or None on timeout, the device it reported, its last LOG_TAIL lines). The run ends at the time
+    limit even if a helper that inherited stdout is still alive: the tree is killed, and the reader is joined
+    with a bound."""
     tail: collections.deque[str] = collections.deque(maxlen=LOG_TAIL)
-    device = None
+    device: list[str | None] = [None]
+    if os.name == "nt":
+        group = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
+    else:
+        group = {"start_new_session": True}
     proc = subprocess.Popen(
         cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-        text=True, encoding="utf-8", errors="replace", env=env,
+        text=True, encoding="utf-8", errors="replace", env=env, **group,
     )  # fmt: skip
     timed_out = threading.Event()
 
-    def kill() -> None:
-        timed_out.set()
-        proc.kill()
-
-    timer = threading.Timer(seconds, kill)
-    timer.daemon = True
-    timer.start()
-    try:
+    def read() -> None:
         assert proc.stdout is not None
         for line in proc.stdout:
             line = line.rstrip("\r\n")
             tail.append(line)
             if line.startswith(_DEVICE):
-                device = line[len(_DEVICE) :]
+                device[0] = line[len(_DEVICE) :]
             log.debug("blender: %s", line)
+
+    def kill() -> None:
+        timed_out.set()
+        _kill_tree(proc)
+
+    reader = threading.Thread(target=read, daemon=True)
+    reader.start()
+    timer = threading.Timer(seconds, kill)
+    timer.daemon = True
+    timer.start()
+    try:
         rc = proc.wait()
     finally:
         timer.cancel()
-        if proc.poll() is None:
-            proc.kill()
-            proc.wait()
-    return (None if timed_out.is_set() else rc), device, list(tail)
+        _kill_tree(proc)  # also the helpers of a run that exited normally
+        proc.wait()
+        reader.join(timeout=READER_JOIN_SECONDS)
+    return (None if timed_out.is_set() else rc), device[0], list(tail)
 
 
 def _sha256(path: Path) -> str:

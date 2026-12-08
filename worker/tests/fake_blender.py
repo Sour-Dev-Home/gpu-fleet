@@ -4,6 +4,7 @@ call appends {"args", "env"} (env: variable names only) to that file."""
 
 import json
 import os
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -26,6 +27,11 @@ if mode == "fail" or (mode == "gpu-fails" and device != "CPU"):
     print("Error: fake failure", flush=True)
     sys.exit(1)
 if mode == "hang":
+    time.sleep(60)
+if mode == "grandchild":
+    # a helper that inherits stdout and outlives the timeout's kill of this process: its PID goes to a file
+    helper = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    Path(os.environ["FAKE_BLENDER_GRANDCHILD_PIDFILE"]).write_text(str(helper.pid))
     time.sleep(60)
 
 pattern = Path(args[args.index("-o") + 1])

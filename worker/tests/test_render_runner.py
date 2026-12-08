@@ -3,8 +3,11 @@
 import hashlib
 import io
 import json
+import os
+import subprocess
 import sys
 import tarfile
+import time
 import zipfile
 from pathlib import Path
 
@@ -228,6 +231,44 @@ def test_a_hung_blender_times_out(tmp_path, monkeypatch):
     monkeypatch.setenv("FAKE_BLENDER_MODE", "hang")
     f = failure(tmp_path, limit_seconds=1.0)
     assert (f.reason, f.retryable) == ("timeout", True)
+
+
+def _alive(pid: int) -> bool:
+    if os.name == "nt":
+        listing = subprocess.run(
+            ["tasklist", "/FI", f"PID eq {pid}", "/NH"], capture_output=True, text=True, check=False
+        )
+        return f" {pid} " in listing.stdout
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+def _kill_by_pid(pid: int) -> None:
+    if os.name == "nt":
+        subprocess.run(["taskkill", "/T", "/F", "/PID", str(pid)], capture_output=True, check=False)
+    else:
+        os.kill(pid, 9)
+
+
+def test_a_helper_that_holds_the_output_cannot_hold_the_run(tmp_path, monkeypatch):
+    """The timeout kills Blender and the helper it started: the run ends and no helper is left (ADR 0094)."""
+    pid_file = tmp_path / "helper.pid"
+    monkeypatch.setenv("FAKE_BLENDER_MODE", "grandchild")
+    monkeypatch.setenv("FAKE_BLENDER_GRANDCHILD_PIDFILE", str(pid_file))
+    started = time.monotonic()
+    try:
+        f = failure(tmp_path, limit_seconds=1.0)
+        elapsed = time.monotonic() - started
+    finally:
+        pid = int(pid_file.read_text()) if pid_file.exists() else None
+        if pid is not None and _alive(pid):
+            _kill_by_pid(pid)  # cleanup only: a failing run must not leave the helper behind
+    assert (f.reason, f.retryable) == ("timeout", True)
+    assert elapsed < 10, f"the run took {elapsed:.1f} s: the helper held the output"
+    assert pid is not None and not _alive(pid)
 
 
 def test_a_result_over_the_cap_is_refused_with_a_hint(tmp_path, monkeypatch):
