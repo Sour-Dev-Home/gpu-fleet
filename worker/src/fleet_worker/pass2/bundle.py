@@ -8,7 +8,7 @@ import math
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from .config import OPTIONS
+from .config import MAX_NUM_CTX, OPTIONS
 from .llm import content_of
 from .rules import (
     Checks,
@@ -409,7 +409,17 @@ def estimate(version: str, payload: dict, note: str = "", images: int = 0) -> tu
     return tokens <= room, tokens, room
 
 
+def num_ctx_for(version: str, payload: dict, note: str = "") -> int | None:
+    """ADR 0098: the version's pinned num_ctx if the prompt fits it, else MAX_NUM_CTX if it fits that, else None.
+    The same 3-characters-a-token floor as `estimate`; the repair note counts, so a repair may need the larger size."""
+    fits, tokens, _ = estimate(version, payload, note)
+    if fits:
+        return OPTIONS[version]["num_ctx"]
+    return MAX_NUM_CTX if tokens <= MAX_NUM_CTX - OPTIONS[version]["num_predict"] else None
+
+
 def budget(inp: SceneInput, version: str) -> tuple[bool, int]:
-    """(fits, estimated prompt tokens): the prompt and bundle must leave num_predict free in num_ctx."""
-    fits, tokens, _ = estimate(version, inp.bundle)
-    return fits, tokens
+    """(fits, estimated prompt tokens): the prompt and bundle must leave num_predict free in the num_ctx the scene
+    gets (ADR 0098: the pinned size or MAX_NUM_CTX)."""
+    _, tokens, _ = estimate(version, inp.bundle)
+    return num_ctx_for(version, inp.bundle) is not None, tokens

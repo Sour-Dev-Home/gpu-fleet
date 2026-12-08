@@ -24,6 +24,11 @@ GEOMETRY_BIBLE_VERSION = (
     "bible-sf6"  # a speaker the event data places in frame: the model only describes a crop
 )
 
+# ADR 0098: a pass 2 scene too big for its version's num_ctx is asked once at this size instead (ch1-s007, 43 shots,
+# estimates ~21,800 tokens). The 8B measured 7.8 GB at 16384; each extra 8192 costs ~1.2 GB of KV cache, so 32768
+# is ~10.2 GB on the 16 GB card. Only that scene's calls pay it; every other scene keeps the pinned size.
+MAX_NUM_CTX = 32768
+
 OPTIONS: dict[str, dict] = {
     "pass2-v2": {
         "temperature": 0,

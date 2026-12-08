@@ -396,6 +396,38 @@ def test_a_leftover_scene_is_skipped_by_name_and_the_other_scenes_still_run(
     }
 
 
+def test_run_asks_with_the_scenes_context_tier_and_logs_it(tmp_path, monkeypatch):
+    from fleet_worker.packaged import load_model_lock
+
+    ((name, digest),) = load_model_lock("pass2/models.lock").items()
+    answer = _run_fixture(tmp_path)
+    sent = []
+
+    def handler(request):
+        if request.url.path == "/api/tags":
+            return httpx.Response(
+                200, json={"models": [{"name": name, "digest": "sha256:" + digest}]}
+            )
+        if request.url.path == "/api/show":
+            return httpx.Response(200, json={"capabilities": ["completion", "vision"]})
+        sent.append(json.loads(request.content)["options"]["num_ctx"])
+        done = {"message": {"content": json.dumps(answer)}, "done": True, "done_reason": "stop"}
+        return httpx.Response(200, text=json.dumps(done))
+
+    monkeypatch.setattr(
+        cli,
+        "_client",
+        lambda url, limit=900.0: httpx.Client(base_url=url, transport=httpx.MockTransport(handler)),
+    )
+    monkeypatch.setattr(bundle, "num_ctx_for", lambda version, payload, note="": 32768)
+    data = tmp_path / "data"
+    argv = ["run", "--data", str(data), "--chapter", "ch1", "--table", str(tmp_path / "table")]
+    assert cli.main(argv) == 0
+    assert sent == [32768]
+    row = json.loads((data / "review" / "pass2-runs.jsonl").read_text(encoding="utf-8"))
+    assert row["num_ctx"] == 32768
+
+
 def test_run_refuses_a_remote_model_host_without_the_flag(tmp_path, capsys):
     argv = ["run", "--data", str(tmp_path), "--chapter", "c", "--table", str(tmp_path),
             "--ollama-url", "http://example.com:11434"]  # fmt: skip
