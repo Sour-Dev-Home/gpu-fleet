@@ -23,7 +23,8 @@ plan follows; Task 8 writes them into ADR 0094 (still Proposed) so the maintaine
 6. **A pin table keyed by version, one entry: 5.2.3 (coordinator, 2026-12-07, final).** The first real user (a video-kit pipeline that renders overlays) is on 5.2.3, so 5.2.3 is the only pin: the official portable builds, sha256 fetched by the implementer. The table is keyed by full version and the job's `model` (`blender-5.2.3`) selects the build, so a second version later is one row. The worker declares every pinned version for its platform, provisions the default (5.2.3) at startup to fail fast and any other pinned version on its first job. `fleet-render submit --blender VERSION` defaults to 5.2.3 and refuses a version that is not pinned before anything runs.
 7. **Optional scene (coordinator, 2026-12-07).** The context gains an optional `"scene": str`, validated as a plain name (1-63 characters, no `/`, `\`, control characters, no leading `-`), passed as `-S <scene>`. Ruling on placement: `-S` goes right after the `.blend` path, before `-o`, `-s`, `-e` and `-a`, because Blender applies those to the active scene in argument order. `submit --scene NAME` refuses a name the file does not have.
 8. **`fleet-render fetch` exits 3 while frames are missing (coordinator, 2026-12-07)**, 0 when every frame is present (and the mp4 is written, with `--mp4`), 1 on an error, 2 on a usage error: a script can poll it.
-9. **Homelab VMs are 1 core, 1 GB RAM, 8 GB disk** (`infra/homelab/main.tf:33-47`) and the unit caps the worker at `MemoryMax=512M` (`ansible/roles/fleet_worker/templates/fleet-worker.service.j2`). Blender runs inside that cgroup. Ruling: the role takes `fleet_worker_memory_max` and `fleet_worker_input_cache_gb`; enabling render on the homelab (and any VM resize) is a maintainer decision in Task 8, not a default.
+9. **The homelab is out of this plan (maintainer, 2026-12-07: "B, leave out").** Task 8 makes NO Ansible change: skip every `ansible/` file, the Ansible part of `scripts/tests/test_ansible.py`, the Debian library step and the homelab lines of the runbook and the end-to-end run. The runbook says homelab rendering is a later follow-up (VM resize, a memory cap, worker-v0.0.10 pin). The first machines are the laptop and Colab; the PC joins when the maintainer turns it on. Items 9a and 10 below are kept only as background for that follow-up.
+9a. **Homelab VMs are 1 core, 1 GB RAM, 8 GB disk** (`infra/homelab/main.tf:33-47`) and the unit caps the worker at `MemoryMax=512M` (`ansible/roles/fleet_worker/templates/fleet-worker.service.j2`). Blender runs inside that cgroup. Ruling: the role takes `fleet_worker_memory_max` and `fleet_worker_input_cache_gb`; enabling render on the homelab (and any VM resize) is a maintainer decision in Task 8, not a default.
 10. **The homelab pins worker wheel 0.0.2** (`ansible/roles/fleet_worker/defaults/main.yml:5`). Rendering there needs a release `worker-v0.0.10` (the maintainer tags it; tags are restricted) and a follow-up pin bump. Task 8 lists it as a gated step.
 
 ## Global Constraints
@@ -3462,7 +3463,9 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
 
 ### Task 8: Machines, docs and the result-size config
 
-Infra and Ansible change here: run the `infra-reviewer` agent in the foreground before committing (Step 9), and never `terraform apply`.
+Infra change here: run the `infra-reviewer` agent in the foreground before committing (Step 9), and never `terraform apply`.
+
+**Amended by ruling 9 (homelab out):** skip the Ansible role, its tests and the Debian library list; everything else in this task stands (Colab notebook, Terraform result cap, worker version, runbook, ADR, glossary).
 
 **Files:**
 - Modify: `ansible/roles/fleet_worker/defaults/main.yml`, `tasks/main.yml`, `templates/fleet-worker.service.j2`
@@ -3961,7 +3964,7 @@ Expected: every stage's summary line says passed. Read the summary lines, not th
 
 - [ ] **Step 5: End-to-end run (the maintainer, after the Terraform apply and the worker release)**
 
-The spec's one real run: submit a 24-frame animation with `--chunk 6`; homelab and laptop workers (and Colab if open) take chunks; `fleet-render fetch <batch> --mp4` exits 0 with 24 ordered frames; compare one frame with a local render of the same file (noise only). Record: download time per machine, seconds per frame per device, archive size, chunk zip sizes, total wall time.
+The spec's one real run: submit a 24-frame animation with `--chunk 6`; the laptop and Colab workers take chunks; `fleet-render fetch <batch> --mp4` exits 0 with 24 ordered frames; compare one frame with a local render of the same file (noise only). Record: download time per machine, seconds per frame per device, archive size, chunk zip sizes, total wall time.
 
 - [ ] **Step 6: Learning-log entry**
 
