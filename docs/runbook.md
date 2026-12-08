@@ -1032,7 +1032,12 @@ list. Data class `open`: only the scene's own files leave the PC.
 first use: `FLEET_CACHE`, else `%LOCALAPPDATA%\fleet` (Windows) or `~/.cache/fleet`. Inputs are cached there too
 (`FLEET_INPUT_CACHE_GB`, default 5), so a machine downloads each scene once. Needs worker 0.0.10 or later (the
 `worker-v0.0.10` release; the Colab notebook installs a release wheel).
-- Laptop (Windows): `FLEET_RUNNER=pass1,render` (or `render`), then start the worker as usual.
+- Laptop (Windows, installed with the installer): update it to 0.0.11 or later (build the installer for that version,
+  as in "Adding a contributor" step 4, and run `install.cmd` on the laptop: an update keeps the token and the model,
+  no invite needed), then start it from a terminal with the job kinds:
+  `powershell -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\FleetWorker\app\start.ps1" -Runner pass1,render`
+  (or `-Runner render`). The Start-menu shortcut still starts pass 1 only. Setting `FLEET_RUNNER` has no effect:
+  `start.ps1` sets it for the worker.
 - Colab: set `RUNNER = "pass1,render"` (or `"render"`) in the notebook's config cell. Blender downloads again each
   session.
 - The PC: the same as the laptop, when the maintainer turns it on (`scripts/pc-worker.ps1`; ADR 0063: on demand only).

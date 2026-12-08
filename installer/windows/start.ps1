@@ -3,7 +3,9 @@
 on the first run, runs the worker in this window with one line per job, and stops Ollama when the worker exits.
 Ctrl+C once: finish the shot in hand, then exit. Twice, or closing the window: exit now.
 #>
-param([switch]$TestMode)  # Windows Sandbox test: the smoke runner and a tiny model on the CPU (docs/runbook.md)
+param([switch]$TestMode, [ValidateSet('pass1', 'render', 'pass1,render')][string]$Runner = 'pass1')
+# -TestMode: the Windows Sandbox test, the smoke runner and a tiny model on the CPU (docs/runbook.md).
+# -Runner: which job kinds this worker takes (ADR 0094); the shortcut and volunteers keep pass 1.
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 Import-Module (Join-Path $PSScriptRoot 'FleetInstaller.psm1') -Force
@@ -13,7 +15,7 @@ $ollamaHost = '127.0.0.1:11535'  # loopback only: nothing else on the network ca
 $ollamaPort = 11535
 $ollamaExe = Join-Path $root 'ollama\ollama.exe'
 $model = $pins.model
-$runner = 'pass1'
+$runner = $Runner
 if ($TestMode) { $model = 'qwen3:0.6b'; $runner = 'smoke' }
 $logPath = Join-Path $root ('logs\worker-' + (Get-Date -Format 'yyyy-MM-dd') + '.log')
 
