@@ -54,7 +54,7 @@ try {
   const step = () => b.js(`document.querySelector(${q(STEP)})?.dataset.step || ""`);
   const cardWho = () => b.js("document.getElementById('card').dataset.cardSpeaker || ''");
   const kick = () => b.js("document.querySelector('#card .kick')?.textContent || ''");
-  const lit = () => b.js(`[...document.querySelectorAll(${q(STEP + " button.ans.p")})].map(x => x.dataset.answer).join()`);
+  const lit = () => b.js(`[...document.querySelectorAll(${q(STEP + " button.ans[aria-pressed=true]")})].map(x => x.dataset.answer).join()`);
   const why = () => b.js(`document.querySelector(${q(STEP + " .why")})?.textContent || ""`);
   const answer = a => click(b, `${STEP} button.ans[data-answer='${a}']`);
   const toastText = () => b.js("document.getElementById('toast').textContent");
@@ -89,6 +89,19 @@ try {
         `${await lit()} | ${await why()}`);
   check("no line is picked in the card", await noneChecked(), "checked");
   check("every disabled button has its reason beside it", await reasonsBeside(), "reasons");
+  check("the lit answer is a saved pressed segment, never the accent",
+        await b.js(`(() => { const x = document.querySelector(${q(STEP + " .seg[data-decision] button[aria-pressed=true]")});
+          return !!x && x.hasAttribute("data-saved") && !x.classList.contains("p"); })()`), "pressed");
+  // one accent rule (ADR 0093 Names 2): a row still to decide opens; the card's rule turns ink, the row holds the accent
+  const topOf = sel => b.js(`getComputedStyle(document.querySelector(${q(sel)})).borderTopColor`);
+  const accentRgb = await b.js(`(() => { const p = document.createElement("span"); p.style.color = "var(--accent)";
+    document.body.append(p); const c = getComputedStyle(p).color; p.remove(); return c; })()`);
+  check("with no row open the card holds the accent rule", await topOf("#card") === accentRgb, await topOf("#card"));
+  await click(b, `${row("Wren")} .open-row`);
+  check("with a to-decide row open the card's rule is ink and the row holds the accent",
+        await topOf("#card") !== accentRgb && await topOf(row("Wren")) === accentRgb, `${await topOf("#card")} ${await topOf(row("Wren"))}`);
+  await click(b, `${row("Wren")} .open-row`);
+  check("closing the row gives the card its accent back", await topOf("#card") === accentRgb, await topOf("#card"));
 
   // ---- the Ferryman's walk: a saved answer never switches names in the middle of a walk ----
   // (his lowercase line stops counting as his first once he is capital-only, which would move him down the order)
@@ -127,6 +140,7 @@ try {
   await typeInto("#card-box", "   ");
   check("a blank box disables Keep and says why", await b.js(`document.querySelector(${q(keepSel)}).disabled`)
         && await b.js(`document.querySelector(${q(keepSel)}).nextElementSibling.textContent`) === "Type what the text box shows"
+        && await b.js(`document.querySelector(${q(keepSel)}).getAttribute("aria-describedby") === "card-box-why"`)
         && await reasonsBeside(), "blank");
   await countPosts();
   await press(b, "Enter");
@@ -134,7 +148,8 @@ try {
   check("Enter on a blank box sends nothing", await kept() && await b.js("window.__posts") === 0 && await step() === "box", await step());
   await typeInto("#card-box", "the ferryman");
   check("typing a box enables Keep again", await b.js(`!document.querySelector(${q(keepSel)}).disabled`)
-        && await b.js(`document.querySelector(${q(keepSel)}).nextElementSibling.textContent`) === "Enter does the same.", "enabled");
+        && await b.js(`(() => { const h = document.querySelector(${q(keepSel)}).nextElementSibling;
+          return h.textContent === "" && h.hidden && !document.querySelector(${q(keepSel)}).hasAttribute("aria-describedby"); })()`), "enabled");
   // a held Enter repeats keydown: only the first press answers
   const rep = await b.js(`(() => { const f = document.getElementById("card-box");
     f.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", repeat: true, bubbles: true, cancelable: true })); return window.__posts; })()`);
@@ -191,7 +206,7 @@ try {
   check("From this line saves and the card moves to the next name", await settled() && await cardWho() === "Pell" && /1 of 1/.test(await kick()),
         `${await cardWho()} ${await kick()} | ${errors.join(" | ")}`);
   check("the decision shows in the table", await groupOf("Wren") === "decided" && !/to decide/.test(await whenOf("Wren")), await whenOf("Wren"));
-  check("the save says so", await toastText() === "Saved", await toastText());
+  check("the save says what it saved, with Undo", /^Saved\. Wren: known from .+?\s*Undo$/.test(await toastText()) && await b.js("!!document.querySelector('#toast.show .undo')"), await toastText());
   const link1 = await queueLink();
   check("a decided name leaves the queue count", link1 === "Names · 1 to decide", link1);
 
@@ -217,24 +232,26 @@ try {
   const shut = await cardAccentOk();
   await click(b, `${row("Wren")} .open-row`);
   check("the names card may carry the accent rule only while no row is open", shut && !(await cardAccentOk()), `${shut}`);
-  const save = `${row("Wren")} button.save-edit`, dirty = `${row("Wren")} .reason.dirty`, wbox = `${row("Wren")} input.box`;
+  const save = `${row("Wren")} button.save-edit`, dirty = `${row("Wren")} .decide .dirty`, whyRow = `${row("Wren")} .decide .reason`, wbox = `${row("Wren")} input.box`;
   check("a row's Save names its reason by aria-describedby", await b.js(`(() => { const s = document.querySelector(${q(save)});
-    return document.getElementById(s.getAttribute("aria-describedby")) === document.querySelector(${q(dirty)}); })()`), "link");
+    return document.getElementById(s.getAttribute("aria-describedby")) === document.querySelector(${q(whyRow)}); })()`), "link");
   const labels = await b.js(`[...document.querySelectorAll(${q(row("Wren") + " .fields > .lbl, " + row("Wren") + " .fields > label")})].map(l => l.textContent).join("|")`);
   check("an open row shows every field with its label", labels === "Kind|Before the reveal|Other spellings|Capital only|Usable from", labels);
-  check("a clean row's Save is disabled with No changes beside it", await b.js(`document.querySelector(${q(save)}).disabled`)
-        && await b.js(`document.querySelector(${q(dirty)}).textContent`) === "No changes", "clean");
+  check("a clean row's Save is disabled with No changes beside it and no Not saved", await b.js(`document.querySelector(${q(save)}).disabled`)
+        && await b.js(`document.querySelector(${q(whyRow)}).textContent`) === "No changes"
+        && await b.js(`document.querySelector(${q(dirty)}).hidden`), "clean");
   await typeInto(wbox, "Wren, the lamplighter");
-  check("an edit counts one change not saved", await b.js(`document.querySelector(${q(dirty)}).textContent`) === "1 change not saved"
+  check("an edit shows Not saved and hides the reason", await b.js(`!document.querySelector(${q(dirty)}).hidden`)
+        && await b.js(`document.querySelector(${q(whyRow)}).hidden`)
         && await b.js(`!document.querySelector(${q(save)}).disabled`)
         && await b.js(`!document.querySelector(${q(row("Wren") + " p.changed")}).hidden`), await b.js(`document.querySelector(${q(dirty)}).textContent`));
-  check("an enabled Save links no reason (the count beside it is not one)",
+  check("an enabled Save links no reason",
         await b.js(`document.querySelector(${q(save)}).getAttribute("aria-describedby")`) === null,
         String(await b.js(`document.querySelector(${q(save)}).getAttribute("aria-describedby")`)));
   check("every disabled button on the page has its reason beside it", await reasonsBeside(), "reasons");
   await typeInto(wbox, "  ");
   check("a blank box disables the row's Save and says why", await b.js(`document.querySelector(${q(save)}).disabled`)
-        && await b.js(`document.querySelector(${q(dirty)}).textContent`) === "Type what the text box shows" && await reasonsBeside()
+        && await b.js(`document.querySelector(${q(whyRow)}).textContent`) === "Type what the text box shows" && await reasonsBeside()
         && await b.js(`document.querySelector(${q(save)}).getAttribute("aria-describedby")`) !== null, "blank");
   // a refused save (the server says no; no reload) on a row that went clean during the flight: Save stays off, with
   // "No changes" beside it, instead of coming back from the state it had when the save began (ADR 0089)
@@ -251,7 +268,8 @@ try {
     await new Promise(s => setTimeout(s, 700)); return true; })()`);
   check("a refused save on a row that went clean leaves Save disabled with No changes", /refused by the check/.test(await toastText())
         && await b.js(`document.querySelector(${q(save)}).disabled`)
-        && await b.js(`document.querySelector(${q(dirty)}).textContent`) === "No changes",
+        && await b.js(`document.querySelector(${q(whyRow)}).textContent`) === "No changes"
+        && await b.js(`document.querySelector(${q(dirty)}).hidden`),
         `${await toastText()} / ${await b.js(`document.querySelector(${q(save)}).disabled`)}`);
   // the other way round: a different, clean row is edited while a refused save is in flight. Its Save was never locked
   // and the input handler waits while busy, so only the settle step can enable it
@@ -268,18 +286,18 @@ try {
     document.querySelector(${q(save)}).click();
     ob.value = ob.defaultValue + " (edited)"; ob.dispatchEvent(new Event("input", { bubbles: true }));
     await new Promise(s => setTimeout(s, 700));
-    const out = { disabled: sv.disabled, reason: a.querySelector(".reason.dirty").textContent };
+    const out = { disabled: sv.disabled, dirty: !a.querySelector(".decide .dirty").hidden };
     ob.value = ob.defaultValue; ob.dispatchEvent(new Event("input", { bubbles: true })); // leave the page as it was
     return JSON.stringify(out); })()`);
-  check("a row edited during a refused save has its Save enabled with 1 change not saved afterwards",
-        other === JSON.stringify({ disabled: false, reason: "1 change not saved" }), other);
+  check("a row edited during a refused save has its Save enabled with Not saved afterwards",
+        other === JSON.stringify({ disabled: false, dirty: true }), other);
   await typeInto(wbox, "Wren, the lamplighter");
   await arm();
   await click(b, save);
   check("Save changes saves and reopens the row with the focus", await settled() && await b.js(`document.querySelector(${q(wbox)}).value`) === "Wren, the lamplighter"
         && await b.js("document.activeElement?.closest('article.nrow')?.dataset.speaker === 'Wren'"), await b.js(`document.querySelector(${q(wbox)}).value`));
-  await arm();
-  await click(b, "#names-undo");
+  check("the row's save toast carries Undo", await b.js("!!document.querySelector('#toast.show .undo')"), await toastText());
+  await arm(); await press(b, "u");
   check("Undo brings the old box back", await settled() && await b.js(`document.querySelector(${q(wbox)}).value`) !== "Wren, the lamplighter",
         await b.js(`document.querySelector(${q(wbox)}).value`));
 
@@ -305,7 +323,7 @@ try {
   await load("/names");
   await click(b, `${row("Wren")} .open-row`);
   await click(b, `${row("Wren")} button.undecide`);
-  check("back to undecided counts as a change", await b.js(`document.querySelector(${q(row("Wren") + " .reason.dirty")}).textContent`) === "1 change not saved", "dirty");
+  check("back to undecided shows Not saved", await b.js(`!document.querySelector(${q(row("Wren") + " .decide .dirty")}).hidden`), "dirty");
   await arm();
   await click(b, `${row("Wren")} button.save-edit`);
   check("back to undecided puts Wren on the card", await settled() && await groupOf("Wren") === "card" && await cardWho() === "Wren",

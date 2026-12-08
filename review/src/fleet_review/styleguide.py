@@ -665,15 +665,6 @@ DRIFT: tuple[Drift, ...] = (
         "<span class='pill plain'>sampled</span>",
         "<span class=dim>sampled</span>",
     ),
-    Drift(  # removed by the names migration, one accent rule at a time
-        "A15",
-        "names",
-        "an open row's accent rule, and the names card's while a row is open",
-        (".nrow.open[data-group='card']", ".work:has(.nrow.open) > .ncard"),
-        ("colour",),
-        "<article class='nrow open' data-group=card><p>Wren</p></article>",
-        "<article class='nrow open'><p>Wren</p></article>",
-    ),
 )
 
 

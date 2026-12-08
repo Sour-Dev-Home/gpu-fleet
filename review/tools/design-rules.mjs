@@ -32,9 +32,9 @@ export const CIRCLE = { sel: ".gp", ink: ".gp-ink", halo: ".gp-halo", tokens: { 
 export const COLOUR_RULES = [
   { token: "accent", props: ["background-color"], allow: ".btn.p, button.p, .brand" },
   { token: "accent", props: ["color"], allow: "a, a *, .linkish, .brand" },
-  // the work card that holds the next action: a card marked `needs`, or the names card while no table row is open
-  // (with a row open its rule should be ink: drift A15)
-  { token: "accent", props: ["border-top-color"], allow: ".btn.p, button.p, .card-rule.needs, .work:not(:has(.nrow.open)) > .ncard" },
+  // the work card that holds the next action: a card marked `needs`, the names card while no table row is open, else
+  // the open row still to decide (ADR 0093 Names 2)
+  { token: "accent", props: ["border-top-color"], allow: ".btn.p, button.p, .card-rule.needs, .work:not(:has(.nrow.open)) > .ncard, .nrow.open[data-group='card']" },
   { token: "accent", props: ["border-right-color", "border-bottom-color", "border-left-color", "box-shadow", "fill", "stroke"],
     allow: ".btn.p, button.p" },
   { token: "stale", props: ["color", "background-color", "border-top-color", "border-left-color", "fill", "stroke"],

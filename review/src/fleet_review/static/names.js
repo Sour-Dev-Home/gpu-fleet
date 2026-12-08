@@ -177,13 +177,15 @@
     const field = $("#card-box");
     if (field) {
       const keepBtn = $("button.ans[data-answer=box]", card); // its label follows the field
-      const hint = keepBtn.nextElementSibling, hintWas = hint.textContent;
+      const hint = $("#card-box-why", card);
       settleCard = () => { keepBtn.disabled = P.boxBlank(field.value); };
       field.addEventListener("input", () => {
         keepBtn.textContent = `Keep “${field.value.trim()}”`;
         const blank = P.boxBlank(field.value);
         if (!busy) keepBtn.disabled = blank; // a save in flight keeps it blocked itself
-        hint.textContent = blank ? P.BOX_REASON : hintWas;
+        hint.textContent = blank ? P.BOX_REASON : "";
+        hint.hidden = !blank;
+        if (blank) keepBtn.setAttribute("aria-describedby", "card-box-why"); else keepBtn.removeAttribute("aria-describedby");
       });
       // a held key repeats Enter: only the first press answers
       field.addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); if (!e.repeat) keepBtn.click(); } });
@@ -242,6 +244,7 @@
     a.classList.remove("open");
     $(".detail", a).hidden = true;
     $(".open-row", a).setAttribute("aria-expanded", "false");
+    syncPrimary();
   }
   function openRow(a, focus) {
     for (const o of articles()) if (o !== a && o.classList.contains("open")) closeRow(o);
@@ -253,8 +256,16 @@
     history.replaceState(null, "", `${location.pathname}${location.search}#${a.id}`);
     a.scrollIntoView({ block: "start" });
     if (focus) $(".open-row", a).focus({ preventScroll: true });
+    syncPrimary();
   }
   const toggle = a => a.classList.contains("open") ? (closeRow(a), applyFilters()) : openRow(a, true);
+  // one primary (ADR 0093 Names 1-2): while a table row is open its Save changes is the page's one accent fill, so the
+  // card's lit buttons (Keep, From this line, Not in the lines loaded yet) step down, and take it back on close
+  const cardPrimaries = card ? [...card.querySelectorAll("button.p")] : [];
+  const syncPrimary = () => {
+    const open = !!list.querySelector("article.nrow.open");
+    for (const b of cardPrimaries) b.classList.toggle("p", !open);
+  };
   function openHash(focus) {
     const id = P.hashId(location.hash);
     if (id === "card") { if (focus) focusCard(); return; }
@@ -273,11 +284,14 @@
   function updateSave(a) {
     const n = P.dirtyCount(held(a), now(a));
     const box = $("input.box", a), blank = P.boxBlank(box.value), was = $("p.changed", a);
-    const save = $("button.save-edit", a), why = $(".reason.dirty", a);
+    const save = $("button.save-edit", a), why = $(".decide .reason", a), dirty = $(".decide .dirty", a);
     if (!busy) save.disabled = P.saveBlocked(n, blank);
-    why.textContent = blank ? P.BOX_REASON : P.dirtyText(n);
-    // rule 3 (ADR 0091): the line is Save's reason only while Save is disabled; enabled, the count is not a reason
-    if (save.disabled) save.setAttribute("aria-describedby", why.id); else save.removeAttribute("aria-describedby");
+    const line = P.saveLine(n, blank);
+    // rule 3 (ADR 0091): a reason only while Save is disabled; "Not saved" only when it is true (ADR 0093 Names 4)
+    why.textContent = line.reason || "";
+    why.hidden = !save.disabled || !line.reason;
+    dirty.hidden = !line.dirty;
+    if (save.disabled && line.reason) save.setAttribute("aria-describedby", why.id); else save.removeAttribute("aria-describedby");
     was.textContent = `Changed from “${box.defaultValue}”.`;
     was.hidden = box.value.trim() === box.defaultValue.trim();
   }
@@ -327,10 +341,11 @@
 
   // ---- Undo the last change (the rail) ----
   const undo = $("#names-undo");
-  if (undo) undo.addEventListener("click", async () => {
+  async function runUndo() {
     const [status, json] = await call(`/api/correction/${encodeURIComponent(undo.dataset.id)}/revert`);
     answer(status, json, null, () => reloadAt(null, P.NOTES.undone), "undo");
-  });
+  }
+  if (undo) undo.addEventListener("click", runUndo);
 
   // ---- Play: the line's clip in the lightbox, fetched only on click (preload=none) ----
   const box = $("#lightbox"), video = $("video", box), cap = $("p.dim", box);
@@ -350,8 +365,10 @@
   // ---- on load ----
   applyFilters();
   applyPer();
-  const load = P.onLoad(sessionStorage.getItem(NOTE));
+  const note = sessionStorage.getItem(NOTE);
   sessionStorage.removeItem(NOTE);
+  const load = P.onLoad(note);
   openHash(load.focus); // after a save's reload the reopened row, or the card's question, takes the focus (review M2)
-  if (load.note) toast(load.note, load.error);
+  const said = P.loadToast(note, undo ? undo.dataset.said : "");
+  if (said) toast(said.message, said.error, said.undo && undo ? runUndo : null);
 })();
