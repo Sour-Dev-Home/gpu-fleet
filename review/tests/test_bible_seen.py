@@ -84,6 +84,24 @@ def _seen(c, scene, accept, id_="char-01"):
     return c.post(URL, json={"action": "seen", "id": id_, "scene": scene, "accept": accept})
 
 
+def test_a_card_seen_on_screen_is_not_warned_as_having_no_shots(client, data):  # noqa: F811
+    # the maintainer, 2026-12-08: a character only ever seen silent still reaches pass 2, so an accepted seen scene
+    # counts as shots; an unanswered or rejected one does not
+    silent = {**ENTS[1], "appearances": [],
+              "seen_suggestions": [{"scene": "ch1-s002", "shots": [3], "level": "likely"}]}  # fmt: skip
+    draft(data / "ch1", [ENTS[0], silent])
+    no_shots = f"{silent['label']} has no shots: pass 2 will never see it"
+    assert no_shots in client.get("/chapter/ch1/bible").text
+    r = _seen(client, "ch1-s002", False, silent["id"])
+    assert no_shots in client.get("/chapter/ch1/bible").text
+    r = _seen(client, "ch1-s002", True, silent["id"])
+    assert r.status_code == 200, r.text
+    assert no_shots not in client.get("/chapter/ch1/bible").text
+    _answer_all(client)
+    r = client.post(URL, json={"action": "confirm"})
+    assert r.status_code == 200 and r.json()["warnings"] == []
+
+
 def test_a_seen_click_is_a_correction_and_confirm_writes_it(client, data, store):  # noqa: F811
     # the latest answer per scene wins; an unanswered one is left out
     draft(data / "ch1", SEEN_ENTS)

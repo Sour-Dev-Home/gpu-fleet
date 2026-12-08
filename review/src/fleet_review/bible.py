@@ -623,12 +623,23 @@ def problems(entities: list[dict], names: list[dict] | None, rows: list[dict], s
     return out
 
 
-def warnings(entities: list[dict]) -> list[str]:
+def shotless(entities: list[dict], seen: dict[str, dict[str, bool]] | None = None) -> list[str]:
+    """The ids with no shot pass 2 would get: no spoken shot and no seen scene accepted "On screen" (ADR 0097; the
+    maintainer, 2026-12-08: a character only ever seen silent still reaches pass 2)."""
+    seen = seen or {}
+
+    def on_screen(e: dict) -> bool:
+        return any(s.get("shots") and seen.get(e["id"], {}).get(s["scene"]) is True
+                   for s in e.get("seen_suggestions") or [])  # fmt: skip
+
+    by_id = {e["id"]: e for e in entities}
+    return [i for i in pass2rules.shotless_ids(entities) if not on_screen(by_id[i])]
+
+
+def warnings(entities: list[dict], seen: dict[str, dict[str, bool]] | None = None) -> list[str]:
     """What the checks allow but the maintainer should know (final review M5): pass 2 gives each scene the bible
     entities that appear in it, so an entity with no shots never reaches pass 2."""
-    return [
-        f"{i} has no shots; pass 2 will never see it" for i in pass2rules.shotless_ids(entities)
-    ]
+    return [f"{i} has no shots; pass 2 will never see it" for i in shotless(entities, seen)]
 
 
 def confirm(

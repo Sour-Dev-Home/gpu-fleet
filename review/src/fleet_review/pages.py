@@ -1699,7 +1699,7 @@ def bible_page(
             "place again and re-run <code>fleet-pass2 bible --placed</code>.</p></div>"
         )
     # needs placing, placed again (final review I2) and no shots (final review M5) are To do items, not paragraphs
-    todo = bible_todo(st, pass2rules.shotless_ids(st.entities), moved or [], shown)
+    todo = bible_todo(st, _nc().bible.shotless(st.entities, seen), moved or [], shown)
     last = (
         " Pass 2 still uses the bible you last confirmed until you confirm again."
         if st.pending

@@ -1240,7 +1240,7 @@ def create_app(
         ):  # the stored answers again: nothing to write (and nothing to undo)
             return {"recorded": [],
                     "picked": [[a["scene"], n] for a in e["appearances"] for n in a["shots"]],
-                    "marks": marks.get(id_, {}), "warnings": bible.warnings(st.entities)}  # fmt: skip
+                    "marks": marks.get(id_, {}), "warnings": bible.warnings(st.entities, bible.current_seen(store, chapter, st.draft_sha, st.entities))}  # fmt: skip
         if changed:  # a pick changed: today's shot path (ruling B2)
             _checked(folder, new, rows, order, draft=True)
             recorded.append(store.add(chapter, bible.TARGET, "set", new,
@@ -1253,7 +1253,7 @@ def create_app(
         ne = next(x for x in new if x["id"] == id_)
         return {"recorded": recorded,
                 "picked": [[a["scene"], n] for a in ne["appearances"] for n in a["shots"]],
-                "marks": after[id_], "warnings": bible.warnings(new)}  # fmt: skip
+                "marks": after[id_], "warnings": bible.warnings(new, bible.current_seen(store, chapter, st.draft_sha, new))}  # fmt: skip
 
     def _save_bible(chapter: str, body: dict):
         scenes, views, _ = state()
@@ -1394,7 +1394,10 @@ def create_app(
             folder / bible.PLACES
         ).exists():  # a card an edit filled is no longer waiting for the worker
             bible.mirror_places(folder, chapter, st.draft_sha, store, new)
-        return {"recorded": recorded, "warnings": bible.warnings(new)}
+        return {
+            "recorded": recorded,
+            "warnings": bible.warnings(new, bible.current_seen(store, chapter, st.draft_sha, new)),
+        }
 
     @app.post("/api/chapter/{chapter}/bible")
     def save_bible(chapter: str, body: dict):
