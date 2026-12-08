@@ -5,6 +5,7 @@ import json
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from functools import cache
 from html import escape as esc
 from importlib import resources
@@ -28,7 +29,7 @@ def assets() -> dict[str, str]:
     names += ["names-plan.js", "names.js"]
     names += ["run-plan.js", "run-panel.js", "toast-plan.js", "styleguide.js", "queue.js"]
     names += ["leftover.js", "borders-plan.js", "chapter-plan.js", "pass2-plan.js"]
-    names += ["listen-review.js"]
+    names += ["listen-review.js", "history.js"]
     names += [
         "fonts/" + f.name for f in _STATIC.joinpath("fonts").iterdir() if f.name.endswith(".woff2")
     ]
@@ -1053,77 +1054,140 @@ TARGETS = {
     "border.start": "Start",
     "border.end": "End",
     "card": "Scene card",
+    "pass2": "Pass 2 texts",
+    "pass2.importance": "Importance",
+    "pass2.verdict": "Verdicts",
+    "place": "Placed speakers",
+    "bible": "Story bible",
+    "bible.marks": "Frame marks",
     "leftover": "Leftover",
-    "bible.marks": "Marked frames",
 }
+KIND_WORD = {"set": "Set", "confirm": "Confirm", "revert": "Revert"}
+HISTORY_HOW = (
+    "<p>Every correction is kept. Revert takes the value before it back; the revert is a new row, so nothing is "
+    "lost.</p>"
+)
+UNDO_REASON = re.compile(r"undoes revert #\d+")
+
+
+def fine_clock(t: float) -> str:
+    """`m:ss.ss` from rounded centiseconds (59.999 s is 1:00.00), the borders page's clock (borders-plan.js)."""
+    cs = round(t * 100)
+    return f"{cs // 6000}:{cs // 100 % 60:02d}.{cs % 100:02d}"
+
+
+def _held(target: str, value) -> str | None:
+    """What a row holds, in words (ADR 0093 History): a time, a count of texts or verdicts, the scene card, a
+    leftover's choice; None when there are no short words for it. Plain text: callers escape it."""
+    if isinstance(value, int | float) and not isinstance(value, bool):
+        return fine_clock(value)
+    if target == "card":
+        return "the scene card"
+    if isinstance(value, dict):
+        items = value.get("entries", value.get("lines"))
+        if isinstance(items, list | dict):
+            return count(len(items), "verdict" if target == "pass2.verdict" else "text")
+        if target == "leftover" and isinstance(value.get("as"), str):
+            return value["as"]
+    return None
+
+
+def _stamp(made_at: str) -> str:
+    """`7 Dec, 05:43`: the stored time (UTC) without year or seconds."""
+    d = datetime.fromisoformat(made_at)
+    return f"{d.day} {d:%b}, {d:%H:%M}"
 
 
 def history_page(scene: str, corrections: list[Correction]) -> str:
-    """One section per target (the maintainer's pick, 2026-12-03), newest first in each. Revert is
-    offered only on the correction each target currently uses (the latest one not reverted, as
-    Store.effective); a reverted row says which revert undid it."""
+    """One table per target, newest first (the maintainer's pick, 2026-12-03; ADR 0093). Revert only on the row each
+    target uses now (as Store.effective; a bible click per entity, ADR 0080), carrying the toast that says which value
+    comes back. Record ids and raw values show only behind "Show record ids"."""
+    by_id = {c.id: c for c in corrections}
     reverted_by = {c.supersedes: c.id for c in corrections if c.kind == "revert"}
-    in_effect: dict[tuple, int] = {}
+
+    def group(c: Correction) -> tuple:
+        who = c.value.get("id") if c.target == "place" and isinstance(c.value, dict) else None
+        return (c.target, who)
+
+    live_rows: dict[tuple, list[Correction]] = {}
     for c in sorted(corrections, key=lambda c: c.id):
         if c.kind != "revert" and c.id not in reverted_by:
-            # a bible click is one correction per entity (ADR 0080): each entity's latest live click is in effect
-            who = c.value.get("id") if c.target == "place" and isinstance(c.value, dict) else None
-            in_effect[(c.target, who)] = c.id
-    live = set(in_effect.values())
+            live_rows.setdefault(group(c), []).append(c)
+    live = {rows[-1].id for rows in live_rows.values()}
+    name = lambda t: TARGETS.get(t, t)
 
-    def action(c: Correction) -> str:
-        if c.id in live:
-            return f"{pill('ok', 'in effect')} <button data-revert='{c.id}'>Revert</button>"
-        if c.id in reverted_by:
-            return f"<span class=dim>reverted by #{reverted_by[c.id]}</span>"
-        return ""
+    def back(c: Correction) -> str:
+        earlier = live_rows[group(c)][:-1]
+        if not earlier:
+            return f"{name(c.target)} is the machine's again."
+        held = _held(c.target, earlier[-1].value)
+        return (
+            f"{name(c.target)} is {held} again."
+            if held
+            else f"{name(c.target)}: the earlier value is back."
+        )
 
     def value(c: Correction) -> str:
         if c.kind == "revert":
-            return f"undoes #{c.supersedes}"
-        if isinstance(c.value, float | int):
-            return f"{c.value:.3f} s"
-        return esc(json.dumps(c.value)[:200])  # shorten, then escape: a cut never splits an entity
+            old = by_id.get(c.supersedes)
+            return f"<td class=v>undoes {esc(_held(old.target, old.value) or 'a change') if old else 'a row'}</td>"
+        if isinstance(c.value, int | float) and not isinstance(c.value, bool):
+            return f"<td class='v num'>{fine_clock(c.value)}</td>"
+        raw = esc(json.dumps(c.value)[:200])  # shorten, then escape: a cut never splits an entity
+        return f"<td class=v>{esc(_held(c.target, c.value) or 'a change')}<span class=json>{raw}</span></td>"
+
+    def why(c: Correction) -> str:
+        return (
+            "undid a revert" if c.reason and UNDO_REASON.fullmatch(c.reason) else (c.reason or "")
+        )
+
+    def action(c: Correction) -> str:
+        if c.id in live:
+            return (
+                f"<span class=in-effect>{pill('ok', 'in effect')}<button type=button class=btn "
+                f"data-revert='{c.id}' data-back='{esc(back(c))}'>Revert</button></span>"
+            )
+        return "<span class=dim>reverted</span>" if c.id in reverted_by else ""
 
     def row(c: Correction) -> str:
-        cls = "reverted" if c.id in reverted_by else ("live" if c.id in live else "")
+        arrow = f" <span>&rarr; #{c.supersedes}</span>" if c.kind == "revert" else ""
         return (
-            f"<tr class='{cls}'><td class=num>#{c.id}</td>"
-            f"<td><span class='kind {esc(c.kind)}'>{esc(c.kind)}</span></td>"
-            f"<td class=num>{value(c)}</td><td class=dim>{esc(c.reason or c.producer or '')}</td>"
-            f"<td class=dim>{esc(c.made_at[:19].replace('T', ' '))}</td><td>{action(c)}</td></tr>"
+            f"<tr{' class=reverted' if c.id in reverted_by else ''}><td class=id>#{c.id}{arrow}</td>"
+            f"<td class=w>{KIND_WORD.get(c.kind, esc(c.kind))}</td>{value(c)}"
+            f"<td class='why dim'>{esc(why(c))}</td><td class='when dim'>{_stamp(c.made_at)}</td>"
+            f"<td class=act>{action(c)}</td></tr>"
         )
 
     order = list(TARGETS)
-    targets = sorted(
-        {c.target for c in corrections},
-        key=lambda t: (order.index(t) if t in order else len(order), t),
-    )
-    # one set of column widths for every target's table, so Start and End line up (UI review M-14)
+    targets = sorted({c.target for c in corrections},
+                     key=lambda t: (order.index(t) if t in order else len(order), t))  # fmt: skip
     cols = "<colgroup>" + "".join(
-        f"<col class={c}>" for c in ("id", "kind", "value", "why", "when", "act")
+        f"<col class={c}>" for c in ("id", "what", "value", "why", "when", "act")
     )
     sections = "".join(
-        f"<section class=history><h2>{esc(TARGETS.get(t, t))}</h2><table>{cols}</colgroup><tbody>"
+        f"<section class=history data-target='{esc(t)}'><h2 tabindex=-1>{esc(name(t))}</h2><table>{cols}"
+        "</colgroup><tbody>"
         + "".join(
             row(c) for c in sorted(corrections, key=lambda c: c.id, reverse=True) if c.target == t
         )
         + "</tbody></table></section>"
         for t in targets
     )
+    switch = (
+        "<p class=ids><label class=check><input type=checkbox id=show-ids> Show record ids</label></p>"
+        if sections else ""
+    )  # fmt: skip
+    work = (
+        f"<a class=back href='/scene/{esc(scene)}'>&larr; Back to the scene</a>"
+        f"<div id=history-tables>{sections or '<p class=empty>No corrections yet.</p>'}</div>{switch}"
+    )
     return _page(
         f"History {scene}",
-        frame(
-            kicker=f"Scene {scene}",
-            title="History",
-            status=("plain", count(len(corrections), "save")),
-            summary="",
-            work=f"<p class=sub>Every correction is kept; a revert is a new row. "
-            f"<a href='/scene/{esc(scene)}'>Back to the scene</a></p>"
-            + (sections or "<p class=dim>No corrections yet.</p>"),
-        ),
+        frame(kicker=f"Scene {scene}", title="History", status=None,
+              summary="Your corrections, newest first", work=work, how=HISTORY_HOW),
         crumb=esc(scene),
-    )
+        scripts=("history.js",),
+    )  # fmt: skip
 
 
 CLOSE_NOTE = (

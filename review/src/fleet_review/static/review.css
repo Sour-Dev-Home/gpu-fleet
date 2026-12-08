@@ -394,58 +394,28 @@ tbody tr:hover {
   background: var(--raised);
 }
 
-/* ---- history ---- */
-.history h2 {
-  margin-top: var(--space-5);
-}
-.history tr.reverted td:nth-child(-n + 3) {
-  text-decoration: line-through;
-  color: var(--muted);
-}
-.history tr.live td:first-child {
-  box-shadow: inset 3px 0 0 var(--accent);
-  padding-left: var(--space-2);
-}
-.history td:last-child {
-  text-align: right;
-  white-space: nowrap;
-}
-.kind {
-  font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
-  font-size: 0.75rem;
-}
-.kind.set {
-  color: var(--ink); /* the accent is for the next action only (UI review M-6) */
-}
-/* every target's table shares these widths, so Start and End line up (UI review M-14) */
-.history table {
-  table-layout: fixed;
-}
-.history col.id {
-  width: 4rem;
-}
-.history col.kind {
-  width: 6rem;
-}
-.history col.value {
-  width: 9rem;
-}
-.history col.when {
-  width: 11rem;
-}
-.history col.act {
-  width: 10rem;
-}
-.history td {
-  overflow-wrap: anywhere;
-}
-.kind.confirm {
-  color: var(--done);
-}
-.kind.revert {
-  color: var(--stale);
+/* ---- history (ADR 0093): in effect said once, kinds as text, ids behind "Show record ids" ---- */
+.work > a.back { display: inline-flex; align-items: center; min-height: 40px; font-size: var(--step--1); }
+.history { overflow-x: auto; }               /* narrow: the table scrolls inside its section */
+.history h2 { margin-top: var(--space-5); }
+.history table { table-layout: fixed; min-width: 30rem; }
+.history col.what { width: 7rem; }
+.history col.value { width: 9.5rem; }
+.history col.when { width: 9rem; }
+.history col.act { width: 12rem; }
+.history col.id { width: 0; }
+.history td { overflow-wrap: anywhere; padding: var(--space-3) var(--space-3) var(--space-3) 0; }
+.history td.id { padding: 0; overflow: hidden; white-space: nowrap; }
+.history td.act { text-align: right; white-space: nowrap; }
+.history .in-effect { display: inline-flex; gap: var(--space-2); align-items: center; }
+.history tr.reverted td.v, .history tr.reverted td.w { text-decoration: line-through; color: var(--muted); }
+.history .json { display: none; }
+.show-ids .history col.id { width: 5rem; }
+.show-ids .history td.id { padding-right: var(--space-3); }
+.show-ids .history .json { display: block; color: var(--muted); font-size: var(--step--2); }
+.ids { margin-top: var(--space-5); }
+@media (max-width: 40rem) {
+  .history col.when, .history td.when { display: none; }
 }
 
 .stage {

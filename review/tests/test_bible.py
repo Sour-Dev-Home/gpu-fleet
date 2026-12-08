@@ -1934,7 +1934,7 @@ def test_history_names_marked_frames(store):
     store.add(
         "ch1", bible.MARKS, "set", {"char-01": {"ch1-s002:2": "keep"}}, based_on="x", producer="m:1"
     )
-    assert "Marked frames" in pages.history_page("ch1", store.history("ch1"))
+    assert "<h2 tabindex=-1>Frame marks</h2>" in pages.history_page("ch1", store.history("ch1"))
 
 
 # --- ADR 0092, task 4: one character card at a time ---

@@ -218,8 +218,10 @@ def test_the_rebuilt_listening_room_has_no_drift_left():  # ADR 0093
     assert not [d.id for d in styleguide.DRIFT if "listen" in d.page]
     assert not [d.id for d in styleguide.DRIFT if any(".entry-row" in s for s in d.selectors)]
     by_id = {d.id: d for d in styleguide.DRIFT}
-    assert by_id["D19"].selectors == (".history tr.live td:first-child",)
-    assert by_id["D20"].page == "names, history"
+    assert (
+        "D19" not in by_id and "D10" not in by_id
+    )  # History rebuilt (ADR 0093): no live accent bar, no kind chips
+    assert by_id["D20"].page == "names"
 
 
 def test_the_inventory_has_the_progress_posbar_and_leftover_player():  # ADR 0092
