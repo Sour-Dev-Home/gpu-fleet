@@ -42,10 +42,59 @@ def test_the_start_entries_are_in_window_1(inp):
     assert all(e["type"] not in window.START_TYPES for w in ws[1:] for e in w.entries)
 
 
+def with_shots(inp, shots: dict[str, list[int]]):
+    """The scene with some skeleton entries' shots replaced."""
+    sk = [{**e, "shots": shots.get(e["id"], e["shots"])} for e in inp.skeleton]
+    return dataclasses.replace(inp, skeleton=sk)
+
+
+def window_of(ws, entry_id):
+    return next(w for w in ws if entry_id in [e["id"] for e in w.entries])
+
+
+def ids_of(w):
+    return [e["id"] for e in w.entries]
+
+
 def test_an_entry_without_shots_stays_in_seq_order(inp):
     ws = window.plan(inp, CFG, budget=base(inp) + 150)
-    last = ws[-1]
-    assert last.entries[-1]["id"] == "choice:demo_002:5"
+    w = window_of(ws, "choice:demo_002:5")
+    assert w.entries[-1]["id"] == "choice:demo_002:5"
+    assert any(e["shots"] for e in w.entries if e["type"] not in window.START_TYPES)
+
+
+# budget=base+5: every added entry is over budget, so only the rules decide where a window opens
+
+
+def test_a_shotless_entry_at_the_start_joins_window_1(inp):
+    ws = window.plan(with_shots(inp, {"box:demo_002:3": []}), CFG, budget=base(inp) + 5)
+    assert ids_of(ws[0]) == ["orientation", "box:demo_002:3"]
+
+
+def test_a_shotless_entry_in_the_middle_joins_the_window_before_it(inp):
+    ws = window.plan(with_shots(inp, {"silent:2": []}), CFG, budget=base(inp) + 5)
+    assert ids_of(window_of(ws, "silent:2")) == ["silent:1", "silent:2"]
+
+
+def test_a_shotless_entry_at_the_end_joins_the_last_window(inp):
+    ws = window.plan(inp, CFG, budget=base(inp) + 5)
+    assert ids_of(ws[-1]) == ["silent:3", "choice:demo_002:5"]
+
+
+def test_a_scene_whose_entries_have_no_shots_plans_as_one_window(inp):
+    none = with_shots(inp, {e["id"]: [] for e in inp.skeleton})
+    ws = window.plan(none, CFG, budget=base(inp) + 5)
+    assert len(ws) == 1 and ids_of(ws[0]) == [e["id"] for e in inp.skeleton]
+
+
+def test_an_entry_whose_shots_fall_before_the_window_joins_it(inp):
+    ws = window.plan(with_shots(inp, {"silent:2": [1]}), CFG, budget=base(inp) + 5)
+    assert ids_of(window_of(ws, "silent:2")) == ["silent:1", "silent:2"]
+
+
+def test_window_1_is_not_closed_while_it_holds_only_the_start_entries(inp):
+    ws = window.plan(inp, CFG, budget=base(inp) + 5)
+    assert ids_of(ws[0]) == ["orientation", "box:demo_002:3"]
 
 
 def test_recap_is_not_in_any_window(inp):
@@ -62,11 +111,18 @@ def test_recap_is_not_in_any_window(inp):
 
 
 def test_an_entry_too_big_for_the_largest_context_skips_the_scene_naming_it(inp, monkeypatch):
+    big = "y" * 30_000  # about 10k tokens on the box entry alone
+    entries = [
+        {**x, "refer_as": {"char-01": big}} if x["id"] == "box:demo_002:3" else x
+        for x in inp.bundle["entries"]
+    ]
+    huge = dataclasses.replace(inp, bundle={**inp.bundle, "entries": entries})
+    room = base(inp) + 2000
     monkeypatch.setattr(
-        config, "MAX_NUM_CTX", base(inp) + config.OPTIONS[config.WINDOW_PROMPT]["num_predict"] + 10
+        config, "MAX_NUM_CTX", room + config.OPTIONS[config.WINDOW_PROMPT]["num_predict"]
     )
-    got = window.plan(inp, CFG, budget=base(inp) + 5)
-    assert isinstance(got, bundle.Skip) and "orientation" in got.reason
+    got = window.plan(huge, CFG, budget=base(inp) + 5)  # window 1 = orientation + the box
+    assert isinstance(got, bundle.Skip) and "box:demo_002:3" in got.reason
 
 
 def test_window_bundles_carry_only_their_shots_and_entries_and_the_earlier_entries(inp):

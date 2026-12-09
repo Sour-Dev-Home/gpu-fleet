@@ -59,11 +59,7 @@ def _spans(
     for i, g in enumerate(groups):
         own = [s for e in g for s in e["shots"]]
         first = lo if after is None else after + 1
-        last = (
-            hi
-            if i == len(groups) - 1
-            else max(own, default=first - 1 if first is not None else None)
-        )
+        last = hi if i == len(groups) - 1 else max(own, default=None)
         if lo is None or last is None or last < first:
             out.append((None, None))
             continue
@@ -74,10 +70,21 @@ def _spans(
 
 def _cost(inp: SceneInput, groups: list[list[dict]], lo, hi, cfg: dict) -> int:
     """The estimate of the last group as a window (not yet the scene's last), the group before it as context."""
-    # a trailing empty group keeps the last real one non-final
+    # a trailing empty group keeps the last real one non-final. The real last window also takes the trailing shots
+    # up to the scene's last shot, so it may exceed `budget` by them; plan() checks it only against MAX_NUM_CTX.
     first, last = _spans(groups + [[]], lo, hi)[-2]
     prev = _placeholder(groups[-2], cfg) if len(groups) > 1 else []
     return estimate(config.WINDOW_PROMPT, _bundle(inp, groups[-1], first, last, prev))[1]
+
+
+def _culprit(
+    inp: SceneInput, g: list[dict], first: int | None, last: int | None, prev: list[dict], room: int
+) -> str:
+    """The id of the entry whose addition takes window `g` past `room` (its first entry if its shots alone do)."""
+    for k in range(1, len(g) + 1):
+        if estimate(config.WINDOW_PROMPT, _bundle(inp, g[:k], first, last, prev))[1] > room:
+            return g[k - 1]["id"]
+    return g[-1]["id"]
 
 
 def plan(inp: SceneInput, cfg: dict, budget: int = config.WINDOW_BUDGET) -> list[Window] | Skip:
@@ -85,13 +92,23 @@ def plan(inp: SceneInput, cfg: dict, budget: int = config.WINDOW_BUDGET) -> list
     lo, hi = (min(nums), max(nums)) if nums else (None, None)
     start = [e for e in inp.skeleton if e["type"] in START_TYPES]
     groups: list[list[dict]] = [list(start)]
+    # the last shot any entry so far is tied to
+    seen = max((s for e in start for s in e["shots"]), default=None)
     for e in (e for e in inp.skeleton if e["type"] not in START_TYPES | END_TYPES):
         # never close a start-only window 1
         closable = any(x["type"] not in START_TYPES for x in groups[-1])
-        if closable and _cost(inp, groups[:-1] + [groups[-1] + [e]], lo, hi, cfg) > budget:
+        # only an entry that brings shots past every earlier entry's may open a window; the rest join the current one
+        extends = bool(e["shots"]) and (seen is None or max(e["shots"]) > seen)
+        if (
+            closable
+            and extends
+            and _cost(inp, groups[:-1] + [groups[-1] + [e]], lo, hi, cfg) > budget
+        ):
             groups.append([e])
         else:
             groups[-1].append(e)
+        if extends:
+            seen = max(e["shots"])
     groups = [g for g in groups if g]
     room = config.MAX_NUM_CTX - config.OPTIONS[config.WINDOW_PROMPT]["num_predict"]
     out = []
@@ -101,8 +118,8 @@ def plan(inp: SceneInput, cfg: dict, budget: int = config.WINDOW_BUDGET) -> list
         if size > room:
             return Skip(
                 inp.scene,
-                f"window {i} ({g[0]['id']}) too large even for num_ctx {config.MAX_NUM_CTX}: "
-                f"~{size} tokens",
+                f"window {i} ({_culprit(inp, g, first, last, prev, room)}) too large even for num_ctx "
+                f"{config.MAX_NUM_CTX}: ~{size} tokens",
             )
         out.append(Window(i, g, first, last))
     return out
