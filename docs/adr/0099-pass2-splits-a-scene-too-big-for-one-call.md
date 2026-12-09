@@ -24,10 +24,14 @@ longer movies.
 
 ## Decision (so far)
 - A scene whose prompt fits keeps today's single call and its cache key: no re-run.
-- A scene that does not fit is cut **between** shot-tied entries into consecutive windows that each fit. A window
-  gets its own shots, the scene's whole dialogue, the bible slice and only its own entries.
-- After the windows, one **summary call** writes `card` and `recap` from the windows' entries and the dialogue, with no
-  shots. The results join into one `pass2.json`, validated by the same checks as a single-call scene.
+- A scene that does not fit is cut **between** shot-tied entries into consecutive windows of at most ~10,000
+  estimated tokens (a config value; measured below). A window gets its own shots, the scene's whole dialogue, the
+  bible slice, its own entries, and the previous window's finished entries marked as context, not to be answered.
+- The entries that play at the scene's start (`card`, `orientation`) go in **window 1**, with the opening shots.
+- `recap` gets its **own call after the last window**, reading every window's entries and the dialogue, no shots;
+  by the scene's end every name those entries use is revealed.
+- The results join into one `pass2.json`, validated by the same checks as a single-call scene; the whole-scene
+  structure check runs on the joined result, not on a window.
 
 ## Window size test (2026-12-09, throwaway script, ch1-s001, each window given the previous window's entries)
 The maintainer asked for the best output at any cost in passes or time.
@@ -54,7 +58,9 @@ neighbours, consistency of how windows describe the same person, caching and rep
 ## Trade-offs
 | Chosen | Rejected | What we give up | Revisit when |
 |---|---|---|---|
-| Windows plus a summary call for `card`/`recap` | `card` in the first window, `recap` in the last | One extra model call per split scene; the card and recap are written from pass 2's own condensed entries, not pass 1's per-shot detail, so a detail the windows left out cannot reach them | The summary's card or recap misses things reviewers expect |
+| `card` in window 1; `recap` in its own call at the end | One summary call for both (the first test: it failed `name`, since the card plays before names revealed mid-scene); `recap` in the last window (sees only that window's shots) | One extra model call per split scene; the recap is written from pass 2's own condensed entries, not pass 1's per-shot detail, so a detail the windows left out cannot reach it | Reviewers find recaps of split scenes thinner than single-call ones |
+| 10,000-token windows | 20,000 (measured: fewer entries written, slower, a 38-shot window broke its JSON twice) | More calls per scene; each window sees less of the scene at once | Window seams show (repeated or contradicting descriptions across windows) |
+| The previous window's entries as context | Overlapping shots between windows | Only one window back is visible | A window needs to know about something two windows earlier |
 | Split only scenes that do not fit | Split every scene the same way | Two code paths to test | Splitting proves as good as one call (then one path) |
 | Cut between entries | Cut by time or shot count regardless of entries | Windows of uneven size; one huge entry (many shots) could still not fit | An entry alone exceeds a window |
 | Whole dialogue in every window | Only the window's own lines | ~1,500 tokens per window | Dialogue alone grows past a few thousand tokens |
