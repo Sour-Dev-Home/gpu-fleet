@@ -5,6 +5,7 @@ EditError into an HTTP answer; every write is atomic and runs under LOCK."""
 import dataclasses
 import hashlib
 import json
+import os
 import re
 import threading
 from pathlib import Path
@@ -265,11 +266,117 @@ def payload(ctx: listen.Context, cfg: dict, cps: float) -> dict:
     }
 
 
-ACTIONS = {"start": {"action", "from"}, "save": {"action", "base", "entries"}}
+def _write_bytes(path: Path, raw: bytes) -> None:
+    tmp = path.with_name(path.name + ".tmp")
+    try:
+        tmp.write_bytes(raw)
+        os.replace(tmp, path)
+    except OSError:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
+def hand_doc(ctx: listen.Context, doc: dict, sha: str, cfg: dict, cps: float) -> dict:
+    """The draft as pass2.json (spec section 2), or EditError 400 naming the hard problems' codes only. A draft
+    started from the model was never checked against today's skeleton, so its ids must be the scene's now."""
+    if [e["id"] for e in doc["entries"]] != [e["id"] for e in _blank(ctx, cfg, cps)["entries"]]:
+        raise EditError(400, "the draft still has problems: skeleton")
+    checks = listen.checks_v2(ctx, doc, cfg)
+    found = pass2rules.validate_answer(
+        {"entries": answer_of(doc)}, doc["kind"], skeleton_of(doc), checks, cfg
+    )
+    hard = sorted({p["code"] for p in found if p["code"] not in SOFT})
+    if hard:
+        raise EditError(400, "the draft still has problems: " + ", ".join(hard))
+    entries = [
+        {**e, "brief": e["brief"].strip(), "full": e["full"].strip()} for e in doc["entries"]
+    ]
+    over = [p["message"] for p in found if p["code"] == "cap"]
+    flags = [
+        f for f in doc.get("flags", []) if isinstance(f, dict) and f.get("flag") not in ANSWER_FLAGS
+    ]
+    flags += pass2rules.answer_flags(entries, cps, cfg["gap_margin"])
+    flags += [{"flag": "over-cap", "reasons": over}] if over else []
+    out = {"schema": "pass2-v2", "scene": doc["scene"], "kind": doc["kind"], "producer": "hand", "key": None,
+           "model": None, "model_digest": None, "prompt_version": None, "based_on": sha,
+           "started_from": doc.get("started_from", "blank"), "checks": dataclasses.asdict(checks),
+           "flags": flags, "entries": entries}  # fmt: skip
+    if "firstLineAt" in doc:
+        out["firstLineAt"] = doc["firstLineAt"]
+    return out
+
+
+def use(ctx: listen.Context, cfg: dict, cps: float, base) -> dict:
+    """The saved draft becomes pass2.json. The file it replaces is kept: a model's in BEFORE, a hand-made one in
+    ASIDE, so Undo restores exactly what was there. The failed answer is deleted (the scene is written)."""
+    doc, sha = read_draft(ctx.scene_dir)
+    if doc is None:
+        raise EditError(404, "no draft for this scene")
+    if base != sha:
+        raise EditError(409, CHANGED)
+    new = hand_doc(ctx, doc, sha, cfg, cps)
+    path = ctx.scene_dir / listen.MACHINE
+    replaced = "none"
+    if path.is_file():
+        raw = path.read_bytes()
+        try:
+            old = json.loads(raw)
+        except ValueError:
+            old = None
+        replaced = "hand" if pass2rules.is_hand(old) else "model"
+        _write_bytes(ctx.scene_dir / (ASIDE if replaced == "hand" else BEFORE), raw)
+    listen.write_json_atomic(path, new)
+    (ctx.scene_dir / FAILED).unlink(missing_ok=True)
+    return {"sha": sha_of(path), "replaced": replaced}
+
+
+def undo_use(scene_dir: Path, sha, replaced) -> None:
+    if replaced not in ("none", "model", "hand"):
+        raise EditError(400, "replaced must be none, model or hand")
+    path = scene_dir / listen.MACHINE
+    if not isinstance(sha, str) or sha_of(path) != sha:
+        raise EditError(409, "pass2.json changed since: nothing undone")
+    if replaced == "none":
+        path.unlink()
+        return
+    keep = scene_dir / (BEFORE if replaced == "model" else ASIDE)
+    if not keep.is_file():
+        raise EditError(409, f"{keep.name} is gone: nothing undone")
+    os.replace(keep, path)
+
+
+def stop(scene_dir: Path) -> dict:
+    """The hand-made pass2.json moves aside to ASIDE, so the next pass 2 run makes the scene again. The model
+    file a Use kept (BEFORE) is not restored."""
+    doc, sha = _machine(scene_dir)
+    if doc is None or not pass2rules.is_hand(doc):
+        raise EditError(409, "pass2.json is not hand-made")
+    os.replace(scene_dir / listen.MACHINE, scene_dir / ASIDE)
+    return {"sha": sha}
+
+
+def undo_stop(scene_dir: Path, sha) -> None:
+    path, aside = scene_dir / listen.MACHINE, scene_dir / ASIDE
+    if path.exists():
+        raise EditError(409, "pass 2 wrote this scene again since: nothing undone")
+    if not isinstance(sha, str) or sha_of(aside) != sha:
+        raise EditError(409, f"{ASIDE} changed since: nothing undone")
+    os.replace(aside, path)
+
+
+ACTIONS = {
+    "start": {"action", "from"},
+    "save": {"action", "base", "entries"},
+    "use": {"action", "base"},
+    "undo-use": {"action", "sha", "replaced"},
+    "stop": {"action"},
+    "undo-stop": {"action", "sha"},
+}
 
 
 def act(ctx: listen.Context, cfg: dict, cps: float, body: dict) -> dict:
-    """One POST: the action, then the editor's state as GET gives it, with the action's result."""
+    """One POST: the action, then the editor's state as GET gives it, with the action's result (what its Undo
+    needs)."""
     action = body.get("action")
     if action not in ACTIONS:
         raise EditError(400, "action must be one of: " + ", ".join(ACTIONS))
@@ -280,6 +387,14 @@ def act(ctx: listen.Context, cfg: dict, cps: float, body: dict) -> dict:
     with LOCK:
         if action == "start":
             create(ctx, cfg, cps, body.get("from"))
-        else:
+        elif action == "save":
             save(ctx, cfg, body.get("base"), body.get("entries"))
+        elif action == "use":
+            result = use(ctx, cfg, cps, body.get("base"))
+        elif action == "undo-use":
+            undo_use(ctx.scene_dir, body.get("sha"), body.get("replaced"))
+        elif action == "stop":
+            result = stop(ctx.scene_dir)
+        else:
+            undo_stop(ctx.scene_dir, body.get("sha"))
         return {**payload(ctx, cfg, cps), "result": result}

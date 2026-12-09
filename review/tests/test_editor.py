@@ -1,6 +1,7 @@
 """The scene editor's drafts and actions (ADR 0100), on ch1-s001, the fixtures' movie scene. Invented text only:
 Tam is not shown in ch1-s001 (test_listen.NAMES), so naming Tam is a hard problem."""
 
+import hashlib
 import json
 import os
 
@@ -234,3 +235,174 @@ def test_a_failed_answer_left_behind_by_a_later_run_is_treated_as_absent(make_cl
     os.utime(d / editor.FAILED, (new, new))
     assert c.get(URL).json()["sources"]["failed"] is True
     assert c.post(URL, json={"action": "start", "from": "failed"}).status_code == 200
+
+
+def saved(c, over=None) -> dict:
+    """A started blank draft saved with the invented texts; the response."""
+    p = start(c)
+    r = c.post(
+        URL, json={"action": "save", "base": p["draft_sha"], "entries": texts(p["draft"], over)}
+    )
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def use(c, p) -> dict:
+    r = c.post(URL, json={"action": "use", "base": p["draft_sha"]})
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def test_use_refuses_a_draft_with_a_hard_problem_naming_codes_only(make_client, room):  # noqa: F811
+    c = make_client()
+    p = saved(c, {"silent:1": {"brief": "Tam rows out."}})
+    r = c.post(URL, json={"action": "use", "base": p["draft_sha"]})
+    assert r.status_code == 400 and r.json()["detail"] == "the draft still has problems: name"
+    assert not (room / "ch1-s001" / listen.MACHINE).exists()
+
+
+def test_use_refuses_a_silent_entry_without_importance(make_client, room):  # noqa: F811
+    c = make_client()
+    p = saved(c, {"silent:1": {"importance": None}})
+    r = c.post(URL, json={"action": "use", "base": p["draft_sha"]})
+    assert r.status_code == 400 and r.json()["detail"] == "the draft still has problems: importance"
+
+
+def test_use_refuses_a_draft_on_other_entries_than_the_scene_has_now(make_client, room):  # noqa: F811
+    c = make_client()
+    saved(c)
+    path = room / "ch1-s001" / listen.DRAFT
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    doc["entries"] = [e for e in doc["entries"] if e["id"] != "silent:2"]
+    listen.write_json_atomic(path, doc)
+    sha = editor.sha_of(path)
+    r = c.post(URL, json={"action": "use", "base": sha})
+    assert r.status_code == 400 and r.json()["detail"] == "the draft still has problems: skeleton"
+    assert not (room / "ch1-s001" / listen.MACHINE).exists()
+
+
+def test_use_writes_the_hand_made_pass2_and_keeps_the_old_one(make_client, room):  # noqa: F811
+    c = make_client()
+    old = model_pass2(room, c)
+    failed_file(room, c)
+    (room / "ch1-s001" / listen.DRAFT).unlink(missing_ok=True)
+    p = saved(c)
+    got = use(c, p)
+    d = room / "ch1-s001"
+    doc, sha = listen.load_machine(d)
+    assert (doc["producer"], doc["model"], doc["key"], doc["prompt_version"], doc["model_digest"]) == (
+        "hand", None, None, None, None,
+    )  # fmt: skip
+    assert doc["based_on"] == p["draft_sha"] and doc["started_from"] == "blank"
+    assert "Tam" in doc["checks"]["guarded"]
+    assert (d / editor.BEFORE).read_bytes() == old and not (d / editor.FAILED).exists()
+    assert got["result"] == {"sha": sha, "replaced": "model"}
+    assert got["in_use"] is True and got["hand"] is True
+
+
+def test_undo_use_restores_the_replaced_file(make_client, room):  # noqa: F811
+    c = make_client()
+    old = model_pass2(room, c)
+    got = use(c, saved(c))
+    r = c.post(URL, json={"action": "undo-use", **got["result"]})
+    assert r.status_code == 200, r.text
+    d = room / "ch1-s001"
+    assert (d / listen.MACHINE).read_bytes() == old and not (d / editor.BEFORE).exists()
+    assert r.json()["in_use"] is False
+
+
+def test_undo_use_does_not_bring_back_the_failed_file(make_client, room):  # noqa: F811
+    c = make_client()
+    failed_file(room, c)
+    (room / "ch1-s001" / listen.DRAFT).unlink(missing_ok=True)
+    got = use(c, saved(c))
+    assert c.post(URL, json={"action": "undo-use", **got["result"]}).status_code == 200
+    assert not (room / "ch1-s001" / editor.FAILED).exists()
+
+
+def test_undo_use_with_no_earlier_file_removes_the_hand_made_one(make_client, room):  # noqa: F811
+    c = make_client()
+    got = use(c, saved(c))
+    assert got["result"]["replaced"] == "none"
+    assert c.post(URL, json={"action": "undo-use", **got["result"]}).status_code == 200
+    assert not (room / "ch1-s001" / listen.MACHINE).exists()
+
+
+def test_undo_use_after_pass2_changed_is_refused(make_client, room):  # noqa: F811
+    c = make_client()
+    got = use(c, saved(c))
+    path = room / "ch1-s001" / listen.MACHINE
+    path.write_bytes(path.read_bytes() + b"\n")
+    r = c.post(URL, json={"action": "undo-use", **got["result"]})
+    assert r.status_code == 409 and "nothing undone" in r.json()["detail"]
+    assert (
+        c.post(URL, json={"action": "undo-use", "sha": "0", "replaced": "elsewhere"}).status_code
+        == 400
+    )
+
+
+def test_a_second_use_sets_the_first_hand_made_file_aside_and_undo_puts_it_back(make_client, room):  # noqa: F811
+    c = make_client()
+    old = model_pass2(room, c)
+    first = use(c, saved(c))
+    d = room / "ch1-s001"
+    hand1 = (d / listen.MACHINE).read_bytes()
+    body = {"action": "save", "base": first["draft_sha"],
+            "entries": texts(first["draft"], {"card": {"brief": "Boats at rest."}})}  # fmt: skip
+    p = c.post(URL, json=body).json()
+    second = use(c, p)
+    assert second["result"]["replaced"] == "hand"
+    assert (d / editor.ASIDE).read_bytes() == hand1 and (d / editor.BEFORE).read_bytes() == old
+    assert c.post(URL, json={"action": "undo-use", **second["result"]}).status_code == 200
+    assert (d / listen.MACHINE).read_bytes() == hand1, "never the stale model file in BEFORE"
+    assert (d / editor.BEFORE).read_bytes() == old
+
+
+def test_stop_using_moves_the_hand_made_file_aside_and_undo_puts_it_back(make_client, room):  # noqa: F811
+    c = make_client()
+    use(c, saved(c))
+    d = room / "ch1-s001"
+    hand = (d / listen.MACHINE).read_bytes()
+    r = c.post(URL, json={"action": "stop"})
+    assert r.status_code == 200, r.text
+    assert not (d / listen.MACHINE).exists() and (d / editor.ASIDE).read_bytes() == hand
+    assert r.json()["hand"] is False and r.json()["result"] == {
+        "sha": hashlib.sha256(hand).hexdigest()
+    }
+    assert c.post(URL, json={"action": "undo-stop", **r.json()["result"]}).status_code == 200
+    assert (d / listen.MACHINE).read_bytes() == hand and not (d / editor.ASIDE).exists()
+
+
+def test_stop_using_does_not_restore_the_model_file(make_client, room):  # noqa: F811
+    c = make_client()
+    model_pass2(room, c)
+    use(c, saved(c))
+    assert c.post(URL, json={"action": "stop"}).status_code == 200
+    assert not (room / "ch1-s001" / listen.MACHINE).exists()
+
+
+def test_stop_refuses_a_model_file_and_undo_stop_refuses_a_rewritten_scene(make_client, room):  # noqa: F811
+    c = make_client()
+    model_pass2(room, c)
+    r = c.post(URL, json={"action": "stop"})
+    assert r.status_code == 409 and r.json()["detail"] == "pass2.json is not hand-made"
+    r = c.post(URL, json={"action": "undo-stop", "sha": "0" * 64})
+    assert r.status_code == 409 and "nothing undone" in r.json()["detail"]
+
+
+def test_a_text_over_its_cap_still_becomes_pass2_and_is_flagged(make_client, room):  # noqa: F811
+    c = make_client()
+    p = saved(c, {"silent:1": {"brief": "x" * 120, "full": "y" * 130}})
+    use(c, p)
+    doc, _ = listen.load_machine(room / "ch1-s001")
+    assert {"over-cap", "gap-overflow"} <= {f["flag"] for f in doc["flags"]}
+
+
+def test_a_review_verdict_saves_on_a_hand_made_pass2(make_client, room):  # noqa: F811
+    c = make_client()
+    use(c, saved(c))
+    r = c.post(
+        "/api/scene/ch1-s001/pass2v2", json={"action": "verdicts", "entries": {"card": "correct"}}
+    )
+    assert r.status_code == 200, r.text
+    assert len(r.json()["recorded"]) == 1
