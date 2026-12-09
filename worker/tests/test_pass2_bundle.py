@@ -463,3 +463,44 @@ def test_each_bible_entry_names_the_scene_shots_it_appears_in_both_kinds(tmp_pat
         "char-02": [4],
     }
     assert validate_doc(inp.bundle, load_schema("pass2-bundle-v3")) == []
+
+
+def _on_screen(tmp_path, texts, shot=2, script=None):
+    """Build ch1-s002 with `texts` as one shot's on-screen text; `script` replaces the first line's text."""
+    make_chapter(tmp_path / "data", tmp_path / "table")
+    obs = json.loads((tmp_path / "data/ch1-s002/pass1/001-1.json").read_text(encoding="utf-8"))
+    obs["observation"]["on_screen_text"] = texts
+    write(tmp_path / "data/ch1-s002/pass1" / f"{shot:03d}-1.json", obs)
+    if script is not None:
+        path = tmp_path / "table" / "script-table.jsonl"
+        rows = [json.loads(x) for x in path.read_text(encoding="utf-8").splitlines()]
+        rows[0]["text"] = script
+        path.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+    ch = bundle.load_chapter(tmp_path / "data", "ch1", tmp_path / "table")
+    inp = bundle.build_scene(ch, tmp_path / "data", "ch1-s002", CFG, 15.0)
+    return next(s for s in inp.bundle["shots"] if s["shot"] == shot)["on_screen_text"]
+
+
+def test_a_subtitle_is_dropped_from_a_shots_on_screen_text_and_a_sign_stays(tmp_path):
+    # ADR 0099 amendment 2: an item holding a script run is a burned-in subtitle
+    got = _on_screen(tmp_path, ["Morning came late to the square.", "CLOCK TOWER"])
+    assert got == ["CLOCK TOWER"]
+
+
+def test_an_item_shorter_than_the_run_length_stays_though_it_matches_the_script(tmp_path):
+    assert CFG["script_run_words"] == 6
+    assert _on_screen(tmp_path, ["came late to the square"]) == ["came late to the square"]
+
+
+def test_a_run_spanning_two_script_lines_counts(tmp_path):
+    got = _on_screen(tmp_path, ["To the square someone left the", "A sign"])
+    assert got == ["A sign"]
+
+
+def test_a_subtitle_matches_through_case_and_apostrophes(tmp_path):
+    got = _on_screen(
+        tmp_path,
+        ["Looks like we're in the clear!", "EXIT"],
+        script="looks like we\u2019re in the clear",
+    )
+    assert got == ["EXIT"]

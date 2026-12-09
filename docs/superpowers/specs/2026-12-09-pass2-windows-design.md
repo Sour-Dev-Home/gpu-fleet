@@ -98,6 +98,7 @@ windows only; `failed_call` may be `open`; the opening call caches to `pass2.win
 Each fails without its change:
 - `plan`: cuts only between entries; every shot in exactly one window; `card`/`orientation` in window 1; no window over
   budget unless a single entry is; an entry over `MAX_NUM_CTX` room skips the scene with its id.
+- Every bundle (ADR 0099 amendment 2) drops the shots' `on_screen_text` items that hold a `script_run_words`-word run of the scene's script (burned-in subtitles; the same test as `script-run`).
 - Bundles: window *n* carries window *n-1*'s entries; the recap bundle has no shots and every window's entries.
 - `partial=True` skips only the structure check (a window without a `card` passes; a window naming someone early
   still fails `name`).

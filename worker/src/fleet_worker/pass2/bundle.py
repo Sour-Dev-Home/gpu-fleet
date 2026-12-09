@@ -19,7 +19,9 @@ from .rules import (
     key_of,
     merge_shots,
     occurrences,
-    shown_by,  # fmt: skip
+    script_runs,
+    shown_by,
+    words,  # fmt: skip
 )
 from .skeleton import build_skeleton
 
@@ -254,6 +256,11 @@ def _merge_observations(obs: list[dict]) -> dict:
     }
 
 
+def _has_run(text: str, runs: set[tuple[str, ...]], n: int) -> bool:
+    w = words(text)
+    return any(tuple(w[i : i + n]) in runs for i in range(len(w) - n + 1))
+
+
 def scene_shots(data: Path, scene: str, start: float) -> list[dict] | Skip:
     """The scene's shots with their pieces' pass 1 observations merged (in piece order); times from the scene start."""
     path = data / scene / "manifest.tsv"
@@ -316,6 +323,12 @@ def build_scene(ch: Chapter, data: Path, scene: str, cfg: dict, cps: float) -> S
         if p:
             d["t"], d["end"] = round(p["t"] - start, 3), round(p["end"] - start, 3)
         dialogue.append(d)
+    # ADR 0099 amendment 2: an on-screen item holding a script run is a burned-in subtitle; the model would copy it
+    # and `script-run` would refuse the answer, so the model never sees it (the same test as the rule)
+    n = int(cfg["script_run_words"])
+    runs = script_runs([d["text"] for d in dialogue if d["text"]], n)
+    shots = [{**x, "on_screen_text": [t for t in x["on_screen_text"] if not _has_run(t, runs, n)]}
+             for x in shots]  # fmt: skip
     table_choices = {key_of(event, r["order"]) for r in rows if r.get("choice") is True}
     marked = ch.choices.get(scene, {})
     choices = frozenset(table_choices | set(marked.get("keys", [])))

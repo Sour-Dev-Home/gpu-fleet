@@ -89,6 +89,18 @@ so window 1 could read names the game shows only later, and the repair note did 
 Alongside (same day, not window-only): a `name` problem's message now names the names ("names Bram, Ilse, who the game
 has not shown yet"; character names may be shown, ADR 0081), and a role speaker's own forms are no longer guarded.
 
+## Amendment 2 (2026-12-09, maintainer)
+**Why.** Pass 1 transcribes burned-in subtitles into each shot's `on_screen_text`. Pass 2 sent that to the model, the
+model copied the line, and the `script-run` rule refused it. ch1-s001's opening call copied a dialogue line from shot
+3's on-screen text three times out of three; ch1-s003 and ch1-s005 fail `script-run` the same way (dozens of shots carry
+whole lines).
+
+**Decided.** When pass 2 builds a scene's bundle (single-call and split scenes alike), it drops every `on_screen_text`
+item that holds a `script_run_words`-word run of the scene's script: the same test as the rule (`words` and
+`script_runs`), so "is a subtitle" means exactly "would trip `script-run`". Signs, title cards, UI text and items
+shorter than the run length stay. The observation files and pass 1 are untouched; this is a pass 2 view only. The
+bundle is in the cache key, so affected scenes re-run; the window cost estimates use the filtered bundle.
+
 ## Trade-offs
 | Chosen | Rejected | What we give up | Revisit when |
 |---|---|---|---|
@@ -99,5 +111,6 @@ has not shown yet"; character names may be shown, ADR 0081), and a role speaker'
 | Split only scenes that do not fit | Split every scene the same way | Two code paths to test | Splitting proves as good as one call (then one path) |
 | Cut between entries | Cut by time or shot count regardless of entries | Windows of uneven size; one huge entry (many shots) could still not fit | An entry alone exceeds a window |
 | Dialogue up to the window's end (amendment) | The whole dialogue in every window (the first choice: it let s001's window 1 name speakers of later lines); only the window's own lines | A window cannot use later lines to explain what it sees | Entries misread a moment that later dialogue explains |
+| Drop on-screen items that hold a script run (amendment 2) | Change pass 1's prompt so it skips subtitles (a new prompt version and pass 1 re-run on every scene: hours of GPU, and the model may still transcribe subtitles) | On-screen text that quotes dialogue is not seen: a letter or a sign that repeats a spoken line is dropped too | A dropped item turns out to be a real sign |
 | Split the prompt | Summarise every shot first, then one call | Nothing in quality for small scenes; a new code path | Never for small scenes; a lossy summary would cost every entry its detail |
 | Split the prompt | Trim the shots (dedupe, compact format) | Trimming alone cannot fit s001 (measured above) | Compact format may still come later for speed, as its own change |
