@@ -20,6 +20,21 @@ class Outcome:
     status: str  # written | cached | skipped | failed
     detail: str  # codes and numbers only: never model or game text
     first_codes: list[str]  # problem codes of the first answer (rule 5 and 7 counts per model)
+    windows: int | None = None  # a split scene's window count (ADR 0099)
+    failed_call: str | None = None  # "w3", "recap" or "joined" when a split scene failed (ADR 0099)
+
+
+def scene_doc(inp: SceneInput, key: str, model: str, digest: str, version: str, entries: list[dict],
+              problems: list[dict], cps: float, cfg: dict) -> dict:  # fmt: skip
+    over = [p["message"] for p in problems if p["code"] == "cap"]
+    doc = {"schema": "pass2-v2", "scene": inp.scene, "kind": inp.kind, "key": key, "model": model,
+           "model_digest": digest, "prompt_version": version, "names_sha256": inp.names_sha256,
+           "bible_sha256": inp.bible_sha256, "checks": checks_doc(inp.checks),
+           "flags": inp.flags + answer_flags(entries, cps, cfg["gap_margin"])
+           + ([{"flag": "over-cap", "reasons": over}] if over else []), "entries": entries}  # fmt: skip
+    if inp.first_line_at is not None:
+        doc["firstLineAt"] = inp.first_line_at
+    return doc
 
 
 def merge_entries(skeleton: list[dict], answer: dict) -> list[dict]:
@@ -75,23 +90,24 @@ def _without_unasked_importance(answer: dict | None, proposes: set[str]) -> dict
 
 
 def run_scene(inp: SceneInput, ask_fn: Callable[[dict, str], dict | None], model: str, digest: str, cfg: dict,
-              cps: float, out_path: Path) -> Outcome:  # fmt: skip
+              cps: float, out_path: Path, *, version: str = PROMPT, partial: bool = False) -> Outcome:  # fmt: skip
     """ask_fn(bundle, note) -> the parsed answer, or None when it was not JSON."""
-    key = cache_key(inp, digest, PROMPT)
+    key = cache_key(inp, digest, version)
     if out_path.is_file():
         try:
             if json.loads(out_path.read_text(encoding="utf-8")).get("key") == key:
                 return Outcome(inp.scene, "cached", "", [])
         except ValueError:
             pass  # an unreadable old file is replaced by a good answer, never trusted
-    fits, tokens = budget(inp, PROMPT)
+    fits, tokens = budget(inp, version)
     if not fits:
         return Outcome(inp.scene, "skipped", f"bundle too large for num_ctx: ~{tokens} tokens", [])
     note, first, problems, answer = "", [], [], None
     proposes = {e["id"] for e in inp.skeleton if e["type"] in PROPOSES}
     for attempt in (1, 2):
         answer = _without_unasked_importance(ask_fn(inp.bundle, note), proposes)
-        problems = (validate_answer(answer, inp.kind, inp.skeleton, inp.checks, cfg) if answer is not None
+        problems = (validate_answer(answer, inp.kind, inp.skeleton, inp.checks, cfg, partial=partial)
+                    if answer is not None
                     else [{"path": "$", "code": "json", "message": "not JSON"}])  # fmt: skip
         if attempt == 1:
             first = sorted({p["code"] for p in problems})
@@ -112,13 +128,6 @@ def run_scene(inp: SceneInput, ask_fn: Callable[[dict, str], dict | None], model
             first,
         )
     entries = merge_entries(inp.skeleton, answer)
-    over = [p["message"] for p in problems if p["code"] == "cap"]
-    doc = {"schema": "pass2-v2", "scene": inp.scene, "kind": inp.kind, "key": key, "model": model,
-           "model_digest": digest, "prompt_version": PROMPT, "names_sha256": inp.names_sha256,
-           "bible_sha256": inp.bible_sha256, "checks": checks_doc(inp.checks),
-           "flags": inp.flags + answer_flags(entries, cps, cfg["gap_margin"])
-           + ([{"flag": "over-cap", "reasons": over}] if over else []), "entries": entries}  # fmt: skip
-    if inp.first_line_at is not None:
-        doc["firstLineAt"] = inp.first_line_at
+    doc = scene_doc(inp, key, model, digest, version, entries, problems, cps, cfg)
     _write_atomic(out_path, doc)
     return Outcome(inp.scene, "written", f"{len(entries)} entries", first)

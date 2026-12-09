@@ -557,10 +557,13 @@ def scaffold_hits(text: str, literals: list[str], marks: list[str]) -> list[str]
 
 
 def validate_answer(answer, kind: str, skeleton: list[dict], checks: Checks, cfg: dict, *,
-                    draft: bool = False) -> list[dict]:  # fmt: skip
+                    draft: bool = False, partial: bool = False) -> list[dict]:  # fmt: skip
     """Everything wrong with an answer ({entries: [{id, brief, full, importance?}]}) for this skeleton; [] when it
-    may be merged. draft: a hand draft may keep a text empty and importance unset (the export refuses both)."""
-    check_skeleton(kind, skeleton)
+    may be merged. draft: a hand draft may keep a text empty and importance unset (the export refuses both).
+    partial: the skeleton is one window of a split scene (ADR 0099): every rule but the whole-scene
+    structure check, which runs on the joined answer."""
+    if not partial:
+        check_skeleton(kind, skeleton)
     if not (
         isinstance(answer, dict)
         and set(answer) == {"entries"}

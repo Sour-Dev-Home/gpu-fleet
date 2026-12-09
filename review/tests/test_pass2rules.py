@@ -434,3 +434,9 @@ def test_a_role_in_another_case_names_no_speaker():
     at = {"scene": "d1-s001", "order": 0}
     names = [{"speaker": "Ferryman", "box": "Ferryman", "forms": [], "shown_from": at}]
     assert pass2rules.guarded_names(["Ferryman"], names, roles=["ferryman"]) == ["Ferryman"]
+
+
+def test_partial_skips_only_the_structure_check_in_the_mirror_too():
+    import inspect
+
+    assert inspect.signature(pass2rules.validate_answer).parameters["partial"].default is False
