@@ -855,3 +855,56 @@ def test_several_flags_are_one_sentence(scene, data, store):
     assert "Pass 2 flagged this scene: join-low, silent-unsure." in reasons_of(
         scene, data, store, "ch1-s002"
     )
+
+
+# ---- "Edit by hand" from the queue (ADR 0100): ch1-s001 is the fixtures' movie scene, ch1-s002 an in-engine one ----
+COULD_NOT = "Pass 2 could not write this scene."
+
+
+def _failed(data, scene):
+    d = data / scene
+    d.mkdir(exist_ok=True)
+    doc = {"schema": "pass2-failed-v1", "scene": scene, "key": "k", "entries": [{"id": "silent:1"}]}
+    (d / "pass2.failed.json").write_text(json.dumps(doc), encoding="utf-8")
+
+
+def _items(data, store, which):
+    from fleet_review.sources import load_scenes
+
+    return [i for i in pr.queue_items(data, load_scenes(data), store) if i.scene == which]
+
+
+def test_a_failed_movie_scene_gets_an_edit_item(data, store):
+    from fleet_review import editor
+
+    _failed(data, "ch1-s001")
+    assert (data / "ch1-s001" / editor.FAILED).is_file()
+    (item,) = _items(data, store, "ch1-s001")
+    assert (item.stage, item.kind, item.panel, item.reason) == (5, "pass2", "pass2", COULD_NOT)
+    assert item.url == "/scene/ch1-s001/edit" and item.editable
+
+
+def test_a_failed_in_engine_scene_or_a_scene_without_a_failed_file_gets_no_item(data, store):
+    _failed(data, "ch1-s002")
+    assert _items(data, store, "ch1-s002") == []
+    assert _items(data, store, "ch1-s001") == []
+
+
+def test_a_failed_file_beside_a_pass2_json_adds_no_could_not_item(data, store):
+    _failed(data, "ch1-s001")
+    (data / "ch1-s001" / "pass2.json").write_text(
+        json.dumps({"schema": "pass2-v1"}), encoding="utf-8"
+    )
+    assert _items(data, store, "ch1-s001") == []
+
+
+def test_a_written_scene_keeps_its_items_and_editable_follows_the_kind(scene, data, store):
+    items = _items(data, store, "ch1-s002")
+    assert items and COULD_NOT not in {i.reason for i in items}
+    assert not any(i.editable for i in items)  # in-engine
+    movie = dict(DOC, scene="ch1-s001", kind="movie")
+    movie["entries"] = [e for e in DOC["entries"] if e["type"] != "orientation"]
+    (data / "ch1-s001").mkdir(exist_ok=True)
+    (data / "ch1-s001" / "pass2.json").write_text(json.dumps(movie), encoding="utf-8")
+    got = _items(data, store, "ch1-s001")
+    assert got and all(i.editable for i in got) and COULD_NOT not in {i.reason for i in got}

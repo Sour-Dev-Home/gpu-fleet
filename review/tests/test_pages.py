@@ -1539,3 +1539,16 @@ def test_the_compact_player_pins_to_the_top_under_62rem():  # ADR 0101
     assert decls(".split.pin-player .stage video")["height"] == "var(--player-compact-h)"
     assert decls(".pin-player")["--player-compact-h"] == "9rem"
     assert decls("#edit [hidden]")["display"] == "none"
+
+
+def test_a_pass2_card_for_a_movie_scene_links_to_the_editor_as_a_secondary_link():
+    from test_frame import accent_buttons
+
+    movie = QueueItem(
+        "ch1-s001", "pass2", 5, "x.", url="/scene/ch1-s001/pass2", kind="pass2", editable=True
+    )
+    html = qpage([movie])
+    assert len(accent_buttons(html)) == 1
+    assert "<a class=btn href='/scene/ch1-s001/edit'>Edit by hand</a>" in card_of(html)
+    plain = QueueItem("ch1-s002", "pass2", 5, "x.", url="/scene/ch1-s002/pass2", kind="pass2")
+    assert "Edit by hand" not in qpage([plain])

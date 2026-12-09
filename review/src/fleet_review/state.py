@@ -144,6 +144,7 @@ class QueueItem:
     url: str | None = None  # a page that is not a scene panel (the chapter's bible, a leftover)
     kind: str = ""  # the chapter page's state word (R2): conflict, neighbour, new, not-run, ...
     skipped: bool = False
+    editable: bool = False  # a movie scene's pass 2 card: it offers "Edit by hand" (ADR 0100)
 
     @property
     def key(self) -> tuple[str, str, str]:

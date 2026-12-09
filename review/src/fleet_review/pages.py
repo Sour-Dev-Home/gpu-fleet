@@ -365,7 +365,8 @@ def _card_actions(i: QueueItem, q: QueuePage) -> str:
         )
     href = i.url or f"/scene/{i.scene}#{i.panel}"
     text = CHECK_LINKS.get(i.panel, "Open it")
-    return f"<a class='btn p' href='{esc(href)}'>{esc(text)} &rarr;</a>"
+    edit = f"<a class=btn href='/scene/{esc(i.scene)}/edit'>Edit by hand</a>" if i.editable else ""
+    return f"<a class='btn p' href='{esc(href)}'>{esc(text)} &rarr;</a>{edit}"
 
 
 def _queue_card(i: QueueItem, q: QueuePage) -> str:

@@ -155,13 +155,34 @@ def queue_items(data: Path, scenes, store: Store) -> list[QueueItem]:
         except Unreadable as e:
             out.append(_problem(s.scene, e))
             continue
+        movie = s.kind == "movie"  # the editor's rule (app.py editor_room): movie scenes only
         if got is None:
+            from . import editor  # editor imports listen, which imports this module
+
+            if (
+                movie
+                and not (data / s.scene / "pass2.json").exists()
+                and editor.sources(data / s.scene)["failed"]
+            ):
+                out.append(
+                    QueueItem(
+                        s.scene,
+                        "pass2",
+                        5,
+                        "Pass 2 could not write this scene.",
+                        url=f"/scene/{s.scene}/edit",
+                        kind="pass2",
+                        editable=True,
+                    )
+                )
             continue
         doc, sha = got
         url = f"/scene/{s.scene}/pass2"
 
-        def item(reason: str, scene: str = s.scene, url: str = url) -> QueueItem:
-            return QueueItem(scene, "pass2", 5, reason, url=url, kind="pass2")
+        def item(
+            reason: str, scene: str = s.scene, url: str = url, movie: bool = movie
+        ) -> QueueItem:
+            return QueueItem(scene, "pass2", 5, reason, url=url, kind="pass2", editable=movie)
 
         texts, stale_t = effective_on(store, s.scene, TEXTS, sha)
         imp, stale_i = effective_on(store, s.scene, IMPORTANCE_T, sha)
