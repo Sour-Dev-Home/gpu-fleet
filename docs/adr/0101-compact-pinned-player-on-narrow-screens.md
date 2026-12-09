@@ -1,6 +1,6 @@
 # 0101. A compact player pinned to the top on narrow screens
 
-**Status:** Proposed (approved in the scene editor mockup by the maintainer 2026-12-09)
+**Status:** Accepted (maintainer, 2026-12-09)
 **Amends:** [0091](0091-fleet-review-design-system-inventory-and-rules.md) (a new canonical layout)
 
 ## Context

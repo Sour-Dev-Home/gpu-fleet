@@ -1,6 +1,6 @@
 # 0100. A scene editor makes movie scenes by hand, and pass 2 never overwrites a hand-made scene
 
-**Status:** Proposed (design approved by the maintainer 2026-12-09)
+**Status:** Accepted (maintainer, 2026-12-09)
 **Amends:** [0054](0054-listening-room.md) (hand drafts move from the listening room to the editor),
 [0067](0067-pass2-v2-typed-entries-dialogue-importance-bible.md) and
 [0096](0096-pass2-tells-the-model-its-caps-and-length-is-soft.md) (pass 2 keeps a failed answer and skips hand-made
