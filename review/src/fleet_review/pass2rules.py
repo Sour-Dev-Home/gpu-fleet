@@ -284,6 +284,12 @@ def _runs(script: list[str], n: int) -> set[tuple[str, ...]]:
     return {tuple(stream[i : i + n]) for i in range(len(stream) - n + 1)}
 
 
+def has_run(text: str, runs: set[tuple[str, ...]], n: int) -> bool:
+    """Whether text holds one of the script's n-word runs: the script-run rule, and pass 2's subtitle filter."""
+    w = words(text)
+    return any(tuple(w[i : i + n]) in runs for i in range(len(w) - n + 1))
+
+
 def _names_in(text: str, names: list[str], exact: Collection[str] = ()) -> list[str]:
     """The names said in text, whole word. A name in `exact` (ADR 0086: also an ordinary word, "More") counts only in
     its exact spelling; every other name in any case."""
@@ -420,8 +426,7 @@ def validate(
         if hidden:
             said = f"{where} names {', '.join(hidden)}, whom the game has not shown yet"
             out.append(_problem(path, "name", said))
-        w = words(text)
-        if any(tuple(w[i : i + n]) in runs for i in range(len(w) - n + 1)):
+        if has_run(text, runs, n):
             said = f"{where} repeats {n} or more words of the script in a row"
             out.append(_problem(path, "script-run", said))
     if script is None:
@@ -648,8 +653,7 @@ def validate_answer(answer, kind: str, skeleton: list[dict], checks: Checks, cfg
                         f"{eid} {k} names {', '.join(sorted(set(bad)))}, who the game has not shown yet",
                     )
                 )
-            w = words(text)
-            if any(tuple(w[i : i + n]) in runs for i in range(len(w) - n + 1)):
+            if has_run(text, runs, n):
                 out.append(
                     _problem(
                         path, "script-run", f"{eid} {k} repeats {n} or more script words in a row"

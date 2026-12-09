@@ -68,7 +68,7 @@ def check_skeleton(kind: str, skeleton: list[dict], partial: bool = False) -> No
 
 
 # --- copied verbatim from fleet_review/pass2rules.py (feat/listening-room): key_of, merge_shots, occurrences,
-# _r6, join, guarded_names, words; _runs renamed script_runs, _names_in renamed names_in. Keep them identical. ---
+# _r6, join, guarded_names, words, has_run; _runs renamed script_runs, _names_in renamed names_in. Keep them identical. ---
 
 
 def key_of(event: str, order: int) -> str:
@@ -224,6 +224,12 @@ def script_runs(script: list[str], n: int) -> set[tuple[str, ...]]:
     """Every n-word run of the script, counted over its whole word stream: a run may span two script lines."""
     stream = [w for line in script for w in words(line)]
     return {tuple(stream[i : i + n]) for i in range(len(stream) - n + 1)}
+
+
+def has_run(text: str, runs: set[tuple[str, ...]], n: int) -> bool:
+    """Whether text holds one of the script's n-word runs: the script-run rule, and pass 2's subtitle filter."""
+    w = words(text)
+    return any(tuple(w[i : i + n]) in runs for i in range(len(w) - n + 1))
 
 
 def names_in(text: str, names: list[str], exact: Collection[str] = ()) -> list[str]:
@@ -428,8 +434,7 @@ def validate_answer(answer, kind: str, skeleton: list[dict], checks: Checks, cfg
                         f"{eid} {k} names {', '.join(sorted(set(bad)))}, who the game has not shown yet",
                     )
                 )
-            w = words(text)
-            if any(tuple(w[i : i + n]) in runs for i in range(len(w) - n + 1)):
+            if has_run(text, runs, n):
                 out.append(
                     _p(path, "script-run", f"{eid} {k} repeats {n} or more script words in a row")
                 )
