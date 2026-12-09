@@ -277,6 +277,20 @@ def test_validate_messages_are_the_rooms_sentences():
     ]
 
 
+def test_a_name_problem_names_the_names_so_the_repair_can_drop_them():
+    # ch1-s001 window 1 (2026-12-09): the worker's mirror; "names someone" left the model guessing which name
+    path = Path(__file__).parent / "golden" / "pass2v2" / "validate-v2-name-before-reveal.json"
+    case = json.loads(path.read_text("utf-8"))
+    case["answer"]["entries"][0]["brief"] = "Ilse and Bram wait; Ilse sits."
+    cfg = {**pass2rules.defaults(), **case["config"]}
+    got = pass2rules.validate_answer(
+        case["answer"], case["kind"], case["skeleton"], pass2rules.Checks(**case["checks"]), cfg
+    )
+    assert [p["message"] for p in got if p["code"] == "name"] == [
+        "orientation brief names Bram, Ilse, who the game has not shown yet"
+    ]
+
+
 def test_a_hand_draft_may_keep_a_text_empty():
     doc = pass2rules.as_doc({**TEXTS, "lines": [{**TEXTS["lines"][0], "full": ""}]})
     cfg = pass2rules.defaults()
@@ -393,6 +407,23 @@ def test_a_role_with_no_shown_from_stays_guarded():
     assert pass2rules.guarded_names(["Ferryman"], [], roles=["Ferryman"]) == [
         "Ferryman"
     ]  # not a speaker: unknown
+
+
+def test_a_role_whose_form_is_its_own_name_is_not_guarded():
+    # ch1's "Mysterious Voice": its form is its own name, which the role frees (ADR 0099 amendment, 2026-12-09)
+    at = {"scene": "d1-s001", "order": 0}
+    voice = {
+        "speaker": "Mysterious Voice",
+        "box": "Mysterious Voice",
+        "forms": ["Mysterious Voice"],
+        "shown_from": at,
+    }
+    got = pass2rules.guarded_names(["Mysterious Voice"], [voice], roles=["Mysterious Voice"])
+    assert got == []
+    # a non-role speaker sharing the form keeps it guarded
+    other = {"speaker": "Ilse", "box": "???", "forms": ["Mysterious Voice"], "shown_from": None}
+    got = pass2rules.guarded_names(["Mysterious Voice"], [voice, other], roles=["Mysterious Voice"])
+    assert got == ["Ilse", "Mysterious Voice"]
 
 
 def test_a_role_unguards_only_its_own_speaker_exactly():

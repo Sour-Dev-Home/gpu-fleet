@@ -29,6 +29,20 @@ def test_validate_answer_matches_the_golden_file(path):
     )
 
 
+def test_a_name_problem_names_the_names_so_the_repair_can_drop_them():
+    # ch1-s001 window 1 (2026-12-09): "names someone" left the model guessing which name to drop
+    case = json.loads(
+        (GOLDEN / "pass2v2" / "validate-v2-name-before-reveal.json").read_text("utf-8")
+    )
+    case["answer"]["entries"][0]["brief"] = "Ilse and Bram wait; Ilse sits."
+    got = rules.validate_answer(
+        case["answer"], case["kind"], case["skeleton"], rules.Checks(**case["checks"]), cfg_of(case)
+    )
+    assert [p["message"] for p in got if p["code"] == "name"] == [
+        "orientation brief names Bram, Ilse, who the game has not shown yet"
+    ]
+
+
 @pytest.mark.parametrize("path", V1_JOIN, ids=lambda p: p.stem)
 def test_the_copied_v1_join_still_matches_its_golden_file(path):
     case = json.loads(path.read_text(encoding="utf-8"))
@@ -186,6 +200,23 @@ def test_a_role_in_another_case_names_no_speaker():
     at = {"scene": "d1-s001", "order": 0}
     names = [{"speaker": "Ferryman", "box": "Ferryman", "forms": [], "shown_from": at}]
     assert rules.guarded_names(["Ferryman"], names, roles=["ferryman"]) == ["Ferryman"]
+
+
+def test_a_role_whose_form_is_its_own_name_is_not_guarded():
+    # ch1's "Mysterious Voice": its form is its own name, which the role frees (ADR 0099 amendment, 2026-12-09)
+    at = {"scene": "d1-s001", "order": 0}
+    voice = {
+        "speaker": "Mysterious Voice",
+        "box": "Mysterious Voice",
+        "forms": ["Mysterious Voice"],
+        "shown_from": at,
+    }
+    got = rules.guarded_names(["Mysterious Voice"], [voice], roles=["Mysterious Voice"])
+    assert got == []
+    # a non-role speaker sharing the form keeps it guarded
+    other = {"speaker": "Ilse", "box": "???", "forms": ["Mysterious Voice"], "shown_from": None}
+    got = rules.guarded_names(["Mysterious Voice"], [voice, other], roles=["Mysterious Voice"])
+    assert got == ["Ilse", "Mysterious Voice"]
 
 
 @pytest.fixture

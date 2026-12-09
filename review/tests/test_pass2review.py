@@ -180,7 +180,7 @@ def test_the_checks_pass2_stored_carry_its_exact_case_names(scene, client):
     ok = post("Then more rain.")
     assert ok.status_code == 200, ok.text
     r = post("More waits.")
-    assert r.status_code == 400 and "names someone" in r.text
+    assert r.status_code == 400 and "names More, who" in r.text
 
 
 def page(client):

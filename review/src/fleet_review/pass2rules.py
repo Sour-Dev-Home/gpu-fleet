@@ -215,9 +215,11 @@ def guarded_names(
     }
     out = {n.strip() for n in table_speakers if isinstance(n, str) and n.strip()} - free
     for sp in names or []:
+        # a freed speaker's own forms are freed too ("Mysterious Voice", whose form is its own name: ADR 0099
+        # amendment 2026-12-09); a form another, guarded speaker also has is added by that speaker
         if sp["speaker"] not in free:
             out.add(sp["speaker"])
-        out.update(f for f in sp.get("forms", []) if f.strip())
+            out.update(f for f in sp.get("forms", []) if f.strip())
     # ADR 0085 amendment (2026-12-08): a word inside a token speaker's stand-in label leaves the guard. ch1's id
     # "Protagonist" is in "the protagonist", the label the bible requires; the secret is the typed name (the token and
     # its forms), which stays guarded, as does a default name on the row ("Wren" is not in the stand-in).
@@ -632,13 +634,19 @@ def validate_answer(answer, kind: str, skeleton: list[dict], checks: Checks, cfg
                     )
                 )
             allowed_names = {x.casefold() for x in checks.shown.get(eid, [])}
-            if [
+            bad = [
                 x
                 for x in _names_in(text, checks.guarded, checks.exact)
                 if x.casefold() not in allowed_names
-            ]:
+            ]
+            if bad:
+                # the names themselves, so a repair knows what to drop (character names may be shown: ADR 0081)
                 out.append(
-                    _problem(path, "name", f"{eid} {k} names someone the game has not shown yet")
+                    _problem(
+                        path,
+                        "name",
+                        f"{eid} {k} names {', '.join(sorted(set(bad)))}, who the game has not shown yet",
+                    )
                 )
             w = words(text)
             if any(tuple(w[i : i + n]) in runs for i in range(len(w) - n + 1)):
