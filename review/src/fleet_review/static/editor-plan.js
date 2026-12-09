@@ -178,6 +178,31 @@
     return { shots: sh, lines: ls, before };
   }
   const shotNote = s => [s.setting, (s.people || []).join(", "), (s.actions || []).join(", ")].filter(Boolean).join("; ");
+  // Pass 1 describes every shot alone, so each note repeats a person's appearance. A person is "seen" when their
+  // appearance (stop words dropped) shares at least 60% of the words of the shorter one with an earlier appearance in
+  // the list. An appearance under 3 content words is never matched: too little to tell people apart, so it shows.
+  const STOP = new Set(["a", "an", "the", "in", "on", "of", "with", "and", "at", "to"]);
+  const lookWords = t => new Set((t.toLowerCase().match(/[a-z0-9']+/g) || []).filter(w => !STOP.has(w)));
+  function sameLook(a, b) {
+    if (a.size < 3 || b.size < 3) return false;
+    let n = 0;
+    for (const w of a) if (b.has(w)) n++;
+    return n / Math.min(a.size, b.size) >= 0.6;
+  }
+  // one note per shot: setting; people (a repeat shows only what they do); actions
+  function shotNotes(shots) {
+    const seen = [];
+    return shots.map(s => {
+      const people = [];
+      for (const p of s.people || []) {
+        const m = /^(.*\S)\s*\(([^()]*)\)$/.exec(p), look = m ? m[1] : p, doing = m ? m[2] : "", w = lookWords(look);
+        if (seen.some(x => sameLook(x, w))) { if (doing) people.push(doing); continue; }
+        seen.push(w);
+        people.push(p);
+      }
+      return [s.setting, people.join(", "), (s.actions || []).join(", ")].filter(Boolean).join("; ");
+    });
+  }
   function noteOf(p) {
     if (p.code === "name") return `names someone not shown yet: ${p.names.join(", ")}.`;
     if (p.code === "script-run") return `repeats ${p.run.length} or more script words: “${p.run.join(" ")}”.`;
@@ -193,7 +218,7 @@
   root.EditorPlan = {
     PROPOSES, USE, SAVE_BLOCKED, NO_SCRIPT, words, runsOf, runIn, namesIn, scaffoldHits, validateAnswer, skeletonOf,
     answersOf, check, saveBlocks, rebase, byEntry,
-    stateOf, capsOf, counter, factCounts, primaryState, nextProblem, labelOf, spanOf, mss, contextOf, shotNote, noteOf,
+    stateOf, capsOf, counter, factCounts, primaryState, nextProblem, labelOf, spanOf, mss, contextOf, shotNote, shotNotes, noteOf,
     originText,
   };
 })(globalThis);

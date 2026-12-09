@@ -89,6 +89,11 @@ try {
   check("every textarea has a visible label", await b.js(`[...document.querySelectorAll('#entries textarea')]
     .every(t => (document.querySelector('label[for="' + t.id + '"]')?.textContent || '').trim() !== '')`), "");
 
+  check("the recap's shot list is a closed fold labelled with the count; other entries list their shots plainly", await b.js(`(() => {
+    const d = document.querySelector('#entry-3 .ctx2 details'), n = d ? d.querySelectorAll('li').length : 0;
+    return !!d && !d.open && n > 0 && d.querySelector('summary').textContent === 'Shots (' + n + ')'
+      && !document.querySelector('#entry-0 .ctx2 details'); })()`), await b.js("document.querySelector('#entry-3 .ctx2')?.innerHTML.slice(0, 200)"));
+
   await openRow(1);
   await type(1, "brief", "x".repeat(120));
   check("the counter says how far over the cap", await b.js(

@@ -1853,6 +1853,26 @@ test("editor: Next problem goes round from the current entry; none left is -1", 
   assert.equal(EP.factCounts(["problem", "clean"]), "2 entries: 1 with a problem, 1 clean");
 });
 
+test("editor: a person's appearance shows once per scene, then only what they do", () => {
+  const sh = (shot, ...people) => ({ shot, setting: "a pier", people, actions: [] });
+  const notes = shots => EP.shotNotes(shots);
+  // first appearance shown; a repeat (most words shared) shows only the doing
+  const n = notes([sh(1, "a tall man in a grey coat (rowing)"), sh(2, "a tall man in a green coat (waving)")]);
+  assert.equal(n[0], "a pier; a tall man in a grey coat (rowing)");
+  assert.equal(n[1], "a pier; waving");
+  // a new person (few shared words) is shown in full, next to a hidden repeat
+  const m = notes([sh(1, "a tall man in a grey coat (rowing)"),
+    sh(2, "a tall man in a grey coat (rowing)", "a short woman in a red scarf (watching)")]);
+  assert.equal(m[1], "a pier; rowing, a short woman in a red scarf (watching)");
+  // unsure (an appearance under 3 content words) is always shown, even when identical
+  const u = notes([sh(1, "a man (rowing)"), sh(2, "a man (rowing)")]);
+  assert.equal(u[1], "a pier; a man (rowing)");
+  // a repeat with no doing adds nothing; a person without a doing is plain text
+  assert.equal(notes([sh(1, "a tall man in a grey coat"), sh(2, "a tall man in a grey coat")])[1], "a pier");
+  assert.equal(notes([sh(1, "a tall man in a grey coat")])[0], "a pier; a tall man in a grey coat");
+  assert.deepStrictEqual(notes([]), []);
+});
+
 test("editor: spans, labels and the context of an entry", () => {
   const silent = { id: "silent:1", type: "silent", at: 6.2, gap: 1.3, room: 1.3, shots: [2], after: "e:1" };
   assert.deepStrictEqual(plain(EP.spanOf(silent, 2, 12)), [6.2, 7.5]);
