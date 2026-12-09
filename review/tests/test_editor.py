@@ -5,7 +5,7 @@ import hashlib
 import json
 import os
 
-from fleet_review import editor, listen
+from fleet_review import editor, listen, pass2rules
 from test_listen import make_client, room  # noqa: F401  (fixtures)
 
 URL = "/api/scene/ch1-s001/edit"
@@ -214,8 +214,29 @@ def test_the_payload_carries_the_checks_and_the_problems_use_would_find(make_cli
     p = c.get(URL).json()
     assert "Tam" in p["checks"]["guarded"] and p["checks"]["script"]
     assert {x["code"] for x in p["problems"]} >= {"empty", "importance"}
-    assert p["in_use"] is False and p["hand"] is False and p["table"] is True
+    assert p["in_use"] is False and p["hand"] is False and p["no_script"] is False
     assert {"patterns", "allowed"} == set(p["scaffolding"])
+    # the page's Save and over-cap rules come from the server, so the two cannot drift (final review T9-2)
+    assert p["save_refuses"] == sorted(editor.SAVE_REFUSES) and p["soft"] == sorted(editor.SOFT)
+
+
+def test_use_without_the_script_table_is_refused_when_the_draft_has_no_checks(make_client, room):  # noqa: F811
+    # final review I2: a blank or failed draft's script-run check needs the table; without it Use would store a
+    # hand-made pass2.json whose copied-dialogue check passed on an empty script
+    c = make_client(table=False)
+    p = saved(c)
+    assert p["no_script"] is True
+    r = c.post(URL, json={"action": "use", "base": p["draft_sha"]})
+    assert r.status_code == 400 and r.json()["detail"] == pass2rules.NO_SCRIPT
+    assert not (room / "ch1-s001" / listen.MACHINE).exists()
+
+
+def test_a_draft_started_from_the_model_keeps_its_checks_and_needs_no_table(make_client, room):  # noqa: F811
+    model_pass2(room, make_client())
+    c = make_client(table=False)
+    p = start(c, "model")
+    assert p["no_script"] is False and p["draft"]["checks"]["script"]
+    assert use(c, p)["in_use"] is True
 
 
 def test_a_failed_answer_left_behind_by_a_later_run_is_treated_as_absent(make_client, room):  # noqa: F811

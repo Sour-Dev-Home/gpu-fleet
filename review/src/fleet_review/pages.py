@@ -1275,7 +1275,7 @@ def editor_page(view: SceneView) -> str:
         "<section class=script-sec aria-labelledby=entries-title>"
         "<div class=script-head><h2 id=entries-title>Entries</h2><div class=script-tools>"
         "<span id=dirty class=dirty aria-live=polite></span>"
-        "<button type=button id=next-problem aria-describedby=next-why>Next problem &rarr;</button>"
+        "<button type=button id=next-problem aria-describedby=next-why hidden>Next problem &rarr;</button>"
         "<span id=next-why class=reason hidden>No problems left.</span></div></div>"
         "<div id=start hidden><p class=empty>No draft yet.</p><p id=start-note class=note hidden></p>"
         "<div class=btns><button type=button id=start-model hidden>Start from the model's answer</button>"

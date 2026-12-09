@@ -23,14 +23,19 @@
   const describe = (btn, why, on) => (on ? btn.setAttribute("aria-describedby", why) : btn.removeAttribute("aria-describedby"));
   const dirty = () => JSON.stringify(answers) !== JSON.stringify(saved);
   const problems = () => (data.draft ? E.byEntry(E.check(data, answers), answers) : new Map());
-  const statesOf = probs => data.draft.entries.map(e => E.stateOf(probs.get(e.id) || []));
+  const stateOf = probs => E.stateOf(probs, data.soft || undefined); // the server's soft codes
+  const statesOf = probs => data.draft.entries.map(e => stateOf(probs.get(e.id) || []));
   const spanAt = i => E.spanOf(data.draft.entries[i], data.draft.firstLineAt, dur);
 
-  function take(p) {
+  // keep(stored): the texts the page goes on with; without it, the saved draft's (a load or a start)
+  function take(p, keep = null) {
     data = { ...p, context: p.context || (data && data.context) || { shots: [], lines: [], stand_ins: {}, bible: "" } };
     saved = data.draft ? E.answersOf(data.draft) : [];
-    answers = clone(saved);
+    answers = keep && data.draft ? keep(saved) : clone(saved);
   }
+  const sameIds = (a, b) => a.length === b.length && a.every((x, i) => x.id === b[i].id);
+  // use, undo-use, stop and undo-stop leave the draft as it is: unsaved texts stay on the page (final review I1)
+  const keepMine = stored => (sameIds(stored, answers) ? answers : clone(stored));
   async function load() {
     const r = await fetch(url, { cache: "no-store" });
     if (!r.ok) throw new Error(`could not load the scene's draft (${r.status})`);
@@ -67,7 +72,7 @@
     b.setAttribute("aria-controls", ed.id);
     b.append(el("span", "k", E.labelOf(i)), el("span", "txt"), el("span", "st"));
     b.addEventListener("click", () => toggle(i));
-    const open = opened ? opened.has(e.id) : E.stateOf(probs) !== "clean";
+    const open = opened ? opened.has(e.id) : stateOf(probs) !== "clean";
     b.setAttribute("aria-expanded", String(open));
     ed.hidden = !open;
     ed.append(el("div", "notes"), ...fields(e, i), ...importance(e, i), buttons(i), context(e, i));
@@ -170,7 +175,7 @@
   }
   // one entry's row, counters, importance and notes, from the answers as typed
   function paint(li, i, probs) {
-    const a = answers[i], txt = li.querySelector(".txt"), st = li.querySelector(".st"), state = E.stateOf(probs);
+    const a = answers[i], txt = li.querySelector(".txt"), st = li.querySelector(".st"), state = stateOf(probs);
     txt.textContent = a.brief.trim() || "(empty)";
     txt.classList.toggle("dim", !a.brief.trim());
     st.replaceChildren(...(state === "problem" ? [el("span", "pill bad", "problem")]
@@ -205,7 +210,7 @@
     pill.textContent = data.in_use ? "in use" : "not in use";
     origin.textContent = has ? E.originText(data.draft.started_from) : "No draft yet";
     const btn = $("primary"), why = $("primary-why");
-    const s = E.primaryState({ dirty: d, hard, inUse: data.in_use, blocked });
+    const s = E.primaryState({ dirty: d, hard, inUse: data.in_use, blocked, noScript: !!data.no_script });
     btn.hidden = !has;
     btn.textContent = s.label;
     btn.dataset.act = s.act;
@@ -264,15 +269,17 @@
     $(`ta-${i}-brief`).focus();
     toast(`Cleared entry ${i + 1}`, false, () => { answers[i] = before; refresh(); });
   }
-  async function request(body, said, undo) {
+  async function request(body, said, undo, keep = keepMine) {
     if (busy) return;
     busy = true;
     toastDismiss(); // an older Undo must not stay live under a new request
     sync();
     try {
       const r = await post(url, body);
-      take(r);
-      draw();
+      const rows = [...list.children].map(li => ({ id: li.dataset.id }));
+      take(r, keep);
+      // the same entries: repaint in place, so a text being typed keeps its focus; otherwise draw them anew
+      if (data.draft && !list.hidden && sameIds(rows, data.draft.entries)) refresh(); else draw();
       toast(said, false, undo ? () => undo(r.result) : null);
     } catch (e) {
       toast(e.message, true);
@@ -284,9 +291,11 @@
   const undoing = body => request(body, "Undone.", null);
   $("primary").addEventListener("click", () => {
     if (busy || $("primary").disabled) return;
-    if ($("primary").dataset.act === "save")
-      request({ action: "save", base: data.draft_sha, entries: answers }, "Saved", null);
-    else
+    if ($("primary").dataset.act === "save") {
+      const sent = clone(answers); // texts typed while the Save is on its way stay, unsaved (E.rebase)
+      request({ action: "save", base: data.draft_sha, entries: sent }, "Saved", null,
+        stored => (sameIds(stored, answers) ? E.rebase(answers, sent, stored) : clone(stored)));
+    } else
       request({ action: "use", base: data.draft_sha }, "This draft is now the scene's pass 2",
         res => undoing({ action: "undo-use", sha: res.sha, replaced: res.replaced }));
   });
@@ -294,7 +303,7 @@
     request({ action: "stop" }, "Stopped using this draft as the scene's pass 2",
       res => undoing({ action: "undo-stop", sha: res.sha })));
   for (const [id, from] of [["start-model", "model"], ["start-failed", "failed"], ["start-blank", "blank"]])
-    $(id).addEventListener("click", () => { opened = null; request({ action: "start", from }, "Draft started.", null); });
+    $(id).addEventListener("click", () => { opened = null; request({ action: "start", from }, "Draft started.", null, null); });
   $("next-problem").addEventListener("click", () => {
     const i = E.nextProblem(statesOf(problems()), current);
     if (i < 0) return;
@@ -302,6 +311,11 @@
     const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
     $(`entry-${i}`).scrollIntoView({ block: "center", behavior: reduce ? "auto" : "smooth" });
     $(`ta-${i}-brief`).focus({ preventScroll: true });
+  });
+
+  // leaving the page (the room and bible links, a reload) with unsaved texts asks first (final review T9-6)
+  addEventListener("beforeunload", ev => {
+    if (data && data.draft && dirty()) { ev.preventDefault(); ev.returnValue = ""; }
   });
 
   window.SceneEditor = { get data() { return data; }, get answers() { return answers; } };

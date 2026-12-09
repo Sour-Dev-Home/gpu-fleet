@@ -143,11 +143,23 @@ try {
   check("Undo after Use takes the hand-made file away", pass2() === null && (await S()).pill === "not in use", "");
 
   await tap("#primary", "This draft is now the scene's pass 2");
+  // final review I1: an action that leaves the draft as it is keeps the texts typed since the last Save
+  const typed = "The watcher waits, and waits.";
+  await type(0, "brief", typed);
   await tap("#stop-using", "Stopped using this draft");
   check("Stop using moves the file aside", pass2() === null && existsSync(join(dir, "pass2.hand.json")), "");
+  s = await S();
+  check("Stop using keeps the unsaved text, still Not saved", await b.js("document.getElementById('ta-0-brief').value") === typed
+        && s.dirty === "Not saved" && s.label === "Save", J(s));
   await click(b, "#toast .undo");
   await waitToast("Undone.");
   check("Undo after Stop using puts it back", pass2()?.producer === "hand", "");
+  s = await S();
+  check("and Undo keeps the unsaved text too", await b.js("document.getElementById('ta-0-brief').value") === typed
+        && s.dirty === "Not saved", J(s));
+  await tap("#primary", "Saved"); // saved, so the next load leaves the page without the unsaved-texts question
+  check("Save after them stores the text", await b.js("SceneEditor.data.draft.entries[0].brief") === typed
+        && (await S()).dirty === "", "");
 
   await b.send("Emulation.setDeviceMetricsOverride", { width: 600, height: 800, deviceScaleFactor: 1, mobile: false });
   await load();

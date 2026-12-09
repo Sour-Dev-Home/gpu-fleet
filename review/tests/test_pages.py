@@ -1507,6 +1507,8 @@ def test_the_editor_page_carries_the_mockups_parts(data, store):
     assert "src='/media/ch1-s001/preview?from=0.000&to=10.000'" in html
     assert "<details class=how><summary>How this page works</summary>" in html
     assert html.count("class='btn p'") == 1, "one primary"
+    # final review T9-4: no live control before the draft loads (editor.js shows it once there is a draft)
+    assert "<button type=button id=next-problem aria-describedby=next-why hidden>" in html
     assert "href='/scene/ch1-s001/listen'" in html and "href='/chapter/ch1/bible'" in html
     for s in pages.EDITOR_SCRIPTS:
         assert f"/static/{s}?v=" in html, s

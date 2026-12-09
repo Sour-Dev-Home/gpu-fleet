@@ -1815,6 +1815,30 @@ test("editor: a draft (draft=true) may hold empty texts and no importance; only 
   assert.deepStrictEqual(plain(EP.saveBlocks(data, [half[0], { ...half[1], importance: "maybe" }])).map(p => p.code), ["importance"]);
   assert.deepStrictEqual(plain(EP.primaryState({ dirty: true, hard: 0, inUse: false, blocked: 1 })),
     { act: "save", label: "Save", disabled: true, why: EP.SAVE_BLOCKED });
+  // the server's sets win over the page's defaults (final review T9-2): the payload's save_refuses and soft
+  assert.deepStrictEqual(plain(EP.saveBlocks({ ...data, save_refuses: ["field"] },
+    [half[0], { ...half[1], importance: "maybe" }])), []);
+  assert.equal(EP.stateOf([{ code: "cap" }]), "over");
+  assert.equal(EP.stateOf([{ code: "cap" }], ["cap", "name"]), "over");
+  assert.equal(EP.stateOf([{ code: "cap" }, { code: "name" }], ["cap", "name"]), "over");
+  assert.equal(EP.stateOf([{ code: "name" }], []), "problem");
+});
+
+test("editor: Use without the script table is disabled with the server's reason; Save still works", () => {
+  assert.deepStrictEqual(plain(EP.primaryState({ dirty: false, hard: 0, inUse: false, noScript: true })),
+    { act: "use", label: EP.USE, disabled: true, why: EP.NO_SCRIPT });
+  assert.equal(EP.primaryState({ dirty: false, hard: 2, inUse: false, noScript: true }).why, "2 entries still have problems.");
+  assert.equal(EP.primaryState({ dirty: true, hard: 0, inUse: false, noScript: true }).label, "Save");
+});
+
+test("editor: after a Save, texts typed while it was on its way are kept", () => {
+  const sent = [{ id: "a", brief: "one", full: "one more" }, { id: "b", brief: "x", full: "y", importance: null }];
+  const now = [{ id: "a", brief: "one, then two", full: "one more" }, { id: "b", brief: "x", full: "y", importance: "detail" }];
+  const stored = [{ id: "a", brief: "one", full: "one more" }, { id: "b", brief: "x", full: "y", importance: null }];
+  assert.deepStrictEqual(plain(EP.rebase(now, sent, stored)), now);
+  assert.deepStrictEqual(plain(EP.rebase(sent, sent, stored)), stored);
+  // an entry the server changed and the page did not touch since takes the server's value
+  assert.deepStrictEqual(plain(EP.rebase(sent, sent, [{ ...stored[0], brief: "one." }, stored[1]]))[0].brief, "one.");
 });
 
 test("editor: Next problem goes round from the current entry; none left is -1", () => {

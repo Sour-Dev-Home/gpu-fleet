@@ -267,8 +267,18 @@ def payload(ctx: listen.Context, cfg: dict, cps: float) -> dict:
             "patterns": pass2rules.SCAFFOLDING_RAW["patterns"],
             "allowed": pass2rules.ALLOWED_TOKENS,
         },
-        "table": ctx.rows is not None,
+        "no_script": draft is not None and _no_script(ctx, draft),
+        "save_refuses": sorted(
+            SAVE_REFUSES
+        ),  # the page blocks Save on exactly these (editor-plan.js)
+        "soft": sorted(SOFT),
     }
+
+
+def _no_script(ctx: listen.Context, doc: dict) -> bool:
+    """Without the script table a draft with no checks of its own gets an empty script: its script-run check would
+    pass on nothing. A draft started from the model carries the checks pass 2 used."""
+    return ctx.rows is None and not isinstance(doc.get("checks"), dict)
 
 
 def _write_bytes(path: Path, raw: bytes) -> None:
@@ -286,6 +296,8 @@ def hand_doc(ctx: listen.Context, doc: dict, sha: str, cfg: dict, cps: float) ->
     started from the model was never checked against today's skeleton, so its ids must be the scene's now."""
     if [e["id"] for e in doc["entries"]] != [e["id"] for e in _blank(ctx, cfg, cps)["entries"]]:
         raise EditError(400, "the draft still has problems: skeleton")
+    if _no_script(ctx, doc):  # as the room and the bible: no table, no script-run check, no write
+        raise EditError(400, pass2rules.NO_SCRIPT)
     checks = listen.checks_v2(ctx, doc, cfg)
     found = pass2rules.validate_answer(
         {"entries": answer_of(doc)}, doc["kind"], skeleton_of(doc), checks, cfg
