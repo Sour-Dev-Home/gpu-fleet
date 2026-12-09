@@ -1,5 +1,16 @@
-from fleet_worker.packaged import load_prompt
+import pytest
+from fleet_worker.packaged import load_prompt, load_schema
 from fleet_worker.pass2 import config, run
+
+
+@pytest.mark.parametrize("version", sorted(v for v in config.OPTIONS if v.startswith("pass2-")))
+def test_every_pass2_version_has_a_prompt_and_an_answer_schema(version):
+    # llm.ask sends load_schema(version) as Ollama's format: a version without one crashes on its first real call
+    assert load_prompt(version) and load_schema(version)["required"] == ["entries"]
+
+
+def test_a_window_answers_in_the_same_shape_as_a_single_call():
+    assert load_schema(config.WINDOW_PROMPT) == load_schema(run.PROMPT)
 
 
 def test_the_window_prompt_is_v4_plus_one_paragraph_about_earlier_entries():
