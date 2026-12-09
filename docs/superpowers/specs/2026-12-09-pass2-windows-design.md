@@ -23,13 +23,17 @@ worker and review suites pass unchanged; no single-call scene's cache key change
 ## Cutting a scene into windows (`window.plan`)
 1. Take the skeleton's shot-tied entries in `seq` order. Add them to the current window while the window's estimated
    prompt (`bundle.estimate` with the window prompt version, the previous window's entries counted at their caps)
-   stays at or under `window_budget`; otherwise close it and start the next. Cuts fall only between entries.
+   stays at or under `WINDOW_BUDGET`; otherwise close it and start the next. Cuts fall only between entries.
 2. Window 1 also holds `card` and `orientation`.
 3. Shots: window *n* holds every shot from the one after window *n-1*'s last shot up to its own last entry's last
    shot; the last window runs to the scene's last shot. Every shot is in exactly one window; the opening shots are
    in window 1.
-4. A single entry that alone exceeds `window_budget` makes a window of its own (it is asked at the pinned or larger
-   `num_ctx`, as ADR 0098). If it exceeds `MAX_NUM_CTX` room, the scene is skipped with a reason naming the entry.
+4. A single entry that alone exceeds `WINDOW_BUDGET` makes a window of its own (it is asked at the pinned or larger
+   `num_ctx`, as ADR 0098), unless it brings no new shots (none, or none past every earlier entry's): such an entry
+   joins the current window. If a window exceeds `MAX_NUM_CTX` room, the scene is skipped with a reason naming the
+   entry. A window closes only once it holds a shot-tied entry with shots, so window 1 always has the opening shots.
+   The recap call (every other entry at its caps) is checked against `MAX_NUM_CTX` room too, before any call; too big,
+   and the scene is skipped naming the recap.
 5. `config.WINDOW_BUDGET = 10000` (a module constant beside `MAX_NUM_CTX`; ruling in the plan).
 
 ## What each call is given
@@ -51,7 +55,9 @@ worker and review suites pass unchanged; no single-call scene's cache key change
   call's own entries), caps (soft).
 - The joined answer is validated once more with `partial=False` and the whole scene's skeleton before it is written.
   A problem there fails the scene (no repair: the windows already passed).
-- The review app's mirror (`fleet_review/pass2rules.py`) needs no change: it reads the joined `pass2.json`.
+- The review app's mirror (`fleet_review/pass2rules.py`) needs no rule change: it reads the joined `pass2.json`. The
+  review app's loader (`fleet_review/listen.py`, `V2_MACHINE_KEYS`) accepts the new `windows` key, or it would refuse
+  every split scene's `pass2.json` as having unknown keys.
 
 ## Running, saving, failing
 1. Windows run in order (each needs the previous window's entries), then the recap call.
@@ -70,13 +76,15 @@ worker and review suites pass unchanged; no single-call scene's cache key change
 ## Units
 - `worker/src/fleet_worker/pass2/window.py` (new): `plan(inp, cfg) -> list[Window] | Skip` (pure: cutting and
   shots), `bundle_for(inp, window, earlier) -> dict`, `recap_bundle(inp, written) -> dict`,
-  `run_split(inp, ask_fn, model, digest, cfg, cps, scene_dir) -> Outcome`.
+  `run_split(inp, ask_fn, model, digest, cfg, cps, out_path, budget=config.WINDOW_BUDGET) -> Outcome` (`out_path` is
+  the scene's `pass2.json`; the per-call caches go beside it in `pass2.windows/`).
 - `run.py`: `run_scene` gains a `partial` flag passed to `validate_answer` and an optional `version`; `cli._run`
   sends a scene whose `num_ctx_for` is `None` to `window.run_split` instead of skipping it.
 - `rules.py`: `validate_answer(..., partial=False)`. The review app's mirror gets the same parameter for parity
-  (unused there), with the golden parity file extended.
+  (unused there), kept in step by the mirror test.
 - `prompts/pass2-v4w.txt` (new) and its `config.OPTIONS` entry.
-- `pass2-config.json`: `window_budget`.
+- `config.WINDOW_BUDGET` (a module constant, not a `pass2-config.json` key: config keys are mirrored by the review app).
+- `review/src/fleet_review/listen.py`: `windows` added to `V2_MACHINE_KEYS`.
 
 ## Testing (fake model; no GPU)
 Each fails without its change:
@@ -94,7 +102,8 @@ Then one GPU run of ch1-s001 with the maintainer's go-ahead; the numbers go in `
 ## Not in scope
 - A compact shot format (20% smaller prompts): its own change later.
 - Splitting scenes that fit, or parallel windows.
-- Any review-page change: a split scene's `pass2.json` reads like any other.
+- Any review-page change beyond accepting the `windows` key: a split scene's `pass2.json` otherwise reads like any
+  other.
 
 ## Risks
 - Seams: two windows may describe the same person differently. The bible slice and the previous window's entries

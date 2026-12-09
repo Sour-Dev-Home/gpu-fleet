@@ -1,4 +1,4 @@
-# 0099. Pass 2 splits a scene too big for one call into windows, then writes the card and recap from them
+# 0099. Pass 2 splits a scene too big for one call into windows, the card in window 1 and the recap in its own last call
 
 **Status:** Proposed (approach, 10k windows and previous entries chosen by the maintainer, 2026-12-09; details open, see below)
 **Date:** 2026-12-09
@@ -63,6 +63,8 @@ The budget is by estimated tokens and lives in code as `config.WINDOW_BUDGET` (1
   first call without one.
 - `pass2-runs.jsonl` gains `windows` (the window count, `null` for a single-call scene) and `failed_call` (`w3`,
   `recap` or `joined` when a split scene failed, else `null`); its `prompt_version` is the version the scene ran with.
+- `WINDOW_BUDGET` is not in the joined cache key, so changing it does not re-run an already cached split scene
+  (delete its `pass2.json` to re-run it).
 
 ## Trade-offs
 | Chosen | Rejected | What we give up | Revisit when |
