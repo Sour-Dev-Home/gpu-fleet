@@ -28,6 +28,10 @@ GEOMETRY_BIBLE_VERSION = (
 # estimates ~21,800 tokens). The 8B measured 7.8 GB at 16384; each extra 8192 costs ~1.2 GB of KV cache, so 32768
 # is ~10.2 GB on the 16 GB card. Only that scene's calls pay it; every other scene keeps the pinned size.
 MAX_NUM_CTX = 32768
+WINDOW_BUDGET = (
+    10000  # a split scene's window, estimated tokens (ADR 0099: 10k beat 20k on ch1-s001)
+)
+WINDOW_PROMPT = "pass2-v4w"  # the prompt of a split scene's calls (ADR 0099); single-call scenes keep run.PROMPT
 
 OPTIONS: dict[str, dict] = {
     "pass2-v2": {
@@ -45,6 +49,13 @@ OPTIONS: dict[str, dict] = {
         "use_mmap": False,
     },
     "pass2-v4": {  # v3's options; the bundle marks each cast member's via, seen or spoken (ADR 0097)
+        "temperature": 0,
+        "seed": 0,
+        "num_ctx": 16384,
+        "num_predict": 4096,
+        "use_mmap": False,
+    },
+    "pass2-v4w": {  # v4's options; the prompt adds earlier_entries for a split scene (ADR 0099)
         "temperature": 0,
         "seed": 0,
         "num_ctx": 16384,
