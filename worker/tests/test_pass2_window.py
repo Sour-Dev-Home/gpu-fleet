@@ -530,3 +530,17 @@ def test_a_written_split_scene_deletes_an_old_failed_file(inp, tmp_path):
         inp, lambda b, n: answer_for(b), "m:1", "d" * 64, CFG, 15.0, out, budget=small(inp)
     )
     assert got.status == "written" and not (out.parent / "pass2.failed.json").exists()
+
+
+def test_a_split_scene_made_by_hand_is_not_asked(inp, tmp_path):
+    out = tmp_path / "ch1-s002" / "pass2.json"
+    out.parent.mkdir(parents=True)
+    raw = json.dumps({"schema": "pass2-v2", "producer": "hand", "entries": []}).encode()
+    out.write_bytes(raw)
+    calls = []
+    got = window.run_split(
+        inp, lambda b, n: calls.append(1) or answer_for(b), "m:1", "d" * 64, CFG, 15.0, out,
+        budget=small(inp),
+    )  # fmt: skip
+    assert got.status == "hand" and calls == [] and out.read_bytes() == raw
+    assert not (out.parent / "pass2.windows").exists()

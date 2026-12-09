@@ -28,6 +28,10 @@ model passes. A paid frontier model is ruled out (cost and the $0 goal).
 
 Spec: [2026-12-09-scene-editor-design.md](../superpowers/specs/2026-12-09-scene-editor-design.md).
 
+## Consequences
+
+- The review backup (ADR 0060) picks hand drafts and hand-made files: its allow-list grows by `pass2-draft.json`, `pass2.hand.json` and a `pass2.json` whose `producer` is `"hand"`. Model-made `pass2.json`, `pass2.before-hand.json` and `pass2.failed.json` stay out, because a re-run makes them again.
+
 ## Trade-offs
 
 | Chosen | Rejected | What we give up | Revisit when |

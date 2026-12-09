@@ -230,6 +230,8 @@ def run_split(
     Nothing is written to out_path unless every call and the joined check pass."""
     # a structurally bad skeleton raises SkeletonError, as run_scene's validate_answer does, but here before any
     # call or cache write (windows run with partial=True, which skips these whole-scene checks)
+    if runner.hand_made(out_path):
+        return runner.Outcome(inp.scene, "hand", runner.HAND, [])
     check_skeleton(inp.kind, inp.skeleton)
     key = cache_key(inp, digest, config.WINDOW_PROMPT)
     if out_path.is_file():

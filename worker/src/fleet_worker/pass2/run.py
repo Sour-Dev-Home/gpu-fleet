@@ -15,6 +15,17 @@ PROMPT = "pass2-v4"  # v3 plus each bible entity's via, seen or spoken (ADR 0097
 SOFT = frozenset({"cap"})  # problems that flag a written scene instead of failing it (ADR 0096)
 FAILED = "pass2.failed.json"  # a failed scene's last answer, for the scene editor (ADR 0100); never logged
 FAILED_SCHEMA = "pass2-failed-v1"
+HAND = "made by hand"  # the outcome detail of a scene the scene editor made (ADR 0100)
+
+
+def hand_made(path: Path) -> bool:
+    """Whether pass2.json was made in the scene editor (ADR 0100): the run never asks for it nor touches it. A file
+    that does not parse is not hand-made (a good answer replaces it, as before)."""
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return isinstance(doc, dict) and doc.get("producer") == "hand"
 
 
 @dataclass(frozen=True)
@@ -324,6 +335,8 @@ def _single_call(inp: SceneInput, ask_fn: Callable[[dict, str], dict | None], mo
 def run_scene(inp: SceneInput, ask_fn: Callable[[dict, str], dict | None], model: str, digest: str, cfg: dict,
               cps: float, out_path: Path, *, version: str = PROMPT, partial: bool = False) -> Outcome:  # fmt: skip
     """ask_fn(bundle, note) -> the parsed answer, or None when it was not JSON."""
+    if hand_made(out_path):
+        return Outcome(inp.scene, "hand", HAND, [])
     key = cache_key(inp, digest, version)
     if out_path.is_file():
         try:
