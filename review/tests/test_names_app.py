@@ -1202,3 +1202,24 @@ def test_decided_names_with_an_out_of_date_file_are_open_not_also_done(client, a
     assert client.app.state.queue_progress("ch1").stage_done[5] == done - 1
     assert _post(client, store, action="rewrite").status_code == 200
     assert client.app.state.queue_progress("ch1").stage_done[5] == done
+
+
+def test_a_bible_check_while_the_chapter_waits_names_who_it_waits_for(client, app_data):
+    # 2026-12-08: an undecided speaker withheld ch1's names.json, and the bible blamed every card's speaker instead
+    from test_bible import ENTS, draft
+
+    assert not (app_data / "ch1" / "names.json").exists()  # withheld while Pell is undecided
+    draft(app_data / "ch1", ENTS)
+    edit = {
+        "action": "edit",
+        "id": "char-01",
+        "label": "the courier",
+        "full": "Edited.",
+        "speaker": "Tamsin",
+    }
+    r = client.post(
+        "/api/chapter/ch1/bible", json=edit
+    )  # an edit runs the same checks as Save and Confirm
+    assert r.status_code == 400
+    assert "names wait for a decision on Pell" in r.text and "/names" in r.text
+    assert "must be one of names.json" not in r.text
