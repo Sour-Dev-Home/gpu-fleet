@@ -254,6 +254,9 @@ def test_model_made_pass2_files_are_not_picked(tmp_path):
     touch(data, "ch1-s010/pass2.json", '{"producer": "model-x", "entries": []}')
     touch(data, "ch1-s009/pass2.before-hand.json", '{"producer": "hand"}')
     touch(data, "ch1-s009/pass2.failed.json", '{"entries": []}')
+    touch(
+        data, "ch1-s009/pass2.failed-before-hand.json", '{"entries": []}'
+    )  # a Use's aside (ADR 0100)
     assert picked_names(data) == set()
 
 

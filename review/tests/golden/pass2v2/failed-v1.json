@@ -1,0 +1,33 @@
+{
+  "input": {
+    "scene": "ch1-s001",
+    "kind": "movie",
+    "key": "demo-key-0001",
+    "model": "demo-model:1",
+    "prompt_version": "pass2-v4",
+    "skeleton": [
+      {"id": "card", "type": "card", "seq": 0, "shots": [1]},
+      {"id": "silent:1", "type": "silent", "seq": 1, "shots": [2]}
+    ],
+    "answer": {
+      "entries": [
+        {"id": "card", "brief": "  Gulls wheel over the pier.  ", "full": "Gulls wheel low over the wooden pier at dusk."},
+        {"id": "silent:1", "brief": "Tam rows out.", "full": "Tam rows out.", "importance": "detail"}
+      ]
+    },
+    "problems": [{"id": "silent:1", "code": "name"}]
+  },
+  "file": {
+    "schema": "pass2-failed-v1",
+    "scene": "ch1-s001",
+    "kind": "movie",
+    "key": "demo-key-0001",
+    "prompt_version": "pass2-v4",
+    "model": "demo-model:1",
+    "entries": [
+      {"id": "card", "type": "card", "seq": 0, "shots": [1], "brief": "Gulls wheel over the pier.", "full": "Gulls wheel low over the wooden pier at dusk."},
+      {"id": "silent:1", "type": "silent", "seq": 1, "shots": [2], "brief": "Tam rows out.", "full": "Tam rows out.", "importance": "detail"}
+    ],
+    "problems": [{"id": "silent:1", "code": "name"}]
+  }
+}

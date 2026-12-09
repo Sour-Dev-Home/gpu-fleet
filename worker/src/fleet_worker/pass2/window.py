@@ -231,7 +231,7 @@ def run_split(
     # a structurally bad skeleton raises SkeletonError, as run_scene's validate_answer does, but here before any
     # call or cache write (windows run with partial=True, which skips these whole-scene checks)
     if runner.hand_made(out_path):
-        return runner.Outcome(inp.scene, "hand", runner.HAND, [])
+        return runner.hand_outcome(inp.scene, out_path)
     check_skeleton(inp.kind, inp.skeleton)
     key = cache_key(inp, digest, config.WINDOW_PROMPT)
     if out_path.is_file():
@@ -317,7 +317,7 @@ def run_split(
     if runner.hand_made(
         out_path
     ):  # made in the editor while the model worked: never overwritten (ADR 0100)
-        return runner.Outcome(inp.scene, "hand", runner.HAND, [])
+        return runner.hand_outcome(inp.scene, out_path)
     runner._write_atomic(out_path, doc)
     runner.drop_failed(out_path)
     return runner.Outcome(

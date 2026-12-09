@@ -276,6 +276,12 @@
     sync();
     try {
       const r = await post(url, body);
+      if (!r.draft && r.draft_error && data && data.draft) {
+        // the action is done, but the server could not read the scene back: keep this view (the start screen would
+        // invite a new draft over the one that exists) and say so
+        toast("Done. The page could not reload the scene: reload to see it.", true);
+        return;
+      }
       const rows = [...list.children].map(li => ({ id: li.dataset.id }));
       take(r, keep);
       // the same entries: repaint in place, so a text being typed keeps its focus; otherwise draw them anew

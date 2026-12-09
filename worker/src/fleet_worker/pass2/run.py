@@ -137,13 +137,24 @@ def failed_doc(inp: SceneInput, key: str, model: str, version: str, entries: lis
 
 
 def keep_failed(out_path: Path, doc: dict) -> None:
-    """Beside pass2.json, atomically; the next failure replaces it (ADR 0100)."""
+    """Beside pass2.json, atomically; the next failure replaces it (ADR 0100). Not beside a hand-made pass2.json
+    (Use can land while the model works): that scene is written, so it has no failed answer."""
+    if hand_made(out_path):
+        drop_failed(out_path)
+        return
     _write_atomic(out_path.with_name(FAILED), doc)
 
 
 def drop_failed(out_path: Path) -> None:
     """A written scene has no failed answer any more."""
     out_path.with_name(FAILED).unlink(missing_ok=True)
+
+
+def hand_outcome(scene: str, out_path: Path) -> "Outcome":
+    """The skip of a hand-made scene. It is written, so a failed file beside it (left by a run that was mid-way when
+    Use landed) goes (ADR 0100)."""
+    drop_failed(out_path)
+    return Outcome(scene, "hand", HAND, [])
 
 
 def drop_stale_failed(out_path: Path, key: str) -> None:
@@ -343,7 +354,7 @@ def _single_call(inp: SceneInput, ask_fn: Callable[[dict, str], dict | None], mo
     if hand_made(
         out_path
     ):  # made in the editor while the model worked: never overwritten (ADR 0100)
-        return Outcome(inp.scene, "hand", HAND, [])
+        return hand_outcome(inp.scene, out_path)
     _write_atomic(out_path, doc)
     drop_failed(out_path)
     return Outcome(inp.scene, "written", f"{len(entries)} entries", first, entries_asked=asked,
@@ -354,7 +365,7 @@ def run_scene(inp: SceneInput, ask_fn: Callable[[dict, str], dict | None], model
               cps: float, out_path: Path, *, version: str = PROMPT, partial: bool = False) -> Outcome:  # fmt: skip
     """ask_fn(bundle, note) -> the parsed answer, or None when it was not JSON."""
     if hand_made(out_path):
-        return Outcome(inp.scene, "hand", HAND, [])
+        return hand_outcome(inp.scene, out_path)
     key = cache_key(inp, digest, version)
     if out_path.is_file():
         try:

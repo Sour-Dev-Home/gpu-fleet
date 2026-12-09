@@ -595,7 +595,7 @@ def test_a_skipped_split_scene_keeps_a_failed_file_with_the_current_key(inp, tmp
     assert (out.parent / "pass2.failed.json").exists()
 
 
-def test_a_hand_made_split_scene_leaves_the_failed_file_alone(inp, tmp_path):
+def test_a_hand_made_split_scene_drops_the_failed_file(inp, tmp_path):
     out = tmp_path / "ch1-s002" / "pass2.json"
     out.parent.mkdir(parents=True)
     out.write_text(json.dumps({"producer": "hand", "entries": []}), encoding="utf-8")
@@ -603,7 +603,7 @@ def test_a_hand_made_split_scene_leaves_the_failed_file_alone(inp, tmp_path):
     got = window.run_split(
         inp, lambda b, n: None, "m:1", "d" * 64, CFG, 15.0, out, budget=small(inp)
     )
-    assert got.status == "hand" and (out.parent / "pass2.failed.json").exists()
+    assert got.status == "hand" and not (out.parent / "pass2.failed.json").exists()
 
 
 def test_a_split_scene_made_by_hand_during_the_calls_is_not_overwritten(inp, tmp_path):

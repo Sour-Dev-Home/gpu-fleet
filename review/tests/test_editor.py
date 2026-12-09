@@ -4,9 +4,13 @@ Tam is not shown in ch1-s001 (test_listen.NAMES), so naming Tam is a hard proble
 import hashlib
 import json
 import os
+from pathlib import Path
 
 from fleet_review import editor, listen, pass2rules
+from fleet_review.sources import SourceError
 from test_listen import make_client, room  # noqa: F401  (fixtures)
+
+GOLDEN_FAILED = Path(__file__).parent / "golden" / "pass2v2" / "failed-v1.json"
 
 URL = "/api/scene/ch1-s001/edit"
 IDS = ["card", "silent:1", "silent:2", "recap"]
@@ -332,13 +336,77 @@ def test_undo_use_restores_the_replaced_file(make_client, room):  # noqa: F811
     assert r.json()["in_use"] is False
 
 
-def test_undo_use_does_not_bring_back_the_failed_file(make_client, room):  # noqa: F811
+def test_undo_use_brings_back_the_failed_file_exactly(make_client, room):  # noqa: F811
     c = make_client()
     failed_file(room, c)
-    (room / "ch1-s001" / listen.DRAFT).unlink(missing_ok=True)
+    d = room / "ch1-s001"
+    (d / listen.DRAFT).unlink(missing_ok=True)
+    raw = (d / editor.FAILED).read_bytes()
     got = use(c, saved(c))
+    assert not (d / editor.FAILED).exists() and (d / editor.FAILED_ASIDE).read_bytes() == raw
     assert c.post(URL, json={"action": "undo-use", **got["result"]}).status_code == 200
-    assert not (room / "ch1-s001" / editor.FAILED).exists()
+    assert (d / editor.FAILED).read_bytes() == raw and not (d / editor.FAILED_ASIDE).exists()
+
+
+def test_undo_use_with_no_earlier_pass2_still_brings_back_the_failed_file(make_client, room):  # noqa: F811
+    c = make_client()
+    failed_file(room, c)
+    d = room / "ch1-s001"
+    (d / listen.DRAFT).unlink(missing_ok=True)
+    raw = (d / editor.FAILED).read_bytes()
+    got = use(c, saved(c))
+    assert got["result"]["replaced"] == "none"
+    assert c.post(URL, json={"action": "undo-use", **got["result"]}).status_code == 200
+    assert not (d / listen.MACHINE).exists() and (d / editor.FAILED).read_bytes() == raw
+
+
+def test_undo_use_keeps_a_failed_file_pass_2_wrote_since(make_client, room):  # noqa: F811
+    c = make_client()
+    failed_file(room, c)
+    d = room / "ch1-s001"
+    (d / listen.DRAFT).unlink(missing_ok=True)
+    got = use(c, saved(c))
+    newer = b'{"schema": "pass2-failed-v1", "newer": true}'
+    (d / editor.FAILED).write_bytes(newer)
+    assert c.post(URL, json={"action": "undo-use", **got["result"]}).status_code == 200
+    assert (d / editor.FAILED).read_bytes() == newer and not (d / editor.FAILED_ASIDE).exists()
+
+
+def test_a_use_without_a_failed_file_forgets_an_old_aside(make_client, room):  # noqa: F811
+    c = make_client()
+    d = room / "ch1-s001"
+    (d / editor.FAILED_ASIDE).write_bytes(b"{}")  # left by a Use that was never undone
+    got = use(c, saved(c))
+    assert not (d / editor.FAILED_ASIDE).exists()
+    assert c.post(URL, json={"action": "undo-use", **got["result"]}).status_code == 200
+    assert not (d / editor.FAILED).exists()
+
+
+def test_a_state_read_error_after_a_write_is_a_success(make_client, room, monkeypatch):  # noqa: F811
+    c = make_client()
+    p = start(c)
+    real = editor.payload
+
+    def broken(ctx, cfg, cps):
+        raise SourceError("pass2.json does not parse")
+
+    monkeypatch.setattr(editor, "payload", broken)
+    r = c.post(URL, json={"action": "save", "base": p["draft_sha"], "entries": texts(p["draft"])})
+    monkeypatch.setattr(editor, "payload", real)
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["draft"] is None and body["result"] == {} and "pass2.json" in body["draft_error"]
+    saved_doc = json.loads((room / "ch1-s001" / listen.DRAFT).read_text(encoding="utf-8"))
+    assert saved_doc["entries"][0]["brief"] == "Gulls wheel over the pier."  # the write happened
+
+
+def test_the_failed_file_matches_the_shared_golden_file(make_client, room):  # noqa: F811
+    # the worker's writer is pinned to the same file (worker/tests/test_pass2_run.py)
+    g = json.loads(GOLDEN_FAILED.read_text(encoding="utf-8"))["file"]
+    d = room / "ch1-s001"
+    (d / editor.FAILED).write_text(json.dumps(g), encoding="utf-8")
+    assert editor.read_failed(d) == g
+    assert editor.FAILED_SCHEMA == g["schema"] and editor.FAILED == "pass2.failed.json"
 
 
 def test_undo_use_with_no_earlier_file_removes_the_hand_made_one(make_client, room):  # noqa: F811

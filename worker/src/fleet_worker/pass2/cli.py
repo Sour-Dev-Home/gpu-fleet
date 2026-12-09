@@ -466,7 +466,7 @@ def _run(a) -> int:
         path = a.data / name / "pass2.json"
         if name not in ch.leftovers and runner.hand_made(path):
             # ADR 0100: the scene editor's file stays; no bundle, no call, no cache check
-            out = runner.Outcome(name, "hand", runner.HAND, [])
+            out = runner.hand_outcome(name, path)
             print(f"{out.scene}: {out.status} {out.detail}")
         else:
             inp = (
