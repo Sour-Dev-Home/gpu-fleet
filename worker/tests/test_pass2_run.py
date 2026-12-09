@@ -639,3 +639,35 @@ def test_lenient_entries_never_raises_on_a_bad_answer(inp):
         got = run.lenient_entries(inp.skeleton, bad)
         assert [e["id"] for e in got] == [e["id"] for e in inp.skeleton]
         assert all(e["brief"] == "" and e["full"] == "" for e in got)
+
+
+HAND_DOC = {
+    "schema": "pass2-v2",
+    "scene": "ch1-s002",
+    "kind": "evt",
+    "producer": "hand",
+    "entries": [],
+}
+
+
+def test_a_hand_made_scene_is_not_asked_and_not_written(inp, tmp_path):
+    # ADR 0100: the scene editor's pass2.json is the scene's until the maintainer stops using it
+    out = tmp_path / "pass2.json"
+    raw = json.dumps(HAND_DOC).encode()
+    out.write_bytes(raw)
+    calls = []
+    got = run.run_scene(
+        inp, lambda b, n: calls.append(1) or good_answer(inp), "m:1", "d" * 64, CFG, 15.0, out
+    )
+    assert (
+        (got.status, got.detail) == ("hand", run.HAND) and calls == [] and out.read_bytes() == raw
+    )
+
+
+def test_an_unreadable_pass2_is_not_hand_made(tmp_path):
+    p = tmp_path / "pass2.json"
+    assert run.hand_made(p) is False
+    p.write_text("{not json", encoding="utf-8")
+    assert run.hand_made(p) is False
+    p.write_text(json.dumps({**HAND_DOC, "producer": "fleet-pass2"}), encoding="utf-8")
+    assert run.hand_made(p) is False
