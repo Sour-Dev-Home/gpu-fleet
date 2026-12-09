@@ -1219,6 +1219,9 @@ fleet-pass2 run --data <data> --chapter ch1 --table <table> [--scene ch1-s002 ..
   `entries_asked` and `entries_returned` count the entries a single-call scene's repair asked for and got back (ADR
   0096 amendment: the repair keeps the clean entries and re-asks only the failed ones; the whole scene when the
   answer was not JSON or malformed); both `null` when there was no repair, and for split scenes.
+  `swapped` counts the entries whose brief and full the code swapped because the brief was the longer (ADR 0096
+  amendment 2; any scene, windows included; `0` when none; no text). `entries_missing_reasked` counts the asked ids the
+  repair left out and one more small call asked for (single-call scenes only; `null` when there was no such call).
 - Exit code 1 when any scene failed or the chapter's inputs are missing.
 - An all-skipped run exits 0 (a skipped scene is logged with `status` "skipped" but is not a failure), so count the
   `skipped` lines in the console output or the run log before trusting the chapter.

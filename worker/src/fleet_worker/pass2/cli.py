@@ -495,7 +495,8 @@ def _run(a) -> int:
                                 "first_codes": out.first_codes, "seconds": round(seconds[0], 1),
                                 "num_ctx": ctx[0] or None, "windows": out.windows,
                                 "failed_call": out.failed_call, "entries_asked": out.entries_asked,
-                                "entries_returned": out.entries_returned}) + "\n")  # fmt: skip
+                                "entries_returned": out.entries_returned, "swapped": out.swapped,
+                                "entries_missing_reasked": out.entries_missing_reasked}) + "\n")  # fmt: skip
     return 1 if failed else 0
 
 

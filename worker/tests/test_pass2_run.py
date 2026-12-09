@@ -191,6 +191,105 @@ def test_a_partial_repair_that_is_not_json_fails_the_scene_as_json(inp, tmp_path
     assert got.entries_asked == 1 and got.entries_returned == 0
 
 
+def _mixed(entry):
+    """The model's mix-up: the long text in brief, the short one in full."""
+    return dict(entry, brief=entry["full"], full=entry["brief"])
+
+
+def test_a_brief_longer_than_its_full_is_swapped_and_counted(inp, tmp_path):
+    ans = good_answer(inp)
+    ans["entries"][1] = _mixed(ans["entries"][1])
+    out = tmp_path / "pass2.json"
+    got = run.run_scene(inp, lambda b, n: ans, "m:1", "d" * 64, CFG, 15.0, out)
+    assert got.status == "written" and got.swapped == 1 and got.first_codes == []
+    box = json.loads(out.read_text(encoding="utf-8"))["entries"][1]
+    assert box["brief"] == "A courier waits." and box["full"].startswith("A courier in a red")
+
+
+def test_the_swap_measures_lengths_as_the_rule_does_without_padding(inp, tmp_path):
+    # ch1-s003: a full padded with whitespace is longer raw but shorter to the brief-longer rule, which strips
+    ans = good_answer(inp)
+    mixed = _mixed(ans["entries"][1])
+    ans["entries"][1] = dict(mixed, full=mixed["full"] + " " * 80)
+    got = run.run_scene(inp, lambda b, n: ans, "m:1", "d" * 64, CFG, 15.0, tmp_path / "p.json")
+    assert got.status == "written" and got.swapped == 1
+
+
+def test_a_run_without_a_swap_counts_zero_and_equal_lengths_are_untouched(inp, tmp_path):
+    ans = good_answer(inp)
+    ans["entries"][1]["brief"] = ans["entries"][1]["full"] = "Same length text."
+    got = run.run_scene(inp, lambda b, n: ans, "m:1", "d" * 64, CFG, 15.0, tmp_path / "p.json")
+    assert got.status == "written" and got.swapped == 0
+
+
+def test_a_re_asked_entry_is_swapped_too(inp, tmp_path):
+    first = good_answer(inp)
+    first["entries"][0]["brief"] = "Ilse waits."
+    fixed = {"entries": [_mixed(good_answer(inp)["entries"][0])]}
+    ask, _ = _asker(first, fixed)
+    got = run.run_scene(inp, ask, "m:1", "d" * 64, CFG, 15.0, tmp_path / "pass2.json")
+    assert got.status == "written" and got.swapped == 1
+
+
+def test_a_window_answer_with_brief_longer_than_full_is_swapped_and_passes(inp, tmp_path):
+    part = [e for e in inp.skeleton if e["type"] == "silent"]
+    sub = dataclasses.replace(inp, skeleton=part)
+    ids = {e["id"] for e in part}
+    ans = {"entries": [_mixed(a) for a in good_answer(inp)["entries"] if a["id"] in ids]}
+    out = tmp_path / "w.json"
+    got = run.run_scene(sub, lambda b, n: ans, "m:1", "d" * 64, CFG, 15.0, out, partial=True)
+    assert got.status == "written" and got.swapped == len(part) and got.first_codes == []
+
+
+def _missing_case(inp):
+    first = good_answer(inp)
+    first["entries"][0]["brief"] = "Ilse waits."  # hard
+    first["entries"][1]["brief"] = "Ilse waits."  # hard
+    good = good_answer(inp)["entries"]
+    return first, good
+
+
+def test_a_re_ask_that_returns_one_of_two_gets_one_targeted_third_ask(inp, tmp_path):
+    first, good = _missing_case(inp)
+    calls = []
+    replies = [first, {"entries": [good[0]]}, {"entries": [good[1]]}]
+
+    def ask(b, note):
+        calls.append((b, note))
+        return replies[len(calls) - 1]
+
+    out = tmp_path / "pass2.json"
+    got = run.run_scene(inp, ask, "m:1", "d" * 64, CFG, 15.0, out)
+    assert got.status == "written" and len(calls) == 3
+    assert [e["id"] for e in calls[2][0]["entries"]] == [good[1]["id"]]
+    assert calls[2][1] == f"answer these ids: {good[1]['id']}"
+    assert got.entries_asked == 2 and got.entries_returned == 1 and got.entries_missing_reasked == 1
+    doc = json.loads(out.read_text(encoding="utf-8"))
+    assert [e["id"] for e in doc["entries"]] == [e["id"] for e in inp.skeleton]
+
+
+def test_no_third_ask_when_the_re_ask_returned_every_asked_id_even_if_one_is_broken(inp, tmp_path):
+    first, good = _missing_case(inp)
+    ask, calls = _asker(first, {"entries": [good[0], first["entries"][1]]})
+    got = run.run_scene(inp, ask, "m:1", "d" * 64, CFG, 15.0, tmp_path / "pass2.json")
+    assert got.status == "failed" and "name" in got.detail and len(calls) == 2
+    assert got.entries_missing_reasked is None
+
+
+def test_a_third_ask_that_omits_the_id_again_fails_as_missing_after_three_calls(inp, tmp_path):
+    first, good = _missing_case(inp)
+    calls = []
+    replies = [first, {"entries": [good[0]]}, {"entries": []}]
+
+    def ask(b, note):
+        calls.append(note)
+        return replies[len(calls) - 1]
+
+    got = run.run_scene(inp, ask, "m:1", "d" * 64, CFG, 15.0, tmp_path / "pass2.json")
+    assert got.status == "failed" and "missing" in got.detail and len(calls) == 3
+    assert got.entries_missing_reasked == 1
+
+
 COPIED = (
     "morning came late to the square"  # 6 words of the fixture's script (script_run_words is 6)
 )
@@ -475,3 +574,12 @@ def test_the_run_log_counts_are_null_for_a_first_try_pass(inp, tmp_path, monkeyp
     row = json.loads(log)
     assert row["status"] == "written" and len(sent) == 1
     assert row["entries_asked"] is None and row["entries_returned"] is None
+    assert row["swapped"] == 0 and row["entries_missing_reasked"] is None
+
+
+def test_the_run_log_counts_a_swap_and_no_text(inp, tmp_path, monkeypatch):
+    ans = good_answer(inp)
+    ans["entries"][1] = _mixed(ans["entries"][1])
+    log, _ = _cli_run(tmp_path / "c", monkeypatch, [ans])
+    row = json.loads(log)
+    assert row["status"] == "written" and row["swapped"] == 1 and "courier" not in log
