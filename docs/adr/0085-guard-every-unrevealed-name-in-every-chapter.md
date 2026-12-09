@@ -42,3 +42,33 @@ guarded from the reveal on, as before.
 
 - **Per-chapter scope (0070 as written):** fewer re-runs, but a character on screen before their reveal can be named.
 - **Guard on-screen characters only:** would need per-scene character detection that pass 1 does not produce.
+
+## Amendment (2026-12-08): a token speaker's stand-in is not a name
+
+**Status of this amendment:** Proposed.
+
+**Context.** On ch1-s004, pass 2 refused descriptions with code `name` ("names someone the game has not shown yet")
+because they said "the protagonist". The protagonist is a token speaker: its `names.json` row is
+`{speaker: "Protagonist", box: "<HERO_NAME>", forms: ["<HERO_NAME>"]}`, and the guard took every table speaker id,
+including the literal word "Protagonist". The bible requires that speaker's label to be exactly the token's stand-in
+from `scaffolding.json` `token_fallbacks` ("the protagonist", ADR 0067's amendment of 2026-12-04), and the review page
+and the worker's speaker bible already dropped words of that stand-in from their own guard. So pass 2 and the bible
+gave opposite answers on the same word.
+
+**Decision.** `guarded_names` (both copies: `fleet_worker.pass2.rules`, `fleet_review.pass2rules`) leaves out any
+guarded word said inside a token speaker's stand-in label. A token speaker is a row whose `speaker` or `box` is a key
+of `token_fallbacks`; the stand-in is read from that file, not hard-coded. The secret is the player's typed name: the
+token and its forms stay guarded, and so does a default name on the row (`{speaker: "Wren", box: "<HERO_NAME>"}`:
+"Wren" is not in "the protagonist"). The bible's guard and the speaker bible now call `guarded_names` with no filter of
+their own, so one rule serves all three checks. The shared golden file `review/tests/golden/pass2v2/names-view-guard.json`
+pins both cases for both packages.
+
+**Consequences.** A pass 2 result for a scene with the protagonist gets a new guard list, so its content key changes
+and it re-runs (ADR 0003); only ch1 has run. A different speaker whose id happens to be "the" or "protagonist" in any
+case would also leave the guard; no such speaker exists.
+
+| Chosen | Rejected | What we give up | Revisit when |
+|---|---|---|---|
+| Drop words of the token's stand-in from the guard, in `guarded_names` | Drop the token speaker's id whatever it is | Nothing on ch1; a default-name id stays guarded, so pass 2 must still use the stand-in or the token | The namer writes the hero under a default name that the game does show early |
+| One rule in `guarded_names` for pass 2 and the bible | Keep the filter only on the bible side (as before) | The bible-side filters are gone; their callers rely on `guarded_names` | A check needs a stricter guard than pass 2 |
+| Read the stand-in from `token_fallbacks` | Hard-code "Protagonist" | Nothing | A second token is added (it is covered by the same lookup) |

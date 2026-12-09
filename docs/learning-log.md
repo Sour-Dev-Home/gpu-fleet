@@ -1761,3 +1761,21 @@ which fill in the runbook's "Last drilled".
   load, so the file is merged in, not swapped in.
 - **The numbers:** no model call and no footage run (tests use invented data). The confirmed-bible test shows a
   confirmed bible stays confirmed after the file appears and becomes unconfirmed at the first answer.
+
+## 2026-12-08: "the protagonist" refused as a name on ch1-s004 (ADR 0085 amendment)
+
+- **What failed:** pass 2 refused ch1-s004 descriptions with code `name` ("names someone the game has not shown yet")
+  because they said "the protagonist". The guard takes every script-table speaker id, and the protagonist's id is the
+  literal word `Protagonist`; the hero's reveal comes later, so the word was guarded there. Yet the bible requires
+  that speaker's label to be exactly "the protagonist" (the token's stand-in from `token_fallbacks`). The review page
+  and the worker's speaker bible each filtered the stand-in's words out of their own copy of the guard; pass 2's
+  checks (worker and listening room) did not. Two checks, opposite answers on the same word.
+- **What was built:** the filter moved into `guarded_names` itself (worker and review copies, identical), and the two
+  bible-side filters now just call it. Token speakers are found through `token_fallbacks`, not a hard-coded id. The
+  token `<HERO_NAME>`, its forms and a default name on the row stay guarded. Two cases in the shared golden file pin
+  it for both packages.
+- **What was learned:** a fix applied at one call site ("the label passes on the page") leaves every other caller of
+  the same rule with the old answer. Put an exception in the function that owns the rule, and let a shared golden file
+  hold every caller to it.
+- **The numbers:** no model call (tests use invented data). New red tests: worker 2 failed of 5, review 3 failed of 9,
+  plus one golden case red in each package; all green after the change.
