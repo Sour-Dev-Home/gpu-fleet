@@ -27,6 +27,8 @@ class Outcome:
         None  # entries the repair call asked for; None when no repair (ADR 0096 amendment)
     )
     entries_returned: int | None = None  # entries the repair call's answer held
+    swapped: int = 0  # entries whose brief and full the code swapped (ADR 0096 amendment 2)
+    entries_missing_reasked: int | None = None  # asked entries the re-ask left out, asked once more
 
 
 def scene_doc(inp: SceneInput, key: str, model: str, digest: str, version: str, entries: list[dict],
@@ -92,6 +94,21 @@ def _without_unasked_importance(answer: dict | None, proposes: set[str]) -> dict
         for e in answer["entries"]
     ]
     return {**answer, "entries": entries}
+
+
+def _swapped(answer: dict | None) -> tuple[dict | None, int]:
+    """The model mixes up the two fields (ch1-s003): an entry whose brief is longer than its full gets them swapped
+    (ADR 0096 amendment 2). Deterministic; anything else goes to the checks unchanged."""
+    if not isinstance(answer, dict) or not isinstance(answer.get("entries"), list):
+        return answer, 0
+    n, out = 0, []
+    for e in answer["entries"]:
+        b, f = (e.get("brief"), e.get("full")) if isinstance(e, dict) else (None, None)
+        if isinstance(b, str) and isinstance(f, str) and len(b) > len(f):
+            e = {**e, "brief": f, "full": b}
+            n += 1
+        out.append(e)
+    return {**answer, "entries": out}, n
 
 
 NOT_JSON = {"path": "$", "code": "json", "message": "not JSON"}
@@ -160,8 +177,12 @@ def _single_call(inp: SceneInput, ask_fn: Callable[[dict, str], dict | None], mo
     proposes = {e["id"] for e in inp.skeleton if e["type"] in PROPOSES}
     order = {e["id"]: k for k, e in enumerate(inp.skeleton)}
 
+    swaps = [0]
+
     def ask(b: dict, note: str) -> dict | None:
-        return _without_unasked_importance(ask_fn(b, note), proposes)
+        a, n = _swapped(_without_unasked_importance(ask_fn(b, note), proposes))
+        swaps[0] += n
+        return a
 
     def check(answer: dict | None, skeleton: list[dict], partial: bool = False) -> list[dict]:
         if answer is None:
@@ -171,7 +192,7 @@ def _single_call(inp: SceneInput, ask_fn: Callable[[dict, str], dict | None], mo
     answer = ask(inp.bundle, "")
     problems = check(answer, inp.skeleton)
     first = sorted({p["code"] for p in problems})
-    asked = returned = None
+    asked = returned = reasked = None
     # ADR 0096: a text over its cap is soft (flagged; the reviewer shortens it and the export refuses it until then);
     # every other problem is hard. A length alone is not worth a repair that may break a hard rule.
     hard = [p for p in problems if p["code"] not in SOFT]
@@ -200,17 +221,34 @@ def _single_call(inp: SceneInput, ask_fn: Callable[[dict, str], dict | None], mo
                 problems = whole
             else:
                 got = [e for e in again["entries"] if isinstance(e, dict) and e.get("id") in owners]
+                have = {e["id"] for e in got}
+                lost = [e for e in redo if e["id"] not in have]
+                if lost:  # ADR 0096 amendment 2: one targeted ask for the ids the re-ask left out
+                    ids = {e["id"] for e in lost}
+                    sub2 = {
+                        **inp.bundle,
+                        "entries": [x for x in inp.bundle["entries"] if x["id"] in ids],
+                    }
+                    third = ask(sub2, "answer these ids: " + ", ".join(e["id"] for e in lost))
+                    reasked = len(lost)
+                    if not [p for p in check(third, lost, partial=True) if p["path"] == "$"]:
+                        got += [
+                            e
+                            for e in third["entries"]
+                            if isinstance(e, dict) and e.get("id") in ids
+                        ]
                 answer = {"entries": sorted([*kept.values(), *got], key=lambda e: order[e["id"]])}
                 problems = check(answer, inp.skeleton)
     hard = [p for p in problems if p["code"] not in SOFT]
     if hard:
         return Outcome(inp.scene, "failed", f"invalid after repair: {sorted({p['code'] for p in hard})}", first,
-                       entries_asked=asked, entries_returned=returned)  # fmt: skip
+                       entries_asked=asked, entries_returned=returned, swapped=swaps[0],
+                       entries_missing_reasked=reasked)  # fmt: skip
     entries = merge_entries(inp.skeleton, answer)
     doc = scene_doc(inp, key, model, digest, version, entries, problems, cps, cfg)
     _write_atomic(out_path, doc)
     return Outcome(inp.scene, "written", f"{len(entries)} entries", first, entries_asked=asked,
-                   entries_returned=returned)  # fmt: skip
+                   entries_returned=returned, swapped=swaps[0], entries_missing_reasked=reasked)  # fmt: skip
 
 
 def run_scene(inp: SceneInput, ask_fn: Callable[[dict, str], dict | None], model: str, digest: str, cfg: dict,
@@ -229,10 +267,11 @@ def run_scene(inp: SceneInput, ask_fn: Callable[[dict, str], dict | None], model
     if not partial:
         return _single_call(inp, ask_fn, model, digest, cfg, cps, out_path, key, version)
     # a split scene's window or recap call (ADR 0099): its own whole-call repair, unchanged by the ADR 0096 amendment
-    note, first, problems, answer = "", [], [], None
+    note, first, problems, answer, swaps = "", [], [], None, 0
     proposes = {e["id"] for e in inp.skeleton if e["type"] in PROPOSES}
     for attempt in (1, 2):
-        answer = _without_unasked_importance(ask_fn(inp.bundle, note), proposes)
+        answer, n = _swapped(_without_unasked_importance(ask_fn(inp.bundle, note), proposes))
+        swaps += n
         problems = (validate_answer(answer, inp.kind, inp.skeleton, inp.checks, cfg, partial=partial)
                     if answer is not None
                     else [{"path": "$", "code": "json", "message": "not JSON"}])  # fmt: skip
@@ -254,8 +293,9 @@ def run_scene(inp: SceneInput, ask_fn: Callable[[dict, str], dict | None], model
             "failed",
             f"invalid after repair: {sorted({p['code'] for p in hard})}",
             first,
+            swapped=swaps,
         )
     entries = merge_entries(inp.skeleton, answer)
     doc = scene_doc(inp, key, model, digest, version, entries, problems, cps, cfg)
     _write_atomic(out_path, doc)
-    return Outcome(inp.scene, "written", f"{len(entries)} entries", first)
+    return Outcome(inp.scene, "written", f"{len(entries)} entries", first, swapped=swaps)

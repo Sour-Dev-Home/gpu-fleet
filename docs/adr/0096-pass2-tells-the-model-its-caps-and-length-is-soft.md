@@ -93,3 +93,27 @@ Decision 2 above now covers the messages of `rules.validate_answer` only, which 
 | Same prompt `pass2-v4` | A new prompt version | No prompt-level steer | A prompt change is wanted anyway: a new version re-runs every scene, and v4 already says not to quote |
 | A note naming the problems | Sending the first answer back | The model does not see its own good texts | A longer prompt is affordable; it would not protect the clean entries anyway |
 | Single-call cards unchanged (R3) | An opening call for single-call scenes, as split scenes have | Cards keep failing `name` on some scenes | Cards keep failing `name`: it would re-run written scenes and give thinner cards |
+
+## Amendment 2 (2026-12-09, maintainer): swap a mixed-up brief and full; re-ask an entry the repair left out
+
+**Status:** Accepted (maintainer, 2026-12-09)
+
+**Context.** ch1-s003 failed after its one repair on `brief-longer` alone: the model put the long text in `brief`
+and the short one in `full`. ch1-s007's repair re-asked 2 entries and got 1 back (`entries_asked` 2,
+`entries_returned` 1), so the scene failed `missing`.
+
+**D1: swap in code.** Before any model answer is validated (first answer, re-ask, and every call of a split scene),
+an entry whose `brief` and `full` are both strings with `len(brief) > len(full)` has them swapped. No model call;
+caps still apply afterwards. Equal lengths and missing fields are untouched, so the rule's other codes still fire.
+The run log gains `swapped` (integer, `0` when none; no text).
+
+**D2: one targeted ask.** Single-call scenes only. After the re-ask, if an asked id is absent from its answer, one
+more call asks for only those ids (same prompt, the bundle holding only their entries, note
+`answer these ids: a, b`); its entries join as the repair's do and the joined answer is checked as the whole scene. An
+entry that is present but still broken is not re-asked: one repair stays one repair for broken text. The run log gains
+`entries_missing_reasked` (integer, `null` with no such call). Split scenes are unchanged.
+
+| Chosen | Rejected | What we give up | Revisit when |
+|---|---|---|---|
+| D1: swap the two fields in code | `brief-longer` made a soft flag; trimming the brief | A `full` that was meant short becomes a long brief; the reviewer sees it and cuts it | Swaps are frequent in the run log: a prompt change is then worth a new version |
+| D2: one targeted ask for omitted ids | Fail and wait for the next run; a second whole repair | Up to one more small call per scene | `entries_missing_reasked` is rarely above 0, or the third ask itself omits ids often |
