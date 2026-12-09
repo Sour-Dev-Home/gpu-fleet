@@ -186,3 +186,61 @@ def test_a_role_in_another_case_names_no_speaker():
     at = {"scene": "d1-s001", "order": 0}
     names = [{"speaker": "Ferryman", "box": "Ferryman", "forms": [], "shown_from": at}]
     assert rules.guarded_names(["Ferryman"], names, roles=["ferryman"]) == ["Ferryman"]
+
+
+@pytest.fixture
+def inp(tmp_path):
+    from fleet_worker.pass2 import bundle
+    from pass2_fixtures import make_chapter
+
+    make_chapter(tmp_path / "data", tmp_path / "table")
+    ch = bundle.load_chapter(tmp_path / "data", "ch1", tmp_path / "table")
+    return bundle.build_scene(ch, tmp_path / "data", "ch1-s002", config.defaults(), 15.0)
+
+
+def test_partial_skips_only_the_whole_scene_structure_check(inp):
+    cfg = config.defaults()
+    # a window of an evt scene: no orientation, seq not 1..n
+    part = [e for e in inp.skeleton if e["type"] == "silent"]
+    answer = {
+        "entries": [
+            {
+                "id": e["id"],
+                "brief": "A courier waits.",
+                "full": "A courier waits by the tower.",
+                "importance": "detail",
+            }
+            for e in part
+        ]
+    }
+    with pytest.raises(rules.SkeletonError):
+        rules.validate_answer(answer, inp.kind, part, inp.checks, cfg)
+    assert rules.validate_answer(answer, inp.kind, part, inp.checks, cfg, partial=True) == []
+
+
+def test_partial_still_refuses_a_repeated_id_or_a_foreign_type(inp):
+    cfg = config.defaults()
+    part = [e for e in inp.skeleton if e["type"] == "silent"]
+    answer = {"entries": []}
+    with pytest.raises(rules.SkeletonError, match="repeat"):
+        rules.validate_answer(answer, inp.kind, [part[0], part[0]], inp.checks, cfg, partial=True)
+    with pytest.raises(rules.SkeletonError, match="cannot hold card"):
+        rules.validate_answer(
+            answer, inp.kind, [{**part[0], "type": "card"}], inp.checks, cfg, partial=True
+        )
+
+
+def test_partial_still_applies_the_other_rules(inp):
+    cfg = config.defaults()
+    part = [e for e in inp.skeleton if e["type"] == "silent"]
+    answer = {
+        "entries": [
+            {"id": e["id"], "brief": "x", "full": "y", "importance": "detail"} for e in part
+        ]
+        + [{"id": "silent:99", "brief": "x", "full": "y", "importance": "detail"}]
+    }
+    codes = {
+        p["code"]
+        for p in rules.validate_answer(answer, inp.kind, part, inp.checks, cfg, partial=True)
+    }
+    assert "extra" in codes

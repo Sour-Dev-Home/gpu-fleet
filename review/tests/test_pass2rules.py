@@ -434,3 +434,38 @@ def test_a_role_in_another_case_names_no_speaker():
     at = {"scene": "d1-s001", "order": 0}
     names = [{"speaker": "Ferryman", "box": "Ferryman", "forms": [], "shown_from": at}]
     assert pass2rules.guarded_names(["Ferryman"], names, roles=["ferryman"]) == ["Ferryman"]
+
+
+def _window():
+    """A window of an evt scene: two silent entries, no orientation, seq not 1..n."""
+    part = [{"id": f"silent:e:{i}", "seq": i + 1, "type": "silent", "shots": []} for i in (3, 4)]
+    answer = {
+        "entries": [
+            {
+                "id": e["id"],
+                "brief": "A courier waits.",
+                "full": "A courier waits.",
+                "importance": "detail",
+            }
+            for e in part
+        ]
+    }
+    return part, answer, pass2rules.Checks(guarded=[], shown={}, script=[], literals=[])
+
+
+def test_partial_skips_only_the_whole_scene_check_in_the_mirror_too():
+    part, answer, checks = _window()
+    cfg = pass2rules.defaults()
+    with pytest.raises(pass2rules.SkeletonError):
+        pass2rules.validate_answer(answer, "evt", part, checks, cfg)
+    assert pass2rules.validate_answer(answer, "evt", part, checks, cfg, partial=True) == []
+
+
+def test_partial_still_refuses_a_repeated_id_or_a_foreign_type_in_the_mirror():
+    part, answer, checks = _window()
+    cfg = pass2rules.defaults()
+    with pytest.raises(pass2rules.SkeletonError, match="repeat"):
+        pass2rules.validate_answer(answer, "evt", [part[0], part[0]], checks, cfg, partial=True)
+    foreign = [{**part[0], "type": "card"}]
+    with pytest.raises(pass2rules.SkeletonError, match="cannot hold card"):
+        pass2rules.validate_answer(answer, "evt", foreign, checks, cfg, partial=True)
