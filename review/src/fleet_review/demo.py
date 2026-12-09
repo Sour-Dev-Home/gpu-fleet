@@ -194,6 +194,18 @@ MACHINE = {
         },
     },
 }  # fmt: skip
+FAILED_SCENE = (
+    "d1-s001"  # the movie: the scene editor's demo starts from its failed answer (ADR 0100)
+)
+FAILED_TEXTS = {  # invented; the card names Cass before the game shows her, the recap is empty
+    "card": (
+        "Cass watches the harbour.",
+        "Cass watches the harbour from the sea wall as the boats come in.",
+    ),
+    "silent:1": ("A gull lands.", "A gull lands on the harbour rail."),
+    "silent:2": ("The bell sways.", "The harbour bell sways in the wind."),
+    "recap": ("", ""),
+}
 # An invented pass2-v2 hand draft for d1-s003, beside the v1 drafts above (v1 coverage stays): its typed entries by
 # id, the texts and the importance the room plays them by (the detail box only cues at verbosity essential and F reads
 # it; the essential silent entry and the orientation play by themselves). The skeleton (ids, anchors, shots) is built from the scene by pass 2's own rules.
@@ -490,6 +502,22 @@ def _bible_draft() -> dict:
             ]}  # fmt: skip
 
 
+def _failed_answer(s: dict, rows: list[dict], lines: list[dict], cfg: dict) -> dict:
+    """An invented pass2.failed.json for the movie, in fleet_worker.pass2.run's shape (ADR 0100)."""
+    sk = pass2rules.build_skeleton(s["kind"], s["start"], s["end"], lines, [], pass2rules.merge_shots(rows), cfg,
+                                   cfg["fallback_cps"])  # fmt: skip
+    entries = []
+    for e in sk["entries"]:
+        brief, full = FAILED_TEXTS[e["id"]]
+        entries.append(
+            {**e, "brief": brief, "full": full}
+            | ({"importance": "detail"} if e["type"] == "silent" else {})
+        )
+    return {"schema": "pass2-failed-v1", "scene": s["scene"], "kind": s["kind"], "key": "0" * 64,
+            "prompt_version": "pass2-v4", "model": "demo-model", "entries": entries,
+            "problems": [{"id": "card", "code": "name"}, {"id": "recap", "code": "empty"}]}  # fmt: skip
+
+
 def _write_pass2(data: Path) -> None:
     """names.json, shots, a hand draft per room scene and an invented pass2.json for d1-s002, joined by pass 2's own
     rules; a pass2-v2 typed draft for V2_SCENE; an invented speaker-first bible draft."""
@@ -548,6 +576,10 @@ def _write_pass2(data: Path) -> None:
             if "firstLineAt" in j:
                 doc["firstLineAt"] = j["firstLineAt"]
             (folder / name).write_text(json.dumps(doc, indent=1) + "\n", encoding="utf-8")
+        if s["scene"] == FAILED_SCENE:
+            (folder / "pass2.failed.json").write_text(
+                json.dumps(_failed_answer(s, rows, lines, cfg), indent=1) + "\n", encoding="utf-8"
+            )
 
 
 def _is_link(p: Path) -> bool:
@@ -568,7 +600,7 @@ def build(data: Path, run: Callable[[list[str]], None] | None = None) -> Path:
         raise DemoError(f"{data} has files and is not a demo folder; pick an empty or new one")
     written = [MARKER, VIDEO, "d1", "d1/borders.json", "d1/lines.json", "d1/heard.json", "d1/report.json",
                "d1/names.json", "d1/bible.draft.json", "d1-s001", "d1-s001/manifest.tsv", "d1-s001/pass2-draft.json",
-               "d1-s002", "d1-s002/card-draft.json", "d1-s002/manifest.tsv", "d1-s002/pass2-draft.json",
+               "d1-s001/pass2.failed.json", "d1-s002", "d1-s002/card-draft.json", "d1-s002/manifest.tsv", "d1-s002/pass2-draft.json",
                "d1-s002/pass2.json", "d1-s003", "d1-s003/manifest.tsv", "d1-s003/pass2-draft.json", "d1-s003/pass2.json", "review", "review/corrections.db", "review/pass2-config.json",
                "review/speech-rate.json", "review/speech-rate.prev.json", "review/reference-scenes.json", "table", "table/script-table.jsonl",
                "table/evt-timeline.jsonl", "names", "names/names.json"]  # fmt: skip

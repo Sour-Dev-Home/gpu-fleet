@@ -6,7 +6,9 @@
 // excused nothing, fails as stale. The rules are design-rules.mjs (unit-checked in js-check.mjs).
 //   node review/tools/design-check.mjs                 (needs uv, ffmpeg, Node 22+ and Microsoft Edge)
 //   node review/tools/design-check.mjs --mutate NAME   (proves one rule red on /styleguide; NAME in MUTATIONS)
-import { click, sleep, startDemo, startEdge } from "./cdp.mjs";
+import { existsSync, readFileSync, unlinkSync } from "node:fs";
+import { join } from "node:path";
+import { click, demoFolder, sleep, startDemo, startEdge } from "./cdp.mjs";
 import { CIRCLE, COLOUR_RULES, CONTROLS, EDGED, KINDS, contrast, findings, judge, luminance, over, parseColor, stripUserAction }
   from "./design-rules.mjs";
 
@@ -38,6 +40,7 @@ const ROUTES = [
   ["/chapter/d1/bible", `document.querySelectorAll('figure.tile').length >= 1 && ${images}`, "lightbox"],
   ["/scene/d1-s003/pass2", `!!document.getElementById('save-review') && ${images}`],
   ["/scene/d1-s003/listen", `document.getElementById('listen').dataset.ready === '1' && ${V}.readyState >= 2`],
+  ["/scene/d1-s001/edit", `document.getElementById('edit')?.dataset.ready === '1' && ${V}.readyState >= 2`, "editor draft"],
   ["/history/d1-s003", "true"],
   ["/leftover/d1/128.000-136.000", `${V}.readyState >= 2`],
   ["/names", "!!document.querySelector('article.nrow')", "open row"],
@@ -181,6 +184,8 @@ const LIB = [parseColor, over, luminance, contrast, stripUserAction].map(f => f.
 let demo, b;
 try {
   demo = await startDemo("fleet-review-design-check");
+  const v1 = join(demoFolder("fleet-review-design-check"), "d1-s001", "pass2-draft.json");
+  if (existsSync(v1) && !JSON.parse(readFileSync(v1, "utf8")).schema) unlinkSync(v1); // the editor opens v2 only
   b = await startEdge({ width: 1440, height: 900 });
   // both features in one call: setEmulatedMedia replaces the whole set
   const media = dark => b.send("Emulation.setEmulatedMedia", { features: [
@@ -195,6 +200,12 @@ try {
     lightbox: async () => {
       await click(b, "figure.tile button.thumb");
       await b.until("document.getElementById('lightbox').open", 5000);
+    },
+    "editor draft": async () => { // the editor on d1-s001: the first visit starts a draft from the failed answer
+      if (await b.js("!document.getElementById('start').hidden")) {
+        await click(b, "#start-failed");
+        await b.until("document.querySelectorAll('#entries > li').length === 4", 10000);
+      }
     },
     "open row": async () => {
       await click(b, "article.nrow .open-row");

@@ -1800,6 +1800,23 @@ test("editor: the primary follows the state", () => {
   assert.equal(EP.USE, "Use as the scene's pass 2");
 });
 
+test("editor: a draft (draft=true) may hold empty texts and no importance; only shape and a bad importance block Save", () => {
+  const sk = [{ id: "card", seq: 1, type: "card", shots: [] }, { id: "silent:1", seq: 2, type: "silent", shots: [1] }];
+  const checks = { guarded: ["Tam"], shown: {}, script: [], literals: [], marks: [], exact: [] };
+  const v = (entries, draft) => plain(EP.validateAnswer({ entries }, "movie", sk, checks, DEFAULTS, SC, draft)).map(p => p.code).sort();
+  const half = [{ id: "card", brief: "", full: "Tam waits." }, { id: "silent:1", brief: "", full: "", importance: null }];
+  assert.deepStrictEqual(v(half, true), ["name"]); // the problems a draft keeps are not refusals
+  assert.deepStrictEqual(v(half, false), ["empty", "empty", "empty", "importance", "name"]);
+  assert.deepStrictEqual(v([half[0], { ...half[1], importance: "maybe" }], true), ["importance", "name"]);
+  assert.deepStrictEqual(v([half[0], { ...half[1], tone: "x" }], true), ["field", "name"]);
+  assert.deepStrictEqual(v([half[0]], true), ["missing", "name"]);
+  const data = { draft: { kind: "movie", entries: sk.map((e, i) => ({ ...e, ...half[i] })) }, checks, config: DEFAULTS, scaffolding: SC };
+  assert.deepStrictEqual(plain(EP.saveBlocks(data, half)), []);
+  assert.deepStrictEqual(plain(EP.saveBlocks(data, [half[0], { ...half[1], importance: "maybe" }])).map(p => p.code), ["importance"]);
+  assert.deepStrictEqual(plain(EP.primaryState({ dirty: true, hard: 0, inUse: false, blocked: 1 })),
+    { act: "save", label: "Save", disabled: true, why: EP.SAVE_BLOCKED });
+});
+
 test("editor: Next problem goes round from the current entry; none left is -1", () => {
   const s = ["clean", "problem", "clean", "over"];
   assert.equal(EP.nextProblem(s, -1), 1);
