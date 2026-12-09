@@ -100,7 +100,8 @@
   // (payload.save_refuses, editor.py's SAVE_REFUSES); this default is for a caller without a payload (js-check)
   const SAVE_REFUSES = ["schema", "extra", "duplicate", "field", "missing", "importance"];
   const SAVE_BLOCKED = "These texts do not fit the draft's entries: reload the page.";
-  const NO_SCRIPT = "Use needs the script table: start fleet-review with --table.";
+  // pass2rules.NO_SCRIPT, as a sentence: the server's refusal and the page's reason say the same thing
+  const NO_SCRIPT = "The script-run check needs the script table: start fleet-review with --table.";
   function saveBlocks(data, answers) {
     const refuses = new Set(data.save_refuses || SAVE_REFUSES);
     return validateAnswer({ entries: answers }, data.draft.kind, skeletonOf(data.draft), data.checks, data.config,

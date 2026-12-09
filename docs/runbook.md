@@ -741,7 +741,7 @@ recovering a dead worker: live on 2026-11-29 (Colab run above).
      is `<scene>/pass2-draft.json`. **Save** keeps it; **Use as the scene's pass 2** writes a hand-made `pass2.json`
      (`producer: "hand"`) once no entry has a hard problem, keeping the file it replaced (`pass2.before-hand.json`
      for a model's, `pass2.hand.json` for an earlier hand-made one); Undo in its toast puts that file back. Use needs
-     `--table` unless the draft started from the model's answer. **Stop using** moves the hand-made file aside to
+     `--table` unless the draft carries its own checks (one started from the model's answer does). **Stop using** moves the hand-made file aside to
      `pass2.hand.json`, so the next `fleet-pass2 run` writes the scene again. While a hand-made `pass2.json` is in
      place, `fleet-pass2 run` leaves the scene alone (run log `status: "hand"`); it does not notice later changes to
      the scene's borders, lines or names, so after such a change, Stop using and run pass 2, or edit again.
