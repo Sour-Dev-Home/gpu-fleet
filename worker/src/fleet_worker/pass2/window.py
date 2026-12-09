@@ -266,6 +266,13 @@ def run_split(
         first |= set(out.first_codes)
         swapped += out.swapped
         if got is None:
+            if out.status == "failed":  # ADR 0100: passed calls plus the failing call's last answer
+                done = {e["id"]: e for e in written}
+                done |= {e["id"]: e for e in runner.lenient_entries(skeleton, out.answer)}
+                rest = runner.lenient_entries(inp.skeleton, None)
+                entries = [done.get(e["id"], e) for e in rest]
+                runner.keep_failed(out_path, runner.failed_doc(
+                    inp, key, model, config.WINDOW_PROMPT, entries, out.problems or []))  # fmt: skip
             return runner.Outcome(
                 inp.scene,
                 "failed",
@@ -286,6 +293,11 @@ def run_split(
     problems = validate_answer(answer, inp.kind, inp.skeleton, inp.checks, cfg)
     hard = sorted({p["code"] for p in problems if p["code"] not in runner.SOFT})
     if hard:
+        ids = {e["id"] for e in inp.skeleton}
+        bad = [p for p in problems if p["code"] not in runner.SOFT]
+        runner.keep_failed(out_path, runner.failed_doc(
+            inp, key, model, config.WINDOW_PROMPT, runner.lenient_entries(inp.skeleton, answer),
+            runner.problem_ids(bad, answer, ids)))  # fmt: skip
         return runner.Outcome(
             inp.scene, "failed", f"joined: {hard}", sorted(first), n, "joined", swapped=swapped
         )
@@ -295,6 +307,7 @@ def run_split(
     )
     doc["windows"] = n
     runner._write_atomic(out_path, doc)
+    runner.drop_failed(out_path)
     return runner.Outcome(
         inp.scene,
         "written",

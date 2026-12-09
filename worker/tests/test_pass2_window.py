@@ -495,3 +495,38 @@ def test_a_recap_call_too_big_for_the_largest_context_skips_before_any_call(
                            budget=small(inp))  # fmt: skip
     assert res.status == "skipped" and "recap" in res.detail and asked == []
     assert not (out.parent / "pass2.windows").exists()
+
+
+def test_a_failed_window_keeps_the_passed_entries_and_the_failing_answer(inp, tmp_path):
+    # ADR 0100: a split scene's failed file holds every passed call's entries and the failing call's last answer
+    out = tmp_path / "ch1-s002" / "pass2.json"
+    out.parent.mkdir(parents=True)
+    calls = []
+
+    def ask(b, note):
+        calls.append(1)
+        a = answer_for(b)
+        if len(calls) >= 3:  # window 2 and its repair: an unknown field is a hard problem
+            a["entries"][0]["brief"] = "A lantern swings."
+            a["entries"][0]["colour"] = "red"
+        return a
+
+    got = window.run_split(inp, ask, "m:1", "d" * 64, CFG, 15.0, out, budget=small(inp))
+    assert got.status == "failed" and not out.exists()
+    doc = json.loads((out.parent / "pass2.failed.json").read_text(encoding="utf-8"))
+    assert doc["schema"] == "pass2-failed-v1" and doc["prompt_version"] == config.WINDOW_PROMPT
+    assert [e["id"] for e in doc["entries"]] == [e["id"] for e in inp.skeleton]
+    briefs = [e["brief"] for e in doc["entries"]]
+    assert "A lantern swings." in briefs and "A courier waits." in briefs
+    assert {"field"} <= {p["code"] for p in doc["problems"]}
+    assert all(set(p) == {"id", "code"} for p in doc["problems"])
+
+
+def test_a_written_split_scene_deletes_an_old_failed_file(inp, tmp_path):
+    out = tmp_path / "ch1-s002" / "pass2.json"
+    out.parent.mkdir(parents=True)
+    (out.parent / "pass2.failed.json").write_text("{}", encoding="utf-8")
+    got = window.run_split(
+        inp, lambda b, n: answer_for(b), "m:1", "d" * 64, CFG, 15.0, out, budget=small(inp)
+    )
+    assert got.status == "written" and not (out.parent / "pass2.failed.json").exists()

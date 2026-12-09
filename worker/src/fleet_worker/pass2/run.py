@@ -5,14 +5,16 @@ import json
 import os
 import re
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from .bundle import SceneInput, budget, cache_key, checks_doc
-from .rules import PROPOSES, run_in, script_runs, validate_answer
+from .rules import IMPORTANCE, PROPOSES, run_in, script_runs, validate_answer
 
 PROMPT = "pass2-v4"  # v3 plus each bible entity's via, seen or spoken (ADR 0097); v3 added the caps (ADR 0096)
 SOFT = frozenset({"cap"})  # problems that flag a written scene instead of failing it (ADR 0096)
+FAILED = "pass2.failed.json"  # a failed scene's last answer, for the scene editor (ADR 0100); never logged
+FAILED_SCHEMA = "pass2-failed-v1"
 
 
 @dataclass(frozen=True)
@@ -29,6 +31,10 @@ class Outcome:
     entries_returned: int | None = None  # entries the repair call's answer held
     swapped: int = 0  # entries whose brief and full the code swapped (ADR 0096 amendment 2)
     entries_missing_reasked: int | None = None  # asked entries the re-ask left out, asked once more
+    # a split call's last answer and its [{id, code}] (ADR 0100): run_split writes them to the failed file. Never in a
+    # repr or a log: the answer holds derived text
+    answer: dict | None = field(default=None, repr=False, compare=False)
+    problems: list[dict] | None = field(default=None, repr=False, compare=False)
 
 
 def scene_doc(inp: SceneInput, key: str, model: str, digest: str, version: str, entries: list[dict],
@@ -70,6 +76,63 @@ def answer_flags(entries: list[dict], cps: float, margin: float) -> list[dict]:
             )
     return ([{"flag": "pause-needed", "reasons": pause}] if pause else []) + (
         [{"flag": "gap-overflow", "reasons": over}] if over else [])  # fmt: skip
+
+
+def lenient_entries(skeleton: list[dict], answer: dict | None) -> list[dict]:
+    """The skeleton with whatever the answer gave each entry (ADR 0100): brief and full when they are strings (else
+    empty), importance where the type proposes one and the value is known (else None). Never raises on a bad
+    answer: a failed answer is kept as far as it goes."""
+    got: dict[str, dict] = {}
+    if isinstance(answer, dict) and isinstance(answer.get("entries"), list):
+        for e in answer["entries"]:
+            if isinstance(e, dict) and isinstance(e.get("id"), str):
+                got.setdefault(e["id"], e)
+    out = []
+    for s in skeleton:
+        a = got.get(s["id"], {})
+        m = dict(s)
+        for k in ("brief", "full"):
+            m[k] = a[k].strip() if isinstance(a.get(k), str) else ""
+        if s["type"] in PROPOSES:
+            m["importance"] = a.get("importance") if a.get("importance") in IMPORTANCE else None
+        out.append(m)
+    return out
+
+
+def problem_ids(problems: list[dict], answer: dict | None, ids: set[str]) -> list[dict]:
+    """[{id, code}] for the failed file: the skeleton entry each problem belongs to (None for the whole answer or an
+    entry the skeleton does not hold), once each. Never a message: messages may name characters, and the editor
+    checks the texts again itself."""
+    out: list[dict] = []
+    for p in problems:
+        try:
+            eid = _entry_of(p, answer, ids)
+        except (
+            IndexError,
+            KeyError,
+            TypeError,
+        ):  # a path into an answer that is not {entries: [...]}
+            eid = None
+        row = {"id": eid if eid in ids else None, "code": p["code"]}
+        if row not in out:
+            out.append(row)
+    return out
+
+
+def failed_doc(inp: SceneInput, key: str, model: str, version: str, entries: list[dict],
+               problems: list[dict]) -> dict:  # fmt: skip
+    return {"schema": FAILED_SCHEMA, "scene": inp.scene, "kind": inp.kind, "key": key, "prompt_version": version,
+            "model": model, "entries": entries, "problems": problems}  # fmt: skip
+
+
+def keep_failed(out_path: Path, doc: dict) -> None:
+    """Beside pass2.json, atomically; the next failure replaces it (ADR 0100)."""
+    _write_atomic(out_path.with_name(FAILED), doc)
+
+
+def drop_failed(out_path: Path) -> None:
+    """A written scene has no failed answer any more."""
+    out_path.with_name(FAILED).unlink(missing_ok=True)
 
 
 def _write_atomic(path: Path, doc: dict) -> None:
@@ -191,6 +254,7 @@ def _single_call(inp: SceneInput, ask_fn: Callable[[dict, str], dict | None], mo
         return validate_answer(answer, inp.kind, skeleton, inp.checks, cfg, partial=partial)
 
     answer = ask(inp.bundle, "")
+    last = answer  # the last answer that parsed: what the failed file keeps (ADR 0100)
     problems = check(answer, inp.skeleton)
     first = sorted({p["code"] for p in problems})
     asked = returned = reasked = None
@@ -204,6 +268,7 @@ def _single_call(inp: SceneInput, ask_fn: Callable[[dict, str], dict | None], mo
         note = _note(hard, answer, set(order), runs, n)
         if None in owners:
             answer = ask(inp.bundle, note)
+            last = answer if answer is not None else last
             problems = check(answer, inp.skeleton)
             asked, returned = len(inp.skeleton), _count(answer)
         else:
@@ -239,15 +304,19 @@ def _single_call(inp: SceneInput, ask_fn: Callable[[dict, str], dict | None], mo
                             if isinstance(e, dict) and e.get("id") in ids
                         ]
                 answer = {"entries": sorted([*kept.values(), *got], key=lambda e: order[e["id"]])}
+                last = answer
                 problems = check(answer, inp.skeleton)
     hard = [p for p in problems if p["code"] not in SOFT]
     if hard:
+        keep_failed(out_path, failed_doc(inp, key, model, version, lenient_entries(inp.skeleton, last),
+                                         problem_ids(hard, answer, set(order))))  # fmt: skip
         return Outcome(inp.scene, "failed", f"invalid after repair: {sorted({p['code'] for p in hard})}", first,
                        entries_asked=asked, entries_returned=returned, swapped=swaps[0],
                        entries_missing_reasked=reasked)  # fmt: skip
     entries = merge_entries(inp.skeleton, answer)
     doc = scene_doc(inp, key, model, digest, version, entries, problems, cps, cfg)
     _write_atomic(out_path, doc)
+    drop_failed(out_path)
     return Outcome(inp.scene, "written", f"{len(entries)} entries", first, entries_asked=asked,
                    entries_returned=returned, swapped=swaps[0], entries_missing_reasked=reasked)  # fmt: skip
 
@@ -268,11 +337,12 @@ def run_scene(inp: SceneInput, ask_fn: Callable[[dict, str], dict | None], model
     if not partial:
         return _single_call(inp, ask_fn, model, digest, cfg, cps, out_path, key, version)
     # a split scene's window or recap call (ADR 0099): its own whole-call repair, unchanged by the ADR 0096 amendment
-    note, first, problems, answer, swaps = "", [], [], None, 0
+    note, first, problems, answer, swaps, last = "", [], [], None, 0, None
     proposes = {e["id"] for e in inp.skeleton if e["type"] in PROPOSES}
     for attempt in (1, 2):
         answer, n = _swapped(_without_unasked_importance(ask_fn(inp.bundle, note), proposes))
         swaps += n
+        last = answer if answer is not None else last
         problems = (validate_answer(answer, inp.kind, inp.skeleton, inp.checks, cfg, partial=partial)
                     if answer is not None
                     else [{"path": "$", "code": "json", "message": "not JSON"}])  # fmt: skip
@@ -295,6 +365,8 @@ def run_scene(inp: SceneInput, ask_fn: Callable[[dict, str], dict | None], model
             f"invalid after repair: {sorted({p['code'] for p in hard})}",
             first,
             swapped=swaps,
+            answer=last,
+            problems=problem_ids(hard, answer, {e["id"] for e in inp.skeleton}),
         )
     entries = merge_entries(inp.skeleton, answer)
     doc = scene_doc(inp, key, model, digest, version, entries, problems, cps, cfg)

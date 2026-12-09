@@ -583,3 +583,59 @@ def test_the_run_log_counts_a_swap_and_no_text(inp, tmp_path, monkeypatch):
     log, _ = _cli_run(tmp_path / "c", monkeypatch, [ans])
     row = json.loads(log)
     assert row["status"] == "written" and row["swapped"] == 1 and "courier" not in log
+
+
+def test_a_failed_scene_keeps_its_last_answer_beside_the_scene(inp, tmp_path):
+    # ADR 0100: the scene editor starts from the answer pass 2 could not write
+    first = good_answer(inp)
+    first["entries"][0]["brief"] = "Ilse waits."
+    ask, _ = _asker(first, {"entries": [first["entries"][0]]})
+    out = tmp_path / "pass2.json"
+    got = run.run_scene(inp, ask, "m:1", "d" * 64, CFG, 15.0, out)
+    assert got.status == "failed" and not out.exists()
+    doc = json.loads((tmp_path / run.FAILED).read_text(encoding="utf-8"))
+    assert (doc["schema"], doc["scene"], doc["kind"], doc["model"], doc["prompt_version"]) == (
+        "pass2-failed-v1", inp.scene, inp.kind, "m:1", run.PROMPT,
+    )  # fmt: skip
+    assert doc["key"] == bundle.cache_key(inp, "d" * 64, run.PROMPT)
+    assert [e["id"] for e in doc["entries"]] == [e["id"] for e in inp.skeleton]
+    assert doc["entries"][0]["brief"] == "Ilse waits."
+    assert all({"type", "seq", "shots", "brief", "full"} <= set(e) for e in doc["entries"])
+    assert {"id": inp.skeleton[0]["id"], "code": "name"} in doc["problems"]
+    assert all(set(p) == {"id", "code"} for p in doc["problems"])
+    assert "Ilse" not in json.dumps(doc["problems"]) and "Ilse" not in repr(got)
+
+
+def test_a_not_json_failure_keeps_empty_entries(inp, tmp_path):
+    out = tmp_path / "pass2.json"
+    got = run.run_scene(inp, lambda b, n: None, "m:1", "d" * 64, CFG, 15.0, out)
+    doc = json.loads((tmp_path / run.FAILED).read_text(encoding="utf-8"))
+    assert got.status == "failed"
+    assert all(e["brief"] == "" and e["full"] == "" for e in doc["entries"])
+    assert all(e["importance"] is None for e in doc["entries"] if e["type"] in ("box", "silent"))
+    assert doc["problems"] == [{"id": None, "code": "json"}]
+
+
+def test_the_next_failure_replaces_the_failed_file(inp, tmp_path):
+    out = tmp_path / "pass2.json"
+    run.run_scene(inp, lambda b, n: None, "m:1", "d" * 64, CFG, 15.0, out)
+    first = good_answer(inp)
+    first["entries"][0]["brief"] = "Ilse waits."
+    ask, _ = _asker(first, {"entries": [first["entries"][0]]})
+    run.run_scene(inp, ask, "m:1", "d" * 64, CFG, 15.0, out)
+    doc = json.loads((tmp_path / run.FAILED).read_text(encoding="utf-8"))
+    assert doc["entries"][0]["brief"] == "Ilse waits."
+
+
+def test_a_written_scene_deletes_an_old_failed_file(inp, tmp_path):
+    out = tmp_path / "pass2.json"
+    (tmp_path / run.FAILED).write_text("{}", encoding="utf-8")
+    got = run.run_scene(inp, lambda b, n: good_answer(inp), "m:1", "d" * 64, CFG, 15.0, out)
+    assert got.status == "written" and not (tmp_path / run.FAILED).exists()
+
+
+def test_lenient_entries_never_raises_on_a_bad_answer(inp):
+    for bad in (None, [], {"entries": "x"}, {"entries": [1, {"id": 3}, {"id": "nope"}]}):
+        got = run.lenient_entries(inp.skeleton, bad)
+        assert [e["id"] for e in got] == [e["id"] for e in inp.skeleton]
+        assert all(e["brief"] == "" and e["full"] == "" for e in got)
