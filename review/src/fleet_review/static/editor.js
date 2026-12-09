@@ -137,17 +137,22 @@
     const c = E.contextOf(e, spanAt(i), data.context.shots, data.context.lines);
     const panel = el("div", "ref-panel ctx2"), shots = el("div"), lines = el("div");
     const sl = el("ul", "rail-links"), ll = el("ul", "rail-links");
-    for (const s of c.shots) {
-      const li = el("li"), note = E.shotNote(s);
+    const notes = E.shotNotes(c.shots);
+    c.shots.forEach((s, k) => {
+      const li = el("li"), note = notes[k];
       li.append(el("b", "", `Shot ${s.shot}`), " ", el("span", "dim", E.mss(s.t)));
       if (note) li.append(el("br"), note);
       sl.appendChild(li);
-    }
+    });
     if (!c.shots.length) sl.appendChild(el("li", "dim", "No shots in this span."));
     for (const l of c.lines) ll.appendChild(lineItem(l));
     if (c.before) { const li = lineItem(c.before); li.prepend(el("span", "dim", "Just before: ")); ll.appendChild(li); }
     if (!c.lines.length && !c.before) ll.appendChild(el("li", "dim", "No lines in this span."));
-    shots.append(el("p", "sect", "Shots"), sl);
+    if (e.type === "recap" && c.shots.length) { // its span is the whole scene: the list folds closed
+      const d = el("details", "how");
+      d.append(el("summary", "", `Shots (${c.shots.length})`), sl);
+      shots.append(d);
+    } else shots.append(el("p", "sect", "Shots"), sl);
     lines.append(el("p", "sect", "Lines in this span"), ll);
     panel.append(shots, lines);
     return panel;
