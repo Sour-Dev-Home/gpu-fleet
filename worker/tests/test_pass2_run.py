@@ -162,6 +162,16 @@ def test_a_json_failure_re_asks_the_whole_scene(inp, tmp_path):
     assert got.entries_asked == len(inp.skeleton) == got.entries_returned
 
 
+def test_a_note_names_an_unknown_id_and_never_an_index_into_an_answer_the_model_cannot_see(
+    inp, tmp_path
+):
+    first = good_answer(inp)
+    first["entries"].append({**first["entries"][0], "id": "zzz"})
+    ask, calls = _asker(first, good_answer(inp))
+    run.run_scene(inp, ask, "m:1", "d" * 64, CFG, 15.0, tmp_path / "pass2.json")
+    assert "$.entries[" not in calls[1][1] and '"zzz" extra' in calls[1][1]
+
+
 def test_a_re_asked_entry_with_a_hard_problem_still_fails_the_scene(inp, tmp_path):
     first = good_answer(inp)
     first["entries"][0]["brief"] = "Ilse waits."

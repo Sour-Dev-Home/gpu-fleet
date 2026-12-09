@@ -59,7 +59,7 @@ keeps exact character counts.
 
 ## Amendment (2026-12-09, maintainer): the repair keeps good entries and names copied words
 
-**Status:** Proposed
+**Status:** Accepted (maintainer, 2026-12-09)
 
 **Context.** On ch1 with `qwen3-vl:8b-instruct` the repair re-asked the whole scene with the same bundle plus a note.
 The model never saw its first answer, so the note's `$.entries[i]` paths pointed into nothing it had seen, and the
@@ -74,7 +74,8 @@ left out, are re-asked with the same bundle holding only their entries; that ans
 (`partial`), joined with the kept entries in skeleton order, and the joined answer is checked as the whole scene,
 which decides the outcome. A problem that belongs to no one entry (not JSON, the answer's shape, an entry without an
 id or with an unknown id) re-asks the whole scene, as before. The note holds the re-asked entries' hard problems
-only, keyed by entry id, at most 8. The run log gains `entries_asked` and `entries_returned` (numbers; `null` with no
+only, keyed by entry id (an entry outside the skeleton by the id it wrote, never by a `$.entries[i]` index), at most
+8. An entry the re-ask returns that was not asked for is dropped, so a kept text cannot be replaced. The run log gains `entries_asked` and `entries_returned` (numbers; `null` with no
 repair). Split scenes (ADR 0099) keep their per-call whole-call repair unchanged. No prompt or cache-key change.
 
 **R2: the note may quote the copied run.** A re-asked entry's `script-run` line ends with

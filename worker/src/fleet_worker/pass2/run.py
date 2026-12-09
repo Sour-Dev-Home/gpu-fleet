@@ -115,6 +115,15 @@ def _entry_of(p: dict, answer: dict | None, ids: set[str]) -> str | None:
     return e["id"] if isinstance(e, dict) and e.get("id") in ids else None
 
 
+def _who(p: dict, answer: dict | None, i: int | None) -> str:
+    """A problem outside the skeleton, named the way the model can find it: the entry's own id if it wrote one, else
+    "an entry"; "the answer" for a problem with the whole answer. Never a $.entries[i] index into an unseen answer."""
+    e = answer["entries"][i] if answer is not None and i is not None else None
+    if isinstance(e, dict) and isinstance(e.get("id"), str):
+        return f'"{e["id"]}"'
+    return "an entry" if p["path"].startswith("$.entries") else "the answer"
+
+
 def _note(
     hard: list[dict], answer: dict | None, ids: set[str], runs: set[tuple[str, ...]], n: int
 ) -> str:
@@ -124,8 +133,8 @@ def _note(
     lines = []
     for p in hard[:8]:
         eid = _entry_of(p, answer, ids)
-        line = f"{eid or p['path']} {p['code']}: {p['message']}"
         i = _index(p["path"])
+        line = f"{eid or _who(p, answer, i)} {p['code']}: {p['message']}"
         if p["code"] == "script-run" and answer is not None and i is not None:
             copied = run_in(answer["entries"][i][p["path"].rsplit(".", 1)[1]], runs, n)
             if copied:
