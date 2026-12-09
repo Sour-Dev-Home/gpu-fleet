@@ -1877,3 +1877,42 @@ test("editor: spans, labels and the context of an entry", () => {
   assert.equal(EP.originText("failed"), "Started from the failed answer");
   assert.equal(EP.originText(undefined), "Started blank");
 });
+
+// startEdge's wait (CI 2026-12-05 to 12-09: "no DevToolsActivePort file yet" on the first Edge of the job, main
+// twice). A browser that has died must fail at once with its exit code; a live one is waited for (a cold runner is
+// slow, not broken) up to a hard limit.
+import { spawn } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { waitForPage } from "./cdp.mjs";
+
+function fakeBrowser(code) { // a stand-in for Edge: a node child running `code`, the profile folder is argv[1]
+  const profile = mkdtempSync(join(tmpdir(), "fleet-fakeedge-"));
+  const child = spawn(process.execPath, ["-e", code, profile], { stdio: "ignore" });
+  return { child, profile, done: () => { child.kill(); rmSync(profile, { recursive: true, force: true }); } };
+}
+const SERVE = `const h=require("http").createServer((q,r)=>r.end(JSON.stringify([{type:"page"}])));
+  h.listen(0,"127.0.0.1",()=>require("fs").writeFileSync(process.argv[1]+"/DevToolsActivePort",h.address().port+"\\n/x"));`;
+
+test("edge wait: a browser that died fails at once with its exit code, not after the whole limit", async () => {
+  const f = fakeBrowser("process.exit(3)");
+  const t0 = Date.now();
+  try {
+    await assert.rejects(waitForPage(f.child, f.profile, 20000), /exited with code 3/);
+    assert.ok(Date.now() - t0 < 5000, `took ${Date.now() - t0} ms`);
+  } finally { f.done(); }
+});
+
+test("edge wait: a live browser that is slow to start is waited for", async () => {
+  const f = fakeBrowser(`setTimeout(()=>{${SERVE}},2500)`);
+  try {
+    assert.equal((await waitForPage(f.child, f.profile, 10000)).type, "page");
+  } finally { f.done(); }
+});
+
+test("edge wait: a live browser that never opens a port still fails, at the hard limit", async () => {
+  const f = fakeBrowser("setTimeout(()=>{},60000)");
+  try {
+    await assert.rejects(waitForPage(f.child, f.profile, 1500), /did not answer with a page in 1\.5 s/);
+  } finally { f.done(); }
+});

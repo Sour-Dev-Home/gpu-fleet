@@ -1833,3 +1833,18 @@ which fill in the runbook's "Last drilled".
     commit.
   - Tests: review 1656 → 1659, worker 1139, js-check 218, editor-check 26.
   - $0 compute (no model call; tests and the demo use invented data).
+
+## 2026-12-09: the first Edge of the CI browser job gave up on a clock
+
+- **What failed:** `bible-check` (always the first check to start Edge in the job) died with "Edge's debugging port did
+  not answer with a page in 30 s: no DevToolsActivePort file yet". Main failed on it twice on 2026-12-09 (runs on
+  `f539152`, `3261051`) and the next push was green with no related change; the same message hit PR branches on
+  2026-12-05 and 2026-12-08. Of ~40 red runs in three weeks, most were real breakage (ChapterPlan not defined, ffmpeg
+  missing, a rate-limit assertion); the timing flakes in `test_windows_console` and the video seek were fixed earlier (#125).
+- **Cause:** the wait was a 30 s clock with Edge's output thrown away. A cold runner's first Edge start can be slow,
+  and a crashed Edge looked identical to a slow one, so there was never a reason in the log.
+- **Fix:** `waitForPage` waits on the condition: a dead browser fails at once with its exit code and last stderr; a
+  live one gets 120 s. Three js-check cases use a stand-in browser (crash, slow start, never opens a port).
+- **The numbers:** a crashed browser used to take the whole limit to fail (20 s in the red run), now 0.2 s. The runner's
+  failure could not be reproduced locally (the one local bible-check run passed), so the true rate is about 2 in the 12 main
+  runs of 2026-12-08/09; whether the cause is slowness or a crash will show on the next failure.
