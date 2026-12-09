@@ -1,5 +1,5 @@
 // The browser-side rules in Node (ADR 0055): pass2join.js against the golden files fleet_review/pass2rules.py and
-// pass 2 share, and listen-plan.js's unit checks. No npm packages.
+// pass 2 share, listen-plan.js's unit checks, and editor-plan.js (the scene editor's rules). No npm packages.
 //   node review/tools/js-check.mjs        (Node 22+; review/tests/test_js.py runs it under pytest)
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
@@ -1728,4 +1728,111 @@ test("save words, and the texts over a voice", () => {
   assert.equal(LR.saveMessage(["draft"]), "Draft saved.");
   assert.equal(LR.saveMessage(["machine"]), "Pass 2 edits saved.");
   assert.deepEqual(plain([...LR.overVoiceIds([{ key: "a", overVoice: true }, { key: "b", overVoice: false }, { key: "", overVoice: true }])]), ["a"]);
+});
+
+// editor-plan.js: the scene editor's rules (ADR 0100), a mirror of pass2rules.validate_answer checked on the
+// golden files the worker and the review app share, and the page's choices
+const EP = load("pass2join.js", "listen-plan.js", "editor-plan.js").EditorPlan;
+const SCAF = JSON.parse(readFileSync(join(REVIEW, "src", "fleet_review", "scaffolding.json"), "utf8"));
+const SC = { patterns: SCAF.patterns, allowed: SCAF.allowed_tokens };
+const V2_DIR = join(GOLDEN, "..", "pass2v2");
+const V2_FILES = readdirSync(V2_DIR).filter(f => /^validate-v2-.*\.json$/.test(f)).sort();
+test("editor: the validate-v2 golden files are there", () => assert.equal(V2_FILES.length, 22));
+for (const f of V2_FILES) {
+  const c = JSON.parse(readFileSync(join(V2_DIR, f), "utf8"));
+  test(`editor validate: ${f}`, () => {
+    const got = EP.validateAnswer(c.answer, c.kind, c.skeleton, c.checks, { ...DEFAULTS, ...c.config }, SC, false);
+    const key = p => `${p.path} ${p.code}`;
+    assert.deepStrictEqual(plain(got).map(key).sort(), c.expect.map(key).sort());
+  });
+}
+
+test("editor: a script run names the copied words; a guarded name names who", () => {
+  const sk = [{ id: "silent:1", seq: 1, type: "silent", shots: [1] }];
+  const checks = { guarded: ["Tam"], shown: { "silent:1": [] }, script: ["Then we row before it does."],
+    literals: [], marks: [], exact: [] };
+  const answer = { entries: [{ id: "silent:1", brief: "Tam waits.", full: "Then we row before it does, says nobody.", importance: "detail" }] };
+  const got = plain(EP.validateAnswer(answer, "movie", sk, checks, DEFAULTS, SC, false));
+  const by = Object.fromEntries(got.map(p => [p.code, p]));
+  assert.deepStrictEqual(by.name.names, ["Tam"]);
+  assert.deepStrictEqual(by["script-run"].run, ["then", "we", "row", "before", "it", "does"]);
+  assert.equal(EP.noteOf({ ...by.name, field: "brief" }), "names someone not shown yet: Tam.");
+  assert.equal(EP.noteOf({ ...by["script-run"], field: "full" }), "repeats 6 or more script words: “then we row before it does”.");
+  assert.equal(EP.noteOf({ code: "brief-longer", field: "brief" }), "brief longer than full.");
+  assert.equal(EP.noteOf({ code: "empty", field: "full" }), "full is empty.");
+  assert.equal(EP.noteOf({ code: "importance", field: "importance" }), "needs an importance: essential or detail.");
+  assert.equal(EP.noteOf({ code: "cap", field: "brief" }), null);
+});
+
+test("editor: a draft's answer, and problems by entry", () => {
+  const draft = { kind: "movie", entries: [
+    { id: "card", type: "card", seq: 1, shots: [], importance: "essential", brief: "A", full: "AB" },
+    { id: "silent:1", type: "silent", seq: 2, shots: [2], at: 4, gap: 2, room: 2, importance: null, brief: "", full: "" }] };
+  assert.deepStrictEqual(plain(EP.answersOf(draft)), [{ id: "card", brief: "A", full: "AB" },
+    { id: "silent:1", brief: "", full: "", importance: null }]);
+  assert.deepStrictEqual(plain(EP.skeletonOf(draft))[1], { id: "silent:1", type: "silent", seq: 2, shots: [2], at: 4, gap: 2, room: 2 });
+  const probs = EP.byEntry([{ path: "$.entries[1].brief", code: "empty" }, { path: "$.entries[id=card]", code: "missing" },
+    { path: "$", code: "schema" }], EP.answersOf(draft));
+  assert.deepStrictEqual(plain([...probs.keys()]), ["silent:1", "card"]);
+  assert.equal(probs.get("silent:1")[0].field, "brief");
+  assert.equal(EP.stateOf([]), "clean");
+  assert.equal(EP.stateOf([{ code: "cap" }]), "over");
+  assert.equal(EP.stateOf([{ code: "cap" }, { code: "name" }]), "problem");
+});
+
+test("editor: the counter says how far over the cap, in characters", () => {
+  assert.deepStrictEqual(plain(EP.counter("  abc  ", 10)), { text: "3 / 10", over: false });
+  assert.deepStrictEqual(plain(EP.counter("x".repeat(190), 180)), { text: "190 / 180 · 10 over", over: true });
+  assert.deepStrictEqual(plain(EP.counter("é".repeat(3), 2)), { text: "3 / 2 · 1 over", over: true });
+  assert.deepStrictEqual(plain(EP.capsOf("silent", DEFAULTS)), [DEFAULTS.silent_brief_cap, DEFAULTS.silent_full_cap]);
+});
+
+test("editor: the primary follows the state", () => {
+  assert.deepStrictEqual(plain(EP.primaryState({ dirty: true, hard: 2, inUse: false })),
+    { act: "save", label: "Save", disabled: false, why: "" });
+  assert.deepStrictEqual(plain(EP.primaryState({ dirty: false, hard: 2, inUse: false })),
+    { act: "use", label: EP.USE, disabled: true, why: "2 entries still have problems." });
+  assert.equal(EP.primaryState({ dirty: false, hard: 1, inUse: true }).why, "1 entry still has problems.");
+  assert.deepStrictEqual(plain(EP.primaryState({ dirty: false, hard: 0, inUse: true })),
+    { act: "use", label: EP.USE, disabled: true, why: "This draft is the scene's pass 2." });
+  assert.deepStrictEqual(plain(EP.primaryState({ dirty: false, hard: 0, inUse: false })),
+    { act: "use", label: EP.USE, disabled: false, why: "" });
+  assert.equal(EP.USE, "Use as the scene's pass 2");
+});
+
+test("editor: Next problem goes round from the current entry; none left is -1", () => {
+  const s = ["clean", "problem", "clean", "over"];
+  assert.equal(EP.nextProblem(s, -1), 1);
+  assert.equal(EP.nextProblem(s, 1), 3);
+  assert.equal(EP.nextProblem(s, 3), 1);
+  assert.equal(EP.nextProblem(["clean", "clean"], 0), -1);
+  assert.equal(EP.nextProblem([], -1), -1);
+  assert.equal(EP.factCounts(["problem", "problem", "over", "clean", "clean", "clean", "clean", "clean"]),
+    "8 entries: 2 with problems, 1 over its cap, 5 clean");
+  assert.equal(EP.factCounts(["problem", "clean"]), "2 entries: 1 with a problem, 1 clean");
+});
+
+test("editor: spans, labels and the context of an entry", () => {
+  const silent = { id: "silent:1", type: "silent", at: 6.2, gap: 1.3, room: 1.3, shots: [2], after: "e:1" };
+  assert.deepStrictEqual(plain(EP.spanOf(silent, 2, 12)), [6.2, 7.5]);
+  assert.deepStrictEqual(plain(EP.spanOf({ type: "card", shots: [] }, 2, 12)), [0, 2]);
+  assert.deepStrictEqual(plain(EP.spanOf({ type: "card", shots: [] }, undefined, 12)), [0, 12]);
+  assert.deepStrictEqual(plain(EP.spanOf({ type: "recap", shots: [] }, 2, 12)), [0, 12]);
+  assert.equal(EP.mss(41.4), "0:41");
+  assert.equal(EP.mss(192), "3:12");
+  assert.equal(EP.labelOf(2), "Entry 3");
+  const shots = [{ shot: 1, t: 0, end: 4 }, { shot: 2, t: 4, end: 8.5 }, { shot: 3, t: 8.5, end: 12 }];
+  const lines = [{ key: "e:1", who: "Ilse", text: "One.", t: 2, end: 6.2 }, { key: "e:2", who: "Bram", text: "Two.", t: 7.5, end: 10 }];
+  const c = plain(EP.contextOf(silent, [6.2, 7.5], shots, lines));
+  assert.deepStrictEqual(c.shots.map(s => s.shot), [2]);
+  assert.deepStrictEqual(c.lines, []);
+  assert.equal(c.before.key, "e:1");
+  const card = plain(EP.contextOf({ type: "card", shots: [] }, [0, 2], shots, lines));
+  assert.deepStrictEqual(card.shots.map(s => s.shot), [1]);
+  assert.equal(card.before, null);
+  assert.equal(EP.shotNote({ setting: "a pier", people: ["a boatman (rowing)"], actions: ["oars dip", "gulls"] }),
+    "a pier; a boatman (rowing); oars dip, gulls");
+  assert.equal(EP.shotNote({ setting: "", people: [], actions: [] }), "");
+  assert.equal(EP.originText("failed"), "Started from the failed answer");
+  assert.equal(EP.originText(undefined), "Started blank");
 });
