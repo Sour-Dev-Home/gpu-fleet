@@ -281,6 +281,18 @@ def small(inp):
     return base(inp) + 150
 
 
+def test_a_split_scene_counts_the_swaps_of_every_call(inp, tmp_path):
+    def ask(b, note):  # every entry comes back with brief and full mixed up (ADR 0096 amendment 2)
+        ans = answer_for(b)
+        for a in ans["entries"]:
+            a["brief"], a["full"] = a["full"], a["brief"]
+        return ans
+
+    out = tmp_path / "ch1-s002" / "pass2.json"
+    got = window.run_split(inp, ask, "m:1", "d" * 64, CFG, 15.0, out, budget=small(inp))
+    assert got.status == "written" and got.swapped == len(inp.skeleton)
+
+
 def test_a_split_scene_is_written_as_one_pass2_json(inp, tmp_path):
     asked = []
 

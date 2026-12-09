@@ -105,7 +105,8 @@ and the short one in `full`. ch1-s007's repair re-asked 2 entries and got 1 back
 **D1: swap in code.** Before any model answer is validated (first answer, re-ask, and every call of a split scene),
 an entry whose `brief` and `full` are both strings with `len(brief) > len(full)` has them swapped. No model call;
 caps still apply afterwards. Equal lengths and missing fields are untouched, so the rule's other codes still fire.
-The run log gains `swapped` (integer, `0` when none; no text).
+The run log gains `swapped` (integer, `0` when none; no text): the swaps in every call of the scene, split scenes'
+windows included, counted before the merge drops an entry nobody asked for, so it can exceed the swaps in pass2.json.
 
 **D2: one targeted ask.** Single-call scenes only. After the re-ask, if an asked id is absent from its answer, one
 more call asks for only those ids (same prompt, the bundle holding only their entries, note

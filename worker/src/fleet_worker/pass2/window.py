@@ -246,6 +246,7 @@ def run_split(
     written: list[dict] = []
     earlier: list[dict] = []
     first: set[str] = set()
+    swapped = 0  # every call's brief/full swaps, for the run log (ADR 0096 amendment 2)
     calls: list[tuple[str, list[dict], Window | None]] = []
     starts = [e for e in inp.skeleton if e["type"] in START_TYPES]
     if starts:
@@ -263,9 +264,16 @@ def run_split(
             b = recap_bundle(inp, written)
         out, got = _call(inp, skeleton, b, name, ask_fn, model, digest, cfg, cps, parts)
         first |= set(out.first_codes)
+        swapped += out.swapped
         if got is None:
             return runner.Outcome(
-                inp.scene, "failed", f"{name}: {out.detail}", sorted(first), n, name
+                inp.scene,
+                "failed",
+                f"{name}: {out.detail}",
+                sorted(first),
+                n,
+                name,
+                swapped=swapped,
             )
         written += got
         # the opening call's entries are context for the recap only: the card is not context for silent entries
@@ -278,7 +286,9 @@ def run_split(
     problems = validate_answer(answer, inp.kind, inp.skeleton, inp.checks, cfg)
     hard = sorted({p["code"] for p in problems if p["code"] not in runner.SOFT})
     if hard:
-        return runner.Outcome(inp.scene, "failed", f"joined: {hard}", sorted(first), n, "joined")
+        return runner.Outcome(
+            inp.scene, "failed", f"joined: {hard}", sorted(first), n, "joined", swapped=swapped
+        )
     entries = runner.merge_entries(inp.skeleton, answer)
     doc = runner.scene_doc(
         inp, key, model, digest, config.WINDOW_PROMPT, entries, problems, cps, cfg
@@ -286,5 +296,10 @@ def run_split(
     doc["windows"] = n
     runner._write_atomic(out_path, doc)
     return runner.Outcome(
-        inp.scene, "written", f"{len(entries)} entries in {n} windows", sorted(first), n
+        inp.scene,
+        "written",
+        f"{len(entries)} entries in {n} windows",
+        sorted(first),
+        n,
+        swapped=swapped,
     )
