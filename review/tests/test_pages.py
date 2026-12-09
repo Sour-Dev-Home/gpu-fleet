@@ -620,7 +620,7 @@ LISTEN_IDS = (
     "listen", "back-borders", "primary", "primary-why", "notes", "withbar", "voice", "rate", "rate-value",
     "pace-recorded", "pace-wait", "use-rate", "no-voices", "video", "box", "clock", "strip-title", "strip-mode",
     "strip", "script-sec", "hearing", "hear-seg", "dirty", "use-suggested", "save-edits", "save-why", "script",
-    "script-empty", "draft-create", "unplaced-title", "unplaced", "switches", "t-slider", "t-out", "t-note", "t-new",
+    "script-empty", "unplaced-title", "unplaced", "switches", "t-slider", "t-out", "t-note", "t-new",
     "save-t", "t-why", "copy-settings", "settings-text", "run-pass2", "run-pass2-why", "close-note",
     "presswait-note", "said",
 )  # fmt: skip
@@ -1486,3 +1486,14 @@ def test_history_js_checks_ok_on_redraw_and_keeps_the_undone_answer():
     # the Undo is written once the POST returns: a failing redraw must not turn "Undone." into an error
     assert undo.index("try { await redraw") < undo.index('toast("Undone.")')
     assert "catch (_)" in undo and undo.count("catch (") == 2
+
+
+def test_the_listening_room_links_a_movie_to_the_scene_editor(data, store):
+    from fleet_review import pages
+
+    movie = pages.listen_page(_view(data, store, "ch1-s001"))
+    assert "<li><a href='/scene/ch1-s001/edit'>Edit in the scene editor</a></li>" in movie
+    assert "draft-create" not in movie and "Start a draft" not in movie
+    assert "/scene/ch1-s002/edit" not in pages.listen_page(_view(data, store)), (
+        "in-engine scenes have no editor"
+    )

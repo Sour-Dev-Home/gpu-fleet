@@ -143,6 +143,7 @@ function listenPanel(room) {
     for (const [field, label, cap] of [["brief", "Brief", bcap], ["full", "Full", fcap]]) {
       const f = el("div", "field"), lab = el("label", "lab"), shown = el("span", "count");
       const ta = document.createElement("textarea");
+      ta.readOnly = col === "draft"; // the scene editor owns drafts (ADR 0100)
       ta.id = `ta-${n}-${field}`;
       lab.htmlFor = ta.id;
       lab.append(el("span", "", label), shown);
@@ -164,7 +165,7 @@ function listenPanel(room) {
     }
     const fit = R.fitFact(item, room.cps());
     if (fit) ed.appendChild(el("p", "dim", fit));
-    if ("importance" in answers[col][id]) ed.appendChild(importance(col, id));
+    if (col !== "draft" && "importance" in answers[col][id]) ed.appendChild(importance(col, id));
     const btns = el("div", "btns");
     btns.appendChild(button("Speak", () => {
       room.cut(P.ALL);
@@ -324,14 +325,6 @@ function listenPanel(room) {
     const undoAll = async () => { for (const u of [...undos].reverse()) await u(); await refresh(done); };
     let failed = null; // a refused save; a failed reload after the saves is not one (the toast says what saved)
     try {
-      if (todo.includes("draft")) {
-        const before = R.bodyOf(data.draft, saved.draft), sent = clone(answers.draft);
-        const r = await post(`${url}/draft`, { action: "save", ...R.bodyOf(data.draft, sent) });
-        data.draft = r.draft;
-        saved.draft = sent; // until the reload below says otherwise: what the server took
-        done.push("draft");
-        undos.push(() => post(`${url}/draft`, { action: "save", ...before }));
-      }
       if (todo.includes("machine")) {
         const sent = clone(answers.machine);
         const r = await post(`${url}/pass2`, { action: "save", ...R.bodyOf(data.machine, sent) });
@@ -346,9 +339,7 @@ function listenPanel(room) {
     busy = false;
     sync();
     if (!done.length) toast(failed.message, true);
-    else if (!failed) undoable(R.saveMessage(done), undoAll);
-    // two requests, not atomic (ADR 0093): the draft saves first, so a half save is always the draft without pass 2
-    else undoable(`Draft saved; pass 2 edits not saved: ${failed.message}`, undoAll, { error: true });
+    else undoable(R.saveMessage(done), undoAll);
   });
   $("use-suggested").addEventListener("click", () => {
     const before = clone(answers.machine), r = R.useSuggested(answers.machine, data.machine);
@@ -358,11 +349,6 @@ function listenPanel(room) {
     draw();
     undoable(`Suggested importance used for ${r.n} ${r.n === 1 ? "text" : "texts"}.`, () => { answers.machine = before; feed("machine"); draw(); });
   });
-  $("draft-create").addEventListener("click", () =>
-    post(`${url}/draft`, { action: "create" })
-      .then(r => { data.draft = r.draft; room.setSource("draft", P.sourceOf(r.draft, null)); room.speakFrom("draft"); setup(); toast("Draft started."); })
-      .catch(e => toast(e.message, true)));
-
   // ---- Esc closes the open text; a speech block in the strip opens its text ----
   document.addEventListener("keydown", e => {
     if (e.key !== "Escape" || !open || e.ctrlKey || e.altKey || e.metaKey) return;

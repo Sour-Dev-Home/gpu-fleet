@@ -1293,6 +1293,9 @@ def listen_page(
     links = (
         f"<li><a href='/scene/{scene}'>Borders</a></li><li><a href='/history/{scene}'>History</a></li>"
         + (f"<li><a href='/scene/{scene}/pass2'>Pass 2 texts</a></li>" if has_v2 else "")
+        + (
+            f"<li><a href='/scene/{scene}/edit'>Edit in the scene editor</a></li>" if movie else ""
+        )  # ADR 0100
     )
     timing = (
         "<div class=timing><label for=t-slider class=tlab>T, snap forward <output id=t-out for=t-slider></output></label>"
@@ -1315,8 +1318,7 @@ def listen_page(
         "<button type=button id=save-edits hidden>Save edits</button>"
         "<span id=save-why class=reason hidden></span></div></div>"
         "<ol id=script class=script></ol>"
-        "<div id=script-empty hidden><p class=empty>No draft and no pass 2 output yet.</p>"
-        "<button type=button id=draft-create>Start a draft</button></div>"
+        "<div id=script-empty hidden><p class=empty>No draft and no pass 2 output yet.</p></div>"
         "<div class=tail>"
         "<section id=unplaced-sec hidden><h2 id=unplaced-title>Not placed</h2><ul id=unplaced class=unplaced></ul></section>"
         f"<section><h2>Keys</h2>{keys}</section>"
