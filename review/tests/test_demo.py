@@ -1,5 +1,7 @@
 """`fleet-review demo` (ADR 0047): made-up data that shows every queue reason, and nothing real."""
 
+import json
+
 import pytest
 from fleet_review.demo import DemoError, build
 from fleet_review.pages import status_of
@@ -386,3 +388,13 @@ def test_the_demo_has_a_names_record_migrated_from_d1(tmp_path, fake_ffmpeg):
     store = Store(tmp_path / "d" / "review" / "corrections.db")
     assert names.current(store)[1].producer == "names-migrate"
     store.close()
+
+
+def test_the_demo_ships_a_failed_answer_for_the_movie(tmp_path, fake_ffmpeg):
+    # ADR 0100: the scene editor's demo starts from it; invented text, codes only in problems
+    data = tmp_path / "demo"
+    build(data, run=fake_ffmpeg)
+    doc = json.loads((data / "d1-s001" / "pass2.failed.json").read_text(encoding="utf-8"))
+    assert doc["schema"] == "pass2-failed-v1" and doc["scene"] == "d1-s001"
+    assert [e["id"] for e in doc["entries"]] == ["card", "silent:1", "silent:2", "recap"]
+    assert all(set(p) == {"id", "code"} for p in doc["problems"])

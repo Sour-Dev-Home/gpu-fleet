@@ -95,6 +95,12 @@
   // checked as Use checks it (draft=false): an empty text or a missing importance is a problem to show
   const check = (data, answers) => validateAnswer({ entries: answers }, data.draft.kind, skeletonOf(data.draft),
     data.checks, data.config, data.scaffolding, false);
+  // checked as Save checks it (draft=true, editor.py's SAVE_REFUSES): only an answer that does not fit the draft's
+  // entries, or an importance that is neither value nor unset, stops a Save; the rest are kept and shown
+  const SAVE_REFUSES = new Set(["schema", "extra", "duplicate", "field", "missing", "importance"]);
+  const SAVE_BLOCKED = "These texts do not fit the draft's entries: reload the page.";
+  const saveBlocks = (data, answers) => validateAnswer({ entries: answers }, data.draft.kind, skeletonOf(data.draft),
+    data.checks, data.config, data.scaffolding, true).filter(p => SAVE_REFUSES.has(p.code));
   const AT = /^\$\.entries\[(?:id=([^\]]+)|(\d+))\](?:\.(\w+))?$/;
   function byEntry(problems, answers) {
     const out = new Map();
@@ -122,8 +128,8 @@
     if (c) parts.push(`${c} clean`);
     return `${states.length} ${states.length === 1 ? "entry" : "entries"}: ${parts.join(", ")}`;
   }
-  function primaryState({ dirty, hard, inUse }) {
-    if (dirty) return { act: "save", label: "Save", disabled: false, why: "" };
+  function primaryState({ dirty, hard, inUse, blocked = 0 }) {
+    if (dirty) return { act: "save", label: "Save", disabled: !!blocked, why: blocked ? SAVE_BLOCKED : "" };
     if (hard) return { act: "use", label: USE, disabled: true,
       why: hard === 1 ? "1 entry still has problems." : `${hard} entries still have problems.` };
     if (inUse) return { act: "use", label: USE, disabled: true, why: "This draft is the scene's pass 2." };
@@ -168,7 +174,8 @@
   const originText = s => ORIGIN[s] || ORIGIN.blank;
 
   root.EditorPlan = {
-    PROPOSES, USE, words, runsOf, runIn, namesIn, scaffoldHits, validateAnswer, skeletonOf, answersOf, check, byEntry,
+    PROPOSES, USE, SAVE_BLOCKED, words, runsOf, runIn, namesIn, scaffoldHits, validateAnswer, skeletonOf, answersOf,
+    check, saveBlocks, byEntry,
     stateOf, capsOf, counter, factCounts, primaryState, nextProblem, labelOf, spanOf, mss, contextOf, shotNote, noteOf,
     originText,
   };
