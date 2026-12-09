@@ -11,7 +11,7 @@ from fleet_review.app import create_app
 from fleet_review.media import Media
 from fleet_review.sources import load_scenes
 
-FIELDS = {"scene", "panel", "stage", "reason", "url", "kind", "skipped", "key"}
+FIELDS = {"scene", "panel", "stage", "reason", "url", "kind", "skipped", "editable", "key"}
 
 
 def sha_of(data, store, scene):
@@ -124,6 +124,7 @@ def test_a_leftover_item(client, data, store):
         "url": "/leftover/ch1/25.000-30.000",
         "kind": "leftover",
         "skipped": False,
+        "editable": False,
         "key": ["leftover", "ch1-s002", "/leftover/ch1/25.000-30.000"],
     }
 

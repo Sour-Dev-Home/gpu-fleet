@@ -406,3 +406,26 @@ def test_a_review_verdict_saves_on_a_hand_made_pass2(make_client, room):  # noqa
     )
     assert r.status_code == 200, r.text
     assert len(r.json()["recorded"]) == 1
+
+
+def test_one_predicate_says_which_scenes_the_editor_and_the_queue_serve():
+    assert (
+        editor.is_movie("movie") and not editor.is_movie("evt") and not editor.is_movie("leftover")
+    )
+
+
+def test_the_page_the_api_and_the_queue_agree_on_which_scenes_have_an_editor(make_client, room):  # noqa: F811
+    c = make_client()
+    (room / "ch1-s002" / editor.FAILED).write_text(
+        json.dumps(
+            {"schema": editor.FAILED_SCHEMA, "scene": "ch1-s002", "key": "k", "entries": []}
+        ),
+        encoding="utf-8",
+    )  # an in-engine scene with a failed file
+    assert c.get("/scene/ch1-s002/edit").status_code == 404
+    assert c.get("/api/scene/ch1-s002/edit").status_code == 404
+    mine = [
+        i for i in c.get("/api/queue").json() if i["scene"] == "ch1-s002" and i["panel"] == "pass2"
+    ]
+    assert not any(i["editable"] or i["url"] == "/scene/ch1-s002/edit" for i in mine)
+    assert c.get("/scene/ch1-s001/edit").status_code == 200

@@ -639,7 +639,7 @@ def create_app(
     @app.get("/scene/{scene}/edit", response_class=HTMLResponse)
     def edit_page(scene: str):
         _, view, _ = view_of(scene)
-        if view.borders.kind != "movie":  # ADR 0100: movie scenes only
+        if not pass2rules.is_movie(view.borders.kind):  # ADR 0100: movie scenes only
             return HTMLResponse(pages.editor_not_movie(view), status_code=404)
         return pages.editor_page(view)
 
@@ -1883,7 +1883,7 @@ def create_app(
     # ---- the scene editor (ADR 0100): movie scenes only ----
     def editor_room(scene: str) -> listen.Context:
         ctx = room(scene)
-        if ctx.view.borders.kind != "movie":
+        if not pass2rules.is_movie(ctx.view.borders.kind):
             raise HTTPException(404, editor.NOT_MOVIE)
         return ctx
 

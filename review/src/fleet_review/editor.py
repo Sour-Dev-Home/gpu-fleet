@@ -30,6 +30,11 @@ ANSWER_FLAGS = frozenset(
 LOCK = threading.Lock()  # one editor write at a time: read, check the hash, write
 CHANGED = "the draft changed in another tab: reload"
 NOT_MOVIE = "the scene editor is for movie scenes"
+
+
+is_movie = pass2rules.is_movie  # the one rule, shared with the queue (pass2review)
+
+
 V1_DRAFT = f"this scene has a v1 draft, which the scene editor cannot open: {listen.MIGRATE_HINT}"
 _AT = re.compile(r"^\$\.entries\[(?:id=([^\]]+)|(\d+))\](?:\.(\w+))?$")
 

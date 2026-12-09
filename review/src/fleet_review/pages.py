@@ -365,7 +365,13 @@ def _card_actions(i: QueueItem, q: QueuePage) -> str:
         )
     href = i.url or f"/scene/{i.scene}#{i.panel}"
     text = CHECK_LINKS.get(i.panel, "Open it")
-    return f"<a class='btn p' href='{esc(href)}'>{esc(text)} &rarr;</a>"
+    edit_url = f"/scene/{i.scene}/edit"
+    if (
+        i.editable and href == edit_url
+    ):  # a failed scene: nothing to open but the editor, so it is the one primary
+        return f"<a class='btn p' href='{esc(edit_url)}'>Edit by hand &rarr;</a>"
+    edit = f"<a class=btn href='{esc(edit_url)}'>Edit by hand</a>" if i.editable else ""
+    return f"<a class='btn p' href='{esc(href)}'>{esc(text)} &rarr;</a>{edit}"
 
 
 def _queue_card(i: QueueItem, q: QueuePage) -> str:
