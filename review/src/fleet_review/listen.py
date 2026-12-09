@@ -258,7 +258,13 @@ def read_shots(scene_dir: Path) -> list[dict] | None:
         with path.open(encoding="utf-8", newline="") as f:
             rows = list(csv.DictReader(f, delimiter="\t"))
         return pass2rules.merge_shots(rows)
-    except (OSError, KeyError, TypeError, ValueError) as e:
+    except (
+        OSError,
+        KeyError,
+        TypeError,
+        ValueError,
+        csv.Error,
+    ) as e:  # csv.Error: e.g. a field over its size limit
         raise SourceError(f"{path}: not a shot manifest: {e}") from e
 
 

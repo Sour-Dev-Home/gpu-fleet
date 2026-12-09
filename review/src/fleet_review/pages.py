@@ -1705,6 +1705,11 @@ def bible_page(
             "<div class='note stale' role=alert><p>bible.placed.json is for another draft and is ignored: "
             "place again and re-run <code>fleet-pass2 bible --placed</code>.</p></div>"
         )
+    if st.stale_seen:
+        skipped += (
+            "<div class='note stale' role=alert><p>bible.seen.json is for another draft and is ignored: "
+            "re-run <code>fleet-pass2 bible --seen</code>.</p></div>"
+        )
     # needs placing, placed again (final review I2) and no shots (final review M5) are To do items, not paragraphs
     todo = bible_todo(st, _nc().bible.shotless(st.entities, seen), moved or [], shown)
     last = (

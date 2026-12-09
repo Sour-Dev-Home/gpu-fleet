@@ -1744,3 +1744,20 @@ which fill in the runbook's "Last drilled".
 - **What was learned:** keeping the review store's rows in the old shape (no `via`) and adding `via` only when bible.json is written kept merge, split and Keep/Drop unchanged. The catch: "is the bible confirmed?" compared bible.json with the cards byte for byte, so it had to compare against the cards *with* the answers applied, and read a missing `via` as spoken, or ch1's confirmed bible would have turned unconfirmed on upgrade. A test pins that, and a mutation check removing the `via` default fails it.
 - **The numbers:** no model call and no footage run (tests use invented event data). Reviewer cost on ch1 is at most 9 cards x 5 scenes = 45 clicks, fewer in practice (only scenes where the event data places a character silent). Worker tests 1,008 passed; review 1,548 passed (Node checks included, 186 of them); 8 mutation checks, all caught.
 - **What the review caught:** an independent review found that `via` came only from confirmed appearances, so a character speaking off camera but confirmed as seen was called silent while their lines sat in the same bundle; the builder's own test asserted exactly that. Fixed with five smaller findings (merge kept answers, long-line middle shots, unknown `via`, scoring, per-entity shots), plus a merge rule: an answer covers only the shots it was given for.
+
+## 2026-12-08: seen suggestions beside a reviewed draft (ADR 0097 amendment)
+
+- **What failed (on paper, before it cost anything):** ADR 0097 said the suggestions come from a new draft and that
+  "the reviewed text carries over as in ADR 0080". It does not: every review row is keyed by the draft's sha256, so
+  `--replace` on ch1 would have orphaned every edit, place click and Keep/Drop mark and unconfirmed the bible. ADR
+  0080 never carried text across drafts; it avoided a new draft with a sidecar file. Caught before ch1 was re-drafted.
+- **What was built:** `fleet-pass2 bible --seen --evt-dir DIR` computes the suggestions with the draft run's own
+  function (moved out of `run` into `speaker_bible.chapter_seen`, so both paths share it) and writes
+  `bible.seen.json` keyed by the draft's hash; no model call, the draft is never rewritten. The review app merges the
+  file into the cards in one place (`bible_state`), ignores a file for another draft with a note, and drops any entry
+  it cannot trust instead of failing.
+- **What was learned:** a claim in an ADR about what carries over is a claim about keys; check what the rows are keyed
+  by. And "replace the card's suggestions with the file's" would have lost a merged card's union on the next page
+  load, so the file is merged in, not swapped in.
+- **The numbers:** no model call and no footage run (tests use invented data). The confirmed-bible test shows a
+  confirmed bible stays confirmed after the file appears and becomes unconfirmed at the first answer.
