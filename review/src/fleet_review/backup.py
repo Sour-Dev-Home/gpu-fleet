@@ -54,7 +54,7 @@ def _entries(folder: Path) -> list[os.DirEntry]:
 def _is_hand_made(path: Path) -> bool:
     try:
         doc = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):  # UnicodeDecodeError and JSONDecodeError are ValueErrors
+    except (OSError, ValueError, RecursionError):  # Unicode/JSON decode errors are ValueErrors
         return False
     return isinstance(doc, dict) and doc.get("producer") == "hand"
 

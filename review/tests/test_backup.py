@@ -257,7 +257,9 @@ def test_model_made_pass2_files_are_not_picked(tmp_path):
     assert picked_names(data) == set()
 
 
-@pytest.mark.parametrize("text", ["{not json", "[]", '["producer", "hand"]', '"hand"'])
+@pytest.mark.parametrize(
+    "text", ["{not json", "[]", '["producer", "hand"]', '"hand"', "[" * 100000]
+)
 def test_a_pass2_file_that_is_not_a_json_object_is_not_picked(tmp_path, text):
     data = tmp_path / "data"
     touch(data, "ch1-s009/pass2.json", text)
