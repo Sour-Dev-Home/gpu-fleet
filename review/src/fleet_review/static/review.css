@@ -1034,6 +1034,20 @@ details.timing > summary { min-height: 40px; box-sizing: border-box; padding: va
   .split { grid-template-columns: minmax(0, 27rem) minmax(0, 1fr); align-items: start; }
   .player { position: sticky; top: calc(var(--bar-h, 3.5rem) + var(--space-3)); }
 }
+/* ---- the compact player pinned to the top under 62rem (ADR 0101): the video at a reduced height and its
+   transport stay in view above the work; wide screens keep the sticky player beside it ---- */
+.pin-player { --player-compact-h: 9rem; }
+@media (max-width: 61.99rem) {
+  .split.pin-player .player { position: sticky; top: var(--bar-h, 3.5rem); z-index: 4; background: var(--paper);
+    padding-block: var(--space-2); border-bottom: 1px solid var(--rule); }
+  .split.pin-player .stage { padding: var(--space-2); }
+  .split.pin-player .stage video { height: var(--player-compact-h); max-height: none; }
+  .split.pin-player .script-head { position: static; }
+}
+/* ---- the scene editor (ADR 0100) ---- */
+.ctx2 { display: grid; gap: var(--space-4); grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr)); }
+.ctx2 .rail-links { font-size: var(--step--1); }
+#edit [hidden] { display: none; }
 .script-head { display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-4); align-items: center;
   justify-content: space-between; position: sticky; top: var(--bar-h, 3.5rem); z-index: 3; background: var(--paper);
   padding: var(--space-2) 0; border-bottom: 1px solid var(--rule); }

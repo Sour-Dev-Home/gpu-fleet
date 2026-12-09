@@ -1486,3 +1486,56 @@ def test_history_js_checks_ok_on_redraw_and_keeps_the_undone_answer():
     # the Undo is written once the POST returns: a failing redraw must not turn "Undone." into an error
     assert undo.index("try { await redraw") < undo.index('toast("Undone.")')
     assert "catch (_)" in undo and undo.count("catch (") == 2
+
+
+EDITOR_IDS = (
+    "edit", "primary", "primary-why", "video", "clock", "entries-title", "dirty", "next-problem", "next-why",
+    "start", "start-note", "start-model", "start-failed", "start-blank", "entries", "fact-counts", "stop-using",
+    "said",
+)  # fmt: skip
+
+
+def test_the_editor_page_carries_the_mockups_parts(data, store):
+    from fleet_review import pages
+
+    html = pages.editor_page(_view(data, store, "ch1-s001"))
+    for name in EDITOR_IDS:
+        assert f"id={name} " in html or f"id={name}>" in html, name
+    assert "<h1>Edit pass 2</h1>" in html and "Scene ch1-s001 · 0:10" in html
+    assert "<span class='pill todo'>not in use</span>" in html
+    assert "class='split pin-player'" in html, "the compact pinned player under 62rem (ADR 0101)"
+    assert "src='/media/ch1-s001/preview?from=0.000&to=10.000'" in html
+    assert "<details class=how><summary>How this page works</summary>" in html
+    assert html.count("class='btn p'") == 1, "one primary"
+    assert "href='/scene/ch1-s001/listen'" in html and "href='/chapter/ch1/bible'" in html
+    for s in pages.EDITOR_SCRIPTS:
+        assert f"/static/{s}?v=" in html, s
+
+
+def test_the_editor_is_for_movie_scenes_only(client):
+    r = client.get("/scene/ch1-s002/edit")
+    assert r.status_code == 404 and "href='/scene/ch1-s002/listen'" in r.text
+    assert client.get("/scene/ch1-s001/edit").status_code == 200
+    assert client.get("/scene/nope/edit").status_code == 404
+
+
+def test_the_editor_scripts_are_served():
+    from fleet_review import pages
+
+    assert {"editor-plan.js", "editor.js"} <= set(pages.assets())
+
+
+def test_the_compact_player_pins_to_the_top_under_62rem():  # ADR 0101
+    import re
+
+    from cssfacts import css, decls
+
+    blocks = re.finditer(r"@media \(max-width: 61\.99rem\) \{((?:[^{}]*\{[^{}]*\})*)\s*\}", css())
+    assert any(".split.pin-player .player {" in m.group(1) for m in blocks), (
+        "inside the under-62rem block"
+    )
+    assert decls(".split.pin-player .player")["position"] == "sticky"
+    assert decls(".split.pin-player .player")["top"] == "var(--bar-h, 3.5rem)"
+    assert decls(".split.pin-player .stage video")["height"] == "var(--player-compact-h)"
+    assert decls(".pin-player")["--player-compact-h"] == "9rem"
+    assert decls("#edit [hidden]")["display"] == "none"
