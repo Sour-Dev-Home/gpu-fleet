@@ -30,7 +30,7 @@ worker and review suites pass unchanged; no single-call scene's cache key change
    in window 1.
 4. A single entry that alone exceeds `window_budget` makes a window of its own (it is asked at the pinned or larger
    `num_ctx`, as ADR 0098). If it exceeds `MAX_NUM_CTX` room, the scene is skipped with a reason naming the entry.
-5. `window_budget` is a new key in `pass2-config.json`: `10000`.
+5. `config.WINDOW_BUDGET = 10000` (a module constant beside `MAX_NUM_CTX`; ruling in the plan).
 
 ## What each call is given
 | Call | `shots` | `entries` (to answer) | `earlier_entries` (context only) | dialogue, bible slice |

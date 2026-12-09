@@ -1779,3 +1779,24 @@ which fill in the runbook's "Last drilled".
   hold every caller to it.
 - **The numbers:** no model call (tests use invented data). New red tests: worker 2 failed of 5, review 3 failed of 9,
   plus one golden case red in each package; all green after the change.
+
+## 2026-12-09: pass 2 splits a scene too big for one call into windows (ADR 0099)
+
+- **What failed:** ch1-s001, a 106-shot movie, estimates ~46,980 tokens against 28,672 of room at the largest
+  context (ADR 0098), so pass 2 skipped it. Trimming was measured and rejected: only ~7,000 of 131,245 shot characters
+  repeat word for word, the JSON packaging is 20%, and even text without `appearance` leaves the scene at the limit.
+- **What was built:** a scene that does not fit is cut between shot-tied entries into windows of at most 10,000
+  estimated tokens; each window and then the recap is its own cached call (`pass2-v4w`), and the results join into one
+  `pass2.json` checked as the whole scene. `fleet-pass2 run` chooses the path per scene and logs `windows` and
+  `failed_call`; a scene that fits keeps its one call and cache key.
+- **What was learned:** smaller windows won. The spike on s001 (throwaway script, each window given the previous
+  window's entries):
+
+  | Budget | Windows | Windows passing hard rules | Summary | Joined | Model time |
+  |---|---|---|---|---|---|
+  | 10,000 | 8 | 7 of 8 (w6 failed `extra`) | failed `name` | 25/30 entries | 121 s |
+  | 20,000 | 3 | 2 of 3 (w2 no valid JSON twice) | written | 20/30 entries | 203 s |
+
+  The card plays at the scene's start, so the recap became its own call, and the whole-scene structure check runs on
+  the joined result, not on a window.
+- **The numbers:** no model call for this change (tests use invented data); the GPU run on s001 is still to do.

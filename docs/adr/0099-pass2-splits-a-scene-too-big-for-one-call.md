@@ -22,7 +22,7 @@ longer movies.
 28 of s001's 30 entries are tied to a closed list of shots (`silent:*`, and `box:*` in other scenes); `card` and
 `recap` cover the whole scene. Pass 2 sends no images: the model reads pass 1's text.
 
-## Decision (so far)
+## Decision
 - A scene whose prompt fits keeps today's single call and its cache key: no re-run.
 - A scene that does not fit is cut **between** shot-tied entries into consecutive windows of at most ~10,000
   estimated tokens (a config value; measured below). A window gets its own shots, the scene's whole dialogue, the
@@ -51,9 +51,18 @@ Every call was over a length cap on its first try (`cap`, soft per ADR 0096), as
 - w6's `extra` most likely came from the model re-answering an id from the previous window's entries; the earlier
   entries must be marked as context, not to be answered.
 
-## Open (decided before the spec is written)
-Window size (by token budget or by shot count), overlap between windows, what a window is told about its
-neighbours, consistency of how windows describe the same person, caching and repair per window.
+## Window budget
+The budget is by estimated tokens and lives in code as `config.WINDOW_BUDGET` (10,000), a module constant beside
+`MAX_NUM_CTX`, not a key in `pass2-config.json`. Overlap is replaced by the previous window's entries as context
+(see Trade-offs).
+
+## Consequences
+- A split scene's calls use the prompt `pass2-v4w`, and its `pass2.json` records that version and its window count.
+  Single-call scenes are unchanged: `pass2-v4`, same cache key, no `windows` field.
+- `<scene>/pass2.windows/` holds one cache file per call (each window, then the recap), so a rerun resumes at the
+  first call without one.
+- `pass2-runs.jsonl` gains `windows` (the window count, `null` for a single-call scene) and `failed_call` (`w3`,
+  `recap` or `joined` when a split scene failed, else `null`); its `prompt_version` is the version the scene ran with.
 
 ## Trade-offs
 | Chosen | Rejected | What we give up | Revisit when |
