@@ -29,7 +29,7 @@ def assets() -> dict[str, str]:
     names += ["names-plan.js", "names.js"]
     names += ["run-plan.js", "run-panel.js", "toast-plan.js", "styleguide.js", "queue.js"]
     names += ["leftover.js", "borders-plan.js", "chapter-plan.js", "pass2-plan.js"]
-    names += ["listen-review.js", "history.js"]
+    names += ["listen-review.js", "history.js", "editor-plan.js"]
     names += [
         "fonts/" + f.name for f in _STATIC.joinpath("fonts").iterdir() if f.name.endswith(".woff2")
     ]
