@@ -95,6 +95,7 @@ V2_MACHINE_KEYS = V2_DOC_KEYS - {"producer", "migrated_from", "snap_t"} | {
     "names_sha256",
     "bible_sha256",
     "checks",
+    "windows",  # a split scene's window count (ADR 0099)
 }
 MIGRATE_HINT = "run `fleet-review migrate-drafts` to convert it"
 ENTRY_KEYS = {"event", "order", "label", "occurrence", "shots", "brief", "full", "at", "gap"}

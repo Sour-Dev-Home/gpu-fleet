@@ -68,8 +68,9 @@ def test_an_entry_without_shots_stays_in_seq_order(inp):
 
 
 def test_a_shotless_entry_at_the_start_joins_window_1(inp):
+    # it brings no shots, so window 1 stays open for the next entry that has some
     ws = window.plan(with_shots(inp, {"box:demo_002:3": []}), CFG, budget=base(inp) + 5)
-    assert ids_of(ws[0]) == ["orientation", "box:demo_002:3"]
+    assert ids_of(ws[0]) == ["orientation", "box:demo_002:3", "silent:1"]
 
 
 def test_a_shotless_entry_in_the_middle_joins_the_window_before_it(inp):
@@ -96,6 +97,16 @@ def test_an_entry_whose_shots_fall_before_the_window_joins_it(inp):
 def test_window_1_is_not_closed_while_it_holds_only_the_start_entries(inp):
     ws = window.plan(inp, CFG, budget=base(inp) + 5)
     assert ids_of(ws[0]) == ["orientation", "box:demo_002:3"]
+
+
+def test_window_1_closes_only_once_it_holds_an_entry_with_shots(inp):
+    # a movie whose card and first silent entry have no shots: the card must still see the opening shots
+    movie = movie_of(inp)
+    sk = [{**e, "shots": []} if e["id"] == "silent:1" else e for e in movie.skeleton]
+    ws = window.plan(dataclasses.replace(movie, skeleton=sk), CFG, budget=base(inp) + 5)
+    assert ids_of(ws[0]) == ["card", "silent:1", "silent:2"]
+    assert ws[0].first_shot == min(s["shot"] for s in movie.bundle["shots"])
+    assert ws[0].last_shot >= 4
 
 
 def test_recap_is_not_in_any_window(inp):
@@ -330,3 +341,28 @@ def test_a_movie_recap_is_asked_last_with_every_other_entry(inp, tmp_path):
     ]
     assert "card" in [e["id"] for e in asked[0]["entries"]]
     assert (out.parent / "pass2.windows" / "recap.json").is_file()
+
+
+def test_a_recap_call_too_big_for_the_largest_context_skips_before_any_call(
+    inp, tmp_path, monkeypatch
+):
+    movie = movie_of(inp)
+    big = "y" * 90_000  # about 30k tokens on the recap entry alone; every window stays small
+    entries = [
+        {**x, "refer_as": {"char-01": big}} if x["id"] == "recap" else x
+        for x in movie.bundle["entries"]
+    ]
+    huge = dataclasses.replace(movie, bundle={**movie.bundle, "entries": entries})
+    room = base(inp) + 8000
+    monkeypatch.setattr(
+        config, "MAX_NUM_CTX", room + config.OPTIONS[config.WINDOW_PROMPT]["num_predict"]
+    )
+    assert not isinstance(window.plan(movie, CFG, budget=small(inp)), bundle.Skip)
+    got = window.plan(huge, CFG, budget=small(inp))
+    assert isinstance(got, bundle.Skip) and "recap" in got.reason
+    asked = []
+    out = tmp_path / "ch1-s002" / "pass2.json"
+    res = window.run_split(huge, lambda b, n: asked.append(b), "m:1", "d" * 64, CFG, 15.0, out,
+                           budget=small(inp))  # fmt: skip
+    assert res.status == "skipped" and "recap" in res.detail and asked == []
+    assert not (out.parent / "pass2.windows").exists()

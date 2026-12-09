@@ -100,8 +100,9 @@ def plan(inp: SceneInput, cfg: dict, budget: int = config.WINDOW_BUDGET) -> list
     # the last shot any entry so far is tied to
     seen = max((s for e in start for s in e["shots"]), default=None)
     for e in (e for e in inp.skeleton if e["type"] not in START_TYPES | END_TYPES):
-        # never close a start-only window 1
-        closable = any(x["type"] not in START_TYPES for x in groups[-1])
+        # a window closes only once it holds a shot-tied entry with shots: window 1 (card, orientation) never closes
+        # before the opening shots, and a shotless entry never makes a window of its own
+        closable = any(x["type"] not in START_TYPES and x["shots"] for x in groups[-1])
         # only an entry that brings shots past every earlier entry's may open a window; the rest join the current one
         extends = bool(e["shots"]) and (seen is None or max(e["shots"]) > seen)
         if (
@@ -127,6 +128,15 @@ def plan(inp: SceneInput, cfg: dict, budget: int = config.WINDOW_BUDGET) -> list
                 f"{config.MAX_NUM_CTX}: ~{size} tokens",
             )
         out.append(Window(i, g, first, last))
+    # the recap call reads every other entry; checked now, at their caps, so a too-big recap skips before any call
+    if any(e["type"] in END_TYPES for e in inp.skeleton):
+        rest = [e for e in inp.skeleton if e["type"] not in END_TYPES]
+        size = estimate(config.WINDOW_PROMPT, recap_bundle(inp, _placeholder(rest, cfg)))[1]
+        if size > room:
+            return Skip(
+                inp.scene,
+                f"recap call too large even for num_ctx {config.MAX_NUM_CTX}: ~{size} tokens",
+            )
     return out
 
 
