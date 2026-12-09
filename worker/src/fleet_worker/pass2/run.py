@@ -3,12 +3,13 @@ A rerun skips scenes whose key matches, so a Colab disconnect or a laptop sleep 
 
 import json
 import os
+import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
 from .bundle import SceneInput, budget, cache_key, checks_doc
-from .rules import PROPOSES, validate_answer
+from .rules import PROPOSES, run_in, script_runs, validate_answer
 
 PROMPT = "pass2-v4"  # v3 plus each bible entity's via, seen or spoken (ADR 0097); v3 added the caps (ADR 0096)
 SOFT = frozenset({"cap"})  # problems that flag a written scene instead of failing it (ADR 0096)
@@ -22,6 +23,10 @@ class Outcome:
     first_codes: list[str]  # problem codes of the first answer (rule 5 and 7 counts per model)
     windows: int | None = None  # a split scene's window count (ADR 0099)
     failed_call: str | None = None  # "w3", "recap" or "joined" when a split scene failed (ADR 0099)
+    entries_asked: int | None = (
+        None  # entries the repair call asked for; None when no repair (ADR 0096 amendment)
+    )
+    entries_returned: int | None = None  # entries the repair call's answer held
 
 
 def scene_doc(inp: SceneInput, key: str, model: str, digest: str, version: str, entries: list[dict],
@@ -89,6 +94,125 @@ def _without_unasked_importance(answer: dict | None, proposes: set[str]) -> dict
     return {**answer, "entries": entries}
 
 
+NOT_JSON = {"path": "$", "code": "json", "message": "not JSON"}
+_AT = re.compile(r"\$\.entries\[(?:id=(.*)\]$|(\d+)\])")
+
+
+def _index(path: str) -> int | None:
+    m = _AT.match(path)
+    return int(m.group(2)) if m and m.group(2) is not None else None
+
+
+def _entry_of(p: dict, answer: dict | None, ids: set[str]) -> str | None:
+    """The skeleton id a problem belongs to; None when it belongs to no one entry: the whole answer ("$"), an entry
+    without a text id, or an id the skeleton does not hold."""
+    m = _AT.match(p["path"])
+    if m is None:
+        return None
+    if m.group(1) is not None:
+        return m.group(1)
+    e = answer["entries"][int(m.group(2))] if answer is not None else None
+    return e["id"] if isinstance(e, dict) and e.get("id") in ids else None
+
+
+def _who(p: dict, answer: dict | None, i: int | None) -> str:
+    """A problem outside the skeleton, named the way the model can find it: the entry's own id if it wrote one, else
+    "an entry"; "the answer" for a problem with the whole answer. Never a $.entries[i] index into an unseen answer."""
+    e = answer["entries"][i] if answer is not None and i is not None else None
+    if isinstance(e, dict) and isinstance(e.get("id"), str):
+        return f'"{e["id"]}"'
+    return "an entry" if p["path"].startswith("$.entries") else "the answer"
+
+
+def _note(
+    hard: list[dict], answer: dict | None, ids: set[str], runs: set[tuple[str, ...]], n: int
+) -> str:
+    """The repair note (ADR 0096 amendment): hard problems only, keyed by entry id (a $.entries[i] path points into an
+    answer the model never sees), at most 8. A script-run line quotes the copied run: game text the prompt already
+    holds, so it goes to the model only, never to a log, a file or the console."""
+    lines = []
+    for p in hard[:8]:
+        eid = _entry_of(p, answer, ids)
+        i = _index(p["path"])
+        line = f"{eid or _who(p, answer, i)} {p['code']}: {p['message']}"
+        if p["code"] == "script-run" and answer is not None and i is not None:
+            copied = run_in(answer["entries"][i][p["path"].rsplit(".", 1)[1]], runs, n)
+            if copied:
+                line += f'; say it in your own words, not "{" ".join(copied)}"'
+        lines.append(line)
+    return "your previous output was invalid: " + "; ".join(lines)
+
+
+def _count(answer: dict | None) -> int:
+    return (
+        len(answer["entries"])
+        if isinstance(answer, dict) and isinstance(answer.get("entries"), list)
+        else 0
+    )
+
+
+def _single_call(inp: SceneInput, ask_fn: Callable[[dict, str], dict | None], model: str, digest: str, cfg: dict,
+                 cps: float, out_path: Path, key: str, version: str) -> Outcome:  # fmt: skip
+    """One call for the whole scene and at most one repair (ADR 0096 amendment): the repair keeps every entry of the
+    first answer with no hard problem and re-asks the rest with only their bundle entries; the joined answer is checked
+    as the whole scene. A problem that belongs to no one entry (not JSON, the answer's shape, an unknown id) re-asks
+    the whole scene."""
+    proposes = {e["id"] for e in inp.skeleton if e["type"] in PROPOSES}
+    order = {e["id"]: k for k, e in enumerate(inp.skeleton)}
+
+    def ask(b: dict, note: str) -> dict | None:
+        return _without_unasked_importance(ask_fn(b, note), proposes)
+
+    def check(answer: dict | None, skeleton: list[dict], partial: bool = False) -> list[dict]:
+        if answer is None:
+            return [NOT_JSON]
+        return validate_answer(answer, inp.kind, skeleton, inp.checks, cfg, partial=partial)
+
+    answer = ask(inp.bundle, "")
+    problems = check(answer, inp.skeleton)
+    first = sorted({p["code"] for p in problems})
+    asked = returned = None
+    # ADR 0096: a text over its cap is soft (flagged; the reviewer shortens it and the export refuses it until then);
+    # every other problem is hard. A length alone is not worth a repair that may break a hard rule.
+    hard = [p for p in problems if p["code"] not in SOFT]
+    if hard:
+        n = int(cfg["script_run_words"])
+        runs = script_runs(inp.checks.script, n)
+        owners = {_entry_of(p, answer, set(order)) for p in hard}
+        note = _note(hard, answer, set(order), runs, n)
+        if None in owners:
+            answer = ask(inp.bundle, note)
+            problems = check(answer, inp.skeleton)
+            asked, returned = len(inp.skeleton), _count(answer)
+        else:
+            redo = [e for e in inp.skeleton if e["id"] in owners]
+            kept: dict[str, dict] = {}
+            for e in answer[
+                "entries"
+            ]:  # every entry is an object with a known id, or an owner would be None
+                if e["id"] not in owners:
+                    kept.setdefault(e["id"], e)
+            sub = {**inp.bundle, "entries": [x for x in inp.bundle["entries"] if x["id"] in owners]}
+            again = ask(sub, note)
+            asked, returned = len(redo), _count(again)
+            whole = [p for p in check(again, redo, partial=True) if p["path"] == "$"]
+            if whole:  # not JSON, or not {entries: [...]}: nothing to join
+                problems = whole
+            else:
+                got = [e for e in again["entries"] if isinstance(e, dict) and e.get("id") in owners]
+                answer = {"entries": sorted([*kept.values(), *got], key=lambda e: order[e["id"]])}
+                problems = check(answer, inp.skeleton)
+    hard = [p for p in problems if p["code"] not in SOFT]
+    if hard:
+        return Outcome(inp.scene, "failed", f"invalid after repair: {sorted({p['code'] for p in hard})}", first,
+                       entries_asked=asked, entries_returned=returned)  # fmt: skip
+    entries = merge_entries(inp.skeleton, answer)
+    doc = scene_doc(inp, key, model, digest, version, entries, problems, cps, cfg)
+    _write_atomic(out_path, doc)
+    return Outcome(inp.scene, "written", f"{len(entries)} entries", first, entries_asked=asked,
+                   entries_returned=returned)  # fmt: skip
+
+
 def run_scene(inp: SceneInput, ask_fn: Callable[[dict, str], dict | None], model: str, digest: str, cfg: dict,
               cps: float, out_path: Path, *, version: str = PROMPT, partial: bool = False) -> Outcome:  # fmt: skip
     """ask_fn(bundle, note) -> the parsed answer, or None when it was not JSON."""
@@ -102,6 +226,9 @@ def run_scene(inp: SceneInput, ask_fn: Callable[[dict, str], dict | None], model
     fits, tokens = budget(inp, version)
     if not fits:
         return Outcome(inp.scene, "skipped", f"bundle too large for num_ctx: ~{tokens} tokens", [])
+    if not partial:
+        return _single_call(inp, ask_fn, model, digest, cfg, cps, out_path, key, version)
+    # a split scene's window or recap call (ADR 0099): its own whole-call repair, unchanged by the ADR 0096 amendment
     note, first, problems, answer = "", [], [], None
     proposes = {e["id"] for e in inp.skeleton if e["type"] in PROPOSES}
     for attempt in (1, 2):

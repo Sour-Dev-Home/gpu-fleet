@@ -494,7 +494,8 @@ def _run(a) -> int:
                                 "prompt_version": version, "status": out.status,
                                 "first_codes": out.first_codes, "seconds": round(seconds[0], 1),
                                 "num_ctx": ctx[0] or None, "windows": out.windows,
-                                "failed_call": out.failed_call}) + "\n")  # fmt: skip
+                                "failed_call": out.failed_call, "entries_asked": out.entries_asked,
+                                "entries_returned": out.entries_returned}) + "\n")  # fmt: skip
     return 1 if failed else 0
 
 

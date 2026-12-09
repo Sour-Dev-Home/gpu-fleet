@@ -53,7 +53,7 @@ def test_a_rerun_with_the_same_key_is_cached_and_asks_nothing(inp, tmp_path):
     assert got.status == "cached"
 
 
-def test_one_repair_with_paths_and_codes_then_success(inp, tmp_path):
+def test_one_repair_with_ids_and_codes_then_success(inp, tmp_path):
     notes = []
     bad = good_answer(inp)
     bad["entries"][0]["brief"] = "Ilse waits."  # a name before its reveal (rule 7)
@@ -66,13 +66,15 @@ def test_one_repair_with_paths_and_codes_then_success(inp, tmp_path):
     assert got.status == "written" and got.first_codes == ["name"]
     # The note carries each problem's message (ids, lengths, caps and character names, never dialogue): with the
     # code alone the model could not tell how much to cut (ch1, 2026-12-08) or which name to drop (2026-12-09).
+    # Keyed by entry id (ADR 0096 amendment): a $.entries[i] path points into an answer the model never sees.
     assert notes[1] == (
-        "your previous output was invalid: $.entries[0].brief name: orientation brief names Ilse, who the game has "
+        "your previous output was invalid: orientation name: orientation brief names Ilse, who the game has "
         "not shown yet"
     )
 
 
-def test_a_cap_repair_tells_the_model_the_length_and_the_cap(inp, tmp_path):
+def test_a_repair_note_holds_only_hard_problems_not_caps(inp, tmp_path):
+    # ADR 0096 amendment: soft cap lines crowded the hard ones out of the 8-line note (ch1, 2026-12-09)
     notes = []
     bad = good_answer(inp)
     bad["entries"][0]["brief"] = "x" * 400
@@ -85,15 +87,136 @@ def test_a_cap_repair_tells_the_model_the_length_and_the_cap(inp, tmp_path):
 
     got = run.run_scene(inp, ask, "m:1", "d" * 64, CFG, 15.0, tmp_path / "pass2.json")
     assert got.status == "written" and got.first_codes == ["cap", "name"]
-    full_cap = CFG["orientation_full_cap"]
+    assert " cap:" not in notes[1] and "box:demo_002:3 name:" in notes[1]
+
+
+def _asker(first, second):
+    """ask_fn returning `first`, then `second`; records each (bundle, note)."""
+    calls = []
+
+    def ask(b, note):
+        calls.append((b, note))
+        return first if len(calls) == 1 else second
+
+    return ask, calls
+
+
+def test_the_repair_keeps_clean_entries_and_re_asks_only_the_failed_one(inp, tmp_path):
+    first = good_answer(inp)
+    first["entries"][0]["brief"] = "Ilse waits."  # orientation: a name before its reveal
+    first["entries"][2]["full"] = "A bell rings over the empty market at dawn."  # kept as written
+    fixed = {"entries": [dict(good_answer(inp)["entries"][0], brief="Someone waits.")]}
+    ask, calls = _asker(first, fixed)
+    out = tmp_path / "pass2.json"
+    got = run.run_scene(inp, ask, "m:1", "d" * 64, CFG, 15.0, out)
+    assert got.status == "written" and got.first_codes == ["name"]
+    assert len(calls) == 2
+    assert [e["id"] for e in calls[1][0]["entries"]] == ["orientation"]
+    assert {k: v for k, v in calls[1][0].items() if k != "entries"} == {
+        k: v for k, v in inp.bundle.items() if k != "entries"
+    }
+    doc = json.loads(out.read_text(encoding="utf-8"))
+    assert [e["id"] for e in doc["entries"]] == [e["id"] for e in inp.skeleton]
+    assert doc["entries"][0]["brief"] == "Someone waits."
+    assert doc["entries"][2]["full"] == "A bell rings over the empty market at dawn."
+    assert got.entries_asked == 1 and got.entries_returned == 1
+
+
+def test_an_entry_with_only_a_cap_problem_is_kept_not_re_asked(inp, tmp_path):
+    first = good_answer(inp)
+    first["entries"][0]["brief"] = "x" * (CFG["orientation_brief_cap"] + 5)  # soft: kept as written
+    first["entries"][0]["full"] = "y" * CFG["orientation_full_cap"]
+    first["entries"][1]["brief"] = "Ilse waits."  # box: hard
+    fixed = {"entries": [good_answer(inp)["entries"][1]]}
+    ask, calls = _asker(first, fixed)
+    out = tmp_path / "pass2.json"
+    got = run.run_scene(inp, ask, "m:1", "d" * 64, CFG, 15.0, out)
+    assert got.status == "written"
+    assert [e["id"] for e in calls[1][0]["entries"]] == ["box:demo_002:3"]
+    doc = json.loads(out.read_text(encoding="utf-8"))
+    assert doc["entries"][0]["brief"] == first["entries"][0]["brief"]
+    assert any(f["flag"] == "over-cap" for f in doc["flags"])
+
+
+def test_an_entry_the_first_answer_left_out_is_re_asked(inp, tmp_path):
+    first = good_answer(inp)
+    left_out = first["entries"].pop(3)
+    ask, calls = _asker(first, {"entries": [left_out]})
+    out = tmp_path / "pass2.json"
+    got = run.run_scene(inp, ask, "m:1", "d" * 64, CFG, 15.0, out)
+    assert got.status == "written" and got.first_codes == ["missing"]
+    assert [e["id"] for e in calls[1][0]["entries"]] == [left_out["id"]]
     assert (
-        f"$.entries[0].full cap: orientation full is 500 characters; the cap is {full_cap}"
-        in notes[1]
+        calls[1][1]
+        == f"your previous output was invalid: {left_out['id']} missing: {left_out['id']} has no text"
     )
-    cap = CFG["orientation_brief_cap"]
+    doc = json.loads(out.read_text(encoding="utf-8"))
+    assert [e["id"] for e in doc["entries"]] == [e["id"] for e in inp.skeleton]
+
+
+def test_a_json_failure_re_asks_the_whole_scene(inp, tmp_path):
+    ask, calls = _asker(None, good_answer(inp))
+    got = run.run_scene(inp, ask, "m:1", "d" * 64, CFG, 15.0, tmp_path / "pass2.json")
+    assert got.status == "written" and got.first_codes == ["json"]
+    assert calls[1][0] == inp.bundle
+    assert got.entries_asked == len(inp.skeleton) == got.entries_returned
+
+
+def test_a_note_names_an_unknown_id_and_never_an_index_into_an_answer_the_model_cannot_see(
+    inp, tmp_path
+):
+    first = good_answer(inp)
+    first["entries"].append({**first["entries"][0], "id": "zzz"})
+    ask, calls = _asker(first, good_answer(inp))
+    run.run_scene(inp, ask, "m:1", "d" * 64, CFG, 15.0, tmp_path / "pass2.json")
+    assert "$.entries[" not in calls[1][1] and '"zzz" extra' in calls[1][1]
+
+
+def test_a_re_asked_entry_with_a_hard_problem_still_fails_the_scene(inp, tmp_path):
+    first = good_answer(inp)
+    first["entries"][0]["brief"] = "Ilse waits."
+    ask, calls = _asker(first, {"entries": [first["entries"][0]]})
+    out = tmp_path / "pass2.json"
+    got = run.run_scene(inp, ask, "m:1", "d" * 64, CFG, 15.0, out)
+    assert got.status == "failed" and "name" in got.detail and not out.exists()
+    assert len(calls) == 2  # still exactly one repair
+
+
+def test_a_partial_repair_that_is_not_json_fails_the_scene_as_json(inp, tmp_path):
+    first = good_answer(inp)
+    first["entries"][0]["brief"] = "Ilse waits."
+    ask, _ = _asker(first, None)
+    got = run.run_scene(inp, ask, "m:1", "d" * 64, CFG, 15.0, tmp_path / "pass2.json")
+    assert got.status == "failed" and got.detail == "invalid after repair: ['json']"
+    assert got.entries_asked == 1 and got.entries_returned == 0
+
+
+COPIED = (
+    "morning came late to the square"  # 6 words of the fixture's script (script_run_words is 6)
+)
+
+
+def test_the_note_names_the_copied_words_and_the_detail_does_not(inp, tmp_path):
+    first = good_answer(inp)
+    first["entries"][2]["full"] = "She thinks Morning came late to the square, and waits."
+    ask, calls = _asker(first, {"entries": [first["entries"][2]]})  # the repair copies again
+    got = run.run_scene(inp, ask, "m:1", "d" * 64, CFG, 15.0, tmp_path / "pass2.json")
+    assert got.status == "failed" and got.first_codes == ["script-run"]
     assert (
-        f"$.entries[0].brief cap: orientation brief is 400 characters; the cap is {cap}" in notes[1]
+        f"silent:1 script-run: silent:1 full repeats 6 or more script words in a row; say it in your own "
+        f'words, not "{COPIED}"' in calls[1][1]
     )
+    assert "morning" not in got.detail.lower() and "square" not in got.detail.lower()
+
+
+def test_run_in_returns_the_first_run_the_text_holds():
+    from fleet_worker.pass2.rules import run_in, script_runs
+
+    runs = script_runs(
+        ["Morning came late to the square.", "Someone left the clock tower open."], 3
+    )
+    assert run_in("the clock tower opens; morning came late", runs, 3) == ("the", "clock", "tower")
+    assert run_in("nothing here", runs, 3) is None
 
 
 def test_a_text_over_its_cap_is_written_and_flagged_not_refused(inp, tmp_path):
@@ -294,3 +417,61 @@ def test_run_scene_partial_accepts_a_window_skeleton(inp, tmp_path):
         sub, lambda b, n: ans, "m:1", "d" * 64, CFG, 15.0, tmp_path / "w.json", partial=True
     )
     assert got.status == "written"
+
+
+def _cli_run(tmp_path, monkeypatch, answers):
+    """fleet-pass2 run on the fixture chapter, the model answering `answers` in turn: (log rows, notes sent)."""
+    import httpx
+    from fleet_worker.packaged import load_model_lock
+    from fleet_worker.pass2 import cli
+
+    ((name, digest),) = load_model_lock("pass2/models.lock").items()
+    make_chapter(tmp_path / "data", tmp_path / "table")
+    sent = []
+
+    def handler(request):
+        if request.url.path == "/api/tags":
+            return httpx.Response(
+                200, json={"models": [{"name": name, "digest": "sha256:" + digest}]}
+            )
+        if request.url.path == "/api/show":
+            return httpx.Response(200, json={"capabilities": ["completion", "vision"]})
+        sent.append(json.loads(request.content)["messages"][0]["content"])
+        answer = answers[min(len(sent), len(answers)) - 1]
+        done = {"message": {"content": json.dumps(answer)}, "done": True, "done_reason": "stop"}
+        return httpx.Response(200, text=json.dumps(done))
+
+    monkeypatch.setattr(
+        cli,
+        "_client",
+        lambda url, limit=900.0: httpx.Client(base_url=url, transport=httpx.MockTransport(handler)),
+    )
+    data = tmp_path / "data"
+    argv = ["run", "--data", str(data), "--chapter", "ch1", "--table", str(tmp_path / "table")]
+    cli.main(argv)
+    log = (data / "review" / "pass2-runs.jsonl").read_text(encoding="utf-8")
+    return log, sent
+
+
+def test_the_run_log_counts_a_repair_and_never_holds_the_copied_words(
+    inp, tmp_path, monkeypatch, capsys
+):
+    first = good_answer(inp)
+    first["entries"][2]["full"] = "She thinks morning came late to the square, and waits."
+    fixed = {"entries": [good_answer(inp)["entries"][2]]}
+    log, sent = _cli_run(tmp_path / "c", monkeypatch, [first, fixed])
+    row = json.loads(log)
+    assert row["status"] == "written" and row["first_codes"] == ["script-run"]
+    assert row["entries_asked"] == 1 and row["entries_returned"] == 1
+    assert len(sent) == 2 and f'not "{COPIED}"' in sent[1]  # the note reaches the model
+    assert "square" not in log and "square" not in capsys.readouterr().out
+    doc = (tmp_path / "c" / "data" / "ch1-s002" / "pass2.json").read_text(encoding="utf-8")
+    # pass2.json holds the script in its checks (as before); the note's quote and wording never reach it
+    assert f'"{COPIED}"' not in doc and "your own words" not in doc
+
+
+def test_the_run_log_counts_are_null_for_a_first_try_pass(inp, tmp_path, monkeypatch):
+    log, sent = _cli_run(tmp_path / "c", monkeypatch, [good_answer(inp)])
+    row = json.loads(log)
+    assert row["status"] == "written" and len(sent) == 1
+    assert row["entries_asked"] is None and row["entries_returned"] is None
