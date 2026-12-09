@@ -103,7 +103,7 @@ updated to point to it.
 | [0096](0096-pass2-tells-the-model-its-caps-and-length-is-soft.md) | Pass 2 (prompt pass2-v3) tells the model each entry's caps and a word budget, repairs with the problem messages, and writes a scene whose only problem is length with an `over-cap` flag the reviewer resolves; orientation brief cap 160, box full cap 260 | Accepted |
 | [0097](0097-bible-appearances-spoken-and-seen.md) | A bible appearance is `spoken` (the character's own lines) or `seen` (the game's event data places them in the shot); code suggests `seen` shots, the reviewer confirms them on the bible page, and pass 2 names a seen character without giving them a line | Accepted |
 | [0098](0098-pass2-larger-context-tier-for-big-scenes.md) | A pass 2 scene too big for its version's pinned `num_ctx` is asked at `MAX_NUM_CTX` 32768 instead of skipped; every other scene keeps the pinned size; the run log records the size | Accepted |
-| [0099](0099-pass2-splits-a-scene-too-big-for-one-call.md) | A pass 2 scene too big for one call is cut between shot-tied entries into windows; `card` (and `orientation`) in window 1 with the opening shots, `recap` in its own last call reading every window's entries; scenes that fit are unchanged | Proposed |
+| [0099](0099-pass2-splits-a-scene-too-big-for-one-call.md) | A pass 2 scene too big for one call is cut between shot-tied entries into windows; `card` (and `orientation`) in window 1 with the opening shots, `recap` in its own last call reading every window's entries; scenes that fit are unchanged | Accepted |
 
 The decisions by theme, with the reasoning in short form, are in [docs/decisions.md](../decisions.md).
 

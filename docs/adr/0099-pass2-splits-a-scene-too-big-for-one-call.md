@@ -1,6 +1,6 @@
 # 0099. Pass 2 splits a scene too big for one call into windows, the card in window 1 and the recap in its own last call
 
-**Status:** Proposed (approach, 10k windows and previous entries chosen by the maintainer, 2026-12-09; details open, see below)
+**Status:** Accepted (maintainer, 2026-12-09)
 **Date:** 2026-12-09
 **Builds on:** [0098](0098-pass2-larger-context-tier-for-big-scenes.md) (its "revisit when a scene estimates over
 28,672 tokens" has happened).
