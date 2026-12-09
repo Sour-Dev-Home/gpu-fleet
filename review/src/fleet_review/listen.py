@@ -86,8 +86,10 @@ V2_DOC_KEYS = {
     "flags",
     "entries",
     "firstLineAt",
+    "started_from",  # the scene editor's draft: model, failed or blank (ADR 0100)
+    "checks",  # a draft started from the model carries the model's checks (ADR 0100)
 }
-V2_MACHINE_KEYS = V2_DOC_KEYS - {"producer", "migrated_from", "snap_t"} | {
+V2_MACHINE_KEYS = V2_DOC_KEYS - {"migrated_from", "snap_t"} | {
     "key",
     "model",
     "model_digest",
@@ -96,6 +98,7 @@ V2_MACHINE_KEYS = V2_DOC_KEYS - {"producer", "migrated_from", "snap_t"} | {
     "bible_sha256",
     "checks",
     "windows",  # a split scene's window count (ADR 0099)
+    "based_on",  # a hand-made pass2.json: the draft's hash (ADR 0100); producer is "hand"
 }
 MIGRATE_HINT = "run `fleet-review migrate-drafts` to convert it"
 ENTRY_KEYS = {"event", "order", "label", "occurrence", "shots", "brief", "full", "at", "gap"}
@@ -603,19 +606,6 @@ def same_texts(a: dict, b: dict) -> bool:
     return norm(a) == norm(b)
 
 
-def apply_texts(doc: dict, texts: dict, cfg: dict, cps: float) -> dict:
-    """New texts on the draft's own groups (code owns keys and shots); movie gap flags recomputed."""
-    by = {pass2rules.key_of(e["event"], e["order"]): e for e in texts["lines"]}
-    lines = []
-    for e in doc["lines"]:
-        t = by[pass2rules.key_of(e["event"], e["order"])]
-        lines.append({**e, "brief": t["brief"], "full": t["full"]})
-    flags = [f for f in doc.get("flags", []) if f.get("flag") != "gap-overflow"]
-    if doc["kind"] == "movie":
-        flags += pass2rules.gap_flags(lines, cps, cfg["gap_margin"])
-    return {**doc, "summary": dict(texts["summary"]), "lines": lines, "flags": flags}
-
-
 defaults = pass2rules.defaults
 
 
@@ -672,7 +662,7 @@ def blank_draft_v2(ctx: Context, cfg: dict, cps: float) -> dict:
 
 def apply_entries(doc: dict, entries: list[dict]) -> dict:
     """New texts (and importance, where the type proposes one) on the draft's own entries: code owns ids, anchors,
-    shots and order, as apply_texts does for a v1 draft. entries has been through check_v2."""
+    shots and order, as pass 2 does. entries has been through check_v2."""
     by = {e["id"]: e for e in entries}
     out = []
     for e in doc["entries"]:

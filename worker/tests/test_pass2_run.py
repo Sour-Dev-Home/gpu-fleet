@@ -583,3 +583,153 @@ def test_the_run_log_counts_a_swap_and_no_text(inp, tmp_path, monkeypatch):
     log, _ = _cli_run(tmp_path / "c", monkeypatch, [ans])
     row = json.loads(log)
     assert row["status"] == "written" and row["swapped"] == 1 and "courier" not in log
+
+
+def test_a_failed_scene_keeps_its_last_answer_beside_the_scene(inp, tmp_path):
+    # ADR 0100: the scene editor starts from the answer pass 2 could not write
+    first = good_answer(inp)
+    first["entries"][0]["brief"] = "Ilse waits."
+    ask, _ = _asker(first, {"entries": [first["entries"][0]]})
+    out = tmp_path / "pass2.json"
+    got = run.run_scene(inp, ask, "m:1", "d" * 64, CFG, 15.0, out)
+    assert got.status == "failed" and not out.exists()
+    doc = json.loads((tmp_path / run.FAILED).read_text(encoding="utf-8"))
+    assert (doc["schema"], doc["scene"], doc["kind"], doc["model"], doc["prompt_version"]) == (
+        "pass2-failed-v1", inp.scene, inp.kind, "m:1", run.PROMPT,
+    )  # fmt: skip
+    assert doc["key"] == bundle.cache_key(inp, "d" * 64, run.PROMPT)
+    assert [e["id"] for e in doc["entries"]] == [e["id"] for e in inp.skeleton]
+    assert doc["entries"][0]["brief"] == "Ilse waits."
+    assert all({"type", "seq", "shots", "brief", "full"} <= set(e) for e in doc["entries"])
+    assert {"id": inp.skeleton[0]["id"], "code": "name"} in doc["problems"]
+    assert all(set(p) == {"id", "code"} for p in doc["problems"])
+    assert "Ilse" not in json.dumps(doc["problems"]) and "Ilse" not in repr(got)
+
+
+def test_a_not_json_failure_keeps_empty_entries(inp, tmp_path):
+    out = tmp_path / "pass2.json"
+    got = run.run_scene(inp, lambda b, n: None, "m:1", "d" * 64, CFG, 15.0, out)
+    doc = json.loads((tmp_path / run.FAILED).read_text(encoding="utf-8"))
+    assert got.status == "failed"
+    assert all(e["brief"] == "" and e["full"] == "" for e in doc["entries"])
+    assert all(e["importance"] is None for e in doc["entries"] if e["type"] in ("box", "silent"))
+    assert doc["problems"] == [{"id": None, "code": "json"}]
+
+
+def test_the_next_failure_replaces_the_failed_file(inp, tmp_path):
+    out = tmp_path / "pass2.json"
+    run.run_scene(inp, lambda b, n: None, "m:1", "d" * 64, CFG, 15.0, out)
+    first = good_answer(inp)
+    first["entries"][0]["brief"] = "Ilse waits."
+    ask, _ = _asker(first, {"entries": [first["entries"][0]]})
+    run.run_scene(inp, ask, "m:1", "d" * 64, CFG, 15.0, out)
+    doc = json.loads((tmp_path / run.FAILED).read_text(encoding="utf-8"))
+    assert doc["entries"][0]["brief"] == "Ilse waits."
+
+
+def test_a_written_scene_deletes_an_old_failed_file(inp, tmp_path):
+    out = tmp_path / "pass2.json"
+    (tmp_path / run.FAILED).write_text("{}", encoding="utf-8")
+    got = run.run_scene(inp, lambda b, n: good_answer(inp), "m:1", "d" * 64, CFG, 15.0, out)
+    assert got.status == "written" and not (tmp_path / run.FAILED).exists()
+
+
+def test_lenient_entries_never_raises_on_a_bad_answer(inp):
+    for bad in (None, [], {"entries": "x"}, {"entries": [1, {"id": 3}, {"id": "nope"}]}):
+        got = run.lenient_entries(inp.skeleton, bad)
+        assert [e["id"] for e in got] == [e["id"] for e in inp.skeleton]
+        assert all(e["brief"] == "" and e["full"] == "" for e in got)
+
+
+HAND_DOC = {
+    "schema": "pass2-v2",
+    "scene": "ch1-s002",
+    "kind": "evt",
+    "producer": "hand",
+    "entries": [],
+}
+
+
+def test_a_hand_made_scene_is_not_asked_and_not_written(inp, tmp_path):
+    # ADR 0100: the scene editor's pass2.json is the scene's until the maintainer stops using it
+    out = tmp_path / "pass2.json"
+    raw = json.dumps(HAND_DOC).encode()
+    out.write_bytes(raw)
+    calls = []
+    got = run.run_scene(
+        inp, lambda b, n: calls.append(1) or good_answer(inp), "m:1", "d" * 64, CFG, 15.0, out
+    )
+    assert (
+        (got.status, got.detail) == ("hand", run.HAND) and calls == [] and out.read_bytes() == raw
+    )
+
+
+def test_an_unreadable_pass2_is_not_hand_made(tmp_path):
+    p = tmp_path / "pass2.json"
+    assert run.hand_made(p) is False
+    p.write_text("{not json", encoding="utf-8")
+    assert run.hand_made(p) is False
+    p.write_text(json.dumps({**HAND_DOC, "producer": "fleet-pass2"}), encoding="utf-8")
+    assert run.hand_made(p) is False
+
+
+def _old_failed(path, key):
+    path.write_text(json.dumps({"schema": run.FAILED_SCHEMA, "key": key}), encoding="utf-8")
+
+
+def _too_big(monkeypatch):
+    monkeypatch.setattr(run, "budget", lambda inp, version: (False, 99999))
+
+
+def test_a_cached_scene_drops_a_failed_file_of_another_key(inp, tmp_path):
+    # ADR 0100: the scene is written and current, so an older failure must not stay beside it
+    out = tmp_path / "pass2.json"
+    assert (
+        run.run_scene(inp, lambda b, n: good_answer(inp), "m:1", "d" * 64, CFG, 15.0, out).status
+        == "written"
+    )
+    _old_failed(tmp_path / run.FAILED, "old")
+    got = run.run_scene(inp, lambda b, n: pytest.fail("asked"), "m:1", "d" * 64, CFG, 15.0, out)
+    assert got.status == "cached" and not (tmp_path / run.FAILED).exists()
+
+
+def test_a_skipped_scene_drops_a_failed_file_of_another_key(inp, tmp_path, monkeypatch):
+    _too_big(monkeypatch)
+    _old_failed(tmp_path / run.FAILED, "old")
+    got = run.run_scene(inp, lambda b, n: None, "m:1", "d" * 64, CFG, 15.0, tmp_path / "pass2.json")
+    assert got.status == "skipped" and not (tmp_path / run.FAILED).exists()
+
+
+def test_a_skipped_scene_drops_an_unreadable_failed_file(inp, tmp_path, monkeypatch):
+    _too_big(monkeypatch)
+    (tmp_path / run.FAILED).write_text("{not json", encoding="utf-8")
+    run.run_scene(inp, lambda b, n: None, "m:1", "d" * 64, CFG, 15.0, tmp_path / "pass2.json")
+    assert not (tmp_path / run.FAILED).exists()
+
+
+def test_a_skipped_scene_keeps_a_failed_file_with_the_current_key(inp, tmp_path, monkeypatch):
+    _too_big(monkeypatch)
+    _old_failed(tmp_path / run.FAILED, bundle.cache_key(inp, "d" * 64, run.PROMPT))
+    got = run.run_scene(inp, lambda b, n: None, "m:1", "d" * 64, CFG, 15.0, tmp_path / "pass2.json")
+    assert got.status == "skipped" and (tmp_path / run.FAILED).exists()
+
+
+def test_a_hand_made_scene_leaves_the_failed_file_alone(inp, tmp_path):
+    out = tmp_path / "pass2.json"
+    out.write_text(json.dumps(HAND_DOC), encoding="utf-8")
+    _old_failed(tmp_path / run.FAILED, "old")
+    got = run.run_scene(inp, lambda b, n: None, "m:1", "d" * 64, CFG, 15.0, out)
+    assert got.status == "hand" and (tmp_path / run.FAILED).exists()
+
+
+def test_a_scene_made_by_hand_during_the_call_is_not_overwritten(inp, tmp_path):
+    # ADR 0100: Use in the editor while the runner works on the scene
+    out = tmp_path / "pass2.json"
+    raw = json.dumps(HAND_DOC).encode()
+
+    def ask(b, note):
+        out.write_bytes(raw)
+        return good_answer(inp)
+
+    got = run.run_scene(inp, ask, "m:1", "d" * 64, CFG, 15.0, out)
+    assert (got.status, got.detail) == ("hand", run.HAND) and out.read_bytes() == raw

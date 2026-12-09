@@ -399,3 +399,10 @@ def test_drift_page_lists_name_every_page_they_reach():
     )  # its last users, the chapter's ring and selected dot, are canonical (ADR 0093)
     assert not {".strip .ring", ".alignment .dot.sel"} & {s for d in DRIFT for s in d.selectors}
     assert "R2" not in pages_of  # the pass 2 page lost its consequence line (ADR 0093)
+
+
+def test_the_inventory_has_the_compact_pinned_player():  # ADR 0101
+    html = styleguide.page()
+    assert "sect>Compact pinned player <span>.split.pin-player</span>" in html
+    sample = re.search(r"<div class='split pin-player'[^>]*>", html)
+    assert sample and "data-sg-measure" in sample.group(0)

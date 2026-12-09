@@ -21,6 +21,8 @@ from fastapi.responses import (
 from . import (
     bible,
     choices,
+    editcontext,
+    editor,
     leftovers,
     listen,
     namecands,
@@ -633,6 +635,13 @@ def create_app(
         return pages.listen_page(
             view, has_v2=has_v2, reviewed=reviewed, unreadable=unreadable, sha=sha
         )
+
+    @app.get("/scene/{scene}/edit", response_class=HTMLResponse)
+    def edit_page(scene: str):
+        _, view, _ = view_of(scene)
+        if not pass2rules.is_movie(view.borders.kind):  # ADR 0100: movie scenes only
+            return HTMLResponse(pages.editor_not_movie(view), status_code=404)
+        return pages.editor_page(view)
 
     @app.get("/chapter/{chapter}", response_class=HTMLResponse)
     def chapter_page(chapter: str):
@@ -1666,51 +1675,6 @@ def create_app(
         body = listen.payload(ctx, data, store, list(listen.cue_files(cues)))
         return JSONResponse(body, headers={"Cache-Control": "no-store"})
 
-    @app.post("/api/scene/{scene}/draft")
-    def save_draft(scene: str, body: dict):
-        ctx = room(scene)
-        path = ctx.scene_dir / listen.DRAFT
-        cfg = listen.load_config(data)
-        action = body.get("action")
-        if action == "create":
-            refuse_extra(body, {"action"})
-            if path.exists():
-                raise HTTPException(409, "this scene already has a draft")
-            try:
-                doc = listen.blank_draft_v2(
-                    ctx, cfg, pass2rules.speech_cps(listen.read_rate(data), cfg)
-                )
-            except listen.NotReady as e:
-                raise HTTPException(409, str(e)) from e
-            listen.write_json_atomic(path, doc)
-            return {"draft": doc}
-        if action != "save":
-            raise HTTPException(400, "action must be create or save")
-        refuse_extra(body, {"action", "summary", "lines", "entries"})
-        try:
-            doc = listen.load_doc(path, machine=False)
-        except SourceError as e:
-            raise HTTPException(409, f"{e}; fix or delete the draft file") from e
-        if doc is None:
-            raise HTTPException(404, "no draft for this scene")
-        wrong_schema(doc, body)
-        if listen.is_v2(doc):
-            entries = body.get("entries")
-            errors = listen.check_v2(ctx, doc, entries, cfg, allow_empty=True)
-            if errors:
-                raise HTTPException(400, "; ".join(errors))
-            new = listen.apply_entries(doc, entries)
-            listen.write_json_atomic(path, new)
-            return {"draft": new}
-        texts = texts_from(body)
-        errors = listen.check(ctx, doc, texts, cfg, allow_empty=True)
-        if errors:
-            raise HTTPException(400, "; ".join(errors))
-        cps = pass2rules.speech_cps(listen.read_rate(data), cfg)
-        new = listen.apply_texts(doc, texts, cfg, cps)
-        listen.write_json_atomic(path, new)
-        return {"draft": new}
-
     @app.post("/api/scene/{scene}/pass2")
     def save_pass2(scene: str, body: dict):
         ctx = room(scene)
@@ -1870,5 +1834,40 @@ def create_app(
                 if plain_id(v.borders.scene)
             },
         }
+
+    # ---- the scene editor (ADR 0100): movie scenes only ----
+    def editor_room(scene: str) -> listen.Context:
+        ctx = room(scene)
+        if not pass2rules.is_movie(ctx.view.borders.kind):
+            raise HTTPException(404, editor.NOT_MOVIE)
+        return ctx
+
+    def editor_rates() -> tuple[dict, float]:
+        cfg = listen.load_config(data)
+        return cfg, pass2rules.speech_cps(listen.read_rate(data), cfg)
+
+    @app.get("/api/scene/{scene}/edit")
+    def api_edit(scene: str):
+        ctx = editor_room(scene)
+        cfg, cps = editor_rates()
+        try:
+            scenes, view, _ = view_of(scene)
+            folder = chapter_dirs(data, scenes)[view.borders.chapter]
+            body = editor.payload(ctx, cfg, cps) | {
+                "context": editcontext.context_of(ctx, folder, store)
+            }
+        except editor.EditError as e:
+            raise HTTPException(e.status, str(e)) from e
+        return JSONResponse(body, headers={"Cache-Control": "no-store"})
+
+    @app.post("/api/scene/{scene}/edit")
+    def post_edit(scene: str, body: dict):
+        ctx = editor_room(scene)
+        cfg, cps = editor_rates()
+        try:
+            out = editor.act(ctx, cfg, cps, body)
+        except editor.EditError as e:
+            raise HTTPException(e.status, str(e)) from e
+        return JSONResponse(out, headers={"Cache-Control": "no-store"})
 
     return app

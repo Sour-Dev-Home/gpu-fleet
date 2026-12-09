@@ -446,6 +446,30 @@ EXACTLY_ONE = {"evt": ("orientation",), "movie": ("card", "recap")}
 PROPOSES = frozenset({"box", "silent"})  # the model proposes importance on these types only
 FIXED = {"orientation": "essential", "choice": "essential", "card": "essential", "recap": "detail"}
 IMPORTANCE = ("essential", "detail")
+
+
+def is_hand(doc) -> bool:
+    """A pass2.json made in the scene editor (ADR 0100): no model made it, so no model trust applies."""
+    return isinstance(doc, dict) and doc.get("producer") == "hand"
+
+
+def answer_flags(entries: list[dict], cps: float, margin: float) -> list[dict]:
+    """The worker's run.answer_flags, for the scene editor's hand-made pass2.json (ADR 0100): pause-needed for an
+    essential silent brief longer than its room less the margin, gap-overflow for the same in detail. Rank, never
+    block."""
+    pause, over = [], []
+    for e in entries:
+        if e["type"] != "silent" or not e.get("brief"):
+            continue
+        need = len(e["brief"]) / cps
+        if need > e["room"] - margin:
+            (pause if e.get("importance") == "essential" else over).append(
+                f"{e['id']}: the brief needs {need:.1f} s; the room is {e['room']:.1f} s less a {margin:g} s margin"
+            )
+    return ([{"flag": "pause-needed", "reasons": pause}] if pause else []) + (
+        [{"flag": "gap-overflow", "reasons": over}] if over else [])  # fmt: skip
+
+
 ANSWER_FIELDS = frozenset({"id", "brief", "full"})
 
 
@@ -847,3 +871,8 @@ def shotless_ids(entities: list[dict]) -> list[str]:
     return [
         e["id"] for e in entities if not any(a.get("shots") for a in e.get("appearances") or [])
     ]
+
+
+def is_movie(kind: str) -> bool:
+    """The scene editor's one rule (ADR 0100): only a borders kind of movie has an editor; others get a 404."""
+    return kind == "movie"

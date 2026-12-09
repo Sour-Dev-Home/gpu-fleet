@@ -623,10 +623,12 @@ try {
         how.includes("scenes cover 100% of it.") && !/leftover/.test(how), how.slice(-200));
   check("and, every scene confirmed, the pill says all confirmed", pillWord === "all confirmed", pillWord);
   // All clear: the demo's Check items cannot all be cleared through the API (pass 2's flags live in its file), so
-  // the card is accepted and the other two inputs leave this check's own demo folder (rebuilt on every start)
+  // the card is accepted and the other inputs leave this check's own demo folder (rebuilt on every start): the movie's
+  // failed answer is a "Pass 2 could not write this scene." item until the scene editor writes it (ADR 0100)
   await api("/api/scene/d1-s002/card", { action: "accept" });
   const folder = demoFolder("fleet-review-check");
-  for (const f of [["d1-s003", "pass2.json"], ["d1", "bible.draft.json"]]) rmSync(join(folder, ...f));
+  for (const f of [["d1-s003", "pass2.json"], ["d1", "bible.draft.json"], ["d1-s001", "pass2.failed.json"]])
+    rmSync(join(folder, ...f));
   await b.go(`${demo.base}/`);
   const clear = await b.js(`({empty: document.querySelector('section.empty p')?.textContent,
     primaries: document.querySelectorAll('.btn.p').length, cards: document.querySelectorAll('article.qcard').length})`);

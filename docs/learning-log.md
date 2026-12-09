@@ -1800,3 +1800,36 @@ which fill in the runbook's "Last drilled".
   The card plays at the scene's start, so the recap became its own call, and the whole-scene structure check runs on
   the joined result, not on a window.
 - **The numbers:** no model call for this change (tests use invented data); the GPU run on s001 is still to do.
+
+## 2026-12-09: the scene editor makes movie scenes by hand (ADR 0100, ADR 0101)
+
+- **What was built:**
+  - Pass 2 keeps a failed scene's last answer as `pass2.failed.json`, and never touches a `pass2.json` whose
+    `producer` is `"hand"` (run status `hand`).
+  - A new page, `/scene/{id}/edit`, starts a draft from the model's answer, the failed answer or blank. It checks
+    every entry as you type with a browser mirror of `pass2rules`, tested on the golden files the worker and the
+    review app share.
+  - **Use as the scene's pass 2** writes a hand-made `pass2.json`, the same document the model writes, with Undo and
+    Stop using. Under 62rem a compact player stays pinned under the bar (ADR 0101).
+  - The queue sends failed movie scenes to the editor.
+- **What was learned:**
+  - A browser mirror of a server rule stays honest only when both read the same golden files. Code lists the server
+    owns (which problems refuse a Save, which only flag) now travel in the payload instead of being copied.
+  - A hash guard plus Undo keeps a single-user tool safe without locks across tabs.
+  - The hand-made file is the model's document, so review and export needed only a trust exception.
+- **What failed (caught by reviews, each fixed with a test that failed first):**
+  - The worker could overwrite a hand-made file written during its run (check, then write). It now checks again right
+    before the write.
+  - A deeply nested `pass2.json` aborted the backup with a RecursionError.
+  - Unreadable inputs to the editor's context answered 500; they now degrade to an empty context.
+  - The room linked leftover scenes to a 404.
+  - The movie rule existed as three copies; now there is one predicate.
+  - Integration: the demo's failed answer met the queue's new failed-scene rule, and two checks that were each green
+    alone failed together.
+  - The final review found that editor actions silently dropped typed text, and that without the script table Use
+    skipped the copied-dialogue check. Both were fixed with a browser case and a server test.
+- **The numbers:**
+  - 15 tasks built by concurrent builders in separate worktrees; wall time 12:54 to 16:02 from the first to the last
+    commit.
+  - Tests: review 1656 → 1659, worker 1139, js-check 218, editor-check 26.
+  - $0 compute (no model call; tests and the demo use invented data).

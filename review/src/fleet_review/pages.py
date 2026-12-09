@@ -29,7 +29,7 @@ def assets() -> dict[str, str]:
     names += ["names-plan.js", "names.js"]
     names += ["run-plan.js", "run-panel.js", "toast-plan.js", "styleguide.js", "queue.js"]
     names += ["leftover.js", "borders-plan.js", "chapter-plan.js", "pass2-plan.js"]
-    names += ["listen-review.js", "history.js"]
+    names += ["listen-review.js", "history.js", "editor-plan.js", "editor.js"]
     names += [
         "fonts/" + f.name for f in _STATIC.joinpath("fonts").iterdir() if f.name.endswith(".woff2")
     ]
@@ -365,7 +365,13 @@ def _card_actions(i: QueueItem, q: QueuePage) -> str:
         )
     href = i.url or f"/scene/{i.scene}#{i.panel}"
     text = CHECK_LINKS.get(i.panel, "Open it")
-    return f"<a class='btn p' href='{esc(href)}'>{esc(text)} &rarr;</a>"
+    edit_url = f"/scene/{i.scene}/edit"
+    if (
+        i.editable and href == edit_url
+    ):  # a failed scene: nothing to open but the editor, so it is the one primary
+        return f"<a class='btn p' href='{esc(edit_url)}'>Edit by hand &rarr;</a>"
+    edit = f"<a class=btn href='{esc(edit_url)}'>Edit by hand</a>" if i.editable else ""
+    return f"<a class='btn p' href='{esc(href)}'>{esc(text)} &rarr;</a>{edit}"
 
 
 def _queue_card(i: QueueItem, q: QueuePage) -> str:
@@ -1239,6 +1245,79 @@ def _mss(seconds: float) -> str:
     return f"{s // 60}:{s % 60:02d}"
 
 
+EDITOR_SCRIPTS: tuple[str, ...] = ("pass2join.js", "listen-plan.js", "editor-plan.js", "editor.js")
+EDITOR_HOW = (
+    (
+        "Each entry is checked as you type, with pass 2's own rules. Entries with a problem stay open; the rest fold. "
+        "Play span plays exactly the entry's time in the player. Clear empties an entry so you can write it fresh."
+    ),
+    "A text over its cap does not stop the draft becoming the scene's pass 2; the other problems do.",
+)
+EDITOR_NOT_MOVIE = (
+    "The scene editor is for movie scenes: an in-engine scene keeps its pass 2 as the run wrote it."
+)
+
+
+def editor_page(view: SceneView) -> str:
+    """The scene editor (ADR 0100), as the approved mockup: header with the one primary (Save, then "Use as the
+    scene's pass 2"), the How fold, the player beside the entries (pinned compact under 62rem, ADR 0101), and This
+    scene under the entries. editor.js fills it from /api/scene/{scene}/edit."""
+    s = view.borders
+    start, hi = view.start.value, view.end.value
+    lo = snap(start)
+    scene, ch = esc(s.scene), esc(s.chapter)
+    player = (
+        "<div class=player><div class=stage><div class=screen>"
+        f"<video id=video controls preload=auto src='/media/{scene}/preview?from={lo:.3f}&to={hi:.3f}'></video>"
+        "</div><p class=transport><span id=clock class='num dim'></span></p></div></div>"
+    )
+    entries = (
+        "<section class=script-sec aria-labelledby=entries-title>"
+        "<div class=script-head><h2 id=entries-title>Entries</h2><div class=script-tools>"
+        "<span id=dirty class=dirty aria-live=polite></span>"
+        "<button type=button id=next-problem aria-describedby=next-why hidden>Next problem &rarr;</button>"
+        "<span id=next-why class=reason hidden>No problems left.</span></div></div>"
+        "<div id=start hidden><p class=empty>No draft yet.</p><p id=start-note class=note hidden></p>"
+        "<div class=btns><button type=button id=start-model hidden>Start from the model's answer</button>"
+        "<button type=button id=start-failed hidden>Start from the failed answer</button>"
+        "<button type=button id=start-blank>Start blank</button></div></div>"
+        "<ol id=entries class=script></ol>"
+        "<div class=tail><section><h2>This scene</h2>"
+        f"<p class=dim>Movie scene, {_mss(hi - start)} · <span id=fact-counts></span></p>"
+        "<div class=btns><button type=button id=stop-using hidden>Stop using</button></div>"
+        f"<ul class=rail-links><li><a href='/scene/{scene}/listen'>Listen to the scene</a></li>"
+        f"<li><a href='/chapter/{ch}/bible'>Character bible, {ch}</a></li></ul></section></div></section>"
+    )  # fmt: skip
+    primary = (
+        "<button type=button id=primary class='btn p' aria-describedby=primary-why hidden>Save</button>"
+        "<span id=primary-why class=why hidden></span>"
+    )
+    body = frame(
+        kicker=f"Scene {s.scene} · {_mss(hi - start)}",
+        title="Edit pass 2",
+        status=("todo", "not in use"),
+        summary="",
+        fact="No draft yet",
+        primary=primary,
+        work=f"<div class='split pin-player'>{player}{entries}</div><div id=said class=sr-only aria-live=polite></div>",
+        how="".join(f"<p>{esc(p)}</p>" for p in EDITOR_HOW),
+    )
+    body = (
+        f"<section id=edit data-scene='{scene}' data-chapter='{ch}' data-start='{start:.3f}' "
+        f"data-end='{hi:.3f}' data-clip-start='{lo:.3f}'>{body}</section>"
+    )
+    return _page(f"Edit {s.scene}", body, crumb=scene, scripts=EDITOR_SCRIPTS)
+
+
+def editor_not_movie(view: SceneView) -> str:
+    scene = esc(view.borders.scene)
+    body = (
+        f"<p class=backline><a class=back href='/scene/{scene}/listen'>&larr; Back to the listening room</a></p>"
+        f"<h1>No scene editor here</h1><p>{esc(EDITOR_NOT_MOVIE)}</p>"
+    )
+    return _page(f"Edit {view.borders.scene}", body, crumb=scene)
+
+
 def listen_page(
     view: SceneView,
     has_v2: bool = False,
@@ -1293,6 +1372,11 @@ def listen_page(
     links = (
         f"<li><a href='/scene/{scene}'>Borders</a></li><li><a href='/history/{scene}'>History</a></li>"
         + (f"<li><a href='/scene/{scene}/pass2'>Pass 2 texts</a></li>" if has_v2 else "")
+        + (
+            f"<li><a href='/scene/{scene}/edit'>Edit in the scene editor</a></li>"
+            if pass2rules.is_movie(s.kind)
+            else ""
+        )  # ADR 0100: the same rule as the editor's routes and the queue
     )
     timing = (
         "<div class=timing><label for=t-slider class=tlab>T, snap forward <output id=t-out for=t-slider></output></label>"
@@ -1315,8 +1399,7 @@ def listen_page(
         "<button type=button id=save-edits hidden>Save edits</button>"
         "<span id=save-why class=reason hidden></span></div></div>"
         "<ol id=script class=script></ol>"
-        "<div id=script-empty hidden><p class=empty>No draft and no pass 2 output yet.</p>"
-        "<button type=button id=draft-create>Start a draft</button></div>"
+        "<div id=script-empty hidden><p class=empty>No draft and no pass 2 output yet.</p></div>"
         "<div class=tail>"
         "<section id=unplaced-sec hidden><h2 id=unplaced-title>Not placed</h2><ul id=unplaced class=unplaced></ul></section>"
         f"<section><h2>Keys</h2>{keys}</section>"

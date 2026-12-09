@@ -82,3 +82,14 @@ def test_a_scene_that_fits_still_runs_as_one_call_with_pass2_v4(tmp_path, run_en
     log = _last_log(tmp_path)
     assert log["windows"] is None and log["failed_call"] is None
     assert log["prompt_version"] == "pass2-v4"
+
+
+def test_a_hand_made_pass2_is_skipped_and_logged_as_hand(tmp_path, run_env, capsys):
+    path = tmp_path / "data" / "ch1-s002" / "pass2.json"
+    raw = json.dumps({"schema": "pass2-v2", "producer": "hand", "entries": []}).encode()
+    path.write_bytes(raw)
+    assert cli.main(_args(tmp_path)) == 0
+    assert run_env == [] and path.read_bytes() == raw
+    log = _last_log(tmp_path)
+    assert (log["scene"], log["status"], log["first_codes"]) == ("ch1-s002", "hand", [])
+    assert "ch1-s002: hand made by hand" in capsys.readouterr().out

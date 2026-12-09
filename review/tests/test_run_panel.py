@@ -96,7 +96,7 @@ def test_a_confirmed_movie_gets_the_panel_the_reason_and_a_real_dot(data, store)
     confirm(c, "ch1-s001")
     assert "id='run-pass1'" in c.get("/scene/ch1-s001").text
     item = {"scene": "ch1-s001", "panel": "run-pass1", "stage": 4, "reason": NOT_RUN,
-            "kind": "not-run", "skipped": False}  # fmt: skip
+            "kind": "not-run", "skipped": False, "editable": False}  # fmt: skip
     key = ["run-pass1", "ch1-s001", ""]
     assert item | {"url": None, "key": key} in c.get("/api/queue").json()
     assert start(c, runner, scene="ch1-s001").status_code == 200
@@ -311,6 +311,7 @@ def test_the_queue_says_pass1_not_run_for_a_confirmed_scene_until_it_ran(client,
         "url": None,
         "kind": "not-run",
         "skipped": False,
+        "editable": False,
         "key": ["run-pass1", "ch1-s002", ""],
     }
     queue = client.get("/api/queue").json()

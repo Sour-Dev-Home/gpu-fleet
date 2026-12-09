@@ -141,6 +141,8 @@ def importance_value(doc: dict, confirmed: dict[str, str]) -> dict:
 
 
 def queue_items(data: Path, scenes, store: Store) -> list[QueueItem]:
+    from . import editor  # editor imports listen, which imports this module
+
     out = []
     try:
         refs = reference_scenes(data)
@@ -155,19 +157,42 @@ def queue_items(data: Path, scenes, store: Store) -> list[QueueItem]:
         except Unreadable as e:
             out.append(_problem(s.scene, e))
             continue
+        movie = pass2rules.is_movie(s.kind)
         if got is None:
+            if (
+                movie
+                and not (data / s.scene / "pass2.json").exists()
+                and editor.sources(data / s.scene)["failed"]
+            ):
+                out.append(
+                    QueueItem(
+                        s.scene,
+                        "pass2",
+                        5,
+                        "Pass 2 could not write this scene.",
+                        url=f"/scene/{s.scene}/edit",
+                        kind="pass2",
+                        editable=True,
+                    )
+                )
             continue
         doc, sha = got
         url = f"/scene/{s.scene}/pass2"
 
-        def item(reason: str, scene: str = s.scene, url: str = url) -> QueueItem:
-            return QueueItem(scene, "pass2", 5, reason, url=url, kind="pass2")
+        def item(
+            reason: str, scene: str = s.scene, url: str = url, movie: bool = movie
+        ) -> QueueItem:
+            return QueueItem(scene, "pass2", 5, reason, url=url, kind="pass2", editable=movie)
 
         texts, stale_t = effective_on(store, s.scene, TEXTS, sha)
         imp, stale_i = effective_on(store, s.scene, IMPORTANCE_T, sha)
         if stale_t or stale_i:
             out.append(item("Pass 2 ran again after your review."))
-        trusted = trust.get((doc["model"], doc["prompt_version"]), agreement([])).trusted
+        # a hand-made file's importance was set by a person (ADR 0100): no model to trust
+        trusted = (
+            pass2rules.is_hand(doc)
+            or trust.get((doc["model"], doc["prompt_version"]), agreement([])).trusted
+        )
         if imp is None and (s.scene in refs or not trusted):
             out.append(item("The importance of this scene's lines is not confirmed yet."))
         if texts is None:
