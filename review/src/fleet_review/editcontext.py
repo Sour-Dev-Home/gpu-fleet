@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 
 from . import bible, listen, pass2rules
+from .sources import SourceError
 from .store import Store
 
 
@@ -41,7 +42,13 @@ def _notes(scene_dir: Path, shot: int) -> dict:
 
 
 def shot_notes(ctx: listen.Context) -> list[dict]:
-    shots = listen.read_shots(ctx.scene_dir) or []
+    try:
+        shots = listen.read_shots(ctx.scene_dir) or []
+    except (
+        SourceError,
+        OSError,
+    ):  # a bad manifest: the notes are decoration, the editor still opens
+        return []
     start, end = ctx.view.start.value, ctx.view.end.value
     out = []
     for i, s in enumerate(shots):
@@ -69,7 +76,9 @@ def stand_ins(folder: Path, chapter: str, store: Store, order: list[str]) -> dic
     """{casefolded speaker name: {name, stand_in (the card's label, None when empty), href}}; {} without a bible."""
     try:
         state = bible.bible_state(folder, chapter, store, order)
-    except bible.BibleFileError:
+    except (bible.BibleFileError, SourceError, OSError, KeyError, TypeError, AttributeError):
+        # KeyError/TypeError/AttributeError: a card without an id or not an object (bible_state indexes the draft's
+        # cards unguarded); the stand-ins are decoration, so none is shown
         return {}
     if state is None:
         return {}

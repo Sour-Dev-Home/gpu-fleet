@@ -54,3 +54,37 @@ def test_stand_ins_come_from_the_bible_by_speaker(make_client, room):  # noqa: F
     assert ctx["stand_ins"]["tam"] == {"name": "Tam", "stand_in": "the lamplighter",
                                        "href": "/chapter/ch1/bible#c=char-01"}  # fmt: skip
     assert ctx["stand_ins"]["wren"]["stand_in"] is None and ctx["bible"] == "/chapter/ch1/bible"
+
+
+def _context(make):
+    r = make().get(URL)
+    assert r.status_code == 200
+    return r.json()["context"]
+
+
+def test_an_unparseable_bible_leaves_no_stand_ins(make_client, room):  # noqa: F811
+    (room / "ch1" / "bible.draft.json").write_text("{broken", encoding="utf-8")
+    assert _context(make_client)["stand_ins"] == {}
+
+
+def test_a_bible_card_without_an_id_leaves_no_stand_ins(make_client, room):  # noqa: F811
+    bad = {"entities": [{"kind": "character", "label": "x", "speaker": "Tam"}]}
+    (room / "ch1" / "bible.draft.json").write_text(json.dumps(bad), encoding="utf-8")
+    assert _context(make_client)["stand_ins"] == {}
+
+
+def test_a_missing_manifest_leaves_no_shots(make_client, room):  # noqa: F811
+    (room / "ch1-s001" / "manifest.tsv").unlink()
+    assert _context(make_client)["shots"] == []
+
+
+def test_a_bad_manifest_leaves_no_shots(make_client, room):  # noqa: F811
+    (room / "ch1-s001" / "manifest.tsv").write_text("nonsense\nrow\n", encoding="utf-8")
+    assert _context(make_client)["shots"] == []
+
+
+def test_a_scene_without_lines_has_none(make_client, room):  # noqa: F811
+    (room / "ch1" / "lines.json").write_text(
+        json.dumps({"chapter": "ch1", "lines": []}), encoding="utf-8"
+    )
+    assert _context(make_client)["lines"] == []
