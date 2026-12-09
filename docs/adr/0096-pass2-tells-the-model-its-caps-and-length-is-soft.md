@@ -56,3 +56,39 @@ keeps exact character counts.
 - **Retry more times.** Each retry reshuffled the answer and broke other rules (s008 began copying dialogue), so more
   retries buy time, not passes.
 - **A bigger model.** Measured above: slower and no better.
+
+## Amendment (2026-12-09, maintainer): the repair keeps good entries and names copied words
+
+**Status:** Proposed
+
+**Context.** On ch1 with `qwen3-vl:8b-instruct` the repair re-asked the whole scene with the same bundle plus a note.
+The model never saw its first answer, so the note's `$.entries[i]` paths pointed into nothing it had seen, and the
+note's first 8 problems, in check order, let soft `cap` lines crowd out the hard ones. s007's first answer was clean
+in a diagnostic call, yet its repair returned fewer entries (`missing`); s005 copied the same dialogue run again at
+temperature 0, because the `script-run` message does not say which words; s006 kept its `name` problem.
+
+**R1: keep the good entries, re-ask the failed ones** (amends [0067](0067-pass2-v2-typed-entries-dialogue-importance-bible.md)'s
+repair shape; still exactly one repair). After a first answer with a hard problem, every entry with no hard problem
+is kept as written (an entry with only `cap` problems too). The entries with a hard problem, and those the answer
+left out, are re-asked with the same bundle holding only their entries; that answer is checked against those entries
+(`partial`), joined with the kept entries in skeleton order, and the joined answer is checked as the whole scene,
+which decides the outcome. A problem that belongs to no one entry (not JSON, the answer's shape, an entry without an
+id or with an unknown id) re-asks the whole scene, as before. The note holds the re-asked entries' hard problems
+only, keyed by entry id, at most 8. The run log gains `entries_asked` and `entries_returned` (numbers; `null` with no
+repair). Split scenes (ADR 0099) keep their per-call whole-call repair unchanged. No prompt or cache-key change.
+
+**R2: the note may quote the copied run.** A re-asked entry's `script-run` line ends with
+`say it in your own words, not "<the run's words>"` (the first matching run, normalised). It is game text the prompt
+already holds; it goes to the model only and never to the run log, `Outcome.detail`, `pass2.json` or the console.
+Decision 2 above now covers the messages of `rules.validate_answer` only, which still hold no game text.
+
+**R3: single-call card entries are unchanged.**
+
+| Chosen | Rejected | What we give up | Revisit when |
+|---|---|---|---|
+| Keep clean entries, re-ask the failed ones | Re-ask the whole scene | Re-asked entries do not see the kept texts: weaker consistency between them | Reviewers find contradictions between kept and re-asked entries |
+| Quote the copied run in the note | Codes and numbers only | The model may echo the quote back | Never on its own: the joined answer is checked again, so an echo still fails `script-run` |
+| One repair | A second repair round | Scenes that need two fixes still fail | The first measured repairs show near misses (this ADR measured that retries reshuffle) |
+| Same prompt `pass2-v4` | A new prompt version | No prompt-level steer | A prompt change is wanted anyway: a new version re-runs every scene, and v4 already says not to quote |
+| A note naming the problems | Sending the first answer back | The model does not see its own good texts | A longer prompt is affordable; it would not protect the clean entries anyway |
+| Single-call cards unchanged (R3) | An opening call for single-call scenes, as split scenes have | Cards keep failing `name` on some scenes | Cards keep failing `name`: it would re-run written scenes and give thinner cards |

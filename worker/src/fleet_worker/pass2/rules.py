@@ -232,6 +232,13 @@ def has_run(text: str, runs: set[tuple[str, ...]], n: int) -> bool:
     return any(tuple(w[i : i + n]) in runs for i in range(len(w) - n + 1))
 
 
+def run_in(text: str, runs: set[tuple[str, ...]], n: int) -> tuple[str, ...] | None:
+    """The first of the script's n-word runs that text holds, or None. Worker only (not in the review mirror): the
+    pass 2 repair note quotes it to the model and nothing else, never a log or a file (ADR 0096 amendment)."""
+    w = words(text)
+    return next((r for i in range(len(w) - n + 1) if (r := tuple(w[i : i + n])) in runs), None)
+
+
 def names_in(text: str, names: list[str], exact: Collection[str] = ()) -> list[str]:
     """The names said in text, whole word. A name in `exact` (ADR 0086: also an ordinary word, "More") counts only in
     its exact spelling; every other name in any case."""
