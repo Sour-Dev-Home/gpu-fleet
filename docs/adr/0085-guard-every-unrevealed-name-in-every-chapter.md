@@ -45,7 +45,7 @@ guarded from the reveal on, as before.
 
 ## Amendment (2026-12-08): a token speaker's stand-in is not a name
 
-**Status of this amendment:** Proposed.
+**Status of this amendment:** Accepted (maintainer, 2026-12-09).
 
 **Context.** On ch1-s004, pass 2 refused descriptions with code `name` ("names someone the game has not shown yet")
 because they said "the protagonist". The protagonist is a token speaker: its `names.json` row is
