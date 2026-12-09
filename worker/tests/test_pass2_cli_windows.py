@@ -1,0 +1,84 @@
+import json
+
+import pytest
+from fleet_worker.pass2 import bundle, cli, config, llm
+from fleet_worker.pass2 import run as runner
+from pass2_fixtures import make_chapter
+
+CFG = config.defaults()
+
+
+def _answer(payload):
+    out = []
+    for e in payload["entries"]:
+        a = {"id": e["id"], "brief": "A courier waits.", "full": "A courier waits by the tower."}
+        if e["type"] in ("box", "silent"):
+            a["importance"] = "detail"
+        out.append(a)
+    return {"entries": out}
+
+
+@pytest.fixture
+def run_env(tmp_path, monkeypatch):
+    make_chapter(tmp_path / "data", tmp_path / "table")
+    asked = []
+
+    def ask(_client, _model, version, payload, *, note="", num_ctx=None, **_k):
+        asked.append((version, num_ctx))
+        return llm.Reply(json.dumps(_answer(payload)), 0.0, 1, "stop")
+
+    monkeypatch.setattr(cli, "_client", lambda *_a, **_k: None)
+    monkeypatch.setattr(cli, "check_models", lambda _c, lock: {n: "d" * 64 for n in lock})
+    monkeypatch.setattr(cli.llm, "ask", ask)
+    return asked
+
+
+def _args(tmp_path):
+    return ["run", "--data", str(tmp_path / "data"), "--chapter", "ch1",
+            "--table", str(tmp_path / "table"), "--scene", "ch1-s002"]  # fmt: skip
+
+
+def _inp(tmp_path):
+    ch = bundle.load_chapter(tmp_path / "data", "ch1", tmp_path / "table")
+    return bundle.build_scene(ch, tmp_path / "data", "ch1-s002", CFG, 15.0)
+
+
+def _last_log(tmp_path):
+    lines = (tmp_path / "data" / "review" / "pass2-runs.jsonl").read_text("utf-8").splitlines()
+    return json.loads(lines[-1])
+
+
+def test_a_scene_too_big_for_one_call_runs_as_windows_and_logs_it(
+    tmp_path, run_env, monkeypatch, capsys
+):
+    inp = _inp(tmp_path)
+    tokens = bundle.estimate(runner.PROMPT, inp.bundle)[1]
+    small = tokens - 50 + config.OPTIONS[runner.PROMPT]["num_predict"]  # one call no longer fits
+    monkeypatch.setattr(bundle, "MAX_NUM_CTX", small)
+    monkeypatch.setattr(config, "MAX_NUM_CTX", small)
+    monkeypatch.setitem(
+        config.OPTIONS, runner.PROMPT, {**config.OPTIONS[runner.PROMPT], "num_ctx": small}
+    )
+    base = bundle.estimate(config.WINDOW_PROMPT, {**inp.bundle, "shots": [], "entries": []})[1]
+    monkeypatch.setattr(config, "WINDOW_BUDGET", base + 150)
+
+    assert cli.main(_args(tmp_path)) == 0
+
+    doc = json.loads((tmp_path / "data" / "ch1-s002" / "pass2.json").read_text("utf-8"))
+    assert doc["windows"] >= 2 and doc["prompt_version"] == "pass2-v4w"
+    assert {v for v, _ in run_env} == {"pass2-v4w"}
+    log = _last_log(tmp_path)
+    assert log["windows"] >= 2 and log["failed_call"] is None
+    assert log["prompt_version"] == "pass2-v4w"
+    out = capsys.readouterr().out
+    assert "ch1-s002: written" in out and "courier" not in out
+
+
+def test_a_scene_that_fits_still_runs_as_one_call_with_pass2_v4(tmp_path, run_env):
+    assert cli.main(_args(tmp_path)) == 0
+    doc = json.loads((tmp_path / "data" / "ch1-s002" / "pass2.json").read_text("utf-8"))
+    assert doc["prompt_version"] == "pass2-v4" and "windows" not in doc
+    assert {v for v, _ in run_env} == {"pass2-v4"}
+    log = _last_log(tmp_path)
+    assert log["windows"] is None and log["failed_call"] is None
+    assert log["prompt_version"] == "pass2-v4"

@@ -48,13 +48,17 @@ class SkeletonError(Exception):
     """A code bug, not a model error: the skeleton breaks section 5's types or counts (rule 6.8)."""
 
 
-def check_skeleton(kind: str, skeleton: list[dict]) -> None:
+def check_skeleton(kind: str, skeleton: list[dict], partial: bool = False) -> None:
+    """partial: one window of a split scene (ADR 0099): ids and types are still checked, the whole-scene
+    counts and seq order are not."""
     ids = [e["id"] for e in skeleton]
     if len(set(ids)) != len(ids):
         raise SkeletonError("entry ids repeat")
     bad = sorted({e["type"] for e in skeleton} - KIND_TYPES[kind])
     if bad:
         raise SkeletonError(f"a {kind} scene cannot hold {', '.join(bad)} entries")
+    if partial:
+        return
     for t in EXACTLY_ONE[kind]:
         n = sum(e["type"] == t for e in skeleton)
         if n != 1:
@@ -341,10 +345,12 @@ def _p(path: str, code: str, message: str) -> dict:
 
 
 def validate_answer(answer, kind: str, skeleton: list[dict], checks: Checks, cfg: dict, *,
-                    draft: bool = False) -> list[dict]:  # fmt: skip
+                    draft: bool = False, partial: bool = False) -> list[dict]:  # fmt: skip
     """Everything wrong with an answer ({entries: [{id, brief, full, importance?}]}) for this skeleton; [] when it
-    may be merged. draft: a hand draft may keep a text empty and importance unset (the export refuses both)."""
-    check_skeleton(kind, skeleton)
+    may be merged. draft: a hand draft may keep a text empty and importance unset (the export refuses both).
+    partial: the skeleton is one window of a split scene (ADR 0099): every rule but the whole-scene
+    structure check, which runs on the joined answer."""
+    check_skeleton(kind, skeleton, partial)
     if not (
         isinstance(answer, dict)
         and set(answer) == {"entries"}

@@ -1,3 +1,4 @@
+import dataclasses
 import json
 import os
 
@@ -236,3 +237,61 @@ def test_a_bundle_over_the_pinned_size_but_within_the_larger_tier_is_sent(
     sent = []
     run.run_scene(inp, lambda b, n: sent.append(1), "m:1", "d" * 64, CFG, 15.0, tmp_path / "p.json")
     assert sent  # ADR 0098: asked at MAX_NUM_CTX instead of skipped
+
+
+def test_run_scene_with_another_version_keys_and_records_that_version(inp, tmp_path):
+    out = (
+        tmp_path / "p.json"
+    )  # pass2-v3 is a real older version with its own prompt file and OPTIONS
+    got = run.run_scene(
+        inp, lambda b, n: good_answer(inp), "m:1", "d" * 64, CFG, 15.0, out, version="pass2-v3"
+    )
+    doc = json.loads(out.read_text(encoding="utf-8"))
+    assert got.status == "written"
+    assert doc["prompt_version"] == "pass2-v3"
+    assert (
+        doc["key"]
+        == bundle.cache_key(inp, "d" * 64, "pass2-v3")
+        != bundle.cache_key(inp, "d" * 64, run.PROMPT)
+    )
+
+
+def test_the_budget_follows_the_version_asked_for(inp, tmp_path, monkeypatch):
+    monkeypatch.setitem(config.OPTIONS, "pass2-v3", {**config.OPTIONS["pass2-v3"], "num_ctx": 4200})
+    monkeypatch.setattr(bundle, "MAX_NUM_CTX", 4200)
+    got = run.run_scene(
+        inp,
+        lambda b, n: pytest.fail("sent"),
+        "m:1",
+        "d" * 64,
+        CFG,
+        15.0,
+        tmp_path / "a.json",
+        version="pass2-v3",
+    )
+    assert got.status == "skipped" and "too large" in got.detail
+    sent = []
+    run.run_scene(inp, lambda b, n: sent.append(1), "m:1", "d" * 64, CFG, 15.0, tmp_path / "b.json")
+    assert sent  # the default version's budget is untouched
+
+
+def test_the_default_version_is_unchanged(inp, tmp_path):
+    out = tmp_path / "p.json"
+    run.run_scene(inp, lambda b, n: good_answer(inp), "m:1", "d" * 64, CFG, 15.0, out)
+    doc = json.loads(out.read_text(encoding="utf-8"))
+    assert doc["prompt_version"] == "pass2-v4" and doc["key"] == bundle.cache_key(
+        inp, "d" * 64, "pass2-v4"
+    )
+    assert "windows" not in doc
+
+
+def test_run_scene_partial_accepts_a_window_skeleton(inp, tmp_path):
+    part = [e for e in inp.skeleton if e["type"] == "silent"]
+    sub = dataclasses.replace(inp, skeleton=part)
+    ans = {
+        "entries": [a for a in good_answer(inp)["entries"] if a["id"] in {e["id"] for e in part}]
+    }
+    got = run.run_scene(
+        sub, lambda b, n: ans, "m:1", "d" * 64, CFG, 15.0, tmp_path / "w.json", partial=True
+    )
+    assert got.status == "written"

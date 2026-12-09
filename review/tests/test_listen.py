@@ -774,6 +774,17 @@ def machine_v2(room, c) -> dict:
     return doc
 
 
+def test_a_split_scenes_v2_machine_doc_with_windows_loads(make_client, room):
+    # ADR 0099: a scene run as windows writes "windows": N into its pass2.json
+    c = make_client()
+    doc = machine_v2(room, c)
+    path = room / "ch1-s002" / "pass2.json"
+    path.write_text(json.dumps(doc | {"windows": 8}, indent=1), encoding="utf-8")
+    got, _sha = listen.load_machine(room / "ch1-s002")
+    assert got["windows"] == 8
+    assert listen.load_doc(path, machine=True)["windows"] == 8
+
+
 def test_save_pass2_on_a_v2_document_records_entries_against_the_files_hash(
     make_client, room, store
 ):

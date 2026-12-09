@@ -422,6 +422,7 @@ def _run(a) -> int:
     """fleet-pass2 run: one pass2.json per scene; console and log carry codes and numbers, never text."""
     from . import bundle as bundle_mod
     from . import run as runner
+    from . import window
     from .bundle import ChapterError, Skip, build_scene, load_chapter
     from .config import load_config, read_rate, speech_cps
 
@@ -443,16 +444,19 @@ def _run(a) -> int:
     seconds = [0.0]  # model time of the scene in flight
     ctx = [0]  # the largest num_ctx the scene in flight was asked with (ADR 0098)
 
-    def ask(bundle_doc: dict, note: str) -> dict | None:
-        # run_scene already skipped a scene too big for any size; a repair note past the largest gets the largest
-        size = bundle_mod.num_ctx_for(runner.PROMPT, bundle_doc, note) or config.MAX_NUM_CTX
-        ctx[0] = max(ctx[0], size)
-        reply = llm.ask(client, model, runner.PROMPT, bundle_doc, note=note, num_ctx=size)
-        seconds[0] += reply.seconds
-        try:
-            return json.loads(reply.text)
-        except ValueError:
-            return None
+    def make_ask(version: str):
+        def ask(bundle_doc: dict, note: str) -> dict | None:
+            # a scene too big for any size is skipped or split before this; a repair note past the largest gets it
+            size = bundle_mod.num_ctx_for(version, bundle_doc, note) or config.MAX_NUM_CTX
+            ctx[0] = max(ctx[0], size)
+            reply = llm.ask(client, model, version, bundle_doc, note=note, num_ctx=size)
+            seconds[0] += reply.seconds
+            try:
+                return json.loads(reply.text)
+            except ValueError:
+                return None
+
+        return ask
 
     for name in [s["scene"] for s in ch.scenes] + ch.leftovers:
         if a.scene and name not in a.scene:
@@ -463,14 +467,22 @@ def _run(a) -> int:
             else build_scene(ch, a.data, name, cfg, cps)
         )
         seconds[0], ctx[0] = 0.0, 0
+        version = runner.PROMPT
         if isinstance(inp, Skip):
             print(f"{inp.scene}: skipped: {inp.reason}")
             out = runner.Outcome(inp.scene, "skipped", "", [])
         else:
             try:
-                out = runner.run_scene(
-                    inp, ask, model, digest, cfg, cps, a.data / name / "pass2.json"
-                )
+                path = a.data / name / "pass2.json"
+                if bundle_mod.num_ctx_for(runner.PROMPT, inp.bundle) is None:
+                    # ADR 0099: too big for one call, so it runs as windows
+                    version = config.WINDOW_PROMPT
+                    out = window.run_split(
+                        inp, make_ask(version), model, digest, cfg, cps, path,
+                        budget=config.WINDOW_BUDGET,
+                    )  # fmt: skip
+                else:
+                    out = runner.run_scene(inp, make_ask(version), model, digest, cfg, cps, path)
             except JobFailed as e:
                 out = runner.Outcome(name, "failed", f"model: {e.reason}", [])
             failed += out.status == "failed"
@@ -479,9 +491,10 @@ def _run(a) -> int:
         log.parent.mkdir(parents=True, exist_ok=True)
         with log.open("a", encoding="utf-8") as f:
             f.write(json.dumps({"chapter": a.chapter, "scene": out.scene, "model": model,
-                                "prompt_version": runner.PROMPT, "status": out.status,
+                                "prompt_version": version, "status": out.status,
                                 "first_codes": out.first_codes, "seconds": round(seconds[0], 1),
-                                "num_ctx": ctx[0] or None}) + "\n")  # fmt: skip
+                                "num_ctx": ctx[0] or None, "windows": out.windows,
+                                "failed_call": out.failed_call}) + "\n")  # fmt: skip
     return 1 if failed else 0
 
 
