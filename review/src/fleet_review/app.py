@@ -21,6 +21,7 @@ from fastapi.responses import (
 from . import (
     bible,
     choices,
+    editor,
     leftovers,
     listen,
     namecands,
@@ -1870,5 +1871,36 @@ def create_app(
                 if plain_id(v.borders.scene)
             },
         }
+
+    # ---- the scene editor (ADR 0100): movie scenes only ----
+    def editor_room(scene: str) -> listen.Context:
+        ctx = room(scene)
+        if ctx.view.borders.kind != "movie":
+            raise HTTPException(404, editor.NOT_MOVIE)
+        return ctx
+
+    def editor_rates() -> tuple[dict, float]:
+        cfg = listen.load_config(data)
+        return cfg, pass2rules.speech_cps(listen.read_rate(data), cfg)
+
+    @app.get("/api/scene/{scene}/edit")
+    def api_edit(scene: str):
+        ctx = editor_room(scene)
+        cfg, cps = editor_rates()
+        try:
+            body = editor.payload(ctx, cfg, cps)
+        except editor.EditError as e:
+            raise HTTPException(e.status, str(e)) from e
+        return JSONResponse(body, headers={"Cache-Control": "no-store"})
+
+    @app.post("/api/scene/{scene}/edit")
+    def post_edit(scene: str, body: dict):
+        ctx = editor_room(scene)
+        cfg, cps = editor_rates()
+        try:
+            out = editor.act(ctx, cfg, cps, body)
+        except editor.EditError as e:
+            raise HTTPException(e.status, str(e)) from e
+        return JSONResponse(out, headers={"Cache-Control": "no-store"})
 
     return app
