@@ -871,3 +871,8 @@ def shotless_ids(entities: list[dict]) -> list[str]:
     return [
         e["id"] for e in entities if not any(a.get("shots") for a in e.get("appearances") or [])
     ]
+
+
+def is_movie(kind: str) -> bool:
+    """The scene editor's one rule (ADR 0100): only a borders kind of movie has an editor; others get a 404."""
+    return kind == "movie"

@@ -141,6 +141,8 @@ def importance_value(doc: dict, confirmed: dict[str, str]) -> dict:
 
 
 def queue_items(data: Path, scenes, store: Store) -> list[QueueItem]:
+    from . import editor  # editor imports listen, which imports this module
+
     out = []
     try:
         refs = reference_scenes(data)
@@ -155,9 +157,7 @@ def queue_items(data: Path, scenes, store: Store) -> list[QueueItem]:
         except Unreadable as e:
             out.append(_problem(s.scene, e))
             continue
-        from . import editor  # editor imports listen, which imports this module
-
-        movie = editor.is_movie(s.kind)
+        movie = pass2rules.is_movie(s.kind)
         if got is None:
             if (
                 movie

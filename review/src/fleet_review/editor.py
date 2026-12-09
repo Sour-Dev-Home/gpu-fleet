@@ -31,9 +31,7 @@ CHANGED = "the draft changed in another tab: reload"
 NOT_MOVIE = "the scene editor is for movie scenes"
 
 
-def is_movie(kind: str) -> bool:
-    """The editor's one rule: a borders kind of movie (an in-engine scene gets a 404)."""
-    return kind == "movie"
+is_movie = pass2rules.is_movie  # the one rule, shared with the queue (pass2review)
 
 
 V1_DRAFT = f"this scene has a v1 draft, which the scene editor cannot open: {listen.MIGRATE_HINT}"
