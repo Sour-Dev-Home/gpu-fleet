@@ -13,7 +13,9 @@ let ok = true;
 const check = (name, pass, got) => { ok &&= !!pass; results.push(`${pass ? "PASS" : "FAIL"} ${name}: ${got}`); };
 const NAME = "fleet-review-editor-check";
 const PAGE = "/scene/d1-s001/edit";
-const J = JSON.stringify;
+// a value put into page code: JSON plus the characters that could end a script or a line (as names-check.mjs)
+const ESC = { "<": "\\u003C", ">": "\\u003E", "/": "\\u002F", "\u{2028}": "\\u2028", "\u{2029}": "\\u2029" };
+const J = s => JSON.stringify(s).replace(/[<>/\u{2028}\u{2029}]/gu, c => ESC[c]);
 
 let demo, b;
 try {
