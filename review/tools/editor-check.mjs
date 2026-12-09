@@ -56,11 +56,11 @@ try {
       off: document.getElementById('primary').disabled, why: document.getElementById('primary-why').hidden ? '' : document.getElementById('primary-why').textContent,
       dirty: document.getElementById('dirty').textContent, facts: document.getElementById('fact-counts').textContent }; })()`);
   const type = async (i, field, text) => {
-    await b.js(`(() => { const t = document.getElementById('ta-${i}-${field}'); t.focus(); t.value = ${J(text)};
+    await b.js(`(() => { const t = document.getElementById(${J(`ta-${i}-${field}`)}); t.focus(); t.value = ${J(text)};
       t.dispatchEvent(new Event('input', { bubbles: true })); return 0; })()`);
   };
   const openRow = async i => {
-    if (!(await b.js(`document.querySelector('#entry-${i} .rowbtn').getAttribute('aria-expanded') === 'true'`)))
+    if (!(await b.js(`document.querySelector(${J(`#entry-${i} .rowbtn`)}).getAttribute('aria-expanded') === 'true'`)))
       await click(b, `#entry-${i} .rowbtn`);
   };
 
