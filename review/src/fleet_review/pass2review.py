@@ -167,7 +167,11 @@ def queue_items(data: Path, scenes, store: Store) -> list[QueueItem]:
         imp, stale_i = effective_on(store, s.scene, IMPORTANCE_T, sha)
         if stale_t or stale_i:
             out.append(item("Pass 2 ran again after your review."))
-        trusted = trust.get((doc["model"], doc["prompt_version"]), agreement([])).trusted
+        # a hand-made file's importance was set by a person (ADR 0100): no model to trust
+        trusted = (
+            pass2rules.is_hand(doc)
+            or trust.get((doc["model"], doc["prompt_version"]), agreement([])).trusted
+        )
         if imp is None and (s.scene in refs or not trusted):
             out.append(item("The importance of this scene's lines is not confirmed yet."))
         if texts is None:

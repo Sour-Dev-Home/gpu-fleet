@@ -97,7 +97,9 @@ def _scene_card_for(data: Path, name: str, store: Store) -> dict | str:
         got = [pass2review.effective_on(store, name, t, sha)[0] for t in (pass2review.TEXTS, pass2review.IMPORTANCE_T, pass2review.VERDICT_T)]  # fmt: skip
         texts, importance, verdicts = (c.value if c is not None else None for c in got)
         # the same rule as the queue's "importance unconfirmed": a reference scene, or a model not yet trusted
-        trusted = (
+        trusted = pass2rules.is_hand(
+            doc
+        ) or (  # ADR 0100: a person set a hand-made file's importance
             pass2review.agreement_by_model(store, refs)
             .get((doc["model"], doc["prompt_version"]), pass2review.agreement([]))
             .trusted
