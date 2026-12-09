@@ -104,7 +104,8 @@ def _swapped(answer: dict | None) -> tuple[dict | None, int]:
     n, out = 0, []
     for e in answer["entries"]:
         b, f = (e.get("brief"), e.get("full")) if isinstance(e, dict) else (None, None)
-        if isinstance(b, str) and isinstance(f, str) and len(b) > len(f):
+        # measured as rules' brief-longer measures them: without surrounding whitespace (a padded full is still short)
+        if isinstance(b, str) and isinstance(f, str) and len(b.strip()) > len(f.strip()):
             e = {**e, "brief": f, "full": b}
             n += 1
         out.append(e)

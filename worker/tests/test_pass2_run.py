@@ -206,6 +206,15 @@ def test_a_brief_longer_than_its_full_is_swapped_and_counted(inp, tmp_path):
     assert box["brief"] == "A courier waits." and box["full"].startswith("A courier in a red")
 
 
+def test_the_swap_measures_lengths_as_the_rule_does_without_padding(inp, tmp_path):
+    # ch1-s003: a full padded with whitespace is longer raw but shorter to the brief-longer rule, which strips
+    ans = good_answer(inp)
+    mixed = _mixed(ans["entries"][1])
+    ans["entries"][1] = dict(mixed, full=mixed["full"] + " " * 80)
+    got = run.run_scene(inp, lambda b, n: ans, "m:1", "d" * 64, CFG, 15.0, tmp_path / "p.json")
+    assert got.status == "written" and got.swapped == 1
+
+
 def test_a_run_without_a_swap_counts_zero_and_equal_lengths_are_untouched(inp, tmp_path):
     ans = good_answer(inp)
     ans["entries"][1]["brief"] = ans["entries"][1]["full"] = "Same length text."
