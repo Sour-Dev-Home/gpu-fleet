@@ -237,11 +237,15 @@ def run_split(
     if out_path.is_file():
         try:
             if json.loads(out_path.read_text(encoding="utf-8")).get("key") == key:
+                runner.drop_failed(
+                    out_path
+                )  # the scene is written and current: an older failed answer is stale
                 return runner.Outcome(inp.scene, "cached", "", [])
         except ValueError:
             pass  # an unreadable old file is replaced by a good answer, never trusted
     windows = plan(inp, cfg, budget)
     if isinstance(windows, Skip):
+        runner.drop_stale_failed(out_path, key)
         return runner.Outcome(inp.scene, "skipped", windows.reason, [])
     parts, n = out_path.parent / "pass2.windows", len(windows)
     parts.mkdir(parents=True, exist_ok=True)
@@ -268,6 +272,8 @@ def run_split(
         first |= set(out.first_codes)
         swapped += out.swapped
         if got is None:
+            if out.status == "skipped":
+                runner.drop_stale_failed(out_path, key)
             if out.status == "failed":  # ADR 0100: passed calls plus the failing call's last answer
                 done = {e["id"]: e for e in written}
                 done |= {e["id"]: e for e in runner.lenient_entries(skeleton, out.answer)}

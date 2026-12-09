@@ -146,6 +146,20 @@ def drop_failed(out_path: Path) -> None:
     out_path.with_name(FAILED).unlink(missing_ok=True)
 
 
+def drop_stale_failed(out_path: Path, key: str) -> None:
+    """A skipped scene keeps a failed file only while it still belongs to the scene's current inputs (its stored key is
+    the key just computed); one that differs, or cannot be read, is dropped (ADR 0100)."""
+    path = out_path.with_name(FAILED)
+    try:
+        same = json.loads(path.read_text(encoding="utf-8")).get("key") == key
+    except FileNotFoundError:
+        return
+    except (OSError, ValueError, AttributeError):
+        same = False
+    if not same:
+        drop_failed(out_path)
+
+
 def _write_atomic(path: Path, doc: dict) -> None:
     tmp = path.with_name(path.name + ".tmp")
     try:
@@ -341,11 +355,15 @@ def run_scene(inp: SceneInput, ask_fn: Callable[[dict, str], dict | None], model
     if out_path.is_file():
         try:
             if json.loads(out_path.read_text(encoding="utf-8")).get("key") == key:
+                drop_failed(
+                    out_path
+                )  # the scene is written and current: an older failed answer is stale
                 return Outcome(inp.scene, "cached", "", [])
         except ValueError:
             pass  # an unreadable old file is replaced by a good answer, never trusted
     fits, tokens = budget(inp, version)
     if not fits:
+        drop_stale_failed(out_path, key)
         return Outcome(inp.scene, "skipped", f"bundle too large for num_ctx: ~{tokens} tokens", [])
     if not partial:
         return _single_call(inp, ask_fn, model, digest, cfg, cps, out_path, key, version)
