@@ -1189,6 +1189,21 @@ def create_app(
                         & {m.scene for m in mine}},
         )  # fmt: skip
 
+    def _no_names_why(chapter: str) -> str:
+        """Why a chapter has no names.json, from the names page's own view (ADR 0070): most often a speaker who talks
+        here is undecided, and the view waits for that decision."""
+        try:
+            model = names_model(load_scenes(data))
+        except (SourceError, names.RecordError):
+            model = None
+        view = model[5].get(chapter) if model else None
+        if view is not None and view.waiting:
+            shown = model[6] or {}
+            who = ", ".join(shown.get(s, s) for s in view.waiting)
+            return f"nothing saved: {chapter}'s names wait for a decision on {who}; decide on the Names page (/names)"
+        why = f" ({view.why})" if view is not None and view.why != "written" else ""
+        return f"nothing saved: {chapter} has no names.json{why}; open the Names page (/names)"
+
     def _checked(
         folder: Path, new: list[dict], rows: list[dict] | None, order: list[str], draft: bool
     ):
@@ -1196,6 +1211,9 @@ def create_app(
         if rows is None:  # the script-run and table-name checks need it, as the room's do
             raise HTTPException(400, pass2rules.NO_SCRIPT)
         names, roles = listen.read_names_and_roles(folder)
+        # no names.json while a card links a speaker: one reason, not "speaker must be one of names.json's" per card
+        if names is None and any(e.get("speaker") or e.get("also_speakers") for e in new):
+            raise HTTPException(400, _no_names_why(folder.name))
         found = bible.problems(new, names, rows,
                                [r["text"] for r in rows if isinstance(r.get("text"), str)],
                                listen.load_config(data), draft=draft,
