@@ -1,6 +1,6 @@
 # Scene editor: hand-made pass 2 for movie scenes
 
-**Date:** 2026-12-09 · **Status:** design approved by the maintainer (2026-12-09); spec awaiting review
+**Date:** 2026-12-09 · **Status:** design and spec approved by the maintainer (2026-12-09)
 **ADRs:** [0100](../../adr/0100-scene-editor-and-hand-made-pass2.md) (Proposed),
 [0101](../../adr/0101-compact-pinned-player-on-narrow-screens.md) (Proposed, amends 0091)
 **Mockup:** approved 2026-12-09 (private artifact; invented data)
