@@ -218,6 +218,18 @@ def test_partial_skips_only_the_whole_scene_structure_check(inp):
     assert rules.validate_answer(answer, inp.kind, part, inp.checks, cfg, partial=True) == []
 
 
+def test_partial_still_refuses_a_repeated_id_or_a_foreign_type(inp):
+    cfg = config.defaults()
+    part = [e for e in inp.skeleton if e["type"] == "silent"]
+    answer = {"entries": []}
+    with pytest.raises(rules.SkeletonError, match="repeat"):
+        rules.validate_answer(answer, inp.kind, [part[0], part[0]], inp.checks, cfg, partial=True)
+    with pytest.raises(rules.SkeletonError, match="cannot hold card"):
+        rules.validate_answer(
+            answer, inp.kind, [{**part[0], "type": "card"}], inp.checks, cfg, partial=True
+        )
+
+
 def test_partial_still_applies_the_other_rules(inp):
     cfg = config.defaults()
     part = [e for e in inp.skeleton if e["type"] == "silent"]

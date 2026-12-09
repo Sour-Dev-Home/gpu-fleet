@@ -256,6 +256,25 @@ def test_run_scene_with_another_version_keys_and_records_that_version(inp, tmp_p
     )
 
 
+def test_the_budget_follows_the_version_asked_for(inp, tmp_path, monkeypatch):
+    monkeypatch.setitem(config.OPTIONS, "pass2-v3", {**config.OPTIONS["pass2-v3"], "num_ctx": 4200})
+    monkeypatch.setattr(bundle, "MAX_NUM_CTX", 4200)
+    got = run.run_scene(
+        inp,
+        lambda b, n: pytest.fail("sent"),
+        "m:1",
+        "d" * 64,
+        CFG,
+        15.0,
+        tmp_path / "a.json",
+        version="pass2-v3",
+    )
+    assert got.status == "skipped" and "too large" in got.detail
+    sent = []
+    run.run_scene(inp, lambda b, n: sent.append(1), "m:1", "d" * 64, CFG, 15.0, tmp_path / "b.json")
+    assert sent  # the default version's budget is untouched
+
+
 def test_the_default_version_is_unchanged(inp, tmp_path):
     out = tmp_path / "p.json"
     run.run_scene(inp, lambda b, n: good_answer(inp), "m:1", "d" * 64, CFG, 15.0, out)
