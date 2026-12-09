@@ -1,10 +1,12 @@
-"""A pass 2 scene too big for one call, run as windows (ADR 0099): cut between shot-tied entries, window 1 holds the
-start entries (card, orientation), recap gets its own call that reads every window's entries."""
+"""A pass 2 scene too big for one call, run as windows (ADR 0099): the start entries (card, orientation) get an
+opening call that sees the opening shots and no dialogue; the shot-tied entries are cut into windows that see the
+dialogue up to their end only; recap gets its own call that reads every other call's entries."""
 
 from __future__ import annotations
 
 import dataclasses
 import json
+import math
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -40,6 +42,18 @@ def _placeholder(entries: list[dict], cfg: dict) -> list[dict]:
     return out
 
 
+def _dialogue_until(inp: SceneInput, last: int | None) -> list[dict]:
+    """ADR 0099 amendment (2026-12-09): no future dialogue. The lines up to the window's end (the start of the shot
+    after `last`; the scene's end when there is none): every placed line before it, and every unplaced line that
+    comes, in dialogue order, before the last line kept."""
+    lines = inp.bundle["dialogue"]
+    after = [s["start"] for s in inp.bundle["shots"] if last is not None and s["shot"] > last]
+    end = min(after, default=math.inf)
+    placed = {i for i, x in enumerate(lines) if "t" in x and x["t"] < end}
+    upto = max(placed, default=-1)
+    return [x for i, x in enumerate(lines) if i in placed or ("t" not in x and i < upto)]
+
+
 def _bundle(
     inp: SceneInput, entries: list[dict], first: int | None, last: int | None, earlier: list[dict]
 ) -> dict:
@@ -48,6 +62,7 @@ def _bundle(
     doc = {
         **inp.bundle,
         "shots": shots,
+        "dialogue": _dialogue_until(inp, last),
         "entries": [x for x in inp.bundle["entries"] if x["id"] in ids],
     }
     if earlier:
@@ -92,17 +107,37 @@ def _culprit(
     return g[-1]["id"]
 
 
+def open_bundle(inp: SceneInput) -> dict | None:
+    """ADR 0099 amendment (2026-12-09): the start entries (card, orientation) get their own call, before window 1.
+    It sees only the shots that start before the first placed line (always the first shot) and no dialogue, so it
+    cannot name a speaker of a later line. None when the skeleton has no start entries."""
+    ids = {e["id"] for e in inp.skeleton if e["type"] in START_TYPES}
+    if not ids:
+        return None
+    shots = inp.bundle["shots"]
+    first_line = min((x["t"] for x in inp.bundle["dialogue"] if "t" in x), default=None)
+    opening = [s for s in shots if first_line is not None and s["start"] < first_line]
+    if not opening and shots:
+        opening = [min(shots, key=lambda s: s["shot"])]
+    return {
+        **inp.bundle,
+        "shots": opening,
+        "dialogue": [],
+        "entries": [x for x in inp.bundle["entries"] if x["id"] in ids],
+    }
+
+
 def plan(inp: SceneInput, cfg: dict, budget: int = config.WINDOW_BUDGET) -> list[Window] | Skip:
+    """The shot windows (the start entries go to the opening call, the recap to its own call); a Skip when any
+    call, the opening and recap calls included, cannot fit even the largest context."""
     nums = [s["shot"] for s in inp.bundle["shots"]]
     lo, hi = (min(nums), max(nums)) if nums else (None, None)
-    start = [e for e in inp.skeleton if e["type"] in START_TYPES]
-    groups: list[list[dict]] = [list(start)]
+    groups: list[list[dict]] = [[]]
     # the last shot any entry so far is tied to
-    seen = max((s for e in start for s in e["shots"]), default=None)
+    seen = None
     for e in (e for e in inp.skeleton if e["type"] not in START_TYPES | END_TYPES):
-        # a window closes only once it holds a shot-tied entry with shots: window 1 (card, orientation) never closes
-        # before the opening shots, and a shotless entry never makes a window of its own
-        closable = any(x["type"] not in START_TYPES and x["shots"] for x in groups[-1])
+        # a window closes only once it holds an entry with shots: a shotless entry never makes a window of its own
+        closable = any(x["shots"] for x in groups[-1])
         # only an entry that brings shots past every earlier entry's may open a window; the rest join the current one
         extends = bool(e["shots"]) and (seen is None or max(e["shots"]) > seen)
         if (
@@ -117,6 +152,14 @@ def plan(inp: SceneInput, cfg: dict, budget: int = config.WINDOW_BUDGET) -> list
             seen = max(e["shots"])
     groups = [g for g in groups if g]
     room = config.MAX_NUM_CTX - config.OPTIONS[config.WINDOW_PROMPT]["num_predict"]
+    opening = open_bundle(inp)
+    if opening is not None:
+        size = estimate(config.WINDOW_PROMPT, opening)[1]
+        if size > room:
+            return Skip(
+                inp.scene,
+                f"opening call (open) too large even for num_ctx {config.MAX_NUM_CTX}: ~{size} tokens",
+            )
     out = []
     for i, (g, (first, last)) in enumerate(zip(groups, _spans(groups, lo, hi), strict=True), 1):
         prev = _placeholder(groups[i - 2], cfg) if i > 1 else []
@@ -177,8 +220,8 @@ def _call(inp, skeleton, b, name, ask_fn, model, digest, cfg, cps, parts: Path):
 def run_split(
     inp, ask_fn, model, digest, cfg, cps, out_path: Path, budget: int = config.WINDOW_BUDGET
 ) -> runner.Outcome:
-    """A scene too big for one call: each window, then the recap, as its own cached call (a rerun resumes at the
-    first call without a cache); the joined answer is validated as the whole scene and written as one pass2.json.
+    """A scene too big for one call: the opening call, each window, then the recap, as its own cached call (a rerun
+    resumes at the first call without a cache); the joined answer is validated as the whole scene and written as one pass2.json.
     Nothing is written to out_path unless every call and the joined check pass."""
     # a structurally bad skeleton raises SkeletonError, as run_scene's validate_answer does, but here before any
     # call or cache write (windows run with partial=True, which skips these whole-scene checks)
@@ -198,12 +241,21 @@ def run_split(
     written: list[dict] = []
     earlier: list[dict] = []
     first: set[str] = set()
-    calls = [(f"w{w.index}", w.entries, w) for w in windows]
+    calls: list[tuple[str, list[dict], Window | None]] = []
+    starts = [e for e in inp.skeleton if e["type"] in START_TYPES]
+    if starts:
+        calls.append(("open", starts, None))
+    calls += [(f"w{w.index}", w.entries, w) for w in windows]
     ends = [e for e in inp.skeleton if e["type"] in END_TYPES]
     if ends:
         calls.append(("recap", ends, None))
     for name, skeleton, w in calls:
-        b = bundle_for(inp, w, earlier) if w is not None else recap_bundle(inp, written)
+        if w is not None:
+            b = bundle_for(inp, w, earlier)
+        elif name == "open":
+            b = open_bundle(inp)
+        else:
+            b = recap_bundle(inp, written)
         out, got = _call(inp, skeleton, b, name, ask_fn, model, digest, cfg, cps, parts)
         first |= set(out.first_codes)
         if got is None:
@@ -211,7 +263,8 @@ def run_split(
                 inp.scene, "failed", f"{name}: {out.detail}", sorted(first), n, name
             )
         written += got
-        earlier = context_of(got)
+        # the opening call's entries are context for the recap only: the card is not context for silent entries
+        earlier = context_of(got) if w is not None else []
     # each part holds merged entries (skeleton fields included); the joined answer carries only what the model
     # answers, importance only where it is asked (a fixed importance comes back from the skeleton in merge_entries)
     by = {e["id"]: e for e in written}

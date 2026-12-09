@@ -1209,13 +1209,13 @@ fleet-pass2 run --data <data> --chapter ch1 --table <table> [--scene ch1-s002 ..
   `<scene>/pass2.windows/`, joined into one `pass2.json` with `windows: N`.
 - Each scene: `written`, `cached`, `skipped` or `failed` (still invalid after one repair; the old file stays).
   `skipped` for size happens only when no split plan fits: a single entry's window, or the recap call, is too large
-  even for the largest `num_ctx`; the reason names the entry or the recap. The console prints codes and numbers
-  only, never dialogue or model text.
+  even for the largest `num_ctx`; the reason names the entry, the opening call (`open`) or the recap. The console
+  prints codes and numbers only, never dialogue or model text.
 - Run log `<data>/review/pass2-runs.jsonl`: one line per scene `{chapter, scene, model, prompt_version, status,
   first_codes, seconds, num_ctx, windows, failed_call}`; `first_codes` give the per-model rule 5 and rule 7 counts.
   `num_ctx` is the largest context the scene's calls asked for (`null` when none ran); a split scene logs
-  `prompt_version` `pass2-v4w`, `windows` (its window count; `null` for a single-call scene) and, when it failed,
-  `failed_call` (`w3`, `recap` or `joined`; else `null`).
+  `prompt_version` `pass2-v4w`, `windows` (its shot-window count, without the opening and recap calls; `null` for a
+  single-call scene) and, when it failed, `failed_call` (`open`, `w3`, `recap` or `joined`; else `null`).
 - Exit code 1 when any scene failed or the chapter's inputs are missing.
 - An all-skipped run exits 0 (a skipped scene is logged with `status` "skipped" but is not a failure), so count the
   `skipped` lines in the console output or the run log before trusting the chapter.

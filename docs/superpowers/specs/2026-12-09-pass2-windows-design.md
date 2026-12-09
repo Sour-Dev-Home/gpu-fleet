@@ -16,32 +16,40 @@ worker and review suites pass unchanged; no single-call scene's cache key change
 ## Terms
 - **Split scene:** a scene whose single-call prompt does not fit `MAX_NUM_CTX` (`bundle.num_ctx_for` is `None`).
 - **Shot-tied entry:** every skeleton entry except the scene-wide ones (`card`, `orientation`, `recap`).
-- **Window:** a run of consecutive shot-tied entries, the shots they play over, and (window 1 only) the entries that
-  play at the scene's start.
+- **Window:** a run of consecutive shot-tied entries and the shots they play over.
+- **Opening call:** the first call of a split scene (amended 2026-12-09); it writes `card`/`orientation` only.
 - **Recap call:** the last call of a split scene; it writes `recap` only.
 
 ## Cutting a scene into windows (`window.plan`)
 1. Take the skeleton's shot-tied entries in `seq` order. Add them to the current window while the window's estimated
    prompt (`bundle.estimate` with the window prompt version, the previous window's entries counted at their caps)
    stays at or under `WINDOW_BUDGET`; otherwise close it and start the next. Cuts fall only between entries.
-2. Window 1 also holds `card` and `orientation`.
+2. `card` and `orientation` are in no window: they get the opening call (amended 2026-12-09; was: window 1 holds them).
 3. Shots: window *n* holds every shot from the one after window *n-1*'s last shot up to its own last entry's last
    shot; the last window runs to the scene's last shot. Every shot is in exactly one window; the opening shots are
    in window 1.
 4. A single entry that alone exceeds `WINDOW_BUDGET` makes a window of its own (it is asked at the pinned or larger
    `num_ctx`, as ADR 0098), unless it brings no new shots (none, or none past every earlier entry's): such an entry
    joins the current window. If a window exceeds `MAX_NUM_CTX` room, the scene is skipped with a reason naming the
-   entry. A window closes only once it holds a shot-tied entry with shots, so window 1 always has the opening shots.
-   The recap call (every other entry at its caps) is checked against `MAX_NUM_CTX` room too, before any call; too big,
-   and the scene is skipped naming the recap.
+   entry. A window closes only once it holds an entry with shots, so a shotless entry never makes a window of its own.
+   The opening call and the recap call (every other entry at its caps) are checked against `MAX_NUM_CTX` room too,
+   before any call; too big, and the scene is skipped naming the opening call (`open`) or the recap.
 5. `config.WINDOW_BUDGET = 10000` (a module constant beside `MAX_NUM_CTX`; ruling in the plan).
 
 ## What each call is given
-| Call | `shots` | `entries` (to answer) | `earlier_entries` (context only) | dialogue, bible slice |
-|---|---|---|---|---|
-| Window 1 | its shots | its entries + `card`/`orientation` | none | whole scene's |
-| Window *n* > 1 | its shots | its entries | window *n-1*'s written entries (`id`, `brief`, `full`) | whole scene's |
-| Recap call | none | `recap` | every window's written entries, in order | whole scene's |
+Amended 2026-12-09 by the maintainer (ADR 0099 Amendment): the start entries get an opening call, and a window sees
+no dialogue past its end. Where this table and the sections above disagree, the table and the ADR hold.
+
+| Call | `shots` | `entries` (to answer) | `earlier_entries` (context only) | dialogue | bible slice |
+|---|---|---|---|---|---|
+| Opening call `open` (only when the skeleton has `card`/`orientation`) | the shots starting before the first placed line; at least the first shot | `card`/`orientation` | none | none | yes |
+| Window 1 | its shots, from the first shot | its entries | none (not the opening call's) | up to its end | yes |
+| Window *n* > 1 | its shots | its entries | window *n-1*'s written entries (`id`, `brief`, `full`) | up to its end | yes |
+| Recap call | none | `recap` | every other call's written entries (the opening call's included), in order | whole scene's | yes |
+
+A window's end is the start of the shot after its last shot (the scene's end for the last window); it gets every
+placed line before that, and every unplaced line that comes before the last line kept. `windows: N` counts the shot
+windows only; `failed_call` may be `open`; the opening call caches to `pass2.windows/open.json`.
 
 - Split scenes use a new prompt version, `pass2-v4w`: the `pass2-v4` text plus one paragraph saying that
   `earlier_entries` are already written, are context only, and must not appear in the answer; and that `entries` is
@@ -60,8 +68,8 @@ worker and review suites pass unchanged; no single-call scene's cache key change
   every split scene's `pass2.json` as having unknown keys.
 
 ## Running, saving, failing
-1. Windows run in order (each needs the previous window's entries), then the recap call.
-2. Each call is cached on its own in `<scene>/pass2.windows/` (`w1.json` … `wN.json`, `recap.json`), keyed by
+1. The opening call, then the windows in order (each needs the previous window's entries), then the recap call.
+2. Each call is cached on its own in `<scene>/pass2.windows/` (`open.json`, `w1.json` … `wN.json`, `recap.json`), keyed by
    `cache_key` of its own input with `pass2-v4w`. Window *n*'s key covers window *n-1*'s entries, so a changed window
    re-runs everything after it, and a re-run after a failure resumes at the failed call.
 3. Each call gets the same one repair as a single-call scene (`run_scene`'s loop), with `partial=True`.
@@ -70,7 +78,7 @@ worker and review suites pass unchanged; no single-call scene's cache key change
 5. The joined `pass2.json` has the same schema (`pass2-v2`), `prompt_version: "pass2-v4w"`, `key` = `cache_key` of
    the whole scene's input with `pass2-v4w` (so the existing "cached" check works unchanged), and a new field
    `windows: N`. Flags (`answer_flags`, `over-cap`) are computed on the joined entries.
-6. `review/pass2-runs.jsonl` gains `windows` (N or null) and `failed_call` (`w6`, `recap` or null).
+6. `review/pass2-runs.jsonl` gains `windows` (N or null) and `failed_call` (`open`, `w6`, `recap`, `joined` or null).
 7. A scene that fits takes today's path: `run_scene` unchanged, `pass2-v4`, no `windows` field.
 
 ## Units
