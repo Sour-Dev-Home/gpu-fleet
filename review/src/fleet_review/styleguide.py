@@ -422,6 +422,19 @@ def _rows(ids: _Ids, light: bool) -> str:
                 ],
             ),
             _row(
+                "Compact pinned player",
+                ".split.pin-player",
+                [
+                    _cell(
+                        "under 62rem (ADR 0101)",
+                        "<div class='split pin-player' data-sg-measure><div class=player><div class=stage>"
+                        "<video controls preload=metadata></video></div>"
+                        "<p class=transport><span class='num dim'>Entry 3 · 0:41–0:52</span></p></div></div>",
+                        canon=light,
+                    )
+                ],
+            ),
+            _row(
                 "Queue card",
                 ".qcard",
                 [
