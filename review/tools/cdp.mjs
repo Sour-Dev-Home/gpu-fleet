@@ -151,6 +151,29 @@ export function startDemo(name) {
     join(folder, PID_FILE));
 }
 
+// Wait until the browser `edge` (a spawned child) has a page on its debugging port; returns that target.
+// The wait is on a condition: a browser that has died fails at once with its exit code and what it printed; a live
+// one gets up to limitMs (a cold CI runner's first Edge start is slow, not broken; a 30 s clock gave up on it).
+export async function waitForPage(edge, profile, limitMs = 120000) {
+  let target, seen = "no DevToolsActivePort file yet";
+  for (const end = Date.now() + limitMs; !target && Date.now() < end; ) {
+    if (edge.exitCode !== null || edge.signalCode) {
+      const err = String(edge.stderrTail ?? "").trim().slice(-600);
+      throw new Error(`Edge exited with ${edge.signalCode ? `signal ${edge.signalCode}` : `code ${edge.exitCode}`} ` +
+                      `before opening a page (${seen})${err ? `:\n${err}` : ""}`);
+    }
+    try {
+      const port = readFileSync(join(profile, "DevToolsActivePort"), "utf8").split("\n")[0].trim();
+      const list = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
+      target = list.find(t => t.type === "page");
+      seen = `port ${port} answered with ${list.length} target(s): ${list.map(t => t.type).join(",") || "none"}`;
+    } catch (e) { if (!/ENOENT/.test(String(e))) seen = `port not answering (${e.cause?.code ?? e.message})`; }
+    if (!target) await sleep(200);
+  }
+  if (!target) throw new Error(`Edge's debugging port did not answer with a page in ${limitMs / 1000} s: ${seen}`);
+  return target;
+}
+
 // A fresh profile per run: no sign-in, no sync, no extensions (a synced extension once took the frame keys).
 // Port 0: this Edge picks a free port and writes it into its own (fresh) profile, so the tool can only ever
 // connect to the browser it started, never to another one listening on a well-known port (a real profile would
@@ -164,7 +187,10 @@ export async function startEdge({ width = 1280, height = 800, scale = 1 } = {}) 
     "--disable-extensions", "--autoplay-policy=no-user-gesture-required", "--mute-audio",
     `--window-size=${width},${height}`, "--hide-scrollbars",
     ...(process.env.EDGE_FLAGS?.split(/\s+/).filter(Boolean) ?? []), // CI: "--no-sandbox" on a locked-down runner
-    "about:blank"], { stdio: "ignore", detached: process.platform !== "win32" });
+    "about:blank"], { stdio: ["ignore", "ignore", "pipe"], detached: process.platform !== "win32" });
+  // What Edge says on stderr (CI had no other trace of why a start failed); the last 2 KB, shown only on failure.
+  edge.stderrTail = "";
+  edge.stderr.on("data", d => { edge.stderrTail = (edge.stderrTail + d).slice(-2048); });
   // Edge and its renderer children die with this process, whichever way it ends; the profile folder goes too.
   const teardown = onTeardown(() => {
     killTree(edge);
@@ -172,17 +198,7 @@ export async function startEdge({ width = 1280, height = 800, scale = 1 } = {}) 
   });
   // Wait by the clock, sleeping after every miss: the port can answer before Edge has opened its page, and a loop
   // that slept only on errors spent its tries in milliseconds (CI 2026-12-05: "did not answer" on a slow runner).
-  let target, seen = "no DevToolsActivePort file yet";
-  for (const end = Date.now() + 30000; !target && Date.now() < end; ) {
-    try {
-      const port = readFileSync(join(profile, "DevToolsActivePort"), "utf8").split("\n")[0].trim();
-      const list = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
-      target = list.find(t => t.type === "page");
-      seen = `port ${port} answered with ${list.length} target(s): ${list.map(t => t.type).join(",") || "none"}`;
-    } catch (e) { if (!/ENOENT/.test(String(e))) seen = `port not answering (${e.cause?.code ?? e.message})`; }
-    if (!target) await sleep(200);
-  }
-  if (!target) throw new Error(`Edge's debugging port did not answer with a page in 30 s: ${seen}`);
+  const target = await waitForPage(edge, profile);
   const ws = new WebSocket(target.webSocketDebuggerUrl);
   await new Promise((r, j) => { ws.addEventListener("open", r); ws.addEventListener("error", j); });
   let id = 0;
