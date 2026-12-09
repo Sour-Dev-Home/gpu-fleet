@@ -120,6 +120,23 @@ def test_a_window_carries_only_the_dialogue_up_to_its_end(inp):
     assert keys == [["a"], ["a", "u1", "b"], ["a", "u1", "b"], ["a", "u1", "b", "u2", "c"]]
 
 
+def _keys_per_window(inp, lines):
+    scene = with_dialogue(inp, lines)
+    ws = window.plan(scene, CFG, budget=base(inp) + 5)
+    assert len(ws) == 4  # shots start 0, 2, 4, 6.5, 9
+    return [[x["key"] for x in window.bundle_for(scene, w, [])["dialogue"]] for w in ws]
+
+
+def test_a_trailing_unplaced_line_reaches_the_last_window_only(inp):
+    keys = _keys_per_window(inp, [line("a", 2.0), line("u_end")])
+    assert keys == [["a"], ["a"], ["a"], ["a", "u_end"]]
+
+
+def test_a_scene_with_no_placed_lines_gives_every_line_to_the_last_window_only(inp):
+    keys = _keys_per_window(inp, [line("u1"), line("u2")])
+    assert keys == [[], [], [], ["u1", "u2"]]
+
+
 def test_window_costs_count_only_the_dialogue_a_window_is_sent(inp):
     # a long line after the last shot starts: only the last window carries it, so it cannot split the earlier ones
     lines = [line("a", 2.0), {**line("c", 11.0), "text": "y" * 30_000}]

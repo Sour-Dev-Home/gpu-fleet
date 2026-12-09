@@ -45,10 +45,15 @@ def _placeholder(entries: list[dict], cfg: dict) -> list[dict]:
 def _dialogue_until(inp: SceneInput, last: int | None) -> list[dict]:
     """ADR 0099 amendment (2026-12-09): no future dialogue. The lines up to the window's end (the start of the shot
     after `last`; the scene's end when there is none): every placed line before it, and every unplaced line that
-    comes, in dialogue order, before the last line kept."""
+    comes, in dialogue order, before the last line kept. The last window (end +inf) gets every line; an unplaced line
+    with no placed line after it belongs to the last window only."""
     lines = inp.bundle["dialogue"]
     after = [s["start"] for s in inp.bundle["shots"] if last is not None and s["shot"] > last]
     end = min(after, default=math.inf)
+    if (
+        end == math.inf
+    ):  # the last window: every line, the unplaced ones after the last placed line too
+        return list(lines)
     placed = {i for i, x in enumerate(lines) if "t" in x and x["t"] < end}
     upto = max(placed, default=-1)
     return [x for i, x in enumerate(lines) if i in placed or ("t" not in x and i < upto)]
