@@ -711,49 +711,48 @@ try {
   await b.js("(document.querySelector('#strip rect.speech[data-key]')?.dispatchEvent(new MouseEvent('click', { bubbles: true })), 0)");
   check("[strip] a speech block opens its text", await b.js("document.querySelectorAll('#script .editor').length") === 1, "");
 
-  // an edit: counter near the cap, Save edits appears; a refused save; a saved one with Undo
+  // an edit: counter near the cap, Save edits appears; a refused save; a saved one with Undo. Pass 2's column: the
+  // draft is read-only in the room, the scene editor owns drafts (ADR 0100)
   await open("d1-s002"); // hearing the draft
+  await openText("demo_002:3");
+  check("[draft] the draft's texts are read-only here", await b.js(
+    `${ta("draft", "demo_002:3", "brief")}.readOnly && !document.querySelector('#script .editor .imp')`), "");
+  await hearCol("machine");
   await pauseAt(3.0);
-  await type("draft", "demo_002:3", "brief", "x".repeat(121));
+  await openText("demo_002:3");
+  const before3 = await b.js(`${ta("machine", "demo_002:3", "brief")}.value`);
+  await type("machine", "demo_002:3", "brief", "x".repeat(121));
   check("[editor] the counter says how far over the cap", await b.js(
-    `${ta("draft", "demo_002:3", "brief")}.closest('.field').querySelector('.count').textContent`) === "1 over", "");
+    `${ta("machine", "demo_002:3", "brief")}.closest('.field').querySelector('.count').textContent`) === "1 over", "");
   check("[editor] an edit shows Save edits and the count", await b.js(
     "!document.getElementById('save-edits').hidden && document.getElementById('dirty').textContent === '1 change not saved'"
-    + " && !document.getElementById('save-edits').disabled && document.getElementById('save-edits').getAttribute('aria-describedby') === null"), "");
+    + " && !document.getElementById('save-edits').disabled"), "");
   await click(b, "#save-edits");
   const CAP = "line demo_002:3 brief is 121 characters; the cap is 120";
   await b.until(`document.getElementById('toast').textContent.includes(${J(CAP)})`, 5000);
   check("[editor] an edit over its cap is refused", (await toastText()).includes(CAP)
         && await b.js("document.getElementById('toast').classList.contains('error')"), await toastText());
   const edited = "The courier lifts a satchel from the cobbles.";
-  await type("draft", "demo_002:3", "brief", edited);
+  await type("machine", "demo_002:3", "brief", edited);
   await press(b, "f");
   check("[editor] an edit is spoken before it is saved",
         await b.until(`window.__said.some(x => x.text === ${J(edited)})`, 3000), JSON.stringify(await said()));
   await click(b, "#save-edits");
-  await b.until("document.getElementById('toast').textContent.startsWith('Draft saved.')", 5000);
-  check("[save] Save edits says what it saved, with Undo", await toastText() === "Draft saved. Undo", await toastText());
+  await b.until("document.getElementById('toast').textContent.startsWith('Pass 2 edits saved.')", 5000);
+  check("[save] Save edits says what it saved, with Undo", await toastText() === "Pass 2 edits saved. Undo", await toastText());
   await press(b, "u");
   await b.until("document.getElementById('toast').textContent === 'Undone.'", 5000);
-  check("[save] Undo puts the earlier draft back", await b.js("ListenRoom.data.draft.lines.find(e => e.order === 3).brief") === brief3,
-        await b.js("ListenRoom.data.draft.lines.find(e => e.order === 3).brief"));
-  await type("draft", "demo_002:3", "brief", edited);
-  await click(b, "#save-edits");
-  await b.until("document.getElementById('toast').textContent.startsWith('Draft saved.')", 5000);
-  await open("d1-s002");
   await openText("demo_002:3");
-  check("[save] the saved draft is read back", await b.js(`${ta("draft", "demo_002:3", "brief")}.value`) === edited, "");
-  await hearCol("machine");
-  await openText("demo_002:3");
+  check("[save] Undo puts the earlier pass 2 text back", await b.js(`${ta("machine", "demo_002:3", "brief")}.value`) === before3,
+        await b.js(`${ta("machine", "demo_002:3", "brief")}.value`));
+  const draft3 = await b.js("ListenRoom.data.draft.lines.find(e => e.order === 3).brief");
   const postsBefore = posts.length;
   await click(b, "#script .editor [data-act=use]");
-  check("[editor] Use the draft's text copies it in, nothing saved", await b.js(`${ta("machine", "demo_002:3", "brief")}.value`) === edited
-        && (await toastText()).startsWith("Draft's text copied in.") && posts.length === postsBefore
-        && /^\d changes? not saved$/.test(await b.js("document.getElementById('dirty').textContent")),
-        `${await toastText()} | ${await b.js("document.getElementById('dirty').textContent")} | ${posts.slice(postsBefore).join(" ")}`);
+  check("[editor] Use the draft's text copies it in, nothing saved", await b.js(`${ta("machine", "demo_002:3", "brief")}.value`) === draft3
+        && (await toastText()).startsWith("Draft's text copied in.") && posts.length === postsBefore,
+        `${await toastText()} | ${posts.slice(postsBefore).join(" ")}`);
   check("[editor] after Use the draft's text, focus is on the brief", await b.js(
     `document.activeElement === ${ta("machine", "demo_002:3", "brief")}`), await b.js("document.activeElement?.outerHTML.slice(0, 80)"));
-  // an edit after it drops its Undo: the Undo would put back a snapshot and lose the edit (the same text is typed back)
   await type("machine", "demo_002:3", "brief", edited);
   check("[editor] an edit after Use the draft's text drops its Undo", await b.js("!document.querySelector('#toast .undo')"), await toastText());
   await click(b, "#save-edits");
@@ -761,31 +760,15 @@ try {
   await open("d1-s002", null);
   await openText("demo_002:3");
   check("[save] a pass 2 edit is shown from the corrections log", await b.js(`${ta("machine", "demo_002:3", "brief")}.value`) === edited, "");
-
-  // half-saved (Review Focus 3): the draft saves, pass 2 is refused; the error toast keeps the draft's Undo
-  // (d1-s002's pass 2 is v1: its route checks the caps, not the scaffolding guard, so pass 2's brief is over its cap)
-  await type("draft", "demo_002:4", "brief", "The bell rings once.");
-  await type("machine", "demo_002:4", "brief", "x".repeat(121));
-  await click(b, "#save-edits");
-  await b.until("document.getElementById('toast').textContent.startsWith('Draft saved; pass 2 edits not saved:')", 5000);
-  check("[save] half-saved: says which part, keeps the draft's Undo, pass 2 stays unsaved", await b.js(
-    "document.getElementById('toast').classList.contains('error') && !!document.querySelector('#toast .undo')"
-    + " && document.getElementById('dirty').textContent !== ''"), await toastText());
-  await press(b, "u");
-  await b.until("document.getElementById('toast').textContent === 'Undone.'", 5000);
-  const halfUndo = await b.js(`({ draft: ListenRoom.data.draft.lines.find(e => e.order === 4).brief,
-    machine: ${ta("machine", "demo_002:4", "brief")}?.value, dirty: document.getElementById('dirty').textContent })`);
-  check("[save] the half-saved Undo puts the draft back and leaves pass 2's edit unsaved", halfUndo.draft === brief4
-        && halfUndo.machine === "x".repeat(121) && halfUndo.dirty === "1 change not saved", J(halfUndo));
   // a save that worked is said as saved even when the reload after it fails (the page's next GET .../listen fails once)
-  await open("d1-s002");
-  await type("draft", "demo_002:4", "brief", "The bell rings twice.");
+  await hearCol("machine");
+  await type("machine", "demo_002:4", "brief", "The bell rings twice.");
   await b.js(`(() => { const real = window.fetch;
     window.fetch = (u, o) => /\\/listen$/.test(String(u)) ? (window.fetch = real, Promise.resolve(new Response("down", { status: 503 }))) : real(u, o);
     return 0; })()`);
   await click(b, "#save-edits");
-  await b.until("document.getElementById('toast').textContent.startsWith('Draft saved')", 5000);
-  check("[save] a failed reload after a save still says what saved, with Undo", await toastText() === "Draft saved. Undo"
+  await b.until("document.getElementById('toast').textContent.startsWith('Pass 2 edits saved')", 5000);
+  check("[save] a failed reload after a save still says what saved, with Undo", await toastText() === "Pass 2 edits saved. Undo"
         && await b.js("document.getElementById('dirty').textContent") === "", await toastText());
   await press(b, "u");
   await b.until("document.getElementById('toast').textContent === 'Undone.'", 5000);
@@ -839,18 +822,16 @@ try {
   await b.until("document.getElementById('toast').textContent === 'Undone.'", 5000);
   check("[T] Undo puts the earlier T back", await b.js("ListenRoom.data.config.snap_t") === tBefore, "");
 
-  // a scene with no draft: the empty state's one button
+  // a scene with no draft: the empty state says so; a movie's room links to the scene editor (ADR 0100)
   const draftFile = join(demoFolder("fleet-review-listen-check"), "d1-s001", "pass2-draft.json");
   const original = readFileSync(draftFile);
   try {
     unlinkSync(draftFile);
     await open("d1-s001");
-    check("[empty] with no draft and no pass 2 output, Start a draft", await b.js(
-      "!document.getElementById('script-empty').hidden && document.getElementById('draft-create') !== null"), "");
-    await click(b, "#draft-create");
-    check("[empty] Start a draft says so and shows the draft's texts",
-          await b.until("document.getElementById('toast').textContent === 'Draft started.'", 5000)
-          && await b.js("document.querySelectorAll('#script li.text').length === 4"), await toastText());
+    check("[empty] with no draft and no pass 2 output, the room says so and offers no draft of its own", await b.js(
+      "!document.getElementById('script-empty').hidden && document.getElementById('draft-create') === null"), "");
+    check("[empty] a movie's room links to the scene editor", await b.js(
+      "!!document.querySelector(\"a[href='/scene/d1-s001/edit']\")"), "");
   } finally {
     writeFileSync(draftFile, original);
   }
@@ -912,8 +893,12 @@ try {
     writeFileSync(join(offDir, "manifest.tsv"), ["shot\tpiece\tstart\tlength\tfile\tsha256",
       ...[[151.2, 2.8], [154.0, 10.0], [164.0, 8.0]].map(([t, n], i) =>
         `00${i + 1}\t1\t${t.toFixed(3)}\t${n.toFixed(3)}\tshots/${zero64}.mp4\t${zero64}`)].join("\n") + "\n");
-    await click(b, "#draft-create");
-    await b.until("document.getElementById('toast').textContent === 'Draft started.'", 5000);
+    writeFileSync(join(offDir, "pass2-draft.json"), JSON.stringify({ schema: "pass2-v2", scene: "d1-s008", kind: "evt",
+      producer: "hand", snap_t: 1, flags: [], entries: [
+        { id: "orientation", seq: 1, type: "orientation", importance: "essential", shots: [1], brief: "", full: "" },
+        { id: "box:demo_008:16", seq: 2, type: "box", event: "demo_008", order: 16, shots: [1], importance: null,
+          brief: "", full: "" }] }));
+    await open("d1-s008");
     const row16 = await b.js("[...document.querySelectorAll('#script li.line')].find(li => li.dataset.line.endsWith(':16'))?.querySelector('.t').textContent");
     check("[off grid] a line's time is clip time (line 16 at 0:03)", row16 === "0:03", `${row16} (${await toastText()})`);
     await pauseAt(0.5);
@@ -938,8 +923,6 @@ try {
         gapX === ((0.3 + gapAt1) * 100).toFixed(1), `${gapX} (wanted ${((0.3 + gapAt1) * 100).toFixed(1)})`);
 
   // -- Task 13: a pass2-v2 scene (d1-s003: orientation, one detail box, one essential silent entry), beside the v1 ones
-  const v2File = join(demoFolder("fleet-review-listen-check"), "d1-s003", "pass2-draft.json");
-  const v2Before = readFileSync(v2File);
   await open("d1-s003");
   const v2Doc = await b.js("ListenRoom.data.draft"), orient = v2Doc.entries.find(e => e.id === "orientation");
   const boxId = "box:demo_003:6", boxBrief = v2Doc.entries.find(e => e.id === boxId).brief;
@@ -968,12 +951,8 @@ try {
   check("[v2, essential] F reads the detail box", await b.until(
     `window.__said.some(x => x.text === ${J(boxBrief)})`, 3000), "");
   await b.js(`ListenRoom.cut(ListenPlan.ALL); ${V}.pause(); 0`);
-  // the guard: a spoken text with a line number is refused on save, and the file stays as it was
-  await type("draft", boxId, "brief", "As in line 12.");
-  await click(b, "#save-edits");
-  check("[v2] the guard refuses scaffolding on save", await b.until(
-    "document.getElementById('toast').textContent.includes('holds scaffolding')", 5000), await toastText());
-  check("[v2] the refused draft file is unchanged", readFileSync(v2File).equals(v2Before), "");
+  // the save guard on scaffolding moved with the saves: pass 2's refusal is tested in test_listen.py (the room's draft
+  // is read-only, ADR 0100), and this scene's pass 2 has empty texts, so its Save stays blocked here
   await b.js("ListenRoom.cut(ListenPlan.ALL); 0");
 
   // -- the current-row bar and the playing line (ADR 0093): the text being said carries aria-current until its speech

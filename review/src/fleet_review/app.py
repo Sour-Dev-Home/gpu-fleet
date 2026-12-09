@@ -1675,51 +1675,6 @@ def create_app(
         body = listen.payload(ctx, data, store, list(listen.cue_files(cues)))
         return JSONResponse(body, headers={"Cache-Control": "no-store"})
 
-    @app.post("/api/scene/{scene}/draft")
-    def save_draft(scene: str, body: dict):
-        ctx = room(scene)
-        path = ctx.scene_dir / listen.DRAFT
-        cfg = listen.load_config(data)
-        action = body.get("action")
-        if action == "create":
-            refuse_extra(body, {"action"})
-            if path.exists():
-                raise HTTPException(409, "this scene already has a draft")
-            try:
-                doc = listen.blank_draft_v2(
-                    ctx, cfg, pass2rules.speech_cps(listen.read_rate(data), cfg)
-                )
-            except listen.NotReady as e:
-                raise HTTPException(409, str(e)) from e
-            listen.write_json_atomic(path, doc)
-            return {"draft": doc}
-        if action != "save":
-            raise HTTPException(400, "action must be create or save")
-        refuse_extra(body, {"action", "summary", "lines", "entries"})
-        try:
-            doc = listen.load_doc(path, machine=False)
-        except SourceError as e:
-            raise HTTPException(409, f"{e}; fix or delete the draft file") from e
-        if doc is None:
-            raise HTTPException(404, "no draft for this scene")
-        wrong_schema(doc, body)
-        if listen.is_v2(doc):
-            entries = body.get("entries")
-            errors = listen.check_v2(ctx, doc, entries, cfg, allow_empty=True)
-            if errors:
-                raise HTTPException(400, "; ".join(errors))
-            new = listen.apply_entries(doc, entries)
-            listen.write_json_atomic(path, new)
-            return {"draft": new}
-        texts = texts_from(body)
-        errors = listen.check(ctx, doc, texts, cfg, allow_empty=True)
-        if errors:
-            raise HTTPException(400, "; ".join(errors))
-        cps = pass2rules.speech_cps(listen.read_rate(data), cfg)
-        new = listen.apply_texts(doc, texts, cfg, cps)
-        listen.write_json_atomic(path, new)
-        return {"draft": new}
-
     @app.post("/api/scene/{scene}/pass2")
     def save_pass2(scene: str, body: dict):
         ctx = room(scene)

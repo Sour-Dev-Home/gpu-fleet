@@ -620,7 +620,7 @@ LISTEN_IDS = (
     "listen", "back-borders", "primary", "primary-why", "notes", "withbar", "voice", "rate", "rate-value",
     "pace-recorded", "pace-wait", "use-rate", "no-voices", "video", "box", "clock", "strip-title", "strip-mode",
     "strip", "script-sec", "hearing", "hear-seg", "dirty", "use-suggested", "save-edits", "save-why", "script",
-    "script-empty", "draft-create", "unplaced-title", "unplaced", "switches", "t-slider", "t-out", "t-note", "t-new",
+    "script-empty", "unplaced-title", "unplaced", "switches", "t-slider", "t-out", "t-note", "t-new",
     "save-t", "t-why", "copy-settings", "settings-text", "run-pass2", "run-pass2-why", "close-note",
     "presswait-note", "said",
 )  # fmt: skip
@@ -1566,3 +1566,24 @@ def test_a_failed_scene_card_has_one_link_to_the_editor_and_it_is_the_primary():
     assert card.count("href='/scene/ch1-s001/edit'") == 1 and "Open pass 2" not in card
     assert accent_buttons(html) == ["<a class='btn p' href='/scene/ch1-s001/edit'>"]
     assert "Edit by hand" in card
+
+
+def test_the_listening_room_links_a_movie_to_the_scene_editor(data, store):
+    from fleet_review import pages
+
+    movie = pages.listen_page(_view(data, store, "ch1-s001"))
+    assert "<li><a href='/scene/ch1-s001/edit'>Edit in the scene editor</a></li>" in movie
+    assert "draft-create" not in movie and "Start a draft" not in movie
+    assert "/scene/ch1-s002/edit" not in pages.listen_page(_view(data, store)), (
+        "in-engine scenes have no editor"
+    )
+
+
+def test_the_listening_room_links_no_editor_for_a_leftover_scene(data, store):
+    import dataclasses
+
+    from fleet_review import pages
+
+    view = _view(data, store, "ch1-s001")
+    left = dataclasses.replace(view, borders=dataclasses.replace(view.borders, kind="leftover"))
+    assert "/edit'" not in pages.listen_page(left), "the editor answers 404 for a leftover"

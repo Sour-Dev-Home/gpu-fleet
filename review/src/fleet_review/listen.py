@@ -606,19 +606,6 @@ def same_texts(a: dict, b: dict) -> bool:
     return norm(a) == norm(b)
 
 
-def apply_texts(doc: dict, texts: dict, cfg: dict, cps: float) -> dict:
-    """New texts on the draft's own groups (code owns keys and shots); movie gap flags recomputed."""
-    by = {pass2rules.key_of(e["event"], e["order"]): e for e in texts["lines"]}
-    lines = []
-    for e in doc["lines"]:
-        t = by[pass2rules.key_of(e["event"], e["order"])]
-        lines.append({**e, "brief": t["brief"], "full": t["full"]})
-    flags = [f for f in doc.get("flags", []) if f.get("flag") != "gap-overflow"]
-    if doc["kind"] == "movie":
-        flags += pass2rules.gap_flags(lines, cps, cfg["gap_margin"])
-    return {**doc, "summary": dict(texts["summary"]), "lines": lines, "flags": flags}
-
-
 defaults = pass2rules.defaults
 
 
@@ -675,7 +662,7 @@ def blank_draft_v2(ctx: Context, cfg: dict, cps: float) -> dict:
 
 def apply_entries(doc: dict, entries: list[dict]) -> dict:
     """New texts (and importance, where the type proposes one) on the draft's own entries: code owns ids, anchors,
-    shots and order, as apply_texts does for a v1 draft. entries has been through check_v2."""
+    shots and order, as pass 2 does. entries has been through check_v2."""
     by = {e["id"]: e for e in entries}
     out = []
     for e in doc["entries"]:
