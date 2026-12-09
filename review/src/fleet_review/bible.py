@@ -658,15 +658,13 @@ def split(entities: list[dict], id_: str, scenes: list[str], scene_order: list[s
 
 
 def _guarded(names: list[dict] | None, rows: list[dict], roles: Iterable[str] = ()) -> list[str]:
-    """The names a label may not hold, less any word inside a token speaker's own stand-in label: ch1's speaker id
-    "Protagonist" is in "the protagonist", which the protagonist's card must carry. A real default name for the
-    hero is not in that label, so it stays guarded."""
-    out = pass2rules.guarded_names(
+    """The names a label may not hold: pass 2's guard over the table's speakers, so the bible and pass 2 agree. It
+    already leaves out any word inside a token speaker's stand-in label (ADR 0085 amendment 2026-12-08): ch1's
+    speaker id "Protagonist" is in "the protagonist", which the protagonist's card must carry. A real default name
+    for the hero is not in that label, so it stays guarded."""
+    return pass2rules.guarded_names(
         [r["speakerName"] for r in rows if isinstance(r.get("speakerName"), str)], names, roles
     )
-    stand_ins = [fb for sp in names or [] if (fb := token_fallback(sp))]
-    exact = pass2rules.exact_case_forms(names)
-    return [g for g in out if not any(pass2rules._names_in(fb, [g], exact) for fb in stand_ins)]
 
 
 def token_fallback(sp: dict) -> str | None:

@@ -218,6 +218,19 @@ def guarded_names(
         if sp["speaker"] not in free:
             out.add(sp["speaker"])
         out.update(f for f in sp.get("forms", []) if f.strip())
+    # ADR 0085 amendment (2026-12-08): a word inside a token speaker's stand-in label leaves the guard. ch1's id
+    # "Protagonist" is in "the protagonist", the label the bible requires; the secret is the typed name (the token and
+    # its forms), which stays guarded, as does a default name on the row ("Wren" is not in the stand-in).
+    stand_ins = [
+        fb
+        for sp in names or []
+        if (
+            fb := TOKEN_FALLBACKS.get(sp["speaker"])
+            or TOKEN_FALLBACKS.get((sp.get("box") or "").strip())
+        )
+    ]
+    exact = exact_case_forms(names)
+    out = {g for g in out if not any(_names_in(fb, [g], exact) for fb in stand_ins)}
     return sorted(
         out, key=lambda n: (n.lower(), n)
     )  # ties (a form differing only in case) in a fixed order

@@ -37,6 +37,29 @@
       },
       "table_speakers": ["Ilse"],
       "guarded": ["Corv", "Corvin", "Ilse"]
+    },
+    {
+      "name": "a token speaker's id said in its stand-in label is not guarded; the token is (ADR 0085 amendment 2026-12-08)",
+      "view": {
+        "chapter": "d1",
+        "speakers": [
+          {"speaker": "Protagonist", "box": "<HERO_NAME>", "forms": ["<HERO_NAME>"], "shown_from": null},
+          {"speaker": "Ilse", "box": "???", "forms": [], "shown_from": null}
+        ]
+      },
+      "table_speakers": ["Protagonist", "Ilse"],
+      "guarded": ["<HERO_NAME>", "Ilse"]
+    },
+    {
+      "name": "a default name on a token speaker's row is not in the stand-in label and stays guarded",
+      "view": {
+        "chapter": "d1",
+        "speakers": [
+          {"speaker": "Wren", "box": "<HERO_NAME>", "forms": ["<HERO_NAME>"], "shown_from": null}
+        ]
+      },
+      "table_speakers": ["Wren"],
+      "guarded": ["<HERO_NAME>", "Wren"]
     }
   ]
 }
