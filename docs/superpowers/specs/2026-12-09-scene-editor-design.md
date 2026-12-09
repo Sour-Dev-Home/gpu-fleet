@@ -35,12 +35,16 @@ the result the scene's real pass 2 output, which the model then never overwrites
   `<scene>/pass2.failed.json`: `{"schema": "pass2-failed-v1", "scene", "kind", "key", "prompt_version", "model",
   "entries": [the merged entries, skeleton fields included], "problems": [{"id", "code"}]}`. Codes and ids only in
   `problems`; texts only in `entries`. Written atomically; replaced by the next failure; deleted when the scene is
-  written. For a split scene, the entries of every call that passed plus the failing call's last answer. It lives on
+  written, on a cached run, and when a skipped scene's failed file is older than its `pass2.json` (stale). The review
+  app treats a failed file a later run left behind as absent too, as a second guard. For a split scene, the entries of every call that passed plus the failing call's last answer. It lives on
   D: beside the scene and is never committed or logged (it holds derived text: CLAUDE.md data class).
 - **Never overwrite a hand-made scene.** Before any work, `fleet-pass2 run` reads `pass2.json`; when its `producer`
   is `"hand"`, the scene's outcome is `hand` (status only: no model call, no cache check, no file touched). The run
   log records `status: "hand"`. Removing the hand-made file (or the editor's "Stop using") is the only way back to
-  the model.
+  the model. The worker checks again right before it writes `pass2.json`, so a Use that lands during a run is not
+  overwritten. Because a hand-made scene returns `hand` before its key is computed, a later change to the scene's
+  borders, lines or names does not reach it and nothing flags it; a queue item for a hand-made file whose ids or
+  skeleton no longer match today's is the follow-up (#202).
 
 ## 2. The hand-made `pass2.json`
 
@@ -52,7 +56,9 @@ unchanged, with:
 - flags rebuilt as pass 2 builds them (`answer_flags`), so soft `cap` flags still show in review.
 
 The pass 2 review page's corrections are logged against the file's hash as today; a hand-made file is reviewed like
-any other. The export accepts it like a model answer.
+any other. The export accepts it like a model answer. A hand-made file's importance was set by a person, so it is
+trusted without a model-agreement record; a reference scene still asks for its importance to be confirmed
+(maintainer ruling P3).
 
 ## 3. The editor's draft (`pass2-draft.json`)
 
@@ -61,12 +67,26 @@ The editor owns it (decision 7). Create actions, each refused with 409 when a dr
 - `from-failed`: from `pass2.failed.json`;
 - `blank`: from the skeleton (today's `blank_draft_v2`).
 
-Save replaces the draft with a hash guard (409 "the draft changed in another tab: reload"). Per-entry Clear empties
-brief and full in the page (Undo in a toast); Save persists it. "Use as the scene's pass 2" validates the saved draft
-with the review copy of the rules (`pass2rules`) and refuses (400, codes only) on any hard problem; on success it
-writes `pass2.json` atomically, keeps the replaced file as `pass2.before-hand.json`, deletes `pass2.failed.json`, and
-answers with a toast and Undo (restores the replaced file). "Stop using" (shown while in use) moves the hand-made file
-aside to `pass2.hand.json` so the next pass 2 run makes the scene again.
+Save replaces the draft with a hash guard (409 "the draft changed in another tab: reload"). Save checks the texts as
+a draft: it refuses (400) only a shape problem (an answer that does not fit the draft's entries) or an importance
+that is neither essential, detail nor unset; every other problem is kept and shown (maintainer ruling P2). The page
+takes the refusing codes and the soft (`cap`) codes from the server's payload, so the two cannot drift. Per-entry
+Clear empties brief and full in the page (Undo in a toast); Save persists it. "Use as the scene's pass 2" validates
+the saved draft with the review copy of the rules (`pass2rules`) and refuses (400, codes only) on any hard problem:
+Use needs zero hard problems (P2). Use also refuses with the room's and the bible's message ("the script-run check
+needs the script table: start fleet-review with --table") when the app runs without the script table and the draft
+carries no checks of its own: its script-run check would otherwise pass on an empty script. On success it writes
+`pass2.json` atomically and keeps the replaced file: a model's as `pass2.before-hand.json`, an earlier hand-made one
+as `pass2.hand.json`. It deletes `pass2.failed.json` (Undo does not bring it back, so the scene leaves the queue until
+the next run) and answers with a toast and Undo (restores the replaced file only). "Stop using" (shown whenever
+`pass2.json` is hand-made, maintainer ruling) moves the hand-made file aside to `pass2.hand.json` so the next pass 2
+run makes the scene again; it does not restore the model's file. Use, its Undo, Stop using and its Undo leave the
+draft as it is, so texts typed since the last Save stay on the page, unsaved; while there are unsaved texts the
+primary is Save, so Use is not offered until they are saved. Leaving the page with unsaved texts asks first.
+
+The backup picks up `pass2-draft.json`, `pass2.hand.json` and a hand-made `pass2.json` (maintainer ruling P4). The
+queue offers "Edit by hand" (the editor) on a movie scene's pass 2 card, and a movie scene with no `pass2.json` and a
+current failed answer gets the item "Pass 2 could not write this scene.", linking to the editor (P6).
 
 The listening room drops its draft create and save actions and its draft editing; it plays the scene's draft,
 `pass2.json` or hand-made file as it plays `pass2.json` today, with a link "Edit in the scene editor" on movie scenes.

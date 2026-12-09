@@ -733,8 +733,18 @@ recovering a dead worker: live on 2026-11-29 (Colab run above).
    grid, so a time on the page is clip time, not source time.
    - Start with `--table <dir>` to hear speaker names and unvoiced lines, and to save text (the script-run check
      needs the table). `--cues <dir>` serves a local folder of the mod's own cue sounds; never commit it.
-   - **Start a draft** writes `<scene>/pass2-draft.json` from the scene's shots (`manifest.tsv`) and `lines.json`.
-     Edits to `pass2.json` go to the corrections log; the file itself is never written.
+   - The room plays a scene's draft, `pass2.json` or hand-made file; it no longer starts or edits drafts. Edits to
+     `pass2.json`'s texts made in the room go to the corrections log; the room never writes the file.
+   - **Edit a movie scene by hand (ADR 0100):** **Edit in the scene editor** (the room) or **Edit by hand** (the
+     queue's pass 2 card; a scene pass 2 could not write shows "Pass 2 could not write this scene.") opens
+     `/scene/<id>/edit`. Start a draft from the model's answer, the failed answer (`pass2.failed.json`) or blank; it
+     is `<scene>/pass2-draft.json`. **Save** keeps it; **Use as the scene's pass 2** writes a hand-made `pass2.json`
+     (`producer: "hand"`) once no entry has a hard problem, keeping the file it replaced (`pass2.before-hand.json`
+     for a model's, `pass2.hand.json` for an earlier hand-made one); Undo in its toast puts that file back. Use needs
+     `--table` unless the draft started from the model's answer. **Stop using** moves the hand-made file aside to
+     `pass2.hand.json`, so the next `fleet-pass2 run` writes the scene again. While a hand-made `pass2.json` is in
+     place, `fleet-pass2 run` leaves the scene alone (run log `status: "hand"`); it does not notice later changes to
+     the scene's borders, lines or names, so after such a change, Stop using and run pass 2, or edit again.
    - **Save speech rate** writes `<data>/review/speech-rate.json`; **Save T** writes `snap_t` to
      `<data>/review/pass2-config.json`. Pass 2 reads `speech-rate.json` and `pass2-config.json` on its next run.
      Delete `speech-rate.json` to go back to the provisional rate (`fallback_cps`, 15 characters a second), or

@@ -31,6 +31,14 @@ Spec: [2026-12-09-scene-editor-design.md](../superpowers/specs/2026-12-09-scene-
 ## Consequences
 
 - The review backup (ADR 0060) picks hand drafts and hand-made files: its allow-list grows by `pass2-draft.json`, `pass2.hand.json` and a `pass2.json` whose `producer` is `"hand"`. Model-made `pass2.json`, `pass2.before-hand.json` and `pass2.failed.json` stay out, because a re-run makes them again.
+- The queue's pass 2 card on a movie scene links to the editor ("Edit by hand"), and a movie scene with no `pass2.json`
+  and a current failed answer gets its own item, "Pass 2 could not write this scene.", linking to the editor.
+- A hand-made scene can go stale with no signal: pass 2 returns `hand` before it computes the scene's key, so a later
+  change to the scene's borders, lines or names reaches neither the hand-made file nor the queue. Use checks only that
+  the draft's entry ids are today's; the draft's anchors, rooms and checks are kept. Follow-up (#202): a queue item
+  when a hand-made file's ids or skeleton no longer match today's.
+- Use refuses without the script table when the draft carries no checks of its own (the room's and the bible's
+  rule), so a hand-made file never stores a script-run check that passed on an empty script.
 
 ## Trade-offs
 
@@ -38,6 +46,8 @@ Spec: [2026-12-09-scene-editor-design.md](../superpowers/specs/2026-12-09-scene-
 |---|---|---|---|
 | Start from the model's draft, with per-entry Clear | A blank skeleton only | Model wording may anchor the maintainer's | Hand-made entries read like the model's mistakes |
 | A hand-made scene is never overwritten | A model re-run may replace it | A better model later does not improve hand-made scenes on its own | A new model passes movie scenes reliably: offer a re-run per scene |
+| A hand-made scene is not re-checked when its inputs change | Re-check it on every run; refuse to keep it | A change to borders, lines or names after Use goes unnoticed until the maintainer edits again or stops using it | Inputs change after scenes are made by hand: add the staleness queue item (follow-up #202) |
+| The queue links pass 2 items on movie scenes to the editor | The pass 2 page only | One more way into the editor from the queue | Maintainers miss which page fixes what |
 | Any movie scene, failed or written | Failed scenes only; every scene kind | Two ways to change a written movie scene (pass 2 page corrections, the editor) | Maintainers mix the two on one scene |
 | A new page | The listening room; the pass 2 page | A second page with a player and the scene's texts | The two pages drift apart in how they play or show texts |
 | The editor owns drafts | Both pages edit one file; separate files | The listening room loses its draft editing | Drafts are needed while listening |

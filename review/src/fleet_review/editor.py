@@ -268,9 +268,8 @@ def payload(ctx: listen.Context, cfg: dict, cps: float) -> dict:
             "allowed": pass2rules.ALLOWED_TOKENS,
         },
         "no_script": draft is not None and _no_script(ctx, draft),
-        "save_refuses": sorted(
-            SAVE_REFUSES
-        ),  # the page blocks Save on exactly these (editor-plan.js)
+        # the page blocks Save on exactly these, and flags without refusing the soft ones (editor-plan.js)
+        "save_refuses": sorted(SAVE_REFUSES),
         "soft": sorted(SOFT),
     }
 
