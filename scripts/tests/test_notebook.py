@@ -65,6 +65,15 @@ def config_cell() -> str:
     return next(c for c in CODE if "WHEEL_URL" in c and "=" in c)
 
 
+def test_every_apt_install_follows_an_apt_update_in_its_cell():
+    # 2026-12-08: a fresh Colab runtime had no package lists, so the Ollama cell's `apt-get install zstd` exited 100
+    installs = [c for c in CODE if '"apt-get", "install"' in c]
+    assert installs
+    for c in installs:
+        update = c.find('"apt-get", "update"')
+        assert -1 < update < c.find('"apt-get", "install"'), c[:80]
+
+
 def test_only_the_results_host_is_left_to_fill():
     cfg = config_cell()
     assert re.findall(r'^([A-Z_0-9]+)\s*=\s*"<', cfg, re.MULTILINE) == ["RESULTS_HOST"]
