@@ -68,7 +68,7 @@ def check_skeleton(kind: str, skeleton: list[dict], partial: bool = False) -> No
 
 
 # --- copied verbatim from fleet_review/pass2rules.py (feat/listening-room): key_of, merge_shots, occurrences,
-# _r6, join, guarded_names, words; _runs renamed script_runs, _names_in renamed names_in. Keep them identical. ---
+# _r6, join, guarded_names, words, has_run; _runs renamed script_runs, _names_in renamed names_in. Keep them identical. ---
 
 
 def key_of(event: str, order: int) -> str:
@@ -190,9 +190,11 @@ def guarded_names(
     }
     out = {n.strip() for n in table_speakers if isinstance(n, str) and n.strip()} - free
     for sp in names or []:
+        # a freed speaker's own forms are freed too ("Mysterious Voice", whose form is its own name: ADR 0099
+        # amendment 2026-12-09); a form another, guarded speaker also has is added by that speaker
         if sp["speaker"] not in free:
             out.add(sp["speaker"])
-        out.update(f for f in sp.get("forms", []) if f.strip())
+            out.update(f for f in sp.get("forms", []) if f.strip())
     # ADR 0085 amendment (2026-12-08): a word inside a token speaker's stand-in label leaves the guard. ch1's id
     # "Protagonist" is in "the protagonist", the label the bible requires; the secret is the typed name (the token and
     # its forms), which stays guarded, as does a default name on the row ("Wren" is not in the stand-in).
@@ -222,6 +224,12 @@ def script_runs(script: list[str], n: int) -> set[tuple[str, ...]]:
     """Every n-word run of the script, counted over its whole word stream: a run may span two script lines."""
     stream = [w for line in script for w in words(line)]
     return {tuple(stream[i : i + n]) for i in range(len(stream) - n + 1)}
+
+
+def has_run(text: str, runs: set[tuple[str, ...]], n: int) -> bool:
+    """Whether text holds one of the script's n-word runs: the script-run rule, and pass 2's subtitle filter."""
+    w = words(text)
+    return any(tuple(w[i : i + n]) in runs for i in range(len(w) - n + 1))
 
 
 def names_in(text: str, names: list[str], exact: Collection[str] = ()) -> list[str]:
@@ -412,14 +420,21 @@ def validate_answer(answer, kind: str, skeleton: list[dict], checks: Checks, cfg
                     _p(path, "cap", f"{eid} {k} is {len(text)} characters; the cap is {caps[k]}")
                 )
             allowed_names = {x.casefold() for x in checks.shown.get(eid, [])}
-            if [
+            bad = [
                 x
                 for x in names_in(text, checks.guarded, checks.exact)
                 if x.casefold() not in allowed_names
-            ]:
-                out.append(_p(path, "name", f"{eid} {k} names someone the game has not shown yet"))
-            w = words(text)
-            if any(tuple(w[i : i + n]) in runs for i in range(len(w) - n + 1)):
+            ]
+            if bad:
+                # the names themselves, so a repair knows what to drop (character names may be shown: ADR 0081)
+                out.append(
+                    _p(
+                        path,
+                        "name",
+                        f"{eid} {k} names {', '.join(sorted(set(bad)))}, who the game has not shown yet",
+                    )
+                )
+            if has_run(text, runs, n):
                 out.append(
                     _p(path, "script-run", f"{eid} {k} repeats {n} or more script words in a row")
                 )

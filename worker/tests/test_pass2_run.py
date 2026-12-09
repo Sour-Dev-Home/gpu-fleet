@@ -64,13 +64,12 @@ def test_one_repair_with_paths_and_codes_then_success(inp, tmp_path):
 
     got = run.run_scene(inp, ask, "m:1", "d" * 64, CFG, 15.0, tmp_path / "pass2.json")
     assert got.status == "written" and got.first_codes == ["name"]
-    # The note carries each problem's message (ids, lengths and caps, never game text): with the code alone the
-    # model could not tell how much to cut (ch1, 2026-12-08).
+    # The note carries each problem's message (ids, lengths, caps and character names, never dialogue): with the
+    # code alone the model could not tell how much to cut (ch1, 2026-12-08) or which name to drop (2026-12-09).
     assert notes[1] == (
-        "your previous output was invalid: $.entries[0].brief name: orientation brief names someone the game has "
+        "your previous output was invalid: $.entries[0].brief name: orientation brief names Ilse, who the game has "
         "not shown yet"
     )
-    assert "Ilse" not in notes[1]
 
 
 def test_a_cap_repair_tells_the_model_the_length_and_the_cap(inp, tmp_path):

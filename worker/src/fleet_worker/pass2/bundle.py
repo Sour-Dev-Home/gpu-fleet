@@ -16,9 +16,11 @@ from .rules import (
     box_text,
     exact_case_forms,
     guarded_names,
+    has_run,
     key_of,
     merge_shots,
     occurrences,
+    script_runs,
     shown_by,  # fmt: skip
 )
 from .skeleton import build_skeleton
@@ -316,6 +318,12 @@ def build_scene(ch: Chapter, data: Path, scene: str, cfg: dict, cps: float) -> S
         if p:
             d["t"], d["end"] = round(p["t"] - start, 3), round(p["end"] - start, 3)
         dialogue.append(d)
+    # ADR 0099 amendment 2: an on-screen item holding a script run is a burned-in subtitle; the model would copy it
+    # and `script-run` would refuse the answer, so the model never sees it (the same test as the rule)
+    n = int(cfg["script_run_words"])
+    runs = script_runs([d["text"] for d in dialogue if d["text"]], n)
+    shots = [{**x, "on_screen_text": [t for t in x["on_screen_text"] if not has_run(t, runs, n)]}
+             for x in shots]  # fmt: skip
     table_choices = {key_of(event, r["order"]) for r in rows if r.get("choice") is True}
     marked = ch.choices.get(scene, {})
     choices = frozenset(table_choices | set(marked.get("keys", [])))

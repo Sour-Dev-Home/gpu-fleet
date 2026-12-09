@@ -115,7 +115,8 @@ def run_scene(inp: SceneInput, ask_fn: Callable[[dict, str], dict | None], model
         # then); every other problem is hard. A length alone is not worth a repair that may break a hard rule.
         if not [p for p in problems if p["code"] not in SOFT]:
             break
-        # each message holds ids, lengths and caps, never game text (rules.validate_answer), so it can go back
+        # each message holds ids, lengths, caps and character names (ADR 0081), never dialogue
+        # (rules.validate_answer), so it can go back; the run log keeps codes only
         note = "your previous output was invalid: " + "; ".join(
             f"{p['path']} {p['code']}: {p['message']}" for p in problems[:8]
         )
