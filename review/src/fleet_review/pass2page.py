@@ -214,9 +214,11 @@ def render(view, doc: dict, texts: dict | None, imp: dict | None, verdicts: dict
     )
     flags = [FLAG_WORDS.get(f.get("flag"), f"Pass 2 flagged {f.get('flag')}.")
              for f in doc.get("flags", []) if isinstance(f, dict)]  # fmt: skip
-    about = fold("About this draft", "".join(
-        f"<p>{esc(x)}</p>" for x in [f"Model {doc['model']}, prompt {doc['prompt_version']}."] + (flags or ["No flags."])
-    ))  # fmt: skip
+    made = ("Made by hand in the scene editor." if pass2rules.is_hand(doc)  # ADR 0100
+            else f"Model {doc['model']}, prompt {doc['prompt_version']}.")  # fmt: skip
+    about = fold(
+        "About this draft", "".join(f"<p>{esc(x)}</p>" for x in [made] + (flags or ["No flags."]))
+    )
     after = (
         "<section class=p2-after><h2>This scene</h2>"
         f"<ul class=rail-links><li><a href='/scene/{sid}/listen'>Listen to the scene</a></li>"

@@ -86,8 +86,10 @@ V2_DOC_KEYS = {
     "flags",
     "entries",
     "firstLineAt",
+    "started_from",  # the scene editor's draft: model, failed or blank (ADR 0100)
+    "checks",  # a draft started from the model carries the model's checks (ADR 0100)
 }
-V2_MACHINE_KEYS = V2_DOC_KEYS - {"producer", "migrated_from", "snap_t"} | {
+V2_MACHINE_KEYS = V2_DOC_KEYS - {"migrated_from", "snap_t"} | {
     "key",
     "model",
     "model_digest",
@@ -96,6 +98,7 @@ V2_MACHINE_KEYS = V2_DOC_KEYS - {"producer", "migrated_from", "snap_t"} | {
     "bible_sha256",
     "checks",
     "windows",  # a split scene's window count (ADR 0099)
+    "based_on",  # a hand-made pass2.json: the draft's hash (ADR 0100); producer is "hand"
 }
 MIGRATE_HINT = "run `fleet-review migrate-drafts` to convert it"
 ENTRY_KEYS = {"event", "order", "label", "occurrence", "shots", "brief", "full", "at", "gap"}
