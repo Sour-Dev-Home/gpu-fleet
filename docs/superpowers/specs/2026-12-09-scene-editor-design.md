@@ -53,6 +53,8 @@ unchanged, with:
 - `producer: "hand"`; `model`, `model_digest`, `prompt_version` and `key` set to `null` (no model made it);
 - `checks`: the checks the draft was validated with (as hand drafts already carry them, `listen.py`);
 - `based_on`: the hash of the draft it came from, and `started_from`: `"model"`, `"failed"` or `"blank"`;
+- `inputs_sha256`: the hash of the scene's skeleton and checks at Use (ADR 0102; `null` without the script table),
+  which the queue compares with today's to flag a stale file;
 - flags rebuilt as pass 2 builds them (`answer_flags`), so soft `cap` flags still show in review.
 
 The pass 2 review page's corrections are logged against the file's hash as today; a hand-made file is reviewed like

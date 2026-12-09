@@ -4,6 +4,7 @@ SHA-256 of pass2.json's bytes; a rerun of pass 2 makes them stale (kept in the l
 
 import hashlib
 import json
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -16,6 +17,7 @@ IMPORTANCE_T = "pass2.importance"
 VERDICT_T = "pass2.verdict"
 REFERENCE = "reference-scenes.json"
 MIN_N, MIN_RECALL, MIN_KAPPA = 60, 0.95, 0.6  # ADR 0067
+HAND_STALE = "Your hand-made pass 2 may be out of date."  # ADR 0102
 
 
 class Unreadable(ValueError):
@@ -140,7 +142,11 @@ def importance_value(doc: dict, confirmed: dict[str, str]) -> dict:
     }
 
 
-def queue_items(data: Path, scenes, store: Store) -> list[QueueItem]:
+def queue_items(
+    data: Path, scenes, store: Store, stale: Callable[[str, dict], bool] | None = None
+) -> list[QueueItem]:
+    """stale(scene, doc): a hand-made pass2.json whose inputs changed after Use (ADR 0102); its item comes first, so
+    the scene's card opens the editor."""
     from . import editor  # editor imports listen, which imports this module
 
     out = []
@@ -178,6 +184,9 @@ def queue_items(data: Path, scenes, store: Store) -> list[QueueItem]:
             continue
         doc, sha = got
         url = f"/scene/{s.scene}/pass2"
+        if movie and stale is not None and pass2rules.is_hand(doc) and stale(s.scene, doc):
+            out.append(QueueItem(s.scene, "pass2", 5, HAND_STALE, url=f"/scene/{s.scene}/edit", kind="pass2",
+                                 editable=True))  # fmt: skip
 
         def item(
             reason: str, scene: str = s.scene, url: str = url, movie: bool = movie

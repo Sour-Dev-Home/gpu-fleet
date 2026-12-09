@@ -36,7 +36,8 @@ Spec: [2026-12-09-scene-editor-design.md](../superpowers/specs/2026-12-09-scene-
 - A hand-made scene can go stale with no signal: pass 2 returns `hand` before it computes the scene's key, so a later
   change to the scene's borders, lines or names reaches neither the hand-made file nor the queue. Use checks only that
   the draft's entry ids are today's; the draft's anchors, rooms and checks are kept. Follow-up (#202): a queue item
-  when a hand-made file's ids or skeleton no longer match today's.
+  when a hand-made file's ids or skeleton no longer match today's. Amended by
+  [0102](0102-flag-a-stale-hand-made-pass2.md): the queue now flags it.
 - Use refuses without the script table when the draft carries no checks of its own (the room's and the bible's
   rule), so a hand-made file never stores a script-run check that passed on an empty script.
 

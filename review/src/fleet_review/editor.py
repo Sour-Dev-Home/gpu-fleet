@@ -321,7 +321,41 @@ def hand_doc(ctx: listen.Context, doc: dict, sha: str, cfg: dict, cps: float) ->
            "flags": flags, "entries": entries}  # fmt: skip
     if "firstLineAt" in doc:
         out["firstLineAt"] = doc["firstLineAt"]
+    out["inputs_sha256"] = (
+        inputs_sha256(ctx, cfg, cps) if ctx.rows is not None else None
+    )  # ADR 0102
     return out
+
+
+RATE_FIELDS = frozenset(
+    {"fits_chars"}
+)  # derived from the speech rate: a new rate is not a new scene (ADR 0102)
+
+
+def inputs_sha256(ctx: listen.Context, cfg: dict, cps: float) -> str:
+    """ADR 0102: SHA-256 of the scene's inputs as the review app sees them: today's skeleton (entries, shots and rooms
+    from the borders, the shots and the placed lines) less the rate-derived fields, and the checks (script lines and
+    names) a blank draft gets. The borders count through the skeleton: its rooms and shots are measured from them.
+    Not pass 2's cache key: that needs the model digest and the bible slice. EditError when the skeleton cannot be
+    built."""
+    blank = _blank(ctx, cfg, cps)
+    skeleton = [{k: v for k, v in e.items() if k not in RATE_FIELDS} for e in skeleton_of(blank)]
+    checks = dataclasses.asdict(listen.checks_v2(ctx, blank, cfg))
+    doc = {"skeleton": skeleton, "firstLineAt": blank.get("firstLineAt"), "checks": checks}
+    raw = json.dumps(doc, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()
+
+
+def is_stale(ctx: listen.Context, cfg: dict, cps: float, doc: dict) -> bool:
+    """A hand-made pass2.json whose recorded inputs are not today's (ADR 0102). False when it cannot tell: a file
+    made before the record, no script table now, or a skeleton that cannot be built."""
+    made = doc.get("inputs_sha256")
+    if not pass2rules.is_hand(doc) or not isinstance(made, str) or ctx.rows is None:
+        return False
+    try:
+        return inputs_sha256(ctx, cfg, cps) != made
+    except EditError:
+        return False
 
 
 def use(ctx: listen.Context, cfg: dict, cps: float, base) -> dict:
