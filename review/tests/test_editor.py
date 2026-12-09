@@ -234,3 +234,9 @@ def test_a_failed_answer_left_behind_by_a_later_run_is_treated_as_absent(make_cl
     os.utime(d / editor.FAILED, (new, new))
     assert c.get(URL).json()["sources"]["failed"] is True
     assert c.post(URL, json={"action": "start", "from": "failed"}).status_code == 200
+
+
+def test_one_predicate_says_which_scenes_the_editor_and_the_queue_serve():
+    assert (
+        editor.is_movie("movie") and not editor.is_movie("evt") and not editor.is_movie("leftover")
+    )

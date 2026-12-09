@@ -155,10 +155,10 @@ def queue_items(data: Path, scenes, store: Store) -> list[QueueItem]:
         except Unreadable as e:
             out.append(_problem(s.scene, e))
             continue
-        movie = s.kind == "movie"  # the editor's rule (app.py editor_room): movie scenes only
-        if got is None:
-            from . import editor  # editor imports listen, which imports this module
+        from . import editor  # editor imports listen, which imports this module
 
+        movie = editor.is_movie(s.kind)
+        if got is None:
             if (
                 movie
                 and not (data / s.scene / "pass2.json").exists()

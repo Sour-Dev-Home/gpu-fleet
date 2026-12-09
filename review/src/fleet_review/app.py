@@ -1882,7 +1882,7 @@ def create_app(
     # ---- the scene editor (ADR 0100): movie scenes only ----
     def editor_room(scene: str) -> listen.Context:
         ctx = room(scene)
-        if ctx.view.borders.kind != "movie":
+        if not editor.is_movie(ctx.view.borders.kind):
             raise HTTPException(404, editor.NOT_MOVIE)
         return ctx
 
