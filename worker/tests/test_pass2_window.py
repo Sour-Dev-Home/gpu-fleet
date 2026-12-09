@@ -2,7 +2,7 @@ import dataclasses
 import json
 
 import pytest
-from fleet_worker.pass2 import bundle, config, window
+from fleet_worker.pass2 import bundle, config, rules, window
 from pass2_fixtures import make_chapter
 
 CFG = config.defaults()
@@ -181,6 +181,30 @@ def test_a_split_scene_is_written_as_one_pass2_json(inp, tmp_path):
     assert doc["key"] == bundle.cache_key(inp, "d" * 64, "pass2-v4w")
     assert "earlier_entries" not in asked[0]
     assert [e["id"] for e in asked[1]["earlier_entries"]] == [e["id"] for e in asked[0]["entries"]]
+
+
+def _bad_skeleton(inp, which):
+    sk = [dict(e) for e in inp.skeleton]
+    if which == "two orientations":
+        sk.insert(1, {**sk[0], "id": "orientation:dup", "seq": 2})
+        for i, e in enumerate(sk, 1):
+            e["seq"] = i
+    else:
+        sk[2]["seq"] = 9
+    return dataclasses.replace(inp, skeleton=sk)
+
+
+@pytest.mark.parametrize("which,match", [("two orientations", "exactly one"), ("seq off", "seq")])
+def test_a_bad_skeleton_raises_before_any_call_or_write(inp, tmp_path, which, match):
+    asked = []
+    out = tmp_path / "ch1-s002" / "pass2.json"
+    bad = _bad_skeleton(inp, which)
+    with pytest.raises(rules.SkeletonError, match=match):
+        window.run_split(
+            bad, lambda b, n: asked.append(b), "m:1", "d" * 64, CFG, 15.0, out, small(inp)
+        )
+    assert asked == []
+    assert not (out.parent / "pass2.windows").exists() and not out.exists()
 
 
 def test_a_failed_window_writes_nothing_and_keeps_the_old_file(inp, tmp_path):

@@ -11,7 +11,7 @@ from pathlib import Path
 from . import config
 from . import run as runner
 from .bundle import SceneInput, Skip, cache_key, estimate
-from .rules import PROPOSES, validate_answer
+from .rules import PROPOSES, check_skeleton, validate_answer
 
 START_TYPES = {"card", "orientation"}
 END_TYPES = {"recap"}
@@ -170,6 +170,9 @@ def run_split(
     """A scene too big for one call: each window, then the recap, as its own cached call (a rerun resumes at the
     first call without a cache); the joined answer is validated as the whole scene and written as one pass2.json.
     Nothing is written to out_path unless every call and the joined check pass."""
+    # a structurally bad skeleton raises SkeletonError, as run_scene's validate_answer does, but here before any
+    # call or cache write (windows run with partial=True, which skips these whole-scene checks)
+    check_skeleton(inp.kind, inp.skeleton)
     key = cache_key(inp, digest, config.WINDOW_PROMPT)
     if out_path.is_file():
         try:
@@ -203,6 +206,7 @@ def run_split(
     # answers, importance only where it is asked (a fixed importance comes back from the skeleton in merge_entries)
     by = {e["id"]: e for e in written}
     answer = {"entries": [_answered(by[e["id"]]) for e in inp.skeleton]}
+    # the whole-scene guard: every per-entry rule already ran inside each window, so this is a safety net
     problems = validate_answer(answer, inp.kind, inp.skeleton, inp.checks, cfg)
     hard = sorted({p["code"] for p in problems if p["code"] not in runner.SOFT})
     if hard:
