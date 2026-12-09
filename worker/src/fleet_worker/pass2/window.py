@@ -3,10 +3,15 @@ start entries (card, orientation), recap gets its own call that reads every wind
 
 from __future__ import annotations
 
+import dataclasses
+import json
 from dataclasses import dataclass
+from pathlib import Path
 
 from . import config
-from .bundle import SceneInput, Skip, estimate
+from . import run as runner
+from .bundle import SceneInput, Skip, cache_key, estimate
+from .rules import PROPOSES, validate_answer
 
 START_TYPES = {"card", "orientation"}
 END_TYPES = {"recap"}
@@ -137,3 +142,77 @@ def recap_bundle(inp: SceneInput, written: list[dict]) -> dict:
         "entries": [x for x in inp.bundle["entries"] if x["id"] in ends],
         "earlier_entries": context_of(written),
     }
+
+
+def _answered(e: dict) -> dict:
+    a = {"id": e["id"], "brief": e["brief"], "full": e["full"]}
+    if e["type"] in PROPOSES and "importance" in e:
+        a["importance"] = e["importance"]
+    return a
+
+
+def _call(inp, skeleton, b, name, ask_fn, model, digest, cfg, cps, parts: Path):
+    """One window (or the recap) as its own cached run_scene call into parts/<name>.json: (outcome, its entries or
+    None when it failed or was skipped)."""
+    sub = dataclasses.replace(inp, scene=f"{inp.scene}#{name}", bundle=b, skeleton=skeleton)
+    path = parts / f"{name}.json"
+    out = runner.run_scene(
+        sub, ask_fn, model, digest, cfg, cps, path, version=config.WINDOW_PROMPT, partial=True
+    )
+    if out.status not in ("written", "cached"):
+        return out, None
+    return out, json.loads(path.read_text(encoding="utf-8"))["entries"]
+
+
+def run_split(
+    inp, ask_fn, model, digest, cfg, cps, out_path: Path, budget: int = config.WINDOW_BUDGET
+) -> runner.Outcome:
+    """A scene too big for one call: each window, then the recap, as its own cached call (a rerun resumes at the
+    first call without a cache); the joined answer is validated as the whole scene and written as one pass2.json.
+    Nothing is written to out_path unless every call and the joined check pass."""
+    key = cache_key(inp, digest, config.WINDOW_PROMPT)
+    if out_path.is_file():
+        try:
+            if json.loads(out_path.read_text(encoding="utf-8")).get("key") == key:
+                return runner.Outcome(inp.scene, "cached", "", [])
+        except ValueError:
+            pass  # an unreadable old file is replaced by a good answer, never trusted
+    windows = plan(inp, cfg, budget)
+    if isinstance(windows, Skip):
+        return runner.Outcome(inp.scene, "skipped", windows.reason, [])
+    parts, n = out_path.parent / "pass2.windows", len(windows)
+    parts.mkdir(parents=True, exist_ok=True)
+    written: list[dict] = []
+    earlier: list[dict] = []
+    first: set[str] = set()
+    calls = [(f"w{w.index}", w.entries, w) for w in windows]
+    ends = [e for e in inp.skeleton if e["type"] in END_TYPES]
+    if ends:
+        calls.append(("recap", ends, None))
+    for name, skeleton, w in calls:
+        b = bundle_for(inp, w, earlier) if w is not None else recap_bundle(inp, written)
+        out, got = _call(inp, skeleton, b, name, ask_fn, model, digest, cfg, cps, parts)
+        first |= set(out.first_codes)
+        if got is None:
+            return runner.Outcome(
+                inp.scene, "failed", f"{name}: {out.detail}", sorted(first), n, name
+            )
+        written += got
+        earlier = context_of(got)
+    # each part holds merged entries (skeleton fields included); the joined answer carries only what the model
+    # answers, importance only where it is asked (a fixed importance comes back from the skeleton in merge_entries)
+    by = {e["id"]: e for e in written}
+    answer = {"entries": [_answered(by[e["id"]]) for e in inp.skeleton]}
+    problems = validate_answer(answer, inp.kind, inp.skeleton, inp.checks, cfg)
+    hard = sorted({p["code"] for p in problems if p["code"] not in runner.SOFT})
+    if hard:
+        return runner.Outcome(inp.scene, "failed", f"joined: {hard}", sorted(first), n, "joined")
+    entries = runner.merge_entries(inp.skeleton, answer)
+    doc = runner.scene_doc(
+        inp, key, model, digest, config.WINDOW_PROMPT, entries, problems, cps, cfg
+    )
+    doc["windows"] = n
+    runner._write_atomic(out_path, doc)
+    return runner.Outcome(
+        inp.scene, "written", f"{len(entries)} entries in {n} windows", sorted(first), n
+    )

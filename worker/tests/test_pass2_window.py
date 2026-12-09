@@ -1,4 +1,5 @@
 import dataclasses
+import json
 
 import pytest
 from fleet_worker.pass2 import bundle, config, window
@@ -143,3 +144,165 @@ def test_the_recap_bundle_has_no_shots_and_every_written_entry(inp):
         e["id"] for e in inp.skeleton
     ]
     assert set(b["earlier_entries"][0]) == {"id", "brief", "full"}
+
+
+def answer_for(b):
+    """A valid answer for exactly the entries a call's bundle asks for."""
+    out = []
+    for e in b["entries"]:
+        a = {
+            "id": e["id"],
+            "brief": "A courier waits.",
+            "full": "A courier in a red scarf waits by the tower.",
+        }
+        if e["type"] in ("box", "silent"):
+            a["importance"] = "detail"
+        out.append(a)
+    return {"entries": out}
+
+
+def small(inp):
+    return base(inp) + 150
+
+
+def test_a_split_scene_is_written_as_one_pass2_json(inp, tmp_path):
+    asked = []
+
+    def ask(b, note):
+        asked.append(b)
+        return answer_for(b)
+
+    out = tmp_path / "ch1-s002" / "pass2.json"
+    got = window.run_split(inp, ask, "m:1", "d" * 64, CFG, 15.0, out, budget=small(inp))
+    doc = json.loads(out.read_text(encoding="utf-8"))
+    assert got.status == "written" and got.windows == len(asked) > 1
+    assert [e["id"] for e in doc["entries"]] == [e["id"] for e in inp.skeleton]
+    assert doc["prompt_version"] == "pass2-v4w" and doc["windows"] == got.windows
+    assert doc["key"] == bundle.cache_key(inp, "d" * 64, "pass2-v4w")
+    assert "earlier_entries" not in asked[0]
+    assert [e["id"] for e in asked[1]["earlier_entries"]] == [e["id"] for e in asked[0]["entries"]]
+
+
+def test_a_failed_window_writes_nothing_and_keeps_the_old_file(inp, tmp_path):
+    out = tmp_path / "ch1-s002" / "pass2.json"
+    out.parent.mkdir(parents=True)
+    out.write_text('{"old": true}', encoding="utf-8")
+    calls = []
+
+    def ask(b, note):
+        calls.append(1)
+        # window 2 (call 2, then its repair) never answers JSON
+        return None if len(calls) >= 2 else answer_for(b)
+
+    got = window.run_split(inp, ask, "m:1", "d" * 64, CFG, 15.0, out, budget=small(inp))
+    assert got.status == "failed" and got.failed_call == "w2"
+    assert json.loads(out.read_text(encoding="utf-8")) == {"old": True}
+
+
+def test_a_rerun_resumes_at_the_failed_window(inp, tmp_path):
+    out = tmp_path / "ch1-s002" / "pass2.json"
+    fail = {"on": True}
+    seen = []
+
+    def ask(b, note):
+        seen.append(b["entries"][0]["id"])
+        if fail["on"] and len(seen) >= 2:
+            return None
+        return answer_for(b)
+
+    window.run_split(inp, ask, "m:1", "d" * 64, CFG, 15.0, out, budget=small(inp))
+    fail["on"], seen[:] = False, []
+    got = window.run_split(inp, ask, "m:1", "d" * 64, CFG, 15.0, out, budget=small(inp))
+    assert got.status == "written"
+    first_window_first_id = inp.skeleton[0]["id"]
+    assert first_window_first_id not in seen  # window 1 came from its cache
+
+
+def test_re_answering_an_earlier_id_fails_extra_and_is_repaired(inp, tmp_path):
+    notes = []
+
+    def ask(b, note):
+        notes.append(note)
+        a = answer_for(b)
+        if b.get("earlier_entries") and not note:
+            e0 = b["earlier_entries"][0]
+            a["entries"].append({"id": e0["id"], "brief": "x", "full": "y"})
+        return a
+
+    out = tmp_path / "ch1-s002" / "pass2.json"
+    got = window.run_split(inp, ask, "m:1", "d" * 64, CFG, 15.0, out, budget=small(inp))
+    assert got.status == "written" and any("extra" in n for n in notes)
+
+
+def test_a_scene_without_recap_makes_no_recap_call(inp, tmp_path):
+    asked = []
+    out = tmp_path / "ch1-s002" / "pass2.json"
+    window.run_split(
+        inp,
+        lambda b, n: asked.append(b) or answer_for(b),
+        "m:1",
+        "d" * 64,
+        CFG,
+        15.0,
+        out,
+        budget=small(inp),
+    )
+    assert all(b["shots"] or b["entries"][0]["type"] != "recap" for b in asked)
+    assert not (out.parent / "pass2.windows" / "recap.json").exists()
+
+
+def test_a_cached_joined_scene_asks_nothing(inp, tmp_path):
+    out = tmp_path / "ch1-s002" / "pass2.json"
+    window.run_split(
+        inp, lambda b, n: answer_for(b), "m:1", "d" * 64, CFG, 15.0, out, budget=small(inp)
+    )
+    got = window.run_split(
+        inp, lambda b, n: pytest.fail("asked"), "m:1", "d" * 64, CFG, 15.0, out, budget=small(inp)
+    )
+    assert got.status == "cached"
+
+
+def movie_of(inp):
+    """The fixture as a movie scene: card (no shots), its silent entries, recap (no shots)."""
+    silents = [e for e in inp.skeleton if e["type"] == "silent"]
+    sk = (
+        [{"id": "card", "type": "card", "shots": [], "seq": 1, "importance": "essential"}]
+        + [{**e, "seq": i} for i, e in enumerate(silents, 2)]
+        + [
+            {
+                "id": "recap",
+                "type": "recap",
+                "shots": [],
+                "seq": len(silents) + 2,
+                "importance": "detail",
+            }
+        ]
+    )
+    shape = next(x for x in inp.bundle["entries"] if x["type"] == "silent")
+    by = {x["id"]: x for x in inp.bundle["entries"]}
+    entries = [
+        by[e["id"]] if e["id"] in by else {**shape, "id": e["id"], "type": e["type"], "shots": []}
+        for e in sk
+    ]
+    b = {**inp.bundle, "kind": "movie", "entries": entries}
+    return dataclasses.replace(inp, kind="movie", skeleton=sk, bundle=b)
+
+
+def test_a_movie_recap_is_asked_last_with_every_other_entry(inp, tmp_path):
+    movie = movie_of(inp)
+    asked = []
+
+    def ask(b, note):
+        asked.append(b)
+        return answer_for(b)
+
+    out = tmp_path / "ch1-s002" / "pass2.json"
+    got = window.run_split(movie, ask, "m:1", "d" * 64, CFG, 15.0, out, budget=small(inp))
+    assert got.status == "written" and got.windows == len(asked) - 1 > 1
+    last = asked[-1]
+    assert last["shots"] == [] and [e["id"] for e in last["entries"]] == ["recap"]
+    assert [e["id"] for e in last["earlier_entries"]] == [
+        e["id"] for e in movie.skeleton if e["id"] != "recap"
+    ]
+    assert "card" in [e["id"] for e in asked[0]["entries"]]
+    assert (out.parent / "pass2.windows" / "recap.json").is_file()
