@@ -1,0 +1,41 @@
+# 0100. A scene editor makes movie scenes by hand, and pass 2 never overwrites a hand-made scene
+
+**Status:** Proposed (design approved by the maintainer 2026-12-09)
+**Amends:** [0054](0054-listening-room.md) (hand drafts move from the listening room to the editor),
+[0067](0067-pass2-v2-typed-entries-dialogue-importance-bible.md) and
+[0096](0096-pass2-tells-the-model-its-caps-and-length-is-soft.md) (pass 2 keeps a failed answer and skips hand-made
+scenes)
+
+## Context
+
+The local 8B model fails movie scenes (card, silent entries, recap) far more often than evt scenes. On ch1, after three
+rounds of repair fixes, 7 of 8 scenes are written and s006 still fails; the 2026-12-09 failure analysis traced the
+failures to the inputs (shot text is 81-83% of movie prompts, incomplete names data and stand-ins, dialogue the model
+copies). A failed scene keeps no answer, so the maintainer cannot review or finish it: the scene is stuck until the
+model passes. A paid frontier model is ruled out (cost and the $0 goal).
+
+## Decision
+
+1. Pass 2 keeps the last answer of a failed scene as `pass2.failed.json` beside the scene (local, never committed or
+   logged), and skips any scene whose `pass2.json` has `producer: "hand"` (status `hand`; no call, no write).
+2. A new page, the scene editor (`/scene/{id}/edit`), makes a hand draft of any movie scene from the model's answer
+   (written or failed) or blank, checks every entry as you type with pass 2's rules, puts broken entries first, plays
+   each entry's span with its shots and lines beside it, and shows the bible stand-in for a name that may not be used
+   yet (or links to the character on the bible page).
+3. "Use as the scene's pass 2" writes a draft with no hard problem as the scene's `pass2.json` (`producer: "hand"`,
+   no model fields), keeping the replaced file; Undo and "Stop using" reverse it.
+4. The editor owns hand drafts; the listening room plays them and links to the editor.
+
+Spec: [2026-12-09-scene-editor-design.md](../superpowers/specs/2026-12-09-scene-editor-design.md).
+
+## Trade-offs
+
+| Chosen | Rejected | What we give up | Revisit when |
+|---|---|---|---|
+| Start from the model's draft, with per-entry Clear | A blank skeleton only | Model wording may anchor the maintainer's | Hand-made entries read like the model's mistakes |
+| A hand-made scene is never overwritten | A model re-run may replace it | A better model later does not improve hand-made scenes on its own | A new model passes movie scenes reliably: offer a re-run per scene |
+| Any movie scene, failed or written | Failed scenes only; every scene kind | Two ways to change a written movie scene (pass 2 page corrections, the editor) | Maintainers mix the two on one scene |
+| A new page | The listening room; the pass 2 page | A second page with a player and the scene's texts | The two pages drift apart in how they play or show texts |
+| The editor owns drafts | Both pages edit one file; separate files | The listening room loses its draft editing | Drafts are needed while listening |
+| Keep the failed answer on disk | Throw it away (today) | Derived text in one more file on the maintainer's machine | Never committed; revisit if data rules change |
+| The stand-in is shown, not inserted | An insert button | A few seconds of typing per name | Names dominate the hand fixes |
