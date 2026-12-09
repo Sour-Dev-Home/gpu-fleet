@@ -1,0 +1,175 @@
+// The scene editor's rules and choices, pure (ADR 0100). validateAnswer mirrors fleet_review/pass2rules.py's
+// validate_answer (without its skeleton check: the server built the skeleton) and is checked on the golden files the
+// worker and the review app share (review/tools/js-check.mjs). The page's verdict is a convenience: the server's
+// check on Save and on Use decides. Loads after listen-plan.js (ListenPlan.guard).
+(function (root) {
+  "use strict";
+  const W = "\\p{L}\\p{N}_"; // Python's \w, near enough for words and names
+  const PROPOSES = ["box", "silent"];
+  const IMPORTANCE = ["essential", "detail"];
+  const SOFT = new Set(["cap"]);
+  const USE = "Use as the scene's pass 2";
+  const chars = s => [...String(s)].length; // code points, as Python's len
+  const esc = s => String(s).replace(/[\\^$.*+?()[\]{}|/]/g, "\\$&"); // never "-": an invalid escape under u
+
+  function words(text) {
+    const flat = String(text).toLowerCase().replace(/['‘’]/g, "");
+    return flat.replace(new RegExp(`[^${W}\\s]`, "gu"), " ").split(/\s+/u).filter(Boolean);
+  }
+  function runsOf(script, n) {
+    const stream = script.flatMap(words), out = new Set();
+    for (let i = 0; i + n <= stream.length; i++) out.add(stream.slice(i, i + n).join(" "));
+    return out;
+  }
+  function runIn(text, runs, n) {
+    const w = words(text);
+    for (let i = 0; i + n <= w.length; i++) {
+      const r = w.slice(i, i + n);
+      if (runs.has(r.join(" "))) return r;
+    }
+    return null;
+  }
+  const namesIn = (text, names, exact = []) => names.filter(n =>
+    new RegExp(`(?<![${W}])${esc(n)}(?![${W}])`, exact.includes(n) ? "u" : "iu").test(text));
+  function scaffoldHits(text, literals, marks, scaf) {
+    let s = String(text);
+    for (const tok of scaf.allowed || []) s = s.split(tok).join(" ");
+    const hits = new Set(), low = s.toLowerCase();
+    for (const lit of literals)
+      if (lit && new RegExp(`(?<![${W}-])${esc(lit.toLowerCase())}(?![${W}-])`, "u").test(low)) hits.add("literal");
+    for (const c of root.ListenPlan.guard(s, scaf.patterns, marks, [])) hits.add(c);
+    return [...hits].sort();
+  }
+  const problem = (path, code, message, extra = {}) => ({ path, code, message, ...extra });
+  const isObject = x => !!x && typeof x === "object" && !Array.isArray(x);
+
+  function validateAnswer(answer, kind, skeleton, checks, cfg, scaf, draft = false) {
+    if (!(isObject(answer) && Object.keys(answer).length === 1 && Array.isArray(answer.entries)))
+      return [problem("$", "schema", "the answer is {entries: [...]}")];
+    const types = new Map(skeleton.map(e => [e.id, e.type]));
+    const out = [], seen = new Set(), items = [];
+    answer.entries.forEach((e, i) => {
+      const at = `$.entries[${i}]`;
+      if (!isObject(e) || typeof e.id !== "string") { out.push(problem(at, "schema", "an entry is an object with a text id")); return; }
+      const id = e.id;
+      if (!types.has(id)) { out.push(problem(at, "extra", "an id the skeleton does not hold")); return; }
+      if (seen.has(id)) { out.push(problem(at, "duplicate", `${id} is given twice`)); return; }
+      seen.add(id);
+      const t = types.get(id), proposes = PROPOSES.includes(t);
+      const allowed = new Set(["id", "brief", "full", ...(proposes ? ["importance"] : [])]);
+      if (Object.keys(e).some(k => !allowed.has(k)) || !["id", "brief", "full"].every(k => k in e)
+          || typeof e.brief !== "string" || typeof e.full !== "string") {
+        out.push(problem(at, "field", `${id}: the fields are id, brief, full${proposes ? ", importance" : ""}`));
+        return;
+      }
+      if (proposes && !IMPORTANCE.includes(e.importance) && !(draft && (e.importance === null || e.importance === undefined)))
+        out.push(problem(`${at}.importance`, "importance", `${id}: importance is essential or detail`));
+      items.push([at, id, t, e]);
+    });
+    for (const id of types.keys()) if (!seen.has(id)) out.push(problem(`$.entries[id=${id}]`, "missing", `${id} has no text`));
+    const n = Number(cfg.script_run_words), runs = runsOf(checks.script, n);
+    for (const [at, id, t, e] of items) {
+      const caps = { brief: Number(cfg[`${t}_brief_cap`]), full: Number(cfg[`${t}_full_cap`]) };
+      const texts = { brief: e.brief.trim(), full: e.full.trim() };
+      for (const k of ["brief", "full"]) {
+        const text = texts[k], path = `${at}.${k}`;
+        if (!text) { if (!draft) out.push(problem(path, "empty", `${id} ${k} is empty`)); continue; }
+        if (chars(text) > caps[k]) out.push(problem(path, "cap", `${id} ${k} is ${chars(text)} characters; the cap is ${caps[k]}`));
+        const ok = new Set((checks.shown[id] || []).map(x => x.toLowerCase()));
+        const bad = [...new Set(namesIn(text, checks.guarded, checks.exact || []).filter(x => !ok.has(x.toLowerCase())))].sort();
+        if (bad.length) out.push(problem(path, "name", `${id} ${k} names ${bad.join(", ")}, who the game has not shown yet`, { names: bad }));
+        const run = runIn(text, runs, n);
+        if (run) out.push(problem(path, "script-run", `${id} ${k} repeats ${n} or more script words in a row`, { run }));
+        if (scaffoldHits(text, checks.literals, checks.marks || [], scaf).length) out.push(problem(path, "scaffold", `${id} ${k} holds scaffolding`));
+      }
+      if (texts.brief && texts.full && chars(texts.brief) > chars(texts.full))
+        out.push(problem(`${at}.brief`, "brief-longer", `${id}: brief is longer than full`));
+    }
+    return out;
+  }
+
+  const skeletonOf = draft => draft.entries.map(e => Object.fromEntries(Object.entries(e).filter(([k]) =>
+    k !== "brief" && k !== "full" && !(k === "importance" && PROPOSES.includes(e.type)))));
+  const answersOf = draft => draft.entries.map(e => ({ id: e.id, brief: e.brief, full: e.full,
+    ...(PROPOSES.includes(e.type) ? { importance: e.importance ?? null } : {}) }));
+  // checked as Use checks it (draft=false): an empty text or a missing importance is a problem to show
+  const check = (data, answers) => validateAnswer({ entries: answers }, data.draft.kind, skeletonOf(data.draft),
+    data.checks, data.config, data.scaffolding, false);
+  const AT = /^\$\.entries\[(?:id=([^\]]+)|(\d+))\](?:\.(\w+))?$/;
+  function byEntry(problems, answers) {
+    const out = new Map();
+    for (const p of problems) {
+      const m = AT.exec(p.path);
+      if (!m) continue;
+      const id = m[1] ?? (answers[Number(m[2])] || {}).id;
+      if (typeof id !== "string") continue;
+      if (!out.has(id)) out.set(id, []);
+      out.get(id).push({ ...p, field: m[3] || null });
+    }
+    return out;
+  }
+  const stateOf = probs => (probs.some(p => !SOFT.has(p.code)) ? "problem" : probs.length ? "over" : "clean");
+  const capsOf = (type, cfg) => [Number(cfg[`${type}_brief_cap`]), Number(cfg[`${type}_full_cap`])];
+  function counter(text, cap) {
+    const n = chars(String(text).trim());
+    return { text: n > cap ? `${n} / ${cap} · ${n - cap} over` : `${n} / ${cap}`, over: n > cap };
+  }
+  function factCounts(states) {
+    const n = k => states.filter(s => s === k).length, p = n("problem"), o = n("over"), c = n("clean");
+    const parts = [];
+    if (p) parts.push(p === 1 ? "1 with a problem" : `${p} with problems`);
+    if (o) parts.push(o === 1 ? "1 over its cap" : `${o} over their caps`);
+    if (c) parts.push(`${c} clean`);
+    return `${states.length} ${states.length === 1 ? "entry" : "entries"}: ${parts.join(", ")}`;
+  }
+  function primaryState({ dirty, hard, inUse }) {
+    if (dirty) return { act: "save", label: "Save", disabled: false, why: "" };
+    if (hard) return { act: "use", label: USE, disabled: true,
+      why: hard === 1 ? "1 entry still has problems." : `${hard} entries still have problems.` };
+    if (inUse) return { act: "use", label: USE, disabled: true, why: "This draft is the scene's pass 2." };
+    return { act: "use", label: USE, disabled: false, why: "" };
+  }
+  function nextProblem(states, from) {
+    const base = from < 0 ? -1 : from;
+    for (let k = 1; k <= states.length; k++) {
+      const i = (base + k) % states.length;
+      if (states[i] !== "clean") return i;
+    }
+    return -1;
+  }
+  const labelOf = i => `Entry ${i + 1}`;
+  const r3 = x => Math.round(x * 1000) / 1000;
+  // seconds from the scene's start: a quiet moment its gap; the card the scene's head, up to the first line; the
+  // recap the whole scene it sums up
+  function spanOf(e, firstLineAt, dur) {
+    if (e.type === "silent") return [r3(e.at), r3(e.at + (e.gap ?? e.room))];
+    if (e.type === "card") return [0, r3(firstLineAt ?? dur)];
+    return [0, r3(dur)];
+  }
+  const mss = s => { const t = Math.max(0, Math.round(s)); return `${Math.floor(t / 60)}:${String(t % 60).padStart(2, "0")}`; };
+  function contextOf(e, span, shots, lines) {
+    const [a, b] = span;
+    const sh = e.shots && e.shots.length ? shots.filter(s => e.shots.includes(s.shot)) : shots.filter(s => s.t < b && s.end > a);
+    const ls = lines.filter(l => l.t < b && l.end > a);
+    const before = e.after && !ls.some(l => l.key === e.after) ? lines.find(l => l.key === e.after) || null : null;
+    return { shots: sh, lines: ls, before };
+  }
+  const shotNote = s => [s.setting, (s.people || []).join(", "), (s.actions || []).join(", ")].filter(Boolean).join("; ");
+  function noteOf(p) {
+    if (p.code === "name") return `names someone not shown yet: ${p.names.join(", ")}.`;
+    if (p.code === "script-run") return `repeats ${p.run.length} or more script words: “${p.run.join(" ")}”.`;
+    if (p.code === "brief-longer") return "brief longer than full.";
+    if (p.code === "scaffold") return `${p.field} holds scaffolding: an id, a key or a placeholder.`;
+    if (p.code === "empty") return `${p.field} is empty.`;
+    if (p.code === "importance") return "needs an importance: essential or detail.";
+    return null; // cap: the counter says it
+  }
+  const ORIGIN = { model: "Started from the model's answer", failed: "Started from the failed answer", blank: "Started blank" };
+  const originText = s => ORIGIN[s] || ORIGIN.blank;
+
+  root.EditorPlan = {
+    PROPOSES, USE, words, runsOf, runIn, namesIn, scaffoldHits, validateAnswer, skeletonOf, answersOf, check, byEntry,
+    stateOf, capsOf, counter, factCounts, primaryState, nextProblem, labelOf, spanOf, mss, contextOf, shotNote, noteOf,
+    originText,
+  };
+})(globalThis);

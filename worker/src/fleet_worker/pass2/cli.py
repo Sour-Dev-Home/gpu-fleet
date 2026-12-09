@@ -461,32 +461,39 @@ def _run(a) -> int:
     for name in [s["scene"] for s in ch.scenes] + ch.leftovers:
         if a.scene and name not in a.scene:
             continue
-        inp = (
-            Skip(name, "a leftover scene (ADR 0090): pass 2 does not describe leftovers yet")
-            if name in ch.leftovers
-            else build_scene(ch, a.data, name, cfg, cps)
-        )
         seconds[0], ctx[0] = 0.0, 0
         version = runner.PROMPT
-        if isinstance(inp, Skip):
-            print(f"{inp.scene}: skipped: {inp.reason}")
-            out = runner.Outcome(inp.scene, "skipped", "", [])
+        path = a.data / name / "pass2.json"
+        if name not in ch.leftovers and runner.hand_made(path):
+            # ADR 0100: the scene editor's file stays; no bundle, no call, no cache check
+            out = runner.Outcome(name, "hand", runner.HAND, [])
+            print(f"{out.scene}: {out.status} {out.detail}")
         else:
-            try:
-                path = a.data / name / "pass2.json"
-                if bundle_mod.num_ctx_for(runner.PROMPT, inp.bundle) is None:
-                    # ADR 0099: too big for one call, so it runs as windows
-                    version = config.WINDOW_PROMPT
-                    out = window.run_split(
-                        inp, make_ask(version), model, digest, cfg, cps, path,
-                        budget=config.WINDOW_BUDGET,
-                    )  # fmt: skip
-                else:
-                    out = runner.run_scene(inp, make_ask(version), model, digest, cfg, cps, path)
-            except JobFailed as e:
-                out = runner.Outcome(name, "failed", f"model: {e.reason}", [])
-            failed += out.status == "failed"
-            print(f"{out.scene}: {out.status} {out.detail} ({seconds[0]:.0f} s)")
+            inp = (
+                Skip(name, "a leftover scene (ADR 0090): pass 2 does not describe leftovers yet")
+                if name in ch.leftovers
+                else build_scene(ch, a.data, name, cfg, cps)
+            )
+            if isinstance(inp, Skip):
+                print(f"{inp.scene}: skipped: {inp.reason}")
+                out = runner.Outcome(inp.scene, "skipped", "", [])
+            else:
+                try:
+                    if bundle_mod.num_ctx_for(runner.PROMPT, inp.bundle) is None:
+                        # ADR 0099: too big for one call, so it runs as windows
+                        version = config.WINDOW_PROMPT
+                        out = window.run_split(
+                            inp, make_ask(version), model, digest, cfg, cps, path,
+                            budget=config.WINDOW_BUDGET,
+                        )  # fmt: skip
+                    else:
+                        out = runner.run_scene(
+                            inp, make_ask(version), model, digest, cfg, cps, path
+                        )
+                except JobFailed as e:
+                    out = runner.Outcome(name, "failed", f"model: {e.reason}", [])
+                failed += out.status == "failed"
+                print(f"{out.scene}: {out.status} {out.detail} ({seconds[0]:.0f} s)")
         log = a.data / "review" / "pass2-runs.jsonl"
         log.parent.mkdir(parents=True, exist_ok=True)
         with log.open("a", encoding="utf-8") as f:

@@ -635,6 +635,13 @@ def create_app(
             view, has_v2=has_v2, reviewed=reviewed, unreadable=unreadable, sha=sha
         )
 
+    @app.get("/scene/{scene}/edit", response_class=HTMLResponse)
+    def edit_page(scene: str):
+        _, view, _ = view_of(scene)
+        if view.borders.kind != "movie":  # ADR 0100: movie scenes only
+            return HTMLResponse(pages.editor_not_movie(view), status_code=404)
+        return pages.editor_page(view)
+
     @app.get("/chapter/{chapter}", response_class=HTMLResponse)
     def chapter_page(chapter: str):
         scenes, views, ds = state()

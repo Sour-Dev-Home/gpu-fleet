@@ -4,6 +4,7 @@ scripts/backup-review.ps1 runs `fleet-review backup-stage` and hands the staged 
 allow-list (never "everything but footage"): the corrections log, the confirmed borders, the cut manifests, the pass 1
 job records and results, and the card files. Footage clips, proxies and the preview cache can never match."""
 
+import json
 import os
 import re
 import shutil
@@ -23,7 +24,9 @@ DB = Path("review") / "corrections.db"
 # <data>/<folder>/<file>: a chapter folder (ch1) or a scene folder (ch1-s002)
 FOLDER_FILES = re.compile(
     r"borders\.confirmed\.json|manifest\.tsv|pass1-jobs\.json|card-draft\.json|card\.json"
+    r"|pass2-draft\.json|pass2\.hand\.json"  # hand work (ADR 0100): the editor's draft, a set-aside hand file
 )
+HAND_MADE = "pass2.json"  # picked only when it says producer "hand"; a model-made one is made again by a re-run
 PASS1_RESULT = re.compile(
     r"[0-9]{3,4}-[0-9]{1,4}\.json"
 )  # <shot>-<piece>.json, as in fleet_broker.results
@@ -48,6 +51,14 @@ def _entries(folder: Path) -> list[os.DirEntry]:
         return []
 
 
+def _is_hand_made(path: Path) -> bool:
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError):  # Unicode/JSON decode errors are ValueErrors
+        return False
+    return isinstance(doc, dict) and doc.get("producer") == "hand"
+
+
 def select_files(data: Path) -> list[Path]:
     """Paths relative to `data`, in order. A link that leaves `data` is never followed."""
     root = data.resolve()
@@ -58,7 +69,13 @@ def select_files(data: Path) -> list[Path]:
         if folder.name == "review" or not folder.is_dir() or not _inside(root, Path(folder.path)):
             continue
         for item in _entries(Path(folder.path)):
-            if item.is_file() and FOLDER_FILES.fullmatch(item.name):
+            if (
+                item.is_file()
+                and FOLDER_FILES.fullmatch(item.name)
+                or item.name == HAND_MADE
+                and item.is_file()
+                and _is_hand_made(Path(item.path))
+            ):
                 picked.append(Path(folder.name) / item.name)
             elif item.name == "pass1" and item.is_dir() and _inside(root, Path(item.path)):
                 picked += [

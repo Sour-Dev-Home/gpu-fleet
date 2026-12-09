@@ -530,3 +530,77 @@ def test_a_written_split_scene_deletes_an_old_failed_file(inp, tmp_path):
         inp, lambda b, n: answer_for(b), "m:1", "d" * 64, CFG, 15.0, out, budget=small(inp)
     )
     assert got.status == "written" and not (out.parent / "pass2.failed.json").exists()
+
+
+def test_a_split_scene_made_by_hand_is_not_asked(inp, tmp_path):
+    out = tmp_path / "ch1-s002" / "pass2.json"
+    out.parent.mkdir(parents=True)
+    raw = json.dumps({"schema": "pass2-v2", "producer": "hand", "entries": []}).encode()
+    out.write_bytes(raw)
+    calls = []
+    got = window.run_split(
+        inp, lambda b, n: calls.append(1) or answer_for(b), "m:1", "d" * 64, CFG, 15.0, out,
+        budget=small(inp),
+    )  # fmt: skip
+    assert got.status == "hand" and calls == [] and out.read_bytes() == raw
+    assert not (out.parent / "pass2.windows").exists()
+
+
+def _old_failed(out, key):
+    (out.parent / "pass2.failed.json").write_text(json.dumps({"key": key}), encoding="utf-8")
+
+
+def test_a_cached_split_scene_drops_a_failed_file_of_another_key(inp, tmp_path):
+    out = tmp_path / "ch1-s002" / "pass2.json"
+    out.parent.mkdir(parents=True)
+    args = ("m:1", "d" * 64, CFG, 15.0, out)
+    assert (
+        window.run_split(inp, lambda b, n: answer_for(b), *args, budget=small(inp)).status
+        == "written"
+    )
+    _old_failed(out, "old")
+    got = window.run_split(inp, lambda b, n: pytest.fail("asked"), *args, budget=small(inp))
+    assert got.status == "cached" and not (out.parent / "pass2.failed.json").exists()
+
+
+def test_a_skipped_split_scene_drops_a_failed_file_of_another_key(inp, tmp_path, monkeypatch):
+    out = tmp_path / "ch1-s002" / "pass2.json"
+    out.parent.mkdir(parents=True)
+    _old_failed(out, "old")
+    monkeypatch.setattr(window, "plan", lambda *a, **k: bundle.Skip("ch1-s002", "too big"))
+    got = window.run_split(inp, lambda b, n: None, "m:1", "d" * 64, CFG, 15.0, out)
+    assert got.status == "skipped" and not (out.parent / "pass2.failed.json").exists()
+
+
+def test_a_split_scene_whose_window_is_skipped_drops_a_stale_failed_file(
+    inp, tmp_path, monkeypatch
+):
+    out = tmp_path / "ch1-s002" / "pass2.json"
+    out.parent.mkdir(parents=True)
+    _old_failed(out, "old")
+    monkeypatch.setattr(window.runner, "budget", lambda i, v: (False, 99999))
+    got = window.run_split(
+        inp, lambda b, n: None, "m:1", "d" * 64, CFG, 15.0, out, budget=small(inp)
+    )
+    assert got.status == "failed" and "too large" in got.detail
+    assert not (out.parent / "pass2.failed.json").exists()
+
+
+def test_a_skipped_split_scene_keeps_a_failed_file_with_the_current_key(inp, tmp_path, monkeypatch):
+    out = tmp_path / "ch1-s002" / "pass2.json"
+    out.parent.mkdir(parents=True)
+    _old_failed(out, bundle.cache_key(inp, "d" * 64, config.WINDOW_PROMPT))
+    monkeypatch.setattr(window, "plan", lambda *a, **k: bundle.Skip("ch1-s002", "too big"))
+    window.run_split(inp, lambda b, n: None, "m:1", "d" * 64, CFG, 15.0, out)
+    assert (out.parent / "pass2.failed.json").exists()
+
+
+def test_a_hand_made_split_scene_leaves_the_failed_file_alone(inp, tmp_path):
+    out = tmp_path / "ch1-s002" / "pass2.json"
+    out.parent.mkdir(parents=True)
+    out.write_text(json.dumps({"producer": "hand", "entries": []}), encoding="utf-8")
+    _old_failed(out, "old")
+    got = window.run_split(
+        inp, lambda b, n: None, "m:1", "d" * 64, CFG, 15.0, out, budget=small(inp)
+    )
+    assert got.status == "hand" and (out.parent / "pass2.failed.json").exists()
