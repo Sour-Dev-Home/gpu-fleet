@@ -1,6 +1,8 @@
 import dataclasses
 import json
 import os
+from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from fleet_worker.pass2 import bundle, config, run
@@ -714,14 +716,6 @@ def test_a_skipped_scene_keeps_a_failed_file_with_the_current_key(inp, tmp_path,
     assert got.status == "skipped" and (tmp_path / run.FAILED).exists()
 
 
-def test_a_hand_made_scene_leaves_the_failed_file_alone(inp, tmp_path):
-    out = tmp_path / "pass2.json"
-    out.write_text(json.dumps(HAND_DOC), encoding="utf-8")
-    _old_failed(tmp_path / run.FAILED, "old")
-    got = run.run_scene(inp, lambda b, n: None, "m:1", "d" * 64, CFG, 15.0, out)
-    assert got.status == "hand" and (tmp_path / run.FAILED).exists()
-
-
 def test_a_scene_made_by_hand_during_the_call_is_not_overwritten(inp, tmp_path):
     # ADR 0100: Use in the editor while the runner works on the scene
     out = tmp_path / "pass2.json"
@@ -733,3 +727,39 @@ def test_a_scene_made_by_hand_during_the_call_is_not_overwritten(inp, tmp_path):
 
     got = run.run_scene(inp, ask, "m:1", "d" * 64, CFG, 15.0, out)
     assert (got.status, got.detail) == ("hand", run.HAND) and out.read_bytes() == raw
+
+
+def test_a_hand_made_scene_drops_a_stale_failed_file(inp, tmp_path):
+    # ADR 0100: the editor's Use can land while the worker is mid-run; no failed file stays beside a hand-made scene
+    out = tmp_path / "pass2.json"
+    out.write_text(json.dumps(HAND_DOC), encoding="utf-8")
+    _old_failed(tmp_path / run.FAILED, "old")
+    got = run.run_scene(inp, lambda b, n: pytest.fail("asked"), "m:1", "d" * 64, CFG, 15.0, out)
+    assert got.status == "hand" and not (tmp_path / run.FAILED).exists()
+
+
+def test_a_scene_made_by_hand_during_a_failing_run_keeps_no_failed_file(inp, tmp_path):
+    out = tmp_path / "pass2.json"
+
+    def ask(b, n):
+        out.write_text(json.dumps(HAND_DOC), encoding="utf-8")  # Use lands while the model answers
+
+    got = run.run_scene(inp, ask, "m:1", "d" * 64, CFG, 15.0, out)
+    assert got.status == "failed" and not (tmp_path / run.FAILED).exists()
+
+
+GOLDEN_FAILED = (
+    Path(__file__).parents[2] / "review" / "tests" / "golden" / "pass2v2" / "failed-v1.json"
+)
+
+
+def test_the_failed_file_matches_the_shared_golden_file(tmp_path):
+    # the review app's reader is pinned to the same file (review/tests/test_editor.py)
+    g = json.loads(GOLDEN_FAILED.read_text(encoding="utf-8"))
+    i, want = g["input"], g["file"]
+    scene = SimpleNamespace(scene=i["scene"], kind=i["kind"])
+    entries = run.lenient_entries(i["skeleton"], i["answer"])
+    doc = run.failed_doc(scene, i["key"], i["model"], i["prompt_version"], entries, i["problems"])
+    assert doc == want
+    run.keep_failed(tmp_path / "pass2.json", doc)
+    assert json.loads((tmp_path / run.FAILED).read_text(encoding="utf-8")) == want
