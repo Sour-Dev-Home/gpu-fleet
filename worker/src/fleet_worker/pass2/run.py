@@ -340,6 +340,10 @@ def _single_call(inp: SceneInput, ask_fn: Callable[[dict, str], dict | None], mo
                        entries_missing_reasked=reasked)  # fmt: skip
     entries = merge_entries(inp.skeleton, answer)
     doc = scene_doc(inp, key, model, digest, version, entries, problems, cps, cfg)
+    if hand_made(
+        out_path
+    ):  # made in the editor while the model worked: never overwritten (ADR 0100)
+        return Outcome(inp.scene, "hand", HAND, [])
     _write_atomic(out_path, doc)
     drop_failed(out_path)
     return Outcome(inp.scene, "written", f"{len(entries)} entries", first, entries_asked=asked,

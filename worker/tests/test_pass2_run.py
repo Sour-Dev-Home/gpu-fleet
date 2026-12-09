@@ -720,3 +720,16 @@ def test_a_hand_made_scene_leaves_the_failed_file_alone(inp, tmp_path):
     _old_failed(tmp_path / run.FAILED, "old")
     got = run.run_scene(inp, lambda b, n: None, "m:1", "d" * 64, CFG, 15.0, out)
     assert got.status == "hand" and (tmp_path / run.FAILED).exists()
+
+
+def test_a_scene_made_by_hand_during_the_call_is_not_overwritten(inp, tmp_path):
+    # ADR 0100: Use in the editor while the runner works on the scene
+    out = tmp_path / "pass2.json"
+    raw = json.dumps(HAND_DOC).encode()
+
+    def ask(b, note):
+        out.write_bytes(raw)
+        return good_answer(inp)
+
+    got = run.run_scene(inp, ask, "m:1", "d" * 64, CFG, 15.0, out)
+    assert (got.status, got.detail) == ("hand", run.HAND) and out.read_bytes() == raw

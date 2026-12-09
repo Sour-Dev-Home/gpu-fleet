@@ -314,6 +314,10 @@ def run_split(
         inp, key, model, digest, config.WINDOW_PROMPT, entries, problems, cps, cfg
     )
     doc["windows"] = n
+    if runner.hand_made(
+        out_path
+    ):  # made in the editor while the model worked: never overwritten (ADR 0100)
+        return runner.Outcome(inp.scene, "hand", runner.HAND, [])
     runner._write_atomic(out_path, doc)
     runner.drop_failed(out_path)
     return runner.Outcome(

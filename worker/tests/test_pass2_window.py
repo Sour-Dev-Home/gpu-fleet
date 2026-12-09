@@ -604,3 +604,16 @@ def test_a_hand_made_split_scene_leaves_the_failed_file_alone(inp, tmp_path):
         inp, lambda b, n: None, "m:1", "d" * 64, CFG, 15.0, out, budget=small(inp)
     )
     assert got.status == "hand" and (out.parent / "pass2.failed.json").exists()
+
+
+def test_a_split_scene_made_by_hand_during_the_calls_is_not_overwritten(inp, tmp_path):
+    out = tmp_path / "ch1-s002" / "pass2.json"
+    out.parent.mkdir(parents=True)
+    raw = json.dumps({"producer": "hand", "entries": []}).encode()
+
+    def ask(b, note):
+        out.write_bytes(raw)
+        return answer_for(b)
+
+    got = window.run_split(inp, ask, "m:1", "d" * 64, CFG, 15.0, out, budget=small(inp))
+    assert (got.status, got.detail) == ("hand", window.runner.HAND) and out.read_bytes() == raw
