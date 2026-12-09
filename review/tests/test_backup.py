@@ -230,3 +230,42 @@ def test_cli_stage_command(tree, tmp_path, capsys):
     assert cli.main(["backup-stage", "--data", str(data), "--out", str(stage)]) == 0
     assert f"{len(keep)} file(s)" in capsys.readouterr().out
     assert (stage / "ch1" / "borders.confirmed.json").exists()
+
+
+def picked_names(data: Path) -> set[str]:
+    return {p.as_posix() for p in backup.select_files(data)}
+
+
+def test_hand_drafts_and_hand_made_files_are_picked(tmp_path):
+    data = tmp_path / "data"
+    touch(data, "ch1-s009/pass2-draft.json", '{"entries": []}')
+    touch(data, "ch1-s009/pass2.hand.json", '{"producer": "hand", "entries": []}')
+    touch(data, "ch1-s009/pass2.json", '{"producer": "hand", "entries": []}')
+    assert picked_names(data) == {
+        "ch1-s009/pass2-draft.json",
+        "ch1-s009/pass2.hand.json",
+        "ch1-s009/pass2.json",
+    }
+
+
+def test_model_made_pass2_files_are_not_picked(tmp_path):
+    data = tmp_path / "data"
+    touch(data, "ch1-s009/pass2.json", '{"entries": []}')
+    touch(data, "ch1-s010/pass2.json", '{"producer": "model-x", "entries": []}')
+    touch(data, "ch1-s009/pass2.before-hand.json", '{"producer": "hand"}')
+    touch(data, "ch1-s009/pass2.failed.json", '{"entries": []}')
+    assert picked_names(data) == set()
+
+
+@pytest.mark.parametrize("text", ["{not json", "[]", '["producer", "hand"]', '"hand"'])
+def test_a_pass2_file_that_is_not_a_json_object_is_not_picked(tmp_path, text):
+    data = tmp_path / "data"
+    touch(data, "ch1-s009/pass2.json", text)
+    assert picked_names(data) == set()
+
+
+def test_an_unreadable_pass2_file_is_not_picked(tmp_path):
+    data = tmp_path / "data"
+    (data / "ch1-s009").mkdir(parents=True)
+    (data / "ch1-s009" / "pass2.json").write_bytes(b"\xff\xfe\x00\x80")
+    assert picked_names(data) == set()
