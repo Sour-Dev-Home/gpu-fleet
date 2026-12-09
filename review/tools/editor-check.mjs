@@ -163,6 +163,22 @@ try {
   check("Save after them stores the text", await b.js("SceneEditor.data.draft.entries[0].brief") === typed
         && (await S()).dirty === "", "");
 
+  // a write that the server could not describe afterwards (draft null, draft_error): the page keeps its view and says so
+  // in one line; it does not fall back to the start screen, which would invite a new draft over the one that exists
+  await type(0, "brief", typed + " again");
+  await b.js(`(() => { const real = window.fetch; window.__realFetch = real;
+    window.fetch = async (u, o) => { const r = await real(u, o);
+      if (!o || o.method !== 'POST') return r;
+      return new Response(JSON.stringify({ draft: null, draft_sha: null, draft_error: 'pass2.json does not parse', sources: {}, result: {} }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }); }; return 0; })()`);
+  await tap("#primary", "Done. The page could not reload the scene");
+  await b.js("window.fetch = window.__realFetch; 0");
+  check("a degraded answer keeps the view, not the start screen", await b.js("document.getElementById('start').hidden && !document.getElementById('entries').hidden"), await toastText());
+  check("and says so in one short line", (await toastText()) === "Done. The page could not reload the scene: reload to see it.", await toastText());
+  await type(0, "brief", typed); // back to what the page last took, so leaving it asks no unsaved-texts question
+  await load();
+  check("a reload shows what was saved", await b.js("document.getElementById('ta-0-brief').value") === typed + " again", "");
+
   await b.send("Emulation.setDeviceMetricsOverride", { width: 600, height: 800, deviceScaleFactor: 1, mobile: false });
   await load();
   await b.js("window.scrollTo(0, document.body.scrollHeight); 0");
