@@ -12,6 +12,7 @@ from pathlib import Path
 
 from . import listen, pass2rules
 from .media import snap
+from .sources import SourceError
 
 FAILED = "pass2.failed.json"
 FAILED_SCHEMA = "pass2-failed-v1"
@@ -19,6 +20,7 @@ BEFORE = "pass2.before-hand.json"  # the model's pass2.json that a Use replaced
 ASIDE = (
     "pass2.hand.json"  # a hand-made pass2.json set aside: Stop using, or replaced by a later Use
 )
+FAILED_ASIDE = "pass2.failed-before-hand.json"  # the failed answer a Use moved aside (not deleted): Undo puts it back
 SHAPE = frozenset({"schema", "extra", "duplicate", "field", "missing"})
 SAVE_REFUSES = SHAPE | {
     "importance"
@@ -324,7 +326,8 @@ def hand_doc(ctx: listen.Context, doc: dict, sha: str, cfg: dict, cps: float) ->
 
 def use(ctx: listen.Context, cfg: dict, cps: float, base) -> dict:
     """The saved draft becomes pass2.json. The file it replaces is kept: a model's in BEFORE, a hand-made one in
-    ASIDE, so Undo restores exactly what was there. The failed answer is deleted (the scene is written)."""
+    ASIDE, so Undo restores exactly what was there. The failed answer moves to FAILED_ASIDE (the scene is written; Undo
+    brings it back)."""
     doc, sha = read_draft(ctx.scene_dir)
     if doc is None:
         raise EditError(404, "no draft for this scene")
@@ -342,7 +345,11 @@ def use(ctx: listen.Context, cfg: dict, cps: float, base) -> dict:
         replaced = "hand" if pass2rules.is_hand(old) else "model"
         _write_bytes(ctx.scene_dir / (ASIDE if replaced == "hand" else BEFORE), raw)
     listen.write_json_atomic(path, new)
-    (ctx.scene_dir / FAILED).unlink(missing_ok=True)
+    failed, aside = ctx.scene_dir / FAILED, ctx.scene_dir / FAILED_ASIDE
+    if failed.is_file():
+        os.replace(failed, aside)  # moved, not deleted: Undo brings it back exactly
+    else:
+        aside.unlink(missing_ok=True)  # one left by a Use that was never undone is not this Use's
     return {"sha": sha_of(path), "replaced": replaced}
 
 
@@ -352,13 +359,19 @@ def undo_use(scene_dir: Path, sha, replaced) -> None:
     path = scene_dir / listen.MACHINE
     if not isinstance(sha, str) or sha_of(path) != sha:
         raise EditError(409, "pass2.json changed since: nothing undone")
+    keep = scene_dir / (BEFORE if replaced == "model" else ASIDE)
+    if replaced != "none" and not keep.is_file():
+        raise EditError(409, f"{keep.name} is gone: nothing undone")
     if replaced == "none":
         path.unlink()
-        return
-    keep = scene_dir / (BEFORE if replaced == "model" else ASIDE)
-    if not keep.is_file():
-        raise EditError(409, f"{keep.name} is gone: nothing undone")
-    os.replace(keep, path)
+    else:
+        os.replace(keep, path)
+    failed, aside = scene_dir / FAILED, scene_dir / FAILED_ASIDE
+    if aside.is_file():
+        if failed.exists():  # pass 2 failed again since: its answer is newer than the one set aside
+            aside.unlink()
+        else:
+            os.replace(aside, failed)
 
 
 def stop(scene_dir: Path) -> dict:
@@ -413,4 +426,10 @@ def act(ctx: listen.Context, cfg: dict, cps: float, body: dict) -> dict:
             result = stop(ctx.scene_dir)
         else:
             undo_stop(ctx.scene_dir, body.get("sha"))
-        return {**payload(ctx, cfg, cps), "result": result}
+        try:
+            return {**payload(ctx, cfg, cps), "result": result}
+        except SourceError as e:
+            # the action is done and committed: answer success with the state degraded to empty (the page shows
+            # the reason and offers a reload), never a 500 after a write
+            return {"draft": None, "draft_sha": None, "draft_error": str(e), "sources": {}, "hand": False,
+                    "in_use": False, "checks": None, "problems": [], "result": result}  # fmt: skip
