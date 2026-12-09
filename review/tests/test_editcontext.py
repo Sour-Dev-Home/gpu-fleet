@@ -1,0 +1,56 @@
+"""What the scene editor shows beside each entry (ADR 0100): shots with pass 1's notes, lines with who the box
+shows, stand-ins from the bible. Invented data only."""
+
+import json
+
+from test_listen import make_client, room  # noqa: F401  (fixtures)
+
+URL = "/api/scene/ch1-s001/edit"
+OBS = {"setting": "a grey pier", "people": [{"appearance": "a boatman in oilskins", "position": "left",
+       "doing": "rowing"}], "actions": ["oars dip"], "on_screen_text": [], "camera": "wide",
+       "confidence": "high"}  # fmt: skip
+BIBLE = {"entities": [{"id": "char-01", "kind": "character", "label": "the lamplighter", "full": "A tall lamplighter.",
+                       "speaker": "Tam", "also_speakers": [], "appearances": []},
+                      {"id": "char-02", "kind": "character", "label": "", "full": "", "speaker": "Wren",
+                       "also_speakers": [], "appearances": []}]}  # fmt: skip
+
+
+def test_shots_carry_their_times_and_pass_1_notes(make_client, room):  # noqa: F811
+    (room / "ch1-s001" / "pass1").mkdir()
+    (room / "ch1-s001" / "pass1" / "002-1.json").write_text(
+        json.dumps({"prompt_version": "pass1-v2", "observation": OBS}), encoding="utf-8"
+    )
+    (room / "ch1-s001" / "pass1" / "003-1.json").write_text("{broken", encoding="utf-8")
+    shots = make_client().get(URL).json()["context"]["shots"]
+    assert [(s["shot"], s["t"], s["end"]) for s in shots] == [
+        (1, 0.0, 3.0),
+        (2, 3.0, 7.0),
+        (3, 7.0, 10.0),
+    ]
+    assert shots[1] == {"shot": 2, "t": 3.0, "end": 7.0, "setting": "a grey pier",
+                        "people": ["a boatman in oilskins (rowing)"], "actions": ["oars dip"]}  # fmt: skip
+    assert (shots[0]["setting"], shots[2]["people"]) == ("", []), (
+        "no notes, or unreadable ones: empty"
+    )
+
+
+def test_lines_say_who_the_box_shows_and_their_text(make_client):  # noqa: F811
+    lines = make_client().get(URL).json()["context"]["lines"]
+    assert lines[0] == {"key": "e01_006_001:1", "who": "Lamplighter", "text": "The tide is turning early.",
+                        "t": 2.0, "end": 4.0}  # fmt: skip
+    assert [x["key"] for x in lines] == ["e01_006_001:1", "e01_006_001:2"]
+
+
+def test_without_the_table_a_line_has_no_text(make_client):  # noqa: F811
+    lines = make_client(table=False).get(URL).json()["context"]["lines"]
+    assert lines and all(x["text"] is None for x in lines)
+
+
+def test_stand_ins_come_from_the_bible_by_speaker(make_client, room):  # noqa: F811
+    c = make_client()
+    assert c.get(URL).json()["context"]["stand_ins"] == {}, "no bible yet"
+    (room / "ch1" / "bible.draft.json").write_text(json.dumps(BIBLE), encoding="utf-8")
+    ctx = c.get(URL).json()["context"]
+    assert ctx["stand_ins"]["tam"] == {"name": "Tam", "stand_in": "the lamplighter",
+                                       "href": "/chapter/ch1/bible#c=char-01"}  # fmt: skip
+    assert ctx["stand_ins"]["wren"]["stand_in"] is None and ctx["bible"] == "/chapter/ch1/bible"

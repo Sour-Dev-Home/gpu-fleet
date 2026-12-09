@@ -21,6 +21,7 @@ from fastapi.responses import (
 from . import (
     bible,
     choices,
+    editcontext,
     editor,
     leftovers,
     listen,
@@ -1895,7 +1896,11 @@ def create_app(
         ctx = editor_room(scene)
         cfg, cps = editor_rates()
         try:
-            body = editor.payload(ctx, cfg, cps)
+            scenes, view, _ = view_of(scene)
+            folder = chapter_dirs(data, scenes)[view.borders.chapter]
+            body = editor.payload(ctx, cfg, cps) | {
+                "context": editcontext.context_of(ctx, folder, store)
+            }
         except editor.EditError as e:
             raise HTTPException(e.status, str(e)) from e
         return JSONResponse(body, headers={"Cache-Control": "no-store"})
