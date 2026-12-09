@@ -363,9 +363,13 @@ def test_demo_shows_the_model_agreement_table_without_touching_the_queue(tmp_pat
     table = html[html.index("<table class=agreement>") :]
     assert "<td>demo-model-old</td><td>pass2-v1</td>" in table and "not yet" in table
     assert table.count("<tr><td>") == 2  # a trusted pair and one not yet trusted
-    # the reference scene has no pass 2 of its own, so the queue lists no pass 2 item for it
-    assert not [
+    # the reference scene has no pass 2 of its own, so the fixture adds no importance or model-trust item for it; its
+    # one pass 2 item is the demo's failed answer, which sends the scene to the editor (ADR 0100, ruling P6)
+    items = [
         i for i in c.get("/api/queue").json() if i["scene"] == "d1-s001" and i["panel"] == "pass2"
+    ]
+    assert [(i["reason"], i["url"]) for i in items] == [
+        ("Pass 2 could not write this scene.", "/scene/d1-s001/edit")
     ]
 
 
