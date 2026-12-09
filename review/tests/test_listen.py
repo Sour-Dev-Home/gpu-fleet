@@ -289,7 +289,7 @@ V1_EVT = {  # the v1 hand draft the room used to create for ch1-s002
 
 
 def v1_draft(room, doc=None, scene="ch1-s002") -> dict:
-    """A v1 hand draft on disk: the room still reads and saves them until `fleet-review migrate-drafts` runs."""
+    """A v1 hand draft on disk: the room still reads them until `fleet-review migrate-drafts` runs."""
     doc = doc or V1_EVT
     (room / scene / listen.DRAFT).write_text(json.dumps(doc), encoding="utf-8")
     return doc

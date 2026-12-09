@@ -1497,3 +1497,13 @@ def test_the_listening_room_links_a_movie_to_the_scene_editor(data, store):
     assert "/scene/ch1-s002/edit" not in pages.listen_page(_view(data, store)), (
         "in-engine scenes have no editor"
     )
+
+
+def test_the_listening_room_links_no_editor_for_a_leftover_scene(data, store):
+    import dataclasses
+
+    from fleet_review import pages
+
+    view = _view(data, store, "ch1-s001")
+    left = dataclasses.replace(view, borders=dataclasses.replace(view.borders, kind="leftover"))
+    assert "/edit'" not in pages.listen_page(left), "the editor answers 404 for a leftover"

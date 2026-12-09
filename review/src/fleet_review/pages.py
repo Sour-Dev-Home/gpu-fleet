@@ -1294,7 +1294,9 @@ def listen_page(
         f"<li><a href='/scene/{scene}'>Borders</a></li><li><a href='/history/{scene}'>History</a></li>"
         + (f"<li><a href='/scene/{scene}/pass2'>Pass 2 texts</a></li>" if has_v2 else "")
         + (
-            f"<li><a href='/scene/{scene}/edit'>Edit in the scene editor</a></li>" if movie else ""
+            f"<li><a href='/scene/{scene}/edit'>Edit in the scene editor</a></li>"
+            if s.kind == "movie"
+            else ""
         )  # ADR 0100
     )
     timing = (
