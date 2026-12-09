@@ -79,7 +79,7 @@ crowds are not modelled. Movie scenes have no event file.
   spoken appearances, and a shot in the middle of a long line counts as spoken (`cast.spoken_shots`).
 
 ## Amendment (2026-12-08): suggestions beside a reviewed draft
-**Status of this amendment:** Proposed.
+**Status of this amendment:** Accepted (the maintainer, 2026-12-08).
 
 - **What `--replace` really does.** Every review row (edits, merges, splits, shot adds, place clicks, Keep/Drop
   marks, seen answers) is stored against the draft's sha256 (`based_on`). A new draft has a new hash, so the page
