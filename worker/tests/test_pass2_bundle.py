@@ -571,3 +571,31 @@ def test_the_v4_bundle_schema_requires_description_on_every_shot(tmp_path):
     doc = json.loads(json.dumps(inp.bundle))
     del doc["shots"][0]["description"]
     assert validate_doc(doc, load_schema("pass2-bundle-v4")) != []
+
+
+def test_a_description_sentence_holding_a_script_run_is_dropped_and_the_rest_kept():
+    # ADR 0104 amendment: a description that quotes dialogue must not reach the model, or it copies the run back
+    # and script-run refuses the answer (s001 opening window, 2026-12-10). Same test as the rule: n script words in a row.
+    runs = bundle.script_runs(["the blade is ready for the king tonight"], 6)
+    text = (
+        "A man stands by the door. He says the blade is ready for the king tonight. He then leaves."
+    )
+    assert (
+        bundle.drop_script_sentences(text, runs, 6) == "A man stands by the door. He then leaves."
+    )
+
+
+def test_a_description_without_a_script_run_is_unchanged_and_multi_line_text_keeps_its_lines():
+    runs = bundle.script_runs(["the blade is ready for the king tonight"], 6)
+    text = "A man stands by the door.\nA woman turns and walks away."
+    assert bundle.drop_script_sentences(text, runs, 6) == text
+
+
+def test_the_bundle_removes_script_runs_from_descriptions_before_the_model_sees_them(tmp_path):
+    make_chapter(tmp_path / "data", tmp_path / "table")
+    shots = bundle.scene_shots(tmp_path / "data", "ch1-s002", 0.0)
+    assert shots and all("description" in s for s in shots)
+    text = "A girl runs in. She shouts the blade is ready for the king tonight. The door shuts."
+    runs = bundle.script_runs(["the blade is ready for the king tonight"], 6)
+    assert "blade is ready" not in bundle.drop_script_sentences(text, runs, 6)
+    assert "A girl runs in." in bundle.drop_script_sentences(text, runs, 6)

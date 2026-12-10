@@ -5,6 +5,7 @@ import csv
 import hashlib
 import json
 import math
+import re
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
@@ -271,6 +272,17 @@ def _described(path: Path, sha256: str) -> str:
     return text if isinstance(text, str) else ""
 
 
+def drop_script_sentences(text: str, runs: set[tuple[str, ...]], n: int) -> str:
+    """The description without the sentences that hold a script run (the same test as the script-run rule), line
+    breaks kept. A sentence quoting dialogue would be copied back by the model and refused."""
+    kept_lines = []
+    for line in text.split("\n"):
+        sentences = re.split(r"(?<=[.!?])\s+", line.strip())
+        kept = [s for s in sentences if s and not has_run(s, runs, n)]
+        kept_lines.append(" ".join(kept))
+    return "\n".join(kept_lines)
+
+
 def scene_shots(data: Path, scene: str, start: float) -> list[dict] | Skip:
     """The scene's shots with their pieces' pass 1 observations merged (in piece order); times from the scene start."""
     path = data / scene / "manifest.tsv"
@@ -343,6 +355,8 @@ def build_scene(ch: Chapter, data: Path, scene: str, cfg: dict, cps: float) -> S
     runs = script_runs([d["text"] for d in dialogue if d["text"]], n)
     shots = [{**x, "on_screen_text": [t for t in x["on_screen_text"] if not has_run(t, runs, n)]}
              for x in shots]  # fmt: skip
+    # ADR 0104 amendment: a description sentence quoting dialogue is dropped for the same reason (s001, 2026-12-10)
+    shots = [{**x, "description": drop_script_sentences(x["description"], runs, n)} for x in shots]
     table_choices = {key_of(event, r["order"]) for r in rows if r.get("choice") is True}
     marked = ch.choices.get(scene, {})
     choices = frozenset(table_choices | set(marked.get("keys", [])))
