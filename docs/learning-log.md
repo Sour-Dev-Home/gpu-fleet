@@ -1908,3 +1908,34 @@ which fill in the runbook's "Last drilled".
     API. Local remains $0.
 - **Full write-up:** `docs/research/2026-12-10-pass1-model-comparison.md`. The model choice waits on the maintainer and
   an ADR.
+
+## 2026-12-10 (later): descriptions by Sonnet through Claude Code, shipped as v1 (ADR 0104)
+
+- **What was built:** `fleet-describe` (one isolated `claude -p --model sonnet` call per shot piece, Read tool only,
+  dense frames at 4 per second, at most 16, 1280 px). It checks that every frame was read before it writes a
+  description, stops at a usage limit and resumes on re-run, and drops descriptions made from an older cut. Pass 2 v5
+  and the review app's Describe step read the result. Plan: `docs/superpowers/plans/2026-12-10-pass1-v3-prose-description.md`.
+- **The measured run (v1):** 155 of 155 pieces in 27 minutes, no failures, no usage-limit stop. 1,558 frames. Cache
+  reads 4.72 million tokens (about 30,000 a piece), new input 4.24 million, output 0.19 million.
+- **The scores** (blind, a fresh judge each round, 64 events in the action subset):
+  - s001 validation scene (86 events): 79% recall, 1 false claim. The earlier tuning run on the same scene scored 79% with
+    5 false claims.
+  - s006 and s007 (64 events): 73% recall, 3 false claims. **This misses the ship rule** (at least 78%). The tuning run's
+    texts scored 81% on the same events, under a different judge, so the gap may be partly the judge.
+- **What failed, and why it is kept:**
+  - **Reading one frame per turn (v2):** 76% against v1's 71% on the same judge, p = 0.12, with about 11 times the cached
+    input (16 million against 1.5 million for the same 49 pieces). Not shipped.
+  - **Reading four frames per turn (v3):** 70% against v1's 73%, p = 0.23. Not shipped.
+  - **Batching shots in one agent:** 3 of 154 texts described a neighbouring shot, so each piece is now its own call.
+  - **The first stream check** counted Read requests, not frames the model received. Final review found it, and it now
+    counts only reads that returned without error, from the main thread.
+  - **A stale description could survive a re-cut** because the writer stored a hash that no reader checked. Now both
+    readers compare it with the manifest.
+- **What I learned:**
+  - The model, not the number of frames, was the limit: each extra turn of reading cost about ten times the cached
+    input for no clear gain.
+  - Judges differ by about 5 points on identical text, so only comparisons within one judge hold. Two of the numbers
+    above came from different judges, and the portfolio must say so.
+- **Still open:** pass 2 v5 has not run. The laptop's Ollama is not reachable, and running it on the PC needs an
+  explicit OK (ADR 0063). ADR 0104 is Accepted (2026-12-10). Its pull request is held for the maintainer to merge after
+  these results are read.
