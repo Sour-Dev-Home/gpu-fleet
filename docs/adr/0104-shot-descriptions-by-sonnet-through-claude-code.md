@@ -30,6 +30,8 @@ for this one step.
   That counts against the subscription's limits, not a bill. A limit hit stops the step; a re-run resumes.
 - **Runs are not byte-reproducible.** Claude Code has no seed, so two runs of the same shot differ slightly. Two
   judges' scores of separate runs agreed within 1 point.
+- **The calls are not fully clean.** `--bare` needs an API key, so each call also loads the maintainer's user-level
+  CLAUDE.md and hooks; the call's working folder holds only frames, so no project instructions load.
 
 ## Trade-offs
 | Chosen | Rejected | What we give up | Revisit when |

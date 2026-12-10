@@ -10,19 +10,27 @@ shot = test_pass1.shot  # a fixture: a 5 s test clip
 PROSE = "A figure in a red coat runs toward the camera, then stops and raises a hand."
 
 
-def stream(reads, text=PROSE, subtype="success", is_error=False):
+def stream(reads, text=PROSE, subtype="success", is_error=False, failed=(), sub=()):
+    """failed: frame names whose Read came back as an error; sub: frame names a subagent read."""
     lines = [{"type": "system", "subtype": "init"}]
-    lines.append(
-        {
-            "type": "assistant",
-            "message": {
-                "content": [
-                    {"type": "tool_use", "name": "Read", "input": {"file_path": f"/tmp/x/{n}"}}
-                    for n in reads
-                ]
-            },
-        }
-    )
+    for parent, names in ((None, reads), ("toolu_sub", sub)):
+        calls = [
+            {"type": "tool_use", "id": f"{parent}-{n}", "name": "Read",
+             "input": {"file_path": f"/tmp/x/{n}"}}
+            for n in names
+        ]  # fmt: skip
+        if not calls:
+            continue
+        lines.append(
+            {"type": "assistant", "message": {"content": calls}, "parent_tool_use_id": parent}
+        )
+        results = [
+            {"type": "tool_result", "tool_use_id": c["id"], "is_error": c["id"].split("-", 1)[1] in failed}
+            for c in calls
+        ]  # fmt: skip
+        lines.append(
+            {"type": "user", "message": {"content": results}, "parent_tool_use_id": parent}
+        )
     lines.append(
         {
             "type": "result",
@@ -38,8 +46,8 @@ def stream(reads, text=PROSE, subtype="success", is_error=False):
 def fake(answers):
     calls = []
 
-    def run(cmd, *, cwd, input, capture_output, text, timeout, check):
-        calls.append({"cmd": cmd, "cwd": cwd, "input": input})
+    def run(cmd, *, cwd, input, capture_output, text, timeout, check, **kw):
+        calls.append({"cmd": cmd, "cwd": cwd, "input": input, **kw})
         names = sorted(p.name for p in __import__("pathlib").Path(cwd).iterdir())
         out = answers.pop(0)(names)
         return subprocess.CompletedProcess(cmd, 0, stdout=out, stderr="")
@@ -185,3 +193,131 @@ def test_a_description_that_mentions_a_limit_is_written(shot):
     text = "A sign reads speed limit as a car passes."
     run, _ = fake([lambda n: stream(n, text=text)])
     assert describe.describe_piece(shot, "ab" * 32, run=run)["text"] == text
+
+
+def test_utf8_output_is_decoded_as_utf8_whatever_the_locale(shot):
+    import sys
+
+    quote = "”"  # E2 80 9D: 0x9D is undefined in cp1252
+    text = f"A sign reads {quote}stop{quote} as a car passes."
+
+    def run(cmd, **kw):
+        names = sorted(p.name for p in __import__("pathlib").Path(kw["cwd"]).iterdir())
+        data = json.dumps  # raw non-ASCII, as Claude's stream has it
+        lines = [
+            {"type": "assistant", "parent_tool_use_id": None, "message": {"content": [
+                {"type": "tool_use", "id": f"t{i}", "name": "Read", "input": {"file_path": n}}
+                for i, n in enumerate(names)]}},
+            {"type": "user", "parent_tool_use_id": None, "message": {"content": [
+                {"type": "tool_result", "tool_use_id": f"t{i}", "is_error": False}
+                for i in range(len(names))]}},
+            {"type": "result", "subtype": "success", "is_error": False, "result": text},
+        ]  # fmt: skip
+        raw = "\n".join(data(x, ensure_ascii=False) for x in lines).encode("utf-8")
+        kw.setdefault("encoding", "cp1252")  # what a Windows locale would use
+        kw.pop("check", None)
+        return subprocess.run(
+            [sys.executable, "-c", f"import sys; sys.stdout.buffer.write({raw!r})"],
+            check=False,
+            **kw,
+        )
+
+    assert describe.describe_piece(shot, "ab" * 32, run=run)["text"] == text
+
+
+def test_a_read_that_came_back_as_an_error_does_not_count(shot):
+    run, _ = fake([lambda n: stream(n, failed=n[:1]), lambda n: stream(n, failed=n[:1])])
+    with pytest.raises(describe.Unread):
+        describe.describe_piece(shot, "ab" * 32, run=run)
+
+
+def test_a_subagents_reads_do_not_count(shot):
+    run, _ = fake([lambda n: stream(n[:2], sub=n[2:]), lambda n: stream(n[:2], sub=n[2:])])
+    with pytest.raises(describe.Unread):
+        describe.describe_piece(shot, "ab" * 32, run=run)
+
+
+def test_the_call_cannot_start_subagents_or_search():
+    from fleet_worker.describe import _ARGS
+
+    off = _ARGS[_ARGS.index("--disallowedTools") + 1].split(",")
+    assert {"Task", "Agent", "Glob", "Grep", "NotebookEdit"} <= set(off)
+
+
+def test_the_call_gets_no_metered_key_or_admin_token(shot, monkeypatch):
+    for k in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "FLEET_ADMIN_TOKEN"):
+        monkeypatch.setenv(k, "secret")
+    monkeypatch.setenv("PATH_KEPT", "1")
+    run, calls = fake([lambda n: stream(n)])
+    describe.describe_piece(shot, "ab" * 32, run=run)
+    env = calls[0]["env"]
+    assert env["PATH_KEPT"] == "1"
+    assert not {"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "FLEET_ADMIN_TOKEN"} & set(env)
+
+
+def test_a_non_success_result_is_not_a_description(shot):
+    run, _ = fake([lambda n: stream(n, subtype="error_max_turns")] * 2)
+    with pytest.raises(describe.BadAnswer):
+        describe.describe_piece(shot, "ab" * 32, run=run)
+
+
+def test_the_prompt_sent_is_describe_v1_with_the_frame_names_filled(shot):
+    from fleet_worker.packaged import load_prompt
+
+    run, calls = fake([lambda n: stream(n)])
+    describe.describe_piece(shot, "ab" * 32, run=run)
+    sent = calls[0]["input"]
+    names = __import__("re").findall(r"f\d+_t[\d.]+\.jpg", sent)  # in order of appearance
+    assert names and all(n in sent for n in names)
+    assert "{files}" not in sent and "# describe-v1" not in sent
+    assert sent == load_prompt("describe-v1").replace("{files}", " ".join(names))
+
+
+def _scene(tmp_path, shot, clips):
+    scene = tmp_path / "ch1-s001"
+    (scene / "shots").mkdir(parents=True)
+    rows = ["shot\tpiece\tstart\tlength\tfile\tsha256"]
+    for k, data in enumerate(clips, 1):
+        (scene / "shots" / f"{k}.mp4").write_bytes(data)
+        rows.append(f"{k:03d}\t1\t0\t5\tshots/{k}.mp4\t{k:064d}")
+    (scene / "manifest.tsv").write_text("\n".join(rows) + "\n", encoding="utf-8")
+    return scene
+
+
+def test_a_corrupt_clip_is_a_failed_piece_and_the_run_continues(
+    tmp_path, shot, monkeypatch, capsys
+):
+    from fleet_worker import describe_cli
+
+    scene = _scene(tmp_path, shot, [b"not a video", shot.read_bytes()])
+    real = describe.describe_piece
+
+    def piece(clip, sha, run=None):
+        if sha == f"{2:064d}":
+            return {
+                "version": "describe-v1",
+                "input_sha256": sha,
+                "text": "y",
+                "frame_times": [0.2],
+            }
+        return real(clip, sha)  # the corrupt clip fails inside ffprobe, before any claude call
+
+    monkeypatch.setattr(describe, "describe_piece", piece)
+    rc = describe_cli.main(["--data", str(tmp_path), "--scene", "ch1-s001"])
+    out = capsys.readouterr().out
+    assert rc == 1 and (scene / "describe" / "002-1.json").is_file()
+    assert not (scene / "describe" / "001-1.json").exists()
+    assert out.strip().splitlines()[-1] == "1 of 2 pieces failed"
+
+
+def test_a_clean_run_ends_with_a_count_line(tmp_path, shot, monkeypatch, capsys):
+    from fleet_worker import describe_cli
+
+    _scene(tmp_path, shot, [shot.read_bytes()])
+    monkeypatch.setattr(
+        describe,
+        "describe_piece",
+        lambda clip, sha, run=None: {"version": "describe-v1", "input_sha256": sha, "text": "y"},
+    )
+    assert describe_cli.main(["--data", str(tmp_path), "--scene", "ch1-s001"]) == 0
+    assert capsys.readouterr().out.strip().splitlines()[-1] == "1 of 1 pieces done"

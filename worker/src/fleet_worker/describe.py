@@ -5,6 +5,7 @@ Messages of the exceptions hold codes and counts only, never model text."""
 
 import dataclasses
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -12,7 +13,10 @@ import tempfile
 from pathlib import Path
 
 from . import dense, pass1
+from .loop import JobFailed
 from .packaged import load_prompt
+
+_DROP_ENV = {"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "FLEET_ADMIN_TOKEN"}
 
 # The version: changing any of these is describe-v2.
 VERSION = "describe-v1"
@@ -31,7 +35,7 @@ _ARGS = [
     "--allowedTools",
     "Read",
     "--disallowedTools",
-    "Bash,Write,Edit,WebFetch,WebSearch",
+    "Bash,Write,Edit,WebFetch,WebSearch,Task,Agent,Glob,Grep,NotebookEdit",
     "--permission-mode",
     "dontAsk",
     "--strict-mcp-config",
@@ -61,6 +65,10 @@ class BadAnswer(DescribeError):
     """No usable answer: an error result, an empty, over-long or looping text."""
 
 
+class BadClip(DescribeError):
+    """The clip could not be probed or cut into frames (a corrupt or missing file)."""
+
+
 class Limit(DescribeError):
     """The subscription's usage limit stopped the call."""
 
@@ -77,6 +85,9 @@ def looped(text: str, n: int = 5, times: int = 4) -> bool:
 
 
 def _parse(stdout: str) -> tuple[set[str], dict | None]:
+    """The frame names whose Read came back without an error (main thread only; a subagent's Reads are not ours),
+    and the result event."""
+    asked: dict[str, str] = {}  # Read tool_use id -> frame name
     read: set[str] = set()
     result = None
     for line in stdout.splitlines():
@@ -86,27 +97,42 @@ def _parse(stdout: str) -> tuple[set[str], dict | None]:
             continue
         if not isinstance(ev, dict):
             continue
-        if ev.get("type") == "assistant":
+        kind = ev.get("type")
+        if kind == "result":
+            result = ev
+        elif kind in ("assistant", "user") and ev.get("parent_tool_use_id") is None:
             content = (ev.get("message") or {}).get("content") or []
+            if not isinstance(content, list):
+                continue
             for block in content:
+                if not isinstance(block, dict):
+                    continue
                 if (
-                    isinstance(block, dict)
+                    kind == "assistant"
                     and block.get("type") == "tool_use"
                     and block.get("name") == "Read"
                 ):
                     path = str((block.get("input") or {}).get("file_path", ""))
-                    read.add(path.replace("\\", "/").rsplit("/", 1)[-1])
-        elif ev.get("type") == "result":
-            result = ev
+                    asked[str(block.get("id"))] = path.replace("\\", "/").rsplit("/", 1)[-1]
+                elif (
+                    kind == "user"
+                    and block.get("type") == "tool_result"
+                    and block.get("is_error") is not True
+                    and str(block.get("tool_use_id")) in asked
+                ):
+                    read.add(asked[str(block["tool_use_id"])])
     return read, result
 
 
 def describe_piece(clip: Path, sha256: str, run=subprocess.run) -> dict:
-    duration, times = pass1.frame_times(clip)
-    idx = dense.pick(times, duration, edge=EDGE, fps=FPS, cap=CAP)
-    # Only max_side is read from this config.
-    cfg = dataclasses.replace(pass1.VERSIONS["pass1-v2"], max_side=MAX_SIDE)
-    frames = pass1.extract_frames(clip, cfg, times=[times[i] for i in idx])
+    try:
+        duration, times = pass1.frame_times(clip)
+        idx = dense.pick(times, duration, edge=EDGE, fps=FPS, cap=CAP)
+        # Only max_side is read from this config.
+        cfg = dataclasses.replace(pass1.VERSIONS["pass1-v2"], max_side=MAX_SIDE)
+        frames = pass1.extract_frames(clip, cfg, times=[times[i] for i in idx])
+    except JobFailed as e:
+        raise BadClip(f"frames: {e.reason}") from None
     exe = "claude"
     if run is subprocess.run:
         # On Windows this resolves the native claude.exe. An npm .cmd shim could leave the node
@@ -123,6 +149,8 @@ def describe_piece(clip: Path, sha256: str, run=subprocess.run) -> dict:
             names.append(name)
         prompt = load_prompt(VERSION).replace("{files}", " ".join(names))
         failure: DescribeError | None = None
+        # Never the metered API (a key here would bill it) and never the broker's admin token.
+        env = {k: v for k, v in os.environ.items() if k not in _DROP_ENV}
         for _attempt in range(2):
             try:
                 proc = run(
@@ -131,6 +159,9 @@ def describe_piece(clip: Path, sha256: str, run=subprocess.run) -> dict:
                     input=prompt,
                     capture_output=True,
                     text=True,
+                    encoding="utf-8",  # Claude's stream is UTF-8, not the locale's codec
+                    errors="replace",
+                    env=env,
                     timeout=TIMEOUT,
                     check=False,
                 )
@@ -138,12 +169,13 @@ def describe_piece(clip: Path, sha256: str, run=subprocess.run) -> dict:
                 raise BadAnswer("timeout") from None
             read, result = _parse(proc.stdout or "")
             got = sum(1 for n in names if n in read)
-            if result is None or result.get("is_error") or got == 0:
+            bad = result is None or result.get("is_error") or result.get("subtype") != "success"
+            if bad or got == 0:
                 # The usage limit (never echoed) may come as a normal result or only on stderr.
                 said = f"{(result or {}).get('result', '')}\n{proc.stderr or ''}"
                 if _LIMIT.search(said):
                     raise Limit("usage limit")
-            if result is None or result.get("is_error"):
+            if bad:
                 raise BadAnswer("no result" if result is None else "error result")
             if got < len(names):
                 failure = Unread(f"read {got} of {len(names)} frames")

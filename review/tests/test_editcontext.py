@@ -16,15 +16,22 @@ BIBLE = {"entities": [{"id": "char-01", "kind": "character", "label": "the lampl
                        "also_speakers": [], "appearances": []}]}  # fmt: skip
 
 
-def _piece(scene_dir, name, observation=True, text=None, version="describe-v1"):
-    """A pass 1 piece, and/or its shot description under describe/ (ADR 0104)."""
+def _piece(scene_dir, name, observation=True, text=None, version="describe-v1", sha="0" * 64):
+    """A pass 1 piece, and/or its shot description under describe/ (ADR 0104). The manifest row's sha256 is
+    always 64 zeros; `sha` is what the description says it was made from."""
+    shot, piece = name.removesuffix(".json").split("-")
+    manifest = scene_dir / "manifest.tsv"
+    if not manifest.exists():
+        manifest.write_text("shot\tpiece\tstart\tlength\tfile\tsha256\n", encoding="utf-8")
+    with manifest.open("a", encoding="utf-8") as fh:
+        fh.write(f"{shot}\t{piece}\t0\t1\tx.mp4\t{'0' * 64}\n")
     if observation:
         (scene_dir / "pass1").mkdir(exist_ok=True)
         (scene_dir / "pass1" / name).write_text(json.dumps({"observation": OBS}), encoding="utf-8")
     if text is not None:
         (scene_dir / "describe").mkdir(exist_ok=True)
         (scene_dir / "describe" / name).write_text(
-            json.dumps({"version": version, "text": text}), encoding="utf-8"
+            json.dumps({"version": version, "input_sha256": sha, "text": text}), encoding="utf-8"
         )
 
 
@@ -46,6 +53,18 @@ def test_only_describe_v1_files_and_readable_ones_count(tmp_path):
     _piece(tmp_path, "001-3.json")
     (tmp_path / "describe" / "001-3.json").write_text("{broken", encoding="utf-8")
     assert editcontext._notes(tmp_path, 1)["description"] == "Kept."
+
+
+def test_a_description_of_an_earlier_cut_adds_nothing(tmp_path):
+    _piece(tmp_path, "001-1.json", text="Stale.", sha="f" * 64)
+    _piece(tmp_path, "001-2.json", text="Fresh.")
+    assert editcontext._notes(tmp_path, 1)["description"] == "Fresh."
+
+
+def test_without_a_manifest_no_description_counts(tmp_path):
+    _piece(tmp_path, "001-1.json", text="Orphan.")
+    (tmp_path / "manifest.tsv").unlink()
+    assert editcontext._notes(tmp_path, 1)["description"] == ""
 
 
 def test_shots_carry_their_times_and_pass_1_notes(make_client, room):  # noqa: F811

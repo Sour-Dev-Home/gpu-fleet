@@ -405,6 +405,7 @@ def test_the_token_reaches_only_the_broker_steps(tmp_path):
     run(r)
     envs = {kind: e for kind, _, e in sp.calls}
     assert "FLEET_ADMIN_TOKEN" not in envs["export"] and "FLEET_ADMIN_TOKEN" not in envs["shots"]
+    assert "FLEET_ADMIN_TOKEN" not in envs["describe"]
     assert all(envs[k]["FLEET_ADMIN_TOKEN"] == TOKEN for k in ("enqueue", "wait", "fetch"))
     assert all(e["FLEET_BROKER_URL"] == "https://broker.test" for e in envs.values())
     # live lines and UTF-8 from every child, token steps or not

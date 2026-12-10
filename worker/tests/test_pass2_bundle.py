@@ -556,6 +556,15 @@ def test_a_wrong_version_or_unreadable_description_contributes_nothing(tmp_path)
     assert [s["description"] for s in shots] == ["", "Kept."]
 
 
+def test_a_description_of_an_earlier_cut_contributes_nothing(tmp_path):
+    data = _two_piece_scene(tmp_path)
+    f = data / "ch1-s002" / "describe" / "001-1.json"
+    write_desc(data, "ch1-s002", 1, 1, "Stale.")
+    f.write_text(json.dumps({"version": "describe-v1", "input_sha256": "f" * 64, "text": "Stale."}))
+    write_desc(data, "ch1-s002", 1, 2, "Fresh.")
+    assert bundle.scene_shots(data, "ch1-s002", 0.0)[0]["description"] == "Fresh."
+
+
 def test_the_v4_bundle_schema_requires_description_on_every_shot(tmp_path):
     _, inp = built(tmp_path)
     assert validate_doc(inp.bundle, load_schema("pass2-bundle-v4")) == []

@@ -256,13 +256,16 @@ def _merge_observations(obs: list[dict]) -> dict:
     }
 
 
-def _described(path: Path) -> str:
-    """A piece's prose description (describe-v1, ADR 0104); "" if the file is missing, unreadable or another version."""
+def _described(path: Path, sha256: str) -> str:
+    """A piece's prose description (describe-v1, ADR 0104); "" if the file is missing, unreadable, another version,
+    or made from another cut of the clip (its input_sha256 is not the manifest row's)."""
     try:
         doc = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return ""
     if not isinstance(doc, dict) or doc.get("version") != "describe-v1":
+        return ""
+    if doc.get("input_sha256") != sha256:
         return ""
     text = doc.get("text")
     return text if isinstance(text, str) else ""
@@ -288,7 +291,9 @@ def scene_shots(data: Path, scene: str, start: float) -> list[dict] | Skip:
         if not result.is_file():
             return Skip(scene, f"no pass 1 result for shot {shot} piece {piece}")
         r["observation"] = json.loads(result.read_text(encoding="utf-8"))["observation"]
-        r["description"] = _described(data / scene / "describe" / f"{shot:03d}-{piece}.json")
+        r["description"] = _described(
+            data / scene / "describe" / f"{shot:03d}-{piece}.json", r["sha256"]
+        )
         by_shot.setdefault(shot, []).append(r)
     out = []
     for shot, pieces in sorted(by_shot.items()):

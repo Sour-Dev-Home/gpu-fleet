@@ -85,6 +85,10 @@ def main(argv: list[str]) -> int:
             f"shot {shot:03d} piece {piece}: {len(doc.get('frame_times', []))} frames, "
             f"{_usage_line(doc.get('usage') or {})}"
         )
+    # The runner shows the last line as the step's message.
+    print(
+        f"{failed} of {len(rows)} pieces failed" if failed else f"{done} of {len(rows)} pieces done"
+    )
     return 1 if failed else 0
 
 
