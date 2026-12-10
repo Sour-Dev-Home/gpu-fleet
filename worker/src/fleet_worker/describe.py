@@ -5,6 +5,7 @@ Messages of the exceptions hold codes and counts only, never model text."""
 
 import dataclasses
 import json
+import re
 import shutil
 import subprocess
 import tempfile
@@ -40,6 +41,12 @@ _ARGS = [
     "stream-json",
     "--verbose",
 ]
+
+
+# Narrow on purpose: a bare "limit" would also match a context-length error and stop every re-run.
+_LIMIT = re.compile(
+    r"usage limit|session limit|weekly limit|hit your [\w ]{0,30}limit", re.IGNORECASE
+)
 
 
 class DescribeError(Exception):
@@ -102,6 +109,8 @@ def describe_piece(clip: Path, sha256: str, run=subprocess.run) -> dict:
     frames = pass1.extract_frames(clip, cfg, times=[times[i] for i in idx])
     exe = "claude"
     if run is subprocess.run:
+        # On Windows this resolves the native claude.exe. An npm .cmd shim could leave the node
+        # grandchild holding the pipes after a timeout kill.
         found = shutil.which("claude")
         if found is None:
             raise DescribeError("claude is not on PATH")
@@ -115,21 +124,27 @@ def describe_piece(clip: Path, sha256: str, run=subprocess.run) -> dict:
         prompt = load_prompt(VERSION).replace("{files}", " ".join(names))
         failure: DescribeError | None = None
         for _attempt in range(2):
-            proc = run(
-                [exe, *_ARGS],
-                cwd=tmp,
-                input=prompt,
-                capture_output=True,
-                text=True,
-                timeout=TIMEOUT,
-                check=False,
-            )
+            try:
+                proc = run(
+                    [exe, *_ARGS],
+                    cwd=tmp,
+                    input=prompt,
+                    capture_output=True,
+                    text=True,
+                    timeout=TIMEOUT,
+                    check=False,
+                )
+            except subprocess.TimeoutExpired:
+                raise BadAnswer("timeout") from None
             read, result = _parse(proc.stdout or "")
-            if result is None or result.get("is_error"):
-                if "limit" in str((result or {}).get("result", "")).lower():
-                    raise Limit("usage limit")
-                raise BadAnswer("no result" if result is None else "error result")
             got = sum(1 for n in names if n in read)
+            if result is None or result.get("is_error") or got == 0:
+                # The usage limit (never echoed) may come as a normal result or only on stderr.
+                said = f"{(result or {}).get('result', '')}\n{proc.stderr or ''}"
+                if _LIMIT.search(said):
+                    raise Limit("usage limit")
+            if result is None or result.get("is_error"):
+                raise BadAnswer("no result" if result is None else "error result")
             if got < len(names):
                 failure = Unread(f"read {got} of {len(names)} frames")
                 continue
