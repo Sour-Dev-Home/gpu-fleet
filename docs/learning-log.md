@@ -1848,3 +1848,38 @@ which fill in the runbook's "Last drilled".
 - **The numbers:** a crashed browser used to take the whole limit to fail (20 s in the red run), now 0.2 s. The runner's
   failure could not be reproduced locally (the one local bible-check run passed), so the true rate is about 2 in the 12 main
   runs of 2026-12-08/09; whether the cause is slowness or a crash will show on the next failure.
+
+## 2026-12-09: can pass 1 see fast action? Nine ways tried (ADR 0103)
+
+- **The problem:** in s006 the scene editor's shot notes never mentioned the monster. Pass 1 sends one frame per 2 s
+  (2-8 per shot) to the local 8B model, and its notes describe poses.
+- **How it was measured:** 19 shots from four chapter 1 scenes, scored against a hand-made answer key of 24 events
+  built from 8 fps contact sheets. With so few events, a difference under 3 is noise.
+- **What was tried, and what failed** (events caught; false claims):
+
+  | Try | Events | False | Fast events (of 4) | s/shot | Verdict |
+  |---|---|---|---|---|---|
+  | A: today's pass 1 | 56% | 2 | 0 | 6.5 | baseline |
+  | B: motion-picked frames, event and creature lists | 63% | 6 | 0 | 9.7 | the model ignored the lists |
+  | C: generic prompt + bible cast list | 67-73% | 7-13 | 0 | 6.6 | pasted bible looks onto the wrong person |
+  | C without the bible | 63% | 9 | 0.5 | 7.5 | keeps most recall, no wrong-person claims |
+  | D: one question per motion peak | A + 1 event | +3 | 0.5 | +3.1 | the camera moves, so peaks miss the moments |
+  | Dense 360p frames, context shots, "Shot N" | 69% | 9 | 0.5 | 37.7 | +0.5 event for 5.7x the time; 3 of 19 looped |
+  | Two runs, keep what agrees | -14% recall | -27% | 0.5 | 2x | the surviving errors are the blind spots |
+  | Qwen3-VL 30B-A3B (partial offload) | 58% | 12 | 1.5 | 56 | worse than the 8B on close-ups |
+  | Propose (Gemini events), 8B confirms yes/no | 69% | 5 of 20 accepted | 2.5 | 27 | the only local shape that recovered fast events |
+  | Gemini 3.5 Flash on Vertex, video with sound, 4 fps | 79% | 1 | 2 + 2 partial | API | best; $0.006 a shot |
+
+- **What was learned:**
+  - The 8B model can't produce fast actions even from hand-picked frames (0 of 4), but answers yes/no about them well
+    (15 of 16). A model checking its own claims passes about half the false ones: it shares their blind spots.
+  - Sound onsets don't mark the events: about 4 a second, and the narration's speech mask hides them. Fine-motion
+    benchmarks agree (FAVOR-Bench 2025: 7-8B models 35-44%, the best about 50%), so the fast moments go to the
+    scene editor as flags rather than being guessed.
+  - Long image prompts at temperature 0 can loop to the token limit; a repetition guard is needed.
+- **The numbers:**
+  - Local GPU time: about 2.5 hours across the tests on the RX 9070.
+  - Gemini: four 19-shot runs for $0.24, then one chapter 1 reference run (189 shots, 4 fps, with sound) for $1.08,
+    from the Google Cloud credits (ADR 0103: once, before they expire on 2026-12-25).
+  - That run produced 264 candidate events for a larger answer key. The plan's next tests wait for the maintainer to
+    correct them.
