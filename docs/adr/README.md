@@ -106,6 +106,7 @@ updated to point to it.
 | [0099](0099-pass2-splits-a-scene-too-big-for-one-call.md) | A pass 2 scene too big for one call is cut between shot-tied entries into windows that see the dialogue up to their end; `card` (and `orientation`) in an opening call before window 1 with the opening shots and no dialogue (amendment), `recap` in its own last call reading every other call's entries; scenes that fit are unchanged | Accepted |
 | [0100](0100-scene-editor-and-hand-made-pass2.md) | A scene editor makes any movie scene by hand from the model's draft (written or failed) or blank, with live checks, problems first and a span player; a hand-made `pass2.json` is never overwritten by pass 2 | Accepted |
 | [0101](0101-compact-pinned-player-on-narrow-screens.md) | Under 62rem a page with a player pins a compact player to the top (amends 0091) | Accepted |
+| [0103](0103-gemini-once-for-a-reference.md) | Gemini on Vertex AI runs once before the credits expire (2026-12-25) to build a chapter 1 reference and a larger answer key; the pipeline stays local | Accepted |
 
 The decisions by theme, with the reasoning in short form, are in [docs/decisions.md](../decisions.md).
 
