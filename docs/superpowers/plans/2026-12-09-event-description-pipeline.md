@@ -33,7 +33,7 @@ So the design catches widely, verifies each claim, and sends what's left to the 
 | 0b event data | Who is on stage (ADR 0076/0097) | ground truth where it exists |
 | 1a pass 1 | Unchanged | structured notes |
 | 1b event pass | C's prompt without the bible; 12-16 deduplicated frames at about 360p, bunched at cues; "Shot N" context | `claims[]` with times and frames |
-| 1c verify | One yes/no/unsure question per claim, frames at full size | verdict per claim |
+| 1c verify | One yes/no/unsure question per claim, frames at full size. Test 2: the verifier must not share the generator's blind spots, so the claims it checks come from a different source (test 2b) | verdict per claim |
 | 1d coverage (code) | A strong cue with no verified claim | `uncovered_cues[]` |
 | 2 pass 2 | Entries cite verified claims; names bound by code | `evidence`, `confidence` |
 | 2v pass2rules | Evidence present; no entry built on a rejected claim; an uncovered cue in a gap gives `needs-human` | problems |
@@ -49,8 +49,9 @@ under 3 events is noise. Each configuration runs twice.
 
 | # | Test | GPU | Adopt if | Drop if |
 |---|---|---|---|---|
-| 1 | **Oracle frames:** hand-picked frames of the 4 missed events; open and yes/no questions to the 8B | ~10 min | n/a: it tells us whether the problem is the model or the sampling | n/a |
-| 2 | **Verify C's claims** (1c alone) | ~15 min | False claims drop to 2 or fewer, and recall stays at 70% or more | The verifier passes more than half the false claims, or kills more than 2 true events |
+| 1 | **Oracle frames:** hand-picked frames of the 4 missed events; open and yes/no questions to the 8B (**done 2026-12-09**) | 103 s | n/a: it tells us whether the problem is the model or the sampling | **Result: the model.** Open form: 0 of 4 fast events fully right, with the frames in hand. But yes/no: 15 of 16 right, including 3 of 4 fast events, and all 8 false statements rejected. |
+| 2 | **Verify C's claims with the same 8B** (1c alone) (**done 2026-12-09**) | 251 s | False claims drop to 2 or fewer, and recall stays at 70% or more | **Failed, narrowly.** It passed 7 of 13 false claims (it shares C's blind spots), killed no true event, and costs about 0.4 s per claim after the first. |
+| 2b | **Propose, then confirm.** Candidate events come from somewhere other than the 8B's free description (sound cues, motion, the event data, Gemini's draft, or a second model). The 8B answers yes/no on each. | ~15 min | The fast events are confirmed and the false candidates rejected, at test 1's yes/no accuracy | Candidates miss the events (back to test 4), or yes/no accuracy collapses without hand-picked frames |
 | 3 | **C without the bible** | ~5 min | Recall within 1 event of C, with no wrong-person claims | Recall falls to A's level (identity marks move up) |
 | 4 | **Cue coverage** (no model): does an audio onset or camera-compensated motion peak fall within 0.5 s of each key event? | 0 | 70% or more of the fast events have a cue | under 50% (flag by shot type instead) |
 | 5 | **Dense 360p sampling + context shots + "Shot N" labels** | ~15 min | 2 or more events over C, with false claims not rising | fast-event recall unchanged |
