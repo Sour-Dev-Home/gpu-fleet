@@ -74,7 +74,7 @@ The maintainer's decisions (2026-12-10):
   argv, logs or files.
 - Every behaviour change has a test that fails without it. Run tests narrowly first and the full suite last
   (`scripts/check.sh`, one at a time). Tests never call the real `claude`; they inject a fake runner.
-- ADR 0104 stays Proposed until the maintainer approves it; its index line goes in `docs/adr/README.md`.
+- ADR 0104 is Accepted (maintainer, 2026-12-10); its index line goes in `docs/adr/README.md`.
 - **For every task, an "Inputs" note:** what the step sees, and whether other data (audio, dialogue, game data,
   motion) would help: *use now*, *test later* or *not needed*, with the reason (maintainer, 2026-12-10).
 
@@ -133,7 +133,7 @@ Each line has its test in the task that owns the code: 1, 2 and 5 in Task 3; 3 i
 ```markdown
 # 0104. Shot descriptions by Sonnet through Claude Code, from dense frames
 
-**Status:** Proposed (the maintainer chose Sonnet on the subscription on 2026-12-10; this record awaits approval)
+**Status:** Accepted (2026-12-10: the maintainer chose Sonnet on the subscription and approved sending frames to Anthropic under this ADR)
 **Date:** 2026-12-10
 **Builds on:** ADR 0103 (Gemini once, for a reference), `docs/research/2026-12-10-pass1-model-comparison.md`.
 **Amends:** the 2026-11-24 rule that copyrighted footage goes only to the maintainer's own backends (CLAUDE.md),
@@ -182,7 +182,7 @@ for this one step.
 - [ ] **Step 2: Add the index line** after 0103's in `docs/adr/README.md`:
 
 ```markdown
-| [0104](0104-shot-descriptions-by-sonnet-through-claude-code.md) | Shot descriptions by Sonnet through Claude Code on the subscription, from dense frames, one isolated call per piece | Proposed |
+| [0104](0104-shot-descriptions-by-sonnet-through-claude-code.md) | Shot descriptions by Sonnet through Claude Code on the subscription, from dense frames, one isolated call per piece | Accepted |
 ```
 
 - [ ] **Step 3: Commit**
@@ -223,7 +223,7 @@ def test_a_two_second_shot_gets_four_per_second_between_the_edges():
     t = grid(2.0)
     got = [t[i] for i in pick(t, 2.0)]
     assert got[0] == t[12] and abs(got[-1] - 1.8) < 0.02  # 0.2 s edges
-    assert len(got) == 7  # 0.2, 0.45, ... 1.7, then the 1.8 edge
+    assert len(got) == 8  # 0.2, 0.45, ... 1.7 (7 picks), then the 1.8 edge
 
 
 def test_a_long_shot_is_capped_at_sixteen_spread_over_the_whole_shot():
@@ -720,4 +720,4 @@ git commit -m "feat(review): a Describe step after pass 1; shot notes carry the 
   the maintainer the review app link to compare them.
 - [ ] **Step 4: Learning-log entry.** Cover the tuning (every arm, with its number and tokens), the s001 validation,
   the probe and this run (recall, tokens per piece, time per scene), and any failure (record-failures rule).
-  Commit, then `scripts/check.sh`, then ship with `scripts/ship-pr.sh --hold`: ADR 0104 is Proposed.
+  Commit, then `scripts/check.sh`, then ship with `scripts/ship-pr.sh --hold`: the maintainer merges after reading the measured results.
