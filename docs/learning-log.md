@@ -1883,3 +1883,28 @@ which fill in the runbook's "Last drilled".
     from the Google Cloud credits (ADR 0103: once, before they expire on 2026-12-25).
   - That run produced 264 candidate events for a larger answer key. The plan's next tests wait for the maintainer to
     correct them.
+
+## 2026-12-10: the model, not the input, limits event descriptions
+
+- **The question:** after nine tries on 2026-12-09, could anything local close the gap to Gemini? Measured on a larger,
+  maintainer-checked answer key: 150 real events in chapter 1, with an action subset of 64 events in 40 shots.
+- **What failed, locally** (recall on the subset; prompt C is 59%):
+  - few-shot examples 58%;
+  - "what changed?" per frame pair 31%;
+  - the 8B proposing and confirming its own events 61%;
+  - sound-event tags 8% relevant;
+  - native video through llama.cpp at 9 frames 41% and at 4-8 fps 45%;
+  - Qwen3-VL in transformers bf16 on ROCm for Windows 52%, at 79 s a shot.
+- **The control that settled it:** the same 220 frames and the same instruction went to Claude (a one-off test), then
+  were judged blind. Opus 5.5 got 83% (3 false claims), Sonnet 5.5 75% (1), Haiku 5.5 67% (8), against the local
+  8B's 56% (12).
+- **What was learned:**
+  - Better frames, more data and self-checks don't make a small model see fast action. A stronger model does.
+  - llama.cpp caps Qwen3-VL video at 2 fps in code. Stretching the clip's clock with ffmpeg `-itsscale` gets around it.
+  - PyTorch for ROCm now installs on Windows for the RX 9070, but a bf16 8B needs CPU offload on 16 GB.
+- **The numbers:**
+  - About 1.1 h of local GPU time and about 19 GB of downloads.
+  - API cost per chapter, estimated from published prices: Sonnet about $1.70 and Haiku about $0.09 through the Batch
+    API. Local remains $0.
+- **Full write-up:** `docs/research/2026-12-10-pass1-model-comparison.md`. The model choice waits on the maintainer and
+  an ADR.
