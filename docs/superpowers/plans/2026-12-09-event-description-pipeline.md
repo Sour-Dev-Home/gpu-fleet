@@ -51,14 +51,14 @@ under 3 events is noise. Each configuration runs twice.
 |---|---|---|---|---|
 | 1 | **Oracle frames:** hand-picked frames of the 4 missed events; open and yes/no questions to the 8B (**done 2026-12-09**) | 103 s | n/a: it tells us whether the problem is the model or the sampling | **Result: the model.** Open form: 0 of 4 fast events fully right, with the frames in hand. But yes/no: 15 of 16 right, including 3 of 4 fast events, and all 8 false statements rejected. |
 | 2 | **Verify C's claims with the same 8B** (1c alone) (**done 2026-12-09**) | 251 s | False claims drop to 2 or fewer, and recall stays at 70% or more | **Failed, narrowly.** It passed 7 of 13 false claims (it shares C's blind spots), killed no true event, and costs about 0.4 s per claim after the first. |
-| 2b | **Propose, then confirm.** Candidate events come from somewhere other than the 8B's free description (sound cues, motion, the event data, Gemini's draft, or a second model). The 8B answers yes/no on each. | ~15 min | The fast events are confirmed and the false candidates rejected, at test 1's yes/no accuracy | Candidates miss the events (back to test 4), or yes/no accuracy collapses without hand-picked frames |
-| 3 | **C without the bible** | ~5 min | Recall within 1 event of C, with no wrong-person claims | Recall falls to A's level (identity marks move up) |
-| 4 | **Cue coverage** (no model): does an audio onset or camera-compensated motion peak fall within 0.5 s of each key event? | 0 | 70% or more of the fast events have a cue | under 50% (flag by shot type instead) |
-| 5 | **Dense 360p sampling + context shots + "Shot N" labels** | ~15 min | 2 or more events over C, with false claims not rising | fast-event recall unchanged |
-| 6 | **Qwen3-VL 30B-A3B for 1b** (partial offload; also ADR 0068's pending spike) | ~45 min | 2 or more events over the 8B, at no more than twice the time | otherwise |
+| 2b | **Propose, then confirm.** Candidate events come from somewhere other than the 8B's free description (sound cues, motion, the event data, Gemini's draft, or a second model). The 8B answers yes/no on each. | ~15 min | The fast events are confirmed and the false candidates rejected, at test 1's yes/no accuracy | Candidates miss the events (back to test 4), or yes/no accuracy collapses without hand-picked frames  **Done: partial.** 69%; every proposed fast event confirmed (mouth, slash, claws half); nothing proposed the pull; 5 of 20 false candidates accepted (shared blind spots). |
+| 3 | **C without the bible** | ~5 min | Recall within 1 event of C, with no wrong-person claims | Recall falls to A's level (identity marks move up)  **Done: pass.** 63% vs 67%, no wrong-person claims, fewer false claims (9 vs 13). |
+| 4 | **Cue coverage** (no model): does an audio onset or camera-compensated motion peak fall within 0.5 s of each key event? | 0 | 70% or more of the fast events have a cue | under 50% (flag by shot type instead)  **Done: fail.** 2 of 4 fast events cued, the same as chance; audio onsets ~4/s and masked by narration. Keep motion only as a "needs-human" hint. |
+| 5 | **Dense 360p sampling + context shots + "Shot N" labels** | ~15 min | 2 or more events over C, with false claims not rising | fast-event recall unchanged  **Done: fail.** +0.5 event for 5.7x the time; needs num_ctx 32768; 3 of 19 outputs looped. |
+| 6 | **Qwen3-VL 30B-A3B for 1b** (partial offload; also ADR 0068's pending spike) | ~45 min | 2 or more events over the 8B, at no more than twice the time | otherwise  **Done: fail.** 58%, 12 false claims, 56 s/shot (19.6 GB, 15 GB on the GPU); first local run to catch the mouth opening. |
 | 7 | **Gemini 3.5 on Vertex**, per shot with audio, 1 and 4 fps (**done 2026-12-09**, $0.24 for four runs) | cloud | Sets the upper bound: **3.5 Flash at 4 fps caught 79% of events with 1 false claim** (Flash-Lite at 4 fps: 73%, 4 false claims). It caught the mouth opening and the slash; no run caught the pull. About $1.05 (Flash) or $0.22 (Flash-Lite) per chapter 1 pass. | It is within 2 events of the local pipeline (cloud adds nothing) |
 | 7b | **Oxford's animated-character AD code** (public, 2025): does it run on the RX 9070 under Windows, or on free Colab? (**done 2026-12-09**) | 0 | It runs: test 10 becomes adaptation, not a build | **Result: CPU works, measured.** OWLv2-large about 12 s a frame, DINOv2 0.12 s; about 1-3 min a shot with SAM 2 (estimated). Colab T4 should run it. ROCm on Windows is listed for the RX 9070 but untested for SAM 2. The visual path has no hard CUDA calls. **The repo shows no license,** so we reimplement the method from the paper with our own code rather than vendoring theirs. |
-| 8 | **Two-run agreement** on 1b | ~15 min | Agreed claims clearly more precise | otherwise |
+| 8 | **Two-run agreement** on 1b | ~15 min | Agreed claims clearly more precise | otherwise  **Done: fail.** Agreement cut false claims 27% but recall 14%. |
 | 9 | **Grow the answer key** from 24 to about 60 events (Gemini drafts, the maintainer corrects) | cloud, cents | Needed before trusting differences of 1-3 events | n/a |
 | 10 | **Identity marks** (OWLv2 + SAM 2 + DINOv2, neutral P1/P2 tags) | 1-2 days of work | Wrong-person errors near zero | the tracker fails on stylised creatures, or the tools don't run on ROCm under Windows |
 
@@ -86,3 +86,16 @@ Gates:
   the numbers come from tests 5-8.
 - Do the fast events go to you as `needs-human` flags, even after the pipeline improves? The benchmarks suggest about
   half of them will.
+
+## Where the tests leave us (2026-12-09)
+
+- **Propose, then confirm** is the only local shape that recovered fast events. It needs a proposer other than the
+  8B: for chapter 1 that is Gemini's one-off reference (ADR 0103). For later chapters there is no proposer yet.
+- **Dropped:** the bible in the event pass, the cue track as an event finder, dense frames, two-run agreement, and
+  the 30B-A3B model.
+- **Kept for the build:**
+  - C's prompt without the bible as an optional event pass;
+  - motion as a cheap "needs-human" hint for the editor;
+  - a repetition guard on long image prompts.
+- **Next, gated on the maintainer:** correct `candidates.csv` (264 Gemini events) into the larger answer key
+  (test 9). Then re-score A, C without the bible, and 2b on it before any build ADR.
