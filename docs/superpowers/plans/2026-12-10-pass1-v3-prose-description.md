@@ -1,40 +1,98 @@
-# Pass 1 v3: a prose description beside the structured notes (Implementation Plan)
+# Shot descriptions by Sonnet through Claude Code (Implementation Plan)
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** pass 1 adds a second model call per shot that writes plain prose about what happens, from frames picked where the picture changes most. Pass 2 and the scene editor read that prose.
+**Goal:** a new maintainer-side step writes a plain-prose description of each shot piece. Sonnet makes it through
+headless Claude Code on the maintainer's subscription, from dense frames. Pass 2 and the scene editor read it.
 
 **Architecture:**
-- **New version `pass1-v3`.** It keeps v2's structured call unchanged (the speaker-first bible needs `people[].appearance` and `position`) and adds a "describe" call.
-- **The describe call** uses motion-picked frames and a prose prompt (prompt C).
-- **The prose goes in the result envelope** as `description`, beside `observation`, so v2 consumers are untouched.
-- **Pass 2 gets it as a new per-shot `description` field.** This is a new bundle schema and new prompts: `pass2-bundle-v4`, `pass2-v5` and `pass2-v5w`.
+- **Pass 1 is unchanged.** `pass1-v2` keeps running as broker jobs on the local worker (qwen3-vl 8B). The speaker-first
+  bible needs its `people[].appearance` and `position`.
+- **A new "Describe" step** runs after the runner's Fetch step: `fleet-describe --data <D> --scene <S>`. For each
+  manifest row it:
+  1. extracts dense frames: 4 per second from 0.2 s in, at most 16, spread evenly; every frame for a piece under 1 s;
+     1280 px;
+  2. makes **one isolated `claude -p` call** with Sonnet, allowed only the Read tool;
+  3. checks from the call's event stream that **every frame file was read**;
+  4. writes `<scene>/describe/<shot>-<piece>.json`.
+- It runs on the maintainer's machine, never on a worker. Workers hold no credentials, and the subscription login is
+  the maintainer's.
+- **Pass 2 gets each shot's description** as a new field, through a new bundle schema and new prompts:
+  `pass2-bundle-v4`, `pass2-v5` and `pass2-v5w`.
 
-**Tech Stack:** Python 3.12, PyAV, httpx, Ollama `/api/chat` with qwen3-vl:8b-instruct, pytest, and the review app (fleet-review, vanilla JS).
+**Tech Stack:** Python 3.12, PyAV, the Claude Code CLI (`claude -p`, stream-json output), pytest, and the review app
+(fleet-review, vanilla JS).
 
-**Spec:** the evidence and decision are in `docs/superpowers/plans/2026-12-09-event-description-pipeline.md` (the tests, results and "Where the tests leave us"). The decision is ADR 0104, written in Task 1.
-- On 150 hand-checked events (s001, s006, s007), today's pass 1 caught 41% and prompt C on motion-picked frames caught 58%. On the same events, C beat pass 1 on 46 events and lost on 9.
-- The maintainer approved it on 2026-12-10: "switch pass 1 to prompt C".
+**Spec:** the evidence is in two places:
+- `docs/research/2026-12-10-pass1-model-comparison.md`: the model comparison;
+- the tuning results below, which are not yet in the repo. Task 6 adds them to the learning log.
+
+The maintainer's decisions (2026-12-10):
+- "use sonnet sub agents or ask to leverage the subscription credits";
+- then "Yes" to this ADR and plan.
+
+**Tuning results, blind-judged against the hand-checked key:**
+- **s006 + s007** (40 shots, 64 events):
+  - dense frames (F1): 81.2% and 82.0% from two separate judges;
+  - baseline motion-picked frames: 69.5% and 70.3%;
+  - F1 beat the baseline on 11 events and lost on none (p = 0.001), then 12-0 (p = 0.0005).
+- **Arms that did not help:**
+  - dialogue: 64.8%;
+  - chapter cast appearances: 70.3%;
+  - quick-change prompt: 73.4%;
+  - the previous shot's last frames as well: 75.8%;
+  - dense frames at 768 px: 68.8%, losing 0-13 to F1.
+- **s001 validation** (77 shots, 86 events, a fresh judge):
+  - dense 77.9% against the baseline's 72.1% (17-8, p = 0.11);
+  - fully caught events: 67.4% against 55.8%;
+  - pooled with s006 + s007: 29-8, p = 0.0008.
+- **Costs:**
+  - dense frames made more "stays still" false claims: 6 against 3 on s001;
+  - they cost about 70-90% more tokens than the baseline frames.
+- **Batching leaked between shots.** When one agent described 10 shots, 3 of 154 texts mixed in a neighbouring shot.
+  Hence one isolated call per piece.
+- **Headless probe:** one 12-frame shot through `claude -p --model sonnet`. Every Read is in the stream with its
+  `file_path`. The result event has `usage`. Asked to read all frames in one turn: 31k new and 55k cached input
+  tokens, and 1.7k output.
 
 ## Global Constraints
 
-- Ollama options for every call: `temperature 0`, `seed 0`, an explicit `num_ctx`, `use_mmap false`, `think false` (CLAUDE.md; ADR 0042).
-- The prompt, schema and sampling constants are all part of the version. Changing any of them means a new version, never an edit in place (pass1.py docstring; worker/README.md).
-- A prompt file is final once shipped: copy it to the next version's file instead of editing it.
-- Never commit footage, derived text (model output, Gemini text, dialogue) or absolute user paths. **Example answers in a prompt must be invented, never taken from the game's footage or from Gemini's reference.**
-- Every behaviour change has a test that fails without it. Run tests narrowly first and the full suite last (`scripts/check.sh`, one at a time).
-- The ADR stays Proposed until the maintainer approves it; its index line goes in `docs/adr/README.md`.
-- **For every task, an "Inputs" note:** what the step sees, and whether other data (audio, video-native input, dialogue, game data, motion) would help, decided as *use now*, *test later* or *not needed*, with the reason. (Maintainer, 2026-12-10.)
+- Never commit footage, frames, derived text (descriptions, dialogue, Gemini or Sonnet output) or absolute user
+  paths. Descriptions live only in the footage folder (`<data>/<scene>/describe/`). Example text in a prompt or test
+  is invented, never taken from the game.
+- **The describe prompt is the measured one.** It is the base instruction that every tuning arm shared, plus a
+  wrapper naming the frame files. Changing a word is a new version (`describe-v2`), never an edit in place.
+- **The call is isolated:**
+  - one shot piece per `claude -p` process;
+  - its working directory is a fresh temp folder holding only that piece's JPEGs;
+  - its tools are Read only (`--allowedTools Read --permission-mode dontAsk`, plus `--disallowedTools` for
+    Bash, Write, Edit, WebFetch and WebSearch);
+  - `--strict-mcp-config`;
+  - `--model sonnet`.
+- **No API key.** It uses the maintainer's Claude Code login. `--bare` needs an API key, so it is not used, and the
+  maintainer's user-level CLAUDE.md still loads; note that in the ADR. Never put the token or any credential in
+  argv, logs or files.
+- Every behaviour change has a test that fails without it. Run tests narrowly first and the full suite last
+  (`scripts/check.sh`, one at a time). Tests never call the real `claude`; they inject a fake runner.
+- ADR 0104 stays Proposed until the maintainer approves it; its index line goes in `docs/adr/README.md`.
+- **For every task, an "Inputs" note:** what the step sees, and whether other data (audio, dialogue, game data,
+  motion) would help: *use now*, *test later* or *not needed*, with the reason (maintainer, 2026-12-10).
 
 ## Review Focus
 
-1. **A shot with no motion at all** (a held frame or still image). The motion pick must still return the two edge frames, and the describe call must still run.
-2. **A shot under 0.3 s** (s006 has 0.08–0.1 s shots). The pick needs distinct times inside the shot, never the same time twice.
-3. **A describe answer that loops** (a phrase repeated to the token limit; 3 of 19 long-prompt answers looped in testing). It must fail retryable, never become a result.
-4. **A scene whose pieces mix v2 and v3 results** (pass 1 half re-run). Pass 2 must still build its bundle, with an empty description for the v2 pieces, rather than raise KeyError.
-5. **A prose answer that quotes on-screen subtitles.** The describe prompt tells the model not to transcribe text, and pass 2's existing subtitle filter is not applied to prose. A test pins the prompt sentence.
+1. **The model skips frames.** In tuning, an agent opened 3-7 of up to 16 frames without saying so. The stream
+   check must fail the piece (retry once, then a clear error), never write a description from a subset.
+2. **A usage limit is hit mid-scene** (the subscription's session or weekly limit). The run stops with a message
+   naming the limit and how many pieces are done. A re-run resumes: finished pieces with the same input hash and
+   version are skipped.
+3. **A piece under 0.3 s** (s006 has 0.08-0.1 s shots). It gets every decoded frame, distinct, at least one; never an
+   empty frame list.
+4. **A scene where only some pieces have descriptions** (a run stopped by a limit). Pass 2 still builds its bundle,
+   with an empty description for the missing pieces, rather than raise.
+5. **The answer is empty, loops, or is an error string** (`is_error`, a non-`success` subtype). None of them may be
+   written as a description.
 
-Each line has its test in the task that owns the code: 1 and 2 in Task 2, 3 in Task 3, 4 in Task 4, 5 in Task 3.
+Each line has its test in the task that owns the code: 1, 2 and 5 in Task 3; 3 in Task 2; 4 in Task 4.
 
 ---
 
@@ -42,33 +100,30 @@ Each line has its test in the task that owns the code: 1 and 2 in Task 2, 3 in T
 
 | File | Responsibility |
 |---|---|
-| `worker/src/fleet_worker/motion.py` (new) | Pure motion pick: grey thumbnails in, frame times out. No I/O. |
-| `worker/src/fleet_worker/pass1.py` | `thumbnails()` decoder; `extract_frames(times=)`; the `DescribeConfig` version entry; the describe call; the envelope. |
-| `worker/src/fleet_worker/prompts/pass1-v3.txt`, `pass1-v3-describe.txt` (new) | The structured prompt (a copy of v2) and the prose prompt. |
-| `worker/src/fleet_worker/schemas/pass1-v3.json` (new) | A copy of v2's observation schema. |
+| `worker/src/fleet_worker/dense.py` (new) | Pure dense pick: frame times in, chosen indexes out. |
+| `worker/src/fleet_worker/pass1.py` | `frame_times()`; `extract_frames(times=)`. |
+| `worker/src/fleet_worker/describe.py` (new) | The version, frames to a temp folder, the `claude -p` call, the stream check, the result file. |
+| `worker/src/fleet_worker/describe_cli.py` (new) | `fleet-describe`: one scene, resumable. |
+| `worker/src/fleet_worker/prompts/describe-v1.txt` (new) | The measured prompt. |
 | `worker/src/fleet_worker/pass2/bundle.py` | Carries each shot's description into the bundle. |
-| `worker/src/fleet_worker/schemas/pass2-bundle-v4.json`, `prompts/pass2-v5.txt`, `pass2-v5w.txt` (new) | Pass 2 input and prompts that use the description. |
-| `worker/src/fleet_worker/pass2/config.py`, `run.py` | The new pass 2 versions. |
-| `review/src/fleet_review/runner.py`, `editcontext.py` | Default pass 1 version; the description in the editor's shot notes. |
-| `docs/adr/0104-pass1-v3-prose-description.md` | The decision. |
+| `worker/src/fleet_worker/schemas/pass2-bundle-v4.json`, `prompts/pass2-v5.txt`, `pass2-v5w.txt` (new) | Pass 2 input and prompts with the description. |
+| `review/src/fleet_review/runner.py`, `editcontext.py` | The Describe step; the description in the editor's shot notes. |
+| `docs/adr/0104-shot-descriptions-by-sonnet-through-claude-code.md` | The decision. |
 
 ---
 
-### Task 0: Choose the describe prompt from round 2 (gate, no code)
+### Task 0: Rulings already made (no code)
 
-**Ruling (2026-12-10, round 2 done):** use prompt C. On the s006+s007 subset (64 events) nothing beat C: few-shot (E3) −0.8 points (paired p = 1.0), change questions (E1) −27, self-propose-then-confirm (E2) +2.3 (p = 1.0), audio tags (E4) relevant for 8% of events, native video through llama.cpp (E5) −18, with the same runtime given images matching C. No architecture change, so Tasks 1-6 stand. E4 does not meet step 2's bar, so no sounds follow-up.
-Round 2 of the experiments is running. Its results are in the spike folder's `round2/summary.txt` and will be relayed by the controller.
-
-- [ ] **Step 1: Read the round 2 result** and record a ruling in the ledger:
-  - **E3, few-shot C, beats C** by at least 5 points of recall with a paired win: use E3's prompt in Task 3. But **write the two examples new, by hand, about an invented scene.** The test examples came from Gemini's reference, which is derived text and must not be committed. Re-measure the hand-written version on the same subset before shipping it.
-  - **E2 (local propose-then-confirm) or E5 (a video-native model) wins clearly:** stop. Those change the architecture (a second confirm stage, or a new runtime), so the controller writes a new plan.
-  - **Otherwise:** use prompt C as given in Task 3.
-- [ ] **Step 2: Inputs note.** Record E4's result (sound tags near events). If sound tags cover 50% or more of the fast events, file a follow-up to add a `sounds` field to the describe call's input. Leave it out of this plan: it needs an audio model at run time, which is a new dependency and an ADR of its own.
+- [x] Round 2 of the local experiments: prompt C stood (few-shot, change questions, propose-then-confirm, audio
+  tags and native video did not beat it).
+- [x] Model: the blind comparison put Sonnet at 75% against the local 8B's 56%, Haiku's 67% and Opus's 83%. The
+  maintainer chose Sonnet on the subscription, with no metered API (memory: no paid frontier API).
+- [x] Input: dense frames at 1280 px and no extra text, from the tuning results above.
 
 ### Task 1: ADR 0104 and the index
 
 **Files:**
-- Create: `docs/adr/0104-pass1-v3-prose-description.md`
+- Create: `docs/adr/0104-shot-descriptions-by-sonnet-through-claude-code.md`
 - Modify: `docs/adr/README.md` (one index line after 0103)
 
 **Inputs:** n/a (docs).
@@ -76,187 +131,174 @@ Round 2 of the experiments is running. Its results are in the spike folder's `ro
 - [ ] **Step 1: Write the ADR**
 
 ```markdown
-# 0104. Pass 1 v3 adds a prose description beside the structured notes
+# 0104. Shot descriptions by Sonnet through Claude Code, from dense frames
 
-**Status:** Proposed (the maintainer approved prompt C on 2026-12-10: "switch pass 1 to prompt C"; the format choice below awaits approval)
+**Status:** Proposed (the maintainer chose Sonnet on the subscription on 2026-12-10; this record awaits approval)
 **Date:** 2026-12-10
-**Builds on:** ADR 0039 and 0040 (pass 1's prompt and schema), ADR 0103 and the event-description plan (the measurements).
+**Builds on:** ADR 0103 (Gemini once, for a reference), `docs/research/2026-12-10-pass1-model-comparison.md`.
+**Amends:** the 2026-11-24 rule that copyrighted footage goes only to the maintainer's own backends (CLAUDE.md),
+for this one step.
 
 ## Context
-On 150 hand-checked events in chapter 1, today's pass 1 (structured JSON, one frame every 2 s) caught 41%. A plain
-prose prompt on frames picked where the picture changes most caught 58% (C beat pass 1 on 46 events, lost on 9).
-Pass 1's structured fields are load-bearing: the speaker-first bible matches people across shots by `appearance`
-and finds "the person on the left" by `position`, and pass 2's input schema requires them.
+- **The local 8B misses fast action.** Pass 1's structured notes catch 41% of 150 hand-checked events in chapter 1,
+  and the best local prose prompt 58%.
+- **Blind comparison of models:** Sonnet 75%, Opus 83%, Haiku 67%.
+- **Tuning Sonnet's input** found one change that helps: dense frames, 4 per second, at most 16, at 1280 px. They
+  scored 81-82% against 70% on the tuning shots, and 78% against 72% on a fresh scene (pooled 29-8, p < 0.001).
+  Adding dialogue, the cast's appearances or the previous shot's frames did not help, and 768 px hurt.
+- **Isolation matters.** Describing several shots in one session leaked content between neighbouring shots.
 
 ## Decision
-- A new pass 1 version, `pass1-v3`, makes two calls per shot. The structured call is v2's, unchanged. A new
-  "describe" call sends frames picked by motion (both edges, plus up to 6 change peaks at least 0.15 s apart) and
-  asks for prose: what happens, in order.
-- The prose is stored in the result envelope as `description: {text, frame_times}`, beside `observation`. v2
-  readers ignore it.
-- Pass 2 gets each shot's description (new bundle `pass2-bundle-v4`, prompts `pass2-v5` and `pass2-v5w`) and is
-  told to treat it as the main evidence of action.
-- A describe answer that loops or runs to the length limit fails retryable; it never becomes a result.
+- **A new maintainer-side step, `fleet-describe`,** writes one prose description per shot piece. It runs one
+  isolated `claude -p --model sonnet` process per piece, on the maintainer's Claude subscription, allowed only the
+  Read tool, in a temp folder holding only that piece's frames.
+- **It checks the call's event stream** and refuses a description unless every frame file was read.
+- **Pass 1's structured call is unchanged** and stays local. Pass 2 and the scene editor read the description as the
+  main evidence of what happens.
+- **The description is derived text.** It stays in the footage folder, never in the repo.
 
 ## Consequences
-- Pass 1 takes about twice as long: about 7 s more per shot on the RX 9070.
-- Every scene's pass 1 and pass 2 results become out of date, and the runner re-runs them.
-- The scene editor can show what happens in each shot, not only who is in it.
+- **Frames of the game leave the maintainer's machines** for Anthropic, about 1,000 per chapter.
+- **Chapter 1 costs about 190 calls,** and in the probe each call used about 31k new and 55k cached input tokens.
+  That counts against the subscription's limits, not a bill. A limit hit stops the step; a re-run resumes.
+- **Runs are not byte-reproducible.** Claude Code has no seed, so two runs of the same shot differ slightly. Two
+  judges' scores of separate runs agreed within 1 point.
 
 ## Trade-offs
 | Chosen | Rejected | What we give up | Revisit when |
 |---|---|---|---|
-| Two calls (structured + prose) | One call with a prose field inside the JSON | Half the pass 1 time | A one-call version is measured within 2 points of two calls |
-| Prose beside the JSON | Prose replacing the JSON | Nothing the bible needs | The bible stops reading per-person fields |
-| Motion-picked frames for prose | v2's evenly spaced frames | Predictable frame counts | A video-native runtime replaces loose frames |
-| No sound in pass 1 yet | Sound tags as input now | The jolts and impacts the picture misses | Sound tags cover most fast events (round 2, E4) |
+| Sonnet via Claude Code on the subscription | The local 8B (58% at best) | Frames stay on our machines; the step works offline | A local model reaches about 75% on the key |
+| Sonnet | Opus (83%) | About 8 points of recall | Opus's limits allow a chapter a day |
+| Subscription | The metered API (Batch: about $2-4 per chapter for Sonnet) | A seed, `--bare` isolation, and no shared limits with interactive work | Subscription limits block chapter runs |
+| One isolated call per piece | Batches of shots per call | About 30% more tokens per shot | Never: batching leaked between shots |
+| Dense frames, 1280 px | Motion-picked frames (about 40% fewer tokens) | Some tokens; slightly more "stays still" false claims | The false claims matter in pass 2 |
+| No dialogue, cast or neighbour frames | Adding them | Nothing measured | A new prompt is tuned |
 
 ## Alternatives considered
-- **Gemini in the pipeline:** 79% on the earlier key, but it breaks the $0 and local-footage decisions (ADR 0103).
-- **A bigger local model (30B-A3B):** measured worse than the 8B.
+- **Gemini in the pipeline:** 79% on the earlier key, but not on a plan the maintainer already pays for (ADR 0103).
+- **The Agent SDK with an API key:** metered, which the maintainer ruled out.
 ```
 
 - [ ] **Step 2: Add the index line** after 0103's in `docs/adr/README.md`:
 
 ```markdown
-| [0104](0104-pass1-v3-prose-description.md) | Pass 1 v3 adds a prose description, from motion-picked frames, beside the structured notes; pass 2 reads it as the main evidence of action | Proposed |
+| [0104](0104-shot-descriptions-by-sonnet-through-claude-code.md) | Shot descriptions by Sonnet through Claude Code on the subscription, from dense frames, one isolated call per piece | Proposed |
 ```
 
 - [ ] **Step 3: Commit**
 
 ```bash
-git add docs/adr/0104-pass1-v3-prose-description.md docs/adr/README.md
-git commit -m "docs(adr): 0104 pass 1 v3 adds a prose description beside the structured notes"
+git add docs/adr/0104-shot-descriptions-by-sonnet-through-claude-code.md docs/adr/README.md
+git commit -m "docs(adr): 0104 shot descriptions by Sonnet through Claude Code"
 ```
 
-### Task 2: Motion-picked frame times
+### Task 2: Dense frame picks
 
 **Files:**
-- Create: `worker/src/fleet_worker/motion.py`
-- Modify: `worker/src/fleet_worker/pass1.py` (add `thumbnails()`; add `times=` to `extract_frames`)
-- Test: `worker/tests/test_motion.py` (new); `worker/tests/test_pass1.py` (two tests)
+- Create: `worker/src/fleet_worker/dense.py`
+- Modify: `worker/src/fleet_worker/pass1.py` (add `frame_times()`; add `times=` to `extract_frames`)
+- Test: `worker/tests/test_dense.py` (new); `worker/tests/test_pass1.py` (two tests)
 
 **Interfaces:**
-- Produces: `motion.pick_times(thumbs: list[tuple[float, bytes]], duration: float, edge: float, *, min_gap: float = 0.15, max_peaks: int = 6, window: float = 0.1, threshold: float = 1.0) -> list[float]`, sorted and distinct.
-- Produces: `pass1.thumbnails(path: Path, expired: Callable[[], bool] = ...) -> tuple[float, list[tuple[float, bytes]]]`, returning the duration and (time, 64×36 grey bytes) for every frame, times from the shot's start. It applies the same caps and errors as `extract_frames`.
-- Produces: `pass1.extract_frames(path, cfg, expired=..., times: list[float] | None = None)`. When `times` is given it is used instead of `plan_frame_times`.
+- Produces: `dense.pick(times: list[float], duration: float, *, edge: float = 0.2, fps: float = 4.0, cap: int = 16) -> list[int]`.
+  It returns indexes into `times`, sorted and distinct, with at least one index when `times` is non-empty.
+- Produces: `pass1.frame_times(path: Path, expired: Callable[[], bool] = ...) -> tuple[float, list[float]]`: the
+  duration, and every decoded frame's time from the shot's own start. The same caps and errors as `extract_frames`.
+- Produces: `pass1.extract_frames(path, cfg, expired=..., times: list[float] | None = None)`. When `times` is given,
+  it is used instead of `plan_frame_times`.
 
-**Inputs:** pixel motion only. *Test later:* sound-tag times as extra picks (Task 0, step 2). *Not needed:* optical flow; round 1's camera-compensated motion matched chance on the fast events.
+**Inputs:** frame times only. *Not needed:* motion; at 4 fps the motion pick added nothing in tuning.
 
-- [ ] **Step 1: Write the failing tests** in `worker/tests/test_motion.py`
+- [ ] **Step 1: Write the failing tests** in `worker/tests/test_dense.py` (ported from the spike's `dense_pick`, which produced the measured 81%)
 
 ```python
-from fleet_worker.motion import pick_times
-
-W = 64 * 36
+from fleet_worker.dense import pick
 
 
-def flat(v: int) -> bytes:
-    return bytes([v]) * W
+def grid(seconds, fps=60):
+    return [i / fps for i in range(round(seconds * fps))]
 
 
-def clip(values, fps=60):
-    return [(i / fps, flat(v)) for i, v in enumerate(values)]
+def test_a_two_second_shot_gets_four_per_second_between_the_edges():
+    t = grid(2.0)
+    got = [t[i] for i in pick(t, 2.0)]
+    assert got[0] == t[12] and abs(got[-1] - 1.8) < 0.02  # 0.2 s edges
+    assert len(got) == 7  # 0.2, 0.45, ... 1.7, then the 1.8 edge
 
 
-def test_a_still_shot_gets_only_its_two_edge_frames():
-    thumbs = clip([10] * 120)  # 2 s, no change at all
-    assert pick_times(thumbs, 2.0, 0.2) == [thumbs[12][0], thumbs[108][0]]
+def test_a_long_shot_is_capped_at_sixteen_spread_over_the_whole_shot():
+    t = grid(8.0)
+    got = pick(t, 8.0)
+    assert len(got) == 16 and t[got[0]] < 0.3 and t[got[-1]] > 7.7
 
 
-def test_a_change_peak_is_picked_between_the_edges():
-    values = [10] * 60 + [200] * 60  # a cut-like change at 1.0 s
-    times = pick_times(clip(values), 2.0, 0.2)
-    assert len(times) == 3 and 0.95 <= times[1] <= 1.15
+def test_a_shot_under_one_second_takes_every_frame_up_to_the_cap():
+    assert pick(grid(0.1), 0.1) == list(range(6))
+    assert len(pick(grid(0.9), 0.9)) == 16
 
 
-def test_peaks_closer_than_min_gap_count_once_and_at_most_max_peaks_are_kept():
-    values = [(i * 37) % 256 for i in range(240)]  # changes everywhere for 4 s
-    times = pick_times(clip(values), 4.0, 0.2, max_peaks=3)
-    assert len(times) == 5  # 2 edges + 3 peaks
-    assert all(b - a >= 0.15 for a, b in zip(times, times[1:]))
-
-
-def test_a_very_short_shot_gets_two_distinct_times_inside_it():
-    thumbs = clip([10, 90, 10, 90, 10], fps=60)  # 0.083 s, like s006's shortest shots
-    times = pick_times(thumbs, 5 / 60, 0.2)
-    assert len(times) == len(set(times)) >= 2
-    assert all(0 <= t <= 5 / 60 for t in times)
+def test_picks_are_distinct_and_never_empty():
+    assert pick([0.0], 1 / 60) == [0]
+    t = grid(1.2, fps=8)  # a low frame rate: several wanted times share a frame
+    got = pick(t, 1.2)
+    assert got == sorted(set(got)) and got
 ```
 
 - [ ] **Step 2: Run them to see them fail**
 
-Run: `cd worker && uv run pytest tests/test_motion.py -q`
-Expected: FAIL with `ModuleNotFoundError: No module named 'fleet_worker.motion'`.
+Run: `cd worker && uv run pytest tests/test_dense.py -q`
+Expected: FAIL with `ModuleNotFoundError: No module named 'fleet_worker.dense'`.
 
-- [ ] **Step 3: Implement `motion.py`** (ported from the spike's `motion_pick`, which produced the measured 58%)
+- [ ] **Step 3: Implement `dense.py`**
 
 ```python
-"""Pick the frames of a shot where the picture changes most (pass1-v3's describe call; ADR 0104).
-
-Anime holds a drawing for several frames, so each frame is compared with the one about `window` seconds earlier,
-not the previous one. Pure: grey thumbnails in, times out."""
-
-
-def _diff(a: bytes, b: bytes) -> float:
-    return sum(abs(x - y) for x, y in zip(a, b)) / len(a)
+"""Pick a shot's frames for the describe step (ADR 0104): 4 per second from the edge, at most 16, spread evenly.
+Pure: frame times in, indexes out. The values are the ones the tuning measured; changing them is a new describe
+version."""
 
 
-def pick_times(thumbs, duration, edge, *, min_gap=0.15, max_peaks=6, window=0.1, threshold=1.0):
-    times = [t for t, _ in thumbs]
-    edge = min(edge, duration / 4)
-
-    def nearest(t):
-        return min(range(len(times)), key=lambda i: abs(times[i] - t))
-
-    picks = sorted({nearest(edge), nearest(duration - edge)})
-    if len(picks) == 1 and len(times) > 1:  # a shot too short for two edge frames: first and last
-        picks = [0, len(times) - 1]
-    diff = [0.0] * len(thumbs)
-    for i in range(len(thumbs)):
-        j = i
-        while j > 0 and times[i] - times[j] < window:
-            j -= 1
-        if j < i:
-            diff[i] = _diff(thumbs[i][1], thumbs[j][1])
-    peaks: list[int] = []
-    cands = [
-        (d, i)
-        for i, d in enumerate(diff)
-        if d > threshold
-        and all(
-            d >= diff[k]
-            for k in range(len(thumbs))
-            if k != i and abs(times[k] - times[i]) <= min_gap
-        )
-    ]
-    for _, i in sorted(cands, reverse=True):
-        if len(peaks) >= max_peaks:
-            break
-        if all(abs(times[i] - times[k]) >= min_gap for k in picks + peaks):
-            peaks.append(i)
-    return [times[i] for i in sorted(set(picks + peaks))]
+def pick(times, duration, *, edge=0.2, fps=4.0, cap=16):
+    if not times:
+        return []
+    if duration < 1.0:
+        idx = list(range(len(times)))
+    else:
+        edge = min(edge, duration / 4)
+        want, t = [], edge
+        while t <= duration - edge + 1e-6:
+            want.append(t)
+            t += 1 / fps
+        if want[-1] < duration - edge - 0.05:
+            want.append(duration - edge)
+        idx = sorted({min(range(len(times)), key=lambda i: abs(times[i] - w)) for w in want})
+    if len(idx) > cap:
+        idx = [idx[round(j * (len(idx) - 1) / (cap - 1))] for j in range(cap)]
+    return sorted(set(idx))
 ```
 
 - [ ] **Step 4: Run the tests to see them pass**
 
-Run: `cd worker && uv run pytest tests/test_motion.py -q`
+Run: `cd worker && uv run pytest tests/test_dense.py -q`
 Expected: 4 passed.
 
-- [ ] **Step 5: Add `thumbnails()` and `extract_frames(times=)`** in `pass1.py`.
-  - `thumbnails` opens the file the same way `extract_frames` does: the same `av.open(..., format="mp4", options={"protocol_whitelist": "file"})`, `_duration_seconds`, `_start_seconds`, `_check_caps`, the same `_bad_input` errors, and the `expired()` check per frame.
-  - For each frame it appends `(float(frame.time or 0.0) - start, bytes(frame.reformat(width=64, height=36, format="gray").planes[0])[:64 * 36])`.
-  - In `extract_frames`, replace the line that calls `plan_frame_times(seconds, cfg)` with `wanted = times if times is not None else plan_frame_times(seconds, cfg)`, and use `wanted` below it.
+- [ ] **Step 5: Add `frame_times()` and `extract_frames(times=)`** in `pass1.py`.
+  - `frame_times` opens the file the same way `extract_frames` does: the same `av.open(..., format="mp4",
+    options={"protocol_whitelist": "file"})`, `_duration_seconds`, `_start_seconds`, `_check_caps`, the same
+    `_bad_input` errors, and the `expired()` check per frame. It returns `float(frame.time or 0.0) - start` for each
+    decoded frame.
+  - In `extract_frames`, add the keyword `times: list[float] | None = None`. Replace the call to
+    `plan_frame_times(seconds, cfg)` with `wanted = times if times is not None else plan_frame_times(seconds, cfg)`,
+    and use `wanted` below it.
 
-  Add these tests to `test_pass1.py`:
+  Add these tests to `test_pass1.py` (use the module's existing `make_mp4` helper and `shot` fixture):
 
 ```python
-def test_thumbnails_cover_every_frame_from_the_shots_own_start(tmp_path):
+def test_frame_times_cover_every_frame_from_the_shots_own_start(tmp_path):
     path = tmp_path / "c.mp4"
     make_mp4(path, seconds=1, fps=10, start_seconds=5)
-    duration, thumbs = pass1.thumbnails(path)
-    assert len(thumbs) == 10 and thumbs[0][0] == pytest.approx(0, abs=0.01)
-    assert all(len(g) == 64 * 36 for _, g in thumbs) and duration == pytest.approx(1, abs=0.15)
+    duration, times = pass1.frame_times(path)
+    assert len(times) == 10 and times[0] == pytest.approx(0, abs=0.01)
+    assert duration == pytest.approx(1, abs=0.15)
 
 
 def test_extract_frames_uses_given_times_instead_of_the_plan(shot):
@@ -266,164 +308,218 @@ def test_extract_frames_uses_given_times_instead_of_the_plan(shot):
 
 - [ ] **Step 6: Run the narrow tests to see them pass**
 
-Run: `cd worker && uv run pytest tests/test_motion.py tests/test_pass1.py -q`
+Run: `cd worker && uv run pytest tests/test_dense.py tests/test_pass1.py -q`
 Expected: all pass.
 
 - [ ] **Step 7: Commit**
 
 ```bash
-git add worker/src/fleet_worker/motion.py worker/src/fleet_worker/pass1.py worker/tests/test_motion.py worker/tests/test_pass1.py
-git commit -m "feat(worker): pick a shot's frames where the picture changes most (ADR 0104)"
+git add worker/src/fleet_worker/dense.py worker/src/fleet_worker/pass1.py worker/tests/test_dense.py worker/tests/test_pass1.py
+git commit -m "feat(worker): dense frame picks for shot descriptions (ADR 0104)"
 ```
 
-### Task 3: The pass1-v3 version and its describe call
+### Task 3: `fleet-describe`: one isolated Sonnet call per piece
 
 **Files:**
-- Create: `worker/src/fleet_worker/prompts/pass1-v3.txt` (copy `pass1-v2.txt`; change only its header line to name v3 and ADR 0104)
-- Create: `worker/src/fleet_worker/schemas/pass1-v3.json` (copy `pass1-v2.json` byte for byte)
-- Create: `worker/src/fleet_worker/prompts/pass1-v3-describe.txt`
-- Modify: `worker/src/fleet_worker/pass1.py` (`DescribeConfig`, the `VERSIONS["pass1-v3"]` entry, `looped()`, the describe call, the envelope); `worker/src/fleet_worker/cli.py:20` (list pass1-v3 in the help text); `worker/README.md` (the versions table)
-- Test: `worker/tests/test_pass1_v3.py` (new)
+- Create: `worker/src/fleet_worker/describe.py`, `worker/src/fleet_worker/describe_cli.py`, `worker/src/fleet_worker/prompts/describe-v1.txt`
+- Modify: `worker/pyproject.toml` (`fleet-describe = "fleet_worker.describe_cli:entry"` under `[project.scripts]`); `worker/README.md` (a short section)
+- Test: `worker/tests/test_describe.py` (new)
 
 **Interfaces:**
-- Consumes: `motion.pick_times`, `pass1.thumbnails`, `pass1.extract_frames(times=)` from Task 2.
-- Produces: the result envelope of a v3 job gains `"description": {"text": str, "frame_times": list[float]}`. A v2 job's envelope is unchanged.
-- Produces: `pass1.looped(text: str) -> bool`.
+- Consumes: `dense.pick`, `pass1.frame_times`, `pass1.extract_frames(times=)` from Task 2.
+- Produces: `<data>/<scene>/describe/<shot:03d>-<piece>.json` holding
+  `{"version": "describe-v1", "model": "sonnet", "input_sha256": str, "frame_times": [float], "text": str, "usage": {...}}`.
+- Produces: `describe.describe_piece(clip: Path, sha256: str, run=subprocess.run) -> dict`, the document above.
+  `describe.Limit(Exception)` is raised when the subscription's limit stops a call.
 
-**Inputs:** frames only. *Test later:*
-- the shot's dialogue lines with their times, which could anchor actions to speech but risk the model transcribing them;
-- sound tags (Task 0).
+**Inputs:** frames only. *Not needed:* dialogue, cast appearances and neighbour frames; tuning measured each as no
+gain or a loss. *Test later:* sound tags near events (round 2 found them relevant for 8% of events).
 
-*Not needed:* the bible. It caused wrong-person claims in test 3.
-
-- [ ] **Step 1: Write the describe prompt** `pass1-v3-describe.txt`. Use prompt C, or Task 0's ruling. The first line is a header that is not sent, the way v2's is; follow `load_prompt`'s convention for comments, and check `test_the_prompt_file_is_final_cites_its_checklist_and_that_header_is_not_sent` for the exact form.
+- [ ] **Step 1: Write the prompt** `describe-v1.txt`. The base instruction is the measured one, word for word. The
+  first and last sentences are the wrapper that names the files, as in the probe. `{files}` is filled in at run time.
 
 ```text
-# pass1-v3-describe (ADR 0104). Final: changing any word is a new version.
-You are describing one shot of a video game cutscene for people who cannot see it. These frames are in time order with their times. Describe what happens in this shot, in order: who and what is on screen, what they do, and any event. Do not use names; describe people and creatures by their appearance. Report only what is visible. Do not copy subtitles or other on-screen text. Write plain prose in the present tense.
+# describe-v1 (ADR 0104). Final: changing any word is a new version.
+The frames of one shot are these JPEG files in the current folder, named by order and time (f<k>_t<seconds>.jpg): {files}. Open all of them with the Read tool in a single turn, as parallel calls.
+You are describing one shot of a video game cutscene for people who cannot see it. These frames are in time order with their times. Describe what happens in this shot, in order: who and what is on screen, what they do, and any event. Do not use names; describe people and creatures by their appearance. Report only what is visible. Write plain prose in the present tense.
+Reply with the description only.
 ```
 
-The sentence "Do not copy subtitles or other on-screen text." is new compared with C. It closes review focus 5. Say so in the ledger, because it is the only change from the measured prompt.
-
-- [ ] **Step 2: Write the failing tests** in `worker/tests/test_pass1_v3.py`. Reuse `FakeOllama`, `chat_stream`, `GOOD`, `MODEL` and `DIGEST` by importing them from `test_pass1`, and build the job with `dataclasses.replace(JOB, prompt_version="pass1-v3")`.
+- [ ] **Step 2: Write the failing tests** in `worker/tests/test_describe.py`. A fake `run` stands in for
+  `subprocess.run`; it returns a `CompletedProcess` whose stdout is stream-json lines.
 
 ```python
-import dataclasses
 import json
-import shutil
+import subprocess
 
 import pytest
-from fleet_worker import pass1
-from fleet_worker.loop import JobFailed
-from test_pass1 import DIGEST, GOOD, JOB, MODEL, FakeOllama, shot  # noqa: F401 (shot is a fixture)
+from fleet_worker import describe
+from test_pass1 import shot  # noqa: F401 (a fixture: a 5 s test clip)
 
-V3 = dataclasses.replace(JOB, prompt_version="pass1-v3")
 PROSE = "A figure in a red coat runs toward the camera, then stops and raises a hand."
 
 
-def run3(shot_path, ollama):
-    runner = pass1.make_pass1(ollama.client(), {MODEL: DIGEST})
-    return json.loads(runner(V3, lambda: None, fetch_input=lambda d: shutil.copyfile(shot_path, d)))
-
-
-def test_v3_keeps_the_structured_observation_and_adds_the_description(shot):
-    doc = run3(shot, FakeOllama(json.dumps(GOOD), PROSE))
-    assert doc["observation"] == GOOD and doc["prompt_version"] == "pass1-v3"
-    assert doc["description"]["text"] == PROSE
-    assert doc["description"]["frame_times"] == sorted(doc["description"]["frame_times"])
-
-
-def test_the_describe_call_sends_one_message_per_frame_with_its_time_and_no_schema(shot):
-    ollama = FakeOllama(json.dumps(GOOD), PROSE)
-    doc = run3(shot, ollama)
-    body = ollama.requests[1]
-    assert "format" not in body and body["options"]["use_mmap"] is False
-    framed = [m for m in body["messages"] if m.get("images")]
-    assert len(framed) == len(doc["description"]["frame_times"])
-    assert framed[0]["content"].startswith("Frame 1 of ")
-
-
-def test_a_looping_description_fails_retryable_and_quotes_nothing(shot):
-    loop = "he raises his hand and " * 40
-    with pytest.raises(JobFailed) as e:
-        run3(shot, FakeOllama(json.dumps(GOOD), loop))
-    assert e.value.kind == "bad_output" and e.value.retryable and "raises" not in str(e.value)
-
-
-def test_an_empty_description_fails_retryable(shot):
-    with pytest.raises(JobFailed) as e:
-        run3(shot, FakeOllama(json.dumps(GOOD), "   "))
-    assert e.value.kind == "bad_output" and e.value.retryable
-
-
-def test_a_v2_job_makes_one_call_and_no_description(shot):
-    ollama = FakeOllama(json.dumps(GOOD))
-    out = json.loads(
-        pass1.make_pass1(ollama.client(), {MODEL: DIGEST})(
-            JOB, lambda: None, fetch_input=lambda d: shutil.copyfile(shot, d)
-        )
+def stream(reads, text=PROSE, subtype="success", is_error=False):
+    lines = [{"type": "system", "subtype": "init"}]
+    lines.append(
+        {
+            "type": "assistant",
+            "message": {
+                "content": [
+                    {"type": "tool_use", "name": "Read", "input": {"file_path": f"/tmp/x/{n}"}}
+                    for n in reads
+                ]
+            },
+        }
     )
-    assert "description" not in out and len(ollama.requests) == 1
+    lines.append(
+        {
+            "type": "result",
+            "subtype": subtype,
+            "is_error": is_error,
+            "result": text,
+            "usage": {"input_tokens": 4, "output_tokens": 300},
+        }
+    )
+    return "\n".join(json.dumps(x) for x in lines)
 
 
-@pytest.mark.parametrize(
-    "text,expected",
-    [
-        ("he raises his hand and " * 40, True),
-        (PROSE, False),
-        ("The door opens. The door opens. A man walks in and sits.", False),
-    ],
-)
-def test_looped_spots_a_phrase_repeated_to_the_limit(text, expected):
-    assert pass1.looped(text) is expected
+def fake(answers):
+    calls = []
+
+    def run(cmd, *, cwd, input, capture_output, text, timeout, check):
+        calls.append({"cmd": cmd, "cwd": cwd, "input": input})
+        names = sorted(p.name for p in __import__("pathlib").Path(cwd).iterdir())
+        out = answers.pop(0)(names)
+        return subprocess.CompletedProcess(cmd, 0, stdout=out, stderr="")
+
+    return run, calls
 
 
-def test_the_describe_prompt_forbids_copying_subtitles():
-    assert "Do not copy subtitles" in pass1.load_prompt("pass1-v3-describe")
+def test_a_piece_whose_every_frame_was_read_gets_its_description(shot):
+    run, calls = fake([lambda names: stream(names)])
+    doc = describe.describe_piece(shot, "ab" * 32, run=run)
+    assert (
+        doc["text"] == PROSE
+        and doc["version"] == "describe-v1"
+        and doc["input_sha256"] == "ab" * 32
+    )
+    assert doc["frame_times"] == sorted(doc["frame_times"]) and len(doc["frame_times"]) >= 2
+    cmd = calls[0]["cmd"]
+    assert (
+        cmd[:2] == ["claude", "-p"]
+        and "--model" in cmd
+        and cmd[cmd.index("--model") + 1] == "sonnet"
+    )
+    assert cmd[cmd.index("--allowedTools") + 1] == "Read" and "--strict-mcp-config" in cmd
+    assert "Bash" in cmd[cmd.index("--disallowedTools") + 1]
+
+
+def test_skipped_frames_retry_once_then_fail_without_a_description(shot):
+    run, calls = fake([lambda n: stream(n[:2]), lambda n: stream(n[:2])])
+    with pytest.raises(describe.Unread) as e:
+        describe.describe_piece(shot, "ab" * 32, run=run)
+    assert len(calls) == 2 and "2 of" in str(e.value) and "red coat" not in str(e.value)
+
+
+def test_skipped_frames_then_a_full_read_succeeds(shot):
+    run, calls = fake([lambda n: stream(n[:1]), lambda n: stream(n)])
+    assert describe.describe_piece(shot, "ab" * 32, run=run)["text"] == PROSE and len(calls) == 2
+
+
+@pytest.mark.parametrize("text", ["You've hit your session limit", "You've hit your weekly limit"])
+def test_a_usage_limit_raises_limit(shot, text):
+    run, _ = fake([lambda n: stream(n, text=text, subtype="error_during_execution", is_error=True)])
+    with pytest.raises(describe.Limit):
+        describe.describe_piece(shot, "ab" * 32, run=run)
+
+
+@pytest.mark.parametrize("text", ["   ", "he raises his hand and " * 40])
+def test_an_empty_or_looping_answer_is_refused(shot, text):
+    run, _ = fake([lambda n: stream(n, text=text), lambda n: stream(n, text=text)])
+    with pytest.raises(describe.BadAnswer):
+        describe.describe_piece(shot, "ab" * 32, run=run)
+
+
+def test_the_call_folder_holds_only_the_frames(shot):
+    seen = {}
+
+    def answer(names):
+        seen["names"] = names
+        return stream(names)
+
+    run, _ = fake([answer])
+    describe.describe_piece(shot, "ab" * 32, run=run)
+    assert seen["names"] and all(n.endswith(".jpg") and n.startswith("f") for n in seen["names"])
 ```
 
-Check `JobFailed`'s attribute names in `fleet_worker/loop.py` before you run these, and use the real ones.
+  Add a CLI test for resuming and for the limit:
+
+```python
+def test_the_cli_skips_finished_pieces_and_stops_on_a_limit(tmp_path, shot, monkeypatch):
+    from fleet_worker import describe_cli
+
+    scene = tmp_path / "ch1-s001"
+    (scene / "shots").mkdir(parents=True)
+    rows = ["shot\tpiece\tstart\tlength\tfile\tsha256"]
+    for k in (1, 2, 3):
+        (scene / "shots" / f"{k}.mp4").write_bytes(shot.read_bytes())
+        rows.append(f"{k:03d}\t1\t0\t5\tshots/{k}.mp4\t{k:064d}")
+    (scene / "manifest.tsv").write_text("\n".join(rows) + "\n", encoding="utf-8")
+    (scene / "describe").mkdir()
+    (scene / "describe" / "001-1.json").write_text(
+        json.dumps({"version": "describe-v1", "input_sha256": f"{1:064d}", "text": "x"}),
+        encoding="utf-8",
+    )
+    done = []
+
+    def piece(clip, sha, run=None):
+        if sha == f"{3:064d}":
+            raise describe.Limit("session limit")
+        done.append(sha)
+        return {"version": "describe-v1", "input_sha256": sha, "text": "y", "frame_times": [0.2]}
+
+    monkeypatch.setattr(describe, "describe_piece", piece)
+    rc = describe_cli.main(["--data", str(tmp_path), "--scene", "ch1-s001"])
+    assert rc == 3 and done == [f"{2:064d}"]
+    assert (scene / "describe" / "002-1.json").is_file() and not (
+        scene / "describe" / "003-1.json"
+    ).exists()
+```
 
 - [ ] **Step 3: Run them to see them fail**
 
-Run: `cd worker && uv run pytest tests/test_pass1_v3.py -q`
-Expected: FAIL (`KeyError: 'pass1-v3'`, and `looped` not defined).
+Run: `cd worker && uv run pytest tests/test_describe.py -q`
+Expected: FAIL with `ModuleNotFoundError: No module named 'fleet_worker.describe'`.
 
-- [ ] **Step 4: Implement.** In `pass1.py`:
-
-```python
-@dataclass(frozen=True)
-class DescribeConfig:
-    """pass1-v3's second call (ADR 0104): prose from frames picked where the picture changes most."""
-
-    prompt: str  # a prompt file name, e.g. "pass1-v3-describe"
-    min_gap: float
-    max_peaks: int
-    max_side: int
-    max_chars: int
-    options: dict[str, Any] = field(default_factory=dict)
-```
-
-- Add `describe: DescribeConfig | None = None` as the last field of `Pass1Config`.
-- Add the version entry:
-
-```python
-    "pass1-v3": Pass1Config(  # v2's structured call unchanged, plus the describe call (ADR 0104)
-        seconds_per_frame=2.0, min_frames=2, max_frames=8, edge_seconds=0.2, max_side=1280,
-        options={"temperature": 0, "seed": 0, "num_ctx": 12288, "num_predict": 2048, "use_mmap": False},
-        describe=DescribeConfig(
-            prompt="pass1-v3-describe", min_gap=0.15, max_peaks=6, max_side=1280, max_chars=4000,
-            options={"temperature": 0, "seed": 0, "num_ctx": 12288, "num_predict": 1024,
-                     "use_mmap": False, "repeat_penalty": 1.1},
-        ),
-    ),
-```
-
-- Add the loop check:
+- [ ] **Step 4: Implement `describe.py`.**
+  - **Constants** (the version; changing any is a new version): `VERSION = "describe-v1"`, `MODEL = "sonnet"`,
+    `FPS = 4.0`, `CAP = 16`, `EDGE = 0.2`, `MAX_SIDE = 1280`, `MAX_CHARS = 4000`, `TIMEOUT = 600`.
+  - **Exceptions:** `Unread`, `BadAnswer` and `Limit`, all subclasses of `DescribeError(Exception)`. Messages hold
+    codes and counts only, never model text.
+  - **`describe_piece(clip, sha256, run=subprocess.run)`:**
+    1. `duration, times = pass1.frame_times(clip)`, then `idx = dense.pick(times, duration, edge=EDGE, fps=FPS, cap=CAP)`.
+    2. `frames = pass1.extract_frames(clip, cfg, times=[times[i] for i in idx])`, where `cfg` is
+       `dataclasses.replace(pass1.VERSIONS["pass1-v2"], max_side=MAX_SIDE)`. Note in a comment that only `max_side`
+       is read from it.
+    3. In a `tempfile.TemporaryDirectory()`, write `f{k}_t{time:.2f}.jpg` for each frame (k from 1).
+    4. Fill the prompt's `{files}` with the names joined by spaces. Call `run(cmd, cwd=tmp, input=prompt,
+       capture_output=True, text=True, timeout=TIMEOUT, check=False)` with:
+       `["claude", "-p", "--model", MODEL, "--allowedTools", "Read", "--disallowedTools", "Bash,Write,Edit,WebFetch,WebSearch", "--permission-mode", "dontAsk", "--strict-mcp-config", "--max-turns", "40", "--output-format", "stream-json", "--verbose"]`.
+       On Windows, resolve `claude` with `shutil.which("claude")` first and fail clearly if it is missing.
+    5. **Parse the stream** line by line, skipping lines that are not JSON. Collect the base names of every `Read`
+       tool_use's `input.file_path`, and the last `result` event.
+    6. **No result event, or `is_error`:** raise `Limit` when the result text contains "limit"
+       (case-insensitive), otherwise `BadAnswer`.
+    7. **Not every frame name read:** retry the call once; then raise `Unread(f"read {k} of {n} frames")`.
+    8. **Text** = `result.strip()`. If it is empty, longer than `MAX_CHARS`, or `looped(text)`, retry once; then
+       raise `BadAnswer`.
+    9. Return the document, with `frame_times` set to `[f.time for f in frames]` and `usage` copied from the result
+       event.
+  - **`looped(text, n=5, times=4)`:** true when some run of n words repeats `times` or more.
 
 ```python
 def looped(text: str, n: int = 5, times: int = 4) -> bool:
-    """True when some n-word run repeats `times` or more: the long-prompt loop seen in testing."""
     words = text.lower().split()
     seen: dict[tuple[str, ...], int] = {}
     for i in range(len(words) - n + 1):
@@ -434,29 +530,37 @@ def looped(text: str, n: int = 5, times: int = 4) -> bool:
     return False
 ```
 
-- In `make_pass1`, **after** the structured result is built and still inside `pass1`, when `cfg.describe` is set:
-  1. Re-fetch the clip into a fresh temp dir, as the structured call does.
-  2. Call `thumbnails()` and `motion.pick_times(thumbs, duration, cfg.edge_seconds, min_gap=..., max_peaks=...)`.
-  3. Call `extract_frames(clip, cfg, expired, times=picked)`. Scaling uses `cfg.max_side`, which equals `describe.max_side` here. Record that equality in a comment.
-  4. Send one `/api/chat` with messages `[prompt] + [{"role": "user", "content": f"Frame {k} of {n}, t = {t:.2f} s", "images": [b64]}...] + [{"role": "user", "content": "Write the description now."}]`, with `think: False`, no `format`, and `describe.options`.
-  5. Reuse the length and token-floor guards: factor the body of `ask()` into a helper that takes `messages`, `format` and `options`.
-  6. Strip the text. If it is empty, `looped(text)` is true, or it is longer than `max_chars`, raise `JobFailed("bad_output", "description invalid", retryable=True)`. Never put the model's text in the message.
-  7. Set `result["description"] = {"text": text, "frame_times": [f.time for f in frames]}`.
+- [ ] **Step 5: Implement `describe_cli.py`.**
+  - `main(argv) -> int` with `--data` and `--scene` (check the scene id with the same pattern the runner uses), and
+    an optional `--limit N` (stop after N new pieces; for trials).
+  - Read `manifest.tsv` sorted by (shot, piece). For each row, skip it when `describe/<shot>-<piece>.json` exists
+    with the same `version` and `input_sha256` (the manifest's `sha256`).
+  - Otherwise call `describe.describe_piece`. Write the result atomically: a `.tmp` file, then `os.replace`.
+  - Print one line per piece: `shot 004 piece 1: 12 frames, 31k+55k in, 1.7k out`, with counts only.
+  - **On `Limit`:** print `stopped: Claude usage limit; N of M pieces done; run again later to resume`, return 3.
+  - **On `Unread` or `BadAnswer`:** print the piece and the code, continue, and return 1 at the end.
+  - **When every piece is done:** return 0.
+  - `entry()` calls `sys.exit(main(sys.argv[1:]))`.
 
-  The clip is fetched twice so the "only the JSON leaves this function" rule (Q157) holds without keeping the file across two model calls. That costs one extra download. If `fetch_input` is local, keep it simple. The alternative is to decode both frame sets in the first temp dir before any model call; **prefer that** if it keeps the code shorter. Either way, the clip is deleted before the first model call.
+- [ ] **Step 6: Run the tests to see them pass**
 
-- [ ] **Step 5: Run the tests to see them pass**
+Run: `cd worker && uv run pytest tests/test_describe.py tests/test_dense.py -q`
+Expected: all pass.
 
-Run: `cd worker && uv run pytest tests/test_pass1_v3.py tests/test_pass1.py tests/test_prompt_versions.py -q`
-Expected: all pass. If `test_prompt_versions` lists versions, add v3 and `pass1-v3-describe` to it.
+- [ ] **Step 7: Mutation check.** Run `scripts/mutate.py` on the every-frame-read check, the `Limit` branch and
+  `looped`. Every mutant must be killed.
 
-- [ ] **Step 6: Mutation check.** Run `scripts/mutate.py` on `looped` and on the empty-text guard; both mutants must be killed.
+- [ ] **Step 8: One real call (the maintainer's subscription, about 90k tokens).** Run it on one s007 piece:
+  `uv run --project worker fleet-describe --data "$FLEET_DATA" --scene ch1-s007 --limit 1`.
+  - Check that the output file exists and its text reads as a description.
+  - Record the token line in the ledger.
+  - Do not commit the output.
 
-- [ ] **Step 7: Commit**
+- [ ] **Step 9: Commit**
 
 ```bash
-git add worker/src/fleet_worker/pass1.py worker/src/fleet_worker/prompts/pass1-v3*.txt worker/src/fleet_worker/schemas/pass1-v3.json worker/src/fleet_worker/cli.py worker/README.md worker/tests/test_pass1_v3.py
-git commit -m "feat(worker): pass1-v3 adds a prose description from motion-picked frames (ADR 0104)"
+git add worker/src/fleet_worker/describe.py worker/src/fleet_worker/describe_cli.py worker/src/fleet_worker/prompts/describe-v1.txt worker/pyproject.toml worker/README.md worker/tests/test_describe.py
+git commit -m "feat(worker): fleet-describe writes shot descriptions with Sonnet through Claude Code (ADR 0104)"
 ```
 
 ### Task 4: Pass 2 reads the description
@@ -465,104 +569,122 @@ git commit -m "feat(worker): pass1-v3 adds a prose description from motion-picke
 - Modify: `worker/src/fleet_worker/pass2/bundle.py` (`scene_shots` and the shot dict it builds)
 - Create: `worker/src/fleet_worker/schemas/pass2-bundle-v4.json` (v3 plus `description` in each shot's `required` and `properties`)
 - Create: `worker/src/fleet_worker/prompts/pass2-v5.txt`, `pass2-v5w.txt` (copies of v4 and v4w, with the paragraph below)
-- Modify: `worker/src/fleet_worker/pass2/config.py` (`OPTIONS` entries for v5 and v5w, equal to v4's; `WINDOW_PROMPT = "pass2-v5w"`); `worker/src/fleet_worker/pass2/run.py:14` (`PROMPT = "pass2-v5"`)
+- Modify: `worker/src/fleet_worker/pass2/config.py` (`OPTIONS` entries for v5 and v5w, equal to v4's; `WINDOW_PROMPT = "pass2-v5w"`); `worker/src/fleet_worker/pass2/run.py` (`PROMPT = "pass2-v5"`)
 - Test: `worker/tests/test_pass2_bundle.py` (extend), and `worker/tests/pass2_fixtures.py` if a fixture writes pass 1 files
 
 **Interfaces:**
-- Consumes: Task 3's envelope `description.text`.
-- Produces: each bundle shot has `"description": str`. The pieces' texts are joined with `"\n"` in piece order, and a piece without a description contributes `""`, skipped in the join.
+- Consumes: Task 3's `describe/<shot>-<piece>.json` `text`.
+- Produces: each bundle shot has `"description": str`: its pieces' texts joined with `"\n"` in piece order. A missing
+  file, or one whose `version` is not `describe-v1`, contributes nothing.
 
-**Inputs:** pass 2 already sees the dialogue, the bible and the structured notes. *Use now:* the description. *Test later:* sound tags (Task 0). *Not needed:* frames in pass 2; ADR 0099's window work showed context size is the limit.
+**Inputs:** pass 2 already sees the dialogue, the bible and the structured notes. *Use now:* the description. *Not
+needed:* frames in pass 2; ADR 0099's window work showed context size is the limit.
 
-- [ ] **Step 1: Write the failing tests.** Follow the existing tests in `test_pass2_bundle.py` that write `pass1/<shot>-<piece>.json` files.
+- [ ] **Step 1: Write the failing tests.** Follow the existing tests in `test_pass2_bundle.py` that write
+  `pass1/<shot>-<piece>.json`. Read the helper names that exist, and use those.
 
 ```python
+def write_desc(data, scene, shot, piece, text):
+    d = data / scene / "describe"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / f"{shot:03d}-{piece}.json").write_text(
+        json.dumps({"version": "describe-v1", "input_sha256": "0" * 64, "text": text}),
+        encoding="utf-8",
+    )
+
+
 def test_a_shot_carries_its_pieces_descriptions_in_order(tmp_path):
-    write_pass1(tmp_path, shot=1, piece=1, obs=OBS, description="A man stands.")
-    write_pass1(tmp_path, shot=1, piece=2, obs=OBS, description="He turns and runs.")
-    shots = bundle.scene_shots(tmp_path, SCENE, 0.0)
-    assert shots[0]["description"] == "A man stands.\nHe turns and runs."
+    # two pieces of shot 1, each with a pass 1 result (existing helpers)
+    write_desc(tmp_path, SCENE, 1, 1, "A man stands.")
+    write_desc(tmp_path, SCENE, 1, 2, "He turns and runs.")
+    assert (
+        bundle.scene_shots(tmp_path, SCENE, 0.0)[0]["description"]
+        == "A man stands.\nHe turns and runs."
+    )
 
 
-def test_a_v2_piece_beside_a_v3_piece_gives_an_empty_part_not_an_error(tmp_path):
-    write_pass1(tmp_path, shot=1, piece=1, obs=OBS)  # v2: no description key
-    write_pass1(tmp_path, shot=1, piece=2, obs=OBS, description="He runs.")
+def test_a_piece_without_a_description_gives_an_empty_part_not_an_error(tmp_path):
+    write_desc(tmp_path, SCENE, 1, 2, "He runs.")  # piece 1 has none (a run stopped by a limit)
     assert bundle.scene_shots(tmp_path, SCENE, 0.0)[0]["description"] == "He runs."
 ```
-
-Read the helper names that exist (`write_pass1`, `OBS`, `SCENE` may be named differently) and use those. Add an optional `description` argument to the fixture writer if it has none.
 
 - [ ] **Step 2: Run them to see them fail**
 
 Run: `cd worker && uv run pytest tests/test_pass2_bundle.py -q`
 Expected: FAIL with `KeyError: 'description'`.
 
-- [ ] **Step 3: Implement.**
-  - In `scene_shots`, when reading each piece's envelope (today it keeps only `["observation"]`, about line 278), also keep `(env.get("description") or {}).get("text", "")`.
-  - Set `shot["description"] = "\n".join(t for t in texts if t)`.
-  - Leave `_merge_observations` unchanged.
+- [ ] **Step 3: Implement.** In `scene_shots`, for each row read `describe/<shot>-<piece>.json` when it exists and its
+  `version` is `describe-v1`, and keep its `text`. Set `description` to the non-empty texts joined with `"\n"`.
+  Leave `_merge_observations` unchanged.
 
-- [ ] **Step 4: Write the prompts.** Copy `pass2-v4.txt` to `pass2-v5.txt`. Change its header comment to `# pass2-v5 (pass2-v4 plus each shot's prose "description"; ADR 0104)` and add this paragraph right after the first INPUT paragraph:
+- [ ] **Step 4: Write the prompts.** Copy `pass2-v4.txt` to `pass2-v5.txt`. Change its header comment to
+  `# pass2-v5 (pass2-v4 plus each shot's prose "description"; ADR 0104)`, and add this paragraph right after the first
+  INPUT paragraph:
 
 ```text
-Each shot also has "description": the vision model's own account, in prose, of what happens in that shot, in order.
-Treat it as the main evidence of what happens; use the other shot fields for who looks like what and where they
-are. An empty "description" means only the other fields are known.
+Each shot also has "description": a careful account, in prose, of what happens in that shot, in order, from many
+frames. Treat it as the main evidence of what happens; use the other shot fields for who looks like what and where
+they are. It may say someone "stays still" when a small movement was missed, so do not state stillness from it
+alone. An empty "description" means only the other fields are known.
 ```
 
-Do the same for `pass2-v4w.txt` → `pass2-v5w.txt`. Add the `OPTIONS` entries and switch `PROMPT` and `WINDOW_PROMPT`.
+  Do the same for `pass2-v4w.txt` → `pass2-v5w.txt`. Add the `OPTIONS` entries and switch `PROMPT` and
+  `WINDOW_PROMPT`. The stillness sentence answers the false claims that dense frames added in tuning.
 
-- [ ] **Step 5: Run the narrow tests,** then all pass 2 tests
+- [ ] **Step 5: Run the narrow tests, then all pass 2 tests**
 
 Run: `cd worker && uv run pytest tests/test_pass2_bundle.py tests/test_prompt_versions.py -q && uv run pytest tests -q -k pass2`
-Expected: all pass. Fix fixtures that compare whole bundle dicts, by adding `"description": ""`.
+Expected: all pass. Fix fixtures that compare whole bundle dicts by adding `"description": ""`.
 
 - [ ] **Step 6: Commit**
 
 ```bash
 git add worker/src/fleet_worker/pass2 worker/src/fleet_worker/schemas/pass2-bundle-v4.json worker/src/fleet_worker/prompts/pass2-v5*.txt worker/tests
-git commit -m "feat(worker): pass 2 reads each shot's prose description (ADR 0104)"
+git commit -m "feat(worker): pass 2 reads each shot's description (ADR 0104)"
 ```
 
-### Task 5: The review app runs v3 and shows the description
+### Task 5: The review app runs Describe and shows the description
 
 **Files:**
-- Modify: `review/src/fleet_review/runner.py:173` (default `"pass1-v3"`)
+- Modify: `review/src/fleet_review/runner.py` (`steps_for`: a Describe step after Fetch for the pass1 type)
 - Modify: `review/src/fleet_review/editcontext.py` (`_notes` returns `"description"`)
-- Modify: `review/src/fleet_review/static/editor-plan.js` (`shotNote`/`shotNotes`) and `editor.js:140`, **only after the fleet-design steps**
-- Test: `review/tests/test_editcontext.py`, `review/tools/js-check.mjs` cases, `review/tests/test_runner*.py`
+- Modify: `review/src/fleet_review/static/editor-plan.js` (`shotNote`/`shotNotes`) and `editor.js`, **only after the fleet-design steps**
+- Test: `review/tests/test_editcontext.py`, `review/tests/test_runner*.py`, `review/tools/js-check.mjs` cases
 
-**Inputs:** n/a (display). The editor shows what pass 1 produced.
+**Inputs:** n/a (orchestration and display).
 
 - [ ] **Step 1: Write the failing Python tests**
 
 ```python
+def test_pass1_steps_end_with_describe_which_needs_no_token():
+    steps = runner.steps_for(runner.PASS1, runner.PASS1.defaults, SCOPE)
+    assert [s.key for s in steps][-1] == "describe" and steps[-1].needs_token is False
+    cmd = steps[-1].commands[0]
+    assert "fleet-describe" in cmd and cmd[cmd.index("--scene") + 1] == SCOPE.scene
+
+
 def test_notes_include_the_shots_description_in_piece_order(tmp_path):
-    write(
-        tmp_path,
-        "001-1.json",
-        {"observation": OBS, "description": {"text": "A man stands.", "frame_times": [0.2]}},
-    )
-    write(
-        tmp_path,
-        "001-2.json",
-        {"observation": OBS, "description": {"text": "He runs.", "frame_times": [0.2]}},
-    )
+    write(tmp_path, "001-1.json", {"observation": OBS})
+    write(tmp_path, "001-2.json", {"observation": OBS})
+    desc(tmp_path, "001-1.json", "A man stands.")
+    desc(tmp_path, "001-2.json", "He runs.")
     assert editcontext._notes(tmp_path, 1)["description"] == "A man stands.\nHe runs."
 
 
-def test_a_v2_result_has_an_empty_description(tmp_path):
+def test_a_shot_without_descriptions_has_an_empty_one(tmp_path):
     write(tmp_path, "001-1.json", {"observation": OBS})
     assert editcontext._notes(tmp_path, 1)["description"] == ""
 ```
 
-Also update the runner test that pins the default version to `pass1-v3`.
+  `desc` writes `{"version": "describe-v1", "text": ...}` to `describe/<name>` beside `pass1/`. Read the test
+  module's real helper names, and the runner tests' `SCOPE`, before writing these.
 
 - [ ] **Step 2: Run them to see them fail,** then implement.
-  - In `_notes`, collect `env.get("description", {}).get("text")` strings per piece and join them with `"\n"`. Keep the defensive `try` around the whole file read.
-  - Change the runner default.
+  - Add `PlannedStep("describe", "Describe", [uv("worker", "fleet-describe", "--data", str(s.data), "--scene", s.scene)], False)` after Fetch.
+  - Map exit code 3 to a step summary: "Stopped at the Claude usage limit: run again later to resume."
+  - In `_notes`, collect the `describe/` texts per piece and join them with `"\n"`. Keep the defensive `try`.
 
-  Run: `cd review && uv run pytest tests/test_editcontext.py -q`.
+  Run: `cd review && uv run pytest tests/test_editcontext.py tests/test_runner.py -q`.
 
 - [ ] **Step 3: The display, through the fleet-design steps** (`.claude/skills/fleet-design`):
   1. census the editor page;
@@ -571,23 +693,31 @@ Also update the runner test that pins the default version to `pass1-v3`.
   4. **get the maintainer's approval of the mockup**;
   5. build, adding a js-check case that a note with a description shows it first.
 
-  If approval is still pending when everything else is done, ship Tasks 1–4 and this task's steps 1–2, and leave the display as a follow-up in the PR body.
+  If approval is still pending when everything else is done, ship Tasks 1-4 and this task's steps 1-2, and leave the
+  display as a follow-up in the PR body.
 
 - [ ] **Step 4: Commit**
 
 ```bash
 git add review
-git commit -m "feat(review): run pass1-v3 by default; shot notes carry the description (ADR 0104)"
+git commit -m "feat(review): a Describe step after pass 1; shot notes carry the description (ADR 0104)"
 ```
 
 ### Task 6: Measure it on the real footage, then log it
 
 **Files:**
-- Modify: `docs/learning-log.md`; `docs/superpowers/plans/2026-12-09-event-description-pipeline.md` (a results row)
+- Modify: `docs/learning-log.md`; `docs/research/2026-12-10-pass1-model-comparison.md` (a section on the tuning and this run)
 
 **Inputs:** the hand-checked key (150 real events, outside the repo, read-only).
 
-- [ ] **Step 1: Ask the maintainer before using the GPU.** Re-run pass 1 v3 on s001, s006 and s007: 117 shots at about 14 s each, about 30 minutes. Then re-run pass 2 v5 on those scenes.
-- [ ] **Step 2: Score the descriptions** against the key, the way `rescore` did, with per-event judgement files kept outside the repo. The ship rule: recall within 3 points of the spike's C (58%) or better. If it falls short, find out why (the frame times or the new subtitle sentence) before merging.
-- [ ] **Step 3: Read three pass 2 scene descriptions** next to the old ones, and give the maintainer the review app link to compare them.
-- [ ] **Step 4: Learning-log entry.** Cover what was built, the numbers (recall, s/shot, re-run time), and any failure (record-failures rule). Commit, then `scripts/check.sh`, then ship with `scripts/ship-pr.sh --hold`: ADR 0104 is Proposed.
+- [ ] **Step 1: Ask the maintainer before the run.** It runs `fleet-describe` on s001, s006 and s007 (117 pieces) on
+  the subscription: about 10 million input tokens, mostly cached, and about 1 hour.
+- [ ] **Step 2: Score the descriptions blind** against the key, the way the tuning rounds did: a fresh judge,
+  relabelled sets, judgement files outside the repo. **The ship rule:** recall at least 78% on s006 + s007 and at
+  least 75% on s001 (the tuning's dense results minus about 3 points). If it falls short, find out why before
+  merging. The likely causes are the wrapper sentence and the one-turn read.
+- [ ] **Step 3: Re-run pass 2 v5 on the three scenes.** Read three scene descriptions next to the old ones, and give
+  the maintainer the review app link to compare them.
+- [ ] **Step 4: Learning-log entry.** Cover the tuning (every arm, with its number and tokens), the s001 validation,
+  the probe and this run (recall, tokens per piece, time per scene), and any failure (record-failures rule).
+  Commit, then `scripts/check.sh`, then ship with `scripts/ship-pr.sh --hold`: ADR 0104 is Proposed.
