@@ -16,6 +16,7 @@ The 2026-12-09 spike: 19 shots in four chapter 1 scenes, scored against a hand-m
 | B: motion-picked timed frames, events and creatures lists | 63% | 6 | 9.7 |
 | C: generic "what happens" prompt + bible cast list | 73% | 7 | 6.6 |
 | D: one targeted question per motion peak | A + 1 event | +3 | +3.1 |
+| E: Gemini 3.5 Flash on Vertex AI, video with audio at 4 fps | 79% | 1 | API, ~$0.006/shot |
 
 - Every version missed the four fast events: a mouth opening, claws reaching, a character pulled away, a slash.
 - Motion peaks don't mark them, because the camera moves throughout.
@@ -54,7 +55,8 @@ under 3 events is noise. Each configuration runs twice.
 | 4 | **Cue coverage** (no model): does an audio onset or camera-compensated motion peak fall within 0.5 s of each key event? | 0 | 70% or more of the fast events have a cue | under 50% (flag by shot type instead) |
 | 5 | **Dense 360p sampling + context shots + "Shot N" labels** | ~15 min | 2 or more events over C, with false claims not rising | fast-event recall unchanged |
 | 6 | **Qwen3-VL 30B-A3B for 1b** (partial offload; also ADR 0068's pending spike) | ~45 min | 2 or more events over the 8B, at no more than twice the time | otherwise |
-| 7 | **Gemini 3.5 on Vertex**, whole scene with audio, 1 and 4 fps (running 2026-12-09; credits expire 12-25) | cloud, ≤ $1 | Sets the upper bound | It is within 2 events of the local pipeline (cloud adds nothing) |
+| 7 | **Gemini 3.5 on Vertex**, per shot with audio, 1 and 4 fps (**done 2026-12-09**, $0.24 for four runs) | cloud | Sets the upper bound: **3.5 Flash at 4 fps caught 79% of events with 1 false claim** (Flash-Lite at 4 fps: 73%, 4 false claims). It caught the mouth opening and the slash; no run caught the pull. About $1.05 (Flash) or $0.22 (Flash-Lite) per chapter 1 pass. | It is within 2 events of the local pipeline (cloud adds nothing) |
+| 7b | **Oxford's animated-character AD code** (public, 2025): does it run on the RX 9070 under Windows, or on free Colab? | ~2 h of work | It runs: test 10 becomes adaptation, not a build | It needs CUDA-only pieces we can't run |
 | 8 | **Two-run agreement** on 1b | ~15 min | Agreed claims clearly more precise | otherwise |
 | 9 | **Grow the answer key** from 24 to about 60 events (Gemini drafts, the maintainer corrects) | cloud, cents | Needed before trusting differences of 1-3 events | n/a |
 | 10 | **Identity marks** (OWLv2 + SAM 2 + DINOv2, neutral P1/P2 tags) | 1-2 days of work | Wrong-person errors near zero | the tracker fails on stylised creatures, or the tools don't run on ROCm under Windows |
