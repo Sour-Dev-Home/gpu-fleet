@@ -388,7 +388,7 @@ def test_pass2_v4_tells_the_model_a_seen_character_is_present_and_silent():
     from fleet_worker.packaged import load_prompt
     from fleet_worker.pass2.config import OPTIONS
 
-    assert run.PROMPT == "pass2-v4"
+    assert run.PROMPT == "pass2-v5"
     prompt = load_prompt(run.PROMPT)
     assert '"via"' in prompt and '"seen"' in prompt and "does not speak" in prompt
     assert OPTIONS["pass2-v4"] == OPTIONS["pass2-v3"]  # only the prompt and the bundle changed
@@ -502,8 +502,8 @@ def test_the_default_version_is_unchanged(inp, tmp_path):
     out = tmp_path / "p.json"
     run.run_scene(inp, lambda b, n: good_answer(inp), "m:1", "d" * 64, CFG, 15.0, out)
     doc = json.loads(out.read_text(encoding="utf-8"))
-    assert doc["prompt_version"] == "pass2-v4" and doc["key"] == bundle.cache_key(
-        inp, "d" * 64, "pass2-v4"
+    assert doc["prompt_version"] == "pass2-v5" and doc["key"] == bundle.cache_key(
+        inp, "d" * 64, "pass2-v5"
     )
     assert "windows" not in doc
 

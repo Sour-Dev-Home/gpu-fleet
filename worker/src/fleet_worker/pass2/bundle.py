@@ -256,6 +256,18 @@ def _merge_observations(obs: list[dict]) -> dict:
     }
 
 
+def _described(path: Path) -> str:
+    """A piece's prose description (describe-v1, ADR 0104); "" if the file is missing, unreadable or another version."""
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return ""
+    if not isinstance(doc, dict) or doc.get("version") != "describe-v1":
+        return ""
+    text = doc.get("text")
+    return text if isinstance(text, str) else ""
+
+
 def scene_shots(data: Path, scene: str, start: float) -> list[dict] | Skip:
     """The scene's shots with their pieces' pass 1 observations merged (in piece order); times from the scene start."""
     path = data / scene / "manifest.tsv"
@@ -276,11 +288,13 @@ def scene_shots(data: Path, scene: str, start: float) -> list[dict] | Skip:
         if not result.is_file():
             return Skip(scene, f"no pass 1 result for shot {shot} piece {piece}")
         r["observation"] = json.loads(result.read_text(encoding="utf-8"))["observation"]
+        r["description"] = _described(data / scene / "describe" / f"{shot:03d}-{piece}.json")
         by_shot.setdefault(shot, []).append(r)
     out = []
     for shot, pieces in sorted(by_shot.items()):
         out.append({"shot": shot, "start": round(float(pieces[0]["start"]) - start, 3),
                     "length": round(sum(float(p["length"]) for p in pieces), 3),
+                    "description": "\n".join(p["description"] for p in pieces if p["description"]),
                     **_merge_observations([p["observation"] for p in pieces])})  # fmt: skip
     return out
 

@@ -65,23 +65,23 @@ def test_a_scene_too_big_for_one_call_runs_as_windows_and_logs_it(
     assert cli.main(_args(tmp_path)) == 0
 
     doc = json.loads((tmp_path / "data" / "ch1-s002" / "pass2.json").read_text("utf-8"))
-    assert doc["windows"] >= 2 and doc["prompt_version"] == "pass2-v4w"
-    assert {v for v, _ in run_env} == {"pass2-v4w"}
+    assert doc["windows"] >= 2 and doc["prompt_version"] == "pass2-v5w"
+    assert {v for v, _ in run_env} == {"pass2-v5w"}
     log = _last_log(tmp_path)
     assert log["windows"] >= 2 and log["failed_call"] is None
-    assert log["prompt_version"] == "pass2-v4w"
+    assert log["prompt_version"] == "pass2-v5w"
     out = capsys.readouterr().out
     assert "ch1-s002: written" in out and "courier" not in out
 
 
-def test_a_scene_that_fits_still_runs_as_one_call_with_pass2_v4(tmp_path, run_env):
+def test_a_scene_that_fits_still_runs_as_one_call_with_pass2_v5(tmp_path, run_env):
     assert cli.main(_args(tmp_path)) == 0
     doc = json.loads((tmp_path / "data" / "ch1-s002" / "pass2.json").read_text("utf-8"))
-    assert doc["prompt_version"] == "pass2-v4" and "windows" not in doc
-    assert {v for v, _ in run_env} == {"pass2-v4"}
+    assert doc["prompt_version"] == "pass2-v5" and "windows" not in doc
+    assert {v for v, _ in run_env} == {"pass2-v5"}
     log = _last_log(tmp_path)
     assert log["windows"] is None and log["failed_call"] is None
-    assert log["prompt_version"] == "pass2-v4"
+    assert log["prompt_version"] == "pass2-v5"
 
 
 def test_a_hand_made_pass2_is_skipped_and_logged_as_hand(tmp_path, run_env, capsys):

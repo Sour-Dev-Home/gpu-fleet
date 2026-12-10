@@ -22,7 +22,7 @@ def entry(inp, eid):
 
 def test_a_complete_scene_builds_a_bundle_that_meets_the_schema(tmp_path):
     _, inp = built(tmp_path)
-    assert validate_doc(inp.bundle, load_schema("pass2-bundle-v3")) == []
+    assert validate_doc(inp.bundle, load_schema("pass2-bundle-v4")) == []
     assert [e["id"] for e in inp.skeleton] == [
         "orientation",
         "box:demo_002:3",
@@ -44,7 +44,7 @@ def test_every_entry_tells_the_model_its_length_caps(tmp_path):
         assert e["brief_words"] == e["brief_max"] // 7 and e["full_words"] == e["full_max"] // 7, e[
             "id"
         ]
-    assert validate_doc(inp.bundle, load_schema("pass2-bundle-v3")) == []
+    assert validate_doc(inp.bundle, load_schema("pass2-bundle-v4")) == []
 
 
 def test_dialogue_holds_unplaced_lines_and_the_speaker_as_the_box_shows_it(tmp_path):
@@ -114,7 +114,7 @@ def test_a_character_only_seen_in_the_scene_is_in_the_cast_marked_seen(tmp_path)
     }
     guard = next(b for b in inp.bundle["bible"] if b["id"] == "char-02")
     assert guard["first_here"] is True and guard["first_entry"] is not None
-    assert validate_doc(inp.bundle, load_schema("pass2-bundle-v3")) == []
+    assert validate_doc(inp.bundle, load_schema("pass2-bundle-v4")) == []
 
 
 def test_a_speaker_with_only_a_seen_appearance_is_spoken_when_a_line_is_theirs(tmp_path):
@@ -133,13 +133,13 @@ def test_a_character_both_spoken_and_seen_in_a_scene_is_spoken_there(tmp_path):
     assert [b["via"] for b in inp.bundle["bible"]] == ["spoken"]
 
 
-def test_the_v3_bundle_schema_requires_via_on_every_bible_entry(tmp_path):
+def test_the_v4_bundle_schema_requires_via_on_every_bible_entry(tmp_path):
     _, inp = built(tmp_path)
     doc = json.loads(json.dumps(inp.bundle))
     del doc["bible"][0]["via"]
-    assert validate_doc(doc, load_schema("pass2-bundle-v3")) != []
+    assert validate_doc(doc, load_schema("pass2-bundle-v4")) != []
     doc["bible"][0]["via"] = "heard"
-    assert validate_doc(doc, load_schema("pass2-bundle-v3")) != []
+    assert validate_doc(doc, load_schema("pass2-bundle-v4")) != []
 
 
 def test_a_missing_pass1_result_skips_the_scene_with_its_reason(tmp_path):
@@ -462,7 +462,7 @@ def test_each_bible_entry_names_the_scene_shots_it_appears_in_both_kinds(tmp_pat
         "char-01": [2, 3, 5],
         "char-02": [4],
     }
-    assert validate_doc(inp.bundle, load_schema("pass2-bundle-v3")) == []
+    assert validate_doc(inp.bundle, load_schema("pass2-bundle-v4")) == []
 
 
 def _on_screen(tmp_path, texts, shot=2, script=None):
@@ -504,3 +504,61 @@ def test_a_subtitle_matches_through_case_and_apostrophes(tmp_path):
         script="looks like we\u2019re in the clear",
     )
     assert got == ["EXIT"]
+
+
+def write_desc(data, scene, shot, piece, text, version="describe-v1"):
+    d = data / scene / "describe"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / f"{shot:03d}-{piece}.json").write_text(
+        json.dumps({"version": version, "input_sha256": "0" * 64, "text": text}),
+        encoding="utf-8",
+    )
+
+
+def _two_piece_scene(tmp_path):
+    sd = tmp_path / "ch1-s002"
+    sd.mkdir(parents=True)
+    rows = [(1, 1, 100.0, 2.0), (1, 2, 102.0, 2.0), (2, 1, 104.0, 2.0)]
+    (sd / "manifest.tsv").write_text(
+        "shot\tpiece\tstart\tlength\tfile\tsha256\n"
+        + "".join(f"{s:03d}\t{p}\t{t:.3f}\t{n:.3f}\tx.mp4\t{'0' * 64}\n" for s, p, t, n in rows),
+        encoding="utf-8",
+    )
+    for s, p, _, _ in rows:
+        write(sd / "pass1" / f"{s:03d}-{p}.json", {"observation": _OBS})
+    return tmp_path
+
+
+_OBS = __import__("pass2_fixtures").OBS
+
+
+def test_a_shot_carries_its_pieces_descriptions_in_order(tmp_path):
+    data = _two_piece_scene(tmp_path)
+    write_desc(data, "ch1-s002", 1, 1, "A man stands.")
+    write_desc(data, "ch1-s002", 1, 2, "He turns and runs.")
+    shots = bundle.scene_shots(data, "ch1-s002", 0.0)
+    assert shots[0]["description"] == "A man stands.\nHe turns and runs."
+    assert shots[1]["description"] == ""
+
+
+def test_a_piece_without_a_description_gives_an_empty_part_not_an_error(tmp_path):
+    data = _two_piece_scene(tmp_path)
+    write_desc(data, "ch1-s002", 1, 2, "He runs.")  # piece 1 has none (a run stopped by a limit)
+    assert bundle.scene_shots(data, "ch1-s002", 0.0)[0]["description"] == "He runs."
+
+
+def test_a_wrong_version_or_unreadable_description_contributes_nothing(tmp_path):
+    data = _two_piece_scene(tmp_path)
+    write_desc(data, "ch1-s002", 1, 1, "Old text.", version="describe-v0")
+    (data / "ch1-s002" / "describe" / "001-2.json").write_text("{not json", encoding="utf-8")
+    write_desc(data, "ch1-s002", 2, 1, "Kept.")
+    shots = bundle.scene_shots(data, "ch1-s002", 0.0)
+    assert [s["description"] for s in shots] == ["", "Kept."]
+
+
+def test_the_v4_bundle_schema_requires_description_on_every_shot(tmp_path):
+    _, inp = built(tmp_path)
+    assert validate_doc(inp.bundle, load_schema("pass2-bundle-v4")) == []
+    doc = json.loads(json.dumps(inp.bundle))
+    del doc["shots"][0]["description"]
+    assert validate_doc(doc, load_schema("pass2-bundle-v4")) != []
