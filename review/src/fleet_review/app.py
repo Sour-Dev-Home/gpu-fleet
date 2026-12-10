@@ -286,13 +286,28 @@ def create_app(
             first.setdefault(s.chapter, s.scene)
         return first
 
+    def hand_stale():
+        """ADR 0102: (scene, doc) -> whether a hand-made pass2.json's inputs changed after Use. A scene whose inputs
+        cannot be read gets no item (never a failed queue); the rates are read once per queue load."""
+        rates = []
+
+        def stale(scene: str, doc: dict) -> bool:
+            try:
+                if not rates:
+                    rates.append(editor_rates())
+                return editor.is_stale(room(scene), *rates[0], doc)
+            except (SourceError, HTTPException, OSError, ValueError):
+                return False
+
+        return stale
+
     def extra_items(scenes):
         first = first_scenes(scenes)
         return (
             bible.queue_items(chapter_dirs(data, scenes), first, store, scene_orders(scenes))
             + names_items(scenes, first)
             + pass2review.scene_cards(
-                pass2review.queue_items(data, scenes, store)
+                pass2review.queue_items(data, scenes, store, hand_stale())
                 + pass2review.verdict_items(data, scenes, store)
             )
         )

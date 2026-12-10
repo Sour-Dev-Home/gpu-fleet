@@ -743,8 +743,12 @@ recovering a dead worker: live on 2026-11-29 (Colab run above).
      for a model's, `pass2.hand.json` for an earlier hand-made one); Undo in its toast puts that file back. Use needs
      `--table` unless the draft carries its own checks (one started from the model's answer does). **Stop using** moves the hand-made file aside to
      `pass2.hand.json`, so the next `fleet-pass2 run` writes the scene again. While a hand-made `pass2.json` is in
-     place, `fleet-pass2 run` leaves the scene alone (run log `status: "hand"`); it does not notice later changes to
-     the scene's borders, lines or names, so after such a change, Stop using and run pass 2, or edit again.
+     place, `fleet-pass2 run` leaves the scene alone (run log `status: "hand"`). Use records a hash of the scene's
+     inputs (`inputs_sha256`: its skeleton from the borders, shots and lines, and its script and names checks; ADR
+     0102). When they change, the scene's queue card says "Your hand-made pass 2 may be out of date." and opens the
+     editor: check the texts and Use again, or Stop using and run pass 2. A new speech rate does not count, and a
+     bible change is not noticed. No card without `--table`, or for a file made before ADR 0102 (Use it again to
+     start tracking it).
    - **Save speech rate** writes `<data>/review/speech-rate.json`; **Save T** writes `snap_t` to
      `<data>/review/pass2-config.json`. Pass 2 reads `speech-rate.json` and `pass2-config.json` on its next run.
      Delete `speech-rate.json` to go back to the provisional rate (`fallback_cps`, 15 characters a second), or
