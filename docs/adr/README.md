@@ -108,6 +108,7 @@ updated to point to it.
 | [0101](0101-compact-pinned-player-on-narrow-screens.md) | Under 62rem a page with a player pins a compact player to the top (amends 0091) | Accepted |
 | [0102](0102-flag-a-stale-hand-made-pass2.md) | Use records a hash of the scene's skeleton and checks in a hand-made `pass2.json`; the queue flags the scene when today's differs (amends 0100) | Accepted |
 | [0103](0103-gemini-once-for-a-reference.md) | Gemini on Vertex AI runs once before the credits expire (2026-12-25) to build a chapter 1 reference and a larger answer key; the pipeline stays local | Accepted |
+| [0104](0104-shot-descriptions-by-sonnet-through-claude-code.md) | Shot descriptions by Sonnet through Claude Code on the subscription, from dense frames, one isolated call per piece | Accepted |
 
 The decisions by theme, with the reasoning in short form, are in [docs/decisions.md](../decisions.md).
 
