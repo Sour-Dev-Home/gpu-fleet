@@ -56,6 +56,7 @@ Each line has its test in the task that owns the code: 1 and 2 in Task 2, 3 in T
 
 ### Task 0: Choose the describe prompt from round 2 (gate, no code)
 
+**Ruling (2026-12-10, round 2 done):** use prompt C. On the s006+s007 subset (64 events) nothing beat C: few-shot (E3) −0.8 points (paired p = 1.0), change questions (E1) −27, self-propose-then-confirm (E2) +2.3 (p = 1.0), audio tags (E4) relevant for 8% of events, native video through llama.cpp (E5) −18, with the same runtime given images matching C. No architecture change, so Tasks 1-6 stand. E4 does not meet step 2's bar, so no sounds follow-up.
 Round 2 of the experiments is running. Its results are in the spike folder's `round2/summary.txt` and will be relayed by the controller.
 
 - [ ] **Step 1: Read the round 2 result** and record a ruling in the ledger:
