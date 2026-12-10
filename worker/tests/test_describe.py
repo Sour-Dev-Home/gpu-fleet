@@ -147,3 +147,41 @@ def test_an_over_long_answer_is_refused(shot):
     run, _ = fake([lambda n: stream(n, text=text), lambda n: stream(n, text=text)])
     with pytest.raises(describe.BadAnswer):
         describe.describe_piece(shot, "ab" * 32, run=run)
+
+
+def test_a_timeout_is_a_failed_piece_not_a_crash(shot):
+    def run(cmd, **kw):
+        raise subprocess.TimeoutExpired(cmd, 600)
+
+    with pytest.raises(describe.DescribeError) as e:
+        describe.describe_piece(shot, "ab" * 32, run=run)
+    assert not isinstance(e.value, describe.Limit)
+
+
+def test_a_limit_in_a_normal_result_stops_without_a_retry(shot):
+    text = "Claude AI usage limit reached|1760000000"
+    run, calls = fake([lambda n: stream([], text=text), lambda n: stream(n)])
+    with pytest.raises(describe.Limit):
+        describe.describe_piece(shot, "ab" * 32, run=run)
+    assert len(calls) == 1
+
+
+def test_a_limit_on_stderr_without_a_result_raises_limit(shot):
+    def run(cmd, **kw):
+        return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="You've hit your weekly limit")
+
+    with pytest.raises(describe.Limit):
+        describe.describe_piece(shot, "ab" * 32, run=run)
+
+
+def test_a_context_limit_error_is_not_the_usage_limit(shot):
+    run, _ = fake([lambda n: stream(n, text="context limit exceeded", is_error=True)])
+    with pytest.raises(describe.BadAnswer) as e:
+        describe.describe_piece(shot, "ab" * 32, run=run)
+    assert not isinstance(e.value, describe.Limit)
+
+
+def test_a_description_that_mentions_a_limit_is_written(shot):
+    text = "A sign reads speed limit as a car passes."
+    run, _ = fake([lambda n: stream(n, text=text)])
+    assert describe.describe_piece(shot, "ab" * 32, run=run)["text"] == text
