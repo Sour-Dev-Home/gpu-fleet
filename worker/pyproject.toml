@@ -33,6 +33,7 @@ render = []
 [project.scripts]
 fleet-worker = "fleet_worker.cli:entry"
 fleet-pass2 = "fleet_worker.pass2.cli:entry"
+fleet-describe = "fleet_worker.describe_cli:entry"
 
 [dependency-groups]
 dev = ["fleet-worker[otel,pass1]", "pytest>=8"]
