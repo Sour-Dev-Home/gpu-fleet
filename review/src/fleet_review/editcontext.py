@@ -38,7 +38,22 @@ def _notes(scene_dir: Path, shot: int) -> dict:
             setting.append(obs["setting"])
         people += [x for p in obs.get("people") or [] if (x := _person(p))]
         actions += [a for a in obs.get("actions") or [] if isinstance(a, str)]
-    return {"setting": " / ".join(setting), "people": people, "actions": actions}
+    return {"setting": " / ".join(setting), "people": people, "actions": actions,
+            "description": _description(scene_dir, shot)}  # fmt: skip
+
+
+def _description(scene_dir: Path, shot: int) -> str:
+    """The shot's prose (ADR 0104): its describe/<shot>-<piece>.json texts in piece order. Only describe-v1
+    files count, as in pass 2's bundle; a missing or broken file adds nothing."""
+    texts: list[str] = []
+    for path in sorted((scene_dir / "describe").glob(f"{shot:03d}-*.json"), key=_piece):
+        try:
+            doc = json.loads(path.read_text(encoding="utf-8"))
+            if doc["version"] == "describe-v1" and isinstance(doc["text"], str) and doc["text"]:
+                texts.append(doc["text"])
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+    return "\n".join(texts)
 
 
 def shot_notes(ctx: listen.Context) -> list[dict]:

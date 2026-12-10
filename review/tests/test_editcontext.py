@@ -3,6 +3,7 @@ shows, stand-ins from the bible. Invented data only."""
 
 import json
 
+from fleet_review import editcontext
 from test_listen import make_client, room  # noqa: F401  (fixtures)
 
 URL = "/api/scene/ch1-s001/edit"
@@ -13,6 +14,38 @@ BIBLE = {"entities": [{"id": "char-01", "kind": "character", "label": "the lampl
                        "speaker": "Tam", "also_speakers": [], "appearances": []},
                       {"id": "char-02", "kind": "character", "label": "", "full": "", "speaker": "Wren",
                        "also_speakers": [], "appearances": []}]}  # fmt: skip
+
+
+def _piece(scene_dir, name, observation=True, text=None, version="describe-v1"):
+    """A pass 1 piece, and/or its shot description under describe/ (ADR 0104)."""
+    if observation:
+        (scene_dir / "pass1").mkdir(exist_ok=True)
+        (scene_dir / "pass1" / name).write_text(json.dumps({"observation": OBS}), encoding="utf-8")
+    if text is not None:
+        (scene_dir / "describe").mkdir(exist_ok=True)
+        (scene_dir / "describe" / name).write_text(
+            json.dumps({"version": version, "text": text}), encoding="utf-8"
+        )
+
+
+def test_notes_include_the_shots_description_in_piece_order(tmp_path):
+    _piece(tmp_path, "001-2.json", text="He runs.")
+    _piece(tmp_path, "001-1.json", text="A man stands.")
+    _piece(tmp_path, "002-1.json", text="Another shot.")
+    assert editcontext._notes(tmp_path, 1)["description"] == "A man stands.\nHe runs."
+
+
+def test_a_shot_without_descriptions_has_an_empty_one(tmp_path):
+    _piece(tmp_path, "001-1.json")
+    assert editcontext._notes(tmp_path, 1)["description"] == ""
+
+
+def test_only_describe_v1_files_and_readable_ones_count(tmp_path):
+    _piece(tmp_path, "001-1.json", text="Old.", version="describe-v0")
+    _piece(tmp_path, "001-2.json", text="Kept.")
+    _piece(tmp_path, "001-3.json")
+    (tmp_path / "describe" / "001-3.json").write_text("{broken", encoding="utf-8")
+    assert editcontext._notes(tmp_path, 1)["description"] == "Kept."
 
 
 def test_shots_carry_their_times_and_pass_1_notes(make_client, room):  # noqa: F811
@@ -28,7 +61,8 @@ def test_shots_carry_their_times_and_pass_1_notes(make_client, room):  # noqa: F
         (3, 7.0, 10.0),
     ]
     assert shots[1] == {"shot": 2, "t": 3.0, "end": 7.0, "setting": "a grey pier",
-                        "people": ["a boatman in oilskins (rowing)"], "actions": ["oars dip"]}  # fmt: skip
+                        "people": ["a boatman in oilskins (rowing)"], "actions": ["oars dip"],
+                        "description": ""}  # fmt: skip
     assert (shots[0]["setting"], shots[2]["people"]) == ("", []), (
         "no notes, or unreadable ones: empty"
     )

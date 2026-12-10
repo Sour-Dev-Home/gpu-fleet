@@ -65,6 +65,7 @@ class FakeSpawn:
             ("fleet-enqueue", "enqueue"),
             ("wait", "wait"),
             ("fetch", "fetch"),
+            ("fleet-describe", "describe"),
         ):
             if word in argv:
                 return kind
@@ -140,7 +141,7 @@ def log_of(tmp_path, scene="ch1-s002"):
 def test_the_steps_run_in_order_as_subprocesses_of_the_clis(tmp_path):
     r, sp = make(tmp_path)
     snap = run(r)
-    assert [c[0] for c in sp.calls] == ["export", "shots", "enqueue", "wait", "fetch"]
+    assert [c[0] for c in sp.calls] == ["export", "shots", "enqueue", "wait", "fetch", "describe"]
     assert snap["state"] == "done"
     assert [(s["key"], s["status"]) for s in snap["steps"]] == [
         ("token", "ok"),
@@ -148,6 +149,7 @@ def test_the_steps_run_in_order_as_subprocesses_of_the_clis(tmp_path):
         ("enqueue", "ok"),
         ("wait", "ok"),
         ("fetch", "ok"),
+        ("describe", "ok"),
     ]
     assert [s["summary"] for s in snap["steps"]] == [
         "Secret Manager",
@@ -155,6 +157,7 @@ def test_the_steps_run_in_order_as_subprocesses_of_the_clis(tmp_path):
         "3 jobs · 3 uploaded · 0 already there",
         "3 done · 0 leased · 0 queued · 0 dead",
         "3 of 3 fetched",
+        "",
     ]
     assert snap["fetched"] == "3 of 3 fetched" and snap["results"] == "ch1-s002/pass1/"
     assert (snap["model"], snap["prompt_version"]) == ("qwen3-vl:8b-instruct", "pass1-v2")
@@ -190,6 +193,38 @@ def test_the_pass1_commands(tmp_path):
     assert argv["fetch"][-11:] == ["fleet-results", "fetch", "--via-broker", *scope]
 
 
+def test_pass1_steps_end_with_describe_which_needs_no_token(tmp_path):
+    scope = R.Scope(tmp_path, "ch1", "ch1-s002")
+    steps = R.steps_for(R.PASS1, R.PASS1.defaults, scope)
+    assert [s.key for s in steps][-1] == "describe" and steps[-1].needs_token is False
+    cmd = steps[-1].commands[0]
+    assert "fleet-describe" in cmd and cmd[cmd.index("--scene") + 1] == scope.scene
+    assert cmd[cmd.index("--data") + 1] == str(tmp_path)
+    assert "describe" not in [s.key for s in R.steps_for(TOY, TOY.defaults, scope)]
+
+
+def test_describe_runs_after_fetch_without_the_admin_token(tmp_path):
+    r, sp = make(tmp_path)
+    snap = run(r)
+    assert [c[0] for c in sp.calls][-2:] == ["fetch", "describe"] and snap["state"] == "done"
+    assert "FLEET_ADMIN_TOKEN" not in sp.calls[-1][2]
+    assert snap["steps"][-1]["key"] == "describe" and snap["steps"][-1]["status"] == "ok"
+
+
+def test_describe_stopped_at_the_usage_limit_says_to_run_again(tmp_path):
+    r, _ = make(tmp_path, spawn=FakeSpawn(tmp_path, fail={"describe": 3}))
+    snap = run(r)
+    msg = "Stopped at the Claude usage limit: run again later to resume."
+    assert snap["state"] == "failed" and snap["message"] == msg
+    assert snap["steps"][-1]["status"] == "failed" and snap["steps"][-1]["summary"] == msg
+
+
+def test_describe_failing_some_pieces_is_an_ordinary_failure(tmp_path):
+    spawn = FakeSpawn(tmp_path, fail={"describe": 1}, lines={"describe": [err("2 pieces failed")]})
+    snap = run(make(tmp_path, spawn=spawn)[0])
+    assert snap["state"] == "failed" and snap["message"] == "Describe: 2 pieces failed"
+
+
 def test_a_failed_step_stops_the_run_and_the_rest_stay_pending(tmp_path):
     line = "fleet-enqueue: upload failed, no job registered: PUT file 2: HTTP 400"
     r, sp = make(
@@ -198,7 +233,14 @@ def test_a_failed_step_stops_the_run_and_the_rest_stay_pending(tmp_path):
     snap = run(r)
     assert [c[0] for c in sp.calls] == ["export", "shots", "enqueue"]
     assert snap["state"] == "failed"
-    assert [s["status"] for s in snap["steps"]] == ["ok", "ok", "failed", "pending", "pending"]
+    assert [s["status"] for s in snap["steps"]] == [
+        "ok",
+        "ok",
+        "failed",
+        "pending",
+        "pending",
+        "pending",
+    ]
     assert snap["message"] == f"Enqueued: {line}"
     assert line in log_of(tmp_path)
 
@@ -578,7 +620,7 @@ def test_after_a_restart_run_again_reruns_every_step(tmp_path):
     again, sp = make(tmp_path)  # a new process: nothing in memory
     assert again.snapshot("ch1-s002", "pass1")["state"] == "none"
     assert run(again)["state"] == "done"
-    assert [c[0] for c in sp.calls] == ["export", "shots", "enqueue", "wait", "fetch"]
+    assert [c[0] for c in sp.calls] == ["export", "shots", "enqueue", "wait", "fetch", "describe"]
 
 
 def test_requeue_runs_fleet_enqueue_requeue_for_a_dead_job_only(tmp_path):
@@ -595,7 +637,14 @@ def test_requeue_runs_fleet_enqueue_requeue_for_a_dead_job_only(tmp_path):
     assert snap["dead"] == [] and "press Run again" in snap["message"]
     sp.lines["wait"] = WAITED
     assert run(r)["state"] == "done"  # Run again: every step reruns; the requeued job is waited for
-    assert [c[0] for c in sp.calls][-5:] == ["export", "shots", "enqueue", "wait", "fetch"]
+    assert [c[0] for c in sp.calls][-6:] == [
+        "export",
+        "shots",
+        "enqueue",
+        "wait",
+        "fetch",
+        "describe",
+    ]
 
 
 def test_a_failed_requeue_says_why_from_stderr_not_the_stdout_summary(tmp_path):

@@ -83,6 +83,12 @@ class RequeueFailed(Exception):
     """fleet-enqueue --requeue refused; the message is its stderr reason."""
 
 
+DESCRIBE_LIMIT_EXIT = (
+    3  # fleet-describe stopped at a Claude usage limit; pieces done so far are kept
+)
+DESCRIBE_LIMIT = "Stopped at the Claude usage limit: run again later to resume."
+
+
 def uv(package: str, *args: str) -> list[str]:
     """A CLI of one of the checkout's packages, run with its own locked environment."""
     return ["uv", "run", "--frozen", "--project", str(REPO / package), *args]
@@ -127,6 +133,9 @@ class JobType:
     manifest: str
     results: str
     ids: Callable[[Path], list[str]]  # the manifest's item ids, = the result files' stems
+    describe: bool = (
+        False  # a Describe step after Fetch: fleet-describe writes each shot's prose (ADR 0104)
+    )
 
 
 def _rows(path: Path) -> tuple[list[str], list[list[str]]]:
@@ -175,6 +184,7 @@ PASS1 = JobType(
     manifest="manifest.tsv",
     results="pass1",
     ids=pass1_ids,
+    describe=True,
 )
 TYPES: dict[str, JobType] = {PASS1.name: PASS1}
 
@@ -271,7 +281,7 @@ def steps_for(t: JobType, cfg: TypeConfig, s: Scope) -> list[PlannedStep]:
         "--model", cfg.model, "--prompt-version", cfg.prompt_version, "--data-class", cfg.data_class,
         "--batch", f"{s.scene}-{t.name}", "--via-broker",
     )  # fmt: skip
-    return [
+    steps = [
         PlannedStep("prepare", t.prepare_label, t.prepare(s), False),
         PlannedStep("enqueue", "Enqueued", [enqueue], True),
         PlannedStep("wait", "Running", [uv("broker", "fleet-results", "wait", *scope)], True),
@@ -279,6 +289,10 @@ def steps_for(t: JobType, cfg: TypeConfig, s: Scope) -> list[PlannedStep]:
             "fetch", "Fetch", [uv("broker", "fleet-results", "fetch", "--via-broker", *scope)], True
         ),
     ]
+    if t.describe:  # Claude Code on the maintainer's machine: no broker, so no admin token
+        cmd = uv("worker", "fleet-describe", "--data", str(s.data), "--scene", s.scene)
+        steps.append(PlannedStep("describe", "Describe", [cmd], False))
+    return steps
 
 
 @dataclass
@@ -585,6 +599,10 @@ class Runner:
                             out.append(scrub(line))
 
                     rc = self.spawn(argv, env, on_line)
+                    if rc == DESCRIBE_LIMIT_EXIT and step.key == "describe":
+                        step.summary = DESCRIBE_LIMIT
+                        self._fail(run, step, DESCRIBE_LIMIT)
+                        return
                     if rc != 0:
                         with run.lock:
                             last = step.last_err or step.last or f"exit {rc}"
