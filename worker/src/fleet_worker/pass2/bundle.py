@@ -23,6 +23,7 @@ from .rules import (
     occurrences,
     script_runs,
     shown_by,  # fmt: skip
+    words,
 )
 from .skeleton import build_skeleton
 
@@ -275,12 +276,30 @@ def _described(path: Path, sha256: str) -> str:
 def drop_script_sentences(text: str, runs: set[tuple[str, ...]], n: int) -> str:
     """The description without the sentences that hold a script run (the same test as the script-run rule), line
     breaks kept. A sentence quoting dialogue would be copied back by the model and refused."""
-    kept_lines = []
+    out_lines = []
     for line in text.split("\n"):
-        sentences = re.split(r"(?<=[.!?])\s+", line.strip())
-        kept = [s for s in sentences if s and not has_run(s, runs, n)]
-        kept_lines.append(" ".join(kept))
-    return "\n".join(kept_lines)
+        sentences = [s for s in re.split(r"(?<=[.!?])\s+", line.strip()) if s]
+        # a run can span two kept sentences, so test the joined text and drop the sentence holding the run's first word
+        while sentences:
+            joined = " ".join(sentences)
+            start = _first_run_word(joined, runs, n)
+            if start is None:
+                break
+            owner, seen = 0, 0
+            for i, s in enumerate(sentences):
+                seen += len(words(s))
+                if start < seen:
+                    owner = i
+                    break
+            sentences.pop(owner)
+        out_lines.append(" ".join(sentences))
+    return "\n".join(out_lines)
+
+
+def _first_run_word(text: str, runs: set[tuple[str, ...]], n: int) -> int | None:
+    """The index, in words(text), of the first word that starts a script run; None when there is none."""
+    w = words(text)
+    return next((i for i in range(len(w) - n + 1) if tuple(w[i : i + n]) in runs), None)
 
 
 def scene_shots(data: Path, scene: str, start: float) -> list[dict] | Skip:

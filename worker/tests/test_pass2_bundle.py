@@ -599,3 +599,11 @@ def test_the_bundle_removes_script_runs_from_descriptions_before_the_model_sees_
     runs = bundle.script_runs(["the blade is ready for the king tonight"], 6)
     assert "blade is ready" not in bundle.drop_script_sentences(text, runs, 6)
     assert "A girl runs in." in bundle.drop_script_sentences(text, runs, 6)
+
+
+def test_a_script_run_spanning_two_kept_sentences_is_also_removed():
+    # each sentence alone is clean, but joined they make the run the rule refuses (found on s001, 2026-12-10)
+    runs = bundle.script_runs(["the blade is ready for the king tonight"], 6)
+    text = "He says the blade is ready. For the king tonight, he waits."
+    out = bundle.drop_script_sentences(text, runs, 6)
+    assert not bundle.has_run(out, runs, 6)
