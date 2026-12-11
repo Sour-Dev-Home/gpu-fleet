@@ -292,6 +292,27 @@ def test_a_third_ask_that_omits_the_id_again_fails_as_missing_after_three_calls(
     assert got.entries_missing_reasked == 1
 
 
+def test_a_whole_re_ask_that_leaves_an_id_out_also_gets_one_targeted_ask(inp, tmp_path):
+    # Seen on ch1-s003 (2026-12-11): the first answer ran past its length and was not JSON, the whole re-ask came
+    # back as JSON without one entry, and the scene failed as missing without the targeted ask the owner path gets.
+    good = good_answer(inp)["entries"]
+    calls = []
+    replies = [None, {"entries": good[:-1]}, {"entries": [good[-1]]}]
+
+    def ask(b, note):
+        calls.append((b, note))
+        return replies[len(calls) - 1]
+
+    out = tmp_path / "pass2.json"
+    got = run.run_scene(inp, ask, "m:1", "d" * 64, CFG, 15.0, out)
+    assert got.status == "written" and len(calls) == 3
+    assert [e["id"] for e in calls[2][0]["entries"]] == [good[-1]["id"]]
+    assert calls[2][1] == f"answer these ids: {good[-1]['id']}"
+    assert got.entries_missing_reasked == 1
+    doc = json.loads(out.read_text(encoding="utf-8"))
+    assert [e["id"] for e in doc["entries"]] == [e["id"] for e in inp.skeleton]
+
+
 COPIED = (
     "morning came late to the square"  # 6 words of the fixture's script (script_run_words is 6)
 )

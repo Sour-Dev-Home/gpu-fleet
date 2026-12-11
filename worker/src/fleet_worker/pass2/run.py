@@ -307,6 +307,30 @@ def _single_call(inp: SceneInput, ask_fn: Callable[[dict, str], dict | None], mo
             last = answer if answer is not None else last
             problems = check(answer, inp.skeleton)
             asked, returned = len(inp.skeleton), _count(answer)
+            still = [p for p in problems if p["code"] not in SOFT]
+            if answer is not None and still and all(p["code"] == "missing" for p in still):
+                # ADR 0096 amendment 2 for the whole-answer path too: the repair came back as JSON but left ids out,
+                # so ask once for exactly those (seen on ch1-s003, 2026-12-11)
+                ids = {_entry_of(p, answer, set(order)) for p in still} - {None}
+                lost = [e for e in inp.skeleton if e["id"] in ids]
+                sub2 = {
+                    **inp.bundle,
+                    "entries": [x for x in inp.bundle["entries"] if x["id"] in ids],
+                }
+                third = ask(sub2, "answer these ids: " + ", ".join(e["id"] for e in lost))
+                reasked = len(lost)
+                if lost and not [p for p in check(third, lost, partial=True) if p["path"] == "$"]:
+                    extra = [
+                        e for e in third["entries"] if isinstance(e, dict) and e.get("id") in ids
+                    ]
+                    mine = [e for e in answer["entries"] if isinstance(e, dict)]
+                    answer = {
+                        "entries": sorted(
+                            [*mine, *extra], key=lambda e: order.get(e.get("id"), len(order))
+                        )
+                    }
+                    last = answer
+                    problems = check(answer, inp.skeleton)
         else:
             redo = [e for e in inp.skeleton if e["id"] in owners]
             kept: dict[str, dict] = {}
