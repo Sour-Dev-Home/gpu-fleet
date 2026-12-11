@@ -21,3 +21,14 @@ One job is one mp4 shot of game footage; the result is plain visual facts as one
   lease expires, as before.
 
 `scripts/cut-clip.ps1` cuts a shot into clips (no audio, 720p, named by SHA-256, outside the repo).
+
+## fleet-describe (maintainer side, ADR 0104)
+
+`fleet-describe --data <footage> --scene ch1-s007 [--limit N]` writes a prose description of every shot piece to
+`<scene>/describe/<shot>-<piece>.json`. Per piece it picks dense frames (`dense.pick`: about 4 per second, at most
+16), and makes one isolated headless `claude -p --model sonnet` call that may only use the Read tool, on the
+maintainer's Claude subscription. It never runs on fleet workers and needs `claude` on PATH.
+
+- Resumable: a piece with a file of the same `describe-v1` version and input hash is skipped. A usage limit stops the
+  run with exit code 3; run it again later. Exit 1 means some pieces failed (frames unread, empty or looping answer).
+- Printed lines hold counts only, never the description. The outputs are derived text: keep them out of git.

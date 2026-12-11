@@ -23,6 +23,13 @@ def test_the_window_prompt_is_v4_plus_one_paragraph_about_earlier_entries():
 
 
 def test_the_window_prompt_has_v4s_options_and_v4_stays_the_single_call_prompt():
-    assert config.OPTIONS[config.WINDOW_PROMPT] == config.OPTIONS["pass2-v4"]
-    assert run.PROMPT == "pass2-v4" and config.WINDOW_PROMPT == "pass2-v4w"
+    assert config.OPTIONS[config.WINDOW_PROMPT] == config.OPTIONS["pass2-v5"]
+    assert run.PROMPT == "pass2-v5" and config.WINDOW_PROMPT == "pass2-v5w"
     assert config.WINDOW_BUDGET == 10000
+
+
+def test_v5_prompts_add_the_description_paragraph_and_v4_stays_as_it_was():
+    for old, new in (("pass2-v4", "pass2-v5"), ("pass2-v4w", "pass2-v5w")):
+        assert '"description"' in load_prompt(new) and "stays still" in load_prompt(new)
+        assert '"description"' not in load_prompt(old)
+    assert config.OPTIONS["pass2-v5w"] == config.OPTIONS["pass2-v4w"]

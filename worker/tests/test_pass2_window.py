@@ -306,8 +306,8 @@ def test_a_split_scene_is_written_as_one_pass2_json(inp, tmp_path):
     # the opening call, then the shot windows; `windows` counts the shot windows only
     assert got.status == "written" and got.windows == len(asked) - 1 > 1
     assert [e["id"] for e in doc["entries"]] == [e["id"] for e in inp.skeleton]
-    assert doc["prompt_version"] == "pass2-v4w" and doc["windows"] == got.windows
-    assert doc["key"] == bundle.cache_key(inp, "d" * 64, "pass2-v4w")
+    assert doc["prompt_version"] == "pass2-v5w" and doc["windows"] == got.windows
+    assert doc["key"] == bundle.cache_key(inp, "d" * 64, "pass2-v5w")
     assert asked[0] == window.open_bundle(inp)
     assert (out.parent / "pass2.windows" / "open.json").is_file()
     # window 1 gets no earlier entries from the opening call: the card is not context for silent entries

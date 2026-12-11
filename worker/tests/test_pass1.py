@@ -897,3 +897,16 @@ def test_the_runner_declares_its_version_model_and_that_it_wants_the_input():
     assert runner.prompt_versions == frozenset({"pass1-v2"})
     assert runner.models == frozenset({MODEL})
     assert runner.wants_input is True
+
+
+def test_frame_times_cover_every_frame_from_the_shots_own_start(tmp_path):
+    path = tmp_path / "c.mp4"
+    make_mp4(path, seconds=1, fps=10, start_seconds=5)
+    duration, times = pass1.frame_times(path)
+    assert len(times) == 10 and times[0] == pytest.approx(0, abs=0.01)
+    assert duration == pytest.approx(1, abs=0.15)
+
+
+def test_extract_frames_uses_given_times_instead_of_the_plan(shot):
+    frames = pass1.extract_frames(shot, pass1.VERSIONS["pass1-v2"], times=[0.5, 1.5, 2.5, 3.5, 4.5])
+    assert [round(f.time, 1) for f in frames] == [0.5, 1.5, 2.5, 3.5, 4.5]

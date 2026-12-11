@@ -11,7 +11,7 @@ from pathlib import Path
 from .bundle import SceneInput, budget, cache_key, checks_doc
 from .rules import IMPORTANCE, PROPOSES, run_in, script_runs, validate_answer
 
-PROMPT = "pass2-v4"  # v3 plus each bible entity's via, seen or spoken (ADR 0097); v3 added the caps (ADR 0096)
+PROMPT = "pass2-v5"  # v4 plus each shot's prose description (ADR 0104); v4 added each bible entity's via, seen or spoken (ADR 0097); v3 added the caps (ADR 0096)
 SOFT = frozenset({"cap"})  # problems that flag a written scene instead of failing it (ADR 0096)
 FAILED = "pass2.failed.json"  # a failed scene's last answer, for the scene editor (ADR 0100); never logged
 FAILED_SCHEMA = "pass2-failed-v1"

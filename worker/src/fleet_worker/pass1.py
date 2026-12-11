@@ -182,12 +182,45 @@ def _check_caps(container, stream, seconds: float) -> None:
         raise _bad_input(f"duration too long: {seconds:.0f}s")
 
 
+def frame_times(
+    path: Path, expired: Callable[[], bool] = lambda: False
+) -> tuple[float, list[float]]:
+    """The shot's duration and every decoded frame's time from the shot's own start. The same
+    caps and errors as extract_frames."""
+    try:
+        with av.open(str(path), format="mp4", options={"protocol_whitelist": "file"}) as container:
+            if not container.streams.video:
+                raise _bad_input("no video stream")
+            stream = container.streams.video[0]
+            seconds = _duration_seconds(container, stream)
+            if seconds <= 0:
+                raise _bad_input("zero duration")
+            _check_caps(container, stream, seconds)
+            start = _start_seconds(container, stream)
+            times: list[float] = []
+            for frame in container.decode(stream):
+                if expired():
+                    raise JobFailed("timeout", "time limit", retryable=True)
+                times.append(float(frame.time or 0.0) - start)
+            if not times:
+                raise _bad_input("no frames")
+            return seconds, times
+    except JobFailed:
+        raise
+    except (av.error.FFmpegError, OSError, ValueError) as e:
+        raise _bad_input(f"cannot decode: {type(e).__name__}") from None
+
+
 def extract_frames(
-    path: Path, cfg: Pass1Config, expired: Callable[[], bool] = lambda: False
+    path: Path,
+    cfg: Pass1Config,
+    expired: Callable[[], bool] = lambda: False,
+    times: list[float] | None = None,
 ) -> list[Frame]:
-    """Decode the shot and return JPEG frames at (or just after) the planned times, in order, with
-    times counted from the shot's own start. Raises JobFailed: bad_input for a file PyAV cannot
-    read, a video with no frames or one over the caps; timeout when `expired()` turns true."""
+    """Decode the shot and return JPEG frames at (or just after) the planned times (or `times`, when
+    given), in order, with times counted from the shot's own start. Raises JobFailed: bad_input for
+    a file PyAV cannot read, a video with no frames or one over the caps; timeout when `expired()`
+    turns true."""
     try:
         # The input is untrusted bytes: only the mp4 demuxer (no sniffing for a playlist), and
         # only local files (no http(s)/concat/tcp references from inside the file).
@@ -200,7 +233,7 @@ def extract_frames(
                 raise _bad_input("zero duration")
             _check_caps(container, stream, seconds)
             start = _start_seconds(container, stream)
-            targets = plan_frame_times(seconds, cfg)
+            targets = times if times is not None else plan_frame_times(seconds, cfg)
             picked: list[Frame] = []
             last, done = None, 0  # done: how many targets have been met
             for frame in container.decode(stream):

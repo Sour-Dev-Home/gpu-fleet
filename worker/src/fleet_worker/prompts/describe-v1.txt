@@ -1,0 +1,4 @@
+# describe-v1 (ADR 0104). Final: changing any word is a new version.
+The frames of one shot are these JPEG files in the current folder, named by order and time (f<k>_t<seconds>.jpg): {files}. Open all of them with the Read tool in a single turn, as parallel calls.
+You are describing one shot of a video game cutscene for people who cannot see it. These frames are in time order with their times. Describe what happens in this shot, in order: who and what is on screen, what they do, and any event. Do not use names; describe people and creatures by their appearance. Report only what is visible. Write plain prose in the present tense.
+Reply with the description only.

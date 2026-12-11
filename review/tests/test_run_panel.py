@@ -122,7 +122,7 @@ def test_the_states_are_frame_pills(client, runner):
     start(client, runner)
     html = client.get("/api/run/ch1-s002").json()["html"]
     assert "<span class='pill ok'>done</span>" in html
-    assert html.count("<span class='pill ok'>done</span>") == 1 + 5  # the run and its 5 steps
+    assert html.count("<span class='pill ok'>done</span>") == 1 + 6  # the run and its 6 steps
 
 
 def test_a_running_run_and_a_running_step_share_one_pill(data, store):
@@ -150,7 +150,7 @@ def test_a_failed_step_is_a_bad_pill_and_the_rest_wait(data, store):
     start(c, runner)
     html = c.get("/api/run/ch1-s002").json()["html"]
     assert html.count("<span class='pill bad'>failed</span>") == 2  # the run and the enqueue step
-    assert html.count("<span class='pill plain'>waiting</span>") == 2  # wait and fetch
+    assert html.count("<span class='pill plain'>waiting</span>") == 3  # wait, fetch and describe
 
 
 def test_run_then_poll_the_scene(client, runner):

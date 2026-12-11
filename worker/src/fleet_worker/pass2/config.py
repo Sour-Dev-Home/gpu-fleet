@@ -31,7 +31,7 @@ MAX_NUM_CTX = 32768
 WINDOW_BUDGET = (
     10000  # a split scene's window, estimated tokens (ADR 0099: 10k beat 20k on ch1-s001)
 )
-WINDOW_PROMPT = "pass2-v4w"  # the prompt of a split scene's calls (ADR 0099); single-call scenes keep run.PROMPT
+WINDOW_PROMPT = "pass2-v5w"  # the prompt of a split scene's calls (ADR 0099); single-call scenes keep run.PROMPT
 
 OPTIONS: dict[str, dict] = {
     "pass2-v2": {
@@ -56,6 +56,20 @@ OPTIONS: dict[str, dict] = {
         "use_mmap": False,
     },
     "pass2-v4w": {  # v4's options; the prompt adds earlier_entries for a split scene (ADR 0099)
+        "temperature": 0,
+        "seed": 0,
+        "num_ctx": 16384,
+        "num_predict": 4096,
+        "use_mmap": False,
+    },
+    "pass2-v5": {  # v4's options; the bundle adds each shot's prose description (ADR 0104)
+        "temperature": 0,
+        "seed": 0,
+        "num_ctx": 16384,
+        "num_predict": 4096,
+        "use_mmap": False,
+    },
+    "pass2-v5w": {  # v4w's options; the same description paragraph for a split scene (ADR 0104)
         "temperature": 0,
         "seed": 0,
         "num_ctx": 16384,

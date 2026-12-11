@@ -5,6 +5,7 @@ import csv
 import hashlib
 import json
 import math
+import re
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
@@ -22,6 +23,7 @@ from .rules import (
     occurrences,
     script_runs,
     shown_by,  # fmt: skip
+    words,
 )
 from .skeleton import build_skeleton
 
@@ -256,6 +258,50 @@ def _merge_observations(obs: list[dict]) -> dict:
     }
 
 
+def _described(path: Path, sha256: str) -> str:
+    """A piece's prose description (describe-v1, ADR 0104); "" if the file is missing, unreadable, another version,
+    or made from another cut of the clip (its input_sha256 is not the manifest row's)."""
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return ""
+    if not isinstance(doc, dict) or doc.get("version") != "describe-v1":
+        return ""
+    if doc.get("input_sha256") != sha256:
+        return ""
+    text = doc.get("text")
+    return text if isinstance(text, str) else ""
+
+
+def drop_script_sentences(text: str, runs: set[tuple[str, ...]], n: int) -> str:
+    """The description without the sentences that hold a script run (the same test as the script-run rule), line
+    breaks kept. A sentence quoting dialogue would be copied back by the model and refused."""
+    out_lines = []
+    for line in text.split("\n"):
+        sentences = [s for s in re.split(r"(?<=[.!?])\s+", line.strip()) if s]
+        # a run can span two kept sentences, so test the joined text and drop the sentence holding the run's first word
+        while sentences:
+            joined = " ".join(sentences)
+            start = _first_run_word(joined, runs, n)
+            if start is None:
+                break
+            owner, seen = 0, 0
+            for i, s in enumerate(sentences):
+                seen += len(words(s))
+                if start < seen:
+                    owner = i
+                    break
+            sentences.pop(owner)
+        out_lines.append(" ".join(sentences))
+    return "\n".join(out_lines)
+
+
+def _first_run_word(text: str, runs: set[tuple[str, ...]], n: int) -> int | None:
+    """The index, in words(text), of the first word that starts a script run; None when there is none."""
+    w = words(text)
+    return next((i for i in range(len(w) - n + 1) if tuple(w[i : i + n]) in runs), None)
+
+
 def scene_shots(data: Path, scene: str, start: float) -> list[dict] | Skip:
     """The scene's shots with their pieces' pass 1 observations merged (in piece order); times from the scene start."""
     path = data / scene / "manifest.tsv"
@@ -276,11 +322,15 @@ def scene_shots(data: Path, scene: str, start: float) -> list[dict] | Skip:
         if not result.is_file():
             return Skip(scene, f"no pass 1 result for shot {shot} piece {piece}")
         r["observation"] = json.loads(result.read_text(encoding="utf-8"))["observation"]
+        r["description"] = _described(
+            data / scene / "describe" / f"{shot:03d}-{piece}.json", r["sha256"]
+        )
         by_shot.setdefault(shot, []).append(r)
     out = []
     for shot, pieces in sorted(by_shot.items()):
         out.append({"shot": shot, "start": round(float(pieces[0]["start"]) - start, 3),
                     "length": round(sum(float(p["length"]) for p in pieces), 3),
+                    "description": "\n".join(p["description"] for p in pieces if p["description"]),
                     **_merge_observations([p["observation"] for p in pieces])})  # fmt: skip
     return out
 
@@ -324,6 +374,8 @@ def build_scene(ch: Chapter, data: Path, scene: str, cfg: dict, cps: float) -> S
     runs = script_runs([d["text"] for d in dialogue if d["text"]], n)
     shots = [{**x, "on_screen_text": [t for t in x["on_screen_text"] if not has_run(t, runs, n)]}
              for x in shots]  # fmt: skip
+    # ADR 0104 amendment: a description sentence quoting dialogue is dropped for the same reason (s001, 2026-12-10)
+    shots = [{**x, "description": drop_script_sentences(x["description"], runs, n)} for x in shots]
     table_choices = {key_of(event, r["order"]) for r in rows if r.get("choice") is True}
     marked = ch.choices.get(scene, {})
     choices = frozenset(table_choices | set(marked.get("keys", [])))

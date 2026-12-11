@@ -2,6 +2,7 @@
 lines with who the box shows, and each speaker's stand-in from the story bible. Read per request. Derived text and
 dialogue: served to the local page only, never logged."""
 
+import csv
 import json
 from pathlib import Path
 
@@ -38,7 +39,36 @@ def _notes(scene_dir: Path, shot: int) -> dict:
             setting.append(obs["setting"])
         people += [x for p in obs.get("people") or [] if (x := _person(p))]
         actions += [a for a in obs.get("actions") or [] if isinstance(a, str)]
-    return {"setting": " / ".join(setting), "people": people, "actions": actions}
+    return {"setting": " / ".join(setting), "people": people, "actions": actions,
+            "description": _description(scene_dir, shot)}  # fmt: skip
+
+
+def _description(scene_dir: Path, shot: int) -> str:
+    """The shot's prose (ADR 0104): its describe/<shot>-<piece>.json texts in piece order. Only describe-v1
+    files count, as in pass 2's bundle, and only those made from the manifest row's clip (input_sha256 equals its
+    sha256, so a re-cut drops a stale one); a missing or broken file adds nothing."""
+    try:
+        with (scene_dir / "manifest.tsv").open(encoding="utf-8", newline="") as f:
+            shas = {
+                (int(r["shot"]), int(r["piece"])): r["sha256"]
+                for r in csv.DictReader(f, delimiter="\t")
+            }
+    except (OSError, ValueError, KeyError, TypeError, csv.Error):
+        return ""
+    texts: list[str] = []
+    for path in sorted((scene_dir / "describe").glob(f"{shot:03d}-*.json"), key=_piece):
+        try:
+            doc = json.loads(path.read_text(encoding="utf-8"))
+            if (
+                doc["version"] == "describe-v1"
+                and doc["input_sha256"] == shas.get((shot, _piece(path)))
+                and isinstance(doc["text"], str)
+                and doc["text"]
+            ):
+                texts.append(doc["text"])
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+    return "\n".join(texts)
 
 
 def shot_notes(ctx: listen.Context) -> list[dict]:
