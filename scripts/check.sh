@@ -107,11 +107,12 @@ stop_pg() {
     pg_container=""
   fi
 }
-if [ -z "${FLEET_TEST_DATABASE_URL:-}" ]; then
-  command -v docker >/dev/null 2>&1 || {
-    echo "docker is needed for the broker tests (a throwaway postgres), or set FLEET_TEST_DATABASE_URL" >&2
-    exit 1
-  }
+if [ -z "${FLEET_TEST_DATABASE_URL:-}" ] && ! docker info >/dev/null 2>&1; then
+  # No database to test against (no docker, or its daemon is down). The other packages still run and report;
+  # the broker is marked NOT RUN below and the check fails, so this can never read as green.
+  db_missing=1
+  echo "broker tests: NOT RUN (no docker daemon and no FLEET_TEST_DATABASE_URL)" >&2
+elif [ -z "${FLEET_TEST_DATABASE_URL:-}" ]; then
   # EXIT covers normal ends and failures; INT/TERM/HUP turn a Ctrl-C, kill or closed terminal into
   # an exit, so EXIT runs too.
   trap stop_pg EXIT
@@ -145,6 +146,11 @@ export FLEET_TEST_DATABASE_URL
 
 for p in $pkgs; do
   d=$(dirname "$p")
+  if [ "$d" = broker ] && [ -n "${db_missing:-}" ]; then
+    echo "$d: NOT RUN (needs docker or FLEET_TEST_DATABASE_URL)"
+    failed=1
+    continue
+  fi
   out=$(cd "$d" && uv sync -q --locked --python "$PY" && uv run -q --locked --python "$PY" pytest -q -p no:cacheprovider 2>&1)
   status=$?
   summary=$(printf '%s\n' "$out" | tail -n 1)

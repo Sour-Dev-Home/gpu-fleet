@@ -105,3 +105,58 @@ def test_with_a_url_no_container_is_started(repo, tmp_path):
     calls, _ = run_check(repo, tmp_path, FLEET_TEST_DATABASE_URL=url)
     assert not [c for c in calls if c.startswith("docker")]
     assert all(c == f"uv url={url}" for c in calls if c.startswith("uv url="))
+
+
+DOCKER_DOWN = """#!/usr/bin/env bash
+echo "docker $*" >> "$STUB_LOG"
+case "$1" in
+  info) exit 1 ;;  # the CLI is installed, the daemon is not running
+esac
+exit 0
+"""
+
+
+def test_without_docker_the_other_packages_still_run_and_the_broker_is_not_run(tmp_path):
+    # The docker CLI exists but its daemon is down (the state that failed the 2026-12-10 runs). The other packages
+    # must still be tested and reported, and the broker must be marked NOT RUN with the check failing, so the run
+    # can never read as green. A skipped broker test would be a green check that tested nothing (broker/tests/conftest.py).
+    repo = tmp_path / "repo"
+    (repo / "scripts").mkdir(parents=True)
+    shutil.copy(CHECK_SH, repo / "scripts" / "check.sh")
+    for pkg in ("broker", "review"):
+        (repo / pkg).mkdir()
+        (repo / pkg / "pyproject.toml").write_text("[project]\nname='x'\n")
+    for args in (["init", "-q"], ["add", "."]):
+        subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True)
+    subprocess.run(
+        ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "i"],
+        cwd=repo,
+        check=True,
+        capture_output=True,
+    )
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    for name, body in (("docker", DOCKER_DOWN), ("uv", UV)):
+        stub = bin_dir / name
+        stub.write_text(body, encoding="utf-8", newline="\n")
+        stub.chmod(0o755)
+    log = tmp_path / "calls.log"
+    log.write_text("")
+    base = {k: v for k, v in os.environ.items() if k != "FLEET_TEST_DATABASE_URL"}
+    full = base | {"PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}", "STUB_LOG": str(log)}
+    out = subprocess.run(
+        [BASH, "scripts/check.sh", "tests"],
+        check=False,
+        cwd=repo,
+        env=full,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    text = out.stdout + out.stderr
+    calls = log.read_text().splitlines()
+    assert out.returncode != 0
+    assert "broker: NOT RUN" in text
+    assert not any(c.startswith("docker run") for c in calls)
+    assert any(c.startswith("uv url=") for c in calls), "the review package must still be tested"
+    assert "docker is needed" not in text
