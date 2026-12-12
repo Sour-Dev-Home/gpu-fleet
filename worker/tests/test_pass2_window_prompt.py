@@ -23,8 +23,8 @@ def test_the_window_prompt_is_v4_plus_one_paragraph_about_earlier_entries():
 
 
 def test_the_window_prompt_has_v4s_options_and_v4_stays_the_single_call_prompt():
-    assert config.OPTIONS[config.WINDOW_PROMPT] == config.OPTIONS["pass2-v5"]
-    assert run.PROMPT == "pass2-v5" and config.WINDOW_PROMPT == "pass2-v5w"
+    assert config.OPTIONS[config.WINDOW_PROMPT] == config.OPTIONS["pass2-v6"]
+    assert run.PROMPT == "pass2-v6" and config.WINDOW_PROMPT == "pass2-v6w"
     assert config.WINDOW_BUDGET == 10000
 
 
@@ -33,3 +33,25 @@ def test_v5_prompts_add_the_description_paragraph_and_v4_stays_as_it_was():
         assert '"description"' in load_prompt(new) and "stays still" in load_prompt(new)
         assert '"description"' not in load_prompt(old)
     assert config.OPTIONS["pass2-v5w"] == config.OPTIONS["pass2-v4w"]
+
+
+def test_v6_prompts_add_the_what_happens_paragraph_and_v5_stays_as_it_was():
+    for old, new in (("pass2-v5", "pass2-v6"), ("pass2-v5w", "pass2-v6w")):
+        assert '"what_happens"' in load_prompt(new) and "their words are not shown" in load_prompt(
+            new
+        )
+        assert '"what_happens"' not in load_prompt(old)
+        # v5's text is unchanged except the header, and v6 adds only that paragraph (and its own header)
+        body = lambda t: t.split("\n", 2)[2]
+        paragraph = (
+            load_prompt(new)
+            .split('Each entry tied to shots also has "what_happens"')[1]
+            .split("\n\n")[0]
+        )
+        assert body(load_prompt(new)).replace(
+            '\n\nEach entry tied to shots also has "what_happens"' + paragraph, ""
+        ) == body(load_prompt(old))
+    assert config.OPTIONS["pass2-v6"] == config.OPTIONS["pass2-v5"]
+    assert config.OPTIONS["pass2-v6w"] == config.OPTIONS["pass2-v5w"]
+    assert load_schema("pass2-v6") == load_schema("pass2-v5")
+    assert load_schema("pass2-v6w") == load_schema("pass2-v5w")

@@ -11,7 +11,7 @@ from pathlib import Path
 from .bundle import SceneInput, budget, cache_key, checks_doc
 from .rules import IMPORTANCE, PROPOSES, run_in, script_runs, validate_answer
 
-PROMPT = "pass2-v5"  # v4 plus each shot's prose description (ADR 0104); v4 added each bible entity's via, seen or spoken (ADR 0097); v3 added the caps (ADR 0096)
+PROMPT = "pass2-v6"  # v5 plus each entry's own shots' descriptions and no dialogue words (ADR 0105); v5 was v4 plus each shot's prose description (ADR 0104); v4 added each bible entity's via, seen or spoken (ADR 0097); v3 added the caps (ADR 0096)
 # problems that flag a written scene instead of failing it: a text over its cap (ADR 0096), and an importance the
 # model did not propose (ADR 0105: it is only a proposal; the export needs the reviewer to confirm every one)
 SOFT = frozenset({"cap", "importance"})
