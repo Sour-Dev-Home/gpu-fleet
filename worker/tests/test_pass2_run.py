@@ -357,6 +357,56 @@ def test_a_window_entry_still_wrong_after_the_repair_is_re_asked_alone(inp, tmp_
     assert good[0]["id"] in calls[2][1] and not calls[2][1].startswith("answer these ids")
 
 
+def _window_two_wrong(inp):
+    part = [e for e in inp.skeleton if e["type"] == "silent"]
+    assert len(part) >= 2
+    sub = dataclasses.replace(inp, skeleton=part)
+    good = [a for a in good_answer(inp)["entries"] if a["id"] in {e["id"] for e in part}]
+    bad = [dict(good[0]), dict(good[1]), *good[2:]]
+    bad[0]["brief"] = bad[1]["brief"] = "Ilse waits."  # a name not shown yet: hard
+    return sub, good, bad
+
+
+def test_a_window_third_answer_that_drops_an_owner_keeps_its_earlier_text(inp, tmp_path):
+    sub, good, bad = _window_two_wrong(inp)
+    replies = [{"entries": bad}, {"entries": bad}, {"entries": [good[0]]}]
+    calls = []
+
+    def ask(b, note):
+        calls.append(note)
+        return replies[len(calls) - 1]
+
+    got = run.run_scene(sub, ask, "m:1", "d" * 64, CFG, 15.0, tmp_path / "w.json", partial=True)
+    assert got.status == "failed" and len(calls) == 3
+    held = {e["id"]: e for e in got.answer["entries"]}
+    assert held[good[1]["id"]]["brief"] == "Ilse waits."  # the model's text, not dropped
+
+
+def test_a_window_third_answer_extra_entry_is_not_counted_as_swapped(inp, tmp_path):
+    sub, good, bad = _window_two_wrong(inp)
+    stray = _mixed(good[-1]) if len(good) > 2 else _mixed(good[0])
+    stray = dict(stray, id="zzz")
+    replies = [{"entries": bad}, {"entries": bad}, {"entries": [good[0], good[1], stray]}]
+    calls = []
+
+    def ask(b, note):
+        calls.append(note)
+        return replies[len(calls) - 1]
+
+    got = run.run_scene(sub, ask, "m:1", "d" * 64, CFG, 15.0, tmp_path / "w.json", partial=True)
+    assert got.status == "written" and got.swapped == 0
+
+
+def test_a_single_call_re_ask_extra_entry_is_not_counted_as_swapped(inp, tmp_path):
+    first = good_answer(inp)
+    first["entries"][0]["brief"] = "Ilse waits."
+    stray = dict(_mixed(good_answer(inp)["entries"][1]), id="zzz")
+    fixed = {"entries": [good_answer(inp)["entries"][0], stray]}
+    ask, _ = _asker(first, fixed)
+    got = run.run_scene(inp, ask, "m:1", "d" * 64, CFG, 15.0, tmp_path / "pass2.json")
+    assert got.status == "written" and got.swapped == 0
+
+
 def test_an_importance_still_absent_after_the_repair_is_flagged_not_failed(inp, tmp_path):
     # ADR 0105: importance is the model's proposal and the export needs the reviewer to confirm every one
     # (ADR 0093), so an entry the model never gave one is written and flagged for the reviewer, not a failed scene

@@ -217,9 +217,10 @@ def _deduped(answer: dict | None) -> dict | None:
     return {**answer, "entries": out}
 
 
-def _swapped(answer: dict | None) -> tuple[dict | None, int]:
+def _swapped(answer: dict | None, only: set[str] | None = None) -> tuple[dict | None, int]:
     """The model mixes up the two fields (ch1-s003): an entry whose brief is longer than its full gets them swapped
-    (ADR 0096 amendment 2). Deterministic; anything else goes to the checks unchanged."""
+    (ADR 0096 amendment 2). Deterministic; anything else goes to the checks unchanged. only: a re-ask counts a swap
+    only in the entries it was asked for, since the others are dropped."""
     if not isinstance(answer, dict) or not isinstance(answer.get("entries"), list):
         return answer, 0
     n, out = 0, []
@@ -227,8 +228,8 @@ def _swapped(answer: dict | None) -> tuple[dict | None, int]:
         b, f = (e.get("brief"), e.get("full")) if isinstance(e, dict) else (None, None)
         # measured as rules' brief-longer measures them: without surrounding whitespace (a padded full is still short)
         if isinstance(b, str) and isinstance(f, str) and len(b.strip()) > len(f.strip()):
+            n += only is None or e.get("id") in only
             e = {**e, "brief": f, "full": b}
-            n += 1
         out.append(e)
     return {**answer, "entries": out}, n
 
@@ -301,8 +302,8 @@ def _single_call(inp: SceneInput, ask_fn: Callable[[dict, str], dict | None], mo
 
     swaps = [0]
 
-    def ask(b: dict, note: str) -> dict | None:
-        a, n = _swapped(_deduped(_without_unasked_importance(ask_fn(b, note), proposes)))
+    def ask(b: dict, note: str, only: set[str] | None = None) -> dict | None:
+        a, n = _swapped(_deduped(_without_unasked_importance(ask_fn(b, note), proposes)), only)
         swaps[0] += n
         return a
 
@@ -339,7 +340,7 @@ def _single_call(inp: SceneInput, ask_fn: Callable[[dict, str], dict | None], mo
                     **inp.bundle,
                     "entries": [x for x in inp.bundle["entries"] if x["id"] in ids],
                 }
-                third = ask(sub2, "answer these ids: " + ", ".join(e["id"] for e in lost))
+                third = ask(sub2, "answer these ids: " + ", ".join(e["id"] for e in lost), ids)
                 reasked = len(lost)
                 if lost and not [p for p in check(third, lost, partial=True) if p["path"] == "$"]:
                     extra = [
@@ -362,7 +363,7 @@ def _single_call(inp: SceneInput, ask_fn: Callable[[dict, str], dict | None], mo
                 if e["id"] not in owners:
                     kept.setdefault(e["id"], e)
             sub = {**inp.bundle, "entries": [x for x in inp.bundle["entries"] if x["id"] in owners]}
-            again = ask(sub, note)
+            again = ask(sub, note, set(owners))
             asked, returned = len(redo), _count(again)
             whole = [p for p in check(again, redo, partial=True) if p["path"] == "$"]
             if whole:  # not JSON, or not {entries: [...]}: nothing to join
@@ -377,7 +378,7 @@ def _single_call(inp: SceneInput, ask_fn: Callable[[dict, str], dict | None], mo
                         **inp.bundle,
                         "entries": [x for x in inp.bundle["entries"] if x["id"] in ids],
                     }
-                    third = ask(sub2, "answer these ids: " + ", ".join(e["id"] for e in lost))
+                    third = ask(sub2, "answer these ids: " + ", ".join(e["id"] for e in lost), ids)
                     reasked = len(lost)
                     if not [p for p in check(third, lost, partial=True) if p["path"] == "$"]:
                         got += [
@@ -464,13 +465,19 @@ def run_scene(inp: SceneInput, ask_fn: Callable[[dict, str], dict | None], model
             n_run = int(cfg["script_run_words"])
             note = _note(hard, answer, skel_ids, script_runs(inp.checks.script, n_run), n_run)
         sub = {**inp.bundle, "entries": [x for x in inp.bundle["entries"] if x["id"] in owners]}
-        third, n = _swapped(_deduped(_without_unasked_importance(ask_fn(sub, note), proposes)))
+        third, n = _swapped(
+            _deduped(_without_unasked_importance(ask_fn(sub, note), proposes)), set(owners)
+        )
         swaps += n
         if redo and isinstance(third, dict) and isinstance(third.get("entries"), list):
             pos = {e["id"]: i for i, e in enumerate(inp.skeleton)}
             extra = [e for e in third["entries"] if isinstance(e, dict) and e.get("id") in owners]
+            back = {e.get("id") for e in extra}
+            # an owner the third answer left out keeps its earlier copy, so a failure still hands the editor the text
             keep = [
-                e for e in answer["entries"] if isinstance(e, dict) and e.get("id") not in owners
+                e
+                for e in answer["entries"]
+                if isinstance(e, dict) and (e.get("id") not in owners or e.get("id") not in back)
             ]
             answer = {
                 **answer,
