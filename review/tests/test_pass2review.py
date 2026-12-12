@@ -482,11 +482,44 @@ def test_a_corrupt_reference_list_is_a_queue_reason_not_a_500(scene, data, store
     assert client.get("/").status_code == 200
 
 
-def test_importance_value_refuses_a_model_entry_without_importance():
+def _no_importance_doc():
     doc = json.loads(json.dumps(DOC))
     del doc["entries"][1]["importance"]
-    with pytest.raises(ValueError, match="importance"):
-        pr.importance_value(doc, {"box:demo_002:3": "detail"})
+    return doc
+
+
+def test_importance_value_keeps_a_missing_model_importance_as_none():
+    got = pr.importance_value(_no_importance_doc(), {"box:demo_002:3": "detail"})
+    assert got["entries"] == {"box:demo_002:3": {"model": None, "confirmed": "detail"}}
+
+
+def test_a_scene_without_a_model_importance_saves_and_exports(data, store, client):
+    from fleet_review import cli
+
+    d = data / "ch1-s002"
+    d.mkdir(exist_ok=True)
+    (d / "pass2.json").write_text(json.dumps(_no_importance_doc()), encoding="utf-8")
+    texts = [
+        {"id": "orientation", "brief": "Morning.", "full": "Morning in a square."},
+        {"id": "box:demo_002:3", "brief": "A satchel.", "full": "A satchel on the cobbles.",
+         "importance": "essential"},
+    ]  # fmt: skip
+    r = client.post(
+        "/api/scene/ch1-s002/pass2v2",
+        json={"action": "review", "texts": texts, "importance": {"box:demo_002:3": "essential"}},
+    )
+    assert r.status_code == 200, r.text
+    assert cli.main(["export", "--data", str(data)]) == 0
+    card = json.loads((d / "scene-card.json").read_text(encoding="utf-8"))
+    assert card["entries"][1]["importance"] == "essential"
+
+
+def test_agreement_ignores_entries_the_model_gave_no_importance(store):
+    put(
+        store, "ch1-s001", row("m:1", "p1", {"x1": (None, "essential"), "x2": ("detail", "detail")})
+    )
+    got = pr.agreement_by_model(store, {"ch1-s001"})
+    assert got[("m:1", "p1")].n == 1
 
 
 def docs_with(n_scenes, per_scene, sha="a"):
