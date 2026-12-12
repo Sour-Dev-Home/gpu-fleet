@@ -55,6 +55,16 @@ def test_flag_notes_match_whole_line_keys():
     }
 
 
+def test_no_importance_flag_marks_the_entries_it_names():
+    doc = {
+        "entries": [box(1, seq=2), {"id": "silent:1", "type": "silent", "seq": 3},
+                    {"id": "silent:10", "type": "silent", "seq": 4}],
+        "flags": [{"flag": "no-importance", "reasons": ["silent:1", "box:demo:1"]}],
+    }  # fmt: skip
+    note = [pp.FLAG_WORDS["no-importance"]]
+    assert pp.flag_notes(doc) == {"box:demo:1": note, "silent:1": note}
+
+
 def test_gap_overflow_reason_with_a_trailing_colon_lands_on_its_line_not_demo_1():
     doc = {
         "entries": [box(1, seq=2), box(12, seq=3)],

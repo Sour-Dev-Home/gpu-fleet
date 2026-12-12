@@ -59,7 +59,7 @@ def scene_doc(inp: SceneInput, key: str, model: str, digest: str, version: str, 
            "bible_sha256": inp.bible_sha256, "checks": checks_doc(inp.checks),
            "flags": inp.flags + answer_flags(entries, cps, cfg["gap_margin"])
            + ([{"flag": "over-cap", "reasons": over}] if over else [])
-           + ([{"flag": "no-importance", "ids": unproposed}] if unproposed else []), "entries": entries}  # fmt: skip
+           + ([{"flag": "no-importance", "reasons": unproposed}] if unproposed else []), "entries": entries}  # fmt: skip
     if inp.first_line_at is not None:
         doc["firstLineAt"] = inp.first_line_at
     return doc

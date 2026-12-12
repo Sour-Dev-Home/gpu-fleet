@@ -373,7 +373,7 @@ def test_an_importance_still_absent_after_the_repair_is_flagged_not_failed(inp, 
     doc = json.loads(out.read_text(encoding="utf-8"))
     first = next(e for e in doc["entries"] if e["id"] == good[0]["id"])
     assert "importance" not in first
-    assert {"flag": "no-importance", "ids": [good[0]["id"]]} in doc["flags"]
+    assert {"flag": "no-importance", "reasons": [good[0]["id"]]} in doc["flags"]
 
 
 def test_an_entry_given_twice_keeps_its_first_copy_instead_of_failing(inp, tmp_path):
