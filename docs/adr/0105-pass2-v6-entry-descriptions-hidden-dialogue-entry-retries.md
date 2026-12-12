@@ -26,11 +26,21 @@ descriptions), ADR 0093 (the reviewer confirms every importance).
 - **An answer that gives an id twice keeps the first copy.**
 - **A missing or invalid importance is soft.** The scene is written; the entry has no importance and the scene
   carries a `no-importance` flag listing it. The reviewer sets every importance before export anyway (ADR 0093).
+- **Each text is trimmed to whole sentences within its cap.** Code keeps the leading whole sentences that fit the
+  entry's `brief_max` or `full_max`, drops an unfinished last sentence (one cut at the answer schema's 800-character
+  limit), and keeps a first sentence alone when even it is over the cap (the soft `cap` flag still marks it). It runs
+  after the brief/full swap and before the checks.
 - New versions: bundle schema `pass2-bundle-v5`, prompts `pass2-v6` and `pass2-v6w`.
 
 ## Consequences
 - **Measured on chapter 1** (8 scenes, the experiment's code path): all 8 scenes write (v5: 6 of 8). The alignment
   check falls from 52% to 4% misaligned. Blind judges preferred v6's texts 56 to 9 (8 ties) on 73 entries.
+- **Long texts, trimmed.** With the descriptions in hand the 8B writes long: 97% of texts were over their cap and 46 of
+  174 stopped mid-sentence at 800 characters. After trimming: 24% over (single long first sentences), none cut off,
+  median 137 characters (v5: 200). Blind judges preferred v6 with trimming to v5 by 64 to 23 (4 ties, p < 0.001) on
+  91 entries, winning in 7 of 8 scenes.
+- **Trimming keeps the opening.** When the model opens with the setting and the action comes later, the action is
+  what gets cut. Judges saw this; a prompt that leads with the action is the next step.
 - **Bigger bundles.** The added descriptions make windows smaller and more numerous (s003: 4 windows to 7), so a
   chapter takes somewhat longer on the GPU.
 - **More importance flags.** The 8B often leaves importance out when entries are long; the reviewer sets those.
@@ -45,7 +55,10 @@ descriptions), ADR 0093 (the reviewer confirms every importance).
 | Retry single entries | Fail the window | One extra call per bad window | Never: it only runs on a failure |
 | Missing importance is soft | Hard failure | Some entries arrive without a proposal | Never: the reviewer confirms each one |
 | First copy of a duplicate | Hard failure | The second copy's text | The second copy is often better |
+| Trim to whole sentences within the cap | Leave long texts for the reviewer to shorten | Later sentences, sometimes the action | The model reliably writes within the cap |
 
 ## Alternatives considered
 - **No earlier entries in windows:** 40% misaligned (from 52%), much weaker than per-entry descriptions.
-- **Capping each shot's description at two sentences:** the same alignment (5%) but no fix for the failures.
+- **Capping each shot's description at two sentences:** the same alignment (5%) but no fix for the failures, and still
+  89% over cap with 26 texts cut at 800 characters.
+- **A lower schema maxLength:** constrained decoding would cut more texts mid-sentence, not fewer.
