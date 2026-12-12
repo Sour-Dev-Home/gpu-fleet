@@ -237,17 +237,37 @@ def _swapped(answer: dict | None, only: set[str] | None = None) -> tuple[dict | 
 _SENTENCES = re.compile(r"(?<=[.!?])\s+")
 
 
+_ABBREVIATIONS = {"mr", "mrs", "ms", "dr", "st", "jr", "sr", "vs", "etc", "e.g", "i.e"}
+_ENDS_SENTENCE = re.compile(r"[.!?…][\"'”’)\]]*$")
+_INITIAL = re.compile(r"(?:^|\s)[A-Z]\.$")
+
+
+def _sentences(text: str) -> list[str]:
+    """Split on sentence ends, but never after an abbreviation (Mr., etc.) or an initial (J.)."""
+    out: list[str] = []
+    for piece in _SENTENCES.split(text.strip()):
+        if out:
+            last = out[-1]
+            word = last.rsplit(None, 1)[-1].rstrip(".").lower()
+            if last.endswith(".") and (word in _ABBREVIATIONS or _INITIAL.search(last)):
+                out[-1] = f"{last} {piece}"
+                continue
+        out.append(piece)
+    return out
+
+
 def _trim_text(text: str, cap: int | None) -> str:
-    pieces = _SENTENCES.split(text.strip())
-    if len(pieces) > 1 and pieces[-1][-1:] not in (".", "!", "?"):
+    """Whole sentences only, within the cap; a text with nothing to drop comes back exactly as it was."""
+    pieces = _sentences(text)
+    n = len(pieces)
+    if n > 1 and not _ENDS_SENTENCE.search(pieces[-1]):
         pieces.pop()  # an unfinished sentence, e.g. cut at the schema's maxLength
     if cap is not None and len(" ".join(pieces)) > cap:
         keep = 1  # even a first sentence over the cap stays; the soft cap flag marks it
         while keep < len(pieces) and len(" ".join(pieces[: keep + 1])) <= cap:
             keep += 1
         pieces = pieces[:keep]
-    out = " ".join(pieces)
-    return out if out != text.strip() or not text.strip() else text
+    return text if len(pieces) == n else " ".join(pieces)
 
 
 def _trimmed(answer: dict | None, caps: dict[str, tuple[int | None, int | None]]) -> dict | None:

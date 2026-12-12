@@ -1010,3 +1010,92 @@ def test_a_window_answer_cut_mid_sentence_is_written_to_its_last_whole_sentence(
     assert got.status == "written"
     full = json.loads(out.read_text(encoding="utf-8"))["entries"][0]["full"]
     assert full.endswith(".") and len(full) < 800
+
+
+# fix round 1 (ADR 0105)
+def _long(cap):
+    s = "A courier waits by the tower."
+    return " ".join([s] * (cap // len(s) + 3))
+
+
+def test_a_single_call_re_ask_answer_is_trimmed_too(inp, tmp_path):
+    first = good_answer(inp)
+    first["entries"][0]["brief"] = "Ilse waits."  # hard: a name before its reveal
+    cap = CFG["orientation_brief_cap"]
+    again = {
+        "entries": [dict(good_answer(inp)["entries"][0], brief=_long(cap), full=_long(cap) * 2)]
+    }
+    ask, _ = _asker(first, again)
+    out = tmp_path / "pass2.json"
+    assert run.run_scene(inp, ask, "m:1", "d" * 64, CFG, 15.0, out).status == "written"
+    brief = json.loads(out.read_text(encoding="utf-8"))["entries"][0]["brief"]
+    assert len(brief) <= cap and brief.endswith(".")
+
+
+def test_a_single_call_targeted_ask_answer_is_trimmed_too(inp, tmp_path):
+    first = good_answer(inp)
+    first["entries"][0]["brief"] = "Ilse waits."
+    first["entries"] = first["entries"][:-1]  # and the last id is left out
+    last = good_answer(inp)["entries"][-1]
+    cap = CFG[f"{inp.skeleton[-1]['type']}_full_cap"]
+    third_entry = dict(last, full=_long(cap) + " Cut of")
+    replies = [first, {"entries": [good_answer(inp)["entries"][0]]}, {"entries": [third_entry]}]
+    calls = []
+
+    def ask(b, note):
+        calls.append(note)
+        return replies[len(calls) - 1]
+
+    out = tmp_path / "pass2.json"
+    assert run.run_scene(inp, ask, "m:1", "d" * 64, CFG, 15.0, out).status == "written"
+    full = json.loads(out.read_text(encoding="utf-8"))["entries"][-1]["full"]
+    assert len(full) <= cap and full.endswith(".")
+
+
+def test_a_window_third_answer_is_trimmed_too(inp, tmp_path):
+    sub, good, bad = _window_two_wrong(inp)
+    cap = CFG[f"{sub.skeleton[0]['type']}_full_cap"]
+    fixed = dict(good[0], full=_long(cap) + " Cut of")
+    replies = [{"entries": bad}, {"entries": bad}, {"entries": [fixed, good[1]]}]
+    calls = []
+
+    def ask(b, note):
+        calls.append(note)
+        return replies[len(calls) - 1]
+
+    out = tmp_path / "w.json"
+    got = run.run_scene(sub, ask, "m:1", "d" * 64, CFG, 15.0, out, partial=True)
+    assert got.status == "written" and len(calls) == 3
+    full = json.loads(out.read_text(encoding="utf-8"))["entries"][0]["full"]
+    assert len(full) <= cap and full.endswith(".")
+
+
+def _t(text, cap=None):
+    return run._trim_text(text, cap)
+
+
+def test_an_abbreviation_or_an_initial_does_not_end_a_sentence():
+    assert (
+        _t("Mr. Okabe walks to the long hall at night.", 20)
+        == "Mr. Okabe walks to the long hall at night."
+    )
+    assert _t("Dr. Ilse waits. She goes.", 20) == "Dr. Ilse waits."
+    assert _t("J. Okabe walks.", 5) == "J. Okabe walks."
+    assert _t("He sells fish, etc. She buys. Then leaves.", 30) == "He sells fish, etc. She buys."
+    assert _t("One. Two. Three.", 9) == "One. Two."
+
+
+def test_a_last_sentence_ending_in_a_quote_bracket_or_ellipsis_is_finished():
+    for done in (
+        'Go. She whispers, "Run."',
+        "Go. (He waits.)",
+        "Go. He waits…",
+        "Go. She says \u201cRun.\u201d",
+    ):
+        assert _t(done) == done
+
+
+def test_a_text_that_needs_no_trimming_comes_back_exactly():
+    text = "A door opens.\n\nShe runs."
+    assert _t(text, 999) == text
+    assert _t(text) == text
