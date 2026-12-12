@@ -376,6 +376,25 @@ def test_an_importance_still_absent_after_the_repair_is_flagged_not_failed(inp, 
     assert {"flag": "no-importance", "ids": [good[0]["id"]]} in doc["flags"]
 
 
+def test_an_entry_given_twice_keeps_its_first_copy_instead_of_failing(inp, tmp_path):
+    # ch1-s003 window 7 (2026-12-11): the model wrote one id twice and the window failed as duplicate after repair
+    part = [e for e in inp.skeleton if e["type"] == "silent"]
+    sub = dataclasses.replace(inp, skeleton=part)
+    good = [a for a in good_answer(inp)["entries"] if a["id"] in {e["id"] for e in part}]
+    twice = [
+        *good,
+        {**good[0], "brief": "A second copy.", "full": "A second copy of the same entry."},
+    ]
+    out = tmp_path / "w.json"
+    got = run.run_scene(
+        sub, lambda b, n: {"entries": twice}, "m:1", "d" * 64, CFG, 15.0, out, partial=True
+    )
+    assert got.status == "written"
+    doc = json.loads(out.read_text(encoding="utf-8"))
+    firsts = [e for e in doc["entries"] if e["id"] == good[0]["id"]]
+    assert len(firsts) == 1 and firsts[0]["brief"] == good[0]["brief"]
+
+
 def test_an_invalid_importance_is_dropped_not_merged(inp, tmp_path):
     part = [e for e in inp.skeleton if e["type"] == "silent"]
     sub = dataclasses.replace(inp, skeleton=part)

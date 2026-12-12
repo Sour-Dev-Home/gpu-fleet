@@ -201,6 +201,22 @@ def _without_unasked_importance(answer: dict | None, proposes: set[str]) -> dict
     return {**answer, "entries": entries}
 
 
+def _deduped(answer: dict | None) -> dict | None:
+    """The model sometimes writes one id twice (ch1-s003 window 7): keep the first copy of each id, as the reviewer
+    sees one text per entry anyway (ADR 0105). Anything malformed goes to the checks unchanged."""
+    if not isinstance(answer, dict) or not isinstance(answer.get("entries"), list):
+        return answer
+    seen, out = set(), []
+    for e in answer["entries"]:
+        key = e.get("id") if isinstance(e, dict) and isinstance(e.get("id"), str) else None
+        if key is not None and key in seen:
+            continue
+        if key is not None:
+            seen.add(key)
+        out.append(e)
+    return {**answer, "entries": out}
+
+
 def _swapped(answer: dict | None) -> tuple[dict | None, int]:
     """The model mixes up the two fields (ch1-s003): an entry whose brief is longer than its full gets them swapped
     (ADR 0096 amendment 2). Deterministic; anything else goes to the checks unchanged."""
@@ -286,7 +302,7 @@ def _single_call(inp: SceneInput, ask_fn: Callable[[dict, str], dict | None], mo
     swaps = [0]
 
     def ask(b: dict, note: str) -> dict | None:
-        a, n = _swapped(_without_unasked_importance(ask_fn(b, note), proposes))
+        a, n = _swapped(_deduped(_without_unasked_importance(ask_fn(b, note), proposes)))
         swaps[0] += n
         return a
 
@@ -416,7 +432,9 @@ def run_scene(inp: SceneInput, ask_fn: Callable[[dict, str], dict | None], model
     note, first, problems, answer, swaps, last = "", [], [], None, 0, None
     proposes = {e["id"] for e in inp.skeleton if e["type"] in PROPOSES}
     for attempt in (1, 2):
-        answer, n = _swapped(_without_unasked_importance(ask_fn(inp.bundle, note), proposes))
+        answer, n = _swapped(
+            _deduped(_without_unasked_importance(ask_fn(inp.bundle, note), proposes))
+        )
         swaps += n
         last = answer if answer is not None else last
         problems = (validate_answer(answer, inp.kind, inp.skeleton, inp.checks, cfg, partial=partial)
@@ -446,7 +464,7 @@ def run_scene(inp: SceneInput, ask_fn: Callable[[dict, str], dict | None], model
             n_run = int(cfg["script_run_words"])
             note = _note(hard, answer, skel_ids, script_runs(inp.checks.script, n_run), n_run)
         sub = {**inp.bundle, "entries": [x for x in inp.bundle["entries"] if x["id"] in owners]}
-        third, n = _swapped(_without_unasked_importance(ask_fn(sub, note), proposes))
+        third, n = _swapped(_deduped(_without_unasked_importance(ask_fn(sub, note), proposes)))
         swaps += n
         if redo and isinstance(third, dict) and isinstance(third.get("entries"), list):
             pos = {e["id"]: i for i, e in enumerate(inp.skeleton)}
