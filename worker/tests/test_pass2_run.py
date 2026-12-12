@@ -1130,3 +1130,32 @@ def test_a_brief_whose_first_sentence_outruns_the_trimmed_full_is_swapped_with_i
     }
     got = run._trimmed(ans, {"x": (40, 20)})["entries"][0]
     assert got["brief"] == "A man waits." and got["full"] == "He stands still beside the door."
+
+
+def test_a_window_that_answers_not_json_twice_gets_one_more_try(inp, tmp_path):
+    # ch1-s001 window 5 (2026-12-11): two answers that were not JSON failed the scene with no retry for that case
+    part = [e for e in inp.skeleton if e["type"] == "silent"]
+    sub = dataclasses.replace(inp, skeleton=part)
+    good = [a for a in good_answer(inp)["entries"] if a["id"] in {e["id"] for e in part}]
+    calls = []
+    replies = [None, None, {"entries": good}]
+
+    def ask(b, note):
+        calls.append(note)
+        return replies[len(calls) - 1]
+
+    got = run.run_scene(sub, ask, "m:1", "d" * 64, CFG, 15.0, tmp_path / "w.json", partial=True)
+    assert got.status == "written" and len(calls) == 3
+    assert "JSON" in calls[2]
+
+
+def test_a_window_still_not_json_after_the_extra_try_fails_after_three_calls(inp, tmp_path):
+    part = [e for e in inp.skeleton if e["type"] == "silent"]
+    sub = dataclasses.replace(inp, skeleton=part)
+    calls = []
+
+    def ask(b, note):
+        calls.append(note)
+
+    got = run.run_scene(sub, ask, "m:1", "d" * 64, CFG, 15.0, tmp_path / "w.json", partial=True)
+    assert got.status == "failed" and "json" in got.detail and len(calls) == 3

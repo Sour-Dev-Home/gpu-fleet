@@ -537,6 +537,21 @@ def run_scene(inp: SceneInput, ask_fn: Callable[[dict, str], dict | None], model
         note = "your previous output was invalid: " + "; ".join(
             f"{p['path']} {p['code']}: {p['message']}" for p in problems[:8]
         )
+    if answer is None:
+        # ADR 0105: both tries came back as something other than JSON (ch1-s001 w5, 2026-12-11); one more whole try
+        # with a plain instruction, since no entry can be retried on its own without an answer to read
+        answer, n = _cleaned(
+            ask_fn(
+                inp.bundle, "your previous output was not JSON: reply with one JSON object only"
+            ),
+            inp.bundle,
+            proposes,
+        )
+        swaps += n
+        last = answer if answer is not None else last
+        problems = (validate_answer(answer, inp.kind, inp.skeleton, inp.checks, cfg, partial=partial)
+                    if answer is not None
+                    else [{"path": "$", "code": "json", "message": "not JSON"}])  # fmt: skip
     hard = [p for p in problems if p["code"] not in SOFT]
     skel_ids = {e["id"] for e in inp.skeleton}
     owners = {_entry_of(p, answer, skel_ids) for p in hard} if answer is not None else {None}
