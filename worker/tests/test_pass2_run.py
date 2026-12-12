@@ -337,6 +337,26 @@ def test_a_window_whose_repair_leaves_an_id_out_gets_one_targeted_ask(inp, tmp_p
     assert [e["id"] for e in doc["entries"]] == ids
 
 
+def test_a_window_entry_still_wrong_after_the_repair_is_re_asked_alone(inp, tmp_path):
+    # ch1-s003 window 3 (2026-12-11): one entry kept leaving out its importance through both whole-window tries
+    part = [e for e in inp.skeleton if e["type"] == "silent"]
+    sub = dataclasses.replace(inp, skeleton=part)
+    good = [a for a in good_answer(inp)["entries"] if a["id"] in {e["id"] for e in part}]
+    bad = [dict(good[0]), *good[1:]]
+    del bad[0]["importance"]
+    calls = []
+    replies = [{"entries": bad}, {"entries": bad}, {"entries": [good[0]]}]
+
+    def ask(b, note):
+        calls.append((b, note))
+        return replies[len(calls) - 1]
+
+    got = run.run_scene(sub, ask, "m:1", "d" * 64, CFG, 15.0, tmp_path / "w.json", partial=True)
+    assert got.status == "written" and len(calls) == 3
+    assert [e["id"] for e in calls[2][0]["entries"]] == [good[0]["id"]]
+    assert "importance" in calls[2][1] and not calls[2][1].startswith("answer these ids")
+
+
 COPIED = (
     "morning came late to the square"  # 6 words of the fixture's script (script_run_words is 6)
 )
