@@ -338,12 +338,12 @@ def test_a_window_whose_repair_leaves_an_id_out_gets_one_targeted_ask(inp, tmp_p
 
 
 def test_a_window_entry_still_wrong_after_the_repair_is_re_asked_alone(inp, tmp_path):
-    # ch1-s003 window 3 (2026-12-11): one entry kept leaving out its importance through both whole-window tries
+    # one entry kept a hard problem (a name not shown yet) through both whole-window tries
     part = [e for e in inp.skeleton if e["type"] == "silent"]
     sub = dataclasses.replace(inp, skeleton=part)
     good = [a for a in good_answer(inp)["entries"] if a["id"] in {e["id"] for e in part}]
     bad = [dict(good[0]), *good[1:]]
-    del bad[0]["importance"]
+    bad[0]["brief"] = "Ilse waits."
     calls = []
     replies = [{"entries": bad}, {"entries": bad}, {"entries": [good[0]]}]
 
@@ -354,7 +354,44 @@ def test_a_window_entry_still_wrong_after_the_repair_is_re_asked_alone(inp, tmp_
     got = run.run_scene(sub, ask, "m:1", "d" * 64, CFG, 15.0, tmp_path / "w.json", partial=True)
     assert got.status == "written" and len(calls) == 3
     assert [e["id"] for e in calls[2][0]["entries"]] == [good[0]["id"]]
-    assert "importance" in calls[2][1] and not calls[2][1].startswith("answer these ids")
+    assert good[0]["id"] in calls[2][1] and not calls[2][1].startswith("answer these ids")
+
+
+def test_an_importance_still_absent_after_the_repair_is_flagged_not_failed(inp, tmp_path):
+    # ADR 0105: importance is the model's proposal and the export needs the reviewer to confirm every one
+    # (ADR 0093), so an entry the model never gave one is written and flagged for the reviewer, not a failed scene
+    part = [e for e in inp.skeleton if e["type"] == "silent"]
+    sub = dataclasses.replace(inp, skeleton=part)
+    good = [a for a in good_answer(inp)["entries"] if a["id"] in {e["id"] for e in part}]
+    bad = [dict(good[0]), *good[1:]]
+    del bad[0]["importance"]
+    out = tmp_path / "w.json"
+    got = run.run_scene(
+        sub, lambda b, n: {"entries": bad}, "m:1", "d" * 64, CFG, 15.0, out, partial=True
+    )
+    assert got.status == "written"
+    doc = json.loads(out.read_text(encoding="utf-8"))
+    first = next(e for e in doc["entries"] if e["id"] == good[0]["id"])
+    assert "importance" not in first
+    assert {"flag": "no-importance", "ids": [good[0]["id"]]} in doc["flags"]
+
+
+def test_an_invalid_importance_is_dropped_not_merged(inp, tmp_path):
+    part = [e for e in inp.skeleton if e["type"] == "silent"]
+    sub = dataclasses.replace(inp, skeleton=part)
+    good = [a for a in good_answer(inp)["entries"] if a["id"] in {e["id"] for e in part}]
+    bad = [{**good[0], "importance": "high"}, *good[1:]]
+    out = tmp_path / "w.json"
+    got = run.run_scene(
+        sub, lambda b, n: {"entries": bad}, "m:1", "d" * 64, CFG, 15.0, out, partial=True
+    )
+    assert got.status == "written"
+    first = next(
+        e
+        for e in json.loads(out.read_text(encoding="utf-8"))["entries"]
+        if e["id"] == good[0]["id"]
+    )
+    assert "importance" not in first
 
 
 COPIED = (
