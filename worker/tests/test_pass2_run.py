@@ -313,6 +313,30 @@ def test_a_whole_re_ask_that_leaves_an_id_out_also_gets_one_targeted_ask(inp, tm
     assert [e["id"] for e in doc["entries"]] == [e["id"] for e in inp.skeleton]
 
 
+def test_a_window_whose_repair_leaves_an_id_out_gets_one_targeted_ask(inp, tmp_path):
+    # ch1-s003 window 2 (2026-12-11): not JSON, then a repair without one entry. A window now asks once for the
+    # ids still missing, as a single-call scene does, instead of failing the whole scene.
+    part = [e for e in inp.skeleton if e["type"] == "silent"]
+    assert len(part) >= 2
+    sub = dataclasses.replace(inp, skeleton=part)
+    ids = [e["id"] for e in part]
+    good = [a for a in good_answer(inp)["entries"] if a["id"] in set(ids)]
+    calls = []
+    replies = [None, {"entries": good[:-1]}, {"entries": [good[-1]]}]
+
+    def ask(b, note):
+        calls.append((b, note))
+        return replies[len(calls) - 1]
+
+    out = tmp_path / "w.json"
+    got = run.run_scene(sub, ask, "m:1", "d" * 64, CFG, 15.0, out, partial=True)
+    assert got.status == "written" and len(calls) == 3
+    assert [e["id"] for e in calls[2][0]["entries"]] == [good[-1]["id"]]
+    assert calls[2][1] == f"answer these ids: {good[-1]['id']}"
+    doc = json.loads(out.read_text(encoding="utf-8"))
+    assert [e["id"] for e in doc["entries"]] == ids
+
+
 COPIED = (
     "morning came late to the square"  # 6 words of the fixture's script (script_run_words is 6)
 )

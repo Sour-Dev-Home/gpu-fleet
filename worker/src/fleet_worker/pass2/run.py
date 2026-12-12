@@ -428,6 +428,31 @@ def run_scene(inp: SceneInput, ask_fn: Callable[[dict, str], dict | None], model
             f"{p['path']} {p['code']}: {p['message']}" for p in problems[:8]
         )
     hard = [p for p in problems if p["code"] not in SOFT]
+    if hard and answer is not None and all(p["code"] == "missing" for p in hard):
+        # ADR 0105: a window too asks once for exactly the ids its repair left out (ch1-s003, 2026-12-11)
+        skel_ids = {e["id"] for e in inp.skeleton}
+        ids = {_entry_of(p, answer, skel_ids) for p in hard} - {None}
+        lost = [e for e in inp.skeleton if e["id"] in ids]
+        sub = {**inp.bundle, "entries": [x for x in inp.bundle["entries"] if x["id"] in ids]}
+        third, n = _swapped(
+            _without_unasked_importance(
+                ask_fn(sub, "answer these ids: " + ", ".join(e["id"] for e in lost)), proposes
+            )
+        )
+        swaps += n
+        if lost and isinstance(third, dict) and isinstance(third.get("entries"), list):
+            pos = {e["id"]: i for i, e in enumerate(inp.skeleton)}
+            extra = [e for e in third["entries"] if isinstance(e, dict) and e.get("id") in ids]
+            mine = [e for e in answer["entries"] if isinstance(e, dict)]
+            answer = {
+                **answer,
+                "entries": sorted([*mine, *extra], key=lambda e: pos.get(e.get("id"), len(pos))),
+            }
+            last = answer
+            problems = validate_answer(
+                answer, inp.kind, inp.skeleton, inp.checks, cfg, partial=partial
+            )
+            hard = [p for p in problems if p["code"] not in SOFT]
     if hard:
         return Outcome(
             inp.scene,
