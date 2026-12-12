@@ -934,3 +934,79 @@ def test_the_failed_file_matches_the_shared_golden_file(tmp_path):
     assert doc == want
     run.keep_failed(tmp_path / "pass2.json", doc)
     assert json.loads((tmp_path / run.FAILED).read_text(encoding="utf-8")) == want
+
+
+# ADR 0105 amendment: each text is trimmed to whole sentences within its cap
+def test_trimmed_leaves_a_text_under_its_cap_alone():
+    ans = {"entries": [{"id": "a", "brief": "One. Two.", "full": "One two three."}]}
+    assert run._trimmed(ans, {"a": (50, 50)}) == ans
+
+
+def test_trimmed_keeps_the_whole_leading_sentences_that_fit_the_cap():
+    ans = {"entries": [{"id": "a", "brief": "Aaaa. Bbbb. Cccc.", "full": "Aaaa. Bbbb. Cccc."}]}
+    got = run._trimmed(ans, {"a": (11, 100)})
+    assert got["entries"][0]["brief"] == "Aaaa. Bbbb."
+    assert got["entries"][0]["full"] == "Aaaa. Bbbb. Cccc."
+
+
+def test_trimmed_keeps_a_first_sentence_alone_that_is_over_the_cap():
+    ans = {"entries": [{"id": "a", "brief": "Aaaaaaaaaa. Bb.", "full": "Ff."}]}
+    assert run._trimmed(ans, {"a": (5, 5)})["entries"][0]["brief"] == "Aaaaaaaaaa."
+
+
+def test_trimmed_drops_an_unfinished_last_sentence_even_under_the_cap_and_with_no_cap():
+    ans = {"entries": [{"id": "a", "brief": "Done. Cut of", "full": "Done. Cut of"}]}
+    assert run._trimmed(ans, {"a": (99, 99)})["entries"][0]["brief"] == "Done."
+    assert run._trimmed(ans, {"a": (None, None)})["entries"][0]["full"] == "Done."
+    assert (
+        run._trimmed(ans, {})["entries"][0]["brief"] == "Done. Cut of"
+    )  # an unknown id is left alone
+
+
+def test_trimmed_keeps_a_single_unfinished_sentence_never_empty():
+    ans = {"entries": [{"id": "a", "brief": " no stop ", "full": "x" * 30}]}
+    got = run._trimmed(ans, {"a": (5, 5)})["entries"][0]
+    assert got["brief"] == " no stop " and got["full"] == "x" * 30
+
+
+def test_trimmed_passes_malformed_input_through():
+    for bad in (None, {"entries": "x"}, {"nope": 1}):
+        assert run._trimmed(bad, {}) == bad
+    ans = {
+        "entries": [
+            "s",
+            {"id": 3, "brief": "A. b"},
+            {"id": "z", "brief": "A. b"},
+            {"id": "a", "brief": 5},
+        ]
+    }
+    assert run._trimmed(ans, {"a": (1, 1)}) == ans
+
+
+def test_a_single_call_answer_over_its_cap_is_written_trimmed(inp, tmp_path):
+    over = good_answer(inp)
+    cap = CFG["orientation_brief_cap"]
+    sentence = "A courier waits by the tower."
+    text = " ".join([sentence] * (cap // len(sentence) + 3))
+    over["entries"][0]["brief"] = text
+    over["entries"][0]["full"] = text + " " + text
+    got = run.run_scene(inp, lambda b, n: over, "m:1", "d" * 64, CFG, 15.0, tmp_path / "pass2.json")
+    assert got.status == "written"
+    doc = json.loads((tmp_path / "pass2.json").read_text(encoding="utf-8"))
+    brief = doc["entries"][0]["brief"]
+    assert len(brief) <= cap and brief.endswith(".") and text.startswith(brief)
+
+
+def test_a_window_answer_cut_mid_sentence_is_written_to_its_last_whole_sentence(inp, tmp_path):
+    part = [e for e in inp.skeleton if e["type"] == "silent"]
+    sub = dataclasses.replace(inp, skeleton=part)
+    ids = {e["id"] for e in part}
+    ans = good_answer(inp)
+    ans["entries"] = [a for a in ans["entries"] if a["id"] in ids]
+    cut = ("A courier waits by the tower. " * 40)[:800]  # the schema's maxLength cuts mid-sentence
+    ans["entries"][0]["full"] = cut
+    out = tmp_path / "w.json"
+    got = run.run_scene(sub, lambda b, n: ans, "m:1", "d" * 64, CFG, 15.0, out, partial=True)
+    assert got.status == "written"
+    full = json.loads(out.read_text(encoding="utf-8"))["entries"][0]["full"]
+    assert full.endswith(".") and len(full) < 800

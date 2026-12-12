@@ -234,6 +234,59 @@ def _swapped(answer: dict | None, only: set[str] | None = None) -> tuple[dict | 
     return {**answer, "entries": out}, n
 
 
+_SENTENCES = re.compile(r"(?<=[.!?])\s+")
+
+
+def _trim_text(text: str, cap: int | None) -> str:
+    pieces = _SENTENCES.split(text.strip())
+    if len(pieces) > 1 and pieces[-1][-1:] not in (".", "!", "?"):
+        pieces.pop()  # an unfinished sentence, e.g. cut at the schema's maxLength
+    if cap is not None and len(" ".join(pieces)) > cap:
+        keep = 1  # even a first sentence over the cap stays; the soft cap flag marks it
+        while keep < len(pieces) and len(" ".join(pieces[: keep + 1])) <= cap:
+            keep += 1
+        pieces = pieces[:keep]
+    out = " ".join(pieces)
+    return out if out != text.strip() or not text.strip() else text
+
+
+def _trimmed(answer: dict | None, caps: dict[str, tuple[int | None, int | None]]) -> dict | None:
+    """Each text keeps only whole sentences, and only as many as fit its cap (ADR 0105 amendment, measured 2026-12-11:
+    with v6 97% of texts ran over and 46 of 174 stopped mid-sentence at the schema's 800). caps: entry id ->
+    (brief_max, full_max) from the bundle entries the call asked for. Anything malformed goes to the checks unchanged."""
+    if not isinstance(answer, dict) or not isinstance(answer.get("entries"), list):
+        return answer
+    out = []
+    for e in answer["entries"]:
+        if isinstance(e, dict) and isinstance(e.get("id"), str) and e["id"] in caps:
+            b_cap, f_cap = caps[e["id"]]
+            fixed = {
+                k: _trim_text(e[k], cap)
+                for k, cap in (("brief", b_cap), ("full", f_cap))
+                if isinstance(e.get(k), str) and e[k].strip()
+            }
+            e = {**e, **fixed}
+        out.append(e)
+    return {**answer, "entries": out}
+
+
+def _caps(bundle: dict) -> dict[str, tuple[int | None, int | None]]:
+    return {
+        x["id"]: (x.get("brief_max"), x.get("full_max"))
+        for x in bundle.get("entries", [])
+        if isinstance(x, dict) and isinstance(x.get("id"), str)
+    }
+
+
+def _cleaned(
+    raw: dict | None, bundle: dict, proposes: set[str], only: set[str] | None = None
+) -> tuple[dict | None, int]:
+    """The cleaning every answer gets before validation: unasked importance dropped, a repeated id deduped, swapped
+    fields put right (the caps follow the right field), then each text trimmed to whole sentences within its cap."""
+    a, n = _swapped(_deduped(_without_unasked_importance(raw, proposes)), only)
+    return _trimmed(a, _caps(bundle)), n
+
+
 NOT_JSON = {"path": "$", "code": "json", "message": "not JSON"}
 _AT = re.compile(r"\$\.entries\[(?:id=(.*)\]$|(\d+)\])")
 
@@ -303,7 +356,7 @@ def _single_call(inp: SceneInput, ask_fn: Callable[[dict, str], dict | None], mo
     swaps = [0]
 
     def ask(b: dict, note: str, only: set[str] | None = None) -> dict | None:
-        a, n = _swapped(_deduped(_without_unasked_importance(ask_fn(b, note), proposes)), only)
+        a, n = _cleaned(ask_fn(b, note), b, proposes, only)
         swaps[0] += n
         return a
 
@@ -433,9 +486,7 @@ def run_scene(inp: SceneInput, ask_fn: Callable[[dict, str], dict | None], model
     note, first, problems, answer, swaps, last = "", [], [], None, 0, None
     proposes = {e["id"] for e in inp.skeleton if e["type"] in PROPOSES}
     for attempt in (1, 2):
-        answer, n = _swapped(
-            _deduped(_without_unasked_importance(ask_fn(inp.bundle, note), proposes))
-        )
+        answer, n = _cleaned(ask_fn(inp.bundle, note), inp.bundle, proposes)
         swaps += n
         last = answer if answer is not None else last
         problems = (validate_answer(answer, inp.kind, inp.skeleton, inp.checks, cfg, partial=partial)
@@ -465,9 +516,7 @@ def run_scene(inp: SceneInput, ask_fn: Callable[[dict, str], dict | None], model
             n_run = int(cfg["script_run_words"])
             note = _note(hard, answer, skel_ids, script_runs(inp.checks.script, n_run), n_run)
         sub = {**inp.bundle, "entries": [x for x in inp.bundle["entries"] if x["id"] in owners]}
-        third, n = _swapped(
-            _deduped(_without_unasked_importance(ask_fn(sub, note), proposes)), set(owners)
-        )
+        third, n = _cleaned(ask_fn(sub, note), sub, proposes, set(owners))
         swaps += n
         if redo and isinstance(third, dict) and isinstance(third.get("entries"), list):
             pos = {e["id"]: i for i, e in enumerate(inp.skeleton)}
