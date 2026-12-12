@@ -286,6 +286,20 @@ def _trimmed(answer: dict | None, caps: dict[str, tuple[int | None, int | None]]
                 if isinstance(e.get(k), str) and e[k].strip()
             }
             e = {**e, **fixed}
+            b, f = e.get("brief"), e.get("full")
+            if (
+                isinstance(b, str)
+                and isinstance(f, str)
+                and f.strip()
+                and len(b.strip()) > len(f.strip())
+            ):
+                # trimming the full to a short first sentence can leave the brief longer (a hard brief-longer
+                # failure, ch1 2026-12-11): trim the brief to the full's length, or swap them when it cannot fit
+                shorter = _trim_text(b, len(f.strip()))
+                if len(shorter.strip()) <= len(f.strip()):
+                    e = {**e, "brief": shorter}
+                else:
+                    e = {**e, "brief": f, "full": b}
         out.append(e)
     return {**answer, "entries": out}
 

@@ -950,8 +950,9 @@ def test_trimmed_keeps_the_whole_leading_sentences_that_fit_the_cap():
 
 
 def test_trimmed_keeps_a_first_sentence_alone_that_is_over_the_cap():
-    ans = {"entries": [{"id": "a", "brief": "Aaaaaaaaaa. Bb.", "full": "Ff."}]}
-    assert run._trimmed(ans, {"a": (5, 5)})["entries"][0]["brief"] == "Aaaaaaaaaa."
+    # the full is longer than the brief, so this tests the cap rule alone, not the brief-longer repair
+    ans = {"entries": [{"id": "a", "brief": "Aaaaaaaaaa. Bb.", "full": "Ffffffffffffffffffff."}]}
+    assert run._trimmed(ans, {"a": (5, 99)})["entries"][0]["brief"] == "Aaaaaaaaaa."
 
 
 def test_trimmed_drops_an_unfinished_last_sentence_even_under_the_cap_and_with_no_cap():
@@ -1099,3 +1100,33 @@ def test_a_text_that_needs_no_trimming_comes_back_exactly():
     text = "A door opens.\n\nShe runs."
     assert _t(text, 999) == text
     assert _t(text) == text
+
+
+def test_a_brief_left_longer_than_its_trimmed_full_is_trimmed_to_the_full():
+    # ch1 (2026-12-11): trimming the full to one short sentence left the brief longer, a hard brief-longer failure
+    ans = {
+        "entries": [
+            {
+                "id": "x",
+                "brief": "He waits. He looks up.",
+                "full": "A man waits now. Then a far longer sentence that runs past the cap.",
+            }
+        ]
+    }
+    got = run._trimmed(ans, {"x": (40, 20)})["entries"][0]
+    assert got["full"] == "A man waits now."
+    assert got["brief"] == "He waits." and len(got["brief"]) <= len(got["full"])
+
+
+def test_a_brief_whose_first_sentence_outruns_the_trimmed_full_is_swapped_with_it():
+    ans = {
+        "entries": [
+            {
+                "id": "x",
+                "brief": "He stands still beside the door.",
+                "full": "A man waits. Then a far longer sentence that runs past the cap.",
+            }
+        ]
+    }
+    got = run._trimmed(ans, {"x": (40, 20)})["entries"][0]
+    assert got["brief"] == "A man waits." and got["full"] == "He stands still beside the door."
