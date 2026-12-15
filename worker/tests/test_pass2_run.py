@@ -1159,3 +1159,60 @@ def test_a_window_still_not_json_after_the_extra_try_fails_after_three_calls(inp
 
     got = run.run_scene(sub, ask, "m:1", "d" * 64, CFG, 15.0, tmp_path / "w.json", partial=True)
     assert got.status == "failed" and "json" in got.detail and len(calls) == 3
+
+
+def test_a_swap_after_trimming_fits_each_text_to_the_field_it_moves_into():
+    # the new full is rebuilt from the model's whole brief, not from the copy already cut at the brief's cap
+    ans = {
+        "entries": [
+            {
+                "id": "x",
+                "brief": "He waits by the old door. He looks up. He sighs at length.",
+                "full": "Night. " + "A" * 80 + ".",
+            }
+        ]
+    }
+    got = run._trimmed(ans, {"x": (40, 60)})["entries"][0]
+    assert got["brief"] == "Night."
+    assert got["full"] == "He waits by the old door. He looks up. He sighs at length."
+
+
+def test_a_swap_after_trimming_keeps_the_new_brief_within_its_cap():
+    full = " ".join(c * 59 + "." for c in "BCD") + " " + "E" * 99 + "."
+    ans = {"entries": [{"id": "x", "brief": "F" * 189 + ".", "full": full}]}
+    got = run._trimmed(ans, {"x": (120, 200)})["entries"][0]
+    assert got["brief"] == "B" * 59 + "." and got["full"] == "F" * 189 + "."
+
+
+def test_a_window_whose_second_try_is_not_json_gets_one_more_try_even_if_the_first_parsed(
+    inp, tmp_path
+):
+    part = [e for e in inp.skeleton if e["type"] == "silent"]
+    sub = dataclasses.replace(inp, skeleton=part)
+    good = [a for a in good_answer(inp)["entries"] if a["id"] in {e["id"] for e in part}]
+    bad = [{**good[0], "full": ""}, *good[1:]]
+    replies = [{"entries": bad}, None, {"entries": good}]
+    calls = []
+
+    def ask(b, note):
+        calls.append(note)
+        return replies[len(calls) - 1]
+
+    got = run.run_scene(sub, ask, "m:1", "d" * 64, CFG, 15.0, tmp_path / "w.json", partial=True)
+    assert got.status == "written" and len(calls) == 3
+
+
+def test_the_extra_try_after_not_json_is_still_refused_for_a_script_run(inp, tmp_path):
+    part = [e for e in inp.skeleton if e["type"] == "silent"]
+    sub = dataclasses.replace(inp, skeleton=part)
+    good = [a for a in good_answer(inp)["entries"] if a["id"] in {e["id"] for e in part}]
+    copied = {"entries": [{**good[0], "full": "Then morning came late to the square."}, *good[1:]]}
+    replies = [None, None, copied, copied]
+    calls = []
+
+    def ask(b, note):
+        calls.append(note)
+        return replies[len(calls) - 1]
+
+    got = run.run_scene(sub, ask, "m:1", "d" * 64, CFG, 15.0, tmp_path / "w.json", partial=True)
+    assert got.status == "failed" and "script-run" in got.detail

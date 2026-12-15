@@ -285,7 +285,7 @@ def _trimmed(answer: dict | None, caps: dict[str, tuple[int | None, int | None]]
                 for k, cap in (("brief", b_cap), ("full", f_cap))
                 if isinstance(e.get(k), str) and e[k].strip()
             }
-            e = {**e, **fixed}
+            raw, e = e, {**e, **fixed}
             b, f = e.get("brief"), e.get("full")
             if (
                 isinstance(b, str)
@@ -299,7 +299,11 @@ def _trimmed(answer: dict | None, caps: dict[str, tuple[int | None, int | None]]
                 if len(shorter.strip()) <= len(f.strip()):
                     e = {**e, "brief": shorter}
                 else:
-                    e = {**e, "brief": f, "full": b}
+                    # each text is trimmed again from the model's own words, to the cap of the field it moves into
+                    new_b, new_f = _trim_text(raw["full"], b_cap), _trim_text(raw["brief"], f_cap)
+                    if len(new_b.strip()) > len(new_f.strip()):
+                        new_b, new_f = f, b
+                    e = {**e, "brief": new_b, "full": new_f}
         out.append(e)
     return {**answer, "entries": out}
 
@@ -538,8 +542,8 @@ def run_scene(inp: SceneInput, ask_fn: Callable[[dict, str], dict | None], model
             f"{p['path']} {p['code']}: {p['message']}" for p in problems[:8]
         )
     if answer is None:
-        # ADR 0105: both tries came back as something other than JSON (ch1-s001 w5, 2026-12-11); one more whole try
-        # with a plain instruction, since no entry can be retried on its own without an answer to read
+        # ADR 0105: the second try was not JSON, whatever the first was (ch1-s001 w5, 2026-12-11: neither was); one more
+        # whole try with a plain instruction, since the alternative is a failed scene
         answer, n = _cleaned(
             ask_fn(
                 inp.bundle, "your previous output was not JSON: reply with one JSON object only"
