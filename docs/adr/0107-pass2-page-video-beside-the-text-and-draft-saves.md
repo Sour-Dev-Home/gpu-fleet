@@ -37,14 +37,15 @@ Measured on chapter 1's pass 2 pages (8 scenes, 91 texts) and read in the code:
 4. **Only sampled texts ask for a verdict,** until any text in the chapter is Wrong; then every text asks, as the queue does.
 5. **The verdict judges the text as it is written now,** after the reviewer's edits.
 
-## Alternatives
-
-| Option | For | Against |
-|---|---|---|
-| Drafts in the corrections log (chosen) | survives a reload and another browser; Undo and History work as for every save | a new target every reader must know to ignore |
-| Drafts in the browser (localStorage) | no server change | lost with the browser's data; no History, no backup |
-| Let `review` accept unfinished texts | one action | the export and the queue would have to tell a half review from a whole one |
-| Verdict on the model's own text | measures the writer directly | a small fix would force a Wrong, which blocks the export and the chapter |
+## Trade-offs
+| Chosen | Rejected | What we give up | Revisit when |
+|---|---|---|---|
+| Drafts in the corrections log | The browser's localStorage | A simpler server: every reader must know to ignore drafts | Another reader of the log has to learn the rule |
+| A separate `draft` action | `review` accepting unfinished texts | One action for every save | The export and queue can tell a half review from a whole one |
+| The verdict judges the edited text | Judging the model's own text | A direct measure of the writer; the saved edits still show what changed | We compare writers by verdicts |
+| A verdict counts only for its wording | A verdict per text, whatever it says | Some clicks: a text edited in the room asks again | Re-asking is often noise |
+| A stale save is refused, then merged | The last save wins | A second click on Save after a change elsewhere | The room's saves need the same check |
+| Only sampled texts ask for a verdict | Asking for all of them | Marking an unsampled text Wrong while the chapter has none | Wrong texts are found outside the sample |
 
 ## Consequences
 - A text edited in the listening room after its verdict asks for a new one, and an earlier Wrong on it counts again.
