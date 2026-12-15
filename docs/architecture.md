@@ -121,7 +121,9 @@ drawn; the review app has no network edge at all.
 | contributor invites | F | open, one lease at a time | [0044](adr/0044-contributor-mode.md) |
 | `scaler`, `viewer` | n/a | no job data: counts and names only | [0034](adr/0034-kubernetes-workers-scaled-by-keda.md), [0038](adr/0038-batches-and-progress-view.md) |
 
-`derived` goes only to `pc`, the laptop and `colab2` today. The broker's own AWS role can read and write `open` and `footage`
+`derived` jobs go only to `pc`, the laptop and `colab2` today. Outside the broker, `fleet-describe` sends frames and
+`fleet-pass2 run` sends one scene's derived text to Anthropic ([0104](adr/0104-shot-descriptions-by-sonnet-through-claude-code.md),
+[0106](adr/0106-pass2-written-by-sonnet-through-claude-code.md)). The broker's own AWS role can read and write `open` and `footage`
 prefixes and has no access to the `derived` prefix ([0043](adr/0043-broker-role-signs-footage.md)).
 [NEEDS VERIFICATION: how a `derived` job's input and result would reach `colab2` through a broker that cannot sign
 `derived` links; no ADR or test I read describes that path. Pass 2 is not built yet.]

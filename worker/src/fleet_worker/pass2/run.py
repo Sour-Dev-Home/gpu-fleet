@@ -383,7 +383,7 @@ def _count(answer: dict | None) -> int:
 
 
 def _single_call(inp: SceneInput, ask_fn: Callable[[dict, str], dict | None], model: str, digest: str, cfg: dict,
-                 cps: float, out_path: Path, key: str, version: str) -> Outcome:  # fmt: skip
+                 cps: float, out_path: Path, key: str, version: str, offsite: bool = False) -> Outcome:  # fmt: skip
     """One call for the whole scene and at most one repair (ADR 0096 amendment): the repair keeps every entry of the
     first answer with no hard problem and re-asks the rest with only their bundle entries; the joined answer is checked
     as the whole scene. A problem that belongs to no one entry (not JSON, the answer's shape, an unknown id) re-asks
@@ -413,7 +413,9 @@ def _single_call(inp: SceneInput, ask_fn: Callable[[dict, str], dict | None], mo
     hard = [p for p in problems if p["code"] not in SOFT]
     if hard:
         n = int(cfg["script_run_words"])
-        runs = script_runs(inp.checks.script, n)
+        runs = (
+            set() if offsite else script_runs(inp.checks.script, n)
+        )  # runs: what a note may quote
         owners = {_entry_of(p, answer, set(order)) for p in hard}
         note = _note(hard, answer, set(order), runs, n)
         if None in owners:
@@ -500,8 +502,10 @@ def _single_call(inp: SceneInput, ask_fn: Callable[[dict, str], dict | None], mo
 
 
 def run_scene(inp: SceneInput, ask_fn: Callable[[dict, str], dict | None], model: str, digest: str, cfg: dict,
-              cps: float, out_path: Path, *, version: str = PROMPT, partial: bool = False) -> Outcome:  # fmt: skip
-    """ask_fn(bundle, note) -> the parsed answer, or None when it was not JSON."""
+              cps: float, out_path: Path, *, version: str = PROMPT, partial: bool = False,
+              offsite: bool = False) -> Outcome:  # fmt: skip
+    """ask_fn(bundle, note) -> the parsed answer, or None when it was not JSON. offsite: the writer is not on the
+    maintainer's machines (ADR 0106), so no note quotes the game's lines and the local context limit does not apply."""
     if hand_made(out_path):
         return hand_outcome(inp.scene, out_path)
     key = cache_key(inp, digest, version)
@@ -515,11 +519,11 @@ def run_scene(inp: SceneInput, ask_fn: Callable[[dict, str], dict | None], model
         except ValueError:
             pass  # an unreadable old file is replaced by a good answer, never trusted
     fits, tokens = budget(inp, version)
-    if not fits:
+    if not fits and not offsite:
         drop_stale_failed(out_path, key)
         return Outcome(inp.scene, "skipped", f"bundle too large for num_ctx: ~{tokens} tokens", [])
     if not partial:
-        return _single_call(inp, ask_fn, model, digest, cfg, cps, out_path, key, version)
+        return _single_call(inp, ask_fn, model, digest, cfg, cps, out_path, key, version, offsite)
     # a split scene's window or recap call (ADR 0099): its own whole-call repair, unchanged by the ADR 0096 amendment
     note, first, problems, answer, swaps, last = "", [], [], None, 0, None
     proposes = {e["id"] for e in inp.skeleton if e["type"] in PROPOSES}
@@ -567,7 +571,8 @@ def run_scene(inp: SceneInput, ask_fn: Callable[[dict, str], dict | None], model
             note = "answer these ids: " + ", ".join(e["id"] for e in redo)
         else:
             n_run = int(cfg["script_run_words"])
-            note = _note(hard, answer, skel_ids, script_runs(inp.checks.script, n_run), n_run)
+            runs = set() if offsite else script_runs(inp.checks.script, n_run)
+            note = _note(hard, answer, skel_ids, runs, n_run)
         sub = {**inp.bundle, "entries": [x for x in inp.bundle["entries"] if x["id"] in owners]}
         third, n = _cleaned(ask_fn(sub, note), sub, proposes, set(owners))
         swaps += n

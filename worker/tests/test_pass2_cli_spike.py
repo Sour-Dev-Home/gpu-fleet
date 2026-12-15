@@ -349,7 +349,17 @@ def test_run_writes_pass2_json_and_one_log_line_and_prints_no_dialogue(
         lambda url, limit=900.0: httpx.Client(base_url=url, transport=httpx.MockTransport(handler)),
     )
     data = tmp_path / "data"
-    argv = ["run", "--data", str(data), "--chapter", "ch1", "--table", str(tmp_path / "table")]
+    argv = [
+        "run",
+        "--writer",
+        "local",
+        "--data",
+        str(data),
+        "--chapter",
+        "ch1",
+        "--table",
+        str(tmp_path / "table"),
+    ]
     assert cli.main(argv) == 0
     doc = json.loads((data / "ch1-s002" / "pass2.json").read_text(encoding="utf-8"))
     assert doc["model"] == name and doc["model_digest"] == digest
@@ -382,7 +392,17 @@ def test_a_leftover_scene_is_skipped_by_name_and_the_other_scenes_still_run(
         lambda url, limit=900.0: httpx.Client(base_url=url, transport=httpx.MockTransport(handler)),
     )
     data = tmp_path / "data"
-    argv = ["run", "--data", str(data), "--chapter", "ch1", "--table", str(tmp_path / "table")]
+    argv = [
+        "run",
+        "--writer",
+        "local",
+        "--data",
+        str(data),
+        "--chapter",
+        "ch1",
+        "--table",
+        str(tmp_path / "table"),
+    ]
     assert cli.main(argv) == 0
     assert (data / "ch1-s002" / "pass2.json").exists()
     assert "ch1-x001: skipped: a leftover scene" in capsys.readouterr().out
@@ -421,7 +441,17 @@ def test_run_asks_with_the_scenes_context_tier_and_logs_it(tmp_path, monkeypatch
     )
     monkeypatch.setattr(bundle, "num_ctx_for", lambda version, payload, note="": 32768)
     data = tmp_path / "data"
-    argv = ["run", "--data", str(data), "--chapter", "ch1", "--table", str(tmp_path / "table")]
+    argv = [
+        "run",
+        "--writer",
+        "local",
+        "--data",
+        str(data),
+        "--chapter",
+        "ch1",
+        "--table",
+        str(tmp_path / "table"),
+    ]
     assert cli.main(argv) == 0
     assert sent == [32768]
     row = json.loads((data / "review" / "pass2-runs.jsonl").read_text(encoding="utf-8"))
@@ -429,7 +459,7 @@ def test_run_asks_with_the_scenes_context_tier_and_logs_it(tmp_path, monkeypatch
 
 
 def test_run_refuses_a_remote_model_host_without_the_flag(tmp_path, capsys):
-    argv = ["run", "--data", str(tmp_path), "--chapter", "c", "--table", str(tmp_path),
+    argv = ["run", "--writer", "local", "--data", str(tmp_path), "--chapter", "c", "--table", str(tmp_path),
             "--ollama-url", "http://example.com:11434"]  # fmt: skip
     with pytest.raises(SystemExit) as e:
         cli.main(argv)

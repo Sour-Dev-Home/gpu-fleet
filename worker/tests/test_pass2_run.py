@@ -719,7 +719,17 @@ def _cli_run(tmp_path, monkeypatch, answers):
         lambda url, limit=900.0: httpx.Client(base_url=url, transport=httpx.MockTransport(handler)),
     )
     data = tmp_path / "data"
-    argv = ["run", "--data", str(data), "--chapter", "ch1", "--table", str(tmp_path / "table")]
+    argv = [
+        "run",
+        "--writer",
+        "local",
+        "--data",
+        str(data),
+        "--chapter",
+        "ch1",
+        "--table",
+        str(tmp_path / "table"),
+    ]
     cli.main(argv)
     log = (data / "review" / "pass2-runs.jsonl").read_text(encoding="utf-8")
     return log, sent
