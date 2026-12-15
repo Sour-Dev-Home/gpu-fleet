@@ -2018,3 +2018,12 @@ which fill in the runbook's "Last drilled".
   - **Three review rounds, and each found a new order of steps that leaked.** The third reviewer generated random orders of
     saves and undos. That test is now in the suite: 40 seeds of 14 steps, checked against one sentence ("the export never
     holds a wording last called Wrong").
+
+## 2026-12-15 (later): the HashiCorp attack, checked against this repo (ADR 0108)
+
+- **What happened:** HashiCorp's build systems were attacked on 2026-12-05. Nothing we run was affected: our versions are
+  older, our state is in our own bucket, and CI's Terraform job has no cloud credentials.
+- **What the check found anyway:** CI downloaded the latest Terraform on every run, and one module without a lock file took
+  a newer AWS provider than the stacks use.
+- **What it taught:** `a && b` in a loop hides a failed `a`: `bash -e` ignores a failure left of `&&`. A failed
+  `terraform init` had been passing CI in every folder but the last.
