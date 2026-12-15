@@ -110,7 +110,7 @@ updated to point to it.
 | [0103](0103-gemini-once-for-a-reference.md) | Gemini on Vertex AI runs once before the credits expire (2026-12-25) to build a chapter 1 reference and a larger answer key; the pipeline stays local | Accepted |
 | [0104](0104-shot-descriptions-by-sonnet-through-claude-code.md) | Shot descriptions by Sonnet through Claude Code on the subscription, from dense frames, one isolated call per piece | Accepted |
 | [0105](0105-pass2-v6-entry-descriptions-hidden-dialogue-entry-retries.md) | Pass 2 v6: each entry carries its own shots' descriptions, dialogue words are hidden, and a window retries single entries | Accepted |
-| [0106](0106-pass2-written-by-sonnet-through-claude-code.md) | Pass 2 is written by Sonnet through Claude Code, one call per scene; a scene's derived text goes to Anthropic, game lines filtered out | Proposed |
+| [0106](0106-pass2-written-by-sonnet-through-claude-code.md) | Pass 2 is written by Sonnet through Claude Code, one call per scene; a scene's derived text goes to Anthropic, game lines filtered out | Accepted |
 
 The decisions by theme, with the reasoning in short form, are in [docs/decisions.md](../decisions.md).
 

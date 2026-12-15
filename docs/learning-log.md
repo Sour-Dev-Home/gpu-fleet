@@ -1984,7 +1984,7 @@ which fill in the runbook's "Last drilled".
 - **Limits:** one run, three scenes, one judge per table. The test changed the model and removed the windows together, so
   it does not show how much each one gave.
 
-## 2026-12-15 (later): the Sonnet pass 2 writer, built (ADR 0106 Proposed)
+## 2026-12-15 (later): the Sonnet pass 2 writer, built (ADR 0106)
 
 - **What was built:** `fleet-pass2 run` writes with Sonnet through Claude Code, one call per scene. `--writer local` keeps
   the 8B, and `--out` writes a run to another folder.

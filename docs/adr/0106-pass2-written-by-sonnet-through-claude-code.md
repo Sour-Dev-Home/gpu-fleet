@@ -1,6 +1,6 @@
 # 0106. Pass 2 is written by Sonnet through Claude Code, one call per scene
 
-**Status:** Proposed
+**Status:** Accepted (2026-12-15: the maintainer read the chapter 1 trial and approved sending derived text to Anthropic under this ADR)
 **Date:** 2026-12-15
 **Builds on:** ADR 0104 (shot descriptions by Sonnet), ADR 0105 (pass 2 v6).
 **Amends:** ADR 0067 and the 2026-11-25 rule that `derived` text stays on the maintainer's backends, for this one step;
