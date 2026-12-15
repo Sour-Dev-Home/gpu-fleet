@@ -1,6 +1,6 @@
 # 0108. CI runs one named Terraform and only locked providers
 
-**Status:** Proposed (the maintainer asked for the change on 2026-12-15; the PR waits for approval)
+**Status:** Accepted (by the maintainer, 2026-12-15)
 **Date:** 2026-12-15
 **Extends:** ADR 0009 (tool versions in CI are pinned).
 
