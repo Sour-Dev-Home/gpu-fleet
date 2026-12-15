@@ -14,14 +14,17 @@
   const ids = texts.map(t => t.id);
   const pressed = (s, d) => s.querySelector(`[data-decision=${d}] button[aria-pressed=true]`)?.dataset.v ?? null;
   const copy = o => JSON.parse(JSON.stringify(o));
-  let cur = {
-    texts: Object.fromEntries(sections.map(s => [s.dataset.id,
-      { brief: s.querySelector("textarea.brief").value, full: s.querySelector("textarea.full").value }])),
-    imp: Object.fromEntries(sections.map(s => [s.dataset.id, pressed(s, "importance")])),
-    ver: Object.fromEntries(sections.map(s => [s.dataset.id, pressed(s, "verdict")])),
-  };
-  const elsewhere = root.dataset.wrongElsewhere === "1";
-  let saved = copy(cur), state = { reviewed: root.dataset.reviewed === "1", draft: root.dataset.draft === "1" };
+  // the answers a page carries as the server wrote them: defaultValue, not value, which a browser may restore on Back
+  const read = list => ({
+    texts: Object.fromEntries(list.map(s => [s.dataset.id,
+      { brief: s.querySelector("textarea.brief").defaultValue, full: s.querySelector("textarea.full").defaultValue }])),
+    imp: Object.fromEntries(list.map(s => [s.dataset.id, pressed(s, "importance")])),
+    ver: Object.fromEntries(list.map(s => [s.dataset.id, pressed(s, "verdict")])),
+  });
+  const stateOf = d => ({ reviewed: d.reviewed === "1", draft: d.draft === "1", base: d.base });
+  let elsewhere = root.dataset.wrongElsewhere === "1", saved = read(sections), state = stateOf(root.dataset);
+  let cur = copy(saved);
+  for (const s of sections) for (const k of ["brief", "full"]) cur.texts[s.dataset.id][k] = s.querySelector(`textarea.${k}`).value;
   let at = 0, busy = false, filter = "all", stopAt = null, drawn = false;
   const video = document.getElementById("video"), play = document.getElementById("p2-play");
   const strips = [...root.querySelectorAll(".p2-strip")], nav = root.querySelector(".p2-nav");
@@ -170,6 +173,25 @@
       toast("Undone.");
     });
   }
+  // the scene changed under the open page (the listening room, another tab, pass 2 again): take what is new, keep what
+  // was typed here, and let the reviewer look before the next Save
+  async function catchUp() {
+    const res = await fetch(location.pathname);
+    if (!res.ok) throw new Error("This scene changed, and its new version could not be read. Your edits are still here.");
+    const now = new DOMParser().parseFromString(await res.text(), "text/html").querySelector("main .p2[data-pass2]");
+    const list = [...now?.querySelectorAll("section.p2-text") ?? []];
+    if (list.map(s => s.dataset.id).join("\n") !== ids.join("\n"))
+      throw new Error("Pass 2 wrote this scene again with other texts. Copy your edits, then reload the page.");
+    const fresh = read(list);
+    cur = P.merge(cur, saved, fresh);
+    saved = fresh;
+    state = stateOf(now.dataset);
+    elsewhere = now.dataset.wrongElsewhere === "1";
+    sections.forEach((s, k) => {
+      for (const f of ["brief", "full"]) s.querySelector(`textarea.${f}`).value = cur.texts[ids[k]][f];
+    });
+    toast("This scene changed elsewhere. Your edits are kept: look through them, then Save again.", true);
+  }
   async function saveReview() {
     if (busy || save.disabled) return;
     // what is sent is what becomes saved: an answer changed while the request is out stays unsaved
@@ -189,15 +211,18 @@
     let r;
     try {
       try {
-        r = await post(url, P.saveBody(action, texts, sent, saved, state.draft));
+        r = await post(url, P.saveBody(action, texts, sent, saved, state));
       } catch (err) { // the rules refused the finished texts: keep the work as a draft and say why
-        if (action === "draft" || err instanceof TypeError) throw err; // TypeError: the server cannot be reached
+        if (action === "draft" || err.status !== 400) throw err;
         refused = String(err.message || err);
         action = "draft";
-        r = await post(url, P.saveBody(action, texts, sent, saved, state.draft));
+        r = await post(url, P.saveBody(action, texts, sent, saved, state));
       }
     } catch (err) {
-      toast(String(err.message || err), true);
+      try {
+        if (err.status !== 409) throw err;
+        await catchUp();
+      } catch (e) { toast(String(e.message || e), true); }
       return;
     } finally {
       busy = false;
@@ -205,7 +230,8 @@
       keepFocus();
     }
     saved = sent;
-    state = action === "review" ? { reviewed: true, draft: false } : { reviewed: state.reviewed, draft: true };
+    state = action === "review" ? { reviewed: true, draft: false, base: r.base }
+      : { reviewed: state.reviewed, draft: true, base: r.base };
     update();
     keepFocus();
     let undoing = false;

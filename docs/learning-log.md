@@ -2010,3 +2010,6 @@ which fill in the runbook's "Last drilled".
   - **The fixture leaked between runs.** The check passed once and failed on the second run, because the long scene stayed in
     the demo folder and changed the sample. Run a check twice before trusting it.
   - **A row style leaked from another page** through a shared class name; only the design check saw it.
+  - **A draft can leak through its neighbour.** The draft's text was hidden from the export, but its Correct verdict was not,
+    so the old, Wrong text would have been exported. An independent reviewer found it by calling the export; the test named
+    "never reaches the export" never did.

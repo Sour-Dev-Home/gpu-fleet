@@ -1476,6 +1476,8 @@ def create_app(
             listen.load_config(data),
             frozenset(pass2review.sampled(data, scenes, scene)),
             draft=pass2review.draft_entries(store, scene, sha),
+            stale_draft=pass2review.draft_is_stale(store, scene, sha),
+            base=pass2review.page_base(store, scene, sha),
             wrong_elsewhere=pass2review.wrong_elsewhere(data, scenes, store, scene),
         )
 
@@ -1562,33 +1564,47 @@ def create_app(
         if pass2review.draft_entries(
             store, scene, sha
         ):  # finished: the draft is cleared (ADR 0107)
-            empty = {"model": doc["model"], "prompt_version": doc["prompt_version"], "entries": {}}
+            empty = {
+                "model": doc["model"],
+                "prompt_version": doc["prompt_version"],
+                "entries": {},
+                "finished": True,
+            }
             rows.append({"scene": scene, "target": pass2review.DRAFT_T, "kind": "set", "value": empty,
                          "based_on": sha, "producer": doc["model"]})  # fmt: skip
         return rows
 
     def draft_rows(scene: str, doc: dict, sha: str, body: dict) -> list[dict]:
-        """Save on an unfinished review (ADR 0107): the changed texts and importance as a draft, and the verdicts as
-        the real ones, so a Wrong counts at once. Nothing the export reads is written but the verdicts."""
+        """Save on an unfinished review (ADR 0107): the changed texts and importance as a draft; the verdicts take
+        effect at once, but for one on a text whose new wording is still only a draft (hold_verdicts)."""
         texts, _ = pass2review.effective_on(store, scene, pass2review.TEXTS, sha)
         imp, _ = pass2review.effective_on(store, scene, pass2review.IMPORTANCE_T, sha)
+        ver, _ = pass2review.effective_on(store, scene, pass2review.VERDICT_T, sha)
         confirmed = {i: x["confirmed"] for i, x in imp.value["entries"].items()} if imp else {}
-        ver, rows = body.get("verdicts"), []
+        old, live = (
+            pass2review.draft_entries(store, scene, sha),
+            ver.value["entries"] if ver else {},
+        )
+        want = body.get("verdicts")
+        if want is None:  # no verdict changed on the page: what it showed, the held ones included
+            shown = {**live, **{i: d["verdict"] for i, d in old.items() if "verdict" in d}}
+            want = {i: v for i, v in shown.items() if v}
+        elif not verdicts_ok(doc, want):
+            raise HTTPException(400, VERDICT_WHY)
         try:
             value = pass2review.draft_value(
                 doc, body.get("texts"), texts.value if texts else None, confirmed
             )
         except ValueError as e:
             raise HTTPException(400, str(e)) from e
-        if value["entries"] or pass2review.draft_entries(store, scene, sha):
+        now, rows = pass2review.hold_verdicts(value["entries"], live, want), []
+        if value["entries"] or old:
             rows.append({"scene": scene, "target": pass2review.DRAFT_T, "kind": "set", "value": value,
                          "based_on": sha, "producer": doc["model"]})  # fmt: skip
-        if ver is not None:
-            if not verdicts_ok(doc, ver):
-                raise HTTPException(400, VERDICT_WHY)
+        if now != live:
             rows.append({"scene": scene, "target": pass2review.VERDICT_T, "kind": "set", "based_on": sha,
                          "value": {"model": doc["model"], "prompt_version": doc["prompt_version"],
-                                   "entries": ver}})  # fmt: skip
+                                   "entries": now}})  # fmt: skip
         return rows
 
     @app.post("/api/scene/{scene}/pass2v2")
@@ -1600,10 +1616,13 @@ def create_app(
         doc, sha = got
         action = body.get("action")
         entries = body.get("entries")
-        if action == "review":
-            return {"recorded": [c.id for c in store.add_many(review_rows(scene, doc, sha, body))]}
-        if action == "draft":
-            return {"recorded": [c.id for c in store.add_many(draft_rows(scene, doc, sha, body))]}
+        if action in ("review", "draft"):
+            base = body.get("base")  # the page sends it always; a script may leave it out
+            if base is not None and base != pass2review.page_base(store, scene, sha):
+                raise HTTPException(409, "This scene changed after the page was opened.")
+            rows = (review_rows if action == "review" else draft_rows)(scene, doc, sha, body)
+            recorded = [c.id for c in store.add_many(rows)]
+            return {"recorded": recorded, "base": pass2review.page_base(store, scene, sha)}
         if action == "texts":
             try:
                 kind, answer = texts_answer(doc, entries)

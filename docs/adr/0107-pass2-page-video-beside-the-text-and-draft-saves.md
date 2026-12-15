@@ -22,8 +22,12 @@ Measured on chapter 1's pass 2 pages (8 scenes, 91 texts) and read in the code:
 3. **Save works at any time.** Finished texts go through the existing `review` action. Anything else is a new `draft`
    action, which writes a `pass2.draft` correction. The export, the queue and the listening room never read it.
    - A draft holds only the fields that differ from what is in effect, so a later edit in the room to another text shows.
-   - A finished review clears the draft with an empty row. Undoing the review brings the draft back.
-   - Verdicts are never drafts: a Wrong must count for the whole chapter at once.
+   - A finished review clears the draft with a `finished` row. That row counts only while the review's texts row stands,
+     so undoing the review, on the page or in History, brings the draft back.
+   - Verdicts take effect at once, so a Wrong counts for the whole chapter. One exception: a Correct or Unsure on a text
+     whose new wording is only in the draft waits in the draft. Otherwise it would release the old, Wrong text to the export.
+   - Each save carries what the page was opened on (the `pass2.json` hash and the rows in effect). If that changed, the
+     server answers 409; the page takes the new state over, keeps what was typed, and asks for a second Save.
    - If the server's rules refuse finished texts, the page saves them as a draft and says why.
 4. **Only sampled texts ask for a verdict,** until any text in the chapter is Wrong; then every text asks, as the queue does.
 5. **The verdict judges the text as it is written now,** after the reviewer's edits.
@@ -39,8 +43,10 @@ Measured on chapter 1's pass 2 pages (8 scenes, 91 texts) and read in the code:
 
 ## Consequences
 - **Trade-off: verdicts no longer measure the model.** A fixed text is Correct. The saved edits still show what was changed.
-- **Trade-off: an unsampled text cannot be marked Wrong;** the reviewer fixes its wording instead.
+- **Trade-off: an unsampled text cannot be marked Wrong** while the chapter has no Wrong; the reviewer fixes its wording.
 - If the same text is edited in a draft and then in the room, the page shows the draft's wording until it is saved.
-- A draft on an older `pass2.json` is not shown, as every correction made on one (ADR 0055). It stays in History.
+- A draft on an older `pass2.json` is not applied, as every correction made on one (ADR 0055). The page says so and links
+  to History.
+- The listening room's own saves do not carry this check yet: a room opened before a page's save can still write over it.
 - The page builds the scene's preview video on first open, as the borders page and the editor do.
 - The browser checks now open an invented scene of 30 texts, one with 16 shots (`review/tools/long-scene.mjs`).

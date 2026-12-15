@@ -52,15 +52,24 @@
     return out;
   }
   // action "review" or "draft": every text; the verdicts when one changed, as the whole map. A review also sends the
-  // importance when one changed or a draft holds it: a draft's importance is not confirmed until a review says so
-  function saveBody(action, texts, cur, saved, draft) {
-    const body = { action, texts: texts.map(x => ({ id: x.id, brief: cur.texts[x.id].brief,
+  // importance and the verdicts when a draft may hold them: a draft's answers take effect only with the review
+  function saveBody(action, texts, cur, saved, st) {
+    const body = { action, base: st.base, texts: texts.map(x => ({ id: x.id, brief: cur.texts[x.id].brief,
       full: cur.texts[x.id].full, ...(x.proposes ? { importance: cur.imp[x.id] ?? null } : {}) })) };
     const c = changes(texts, cur, saved);
-    if (action === "review" && (c.i || draft))
+    if (action === "review" && (c.i || st.draft))
       body.importance = Object.fromEntries(texts.filter(x => x.proposes).map(x => [x.id, cur.imp[x.id]]));
-    if (c.v) body.verdicts = Object.fromEntries(texts.filter(x => cur.ver[x.id]).map(x => [x.id, cur.ver[x.id]]));
+    if (c.v || (action === "review" && st.draft)) body.verdicts = Object.fromEntries(texts.filter(x => cur.ver[x.id]).map(x => [x.id, cur.ver[x.id]]));
     return body;
+  }
+  // the page was opened on `saved`; the server now holds `fresh`. What the reviewer changed stays, the rest is taken over
+  function merge(cur, saved, fresh) {
+    const pick = (a, b, c) => (a === b ? c : a), out = { texts: {}, imp: {}, ver: {} };
+    for (const id of Object.keys(fresh.texts)) {
+      out.texts[id] = Object.fromEntries(["brief", "full"].map(k => [k, pick(cur.texts[id][k], saved.texts[id][k], fresh.texts[id][k])]));
+      for (const d of ["imp", "ver"]) out[d][id] = pick(cur[d][id] ?? null, saved[d][id] ?? null, fresh[d][id] ?? null);
+    }
+    return out;
   }
   function savedMessage(c, word = "Review saved") {
     const parts = [c.t && plural(c.t, "text", "texts"), c.i && `${c.i} importance`,
@@ -86,5 +95,5 @@
     return null;
   }
   root.Pass2Plan = { VERDICTS, nextOpen, toggle, counter, everyone, missingOf, changes, complete, primaryState,
-                     restAnswers, saveBody, savedMessage, progressLine, keyAction };
+                     restAnswers, saveBody, merge, savedMessage, progressLine, keyAction };
 })(typeof window !== "undefined" ? window : globalThis);

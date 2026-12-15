@@ -123,13 +123,42 @@ def effective_on(store: Store, scene: str, target: str, sha: str):
     return (c, False) if c.based_on == sha else (None, True)
 
 
+def _draft_row(store: Store, scene: str):
+    """The draft row in effect, or None. A finished review's clearing row counts only while that review's texts row
+    (the last one before it) stands: undone from the page or from History, the draft is back (ADR 0107)."""
+    rows = store.history(scene)
+    undone = {c.supersedes for c in rows if c.kind == "revert"}
+    live = [c for c in rows if c.kind != "revert" and c.id not in undone and c.target == DRAFT_T]
+    for c in reversed(live):
+        if isinstance(c.value, dict) and c.value.get("finished"):
+            before = [
+                t.id for t in rows if t.target == TEXTS and t.kind != "revert" and t.id < c.id
+            ]
+            if before and before[-1] in undone:
+                continue
+        return c
+    return None
+
+
 def draft_entries(store: Store, scene: str, sha: str) -> dict[str, dict]:
-    """The live draft: entry id -> only the fields that differ from what was in effect when it was saved; {} when
-    there is none on this pass2.json. A finished review clears it with an empty row, so undoing the review brings the
-    draft back (ADR 0107)."""
-    c, _ = effective_on(store, scene, DRAFT_T, sha)
-    got = c.value.get("entries") if c and isinstance(c.value, dict) else None
+    """The live draft on this pass2.json: entry id -> only the fields that differ from what is in effect, and the
+    verdict held with a changed text; {} when there is none."""
+    c = _draft_row(store, scene)
+    got = c.value.get("entries") if c and c.based_on == sha and isinstance(c.value, dict) else None
     return got if isinstance(got, dict) else {}
+
+
+def draft_is_stale(store: Store, scene: str, sha: str) -> bool:
+    """Pass 2 ran again after an unfinished draft was saved: the page says so, the draft is in History."""
+    c = _draft_row(store, scene)
+    return bool(c and c.based_on != sha and isinstance(c.value, dict) and c.value.get("entries"))
+
+
+def page_base(store: Store, scene: str, sha: str) -> str:
+    """What a page was opened on: this pass2.json and the rows in effect. A save sends it back, so a page opened
+    before another change cannot write over that change (ADR 0107)."""
+    rows = [store.effective(scene, t) for t in (TEXTS, IMPORTANCE_T, VERDICT_T)]
+    return "-".join([sha, *(str(c.id if c else 0) for c in [*rows, _draft_row(store, scene)])])
 
 
 def draft_value(doc: dict, texts, in_texts: dict | None, confirmed: dict[str, str]) -> dict:
@@ -159,6 +188,23 @@ def draft_value(doc: dict, texts, in_texts: dict | None, confirmed: dict[str, st
         if diff:
             out[i] = diff
     return {"model": doc["model"], "prompt_version": doc["prompt_version"], "entries": out}
+
+
+def hold_verdicts(
+    draft: dict[str, dict], live: dict[str, str], want: dict[str, str]
+) -> dict[str, str]:
+    """The verdicts to put in effect now. One on a text whose new wording is only in the draft waits in the draft
+    (written into it here), or a Correct for the fix would release the old, Wrong text to the export; a new Wrong
+    counts at once."""
+    out = dict(want)
+    for i, d in draft.items():
+        new, old = want.get(i), live.get(i)
+        if ("brief" in d or "full" in d) and new != old and new != "wrong":
+            d["verdict"] = new
+            out.pop(i, None)
+            if old is not None:
+                out[i] = old
+    return out
 
 
 def importance_value(doc: dict, confirmed: dict[str, str]) -> dict:

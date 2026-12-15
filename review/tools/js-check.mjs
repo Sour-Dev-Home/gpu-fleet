@@ -1567,25 +1567,33 @@ test("pass2 saveBody: every text; importance and verdicts only when one changed,
   const saved = p2state();
   saved.imp = { orientation: null, "box:e:3": "detail", "silent:1": "essential" };
   const cur = p2clone(saved);
-  assert.deepEqual(plain(P2.saveBody("review", P2T, cur, saved, false)), { action: "review", texts: [
+  assert.deepEqual(plain(P2.saveBody("review", P2T, cur, saved, { base: "b", draft: false })), { action: "review", base: "b", texts: [
     { id: "orientation", brief: "a", full: "b" },
     { id: "box:e:3", brief: "c", full: "d", importance: "detail" },
     { id: "silent:1", brief: "e", full: "f", importance: "essential" }] });
   cur.imp["box:e:3"] = "essential"; cur.ver.orientation = "correct";
-  const body = plain(P2.saveBody("review", P2T, cur, saved, false));
+  const body = plain(P2.saveBody("review", P2T, cur, saved, { base: "b", draft: false }));
   assert.deepEqual(body.importance, { "box:e:3": "essential", "silent:1": "essential" });
   assert.deepEqual(body.verdicts, { orientation: "correct" });
   const was = p2clone(cur);
   cur.ver.orientation = null; // pressing the pressed verdict cleared it: the whole map, now empty
-  assert.deepEqual(plain(P2.saveBody("review", P2T, cur, was, false)).verdicts, {});
+  assert.deepEqual(plain(P2.saveBody("review", P2T, cur, was, { base: "b", draft: false })).verdicts, {});
 });
 test("pass2 saveBody: a draft carries unanswered importance as null; a review that ends a draft confirms it", () => {
   const cur = p2state(), saved = p2clone(cur);
   cur.imp["box:e:3"] = "detail";
-  const d = plain(P2.saveBody("draft", P2T, cur, saved, false));
+  const d = plain(P2.saveBody("draft", P2T, cur, saved, { base: "b", draft: false }));
   assert.deepEqual([d.action, d.texts.map(t => t.importance), d.importance], ["draft", [undefined, "detail", null], undefined]);
   cur.imp["silent:1"] = "essential";
-  assert.deepEqual(plain(P2.saveBody("review", P2T, cur, p2clone(cur), true)).importance, { "box:e:3": "detail", "silent:1": "essential" });
+  assert.deepEqual(plain(P2.saveBody("review", P2T, cur, p2clone(cur), { base: "b", draft: true })).importance, { "box:e:3": "detail", "silent:1": "essential" });
+});
+test("pass2 merge: what was changed here stays; everything else is taken from the server", () => {
+  const saved = p2state(), cur = p2clone(saved), fresh = p2clone(saved);
+  cur.texts.orientation.brief = "mine"; cur.imp["box:e:3"] = "detail";
+  fresh.texts.orientation = { brief: "theirs", full: "theirs too" }; fresh.texts["silent:1"].brief = "new"; fresh.ver["silent:1"] = "wrong";
+  const m = plain(P2.merge(cur, saved, fresh));
+  assert.deepEqual(m.texts.orientation, { brief: "mine", full: "theirs too" });
+  assert.deepEqual([m.texts["silent:1"].brief, m.imp["box:e:3"], m.ver["silent:1"]], ["new", "detail", "wrong"]);
 });
 test("pass2 restAnswers: the suggestion for each unanswered text that asks for importance", () => {
   const cur = p2state();

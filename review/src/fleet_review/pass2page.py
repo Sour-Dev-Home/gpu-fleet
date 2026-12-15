@@ -160,7 +160,7 @@ def _field(kind: str, word: str, seq: int, text: str, cap: int) -> str:
 
 def render(view, doc: dict, texts: dict | None, imp: dict | None, verdicts: dict | None,
            shots: dict[int, float], cfg: dict, sampled: frozenset = frozenset(), draft: dict | None = None,
-           wrong_elsewhere: bool = False) -> str:  # fmt: skip
+           wrong_elsewhere: bool = False, stale_draft: bool = False, base: str = "") -> str:  # fmt: skip
     scene = view.borders.scene
     sid = esc(scene, quote=True)
     lo, hi = view.start.value, view.end.value
@@ -173,6 +173,11 @@ def render(view, doc: dict, texts: dict | None, imp: dict | None, verdicts: dict
     conf.update({i: d["importance"] for i, d in draft.items() if "importance" in d})
     ver = {i: v for i, v in (verdicts or {}).get("entries", {}).items() if v in VERDICTS}
     numbers, notes = line_numbers(entries), flag_notes(doc)
+    for i, d in draft.items():  # a verdict held with its changed text; None: cleared there
+        if "verdict" in d:
+            ver.pop(i, None)
+            if d["verdict"] in VERDICTS:
+                ver[i] = d["verdict"]
     everyone = wrong_elsewhere or "wrong" in ver.values()
 
     n, sections, rows, strips, left = len(entries), [], [], [], []
@@ -273,10 +278,16 @@ def render(view, doc: dict, texts: dict | None, imp: dict | None, verdicts: dict
         f"<span class=n>{n}</span></button></span><button type=button class=p2-rest hidden>Use <span class=n>0</span> "
         f"suggested</button></div><ol class=p2-list>{''.join(rows)}</ol></details>"
     )
+    lost = (
+        "<p class='note stale'><b>Unfinished draft.</b>Pass 2 ran again after you saved it. "
+        f"<a href='/history/{sid}'>Find it in History</a></p>"
+        if stale_draft
+        else ""
+    )
     work = (
         f"<div class=p2 data-pass2='{sid}' data-reviewed={int(reviewed)} data-draft={int(bool(draft))} "
-        f"data-wrong-elsewhere={int(wrong_elsewhere)}>{stage}"
-        f"<div class=p2-main>{''.join(sections) or '<p>No texts in this draft.</p>'}"
+        f"data-wrong-elsewhere={int(wrong_elsewhere)} data-base='{esc(base, quote=True)}'>{stage}"
+        f"<div class=p2-main>{lost}{''.join(sections) or '<p>No texts in this draft.</p>'}"
         f"<p class=dirty id=p2-dirty aria-live=polite></p></div>{listing}{after}</div>"
     )
     if reviewed and not draft and not open_n:

@@ -6,6 +6,7 @@
 import { click, demoFolder, press, sleep, startDemo, startEdge } from "./cdp.mjs";
 import { BUSY, BUSY_SHOTS, LONG, TEXTS, removeLongScene, writeLongScene } from "./long-scene.mjs";
 
+const q = JSON.stringify;
 const results = [];
 let ok = true;
 const check = (name, pass, got) => { ok &&= !!pass; results.push(`${pass ? "PASS" : "FAIL"} ${name}: ${got}`); };
@@ -161,6 +162,22 @@ try {
         && await b.js("document.querySelector('section.p2-text textarea.brief').value") === "A half finished thought.", `${asked} ${JSON.stringify(s)}`);
   check("the draft is not a review: the queue still waits for the texts",
         await b.js("fetch('/api/queue').then(r => r.json()).then(q => q.some(i => i.scene === 'd1-s003' && /waiting for you/.test(i.reason)))"), "");
+  // another window changes the scene: Save refuses, takes the other change over and keeps this page's
+  await write("Mine.");
+  await b.js(`(async () => { const t = [...document.querySelectorAll('section.p2-text')].map((s, k) => ({ id: s.dataset.id,
+      brief: k === 1 ? 'Theirs.' : s.querySelector('textarea.brief').defaultValue, full: s.querySelector('textarea.full').defaultValue,
+      ...(s.dataset.proposes === '1' ? { importance: null } : {}) }));
+    await post('/api/scene/d1-s003/pass2v2', { action: 'draft', texts: t }); })()`);
+  await b.until("true", 100);
+  await sleep(500);
+  await click(b, "#save-review");
+  await b.until("document.getElementById('toast').textContent.startsWith('This scene changed elsewhere')", 5000);
+  const briefs = () => b.js("[...document.querySelectorAll('section.p2-text textarea.brief')].map(t => t.value)");
+  check("a change elsewhere is taken over and the edit here is kept, unsaved", q(await briefs()).startsWith('["Mine.","Theirs."')
+        && (await S()).dirty === "1 change not saved", q(await briefs()));
+  await click(b, "#save-review");
+  await b.until("document.getElementById('toast').textContent.startsWith('Draft saved')", 5000);
+  check("... and the next Save works", (await S()).dirty === "", await toastText());
   await write(was);
 
   await click(b, ".p2-rest");
@@ -260,7 +277,9 @@ try {
   await sleep(200);
   const pin = await box(".p2-stage");
   check("... and the stage stays in view while the text scrolls", pin.top >= 0 && pin.top < 120, JSON.stringify(pin));
-  check("no script errors on the page", errors.length === 0, errors.join(" | ") || "none");
+  const refusedSave = e => /status of 409 .*\/pass2v2$/.test(e); // the one Save this check has the server refuse
+  check("no script errors on the page but the one refused Save", errors.filter(refusedSave).length === 1
+        && errors.every(refusedSave), errors.join(" | "));
 } catch (e) {
   check("harness", false, e.stack);
 } finally {

@@ -2,6 +2,7 @@ import hashlib
 import json
 
 import pytest
+from fleet_review import export
 from fleet_review import pass2review as pr
 
 
@@ -972,6 +973,7 @@ def test_a_draft_never_reaches_the_queue_or_the_export(scene, data, store, clien
 
     save_draft(client)
     assert TEXTS_WAIT in {i.reason for i in pr.queue_items(data, load_scenes(data), store)}
+    assert export._scene_card_for(data, "ch1-s002", store) == export.NOT_REVIEWED
     sha = pr.load_v2(scene)[1]
     assert pr.effective_on(store, "ch1-s002", pr.TEXTS, sha) == (None, False)
     assert pr.effective_on(store, "ch1-s002", pr.IMPORTANCE_T, sha) == (None, False)
@@ -1047,8 +1049,12 @@ def test_a_malformed_draft_writes_nothing(scene, store, client, texts):
     assert store.history("ch1-s002") == []
 
 
-def test_a_wrong_verdict_in_another_scene_makes_every_text_ask(scene, data, store, client):
+def test_a_wrong_verdict_in_another_scene_makes_every_text_ask(
+    scene, data, store, client, monkeypatch
+):
     from fleet_review.sources import load_scenes
+
+    monkeypatch.setattr(pr, "sampled", lambda *a: {"orientation"})  # the box is outside the sample
 
     scenes = load_scenes(data)
     assert not pr.wrong_elsewhere(data, scenes, store, "ch1-s002")
@@ -1061,7 +1067,9 @@ def test_a_wrong_verdict_in_another_scene_makes_every_text_ask(scene, data, stor
     assert not pr.wrong_elsewhere(
         data, scenes, store, "ch1-s001"
     )  # its own: the page sees that itself
-    assert "data-wrong-elsewhere=1" in page(client)
+    html = page(client)
+    assert "data-wrong-elsewhere=1" in html and "2 need a verdict." in html
+    assert "class='p2-answer p2-ver' hidden" not in html
 
 
 def test_only_sampled_texts_ask_for_a_verdict(scene, client, monkeypatch):
@@ -1069,3 +1077,71 @@ def test_only_sampled_texts_ask_for_a_verdict(scene, client, monkeypatch):
     html = page(client)
     assert html.count("class='p2-answer p2-ver' hidden") == 1
     assert "1 needs an importance, 1 needs a verdict." in html
+
+
+FIXED = {**REVIEW_TEXTS[0], "brief": "Dawn."}
+OPEN_BOX = {**REVIEW_TEXTS[1], "importance": None}
+
+
+def test_a_correct_for_a_drafted_fix_waits_so_the_old_wrong_text_is_not_exported(
+    scene, data, store, client
+):
+    review(client, importance={"box:demo_002:3": "essential"}, verdicts={"orientation": "wrong"})
+    assert save_draft(client, [FIXED, OPEN_BOX], verdicts={"orientation": "correct"}).is_success
+    assert export._scene_card_for(data, "ch1-s002", store) == "an entry is marked wrong"
+    assert "data-v=correct aria-pressed=true data-saved" in page(client)  # the page still shows it
+    # a later save that changes no verdict keeps the held one
+    assert save_draft(client, [{**FIXED, "full": "Dawn in a square."}, OPEN_BOX]).is_success
+    sha = pr.load_v2(scene)[1]
+    assert pr.draft_entries(store, "ch1-s002", sha)["orientation"]["verdict"] == "correct"
+    r = review(client, [FIXED, REVIEW_TEXTS[1]], importance={"box:demo_002:3": "essential"},
+               verdicts={"orientation": "correct"})  # fmt: skip
+    assert r.is_success, r.text
+    card = export._scene_card_for(data, "ch1-s002", store)
+    assert card["entries"][0]["brief"] == "Dawn."
+
+
+def test_a_new_wrong_on_a_drafted_text_counts_at_once(scene, store, client):
+    assert save_draft(client, [FIXED, OPEN_BOX], verdicts={"orientation": "wrong"}).is_success
+    assert store.effective("ch1-s002", pr.VERDICT_T).value["entries"] == {"orientation": "wrong"}
+
+
+def base_of(client):
+    return page(client).split("data-base='")[1].split("'")[0]
+
+
+@pytest.mark.parametrize("action", ["review", "draft"])
+def test_a_page_opened_before_another_change_cannot_write_over_it(scene, store, client, action):
+    base = base_of(client)
+    later = [FIXED, REVIEW_TEXTS[1]]
+    client.post("/api/scene/ch1-s002/pass2v2", json={"action": "texts", "entries": later})
+    send = review if action == "review" else save_draft
+    r = send(client, REVIEW_TEXTS, base=base)
+    assert r.status_code == 409 and len(store.history("ch1-s002")) == 1
+    r = send(client, REVIEW_TEXTS, base=base_of(client))
+    assert r.is_success and r.json()["base"] == base_of(client)
+
+
+def test_a_page_opened_before_pass_2_ran_again_cannot_write(scene, store, client):
+    base = base_of(client)
+    (scene / "pass2.json").write_text(json.dumps({**DOC, "key": "k2"}), encoding="utf-8")
+    assert save_draft(client, base=base).status_code == 409
+    assert store.history("ch1-s002") == []
+
+
+def test_undoing_only_the_review_s_texts_from_history_brings_the_draft_back(scene, store, client):
+    sha = pr.load_v2(scene)[1]
+    save_draft(client)
+    r = review(client, importance={"box:demo_002:3": "essential"})
+    assert pr.draft_entries(store, "ch1-s002", sha) == {}
+    client.post(f"/api/correction/{r.json()['recorded'][0]}/revert")
+    assert pr.draft_entries(store, "ch1-s002", sha)["orientation"] == {"brief": "x" * 500}
+
+
+def test_a_draft_on_an_older_pass2_is_announced_until_a_new_one_is_saved(scene, client):
+    save_draft(client)
+    assert "Unfinished draft." not in page(client)
+    (scene / "pass2.json").write_text(json.dumps({**DOC, "key": "k2"}), encoding="utf-8")
+    assert "Unfinished draft." in page(client)
+    save_draft(client)
+    assert "Unfinished draft." not in page(client)
