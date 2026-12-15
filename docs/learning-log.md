@@ -1959,7 +1959,7 @@ which fill in the runbook's "Last drilled".
 - **The limit now:** only about 5 to 8 of 61 texts state the key action. A preference between two texts cannot show
   that, so the next measure is how many hand-checked events reach the final text.
 
-## 2026-12-15: where the key events get lost, and Sonnet as the pass 2 writer (a test, not adopted)
+## 2026-12-15: where the key events get lost, and Sonnet as the pass 2 writer
 
 - **What was measured:** how many of 150 hand-checked events in s001, s006 and s007 reach the final texts, and how many of
   48 entries open with a key action. Blind judges, one judge per comparison.
@@ -1983,3 +1983,17 @@ which fill in the runbook's "Last drilled".
   - The "lead with the action" change did nothing for the 8B. Sonnet led with the action under the unchanged prompt.
 - **Limits:** one run, three scenes, one judge per table. The test changed the model and removed the windows together, so
   it does not show how much each one gave.
+
+## 2026-12-15 (later): the Sonnet pass 2 writer, built (ADR 0106 Proposed)
+
+- **What was built:** `fleet-pass2 run` writes with Sonnet through Claude Code, one call per scene. `--writer local` keeps
+  the 8B, and `--out` writes a run to another folder.
+- **The numbers:** chapter 1, 8 of 8 scenes, 91 entries, 2m09s, about 562,000 tokens. Three texts of 174 over the cap. No
+  entry of 83 describes the wrong shot. Blind pairs on the five scenes with no event key: 34 to 0, 1 tie.
+- **What failed, and what it taught:**
+  - **"The dialogue is hidden" was only true of one field.** Pass 1's notes repeated game lines, so the test sent two of
+    them out. Check everything that crosses the boundary, not the field the rule was written for.
+  - **The first filter missed short pieces.** A subtitle split over two items slipped under the 6-word test: 11 of 32
+    on-screen texts. An independent reviewer found it by running the filter on the real data.
+  - **The filter had a test, but its use did not.** Deleting the call left every test green. Test the path, not only the
+    function.

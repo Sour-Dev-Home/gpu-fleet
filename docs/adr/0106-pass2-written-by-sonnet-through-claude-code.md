@@ -27,9 +27,10 @@ ADR 0068 (the pinned local model is now the fallback writer); ADR 0099 (the Sonn
   mixes two writers unnoticed; `pass2.json` and the run log name the model.
 - **What may leave the maintainer's machines:** one scene's bundle, which is the shot descriptions, pass 1's notes, the
   confirmed bible's labels and descriptions, names, ids and times. It goes to Anthropic, in this step only.
-- **The game's own lines are filtered out first.** Dialogue words are empty (ADR 0105). Sentences in the shot notes and
-  the card that hold a 6-word script run are dropped, and so is an on-screen text that is a whole script line. A repair
-  note never quotes the copied words.
+- **The game's own lines are filtered out first.** Dialogue words are empty (ADR 0105). Sentences in the shot notes, the
+  card and the bible that hold a 6-word script run are dropped. An on-screen text goes when it shares 3 words in a row
+  with a line, is a 2-word piece of one, or holds a whole line. A repair note never quotes the copied words.
+- **Only the subscription can be used:** the call runs without any `ANTHROPIC_*` or `CLAUDE_CODE_USE_*` variable.
 - **`--out DIR`** writes a run to another folder, so it can be checked before it replaces the chapter's files.
 - The prompt stays `pass2-v6`, the version that was measured.
 
@@ -40,10 +41,13 @@ ADR 0068 (the pinned local model is now the fallback writer); ADR 0099 (the Sonn
   tokens. Three scenes used a repair. s001 alone takes 6m48s on the local GPU.
 - **Runs are not byte-reproducible,** and `sonnet` is an alias. The run log records the model it resolved to. The cache key
   does not hold it, so a new Sonnet does not rewrite a finished scene.
-- **A short quote can still get through.** A game line under 6 words inside a longer sentence is not detected.
-- **The test sent some game text.** The filter for shot notes was written after it: in s001, two pass 1 notes that held
-  a script run went to Anthropic.
-- **Measured on three silent-heavy movies.** Scenes with dialogue boxes have not been scored.
+- **A short quote can still get through.** A game line under 6 words inside a longer sentence is not detected. Frames with
+  subtitles already go to Anthropic in the description step (ADR 0104), so this adds little that was not sent before.
+- **The first runs sent some game text.** In the test, two pass 1 notes in s001 held a script run. In the first chapter
+  run, 11 on-screen texts were pieces of a line; code review found them, and the filter above now drops them.
+- **A real sign can be lost** when it shares words with a line. The shot descriptions usually mention it too.
+- **Scenes with dialogue boxes:** on the five scenes with no event key, a blind judge preferred Sonnet to the 8B in 34 of
+  35 entries (1 tie), with 0 serious errors against 3. The two styles are easy to tell apart, so the blinding was weak.
 
 ## Trade-offs
 | Chosen | Rejected | What we give up | Revisit when |

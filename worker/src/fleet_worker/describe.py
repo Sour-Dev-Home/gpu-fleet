@@ -16,7 +16,18 @@ from . import dense, pass1
 from .loop import JobFailed
 from .packaged import load_prompt
 
-_DROP_ENV = {"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "FLEET_ADMIN_TOKEN"}
+
+def child_env() -> dict[str, str]:
+    """The environment for a `claude` call: only the subscription sign-in may be used. Without ANTHROPIC_* (a key or
+    another host) and CLAUDE_CODE_USE_* (a cloud account) it cannot be billed or sent elsewhere; the broker's admin
+    token never goes either."""
+    return {
+        k: v
+        for k, v in os.environ.items()
+        if not k.upper().startswith(("ANTHROPIC_", "CLAUDE_CODE_USE_"))
+        and k.upper() != "FLEET_ADMIN_TOKEN"
+    }
+
 
 # The version: changing any of these is describe-v2.
 VERSION = "describe-v1"
@@ -49,7 +60,8 @@ _ARGS = [
 
 # Narrow on purpose: a bare "limit" would also match a context-length error and stop every re-run.
 _LIMIT = re.compile(
-    r"usage limit|session limit|weekly limit|hit your [\w ]{0,30}limit", re.IGNORECASE
+    r"usage limit|session limit|weekly limit|\d+-hour limit|hit your [\w ]{0,30}limit",
+    re.IGNORECASE,
 )
 
 
@@ -150,7 +162,7 @@ def describe_piece(clip: Path, sha256: str, run=subprocess.run) -> dict:
         prompt = load_prompt(VERSION).replace("{files}", " ".join(names))
         failure: DescribeError | None = None
         # Never the metered API (a key here would bill it) and never the broker's admin token.
-        env = {k: v for k, v in os.environ.items() if k not in _DROP_ENV}
+        env = child_env()
         for _attempt in range(2):
             try:
                 proc = run(

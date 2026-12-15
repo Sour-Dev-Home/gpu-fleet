@@ -2,7 +2,9 @@
 
 import dataclasses
 import json
+import shutil
 import subprocess
+from pathlib import Path
 
 import pytest
 from fleet_worker.loop import JobFailed
@@ -51,13 +53,18 @@ def _fake(doc, stderr="", seen=None):
 def test_the_call_has_no_tools_no_key_and_the_answer_schema(monkeypatch):
     monkeypatch.setenv("ANTHROPIC_API_KEY", "x")
     monkeypatch.setenv("FLEET_ADMIN_TOKEN", "x")
+    monkeypatch.setenv("ANTHROPIC_BASE_URL", "x")
+    monkeypatch.setenv("CLAUDE_CODE_USE_VERTEX", "1")
     seen = {}
     got = claude_writer.ask("pass2-v6", {"entries": []}, "a note", run=_fake(_result(), seen=seen))
     assert got == claude_writer.Reply({"entries": []}, 2.0, 20, "claude-sonnet-5-5")
     cmd = seen["cmd"]
     assert cmd[cmd.index("--tools") + 1] == "" and "--safe-mode" in cmd
     assert "entries" in json.loads(cmd[cmd.index("--json-schema") + 1])["properties"]
-    assert not {"ANTHROPIC_API_KEY", "FLEET_ADMIN_TOKEN"} & set(seen["env"])
+    assert {"--strict-mcp-config", "--no-session-persistence"} <= set(cmd)
+    assert not [k for k in seen["env"] if k.startswith(("ANTHROPIC_", "CLAUDE_CODE_USE_"))]
+    assert "FLEET_ADMIN_TOKEN" not in seen["env"] and "PATH" in {k.upper() for k in seen["env"]}
+    assert Path(seen["cwd"]).resolve() != Path.cwd() and not Path(seen["cwd"]).exists()
     assert seen["input"].endswith("a note") and "a note" not in " ".join(cmd)
 
 
@@ -71,6 +78,7 @@ def test_a_reply_without_an_object_is_none_so_the_repair_asks_again():
     [
         (_result(is_error=True, result="You've hit your session limit"), ""),
         ("", "usage limit reached"),
+        ("", "5-hour limit reached"),
     ],
 )
 def test_the_usage_limit_is_its_own_error(doc, stderr):
@@ -188,3 +196,118 @@ def test_run_stops_at_the_usage_limit_and_writes_nothing(tmp_path, inp, monkeypa
     assert cli.main(_args(tmp_path)) == 3
     assert "usage limit" in capsys.readouterr().out
     assert not (tmp_path / "data" / "ch1-s002" / "pass2.json").exists()
+
+
+def _with_shot(inp, **fields):
+    shots = [{**inp.bundle["shots"][0], **fields}, *inp.bundle["shots"][1:]]
+    return dataclasses.replace(inp, bundle={**inp.bundle, "shots": shots})
+
+
+@pytest.mark.parametrize(
+    "items",
+    [
+        ["Morning came late", "to the square."],
+        ["Courier: Wait."],
+        ["Wait. Morning came late"],
+        ["clock tower"],
+    ],
+)
+def test_a_piece_of_a_subtitle_is_not_sent(inp, items):
+    got = claude_writer.without_game_lines(_with_shot(inp, on_screen_text=[*items, "INN"]), 6)
+    assert got.bundle["shots"][0]["on_screen_text"] == ["INN"]
+
+
+@pytest.mark.parametrize(
+    "actions",
+    [
+        ["He says Morning came late\nto the square."],
+        ["He says Morning came late", "to the square."],
+    ],
+)
+def test_a_line_split_over_a_line_break_or_two_notes_is_not_sent(inp, actions):
+    got = claude_writer.without_game_lines(_with_shot(inp, actions=[*actions, "He waits."]), 6)
+    left = got.bundle["shots"][0]["actions"]
+    assert left[-1] == "He waits."
+    assert "morning came late to the square" not in " ".join(" ".join(left).split()).lower()
+
+
+def test_a_script_line_in_the_bible_is_not_sent(inp):
+    b = [{**inp.bundle["bible"][0], "full": f"A courier. {LINE}"}]
+    got = claude_writer.without_game_lines(dataclasses.replace(inp, bundle={**inp.bundle, "bible": b}), 6)  # fmt: skip
+    assert got.bundle["bible"][0]["full"] == "A courier."
+
+
+def test_the_logged_model_is_the_sonnet_one():
+    doc = _result(modelUsage={"claude-haiku-5-5": {}, "claude-sonnet-5-5": {}})
+    assert claude_writer.ask("pass2-v6", {}, run=_fake(doc)).model == "claude-sonnet-5-5"
+
+
+def test_run_filters_the_scene_before_it_is_sent(tmp_path, inp, monkeypatch):
+    _no_local(monkeypatch)
+    note = tmp_path / "data" / "ch1-s002" / "pass1" / "001-1.json"
+    doc = json.loads(note.read_text("utf-8"))
+    doc["observation"]["actions"] = [f"A subtitle reads {LINE}", "A courier walks."]
+    note.write_text(json.dumps(doc), encoding="utf-8")
+    sent = []
+
+    def ask(version, payload, note=""):
+        sent.append(json.dumps(payload).lower())
+        return claude_writer.Reply(_answer(payload), 1.0, 20, "claude-sonnet-5-5")
+
+    monkeypatch.setattr(claude_writer, "ask", ask)
+    assert cli.main(_args(tmp_path)) == 0
+    assert "a courier walks." in sent[0] and "morning came late" not in sent[0]
+
+
+def _two_scenes(tmp_path):
+    data = tmp_path / "data"
+    shutil.copytree(data / "ch1-s002", data / "ch1-s003")
+    p = data / "ch1" / "borders.confirmed.json"
+    b = json.loads(p.read_text("utf-8"))
+    b["scenes"].append({**b["scenes"][0], "scene": "ch1-s003"})
+    p.write_text(json.dumps(b), encoding="utf-8")
+
+
+def test_a_limit_keeps_the_finished_scene_and_a_rerun_resumes(tmp_path, inp, monkeypatch):
+    _no_local(monkeypatch)
+    _two_scenes(tmp_path)
+    calls, limited = [], [True]
+
+    def ask(version, payload, note=""):
+        calls.append(payload["scene"])
+        if payload["scene"] == "ch1-s003" and limited[0]:
+            raise claude_writer.Limit("usage limit")
+        return claude_writer.Reply(_answer(payload), 1.0, 20, "claude-sonnet-5-5")
+
+    monkeypatch.setattr(claude_writer, "ask", ask)
+    done = tmp_path / "data" / "ch1-s002" / "pass2.json"
+    assert cli.main(_args(tmp_path)) == 3 and done.exists()
+    log = (tmp_path / "data" / "review" / "pass2-runs.jsonl").read_text("utf-8").splitlines()
+    assert [json.loads(x)["status"] for x in log] == ["written", "stopped"]
+    limited[0] = False
+    assert cli.main(_args(tmp_path)) == 0
+    assert calls == ["ch1-s002", "ch1-s003", "ch1-s003"]
+
+
+def test_another_failed_call_fails_only_its_scene(tmp_path, inp, monkeypatch):
+    _no_local(monkeypatch)
+    _two_scenes(tmp_path)
+
+    def ask(version, payload, note=""):
+        if payload["scene"] == "ch1-s002":
+            raise JobFailed("timeout", "claude call timed out", True)
+        return claude_writer.Reply(_answer(payload), 1.0, 20, "claude-sonnet-5-5")
+
+    monkeypatch.setattr(claude_writer, "ask", ask)
+    assert cli.main(_args(tmp_path)) == 1
+    assert not (tmp_path / "data" / "ch1-s002" / "pass2.json").exists()
+    assert (tmp_path / "data" / "ch1-s003" / "pass2.json").exists()
+
+
+def test_a_trial_run_skips_a_scene_made_by_hand_in_the_data_folder(tmp_path, inp, monkeypatch):
+    _no_local(monkeypatch)
+    monkeypatch.setattr(claude_writer, "ask", lambda *_a, **_k: pytest.fail("no call"))
+    (tmp_path / "data" / "ch1-s002" / "pass2.json").write_text(json.dumps({"producer": "hand", "entries": []}), encoding="utf-8")  # fmt: skip
+    out = tmp_path / "try"
+    assert cli.main(_args(tmp_path, "--out", str(out))) == 0
+    assert not (out / "ch1-s002" / "pass2.json").exists()

@@ -494,9 +494,11 @@ def _run(a) -> int:
         seconds[0], ctx[0], used[0], used[1] = 0.0, 0, 0, ""
         version = runner.PROMPT
         path = out_root / name / "pass2.json"
-        if name not in ch.leftovers and runner.hand_made(path):
+        # --out too: a run to try must not hold a model's version of a scene made by hand in --data
+        hand = next((p for p in (path, a.data / name / "pass2.json") if runner.hand_made(p)), None)
+        if name not in ch.leftovers and hand is not None:
             # ADR 0100: the scene editor's file stays; no bundle, no call, no cache check
-            out = runner.hand_outcome(name, path)
+            out = runner.hand_outcome(name, hand)
             print(f"{out.scene}: {out.status} {out.detail}")
         else:
             inp = (
@@ -527,10 +529,9 @@ def _run(a) -> int:
                             inp, make_ask(version), model, digest, cfg, cps, path
                         )
                 except claude_writer.Limit:
-                    print(
-                        f"{name}: stopped: Claude usage limit; run again later to resume at this scene"
+                    out = runner.Outcome(
+                        name, "stopped", "Claude usage limit; run again later to resume here", []
                     )
-                    return 3
                 except JobFailed as e:
                     out = runner.Outcome(name, "failed", f"model: {e.reason}", [])
                 failed += out.status == "failed"
@@ -546,6 +547,8 @@ def _run(a) -> int:
                                 "entries_returned": out.entries_returned, "swapped": out.swapped,
                                 "entries_missing_reasked": out.entries_missing_reasked,
                                 "tokens": used[0] or None, "resolved_model": used[1] or None}) + "\n")  # fmt: skip
+        if out.status == "stopped":
+            return 3
     return 1 if failed else 0
 
 

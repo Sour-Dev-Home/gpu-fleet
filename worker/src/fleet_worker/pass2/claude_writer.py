@@ -4,19 +4,18 @@ prompt, checks, trimming and retries from run.run_scene."""
 
 import dataclasses
 import json
-import os
 import re
 import shutil
 import subprocess
 import tempfile
 from collections.abc import Callable
 
-from ..describe import _DROP_ENV, _LIMIT
+from ..describe import _LIMIT, child_env
 from ..loop import JobFailed
 from ..packaged import load_schema
-from .bundle import SceneInput, drop_script_sentences
+from .bundle import SceneInput, _first_run_word, drop_script_sentences
 from .llm import content_of
-from .rules import script_runs, words
+from .rules import has_run, script_runs, words
 
 MODEL = "sonnet"
 DIGEST = "claude-code/sonnet"  # Claude has no weights digest; this keeps its cache apart from a local model's
@@ -36,18 +35,47 @@ class Reply:
     model: str  # what the alias resolved to
 
 
+def _is_subtitle(text: str, lines: list[list[str]]) -> bool:
+    """An on-screen text that is the game's dialogue, whole or in part: it shares 3 words in a row with a line, is a
+    piece of one (2 words or more), or holds a whole line ("Courier: Wait."). One word alone can be a sign."""
+    w = words(text)
+    for line in lines:
+        n = len(w) if len(w) == 2 else 3
+        grams = {tuple(line[i : i + n]) for i in range(len(line) - n + 1)}
+        if len(w) >= 2 and any(tuple(w[i : i + n]) in grams for i in range(len(w) - n + 1)):
+            return True
+        if line and any(w[i : i + len(line)] == line for i in range(len(w) - len(line) + 1)):
+            return True
+    return False
+
+
 def without_game_lines(inp: SceneInput, n: int) -> SceneInput:
     """The scene without the game's own lines (ADR 0106). The bundle's dialogue words are already empty (ADR 0105),
-    but pass 1's notes can repeat a subtitle. A sentence holding a script run of n words goes, and so does an
-    on-screen text that is a whole script line. A shorter quote inside a sentence is not found."""
+    but pass 1's notes can repeat a subtitle. Subtitles go from the on-screen texts, and any sentence of the notes,
+    the card or the bible that holds a script run of n words goes, also when the run spans line breaks or list items.
+    A quote shorter than n words inside a sentence is not found."""
     runs = script_runs(inp.checks.script, n)
-    whole = {tuple(words(line)) for line in inp.checks.script} - {()}
+    lines = [words(line) for line in inp.checks.script]
 
     def clean(x):
         if isinstance(x, str):
-            return drop_script_sentences(x, runs, n) if x.strip() else x
+            kept = drop_script_sentences(x, runs, n) if has_run(x, runs, n) else x
+            return (
+                drop_script_sentences(" ".join(kept.split()), runs, n)
+                if has_run(kept, runs, n)
+                else kept
+            )
         if isinstance(x, list):
-            return [c for v in x if (c := clean(v)) != "" or v == ""]
+            out = [c for v in x if (c := clean(v)) != "" or v == ""]
+            if out and all(isinstance(v, str) for v in out):
+                while (start := _first_run_word(" ".join(out), runs, n)) is not None:
+                    seen = 0
+                    for i, v in enumerate(out):
+                        seen += len(words(v))
+                        if start < seen:
+                            del out[i]
+                            break
+            return out
         if isinstance(x, dict):
             return {k: clean(v) for k, v in x.items()}
         return x
@@ -56,7 +84,7 @@ def without_game_lines(inp: SceneInput, n: int) -> SceneInput:
         {
             **s,
             "on_screen_text": [
-                t for t in s.get("on_screen_text", []) if tuple(words(t)) not in whole
+                t for t in s.get("on_screen_text", []) if not _is_subtitle(t, lines)
             ],
         }
         for s in inp.bundle["shots"]
@@ -65,6 +93,7 @@ def without_game_lines(inp: SceneInput, n: int) -> SceneInput:
         **inp.bundle,
         "shots": clean(shots),
         "card": clean(inp.bundle.get("card")),
+        "bible": clean(inp.bundle["bible"]),
         "dialogue": [{**d, "text": ""} for d in inp.bundle["dialogue"]],
     }
     return dataclasses.replace(inp, bundle=bundle)
@@ -84,12 +113,10 @@ def ask(version: str, payload: dict, note: str = "", run: Callable = subprocess.
         if found is None:
             raise JobFailed("model_error", "claude is not on PATH", False)
         exe = found
-    # never the metered API (a key here would bill it) and never the broker's admin token
-    env = {k: v for k, v in os.environ.items() if k not in _DROP_ENV}
     with tempfile.TemporaryDirectory() as tmp:  # an empty folder: no project instructions load
         try:
             proc = run([exe, *_args(version)], cwd=tmp, input=content_of(version, payload, note), capture_output=True,
-                       text=True, encoding="utf-8", errors="replace", env=env, timeout=TIMEOUT, check=False)  # fmt: skip
+                       text=True, encoding="utf-8", errors="replace", env=child_env(), timeout=TIMEOUT, check=False)  # fmt: skip
         except subprocess.TimeoutExpired:
             raise JobFailed("timeout", "claude call timed out", True) from None
     try:
@@ -105,7 +132,9 @@ def ask(version: str, payload: dict, note: str = "", run: Callable = subprocess.
     usage = doc.get("usage") if isinstance(doc.get("usage"), dict) else {}
     counts = ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens")  # fmt: skip
     tokens = sum(v for k in counts if isinstance(v := usage.get(k), int))
-    used = next(iter(doc.get("modelUsage") or {}), "")
+    used = next(
+        (m for m in doc.get("modelUsage") or {} if MODEL in m), ""
+    )  # a helper model may be listed too
     return Reply(
         answer if isinstance(answer, dict) else None,
         (doc.get("duration_ms") or 0) / 1000,

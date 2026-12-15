@@ -1,5 +1,6 @@
 """The scene bundle (spec section 2), the scene's checks and its cache key, built by code from the footage folder.
-Everything here is derived data (dialogue, names, the bible): it stays on the maintainer's backends (ADR 0067)."""
+Everything here is derived data (dialogue, names, the bible): it stays on the maintainer's backends (ADR 0067),
+except that the Sonnet writer sends one scene's bundle to Anthropic without the game's lines (ADR 0106)."""
 
 import csv
 import hashlib
