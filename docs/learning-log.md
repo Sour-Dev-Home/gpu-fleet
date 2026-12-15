@@ -1939,3 +1939,22 @@ which fill in the runbook's "Last drilled".
 - **Still open:** pass 2 v5 has not run. The laptop's Ollama is not reachable, and running it on the PC needs an
   explicit OK (ADR 0063). ADR 0104 is Accepted (2026-12-10). Its pull request is held for the maintainer to merge after
   these results are read.
+
+## 2026-12-11: five fix loops on pass 2 (v6, ADR 0105 Proposed)
+
+- **What was built:** pass 2 v6. Each entry carries its own shots' descriptions, the dialogue words are hidden, a window
+  re-asks single entries, importance is soft, and long texts are trimmed to whole sentences.
+- **The numbers** (chapter 1, blind judges, v6 with simulated trimming against v5, 91 pairs): v6 preferred 64 to 23, 4
+  ties. Entries that describe the wrong shot: 53% to 2%. Over the length cap: 58% to 18%. The 2% and 18% come from 7
+  scenes, because s001 failed in that run.
+- **What failed, and what it taught:**
+  - **Each fix exposed the next failure.** s003 failed four different ways in a row (missing entry, no importance, a
+    duplicate id, not JSON).
+  - **The first retry fix missed the windows.** Windows repair on a separate path from single-call scenes.
+  - **Trimming created a new hard failure:** a short trimmed full could end up shorter than its brief (s007).
+  - **"Lead with the action" in the prompt did nothing measurable:** 15 to 9 with 37 ties, p = 0.31. Not adopted.
+  - **Hiding the dialogue did not change quality** (26 to 25, 40 ties). It only stopped the copied script lines.
+  - **The word-overlap check rewards copying**, so it finds wrong shots but cannot rank quality.
+  - **Windows memory pressure killed long background runs,** so no chapter run has yet covered all the fixes.
+- **The limit now:** only about 5 to 8 of 61 texts state the key action. A preference between two texts cannot show
+  that, so the next measure is how many hand-checked events reach the final text.

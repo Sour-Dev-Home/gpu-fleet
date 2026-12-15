@@ -30,6 +30,10 @@ descriptions), ADR 0093 (the reviewer confirms every importance).
   entry's `brief_max` or `full_max`, drops an unfinished last sentence (one cut at the answer schema's 800-character
   limit), and keeps a first sentence alone when even it is over the cap (the soft `cap` flag still marks it). It runs
   after the brief/full swap and before the checks.
+- **A brief left longer than its trimmed full is repaired in code:** it is trimmed to the full's length, or the two are
+  swapped when its first sentence cannot fit. Without this, trimming itself failed a scene (s007).
+- **A window that answers not-JSON twice gets one more whole try.** No entry can be re-asked when nothing parses; before
+  this, one such window failed all of s001.
 - New versions: bundle schema `pass2-bundle-v5`, prompts `pass2-v6` and `pass2-v6w`.
 
 ## Consequences
