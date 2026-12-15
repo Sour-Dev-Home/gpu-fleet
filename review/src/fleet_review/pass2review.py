@@ -15,6 +15,7 @@ from .store import Store
 TEXTS = "pass2"
 IMPORTANCE_T = "pass2.importance"
 VERDICT_T = "pass2.verdict"
+DRAFT_T = "pass2.draft"  # unfinished texts and importance (ADR 0107); the export and the queue never read it
 REFERENCE = "reference-scenes.json"
 MIN_N, MIN_RECALL, MIN_KAPPA = 60, 0.95, 0.6  # ADR 0067
 HAND_STALE = "Your hand-made pass 2 may be out of date."  # ADR 0102
@@ -120,6 +121,44 @@ def effective_on(store: Store, scene: str, target: str, sha: str):
     if c is None:
         return None, False
     return (c, False) if c.based_on == sha else (None, True)
+
+
+def draft_entries(store: Store, scene: str, sha: str) -> dict[str, dict]:
+    """The live draft: entry id -> only the fields that differ from what was in effect when it was saved; {} when
+    there is none on this pass2.json. A finished review clears it with an empty row, so undoing the review brings the
+    draft back (ADR 0107)."""
+    c, _ = effective_on(store, scene, DRAFT_T, sha)
+    got = c.value.get("entries") if c and isinstance(c.value, dict) else None
+    return got if isinstance(got, dict) else {}
+
+
+def draft_value(doc: dict, texts, in_texts: dict | None, confirmed: dict[str, str]) -> dict:
+    """The draft row's value. texts: every entry as {id, brief, full, importance}, unfinished allowed (over a cap,
+    empty, importance null); ValueError when an entry is missing, unknown or of the wrong shape."""
+    want = {e["id"]: e for e in doc["entries"]}
+    if not isinstance(texts, list) or not all(isinstance(t, dict) for t in texts):
+        raise ValueError("texts must be a list of {id, brief, full} objects")
+    ids = [t.get("id") for t in texts]
+    if not all(isinstance(i, str) for i in ids) or sorted(ids) != sorted(want):
+        raise ValueError("texts must hold every entry of this scene once")
+    base = {**want, **{e["id"]: e for e in (in_texts or {}).get("entries", [])}}
+    out: dict[str, dict] = {}
+    for t in texts:
+        i, diff = t["id"], {}
+        for k in ("brief", "full"):
+            if not isinstance(t.get(k), str):
+                raise ValueError(f"{i}: {k} must be text")  # noqa: TRY004 (a 400, as the rest)
+            if t[k] != base[i][k]:
+                diff[k] = t[k]
+        if want[i]["type"] in pass2rules.PROPOSES:
+            v = t.get("importance")
+            if v is not None and v not in pass2rules.IMPORTANCE:
+                raise ValueError(f"{i}: importance must be essential, detail or null")
+            if v != confirmed.get(i):
+                diff["importance"] = v
+        if diff:
+            out[i] = diff
+    return {"model": doc["model"], "prompt_version": doc["prompt_version"], "entries": out}
 
 
 def importance_value(doc: dict, confirmed: dict[str, str]) -> dict:
@@ -292,6 +331,18 @@ def sampled(data: Path, scenes, scene: str) -> set[str]:
     chapter = next(s.chapter for s in scenes if s.scene == scene)
     picked = chapter_sample(chapter, _chapter_docs(data, scenes, chapter), _refs(data))
     return {eid for s, eid in picked if s == scene}
+
+
+def wrong_elsewhere(data: Path, scenes, store: Store, scene: str) -> bool:
+    """Whether another scene of this chapter has a wrong verdict in effect: then every entry needs a verdict here
+    too (verdict_items' rule); the page itself sees this scene's own."""
+    chapter = next(s.chapter for s in scenes if s.scene == scene)
+    for name, _, sha in _chapter_docs(data, scenes, chapter):
+        c, _ = effective_on(store, name, VERDICT_T, sha)
+        got = c.value.get("entries") if c and isinstance(c.value, dict) else None
+        if name != scene and isinstance(got, dict) and "wrong" in got.values():
+            return True
+    return False
 
 
 def verdict_items(data: Path, scenes, store: Store) -> list[QueueItem]:

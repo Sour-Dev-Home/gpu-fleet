@@ -9,6 +9,7 @@
 import { existsSync, readFileSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { click, demoFolder, sleep, startDemo, startEdge } from "./cdp.mjs";
+import { LONG, writeLongScene } from "./long-scene.mjs";
 import { CIRCLE, COLOUR_RULES, CONTROLS, EDGED, KINDS, contrast, findings, judge, luminance, over, parseColor, stripUserAction }
   from "./design-rules.mjs";
 
@@ -27,7 +28,7 @@ const MUTATIONS = {
 const V = "document.getElementById('video')";
 // not waited for: a loading=lazy image below the viewport (it never loads without scrolling) and one with no src yet
 // (the lightbox's image, filled when it opens)
-const images = "[...document.images].every(i => (i.loading === 'lazy' && i.getBoundingClientRect().top >= innerHeight) || !i.currentSrc || (i.complete && i.naturalWidth > 0))";
+const images = "[...document.images].every(i => !i.offsetParent || (i.loading === 'lazy' && i.getBoundingClientRect().top >= innerHeight) || !i.currentSrc || (i.complete && i.naturalWidth > 0))";
 // [path, ready, what to open first]; /styleguide first: it gives the canonical sizes and the drift list
 const ROUTES = [
   ["/styleguide", "!!document.querySelector('.sg-measure dd')"],
@@ -39,6 +40,7 @@ const ROUTES = [
   ["/chapter/d1", "!!document.querySelector('#scene-list li.srow') && !!document.getElementById('p-title')", "line panel"],
   ["/chapter/d1/bible", `document.querySelectorAll('figure.tile').length >= 1 && ${images}`, "lightbox"],
   ["/scene/d1-s003/pass2", `!!document.getElementById('save-review') && ${images}`],
+  [`/scene/${LONG}/pass2`, `!!document.getElementById('save-review') && ${V}.readyState >= 2 && ${images}`],
   ["/scene/d1-s003/listen", `document.getElementById('listen').dataset.ready === '1' && ${V}.readyState >= 2`],
   ["/scene/d1-s001/edit", `document.getElementById('edit')?.dataset.ready === '1' && ${V}.readyState >= 2`, "editor draft"],
   ["/history/d1-s003", "true"],
@@ -186,6 +188,7 @@ try {
   demo = await startDemo("fleet-review-design-check");
   const v1 = join(demoFolder("fleet-review-design-check"), "d1-s001", "pass2-draft.json");
   if (existsSync(v1) && !JSON.parse(readFileSync(v1, "utf8")).schema) unlinkSync(v1); // the editor opens v2 only
+  writeLongScene(demoFolder("fleet-review-design-check")); // 30 texts, one with 16 shots (ADR 0107)
   b = await startEdge({ width: 1440, height: 900 });
   // both features in one call: setEmulatedMedia replaces the whole set
   const media = dark => b.send("Emulation.setEmulatedMedia", { features: [

@@ -1063,6 +1063,7 @@ TARGETS = {
     "pass2": "Pass 2 texts",
     "pass2.importance": "Importance",
     "pass2.verdict": "Verdicts",
+    "pass2.draft": "Pass 2 draft",
     "place": "Placed speakers",
     "seen": "Seen without speaking",
     "bible": "Story bible",

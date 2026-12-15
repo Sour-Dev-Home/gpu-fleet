@@ -193,10 +193,10 @@ def test_the_page_has_one_primary_save_review_and_none_of_the_three_old_saves(sc
     html = page(client)
     assert html.count("class='btn p'") == 1
     assert (
-        "<button id=save-review class='btn p' aria-describedby=save-why disabled>Save review</button>"
+        "<button id=save-review class='btn p' aria-describedby=save-why disabled>Save</button>"
         in html
     )
-    assert "<span class=why id=save-why>1 text needs an importance</span>" in html
+    assert "<span class=why id=save-why>Nothing to save yet</span>" in html
     for old in (
         "save-texts",
         "save-importance",
@@ -206,7 +206,10 @@ def test_the_page_has_one_primary_save_review_and_none_of_the_three_old_saves(sc
         "class=badge",
     ):
         assert old not in html, old
-    assert "class='pill todo'>not reviewed<" in html and "0 of 2 have a verdict." in html
+    assert (
+        "class='pill todo'>not reviewed<" in html
+        and "1 needs an importance, 2 need a verdict." in html
+    )
 
 
 def test_nothing_is_pressed_on_load_and_the_model_s_importance_is_a_fact(scene, client):
@@ -228,7 +231,7 @@ def test_saved_answers_are_pressed_with_data_saved(scene, client):
     html = page(client)
     assert "data-v=detail aria-pressed=true data-saved" in html
     assert "data-v=correct aria-pressed=true data-saved" in html
-    assert "class='pill ok'>texts reviewed<" in html and "1 of 2 have a verdict." in html
+    assert "class='pill todo'>in progress<" in html and "1 needs a verdict." in html
     assert "<span class=why id=save-why>Saved; nothing new</span>" in html
 
 
@@ -238,10 +241,7 @@ def test_an_answered_unreviewed_draft_can_be_saved(scene, client):
         json={"action": "importance", "entries": {"box:demo_002:3": "detail"}},
     )
     html = page(client)
-    assert (
-        "<button id=save-review class='btn p' aria-describedby=save-why>Save review</button>"
-        in html
-    )
+    assert "<button id=save-review class='btn p' aria-describedby=save-why>Save</button>" in html
     assert "<span class=why id=save-why hidden></span>" in html
 
 
@@ -266,10 +266,8 @@ def test_fields_are_labelled_and_places_are_words(scene, client):
         and "<h2 id=p2-h-2>At line 1</h2>" in html
     )
     assert html.index("id=p2-t-1 ") < html.index("id=p2-t-2 ")  # by seq
-    assert (
-        html.count("· in the sample") == 2
-    )  # a reference scene is sampled whole (the how fold says it too)
-    assert "<span class=p2-pos>1 of 2</span>" in html
+    assert html.count("data-sampled=1") == 2  # a reference scene is sampled whole
+    assert "At a line · 2 of 2" in html
 
 
 def test_flags_are_notes_and_the_draft_is_in_about(scene, client):
@@ -941,3 +939,133 @@ def test_a_written_scene_keeps_its_items_and_editable_follows_the_kind(scene, da
     (data / "ch1-s001" / "pass2.json").write_text(json.dumps(movie), encoding="utf-8")
     got = _items(data, store, "ch1-s001")
     assert got and all(i.editable for i in got) and COULD_NOT not in {i.reason for i in got}
+
+
+# ---- drafts (ADR 0107) ----
+UNFINISHED = [
+    {"id": "orientation", "brief": "x" * 500, "full": "Morning in a square."},
+    {**REVIEW_TEXTS[1], "brief": "A bag.", "importance": None},
+]
+
+
+def save_draft(client, texts=UNFINISHED, **extra):
+    return client.post(
+        "/api/scene/ch1-s002/pass2v2", json={"action": "draft", "texts": texts, **extra}
+    )
+
+
+def test_an_unfinished_review_is_kept_as_a_draft_of_only_what_changed(scene, store, client):
+    r = save_draft(client)
+    assert r.status_code == 200, r.text
+    assert [c.target for c in store.history("ch1-s002")] == [pr.DRAFT_T]
+    assert pr.draft_entries(store, "ch1-s002", pr.load_v2(scene)[1]) == {
+        "orientation": {"brief": "x" * 500},
+        "box:demo_002:3": {"brief": "A bag."},
+    }
+    html = page(client)
+    assert "x" * 500 in html and ">A bag.</textarea>" in html
+    assert "class='pill todo'>in progress<" in html and "data-draft=1" in html
+
+
+def test_a_draft_never_reaches_the_queue_or_the_export(scene, data, store, client):
+    from fleet_review.sources import load_scenes
+
+    save_draft(client)
+    assert TEXTS_WAIT in {i.reason for i in pr.queue_items(data, load_scenes(data), store)}
+    sha = pr.load_v2(scene)[1]
+    assert pr.effective_on(store, "ch1-s002", pr.TEXTS, sha) == (None, False)
+    assert pr.effective_on(store, "ch1-s002", pr.IMPORTANCE_T, sha) == (None, False)
+
+
+def test_a_draft_after_a_review_leaves_the_review_in_effect(scene, store, client):
+    review(client, importance={"box:demo_002:3": "essential"})
+    save_draft(client)
+    assert store.effective("ch1-s002", pr.TEXTS).value == {"entries": REVIEW_TEXTS}
+    confirmed = store.effective("ch1-s002", pr.IMPORTANCE_T).value["entries"]
+    assert confirmed["box:demo_002:3"]["confirmed"] == "essential"
+    draft = pr.draft_entries(store, "ch1-s002", pr.load_v2(scene)[1])
+    assert draft["box:demo_002:3"] == {"brief": "A bag.", "importance": None}
+    assert "data-saved" not in page(client)  # the draft cleared the importance
+
+
+def test_a_finished_review_clears_the_draft_and_undoing_it_brings_the_draft_back(
+    scene, store, client
+):
+    sha = pr.load_v2(scene)[1]
+    save_draft(client)
+    r = review(client, importance={"box:demo_002:3": "essential"})
+    assert r.status_code == 200, r.text
+    assert pr.draft_entries(store, "ch1-s002", sha) == {}
+    assert "data-draft=0" in page(client)
+    for i in reversed(r.json()["recorded"]):
+        assert client.post(f"/api/correction/{i}/revert").status_code == 200
+    assert pr.draft_entries(store, "ch1-s002", sha)["box:demo_002:3"] == {"brief": "A bag."}
+
+
+def test_a_later_edit_in_the_room_shows_through_a_draft_of_another_text(scene, store, client):
+    save_draft(client, texts=[REVIEW_TEXTS[0], UNFINISHED[1]])
+    later = [{**REVIEW_TEXTS[0], "brief": "Dawn."}, REVIEW_TEXTS[1]]
+    r = client.post("/api/scene/ch1-s002/pass2v2", json={"action": "texts", "entries": later})
+    assert r.status_code == 200, r.text
+    html = page(client)
+    assert ">Dawn.</textarea>" in html and ">A bag.</textarea>" in html
+
+
+def test_a_draft_s_verdicts_count_at_once(scene, store, client):
+    r = save_draft(client, texts=REVIEW_TEXTS[:1] + [{**REVIEW_TEXTS[1], "importance": None}],
+                   verdicts={"orientation": "wrong"})  # fmt: skip
+    assert r.status_code == 200, r.text
+    assert [c.target for c in store.history("ch1-s002")] == [
+        pr.VERDICT_T
+    ]  # no text changed: no draft
+    assert store.effective("ch1-s002", pr.VERDICT_T).value["entries"] == {"orientation": "wrong"}
+
+
+def test_a_draft_on_an_older_pass2_is_not_shown(scene, client):
+    save_draft(client)
+    (scene / "pass2.json").write_text(json.dumps({**DOC, "key": "k2"}), encoding="utf-8")
+    html = page(client)
+    assert "data-draft=0" in html and "A bag." not in html
+
+
+@pytest.mark.parametrize(
+    "texts",
+    [
+        None,
+        "x",
+        [1, 2],
+        REVIEW_TEXTS[:1],
+        [REVIEW_TEXTS[0], REVIEW_TEXTS[0]],
+        [REVIEW_TEXTS[0], {**REVIEW_TEXTS[1], "id": "box:demo_002:9"}],
+        [REVIEW_TEXTS[0], {**REVIEW_TEXTS[1], "brief": 3}],
+        [REVIEW_TEXTS[0], {**REVIEW_TEXTS[1], "importance": "vital"}],
+        [REVIEW_TEXTS[0], {**REVIEW_TEXTS[1], "importance": ["essential"]}],
+    ],
+)
+def test_a_malformed_draft_writes_nothing(scene, store, client, texts):
+    assert save_draft(client, texts=texts).status_code == 400
+    assert store.history("ch1-s002") == []
+
+
+def test_a_wrong_verdict_in_another_scene_makes_every_text_ask(scene, data, store, client):
+    from fleet_review.sources import load_scenes
+
+    scenes = load_scenes(data)
+    assert not pr.wrong_elsewhere(data, scenes, store, "ch1-s002")
+    other = data / "ch1-s001"
+    other.mkdir(exist_ok=True)
+    (other / "pass2.json").write_text(json.dumps({**DOC, "scene": "ch1-s001"}), encoding="utf-8")
+    sha = pr.load_v2(other)[1]
+    store.add("ch1-s001", pr.VERDICT_T, "set", {"entries": {"orientation": "wrong"}}, based_on=sha)
+    assert pr.wrong_elsewhere(data, scenes, store, "ch1-s002")
+    assert not pr.wrong_elsewhere(
+        data, scenes, store, "ch1-s001"
+    )  # its own: the page sees that itself
+    assert "data-wrong-elsewhere=1" in page(client)
+
+
+def test_only_sampled_texts_ask_for_a_verdict(scene, client, monkeypatch):
+    monkeypatch.setattr(pr, "sampled", lambda *a: {"orientation"})
+    html = page(client)
+    assert html.count("class='p2-answer p2-ver' hidden") == 1
+    assert "1 needs an importance, 1 needs a verdict." in html

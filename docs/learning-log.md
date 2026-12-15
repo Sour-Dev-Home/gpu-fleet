@@ -1997,3 +1997,16 @@ which fill in the runbook's "Last drilled".
     on-screen texts. An independent reviewer found it by running the filter on the real data.
   - **The filter had a test, but its use did not.** Deleting the call left every test green. Test the path, not only the
     function.
+
+## 2026-12-15 (evening): the pass 2 page, redesigned on real scenes (ADR 0107)
+
+- **What was built:** the video and a strip of shots beside the text, a list that filters to what is left, and Save at any
+  time through a draft.
+- **The numbers:** of chapter 1's 91 texts, 79 need an importance and 20 a verdict; the old page asked for 91 verdicts. A
+  text with 16 shots made the old page 4,108 px tall.
+- **What failed, and what it taught:**
+  - **The demo hid the problems.** Its one scene has 3 texts with one shot each, so every check passed on a page that did not
+    work for 30. Test data needs one case at the real size.
+  - **The fixture leaked between runs.** The check passed once and failed on the second run, because the long scene stayed in
+    the demo folder and changed the sample. Run a check twice before trusting it.
+  - **A row style leaked from another page** through a shared class name; only the design check saw it.

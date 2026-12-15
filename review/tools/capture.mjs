@@ -92,7 +92,7 @@ try {
   // demo's invented agreement fixture; d1-s002 is the borders page with a scene card.
   const images = "[...document.images].every(i => i.complete && i.naturalWidth > 0)";
   // the bible page lazy-loads its tiles' images below the fold (bible-check.mjs READY)
-  const lazyImages = "[...document.images].every(i => (i.loading === 'lazy' && i.getBoundingClientRect().top >= innerHeight)" +
+  const lazyImages = "[...document.images].every(i => !i.offsetParent || (i.loading === 'lazy' && i.getBoundingClientRect().top >= innerHeight)" +
     " || !i.currentSrc || (i.complete && i.naturalWidth > 0))";
   const PAGES = [
     ["queue", "/", "true"],
@@ -100,7 +100,7 @@ try {
     ["scene-d1-s002", "/scene/d1-s002", `${V}.readyState >= 2 && ${images}`],
     ["chapter-d1", "/chapter/d1", CHAPTER],
     ["bible-d1", "/chapter/d1/bible", `document.querySelectorAll('article.entity:not([hidden]) figure.tile').length >= 1 && ${lazyImages}`],
-    ["pass2-d1-s003", "/scene/d1-s003/pass2", `document.getElementById('save-review') && ${images}`],
+    ["pass2-d1-s003", "/scene/d1-s003/pass2", `document.getElementById('save-review') && ${V}.readyState >= 2 && ${lazyImages}`],
     ["listen-d1-s003", "/scene/d1-s003/listen", `document.getElementById('listen').dataset.ready === '1' && ${V}.readyState >= 2`],
     ["history-d1-s003", "/history/d1-s003", "true"],
     ["names", "/names", "document.querySelector('article.nrow') !== null"],

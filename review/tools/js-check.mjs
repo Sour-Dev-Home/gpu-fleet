@@ -1491,9 +1491,9 @@ test("ChapterPlan.parseKeys and choiceFact", () => {
 // pass2-plan.js: the pass 2 page's rules, one text at a time (ADR 0093)
 const P2 = load("pass2-plan.js").Pass2Plan;
 const P2T = [
-  { id: "orientation", place: "Before the first line", proposes: false, suggested: null, bcap: 10, fcap: 20 },
-  { id: "box:e:3", place: "At Bram's line", proposes: true, suggested: "detail", bcap: 10, fcap: 20 },
-  { id: "silent:1", place: "After line 1", proposes: true, suggested: "essential", bcap: 10, fcap: 20 },
+  { id: "orientation", sampled: true, proposes: false, suggested: null, bcap: 10, fcap: 20 },
+  { id: "box:e:3", sampled: false, proposes: true, suggested: "detail", bcap: 10, fcap: 20 },
+  { id: "silent:1", sampled: false, proposes: true, suggested: "essential", bcap: 10, fcap: 20 },
 ];
 const p2state = () => ({
   texts: { orientation: { brief: "a", full: "b" }, "box:e:3": { brief: "c", full: "d" }, "silent:1": { brief: "e", full: "f" } },
@@ -1501,15 +1501,34 @@ const p2state = () => ({
   ver: { orientation: null, "box:e:3": null, "silent:1": null },
 });
 const p2clone = o => JSON.parse(JSON.stringify(o));
-const P2IDS = P2T.map(t => t.id);
 
-test("pass2 nextOpen: the next text after this one without a verdict, wrapping; it stays when all have one", () => {
-  assert.equal(P2.nextOpen(P2IDS, { orientation: "correct" }, 0), 1);
-  assert.equal(P2.nextOpen(P2IDS, { orientation: "correct", "box:e:3": "wrong" }, 0), 2); // skips a judged one
-  assert.equal(P2.nextOpen(P2IDS, { "silent:1": "unsure" }, 2), 0); // wraps to the first
-  assert.equal(P2.nextOpen(P2IDS, { orientation: "correct", "box:e:3": "wrong", "silent:1": "unsure" }, 1), 1);
-  assert.equal(P2.nextOpen(P2IDS, {}, 0), 1); // moves on even when this text has no verdict either
-  assert.equal(P2.nextOpen([], {}, 0), 0);
+test("pass2 nextOpen: the next text that misses something, wrapping; it stays when no other does", () => {
+  assert.equal(P2.nextOpen(["", "verdict", "over"], 0), 1);
+  assert.equal(P2.nextOpen(["", "", "over"], 0), 2);
+  assert.equal(P2.nextOpen(["importance", "", ""], 2), 0);
+  assert.equal(P2.nextOpen(["", "verdict", ""], 1), 1);
+  assert.equal(P2.nextOpen([], 0), 0);
+});
+test("pass2 missingOf: over a cap, then importance, then a verdict where one is asked", () => {
+  const cur = p2state(), [o, box] = P2T;
+  assert.equal(P2.missingOf(o, cur, false), "verdict");
+  cur.ver.orientation = "unsure";
+  assert.equal(P2.missingOf(o, cur, false), "verdict"); // unsure still needs a decision, as the queue says
+  cur.ver.orientation = "correct";
+  assert.equal(P2.missingOf(o, cur, false), "");
+  assert.equal(P2.missingOf(box, cur, false), "importance");
+  cur.imp["box:e:3"] = "detail";
+  assert.equal(P2.missingOf(box, cur, false), ""); // outside the sample: no verdict asked
+  assert.equal(P2.missingOf(box, cur, true), "verdict");
+  cur.texts["box:e:3"].full = "y".repeat(21);
+  assert.equal(P2.missingOf(box, cur, true), "over");
+});
+test("pass2 everyone: a Wrong here or elsewhere in the chapter makes every text ask", () => {
+  const cur = p2state();
+  assert.equal(P2.everyone(P2T, cur, false), false);
+  assert.equal(P2.everyone(P2T, cur, true), true);
+  cur.ver["silent:1"] = "wrong";
+  assert.equal(P2.everyone(P2T, cur, false), true);
 });
 test("pass2 toggle: pressing the pressed value clears it", () => {
   assert.equal(P2.toggle(null, "correct"), "correct");
@@ -1522,24 +1541,20 @@ test("pass2 counter: nothing far from the cap, 'N left' from 80%, 'N over' past 
   assert.deepEqual(plain(P2.counter(10, 10)), { text: "0 left", over: false });
   assert.deepEqual(plain(P2.counter(22, 10)), { text: "12 over", over: true });
 });
-test("pass2 primaryState: over a cap first, then a missing importance, then saved with nothing new", () => {
-  const cur = p2state(), saved = p2clone(cur);
-  assert.deepEqual(plain(P2.primaryState(P2T, cur, saved, false)), { disabled: true, why: "2 texts need an importance" });
-  cur.imp["box:e:3"] = "detail";
-  assert.equal(P2.primaryState(P2T, cur, saved, false).why, "1 text needs an importance");
-  cur.imp["silent:1"] = "essential";
-  assert.deepEqual(plain(P2.primaryState(P2T, cur, saved, false)), { disabled: false, why: "" });
-  cur.texts["box:e:3"].brief = "x".repeat(22);
-  assert.equal(P2.primaryState(P2T, cur, saved, false).why, "At Bram's line: the brief is 12 over");
+test("pass2 primaryState: Save is off only when it would change nothing", () => {
+  const cur = p2state(), saved = p2clone(cur), none = { reviewed: false, draft: false };
+  assert.deepEqual(plain(P2.primaryState(P2T, cur, saved, none)), { disabled: true, why: "Nothing to save yet" });
+  cur.texts["box:e:3"].brief = "x".repeat(22); // unfinished and over its cap: still saved, as a draft
+  assert.deepEqual(plain(P2.primaryState(P2T, cur, saved, none)), { disabled: false, why: "" });
+  assert.equal(P2.complete(P2T, cur), false);
   cur.texts["box:e:3"].brief = "c";
-  cur.texts.orientation.full = "y".repeat(21);
-  assert.equal(P2.primaryState(P2T, cur, saved, false).why, "Before the first line: the full text is 1 over");
-  cur.texts.orientation.full = "b";
+  cur.imp["box:e:3"] = "detail"; cur.imp["silent:1"] = "essential";
+  assert.equal(P2.complete(P2T, cur), true);
   const same = p2clone(cur);
-  assert.equal(P2.primaryState(P2T, cur, same, false).disabled, false); // never reviewed: a first confirm is allowed
-  assert.deepEqual(plain(P2.primaryState(P2T, cur, same, true)), { disabled: true, why: "Saved; nothing new" });
-  cur.ver.orientation = "correct";
-  assert.deepEqual(plain(P2.primaryState(P2T, cur, same, true)), { disabled: false, why: "" });
+  assert.equal(P2.primaryState(P2T, cur, same, none).disabled, false); // never reviewed: a first confirm is allowed
+  assert.equal(P2.primaryState(P2T, cur, same, { reviewed: true, draft: true }).disabled, false); // finishes a draft
+  assert.deepEqual(plain(P2.primaryState(P2T, cur, same, { reviewed: true, draft: false })), { disabled: true, why: "Saved; nothing new" });
+  assert.equal(P2.primaryState([], { texts: {}, imp: {}, ver: {} }, { texts: {}, imp: {}, ver: {} }, none).disabled, true);
 });
 test("pass2 changes: texts, importance and verdicts counted apart", () => {
   const saved = p2state(), cur = p2clone(saved);
@@ -1548,21 +1563,29 @@ test("pass2 changes: texts, importance and verdicts counted apart", () => {
   cur.imp["box:e:3"] = "detail"; cur.ver.orientation = "correct"; cur.ver["silent:1"] = "wrong";
   assert.deepEqual(plain(P2.changes(P2T, cur, saved)), { t: 1, i: 1, v: 2, n: 4 });
 });
-test("pass2 reviewBody: every text; importance and verdicts only when one changed, each as the whole map", () => {
+test("pass2 saveBody: every text; importance and verdicts only when one changed, each as the whole map", () => {
   const saved = p2state();
   saved.imp = { orientation: null, "box:e:3": "detail", "silent:1": "essential" };
   const cur = p2clone(saved);
-  assert.deepEqual(plain(P2.reviewBody(P2T, cur, saved)), { action: "review", texts: [
+  assert.deepEqual(plain(P2.saveBody("review", P2T, cur, saved, false)), { action: "review", texts: [
     { id: "orientation", brief: "a", full: "b" },
     { id: "box:e:3", brief: "c", full: "d", importance: "detail" },
     { id: "silent:1", brief: "e", full: "f", importance: "essential" }] });
   cur.imp["box:e:3"] = "essential"; cur.ver.orientation = "correct";
-  const body = plain(P2.reviewBody(P2T, cur, saved));
+  const body = plain(P2.saveBody("review", P2T, cur, saved, false));
   assert.deepEqual(body.importance, { "box:e:3": "essential", "silent:1": "essential" });
   assert.deepEqual(body.verdicts, { orientation: "correct" });
   const was = p2clone(cur);
   cur.ver.orientation = null; // pressing the pressed verdict cleared it: the whole map, now empty
-  assert.deepEqual(plain(P2.reviewBody(P2T, cur, was)).verdicts, {});
+  assert.deepEqual(plain(P2.saveBody("review", P2T, cur, was, false)).verdicts, {});
+});
+test("pass2 saveBody: a draft carries unanswered importance as null; a review that ends a draft confirms it", () => {
+  const cur = p2state(), saved = p2clone(cur);
+  cur.imp["box:e:3"] = "detail";
+  const d = plain(P2.saveBody("draft", P2T, cur, saved, false));
+  assert.deepEqual([d.action, d.texts.map(t => t.importance), d.importance], ["draft", [undefined, "detail", null], undefined]);
+  cur.imp["silent:1"] = "essential";
+  assert.deepEqual(plain(P2.saveBody("review", P2T, cur, p2clone(cur), true)).importance, { "box:e:3": "detail", "silent:1": "essential" });
 });
 test("pass2 restAnswers: the suggestion for each unanswered text that asks for importance", () => {
   const cur = p2state();
@@ -1574,25 +1597,25 @@ test("pass2 savedMessage: the parts that changed, or Review saved.", () => {
   assert.equal(P2.savedMessage({ t: 2, i: 0, v: 5 }), "Review saved: 2 texts, 5 verdicts.");
   assert.equal(P2.savedMessage({ t: 1, i: 2, v: 1 }), "Review saved: 1 text, 2 importance, 1 verdict.");
   assert.equal(P2.savedMessage({ t: 0, i: 0, v: 0 }), "Review saved.");
+  assert.equal(P2.savedMessage({ t: 1, i: 0, v: 0 }, "Draft saved"), "Draft saved: 1 text.");
 });
-test("pass2 progressLine and rowStatus", () => {
-  assert.equal(P2.progressLine(P2T, { orientation: "correct" }), "1 of 3 have a verdict.");
-  assert.equal(P2.progressLine(P2T, { orientation: "correct", "box:e:3": "wrong", "silent:1": "unsure" }),
-               "Every text has a verdict.");
-  assert.equal(P2.progressLine([], {}), "No texts in this draft.");
+test("pass2 progressLine says what is left", () => {
   const cur = p2state();
+  assert.equal(P2.progressLine(P2T, cur, false), "2 need an importance, 1 needs a verdict.");
   cur.texts["box:e:3"].brief = "x".repeat(11);
-  assert.equal(P2.rowStatus(P2T[0], cur), "todo");
-  assert.equal(P2.rowStatus(P2T[1], cur), "over");
-  cur.ver["box:e:3"] = "wrong";
-  assert.equal(P2.rowStatus(P2T[1], cur), "judged"); // a verdict wins: the list says what is left to judge
+  cur.imp["silent:1"] = "detail";
+  assert.equal(P2.progressLine(P2T, cur, true), "1 is too long, 1 needs an importance, 3 need a verdict.");
+  cur.texts["box:e:3"].brief = "c"; cur.imp["box:e:3"] = "detail"; cur.ver.orientation = "correct";
+  assert.equal(P2.progressLine(P2T, cur, false), "Nothing left to check.");
+  assert.equal(P2.progressLine([], cur, false), "No texts in this draft.");
 });
 test("pass2 keyAction: J K 1 2 3 E D U; nothing while typing or with a modifier; E and D only where asked", () => {
-  const k = (key, o = {}) => P2.keyAction(key, { typing: false, mods: false, proposes: true, ...o });
+  const k = (key, o = {}) => P2.keyAction(key, { typing: false, mods: false, proposes: true, asks: true, ...o });
   assert.deepEqual(["j", "J", "k", "u", "1", "2", "3", "e", "d"].map(x => k(x)),
                    ["next", "next", "prev", "undo", "verdict:correct", "verdict:wrong", "verdict:unsure",
                     "importance:essential", "importance:detail"]);
   assert.equal(k("e", { proposes: false }), null);
+  assert.equal(k("1", { asks: false }), null); // no verdict asked of this text
   assert.equal(k("1", { typing: true }), null);
   assert.equal(k("j", { mods: true }), null);
   for (const x of ["4", "F1", "Enter", "x", ""]) assert.equal(k(x), null, x);
