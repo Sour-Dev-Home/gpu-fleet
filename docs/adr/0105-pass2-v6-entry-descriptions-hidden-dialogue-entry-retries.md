@@ -1,6 +1,6 @@
 # 0105. Pass 2 v6: each entry carries its own shots' descriptions, dialogue words are hidden, and the repair retries single entries
 
-**Status:** Proposed
+**Status:** Accepted (2026-12-15: the maintainer approved merging it after the key-event measurement)
 **Date:** 2026-12-11
 **Builds on:** ADR 0096 (soft caps, targeted repair) and its amendments, ADR 0099 (windows), ADR 0104 (shot
 descriptions), ADR 0093 (the reviewer confirms every importance).

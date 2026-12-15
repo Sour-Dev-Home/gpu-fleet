@@ -5,10 +5,11 @@
   spike tally --key FILE --scores FILE --incumbent NAME
   bible --data DIR --chapter ID --table DIR [--model NAME] [--ollama-url URL] [--placed | --replace] ...
   bible --data DIR --chapter ID --table DIR --evt-dir DIR --seen   (no model: bible.seen.json beside the draft)
-  run --data DIR --chapter ID --table DIR [--scene ID ...] [--ollama-url URL]   (the model pass2/models.lock pins)
+  run --data DIR --chapter ID --table DIR [--scene ID ...] [--writer sonnet|local] [--out DIR]
+      sonnet (default): Claude Code on the maintainer's subscription (ADR 0106); local: the model pass2/models.lock pins
   bible-score --draft FILE --gold FILE [--json]
 Frames and derived text go only to the --ollama-url given (a loopback or private-network host unless
---allow-remote-model); never print model text to the console or a log."""
+--allow-remote-model), except that `run --writer sonnet` sends a scene's derived text to Anthropic (ADR 0106); never print model text to the console or a log."""
 
 import argparse
 import csv
@@ -348,6 +349,19 @@ def _parser() -> argparse.ArgumentParser:
     r2.add_argument("--chapter", required=True)
     r2.add_argument("--table", required=True, type=Path)
     r2.add_argument("--scene", action="append", default=[], help="only this scene (repeatable)")
+    r2.add_argument(
+        "--writer",
+        choices=("sonnet", "local"),
+        default="sonnet",
+        help="sonnet (default): one Claude Code call per scene on the subscription; the shot descriptions and bible "
+        "text leave the maintainer's machines for Anthropic (ADR 0106). local: the pinned Ollama model",
+    )
+    r2.add_argument(
+        "--out",
+        type=Path,
+        default=None,
+        help="write <scene>/pass2.json and the run log under this folder instead of --data, to try a run",
+    )
     _model_url_args(r2)
     s = sub.add_parser(
         "bible-score", help="score a bible draft against a confirmed bible.json (ADR 0073)"
@@ -421,18 +435,23 @@ def _lock_model() -> tuple[str, str]:
 def _run(a) -> int:
     """fleet-pass2 run: one pass2.json per scene; console and log carry codes and numbers, never text."""
     from . import bundle as bundle_mod
+    from . import claude_writer, window
     from . import run as runner
-    from . import window
     from .bundle import ChapterError, Skip, build_scene, load_chapter
     from .config import load_config, read_rate, speech_cps
 
-    model, _ = _lock_model()
-    client = _client(a.ollama_url)
-    try:
-        digest = check_models(client, load_model_lock("pass2/models.lock"))[model]
-    except ModelServerUnavailable as e:  # refuses another build or a Thinking edition
-        print(f"{a.chapter}: {e}", file=sys.stderr)
-        return 1
+    sonnet = a.writer == "sonnet"
+    if sonnet:
+        model, digest = claude_writer.MODEL, claude_writer.DIGEST
+    else:
+        model, _ = _lock_model()
+        client = _client(a.ollama_url)
+        try:
+            digest = check_models(client, load_model_lock("pass2/models.lock"))[model]
+        except ModelServerUnavailable as e:  # refuses another build or a Thinking edition
+            print(f"{a.chapter}: {e}", file=sys.stderr)
+            return 1
+    out_root = a.out or a.data
     try:
         ch = load_chapter(a.data, a.chapter, a.table)
     except ChapterError as e:
@@ -443,6 +462,17 @@ def _run(a) -> int:
     failed = 0
     seconds = [0.0]  # model time of the scene in flight
     ctx = [0]  # the largest num_ctx the scene in flight was asked with (ADR 0098)
+    used = [
+        0,
+        "",
+    ]  # Claude tokens of the scene in flight, and what the alias resolved to (ADR 0106)
+
+    def ask_sonnet(bundle_doc: dict, note: str) -> dict | None:
+        reply = claude_writer.ask(runner.PROMPT, bundle_doc, note)
+        seconds[0] += reply.seconds
+        used[0] += reply.tokens
+        used[1] = reply.model
+        return reply.answer
 
     def make_ask(version: str):
         def ask(bundle_doc: dict, note: str) -> dict | None:
@@ -461,12 +491,14 @@ def _run(a) -> int:
     for name in [s["scene"] for s in ch.scenes] + ch.leftovers:
         if a.scene and name not in a.scene:
             continue
-        seconds[0], ctx[0] = 0.0, 0
+        seconds[0], ctx[0], used[0], used[1] = 0.0, 0, 0, ""
         version = runner.PROMPT
-        path = a.data / name / "pass2.json"
-        if name not in ch.leftovers and runner.hand_made(path):
+        path = out_root / name / "pass2.json"
+        # --out too: a run to try must not hold a model's version of a scene made by hand in --data
+        hand = next((p for p in (path, a.data / name / "pass2.json") if runner.hand_made(p)), None)
+        if name not in ch.leftovers and hand is not None:
             # ADR 0100: the scene editor's file stays; no bundle, no call, no cache check
-            out = runner.hand_outcome(name, path)
+            out = runner.hand_outcome(name, hand)
             print(f"{out.scene}: {out.status} {out.detail}")
         else:
             inp = (
@@ -478,8 +510,14 @@ def _run(a) -> int:
                 print(f"{inp.scene}: skipped: {inp.reason}")
                 out = runner.Outcome(inp.scene, "skipped", "", [])
             else:
+                path.parent.mkdir(parents=True, exist_ok=True)
                 try:
-                    if bundle_mod.num_ctx_for(runner.PROMPT, inp.bundle) is None:
+                    if sonnet:  # one call however big the scene is: no windows (ADR 0106)
+                        inp = claude_writer.without_game_lines(inp, int(cfg["script_run_words"]))
+                        out = runner.run_scene(
+                            inp, ask_sonnet, model, digest, cfg, cps, path, offsite=True
+                        )
+                    elif bundle_mod.num_ctx_for(runner.PROMPT, inp.bundle) is None:
                         # ADR 0099: too big for one call, so it runs as windows
                         version = config.WINDOW_PROMPT
                         out = window.run_split(
@@ -490,11 +528,15 @@ def _run(a) -> int:
                         out = runner.run_scene(
                             inp, make_ask(version), model, digest, cfg, cps, path
                         )
+                except claude_writer.Limit:
+                    out = runner.Outcome(
+                        name, "stopped", "Claude usage limit; run again later to resume here", []
+                    )
                 except JobFailed as e:
                     out = runner.Outcome(name, "failed", f"model: {e.reason}", [])
                 failed += out.status == "failed"
                 print(f"{out.scene}: {out.status} {out.detail} ({seconds[0]:.0f} s)")
-        log = a.data / "review" / "pass2-runs.jsonl"
+        log = out_root / "review" / "pass2-runs.jsonl"
         log.parent.mkdir(parents=True, exist_ok=True)
         with log.open("a", encoding="utf-8") as f:
             f.write(json.dumps({"chapter": a.chapter, "scene": out.scene, "model": model,
@@ -503,7 +545,10 @@ def _run(a) -> int:
                                 "num_ctx": ctx[0] or None, "windows": out.windows,
                                 "failed_call": out.failed_call, "entries_asked": out.entries_asked,
                                 "entries_returned": out.entries_returned, "swapped": out.swapped,
-                                "entries_missing_reasked": out.entries_missing_reasked}) + "\n")  # fmt: skip
+                                "entries_missing_reasked": out.entries_missing_reasked,
+                                "tokens": used[0] or None, "resolved_model": used[1] or None}) + "\n")  # fmt: skip
+        if out.status == "stopped":
+            return 3
     return 1 if failed else 0
 
 

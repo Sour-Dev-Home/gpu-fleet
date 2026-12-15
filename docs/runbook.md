@@ -1209,13 +1209,24 @@ that ends it when the worker process ends in any way, even from Task Manager. On
    otherwise the model's importance is used), and no entry is marked wrong; otherwise the export prints
    `<scene>: scene card refused: <reason>` and writes nothing. A rerun of pass 2 makes earlier reviews stale.
 
-## Pass 2 v2: the runner (`fleet-pass2 run`, ADR 0067, 0068)
+## Pass 2 v2: the runner (`fleet-pass2 run`, ADR 0067, 0068, 0106)
+**The default writer is Sonnet** through Claude Code, on the subscription (ADR 0106). It runs on the PC with no GPU load,
+and **sends each scene's derived text to Anthropic** (shot descriptions, notes, bible), with the game's lines filtered out.
+Sign in to Claude Code first. One chapter takes a few minutes and roughly 0.6 million tokens.
+```bash
+fleet-pass2 run --data <data> --chapter ch1 --table <table> --out <folder to try it in>   # then without --out
+```
+- `--out` writes the scenes and the run log there and nothing under `<data>`. A scene made by hand is kept either way.
+- Exit 3 means the usage limit was reached: run the same command later, and finished scenes are skipped.
+- The run log also holds `tokens` and `resolved_model` (what `sonnet` meant that day).
+
+### The local writer (`--writer local`)
 **Where:** the laptop, or `colab2` (copy the chapter's inputs to `/tmp` and delete them after, ADR 0039). **Never the
 PC**: the PC worker is off by default and takes no heavy local load without asking (ADR 0063). The model is the one
 `pass2/models.lock` pins (the 8B Instruct, provisionally until the ADR 0068 spike); the run refuses another build or a
 Thinking edition. The model URL must be a loopback or private-network host unless `--allow-remote-model` (ADR 0082).
 ```bash
-fleet-pass2 run --data <data> --chapter ch1 --table <table> [--scene ch1-s002 ...] [--ollama-url http://<laptop>:11434]
+fleet-pass2 run --data <data> --chapter ch1 --table <table> --writer local [--scene ch1-s002 ...] [--ollama-url http://<laptop>:11434]
 ```
 - One `<scene>/pass2.json` per scene, written atomically. A rerun skips a scene whose key (bundle, skeleton, checks,
   model digest, prompt version) matches, so a Colab disconnect or a sleeping laptop costs only the scene in flight.

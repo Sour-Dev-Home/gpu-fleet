@@ -34,7 +34,7 @@ def run_env(tmp_path, monkeypatch):
 
 
 def _args(tmp_path):
-    return ["run", "--data", str(tmp_path / "data"), "--chapter", "ch1",
+    return ["run", "--writer", "local", "--data", str(tmp_path / "data"), "--chapter", "ch1",
             "--table", str(tmp_path / "table"), "--scene", "ch1-s002"]  # fmt: skip
 
 
