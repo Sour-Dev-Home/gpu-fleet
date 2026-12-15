@@ -1958,3 +1958,28 @@ which fill in the runbook's "Last drilled".
   - **Windows memory pressure killed long background runs,** so no chapter run has yet covered all the fixes.
 - **The limit now:** only about 5 to 8 of 61 texts state the key action. A preference between two texts cannot show
   that, so the next measure is how many hand-checked events reach the final text.
+
+## 2026-12-15: where the key events get lost, and Sonnet as the pass 2 writer (a test, not adopted)
+
+- **What was measured:** how many of 150 hand-checked events in s001, s006 and s007 reach the final texts, and how many of
+  48 entries open with a key action. Blind judges, one judge per comparison.
+- **Pass 2 is the bottleneck.** The shot descriptions state 84% of the events. v6 keeps 21% in its brief texts and 13% in
+  its full texts. 14 of the 150 events are in shots that have no entry, so about 91% is the most pass 2 could reach.
+- **v6 failed its merge rule as written.** The rule needed v6 at least level with v5 on both measures, and v5's full texts
+  scored 23%. They were about twice as long. Trimmed to the same caps, v5 scores 14% and v6 15% (a second judge).
+- **Sonnet in place of the 8B** (same input, prompt, schema, checks and trimming; one call per scene, no windows):
+
+  | Second judge | v6 brief | Sonnet brief | v6 full | Sonnet full |
+  |---|---|---|---|---|
+  | Events stated | 22% | 32% | 15% | 56% |
+  | Opens with a key action | 42% | 67% | 23% | 67% |
+  | False claims | 3 | 1 | 1 | 1 |
+
+  Three of three scenes were written on the first try, with no text over its cap. s001 took 74 seconds, against 6m48s on
+  the local GPU. The three scenes used about 377,000 tokens, cache reads included.
+- **What it taught:**
+  - A preference judge hid the problem: it preferred v6 by 64 to 23 while most events were missing.
+  - Compare texts at equal length. A longer text states more events only because it is longer.
+  - The "lead with the action" change did nothing for the 8B. Sonnet led with the action under the unchanged prompt.
+- **Limits:** one run, three scenes, one judge per table. The test changed the model and removed the windows together, so
+  it does not show how much each one gave.

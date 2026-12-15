@@ -44,6 +44,11 @@ descriptions), ADR 0093 (the reviewer confirms every importance).
   174 stopped mid-sentence at 800 characters. After trimming: 24% over (single long first sentences), none cut off,
   median 137 characters (v5: 200). Blind judges preferred v6 with trimming to v5 by 64 to 23 (4 ties, p < 0.001) on
   91 entries, winning in 7 of 8 scenes.
+- **Key events, measured later (2026-12-15, 150 hand-checked events in s001, s006 and s007, blind).** Share stated in the
+  final texts, v5 to v6: brief 10% to 21%, full 23% to 13%. v5's full texts run about twice as long as v6's; trimmed to
+  the same caps by a second judge, v5 scores 14% and v6 15%. So v6 gains on brief texts and is level on full ones. The
+  shot descriptions state 84%: pass 2 loses most events.
+- **Openings (same scenes, 48 entries).** Texts that open with a key action, v5 to v6: brief 15% to 38%, full 12% to 19%.
 - **Trimming keeps the opening.** When the model opens with the setting and the action comes later, the action is
   what gets cut. Judges saw this; a prompt that leads with the action is the next step.
 - **Bigger bundles.** The added descriptions make windows smaller and more numerous (s003: 4 windows to 7), so a
