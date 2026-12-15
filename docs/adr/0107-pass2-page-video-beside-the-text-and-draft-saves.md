@@ -1,6 +1,6 @@
 # 0107. The pass 2 page shows the video beside the text, saves unfinished work as a draft, and asks only sampled texts for a verdict
 
-**Status:** Proposed (the maintainer approved the mockup and the verdict's meaning on 2026-12-15; the PR waits for approval)
+**Status:** Accepted (by the maintainer, 2026-12-15)
 **Date:** 2026-12-15
 **Amends:** ADR 0093 (the pass 2 page's layout, its Save rule and its automatic move to the next text).
 
