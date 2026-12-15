@@ -1228,3 +1228,13 @@ def test_a_finished_review_on_the_new_pass2_ends_the_old_draft_s_note(scene, cli
     assert "Unfinished draft." in page(client)
     review(client, importance={"box:demo_002:3": "essential"})
     assert "Unfinished draft." not in page(client)
+
+
+def test_a_wrong_stands_after_a_room_edit_until_the_new_wording_is_judged(
+    scene, data, store, client
+):
+    review(client, importance={"box:demo_002:3": "essential"}, verdicts={"orientation": "wrong"})
+    client.post("/api/scene/ch1-s002/pass2v2", json={"action": "texts", "entries": [FIXED, REVIEW_TEXTS[1]]})  # fmt: skip
+    assert card_of(data, store) == "an entry is marked wrong"
+    client.post("/api/scene/ch1-s002/pass2v2", json={"action": "verdicts", "entries": {"orientation": "correct"}})  # fmt: skip
+    assert card_of(data, store)["entries"][0]["brief"] == "Dawn."
