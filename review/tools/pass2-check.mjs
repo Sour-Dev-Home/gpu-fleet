@@ -9,6 +9,9 @@ import { click, demoFolder, press, sleep, startDemo, startEdge } from "./cdp.mjs
 import { BUSY, BUSY_SHOTS, LONG, TEXTS, removeLongScene, writeLongScene } from "./long-scene.mjs";
 
 const q = JSON.stringify;
+// a value put into page code: JSON plus the characters that could end a script or a line (as editor-check.mjs)
+const ESC = { "<": "\\u003C", ">": "\\u003E", "/": "\\u002F", "\u{2028}": "\\u2028", "\u{2029}": "\\u2029" };
+const J = s => JSON.stringify(s).replace(/[<>/\u{2028}\u{2029}]/gu, c => ESC[c]);
 const results = [];
 let ok = true;
 const check = (name, pass, got) => { ok &&= !!pass; results.push(`${pass ? "PASS" : "FAIL"} ${name}: ${got}`); };
@@ -95,15 +98,15 @@ try {
   check("U undoes it: the other is unanswered again", s.imp.filter(v => v !== null && v !== "-").length === 1, JSON.stringify(s.imp));
   await click(b, ".p2-rest");
 
-  await b.js(`(() => { const s = document.querySelector(${JSON.stringify(SHOWN)}), t = s.querySelector('textarea.brief');
+  await b.js(`(() => { const s = document.querySelector(${J(SHOWN)}), t = s.querySelector('textarea.brief');
     window.__brief = t.value; t.value = 'x'.repeat(+s.dataset.bcap + 12); t.dispatchEvent(new Event('input', { bubbles: true })); return 0; })()`);
   s = await S();
   check("a brief 12 over its cap says so in the list, the header and its counter; Save stays on", !s.off && s.marks[s.at] === "too long"
-        && s.summary.startsWith("1 is too long") && await b.js(`document.querySelector(${JSON.stringify(SHOWN + " .counter.over")})?.textContent`) === "12 over",
+        && s.summary.startsWith("1 is too long") && await b.js(`document.querySelector(${J(SHOWN + " .counter.over")})?.textContent`) === "12 over",
         JSON.stringify(s));
-  await b.js(`(() => { const t = document.querySelector(${JSON.stringify(SHOWN + " textarea.brief")}); t.value = window.__brief;
+  await b.js(`(() => { const t = document.querySelector(${J(SHOWN + " textarea.brief")}); t.value = window.__brief;
     t.dispatchEvent(new Event('input', { bubbles: true })); return 0; })()`);
-  await b.js(`document.querySelector(${JSON.stringify(SHOWN + " textarea.brief")}).focus(); 0`);
+  await b.js(`document.querySelector(${J(SHOWN + " textarea.brief")}).focus(); 0`);
   await press(b, "Escape");
   check("Esc leaves the field so the keys work again", await b.js("document.activeElement?.tagName !== 'TEXTAREA'"), "");
 
@@ -119,7 +122,7 @@ try {
   await b.js("const x = document.getElementById('save-review'); x.focus(); x.click(); x.click(); 0");
   await b.until("!!document.querySelector('#toast.show .undo')", 5000);
   check("after Save review, focus is on the shown text, not <body>",
-        await b.js(`(() => { const a = document.activeElement; return a !== document.body && !!a.closest(${JSON.stringify(SHOWN)}); })()`),
+        await b.js(`(() => { const a = document.activeElement; return a !== document.body && !!a.closest(${J(SHOWN)}); })()`),
         await b.js("document.activeElement.tagName + '#' + document.activeElement.id"));
   check("a double click on Save review sends one request", await b.js("window.__posts") === 1, String(await b.js("window.__posts")));
   s = await S();
@@ -143,16 +146,16 @@ try {
   check("after the Undo a reload presses nothing", s.saved === 0 && s.ver.every(v => v === null), JSON.stringify(s));
 
   // an unfinished review is saved as a draft and comes back; nothing is marked reviewed (ADR 0107)
-  await b.js(`(() => { const t = document.querySelector(${JSON.stringify(SHOWN + " textarea.brief")}); window.__brief = t.value;
+  await b.js(`(() => { const t = document.querySelector(${J(SHOWN + " textarea.brief")}); window.__brief = t.value;
     t.value = 'A half finished thought.'; t.dispatchEvent(new Event('input', { bubbles: true })); return 0; })()`);
   asked = 0;
   await press(b, "j"); // Chrome asks only on a page that had a key or a click
   await press(b, "k");
   await load();
   check("leaving with unsaved changes asks first", asked === 1, String(asked));
-  const was = await b.js(`document.querySelector(${JSON.stringify(SHOWN + " textarea.brief")}).value`);
-  const write = v => b.js(`(() => { const t = document.querySelector(${JSON.stringify(SHOWN + " textarea.brief")});
-    t.value = ${JSON.stringify(v)}; t.dispatchEvent(new Event('input', { bubbles: true })); return 0; })()`);
+  const was = await b.js(`document.querySelector(${J(SHOWN + " textarea.brief")}).value`);
+  const write = v => b.js(`(() => { const t = document.querySelector(${J(SHOWN + " textarea.brief")});
+    t.value = ${J(v)}; t.dispatchEvent(new Event('input', { bubbles: true })); return 0; })()`);
   await write("A half finished thought.");
   await click(b, "#save-review");
   await b.until("!!document.querySelector('#toast.show .undo')", 5000);
@@ -222,9 +225,9 @@ try {
         JSON.stringify(s));
 
   // focus follows the work when the pane swaps (review fix F2)
-  const inShown = `(() => { const a = document.activeElement; return !!a && !!a.closest(${JSON.stringify(SHOWN)}); })()`;
+  const inShown = `(() => { const a = document.activeElement; return !!a && !!a.closest(${J(SHOWN)}); })()`;
   await click(b, ".p2-list li:first-child .lrow");
-  await b.js(`document.querySelector(${JSON.stringify(SHOWN + " .p2-next")}).focus(); 0`);
+  await b.js(`document.querySelector(${J(SHOWN + " .p2-next")}).focus(); 0`);
   await press(b, "Enter");
   s = await S();
   check("Next keeps the focus in the text it shows", s.at === 1 && await b.js(inShown),
@@ -232,7 +235,7 @@ try {
   await click(b, ".p2-list li:nth-child(3) .lrow");
   await press(b, "1"); // clears the third text's verdict, so a verdict on the second moves on to it
   await click(b, ".p2-list li:nth-child(2) .lrow");
-  await b.js(`document.querySelector(${JSON.stringify(SHOWN + " [data-decision=verdict] button")}).focus(); 0`);
+  await b.js(`document.querySelector(${J(SHOWN + " [data-decision=verdict] button")}).focus(); 0`);
   await press(b, "2");
   s = await S();
   check("a verdict that moves on keeps the focus in the text it shows", s.at === 2 && await b.js(inShown),
@@ -244,7 +247,7 @@ try {
   const LP = `/scene/${LONG}/pass2`, video = "document.getElementById('video')";
   await load(LP);
   await b.until(`${video}.readyState >= 2`, 90000);
-  const box = async sel => b.js(`(() => { const r = document.querySelector(${JSON.stringify(sel)}).getBoundingClientRect();
+  const box = async sel => b.js(`(() => { const r = document.querySelector(${J(sel)}).getBoundingClientRect();
     return { top: r.top, bottom: r.bottom, h: r.height }; })()`);
   await click(b, `.p2-list li:nth-child(${BUSY + 1}) .lrow`);
   const tall = await b.js("document.documentElement.scrollHeight"), ans = await box(`${SHOWN} .p2-answers`);
@@ -257,10 +260,10 @@ try {
   const row = await box(".p2-list .lrow[aria-current=true]"), listBox = await box(".p2-list");
   check("J to the last text scrolls the list to its row, not the page", (await S()).at === TEXTS - 1 && row.bottom <= listBox.bottom + 1
         && await b.js("scrollY") === y, JSON.stringify({ row, listBox, y }));
-  check("Previous and Next hide at the ends", await b.js(`document.querySelector(${JSON.stringify(SHOWN + " .p2-next")}).hidden`), "");
+  check("Previous and Next hide at the ends", await b.js(`document.querySelector(${J(SHOWN + " .p2-next")}).hidden`), "");
 
   await click(b, `.p2-list li:nth-child(${BUSY + 1}) .lrow`);
-  const want = await b.js(`(() => { const s = document.querySelector(${JSON.stringify(SHOWN)}); return [+s.dataset.from, +s.dataset.to]; })()`);
+  const want = await b.js(`(() => { const s = document.querySelector(${J(SHOWN)}); return [+s.dataset.from, +s.dataset.to]; })()`);
   await b.until(`!${video}.seeking && Math.abs(${video}.currentTime - ${want[0]}) < 0.05`, 10000);
   check("showing a text puts the video at its first shot", Math.abs(await b.js(`${video}.currentTime`) - want[0]) < 0.05, String(want));
   await b.js(`${video}.muted = true; ${video}.playbackRate = 4; 0`);
@@ -287,7 +290,7 @@ try {
   await b.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: false });
   await load();
   await load(LP);
-  const lay = await b.js(`(() => { const s = document.querySelector(${JSON.stringify(SHOWN)}), n = document.querySelector('.p2-nav');
+  const lay = await b.js(`(() => { const s = document.querySelector(${J(SHOWN)}), n = document.querySelector('.p2-nav');
     const top = e => e.getBoundingClientRect().top;
     return { folded: !n.open && !!n.querySelector('summary').offsetParent, order: top(document.querySelector('.p2-stage')) < top(s) && top(s) < top(n),
       scrollW: document.documentElement.scrollWidth }; })()`);
