@@ -46,7 +46,9 @@ jobs:
       - name: Terraform validate (each folder with .tf files)
         # Two commands, not `init && validate`: bash -e ignores a failure left of &&, so a failed init passed.
         run: |
-          for d in $(find infra -name '*.tf' -printf '%h\n' | sort -u); do
+          folders=$(find infra -name '*.tf' -printf '%h\n' | sort -u)
+          test -n "$folders"
+          for d in $folders; do
             terraform -chdir="$d" init -backend=false -input=false -lockfile=readonly
             terraform -chdir="$d" validate
           done

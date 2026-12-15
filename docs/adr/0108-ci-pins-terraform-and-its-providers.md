@@ -19,7 +19,8 @@ That job has no cloud credentials and a read-only token, so a bad release could 
 ## Decision
 1. CI installs Terraform 1.16.5, the version the maintainer applies with. It is bumped by hand, in both places.
 2. `init` runs with `-lockfile=readonly`: a provider that no committed lock file names fails the job.
-3. The module has its own lock file, with the fleet stack's AWS provider. Dependabot updates it with the others.
+3. The module has its own lock file, with the fleet stack's AWS provider. Dependabot updates it with the AWS and
+   Google fleet stacks. The `gcp/backup`, `gcp/gke` and `homelab` roots stay outside Dependabot, as before: by hand.
 4. `init` and `validate` are separate commands, so either one's failure stops the step.
 5. Until HashiCorp lifts its advice, Terraform is not upgraded and provider updates are not merged.
 
