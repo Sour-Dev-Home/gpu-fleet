@@ -21,6 +21,7 @@ FLAG_WORDS = {
     "silent-unsure": "The model was not sure this moment is quiet.",
     "gap-overflow": "The brief may run into the next voice.",
     "over-cap": "A text is longer than its cap: shorten it before export.",  # ADR 0096; the counter shows which
+    "no-importance": "Pass 2 proposed no importance for some texts: set it before export.",  # ADR 0105
 }
 IMPORTANCE_WORDS = (("essential", "Essential", "E"), ("detail", "Detail", "D"))
 VERDICT_WORDS = (("correct", "Correct", "1"), ("wrong", "Wrong", "2"), ("unsure", "Unsure", "3"))
@@ -84,6 +85,10 @@ def flag_notes(doc: dict) -> dict[str, list[str]]:
             continue
         text = " ".join(r for r in f.get("reasons", []) if isinstance(r, str))
         for e in doc["entries"]:
+            if f["flag"] == "no-importance":  # its reasons are entry ids, matched whole
+                if e["id"] in f.get("reasons", []) and words not in out.setdefault(e["id"], []):
+                    out[e["id"]].append(words)
+                continue
             if e["type"] in ("box", "choice") and f["flag"] != "silent-unsure":
                 # `line demo:12: ...` (a trailing colon) matches; demo:1 is not demo:12
                 pat = rf"\bline {re.escape(_line_key(e))}(?!\w)(?!:\w)"

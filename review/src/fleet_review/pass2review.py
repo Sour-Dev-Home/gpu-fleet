@@ -89,7 +89,7 @@ def _well_formed(v) -> bool:
         and isinstance(v.get("entries"), dict)
         and all(
             isinstance(x, dict)
-            and x.get("model") in pass2rules.IMPORTANCE
+            and (x.get("model") is None or x.get("model") in pass2rules.IMPORTANCE)
             and x.get("confirmed") in pass2rules.IMPORTANCE
             for x in v["entries"].values()
         )
@@ -109,7 +109,7 @@ def agreement_by_model(store: Store, refs: set[str]) -> dict[tuple[str, str], Ag
     pairs: dict[tuple[str, str], list[tuple[str, str]]] = {}
     for (model, prompt, _), v in latest.items():
         pairs.setdefault((model, prompt), []).extend(
-            (x["model"], x["confirmed"]) for x in v["entries"].values()
+            (x["model"], x["confirmed"]) for x in v["entries"].values() if x["model"] is not None
         )
     return {k: agreement(p) for k, p in pairs.items()}
 
@@ -131,13 +131,17 @@ def importance_value(doc: dict, confirmed: dict[str, str]) -> dict:
         raise ValueError(
             "confirm essential or detail for every box and silent entry, and only those"
         )
-    if any(want[i].get("importance") not in pass2rules.IMPORTANCE for i in want):
-        raise ValueError("pass2.json has a box or silent entry with no importance from the model")
     return {
         "model": doc["model"],
         "prompt_version": doc["prompt_version"],
-        "entries": {
-            i: {"model": want[i].get("importance"), "confirmed": confirmed[i]} for i in sorted(want)
+        "entries": {  # model None: pass 2 proposed nothing (ADR 0105); the reviewer's value is the answer
+            i: {
+                "model": want[i].get("importance")
+                if want[i].get("importance") in pass2rules.IMPORTANCE
+                else None,
+                "confirmed": confirmed[i],
+            }
+            for i in sorted(want)
         },
     }
 

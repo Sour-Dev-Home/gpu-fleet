@@ -22,7 +22,7 @@ def entry(inp, eid):
 
 def test_a_complete_scene_builds_a_bundle_that_meets_the_schema(tmp_path):
     _, inp = built(tmp_path)
-    assert validate_doc(inp.bundle, load_schema("pass2-bundle-v4")) == []
+    assert validate_doc(inp.bundle, load_schema("pass2-bundle-v5")) == []
     assert [e["id"] for e in inp.skeleton] == [
         "orientation",
         "box:demo_002:3",
@@ -44,7 +44,7 @@ def test_every_entry_tells_the_model_its_length_caps(tmp_path):
         assert e["brief_words"] == e["brief_max"] // 7 and e["full_words"] == e["full_max"] // 7, e[
             "id"
         ]
-    assert validate_doc(inp.bundle, load_schema("pass2-bundle-v4")) == []
+    assert validate_doc(inp.bundle, load_schema("pass2-bundle-v5")) == []
 
 
 def test_dialogue_holds_unplaced_lines_and_the_speaker_as_the_box_shows_it(tmp_path):
@@ -53,7 +53,7 @@ def test_dialogue_holds_unplaced_lines_and_the_speaker_as_the_box_shows_it(tmp_p
     assert d["demo_002:3"] == {
         "key": "demo_002:3",
         "speaker_as_shown": "???",
-        "text": "Morning came late to the square.",
+        "text": "",  # ADR 0105: the words are hidden from the model
         "voiced": True,
         "placed": True,
         "t": 2.0,
@@ -114,7 +114,7 @@ def test_a_character_only_seen_in_the_scene_is_in_the_cast_marked_seen(tmp_path)
     }
     guard = next(b for b in inp.bundle["bible"] if b["id"] == "char-02")
     assert guard["first_here"] is True and guard["first_entry"] is not None
-    assert validate_doc(inp.bundle, load_schema("pass2-bundle-v4")) == []
+    assert validate_doc(inp.bundle, load_schema("pass2-bundle-v5")) == []
 
 
 def test_a_speaker_with_only_a_seen_appearance_is_spoken_when_a_line_is_theirs(tmp_path):
@@ -137,9 +137,9 @@ def test_the_v4_bundle_schema_requires_via_on_every_bible_entry(tmp_path):
     _, inp = built(tmp_path)
     doc = json.loads(json.dumps(inp.bundle))
     del doc["bible"][0]["via"]
-    assert validate_doc(doc, load_schema("pass2-bundle-v4")) != []
+    assert validate_doc(doc, load_schema("pass2-bundle-v5")) != []
     doc["bible"][0]["via"] = "heard"
-    assert validate_doc(doc, load_schema("pass2-bundle-v4")) != []
+    assert validate_doc(doc, load_schema("pass2-bundle-v5")) != []
 
 
 def test_a_missing_pass1_result_skips_the_scene_with_its_reason(tmp_path):
@@ -462,7 +462,7 @@ def test_each_bible_entry_names_the_scene_shots_it_appears_in_both_kinds(tmp_pat
         "char-01": [2, 3, 5],
         "char-02": [4],
     }
-    assert validate_doc(inp.bundle, load_schema("pass2-bundle-v4")) == []
+    assert validate_doc(inp.bundle, load_schema("pass2-bundle-v5")) == []
 
 
 def _on_screen(tmp_path, texts, shot=2, script=None):
@@ -567,10 +567,10 @@ def test_a_description_of_an_earlier_cut_contributes_nothing(tmp_path):
 
 def test_the_v4_bundle_schema_requires_description_on_every_shot(tmp_path):
     _, inp = built(tmp_path)
-    assert validate_doc(inp.bundle, load_schema("pass2-bundle-v4")) == []
+    assert validate_doc(inp.bundle, load_schema("pass2-bundle-v5")) == []
     doc = json.loads(json.dumps(inp.bundle))
     del doc["shots"][0]["description"]
-    assert validate_doc(doc, load_schema("pass2-bundle-v4")) != []
+    assert validate_doc(doc, load_schema("pass2-bundle-v5")) != []
 
 
 def test_a_description_sentence_holding_a_script_run_is_dropped_and_the_rest_kept():
@@ -607,3 +607,76 @@ def test_a_script_run_spanning_two_kept_sentences_is_also_removed():
     text = "He says the blade is ready. For the king tonight, he waits."
     out = bundle.drop_script_sentences(text, runs, 6)
     assert not bundle.has_run(out, runs, 6)
+
+
+def _described(tmp_path, monkeypatch, texts, script=None):
+    """Build ch1-s002 with `texts` as shot descriptions (shot -> text); the box entry is made to cover shots 2 and 3."""
+    make_chapter(tmp_path / "data", tmp_path / "table")
+    for shot, text in texts.items():
+        write_desc(tmp_path / "data", "ch1-s002", shot, 1, text)
+        f = tmp_path / "data" / "ch1-s002" / "describe" / f"{shot:03d}-1.json"
+        f.write_text(  # the fixture's manifest gives shot n the hash n
+            json.dumps({"version": "describe-v1", "input_sha256": f"{shot:064x}", "text": text}),
+            encoding="utf-8",
+        )
+    if script is not None:
+        path = tmp_path / "table" / "script-table.jsonl"
+        rows = [json.loads(x) for x in path.read_text(encoding="utf-8").splitlines()]
+        rows[0]["text"] = script
+        path.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+    real = bundle.build_skeleton
+
+    def widened(*a, **kw):
+        sk = real(*a, **kw)
+        for e in sk["entries"]:
+            if e["id"].startswith("box:"):
+                e["shots"] = [2, 3]
+        return sk
+
+    monkeypatch.setattr(bundle, "build_skeleton", widened)
+    ch = bundle.load_chapter(tmp_path / "data", "ch1", tmp_path / "table")
+    return bundle.build_scene(ch, tmp_path / "data", "ch1-s002", CFG, 15.0)
+
+
+def test_an_entry_with_shots_carries_its_own_shots_descriptions_in_order(tmp_path, monkeypatch):
+    inp = _described(tmp_path, monkeypatch, {1: "A cat sits.", 2: "A man stands.", 3: "He leaves."})
+    assert entry(inp, "box:demo_002:3")["what_happens"] == "A man stands.\nHe leaves."
+    assert entry(inp, "orientation")["what_happens"] == "A cat sits."
+    assert "what_happens" not in entry(inp, "choice:demo_002:5")  # no shots, no field
+    assert validate_doc(inp.bundle, load_schema("pass2-bundle-v5")) == []
+
+
+def test_what_happens_drops_a_sentence_holding_a_script_run(tmp_path, monkeypatch):
+    said = "the blade is ready for the king tonight"
+    inp = _described(
+        tmp_path,
+        monkeypatch,
+        {2: f"A man stands. He says {said}. Then he sits.", 3: "He leaves."},
+        script=said,
+    )
+    got = entry(inp, "box:demo_002:3")["what_happens"]
+    assert "blade is ready" not in got and "A man stands." in got and got.endswith("He leaves.")
+
+
+def test_the_model_sees_who_speaks_and_when_but_not_the_words_and_the_rule_keeps_them(tmp_path):
+    _, inp = built(tmp_path)
+    assert [d["text"] for d in inp.bundle["dialogue"]] == [""] * len(inp.bundle["dialogue"])
+    assert (
+        inp.bundle["dialogue"][0]["speaker_as_shown"] == "???"
+        and inp.bundle["dialogue"][0]["t"] == 2.0
+    )
+    assert inp.checks.script == [
+        "Morning came late to the square.",
+        "Someone left the clock tower open.",
+        "Wait.",
+    ]
+    assert inp.checks.marks == ["???"]
+    assert validate_doc(inp.bundle, load_schema("pass2-bundle-v5")) == []
+
+
+def test_a_bundle_with_what_happens_is_sized_by_its_real_text():
+    plain = {"entries": [{"id": "a", "shots": [1]}]}
+    rich = {"entries": [{"id": "a", "shots": [1], "what_happens": "word " * 9000}]}
+    assert bundle.estimate("pass2-v6", rich)[1] > bundle.estimate("pass2-v6", plain)[1] + 10000
+    assert bundle.num_ctx_for("pass2-v6", plain) == config.OPTIONS["pass2-v6"]["num_ctx"]
+    assert bundle.num_ctx_for("pass2-v6", rich) == config.MAX_NUM_CTX

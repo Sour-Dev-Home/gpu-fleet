@@ -292,6 +292,177 @@ def test_a_third_ask_that_omits_the_id_again_fails_as_missing_after_three_calls(
     assert got.entries_missing_reasked == 1
 
 
+def test_a_whole_re_ask_that_leaves_an_id_out_also_gets_one_targeted_ask(inp, tmp_path):
+    # Seen on ch1-s003 (2026-12-11): the first answer ran past its length and was not JSON, the whole re-ask came
+    # back as JSON without one entry, and the scene failed as missing without the targeted ask the owner path gets.
+    good = good_answer(inp)["entries"]
+    calls = []
+    replies = [None, {"entries": good[:-1]}, {"entries": [good[-1]]}]
+
+    def ask(b, note):
+        calls.append((b, note))
+        return replies[len(calls) - 1]
+
+    out = tmp_path / "pass2.json"
+    got = run.run_scene(inp, ask, "m:1", "d" * 64, CFG, 15.0, out)
+    assert got.status == "written" and len(calls) == 3
+    assert [e["id"] for e in calls[2][0]["entries"]] == [good[-1]["id"]]
+    assert calls[2][1] == f"answer these ids: {good[-1]['id']}"
+    assert got.entries_missing_reasked == 1
+    doc = json.loads(out.read_text(encoding="utf-8"))
+    assert [e["id"] for e in doc["entries"]] == [e["id"] for e in inp.skeleton]
+
+
+def test_a_window_whose_repair_leaves_an_id_out_gets_one_targeted_ask(inp, tmp_path):
+    # ch1-s003 window 2 (2026-12-11): not JSON, then a repair without one entry. A window now asks once for the
+    # ids still missing, as a single-call scene does, instead of failing the whole scene.
+    part = [e for e in inp.skeleton if e["type"] == "silent"]
+    assert len(part) >= 2
+    sub = dataclasses.replace(inp, skeleton=part)
+    ids = [e["id"] for e in part]
+    good = [a for a in good_answer(inp)["entries"] if a["id"] in set(ids)]
+    calls = []
+    replies = [None, {"entries": good[:-1]}, {"entries": [good[-1]]}]
+
+    def ask(b, note):
+        calls.append((b, note))
+        return replies[len(calls) - 1]
+
+    out = tmp_path / "w.json"
+    got = run.run_scene(sub, ask, "m:1", "d" * 64, CFG, 15.0, out, partial=True)
+    assert got.status == "written" and len(calls) == 3
+    assert [e["id"] for e in calls[2][0]["entries"]] == [good[-1]["id"]]
+    assert calls[2][1] == f"answer these ids: {good[-1]['id']}"
+    doc = json.loads(out.read_text(encoding="utf-8"))
+    assert [e["id"] for e in doc["entries"]] == ids
+
+
+def test_a_window_entry_still_wrong_after_the_repair_is_re_asked_alone(inp, tmp_path):
+    # one entry kept a hard problem (a name not shown yet) through both whole-window tries
+    part = [e for e in inp.skeleton if e["type"] == "silent"]
+    sub = dataclasses.replace(inp, skeleton=part)
+    good = [a for a in good_answer(inp)["entries"] if a["id"] in {e["id"] for e in part}]
+    bad = [dict(good[0]), *good[1:]]
+    bad[0]["brief"] = "Ilse waits."
+    calls = []
+    replies = [{"entries": bad}, {"entries": bad}, {"entries": [good[0]]}]
+
+    def ask(b, note):
+        calls.append((b, note))
+        return replies[len(calls) - 1]
+
+    got = run.run_scene(sub, ask, "m:1", "d" * 64, CFG, 15.0, tmp_path / "w.json", partial=True)
+    assert got.status == "written" and len(calls) == 3
+    assert [e["id"] for e in calls[2][0]["entries"]] == [good[0]["id"]]
+    assert good[0]["id"] in calls[2][1] and not calls[2][1].startswith("answer these ids")
+
+
+def _window_two_wrong(inp):
+    part = [e for e in inp.skeleton if e["type"] == "silent"]
+    assert len(part) >= 2
+    sub = dataclasses.replace(inp, skeleton=part)
+    good = [a for a in good_answer(inp)["entries"] if a["id"] in {e["id"] for e in part}]
+    bad = [dict(good[0]), dict(good[1]), *good[2:]]
+    bad[0]["brief"] = bad[1]["brief"] = "Ilse waits."  # a name not shown yet: hard
+    return sub, good, bad
+
+
+def test_a_window_third_answer_that_drops_an_owner_keeps_its_earlier_text(inp, tmp_path):
+    sub, good, bad = _window_two_wrong(inp)
+    replies = [{"entries": bad}, {"entries": bad}, {"entries": [good[0]]}]
+    calls = []
+
+    def ask(b, note):
+        calls.append(note)
+        return replies[len(calls) - 1]
+
+    got = run.run_scene(sub, ask, "m:1", "d" * 64, CFG, 15.0, tmp_path / "w.json", partial=True)
+    assert got.status == "failed" and len(calls) == 3
+    held = {e["id"]: e for e in got.answer["entries"]}
+    assert held[good[1]["id"]]["brief"] == "Ilse waits."  # the model's text, not dropped
+
+
+def test_a_window_third_answer_extra_entry_is_not_counted_as_swapped(inp, tmp_path):
+    sub, good, bad = _window_two_wrong(inp)
+    stray = _mixed(good[-1]) if len(good) > 2 else _mixed(good[0])
+    stray = dict(stray, id="zzz")
+    replies = [{"entries": bad}, {"entries": bad}, {"entries": [good[0], good[1], stray]}]
+    calls = []
+
+    def ask(b, note):
+        calls.append(note)
+        return replies[len(calls) - 1]
+
+    got = run.run_scene(sub, ask, "m:1", "d" * 64, CFG, 15.0, tmp_path / "w.json", partial=True)
+    assert got.status == "written" and got.swapped == 0
+
+
+def test_a_single_call_re_ask_extra_entry_is_not_counted_as_swapped(inp, tmp_path):
+    first = good_answer(inp)
+    first["entries"][0]["brief"] = "Ilse waits."
+    stray = dict(_mixed(good_answer(inp)["entries"][1]), id="zzz")
+    fixed = {"entries": [good_answer(inp)["entries"][0], stray]}
+    ask, _ = _asker(first, fixed)
+    got = run.run_scene(inp, ask, "m:1", "d" * 64, CFG, 15.0, tmp_path / "pass2.json")
+    assert got.status == "written" and got.swapped == 0
+
+
+def test_an_importance_still_absent_after_the_repair_is_flagged_not_failed(inp, tmp_path):
+    # ADR 0105: importance is the model's proposal and the export needs the reviewer to confirm every one
+    # (ADR 0093), so an entry the model never gave one is written and flagged for the reviewer, not a failed scene
+    part = [e for e in inp.skeleton if e["type"] == "silent"]
+    sub = dataclasses.replace(inp, skeleton=part)
+    good = [a for a in good_answer(inp)["entries"] if a["id"] in {e["id"] for e in part}]
+    bad = [dict(good[0]), *good[1:]]
+    del bad[0]["importance"]
+    out = tmp_path / "w.json"
+    got = run.run_scene(
+        sub, lambda b, n: {"entries": bad}, "m:1", "d" * 64, CFG, 15.0, out, partial=True
+    )
+    assert got.status == "written"
+    doc = json.loads(out.read_text(encoding="utf-8"))
+    first = next(e for e in doc["entries"] if e["id"] == good[0]["id"])
+    assert "importance" not in first
+    assert {"flag": "no-importance", "reasons": [good[0]["id"]]} in doc["flags"]
+
+
+def test_an_entry_given_twice_keeps_its_first_copy_instead_of_failing(inp, tmp_path):
+    # ch1-s003 window 7 (2026-12-11): the model wrote one id twice and the window failed as duplicate after repair
+    part = [e for e in inp.skeleton if e["type"] == "silent"]
+    sub = dataclasses.replace(inp, skeleton=part)
+    good = [a for a in good_answer(inp)["entries"] if a["id"] in {e["id"] for e in part}]
+    twice = [
+        *good,
+        {**good[0], "brief": "A second copy.", "full": "A second copy of the same entry."},
+    ]
+    out = tmp_path / "w.json"
+    got = run.run_scene(
+        sub, lambda b, n: {"entries": twice}, "m:1", "d" * 64, CFG, 15.0, out, partial=True
+    )
+    assert got.status == "written"
+    doc = json.loads(out.read_text(encoding="utf-8"))
+    firsts = [e for e in doc["entries"] if e["id"] == good[0]["id"]]
+    assert len(firsts) == 1 and firsts[0]["brief"] == good[0]["brief"]
+
+
+def test_an_invalid_importance_is_dropped_not_merged(inp, tmp_path):
+    part = [e for e in inp.skeleton if e["type"] == "silent"]
+    sub = dataclasses.replace(inp, skeleton=part)
+    good = [a for a in good_answer(inp)["entries"] if a["id"] in {e["id"] for e in part}]
+    bad = [{**good[0], "importance": "high"}, *good[1:]]
+    out = tmp_path / "w.json"
+    got = run.run_scene(
+        sub, lambda b, n: {"entries": bad}, "m:1", "d" * 64, CFG, 15.0, out, partial=True
+    )
+    assert got.status == "written"
+    first = next(
+        e
+        for e in json.loads(out.read_text(encoding="utf-8"))["entries"]
+        if e["id"] == good[0]["id"]
+    )
+    assert "importance" not in first
+
+
 COPIED = (
     "morning came late to the square"  # 6 words of the fixture's script (script_run_words is 6)
 )
@@ -388,7 +559,7 @@ def test_pass2_v4_tells_the_model_a_seen_character_is_present_and_silent():
     from fleet_worker.packaged import load_prompt
     from fleet_worker.pass2.config import OPTIONS
 
-    assert run.PROMPT == "pass2-v5"
+    assert run.PROMPT == "pass2-v6"
     prompt = load_prompt(run.PROMPT)
     assert '"via"' in prompt and '"seen"' in prompt and "does not speak" in prompt
     assert OPTIONS["pass2-v4"] == OPTIONS["pass2-v3"]  # only the prompt and the bundle changed
@@ -502,8 +673,8 @@ def test_the_default_version_is_unchanged(inp, tmp_path):
     out = tmp_path / "p.json"
     run.run_scene(inp, lambda b, n: good_answer(inp), "m:1", "d" * 64, CFG, 15.0, out)
     doc = json.loads(out.read_text(encoding="utf-8"))
-    assert doc["prompt_version"] == "pass2-v5" and doc["key"] == bundle.cache_key(
-        inp, "d" * 64, "pass2-v5"
+    assert doc["prompt_version"] == "pass2-v6" and doc["key"] == bundle.cache_key(
+        inp, "d" * 64, "pass2-v6"
     )
     assert "windows" not in doc
 
@@ -763,3 +934,285 @@ def test_the_failed_file_matches_the_shared_golden_file(tmp_path):
     assert doc == want
     run.keep_failed(tmp_path / "pass2.json", doc)
     assert json.loads((tmp_path / run.FAILED).read_text(encoding="utf-8")) == want
+
+
+# ADR 0105 amendment: each text is trimmed to whole sentences within its cap
+def test_trimmed_leaves_a_text_under_its_cap_alone():
+    ans = {"entries": [{"id": "a", "brief": "One. Two.", "full": "One two three."}]}
+    assert run._trimmed(ans, {"a": (50, 50)}) == ans
+
+
+def test_trimmed_keeps_the_whole_leading_sentences_that_fit_the_cap():
+    ans = {"entries": [{"id": "a", "brief": "Aaaa. Bbbb. Cccc.", "full": "Aaaa. Bbbb. Cccc."}]}
+    got = run._trimmed(ans, {"a": (11, 100)})
+    assert got["entries"][0]["brief"] == "Aaaa. Bbbb."
+    assert got["entries"][0]["full"] == "Aaaa. Bbbb. Cccc."
+
+
+def test_trimmed_keeps_a_first_sentence_alone_that_is_over_the_cap():
+    # the full is longer than the brief, so this tests the cap rule alone, not the brief-longer repair
+    ans = {"entries": [{"id": "a", "brief": "Aaaaaaaaaa. Bb.", "full": "Ffffffffffffffffffff."}]}
+    assert run._trimmed(ans, {"a": (5, 99)})["entries"][0]["brief"] == "Aaaaaaaaaa."
+
+
+def test_trimmed_drops_an_unfinished_last_sentence_even_under_the_cap_and_with_no_cap():
+    ans = {"entries": [{"id": "a", "brief": "Done. Cut of", "full": "Done. Cut of"}]}
+    assert run._trimmed(ans, {"a": (99, 99)})["entries"][0]["brief"] == "Done."
+    assert run._trimmed(ans, {"a": (None, None)})["entries"][0]["full"] == "Done."
+    assert (
+        run._trimmed(ans, {})["entries"][0]["brief"] == "Done. Cut of"
+    )  # an unknown id is left alone
+
+
+def test_trimmed_keeps_a_single_unfinished_sentence_never_empty():
+    ans = {"entries": [{"id": "a", "brief": " no stop ", "full": "x" * 30}]}
+    got = run._trimmed(ans, {"a": (5, 5)})["entries"][0]
+    assert got["brief"] == " no stop " and got["full"] == "x" * 30
+
+
+def test_trimmed_passes_malformed_input_through():
+    for bad in (None, {"entries": "x"}, {"nope": 1}):
+        assert run._trimmed(bad, {}) == bad
+    ans = {
+        "entries": [
+            "s",
+            {"id": 3, "brief": "A. b"},
+            {"id": "z", "brief": "A. b"},
+            {"id": "a", "brief": 5},
+        ]
+    }
+    assert run._trimmed(ans, {"a": (1, 1)}) == ans
+
+
+def test_a_single_call_answer_over_its_cap_is_written_trimmed(inp, tmp_path):
+    over = good_answer(inp)
+    cap = CFG["orientation_brief_cap"]
+    sentence = "A courier waits by the tower."
+    text = " ".join([sentence] * (cap // len(sentence) + 3))
+    over["entries"][0]["brief"] = text
+    over["entries"][0]["full"] = text + " " + text
+    got = run.run_scene(inp, lambda b, n: over, "m:1", "d" * 64, CFG, 15.0, tmp_path / "pass2.json")
+    assert got.status == "written"
+    doc = json.loads((tmp_path / "pass2.json").read_text(encoding="utf-8"))
+    brief = doc["entries"][0]["brief"]
+    assert len(brief) <= cap and brief.endswith(".") and text.startswith(brief)
+
+
+def test_a_window_answer_cut_mid_sentence_is_written_to_its_last_whole_sentence(inp, tmp_path):
+    part = [e for e in inp.skeleton if e["type"] == "silent"]
+    sub = dataclasses.replace(inp, skeleton=part)
+    ids = {e["id"] for e in part}
+    ans = good_answer(inp)
+    ans["entries"] = [a for a in ans["entries"] if a["id"] in ids]
+    cut = ("A courier waits by the tower. " * 40)[:800]  # the schema's maxLength cuts mid-sentence
+    ans["entries"][0]["full"] = cut
+    out = tmp_path / "w.json"
+    got = run.run_scene(sub, lambda b, n: ans, "m:1", "d" * 64, CFG, 15.0, out, partial=True)
+    assert got.status == "written"
+    full = json.loads(out.read_text(encoding="utf-8"))["entries"][0]["full"]
+    assert full.endswith(".") and len(full) < 800
+
+
+# fix round 1 (ADR 0105)
+def _long(cap):
+    s = "A courier waits by the tower."
+    return " ".join([s] * (cap // len(s) + 3))
+
+
+def test_a_single_call_re_ask_answer_is_trimmed_too(inp, tmp_path):
+    first = good_answer(inp)
+    first["entries"][0]["brief"] = "Ilse waits."  # hard: a name before its reveal
+    cap = CFG["orientation_brief_cap"]
+    again = {
+        "entries": [dict(good_answer(inp)["entries"][0], brief=_long(cap), full=_long(cap) * 2)]
+    }
+    ask, _ = _asker(first, again)
+    out = tmp_path / "pass2.json"
+    assert run.run_scene(inp, ask, "m:1", "d" * 64, CFG, 15.0, out).status == "written"
+    brief = json.loads(out.read_text(encoding="utf-8"))["entries"][0]["brief"]
+    assert len(brief) <= cap and brief.endswith(".")
+
+
+def test_a_single_call_targeted_ask_answer_is_trimmed_too(inp, tmp_path):
+    first = good_answer(inp)
+    first["entries"][0]["brief"] = "Ilse waits."
+    first["entries"] = first["entries"][:-1]  # and the last id is left out
+    last = good_answer(inp)["entries"][-1]
+    cap = CFG[f"{inp.skeleton[-1]['type']}_full_cap"]
+    third_entry = dict(last, full=_long(cap) + " Cut of")
+    replies = [first, {"entries": [good_answer(inp)["entries"][0]]}, {"entries": [third_entry]}]
+    calls = []
+
+    def ask(b, note):
+        calls.append(note)
+        return replies[len(calls) - 1]
+
+    out = tmp_path / "pass2.json"
+    assert run.run_scene(inp, ask, "m:1", "d" * 64, CFG, 15.0, out).status == "written"
+    full = json.loads(out.read_text(encoding="utf-8"))["entries"][-1]["full"]
+    assert len(full) <= cap and full.endswith(".")
+
+
+def test_a_window_third_answer_is_trimmed_too(inp, tmp_path):
+    sub, good, bad = _window_two_wrong(inp)
+    cap = CFG[f"{sub.skeleton[0]['type']}_full_cap"]
+    fixed = dict(good[0], full=_long(cap) + " Cut of")
+    replies = [{"entries": bad}, {"entries": bad}, {"entries": [fixed, good[1]]}]
+    calls = []
+
+    def ask(b, note):
+        calls.append(note)
+        return replies[len(calls) - 1]
+
+    out = tmp_path / "w.json"
+    got = run.run_scene(sub, ask, "m:1", "d" * 64, CFG, 15.0, out, partial=True)
+    assert got.status == "written" and len(calls) == 3
+    full = json.loads(out.read_text(encoding="utf-8"))["entries"][0]["full"]
+    assert len(full) <= cap and full.endswith(".")
+
+
+def _t(text, cap=None):
+    return run._trim_text(text, cap)
+
+
+def test_an_abbreviation_or_an_initial_does_not_end_a_sentence():
+    assert (
+        _t("Mr. Okabe walks to the long hall at night.", 20)
+        == "Mr. Okabe walks to the long hall at night."
+    )
+    assert _t("Dr. Ilse waits. She goes.", 20) == "Dr. Ilse waits."
+    assert _t("J. Okabe walks.", 5) == "J. Okabe walks."
+    assert _t("He sells fish, etc. She buys. Then leaves.", 30) == "He sells fish, etc. She buys."
+    assert _t("One. Two. Three.", 9) == "One. Two."
+
+
+def test_a_last_sentence_ending_in_a_quote_bracket_or_ellipsis_is_finished():
+    for done in (
+        'Go. She whispers, "Run."',
+        "Go. (He waits.)",
+        "Go. He waits…",
+        "Go. She says \u201cRun.\u201d",
+    ):
+        assert _t(done) == done
+
+
+def test_a_text_that_needs_no_trimming_comes_back_exactly():
+    text = "A door opens.\n\nShe runs."
+    assert _t(text, 999) == text
+    assert _t(text) == text
+
+
+def test_a_brief_left_longer_than_its_trimmed_full_is_trimmed_to_the_full():
+    # ch1 (2026-12-11): trimming the full to one short sentence left the brief longer, a hard brief-longer failure
+    ans = {
+        "entries": [
+            {
+                "id": "x",
+                "brief": "He waits. He looks up.",
+                "full": "A man waits now. Then a far longer sentence that runs past the cap.",
+            }
+        ]
+    }
+    got = run._trimmed(ans, {"x": (40, 20)})["entries"][0]
+    assert got["full"] == "A man waits now."
+    assert got["brief"] == "He waits." and len(got["brief"]) <= len(got["full"])
+
+
+def test_a_brief_whose_first_sentence_outruns_the_trimmed_full_is_swapped_with_it():
+    ans = {
+        "entries": [
+            {
+                "id": "x",
+                "brief": "He stands still beside the door.",
+                "full": "A man waits. Then a far longer sentence that runs past the cap.",
+            }
+        ]
+    }
+    got = run._trimmed(ans, {"x": (40, 20)})["entries"][0]
+    assert got["brief"] == "A man waits." and got["full"] == "He stands still beside the door."
+
+
+def test_a_window_that_answers_not_json_twice_gets_one_more_try(inp, tmp_path):
+    # ch1-s001 window 5 (2026-12-11): two answers that were not JSON failed the scene with no retry for that case
+    part = [e for e in inp.skeleton if e["type"] == "silent"]
+    sub = dataclasses.replace(inp, skeleton=part)
+    good = [a for a in good_answer(inp)["entries"] if a["id"] in {e["id"] for e in part}]
+    calls = []
+    replies = [None, None, {"entries": good}]
+
+    def ask(b, note):
+        calls.append(note)
+        return replies[len(calls) - 1]
+
+    got = run.run_scene(sub, ask, "m:1", "d" * 64, CFG, 15.0, tmp_path / "w.json", partial=True)
+    assert got.status == "written" and len(calls) == 3
+    assert "JSON" in calls[2]
+
+
+def test_a_window_still_not_json_after_the_extra_try_fails_after_three_calls(inp, tmp_path):
+    part = [e for e in inp.skeleton if e["type"] == "silent"]
+    sub = dataclasses.replace(inp, skeleton=part)
+    calls = []
+
+    def ask(b, note):
+        calls.append(note)
+
+    got = run.run_scene(sub, ask, "m:1", "d" * 64, CFG, 15.0, tmp_path / "w.json", partial=True)
+    assert got.status == "failed" and "json" in got.detail and len(calls) == 3
+
+
+def test_a_swap_after_trimming_fits_each_text_to_the_field_it_moves_into():
+    # the new full is rebuilt from the model's whole brief, not from the copy already cut at the brief's cap
+    ans = {
+        "entries": [
+            {
+                "id": "x",
+                "brief": "He waits by the old door. He looks up. He sighs at length.",
+                "full": "Night. " + "A" * 80 + ".",
+            }
+        ]
+    }
+    got = run._trimmed(ans, {"x": (40, 60)})["entries"][0]
+    assert got["brief"] == "Night."
+    assert got["full"] == "He waits by the old door. He looks up. He sighs at length."
+
+
+def test_a_swap_after_trimming_keeps_the_new_brief_within_its_cap():
+    full = " ".join(c * 59 + "." for c in "BCD") + " " + "E" * 99 + "."
+    ans = {"entries": [{"id": "x", "brief": "F" * 189 + ".", "full": full}]}
+    got = run._trimmed(ans, {"x": (120, 200)})["entries"][0]
+    assert got["brief"] == "B" * 59 + "." and got["full"] == "F" * 189 + "."
+
+
+def test_a_window_whose_second_try_is_not_json_gets_one_more_try_even_if_the_first_parsed(
+    inp, tmp_path
+):
+    part = [e for e in inp.skeleton if e["type"] == "silent"]
+    sub = dataclasses.replace(inp, skeleton=part)
+    good = [a for a in good_answer(inp)["entries"] if a["id"] in {e["id"] for e in part}]
+    bad = [{**good[0], "full": ""}, *good[1:]]
+    replies = [{"entries": bad}, None, {"entries": good}]
+    calls = []
+
+    def ask(b, note):
+        calls.append(note)
+        return replies[len(calls) - 1]
+
+    got = run.run_scene(sub, ask, "m:1", "d" * 64, CFG, 15.0, tmp_path / "w.json", partial=True)
+    assert got.status == "written" and len(calls) == 3
+
+
+def test_the_extra_try_after_not_json_is_still_refused_for_a_script_run(inp, tmp_path):
+    part = [e for e in inp.skeleton if e["type"] == "silent"]
+    sub = dataclasses.replace(inp, skeleton=part)
+    good = [a for a in good_answer(inp)["entries"] if a["id"] in {e["id"] for e in part}]
+    copied = {"entries": [{**good[0], "full": "Then morning came late to the square."}, *good[1:]]}
+    replies = [None, None, copied, copied]
+    calls = []
+
+    def ask(b, note):
+        calls.append(note)
+        return replies[len(calls) - 1]
+
+    got = run.run_scene(sub, ask, "m:1", "d" * 64, CFG, 15.0, tmp_path / "w.json", partial=True)
+    assert got.status == "failed" and "script-run" in got.detail

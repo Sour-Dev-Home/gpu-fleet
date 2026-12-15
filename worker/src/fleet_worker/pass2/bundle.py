@@ -407,9 +407,13 @@ def build_scene(ch: Chapter, data: Path, scene: str, cfg: dict, cps: float) -> S
                                if s and s.casefold() in names), b["label"])
                 for b in here}  # fmt: skip
 
+    by_shot = {x["shot"]: x["description"] for x in shots}
     model_entries = []
     for e in sk["entries"]:
         m = {"id": e["id"], "type": e["type"], "shots": e["shots"], "refer_as": refer_as(e["id"])}
+        if e["shots"]:
+            # ADR 0105: the entry's own shots' (script-filtered) descriptions, so the model cannot take another shot's
+            m["what_happens"] = "\n".join(by_shot[n] for n in e["shots"] if n in by_shot)
         if e["type"] in ("box", "choice"):
             m["key"] = key_of(e["event"], e["order"])
         for k in ("after", "offset", "at", "room", "fits_chars"):
@@ -443,7 +447,9 @@ def build_scene(ch: Chapter, data: Path, scene: str, cfg: dict, cps: float) -> S
               "shots": sorted({n for a in b["appearances"] if a["scene"] == scene for n in a["shots"]})}
              for b in here]  # fmt: skip
     card_path = data / scene / "card.json"
-    bundle = {"scene": scene, "kind": kind, "length": round(end - start, 3), "shots": shots, "dialogue": dialogue,
+    bundle = {"scene": scene, "kind": kind, "length": round(end - start, 3), "shots": shots,
+              # ADR 0105: the model sees who speaks and when, never the words (the rule still checks the real text)
+              "dialogue": [{**d, "text": ""} for d in dialogue],
               "entries": model_entries, "bible": bible,
               "card": json.loads(card_path.read_text(encoding="utf-8")) if card_path.is_file() else None,
               "choices": sorted(choices)}  # fmt: skip

@@ -11,8 +11,10 @@ from pathlib import Path
 from .bundle import SceneInput, budget, cache_key, checks_doc
 from .rules import IMPORTANCE, PROPOSES, run_in, script_runs, validate_answer
 
-PROMPT = "pass2-v5"  # v4 plus each shot's prose description (ADR 0104); v4 added each bible entity's via, seen or spoken (ADR 0097); v3 added the caps (ADR 0096)
-SOFT = frozenset({"cap"})  # problems that flag a written scene instead of failing it (ADR 0096)
+PROMPT = "pass2-v6"  # v5 plus each entry's own shots' descriptions and no dialogue words (ADR 0105); v5 was v4 plus each shot's prose description (ADR 0104); v4 added each bible entity's via, seen or spoken (ADR 0097); v3 added the caps (ADR 0096)
+# problems that flag a written scene instead of failing it: a text over its cap (ADR 0096), and an importance the
+# model did not propose (ADR 0105: it is only a proposal; the export needs the reviewer to confirm every one)
+SOFT = frozenset({"cap", "importance"})
 FAILED = "pass2.failed.json"  # a failed scene's last answer, for the scene editor (ADR 0100); never logged
 FAILED_SCHEMA = "pass2-failed-v1"
 HAND = "made by hand"  # the outcome detail of a scene the scene editor made (ADR 0100)
@@ -51,11 +53,13 @@ class Outcome:
 def scene_doc(inp: SceneInput, key: str, model: str, digest: str, version: str, entries: list[dict],
               problems: list[dict], cps: float, cfg: dict) -> dict:  # fmt: skip
     over = [p["message"] for p in problems if p["code"] == "cap"]
+    unproposed = [e["id"] for e in entries if e["type"] in PROPOSES and "importance" not in e]
     doc = {"schema": "pass2-v2", "scene": inp.scene, "kind": inp.kind, "key": key, "model": model,
            "model_digest": digest, "prompt_version": version, "names_sha256": inp.names_sha256,
            "bible_sha256": inp.bible_sha256, "checks": checks_doc(inp.checks),
            "flags": inp.flags + answer_flags(entries, cps, cfg["gap_margin"])
-           + ([{"flag": "over-cap", "reasons": over}] if over else []), "entries": entries}  # fmt: skip
+           + ([{"flag": "over-cap", "reasons": over}] if over else [])
+           + ([{"flag": "no-importance", "reasons": unproposed}] if unproposed else []), "entries": entries}  # fmt: skip
     if inp.first_line_at is not None:
         doc["firstLineAt"] = inp.first_line_at
     return doc
@@ -67,7 +71,9 @@ def merge_entries(skeleton: list[dict], answer: dict) -> list[dict]:
     for e in skeleton:
         a = by[e["id"]]
         m = {**e, "brief": a["brief"].strip(), "full": a["full"].strip()}
-        if "importance" in a:
+        if (
+            a.get("importance") in IMPORTANCE
+        ):  # an invalid proposal is dropped; the reviewer sets one (ADR 0105)
             m["importance"] = a["importance"]
         out.append(m)
     return out
@@ -195,9 +201,26 @@ def _without_unasked_importance(answer: dict | None, proposes: set[str]) -> dict
     return {**answer, "entries": entries}
 
 
-def _swapped(answer: dict | None) -> tuple[dict | None, int]:
+def _deduped(answer: dict | None) -> dict | None:
+    """The model sometimes writes one id twice (ch1-s003 window 7): keep the first copy of each id, as the reviewer
+    sees one text per entry anyway (ADR 0105). Anything malformed goes to the checks unchanged."""
+    if not isinstance(answer, dict) or not isinstance(answer.get("entries"), list):
+        return answer
+    seen, out = set(), []
+    for e in answer["entries"]:
+        key = e.get("id") if isinstance(e, dict) and isinstance(e.get("id"), str) else None
+        if key is not None and key in seen:
+            continue
+        if key is not None:
+            seen.add(key)
+        out.append(e)
+    return {**answer, "entries": out}
+
+
+def _swapped(answer: dict | None, only: set[str] | None = None) -> tuple[dict | None, int]:
     """The model mixes up the two fields (ch1-s003): an entry whose brief is longer than its full gets them swapped
-    (ADR 0096 amendment 2). Deterministic; anything else goes to the checks unchanged."""
+    (ADR 0096 amendment 2). Deterministic; anything else goes to the checks unchanged. only: a re-ask counts a swap
+    only in the entries it was asked for, since the others are dropped."""
     if not isinstance(answer, dict) or not isinstance(answer.get("entries"), list):
         return answer, 0
     n, out = 0, []
@@ -205,10 +228,101 @@ def _swapped(answer: dict | None) -> tuple[dict | None, int]:
         b, f = (e.get("brief"), e.get("full")) if isinstance(e, dict) else (None, None)
         # measured as rules' brief-longer measures them: without surrounding whitespace (a padded full is still short)
         if isinstance(b, str) and isinstance(f, str) and len(b.strip()) > len(f.strip()):
+            n += only is None or e.get("id") in only
             e = {**e, "brief": f, "full": b}
-            n += 1
         out.append(e)
     return {**answer, "entries": out}, n
+
+
+_SENTENCES = re.compile(r"(?<=[.!?])\s+")
+
+
+_ABBREVIATIONS = {"mr", "mrs", "ms", "dr", "st", "jr", "sr", "vs", "etc", "e.g", "i.e"}
+_ENDS_SENTENCE = re.compile(r"[.!?…][\"'”’)\]]*$")
+_INITIAL = re.compile(r"(?:^|\s)[A-Z]\.$")
+
+
+def _sentences(text: str) -> list[str]:
+    """Split on sentence ends, but never after an abbreviation (Mr., etc.) or an initial (J.)."""
+    out: list[str] = []
+    for piece in _SENTENCES.split(text.strip()):
+        if out:
+            last = out[-1]
+            word = last.rsplit(None, 1)[-1].rstrip(".").lower()
+            if last.endswith(".") and (word in _ABBREVIATIONS or _INITIAL.search(last)):
+                out[-1] = f"{last} {piece}"
+                continue
+        out.append(piece)
+    return out
+
+
+def _trim_text(text: str, cap: int | None) -> str:
+    """Whole sentences only, within the cap; a text with nothing to drop comes back exactly as it was."""
+    pieces = _sentences(text)
+    n = len(pieces)
+    if n > 1 and not _ENDS_SENTENCE.search(pieces[-1]):
+        pieces.pop()  # an unfinished sentence, e.g. cut at the schema's maxLength
+    if cap is not None and len(" ".join(pieces)) > cap:
+        keep = 1  # even a first sentence over the cap stays; the soft cap flag marks it
+        while keep < len(pieces) and len(" ".join(pieces[: keep + 1])) <= cap:
+            keep += 1
+        pieces = pieces[:keep]
+    return text if len(pieces) == n else " ".join(pieces)
+
+
+def _trimmed(answer: dict | None, caps: dict[str, tuple[int | None, int | None]]) -> dict | None:
+    """Each text keeps only whole sentences, and only as many as fit its cap (ADR 0105 amendment, measured 2026-12-11:
+    with v6 97% of texts ran over and 46 of 174 stopped mid-sentence at the schema's 800). caps: entry id ->
+    (brief_max, full_max) from the bundle entries the call asked for. Anything malformed goes to the checks unchanged."""
+    if not isinstance(answer, dict) or not isinstance(answer.get("entries"), list):
+        return answer
+    out = []
+    for e in answer["entries"]:
+        if isinstance(e, dict) and isinstance(e.get("id"), str) and e["id"] in caps:
+            b_cap, f_cap = caps[e["id"]]
+            fixed = {
+                k: _trim_text(e[k], cap)
+                for k, cap in (("brief", b_cap), ("full", f_cap))
+                if isinstance(e.get(k), str) and e[k].strip()
+            }
+            raw, e = e, {**e, **fixed}
+            b, f = e.get("brief"), e.get("full")
+            if (
+                isinstance(b, str)
+                and isinstance(f, str)
+                and f.strip()
+                and len(b.strip()) > len(f.strip())
+            ):
+                # trimming the full to a short first sentence can leave the brief longer (a hard brief-longer
+                # failure, ch1 2026-12-11): trim the brief to the full's length, or swap them when it cannot fit
+                shorter = _trim_text(b, len(f.strip()))
+                if len(shorter.strip()) <= len(f.strip()):
+                    e = {**e, "brief": shorter}
+                else:
+                    # each text is trimmed again from the model's own words, to the cap of the field it moves into
+                    new_b, new_f = _trim_text(raw["full"], b_cap), _trim_text(raw["brief"], f_cap)
+                    if len(new_b.strip()) > len(new_f.strip()):
+                        new_b, new_f = f, b
+                    e = {**e, "brief": new_b, "full": new_f}
+        out.append(e)
+    return {**answer, "entries": out}
+
+
+def _caps(bundle: dict) -> dict[str, tuple[int | None, int | None]]:
+    return {
+        x["id"]: (x.get("brief_max"), x.get("full_max"))
+        for x in bundle.get("entries", [])
+        if isinstance(x, dict) and isinstance(x.get("id"), str)
+    }
+
+
+def _cleaned(
+    raw: dict | None, bundle: dict, proposes: set[str], only: set[str] | None = None
+) -> tuple[dict | None, int]:
+    """The cleaning every answer gets before validation: unasked importance dropped, a repeated id deduped, swapped
+    fields put right (the caps follow the right field), then each text trimmed to whole sentences within its cap."""
+    a, n = _swapped(_deduped(_without_unasked_importance(raw, proposes)), only)
+    return _trimmed(a, _caps(bundle)), n
 
 
 NOT_JSON = {"path": "$", "code": "json", "message": "not JSON"}
@@ -279,8 +393,8 @@ def _single_call(inp: SceneInput, ask_fn: Callable[[dict, str], dict | None], mo
 
     swaps = [0]
 
-    def ask(b: dict, note: str) -> dict | None:
-        a, n = _swapped(_without_unasked_importance(ask_fn(b, note), proposes))
+    def ask(b: dict, note: str, only: set[str] | None = None) -> dict | None:
+        a, n = _cleaned(ask_fn(b, note), b, proposes, only)
         swaps[0] += n
         return a
 
@@ -307,6 +421,30 @@ def _single_call(inp: SceneInput, ask_fn: Callable[[dict, str], dict | None], mo
             last = answer if answer is not None else last
             problems = check(answer, inp.skeleton)
             asked, returned = len(inp.skeleton), _count(answer)
+            still = [p for p in problems if p["code"] not in SOFT]
+            if answer is not None and still and all(p["code"] == "missing" for p in still):
+                # ADR 0096 amendment 2 for the whole-answer path too: the repair came back as JSON but left ids out,
+                # so ask once for exactly those (seen on ch1-s003, 2026-12-11)
+                ids = {_entry_of(p, answer, set(order)) for p in still} - {None}
+                lost = [e for e in inp.skeleton if e["id"] in ids]
+                sub2 = {
+                    **inp.bundle,
+                    "entries": [x for x in inp.bundle["entries"] if x["id"] in ids],
+                }
+                third = ask(sub2, "answer these ids: " + ", ".join(e["id"] for e in lost), ids)
+                reasked = len(lost)
+                if lost and not [p for p in check(third, lost, partial=True) if p["path"] == "$"]:
+                    extra = [
+                        e for e in third["entries"] if isinstance(e, dict) and e.get("id") in ids
+                    ]
+                    mine = [e for e in answer["entries"] if isinstance(e, dict)]
+                    answer = {
+                        "entries": sorted(
+                            [*mine, *extra], key=lambda e: order.get(e.get("id"), len(order))
+                        )
+                    }
+                    last = answer
+                    problems = check(answer, inp.skeleton)
         else:
             redo = [e for e in inp.skeleton if e["id"] in owners]
             kept: dict[str, dict] = {}
@@ -316,7 +454,7 @@ def _single_call(inp: SceneInput, ask_fn: Callable[[dict, str], dict | None], mo
                 if e["id"] not in owners:
                     kept.setdefault(e["id"], e)
             sub = {**inp.bundle, "entries": [x for x in inp.bundle["entries"] if x["id"] in owners]}
-            again = ask(sub, note)
+            again = ask(sub, note, set(owners))
             asked, returned = len(redo), _count(again)
             whole = [p for p in check(again, redo, partial=True) if p["path"] == "$"]
             if whole:  # not JSON, or not {entries: [...]}: nothing to join
@@ -331,7 +469,7 @@ def _single_call(inp: SceneInput, ask_fn: Callable[[dict, str], dict | None], mo
                         **inp.bundle,
                         "entries": [x for x in inp.bundle["entries"] if x["id"] in ids],
                     }
-                    third = ask(sub2, "answer these ids: " + ", ".join(e["id"] for e in lost))
+                    third = ask(sub2, "answer these ids: " + ", ".join(e["id"] for e in lost), ids)
                     reasked = len(lost)
                     if not [p for p in check(third, lost, partial=True) if p["path"] == "$"]:
                         got += [
@@ -386,7 +524,7 @@ def run_scene(inp: SceneInput, ask_fn: Callable[[dict, str], dict | None], model
     note, first, problems, answer, swaps, last = "", [], [], None, 0, None
     proposes = {e["id"] for e in inp.skeleton if e["type"] in PROPOSES}
     for attempt in (1, 2):
-        answer, n = _swapped(_without_unasked_importance(ask_fn(inp.bundle, note), proposes))
+        answer, n = _cleaned(ask_fn(inp.bundle, note), inp.bundle, proposes)
         swaps += n
         last = answer if answer is not None else last
         problems = (validate_answer(answer, inp.kind, inp.skeleton, inp.checks, cfg, partial=partial)
@@ -403,7 +541,55 @@ def run_scene(inp: SceneInput, ask_fn: Callable[[dict, str], dict | None], model
         note = "your previous output was invalid: " + "; ".join(
             f"{p['path']} {p['code']}: {p['message']}" for p in problems[:8]
         )
+    if answer is None:
+        # ADR 0105: the second try was not JSON, whatever the first was (ch1-s001 w5, 2026-12-11: neither was); one more
+        # whole try with a plain instruction, since the alternative is a failed scene
+        answer, n = _cleaned(
+            ask_fn(
+                inp.bundle, "your previous output was not JSON: reply with one JSON object only"
+            ),
+            inp.bundle,
+            proposes,
+        )
+        swaps += n
+        last = answer if answer is not None else last
+        problems = (validate_answer(answer, inp.kind, inp.skeleton, inp.checks, cfg, partial=partial)
+                    if answer is not None
+                    else [{"path": "$", "code": "json", "message": "not JSON"}])  # fmt: skip
     hard = [p for p in problems if p["code"] not in SOFT]
+    skel_ids = {e["id"] for e in inp.skeleton}
+    owners = {_entry_of(p, answer, skel_ids) for p in hard} if answer is not None else {None}
+    if hard and None not in owners:
+        # ADR 0105: when every problem left after the repair belongs to a known entry, a window asks once for just
+        # those entries, as a single-call scene does: the ids it left out (ch1-s003 w2) or got wrong (w3 importance)
+        redo = [e for e in inp.skeleton if e["id"] in owners]
+        if all(p["code"] == "missing" for p in hard):
+            note = "answer these ids: " + ", ".join(e["id"] for e in redo)
+        else:
+            n_run = int(cfg["script_run_words"])
+            note = _note(hard, answer, skel_ids, script_runs(inp.checks.script, n_run), n_run)
+        sub = {**inp.bundle, "entries": [x for x in inp.bundle["entries"] if x["id"] in owners]}
+        third, n = _cleaned(ask_fn(sub, note), sub, proposes, set(owners))
+        swaps += n
+        if redo and isinstance(third, dict) and isinstance(third.get("entries"), list):
+            pos = {e["id"]: i for i, e in enumerate(inp.skeleton)}
+            extra = [e for e in third["entries"] if isinstance(e, dict) and e.get("id") in owners]
+            back = {e.get("id") for e in extra}
+            # an owner the third answer left out keeps its earlier copy, so a failure still hands the editor the text
+            keep = [
+                e
+                for e in answer["entries"]
+                if isinstance(e, dict) and (e.get("id") not in owners or e.get("id") not in back)
+            ]
+            answer = {
+                **answer,
+                "entries": sorted([*keep, *extra], key=lambda e: pos.get(e.get("id"), len(pos))),
+            }
+            last = answer
+            problems = validate_answer(
+                answer, inp.kind, inp.skeleton, inp.checks, cfg, partial=partial
+            )
+            hard = [p for p in problems if p["code"] not in SOFT]
     if hard:
         return Outcome(
             inp.scene,

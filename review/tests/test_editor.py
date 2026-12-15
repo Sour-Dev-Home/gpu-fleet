@@ -487,6 +487,19 @@ def test_a_text_over_its_cap_still_becomes_pass2_and_is_flagged(make_client, roo
     assert {"over-cap", "gap-overflow"} <= {f["flag"] for f in doc["flags"]}
 
 
+def test_use_drops_a_stale_no_importance_flag_once_every_importance_is_set(make_client, room):  # noqa: F811
+    c = make_client()
+    saved(c)
+    path = room / "ch1-s001" / listen.DRAFT
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    doc["flags"] = [*doc.get("flags", []), {"flag": "no-importance", "reasons": ["silent:1"]}]
+    listen.write_json_atomic(path, doc)
+    r = c.post(URL, json={"action": "use", "base": editor.sha_of(path)})
+    assert r.status_code == 200, r.text
+    got, _ = listen.load_machine(room / "ch1-s001")
+    assert "no-importance" not in {f["flag"] for f in got["flags"]}
+
+
 def test_a_review_verdict_saves_on_a_hand_made_pass2(make_client, room):  # noqa: F811
     c = make_client()
     use(c, saved(c))
