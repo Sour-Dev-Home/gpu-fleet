@@ -12,7 +12,7 @@ services:
   postgres:
     # The job store (ADR 0020). Pinned by digest (the multi-arch index of postgres:18, the major version Cloud SQL uses); Dependabot's docker
     # ecosystem bumps it. No `ports:` on purpose: only the broker, on this Compose network, can reach it.
-    image: postgres:18@sha256:c699303802144847d238196173655dbbecf7a96aeca1565f2b02eb671a1f0b6b
+    image: postgres:19@sha256:4ea94de574c17f0372722806c949757050fbb1cd7648410fe45d6bba275cc00e
     environment:
       POSTGRES_USER: fleet
       POSTGRES_DB: fleet
