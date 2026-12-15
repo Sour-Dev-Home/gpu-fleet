@@ -1997,3 +1997,12 @@ which fill in the runbook's "Last drilled".
     on-screen texts. An independent reviewer found it by running the filter on the real data.
   - **The filter had a test, but its use did not.** Deleting the call left every test green. Test the path, not only the
     function.
+
+## 2026-12-15 (later): the HashiCorp attack, checked against this repo (ADR 0108)
+
+- **What happened:** HashiCorp's build systems were attacked on 2026-12-05. Nothing we run was affected: our versions are
+  older, our state is in our own bucket, and CI's Terraform job has no cloud credentials.
+- **What the check found anyway:** CI downloaded the latest Terraform on every run, and one module without a lock file took
+  a newer AWS provider than the stacks use.
+- **What it taught:** `a && b` in a loop hides a failed `a`: `bash -e` ignores a failure left of `&&`. A failed
+  `terraform init` had been passing CI in every folder but the last.

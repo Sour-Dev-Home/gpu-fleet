@@ -39,12 +39,18 @@ jobs:
             3.11
             3.12
       - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: 1.16.5 # the maintainer's version; unset means the latest release (ADR 0108). Bump by hand.
       - name: pre-commit (secrets, private info, lint, fmt)
         run: pip install --require-hashes -r .github/ci/requirements.txt && pre-commit run --all-files --show-diff-on-failure
-      - name: Terraform validate (each root with .tf files)
+      - name: Terraform validate (each folder with .tf files)
+        # Two commands, not `init && validate`: bash -e ignores a failure left of &&, so a failed init passed.
         run: |
-          for d in $(find infra -name '*.tf' -printf '%h\n' | sort -u); do
-            terraform -chdir="$d" init -backend=false -input=false && terraform -chdir="$d" validate
+          folders=$(find infra -name '*.tf' -printf '%h\n' | sort -u)
+          test -n "$folders"
+          for d in $folders; do
+            terraform -chdir="$d" init -backend=false -input=false -lockfile=readonly
+            terraform -chdir="$d" validate
           done
       - uses: terraform-linters/setup-tflint@6ffdbaa3be476b3431f7275c26966ef32ff60337 # v6.3.2
         with:
@@ -117,7 +123,8 @@ jobs:
         run: |
           # The tests build one case per shell found: both must be here, or a green run tested only one.
           Get-Command powershell.exe, pwsh.exe | Out-Null
-          pip install --require-hashes -r .github/ci/requirements.txt
+          # python -m pip: on Windows pip.exe cannot replace itself when the image has another pip than the one we pin.
+          python -m pip install --require-hashes -r .github/ci/requirements.txt
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $out = uv run --frozen --directory worker pytest tests/test_windows_console.py -q -p no:cacheprovider -rs 2>&1
           $code = $LASTEXITCODE
