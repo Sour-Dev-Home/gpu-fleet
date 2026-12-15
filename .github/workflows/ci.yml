@@ -123,7 +123,8 @@ jobs:
         run: |
           # The tests build one case per shell found: both must be here, or a green run tested only one.
           Get-Command powershell.exe, pwsh.exe | Out-Null
-          pip install --require-hashes -r .github/ci/requirements.txt
+          # python -m pip: on Windows pip.exe cannot replace itself when the image has another pip than the one we pin.
+          python -m pip install --require-hashes -r .github/ci/requirements.txt
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $out = uv run --frozen --directory worker pytest tests/test_windows_console.py -q -p no:cacheprovider -rs 2>&1
           $code = $LASTEXITCODE
