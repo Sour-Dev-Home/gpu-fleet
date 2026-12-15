@@ -1255,7 +1255,7 @@ def room(client, brief):
     client.post("/api/scene/ch1-s002/pass2v2", json={"action": "texts", "entries": later})
 
 
-@pytest.mark.parametrize("how", ["pressed", "carried", "room"])
+@pytest.mark.parametrize("how", ["pressed", "carried", "draft", "room"])
 def test_a_wrong_wording_typed_back_is_wrong_however_it_became_so(scene, data, store, client, how):
     finish(client, "Morning.", "wrong")
     if how == "pressed":
@@ -1263,6 +1263,8 @@ def test_a_wrong_wording_typed_back_is_wrong_however_it_became_so(scene, data, s
         finish(client, "Noon.", "wrong")
     elif how == "carried":
         finish(client, "Noon.")
+    elif how == "draft":
+        save_draft(client, [{**REVIEW_TEXTS[0], "brief": "Noon."}, OPEN_BOX])
     else:
         room(client, "Noon.")
     finish(client, "Dusk.", "correct")
@@ -1287,6 +1289,16 @@ def test_the_page_s_undo_keeps_the_draft_away_from_newer_room_texts(scene, store
     for i in reversed(recorded):
         revert(client, i)
     assert pr.draft_entries(store, "ch1-s002", pr.load_v2(scene)[1]) == {}
+
+
+def test_undoing_a_draft_save_goes_back_to_the_draft_before_it(scene, store, client):
+    sha = pr.load_v2(scene)[1]
+    first = save_draft(client, [FIXED, OPEN_BOX]).json()["recorded"][0]
+    second = save_draft(client, [{**FIXED, "brief": "Noon."}, OPEN_BOX]).json()["recorded"][0]
+    revert(client, second)
+    assert pr.draft_entries(store, "ch1-s002", sha)["orientation"] == {"brief": "Dawn."}
+    revert(client, first)
+    assert pr.draft_entries(store, "ch1-s002", sha) == {}
 
 
 def test_a_wrong_whose_fix_is_a_draft_still_asks_for_every_text(scene, client):
