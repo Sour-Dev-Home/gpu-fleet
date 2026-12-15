@@ -1464,17 +1464,21 @@ def create_app(
         doc, sha = got
         texts, _ = pass2review.effective_on(store, scene, pass2review.TEXTS, sha)
         imp, _ = pass2review.effective_on(store, scene, pass2review.IMPORTANCE_T, sha)
-        ver, _ = pass2review.effective_on(store, scene, pass2review.VERDICT_T, sha)
+        words = pass2review.page_wording(store, scene, doc, sha)
         shots = {s["shot"]: s["start"] for s in listen.read_shots(data / scene) or []}
         return pass2page.render(
             view,
             doc,
             texts.value if texts else None,
             imp.value if imp else None,
-            ver.value if ver else None,
+            {"entries": pass2review.verdicts_on(store, scene, sha, words)},
             shots,
             listen.load_config(data),
             frozenset(pass2review.sampled(data, scenes, scene)),
+            draft=pass2review.draft_entries(store, scene, sha),
+            stale_draft=pass2review.draft_is_stale(store, scene, sha),
+            base=pass2review.page_base(store, scene, sha),
+            wrong_elsewhere=pass2review.wrong_elsewhere(data, scenes, store, scene),
         )
 
     VERDICT_WHY = "a verdict is correct, wrong or unsure, on an entry of this scene"
@@ -1548,28 +1552,70 @@ def create_app(
                     rows.append({"scene": scene, "target": pass2review.IMPORTANCE_T,
                                  "kind": "confirm" if agree else "set", "value": value, "based_on": sha,
                                  "producer": doc["model"]})  # fmt: skip
-        if ver is not None:
-            if not verdicts_ok(doc, ver):
-                problems.append(VERDICT_WHY)
-            else:
-                rows.append({"scene": scene, "target": pass2review.VERDICT_T, "kind": "set", "based_on": sha,
-                             "value": {"model": doc["model"], "prompt_version": doc["prompt_version"],
-                                       "entries": ver}})  # fmt: skip
+        if ver is not None and not verdicts_ok(doc, ver):
+            problems.append(VERDICT_WHY)
         if problems:
             raise HTTPException(400, "; ".join(problems))
+        words = pass2review.wording(doc, rows[0]["value"])
+        said = pass2review.verdict_value(store, scene, sha, doc, words, ver)
+        if said is not None:
+            rows.append({"scene": scene, "target": pass2review.VERDICT_T, "kind": "set", "value": said,
+                         "based_on": sha})  # fmt: skip
+        if pass2review.has_draft(store, scene):  # finished: the draft is cleared (ADR 0107)
+            empty = {
+                "model": doc["model"],
+                "prompt_version": doc["prompt_version"],
+                "entries": {},
+                "finished": True,
+            }
+            rows.append({"scene": scene, "target": pass2review.DRAFT_T, "kind": "set", "value": empty,
+                         "based_on": sha, "producer": doc["model"]})  # fmt: skip
+        return rows
+
+    def draft_rows(scene: str, doc: dict, sha: str, body: dict) -> list[dict]:
+        """Save on an unfinished review (ADR 0107): the changed texts and importance as a draft, and the verdicts with
+        the wording they judged, so only a Wrong reaches past the draft."""
+        texts, _ = pass2review.effective_on(store, scene, pass2review.TEXTS, sha)
+        imp, _ = pass2review.effective_on(store, scene, pass2review.IMPORTANCE_T, sha)
+        confirmed = {i: x["confirmed"] for i, x in imp.value["entries"].items()} if imp else {}
+        want, rows = body.get("verdicts"), []
+        if want is not None and not verdicts_ok(doc, want):
+            raise HTTPException(400, VERDICT_WHY)
+        try:
+            value = pass2review.draft_value(
+                doc, body.get("texts"), texts.value if texts else None, confirmed
+            )
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
+        if value["entries"] or pass2review.draft_entries(store, scene, sha):
+            rows.append({"scene": scene, "target": pass2review.DRAFT_T, "kind": "set", "value": value,
+                         "based_on": sha, "producer": doc["model"]})  # fmt: skip
+        words = pass2review.wording(doc, texts.value if texts else None, value["entries"])
+        said = pass2review.verdict_value(store, scene, sha, doc, words, want)
+        if said is not None:
+            rows.append({"scene": scene, "target": pass2review.VERDICT_T, "kind": "set", "value": said,
+                         "based_on": sha})  # fmt: skip
         return rows
 
     @app.post("/api/scene/{scene}/pass2v2")
     def save_pass2v2(scene: str, body: dict):
-        view_of(scene)
+        scenes, _, _ = view_of(scene)
         got = load_v2(scene)
         if got is None:
             raise HTTPException(404, "no pass2.json (pass2-v2) for this scene")
         doc, sha = got
         action = body.get("action")
         entries = body.get("entries")
-        if action == "review":
-            return {"recorded": [c.id for c in store.add_many(review_rows(scene, doc, sha, body))]}
+        if action in ("review", "draft"):
+            base = body.get("base")  # the page sends it always; a script may leave it out
+            if base is not None and base != pass2review.page_base(store, scene, sha):
+                raise HTTPException(409, "This scene changed after the page was opened.")
+            rows = (review_rows if action == "review" else draft_rows)(scene, doc, sha, body)
+            recorded = [c.id for c in store.add_many(rows)]
+            words = pass2review.page_wording(store, scene, doc, sha)
+            return {"recorded": recorded, "base": pass2review.page_base(store, scene, sha),
+                    "verdicts": pass2review.verdicts_on(store, scene, sha, words),
+                    "wrong_elsewhere": pass2review.wrong_elsewhere(data, scenes, store, scene)}  # fmt: skip
         if action == "texts":
             try:
                 kind, answer = texts_answer(doc, entries)
@@ -1593,12 +1639,12 @@ def create_app(
         elif action == "verdicts":
             if not verdicts_ok(doc, entries):
                 raise HTTPException(400, VERDICT_WHY)
-            prev, _ = pass2review.effective_on(store, scene, pass2review.VERDICT_T, sha)
-            merged = {**(prev.value["entries"] if prev else {}), **entries}
+            words = pass2review.effective_wording(store, scene, doc, sha)
+            merged = {**pass2review.verdicts_on(store, scene, sha, words), **entries}
             c = store.add(scene, pass2review.VERDICT_T, "set", {"model": doc["model"],
-                          "prompt_version": doc["prompt_version"], "entries": merged}, based_on=sha)  # fmt: skip
+                          "prompt_version": doc["prompt_version"], "entries": merged, "judged": words}, based_on=sha)  # fmt: skip
         else:
-            raise HTTPException(400, "action must be texts, importance, verdicts or review")
+            raise HTTPException(400, "action must be texts, importance, verdicts, draft or review")
         return {"recorded": [c.id]}
 
     @app.get("/api/chapter/{chapter}")

@@ -24,7 +24,7 @@ async function post(url, body) {
     const text = await r.text();
     let detail = text;
     try { detail = JSON.parse(text).detail ?? text; } catch { /* plain text */ }
-    throw new Error(typeof detail === "string" ? detail : JSON.stringify(detail));
+    throw Object.assign(new Error(typeof detail === "string" ? detail : JSON.stringify(detail)), { status: r.status });
   }
   return r.json();
 }

@@ -1,13 +1,14 @@
-"""The pass 2 page, one text at a time (ADR 0093). The server renders every text once, so no-JS still shows them and
-the checks' selectors hold; pass2.js (rules in pass2-plan.js) shows one at a time beside the list. Words, not codes:
-the place in words, the type in words, a flag as a note on the text it concerns, the draft's model in a fold."""
+"""The pass 2 page, one text at a time (ADR 0093, 0107): the scene's video and the shown text's shots, the list of
+texts, and one text with its answers. The server renders every text once; pass2.js (rules in pass2-plan.js) shows one
+at a time. Words, not codes: the place in words, a flag as a note on the text it concerns."""
 
+import json
 import re
 from html import escape as esc
 
 from . import pass2rules
 from .leftovers import clock
-from .pages import _page, count, fold, frame, kbd
+from .pages import _page, count, fold, frame, kbd, snap
 
 KIND_WORDS = {"orientation": "Scene opening", "box": "At a line", "silent": "Quiet moment", "choice": "At a choice",
               "card": "Scene card", "recap": "Recap"}  # fmt: skip
@@ -27,15 +28,12 @@ IMPORTANCE_WORDS = (("essential", "Essential", "E"), ("detail", "Detail", "D"))
 VERDICT_WORDS = (("correct", "Correct", "1"), ("wrong", "Wrong", "2"), ("unsure", "Unsure", "3"))
 VERDICTS = tuple(v for v, _, _ in VERDICT_WORDS)
 HOW = (
-    "<p>Read each text against its frames, fix the wording, answer importance where it is asked and give a verdict, "
-    "then Save review. The server checks the texts with pass 2's own rules.</p>"
-    "<p>A verdict moves you to the next text without one. Keys: J and K, 1 2 3, E and D, U for Undo; Esc leaves a "
-    "field.</p><p>Sampled texts decide whether the chapter needs a full review.</p>"
-)
-KEYS = (
-    f"<div class=p2-keys><p>{kbd('J')} {kbd('K')} next, previous</p>"
-    f"<p>{kbd('1')} {kbd('2')} {kbd('3')} correct, wrong, unsure</p>"
-    f"<p>{kbd('E')} {kbd('D')} essential, detail</p><p>{kbd('U')} undo</p></div>"
+    "<p>Play each text's moment, fix the wording, and answer what the list says is missing. Save works at any time; "
+    "the server checks the texts with pass 2's own rules once nothing is missing.</p>"
+    "<p>The verdict judges the text as it is written now, after your edits. Only sampled texts ask for one; a Wrong "
+    "anywhere in the chapter makes every text ask.</p>"
+    f"<p>Keys: {kbd('J')} {kbd('K')} next and previous, {kbd('E')} {kbd('D')} importance, {kbd('1')} {kbd('2')} "
+    f"{kbd('3')} verdict, {kbd('U')} undo; {kbd('Esc')} leaves a field.</p>"
 )
 
 
@@ -110,30 +108,36 @@ def counter(n: int, cap: int) -> tuple[str, bool]:
     return "", False
 
 
-def progress_line(entries: list[dict], ver: dict) -> str:
+def missing_of(e: dict, cur: dict, imp: str | None, ver: str | None, asked: bool, cfg: dict) -> str:
+    """pass2-plan.js missingOf, for the first paint: "over", "importance", "verdict" or "" (nothing to do)."""
+    bcap, fcap = pass2rules.caps_of(e["type"], cfg)
+    if len(cur["brief"]) > bcap or len(cur["full"]) > fcap:
+        return "over"
+    if e["type"] in pass2rules.PROPOSES and not imp:
+        return "importance"
+    return "verdict" if asked and ver != "correct" else ""
+
+
+def progress_line(n: int, over: int, imp: int, ver: int) -> str:
     """pass2-plan.js progressLine, for the first paint."""
-    if not entries:
+    if not n:
         return "No texts in this draft."
-    j = sum(1 for e in entries if ver.get(e["id"]))
-    return (
-        "Every text has a verdict."
-        if j == len(entries)
-        else f"{j} of {len(entries)} have a verdict."
-    )
+    parts = [
+        count(over, "is too long", "are too long") if over else "",
+        count(imp, "needs an importance", "need an importance") if imp else "",
+        count(ver, "needs a verdict", "need a verdict") if ver else "",
+    ]
+    return ", ".join(p for p in parts if p) + "." if any(parts) else "Nothing left to check."
 
 
-def initial_why(entries, cur_of, conf: dict, cfg: dict, reviewed: bool, numbers: dict) -> str:
-    """Save review's reason on load; pass2-plan.js primaryState is the same rule, live."""
-    for e in entries:
-        bcap, fcap = pass2rules.caps_of(e["type"], cfg)
-        for k, cap, word in (("brief", bcap, "brief"), ("full", fcap, "full text")):
-            over = len(cur_of(e)[k]) - cap
-            if over > 0:
-                return f"{place_words(e, numbers)}: the {word} is {over} over"
-    missing = sum(1 for e in entries if e["type"] in pass2rules.PROPOSES and e["id"] not in conf)
-    if missing:
-        return count(missing, "text needs", "texts need") + " an importance"
-    return "Saved; nothing new" if reviewed else ""
+def span_of(e: dict, shots: dict[int, float], lo: float, hi: float) -> tuple[float, float] | None:
+    """The text's moment: from its first shot's start to the end of its last one, inside the scene; None without a
+    known shot."""
+    mine = [shots[s] for s in e["shots"] if s in shots]
+    if not mine:
+        return None
+    a, b = max(lo, min(mine)), min([hi, *(t for t in shots.values() if t > max(mine))])
+    return (a, b) if b > a else None
 
 
 def _seg(decision: str, label_id: str, options, saved: str | None) -> str:
@@ -151,34 +155,59 @@ def _field(kind: str, word: str, seq: int, text: str, cap: int) -> str:
     return (
         f"<div class=field><div class=field-tools><label for={fid}>{word}</label>"
         f"<span class='counter{' over' if over else ''}' id={fid}-n data-for={kind}>{esc(said)}</span></div>"
-        f"<textarea id={fid} class={kind} rows=4 aria-describedby={fid}-n>{esc(text)}</textarea></div>"
+        f"<textarea id={fid} class={kind} rows={3 if kind == 'brief' else 4} aria-describedby={fid}-n>{esc(text)}</textarea></div>"
     )
 
 
 def render(view, doc: dict, texts: dict | None, imp: dict | None, verdicts: dict | None,
-           shots: dict[int, float], cfg: dict, sampled: frozenset = frozenset()) -> str:  # fmt: skip
+           shots: dict[int, float], cfg: dict, sampled: frozenset = frozenset(), draft: dict | None = None,
+           wrong_elsewhere: bool = False, stale_draft: bool = False, base: str = "") -> str:  # fmt: skip
     scene = view.borders.scene
     sid = esc(scene, quote=True)
+    lo, hi = view.start.value, view.end.value
+    clip = snap(lo)  # the preview starts on the frame grid (app.py preview)
     # seq lands unquoted in id= attributes: a non-integer raises ValueError (the doc comes from the runner)
     entries = sorted(({**e, "seq": int(e["seq"])} for e in doc["entries"]), key=lambda e: e["seq"])
+    draft = draft or {}
     t_by = {e["id"]: e for e in (texts or {}).get("entries", [])}
     conf = {i: x["confirmed"] for i, x in (imp or {}).get("entries", {}).items()}
+    conf.update({i: d["importance"] for i, d in draft.items() if "importance" in d})
     ver = {i: v for i, v in (verdicts or {}).get("entries", {}).items() if v in VERDICTS}
     numbers, notes = line_numbers(entries), flag_notes(doc)
+    everyone = wrong_elsewhere or "wrong" in ver.values()
 
-    def cur_of(e: dict) -> dict:
-        return t_by.get(e["id"], e)
-
-    n, sections, rows = len(entries), [], []
+    n, sections, rows, strips, left = len(entries), [], [], [], []
+    over_n = imp_n = ver_n = 0
     for k, e in enumerate(entries):
         eid, t, seq = e["id"], e["type"], e["seq"]
         bcap, fcap = pass2rules.caps_of(t, cfg)
-        cur, place = cur_of(e), place_words(e, numbers)
-        facts = [KIND_WORDS.get(t, t)] + (["in the sample"] if eid in sampled else [])
+        place = place_words(e, numbers)
+        cur = {f: draft.get(eid, {}).get(f, t_by.get(eid, e)[f]) for f in ("brief", "full")}
+        # what the draft covers: the page keeps these as edits if pass 2 runs again under it
+        was = {f: t_by.get(eid, e)[f] for f in ("brief", "full") if f in draft.get(eid, {})}
+        if "importance" in draft.get(eid, {}):
+            was["imp"] = (imp or {}).get("entries", {}).get(eid, {}).get("confirmed")
+        asked = everyone or eid in sampled
+        left.append(missing_of(e, cur, conf.get(eid), ver.get(eid), asked, cfg))
+        over_n += left[-1] == "over"
+        imp_n += t in pass2rules.PROPOSES and not conf.get(eid)
+        ver_n += asked and ver.get(eid) != "correct"
+        facts = [KIND_WORDS.get(t, t), f"{k + 1} of {n}"]
         if "fits_chars" in e:
             facts.append(f"room for {e['fits_chars']} characters")
-        frames = "".join(f"<img src='/media/{sid}/frame?t={shots[s]:.3f}' alt='Shot {s}'>"
-                         for s in e["shots"] if s in shots)  # fmt: skip
+        span = span_of(e, shots, lo, hi)
+        times = f" data-from={span[0] - clip:.3f} data-to={span[1] - clip:.3f}" if span else ""
+        said = f"{clock(span[0] - lo)} to {clock(span[1] - lo)}" if span else ""
+        thumbs = "".join(
+            f"<button type=button class=thumb data-at={max(0.0, shots[x] - clip):.3f} aria-label='Shot {x}'>"
+            f"<img loading=lazy src='/media/{sid}/frame?t={shots[x]:.3f}' alt=''></button>"
+            for x in e["shots"]
+            if x in shots
+        )
+        hidden = " hidden" if k else ""
+        strips.append(
+            f"<div class=p2-strip role=group aria-label='Shots of this text'{hidden}>{thumbs}</div>"
+        )
         note = "".join(f"<p class=note><b>Check.</b>{esc(w)}</p>" for w in notes.get(eid, []))
         data, imp_row = "", ""
         if t in pass2rules.PROPOSES:
@@ -188,33 +217,39 @@ def render(view, doc: dict, texts: dict | None, imp: dict | None, verdicts: dict
                 f"<div class=p2-answer><span class=q id=p2-iq-{seq}>Importance</span>"
                 + _seg("importance", f"p2-iq-{seq}", IMPORTANCE_WORDS, conf.get(eid))
                 + (f"<span class=dim>Suggested: {sug}</span>" if sug else "")
-                + "<button type=button class='btn p2-rest' hidden>Use suggested for the rest "
-                "(<span class=n>0</span>)</button></div>"
+                + "</div>"
             )
-        ver_row = (f"<div class=p2-answer><span class=q id=p2-vq-{seq}>Verdict</span>"
+        ask = "" if asked or eid in ver else " hidden"
+        ver_row = (f"<div class='p2-answer p2-ver'{ask}><span class=q id=p2-vq-{seq}>As written now</span>"
                    + _seg("verdict", f"p2-vq-{seq}", VERDICT_WORDS, ver.get(eid)) + "</div>")  # fmt: skip
         sections.append(
             f"<section class=p2-text id=p2-t-{seq} aria-labelledby=p2-h-{seq} data-id='{esc(eid, quote=True)}' "
-            f"data-place='{esc(place, quote=True)}' data-bcap={bcap} data-fcap={fcap}{data}>"
-            f"<div class=p2-head><h2 id=p2-h-{seq}>{esc(place)}</h2><span class=dim>{esc(' · '.join(facts))}</span>"
+            f"data-bcap={bcap} data-fcap={fcap} data-sampled={int(eid in sampled)} data-was='{esc(json.dumps(was), quote=True)}' data-clock='{said}'{times}{data}"
+            f"{hidden}><div class=p2-head><h2 id=p2-h-{seq}>{esc(place)}</h2>"
+            f"<span class=dim>{esc(' · '.join(facts))}</span>"
             "<span class=p2-step><button type=button class=p2-prev>&larr; Previous</button>"
-            f"<span class=p2-pos>{k + 1} of {n}</span><button type=button class=p2-next>Next &rarr;</button></span>"
-            f"</div><div class=p2-pane><div class=p2-frames>{frames}</div>{note}<div class=p2-fields>"
+            "<button type=button class=p2-next>Next &rarr;</button></span>"
+            f"</div>{note}<div class=p2-fields>"
             + _field("brief", "Brief", seq, cur["brief"], bcap)
             + _field("full", "Full", seq, cur["full"], fcap)
-            + f"</div><div class=p2-answers>{imp_row}{ver_row}</div></div></section>"
+            + f"</div><div class=p2-answers>{imp_row}{ver_row}</div></section>"
         )
-        over = len(cur["brief"]) > bcap or len(cur["full"]) > fcap
-        st = ("<span class='st ok'>✓ judged</span>" if eid in ver
-              else "<span class='st pill bad'>too long</span>" if over else "<span class=st>to check</span>")  # fmt: skip
+        where = place + (f" · {clock(span[0] - lo)}" if span else "")
         rows.append(
             f"<li><button type=button class='lrow rowbtn' data-id='{esc(eid, quote=True)}' "
-            f"aria-current={'true' if k == 0 else 'false'}><span class=place>{esc(place)}</span>{st}</button></li>"
+            f"aria-current={'true' if k == 0 else 'false'}><span class=words>{esc(cur['brief'])}</span>"
+            f"<span class=place>{esc(where)}</span><span class=st></span></button></li>"
         )
     reviewed = texts is not None
-    why = initial_why(entries, cur_of, conf, cfg, reviewed, numbers)
+    open_n = sum(bool(m) for m in left)
+    begun = reviewed or bool(draft) or bool(ver)
+    complete = n and not over_n and not imp_n
+    if complete and (not reviewed or draft):
+        why = ""
+    else:
+        why = "Saved; nothing new" if begun else "Nothing to save yet"
     primary = (
-        f"<button id=save-review class='btn p' aria-describedby=save-why{' disabled' if why else ''}>Save review"
+        f"<button id=save-review class='btn p' aria-describedby=save-why{' disabled' if why else ''}>Save"
         f"</button><span class=why id=save-why{'' if why else ' hidden'}>{esc(why)}</span>"
     )
     flags = [FLAG_WORDS.get(f.get("flag"), f"Pass 2 flagged {f.get('flag')}.")
@@ -227,21 +262,44 @@ def render(view, doc: dict, texts: dict | None, imp: dict | None, verdicts: dict
     after = (
         "<section class=p2-after><h2>This scene</h2>"
         f"<ul class=rail-links><li><a href='/scene/{sid}/listen'>Listen to the scene</a></li>"
-        f"<li><a href='/scene/{sid}'>Borders</a></li><li><a href='/history/{sid}'>History</a></li></ul>{about}</section>"
+        f"<li><a href='/scene/{sid}'>Borders</a></li><li><a href='/history/{sid}'>History</a></li></ul>{about}"
+        f"{fold('How this page works', HOW)}</section>"
+    )
+    stage = (
+        "<div class='stage p2-stage'>"
+        f"<video id=video controls preload=auto src='/media/{sid}/preview?from={clip:.3f}&to={hi:.3f}'></video>"
+        "<div class=p2-transport><button type=button id=p2-play>Play this text</button>"
+        f"<span id=p2-clock class=num></span></div>{''.join(strips)}</div>"
+    )
+    listing = (
+        "<details class=p2-nav open><summary>All texts</summary><div class=p2-listhead>"
+        "<span class=seg role=group aria-label=Show><button type=button data-show=check aria-pressed=false>To check "
+        f"<span class=n>{open_n}</span></button><button type=button data-show=all aria-pressed=false>All "
+        f"<span class=n>{n}</span></button></span><button type=button class=p2-rest hidden>Use <span class=n>0</span> "
+        f"suggested</button></div><ol class=p2-list>{''.join(rows)}</ol></details>"
+    )
+    lost = (
+        "<p class='note stale'><b>Unfinished draft.</b>Pass 2 ran again after you saved it. "
+        f"<a href='/history/{sid}'>Find it in History</a></p>"
+        if stale_draft
+        else ""
     )
     work = (
-        f"<div class=p2 data-pass2='{sid}' data-reviewed={int(reviewed)}>"
-        f"<nav class=p2-nav aria-label=Texts><ol class=p2-list>{''.join(rows)}</ol>{KEYS}</nav>"
-        f"<div class=p2-main>{''.join(sections) or '<p>No texts in this draft.</p>'}"
-        f"<p class=dirty id=p2-dirty aria-live=polite></p>{after}</div></div>"
+        f"<div class=p2 data-pass2='{sid}' data-reviewed={int(reviewed)} data-draft={int(bool(draft))} "
+        f"data-wrong-elsewhere={int(wrong_elsewhere)} data-base='{esc(base, quote=True)}'>{stage}"
+        f"<div class=p2-main>{lost}{''.join(sections) or '<p>No texts in this draft.</p>'}"
+        f"<p class=dirty id=p2-dirty aria-live=polite></p></div>{listing}{after}</div>"
     )
+    if reviewed and not draft and not open_n:
+        status = ("ok", "texts reviewed")
+    else:
+        status = ("todo", "in progress" if begun else "not reviewed")
     body = frame(
         kicker=f"Scene {scene}",
         title="Pass 2 texts",
-        status=("ok", "texts reviewed") if reviewed else ("todo", "not reviewed"),
-        summary=progress_line(entries, ver),
+        status=status,
+        summary=progress_line(n, over_n, imp_n, ver_n),
         primary=primary,
         work=work,
-        how=HOW,
     )
     return _page(f"{scene} pass 2", body, crumb=esc(scene), scripts=("pass2-plan.js", "pass2.js"))

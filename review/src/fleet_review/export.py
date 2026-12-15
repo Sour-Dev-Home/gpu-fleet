@@ -94,8 +94,10 @@ def _scene_card_for(data: Path, name: str, store: Store) -> dict | str:
         doc, sha = loaded
         cfg = listen.load_config(data)
         refs = pass2review.reference_scenes(data)
-        got = [pass2review.effective_on(store, name, t, sha)[0] for t in (pass2review.TEXTS, pass2review.IMPORTANCE_T, pass2review.VERDICT_T)]  # fmt: skip
-        texts, importance, verdicts = (c.value if c is not None else None for c in got)
+        got = [pass2review.effective_on(store, name, t, sha)[0] for t in (pass2review.TEXTS, pass2review.IMPORTANCE_T)]  # fmt: skip
+        texts, importance = (c.value if c is not None else None for c in got)
+        words = pass2review.effective_wording(store, name, doc, sha)
+        verdicts = {"entries": pass2review.verdicts_on(store, name, sha, words)}
         # the same rule as the queue's "importance unconfirmed": a reference scene, or a model not yet trusted
         trusted = pass2rules.is_hand(
             doc

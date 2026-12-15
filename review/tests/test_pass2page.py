@@ -97,11 +97,19 @@ def test_silent_unsure_lands_on_the_silent_texts_never_on_the_box_it_follows():
     assert pp.flag_notes(doc) == {"silent:1": note, "silent:2": note}
 
 
-def test_progress_line():
-    es = [{"id": "a"}, {"id": "b"}]
-    assert pp.progress_line(es, {"a": "correct"}) == "1 of 2 have a verdict."
-    assert pp.progress_line(es, {"a": "correct", "b": "wrong"}) == "Every text has a verdict."
-    assert pp.progress_line([], {}) == "No texts in this draft."
+def test_progress_line_says_what_is_left():
+    assert pp.progress_line(3, 1, 2, 1) == "1 is too long, 2 need an importance, 1 needs a verdict."
+    assert pp.progress_line(3, 0, 0, 0) == "Nothing left to check."
+    assert pp.progress_line(0, 0, 0, 0) == "No texts in this draft."
+
+
+def test_a_text_s_moment_runs_to_the_shot_after_its_last_one_inside_the_scene():
+    shots = {1: 10.0, 2: 14.0, 3: 20.0}
+    assert pp.span_of({"shots": [1, 2]}, shots, 11.0, 25.0) == (11.0, 20.0)
+    assert pp.span_of({"shots": [3]}, shots, 11.0, 25.0) == (20.0, 25.0)
+    assert pp.span_of({"shots": [3]}, shots, 11.0, 19.0) is None  # cut off by the confirmed end
+    assert pp.span_of({"shots": []}, shots, 11.0, 25.0) is None
+    assert pp.span_of({"shots": [9]}, shots, 11.0, 25.0) is None
 
 
 CAPS = {"box_brief_cap": 100, "box_full_cap": 300}
@@ -110,7 +118,8 @@ CAPS = {"box_brief_cap": 100, "box_full_cap": 300}
 def test_a_seq_that_is_not_a_number_never_reaches_the_html():
     from types import SimpleNamespace
 
-    view = SimpleNamespace(borders=SimpleNamespace(scene="s"))
+    at = SimpleNamespace(value=0.0)
+    view = SimpleNamespace(borders=SimpleNamespace(scene="s"), start=at, end=at)
     e = box(1, seq="1 onclick=x") | {"brief": "b", "full": "f"}
     try:
         html = pp.render(
