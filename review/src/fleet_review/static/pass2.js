@@ -196,6 +196,7 @@
       throw new Error("Pass 2 wrote this scene again with other texts. Copy your edits, then reload the page.");
     const fresh = read(list);
     const next = stateOf(now.dataset), rerun = fileOf(next) !== fileOf(state);
+    const had = cur, old = saved;
     cur = P.merge(cur, rerun ? { ...under, ver: saved.ver } : saved, fresh);
     saved = fresh;
     under = beneath(list, fresh);
@@ -210,12 +211,14 @@
     sections.forEach((s, k) => {
       for (const f of ["brief", "full"]) s.querySelector(`textarea.${f}`).value = cur.texts[ids[k]][f];
     });
-    toast("This scene changed elsewhere. Your edits are kept: look through them, then Save again.", true);
+    const lost = ids.filter(i => had.ver[i] !== old.ver[i] && had.ver[i] !== cur.ver[i]).length;
+    toast("This scene changed elsewhere. Your edits are kept: look through them, then Save again."
+      + (lost ? ` ${lost === 1 ? "1 verdict was" : `${lost} verdicts were`} for words that changed: answer again.` : ""), true);
   }
   async function saveReview() {
     if (busy || save.disabled) return;
     // what is sent is what becomes saved: an answer changed while the request is out stays unsaved
-    const c = P.changes(texts, cur, saved), sent = copy(cur), before = { saved, state, under };
+    const c = P.changes(texts, cur, saved), sent = copy(cur), before = { saved, state, under, elsewhere };
     let action = P.complete(texts, cur) ? "review" : "draft", refused = "";
     const hadFocus = document.activeElement === save;
     // a disabled button drops focus to <body>: put it on the shown text's heading instead
@@ -249,6 +252,7 @@
       update();
       keepFocus();
     }
+    elsewhere = r.wrong_elsewhere;
     // the server's verdicts are the truth: a wording judged before takes its old answer back
     for (const id of ids) {
       const v = r.verdicts[id] ?? null;
@@ -270,7 +274,7 @@
       update();
       try {
         for (const id of [...r.recorded].reverse()) await post(`/api/correction/${encodeURIComponent(id)}/revert`);
-        ({ saved, state, under } = before);
+        ({ saved, state, under, elsewhere } = before);
         busy = false;
         update();
         toast("Undone.");

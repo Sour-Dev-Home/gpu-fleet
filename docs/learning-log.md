@@ -2015,3 +2015,6 @@ which fill in the runbook's "Last drilled".
     "never reaches the export" never did.
   - **Patching each path did not end the leak.** Holding the verdict in the draft fixed one path; a second reviewer found two
     more. Recording which wording a verdict judged, and checking it where it is read, closed all three.
+  - **Three review rounds, and each found a new order of steps that leaked.** The third reviewer generated random orders of
+    saves and undos. That test is now in the suite: 40 seeds of 14 steps, checked against one sentence ("the export never
+    holds a wording last called Wrong").

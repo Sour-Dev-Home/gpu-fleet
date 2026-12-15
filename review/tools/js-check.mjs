@@ -1595,6 +1595,17 @@ test("pass2 merge: what was changed here stays; everything else is taken from th
   assert.deepEqual(m.texts.orientation, { brief: "mine", full: "theirs too" });
   assert.deepEqual([m.texts["silent:1"].brief, m.imp["box:e:3"], m.ver["silent:1"]], ["new", "detail", "wrong"]);
 });
+test("pass2 merge: an unsaved verdict does not move onto words it was not given to", () => {
+  const saved = p2state();
+  saved.ver.orientation = "wrong";
+  const cur = p2clone(saved), fresh = p2clone(saved);
+  cur.ver.orientation = "correct";
+  assert.equal(P2.merge(cur, saved, fresh).ver.orientation, "correct"); // the same words: kept
+  fresh.texts.orientation.brief = "theirs";
+  assert.equal(P2.merge(cur, saved, fresh).ver.orientation, "wrong");
+  cur.texts.orientation.brief = "mine"; // the reviewer's own words stay, and so does the verdict on them
+  assert.equal(P2.merge(cur, saved, fresh).ver.orientation, "correct");
+});
 test("pass2 restAnswers: the suggestion for each unanswered text that asks for importance", () => {
   const cur = p2state();
   cur.imp["box:e:3"] = "essential";

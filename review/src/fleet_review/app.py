@@ -1599,7 +1599,7 @@ def create_app(
 
     @app.post("/api/scene/{scene}/pass2v2")
     def save_pass2v2(scene: str, body: dict):
-        view_of(scene)
+        scenes, _, _ = view_of(scene)
         got = load_v2(scene)
         if got is None:
             raise HTTPException(404, "no pass2.json (pass2-v2) for this scene")
@@ -1614,7 +1614,8 @@ def create_app(
             recorded = [c.id for c in store.add_many(rows)]
             words = pass2review.page_wording(store, scene, doc, sha)
             return {"recorded": recorded, "base": pass2review.page_base(store, scene, sha),
-                    "verdicts": pass2review.verdicts_on(store, scene, sha, words)}  # fmt: skip
+                    "verdicts": pass2review.verdicts_on(store, scene, sha, words),
+                    "wrong_elsewhere": pass2review.wrong_elsewhere(data, scenes, store, scene)}  # fmt: skip
         if action == "texts":
             try:
                 kind, answer = texts_answer(doc, entries)

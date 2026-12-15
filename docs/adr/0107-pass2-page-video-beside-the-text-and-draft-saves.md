@@ -27,10 +27,12 @@ Measured on chapter 1's pass 2 pages (8 scenes, 91 texts) and read in the code:
    - **Each verdict records the wording it judged** (a hash per text). A Wrong stands until a later answer judged the
      wording in use; a Correct or Unsure counts only for its own wording. So a Wrong counts for the whole chapter at once,
      and a Correct for a fix that is only a draft, or was undone, never releases the old text to the export.
+   - A wording that had an answer before takes it back when it is typed again; only a new wording takes over the answer
+     shown on the page.
    - Verdict rows from before this ADR carry no wording and count as they did.
    - Each save carries what the page was opened on (the `pass2.json` hash and the rows in effect). If that changed, the
      server answers 409; the page takes the new state over, keeps what was typed, and asks for a second Save. If pass 2 ran
-     again, the saved draft counts as typed.
+     again, the saved draft counts as typed. An unsaved verdict is dropped when its text's words changed.
    - If the server's rules refuse finished texts, the page saves them as a draft and says why.
 4. **Only sampled texts ask for a verdict,** until any text in the chapter is Wrong; then every text asks, as the queue does.
 5. **The verdict judges the text as it is written now,** after the reviewer's edits.

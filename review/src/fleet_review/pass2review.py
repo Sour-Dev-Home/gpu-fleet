@@ -131,16 +131,21 @@ def _draft_row(store: Store, scene: str):
     undone = {c.supersedes: c.id for c in rows if c.kind == "revert"}
     live = [c for c in rows if c.kind != "revert" and c.id not in undone]
     texts = [t for t in rows if t.target == TEXTS and t.kind != "revert"]
-    for c in reversed([c for c in live if c.target == DRAFT_T]):
+    for c in reversed([c for c in rows if c.target == DRAFT_T and c.kind != "revert"]):
+        own = None
         if isinstance(c.value, dict) and c.value.get("finished"):
             own = next((t.id for t in reversed(texts) if t.id < c.id), None)
-            if own in undone and not any(
+        if (
+            own in undone
+        ):  # the page's Undo reverts this clearing row too: newer texts still keep the draft away
+            if any(
                 t.id > own and (t.id < undone[own] or (t.reason or "").startswith("undoes revert"))
                 for t in live
                 if t.target == TEXTS
             ):
-                continue
-        return c
+                return c
+        elif c.id not in undone:
+            return c
     return None
 
 
@@ -207,11 +212,8 @@ def _known(v) -> str | None:
     return v if isinstance(v, str) and v in VERDICTS else None
 
 
-def verdicts_on(store: Store, scene: str, sha: str, words: dict[str, str]) -> dict[str, str]:
-    """entry id -> the verdict in effect for this wording. A Wrong stands until a later answer judged the wording in
-    use; any other answer counts only for the wording it judged. So a Correct for a fix that is only a draft, or that
-    was undone, never releases the old text. A row from before ADR 0107 judged whatever wording there is."""
-    rows, out = _verdict_rows(store, scene, sha), {}
+def _in_effect(rows: list[tuple[dict, dict | None]], words: dict[str, str]) -> dict[str, str]:
+    out = {}
     for i, w in words.items():
         for got, judged in rows:
             v = _known(got.get(i))
@@ -222,13 +224,48 @@ def verdicts_on(store: Store, scene: str, sha: str, words: dict[str, str]) -> di
     return out
 
 
+def verdicts_on(store: Store, scene: str, sha: str, words: dict[str, str]) -> dict[str, str]:
+    """entry id -> the verdict in effect for this wording. A Wrong stands until a later answer judged the wording in
+    use; any other answer counts only for the wording it judged. So a Correct for a fix that is only a draft, or that
+    was undone, never releases the old text. A row from before ADR 0107 judged whatever wording there is."""
+    return _in_effect(_verdict_rows(store, scene, sha), words)
+
+
+def _said(store: Store, scene: str, sha: str, doc: dict) -> dict[tuple[str, str], str | None]:
+    """(entry id, wording) -> the last answer it had: judged by a verdict row (one that does not record its wording
+    judged the texts of its time), or a Wrong that stood when the listening room put this wording in."""
+    history = store.history(scene)
+    undone = {c.supersedes for c in history if c.kind == "revert"}
+    texts, rows, out = [], [], {}
+    for c in history:
+        if c.target == TEXTS:
+            texts = (
+                [t for t in texts if t.id != c.supersedes] if c.kind == "revert" else [*texts, c]
+            )
+        if c.based_on != sha or c.kind == "revert" or (c.target == VERDICT_T and c.id in undone):
+            continue
+        now = wording(doc, texts[-1].value if texts and texts[-1].based_on == sha else None)
+        if c.target == TEXTS:
+            standing = _in_effect(rows, now)
+            out.update({(i, now[i]): v for i, v in standing.items() if v == "wrong"})
+        elif c.target == VERDICT_T and isinstance(c.value, dict):
+            got, judged = c.value.get("entries"), c.value.get("judged")
+            got, judged = (
+                got if isinstance(got, dict) else {},
+                judged if isinstance(judged, dict) else None,
+            )
+            rows.insert(0, (got, judged))
+            out.update({(i, w): _known(got.get(i)) for i, w in (judged or now).items()})
+    return out
+
+
 def verdict_value(
     store: Store, scene: str, sha: str, doc: dict, words: dict[str, str], want: dict | None
 ) -> dict | None:
-    """The verdict row of a page's save, or None when nothing would change. words: the wording being saved; want: the
+    """The verdict row of a page's save, or None when it would add nothing. words: the wording being saved; want: the
     page's whole map, None when no answer changed. An answer left as it was moves along with an edited text, but a
-    wording already judged before takes its own answer back."""
-    rows = _verdict_rows(store, scene, sha)
+    wording that had an answer before takes that one back."""
+    said = _said(store, scene, sha, doc)
     before = page_wording(store, scene, doc, sha)
     shown = verdicts_on(store, scene, sha, before)
     want = shown if want is None else want
@@ -236,12 +273,13 @@ def verdict_value(
     for i, w in words.items():
         v = want.get(i)
         if v == shown.get(i) and w != before[i]:
-            v = next(
-                (_known(got.get(i)) for got, judged in rows if judged and judged.get(i) == w), v
-            )
+            v = said.get((i, w), v)
         if v:
             out[i] = v
-    if out == verdicts_on(store, scene, sha, words):
+    # a Wrong that only stood over from an older wording is written down for this one: typed back later, it is Wrong
+    if out == verdicts_on(store, scene, sha, words) and all(
+        said.get((i, words[i])) == v for i, v in out.items()
+    ):
         return None
     return {
         "model": doc["model"],
@@ -460,14 +498,18 @@ def sampled(data: Path, scenes, scene: str) -> set[str]:
 
 
 def wrong_elsewhere(data: Path, scenes, store: Store, scene: str) -> bool:
-    """Whether another scene of this chapter has a wrong verdict in effect: then every entry needs a verdict here
-    too (verdict_items' rule); the page itself sees this scene's own."""
+    """Whether a wrong verdict the page cannot see is in effect in this chapter: in another scene, or here on a text
+    whose fix is only a draft. Then every entry needs a verdict here too, as in verdict_items."""
     chapter = next(s.chapter for s in scenes if s.scene == scene)
-    return any(
-        "wrong" in verdicts_on(store, name, sha, effective_wording(store, name, doc, sha)).values()
-        for name, doc, sha in _chapter_docs(data, scenes, chapter)
-        if name != scene
-    )
+    for name, doc, sha in _chapter_docs(data, scenes, chapter):
+        got = verdicts_on(store, name, sha, effective_wording(store, name, doc, sha))
+        wrong = {i for i, v in got.items() if v == "wrong"}
+        if name == scene:
+            page = verdicts_on(store, name, sha, page_wording(store, name, doc, sha))
+            wrong -= {i for i, v in page.items() if v == "wrong"}
+        if wrong:
+            return True
+    return False
 
 
 def verdict_items(data: Path, scenes, store: Store) -> list[QueueItem]:

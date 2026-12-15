@@ -1,5 +1,6 @@
 import hashlib
 import json
+import random
 
 import pytest
 from fleet_review import export
@@ -1238,3 +1239,109 @@ def test_a_wrong_stands_after_a_room_edit_until_the_new_wording_is_judged(
     assert card_of(data, store) == "an entry is marked wrong"
     client.post("/api/scene/ch1-s002/pass2v2", json={"action": "verdicts", "entries": {"orientation": "correct"}})  # fmt: skip
     assert card_of(data, store)["entries"][0]["brief"] == "Dawn."
+
+
+def finish(client, brief, verdict=None):
+    """One finished Save of the orientation; verdict None: the answer on the page is left as it is."""
+    extra = {} if verdict is None else {"verdicts": {"orientation": verdict}}
+    r = review(client, [{**REVIEW_TEXTS[0], "brief": brief}, REVIEW_TEXTS[1]],
+               importance={"box:demo_002:3": "essential"}, **extra)  # fmt: skip
+    assert r.is_success, r.text
+    return r.json()
+
+
+def room(client, brief):
+    later = [{**REVIEW_TEXTS[0], "brief": brief}, REVIEW_TEXTS[1]]
+    client.post("/api/scene/ch1-s002/pass2v2", json={"action": "texts", "entries": later})
+
+
+@pytest.mark.parametrize("how", ["pressed", "carried", "room"])
+def test_a_wrong_wording_typed_back_is_wrong_however_it_became_so(scene, data, store, client, how):
+    finish(client, "Morning.", "wrong")
+    if how == "pressed":
+        finish(client, "Dawn.", "correct")
+        finish(client, "Noon.", "wrong")
+    elif how == "carried":
+        finish(client, "Noon.")
+    else:
+        room(client, "Noon.")
+    finish(client, "Dusk.", "correct")
+    assert finish(client, "Noon.")["verdicts"] == {"orientation": "wrong"}
+    assert card_of(data, store) == "an entry is marked wrong"
+
+
+def test_a_wrong_row_without_its_wording_is_found_when_its_text_is_typed_back(
+    scene, data, store, client
+):
+    finish(client, "Noon.")
+    store.add("ch1-s002", pr.VERDICT_T, "set", {"entries": {"orientation": "wrong"}},
+              based_on=pr.load_v2(scene)[1])  # fmt: skip
+    finish(client, "Dusk.", "correct")
+    assert finish(client, "Noon.")["verdicts"] == {"orientation": "wrong"}
+
+
+def test_the_page_s_undo_keeps_the_draft_away_from_newer_room_texts(scene, store, client):
+    save_draft(client, [FIXED, OPEN_BOX])
+    recorded = review(client, importance={"box:demo_002:3": "essential"}).json()["recorded"]
+    room(client, "Room.")
+    for i in reversed(recorded):
+        revert(client, i)
+    assert pr.draft_entries(store, "ch1-s002", pr.load_v2(scene)[1]) == {}
+
+
+def test_a_wrong_whose_fix_is_a_draft_still_asks_for_every_text(scene, client):
+    wrong_then_fixed_in_a_draft(client)
+    assert "data-wrong-elsewhere=1" in page(client)
+    assert finish(client, "Dawn.", "correct")["wrong_elsewhere"] is False
+    assert "data-wrong-elsewhere=0" in page(client)
+
+
+@pytest.mark.parametrize("seed", range(40))
+def test_no_order_of_saves_and_undos_exports_a_wording_last_called_wrong(
+    scene, data, store, client, seed
+):
+    """Random drafts, reviews, room saves and undone texts on two entries. bad: every (entry, brief) whose last
+    answer, pressed or shown on it, was Wrong. The export must never hold one."""
+    rnd, sha, bad, steps = random.Random(seed), pr.load_v2(scene)[1], set(), []
+    ids, doc = [t["id"] for t in REVIEW_TEXTS], pr.load_v2(scene)[0]
+
+    def shown():
+        return pr.verdicts_on(store, "ch1-s002", sha, pr.page_wording(store, "ch1-s002", doc, sha))
+
+    for _ in range(14):
+        texts = [{**t, "brief": rnd.choice(["Dawn.", "Noon.", "Dusk."])} for t in REVIEW_TEXTS]
+        does = rnd.choice(["draft", "review", "review", "room", "undo"])
+        if does == "undo":
+            gone = {c.supersedes for c in store.history("ch1-s002") if c.kind == "revert"}
+            rows = [c.id for c in store.history("ch1-s002") if c.kind != "revert" and c.id not in gone
+                    and c.target in (pr.TEXTS, pr.DRAFT_T)]  # fmt: skip
+            if rows:
+                steps.append((does, rnd.choice(rows)))
+                revert(client, steps[-1][1])
+        elif does == "room":
+            steps.append((does, [t["brief"] for t in texts]))
+            client.post("/api/scene/ch1-s002/pass2v2", json={"action": "texts", "entries": texts})
+            words = pr.effective_wording(store, "ch1-s002", doc, sha)
+            now = pr.verdicts_on(store, "ch1-s002", sha, words)
+            bad |= {(t["id"], t["brief"]) for t in texts if now.get(t["id"]) == "wrong"}
+        else:
+            was = shown()
+            new = {i: rnd.choice([was.get(i), "correct", "wrong"]) for i in ids}
+            new = {i: v for i, v in new.items() if v}
+            extra = {"verdicts": new} if new != was else {}
+            if does == "review":
+                r = review(client, texts, importance={ids[1]: "essential"}, **extra)
+            else:
+                r = save_draft(client, [texts[0], {**texts[1], "importance": None}], **extra)
+            assert r.is_success, r.text
+            steps.append((does, [t["brief"] for t in texts], extra))
+            for t in texts:
+                i, at = t["id"], (t["id"], t["brief"])
+                if new.get(i) != was.get(i):
+                    (bad.add if new.get(i) == "wrong" else bad.discard)(at)
+                elif r.json()["verdicts"].get(i) == "wrong":
+                    bad.add(at)
+        card = card_of(data, store)
+        if isinstance(card, dict):
+            out = {(i, e["brief"]) for i, e in zip(ids, card["entries"], strict=True)}
+            assert not out & bad, steps

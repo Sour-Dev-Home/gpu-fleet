@@ -67,7 +67,10 @@
     const pick = (a, b, c) => (a === b ? c : a), out = { texts: {}, imp: {}, ver: {} };
     for (const id of Object.keys(fresh.texts)) {
       out.texts[id] = Object.fromEntries(["brief", "full"].map(k => [k, pick(cur.texts[id][k], saved.texts[id][k], fresh.texts[id][k])]));
-      for (const d of ["imp", "ver"]) out[d][id] = pick(cur[d][id] ?? null, saved[d][id] ?? null, fresh[d][id] ?? null);
+      out.imp[id] = pick(cur.imp[id] ?? null, saved.imp[id] ?? null, fresh.imp[id] ?? null);
+      // an unsaved verdict was given to the words on screen then: other words now, and it is asked again
+      const same = ["brief", "full"].every(k => out.texts[id][k] === cur.texts[id][k]);
+      out.ver[id] = same ? pick(cur.ver[id] ?? null, saved.ver[id] ?? null, fresh.ver[id] ?? null) : fresh.ver[id] ?? null;
     }
     return out;
   }
