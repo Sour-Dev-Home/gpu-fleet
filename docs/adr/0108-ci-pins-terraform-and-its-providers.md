@@ -26,6 +26,8 @@ That job has no cloud credentials and a read-only token, so a bad release could 
 
 ## Consequences
 - A new folder under `infra/` needs a committed lock file; `scripts/tests/test_terraform_pin.py` says so.
+- Each lock file needs the checksum for Windows and for Linux. `gcp/backup` had only the Windows one, which CI had been
+  adding by itself on each run; it now has the one its two sister stacks recorded in November.
 - A lock file proves a provider is the one we first recorded, not that it was good then. A signature proves who signed.
 
 ## Trade-offs

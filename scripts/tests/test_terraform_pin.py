@@ -32,6 +32,16 @@ def test_every_folder_ci_initialises_has_a_committed_lock_file():
     assert folders and folders - locked == set()
 
 
+def test_every_locked_provider_has_checksums_for_windows_and_linux():
+    """h1 is the unpacked provider's checksum, one per platform: with only the maintainer's Windows one, CI's Linux
+    `init` cannot check its copy and stops. Add the other with `terraform providers lock -platform=linux_amd64`."""
+    for name in tracked("infra/*.terraform.lock.hcl"):
+        blocks = (ROOT / name).read_text(encoding="utf-8").split("\nprovider ")[1:]
+        assert blocks, name
+        for block in blocks:
+            assert len(set(re.findall(r'"h1:[^"]+"', block))) >= 2, (name, block.split()[0])
+
+
 # The whole step, word for word: a pattern would miss `init && validate` over two lines, `init | tail`, `set +e` or
 # `validate || true`, and each of those lets a failed folder pass. The next step follows directly, so no other key
 # (shell, continue-on-error, if) can be added to it.
