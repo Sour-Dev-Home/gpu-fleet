@@ -23,6 +23,18 @@
   });
   const stateOf = d => ({ reviewed: d.reviewed === "1", draft: d.draft === "1", base: d.base });
   let elsewhere = root.dataset.wrongElsewhere === "1", saved = read(sections), state = stateOf(root.dataset);
+  // `saved` without the draft's fields: after another pass 2 run the draft no longer applies, so it counts as typed here
+  const beneath = (list, all) => {
+    const out = copy(all);
+    for (const s of list) {
+      const { imp, ...text } = JSON.parse(s.dataset.was), id = s.dataset.id;
+      Object.assign(out.texts[id], text);
+      if (imp !== undefined) out.imp[id] = imp;
+    }
+    return out;
+  };
+  let under = beneath(sections, saved);
+  const fileOf = st => st.base.split("-")[0]; // the pass2.json the page was opened on
   let cur = copy(saved);
   for (const s of sections) for (const k of ["brief", "full"]) cur.texts[s.dataset.id][k] = s.querySelector(`textarea.${k}`).value;
   let at = 0, busy = false, filter = "all", stopAt = null, drawn = false;
@@ -183,9 +195,17 @@
     if (list.map(s => s.dataset.id).join("\n") !== ids.join("\n"))
       throw new Error("Pass 2 wrote this scene again with other texts. Copy your edits, then reload the page.");
     const fresh = read(list);
-    cur = P.merge(cur, saved, fresh);
+    const next = stateOf(now.dataset), rerun = fileOf(next) !== fileOf(state);
+    cur = P.merge(cur, rerun ? { ...under, ver: saved.ver } : saved, fresh);
     saved = fresh;
-    state = stateOf(now.dataset);
+    under = beneath(list, fresh);
+    state = next;
+    list.forEach((s, k) => { // the sample and the suggestions are drawn from the file
+      texts[k].sampled = s.dataset.sampled === "1";
+      texts[k].suggested = s.dataset.suggested || null;
+      const said = sections[k].querySelector(".p2-answer .dim");
+      if (said) said.textContent = texts[k].suggested ? `Suggested: ${texts[k].suggested}` : "";
+    });
     elsewhere = now.dataset.wrongElsewhere === "1";
     sections.forEach((s, k) => {
       for (const f of ["brief", "full"]) s.querySelector(`textarea.${f}`).value = cur.texts[ids[k]][f];
@@ -195,7 +215,7 @@
   async function saveReview() {
     if (busy || save.disabled) return;
     // what is sent is what becomes saved: an answer changed while the request is out stays unsaved
-    const c = P.changes(texts, cur, saved), sent = copy(cur), before = { saved, state };
+    const c = P.changes(texts, cur, saved), sent = copy(cur), before = { saved, state, under };
     let action = P.complete(texts, cur) ? "review" : "draft", refused = "";
     const hadFocus = document.activeElement === save;
     // a disabled button drops focus to <body>: put it on the shown text's heading instead
@@ -229,7 +249,14 @@
       update();
       keepFocus();
     }
+    // the server's verdicts are the truth: a wording judged before takes its old answer back
+    for (const id of ids) {
+      const v = r.verdicts[id] ?? null;
+      if (cur.ver[id] === sent.ver[id]) cur.ver[id] = v;
+      sent.ver[id] = v;
+    }
     saved = sent;
+    if (action === "review") under = copy(saved);
     state = action === "review" ? { reviewed: true, draft: false, base: r.base }
       : { reviewed: state.reviewed, draft: true, base: r.base };
     update();
@@ -243,7 +270,7 @@
       update();
       try {
         for (const id of [...r.recorded].reverse()) await post(`/api/correction/${encodeURIComponent(id)}/revert`);
-        ({ saved, state } = before);
+        ({ saved, state, under } = before);
         busy = false;
         update();
         toast("Undone.");

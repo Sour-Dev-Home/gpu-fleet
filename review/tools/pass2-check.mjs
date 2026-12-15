@@ -3,6 +3,8 @@
 // text that misses something; J/K, 1 2 3, E/D, U, Esc; one Save with Undo, a draft until nothing is missing (ADR 0107);
 // nothing pressed on load; one queue card. Then a long invented scene (long-scene.mjs): the layout with 30 texts.
 //   node review/tools/pass2-check.mjs        (needs uv, ffmpeg, Node 22+ and Microsoft Edge)
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { click, demoFolder, press, sleep, startDemo, startEdge } from "./cdp.mjs";
 import { BUSY, BUSY_SHOTS, LONG, TEXTS, removeLongScene, writeLongScene } from "./long-scene.mjs";
 
@@ -178,6 +180,24 @@ try {
   await click(b, "#save-review");
   await b.until("document.getElementById('toast').textContent.startsWith('Draft saved')", 5000);
   check("... and the next Save works", (await S()).dirty === "", await toastText());
+  // pass 2 runs again under the open page: the saved draft and what was typed since both stay, as unsaved edits
+  const file = join(demoFolder("fleet-review-pass2-check"), "d1-s003", "pass2.json"), old = readFileSync(file, "utf8");
+  const again = JSON.parse(old);
+  again.key = "1".repeat(64);
+  again.entries[2].brief = "A new run's words.";
+  writeFileSync(file, JSON.stringify(again));
+  await click(b, "#save-review"); // nothing new yet: off
+  await write("Typed after the draft.");
+  await click(b, "#save-review");
+  await b.until("document.getElementById('toast').textContent.startsWith('This scene changed elsewhere')", 5000);
+  check("after a pass 2 rerun the draft's text stays, and an untouched text takes the new run's", q(await briefs())
+        === q(["Typed after the draft.", "Theirs.", "A new run's words."]), q(await briefs()));
+  await click(b, "#save-review");
+  await b.until("document.getElementById('toast').textContent.startsWith('Draft saved')", 5000);
+  await load();
+  check("... and is saved on the new file", q(await briefs()) === q(["Typed after the draft.", "Theirs.", "A new run's words."]), q(await briefs()));
+  writeFileSync(file, old);
+  await load();
   await write(was);
 
   await click(b, ".p2-rest");
@@ -277,8 +297,8 @@ try {
   await sleep(200);
   const pin = await box(".p2-stage");
   check("... and the stage stays in view while the text scrolls", pin.top >= 0 && pin.top < 120, JSON.stringify(pin));
-  const refusedSave = e => /status of 409 .*\/pass2v2$/.test(e); // the one Save this check has the server refuse
-  check("no script errors on the page but the one refused Save", errors.filter(refusedSave).length === 1
+  const refusedSave = e => /status of 409 .*\/pass2v2$/.test(e); // the Saves this check has the server refuse
+  check("no script errors on the page but the two refused Saves", errors.filter(refusedSave).length === 2
         && errors.every(refusedSave), errors.join(" | "));
 } catch (e) {
   check("harness", false, e.stack);

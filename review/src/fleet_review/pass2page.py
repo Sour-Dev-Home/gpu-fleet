@@ -2,6 +2,7 @@
 texts, and one text with its answers. The server renders every text once; pass2.js (rules in pass2-plan.js) shows one
 at a time. Words, not codes: the place in words, a flag as a note on the text it concerns."""
 
+import json
 import re
 from html import escape as esc
 
@@ -173,11 +174,6 @@ def render(view, doc: dict, texts: dict | None, imp: dict | None, verdicts: dict
     conf.update({i: d["importance"] for i, d in draft.items() if "importance" in d})
     ver = {i: v for i, v in (verdicts or {}).get("entries", {}).items() if v in VERDICTS}
     numbers, notes = line_numbers(entries), flag_notes(doc)
-    for i, d in draft.items():  # a verdict held with its changed text; None: cleared there
-        if "verdict" in d:
-            ver.pop(i, None)
-            if d["verdict"] in VERDICTS:
-                ver[i] = d["verdict"]
     everyone = wrong_elsewhere or "wrong" in ver.values()
 
     n, sections, rows, strips, left = len(entries), [], [], [], []
@@ -187,6 +183,10 @@ def render(view, doc: dict, texts: dict | None, imp: dict | None, verdicts: dict
         bcap, fcap = pass2rules.caps_of(t, cfg)
         place = place_words(e, numbers)
         cur = {f: draft.get(eid, {}).get(f, t_by.get(eid, e)[f]) for f in ("brief", "full")}
+        # what the draft covers: the page keeps these as edits if pass 2 runs again under it
+        was = {f: t_by.get(eid, e)[f] for f in ("brief", "full") if f in draft.get(eid, {})}
+        if "importance" in draft.get(eid, {}):
+            was["imp"] = (imp or {}).get("entries", {}).get(eid, {}).get("confirmed")
         asked = everyone or eid in sampled
         left.append(missing_of(e, cur, conf.get(eid), ver.get(eid), asked, cfg))
         over_n += left[-1] == "over"
@@ -224,7 +224,7 @@ def render(view, doc: dict, texts: dict | None, imp: dict | None, verdicts: dict
                    + _seg("verdict", f"p2-vq-{seq}", VERDICT_WORDS, ver.get(eid)) + "</div>")  # fmt: skip
         sections.append(
             f"<section class=p2-text id=p2-t-{seq} aria-labelledby=p2-h-{seq} data-id='{esc(eid, quote=True)}' "
-            f"data-bcap={bcap} data-fcap={fcap} data-sampled={int(eid in sampled)} data-clock='{said}'{times}{data}"
+            f"data-bcap={bcap} data-fcap={fcap} data-sampled={int(eid in sampled)} data-was='{esc(json.dumps(was), quote=True)}' data-clock='{said}'{times}{data}"
             f"{hidden}><div class=p2-head><h2 id=p2-h-{seq}>{esc(place)}</h2>"
             f"<span class=dim>{esc(' · '.join(facts))}</span>"
             "<span class=p2-step><button type=button class=p2-prev>&larr; Previous</button>"

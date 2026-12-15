@@ -755,7 +755,8 @@ def test_review_writes_texts_importance_and_verdicts_in_that_order(scene, store,
         "box:demo_002:3": {"model": "detail", "confirmed": "essential"}
     }
     assert rows[2].value == {"model": "m:1", "prompt_version": "pass2-v2",
-                             "entries": {"orientation": "correct", "box:demo_002:3": "unsure"}}  # fmt: skip
+                             "entries": {"orientation": "correct", "box:demo_002:3": "unsure"},
+                             "judged": pr.wording(DOC, rows[0].value)}  # fmt: skip
 
 
 def test_review_without_importance_or_verdicts_writes_the_texts_row_only(scene, store, client):
@@ -1092,8 +1093,8 @@ def test_a_correct_for_a_drafted_fix_waits_so_the_old_wrong_text_is_not_exported
     assert "data-v=correct aria-pressed=true data-saved" in page(client)  # the page still shows it
     # a later save that changes no verdict keeps the held one
     assert save_draft(client, [{**FIXED, "full": "Dawn in a square."}, OPEN_BOX]).is_success
-    sha = pr.load_v2(scene)[1]
-    assert pr.draft_entries(store, "ch1-s002", sha)["orientation"]["verdict"] == "correct"
+    assert "data-v=correct aria-pressed=true data-saved" in page(client)
+    assert export._scene_card_for(data, "ch1-s002", store) == "an entry is marked wrong"
     r = review(client, [FIXED, REVIEW_TEXTS[1]], importance={"box:demo_002:3": "essential"},
                verdicts={"orientation": "correct"})  # fmt: skip
     assert r.is_success, r.text
@@ -1144,4 +1145,86 @@ def test_a_draft_on_an_older_pass2_is_announced_until_a_new_one_is_saved(scene, 
     (scene / "pass2.json").write_text(json.dumps({**DOC, "key": "k2"}), encoding="utf-8")
     assert "Unfinished draft." in page(client)
     save_draft(client)
+    assert "Unfinished draft." not in page(client)
+
+
+def wrong_then_fixed_in_a_draft(client):
+    review(client, importance={"box:demo_002:3": "essential"}, verdicts={"orientation": "wrong"})
+    save_draft(client, [FIXED, OPEN_BOX], verdicts={"orientation": "correct"})
+
+
+def card_of(data, store):
+    return export._scene_card_for(data, "ch1-s002", store)
+
+
+def revert(client, i):
+    r = client.post(f"/api/correction/{i}/revert")
+    assert r.is_success, r.text
+
+
+def test_undoing_the_fix_s_texts_never_exports_the_old_wrong_text(scene, data, store, client):
+    wrong_then_fixed_in_a_draft(client)
+    r = review(client, [FIXED, REVIEW_TEXTS[1]], importance={"box:demo_002:3": "essential"})
+    assert card_of(data, store)["entries"][0]["brief"] == "Dawn."  # the Correct came along
+    revert(client, r.json()["recorded"][0])
+    assert card_of(data, store) == "an entry is marked wrong"
+
+
+def test_typing_the_wrong_wording_back_takes_its_wrong_back(scene, data, store, client):
+    wrong_then_fixed_in_a_draft(client)
+    r = save_draft(client, [REVIEW_TEXTS[0], OPEN_BOX])
+    assert r.json()["verdicts"] == {"orientation": "wrong"}
+    assert card_of(data, store) == "an entry is marked wrong"
+
+
+def test_a_correct_text_edited_in_the_room_asks_again(scene, data, store, client):
+    review(client, importance={"box:demo_002:3": "essential"}, verdicts={"orientation": "correct"})
+    client.post("/api/scene/ch1-s002/pass2v2", json={"action": "texts", "entries": [FIXED, REVIEW_TEXTS[1]]})  # fmt: skip
+    assert "data-v=correct aria-pressed=true" not in page(client)
+
+
+def test_a_verdict_row_without_its_wording_still_counts(scene, data, store, client):
+    sha = pr.load_v2(scene)[1]
+    review(client, importance={"box:demo_002:3": "essential"})
+    store.add("ch1-s002", pr.VERDICT_T, "set", {"entries": {"orientation": "wrong"}}, based_on=sha)
+    assert card_of(data, store) == "an entry is marked wrong"
+    store.add("ch1-s002", pr.VERDICT_T, "set", {"entries": {"orientation": "correct"}}, based_on=sha)  # fmt: skip
+    assert "entries" in card_of(data, store)
+
+
+def test_a_draft_never_comes_back_over_newer_finished_texts(scene, store, client):
+    sha = pr.load_v2(scene)[1]
+    save_draft(client, [FIXED, OPEN_BOX])
+    first = review(client, importance={"box:demo_002:3": "essential"}).json()["recorded"][0]
+    second = review(client, [{**FIXED, "brief": "Noon."}, REVIEW_TEXTS[1]]).json()["recorded"][0]
+    revert(client, first)
+    assert pr.draft_entries(store, "ch1-s002", sha) == {}  # "Noon." is newer and stands
+    revert(client, second)
+    assert pr.draft_entries(store, "ch1-s002", sha) != {}
+
+
+def test_history_s_undo_of_the_revert_puts_the_draft_away_again(scene, store, client):
+    sha = pr.load_v2(scene)[1]
+    save_draft(client, [FIXED, OPEN_BOX])
+    first = review(client, importance={"box:demo_002:3": "essential"}).json()["recorded"][0]
+    back = store.revert(first)
+    assert pr.draft_entries(store, "ch1-s002", sha) != {}
+    store.undo_revert(back.id)
+    assert pr.draft_entries(store, "ch1-s002", sha) == {}
+
+
+def test_a_room_save_after_the_draft_came_back_does_not_put_it_away(scene, store, client):
+    sha = pr.load_v2(scene)[1]
+    save_draft(client, [FIXED, OPEN_BOX])
+    revert(client, review(client, importance={"box:demo_002:3": "essential"}).json()["recorded"][0])
+    later = [REVIEW_TEXTS[0], {**REVIEW_TEXTS[1], "brief": "A pouch."}]
+    client.post("/api/scene/ch1-s002/pass2v2", json={"action": "texts", "entries": later})
+    assert pr.draft_entries(store, "ch1-s002", sha)["orientation"] == {"brief": "Dawn."}
+
+
+def test_a_finished_review_on_the_new_pass2_ends_the_old_draft_s_note(scene, client):
+    save_draft(client)
+    (scene / "pass2.json").write_text(json.dumps({**DOC, "key": "k2"}), encoding="utf-8")
+    assert "Unfinished draft." in page(client)
+    review(client, importance={"box:demo_002:3": "essential"})
     assert "Unfinished draft." not in page(client)

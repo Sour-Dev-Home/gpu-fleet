@@ -2013,3 +2013,5 @@ which fill in the runbook's "Last drilled".
   - **A draft can leak through its neighbour.** The draft's text was hidden from the export, but its Correct verdict was not,
     so the old, Wrong text would have been exported. An independent reviewer found it by calling the export; the test named
     "never reaches the export" never did.
+  - **Patching each path did not end the leak.** Holding the verdict in the draft fixed one path; a second reviewer found two
+    more. Recording which wording a verdict judged, and checking it where it is read, closed all three.

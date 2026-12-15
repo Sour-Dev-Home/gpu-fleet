@@ -52,14 +52,14 @@
     return out;
   }
   // action "review" or "draft": every text; the verdicts when one changed, as the whole map. A review also sends the
-  // importance and the verdicts when a draft may hold them: a draft's answers take effect only with the review
+  // importance when one changed or a draft holds it: a draft's importance is not confirmed until a review says so
   function saveBody(action, texts, cur, saved, st) {
     const body = { action, base: st.base, texts: texts.map(x => ({ id: x.id, brief: cur.texts[x.id].brief,
       full: cur.texts[x.id].full, ...(x.proposes ? { importance: cur.imp[x.id] ?? null } : {}) })) };
     const c = changes(texts, cur, saved);
     if (action === "review" && (c.i || st.draft))
       body.importance = Object.fromEntries(texts.filter(x => x.proposes).map(x => [x.id, cur.imp[x.id]]));
-    if (c.v || (action === "review" && st.draft)) body.verdicts = Object.fromEntries(texts.filter(x => cur.ver[x.id]).map(x => [x.id, cur.ver[x.id]]));
+    if (c.v) body.verdicts = Object.fromEntries(texts.filter(x => cur.ver[x.id]).map(x => [x.id, cur.ver[x.id]]));
     return body;
   }
   // the page was opened on `saved`; the server now holds `fresh`. What the reviewer changed stays, the rest is taken over

@@ -22,12 +22,15 @@ Measured on chapter 1's pass 2 pages (8 scenes, 91 texts) and read in the code:
 3. **Save works at any time.** Finished texts go through the existing `review` action. Anything else is a new `draft`
    action, which writes a `pass2.draft` correction. The export, the queue and the listening room never read it.
    - A draft holds only the fields that differ from what is in effect, so a later edit in the room to another text shows.
-   - A finished review clears the draft with a `finished` row. That row counts only while the review's texts row stands,
-     so undoing the review, on the page or in History, brings the draft back.
-   - Verdicts take effect at once, so a Wrong counts for the whole chapter. One exception: a Correct or Unsure on a text
-     whose new wording is only in the draft waits in the draft. Otherwise it would release the old, Wrong text to the export.
+   - A finished review clears the draft with a `finished` row. Undoing that review, on the page or in History, brings the
+     draft back, unless newer finished texts stand.
+   - **Each verdict records the wording it judged** (a hash per text). A Wrong stands until a later answer judged the
+     wording in use; a Correct or Unsure counts only for its own wording. So a Wrong counts for the whole chapter at once,
+     and a Correct for a fix that is only a draft, or was undone, never releases the old text to the export.
+   - Verdict rows from before this ADR carry no wording and count as they did.
    - Each save carries what the page was opened on (the `pass2.json` hash and the rows in effect). If that changed, the
-     server answers 409; the page takes the new state over, keeps what was typed, and asks for a second Save.
+     server answers 409; the page takes the new state over, keeps what was typed, and asks for a second Save. If pass 2 ran
+     again, the saved draft counts as typed.
    - If the server's rules refuse finished texts, the page saves them as a draft and says why.
 4. **Only sampled texts ask for a verdict,** until any text in the chapter is Wrong; then every text asks, as the queue does.
 5. **The verdict judges the text as it is written now,** after the reviewer's edits.
@@ -42,6 +45,7 @@ Measured on chapter 1's pass 2 pages (8 scenes, 91 texts) and read in the code:
 | Verdict on the model's own text | measures the writer directly | a small fix would force a Wrong, which blocks the export and the chapter |
 
 ## Consequences
+- A text edited in the listening room after its verdict asks for a new one, and an earlier Wrong on it counts again.
 - **Trade-off: verdicts no longer measure the model.** A fixed text is Correct. The saved edits still show what was changed.
 - **Trade-off: an unsampled text cannot be marked Wrong** while the chapter has no Wrong; the reviewer fixes its wording.
 - If the same text is edited in a draft and then in the room, the page shows the draft's wording until it is saved.
