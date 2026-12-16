@@ -2085,7 +2085,7 @@ which fill in the runbook's "Last drilled".
   ones, and a merge was forgotten after a chapter where only one of its names speaks. "Who is the same person" was the
   hard part: it was right only once it was worked out for all names together, not one name at a time.
 
-## 2026-12-16: Claude usage rings on the Pipeline page (ADR 0111, Proposed)
+## 2026-12-16: Claude usage rings on the Pipeline page (ADR 0111)
 - **Built:** describe and pass 2 show a tokens ring (their share of the chapter's Claude tokens) and, while running, the
   5-hour and weekly rings. Counts come from files (describe's saved `usage`, every Claude row of `pass2-runs.jsonl`);
   limits come from `rate_limit_event` lines in the stream, printed by the worker as `::limits` and kept in memory.

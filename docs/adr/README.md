@@ -115,7 +115,7 @@ updated to point to it.
 | [0108](0108-ci-pins-terraform-and-its-providers.md) | CI runs one named Terraform and only providers a committed lock file names; a failed `init` stops the step | Accepted |
 | [0109](0109-a-new-chapter-borrows-calibration-and-places-script-only-scenes.md) | A new chapter borrows the nearest chapter's calibration and says so; scenes with lines but no event file are placed by voice | Accepted |
 | [0110](0110-a-chapter-runs-from-fleet-review-one-step-at-a-time.md) | A chapter runs from fleet-review, video to export: nine fixed steps, one at a time, with progress read from files and one line per item | Accepted |
-| [0111](0111-claude-usage-rings-on-the-pipeline-page.md) | The Pipeline page shows a step's Claude tokens and the 5-hour and weekly windows as small rings, only on describe and pass 2 (amends 0091 and 0110) | Proposed |
+| [0111](0111-claude-usage-rings-on-the-pipeline-page.md) | The Pipeline page shows a step's Claude tokens and the 5-hour and weekly windows as small rings, only on describe and pass 2 (amends 0091 and 0110) | Accepted |
 
 The decisions by theme, with the reasoning in short form, are in [docs/decisions.md](../decisions.md).
 
