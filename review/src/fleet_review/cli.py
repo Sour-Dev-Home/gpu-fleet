@@ -143,7 +143,7 @@ def main(argv: list[str] | None = None) -> int:
         for path in paths:
             print(f"  {path}")
         chapters = sum(1 for path in paths if path.name == "borders.confirmed.json")
-        for_mod = [p for p in paths if p.parent.parent.name == MOD]
+        for_mod = [p for p in paths if p.relative_to(a.data).parts[1:2] == (MOD,)]
         scene_cards = sum(1 for p in paths if p.name == "scene-card.json") - len(for_mod)
         print(
             f"{chapters} chapter border file(s), {len(paths) - chapters - scene_cards - len(for_mod)} card file(s)"
@@ -151,7 +151,7 @@ def main(argv: list[str] | None = None) -> int:
         if scene_cards:
             print(f"{scene_cards} scene card(s) (scene-card-v2)")
         for folder in sorted({p.parent.parent for p in for_mod}):
-            print(f"for the mod, copy into its data folder: {folder}")
+            print(f"for the mod, copy over its data/{MOD} folder (delete that one first): {folder}")
         after_export(
             a.data, os.environ
         )  # only when FLEET_REVIEW_BACKUP_SCRIPT is set; warns, never fails

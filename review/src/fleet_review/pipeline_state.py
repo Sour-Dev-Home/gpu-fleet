@@ -10,7 +10,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from . import bible, leftovers, listen, pass2review, pass2rules
-from .export import _scene_card_for, mod_cards
+from .export import _scene_card_for, mod_cards, outdated
 from .runner import PASS1, SCENE, Runner, _rows, check_chapter
 from .security import inside
 from .sources import SourceError, load_scenes
@@ -353,11 +353,16 @@ def facts(
     todo = next((i["scene"] for i in reviewed.items if not i["done"]), told[0] if told else None)
     url = f"/scene/{todo}/pass2" if todo else f"/chapter/{chapter}"
     out["review"] = Fact(reviewed.done, reviewed.total, reviewed.items, url=url)
-    good, bad = mod_cards(data, cards, {s: (v.borders.chapter, v.borders.event) for s, v in views.items()})  # fmt: skip
+    good, bad = mod_cards(data, cards, {s: (v.borders.chapter, v.borders.event, v.borders.kind) for s, v in views.items()})  # fmt: skip
     same = {
         s: s in good and _doc(data / s / "scene-card.json") == c and _doc(good[s][0]) == good[s][1]
         for s, c in cards.items()
     }
     why = "; ".join(f"{s}: {reason}" for s, reason in bad.items())
-    out["export"] = replace(_sum(flags(same)), note=f"No card for the mod: {why}." if why else None)
+    notes = [f"No card for the mod: {why}."] if why else []
+    old = [p.parent.name for p in outdated(data, good, chapter)]
+    if old:
+        notes.append(f"Export removes outdated cards from the mod's folder: {', '.join(old)}.")
+    fact = _sum(flags(same))
+    out["export"] = replace(fact, total=fact.total + len(old), note=" ".join(notes) or None)
     return out

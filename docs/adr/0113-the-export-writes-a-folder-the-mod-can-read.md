@@ -1,6 +1,6 @@
 # 0113. The export writes a folder the mod can read
 
-**Status:** Proposed
+**Status:** Accepted
 **Date:** 2026-12-16
 **Amends:** [0067](0067-pass2-v2-typed-entries-dialogue-importance-bible.md) (the mod's copy of a scene card)
 
@@ -16,15 +16,17 @@ Both sides had `scene-card-v2` in their docs. Nobody had read an exported file w
 1. The export also writes `<chapter>/scene-cards/<event>/scene-card.json`, one folder to copy into the mod's `data`.
    `scene` is the game's event name, and in a movie `silent` becomes `cue`. Everything else is the same.
 2. `<scene>/scene-card.json` stays as the review's own record, with our ids.
-3. A scene with no usable event name gets no card for the mod, and neither do two scenes of one event, which would
-   overwrite each other. The export and the Export step say so.
-4. The Export step is done only when both files are current, so a chapter exported before this asks to be exported again.
+3. A scene with no usable event name gets no card for the mod, nor one whose texts are for the other kind of scene, nor
+   two scenes of one event, in any chapter, since all go to one folder. The export and the Export step say so.
+4. The export removes a card that no scene has now (renamed, reopened or in a clash): the mod would still play it.
+5. The Export step is done only when both files are current and no outdated card is left, so a chapter exported before
+   this asks to be exported again.
 
-A movie cue's `at` counts from the start of our cut, which a person set by eye. The mod compares it with the movie
-file's own clock, by its own reading from the first frame, so a cut that starts late shifts every cue. Neither is proven in
-the game: `[NEEDS VERIFICATION]`. The fix needs one offset per movie, which the mod could log at each subtitle. An in-engine
-`silent` entry stays `silent`: the mod ignores it (its ADR 0031), and folding it into the box before would tell the player
-too early.
+A movie cue's `at` counts from the start of our cut; the mod compares it with the movie file's own clock. A cut that
+starts late would shift every cue, so chapter 1's four movies were checked against the subtitle times in the game's files:
+all start within about 0.2 s of the movie, and need no offset. That the mod's clock in the running game matches those times
+is still `[NEEDS VERIFICATION]`. An in-engine `silent` entry stays `silent`: the mod ignores it (its ADR 0031), and folding
+it into the box before would tell the player too early.
 
 ## Trade-offs
 | Chosen | Rejected | What we give up | Revisit when |

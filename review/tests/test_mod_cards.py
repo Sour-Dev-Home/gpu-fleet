@@ -1,6 +1,7 @@
 """The mod's version of a scene card (ADR 0113): its file name, its entry types, and when there is none."""
 
 import json
+import shutil
 
 import pytest
 from fleet_review import cli, export, pipeline_state
@@ -32,12 +33,16 @@ def test_an_in_engine_silent_entry_stays_silent():
 
 @pytest.mark.parametrize("event", ["", "../evil", "a/b", "a b", "Demo_001"])
 def test_a_name_that_is_not_a_game_file_gets_no_card(tmp_path, event):
-    good, bad = export.mod_cards(tmp_path, {"s": MOVIE}, {"s": ("ch1", event)})
+    good, bad = export.mod_cards(tmp_path, {"s": MOVIE}, {"s": ("ch1", event, "movie")})
     assert good == {} and bad == {"s": "no game event name"}
 
 
 def test_two_scenes_of_one_event_get_no_card(tmp_path):
-    where = {"a": ("ch1", "demo_001"), "b": ("ch1", "demo_001"), "c": ("ch1", "demo_002")}
+    where = {
+        "a": ("ch1", "demo_001", "movie"),
+        "b": ("ch1", "demo_001", "movie"),
+        "c": ("ch1", "demo_002", "movie"),
+    }
     good, bad = export.mod_cards(tmp_path, {"a": MOVIE, "b": "pass 2 not reviewed", "c": MOVIE}, where)  # fmt: skip
     assert list(good) == ["c"]  # b has no card yet, but would overwrite a's once it does
     assert bad == {"a": "demo_001 is also the event of b"}
@@ -83,3 +88,135 @@ def test_the_export_step_says_why_the_mod_gets_no_card(data, store, monkeypatch)
     got = pipeline_state.facts(data, "ch1", store, Runner(data, env={}), lambda s: False)["export"]
     assert got.note == "No card for the mod: ch1-s002: no game event name."
     assert not got.complete
+
+
+EVENT = "e01_007_001"
+
+
+def step(data, store):
+    return pipeline_state.facts(data, "ch1", store, Runner(data, env={}), lambda s: False)["export"]
+
+
+def scene_done(data, store):
+    return {i["scene"]: i["done"] for i in step(data, store).items}["ch1-s002"]
+
+
+def change_scene(data, **values):
+    path = data / "ch1" / "borders.json"
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    next(s for s in doc["scenes"] if s["scene"] == "ch1-s002").update(values)
+    path.write_text(json.dumps(doc), encoding="utf-8")
+
+
+def on_disk(data):
+    return sorted(p.parent.name for p in data.glob("*/scene-cards/*/scene-card.json"))
+
+
+def test_an_outdated_card_is_removed_and_holds_the_step_open(data, store, capsys):
+    reviewed(data, store)
+    old = data / "ch0" / "scene-cards" / "e00_001_001" / "scene-card.json"  # its chapter is gone
+    old.parent.mkdir(parents=True)
+    old.write_text("{}", encoding="utf-8")
+    mine = data / "ch1" / "scene-cards" / "e09_009_009" / "scene-card.json"  # renamed since
+    mine.parent.mkdir(parents=True)
+    mine.write_text("{}", encoding="utf-8")
+    before = step(data, store)
+    assert before.total == len(before.items) + 1
+    assert "e09_009_009" in before.note and "e00_001_001" not in before.note
+    assert cli.main(["export", "--data", str(data)]) == 0
+    assert on_disk(data) == [EVENT] and not mine.parent.exists()
+    said = capsys.readouterr().out
+    assert "removed an outdated card for the mod: ch1/scene-cards/e09_009_009" in said
+    after = step(data, store)
+    assert after.total == len(after.items) and after.note is None
+
+
+def test_a_scene_that_loses_its_review_loses_its_card(data, store, capsys):
+    reviewed(data, store)
+    assert cli.main(["export", "--data", str(data)]) == 0
+    assert on_disk(data) == [EVENT]
+    path = data / "ch1-s002" / "pass2.json"
+    path.write_text(path.read_text(encoding="utf-8") + "\n", encoding="utf-8")
+    assert cli.main(["export", "--data", str(data)]) == 0
+    assert on_disk(data) == []
+
+
+def test_a_second_scene_of_the_event_takes_the_card_away(data, store, capsys):
+    reviewed(data, store)
+    assert cli.main(["export", "--data", str(data)]) == 0
+    path = data / "ch1" / "borders.json"
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    other = next(s for s in doc["scenes"] if s["scene"] != "ch1-s002")
+    other["event"] = EVENT
+    path.write_text(json.dumps(doc), encoding="utf-8")
+    capsys.readouterr()
+    assert cli.main(["export", "--data", str(data)]) == 0
+    assert on_disk(data) == []
+    assert f"ch1-s002: no card for the mod: {EVENT} is also the event of" in capsys.readouterr().out
+
+
+def test_the_step_reopens_when_either_file_differs(data, store):
+    reviewed(data, store)
+    assert cli.main(["export", "--data", str(data)]) == 0
+    assert scene_done(data, store) == 1
+    for path in (data / "ch1" / "scene-cards" / EVENT, data / "ch1-s002"):
+        file = path / "scene-card.json"
+        good = file.read_text(encoding="utf-8")
+        file.write_text(json.dumps({**json.loads(good), "kind": "other"}), encoding="utf-8")
+        assert scene_done(data, store) == 0
+        file.write_text(good, encoding="utf-8")
+    assert scene_done(data, store) == 1
+
+
+def test_a_clash_with_another_chapter_is_seen(data, store):
+    reviewed(data, store)
+    doc = json.loads((data / "ch1" / "borders.json").read_text(encoding="utf-8"))
+    one = next(s for s in doc["scenes"] if s["scene"] == "ch1-s002")
+    (data / "ch9").mkdir()
+    other = {**doc, "chapter": "ch9", "scenes": [{**one, "scene": "ch9-s001"}]}
+    (data / "ch9" / "borders.json").write_text(json.dumps(other), encoding="utf-8")
+    assert step(data, store).note == f"No card for the mod: ch1-s002: {EVENT} is also the event of ch9-s001."  # fmt: skip
+
+
+def test_names_clash_whatever_their_case(tmp_path):
+    where = {"a": ("ch1", "demo_001", "movie"), "b": ("ch1", "DEMO_001", "movie")}
+    good, bad = export.mod_cards(tmp_path, {"a": MOVIE, "b": "pass 2 not reviewed"}, where)
+    assert good == {} and bad == {"a": "demo_001 is also the event of b"}
+
+
+def test_a_null_event_is_a_reason_not_a_crash(data, store, capsys):
+    reviewed(data, store)
+    change_scene(data, event=None)
+    assert cli.main(["export", "--data", str(data)]) == 0
+    assert "ch1-s002: no card for the mod: no game event name" in capsys.readouterr().out
+    assert step(data, store).note == "No card for the mod: ch1-s002: no game event name."
+
+
+def test_a_card_of_another_kind_than_the_scene_is_refused(tmp_path):
+    good, bad = export.mod_cards(tmp_path, {"a": MOVIE}, {"a": ("ch1", "demo_001", "evt")})
+    assert good == {} and bad == {"a": "its texts are for a movie scene, the scene is evt"}
+
+
+def test_the_counts_hold_in_a_folder_named_like_the_mod_s(data, store, capsys, tmp_path_factory):
+    reviewed(data, store)
+    there = tmp_path_factory.mktemp("other") / "scene-cards"
+    shutil.copytree(data, there)
+    assert cli.main(["export", "--data", str(there)]) == 0
+    said = capsys.readouterr().out
+    assert "1 scene card(s)" in said and "0 card file(s)" in said
+    assert said.count("copy") == 1
+    assert "not reviewed yet, so no card for the mod" in said
+
+
+def test_a_leftover_is_not_counted_as_a_scene_to_review(data, store, capsys):
+    def waiting():
+        capsys.readouterr()
+        assert cli.main(["export", "--data", str(data)]) == 0
+        return [x for x in capsys.readouterr().out.splitlines() if "not reviewed yet" in x]
+
+    before = waiting()
+    sha = json.loads((data / "ch1" / "borders.json").read_text(encoding="utf-8"))["source_sha256"]
+    value = {"chapter": "ch1", "as": "scene", "start": 1.0, "end": 4.0, "source_sha256": sha}
+    store.add("ch1-x001", "leftover", "set", value, based_on=sha)
+    assert "ch1-x001" in export.scene_views(export.load_scenes(data, store), store)
+    assert before and waiting() == before

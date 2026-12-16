@@ -2118,5 +2118,9 @@ which fill in the runbook's "Last drilled".
   but reading an exported file with the mod's own parser showed 8 of 8 scenes under the wrong name and 64 movie
   descriptions of a type it skips.
 - **Built:** the export also writes a folder in the mod's layout. It refuses two scenes of one event.
-- **Still open:** what a movie time counts from. Our cuts are set by eye, so each movie may be off by a constant.
+- **Movie times checked:** the game's files hold each subtitle's time. All four movies start within about 0.2 s of our cuts.
+- **What that check found:** one scene covered 8 s of a 78 s movie; the rest had been kept as a leftover. Joined, its 18 clips
+  were byte-identical to clips already analysed, so no GPU time. Our audio match had placed 6 of its 9 lines, two starts
+  about 9 s early.
+- **What the review found:** the first version only added files, so a renamed scene's old card would still reach the mod.
 - **Learned:** a shared format name is not a contract. Test one real file through the consumer before scaling to a chapter.
