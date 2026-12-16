@@ -1,6 +1,6 @@
 # 0111. Claude usage on the Pipeline page, as small rings
 
-**Status:** Proposed
+**Status:** Accepted (by the maintainer, 2026-12-16)
 **Date:** 2026-12-16
 **Amends:** [0091](0091-fleet-review-design-system-inventory-and-rules.md) (a new component kind, the usage ring) and
 [0110](0110-a-chapter-runs-from-fleet-review-one-step-at-a-time.md) (what a status read and a command's output carry).

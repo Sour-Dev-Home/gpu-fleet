@@ -44,7 +44,7 @@ Per-page audits fix one page (the bible audit, ADR 0089) but leave nothing the n
 
 ## Amendments
 
-- **2026-12-16, [ADR 0111](0111-claude-usage-rings-on-the-pipeline-page.md) (Proposed):** one new component kind, the
+- **2026-12-16, [ADR 0111](0111-claude-usage-rings-on-the-pipeline-page.md) (Accepted):** one new component kind, the
   **usage ring** (`.pl-use figure`: a 72 px ring, a short number inside, a name and a small line beside it). Its
   near-the-limit state uses `--fleet-conflict`, the existing meaning of a problem. It is in the inventory under "Rows,
   cards and callouts" and appears only on the Pipeline page's two Claude steps.
