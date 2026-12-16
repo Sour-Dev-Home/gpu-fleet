@@ -2084,3 +2084,14 @@ which fill in the runbook's "Last drilled".
   more. Among them: one located scene dropped the shots of every other scene, the limit of 12 shots could drop the located
   ones, and a merge was forgotten after a chapter where only one of its names speaks. "Who is the same person" was the
   hard part: it was right only once it was worked out for all names together, not one name at a time.
+
+## 2026-12-16: Claude usage rings on the Pipeline page (ADR 0111, Proposed)
+- **Built:** describe and pass 2 show a tokens ring (their share of the chapter's Claude tokens) and, while running, the
+  5-hour and weekly rings. Counts come from files (describe's saved `usage`, every Claude row of `pass2-runs.jsonl`);
+  limits come from `rate_limit_event` lines in the stream, printed by the worker as `::limits` and kept in memory.
+- **Learned:** a field Claude Code does not document (`unifiedWindows`) can still be used if it is treated as untrusted
+  and its loss costs only a ring. Counting every pass 2 run, not the latest, answers "what was spent". Pass 2 had to
+  switch from `json` to `stream-json` to get events at all; one real call on an invented scene showed its result event
+  carries the same fields. Splitting that stream with `splitlines()` would have broken on U+2028 inside an answer.
+- **Numbers:** measured so far, only pass 2 on chapter 1: about 562,000 tokens (ADR 0106). Describe's total and the
+  real share are for the first real run to show; the mockup's 3.3M and 96% were invented. No cost, no extra Claude call.

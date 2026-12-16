@@ -943,7 +943,8 @@ def pipeline_page(chapter: str, placed: bool) -> str:
         "<p class=pl-time id=pl-time></p></div>"
         "<div class=progress-bar id=pl-bar role=progressbar aria-labelledby=pl-h aria-valuemin=0 "
         "aria-valuemax=100><i id=pl-fill></i></div>"
-        "<p class=pl-phase id=pl-phase></p><div class=pl-body id=pl-body></div></div>"
+        "<p class=pl-phase id=pl-phase></p><div class=pl-use id=pl-use hidden></div>"
+        "<div class=pl-body id=pl-body></div></div>"
         "<p class=sr-only id=pl-say role=status aria-live=polite></p></section></div></div>"
     )
     nav = "<a href='/'>Queue</a>"

@@ -42,6 +42,13 @@ Per-page audits fix one page (the bible audit, ADR 0089) but leave nothing the n
 7. **Migration order:** the foundation, then the AA failures, then the queue, the story bible, and the rest, one PR per
    page.
 
+## Amendments
+
+- **2026-12-16, [ADR 0111](0111-claude-usage-rings-on-the-pipeline-page.md) (Proposed):** one new component kind, the
+  **usage ring** (`.pl-use figure`: a 72 px ring, a short number inside, a name and a small line beside it). Its
+  near-the-limit state uses `--fleet-conflict`, the existing meaning of a problem. It is in the inventory under "Rows,
+  cards and callouts" and appears only on the Pipeline page's two Claude steps.
+
 ## Consequences
 
 - A new component or colour meaning needs an amendment to this ADR and an inventory entry before a page uses it.

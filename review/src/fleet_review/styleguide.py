@@ -8,6 +8,7 @@ data-sg-measure; the light column's rest samples sit in [data-canon] (the canoni
 groups carry data-decision; DRIFT is JSON in script#sg-drift."""
 
 import json
+import math
 from dataclasses import dataclass
 from html import escape as esc
 from itertools import count
@@ -506,7 +507,33 @@ def _rows(ids: _Ids, light: bool) -> str:
                     )
                 ],
             ),
+            _row(
+                "Usage ring (ADR 0111)",
+                ".pl-use figure",
+                [
+                    _cell("tokens", _ring(96, "3.3M", "Tokens", "96% of this chapter")),
+                    _cell("limit", _ring(34, "34%", "5-hour limit", "resets 6:00 PM")),
+                    _cell(
+                        "near the limit",
+                        _ring(
+                            91, "91%", "5-hour limit", "near the limit, resets 6:00 PM", near=True
+                        ),
+                    ),
+                ],
+            ),
         ]
+    )
+
+
+def _ring(pct: int, mid: str, name: str, sub: str, *, near: bool = False) -> str:
+    """The Pipeline page's usage ring as pipeline-plan.js ringsHtml draws it (ADR 0111), with invented numbers."""
+    c = 2 * math.pi * 32
+    return (
+        f"<div class=stage><div class=pl-use><figure{' class=near' if near else ''}>"
+        f"<svg viewBox='0 0 72 72' role=img aria-label='{esc(name)}: {esc(mid)}, {esc(sub)}'>"
+        "<circle class=t cx=36 cy=36 r=32 /><circle class=v cx=36 cy=36 r=32 transform='rotate(-90 36 36)' "
+        f"stroke-dasharray='{max(pct, 1) / 100 * c:.2f} {c:.2f}' /><text x=36 y=36>{esc(mid)}</text></svg>"
+        f"<figcaption>{esc(name)}<small>{esc(sub)}</small></figcaption></figure></div></div>"
     )
 
 

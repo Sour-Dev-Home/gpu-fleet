@@ -98,6 +98,15 @@ def test_the_inventory_shows_every_canonical_kind_in_both_themes():
     )
 
 
+def test_the_inventory_shows_the_usage_ring_calm_and_near_the_limit():  # ADR 0111
+    html = styleguide.page()
+    assert ">Usage ring (ADR 0111)" in html
+    assert (
+        html.count("<figure class=near>") == 2 and "near the limit, resets" in html
+    )  # light and dark
+    assert "<div class=stage><div class=pl-use><figure><svg" in html
+
+
 def test_a_problem_pill_is_shown_on_the_stage():  # ADR 0091: --fleet-conflict
     html = styleguide.page()
     assert "<div class=stage><span data-sg-measure class='pill bad'>conflict</span></div>" in html

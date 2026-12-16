@@ -12,7 +12,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from . import dense, pass1
+from . import dense, limits, pass1
 from .loop import JobFailed
 from .packaged import load_prompt
 
@@ -102,7 +102,7 @@ def _parse(stdout: str) -> tuple[set[str], dict | None]:
     asked: dict[str, str] = {}  # Read tool_use id -> frame name
     read: set[str] = set()
     result = None
-    for line in stdout.splitlines():
+    for line in stdout.split("\n"):  # not splitlines: JSON text may hold U+2028 and the like
         try:
             ev = json.loads(line)
         except ValueError:
@@ -161,6 +161,7 @@ def describe_piece(clip: Path, sha256: str, run=subprocess.run) -> dict:
             names.append(name)
         prompt = load_prompt(VERSION).replace("{files}", " ".join(names))
         failure: DescribeError | None = None
+        spent: dict[str, int] = {}  # both attempts: a retried call was paid for too
         # Never the metered API (a key here would bill it) and never the broker's admin token.
         env = child_env()
         for _attempt in range(2):
@@ -180,6 +181,12 @@ def describe_piece(clip: Path, sha256: str, run=subprocess.run) -> dict:
             except subprocess.TimeoutExpired:
                 raise BadAnswer("timeout") from None
             read, result = _parse(proc.stdout or "")
+            limits.report(
+                proc.stdout or ""
+            )  # the subscription's 5-hour and weekly readings (ADR 0111)
+            for k, v in ((result or {}).get("usage") or {}).items():
+                if k.endswith("_tokens") and isinstance(v, int):
+                    spent[k] = spent.get(k, 0) + v
             got = sum(1 for n in names if n in read)
             bad = result is None or result.get("is_error") or result.get("subtype") != "success"
             if bad or got == 0:
@@ -202,7 +209,7 @@ def describe_piece(clip: Path, sha256: str, run=subprocess.run) -> dict:
                 "input_sha256": sha256,
                 "frame_times": [f.time for f in frames],
                 "text": text,
-                "usage": result.get("usage", {}),
+                "usage": {**(result.get("usage") or {}), **spent},
             }
         assert failure is not None
         raise failure

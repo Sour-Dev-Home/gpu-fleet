@@ -107,6 +107,64 @@
     return scenes.map(s => ({ scene: s.scene, left: (100 * (s.start - lo)) / (hi - lo || 1), width: (100 * (s.end - s.start)) / (hi - lo || 1) }));
   }
 
+  // ---- Claude usage rings (ADR 0111). Only the two steps that call Claude have any. ----
+  const whole = x => typeof x === "number" && Number.isFinite(x);
+  const CLAUDE = ["describe", "pass2"];
+  const WINDOWS = { five_hour: "5-hour limit", seven_day: "Weekly limit" };
+
+  // 940, 12k, 1.2M
+  function short(n) {
+    const tidy = (x, unit) => (x < 10 ? String(Math.round(x * 10) / 10) : String(Math.round(x))) + unit;
+    if (n < 1000) return String(n);
+    if (n < 999500) return tidy(n / 1e3, "k");
+    return tidy(n / 1e6, "M");
+  }
+
+  const text = (ms, opt) => new Date(ms).toLocaleString("en-US", opt).replace(/\s/g, " ");
+
+  // "6:00 PM" for the 5-hour window (with the day when it is not today), the weekday for the weekly one.
+  function resetWord(key, resetsAt, nowMs) {
+    const ms = resetsAt * 1000;
+    if (key === "seven_day") return text(ms, { weekday: "long" });
+    const hour = text(ms, { hour: "numeric", minute: "2-digit" });
+    return new Date(ms).toDateString() === new Date(nowMs).toDateString() ? hour : `${text(ms, { weekday: "short" })} ${hour}`;
+  }
+
+  // The rings under a step's numbers: [{kind, pct, mid, name, sub, near}]. Nothing known is no ring, never a 0.
+  function rings(step, steps, nowMs) {
+    if (!CLAUDE.includes(step.key)) return [];
+    const out = [];
+    const spent = s => (whole(s.tokens) && s.tokens > 0 ? s.tokens : 0);
+    if (spent(step) && step.status !== "waiting") {
+      const total = steps.filter(s => CLAUDE.includes(s.key)).reduce((a, s) => a + spent(s), 0);
+      const share = (100 * spent(step)) / total;
+      out.push({
+        kind: "tokens", pct: share < 1 ? 0 : Math.round(share), mid: short(spent(step)), name: "Tokens", near: false,
+        sub: spent(step) === total ? "all of this chapter so far" : share < 1 ? "under 1% of this chapter" : `${Math.round(share)}% of this chapter`,
+      });
+    }
+    if (step.status === "running" && Array.isArray(step.limits)) {
+      for (const key of Object.keys(WINDOWS)) {
+        const w = step.limits.find(x => x && x.key === key);
+        if (!w || !whole(w.percent) || w.percent < 0 || w.percent > 100 || !whole(w.resets_at) || w.resets_at * 1000 <= nowMs) continue;
+        const near = w.near === true, when = `resets ${resetWord(key, w.resets_at, nowMs)}`;
+        out.push({ kind: key, pct: w.percent, mid: `${w.percent}%`, name: WINDOWS[key], sub: near ? `near the limit, ${when}` : when, near });
+      }
+    }
+    return out;
+  }
+
+  // One ring as markup: the track, the arc, the number in the middle, and the words beside it.
+  function ringsHtml(list) {
+    const c = 2 * Math.PI * 32;
+    return list.map(r => {
+      const arc = (Math.max(Math.min(r.pct, 100), 1) / 100) * c;
+      return `<figure${r.near ? ' class="near"' : ""}><svg viewBox="0 0 72 72" role="img" aria-label="${esc(r.name)}: ${esc(r.mid)}, ${esc(r.sub)}">`
+        + `<circle class="t" cx="36" cy="36" r="32"/><circle class="v" cx="36" cy="36" r="32" transform="rotate(-90 36 36)" stroke-dasharray="${arc.toFixed(2)} ${c.toFixed(2)}"/>`
+        + `<text x="36" y="36">${esc(r.mid)}</text></svg><figcaption>${esc(r.name)}<small>${esc(r.sub)}</small></figcaption></figure>`;
+    }).join("");
+  }
+
   // When to ask again; null: when the page is next looked at.
   const nextPoll = view => view.steps.some(s => s.status === "running") ? POLL_MS : view.busy ? BUSY_MS : null;
 
@@ -115,5 +173,5 @@
     return { wait: RETRY_MS, say: failures === 0 ? "Could not read the progress. Trying again." : null };
   }
 
-  root.PipelinePlan = { PILLS, esc, clock, percent, current, shown, action, sub, count, time, rows, hasGrid, seen, castRows, spans, nextPoll, pollError };
+  root.PipelinePlan = { PILLS, esc, clock, percent, current, shown, action, sub, count, time, rows, hasGrid, seen, castRows, spans, short, rings, ringsHtml, nextPoll, pollError };
 })(globalThis);
