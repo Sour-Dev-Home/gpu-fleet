@@ -43,6 +43,7 @@
     if (step.key === "video" && step.status === "yours")
       return { word: "Use this video", primary: true, kind: "pick", why: picked ? null : "Pick a video." };
     if (step.status === "yours") return { word: openWord(step), primary: true, kind: "open", url: step.url };
+    if (step.key === "video") return null; // its file is gone: the message names it
     const word = { ready: "Start", failed: "Retry", stopped: "Start" }[step.status];
     return word ? { word, primary: true, kind: "start", why: busy || null } : null;
   }
@@ -54,10 +55,14 @@
     return PILLS[step.status] && step.status !== "done" ? PILLS[step.status][1] : "";
   }
 
-  // The big number. Listening counts minutes heard, not scenes.
+  // The big number, or null while there is nothing true to count: before its first line a command's total is 0, and a
+  // step whose scenes, shots or cast are not known yet has a stand-in total.
   function count(step) {
-    if (step.key === "scenes" && step.phase === "Listening")
-      return { n: String(Math.round(Number(step.item || 0) / 60)), of: "minutes heard" };
+    if (step.total === 0) return null;
+    if (step.phase === "Listening") return { n: String(Math.round(Number(step.item || 0) / 60)), of: "minutes heard" };
+    if (step.phase === "Cutting shots") return { n: String(step.done), of: `of ${step.total} scenes cut` };
+    if (["scenes", "cast"].includes(step.key) && step.done === 0 && step.total === 1) return null;
+    if (step.items.some(i => i.total === 0)) return null;
     if (step.key === "scenes" && step.status === "done") return { n: String(step.total), of: "scenes found" };
     if (step.key === "export" && step.status === "done") return { n: "Ready for the mod", of: "" };
     return { n: String(step.done), of: `of ${step.total} ${step.unit}` };
@@ -81,6 +86,9 @@
       return { scene: i.scene, percent: i.total ? Math.min(100, (100 * i.done) / i.total) : 0, says };
     });
   }
+
+  // Pass 1 shows its shots once any scene is cut, whatever has been read.
+  const hasGrid = step => step.key === "pass1" && step.items.some(i => i.total > 0);
 
   // Pass 1's grid: how many of each scene's pictures to show.
   const seen = step => Object.fromEntries(step.items.map(i => [i.scene, i.done]));
@@ -107,5 +115,5 @@
     return { wait: RETRY_MS, say: failures === 0 ? "Could not read the progress. Trying again." : null };
   }
 
-  root.PipelinePlan = { PILLS, esc, clock, percent, current, shown, action, sub, count, time, rows, seen, castRows, spans, nextPoll, pollError };
+  root.PipelinePlan = { PILLS, esc, clock, percent, current, shown, action, sub, count, time, rows, hasGrid, seen, castRows, spans, nextPoll, pollError };
 })(globalThis);

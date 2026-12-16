@@ -2057,5 +2057,8 @@ which fill in the runbook's "Last drilled".
   they left out.
 - **What 47 passing browser checks did not see:** the done tick was a black blob, invisible in the dark theme. Only the
   screenshots showed it. A check that reads text and counts elements says nothing about how a page looks.
+- **A simulation only tests what its author imagined:** the browser check never sent "Cutting shots" or "Fetching results".
+  With the real runner, pass 1 would have fallen from 231 of 231 to 0 and dropped every picture as reading ended. A
+  reviewer comparing the page with the real answers found that, and three more like it.
 - **Finding a chapter's end by voice:** chapter 2's last scene has no match in 3 h 40 min of transcript. Six single lines
   matched, hours apart, which is what chance looks like; a real scene gave 4 to 28 lines within minutes.

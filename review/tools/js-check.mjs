@@ -2034,6 +2034,19 @@ test("pipeline: numbers, times and the line", () => {
   assert.deepEqual(rows.map(r => r.says), ["written", "writing", "waiting"]);
 });
 
+test("pipeline: no number where nothing is counted yet", () => {
+  const count = (key, over) => plain(PP.count(pstep(key, over)));
+  const uncut = [{ scene: "a", done: 0, total: 0 }, { scene: "b", done: 0, total: 4 }];
+  assert.equal(count("pass2", { status: "running", phase: "Writing", total: 0 }), null);
+  assert.equal(count("scenes", { total: 1 }), null, "a stand-in total");
+  assert.equal(count("cast", { total: 1 }), null, "a stand-in total");
+  assert.equal(count("pass1", { total: 5, items: uncut }), null, "one scene is not cut yet");
+  assert.deepEqual(count("pass1", { status: "running", phase: "Cutting shots", done: 1, total: 2, items: uncut }), { n: "1", of: "of 2 scenes cut" });
+  assert.equal(PP.hasGrid(pstep("pass1", { items: uncut })), true, "cut, though nothing is read");
+  assert.equal(PP.hasGrid(pstep("pass1", { items: [uncut[0]] })), false);
+  assert.equal(PP.action(pstep("video", { status: "failed" }), null, null), null, "no Retry for a file that is gone");
+});
+
 test("pipeline: polling, and text that is not markup", () => {
   assert.equal(PP.nextPoll({ busy: null, steps: stepsAt("pass1", { status: "running" }) }), 1000);
   assert.equal(PP.nextPoll({ busy: "A run is going.", steps: stepsAt("pass1") }), 3000);

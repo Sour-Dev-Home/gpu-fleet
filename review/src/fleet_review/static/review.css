@@ -1924,7 +1924,7 @@ p.empty { margin: var(--space-4) 0; padding: 0; color: var(--muted); }
 .sg-sample .toast { position: static; transform: none; opacity: 1; }
 .sg-sample figure.tile { width: 14rem; } /* about a tile of the bible's four-column grid at 1440 */
 /* ADR 0110: the Pipeline page. The steps on the left, the open step's progress on the stage */
-.pl [hidden], .pl-top [hidden] { display: none; }
+.pl [hidden], #pl-chapter[hidden] { display: none; }
 .pl { display: grid; grid-template-columns: 17rem minmax(0, 1fr); gap: var(--space-6); align-items: start; }
 .pl-top { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-2) var(--space-4); margin-bottom: var(--space-4); }
 .pl-top h1 { margin: 0; }

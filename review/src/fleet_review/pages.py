@@ -947,8 +947,8 @@ def pipeline_page(chapter: str, placed: bool) -> str:
         "<p class=sr-only id=pl-say role=status aria-live=polite></p></section></div></div>"
     )
     nav = "<a href='/'>Queue</a>"
-    if placed:
-        nav += f"<a href='/chapter/{quote(chapter, safe='')}'>Chapter</a>"
+    off = "" if placed else " hidden"  # pipeline.js shows it once Find scenes is done
+    nav += f"<a id=pl-chapter href='/chapter/{quote(chapter, safe='')}'{off}>Chapter</a>"
     return _page(
         f"Chapter {chapter} pipeline",
         body,

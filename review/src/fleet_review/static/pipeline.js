@@ -7,7 +7,7 @@
   const P = PipelinePlan, $ = id => document.getElementById(id), esc = P.esc;
   const chapter = top.dataset.chapter, api = `/api/chapter/${encodeURIComponent(chapter)}`;
   let view = null, chosen = null, key = null, picked = null, videos = null, shots = null, shotsFor = "";
-  let asked = 0, applied = -1, timer = null, failures = 0, sending = false, listing = false;
+  let asked = 0, applied = -1, timer = null, failures = 0, sending = false, listing = false, lost = null;
   const was = {}, drawn = {};
 
   // Set an element's HTML only when it changed.
@@ -23,13 +23,17 @@
   function drawSteps() {
     const html = view.steps.map((s, i) => {
       const inner = `<span class="n">${i + 1}</span><span><span class="name">${esc(s.label)}</span>`
-        + `<small>${esc(P.sub(s))}</small></span>${s.status === "done" ? '<svg class="ok-mark" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8.5l3.5 3.5L13 4.5"/></svg><span class="sr-only">done</span>' : ""}`;
+        + `<small data-sub="${s.key}"></small></span>${s.status === "done" ? '<svg class="ok-mark" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8.5l3.5 3.5L13 4.5"/></svg><span class="sr-only">done</span>' : ""}`;
       return s.status === "waiting"
         ? `<li><div class="wait">${inner}</div></li>`
         : `<li><button data-step="${s.key}"${s.key === key ? ' aria-current="step"' : ""}>${inner}</button></li>`;
     }).join("");
     const had = document.activeElement?.dataset?.step;
     if (put("pl-steps", html) && had) document.querySelector(`[data-step="${had}"]`)?.focus();
+    for (const s of view.steps) { // on their own: a percent that moves must not replace a button being pressed
+      const el = document.querySelector(`[data-sub="${s.key}"]`), says = P.sub(s);
+      if (el.textContent !== says) el.textContent = says;
+    }
   }
 
   function drawAction(s) {
@@ -42,6 +46,7 @@
   }
 
   function drawVideos(s) {
+    if (s.status === "failed") return put("pl-body", "");
     if (videos === null) {
       if (listing) return;
       listing = true;
@@ -65,7 +70,9 @@
   function needShots(tag) {
     if (shotsFor === tag) return shots;
     shotsFor = tag;
-    fetch(`${api}/shots`).then(r => r.ok ? r.json() : null).then(r => { if (r) { shots = r.scenes; draw(); } }).catch(() => {});
+    fetch(`${api}/shots`).then(r => r.ok ? r.json() : Promise.reject(new Error(String(r.status))))
+      .then(r => { if (shotsFor === tag) { shots = r.scenes; draw(); } }) // an older answer may land last
+      .catch(() => { if (shotsFor === tag) setTimeout(() => { shotsFor = ""; draw(); }, 5000); });
     return shots;
   }
 
@@ -94,7 +101,7 @@
   function drawBody(s) {
     if (s.key === "video") return drawVideos(s);
     if (s.key === "scenes") return drawTrack(s);
-    if (s.key === "pass1" && s.items.some(i => i.done)) return drawGrid(s);
+    if (P.hasGrid(s)) return drawGrid(s);
     if (s.key === "cast")
       return put("pl-body", list(P.castRows(s).map(r => `<li class="one"><span>${r.word}</span><span class="v">${r.done ? "done" : "to do"}</span></li>`)));
     if (s.key === "export" && s.status === "done") {
@@ -109,6 +116,7 @@
     key = got.key; chosen = got.chosen;
     const s = view.steps.find(x => x.key === key);
     drawSteps();
+    if (view.steps[1].status === "done") $("pl-chapter").hidden = false; // the chapter's own page exists now
     const done = view.steps.filter(x => x.status === "done").length;
     $("pl-over").textContent = `${done} of ${view.steps.length} steps done`;
     put("pl-h", esc(s.label));
@@ -122,8 +130,9 @@
     $("pl-said").hidden = !said;
     $("pl-said").textContent = said;
     const numbers = s.key !== "video", c = P.count(s), t = P.time(s);
-    $("pl-now").hidden = $("pl-bar").hidden = !numbers;
-    put("pl-count", `${esc(c.n)} <span>${esc(c.of)}</span>`);
+    $("pl-now").hidden = !numbers || !(c || t);
+    $("pl-bar").hidden = !numbers || !c;
+    put("pl-count", c ? `${esc(c.n)} <span>${esc(c.of)}</span>` : "");
     put("pl-time", t ? `<b>${t.now}</b> ${t.said}${t.left ? `<br>${t.left}` : ""}` : "");
     $("pl-phase").textContent = s.phase ? `${s.phase}${s.item && s.phase !== "Listening" ? ` · ${s.item}` : ""}` : "";
     $("pl-phase").hidden = !s.phase;
@@ -152,11 +161,15 @@
     const seq = ++asked;
     fetch(`${api}/pipeline`)
       .then(r => { if (!r.ok) throw Object.assign(new Error(), { status: r.status }); return r.json(); })
-      .then(r => { failures = 0; apply(seq, r); })
+      .then(r => {
+        if (lost && $("toast").textContent === lost) toastDismiss(); // an error stays until something takes it away
+        failures = 0; lost = null;
+        apply(seq, r);
+      })
       .catch(e => {
         if (seq < applied) return;
         const next = P.pollError(e.status ?? null, failures++);
-        if (next.say) toast(next.say, true);
+        if (next.say) { lost = next.say; toast(lost, true); }
         later(next.wait);
       });
   }
@@ -183,7 +196,11 @@
   top.addEventListener("change", e => {
     if (e.target.name === "video") { picked = { i: Number(e.target.value) }; draw(); }
   });
-  document.addEventListener("visibilitychange", () => document.hidden ? clearTimeout(timer) : poll());
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) return clearTimeout(timer);
+    if (!picked && !listing) videos = null; // a video may have been added meanwhile
+    poll();
+  });
   window.addEventListener("pageshow", e => { if (e.persisted) poll(); }); // Back from a review page
   poll();
 })();

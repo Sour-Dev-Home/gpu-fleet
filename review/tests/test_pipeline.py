@@ -174,6 +174,64 @@ def test_the_bar_counts_jobs_over_all_scenes_and_the_time_left(tmp_path):
     r.join()
 
 
+def test_shots_read_stay_read_while_their_results_come_home_and_after_a_stop(tmp_path):
+    spawn = Spawn(lines={"wait": ["progress: done=2 leased=0 queued=0 dead=0"]}, hold="fetch")
+    r, _ = pass1(tmp_path, spawn)
+    r.start("ch1", "pass1")
+    assert spawn.reached.wait(5)
+    got = row(r, "pass1")
+    assert (got["phase"], got["done"], got["left"]) == ("Fetching results", 4, None)
+    assert [i["done"] for i in got["items"]] == [2, 2]
+    r.stop("ch1", "pass1")
+    r.join()
+    got = row(r, "pass1")
+    assert (got["status"], got["done"]) == ("stopped", 4)
+    spawn.hold, spawn.reached = "shots", threading.Event()
+    r.start("ch1", "pass1")
+    assert spawn.reached.wait(5)
+    assert [i["done"] for i in row(r, "pass1")["items"]] == [2, 2]
+    spawn.gate.set()
+    r.join()
+
+
+def test_describe_names_the_scene_not_the_shot(tmp_path):
+    spawn = Spawn(lines={"fleet-describe": [hook("describe", 1, 3, "004-1")]}, hold="fleet-describe")  # fmt: skip
+    r, _ = make(tmp_path, facts_at("describe", describe=Fact(0, 5, SCENE)), spawn)
+    r.start("ch1", "describe")
+    assert spawn.reached.wait(5)
+    assert row(r, "describe")["item"] == "ch1-s001"
+    spawn.gate.set()
+    r.join()
+
+
+def test_pass_2_keeps_each_scene_it_wrote_when_it_is_stopped(tmp_path, monkeypatch):
+    monkeypatch.setattr(pipeline_state, "pass2_inputs", lambda data, ch, s: f"new-{s}")
+    told = [{"scene": f"ch1-s00{i}", "done": 0, "total": 1} for i in (1, 2, 3)]
+    lines = [hook("pass2", 0, 3, "ch1-s001"), "ch1-s001: failed model: timeout",
+             hook("pass2", 1, 3, "ch1-s002"), "ch1-s002: written 4 texts",
+             hook("pass2", 2, 3, "ch1-s003")]  # fmt: skip
+    spawn = Spawn(lines={"fleet-pass2": lines}, hold="fleet-pass2")
+    r, _ = make(tmp_path, facts_at("pass2", pass2=Fact(0, 3, told)), spawn)
+    r._save("ch1", "pass2", inputs={"ch1-s003": "old"})
+    r.start("ch1", "pass2")
+    assert spawn.reached.wait(5)
+    assert [i["done"] for i in row(r, "pass2")["items"]] == [0, 1, 0]
+    r.stop("ch1", "pass2")
+    r.join()
+    assert r._saved("ch1")["pass2"]["inputs"] == {"ch1-s002": "new-ch1-s002", "ch1-s003": "old"}
+
+
+def test_a_chapter_whose_video_is_gone_names_it(data, store):
+    (data / "src.mkv").unlink()
+    facts = disk(data, store)
+    assert (facts["video"].url, facts["video"].note) == (None, "src.mkv is not in the data folder.")
+    r, _ = make(data, facts)
+    assert (row(r, "video")["status"], row(r, "video")["message"]) == (
+        "failed",
+        facts["video"].note,
+    )
+
+
 def test_a_queue_nobody_takes_from_says_so(tmp_path):
     now = [0.0]
     spawn = Spawn(hold="wait")
@@ -739,12 +797,12 @@ def test_the_demo_has_no_pipeline(client):
 def test_a_chapter_with_no_video_yet_can_be_opened_but_not_started(api, data):
     page = api.get("/chapter/ch2/pipeline")
     assert page.status_code == 200 and "data-chapter='ch2'" in page.text
-    assert "href='/chapter/ch2'" not in page.text, "its own page does not exist yet"
+    assert "href='/chapter/ch2' hidden" in page.text, "its own page does not exist yet"
     got = api.get("/api/chapter/ch2/pipeline").json()["steps"]
     assert [s["status"] for s in got][:2] == ["yours", "waiting"]
     assert api.post("/api/chapter/ch2/steps/scenes/start").status_code == 404
     assert not (data / "ch2").exists(), "looking makes no chapter"
-    assert "href='/chapter/ch1'" in api.get("/chapter/ch1/pipeline").text
+    assert "href='/chapter/ch1'>Chapter" in api.get("/chapter/ch1/pipeline").text
     for bad in ("ch02", "con", "review"):
         assert api.get(f"/chapter/{bad}/pipeline").status_code == 404
 

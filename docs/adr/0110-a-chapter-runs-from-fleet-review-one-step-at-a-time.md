@@ -13,7 +13,7 @@ wants to take a chapter from its video to its export on the site, and to film it
 1. **Nine steps, fixed in code:** Add video, Find scenes, Confirm borders, Pass 1, Describe shots, Cast and names, Pass 2,
    Review and listen, Export. A request names a chapter, a step or a listed video, never a command or a path.
 2. **What is done is read from the files and the corrections log on every request.** Only a step's time, how it last
-   ended, its dead jobs and a hash of what pass 2 read per scene are saved (`review/pipeline/<chapter>.json`).
+   ended, its dead jobs, how many shots the queue had read, and a hash of what pass 2 read per scene are saved (`review/pipeline/<chapter>.json`).
 3. **One step runs at a time over all chapters,** and never beside a scene's own run.
 4. **A step starts when every step before it is done.** The person's steps have no start; they link to their page.
 5. **Progress is one line per item:** a command run with `FLEET_PROGRESS=1` prints

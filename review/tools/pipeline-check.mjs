@@ -20,7 +20,7 @@ const STEPS = [["video", "Add video", "video"], ["scenes", "Find scenes", "scene
   ["pass2", "Pass 2", "scenes"], ["review", "Review and listen", "scenes"], ["export", "Export", "scenes"]];
 const SCENES = ["d2-s001", "d2-s002", "d2-s003"];
 const each = (done, total) => SCENES.map((scene, i) => ({ scene, done: done[i], total }));
-let at = "video", over = {}, broken = false, busy = null;
+let at = "video", over = {}, broken = false, busy = null, shotsFail = 0;
 const posts = [];
 function answer() {
   const n = at === "end" ? 9 : STEPS.findIndex(s => s[0] === at);
@@ -39,7 +39,7 @@ const PIXEL = Buffer.from("<svg xmlns='http://www.w3.org/2000/svg' width='160' h
 let demo, b;
 try {
   demo = await startDemo("fleet-review-pipeline-check");
-  const py = "import sys; from fleet_review import pages; sys.stdout.buffer.write(pages.pipeline_page('d2', True).encode())";
+  const py = "import sys; from fleet_review import pages; sys.stdout.buffer.write(pages.pipeline_page('d2', False).encode())";
   const shell = spawnSync("uv", ["run", "--frozen", "--project", REVIEW, "python", "-c", py], { encoding: "buffer" });
   if (shell.status !== 0) throw new Error(`the page did not render: ${shell.stderr}`);
   b = await startEdge({ width: 1440, height: 900 });
@@ -53,6 +53,7 @@ try {
     const json = (o, code) => give("application/json", JSON.stringify(o), code);
     if (path === "/chapter/d2/pipeline") return give("text/html; charset=utf-8", shell.stdout);
     if (path === "/api/videos") return json({ videos: [{ name: "part-1.mp4", bytes: 1, seconds: 900, chapters: ["d1"] }, { name: "part-2 <b>.mp4", bytes: 1, seconds: 4230, chapters: [] }] });
+    if (path.endsWith("/shots") && shotsFail-- > 0) return json({ detail: "no" }, 503);
     if (path.endsWith("/shots")) return json({ scenes: SCENES.map((scene, i) => ({ scene, start: 60 * i, end: 60 * i + 50, shots: [1, 2, 3, 4].map(k => 60 * i + k) })) });
     if (path.startsWith("/media/")) return b.send("Fetch.fulfillRequest", { requestId, responseCode: 200, responseHeaders: [{ name: "content-type", value: "image/svg+xml" }], body: PIXEL });
     if (request.method === "POST") {
@@ -96,6 +97,8 @@ try {
     why: document.getElementById(document.querySelector('[data-do=pick]').getAttribute('aria-describedby'))?.textContent, bold: document.querySelectorAll('#pl-body b').length })`);
   check("no video is picked for the reviewer, and the button says why it is off", pick.checked === 0 && pick.off && pick.why === "Pick a video.", q(pick));
   check("a file name is text, not markup", pick.bold === 0, pick.bold);
+  const linked = () => b.js("document.getElementById('pl-chapter').offsetWidth > 0");
+  check("no link to a chapter page that does not exist yet", !await linked(), await linked());
   await look("1-video");
   await click(b, "input[name=video][value='1']");
   await click(b, "[data-do=pick]");
@@ -116,17 +119,26 @@ try {
   // ---- 3. the reviewer's step, then pass 1's pictures ----
   set("borders", { status: "yours", url: "/chapter/d2", done: 1, items: each([1, 0, 0], 1) });
   await load();
+  check("once scenes are found the chapter page is linked", await linked(), await linked());
   check("the reviewer's step links to its page", await b.js("document.querySelector('#pl-acts a.btn.p')?.getAttribute('href')") === "/chapter/d2", await text("#pl-acts"));
   await click(b, "[data-step=scenes]");
   check("a done step shows its scenes on the line", await b.until("document.querySelectorAll('.pl-track .sc').length === 3"), await b.js("document.querySelectorAll('.pl-track .sc').length"));
   await look("3-scenes-found");
+  set("pass1", { status: "running", phase: "Cutting shots", item: "d2-s002", done: 1, total: 3, items: SCENES.map((scene, i) => ({ scene, done: 0, total: i ? 0 : 4 })), seconds: 3 });
+  shotsFail = 1;
+  await load();
+  check("cutting counts scenes, not shots", await says("#pl-count", "1 of 3 scenes cut"), await text("#pl-count"));
+  check("a shot list that failed once is asked for again", await b.until("document.querySelectorAll('.pl-shots div').length === 12", 9000), await b.js("document.querySelectorAll('.pl-shots div').length"));
   set("pass1", { status: "running", phase: "Reading shots", item: "d2-s001", done: 4, items: each([3, 1, 0], 4), seconds: 30, left: 90 });
   await load();
   const pics = "document.querySelectorAll('.pl-shots img').length";
   check("pass 1 shows a picture per shot read", await b.until(`${pics} === 4`), await b.js(pics));
-  await b.js("window.__first = document.querySelector('.pl-shots img'); true");
+  await b.js("window.__first = document.querySelector('.pl-shots img'); window.__button = document.querySelector('[data-step=scenes]'); true");
   over = { ...over, done: 7, items: each([4, 2, 1], 4) };
   check("new shots add pictures and keep the old ones", await b.until(`${pics} === 7`) && await b.js("window.__first.isConnected"), await b.js(pics));
+  check("a moving percent leaves the steps' buttons in place", await text("[data-sub=pass1]") === "58%" && await b.js("window.__button.isConnected"), await text("[data-sub=pass1]"));
+  over = { ...over, phase: "Fetching results", left: null };
+  check("fetching keeps the pictures", await b.until("document.getElementById('pl-phase').textContent.startsWith('Fetching')") && await b.js(`${pics} === 7 && window.__first.isConnected`), await b.js(pics));
   await look("4-pass1");
 
   // ---- 4. a failure, another chapter's run, a lost connection ----
@@ -145,6 +157,7 @@ try {
   broken = false;
   over = { ...over, done: 8, items: each([4, 4, 0], 4) };
   check("and it picks up again", await says("#pl-count", "8 of 12 shots", 9000), await text("#pl-count"));
+  check("the error goes away with it", await b.until("!document.getElementById('toast').classList.contains('show')", 2000), await b.js("document.getElementById('toast').className"));
 
   // ---- 5. to the end ----
   set("cast", { status: "yours", url: "/chapter/d2/bible" });

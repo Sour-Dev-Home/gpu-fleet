@@ -208,7 +208,10 @@ def facts(
     data: Path, chapter: str, store: Store, runner: Runner, redo: Callable[[str], bool]
 ) -> dict[str, Fact]:
     """Every step's Fact. `redo(scene)`: the scene's borders grew after pass 1 read it, so its results do not count."""
-    out = {"video": Fact(int(source_of(data, chapter) is not None), 1, url=f"/chapter/{chapter}/pipeline")}  # fmt: skip
+    out = {"video": Fact(1, 1) if source_of(data, chapter) else Fact(0, 1, url=f"/chapter/{chapter}/pipeline")}  # fmt: skip
+    if not out["video"].complete and chapter in chapters(data):
+        name = _doc(data / chapter / CHAPTER_FILE).get("source") or _doc(data / chapter / "borders.json").get("source")  # fmt: skip
+        out["video"] = Fact(0, 1, note=f"{Path(str(name)).name} is not in the data folder.")
     try:
         scenes = load_scenes(data, store)
     except SourceError as e:
