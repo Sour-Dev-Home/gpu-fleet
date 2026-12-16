@@ -5,6 +5,7 @@ import copy
 import hashlib
 import json
 import re
+import sys
 import tempfile
 from collections.abc import Callable
 from difflib import SequenceMatcher
@@ -16,7 +17,7 @@ from ..packaged import load_schema
 from ..progress import progress
 from . import evt
 from .bible import BIBLE_ATTEMPTS, BibleError, bible_problems
-from .bundle import Chapter, Skip, canonical, estimate, scene_shots, speakers_of
+from .bundle import Chapter, Skip, canonical, estimate, same_person, scene_shots, speakers_of
 from .cast import cast, speaker_ids, spoken_shots
 from .config import BIBLE_VERSION, GEOMETRY_BIBLE_VERSION, TEXT_BIBLE_VERSION
 from .evt import Evt
@@ -216,6 +217,18 @@ def chapter_seen(
     return seen_suggestions(ch, staging, spoken, sids)
 
 
+def _suggested(ch: Chapter, e: dict, sugs: dict[str, list[dict]]) -> list[dict]:
+    """The suggestions of every name an entity holds, as fleet-review's merge joins them: per scene the union of the
+    shots, likely when either is."""
+    by: dict[str, dict] = {}
+    for s in (s for w in (e.get("speaker"), *e.get("also_speakers", [])) for s in sugs.get(w, [])):
+        cur = by.setdefault(s["scene"], {**s, "shots": []})
+        cur["shots"] = sorted({*cur["shots"], *s["shots"]})
+        if s["level"] == evt.LIKELY:
+            cur["level"] = evt.LIKELY
+    return [by[s["scene"]] for s in ch.scenes if s["scene"] in by]
+
+
 def seen_beside(
     ch: Chapter, data: Path, draft: dict, evts: dict[str, Evt]
 ) -> dict[str, list[dict]]:
@@ -230,7 +243,7 @@ def seen_beside(
     *_, sids, _, _ = _text_rules(ch, len(draft["entities"]))
     staging = stage_facts(ch, evts, shots_by_scene, sids) if evts else None
     sugs = chapter_seen(ch, data, staging, sids) if staging else {}
-    return {e["id"]: sugs[e["speaker"]] for e in draft["entities"] if e.get("speaker") in sugs}
+    return {e["id"]: mine for e in draft["entities"] if (mine := _suggested(ch, e, sugs))}
 
 
 def _shape() -> dict:
@@ -528,9 +541,10 @@ def _text_rules(ch: Chapter, n_entities: int):
 
 def carried(ch: Chapter, speaker: str) -> tuple[str, dict] | None:
     """(chapter, entity) of the nearest earlier chapter whose confirmed bible describes this speaker (ADR 0075)."""
+    who = same_person(ch, {speaker.casefold()})
     for chapter, entities in reversed(ch.earlier):
         for e in entities:
-            if speaker.casefold() in speakers_of(e) and e["label"].strip() and e["full"].strip():
+            if speakers_of(e) & who and e["label"].strip() and e["full"].strip():
                 return chapter, e
     return None
 
@@ -546,7 +560,7 @@ def _carry(
 ) -> list[tuple[str, dict]]:
     """ADR 0075: (chapter it came from, entity) for each character of this cast an earlier chapter confirmed, with
     that text and no model call. Names merged there stay one entity. The shots are code's proposal for the reviewer to
-    keep or drop: where the event data locates the speaker, else where their lines are heard. Text that breaks this
+    keep or drop: in each scene, where the event data locates the speaker, else where their lines are heard. Text that breaks this
     chapter's rules (`check`) is left out, so those speakers are described like new ones."""
     known = {e["speaker"]: c for e in entries if (c := carried(ch, e["speaker"])) is not None}
     if not known:
@@ -569,7 +583,8 @@ def _carry(
         done |= {e["speaker"] for e in group}
         boxes = [geometry_boxes(ch, e, shots_by_scene, evts) for e in group]
         pairs = [x for e, b in zip(group, boxes, strict=True) for x in zip(e["candidates"], b, strict=True)]  # fmt: skip
-        at = [c for c, box in pairs if box] or [c for c, _ in pairs]
+        located = {c["scene"] for c, box in pairs if box}
+        at = [c for c, box in pairs if box or c["scene"] not in located]
         shots = {(c["scene"], c["shot"]): c for c, _ in reversed(pairs)}
         lead = group[0]["speaker"]
         entry = {**group[0], "candidates": [shots[k] for k in sorted(shots, key=lambda k: (pos[k[0]], k[1]))]}  # fmt: skip
@@ -577,7 +592,10 @@ def _carry(
         made = _entity(f"char-{number[lead]:02d}", entry, text, {}, pos, [(c["scene"], c["shot"]) for c in at])  # fmt: skip
         if len(group) > 1:
             made["also_speakers"] = sorted(e["speaker"] for e in group[1:])
-        if not check([e for _, e in out] + [made]):
+        if problems := check([e for _, e in out] + [made]):
+            codes = ", ".join(sorted({p["code"] for p in problems}))  # codes only, never the text
+            print(f"{made['id']}: not carried from {origin}: {codes}", file=sys.stderr)
+        else:
             out.append((origin, made))
     return out
 
@@ -632,7 +650,7 @@ def run(
     rank = {e["speaker"]: n for n, e in enumerate(entries)}
     # ADR 0075: the characters an earlier chapter confirmed come first, so every call below rules them out
     for origin, made in _carry(
-        ch, data, entries, cfg, shots_by_scene, evts if frames is not None else None,
+        ch, data, entries, cfg, shots_by_scene, evts,
         lambda es: bible_problems(es, guarded, script, literals, cfg, exact),
     ):  # fmt: skip
         entities.append(made)
@@ -813,8 +831,8 @@ def run(
     if staging:  # ADR 0097: where the event data says each speaker is seen silent, for the reviewer to confirm
         sugs = chapter_seen(ch, data, staging, sids)
         for e in entities:
-            if e.get("speaker") in sugs:
-                e["seen_suggestions"] = sugs[e["speaker"]]
+            if mine := _suggested(ch, e, sugs):
+                e["seen_suggestions"] = mine
     entities.sort(key=lambda e: e["id"])
     skipped.sort(key=lambda s: s["entity"])
     return {"schema": "bible-v1", "method": "speaker-first", "chapter": ch.chapter,

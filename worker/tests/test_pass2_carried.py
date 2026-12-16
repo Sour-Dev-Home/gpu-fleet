@@ -2,6 +2,7 @@
 pass 2 does not introduce them again. Invented data only; the fixtures' chapter is ch1, so the earlier one is ch0."""
 
 import json
+import shutil
 
 import pytest
 from fleet_worker.pass2 import bundle, config, frames, speaker_bible
@@ -256,3 +257,121 @@ def test_an_earlier_bible_of_the_wrong_shape_is_named(tmp_path, entities):
     write(tmp_path / "data" / "ch0" / "bible.json", {"entities": entities})
     with pytest.raises(bundle.ChapterError, match="ch0"):
         load(tmp_path)
+
+
+# --- what the second review found ---
+
+
+def _second_scene(tmp_path):
+    """ch1 with a second scene, a movie 100 s later holding the same two lines."""
+    make_chapter(tmp_path / "data", tmp_path / "table", bible=False)
+    data = tmp_path / "data"
+    shutil.copytree(data / "ch1-s002", data / "ch1-s003")
+    path = data / "ch1-s003" / "manifest.tsv"
+    head, *rows = [x.split("\t") for x in path.read_text(encoding="utf-8").splitlines()]
+    late = [[r[0], r[1], f"{float(r[2]) + 100:.3f}", *r[3:]] for r in rows]
+    path.write_text("\n".join("\t".join(r) for r in [head, *late]) + "\n", encoding="utf-8")
+    borders = json.loads((data / "ch1" / "borders.confirmed.json").read_text(encoding="utf-8"))
+    movie = {
+        "scene": "ch1-s003",
+        "event": "demo_002",
+        "start": 200.0,
+        "end": 215.0,
+        "kind": "movie",
+    }
+    borders["scenes"].append(movie)
+    write(data / "ch1" / "borders.confirmed.json", borders)
+    lines = json.loads((data / "ch1" / "lines.json").read_text(encoding="utf-8"))["lines"]
+    lines += [{**x, "scene": "ch1-s003", "t": x["t"] + 100, "end": x["end"] + 100} for x in lines]
+    write(data / "ch1" / "lines.json", {"lines": lines})
+    return bundle.load_chapter(data, "ch1", tmp_path / "table", need_bible=False)
+
+
+def test_a_scene_without_event_data_keeps_its_shots_when_another_scene_is_located(
+    tmp_path, monkeypatch
+):
+    earlier(tmp_path, person())
+    ch = _second_scene(tmp_path)
+    monkeypatch.setattr(speaker_bible, "geometry_boxes", lambda ch, e, shots, evts: [
+        (0.1, 0.1, 0.4, 0.9) if c["scene"] == "ch1-s002" else None for c in e["candidates"]])  # fmt: skip
+    got, _, _ = draft(tmp_path, ch)
+    assert got["Ilse"]["appearances"] == [{"scene": "ch1-s002", "shots": [2]},
+                                          {"scene": "ch1-s003", "shots": [2]}]  # fmt: skip
+
+
+def _as_ch12(tmp_path, bible=False):
+    make_chapter(tmp_path / "data", tmp_path / "table", bible=bible)
+    (tmp_path / "data" / "ch1").rename(tmp_path / "data" / "ch12")
+    return lambda: bundle.load_chapter(
+        tmp_path / "data", "ch12", tmp_path / "table", need_bible=bible
+    )
+
+
+def test_a_merge_lasts_through_a_chapter_where_only_one_of_the_names_speaks(tmp_path):
+    ch = _as_ch12(tmp_path)
+    earlier(tmp_path, person(speaker="Bram", also_speakers=["Ilse"]), chapter="ch2")
+    earlier(tmp_path, person(label="the rider", full="A rider in a blue coat."), chapter="ch3")
+    got, asked, _ = draft(tmp_path, ch())
+    assert asked == [] and list(got) == ["Ilse"]
+    assert got["Ilse"]["also_speakers"] == ["Bram"] and got["Ilse"]["label"] == "the rider"
+
+
+def test_names_a_later_chapter_split_stay_split(tmp_path):
+    ch = _as_ch12(tmp_path)
+    earlier(tmp_path, person(speaker="Bram", also_speakers=["Ilse"]), chapter="ch2")
+    guard = person(speaker="Bram", label="the guard", full="A tall guard in grey mail.")
+    earlier(tmp_path, person(), guard, chapter="ch3")
+    got, asked, _ = draft(tmp_path, ch())
+    assert asked == [] and {w: e["label"] for w, e in got.items()} == {"Ilse": "the courier", "Bram": "the guard"}  # fmt: skip
+    assert not any("also_speakers" in e for e in got.values())
+
+
+def test_pass_2_follows_a_merge_to_the_look_last_shown(tmp_path):
+    ch = _as_ch12(tmp_path, bible=True)  # this chapter's card is Ilse's, in the red scarf
+    earlier(tmp_path, person(speaker="Bram", also_speakers=["Ilse"]), chapter="ch2")
+    earlier(tmp_path, person(speaker="Bram", full="A courier in a blue coat."), chapter="ch3")
+    inp = bundle.build_scene(ch(), tmp_path / "data", "ch1-s002", CFG, 15.0)
+    assert inp.bundle["bible"][0]["first_here"] is True
+
+
+def test_the_event_data_narrows_a_carried_speakers_shots_without_frames_too(tmp_path, monkeypatch):
+    earlier(tmp_path, person())
+    given = []
+    monkeypatch.setattr(speaker_bible, "stage_facts", lambda *a: None)
+    real = speaker_bible.cast
+    monkeypatch.setattr(speaker_bible, "cast", lambda ch, d, n, evts=None: given.append(evts) or real(ch, d, n))  # fmt: skip
+    monkeypatch.setattr(speaker_bible, "geometry_boxes", lambda ch, e, shots, evts: [None] * len(e["candidates"]))  # fmt: skip
+    evts = {"ch1-s002": object()}
+    draft(tmp_path, evts=evts)
+    assert given[:2] == [evts, evts]
+
+
+def test_a_merged_character_gets_the_seen_suggestions_of_every_name(tmp_path, monkeypatch):
+    earlier(tmp_path, person(speaker="Bram", also_speakers=["Ilse"]))
+    ch = load(tmp_path, bible=False)
+    sugs = {"Ilse": [{"scene": "ch1-s002", "shots": [3], "level": "likely"}],
+            "Bram": [{"scene": "ch1-s002", "shots": [1], "level": "possible"}]}  # fmt: skip
+    monkeypatch.setattr(speaker_bible, "stage_facts", lambda *a: {"ch1-s002": {}})
+    monkeypatch.setattr(speaker_bible, "chapter_seen", lambda *a: sugs)
+    monkeypatch.setattr(speaker_bible, "geometry_boxes", lambda ch, e, shots, evts: [None] * len(e["candidates"]))  # fmt: skip
+    monkeypatch.setattr(speaker_bible, "cast", lambda ch, d, n, evts=None, real=speaker_bible.cast: real(ch, d, n))  # fmt: skip
+    evts, both = {"ch1-s002": object()}, [{"scene": "ch1-s002", "shots": [1, 3], "level": "likely"}]
+    got, _, _ = draft(tmp_path, ch, evts=evts)
+    assert got["Bram"]["seen_suggestions"] == both
+    beside = speaker_bible.seen_beside(ch, tmp_path / "data", {"entities": [got["Bram"]]}, evts)
+    assert beside == {got["Bram"]["id"]: both}
+
+
+@pytest.mark.parametrize("text", ["[1]", '{"a": 1}', "[" * 200_000])
+def test_a_damaged_earlier_bible_is_named_even_with_a_draft_beside_it(tmp_path, text):
+    write(tmp_path / "data" / "ch0" / "bible.draft.json", {"entities": []})
+    (tmp_path / "data" / "ch0" / "bible.json").write_text(text, encoding="utf-8")
+    with pytest.raises(bundle.ChapterError, match="ch0"):
+        load(tmp_path)
+
+
+def test_confirmed_text_that_cannot_carry_says_why_without_the_text(tmp_path, capsys):
+    earlier(tmp_path, person(full="A courier who walks beside Bram."))
+    draft(tmp_path)
+    err = capsys.readouterr().err
+    assert "char-01: not carried from ch0" in err and "name" in err and "beside" not in err

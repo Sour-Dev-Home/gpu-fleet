@@ -98,7 +98,7 @@ def _doc(raw: bytes, name: str, *keys: str):
     """Parse a chapter file; a bad file raises a ChapterError naming it, never its content."""
     try:
         doc = json.loads(raw)
-    except ValueError:  # JSONDecodeError and UnicodeDecodeError
+    except (ValueError, RecursionError):  # JSONDecodeError, UnicodeDecodeError, or nested too deep
         raise ChapterError(f"{name} is not valid JSON") from None
     for k in keys:
         if not isinstance(doc, dict) or k not in doc:
@@ -218,9 +218,11 @@ def _earlier(data: Path, chapter: str) -> list[tuple[str, list[dict]]]:
         if m is None or int(m[1]) >= int(here[1]):
             continue
         try:
-            raw = _confirmed_bible(p)
-            if raw is not None:
-                entities = _checked_bible(_shaped(_doc(raw, "bible.json", "entities")))
+            raw = _bytes(p / "bible.json")
+            if raw is None:
+                continue
+            entities = _checked_bible(_shaped(_doc(raw, "bible.json", "entities")))
+            if _confirmed_bible(p) is not None:
                 found.append((int(m[1]), p.name, entities))
         except ChapterError as e:
             raise ChapterError(f"{p.name}: {e}") from None
@@ -232,10 +234,23 @@ def speakers_of(b: dict) -> set[str]:
     return {s.casefold() for s in [b.get("speaker"), *b.get("also_speakers", [])] if s}
 
 
+def same_person(ch: Chapter, who: set[str]) -> set[str]:
+    """`who` and every script name an earlier chapter's review merged with them. The nearest chapter that shows two
+    names decides: on one card they are one person, on two cards (a split) they are not, whatever came before."""
+    out, others = set(who), set()
+    for _, entities in reversed(ch.earlier):
+        cards = [speakers_of(e) for e in entities]
+        mine = [c for c in cards if c & out]
+        if mine:
+            out |= set().union(*mine) - others
+            others |= set().union(*cards) - out
+    return out
+
+
 def introduced(ch: Chapter, b: dict) -> bool:
     """The player already knows this look (ADR 0075): the nearest earlier chapter that showed the character has the
     same description. One edited since, such as for a new costume or back to an old one, is introduced again."""
-    who = speakers_of(b)
+    who = same_person(ch, speakers_of(b))
     for _, entities in reversed(ch.earlier):
         shown = [e for e in entities if e.get("appearances") and speakers_of(e) & who]
         if shown:
