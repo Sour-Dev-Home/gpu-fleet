@@ -1923,3 +1923,57 @@ p.empty { margin: var(--space-4) 0; padding: 0; color: var(--muted); }
 .sg-measure dd { margin: 0; }
 .sg-sample .toast { position: static; transform: none; opacity: 1; }
 .sg-sample figure.tile { width: 14rem; } /* about a tile of the bible's four-column grid at 1440 */
+/* ADR 0110: the Pipeline page. The steps on the left, the open step's progress on the stage */
+.pl [hidden], #pl-chapter[hidden] { display: none; }
+.pl { display: grid; grid-template-columns: 17rem minmax(0, 1fr); gap: var(--space-6); align-items: start; }
+.pl-top { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-2) var(--space-4); margin-bottom: var(--space-4); }
+.pl-top h1 { margin: 0; }
+.pl-steps { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--rule-soft); }
+.pl-steps li { border-bottom: 1px solid var(--rule-soft); }
+.pl-steps :is(button, .wait) { display: grid; grid-template-columns: 1.5rem minmax(0, 1fr) auto; gap: var(--space-2); align-items: center;
+  box-sizing: border-box; width: 100%; min-height: 56px; padding: var(--space-2) 0; border: 0; border-radius: 0; text-align: left;
+  font: 600 var(--step-0) / 1.2 var(--font-text); }
+.pl-steps .ok-mark path { fill: none; stroke: currentColor; stroke-width: 2; }
+.pl-steps .n { color: var(--muted); font-variant-numeric: tabular-nums; font-weight: 400; }
+.pl-steps .name { line-height: 1.45; }
+.pl-steps small { display: block; font-size: var(--step--2); font-weight: 400; color: var(--muted); }
+.pl-steps .wait { color: var(--muted); }
+.pl-steps [aria-current=step] .name { text-decoration: underline; text-decoration-color: var(--accent); text-decoration-thickness: 2px; text-underline-offset: 0.2em; }
+.pl-head { display: flex; flex-wrap: wrap; align-items: center; min-height: 40px; gap: var(--space-3); margin-bottom: var(--space-3); }
+.pl-head h2 { border: 0; margin: 0; padding: 0; }
+.pl-head .acts { margin-left: auto; display: flex; align-items: center; gap: var(--space-3); }
+.pl .stage { padding: var(--space-4); min-height: 25rem; display: flex; flex-direction: column; gap: var(--space-4); }
+.pl-now { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: end; gap: var(--space-3) var(--space-5); }
+.pl-count { margin: 0; font: 600 clamp(2rem, 1.4rem + 2.4vw, 3.2rem)/1 var(--font-display); font-variation-settings: var(--display-axes); font-variant-numeric: tabular-nums; }
+.pl-count span { font: 400 var(--step-0) var(--font-text); color: var(--fleet-dim); }
+.pl-time { margin: 0; text-align: right; color: var(--fleet-dim); font-size: var(--step--1); font-variant-numeric: tabular-nums; }
+.pl-time b { color: var(--fleet-ink); }
+.pl .stage .progress-bar { background: var(--fleet-track); }
+.pl .stage .progress-bar i { background: var(--fleet-head); }
+.pl-phase { margin: 0; color: var(--fleet-dim); font-size: var(--step--1); }
+.pl-body { flex: 1; display: grid; align-content: start; gap: var(--space-4); }
+.pl-track { position: relative; height: 84px; background: var(--fleet-track); border-radius: 4px; overflow: hidden; }
+.pl-track .heard { position: absolute; inset: 0 auto 0 0; background: var(--fleet-stage-2); border-right: 2px solid var(--fleet-head); }
+.pl-track .sc { position: absolute; top: 22px; box-sizing: border-box; height: 40px; border: 1px solid var(--fleet-scene); border-radius: 3px;
+  padding: 2px 5px; font-size: var(--step--2); color: var(--fleet-ink); white-space: nowrap; overflow: hidden; }
+.pl-shots { display: grid; grid-template-columns: repeat(auto-fill, minmax(58px, 1fr)); gap: 5px; }
+.pl-shots div { aspect-ratio: 16 / 9; border-radius: 3px; background: var(--fleet-track); overflow: hidden; }
+.pl-shots img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.pl-rows { list-style: none; margin: 0; padding: 0; }
+.pl-rows li { display: grid; grid-template-columns: 8.5rem minmax(0, 1fr) 6.5rem; gap: var(--space-3); align-items: center; padding: 0.55rem 0; border-bottom: 1px solid var(--fleet-line); }
+.pl-rows li.one { grid-template-columns: minmax(0, 1fr) auto; }
+.pl-rows li:last-child { border: 0; }
+.pl .v { text-align: right; font-variant-numeric: tabular-nums; color: var(--fleet-dim); font-size: var(--step--1); }
+.pl-files { margin: 0; padding: 0; border: 0; min-width: 0; }
+.pl-files label { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: var(--space-3); align-items: center; min-height: 52px; border-bottom: 1px solid var(--fleet-line); cursor: pointer; overflow-wrap: anywhere; }
+.pl-sum { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-4); }
+.pl-sum p { margin: 0; color: var(--fleet-dim); }
+.pl-sum b { display: block; font: 600 var(--step-2)/1.1 var(--font-display); font-variation-settings: var(--display-axes); color: var(--fleet-ink); }
+@media (max-width: 900px) {
+  .pl { grid-template-columns: minmax(0, 1fr); gap: var(--space-5); }
+  .pl-work { order: -1; }
+  .pl .stage { min-height: 20rem; }
+  .pl-head .acts { margin-left: 0; }
+  .pl-time { text-align: left; }
+  .pl-rows li { grid-template-columns: 6rem minmax(0, 1fr) 6rem; }
+}

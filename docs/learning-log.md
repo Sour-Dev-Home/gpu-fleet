@@ -2055,3 +2055,12 @@ which fill in the runbook's "Last drilled".
   results from coming home; and six rules could be broken without a test failing. Each has a fix and a test now.
 - **Exit code 0 is not "all done":** two of the commands skip a scene and still exit 0. A runner has to read what they say
   they left out.
+- **What 47 passing browser checks did not see:** the done tick was a black blob, invisible in the dark theme. Only the
+  screenshots showed it. A check that reads text and counts elements says nothing about how a page looks.
+- **A simulation only tests what its author imagined:** the browser check never sent "Cutting shots" or "Fetching results".
+  With the real runner, pass 1 would have fallen from 231 of 231 to 0 and dropped every picture as reading ended. A
+  reviewer comparing the page with the real answers found that, and three more like it.
+- **Finding a chapter's end by voice:** chapter 2's last scene has no match in 3 h 40 min of transcript. Six single lines
+  matched, hours apart, which is what chance looks like; a real scene gave 4 to 28 lines within minutes.
+- **The first real step through the page:** a 25-minute mp4 to eight placed scenes in 2 min 36 s on the CPU (2 min of it
+  listening). Two came out with high confidence and six low; the last is the missing scene, stretched over nine minutes.

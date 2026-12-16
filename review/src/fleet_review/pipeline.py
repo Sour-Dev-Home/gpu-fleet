@@ -47,7 +47,7 @@ RESTARTED = "fleet-review was closed while this ran. What finished is kept."
 STEPS = (
     ("video", "Add video", "videos"),
     ("scenes", "Find scenes", "scenes"),
-    ("borders", "Confirm borders", "scenes confirmed"),
+    ("borders", "Confirm borders", "scenes and leftovers settled"),
     ("pass1", "Pass 1", "shots read"),
     ("describe", "Describe shots", "shots described"),
     ("cast", "Cast and names", "characters"),
@@ -88,9 +88,17 @@ def _uncut(out: list[str]) -> list[str]:
         return []
 
 
+_LEFT_OUT = re.compile(r"(\S+): (?:skipped|failed):? ?(.*)")
+
+
+def _with_jobs(items: list[dict], jobs: dict) -> list[dict]:
+    """Pass 1's shots as read by a worker, whether or not their files are here yet."""
+    return [{**i, "done": max(i["done"], min(i["total"], jobs.get(i["scene"], 0)))} for i in items]
+
+
 def _unwritten(scenes: list[str], out: list[str]) -> list[str]:
     """The scenes `fleet-pass2 run` skipped or failed, from its one line per scene. `scenes`: those it should write."""
-    found = [re.fullmatch(r"(\S+): (?:skipped|failed):? ?(.*)", line) for line in out]
+    found = [_LEFT_OUT.fullmatch(line) for line in out]
     return [f"{m[1]}: {m[2] or 'no reason given'}" for m in found if m and m[1] in scenes]
 
 
@@ -122,6 +130,8 @@ class ChapterRun:
         default_factory=list
     )  # from the last run until requeued, then this one's
     inputs: dict[str, str] = field(default_factory=dict)  # pass 2: what each scene was written from
+    passed: set[str] = field(default_factory=set)  # pass 2: scenes it has gone past
+    left_out: set[str] = field(default_factory=set)  # pass 2: of those, the ones it did not write
     last_activity: float = 0.0
     hint: str | None = None
     state: str = "running"  # running | done | failed | stopped
@@ -275,6 +285,10 @@ class ChapterRunner:
         log = self.data / "review" / RUNS / f"{chapter}.{step}.log"
         run = ChapterRun(chapter, step, phases, log, self.clock(), row["done"], dead=dead)
         if (
+            step == "pass1"
+        ):  # taken up again: what was read stays read, but not for a scene cut anew
+            run.jobs = {i["scene"]: i["done"] for i in row["items"] if i["total"] and i["done"]}
+        if (
             step == "pass2"
         ):  # read before the run, so a change made while it writes is not taken as read
             scenes = [i["scene"] for i in row["items"]]
@@ -350,7 +364,15 @@ class ChapterRunner:
         before = saved.get("seconds", 0) if isinstance(saved, dict) else 0
         seconds = round(before + self.clock() - run.started, 1)
         message = self._private(message) if message else None
-        more = {"inputs": run.inputs} if state == "done" and run.inputs else {}
+        more = {}
+        if run.step == "pass1":
+            more["jobs"] = run.jobs
+        if (
+            run.inputs
+        ):  # a run that ended early keeps what it wrote; the next one goes on from there
+            old = saved.get("inputs") if isinstance(saved, dict) else None
+            wrote = run.inputs if state == "done" else {s: run.inputs[s] for s in run.passed - run.left_out}  # fmt: skip
+            more["inputs"] = {**(old if isinstance(old, dict) else {}), **wrote}
         self._save(run.chapter, run.step, status=state, message=message, seconds=seconds, dead=run.dead, **more)  # fmt: skip
         with run.lock:
             run.state, run.message = state, message
@@ -409,7 +431,7 @@ class ChapterRunner:
         if late:
             return "failed", "; ".join(late.values())
         if run.dead:
-            return "failed", f"{len(run.dead)} job(s) failed on every try. Retry puts them back in the queue."  # fmt: skip
+            return "failed", f"{len(run.dead)} job(s) failed on every try."
         return "done", None
 
     def _env(self, cfg: RunnerConfig | None, token: str | None) -> dict[str, str]:
@@ -431,6 +453,8 @@ class ChapterRunner:
             else:
                 run.last = line
                 self._jobs(run, cmd, line)
+                if run.inputs and (m := _LEFT_OUT.fullmatch(line)):
+                    run.left_out.add(m[1])
         try:
             with run.log.open("a", encoding="utf-8") as f:
                 f.write(f"[{cmd.scene or run.step}{' err' if err else ''}] {line}\n")
@@ -443,6 +467,10 @@ class ChapterRunner:
             done, total, item = int(doc["done"]), int(doc["total"]), str(doc["item"])
         except (ValueError, KeyError, TypeError):
             return
+        if run.phase is None or run.phase.count != "hook":
+            return  # counted from the files; its items are shots, and the command's scene says more
+        if run.item in run.inputs and run.item != item:
+            run.passed.add(run.item)
         run.hook = (done, total)
         label = HOOK_PHASES.get(str(doc.get("step")), run.label)
         if label != run.label:
@@ -489,8 +517,13 @@ class ChapterRunner:
                 row |= {"status": "waiting", "message": None}
             elif fact.url is not None:
                 row |= {"status": "yours", "url": fact.url}
+            elif key == "video" and fact.note:  # it had one; only putting the file back helps
+                row |= {"status": "failed"}
             elif last.get("status") in ("failed", "stopped"):
                 row |= {"status": last["status"], "message": last.get("message")}
+                if key == "pass1" and isinstance(last.get("jobs"), dict):
+                    row["items"] = _with_jobs(row["items"], last["jobs"])
+                    row["done"] = sum(i["done"] for i in row["items"])
             elif last.get("status") == "running":  # saved as running, but nothing runs
                 row |= {"status": "stopped", "message": RESTARTED}
             elif last.get("status") == "done":  # it ended well and still left something out
@@ -510,12 +543,15 @@ class ChapterRunner:
         with run.lock:
             now, phase = self.clock(), run.phase
             done, total, base = row["done"], row["total"], run.base
-            items = row["items"]
+            items = _with_jobs(row["items"], run.jobs)  # run.jobs is empty outside pass 1
             if phase is not None and phase.count == "hook":
                 (done, total), base = run.hook, 0
-            elif phase is not None and phase.count == "jobs":
-                items = [{**i, "done": max(i["done"], min(i["total"], run.jobs.get(i["scene"], 0)))} for i in items]  # fmt: skip
+                wrote = run.passed - run.left_out
+                items = [{**i, "done": i["total"]} if i["scene"] in wrote else i for i in items]
+            elif run.step == "pass1":
                 done = sum(i["done"] for i in items)
+                if phase is None or phase.count != "jobs":
+                    base = done  # uploading and fetching have no pace to go by
             elapsed = now - run.phase_started if phase is not None else 0.0
             return {
                 "phase": run.label,
