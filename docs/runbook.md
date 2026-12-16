@@ -920,6 +920,8 @@ on each repository, then `Set-Secret` in the vault and the paper copy. A lost ba
 ## Segmenter: scene borders for a chapter
 **When:** a chapter's scene borders are needed for the description pipeline (ADR 0048). Everything it writes stays in the
 footage folder; the script table comes from the mod repo's export.
+**A new chapter has no confirmed scenes:** do steps 2 and 4 only. `run` borrows the nearest chapter's calibration and
+says so in the report (ADR 0109). Once you have confirmed scenes, do all the steps to measure this chapter's own.
 1. In fleet-review, confirm the borders you have, then export them: `uv run --project review fleet-review export --data <footage folder>`.
 2. Install the transcription extra once: `uv sync --project segmenter --extra transcribe`.
 3. Calibrate **before** the first run: `uv run --project segmenter fleet-segment calibrate --data <footage folder> --chapter ch1 --source <footage folder>\<video> --table <mod repo>\out\script-table`.

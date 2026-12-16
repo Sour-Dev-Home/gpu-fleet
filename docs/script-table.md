@@ -12,7 +12,7 @@ One row per text box, in any order.
 | Field | Type | Meaning |
 |---|---|---|
 | `scene` | str | The scene id. The chapter is taken from its prefix: `ch1` reads scenes starting `e01_`. |
-| `source` | `"evt"` or `"movie"` | An in-engine scene or a pre-rendered movie. Any other value is an error. |
+| `source` | `"evt"`, `"movie"` or `"msg-only"` | An in-engine scene, a pre-rendered movie, or an in-engine scene with lines but no event file (read as `evt` without timing, ADR 0109). Any other value is an error. |
 | `order` | int | The line's position in the game's script; with the scene id it identifies a line (an order may repeat across scenes; `heard.json` and fleet-review key on event and order). |
 | `text` | str | The line as shown. Game text: the table folder stays on the maintainer's machine. |
 | `voice` | bool (evt rows) | Whether the line is spoken (any non-empty value counts as spoken). Unspoken evt lines still count for `first_order`. |

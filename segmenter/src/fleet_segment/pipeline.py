@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -100,6 +101,23 @@ def _calibration_of(raw: dict, name: str) -> Calibration:
     if not isinstance(raw["fallback"], bool):
         raise SegmentError(f"{name} fallback is not true or false")
     return Calibration(float(raw["fps"]), float(raw["delay"]), raw["fallback"])
+
+
+def _load_calibration(data: Path, chapter: str) -> tuple[Calibration, str]:
+    """The calibration to place scenes with, and the chapter it was measured on: this chapter's own, else the
+    nearest chapter's (the earlier one on a tie), skipping failed ones (ADR 0109)."""
+    here = int(chapter.removeprefix("ch"))
+
+    def number(p: Path) -> int:
+        return int(p.parent.name.removeprefix("ch"))
+
+    files = [p for p in data.glob("ch*/calibration.json") if re.fullmatch(r"ch\d+", p.parent.name)]
+    for p in sorted(files, key=lambda p: (abs(number(p) - here), number(p))):
+        name = f"{p.parent.name}/calibration.json"
+        cal = _calibration_of(_read_json(p) or {}, name)
+        if number(p) == here or not cal.fallback:
+            return cal, p.parent.name
+    raise SegmentError(f"no {chapter}/calibration.json: run fleet-segment calibrate first")
 
 
 def _dump(obj) -> str:
@@ -223,10 +241,7 @@ def calibrate(job: Job, tools: Tools) -> dict:
 
 def run(job: Job, tools: Tools, plot: bool = False) -> dict:
     chapter_dir = job.data / job.chapter
-    raw = _read_json(chapter_dir / "calibration.json")
-    if raw is None:
-        raise SegmentError(f"no {job.chapter}/calibration.json: run fleet-segment calibrate first")
-    cal = _calibration_of(raw, "calibration.json")
+    cal, cal_from = _load_calibration(job.data, job.chapter)
     try:
         source = job.source.resolve().relative_to(job.data.resolve()).as_posix()
     except ValueError:
@@ -242,6 +257,10 @@ def run(job: Job, tools: Tools, plot: bool = False) -> dict:
         known,
         frozenset(s.event for s in scenes if s.kind == "evt"),
     )
+    if cal_from != job.chapter:
+        notes.append(
+            f"timing borrowed from {cal_from}: this chapter has no calibration of its own yet"
+        )
     ids = assign_ids(job.chapter, [s.event for s in scenes], known, [b["scene"] for b in blank])
 
     def edges(lo: float, hi: float) -> Edges:
@@ -331,5 +350,6 @@ def run(job: Job, tools: Tools, plot: bool = False) -> dict:
         "minutes_cached": round(cached, 1),
         "not_found": not_found,
         "vs_confirmed": vs_confirmed,
+        "calibration_from": cal_from,
         "notes": notes,
     }

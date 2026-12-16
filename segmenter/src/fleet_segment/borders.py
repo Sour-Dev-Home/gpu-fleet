@@ -106,6 +106,8 @@ def place(scene: Scene, matches: list[Match], cal: Calibration, edges: EdgesFn) 
     else:
         if evt and cal.fallback:
             reasons.append("calibration failed: start from the picture only")
+        elif evt and scene.last_frame is None:
+            reasons.append("no event timing: start from the picture")
         elif evt:
             reasons.append("first line not heard clearly; start from the picture")
         window = MOVIE_WINDOW if not evt else FALLBACK_WINDOW

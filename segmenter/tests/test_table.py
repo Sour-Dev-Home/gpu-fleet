@@ -63,6 +63,32 @@ def test_write_atomic_uses_lf_line_endings(tmp_path):
     assert out.read_bytes() == b"a\nb\n"
 
 
+def _script_only(order, voice):
+    return {
+        "scene": "e01_006_001",
+        "order": order,
+        "source": "msg-only",
+        "startFrame": None,
+        "text": f"Invented line {order}.",
+        "voice": voice,
+    }
+
+
+def test_a_script_only_scene_is_an_in_engine_scene_without_timing(make_table):
+    from conftest import ROWS
+
+    rows = [*ROWS, _script_only(1, None), _script_only(2, "v9")]
+    scene = load_chapter(make_table(rows), "ch1")[-1]
+    assert (scene.event, scene.kind, scene.last_frame) == ("e01_006_001", "evt", None)
+    assert [(line.order, line.frame) for line in scene.lines] == [(2, None)]  # only voiced lines
+
+
+def test_an_unknown_source_is_refused(make_table):
+    row = {**_script_only(1, "v9"), "source": "comic"}
+    with pytest.raises(SegmentError, match="comic"):
+        load_chapter(make_table([row]), "ch1")
+
+
 def test_first_order_is_the_lowest_order_of_all_evt_lines_voiced_or_not(make_table):
     from conftest import ROWS
 

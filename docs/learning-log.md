@@ -2027,3 +2027,13 @@ which fill in the runbook's "Last drilled".
   a newer AWS provider than the stacks use.
 - **What it taught:** `a && b` in a loop hides a failed `a`: `bash -e` ignores a failure left of `&&`. A failed
   `terraform init` had been passing CI in every folder but the last.
+
+## 2026-12-15 (night): getting chapter 2 ready to segment (ADR 0109)
+
+- **What the check found before any run:** chapter 2 could not have started. The script table stopped at chapter 1, one of
+  its 8 scenes was of a kind the segmenter refused, and the timing it needs is measured from scenes it had not placed yet.
+- **What was built:** a new chapter borrows the nearest chapter's timing and says so; script-only scenes are placed by voice.
+- **What it taught:** a tool tried on one chapter has only met that chapter's data. Loading the next chapter's table took
+  seconds and found two stops that a recorded run would have hit on camera.
+- **Mutation checks earned their time:** the first tests passed with three of the new rules broken (a chapter's own failed
+  timing, the tie between two chapters, a scene folder taken for a chapter). Each now has a test.
