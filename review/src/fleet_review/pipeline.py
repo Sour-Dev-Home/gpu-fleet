@@ -47,7 +47,7 @@ RESTARTED = "fleet-review was closed while this ran. What finished is kept."
 STEPS = (
     ("video", "Add video", "videos"),
     ("scenes", "Find scenes", "scenes"),
-    ("borders", "Confirm borders", "scenes confirmed"),
+    ("borders", "Confirm borders", "scenes and leftovers settled"),
     ("pass1", "Pass 1", "shots read"),
     ("describe", "Describe shots", "shots described"),
     ("cast", "Cast and names", "characters"),

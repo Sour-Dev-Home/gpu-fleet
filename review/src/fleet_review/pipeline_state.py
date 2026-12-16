@@ -229,7 +229,7 @@ def facts(
 
     left = len(leftovers.find(chapter, scenes, views, store))
     ok = flags({v.borders.scene: confirmed(v) for v in mine})
-    note = f"{left} stretch(es) of the video belong to no scene yet." if left else None
+    note = f"Time in no scene yet: {left} leftover{'' if left == 1 else 's'}." if left else None
     n = sum(i["done"] for i in ok)
     out["borders"] = Fact(n, len(ok) + left, ok, url=f"/chapter/{chapter}", note=note)
 

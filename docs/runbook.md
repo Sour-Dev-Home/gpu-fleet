@@ -1013,7 +1013,8 @@ login, the vault password or a bucket name. Scenes and movies both run (maintain
 **A whole chapter (ADR 0110):** `fleet-review serve` with `--table` also runs a chapter's steps from its Pipeline page,
 with the same setup as above: **New chapter** on the queue page, or **Pipeline** on a chapter's page. One step runs at a
 time.
-- A scene Find scenes could not hear is placed as one second after the scene before it: move or skip it in the borders.
+- A scene Find scenes could not hear is placed as one second after the scene before it. A few chance matches can instead
+  stretch it over minutes, marked low confidence. Move or skip it in the borders.
 - Put the video at the top of the footage folder. Optional, for the cast draft: the event files in `evt\` and the
   glossary in `lore\tribes.json`.
 - A step that failed shows its last error line; the full output is `review\runs\<chapter>.<step>.log`.

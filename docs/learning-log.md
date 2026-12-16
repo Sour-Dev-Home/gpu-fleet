@@ -2062,3 +2062,5 @@ which fill in the runbook's "Last drilled".
   reviewer comparing the page with the real answers found that, and three more like it.
 - **Finding a chapter's end by voice:** chapter 2's last scene has no match in 3 h 40 min of transcript. Six single lines
   matched, hours apart, which is what chance looks like; a real scene gave 4 to 28 lines within minutes.
+- **The first real step through the page:** a 25-minute mp4 to eight placed scenes in 2 min 36 s on the CPU (2 min of it
+  listening). Two came out with high confidence and six low; the last is the missing scene, stretched over nine minutes.
