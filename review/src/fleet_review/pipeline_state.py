@@ -20,6 +20,7 @@ from .store import Store
 CHAPTER_FILE = "chapter.json"  # {"chapter", "source"}: the video picked in Add video
 PIPELINE = "pipeline"  # <data>/review/pipeline/<chapter>.json: each step's time, end, dead jobs, pass 2's inputs
 VIDEOS = (".mp4", ".mkv")
+CLAUDE_MODEL = "sonnet"  # fleet_worker.pass2.claude_writer.MODEL: the model column of a Claude-written pass 2 row
 ROUNDING = 0.001  # fleet_segment.shots.ROUNDING
 DESCRIBE_VERSION = "describe-v1"  # fleet_worker.describe.VERSION; this package cannot import it
 
@@ -146,6 +147,57 @@ def _described(folder: Path) -> tuple[int, int]:
     docs = [(_doc(folder / "describe" / f"{s:03d}-{p}.json"), sha) for s, p, sha in want]
     ok = [d.get("version") == DESCRIBE_VERSION and d.get("input_sha256") == sha for d, sha in docs]
     return sum(ok), len(want)
+
+
+def _tokens(usage) -> int:
+    """input + cache creation + cache read + output: fleet_worker.pass2.claude_writer.Reply.tokens. Whole, non-negative
+    numbers only; anything else adds nothing."""
+    if not isinstance(usage, dict):
+        return 0
+    counts = (
+        "input_tokens",
+        "cache_creation_input_tokens",
+        "cache_read_input_tokens",
+        "output_tokens",
+    )
+    return sum(
+        v
+        for k in counts
+        if isinstance(v := usage.get(k), int) and not isinstance(v, bool) and v > 0
+    )
+
+
+def describe_tokens(data: Path, scenes: list[str]) -> int | None:
+    """Claude tokens in the scenes' saved descriptions (ADR 0111). A redone piece overwrites its file, so this is the
+    latest per piece. None when no file says: an older result has no usage, and that is not a 0."""
+    total = sum(
+        _tokens(_doc(p).get("usage"))
+        for s in scenes
+        for p in (data / s / "describe").glob("*.json")
+    )
+    return total or None
+
+
+def pass2_tokens(data: Path, chapter: str) -> int | None:
+    """Claude tokens pass 2 spent on a chapter: every logged run, because a re-run calls Claude again and what was spent
+    is the meaning. Only Claude's rows count; a local model's carry no tokens, and a cache hit logs none."""
+    total = 0
+    try:
+        with (data / "review" / "pass2-runs.jsonl").open(encoding="utf-8", errors="replace") as f:
+            for line in f:
+                try:
+                    row = json.loads(line)
+                except ValueError:
+                    continue
+                if (
+                    isinstance(row, dict)
+                    and row.get("chapter") == chapter
+                    and row.get("model") == CLAUDE_MODEL
+                ):
+                    total += _tokens({"output_tokens": row.get("tokens")})
+    except OSError:
+        return None
+    return total or None
 
 
 def _moved(folder: Path, start: float, end: float) -> bool:

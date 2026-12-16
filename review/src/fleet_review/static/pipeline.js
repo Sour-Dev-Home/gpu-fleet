@@ -153,6 +153,9 @@
     put("pl-time", t ? `<b>${t.now}</b> ${t.said}${t.left ? `<br>${t.left}` : ""}` : "");
     $("pl-phase").textContent = s.phase ? `${s.phase}${s.item && s.phase !== "Listening" ? ` · ${s.item}` : ""}` : "";
     $("pl-phase").hidden = !s.phase;
+    const used = P.ringsHtml(P.rings(s, view.steps, Date.now())); // only the two Claude steps have any
+    $("pl-use").hidden = !used;
+    put("pl-use", used);
     const p = P.percent(s);
     $("pl-fill").style.width = `${p}%`;
     $("pl-bar").setAttribute("aria-valuenow", String(Math.floor(p)));

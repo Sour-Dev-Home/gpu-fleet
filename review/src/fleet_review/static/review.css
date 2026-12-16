@@ -1951,6 +1951,22 @@ p.empty { margin: var(--space-4) 0; padding: 0; color: var(--muted); }
 .pl .stage .progress-bar { background: var(--fleet-track); }
 .pl .stage .progress-bar i { background: var(--fleet-head); }
 .pl-phase { margin: 0; color: var(--fleet-dim); font-size: var(--step--1); }
+/* Claude usage rings (ADR 0111): the tokens a step used and how full the subscription's windows are */
+.pl-use { display: flex; flex-wrap: wrap; gap: var(--space-3) var(--space-5); margin: 0; padding: var(--space-4) 0 0; border-top: 1px solid var(--fleet-line); }
+.pl-use figure { display: flex; align-items: center; gap: 12px; margin: 0; }
+.pl-use svg { display: block; width: 72px; height: 72px; flex: none; }
+.pl-use circle { fill: none; stroke-width: 7; }
+.pl-use .t { stroke: var(--fleet-line); }
+.pl-use .v { stroke: var(--fleet-head); stroke-linecap: round; }
+.pl-use .near .v { stroke: var(--fleet-conflict); }
+.pl-use text { fill: var(--fleet-ink); font: 600 17px var(--font-text); text-anchor: middle; dominant-baseline: central; font-variant-numeric: tabular-nums; }
+.pl-use figcaption { color: var(--fleet-ink); font-size: var(--step--1); line-height: 1.35; }
+.pl-use small { display: block; color: var(--fleet-dim); font-size: var(--step--2); }
+.pl-use .near small { color: var(--fleet-conflict); }
+@media (max-width: 600px) {
+  .pl-use { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+  .pl-use figure { flex-direction: column; align-items: center; text-align: center; justify-content: start; }
+}
 .pl-body { flex: 1; display: grid; align-content: start; gap: var(--space-4); }
 .pl-track { position: relative; height: 84px; background: var(--fleet-track); border-radius: 4px; overflow: hidden; }
 .pl-track .heard { position: absolute; inset: 0 auto 0 0; background: var(--fleet-stage-2); border-right: 2px solid var(--fleet-head); }

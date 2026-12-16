@@ -10,6 +10,7 @@ import subprocess
 import tempfile
 from collections.abc import Callable
 
+from .. import limits
 from ..describe import _LIMIT, child_env
 from ..loop import JobFailed
 from ..packaged import load_schema
@@ -102,7 +103,20 @@ def without_game_lines(inp: SceneInput, n: int) -> SceneInput:
 def _args(version: str) -> list[str]:
     schema = {k: v for k, v in load_schema(version).items() if k != "$comment"}
     return ["-p", "--model", MODEL, "--tools", "", "--safe-mode", "--strict-mcp-config", "--no-session-persistence",
-            "--output-format", "json", "--json-schema", json.dumps(schema)]  # fmt: skip
+            "--output-format", "stream-json", "--verbose", "--json-schema", json.dumps(schema)]  # fmt: skip
+
+
+def _result(stdout: str) -> dict | None:
+    """The stream's last `result` event: the same document `--output-format json` printed alone."""
+    doc = None
+    for line in stdout.splitlines():
+        try:
+            ev = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(ev, dict) and ev.get("type") == "result":
+            doc = ev
+    return doc
 
 
 def ask(version: str, payload: dict, note: str = "", run: Callable = subprocess.run) -> Reply:
@@ -119,10 +133,8 @@ def ask(version: str, payload: dict, note: str = "", run: Callable = subprocess.
                        text=True, encoding="utf-8", errors="replace", env=child_env(), timeout=TIMEOUT, check=False)  # fmt: skip
         except subprocess.TimeoutExpired:
             raise JobFailed("timeout", "claude call timed out", True) from None
-    try:
-        doc = json.loads(proc.stdout or "")
-    except ValueError:
-        doc = None
+    limits.report(proc.stdout or "")  # the subscription's 5-hour and weekly readings (ADR 0111)
+    doc = _result(proc.stdout or "")
     if not isinstance(doc, dict) or doc.get("is_error") or doc.get("subtype") != "success":
         said = f"{doc.get('result', '') if isinstance(doc, dict) else ''}\n{proc.stderr or ''}"
         if _LIMIT.search(said):

@@ -12,6 +12,7 @@ What the API shows is parsed counts and ids plus one failure line, as for a scen
 import functools
 import hashlib
 import json
+import math
 import os
 import re
 import threading
@@ -44,6 +45,9 @@ from .runner import (
 )
 
 HOOK = "::progress "  # fleet_segment.progress and fleet_worker.progress
+LIMITS_HOOK = (
+    "::limits "  # fleet_worker.limits: the subscription's 5-hour and weekly readings (ADR 0111)
+)
 RESTARTED = "fleet-review was closed while this ran. What finished is kept."
 STEPS = (
     ("video", "Add video", "videos"),
@@ -120,6 +124,35 @@ def _unwritten(scenes: list[str], out: list[str]) -> list[str]:
     return [f"{m[1]}: {m[2] or 'no reason given'}" for m in found if m and m[1] in scenes]
 
 
+def _num(x) -> bool:
+    return isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x)
+
+
+def _windows(text: str) -> dict[str, dict]:
+    """A `::limits` line's two windows, each only if sound: the worker's reading is checked here again, since a line
+    from a command is no more trusted than Claude's output. Utilization 0 to 1, a reset in epoch seconds, a status
+    string or none. Nothing else is kept."""
+    try:
+        doc = json.loads(text)
+    except ValueError:
+        return {}
+    out = {}
+    for key in ("five_hour", "seven_day"):
+        w = doc.get(key) if isinstance(doc, dict) else None
+        if not isinstance(w, dict):
+            continue
+        used, reset, status = w.get("utilization"), w.get("resetsAt"), w.get("status")
+        if (
+            _num(used)
+            and 0 <= used <= 1
+            and _num(reset)
+            and reset > 0
+            and (status is None or isinstance(status, str))
+        ):
+            out[key] = {"utilization": used, "resetsAt": reset, "status": status or "allowed"}
+    return out
+
+
 @dataclass(frozen=True)
 class Phase:
     label: str
@@ -151,6 +184,9 @@ class ChapterRun:
     inputs: dict[str, str] = field(default_factory=dict)  # pass 2: what each scene was written from
     passed: set[str] = field(default_factory=set)  # pass 2: scenes it has gone past
     left_out: set[str] = field(default_factory=set)  # pass 2: of those, the ones it did not write
+    limits: dict[str, dict] = field(
+        default_factory=dict
+    )  # this run's latest 5-hour and weekly readings, checked
     last_activity: float = 0.0
     hint: str | None = None
     state: str = "running"  # running | done | failed | stopped
@@ -181,13 +217,14 @@ class ChapterRunner:
         read_token: Callable[[str | None], str] = read_admin_token,
         clock: Callable[[], float] = time.monotonic,
         busy: Callable[[], list[str]] = list,
+        wall: Callable[[], float] = time.time,
         after: Callable[[str, str], None] | None = None,
     ) -> None:
         """`busy`: scenes the scene runner is working on. `after(chapter, step)`: called when a step ends well."""
         self.data, self.table, self.facts = data, table, facts
         self.env = dict(os.environ if env is None else env)
         self.spawn, self.read_token, self.clock = spawn, read_token, clock
-        self.busy, self.after = busy, after
+        self.busy, self.after, self.wall = busy, after, wall
         self._lock = threading.Lock()  # _run, and the saved files
         self._run: ChapterRun | None = None
 
@@ -429,7 +466,11 @@ class ChapterRunner:
                 def on_line(line: str, err: bool = False, cmd=cmd, out=out) -> None:
                     line = scrub(line)
                     self._line(run, cmd, line, err)
-                    if cmd.left_out is not None and not err and not line.startswith(HOOK):
+                    if (
+                        cmd.left_out is not None
+                        and not err
+                        and not line.startswith((HOOK, LIMITS_HOOK))
+                    ):
                         out.append(line)
 
                 rc = self.spawn(cmd.argv, self._env(cfg, token if cmd.token else None), on_line, children=run.children)  # fmt: skip
@@ -468,6 +509,9 @@ class ChapterRunner:
             if not err and line.startswith(HOOK):
                 self._hook(run, line)
                 return  # counts, not log lines
+            if not err and line.startswith(LIMITS_HOOK):
+                run.limits = _windows(line[len(LIMITS_HOOK) :]) or run.limits
+                return  # a reading, not a log line
             if err:
                 run.last_err = line if line.strip() else run.last_err
             else:
@@ -529,9 +573,11 @@ class ChapterRunner:
             last = last if isinstance(last, dict) else {}
             row = {"key": key, "label": label, "unit": unit, "done": fact.done, "total": fact.total,
                    "items": [dict(i) for i in fact.items], "url": None, "message": fact.note,
-                   "seconds": last.get("seconds"), "phase": None, "item": None, "left": None}  # fmt: skip
+                   "seconds": last.get("seconds"), "phase": None, "item": None, "left": None,
+                   "tokens": self._tokens(chapter, key, fact), "limits": None}  # fmt: skip
             if here is not None and here.step == key:
                 row |= {"status": "running", "message": None, **self._live(here, row)}
+                row["limits"] = self._limits(here)
             elif fact.complete:
                 row |= {"status": "done", "url": fact.url}
             elif not open_:
@@ -560,6 +606,28 @@ class ChapterRunner:
         elif run is None and (scenes := self.busy()):
             busy = f"A run is going for {', '.join(scenes)}."
         return {"chapter": chapter, "busy": busy, "steps": rows}
+
+    def _tokens(self, chapter: str, key: str, fact: pipeline_state.Fact) -> int | None:
+        """What a Claude step has spent on the chapter, from its files (ADR 0111). None for any other step."""
+        if key == "describe":
+            return pipeline_state.describe_tokens(self.data, [i["scene"] for i in fact.items])
+        if key == "pass2":
+            return pipeline_state.pass2_tokens(self.data, chapter)
+        return None
+
+    def _limits(self, run: ChapterRun) -> list[dict] | None:
+        """The windows read in this run, while a Claude step runs, without one whose reset has passed."""
+        if run.step not in ("describe", "pass2"):
+            return None
+        with run.lock:
+            read = dict(run.limits)
+        now = self.wall()
+        out = [
+            {"key": k, "percent": round(100 * w["utilization"]), "resets_at": w["resetsAt"],
+             "near": w["status"] != "allowed" or w["utilization"] >= 0.8}
+            for k, w in read.items() if w["resetsAt"] > now
+        ]  # fmt: skip
+        return out or None
 
     def _live(self, run: ChapterRun, row: dict) -> dict:
         with run.lock:

@@ -12,7 +12,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from . import dense, pass1
+from . import dense, limits, pass1
 from .loop import JobFailed
 from .packaged import load_prompt
 
@@ -180,6 +180,9 @@ def describe_piece(clip: Path, sha256: str, run=subprocess.run) -> dict:
             except subprocess.TimeoutExpired:
                 raise BadAnswer("timeout") from None
             read, result = _parse(proc.stdout or "")
+            limits.report(
+                proc.stdout or ""
+            )  # the subscription's 5-hour and weekly readings (ADR 0111)
             got = sum(1 for n in names if n in read)
             bad = result is None or result.get("is_error") or result.get("subtype") != "success"
             if bad or got == 0:

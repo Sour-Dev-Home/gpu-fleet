@@ -20,7 +20,7 @@ const STEPS = [["video", "Add video", "video"], ["scenes", "Find scenes", "scene
   ["pass2", "Pass 2", "scenes"], ["review", "Review and listen", "scenes"], ["export", "Export", "scenes"]];
 const SCENES = ["d2-s001", "d2-s002", "d2-s003"];
 const each = (done, total) => SCENES.map((scene, i) => ({ scene, done: done[i], total }));
-let at = "video", over = {}, broken = false, busy = null, shotsFail = 0, shift = 0;
+let tokensBy = {}, at = "video", over = {}, broken = false, busy = null, shotsFail = 0, shift = 0;
 const posts = [];
 let videos = [{ name: "part-1.mp4", bytes: 1, seconds: 900, chapters: ["d1"] }, { name: "part-2 <b>.mp4", bytes: 1, seconds: 4230, chapters: [] }];
 let listed = 0, listFail = false, holdVideos = null, holdShots = null; // while an array: those requests wait in it
@@ -31,7 +31,7 @@ function answer() {
     const per = ["pass1", "describe"].includes(key) ? 4 : 1;
     const done = i < n;
     return { key, label, unit, done: done ? total : 0, total, items: ["video", "scenes", "cast"].includes(key) ? [] : each(Array(3).fill(done ? per : 0), per),
-      url: null, message: null, seconds: done ? 75 : null, phase: null, item: null, left: null,
+      url: null, message: null, seconds: done ? 75 : null, phase: null, item: null, left: null, tokens: tokensBy[key] ?? null, limits: null,
       status: done ? "done" : i === n ? "ready" : "waiting", ...(i === n ? over : {}) };
   }) };
 }
@@ -78,8 +78,8 @@ try {
   const text = sel => b.js(`document.querySelector(${q(sel)})?.textContent ?? null`);
   const says = (sel, want, ms = 4000) => b.until(`document.querySelector(${q(sel)})?.textContent === ${q(want)}`, ms);
   const primaries = () => b.js("document.querySelectorAll('.btn.p').length");
-  async function look(name, strict = true) {
-    for (const width of [1440, 900, 390]) {
+  async function look(name, strict = true, widths = [1440, 900, 390]) {
+    for (const width of widths) {
       await b.send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: false });
       await sleep(80);
       const wide = await b.js("document.documentElement.scrollWidth - innerWidth");
@@ -232,6 +232,52 @@ try {
   over = { ...over, done: 8, items: each([4, 4, 0], 4) };
   check("and it picks up again", await says("#pl-count", "8 of 12 shots", 9000), await text("#pl-count"));
   check("the error goes away with it", await b.until("!document.getElementById('toast').classList.contains('show')", 2000), await b.js("document.getElementById('toast').className"));
+
+  // ---- 4b. Claude usage rings (ADR 0111) ----
+  const soon = hours => Math.round(Date.now() / 1000 + hours * 3600), day = 24;
+  const figs = () => b.js("[...document.querySelectorAll('#pl-use figure')].map(f => [f.querySelector('text').textContent, f.querySelector('figcaption').textContent, f.classList.contains('near')])");
+  const hereNow = { phase: "Describing", item: "d2-s002", done: 5, items: each([4, 1, 0], 4), seconds: 30, left: 50 };
+  tokensBy = { describe: 1_200_000 };
+  set("describe", { status: "running", ...hereNow, tokens: 1_200_000, limits: [
+    { key: "five_hour", percent: 34, resets_at: soon(2), near: false }, { key: "seven_day", percent: 18, resets_at: soon(3 * day), near: false }] });
+  await load();
+  await b.until("document.querySelectorAll('#pl-use figure').length === 3");
+  let got = await figs();
+  check("running describe: tokens, 5-hour and weekly rings", got.map(f => f[0]).join() === "1.2M,34%,18%" && got.every(f => !f[2]), q(got));
+  check("the tokens ring says it is all of the chapter so far", got[0][1] === "Tokensall of this chapter so far", got[0][1]);
+  check("the reset times are under the limit rings", /resets \d{1,2}:\d{2}\s?[AP]M|resets [A-Z][a-z]{2} \d/.test(got[1][1]) && /resets [A-Z][a-z]+day/.test(got[2][1]), q([got[1][1], got[2][1]]));
+  check("a ring is a drawing with a name, not text to read twice", await b.js("[...document.querySelectorAll('#pl-use svg')].every(s => s.getAttribute('role') === 'img' && s.getAttribute('aria-label').length > 10)"), "labels");
+  await look("9-rings-describe-running", true, [1440, 520]);
+  tokensBy = { describe: 3_300_000, pass2: 140_000 };
+  set("pass2", { status: "running", phase: "Writing", item: "d2-s002", done: 1, items: each([1, 0, 0], 1), seconds: 40, left: 80, tokens: 140_000, limits: [
+    { key: "five_hour", percent: 91, resets_at: soon(1), near: true }, { key: "seven_day", percent: 27, resets_at: soon(2 * day), near: false }] });
+  await load();
+  await b.until("document.querySelectorAll('#pl-use figure.near').length === 1");
+  got = await figs();
+  check("pass 2 near the limit: share of the chapter and the warning words", got[0][1] === "Tokens4% of this chapter" && got[1][2] && got[1][1].startsWith("5-hour limitnear the limit, resets"), q(got));
+  const stroke = sel => b.js(`getComputedStyle(document.querySelector(${q(sel)})).stroke`);
+  const [warn, calm] = [await stroke("#pl-use figure.near .v"), await stroke("#pl-use figure:not(.near) .v")];
+  check("the near ring has its own colour", warn !== calm, q([warn, calm]));
+  await look("10-rings-pass2-near-limit", true, [1440, 520]);
+  set("describe", { status: "done", done: 12, items: each([4, 4, 4], 4), seconds: 2345 });
+  tokensBy = { describe: 3_300_000, pass2: 140_000 };
+  await load();
+  await click(b, "[data-step=describe]"); // a step that is done is opened from the list
+  await b.until("document.querySelectorAll('#pl-use figure').length === 1");
+  got = await figs();
+  check("a done describe keeps its tokens ring and drops the limits", got.length === 1 && got[0][0] === "3.3M" && got[0][1] === "Tokens96% of this chapter", q(got));
+  await look("11-rings-describe-done", true, [1440, 520]);
+  tokensBy = {};
+  set("describe", { status: "done", done: 12, items: each([4, 4, 4], 4), seconds: 2345 });
+  await load();
+  await click(b, "[data-step=describe]");
+  check("nothing known is no ring and no empty row", await b.js("document.getElementById('pl-use').hidden && document.querySelectorAll('#pl-use figure').length === 0 && document.getElementById('pl-use').offsetHeight === 0 && document.getElementById('pl-h').textContent === 'Describe shots'"), "hidden");
+  tokensBy = { describe: 3_300_000, pass2: 140_000 };
+  set("pass1", { status: "running", phase: "Reading shots", item: "d2-s001", done: 4, items: each([3, 1, 0], 4), seconds: 30, left: 90, tokens: 5, limits: [{ key: "five_hour", percent: 50, resets_at: soon(1), near: false }] });
+  await load();
+  check("another step shows none of it, whatever the answer carries", await b.js("document.getElementById('pl-use').hidden && document.querySelectorAll('#pl-use figure').length === 0"), "hidden");
+  await look("12-rings-none-on-pass1", true, [1440, 520]);
+  tokensBy = {};
 
   // ---- 5. to the end ----
   set("cast", { status: "yours", url: "/chapter/d2/bible" });

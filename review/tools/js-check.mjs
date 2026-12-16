@@ -2058,3 +2058,68 @@ test("pipeline: polling, and text that is not markup", () => {
   assert.ok(PP.pollError(null, 0).say && PP.pollError(null, 1).say === null, "said once");
   assert.ok(!/[<"']/.test(PP.esc(`<img onerror="x" a='b'>`)));
 });
+
+// ---- Claude usage rings on the Pipeline page (ADR 0111) ----
+test("pipeline: token counts are written short", () => {
+  const got = [0, 940, 999, 1000, 1234, 9999, 12000, 140000, 999499, 999500, 1200000, 3300000, 12400000].map(PP.short);
+  assert.deepEqual(got, ["0", "940", "999", "1k", "1.2k", "10k", "12k", "140k", "999k", "1M", "1.2M", "3.3M", "12M"]);
+});
+
+const usageSteps = (describe, pass2, over = {}) => {
+  const s = stepsAt("pass2");
+  s.find(x => x.key === "describe").tokens = describe;
+  Object.assign(s.find(x => x.key === "pass2"), { tokens: pass2, ...over });
+  return s;
+};
+const ringsOf = (steps, key, now = 0) => plain(PP.rings(steps.find(x => x.key === key), steps, now));
+
+test("pipeline: the tokens ring is the step's share of the chapter's Claude tokens", () => {
+  const got = ringsOf(usageSteps(3_300_000, 140_000, { status: "running" }), "pass2");
+  assert.deepEqual(got, [{ kind: "tokens", pct: 4, mid: "140k", name: "Tokens", sub: "4% of this chapter", near: false }]);
+  const done = ringsOf(usageSteps(3_300_000, 140_000), "describe");
+  assert.deepEqual([done[0].mid, done[0].pct, done[0].sub], ["3.3M", 96, "96% of this chapter"]);
+  const alone = ringsOf(usageSteps(1_200_000, null, { status: "waiting" }), "describe");
+  assert.deepEqual([alone[0].pct, alone[0].sub], [100, "all of this chapter so far"]);
+  assert.equal(ringsOf(usageSteps(3_000_000, 1), "pass2")[0].sub, "under 1% of this chapter");
+});
+
+test("pipeline: nothing known is no ring, never a 0, and other steps show none", () => {
+  for (const bad of [null, undefined, 0, -3, NaN, Infinity, "9", true])
+    assert.deepEqual(ringsOf(usageSteps(bad, bad), "describe"), [], String(bad));
+  const steps = usageSteps(5000, 7000);
+  for (const key of KEYS.filter(k => !["describe", "pass2"].includes(k)))
+    assert.deepEqual(ringsOf(steps, key), [], key);
+  assert.deepEqual(ringsOf(usageSteps(5000, 7000, { status: "waiting" }), "pass2"), [], "a step still waiting spent nothing here");
+  assert.equal(PP.ringsHtml([]), "");
+});
+
+test("pipeline: the limit rings show only while the step runs, with the reset time under", () => {
+  const at = new Date(2026, 11, 16, 13, 0).getTime();
+  const sat = new Date(2026, 11, 19, 9, 0).getTime();
+  const limits = [{ key: "five_hour", percent: 34, resets_at: new Date(2026, 11, 16, 18, 0).getTime() / 1000, near: false },
+    { key: "seven_day", percent: 18, resets_at: sat / 1000, near: false }];
+  const running = ringsOf(usageSteps(null, 900, { status: "running", limits }), "pass2", at);
+  assert.deepEqual(running.map(r => [r.kind, r.pct, r.mid, r.name, r.sub, r.near]), [
+    ["tokens", 100, "900", "Tokens", "all of this chapter so far", false],
+    ["five_hour", 34, "34%", "5-hour limit", "resets 6:00 PM", false],
+    ["seven_day", 18, "18%", "Weekly limit", "resets Saturday", false]]);
+  const ended = ringsOf(usageSteps(null, 900, { status: "done", limits }), "pass2", at);
+  assert.deepEqual(ended.map(r => r.kind), ["tokens"], "a finished step shows no limits");
+  const near = ringsOf(usageSteps(null, 900, { status: "running", limits: [{ ...limits[0], percent: 91, near: true }] }), "pass2", at);
+  assert.deepEqual([near[1].near, near[1].sub], [true, "near the limit, resets 6:00 PM"]);
+  const gone = ringsOf(usageSteps(null, 900, { status: "running", limits: [{ ...limits[0], resets_at: at / 1000 - 1 }, limits[1]] }), "pass2", at);
+  assert.deepEqual(gone.map(r => r.kind), ["tokens", "seven_day"], "a window whose reset has passed is hidden");
+  const bad = [{ key: "five_hour", percent: "9", resets_at: 5, near: false }, { key: "month", percent: 5, resets_at: sat / 1000 }, { key: "seven_day", percent: NaN, resets_at: sat / 1000 }, null, 4];
+  assert.deepEqual(ringsOf(usageSteps(null, 900, { status: "running", limits: bad }), "pass2", at).map(r => r.kind), ["tokens"]);
+  assert.deepEqual(ringsOf(usageSteps(null, null, { status: "running", limits }), "pass2", at).map(r => r.kind), ["five_hour", "seven_day"], "limits without tokens");
+});
+
+test("pipeline: a ring is an svg with its meaning in words, and its text is escaped", () => {
+  const html = PP.ringsHtml([{ kind: "five_hour", pct: 91, mid: "91%", name: "5-hour limit", sub: "near the limit, resets 6:00 PM", near: true },
+    { kind: "tokens", pct: 0, mid: `<b>`, name: "Tokens", sub: "x", near: false }]);
+  assert.match(html, /<figure class="near">/);
+  assert.match(html, /role="img" aria-label="5-hour limit: 91%, near the limit, resets 6:00 PM"/);
+  assert.match(html, /stroke-dasharray="182\.9\d 201\.\d+"/);
+  assert.match(html, /stroke-dasharray="2\.01 201\.06"/, "an empty ring still shows a sliver");
+  assert.ok(!html.includes("<b>"));
+});
