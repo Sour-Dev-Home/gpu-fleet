@@ -13,6 +13,7 @@ from pathlib import Path
 from ..loop import JobFailed
 from ..ollama import validate_doc
 from ..packaged import load_schema
+from ..progress import progress
 from . import evt
 from .bible import BIBLE_ATTEMPTS, BibleError, bible_problems
 from .bundle import Chapter, Skip, canonical, estimate, scene_shots
@@ -578,7 +579,8 @@ def run(
     # (scene, shot, person) -> the entity that picked them; and each picked person's pass 1 words, for look-alikes
     taken: dict[tuple[str, int, int], dict] = {}
     described: list[tuple[str, dict]] = []
-    for entry in order:
+    for number, entry in enumerate(order):
+        progress("bible", number, len(order), ids[entry["speaker"]])
         eid, sp = ids[entry["speaker"]], names[entry["speaker"]]
         others = [{"label": e["label"], "full": e["full"]} for e in entities if e["seen"]]
         boxes = geometry_boxes(ch, entry, shots_by_scene, evts) if frames is not None else []
@@ -726,6 +728,7 @@ def run(
         else:
             skipped.append({**skip, "reason": "invalid", "codes": sorted({p["code"] for p in problems}),
                             "first_codes": first_codes, "problems": problems[:20]})  # fmt: skip
+    progress("bible", len(order), len(order))
     if entries and not entities and not place_cards:
         raise BibleError([_p("$", "no-answer", "no speaker answered")]
                          + [{**p, "path": f"{x['entity']} {p['path']}"} for x in skipped for p in x.get("problems", [])])  # fmt: skip

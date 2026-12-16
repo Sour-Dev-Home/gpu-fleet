@@ -12,6 +12,7 @@ import sys
 from pathlib import Path
 
 from . import describe
+from .progress import progress
 
 # The same pattern review/src/fleet_review/runner.py uses (check_scene); the worker must not import it.
 SCENE = re.compile(r"[a-z0-9][a-z0-9-]{0,62}")
@@ -62,6 +63,7 @@ def main(argv: list[str]) -> int:
         target = out / f"{shot:03d}-{piece}.json"
         if _finished(target, sha):
             done += 1
+            progress("describe", done, len(rows), f"{shot:03d}-{piece}")
             continue
         if args.limit is not None and new >= args.limit:
             break
@@ -81,6 +83,7 @@ def main(argv: list[str]) -> int:
         os.replace(tmp, target)
         done += 1
         new += 1
+        progress("describe", done, len(rows), f"{shot:03d}-{piece}")
         print(
             f"shot {shot:03d} piece {piece}: {len(doc.get('frame_times', []))} frames, "
             f"{_usage_line(doc.get('usage') or {})}"

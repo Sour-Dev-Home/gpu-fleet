@@ -27,6 +27,7 @@ import httpx
 from ..loop import JobFailed
 from ..ollama import ModelServerUnavailable, check_models, validate_doc
 from ..packaged import load_model_lock, load_schema
+from ..progress import progress
 from . import bible, config, evt, llm, speaker_bible, spike
 from . import frames as frames_mod
 
@@ -488,9 +489,11 @@ def _run(a) -> int:
 
         return ask
 
-    for name in [s["scene"] for s in ch.scenes] + ch.leftovers:
-        if a.scene and name not in a.scene:
-            continue
+    names = [
+        n for n in [s["scene"] for s in ch.scenes] + ch.leftovers if not a.scene or n in a.scene
+    ]
+    for number, name in enumerate(names):
+        progress("pass2", number, len(names), name)
         seconds[0], ctx[0], used[0], used[1] = 0.0, 0, 0, ""
         version = runner.PROMPT
         path = out_root / name / "pass2.json"
@@ -549,6 +552,7 @@ def _run(a) -> int:
                                 "tokens": used[0] or None, "resolved_model": used[1] or None}) + "\n")  # fmt: skip
         if out.status == "stopped":
             return 3
+    progress("pass2", len(names), len(names))
     return 1 if failed else 0
 
 

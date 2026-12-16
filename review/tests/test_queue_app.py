@@ -143,6 +143,7 @@ class FakeRunner:
     def __init__(self, state="done"):
         self.types = {"pass1": R.TYPES["pass1"]}
         self.state = state
+        self.env, self.read_token, self.busy = {}, lambda project: "", list
 
     def snapshot(self, scene, type_name):
         return {"type": type_name, "state": self.state}
