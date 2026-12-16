@@ -425,3 +425,4 @@ def test_a_scene_that_is_no_longer_a_movie_is_not_added_twice(chapter, claude):
     for _ in range(2):
         _run(chapter)
         assert len(_seen(chapter)["suggestions"]["char-01"]) == 1
+    assert "movies" not in _seen(chapter)

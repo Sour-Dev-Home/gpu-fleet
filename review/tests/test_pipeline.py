@@ -509,13 +509,13 @@ def test_the_cast_names_the_movies_not_checked_for_this_draft(data, store):
 
     assert note() == want
     seen = data / "ch1" / "bible.seen.json"
-    sound = {"shots": "h", "looks": {}, "people": {}}
+    sound, half = {"shots": "h", "looks": {}, "people": {}}, {"shots": "h"}
     seen.write_text(
         json.dumps({"draft_sha256": sha, "movies": dict.fromkeys(movies, sound)}), "utf-8"
     )
     assert note() is None
     for bad in (
-        json.dumps({"draft_sha256": sha, "movies": dict.fromkeys(movies, "x")}),
+        json.dumps({"draft_sha256": sha, "movies": dict.fromkeys(movies, half)}),
         "[" * 200_000,
     ):
         seen.write_text(bad, "utf-8")
