@@ -253,6 +253,16 @@ def test_a_scene_without_lines_json_still_plays(make_client, room):
         blank_v2(room)
 
 
+def test_only_a_movies_unplaced_lines_have_an_unknown_voice():
+    def voiced(source, voice):
+        row = {"scene": "e01_006_001", "order": 1, "source": source, "voice": voice, "text": "Hm."}
+        return listen.scene_lines([], "ch1-s001", "e01_006_001", [row])[1][0]["voiced"]
+
+    assert (voiced("msg-only", "v1"), voiced("msg-only", None)) == (True, False)
+    assert (voiced("evt", "v1"), voiced("evt", None)) == (True, False)
+    assert voiced("movie", None) is None  # a movie's sound is in the video: the table cannot say
+
+
 def test_a_scene_whose_lines_are_all_unplaced(make_client, room):
     (room / "ch1" / "lines.json").write_text(
         json.dumps({"chapter": "ch1", "lines": LINES[:2]}), encoding="utf-8"

@@ -224,6 +224,15 @@ def test_map_blank_prefers_an_evt_event_over_an_earlier_movie():
     assert notes == ["ch1-s001: also contains m1; mapped to e5"]
 
 
+def test_a_scene_without_event_timing_starts_from_the_picture_and_says_why():
+    s = Scene("e", "evt", (Line("e", 1, "x", None), Line("e", 2, "y", None)), None, first_order=1)
+    found = [Match(line, 12.0 + i, 13.0 + i, 1.0, "x") for i, line in enumerate(s.lines)]
+    e = place(s, found, CAL, edges(cuts=[5.0, 11.0]))
+    assert (e["start"], e["confidence"]) == (11.0, "low")
+    assert "no event timing: start from the picture" in e["reasons"]
+    assert not any("not heard" in r for r in e["reasons"])  # it was heard: that is not the reason
+
+
 def test_map_blank_never_maps_a_leftover_scene():
     known = {}
     notes = map_blank(

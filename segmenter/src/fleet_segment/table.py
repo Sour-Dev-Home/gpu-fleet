@@ -26,7 +26,7 @@ class Scene:
     event: str
     kind: str  # "evt" or "movie"
     lines: tuple[Line, ...]  # only lines that can be heard
-    last_frame: int | None  # end of the last EVT command
+    last_frame: int | None  # end of the last EVT command; None for movies and scenes with no timing
     # Lowest table order of ALL the scene's EVT lines, voiced or not; None for movies. The EVT
     # start offset is fixed only up to this first text box (the timeline waits for the player there).
     first_order: int | None = None
@@ -84,10 +84,12 @@ def load_chapter(table: Path, chapter: str) -> list[Scene]:
             raise SegmentError(f"script-table.jsonl has a bad row: {e}") from e
         if not scene.startswith(prefix):
             continue
-        if source not in ("evt", "movie"):
+        if source not in ("evt", "movie", "msg-only"):
             raise SegmentError(
-                f"script-table.jsonl: {scene} has source {source!r}, not evt or movie"
+                f"script-table.jsonl: {scene} has source {source!r}, not evt, movie or msg-only"
             )
+        if source == "msg-only":  # text boxes with no event file: in-engine, without timing
+            source = "evt"
         if scene not in kinds:
             order.append(scene)
             kinds[scene] = source

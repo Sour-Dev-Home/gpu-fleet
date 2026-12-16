@@ -489,7 +489,7 @@ def scene_lines(
                 "order": r["order"],
                 "label": r.get("label"),
                 "speaker": who(r, r["order"]),
-                "voiced": bool(r.get("voice")) if r.get("source") == "evt" else None,
+                "voiced": None if r.get("source") == "movie" else bool(r.get("voice")),
                 "text": r["text"] if isinstance(r.get("text"), str) else None,
             }
             for r in mine

@@ -180,6 +180,67 @@ def test_run_without_calibration_refuses(job):
         run(job, make_tools([]))
 
 
+def _calibrated(job, chapter, delay, fallback=False):
+    (job.data / chapter).mkdir(exist_ok=True)
+    (job.data / chapter / "calibration.json").write_text(
+        json.dumps({"fps": 30, "delay": delay, "fallback": fallback})
+    )
+
+
+def _evt_start(job):
+    doc = json.loads((job.data / "ch1" / "borders.json").read_text(encoding="utf-8"))
+    return next(s for s in doc["scenes"] if s["kind"] == "evt")["explain"]["start"]
+
+
+def test_a_new_chapter_borrows_the_nearest_chapters_calibration(job):
+    _calibrated(job, "ch5", 0.4)
+    _calibrated(job, "ch3", 0.25)
+    _calibrated(job, "ch1-s001", 0.9)  # a scene folder is not a chapter
+    report = run(job, make_tools([]))
+    assert _evt_start(job)["delay"] == 0.25
+    assert report["calibration_from"] == "ch3"
+    assert (
+        "timing borrowed from ch3: this chapter has no calibration of its own yet"
+        in report["notes"]
+    )
+    # not copied: a file here would read as measured on this chapter
+    assert not (job.data / "ch1" / "calibration.json").exists()
+
+
+def test_a_chapters_own_calibration_wins_and_adds_no_note(job):
+    write_calibration(job, delay=0.1)
+    _calibrated(job, "ch2", 0.4)
+    report = run(job, make_tools([]))
+    assert _evt_start(job)["delay"] == 0.1
+    assert report["calibration_from"] == "ch1"
+    assert not any("borrowed" in n for n in report["notes"])
+
+
+def test_a_tie_borrows_from_the_earlier_chapter(job):
+    _calibrated(job, "ch2", 0.4)
+    _calibrated(job, "ch0", 0.2)
+    assert run(job, make_tools([]))["calibration_from"] == "ch0"
+
+
+def test_a_chapters_own_failed_calibration_is_used_not_replaced(job):
+    write_calibration(job, fallback=True)  # measured here and found not to fit: do not hide that
+    _calibrated(job, "ch2", 0.4)
+    assert run(job, make_tools([]))["calibration_from"] == "ch1"
+
+
+def test_a_failed_calibration_is_never_borrowed(job):
+    _calibrated(job, "ch2", 0.4, fallback=True)
+    with pytest.raises(SegmentError, match="calibrate"):
+        run(job, make_tools([]))
+
+
+def test_a_broken_borrowed_calibration_names_its_chapter(job):
+    (job.data / "ch2").mkdir()
+    (job.data / "ch2" / "calibration.json").write_text('{"fps": 30}')
+    with pytest.raises(SegmentError, match="ch2/calibration.json has no delay"):
+        run(job, make_tools([]))
+
+
 def test_calibrate_writes_calibration(job):
     (job.data / "ch1" / "borders.confirmed.json").write_text(
         json.dumps(
