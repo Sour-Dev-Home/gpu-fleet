@@ -15,7 +15,7 @@ from .store import Store
 TEXTS = "pass2"
 IMPORTANCE_T = "pass2.importance"
 VERDICT_T = "pass2.verdict"
-DRAFT_T = "pass2.draft"  # unfinished texts and importance (ADR 0107); the export and the queue never read it
+DRAFT_T = "pass2.draft"  # unfinished texts and importance (ADR 0107); the export never reads it
 REFERENCE = "reference-scenes.json"
 MIN_N, MIN_RECALL, MIN_KAPPA = 60, 0.95, 0.6  # ADR 0067
 HAND_STALE = "Your hand-made pass 2 may be out of date."  # ADR 0102
@@ -355,6 +355,38 @@ def importance_value(doc: dict, confirmed: dict[str, str]) -> dict:
     }
 
 
+TIMING = ("pause-needed", "gap-overflow")
+
+
+def too_long(e: dict, brief: str) -> bool:
+    """pass2-plan.js tooLong: a quiet moment's brief longer than its room, the rule behind pass 2's own timing flags."""
+    fits = e.get("fits_chars")
+    return e["type"] == "silent" and isinstance(fits, int) and len(brief) > fits
+
+
+def flag_names(doc: dict, draft: dict[str, dict]) -> list[str]:
+    """The flags that still hold for the texts as drafted: the timing of a quiet moment is judged again, any other
+    flag stands as pass 2 wrote it."""
+    rooms = [e for e in doc["entries"] if e.get("type") == "silent" and "fits_chars" in e]
+    ids = {e["id"] for e in rooms}
+
+    def rechecked(f: dict) -> bool:
+        why = f.get("reasons")
+        return (f["flag"] in TIMING and isinstance(why, list) and bool(why)
+                and all(isinstance(r, str) and r.split(": ")[0] in ids for r in why))  # fmt: skip
+
+    names = [
+        f["flag"]
+        for f in doc.get("flags", [])
+        if isinstance(f, dict) and isinstance(f.get("flag"), str) and not rechecked(f)
+    ]
+    now = [{**e, **draft.get(e["id"], {})} for e in rooms]
+    long = {
+        TIMING[e.get("importance") != "essential"] for e in now if too_long(e, e.get("brief") or "")
+    }
+    return names + [t for t in TIMING if t in long and t not in names]
+
+
 def queue_items(
     data: Path, scenes, store: Store, stale: Callable[[str, dict], bool] | None = None
 ) -> list[QueueItem]:
@@ -419,13 +451,10 @@ def queue_items(
             out.append(item("The importance of this scene's lines is not confirmed yet."))
         if texts is None:
             out.append(item("The pass 2 texts are waiting for you."))
-        names = [
-            f["flag"]
-            for f in doc.get("flags", [])
-            if isinstance(f, dict) and isinstance(f.get("flag"), str)
-        ]
-        if names:  # one sentence for every flag: the card lists reasons, not one per flag
-            out.append(item(f"Pass 2 flagged this scene: {', '.join(names)}."))
+            # the review answers the flags; a brief still too long keeps its note on the page
+            names = flag_names(doc, draft_entries(store, s.scene, sha))
+            if names:  # one sentence for every flag: the card lists reasons, not one per flag
+                out.append(item(f"Pass 2 flagged this scene: {', '.join(names)}."))
     return out
 
 

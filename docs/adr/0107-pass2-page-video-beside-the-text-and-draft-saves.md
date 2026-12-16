@@ -4,6 +4,13 @@
 **Date:** 2026-12-15
 **Amends:** ADR 0093 (the pass 2 page's layout, its Save rule and its automatic move to the next text).
 
+## Amendments
+- **2026-12-16 (the maintainer's yes):** the queue's "Pass 2 flagged this scene" goes once the scene's texts are reviewed,
+  and comes back when pass 2 runs again or the review is undone. Until then the queue reads the draft too, and judges
+  `pause-needed` and `gap-overflow` of the quiet moments again on the drafted briefs. A brief longer than its room has a
+  note beside it on the page, live and after the review. **Trade-off:** a reviewed brief that is still too long is no
+  longer in the queue, only on the page; before, a finished scene stayed in the queue for good.
+
 ## Context
 Measured on chapter 1's pass 2 pages (8 scenes, 91 texts) and read in the code:
 - **Work could be lost.** Save was off until every importance was set (79 of the 91 texts ask for one), the server refused
