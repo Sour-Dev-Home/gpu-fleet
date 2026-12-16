@@ -117,6 +117,7 @@ updated to point to it.
 | [0110](0110-a-chapter-runs-from-fleet-review-one-step-at-a-time.md) | A chapter runs from fleet-review, video to export: nine fixed steps, one at a time, with progress read from files and one line per item | Accepted |
 | [0111](0111-claude-usage-rings-on-the-pipeline-page.md) | The Pipeline page shows a step's Claude tokens and the 5-hour and weekly windows as small rings, only on describe and pass 2 (amends 0091 and 0110) | Accepted |
 | [0112](0112-claude-suggests-who-is-in-a-movie-scene.md) | Claude matches the cast with each movie scene's shot descriptions, as suggestions the reviewer answers on the cast page (amends 0097, 0106 and 0110) | Accepted |
+| [0113](0113-the-export-writes-a-folder-the-mod-can-read.md) | The export also writes `<chapter>/scene-cards/<event>/`, named and typed the way the mod reads it (amends 0067) | Accepted |
 
 The decisions by theme, with the reasoning in short form, are in [docs/decisions.md](../decisions.md).
 

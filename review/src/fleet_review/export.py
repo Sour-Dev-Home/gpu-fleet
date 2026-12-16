@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import tempfile
 from pathlib import Path
 
@@ -27,6 +28,8 @@ def _write_atomic(target: Path, text: str) -> None:
 
 CARD_DROP = ("shots", "estimated")  # code fields the mod does not read (spec section 5)
 NOT_REVIEWED = "pass 2 not reviewed"
+MOD = "scene-cards"  # <chapter>/scene-cards/<event>/scene-card.json: the folder the mod reads (ADR 0113)
+_EVENT = re.compile(r"[a-z0-9_]+")
 
 
 def scene_card(
@@ -114,6 +117,48 @@ def _scene_card_for(data: Path, name: str, store: Store) -> dict | str:
         return "pass2.json or its corrections are malformed"
 
 
+def mod_card(card: dict, event: str) -> dict:
+    """The card as the mod reads it (its ADR 0027): named after the game's message file, and a movie's described
+    moments are `cue` entries, the one type it plays at a time."""
+    entries = [
+        {**e, "type": "cue"} if card["kind"] == "movie" and e["type"] == "silent" else e
+        for e in card["entries"]
+    ]
+    return {**card, "scene": event, "entries": entries}
+
+
+def mod_cards(
+    data: Path, cards: dict[str, dict | str], borders: dict[str, tuple[str, str, str]]
+) -> tuple[dict[str, tuple[Path, dict]], dict[str, str]]:
+    """({scene: (its file for the mod, the card)}, {scene: why there is none}). `borders`: {scene: (chapter, event, kind)}, every chapter's.
+    Two scenes of one event would overwrite each other, so neither is written, even while only one has a card."""
+    owners: dict[str, list[str]] = {}
+    for scene, (_, event, _) in borders.items():
+        owners.setdefault((event or "").lower(), []).append(scene)
+    good, bad = {}, {}
+    for scene, card in cards.items():
+        if not isinstance(card, dict):
+            continue
+        chapter, event, kind = borders[scene]
+        if not _EVENT.fullmatch(event or ""):
+            bad[scene] = "no game event name"
+        elif len(owners[event]) > 1:
+            bad[scene] = f"{event} is also the event of " + ", ".join(
+                s for s in owners[event] if s != scene
+            )
+        elif card["kind"] != kind:
+            bad[scene] = f"its texts are for a {card['kind']} scene, the scene is {kind}"
+        else:
+            good[scene] = (data / chapter / MOD / event / "scene-card.json", mod_card(card, event))
+    return good, bad
+
+
+def outdated(data: Path, good: dict[str, tuple[Path, dict]], chapter: str = "*") -> list[Path]:
+    """Cards in the mod's folders that no scene has now: the mod would play them all the same."""
+    keep = {path for path, _ in good.values()}
+    return sorted(p for p in data.glob(f"{chapter}/{MOD}/*/scene-card.json") if p not in keep)
+
+
 def export(data: Path, store: Store) -> list[Path]:
     scenes = load_scenes(data, store)
     views = scene_views(scenes, store)
@@ -158,12 +203,29 @@ def export(data: Path, store: Store) -> list[Path]:
             out = data / name / "card.json"
             _write_atomic(out, json.dumps(cs.card, indent=1, ensure_ascii=False))
             written.append(out)
-    for name in views:
-        card = _scene_card_for(data, name, store)
+    cards = {name: _scene_card_for(data, name, store) for name in views}
+    for name, card in cards.items():
         if isinstance(card, dict):
             out = data / name / "scene-card.json"
             _write_atomic(out, json.dumps(card, indent=1, ensure_ascii=False))
             written.append(out)
         elif card != NOT_REVIEWED:
             print(f"{name}: scene card refused: {card}")
+    good, bad = mod_cards(data, cards, {n: (v.borders.chapter, v.borders.event, v.borders.kind) for n, v in views.items()})  # fmt: skip
+    for out, card in good.values():
+        out.parent.mkdir(parents=True, exist_ok=True)
+        _write_atomic(out, json.dumps(card, indent=1, ensure_ascii=False))
+        written.append(out)
+    for name, why in bad.items():
+        print(f"{name}: no card for the mod: {why}")
+    for old in outdated(data, good):
+        old.unlink()
+        try:
+            old.parent.rmdir()
+        except OSError:
+            pass  # something else is in it: not ours to remove
+        print(f"removed an outdated card for the mod: {old.parent.relative_to(data).as_posix()}")
+    waiting = sum(c == NOT_REVIEWED and views[n].borders.kind != "leftover" for n, c in cards.items())  # fmt: skip
+    if waiting:
+        print(f"{waiting} scene(s) not reviewed yet, so no card for the mod")
     return written
