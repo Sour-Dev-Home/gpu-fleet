@@ -1374,3 +1374,90 @@ def test_no_order_of_saves_and_undos_exports_a_wording_last_called_wrong(
         if isinstance(card, dict):
             out = {(i, e["brief"]) for i, e in zip(ids, card["entries"], strict=True)}
             assert not out & bad, steps
+
+
+# ---- flags after a review: the queue's sentence goes with the review, the timing ones follow the edited texts ----
+def _silent(n, brief, importance="detail", fits=10):
+    return {"id": f"silent:{n}", "seq": n + 2, "type": "silent", "after": None, "offset": 1.0, "room": 1.5,
+            "fits_chars": fits, "shots": [1], "importance": importance, "brief": brief, "full": brief}  # fmt: skip
+
+
+FLAGGED = {
+    **DOC,
+    "flags": [
+        {"flag": "join-low", "reasons": ["shot 2 starts 0.1 s from line demo_002:3's boundary"]},
+        {"flag": "pause-needed", "reasons": ["silent:1: the brief needs 2.0 s; the room is 1.5 s"]},
+        {"flag": "gap-overflow", "reasons": ["silent:2: the brief needs 2.0 s; the room is 1.5 s"]},
+    ],
+    "entries": [*DOC["entries"], _silent(1, "x" * 11, "essential"), _silent(2, "y" * 11)],
+}
+ALL_THREE = "Pass 2 flagged this scene: join-low, pause-needed, gap-overflow."
+
+
+def _flagged(scene, doc=FLAGGED) -> str:
+    (scene / "pass2.json").write_text(json.dumps(doc), encoding="utf-8")
+    return pr.load_v2(scene)[1]
+
+
+def _said(scene, data, store):
+    return {r for r in reasons_of(scene, data, store, "ch1-s002") if r.startswith("Pass 2 flagged")}
+
+
+def _draft(store, sha, entries):
+    store.add("ch1-s002", pr.DRAFT_T, "set", {"entries": entries}, based_on=sha)
+
+
+def test_reviewing_the_texts_clears_the_flags_and_undoing_it_brings_them_back(scene, data, store):
+    sha = _flagged(scene)
+    assert _said(scene, data, store) == {ALL_THREE}
+    c = store.add("ch1-s002", pr.TEXTS, "set", {"entries": FLAGGED["entries"]}, based_on=sha)
+    assert _said(scene, data, store) == set()
+    store.revert(c.id)
+    assert _said(scene, data, store) == {ALL_THREE}
+
+
+def test_a_new_pass_2_run_brings_the_flags_back(scene, data, store):
+    sha = _flagged(scene)
+    store.add("ch1-s002", pr.TEXTS, "set", {"entries": FLAGGED["entries"]}, based_on=sha)
+    _flagged(scene, {**FLAGGED, "key": "k2"})
+    assert _said(scene, data, store) == {ALL_THREE}
+
+
+def test_a_draft_that_shortens_a_brief_drops_its_timing_flag(scene, data, store):
+    sha = _flagged(scene)
+    _draft(store, sha, {"silent:1": {"brief": "x" * 10}})  # exactly the room: it fits
+    assert _said(scene, data, store) == {"Pass 2 flagged this scene: join-low, gap-overflow."}
+
+
+def test_a_draft_that_lengthens_a_brief_adds_a_timing_flag(scene, data, store):
+    sha = _flagged(scene, {**FLAGGED, "flags": [], "entries": [*DOC["entries"], _silent(1, "x")]})
+    assert _said(scene, data, store) == set()
+    _draft(store, sha, {"silent:1": {"brief": "x" * 11}})
+    assert _said(scene, data, store) == {"Pass 2 flagged this scene: gap-overflow."}
+
+
+def test_a_draft_s_importance_decides_which_timing_flag(scene, data, store):
+    sha = _flagged(scene)
+    _draft(store, sha, {"silent:1": {"importance": "detail"}})
+    assert _said(scene, data, store) == {"Pass 2 flagged this scene: join-low, gap-overflow."}
+
+
+def test_a_timing_flag_the_queue_cannot_recheck_stays(scene, data, store):
+    line = {"flag": "gap-overflow", "reasons": ["line demo_002:3: the brief needs 3 s"]}
+    _flagged(scene, {**DOC, "flags": [line]})
+    assert _said(scene, data, store) == {"Pass 2 flagged this scene: gap-overflow."}
+
+
+def test_the_page_warns_beside_a_brief_longer_than_its_room_even_once_reviewed(
+    scene, client, store
+):
+    entries = [*DOC["entries"], _silent(1, "x" * 11), _silent(2, "y" * 10)]
+    sha = _flagged(scene, {**FLAGGED, "entries": entries})
+    store.add("ch1-s002", pr.TEXTS, "set", {"entries": entries}, based_on=sha)
+    html = page(client)
+    one = html[html.index("id=p2-t-3 ") : html.index("id=p2-t-4 ")]
+    two = html[html.index("id=p2-t-4 ") :]
+    assert "data-fits=10" in one and "<p class='note p2-room'>" in one
+    assert "The brief may run into the next voice." in one
+    assert "<p class='note p2-room' hidden>" in two  # it fits: there for pass2.js to show
+    assert "p2-room" not in html[html.index("id=p2-t-1 ") : html.index("id=p2-t-3 ")]

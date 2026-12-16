@@ -18,6 +18,8 @@
     if (n >= cap * 0.8) return { text: `${cap - n} left`, over: false };
     return { text: "", over: false };
   }
+  // pass2review.py too_long: fits is the room in characters, null for a text without one
+  const tooLong = (brief, fits) => fits !== null && brief.length > fits;
   const over = (t, cur) => cur.texts[t.id].brief.length > t.bcap || cur.texts[t.id].full.length > t.fcap;
   // a Wrong anywhere in the chapter makes every text ask for a verdict; else only the sampled ones (pass2review.py)
   const everyone = (texts, cur, elsewhere) => elsewhere || texts.some(t => cur.ver[t.id] === "wrong");
@@ -97,6 +99,6 @@
     if ((k === "e" || k === "d") && proposes) return `importance:${k === "e" ? "essential" : "detail"}`;
     return null;
   }
-  root.Pass2Plan = { VERDICTS, nextOpen, toggle, counter, everyone, missingOf, changes, complete, primaryState,
+  root.Pass2Plan = { VERDICTS, nextOpen, toggle, counter, tooLong, everyone, missingOf, changes, complete, primaryState,
                      restAnswers, saveBody, merge, savedMessage, progressLine, keyAction };
 })(typeof window !== "undefined" ? window : globalThis);

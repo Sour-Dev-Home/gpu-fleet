@@ -10,7 +10,8 @@
   const sections = [...root.querySelectorAll("section.p2-text")];
   const rows = [...root.querySelectorAll(".p2-list .lrow")];
   const texts = sections.map(s => ({ id: s.dataset.id, sampled: s.dataset.sampled === "1", proposes: s.dataset.proposes === "1",
-    suggested: s.dataset.suggested || null, bcap: Number(s.dataset.bcap), fcap: Number(s.dataset.fcap) }));
+    suggested: s.dataset.suggested || null, bcap: Number(s.dataset.bcap), fcap: Number(s.dataset.fcap),
+    fits: s.dataset.fits === undefined ? null : Number(s.dataset.fits) }));
   const ids = texts.map(t => t.id);
   const pressed = (s, d) => s.querySelector(`[data-decision=${d}] button[aria-pressed=true]`)?.dataset.v ?? null;
   const copy = o => JSON.parse(JSON.stringify(o));
@@ -85,6 +86,8 @@
         el.textContent = c.text;
         el.classList.toggle("over", c.over);
       }
+      const note = s.querySelector(".p2-room");
+      if (note) note.hidden = !P.tooLong(cur.texts[t.id].brief, t.fits);
     });
     const miss = drawList();
     const p = P.primaryState(texts, cur, saved, state);

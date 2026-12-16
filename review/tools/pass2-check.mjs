@@ -254,6 +254,15 @@ try {
   check("a text with 16 shots keeps its answers on the first screen at 1440x900", ans.bottom <= 900 && tall < 1400, `${ans.bottom} of 900, page ${tall}`);
   check("its shots are one sideways strip", await b.js(`document.querySelectorAll('.p2-strip:not([hidden]) .thumb').length`) === BUSY_SHOTS
         && (await box(".p2-strip:not([hidden])")).h < 80, JSON.stringify(await box(".p2-strip:not([hidden])")));
+  const type = v => b.js(`(() => { const t = document.querySelector(${J(SHOWN + " textarea.brief")}); t.value = ${J(v)};
+    t.dispatchEvent(new Event('input', { bubbles: true })); return 0; })()`);
+  const warned = () => b.js(`document.querySelector(${J(SHOWN + " .p2-room")})?.checkVisibility() ?? null`);
+  const brief = await b.js(`document.querySelector(${J(SHOWN + " textarea.brief")}).value`), fits = await warned();
+  await type("x".repeat(41));
+  const past = await warned();
+  await type(brief);
+  check("a brief past its room of 40 says so while typing, and stops once it fits", fits === false && past === true && await warned() === false,
+        JSON.stringify([fits, past]));
   const y = await b.js("scrollY");
   check("the place, its facts and Previous and Next share one row at 1440", (await box(`${SHOWN} .p2-head`)).h < 60, JSON.stringify(await box(`${SHOWN} .p2-head`)));
   for (let k = 0; k < TEXTS; k++) await press(b, "j");

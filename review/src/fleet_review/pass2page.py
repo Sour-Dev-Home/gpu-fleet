@@ -9,6 +9,7 @@ from html import escape as esc
 from . import pass2rules
 from .leftovers import clock
 from .pages import _page, count, fold, frame, kbd, snap
+from .pass2review import too_long
 
 KIND_WORDS = {"orientation": "Scene opening", "box": "At a line", "silent": "Quiet moment", "choice": "At a choice",
               "card": "Scene card", "recap": "Recap"}  # fmt: skip
@@ -210,9 +211,15 @@ def render(view, doc: dict, texts: dict | None, imp: dict | None, verdicts: dict
         )
         note = "".join(f"<p class=note><b>Check.</b>{esc(w)}</p>" for w in notes.get(eid, []))
         data, imp_row = "", ""
+        if t == "silent" and isinstance(e.get("fits_chars"), int):  # pass2.js shows and hides it
+            data = f" data-fits={e['fits_chars']}"
+            note += (
+                f"<p class='note p2-room'{'' if too_long(e, cur['brief']) else ' hidden'}><b>Check.</b>"
+                f"{esc(FLAG_WORDS['gap-overflow'])}</p>"
+            )
         if t in pass2rules.PROPOSES:
             sug = e.get("importance") if e.get("importance") in pass2rules.IMPORTANCE else ""
-            data = f" data-proposes=1 data-suggested='{sug}'"
+            data += f" data-proposes=1 data-suggested='{sug}'"
             imp_row = (
                 f"<div class=p2-answer><span class=q id=p2-iq-{seq}>Importance</span>"
                 + _seg("importance", f"p2-iq-{seq}", IMPORTANCE_WORDS, conf.get(eid))

@@ -2095,3 +2095,11 @@ which fill in the runbook's "Last drilled".
   carries the same fields. Splitting that stream with `splitlines()` would have broken on U+2028 inside an answer.
 - **Numbers:** measured so far, only pass 2 on chapter 1: about 562,000 tokens (ADR 0106). Describe's total and the
   real share are for the first real run to show; the mockup's 3.3M and 96% were invented. No cost, no extra Claude call.
+
+## 2026-12-16: a flag nobody could clear
+- **Found by the maintainer:** chapter 1's s003 was reviewed, yet the queue still said "Pass 2 flagged this scene". The
+  flags were read from pass 2's file, which a review never changes, so no action on the page could remove them.
+- **Also found:** the page never showed a timing flag beside a quiet moment, so the queue named a problem without a place.
+- **Fixed:** the review answers the flags, and one rule (brief longer than `fits_chars`) now drives the queue and a live note
+  on the page. It gives the same answer as all 26 timing flags pass 2 wrote in chapter 1.
+- **Learned:** a to-do item needs a way to be done. Derive it from state the user's action changes, not from the input file.

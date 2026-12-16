@@ -1535,6 +1535,12 @@ test("pass2 toggle: pressing the pressed value clears it", () => {
   assert.equal(P2.toggle("correct", "correct"), null);
   assert.equal(P2.toggle("correct", "wrong"), "wrong");
 });
+test("pass2 tooLong: a brief past its room, and never a text without one", () => {
+  assert.equal(P2.tooLong("x".repeat(10), 10), false);
+  assert.equal(P2.tooLong("x".repeat(11), 10), true);
+  assert.equal(P2.tooLong("x", 0), true); // no room at all
+  assert.equal(P2.tooLong("x".repeat(99), null), false);
+});
 test("pass2 counter: nothing far from the cap, 'N left' from 80%, 'N over' past it", () => {
   assert.deepEqual(plain(P2.counter(7, 10)), { text: "", over: false });
   assert.deepEqual(plain(P2.counter(8, 10)), { text: "2 left", over: false });
