@@ -6,7 +6,7 @@ import re
 import tempfile
 from pathlib import Path
 
-from . import choices, listen, pass2review, pass2rules
+from . import choices, files, listen, pass2review, pass2rules
 from .leftovers import stretches
 from .sources import SourceError, load_card_draft, load_scenes
 from .state import card_state, scene_views
@@ -20,7 +20,7 @@ def _write_atomic(target: Path, text: str) -> None:
     tmp = Path(name)
     try:
         tmp.write_text(text, encoding="utf-8")
-        os.replace(tmp, target)
+        files.replace(tmp, target)
     except BaseException:
         tmp.unlink(missing_ok=True)
         raise

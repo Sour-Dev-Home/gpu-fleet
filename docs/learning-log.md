@@ -2124,3 +2124,12 @@ which fill in the runbook's "Last drilled".
   about 9 s early.
 - **What the review found:** the first version only added files, so a renamed scene's old card would still reach the mod.
 - **Learned:** a shared format name is not a contract. Test one real file through the consumer before scaling to a chapter.
+
+## 2026-12-16: a save that Windows sometimes refuses
+- **Found by** one failed test in a full check. It failed 8 times in 60 runs of a branch and 0 in 60 of main, which looked like
+  the branch's fault. Swapping code and environments showed main's code failing too, 2 times in 30.
+- **Cause:** we write a temporary file and swap it in. Windows refuses the swap while another program has the file open.
+  Which program was not confirmed (a virus scanner or the indexer, most likely).
+- **Built:** one `files.replace` for the review app, with five tries over 1 s. The same test then passed 60 times in 60. The
+  worker and the broker already did this in two places; a test now keeps a bare `os.replace` out of the app.
+- **Learned:** a flaky test can be a real fault. The same refusal could have hit a reviewer's save.

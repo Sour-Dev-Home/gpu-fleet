@@ -9,6 +9,8 @@ import uuid
 from collections.abc import Callable
 from pathlib import Path
 
+from . import files
+
 MAX_PREVIEW_SECONDS = 600
 
 
@@ -200,7 +202,7 @@ class Media:
         tmp = self.cache / f"tmp-{uuid.uuid4().hex}{suffix}"
         try:
             self._run([*argv_without_out, str(tmp)])
-            tmp.replace(out)
+            files.replace(tmp, out)
         finally:
             tmp.unlink(missing_ok=True)
         return out
