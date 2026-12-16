@@ -35,10 +35,11 @@ ruled out, and would be solved again, with the same risk, in every chapter.
 ## Amendment (2026-12-16): code proposes the shots, and pass 2 does not introduce them again
 A one-scene rehearsal of chapter 2 gave Gallica a full introduction, as if she were new. The maintainer approved:
 - **No model call for a carried speaker.** The model no longer picks shots by default (ADR 0074, 0080), so code proposes
-  them: where the event data locates the speaker, else every shot their lines are heard in. No click is needed, and the
-  reviewer keeps or drops each shot as before. The text comes from the nearest earlier chapter that has one.
-- **Pass 2 treats a character as introduced** when an earlier chapter's confirmed bible shows them on screen with the
-  same `full` text. An edited description, such as a new costume, is introduced again.
+  them: where the event data locates the speaker, else where their lines are heard, with at least one shot for every
+  scene they speak in. No click is needed, and the reviewer keeps or drops each shot as before. The label and text come
+  from the nearest earlier chapter that has them, and names merged there stay one character.
+- **Pass 2 treats a character as introduced** when the nearest earlier chapter that shows them on screen has the
+  same `full` text. An edited description, such as a new costume or a return to an old one, is introduced again.
 - **Carried text must still pass this chapter's rules.** If it breaks one, the speaker is described anew.
 - **An earlier confirmed cast is part of what pass 2 reads,** so changing it reopens pass 2 in later chapters.
 
@@ -46,4 +47,5 @@ A one-scene rehearsal of chapter 2 gave Gallica a full introduction, as if she w
 |---|---|---|---|
 | Introduced once for the whole game | Once per chapter | A player who starts at a later chapter hears no description | A player asks who someone is |
 | The same text means already introduced | A flag the reviewer sets | Fixing a typo introduces the character once more | Small fixes cause repeats often |
-| Every shot with their line is proposed when code cannot locate them | A "place me" click | The reviewer drops shots where the speaker is off camera | Dropping takes longer than clicking |
+| Carry by script name, for every speaker | Leave out general names ("Scout", "Citizen") | Another person with the same general name gets the old text until the reviewer edits it | A chapter has several such cards to fix |
+| Their lines' shots are proposed when code cannot locate them | A "place me" click | The reviewer drops shots where the speaker is off camera | Dropping takes longer than clicking |

@@ -2078,3 +2078,6 @@ which fill in the runbook's "Last drilled".
   model load. The rehearsal also found that fleet-review had no `FLEET_BROKER_URL`, so pass 1 could not have started.
 - **A decision accepted and then forgotten:** chapter 2 introduced Gallica again in full. ADR 0075 had settled it eleven
   days earlier, "built when a second chapter's bible runs", but nothing pointed back to it when that day came.
+- **What the review of that fix found:** 13 tests passed, yet a confirmed label could be replaced, a merged character split
+  in two again, and pass 2 could stay Done after an earlier cast was drafted again. The tests had one speaker, one earlier
+  chapter and no merges, so none of it could fail. 16 tests were added, and 13 deliberate breaks are now all caught.

@@ -145,3 +145,114 @@ def test_a_first_chapter_is_unchanged(tmp_path):
     ch = load(tmp_path)
     assert ch.earlier == []
     assert courier(tmp_path)["first_here"] is True
+
+
+# --- what the independent review found ---
+
+
+def _names(tmp_path, **boxes):
+    """This chapter's name boxes, changed on disk after make_chapter."""
+    path = tmp_path / "data" / "ch1" / "names.json"
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    for sp in doc["speakers"]:
+        sp["box"] = boxes.get(sp["speaker"], sp["box"])
+    write(path, doc)
+    return bundle.load_chapter(tmp_path / "data", "ch1", tmp_path / "table", need_bible=False)
+
+
+def test_a_confirmed_label_is_not_replaced_by_this_chapters_role_box(tmp_path):
+    earlier(tmp_path, person(label="the messenger"))
+    load(tmp_path, bible=False)
+    got, _, _ = draft(tmp_path, _names(tmp_path, Ilse="Aged Lord"))
+    assert got["Ilse"]["label"] == "the messenger"
+
+
+def test_the_protagonists_fixed_label_still_wins(tmp_path):
+    earlier(tmp_path, person(label="the messenger"))
+    load(tmp_path, bible=False)
+    got, _, _ = draft(tmp_path, _names(tmp_path, Ilse="<HERO_NAME>"))
+    assert got["Ilse"]["label"] == "the protagonist" and got["Ilse"]["full"] == SCARF
+
+
+def test_a_character_merged_there_stays_one_character_here(tmp_path):
+    # linked to Bram, with Ilse merged in: Bram leads although Ilse speaks first here
+    earlier(tmp_path, person(speaker="Bram", also_speakers=["Ilse"]))
+    got, asked, _ = draft(tmp_path)
+    assert asked == [] and list(got) == ["Bram"]
+    assert got["Bram"]["id"] == "char-02" and got["Bram"]["also_speakers"] == ["Ilse"]
+    assert got["Bram"]["appearances"] == [{"scene": "ch1-s002", "shots": [2, 5]}]
+    assert [c["shot"] for c in got["Bram"]["candidates"]] == [2, 5]
+
+
+def test_a_merged_characters_other_name_is_not_introduced_again(tmp_path):
+    earlier(tmp_path, person(speaker="Bram", also_speakers=["Ilse"]))
+    assert courier(tmp_path)["first_here"] is False
+
+
+def test_a_look_that_changes_back_is_introduced_again(tmp_path):
+    make_chapter(tmp_path / "data", tmp_path / "table")
+    (tmp_path / "data" / "ch1").rename(tmp_path / "data" / "ch12")
+    earlier(tmp_path, person(), chapter="ch2")
+    earlier(tmp_path, person(full="A courier in a blue coat."), chapter="ch3")
+
+    def first_here():
+        ch = bundle.load_chapter(tmp_path / "data", "ch12", tmp_path / "table")
+        inp = bundle.build_scene(ch, tmp_path / "data", "ch1-s002", CFG, 15.0)
+        return inp.bundle["bible"][0]["first_here"]
+
+    assert first_here() is True
+    earlier(tmp_path, person(speaker="Cato"), chapter="ch3")  # ch3 does not show them: ch2 decides
+    assert first_here() is False
+
+
+def test_a_carried_speaker_is_offered_past_the_model_cap_but_at_most_one_shot_a_scene(
+    tmp_path, monkeypatch
+):
+    earlier(tmp_path, person())
+    ch, limits, real = load(tmp_path, bible=False), [], speaker_bible.cast
+
+    def spy(ch, data, limit, evts=None):
+        limits.append(limit)
+        return real(ch, data, limit, evts)
+
+    monkeypatch.setattr(speaker_bible, "cast", spy)
+    monkeypatch.setitem(CFG, "bible_candidates", 0)
+    got, _, _ = draft(tmp_path, ch)
+    assert limits[:2] == [0, len(ch.scenes)]  # the model's cap, then one shot for each scene
+    assert got["Ilse"]["appearances"] == [{"scene": "ch1-s002", "shots": [2]}]
+
+
+def test_only_the_shots_where_the_event_data_locates_them_are_proposed(tmp_path, monkeypatch):
+    earlier(tmp_path, person())
+    ch = load(tmp_path, bible=False)
+    ch.lines.append({**ch.lines[0], "order": 5, "t": 106.6, "end": 107.0})  # a second shot, 4
+    ch.rows.append({**ch.rows[0], "order": 5})
+    monkeypatch.setattr(speaker_bible, "geometry_boxes", lambda ch, e, shots, evts: [
+        (0.1, 0.1, 0.4, 0.9) if c["shot"] == 4 else None for c in e["candidates"]])  # fmt: skip
+    got, _, _ = draft(tmp_path, ch)
+    assert got["Ilse"]["appearances"] == [{"scene": "ch1-s002", "shots": [4]}]
+    assert [c["shot"] for c in got["Ilse"]["candidates"]] == [2, 4]  # the other can be added
+
+
+def test_a_carried_character_is_ruled_out_even_when_they_speak_last(tmp_path):
+    earlier(tmp_path, person(speaker="Bram"))
+    _, asked, _ = draft(tmp_path)
+    assert [p["speaker"] for p in asked] == ["spk-01"]
+    assert asked[0]["others"] == [{"label": "the courier", "full": SCARF}]
+
+
+def test_a_name_written_in_another_case_is_the_same_speaker(tmp_path):
+    earlier(tmp_path, person(speaker="ILSE"))
+    got, asked, _ = draft(tmp_path)
+    assert got["Ilse"]["full"] == SCARF and [p["speaker"] for p in asked] == ["spk-02"]
+
+
+@pytest.mark.parametrize(
+    "entities",
+    [None, {}, ["x"], [person(full=None)], [person(speaker=3)], [person(also_speakers=None)],
+     [{**person(), "appearances": None}]],
+)  # fmt: skip
+def test_an_earlier_bible_of_the_wrong_shape_is_named(tmp_path, entities):
+    write(tmp_path / "data" / "ch0" / "bible.json", {"entities": entities})
+    with pytest.raises(bundle.ChapterError, match="ch0"):
+        load(tmp_path)

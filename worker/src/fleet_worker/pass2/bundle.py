@@ -188,6 +188,24 @@ def _confirmed_bible(ch: Path) -> bytes | None:
 _CHAPTER = re.compile(r"ch([0-9]+)")
 
 
+def _shaped(entities) -> list[dict]:
+    """The fields another chapter reads from a confirmed bible, checked: the file can be edited by hand."""
+
+    def good(e) -> bool:
+        return (
+            isinstance(e, dict)
+            and all(isinstance(e.get(k), str) for k in ("label", "full"))
+            and isinstance(e.get("speaker"), str | None)
+            and isinstance(e.get("appearances"), list)
+            and isinstance(also := e.get("also_speakers", []), list)
+            and all(isinstance(s, str) for s in also)
+        )
+
+    if not isinstance(entities, list) or not all(good(e) for e in entities):
+        raise ChapterError("bible.json: an entity is not the expected shape")
+    return entities
+
+
 def _earlier(data: Path, chapter: str) -> list[tuple[str, list[dict]]]:
     """The confirmed bibles of the chapters before this one, in chapter order (ADR 0075). A chapter with no confirmed
     bible is left out; a damaged one is an error that names it, never a character introduced twice in silence."""
@@ -202,25 +220,27 @@ def _earlier(data: Path, chapter: str) -> list[tuple[str, list[dict]]]:
         try:
             raw = _confirmed_bible(p)
             if raw is not None:
-                entities = _checked_bible(_doc(raw, "bible.json", "entities"))
+                entities = _checked_bible(_shaped(_doc(raw, "bible.json", "entities")))
                 found.append((int(m[1]), p.name, entities))
         except ChapterError as e:
             raise ChapterError(f"{p.name}: {e}") from None
     return [(name, entities) for _, name, entities in sorted(found, key=lambda x: x[0])]
 
 
-def _speakers(b: dict) -> set[str]:
+def speakers_of(b: dict) -> set[str]:
+    """Every script name a bible entity answers to, case-folded: its speaker and the ones a merge added."""
     return {s.casefold() for s in [b.get("speaker"), *b.get("also_speakers", [])] if s}
 
 
 def introduced(ch: Chapter, b: dict) -> bool:
-    """An earlier chapter already described this character to the player (ADR 0075): they were on screen there, and
-    the description is the same. One edited since, such as for a new costume, is introduced again."""
-    return any(
-        e.get("appearances") and e.get("full") == b["full"] and _speakers(e) & _speakers(b)
-        for _, entities in ch.earlier
-        for e in entities
-    )
+    """The player already knows this look (ADR 0075): the nearest earlier chapter that showed the character has the
+    same description. One edited since, such as for a new costume or back to an old one, is introduced again."""
+    who = speakers_of(b)
+    for _, entities in reversed(ch.earlier):
+        shown = [e for e in entities if e.get("appearances") and speakers_of(e) & who]
+        if shown:
+            return any(e["full"].strip() == b["full"].strip() for e in shown)
+    return False
 
 
 def load_chapter(data: Path, chapter: str, table: Path, *, need_bible: bool = True) -> Chapter:

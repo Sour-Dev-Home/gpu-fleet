@@ -9,7 +9,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import bible, leftovers, listen, names, pass2review, pass2rules
+from . import bible, leftovers, listen, pass2review, pass2rules
 from .export import _scene_card_for
 from .runner import PASS1, SCENE, Runner, _rows, check_chapter
 from .security import inside
@@ -161,6 +161,23 @@ def _moved(folder: Path, start: float, end: float) -> bool:
     return abs(first - start) > ROUNDING or abs(last - end) > 2 * ROUNDING
 
 
+def _earlier_casts(data: Path, chapter: str) -> list[Path]:
+    """ADR 0075: the confirmed casts of the chapters before this one, which decide who pass 2 introduces. The same
+    rule as fleet-pass2's `_earlier`: a folder named ch<number>, and a bible confirmed from the draft beside it."""
+    number = re.compile(r"ch([0-9]+)")
+    here = number.fullmatch(chapter)
+    found = []
+    for p in data.iterdir() if here else ():
+        m, path = number.fullmatch(p.name), p / bible.CONFIRMED
+        if m is None or int(m[1]) >= int(here[1]) or not path.is_file():
+            continue
+        draft = p / bible.DRAFT
+        stamp = _doc(path).get("draft_sha256")
+        if not draft.is_file() or stamp == hashlib.sha256(draft.read_bytes()).hexdigest():
+            found.append((int(m[1]), path))
+    return [path for _, path in sorted(found)]
+
+
 def pass2_inputs(data: Path, chapter: str, scene: str) -> str:
     """A hash of what pass 2 reads for a scene and a person or an earlier step can change."""
     folder = data / scene
@@ -170,11 +187,7 @@ def pass2_inputs(data: Path, chapter: str, scene: str) -> str:
         data / chapter / listen.NAMES,
     ]
     files += sorted((folder / "describe").glob("*.json"))
-    # ADR 0075: an earlier chapter's confirmed cast decides who is introduced here
-    here = names.chapter_rank(chapter)
-    ranks = {c: names.chapter_rank(c) for c in chapters(data)}
-    before = [c for c, r in ranks.items() if r is not None and here is not None and r < here]
-    files += [p for c in sorted(before, key=ranks.__getitem__) if (p := data / c / bible.CONFIRMED).is_file()]  # fmt: skip
+    files += _earlier_casts(data, chapter)
     h = hashlib.sha256()
     for p in files:
         h.update(p.name.encode() + b"\0")
