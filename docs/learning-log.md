@@ -2112,3 +2112,11 @@ which fill in the runbook's "Last drilled".
   in s001, which nobody had marked. Wrong once while "sure", on two men with grey hair and cat ears.
 - **What did not help:** telling the prompt that different clothes mean unsure. In words, a plum robe and a dark purple cape
   are too alike. Text matching needs the reviewer behind it.
+
+## 2026-12-16: chapter 1 exported, and the mod could not have played any of it (ADR 0113)
+- **Found by the maintainer asking** whether the output had been agreed with the mod. Both repos documented `scene-card-v2`,
+  but reading an exported file with the mod's own parser showed 8 of 8 scenes under the wrong name and 64 movie
+  descriptions of a type it skips.
+- **Built:** the export also writes a folder in the mod's layout. It refuses two scenes of one event.
+- **Still open:** what a movie time counts from. Our cuts are set by eye, so each movie may be off by a constant.
+- **Learned:** a shared format name is not a contract. Test one real file through the consumer before scaling to a chapter.

@@ -6,11 +6,11 @@ import json
 import re
 import subprocess
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from . import bible, leftovers, listen, pass2review, pass2rules
-from .export import _scene_card_for
+from .export import _scene_card_for, mod_cards
 from .runner import PASS1, SCENE, Runner, _rows, check_chapter
 from .security import inside
 from .sources import SourceError, load_scenes
@@ -353,6 +353,11 @@ def facts(
     todo = next((i["scene"] for i in reviewed.items if not i["done"]), told[0] if told else None)
     url = f"/scene/{todo}/pass2" if todo else f"/chapter/{chapter}"
     out["review"] = Fact(reviewed.done, reviewed.total, reviewed.items, url=url)
-    same = {s: isinstance(c, dict) and _doc(data / s / "scene-card.json") == c for s, c in cards.items()}  # fmt: skip
-    out["export"] = _sum(flags(same))
+    good, bad = mod_cards(data, cards, {s: (v.borders.chapter, v.borders.event) for s, v in views.items()})  # fmt: skip
+    same = {
+        s: s in good and _doc(data / s / "scene-card.json") == c and _doc(good[s][0]) == good[s][1]
+        for s, c in cards.items()
+    }
+    why = "; ".join(f"{s}: {reason}" for s, reason in bad.items())
+    out["export"] = replace(_sum(flags(same)), note=f"No card for the mod: {why}." if why else None)
     return out

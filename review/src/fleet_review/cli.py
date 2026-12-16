@@ -14,7 +14,7 @@ from .backup import BackupError, after_export
 from .backup import stage as stage_backup
 from .demo import DemoError
 from .demo import build as build_demo
-from .export import export
+from .export import MOD, export
 from .migrate import MigrateError, migrate_scene
 from .security import check_bind, inside
 from .sources import SourceError, import_manifests, load_scenes
@@ -143,12 +143,15 @@ def main(argv: list[str] | None = None) -> int:
         for path in paths:
             print(f"  {path}")
         chapters = sum(1 for path in paths if path.name == "borders.confirmed.json")
-        scene_cards = sum(1 for path in paths if path.name == "scene-card.json")
+        for_mod = [p for p in paths if p.parent.parent.name == MOD]
+        scene_cards = sum(1 for p in paths if p.name == "scene-card.json") - len(for_mod)
         print(
-            f"{chapters} chapter border file(s), {len(paths) - chapters - scene_cards} card file(s)"
+            f"{chapters} chapter border file(s), {len(paths) - chapters - scene_cards - len(for_mod)} card file(s)"
         )
         if scene_cards:
             print(f"{scene_cards} scene card(s) (scene-card-v2)")
+        for folder in sorted({p.parent.parent for p in for_mod}):
+            print(f"for the mod, copy into its data folder: {folder}")
         after_export(
             a.data, os.environ
         )  # only when FLEET_REVIEW_BACKUP_SCRIPT is set; warns, never fails
