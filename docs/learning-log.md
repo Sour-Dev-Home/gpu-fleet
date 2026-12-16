@@ -2074,3 +2074,13 @@ which fill in the runbook's "Last drilled".
 - **A choice stored as a place in a list:** the video picker kept the row number. A video added meanwhile moved the rows,
   and the page would have recorded another file for good. It keeps the name now. A second review found it, in the round
   that fixed the first review's findings: a fix round needs its own review.
+- **Pass 1 through the broker, with a Colab T4:** one shot took 276 s from Start to result, most of it probably the first
+  model load. The rehearsal also found that fleet-review had no `FLEET_BROKER_URL`, so pass 1 could not have started.
+- **A decision accepted and then forgotten:** chapter 2 introduced Gallica again in full. ADR 0075 had settled it eleven
+  days earlier, "built when a second chapter's bible runs", but nothing pointed back to it when that day came.
+- **What the review of that fix found:** 13 tests passed, yet a confirmed label could be replaced, a merged character split
+  in two again, and pass 2 could stay Done after an earlier cast was drafted again. The tests had one speaker, one earlier
+  chapter and no merges, so none of it could fail. A second review found six more and a third two
+  more. Among them: one located scene dropped the shots of every other scene, the limit of 12 shots could drop the located
+  ones, and a merge was forgotten after a chapter where only one of its names speaks. "Who is the same person" was the
+  hard part: it was right only once it was worked out for all names together, not one name at a time.

@@ -8,6 +8,7 @@ import json
 import math
 import re
 from dataclasses import asdict, dataclass, field
+from itertools import combinations
 from pathlib import Path
 
 from .config import MAX_NUM_CTX, OPTIONS
@@ -66,6 +67,8 @@ class Chapter:
     # ADR 0090 leftover scenes (no event): kept out of `scenes`, which every pass 2 and bible step reads as
     # in-engine or movie scenes; `fleet-pass2 run` names each one as skipped until pass 2 describes leftovers
     leftovers: list[str] = field(default_factory=list)
+    # ADR 0075: (chapter, entities) of every earlier chapter's confirmed bible, the nearest chapter last
+    earlier: list[tuple[str, list[dict]]] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -96,7 +99,7 @@ def _doc(raw: bytes, name: str, *keys: str):
     """Parse a chapter file; a bad file raises a ChapterError naming it, never its content."""
     try:
         doc = json.loads(raw)
-    except ValueError:  # JSONDecodeError and UnicodeDecodeError
+    except (ValueError, RecursionError):  # JSONDecodeError, UnicodeDecodeError, or nested too deep
         raise ChapterError(f"{name} is not valid JSON") from None
     for k in keys:
         if not isinstance(doc, dict) or k not in doc:
@@ -183,6 +186,91 @@ def _confirmed_bible(ch: Path) -> bytes | None:
     return raw
 
 
+_CHAPTER = re.compile(r"ch([0-9]+)")
+
+
+def _shaped(entities) -> list[dict]:
+    """The fields another chapter reads from a confirmed bible, checked: the file can be edited by hand."""
+
+    def good(e) -> bool:
+        return (
+            isinstance(e, dict)
+            and all(isinstance(e.get(k), str) for k in ("label", "full"))
+            and isinstance(e.get("speaker"), str | None)
+            and isinstance(e.get("appearances"), list)
+            and isinstance(also := e.get("also_speakers", []), list)
+            and all(isinstance(s, str) for s in also)
+        )
+
+    if not isinstance(entities, list) or not all(good(e) for e in entities):
+        raise ChapterError("bible.json: an entity is not the expected shape")
+    return entities
+
+
+def _earlier(data: Path, chapter: str) -> list[tuple[str, list[dict]]]:
+    """The confirmed bibles of the chapters before this one, in chapter order (ADR 0075). A chapter with no confirmed
+    bible is left out; a damaged one is an error that names it, never a character introduced twice in silence."""
+    here = _CHAPTER.fullmatch(chapter)
+    if here is None:
+        return []
+    found = []
+    for p in data.iterdir():
+        m = _CHAPTER.fullmatch(p.name)
+        if m is None or int(m[1]) >= int(here[1]):
+            continue
+        try:
+            raw = _bytes(p / "bible.json")
+            if raw is None:
+                continue
+            entities = _checked_bible(_shaped(_doc(raw, "bible.json", "entities")))
+            if _confirmed_bible(p) is not None:
+                found.append((int(m[1]), p.name, entities))
+        except ChapterError as e:
+            raise ChapterError(f"{p.name}: {e}") from None
+    return [(name, entities) for _, name, entities in sorted(found, key=lambda x: x[0])]
+
+
+def speakers_of(b: dict) -> set[str]:
+    """Every script name a bible entity answers to, case-folded: its speaker and the ones a merge added."""
+    return {s.casefold() for s in [b.get("speaker"), *b.get("also_speakers", [])] if s}
+
+
+def same_person(ch: Chapter, who: set[str]) -> set[str]:
+    """`who` and every script name an earlier chapter's review merged with them. For any two names the nearest chapter
+    that shows both decides: one card is one person, two cards (a split) are two. Merges then chain (a = b, b = c),
+    the newest first, and never join two names that were split."""
+    merged: list[tuple[str, str]] = []
+    split: set[tuple[str, str]] = set()
+    settled: set[tuple[str, str]] = set()
+    for _, entities in reversed(ch.earlier):
+        cards = [speakers_of(e) for e in entities]
+        for pair in combinations(sorted(set().union(*cards)), 2):
+            if pair in settled:
+                continue
+            settled.add(pair)
+            if any(c.issuperset(pair) for c in cards):
+                merged.append(pair)
+            else:
+                split.add(pair)
+    group: dict[str, set[str]] = {}
+    for a, b in merged:
+        both = group.get(a, {a}) | group.get(b, {b})
+        if split.isdisjoint(combinations(sorted(both), 2)):
+            group.update(dict.fromkeys(both, both))
+    return set(who).union(*(group.get(w, {w}) for w in who))
+
+
+def introduced(ch: Chapter, b: dict) -> bool:
+    """The player already knows this look (ADR 0075): the nearest earlier chapter that showed the character has the
+    same description. One edited since, such as for a new costume or back to an old one, is introduced again."""
+    who = same_person(ch, speakers_of(b))
+    for _, entities in reversed(ch.earlier):
+        shown = [e for e in entities if e.get("appearances") and speakers_of(e) & who]
+        if shown:
+            return any(e["full"].strip() == b["full"].strip() for e in shown)
+    return False
+
+
 def load_chapter(data: Path, chapter: str, table: Path, *, need_bible: bool = True) -> Chapter:
     ch = data / chapter
     raw = _bytes(ch / "borders.confirmed.json")
@@ -245,6 +333,7 @@ def load_chapter(data: Path, chapter: str, table: Path, *, need_bible: bool = Tr
         boxes=boxes,
         choices=_doc(choices_raw, "choices.json", "scenes") if choices_raw is not None else {},
         leftovers=[s["scene"] for s in every if s["kind"] == "leftover"],
+        earlier=_earlier(data, chapter),
     )
 
 
@@ -443,8 +532,9 @@ def build_scene(ch: Chapter, data: Path, scene: str, cfg: dict, cps: float) -> S
         kinds = {a.get("via", "spoken") for a in b["appearances"] if a["scene"] == scene}
         return "spoken" if "spoken" in kinds else "seen"
 
-    bible = [{"id": b["id"], "label": b["label"], "full": b["full"], "first_here": b["first"]["scene"] == scene,
-              "first_entry": first_entry(b) if b["first"]["scene"] == scene else None, "via": via(b),
+    new = {b["id"] for b in here if b["first"]["scene"] == scene and not introduced(ch, b)}
+    bible = [{"id": b["id"], "label": b["label"], "full": b["full"], "first_here": b["id"] in new,
+              "first_entry": first_entry(b) if b["id"] in new else None, "via": via(b),
               "shots": sorted({n for a in b["appearances"] if a["scene"] == scene for n in a["shots"]})}
              for b in here]  # fmt: skip
     card_path = data / scene / "card.json"
