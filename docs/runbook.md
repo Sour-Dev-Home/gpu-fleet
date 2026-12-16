@@ -1223,7 +1223,7 @@ that ends it when the worker process ends in any way, even from Task Manager. On
    the sample.
 6. Export again. A scene gets `scene-card.json` only when its texts are reviewed on the current `pass2.json`, its
    importance is confirmed (required for a reference scene or while the model's agreement is not yet trusted;
-   otherwise the model's importance is used), and no entry is marked wrong; otherwise the export prints
+   otherwise the model's importance is used; a scene with only an opening description has none to confirm), and no entry is marked wrong; otherwise the export prints
    `<scene>: scene card refused: <reason>` and writes nothing. A rerun of pass 2 makes earlier reviews stale.
 
 ## Pass 2 v2: the runner (`fleet-pass2 run`, ADR 0067, 0068, 0106)

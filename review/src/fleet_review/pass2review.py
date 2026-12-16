@@ -328,7 +328,7 @@ def draft_value(doc: dict, texts, in_texts: dict | None, confirmed: dict[str, st
 def takes_importance(doc: dict) -> bool:
     """Whether any text has an importance to confirm. An opening description's is fixed, so a scene with nothing else
     has none, and the review page shows no control for it."""
-    return any(e["type"] in pass2rules.PROPOSES for e in doc["entries"])
+    return any(e.get("type") in pass2rules.PROPOSES for e in doc["entries"])
 
 
 def importance_value(doc: dict, confirmed: dict[str, str]) -> dict:

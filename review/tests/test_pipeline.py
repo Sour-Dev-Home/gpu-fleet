@@ -219,6 +219,27 @@ def test_a_scene_cut_again_elsewhere_loses_its_saved_count(tmp_path):
     r.join()
 
 
+def test_a_scene_the_run_itself_cuts_anew_starts_from_nothing_read(tmp_path):
+    lists = [tmp_path / s["scene"] / R.PASS1.manifest for s in SCENE]
+    for p in lists:
+        p.parent.mkdir()
+        p.write_text("old shots", encoding="utf-8")
+    spawn = Spawn(lines={"wait": ["progress: done=2 leased=0 queued=0 dead=0"]}, hold="fetch")
+    r, _ = pass1(tmp_path, spawn)
+    r.start("ch1", "pass1")
+    assert spawn.reached.wait(5)
+    r.stop("ch1", "pass1")
+    r.join()
+    spawn.hold, spawn.reached = "shots", threading.Event()
+    r.start("ch1", "pass1")
+    assert spawn.reached.wait(5)
+    lists[0].write_text("new shots", encoding="utf-8")
+    assert [i["done"] for i in row(r, "pass1")["items"]] == [0, 2]
+    r.stop("ch1", "pass1")
+    r.join()
+    assert [i["done"] for i in row(r, "pass1")["items"]] == [0, 2]
+
+
 def test_a_saved_count_is_never_more_than_the_shots_there_are():
     assert pipeline._with_jobs(SCENE, {"ch1-s001": 9})[0]["done"] == SCENE[0]["total"]
 

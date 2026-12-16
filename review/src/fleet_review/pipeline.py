@@ -108,6 +108,12 @@ def _cuts(data: Path, scenes) -> dict[str, str | None]:
     return out
 
 
+def _still(data: Path, jobs: dict, cuts: dict) -> dict:
+    """The counts whose scene is still cut as it was when they were made; new shots have been read by nothing."""
+    now = _cuts(data, jobs)
+    return {s: n for s, n in jobs.items() if s in cuts and cuts[s] == now[s]}
+
+
 def _unwritten(scenes: list[str], out: list[str]) -> list[str]:
     """The scenes `fleet-pass2 run` skipped or failed, from its one line per scene. `scenes`: those it should write."""
     found = [_LEFT_OUT.fullmatch(line) for line in out]
@@ -138,6 +144,7 @@ class ChapterRun:
     hook: tuple[int, int] = (0, 0)
     item: str = ""
     jobs: dict[str, int] = field(default_factory=dict)  # scene -> jobs done, from the broker
+    cuts: dict[str, str | None] = field(default_factory=dict)  # scene -> the cut that count is of
     dead: list[str] = field(
         default_factory=list
     )  # from the last run until requeued, then this one's
@@ -300,6 +307,7 @@ class ChapterRunner:
             step == "pass1"
         ):  # taken up again: what was read stays read, but not for a scene cut anew
             run.jobs = {i["scene"]: i["done"] for i in row["items"] if i["total"] and i["done"]}
+            run.cuts = _cuts(self.data, run.jobs)
         if (
             step == "pass2"
         ):  # read before the run, so a change made while it writes is not taken as read
@@ -378,7 +386,7 @@ class ChapterRunner:
         message = self._private(message) if message else None
         more = {}
         if run.step == "pass1":
-            more |= {"jobs": run.jobs, "cuts": _cuts(self.data, run.jobs)}
+            more |= {"jobs": run.jobs, "cuts": run.cuts}
         if (
             run.inputs
         ):  # a run that ended early keeps what it wrote; the next one goes on from there
@@ -499,6 +507,7 @@ class ChapterRunner:
             if leased or done > run.jobs.get(cmd.scene, 0):
                 run.last_activity = now
             run.jobs[cmd.scene] = done
+            run.cuts |= _cuts(self.data, [cmd.scene])
             quiet = queued and not leased and now - run.last_activity >= QUIET_SECONDS
             run.hint = (
                 "No worker has taken a shot for 5 minutes. Is one running?" if quiet else None
@@ -534,9 +543,7 @@ class ChapterRunner:
             elif last.get("status") in ("failed", "stopped"):
                 row |= {"status": last["status"], "message": last.get("message")}
                 if key == "pass1" and isinstance(last.get("jobs"), dict):
-                    # a scene cut again since, from its own page or by command, has shots nothing has read
-                    cuts, now = last.get("cuts") or {}, _cuts(self.data, last["jobs"])
-                    jobs = {s: n for s, n in last["jobs"].items() if s in cuts and cuts[s] == now[s]}  # fmt: skip
+                    jobs = _still(self.data, last["jobs"], last.get("cuts") or {})
                     row["items"] = _with_jobs(row["items"], jobs)
                     row["done"] = sum(i["done"] for i in row["items"])
             elif last.get("status") == "running":  # saved as running, but nothing runs
@@ -558,7 +565,8 @@ class ChapterRunner:
         with run.lock:
             now, phase = self.clock(), run.phase
             done, total, base = row["done"], row["total"], run.base
-            items = _with_jobs(row["items"], run.jobs)  # run.jobs is empty outside pass 1
+            # run.jobs is empty outside pass 1
+            items = _with_jobs(row["items"], _still(self.data, run.jobs, run.cuts))
             if phase is not None and phase.count == "hook":
                 (done, total), base = run.hook, 0
                 wrote = run.passed - run.left_out

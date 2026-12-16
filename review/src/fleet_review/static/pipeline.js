@@ -8,7 +8,8 @@
   const chapter = top.dataset.chapter, api = `/api/chapter/${encodeURIComponent(chapter)}`;
   let view = null, chosen = null, key = null, picked = null, videos = null, shots = null, shotsFor = "", shotsAsked = 0; // picked: a file's name
   let asked = 0, applied = -1, timer = null, failures = 0, sending = false, listing = false, relist = true, lost = null;
-  const was = {}, drawn = {};
+  let filled = {}; // the pictures the grid shows, by scene
+  const was = {}, drawn = {}, NO_LIST = "Could not list the videos. Reload the page.";
 
   // Set an element's HTML only when it changed.
   const put = (id, html) => {
@@ -53,10 +54,11 @@
       fetch("/api/videos").then(r => r.ok ? r.json() : Promise.reject(new Error(String(r.status))))
         .then(r => {
           videos = r.videos; listing = false;
+          if ($("toast").textContent === NO_LIST) toastDismiss();
           if (!videos.some(v => v.name === picked)) picked = null;
           draw();
         })
-        .catch(() => { listing = false; toast("Could not list the videos. Reload the page.", true); });
+        .catch(() => { listing = false; toast(NO_LIST, true); });
     }
     if (videos === null) return put("pl-body", "");
     if (s.status === "done") {
@@ -92,11 +94,17 @@
   }
 
   function drawGrid(s) {
+    const n = P.seen(s);
+    if (Object.keys(filled).some(k => (n[k] || 0) < filled[k])) { // fewer read than shown: cut again, so new pictures
+      shotsFor = "";
+      drawn["pl-body"] = null;
+    }
+    filled = n;
     const scenes = needShots(`pass1-${s.items.map(i => i.total).join()}`) || [];
     const flat = scenes.flatMap(x => x.shots.map((t, i) => ({ scene: x.scene, t, i })));
     if (!flat.length) return put("pl-body", "");
-    put("pl-body", `<div class="pl-shots">${flat.map(() => "<div></div>").join("")}</div>`);
-    const n = P.seen(s), cells = $("pl-body").firstElementChild.children;
+    put("pl-body", `<div class="pl-shots">${flat.map(x => `<div data-t="${x.t}"></div>`).join("")}</div>`);
+    const cells = $("pl-body").firstElementChild.children;
     flat.forEach((x, k) => { // filled once each: a picture never loads twice
       if (x.i >= (n[x.scene] || 0) || cells[k].firstChild) return;
       const img = new Image();
@@ -193,7 +201,7 @@
       : post(`${api}/steps/${key}/${kind}`);
     sent.then(r => {
       applied = asked; // polls sent before this answer may know less than it
-      if (kind === "pick") { videos = null; relist = true; } // the list says which chapter uses each
+      if (kind === "pick") { videos = picked = null; relist = true; } // the list says which chapter uses each
       apply(++asked, r);
       if (kind === "stop") poll();
       $("pl-h").focus(); // the pressed button is gone
