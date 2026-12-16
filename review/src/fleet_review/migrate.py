@@ -3,11 +3,11 @@ kept as pass2-draft.v1.json (never deleted); corrections made on the v1 hash sta
 (ADR 0055 item 7). Messages name the scene and the key, never draft text."""
 
 import json
-import os
 from pathlib import Path
 
 # _doc_problem is shared on purpose: the converter must accept exactly the drafts the room itself loads, so the two
 # cannot drift apart on what a valid v1 draft is.
+from . import files
 from .listen import DOC_KEYS, DRAFT, _doc_problem, write_json_atomic
 from .pass2rules import FIXED, key_of
 
@@ -120,7 +120,7 @@ def migrate_scene(scene_dir: Path) -> str:
     tmp = copy.with_name(f".{copy.name}.tmp")
     try:
         tmp.write_bytes(raw)
-        os.replace(tmp, copy)
+        files.replace(tmp, copy)
     finally:
         tmp.unlink(missing_ok=True)
     write_json_atomic(path, convert(doc))

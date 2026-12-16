@@ -9,7 +9,6 @@ import csv
 import hashlib
 import json
 import math
-import os
 import re
 import uuid
 from dataclasses import dataclass, field
@@ -17,7 +16,7 @@ from functools import cache
 from importlib import resources
 from pathlib import Path
 
-from . import pass2rules
+from . import files, pass2rules
 from .chapter import Run, load_run
 from .media import snap
 from .security import inside
@@ -122,7 +121,7 @@ def write_json_atomic(path: Path, obj) -> None:
     tmp = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
     try:
         tmp.write_text(json.dumps(obj, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
-        os.replace(tmp, path)
+        files.replace(tmp, path)
     finally:
         tmp.unlink(missing_ok=True)
 

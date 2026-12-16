@@ -5,12 +5,11 @@ EditError into an HTTP answer; every write is atomic and runs under LOCK."""
 import dataclasses
 import hashlib
 import json
-import os
 import re
 import threading
 from pathlib import Path
 
-from . import listen, pass2rules
+from . import files, listen, pass2rules
 from .media import snap
 from .sources import SourceError
 
@@ -286,7 +285,7 @@ def _write_bytes(path: Path, raw: bytes) -> None:
     tmp = path.with_name(path.name + ".tmp")
     try:
         tmp.write_bytes(raw)
-        os.replace(tmp, path)
+        files.replace(tmp, path)
     except OSError:
         tmp.unlink(missing_ok=True)
         raise
@@ -381,7 +380,7 @@ def use(ctx: listen.Context, cfg: dict, cps: float, base) -> dict:
     listen.write_json_atomic(path, new)
     failed, aside = ctx.scene_dir / FAILED, ctx.scene_dir / FAILED_ASIDE
     if failed.is_file():
-        os.replace(failed, aside)  # moved, not deleted: Undo brings it back exactly
+        files.replace(failed, aside)  # moved, not deleted: Undo brings it back exactly
     else:
         aside.unlink(missing_ok=True)  # one left by a Use that was never undone is not this Use's
     return {"sha": sha_of(path), "replaced": replaced}
@@ -399,13 +398,13 @@ def undo_use(scene_dir: Path, sha, replaced) -> None:
     if replaced == "none":
         path.unlink()
     else:
-        os.replace(keep, path)
+        files.replace(keep, path)
     failed, aside = scene_dir / FAILED, scene_dir / FAILED_ASIDE
     if aside.is_file():
         if failed.exists():  # pass 2 failed again since: its answer is newer than the one set aside
             aside.unlink()
         else:
-            os.replace(aside, failed)
+            files.replace(aside, failed)
 
 
 def stop(scene_dir: Path) -> dict:
@@ -414,7 +413,7 @@ def stop(scene_dir: Path) -> dict:
     doc, sha = _machine(scene_dir)
     if doc is None or not pass2rules.is_hand(doc):
         raise EditError(409, "pass2.json is not hand-made")
-    os.replace(scene_dir / listen.MACHINE, scene_dir / ASIDE)
+    files.replace(scene_dir / listen.MACHINE, scene_dir / ASIDE)
     return {"sha": sha}
 
 
@@ -424,7 +423,7 @@ def undo_stop(scene_dir: Path, sha) -> None:
         raise EditError(409, "pass 2 wrote this scene again since: nothing undone")
     if not isinstance(sha, str) or sha_of(aside) != sha:
         raise EditError(409, f"{ASIDE} changed since: nothing undone")
-    os.replace(aside, path)
+    files.replace(aside, path)
 
 
 ACTIONS = {
