@@ -1,13 +1,15 @@
 """What is done in a chapter, read from its files and the corrections log (ADR 0110). Nothing here is a saved flag: a
 border moved, a new draft or another prompt version changes the answer by itself. Ids and counts only, no game text."""
 
+import hashlib
 import json
+import re
 import subprocess
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import bible, leftovers, listen, pass2review
+from . import bible, leftovers, listen, pass2review, pass2rules
 from .export import _scene_card_for
 from .runner import PASS1, SCENE, Runner, _rows, check_chapter
 from .security import inside
@@ -16,7 +18,9 @@ from .state import confirmed, scene_views
 from .store import Store
 
 CHAPTER_FILE = "chapter.json"  # {"chapter", "source"}: the video picked in Add video
+PIPELINE = "pipeline"  # <data>/review/pipeline/<chapter>.json: each step's time, end, dead jobs, pass 2's inputs
 VIDEOS = (".mp4", ".mkv")
+ROUNDING = 0.001  # fleet_segment.shots.ROUNDING
 DESCRIBE_VERSION = "describe-v1"  # fleet_worker.describe.VERSION; this package cannot import it
 
 
@@ -93,7 +97,7 @@ class ChapterExists(Exception):
 def add_chapter(data: Path, chapter: str, video: str) -> None:
     """Record the video a chapter is made from. ValueError for a bad id or a video that is not in the list."""
     check_chapter(chapter)
-    if not (chapter.startswith("ch") and chapter[2:].isascii() and chapter[2:].isdigit()):
+    if not re.fullmatch(r"ch(0|[1-9][0-9]*)", chapter):  # ch02 would be ch2 to the segmenter
         raise ValueError("chapter is not a chapter id such as ch2")
     if video not in {v["name"] for v in videos(data, lambda p: None)}:
         raise ValueError("pick a video from the list")
@@ -116,6 +120,38 @@ def _described(folder: Path) -> tuple[int, int]:
     return sum(ok), len(want)
 
 
+def _moved(folder: Path, start: float, end: float) -> bool:
+    """The clips were cut for another window than the confirmed one (fleet_segment.shots.same_window's rule). A
+    manifest without times cannot tell."""
+    try:
+        header, rows = _rows(folder / PASS1.manifest)
+        a, n = header.index("start"), header.index("length")
+        times = [(float(r[a]), float(r[a]) + float(r[n])) for r in rows]
+        first, last = min(t[0] for t in times), max(t[1] for t in times)
+    except (OSError, ValueError, IndexError):
+        return False
+    return abs(first - start) > ROUNDING or abs(last - end) > 2 * ROUNDING
+
+
+def pass2_inputs(data: Path, chapter: str, scene: str) -> str:
+    """A hash of what pass 2 reads for a scene and a person or an earlier step can change."""
+    folder = data / scene
+    files = [
+        folder / PASS1.manifest,
+        data / chapter / bible.CONFIRMED,
+        data / chapter / listen.NAMES,
+    ]
+    files += sorted((folder / "describe").glob("*.json"))
+    h = hashlib.sha256()
+    for p in files:
+        h.update(p.name.encode() + b"\0")
+        try:
+            h.update(hashlib.sha256(p.read_bytes()).digest())
+        except OSError:
+            h.update(b"missing")
+    return h.hexdigest()
+
+
 def _sum(items: list[dict]) -> Fact:
     """A scene with nothing to count yet keeps the step open, whatever the others add up to."""
     total = sum(max(1, i["total"]) for i in items)
@@ -130,7 +166,8 @@ def _cast(data: Path, chapter: str, store: Store, order: list[str]) -> Fact:
     try:
         st = bible.bible_state(folder, chapter, store, order)
     except bible.BibleFileError as e:
-        return Fact(0, 1, note=str(e))
+        # the draft command refuses while a draft file is there, so a Start could only fail
+        return Fact(0, 1, url=f"/chapter/{chapter}/bible", note=str(e))
     if st is None:
         return Fact(0, 1)
     n = max(1, len(st.entities))
@@ -166,8 +203,10 @@ def facts(
     out["borders"] = Fact(n, len(ok) + left, ok, url=f"/chapter/{chapter}", note=note)
 
     read, described = [], []
-    for s in ids:
-        done, total = (0, 0) if redo(s) else runner.disk_counts(s, PASS1)
+    for v in mine:
+        s = v.borders.scene
+        again = redo(s) or _moved(data / s, v.start.value, v.end.value)
+        done, total = (0, 0) if again else runner.disk_counts(s, PASS1)
         read.append({"scene": s, "done": done, "total": total})
     # pass 2 does not write leftovers (ADR 0090): describing one would spend Claude usage on text nothing reads
     told = [v.borders.scene for v in mine if v.borders.kind != "leftover"]
@@ -177,11 +216,23 @@ def facts(
     out["pass1"], out["describe"] = _sum(read), _sum(described)
     out["cast"] = _cast(data, chapter, store, ids)
 
+    # what the last whole run from here read; a chapter written by command has none, and its files count as they are
+    last = _doc(data / "review" / PIPELINE / f"{chapter}.json").get("pass2")
+    read_by = last.get("inputs") if isinstance(last, dict) else None
+    read_by = read_by if isinstance(read_by, dict) else {}
+
     def written(s: str) -> bool:
         try:
-            return pass2review.load_v2(data / s) is not None
+            loaded = pass2review.load_v2(data / s)
         except pass2review.Unreadable:
             return False
+        if loaded is None:
+            return False
+        if s not in read_by or pass2rules.is_hand(
+            loaded[0]
+        ):  # ADR 0102 flags a stale hand-made one
+            return True
+        return read_by[s] == pass2_inputs(data, chapter, s)
 
     out["pass2"] = _sum(flags({s: written(s) for s in told}))
     cards = {s: _scene_card_for(data, s, store) for s in told}

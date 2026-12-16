@@ -1016,7 +1016,9 @@ login, the vault password or a bucket name. Scenes and movies both run (maintain
   glossary in `lore\tribes.json`.
 - A step that failed shows its last error line; the full output is `review\runs\<chapter>.<step>.log`.
 - Stopping pass 1 leaves its queued jobs in the queue, so a worker keeps taking them. Start waits for them again.
-- To run a finished step again (pass 2 after a cast edit, say), use its command: the site starts only open steps.
+- To run a finished step again (a new cast draft, say), use its command: the site starts only open steps. A moved border
+  or a changed cast reopens the steps it affects by itself.
+- A cancelled job needs a new batch: enqueue that scene by hand with another `--batch`, then wait and fetch it.
 
 **First live run: one `open` clip, before any footage.** The urllib PUT and GET have never run against real S3 (the
 tests use a fake broker). Prove them on one non-copyrighted clip first (data class `open`, a clip you may share), by

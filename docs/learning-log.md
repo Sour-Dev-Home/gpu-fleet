@@ -2050,3 +2050,8 @@ which fill in the runbook's "Last drilled".
 - **Idempotent is not the same as retried:** queuing a batch again keeps its job ids, so a dead job stays dead. Retry has to
   put it back in the queue.
 - **The numbers:** one status read took 458 ms the first time and about 110 ms after that, for 11 scenes and 231 shots.
+- **What an independent review found:** seven real problems behind a green test run. A moved border did not reopen pass 1,
+  though the ADR said it would; a skipped scene left its step stuck with no reason; one cancelled job kept every scene's
+  results from coming home; and six rules could be broken without a test failing. Each has a fix and a test now.
+- **Exit code 0 is not "all done":** two of the commands skip a scene and still exit 0. A runner has to read what they say
+  they left out.

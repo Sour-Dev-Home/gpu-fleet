@@ -9,6 +9,7 @@ What the API shows is parsed counts and ids plus one failure line, as for a scen
 <data>/review/runs/<chapter>.<step>.log: local, never served, the admin token redacted.
 """
 
+import functools
 import json
 import os
 import re
@@ -20,6 +21,7 @@ from pathlib import Path
 
 from . import listen, pipeline_state
 from .gcloud import TokenError, kill_tree, read_admin_token
+from .pipeline_state import PIPELINE
 from .runner import (
     _DEAD,
     _PROGRESS,
@@ -27,6 +29,7 @@ from .runner import (
     DESCRIBE_LIMIT_EXIT,
     PASS1,
     QUIET_SECONDS,
+    REPO,
     RUNS,
     AlreadyRunning,
     Children,
@@ -40,7 +43,6 @@ from .runner import (
 )
 
 HOOK = "::progress "  # fleet_segment.progress and fleet_worker.progress
-PIPELINE = "pipeline"
 RESTARTED = "fleet-review was closed while this ran. What finished is kept."
 STEPS = (
     ("video", "Add video", "videos"),
@@ -70,6 +72,26 @@ class Command:
     token: bool = False
     ok: tuple[int, ...] = (0,)
     go_on: bool = False  # exit 1 fails the step only after the commands behind it have run
+    requeues: bool = (
+        False  # puts the last run's dead jobs back; until it has run they are remembered
+    )
+    # what the output says was left out, "<scene>: <reason>" each: these commands exit 0 all the same
+    left_out: Callable[[list[str]], list[str]] | None = None
+
+
+def _uncut(out: list[str]) -> list[str]:
+    """The scenes `fleet-segment shots` skipped, from the JSON report it prints."""
+    try:
+        skipped = json.loads("\n".join(out))["skipped"]
+        return [f"{s['scene']}: {s['reason']}" for s in skipped]
+    except (ValueError, KeyError, TypeError):
+        return []
+
+
+def _unwritten(scenes: list[str], out: list[str]) -> list[str]:
+    """The scenes `fleet-pass2 run` skipped or failed, from its one line per scene. `scenes`: those it should write."""
+    found = [re.fullmatch(r"(\S+): (?:skipped|failed):? ?(.*)", line) for line in out]
+    return [f"{m[1]}: {m[2] or 'no reason given'}" for m in found if m and m[1] in scenes]
 
 
 @dataclass(frozen=True)
@@ -96,7 +118,10 @@ class ChapterRun:
     hook: tuple[int, int] = (0, 0)
     item: str = ""
     jobs: dict[str, int] = field(default_factory=dict)  # scene -> jobs done, from the broker
-    dead: list[str] = field(default_factory=list)
+    dead: list[str] = field(
+        default_factory=list
+    )  # from the last run until requeued, then this one's
+    inputs: dict[str, str] = field(default_factory=dict)  # pass 2: what each scene was written from
     last_activity: float = 0.0
     hint: str | None = None
     state: str = "running"  # running | done | failed | stopped
@@ -177,9 +202,9 @@ class ChapterRunner:
                 for s in scenes
             }
 
-            def each(key: str) -> list[Command]:
+            def each(key: str, go_on: bool = False) -> list[Command]:
                 return [
-                    Command(argv, scene=s, token=plans[s][key].needs_token)
+                    Command(argv, scene=s, token=plans[s][key].needs_token, go_on=go_on)
                     for s in scenes
                     for argv in plans[s][key].commands
                 ]
@@ -187,12 +212,21 @@ class ChapterRunner:
             only = [x for s in scenes for x in ("--scene", s)]
             cut = uv("segmenter", "fleet-segment", "shots", "--data", data, "--chapter", chapter, *only)  # fmt: skip
             # the same batch gives the same job ids, so a dead job stays dead until it is put back
-            again = [Command(uv("broker", "fleet-enqueue", *(x for d in dead for x in ("--requeue", d))), token=True)]  # fmt: skip
+            # exit 1: one was no longer dead (requeued elsewhere). A job still dead is reported by the wait again
+            again = [
+                Command(
+                    uv("broker", "fleet-enqueue", *(x for d in dead for x in ("--requeue", d))),
+                    token=True,
+                    ok=(0, 1),
+                    requeues=True,
+                )
+            ]
+            # one scene's cancelled jobs must not keep the other scenes' results from coming home
             return [
-                Phase("Cutting shots", [export, Command(cut)], "hook"),
+                Phase("Cutting shots", [export, Command(cut, left_out=_uncut)], "hook"),
                 Phase("Uploading", each("enqueue") + (again if dead else [])),
-                Phase("Reading shots", each("wait"), "jobs"),
-                Phase("Fetching results", each("fetch")),
+                Phase("Reading shots", each("wait", go_on=True), "jobs"),
+                Phase("Fetching results", each("fetch", go_on=True)),
             ]
         if self.table is None:
             raise NotReady("no script table: start fleet-review with --table")
@@ -217,7 +251,9 @@ class ChapterRunner:
             ]
         assert step == "pass2"
         argv = uv("worker", "fleet-pass2", "run", "--data", data, "--chapter", chapter, *table)
-        return [Phase("Preparing", [export]), Phase("Writing", [Command(argv)], "hook")]
+        told = [i["scene"] for i in facts["pass2"].items]
+        write = Command(argv, left_out=functools.partial(_unwritten, told))
+        return [Phase("Preparing", [export]), Phase("Writing", [write], "hook")]
 
     # ---- start and stop ----
     def start(self, chapter: str, step: str) -> None:
@@ -234,9 +270,15 @@ class ChapterRunner:
         cfg = load_config(self.data, self.env) if step == "pass1" else None
         saved = self._saved(chapter).get(step)
         dead = saved.get("dead") if isinstance(saved, dict) else None
-        phases = self._phases(chapter, step, cfg, dead if isinstance(dead, list) else [])
+        dead = list(dead) if isinstance(dead, list) else []
+        phases = self._phases(chapter, step, cfg, dead)
         log = self.data / "review" / RUNS / f"{chapter}.{step}.log"
-        run = ChapterRun(chapter, step, phases, log, self.clock(), row["done"])
+        run = ChapterRun(chapter, step, phases, log, self.clock(), row["done"], dead=dead)
+        if (
+            step == "pass2"
+        ):  # read before the run, so a change made while it writes is not taken as read
+            scenes = [i["scene"] for i in row["items"]]
+            run.inputs = {s: pipeline_state.pass2_inputs(self.data, chapter, s) for s in scenes}
         with self._lock:
             self._refuse_if_busy()  # two clicks at once: the second one finds the first
             self._run = run
@@ -307,11 +349,20 @@ class ChapterRunner:
         saved = self._saved(run.chapter).get(run.step)
         before = saved.get("seconds", 0) if isinstance(saved, dict) else 0
         seconds = round(before + self.clock() - run.started, 1)
-        self._save(run.chapter, run.step, status=state, message=message, seconds=seconds, dead=run.dead)  # fmt: skip
+        message = self._private(message) if message else None
+        more = {"inputs": run.inputs} if state == "done" and run.inputs else {}
+        self._save(run.chapter, run.step, status=state, message=message, seconds=seconds, dead=run.dead, **more)  # fmt: skip
         with run.lock:
             run.state, run.message = state, message
         if state == "done" and self.after is not None:
             self.after(run.chapter, run.step)
+
+    def _private(self, message: str) -> str:
+        """A command's own error line, without this PC's folders: an uncaught error names the whole path."""
+        for folder, name in ((self.data, "[data]"), (REPO, "[repo]"), (Path.home(), "[home]")):
+            for shown in {repr(str(folder))[1:-1], str(folder), folder.as_posix()}:
+                message = re.sub(re.escape(shown), name, message, flags=re.IGNORECASE)
+        return message
 
     def _work(self, run: ChapterRun, cfg: RunnerConfig | None) -> tuple[str, str | None]:
         token = None
@@ -319,7 +370,7 @@ class ChapterRunner:
             assert cfg is not None
             token = self.read_token(cfg.gcp_project)
         scrub = scrubber(token, cfg.broker_url) if cfg is not None else lambda line: line
-        late = []
+        late: dict[str | None, str] = {}
         for phase in run.phases:
             with run.lock:
                 run.phase, run.label, run.phase_started = phase, phase.label, self.clock()
@@ -331,22 +382,32 @@ class ChapterRunner:
                         return "stopped", None
                     run.item, run.last, run.last_err = cmd.scene or "", "", ""
 
-                def on_line(line: str, err: bool = False, cmd=cmd) -> None:
-                    self._line(run, cmd, scrub(line), err)
+                out: list[str] = []  # kept only for a command whose output says what it left out
+
+                def on_line(line: str, err: bool = False, cmd=cmd, out=out) -> None:
+                    line = scrub(line)
+                    self._line(run, cmd, line, err)
+                    if cmd.left_out is not None and not err and not line.startswith(HOOK):
+                        out.append(line)
 
                 rc = self.spawn(cmd.argv, self._env(cfg, token if cmd.token else None), on_line, children=run.children)  # fmt: skip
-                if rc in cmd.ok:
+                if cmd.requeues and rc in cmd.ok:
+                    run.dead = []
+                missing = cmd.left_out(out) if cmd.left_out is not None else []
+                if rc in cmd.ok and not missing:
                     continue
-                with run.lock:
-                    why = run.last_err or run.last or f"exit {rc}"
                 if rc == DESCRIBE_LIMIT_EXIT and run.step in ("describe", "pass2"):
                     return "failed", DESCRIBE_LIMIT
+                if missing:
+                    return "failed", "; ".join(missing)
+                with run.lock:
+                    why = run.last_err or run.last or f"exit {rc}"
                 why = f"{cmd.scene}: {why}" if cmd.scene else why
                 if not (cmd.go_on and rc == 1):
                     return "failed", why
-                late.append(why)
+                late.setdefault(cmd.scene, why)  # a scene's first reason is the cause of its next
         if late:
-            return "failed", "; ".join(late)
+            return "failed", "; ".join(late.values())
         if run.dead:
             return "failed", f"{len(run.dead)} job(s) failed on every try. Retry puts them back in the queue."  # fmt: skip
         return "done", None
@@ -407,7 +468,10 @@ class ChapterRunner:
 
     # ---- what the page polls ----
     def snapshot(self, chapter: str) -> dict:
-        facts, saved, run = self.facts(chapter), self._saved(chapter), self.running()
+        # in this order: a step that ends in between is then seen running, or ended with the files it left
+        run = self.running()
+        saved = self._saved(chapter)
+        facts = self.facts(chapter)
         here = run if run is not None and run.chapter == chapter else None
         rows, open_ = [], True  # open_: every step before this one is done
         for key, label, unit in STEPS:

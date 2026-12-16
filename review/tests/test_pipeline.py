@@ -153,7 +153,8 @@ def test_the_token_reaches_only_the_broker_s_commands_and_is_never_shown(tmp_pat
     for kind, _, env in spawn.calls:
         want = MARKER if kind in ("fleet-enqueue", "wait", "fetch") else None
         assert env.get("FLEET_ADMIN_TOKEN") == want
-    assert got["message"] == "ch1-s001: refused [redacted] at [broker]/x"
+    assert got["message"].startswith("ch1-s001: refused [redacted] at [broker]/x")
+    assert MARKER not in got["message"] and "broker.test" not in got["message"]
     files = [p.read_text("utf-8") for p in (tmp_path / "review").rglob("*") if p.is_file()]
     assert files and not any(MARKER in t for t in files)
 
@@ -206,6 +207,41 @@ def test_retry_puts_dead_jobs_back_in_the_queue_before_it_waits(tmp_path):
     third, spawn3 = pass1(tmp_path, Spawn())
     go(third, "pass1")
     assert "--requeue" not in spawn3.kinds()
+
+
+def test_dead_jobs_are_remembered_until_they_are_requeued(tmp_path):
+    def no_login(project):
+        raise TokenError(LOGIN)
+
+    go(pass1(tmp_path, Spawn(lines={"wait": ["dead: job-1 attempts=3"]}))[0], "pass1")
+    go(
+        pass1(tmp_path, Spawn(), read_token=no_login)[0], "pass1"
+    )  # the retry never reached the requeue
+    r, spawn = pass1(
+        tmp_path, Spawn(rc={"--requeue": 1})
+    )  # and here someone had requeued it already
+    go(r, "pass1")
+    assert "--requeue" in spawn.kinds() and "fetch" in spawn.kinds()
+    r, spawn = pass1(tmp_path, Spawn())
+    go(r, "pass1")
+    assert "--requeue" not in spawn.kinds()
+
+
+def test_one_scene_s_cancelled_jobs_do_not_keep_the_others_from_coming_home(tmp_path):
+    spawn = Spawn(lines={"wait": [("2 job(s) cancelled", True)], "fetch": [("no result", True)]}, rc={"wait": 1, "fetch": 1})  # fmt: skip
+    r, _ = pass1(tmp_path, spawn)
+    got = go(r, "pass1")
+    assert spawn.kinds().count("wait") == spawn.kinds().count("fetch") == 2
+    assert got["message"] == "ch1-s001: 2 job(s) cancelled; ch1-s002: 2 job(s) cancelled"
+
+
+def test_a_scene_that_could_not_be_cut_stops_pass_1_with_the_reason(tmp_path):
+    report = {"chapter": "ch1", "scenes": [], "skipped": [{"scene": "ch1-s002", "reason": "a hand-cut manifest"}]}  # fmt: skip
+    lines = [hook("cut", 1, 2, "ch1-s002"), *json.dumps(report, indent=1).splitlines()]
+    r, spawn = pass1(tmp_path, Spawn(lines={"shots": lines}))
+    got = go(r, "pass1")
+    assert (got["status"], got["message"]) == ("failed", "ch1-s002: a hand-cut manifest")
+    assert "fleet-enqueue" not in spawn.kinds()
 
 
 def test_no_gcloud_login_fails_before_anything_runs(tmp_path):
@@ -300,6 +336,55 @@ def test_a_cast_with_skipped_speakers_is_still_a_draft(tmp_path):
     assert go(r, "cast")["status"] == "ready"
     argv = spawn.calls[-1][1]
     assert argv[argv.index("--evt-dir") + 1] == str(tmp_path / "evt") and "--lore" not in argv
+
+
+@pytest.mark.parametrize("rc", [1, 2])
+def test_a_cast_command_that_failed_is_a_failed_step(tmp_path, rc):
+    r, _ = make(tmp_path, facts_at("cast"), Spawn(lines={"bible": [("refused", True)]}, rc={"bible": rc}))  # fmt: skip
+    got = go(r, "cast")
+    assert (got["status"], got["message"]) == ("failed", "refused")
+
+
+@pytest.mark.parametrize("rc", [0, 1])
+def test_pass_2_names_each_scene_it_left_out_and_why(tmp_path, rc):
+    lines = [
+        "ch1-s001: failed model: timeout (8 s)",
+        "ch1-s002: skipped: no rows for e01",
+        "ch1-x001: skipped: a leftover scene (ADR 0090)",  # never expected, so never a failure
+        "ch1-s003: written 12 entries (8 s)",
+    ]
+    told = [{"scene": f"ch1-s00{i}", "done": 0, "total": 1} for i in (1, 2, 3)]
+    r, _ = make(tmp_path, facts_at("pass2", pass2=Fact(0, 3, told)), Spawn(lines={"fleet-pass2": lines}, rc={"fleet-pass2": rc}))  # fmt: skip
+    got = go(r, "pass2")
+    assert got["status"] == "failed"
+    assert got["message"] == "ch1-s001: model: timeout (8 s); ch1-s002: no rows for e01"
+
+
+def test_a_failure_never_shows_this_pc_s_folders(tmp_path):
+    error = f"PermissionError: [Errno 13] Permission denied: {str(tmp_path / 'ch1-s001' / 'manifest.tsv')!r}"  # fmt: skip
+    r, _ = make(tmp_path, facts_at("export"), Spawn(lines={"export": [(error, True)]}, rc={"export": 1}))  # fmt: skip
+    got = go(r, "export")
+    assert "[data]" in got["message"] and "manifest.tsv" in got["message"]
+    assert tmp_path.name not in got["message"]
+
+
+def test_a_read_that_overlaps_the_end_of_a_step_never_shows_it_unfinished(tmp_path):
+    facts, r = facts_at("export"), None
+
+    def slow(chapter):  # the step ends, its last file written, while this read is under way
+        before = dict(facts)
+        if spawn.reached.is_set() and not spawn.gate.is_set():
+            facts["export"] = Fact(1, 1)
+            spawn.gate.set()
+            r.join()
+        return before
+
+    r, spawn = make(tmp_path, facts, Spawn(hold="export"))
+    r.facts = slow
+    r.start("ch1", "export")
+    assert spawn.reached.wait(5)
+    assert row(r, "export")["status"] == "running"
+    assert row(r, "export")["status"] == "done"
 
 
 def test_a_step_that_needs_the_table_says_how_to_give_it(tmp_path):
@@ -457,6 +542,54 @@ def test_unplaced_video_keeps_the_borders_step_open(data, store, client):
     assert (got.done, got.total) == (2, 3) and got.note.startswith("1 stretch")
 
 
+def test_a_moved_border_reopens_pass_1(data, store, client):
+    read_scene(data, "ch1-s001")  # the scene is 0 to 10 s
+    manifest = data / "ch1-s001" / "manifest.tsv"
+    rows = [
+        "shot\tpiece\tsha256\tstart\tlength",
+        "1\t1\tsha-1\t0.000\t6.000",
+        "2\t1\tsha-2\t6.000\t4.000",
+    ]
+    manifest.write_text("\n".join(rows), encoding="utf-8")
+    assert disk(data, store)["pass1"].items[0]["done"] == 2
+    store.add("ch1-s001", "border.start", "set", 1.0, based_on=pipeline_state.load_scenes(data)[0].sha256)  # fmt: skip
+    assert disk(data, store)["pass1"].items[0]["done"] == 0
+
+
+def written(data, scene, **doc):
+    folder = data / scene
+    folder.mkdir(exist_ok=True)
+    (folder / "pass2.json").write_text(json.dumps({"schema": "pass2-v2", **doc}), encoding="utf-8")
+
+
+def test_a_cast_changed_after_pass_2_reopens_it(data, store, monkeypatch):
+    for s in SCENES:
+        written(data, s["scene"])
+    monkeypatch.setattr(pipeline_state, "_scene_card_for", lambda *a: "not reviewed")
+    done = lambda: [i["done"] for i in disk(data, store)["pass2"].items]
+    assert done() == [1, 1, 1]  # written by command: the files count as they are
+    r, _ = make(data, facts_at("pass2", pass2=Fact(0, 3, [{"scene": s["scene"], "done": 0, "total": 1} for s in SCENES])))  # fmt: skip
+    go(r, "pass2")
+    assert done() == [1, 1, 1]
+    (data / "ch1" / "bible.json").write_text("{}", encoding="utf-8")
+    assert done() == [0, 0, 0]
+    written(
+        data, "ch1-s002", producer="hand"
+    )  # the scene editor has its own flag for this (ADR 0102)
+    assert done() == [0, 1, 0]
+
+
+def test_a_drafted_cast_waits_for_the_reviewer(data, store):
+    (data / "ch1" / "names.json").write_text('{"chapter": "ch1", "speakers": []}', encoding="utf-8")
+    assert disk(data, store)["cast"] == Fact(0, 1)
+    draft = data / "ch1" / "bible.draft.json"
+    draft.write_text(json.dumps({"entities": [{"id": "char-01", "label": "", "full": "", "appearances": []}]}))  # fmt: skip
+    got = disk(data, store)["cast"]
+    assert (got.complete, got.url) == (False, "/chapter/ch1/bible")
+    draft.write_text("{cut off")  # the draft command refuses while the file is there: no Start
+    assert disk(data, store)["cast"].url == "/chapter/ch1/bible"
+
+
 def test_a_leftover_scene_is_read_but_never_described_or_written(data, store, client):
     write_borders(data, [SCENES[0], {**SCENES[2], "start": 40.0}])
     body = {"action": "scene"}
@@ -501,6 +634,7 @@ def test_add_a_chapter_from_a_listed_video(api, data):
         {"chapter": "ch3", "video": "../src.mkv"},
         {"chapter": "ch3", "video": "missing.mp4"},
         {"chapter": "../ch3", "video": "src.mkv"},
+        {"chapter": "ch02", "video": "src.mkv"},
         {"chapter": "con", "video": "src.mkv"},
         {"chapter": "review", "video": "src.mkv"},
         {"chapter": "ch3"},
@@ -529,6 +663,70 @@ def test_the_step_routes_start_stop_and_refuse(api, data):
     assert (r.status_code, r.json()["detail"]) == (409, "Pass 1 is running for ch1")
     r = api.post("/api/chapter/ch1/steps/pass1/stop")
     assert r.status_code == 200
+
+
+def confirm_all(api):
+    for s in SCENES:
+        api.post(f"/api/scene/{s['scene']}/borders", json={"action": "confirm"})
+
+
+def test_the_app_refuses_a_step_beside_a_scene_s_run(api, monkeypatch):
+    confirm_all(api)
+    monkeypatch.setattr(api.runner, "_runs", {"ch1-s002": R.Run("ch1-s002", "pass1", "Pass 1", "m", "p", "footage", [], None)})  # fmt: skip
+    r = api.post("/api/chapter/ch1/steps/pass1/start")
+    assert (r.status_code, r.json()["detail"]) == (409, "a run is going for ch1-s002")
+
+
+def test_closing_the_app_ends_the_step(data, store, monkeypatch):
+    spawn = Spawn(hold="wait")
+    monkeypatch.setattr(pipeline, "spawn", spawn)
+    runner = R.Runner(data, env=ENV, spawn=lambda *a: 0, read_token=lambda project: MARKER)
+    app = create_app(data, SESSION, PORT, store=store, media=Media(data, run=lambda argv: None), runner=runner)  # fmt: skip
+    with TestClient(app, base_url=BASE) as c:
+        c.get(f"/?t={SESSION}", follow_redirects=False)
+        confirm_all(c)
+        assert c.post("/api/chapter/ch1/steps/pass1/start").status_code == 200
+        assert spawn.reached.wait(5)
+    saved = data / "review" / "pipeline" / "ch1.json"
+    end = time.monotonic() + 5
+    while time.monotonic() < end and json.loads(saved.read_text("utf-8"))["pass1"]["status"] == "running":  # fmt: skip
+        time.sleep(0.02)
+    assert json.loads(saved.read_text("utf-8"))["pass1"]["status"] == "stopped"
+
+
+def test_a_new_chapter_s_preview_is_built_once_its_scenes_are_found(data, store, monkeypatch):
+    built = []
+    (data / "part-2.mp4").write_bytes(b"xyz")
+
+    class Finds(Spawn):
+        def __call__(self, argv, *a, **kw):
+            scene = {**SCENES[0], "scene": "ch2-s001"}
+            write_borders(data, [scene], chapter="ch2")
+            return super().__call__(argv, *a, **kw)
+
+    monkeypatch.setattr(pipeline, "spawn", Finds())
+    media = Media(data, run=lambda argv: None)
+    monkeypatch.setattr(media, "build_proxies_in_background", lambda jobs: built.append(len(jobs)))
+    runner = R.Runner(data, env=ENV, read_token=lambda project: MARKER)
+    app = create_app(data, SESSION, PORT, store=store, media=media, runner=runner, table=data)
+    c = TestClient(app, base_url=BASE)
+    c.get(f"/?t={SESSION}", follow_redirects=False)
+    assert c.post("/api/chapters", json={"chapter": "ch2", "video": "part-2.mp4"}).status_code == 201  # fmt: skip
+    assert c.post("/api/chapter/ch2/steps/scenes/start").status_code == 200
+    end = time.monotonic() + 5
+    while not built and time.monotonic() < end:
+        time.sleep(0.02)
+    assert built
+
+
+def test_a_joined_leftover_reopens_pass_1_through_the_app(api, data, store):
+    write_borders(data, [SCENES[0], {**SCENES[2], "start": 40.0}])
+    read_scene(data, "ch1-s001")
+    count = lambda: api.get("/api/chapter/ch1/pipeline").json()["steps"][3]["items"][0]["done"]
+    assert count() == 2
+    time.sleep(1.1)  # a correction's time is kept to the second
+    assert api.post("/api/leftover/ch1/10.000-40.000", json={"action": "before"}).status_code == 200
+    assert count() == 0
 
 
 def test_the_demo_has_no_pipeline(client):
