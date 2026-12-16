@@ -474,6 +474,58 @@ def test_a_cast_with_skipped_speakers_is_still_a_draft(tmp_path):
     assert argv[argv.index("--evt-dir") + 1] == str(tmp_path / "evt") and "--lore" not in argv
 
 
+def test_the_cast_step_then_asks_who_is_in_the_movies(tmp_path):
+    (tmp_path / "evt").mkdir()
+    r, spawn = make(tmp_path, facts_at("cast"))
+    go(r, "cast")
+    draft, seen = [argv for kind, argv, _ in spawn.calls if kind == "bible"]
+    assert "--seen" not in draft and {"--seen", "--movies"} <= set(seen)
+    assert seen[seen.index("--evt-dir") + 1] == str(tmp_path / "evt")
+
+
+@pytest.mark.parametrize("rc", [1, 3])
+def test_a_movie_check_that_fails_never_fails_the_cast(tmp_path, rc):
+    class Second(Spawn):
+        def __call__(self, argv, *a, **kw):
+            return super().__call__(argv, *a, **kw) or (rc if "--seen" in argv else 0)
+
+    r, _ = make(tmp_path, facts_at("cast"), Second())
+    assert (
+        go(r, "cast")["status"] == "ready"
+    )  # these facts never change; a failed step would say so
+
+
+def test_the_cast_names_the_movies_not_checked_for_this_draft(data, store):
+    movies = [s["scene"] for s in SCENES if s["kind"] == "movie"]
+    assert movies
+    draft = {"schema": "bible-v1", "chapter": "ch1", "entities": []}
+    (data / "ch1" / "bible.draft.json").write_text(json.dumps(draft), encoding="utf-8")
+    (data / "ch1" / "names.json").write_text('{"chapter": "ch1", "speakers": []}', encoding="utf-8")
+    sha = hashlib.sha256((data / "ch1" / "bible.draft.json").read_bytes()).hexdigest()
+    want = f"Not checked for silent characters: {', '.join(movies)}."
+
+    def note():
+        return disk(data, store)["cast"].note
+
+    assert note() == want
+    seen = data / "ch1" / "bible.seen.json"
+    sound, half = {"shots": "h", "looks": {}, "people": {}}, {"shots": "h"}
+    seen.write_text(
+        json.dumps({"draft_sha256": sha, "movies": dict.fromkeys(movies, sound)}), "utf-8"
+    )
+    assert note() is None
+    for bad in (
+        json.dumps({"draft_sha256": sha, "movies": dict.fromkeys(movies, half)}),
+        "[" * 200_000,
+    ):
+        seen.write_text(bad, "utf-8")
+        assert note() == want
+    seen.write_text(
+        json.dumps({"draft_sha256": "0", "movies": dict.fromkeys(movies, sound)}), "utf-8"
+    )
+    assert note() == want
+
+
 @pytest.mark.parametrize("rc", [1, 2])
 def test_a_cast_command_that_failed_is_a_failed_step(tmp_path, rc):
     r, _ = make(tmp_path, facts_at("cast"), Spawn(lines={"bible": [("refused", True)]}, rc={"bible": rc}))  # fmt: skip

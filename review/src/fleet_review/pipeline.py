@@ -317,10 +317,14 @@ class ChapterRunner:
                 if path.exists():
                     more += [flag, str(path)]
             argv = uv("worker", "fleet-pass2", "bible", "--data", data, "--chapter", chapter, *table, *more)  # fmt: skip
+            lore = argv.index("--lore") if "--lore" in argv else len(argv)
+            seen = [*argv[:lore], "--seen", "--movies"]
             # exit 3: some speakers were skipped; their cards are there for the reviewer to write
             return [
                 Phase("Preparing", [export]),
                 Phase("Drafting the cast", [Command(argv, ok=(0, 3))], "hook"),
+                # whatever happens here the draft is ready; the Cast row names a movie with no answer (_cast)
+                Phase("Looking for silent characters", [Command(seen, ok=(0, 1, 3))]),
             ]
         assert step == "pass2"
         argv = uv("worker", "fleet-pass2", "run", "--data", data, "--chapter", chapter, *table)

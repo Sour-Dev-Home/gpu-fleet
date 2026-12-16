@@ -1,0 +1,16 @@
+# seen-v1: which of the cast are on screen in each shot of a movie scene (ADR 0112)
+Match people by how they look. The INPUT is JSON. "people" lists a story's known characters: each has an "id", a short
+"label" and "looks", what they look like. "shots" lists one movie scene's shots in time order, each with a careful
+account of what is visible in it.
+
+For each person who is visible in this scene, give the numbers of every shot that shows them, and "sure".
+
+A person is the same when the account's details fit their looks: hair, clothes, body, age, species, what they carry.
+A detail that clashes, such as another hair colour, means another person. The accounts were written one shot at a time,
+so the same person can be worded differently from shot to shot: read the whole scene, and once someone is identified,
+follow them through the shots that clearly continue the same action. A shot that shows only their hands or back counts
+when the shots around it make clear whose they are.
+
+"sure" is true when hair or body and also the clothes fit, and nothing clashes. It is false when only some of that can be
+told, or when the clothes differ: two people can share hair, ears or wings. Leave a person out when nothing fits. Many people in a movie are not in the list: do not force
+a match. The same person never appears twice in your answer.

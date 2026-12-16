@@ -5,6 +5,7 @@
   spike tally --key FILE --scores FILE --incumbent NAME
   bible --data DIR --chapter ID --table DIR [--model NAME] [--ollama-url URL] [--placed | --replace] ...
   bible --data DIR --chapter ID --table DIR --evt-dir DIR --seen   (no model: bible.seen.json beside the draft)
+      --movies: also asks Claude Code who is on screen in each movie scene (ADR 0112); sends looks and shot descriptions
   run --data DIR --chapter ID --table DIR [--scene ID ...] [--writer sonnet|local] [--out DIR]
       sonnet (default): Claude Code on the maintainer's subscription (ADR 0106); local: the model pass2/models.lock pins
   bible-score --draft FILE --gold FILE [--json]
@@ -325,6 +326,13 @@ def _parser() -> argparse.ArgumentParser:
         "--evt-dir and never rewrites bible.draft.json (ADR 0097 amendment)",
     )
     b.add_argument(
+        "--movies",
+        action="store_true",
+        help="with --seen: one Claude Code call per movie scene matches the cast's looks with the shot descriptions "
+        "(ADR 0112); what is already answered is not asked again. Without --evt-dir the file's in-engine "
+        "suggestions stay as they are",
+    )
+    b.add_argument(
         "--pick",
         action="store_true",
         help="keep the old bible-sf5 whole-frame pick for speakers code cannot locate, instead of leaving a "
@@ -398,12 +406,14 @@ def main(argv: list[str] | None = None) -> int:
         p.error(
             "--placed describes from frames with the bible-sf6 path; it cannot go with --no-frames or --pick"
         )
+    if a.cmd == "bible" and a.movies and not a.seen:
+        p.error("--movies goes with --seen")
     if a.cmd == "bible" and a.seen:
         if a.placed or a.replace or a.pick or not a.frames:
             p.error(
                 "--seen cannot go with --placed, --replace, --pick or --no-frames: it only reads the existing draft"
             )
-        if a.evt_dir is None:
+        if a.evt_dir is None and not a.movies:
             p.error("--seen needs --evt-dir: the suggestions come from the event data (ADR 0097)")
     if a.cmd == "spike":
         try:
@@ -417,7 +427,7 @@ def main(argv: list[str] | None = None) -> int:
     if a.cmd == "run":
         return _run(a)
     if a.cmd == "bible" and a.seen:
-        return _bible_seen(a)  # no model, so no model lock read
+        return _bible_seen(a)  # no local model, so no model lock read
     if a.cmd == "bible":
         if a.model is None:
             a.model = _lock_model()[0]
@@ -677,10 +687,13 @@ def _bible_placed(a) -> int:
 
 def _bible_seen(a) -> int:
     """ADR 0097 amendment: the draft run's seen suggestions for the existing draft's entities, in bible.seen.json
-    keyed by the draft's sha256 (the bible.placed.json pattern, ADR 0080). No model call; the draft is only read."""
+    keyed by the draft's sha256 (the bible.placed.json pattern, ADR 0080). The draft is only read. No model call, but
+    with --movies one to Claude per movie scene (ADR 0112); exit 3 when one of those was left out."""
     import hashlib
 
+    from . import movie_seen
     from .bundle import ChapterError, load_chapter
+    from .config import load_config
 
     folder = a.data / a.chapter
     try:
@@ -699,21 +712,45 @@ def _bible_seen(a) -> int:
             )
             return 1
         ch = load_chapter(a.data, a.chapter, a.table, need_bible=False)
-        evts = evt.load_scenes(ch.scenes, a.evt_dir)
-        suggestions = speaker_bible.seen_beside(ch, a.data, draft, evts)
+        evts = evt.load_scenes(ch.scenes, a.evt_dir) if a.evt_dir is not None else {}
+        staged = speaker_bible.seen_beside(ch, a.data, draft, evts)
+        sha, left = hashlib.sha256(raw).hexdigest(), []
+        path, order = folder / "bible.seen.json", [s["scene"] for s in ch.scenes]
+        movies, every = movie_seen.saved(path, sha)
+        films = {s["scene"] for s in ch.scenes if s.get("kind") == "movie"}
+        movies = {k: v for k, v in movies.items() if k in films}
+
+        def save(movies: dict[str, dict]) -> dict[str, list[dict]]:
+            made = {i: list(v) for i, v in staged.items()}
+            for (
+                i,
+                rows,
+            ) in every.items():  # a scene with no event file and no movie answer keeps its rows
+                made.setdefault(i, []).extend(
+                    r for r in rows if r["scene"] not in evts and r["scene"] not in movies
+                )
+            made = movie_seen.joined(made, movies, order)
+            _write(path, {"schema": "bible-seen-v1", "draft_sha256": sha, "suggestions": made,
+                          **({"movies": movies} if movies else {})})  # fmt: skip
+            return made
+
+        if a.movies:
+            people = movie_seen.cast_of(folder, draft, sha)
+            n = int(load_config(a.data)["script_run_words"])
+            movies, left = movie_seen.suggest(ch, a.data, people, movies, n, save)
+        suggestions = save(movies)
     except bible.BibleError as e:
         print(f"{a.chapter}: skipped: {sorted({p['code'] for p in e.problems})}", file=sys.stderr)
         return 1
     except (ChapterError, ValueError, OSError) as e:  # EvtError is a ValueError
         print(f"{a.chapter}: skipped: {e}", file=sys.stderr)
         return 1
-    _write(folder / "bible.seen.json", {"schema": "bible-seen-v1",
-                                        "draft_sha256": hashlib.sha256(raw).hexdigest(),
-                                        "suggestions": suggestions})  # fmt: skip
+    for line in left:
+        print(line)
     n = sum(len(v) for v in suggestions.values())
     print(f"{a.chapter}: {n} seen suggestions for {len(suggestions)} of {len(draft['entities'])} entities "
           "in bible.seen.json; answer them in fleet-review")  # fmt: skip
-    return 0
+    return 3 if left else 0
 
 
 def _keep_old_draft(path: Path) -> None:
