@@ -3,6 +3,7 @@ pass 2 does not introduce them again. Invented data only; the fixtures' chapter 
 
 import json
 import shutil
+from types import SimpleNamespace
 
 import pytest
 from fleet_worker.pass2 import bundle, config, frames, speaker_bible
@@ -206,21 +207,20 @@ def test_a_look_that_changes_back_is_introduced_again(tmp_path):
     assert first_here() is False
 
 
-def test_a_carried_speaker_is_offered_past_the_model_cap_but_at_most_one_shot_a_scene(
-    tmp_path, monkeypatch
+@pytest.mark.parametrize("located, proposed", [({4}, [4]), (set(), [2])])
+def test_the_cap_never_drops_a_scene_or_the_shot_the_event_data_located(
+    tmp_path, monkeypatch, located, proposed
 ):
     earlier(tmp_path, person())
-    ch, limits, real = load(tmp_path, bible=False), [], speaker_bible.cast
-
-    def spy(ch, data, limit, evts=None):
-        limits.append(limit)
-        return real(ch, data, limit, evts)
-
-    monkeypatch.setattr(speaker_bible, "cast", spy)
-    monkeypatch.setitem(CFG, "bible_candidates", 0)
+    ch = load(tmp_path, bible=False)
+    ch.lines.append({**ch.lines[0], "order": 5, "t": 106.6, "end": 107.0})  # Ilse's second shot, 4
+    ch.rows.append({**ch.rows[0], "order": 5})
+    monkeypatch.setitem(CFG, "bible_candidates", 0)  # so the limit is one shot for this one scene
+    monkeypatch.setattr(speaker_bible, "geometry_boxes", lambda ch, e, shots, evts: [
+        (0.1, 0.1, 0.4, 0.9) if c["shot"] in located else None for c in e["candidates"]])  # fmt: skip
     got, _, _ = draft(tmp_path, ch)
-    assert limits[:2] == [0, len(ch.scenes)]  # the model's cap, then one shot for each scene
-    assert got["Ilse"]["appearances"] == [{"scene": "ch1-s002", "shots": [2]}]
+    assert got["Ilse"]["appearances"] == [{"scene": "ch1-s002", "shots": proposed}]
+    assert set(proposed) <= {c["shot"] for c in got["Ilse"]["candidates"]}
 
 
 def test_only_the_shots_where_the_event_data_locates_them_are_proposed(tmp_path, monkeypatch):
@@ -375,3 +375,26 @@ def test_confirmed_text_that_cannot_carry_says_why_without_the_text(tmp_path, ca
     draft(tmp_path)
     err = capsys.readouterr().err
     assert "char-01: not carried from ch0" in err and "name" in err and "beside" not in err
+
+
+def _history(*chapters):
+    """A chapter whose earlier ones hold these cards, oldest first, each card a string of one-letter names."""
+    cards = [(f"ch{n}", [{"speaker": c[0], "also_speakers": list(c[1:])} for c in row])
+             for n, row in enumerate(chapters, 1)]  # fmt: skip
+    return SimpleNamespace(earlier=cards)
+
+
+@pytest.mark.parametrize(
+    "chapters, people",
+    [
+        ((["ab"], ["ac"], ["b", "a"]), {"a": "ac", "b": "b", "c": "ac"}),  # split after both merges
+        ((["ab"], ["ac"], ["a", "b"]), {"a": "ac", "b": "b", "c": "ac"}),  # whatever the card order
+        ((["ab"], ["ac"], ["c"]), {"a": "abc", "b": "abc", "c": "abc"}),  # one person, three names
+        ((["ab"], ["d"], ["bc"]), {"a": "abc", "b": "abc", "c": "abc", "d": "d"}),
+        ((["a", "b"], ["ab"]), {"a": "ab", "b": "ab"}),  # merged after a split
+        ((["bc"], ["ac"], ["a", "b"]), {"a": "ac", "b": "b", "c": "ac"}),  # a clash: the newest merge wins
+    ],
+)  # fmt: skip
+def test_who_is_one_person_is_the_same_whichever_name_is_asked(chapters, people):
+    ch = _history(*chapters)
+    assert {w: "".join(sorted(bundle.same_person(ch, {w}))) for w in people} == people

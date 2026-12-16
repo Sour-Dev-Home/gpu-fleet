@@ -2080,6 +2080,7 @@ which fill in the runbook's "Last drilled".
   days earlier, "built when a second chapter's bible runs", but nothing pointed back to it when that day came.
 - **What the review of that fix found:** 13 tests passed, yet a confirmed label could be replaced, a merged character split
   in two again, and pass 2 could stay Done after an earlier cast was drafted again. The tests had one speaker, one earlier
-  chapter and no merges, so none of it could fail. A second review found six more, one of them added by the first fixes. Among them:
-  a scene the event data located dropped the shots of every other scene, and a merge did not survive a chapter where only
-  one of the two names speaks.
+  chapter and no merges, so none of it could fail. A second review found six more and a third two
+  more. Among them: one located scene dropped the shots of every other scene, the limit of 12 shots could drop the located
+  ones, and a merge was forgotten after a chapter where only one of its names speaks. "Who is the same person" was the
+  hard part: it was right only once it was worked out for all names together, not one name at a time.

@@ -18,7 +18,7 @@ from ..progress import progress
 from . import evt
 from .bible import BIBLE_ATTEMPTS, BibleError, bible_problems
 from .bundle import Chapter, Skip, canonical, estimate, same_person, scene_shots, speakers_of
-from .cast import cast, speaker_ids, spoken_shots
+from .cast import cast, speaker_ids, spoken_shots, spread
 from .config import BIBLE_VERSION, GEOMETRY_BIBLE_VERSION, TEXT_BIBLE_VERSION
 from .evt import Evt
 from .frames import Frames, FramesError, crop_rect, frame_time
@@ -565,8 +565,9 @@ def _carry(
     known = {e["speaker"]: c for e in entries if (c := carried(ch, e["speaker"])) is not None}
     if not known:
         return []
-    # no image goes to a model, so the cap rises to one shot for every scene they speak in
-    wide = cast(ch, data, max(cfg["bible_candidates"], len(ch.scenes)), evts)
+    # every shot is looked at before the limit, so it never drops a scene or the shots that were located
+    wide = cast(ch, data, 2 * len(ch.lines) + 1, evts)
+    limit = max(cfg["bible_candidates"], len(ch.scenes))
     if isinstance(wide, Skip):  # `run` has read the same shots already
         return []
     pos = {s["scene"]: i for i, s in enumerate(ch.scenes)}
@@ -585,7 +586,11 @@ def _carry(
         pairs = [x for e, b in zip(group, boxes, strict=True) for x in zip(e["candidates"], b, strict=True)]  # fmt: skip
         located = {c["scene"] for c, box in pairs if box}
         at = [c for c, box in pairs if box or c["scene"] not in located]
-        shots = {(c["scene"], c["shot"]): c for c, _ in reversed(pairs)}
+        scenes = list(pos)
+        # merged names can speak in one shot: it counts once
+        every, at = (list({(c["scene"], c["shot"]): c for c in cs}.values()) for cs in ([c for c, _ in pairs], at))  # fmt: skip
+        at = spread(at, scenes, limit)
+        shots = {(c["scene"], c["shot"]): c for c in [*spread(every, scenes, limit), *at]}
         lead = group[0]["speaker"]
         entry = {**group[0], "candidates": [shots[k] for k in sorted(shots, key=lambda k: (pos[k[0]], k[1]))]}  # fmt: skip
         text = {"label": _token_label(names[lead]) or old["label"], "full": old["full"]}

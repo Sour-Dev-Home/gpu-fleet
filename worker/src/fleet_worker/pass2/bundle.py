@@ -8,6 +8,7 @@ import json
 import math
 import re
 from dataclasses import asdict, dataclass, field
+from itertools import combinations
 from pathlib import Path
 
 from .config import MAX_NUM_CTX, OPTIONS
@@ -235,16 +236,28 @@ def speakers_of(b: dict) -> set[str]:
 
 
 def same_person(ch: Chapter, who: set[str]) -> set[str]:
-    """`who` and every script name an earlier chapter's review merged with them. The nearest chapter that shows two
-    names decides: on one card they are one person, on two cards (a split) they are not, whatever came before."""
-    out, others = set(who), set()
+    """`who` and every script name an earlier chapter's review merged with them. For any two names the nearest chapter
+    that shows both decides: one card is one person, two cards (a split) are two. Merges then chain (a = b, b = c),
+    the newest first, and never join two names that were split."""
+    merged: list[tuple[str, str]] = []
+    split: set[tuple[str, str]] = set()
+    settled: set[tuple[str, str]] = set()
     for _, entities in reversed(ch.earlier):
         cards = [speakers_of(e) for e in entities]
-        mine = [c for c in cards if c & out]
-        if mine:
-            out |= set().union(*mine) - others
-            others |= set().union(*cards) - out
-    return out
+        for pair in combinations(sorted(set().union(*cards)), 2):
+            if pair in settled:
+                continue
+            settled.add(pair)
+            if any(c.issuperset(pair) for c in cards):
+                merged.append(pair)
+            else:
+                split.add(pair)
+    group: dict[str, set[str]] = {}
+    for a, b in merged:
+        both = group.get(a, {a}) | group.get(b, {b})
+        if split.isdisjoint(combinations(sorted(both), 2)):
+            group.update(dict.fromkeys(both, both))
+    return set(who).union(*(group.get(w, {w}) for w in who))
 
 
 def introduced(ch: Chapter, b: dict) -> bool:
