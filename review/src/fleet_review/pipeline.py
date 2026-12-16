@@ -124,6 +124,13 @@ def _unwritten(scenes: list[str], out: list[str]) -> list[str]:
     return [f"{m[1]}: {m[2] or 'no reason given'}" for m in found if m and m[1] in scenes]
 
 
+def _unmatched(out: list[str]) -> list[str]:
+    """The movie scenes `fleet-pass2 bible --seen --movies` could not match with the cast (ADR 0112), in one note."""
+    found = [_LEFT_OUT.fullmatch(line) for line in out]
+    said = [f"{m[1]}: {m[2]}" for m in found if m]
+    return [f"Not checked for silent characters: {', '.join(said)}"] if said else []
+
+
 HOUR_S = 3600
 WINDOW_S = {"five_hour": 5 * HOUR_S, "seven_day": 7 * 24 * HOUR_S}
 
@@ -317,10 +324,15 @@ class ChapterRunner:
                 if path.exists():
                     more += [flag, str(path)]
             argv = uv("worker", "fleet-pass2", "bible", "--data", data, "--chapter", chapter, *table, *more)  # fmt: skip
+            lore = argv.index("--lore") if "--lore" in argv else len(argv)
+            seen = [*argv[:lore], "--seen", "--movies"]
             # exit 3: some speakers were skipped; their cards are there for the reviewer to write
             return [
                 Phase("Preparing", [export]),
                 Phase("Drafting the cast", [Command(argv, ok=(0, 3))], "hook"),
+                Phase(
+                    "Looking for silent characters", [Command(seen, ok=(0, 3), left_out=_unmatched)]
+                ),
             ]
         assert step == "pass2"
         argv = uv("worker", "fleet-pass2", "run", "--data", data, "--chapter", chapter, *table)
@@ -591,6 +603,10 @@ class ChapterRunner:
                 row |= {"status": "waiting", "message": None}
             elif fact.url is not None:
                 row |= {"status": "yours", "url": fact.url}
+                if (
+                    last.get("status") == "failed" and not fact.note
+                ):  # it left files, but not all of them
+                    row["message"] = last.get("message")
             elif key == "video" and fact.note:  # it had one; only putting the file back helps
                 row |= {"status": "failed"}
             elif last.get("status") in ("failed", "stopped"):

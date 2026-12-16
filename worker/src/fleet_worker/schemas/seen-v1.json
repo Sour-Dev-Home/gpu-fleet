@@ -1,0 +1,22 @@
+{
+  "$comment": "seen-v1 answer (ADR 0112): the cast's people visible in a movie scene, with their shots",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["people"],
+  "properties": {
+    "people": {
+      "type": "array",
+      "maxItems": 100,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "shots", "sure"],
+        "properties": {
+          "id": { "type": "string", "minLength": 1, "maxLength": 80 },
+          "shots": { "type": "array", "maxItems": 500, "items": { "type": "integer", "minimum": 1 } },
+          "sure": { "type": "boolean" }
+        }
+      }
+    }
+  }
+}

@@ -474,6 +474,26 @@ def test_a_cast_with_skipped_speakers_is_still_a_draft(tmp_path):
     assert argv[argv.index("--evt-dir") + 1] == str(tmp_path / "evt") and "--lore" not in argv
 
 
+def test_the_cast_step_then_asks_who_is_in_the_movies(tmp_path):
+    (tmp_path / "evt").mkdir()
+    r, spawn = make(tmp_path, facts_at("cast"))
+    go(r, "cast")
+    draft, seen = [argv for kind, argv, _ in spawn.calls if kind == "bible"]
+    assert "--seen" not in draft and {"--seen", "--movies"} <= set(seen)
+    assert seen[seen.index("--evt-dir") + 1] == str(tmp_path / "evt")
+
+
+def test_a_movie_left_out_is_named_on_the_cast_row_while_the_draft_waits_for_review(tmp_path):
+    lines = {"bible": ["ch1-s001: failed: timeout"]}
+    facts = facts_at("cast")
+    r, _ = make(tmp_path, facts, Spawn(lines=lines, rc={"bible": 3}))
+    go(r, "cast")
+    facts["cast"] = Fact(0, 1, url="/chapter/ch1/bible")  # the draft is there now
+    got = row(r, "cast")
+    assert (got["status"], got["url"]) == ("yours", "/chapter/ch1/bible")
+    assert got["message"] == "Not checked for silent characters: ch1-s001: timeout"
+
+
 @pytest.mark.parametrize("rc", [1, 2])
 def test_a_cast_command_that_failed_is_a_failed_step(tmp_path, rc):
     r, _ = make(tmp_path, facts_at("cast"), Spawn(lines={"bible": [("refused", True)]}, rc={"bible": rc}))  # fmt: skip

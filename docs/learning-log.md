@@ -2103,3 +2103,12 @@ which fill in the runbook's "Last drilled".
 - **Fixed:** the review answers the flags, and one rule (brief longer than `fits_chars`) now drives the queue and a live note
   on the page. It gives the same answer as all 26 timing flags pass 2 wrote in chapter 1.
 - **Learned:** a to-do item needs a way to be done. Derive it from state the user's action changes, not from the input file.
+
+## 2026-12-16: the main characters had no name in the movies (ADR 0112)
+- **Found by the maintainer:** texts said "orange-haired fairy" and "blue-haired youth". The names were allowed; the cast
+  just did not say the two were there. ADR 0097 had recorded that movies get no suggestions, and the cost only showed here.
+- **Built:** one Claude call per movie matches the cast's looks with the shot descriptions; the reviewer answers.
+- **Numbers:** four movies, 25 s, about 84,000 tokens. Right on both main characters, and it found Gallica in the satchel
+  in s001, which nobody had marked. Wrong once while "sure", on two men with grey hair and cat ears.
+- **What did not help:** telling the prompt that different clothes mean unsure. In words, a plum robe and a dark purple cape
+  are too alike. Text matching needs the reviewer behind it.
