@@ -483,15 +483,36 @@ def test_the_cast_step_then_asks_who_is_in_the_movies(tmp_path):
     assert seen[seen.index("--evt-dir") + 1] == str(tmp_path / "evt")
 
 
-def test_a_movie_left_out_is_named_on_the_cast_row_while_the_draft_waits_for_review(tmp_path):
-    lines = {"bible": ["ch1-s001: failed: timeout"]}
-    facts = facts_at("cast")
-    r, _ = make(tmp_path, facts, Spawn(lines=lines, rc={"bible": 3}))
-    go(r, "cast")
-    facts["cast"] = Fact(0, 1, url="/chapter/ch1/bible")  # the draft is there now
-    got = row(r, "cast")
-    assert (got["status"], got["url"]) == ("yours", "/chapter/ch1/bible")
-    assert got["message"] == "Not checked for silent characters: ch1-s001: timeout"
+@pytest.mark.parametrize("rc", [1, 3])
+def test_a_movie_check_that_fails_never_fails_the_cast(tmp_path, rc):
+    class Second(Spawn):
+        def __call__(self, argv, *a, **kw):
+            return super().__call__(argv, *a, **kw) or (rc if "--seen" in argv else 0)
+
+    r, _ = make(tmp_path, facts_at("cast"), Second())
+    assert (
+        go(r, "cast")["status"] == "ready"
+    )  # these facts never change; a failed step would say so
+
+
+def test_the_cast_names_the_movies_not_checked_for_this_draft(data, store):
+    movies = [s["scene"] for s in SCENES if s["kind"] == "movie"]
+    assert movies
+    draft = {"schema": "bible-v1", "chapter": "ch1", "entities": []}
+    (data / "ch1" / "bible.draft.json").write_text(json.dumps(draft), encoding="utf-8")
+    (data / "ch1" / "names.json").write_text('{"chapter": "ch1", "speakers": []}', encoding="utf-8")
+    sha = hashlib.sha256((data / "ch1" / "bible.draft.json").read_bytes()).hexdigest()
+    want = f"Not checked for silent characters: {', '.join(movies)}."
+
+    def note():
+        return disk(data, store)["cast"].note
+
+    assert note() == want
+    seen = data / "ch1" / "bible.seen.json"
+    seen.write_text(json.dumps({"draft_sha256": sha, "movies": dict.fromkeys(movies, 1)}), "utf-8")
+    assert note() is None
+    seen.write_text(json.dumps({"draft_sha256": "0", "movies": dict.fromkeys(movies, 1)}), "utf-8")
+    assert note() == want
 
 
 @pytest.mark.parametrize("rc", [1, 2])

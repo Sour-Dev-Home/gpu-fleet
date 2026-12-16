@@ -21,9 +21,10 @@ while reviewing.
 4. **What is sent:** no speaker names and no script line; a sentence of a description holding a script run is dropped first.
    A label can itself hold a name the reviewer wrote there. Ids and shots that were not sent are ignored.
 5. **`fleet-pass2 bible --seen --movies`** does it. Plain `--seen` still calls no model and keeps the movie answers of the same
-   draft. An answer is kept with a hash of its prompt and input, so only a changed or failed scene is asked again.
-6. **The Cast step runs it after the draft.** A scene it could not ask about is named on the Cast row and does not block
-   the review.
+   draft. Each scene keeps a hash of its descriptions and of each person's look, so a re-run asks only about what changed:
+   a new look asks about that person, new descriptions ask about everyone. The file is written after every scene.
+6. **The Cast step runs it after the draft** and never fails because of it. The Cast row names the movies the file has no
+   answer for. A call gets 4 minutes; a timeout or the usage limit stops the rest.
 
 ## Consequences
 - Trial on chapter 1's four movies, writing nothing: 25 s, about 84,000 tokens. It found the protagonist in s001 (43 to 45

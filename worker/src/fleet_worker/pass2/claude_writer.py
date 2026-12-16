@@ -119,7 +119,13 @@ def _result(stdout: str) -> dict | None:
     return doc
 
 
-def ask(version: str, payload: dict, note: str = "", run: Callable = subprocess.run) -> Reply:
+def ask(
+    version: str,
+    payload: dict,
+    note: str = "",
+    run: Callable = subprocess.run,
+    timeout: int = TIMEOUT,
+) -> Reply:
     """Raises Limit on the usage limit and JobFailed (codes only, never text) on any other failed call."""
     exe = "claude"
     if run is subprocess.run:
@@ -130,7 +136,7 @@ def ask(version: str, payload: dict, note: str = "", run: Callable = subprocess.
     with tempfile.TemporaryDirectory() as tmp:  # an empty folder: no project instructions load
         try:
             proc = run([exe, *_args(version)], cwd=tmp, input=content_of(version, payload, note), capture_output=True,
-                       text=True, encoding="utf-8", errors="replace", env=child_env(), timeout=TIMEOUT, check=False)  # fmt: skip
+                       text=True, encoding="utf-8", errors="replace", env=child_env(), timeout=timeout, check=False)  # fmt: skip
         except subprocess.TimeoutExpired:
             raise JobFailed("timeout", "claude call timed out", True) from None
     limits.report(proc.stdout or "")  # the subscription's 5-hour and weekly readings (ADR 0111)

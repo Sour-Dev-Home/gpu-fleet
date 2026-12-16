@@ -56,7 +56,7 @@ def claude(monkeypatch):
     """The payloads sent; `.answers` holds what each call gives back, the last one for good."""
 
     class Fake(list):
-        def __call__(self, version, payload, note=""):
+        def __call__(self, version, payload, note="", timeout=0):
             self.append((version, payload))
             got = self.answers[min(len(self), len(self.answers)) - 1]
             if isinstance(got, Exception):
@@ -163,10 +163,10 @@ def test_no_game_line_leaves_in_a_description(chapter, claude):
 
 
 def test_a_failed_call_is_tried_twice_then_named_and_the_rest_is_kept(chapter, claude, capsys):
-    claude.answers = [JobFailed("timeout", "claude call timed out", True)]
+    claude.answers = [JobFailed("model_error", "claude exit 1", True)]
     assert _run(chapter) == 3
     assert len(claude) == 2
-    assert "ch1-s001: failed: timeout" in capsys.readouterr().out.splitlines()
+    assert "ch1-s001: failed: model_error" in capsys.readouterr().out.splitlines()
     assert _seen(chapter)["suggestions"] == {}
 
 
@@ -189,17 +189,120 @@ def test_the_usage_limit_stops_without_a_second_try(chapter, claude, capsys):
     assert "ch1-s001: failed: Claude's usage limit" in capsys.readouterr().out
 
 
-def test_the_usage_limit_names_the_movies_behind_it_without_asking(chapter, claude, capsys):
+def _second_movie(chapter):
     data = chapter / "data"
     shutil.copytree(data / "ch1-s001", data / "ch1-s003")
     path = data / "ch1" / "borders.confirmed.json"
     borders = json.loads(path.read_text(encoding="utf-8"))
     borders["scenes"].append({"scene": "ch1-s003", "event": "demo_003", "kind": "movie", "start": 120.0, "end": 130.0})  # fmt: skip
     write(path, borders)
-    claude.answers = [claude_writer.Limit("usage limit")]
+
+
+@pytest.mark.parametrize(
+    ("error", "why"),
+    [(claude_writer.Limit("usage limit"), "Claude's usage limit"),
+     (JobFailed("timeout", "claude call timed out", True), "Claude did not answer in time")],
+)  # fmt: skip
+def test_a_limit_or_a_timeout_names_the_movies_behind_it_without_asking(chapter, claude, capsys, error, why):  # fmt: skip
+    _second_movie(chapter)
+    claude.answers = [error]
     assert _run(chapter) == 3
     assert len(claude) == 1
-    assert "ch1-s003: failed: Claude's usage limit" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert f"ch1-s001: failed: {why}" in out and f"ch1-s003: failed: {why}" in out
+
+
+@pytest.mark.parametrize("error", [PermissionError("no"), KeyboardInterrupt()])
+def test_an_answer_is_kept_whatever_stops_the_next_movie(chapter, claude, error):
+    _second_movie(chapter)
+    first = claude.answers[0]
+
+    def ask(version, payload, note="", timeout=0):
+        claude.append((version, payload))
+        if len(claude) > 1:
+            raise error
+        return claude_writer.Reply(first, 1.0, 100, "claude-sonnet")
+
+    with pytest.MonkeyPatch.context() as m:
+        m.setattr(claude_writer, "ask", ask)
+        if isinstance(error, OSError):
+            assert _run(chapter) == 3
+        else:
+            with pytest.raises(KeyboardInterrupt):
+                _run(chapter)
+    assert [r["scene"] for r in _seen(chapter)["suggestions"]["char-01"]] == ["ch1-s001"]
+
+
+def test_losing_the_descriptions_keeps_what_the_scene_had(chapter, claude):
+    _run(chapter)
+    shutil.rmtree(chapter / "data" / "ch1-s001" / "describe")
+    assert _run(chapter) == 3
+    assert "char-01" in _seen(chapter)["suggestions"]
+
+
+def test_a_changed_look_asks_about_that_person_only(chapter, claude):
+    _run(chapter)
+    write(chapter / "data" / "ch1" / "bible.json", {
+        **_draft(_entity(label="renamed"), _entity("char-02", "A guard in black mail.", "Bram")),
+        "draft_sha256": _seen(chapter)["draft_sha256"]})  # fmt: skip
+    claude.answers = [{"people": [{"id": "char-02", "shots": [3], "sure": True}]}]
+    _run(chapter)
+    assert [p["id"] for p in claude[1][1]["people"]] == [
+        "char-02"
+    ]  # a new label alone asks nothing
+    got = _seen(chapter)["suggestions"]
+    assert got["char-01"][0]["shots"] == [1, 3] and got["char-02"][0]["shots"] == [3]
+
+
+def test_a_game_line_split_by_a_line_break_does_not_leave(chapter, claude):
+    write(chapter / "data" / "ch1-s001" / "describe" / "001-1.json",
+          {"version": "describe-v1", "input_sha256": f"{1:064x}",
+           "text": "A courier waits. Text reads Morning came late\nto the square."})  # fmt: skip
+    _run(chapter)
+    assert claude[0][1]["shots"][0]["description"] == "A courier waits."
+
+
+def test_a_partly_described_movie_is_asked_about_and_named(chapter, claude, capsys):
+    (chapter / "data" / "ch1-s001" / "describe" / "002-1.json").unlink()
+    assert _run(chapter) == 3
+    assert len(claude) == 1 and "char-01" in _seen(chapter)["suggestions"]
+    assert "ch1-s001: skipped: 1 of its shots, which have no description" in capsys.readouterr().out
+
+
+EVENT = {"scene": "ch1-s002", "shots": [4], "level": "likely"}
+
+
+def test_without_event_files_the_in_engine_suggestions_stay(chapter, claude):
+    _run(chapter)
+    path = chapter / "data" / "ch1" / "bible.seen.json"
+    doc = _seen(chapter)
+    doc["suggestions"]["char-02"] = [EVENT]
+    write(path, doc)
+    assert _run(chapter) == 0
+    assert _seen(chapter)["suggestions"] == {
+        "char-01": [{"scene": "ch1-s001", "shots": [1, 3], "level": "likely"}], "char-02": [EVENT]}  # fmt: skip
+
+
+SOUND = {"shots": "h", "looks": {}, "people": {}}
+
+
+@pytest.mark.parametrize("bad", [
+    None, "x", {}, {"shots": "h"}, {**SOUND, "people": []}, {**SOUND, "people": {"char-01": None}},
+    {**SOUND, "people": {"char-01": {"shots": ["a"], "level": "likely", "scene": "ch1-s002"}}},
+])  # fmt: skip
+@pytest.mark.parametrize("movies", [True, False])
+def test_a_damaged_file_never_crashes(chapter, claude, bad, movies):
+    _run(chapter)
+    if bad and "looks" in bad:  # only the people are damaged: still asked again
+        bad = {**_seen(chapter)["movies"]["ch1-s001"], "people": bad["people"]}
+    path = chapter / "data" / "ch1" / "bible.seen.json"
+    write(path, {**_seen(chapter), "suggestions": {"char-01": [None, {"scene": 3}]}, "movies": {"ch1-s001": bad}})  # fmt: skip
+    (chapter / "evt").mkdir()
+    more = ["--movies"] if movies else []
+    args = ["bible", "--data", str(chapter / "data"), "--chapter", "ch1", "--table", str(chapter / "table"),
+            "--seen", "--evt-dir", str(chapter / "evt"), *more]  # fmt: skip
+    assert cli.main(args) == 0
+    assert bool(_seen(chapter)["suggestions"]) is movies
 
 
 def test_a_movie_with_no_descriptions_is_named_and_not_sent(chapter, claude, capsys):

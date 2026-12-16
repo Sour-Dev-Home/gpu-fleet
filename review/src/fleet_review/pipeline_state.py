@@ -256,7 +256,7 @@ def _sum(items: list[dict]) -> Fact:
     return Fact(sum(i["done"] for i in items), total, items)
 
 
-def _cast(data: Path, chapter: str, store: Store, order: list[str]) -> Fact:
+def _cast(data: Path, chapter: str, store: Store, order: list[str], movies: list[str]) -> Fact:
     """Names (reviewer), the draft (machine), the confirmation (reviewer)."""
     folder = data / chapter
     if not (folder / listen.NAMES).is_file():
@@ -271,7 +271,11 @@ def _cast(data: Path, chapter: str, store: Store, order: list[str]) -> Fact:
     n = max(1, len(st.entities))
     if st.confirmed:
         return Fact(n, n)
-    return Fact(0, n, url=f"/chapter/{chapter}/bible")
+    seen = _doc(folder / bible.SEEN_FILE)
+    asked = seen.get("movies") if seen.get("draft_sha256") == st.draft_sha else None
+    left = [s for s in movies if not isinstance(asked, dict) or s not in asked]  # ADR 0112
+    note = f"Not checked for silent characters: {', '.join(left)}." if left else None
+    return Fact(0, n, url=f"/chapter/{chapter}/bible", note=note)
 
 
 def facts(
@@ -316,7 +320,7 @@ def facts(
         done, total = _described(data / s)
         described.append({"scene": s, "done": done, "total": total})
     out["pass1"], out["describe"] = _sum(read), _sum(described)
-    out["cast"] = _cast(data, chapter, store, ids)
+    out["cast"] = _cast(data, chapter, store, ids, [v.borders.scene for v in mine if v.borders.kind == "movie"])  # fmt: skip
 
     # what the last whole run from here read; a chapter written by command has none, and its files count as they are
     last = _doc(data / "review" / PIPELINE / f"{chapter}.json").get("pass2")

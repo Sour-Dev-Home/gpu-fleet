@@ -4,16 +4,18 @@ each on the cast page. No names and no game line are sent."""
 
 import hashlib
 import json
+from collections.abc import Callable
 from pathlib import Path
 
 from ..loop import JobFailed
+from ..packaged import load_prompt
 from . import claude_writer, evt
 from .bundle import Chapter, Skip, drop_script_sentences, scene_shots
-from .llm import content_of
 from .rules import script_runs
 
 VERSION = "seen-v1"
 TRIES = 2
+TIMEOUT = 240  # the slowest of chapter 1's four took 11 s; the cast waits for this step
 
 
 def cast_of(folder: Path, draft: dict, sha: str) -> list[dict]:
@@ -28,18 +30,18 @@ def cast_of(folder: Path, draft: dict, sha: str) -> list[dict]:
     return [e for e in rows if isinstance(e, dict) and e.get("kind") == "character" and e.get("full")]  # fmt: skip
 
 
-def payload(ch: Chapter, data: Path, s: dict, people: list[dict], n: int) -> dict | Skip:
-    """What one scene's call reads. n: a sentence with this many words in a row of the script is dropped."""
+def described(ch: Chapter, data: Path, s: dict, n: int) -> tuple[list[dict], int] | Skip:
+    """(one scene's shots as the call reads them, how many have no description). n: a sentence with this many words in
+    a row of the script is dropped, also when a line break splits it."""
     shots = scene_shots(data, s["scene"], s["start"])
     if isinstance(shots, Skip):
         return shots
     runs = script_runs([r["text"] for r in ch.rows if isinstance(r.get("text"), str)], n)
-    said = [{"shot": x["shot"], "description": drop_script_sentences(x["description"], runs, n)}
+    said = [{"shot": x["shot"], "description": drop_script_sentences(" ".join(x["description"].split()), runs, n)}
             for x in shots if x["description"]]  # fmt: skip
     if not said:
         return Skip(s["scene"], "no shot descriptions: run Describe shots")
-    looks = [{"id": e["id"], "label": e.get("label") or "", "looks": e["full"]} for e in people]
-    return {"people": looks, "shots": said}
+    return said, len(shots) - len(said)
 
 
 def matched(answer: object, sent: dict) -> dict[str, dict]:
@@ -64,60 +66,114 @@ def matched(answer: object, sent: dict) -> dict[str, dict]:
 def _ask(sent: dict) -> dict:
     for left in reversed(range(TRIES)):
         try:
-            reply = claude_writer.ask(VERSION, sent)
+            reply = claude_writer.ask(VERSION, sent, timeout=TIMEOUT)
             if reply.answer is not None:
                 return reply.answer
             raise JobFailed("model_error", "no answer of the schema's shape", True)
+        except OSError:
+            raise JobFailed("model_error", "claude could not start", False) from None
         except JobFailed as e:
-            if not left or not e.retryable:
+            if not left or not e.retryable or e.reason == "timeout":
                 raise
     raise AssertionError("unreachable")
 
 
+def _hash(x: object) -> str:
+    return hashlib.sha256(json.dumps(x, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+
+
 def suggest(
-    ch: Chapter, data: Path, people: list[dict], before: dict[str, dict], n: int
+    ch: Chapter,
+    data: Path,
+    people: list[dict],
+    before: dict[str, dict],
+    n: int,
+    save: Callable[[dict[str, dict]], None] = lambda movies: None,
 ) -> tuple[dict[str, dict], list[str]]:
-    """({movie scene: {key, people}}, "<scene>: <why>" for each one left out). A scene whose call would be the same as
-    last time is not asked again; one that fails keeps what it had, and is asked again next time."""
-    out, left = {}, []
-    stop = False
+    """({movie scene: {shots, looks, people}}, "<scene>: <why>" for each one left out). `shots` and each person's
+    `looks` are hashes of what was asked about. Only people whose look is new are asked about, so the others keep their
+    shots, and with them the reviewer's answers; new descriptions ask about everyone. A scene that fails keeps what it
+    had and is asked again next time. `save` runs after each answer, so a stop loses none."""
+    out, left = dict(before), []
+    stop = ""
+    prompt = load_prompt(VERSION)
+    looks = {e["id"]: _hash(e["full"]) for e in people}
     for s in ch.scenes:
         scene = s["scene"]
-        if s.get("kind") != "movie" or not people:
+        if s.get("kind") != "movie":
             continue
+        got = described(ch, data, s, n)
+        if isinstance(got, Skip):
+            left.append(f"{scene}: skipped: {got.reason}")
+            continue
+        shots, missing = got
+        if missing:
+            left.append(f"{scene}: skipped: {missing} of its shots, which have no description")
+        key = _hash([prompt, shots])
         old = before.get(scene)
-        sent = payload(ch, data, s, people, n)
-        if isinstance(sent, Skip):
-            left.append(f"{scene}: skipped: {sent.reason}")
+        if old is None or old["shots"] != key:
+            old = {"shots": key, "looks": {}, "people": {}}
+        new = [e for e in people if old["looks"].get(e["id"]) != looks[e["id"]]]
+        if new and stop:
+            left.append(f"{scene}: failed: {stop}")
             continue
-        key = hashlib.sha256(content_of(VERSION, sent).encode()).hexdigest()
-        if old is not None:
-            out[scene] = old
-            if old["key"] == key:
+        found = {}
+        if new:
+            sent = {"people": [{"id": e["id"], "label": e.get("label") or "", "looks": e["full"]} for e in new],
+                    "shots": shots}  # fmt: skip
+            try:
+                found = matched(_ask(sent), sent)
+            except claude_writer.Limit:
+                stop = "Claude's usage limit"
+            except JobFailed as e:
+                if e.reason == "timeout":
+                    stop = "Claude did not answer in time"
+                else:
+                    left.append(f"{scene}: failed: {e.reason}")
+                    continue
+            if stop:
+                left.append(f"{scene}: failed: {stop}")
                 continue
-        if stop:
-            left.append(f"{scene}: failed: Claude's usage limit")
-            continue
-        try:
-            out[scene] = {"key": key, "people": matched(_ask(sent), sent)}
-        except claude_writer.Limit:
-            stop = True
-            left.append(f"{scene}: failed: Claude's usage limit")
-        except JobFailed as e:
-            left.append(f"{scene}: failed: {e.reason}")
+        asked = {e["id"] for e in new}
+        kept = {i: p for i, p in old["people"].items() if i not in asked}
+        out[scene] = {"shots": key, "looks": old["looks"] | {i: looks[i] for i in asked}, "people": kept | found}  # fmt: skip
+        save(out)
     return out, left
 
 
-def saved(path: Path, sha: str) -> dict[str, dict]:
-    """The movie answers bible.seen.json holds for this draft; another draft's ids may be other people."""
+def _person(p: object) -> dict | None:
+    """One person's shots and level from the file, nothing else; None when they are not sound."""
+    if not isinstance(p, dict) or p.get("level") not in (evt.LIKELY, evt.POSSIBLE):
+        return None
+    shots = p.get("shots")
+    if not isinstance(shots, list) or not shots or not all(type(x) is int for x in shots):
+        return None
+    return {"shots": shots, "level": p["level"]}
+
+
+def saved(path: Path, sha: str) -> tuple[dict[str, dict], dict[str, list[dict]]]:
+    """(the movie answers, every suggestion) bible.seen.json holds for this draft; another draft's ids may be other
+    people. The file is not trusted: a damaged part counts as absent."""
     try:
         doc = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
+    except (OSError, ValueError, RecursionError):
+        return {}, {}
     if not isinstance(doc, dict) or doc.get("draft_sha256") != sha:
-        return {}
-    movies = doc.get("movies")
-    return movies if isinstance(movies, dict) else {}
+        return {}, {}
+    movies = {}
+    for scene, m in (doc["movies"] if isinstance(doc.get("movies"), dict) else {}).items():
+        if (isinstance(m, dict) and isinstance(m.get("shots"), str) and isinstance(m.get("looks"), dict)
+                and isinstance(m.get("people"), dict)):  # fmt: skip
+            people = {i: q for i, p in m["people"].items() if (q := _person(p))}
+            whole = len(people) == len(m["people"])
+            movies[scene] = {"shots": m["shots"], "looks": m["looks"] if whole else {}, "people": people}  # fmt: skip
+    every = {}
+    for i, rows in (doc["suggestions"] if isinstance(doc.get("suggestions"), dict) else {}).items():
+        good = [{"scene": r["scene"], **q} for r in (rows if isinstance(rows, list) else [])
+                if (q := _person(r)) and isinstance(r.get("scene"), str)]  # fmt: skip
+        if good:
+            every[i] = good
+    return movies, every
 
 
 def joined(
@@ -129,5 +185,6 @@ def joined(
         for id_, p in m["people"].items():
             out.setdefault(id_, []).append({"scene": scene, **p})
     place = {s: i for i, s in enumerate(order)}
-    return {k: sorted((s for s in v if s["scene"] in place), key=lambda s: place[s["scene"]])
+    rows = {k: sorted((s for s in v if s["scene"] in place), key=lambda s: place[s["scene"]])
             for k, v in out.items()}  # fmt: skip
+    return {k: v for k, v in rows.items() if v}

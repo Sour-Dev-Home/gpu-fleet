@@ -329,8 +329,8 @@ def _parser() -> argparse.ArgumentParser:
         "--movies",
         action="store_true",
         help="with --seen: one Claude Code call per movie scene matches the cast's looks with the shot descriptions "
-        "(ADR 0112); a scene already answered is not asked again. Give --evt-dir too, or the file holds no "
-        "suggestions for the in-engine scenes",
+        "(ADR 0112); what is already answered is not asked again. Without --evt-dir the file's in-engine "
+        "suggestions stay as they are",
     )
     b.add_argument(
         "--pick",
@@ -713,23 +713,31 @@ def _bible_seen(a) -> int:
             return 1
         ch = load_chapter(a.data, a.chapter, a.table, need_bible=False)
         evts = evt.load_scenes(ch.scenes, a.evt_dir) if a.evt_dir is not None else {}
-        suggestions = speaker_bible.seen_beside(ch, a.data, draft, evts)
+        staged = speaker_bible.seen_beside(ch, a.data, draft, evts)
         sha, left = hashlib.sha256(raw).hexdigest(), []
-        movies = movie_seen.saved(folder / "bible.seen.json", sha)
+        path, order = folder / "bible.seen.json", [s["scene"] for s in ch.scenes]
+        movies, every = movie_seen.saved(path, sha)
+        if a.evt_dir is None:  # nothing to make the in-engine suggestions from: keep the ones there
+            films = {s["scene"] for s in ch.scenes if s.get("kind") == "movie"}
+            staged = {i: [r for r in v if r["scene"] not in films] for i, v in every.items()}
+
+        def save(movies: dict[str, dict]) -> dict[str, list[dict]]:
+            made = movie_seen.joined(staged, movies, order)
+            _write(path, {"schema": "bible-seen-v1", "draft_sha256": sha, "suggestions": made,
+                          **({"movies": movies} if movies else {})})  # fmt: skip
+            return made
+
         if a.movies:
             people = movie_seen.cast_of(folder, draft, sha)
             n = int(load_config(a.data)["script_run_words"])
-            movies, left = movie_seen.suggest(ch, a.data, people, movies, n)
-        suggestions = movie_seen.joined(suggestions, movies, [s["scene"] for s in ch.scenes])
+            movies, left = movie_seen.suggest(ch, a.data, people, movies, n, save)
+        suggestions = save(movies)
     except bible.BibleError as e:
         print(f"{a.chapter}: skipped: {sorted({p['code'] for p in e.problems})}", file=sys.stderr)
         return 1
     except (ChapterError, ValueError, OSError) as e:  # EvtError is a ValueError
         print(f"{a.chapter}: skipped: {e}", file=sys.stderr)
         return 1
-    _write(folder / "bible.seen.json", {"schema": "bible-seen-v1",
-                                        "draft_sha256": sha, "suggestions": suggestions,
-                                        **({"movies": movies} if movies else {})})  # fmt: skip
     for line in left:
         print(line)
     n = sum(len(v) for v in suggestions.values())
