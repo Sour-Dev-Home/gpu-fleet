@@ -31,13 +31,15 @@ from . import (
     pass2page,
     pass2review,
     pass2rules,
+    pipeline,
+    pipeline_state,
 )
 from . import styleguide as inventory
 from .chapter import chapter_dirs, chapter_payload, line_detail, load_run
 from .chapter import scene_state as chapter_scene_state
 from .gcloud import TokenError
 from .media import Media, snap
-from .runner import AlreadyRunning, ConfigError, RequeueFailed, Runner, check_scene
+from .runner import PASS1, AlreadyRunning, ConfigError, RequeueFailed, Runner, check_scene
 from .security import inside, install_guard
 from .sources import (
     SourceError,
@@ -199,6 +201,7 @@ def create_app(
         media.close()  # Ctrl+C: stop the proxy builder's ffmpeg and remove its temp file
         if runner is not None:
             runner.close()  # and every run's child tree (M11): no `fleet-results wait` left holding the token
+            steps.close()  # the chapter's step too (ADR 0110)
 
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
     install_guard(app, token, port)
@@ -1856,7 +1859,10 @@ def create_app(
             raise HTTPException(409, "confirm the scene's borders first")
         name = job_type(r, body)
         try:
-            r.start(scene, view.borders.chapter, name)
+            with start_lock:
+                if why := steps.going():
+                    raise AlreadyRunning(why)
+                r.start(scene, view.borders.chapter, name)
         except AlreadyRunning as e:
             raise HTTPException(409, str(e)) from e
         except (ConfigError, ValueError) as e:
@@ -1895,6 +1901,86 @@ def create_app(
                 if plain_id(v.borders.scene)
             },
         }
+
+    # ---- the chapter pipeline (ADR 0110): video to export, one step at a time. A request names a chapter, a step or
+    # a video from a list built here; never a command or a path ----
+    start_lock = threading.Lock()  # a scene's run and a chapter's step never start at once
+
+    def grown(scene: str) -> bool:
+        views = scene_views(load_scenes(data, store), store)
+        return runner is not None and described_before_join(scene, views[scene], PASS1)
+
+    def preview_video(chapter: str, step: str) -> None:
+        """Find scenes gives a new chapter its first borders: build the preview the border pages play."""
+        if step == "scenes":
+            shas = {s.source_sha256 for s in load_scenes(data, store) if s.chapter == chapter}
+            jobs = [j for j in proxy_jobs(data, store) if j[1] in shas]
+            media.build_proxies_in_background(jobs)
+
+    steps = pipeline.for_app(data, table, store, runner, grown, preview_video) if runner else None
+    lengths: dict[tuple[str, int, int], float | None] = {}  # (name, bytes, mtime) -> seconds
+
+    def video_seconds(path: Path) -> float | None:
+        st = path.stat()
+        key = (path.name, st.st_size, st.st_mtime_ns)
+        if key not in lengths:
+            lengths[key] = pipeline_state.ffprobe_seconds(path)
+        return lengths[key]
+
+    def chapter_steps(chapter: str) -> pipeline.ChapterRunner:
+        if steps is None:
+            raise HTTPException(404, "this app runs no jobs")
+        if chapter not in pipeline_state.chapters(data):
+            raise HTTPException(404, "no chapter with that id")
+        return steps
+
+    @app.get("/api/videos")
+    def api_videos():
+        if steps is None:
+            raise HTTPException(404, "this app runs no jobs")
+        return {"videos": pipeline_state.videos(data, video_seconds)}
+
+    @app.post("/api/chapters", status_code=201)
+    def api_add_chapter(body: dict):
+        if steps is None:
+            raise HTTPException(404, "this app runs no jobs")
+        chapter, video = body.get("chapter"), body.get("video")
+        if not isinstance(chapter, str) or not isinstance(video, str):
+            raise HTTPException(400, "a chapter needs an id and a video")
+        try:
+            pipeline_state.add_chapter(data, chapter, video)
+        except pipeline_state.ChapterExists as e:
+            raise HTTPException(409, str(e)) from e
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
+        return steps.snapshot(chapter)
+
+    @app.get("/api/chapter/{chapter}/pipeline")
+    def api_pipeline(chapter: str):
+        return chapter_steps(chapter).snapshot(chapter)
+
+    @app.post("/api/chapter/{chapter}/steps/{step}/start")
+    def api_start_step(chapter: str, step: str):
+        r = chapter_steps(chapter)
+        try:
+            with start_lock:
+                r.start(chapter, step)
+        except KeyError as e:
+            raise HTTPException(404, "no step with that name to start") from e
+        except (AlreadyRunning, pipeline.NotReady) as e:
+            raise HTTPException(409, str(e)) from e
+        except ConfigError as e:
+            raise HTTPException(400, str(e)) from e
+        return r.snapshot(chapter)
+
+    @app.post("/api/chapter/{chapter}/steps/{step}/stop")
+    def api_stop_step(chapter: str, step: str):
+        r = chapter_steps(chapter)
+        try:
+            r.stop(chapter, step)
+        except LookupError as e:
+            raise HTTPException(409, str(e)) from e
+        return r.snapshot(chapter)
 
     # ---- the scene editor (ADR 0100): movie scenes only ----
     def editor_room(scene: str) -> listen.Context:

@@ -702,13 +702,21 @@ class Runner:
         prompt version (final review M7: a prompt-version bump makes the scene "not run" again), else none. A
         runner.json that cannot be read cannot say which version counts, so nothing is done. The input hash is
         not compared here: fetch checks it, and keeps only results for the current manifest."""
+        done, total = self.disk_counts(scene, t)
+        return "done" if total and done == total else "none"
+
+    def disk_counts(self, scene: str, t: JobType) -> tuple[int, int]:
+        """(results made by the configured model and prompt version, manifest items), by disk_state's rule."""
         check_scene(scene)
         folder = self.data / scene
         try:
             ids = t.ids(folder / t.manifest)
+        except (OSError, ValueError, IndexError):
+            return 0, 0
+        try:
             want = load_config(self.data, self.env, self.types, need_url=False).types[t.name]
-        except (OSError, ValueError, IndexError, ConfigError, KeyError):
-            return "none"
+        except (OSError, ConfigError, KeyError):
+            return 0, len(ids)
 
         def made_by_config(path: Path) -> bool:
             try:
@@ -721,8 +729,18 @@ class Runner:
                 and doc.get("prompt_version") == want.prompt_version
             )
 
-        complete = ids and all(made_by_config(folder / t.results / f"{i}.json") for i in ids)
-        return "done" if complete else "none"
+        return sum(made_by_config(folder / t.results / f"{i}.json") for i in ids), len(ids)
+
+    def busy(self) -> list[str]:
+        """The scenes with a run going."""
+        with self._lock:
+            runs = list(self._runs.values())
+        out = []
+        for run in runs:
+            with run.lock:
+                if run.state == "running":
+                    out.append(run.scene)
+        return sorted(out)
 
     def snapshot(self, scene: str, type_name: str) -> dict:
         """What the panel and the chapter dots show; never the token, never raw output."""

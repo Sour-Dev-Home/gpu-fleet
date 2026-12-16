@@ -23,6 +23,7 @@ from .borders import (
 from .calibrate import fit, samples_from
 from .edges import Edges
 from .plot import svg
+from .progress import progress
 from .table import Scene, SegmentError, load_chapter, write_atomic
 from .transcribe import CHUNK, Segment, Transcriber, cache_key, cached_chunk
 
@@ -139,6 +140,9 @@ def _hear(
     need = min(n, max(2, math.ceil(ALIGNED_SHARE * n)))
     heard_lines: set[int] = set()
     end = min(job.start_at + job.max_hours * 3600, tools.duration(job.source))
+    chunks = max(
+        1, math.ceil((end - job.start_at) / CHUNK)
+    )  # an upper bound: the run stops at the last scene
     key = cache_key(sha, job.model)
     segments: list[Segment] = []
     t, stop_after = job.start_at, None
@@ -158,6 +162,7 @@ def _hear(
             cached += CHUNK
         segments += new
         t += CHUNK
+        progress("transcribe", round((t - job.start_at) / CHUNK), chunks, f"{min(t, end):.0f}")
         if stop_after is None and target_lines:
             heard_lines |= {m.line.order for m in align(target_lines, new) if m.score >= GOOD}
             if len(heard_lines) >= need:
@@ -266,7 +271,10 @@ def run(job: Job, tools: Tools, plot: bool = False) -> dict:
     def edges(lo: float, hi: float) -> Edges:
         return tools.edges(job.source, lo, hi)
 
-    placed: list[dict | None] = [place(s, by_event.get(s.event, []), cal, edges) for s in scenes]
+    placed: list[dict | None] = []
+    for n, s in enumerate(scenes, 1):
+        placed.append(place(s, by_event.get(s.event, []), cal, edges))
+        progress("place", n, len(scenes), ids[s.event])
     for i, s in enumerate(scenes):
         if placed[i] is None:
             prev_end = next((p["end"] for p in reversed(placed[:i]) if p is not None), None)

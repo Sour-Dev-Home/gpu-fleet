@@ -716,3 +716,13 @@ def test_a_line_spanning_three_shots_makes_its_middle_shot_spoken_too(tmp_path):
                              evts={"ch1-s002": _staged()})["entities"][0]  # fmt: skip
     suggested = {n for s in ilse["seen_suggestions"] for n in s["shots"]}
     assert not suggested & {2, 3, 4}, suggested  # shot 3 is in the middle of her line
+
+
+def test_each_speaker_is_reported_by_id_when_asked(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("FLEET_PROGRESS", "1")
+    run(tmp_path, _good)
+    assert capsys.readouterr().out.splitlines() == [
+        '::progress {"step": "bible", "done": 0, "total": 2, "item": "char-01"}',
+        '::progress {"step": "bible", "done": 1, "total": 2, "item": "char-02"}',
+        '::progress {"step": "bible", "done": 2, "total": 2, "item": ""}',
+    ]

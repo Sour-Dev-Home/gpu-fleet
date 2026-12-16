@@ -311,3 +311,19 @@ def test_a_trial_run_skips_a_scene_made_by_hand_in_the_data_folder(tmp_path, inp
     out = tmp_path / "try"
     assert cli.main(_args(tmp_path, "--out", str(out))) == 0
     assert not (out / "ch1-s002" / "pass2.json").exists()
+
+
+def test_each_scene_is_reported_when_asked(tmp_path, inp, monkeypatch, capsys):
+    _no_local(monkeypatch)
+    _two_scenes(tmp_path)
+    monkeypatch.setattr(
+        claude_writer,
+        "ask",
+        lambda v, p, note="": claude_writer.Reply(_answer(p), 1.0, 20, "claude-sonnet-5-5"),
+    )
+    monkeypatch.setenv("FLEET_PROGRESS", "1")
+    assert cli.main(_args(tmp_path)) == 0
+    got = [x for x in capsys.readouterr().out.splitlines() if x.startswith("::progress ")]
+    assert [
+        (d["done"], d["total"], d["item"]) for d in (json.loads(x.split(" ", 1)[1]) for x in got)
+    ] == [(0, 2, "ch1-s002"), (1, 2, "ch1-s003"), (2, 2, "")]

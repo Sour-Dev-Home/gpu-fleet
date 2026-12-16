@@ -20,6 +20,7 @@ from pathlib import Path
 
 from .edges import Edges
 from .pipeline import _read_json, _scenes_of, sha256_file
+from .progress import progress
 from .shots import Row, format_manifest, parse_manifest, plan_rows, same_window, spans
 from .table import SegmentError, write_atomic
 
@@ -176,7 +177,8 @@ def cut_chapter(data: Path, chapter: str, only: list[str], tools: ShotTools) -> 
     placed = [s["scene"] for s in _scenes_of(placed_doc, "borders.json")]
     ids = list(dict.fromkeys(only or [*placed, *confirmed]))
     report: dict = {"chapter": chapter, "scenes": [], "skipped": []}
-    for sid in ids:
+    for n, sid in enumerate(ids):
+        progress("cut", n, len(ids), sid)
         if not SCENE_ID.fullmatch(sid):
             report["skipped"].append({"scene": sid, "reason": "not a counter id such as ch1-s007"})
             continue
@@ -198,4 +200,5 @@ def cut_chapter(data: Path, chapter: str, only: list[str], tools: ShotTools) -> 
                 f"{sid}: could not read, write or delete {name} ({reason})"
             ) from None
         report["scenes"].append({"scene": sid, **counts})
+    progress("cut", len(ids), len(ids))
     return report

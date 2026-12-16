@@ -413,3 +413,14 @@ def test_a_confirmed_leftover_scene_is_cut(tmp_path):
     write_chapter(tmp_path, confirmed=confirmed, placed=[])
     report = cut_chapter(tmp_path, "ch1", [], tools([]))
     assert [s["scene"] for s in report["scenes"]] == ["ch1-x001"]
+
+
+def test_each_scene_cut_is_reported_when_asked(tmp_path, monkeypatch, capsys):
+    write_chapter(tmp_path)
+    monkeypatch.setenv("FLEET_PROGRESS", "1")
+    cut_chapter(tmp_path, "ch1", [], tools([]))
+    assert capsys.readouterr().out.splitlines() == [
+        '::progress {"step": "cut", "done": 0, "total": 2, "item": "ch1-s001"}',
+        '::progress {"step": "cut", "done": 1, "total": 2, "item": "ch1-s002"}',
+        '::progress {"step": "cut", "done": 2, "total": 2, "item": ""}',
+    ]

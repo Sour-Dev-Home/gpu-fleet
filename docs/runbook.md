@@ -1010,6 +1010,14 @@ login, the vault password or a bucket name. Scenes and movies both run (maintain
    volunteer job. Any other key is refused with a message: it cannot name a command. After a prompt-version or model
    change, scenes whose results came from the old one show "pass 1 not run" again.
 
+**A whole chapter (ADR 0110):** `fleet-review serve` with `--table` also runs a chapter's steps through
+`/api/chapter/<id>/pipeline`, with the same setup as above. One step runs at a time.
+- Put the video at the top of the footage folder. Optional, for the cast draft: the event files in `evt\` and the
+  glossary in `lore\tribes.json`.
+- A step that failed shows its last error line; the full output is `review\runs\<chapter>.<step>.log`.
+- Stopping pass 1 leaves its queued jobs in the queue, so a worker keeps taking them. Start waits for them again.
+- To run a finished step again (pass 2 after a cast edit, say), use its command: the site starts only open steps.
+
 **First live run: one `open` clip, before any footage.** The urllib PUT and GET have never run against real S3 (the
 tests use a fake broker). Prove them on one non-copyrighted clip first (data class `open`, a clip you may share), by
 hand, through the vault (`./scripts/with-secrets.ps1 -Names FLEET_ADMIN_TOKEN,FLEET_BROKER_URL -- <command>`).

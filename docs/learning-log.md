@@ -2037,3 +2037,16 @@ which fill in the runbook's "Last drilled".
   seconds and found two stops that a recorded run would have hit on camera.
 - **Mutation checks earned their time:** the first tests passed with three of the new rules broken (a chapter's own failed
   timing, the tie between two chapters, a scene folder taken for a chapter). Each now has a test.
+
+## 2026-12-15 (night): running a chapter from the site (ADR 0110)
+
+- **What was built:** an API that takes a chapter from a video to its export in nine steps, with Stop, Retry, and progress.
+- **Where the progress comes from:** files where each item leaves one, the broker for pass 1, and one printed line per item
+  for work that leaves nothing until the end, such as listening to the audio.
+- **What real data found that 45 passing tests did not:** chapter 1 showed "Describe shots, 210 of 231" and would have been
+  stuck there. The other 21 shots are leftover scenes that pass 2 never reads.
+- **The gates were not in the order first assumed:** the cast draft needs the chapter's names confirmed before it, so that
+  step is the person, then the machine, then the person again.
+- **Idempotent is not the same as retried:** queuing a batch again keeps its job ids, so a dead job stays dead. Retry has to
+  put it back in the queue.
+- **The numbers:** one status read took 458 ms the first time and about 110 ms after that, for 11 scenes and 231 shots.

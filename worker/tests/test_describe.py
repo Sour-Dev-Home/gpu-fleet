@@ -321,3 +321,21 @@ def test_a_clean_run_ends_with_a_count_line(tmp_path, shot, monkeypatch, capsys)
     )
     assert describe_cli.main(["--data", str(tmp_path), "--scene", "ch1-s001"]) == 0
     assert capsys.readouterr().out.strip().splitlines()[-1] == "1 of 1 pieces done"
+
+
+def test_each_finished_piece_is_reported_when_asked(tmp_path, shot, monkeypatch, capsys):
+    from fleet_worker import describe_cli
+
+    _scene(tmp_path, shot, [shot.read_bytes()])
+    monkeypatch.setattr(
+        describe,
+        "describe_piece",
+        lambda clip, sha, run=None: {"version": "describe-v1", "input_sha256": sha, "text": "y"},
+    )
+    monkeypatch.setenv("FLEET_PROGRESS", "1")
+    argv = ["--data", str(tmp_path), "--scene", "ch1-s001"]
+    line = '::progress {"step": "describe", "done": 1, "total": 1, "item": "001-1"}'
+    assert describe_cli.main(argv) == 0
+    assert capsys.readouterr().out.splitlines().count(line) == 1
+    assert describe_cli.main(argv) == 0  # a resumed run counts the pieces it already has
+    assert capsys.readouterr().out.splitlines().count(line) == 1

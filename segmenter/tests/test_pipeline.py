@@ -459,3 +459,30 @@ def test_calibrate_never_maps_or_samples_a_leftover_scene(job):
     report = calibrate(job, make_tools([]))
     assert report["samples"] == 1  # the leftover would have claimed e01_001_001 and added a sample
     assert all("ch1-x001" not in n for n in report["notes"])
+
+
+def _progress(out):
+    return [json.loads(x.split(" ", 1)[1]) for x in out.splitlines() if x.startswith("::progress ")]
+
+
+def test_run_reports_each_chunk_and_scene_when_asked(job, monkeypatch, capsys):
+    write_calibration(job)
+    monkeypatch.setenv("FLEET_PROGRESS", "1")
+    run(job, make_tools([]))
+    got = _progress(capsys.readouterr().out)
+    heard = [p for p in got if p["step"] == "transcribe"]
+    assert [(p["done"], p["total"], p["item"]) for p in heard] == [
+        (1, 6, "600"),
+        (2, 6, "1200"),
+        (3, 6, "1800"),
+    ]
+    placed = [p for p in got if p["step"] == "place"]
+    assert [p["done"] for p in placed] == list(range(1, placed[0]["total"] + 1))
+    assert all(p["item"].startswith("ch1-s") for p in placed)
+
+
+def test_run_prints_no_progress_unless_asked(job, monkeypatch, capsys):
+    write_calibration(job)
+    monkeypatch.delenv("FLEET_PROGRESS", raising=False)
+    run(job, make_tools([]))
+    assert capsys.readouterr().out == ""

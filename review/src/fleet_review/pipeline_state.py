@@ -1,0 +1,194 @@
+"""What is done in a chapter, read from its files and the corrections log (ADR 0110). Nothing here is a saved flag: a
+border moved, a new draft or another prompt version changes the answer by itself. Ids and counts only, no game text."""
+
+import json
+import subprocess
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from . import bible, leftovers, listen, pass2review
+from .export import _scene_card_for
+from .runner import PASS1, SCENE, Runner, _rows, check_chapter
+from .security import inside
+from .sources import SourceError, load_scenes
+from .state import confirmed, scene_views
+from .store import Store
+
+CHAPTER_FILE = "chapter.json"  # {"chapter", "source"}: the video picked in Add video
+VIDEOS = (".mp4", ".mkv")
+DESCRIBE_VERSION = "describe-v1"  # fleet_worker.describe.VERSION; this package cannot import it
+
+
+@dataclass(frozen=True)
+class Fact:
+    """One step's state on disk. `url`: the step waits for the reviewer, on that page."""
+
+    done: int
+    total: int
+    items: list[dict] = field(default_factory=list)  # [{"scene", "done", "total"}]
+    url: str | None = None
+    note: str | None = None
+
+    @property
+    def complete(self) -> bool:
+        return self.total > 0 and self.done >= self.total
+
+
+def _doc(path: Path) -> dict:
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return doc if isinstance(doc, dict) else {}
+
+
+def chapters(data: Path) -> list[str]:
+    """Folders that are a chapter. A request's chapter is looked up here, never joined onto a path."""
+    found = {p.parent.name for n in (CHAPTER_FILE, "borders.json") for p in data.glob(f"*/{n}")}
+    return sorted(c for c in found if SCENE.fullmatch(c))
+
+
+def source_of(data: Path, chapter: str) -> Path | None:
+    """The chapter's video: the one picked, else the one borders.json names. None when it is not in the folder."""
+    folder = data / chapter
+    name = _doc(folder / CHAPTER_FILE).get("source") or _doc(folder / "borders.json").get("source")
+    if not isinstance(name, str) or not name:
+        return None
+    try:
+        path = inside(data, data / name)
+    except PermissionError:
+        return None
+    return path if path.is_file() else None
+
+
+def ffprobe_seconds(path: Path) -> float | None:
+    argv = ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0"]
+    try:
+        out = subprocess.run(
+            [*argv, str(path)], check=False, capture_output=True, text=True, timeout=20
+        )
+        return round(float(out.stdout), 1)
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return None
+
+
+def videos(data: Path, seconds: Callable[[Path], float | None] = ffprobe_seconds) -> list[dict]:
+    """The videos at the top of the data folder, and the chapters that already use each."""
+    used: dict[str, list[str]] = {}
+    for ch in chapters(data):
+        if (src := source_of(data, ch)) is not None:
+            used.setdefault(src.name, []).append(ch)
+    return [
+        {"name": p.name, "bytes": p.stat().st_size, "seconds": seconds(p), "chapters": used.get(p.name, [])}
+        for p in sorted(data.iterdir())
+        if p.suffix.lower() in VIDEOS and p.is_file() and not p.is_symlink()
+    ]  # fmt: skip
+
+
+class ChapterExists(Exception):
+    """The chapter already has a video."""
+
+
+def add_chapter(data: Path, chapter: str, video: str) -> None:
+    """Record the video a chapter is made from. ValueError for a bad id or a video that is not in the list."""
+    check_chapter(chapter)
+    if not (chapter.startswith("ch") and chapter[2:].isascii() and chapter[2:].isdigit()):
+        raise ValueError("chapter is not a chapter id such as ch2")
+    if video not in {v["name"] for v in videos(data, lambda p: None)}:
+        raise ValueError("pick a video from the list")
+    if chapter in chapters(data):
+        raise ChapterExists(f"{chapter} already has a video")
+    (data / chapter).mkdir(exist_ok=True)
+    listen.write_json_atomic(data / chapter / CHAPTER_FILE, {"chapter": chapter, "source": video})
+
+
+def _described(folder: Path) -> tuple[int, int]:
+    """Shots with a description of the clip as it is now (fleet_worker.describe_cli._finished)."""
+    try:
+        header, rows = _rows(folder / PASS1.manifest)
+        at = {k: header.index(k) for k in ("shot", "piece", "sha256")}
+        want = [(int(r[at["shot"]]), int(r[at["piece"]]), r[at["sha256"]]) for r in rows]
+    except (OSError, ValueError, IndexError):
+        return 0, 0
+    docs = [(_doc(folder / "describe" / f"{s:03d}-{p}.json"), sha) for s, p, sha in want]
+    ok = [d.get("version") == DESCRIBE_VERSION and d.get("input_sha256") == sha for d, sha in docs]
+    return sum(ok), len(want)
+
+
+def _sum(items: list[dict]) -> Fact:
+    """A scene with nothing to count yet keeps the step open, whatever the others add up to."""
+    total = sum(max(1, i["total"]) for i in items)
+    return Fact(sum(i["done"] for i in items), total, items)
+
+
+def _cast(data: Path, chapter: str, store: Store, order: list[str]) -> Fact:
+    """Names (reviewer), the draft (machine), the confirmation (reviewer)."""
+    folder = data / chapter
+    if not (folder / listen.NAMES).is_file():
+        return Fact(0, 1, url="/names", note="Confirm this chapter's names first.")
+    try:
+        st = bible.bible_state(folder, chapter, store, order)
+    except bible.BibleFileError as e:
+        return Fact(0, 1, note=str(e))
+    if st is None:
+        return Fact(0, 1)
+    n = max(1, len(st.entities))
+    if st.confirmed:
+        return Fact(n, n)
+    return Fact(0, n, url=f"/chapter/{chapter}/bible", note="The cast is drafted: confirm it.")
+
+
+def facts(
+    data: Path, chapter: str, store: Store, runner: Runner, redo: Callable[[str], bool]
+) -> dict[str, Fact]:
+    """Every step's Fact. `redo(scene)`: the scene's borders grew after pass 1 read it, so its results do not count."""
+    out = {"video": Fact(int(source_of(data, chapter) is not None), 1, url=f"/chapter/{chapter}/pipeline")}  # fmt: skip
+    try:
+        scenes = load_scenes(data, store)
+    except SourceError as e:
+        return out | {"scenes": Fact(0, 1, note=f"pipeline file problem: {e}")}
+    views = scene_views(scenes, store)
+    mine = [v for v in views.values() if v.borders.chapter == chapter]
+    mine.sort(key=lambda v: v.start.value)
+    out["scenes"] = Fact(len(mine), len(mine)) if mine else Fact(0, 1)
+    if not mine:
+        return out
+    ids = [v.borders.scene for v in mine]
+
+    def flags(ok: dict[str, bool]) -> list[dict]:
+        return [{"scene": s, "done": int(v), "total": 1} for s, v in ok.items()]
+
+    left = len(leftovers.find(chapter, scenes, views, store))
+    ok = flags({v.borders.scene: confirmed(v) for v in mine})
+    note = f"{left} stretch(es) of the video belong to no scene yet." if left else None
+    n = sum(i["done"] for i in ok)
+    out["borders"] = Fact(n, len(ok) + left, ok, url=f"/chapter/{chapter}", note=note)
+
+    read, described = [], []
+    for s in ids:
+        done, total = (0, 0) if redo(s) else runner.disk_counts(s, PASS1)
+        read.append({"scene": s, "done": done, "total": total})
+    # pass 2 does not write leftovers (ADR 0090): describing one would spend Claude usage on text nothing reads
+    told = [v.borders.scene for v in mine if v.borders.kind != "leftover"]
+    for s in told:
+        done, total = _described(data / s)
+        described.append({"scene": s, "done": done, "total": total})
+    out["pass1"], out["describe"] = _sum(read), _sum(described)
+    out["cast"] = _cast(data, chapter, store, ids)
+
+    def written(s: str) -> bool:
+        try:
+            return pass2review.load_v2(data / s) is not None
+        except pass2review.Unreadable:
+            return False
+
+    out["pass2"] = _sum(flags({s: written(s) for s in told}))
+    cards = {s: _scene_card_for(data, s, store) for s in told}
+    reviewed = _sum(flags({s: isinstance(c, dict) for s, c in cards.items()}))
+    todo = next((i["scene"] for i in reviewed.items if not i["done"]), told[0] if told else None)
+    url = f"/scene/{todo}/pass2" if todo else f"/chapter/{chapter}"
+    out["review"] = Fact(reviewed.done, reviewed.total, reviewed.items, url=url)
+    same = {s: isinstance(c, dict) and _doc(data / s / "scene-card.json") == c for s, c in cards.items()}  # fmt: skip
+    out["export"] = _sum(flags(same))
+    return out
