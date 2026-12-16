@@ -567,6 +567,7 @@ def create_app(
                 agreement=agreement_table() if view == "all" else {},
                 names_todo=names_todo(scenes),
                 view_all=view == "all",
+                new_chapter=pipeline_state.next_chapter(data) if runner is not None else None,
             )
         )
 
@@ -703,6 +704,7 @@ def create_app(
             bible_text,
             decisions=decisions,
             first=first,
+            runs_steps=runner is not None,
         )
 
     @app.get("/history/{scene}", response_class=HTMLResponse)
@@ -1927,12 +1929,26 @@ def create_app(
             lengths[key] = pipeline_state.ffprobe_seconds(path)
         return lengths[key]
 
-    def chapter_steps(chapter: str) -> pipeline.ChapterRunner:
+    def chapter_steps(chapter: str, new: bool = False) -> pipeline.ChapterRunner:
+        """`new`: a chapter with no video yet may be read; only POST /api/chapters makes one."""
         if steps is None:
             raise HTTPException(404, "this app runs no jobs")
-        if chapter not in pipeline_state.chapters(data):
+        if chapter not in pipeline_state.chapters(data) and not (
+            new and pipeline_state.NEW.fullmatch(chapter)
+        ):
             raise HTTPException(404, "no chapter with that id")
         return steps
+
+    @app.get("/chapter/{chapter}/pipeline", response_class=HTMLResponse)
+    def pipeline_page(chapter: str):
+        chapter_steps(chapter, new=True)
+        placed = any(s.chapter == chapter for s in load_scenes(data, store))
+        return pages.pipeline_page(chapter, placed)
+
+    @app.get("/api/chapter/{chapter}/shots")
+    def api_chapter_shots(chapter: str):
+        chapter_steps(chapter)
+        return {"scenes": pipeline_state.shots(data, chapter, store)}
 
     @app.get("/api/videos")
     def api_videos():
@@ -1957,7 +1973,7 @@ def create_app(
 
     @app.get("/api/chapter/{chapter}/pipeline")
     def api_pipeline(chapter: str):
-        return chapter_steps(chapter).snapshot(chapter)
+        return chapter_steps(chapter, new=True).snapshot(chapter)
 
     @app.post("/api/chapter/{chapter}/steps/{step}/start")
     def api_start_step(chapter: str, step: str):

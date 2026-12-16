@@ -94,10 +94,38 @@ class ChapterExists(Exception):
     """The chapter already has a video."""
 
 
+NEW = re.compile(r"ch(0|[1-9][0-9]{0,3})")  # ch02 would be ch2 to the segmenter
+
+
+def next_chapter(data: Path) -> str:
+    """The id after the last chapter, or that chapter itself while it has no scenes yet."""
+    known = [c for c in chapters(data) if NEW.fullmatch(c)]
+    last = max(known, key=lambda c: int(c[2:]), default=None)
+    if last is None:
+        return "ch1"
+    return f"ch{int(last[2:]) + 1}" if (data / last / "borders.json").is_file() else last
+
+
+def shots(data: Path, chapter: str, store: Store) -> list[dict]:
+    """Where each scene sits in the video, and the middle of each of its clips: the page's line and pictures."""
+    out = []
+    for v in scene_views(load_scenes(data, store), store).values():
+        if v.borders.chapter != chapter:
+            continue
+        try:
+            header, rows = _rows(data / v.borders.scene / PASS1.manifest)
+            a, n = header.index("start"), header.index("length")
+            mid = [round(float(r[a]) + float(r[n]) / 2, 3) for r in rows]
+        except (OSError, ValueError, IndexError):
+            mid = []  # not cut yet
+        out.append({"scene": v.borders.scene, "start": v.start.value, "end": v.end.value, "shots": mid})  # fmt: skip
+    return sorted(out, key=lambda s: s["start"])
+
+
 def add_chapter(data: Path, chapter: str, video: str) -> None:
     """Record the video a chapter is made from. ValueError for a bad id or a video that is not in the list."""
     check_chapter(chapter)
-    if not re.fullmatch(r"ch(0|[1-9][0-9]*)", chapter):  # ch02 would be ch2 to the segmenter
+    if not NEW.fullmatch(chapter):
         raise ValueError("chapter is not a chapter id such as ch2")
     if video not in {v["name"] for v in videos(data, lambda p: None)}:
         raise ValueError("pick a video from the list")
@@ -162,7 +190,7 @@ def _cast(data: Path, chapter: str, store: Store, order: list[str]) -> Fact:
     """Names (reviewer), the draft (machine), the confirmation (reviewer)."""
     folder = data / chapter
     if not (folder / listen.NAMES).is_file():
-        return Fact(0, 1, url="/names", note="Confirm this chapter's names first.")
+        return Fact(0, 1, url="/names")
     try:
         st = bible.bible_state(folder, chapter, store, order)
     except bible.BibleFileError as e:
@@ -173,7 +201,7 @@ def _cast(data: Path, chapter: str, store: Store, order: list[str]) -> Fact:
     n = max(1, len(st.entities))
     if st.confirmed:
         return Fact(n, n)
-    return Fact(0, n, url=f"/chapter/{chapter}/bible", note="The cast is drafted: confirm it.")
+    return Fact(0, n, url=f"/chapter/{chapter}/bible")
 
 
 def facts(

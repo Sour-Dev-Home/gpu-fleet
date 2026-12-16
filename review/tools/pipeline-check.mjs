@@ -1,0 +1,182 @@
+// The Pipeline page in a real browser (ADR 0110). The demo runs no jobs, so this check answers the page's requests
+// itself: one invented chapter taken from its video to its export, with a failure, a stop and a broken poll.
+//   node review/tools/pipeline-check.mjs [folder]   (needs uv, ffmpeg, Node 22+ and Microsoft Edge)
+// With a folder it also saves a picture of each step there, in both themes and both widths.
+import { spawnSync } from "node:child_process";
+import { writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { click, sleep, startDemo, startEdge } from "./cdp.mjs";
+
+const REVIEW = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const OUT = process.argv[2];
+const results = [];
+let ok = true;
+const check = (name, pass, got) => { ok &&= !!pass; results.push(`${pass ? "PASS" : "FAIL"} ${name}: ${got}`); };
+const q = JSON.stringify;
+
+const STEPS = [["video", "Add video", "video"], ["scenes", "Find scenes", "scenes"], ["borders", "Confirm borders", "scenes"],
+  ["pass1", "Pass 1", "shots"], ["describe", "Describe shots", "shots"], ["cast", "Cast and names", "characters"],
+  ["pass2", "Pass 2", "scenes"], ["review", "Review and listen", "scenes"], ["export", "Export", "scenes"]];
+const SCENES = ["d2-s001", "d2-s002", "d2-s003"];
+const each = (done, total) => SCENES.map((scene, i) => ({ scene, done: done[i], total }));
+let at = "video", over = {}, broken = false, busy = null;
+const posts = [];
+function answer() {
+  const n = at === "end" ? 9 : STEPS.findIndex(s => s[0] === at);
+  return { chapter: "d2", busy, steps: STEPS.map(([key, label, unit], i) => {
+    const total = { video: 1, pass1: 12, describe: 12, cast: 5 }[key] ?? 3;
+    const per = ["pass1", "describe"].includes(key) ? 4 : 1;
+    const done = i < n;
+    return { key, label, unit, done: done ? total : 0, total, items: ["video", "scenes", "cast"].includes(key) ? [] : each(Array(3).fill(done ? per : 0), per),
+      url: null, message: null, seconds: done ? 75 : null, phase: null, item: null, left: null,
+      status: done ? "done" : i === n ? "ready" : "waiting", ...(i === n ? over : {}) };
+  }) };
+}
+const set = (step, o = {}) => { at = step; over = o; };
+const PIXEL = Buffer.from("<svg xmlns='http://www.w3.org/2000/svg' width='160' height='90'><rect width='160' height='90' fill='#557'/></svg>").toString("base64");
+
+let demo, b;
+try {
+  demo = await startDemo("fleet-review-pipeline-check");
+  const py = "import sys; from fleet_review import pages; sys.stdout.buffer.write(pages.pipeline_page('d2', True).encode())";
+  const shell = spawnSync("uv", ["run", "--frozen", "--project", REVIEW, "python", "-c", py], { encoding: "buffer" });
+  if (shell.status !== 0) throw new Error(`the page did not render: ${shell.stderr}`);
+  b = await startEdge({ width: 1440, height: 900 });
+  const errors = [];
+  b.on(e => {
+    if (e.method === "Runtime.exceptionThrown") errors.push(`${e.params.exceptionDetails.exception?.description}`.slice(0, 300));
+    if (e.method !== "Fetch.requestPaused") return;
+    const { requestId, request } = e.params, path = new URL(request.url).pathname;
+    const give = (type, body, code = 200) => b.send("Fetch.fulfillRequest", { requestId, responseCode: code,
+      responseHeaders: [{ name: "content-type", value: type }], body: Buffer.from(body).toString("base64") });
+    const json = (o, code) => give("application/json", JSON.stringify(o), code);
+    if (path === "/chapter/d2/pipeline") return give("text/html; charset=utf-8", shell.stdout);
+    if (path === "/api/videos") return json({ videos: [{ name: "part-1.mp4", bytes: 1, seconds: 900, chapters: ["d1"] }, { name: "part-2 <b>.mp4", bytes: 1, seconds: 4230, chapters: [] }] });
+    if (path.endsWith("/shots")) return json({ scenes: SCENES.map((scene, i) => ({ scene, start: 60 * i, end: 60 * i + 50, shots: [1, 2, 3, 4].map(k => 60 * i + k) })) });
+    if (path.startsWith("/media/")) return b.send("Fetch.fulfillRequest", { requestId, responseCode: 200, responseHeaders: [{ name: "content-type", value: "image/svg+xml" }], body: PIXEL });
+    if (request.method === "POST") {
+      posts.push([path, request.postData]);
+      if (path === "/api/chapters") set("scenes");
+      else if (path.endsWith("/start")) over = { status: "running", phase: "Starting", seconds: 0 };
+      else over = { status: "stopped", message: "Stopped. What finished is kept.", seconds: 20 };
+      return json(answer(), path === "/api/chapters" ? 201 : 200);
+    }
+    return broken ? json({ detail: "no" }, 500) : json(answer());
+  });
+  await b.send("Network.enable");
+  await b.go(demo.login);
+  await b.send("Fetch.enable", { patterns: ["*/chapter/d2/*", "*/api/videos", "*/api/chapters", "*/media/*"].map(urlPattern => ({ urlPattern })) });
+
+  const load = async () => { await b.go("about:blank"); await b.go(`${demo.base}/chapter/d2/pipeline`); await b.until("!!document.querySelector('#pl-steps li')", 8000); await sleep(200); };
+  const text = sel => b.js(`document.querySelector(${q(sel)})?.textContent ?? null`);
+  const says = (sel, want, ms = 4000) => b.until(`document.querySelector(${q(sel)})?.textContent === ${q(want)}`, ms);
+  const primaries = () => b.js("document.querySelectorAll('.btn.p').length");
+  async function look(name, strict = true) {
+    for (const width of [1440, 900, 390]) {
+      await b.send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: false });
+      await sleep(80);
+      const wide = await b.js("document.documentElement.scrollWidth - innerWidth");
+      if (strict) check(`${name} fits ${width}px`, wide <= 0, `${wide}px over`);
+      if (OUT) for (const dark of [false, true]) {
+        await b.theme(dark);
+        await sleep(350);
+        const { result } = await b.send("Page.captureScreenshot", { format: "png" });
+        writeFileSync(join(OUT, `${name}-${width}-${dark ? "dark" : "light"}.png`), Buffer.from(result.data, "base64"));
+      }
+    }
+    await b.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+  }
+
+  // ---- 1. pick a video ----
+  set("video", { status: "yours", url: "/chapter/d2/pipeline" });
+  await load();
+  await b.until("document.querySelectorAll('input[name=video]').length === 2");
+  const pick = await b.js(`({ checked: document.querySelectorAll('input[name=video]:checked').length, off: document.querySelector('[data-do=pick]').disabled,
+    why: document.getElementById(document.querySelector('[data-do=pick]').getAttribute('aria-describedby'))?.textContent, bold: document.querySelectorAll('#pl-body b').length })`);
+  check("no video is picked for the reviewer, and the button says why it is off", pick.checked === 0 && pick.off && pick.why === "Pick a video.", q(pick));
+  check("a file name is text, not markup", pick.bold === 0, pick.bold);
+  await look("1-video");
+  await click(b, "input[name=video][value='1']");
+  await click(b, "[data-do=pick]");
+  check("using it moves on to Find scenes", await says("#pl-h", "Find scenes"), await text("#pl-h"));
+  check("the picked file is what is sent", posts[0]?.[0] === "/api/chapters" && JSON.parse(posts[0][1]).video === "part-2 <b>.mp4", q(posts[0]));
+  check("focus goes to the step's title", await b.js("document.activeElement?.id === 'pl-h'"), await b.js("document.activeElement?.id"));
+
+  // ---- 2. a step that runs ----
+  await click(b, "[data-do=start]");
+  check("Start turns into Stop", await says("[data-do]", "Stop"), await text("[data-do]"));
+  over = { status: "running", phase: "Listening", item: "630", done: 2, total: 4, seconds: 62, left: 60 };
+  check("the count moves without a reload", await says("#pl-count", "11 minutes heard"), await text("#pl-count"));
+  check("the bar and the time left follow", await b.js("document.getElementById('pl-bar').getAttribute('aria-valuenow') === '50' && document.getElementById('pl-time').textContent.includes('about 1 min left')"), await text("#pl-time"));
+  await look("2-listening");
+  await click(b, "[data-do=stop]");
+  check("Stop keeps what finished and offers Start", await says("[data-do]", "Start") && await text("#pl-said") === "Stopped. What finished is kept.", await text("#pl-said"));
+
+  // ---- 3. the reviewer's step, then pass 1's pictures ----
+  set("borders", { status: "yours", url: "/chapter/d2", done: 1, items: each([1, 0, 0], 1) });
+  await load();
+  check("the reviewer's step links to its page", await b.js("document.querySelector('#pl-acts a.btn.p')?.getAttribute('href')") === "/chapter/d2", await text("#pl-acts"));
+  await click(b, "[data-step=scenes]");
+  check("a done step shows its scenes on the line", await b.until("document.querySelectorAll('.pl-track .sc').length === 3"), await b.js("document.querySelectorAll('.pl-track .sc').length"));
+  await look("3-scenes-found");
+  set("pass1", { status: "running", phase: "Reading shots", item: "d2-s001", done: 4, items: each([3, 1, 0], 4), seconds: 30, left: 90 });
+  await load();
+  const pics = "document.querySelectorAll('.pl-shots img').length";
+  check("pass 1 shows a picture per shot read", await b.until(`${pics} === 4`), await b.js(pics));
+  await b.js("window.__first = document.querySelector('.pl-shots img'); true");
+  over = { ...over, done: 7, items: each([4, 2, 1], 4) };
+  check("new shots add pictures and keep the old ones", await b.until(`${pics} === 7`) && await b.js("window.__first.isConnected"), await b.js(pics));
+  await look("4-pass1");
+
+  // ---- 4. a failure, another chapter's run, a lost connection ----
+  over = { status: "failed", message: "3 job(s) failed on every try.", done: 9, items: each([4, 4, 1], 4), seconds: 80 };
+  check("a failure shows its reason and Retry", await says("[data-do]", "Retry") && await text("#pl-fail") === over.message, await text("#pl-fail"));
+  await look("5-failed");
+  busy = "Pass 2 is running for d1.";
+  await load();
+  check("a run elsewhere turns Start off and says so", await b.js("document.querySelector('[data-do]').disabled") && await text("#pl-why") === busy, await text("#pl-why"));
+  busy = null;
+  set("describe", { status: "running", phase: "Describing", item: "d2-s002", done: 5, items: each([4, 1, 0], 4), seconds: 30, left: 50 });
+  await load();
+  await look("6-describe");
+  broken = true;
+  check("a failed poll says so and keeps the page", await b.until("document.getElementById('toast').classList.contains('error')") && await text("#pl-h") === "Describe shots", await text("#toast"));
+  broken = false;
+  over = { ...over, done: 8, items: each([4, 4, 0], 4) };
+  check("and it picks up again", await says("#pl-count", "8 of 12 shots", 9000), await text("#pl-count"));
+
+  // ---- 5. to the end ----
+  set("cast", { status: "yours", url: "/chapter/d2/bible" });
+  await load();
+  const list = await b.js(`(() => { const s = getComputedStyle(document.querySelector('.pl-steps .ok-mark path'));
+    const size = sel => getComputedStyle(document.querySelector('.pl-steps ' + sel + ' .name')).fontSize;
+    return { fill: s.fill, stroke: s.stroke, open: size('button'), wait: size('.wait') }; })()`);
+  check("a tick is a line in the done colour, and opening a step keeps its name's size",
+        list.fill === "none" && list.stroke !== "none" && list.open === list.wait, q(list));
+  await look("7-cast");
+  check("the drafted cast asks to be confirmed", await text("#pl-acts") === "Confirm the cast", await text("#pl-acts"));
+  set("pass2", { status: "running", phase: "Writing", item: "d2-s002", done: 1, items: each([1, 0, 0], 1), seconds: 40, left: 80 });
+  await load();
+  await click(b, "[data-step=pass1]");
+  await sleep(1500);
+  check("an opened step stays open while another runs", await text("#pl-h") === "Pass 1", await text("#pl-h"));
+  await click(b, "[data-step=pass2]");
+  set("review", { status: "yours", url: "/scene/d2-s001/pass2" });
+  check("the page moves on when the step ends", await says("#pl-h", "Review and listen"), await text("#pl-h"));
+  check("one primary", await primaries() === 1, await primaries());
+  set("end");
+  await load();
+  check("the end: all done, nothing to press", await text("#pl-over") === "9 of 9 steps done" && await primaries() === 0 && await says("#pl-count", "Ready for the mod "), await text("#pl-count"));
+  await look("8-done");
+  check("no script errors on the page", errors.length === 0, errors.join(" | ") || "none");
+} catch (e) {
+  check("harness", false, e.stack);
+} finally {
+  b?.close();
+  demo?.stop();
+  console.log(results.join("\n"));
+  console.log(ok ? `ALL PASS (${results.length})` : "SOME FAILED");
+  await sleep(600);
+  process.exit(ok ? 0 : 1);
+}

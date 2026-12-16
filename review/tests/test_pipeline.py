@@ -647,7 +647,7 @@ def test_a_bad_chapter_or_video_writes_nothing(api, data, body):
 
 
 def test_the_step_routes_start_stop_and_refuse(api, data):
-    assert api.get("/api/chapter/ch9/pipeline").status_code == 404
+    assert api.get("/api/chapter/nope/pipeline").status_code == 404
     assert api.get("/api/chapter/review/pipeline").status_code == 404
     assert api.post("/api/chapter/ch1/steps/borders/start").status_code == 404
     assert api.post("/api/chapter/ch1/steps/pass1/start").status_code == 409  # borders first
@@ -733,3 +733,43 @@ def test_the_demo_has_no_pipeline(client):
     assert client.get("/api/videos").status_code == 404
     assert client.get("/api/chapter/ch1/pipeline").status_code == 404
     assert client.post("/api/chapters", json={"chapter": "ch2", "video": "src.mkv"}).status_code == 404  # fmt: skip
+
+
+# ---- the page ----
+def test_a_chapter_with_no_video_yet_can_be_opened_but_not_started(api, data):
+    page = api.get("/chapter/ch2/pipeline")
+    assert page.status_code == 200 and "data-chapter='ch2'" in page.text
+    assert "href='/chapter/ch2'" not in page.text, "its own page does not exist yet"
+    got = api.get("/api/chapter/ch2/pipeline").json()["steps"]
+    assert [s["status"] for s in got][:2] == ["yours", "waiting"]
+    assert api.post("/api/chapter/ch2/steps/scenes/start").status_code == 404
+    assert not (data / "ch2").exists(), "looking makes no chapter"
+    assert "href='/chapter/ch1'" in api.get("/chapter/ch1/pipeline").text
+    for bad in ("ch02", "con", "review"):
+        assert api.get(f"/chapter/{bad}/pipeline").status_code == 404
+
+
+def test_the_new_chapter_link_goes_to_the_one_under_way(api, data):
+    assert "/chapter/ch2/pipeline'>New chapter" in api.get("/").text
+    (data / "part-2.mp4").write_bytes(b"xyz")
+    api.post("/api/chapters", json={"chapter": "ch2", "video": "part-2.mp4"})
+    assert "/chapter/ch2/pipeline'>New chapter" in api.get("/").text, "ch2 has no scenes yet"
+    (data / "ch2" / "borders.json").write_text("{}")
+    assert pipeline_state.next_chapter(data) == "ch3"
+
+
+def test_the_links_show_only_where_jobs_run(api, client):
+    assert "/chapter/ch1/pipeline" in api.get("/chapter/ch1").text
+    assert "/pipeline" not in client.get("/chapter/ch1").text + client.get("/").text
+    assert client.get("/chapter/ch1/pipeline").status_code == 404
+
+
+def test_shots_are_the_middle_of_each_clip_in_story_order(api, data):
+    (data / "ch1-s001").mkdir(exist_ok=True)
+    (data / "ch1-s001" / "manifest.tsv").write_text(
+        "shot\tpiece\tstart\tlength\tsha256\n1\t1\t10\t4\ta\n2\t1\t14\t1\tb\n"
+    )
+    got = api.get("/api/chapter/ch1/shots").json()["scenes"]
+    assert [s["start"] for s in got] == sorted(s["start"] for s in got)
+    assert {s["scene"]: s["shots"] for s in got}["ch1-s001"] == [12.0, 14.5]
+    assert api.get("/api/chapter/ch9/shots").status_code == 404

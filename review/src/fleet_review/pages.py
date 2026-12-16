@@ -30,6 +30,7 @@ def assets() -> dict[str, str]:
     names += ["run-plan.js", "run-panel.js", "toast-plan.js", "styleguide.js", "queue.js"]
     names += ["leftover.js", "borders-plan.js", "chapter-plan.js", "pass2-plan.js"]
     names += ["listen-review.js", "history.js", "editor-plan.js", "editor.js"]
+    names += ["pipeline-plan.js", "pipeline.js"]
     names += [
         "fonts/" + f.name for f in _STATIC.joinpath("fonts").iterdir() if f.name.endswith(".woff2")
     ]
@@ -237,6 +238,7 @@ class QueuePage:
     agreement: dict
     names_todo: int | None  # the names page's undecided count; None when it cannot be computed
     view_all: bool
+    new_chapter: str | None = None  # the next chapter's id; None when this app runs no jobs
 
 
 WHY_ORDER = (
@@ -496,8 +498,9 @@ def queue_page(q: QueuePage) -> str:
         "Chapters",
         "<ul class=rail-links>"
         + "".join(f"<li><a href='/chapter/{esc(c)}'>{esc(c)}</a></li>" for c in q.chapters)
+        + (f"<li><a href='/chapter/{esc(q.new_chapter)}/pipeline'>New chapter</a></li>" if q.new_chapter else "")
         + "</ul>",
-    ) if q.chapters else ""  # fmt: skip
+    ) if q.chapters or q.new_chapter else ""  # fmt: skip
     # the game-wide names page, always one click from home: its queue item exists only while names need work
     names_label = f"Names &middot; {q.names_todo} to decide" if q.names_todo else "Names"
     lists = rail_section(
@@ -816,6 +819,7 @@ def chapter_page(
     bible: str = "",
     decisions: Sequence[tuple[Decision, tuple[str, str, str]]] = (),
     first: str = "",
+    runs_steps: bool = False,
 ) -> str:
     """The chapter view's shell (ADR 0051, 0083, 0093); chapter.js draws the rows from /api/chapter/{chapter}.
     No text from the game is on this page: the panel fetches one line's text when it opens.
@@ -911,12 +915,45 @@ def chapter_page(
         how=how,
         muted_summary=True,
     )
-    nav = f"<a href='/'>Queue</a><a href='/chapter/{quote(chapter, safe='')}/bible'>Story bible</a>"
+    here = f"/chapter/{quote(chapter, safe='')}"
+    nav = f"<a href='/'>Queue</a><a href='{here}/bible'>Story bible</a>"
+    if runs_steps:  # the demo runs no jobs, so it has no pipeline to show
+        nav += f"<a href='{here}/pipeline'>Pipeline</a>"
     return _page(
         f"Chapter {chapter}",
         body,
         crumb=esc(chapter),
         scripts=("run-plan.js", "chapter-plan.js", "chapter.js"),
+        nav=nav,
+    )
+
+
+def pipeline_page(chapter: str, placed: bool) -> str:
+    """The Pipeline page's shell (ADR 0110); pipeline.js draws it from /api/chapter/{chapter}/pipeline. `placed`: the
+    chapter has scenes, so its own page exists."""
+    body = (
+        f"<div id=pipeline data-chapter='{esc(chapter, quote=True)}'>"
+        f"<div class=pl-top><h1>Chapter {esc(chapter)}</h1><span class=dim id=pl-over></span></div>"
+        "<div class=pl><section aria-label=Steps><ol class=pl-steps id=pl-steps></ol></section>"
+        "<section class=pl-work aria-labelledby=pl-h>"
+        "<div class=pl-head><h2 id=pl-h tabindex=-1></h2><span id=pl-pill></span>"
+        "<div class=acts id=pl-acts></div></div>"
+        "<p class='note conflict' id=pl-fail hidden></p><p class=note id=pl-said hidden></p>"
+        "<div class=stage><div class=pl-now id=pl-now><p class=pl-count id=pl-count></p>"
+        "<p class=pl-time id=pl-time></p></div>"
+        "<div class=progress-bar id=pl-bar role=progressbar aria-labelledby=pl-h aria-valuemin=0 "
+        "aria-valuemax=100><i id=pl-fill></i></div>"
+        "<p class=pl-phase id=pl-phase></p><div class=pl-body id=pl-body></div></div>"
+        "<p class=sr-only id=pl-say role=status aria-live=polite></p></section></div></div>"
+    )
+    nav = "<a href='/'>Queue</a>"
+    if placed:
+        nav += f"<a href='/chapter/{quote(chapter, safe='')}'>Chapter</a>"
+    return _page(
+        f"Chapter {chapter} pipeline",
+        body,
+        crumb=f"{esc(chapter)} &middot; Pipeline",
+        scripts=("pipeline-plan.js", "pipeline.js"),
         nav=nav,
     )
 

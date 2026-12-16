@@ -409,7 +409,7 @@ class ChapterRunner:
         if late:
             return "failed", "; ".join(late.values())
         if run.dead:
-            return "failed", f"{len(run.dead)} job(s) failed on every try. Retry puts them back in the queue."  # fmt: skip
+            return "failed", f"{len(run.dead)} job(s) failed on every try."
         return "done", None
 
     def _env(self, cfg: RunnerConfig | None, token: str | None) -> dict[str, str]:

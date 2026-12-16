@@ -1978,3 +1978,67 @@ test("edge wait: a live browser that never opens a port still fails, at the hard
     await assert.rejects(waitForPage(f.child, f.profile, 1500), /did not answer with a page in 1\.5 s/);
   } finally { f.done(); }
 });
+
+// ---- the Pipeline page (ADR 0110) ----
+const { PipelinePlan: PP } = load("pipeline-plan.js");
+const KEYS = ["video", "scenes", "borders", "pass1", "describe", "cast", "pass2", "review", "export"];
+const stepsAt = (at, over = {}) => {
+  const n = KEYS.indexOf(at);
+  return KEYS.map((key, i) => ({ key, label: key, unit: "scenes", done: i < n ? 2 : 0, total: 2, items: [], url: null,
+    message: null, seconds: null, phase: null, item: null, left: null,
+    status: i < n ? "done" : i === n ? "ready" : "waiting", ...(key === at ? over : {}) }));
+};
+const pstep = (key, over) => stepsAt(key, over).find(s => s.key === key);
+
+test("pipeline: the page follows the run, and an opened step stays open", () => {
+  const at = stepsAt("pass1", { status: "running" });
+  assert.deepEqual(plain(PP.shown(at, null)), { key: "pass1", chosen: null });
+  assert.deepEqual(plain(PP.shown(at, "scenes", "done")), { key: "scenes", chosen: "scenes" });
+  assert.deepEqual(plain(PP.shown(at, "export", "waiting")), { key: "pass1", chosen: null }, "a waiting step has nothing to show");
+  assert.deepEqual(plain(PP.shown(stepsAt("describe"), "pass1", "running")), { key: "describe", chosen: null }, "it ended: move on");
+  assert.equal(PP.current(KEYS.map(key => ({ key, status: "done" }))), "export");
+});
+
+test("pipeline: one action per state", () => {
+  const act = (key, over, busy = null, picked = null) => plain(PP.action(pstep(key, over), busy, picked));
+  assert.equal(act("pass1").word, "Start");
+  assert.equal(act("pass1", { status: "failed" }).word, "Retry");
+  assert.deepEqual(act("pass1", { status: "running" }), { word: "Stop", primary: false, kind: "stop" });
+  assert.equal(act("pass1", {}, "Pass 1 is running for ch1.").why, "Pass 1 is running for ch1.");
+  assert.equal(act("video", { status: "yours" }).why, "Pick a video.");
+  assert.equal(act("video", { status: "yours" }, null, { i: 0 }).why, null);
+  assert.deepEqual(act("borders", { status: "yours", url: "/chapter/ch2" }), { word: "Confirm borders", primary: true, kind: "open", url: "/chapter/ch2" });
+  assert.equal(act("cast", { status: "yours", url: "/names" }).word, "Confirm the names");
+  assert.equal(act("cast", { status: "yours", url: "/chapter/ch2/bible" }).word, "Confirm the cast");
+  assert.equal(PP.action({ key: "pass1", status: "done" }), null);
+});
+
+test("pipeline: the cast step's three parts", () => {
+  const done = over => plain(PP.castRows(pstep("cast", over))).map(r => r.done);
+  assert.deepEqual(done({ status: "yours", url: "/names" }), [false, false, false]);
+  assert.deepEqual(done({ status: "ready" }), [true, false, false]);
+  assert.deepEqual(done({ status: "running" }), [true, false, false]);
+  assert.deepEqual(done({ status: "yours", url: "/chapter/ch2/bible" }), [true, true, false]);
+  assert.deepEqual(done({ status: "done" }), [true, true, true]);
+});
+
+test("pipeline: numbers, times and the line", () => {
+  assert.deepEqual([0, 59.6, 61, 3600, 5400].map(PP.clock), ["0 s", "1 min", "1 min 1 s", "1 h", "1 h 30 min"]);
+  assert.deepEqual(plain(PP.count(pstep("scenes", { status: "running", phase: "Listening", item: "630" }))), { n: "11", of: "minutes heard" });
+  assert.equal(PP.percent({ done: 3, total: 2 }), 100);
+  assert.equal(PP.percent({ done: 0, total: 0 }), 0);
+  const line = plain(PP.spans([{ scene: "a", start: 10, end: 20 }, { scene: "b", start: 20, end: 30 }]));
+  assert.deepEqual(line, [{ scene: "a", left: 0, width: 50 }, { scene: "b", left: 50, width: 50 }]);
+  assert.deepEqual(plain(PP.spans([])), []);
+  const rows = plain(PP.rows(pstep("pass2", { status: "running", item: "b", items: [{ scene: "a", done: 1, total: 1 }, { scene: "b", done: 0, total: 1 }, { scene: "c", done: 0, total: 1 }] })));
+  assert.deepEqual(rows.map(r => r.says), ["written", "writing", "waiting"]);
+});
+
+test("pipeline: polling, and text that is not markup", () => {
+  assert.equal(PP.nextPoll({ busy: null, steps: stepsAt("pass1", { status: "running" }) }), 1000);
+  assert.equal(PP.nextPoll({ busy: "A run is going.", steps: stepsAt("pass1") }), 3000);
+  assert.equal(PP.nextPoll({ busy: null, steps: stepsAt("pass1") }), null);
+  assert.equal(PP.pollError(404, 0).wait, null);
+  assert.ok(PP.pollError(null, 0).say && PP.pollError(null, 1).say === null, "said once");
+  assert.ok(!/[<"']/.test(PP.esc(`<img onerror="x" a='b'>`)));
+});

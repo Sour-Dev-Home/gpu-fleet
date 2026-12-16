@@ -2055,3 +2055,7 @@ which fill in the runbook's "Last drilled".
   results from coming home; and six rules could be broken without a test failing. Each has a fix and a test now.
 - **Exit code 0 is not "all done":** two of the commands skip a scene and still exit 0. A runner has to read what they say
   they left out.
+- **What 47 passing browser checks did not see:** the done tick was a black blob, invisible in the dark theme. Only the
+  screenshots showed it. A check that reads text and counts elements says nothing about how a page looks.
+- **Finding a chapter's end by voice:** chapter 2's last scene has no match in 3 h 40 min of transcript. Six single lines
+  matched, hours apart, which is what chance looks like; a real scene gave 4 to 28 lines within minutes.
