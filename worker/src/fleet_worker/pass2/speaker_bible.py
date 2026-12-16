@@ -526,6 +526,19 @@ def _text_rules(ch: Chapter, n_entities: int):
     return texts, script, names, guarded, sids, literals, exact
 
 
+def carried(ch: Chapter, speaker: str) -> tuple[str, dict] | None:
+    """(chapter, entity) of the nearest earlier chapter whose confirmed bible describes this speaker (ADR 0075)."""
+    for chapter, entities in reversed(ch.earlier):
+        for e in entities:
+            if (
+                speaker in (e.get("speaker"), *e.get("also_speakers", []))
+                and str(e.get("label") or "").strip()
+                and str(e.get("full") or "").strip()
+            ):
+                return chapter, e
+    return None
+
+
 def run(
     ch: Chapter,
     data: Path,
@@ -574,7 +587,9 @@ def run(
     # order, so the document reads in order of first line whatever the call order.
     ids = {e["speaker"]: f"char-{n:02d}" for n, e in enumerate(entries, 1)}
     rank = {e["speaker"]: n for n, e in enumerate(entries)}
-    order = sorted(entries, key=lambda e: (_token_label(names[e["speaker"]]) is None,
+    # ADR 0075: the speakers an earlier chapter confirmed go before everyone, so every call rules them out.
+    known = {e["speaker"]: c for e in entries if (c := carried(ch, e["speaker"])) is not None}
+    order = sorted(entries, key=lambda e: (e["speaker"] not in known, _token_label(names[e["speaker"]]) is None,
                                            len(e["candidates"]), rank[e["speaker"]]))  # fmt: skip
     # (scene, shot, person) -> the entity that picked them; and each picked person's pass 1 words, for look-alikes
     taken: dict[tuple[str, int, int], dict] = {}
@@ -585,6 +600,21 @@ def run(
         others = [{"label": e["label"], "full": e["full"]} for e in entities if e["seen"]]
         boxes = geometry_boxes(ch, entry, shots_by_scene, evts) if frames is not None else []
         geo = any(boxes)
+        if entry["speaker"] in known:
+            # no model call: the confirmed text stands, and the shots are code's proposal (where code located them,
+            # else where their lines are heard) for the reviewer to keep or drop
+            origin, old = known[entry["speaker"]]
+            at = [c for c, b in zip(entry["candidates"], boxes, strict=True) if b] if geo else entry["candidates"]  # fmt: skip
+            made = _entity(eid, entry, old, {}, pos, [(c["scene"], c["shot"]) for c in at])
+            made = _fixed_label(made, sp, entities, guarded, script, literals, cfg, exact)
+            # text that breaks this chapter's rules (a name not shown yet here) falls through to a new description
+            if not bible_problems(entities + [made], guarded, script, literals, cfg, exact):
+                entities.append(made)
+                inputs.append({"speaker": sids[entry["speaker"]], "label": made["label"], "full": made["full"]})  # fmt: skip
+                if answers is not None:
+                    answers[eid] = {"speaker": sids[entry["speaker"]], "outcome": "carried", "from": origin,
+                                    "attempts": [], "answer": None}  # fmt: skip
+                continue
         if frames is not None and not geo and not pick:
             # ADR 0080: code could not locate this speaker, so the model does not pick: a "place me" card the
             # reviewer clicks, and `fleet-pass2 bible --placed` describes

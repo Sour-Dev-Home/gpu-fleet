@@ -908,3 +908,19 @@ def test_shots_are_the_middle_of_each_clip_in_story_order(api, data):
     assert [s["start"] for s in got] == sorted(s["start"] for s in got)
     assert {s["scene"]: s["shots"] for s in got}["ch1-s001"] == [12.0, 14.5]
     assert api.get("/api/chapter/ch9/shots").status_code == 404
+
+
+def test_an_earlier_chapters_cast_is_part_of_what_pass_2_reads(tmp_path):
+    for ch in ("ch1", "ch2", "ch10"):
+        (tmp_path / ch).mkdir()
+        (tmp_path / ch / "borders.json").write_text("{}", encoding="utf-8")
+
+    def inputs():
+        return [
+            pipeline_state.pass2_inputs(tmp_path, c, f"{c}-s001") for c in ("ch1", "ch2", "ch10")
+        ]
+
+    before = inputs()
+    (tmp_path / "ch2" / "bible.json").write_text('{"entities": []}', encoding="utf-8")
+    after = inputs()
+    assert [a == b for a, b in zip(before, after, strict=True)] == [True, False, False]

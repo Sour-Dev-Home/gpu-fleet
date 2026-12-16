@@ -2074,3 +2074,7 @@ which fill in the runbook's "Last drilled".
 - **A choice stored as a place in a list:** the video picker kept the row number. A video added meanwhile moved the rows,
   and the page would have recorded another file for good. It keeps the name now. A second review found it, in the round
   that fixed the first review's findings: a fix round needs its own review.
+- **Pass 1 through the broker, with a Colab T4:** one shot took 276 s from Start to result, most of it probably the first
+  model load. The rehearsal also found that fleet-review had no `FLEET_BROKER_URL`, so pass 1 could not have started.
+- **A decision accepted and then forgotten:** chapter 2 introduced Gallica again in full. ADR 0075 had settled it eleven
+  days earlier, "built when a second chapter's bible runs", but nothing pointed back to it when that day came.

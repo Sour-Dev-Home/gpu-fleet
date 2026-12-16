@@ -9,7 +9,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import bible, leftovers, listen, pass2review, pass2rules
+from . import bible, leftovers, listen, names, pass2review, pass2rules
 from .export import _scene_card_for
 from .runner import PASS1, SCENE, Runner, _rows, check_chapter
 from .security import inside
@@ -170,6 +170,11 @@ def pass2_inputs(data: Path, chapter: str, scene: str) -> str:
         data / chapter / listen.NAMES,
     ]
     files += sorted((folder / "describe").glob("*.json"))
+    # ADR 0075: an earlier chapter's confirmed cast decides who is introduced here
+    here = names.chapter_rank(chapter)
+    ranks = {c: names.chapter_rank(c) for c in chapters(data)}
+    before = [c for c, r in ranks.items() if r is not None and here is not None and r < here]
+    files += [p for c in sorted(before, key=ranks.__getitem__) if (p := data / c / bible.CONFIRMED).is_file()]  # fmt: skip
     h = hashlib.sha256()
     for p in files:
         h.update(p.name.encode() + b"\0")

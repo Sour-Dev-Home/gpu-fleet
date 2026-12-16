@@ -66,6 +66,8 @@ class Chapter:
     # ADR 0090 leftover scenes (no event): kept out of `scenes`, which every pass 2 and bible step reads as
     # in-engine or movie scenes; `fleet-pass2 run` names each one as skipped until pass 2 describes leftovers
     leftovers: list[str] = field(default_factory=list)
+    # ADR 0075: (chapter, entities) of every earlier chapter's confirmed bible, the nearest chapter last
+    earlier: list[tuple[str, list[dict]]] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -183,6 +185,44 @@ def _confirmed_bible(ch: Path) -> bytes | None:
     return raw
 
 
+_CHAPTER = re.compile(r"ch([0-9]+)")
+
+
+def _earlier(data: Path, chapter: str) -> list[tuple[str, list[dict]]]:
+    """The confirmed bibles of the chapters before this one, in chapter order (ADR 0075). A chapter with no confirmed
+    bible is left out; a damaged one is an error that names it, never a character introduced twice in silence."""
+    here = _CHAPTER.fullmatch(chapter)
+    if here is None:
+        return []
+    found = []
+    for p in data.iterdir():
+        m = _CHAPTER.fullmatch(p.name)
+        if m is None or int(m[1]) >= int(here[1]):
+            continue
+        try:
+            raw = _confirmed_bible(p)
+            if raw is not None:
+                entities = _checked_bible(_doc(raw, "bible.json", "entities"))
+                found.append((int(m[1]), p.name, entities))
+        except ChapterError as e:
+            raise ChapterError(f"{p.name}: {e}") from None
+    return [(name, entities) for _, name, entities in sorted(found, key=lambda x: x[0])]
+
+
+def _speakers(b: dict) -> set[str]:
+    return {s.casefold() for s in [b.get("speaker"), *b.get("also_speakers", [])] if s}
+
+
+def introduced(ch: Chapter, b: dict) -> bool:
+    """An earlier chapter already described this character to the player (ADR 0075): they were on screen there, and
+    the description is the same. One edited since, such as for a new costume, is introduced again."""
+    return any(
+        e.get("appearances") and e.get("full") == b["full"] and _speakers(e) & _speakers(b)
+        for _, entities in ch.earlier
+        for e in entities
+    )
+
+
 def load_chapter(data: Path, chapter: str, table: Path, *, need_bible: bool = True) -> Chapter:
     ch = data / chapter
     raw = _bytes(ch / "borders.confirmed.json")
@@ -245,6 +285,7 @@ def load_chapter(data: Path, chapter: str, table: Path, *, need_bible: bool = Tr
         boxes=boxes,
         choices=_doc(choices_raw, "choices.json", "scenes") if choices_raw is not None else {},
         leftovers=[s["scene"] for s in every if s["kind"] == "leftover"],
+        earlier=_earlier(data, chapter),
     )
 
 
@@ -443,8 +484,9 @@ def build_scene(ch: Chapter, data: Path, scene: str, cfg: dict, cps: float) -> S
         kinds = {a.get("via", "spoken") for a in b["appearances"] if a["scene"] == scene}
         return "spoken" if "spoken" in kinds else "seen"
 
-    bible = [{"id": b["id"], "label": b["label"], "full": b["full"], "first_here": b["first"]["scene"] == scene,
-              "first_entry": first_entry(b) if b["first"]["scene"] == scene else None, "via": via(b),
+    new = {b["id"] for b in here if b["first"]["scene"] == scene and not introduced(ch, b)}
+    bible = [{"id": b["id"], "label": b["label"], "full": b["full"], "first_here": b["id"] in new,
+              "first_entry": first_entry(b) if b["id"] in new else None, "via": via(b),
               "shots": sorted({n for a in b["appearances"] if a["scene"] == scene for n in a["shots"]})}
              for b in here]  # fmt: skip
     card_path = data / scene / "card.json"

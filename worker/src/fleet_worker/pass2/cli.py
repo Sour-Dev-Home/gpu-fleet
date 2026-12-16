@@ -844,6 +844,8 @@ def _bible(a) -> int:
             print(f"  {p['path']} {p['code']}: {p['message']}", file=sys.stderr)
     cards = sum(1 for e in doc["entities"] if e.get("needs_place"))
     count = f" ({cards} need placing)" if cards else ""
+    kept = sum(1 for x in answers.values() if x["outcome"] == "carried")
+    count += f" ({kept} carried from earlier chapters)" if kept else ""
     print(
         f"{a.chapter}: {len(doc['entities'])} entities in bible.draft.json{count}; confirm them in fleet-review"
     )
