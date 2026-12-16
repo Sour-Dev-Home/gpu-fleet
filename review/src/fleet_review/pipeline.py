@@ -124,8 +124,15 @@ def _unwritten(scenes: list[str], out: list[str]) -> list[str]:
     return [f"{m[1]}: {m[2] or 'no reason given'}" for m in found if m and m[1] in scenes]
 
 
+HOUR_S = 3600
+WINDOW_S = {"five_hour": 5 * HOUR_S, "seven_day": 7 * 24 * HOUR_S}
+
+
 def _num(x) -> bool:
-    return isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x)
+    # an integer is always finite, and one too long for a float makes isfinite raise
+    return (
+        isinstance(x, int) and not isinstance(x, bool) or isinstance(x, float) and math.isfinite(x)
+    )
 
 
 def _windows(text: str) -> dict[str, dict]:
@@ -137,7 +144,7 @@ def _windows(text: str) -> dict[str, dict]:
     except ValueError:
         return {}
     out = {}
-    for key in ("five_hour", "seven_day"):
+    for key in WINDOW_S:
         w = doc.get(key) if isinstance(doc, dict) else None
         if not isinstance(w, dict):
             continue
@@ -616,7 +623,8 @@ class ChapterRunner:
         return None
 
     def _limits(self, run: ChapterRun) -> list[dict] | None:
-        """The windows read in this run, while a Claude step runs, without one whose reset has passed."""
+        """The windows read in this run, while a Claude step runs, without one whose reset has
+        passed or is further off than the window is long (a changed unit, not a reading)."""
         if run.step not in ("describe", "pass2"):
             return None
         with run.lock:
@@ -624,8 +632,8 @@ class ChapterRunner:
         now = self.wall()
         out = [
             {"key": k, "percent": round(100 * w["utilization"]), "resets_at": w["resetsAt"],
-             "near": w["status"] != "allowed" or w["utilization"] >= 0.8}
-            for k, w in read.items() if w["resetsAt"] > now
+             "near": w["status"] != "allowed" or round(100 * w["utilization"]) >= 80}
+            for k, w in read.items() if now < w["resetsAt"] <= now + WINDOW_S[k] + HOUR_S
         ]  # fmt: skip
         return out or None
 

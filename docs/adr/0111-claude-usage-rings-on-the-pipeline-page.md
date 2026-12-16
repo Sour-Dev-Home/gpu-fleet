@@ -17,7 +17,7 @@ visualization of the token cost rather than a text line x out of y", shown "only
    share of the chapter's Claude tokens, describe and pass 2 together. It shows while the step runs and after it ends,
    and grows as pieces finish. Nothing known (results made before usage was saved) is no ring, never a 0.
 2. **Where the count comes from.** Describe: the `usage` in each `<scene>/describe/*.json` (a redone piece overwrites its
-   file, so this is the latest per piece). Pass 2: **every** Claude row for the chapter in `review/pass2-runs.jsonl`,
+   file, so this is the latest per piece; both attempts of a retried call count). Pass 2: **every** Claude row for the chapter in `review/pass2-runs.jsonl`,
    not the latest per scene: a re-run calls Claude again, and what was really spent is the useful meaning. Only rows
    whose model is `sonnet` count, never a local model's, and a cache hit logs no tokens.
 3. **Limit rings (5-hour, weekly), only while the step runs and a reading from this run exists.** Percent in the middle,
@@ -25,7 +25,7 @@ visualization of the token cost rather than a text line x out of y", shown "only
    colour and says "near the limit". A window that is missing, or whose reset has passed, is hidden.
 4. **How a reading travels.** Claude Code's `stream-json` output has `rate_limit_event` lines. `rate_limit_event` with
    status, `resetsAt` and `utilization` is documented; `unifiedWindows` is not. So every field is optional and untrusted:
-   a wrong type, NaN, a missing field or a value out of range drops that window. `fleet_worker.limits` keeps only the two
+   a wrong type, NaN, a missing field, a share out of range or a reset further off than the window is long drops it. `fleet_worker.limits` keeps only the two
    windows' utilization, reset and status and prints one `::limits {...}` line when `FLEET_PROGRESS=1`, as `::progress`
    does. The runner checks the line again, keeps the latest in memory, and shows it only for the running step. Nothing is
    written to a file or sent anywhere. It never fails or slows a call: any error means no reading.
@@ -46,8 +46,10 @@ only to read the limits.
 - A pass 2 row with `tokens: null` (cache hit, skipped scene) adds nothing, and a describe file older than the usage field
   adds nothing, so an old chapter's ring undercounts or is absent, and says so by not drawing.
 - If Claude Code renames `unifiedWindows`, the limit rings disappear and nothing else changes.
-- **Not proved here:** a real `stream-json` call with `--json-schema` returning `structured_output` in its `result` event.
-  The tests use invented events in the documented shape.
+- **Not counted:** a Claude call that failed for good, and a describe piece's earlier runs. So the number is a floor, and
+  the share leans a little towards pass 2, whose re-runs all count.
+- Checked with one real call on an invented scene (2026-12-16, Claude Code 2.1.348): `stream-json` with `--json-schema`
+  returned `structured_output` and usage in its `result` event, and both windows in one `rate_limit_event`.
 
 ## Trade-offs
 | Chosen | Rejected | What we give up | Revisit when |
@@ -57,7 +59,7 @@ only to read the limits.
 | Count every pass 2 run | Latest run per scene | A chapter with many re-runs looks heavier than its final text cost | The re-runs are a nuisance rather than information |
 | Readings from the worker's own stream | The `/usage` endpoint; Claude credentials | No reading between runs | Claude Code documents a way to ask |
 | An undocumented field, treated as untrusted | Only the documented top-level status | The rings stop if the field is renamed | The windows are documented |
-| `stream-json` for pass 2 | A second call to read limits | A different output format to parse; the result event is assumed to carry `structured_output` | A real run shows otherwise |
+| `stream-json` for pass 2 | A second call to read limits | A different output format to parse; proved by one real call, not yet by a full chapter | A real run shows otherwise |
 | One `::limits` line beside `::progress` | A file or a callback URL | A reading is lost if the output is | A step runs on another machine |
 
 ## Alternatives considered

@@ -168,6 +168,7 @@ def test_another_step_never_shows_limits(tmp_path):
     [
         ({"utilization": 0.79, "resetsAt": 5_000, "status": "allowed"}, False),
         ({"utilization": 0.80, "resetsAt": 5_000, "status": "allowed"}, True),
+        ({"utilization": 0.796, "resetsAt": 5_000, "status": "allowed"}, True),  # drawn as 80%
         ({"utilization": 0.30, "resetsAt": 5_000, "status": "allowed_warning"}, True),
         ({"utilization": 0.30, "resetsAt": 5_000, "status": "rejected"}, True),
         ({"utilization": 0.30, "resetsAt": 5_000}, False),
@@ -202,6 +203,9 @@ def test_a_window_whose_reset_has_passed_is_hidden(tmp_path):
         pipeline.LIMITS_HOOK + '{"five_hour": {"utilization": NaN, "resetsAt": 5000}}',
         pipeline.LIMITS_HOOK + '{"five_hour": {"utilization": 1.4, "resetsAt": 5000}}',
         pipeline.LIMITS_HOOK + '{"five_hour": {"utilization": 0.4, "resetsAt": true}}',
+        pipeline.LIMITS_HOOK + '{"five_hour": {"utilization": 0.4, "resetsAt": 5000000}}',  # ms
+        pipeline.LIMITS_HOOK + '{"five_hour": {"utilization": 0.4, "resetsAt": 1e300}}',
+        pipeline.LIMITS_HOOK + '{"five_hour": {"utilization": 0.4, "resetsAt": ' + "9" * 401 + "}}",
         pipeline.LIMITS_HOOK + '{"month": {"utilization": 0.4, "resetsAt": 5000}}',
     ],
 )
@@ -239,3 +243,22 @@ def test_the_names_this_package_copies_are_the_worker_s():
     assert f'MODEL = "{pipeline_state.CLAUDE_MODEL}"' in (
         worker / "pass2" / "claude_writer.py"
     ).read_text("utf-8")
+
+
+def test_a_bad_line_after_a_good_reading_keeps_the_good_one(tmp_path):
+    r, spawn = running(
+        tmp_path, "describe", [limits(five_hour=FIVE), pipeline.LIMITS_HOOK + "{not json"]
+    )
+    got = row(r, "describe")["limits"]
+    finish(r, spawn)
+    assert [w["percent"] for w in got] == [34]
+
+
+def test_a_reading_printed_by_another_steps_command_is_not_shown(tmp_path):
+    spawn = Spawn(lines={"bible": [limits(five_hour=FIVE)]}, hold="bible")
+    r, _ = make(tmp_path, facts_at("cast"), spawn, wall=lambda: NOW)
+    r.start("ch1", "cast")
+    assert spawn.reached.wait(5)
+    got = row(r, "cast")
+    finish(r, spawn)
+    assert got["status"] == "running" and got["limits"] is None

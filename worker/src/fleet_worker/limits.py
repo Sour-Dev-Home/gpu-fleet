@@ -33,7 +33,7 @@ def _window(w) -> dict | None:
 def read(stdout: str) -> dict | None:
     """The last reading in a stream: {"five_hour": {...}, "seven_day": {...}} with the windows that were sound."""
     found = None
-    for line in stdout.splitlines():
+    for line in stdout.split("\n"):  # not splitlines: JSON text may hold U+2028 and the like
         if '"rate_limit_event"' not in line:
             continue
         try:
@@ -42,7 +42,7 @@ def read(stdout: str) -> dict | None:
                 continue
             wins = ev["rate_limit_info"]["unifiedWindows"]
             got = {k: w for k in WINDOWS if (w := _window(wins.get(k))) is not None}
-        except (ValueError, KeyError, TypeError, AttributeError):
+        except (ValueError, KeyError, TypeError, AttributeError, OverflowError):
             continue
         found = got or found
     return found

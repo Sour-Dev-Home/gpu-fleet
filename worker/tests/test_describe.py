@@ -83,7 +83,9 @@ def test_skipped_frames_retry_once_then_fail_without_a_description(shot):
 
 def test_skipped_frames_then_a_full_read_succeeds(shot):
     run, calls = fake([lambda n: stream(n[:1]), lambda n: stream(n)])
-    assert describe.describe_piece(shot, "ab" * 32, run=run)["text"] == PROSE and len(calls) == 2
+    got = describe.describe_piece(shot, "ab" * 32, run=run)
+    assert got["text"] == PROSE and len(calls) == 2
+    assert got["usage"] == {"input_tokens": 8, "output_tokens": 600}  # both calls were paid for
 
 
 @pytest.mark.parametrize("text", ["You've hit your session limit", "You've hit your weekly limit"])

@@ -165,3 +165,18 @@ def test_pass2_error_and_limit_handling_hold_in_stream_form():
         claude_writer.ask("pass2-v6", {}, run=run_with(EVENT, dict(RESULT, is_error=True)))
     with pytest.raises(claude_writer.JobFailed):  # no result event at all
         claude_writer.ask("pass2-v6", {}, run=run_with(EVENT))
+
+
+def test_pass2_reads_the_last_result_and_text_with_unicode_line_breaks():
+    first = dict(RESULT, structured_output={"entries": ["old"]})
+    last = dict(RESULT, structured_output={"entries": ["a\u2028b\u2029c\u0085d"]})
+    out = "\n".join(json.dumps(e, ensure_ascii=False) for e in (first, EVENT, last))
+    got = claude_writer.ask(
+        "pass2-v6", {}, run=lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, out, "")
+    )
+    assert got.answer == last["structured_output"]
+
+
+def test_an_endless_number_is_no_reading():
+    text = json.dumps(event(five_hour={"utilization": 0.4, "resetsAt": 10**400}))
+    assert limits.read(text) is None

@@ -247,7 +247,7 @@ try {
   check("the tokens ring says it is all of the chapter so far", got[0][1] === "Tokensall of this chapter so far", got[0][1]);
   check("the reset times are under the limit rings", /resets \d{1,2}:\d{2}\s?[AP]M|resets [A-Z][a-z]{2} \d/.test(got[1][1]) && /resets [A-Z][a-z]+day/.test(got[2][1]), q([got[1][1], got[2][1]]));
   check("a ring is a drawing with a name, not text to read twice", await b.js("[...document.querySelectorAll('#pl-use svg')].every(s => s.getAttribute('role') === 'img' && s.getAttribute('aria-label').length > 10)"), "labels");
-  await look("9-rings-describe-running", true, [1440, 520]);
+  await look("9-rings-describe-running", true, [1440, 520, 390]);
   tokensBy = { describe: 3_300_000, pass2: 140_000 };
   set("pass2", { status: "running", phase: "Writing", item: "d2-s002", done: 1, items: each([1, 0, 0], 1), seconds: 40, left: 80, tokens: 140_000, limits: [
     { key: "five_hour", percent: 91, resets_at: soon(1), near: true }, { key: "seven_day", percent: 27, resets_at: soon(2 * day), near: false }] });
@@ -258,7 +258,7 @@ try {
   const stroke = sel => b.js(`getComputedStyle(document.querySelector(${q(sel)})).stroke`);
   const [warn, calm] = [await stroke("#pl-use figure.near .v"), await stroke("#pl-use figure:not(.near) .v")];
   check("the near ring has its own colour", warn !== calm, q([warn, calm]));
-  await look("10-rings-pass2-near-limit", true, [1440, 520]);
+  await look("10-rings-pass2-near-limit", true, [1440, 520, 390]);
   set("describe", { status: "done", done: 12, items: each([4, 4, 4], 4), seconds: 2345 });
   tokensBy = { describe: 3_300_000, pass2: 140_000 };
   await load();
@@ -266,7 +266,7 @@ try {
   await b.until("document.querySelectorAll('#pl-use figure').length === 1");
   got = await figs();
   check("a done describe keeps its tokens ring and drops the limits", got.length === 1 && got[0][0] === "3.3M" && got[0][1] === "Tokens96% of this chapter", q(got));
-  await look("11-rings-describe-done", true, [1440, 520]);
+  await look("11-rings-describe-done", true, [1440, 520, 390]);
   tokensBy = {};
   set("describe", { status: "done", done: 12, items: each([4, 4, 4], 4), seconds: 2345 });
   await load();
@@ -276,7 +276,7 @@ try {
   set("pass1", { status: "running", phase: "Reading shots", item: "d2-s001", done: 4, items: each([3, 1, 0], 4), seconds: 30, left: 90, tokens: 5, limits: [{ key: "five_hour", percent: 50, resets_at: soon(1), near: false }] });
   await load();
   check("another step shows none of it, whatever the answer carries", await b.js("document.getElementById('pl-use').hidden && document.querySelectorAll('#pl-use figure').length === 0"), "hidden");
-  await look("12-rings-none-on-pass1", true, [1440, 520]);
+  await look("12-rings-none-on-pass1", true, [1440, 520, 390]);
   tokensBy = {};
 
   // ---- 5. to the end ----

@@ -109,7 +109,7 @@ def _args(version: str) -> list[str]:
 def _result(stdout: str) -> dict | None:
     """The stream's last `result` event: the same document `--output-format json` printed alone."""
     doc = None
-    for line in stdout.splitlines():
+    for line in stdout.split("\n"):  # not splitlines: JSON text may hold U+2028 and the like
         try:
             ev = json.loads(line)
         except ValueError:
