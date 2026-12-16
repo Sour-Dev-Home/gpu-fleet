@@ -43,7 +43,7 @@ class Fact:
 def _doc(path: Path) -> dict:
     try:
         doc = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return {}
     return doc if isinstance(doc, dict) else {}
 
@@ -273,7 +273,14 @@ def _cast(data: Path, chapter: str, store: Store, order: list[str], movies: list
         return Fact(n, n)
     seen = _doc(folder / bible.SEEN_FILE)
     asked = seen.get("movies") if seen.get("draft_sha256") == st.draft_sha else None
-    left = [s for s in movies if not isinstance(asked, dict) or s not in asked]  # ADR 0112
+    asked = asked if isinstance(asked, dict) else {}
+    shape = {
+        "shots": str,
+        "looks": dict,
+        "people": dict,
+    }  # movie_seen.saved counts anything else as no answer
+    left = [s for s in movies if not (isinstance(m := asked.get(s), dict)
+                                      and all(isinstance(m.get(k), t) for k, t in shape.items()))]  # fmt: skip
     note = f"Not checked for silent characters: {', '.join(left)}." if left else None
     return Fact(0, n, url=f"/chapter/{chapter}/bible", note=note)
 

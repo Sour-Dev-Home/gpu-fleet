@@ -22,7 +22,8 @@ while reviewing.
    A label can itself hold a name the reviewer wrote there. Ids and shots that were not sent are ignored.
 5. **`fleet-pass2 bible --seen --movies`** does it. Plain `--seen` still calls no model and keeps the movie answers of the same
    draft. Each scene keeps a hash of its descriptions and of each person's look, so a re-run asks only about what changed:
-   a new look asks about that person, new descriptions ask about everyone. The file is written after every scene.
+   a new look asks about that person, new descriptions ask about everyone. The file is written after every scene. A scene this run has no data for
+   (no event file, lost descriptions, a failed call) keeps the suggestions it had.
 6. **The Cast step runs it after the draft** and never fails because of it. The Cast row names the movies the file has no
    answer for. A call gets 4 minutes; a timeout or the usage limit stops the rest.
 

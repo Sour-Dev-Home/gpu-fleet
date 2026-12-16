@@ -336,3 +336,92 @@ def test_event_and_movie_suggestions_join_in_chapter_order():
     movies = {"ch1-s001": {"key": "k", "people": {"char-01": {"shots": [1], "level": "possible"}}}}
     got = movie_seen.joined(evt, movies, ["ch1-s001", "ch1-s002"])
     assert [s["scene"] for s in got["char-01"]] == ["ch1-s001", "ch1-s002"]
+
+
+def _edit(chapter, change):
+    doc = _seen(chapter)
+    change(doc)
+    write(chapter / "data" / "ch1" / "bible.seen.json", doc)
+
+
+@pytest.mark.parametrize("movies", [True, False])
+def test_a_missing_event_file_keeps_the_scene_s_suggestions(chapter, claude, movies):
+    _run(chapter)
+    _edit(chapter, lambda d: d["suggestions"].update({"char-02": [EVENT]}))
+    (chapter / "evt").mkdir()
+    args = ["bible", "--data", str(chapter / "data"), "--chapter", "ch1", "--table", str(chapter / "table"),
+            "--seen", "--evt-dir", str(chapter / "evt")]  # fmt: skip
+    for _ in range(2):  # and never twice
+        assert cli.main(args + ["--movies"] * movies) == 0
+        assert _seen(chapter)["suggestions"]["char-02"] == [EVENT]
+        assert len(_seen(chapter)["suggestions"]["char-01"]) == 1
+
+
+def test_losing_one_description_keeps_the_fuller_answer(chapter, claude):
+    _run(chapter)
+    (chapter / "data" / "ch1-s001" / "describe" / "003-1.json").unlink()
+    assert _run(chapter) == 3
+    assert len(claude) == 1
+    assert _seen(chapter)["suggestions"]["char-01"][0]["shots"] == [1, 3]
+
+
+def test_a_cast_with_no_looks_leaves_every_movie_out(chapter, claude, capsys):
+    write(chapter / "data" / "ch1" / "bible.draft.json", _draft(_entity(full="")))
+    assert _run(chapter) == 3
+    assert not claude and "movies" not in _seen(chapter)
+    assert "ch1-s001: skipped: no character has a look to match" in capsys.readouterr().out
+
+
+def test_one_damaged_person_is_asked_about_alone(chapter, claude):
+    write(chapter / "data" / "ch1" / "bible.draft.json",
+          _draft(_entity(), _entity("char-02", "A guard in black mail.", "Bram")))  # fmt: skip
+    _run(chapter)
+    bad = {"shots": [0, 1], "level": "likely"}
+    _edit(chapter, lambda d: d["movies"]["ch1-s001"]["people"].update({"char-02": bad}))
+    claude.answers = [{"people": []}]
+    _run(chapter)
+    assert [p["id"] for p in claude[1][1]["people"]] == ["char-02"]
+    assert _seen(chapter)["suggestions"]["char-01"][0]["shots"] == [1, 3]
+
+
+def test_a_damaged_movie_answer_keeps_its_rows_until_it_is_asked_again(chapter, claude):
+    _run(chapter)
+    had = _seen(chapter)["suggestions"]
+    _edit(chapter, lambda d: d["movies"].update({"ch1-s001": "x"}))
+    claude.answers = [claude_writer.Limit("usage limit")]
+    assert _run(chapter) == 3
+    assert _seen(chapter)["suggestions"] == had
+
+
+def test_text_that_cannot_be_written_is_dropped(chapter, claude):
+    _run(chapter)
+    path = chapter / "data" / "ch1" / "bible.seen.json"
+    doc = _seen(chapter)
+    person = doc["movies"]["ch1-s001"]["people"]["char-01"]
+    doc["movies"]["ch1-s001"]["people"]["\ud800"] = person
+    doc["suggestions"]["\ud800"] = [EVENT]
+    path.write_text(json.dumps(doc), encoding="utf-8")
+    assert _run(chapter) == 0
+    assert list(_seen(chapter)["suggestions"]) == ["char-01"]
+
+
+def test_an_odd_id_in_the_answer_or_the_cast_is_ignored(chapter, claude):
+    odd = _entity("char-02")
+    del odd["id"]
+    write(chapter / "data" / "ch1" / "bible.json",
+          {**_draft(_entity(), odd), "draft_sha256": hashlib.sha256(
+              (chapter / "data" / "ch1" / "bible.draft.json").read_bytes()).hexdigest()})  # fmt: skip
+    claude.answers = [{"people": [{"id": ["a"], "shots": [1], "sure": True}]}]
+    assert _run(chapter) == 0
+    assert _seen(chapter)["suggestions"] == {}
+
+
+def test_a_scene_that_is_no_longer_a_movie_is_not_added_twice(chapter, claude):
+    _run(chapter)
+    path = chapter / "data" / "ch1" / "borders.confirmed.json"
+    borders = json.loads(path.read_text(encoding="utf-8"))
+    next(s for s in borders["scenes"] if s["scene"] == "ch1-s001")["kind"] = "evt"
+    write(path, borders)
+    for _ in range(2):
+        _run(chapter)
+        assert len(_seen(chapter)["suggestions"]["char-01"]) == 1

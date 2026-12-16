@@ -8,7 +8,6 @@ from collections.abc import Callable
 from pathlib import Path
 
 from ..loop import JobFailed
-from ..packaged import load_prompt
 from . import claude_writer, evt
 from .bundle import Chapter, Skip, drop_script_sentences, scene_shots
 from .rules import script_runs
@@ -22,12 +21,13 @@ def cast_of(folder: Path, draft: dict, sha: str) -> list[dict]:
     """The characters with a look to match: the reviewed cast when it was confirmed from this draft, else the draft."""
     try:
         doc = json.loads((folder / "bible.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         doc = None
     ours = isinstance(doc, dict) and doc.get("draft_sha256") == sha
     entities = doc.get("entities") if ours else None
     rows = entities if isinstance(entities, list) else draft["entities"]
-    return [e for e in rows if isinstance(e, dict) and e.get("kind") == "character" and e.get("full")]  # fmt: skip
+    return [e for e in rows if isinstance(e, dict) and isinstance(e.get("id"), str)
+            and e.get("kind") == "character" and e.get("full")]  # fmt: skip
 
 
 def described(ch: Chapter, data: Path, s: dict, n: int) -> tuple[list[dict], int] | Skip:
@@ -51,7 +51,7 @@ def matched(answer: object, sent: dict) -> dict[str, dict]:
     out: dict[str, dict] = {}
     rows = answer.get("people") if isinstance(answer, dict) else None
     for p in rows if isinstance(rows, list) else []:
-        if not isinstance(p, dict) or p.get("id") not in ids or not isinstance(p.get("shots"), list):  # fmt: skip
+        if not isinstance(p, dict) or not isinstance(p.get("id"), str) or p["id"] not in ids or not isinstance(p.get("shots"), list):  # fmt: skip
             continue
         mine = {x for x in p["shots"] if isinstance(x, int) and not isinstance(x, bool)} & shots
         if not mine:
@@ -96,11 +96,13 @@ def suggest(
     had and is asked again next time. `save` runs after each answer, so a stop loses none."""
     out, left = dict(before), []
     stop = ""
-    prompt = load_prompt(VERSION)
     looks = {e["id"]: _hash(e["full"]) for e in people}
     for s in ch.scenes:
         scene = s["scene"]
         if s.get("kind") != "movie":
+            continue
+        if not people:
+            left.append(f"{scene}: skipped: no character has a look to match")
             continue
         got = described(ch, data, s, n)
         if isinstance(got, Skip):
@@ -109,8 +111,10 @@ def suggest(
         shots, missing = got
         if missing:
             left.append(f"{scene}: skipped: {missing} of its shots, which have no description")
-        key = _hash([prompt, shots])
+        key = _hash([VERSION, shots])
         old = before.get(scene)
+        if missing and old is not None and old["shots"] != key:
+            continue  # less is known than when it was answered
         if old is None or old["shots"] != key:
             old = {"shots": key, "looks": {}, "people": {}}
         new = [e for e in people if old["looks"].get(e["id"]) != looks[e["id"]]]
@@ -146,7 +150,11 @@ def _person(p: object) -> dict | None:
     if not isinstance(p, dict) or p.get("level") not in (evt.LIKELY, evt.POSSIBLE):
         return None
     shots = p.get("shots")
-    if not isinstance(shots, list) or not shots or not all(type(x) is int for x in shots):
+    if (
+        not isinstance(shots, list)
+        or not shots
+        or not all(type(x) is int and x >= 1 for x in shots)
+    ):
         return None
     return {"shots": shots, "level": p["level"]}
 
@@ -162,16 +170,18 @@ def saved(path: Path, sha: str) -> tuple[dict[str, dict], dict[str, list[dict]]]
         return {}, {}
     movies = {}
     for scene, m in (doc["movies"] if isinstance(doc.get("movies"), dict) else {}).items():
-        if (isinstance(m, dict) and isinstance(m.get("shots"), str) and isinstance(m.get("looks"), dict)
+        if (scene.isascii() and isinstance(m, dict) and isinstance(m.get("shots"), str) and m["shots"].isascii()
+                and isinstance(m.get("looks"), dict)
                 and isinstance(m.get("people"), dict)):  # fmt: skip
-            people = {i: q for i, p in m["people"].items() if (q := _person(p))}
-            whole = len(people) == len(m["people"])
-            movies[scene] = {"shots": m["shots"], "looks": m["looks"] if whole else {}, "people": people}  # fmt: skip
+            people = {i: q for i, p in m["people"].items() if i.isascii() and (q := _person(p))}
+            looks = {i: h for i, h in m["looks"].items() if i.isascii() and isinstance(h, str) and h.isascii()
+                     and (i in people or i not in m["people"])}  # fmt: skip
+            movies[scene] = {"shots": m["shots"], "looks": looks, "people": people}
     every = {}
     for i, rows in (doc["suggestions"] if isinstance(doc.get("suggestions"), dict) else {}).items():
         good = [{"scene": r["scene"], **q} for r in (rows if isinstance(rows, list) else [])
-                if (q := _person(r)) and isinstance(r.get("scene"), str)]  # fmt: skip
-        if good:
+                if (q := _person(r)) and isinstance(r.get("scene"), str) and r["scene"].isascii()]  # fmt: skip
+        if good and i.isascii():
             every[i] = good
     return movies, every
 

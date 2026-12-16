@@ -717,12 +717,19 @@ def _bible_seen(a) -> int:
         sha, left = hashlib.sha256(raw).hexdigest(), []
         path, order = folder / "bible.seen.json", [s["scene"] for s in ch.scenes]
         movies, every = movie_seen.saved(path, sha)
-        if a.evt_dir is None:  # nothing to make the in-engine suggestions from: keep the ones there
-            films = {s["scene"] for s in ch.scenes if s.get("kind") == "movie"}
-            staged = {i: [r for r in v if r["scene"] not in films] for i, v in every.items()}
+        films = {s["scene"] for s in ch.scenes if s.get("kind") == "movie"}
+        movies = {k: v for k, v in movies.items() if k in films}
 
         def save(movies: dict[str, dict]) -> dict[str, list[dict]]:
-            made = movie_seen.joined(staged, movies, order)
+            made = {i: list(v) for i, v in staged.items()}
+            for (
+                i,
+                rows,
+            ) in every.items():  # a scene with no event file and no movie answer keeps its rows
+                made.setdefault(i, []).extend(
+                    r for r in rows if r["scene"] not in evts and r["scene"] not in movies
+                )
+            made = movie_seen.joined(made, movies, order)
             _write(path, {"schema": "bible-seen-v1", "draft_sha256": sha, "suggestions": made,
                           **({"movies": movies} if movies else {})})  # fmt: skip
             return made
