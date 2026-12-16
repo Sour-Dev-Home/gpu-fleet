@@ -113,7 +113,7 @@ updated to point to it.
 | [0106](0106-pass2-written-by-sonnet-through-claude-code.md) | Pass 2 is written by Sonnet through Claude Code, one call per scene; a scene's derived text goes to Anthropic, game lines filtered out | Accepted |
 | [0107](0107-pass2-page-video-beside-the-text-and-draft-saves.md) | The pass 2 page: the video beside the text, unfinished work saved as a draft, a verdict only on sampled texts | Accepted |
 | [0108](0108-ci-pins-terraform-and-its-providers.md) | CI runs one named Terraform and only providers a committed lock file names; a failed `init` stops the step | Accepted |
-| [0109](0109-a-new-chapter-borrows-calibration-and-places-script-only-scenes.md) | A new chapter borrows the nearest chapter's calibration and says so; scenes with lines but no event file are placed by voice | Proposed |
+| [0109](0109-a-new-chapter-borrows-calibration-and-places-script-only-scenes.md) | A new chapter borrows the nearest chapter's calibration and says so; scenes with lines but no event file are placed by voice | Accepted |
 
 The decisions by theme, with the reasoning in short form, are in [docs/decisions.md](../decisions.md).
 

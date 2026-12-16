@@ -1,6 +1,6 @@
 # 0109. A new chapter borrows its calibration, and script-only scenes are placed by voice
 
-**Status:** Proposed
+**Status:** Accepted (by the maintainer, 2026-12-15)
 **Date:** 2026-12-15
 **Amends:** [0048](0048-segmenter-voice-anchors-evt-timing-picture-snap.md) (calibration, scene kinds),
 [0051](0051-chapter-view-and-script-table-contract.md) (the script table's `source`).
