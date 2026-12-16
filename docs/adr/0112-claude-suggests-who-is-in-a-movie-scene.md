@@ -1,6 +1,6 @@
 # 0112. Claude suggests which of the cast are on screen in a movie scene
 
-**Status:** Proposed
+**Status:** Accepted (by the maintainer, 2026-12-16)
 **Date:** 2026-12-16
 **Amends:** [0097](0097-bible-appearances-spoken-and-seen.md) (movie scenes got no suggestions),
 [0106](0106-pass2-written-by-sonnet-through-claude-code.md) (derived text went to Anthropic in pass 2 only) and
