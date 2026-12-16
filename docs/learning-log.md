@@ -2064,3 +2064,13 @@ which fill in the runbook's "Last drilled".
   matched, hours apart, which is what chance looks like; a real scene gave 4 to 28 lines within minutes.
 - **The first real step through the page:** a 25-minute mp4 to eight placed scenes in 2 min 36 s on the CPU (2 min of it
   listening). Two came out with high confidence and six low; the last is the missing scene, stretched over nine minutes.
+- **The first chapter through to export, one 20-second scene with one shot:** describe 18 s, cast draft 7 s, pass 2 10 s,
+  export 1 s. Pass 1 took 24 s with the worker's own code and the local model, but **not through the broker**: the
+  worker's vault needs a password, so the queue, the upload and the fetch are still unrehearsed. The borders, names, cast
+  and review were stand-in answers.
+- **A dead end only a small scene shows:** one shot gives only an opening description, whose importance is fixed. The
+  page rightly had no importance to set, and the export refused the scene because none was confirmed. Every chapter 1
+  scene had other texts, so nothing had hit it. Two places each held half of one rule; now both ask the same function.
+- **A choice stored as a place in a list:** the video picker kept the row number. A video added meanwhile moved the rows,
+  and the page would have recorded another file for good. It keeps the name now. A second review found it, in the round
+  that fixed the first review's findings: a fix round needs its own review.

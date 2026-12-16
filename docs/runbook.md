@@ -1017,6 +1017,8 @@ time.
   stretch it over minutes, marked low confidence. Move or skip it in the borders.
 - Put the video at the top of the footage folder. Optional, for the cast draft: the event files in `evt\` and the
   glossary in `lore\tribes.json`.
+- Pass 1 only queues: start a worker yourself. The PC one asks for the vault password, so nothing can start it unattended.
+- The cast draft waits until every speaker in the chapter has a name decided on the names page.
 - A step that failed shows its last error line; the full output is `review\runs\<chapter>.<step>.log`.
 - Stopping pass 1 leaves its queued jobs in the queue, so a worker keeps taking them. Start waits for them again.
 - To run a finished step again (a new cast draft, say), use its command: the site starts only open steps. A moved border

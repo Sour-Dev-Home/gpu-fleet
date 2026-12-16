@@ -6,8 +6,8 @@
   if (!top) return;
   const P = PipelinePlan, $ = id => document.getElementById(id), esc = P.esc;
   const chapter = top.dataset.chapter, api = `/api/chapter/${encodeURIComponent(chapter)}`;
-  let view = null, chosen = null, key = null, picked = null, videos = null, shots = null, shotsFor = "";
-  let asked = 0, applied = -1, timer = null, failures = 0, sending = false, listing = false, lost = null;
+  let view = null, chosen = null, key = null, picked = null, videos = null, shots = null, shotsFor = "", shotsAsked = 0; // picked: a file's name
+  let asked = 0, applied = -1, timer = null, failures = 0, sending = false, listing = false, relist = true, lost = null;
   const was = {}, drawn = {};
 
   // Set an element's HTML only when it changed.
@@ -47,32 +47,41 @@
 
   function drawVideos(s) {
     if (s.status === "failed") return put("pl-body", "");
-    if (videos === null) {
-      if (listing) return;
+    if (relist && !listing) {
       listing = true;
-      put("pl-body", "");
+      relist = false;
       fetch("/api/videos").then(r => r.ok ? r.json() : Promise.reject(new Error(String(r.status))))
-        .then(r => { videos = r.videos; listing = false; draw(); })
+        .then(r => {
+          videos = r.videos; listing = false;
+          if (!videos.some(v => v.name === picked)) picked = null;
+          draw();
+        })
         .catch(() => { listing = false; toast("Could not list the videos. Reload the page.", true); });
-      return;
     }
+    if (videos === null) return put("pl-body", "");
     if (s.status === "done") {
       const mine = videos.filter(v => v.chapters.includes(chapter));
       return put("pl-body", list(mine.map(v => `<li class="one"><span>${esc(v.name)}</span><span class="v">${v.seconds ? P.clock(v.seconds) : ""}</span></li>`)));
     }
     if (!videos.length) return put("pl-body", '<p class="dim">No video at the top of the data folder.</p>');
-    put("pl-body", `<fieldset class="pl-files"><legend class="sr-only">Video</legend>${videos.map((v, i) =>
-      `<label><input type="radio" name="video" value="${i}"><span>${esc(v.name)}</span>`
+    const had = document.activeElement?.name === "video" ? document.activeElement.value : null;
+    const isNew = put("pl-body", `<fieldset class="pl-files"><legend class="sr-only">Video</legend>${videos.map(v =>
+      `<label><input type="radio" name="video" value="${esc(v.name)}"><span>${esc(v.name)}</span>`
       + `<span class="v">${v.seconds ? P.clock(v.seconds) : ""}${v.chapters.length ? ` · used by ${esc(v.chapters.join(", "))}` : ""}</span></label>`).join("")}</fieldset>`);
+    if (isNew) for (const el of $("pl-body").querySelectorAll("input")) { // a new list keeps the choice and the focus
+      el.checked = el.value === picked;
+      if (el.value === had) el.focus();
+    }
   }
 
   // The scenes' places and pictures: asked again when a step that changes them ends.
   function needShots(tag) {
     if (shotsFor === tag) return shots;
     shotsFor = tag;
+    const seq = ++shotsAsked, newest = () => seq === shotsAsked; // an older answer may land last, even for this tag
     fetch(`${api}/shots`).then(r => r.ok ? r.json() : Promise.reject(new Error(String(r.status))))
-      .then(r => { if (shotsFor === tag) { shots = r.scenes; draw(); } }) // an older answer may land last
-      .catch(() => { if (shotsFor === tag) setTimeout(() => { shotsFor = ""; draw(); }, 5000); });
+      .then(r => { if (newest()) { shots = r.scenes; draw(); } })
+      .catch(() => setTimeout(() => { if (newest()) { shotsFor = ""; draw(); } }, 5000));
     return shots;
   }
 
@@ -153,6 +162,8 @@
   function apply(seq, answer) {
     if (seq < applied) return; // an older answer than the one on the page
     applied = seq;
+    if (lost && $("toast").textContent === lost) toastDismiss(); // an error stays until something takes it away
+    failures = 0; lost = null;
     view = answer;
     draw();
     later(P.nextPoll(view));
@@ -161,11 +172,7 @@
     const seq = ++asked;
     fetch(`${api}/pipeline`)
       .then(r => { if (!r.ok) throw Object.assign(new Error(), { status: r.status }); return r.json(); })
-      .then(r => {
-        if (lost && $("toast").textContent === lost) toastDismiss(); // an error stays until something takes it away
-        failures = 0; lost = null;
-        apply(seq, r);
-      })
+      .then(r => apply(seq, r))
       .catch(e => {
         if (seq < applied) return;
         const next = P.pollError(e.status ?? null, failures++);
@@ -182,11 +189,11 @@
     const kind = act.dataset.do;
     sending = act.disabled = true;
     const sent = kind === "pick"
-      ? post("/api/chapters", { chapter, video: videos[picked.i].name })
+      ? post("/api/chapters", { chapter, video: picked })
       : post(`${api}/steps/${key}/${kind}`);
     sent.then(r => {
       applied = asked; // polls sent before this answer may know less than it
-      if (kind === "pick") videos = null;
+      if (kind === "pick") { videos = null; relist = true; } // the list says which chapter uses each
       apply(++asked, r);
       if (kind === "stop") poll();
       $("pl-h").focus(); // the pressed button is gone
@@ -194,11 +201,11 @@
       .finally(() => { sending = false; act.disabled = false; });
   });
   top.addEventListener("change", e => {
-    if (e.target.name === "video") { picked = { i: Number(e.target.value) }; draw(); }
+    if (e.target.name === "video") { picked = e.target.value; draw(); }
   });
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) return clearTimeout(timer);
-    if (!picked && !listing) videos = null; // a video may have been added meanwhile
+    relist = true; // a video may have been added meanwhile
     poll();
   });
   window.addEventListener("pageshow", e => { if (e.persisted) poll(); }); // Back from a review page

@@ -22,6 +22,8 @@ const SCENES = ["d2-s001", "d2-s002", "d2-s003"];
 const each = (done, total) => SCENES.map((scene, i) => ({ scene, done: done[i], total }));
 let at = "video", over = {}, broken = false, busy = null, shotsFail = 0;
 const posts = [];
+let videos = [{ name: "part-1.mp4", bytes: 1, seconds: 900, chapters: ["d1"] }, { name: "part-2 <b>.mp4", bytes: 1, seconds: 4230, chapters: [] }];
+let holdVideos = null, holdShots = null; // while an array: those requests wait in it
 function answer() {
   const n = at === "end" ? 9 : STEPS.findIndex(s => s[0] === at);
   return { chapter: "d2", busy, steps: STEPS.map(([key, label, unit], i) => {
@@ -52,9 +54,10 @@ try {
       responseHeaders: [{ name: "content-type", value: type }], body: Buffer.from(body).toString("base64") });
     const json = (o, code) => give("application/json", JSON.stringify(o), code);
     if (path === "/chapter/d2/pipeline") return give("text/html; charset=utf-8", shell.stdout);
-    if (path === "/api/videos") return json({ videos: [{ name: "part-1.mp4", bytes: 1, seconds: 900, chapters: ["d1"] }, { name: "part-2 <b>.mp4", bytes: 1, seconds: 4230, chapters: [] }] });
+    if (path === "/api/videos") return holdVideos ? holdVideos.push(() => json({ videos })) : json({ videos });
     if (path.endsWith("/shots") && shotsFail-- > 0) return json({ detail: "no" }, 503);
-    if (path.endsWith("/shots")) return json({ scenes: SCENES.map((scene, i) => ({ scene, start: 60 * i, end: 60 * i + 50, shots: [1, 2, 3, 4].map(k => 60 * i + k) })) });
+    const shots = n => json({ scenes: SCENES.map((scene, i) => ({ scene, start: 60 * i, end: 60 * i + 50, shots: [1, 2, 3, 4].slice(0, n).map(k => 60 * i + k) })) });
+    if (path.endsWith("/shots")) return holdShots ? holdShots.push(shots) : shots(4);
     if (path.startsWith("/media/")) return b.send("Fetch.fulfillRequest", { requestId, responseCode: 200, responseHeaders: [{ name: "content-type", value: "image/svg+xml" }], body: PIXEL });
     if (request.method === "POST") {
       posts.push([path, request.postData]);
@@ -100,9 +103,26 @@ try {
   const linked = () => b.js("document.getElementById('pl-chapter').offsetWidth > 0");
   check("no link to a chapter page that does not exist yet", !await linked(), await linked());
   await look("1-video");
-  await click(b, "input[name=video][value='1']");
+  // back from adding a video to the folder: the old list stays until the new one is here, and a choice made meanwhile
+  // is the file chosen, not its place in the list
+  holdVideos = [];
+  await b.js("document.dispatchEvent(new Event('visibilitychange')); true");
+  for (let i = 0; i < 40 && !holdVideos.length; i++) await sleep(50);
+  check("the list stays while it is asked for again", holdVideos.length === 1 && await b.js("document.querySelectorAll('input[name=video]').length") === 2, holdVideos.length);
+  await click(b, "input[name=video][value^='part-2']");
+  videos = [{ name: "a-new.mp4", bytes: 1, seconds: 60, chapters: [] }, ...videos];
+  for (const go of holdVideos.splice(0)) go();
+  holdVideos = null;
+  check("a video added meanwhile shows", await b.until("document.querySelectorAll('input[name=video]').length === 3"), await b.js("document.querySelectorAll('input[name=video]').length"));
+  const still = await b.js("document.querySelector('input[name=video]:checked')?.closest('label').textContent ?? null");
+  check("the choice stays on its file", still?.startsWith("part-2 <b>.mp4"), still);
+  broken = true; // a poll fails, then an answer that needs no poll: its notice must not stay
+  await b.js("document.dispatchEvent(new Event('visibilitychange')); true");
+  await b.until("document.getElementById('toast').classList.contains('error')");
   await click(b, "[data-do=pick]");
+  broken = false;
   check("using it moves on to Find scenes", await says("#pl-h", "Find scenes"), await text("#pl-h"));
+  check("the lost connection's notice goes with any answer", await b.until("!document.getElementById('toast').classList.contains('show')", 2000), await text("#toast"));
   check("the picked file is what is sent", posts[0]?.[0] === "/api/chapters" && JSON.parse(posts[0][1]).video === "part-2 <b>.mp4", q(posts[0]));
   check("focus goes to the step's title", await b.js("document.activeElement?.id === 'pl-h'"), await b.js("document.activeElement?.id"));
 
@@ -140,6 +160,19 @@ try {
   over = { ...over, phase: "Fetching results", left: null };
   check("fetching keeps the pictures", await b.until("document.getElementById('pl-phase').textContent.startsWith('Fetching')") && await b.js(`${pics} === 7 && window.__first.isConnected`), await b.js(pics));
   await look("4-pass1");
+  holdShots = []; // pass 1, the scenes, pass 1 again: the first request is answered last, with fewer shots
+  await load();
+  await click(b, "[data-step=scenes]");
+  await click(b, "[data-step=pass1]");
+  for (let i = 0; i < 40 && holdShots.length < 3; i++) await sleep(50);
+  const [first, , last] = holdShots, cells = "document.querySelectorAll('.pl-shots > div').length";
+  check("each visit asks for the shots", holdShots.length === 3, holdShots.length);
+  holdShots = null;
+  last?.(4);
+  await b.until(`${cells} === 12`);
+  first?.(2);
+  await sleep(400);
+  check("a late older answer does not replace the newer one", await b.js(cells) === 12, await b.js(cells));
 
   // ---- 4. a failure, another chapter's run, a lost connection ----
   over = { status: "failed", message: "3 job(s) failed on every try.", done: 9, items: each([4, 4, 1], 4), seconds: 80 };

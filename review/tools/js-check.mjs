@@ -2042,6 +2042,9 @@ test("pipeline: no number where nothing is counted yet", () => {
   assert.equal(count("cast", { total: 1 }), null, "a stand-in total");
   assert.equal(count("pass1", { total: 5, items: uncut }), null, "one scene is not cut yet");
   assert.deepEqual(count("pass1", { status: "running", phase: "Cutting shots", done: 1, total: 2, items: uncut }), { n: "1", of: "of 2 scenes cut" });
+  assert.equal(PP.sub(pstep("pass2", { status: "running", phase: "Writing", total: 0 })), "Running", "no 0% either");
+  assert.equal(PP.sub(pstep("pass1", { status: "running", phase: "Reading shots", done: 4, total: 5, items: uncut })), "Running", "nor a percent of a stand-in");
+  assert.equal(PP.sub(pstep("pass1", { status: "running", phase: "Cutting shots", done: 1, total: 2, items: uncut })), "50%");
   assert.equal(PP.hasGrid(pstep("pass1", { items: uncut })), true, "cut, though nothing is read");
   assert.equal(PP.hasGrid(pstep("pass1", { items: [uncut[0]] })), false);
   assert.equal(PP.action(pstep("video", { status: "failed" }), null, null), null, "no Retry for a file that is gone");

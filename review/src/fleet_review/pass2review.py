@@ -325,6 +325,12 @@ def draft_value(doc: dict, texts, in_texts: dict | None, confirmed: dict[str, st
     return {"model": doc["model"], "prompt_version": doc["prompt_version"], "entries": out}
 
 
+def takes_importance(doc: dict) -> bool:
+    """Whether any text has an importance to confirm. An opening description's is fixed, so a scene with nothing else
+    has none, and the review page shows no control for it."""
+    return any(e["type"] in pass2rules.PROPOSES for e in doc["entries"])
+
+
 def importance_value(doc: dict, confirmed: dict[str, str]) -> dict:
     """The correction value; ValueError unless confirmed covers exactly the box and silent ids with valid values."""
     want = {e["id"]: e for e in doc["entries"] if e["type"] in pass2rules.PROPOSES}
@@ -409,7 +415,7 @@ def queue_items(
             pass2rules.is_hand(doc)
             or trust.get((doc["model"], doc["prompt_version"]), agreement([])).trusted
         )
-        if imp is None and (s.scene in refs or not trusted):
+        if imp is None and takes_importance(doc) and (s.scene in refs or not trusted):
             out.append(item("The importance of this scene's lines is not confirmed yet."))
         if texts is None:
             out.append(item("The pass 2 texts are waiting for you."))

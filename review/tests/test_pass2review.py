@@ -102,6 +102,15 @@ def test_queue_reasons_for_an_unreviewed_reference_scene(scene, data, store):
     assert {IMPORTANCE, TEXTS_WAIT, "Pass 2 flagged this scene: silent-unsure."} <= reasons
 
 
+def test_the_queue_asks_for_no_importance_where_no_text_takes_one(scene, data, store):
+    from fleet_review.sources import load_scenes
+
+    only = {**DOC, "entries": DOC["entries"][:1]}
+    (scene / "pass2.json").write_text(json.dumps(only), encoding="utf-8")
+    reasons = {i.reason for i in pr.queue_items(data, load_scenes(data), store)}
+    assert IMPORTANCE not in reasons and TEXTS_WAIT in reasons
+
+
 def test_confirming_importance_records_both_values_and_clears_the_reason(
     scene, data, store, client
 ):

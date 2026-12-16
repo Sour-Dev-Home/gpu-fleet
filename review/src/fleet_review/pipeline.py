@@ -10,6 +10,7 @@ What the API shows is parsed counts and ids plus one failure line, as for a scen
 """
 
 import functools
+import hashlib
 import json
 import os
 import re
@@ -94,6 +95,17 @@ _LEFT_OUT = re.compile(r"(\S+): (?:skipped|failed):? ?(.*)")
 def _with_jobs(items: list[dict], jobs: dict) -> list[dict]:
     """Pass 1's shots as read by a worker, whether or not their files are here yet."""
     return [{**i, "done": max(i["done"], min(i["total"], jobs.get(i["scene"], 0)))} for i in items]
+
+
+def _cuts(data: Path, scenes) -> dict[str, str | None]:
+    """Which cut of each scene its saved count belongs to: the shot list's hash, None without one."""
+    out = {}
+    for s in scenes:
+        try:
+            out[s] = hashlib.sha256((data / s / PASS1.manifest).read_bytes()).hexdigest()
+        except OSError:
+            out[s] = None
+    return out
 
 
 def _unwritten(scenes: list[str], out: list[str]) -> list[str]:
@@ -366,7 +378,7 @@ class ChapterRunner:
         message = self._private(message) if message else None
         more = {}
         if run.step == "pass1":
-            more["jobs"] = run.jobs
+            more |= {"jobs": run.jobs, "cuts": _cuts(self.data, run.jobs)}
         if (
             run.inputs
         ):  # a run that ended early keeps what it wrote; the next one goes on from there
@@ -522,7 +534,10 @@ class ChapterRunner:
             elif last.get("status") in ("failed", "stopped"):
                 row |= {"status": last["status"], "message": last.get("message")}
                 if key == "pass1" and isinstance(last.get("jobs"), dict):
-                    row["items"] = _with_jobs(row["items"], last["jobs"])
+                    # a scene cut again since, from its own page or by command, has shots nothing has read
+                    cuts, now = last.get("cuts") or {}, _cuts(self.data, last["jobs"])
+                    jobs = {s: n for s, n in last["jobs"].items() if s in cuts and cuts[s] == now[s]}  # fmt: skip
+                    row["items"] = _with_jobs(row["items"], jobs)
                     row["done"] = sum(i["done"] for i in row["items"])
             elif last.get("status") == "running":  # saved as running, but nothing runs
                 row |= {"status": "stopped", "message": RESTARTED}

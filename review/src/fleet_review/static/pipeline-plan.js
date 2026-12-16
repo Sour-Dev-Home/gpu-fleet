@@ -50,7 +50,7 @@
 
   // The small line under a step's name.
   function sub(step) {
-    if (step.status === "running") return `${Math.floor(percent(step))}%`;
+    if (step.status === "running" && count(step)) return `${Math.floor(percent(step))}%`;
     if (step.status === "done" && step.seconds) return clock(step.seconds);
     return PILLS[step.status] && step.status !== "done" ? PILLS[step.status][1] : "";
   }
