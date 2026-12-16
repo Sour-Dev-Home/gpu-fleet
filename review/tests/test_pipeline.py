@@ -597,7 +597,7 @@ def test_unplaced_video_keeps_the_borders_step_open(data, store, client):
     for s in (SCENES[0], SCENES[2]):
         client.post(f"/api/scene/{s['scene']}/borders", json={"action": "confirm"})
     got = disk(data, store)["borders"]
-    assert (got.done, got.total) == (2, 3) and got.note.startswith("1 stretch")
+    assert (got.done, got.total) == (2, 3) and got.note.endswith("1 leftover.")
 
 
 def test_a_moved_border_reopens_pass_1(data, store, client):
