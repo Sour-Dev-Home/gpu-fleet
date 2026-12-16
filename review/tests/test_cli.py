@@ -347,6 +347,21 @@ def test_export_refuses_an_unconfirmed_importance_for_an_untrusted_model(data, s
     assert "ch1-s002: scene card refused: importance not confirmed" in capsys.readouterr().out
 
 
+def test_export_asks_for_no_importance_where_no_text_takes_one(data, store):
+    """A scene with only its opening description: the review page has no importance to set, so none is missing."""
+    from fleet_review import pass2review as pr
+    from test_pass2review import DOC
+
+    d = data / "ch1-s002"
+    d.mkdir(exist_ok=True)
+    (d / "pass2.json").write_text(json.dumps({**DOC, "entries": DOC["entries"][:1]}), "utf-8")
+    sha = pr.load_v2(d)[1]
+    store.add("ch1-s002", pr.TEXTS, "confirm", {"entries": _texts()[:1]}, based_on=sha)
+    assert cli.main(["export", "--data", str(data)]) == 0
+    card = json.loads((d / "scene-card.json").read_text(encoding="utf-8"))
+    assert [e["importance"] for e in card["entries"]] == ["essential"]
+
+
 def test_export_uses_the_model_importance_when_trusted_and_not_a_reference_scene(data, store):
     d = _reviewed_scene(data, store)
     _trust_model(data, store)

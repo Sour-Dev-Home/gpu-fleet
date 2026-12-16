@@ -211,7 +211,8 @@ def facts(
     out = {"video": Fact(1, 1) if source_of(data, chapter) else Fact(0, 1, url=f"/chapter/{chapter}/pipeline")}  # fmt: skip
     if not out["video"].complete and chapter in chapters(data):
         name = _doc(data / chapter / CHAPTER_FILE).get("source") or _doc(data / chapter / "borders.json").get("source")  # fmt: skip
-        out["video"] = Fact(0, 1, note=f"{Path(str(name)).name} is not in the data folder.")
+        gone = f"{Path(str(name)).name} is not in the data folder."
+        out["video"] = Fact(0, 1, note=gone if name else f"{chapter}'s files do not name its video.")  # fmt: skip
     try:
         scenes = load_scenes(data, store)
     except SourceError as e:

@@ -44,7 +44,7 @@ def scene_card(
         return NOT_REVIEWED
     if verdicts and "wrong" in verdicts["entries"].values():
         return "an entry is marked wrong"
-    if need_confirmed and importance is None:
+    if need_confirmed and importance is None and pass2review.takes_importance(doc):
         return "importance not confirmed"
     by = {e["id"]: e for e in texts["entries"]}
     confirmed = {i: x["confirmed"] for i, x in (importance or {"entries": {}})["entries"].items()}

@@ -194,6 +194,56 @@ def test_shots_read_stay_read_while_their_results_come_home_and_after_a_stop(tmp
     r.join()
 
 
+def test_a_scene_cut_again_elsewhere_loses_its_saved_count(tmp_path):
+    def cut(scene, text):
+        (tmp_path / scene).mkdir(exist_ok=True)
+        (tmp_path / scene / R.PASS1.manifest).write_text(text, encoding="utf-8")
+
+    cut("ch1-s001", "old shots")
+    cut("ch1-s002", "its shots")
+    spawn = Spawn(lines={"wait": ["progress: done=2 leased=0 queued=0 dead=0"]}, hold="fetch")
+    r, _ = pass1(tmp_path, spawn)
+    r.start("ch1", "pass1")
+    assert spawn.reached.wait(5)
+    r.stop("ch1", "pass1")
+    r.join()
+    assert [i["done"] for i in row(r, "pass1")["items"]] == [2, 2]
+    cut("ch1-s001", "new shots")  # from its own page, or by command
+    got = row(r, "pass1")
+    assert ([i["done"] for i in got["items"]], got["done"]) == ([0, 2], 2)
+    spawn.hold, spawn.reached = "shots", threading.Event()
+    r.start("ch1", "pass1")
+    assert spawn.reached.wait(5)
+    assert [i["done"] for i in row(r, "pass1")["items"]] == [0, 2]
+    spawn.gate.set()
+    r.join()
+
+
+def test_a_scene_the_run_itself_cuts_anew_starts_from_nothing_read(tmp_path):
+    lists = [tmp_path / s["scene"] / R.PASS1.manifest for s in SCENE]
+    for p in lists:
+        p.parent.mkdir()
+        p.write_text("old shots", encoding="utf-8")
+    spawn = Spawn(lines={"wait": ["progress: done=2 leased=0 queued=0 dead=0"]}, hold="fetch")
+    r, _ = pass1(tmp_path, spawn)
+    r.start("ch1", "pass1")
+    assert spawn.reached.wait(5)
+    r.stop("ch1", "pass1")
+    r.join()
+    spawn.hold, spawn.reached = "shots", threading.Event()
+    r.start("ch1", "pass1")
+    assert spawn.reached.wait(5)
+    lists[0].write_text("new shots", encoding="utf-8")
+    assert [i["done"] for i in row(r, "pass1")["items"]] == [0, 2]
+    r.stop("ch1", "pass1")
+    r.join()
+    assert [i["done"] for i in row(r, "pass1")["items"]] == [0, 2]
+
+
+def test_a_saved_count_is_never_more_than_the_shots_there_are():
+    assert pipeline._with_jobs(SCENE, {"ch1-s001": 9})[0]["done"] == SCENE[0]["total"]
+
+
 def test_describe_names_the_scene_not_the_shot(tmp_path):
     spawn = Spawn(lines={"fleet-describe": [hook("describe", 1, 3, "004-1")]}, hold="fleet-describe")  # fmt: skip
     r, _ = make(tmp_path, facts_at("describe", describe=Fact(0, 5, SCENE)), spawn)
@@ -219,6 +269,33 @@ def test_pass_2_keeps_each_scene_it_wrote_when_it_is_stopped(tmp_path, monkeypat
     r.stop("ch1", "pass2")
     r.join()
     assert r._saved("ch1")["pass2"]["inputs"] == {"ch1-s002": "new-ch1-s002", "ch1-s003": "old"}
+
+
+@pytest.mark.parametrize("stop", [False, True])
+def test_a_change_made_while_pass_2_writes_is_not_taken_as_read(tmp_path, monkeypatch, stop):
+    now = {"is": "before"}
+    monkeypatch.setattr(pipeline_state, "pass2_inputs", lambda data, ch, s: now["is"])
+    told = [{"scene": f"ch1-s00{i}", "done": 0, "total": 1} for i in (1, 2)]
+    lines = [hook("pass2", 0, 2, "ch1-s001"), hook("pass2", 1, 2, "ch1-s002")]
+    spawn = Spawn(lines={"fleet-pass2": lines}, hold="fleet-pass2")
+    r, _ = make(tmp_path, facts_at("pass2", pass2=Fact(0, 2, told)), spawn)
+    r.start("ch1", "pass2")
+    assert spawn.reached.wait(5)
+    now["is"] = "after"
+    if stop:
+        r.stop("ch1", "pass2")
+    else:
+        spawn.gate.set()
+    r.join()
+    assert r._saved("ch1")["pass2"]["inputs"]["ch1-s001"] == "before"
+
+
+def test_a_chapter_that_names_no_video_says_so(data, store):
+    path = data / "ch1" / "borders.json"
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    del doc["source"]
+    path.write_text(json.dumps(doc), encoding="utf-8")
+    assert disk(data, store)["video"].note == "ch1's files do not name its video."
 
 
 def test_a_chapter_whose_video_is_gone_names_it(data, store):

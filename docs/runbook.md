@@ -1017,6 +1017,8 @@ time.
   stretch it over minutes, marked low confidence. Move or skip it in the borders.
 - Put the video at the top of the footage folder. Optional, for the cast draft: the event files in `evt\` and the
   glossary in `lore\tribes.json`.
+- Pass 1 only queues: start a worker yourself. The PC one asks for the vault password, so nothing can start it unattended.
+- The cast draft waits until every speaker in the chapter has a name decided on the names page.
 - A step that failed shows its last error line; the full output is `review\runs\<chapter>.<step>.log`.
 - Stopping pass 1 leaves its queued jobs in the queue, so a worker keeps taking them. Start waits for them again.
 - To run a finished step again (a new cast draft, say), use its command: the site starts only open steps. A moved border
@@ -1221,7 +1223,7 @@ that ends it when the worker process ends in any way, even from Task Manager. On
    the sample.
 6. Export again. A scene gets `scene-card.json` only when its texts are reviewed on the current `pass2.json`, its
    importance is confirmed (required for a reference scene or while the model's agreement is not yet trusted;
-   otherwise the model's importance is used), and no entry is marked wrong; otherwise the export prints
+   otherwise the model's importance is used; a scene with only an opening description has none to confirm), and no entry is marked wrong; otherwise the export prints
    `<scene>: scene card refused: <reason>` and writes nothing. A rerun of pass 2 makes earlier reviews stale.
 
 ## Pass 2 v2: the runner (`fleet-pass2 run`, ADR 0067, 0068, 0106)
