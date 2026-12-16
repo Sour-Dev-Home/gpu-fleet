@@ -1,6 +1,6 @@
 # 0110. A chapter runs from fleet-review, one step at a time
 
-**Status:** Proposed
+**Status:** Accepted (by the maintainer, 2026-12-15)
 **Date:** 2026-12-15
 **Amends:** [0069](0069-runner-broker-signed-admin-transfers.md) (what fleet-review may run).
 

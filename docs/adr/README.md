@@ -114,7 +114,7 @@ updated to point to it.
 | [0107](0107-pass2-page-video-beside-the-text-and-draft-saves.md) | The pass 2 page: the video beside the text, unfinished work saved as a draft, a verdict only on sampled texts | Accepted |
 | [0108](0108-ci-pins-terraform-and-its-providers.md) | CI runs one named Terraform and only providers a committed lock file names; a failed `init` stops the step | Accepted |
 | [0109](0109-a-new-chapter-borrows-calibration-and-places-script-only-scenes.md) | A new chapter borrows the nearest chapter's calibration and says so; scenes with lines but no event file are placed by voice | Accepted |
-| [0110](0110-a-chapter-runs-from-fleet-review-one-step-at-a-time.md) | A chapter runs from fleet-review, video to export: nine fixed steps, one at a time, with progress read from files and one line per item | Proposed |
+| [0110](0110-a-chapter-runs-from-fleet-review-one-step-at-a-time.md) | A chapter runs from fleet-review, video to export: nine fixed steps, one at a time, with progress read from files and one line per item | Accepted |
 
 The decisions by theme, with the reasoning in short form, are in [docs/decisions.md](../decisions.md).
 
