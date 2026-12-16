@@ -27,7 +27,7 @@ the game: `[NEEDS VERIFICATION]`. The fix needs one offset per movie, which the 
 too early.
 
 ## Trade-offs
-| Choice | Alternative | Cost we accept | Revisit if |
+| Chosen | Rejected | What we give up | Revisit when |
 |---|---|---|---|
 | We write the mod's names | The mod learns our ids and `silent` | A second file per scene | Another game's player reads the cards |
 | A separate folder | Change `<scene>/scene-card.json` itself | The two files can differ in date, so the step checks both | Nothing reads our own copy |
