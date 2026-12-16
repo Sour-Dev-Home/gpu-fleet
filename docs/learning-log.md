@@ -2074,6 +2074,16 @@ which fill in the runbook's "Last drilled".
 - **A choice stored as a place in a list:** the video picker kept the row number. A video added meanwhile moved the rows,
   and the page would have recorded another file for good. It keeps the name now. A second review found it, in the round
   that fixed the first review's findings: a fix round needs its own review.
+- **Pass 1 through the broker, with a Colab T4:** one shot took 276 s from Start to result, most of it probably the first
+  model load. The rehearsal also found that fleet-review had no `FLEET_BROKER_URL`, so pass 1 could not have started.
+- **A decision accepted and then forgotten:** chapter 2 introduced Gallica again in full. ADR 0075 had settled it eleven
+  days earlier, "built when a second chapter's bible runs", but nothing pointed back to it when that day came.
+- **What the review of that fix found:** 13 tests passed, yet a confirmed label could be replaced, a merged character split
+  in two again, and pass 2 could stay Done after an earlier cast was drafted again. The tests had one speaker, one earlier
+  chapter and no merges, so none of it could fail. A second review found six more and a third two
+  more. Among them: one located scene dropped the shots of every other scene, the limit of 12 shots could drop the located
+  ones, and a merge was forgotten after a chapter where only one of its names speaks. "Who is the same person" was the
+  hard part: it was right only once it was worked out for all names together, not one name at a time.
 
 ## 2026-12-16: Claude usage rings on the Pipeline page (ADR 0111, Proposed)
 - **Built:** describe and pass 2 show a tokens ring (their share of the chapter's Claude tokens) and, while running, the
@@ -2081,7 +2091,7 @@ which fill in the runbook's "Last drilled".
   limits come from `rate_limit_event` lines in the stream, printed by the worker as `::limits` and kept in memory.
 - **Learned:** a field Claude Code does not document (`unifiedWindows`) can still be used if it is treated as untrusted
   and its loss costs only a ring. Counting every pass 2 run, not the latest, answers "what was spent". Pass 2 had to
-  switch from `json` to `stream-json` to get events at all; its result event is assumed to carry the same fields, and
-  only a real run can show that.
+  switch from `json` to `stream-json` to get events at all; one real call on an invented scene showed its result event
+  carries the same fields. Splitting that stream with `splitlines()` would have broken on U+2028 inside an answer.
 - **Numbers:** measured so far, only pass 2 on chapter 1: about 562,000 tokens (ADR 0106). Describe's total and the
   real share are for the first real run to show; the mockup's 3.3M and 96% were invented. No cost, no extra Claude call.

@@ -1,6 +1,7 @@
 """The chapter pipeline (ADR 0110): what is done is read from disk, one step runs at a time, Stop and a restart keep
 what finished, and no answer carries the admin token or a path a request named."""
 
+import hashlib
 import json
 import sys
 import threading
@@ -908,3 +909,33 @@ def test_shots_are_the_middle_of_each_clip_in_story_order(api, data):
     assert [s["start"] for s in got] == sorted(s["start"] for s in got)
     assert {s["scene"]: s["shots"] for s in got}["ch1-s001"] == [12.0, 14.5]
     assert api.get("/api/chapter/ch9/shots").status_code == 404
+
+
+def test_an_earlier_chapters_confirmed_cast_is_part_of_what_pass_2_reads(tmp_path):
+    for ch in ("ch1", "ch2", "ch10", "d1"):
+        (tmp_path / ch).mkdir()
+
+    def inputs():
+        return [
+            pipeline_state.pass2_inputs(tmp_path, c, f"{c}-s001") for c in ("ch1", "ch2", "ch10")
+        ]
+
+    def changed(name, text):
+        before = inputs()
+        (tmp_path / name).write_text(text, encoding="utf-8")
+        return [a != b for a, b in zip(before, inputs(), strict=True)]
+
+    draft = '{"entities": []}'
+    sha = hashlib.sha256(draft.encode()).hexdigest()
+    assert changed("ch2/bible.json", json.dumps({"draft_sha256": sha})) == [False, True, True]
+    assert changed("ch2/bible.draft.json", draft) == [
+        False,
+        False,
+        False,
+    ]  # the draft it was made from
+    assert changed("ch2/bible.draft.json", "{}") == [
+        False,
+        False,
+        True,
+    ]  # re-drafted: not confirmed now
+    assert changed("d1/bible.json", "{}") == [False, False, False]  # not a chapter to fleet-pass2
