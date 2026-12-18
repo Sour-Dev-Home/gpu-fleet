@@ -559,7 +559,7 @@ def test_pass2_v4_tells_the_model_a_seen_character_is_present_and_silent():
     from fleet_worker.packaged import load_prompt
     from fleet_worker.pass2.config import OPTIONS
 
-    assert run.PROMPT == "pass2-v6"
+    assert run.PROMPT == "pass2-v7"
     prompt = load_prompt(run.PROMPT)
     assert '"via"' in prompt and '"seen"' in prompt and "does not speak" in prompt
     assert OPTIONS["pass2-v4"] == OPTIONS["pass2-v3"]  # only the prompt and the bundle changed
@@ -673,8 +673,8 @@ def test_the_default_version_is_unchanged(inp, tmp_path):
     out = tmp_path / "p.json"
     run.run_scene(inp, lambda b, n: good_answer(inp), "m:1", "d" * 64, CFG, 15.0, out)
     doc = json.loads(out.read_text(encoding="utf-8"))
-    assert doc["prompt_version"] == "pass2-v6" and doc["key"] == bundle.cache_key(
-        inp, "d" * 64, "pass2-v6"
+    assert doc["prompt_version"] == "pass2-v7" and doc["key"] == bundle.cache_key(
+        inp, "d" * 64, "pass2-v7"
     )
     assert "windows" not in doc
 
@@ -1226,3 +1226,141 @@ def test_the_extra_try_after_not_json_is_still_refused_for_a_script_run(inp, tmp
 
     got = run.run_scene(sub, ask, "m:1", "d" * 64, CFG, 15.0, tmp_path / "w.json", partial=True)
     assert got.status == "failed" and "script-run" in got.detail
+
+
+def test_a_fragment_gets_one_repair_then_becomes_a_flag_not_a_failure(inp, tmp_path):
+    # ADR 0114 (amended): a movie cue that is still a fragment after its one repair is flagged like a cap; the export
+    # refuses it until the reviewer fixes it, and the scene's good entries are kept
+    from test_pass2_window import movie_of
+
+    movie = movie_of(inp)
+    stuck = good_answer(movie)
+    silent = [e["id"] for e in movie.skeleton if e["type"] == "silent"]
+    assert silent, "the fixture scene needs a cue"
+    for e in stuck["entries"]:
+        if e["id"] in silent:
+            e["brief"] = "Gulls wheel overhead"
+    calls = []
+
+    def ask(b, note):
+        calls.append(note)
+        return stuck
+
+    got = run.run_scene(movie, ask, "m:1", "d" * 64, CFG, 15.0, tmp_path / "pass2.json")
+    assert len(calls) == 2 and "fragment" in calls[1]  # asked once, repaired once, no second repair
+    assert got.status == "written" and got.first_codes == ["fragment"]
+    doc = json.loads((tmp_path / "pass2.json").read_text(encoding="utf-8"))
+    flag = next(f for f in doc["flags"] if f["flag"] == "fragment")
+    assert [r.split()[0] for r in flag["reasons"]] == silent
+
+
+def _overrun(movie, text="Gulls wheel over the tall masts at dawn."):
+    """Every cue of the scene gets a full sentence of len(text) characters and a gap one character smaller."""
+    sk = [
+        {**e, "fits_chars": len(text) - 1} if e["type"] == "silent" else e for e in movie.skeleton
+    ]
+    movie = dataclasses.replace(movie, skeleton=sk)
+    ids = [e["id"] for e in sk if e["type"] == "silent"]
+    answer = good_answer(movie)
+    for e in answer["entries"]:
+        if e["id"] in ids:
+            e["brief"] = text
+    return movie, answer, ids
+
+
+def test_a_cue_over_its_gap_gets_one_repair_then_the_scene_is_written(inp, tmp_path):
+    from test_pass2_window import movie_of
+
+    movie, stuck, ids = _overrun(movie_of(inp))
+    assert ids, "the fixture scene needs a cue"
+    calls = []
+
+    def ask(b, note):
+        calls.append(note)
+        return stuck
+
+    got = run.run_scene(movie, ask, "m:1", "d" * 64, CFG, 15.0, tmp_path / "pass2.json")
+    assert (
+        len(calls) == 2 and "fits" in calls[1] and "characters;" in calls[1]
+    )  # one repair, no second
+    assert "Gulls" not in calls[1]  # ids and numbers only, never the text
+    assert got.status == "written" and got.first_codes == ["fits"]
+    doc = json.loads((tmp_path / "pass2.json").read_text(encoding="utf-8"))
+    assert any(f["flag"] == "gap-overflow" for f in doc["flags"])  # the existing flag records it
+    assert not any(f["flag"] == "fits" for f in doc["flags"])  # no new flag
+
+
+def test_a_split_scene_cue_over_its_gap_is_repaired_once_and_written(inp, tmp_path):
+    from fleet_worker.pass2 import window
+    from test_pass2_window import answer_for, movie_of, small
+
+    movie, _, ids = _overrun(movie_of(inp))
+    text = "Gulls wheel over the tall masts at dawn."
+    asked = []
+
+    def ask(b, note):
+        asked.append((b, note))
+        a = answer_for(b)
+        for e in a["entries"]:
+            if e["id"] in ids:
+                e["brief"] = text
+        return a
+
+    out = tmp_path / "ch1-s002" / "pass2.json"
+    got = window.run_split(movie, ask, "m:1", "d" * 64, CFG, 15.0, out, budget=small(inp))
+    assert got.status == "written", got.detail
+    repairs = [n for _, n in asked if "fits" in n]
+    doc = json.loads(out.read_text(encoding="utf-8"))
+    names = {f["flag"] for f in doc["flags"]}
+    assert names & {"gap-overflow", "pause-needed"}  # the overrun is recorded by the existing flags
+    assert "fits" not in names  # and no new flag
+    assert repairs, "a window with an overrunning cue is asked to repair it"
+    assert all("Gulls" not in n for n in repairs)
+    # one repair per window, never a second: the cue ids are each asked about at most twice
+    for cue in ids:
+        assert sum(1 for b, _ in asked if cue in [e["id"] for e in b["entries"]]) <= 2
+
+
+def test_a_leftover_fits_does_not_block_the_extra_ask_for_a_missing_id(inp, tmp_path):
+    from test_pass2_window import movie_of
+
+    movie, stuck, ids = _overrun(movie_of(inp))
+    full = good_answer(movie)
+    drop = next(e["id"] for e in full["entries"] if e["id"] not in ids)
+    partial = {"entries": [e for e in stuck["entries"] if e["id"] != drop]}
+    third = {"entries": [e for e in full["entries"] if e["id"] == drop]}
+    replies = [
+        None,
+        partial,
+        third,
+    ]  # not JSON, then JSON missing one id and over its gap, then the id
+    calls = []
+
+    def ask(b, note, ids=None):
+        calls.append(note)
+        return replies[len(calls) - 1]
+
+    got = run.run_scene(movie, ask, "m:1", "d" * 64, CFG, 15.0, tmp_path / "pass2.json")
+    assert len(calls) == 3, got.detail
+    assert got.status == "written", got.detail
+
+
+def test_a_split_scene_fragment_that_survives_the_repair_is_flagged_not_failed(inp, tmp_path):
+    from fleet_worker.pass2 import window
+    from test_pass2_window import answer_for, movie_of, small
+
+    movie = movie_of(inp)
+    cues = [e["id"] for e in movie.skeleton if e["type"] == "silent"]
+
+    def ask(b, note):
+        a = answer_for(b)
+        for e in a["entries"]:
+            if e["id"] in cues:
+                e["brief"] = "Gulls wheel overhead"  # no full stop: a fragment, every time
+        return a
+
+    out = tmp_path / "ch1-s002" / "pass2.json"
+    got = window.run_split(movie, ask, "m:1", "d" * 64, CFG, 15.0, out, budget=small(inp))
+    assert got.status == "written", got.detail
+    doc = json.loads(out.read_text(encoding="utf-8"))
+    assert any(f["flag"] == "fragment" for f in doc["flags"])

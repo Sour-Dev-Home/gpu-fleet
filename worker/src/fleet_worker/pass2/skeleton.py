@@ -49,6 +49,30 @@ def _line_entry(x: dict, key: str, type_: str, shots: list[int], when: float) ->
             "occurrence": x.get("occurrence"), "shots": shots, "_when": when}  # fmt: skip
 
 
+def merge_small_cues(entries: list[dict], starts: dict[int, float], min_chars: float) -> list[dict]:
+    """ADR 0114: a movie cue whose gap holds fewer than min_chars characters gives its shots to the nearest movie cue
+    that has room (by _when; a tie goes to the later one, so a cue never describes ahead of the picture), and is
+    removed. The receiver keeps its own timing and lists the removed cues' `at` in merged_from. With no cue that has
+    room the shots go to the recap. Keep identical to fleet_review.pass2rules.merge_small_cues."""
+    silents = [e for e in entries if e["type"] == "silent"]
+    roomy = [e for e in silents if e["fits_chars"] >= min_chars]
+    small = sorted((e for e in silents if e["fits_chars"] < min_chars), key=lambda e: e["_when"])
+    if not small:
+        return entries
+    recap = next(e for e in entries if e["type"] == "recap")
+    for s in small:
+        to = max(
+            roomy,
+            key=lambda r: (-round(abs(r["_when"] - s["_when"]), 6), r["_when"]),
+            default=recap,
+        )
+        to["shots"] = sorted([*to["shots"], *s["shots"]], key=lambda n: (starts[n], n))
+        if to is not recap:
+            to.setdefault("merged_from", []).append(s["at"])
+    gone = {id(s) for s in small}
+    return [e for e in entries if id(e) not in gone]
+
+
 def build_skeleton(kind: str, start: float, end: float, lines: list[dict], unplaced: list[dict], shots: list[dict],
                    cfg: dict, cps: float, *, choices: frozenset = frozenset(),
                    boxes: dict | None = None) -> dict:  # fmt: skip
@@ -123,6 +147,8 @@ def build_skeleton(kind: str, start: float, end: float, lines: list[dict], unpla
         if k in choices:
             before = max((x["t"] for x in by_time if x["order"] < u["order"]), default=start)
             entries.append(_line_entry({**u, "occurrence": None}, k, "choice", [], before + 1e-6))
+    if kind == "movie":
+        entries = merge_small_cues(entries, starts, cfg["cue_min_chars"])
     unsure_ids = {id(entries[i]) for idx in unsure.values() for i in idx}
     entries.sort(key=lambda e: (e["_when"], RANK[e["type"]]))
     n = 0

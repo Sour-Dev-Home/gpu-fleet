@@ -1785,7 +1785,7 @@ const SCAF = JSON.parse(readFileSync(join(REVIEW, "src", "fleet_review", "scaffo
 const SC = { patterns: SCAF.patterns, allowed: SCAF.allowed_tokens };
 const V2_DIR = join(GOLDEN, "..", "pass2v2");
 const V2_FILES = readdirSync(V2_DIR).filter(f => /^validate-v2-.*\.json$/.test(f)).sort();
-test("editor: the validate-v2 golden files are there", () => assert.equal(V2_FILES.length, 22));
+test("editor: the validate-v2 golden files are there", () => assert.equal(V2_FILES.length, 23));
 for (const f of V2_FILES) {
   const c = JSON.parse(readFileSync(join(V2_DIR, f), "utf8"));
   test(`editor validate: ${f}`, () => {

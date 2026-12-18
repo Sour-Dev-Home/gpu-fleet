@@ -12,7 +12,7 @@ CONFIG_KEYS = (
     "orientation_brief_cap", "orientation_full_cap", "box_brief_cap", "box_full_cap",
     "silent_brief_cap", "silent_full_cap", "choice_brief_cap", "choice_full_cap",
     "card_brief_cap", "card_full_cap", "recap_brief_cap", "recap_full_cap",
-    "silent_min", "silent_shot_min", "bible_label_cap", "bible_full_cap", "bible_candidates",
+    "silent_min", "silent_shot_min", "cue_min_chars", "bible_label_cap", "bible_full_cap", "bible_candidates",
 )  # fmt: skip
 
 # Model options per prompt version: num_ctx and use_mmap=false are the project rule (CLAUDE.md); seed and
@@ -31,7 +31,7 @@ MAX_NUM_CTX = 32768
 WINDOW_BUDGET = (
     10000  # a split scene's window, estimated tokens (ADR 0099: 10k beat 20k on ch1-s001)
 )
-WINDOW_PROMPT = "pass2-v6w"  # the prompt of a split scene's calls (ADR 0099); single-call scenes keep run.PROMPT
+WINDOW_PROMPT = "pass2-v7w"  # the prompt of a split scene's calls (ADR 0099); single-call scenes keep run.PROMPT
 
 OPTIONS: dict[str, dict] = {
     "pass2-v2": {
@@ -84,6 +84,20 @@ OPTIONS: dict[str, dict] = {
         "use_mmap": False,
     },
     "pass2-v6w": {  # v5w's options; the same change for a split scene (ADR 0105)
+        "temperature": 0,
+        "seed": 0,
+        "num_ctx": 16384,
+        "num_predict": 4096,
+        "use_mmap": False,
+    },
+    "pass2-v7": {  # v6's options; the prompt adds the movie cue paragraph (ADR 0114)
+        "temperature": 0,
+        "seed": 0,
+        "num_ctx": 16384,
+        "num_predict": 4096,
+        "use_mmap": False,
+    },
+    "pass2-v7w": {  # v6w's options; the same paragraph for a split scene (ADR 0114)
         "temperature": 0,
         "seed": 0,
         "num_ctx": 16384,

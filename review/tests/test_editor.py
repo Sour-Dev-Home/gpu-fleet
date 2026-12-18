@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 
+import pytest
 from fleet_review import editor, listen, pass2rules
 from fleet_review.sources import SourceError
 from test_listen import make_client, room  # noqa: F401  (fixtures)
@@ -14,6 +15,13 @@ GOLDEN_FAILED = Path(__file__).parent / "golden" / "pass2v2" / "failed-v1.json"
 
 URL = "/api/scene/ch1-s001/edit"
 IDS = ["card", "silent:1", "silent:2", "recap"]
+
+
+@pytest.fixture(autouse=True)
+def keep_every_cue(room):  # noqa: F811
+    """These tests are about drafts, not about merging: the fixture scene's two short gaps stay two cues (ADR 0114)."""
+    (room / "review").mkdir(exist_ok=True)
+    (room / "review" / "pass2-config.json").write_text('{"cue_min_chars": 0}', encoding="utf-8")
 
 
 def start(c, origin="blank"):
@@ -114,10 +122,13 @@ def test_start_from_the_failed_answer_lays_its_texts_on_the_skeleton(make_client
     assert (
         c.post(URL, json={"action": "start", "from": "failed"}).status_code == 409
     )  # no failed file
-    failed_file(room, c, {"silent:1": {"brief": "Tam rows out."}})
+    failed_file(room, c, {"silent:1": {"brief": "Tam rows out to the pier."}})
     p = start(c, "failed")
     by = {e["id"]: e for e in p["draft"]["entries"]}
-    assert p["draft"]["started_from"] == "failed" and by["silent:1"]["brief"] == "Tam rows out."
+    assert (
+        p["draft"]["started_from"] == "failed"
+        and by["silent:1"]["brief"] == "Tam rows out to the pier."
+    )
     assert by["silent:1"]["importance"] == "detail"
     assert any(
         (x["id"], x["code"], x["field"]) == ("silent:1", "name", "brief") for x in p["problems"]
@@ -149,11 +160,13 @@ def test_save_writes_the_texts_and_keeps_hard_problems(make_client, room):  # no
     c = make_client()
     p = start(c)
     body = {"action": "save", "base": p["draft_sha"],
-            "entries": texts(p["draft"], {"silent:1": {"brief": "Tam rows out."}})}  # fmt: skip
+            "entries": texts(p["draft"], {"silent:1": {"brief": "Tam rows out to the pier."}})}  # fmt: skip
     r = c.post(URL, json=body)
     assert r.status_code == 200, r.text
     saved = json.loads((room / "ch1-s001" / listen.DRAFT).read_text(encoding="utf-8"))
-    assert {e["id"]: e["brief"] for e in saved["entries"]}["silent:1"] == "Tam rows out."
+    assert {e["id"]: e["brief"] for e in saved["entries"]}[
+        "silent:1"
+    ] == "Tam rows out to the pier."
     got = r.json()
     assert got["draft_sha"] == editor.sha_of(room / "ch1-s001" / listen.DRAFT) != p["draft_sha"]
     assert any(
@@ -280,7 +293,7 @@ def use(c, p) -> dict:
 
 def test_use_refuses_a_draft_with_a_hard_problem_naming_codes_only(make_client, room):  # noqa: F811
     c = make_client()
-    p = saved(c, {"silent:1": {"brief": "Tam rows out."}})
+    p = saved(c, {"silent:1": {"brief": "Tam rows out to the pier."}})
     r = c.post(URL, json={"action": "use", "base": p["draft_sha"]})
     assert r.status_code == 400 and r.json()["detail"] == "the draft still has problems: name"
     assert not (room / "ch1-s001" / listen.MACHINE).exists()
@@ -481,7 +494,15 @@ def test_stop_refuses_a_model_file_and_undo_stop_refuses_a_rewritten_scene(make_
 
 def test_a_text_over_its_cap_still_becomes_pass2_and_is_flagged(make_client, room):  # noqa: F811
     c = make_client()
-    p = saved(c, {"silent:1": {"brief": "x" * 120, "full": "y" * 130}})
+    p = saved(
+        c,
+        {
+            "silent:1": {
+                "brief": "Gulls wheel over the pier. " * 5,
+                "full": "Gulls wheel over the pier. " * 6,
+            }
+        },
+    )
     use(c, p)
     doc, _ = listen.load_machine(room / "ch1-s001")
     assert {"over-cap", "gap-overflow"} <= {f["flag"] for f in doc["flags"]}

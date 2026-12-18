@@ -2133,3 +2133,21 @@ which fill in the runbook's "Last drilled".
 - **Built:** one `files.replace` for the review app, with five tries over 1 s. The same test then passed 60 times in 60. The
   worker and the broker already did this in two places; a test now keeps a bare `os.replace` out of the app.
 - **Learned:** a flaky test can be a real fault. The same refusal could have hit a reviewer's save.
+
+## 2026-12-18: movie cues that are whole sentences and fit their gap (ADR 0114)
+- **Found by the maintainer listening in game:** cues were too terse to follow. Of 69 exported cues, 27 were fragments,
+  and 25 of those sat in gaps under 2.5 s.
+- **Built:** a cue whose gap fits fewer than 25 characters gives its shots to the nearest cue with room. Prompt v7 asks for
+  one full sentence per cue. A fragment, or a brief longer than its gap allows (`fits`), is asked for once more and
+  then flagged, never failed.
+- **Numbers (Sonnet, three movie scenes, v6 → v7 run 1 → run 2 → run 3):** cues 53 → 38 → 38 → 38; fragments 16 → 3 →
+  0 → 0; cues over their gap 4 → 4 → 4 → 0. Worst slack in run 3 is 0.0 s, so every cue ends before the next line.
+  Run 3 took 117 s for the three scenes; the extra asks cost two scenes one call each.
+- **What did not work:** a prompt fix alone. Run 2 told the writer that fitting comes first and cut the worst overrun
+  from 3.6 s to 1.2 s, but s006's four cues were still 8-18 characters over. Telling it the exact count after it
+  answered worked where asking up front did not.
+- **What the review found:** the new code missed one of six places that sort problems into "fail" and "flag". A scene
+  whose first answer was broken JSON would then have failed on an id the writer could have been asked for. The same gap
+  existed for fragments before this change.
+- **Learned:** a model counts characters badly before writing and well when shown its own count. Check in code, then
+  repair with the number.

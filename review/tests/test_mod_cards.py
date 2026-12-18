@@ -2,11 +2,14 @@
 
 import json
 import shutil
+from pathlib import Path
 
 import pytest
 from fleet_review import cli, export, pipeline_state
 from fleet_review.runner import Runner
 from test_pass2review import DOC
+
+GOLDEN = Path(__file__).parent / "golden" / "pass2v2"
 
 MOVIE = {"schema": "scene-card-v2", "scene": "ch1-s001", "kind": "movie", "firstLineAt": 2.0, "entries": [
     {"id": "card", "type": "card", "seq": 1, "brief": "A yard."},
@@ -220,3 +223,36 @@ def test_a_leftover_is_not_counted_as_a_scene_to_review(data, store, capsys):
     store.add("ch1-x001", "leftover", "set", value, based_on=sha)
     assert "ch1-x001" in export.scene_views(export.load_scenes(data, store), store)
     assert before and waiting() == before
+
+
+def _movie_doc() -> dict:
+    """The movie validate golden as a pass2.json, its one cue holding a folded-in neighbour (ADR 0114)."""
+    case = json.loads((GOLDEN / "validate-v2-movie-valid.json").read_text(encoding="utf-8"))
+    by = {a["id"]: a for a in case["answer"]["entries"]}
+    entries = [
+        {**e, **{k: v for k, v in by[e["id"]].items() if k != "id"}} for e in case["skeleton"]
+    ]
+    entries[1] |= {"at": 6.2, "room": 4.3, "fits_chars": 52, "merged_from": [2.0]}
+    return {"scene": "ch1-s001", "kind": "movie", "checks": case["checks"], "entries": entries}
+
+
+def _card(doc: dict) -> dict:
+    texts = {
+        "entries": [
+            {k: e[k] for k in ("id", "brief", "full", "importance") if k in e}
+            for e in doc["entries"]
+        ]
+    }
+    return export.scene_card(doc, texts, None, None)
+
+
+def test_a_movie_cue_carries_when_it_starts_and_how_much_room_it_has():
+    cue = export.mod_card(_card(_movie_doc()), "demo_001")["entries"][1]
+    assert (
+        cue["type"] == "cue" and cue["at"] == 6.2 and cue["room"] == 4.3
+    )  # seconds; the mod's narration needs both
+
+
+def test_the_exported_card_does_not_carry_what_was_folded_into_a_cue():
+    card = _card(_movie_doc())
+    assert isinstance(card, dict) and not any("merged_from" in e for e in card["entries"])

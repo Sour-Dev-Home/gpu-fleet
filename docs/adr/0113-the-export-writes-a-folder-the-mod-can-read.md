@@ -22,7 +22,9 @@ Both sides had `scene-card-v2` in their docs. Nobody had read an exported file w
 5. The Export step is done only when both files are current and no outdated card is left, so a chapter exported before
    this asks to be exported again.
 
-A movie cue's `at` counts from the start of our cut; the mod compares it with the movie file's own clock. A cut that
+A movie cue also carries `room`, the seconds of free dialogue gap from `at`, so the mod's narration can time and size it
+([0114](0114-pass2-v7-movie-cues-are-full-sentences-and-a-cue-too-small-for-one-joins-its-neighbour.md)); `merged_from`
+stays out of the card. A movie cue's `at` counts from the start of our cut; the mod compares it with the movie file's own clock. A cut that
 starts late would shift every cue, so chapter 1's four movies were checked against the subtitle times in the game's files:
 all start within about 0.2 s of the movie, and need no offset. That the mod's clock in the running game matches those times
 is still `[NEEDS VERIFICATION]`. An in-engine `silent` entry stays `silent`: the mod ignores it (its ADR 0031), and folding

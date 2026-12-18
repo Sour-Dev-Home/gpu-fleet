@@ -359,6 +359,16 @@ def _p(path: str, code: str, message: str) -> dict:
     return {"path": path, "code": code, "message": message}
 
 
+FRAGMENT = "must be one full sentence: at least 4 words, ending with . ! or ?"  # ADR 0114
+END_MARK = re.compile("[.!?…][\"'”’»)\\]}]*$")  # a closing quote or bracket may follow the mark
+
+
+def is_sentence(text: str) -> bool:
+    """A movie cue's brief (ADR 0114): at least 4 words, ending with . ! ? or an ellipsis, then any closing quotes or
+    brackets. Keep identical to fleet_review.pass2rules.is_sentence and the editor's JS copy."""
+    return len(words(text)) >= 4 and END_MARK.search(text.rstrip()) is not None
+
+
 def validate_answer(answer, kind: str, skeleton: list[dict], checks: Checks, cfg: dict, *,
                     draft: bool = False, partial: bool = False) -> list[dict]:  # fmt: skip
     """Everything wrong with an answer ({entries: [{id, brief, full, importance?}]}) for this skeleton; [] when it
@@ -373,6 +383,7 @@ def validate_answer(answer, kind: str, skeleton: list[dict], checks: Checks, cfg
     ):
         return [_p("$", "schema", "the answer is {entries: [...]}")]
     types = {e["id"]: e["type"] for e in skeleton}
+    fits_of = {e["id"]: e.get("fits_chars") for e in skeleton}
     out: list[dict] = []
     seen: set[str] = set()
     items: list[tuple[str, str, str, dict]] = []
@@ -422,6 +433,16 @@ def validate_answer(answer, kind: str, skeleton: list[dict], checks: Checks, cfg
                 if not draft:
                     out.append(_p(path, "empty", f"{eid} {k} is empty"))
                 continue
+            if kind == "movie" and t == "silent" and k == "brief" and not is_sentence(text):
+                out.append(_p(path, "fragment", f"{eid} brief {FRAGMENT}"))
+            fit = fits_of.get(eid)
+            if (
+                kind == "movie" and t == "silent" and k == "brief"
+                and isinstance(fit, (int, float)) and not isinstance(fit, bool) and len(text) > fit
+            ):  # fmt: skip
+                out.append(
+                    _p(path, "fits", f"{eid} brief is {len(text)} characters; {fit} fit its gap")
+                )
             if len(text) > caps[k]:
                 out.append(
                     _p(path, "cap", f"{eid} {k} is {len(text)} characters; the cap is {caps[k]}")

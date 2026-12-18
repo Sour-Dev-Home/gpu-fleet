@@ -1,0 +1,45 @@
+{
+  "config": {},
+  "kind": "movie",
+  "skeleton": [
+    {"id": "card", "seq": 1, "type": "card", "importance": "essential", "shots": []},
+    {"id": "silent:1", "seq": 2, "type": "silent", "after": "demo_001:1", "at": 6.2, "gap": 4.3, "room": 4.3, "shots": [2]},
+    {"id": "silent:2", "seq": 3, "type": "silent", "after": "demo_001:2", "at": 10.0, "gap": 4.0, "room": 4.0, "shots": [3]},
+    {"id": "silent:3", "seq": 4, "type": "silent", "after": "demo_001:2", "at": 14.0, "gap": 4.0, "room": 4.0, "shots": [4]},
+    {"id": "silent:4", "seq": 5, "type": "silent", "after": "demo_001:2", "at": 18.0, "gap": 4.0, "room": 4.0, "shots": [5]},
+    {"id": "silent:5", "seq": 6, "type": "silent", "after": "demo_001:2", "at": 22.0, "gap": 4.0, "room": 4.0, "shots": [6]},
+    {"id": "silent:6", "seq": 7, "type": "silent", "after": "demo_001:2", "at": 26.0, "gap": 4.0, "room": 4.0, "shots": [7]},
+    {"id": "silent:7", "seq": 8, "type": "silent", "after": "demo_001:2", "at": 30.0, "gap": 4.0, "room": 4.0, "shots": [8]},
+    {"id": "silent:8", "seq": 9, "type": "silent", "after": "demo_001:2", "at": 34.0, "gap": 4.0, "room": 4.0, "shots": [9]},
+    {"id": "silent:9", "seq": 10, "type": "silent", "after": "demo_001:2", "at": 38.0, "gap": 4.0, "room": 4.0, "shots": [10]},
+    {"id": "silent:10", "seq": 11, "type": "silent", "after": "demo_001:2", "at": 42.0, "gap": 4.0, "room": 4.0, "shots": [11]},
+    {"id": "recap", "seq": 12, "type": "recap", "importance": "detail", "shots": []}
+  ],
+  "checks": {
+    "guarded": ["Bram", "Ilse"],
+    "shown": {"card": [], "silent:1": [], "silent:2": [], "silent:3": [], "silent:4": [], "silent:5": [], "silent:6": [], "silent:7": [], "silent:8": [], "silent:9": [], "silent:10": [], "recap": []},
+    "script": ["Morning came late to the square.", "Someone left the clock tower open."],
+    "literals": ["silent:1", "demo_001:1", "demo_001"],
+    "marks": []
+  },
+  "answer": {"entries": [
+    {"id": "card", "brief": "Dawn.", "full": "Dawn over a harbour of test-pattern boats."},
+    {"id": "silent:1", "brief": "Gulls.", "full": "Gulls wheel over the masts.", "importance": "detail"},
+    {"id": "silent:2", "brief": "Gulls wheel over the masts", "full": "Gulls wheel over the masts.", "importance": "detail"},
+    {"id": "silent:3", "brief": "Gulls wheel over the masts!", "full": "Gulls wheel over the masts.", "importance": "detail"},
+    {"id": "silent:4", "brief": "Do the gulls wheel over the masts?", "full": "Do the gulls wheel over the masts at dawn?", "importance": "detail"},
+    {"id": "silent:5", "brief": "Gulls wheel overhead.", "full": "Gulls wheel overhead at dawn.", "importance": "detail"},
+    {"id": "silent:6", "brief": "Gulls circle the masts.", "full": "Gulls circle the masts at dawn.", "importance": "detail"},
+    {"id": "silent:7", "brief": "She calls out \"Wait!\"", "full": "Gulls wheel over the masts at dawn, and the tide is out.", "importance": "detail"},
+    {"id": "silent:8", "brief": "Gulls wheel over the masts…", "full": "Gulls wheel over the masts at dawn, and the tide is out.", "importance": "detail"},
+    {"id": "silent:9", "brief": "Gulls wheel over the masts (at dawn.)", "full": "Gulls wheel over the masts at dawn, and the tide is out.", "importance": "detail"},
+    {"id": "silent:10", "brief": "She calls out \"Wait\"", "full": "Gulls wheel over the masts at dawn, and the tide is out.", "importance": "detail"},
+    {"id": "recap", "brief": "Gulls.", "full": "Dawn over the harbour; gulls over the masts."}
+  ]},
+  "expect": [
+    {"path": "$.entries[1].brief", "code": "fragment"},
+    {"path": "$.entries[2].brief", "code": "fragment"},
+    {"path": "$.entries[5].brief", "code": "fragment"},
+    {"path": "$.entries[10].brief", "code": "fragment"}
+  ]
+}

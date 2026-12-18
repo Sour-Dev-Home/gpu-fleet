@@ -299,10 +299,12 @@ def run_split(
     answer = {"entries": [_answered(by[e["id"]]) for e in inp.skeleton]}
     # the whole-scene guard: every per-entry rule already ran inside each window, so this is a safety net
     problems = validate_answer(answer, inp.kind, inp.skeleton, inp.checks, cfg)
-    hard = sorted({p["code"] for p in problems if p["code"] not in runner.SOFT})
+    hard = sorted(
+        {p["code"] for p in problems if p["code"] not in runner.SOFT | runner.FLAG_AFTER_REPAIR}
+    )
     if hard:
         ids = {e["id"] for e in inp.skeleton}
-        bad = [p for p in problems if p["code"] not in runner.SOFT]
+        bad = [p for p in problems if p["code"] not in runner.SOFT | runner.FLAG_AFTER_REPAIR]
         runner.keep_failed(out_path, runner.failed_doc(
             inp, key, model, config.WINDOW_PROMPT, runner.lenient_entries(inp.skeleton, answer),
             runner.problem_ids(bad, answer, ids)))  # fmt: skip

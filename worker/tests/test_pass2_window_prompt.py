@@ -23,8 +23,8 @@ def test_the_window_prompt_is_v4_plus_one_paragraph_about_earlier_entries():
 
 
 def test_the_window_prompt_has_v4s_options_and_v4_stays_the_single_call_prompt():
-    assert config.OPTIONS[config.WINDOW_PROMPT] == config.OPTIONS["pass2-v6"]
-    assert run.PROMPT == "pass2-v6" and config.WINDOW_PROMPT == "pass2-v6w"
+    assert config.OPTIONS[config.WINDOW_PROMPT] == config.OPTIONS["pass2-v7"]
+    assert run.PROMPT == "pass2-v7" and config.WINDOW_PROMPT == "pass2-v7w"
     assert config.WINDOW_BUDGET == 10000
 
 
@@ -55,3 +55,31 @@ def test_v6_prompts_add_the_what_happens_paragraph_and_v5_stays_as_it_was():
     assert config.OPTIONS["pass2-v6w"] == config.OPTIONS["pass2-v5w"]
     assert load_schema("pass2-v6") == load_schema("pass2-v5")
     assert load_schema("pass2-v6w") == load_schema("pass2-v5w")
+
+
+def test_v7_prompts_add_the_movie_cue_paragraph_and_v6_stays_as_it_was():
+    # ADR 0114: a movie cue is one full sentence that fits its gap; in-engine scenes read the same text as v6
+    for old, new in (("pass2-v6", "pass2-v7"), ("pass2-v6w", "pass2-v7w")):
+        text = load_prompt(new)
+        assert "Movie cues:" in text and "Movie cues:" not in load_prompt(old)
+        paragraph = text.split("Movie cues:")[1].split("\n\n")[0]
+        for need in (
+            "one full sentence",
+            "who does what",
+            "where",
+            "fits_chars",
+            "at least 4 words",
+            "single most important action",
+            '"fits_chars" comes first',
+        ):
+            assert need in paragraph
+        body = lambda t: t.split("\n", 2)[2]
+        assert body(text).replace("\n\nMovie cues:" + paragraph, "") == body(load_prompt(old))
+    assert config.OPTIONS["pass2-v7"] == config.OPTIONS["pass2-v6"]
+    assert config.OPTIONS["pass2-v7w"] == config.OPTIONS["pass2-v6w"]
+    assert load_schema("pass2-v7") == load_schema("pass2-v6")
+    assert load_schema("pass2-v7w") == load_schema("pass2-v6w")
+
+
+def test_pass_2_runs_v7():
+    assert run.PROMPT == "pass2-v7" and config.WINDOW_PROMPT == "pass2-v7w"

@@ -41,6 +41,8 @@ def _scene(name, kind, start, end, cuts=(), events=(), confidence="high", reason
     }
 
 
+DEMO_CONFIG = {"cue_min_chars": 0}  # ADR 0114: no cue of the demo's movie merges into another
+
 SCENES = [
     _scene("d1-s001", "movie", 0.0, 12.0, cuts=(4.0, 8.5)),
     _scene("d1-s002", "evt", 12.0, 34.0, cuts=(18.0, 26.5), events=((34.0, "Wp__"),)),
@@ -202,8 +204,8 @@ FAILED_TEXTS = {  # invented; the card names Cass before the game shows her, the
         "Cass watches the harbour.",
         "Cass watches the harbour from the sea wall as the boats come in.",
     ),
-    "silent:1": ("A gull lands.", "A gull lands on the harbour rail."),
-    "silent:2": ("The bell sways.", "The harbour bell sways in the wind."),
+    "silent:1": ("A gull lands on the rail.", "A gull lands on the harbour rail."),
+    "silent:2": ("The bell sways in the wind.", "The harbour bell sways in the wind."),
     "recap": ("", ""),
 }
 # An invented pass2-v2 hand draft for d1-s003, beside the v1 drafts above (v1 coverage stays): its typed entries by
@@ -521,7 +523,7 @@ def _failed_answer(s: dict, rows: list[dict], lines: list[dict], cfg: dict) -> d
 def _write_pass2(data: Path) -> None:
     """names.json, shots, a hand draft per room scene and an invented pass2.json for d1-s002, joined by pass 2's own
     rules; a pass2-v2 typed draft for V2_SCENE; an invented speaker-first bible draft."""
-    cfg = pass2rules.defaults()
+    cfg = {**pass2rules.defaults(), **DEMO_CONFIG}
     (data / "d1" / "names.json").write_text(json.dumps(NAMES, indent=1) + "\n", encoding="utf-8")
     (data / "d1" / "bible.draft.json").write_text(
         json.dumps(_bible_draft(), indent=1) + "\n", encoding="utf-8"
@@ -657,6 +659,10 @@ def build(data: Path, run: Callable[[list[str]], None] | None = None) -> Path:
             "bible.placed.json",
         ):  # the last run's clicks and answers (ADR 0080)
             (data / "d1" / state).unlink(missing_ok=True)
+        # ADR 0114: the movie's two short gaps stay two cues here (the editor pages and checks walk through them)
+        (data / "review" / "pass2-config.json").write_text(
+            json.dumps(DEMO_CONFIG) + "\n", encoding="utf-8"
+        )
     except PermissionError as e:
         raise DemoError(f"{db} is in use; stop the running demo first") from e
     store = Store(db)

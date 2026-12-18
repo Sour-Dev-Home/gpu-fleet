@@ -26,7 +26,7 @@ SAVE_REFUSES = SHAPE | {
 }  # draft=True reports importance only for a value that is not null
 SOFT = frozenset({"cap"})  # as pass 2: a text over its cap is flagged, never refused (ADR 0096)
 ANSWER_FLAGS = frozenset(
-    {"pause-needed", "gap-overflow", "over-cap", "no-importance"}
+    {"pause-needed", "gap-overflow", "over-cap", "no-importance", "fragment"}
 )  # flags made from the texts, rebuilt on Use
 LOCK = threading.Lock()  # one editor write at a time: read, check the hash, write
 CHANGED = "the draft changed in another tab: reload"
@@ -337,6 +337,8 @@ def inputs_sha256(ctx: listen.Context, cfg: dict, cps: float) -> str:
     names) a blank draft gets. The borders count through the skeleton: its rooms and shots are measured from them.
     Not pass 2's cache key: that needs the model digest and the bible slice. EditError when the skeleton cannot be
     built."""
+    # ADR 0114: the key holds today's merged cue layout, so a rate or cue_min_chars that changes which cues exist is a
+    # change (fits_chars itself stays out: a rate that leaves the layout alone is still not a new scene)
     blank = _blank(ctx, cfg, cps)
     skeleton = [{k: v for k, v in e.items() if k not in RATE_FIELDS} for e in skeleton_of(blank)]
     checks = dataclasses.asdict(listen.checks_v2(ctx, blank, cfg))

@@ -23,6 +23,7 @@ FLAG_WORDS = {
     "silent-unsure": "The model was not sure this moment is quiet.",
     "gap-overflow": "The brief may run into the next voice.",
     "over-cap": "A text is longer than its cap: shorten it before export.",  # ADR 0096; the counter shows which
+    "fragment": "A cue is not a full sentence: rewrite it before export.",  # ADR 0114
     "no-importance": "Pass 2 proposed no importance for some texts: set it before export.",  # ADR 0105
 }
 IMPORTANCE_WORDS = (("essential", "Essential", "E"), ("detail", "Detail", "D"))

@@ -11,10 +11,13 @@ from pathlib import Path
 from .bundle import SceneInput, budget, cache_key, checks_doc
 from .rules import IMPORTANCE, PROPOSES, run_in, script_runs, validate_answer
 
-PROMPT = "pass2-v6"  # v5 plus each entry's own shots' descriptions and no dialogue words (ADR 0105); v5 was v4 plus each shot's prose description (ADR 0104); v4 added each bible entity's via, seen or spoken (ADR 0097); v3 added the caps (ADR 0096)
+PROMPT = "pass2-v7"  # v6 plus the movie cue paragraph: one full sentence that fits its gap (ADR 0114); v6 was v5 plus each entry's own shots' descriptions and no dialogue words (ADR 0105); v5 was v4 plus each shot's prose description (ADR 0104); v4 added each bible entity's via, seen or spoken (ADR 0097); v3 added the caps (ADR 0096)
 # problems that flag a written scene instead of failing it: a text over its cap (ADR 0096), and an importance the
 # model did not propose (ADR 0105: it is only a proposal; the export needs the reviewer to confirm every one)
 SOFT = frozenset({"cap", "importance"})
+# a problem the writer is asked once to repair (it is in the repair note), and that flags the scene if it is still there
+# afterwards, instead of failing it: a movie cue that is not a sentence (ADR 0114; the export refuses it until fixed)
+FLAG_AFTER_REPAIR = frozenset({"fragment", "fits"})
 FAILED = "pass2.failed.json"  # a failed scene's last answer, for the scene editor (ADR 0100); never logged
 FAILED_SCHEMA = "pass2-failed-v1"
 HAND = "made by hand"  # the outcome detail of a scene the scene editor made (ADR 0100)
@@ -53,12 +56,14 @@ class Outcome:
 def scene_doc(inp: SceneInput, key: str, model: str, digest: str, version: str, entries: list[dict],
               problems: list[dict], cps: float, cfg: dict) -> dict:  # fmt: skip
     over = [p["message"] for p in problems if p["code"] == "cap"]
+    fragments = [p["message"] for p in problems if p["code"] == "fragment"]
     unproposed = [e["id"] for e in entries if e["type"] in PROPOSES and "importance" not in e]
     doc = {"schema": "pass2-v2", "scene": inp.scene, "kind": inp.kind, "key": key, "model": model,
            "model_digest": digest, "prompt_version": version, "names_sha256": inp.names_sha256,
            "bible_sha256": inp.bible_sha256, "checks": checks_doc(inp.checks),
            "flags": inp.flags + answer_flags(entries, cps, cfg["gap_margin"])
            + ([{"flag": "over-cap", "reasons": over}] if over else [])
+           + ([{"flag": "fragment", "reasons": fragments}] if fragments else [])
            + ([{"flag": "no-importance", "reasons": unproposed}] if unproposed else []), "entries": entries}  # fmt: skip
     if inp.first_line_at is not None:
         doc["firstLineAt"] = inp.first_line_at
@@ -93,6 +98,27 @@ def answer_flags(entries: list[dict], cps: float, margin: float) -> list[dict]:
             )
     return ([{"flag": "pause-needed", "reasons": pause}] if pause else []) + (
         [{"flag": "gap-overflow", "reasons": over}] if over else [])  # fmt: skip
+
+
+def cue_gaps(path: Path, cps: float, margin: float) -> list[dict] | None:
+    """ADR 0114: for the run log, each cue of a written movie scene as numbers only (never the text): id, at, room, brief
+    length in characters, seconds spoken at cps, and slack (room less the margin less the seconds spoken). None for a
+    scene that is not a movie or a file that cannot be read."""
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(doc, dict) or doc.get("kind") != "movie":
+        return None
+    out = []
+    for e in doc.get("entries", []):
+        if e.get("type") != "silent":
+            continue
+        chars = len(e.get("brief", ""))
+        spoken = chars / cps
+        out.append({"id": e["id"], "at": e.get("at"), "room": e["room"], "chars": chars,
+                    "spoken_s": round(spoken, 2), "slack_s": round(e["room"] - margin - spoken, 2)})  # fmt: skip
+    return out
 
 
 def lenient_entries(skeleton: list[dict], answer: dict | None) -> list[dict]:
@@ -423,7 +449,7 @@ def _single_call(inp: SceneInput, ask_fn: Callable[[dict, str], dict | None], mo
             last = answer if answer is not None else last
             problems = check(answer, inp.skeleton)
             asked, returned = len(inp.skeleton), _count(answer)
-            still = [p for p in problems if p["code"] not in SOFT]
+            still = [p for p in problems if p["code"] not in SOFT | FLAG_AFTER_REPAIR]
             if answer is not None and still and all(p["code"] == "missing" for p in still):
                 # ADR 0096 amendment 2 for the whole-answer path too: the repair came back as JSON but left ids out,
                 # so ask once for exactly those (seen on ch1-s003, 2026-12-11)
@@ -482,7 +508,7 @@ def _single_call(inp: SceneInput, ask_fn: Callable[[dict, str], dict | None], mo
                 answer = {"entries": sorted([*kept.values(), *got], key=lambda e: order[e["id"]])}
                 last = answer
                 problems = check(answer, inp.skeleton)
-    hard = [p for p in problems if p["code"] not in SOFT]
+    hard = [p for p in problems if p["code"] not in SOFT | FLAG_AFTER_REPAIR]
     if hard:
         keep_failed(out_path, failed_doc(inp, key, model, version, lenient_entries(inp.skeleton, last),
                                          problem_ids(hard, answer, set(order))))  # fmt: skip
@@ -560,7 +586,7 @@ def run_scene(inp: SceneInput, ask_fn: Callable[[dict, str], dict | None], model
         problems = (validate_answer(answer, inp.kind, inp.skeleton, inp.checks, cfg, partial=partial)
                     if answer is not None
                     else [{"path": "$", "code": "json", "message": "not JSON"}])  # fmt: skip
-    hard = [p for p in problems if p["code"] not in SOFT]
+    hard = [p for p in problems if p["code"] not in SOFT | FLAG_AFTER_REPAIR]
     skel_ids = {e["id"] for e in inp.skeleton}
     owners = {_entry_of(p, answer, skel_ids) for p in hard} if answer is not None else {None}
     if hard and None not in owners:
@@ -594,7 +620,7 @@ def run_scene(inp: SceneInput, ask_fn: Callable[[dict, str], dict | None], model
             problems = validate_answer(
                 answer, inp.kind, inp.skeleton, inp.checks, cfg, partial=partial
             )
-            hard = [p for p in problems if p["code"] not in SOFT]
+            hard = [p for p in problems if p["code"] not in SOFT | FLAG_AFTER_REPAIR]
     if hard:
         return Outcome(
             inp.scene,

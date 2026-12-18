@@ -318,6 +318,18 @@ def test_an_over_cap_flag_says_in_plain_words_what_to_do(scene, client):
     assert "Pass 2 flagged over-cap" not in html
 
 
+def test_a_fragment_flag_says_in_plain_words_what_to_do(scene, client):
+    # ADR 0114: a movie cue still not a sentence after pass 2's one repair is flagged; the page says to rewrite it
+    doc = {
+        **DOC,
+        "flags": [{"flag": "fragment", "reasons": ["silent:1 brief must be one full sentence"]}],
+    }
+    (scene / "pass2.json").write_text(json.dumps(doc), encoding="utf-8")
+    html = page(client)
+    assert "<p>A cue is not a full sentence: rewrite it before export.</p>" in html
+    assert "Pass 2 flagged fragment" not in html
+
+
 def test_labels_and_ids_are_escaped(scene, client):
     doc = json.loads(json.dumps(DOC))
     doc["entries"][1]["label"] = "<b>x</b>'"
