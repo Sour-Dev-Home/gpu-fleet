@@ -549,11 +549,7 @@ def _run(a) -> int:
                     out = runner.Outcome(name, "failed", f"model: {e.reason}", [])
                 failed += out.status == "failed"
                 print(f"{out.scene}: {out.status} {out.detail} ({seconds[0]:.0f} s)")
-        gaps = (
-            runner.cue_gaps(path, cps, cfg["gap_margin"])
-            if out.status in ("written", "cached", "hand")
-            else None
-        )
+        gaps = runner.cue_gaps(path, cps) if out.status in ("written", "cached", "hand") else None
         log = out_root / "review" / "pass2-runs.jsonl"
         log.parent.mkdir(parents=True, exist_ok=True)
         with log.open("a", encoding="utf-8") as f:

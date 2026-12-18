@@ -232,7 +232,8 @@ def _movie_doc() -> dict:
     entries = [
         {**e, **{k: v for k, v in by[e["id"]].items() if k != "id"}} for e in case["skeleton"]
     ]
-    entries[1] |= {"at": 6.2, "room": 4.3, "fits_chars": 52, "merged_from": [2.0]}
+    entries[1] |= {"at": 6.2, "shot_at": 4.0, "silence_after": 1.3, "gap": 4.3, "room": 4.3, "fits_chars": 52,
+                   "merged_from": [2.0]}  # fmt: skip
     return {"scene": "ch1-s001", "kind": "movie", "checks": case["checks"], "entries": entries}
 
 
@@ -246,11 +247,31 @@ def _card(doc: dict) -> dict:
     return export.scene_card(doc, texts, None, None)
 
 
-def test_a_movie_cue_carries_when_it_starts_and_how_much_room_it_has():
+def test_a_movie_cue_carries_when_it_sits_its_shot_and_the_silence_after_it():
+    # ADR 0115: the mod's narration times itself by at and may use shot_at and silence_after
     cue = export.mod_card(_card(_movie_doc()), "demo_001")["entries"][1]
-    assert (
-        cue["type"] == "cue" and cue["at"] == 6.2 and cue["room"] == 4.3
-    )  # seconds; the mod's narration needs both
+    assert cue["type"] == "cue" and (cue["at"], cue["shot_at"], cue["silence_after"]) == (
+        6.2,
+        4.0,
+        1.3,
+    )
+
+
+def test_a_movie_cue_no_longer_carries_the_gap_the_room_or_the_characters_that_fit():
+    cue = export.mod_card(_card(_movie_doc()), "demo_001")["entries"][1]
+    assert not {"gap", "room", "fits_chars", "merged_from"} & set(cue)
+
+
+def test_an_in_engine_entry_keeps_its_room():
+    case = json.loads((GOLDEN / "validate-v2-valid.json").read_text(encoding="utf-8"))
+    by = {a["id"]: a for a in case["answer"]["entries"]}
+    entries = [
+        {**e, **{k: v for k, v in by[e["id"]].items() if k != "id"}} for e in case["skeleton"]
+    ]
+    entries[2] |= {"fits_chars": 105}
+    doc = {"scene": "ch1-s002", "kind": "evt", "checks": case["checks"], "entries": entries}
+    cue = _card(doc)["entries"][2]
+    assert cue["room"] == 7.0 and cue["fits_chars"] == 105
 
 
 def test_the_exported_card_does_not_carry_what_was_folded_into_a_cue():

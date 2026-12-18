@@ -31,8 +31,8 @@ def merged(rows: list[dict]) -> list[dict]:
     return skeleton.merge_small_cues(rows, STARTS, 25)
 
 
-def test_the_minimum_is_a_config_key_of_25():
-    assert CFG["cue_min_chars"] == 25 and "cue_min_chars" in config.CONFIG_KEYS
+def test_the_minimum_is_a_config_key_that_is_off_since_adr_0115():
+    assert CFG["cue_min_chars"] == 0 and "cue_min_chars" in config.CONFIG_KEYS
 
 
 def test_a_small_cue_gives_its_shots_to_the_nearest_cue_with_room():
@@ -85,7 +85,9 @@ def scene(kind: str) -> dict:
         {"event": "demo_001", "order": 4, "t": 23.5, "end": 26.0, "score": 0.9, "label": "b", "occurrence": 2},
     ]  # fmt: skip
     shots = [{"shot": n, "start": s} for n, s in STARTS.items()]
-    return skeleton.build_skeleton(kind, 0.0, 40.0, lines, [], shots, CFG, 15.0)
+    return skeleton.build_skeleton(
+        kind, 0.0, 40.0, lines, [], shots, {**CFG, "cue_min_chars": 25}, 15.0
+    )
 
 
 def test_build_skeleton_merges_small_movie_cues_before_numbering():
@@ -97,7 +99,6 @@ def test_build_skeleton_merges_small_movie_cues_before_numbering():
         ([1, 2], [5.0]),
         ([3, 4], [22.0]),
     ]
-    assert all(e["fits_chars"] >= 25 for e in silents)
 
 
 def test_an_in_engine_scene_is_untouched():

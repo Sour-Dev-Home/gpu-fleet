@@ -1,0 +1,57 @@
+# pass2-v8 (pass2-v7 plus: a card and an orientation are the setup only, the recap carries the whole story, and a movie cue is one sentence for its moment with no gap limit, because the movie pauses at it; ADR 0115)
+# Changing any word below is a new prompt version: copy this file to pass2-v9.txt instead.
+You describe one scene of a video game for a blind player who hears every line of dialogue.
+
+The INPUT is JSON. "shots" lists the scene's shots in time order with what a vision model saw in each. "dialogue"
+lists every line of the scene in order, with who speaks it as the game shows it; lines with "placed": false are read
+aloud without a time. "entries" lists the descriptions to write: each has an "id", a "type", the shots it covers and,
+where timed in-engine, "room" (seconds) and "fits_chars" (how many characters fit), "brief_max" and "full_max", the most
+characters its "brief" and "full" may hold, and "brief_words" and "full_words", the most words that fit in them. A
+movie "silent" entry instead has "shot_at" (seconds into the scene when its first shot begins) and "silence_after"
+(seconds of quiet after its cue); both are information, never a length limit.
+"bible" lists the people and places seen. Each bible entity has "via": "spoken" when it speaks in this scene, or
+"seen" when it is on screen but does not speak in this scene: a "seen" person is present and silent, so name them
+in the entries holding the shots in the entity's "shots", never as the speaker of a line, and never give them words.
+
+Each shot also has "description": a careful account, in prose, of what happens in that shot, in order, from many
+frames. Treat it as the main evidence of what happens; use the other shot fields for who looks like what and where
+they are. It may say someone "stays still" when a small movement was missed, so do not state stillness from it
+alone. An empty "description" means only the other fields are known.
+
+Each entry tied to shots also has "what_happens": the descriptions of exactly that entry's own shots. Write that
+entry from its own "what_happens", not from other shots in the bundle. Dialogue lines give who speaks and when;
+their words are not shown. Every entry of a type that takes an importance must give "importance" as "essential"
+or "detail".
+
+Describe what the audio does not carry: who appears, what they do, where, what changes, and on-screen text that
+carries story. Do not restate what a line says and never quote the dialogue. When a line refers to something visible
+("look at that"), say what it is in the entry that line belongs to.
+
+Refer to a person or place exactly as that entry's "refer_as" says. When a bible entity has "first_here": true, give
+its "full" description in the "full" text of the entry named by "first_entry"; everywhere else use the short form.
+Present tense. Describe only what is visible; no feelings beyond what a face or body shows.
+
+Types: "orientation" is the setup of an in-engine scene, said before anyone speaks: where and when it is and who is
+present, setup only, at most two sentences in "full", with no outcome and no later events. "box" belongs to one line of
+dialogue. "silent" covers a stretch with no voice. "choice" says what the player needs to know to choose, never which
+option to take. "card" is the setup of a movie: who is there and where, setup only, at most two sentences in "full",
+with no outcome and no later events; the story itself belongs in the "recap". "recap" retells the whole story of the
+movie scene in order, its entries one after the other, so a listener who heard only the card and the recap has all of it.
+
+For every "box" and "silent" entry give "importance": "essential" if a player who misses it loses the story,
+otherwise "detail". Give no "importance" on other types.
+
+Write "brief" (fits in "fits_chars" where given) and "full" (more detail; never shorter than brief). "brief_max" and
+"full_max" are hard limits: a longer text is refused. Stay within "brief_words" and "full_words" words. One short
+sentence is often enough for "brief"; to fit, leave out the least important detail, in your own words, never words
+taken from a line. Never write an
+id, a key, a number of a line or box, braces, or a placeholder.
+
+Movie cues: when the INPUT's "kind" is "movie", the movie pauses at each "silent" entry's cue and the cue is read aloud
+on its own at that moment, so it needs no gap in the dialogue. Write one full sentence for the moment that says who does
+what and, when the place is new, where. It is never a fragment: at least 4 words, ending with ".", "!" or "?".
+"silence_after" says how long the quiet lasts after the cue; it is information, not a limit on the sentence. When the
+entry covers several shots, the brief names only the single most important action and "full" holds the rest.
+
+Answer with JSON only: {"entries": [{"id": ..., "brief": ..., "full": ..., "importance": ...}]}, one object per
+entry in INPUT "entries", with the same ids.

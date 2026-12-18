@@ -24,6 +24,7 @@ FLAG_WORDS = {
     "gap-overflow": "The brief may run into the next voice.",
     "over-cap": "A text is longer than its cap: shorten it before export.",  # ADR 0096; the counter shows which
     "fragment": "A cue is not a full sentence: rewrite it before export.",  # ADR 0114
+    "setup": "A card or an orientation runs past two sentences: keep the setup, move the rest to the recap.",  # ADR 0115
     "no-importance": "Pass 2 proposed no importance for some texts: set it before export.",  # ADR 0105
 }
 IMPORTANCE_WORDS = (("essential", "Essential", "E"), ("detail", "Detail", "D"))
@@ -197,6 +198,10 @@ def render(view, doc: dict, texts: dict | None, imp: dict | None, verdicts: dict
         facts = [KIND_WORDS.get(t, t), f"{k + 1} of {n}"]
         if "fits_chars" in e:
             facts.append(f"room for {e['fits_chars']} characters")
+        elif isinstance(
+            e.get("silence_after"), (int, float)
+        ):  # a movie cue (ADR 0115): information, not a limit
+            facts.append(f"{e['silence_after']:g} s of silence after")
         span = span_of(e, shots, lo, hi)
         times = f" data-from={span[0] - clip:.3f} data-to={span[1] - clip:.3f}" if span else ""
         said = f"{clock(span[0] - lo)} to {clock(span[1] - lo)}" if span else ""

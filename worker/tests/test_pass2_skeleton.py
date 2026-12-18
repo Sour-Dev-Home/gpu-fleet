@@ -40,7 +40,9 @@ def test_a_scene_with_no_lines_is_one_opening_stretch():
         "movie", 0.0, 30.0, [], [], [{"shot": 1, "start": 0.0}], config.defaults(), 15.0
     )
     assert [e["type"] for e in got["entries"]] == ["card", "silent", "recap"]
-    assert got["entries"][1]["room"] == 30.0 and got["firstLineAt"] is None
+    cue = got["entries"][1]
+    assert (cue["shot_at"], cue["at"], cue["silence_after"]) == (0.0, 0.0, 30.0)
+    assert got["firstLineAt"] is None
 
 
 def test_silent_reasons_name_keys_never_text():

@@ -369,6 +369,16 @@ def is_sentence(text: str) -> bool:
     return len(words(text)) >= 4 and END_MARK.search(text.rstrip()) is not None
 
 
+SETUP_MAX = 2  # ADR 0115: a card's or an orientation's `full` is the setup only, at most this many sentences
+SENTENCE_END = re.compile(r"[.!?]+(?=\s)")
+
+
+def sentence_count(text: str) -> int:
+    """ADR 0115: the sentences of a text: each . ! or ? (a run counts once) followed by whitespace ends one, and a
+    mark at the very end does not start another. Keep identical to fleet_review.pass2rules.sentence_count."""
+    return len(SENTENCE_END.findall(text.strip())) + 1
+
+
 def validate_answer(answer, kind: str, skeleton: list[dict], checks: Checks, cfg: dict, *,
                     draft: bool = False, partial: bool = False) -> list[dict]:  # fmt: skip
     """Everything wrong with an answer ({entries: [{id, brief, full, importance?}]}) for this skeleton; [] when it
@@ -383,7 +393,6 @@ def validate_answer(answer, kind: str, skeleton: list[dict], checks: Checks, cfg
     ):
         return [_p("$", "schema", "the answer is {entries: [...]}")]
     types = {e["id"]: e["type"] for e in skeleton}
-    fits_of = {e["id"]: e.get("fits_chars") for e in skeleton}
     out: list[dict] = []
     seen: set[str] = set()
     items: list[tuple[str, str, str, dict]] = []
@@ -435,13 +444,13 @@ def validate_answer(answer, kind: str, skeleton: list[dict], checks: Checks, cfg
                 continue
             if kind == "movie" and t == "silent" and k == "brief" and not is_sentence(text):
                 out.append(_p(path, "fragment", f"{eid} brief {FRAGMENT}"))
-            fit = fits_of.get(eid)
-            if (
-                kind == "movie" and t == "silent" and k == "brief"
-                and isinstance(fit, (int, float)) and not isinstance(fit, bool) and len(text) > fit
-            ):  # fmt: skip
+            if t in ("card", "orientation") and k == "full" and sentence_count(text) > SETUP_MAX:
                 out.append(
-                    _p(path, "fits", f"{eid} brief is {len(text)} characters; {fit} fit its gap")
+                    _p(
+                        path,
+                        "setup",
+                        f"{eid} full is {sentence_count(text)} sentences; at most {SETUP_MAX}",
+                    )
                 )
             if len(text) > caps[k]:
                 out.append(

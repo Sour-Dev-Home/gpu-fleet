@@ -1,0 +1,81 @@
+"""ADR 0115: a card's or an orientation's `full` is the setup only, at most two sentences (a `setup` problem, asked once in
+the repair and then flagged), and a movie cue is no longer checked against its gap. Invented data only. The rules also
+run against fleet_worker in worker/tests/test_pass2_setup_rule.py."""
+
+import json
+from pathlib import Path
+
+import pytest
+from fleet_review import pass2rules as rules
+
+GOLDEN = Path(__file__).parent / "golden" / "pass2v2"
+THREE = "Ilse waits at the quay. Bram arrives by boat. They leave together."
+TWO = "Ilse waits at the quay. Bram arrives by boat."
+
+
+def case(name: str) -> dict:
+    return json.loads((GOLDEN / name).read_text(encoding="utf-8"))
+
+
+def problems(c: dict, kind: str | None = None, **edit) -> list[dict]:
+    answer = {"entries": [{**e, **edit.get(e["id"], {})} for e in c["answer"]["entries"]]}
+    return rules.validate_answer(answer, kind or c["kind"], c["skeleton"], rules.Checks(**c["checks"]),
+                                 {**rules.defaults(), **c["config"]})  # fmt: skip
+
+
+def setups(got: list[dict]) -> list[dict]:
+    return [p for p in got if p["code"] == "setup"]
+
+
+def test_a_movie_card_of_three_sentences_is_a_setup_problem_of_numbers_only():
+    got = setups(problems(case("validate-v2-movie-valid.json"), card={"full": THREE}))
+    assert [(p["path"], p["message"]) for p in got] == [
+        ("$.entries[0].full", "card full is 3 sentences; at most 2")
+    ]
+    assert "Ilse" not in got[0]["message"]  # ids and numbers, never the text
+
+
+def test_two_sentences_pass_with_or_without_a_trailing_mark_and_the_brief_is_not_counted():
+    c = case("validate-v2-movie-valid.json")
+    assert not setups(problems(c, card={"full": TWO}))
+    assert not setups(problems(c, card={"full": TWO.rstrip(".")}))
+    assert not setups(problems(c, card={"brief": THREE}))  # only `full` is counted
+
+
+@pytest.mark.parametrize("text, n", [("One. Two! Three?", 3), ("One.  Two.\nThree", 3), ("One... Two. Three", 3),
+                                     ("One. Two.", 2), ("One.", 1), ("A line with no end", 1)])  # fmt: skip
+def test_sentences_end_at_a_dot_bang_or_question_mark_followed_by_space_or_the_end(text, n):
+    assert rules.sentence_count(text) == n
+
+
+def test_a_dot_inside_a_word_or_a_number_is_not_a_sentence_end():
+    assert rules.sentence_count("It is 3.5 metres to the e.g.quay. Done.") == 2
+
+
+def test_the_recap_and_a_cue_may_run_long_only_the_card_is_held_to_two_sentences():
+    c = case("validate-v2-movie-valid.json")
+    assert not setups(problems(c, recap={"full": THREE}, **{"silent:1": {"full": THREE}}))
+
+
+def test_an_orientation_is_held_to_two_sentences_and_a_box_is_not():
+    c = case("validate-v2-valid.json")
+    assert c["kind"] == "evt"
+    first = c["answer"]["entries"][0]["id"]
+    got = setups(problems(c, **{first: {"full": THREE}}))
+    assert [p["message"] for p in got] == [f"{first} full is 3 sentences; at most 2"]
+    other = next(e["id"] for e in c["skeleton"] if e["type"] == "box")
+    assert not setups(problems(c, **{other: {"full": THREE}}))
+
+
+def test_a_movie_cue_over_its_old_gap_is_no_longer_a_problem():
+    c = case("validate-v2-movie-fragment.json")
+    sk = [{**e, "fits_chars": 5} if e["type"] == "silent" else e for e in c["skeleton"]]
+    got = rules.validate_answer(
+        c["answer"], "movie", sk, rules.Checks(**c["checks"]), {**rules.defaults(), **c["config"]}
+    )
+    assert not [p for p in got if p["code"] == "fits"]
+
+
+def test_a_movie_cue_that_is_a_fragment_is_still_a_problem():
+    c = case("validate-v2-movie-fragment.json")
+    assert [p["code"] for p in problems(c) if p["code"] == "fragment"]

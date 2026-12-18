@@ -65,11 +65,11 @@ def test_a_scene_too_big_for_one_call_runs_as_windows_and_logs_it(
     assert cli.main(_args(tmp_path)) == 0
 
     doc = json.loads((tmp_path / "data" / "ch1-s002" / "pass2.json").read_text("utf-8"))
-    assert doc["windows"] >= 2 and doc["prompt_version"] == "pass2-v7w"
-    assert {v for v, _ in run_env} == {"pass2-v7w"}
+    assert doc["windows"] >= 2 and doc["prompt_version"] == "pass2-v8w"
+    assert {v for v, _ in run_env} == {"pass2-v8w"}
     log = _last_log(tmp_path)
     assert log["windows"] >= 2 and log["failed_call"] is None
-    assert log["prompt_version"] == "pass2-v7w"
+    assert log["prompt_version"] == "pass2-v8w"
     out = capsys.readouterr().out
     assert "ch1-s002: written" in out and "courier" not in out
 
@@ -77,11 +77,11 @@ def test_a_scene_too_big_for_one_call_runs_as_windows_and_logs_it(
 def test_a_scene_that_fits_still_runs_as_one_call_with_pass2_v7(tmp_path, run_env):
     assert cli.main(_args(tmp_path)) == 0
     doc = json.loads((tmp_path / "data" / "ch1-s002" / "pass2.json").read_text("utf-8"))
-    assert doc["prompt_version"] == "pass2-v7" and "windows" not in doc
-    assert {v for v, _ in run_env} == {"pass2-v7"}
+    assert doc["prompt_version"] == "pass2-v8" and "windows" not in doc
+    assert {v for v, _ in run_env} == {"pass2-v8"}
     log = _last_log(tmp_path)
     assert log["windows"] is None and log["failed_call"] is None
-    assert log["prompt_version"] == "pass2-v7"
+    assert log["prompt_version"] == "pass2-v8"
 
 
 def test_a_hand_made_pass2_is_skipped_and_logged_as_hand(tmp_path, run_env, capsys):
@@ -97,22 +97,42 @@ def test_a_hand_made_pass2_is_skipped_and_logged_as_hand(tmp_path, run_env, caps
 
 def _movie_file(path, briefs):
     entries = [{"id": "card", "type": "card", "brief": "A yard."}]
-    for n, (at, room, brief) in enumerate(briefs, 1):
+    for n, (at, after, brief) in enumerate(briefs, 1):
         entries.append(
-            {"id": f"silent:{n}", "type": "silent", "at": at, "room": room, "brief": brief}
+            {
+                "id": f"silent:{n}",
+                "type": "silent",
+                "at": at,
+                "silence_after": after,
+                "brief": brief,
+            }
         )
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps({"kind": "movie", "entries": entries}), encoding="utf-8")
 
 
 def test_the_gap_report_lists_each_movie_cue_as_numbers_only(tmp_path):
-    # ADR 0114: id, at, room, brief length, seconds spoken at cps, slack (room - margin - spoken)
+    # ADR 0115: id, at, silence_after, brief length, seconds spoken at cps, slack (silence_after - spoken)
     p = tmp_path / "pass2.json"
     _movie_file(p, [(4.0, 5.0, "x" * 30), (12.5, 2.0, "y" * 45)])
-    got = runner.cue_gaps(p, 15.0, 0.5)
+    got = runner.cue_gaps(p, 15.0)
     assert got == [
-        {"id": "silent:1", "at": 4.0, "room": 5.0, "chars": 30, "spoken_s": 2.0, "slack_s": 2.5},
-        {"id": "silent:2", "at": 12.5, "room": 2.0, "chars": 45, "spoken_s": 3.0, "slack_s": -1.5},
+        {
+            "id": "silent:1",
+            "at": 4.0,
+            "silence_after": 5.0,
+            "chars": 30,
+            "spoken_s": 2.0,
+            "slack_s": 3.0,
+        },
+        {
+            "id": "silent:2",
+            "at": 12.5,
+            "silence_after": 2.0,
+            "chars": 45,
+            "spoken_s": 3.0,
+            "slack_s": -1.0,
+        },
     ]
     assert "x" not in json.dumps(got).replace("silent", "")  # never the text
 
@@ -126,15 +146,30 @@ def test_the_run_log_carries_the_gap_report_of_a_hand_made_movie_scene(tmp_path,
     log = _last_log(tmp_path)
     assert log["status"] == "hand" and run_env == []
     assert log["cue_gaps"] == [
-        {"id": "silent:1", "at": 4.0, "room": 5.0, "chars": 30, "spoken_s": 2.0, "slack_s": 2.5}
+        {
+            "id": "silent:1",
+            "at": 4.0,
+            "silence_after": 5.0,
+            "chars": 30,
+            "spoken_s": 2.0,
+            "slack_s": 3.0,
+        }
     ]
 
 
+def test_a_cue_written_before_adr_0115_reports_no_silence(tmp_path):
+    p = tmp_path / "pass2.json"
+    entries = [{"id": "silent:1", "type": "silent", "at": 4.0, "room": 5.0, "brief": "x" * 30}]
+    p.write_text(json.dumps({"kind": "movie", "entries": entries}), encoding="utf-8")
+    (got,) = runner.cue_gaps(p, 15.0)
+    assert got["silence_after"] is None and got["slack_s"] is None and got["chars"] == 30
+
+
 def test_an_in_engine_scene_or_a_missing_file_has_no_gap_report(tmp_path):
-    assert runner.cue_gaps(tmp_path / "none.json", 15.0, 0.5) is None
+    assert runner.cue_gaps(tmp_path / "none.json", 15.0) is None
     p = tmp_path / "pass2.json"
     p.write_text(json.dumps({"kind": "evt", "entries": []}), encoding="utf-8")
-    assert runner.cue_gaps(p, 15.0, 0.5) is None
+    assert runner.cue_gaps(p, 15.0) is None
 
 
 def test_the_run_log_carries_the_gap_report_of_a_movie_scene(tmp_path, run_env, monkeypatch):
@@ -147,7 +182,14 @@ def test_the_run_log_carries_the_gap_report_of_a_movie_scene(tmp_path, run_env, 
     monkeypatch.setattr(runner, "run_scene", fake)
     assert cli.main(_args(tmp_path)) == 0
     assert _last_log(tmp_path)["cue_gaps"] == [
-        {"id": "silent:1", "at": 4.0, "room": 5.0, "chars": 30, "spoken_s": 2.0, "slack_s": 2.5}
+        {
+            "id": "silent:1",
+            "at": 4.0,
+            "silence_after": 5.0,
+            "chars": 30,
+            "spoken_s": 2.0,
+            "slack_s": 3.0,
+        }
     ]
 
 

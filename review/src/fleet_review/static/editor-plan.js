@@ -12,6 +12,8 @@
   const chars = s => [...String(s)].length; // code points, as Python's len
   const esc = s => String(s).replace(/[\\^$.*+?()[\]{}|/]/g, "\\$&"); // never "-": an invalid escape under u
 
+  // ADR 0115: each . ! or ? (a run counts once) followed by whitespace ends a sentence; a mark at the very end starts none
+  const sentenceCount = text => (String(text).trim().match(/[.!?]+(?=\s)/gu) || []).length + 1;
   function words(text) {
     const flat = String(text).toLowerCase().replace(/['‘’]/g, "");
     return flat.replace(new RegExp(`[^${W}\\s]`, "gu"), " ").split(/\s+/u).filter(Boolean);
@@ -77,6 +79,9 @@
         // ADR 0114: a movie cue is one full sentence (at least 4 words, ending with . ! or ?)
         if (kind === "movie" && t === "silent" && k === "brief" && !(words(text).length >= 4 && /[.!?…]["'”’»)\]}]*$/u.test(text)))
           out.push(problem(path, "fragment", `${id} brief must be one full sentence: at least 4 words, ending with . ! or ?`));
+        // ADR 0115: a card's or an orientation's full is the setup only, at most two sentences
+        if ((t === "card" || t === "orientation") && k === "full" && sentenceCount(text) > 2)
+          out.push(problem(path, "setup", `${id} full is ${sentenceCount(text)} sentences; at most 2`));
         if (chars(text) > caps[k]) out.push(problem(path, "cap", `${id} ${k} is ${chars(text)} characters; the cap is ${caps[k]}`));
         const ok = new Set((checks.shown[id] || []).map(x => x.toLowerCase()));
         const bad = [...new Set(namesIn(text, checks.guarded, checks.exact || []).filter(x => !ok.has(x.toLowerCase())))].sort();
@@ -168,7 +173,7 @@
   // seconds from the scene's start: a quiet moment its gap; the card the scene's head, up to the first line; the
   // recap the whole scene it sums up
   function spanOf(e, firstLineAt, dur) {
-    if (e.type === "silent") return [r3(e.at), r3(e.at + (e.gap ?? e.room))];
+    if (e.type === "silent") return [r3(e.at), r3(e.at + (e.silence_after ?? e.gap ?? e.room))];  // ADR 0115: a cue's silence_after
     if (e.type === "card") return [0, r3(firstLineAt ?? dur)];
     return [0, r3(dur)];
   }
@@ -211,6 +216,7 @@
     if (p.code === "script-run") return `repeats ${p.run.length} or more script words: “${p.run.join(" ")}”.`;
     if (p.code === "brief-longer") return "brief longer than full.";
     if (p.code === "fragment") return "brief must be one full sentence: at least 4 words, ending with . ! or ?";
+    if (p.code === "setup") return "full is the setup only: at most two sentences. Move the rest to the recap.";
     if (p.code === "scaffold") return `${p.field} holds scaffolding: an id, a key or a placeholder.`;
     if (p.code === "empty") return `${p.field} is empty.`;
     if (p.code === "importance") return "needs an importance: essential or detail.";
@@ -220,7 +226,7 @@
   const originText = s => ORIGIN[s] || ORIGIN.blank;
 
   root.EditorPlan = {
-    PROPOSES, USE, SAVE_BLOCKED, NO_SCRIPT, words, runsOf, runIn, namesIn, scaffoldHits, validateAnswer, skeletonOf,
+    PROPOSES, USE, SAVE_BLOCKED, NO_SCRIPT, words, sentenceCount, runsOf, runIn, namesIn, scaffoldHits, validateAnswer, skeletonOf,
     answersOf, check, saveBlocks, rebase, byEntry,
     stateOf, capsOf, counter, factCounts, primaryState, nextProblem, labelOf, spanOf, mss, contextOf, shotNote, shotNotes, noteOf,
     originText,

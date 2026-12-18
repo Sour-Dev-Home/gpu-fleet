@@ -1785,7 +1785,7 @@ const SCAF = JSON.parse(readFileSync(join(REVIEW, "src", "fleet_review", "scaffo
 const SC = { patterns: SCAF.patterns, allowed: SCAF.allowed_tokens };
 const V2_DIR = join(GOLDEN, "..", "pass2v2");
 const V2_FILES = readdirSync(V2_DIR).filter(f => /^validate-v2-.*\.json$/.test(f)).sort();
-test("editor: the validate-v2 golden files are there", () => assert.equal(V2_FILES.length, 23));
+test("editor: the validate-v2 golden files are there", () => assert.equal(V2_FILES.length, 25));
 for (const f of V2_FILES) {
   const c = JSON.parse(readFileSync(join(V2_DIR, f), "utf8"));
   test(`editor validate: ${f}`, () => {
@@ -1919,6 +1919,18 @@ test("editor: a person's appearance shows once per scene, then only what they do
   assert.equal(notes([sh(1, "a tall man in a grey coat"), sh(2, "a tall man in a grey coat")])[1], "a pier");
   assert.equal(notes([sh(1, "a tall man in a grey coat")])[0], "a pier; a tall man in a grey coat");
   assert.deepStrictEqual(notes([]), []);
+});
+
+test("editor: sentences are counted as the Python rule counts them (ADR 0115)", () => {
+  for (const [text, n] of [["One. Two! Three?", 3], ["One.  Two.\nThree", 3], ["One... Two. Three", 3], ["One. Two.", 2],
+    ["One.", 1], ["A line with no end", 1], ["It is 3.5 metres to the e.g.quay. Done.", 2]])
+    assert.equal(EP.sentenceCount(text), n, text);
+  assert.equal(EP.noteOf({ code: "setup", field: "full" }), "full is the setup only: at most two sentences. Move the rest to the recap.");
+});
+
+test("editor: a movie cue spans from its time to the end of its silence (ADR 0115)", () => {
+  const cue = { id: "silent:1", type: "silent", at: 6.2, shot_at: 4.0, silence_after: 1.3, shots: [2], after: "e:1" };
+  assert.deepStrictEqual(plain(EP.spanOf(cue, 2, 12)), [6.2, 7.5]);
 });
 
 test("editor: spans, labels and the context of an entry", () => {

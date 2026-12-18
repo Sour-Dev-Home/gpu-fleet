@@ -20,10 +20,11 @@
   "expect": {
     "entries": [
       {"id": "card", "seq": 1, "type": "card", "importance": "essential", "shots": []},
-      {"id": "silent:1", "seq": 2, "type": "silent", "shots": [2, 3], "after": "demo_001:2", "at": 10.0, "gap": 3.0, "room": 3.0, "fits_chars": 37, "merged_from": [6.2]},
-      {"id": "silent:2", "seq": 3, "type": "silent", "shots": [4], "after": "demo_001:2", "at": 13.0, "gap": 4.0, "room": 4.0, "fits_chars": 52},
-      {"id": "silent:3", "seq": 4, "type": "silent", "shots": [5], "after": "demo_001:2", "at": 17.0, "gap": 3.0, "room": 3.0, "fits_chars": 37},
-      {"id": "recap", "seq": 5, "type": "recap", "importance": "detail", "shots": []}
+      {"id": "silent:1", "seq": 2, "type": "silent", "shots": [2], "after": "demo_001:1", "shot_at": 4.0, "at": 6.2, "silence_after": 1.3},
+      {"id": "silent:2", "seq": 3, "type": "silent", "shots": [3], "after": "demo_001:2", "shot_at": 8.5, "at": 10.0, "silence_after": 10.0},
+      {"id": "silent:3", "seq": 4, "type": "silent", "shots": [4], "after": "demo_001:2", "shot_at": 13.0, "at": 13.0, "silence_after": 7.0},
+      {"id": "silent:4", "seq": 5, "type": "silent", "shots": [5], "after": "demo_001:2", "shot_at": 17.0, "at": 17.0, "silence_after": 3.0},
+      {"id": "recap", "seq": 6, "type": "recap", "importance": "detail", "shots": []}
     ],
     "flags": [],
     "firstLineAt": 3.0

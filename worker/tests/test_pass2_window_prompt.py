@@ -23,8 +23,8 @@ def test_the_window_prompt_is_v4_plus_one_paragraph_about_earlier_entries():
 
 
 def test_the_window_prompt_has_v4s_options_and_v4_stays_the_single_call_prompt():
-    assert config.OPTIONS[config.WINDOW_PROMPT] == config.OPTIONS["pass2-v7"]
-    assert run.PROMPT == "pass2-v7" and config.WINDOW_PROMPT == "pass2-v7w"
+    assert config.OPTIONS[config.WINDOW_PROMPT] == config.OPTIONS["pass2-v8"]
+    assert run.PROMPT == "pass2-v8" and config.WINDOW_PROMPT == "pass2-v8w"
     assert config.WINDOW_BUDGET == 10000
 
 
@@ -81,5 +81,36 @@ def test_v7_prompts_add_the_movie_cue_paragraph_and_v6_stays_as_it_was():
     assert load_schema("pass2-v7w") == load_schema("pass2-v6w")
 
 
-def test_pass_2_runs_v7():
-    assert run.PROMPT == "pass2-v7" and config.WINDOW_PROMPT == "pass2-v7w"
+def test_pass_2_runs_v8():
+    assert run.PROMPT == "pass2-v8" and config.WINDOW_PROMPT == "pass2-v8w"
+
+
+def test_v8_prompts_make_the_card_setup_only_and_free_the_cue_from_its_gap_and_v7_stays_as_it_was():
+    # ADR 0115: card and orientation are setup (at most two sentences), the recap carries the story, a movie cue is a
+    # sentence for its moment because the movie pauses at it; in-engine boxes read as in v7
+    for old, new in (("pass2-v7", "pass2-v8"), ("pass2-v7w", "pass2-v8w")):
+        text, was = load_prompt(new), load_prompt(old)
+        assert "setup only" in text and "at most two sentences" in text and "no outcome" in text
+        assert "retells the whole story" in text or "whole story" in text
+        cues = text.split("Movie cues:")[1].split("\n\n")[0]
+        for need in (
+            "pauses",
+            "one full sentence",
+            "silence_after",
+            "at least 4 words",
+            "single most important action",
+        ):
+            assert need in cues
+        for gone in ("fits its gap", "must fit", "fits_chars"):
+            assert gone not in cues
+        assert "fits_chars" in text  # still told for in-engine entries
+        assert "Movie cues:" in was and "pauses" not in was.split("Movie cues:")[1]
+    assert config.OPTIONS["pass2-v8"] == config.OPTIONS["pass2-v7"]
+    assert config.OPTIONS["pass2-v8w"] == config.OPTIONS["pass2-v7w"]
+    assert load_schema("pass2-v8") == load_schema("pass2-v7")
+    assert load_schema("pass2-v8w") == load_schema("pass2-v7w")
+    assert (
+        load_prompt("pass2-v8w")
+        .rstrip()
+        .endswith(load_prompt("pass2-v7w").rstrip().split("\n\n")[-1])
+    )

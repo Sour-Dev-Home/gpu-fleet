@@ -15,7 +15,7 @@ def cfg_of(case: dict) -> dict:
 
 def test_the_golden_files_are_there():
     # 19 from the brief plus event-id-three-parts (ruling P9), six-words and prose-passes-the-guard (review round)
-    assert len(V2) == 23 and len(V1_JOIN) == 7
+    assert len(V2) == 25 and len(V1_JOIN) == 7
 
 
 @pytest.mark.parametrize("path", V2, ids=lambda p: p.stem)
@@ -293,30 +293,3 @@ def test_a_fragment_is_hard_names_the_entry_and_the_rule_in_the_repair_note_and_
     evt["answer"]["entries"][2]["brief"] = "Gulls."
     got = rules.validate_answer(evt["answer"], evt["kind"], evt["skeleton"], rules.Checks(**evt["checks"]), cfg_of(evt))  # fmt: skip
     assert evt["kind"] == "evt" and not [p for p in got if p["code"] == "fragment"]
-
-
-def test_a_movie_cue_over_its_gap_is_a_fits_problem_and_only_when_it_is_timed_and_a_movie():
-    # ADR 0114 (amended): "Gulls wheel over the masts!" is 27 characters; fits_chars is how many fit its gap
-    case = json.loads(
-        (GOLDEN / "pass2v2" / "validate-v2-movie-fragment.json").read_text(encoding="utf-8")
-    )
-    checks, cfg = rules.Checks(**case["checks"]), cfg_of(case)
-
-    def fits(kind, fits_chars):
-        sk = [
-            {**e, "fits_chars": fits_chars} if e["id"] == "silent:3" else e
-            for e in case["skeleton"]
-        ]
-        if (
-            kind != "movie"
-        ):  # the same cues in an in-engine scene: an orientation instead of card and recap
-            sk = [{**sk[1], "type": "orientation"}, *sk[2:-1]]
-            sk = [{**e, "seq": i} for i, e in enumerate(sk, 1)]
-        got = rules.validate_answer(case["answer"], kind, sk, checks, cfg)
-        return [p for p in got if p["code"] == "fits"]
-
-    over = fits("movie", 26)
-    assert [p["message"] for p in over] == ["silent:3 brief is 27 characters; 26 fit its gap"]
-    assert not fits("movie", 27)  # exactly at the gap fits
-    assert not fits("movie", None)  # an untimed cue has no gap to overrun
-    assert not fits("evt", 26)  # in-engine scenes never carry cues

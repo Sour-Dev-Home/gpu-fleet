@@ -11,13 +11,14 @@ from pathlib import Path
 from .bundle import SceneInput, budget, cache_key, checks_doc
 from .rules import IMPORTANCE, PROPOSES, run_in, script_runs, validate_answer
 
-PROMPT = "pass2-v7"  # v6 plus the movie cue paragraph: one full sentence that fits its gap (ADR 0114); v6 was v5 plus each entry's own shots' descriptions and no dialogue words (ADR 0105); v5 was v4 plus each shot's prose description (ADR 0104); v4 added each bible entity's via, seen or spoken (ADR 0097); v3 added the caps (ADR 0096)
+PROMPT = "pass2-v8"  # v7 plus a setup-only card and orientation, the recap carrying the story, and a movie cue with no gap limit (ADR 0115); v7 was v6 plus the movie cue paragraph: one full sentence that fits its gap (ADR 0114); v6 was v5 plus each entry's own shots' descriptions and no dialogue words (ADR 0105); v5 was v4 plus each shot's prose description (ADR 0104); v4 added each bible entity's via, seen or spoken (ADR 0097); v3 added the caps (ADR 0096)
 # problems that flag a written scene instead of failing it: a text over its cap (ADR 0096), and an importance the
 # model did not propose (ADR 0105: it is only a proposal; the export needs the reviewer to confirm every one)
 SOFT = frozenset({"cap", "importance"})
 # a problem the writer is asked once to repair (it is in the repair note), and that flags the scene if it is still there
-# afterwards, instead of failing it: a movie cue that is not a sentence (ADR 0114; the export refuses it until fixed)
-FLAG_AFTER_REPAIR = frozenset({"fragment", "fits"})
+# afterwards, instead of failing it: a movie cue that is not a sentence (ADR 0114; the export refuses it until fixed),
+# and a card or orientation of more than two sentences (ADR 0115; the reviewer trims it). `fits` ended with ADR 0115.
+FLAG_AFTER_REPAIR = frozenset({"fragment", "setup"})
 FAILED = "pass2.failed.json"  # a failed scene's last answer, for the scene editor (ADR 0100); never logged
 FAILED_SCHEMA = "pass2-failed-v1"
 HAND = "made by hand"  # the outcome detail of a scene the scene editor made (ADR 0100)
@@ -57,6 +58,7 @@ def scene_doc(inp: SceneInput, key: str, model: str, digest: str, version: str, 
               problems: list[dict], cps: float, cfg: dict) -> dict:  # fmt: skip
     over = [p["message"] for p in problems if p["code"] == "cap"]
     fragments = [p["message"] for p in problems if p["code"] == "fragment"]
+    setups = [p["message"] for p in problems if p["code"] == "setup"]
     unproposed = [e["id"] for e in entries if e["type"] in PROPOSES and "importance" not in e]
     doc = {"schema": "pass2-v2", "scene": inp.scene, "kind": inp.kind, "key": key, "model": model,
            "model_digest": digest, "prompt_version": version, "names_sha256": inp.names_sha256,
@@ -64,6 +66,7 @@ def scene_doc(inp: SceneInput, key: str, model: str, digest: str, version: str, 
            "flags": inp.flags + answer_flags(entries, cps, cfg["gap_margin"])
            + ([{"flag": "over-cap", "reasons": over}] if over else [])
            + ([{"flag": "fragment", "reasons": fragments}] if fragments else [])
+           + ([{"flag": "setup", "reasons": setups}] if setups else [])
            + ([{"flag": "no-importance", "reasons": unproposed}] if unproposed else []), "entries": entries}  # fmt: skip
     if inp.first_line_at is not None:
         doc["firstLineAt"] = inp.first_line_at
@@ -89,8 +92,8 @@ def answer_flags(entries: list[dict], cps: float, margin: float) -> list[dict]:
     detail (spec section 6). Rank, never block."""
     pause, over = [], []
     for e in entries:
-        if e["type"] != "silent" or not e.get("brief"):
-            continue
+        if e["type"] != "silent" or not e.get("brief") or "room" not in e:
+            continue  # a movie cue has no room since ADR 0115: the movie pauses for it
         need = len(e["brief"]) / cps
         if need > e["room"] - margin:
             (pause if e.get("importance") == "essential" else over).append(
@@ -100,10 +103,11 @@ def answer_flags(entries: list[dict], cps: float, margin: float) -> list[dict]:
         [{"flag": "gap-overflow", "reasons": over}] if over else [])  # fmt: skip
 
 
-def cue_gaps(path: Path, cps: float, margin: float) -> list[dict] | None:
-    """ADR 0114: for the run log, each cue of a written movie scene as numbers only (never the text): id, at, room, brief
-    length in characters, seconds spoken at cps, and slack (room less the margin less the seconds spoken). None for a
-    scene that is not a movie or a file that cannot be read."""
+def cue_gaps(path: Path, cps: float) -> list[dict] | None:
+    """ADR 0115: for the run log, each cue of a written movie scene as numbers only (never the text): id, at,
+    silence_after, brief length in characters, seconds spoken at cps, and slack (silence_after less the seconds spoken;
+    information only, nothing fails from it). silence_after and slack are None for a cue written before ADR 0115. None
+    for a scene that is not a movie or a file that cannot be read."""
     try:
         doc = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -116,8 +120,10 @@ def cue_gaps(path: Path, cps: float, margin: float) -> list[dict] | None:
             continue
         chars = len(e.get("brief", ""))
         spoken = chars / cps
-        out.append({"id": e["id"], "at": e.get("at"), "room": e["room"], "chars": chars,
-                    "spoken_s": round(spoken, 2), "slack_s": round(e["room"] - margin - spoken, 2)})  # fmt: skip
+        after = e.get("silence_after")
+        out.append({"id": e["id"], "at": e.get("at"), "silence_after": after, "chars": chars,
+                    "spoken_s": round(spoken, 2),
+                    "slack_s": None if after is None else round(after - spoken, 2)})  # fmt: skip
     return out
 
 
