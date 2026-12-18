@@ -127,7 +127,11 @@
         event: e.event !== undefined ? e.event : at > 0 ? e.key.slice(0, at) : undefined,
         order: e.order !== undefined ? e.order : at > 0 ? Number(e.key.slice(at + 1)) : undefined,
       };
-      if (e.type === "silent" && e.at !== undefined) { out.at = e.at; out.gap = e.gap ?? e.room; }
+      // a v8 movie cue (ADR 0115) has no gap or room: it pauses the movie, and its silence_after is the quiet it sits in
+      if (e.type === "silent" && e.at !== undefined) {
+        out.at = e.at; out.gap = e.gap ?? e.room ?? e.silence_after;
+        if (e.gap === undefined && e.room === undefined) out.pauses = true;
+      }
       return out;
     });
     return { summary: { brief: head ? head.brief : "", full: head ? head.full : "" }, lines, typed: sorted };
@@ -159,9 +163,10 @@
       } else if (e.type === "silent") {
         const base = room.kind === "movie" ? zero + e.at
           : e.after && byKey.has(e.after) ? c(byKey.get(e.after).end) + e.offset : zero + (e.offset || 0);
-        if (how === "auto" && Number.isFinite(base) && Number.isFinite(e.room)) {
+        const span = e.room ?? (room.kind === "movie" ? e.silence_after : undefined); // a v8 movie cue: its silence_after
+        if (how === "auto" && Number.isFinite(base) && Number.isFinite(span)) {
           ev.push({ at: base, kind: "gap", key: e.id });
-          ev.push({ at: base + e.room, kind: "gap-end", key: e.id });
+          ev.push({ at: base + span, kind: "gap-end", key: e.id });
         }
       }
     }
