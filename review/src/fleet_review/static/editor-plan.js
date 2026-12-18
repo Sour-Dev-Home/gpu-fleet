@@ -74,6 +74,9 @@
       for (const k of ["brief", "full"]) {
         const text = texts[k], path = `${at}.${k}`;
         if (!text) { if (!draft) out.push(problem(path, "empty", `${id} ${k} is empty`)); continue; }
+        // ADR 0114: a movie cue is one full sentence (at least 4 words, ending with . ! or ?)
+        if (kind === "movie" && t === "silent" && k === "brief" && !(words(text).length >= 4 && /[.!?…]["'”’»)\]}]*$/u.test(text)))
+          out.push(problem(path, "fragment", `${id} brief must be one full sentence: at least 4 words, ending with . ! or ?`));
         if (chars(text) > caps[k]) out.push(problem(path, "cap", `${id} ${k} is ${chars(text)} characters; the cap is ${caps[k]}`));
         const ok = new Set((checks.shown[id] || []).map(x => x.toLowerCase()));
         const bad = [...new Set(namesIn(text, checks.guarded, checks.exact || []).filter(x => !ok.has(x.toLowerCase())))].sort();
@@ -207,6 +210,7 @@
     if (p.code === "name") return `names someone not shown yet: ${p.names.join(", ")}.`;
     if (p.code === "script-run") return `repeats ${p.run.length} or more script words: “${p.run.join(" ")}”.`;
     if (p.code === "brief-longer") return "brief longer than full.";
+    if (p.code === "fragment") return "brief must be one full sentence: at least 4 words, ending with . ! or ?";
     if (p.code === "scaffold") return `${p.field} holds scaffolding: an id, a key or a placeholder.`;
     if (p.code === "empty") return `${p.field} is empty.`;
     if (p.code === "importance") return "needs an importance: essential or detail.";

@@ -328,7 +328,10 @@ def test_demo_resets_the_tuned_numbers(tmp_path, fake_ffmpeg):
     (data / "review" / "speech-rate.json").write_text("{}", encoding="utf-8")
     (data / "review" / "speech-rate.prev.json").write_text("{}", encoding="utf-8")
     build(data, run=fake_ffmpeg)
-    assert not (data / "review" / "pass2-config.json").exists()
+    # the tuned T is gone; the demo keeps its movie's two short cues (ADR 0114), which its pages and checks walk through
+    assert json.loads((data / "review" / "pass2-config.json").read_text(encoding="utf-8")) == {
+        "cue_min_chars": 0
+    }
     assert not (data / "review" / "speech-rate.json").exists()
     assert not (data / "review" / "speech-rate.prev.json").exists()
 

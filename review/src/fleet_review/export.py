@@ -26,7 +26,11 @@ def _write_atomic(target: Path, text: str) -> None:
         raise
 
 
-CARD_DROP = ("shots", "estimated")  # code fields the mod does not read (spec section 5)
+CARD_DROP = (
+    "shots",
+    "estimated",
+    "merged_from",
+)  # code fields the mod does not read (spec section 5; ADR 0114)
 NOT_REVIEWED = "pass 2 not reviewed"
 MOD = "scene-cards"  # <chapter>/scene-cards/<event>/scene-card.json: the folder the mod reads (ADR 0113)
 _EVENT = re.compile(r"[a-z0-9_]+")

@@ -39,8 +39,8 @@ MOVIE = {
             "shots": [2],
             "at": 6.2,
             "gap": 1.3,
-            "brief": "Gulls.",
-            "full": "Gulls over the masts.",
+            "brief": "Gulls wheel over the masts.",
+            "full": "Gulls wheel over the masts at dawn.",
         }
     ],
 }

@@ -75,7 +75,7 @@ def test_a_new_speech_rate_is_not_a_change(make_client, room):  # noqa: F811
     c = make_client()
     made(c, room)
     listen.write_rate(room, {"voice": "Invented voice", "rate_setting": 1.0,
-                             "samples": [{"chars": 90, "seconds": 3.0}]})  # fmt: skip
+                             "samples": [{"chars": 90, "seconds": 5.8}]})  # fmt: skip
     assert stale_items(c) == []
 
 
@@ -138,6 +138,31 @@ def test_the_key_ignores_the_speech_rate_but_not_the_borders(make_client, room, 
     ctx = listen.context(room, scenes, view, chapter_dirs(room, scenes)["ch1"], room / "table")
     cfg = listen.load_config(room)
     key = editor.inputs_sha256(ctx, cfg, 15.0)
-    assert editor.inputs_sha256(ctx, cfg, 30.0) == key
+    assert editor.inputs_sha256(ctx, cfg, 15.5) == key
     later = replace(view, end=replace(view.end, value=view.end.value + 1.0))
     assert editor.inputs_sha256(replace(ctx, view=later), cfg, 15.0) != key
+
+
+def _key_ctx(room, store):  # noqa: F811
+    from fleet_review.chapter import chapter_dirs
+    from fleet_review.sources import load_scenes
+    from fleet_review.state import scene_views
+
+    scenes = load_scenes(room)
+    view = scene_views(scenes, store)["ch1-s001"]
+    return listen.context(room, scenes, view, chapter_dirs(room, scenes)["ch1"], room / "table")
+
+
+def test_the_key_sees_a_different_cue_layout(make_client, room, store):  # noqa: F811
+    """ADR 0114: the merge decides which cues exist, so a layout that differs today is a change (a file made before the
+    merge existed is flagged once)."""
+    ctx = _key_ctx(room, store)
+    cfg = listen.load_config(room)
+    key = editor.inputs_sha256(ctx, {**cfg, "cue_min_chars": 0}, 15.0)
+    assert editor.inputs_sha256(ctx, {**cfg, "cue_min_chars": 100000}, 15.0) != key
+
+
+def test_a_rate_that_changes_the_layout_is_a_change(make_client, room, store):  # noqa: F811
+    ctx = _key_ctx(room, store)
+    cfg = {**listen.load_config(room), "cue_min_chars": 60}
+    assert editor.inputs_sha256(ctx, cfg, 15.0) != editor.inputs_sha256(ctx, cfg, 60.0)

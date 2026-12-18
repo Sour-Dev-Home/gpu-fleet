@@ -15,7 +15,7 @@ def cfg_of(case: dict) -> dict:
 
 def test_the_golden_files_are_there():
     # 19 from the brief plus event-id-three-parts (ruling P9), six-words and prose-passes-the-guard (review round)
-    assert len(V2) == 22 and len(V1_JOIN) == 7
+    assert len(V2) == 23 and len(V1_JOIN) == 7
 
 
 @pytest.mark.parametrize("path", V2, ids=lambda p: p.stem)
@@ -275,3 +275,21 @@ def test_partial_still_applies_the_other_rules(inp):
         for p in rules.validate_answer(answer, inp.kind, part, inp.checks, cfg, partial=True)
     }
     assert "extra" in codes
+
+
+def test_a_fragment_is_hard_names_the_entry_and_the_rule_in_the_repair_note_and_spares_in_engine_scenes():
+    from fleet_worker.pass2 import run
+
+    case = json.loads(
+        (GOLDEN / "pass2v2" / "validate-v2-movie-fragment.json").read_text(encoding="utf-8")
+    )
+    args = (case["kind"], case["skeleton"], rules.Checks(**case["checks"]), cfg_of(case))
+    got = rules.validate_answer(case["answer"], *args)
+    assert "fragment" not in run.SOFT  # soft problems are never repaired
+    note = run._note(got, case["answer"], {e["id"] for e in case["skeleton"]}, set(), 6)
+    assert "silent:1 fragment: silent:1 brief must be one full sentence" in note
+    assert "at least 4 words" in note and "silent:2 fragment" in note and "silent:3" not in note
+    evt = base()  # an in-engine scene: a one-word silent brief is not a fragment there
+    evt["answer"]["entries"][2]["brief"] = "Gulls."
+    got = rules.validate_answer(evt["answer"], evt["kind"], evt["skeleton"], rules.Checks(**evt["checks"]), cfg_of(evt))  # fmt: skip
+    assert evt["kind"] == "evt" and not [p for p in got if p["code"] == "fragment"]

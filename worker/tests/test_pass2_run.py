@@ -559,7 +559,7 @@ def test_pass2_v4_tells_the_model_a_seen_character_is_present_and_silent():
     from fleet_worker.packaged import load_prompt
     from fleet_worker.pass2.config import OPTIONS
 
-    assert run.PROMPT == "pass2-v6"
+    assert run.PROMPT == "pass2-v7"
     prompt = load_prompt(run.PROMPT)
     assert '"via"' in prompt and '"seen"' in prompt and "does not speak" in prompt
     assert OPTIONS["pass2-v4"] == OPTIONS["pass2-v3"]  # only the prompt and the bundle changed
@@ -673,8 +673,8 @@ def test_the_default_version_is_unchanged(inp, tmp_path):
     out = tmp_path / "p.json"
     run.run_scene(inp, lambda b, n: good_answer(inp), "m:1", "d" * 64, CFG, 15.0, out)
     doc = json.loads(out.read_text(encoding="utf-8"))
-    assert doc["prompt_version"] == "pass2-v6" and doc["key"] == bundle.cache_key(
-        inp, "d" * 64, "pass2-v6"
+    assert doc["prompt_version"] == "pass2-v7" and doc["key"] == bundle.cache_key(
+        inp, "d" * 64, "pass2-v7"
     )
     assert "windows" not in doc
 
@@ -1226,3 +1226,29 @@ def test_the_extra_try_after_not_json_is_still_refused_for_a_script_run(inp, tmp
 
     got = run.run_scene(sub, ask, "m:1", "d" * 64, CFG, 15.0, tmp_path / "w.json", partial=True)
     assert got.status == "failed" and "script-run" in got.detail
+
+
+def test_a_fragment_gets_one_repair_then_becomes_a_flag_not_a_failure(inp, tmp_path):
+    # ADR 0114 (amended): a movie cue that is still a fragment after its one repair is flagged like a cap; the export
+    # refuses it until the reviewer fixes it, and the scene's good entries are kept
+    from test_pass2_window import movie_of
+
+    movie = movie_of(inp)
+    stuck = good_answer(movie)
+    silent = [e["id"] for e in movie.skeleton if e["type"] == "silent"]
+    assert silent, "the fixture scene needs a cue"
+    for e in stuck["entries"]:
+        if e["id"] in silent:
+            e["brief"] = "Gulls wheel overhead"
+    calls = []
+
+    def ask(b, note):
+        calls.append(note)
+        return stuck
+
+    got = run.run_scene(movie, ask, "m:1", "d" * 64, CFG, 15.0, tmp_path / "pass2.json")
+    assert len(calls) == 2 and "fragment" in calls[1]  # asked once, repaired once, no second repair
+    assert got.status == "written" and got.first_codes == ["fragment"]
+    doc = json.loads((tmp_path / "pass2.json").read_text(encoding="utf-8"))
+    flag = next(f for f in doc["flags"] if f["flag"] == "fragment")
+    assert [r.split()[0] for r in flag["reasons"]] == silent

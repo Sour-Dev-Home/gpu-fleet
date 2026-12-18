@@ -268,7 +268,7 @@ def answer_for(b):
     for e in b["entries"]:
         a = {
             "id": e["id"],
-            "brief": "A courier waits.",
+            "brief": "A courier waits by the tower.",
             "full": "A courier in a red scarf waits by the tower.",
         }
         if e["type"] in ("box", "silent"):
@@ -306,8 +306,8 @@ def test_a_split_scene_is_written_as_one_pass2_json(inp, tmp_path):
     # the opening call, then the shot windows; `windows` counts the shot windows only
     assert got.status == "written" and got.windows == len(asked) - 1 > 1
     assert [e["id"] for e in doc["entries"]] == [e["id"] for e in inp.skeleton]
-    assert doc["prompt_version"] == "pass2-v6w" and doc["windows"] == got.windows
-    assert doc["key"] == bundle.cache_key(inp, "d" * 64, "pass2-v6w")
+    assert doc["prompt_version"] == "pass2-v7w" and doc["windows"] == got.windows
+    assert doc["key"] == bundle.cache_key(inp, "d" * 64, "pass2-v7w")
     assert asked[0] == window.open_bundle(inp)
     assert (out.parent / "pass2.windows" / "open.json").is_file()
     # window 1 gets no earlier entries from the opening call: the card is not context for silent entries
@@ -517,7 +517,7 @@ def test_a_failed_window_keeps_the_passed_entries_and_the_failing_answer(inp, tm
     assert doc["schema"] == "pass2-failed-v1" and doc["prompt_version"] == config.WINDOW_PROMPT
     assert [e["id"] for e in doc["entries"]] == [e["id"] for e in inp.skeleton]
     briefs = [e["brief"] for e in doc["entries"]]
-    assert "A lantern swings." in briefs and "A courier waits." in briefs
+    assert "A lantern swings." in briefs and "A courier waits by the tower." in briefs
     assert {"field"} <= {p["code"] for p in doc["problems"]}
     assert all(set(p) == {"id", "code"} for p in doc["problems"])
 

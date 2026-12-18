@@ -98,7 +98,7 @@ try {
   await type(1, "brief", "x".repeat(120));
   check("the counter says how far over the cap", await b.js(
     "document.querySelector('#entry-1 .count').textContent") === "120 / 100 · 20 over", await b.js("document.querySelector('#entry-1 .count').textContent"));
-  await type(1, "brief", "A gull lands.");
+  await type(1, "brief", "A gull lands on the rail.");
   await type(0, "brief", "The watcher waits.");
   await type(0, "full", "The watcher waits on the sea wall as the boats come in.");
   s = await S();
@@ -137,7 +137,7 @@ try {
   await tap("#entry-2 [data-act=clear]", "Cleared entry 3");
   check("Clear empties the entry and offers Undo", await b.js("document.getElementById('ta-2-brief').value === '' && !!document.querySelector('#toast .undo')"), await toastText());
   await click(b, "#toast .undo");
-  check("Undo puts the cleared texts back", await b.js("document.getElementById('ta-2-brief').value") === "The bell sways.",
+  check("Undo puts the cleared texts back", await b.js("document.getElementById('ta-2-brief').value") === "The bell sways in the wind.",
         await b.js("document.getElementById('ta-2-brief').value"));
 
   await tap("#primary", "This draft is now the scene's pass 2");

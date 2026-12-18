@@ -15,7 +15,7 @@
   },
   "answer": {"entries": [
     {"id": "card", "brief": "Dawn over a harbour.", "full": "Dawn over a harbour of test-pattern boats."},
-    {"id": "silent:1", "brief": "Gulls.", "full": "Gulls wheel over the masts.", "importance": "detail"},
+    {"id": "silent:1", "brief": "Gulls wheel over the masts.", "full": "Gulls wheel over the masts.", "importance": "detail"},
     {"id": "recap", "brief": "Ilse leaves the harbour.", "full": "Dawn over the harbour; gulls over the masts; Ilse leaves."}
   ]},
   "expect": []

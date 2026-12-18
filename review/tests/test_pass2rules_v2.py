@@ -15,7 +15,7 @@ def cfg(case):
 
 
 def test_the_golden_files_are_there():
-    assert (len(VALIDATE), len(SKELETON), len(BIBLE)) == (22, 13, 5)
+    assert (len(VALIDATE), len(SKELETON), len(BIBLE)) == (23, 13, 5)
 
 
 @pytest.mark.parametrize("path", VALIDATE, ids=lambda p: p.stem)
