@@ -1835,7 +1835,7 @@ const SCAF = JSON.parse(readFileSync(join(REVIEW, "src", "fleet_review", "scaffo
 const SC = { patterns: SCAF.patterns, allowed: SCAF.allowed_tokens };
 const V2_DIR = join(GOLDEN, "..", "pass2v2");
 const V2_FILES = readdirSync(V2_DIR).filter(f => /^validate-v2-.*\.json$/.test(f)).sort();
-test("editor: the validate-v2 golden files are there", () => assert.equal(V2_FILES.length, 25));
+test("editor: the validate-v2 golden files are there", () => assert.equal(V2_FILES.length, 27));
 for (const f of V2_FILES) {
   const c = JSON.parse(readFileSync(join(V2_DIR, f), "utf8"));
   test(`editor validate: ${f}`, () => {
@@ -2202,4 +2202,19 @@ test("pipeline: a ring is an svg with its meaning in words, and its text is esca
   assert.match(html, /stroke-dasharray="182\.9\d 201\.\d+"/);
   assert.match(html, /stroke-dasharray="2\.01 201\.06"/, "an empty ring still shows a sliver");
   assert.ok(!html.includes("<b>"));
+});
+
+test("v8: a pauses cue holds the movie while it is read, even with silence_after 0; an older cue does not", () => {
+  const calls = [];
+  const q = (sw, entries) => ({ sw, entries, named: new Set(), byKey: new Map(),
+    cut: () => {}, say: (text, source, key, hold) => calls.push(`${source} ${key} [${text}]${hold ? " hold" : ""}`) });
+  const zero = [V8[0], { ...V8[1], silence_after: 0 }];
+  const src = LP.sourceOf({ schema: "pass2-v2", entries: zero });
+  const ev = plain(LP.scheduleTyped(MOVIE_V8, zero, SW_AUTO)).find(e => e.key === "silent:1" && e.kind === "gap");
+  LP.speechOf(ev, q({ ...SW_AUTO, movie_pause_for_overflow: true }, src));
+  LP.speechOf(ev, q({ ...SW_AUTO, movie_pause_for_overflow: false }, src));
+  const old = [V8[0], { id: "silent:1", seq: 2, type: "silent", importance: "essential", at: 8, gap: 2, room: 1.5, brief: "A door.", full: "A door.", shots: [2] }];
+  const evOld = plain(LP.scheduleTyped(MOVIE_V8, old, SW_AUTO)).find(e => e.key === "silent:1" && e.kind === "gap");
+  LP.speechOf(evOld, q({ ...SW_AUTO, movie_pause_for_overflow: true }, LP.sourceOf({ schema: "pass2-v2", entries: old })));
+  assert.deepStrictEqual(calls, ["gap silent:1 [A door shuts.] hold", "gap silent:1 [A door shuts.]", "gap silent:1 [A door.]"]);
 });

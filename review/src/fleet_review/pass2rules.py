@@ -804,7 +804,7 @@ def cue_time(
     stretch), never mid-line. The silence lasts to the start of the next spoken line, or to `end` when none follows.
     When that first silence comes after `limit` the cue would land in a later shot: it sits at the end of the line
     playing at t instead (never past limit), has no silence after it, and the third value is True.
-    Keep identical to fleet_review.pass2rules.cue_time."""
+    Keep identical to fleet_worker.pass2.skeleton.cue_time."""
     at = t
     moved = True
     while moved:
@@ -814,7 +814,7 @@ def cue_time(
                 at, moved = b, True
     if limit is not None and round(at, 6) > round(limit, 6):
         ends = [b for a, b in spans if round(a, 6) <= round(t, 6) < round(b, 6)]
-        return min(min(ends), limit), 0.0, True
+        return min(min(ends, default=limit), limit), 0.0, True
     after = min((a for a, _ in spans if round(a, 6) >= round(at, 6)), default=end)
     return at, max(0.0, after - at), False
 

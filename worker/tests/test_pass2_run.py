@@ -1365,3 +1365,49 @@ def test_a_split_scene_fragment_that_survives_the_repair_is_flagged_not_failed(i
     assert got.status == "written", got.detail
     doc = json.loads(out.read_text(encoding="utf-8"))
     assert any(f["flag"] == "fragment" for f in doc["flags"])
+
+
+def _long_cue(
+    answer, text="A courier waits by the tower. A boat arrives at dusk. Then they leave together."
+):
+    for e in answer["entries"]:
+        if e["id"].startswith("silent"):
+            e["brief"] = e["full"] = text
+    return answer
+
+
+def test_a_cue_of_three_sentences_gets_one_repair_then_becomes_a_flag_not_a_failure(inp, tmp_path):
+    from test_pass2_window import movie_of
+
+    movie = movie_of(inp)
+    silent = [e["id"] for e in movie.skeleton if e["type"] == "silent"]
+    calls = []
+
+    def ask(b, note):
+        calls.append(note)
+        return _long_cue(_sentences(good_answer(movie)))
+
+    got = run.run_scene(movie, ask, "m:1", "d" * 64, CFG, 15.0, tmp_path / "pass2.json")
+    assert len(calls) == 2 and "cue-sentences" in calls[1] and "courier" not in calls[1]
+    assert got.status == "written" and got.first_codes == ["cue-sentences"]
+    doc = json.loads((tmp_path / "pass2.json").read_text(encoding="utf-8"))
+    flag = next(f for f in doc["flags"] if f["flag"] == "cue-sentences")
+    assert [r.split()[0] for r in flag["reasons"]] == silent
+
+
+def test_a_split_scene_cue_of_three_sentences_that_survives_the_repair_is_flagged_not_failed(
+    inp, tmp_path
+):
+    from fleet_worker.pass2 import window
+    from test_pass2_window import answer_for, movie_of, small
+
+    movie = movie_of(inp)
+
+    def ask(b, note):
+        return _long_cue(answer_for(b))
+
+    out = tmp_path / "ch1-s002" / "pass2.json"
+    got = window.run_split(movie, ask, "m:1", "d" * 64, CFG, 15.0, out, budget=small(inp))
+    assert got.status == "written", got.detail
+    doc = json.loads(out.read_text(encoding="utf-8"))
+    assert any(f["flag"] == "cue-sentences" and f["reasons"] for f in doc["flags"])

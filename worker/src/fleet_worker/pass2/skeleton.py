@@ -69,7 +69,7 @@ def cue_time(
                 at, moved = b, True
     if limit is not None and round(at, 6) > round(limit, 6):
         ends = [b for a, b in spans if round(a, 6) <= round(t, 6) < round(b, 6)]
-        return min(min(ends), limit), 0.0, True
+        return min(min(ends, default=limit), limit), 0.0, True
     after = min((a for a, _ in spans if round(a, 6) >= round(at, 6)), default=end)
     return at, max(0.0, after - at), False
 

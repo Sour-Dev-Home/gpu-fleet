@@ -288,7 +288,9 @@
         : !!typed && typed.type === "orientation" && sw.summary_when === "before line 1" && q.byKey.size > 0;
       q.say(spoken(typed || q.entries.summary, sw), "summary", e.key, hold || null);
     } else if (e.kind === "gap") {
-      q.say(spoken(entryOf(q.entries, e.key), sw), "gap", e.key);
+      // a v8 movie cue (ADR 0115) pauses the movie at its start while it is read, as the mod does, then resumes
+      const cue = entryOf(q.entries, e.key);
+      q.say(spoken(cue, sw), "gap", e.key, (cue && cue.pauses && sw.movie_pause_for_overflow) || null);
     } else if (e.kind === "describe") {
       const text = spoken(entryOf(q.entries, e.key), sw);
       if (!text) return true;

@@ -15,7 +15,7 @@ def cfg_of(case: dict) -> dict:
 
 def test_the_golden_files_are_there():
     # 19 from the brief plus event-id-three-parts (ruling P9), six-words and prose-passes-the-guard (review round)
-    assert len(V2) == 25 and len(V1_JOIN) == 7
+    assert len(V2) == 27 and len(V1_JOIN) == 7
 
 
 @pytest.mark.parametrize("path", V2, ids=lambda p: p.stem)
