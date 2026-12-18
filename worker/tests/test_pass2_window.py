@@ -432,7 +432,10 @@ def movie_of(inp):
     sk = (
         [{"id": "card", "type": "card", "shots": [], "seq": 1, "importance": "essential"}]
         + [
-            {**e, "seq": i, "fits_chars": 200} for i, e in enumerate(silents, 2)
+            # fits_chars 200 is deliberately roomy so these tests do not exercise the overrun repair
+            # (the `fits` tests set their own values)
+            {**e, "seq": i, "fits_chars": 200}
+            for i, e in enumerate(silents, 2)
         ]  # roomy gaps: no cue overruns
         + [
             {

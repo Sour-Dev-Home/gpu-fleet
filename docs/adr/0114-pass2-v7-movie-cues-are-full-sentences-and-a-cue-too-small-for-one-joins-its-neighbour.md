@@ -40,7 +40,7 @@ those 27 sat in a dialogue gap under 2.5 s (`fits_chars` 0 to 17). The writer sq
    `fits_chars`, and only the soft `gap-overflow` / `pause-needed` flags said so. A movie `silent` brief longer than its
    entry's `fits_chars` is now a problem with code `fits` (numbers and the id, never the text). It rides in the same repair
    call as a fragment and, like a fragment, never fails the scene if it is still there afterwards: the existing flags mark it.
-   The code is not cut off in code (that would break a sentence), and `fits_chars` is unchanged. The scene editor's copy of the
+   The brief is not cut off in code (that would break a sentence), and `fits_chars` is unchanged. The scene editor's copy of the
    rules does not check it.
 
 ## Consequences
@@ -60,7 +60,7 @@ those 27 sat in a dialogue gap under 2.5 s (`fits_chars` 0 to 17). The writer sq
 | A minimum of 25 characters, one number for all scenes | A minimum per scene from its pace | A slow, quiet scene is merged as much as a busy one | Chapter 2's cues show a bad fit |
 | A tie goes to the later cue | The earlier cue | The picture is described a moment after it happens | The by-ear test says too late |
 | A fragment gets one repair, then a flag | A hard failure after the repair; or a soft flag with no repair | A stubborn fragment is written and waits for the reviewer; the export refuses it | Fragments reach review often |
-| A cue over its gap gets one repair, then the existing flags | Truncating the brief in code; or failing the scene | One more Sonnet call for a scene with any overrun; a cue still over after the repair is written and flagged | Overruns survive the repair often |
+| A cue over its gap gets one repair, then the existing flags | Truncating the brief in code; or failing the scene | One more Sonnet call for a single-call scene with any overrun, and one re-ask per window with an overrun for a split scene; a cue still over after the repair is written and flagged | Overruns survive the repair often |
 | The stale key holds the merged layout | The key taken before the merge | Hand-made movie scenes are flagged once after v7 and need re-saving; a rate that changes the layout flags them too | Reviewers re-save the same scene often |
 | The checks and the merge are copied into both packages | One shared module | Two copies to keep in step, pinned by shared golden files | The packages can share code |
 

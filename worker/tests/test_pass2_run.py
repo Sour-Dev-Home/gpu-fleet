@@ -1310,8 +1310,57 @@ def test_a_split_scene_cue_over_its_gap_is_repaired_once_and_written(inp, tmp_pa
     got = window.run_split(movie, ask, "m:1", "d" * 64, CFG, 15.0, out, budget=small(inp))
     assert got.status == "written", got.detail
     repairs = [n for _, n in asked if "fits" in n]
+    doc = json.loads(out.read_text(encoding="utf-8"))
+    names = {f["flag"] for f in doc["flags"]}
+    assert names & {"gap-overflow", "pause-needed"}  # the overrun is recorded by the existing flags
+    assert "fits" not in names  # and no new flag
     assert repairs, "a window with an overrunning cue is asked to repair it"
     assert all("Gulls" not in n for n in repairs)
     # one repair per window, never a second: the cue ids are each asked about at most twice
     for cue in ids:
         assert sum(1 for b, _ in asked if cue in [e["id"] for e in b["entries"]]) <= 2
+
+
+def test_a_leftover_fits_does_not_block_the_extra_ask_for_a_missing_id(inp, tmp_path):
+    from test_pass2_window import movie_of
+
+    movie, stuck, ids = _overrun(movie_of(inp))
+    full = good_answer(movie)
+    drop = next(e["id"] for e in full["entries"] if e["id"] not in ids)
+    partial = {"entries": [e for e in stuck["entries"] if e["id"] != drop]}
+    third = {"entries": [e for e in full["entries"] if e["id"] == drop]}
+    replies = [
+        None,
+        partial,
+        third,
+    ]  # not JSON, then JSON missing one id and over its gap, then the id
+    calls = []
+
+    def ask(b, note, ids=None):
+        calls.append(note)
+        return replies[len(calls) - 1]
+
+    got = run.run_scene(movie, ask, "m:1", "d" * 64, CFG, 15.0, tmp_path / "pass2.json")
+    assert len(calls) == 3, got.detail
+    assert got.status == "written", got.detail
+
+
+def test_a_split_scene_fragment_that_survives_the_repair_is_flagged_not_failed(inp, tmp_path):
+    from fleet_worker.pass2 import window
+    from test_pass2_window import answer_for, movie_of, small
+
+    movie = movie_of(inp)
+    cues = [e["id"] for e in movie.skeleton if e["type"] == "silent"]
+
+    def ask(b, note):
+        a = answer_for(b)
+        for e in a["entries"]:
+            if e["id"] in cues:
+                e["brief"] = "Gulls wheel overhead"  # no full stop: a fragment, every time
+        return a
+
+    out = tmp_path / "ch1-s002" / "pass2.json"
+    got = window.run_split(movie, ask, "m:1", "d" * 64, CFG, 15.0, out, budget=small(inp))
+    assert got.status == "written", got.detail
+    doc = json.loads(out.read_text(encoding="utf-8"))
+    assert any(f["flag"] == "fragment" for f in doc["flags"])
