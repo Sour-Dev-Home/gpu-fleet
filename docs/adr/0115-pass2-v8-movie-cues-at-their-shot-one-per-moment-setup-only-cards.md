@@ -1,6 +1,6 @@
 # 0115. Pass 2 v8: movie cues sit at their shot, one per moment, and the card is the setup only
 
-**Status:** Proposed
+**Status:** Accepted (maintainer, 2026-12-18)
 **Date:** 2026-12-18
 **Amends:** [0114](0114-pass2-v7-movie-cues-are-full-sentences-and-a-cue-too-small-for-one-joins-its-neighbour.md)
 (partly superseded: its merge rule and the gap limit for movie cues; its full-sentence rule and fragment repair stay),
