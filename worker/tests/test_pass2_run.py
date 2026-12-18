@@ -1252,3 +1252,66 @@ def test_a_fragment_gets_one_repair_then_becomes_a_flag_not_a_failure(inp, tmp_p
     doc = json.loads((tmp_path / "pass2.json").read_text(encoding="utf-8"))
     flag = next(f for f in doc["flags"] if f["flag"] == "fragment")
     assert [r.split()[0] for r in flag["reasons"]] == silent
+
+
+def _overrun(movie, text="Gulls wheel over the tall masts at dawn."):
+    """Every cue of the scene gets a full sentence of len(text) characters and a gap one character smaller."""
+    sk = [
+        {**e, "fits_chars": len(text) - 1} if e["type"] == "silent" else e for e in movie.skeleton
+    ]
+    movie = dataclasses.replace(movie, skeleton=sk)
+    ids = [e["id"] for e in sk if e["type"] == "silent"]
+    answer = good_answer(movie)
+    for e in answer["entries"]:
+        if e["id"] in ids:
+            e["brief"] = text
+    return movie, answer, ids
+
+
+def test_a_cue_over_its_gap_gets_one_repair_then_the_scene_is_written(inp, tmp_path):
+    from test_pass2_window import movie_of
+
+    movie, stuck, ids = _overrun(movie_of(inp))
+    assert ids, "the fixture scene needs a cue"
+    calls = []
+
+    def ask(b, note):
+        calls.append(note)
+        return stuck
+
+    got = run.run_scene(movie, ask, "m:1", "d" * 64, CFG, 15.0, tmp_path / "pass2.json")
+    assert (
+        len(calls) == 2 and "fits" in calls[1] and "characters;" in calls[1]
+    )  # one repair, no second
+    assert "Gulls" not in calls[1]  # ids and numbers only, never the text
+    assert got.status == "written" and got.first_codes == ["fits"]
+    doc = json.loads((tmp_path / "pass2.json").read_text(encoding="utf-8"))
+    assert any(f["flag"] == "gap-overflow" for f in doc["flags"])  # the existing flag records it
+    assert not any(f["flag"] == "fits" for f in doc["flags"])  # no new flag
+
+
+def test_a_split_scene_cue_over_its_gap_is_repaired_once_and_written(inp, tmp_path):
+    from fleet_worker.pass2 import window
+    from test_pass2_window import answer_for, movie_of, small
+
+    movie, _, ids = _overrun(movie_of(inp))
+    text = "Gulls wheel over the tall masts at dawn."
+    asked = []
+
+    def ask(b, note):
+        asked.append((b, note))
+        a = answer_for(b)
+        for e in a["entries"]:
+            if e["id"] in ids:
+                e["brief"] = text
+        return a
+
+    out = tmp_path / "ch1-s002" / "pass2.json"
+    got = window.run_split(movie, ask, "m:1", "d" * 64, CFG, 15.0, out, budget=small(inp))
+    assert got.status == "written", got.detail
+    repairs = [n for _, n in asked if "fits" in n]
+    assert repairs, "a window with an overrunning cue is asked to repair it"
+    assert all("Gulls" not in n for n in repairs)
+    # one repair per window, never a second: the cue ids are each asked about at most twice
+    for cue in ids:
+        assert sum(1 for b, _ in asked if cue in [e["id"] for e in b["entries"]]) <= 2

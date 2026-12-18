@@ -431,7 +431,9 @@ def movie_of(inp):
     silents = [e for e in inp.skeleton if e["type"] == "silent"]
     sk = (
         [{"id": "card", "type": "card", "shots": [], "seq": 1, "importance": "essential"}]
-        + [{**e, "seq": i} for i, e in enumerate(silents, 2)]
+        + [
+            {**e, "seq": i, "fits_chars": 200} for i, e in enumerate(silents, 2)
+        ]  # roomy gaps: no cue overruns
         + [
             {
                 "id": "recap",

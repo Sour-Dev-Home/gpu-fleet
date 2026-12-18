@@ -17,7 +17,7 @@ PROMPT = "pass2-v7"  # v6 plus the movie cue paragraph: one full sentence that f
 SOFT = frozenset({"cap", "importance"})
 # a problem the writer is asked once to repair (it is in the repair note), and that flags the scene if it is still there
 # afterwards, instead of failing it: a movie cue that is not a sentence (ADR 0114; the export refuses it until fixed)
-FLAG_AFTER_REPAIR = frozenset({"fragment"})
+FLAG_AFTER_REPAIR = frozenset({"fragment", "fits"})
 FAILED = "pass2.failed.json"  # a failed scene's last answer, for the scene editor (ADR 0100); never logged
 FAILED_SCHEMA = "pass2-failed-v1"
 HAND = "made by hand"  # the outcome detail of a scene the scene editor made (ADR 0100)
@@ -586,7 +586,7 @@ def run_scene(inp: SceneInput, ask_fn: Callable[[dict, str], dict | None], model
         problems = (validate_answer(answer, inp.kind, inp.skeleton, inp.checks, cfg, partial=partial)
                     if answer is not None
                     else [{"path": "$", "code": "json", "message": "not JSON"}])  # fmt: skip
-    hard = [p for p in problems if p["code"] not in SOFT]
+    hard = [p for p in problems if p["code"] not in SOFT | FLAG_AFTER_REPAIR]
     skel_ids = {e["id"] for e in inp.skeleton}
     owners = {_entry_of(p, answer, skel_ids) for p in hard} if answer is not None else {None}
     if hard and None not in owners:
@@ -620,7 +620,7 @@ def run_scene(inp: SceneInput, ask_fn: Callable[[dict, str], dict | None], model
             problems = validate_answer(
                 answer, inp.kind, inp.skeleton, inp.checks, cfg, partial=partial
             )
-            hard = [p for p in problems if p["code"] not in SOFT]
+            hard = [p for p in problems if p["code"] not in SOFT | FLAG_AFTER_REPAIR]
     if hard:
         return Outcome(
             inp.scene,
