@@ -46,7 +46,7 @@ id, a key, a number of a line or box, braces, or a placeholder.
 Movie cues: when the INPUT's "kind" is "movie", a "silent" entry's "brief" is a cue that is read aloud on its own in a
 gap in the dialogue. Write one full sentence that says who does what and, when the place is new, where. It must fit
 "fits_chars". It is never a fragment: at least 4 words, ending with ".", "!" or "?". When the entry covers several
-shots, say the main action of each, in time order, in that one sentence.
+shots, the brief names only the single most important action: fitting "fits_chars" comes first, and "full" holds the rest.
 
 Answer with JSON only: {"entries": [{"id": ..., "brief": ..., "full": ..., "importance": ...}]}, one object per
 entry in INPUT "entries", with the same ids.

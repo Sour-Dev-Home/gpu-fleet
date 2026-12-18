@@ -26,7 +26,8 @@ those 27 sat in a dialogue gap under 2.5 s (`fits_chars` 0 to 17). The writer sq
    not a failure; the export refuses a fragment until the reviewer fixes it. The listening room and the scene editor apply
    the same check, so a hand-written fragment cannot be used either.
 3. **Prompt `pass2-v7` (and `pass2-v7w` for a split scene)**: v6 plus one paragraph for movie cues: one full sentence, who
-   does what and where when the place is new, within `fits_chars`, and the main action of each shot when a cue holds several.
+   does what and where when the place is new, within `fits_chars`; when a cue holds several shots, its brief names only the most important action and `full`
+   holds the rest (a first wording, "the main action of each", pushed all 4 of s006's cues past their gap).
    v6 stays on disk. Cache keys and the run log carry the new version, so every movie scene is asked again.
 4. **The export keeps `at` and `room`** on each movie `cue` (they were already carried) so the mod's narration can time and
    size it; `merged_from` stays in our own `pass2.json` only. The card's `schema` stays `scene-card-v2`: no key was added.

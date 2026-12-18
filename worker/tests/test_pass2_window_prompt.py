@@ -69,7 +69,8 @@ def test_v7_prompts_add_the_movie_cue_paragraph_and_v6_stays_as_it_was():
             "where",
             "fits_chars",
             "at least 4 words",
-            "each",
+            "single most important action",
+            '"fits_chars" comes first',
         ):
             assert need in paragraph
         body = lambda t: t.split("\n", 2)[2]
