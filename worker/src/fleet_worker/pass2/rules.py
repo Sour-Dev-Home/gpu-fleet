@@ -370,13 +370,25 @@ def is_sentence(text: str) -> bool:
 
 
 SETUP_MAX = 2  # ADR 0115: a card's or an orientation's `full` is the setup only, at most this many sentences
-SENTENCE_END = re.compile(r"[.!?]+(?=\s)")
+SENTENCE_END = re.compile(r"(?<![.!?\u2026])([.!?\u2026]+)[\"'\u201d\u2019\u00bb)\]}]*(?=\s)")
+TITLE_DOT = re.compile(r"\b(?:Mr|Mrs|Ms|Dr|St)$")  # "Mr." and the like end no sentence
 
 
 def sentence_count(text: str) -> int:
-    """ADR 0115: the sentences of a text: each . ! or ? (a run counts once) followed by whitespace ends one, and a
-    mark at the very end does not start another. Keep identical to fleet_review.pass2rules.sentence_count."""
-    return len(SENTENCE_END.findall(text.strip())) + 1
+    """ADR 0115: the sentences of a text: a run of . ! ? (or an ellipsis character) plus any closing quotes or brackets,
+    followed by whitespace, ends one, and a mark at the very end does not start another. Not counted: an ellipsis (three
+    dots or ...) before a lowercase word, and the dot of Mr, Mrs, Ms, Dr or St. Keep identical to fleet_review.pass2rules.sentence_count and the editor's JS copy."""
+    text = text.strip()
+    n = 1
+    for m in SENTENCE_END.finditer(text):
+        run = m.group(1)
+        if set(run) == {"\u2026"} or (set(run) == {"."} and len(run) >= 3):
+            if text[m.end() :].lstrip()[:1].islower():
+                continue
+        elif run == "." and TITLE_DOT.search(text[: m.start()]):
+            continue
+        n += 1
+    return n
 
 
 def validate_answer(answer, kind: str, skeleton: list[dict], checks: Checks, cfg: dict, *,

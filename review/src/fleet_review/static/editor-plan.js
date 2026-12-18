@@ -12,8 +12,19 @@
   const chars = s => [...String(s)].length; // code points, as Python's len
   const esc = s => String(s).replace(/[\\^$.*+?()[\]{}|/]/g, "\\$&"); // never "-": an invalid escape under u
 
-  // ADR 0115: each . ! or ? (a run counts once) followed by whitespace ends a sentence; a mark at the very end starts none
-  const sentenceCount = text => (String(text).trim().match(/[.!?]+(?=\s)/gu) || []).length + 1;
+  // ADR 0115: a run of . ! ? or … plus closing quotes or brackets, then whitespace, ends a sentence; a mark at the very end
+  // starts none. Not counted: an ellipsis before a lowercase word, the dot of Mr, Mrs, Ms, Dr or St. Same as the Python rule.
+  function sentenceCount(text) {
+    const t = String(text).trim();
+    let n = 1;
+    for (const m of t.matchAll(/(?<![.!?\u2026])([.!?\u2026]+)["'\u201d\u2019\u00bb)\]}]*(?=\s)/gu)) {
+      const run = m[1], after = t.slice(m.index + m[0].length).trimStart();
+      if (/^\u2026+$/u.test(run) || /^\.{3,}$/u.test(run)) { if (/^\p{Ll}/u.test(after)) continue; }
+      else if (run === "." && /\b(?:Mr|Mrs|Ms|Dr|St)$/u.test(t.slice(0, m.index))) continue;
+      n++;
+    }
+    return n;
+  }
   function words(text) {
     const flat = String(text).toLowerCase().replace(/['‘’]/g, "");
     return flat.replace(new RegExp(`[^${W}\\s]`, "gu"), " ").split(/\s+/u).filter(Boolean);

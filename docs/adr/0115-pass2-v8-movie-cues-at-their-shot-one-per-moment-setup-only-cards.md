@@ -58,7 +58,10 @@ about a second late). A card that told the whole scene also repeated what the cu
 | `at` is the end of the line speaking at the shot start | Cut in mid-line | `at` lags `shot_at` where speech covers the shot start | The mod can duck dialogue cleanly |
 | Cue time from shot starts only, measured in code | A model-guessed action onset inside a shot | A moment inside a long shot is described at its start | A shot holds two moments that matter |
 | A card of at most two sentences, checked in code | A longer card or a model-only rule | A rich opening is split between card and recap; "no outcome" is only a review judgement | Cards read too thin |
+| `at` never passes the start of the shot after the entry's last shot | Chain through overlapping speech wherever it leads | When voices overlap past that shot, the cue sits at the end of the line playing at its shot (or at the next shot's start when that line is longer), mid-line, with no silence after it, and the review flag `cue-over-speech` names it | Overlapping dialogue is common in a real scene |
 | Two copies of the rules (worker and review app), pinned by shared golden files | One shared module | Two places to keep in step | The packages can share code |
+
+The sentence count for a card ignores the dots of Mr, Mrs, Ms, Dr and St and an ellipsis before a lowercase word, and counts a closing quote or bracket after a mark; any other abbreviation (e.g. `Jr.`, `Capt.`) before a capital letter is still counted as a sentence end, and the reviewer rewords it.
 
 ## Alternatives considered
 - **Keep the gap limit and the merge** (v7): moments stay late or early, and the mod no longer needs the limit.

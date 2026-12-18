@@ -49,11 +49,16 @@ def _line_entry(x: dict, key: str, type_: str, shots: list[int], when: float) ->
             "occurrence": x.get("occurrence"), "shots": shots, "_when": when}  # fmt: skip
 
 
-def cue_time(t: float, spans: list[tuple[float, float]], end: float) -> tuple[float, float]:
-    """ADR 0115: where a movie cue sits and how long the quiet after it lasts, both in the movie's own seconds. t is
-    the start of the cue's first shot; spans are the spoken lines as (start, end). The cue sits at t when t is in
-    silence, else at the end of the speech playing at t (the first silence at or after t; overlapping lines are one
+def cue_time(
+    t: float, spans: list[tuple[float, float]], end: float, limit: float | None = None
+) -> tuple[float, float, bool]:
+    """ADR 0115: where a movie cue sits and how long the quiet after it lasts, both in the movie's own seconds, and
+    whether it had to sit over speech. t is the start of the cue's first shot; spans are the spoken lines as (start,
+    end); limit is the start of the shot after the cue's last shot (None: no later shot). The cue sits at t when t is
+    in silence, else at the end of the speech playing at t (the first silence at or after t; overlapping lines are one
     stretch), never mid-line. The silence lasts to the start of the next spoken line, or to `end` when none follows.
+    When that first silence comes after `limit` the cue would land in a later shot: it sits at the end of the line
+    playing at t instead (never past limit), has no silence after it, and the third value is True.
     Keep identical to fleet_review.pass2rules.cue_time."""
     at = t
     moved = True
@@ -62,8 +67,11 @@ def cue_time(t: float, spans: list[tuple[float, float]], end: float) -> tuple[fl
         for a, b in spans:
             if round(a, 6) <= round(at, 6) < round(b, 6):
                 at, moved = b, True
+    if limit is not None and round(at, 6) > round(limit, 6):
+        ends = [b for a, b in spans if round(a, 6) <= round(t, 6) < round(b, 6)]
+        return min(min(ends), limit), 0.0, True
     after = min((a for a, _ in spans if round(a, 6) >= round(at, 6)), default=end)
-    return at, max(0.0, after - at)
+    return at, max(0.0, after - at), False
 
 
 def _fits_of(e: dict) -> float:
@@ -116,9 +124,12 @@ def build_skeleton(kind: str, start: float, end: float, lines: list[dict], unpla
     def cue(shots_: list[int], room: float) -> dict:
         """ADR 0115: a movie cue's timing, from the shot it describes. _fits is private: only a non-zero cue_min_chars reads it."""
         shot_t = max(start, min(starts[s] for s in shots_))
-        at, after_s = cue_time(shot_t, spans, end)
+        later = [
+            v for v in starts.values() if round(v, 6) > round(max(starts[s] for s in shots_), 6)
+        ]
+        at, after_s, over = cue_time(shot_t, spans, end, min(later, default=end))
         return {"shot_at": round(shot_t - start, 2), "at": round(at - start, 3), "silence_after": round(after_s, 2),
-                "_fits": fits(room), "_when": at}  # fmt: skip
+                "_fits": fits(room), "_when": at, "_over": over}  # fmt: skip
 
     def silent(run: dict, after: str | None, base: float, estimated: bool) -> dict:
         room = round(run["to"] - run["from"], 3)
@@ -199,5 +210,9 @@ def build_skeleton(kind: str, start: float, end: float, lines: list[dict], unpla
         reasons.append(f"{', '.join(ids)} follow line {k}: the gap may include the recorder's wait at the open box "
                        "(no boxes.json)")  # fmt: skip
     flags = list(j["flags"]) + ([{"flag": "silent-unsure", "reasons": reasons}] if reasons else [])
+    over = [e["id"] for e in entries if e.get("_over")]
+    if over:  # ADR 0115: a soft flag, only for the reviewer
+        flags.append({"flag": "cue-over-speech", "reasons": [
+            f"{i} sits at the end of the line speaking over its shot, not in a silence" for i in over]})  # fmt: skip
     out = [{k: v for k, v in e.items() if not k.startswith("_")} for e in entries]
     return {"entries": out, "flags": flags, "firstLineAt": j.get("firstLineAt")}

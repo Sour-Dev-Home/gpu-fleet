@@ -97,6 +97,15 @@ def test_silent_unsure_lands_on_the_silent_texts_never_on_the_box_it_follows():
     assert pp.flag_notes(doc) == {"silent:1": note, "silent:2": note}
 
 
+def test_a_cue_over_speech_flag_marks_the_cues_it_names_and_not_a_longer_id():
+    doc = {
+        "entries": [{"id": "silent:1", "type": "silent", "seq": 2}, {"id": "silent:10", "type": "silent", "seq": 3}],
+        "flags": [{"flag": "cue-over-speech", "reasons": ["silent:1 sits at the end of the line speaking over its shot, not in a silence"]}],
+    }  # fmt: skip
+    got = pp.flag_notes(doc)
+    assert list(got) == ["silent:1"] and "voice" in got["silent:1"][0]
+
+
 def test_progress_line_says_what_is_left():
     assert pp.progress_line(3, 1, 2, 1) == "1 is too long, 2 need an importance, 1 needs a verdict."
     assert pp.progress_line(3, 0, 0, 0) == "Nothing left to check."

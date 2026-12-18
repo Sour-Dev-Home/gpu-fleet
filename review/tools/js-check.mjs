@@ -1975,6 +1975,16 @@ test("editor: sentences are counted as the Python rule counts them (ADR 0115)", 
   for (const [text, n] of [["One. Two! Three?", 3], ["One.  Two.\nThree", 3], ["One... Two. Three", 3], ["One. Two.", 2],
     ["One.", 1], ["A line with no end", 1], ["It is 3.5 metres to the e.g.quay. Done.", 2]])
     assert.equal(EP.sentenceCount(text), n, text);
+  for (const [text, n] of [
+    ["He says \"Go.\" Then he leaves. Rain.", 3],
+    ["(She waits.) He leaves.", 2],
+    ["Wait... he is here. Rain.", 2],
+    ["Wait\u2026 he is here. Rain.", 2],
+    ["Wait\u2026 He is here.", 2],
+    ["Mr. Kim waits at the gate. Rain falls.", 2],
+    ["Dr. A meets St. B. They nod.", 2],
+    ["Mrs. A and Ms. B meet. Go.", 2],
+  ]) assert.equal(EP.sentenceCount(text), n, text); // a closing quote ends one; an ellipsis before a lowercase word or a title's dot does not
   assert.equal(EP.noteOf({ code: "setup", field: "full" }), "full is the setup only: at most two sentences. Move the rest to the recap.");
 });
 

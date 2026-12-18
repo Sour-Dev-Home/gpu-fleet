@@ -1494,7 +1494,12 @@ def test_the_page_says_the_silence_after_a_movie_cue_and_never_warns_about_its_l
     assert "room for" not in html and "p2-room" not in one + two and "data-fits" not in one + two
 
 
-def test_a_setup_flag_says_in_plain_words_what_to_do():
-    from fleet_review import pass2page
-
-    assert "two sentences" in pass2page.FLAG_WORDS["setup"]
+def test_the_page_tells_a_setup_flag_and_a_cue_over_speech_flag_in_words(scene, client):
+    flags = [{"flag": "setup", "reasons": ["card full is 3 sentences; at most 2"]},
+             {"flag": "cue-over-speech", "reasons": ["silent:1 sits at the end of the line speaking over its shot"]}]  # fmt: skip
+    _flagged(scene, {**DOC, "flags": flags})
+    html = page(client)
+    about = html[html.index("About this draft") :]
+    assert "keep the setup, move the rest to the recap" in about
+    assert "sits at the end of that line, not in a silence" in about
+    assert "Pass 2 flagged" not in about  # neither falls back to the generic wording

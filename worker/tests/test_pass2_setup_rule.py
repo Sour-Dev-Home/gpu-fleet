@@ -48,6 +48,20 @@ def test_sentences_end_at_a_dot_bang_or_question_mark_followed_by_space_or_the_e
     assert rules.sentence_count(text) == n
 
 
+@pytest.mark.parametrize("text, n", [
+    ("He says \"Go.\" Then he leaves. Rain.", 3),
+    ("(She waits.) He leaves.", 2),
+    ("Wait... he is here. Rain.", 2),
+    ("Wait\u2026 he is here. Rain.", 2),
+    ("Wait\u2026 He is here.", 2),
+    ("Mr. Kim waits at the gate. Rain falls.", 2),
+    ("Dr. A meets St. B. They nod.", 2),
+    ("Mrs. A and Ms. B meet. Go.", 2),
+])  # fmt: skip
+def test_a_closing_quote_ends_a_sentence_and_an_ellipsis_or_a_title_does_not(text, n):
+    assert rules.sentence_count(text) == n
+
+
 def test_a_dot_inside_a_word_or_a_number_is_not_a_sentence_end():
     assert rules.sentence_count("It is 3.5 metres to the e.g.quay. Done.") == 2
 
