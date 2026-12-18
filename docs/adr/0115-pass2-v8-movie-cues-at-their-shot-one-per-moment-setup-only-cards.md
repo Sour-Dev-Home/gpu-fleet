@@ -35,6 +35,9 @@ about a second late). A card that told the whole scene also repeated what the cu
    numbers only. It rides in the same one repair as a fragment, then flags the scene instead of failing it (also on the
    split-scene path). "No outcome" cannot be checked in code; the maintainer reviews it. The scene editor and the
    export apply the same check, so a long card cannot be used or exported until it is trimmed.
+   **A movie cue's brief is one or two short present-tense sentences** (maintainer, after listening to voice samples). A
+   brief of more than two sentences is a `cue-sentences` problem (id and numbers only, counted like `setup`, one repair,
+   then a flag), and the `fragment` check now judges each sentence (at least 4 words; the last ends with `.`, `!` or `?`).
 6. **The export.** A movie cue the mod reads carries `at`, `shot_at`, `silence_after` and the text fields; `gap`, `room`,
    `fits_chars` and `merged_from` are dropped from it. The mod reads only type, seq, occurrence, `at` and the text, so
    nothing else changes for it. The review app's pass 2 page shows "N s of silence after" for a movie cue where it showed
@@ -57,6 +60,7 @@ about a second late). A card that told the whole scene also repeated what the cu
 | "Never ahead of a reveal" stays a review judgement | A code rule for it | A cue may describe something the dialogue has not yet revealed | A leak is found in review often |
 | `at` is the end of the line speaking at the shot start | Cut in mid-line | `at` lags `shot_at` where speech covers the shot start | The mod can duck dialogue cleanly |
 | Cue time from shot starts only, measured in code | A model-guessed action onset inside a shot | A moment inside a long shot is described at its start | A shot holds two moments that matter |
+| A movie cue of one or two short sentences | One long sentence | More text per pause, so a pause can run longer; easier to follow by ear in short sentences | A listening test prefers one sentence, or pauses feel too long |
 | A card of at most two sentences, checked in code | A longer card or a model-only rule | A rich opening is split between card and recap; "no outcome" is only a review judgement | Cards read too thin |
 | `at` never passes the start of the shot after the entry's last shot | Chain through overlapping speech wherever it leads | When voices overlap past that shot, the cue sits at the end of the line playing at its shot (or at the next shot's start when that line is longer), mid-line, with no silence after it, and the review flag `cue-over-speech` names it | Overlapping dialogue is common in a real scene |
 | Two copies of the rules (worker and review app), pinned by shared golden files | One shared module | Two places to keep in step | The packages can share code |

@@ -93,3 +93,43 @@ def test_a_movie_cue_over_its_old_gap_is_no_longer_a_problem():
 def test_a_movie_cue_that_is_a_fragment_is_still_a_problem():
     c = case("validate-v2-movie-fragment.json")
     assert [p["code"] for p in problems(c) if p["code"] == "fragment"]
+
+
+# ADR 0115 (round 2): a movie cue's brief is one or two short sentences
+CUE3 = "Ilse waits at the quay. Bram arrives by boat. They leave together."
+CUE2 = "Ilse waits at the quay. Bram arrives by boat."
+
+
+def _codes(got: list[dict], code: str) -> list[dict]:
+    return [p for p in got if p["code"] == code]
+
+
+def test_a_movie_cue_of_three_sentences_is_a_cue_sentences_problem_of_numbers_only():
+    got = _codes(
+        problems(case("validate-v2-movie-valid.json"), **{"silent:1": {"brief": CUE3}}),
+        "cue-sentences",
+    )
+    assert [(p["path"], p["message"]) for p in got] == [
+        ("$.entries[1].brief", "silent:1 brief is 3 sentences; at most 2")
+    ]
+    assert "Ilse" not in got[0]["message"]
+    assert not _codes(
+        problems(case("validate-v2-movie-valid.json"), **{"silent:1": {"brief": CUE2}}),
+        "cue-sentences",
+    )
+
+
+def test_a_short_sentence_among_two_makes_the_cue_a_fragment():
+    c = case("validate-v2-movie-valid.json")
+    assert _codes(
+        problems(c, **{"silent:1": {"brief": "Ilse waits at the quay. Rain."}}), "fragment"
+    )
+    assert not _codes(problems(c, **{"silent:1": {"brief": CUE2}}), "fragment")
+
+
+def test_sentences_splits_like_sentence_count():
+    assert rules.sentences('He says "Go." Mr. Kim leaves. Rain') == [
+        'He says "Go."',
+        "Mr. Kim leaves.",
+        "Rain",
+    ]

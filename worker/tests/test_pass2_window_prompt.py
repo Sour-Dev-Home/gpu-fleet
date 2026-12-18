@@ -95,7 +95,7 @@ def test_v8_prompts_make_the_card_setup_only_and_free_the_cue_from_its_gap_and_v
         cues = text.split("Movie cues:")[1].split("\n\n")[0]
         for need in (
             "pauses",
-            "one full sentence",
+            "one or two short sentences in the present tense",
             "silence_after",
             "at least 4 words",
             "single most important action",

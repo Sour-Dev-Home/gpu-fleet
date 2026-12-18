@@ -26,7 +26,15 @@ SAVE_REFUSES = SHAPE | {
 }  # draft=True reports importance only for a value that is not null
 SOFT = frozenset({"cap"})  # as pass 2: a text over its cap is flagged, never refused (ADR 0096)
 ANSWER_FLAGS = frozenset(
-    {"pause-needed", "gap-overflow", "over-cap", "no-importance", "fragment", "setup"}
+    {
+        "pause-needed",
+        "gap-overflow",
+        "over-cap",
+        "no-importance",
+        "fragment",
+        "setup",
+        "cue-sentences",
+    }
 )  # flags made from the texts, rebuilt on Use
 LOCK = threading.Lock()  # one editor write at a time: read, check the hash, write
 CHANGED = "the draft changed in another tab: reload"

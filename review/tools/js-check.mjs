@@ -1985,6 +1985,8 @@ test("editor: sentences are counted as the Python rule counts them (ADR 0115)", 
     ["Dr. A meets St. B. They nod.", 2],
     ["Mrs. A and Ms. B meet. Go.", 2],
   ]) assert.equal(EP.sentenceCount(text), n, text); // a closing quote ends one; an ellipsis before a lowercase word or a title's dot does not
+  assert.equal(JSON.stringify(EP.sentencesOf('He says "Go." Mr. Kim leaves. Rain')), JSON.stringify(['He says "Go."', "Mr. Kim leaves.", "Rain"]));
+  assert.equal(EP.noteOf({ code: "cue-sentences", field: "brief" }), "brief is one or two short sentences: at most two.");
   assert.equal(EP.noteOf({ code: "setup", field: "full" }), "full is the setup only: at most two sentences. Move the rest to the recap.");
 });
 

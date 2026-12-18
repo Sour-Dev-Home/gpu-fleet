@@ -25,6 +25,7 @@ FLAG_WORDS = {
     "gap-overflow": "The brief may run into the next voice.",
     "over-cap": "A text is longer than its cap: shorten it before export.",  # ADR 0096; the counter shows which
     "fragment": "A cue is not a full sentence: rewrite it before export.",  # ADR 0114
+    "cue-sentences": "A cue runs past two sentences: shorten it to one or two short ones before export.",  # ADR 0115
     "setup": "A card or an orientation runs past two sentences: keep the setup, move the rest to the recap.",  # ADR 0115
     "no-importance": "Pass 2 proposed no importance for some texts: set it before export.",  # ADR 0105
 }

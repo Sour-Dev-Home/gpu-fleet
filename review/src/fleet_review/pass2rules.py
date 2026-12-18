@@ -591,7 +591,7 @@ def scaffold_hits(text: str, literals: list[str], marks: list[str]) -> list[str]
     return sorted(hits)
 
 
-FRAGMENT = "must be one full sentence: at least 4 words, ending with . ! or ?"  # ADR 0114
+FRAGMENT = "must be full sentences: each at least 4 words, ending with . ! or ?"  # ADR 0114
 END_MARK = re.compile("[.!?…][\"'”’»)\\]}]*$")  # a closing quote or bracket may follow the mark
 
 
@@ -606,12 +606,13 @@ SENTENCE_END = re.compile(r"(?<![.!?\u2026])([.!?\u2026]+)[\"'\u201d\u2019\u00bb
 TITLE_DOT = re.compile(r"\b(?:Mr|Mrs|Ms|Dr|St)$")  # "Mr." and the like end no sentence
 
 
-def sentence_count(text: str) -> int:
+def sentences(text: str) -> list[str]:
     """ADR 0115: the sentences of a text: a run of . ! ? (or an ellipsis character) plus any closing quotes or brackets,
     followed by whitespace, ends one, and a mark at the very end does not start another. Not counted: an ellipsis (three
-    dots or ...) before a lowercase word, and the dot of Mr, Mrs, Ms, Dr or St. Keep identical to fleet_worker.pass2.rules.sentence_count and the editor's JS copy."""
+    dots or ...) before a lowercase word, and the dot of Mr, Mrs, Ms, Dr or St. Keep identical to fleet_worker.pass2.rules.sentences and the editor's JS copy."""
     text = text.strip()
-    n = 1
+    out: list[str] = []
+    start = 0
     for m in SENTENCE_END.finditer(text):
         run = m.group(1)
         if set(run) == {"\u2026"} or (set(run) == {"."} and len(run) >= 3):
@@ -619,8 +620,17 @@ def sentence_count(text: str) -> int:
                 continue
         elif run == "." and TITLE_DOT.search(text[: m.start()]):
             continue
-        n += 1
-    return n
+        out.append(text[start : m.end()].strip())
+        start = m.end()
+    out.append(text[start:].strip())
+    return out
+
+
+def sentence_count(text: str) -> int:
+    return len(sentences(text))
+
+
+CUE_MAX = 2  # ADR 0115: a movie cue's brief is one or two short sentences
 
 
 def validate_answer(answer, kind: str, skeleton: list[dict], checks: Checks, cfg: dict, *,
@@ -688,8 +698,17 @@ def validate_answer(answer, kind: str, skeleton: list[dict], checks: Checks, cfg
                 if not draft:
                     out.append(_problem(path, "empty", f"{eid} {k} is empty"))
                 continue
-            if kind == "movie" and t == "silent" and k == "brief" and not is_sentence(text):
-                out.append(_problem(path, "fragment", f"{eid} brief {FRAGMENT}"))
+            if kind == "movie" and t == "silent" and k == "brief":
+                if not all(is_sentence(x) for x in sentences(text)):
+                    out.append(_problem(path, "fragment", f"{eid} brief {FRAGMENT}"))
+                if sentence_count(text) > CUE_MAX:
+                    out.append(
+                        _problem(
+                            path,
+                            "cue-sentences",
+                            f"{eid} brief is {sentence_count(text)} sentences; at most {CUE_MAX}",
+                        )
+                    )
             if t in ("card", "orientation") and k == "full" and sentence_count(text) > SETUP_MAX:
                 out.append(
                     _problem(

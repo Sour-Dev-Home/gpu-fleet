@@ -498,7 +498,7 @@ def test_a_text_over_its_cap_still_becomes_pass2_and_is_flagged(make_client, roo
         c,
         {
             "silent:1": {
-                "brief": "Gulls wheel over the pier. " * 5,
+                "brief": "Gulls wheel over the pier and the old harbour wall. " * 2,
                 "full": "Gulls wheel over the pier. " * 6,
             }
         },

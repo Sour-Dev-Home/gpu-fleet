@@ -11,14 +11,14 @@ from pathlib import Path
 from .bundle import SceneInput, budget, cache_key, checks_doc
 from .rules import IMPORTANCE, PROPOSES, run_in, script_runs, validate_answer
 
-PROMPT = "pass2-v8"  # v7 plus a setup-only card and orientation, the recap carrying the story, and a movie cue with no gap limit (ADR 0115); v7 was v6 plus the movie cue paragraph: one full sentence that fits its gap (ADR 0114); v6 was v5 plus each entry's own shots' descriptions and no dialogue words (ADR 0105); v5 was v4 plus each shot's prose description (ADR 0104); v4 added each bible entity's via, seen or spoken (ADR 0097); v3 added the caps (ADR 0096)
+PROMPT = "pass2-v8"  # v7 plus a setup-only card and orientation, the recap carrying the story, and a movie cue of one or two short sentences with no gap limit (ADR 0115); v7 was v6 plus the movie cue paragraph: one full sentence that fits its gap (ADR 0114); v6 was v5 plus each entry's own shots' descriptions and no dialogue words (ADR 0105); v5 was v4 plus each shot's prose description (ADR 0104); v4 added each bible entity's via, seen or spoken (ADR 0097); v3 added the caps (ADR 0096)
 # problems that flag a written scene instead of failing it: a text over its cap (ADR 0096), and an importance the
 # model did not propose (ADR 0105: it is only a proposal; the export needs the reviewer to confirm every one)
 SOFT = frozenset({"cap", "importance"})
 # a problem the writer is asked once to repair (it is in the repair note), and that flags the scene if it is still there
 # afterwards, instead of failing it: a movie cue that is not a sentence (ADR 0114; the export refuses it until fixed),
 # and a card or orientation of more than two sentences (ADR 0115; the reviewer trims it). `fits` ended with ADR 0115.
-FLAG_AFTER_REPAIR = frozenset({"fragment", "setup"})
+FLAG_AFTER_REPAIR = frozenset({"fragment", "setup", "cue-sentences"})
 FAILED = "pass2.failed.json"  # a failed scene's last answer, for the scene editor (ADR 0100); never logged
 FAILED_SCHEMA = "pass2-failed-v1"
 HAND = "made by hand"  # the outcome detail of a scene the scene editor made (ADR 0100)
@@ -59,6 +59,7 @@ def scene_doc(inp: SceneInput, key: str, model: str, digest: str, version: str, 
     over = [p["message"] for p in problems if p["code"] == "cap"]
     fragments = [p["message"] for p in problems if p["code"] == "fragment"]
     setups = [p["message"] for p in problems if p["code"] == "setup"]
+    cue_sentences = [p["message"] for p in problems if p["code"] == "cue-sentences"]
     unproposed = [e["id"] for e in entries if e["type"] in PROPOSES and "importance" not in e]
     doc = {"schema": "pass2-v2", "scene": inp.scene, "kind": inp.kind, "key": key, "model": model,
            "model_digest": digest, "prompt_version": version, "names_sha256": inp.names_sha256,
@@ -67,6 +68,7 @@ def scene_doc(inp: SceneInput, key: str, model: str, digest: str, version: str, 
            + ([{"flag": "over-cap", "reasons": over}] if over else [])
            + ([{"flag": "fragment", "reasons": fragments}] if fragments else [])
            + ([{"flag": "setup", "reasons": setups}] if setups else [])
+           + ([{"flag": "cue-sentences", "reasons": cue_sentences}] if cue_sentences else [])
            + ([{"flag": "no-importance", "reasons": unproposed}] if unproposed else []), "entries": entries}  # fmt: skip
     if inp.first_line_at is not None:
         doc["firstLineAt"] = inp.first_line_at

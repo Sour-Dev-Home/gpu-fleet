@@ -287,7 +287,7 @@ def test_a_fragment_is_hard_names_the_entry_and_the_rule_in_the_repair_note_and_
     got = rules.validate_answer(case["answer"], *args)
     assert "fragment" not in run.SOFT  # soft problems are never repaired
     note = run._note(got, case["answer"], {e["id"] for e in case["skeleton"]}, set(), 6)
-    assert "silent:1 fragment: silent:1 brief must be one full sentence" in note
+    assert "silent:1 fragment: silent:1 brief must be full sentences" in note
     assert "at least 4 words" in note and "silent:2 fragment" in note and "silent:3" not in note
     evt = base()  # an in-engine scene: a one-word silent brief is not a fragment there
     evt["answer"]["entries"][2]["brief"] = "Gulls."
