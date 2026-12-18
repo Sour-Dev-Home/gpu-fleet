@@ -359,7 +359,7 @@ def _p(path: str, code: str, message: str) -> dict:
     return {"path": path, "code": code, "message": message}
 
 
-FRAGMENT = "must be one full sentence: at least 4 words, ending with . ! or ?"  # ADR 0114
+FRAGMENT = "must be full sentences: each at least 4 words, ending with . ! or ?"  # ADR 0114
 END_MARK = re.compile("[.!?…][\"'”’»)\\]}]*$")  # a closing quote or bracket may follow the mark
 
 
@@ -367,6 +367,38 @@ def is_sentence(text: str) -> bool:
     """A movie cue's brief (ADR 0114): at least 4 words, ending with . ! ? or an ellipsis, then any closing quotes or
     brackets. Keep identical to fleet_review.pass2rules.is_sentence and the editor's JS copy."""
     return len(words(text)) >= 4 and END_MARK.search(text.rstrip()) is not None
+
+
+SETUP_MAX = 2  # ADR 0115: a card's or an orientation's `full` is the setup only, at most this many sentences
+SENTENCE_END = re.compile(r"(?<![.!?\u2026])([.!?\u2026]+)[\"'\u201d\u2019\u00bb)\]}]*(?=\s)")
+TITLE_DOT = re.compile(r"\b(?:Mr|Mrs|Ms|Dr|St)$")  # "Mr." and the like end no sentence
+
+
+def sentences(text: str) -> list[str]:
+    """ADR 0115: the sentences of a text: a run of . ! ? (or an ellipsis character) plus any closing quotes or brackets,
+    followed by whitespace, ends one, and a mark at the very end does not start another. Not counted: an ellipsis (three
+    dots or ...) before a lowercase word, and the dot of Mr, Mrs, Ms, Dr or St. Keep identical to fleet_review.pass2rules.sentences and the editor's JS copy."""
+    text = text.strip()
+    out: list[str] = []
+    start = 0
+    for m in SENTENCE_END.finditer(text):
+        run = m.group(1)
+        if set(run) == {"\u2026"} or (set(run) == {"."} and len(run) >= 3):
+            if text[m.end() :].lstrip()[:1].islower():
+                continue
+        elif run == "." and TITLE_DOT.search(text[: m.start()]):
+            continue
+        out.append(text[start : m.end()].strip())
+        start = m.end()
+    out.append(text[start:].strip())
+    return out
+
+
+def sentence_count(text: str) -> int:
+    return len(sentences(text))
+
+
+CUE_MAX = 2  # ADR 0115: a movie cue's brief is one or two short sentences
 
 
 def validate_answer(answer, kind: str, skeleton: list[dict], checks: Checks, cfg: dict, *,
@@ -383,7 +415,6 @@ def validate_answer(answer, kind: str, skeleton: list[dict], checks: Checks, cfg
     ):
         return [_p("$", "schema", "the answer is {entries: [...]}")]
     types = {e["id"]: e["type"] for e in skeleton}
-    fits_of = {e["id"]: e.get("fits_chars") for e in skeleton}
     out: list[dict] = []
     seen: set[str] = set()
     items: list[tuple[str, str, str, dict]] = []
@@ -433,15 +464,24 @@ def validate_answer(answer, kind: str, skeleton: list[dict], checks: Checks, cfg
                 if not draft:
                     out.append(_p(path, "empty", f"{eid} {k} is empty"))
                 continue
-            if kind == "movie" and t == "silent" and k == "brief" and not is_sentence(text):
-                out.append(_p(path, "fragment", f"{eid} brief {FRAGMENT}"))
-            fit = fits_of.get(eid)
-            if (
-                kind == "movie" and t == "silent" and k == "brief"
-                and isinstance(fit, (int, float)) and not isinstance(fit, bool) and len(text) > fit
-            ):  # fmt: skip
+            if kind == "movie" and t == "silent" and k == "brief":
+                if not all(is_sentence(x) for x in sentences(text)):
+                    out.append(_p(path, "fragment", f"{eid} brief {FRAGMENT}"))
+                if sentence_count(text) > CUE_MAX:
+                    out.append(
+                        _p(
+                            path,
+                            "cue-sentences",
+                            f"{eid} brief is {sentence_count(text)} sentences; at most {CUE_MAX}",
+                        )
+                    )
+            if t in ("card", "orientation") and k == "full" and sentence_count(text) > SETUP_MAX:
                 out.append(
-                    _p(path, "fits", f"{eid} brief is {len(text)} characters; {fit} fit its gap")
+                    _p(
+                        path,
+                        "setup",
+                        f"{eid} full is {sentence_count(text)} sentences; at most {SETUP_MAX}",
+                    )
                 )
             if len(text) > caps[k]:
                 out.append(

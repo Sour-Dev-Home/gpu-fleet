@@ -306,8 +306,8 @@ def test_a_split_scene_is_written_as_one_pass2_json(inp, tmp_path):
     # the opening call, then the shot windows; `windows` counts the shot windows only
     assert got.status == "written" and got.windows == len(asked) - 1 > 1
     assert [e["id"] for e in doc["entries"]] == [e["id"] for e in inp.skeleton]
-    assert doc["prompt_version"] == "pass2-v7w" and doc["windows"] == got.windows
-    assert doc["key"] == bundle.cache_key(inp, "d" * 64, "pass2-v7w")
+    assert doc["prompt_version"] == "pass2-v8w" and doc["windows"] == got.windows
+    assert doc["key"] == bundle.cache_key(inp, "d" * 64, "pass2-v8w")
     assert asked[0] == window.open_bundle(inp)
     assert (out.parent / "pass2.windows" / "open.json").is_file()
     # window 1 gets no earlier entries from the opening call: the card is not context for silent entries
@@ -432,11 +432,11 @@ def movie_of(inp):
     sk = (
         [{"id": "card", "type": "card", "shots": [], "seq": 1, "importance": "essential"}]
         + [
-            # fits_chars 200 is deliberately roomy so these tests do not exercise the overrun repair
-            # (the `fits` tests set their own values)
-            {**e, "seq": i, "fits_chars": 200}
+            # a movie cue has no room since ADR 0115; the fixture's silent entries are in-engine ones, so drop theirs
+            {k: v for k, v in e.items() if k not in ("room", "fits_chars", "offset", "estimated")}
+            | {"seq": i}
             for i, e in enumerate(silents, 2)
-        ]  # roomy gaps: no cue overruns
+        ]
         + [
             {
                 "id": "recap",

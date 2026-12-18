@@ -680,3 +680,19 @@ def test_a_bundle_with_what_happens_is_sized_by_its_real_text():
     assert bundle.estimate("pass2-v6", rich)[1] > bundle.estimate("pass2-v6", plain)[1] + 10000
     assert bundle.num_ctx_for("pass2-v6", plain) == config.OPTIONS["pass2-v6"]["num_ctx"]
     assert bundle.num_ctx_for("pass2-v6", rich) == config.MAX_NUM_CTX
+
+
+def test_a_movie_cue_is_told_its_shot_and_silence_as_information_and_no_room(tmp_path):
+    # ADR 0115: the pause makes the gap no limit, so the writer gets no room or fits_chars for a movie cue
+    make_chapter(tmp_path / "data", tmp_path / "table")
+    p = tmp_path / "data" / "ch1" / "borders.confirmed.json"
+    doc = json.loads(p.read_text(encoding="utf-8"))
+    doc["scenes"][0]["kind"] = "movie"
+    p.write_text(json.dumps(doc), encoding="utf-8")
+    ch = bundle.load_chapter(tmp_path / "data", "ch1", tmp_path / "table")
+    inp = bundle.build_scene(ch, tmp_path / "data", "ch1-s002", CFG, 15.0)
+    cues = [e for e in inp.bundle["entries"] if e["type"] == "silent"]
+    assert inp.kind == "movie" and cues
+    for e in cues:
+        assert {"at", "shot_at", "silence_after"} <= set(e) and not {"room", "fits_chars"} & set(e)
+    assert validate_doc(inp.bundle, load_schema("pass2-bundle-v5")) == []

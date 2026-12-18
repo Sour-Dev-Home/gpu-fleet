@@ -459,8 +459,8 @@ def answer_flags(entries: list[dict], cps: float, margin: float) -> list[dict]:
     block."""
     pause, over = [], []
     for e in entries:
-        if e["type"] != "silent" or not e.get("brief"):
-            continue
+        if e["type"] != "silent" or not e.get("brief") or "room" not in e:
+            continue  # a movie cue has no room since ADR 0115: the movie pauses for it
         need = len(e["brief"]) / cps
         if need > e["room"] - margin:
             (pause if e.get("importance") == "essential" else over).append(
@@ -591,7 +591,7 @@ def scaffold_hits(text: str, literals: list[str], marks: list[str]) -> list[str]
     return sorted(hits)
 
 
-FRAGMENT = "must be one full sentence: at least 4 words, ending with . ! or ?"  # ADR 0114
+FRAGMENT = "must be full sentences: each at least 4 words, ending with . ! or ?"  # ADR 0114
 END_MARK = re.compile("[.!?…][\"'”’»)\\]}]*$")  # a closing quote or bracket may follow the mark
 
 
@@ -599,6 +599,38 @@ def is_sentence(text: str) -> bool:
     """A movie cue's brief (ADR 0114): at least 4 words, ending with . ! ? or an ellipsis, then any closing quotes or
     brackets. Keep identical to fleet_worker.pass2.rules.is_sentence and the editor's JS copy."""
     return len(words(text)) >= 4 and END_MARK.search(text.rstrip()) is not None
+
+
+SETUP_MAX = 2  # ADR 0115: a card's or an orientation's `full` is the setup only, at most this many sentences
+SENTENCE_END = re.compile(r"(?<![.!?\u2026])([.!?\u2026]+)[\"'\u201d\u2019\u00bb)\]}]*(?=\s)")
+TITLE_DOT = re.compile(r"\b(?:Mr|Mrs|Ms|Dr|St)$")  # "Mr." and the like end no sentence
+
+
+def sentences(text: str) -> list[str]:
+    """ADR 0115: the sentences of a text: a run of . ! ? (or an ellipsis character) plus any closing quotes or brackets,
+    followed by whitespace, ends one, and a mark at the very end does not start another. Not counted: an ellipsis (three
+    dots or ...) before a lowercase word, and the dot of Mr, Mrs, Ms, Dr or St. Keep identical to fleet_worker.pass2.rules.sentences and the editor's JS copy."""
+    text = text.strip()
+    out: list[str] = []
+    start = 0
+    for m in SENTENCE_END.finditer(text):
+        run = m.group(1)
+        if set(run) == {"\u2026"} or (set(run) == {"."} and len(run) >= 3):
+            if text[m.end() :].lstrip()[:1].islower():
+                continue
+        elif run == "." and TITLE_DOT.search(text[: m.start()]):
+            continue
+        out.append(text[start : m.end()].strip())
+        start = m.end()
+    out.append(text[start:].strip())
+    return out
+
+
+def sentence_count(text: str) -> int:
+    return len(sentences(text))
+
+
+CUE_MAX = 2  # ADR 0115: a movie cue's brief is one or two short sentences
 
 
 def validate_answer(answer, kind: str, skeleton: list[dict], checks: Checks, cfg: dict, *,
@@ -666,8 +698,25 @@ def validate_answer(answer, kind: str, skeleton: list[dict], checks: Checks, cfg
                 if not draft:
                     out.append(_problem(path, "empty", f"{eid} {k} is empty"))
                 continue
-            if kind == "movie" and t == "silent" and k == "brief" and not is_sentence(text):
-                out.append(_problem(path, "fragment", f"{eid} brief {FRAGMENT}"))
+            if kind == "movie" and t == "silent" and k == "brief":
+                if not all(is_sentence(x) for x in sentences(text)):
+                    out.append(_problem(path, "fragment", f"{eid} brief {FRAGMENT}"))
+                if sentence_count(text) > CUE_MAX:
+                    out.append(
+                        _problem(
+                            path,
+                            "cue-sentences",
+                            f"{eid} brief is {sentence_count(text)} sentences; at most {CUE_MAX}",
+                        )
+                    )
+            if t in ("card", "orientation") and k == "full" and sentence_count(text) > SETUP_MAX:
+                out.append(
+                    _problem(
+                        path,
+                        "setup",
+                        f"{eid} full is {sentence_count(text)} sentences; at most {SETUP_MAX}",
+                    )
+                )
             if len(text) > caps[k]:
                 out.append(
                     _problem(
@@ -745,14 +794,46 @@ def _line_entry(x: dict, key: str, type_: str, shots: list[int], when: float) ->
             "occurrence": x.get("occurrence"), "shots": shots, "_when": when}  # fmt: skip
 
 
+def cue_time(
+    t: float, spans: list[tuple[float, float]], end: float, limit: float | None = None
+) -> tuple[float, float, bool]:
+    """ADR 0115: where a movie cue sits and how long the quiet after it lasts, both in the movie's own seconds, and
+    whether it had to sit over speech. t is the start of the cue's first shot; spans are the spoken lines as (start,
+    end); limit is the start of the shot after the cue's last shot (None: no later shot). The cue sits at t when t is
+    in silence, else at the end of the speech playing at t (the first silence at or after t; overlapping lines are one
+    stretch), never mid-line. The silence lasts to the start of the next spoken line, or to `end` when none follows.
+    When that first silence comes after `limit` the cue would land in a later shot: it sits at the end of the line
+    playing at t instead (never past limit), has no silence after it, and the third value is True.
+    Keep identical to fleet_worker.pass2.skeleton.cue_time."""
+    at = t
+    moved = True
+    while moved:
+        moved = False
+        for a, b in spans:
+            if round(a, 6) <= round(at, 6) < round(b, 6):
+                at, moved = b, True
+    if limit is not None and round(at, 6) > round(limit, 6):
+        ends = [b for a, b in spans if round(a, 6) <= round(t, 6) < round(b, 6)]
+        return min(min(ends, default=limit), limit), 0.0, True
+    after = min((a for a, _ in spans if round(a, 6) >= round(at, 6)), default=end)
+    return at, max(0.0, after - at), False
+
+
+def _fits_of(e: dict) -> float:
+    return (
+        e["fits_chars"] if "fits_chars" in e else e["_fits"]
+    )  # a movie cue keeps its gap's size privately (ADR 0115)
+
+
 def merge_small_cues(entries: list[dict], starts: dict[int, float], min_chars: float) -> list[dict]:
     """ADR 0114: a movie cue whose gap holds fewer than min_chars characters gives its shots to the nearest movie cue
     that has room (by _when; a tie goes to the later one, so a cue never describes ahead of the picture), and is
     removed. The receiver keeps its own timing and lists the removed cues' `at` in merged_from. With no cue that has
-    room the shots go to the recap. Keep identical to fleet_worker.pass2.skeleton.merge_small_cues."""
+    room the shots go to the recap. ADR 0115 turned it off (cue_min_chars 0); a non-zero value still works.
+    Keep identical to fleet_worker.pass2.skeleton.merge_small_cues."""
     silents = [e for e in entries if e["type"] == "silent"]
-    roomy = [e for e in silents if e["fits_chars"] >= min_chars]
-    small = sorted((e for e in silents if e["fits_chars"] < min_chars), key=lambda e: e["_when"])
+    roomy = [e for e in silents if _fits_of(e) >= min_chars]
+    small = sorted((e for e in silents if _fits_of(e) < min_chars), key=lambda e: e["_when"])
     if not small:
         return entries
     recap = next(e for e in entries if e["type"] == "recap")
@@ -783,14 +864,26 @@ def build_skeleton(kind: str, start: float, end: float, lines: list[dict], unpla
     def fits(room: float) -> int:
         return max(0, math.floor((room - margin) * cps))
 
+    spans = [(x["t"], x["end"]) for x in by_time]
+
+    def cue(shots_: list[int], room: float) -> dict:
+        """ADR 0115: a movie cue's timing, from the shot it describes. _fits is private: only a non-zero cue_min_chars reads it."""
+        shot_t = max(start, min(starts[s] for s in shots_))
+        later = [
+            v for v in starts.values() if round(v, 6) > round(max(starts[s] for s in shots_), 6)
+        ]
+        at, after_s, over = cue_time(shot_t, spans, end, min(later, default=end))
+        return {"shot_at": round(shot_t - start, 2), "at": round(at - start, 3), "silence_after": round(after_s, 2),
+                "_fits": fits(room), "_when": at, "_over": over}  # fmt: skip
+
     def silent(run: dict, after: str | None, base: float, estimated: bool) -> dict:
         room = round(run["to"] - run["from"], 3)
-        e = {"type": "silent", "shots": run["shots"], "after": after, "room": room, "fits_chars": fits(room),
-             "_when": run["from"]}  # fmt: skip
+        e = {"type": "silent", "shots": run["shots"], "after": after}
         if kind == "evt":
-            e["offset"], e["estimated"] = round(run["from"] - base, 3), estimated
+            e.update(room=room, fits_chars=fits(room), _when=run["from"],
+                     offset=round(run["from"] - base, 3), estimated=estimated)  # fmt: skip
         else:
-            e["at"], e["gap"] = round(run["from"] - start, 3), room
+            e.update(cue(run["shots"], room))
         return e
 
     first_onset = by_time[0]["t"] if by_time else end
@@ -836,8 +929,9 @@ def build_skeleton(kind: str, start: float, end: float, lines: list[dict], unpla
                     entries.append(silent(run, k, lo, False))
             else:
                 g = groups[k]
-                entries.append({"type": "silent", "shots": owned, "after": k, "at": g["at"], "gap": g["gap"],
-                                "room": g["gap"], "fits_chars": fits(g["gap"]), "_when": x["end"]})  # fmt: skip
+                entries.append(
+                    {"type": "silent", "shots": owned, "after": k, **cue(owned, g["gap"])}
+                )
     for u in sorted(unplaced, key=lambda u: u["order"]):
         k = key_of(u["event"], u["order"])
         if k in choices:
@@ -861,7 +955,11 @@ def build_skeleton(kind: str, start: float, end: float, lines: list[dict], unpla
         reasons.append(f"{', '.join(ids)} follow line {k}: the gap may include the recorder's wait at the open box "
                        "(no boxes.json)")  # fmt: skip
     flags = list(j["flags"]) + ([{"flag": "silent-unsure", "reasons": reasons}] if reasons else [])
-    out = [{k: v for k, v in e.items() if k != "_when"} for e in entries]
+    over = [e["id"] for e in entries if e.get("_over")]
+    if over:  # ADR 0115: a soft flag, only for the reviewer
+        flags.append({"flag": "cue-over-speech", "reasons": [
+            f"{i} sits at the end of the line speaking over its shot, not in a silence" for i in over]})  # fmt: skip
+    out = [{k: v for k, v in e.items() if not k.startswith("_")} for e in entries]
     return {"entries": out, "flags": flags, "firstLineAt": j.get("firstLineAt")}
 
 

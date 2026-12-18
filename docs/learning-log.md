@@ -2151,3 +2151,11 @@ which fill in the runbook's "Last drilled".
   existed for fragments before this change.
 - **Learned:** a model counts characters badly before writing and well when shown its own count. Check in code, then
   repair with the number.
+
+## 2026-12-18: pass 2 v8, cues at their shot (ADR 0115, Proposed)
+- **Built:** a movie cue now sits at the start of the shot it describes (or at the end of the spoken line playing
+  then), carries `shot_at` and `silence_after`, and has no gap limit; the v7 merge is off; the card and an event's
+  orientation are the setup only, checked in code at two sentences.
+- **Learned:** once the mod pauses the movie, a limit that existed for the dialogue gap (and the repair built on it) has
+  no reason left; removing it was a larger change than adding it, because six places read the old fields.
+- **Not measured yet:** cue count and slack on a real run; that waits for the v8 re-run of chapter 1.

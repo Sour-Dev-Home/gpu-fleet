@@ -31,7 +31,7 @@ MAX_NUM_CTX = 32768
 WINDOW_BUDGET = (
     10000  # a split scene's window, estimated tokens (ADR 0099: 10k beat 20k on ch1-s001)
 )
-WINDOW_PROMPT = "pass2-v7w"  # the prompt of a split scene's calls (ADR 0099); single-call scenes keep run.PROMPT
+WINDOW_PROMPT = "pass2-v8w"  # the prompt of a split scene's calls (ADR 0099); single-call scenes keep run.PROMPT
 
 OPTIONS: dict[str, dict] = {
     "pass2-v2": {
@@ -98,6 +98,20 @@ OPTIONS: dict[str, dict] = {
         "use_mmap": False,
     },
     "pass2-v7w": {  # v6w's options; the same paragraph for a split scene (ADR 0114)
+        "temperature": 0,
+        "seed": 0,
+        "num_ctx": 16384,
+        "num_predict": 4096,
+        "use_mmap": False,
+    },
+    "pass2-v8": {  # v7's options; the prompt changes the card, the recap and the movie cue (ADR 0115)
+        "temperature": 0,
+        "seed": 0,
+        "num_ctx": 16384,
+        "num_predict": 4096,
+        "use_mmap": False,
+    },
+    "pass2-v8w": {  # v7w's options; the same changes for a split scene (ADR 0115)
         "temperature": 0,
         "seed": 0,
         "num_ctx": 16384,

@@ -76,6 +76,19 @@ The kind of one spoken or described item in a scene's pass 2 output (for example
 type decides which fields it carries and whether the model proposes its **Importance**.
 _Avoid_: Entry kind, category
 
+**Cue**:
+A movie scene's described moment: one full sentence the mod reads at a time in the movie, pausing the movie while it
+plays. It carries `at` (when the movie pauses), `shot_at` (when its first shot starts) and `silence_after` (how long
+the quiet lasts after `at`, information only); `at` is never inside a spoken line.
+_Avoid_: Caption, description slot
+
+**Shot time** (`shot_at`):
+Seconds from the scene's start to the start of the first shot a cue describes.
+
+**Silence after** (`silence_after`):
+Seconds from a cue's `at` to the next spoken line, or to the scene's end when none follows. Information for the
+narration, not a limit on the cue's length.
+
 **Importance**:
 Whether an entry is `essential` (always spoken) or `detail` (spoken only at full verbosity). The model proposes it on
 box and silent entries; the maintainer's confirmed value wins in the exported card.

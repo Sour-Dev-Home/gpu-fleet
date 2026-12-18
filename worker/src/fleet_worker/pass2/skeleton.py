@@ -49,14 +49,46 @@ def _line_entry(x: dict, key: str, type_: str, shots: list[int], when: float) ->
             "occurrence": x.get("occurrence"), "shots": shots, "_when": when}  # fmt: skip
 
 
+def cue_time(
+    t: float, spans: list[tuple[float, float]], end: float, limit: float | None = None
+) -> tuple[float, float, bool]:
+    """ADR 0115: where a movie cue sits and how long the quiet after it lasts, both in the movie's own seconds, and
+    whether it had to sit over speech. t is the start of the cue's first shot; spans are the spoken lines as (start,
+    end); limit is the start of the shot after the cue's last shot (None: no later shot). The cue sits at t when t is
+    in silence, else at the end of the speech playing at t (the first silence at or after t; overlapping lines are one
+    stretch), never mid-line. The silence lasts to the start of the next spoken line, or to `end` when none follows.
+    When that first silence comes after `limit` the cue would land in a later shot: it sits at the end of the line
+    playing at t instead (never past limit), has no silence after it, and the third value is True.
+    Keep identical to fleet_review.pass2rules.cue_time."""
+    at = t
+    moved = True
+    while moved:
+        moved = False
+        for a, b in spans:
+            if round(a, 6) <= round(at, 6) < round(b, 6):
+                at, moved = b, True
+    if limit is not None and round(at, 6) > round(limit, 6):
+        ends = [b for a, b in spans if round(a, 6) <= round(t, 6) < round(b, 6)]
+        return min(min(ends, default=limit), limit), 0.0, True
+    after = min((a for a, _ in spans if round(a, 6) >= round(at, 6)), default=end)
+    return at, max(0.0, after - at), False
+
+
+def _fits_of(e: dict) -> float:
+    return (
+        e["fits_chars"] if "fits_chars" in e else e["_fits"]
+    )  # a movie cue keeps its gap's size privately (ADR 0115)
+
+
 def merge_small_cues(entries: list[dict], starts: dict[int, float], min_chars: float) -> list[dict]:
     """ADR 0114: a movie cue whose gap holds fewer than min_chars characters gives its shots to the nearest movie cue
     that has room (by _when; a tie goes to the later one, so a cue never describes ahead of the picture), and is
     removed. The receiver keeps its own timing and lists the removed cues' `at` in merged_from. With no cue that has
-    room the shots go to the recap. Keep identical to fleet_review.pass2rules.merge_small_cues."""
+    room the shots go to the recap. ADR 0115 turned it off (cue_min_chars 0); a non-zero value still works.
+    Keep identical to fleet_review.pass2rules.merge_small_cues."""
     silents = [e for e in entries if e["type"] == "silent"]
-    roomy = [e for e in silents if e["fits_chars"] >= min_chars]
-    small = sorted((e for e in silents if e["fits_chars"] < min_chars), key=lambda e: e["_when"])
+    roomy = [e for e in silents if _fits_of(e) >= min_chars]
+    small = sorted((e for e in silents if _fits_of(e) < min_chars), key=lambda e: e["_when"])
     if not small:
         return entries
     recap = next(e for e in entries if e["type"] == "recap")
@@ -87,14 +119,26 @@ def build_skeleton(kind: str, start: float, end: float, lines: list[dict], unpla
     def fits(room: float) -> int:
         return max(0, math.floor((room - margin) * cps))
 
+    spans = [(x["t"], x["end"]) for x in by_time]
+
+    def cue(shots_: list[int], room: float) -> dict:
+        """ADR 0115: a movie cue's timing, from the shot it describes. _fits is private: only a non-zero cue_min_chars reads it."""
+        shot_t = max(start, min(starts[s] for s in shots_))
+        later = [
+            v for v in starts.values() if round(v, 6) > round(max(starts[s] for s in shots_), 6)
+        ]
+        at, after_s, over = cue_time(shot_t, spans, end, min(later, default=end))
+        return {"shot_at": round(shot_t - start, 2), "at": round(at - start, 3), "silence_after": round(after_s, 2),
+                "_fits": fits(room), "_when": at, "_over": over}  # fmt: skip
+
     def silent(run: dict, after: str | None, base: float, estimated: bool) -> dict:
         room = round(run["to"] - run["from"], 3)
-        e = {"type": "silent", "shots": run["shots"], "after": after, "room": room, "fits_chars": fits(room),
-             "_when": run["from"]}  # fmt: skip
+        e = {"type": "silent", "shots": run["shots"], "after": after}
         if kind == "evt":
-            e["offset"], e["estimated"] = round(run["from"] - base, 3), estimated
+            e.update(room=room, fits_chars=fits(room), _when=run["from"],
+                     offset=round(run["from"] - base, 3), estimated=estimated)  # fmt: skip
         else:
-            e["at"], e["gap"] = round(run["from"] - start, 3), room
+            e.update(cue(run["shots"], room))
         return e
 
     first_onset = by_time[0]["t"] if by_time else end
@@ -140,8 +184,9 @@ def build_skeleton(kind: str, start: float, end: float, lines: list[dict], unpla
                     entries.append(silent(run, k, lo, False))
             else:
                 g = groups[k]
-                entries.append({"type": "silent", "shots": owned, "after": k, "at": g["at"], "gap": g["gap"],
-                                "room": g["gap"], "fits_chars": fits(g["gap"]), "_when": x["end"]})  # fmt: skip
+                entries.append(
+                    {"type": "silent", "shots": owned, "after": k, **cue(owned, g["gap"])}
+                )
     for u in sorted(unplaced, key=lambda u: u["order"]):
         k = key_of(u["event"], u["order"])
         if k in choices:
@@ -165,5 +210,9 @@ def build_skeleton(kind: str, start: float, end: float, lines: list[dict], unpla
         reasons.append(f"{', '.join(ids)} follow line {k}: the gap may include the recorder's wait at the open box "
                        "(no boxes.json)")  # fmt: skip
     flags = list(j["flags"]) + ([{"flag": "silent-unsure", "reasons": reasons}] if reasons else [])
-    out = [{k: v for k, v in e.items() if k != "_when"} for e in entries]
+    over = [e["id"] for e in entries if e.get("_over")]
+    if over:  # ADR 0115: a soft flag, only for the reviewer
+        flags.append({"flag": "cue-over-speech", "reasons": [
+            f"{i} sits at the end of the line speaking over its shot, not in a silence" for i in over]})  # fmt: skip
+    out = [{k: v for k, v in e.items() if not k.startswith("_")} for e in entries]
     return {"entries": out, "flags": flags, "firstLineAt": j.get("firstLineAt")}

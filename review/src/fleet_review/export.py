@@ -31,6 +31,11 @@ CARD_DROP = (
     "estimated",
     "merged_from",
 )  # code fields the mod does not read (spec section 5; ADR 0114)
+CUE_DROP = (
+    "gap",
+    "room",
+    "fits_chars",
+)  # a movie cue's old gap fields, which a pausing movie no longer limits by (ADR 0115)
 NOT_REVIEWED = "pass 2 not reviewed"
 MOD = "scene-cards"  # <chapter>/scene-cards/<event>/scene-card.json: the folder the mod reads (ADR 0113)
 _EVENT = re.compile(r"[a-z0-9_]+")
@@ -60,7 +65,10 @@ def scene_card(
         t = by.get(e["id"])
         if t is None:
             return "the reviewed texts do not cover every entry"
-        out = {k: v for k, v in e.items() if k not in CARD_DROP}
+        drop = (
+            CARD_DROP + CUE_DROP if doc["kind"] == "movie" and e["type"] == "silent" else CARD_DROP
+        )
+        out = {k: v for k, v in e.items() if k not in drop}
         out["brief"], out["full"] = t["brief"], t["full"]
         if e["type"] in pass2rules.PROPOSES:
             out["importance"] = confirmed.get(e["id"], t.get("importance"))

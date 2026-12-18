@@ -82,7 +82,7 @@ def test_config_defaults_are_the_spec_values():
         "recap_full_cap": 600,
         "silent_min": 6.0,
         "silent_shot_min": 2.0,
-        "cue_min_chars": 25,
+        "cue_min_chars": 0,
         "bible_label_cap": 40,
         "bible_full_cap": 200,
     }

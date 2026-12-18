@@ -1473,3 +1473,33 @@ def test_the_page_warns_beside_a_brief_longer_than_its_room_even_once_reviewed(
     assert "The brief may run into the next voice." in one
     assert "<p class='note p2-room' hidden>" in two  # it fits: there for pass2.js to show
     assert "p2-room" not in html[html.index("id=p2-t-1 ") : html.index("id=p2-t-3 ")]
+
+
+def _cue(n, brief, after):
+    return {"id": f"silent:{n}", "seq": n + 2, "type": "silent", "after": None, "shot_at": 4.0, "at": 6.2,
+            "silence_after": after, "shots": [1], "importance": "detail", "brief": brief, "full": brief}  # fmt: skip
+
+
+def test_the_page_says_the_silence_after_a_movie_cue_and_never_warns_about_its_length(
+    scene, client, store
+):
+    # ADR 0115: a movie cue has no room; its silence is information, so no length warning either
+    entries = [*DOC["entries"], _cue(1, "x" * 300, 1.3), _cue(2, "y" * 5, 10.0)]
+    sha = _flagged(scene, {**FLAGGED, "entries": entries})
+    store.add("ch1-s002", pr.TEXTS, "set", {"entries": entries}, based_on=sha)
+    html = page(client)
+    one = html[html.index("id=p2-t-3 ") : html.index("id=p2-t-4 ")]
+    two = html[html.index("id=p2-t-4 ") :]
+    assert "1.3 s of silence after" in one and "10 s of silence after" in two
+    assert "room for" not in html and "p2-room" not in one + two and "data-fits" not in one + two
+
+
+def test_the_page_tells_a_setup_flag_and_a_cue_over_speech_flag_in_words(scene, client):
+    flags = [{"flag": "setup", "reasons": ["card full is 3 sentences; at most 2"]},
+             {"flag": "cue-over-speech", "reasons": ["silent:1 sits at the end of the line speaking over its shot"]}]  # fmt: skip
+    _flagged(scene, {**DOC, "flags": flags})
+    html = page(client)
+    about = html[html.index("About this draft") :]
+    assert "keep the setup, move the rest to the recap" in about
+    assert "sits at the end of that line, not in a silence" in about
+    assert "Pass 2 flagged" not in about  # neither falls back to the generic wording

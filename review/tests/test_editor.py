@@ -498,14 +498,17 @@ def test_a_text_over_its_cap_still_becomes_pass2_and_is_flagged(make_client, roo
         c,
         {
             "silent:1": {
-                "brief": "Gulls wheel over the pier. " * 5,
+                "brief": "Gulls wheel over the pier and the old harbour wall. " * 2,
                 "full": "Gulls wheel over the pier. " * 6,
             }
         },
     )
     use(c, p)
     doc, _ = listen.load_machine(room / "ch1-s001")
-    assert {"over-cap", "gap-overflow"} <= {f["flag"] for f in doc["flags"]}
+    names = {f["flag"] for f in doc["flags"]}
+    assert (
+        "over-cap" in names and "gap-overflow" not in names
+    )  # a movie cue has no gap to overflow (ADR 0115)
 
 
 def test_use_drops_a_stale_no_importance_flag_once_every_importance_is_set(make_client, room):  # noqa: F811

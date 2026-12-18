@@ -21,11 +21,18 @@ FIXED_PLACE = {
 FLAG_WORDS = {
     "join-low": "Pass 2 was not sure which frames go with this line.",
     "silent-unsure": "The model was not sure this moment is quiet.",
+    "cue-over-speech": "A voice runs over this cue's shots: it sits at the end of that line, not in a silence.",  # ADR 0115
     "gap-overflow": "The brief may run into the next voice.",
     "over-cap": "A text is longer than its cap: shorten it before export.",  # ADR 0096; the counter shows which
     "fragment": "A cue is not a full sentence: rewrite it before export.",  # ADR 0114
+    "cue-sentences": "A cue runs past two sentences: shorten it to one or two short ones before export.",  # ADR 0115
+    "setup": "A card or an orientation runs past two sentences: keep the setup, move the rest to the recap.",  # ADR 0115
     "no-importance": "Pass 2 proposed no importance for some texts: set it before export.",  # ADR 0105
 }
+QUIET_FLAGS = (
+    "silent-unsure",
+    "cue-over-speech",
+)  # flags whose reasons name a quiet moment by its id
 IMPORTANCE_WORDS = (("essential", "Essential", "E"), ("detail", "Detail", "D"))
 VERDICT_WORDS = (("correct", "Correct", "1"), ("wrong", "Wrong", "2"), ("unsure", "Unsure", "3"))
 VERDICTS = tuple(v for v, _, _ in VERDICT_WORDS)
@@ -89,10 +96,10 @@ def flag_notes(doc: dict) -> dict[str, list[str]]:
                 if e["id"] in f.get("reasons", []) and words not in out.setdefault(e["id"], []):
                     out[e["id"]].append(words)
                 continue
-            if e["type"] in ("box", "choice") and f["flag"] != "silent-unsure":
+            if e["type"] in ("box", "choice") and f["flag"] not in QUIET_FLAGS:
                 # `line demo:12: ...` (a trailing colon) matches; demo:1 is not demo:12
                 pat = rf"\bline {re.escape(_line_key(e))}(?!\w)(?!:\w)"
-            elif e["type"] == "silent" and f["flag"] == "silent-unsure":
+            elif e["type"] == "silent" and f["flag"] in QUIET_FLAGS:
                 pat = rf"(?<![\w:]){re.escape(e['id'])}(?![\w:])"
             else:
                 continue
@@ -197,6 +204,10 @@ def render(view, doc: dict, texts: dict | None, imp: dict | None, verdicts: dict
         facts = [KIND_WORDS.get(t, t), f"{k + 1} of {n}"]
         if "fits_chars" in e:
             facts.append(f"room for {e['fits_chars']} characters")
+        elif isinstance(
+            e.get("silence_after"), (int, float)
+        ):  # a movie cue (ADR 0115): information, not a limit
+            facts.append(f"{e['silence_after']:g} s of silence after")
         span = span_of(e, shots, lo, hi)
         times = f" data-from={span[0] - clip:.3f} data-to={span[1] - clip:.3f}" if span else ""
         said = f"{clock(span[0] - lo)} to {clock(span[1] - lo)}" if span else ""

@@ -1,6 +1,6 @@
 # 0114. Pass 2 v7: movie cues are full sentences, and a cue too small for one joins its neighbour
 
-**Status:** Accepted
+**Status:** Partly superseded by [0115](0115-pass2-v8-movie-cues-at-their-shot-one-per-moment-setup-only-cards.md)
 **Date:** 2026-12-17
 **Amends:** [0105](0105-pass2-v6-entry-descriptions-hidden-dialogue-entry-retries.md) (the prompt and the movie skeleton),
 [0113](0113-the-export-writes-a-folder-the-mod-can-read.md) (what a cue carries)

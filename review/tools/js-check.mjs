@@ -1191,6 +1191,56 @@ test("every static script of the room parses (a syntax error would only show in 
     assert.doesNotThrow(() => new vm.Script(readFileSync(join(STATIC, f), "utf8"), { filename: f }), f);
 });
 
+// a v8 movie cue (ADR 0115) has at, shot_at and silence_after, and no gap, room or fits_chars
+const MOVIE_V8 = { kind: "movie", clip_start: 0, start: 0, end: 30, lines: [{ event: "m", order: 1, t: 2, end: 5 }] };
+const V8 = [
+  { id: "card", seq: 1, type: "card", importance: "essential", brief: "A street.", full: "A street at night.", shots: [1] },
+  { id: "silent:1", seq: 2, type: "silent", importance: "essential", at: 8, shot_at: 8, silence_after: 3.5, brief: "A door shuts.", full: "A door shuts.", shots: [2] },
+];
+const SW_AUTO = { ...SW_DEFAULT, verbosity: "every", movie_gap_text_auto: true };
+
+test("v8: the plan schedules a movie cue over the silence it sits in (silence_after)", () => {
+  const ev = plain(LP.scheduleTyped(MOVIE_V8, V8, SW_AUTO));
+  assert.deepStrictEqual(ev.filter(e => e.key === "silent:1").map(e => [e.kind, e.at]), [["gap", 8], ["gap-end", 11.5]]);
+  const src = LP.sourceOf({ schema: "pass2-v2", entries: V8 });
+  const cue = src.lines.find(e => e.id === "silent:1");
+  assert.equal(cue.gap, 3.5);
+  assert.equal(cue.pauses, true);
+});
+
+test("v8: an older movie cue keeps reading its gap and room", () => {
+  const old = [V8[0], { id: "silent:1", seq: 2, type: "silent", importance: "essential", at: 8, gap: 2, room: 1.5, brief: "A door.", full: "A door.", shots: [2] }];
+  const src = LP.sourceOf({ schema: "pass2-v2", entries: old });
+  const cue = src.lines.find(e => e.id === "silent:1");
+  assert.equal(cue.gap, 2);
+  assert.equal(cue.pauses, undefined);
+  const ev = plain(LP.scheduleTyped(MOVIE_V8, old, SW_AUTO));
+  assert.deepStrictEqual(ev.filter(e => e.key === "silent:1").map(e => [e.kind, e.at]), [["gap", 8], ["gap-end", 9.5]]);
+});
+
+test("v8: the strip draws a movie cue's silence and no overrun, and does not throw", () => {
+  const made = [];
+  const el = tag => ({ tag, attrs: {}, kids: [], setAttribute(k, v) { this.attrs[k] = v; }, append() {}, appendChild(k) { this.kids.push(k); },
+    replaceChildren() { this.kids = []; made.length = 0; }, set textContent(v) { this.text = v; } });
+  const ctx = load("pass2join.js", "listen-plan.js");
+  const layerRects = []; ctx.window = ctx;
+  ctx.document = { createElementNS: (_, t) => { const e = el(t); if (t === "rect") layerRects.push(e); return e; },
+    getElementById: () => el("div"), addEventListener() {} };
+  const src = ctx.ListenPlan.sourceOf({ schema: "pass2-v2", entries: V8 });
+  const long = { ...V8[1], brief: "x".repeat(200), full: "" }; // far longer than 3.5 s of speech: a v7 cue would overrun
+  const srcLong = ctx.ListenPlan.sourceOf({ schema: "pass2-v2", entries: [V8[0], long] });
+  for (const entries of [src, srcLong]) {
+    layerRects.length = 0;
+    ctx.ListenRoom = { data: { ...MOVIE_V8, config: { gap_margin: 0.5 } }, sw: SW_AUTO, entries: () => entries, cps: () => 15,
+      passDone: () => false, spans: () => [], on() {} };
+    vm.runInContext(readFileSync(join(STATIC, "listen-strip.js"), "utf8"), ctx, { filename: "listen-strip.js" });
+    const gap = layerRects.filter(r => r.attrs.class === "gap");
+    assert.equal(gap.length, 1);
+    assert.equal(layerRects.filter(r => r.attrs.class === "overrun").length, 0);
+    assert.equal(gap[0].attrs["data-overrun"], undefined);
+  }
+});
+
 test("v1: speechOf's summary hold is exactly the event's own (the typed derivation never touches a v1 summary)", () => {
   const said = [];
   const q = { sw: SW_DEFAULT, entries: ENTRIES, byKey: new Map(EVT.lines.map(l => [LP.keyOf(l), l])), named: new Set(),
@@ -1785,7 +1835,7 @@ const SCAF = JSON.parse(readFileSync(join(REVIEW, "src", "fleet_review", "scaffo
 const SC = { patterns: SCAF.patterns, allowed: SCAF.allowed_tokens };
 const V2_DIR = join(GOLDEN, "..", "pass2v2");
 const V2_FILES = readdirSync(V2_DIR).filter(f => /^validate-v2-.*\.json$/.test(f)).sort();
-test("editor: the validate-v2 golden files are there", () => assert.equal(V2_FILES.length, 23));
+test("editor: the validate-v2 golden files are there", () => assert.equal(V2_FILES.length, 27));
 for (const f of V2_FILES) {
   const c = JSON.parse(readFileSync(join(V2_DIR, f), "utf8"));
   test(`editor validate: ${f}`, () => {
@@ -1919,6 +1969,30 @@ test("editor: a person's appearance shows once per scene, then only what they do
   assert.equal(notes([sh(1, "a tall man in a grey coat"), sh(2, "a tall man in a grey coat")])[1], "a pier");
   assert.equal(notes([sh(1, "a tall man in a grey coat")])[0], "a pier; a tall man in a grey coat");
   assert.deepStrictEqual(notes([]), []);
+});
+
+test("editor: sentences are counted as the Python rule counts them (ADR 0115)", () => {
+  for (const [text, n] of [["One. Two! Three?", 3], ["One.  Two.\nThree", 3], ["One... Two. Three", 3], ["One. Two.", 2],
+    ["One.", 1], ["A line with no end", 1], ["It is 3.5 metres to the e.g.quay. Done.", 2]])
+    assert.equal(EP.sentenceCount(text), n, text);
+  for (const [text, n] of [
+    ["He says \"Go.\" Then he leaves. Rain.", 3],
+    ["(She waits.) He leaves.", 2],
+    ["Wait... he is here. Rain.", 2],
+    ["Wait\u2026 he is here. Rain.", 2],
+    ["Wait\u2026 He is here.", 2],
+    ["Mr. Kim waits at the gate. Rain falls.", 2],
+    ["Dr. A meets St. B. They nod.", 2],
+    ["Mrs. A and Ms. B meet. Go.", 2],
+  ]) assert.equal(EP.sentenceCount(text), n, text); // a closing quote ends one; an ellipsis before a lowercase word or a title's dot does not
+  assert.equal(JSON.stringify(EP.sentencesOf('He says "Go." Mr. Kim leaves. Rain')), JSON.stringify(['He says "Go."', "Mr. Kim leaves.", "Rain"]));
+  assert.equal(EP.noteOf({ code: "cue-sentences", field: "brief" }), "brief is one or two short sentences: at most two.");
+  assert.equal(EP.noteOf({ code: "setup", field: "full" }), "full is the setup only: at most two sentences. Move the rest to the recap.");
+});
+
+test("editor: a movie cue spans from its time to the end of its silence (ADR 0115)", () => {
+  const cue = { id: "silent:1", type: "silent", at: 6.2, shot_at: 4.0, silence_after: 1.3, shots: [2], after: "e:1" };
+  assert.deepStrictEqual(plain(EP.spanOf(cue, 2, 12)), [6.2, 7.5]);
 });
 
 test("editor: spans, labels and the context of an entry", () => {
@@ -2128,4 +2202,19 @@ test("pipeline: a ring is an svg with its meaning in words, and its text is esca
   assert.match(html, /stroke-dasharray="182\.9\d 201\.\d+"/);
   assert.match(html, /stroke-dasharray="2\.01 201\.06"/, "an empty ring still shows a sliver");
   assert.ok(!html.includes("<b>"));
+});
+
+test("v8: a pauses cue holds the movie while it is read, even with silence_after 0; an older cue does not", () => {
+  const calls = [];
+  const q = (sw, entries) => ({ sw, entries, named: new Set(), byKey: new Map(),
+    cut: () => {}, say: (text, source, key, hold) => calls.push(`${source} ${key} [${text}]${hold ? " hold" : ""}`) });
+  const zero = [V8[0], { ...V8[1], silence_after: 0 }];
+  const src = LP.sourceOf({ schema: "pass2-v2", entries: zero });
+  const ev = plain(LP.scheduleTyped(MOVIE_V8, zero, SW_AUTO)).find(e => e.key === "silent:1" && e.kind === "gap");
+  LP.speechOf(ev, q({ ...SW_AUTO, movie_pause_for_overflow: true }, src));
+  LP.speechOf(ev, q({ ...SW_AUTO, movie_pause_for_overflow: false }, src));
+  const old = [V8[0], { id: "silent:1", seq: 2, type: "silent", importance: "essential", at: 8, gap: 2, room: 1.5, brief: "A door.", full: "A door.", shots: [2] }];
+  const evOld = plain(LP.scheduleTyped(MOVIE_V8, old, SW_AUTO)).find(e => e.key === "silent:1" && e.kind === "gap");
+  LP.speechOf(evOld, q({ ...SW_AUTO, movie_pause_for_overflow: true }, LP.sourceOf({ schema: "pass2-v2", entries: old })));
+  assert.deepStrictEqual(calls, ["gap silent:1 [A door shuts.] hold", "gap silent:1 [A door shuts.]", "gap silent:1 [A door.]"]);
 });

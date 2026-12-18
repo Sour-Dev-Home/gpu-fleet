@@ -506,7 +506,7 @@ def build_scene(ch: Chapter, data: Path, scene: str, cfg: dict, cps: float) -> S
             m["what_happens"] = "\n".join(by_shot[n] for n in e["shots"] if n in by_shot)
         if e["type"] in ("box", "choice"):
             m["key"] = key_of(e["event"], e["order"])
-        for k in ("after", "offset", "at", "room", "fits_chars"):
+        for k in ("after", "offset", "at", "shot_at", "silence_after", "room", "fits_chars"):
             if k in e:
                 m[k] = e[k]
         # the caps the answer is checked against (ADR 0096): a model never told them wrote twice the length
