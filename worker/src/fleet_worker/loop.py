@@ -117,14 +117,18 @@ class JobFailed(Exception):
 
     reason is one of FAIL_REASONS. detail goes to the broker and its logs: codes and counts only,
     NEVER text the model wrote or the input held (it is cut to printable ASCII, 200 chars, as a
-    backstop). retryable: whether another attempt could succeed (a corrupt input cannot)."""
+    backstop). retryable: whether another attempt could succeed (a corrupt input cannot).
+    pause_seconds: wait at least this long before the next lease (the subscription's usage limit, ADR 0117)."""
 
-    def __init__(self, reason: str, detail: str, retryable: bool) -> None:
+    def __init__(
+        self, reason: str, detail: str, retryable: bool, pause_seconds: float = 0.0
+    ) -> None:
         if reason not in FAIL_REASONS:
             raise ValueError(f"unknown failure reason {reason!r}; have {sorted(FAIL_REASONS)}")
         detail = "".join(c if " " <= c <= "~" else "?" for c in detail)[:_DETAIL_MAX]
         super().__init__(f"{reason}: {detail}")
         self.reason, self.detail, self.retryable = reason, detail, retryable
+        self.pause_seconds = max(0.0, float(pause_seconds))
 
 
 class UnsupportedPromptVersion(SystemExit):
@@ -223,6 +227,7 @@ class Worker:
         validate: Callable[[Job, bytes], None] = require_nonempty,
         heartbeat_poll_seconds: float = 1.0,
         url_store: Callable[[Lease], UrlResultStore] | None = None,
+        tailnet_store: Callable[[Lease], ResultStore] | None = None,
         sleep: Callable[[float], None] = time.sleep,
         rng: Callable[[], float] = random.random,
         metrics: telemetry.Metrics | None = None,
@@ -237,6 +242,9 @@ class Worker:
         # Builds the store for a lease that carries presigned URLs (S3 mode, ADR 0025); the
         # `store` above serves every other lease, exactly as before.
         self.url_store = url_store
+        self.tailnet_store = (
+            tailnet_store  # agent jobs (ADR 0117): input and result over the tailnet
+        )
         # Used to wait between retries of an upload or a completion (retry_transient).
         self._retry_sleep, self._retry_rng = sleep, rng
         self.runner = runner
@@ -262,7 +270,21 @@ class Worker:
             if self.lease.needs_renewal(self.clock()):
                 self.lease = self.broker.heartbeat(self.lease)
 
+    def _complete(self, store: ResultStore, key: str) -> None:
+        """A store that keeps the result where the broker cannot look (the tailnet store) declares its hash."""
+        declared = getattr(store, "declared", None)
+        if declared is None:
+            self.broker.complete(self.lease, key)
+        else:
+            self.broker.complete(self.lease, key, declared=declared)
+
     def _store_for(self, lease: Lease) -> ResultStore:
+        if lease.transport == "tailnet":
+            if self.tailnet_store is None:
+                raise RuntimeError(
+                    "the broker sent a tailnet job but this worker has no tailnet transport"
+                )
+            return self.tailnet_store(lease)
         if lease.input_url is None:
             return self.store
         if self.url_store is None:
@@ -437,7 +459,7 @@ class Worker:
             with telemetry.span(
                 "complete"
             ):  # its POST carries traceparent: the broker's span nests here
-                self._retry(lambda: self.broker.complete(self.lease, key))
+                self._retry(lambda: self._complete(store, key))
         if problem:
             # The broker accepted the completion, so the job is done; whatever the heartbeat hit
             # (a renewal refused just before the completion landed) shows again on the next call.
@@ -490,7 +512,7 @@ class Worker:
                 # fails every job, and must not drain the queue's attempts at full speed.
                 log.warning("job reported failed (%s); moving on", e.reason)
                 leased(e)
-                sleep(backoff.next_delay())
+                sleep(max(backoff.next_delay(), e.pause_seconds))
                 continue
             except TransientError as e:
                 log.warning("broker unavailable: %s", e)
