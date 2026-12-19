@@ -37,12 +37,27 @@ def test_the_game_launch_guard(want, command, tool):
 
 
 @pytest.mark.parametrize("want, command", cases("no_git_stash.cases.json"))
-def test_the_stash_guard(want, command):
-    assert decide("no_git_stash.py", "Bash", command) == want
+@pytest.mark.parametrize("tool", ["Bash", "PowerShell"])
+def test_the_stash_guard(want, command, tool):
+    assert decide("no_git_stash.py", tool, command) == want
 
 
-def test_a_hook_given_no_json_allows():
-    r = subprocess.run([sys.executable, str(HOOKS / "no_game_launch.py")], input="not json", capture_output=True,
+@pytest.mark.parametrize("hook", ["no_game_launch.py", "no_git_stash.py"])
+@pytest.mark.parametrize("stdin", ["not json", "", "[1, 2]", '"text"', "null"])
+def test_a_hook_that_cannot_read_the_tool_call_denies(hook, stdin):
+    r = subprocess.run(
+        [sys.executable, str(HOOKS / hook)], input=stdin, capture_output=True, text=True, check=True
+    )
+    out = json.loads(r.stdout)["hookSpecificOutput"]
+    assert (
+        out["permissionDecision"] == "deny" and "could not read" in out["permissionDecisionReason"]
+    )
+
+
+@pytest.mark.parametrize("hook", ["no_game_launch.py", "no_git_stash.py"])
+@pytest.mark.parametrize("payload", [{}, {"tool_input": {}}, {"tool_input": {"file_path": "x"}}])
+def test_a_tool_call_without_a_command_is_allowed(hook, payload):
+    r = subprocess.run([sys.executable, str(HOOKS / hook)], input=json.dumps(payload), capture_output=True,
                        text=True, check=True)  # fmt: skip
     assert r.stdout == ""
 

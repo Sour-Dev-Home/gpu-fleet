@@ -1272,9 +1272,9 @@ how long the job sat at the usage limit (0 when it never did).
 
 | Symptom | What to do |
 |---|---|
-| `wait` says the job is `dead` with `model_error: usage limit` | A job waits at the limit with its lease held and resumes its session; it fails only after `usage_max_wait_minutes` (6 h) of waiting, three times. After the window resets: `fleet-enqueue --requeue <id>`. |
-| `dead` with `bad_input` | The brief did not match its hash, names a profile or base commit the laptop lacks, or a local build failed: the build's log is `<builds folder>\<name>.log` on the laptop. |
-| `dead` with `bad_output` | The hand-back check still failed after two resumes. The worktree and branch `agent/<id>` are kept on the laptop; resume by hand with `claude --resume <session id>` from the registry (`<worktrees>\registry.json`). |
+| `wait` says the job is `dead` with `model_error` | Most likely the usage limit (the laptop's `derived` token shows the reason code only; the detail `usage limit` is in the worker's log). A job waits at the limit with its lease held and resumes its session; it fails only after `usage_max_wait_minutes` (6 h) of waiting, and the broker retries it up to 3 attempts. After the window resets: `fleet-enqueue --requeue <id>`. |
+| `dead` with `bad_input` | The brief did not match its hash, names a profile or base commit the laptop lacks, or a local build failed: the build's log is `<builds folder>\<name>.log` on the laptop. A `derived` token is retried up to 3 times first (Q161). |
+| `dead` with `bad_output` | The hand-back check still failed after two resumes (a `derived` token is retried too, each attempt on a new branch `agent/<id>-2`, ...). The worktree and branch are kept on the laptop; resume by hand with `claude --resume <session id>` from the registry (`<worktrees>\registry.json`). |
 | `wait` says the hand-back does not match | Another attempt overwrote `<inbox>\<id>.json`. The broker's hash is the accepted one: look at the laptop's branch for the attempt that won. |
 | The job never leases | The laptop does not hold every requirement: compare `--requires` with the worker's start line, and check `--serial-group` (one job per group at a time). |
 
