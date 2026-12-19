@@ -255,3 +255,81 @@ def test_a_multirunner_holds_what_its_runners_hold():
     b = declares(lambda job, keepalive: b"", "agent-v1")
     b.holds = frozenset({"profile:metaphor"})
     assert MultiRunner([a, b]).holds == frozenset({"profile:metaphor"})
+
+
+# --- fix round 1 ---
+
+
+def test_scp_runs_through_the_tree_killing_runner_by_default():
+    from fleet_worker.proc import run_tree
+
+    assert ScpTailnet("desktop", OUTBOX, INBOX).run is run_tree
+
+
+def test_a_timeout_kills_the_whole_process_tree(tmp_path):
+    import os
+    import sys
+    import time
+
+    from fleet_worker.proc import run_tree
+
+    pidfile = tmp_path / "child.pid"
+    script = tmp_path / "parent.py"
+    script.write_text(
+        "import subprocess, sys, time\n"
+        "c = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+        f"open({str(pidfile)!r}, 'w').write(str(c.pid))\n"
+        "time.sleep(60)\n"
+    )
+    with pytest.raises(subprocess.TimeoutExpired):
+        run_tree([sys.executable, str(script)], timeout=3)
+    pid = int(pidfile.read_text())
+
+    def alive() -> bool:
+        if os.name == "nt":
+            out = subprocess.run(
+                ["tasklist", "/FI", f"PID eq {pid}", "/NH"],
+                check=False,
+                capture_output=True,
+                text=True,
+            ).stdout
+            return str(pid) in out
+        try:
+            os.kill(pid, 0)
+        except OSError:
+            return False
+        return True
+
+    for _ in range(50):
+        if not alive():
+            break
+        time.sleep(0.1)
+    assert not alive()
+
+
+@pytest.mark.parametrize("sha_", ["../x", "A" * 64, "a" * 63, ""])
+def test_a_malformed_input_hash_never_reaches_scp(tmp_path, sha_):
+    calls = []
+
+    class Spy:
+        def fetch(self, name, dest):
+            calls.append(name)
+
+    with pytest.raises(JobFailed) as e:
+        TailnetStore(tailnet_lease(FakeClock(), input_sha=sha_), Spy()).fetch_input_to(
+            tmp_path / "g"
+        )
+    assert (e.value.reason, e.value.retryable) == ("bad_input", False)
+    assert calls == []
+
+
+def test_a_failed_fetch_leaves_no_partial_brief(tmp_path):
+    class Half:
+        def fetch(self, name, dest):
+            dest.write_bytes(b"par")
+            raise TailnetError("scp exit 255")
+
+    dest = tmp_path / "got.json"
+    with pytest.raises(JobFailed):
+        TailnetStore(tailnet_lease(FakeClock()), Half()).fetch_input_to(dest)
+    assert not dest.exists()

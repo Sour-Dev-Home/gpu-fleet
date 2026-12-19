@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Protocol
 
 from ..loop import JobFailed, TransientError
+from ..proc import run_tree
 from ..protocol import Lease
 
 # A job id or file name used on both machines: no separator, no drive, no option-like start.
@@ -36,7 +37,7 @@ class Tailnet(Protocol):
 
 class ScpTailnet:
     def __init__(
-        self, host: str, outbox: str, inbox: str, run: Callable = subprocess.run, scp: str = "scp"
+        self, host: str, outbox: str, inbox: str, run: Callable = run_tree, scp: str = "scp"
     ) -> None:
         self.host, self.outbox, self.inbox = host, outbox.rstrip("/"), inbox.rstrip("/")
         self.run, self.scp = run, scp
@@ -101,9 +102,12 @@ class TailnetStore:
         job = self.lease.job
         if not SAFE_NAME.fullmatch(job.job_id):
             raise JobFailed("bad_input", "job id is not a safe file name", retryable=False)
+        if not re.fullmatch(r"[0-9a-f]{64}", job.input_sha256):
+            raise JobFailed("bad_input", "input hash is not a sha256", retryable=False)
         try:
             self.tailnet.fetch(f"{job.input_sha256}.json", dest)
         except TailnetError as e:
+            dest.unlink(missing_ok=True)  # a half-copied brief is never left to be read
             raise JobFailed(
                 "bad_input", f"brief not reachable over the tailnet ({e})", retryable=True
             ) from None
