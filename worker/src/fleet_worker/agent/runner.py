@@ -1,0 +1,260 @@
+"""The agent runner (agent-v1, ADR 0117): a Claude Code brief run headless in its own worktree.
+
+Per job: fetch the brief (the tailnet store checks its hash), make a worktree at the base commit on agent/<job id>
+with the profile's git hooks path, run `claude -p --permission-mode auto` there with the profile's Claude config and
+none of the worker's FLEET_* variables, run the profile's hand-back checks, and return the hand-back JSON. A denied
+call returns to the agent as an error; it lists it, and claude's own permission_denials are listed too. The brief,
+claude's output and the hand-back are `derived`: never logged; /fail gets codes and counts only."""
+
+import json
+import logging
+import shutil
+import socket
+import tempfile
+import time
+import uuid
+from collections.abc import Callable
+from pathlib import Path
+
+from ..describe import _LIMIT, child_env
+from ..loop import JobFailed, Runner
+from ..protocol import Job
+from . import worktree
+from .brief import BadBrief, Brief, parse_brief
+from .github import gh_pr
+from .proc import run_command
+from .profile import Profile
+from .tailnet import SAFE_NAME
+
+log = logging.getLogger(__name__)
+
+PROMPT_VERSION = "agent-v1"
+MODEL_ALIASES = {
+    "claude-sonnet": "sonnet",
+    "claude-opus": "opus",
+}  # `claude --model` takes the aliases
+HANDBACK_SCHEMA = "agent-handback-v1"
+CHECK_SECONDS = 1800.0
+CHECK_OUTPUT_CHARS = 4000  # per failed check, what a resume shows the agent
+ANSWER_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "check": {
+            "type": "object",
+            "properties": {"passed": {"type": "boolean"}, "summary": {"type": "string"}},
+            "required": ["passed", "summary"],
+        },
+        "denied_calls": {"type": "array", "items": {"type": "string"}},
+        "report": {"type": "string"},
+    },
+    "required": ["check", "denied_calls", "report"],
+}
+PREAMBLE = (
+    "You are running headless as a fleet agent job, in a git worktree on branch {branch}. Work as a worktree "
+    "subagent of the project's main session would: commit, run `{check}`, and open the PR the project's way. A "
+    "denied tool call comes back to you as an error: adapt, and list each one in denied_calls. Your final answer "
+    "fills the JSON schema you were given: whether the check passed and a one-line summary, the denied calls, and "
+    "your report.\n\n"
+)
+
+
+def agent_env(profile: Profile) -> dict[str, str]:
+    """The subscription sign-in only (describe.child_env) and none of the worker's FLEET_* variables: the agent runs
+    code, and the worker token must not be in reach."""
+    env = {k: v for k, v in child_env().items() if not k.upper().startswith("FLEET_")}
+    env["CLAUDE_CONFIG_DIR"] = str(profile.claude_config_dir)
+    return env
+
+
+def _left(deadline: float, clock: Callable[[], float]) -> float:
+    left = deadline - clock()
+    if left <= 0:
+        raise JobFailed("timeout", "time limit", retryable=True)
+    return left
+
+
+def _result(stdout: str) -> dict | None:
+    """The `--output-format json` result object: the last line that parses as one."""
+    doc = None
+    for line in stdout.split("\n"):
+        try:
+            ev = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(ev, dict) and ev.get("type") == "result":
+            doc = ev
+    return doc
+
+
+CONTINUE_NOTE = "The usage limit has reset. Continue the task from where you stopped."
+_sleep = (
+    time.sleep
+)  # tests replace it; the worker's heartbeat thread renews the lease while this sleeps
+
+
+class _UsageLimit(Exception):
+    pass
+
+
+def _claude_once(
+    profile: Profile, model: str, session: str, cwd: Path, prompt: str, seconds: float, resume: bool
+) -> dict:
+    exe = shutil.which(profile.claude[0])
+    if exe is None:
+        raise JobFailed("model_error", "claude is not on PATH", retryable=False)
+    cmd = [exe, *profile.claude[1:], "-p", "--permission-mode", "auto", "--model", MODEL_ALIASES[model],
+           "--output-format", "json", "--json-schema", json.dumps(ANSWER_SCHEMA)]  # fmt: skip
+    cmd += ["--resume", session] if resume else ["--session-id", session]
+    ran = run_command(cmd, prompt, cwd, agent_env(profile), seconds)
+    if ran.timed_out:
+        raise JobFailed("timeout", "time limit", retryable=True)
+    doc = _result(ran.stdout)
+    if doc is None or doc.get("is_error") or doc.get("subtype") != "success":
+        said = f"{doc.get('result', '') if isinstance(doc, dict) else ''}\n{ran.stderr}"
+        if _LIMIT.search(said):
+            raise _UsageLimit()
+        raise JobFailed("model_error", f"claude exit {ran.returncode}", retryable=True)
+    return doc
+
+
+def _claude(
+    profile: Profile, model: str, session: str, cwd: Path, prompt: str, seconds: float, resume: bool
+) -> dict:
+    """Spec failure table: at the usage limit the job keeps its lease and waits, then resumes the same session in the
+    same worktree, so no work is lost and no attempt is spent. Time spent waiting does not count against `seconds`.
+    Only a limit that outlasts `usage_max_wait_minutes` fails the job (retryable, pausing the worker)."""
+    waited = 0.0
+    while True:
+        try:
+            return _claude_once(profile, model, session, cwd, prompt, seconds, resume)
+        except _UsageLimit:
+            step = profile.usage_pause_minutes * 60
+            if waited + step > profile.usage_max_wait_minutes * 60:
+                raise JobFailed(
+                    "model_error",
+                    "usage limit",
+                    retryable=True,
+                    pause_seconds=profile.usage_pause_minutes * 60,
+                ) from None
+            _sleep(step)
+            waited += step
+            prompt, resume = CONTINUE_NOTE, True
+
+
+def run_checks(profile: Profile, cwd: Path) -> tuple[bool, str]:
+    """(all passed, the failed checks' output for the agent). Output stays local: it goes to claude, never to a log."""
+    failed = []
+    for cmd in profile.handback_checks:
+        try:
+            ran = run_command(cmd, "", cwd, agent_env(profile), CHECK_SECONDS)
+        except OSError as e:
+            failed.append(f"$ {' '.join(cmd)}\n({type(e).__name__}: it did not start)")
+            continue
+        if ran.timed_out:
+            failed.append(f"$ {' '.join(cmd)}\n(timed out)")
+        elif ran.returncode != 0:
+            out = (ran.stdout + ran.stderr)[-CHECK_OUTPUT_CHARS:]
+            failed.append(f"$ {' '.join(cmd)} (exit {ran.returncode})\n{out}")
+    return not failed, "\n\n".join(failed)
+
+
+def _handback(job: Job, brief: Brief, profile: Profile, doc: dict, path: Path, session: str, pr: dict | None,
+              stamp: dict, worker: str) -> bytes:  # fmt: skip
+    answer = doc.get("structured_output") if isinstance(doc.get("structured_output"), dict) else {}
+    check = answer.get("check") if isinstance(answer.get("check"), dict) else {}
+    calls = answer.get("denied_calls") if isinstance(answer.get("denied_calls"), list) else []
+    denials = (
+        doc.get("permission_denials") if isinstance(doc.get("permission_denials"), list) else []
+    )
+    out = {
+        "schema": HANDBACK_SCHEMA,
+        "job_id": job.job_id,
+        "follow_up_of": brief.follow_up_of,
+        "profile": profile.name,
+        "model": job.model,
+        "pr": {"number": pr["number"], "url": pr["url"]} if pr else None,
+        "head_commit": worktree.head(path),
+        "auto_merge": bool(pr and pr["auto_merge"]),
+        "check": {"passed": check.get("passed") is True, "summary": str(check.get("summary", ""))},
+        "stamp": stamp,
+        "denied_calls": [c for c in calls if isinstance(c, str)],
+        "denied_tools": sorted(
+            {
+                d["tool_name"]
+                for d in denials
+                if isinstance(d, dict) and isinstance(d.get("tool_name"), str)
+            }
+        ),
+        "report": str(answer.get("report", doc.get("result", ""))),
+        "session_id": session,
+        "worker": worker,
+    }
+    return json.dumps(out, ensure_ascii=False, indent=2).encode("utf-8")
+
+
+def make_agent(
+    profiles: dict[str, Profile],
+    *,
+    pr_lookup: Callable[[Path], dict | None] = gh_pr,
+    worker_name: str | None = None,
+    clock: Callable[[], float] = time.monotonic,
+) -> Runner:
+    if not profiles:
+        raise SystemExit("fleet-worker: FLEET_AGENT_PROFILES names no profile")
+    name = worker_name or socket.gethostname()
+
+    def agent(
+        job: Job,
+        keepalive: Callable[[], None],
+        /,
+        fetch_input: Callable[[Path], None] | None = None,
+    ) -> bytes:
+        if not SAFE_NAME.fullmatch(job.job_id):
+            raise JobFailed("bad_input", "job id is not a safe file name", retryable=False)
+        if job.model not in MODEL_ALIASES:
+            raise JobFailed("bad_input", "unknown model", retryable=False)
+        if fetch_input is None:
+            raise JobFailed("bad_input", "no tailnet input for this job", retryable=False)
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp) / "brief.json"
+            fetch_input(dest)
+            raw = dest.read_bytes()
+        try:
+            brief = parse_brief(raw)
+        except BadBrief as e:
+            raise JobFailed("bad_input", f"brief: {e.code}", retryable=False) from None
+        profile = profiles.get(brief.profile)
+        if profile is None:
+            raise JobFailed("bad_input", "brief names a profile this worker lacks", retryable=False)
+        deadline = clock() + profile.time_limit_minutes * 60
+        registry = worktree.Registry(profile.worktrees / "registry.json")
+        path, branch = worktree.add(
+            profile.repo, profile.worktrees, job.job_id, brief.base_commit, profile.hooks_path
+        )
+        session = str(uuid.uuid4())  # ours, so a crash still leaves a session id to resume
+        registry.put(job.job_id, path=str(path), branch=branch, session_id=session, profile=profile.name,
+                     model=job.model, repo=str(profile.repo))  # fmt: skip
+        log.info("agent session started", extra={"job_id": job.job_id})
+        prompt = (
+            PREAMBLE.format(branch=branch, check=profile.check or "the project's check")
+            + brief.text
+        )
+        doc = _claude(
+            profile, job.model, session, path, prompt, _left(deadline, clock), resume=False
+        )
+        keepalive()
+        passed, _ = run_checks(profile, path)
+        if not passed:
+            raise JobFailed("bad_output", "hand-back check failed", retryable=False)
+        stamp = {"needed": False, "stamped": True, "resumes": 0}
+        pr = pr_lookup(path)
+        if pr is not None:
+            registry.put(job.job_id, pr=pr["number"])
+        log.info("agent session ended", extra={"job_id": job.job_id})
+        return _handback(job, brief, profile, doc, path, session, pr, stamp, name)
+
+    agent.prompt_versions = frozenset({PROMPT_VERSION})
+    agent.models = frozenset(MODEL_ALIASES)
+    agent.wants_input = True
+    agent.holds = frozenset(p.hold for p in profiles.values())
+    return agent

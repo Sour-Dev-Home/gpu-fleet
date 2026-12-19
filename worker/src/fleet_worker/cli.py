@@ -56,6 +56,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
+from pathlib import Path
 from typing import Self
 
 import httpx
@@ -144,16 +145,36 @@ def _render(config: "Config") -> Runner:
     )
 
 
+def _agent(config: "Config") -> Runner:
+    from .agent.profile import BadProfiles, load_profiles
+    from .agent.runner import make_agent
+
+    path = config.agent_env.get("FLEET_AGENT_PROFILES", "").strip()
+    if not path:
+        raise SystemExit(
+            "fleet-worker: the agent runner needs FLEET_AGENT_PROFILES (a profile file, ADR 0117)"
+        )
+    try:
+        profiles = load_profiles(Path(path))
+    except BadProfiles as e:
+        raise SystemExit(f"fleet-worker: FLEET_AGENT_PROFILES: {e}") from None
+    return make_agent(profiles)
+
+
 # Each entry builds its runner from the config, so runners that need a model server get one.
 RUNNERS: dict[str, Callable[["Config"], Runner]] = {
     "echo": lambda config: echo,
     "smoke": _smoke,
     "pass1": _pass1,
     "render": _render,
+    "agent": _agent,
 }
 NEEDS_MODEL_SERVER = {"smoke", "pass1"}
 # Never offered by FLEET_RUNNER=auto (ADR 0095): checks and stand-ins, not job kinds a volunteer serves.
 TEST_RUNNERS = {"echo", "smoke"}
+EXPLICIT_ONLY = {
+    "agent"
+}  # never offered by auto: it runs code with the maintainer's Claude login (ADR 0117)
 AUTO = "auto"
 
 
@@ -209,7 +230,7 @@ def runner_names(raw: str) -> list[str]:
     """FLEET_RUNNER: one name, a comma list (ADR 0094), or `auto`: every runner but the test ones (ADR 0095).
     Empty names, repeats, unknown names and `auto` inside a list stop the worker."""
     if raw.strip() == AUTO:
-        return [n for n in RUNNERS if n not in TEST_RUNNERS]
+        return [n for n in RUNNERS if n not in TEST_RUNNERS | EXPLICIT_ONLY]
     names = [n.strip() for n in raw.split(",")]
     if any(not n for n in names):
         raise SystemExit(f"fleet-worker: FLEET_RUNNER has an empty name: {raw!r}")
@@ -241,6 +262,8 @@ class Config:
         self.runner_names = names
         self.runner_name = ",".join(names)
         self.cache_env = {k: env[k] for k in CACHE_ENV if k in env}
+        # The agent runner's settings (ADR 0117): the profile file and the tailnet submitter; nothing else reaches it.
+        self.agent_env = {k: v for k, v in env.items() if k.startswith("FLEET_AGENT_")}
         self.model_url = env.get("FLEET_MODEL_URL", "")
         self.model = env.get("FLEET_MODEL", "qwen3:8b")
         self.allow_http = env.get("FLEET_ALLOW_HTTP") == "1"
@@ -385,7 +408,16 @@ def build(config: Config, metrics: telemetry.Metrics | None = None) -> tuple[Wor
         timeout=10.0,
     )
     runner = build_runner(config)
-    broker = HttpBroker(client, runner.prompt_versions, runner.models, allow_http=config.allow_http)
+    tailnet_store = None
+    if "agent" in config.runner_names:
+        from .agent.tailnet import TailnetStore, scp_tailnet_from_env
+
+        tailnet = scp_tailnet_from_env(config.agent_env)
+        tailnet_store = lambda lease: TailnetStore(lease, tailnet)
+    broker = HttpBroker(
+        client, runner.prompt_versions, runner.models, allow_http=config.allow_http,
+        holds=getattr(runner, "holds", frozenset()),
+    )  # fmt: skip
     # For S3 transfers by presigned URL (ADR 0025), used only for leases that carry URLs. Its own
     # client: no base URL and, above all, no Authorization header, because the URLs point at S3.
     # Generation can be slow but a transfer is not: a long read timeout covers a big input.
@@ -398,6 +430,7 @@ def build(config: Config, metrics: telemetry.Metrics | None = None) -> tuple[Wor
             broker, lease, transfers, config.results_host, metrics=metrics
         ),
         metrics=metrics,
+        tailnet_store=tailnet_store,
     )
     return worker, _Clients(client, transfers)
 
