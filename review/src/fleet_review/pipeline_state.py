@@ -10,7 +10,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from . import bible, leftovers, listen, pass2review, pass2rules
-from .export import _scene_card_for, mod_cards, outdated
+from .export import _scene_card_for, mod_cards, outdated, seen_blocks
 from .runner import PASS1, SCENE, Runner, _rows, check_chapter
 from .security import inside
 from .sources import SourceError, load_scenes
@@ -348,11 +348,14 @@ def facts(
         return read_by[s] == pass2_inputs(data, chapter, s)
 
     out["pass2"] = _sum(flags({s: written(s) for s in told}))
-    cards = {s: _scene_card_for(data, s, store) for s in told}
+    blocked = seen_blocks(data, store, [s for s in scenes if s.chapter == chapter])  # ADR 0116
+    cards = {s: _scene_card_for(data, s, store, blocked) for s in told}
     reviewed = _sum(flags({s: isinstance(c, dict) for s, c in cards.items()}))
     todo = next((i["scene"] for i in reviewed.items if not i["done"]), told[0] if told else None)
     url = f"/scene/{todo}/pass2" if todo else f"/chapter/{chapter}"
-    out["review"] = Fact(reviewed.done, reviewed.total, reviewed.items, url=url)
+    held = [s for s in told if s in blocked]
+    out["review"] = Fact(reviewed.done, reviewed.total, reviewed.items, url=url,
+                         note=f"On-screen answers still open in {', '.join(held)}." if held else None)  # fmt: skip
     good, bad = mod_cards(data, cards, {s: (v.borders.chapter, v.borders.event, v.borders.kind) for s, v in views.items()})  # fmt: skip
     same = {
         s: s in good and _doc(data / s / "scene-card.json") == c and _doc(good[s][0]) == good[s][1]

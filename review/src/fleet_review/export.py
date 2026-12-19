@@ -6,7 +6,7 @@ import re
 import tempfile
 from pathlib import Path
 
-from . import choices, files, listen, pass2review, pass2rules
+from . import bible, choices, files, listen, pass2review, pass2rules
 from .leftovers import stretches
 from .sources import SourceError, load_card_draft, load_scenes
 from .state import card_state, scene_views
@@ -100,12 +100,26 @@ def scene_card(
     return card
 
 
-def _scene_card_for(data: Path, name: str, store: Store) -> dict | str:
-    """The card for one scene, or the reason there is none. A corrupt file is a reason, never a traceback."""
+def seen_blocks(data: Path, store: Store, scenes: list) -> dict[str, str]:
+    """ADR 0116: {scene: the reason it cannot be exported} for a scene whose cast has an open on-screen suggestion.
+    Speaker names, the scene and a cast-card link only; an unreadable bible file holds its scenes too."""
+    return {
+        sc: f"{' '.join(bible.open_lines(sc, items))} {bible.open_url(ch, items)}"
+        for sc, (ch, items) in bible.open_in(data, store, scenes).items()
+    }
+
+
+def _scene_card_for(
+    data: Path, name: str, store: Store, blocked: dict[str, str] | None = None
+) -> dict | str:
+    """The card for one scene, or the reason there is none. A corrupt file is a reason, never a traceback.
+    `blocked` (`seen_blocks`): scenes whose on-screen answers are open (ADR 0116)."""
     try:
         loaded = pass2review.load_v2(data / name)
         if loaded is None:
             return NOT_REVIEWED  # no v2 file (v1 drafts are never reshaped)
+        if blocked and name in blocked:
+            return blocked[name]
         doc, sha = loaded
         cfg = listen.load_config(data)
         refs = pass2review.reference_scenes(data)
@@ -215,7 +229,8 @@ def export(data: Path, store: Store) -> list[Path]:
             out = data / name / "card.json"
             _write_atomic(out, json.dumps(cs.card, indent=1, ensure_ascii=False))
             written.append(out)
-    cards = {name: _scene_card_for(data, name, store) for name in views}
+    blocked = seen_blocks(data, store, scenes)
+    cards = {name: _scene_card_for(data, name, store, blocked) for name in views}
     for name, card in cards.items():
         if isinstance(card, dict):
             out = data / name / "scene-card.json"

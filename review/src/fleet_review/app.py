@@ -1484,6 +1484,9 @@ def create_app(
             stale_draft=pass2review.draft_is_stale(store, scene, sha),
             base=pass2review.page_base(store, scene, sha),
             wrong_elsewhere=pass2review.wrong_elsewhere(data, scenes, store, scene),
+            open_seen=bible.open_in(
+                data, store, [s for s in scenes if s.chapter == view.borders.chapter]
+            ).get(scene),
         )
 
     VERDICT_WHY = "a verdict is correct, wrong or unsure, on an entry of this scene"
