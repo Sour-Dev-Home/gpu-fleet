@@ -177,3 +177,45 @@ def test_wait_gives_up_at_its_timeout(env, monkeypatch):
         )
         == 3
     )
+
+
+def test_follow_up_pins_a_new_job_to_the_worker_that_did_the_first(
+    tmp_path, env, posted, monkeypatch, capsys
+):
+    sha = handback(
+        tmp_path, "agent-1", {"job_id": "agent-1", "profile": "metaphor", "model": "claude-opus"}
+    )
+    states(
+        monkeypatch,
+        {
+            "job_id": "agent-1",
+            "state": "done",
+            "attempts": 1,
+            "result_sha256": sha,
+            "done_by": "laptop",
+        },
+    )
+    assert agent.main(["follow-up", "agent-1", "the merge queue reports a conflict"], env) == 0
+    job = posted[0]
+    doc = json.loads((tmp_path / "out" / f"{job['input_sha256']}.json").read_bytes())
+    assert (doc["follow_up_of"], doc["message"], doc["profile"]) == (
+        "agent-1", "the merge queue reports a conflict", "metaphor",
+    )  # fmt: skip
+    assert job == {
+        "job_id": f"agent-{job['input_sha256'][:20]}", "input_sha256": job["input_sha256"], "model": "claude-opus",
+        "prompt_version": "agent-v1", "data_class": "derived", "transport": "tailnet",
+        "requires": ["profile:metaphor"], "pinned_to": "laptop",
+    }  # fmt: skip
+    assert capsys.readouterr().out.strip() == job["job_id"]
+
+
+def test_follow_up_of_a_job_that_is_not_done_is_refused(env, posted, monkeypatch):
+    states(monkeypatch, {"job_id": "agent-1", "state": "leased", "attempts": 1})
+    assert agent.main(["follow-up", "agent-1", "hello"], env) == 1
+    assert posted == []
+
+
+def test_an_empty_follow_up_message_is_refused_before_asking_the_broker(env, posted, monkeypatch):
+    asked = states(monkeypatch)
+    assert agent.main(["follow-up", "agent-1", "  "], env) == 2
+    assert posted == [] and asked == []

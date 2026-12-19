@@ -8,6 +8,7 @@ from dataclasses import dataclass
 BRIEF_SCHEMA = "agent-brief-v1"
 _COMMIT = re.compile(r"[0-9a-f]{40}")
 _PROFILE = re.compile(r"[a-z0-9][a-z0-9-]{0,39}")
+_JOB = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]{0,199}")
 
 
 class BadBrief(Exception):
@@ -36,6 +37,14 @@ def parse_brief(raw: bytes) -> Brief:
     profile = doc.get("profile")
     if not (isinstance(profile, str) and _PROFILE.fullmatch(profile)):
         raise BadBrief("profile")
+    if "follow_up_of" in doc:
+        # a follow-up (`fleet-agent follow-up`): a note for the same session, in the first job's kept worktree
+        fu, msg = doc.get("follow_up_of"), doc.get("message")
+        if not (isinstance(fu, str) and _JOB.fullmatch(fu)):
+            raise BadBrief("follow_up_of")
+        if not (isinstance(msg, str) and msg.strip()):
+            raise BadBrief("message")
+        return Brief(profile, follow_up_of=fu, message=msg)
     base, text, req = doc.get("base_commit"), doc.get("text"), doc.get("requires", [])
     if not (isinstance(base, str) and _COMMIT.fullmatch(base)):
         raise BadBrief("base_commit")

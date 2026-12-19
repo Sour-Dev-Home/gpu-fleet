@@ -2,7 +2,9 @@
 
 Per job: fetch the brief (the tailnet store checks its hash), make a worktree at the base commit on agent/<job id>
 with the profile's git hooks path, run `claude -p --permission-mode auto` there with the profile's Claude config and
-none of the worker's FLEET_* variables, run the profile's hand-back checks, and return the hand-back JSON. A denied
+none of the worker's FLEET_* variables, run the profile's hand-back checks (on a failure, resume the session with
+their output, at most MAX_RESUMES times), and return the hand-back JSON. A follow-up brief resumes the first job's
+session in its kept worktree (the broker pins it to this worker). A denied
 call returns to the agent as an error; it lists it, and claude's own permission_denials are listed too. The brief,
 claude's output and the hand-back are `derived`: never logged; /fail gets codes and counts only."""
 
@@ -186,6 +188,47 @@ def run_checks(profile: Profile, cwd: Path, seconds: float = CHECK_SECONDS) -> t
     return not failed, "\n\n".join(failed)
 
 
+MAX_RESUMES = 2
+RESUME_NOTE = (
+    "The worker ran the project's hand-back checks after you ended, and they failed. Fix what they report (for a "
+    "missing stamp, stamp the change the project's way), commit, and answer the schema again.\n\n"
+)
+FOLLOW_UP_NOTE = "A follow-up from the project's main session about your PR:\n\n"
+
+
+def _settle_checks(
+    job_id: str,
+    profile: Profile,
+    model: str,
+    session: str,
+    path: Path,
+    deadline: list[float],
+    clock: Callable[[], float],
+    keepalive: Callable[[], None],
+    doc: dict,
+) -> tuple[dict, dict, float]:
+    """Run the hand-back checks; on a failure resume the session with their output, at most MAX_RESUMES times.
+    Resumes count against the time limit (each gets only the time left on the shared deadline); usage waits during
+    them do not. (the last claude answer, the stamp facts, seconds waited at the usage limit in the resumes)."""
+    passed, output = run_checks(profile, path, _left(deadline[0], clock))
+    needed, resumes, waited = not passed, 0, 0.0
+    while not passed:
+        if resumes == MAX_RESUMES:
+            raise JobFailed(
+                "bad_output", f"hand-back check failed after {MAX_RESUMES} resumes", retryable=False
+            )
+        resumes += 1
+        # the output goes to claude only: it can quote the agent's work, so it is never logged
+        log.info("agent session resumed for the hand-back checks", extra={"job_id": job_id})
+        doc, w = _claude(
+            profile, model, session, path, RESUME_NOTE + output, deadline, clock, resume=True
+        )
+        waited += w
+        keepalive()
+        passed, output = run_checks(profile, path, _left(deadline[0], clock))
+    return doc, {"needed": needed, "stamped": True, "resumes": resumes}, waited
+
+
 def _handback(job: Job, brief: Brief, profile: Profile, doc: dict, path: Path, session: str, pr: dict | None,
               stamp: dict, worker: str, waited_seconds: float = 0.0) -> bytes:  # fmt: skip
     answer = doc.get("structured_output") if isinstance(doc.get("structured_output"), dict) else {}
@@ -258,25 +301,43 @@ def make_agent(
             raise JobFailed("bad_input", "brief names a profile this worker lacks", retryable=False)
         deadline = [clock() + profile.time_limit_minutes * 60]  # a usage-limit wait pushes it
         registry = worktree.Registry(profile.worktrees / "registry.json")
-        path, branch = worktree.add(
-            profile.repo, profile.worktrees, job.job_id, brief.base_commit, profile.hooks_path
-        )
-        session = str(uuid.uuid4())  # ours, so a crash still leaves a session id to resume
-        registry.put(job.job_id, path=str(path), branch=branch, session_id=session, profile=profile.name,
-                     model=job.model, repo=str(profile.repo))  # fmt: skip
-        log.info("agent session started", extra={"job_id": job.job_id})
-        prompt = (
-            PREAMBLE.format(branch=branch, check=profile.check or "the project's check")
-            + brief.text
-        )
-        doc, waited = _claude(
-            profile, job.model, session, path, prompt, deadline, clock, resume=False
-        )
+        if brief.follow_up_of is not None:
+            # pinned to this worker by the broker: the same session in the first job's kept worktree
+            entry = registry.get(brief.follow_up_of)
+            if (
+                not isinstance(entry, dict)
+                or entry.get("profile") != profile.name
+                or not isinstance(entry.get("session_id"), str)
+                or not Path(str(entry.get("path", ""))).is_dir()
+            ):
+                raise JobFailed(
+                    "bad_input", "no kept worktree for the job followed up", retryable=False
+                )
+            path, session = Path(entry["path"]), entry["session_id"]
+            registry.put(
+                job.job_id, **{**entry, "model": job.model}
+            )  # the same worktree and session
+            log.info("agent session resumed for a follow-up", extra={"job_id": job.job_id})
+            prompt, resume = FOLLOW_UP_NOTE + brief.message, True
+        else:
+            path, branch = worktree.add(
+                profile.repo, profile.worktrees, job.job_id, brief.base_commit, profile.hooks_path
+            )
+            session = str(uuid.uuid4())  # ours, so a crash still leaves a session id to resume
+            registry.put(job.job_id, path=str(path), branch=branch, session_id=session, profile=profile.name,
+                         model=job.model, repo=str(profile.repo))  # fmt: skip
+            log.info("agent session started", extra={"job_id": job.job_id})
+            prompt = (
+                PREAMBLE.format(branch=branch, check=profile.check or "the project's check")
+                + brief.text
+            )
+            resume = False
+        doc, waited = _claude(profile, job.model, session, path, prompt, deadline, clock, resume)
         keepalive()
-        passed, _ = run_checks(profile, path, _left(deadline[0], clock))
-        if not passed:
-            raise JobFailed("bad_output", "hand-back check failed", retryable=False)
-        stamp = {"needed": False, "stamped": True, "resumes": 0}
+        doc, stamp, resumed_wait = _settle_checks(
+            job.job_id, profile, job.model, session, path, deadline, clock, keepalive, doc
+        )
+        waited += resumed_wait
         pr = pr_lookup(path)
         if pr is not None:
             registry.put(job.job_id, pr=pr["number"])

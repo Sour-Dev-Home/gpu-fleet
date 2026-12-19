@@ -2,6 +2,7 @@
 
     fleet-agent submit BRIEF --profile P --base COMMIT [--model claude-sonnet] [--requires NAME ...] [--serial-group G]
     fleet-agent wait JOB_ID [--interval SECONDS] [--timeout MINUTES]
+    fleet-agent follow-up JOB_ID MESSAGE
 
 The brief and the hand-back are `derived` text: they stay in this machine's outbox and inbox (FLEET_AGENT_OUTBOX,
 FLEET_AGENT_INBOX; default under LOCALAPPDATA, never in a repo) and the worker copies them over the tailnet by SSH.
@@ -140,6 +141,29 @@ def wait(a: argparse.Namespace, env: dict[str, str], sleep, clock) -> int:
         sleep(a.interval)
 
 
+def follow_up(a: argparse.Namespace, env: dict[str, str]) -> int:
+    """A note for the same session on the same worker: a new job pinned (pinned_to) to the worker that did the first,
+    which resumes that session in the kept worktree. Only a done job, whose hand-back is in the inbox, has one."""
+    if not a.message.strip():
+        raise ValueError("the message is empty")
+    st = _state(env, a.job_id)
+    if st["state"] != "done" or not st.get("done_by"):
+        raise Refused(f"job {a.job_id} is {st['state']}: only a done job can be followed up")
+    original = read_handback(env, a.job_id, str(st.get("result_sha256") or ""))
+    profile, model = original.get("profile"), original.get("model")
+    if not (isinstance(profile, str) and _PROFILE.fullmatch(profile)) or model not in MODELS:
+        raise Refused(f"the hand-back of job {a.job_id} names no profile or model")
+    requires = [f"profile:{profile}"]
+    doc = {"schema": BRIEF_SCHEMA, "profile": profile, "follow_up_of": a.job_id, "message": a.message,
+           "nonce": secrets.token_hex(8)}  # fmt: skip
+    sha = write_brief(folder(env, "FLEET_AGENT_OUTBOX", "outbox"), doc)
+    job = {"job_id": job_id_for(sha), "input_sha256": sha, "model": model, "prompt_version": PROMPT_VERSION,
+           "data_class": "derived", "transport": "tailnet", "requires": requires, "pinned_to": st["done_by"]}  # fmt: skip
+    _post(env, job)
+    print(job["job_id"], flush=True)
+    return 0
+
+
 def _parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="fleet-agent", description="Run a Claude Code brief on a fleet worker."
@@ -162,6 +186,12 @@ def _parser() -> argparse.ArgumentParser:
         "--interval", type=float, default=30.0, help="seconds between polls (default 30)"
     )
     w.add_argument("--timeout", type=float, help="give up after this many minutes (exit 3)")
+    f = sub.add_parser(
+        "follow-up",
+        help="send a note to the same session on the same worker; prints the new job id",
+    )
+    f.add_argument("job_id")
+    f.add_argument("message")
     return p
 
 
@@ -176,6 +206,8 @@ def main(
     try:
         if a.command == "submit":
             return submit(a, env)
+        if a.command == "follow-up":
+            return follow_up(a, env)
         return wait(a, env, sleep, clock)
     except Refused as e:
         print(f"fleet-agent: {e}", file=sys.stderr)

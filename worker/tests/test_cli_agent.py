@@ -36,3 +36,28 @@ def test_an_agent_worker_reports_its_holds_and_has_a_tailnet_store(tmp_path):
     with clients:
         assert worker.broker.holds == ["profile:demo"]
         assert worker.tailnet_store is not None
+
+
+def test_an_agent_worker_removes_worktrees_whose_pr_is_merged_at_start(tmp_path, monkeypatch):
+    from agent_fixtures import GIT_ENV
+    from fleet_worker.agent import github, worktree
+
+    for k, v in GIT_ENV.items():
+        monkeypatch.setenv(k, v)
+    repo, base = make_repo(tmp_path)
+    profiles = write_profiles(tmp_path / "p.json", repo, tmp_path)
+    path, _ = worktree.add(repo, tmp_path / "wt", "agent-m", base, None)
+    reg = worktree.Registry(tmp_path / "wt" / "registry.json")
+    reg.put("agent-m", path=str(path), repo=str(repo), pr=4)
+    monkeypatch.setattr(github, "gh_pr_state", lambda p, n: "MERGED")
+    cli.build_runner(cli.Config(ENV | {"FLEET_AGENT_PROFILES": str(profiles)}))
+    assert not path.exists() and reg.items() == []
+
+
+def test_a_broken_registry_does_not_stop_an_agent_worker(tmp_path):
+    repo, _ = make_repo(tmp_path)
+    profiles = write_profiles(tmp_path / "p.json", repo, tmp_path)
+    (tmp_path / "wt").mkdir()
+    (tmp_path / "wt" / "registry.json").write_text("{not json", encoding="utf-8")
+    runner = cli.build_runner(cli.Config(ENV | {"FLEET_AGENT_PROFILES": str(profiles)}))
+    assert runner.holds == frozenset({"profile:demo"})

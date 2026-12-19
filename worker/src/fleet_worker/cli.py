@@ -158,6 +158,18 @@ def _agent(config: "Config") -> Runner:
         profiles = load_profiles(Path(path))
     except BadProfiles as e:
         raise SystemExit(f"fleet-worker: FLEET_AGENT_PROFILES: {e}") from None
+    from .agent import github, worktree
+
+    for p in profiles.values():  # spec decision 11: a worktree goes once its PR is merged or closed
+        try:
+            removed = worktree.cleanup(
+                worktree.Registry(p.worktrees / "registry.json"), github.gh_pr_state
+            )
+        except Exception as e:  # noqa: BLE001 - an unreadable registry must not stop the worker
+            log.warning("agent worktree cleanup skipped for a profile (%s)", type(e).__name__)
+            continue
+        if removed:
+            log.info("removed %d agent worktrees whose PR is merged or closed", len(removed))
     return make_agent(profiles)
 
 

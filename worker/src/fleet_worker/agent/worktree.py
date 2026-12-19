@@ -4,11 +4,15 @@ the worktrees) maps each job id to its worktree, branch, session and PR, so a fo
 the same worktree. It names paths on this machine and never leaves it. One job at a time per worker: no locking."""
 
 import json
+import logging
 import os
 import subprocess
+from collections.abc import Callable
 from pathlib import Path
 
 from ..loop import JobFailed
+
+log = logging.getLogger(__name__)
 
 
 def _git(*args: str) -> subprocess.CompletedProcess:
@@ -74,6 +78,32 @@ def head(path: Path) -> str:
 def remove(repo: Path, path: Path) -> bool:
     """Remove a worktree; its branch stays."""
     return _git("-C", str(repo), "worktree", "remove", "--force", str(path)).returncode == 0
+
+
+def cleanup(registry: "Registry", pr_state: Callable[[Path, int], str | None]) -> list[str]:
+    """Remove the worktree of every job whose PR is merged or closed (spec decision 11); branches stay. A job and its
+    follow-ups share a worktree and go together. A job without a PR keeps its worktree for a human. Runs outside a
+    job, so one worktree's failure (a git timeout, gh trouble) is logged by job id and the rest carry on. The ids
+    dropped."""
+    entries = registry.items()
+    gone: set[str] = set()
+    for job_id, e in entries:
+        pr, path, repo = e.get("pr"), e.get("path"), e.get("repo")
+        if not isinstance(pr, int) or not isinstance(path, str) or not isinstance(repo, str):
+            continue
+        if path in gone:
+            continue
+        try:
+            if pr_state(Path(path), pr) in ("MERGED", "CLOSED") and remove(Path(repo), Path(path)):
+                gone.add(path)
+        except Exception as ex:  # noqa: BLE001 - one stuck worktree must not stop the worker or the others
+            log.warning(
+                "agent worktree cleanup failed (%s)", type(ex).__name__, extra={"job_id": job_id}
+            )
+    removed = [job_id for job_id, e in entries if e.get("path") in gone]
+    if removed:
+        registry.drop(removed)
+    return removed
 
 
 class Registry:
