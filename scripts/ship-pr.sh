@@ -19,6 +19,14 @@ branch=$(git branch --show-current)
 [ "$branch" != main ] || { echo "on main: create a branch first" >&2; exit 1; }
 [ -z "$(git status --porcelain --untracked-files=no)" ] || { echo "uncommitted changes" >&2; exit 1; }
 
+# Nothing to ship when the branch's files already match main: its PR merged (a squash gives main another commit,
+# so compare trees). Without this, a re-run during an auto-merge found no open PR and opened an empty duplicate (#236).
+git fetch -q origin main
+if git diff --quiet origin/main HEAD; then
+  echo "nothing to ship: $branch has no changes beyond origin/main (already merged?)" >&2
+  exit 1
+fi
+
 git push -q -u origin HEAD
 # Only an OPEN PR for this branch counts: a reused branch name may have an old merged one.
 pr=$(gh pr list --head "$branch" --state open --json number --jq '.[0].number // empty')

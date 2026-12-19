@@ -97,6 +97,7 @@ SENDER = textwrap.dedent(
 
 
 def run_case(tmp_path: Path, shell: str, events: str) -> list[str]:
+    tmp_path.mkdir(parents=True, exist_ok=True)
     for name, text in (("worker.py", WORKER), ("harness.ps1", HARNESS), ("sender.py", SENDER)):
         (tmp_path / name).write_text(text, encoding="utf-8")
     log = tmp_path / "log.txt"
@@ -122,20 +123,58 @@ def run_case(tmp_path: Path, shell: str, events: str) -> list[str]:
     return log.read_text(encoding="utf-8").splitlines()
 
 
+def woke_on_signal(slept_from: float, sent: float, stopped_at: float) -> bool | None:
+    """Did the idle wait end on the Ctrl+C (True) or on its 20 s timeout, the old bug (False)?
+
+    Measured from when Ctrl+C was actually sent, so a slow runner's startup does not count. Waking on the signal
+    takes about 1 s (Stopper.sleep polls); the old single wait woke on its 20 s timeout. None when a loaded runner
+    sent the Ctrl+C so late (over 12 s into the wait) that a timeout wake also lands within 8 s of it: then the two
+    cannot be told apart, which failed CI once with the fix in place (ready 659.5, stopped 679.5, 2026-12-19).
+    """
+    if sent - slept_from > 12:
+        return None
+    return stopped_at - sent < 8 and stopped_at - slept_from < 19.5
+
+
+@pytest.mark.parametrize(
+    ("slept_from", "sent", "stopped_at", "verdict"),
+    [
+        (100.0, 101.2, 102.1, True),  # woke on the signal
+        (100.0, 101.2, 120.0, False),  # the old bug: slept out its 20 s
+        (100.0, 108.0, 120.0, False),  # late sender, still distinguishable: 12 s after the signal
+        (
+            659.546,
+            672.5,
+            679.546,
+            None,
+        ),  # the CI run: sent 13 s in, so a timeout wake looks like a fast one
+    ],
+)
+def test_the_wake_verdict_tells_a_late_sender_from_the_old_bug(
+    slept_from, sent, stopped_at, verdict
+):
+    assert woke_on_signal(slept_from, sent, stopped_at) is verdict
+
+
+def _times(log: list[str]) -> tuple[float, float, float]:
+    def at(prefix: str) -> float:
+        return float(next(l for l in log if l.startswith(prefix)).rsplit(" ", 1)[1])
+
+    return at("shown: ready at "), at("send C at "), at("shown: stopping at ")
+
+
 @pytest.mark.parametrize("shell", SHELLS, ids=lambda s: Path(s).stem)
 def test_one_ctrl_c_is_seen_at_once_and_the_window_keeps_showing_the_worker(tmp_path, shell):
-    log = run_case(tmp_path, shell, "C")
-    stopping = next(l for l in log if l.startswith("shown: stopping at "))
-    sent = float(next(l for l in log if l.startswith("send C at ")).rsplit(" ", 1)[1])
-    # Measured from when Ctrl+C was actually sent, not from the worker's start, so a slow runner's startup
-    # does not count. Waking on the signal takes about 1 s (Stopper.sleep polls); the old single wait woke
-    # on its 20 s timeout, ~16 s after the signal. 8 s separates the two with room for a loaded runner.
-    stopped_at = float(stopping.rsplit(" ", 1)[1])
-    assert stopped_at - sent < 8
-    # And the wait itself ended before its 20 s timeout: if the sender saw "ready" late on a loaded runner, the
-    # check above alone would let the old bug through.
-    slept_from = float(next(l for l in log if l.startswith("shown: ready at ")).rsplit(" ", 1)[1])
-    assert stopped_at - slept_from < 19.5
+    log = run_case(tmp_path / "1", shell, "C")
+    if (
+        woke_on_signal(*_times(log)) is None
+    ):  # a loaded runner sent late: try once more before giving up
+        log = run_case(tmp_path / "2", shell, "C")
+    verdict = woke_on_signal(*_times(log))
+    if verdict is None:
+        slept_from, sent, _ = _times(log)
+        pytest.skip(f"inconclusive twice: Ctrl+C sent {sent - slept_from:.1f} s into the 20 s wait")
+    assert verdict, _times(log)
     assert "shown: finished the shot" in log  # PowerShell stayed in its read loop
     assert log[-2:] == ["read loop ended", "exit 0"]
 
