@@ -1,6 +1,6 @@
 # 0119. An agent job is done only when it delivered; a profile preflight checks the machine first
 
-**Status:** Proposed
+**Status:** Accepted (maintainer, 2026-12-19)
 **Date:** 2026-12-19
 **Amends:** [0117](0117-claude-agent-briefs-run-as-fleet-jobs.md) (the hand-back's `outcome` rule, and a new profile field)
 
