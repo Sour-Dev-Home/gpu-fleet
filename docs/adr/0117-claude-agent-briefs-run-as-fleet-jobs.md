@@ -1,6 +1,6 @@
 # 0117. Claude agent briefs run as fleet jobs on the maintainer's other machines
 
-**Status:** Proposed
+**Status:** Accepted (maintainer, 2026-12-19)
 **Date:** 2026-12-19
 **Design:** [2026-12-19-agent-jobs-design.md](../superpowers/specs/2026-12-19-agent-jobs-design.md)
 

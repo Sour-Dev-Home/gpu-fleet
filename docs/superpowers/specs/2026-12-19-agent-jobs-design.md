@@ -1,6 +1,6 @@
 # Agent jobs: Claude Code briefs run on fleet workers (design)
 
-**Status:** Proposed (ADR 0117), designed with the maintainer on 2026-12-19
+**Status:** Accepted (ADR 0117, maintainer, 2026-12-19), designed with the maintainer on 2026-12-19
 **First user:** the Metaphor accessibility mod's main session, which today runs about 20 worktree agents every 3 days
 on the desktop
 
