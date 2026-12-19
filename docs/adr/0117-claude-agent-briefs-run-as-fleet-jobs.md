@@ -21,11 +21,24 @@ hooks path, the laptop's folder denies and a block on launching the game. Worker
 (game build, Ghidra), keyed by their inputs, and rebuild them from git when stale; nothing built from game files moves.
 Project profiles let a second project use the same worker.
 
+Once claude has run in the job's worktree, a failure (the hand-back checks after two resumes, the time limit, a claude
+error) completes the job with a failed hand-back (`"outcome": "failed"` and a reason code) instead of a broker
+failure. Q161 stays as it is: a `derived`-only token cannot end a job at the broker, so every broker failure would
+rerun the agent on a new branch, up to three attempts, each able to open an auto-merge PR. The broker still fails the
+job for what comes before the agent runs (a bad brief, an unknown profile, the SSH copy, a local build, claude that
+never started) and for the usage limit past its longest wait. The worker records each attempt of a job separately.
+
 ## Consequences
 - Builds, tests and checks for most agent work leave the desktop; Claude usage does not, as all machines share one
   subscription.
 - `derived` text never reaches the cloud; the desktop must be on to hand a job over or receive its hand-back.
 - A merge conflict goes back to the same session on the same worker, so worktrees outlive their job until the PR closes.
+  A failed attempt without a PR keeps its worktree 7 days for a human, then cleanup removes it (branches stay).
+- A failed agent job is `done` at the broker: dashboards count it as done, and only its hand-back (and
+  `fleet-agent wait`, exit 4) says it failed. In return, a failure is never rerun into duplicate branches and PRs, and
+  a follow-up can resume its session.
+- `worktree.py` sets `extensions.worktreeConfig=true` in the profile repo's shared git config, so each agent worktree
+  can set its own `core.hooksPath` with `git config --worktree` while the main checkout keeps its hooks.
 - The lease logic has a stateful property test (Hypothesis, a broker test dependency) that checks its invariants after
   every generated step.
 - The Ghidra key also exposes a stale project; the desktop's was built 2026-11-17, before 25 signature commits.
@@ -38,6 +51,7 @@ Project profiles let a second project use the same worker.
 | Each machine rebuilds Ghidra from git | Copying one machine's project; a Ghidra Server | A ~10-minute rebuild per machine after a build-script change | Agents start writing into Ghidra itself |
 | Brief and hand-back over the tailnet by SSH; hashes in the broker | Letting the cloud broker carry `derived`; the worker holding the maintainer's AWS login | Handing over a job while the desktop is off | A worker submits from a machine without SSH to the worker |
 | One job at a time on the laptop | Several at once | Throughput | Its memory is measured under a real job |
+| A failure after the agent ran completes the job with a failed hand-back | `/fail` with the broker's retries; a flag letting a `derived` token end a job (changing Q161) | The broker's own view of the failure: the job reads `done` there | A failed agent should be retried automatically |
 | Serial groups in the broker | Leaving conflicts to merge-time | Some parallelism on hot files | Conflicts stay rare without them |
 
 ## Alternatives considered

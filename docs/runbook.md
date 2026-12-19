@@ -1247,7 +1247,8 @@ hand-back.
    `$env:FLEET_RUNNER = 'agent'; $env:FLEET_AGENT_PROFILES = '<profiles.json>'; $env:FLEET_AGENT_SUBMITTER = 'desktop'`,
    plus `FLEET_BROKER_URL` and `FLEET_RESULTS_HOST` as for any worker, then
    `./scripts/with-secrets.ps1 -Map @{ FLEET_WORKER_TOKEN = 'FLEET_WORKER_TOKEN_LAPTOP' } -- uv run --project worker fleet-worker`.
-   Its start line lists `prompt_versions=agent-v1`. At start it removes the worktrees whose PR is merged or closed.
+   Its start line lists `prompt_versions=agent-v1`. At start it removes the worktrees whose PR is merged or closed,
+   and those of attempts that failed (or never handed back) without a PR more than 7 days ago; branches stay.
 
 ### Submitting from the desktop
 
@@ -1255,7 +1256,7 @@ hand-back.
 $game = (Get-FileHash '<game folder>\METAPHOR.exe').Hash.Substring(0, 16).ToLower()
 $id = uv run --project broker fleet-agent submit brief.md --profile metaphor --base (git rev-parse origin/main) `
     --requires "game:$game" ghidra --serial-group geometry
-uv run --project broker fleet-agent wait $id          # prints the hand-back JSON
+uv run --project broker fleet-agent wait $id          # prints the hand-back JSON; exit 4 when its outcome is failed
 uv run --project broker fleet-agent follow-up $id "The merge queue reports a conflict in tools/Metaphor.FieldGeometry"
 ```
 
@@ -1264,18 +1265,24 @@ Both need `FLEET_BROKER_URL` and `FLEET_ADMIN_TOKEN` (`./scripts/with-secrets.ps
 `FLEET_AGENT_INBOX`; on the laptop, `FLEET_AGENT_REMOTE_OUTBOX` / `_INBOX` name the same folders relative to the
 desktop user's home).
 
-The hand-back is `derived` text and stays on the two machines. Besides the report it carries the PR and head commit,
-the check result, the stamp, `denied_calls` and `denied_tools`, the session id, the worker, and `usage_wait_minutes`:
-how long the job sat at the usage limit (0 when it never did).
+The hand-back is `derived` text and stays on the two machines. Besides the report it carries `outcome` (`done` or
+`failed`) and `reason` (a failure code when failed), the PR and head commit, the check result, the stamp,
+`denied_calls` and `denied_tools`, the session id, the worker, and `usage_wait_minutes`: how long the job sat at the
+usage limit (0 when it never did). Once the agent has run, a failure comes back as a hand-back with `outcome: failed`
+(the job is `done` at the broker and is not rerun); `wait` prints `job <id> failed: <reason>` on stderr and exits 4.
+Exit codes of `wait`: 0 done, 4 outcome failed, 1 dead, cancelled, unknown or a hand-back that does not match, 3 its
+`--timeout`.
 
 ### When it goes wrong
 
 | Symptom | What to do |
 |---|---|
-| `wait` says the job is `dead` with `model_error` | Most likely the usage limit (the laptop's `derived` token shows the reason code only; the detail `usage limit` is in the worker's log). A job waits at the limit with its lease held and resumes its session; it fails only after `usage_max_wait_minutes` (6 h) of waiting, and the broker retries it up to 3 attempts. After the window resets: `fleet-enqueue --requeue <id>`. |
-| `dead` with `bad_input` | The brief did not match its hash, names a profile or base commit the laptop lacks, or a local build failed: the build's log is `<builds folder>\<name>.log` on the laptop. A `derived` token is retried up to 3 times first (Q161). |
-| `dead` with `bad_output` | The hand-back check still failed after two resumes (a `derived` token is retried too, each attempt on a new branch `agent/<id>-2`, ...). The worktree and branch are kept on the laptop; resume by hand with `claude --resume <session id>` from the registry (`<worktrees>\registry.json`). |
-| `wait` says the hand-back does not match | Another attempt overwrote `<inbox>\<id>.json`. The broker's hash is the accepted one: look at the laptop's branch for the attempt that won. |
+| `wait` exits 4: `job <id> failed: bad_output` | The agent ran, but the hand-back check still failed after two resumes. The job is done at the broker (not rerun); the hand-back carries the PR if one was opened and the session id. Send the fix with `fleet-agent follow-up <id> "..."`, or resume by hand on the laptop with `claude --resume <session id>` in its worktree (`<worktrees>\registry.json` lists each attempt). |
+| `wait` exits 4: `failed: timeout` or `failed: model_error` | The time limit, or claude exited with an error, after the agent had started. As above: a follow-up resumes the same session in the same worktree. A failed attempt without a PR keeps its worktree 7 days, then the worker removes it at start (the branch stays). |
+| `wait` says the job is `dead` (or `cancelled`) | `wait` shows no reason: read it with `fleet-progress agent` (every agent job is in batch `agent`; the viewer token needs `derived` in its clearance), which lists dead jobs with their reason codes. The cases below. |
+| `dead` with `model_error` | Most likely the usage limit (the detail `usage limit` is also in the worker's log), or claude could not start on the laptop. A job waits at the limit with its lease held and resumes its session; it fails only after `usage_max_wait_minutes` (6 h) of waiting, and the broker retries it up to 3 attempts, each in a new worktree (the old one is kept, recorded as its own attempt). After the window resets: `fleet-enqueue --requeue <id>`. |
+| `dead` with `bad_input` | The brief did not match its hash, names a profile or base commit the laptop lacks, or a local build failed: the build's log is `<builds folder>\<name>.log` on the laptop. A build failure removes the fresh worktree and branch (nothing ran in them). A `derived` token is retried up to 3 times first (Q161). |
+| `wait` says the hand-back does not match | Another attempt overwrote `<inbox>\<id>.json` (a lease expired mid-job and a rerun finished too). The broker's hash is the accepted one: look at the laptop's branch for the attempt that won. |
 | The job never leases | The laptop does not hold every requirement: compare `--requires` with the worker's start line, and check `--serial-group` (one job per group at a time). |
 
 ## A chapter through pass 2 v2 (ADR 0067)

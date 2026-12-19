@@ -85,18 +85,31 @@ is the memory and CPU of builds, tests and checks.
    blocks until the hand-back and prints it. `fleet-agent follow-up <id> "<message>"` sends a merge conflict or review
    note to the same session on the same worker (`claude --resume <session id>`), in the kept worktree, as a new job
    pinned to that worker.
-10. **The hand-back** is the job's result: PR number and link, head commit, auto-merge on or off, check passed or
-    failed with a summary, stamp needed and stamped, denied calls, the agent's report, the session id and the worker.
-11. **Worktrees** are kept until their PR merges or closes; the worker cleans them up then.
+10. **The hand-back** is the job's result: its outcome (`done` or `failed`, with a reason code when failed), PR number
+    and link, head commit, auto-merge on or off, check passed or failed with a summary, stamp needed and stamped,
+    denied calls, the agent's report, the session id, the worker and the minutes waited at the usage limit. Once the
+    job's worktree exists and claude has run in it, a failure (the hand-back checks, the time limit, a claude error)
+    **completes the job with a failed hand-back** instead of failing it at the broker. A failed job is not rerun: a
+    `derived`-only worker's failures are all retryable at the broker (Q161), so a rerun would start the agent again on
+    a new branch, up to three times, each able to open an auto-merge PR. A failed hand-back can be followed up like a
+    done one. The broker still fails a job (`/fail`) for what comes before the agent runs (a bad brief, an unknown
+    profile, the copy over SSH, a local build, claude that never started) and for the usage limit past its longest
+    wait, which is a capacity problem, not the brief's.
+11. **Worktrees** are kept until their PR merges or closes; the worker cleans them up then. Each attempt of a job is
+    recorded on its own (a rerun after a lost lease gets its own worktree, branch and record), so cleanup reaches every
+    attempt and no attempt inherits another's PR. An attempt without a PR goes 7 days after it failed or stopped
+    without a hand-back; a done attempt without a PR stays for a human. A failure before claude starts removes the
+    fresh worktree and its branch at once.
 
 ## Failure handling
 
 | Event | What happens |
 |---|---|
-| Laptop sleeps or crashes mid-job | The lease expires and the job is queued again; a new run starts from the brief in a fresh worktree. The old branch is kept, never overwritten. |
-| The agent ends with an in-scope change unstamped | The worker resumes the session with the stamp check's output, up to twice, then fails the job with the reason. |
-| The subscription window is full | The worker stops leasing until it resets; a job already running keeps its lease while waiting, and its hand-back says so. |
-| A local build fails | The job fails before the agent starts, naming the build and its log. |
+| Laptop sleeps or crashes mid-job | The lease expires and the job is queued again; a new run starts from the brief in a fresh worktree. The old branch and its worktree are kept as their own attempt, never overwritten; cleanup removes that worktree 7 days later if it has no PR. |
+| The agent ends with an in-scope change unstamped | The worker resumes the session with the stamp check's output, up to twice, then completes the job with a failed hand-back (reason `bad_output`). |
+| The time limit, or claude exits with an error, after claude has run | The job completes with a failed hand-back (reason `timeout` or `model_error`), its PR if one was opened, and the session id for a follow-up. |
+| The subscription window is full | The worker stops leasing until it resets; a job already running keeps its lease while waiting, and its hand-back says so. A limit that outlasts the longest wait fails the job retryable at the broker (a capacity problem); its attempt stays recorded. |
+| A local build fails, or claude cannot start | The job fails at the broker before the agent runs, naming the build and its log; the fresh worktree and branch are removed. |
 | The worker's game build differs from the job's | The job is not leased to it (decision 4). |
 
 ## Testing
