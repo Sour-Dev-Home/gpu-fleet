@@ -54,6 +54,7 @@ function Invoke-Native {
 $ports = @{
   ReadRegistry = { param($v) Invoke-Native 'gcloud secrets versions access' { gcloud secrets versions access "$v" "--secret=$secret" } }
   CheckLocation = { Assert-RepoLocation -Repo $repo -Here (Get-Location).ProviderPath }
+  CheckVault   = { Assert-VaultOpen }
   GetToken     = { param($n) Read-VaultToken -Name $n }   # $null = not in the vault; a locked vault throws
   Confirm      = { param($q) (Read-Host $q) -in @('y', 'Y', 'yes') }
   AddVersion   = {

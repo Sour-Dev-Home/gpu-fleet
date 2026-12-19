@@ -383,6 +383,7 @@ function With($o) { $c = $ports.Clone(); foreach ($k in $o.Keys) { $c[$k] = $o[$
 $global:enabledCalls = 0
 $ports = @{
   CheckLocation = { }
+  CheckVault = { }
   ServedVersion = { if ($global:servedJson) { $global:servedJson } else { ServedFor (PinNow) } }
   NewestEnabled = { if ($global:newest) { $global:newest } else { "$(PinNow)" } }
   ReadRegistry = { param($v) [void]$global:calls.Add("read:$v"); '__LIVE__' }
@@ -780,6 +781,24 @@ def test_a_failed_location_check_adds_nothing(shell, tmp_path):
     assert "inside the gpu-fleet repository" in got["err"]
     assert got["calls"] == []  # not even a read
     assert "'worker_registry_version=13'" in got["pin"]
+
+
+def test_a_locked_vault_adds_nothing_even_by_hash(shell, tmp_path):
+    # 2026-12-19: an add by hash never read the vault, wrote version 14, then the plan step found the vault locked.
+    # The vault (the plan reads five secrets from it) is checked before anything is read or written.
+    call = ADD.replace("-Clearance footage,open", f"-Clearance derived -Sha256 '{HASH}'").replace(
+        "-Ports $ports",
+        "-Ports (With @{ CheckVault = { throw 'the fleet vault is locked' } })",
+    )
+    got = orchestrate(shell, tmp_path, call, pin=13)
+    assert "vault is locked" in got["err"]
+    assert got["calls"] == []
+    assert "'worker_registry_version=13'" in got["pin"]
+
+
+def test_registry_script_checks_the_vault_port():
+    text = (ROOT / "scripts" / "registry.ps1").read_text(encoding="utf-8")
+    assert "CheckVault" in text and "Assert-VaultOpen" in text
 
 
 def test_repo_location_check(shell, tmp_path):

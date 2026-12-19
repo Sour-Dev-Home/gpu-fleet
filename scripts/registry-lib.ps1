@@ -239,6 +239,13 @@ function Assert-RepoLocation {
   }
 }
 
+function Assert-VaultOpen {
+  # The plan step reads five secrets from the fleet vault: a locked vault must stop the run before Secret Manager is
+  # written, not after (an add by hash reads no token, so nothing else would notice first).
+  try { [void](Get-SecretInfo -Vault fleet -ErrorAction Stop) }
+  catch { throw "the fleet vault is locked or unavailable: unlock it (Unlock-SecretStore) in this PowerShell, then run this again. Nothing was changed. ($($_.Exception.Message))" }
+}
+
 function Read-VaultToken {
   # A token from the fleet vault, or $null when it is not there. A locked or unreachable vault throws, so it is never
   # mistaken for a missing token. Get-SecretInfo answers "is it there" without reading the secret.
@@ -294,6 +301,7 @@ function Invoke-RegistryChange {
     [switch]$DryRun
   )
   & $Ports.CheckLocation   # first: a wrong-folder run adds nothing
+  & $Ports.CheckVault      # then: a locked vault would stop the plan after the write
   $given = @{}
   if ($Sha256) {   # the token lives in another machine's vault; only its hash is here (ADR 0118)
     if ($Action -ne 'add' -or @($Names).Count -ne 1) { throw '-Sha256 registers one name being added: give exactly one name' }
