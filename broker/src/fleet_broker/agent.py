@@ -1,7 +1,7 @@
 """fleet-agent (ADR 0117): hand a Claude Code brief to a fleet worker, wait for its hand-back, send a follow-up.
 
     fleet-agent submit BRIEF --profile P --base COMMIT [--model claude-sonnet] [--requires NAME ...] [--serial-group G]
-    fleet-agent wait JOB_ID [--interval SECONDS] [--timeout MINUTES]
+    fleet-agent wait JOB_ID [--interval SECONDS] [--timeout MINUTES]   (exit 4: the agent's outcome is failed)
     fleet-agent follow-up JOB_ID MESSAGE
 
 The brief and the hand-back are `derived` text: they stay in this machine's outbox and inbox (FLEET_AGENT_OUTBOX,
@@ -24,11 +24,16 @@ from .enqueue import UploadFailed
 PROMPT_VERSION = "agent-v1"
 BRIEF_SCHEMA = "agent-brief-v1"
 MODELS = ("claude-sonnet", "claude-opus")
+# Every agent job's batch label: `fleet-progress agent` lists dead ones with their reason codes (a viewer cleared for
+# `derived`), which the job-state query does not carry.
+BATCH = "agent"
 MAX_BRIEF_BYTES = 1024 * 1024
 MAX_REQUIRES = 31  # the broker takes 32 names, one of them the profile
 _COMMIT = re.compile(r"[0-9a-f]{40}")
 _PROFILE = re.compile(r"[a-z0-9][a-z0-9-]{0,39}")
 _NAME = re.compile(r"[A-Za-z0-9._:/+@-]{1,200}")  # the broker's Name (app.py NAME)
+_CODE = re.compile(r"[a-z_]{1,40}")  # a hand-back's reason: a failure code, never text
+EXIT_FAILED = 4  # wait: the hand-back's outcome is failed
 
 
 class Refused(Exception):
@@ -116,7 +121,7 @@ def submit(a: argparse.Namespace, env: dict[str, str]) -> int:
            "text": text, "nonce": secrets.token_hex(8)}  # fmt: skip
     sha = write_brief(folder(env, "FLEET_AGENT_OUTBOX", "outbox"), doc)
     job = {"job_id": job_id_for(sha), "input_sha256": sha, "model": a.model, "prompt_version": PROMPT_VERSION,
-           "data_class": "derived", "transport": "tailnet", "requires": requires}  # fmt: skip
+           "data_class": "derived", "transport": "tailnet", "requires": requires, "batch": BATCH}  # fmt: skip
     if a.serial_group is not None:
         job["serial_group"] = a.serial_group
     _post(env, job)
@@ -125,15 +130,28 @@ def submit(a: argparse.Namespace, env: dict[str, str]) -> int:
 
 
 def wait(a: argparse.Namespace, env: dict[str, str], sleep, clock) -> int:
+    """Exit 0: the hand-back's outcome is done. 4 (EXIT_FAILED): the agent ran and failed; the hand-back says why
+    (a reason code) and can be followed up. 1: dead, cancelled, unknown or a refused hand-back. 3: --timeout."""
     deadline = clock() + a.timeout * 60 if a.timeout else None
     while True:
         st = _state(env, a.job_id)
         if st["state"] == "done":
             doc = read_handback(env, a.job_id, str(st.get("result_sha256") or ""))
             print(json.dumps(doc, indent=2, ensure_ascii=False), flush=True)
+            if doc.get("outcome") == "failed":
+                # a code only: the hand-back is derived text, and stderr lands in the main session's log
+                reason = doc.get("reason")
+                code = reason if isinstance(reason, str) and _CODE.fullmatch(reason) else "unknown"
+                print(f"fleet-agent: job {a.job_id} failed: {code}", file=sys.stderr)
+                return EXIT_FAILED
+            print(f"fleet-agent: job {a.job_id} done", file=sys.stderr)
             return 0
-        if st["state"] in ("dead", "cancelled", "unknown"):
-            print(f"fleet-agent: job {a.job_id} is {st['state']}", file=sys.stderr)
+        if st["state"] in ("dead", "cancelled"):
+            print(f"fleet-agent: job {a.job_id} is {st['state']}; fleet-progress shows its reason code",
+                  file=sys.stderr)  # fmt: skip
+            return 1
+        if st["state"] == "unknown":
+            print(f"fleet-agent: job {a.job_id} is unknown", file=sys.stderr)
             return 1
         if deadline is not None and clock() >= deadline:
             print(f"fleet-agent: job {a.job_id} is still {st['state']}", file=sys.stderr)
@@ -158,7 +176,8 @@ def follow_up(a: argparse.Namespace, env: dict[str, str]) -> int:
            "nonce": secrets.token_hex(8)}  # fmt: skip
     sha = write_brief(folder(env, "FLEET_AGENT_OUTBOX", "outbox"), doc)
     job = {"job_id": job_id_for(sha), "input_sha256": sha, "model": model, "prompt_version": PROMPT_VERSION,
-           "data_class": "derived", "transport": "tailnet", "requires": requires, "pinned_to": st["done_by"]}  # fmt: skip
+           "data_class": "derived", "transport": "tailnet", "requires": requires, "pinned_to": st["done_by"],
+           "batch": BATCH}  # fmt: skip
     _post(env, job)
     print(job["job_id"], flush=True)
     return 0
@@ -180,7 +199,9 @@ def _parser() -> argparse.ArgumentParser:
         "--requires", nargs="*", default=[], help="requirement names, e.g. ghidra game:<16 hex>"
     )
     s.add_argument("--serial-group", help="at most one job of this group runs at a time")
-    w = sub.add_parser("wait", help="block until the hand-back is back; prints it")
+    w = sub.add_parser(
+        "wait", help="block until the hand-back is back; prints it (exit 4: outcome failed)"
+    )
     w.add_argument("job_id")
     w.add_argument(
         "--interval", type=float, default=30.0, help="seconds between polls (default 30)"

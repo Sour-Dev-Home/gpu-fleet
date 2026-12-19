@@ -68,7 +68,7 @@ def test_submit_writes_the_brief_by_its_hash_and_queues_a_tailnet_job(
     assert job == {
         "job_id": f"agent-{sha[:20]}", "input_sha256": sha, "model": "claude-sonnet", "prompt_version": "agent-v1",
         "data_class": "derived", "transport": "tailnet", "requires": ["ghidra", "profile:metaphor"],
-        "serial_group": "geometry",
+        "serial_group": "geometry", "batch": "agent",  # `fleet-progress agent` shows a dead job's reason
     }  # fmt: skip
     assert "geometry tool" not in json.dumps(job)  # the text never goes to the broker
     assert capsys.readouterr().out.strip() == job["job_id"]
@@ -160,9 +160,51 @@ def test_wait_refuses_a_hand_back_that_does_not_match(tmp_path, env, monkeypatch
 
 
 @pytest.mark.parametrize("state", ["dead", "cancelled", "unknown"])
-def test_wait_ends_on_a_job_that_will_not_finish(env, monkeypatch, state):
+def test_wait_ends_on_a_job_that_will_not_finish(env, monkeypatch, capsys, state):
     states(monkeypatch, {"job_id": "agent-1", "state": state, "attempts": 3})
     assert agent.main(["wait", "agent-1"], env, sleep=lambda s: None) == 1
+    err = capsys.readouterr().err
+    assert f"job agent-1 is {state}" in err
+    if state != "unknown":  # the broker's reason code is where fleet-progress shows it
+        assert "fleet-progress" in err
+
+
+def done_with(monkeypatch, sha):
+    states(
+        monkeypatch,
+        {"job_id": "agent-1", "state": "done", "attempts": 1, "result_sha256": sha, "done_by": "x"},
+    )
+
+
+def test_wait_on_a_failed_outcome_prints_its_reason_and_exits_4(tmp_path, env, monkeypatch, capsys):
+    # ADR 0117: a failure after the worktree exists completes the job with a failure hand-back
+    doc = {
+        "job_id": "agent-1",
+        "outcome": "failed",
+        "reason": "bad_output",
+        "report": "DERIVED REPORT",
+    }
+    done_with(monkeypatch, handback(tmp_path, "agent-1", doc))
+    assert agent.main(["wait", "agent-1"], env, sleep=lambda s: None) == agent.EXIT_FAILED == 4
+    out = capsys.readouterr()
+    assert json.loads(out.out)["outcome"] == "failed"  # the hand-back itself, as for a done job
+    assert "job agent-1 failed: bad_output" in out.err and "DERIVED" not in out.err
+
+
+def test_wait_names_only_a_code_as_the_reason(tmp_path, env, monkeypatch, capsys):
+    doc = {"job_id": "agent-1", "outcome": "failed", "reason": "free text from somewhere"}
+    done_with(monkeypatch, handback(tmp_path, "agent-1", doc))
+    assert agent.main(["wait", "agent-1"], env, sleep=lambda s: None) == 4
+    err = capsys.readouterr().err
+    assert "failed: unknown" in err and "free text" not in err
+
+
+@pytest.mark.parametrize("doc", [{"job_id": "agent-1", "outcome": "done", "reason": None},
+                                 {"job_id": "agent-1"}])  # fmt: skip
+def test_wait_on_a_done_outcome_exits_0_and_says_so(tmp_path, env, monkeypatch, capsys, doc):
+    done_with(monkeypatch, handback(tmp_path, "agent-1", doc))
+    assert agent.main(["wait", "agent-1"], env, sleep=lambda s: None) == 0
+    assert "job agent-1 done" in capsys.readouterr().err
 
 
 def test_wait_gives_up_at_its_timeout(env, monkeypatch):
@@ -204,7 +246,7 @@ def test_follow_up_pins_a_new_job_to_the_worker_that_did_the_first(
     assert job == {
         "job_id": f"agent-{job['input_sha256'][:20]}", "input_sha256": job["input_sha256"], "model": "claude-opus",
         "prompt_version": "agent-v1", "data_class": "derived", "transport": "tailnet",
-        "requires": ["profile:metaphor"], "pinned_to": "laptop",
+        "requires": ["profile:metaphor"], "pinned_to": "laptop", "batch": "agent",
     }  # fmt: skip
     assert capsys.readouterr().out.strip() == job["job_id"]
 

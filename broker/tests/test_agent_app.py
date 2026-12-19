@@ -156,3 +156,22 @@ def test_a_job_without_a_transport_keeps_the_stored_result_check(db_url):
     assert lease["input_url"]
     r = complete(w, lease, job, sha256=SHA, size=len(HANDBACK))
     assert (r.status_code, r.json()["code"]) == (422, "result_missing")
+
+
+def test_a_dead_agent_job_shows_its_reason_in_the_agent_batch(db_url):
+    # fleet-agent wait says only "dead"; the runbook sends the operator to `fleet-progress agent` for the reason
+    from fleet_broker.agent import BATCH
+
+    viewer = "viewer-token-0123456789abcdefghijklmnop"  # a test value, not a secret
+    reg = registry_json(entry("pc", PC, ["footage", "derived", "open"]),
+                        {**entry("watch", viewer, ["derived"]), "role": "viewer"})  # fmt: skip
+    app = create_app(db_url, "", ADMIN, (), registry=parse_registry(reg, DATA_CLASSES), ttl_seconds=60,
+                     clock=Clock())  # fmt: skip
+    enqueue(app, agent_job(batch=BATCH))
+    w = as_(app, PC)
+    lease = w.post("/lease", json=AGENT).json()
+    body = {"job_id": "a1", "lease_token": lease["lease_token"], "reason": "bad_input",
+            "detail": "brief: not_json", "retryable": False}  # fmt: skip
+    assert w.post("/fail", json=body).status_code in (200, 204)
+    (dead,) = as_(app, viewer).get(f"/batches/{BATCH}").json()["stuck"]["dead"]
+    assert (dead["job_id"], dead["last_error"]) == ("a1", "bad_input: brief: not_json")
