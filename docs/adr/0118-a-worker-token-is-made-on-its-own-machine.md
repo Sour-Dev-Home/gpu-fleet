@@ -23,7 +23,6 @@ changes nothing but the registry version passes.
   name no worker can use. The cost is one failed worker start, fixed by `remove` and `add` again.
 
 ## Trade-offs
-| Option | For | Against |
-|---|---|---|
-| Hash only (chosen) | the token never leaves the worker's machine | the desktop can't verify the hash |
-| Make it on the desktop, copy it over | no code change | the secret travels between machines |
+| Chosen | Rejected | What we give up | Revisit when |
+|---|---|---|---|
+| Register by hash; the token stays on the worker's machine | Make the token on the desktop and copy it to the worker's vault | The desktop can't check that a hash belongs to a real token | A mistyped hash costs more than one failed worker start |
