@@ -2,6 +2,7 @@
 
 **Status:** Accepted (maintainer, 2026-12-19)
 **Date:** 2026-12-19
+**Amended by** [0119](0119-a-job-is-done-only-when-it-delivered-and-a-preflight-checks-the-machine.md) (2026-12-19): a hand-back is done only with a PR and a passed check; a profile preflight.
 **Design:** [2026-12-19-agent-jobs-design.md](../superpowers/specs/2026-12-19-agent-jobs-design.md)
 
 ## Context

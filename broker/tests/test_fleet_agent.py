@@ -261,3 +261,19 @@ def test_an_empty_follow_up_message_is_refused_before_asking_the_broker(env, pos
     asked = states(monkeypatch)
     assert agent.main(["follow-up", "agent-1", "  "], env) == 2
     assert posted == [] and asked == []
+
+
+def test_follow_up_of_a_failed_preflight_is_refused(tmp_path, env, posted, monkeypatch, capsys):
+    doc = {
+        "job_id": "agent-1",
+        "profile": "metaphor",
+        "model": "claude-opus",
+        "outcome": "failed",
+        "reason": "setup",
+    }
+    sha = handback(tmp_path, "agent-1", doc)
+    states(monkeypatch, {"job_id": "agent-1", "state": "done", "attempts": 1, "result_sha256": sha, "done_by": "laptop"})  # fmt: skip
+    assert agent.main(["follow-up", "agent-1", "try again"], env) == 1
+    assert (
+        posted == [] and "never ran (preflight failed): submit it again" in capsys.readouterr().err
+    )

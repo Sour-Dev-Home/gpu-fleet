@@ -412,3 +412,91 @@ def test_end_to_end_through_the_worker_loop(env, monkeypatch):
     out = (env / "in" / "agent-0123.json").read_bytes()
     assert json.loads(out)["job_id"] == "agent-0123"
     assert broker.declared_completions[0][2] == (sha(out), len(out))
+
+
+def test_done_needs_a_pr_and_a_passed_check(env, monkeypatch):
+    runner, _repo, base = make_runner(env, monkeypatch)
+    hb = run(runner, brief_bytes(base))
+    assert (hb["outcome"], hb["reason"], hb["check"]["passed"]) == ("done", None, True)
+
+
+def test_no_pr_is_not_delivered(env, monkeypatch):
+    runner, _repo, base = make_runner(env, monkeypatch)
+    prs = []
+    runner = make_agent(
+        load_profiles(env / "profiles.json"),
+        pr_lookup=lambda wt: prs.append(wt) or None,
+        worker_name="laptop",
+    )
+    hb = run(runner, brief_bytes(base))
+    assert (hb["outcome"], hb["reason"], hb["pr"]) == ("failed", "not_delivered", None)
+    assert len(prs) == 1  # one gh lookup, not two
+    (attempt,) = worktree.Registry(env / "wt" / "registry.json").attempts("agent-0123")
+    assert attempt["outcome"] == "failed"
+
+
+def test_a_pr_with_a_failed_check_is_check_failed(env, monkeypatch):
+    runner, _repo, base = make_runner(env, monkeypatch, mode="check-failed")
+    hb = run(runner, brief_bytes(base))
+    assert (hb["outcome"], hb["reason"]) == ("failed", "check_failed")
+    assert hb["pr"] == {"number": 7, "url": PR["url"]}
+
+
+def test_no_pr_and_a_failed_check_is_not_delivered(env, monkeypatch):
+    runner, _repo, base = make_runner(env, monkeypatch, mode="check-failed")
+    runner = make_agent(load_profiles(env / "profiles.json"), pr_lookup=lambda wt: None)
+    hb = run(runner, brief_bytes(base))
+    assert (hb["outcome"], hb["reason"]) == ("failed", "not_delivered")
+
+
+def test_a_failed_preflight_stops_before_claude(env, monkeypatch):
+    bad = [sys.executable, "-c", "import sys; sys.exit(7)"]
+    runner, repo, base = make_runner(
+        env, monkeypatch, preflight=[[sys.executable, "-c", "pass"], bad]
+    )
+    started = time.monotonic()
+    hb = run(runner, brief_bytes(base))
+    assert (hb["outcome"], hb["reason"]) == ("failed", "setup")
+    assert "exit 7" in hb["report"] and "sys.exit(7)" in hb["report"]
+    assert not (env / "calls.jsonl").exists()  # claude never ran
+    assert time.monotonic() - started < 30
+    no_attempt_left(env, repo)  # nothing of the agent's to keep
+
+
+def test_a_preflight_runs_in_the_new_worktree(env, monkeypatch):
+    code = "import os,sys; sys.exit(0 if os.path.exists('README.md') and os.getcwd().endswith('agent-0123') else 9)"
+    runner, _repo, base = make_runner(env, monkeypatch, preflight=[[sys.executable, "-c", code]])
+    assert run(runner, brief_bytes(base))["outcome"] == "done"
+
+
+def test_a_missing_preflight_executable_is_a_setup_failure(env, monkeypatch):
+    runner, _repo, base = make_runner(
+        env, monkeypatch, preflight=[["no-such-tool-0b1c", "--version"]]
+    )
+    hb = run(runner, brief_bytes(base))
+    assert (hb["outcome"], hb["reason"]) == ("failed", "setup")
+    assert "no-such-tool-0b1c --version" in hb["report"] and "did not start" in hb["report"]
+    assert not (env / "calls.jsonl").exists()
+
+
+def test_a_slow_preflight_times_out_as_a_setup_failure(env, monkeypatch):
+    monkeypatch.setattr(agent_runner, "PREFLIGHT_SECONDS", 0.5)
+    runner, _repo, base = make_runner(
+        env, monkeypatch, preflight=[[sys.executable, "-c", "import time; time.sleep(60)"]]
+    )
+    started = time.monotonic()
+    hb = run(runner, brief_bytes(base))
+    assert (hb["outcome"], hb["reason"]) == ("failed", "setup") and "timed out" in hb["report"]
+    assert time.monotonic() - started < 30
+
+
+def test_a_preflight_that_raises_not_oserror_still_abandons_the_worktree(env, monkeypatch):
+    runner, repo, base = make_runner(env, monkeypatch, preflight=[[sys.executable, "-c", "pass"]])
+
+    def boom(*args, **kwargs):
+        raise ValueError("embedded null")
+
+    monkeypatch.setattr(agent_runner, "run_command", boom)
+    with pytest.raises(ValueError):
+        run(runner, brief_bytes(base))
+    no_attempt_left(env, repo)

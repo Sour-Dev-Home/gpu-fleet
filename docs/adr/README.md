@@ -123,6 +123,7 @@ updated to point to it.
 | [0116](0116-a-scene-with-open-on-screen-answers-is-flagged-and-not-exported.md) | A scene whose cast has open on-screen answers is flagged and not exported (amends 0112 and 0113) | Accepted |
 | [0117](0117-claude-agent-briefs-run-as-fleet-jobs.md) | Claude agent briefs run as fleet jobs on the maintainer's other machines: an `agent-brief` job type, headless auto mode with the project's own config, serial groups, local builds rebuilt from git | Accepted |
 | [0118](0118-a-worker-token-is-made-on-its-own-machine.md) | A worker token can be made on its own machine; `registry.ps1 add -Sha256` registers only its hash (amends 0058) | Accepted |
+| [0119](0119-a-job-is-done-only-when-it-delivered-and-a-preflight-checks-the-machine.md) | An agent job is `done` only with a PR and a passed check (else `not_delivered` / `check_failed`); a profile `preflight` fails a missing tool as `setup` before claude runs (amends 0117) | Accepted |
 
 The decisions by theme, with the reasoning in short form, are in [docs/decisions.md](../decisions.md).
 

@@ -1221,7 +1221,9 @@ hand-back.
    Send only the printed entry to the desktop, which runs
    `./scripts/registry.ps1 add laptop -Clearance derived -Sha256 <its sha256>` and deploys the plan. With `derived`
    only, a `bad_input` failure is retried up to 3 times instead of ending at once (Q161); it fails fast, so that costs little.
-3. Clone the project (for Metaphor, the mod repo) and make a Claude config folder of its own for the agent, e.g.
+3. Install the project's tools. The Metaphor profile needs Git for Windows, `gh`, `uv`/Python, PowerShell 7 (`pwsh`),
+   Claude Code, and the .NET SDK version its `global.json` pins (plus Ghidra and the JDK it needs, only when the profile's `ghidra` build is used) (`winget install Microsoft.DotNet.SDK.<major>`, then `dotnet --version` inside the
+   clone). Clone the project (for Metaphor, the mod repo) and make a Claude config folder of its own for the agent, e.g.
    `$env:LOCALAPPDATA\fleet\agent\claude-metaphor` (Metaphor's `scripts/setup/claude.ps1` takes no folder: create it
    by hand; the project's settings come from the repo's own `.claude/` in each worktree). Sign that folder in to Claude
    Code once: `$env:CLAUDE_CONFIG_DIR = '<that folder>'; claude` and `/login`. `gh auth login` too: the agent opens PRs.
@@ -1237,6 +1239,7 @@ hand-back.
      "repo": "<the clone>", "worktrees": "<a folder beside it>", "claude_config_dir": "<that folder>",
      "hooks_path": "<the repo's hooks folder>", "check": "scripts/check.sh full",
      "handback_checks": [["bash", "scripts/dev/require-stamp-before-handback.sh"]],
+     "preflight": [["dotnet", "--version"], ["pwsh", "--version"]],
      "time_limit_minutes": 120, "usage_pause_minutes": 60, "usage_max_wait_minutes": 360,
      "builds": [
        {"name": "game", "dir": "<builds folder>", "files": ["<game folder>\\METAPHOR.exe"]},
@@ -1248,6 +1251,9 @@ hand-back.
      ]}}}
    ```
 
+   `preflight` commands run in the new worktree before claude starts (60 s each): `dotnet --version` fails inside a
+   repo with a `global.json` when the pinned .NET SDK is missing, so a laptop without it stops in seconds with
+   `reason: setup` and the failed command named in the report, instead of after a 22-minute check that never ends.
    The worker runs `handback_checks` as a plain command: where `bash` on PATH is WSL's `C:\Windows\system32\bash.exe`
    (as on the laptop), give Git Bash's full path instead, `"C:\\Program Files\\Git\\bin\\bash.exe"`. The `check` line is
    only text in the agent's prompt; Claude Code runs it through its own Bash tool (pin it with
@@ -1287,6 +1293,8 @@ Exit codes of `wait`: 0 done, 4 outcome failed, 1 dead, cancelled, unknown or a 
 
 | Symptom | What to do |
 |---|---|
+| `wait` exits 4: `job <id> failed: setup` | A profile `preflight` command failed on the laptop (the report names it and its exit code); claude never ran and no worktree was kept. Fix the machine (install the tool), then submit again. |
+| `wait` exits 4: `job <id> failed: not_delivered` or `check_failed` | The agent ended with no PR (`not_delivered`), or opened one whose check did not pass (`check_failed`). Read the report; send a `follow-up` or resume by hand as below. |
 | `wait` exits 4: `job <id> failed: bad_output` | The agent ran, but the hand-back check still failed after two resumes. The job is done at the broker (not rerun); the hand-back carries the PR if one was opened and the session id. Send the fix with `fleet-agent follow-up <id> "..."`, or resume by hand on the laptop with `claude --resume <session id>` in its worktree (`<worktrees>\registry.json` lists each attempt). |
 | `wait` exits 4: `failed: timeout` or `failed: model_error` | The time limit, or claude exited with an error, after the agent had started. As above: a follow-up resumes the same session in the same worktree. A failed attempt without a PR keeps its worktree 7 days, then the worker removes it at start (the branch stays). |
 | `wait` says the job is `dead` (or `cancelled`) | `wait` shows no reason: read it with `fleet-progress agent` (every agent job is in batch `agent`; the viewer token needs `derived` in its clearance), which lists dead jobs with their reason codes. The cases below. |
