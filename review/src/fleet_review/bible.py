@@ -398,17 +398,31 @@ def with_seen(
 
 UNANSWERED = "unanswered"  # ADR 0116: no valid answer (a stale one counts as none)
 UNCONFIRMED = "not confirmed"  # answered, but bible.json does not hold that answer yet
+UNREADABLE = (
+    "unreadable"  # the draft or bible.json does not parse: the scene is held (fails closed)
+)
+
+# One reason line per kind (fleet-design 7): what is open, then what to do. {names} are speaker names or the file problem.
+_SAYS = {
+    UNANSWERED: "Answer who is on screen in {scene}: {names}.",
+    UNCONFIRMED: "Answered in {scene}, now press Confirm bible: {names}.",
+    UNREADABLE: "{scene} is held because the story bible cannot be read: {names}.",
+}
+OpenItem = tuple[
+    str, str, str
+]  # (entity id, reason, the speaker name, or the id of a card with none)
 
 
 def open_seen(
     entities: list[dict], answers: dict[str, dict[str, bool]], confirmed: list[dict] | None,
     scene_order: list[str] | None = None, known: dict[str, set[int]] | None = None,
-) -> dict[str, list[tuple[str, str]]]:  # fmt: skip
-    """ADR 0116: {scene: [(entity id, reason)]} for every seen suggestion still open, counted per (id, scene) (a person
-    who speaks in the scene has a spoken appearance there, which says nothing about the silent suggestion). Open is
-    unanswered (`answers` is `current_seen`'s, so a stale answer is none), or answered while `confirmed` (bible.json's
+) -> dict[str, list[OpenItem]]:  # fmt: skip
+    """ADR 0116: {scene: [(entity id, reason, name)]} for every seen suggestion still open, counted per (id, scene) (a
+    person who speaks in the scene has a spoken appearance there, which says nothing about the silent suggestion). Open
+    is unanswered (`answers` is `current_seen`'s, so a stale answer is none), or answered while `confirmed` (bible.json's
     entities; None when it is missing or confirms another draft) holds not what Confirm would write for that answer:
-    a seen appearance whose shots differ, or one that a rejection should have removed. Ids only, never text."""
+    a seen appearance whose shots differ, or one that a rejection should have removed. The name is the card's speaker
+    (a character name), never its label or description."""
     want = with_seen(entities, answers, scene_order, known)
 
     def seen(ents: list[dict] | None) -> dict[tuple[str, str], list[int]]:
@@ -416,63 +430,84 @@ def open_seen(
                 if a.get("via") == "seen"}  # fmt: skip
 
     have, need = seen(confirmed), seen(want)
-    out: dict[str, list[tuple[str, str]]] = {}
+    out: dict[str, list[OpenItem]] = {}
     for e in entities:
+        name = e.get("speaker") or e["id"]
         for s in e.get("seen_suggestions") or []:
             key = (e["id"], s["scene"])
             if s["scene"] not in answers.get(e["id"], {}):
-                out.setdefault(s["scene"], []).append((e["id"], UNANSWERED))
+                out.setdefault(s["scene"], []).append((e["id"], UNANSWERED, name))
             elif have.get(key) != need.get(key):
-                out.setdefault(s["scene"], []).append((e["id"], UNCONFIRMED))
+                out.setdefault(s["scene"], []).append((e["id"], UNCONFIRMED, name))
     return out
+
+
+def open_for(
+    st: BibleState, folder: Path, chapter: str, store: Store, scene_order: list[str] | None = None
+) -> dict[str, list[OpenItem]]:
+    """`open_seen` for a chapter whose `BibleState` is already built (it reads bible.json once more for the entities)."""
+    done = (
+        _parsed((folder / CONFIRMED).read_bytes(), CONFIRMED)
+        if (folder / CONFIRMED).is_file()
+        else {}
+    )
+    conf = done.get("entities") if done.get("draft_sha256") == st.draft_sha else None
+    answers = current_seen(store, chapter, st.draft_sha, st.entities)
+    got = open_seen(
+        st.entities, answers, conf if isinstance(conf, list) else None, scene_order, st.known_shots
+    )
+    return {
+        sc: v for sc, v in got.items() if scene_order is None or sc in scene_order
+    }  # the chapter's scenes only
 
 
 def open_by_scene(
     folder: Path, chapter: str, store: Store, scene_order: list[str] | None = None
-) -> dict[str, list[tuple[str, str]]]:
-    """ADR 0116: `open_seen` for a chapter as its page and Confirm see it. A chapter with no draft, or a file that
-    cannot be read (its own note says so), has none."""
+) -> dict[str, list[OpenItem]]:
+    """ADR 0116: `open_seen` for a chapter as its page and Confirm see it. No draft: none. A draft or bible.json that
+    cannot be read holds every scene of `scene_order` (reason UNREADABLE, the file problem as the name): the export
+    gate fails closed, never open."""
     try:
         st = bible_state(folder, chapter, store, scene_order)
-    except BibleFileError:
-        return {}
-    if st is None:
-        return {}
-    try:
-        done = (
-            _parsed((folder / CONFIRMED).read_bytes(), CONFIRMED)
-            if (folder / CONFIRMED).is_file()
-            else {}
-        )
-    except BibleFileError:
-        done = {}
-    conf = done.get("entities") if done.get("draft_sha256") == st.draft_sha else None
-    answers = current_seen(store, chapter, st.draft_sha, st.entities)
-    return open_seen(
-        st.entities, answers, conf if isinstance(conf, list) else None, scene_order, st.known_shots
-    )
+        return {} if st is None else open_for(st, folder, chapter, store, scene_order)
+    except BibleFileError as e:
+        return {sc: [("", UNREADABLE, str(e))] for sc in scene_order or []}
 
 
-def open_line(items: list[tuple[str, str]]) -> str:
-    """One sentence for a scene's open items: ids only."""
-    return "On-screen answers still open for " + ", ".join(i for i, _ in items) + "."
+def open_groups(items: list[OpenItem]) -> list[tuple[str, list[tuple[str, str]]]]:
+    """A scene's open items as [(reason, [(id, name)])], one group per reason line, in a fixed order."""
+    return [
+        (r, [(i, n) for i, rr, n in items if rr == r])
+        for r in _SAYS
+        if any(rr == r for _, rr, _ in items)
+    ]
 
 
-def open_url(chapter: str, items: list[tuple[str, str]]) -> str:
-    """The cast card of the first open person."""
-    return f"/chapter/{chapter}/bible#{items[0][0]}"
+def open_sentence(scene: str, reason: str, names: str) -> str:
+    return _SAYS[reason].format(scene=scene, names=names)
 
 
-def open_in(
-    data: Path, store: Store, scenes: Iterable
-) -> dict[str, tuple[str, list[tuple[str, str]]]]:
+def open_lines(scene: str, items: list[OpenItem]) -> list[str]:
+    """One plain sentence per reason: speaker names and the scene only, never a description."""
+    return [
+        open_sentence(scene, r, ", ".join(n for _, n in people)) for r, people in open_groups(items)
+    ]
+
+
+def open_url(chapter: str, items: list[OpenItem]) -> str:
+    """The cast card of the first open person (the chapter's cast page when the file cannot be read)."""
+    first = items[0][0]
+    return f"/chapter/{chapter}/bible" + (f"#{first}" if first else "")
+
+
+def open_in(data: Path, store: Store, scenes: Iterable) -> dict[str, tuple[str, list[OpenItem]]]:
     """ADR 0116: {scene: (chapter, open items)} for every chapter among `scenes` (SceneBorders), the one rule that
     the queue, the pipeline and the export all read."""
     order: dict[str, list[str]] = {}
     for s in sorted(scenes, key=lambda s: s.start):
         order.setdefault(s.chapter, []).append(s.scene)
     return {sc: (ch, items) for ch, o in order.items()
-            for sc, items in open_by_scene(data / ch, ch, store, o).items() if sc in o}  # fmt: skip
+            for sc, items in open_by_scene(data / ch, ch, store, o).items()}  # fmt: skip
 
 
 def _via_spoken(entities: object) -> object:
@@ -1059,12 +1094,11 @@ def queue_items(
             out.append(QueueItem(first_scene[chapter], "bible", 5,
                                  f"The story bible for {chapter} is not confirmed yet.",
                                  url=f"/chapter/{chapter}/bible", kind="bible"))  # fmt: skip
-        for scene, items in open_by_scene(
-            folder, chapter, store, (orders or {}).get(chapter)
-        ).items():
-            out.append(
-                QueueItem(
-                    scene, "bible", 5, open_line(items), url=open_url(chapter, items), kind="bible"
-                )
-            )
+        if (
+            st is not None
+        ):  # ADR 0116: one item per scene; its key stays put while the first open person changes
+            order = (orders or {}).get(chapter)
+            for scene, items in open_for(st, folder, chapter, store, order).items():
+                out.append(QueueItem(scene, "bible", 5, " ".join(open_lines(scene, items)),
+                                     url=f"/chapter/{chapter}/bible?open={scene}", kind="bible"))  # fmt: skip
     return out

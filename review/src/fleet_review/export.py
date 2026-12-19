@@ -102,9 +102,9 @@ def scene_card(
 
 def seen_blocks(data: Path, store: Store, scenes: list) -> dict[str, str]:
     """ADR 0116: {scene: the reason it cannot be exported} for a scene whose cast has an open on-screen suggestion.
-    Ids and a cast-card link only."""
+    Speaker names, the scene and a cast-card link only; an unreadable bible file holds its scenes too."""
     return {
-        sc: f"{bible.open_line(items)[:-1].lower()}: {bible.open_url(ch, items)}"
+        sc: f"{' '.join(bible.open_lines(sc, items))} {bible.open_url(ch, items)}"
         for sc, (ch, items) in bible.open_in(data, store, scenes).items()
     }
 

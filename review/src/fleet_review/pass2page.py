@@ -306,10 +306,14 @@ def render(view, doc: dict, texts: dict | None, imp: dict | None, verdicts: dict
     )
     if open_seen:  # ADR 0116: the cast's on-screen answers are open; the scene is not exported until they are in
         ch, items = open_seen
-        lost += (
-            f"<p class='note stale'><b>{esc(bible.open_line(items))}</b>"
-            f"<a href='{esc(bible.open_url(ch, items), quote=True)}'>Answer them on the cast page</a></p>"
-        )
+        for reason, people in bible.open_groups(items):
+            names = ", ".join(
+                f"<a href='{esc(f'/chapter/{ch}/bible#{i}' if i else f'/chapter/{ch}/bible', quote=True)}'>{esc(n)}</a>"
+                if reason != bible.UNREADABLE
+                else esc(n)
+                for i, n in people
+            )
+            lost += f"<p class='note stale'>{bible.open_sentence(sid, reason, names)}</p>"
     work = (
         f"<div class=p2 data-pass2='{sid}' data-reviewed={int(reviewed)} data-draft={int(bool(draft))} "
         f"data-wrong-elsewhere={int(wrong_elsewhere)} data-base='{esc(base, quote=True)}'>{stage}"
