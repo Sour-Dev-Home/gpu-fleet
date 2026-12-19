@@ -58,7 +58,7 @@ is the memory and CPU of builds, tests and checks.
    hand a job over; it is the submitter. Only workers cleared for `derived` receive these jobs. Game files, Ghidra
    projects and the maintainer's session logs never travel; a job names what it needs and a worker reports what it
    has.
-4. **Requirements and matching.** A worker reports, with its lease request, the capability `agent-brief`, its
+4. **Requirements and matching.** A worker reports, with its lease request, the capability `agent-v1` (capabilities are prompt versions), its
    **Project profiles**, and its **Local builds** with their keys (for example `game:548ddc955c176867`, `ghidra`). The
    broker leases a job only to a worker that reports everything it requires. Desktop-only data (the session logs) is a
    capability only the desktop reports.
