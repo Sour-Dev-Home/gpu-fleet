@@ -1,0 +1,5 @@
+# The git config scripts/check.sh gives the test suites: no user identity, like a CI runner.
+# A test that commits must set its own author (GIT_AUTHOR_*/GIT_COMMITTER_*), or it passes only on
+# machines with a global user.name. Added 2026-12-19 after PR #235 failed in CI for that reason.
+[user]
+	useConfigOnly = true

@@ -143,6 +143,8 @@ elif [ -z "${FLEET_TEST_DATABASE_URL:-}" ]; then
   FLEET_TEST_DATABASE_URL="postgresql://postgres:${PGPW}@127.0.0.1:${hostport##*:}/postgres"
 fi
 export FLEET_TEST_DATABASE_URL
+# Tests see no global git identity, as on CI (see scripts/test.gitconfig).
+test_git=(env GIT_CONFIG_GLOBAL="$PWD/scripts/test.gitconfig" GIT_CONFIG_NOSYSTEM=1)
 
 for p in $pkgs; do
   d=$(dirname "$p")
@@ -151,7 +153,7 @@ for p in $pkgs; do
     failed=1
     continue
   fi
-  out=$(cd "$d" && uv sync -q --locked --python "$PY" && uv run -q --locked --python "$PY" pytest -q -p no:cacheprovider 2>&1)
+  out=$(cd "$d" && uv sync -q --locked --python "$PY" && "${test_git[@]}" uv run -q --locked --python "$PY" pytest -q -p no:cacheprovider 2>&1)
   status=$?
   summary=$(printf '%s\n' "$out" | tail -n 1)
   if [ $status -eq 0 ]; then
@@ -165,7 +167,7 @@ done
 
 # Tests for the repo's own tooling (scripts/tests): stdlib + pytest, pinned to the packages' locked version.
 if [ -d scripts/tests ]; then
-  out=$(uv run -q --no-project --python "$PY" --with pytest==9.2.0 pytest -q -p no:cacheprovider scripts/tests 2>&1)
+  out=$("${test_git[@]}" uv run -q --no-project --python "$PY" --with pytest==9.2.0 pytest -q -p no:cacheprovider scripts/tests 2>&1)
   status=$?
   if [ $status -eq 0 ]; then echo "scripts: $(printf '%s\n' "$out" | tail -n 1)"; else
     printf '%s\n' "$out" | tail -n 20; echo "scripts: FAILED"; failed=1; fi
