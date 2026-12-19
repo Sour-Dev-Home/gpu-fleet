@@ -90,12 +90,14 @@ flowchart LR
 
 Accent colour (`#b83a14`) marks an authenticated call that crosses a trust boundary; ink lines stay inside one zone or
 carry no job data. A dashed frame and dashed arrows are planned, not built (zone F: phase 10, contributor mode, is still
-unchecked in [phases.md](phases.md) (line 25); the design is [0044](adr/0044-contributor-mode.md)).
+unchecked in [phases.md](phases.md) (line 39); the design is [0044](adr/0044-contributor-mode.md)).
 
 Every worker edge points outward: a worker opens connections and never accepts one
 ([ADR 0002](adr/0002-pull-based-broker.md)). The presigned links in E6 are signed by the broker (zone D) with its
-federated AWS role, so no worker holds a cloud key. Colab and the review app have no edge to the cloud beyond what is
-drawn; the review app has no network edge at all.
+federated AWS role, so no worker holds a cloud key. Colab has no edge to the cloud beyond what is drawn. The review app
+listens on `127.0.0.1` only, but it has outward edges since ADR 0069 and 0110: it signs uploads and downloads through two
+admin-only broker routes, and the steps it starts reach Anthropic (see the paragraph below the legend) and, for backups,
+the homelab and a private bucket; they are in "Crossings not drawn".
 
 ## Legend
 
@@ -126,7 +128,9 @@ drawn; the review app has no network edge at all.
 [0106](adr/0106-pass2-written-by-sonnet-through-claude-code.md)). The broker's own AWS role can read and write `open` and `footage`
 prefixes and has no access to the `derived` prefix ([0043](adr/0043-broker-role-signs-footage.md)).
 [NEEDS VERIFICATION: how a `derived` job's input and result would reach `colab2` through a broker that cannot sign
-`derived` links; no ADR or test I read describes that path. Pass 2 is not built yet.]
+`derived` links; no ADR or test I read describes that path. Pass 2 is built, but it runs as `fleet-pass2 run` on one
+machine, not as a fleet job (runbook, "Pass 2 v2: the runner").] The cast suggestions of
+[0112](adr/0112-claude-suggests-who-is-in-a-movie-scene.md) send a movie scene's shot descriptions to Anthropic the same way.
 
 ## Boundary crossings
 
@@ -167,6 +171,9 @@ These cross a boundary too but are left off the diagram: they carry no job data 
 | Terraform and the maintainer's tools to Google Cloud and AWS | the maintainer's own logins (the providers read the CLI login) | the same stacks; [NEEDS VERIFICATION]: provider blocks not opened, only the `backend` lines |
 | Image pulls from Artifact Registry: the broker and the Cloud Run job (zone D, same project) and GKE nodes | Cloud Run: the service's image reference, `infra/gcp/fleet/cloudrun.tf:63`, `infra/gcp/fleet/job.tf:90` ([NEEDS VERIFICATION]: which identity pulls, not read); GKE: node service account holds `roles/artifactregistry.reader` on the one repository | repository `infra/gcp/fleet/main.tf:33`; reader grant `infra/gcp/gke/main.tf:27-32` |
 | CI and release workflows (`ci.yml`, `release-worker.yml`) | no cloud: CI has `contents: read` and builds images without pushing (`ci.yml:7-8`, `ci.yml:91`); the release job uses the GitHub token and a Sigstore OIDC token to attest and publish the wheel to GitHub, nothing else | `.github/workflows/ci.yml:7-8,91`; `.github/workflows/release-worker.yml:70-91` |
+| Review app to broker (zone A to D): `POST /inputs/upload-urls` and `POST /results/download-urls`, so the PC needs no AWS login for a chapter run; the bytes then go straight to S3 by the signed URLs | admin token read live from Secret Manager; the broker role gained `s3:PutObject` on `inputs/open/*` and `inputs/footage/*` | [0069](adr/0069-runner-broker-signed-admin-transfers.md), [0110](adr/0110-a-chapter-runs-from-fleet-review-one-step-at-a-time.md) |
+| Review backups (zone A to the homelab and to a private Google Cloud bucket): restic, encrypted; the video goes to the homelab pool only | SFTP key to an SFTP-only container; the small files through an impersonated service account | [0060](adr/0060-review-backups-restic-tank-gcs.md) |
+| Export to the mod: `<chapter>/scene-cards/<event>/`, copied by hand into the mod's folder | none: a local copy, no network | [0113](adr/0113-the-export-writes-a-folder-the-mod-can-read.md), runbook "A chapter through pass 2 v2" step 6 |
 | Telemetry flush `POST /telemetry/flush`, Cloud Scheduler to broker (zone D, inside Google Cloud but over the public URL) | Google ID token of the `fleet-scheduler` service account, audience pinned; the broker also accepts the admin token ([ADR 0027](adr/0027-telemetry-destination.md)) | `infra/gcp/fleet/grafana.tf:156-186`; checked at `broker/src/fleet_broker/app.py:211-225` |
 
 ## Trade-offs

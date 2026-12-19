@@ -1,7 +1,7 @@
 # gpu-fleet
 
 A pull-based GPU job fleet. A small broker on Cloud Run hands out leased jobs and presigned S3 URLs; the same worker
-runs unchanged on a local GPU, in a Colab notebook, and (planned) on Cloud Run Jobs and Kubernetes. Coordination goes
+runs unchanged on a local GPU, in a Colab notebook, on homelab VMs, on Cloud Run Jobs and on Kubernetes. Coordination goes
 through S3; no worker holds a cloud key. First workload: cutscene audio descriptions for the Metaphor: ReFantazio
 accessibility mod ([#1013](https://github.com/Sour-Dev-Home/metaphor-accessibility/issues/1013),
 [#1025](https://github.com/Sour-Dev-Home/metaphor-accessibility/issues/1025)). A learning project, built phase by phase.
@@ -38,9 +38,12 @@ Compute is $0 by choice: a local GPU, free or already-paid notebooks, Google Clo
 ## What runs today, and what is planned
 
 Live: the broker on Cloud Run with Cloud SQL, S3 in Terraform, the kill switch, Grafana Cloud telemetry, named worker
-tokens, and a Colab worker (the first real run is documented in PR #58). Planned: Cloud Run Jobs GPU workers,
-Kubernetes (kind, then GKE Autopilot with KEDA), Ansible roles, the Metaphor run, and volunteer mode. See
-[docs/phases.md](docs/phases.md).
+tokens, and a Colab worker (the first real run is documented in PR #58). Built since: a Cloud Run job backend (CPU
+first), Kubernetes workers scaled by KEDA, Ansible roles for two homelab VMs, a progress view, and the Metaphor
+pipeline: pass 1 footage jobs, pass 2 (v8, descriptions written by Sonnet through Claude Code, ADR 0104 and 0106), a
+local review app and an export the mod can read (ADR 0113). Chapter 1 was exported under pass 2 v7; its v8 re-run is
+written and waits for review before the next export. Planned: Cloud Run
+GPU workers (waiting for L4 quota), the full Metaphor run, and volunteer mode. See [docs/phases.md](docs/phases.md).
 
 ## How to verify this project
 

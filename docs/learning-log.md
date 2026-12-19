@@ -2152,10 +2152,37 @@ which fill in the runbook's "Last drilled".
 - **Learned:** a model counts characters badly before writing and well when shown its own count. Check in code, then
   repair with the number.
 
-## 2026-12-18: pass 2 v8, cues at their shot (ADR 0115, Proposed)
+## 2026-12-18: pass 2 v8, cues at their shot (ADR 0115, Accepted)
 - **Built:** a movie cue now sits at the start of the shot it describes (or at the end of the spoken line playing
   then), carries `shot_at` and `silence_after`, and has no gap limit; the v7 merge is off; the card and an event's
   orientation are the setup only, checked in code at two sentences.
 - **Learned:** once the mod pauses the movie, a limit that existed for the dialogue gap (and the repair built on it) has
   no reason left; removing it was a larger change than adding it, because six places read the old fields.
-- **Not measured yet:** cue count and slack on a real run; that waits for the v8 re-run of chapter 1.
+- **The re-run (chapter 1, all 8 scenes, Sonnet through Claude Code, 2026-12-18):** 69 movie cues, against 38 for v7
+  after its merge; 0 merges, 0 fragments, 0 cues over speech, every cue one sentence. Four briefs were 3-10 characters
+  over the 100-character cap (a soft flag). Per scene (cues waiting past their shot's start, with the longest wait):
+
+  | Scene | Kind | Cues | Card sentences | Waiting past shot start | Flags | Wall time |
+  |---|---|---|---|---|---|---|
+  | s001 | movie | 28 | 2 | 9 of 28 (5.8 s) | join-low | 36 s |
+  | s002 | event | 0 | 2 | - | choice-unknown | 17 s |
+  | s003 | movie | 16 | 2 | 13 of 16 (16.6 s) | join-low, over-cap | 18 s |
+  | s004 | event | 0 | 2 | - | choice-unknown | 5 s |
+  | s005 | event | 1 | 2 | - | choice-unknown, over-cap | 7 s |
+  | s006 | movie | 6 | 1 | 2 of 6 (4.0 s) | none | 25 s |
+  | s007 | movie | 19 | 2 | 3 of 19 (5.8 s) | join-low, over-cap | 42 s |
+  | s008 | event | 0 | 2 | - | choice-unknown | 9 s |
+
+- **What went wrong first:** the first attempt was killed by the operating system running low on memory before it wrote
+  anything. Other programs held about 25 GB. After they were closed the re-run finished.
+- **The maintainer's verdict (2026-12-18):** very happy with chapter 1's output descriptions; they are generally good
+  and accurate.
+- **Still open:** s003 has 13 of 16 cues waiting past their shot, up to 16.6 s. ADR 0115 says `at` lags
+  `shot_at` wherever speech covers the shot's start; we did not check each wait against that. Whether the by-ear test
+  finds the 69 pauses tiring is the revisit condition in the ADR.
+- **Found by ear afterwards:** s006 called the protagonist by his looks. His on-screen answer for s006 covered 6 shots;
+  a later suggestion run added 4, so the answer no longer counted (ADR 0112 by design) and pass 2 was never told he was
+  there. A check of all 20 on-screen suggestions found 7 without a valid answer (s002, s004, s006, s007, s008). An
+  earlier check had counted only 1, because it treated a person who speaks in a scene as answered there; a speaking
+  line and a silent on-screen answer are separate records. After the answers and Confirm, the s006 re-run named him
+  everywhere he appears. Nothing warned before pass 2 ran on a scene with open suggestions.
