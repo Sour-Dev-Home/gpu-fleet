@@ -1275,7 +1275,9 @@ fleet-pass2 run --data <data> --chapter ch1 --table <table> --writer local [--sc
   - The card and an event's orientation are the setup only: more than two sentences is a `setup` problem; a cue brief of
     more than two sentences is a `cue-sentences` problem. Each gets one repair, then the scene is flagged (`setup`,
     `cue-sentences`), not failed. A `fragment` is handled the same way. Messages hold ids and numbers only.
-  - Other flags you can see in a scene: `join-low`, `over-cap` (a brief over its character cap, soft) and
+  - `cue-over-speech`: a movie cue whose shot starts while lines overlap until the next shot; its `at` is capped to a
+    line boundary inside its own shot, so it plays over speech. Soft: listen to it.
+  - Other flags you can see in a scene: `join-low`, `over-cap` (a text over its character cap, soft) and
     `choice-unknown`. `pause-needed` and `gap-overflow` no longer apply to a movie cue.
   - The run log's `cue_gaps` lists each cue of a written movie scene as numbers only: `id`, `at`, `silence_after`,
     `chars`, `spoken_s` and `slack_s` (silence after less the seconds to speak it; information, nothing fails from it).

@@ -22,7 +22,7 @@
       Ansible (ADR 0036)
 - [ ] 9. Progress view, then Metaphor #1013's real run through the fleet. 9a progress view (ADR 0038) and 9b pass 1
       footage jobs (ADR 0039) are deployed. Chapter 1 has been through pass 1, pass 2 and the export (8 of 8 scenes;
-      learning-log 2026-12-16 and 2026-12-18), with pass 2 now at v8 (ADR 0115) and its descriptions written by Sonnet
+      learning-log 2026-12-16 and 2026-12-18), with pass 2 now at v8 (ADR 0115; the v8 re-run waits for review and a new export) and its descriptions written by Sonnet
       through Claude Code (ADR 0104, 0106, 0112). The scene editor (ADR 0100), the chapter pipeline page (ADR 0110) and
       an export the mod can read (ADR 0113) are merged. Chapter 2 is being prepared (ADR 0109). 9c, the full run, is
       still open

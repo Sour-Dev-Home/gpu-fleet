@@ -2178,5 +2178,11 @@ which fill in the runbook's "Last drilled".
 - **The maintainer's verdict (2026-12-18):** very happy with chapter 1's output descriptions; they are generally good
   and accurate.
 - **Still open:** s003 has 13 of 16 cues waiting past their shot, up to 16.6 s. ADR 0115 says `at` lags
-  `shot_at` wherever speech covers the shot's start; we did not check each wait against that. Whether the by-ear test finds the 69 pauses tiring is the revisit
-  condition in the ADR.
+  `shot_at` wherever speech covers the shot's start; we did not check each wait against that. Whether the by-ear test
+  finds the 69 pauses tiring is the revisit condition in the ADR.
+- **Found by ear afterwards:** s006 called the protagonist by his looks. His on-screen answer for s006 covered 6 shots;
+  a later suggestion run added 4, so the answer no longer counted (ADR 0112 by design) and pass 2 was never told he was
+  there. A check of all 20 on-screen suggestions found 7 without a valid answer (s002, s004, s006, s007, s008). An
+  earlier check had counted only 1, because it treated a person who speaks in a scene as answered there; a speaking
+  line and a silent on-screen answer are separate records. After the answers and Confirm, the s006 re-run named him
+  everywhere he appears. Nothing warned before pass 2 ran on a scene with open suggestions.

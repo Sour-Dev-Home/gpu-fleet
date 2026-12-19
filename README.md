@@ -41,7 +41,8 @@ Live: the broker on Cloud Run with Cloud SQL, S3 in Terraform, the kill switch, 
 tokens, and a Colab worker (the first real run is documented in PR #58). Built since: a Cloud Run job backend (CPU
 first), Kubernetes workers scaled by KEDA, Ansible roles for two homelab VMs, a progress view, and the Metaphor
 pipeline: pass 1 footage jobs, pass 2 (v8, descriptions written by Sonnet through Claude Code, ADR 0104 and 0106), a
-local review app and an export the mod can read (ADR 0113). Chapter 1 has been run and exported. Planned: Cloud Run
+local review app and an export the mod can read (ADR 0113). Chapter 1 was exported under pass 2 v7; its v8 re-run is
+written and waits for review before the next export. Planned: Cloud Run
 GPU workers (waiting for L4 quota), the full Metaphor run, and volunteer mode. See [docs/phases.md](docs/phases.md).
 
 ## How to verify this project
