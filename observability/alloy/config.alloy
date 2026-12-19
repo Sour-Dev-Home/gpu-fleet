@@ -12,12 +12,50 @@
 //   FLEET_INSTALL_ID            the worker's install ID, so PC metrics and worker metrics share service.instance.id
 
 prometheus.exporter.windows "pc" {
-  enabled_collectors = ["cpu", "memory", "logical_disk", "net", "gpu"]
+  enabled_collectors = ["cpu", "memory", "logical_disk", "net", "gpu", "process"]
+
+  // Capacity measurement (ADR 0120): which programs hold the memory when several agents run at once. Only the
+  // processes agents start are matched; a name may carry a "#1" suffix when several share it (older exporters).
+  // Alloy 1.22 field names: include / exclude (older releases: where_clause).
+  process {
+    include = "(?i)^(claude|node|python|pytest|uv|dotnet|msbuild|vbcscompiler|testhost|java|postgres|pwsh|powershell|bash|ollama|com\\.docker\\.backend|vmmem|vmmemwsl)(#[0-9]+)?$"
+  }
+}
+
+// Keep only the process series the capacity dashboard reads. windows_exporter's process collector exports ~10
+// metric families per process; unfiltered that is a big share of Grafana Cloud Free's 10k active-series limit.
+// A plain `keep` on __name__ would also drop the host metrics, and RE2 has no negative lookahead, so a scratch
+// label marks the process families (rule 1), clears the mark on the two kept ones (rule 2), and the marked
+// rest is dropped (rule 3). Host collectors never get the mark.
+// Estimate of series added: ~60 matching processes at the busiest (15 claude, ~15 node, ~10 python, build tools,
+// postgres) x 2 kept metrics = ~120, plus churn (a restarted process is a new series for ~5 min): ~250 worst case.
+prometheus.relabel "pc" {
+  forward_to = [otelcol.receiver.prometheus.pc.receiver]
+
+  rule {
+    source_labels = ["__name__"]
+    regex         = "windows_process_.*"
+    target_label  = "__fleet_drop"
+    replacement   = "1"
+  }
+
+  rule {
+    source_labels = ["__name__"]
+    regex         = "windows_process_(working_set_private_bytes|cpu_time_total)"
+    target_label  = "__fleet_drop"
+    replacement   = "0"
+  }
+
+  rule {
+    source_labels = ["__fleet_drop"]
+    regex         = "1"
+    action        = "drop"
+  }
 }
 
 prometheus.scrape "pc" {
   targets         = prometheus.exporter.windows.pc.targets
-  forward_to      = [otelcol.receiver.prometheus.pc.receiver]
+  forward_to      = [prometheus.relabel.pc.receiver]
   scrape_interval = "60s"
 }
 

@@ -1,0 +1,43 @@
+# 0120. Agent concurrency follows measured memory, not a fixed count
+
+**Status:** Proposed
+**Date:** 2026-12-19
+
+## Context
+The maintainer runs several Claude Code subagents on the desktop (31 GB RAM). Around three at once the PC runs short
+of memory. The Claude processes are small (15 of them measured 1.9 GB), so the suspicion is what agents run:
+`scripts/check.sh` (about 5,000 tests in 5 suites plus a Postgres), `dotnet build` and test of the C# mod, and Ghidra
+(Java). A fixed cap of 3 is a guess that is wrong whenever the mix changes (three light agents fit; two builds do not).
+
+## Decision
+Limit by measured free memory. Two phases.
+1. **Measure (this change).**
+   - `scripts/measure-step.ps1` samples every 2 s: the step's process tree, the PC's private memory by program family
+     (`observability/process-families.json`, the one list), CPU and available memory, into a git-ignored CSV.
+     `review/tools/measure-chart.mjs` draws the CSVs (stacked memory, available line, reserve line; a compare view).
+     This is the measurement and portfolio source. A 2 s local sampler, because Alloy's 60 s scrape misses the peaks of a
+     4-minute check.
+   - Alloy gets the `process` collector, limited by an include regex to those programs, with a relabel step keeping two
+     series per process (private working set, CPU time): about 120 series, about 250 with churn, against Grafana Cloud
+     Free's 10k. `capacity.json` ("Fleet PC capacity") is the trend view once Alloy is updated.
+2. **Gate (later, own ADR).** Heavy steps (check, dotnet build, Ghidra) wait until live free memory minus a reserve
+   covers that step's measured peak; overflow goes to the laptop worker (ADR 0117). The read is local (Windows
+   performance counter), not Grafana: Grafana is a minute behind and needs a read token.
+
+AWS comparison: CloudWatch metrics plus a target-tracking scaling policy, where the group adds or removes instances to
+hold a metric at a target. Here the metric is free memory against a reserve, and the "scaling" is admitting or holding
+back work. The same two tuning knobs apply: warm-up (a step's memory climbs for the first minute, so count its
+measured peak, not its first reading) and cooldown (do not admit the next step the second memory dips back).
+
+## Trade-offs
+| Chosen | Rejected | What we give up | Revisit when |
+|---|---|---|---|
+| Measure first with a 2 s local sampler, then gate | Gate now on a guessed cost per step | One more phase before agents are limited; some manual runs | The measured peaks are stable enough to set per-step numbers |
+| CSV and own charts as the portfolio source | Screenshots of Grafana Cloud | Charts are ours to maintain; no live dashboard in the images | Alloy is updated and the dashboard is the better picture |
+| Process metrics for only the programs agents start, two series each | All processes, all families | The browser and other programs show only as "other" in the sampler and not at all in Grafana | A surprise consumer shows up in the sampler's "other" |
+| Alloy 60 s scrape kept for trend | A 5 s scrape for peaks | Grafana misses short peaks | Series budget and Alloy load allow it |
+| Shared family list in JSON, regex checked by a test | The regex duplicated by hand | Alloy cannot read the JSON, so a test guards the copy | Alloy can load a list from a file |
+
+## Consequences
+- Nothing is limited yet; phase 1 changes no agent behaviour.
+- `.measure/` holds local data and is git-ignored.

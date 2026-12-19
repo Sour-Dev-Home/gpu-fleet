@@ -1,0 +1,85 @@
+"""review/tools/measure-chart.mjs (ADR 0120): the HTML for a small CSV holds the series, the peak label and the
+reserve line, copes with a missing family column, and the compare view has one bar per run. The Edge step (PNG) is
+the maintainer's machine, like capture.mjs; --no-png keeps it out of these tests."""
+
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+TOOL = ROOT / "review" / "tools" / "measure-chart.mjs"
+pytestmark = pytest.mark.skipif(not shutil.which("node"), reason="Node is not installed")
+
+HEAD = (
+    "timestamp,tree_private_mb,available_mb,process_count,cpu_busy_pct,claude_mb,python_mb,other_mb"
+)
+CSV = f"""{HEAD}
+2026-12-19T10:00:00.0000000+01:00,100,20000,3,5,400,300,8000
+2026-12-19T10:00:30.0000000+01:00,6000,9000,9,80,500,5200,8100
+2026-12-19T10:01:00.0000000+01:00,200,15000,4,10,450,400,8000
+"""
+
+
+def render(tmp_path, *files, args=()):
+    out = tmp_path / "charts"
+    r = subprocess.run(
+        ["node", str(TOOL), "--no-png", "--out", str(out), *args, *map(str, files)],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
+    )
+    assert r.returncode == 0, r.stdout + r.stderr
+    return out
+
+
+def write(tmp_path, name, text):
+    f = tmp_path / name
+    f.write_text(text, encoding="utf-8")
+    return f
+
+
+def test_the_chart_has_the_series_the_peak_and_the_reserve(tmp_path):
+    out = render(tmp_path, write(tmp_path, "check-full-20261219-100000.csv", CSV))
+    html = (out / "check-full-light.html").read_text(encoding="utf-8")
+    assert (out / "check-full-dark.html").exists()
+    for series in [
+        'data-family="python"',
+        'data-family="claude"',
+        'data-family="other"',
+        'data-series="available"',
+        'data-series="reserve"',
+    ]:
+        assert series in html
+    assert "peak 13.5 GB" in html  # 500 + 5200 + 8100 MB, the stack at its highest
+    assert "reserve 4 GB" in html
+    assert (
+        "1 min 00 s" in html and "5.9 GB for the step" in html
+    )  # title line: duration and the step's peak
+    assert "check-full</text>" in html  # the label, without the timestamp
+    assert ":\\" not in html and "/Users/" not in html  # no absolute paths
+
+
+def test_a_missing_family_column_is_left_out_not_a_crash(tmp_path):
+    rows = [r.split(",") for r in CSV.strip().splitlines()]
+    drop = rows[0].index("python_mb")
+    text = "\n".join(
+        ",".join(c for i, c in enumerate(r) if i != drop) for r in rows
+    )  # python_mb gone everywhere
+    out = render(tmp_path, write(tmp_path, "x-20261219-100000.csv", text), args=["--reserve", "6"])
+    html = (out / "x-light.html").read_text(encoding="utf-8")
+    assert 'data-family="python"' not in html and 'data-family="claude"' in html
+    assert "reserve 6 GB" in html
+
+
+def test_compare_draws_one_bar_per_run_with_peak_and_time(tmp_path):
+    a = write(tmp_path, "check-20261219-100000.csv", CSV)
+    b = write(tmp_path, "build-20261219-100100.csv", CSV.replace("6000", "2048"))
+    out = render(tmp_path, a, b, args=["--compare"])
+    html = (out / "compare-light.html").read_text(encoding="utf-8")
+    assert html.count("data-run=") == 2
+    assert 'data-run="check"' in html and 'data-run="build"' in html
+    assert "5.9 GB" in html and "2.0 GB" in html and "in 1 min 00 s" in html
+    assert html.index('data-run="check"') < html.index('data-run="build"')  # biggest first
