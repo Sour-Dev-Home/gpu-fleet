@@ -26,6 +26,8 @@ Project profiles let a second project use the same worker.
   subscription.
 - `derived` text never reaches the cloud; the desktop must be on to hand a job over or receive its hand-back.
 - A merge conflict goes back to the same session on the same worker, so worktrees outlive their job until the PR closes.
+- The lease logic has a stateful property test (Hypothesis, a broker test dependency) that checks its invariants after
+  every generated step.
 - The Ghidra key also exposes a stale project; the desktop's was built 2026-11-17, before 25 signature commits.
 
 ## Trade-offs
