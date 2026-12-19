@@ -1258,7 +1258,7 @@ fleet-pass2 run --data <data> --chapter ch1 --table <table> --writer local [--sc
 - Run log `<data>/review/pass2-runs.jsonl`: one line per scene `{chapter, scene, model, prompt_version, status,
   first_codes, seconds, num_ctx, windows, failed_call}`; `first_codes` give the per-model rule 5 and rule 7 counts.
   `num_ctx` is the largest context the scene's calls asked for (`null` when none ran); a split scene logs
-  `prompt_version` `pass2-v4w`, `windows` (its shot-window count, without the opening and recap calls; `null` for a
+  `prompt_version` `pass2-v8w`, `windows` (its shot-window count, without the opening and recap calls; `null` for a
   single-call scene) and, when it failed, `failed_call` (`open`, `w3`, `recap` or `joined`; else `null`).
   `entries_asked` and `entries_returned` count the entries a single-call scene's repair asked for and got back (ADR
   0096 amendment: the repair keeps the clean entries and re-asks only the failed ones; the whole scene when the
@@ -1266,6 +1266,22 @@ fleet-pass2 run --data <data> --chapter ch1 --table <table> --writer local [--sc
   `swapped` counts the entries whose brief and full the code swapped because the brief was the longer (ADR 0096
   amendment 2; any scene, windows included; `0` when none; no text). `entries_missing_reasked` counts the asked ids the
   repair left out and one more small call asked for (single-call scenes only; `null` when there was no such call).
+- **Prompt v8 (ADR 0115)** is the current prompt (`pass2-v8`; `pass2-v8w` for a split scene). No flag changed: the
+  commands above are the same. What a movie scene's `pass2.json` and run log now hold:
+  - A movie cue (`silent` entry) carries `at`, `shot_at` and `silence_after`, and no longer `room`, `gap`, `fits_chars`
+    or `merged_from`. `shot_at` is the start of its first shot; `at` is that instant, or the end of the spoken line playing
+    then; `silence_after` runs from `at` to the next spoken line (or the scene's end). There is one cue per moment and no
+    gap limit, so the v7 merge no longer runs. In-engine scenes keep `room` and `fits_chars`.
+  - The card and an event's orientation are the setup only: more than two sentences is a `setup` problem; a cue brief of
+    more than two sentences is a `cue-sentences` problem. Each gets one repair, then the scene is flagged (`setup`,
+    `cue-sentences`), not failed. A `fragment` is handled the same way. Messages hold ids and numbers only.
+  - Other flags you can see in a scene: `join-low`, `over-cap` (a brief over its character cap, soft) and
+    `choice-unknown`. `pause-needed` and `gap-overflow` no longer apply to a movie cue.
+  - The run log's `cue_gaps` lists each cue of a written movie scene as numbers only: `id`, `at`, `silence_after`,
+    `chars`, `spoken_s` and `slack_s` (silence after less the seconds to speak it; information, nothing fails from it).
+  - A scene run under v7 or earlier is stale. Run it again before exporting: its cards run past two sentences and its
+    cues lack `shot_at` and `silence_after`.
+  - Command options: `fleet-pass2 run --help`; the review page that shows these flags: `fleet-review serve --help`.
 - Exit code 1 when any scene failed or the chapter's inputs are missing.
 - An all-skipped run exits 0 (a skipped scene is logged with `status` "skipped" but is not a failure), so count the
   `skipped` lines in the console output or the run log before trusting the chapter.

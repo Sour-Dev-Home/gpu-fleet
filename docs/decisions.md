@@ -536,3 +536,186 @@ checked by mutation testing.
   stacks. Rejected: documented bare commands (nothing gated the apply), one generic `tf.ps1 <stack>` (the stack name is one
   more argument to get wrong on a destructive command) and a copy of tf-fleet (the gates drift).
   [0064](adr/0064-aws-stack-wrapper.md)
+- **How does CI pin Terraform and its providers?** Chosen: one named Terraform version and a committed lock file per
+  module, with `-lockfile=readonly`, so a provider with no lock entry fails the check. Give up: fixes arrive only when
+  someone bumps the version (Dependabot does not track it). Rejected: the latest release on each run. Revisit when a
+  bump is forgotten for long. [0108](adr/0108-ci-pins-terraform-and-its-providers.md)
+
+## Pass 2, the review app and the export
+
+Added 2026-12-18 for ADRs 0054-0115 (0065 was never written; 0095 is still Proposed). Each entry names what we give
+up. Pass 2 is the second step of the audio-description pipeline: it turns pass 1's shot notes and the script into
+the texts the mod speaks. Only the maintainer's accepted ADRs are listed as decided; a status other than Accepted is
+named in the entry.
+
+### Who may see what
+
+- **Which text may be committed?** Chosen: character names may be committed; dialogue, script-table text and derived
+  output may not. Give up: a search of the public repo finds the game's character names, and the publisher could ask.
+  Rejected: ids and counts only, and scrubbing the branch. [0081](adr/0081-character-names-may-be-committed.md)
+- **Where may pass 2 send frames and dialogue?** Chosen: only to a local model host, checked against an allow-list of
+  local host forms, unless `--allow-remote-model` is given. Give up: bare LAN names and IPv6-only hosts need the flag.
+  Rejected: no check, and resolving the name to an address. [0082](adr/0082-pass2-model-url-local-hosts-only.md)
+- **Do descriptions go to Anthropic?** Chosen: three exceptions, all through Claude Code on the subscription: Sonnet
+  writes shot descriptions from frames (0104), writes pass 2 one call per scene (0106), and matches the cast with a
+  movie scene's shot descriptions (0112). Give up: derived text leaves the maintainer's machines for those steps, a
+  seed, and, on a limit, the chapter does not finish (no automatic fallback to the 8B). Chosen over: the local 8B (58%
+  at best on the answer key) and the metered API. Opus (83%) was rejected for now: about 8 points of recall for the
+  limits. [0104](adr/0104-shot-descriptions-by-sonnet-through-claude-code.md),
+  [0106](adr/0106-pass2-written-by-sonnet-through-claude-code.md),
+  [0112](adr/0112-claude-suggests-who-is-in-a-movie-scene.md)
+- **Is Gemini part of the pipeline?** Chosen: no. Gemini on Vertex AI runs once, before the credits expire (2026-12-25),
+  for a chapter 1 reference and a larger answer key, capped at $5 (expected about $1-2). Give up: Gemini's better
+  recall in steady state (79% against 56% at the time). Revisit when the local pipeline cannot get near the reference.
+  [0103](adr/0103-gemini-once-for-a-reference.md)
+- **How are backups of the review data kept?** Chosen: restic, encrypted on the PC, to an SFTP-only container on the
+  homelab pool (the video once, to the pool only) and the small files also to a private GCS bucket through an
+  impersonated service account. Give up: a fire or theft that takes the homelab and the PC loses the video (about
+  43 GB; re-capture needed). Rejected: an SMB share (malware on the PC could overwrite it), Proxmox Backup Server, a
+  tarball with `age`. [0060](adr/0060-review-backups-restic-tank-gcs.md)
+
+### What counts as good enough
+
+- **When is the first release ready?** Chosen: the fixed per-scene-type checklist is met, with a private alpha of
+  blind testers as the gate; essential descriptions play automatically. Give up: months with no public release.
+  Rejected: shipping the baseline and improving. [0066](adr/0066-first-release-meets-the-north-star.md)
+- **How is the story bible scored?** Chosen: against the maintainer's confirmed `bible.json`, per speaker, at shot level
+  (`fleet-pass2 bible-score`). Give up: gold and product share one review, so an accepted wrong pick is baked into
+  the key. Rejected: a separate labelled test set. [0073](adr/0073-bible-scored-against-the-maintainers-confirmed-bible.md)
+
+### Pass 2 design
+
+- **What does pass 2 write?** Chosen (v2): typed entries per moment (orientation, box, silent, choice, card, recap),
+  dialogue as input with a code check against copying, a model-proposed importance the maintainer confirms, and a
+  rolling bible. Give up: the script reaches the model, so its runtime must be one of the maintainer's backends, and a
+  larger schema. Rejected: a model blind to the dialogue (v1) and a summary plus line entries.
+  [0067](adr/0067-pass2-v2-typed-entries-dialogue-importance-bible.md)
+- **Where do pass 2's rules live?** Chosen: in fleet-review first (Python and a JS join), copied by pass 2 and pinned by
+  shared golden files, one case per file. Give up: two copies to keep in step and a second implementation of the join in
+  JS for the slider. Rejected: a shared package. Revisit when a third user of the rules appears.
+  [0055](adr/0055-pass2-rules-shared-with-the-listening-room.md)
+- **How is the listening room built?** Chosen: a room that plays a scene's recording with the mod's speech simulated
+  from a cited player model, pacing modes, an overlap strip and hand drafts. Give up: a sample can disagree with the
+  game's voice, close times are estimates and the player model is a copy that can drift. Rejected: NVDA through its
+  DLL and pre-rendered WAVs. [0054](adr/0054-listening-room.md)
+- **Which model does pass 2 use locally?** Chosen: the 8B, pinned by digest, provisionally, with a startup probe that
+  lets a thinking-capable model pass if a short `think: false` prompt answers without reasoning. Give up: a possibly
+  better 14B or 20B model, and one extra model load per start; a flaky server blocks the start. Rejected: an allow-list
+  of hybrid model names. [0068](adr/0068-pass2-model-8b-provisional.md),
+  [0071](adr/0071-thinking-capable-models-pass-a-think-off-probe.md)
+- **Are length caps hard?** Chosen (pass2-v3): the model is told each entry's caps and a word budget, repairs with the
+  problem messages, and over-long text is flagged for the reviewer. Give up: texts are not export-ready on their own.
+  Rejected: failing the scene, a decoder `maxLength` (it cuts mid-sentence) and trimming in code.
+  [0096](adr/0096-pass2-tells-the-model-its-caps-and-length-is-soft.md)
+- **What if a scene is too big for one call?** Chosen: first a larger context size for that scene only (32768, the
+  largest that leaves headroom on the 16 GB card); then windows of 10,000 tokens cut between shot-tied entries, with an
+  opening call for the card and orientation and the previous window's entries as context. Give up: about 2.4 GB more
+  VRAM for one scene; more calls per split scene; each window sees less. Rejected: raising the size for every scene,
+  20,000-token windows (slower, broke its JSON twice). [0098](adr/0098-pass2-larger-context-tier-for-big-scenes.md),
+  [0099](adr/0099-pass2-splits-a-scene-too-big-for-one-call.md)
+- **How do descriptions reach each entry?** Chosen (v6): each entry carries its own shots' descriptions, dialogue words
+  are hidden, and a window retries single entries; a missing importance is soft. Give up: bigger prompts and more
+  windows, and the model no longer sees what a line says. Rejected: lookup by id, failing the window.
+  [0105](adr/0105-pass2-v6-entry-descriptions-hidden-dialogue-entry-retries.md)
+- **Movie cues (v7, then v8).** Chosen in v7: a cue is one full sentence, and a cue too small for one (under 25
+  characters of gap) joins the nearest cue with room. Superseded in part by v8 after the maintainer listened in game:
+  a cue sits at its shot (or at the end of the line speaking then), one cue per moment with no gap limit, no merge,
+  and the card and an event's orientation are the setup only. Give up in v8: each cue is a pause in the screen-reader
+  path (about 69 cues in chapter 1 against 38), a long cue is no longer asked to be shorter, and "never ahead of a
+  reveal" stays a review judgement. Rejected: ducking the dialogue, dropping detail cues, a code rule for reveals.
+  [0114](adr/0114-pass2-v7-movie-cues-are-full-sentences-and-a-cue-too-small-for-one-joins-its-neighbour.md),
+  [0115](adr/0115-pass2-v8-movie-cues-at-their-shot-one-per-moment-setup-only-cards.md)
+- **Can a scene be made by hand?** Chosen: a scene editor starts from the model's draft (or blank) with live checks, a
+  hand-made scene is never overwritten, and use records a hash of the scene's skeleton so the queue flags it when
+  today's differs. Give up: model wording can anchor the maintainer's, a better model does not improve hand-made
+  scenes, and bible changes do not count as stale. [0100](adr/0100-scene-editor-and-hand-made-pass2.md),
+  [0102](adr/0102-flag-a-stale-hand-made-pass2.md)
+- **What does the maintainer's verdict judge?** Chosen: unfinished work is saved as a draft in the corrections log, and
+  a verdict judges the edited text, counting only for its wording. Give up: every reader of the log must know to
+  ignore drafts, and an edited text asks again. Rejected: browser localStorage.
+  [0107](adr/0107-pass2-page-video-beside-the-text-and-draft-saves.md)
+
+### The story bible
+
+- **Where does the cast come from?** Chosen: the script's speakers, with candidate shots from line timing; the model
+  only picks the person per shot and describes. Give up: silent characters are not in the bible, and shots where the
+  speaker is visible but silent are not candidates. Rejected: a model that proposes the cast from sightings.
+  [0072](adr/0072-speaker-first-story-bible.md)
+- **How does the bible pick a speaker?** Chosen: one mid-line frame per candidate, 448 px, sent to a vision model; where
+  code cannot locate a speaker, the reviewer clicks them once and the model only describes the crop. Give up: mouth
+  movement is judged from one still, and an unplaced speaker costs one click. Rejected: a clip, a drawn box, and the
+  model picking from a whole frame. [0074](adr/0074-bible-picks-the-speaker-from-the-frames.md),
+  [0080](adr/0080-reviewer-places-speakers-code-cannot-locate.md)
+- **Which other ways to pick were tried on paper and rejected?** A `speaking` field in pass 1 (0077), a second model
+  that marks each pick agreed or disputed (0078), and image embeddings for "same person across shots" (0079), all
+  Rejected 2026-12-05. Each would cost a pass 1 re-run, a second model's time or a detector to keep working, and 0074
+  alone was to reach the gold target. [0077](adr/0077-pass1-marks-who-is-speaking.md),
+  [0078](adr/0078-two-models-agree-or-the-reviewer-decides.md),
+  [0079](adr/0079-image-embeddings-match-people-across-shots.md)
+- **Does a confirmed character carry to the next chapter?** Chosen: a confirmed speaker keeps its description and only
+  its shots are re-picked. Give up: a look that changes is not re-detected, and chapters must be confirmed in order to
+  benefit. Rejected: re-describing every speaker, and carrying drafts. [0075](adr/0075-confirmed-cast-carries-across-chapters.md)
+- **Can the game's event data help?** Chosen: investigate first, then use actor lists as a filter and a hint, not the
+  only answer; a bible appearance is `spoken` or `seen`, code suggests `seen` shots and the reviewer confirms once per
+  scene. Give up: movie scenes stay uncovered and a missed silent appearance stays missed. Rejected: accepting event
+  data unreviewed and matching people by looks. [0076](adr/0076-game-event-data-as-bible-ground-truth.md),
+  [0097](adr/0097-bible-appearances-spoken-and-seen.md)
+- **Which names may a text use?** Chosen: the names page holds one game-wide record of when the player first knows each
+  name; every chapter guards every name not yet revealed there. A name that is an ordinary word can be marked
+  exact-case. Undecided names save without a decision, and a card asks one question at a time. Give up: pass 2 re-runs
+  of earlier chapters when a reveal is decided, a person must notice each clash, and a shouted name in all caps can
+  slip. Rejected: guarding only the characters who talk, auto-detecting clashes. [0070](adr/0070-names-page-game-wide-reveals.md),
+  [0085](adr/0085-guard-every-unrevealed-name-in-every-chapter.md),
+  [0086](adr/0086-exact-case-names-for-ordinary-words.md),
+  [0087](adr/0087-save-undecided-names-and-a-strict-finder.md),
+  [0088](adr/0088-names-page-guided-card.md)
+
+### The review app
+
+- **How does a chapter run?** Chosen: two admin-only broker routes sign uploads and result downloads, so the PC needs
+  no AWS login; then nine fixed steps run from fleet-review one at a time, with state read from disk and progress read
+  from one printed line. Give up: the broker role also writes `inputs/`, a restart loses the live view, and one call
+  can sign up to 100 uploads of 200 MB (no rate limit; budgets only alert). Rejected: the maintainer's `aws login`,
+  steps side by side, a saved "done". [0069](adr/0069-runner-broker-signed-admin-transfers.md),
+  [0110](adr/0110-a-chapter-runs-from-fleet-review-one-step-at-a-time.md)
+- **How does a new chapter start?** Chosen: it borrows the nearest chapter's calibration and says so; scenes with lines
+  but no event file are placed as in-engine scenes; time covered by no scene (2 s or longer) becomes a leftover clip
+  the reviewer decides. Give up: a delay measured on another chapter, and a click per leftover. Rejected: hand-cutting
+  two scenes first, a third scene kind, extending neighbours automatically.
+  [0109](adr/0109-a-new-chapter-borrows-calibration-and-places-script-only-scenes.md),
+  [0090](adr/0090-leftover-clips-cover-the-whole-chapter.md)
+- **What is the page frame?** Chosen: one frame for every page (status and one primary action, the work area, a rail),
+  work first and the rail below on narrow screens, a compact pinned player under 62rem, and one canonical component
+  set with one meaning per colour. Give up: a bigger diff page by page, the To do list below the fold on narrow
+  windows, and every component maintained by us. Rejected: a component library, Storybook, Jinja templates for now.
+  [0083](adr/0083-one-page-frame-review-where-heard.md), [0084](adr/0084-narrow-screens-work-first.md),
+  [0091](adr/0091-fleet-review-design-system-inventory-and-rules.md),
+  [0101](adr/0101-compact-pinned-player-on-narrow-screens.md)
+- **How are fields kept readable?** Chosen: a separate `--field-edge` token at 3:1 or better on both backgrounds. Give
+  up: a thin margin (3.50 is the lowest), and a palette change can drop it below 3. Rejected: darkening `--rule-soft`
+  for everything. [0089](adr/0089-form-control-edges-meet-3-to-1.md)
+- **What does the queue show?** Chosen: one card at a time in dependency order (disagree, borders, leftovers, describe;
+  chapter order inside each), the bible one character at a time, the listening room as a script beside a sticky player,
+  and pass 2 one text at a time. Give up: seeing every item at once and comparing neighbours. Rejected: an urgency
+  rank, a triage inbox, a timeline, a sheet. [0092](adr/0092-queue-one-card-in-dependency-order-and-bible-one-character.md),
+  [0093](adr/0093-listen-script-view-pass2-one-text-and-page-fixes.md)
+- **Does the Pipeline page show Claude usage?** Chosen: small rings for a step's Claude tokens and the 5-hour and weekly
+  windows, only on describe and pass 2, read from the worker's own stream. Give up: no reading between runs and no
+  way to say how much of the allowance a chapter takes. Rejected: the `/usage` endpoint and Claude credentials.
+  [0111](adr/0111-claude-usage-rings-on-the-pipeline-page.md)
+- **What does the export write?** Chosen: also a folder `<chapter>/scene-cards/<event>/`, named and typed the way the
+  mod reads it, and two scenes of one event are refused. Give up: a second file per scene that can differ in date, and
+  such a scene has no descriptions until merged. Rejected: the mod learning our ids, joining the two scenes.
+  [0113](adr/0113-the-export-writes-a-folder-the-mod-can-read.md)
+
+### Workers
+
+- **Blender render jobs.** Chosen: `blender-v1` jobs (`open` data, frame-range chunks, default 10) on the maintainer's
+  machines; the worker downloads a pinned Blender and one worker can offer several kinds. Give up: a download per
+  machine and Colab session, and no control over which kind a machine takes next. Rejected: per-backend installs, a
+  container image, one kind per process. [0094](adr/0094-blender-render-jobs-and-multi-kind-workers.md)
+- **How do installed workers update?** Proposed, not Accepted: update on start to the release the broker announces
+  (version and bundle hash from a reviewed Terraform variable), with `auto` as the runner default. Give up: an apply
+  per release, a broker compromise could force a downgrade to an older real release, and a long-running worker stays
+  on the old version until restarted. Rejected: following the latest GitHub release and a background updater.
+  [0095](adr/0095-worker-updates-from-a-broker-announced-release.md)
