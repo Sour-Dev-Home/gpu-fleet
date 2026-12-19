@@ -23,6 +23,8 @@ class MultiRunner:
         self.runners = tuple(runners)
         self.prompt_versions = frozenset(by_version)
         self.models = frozenset().union(*(r.models for r in runners))
+        # what the runners hold while they work (ADR 0117), sent with every lease request
+        self.holds = frozenset().union(*(getattr(r, "holds", frozenset()) for r in runners))
         self.__name__ = "+".join(getattr(r, "__name__", "runner") for r in runners)
 
     def route(self, job: Job) -> Runner:

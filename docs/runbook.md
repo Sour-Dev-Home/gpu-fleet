@@ -1205,6 +1205,86 @@ that ends it when the worker process ends in any way, even from Task Manager. On
 (`kill -9`, an out-of-memory kill) can still leave Blender running: stop it by its PID (`ps -o pid,cmd --ppid
 <worker pid>` before the kill, or find the `blender` under the worker's session).
 
+## Agent jobs on the laptop (ADR 0117)
+
+A Claude Code brief from the desktop runs on the laptop as a fleet job: the laptop copies the brief from the desktop
+over SSH, runs `claude -p` in auto mode in its own worktree, and copies the hand-back back. The broker holds only
+hashes. The desktop must be on (and reachable from the laptop over the tailnet) to hand a job over and to receive the
+hand-back.
+
+### One-time setup on the laptop
+
+1. Quit ProtonVPN, check `ssh desktop hostname` works with keys only (the remote-access setup).
+2. Register a worker token for the laptop: `./scripts/new-worker-token.ps1 -Name laptop -Clearance derived`, add the
+   printed entry to the registry (`./scripts/registry.ps1`) and deploy it. With `derived` only, a `bad_input` failure
+   is retried up to 3 times instead of ending at once (Q161); it fails fast, so that costs little.
+3. Clone the project (for Metaphor, the mod repo) and run its own Claude setup (`scripts/setup/claude.ps1`) into a
+   config folder of its own, e.g. `$env:LOCALAPPDATA\fleet\agent\claude-metaphor`. Sign that folder in to Claude Code
+   once: `$env:CLAUDE_CONFIG_DIR = '<that folder>'; claude` and `/login`.
+4. Add the worker's guards and this machine's folder denies:
+   `./scripts/agent-worker/setup.ps1 -ConfigDir <that folder> -DenyDir '<game folder>', '<save folder>' -Python (Get-Command python).Source`.
+   It is safe to run again; it keeps every other setting.
+5. Write the profile file, e.g. `$env:LOCALAPPDATA\fleet\agent\profiles.json` (it holds this machine's paths: never
+   commit it):
+
+   ```json
+   {"profiles": {"metaphor": {
+     "repo": "<the clone>", "worktrees": "<a folder beside it>", "claude_config_dir": "<that folder>",
+     "hooks_path": "<the repo's hooks folder>", "check": "scripts/check.sh full",
+     "handback_checks": [["bash", "scripts/dev/require-stamp-before-handback.sh"]],
+     "time_limit_minutes": 120, "usage_pause_minutes": 60, "usage_max_wait_minutes": 360,
+     "builds": [
+       {"name": "game", "dir": "<builds folder>", "files": ["<game folder>\\METAPHOR.exe"]},
+       {"name": "ghidra", "dir": "<builds folder>", "files": ["<game folder>\\METAPHOR.exe"],
+        "repo_paths": ["hook-signatures.json", "tools/ghidra/MetaphorBuild.java"],
+        "command": ["pwsh", "-File", "scripts/ghidra.ps1", "build"],
+        "rebuild_command": ["pwsh", "-File", "scripts/ghidra.ps1", "build", "-Rebuild"],
+        "rebuild_paths": ["tools/ghidra/MetaphorBuild.java"]}
+     ]}}}
+   ```
+
+6. Start the worker (one job at a time):
+   `$env:FLEET_RUNNER = 'agent'; $env:FLEET_AGENT_PROFILES = '<profiles.json>'; $env:FLEET_AGENT_SUBMITTER = 'desktop'`,
+   plus `FLEET_BROKER_URL` and `FLEET_RESULTS_HOST` as for any worker, then
+   `./scripts/with-secrets.ps1 -Map @{ FLEET_WORKER_TOKEN = 'FLEET_WORKER_TOKEN_LAPTOP' } -- uv run --project worker fleet-worker`.
+   Its start line lists `prompt_versions=agent-v1`. At start it removes the worktrees whose PR is merged or closed,
+   and those of attempts that failed (or never handed back) without a PR more than 7 days ago; branches stay.
+
+### Submitting from the desktop
+
+```powershell
+$game = (Get-FileHash '<game folder>\METAPHOR.exe').Hash.Substring(0, 16).ToLower()
+$id = uv run --project broker fleet-agent submit brief.md --profile metaphor --base (git rev-parse origin/main) `
+    --requires "game:$game" ghidra --serial-group geometry
+uv run --project broker fleet-agent wait $id          # prints the hand-back JSON; exit 4 when its outcome is failed
+uv run --project broker fleet-agent follow-up $id "The merge queue reports a conflict in tools/Metaphor.FieldGeometry"
+```
+
+Both need `FLEET_BROKER_URL` and `FLEET_ADMIN_TOKEN` (`./scripts/with-secrets.ps1`). Briefs go to
+`%LOCALAPPDATA%\fleet\agent\outbox`, hand-backs arrive in `...\inbox` (override with `FLEET_AGENT_OUTBOX`,
+`FLEET_AGENT_INBOX`; on the laptop, `FLEET_AGENT_REMOTE_OUTBOX` / `_INBOX` name the same folders relative to the
+desktop user's home).
+
+The hand-back is `derived` text and stays on the two machines. Besides the report it carries `outcome` (`done` or
+`failed`) and `reason` (a failure code when failed), the PR and head commit, the check result, the stamp,
+`denied_calls` and `denied_tools`, the session id, the worker, and `usage_wait_minutes`: how long the job sat at the
+usage limit (0 when it never did). Once the agent has run, a failure comes back as a hand-back with `outcome: failed`
+(the job is `done` at the broker and is not rerun); `wait` prints `job <id> failed: <reason>` on stderr and exits 4.
+Exit codes of `wait`: 0 done, 4 outcome failed, 1 dead, cancelled, unknown or a hand-back that does not match, 3 its
+`--timeout`.
+
+### When it goes wrong
+
+| Symptom | What to do |
+|---|---|
+| `wait` exits 4: `job <id> failed: bad_output` | The agent ran, but the hand-back check still failed after two resumes. The job is done at the broker (not rerun); the hand-back carries the PR if one was opened and the session id. Send the fix with `fleet-agent follow-up <id> "..."`, or resume by hand on the laptop with `claude --resume <session id>` in its worktree (`<worktrees>\registry.json` lists each attempt). |
+| `wait` exits 4: `failed: timeout` or `failed: model_error` | The time limit, or claude exited with an error, after the agent had started. As above: a follow-up resumes the same session in the same worktree. A failed attempt without a PR keeps its worktree 7 days, then the worker removes it at start (the branch stays). |
+| `wait` says the job is `dead` (or `cancelled`) | `wait` shows no reason: read it with `fleet-progress agent` (every agent job is in batch `agent`; the viewer token needs `derived` in its clearance), which lists dead jobs with their reason codes. The cases below. |
+| `dead` with `model_error` | Most likely the usage limit (the detail `usage limit` is also in the worker's log), or claude could not start on the laptop. A job waits at the limit with its lease held and resumes its session; it fails only after `usage_max_wait_minutes` (6 h) of waiting, and the broker retries it up to 3 attempts, each in a new worktree (the old one is kept, recorded as its own attempt). After the window resets: `fleet-enqueue --requeue <id>`. |
+| `dead` with `bad_input` | The brief did not match its hash, names a profile or base commit the laptop lacks, or a local build failed: the build's log is `<builds folder>\<name>.log` on the laptop. A build failure removes the fresh worktree and branch (nothing ran in them). A `derived` token is retried up to 3 times first (Q161). |
+| `wait` says the hand-back does not match | Another attempt overwrote `<inbox>\<id>.json` (a lease expired mid-job and a rerun finished too). The broker's hash is the accepted one: look at the laptop's branch for the attempt that won. |
+| The job never leases | The laptop does not hold every requirement: compare `--requires` with the worker's start line, and check `--serial-group` (one job per group at a time). |
+
 ## A chapter through pass 2 v2 (ADR 0067)
 **When:** a chapter's pass 1 results are fetched and you want the mod's `scene-card.json` per scene. Order:
 1. Export the borders (movies included): `fleet-review export --data <footage folder>`.

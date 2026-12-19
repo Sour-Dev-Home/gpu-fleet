@@ -101,6 +101,13 @@ class NewJob(Strict):
     batch: Batch | None = None  # optional label for the progress view (ADR 0038)
     scene: Scene | None = None  # optional ordering metadata, any data class (ADR 0039)
     shot: Shot | None = None
+    # ADR 0117 (agent jobs): all optional; a job without them is matched exactly as before
+    transport: Literal["tailnet"] | None = (
+        None  # the input and result move over the tailnet, never the bucket
+    )
+    requires: Annotated[list[Name], Field(max_length=MAX_LIST)] | None = None
+    pinned_to: Name | None = None  # a registry token name: only that worker may lease it
+    serial_group: Name | None = None
 
 
 class LeaseIn(Strict):
@@ -108,6 +115,9 @@ class LeaseIn(Strict):
 
     capabilities: Annotated[list[Name], Field(min_length=1, max_length=MAX_LIST)]
     models: Annotated[list[Name], Field(min_length=1, max_length=MAX_LIST)]
+    # The requirement names this worker meets (ADR 0117): project profiles, local builds. Optional, so an older
+    # worker's request is unchanged.
+    holds: Annotated[list[Name], Field(default_factory=list, max_length=MAX_LIST)]
 
 
 class LeaseOut(BaseModel):
@@ -153,6 +163,9 @@ class HeartbeatOut(BaseModel):
 
 class Completion(LeaseRef):
     result_key: Sha256Hex
+    # ADR 0117: a tailnet job's result never reaches the bucket, so the worker declares it here.
+    sha256: Sha256Hex | None = None
+    size: Annotated[int, Field(ge=1, le=2**53)] | None = None
 
 
 class FailIn(LeaseRef):
@@ -541,6 +554,10 @@ def create_app(
             batch=job.batch,
             scene=job.scene,
             shot=job.shot,
+            transport=job.transport,
+            requires=job.requires,
+            pinned_to=job.pinned_to,
+            serial_group=job.serial_group,
         )
 
     @app.post("/jobs/{job_id}/requeue", dependencies=admin)
@@ -649,7 +666,12 @@ def create_app(
                 jobs.append({"job_id": job_id, "state": "unknown", "attempts": 0})
                 continue
             out = {"job_id": job_id, "state": job["state"], "attempts": job["attempts"]}
-            if body.sign and job["state"] == "done" and job["data_class"] in SIGNABLE:
+            if job["transport"] == "tailnet":
+                # ADR 0117: nothing to sign; the hash lets the submitter check the hand-back it holds.
+                if job["state"] == "done":
+                    out["result_sha256"] = job["result_sha256"]
+                    out["done_by"] = job["done_by"]
+            elif body.sign and job["state"] == "done" and job["data_class"] in SIGNABLE:
                 key = s3.result_object_key(job["data_class"], job["result_key"])
                 out["url"] = bucket.get_url(key)
             jobs.append(out)
@@ -675,6 +697,7 @@ def create_app(
             want.models,
             leased_by=who.name,
             max_leases=who.max_leases,
+            holds=want.holds,
         )
         if claim is None:
             return Response(status_code=204)
@@ -689,6 +712,9 @@ def create_app(
             "ttl_seconds": ttl_seconds,
             "attempts": claim.attempts,
         }
+        if claim.transport == "tailnet":
+            # ADR 0117: the brief and the hand-back move over the tailnet; the broker signs nothing for this job.
+            return JSONResponse({**LeaseOut(**fields).model_dump(), "transport": "tailnet"})
         if bucket is None:
             return JSONResponse(LeaseOut(**fields).model_dump())
         # Signed locally, for this job's own objects only. The claim's clearance filter already
@@ -722,6 +748,11 @@ def create_app(
                 content={"detail": "result too large", "code": "result_too_large"},
             )
         bucket.check()  # credentials first: an outage is a 503 here, before anything is written
+        facts = s.upload_facts(up.job_id, up.lease_token)
+        if facts is not None and facts["transport"] == "tailnet":
+            return _refuse(
+                "tailnet_job", "a tailnet job's result never goes to the bucket", up, who
+            )
         try:
             held = s.holder_key(up.job_id, up.lease_token, up.result_key)
         except ResultKeyMismatch:
@@ -761,7 +792,12 @@ def create_app(
     @app.post("/complete", status_code=204, dependencies=worker)
     def complete(done: Completion, request: Request, s: Store):
         who: WorkerToken = request.state.worker
-        if bucket is not None:
+        facts = s.upload_facts(done.job_id, done.lease_token)
+        if facts is not None and facts["transport"] == "tailnet":
+            refused = _declare_tailnet(done, facts, s, who)
+            if refused is not None:
+                return refused
+        elif bucket is not None:
             refused = _check_stored_result(done, s, who)
             if refused is not None:
                 return refused
@@ -866,6 +902,25 @@ def create_app(
                 "result_mismatch", "the stored result is not what was declared", done, who
             )
         return None
+
+    def _declare_tailnet(
+        done: Completion, facts: dict, s: JobStore, who: WorkerToken
+    ) -> Response | None:
+        """ADR 0117: a tailnet result is on the submitter, not in the bucket. Record the hash and size the
+        lease holder declares, so `fleet-agent wait` can check the copy it finds. None: go on to the
+        store's checks."""
+        if done.sha256 is None or done.size is None:
+            return _refuse(
+                "result_undeclared", "a tailnet result needs its sha256 and size", done, who
+            )
+        if done.size > max_result_bytes:
+            return JSONResponse(
+                status_code=413, content={"detail": "result too large", "code": "result_too_large"}
+            )
+        declare = facts["state"] == "leased" and result_key_for(facts) == done.result_key
+        if declare and not s.declare_result(done.job_id, done.lease_token, done.sha256, done.size):
+            raise HTTPException(status_code=409, detail="lease lost")
+        return None  # a wrong key is refused by s.complete with the ADR 0023 code
 
     stop_tracing = tracing(app) if tracing else (lambda: None)
     return app

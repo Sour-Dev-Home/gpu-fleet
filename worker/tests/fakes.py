@@ -68,3 +68,17 @@ class FakeBroker:
         # a job done whose result isn't stored yet.
         assert self.store.exists(result_key), "completed before the result was stored"
         self.completed.append((lease, result_key))
+
+
+class DeclaringBroker(FakeBroker):
+    """A broker for tailnet jobs (ADR 0117): the result is on the submitter, declared by hash and size, so it is
+    never in the worker's store."""
+
+    def __init__(self, leases: list[Lease], clock: FakeClock) -> None:
+        super().__init__(leases, FakeStore(), clock)
+        self.declared_completions: list[tuple[Lease, str, tuple[str, int] | None]] = []
+
+    def complete(
+        self, lease: Lease, result_key: str, declared: tuple[str, int] | None = None
+    ) -> None:
+        self.declared_completions.append((lease, result_key, declared))

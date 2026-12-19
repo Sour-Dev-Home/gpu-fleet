@@ -49,6 +49,7 @@ class HttpBroker:
         models: Collection[str],
         clock: Callable[[], float] = time.monotonic,
         allow_http: bool = False,
+        holds: Collection[str] = (),
     ):
         # What this worker can run, sent with every lease request (ADR 0015). The broker
         # leases only matching jobs, and answers 422 to an empty list.
@@ -56,6 +57,7 @@ class HttpBroker:
             raise ValueError("a worker must declare at least one prompt version and one model")
         self.capabilities = sorted(capabilities)
         self.models = sorted(models)
+        self.holds = sorted(holds)  # what this worker holds (ADR 0117); sent only when non-empty
         # The bearer token rides on every request: never send it in cleartext to a remote
         # host. Plain http is fine for loopback, or when a test explicitly allows it.
         url = client.base_url
@@ -82,26 +84,30 @@ class HttpBroker:
         # which is after this moment, so the worker's idea of the expiry is never later
         # than the broker's. Stamping on arrival would err the unsafe way by a round trip.
         sent_at = self.clock()
-        r = self._post("/lease", json={"capabilities": self.capabilities, "models": self.models})
+        body = {"capabilities": self.capabilities, "models": self.models}
+        if self.holds:  # only when there are some: an older broker refuses unknown fields
+            body["holds"] = self.holds
+        r = self._post("/lease", json=body)
         if r.status_code == 204:
             return None
         r.raise_for_status()
-        body = r.json()
+        answer = r.json()
         job = Job(
-            body["job_id"],
-            body["input_sha256"],
-            body["model"],
-            body["prompt_version"],
-            body.get("context_sha256"),  # .get: brokers from before ADR 0012 omit it
+            answer["job_id"],
+            answer["input_sha256"],
+            answer["model"],
+            answer["prompt_version"],
+            answer.get("context_sha256"),  # .get: brokers from before ADR 0012 omit it
         )
         return Lease(
             job,
-            body["lease_token"],
-            body["ttl_seconds"],
+            answer["lease_token"],
+            answer["ttl_seconds"],
             received_at=sent_at,
             # present only when the broker has an S3 bucket (ADR 0025)
-            input_url=body.get("input_url"),
-            context_url=body.get("context_url"),
+            input_url=answer.get("input_url"),
+            context_url=answer.get("context_url"),
+            transport=answer.get("transport"),
         )
 
     def heartbeat(self, lease: Lease) -> Lease:
@@ -168,15 +174,18 @@ class HttpBroker:
             return
         r.raise_for_status()
 
-    def complete(self, lease: Lease, result_key: str) -> None:
-        r = self._post(
-            "/complete",
-            json={
-                "job_id": lease.job.job_id,
-                "lease_token": lease.lease_token,
-                "result_key": result_key,
-            },
-        )
+    def complete(
+        self, lease: Lease, result_key: str, declared: tuple[str, int] | None = None
+    ) -> None:
+        """`declared`: (sha256 hex, size) of a result the broker cannot see (a tailnet job, ADR 0117)."""
+        body = {
+            "job_id": lease.job.job_id,
+            "lease_token": lease.lease_token,
+            "result_key": result_key,
+        }
+        if declared is not None:
+            body["sha256"], body["size"] = declared
+        r = self._post("/complete", json=body)
         if r.status_code == 409:
             # The result is already stored under its content key, so nothing is lost:
             # whoever holds the job now will find it and complete cheaply.
