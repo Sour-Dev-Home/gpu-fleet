@@ -281,9 +281,17 @@ def test_a_timeout_kills_the_whole_process_tree(tmp_path):
         f"open({str(pidfile)!r}, 'w').write(str(c.pid))\n"
         "time.sleep(60)\n"
     )
+    # 10 s: the parent must start Python twice and write the pid before the kill, even on a loaded machine
     with pytest.raises(subprocess.TimeoutExpired):
-        run_tree([sys.executable, str(script)], timeout=3)
-    pid = int(pidfile.read_text())
+        run_tree([sys.executable, str(script)], timeout=10)
+    pid = None
+    for _ in range(50):  # bounded: the pid is written well before the timeout
+        try:
+            pid = int(pidfile.read_text())
+            break
+        except (OSError, ValueError):
+            time.sleep(0.1)
+    assert pid is not None, "the parent never wrote the grandchild's pid"
 
     def alive() -> bool:
         if os.name == "nt":
@@ -300,11 +308,20 @@ def test_a_timeout_kills_the_whole_process_tree(tmp_path):
             return False
         return True
 
-    for _ in range(50):
-        if not alive():
-            break
-        time.sleep(0.1)
-    assert not alive()
+    try:
+        for _ in range(50):
+            if not alive():
+                break
+            time.sleep(0.1)
+        assert not alive()
+    finally:
+        if alive():  # cleanup only: a failing run must not leave the grandchild behind
+            if os.name == "nt":
+                subprocess.run(
+                    ["taskkill", "/F", "/PID", str(pid)], check=False, capture_output=True
+                )
+            else:
+                os.kill(pid, 9)
 
 
 @pytest.mark.parametrize("sha_", ["../x", "A" * 64, "a" * 63, ""])
