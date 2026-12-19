@@ -98,6 +98,129 @@ def test_an_expired_lease_on_a_job_this_worker_cannot_run_frees_the_group(db_url
     assert claim(s, by="w2", now=NOW + 60).job_id == "b"
 
 
+def add_opus(s, job_id, group):
+    s.add(
+        job_id,
+        "b" * 64,
+        "claude-opus",
+        "agent-v1",
+        data_class="derived",
+        now=NOW,
+        serial_group=group,
+    )
+
+
+def claim_opus(s, by="w1", now=NOW):
+    return s.claim(now, 60, {"derived"}, {"agent-v1"}, {"claude-opus"}, leased_by=by)
+
+
+def unexpired_leases(s, now):
+    with s.pool.connection() as conn:
+        rows = conn.execute(
+            "SELECT job_id FROM jobs WHERE state = 'leased' AND lease_expires_at > %s ORDER BY job_id",
+            (now,),
+        ).fetchall()
+    return [r["job_id"] for r in rows]
+
+
+def test_a_late_heartbeat_cannot_revive_an_expired_lease_while_its_group_is_busy(db_url):
+    # a expired, b took the group; a's late worker must not renew a, or a and b both hold the group.
+    s = make_store(db_url)
+    add_opus(s, "a", "geometry")
+    add(s, "b", "geometry")
+    got = claim_opus(s)
+    assert claim(s, by="w2", now=NOW + 60).job_id == "b"
+    assert s.heartbeat("a", got.lease_token, NOW + 61, 60) is None
+    assert unexpired_leases(s, NOW + 61) == ["b"]
+
+
+def test_an_expired_serial_lease_whose_group_is_free_still_renews(db_url):
+    s = make_store(db_url)
+    add_opus(s, "a", "geometry")
+    add(s, "b", "geometry")
+    got = claim_opus(s)
+    assert s.heartbeat("a", got.lease_token, NOW + 61, 60) == NOW + 121
+    assert claim(s, by="w2", now=NOW + 61) is None
+
+
+def test_an_expired_serial_heartbeat_waits_for_the_serial_lock(db_url):
+    # Without the lock a claim and a late heartbeat could both see the group free and both hold it.
+    s = make_store(db_url)
+    add(s, "a", "geometry")
+    got = claim(s)
+    holder = psycopg.connect(db_url, autocommit=True)
+    try:
+        holder.execute("SELECT pg_advisory_lock(%s::integer, 0)", (SERIAL_LOCK_SPACE,))
+        out = []
+        t = threading.Thread(
+            target=lambda: out.append(s.heartbeat("a", got.lease_token, NOW + 61, 60))
+        )
+        t.start()
+        t.join(0.5)
+        assert t.is_alive(), "an expired serial heartbeat did not wait for the serial lock"
+        holder.execute("SELECT pg_advisory_unlock(%s::integer, 0)", (SERIAL_LOCK_SPACE,))
+        t.join(10)
+        assert not t.is_alive() and out == [NOW + 121]
+    finally:
+        holder.close()
+
+
+def test_a_live_serial_heartbeat_takes_no_lock(db_url):
+    s = make_store(db_url)
+    add(s, "a", "geometry")
+    got = claim(s)
+    holder = psycopg.connect(db_url, autocommit=True)
+    try:
+        holder.execute("SELECT pg_advisory_lock(%s::integer, 0)", (SERIAL_LOCK_SPACE,))
+        out = []
+        t = threading.Thread(
+            target=lambda: out.append(s.heartbeat("a", got.lease_token, NOW + 1, 60))
+        )
+        t.start()
+        t.join(5)
+        assert not t.is_alive() and out == [NOW + 61]
+    finally:
+        holder.close()
+
+
+def test_a_lost_lease_heartbeat_takes_no_lock(db_url):
+    s = make_store(db_url)
+    add(s, "a")
+    got = claim(s)
+    assert s.cancel("a") == "cancelled"
+    holder = psycopg.connect(db_url, autocommit=True)
+    try:
+        holder.execute("SELECT pg_advisory_lock(%s::integer, 0)", (SERIAL_LOCK_SPACE,))
+        out = []
+        t = threading.Thread(
+            target=lambda: out.append(s.heartbeat("a", got.lease_token, NOW + 1, 60))
+        )
+        t.start()
+        t.join(5)
+        assert not t.is_alive() and out == [None]
+    finally:
+        holder.close()
+
+
+def test_a_claim_takes_no_lock_while_only_a_busy_groups_jobs_wait(db_url):
+    # Every waiting serial job is behind a busy group: nothing the lock could hand out, so do not queue on it.
+    s = make_store(db_url)
+    add(s, "a", "geometry")
+    add(s, "b", "geometry")
+    add(s, "c")
+    assert claim(s).job_id == "a"
+    holder = psycopg.connect(db_url, autocommit=True)
+    try:
+        holder.execute("SELECT pg_advisory_lock(%s::integer, 0)", (SERIAL_LOCK_SPACE,))
+        got = []
+        t = threading.Thread(target=lambda: got.append(claim(s, by="w2")))
+        t.start()
+        t.join(5)
+        assert not t.is_alive() and got[0].job_id == "c"
+    finally:
+        holder.close()
+
+
 def test_the_plain_claim_never_takes_a_serial_job(db_url):
     # The race the lock closes: a serial job enqueued between a claim's check and its statement must not be
     # claimable by the unlocked statement.

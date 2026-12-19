@@ -166,7 +166,33 @@ FREE_SERIAL_SQL = """
             AND busy.state = 'leased' AND busy.lease_expires_at > %(now)s
       ))
 """
-SERIAL_WAITING_SQL = f"SELECT EXISTS (SELECT 1 FROM jobs WHERE {AVAILABLE_SQL} AND serial_group IS NOT NULL) AS waiting"
+# Is there a serial job the lock could hand out? Not one whose group is busy: while a group runs, its waiting jobs
+# must not make every claim queue on the fleet-wide lock. Safe unlocked: CLAIM_SQL never takes a serial job.
+SERIAL_WAITING_SQL = (
+    f"SELECT EXISTS (SELECT 1 FROM jobs WHERE {AVAILABLE_SQL} AND serial_group IS NOT NULL {FREE_SERIAL_SQL})"
+    " AS waiting"
+)
+# Heartbeat (ADR 0117): any lease but an expired serial one renews with no lock.
+HEARTBEAT_SQL = """
+UPDATE jobs SET lease_expires_at = %(expires)s
+WHERE job_id = %(job_id)s AND lease_token = %(token)s AND state = 'leased'
+  AND (serial_group IS NULL OR lease_expires_at > %(now)s)
+RETURNING lease_expires_at
+"""
+# Under the serial lock: an expired serial lease renews only while no other job of its group holds an unexpired
+# lease, or a late worker would bring back a second lease in a group that a new claim already took.
+EXPIRED_SERIAL_SQL = """
+SELECT 1 FROM jobs
+WHERE job_id = %(job_id)s AND lease_token = %(token)s AND state = 'leased'
+  AND serial_group IS NOT NULL AND lease_expires_at <= %(now)s
+"""
+HEARTBEAT_SERIAL_SQL = f"""
+UPDATE jobs SET lease_expires_at = %(expires)s
+WHERE job_id = %(job_id)s AND lease_token = %(token)s AND state = 'leased'
+  AND serial_group IS NOT NULL AND lease_expires_at <= %(now)s
+  {FREE_SERIAL_SQL}
+RETURNING lease_expires_at
+"""
 
 
 # The claim: ONE statement. The CTE picks the oldest available job that matches and locks it;
@@ -587,15 +613,24 @@ class JobStore:
 
         The token is ownership: if the job was re-leased (new token), completed, or
         dead-lettered, no row matches and the heartbeat fails. A lease that expired but
-        that nobody re-leased yet can still be renewed.
+        that nobody re-leased yet can still be renewed, except a serial one (ADR 0117) while
+        another job of its group holds an unexpired lease: that check runs under the serial lock.
         """
+        params = {
+            "expires": now + ttl_seconds,
+            "job_id": job_id,
+            "token": _digest(lease_token),
+            "now": now,
+        }
         with self.pool.connection() as conn:
-            row = conn.execute(
-                "UPDATE jobs SET lease_expires_at = %s"
-                " WHERE job_id = %s AND lease_token = %s AND state = 'leased'"
-                " RETURNING lease_expires_at",
-                (now + ttl_seconds, job_id, _digest(lease_token)),
-            ).fetchone()
+            row = conn.execute(HEARTBEAT_SQL, params).fetchone()
+            # Only an expired serial lease this token holds queues on the lock; a lost lease answers at once.
+            if row is None and conn.execute(EXPIRED_SERIAL_SQL, params).fetchone() is not None:
+                with conn.transaction():
+                    conn.execute(
+                        "SELECT pg_advisory_xact_lock(%s::integer, 0)", (SERIAL_LOCK_SPACE,)
+                    )
+                    row = conn.execute(HEARTBEAT_SERIAL_SQL, params).fetchone()
         return None if row is None else row["lease_expires_at"]
 
     def holder_key(self, job_id: str, lease_token: str, result_key: str) -> tuple[str, str] | None:
