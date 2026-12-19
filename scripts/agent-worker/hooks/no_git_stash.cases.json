@@ -1,0 +1,16 @@
+[
+  ["deny", "git stash"],
+  ["deny", "git stash push -q -m x -- a.py"],
+  ["deny", "cd x && git stash -u"],
+  ["deny", "git -C foo stash pop"],
+  ["deny", "git stash save hi; ls"],
+  ["deny", "git stash clear"],
+  ["deny", "ls\ngit stash"],
+  ["allow", "git stash list"],
+  ["allow", "git stash apply abc"],
+  ["allow", "git stash drop stash@{0}"],
+  ["allow", "git stash show -p"],
+  ["allow", "echo blocking git stash push now"],
+  ["allow", "printf 'note: git stash save is blocked'"],
+  ["allow", "git status"]
+]

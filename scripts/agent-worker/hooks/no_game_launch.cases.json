@@ -1,0 +1,19 @@
+[
+  ["deny", "METAPHOR.exe"],
+  ["deny", "./METAPHOR.exe --windowed"],
+  ["deny", "& \"D:\\Games\\Metaphor ReFantazio\\METAPHOR.exe\""],
+  ["deny", "cd D:/Games/Metaphor; .\\METAPHOR.exe"],
+  ["deny", "Start-Process \"D:\\Games\\Metaphor\\METAPHOR.exe\""],
+  ["deny", "Start-Process -FilePath METAPHOR.exe -ArgumentList x"],
+  ["deny", "cmd /c start \"\" \"C:\\Program Files (x86)\\Steam\\steamapps\\common\\Metaphor\\METAPHOR.exe\""],
+  ["deny", "Invoke-Item .\\METAPHOR.exe"],
+  ["deny", "explorer.exe steam://rungameid/2679460"],
+  ["deny", "ls\nmetaphor.exe"],
+  ["allow", "Get-FileHash \"D:\\Games\\Metaphor\\METAPHOR.exe\""],
+  ["allow", "sha256sum METAPHOR.exe"],
+  ["allow", "ls D:/Games/Metaphor/METAPHOR.exe"],
+  ["allow", "Test-Path METAPHOR.exe"],
+  ["allow", "python tools/read_exe.py --exe \"D:\\Games\\Metaphor\\METAPHOR.exe\""],
+  ["allow", "echo \"never start METAPHOR.exe\""],
+  ["allow", "git status"]
+]

@@ -36,3 +36,21 @@ def test_a_bad_profile_file_is_refused(tmp_path, doc, match):
 def test_an_unreadable_profile_file_is_refused(tmp_path):
     with pytest.raises(BadProfiles, match="cannot read"):
         load_profiles(Path(tmp_path / "missing.json"))
+
+
+def test_the_runbook_example_profile_loads(tmp_path):
+    """The profile file shown in docs/runbook.md (Agent jobs on the laptop) must be one load_profiles accepts."""
+    import re
+
+    runbook = (Path(__file__).resolve().parents[2] / "docs" / "runbook.md").read_text(
+        encoding="utf-8"
+    )
+    section = runbook.split("## Agent jobs on the laptop (ADR 0117)", 1)[1].split("\n## ", 1)[0]
+    block = re.search(r"```json\n(.*?)```", section, re.DOTALL)
+    assert block, "the runbook section lost its example profile"
+    path = tmp_path / "profiles.json"
+    path.write_text(block.group(1), encoding="utf-8")
+    profiles = load_profiles(path)
+    p = profiles["metaphor"]
+    assert p.usage_max_wait_minutes == 360
+    assert [b.name for b in p.builds] == ["game", "ghidra"]
