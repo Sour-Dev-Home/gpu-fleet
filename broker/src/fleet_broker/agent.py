@@ -168,6 +168,8 @@ def follow_up(a: argparse.Namespace, env: dict[str, str]) -> int:
     if st["state"] != "done" or not st.get("done_by"):
         raise Refused(f"job {a.job_id} is {st['state']}: only a done job can be followed up")
     original = read_handback(env, a.job_id, str(st.get("result_sha256") or ""))
+    if original.get("reason") == "setup":
+        raise Refused(f"job {a.job_id} never ran (preflight failed): submit it again")
     profile, model = original.get("profile"), original.get("model")
     if not (isinstance(profile, str) and _PROFILE.fullmatch(profile)) or model not in MODELS:
         raise Refused(f"the hand-back of job {a.job_id} names no profile or model")

@@ -2,6 +2,7 @@
 
 **Status:** Accepted (maintainer, 2026-12-04, PR #120)
 **Date:** 2026-12-03
+**Amended by** [0118](0118-a-worker-token-is-made-on-its-own-machine.md) (2026-12-19): a worker token is made on its own machine.
 
 ## Context
 Adding or revoking a worker token took five hand steps (runbook "Revoking a worker token", ADR 0045): edit the

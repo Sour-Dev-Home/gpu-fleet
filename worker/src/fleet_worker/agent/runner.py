@@ -262,7 +262,8 @@ def _settle_checks(
 
 def _handback(job: Job, brief: Brief, profile: Profile, doc: dict, path: Path, session: str, pr: dict | None,
               stamp: dict | None, worker: str, waited_seconds: float, outcome: str, reason: str | None) -> bytes:  # fmt: skip
-    """The job's result. outcome "done", or "failed" with a reason code (a FAIL_REASONS name, never text): a failure
+    """The job's result. outcome "done", or "failed" with a reason code, a `[a-z_]` code and never text: a
+    FAIL_REASONS name, or setup / not_delivered / check_failed (ADR 0119). A failure
     after the worktree exists completes the job with this instead of a /fail, so it is not rerun on a new branch and
     a follow-up can resume its session. stamp is None when the hand-back checks never ran."""
     answer = doc.get("structured_output") if isinstance(doc.get("structured_output"), dict) else {}
@@ -378,29 +379,31 @@ def make_agent(
             log.info("agent session resumed for a follow-up", extra={"job_id": job.job_id})
             prompt, resume = FOLLOW_UP_NOTE + brief.message, True
         else:
-            problem = run_preflight(profile, path)
-            if problem is not None:
-                # the machine cannot do this job (a tool missing): claude never runs, and nothing of the agent's is
-                # kept. A hand-back, not a /fail: the brief is fine and a rerun elsewhere is the caller's call.
-                seen_doc = {"result": problem}
-                hand = _handback(
-                    job,
-                    brief,
-                    profile,
-                    seen_doc,
-                    path,
-                    session,
-                    None,
-                    None,
-                    name,
-                    0.0,
-                    "failed",
-                    "setup",
-                )
-                abandon()
-                log.info("agent preflight failed", extra={"job_id": job.job_id, "status": "setup"})
-                return hand
             try:
+                problem = run_preflight(profile, path)
+                if problem is not None:
+                    # the machine cannot do this job (a tool missing): claude never runs, and nothing of the agent's is
+                    # kept. A hand-back, not a /fail: the brief is fine and a rerun elsewhere is the caller's call.
+                    seen_doc = {"result": problem}
+                    hand = _handback(
+                        job,
+                        brief,
+                        profile,
+                        seen_doc,
+                        path,
+                        session,
+                        None,
+                        None,
+                        name,
+                        0.0,
+                        "failed",
+                        "setup",
+                    )
+                    abandon()
+                    log.info(
+                        "agent preflight failed", extra={"job_id": job.job_id, "status": "setup"}
+                    )
+                    return hand
                 wanted = {r.split(":", 1)[0] for r in brief.requires}
                 for b in profile.builds:
                     if b.name in wanted:

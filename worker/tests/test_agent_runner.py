@@ -488,3 +488,15 @@ def test_a_slow_preflight_times_out_as_a_setup_failure(env, monkeypatch):
     hb = run(runner, brief_bytes(base))
     assert (hb["outcome"], hb["reason"]) == ("failed", "setup") and "timed out" in hb["report"]
     assert time.monotonic() - started < 30
+
+
+def test_a_preflight_that_raises_not_oserror_still_abandons_the_worktree(env, monkeypatch):
+    runner, repo, base = make_runner(env, monkeypatch, preflight=[[sys.executable, "-c", "pass"]])
+
+    def boom(*args, **kwargs):
+        raise ValueError("embedded null")
+
+    monkeypatch.setattr(agent_runner, "run_command", boom)
+    with pytest.raises(ValueError):
+        run(runner, brief_bytes(base))
+    no_attempt_left(env, repo)

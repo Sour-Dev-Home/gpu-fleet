@@ -1221,8 +1221,8 @@ hand-back.
    Send only the printed entry to the desktop, which runs
    `./scripts/registry.ps1 add laptop -Clearance derived -Sha256 <its sha256>` and deploys the plan. With `derived`
    only, a `bad_input` failure is retried up to 3 times instead of ending at once (Q161); it fails fast, so that costs little.
-3. Install the project's tools: for the Metaphor profile that is Git for Windows, `gh`, `uv`/Python, and the .NET SDK
-   version its `global.json` pins (`winget install Microsoft.DotNet.SDK.<major>`, then `dotnet --version` inside the
+3. Install the project's tools. The Metaphor profile needs Git for Windows, `gh`, `uv`/Python, PowerShell 7 (`pwsh`),
+   Claude Code, and the .NET SDK version its `global.json` pins (plus Ghidra and the JDK it needs, only when the profile's `ghidra` build is used) (`winget install Microsoft.DotNet.SDK.<major>`, then `dotnet --version` inside the
    clone). Clone the project (for Metaphor, the mod repo) and make a Claude config folder of its own for the agent, e.g.
    `$env:LOCALAPPDATA\fleet\agent\claude-metaphor` (Metaphor's `scripts/setup/claude.ps1` takes no folder: create it
    by hand; the project's settings come from the repo's own `.claude/` in each worktree). Sign that folder in to Claude
@@ -1239,7 +1239,7 @@ hand-back.
      "repo": "<the clone>", "worktrees": "<a folder beside it>", "claude_config_dir": "<that folder>",
      "hooks_path": "<the repo's hooks folder>", "check": "scripts/check.sh full",
      "handback_checks": [["bash", "scripts/dev/require-stamp-before-handback.sh"]],
-     "preflight": [["dotnet", "--version"]],
+     "preflight": [["dotnet", "--version"], ["pwsh", "--version"]],
      "time_limit_minutes": 120, "usage_pause_minutes": 60, "usage_max_wait_minutes": 360,
      "builds": [
        {"name": "game", "dir": "<builds folder>", "files": ["<game folder>\\METAPHOR.exe"]},
