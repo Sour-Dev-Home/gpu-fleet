@@ -152,15 +152,33 @@ CAP_SQL = """
 # Two-int advisory locks: a key space apart from the one-bigint MIGRATION_LOCK_KEY (PostgreSQL keeps
 # the two forms separate). The second int is hashtext(token name): one lock per capped token.
 LEASE_CAP_LOCK_SPACE = 44
+# Serial groups (ADR 0117): one lock for every group, taken only by a claim that could lease a serial job. Agent jobs
+# are a handful an hour, so one lock costs nothing; per-group locks would need the group before the claim picks it.
+SERIAL_LOCK_SPACE = 45
+# The claim that could not see a serial job when it looked: it may not take one now either (one enqueued since then
+# must wait for a claim that holds the lock).
+PLAIN_SERIAL_SQL = "      AND serial_group IS NULL"
+# Under the serial lock: a serial job only while no other job of its group holds an unexpired lease.
+FREE_SERIAL_SQL = """
+      AND (serial_group IS NULL OR NOT EXISTS (
+          SELECT 1 FROM jobs AS busy
+          WHERE busy.serial_group = jobs.serial_group AND busy.job_id <> jobs.job_id
+            AND busy.state = 'leased' AND busy.lease_expires_at > %(now)s
+      ))
+"""
+SERIAL_WAITING_SQL = f"SELECT EXISTS (SELECT 1 FROM jobs WHERE {AVAILABLE_SQL} AND serial_group IS NOT NULL) AS waiting"
+
 
 # The claim: ONE statement. The CTE picks the oldest available job that matches and locks it;
 # SKIP LOCKED passes over rows another claim holds instead of waiting, so concurrent workers
 # take different jobs. The UPDATE then leases the locked row.
-CLAIM_SQL = f"""
+def _claim_sql(serial_sql: str) -> str:
+    return f"""
 WITH candidate AS (
     SELECT job_id FROM jobs
     WHERE {AVAILABLE_SQL}
     {CAP_SQL}
+    {serial_sql}
     ORDER BY seq
     LIMIT 1
     FOR UPDATE SKIP LOCKED
@@ -174,6 +192,10 @@ RETURNING jobs.job_id, input_sha256, model, prompt_version,
           lease_expires_at, attempts, context_sha256,
           COALESCE(data_class, 'footage') AS data_class, transport
 """
+
+
+CLAIM_SQL = _claim_sql(PLAIN_SERIAL_SQL)
+CLAIM_SERIAL_SQL = _claim_sql(FREE_SERIAL_SQL)
 
 
 # The progress view (ADR 0038). The latest thing that happened to a job: enqueued, leased (or
@@ -476,6 +498,11 @@ class JobStore:
 
         `holds`: the requirement names the caller reports (ADR 0117); a job is leased only if its
         `requires` are all among them, and a pinned job only to its `pinned_to` token.
+
+        A job with a serial group (ADR 0117) is leased only while no other job of its group holds an
+        unexpired lease; claims that could take one take turns under SERIAL_LOCK_SPACE. Lock order is
+        fixed: the token's cap lock (LEASE_CAP_LOCK_SPACE) first, then the serial lock, so two claims
+        never wait on each other's locks.
         """
         if max_leases is not None and leased_by is None:
             raise ValueError("a lease cap needs the token's name (leased_by)")
@@ -484,6 +511,18 @@ class JobStore:
         clearance, capabilities, models = list(clearance), list(capabilities), list(models)
         if not (clearance and capabilities and models):
             return None  # nothing can match
+        params = {
+            "now": now,
+            "max_attempts": self.max_attempts,
+            "clearance": clearance,
+            "capabilities": capabilities,
+            "models": models,
+            "token": _digest(token),
+            "expires": now + ttl_seconds,
+            "by": leased_by,
+            "max_leases": max_leases,
+            "holds": list(holds),
+        }
         with self.pool.connection() as conn:
             # Dead-letter first: an expired job that used up its attempts must never be
             # claimed again (the claim also skips it). Hands nothing out, so it doesn't need
@@ -494,26 +533,22 @@ class JobStore:
                 (now, self.max_attempts),
             )
             with conn.transaction():
+                # Lock order: the cap lock first, the serial lock second (never the reverse), so a capped
+                # claim and a serial claim cannot deadlock.
                 if max_leases is not None:
                     conn.execute(
                         "SELECT pg_advisory_xact_lock(%s::integer, hashtext(%s))",
                         (LEASE_CAP_LOCK_SPACE, leased_by),
                     )
-                row = conn.execute(
-                    CLAIM_SQL,
-                    {
-                        "now": now,
-                        "max_attempts": self.max_attempts,
-                        "clearance": clearance,
-                        "capabilities": capabilities,
-                        "models": models,
-                        "token": _digest(token),
-                        "expires": now + ttl_seconds,
-                        "by": leased_by,
-                        "max_leases": max_leases,
-                        "holds": list(holds),
-                    },
-                ).fetchone()
+                # Serial groups (ADR 0117): look without a lock; only a claim that could take a serial job queues
+                # on the lock, and under it reads the groups' leases fresh (READ COMMITTED: a new snapshot per
+                # statement), so two such claims never both see a group free.
+                serial = conn.execute(SERIAL_WAITING_SQL, params).fetchone()["waiting"]
+                if serial:
+                    conn.execute(
+                        "SELECT pg_advisory_xact_lock(%s::integer, 0)", (SERIAL_LOCK_SPACE,)
+                    )
+                row = conn.execute(CLAIM_SERIAL_SQL if serial else CLAIM_SQL, params).fetchone()
         if row is None:
             return None
         return Claim(**row, lease_token=token)  # the only place the token itself goes
