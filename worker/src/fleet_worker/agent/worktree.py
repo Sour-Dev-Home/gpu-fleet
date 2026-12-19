@@ -1,18 +1,26 @@
 """Worktrees for agent jobs (ADR 0117): one per job, at the job's base commit, on branch agent/<job id>; a rerun of
 the same job gets agent/<job id>-2 and so on, so an old branch is never overwritten. The registry (registry.json beside
-the worktrees) maps each job id to its worktree, branch, session and PR, so a follow-up resumes the same session in
-the same worktree. It names paths on this machine and never leaves it. One job at a time per worker: no locking."""
+the worktrees) records every attempt of a job on its own: its worktree, branch, session, PR and outcome. A rerun adds
+an attempt and never merges into an older one, and a follow-up resumes the newest attempt that has a session, in the
+same worktree. It names paths on this machine and never leaves it. One job at a time per worker: no locking."""
 
 import json
 import logging
 import os
 import subprocess
+import time
+import uuid
 from collections.abc import Callable
 from pathlib import Path
 
 from ..loop import JobFailed
 
 log = logging.getLogger(__name__)
+
+REGISTRY_SCHEMA = 2  # 1 (no "schema" key): one entry per job id, which a rerun overwrote
+STALE_SECONDS = (
+    7 * 86400.0
+)  # a failed attempt without a PR keeps its worktree this long, for a human to look
 
 
 def _git(*args: str) -> subprocess.CompletedProcess:
@@ -80,62 +88,139 @@ def remove(repo: Path, path: Path) -> bool:
     return _git("-C", str(repo), "worktree", "remove", "--force", str(path)).returncode == 0
 
 
+def discard(repo: Path, path: Path, branch: str) -> None:
+    """Remove a fresh worktree and its branch: the job failed before claude ran, so there is no work to keep, and the
+    rerun should not find a branch it has to step around."""
+    remove(repo, path)
+    _git("-C", str(repo), "branch", "-D", branch)
+
+
+def _removable(
+    group: list[dict], pr_state: Callable[[Path, int], str | None], path: str, now: float
+) -> bool:
+    """A worktree goes when its PR is merged or closed (spec decision 11). Without a PR, it goes 7 days after its
+    newest attempt when no attempt in it is done: a failed attempt, or one that never handed back (a crash, the usage
+    limit). A done attempt without a PR, or one migrated from the old registry, keeps it for a human."""
+    prs = [a["pr"] for a in group if isinstance(a.get("pr"), int)]
+    if prs:
+        return pr_state(Path(path), prs[-1]) in ("MERGED", "CLOSED")
+    if any(a.get("outcome") == "done" or a.get("migrated") for a in group):
+        return False
+    created = [a.get("created") for a in group]
+    if not all(isinstance(c, (int, float)) for c in created):
+        return False
+    return now - max(created) >= STALE_SECONDS
+
+
 def cleanup(registry: "Registry", pr_state: Callable[[Path, int], str | None]) -> list[str]:
-    """Remove the worktree of every job whose PR is merged or closed (spec decision 11); branches stay. A job and its
-    follow-ups share a worktree and go together. A job without a PR keeps its worktree for a human. Runs outside a
-    job, so one worktree's failure (a git timeout, gh trouble) is logged by job id and the rest carry on. The ids
-    dropped."""
-    entries = registry.items()
-    gone: set[str] = set()
-    for job_id, e in entries:
-        pr, path, repo = e.get("pr"), e.get("path"), e.get("repo")
-        if not isinstance(pr, int) or not isinstance(path, str) or not isinstance(repo, str):
-            continue
-        if path in gone:
-            continue
+    """Remove the worktrees `_removable` names; branches stay. A job and its follow-ups share a worktree and go
+    together; each attempt of a rerun has its own. Runs outside a job, so one worktree's failure (a git timeout, gh
+    trouble) is logged by job id and the rest carry on. The job ids whose attempts were dropped."""
+    groups: dict[str, list[tuple[str, dict]]] = {}
+    for job_id, a in registry.items():
+        if isinstance(a.get("path"), str) and isinstance(a.get("repo"), str):
+            groups.setdefault(a["path"], []).append((job_id, a))
+    now = registry.now()
+    dropped: list[tuple[str, str]] = []
+    for path, members in groups.items():
         try:
-            if pr_state(Path(path), pr) in ("MERGED", "CLOSED") and remove(Path(repo), Path(path)):
-                gone.add(path)
+            if _removable([a for _, a in members], pr_state, path, now) and remove(
+                Path(members[0][1]["repo"]), Path(path)
+            ):
+                dropped += [(job_id, a["attempt"]) for job_id, a in members]
         except Exception as ex:  # noqa: BLE001 - one stuck worktree must not stop the worker or the others
             log.warning(
-                "agent worktree cleanup failed (%s)", type(ex).__name__, extra={"job_id": job_id}
+                "agent worktree cleanup failed (%s)",
+                type(ex).__name__,
+                extra={"job_id": members[0][0]},
             )
-    removed = [job_id for job_id, e in entries if e.get("path") in gone]
-    if removed:
-        registry.drop(removed)
-    return removed
+    if dropped:
+        registry.drop(a for _, a in dropped)
+    return list(dict.fromkeys(job_id for job_id, _ in dropped))
 
 
 class Registry:
-    def __init__(self, path: Path) -> None:
-        self.path = Path(path)
+    """{"schema": 2, "jobs": {job id: [attempt, ...]}}, oldest attempt first. An attempt is a dict with its own id
+    ("attempt") and the time it was recorded ("created"); fields are added to one attempt, never across attempts."""
 
-    def _read(self) -> dict[str, dict]:
+    def __init__(self, path: Path, now: Callable[[], float] = time.time) -> None:
+        self.path = Path(path)
+        self.now = now
+
+    def _read(self) -> dict[str, list[dict]]:
         try:
             doc = json.loads(self.path.read_text(encoding="utf-8"))
         except FileNotFoundError:
             return {}
-        return doc if isinstance(doc, dict) else {}
+        if not isinstance(doc, dict):
+            raise TypeError(
+                "the agent registry is not a JSON object"
+            )  # like bad JSON: cleanup skips it
+        if doc.get("schema") == REGISTRY_SCHEMA:
+            jobs = doc.get("jobs")
+            return jobs if isinstance(jobs, dict) else {}
+        # The old shape: one entry per job id. Each becomes that job's one attempt, written back at once so its id
+        # and time stay fixed. "migrated": whether it handed back is unknown, so age alone never removes it.
+        jobs = {
+            job_id: [
+                {**e, "attempt": f"{job_id}-migrated", "created": self.now(), "migrated": True}
+            ]
+            for job_id, e in doc.items()
+            if isinstance(e, dict)
+        }
+        self._write(jobs)
+        return jobs
 
-    def _write(self, doc: dict[str, dict]) -> None:
+    def _write(self, jobs: dict[str, list[dict]]) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self.path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(doc, indent=2), encoding="utf-8")
+        tmp.write_text(
+            json.dumps({"schema": REGISTRY_SCHEMA, "jobs": jobs}, indent=2), encoding="utf-8"
+        )
         os.replace(tmp, self.path)
 
-    def get(self, job_id: str) -> dict | None:
-        return self._read().get(job_id)
+    def attempts(self, job_id: str) -> list[dict]:
+        found = self._read().get(job_id)
+        return [a for a in found if isinstance(a, dict)] if isinstance(found, list) else []
 
-    def put(self, job_id: str, **fields) -> None:
-        doc = self._read()
-        doc[job_id] = {**doc.get(job_id, {}), **fields}
-        self._write(doc)
+    def latest(self, job_id: str) -> dict | None:
+        """The newest attempt that has a session: the one a follow-up resumes."""
+        with_session = [a for a in self.attempts(job_id) if isinstance(a.get("session_id"), str)]
+        return with_session[-1] if with_session else None
 
-    def drop(self, job_ids) -> None:
-        doc = self._read()
-        for j in job_ids:
-            doc.pop(j, None)
-        self._write(doc)
+    def add(self, job_id: str, **fields) -> str:
+        """Record a new attempt; its id."""
+        jobs = self._read()
+        attempt = uuid.uuid4().hex
+        jobs.setdefault(job_id, []).append({**fields, "attempt": attempt, "created": self.now()})
+        self._write(jobs)
+        return attempt
+
+    def update(self, job_id: str, attempt: str, **fields) -> None:
+        jobs = self._read()
+        for a in jobs.get(job_id, []):
+            if isinstance(a, dict) and a.get("attempt") == attempt:
+                a.update(fields)
+        self._write(jobs)
+
+    def forget(self, job_id: str, attempt: str) -> None:
+        self.drop([attempt])
+
+    def drop(self, attempts) -> None:
+        gone = set(attempts)
+        jobs = {
+            job_id: kept
+            for job_id, found in self._read().items()
+            if (kept := [a for a in found if isinstance(a, dict) and a.get("attempt") not in gone])
+        }
+        self._write(jobs)
 
     def items(self) -> list[tuple[str, dict]]:
-        return list(self._read().items())
+        """Every attempt as (job id, attempt), in record order."""
+        return [
+            (job_id, a)
+            for job_id, found in self._read().items()
+            if isinstance(found, list)
+            for a in found
+            if isinstance(a, dict)
+        ]

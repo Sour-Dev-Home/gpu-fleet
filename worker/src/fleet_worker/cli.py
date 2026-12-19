@@ -160,7 +160,8 @@ def _agent(config: "Config") -> Runner:
         raise SystemExit(f"fleet-worker: FLEET_AGENT_PROFILES: {e}") from None
     from .agent import github, worktree
 
-    for p in profiles.values():  # spec decision 11: a worktree goes once its PR is merged or closed
+    # spec decision 11: a worktree goes once its PR is merged or closed, or 7 days after a failed attempt without one
+    for p in profiles.values():
         try:
             removed = worktree.cleanup(
                 worktree.Registry(p.worktrees / "registry.json"), github.gh_pr_state
@@ -169,7 +170,10 @@ def _agent(config: "Config") -> Runner:
             log.warning("agent worktree cleanup skipped for a profile (%s)", type(e).__name__)
             continue
         if removed:
-            log.info("removed %d agent worktrees whose PR is merged or closed", len(removed))
+            log.info(
+                "removed the agent worktrees of %d jobs (PR merged or closed, or failed and stale)",
+                len(removed),
+            )
     return make_agent(profiles)
 
 

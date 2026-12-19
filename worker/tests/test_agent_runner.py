@@ -91,7 +91,14 @@ def test_a_brief_runs_in_its_own_worktree_and_hands_back(env, monkeypatch):
         "auto_merge": True, "check": {"passed": True, "summary": "all green"},
         "stamp": {"needed": False, "stamped": True, "resumes": 0}, "denied_calls": [], "denied_tools": [],
         "report": "did the work", "session_id": hb["session_id"], "worker": "laptop", "usage_wait_minutes": 0,
+        "outcome": "done", "reason": None,
     }  # fmt: skip
+    (attempt,) = worktree.Registry(env / "wt" / "registry.json").attempts("agent-0123")
+    assert (attempt["outcome"], attempt["pr"], attempt["session_id"]) == (
+        "done",
+        7,
+        hb["session_id"],
+    )
     uuid.UUID(hb["session_id"])
     assert hb["head_commit"] != base  # the agent's commit is on the worktree's branch
 
@@ -169,25 +176,51 @@ def test_a_usage_limit_past_the_max_wait_fails_retryable_with_the_pause(env, mon
     assert (e.value.reason, e.value.detail, e.value.retryable, e.value.pause_seconds) == (
         "model_error", "usage limit", True, 1800,
     )  # fmt: skip
+    # a capacity problem, not the brief's: /fail and a rerun, but the attempt stays recorded with its worktree
+    reg = worktree.Registry(env / "wt" / "registry.json")
+    (first,) = reg.attempts("agent-0123")
+    assert "outcome" not in first and (env / "wt" / "agent-0123").is_dir()
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", "ok")
+    run(runner, brief_bytes(base))  # the rerun: a new attempt beside it, never merged into it
+    assert [a["path"] for a in reg.attempts("agent-0123")] == [
+        str(env / "wt" / "agent-0123"), str(env / "wt" / "agent-0123-2"),
+    ]  # fmt: skip
 
 
-def test_a_crash_fails_retryable_with_its_exit_code(env, monkeypatch):
+def failed(hb: dict, reason: str) -> None:
+    """A failure hand-back (ADR 0117): the job completes with outcome failed and a reason code, never a /fail."""
+    assert (hb["outcome"], hb["reason"]) == ("failed", reason)
+    uuid.UUID(hb["session_id"])  # a follow-up can resume it
+    assert hb["pr"] == {"number": 7, "url": PR["url"]}
+
+
+def test_a_crash_after_claude_started_hands_back_a_failure(env, monkeypatch):
     runner, _repo, base = make_runner(env, monkeypatch, mode="crash")
-    with pytest.raises(JobFailed) as e:
-        run(runner, brief_bytes(base))
-    assert (e.value.reason, e.value.detail, e.value.retryable) == (
-        "model_error",
-        "claude exit 3",
-        True,
-    )
+    hb = run(runner, brief_bytes(base))
+    failed(hb, "model_error")
+    assert hb["usage_wait_minutes"] == 0 and hb["stamp"] is None  # the checks never ran
+    (attempt,) = worktree.Registry(env / "wt" / "registry.json").attempts("agent-0123")
+    assert (attempt["outcome"], attempt["pr"]) == ("failed", 7)
+    assert (env / "wt" / "agent-0123").is_dir()  # kept: claude ran in it
 
 
-def test_the_time_limit_kills_claude(env, monkeypatch):
+def test_the_time_limit_kills_claude_and_hands_back_a_failure(env, monkeypatch):
     runner, _repo, base = make_runner(env, monkeypatch, mode="hang", time_limit_minutes=0.02)
     started = time.monotonic()
-    with pytest.raises(JobFailed) as e:
-        run(runner, brief_bytes(base))
-    assert e.value.reason == "timeout" and time.monotonic() - started < 30
+    hb = run(runner, brief_bytes(base))
+    failed(hb, "timeout")
+    assert time.monotonic() - started < 30
+
+
+def test_a_time_limit_after_a_usage_wait_hands_back_the_wait(env, monkeypatch):
+    # 300 s limit: claude runs 200 s, waits 1800 s at the limit, the resume gets 100 s and runs 200: out of time
+    clock = RunClock(monkeypatch, claude_seconds=200)
+    runner, _repo, base = make_runner(
+        env, monkeypatch, mode="usage-limit-once", clock=clock, usage_pause_minutes=30
+    )
+    hb = run(runner, brief_bytes(base))
+    failed(hb, "timeout")
+    assert hb["usage_wait_minutes"] == 30 and clock.given == [300, 100]
 
 
 def test_a_resume_after_the_usage_limit_gets_only_the_run_time_left(env, monkeypatch):
@@ -207,12 +240,12 @@ def test_the_hand_back_checks_get_only_the_time_left(env, monkeypatch):
     assert clock.given == [300, 10]
 
 
-def test_no_time_left_for_the_checks_fails_at_the_time_limit(env, monkeypatch):
+def test_no_time_left_for_the_checks_hands_back_a_timeout(env, monkeypatch):
     clock = RunClock(monkeypatch, claude_seconds=300)
     runner, _repo, base = make_runner(env, monkeypatch, clock=clock)
-    with pytest.raises(JobFailed) as e:
-        run(runner, brief_bytes(base))
-    assert (e.value.reason, e.value.retryable) == ("timeout", True) and clock.given == [300]
+    hb = run(runner, brief_bytes(base))
+    failed(hb, "timeout")
+    assert hb["report"] == "did the work" and clock.given == [300]  # claude's last answer is kept
 
 
 def test_a_check_past_its_time_fails_as_timed_out(tmp_path):
@@ -223,18 +256,26 @@ def test_a_check_past_its_time_fails_as_timed_out(tmp_path):
     assert not passed and "(timed out)" in said and time.monotonic() - started < 30
 
 
+def no_attempt_left(env, repo) -> None:
+    """A failure before claude started: the fresh worktree, its branch and its record are gone (no work to lose)."""
+    assert not (env / "wt" / "agent-0123").exists()
+    assert git("for-each-ref", "--format=%(refname:short)", "refs/heads/agent/", cwd=repo) == ""
+    assert worktree.Registry(env / "wt" / "registry.json").attempts("agent-0123") == []
+
+
 def test_claude_missing_on_path_fails_retryable_and_pauses_the_worker(env, monkeypatch):
-    runner, _repo, base = make_runner(env, monkeypatch, claude=["no-such-claude-0b1c"])
+    runner, repo, base = make_runner(env, monkeypatch, claude=["no-such-claude-0b1c"])
     with pytest.raises(JobFailed) as e:
         run(runner, brief_bytes(base))
     assert (e.value.reason, e.value.retryable) == ("model_error", True)
     assert (
         e.value.pause_seconds > 0
     )  # a config fault on this worker must not burn the job elsewhere
+    no_attempt_left(env, repo)
 
 
 def test_claude_that_cannot_start_fails_retryable(env, monkeypatch):
-    runner, _repo, base = make_runner(env, monkeypatch)
+    runner, repo, base = make_runner(env, monkeypatch)
 
     def refuse(*a, **k):
         raise PermissionError("not executable")
@@ -245,6 +286,41 @@ def test_claude_that_cannot_start_fails_retryable(env, monkeypatch):
     assert (e.value.reason, e.value.detail, e.value.retryable) == (
         "model_error", "claude did not start (PermissionError)", True,
     )  # fmt: skip
+    no_attempt_left(env, repo)
+
+
+def test_claude_that_cannot_start_after_a_usage_wait_keeps_the_work(env, monkeypatch):
+    # claude ran before the wait, so the worktree may hold work: a failure hand-back, not a discard
+    runner, _repo, base = make_runner(env, monkeypatch, mode="usage-limit-once")
+    monkeypatch.setattr(agent_runner, "_sleep", lambda s: None)
+    real = agent_runner.run_command
+
+    def second_refused(cmd, stdin_text, cwd, env_, seconds):
+        if "--resume" in cmd:
+            raise PermissionError("not executable")
+        return real(cmd, stdin_text, cwd, env_, seconds)
+
+    monkeypatch.setattr(agent_runner, "run_command", second_refused)
+    hb = run(runner, brief_bytes(base))
+    failed(hb, "model_error")
+    assert (env / "wt" / "agent-0123").is_dir()
+
+
+def test_no_time_left_after_the_builds_fails_before_claude(env, monkeypatch):
+    clock = RunClock(monkeypatch, claude_seconds=0)
+    runner, repo, base = make_runner(env, monkeypatch, clock=clock)
+    real_add = worktree.add
+
+    def slow_add(*a, **k):
+        made = real_add(*a, **k)
+        clock.now += 301  # the worktree (and its builds) used the whole time limit
+        return made
+
+    monkeypatch.setattr(worktree, "add", slow_add)
+    with pytest.raises(JobFailed) as e:
+        run(runner, brief_bytes(base))
+    assert (e.value.reason, e.value.retryable) == ("timeout", True) and clock.given == []
+    no_attempt_left(env, repo)
 
 
 def test_a_git_timeout_fails_retryable(tmp_path, monkeypatch):
@@ -259,22 +335,25 @@ def test_a_git_timeout_fails_retryable(tmp_path, monkeypatch):
     )  # fmt: skip
 
 
-def test_a_failed_hand_back_check_fails_the_job(env, monkeypatch):
+def test_a_failed_hand_back_check_hands_back_a_failure(env, monkeypatch):
     runner, _repo, base = make_runner(env, monkeypatch, mode="no-stamp")
-    with pytest.raises(JobFailed) as e:
-        run(runner, brief_bytes(base))
-    assert (e.value.reason, e.value.retryable) == ("bad_output", False)
+    hb = run(runner, brief_bytes(base))
+    failed(hb, "bad_output")
+    assert hb["stamp"] == {"needed": True, "stamped": False, "resumes": 2}
 
 
-def test_a_rerun_keeps_the_old_branch(env, monkeypatch):
+def test_a_rerun_keeps_the_old_branch_and_its_own_record(env, monkeypatch):
     runner, repo, base = make_runner(env, monkeypatch)
-    run(runner, brief_bytes(base))
-    run(runner, brief_bytes(base))
+    first = run(runner, brief_bytes(base))
+    second = run(runner, brief_bytes(base))
     assert (env / "wt" / "agent-0123-2").is_dir()
     branches = git(
         "for-each-ref", "--format=%(refname:short)", "refs/heads/agent/", cwd=repo
     ).split()
     assert branches == ["agent/agent-0123", "agent/agent-0123-2"]
+    a1, a2 = worktree.Registry(env / "wt" / "registry.json").attempts("agent-0123")
+    assert (a1["branch"], a1["session_id"]) == ("agent/agent-0123", first["session_id"])
+    assert (a2["branch"], a2["session_id"]) == ("agent/agent-0123-2", second["session_id"])
 
 
 @pytest.mark.parametrize("job_id", ["../x", "a/b", "a:b"])

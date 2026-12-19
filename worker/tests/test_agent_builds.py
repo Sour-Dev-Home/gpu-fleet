@@ -6,7 +6,7 @@ import sys
 
 import pytest
 from agent_fixtures import brief_bytes, git, make_repo, write_profiles
-from fleet_worker.agent import builds
+from fleet_worker.agent import builds, worktree
 from fleet_worker.agent.profile import Build, load_profiles
 from fleet_worker.agent.runner import make_agent
 from fleet_worker.loop import JobFailed
@@ -123,9 +123,20 @@ def test_a_build_the_brief_does_not_require_is_left_alone(env, monkeypatch):
 def test_a_failed_required_build_stops_the_job_before_claude(env, monkeypatch):
     runner, base = make(env, monkeypatch, [{"name": "ghidra", "dir": str(env / "b"), "repo_paths": ["README.md"],
                                              "command": [sys.executable, "-c", "raise SystemExit(1)"]}])  # fmt: skip
-    with pytest.raises(JobFailed):
+    with pytest.raises(JobFailed) as e:
         run(runner, brief_bytes(base, requires=("profile:demo", "ghidra")))
+    assert (e.value.reason, e.value.retryable) == (
+        "bad_input",
+        False,
+    )  # a /fail, as before the worktree
     assert not (env / "calls.jsonl").exists()
+    # no work to lose: the fresh worktree, its branch and its record go at once
+    assert not (env / "wt" / "agent-0123").exists()
+    assert (
+        git("for-each-ref", "--format=%(refname:short)", "refs/heads/agent/", cwd=env / "repo")
+        == ""
+    )
+    assert worktree.Registry(env / "wt" / "registry.json").items() == []
 
 
 def test_a_build_is_limited_to_the_jobs_time_left(tmp_path):

@@ -3,8 +3,10 @@
 Per job: fetch the brief (the tailnet store checks its hash), make a worktree at the base commit on agent/<job id>
 with the profile's git hooks path, run `claude -p --permission-mode auto` there with the profile's Claude config and
 none of the worker's FLEET_* variables, run the profile's hand-back checks (on a failure, resume the session with
-their output, at most MAX_RESUMES times), and return the hand-back JSON. A follow-up brief resumes the first job's
-session in its kept worktree (the broker pins it to this worker). A denied
+their output, at most MAX_RESUMES times), and return the hand-back JSON. Once claude has run in the worktree, a failure
+(the checks, the time limit, a claude error) is a hand-back too, with outcome "failed" and a reason code; /fail is
+for what comes before (a bad brief, a build, claude that never started) and for the usage limit past its wait. A
+follow-up brief resumes the first job's session in its kept worktree (the broker pins it to this worker). A denied
 call returns to the agent as an error; it lists it, and claude's own permission_denials are listed too. The brief,
 claude's output and the hand-back are `derived`: never logged; /fail gets codes and counts only."""
 
@@ -71,6 +73,14 @@ def agent_env(profile: Profile) -> dict[str, str]:
     return env
 
 
+class ClaudeNotStarted(JobFailed):
+    """claude never ran: missing on PATH or refused to start. Before any run, nothing is in the worktree to keep."""
+
+
+class UsageLimitExceeded(JobFailed):
+    """The usage limit outlasted usage_max_wait_minutes: a capacity problem, not the brief's, so a retryable /fail."""
+
+
 def _left(deadline: float, clock: Callable[[], float]) -> float:
     left = deadline - clock()
     if left <= 0:
@@ -107,7 +117,7 @@ def _claude_once(
     exe = shutil.which(profile.claude[0])
     if exe is None:
         # This worker's setup is wrong, not the job: retry it elsewhere, and pause here rather than burn more leases
-        raise JobFailed(
+        raise ClaudeNotStarted(
             "model_error",
             "claude is not on PATH",
             retryable=True,
@@ -119,7 +129,7 @@ def _claude_once(
     try:
         ran = run_command(cmd, prompt, cwd, agent_env(profile), seconds)
     except OSError as e:
-        raise JobFailed(
+        raise ClaudeNotStarted(
             "model_error", f"claude did not start ({type(e).__name__})", retryable=True
         ) from None
     if ran.timed_out:
@@ -142,30 +152,38 @@ def _claude(
     deadline: list[float],
     clock: Callable[[], float],
     resume: bool,
-) -> tuple[dict, float]:
-    """(claude's result, seconds waited at the usage limit). Spec failure table: at the usage limit the job keeps its
-    lease and waits, then resumes the same session in the same worktree, so no work is lost and no attempt is spent.
-    Waits are excluded and run time counts: each wait pushes the job's deadline (`deadline[0]`, shared with the
-    hand-back checks) by its length, and each try gets only the run time left. Only a limit that outlasts
-    `usage_max_wait_minutes` fails the job (retryable, pausing the worker)."""
-    waited = 0.0
+    *,
+    waited: list[float],
+) -> dict:
+    """claude's result; the seconds waited at the usage limit are added to `waited[0]` as they pass, so a failure
+    hand-back still reports them. Spec failure table: at the usage limit the job keeps its lease and waits, then
+    resumes the same session in the same worktree, so no work is lost and no attempt is spent. Waits are excluded
+    and run time counts: each wait pushes the job's deadline (`deadline[0]`, shared with the hand-back checks) by its
+    length, and each try gets only the run time left. Only a limit that outlasts `usage_max_wait_minutes` fails the
+    job (UsageLimitExceeded: retryable, pausing the worker)."""
+    this_call = 0.0
     while True:
         try:
-            doc = _claude_once(
+            return _claude_once(
                 profile, model, session, cwd, prompt, _left(deadline[0], clock), resume
             )
-            return doc, waited
+        except ClaudeNotStarted as e:
+            if this_call == 0:
+                raise
+            # claude ran before the wait, so the worktree may hold work: an ordinary failure, not "never started"
+            raise JobFailed(e.reason, e.detail, e.retryable) from None
         except _UsageLimit:
             step = profile.usage_pause_minutes * 60
-            if waited + step > profile.usage_max_wait_minutes * 60:
-                raise JobFailed(
+            if this_call + step > profile.usage_max_wait_minutes * 60:
+                raise UsageLimitExceeded(
                     "model_error",
                     "usage limit",
                     retryable=True,
                     pause_seconds=profile.usage_pause_minutes * 60,
                 ) from None
             _sleep(step)
-            waited += step
+            this_call += step
+            waited[0] += step
             deadline[0] += step
             prompt, resume = CONTINUE_NOTE, True
 
@@ -205,32 +223,31 @@ def _settle_checks(
     deadline: list[float],
     clock: Callable[[], float],
     keepalive: Callable[[], None],
-    doc: dict,
-) -> tuple[dict, dict, float]:
+    seen: dict,
+    waited: list[float],
+) -> None:
     """Run the hand-back checks; on a failure resume the session with their output, at most MAX_RESUMES times.
     Resumes count against the time limit (each gets only the time left on the shared deadline); usage waits during
-    them do not. (the last claude answer, the stamp facts, seconds waited at the usage limit in the resumes)."""
+    them do not. `seen` holds claude's last answer ("doc") and is given the stamp facts ("stamp") as they become
+    known, so a failure part-way still hands back what happened; stamped is False when the checks still fail."""
     passed, output = run_checks(profile, path, _left(deadline[0], clock))
-    needed, resumes, waited = not passed, 0, 0.0
-    while not passed:
-        if resumes == MAX_RESUMES:
-            raise JobFailed(
-                "bad_output", f"hand-back check failed after {MAX_RESUMES} resumes", retryable=False
-            )
-        resumes += 1
+    seen["stamp"] = {"needed": not passed, "stamped": passed, "resumes": 0}
+    while not passed and seen["stamp"]["resumes"] < MAX_RESUMES:
+        seen["stamp"]["resumes"] += 1
         # the output goes to claude only: it can quote the agent's work, so it is never logged
         log.info("agent session resumed for the hand-back checks", extra={"job_id": job_id})
-        doc, w = _claude(
-            profile, model, session, path, RESUME_NOTE + output, deadline, clock, resume=True
-        )
-        waited += w
+        seen["doc"] = _claude(profile, model, session, path, RESUME_NOTE + output, deadline, clock, resume=True,
+                              waited=waited)  # fmt: skip
         keepalive()
         passed, output = run_checks(profile, path, _left(deadline[0], clock))
-    return doc, {"needed": needed, "stamped": True, "resumes": resumes}, waited
+        seen["stamp"]["stamped"] = passed
 
 
 def _handback(job: Job, brief: Brief, profile: Profile, doc: dict, path: Path, session: str, pr: dict | None,
-              stamp: dict, worker: str, waited_seconds: float = 0.0) -> bytes:  # fmt: skip
+              stamp: dict | None, worker: str, waited_seconds: float, outcome: str, reason: str | None) -> bytes:  # fmt: skip
+    """The job's result. outcome "done", or "failed" with a reason code (a FAIL_REASONS name, never text): a failure
+    after the worktree exists completes the job with this instead of a /fail, so it is not rerun on a new branch and
+    a follow-up can resume its session. stamp is None when the hand-back checks never ran."""
     answer = doc.get("structured_output") if isinstance(doc.get("structured_output"), dict) else {}
     check = answer.get("check") if isinstance(answer.get("check"), dict) else {}
     calls = answer.get("denied_calls") if isinstance(answer.get("denied_calls"), list) else []
@@ -261,6 +278,8 @@ def _handback(job: Job, brief: Brief, profile: Profile, doc: dict, path: Path, s
         "worker": worker,
         "usage_wait_minutes": waited_seconds
         / 60,  # the spec: a job that waited at the usage limit says so
+        "outcome": outcome,
+        "reason": reason,
     }
     return json.dumps(out, ensure_ascii=False, indent=2).encode("utf-8")
 
@@ -303,54 +322,118 @@ def make_agent(
         registry = worktree.Registry(profile.worktrees / "registry.json")
         if brief.follow_up_of is not None:
             # pinned to this worker by the broker: the same session in the first job's kept worktree
-            entry = registry.get(brief.follow_up_of)
+            # the newest attempt of that job with a session: a rerun's, not the one it replaced
+            entry = registry.latest(brief.follow_up_of)
             if (
                 not isinstance(entry, dict)
                 or entry.get("profile") != profile.name
-                or not isinstance(entry.get("session_id"), str)
                 or not Path(str(entry.get("path", ""))).is_dir()
             ):
                 raise JobFailed(
                     "bad_input", "no kept worktree for the job followed up", retryable=False
                 )
-            path, session = Path(entry["path"]), entry["session_id"]
-            registry.put(
-                job.job_id, **{**entry, "model": job.model}
-            )  # the same worktree and session
-            log.info("agent session resumed for a follow-up", extra={"job_id": job.job_id})
-            prompt, resume = FOLLOW_UP_NOTE + brief.message, True
+            path, session, branch = Path(entry["path"]), entry["session_id"], entry.get("branch")
+            fresh = False
         else:
             path, branch = worktree.add(
                 profile.repo, profile.worktrees, job.job_id, brief.base_commit, profile.hooks_path
             )
             session = str(uuid.uuid4())  # ours, so a crash still leaves a session id to resume
-            registry.put(job.job_id, path=str(path), branch=branch, session_id=session, profile=profile.name,
-                         model=job.model, repo=str(profile.repo))  # fmt: skip
-            wanted = {r.split(":", 1)[0] for r in brief.requires}
-            for b in profile.builds:
-                if b.name in wanted:
-                    # one shared deadline: a build takes at most the time left; a failure ends the job before claude
-                    builds.refresh(
-                        b, path, brief.base_commit, agent_env(profile), _left(deadline[0], clock)
-                    )
-                    keepalive()
+            fresh = True
+        # an attempt of its own: a rerun or a follow-up never merges into an older record (its PR, its outcome)
+        attempt = registry.add(job.job_id, path=str(path), branch=branch, session_id=session, profile=profile.name,
+                               model=job.model, repo=str(profile.repo), follow_up_of=brief.follow_up_of)  # fmt: skip
+
+        def abandon() -> None:
+            """claude never ran in this attempt: forget it and, for a fresh worktree, remove it and its branch."""
+            try:
+                registry.forget(job.job_id, attempt)
+                if fresh:
+                    worktree.discard(profile.repo, path, branch)
+            except Exception as e:  # noqa: BLE001 - the job's own failure is the one to report
+                log.warning(
+                    "agent worktree discard failed (%s)",
+                    type(e).__name__,
+                    extra={"job_id": job.job_id},
+                )
+
+        if brief.follow_up_of is not None:
+            log.info("agent session resumed for a follow-up", extra={"job_id": job.job_id})
+            prompt, resume = FOLLOW_UP_NOTE + brief.message, True
+        else:
+            try:
+                wanted = {r.split(":", 1)[0] for r in brief.requires}
+                for b in profile.builds:
+                    if b.name in wanted:
+                        # one shared deadline: a build takes at most the time left; a failure ends the job before
+                        # claude, with a /fail as before the worktree existed
+                        builds.refresh(
+                            b,
+                            path,
+                            brief.base_commit,
+                            agent_env(profile),
+                            _left(deadline[0], clock),
+                        )
+                        keepalive()
+                _left(deadline[0], clock)  # the builds may have used it all: still before claude
+            except Exception:
+                abandon()
+                raise
             log.info("agent session started", extra={"job_id": job.job_id})
             prompt = (
                 PREAMBLE.format(branch=branch, check=profile.check or "the project's check")
                 + brief.text
             )
             resume = False
-        doc, waited = _claude(profile, job.model, session, path, prompt, deadline, clock, resume)
-        keepalive()
-        doc, stamp, resumed_wait = _settle_checks(
-            job.job_id, profile, job.model, session, path, deadline, clock, keepalive, doc
-        )
-        waited += resumed_wait
-        pr = pr_lookup(path)
-        if pr is not None:
-            registry.put(job.job_id, pr=pr["number"])
-        log.info("agent session ended", extra={"job_id": job.job_id})
-        return _handback(job, brief, profile, doc, path, session, pr, stamp, name, waited)
+
+        waited = [0.0]  # seconds at the usage limit, kept as they pass
+        seen: dict = {"doc": {}, "stamp": None}
+
+        def finish(outcome: str, reason: str | None) -> bytes:
+            pr = pr_lookup(path)
+            registry.update(
+                job.job_id, attempt, outcome=outcome, **({"pr": pr["number"]} if pr else {})
+            )
+            log.info(
+                "agent session ended", extra={"job_id": job.job_id, "status": reason or outcome}
+            )
+            return _handback(job, brief, profile, seen["doc"], path, session, pr, seen["stamp"], name, waited[0],
+                             outcome, reason)  # fmt: skip
+
+        # Spec failure table: from here a failure completes the job with a failure hand-back, so it is not rerun on a
+        # new branch (each able to open a PR) and a follow-up can resume the session. Two exceptions fail it instead:
+        # claude never started (nothing to keep), and the usage limit past its wait (capacity, not the brief).
+        try:
+            seen["doc"] = _claude(profile, job.model, session, path, prompt, deadline, clock, resume,
+                                  waited=waited)  # fmt: skip
+        except ClaudeNotStarted:
+            abandon()
+            raise
+        except UsageLimitExceeded:
+            raise  # the attempt stays recorded with its worktree; cleanup takes it after 7 days without a PR
+        except JobFailed as e:
+            return finish("failed", e.reason)
+        try:
+            keepalive()
+            _settle_checks(
+                job.job_id,
+                profile,
+                job.model,
+                session,
+                path,
+                deadline,
+                clock,
+                keepalive,
+                seen,
+                waited,
+            )
+        except UsageLimitExceeded:
+            raise
+        except JobFailed as e:
+            return finish("failed", e.reason)
+        if not seen["stamp"]["stamped"]:
+            return finish("failed", "bad_output")  # the checks still fail after MAX_RESUMES resumes
+        return finish("done", None)
 
     agent.prompt_versions = frozenset({PROMPT_VERSION})
     agent.models = frozenset(MODEL_ALIASES)

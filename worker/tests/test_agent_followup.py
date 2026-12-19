@@ -38,14 +38,12 @@ def test_a_missing_stamp_resumes_the_session_with_the_check_output(env, monkeypa
     assert "(exit 1)" in second["stdin"]  # the check's output went back to the agent
 
 
-def test_a_stamp_still_missing_after_two_resumes_fails_the_job(env, monkeypatch):
+def test_a_stamp_still_missing_after_two_resumes_hands_back_a_failure(env, monkeypatch):
     runner, _repo, base = make_runner(env, monkeypatch, mode="no-stamp")
 
-    with pytest.raises(JobFailed) as e:
-        run(runner, brief_bytes(base))
-    assert (e.value.reason, e.value.detail, e.value.retryable) == (
-        "bad_output", "hand-back check failed after 2 resumes", False,
-    )  # fmt: skip
+    hb = run(runner, brief_bytes(base))
+    assert (hb["outcome"], hb["reason"]) == ("failed", "bad_output")
+    assert hb["stamp"] == {"needed": True, "stamped": False, "resumes": 2}
     assert len(calls(env)) == 3
 
 
@@ -68,8 +66,9 @@ def test_usage_waits_add_up_across_stamp_resumes(env, monkeypatch):
     real = agent_runner._claude
 
     def waits_a_minute(*a, **k):
-        doc, waited = real(*a, **k)
-        return doc, waited + 60
+        doc = real(*a, **k)
+        k["waited"][0] += 60
+        return doc
 
     monkeypatch.setattr(agent_runner, "_claude", waits_a_minute)
     runner, _repo, base = make_runner(env, monkeypatch, mode="stamp-on-resume")
@@ -87,7 +86,28 @@ def test_a_follow_up_resumes_the_same_session_in_the_kept_worktree(env, monkeypa
     assert last["cwd"] == str(env / "wt" / "agent-a") and "MERGE CONFLICT NOTE" in last["stdin"]
     assert (again["session_id"], again["follow_up_of"]) == (first["session_id"], "agent-a")
     reg = worktree.Registry(env / "wt" / "registry.json")
-    assert reg.get("agent-b")["path"] == reg.get("agent-a")["path"]
+    assert reg.latest("agent-b")["path"] == reg.latest("agent-a")["path"]
+
+
+def test_a_follow_up_after_a_failed_outcome_resumes_its_session(env, monkeypatch):
+    runner, _repo, base = make_runner(env, monkeypatch, mode="no-stamp")
+    first = run(runner, brief_bytes(base), job_id="agent-a")
+    assert first["outcome"] == "failed"
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", "ok")
+    again = run(runner, follow_up("agent-a", "stamp it the project's way"), job_id="agent-b")
+    last = calls(env)[-1]
+    assert last["args"][last["args"].index("--resume") + 1] == first["session_id"]
+    assert (again["outcome"], again["reason"]) == ("done", None)
+
+
+def test_a_follow_up_resumes_the_newest_attempt_of_a_rerun_job(env, monkeypatch):
+    runner, _repo, base = make_runner(env, monkeypatch)
+    run(runner, brief_bytes(base), job_id="agent-a")
+    second = run(runner, brief_bytes(base), job_id="agent-a")  # the lease expired; a rerun
+    run(runner, follow_up("agent-a", "note"), job_id="agent-b")
+    last = calls(env)[-1]
+    assert last["cwd"] == str(env / "wt" / "agent-a-2")
+    assert last["args"][last["args"].index("--resume") + 1] == second["session_id"]
 
 
 def test_a_follow_up_without_a_kept_worktree_is_bad_input(env, monkeypatch):
@@ -101,7 +121,8 @@ def test_a_follow_up_without_a_kept_worktree_is_bad_input(env, monkeypatch):
 def test_a_follow_up_of_another_profiles_job_is_bad_input(env, monkeypatch):
     runner, _repo, base = make_runner(env, monkeypatch)
     run(runner, brief_bytes(base), job_id="agent-a")
-    worktree.Registry(env / "wt" / "registry.json").put("agent-a", profile="other")
+    reg = worktree.Registry(env / "wt" / "registry.json")
+    reg.update("agent-a", reg.latest("agent-a")["attempt"], profile="other")
     with pytest.raises(JobFailed) as e:
         run(runner, follow_up("agent-a", "hello"), job_id="agent-b")
     assert (e.value.reason, e.value.retryable) == ("bad_input", False)
@@ -117,8 +138,10 @@ def test_cleanup_removes_worktrees_whose_pr_is_merged_or_closed_and_keeps_branch
         run(runner, brief_bytes(base), job_id=job_id)
     reg = worktree.Registry(env / "wt" / "registry.json")
     for job_id, pr in (("agent-m", 1), ("agent-c", 2), ("agent-o", 3)):
-        reg.put(job_id, pr=pr)
-    reg.put("agent-n", path=str(env / "wt" / "agent-n"), repo=str(repo))  # no PR: kept for a human
+        reg.update(job_id, reg.latest(job_id)["attempt"], pr=pr)
+    reg.add(
+        "agent-n", path=str(env / "wt" / "agent-n"), repo=str(repo), outcome="done"
+    )  # no PR: kept for a human
     states = {1: "MERGED", 2: "CLOSED", 3: "OPEN"}
     removed = worktree.cleanup(reg, lambda path, number: states[number])
     assert sorted(removed) == ["agent-c", "agent-m"]

@@ -48,7 +48,7 @@ def test_an_agent_worker_removes_worktrees_whose_pr_is_merged_at_start(tmp_path,
     profiles = write_profiles(tmp_path / "p.json", repo, tmp_path)
     path, _ = worktree.add(repo, tmp_path / "wt", "agent-m", base, None)
     reg = worktree.Registry(tmp_path / "wt" / "registry.json")
-    reg.put("agent-m", path=str(path), repo=str(repo), pr=4)
+    reg.add("agent-m", path=str(path), repo=str(repo), pr=4)
     monkeypatch.setattr(github, "gh_pr_state", lambda p, n: "MERGED")
     cli.build_runner(cli.Config(ENV | {"FLEET_AGENT_PROFILES": str(profiles)}))
     assert not path.exists() and reg.items() == []
