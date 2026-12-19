@@ -78,6 +78,9 @@ class Lease:
     # (ADR 0025). Short-lived and for this job's objects alone; never logged.
     input_url: str | None = field(default=None, repr=False)
     context_url: str | None = field(default=None, repr=False)
+    # "tailnet" (ADR 0117): the input and the result move over the tailnet, so the worker uses its tailnet store and
+    # declares the result's hash at /complete. None: as before.
+    transport: str | None = None
 
     @property
     def expires_at(self) -> float:

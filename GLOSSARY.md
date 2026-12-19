@@ -121,6 +121,21 @@ results folder) and a worker runner for its prompt versions. Pass 1 is the first
 and the chapter-view dots are shared (ADR 0069).
 _Avoid_: Pipeline, stage
 
+**Brief**:
+The instructions for one Claude Code agent: what to change, in which repo, from which commit, and what to hand back.
+An agent **Job**'s input; its **Data class** is `derived`, since a brief can quote facts from the game.
+_Avoid_: Prompt, task, ticket
+
+**Serial group**:
+A name a **Job** may carry so that at most one **Job** with that name is leased at a time across the fleet, for work
+that edits the same files.
+_Avoid_: Lane (the Metaphor mod uses it for one agent's batch of issues), lock, queue
+
+**Requirement**:
+Something a **Job** needs a **Worker** to hold on its own machine (a game build, a **Local build**, data that never
+travels). The **Broker** leases the **Job** only to a **Worker** that reports holding it.
+_Avoid_: Dependency, prerequisite
+
 **Lease**:
 A **Worker**'s time-limited right to run one **Job**, proven by its lease token.
 _Avoid_: Lock, claim, reservation
@@ -141,6 +156,17 @@ _Avoid_: Agent, client, node
 **Runner**:
 The part of a **Worker** that turns one **Job** into its **Result**, usually by asking a **Model server**.
 _Avoid_: Handler, executor, model
+
+**Local build**:
+Something a **Worker** makes on its own machine from private files that never travel (a game install) and files in git
+at a **Job**'s commit, such as the Metaphor mod's Ghidra project. Named by a key over those inputs, so a differing key
+means it is stale and is rebuilt; it never leaves the machine.
+_Avoid_: Cache, artifact, snapshot
+
+**Project profile**:
+What a **Worker** needs to run agent **Jobs** for one repo: its Claude config, its setup, its check and its hand-back
+checks. A new project adds a profile, not **Worker** code.
+_Avoid_: Project config, template
 
 **Model server**:
 The process that loads and serves a model (Ollama), separate from the **Worker** and reached over HTTP.

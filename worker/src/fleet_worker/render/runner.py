@@ -20,7 +20,6 @@ import logging
 import os
 import re
 import shutil
-import signal
 import subprocess
 import tarfile
 import tempfile
@@ -31,6 +30,7 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 
 from ..loop import JobFailed, Runner
+from ..proc import kill_tree
 from ..protocol import Job
 from .blender import RenderUnavailable, model_name
 from .chunk import MAX_RESULT_BYTES, PROMPT_VERSION, RESULT_SCHEMA, BadChunk, Chunk, parse_chunk
@@ -213,21 +213,7 @@ def _contain(proc: subprocess.Popen) -> None:
         log.warning("could not tie blender to the worker's lifetime (job object)", exc_info=True)
 
 
-def _kill_tree(proc: subprocess.Popen) -> None:
-    """Kill the child and everything it started (a wrapper, a Blender helper): its process group on POSIX, its
-    tree by PID on Windows. Never by name."""
-    if os.name == "nt":
-        subprocess.run(
-            ["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True, check=False
-        )
-        return
-    try:
-        os.killpg(proc.pid, signal.SIGKILL)
-    except (
-        ProcessLookupError,
-        PermissionError,
-    ):  # gone already, or not ours to signal: nothing left to stop
-        pass
+_kill_tree = kill_tree  # shared with the agent transport (proc.py); the name stays for the tests
 
 
 def _run(
