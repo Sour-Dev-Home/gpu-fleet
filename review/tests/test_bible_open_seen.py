@@ -24,6 +24,28 @@ def test_a_speaking_person_with_an_unanswered_suggestion_is_open():
     assert got == {"ch1-s002": [("char-01", bible.UNANSWERED, "Protagonist")]}
 
 
+def test_a_suggestion_whose_every_shot_is_spoken_is_not_open():
+    # the cast page lists no row for it (seen_rows: spoken wins), so nothing could ever answer it (found 2026-12-18)
+    ent = {**SPEAKS, "seen_suggestions": [{"scene": "ch1-s002", "shots": [2], "level": "likely"}]}
+    assert bible.seen_rows(ent, {}) == []
+    assert bible.open_seen([ent], {}, bible.with_seen([ent], {}, ORDER)) == {}
+    accepted = {
+        "char-01": {"ch1-s002": True}
+    }  # an answer saved before the row disappeared stays closed too
+    assert bible.open_seen([ent], accepted, bible.with_seen([ent], accepted, ORDER)) == {}
+
+
+def test_the_page_and_the_check_share_one_spoken_rule():
+    # a bible.json-shaped card: its seen appearance must not count as spoken in either place
+    ent = {**SPEAKS, "appearances": [{"scene": "ch1-s002", "shots": [2], "via": "spoken"},
+                                     {"scene": "ch1-s002", "shots": [3], "via": "seen"}],
+           "seen_suggestions": [{"scene": "ch1-s002", "shots": [3], "level": "likely"}]}  # fmt: skip
+    assert [r["shots"] for r in bible.seen_rows(ent, {})] == [[3]]
+    assert bible.open_seen([ent], {}, None) == {
+        "ch1-s002": [("char-01", bible.UNANSWERED, "Protagonist")]
+    }
+
+
 def test_a_stale_answer_whose_shots_grew_is_open_again(store):
     ents = [
         {**ENT, "seen_suggestions": [{"scene": "ch1-s002", "shots": [2, 3, 4], "level": "likely"}]}

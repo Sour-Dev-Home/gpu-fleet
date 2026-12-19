@@ -413,6 +413,17 @@ OpenItem = tuple[
 ]  # (entity id, reason, the speaker name, or the id of a card with none)
 
 
+def spoken_shots(e: dict) -> dict[str, set[int]]:
+    """{scene: shots the card speaks in}. A missing `via` reads as spoken (ADR 0097). The one rule for "spoken wins",
+    shared by seen_rows (the rows the cast page offers) and open_seen (what the queue and export hold), so the two
+    never disagree about whether a suggestion has anything left to answer."""
+    return {
+        a["scene"]: set(a["shots"])
+        for a in e.get("appearances") or []
+        if a.get("via", "spoken") == "spoken"
+    }
+
+
 def open_seen(
     entities: list[dict], answers: dict[str, dict[str, bool]], confirmed: list[dict] | None,
     scene_order: list[str] | None = None, known: dict[str, set[int]] | None = None,
@@ -433,8 +444,12 @@ def open_seen(
     out: dict[str, list[OpenItem]] = {}
     for e in entities:
         name = e.get("speaker") or e["id"]
+        spoken = spoken_shots(e)
         for s in e.get("seen_suggestions") or []:
             key = (e["id"], s["scene"])
+            if not set(s["shots"]) - spoken.get(s["scene"], set()):
+                continue  # every shot is spoken: nothing to answer, and seen_rows lists no row for it
+
             if s["scene"] not in answers.get(e["id"], {}):
                 out.setdefault(s["scene"], []).append((e["id"], UNANSWERED, name))
             elif have.get(key) != need.get(key):
@@ -591,7 +606,7 @@ def seen_rows(
     order), with the saved answer (None while unanswered) and each suggested shot's frame (`_shot_frame`, from
     listen.read_shots), so the reviewer looks before answering (the maintainer, 2026-12-08). A shot the character
     speaks in is not listed (with_seen drops it: spoken wins), and a suggestion with no other shot is not either."""
-    spoken = {a["scene"]: set(a["shots"]) for a in e.get("appearances") or []}
+    spoken = spoken_shots(e)
     rows = []
     for lvl in LEVELS:
         for s in e.get("seen_suggestions") or []:

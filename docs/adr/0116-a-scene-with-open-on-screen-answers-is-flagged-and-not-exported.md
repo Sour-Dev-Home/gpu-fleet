@@ -17,7 +17,9 @@ protagonist by his looks because it was never told he was there. A person who sp
 1. **Open, per (person id, scene).** A suggestion is open when it is unanswered (no valid answer; a stale one counts as
    none), or answered while `bible.json` does not hold what Confirm would write for that answer (accepted but not
    confirmed, a confirmed bible from another draft, or a rejection made after an accept was confirmed). Rejected and
-   accepted-and-confirmed are closed. A spoken appearance never closes it.
+   accepted-and-confirmed are closed. A spoken appearance never closes it, with one exception: a suggestion whose
+   every shot the person speaks in has nothing left to answer (spoken wins, ADR 0097; the cast page lists no row for
+   it), so it is not open (found 2026-12-18: such an item could never be closed).
 2. **One pure rule in the review app.** `bible.open_seen(entities, answers, confirmed)` returns `{scene: [(id, reason, name)]}`, the name being the card's
    speaker (a character name; the id for a card with none), never its label or description;
    `bible.open_by_scene` and `bible.open_in` read the files and the answers (the worker cannot see `corrections.db`).
