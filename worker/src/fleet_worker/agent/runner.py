@@ -42,6 +42,7 @@ CHECK_SECONDS = 1800.0
 SETUP_FAULT_PAUSE_SECONDS = (
     600.0  # claude missing on this worker: stop leasing a while, the job goes elsewhere
 )
+PREFLIGHT_SECONDS = 60.0  # per preflight command
 CHECK_OUTPUT_CHARS = 4000  # per failed check, what a resume shows the agent
 ANSWER_SCHEMA = {
     "type": "object",
@@ -206,6 +207,22 @@ def run_checks(profile: Profile, cwd: Path, seconds: float = CHECK_SECONDS) -> t
     return not failed, "\n\n".join(failed)
 
 
+def run_preflight(profile: Profile, cwd: Path) -> str | None:
+    """Run the profile's preflight commands in the new worktree, before claude. None when all pass; else a short
+    report naming the first failure (its command and exit code, never its output)."""
+    for cmd in profile.preflight:
+        shown = " ".join(cmd)
+        try:
+            ran = run_command(cmd, "", cwd, agent_env(profile), PREFLIGHT_SECONDS)
+        except OSError as e:
+            return f"preflight failed: `{shown}` did not start ({type(e).__name__})"
+        if ran.timed_out:
+            return f"preflight failed: `{shown}` timed out after {PREFLIGHT_SECONDS:g}s"
+        if ran.returncode != 0:
+            return f"preflight failed: `{shown}` exit {ran.returncode}"
+    return None
+
+
 MAX_RESUMES = 2
 RESUME_NOTE = (
     "The worker ran the project's hand-back checks after you ended, and they failed. Fix what they report (for a "
@@ -361,6 +378,28 @@ def make_agent(
             log.info("agent session resumed for a follow-up", extra={"job_id": job.job_id})
             prompt, resume = FOLLOW_UP_NOTE + brief.message, True
         else:
+            problem = run_preflight(profile, path)
+            if problem is not None:
+                # the machine cannot do this job (a tool missing): claude never runs, and nothing of the agent's is
+                # kept. A hand-back, not a /fail: the brief is fine and a rerun elsewhere is the caller's call.
+                seen_doc = {"result": problem}
+                hand = _handback(
+                    job,
+                    brief,
+                    profile,
+                    seen_doc,
+                    path,
+                    session,
+                    None,
+                    None,
+                    name,
+                    0.0,
+                    "failed",
+                    "setup",
+                )
+                abandon()
+                log.info("agent preflight failed", extra={"job_id": job.job_id, "status": "setup"})
+                return hand
             try:
                 wanted = {r.split(":", 1)[0] for r in brief.requires}
                 for b in profile.builds:
@@ -389,8 +428,18 @@ def make_agent(
         waited = [0.0]  # seconds at the usage limit, kept as they pass
         seen: dict = {"doc": {}, "stamp": None}
 
-        def finish(outcome: str, reason: str | None) -> bytes:
+        def finish(outcome: str, reason: str | None, *, delivery: bool = False) -> bytes:
             pr = pr_lookup(path)
+            if (
+                delivery
+            ):  # "done" is a PR and a passed check; the one gh lookup decides which failure it is
+                check = seen["doc"].get("structured_output")
+                check = check.get("check") if isinstance(check, dict) else None
+                passed = isinstance(check, dict) and check.get("passed") is True
+                if pr is None:
+                    outcome, reason = "failed", "not_delivered"
+                elif not passed:
+                    outcome, reason = "failed", "check_failed"
             registry.update(
                 job.job_id, attempt, outcome=outcome, **({"pr": pr["number"]} if pr else {})
             )
@@ -433,7 +482,7 @@ def make_agent(
             return finish("failed", e.reason)
         if not seen["stamp"]["stamped"]:
             return finish("failed", "bad_output")  # the checks still fail after MAX_RESUMES resumes
-        return finish("done", None)
+        return finish("done", None, delivery=True)
 
     agent.prompt_versions = frozenset({PROMPT_VERSION})
     agent.models = frozenset(MODEL_ALIASES)

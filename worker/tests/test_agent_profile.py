@@ -54,3 +54,22 @@ def test_the_runbook_example_profile_loads(tmp_path):
     p = profiles["metaphor"]
     assert p.usage_max_wait_minutes == 360
     assert [b.name for b in p.builds] == ["game", "ghidra"]
+
+
+def test_preflight_is_a_list_of_argv_lists_and_defaults_to_none(tmp_path):
+    path = write_profiles(tmp_path / "p.json", tmp_path / "repo", tmp_path)
+    assert load_profiles(path)["demo"].preflight == ()
+    path = write_profiles(
+        tmp_path / "p.json",
+        tmp_path / "repo",
+        tmp_path,
+        preflight=[["dotnet", "--version"], ["git", "status"]],
+    )
+    assert load_profiles(path)["demo"].preflight == (("dotnet", "--version"), ("git", "status"))
+
+
+@pytest.mark.parametrize("bad", ["dotnet --version", [["dotnet", 1]], [[]], ["dotnet"], 5])
+def test_a_malformed_preflight_is_refused(tmp_path, bad):
+    path = write_profiles(tmp_path / "p.json", tmp_path / "repo", tmp_path, preflight=bad)
+    with pytest.raises(BadProfiles, match="preflight"):
+        load_profiles(path)

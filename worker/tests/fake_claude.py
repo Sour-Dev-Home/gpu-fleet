@@ -50,7 +50,7 @@ if mode == "usage-limit":
     sys.exit(1)
 n = len(list(Path(".").glob("agent-*.txt")))
 Path(f"agent-{n}.txt").write_text("work\n", encoding="utf-8")
-if mode in ("ok", "denied-call") or (mode == "stamp-on-resume" and resumed):
+if mode in ("ok", "denied-call", "check-failed") or (mode == "stamp-on-resume" and resumed):
     Path(".stamp").write_text("stamped\n", encoding="utf-8")
 subprocess.run(["git", "add", "-A"], check=True)
 subprocess.run(["git", "commit", "-q", "-m", "feat: fake agent work"], check=True)
@@ -58,7 +58,7 @@ denied = mode == "denied-call"
 print(json.dumps({
     "type": "result", "subtype": "success", "is_error": False, "result": "done", "session_id": session,
     "structured_output": {
-        "check": {"passed": True, "summary": "all green"},
+        "check": {"passed": mode != "check-failed", "summary": "all green" if mode != "check-failed" else "3 failed"},
         "denied_calls": ["Bash: start the game (denied)"] if denied else [],
         "report": "did the work",
     },

@@ -3,7 +3,7 @@ FLEET_AGENT_PROFILES, never committed (it holds this machine's paths). A second 
 code does not change.
 
     {"profiles": {"metaphor": {"repo": "...", "worktrees": "...", "claude_config_dir": "...", "claude": ["claude"],
-      "hooks_path": "...", "check": "scripts/check.sh full", "handback_checks": [["bash", "..."]],
+      "hooks_path": "...", "check": "scripts/check.sh full", "handback_checks": [["bash", "..."]], "preflight": [["dotnet", "--version"]],
       "time_limit_minutes": 120, "usage_pause_minutes": 60, "usage_max_wait_minutes": 360}}}"""
 
 import json
@@ -18,6 +18,7 @@ _KEYS = _REQUIRED | {
     "hooks_path",
     "check",
     "handback_checks",
+    "preflight",
     "time_limit_minutes",
     "usage_pause_minutes",
     "usage_max_wait_minutes",
@@ -58,6 +59,9 @@ class Profile:
     handback_checks: tuple[
         tuple[str, ...], ...
     ] = ()  # run by the worker after the agent ends; exit 0 = pass
+    preflight: tuple[
+        tuple[str, ...], ...
+    ] = ()  # run in the new worktree before claude; the first failure ends the job (reason "setup")
     time_limit_minutes: float = 120.0
     usage_pause_minutes: float = 60.0  # wait between tries at the usage limit (lease held)
     usage_max_wait_minutes: float = (
@@ -74,6 +78,12 @@ def _strs(value, what: str) -> tuple[str, ...]:
     if not (isinstance(value, list) and value and all(isinstance(x, str) and x for x in value)):
         raise BadProfiles(f"{what} is a non-empty list of strings")
     return tuple(value)
+
+
+def _argv_lists(value, what: str) -> tuple[tuple[str, ...], ...]:
+    if not isinstance(value, list):
+        raise BadProfiles(f"{what} is a list of argv lists")
+    return tuple(_strs(c, f"{what}: a preflight command") for c in value)
 
 
 def _opt(b: dict, key: str, what: str) -> tuple[str, ...]:
@@ -148,6 +158,7 @@ def load_profiles(path: Path) -> dict[str, Profile]:
             handback_checks=tuple(
                 _strs(c, f"profile {name}: a hand-back check") for c in p.get("handback_checks", [])
             ),
+            preflight=_argv_lists(p.get("preflight", []), f"profile {name}: preflight"),
             time_limit_minutes=_positive(
                 p.get("time_limit_minutes", 120), f"profile {name}: time_limit_minutes"
             ),
