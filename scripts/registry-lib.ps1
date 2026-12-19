@@ -331,6 +331,9 @@ function Invoke-RegistryChange {
   if ($DryRun) { Write-Host 'Dry run: nothing changed.'; return @{ Status = 'dry-run'; LiveVersion = $live } }
   if (-not $Yes -and -not (& $Ports.Confirm 'Add this registry as a new version and plan the change? [y/N] ')) { throw 'cancelled: nothing changed' }
 
+  # Before any write: the plan needs an initialized backend and a live AWS login (state is in S3). Init is idempotent
+  # and fails on either, so a fresh worktree or an expired login stops here, not after a version is added.
+  & $Ports.InitBackend
   # Before any write: an empty image variable plans a destroy of that service (count = var.x == null ? 0 : 1).
   $images = & $Ports.LiveImages
   foreach ($k in 'broker', 'killswitch', 'job') { if (-not $images[$k]) { throw "could not read the live $k image; nothing was changed" } }
