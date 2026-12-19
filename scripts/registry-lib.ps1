@@ -29,6 +29,13 @@ function Get-TokenDigest {
   finally { $sha.Dispose() }
 }
 
+function Test-TokenDigestText {
+  # A hash sent from another machine (ADR 0118): exactly what Get-TokenDigest makes, or refused. -cnotmatch and \z as below.
+  param([string]$Text)
+  if ($Text -cnotmatch '^[0-9a-f]{64}\z') { throw '-Sha256 must be 64 lower-case hex characters (the SHA-256 new-worker-token.ps1 printed)' }
+  $Text
+}
+
 function Test-RegistryName {
   # -cnotmatch and \z: ValidatePattern ignores case and lets a trailing newline through; the broker does not.
   param([string]$Name)
@@ -51,12 +58,14 @@ function ConvertTo-RegistryJson {
 
 function Get-RegistryPlan {
   <# Pure: returns @{ Entries = <new list>; Changes = <rows of name, change, clearance, role> }; throws on a refusal.
-     $Tokens: name -> token text, for add only. #>
+     $Tokens: name -> token text, for add only. $GivenDigests: name -> the token's SHA-256 (64 lower-case hex) when the
+     token was made on another machine and only its hash came here (ADR 0118); it wins over $Tokens. #>
   param(
     [Parameter(Mandatory)][ValidateSet('add', 'remove')][string]$Action,
     [Parameter(Mandatory)][object[]]$Live,
     [Parameter(Mandatory)][string[]]$Names,
     [hashtable]$Tokens = @{},
+    [hashtable]$GivenDigests = @{},
     [string[]]$Clearance,
     [string]$Role = 'worker',
     [int]$MaxLeases = 0
@@ -77,7 +86,7 @@ function Get-RegistryPlan {
     $new = @()
     foreach ($n in $Names) {
       if ($present -ccontains $n) { throw "'$n' is already in the live registry (to replace its token: remove it, then make a new one under a new name)" }
-      $digest = Get-TokenDigest -Token $Tokens[$n]
+      $digest = if ($GivenDigests.ContainsKey($n)) { Test-TokenDigestText $GivenDigests[$n] } else { Get-TokenDigest -Token $Tokens[$n] }
       if ($digests.ContainsKey($digest)) { throw "the token for '$n' is already registered as '$($digests[$digest])'" }
       $digests[$digest] = $n
       $entry = [ordered]@{ name = $n; sha256 = $digest; clearance = @($clr) }
@@ -280,10 +289,16 @@ function Invoke-RegistryChange {
     [string[]]$Clearance,
     [string]$Role = 'worker',
     [int]$MaxLeases = 0,
+    [string]$Sha256,
     [switch]$Yes,
     [switch]$DryRun
   )
   & $Ports.CheckLocation   # first: a wrong-folder run adds nothing
+  $given = @{}
+  if ($Sha256) {   # the token lives in another machine's vault; only its hash is here (ADR 0118)
+    if ($Action -ne 'add' -or @($Names).Count -ne 1) { throw '-Sha256 registers one name being added: give exactly one name' }
+    $given[@($Names)[0]] = Test-TokenDigestText $Sha256
+  }
   $pinText = [System.IO.File]::ReadAllText($TfFleetPath)
   $live = Get-PinnedRegistryVersion -Text $pinText
   Assert-ServedMatchesPin -Pin $live -Ports $Ports   # the pin is only a claim until the broker agrees; then it IS the served version
@@ -293,13 +308,14 @@ function Invoke-RegistryChange {
   if ($Action -eq 'add') {
     foreach ($n in @($Names)) {
       Test-RegistryName $n
+      if ($given.ContainsKey($n)) { continue }   # registered by hash: the vault is never read
       $secret = 'FLEET_WORKER_TOKEN_' + $n.ToUpperInvariant().Replace('-', '_')
       $t = & $Ports.GetToken $secret
       if (-not $t) { throw "$secret is not in the fleet vault: make it first with scripts/new-worker-token.ps1 -Name $n" }
       $tokens[$n] = [string]$t
     }
   }
-  $plan = Get-RegistryPlan -Action $Action -Live $liveEntries -Names $Names -Tokens $tokens -Clearance $Clearance -Role $Role -MaxLeases $MaxLeases
+  $plan = Get-RegistryPlan -Action $Action -Live $liveEntries -Names $Names -Tokens $tokens -GivenDigests $given -Clearance $Clearance -Role $Role -MaxLeases $MaxLeases
   $tokens = $null
 
   Write-Host "Live registry: version $live, $(@($liveEntries).Count) entries. After: $(@($plan.Entries).Count) entries."

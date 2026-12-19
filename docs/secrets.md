@@ -95,6 +95,9 @@ only their SHA-256 hashes, in a JSON registry (`FLEET_WORKER_TOKENS`). Setting i
    FLEET_WORKER_TOKENS`) and run the broker with `-Names FLEET_WORKER_TOKENS,FLEET_ADMIN_TOKEN,...` (no
    `FLEET_WORKER_TOKEN`, no `FLEET_WORKER_CLEARANCE`). On Cloud Run: the secret `fleet-worker-tokens`
    (`infra/gcp/fleet/README.md`, "Named worker tokens").
+   A machine with its own `fleet` vault (the laptop) makes its token there and sends only the printed entry; the
+   desktop registers it with `./scripts/registry.ps1 add <name> -Clearance ... -Sha256 <hash>` (ADR 0118), so the
+   token never leaves that machine.
 3. A worker uses its own token: `with-secrets.ps1 -Names FLEET_WORKER_TOKEN_PC -- <worker command>`.
 4. **Revoke:** `./scripts/registry.ps1 remove <name>` (ADR 0058) builds the new registry from the version the broker
    serves, never from the vault's `FLEET_WORKER_TOKENS` copy (no longer read; it goes stale), and plans the roll; apply
