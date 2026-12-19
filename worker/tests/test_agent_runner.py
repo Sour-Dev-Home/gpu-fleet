@@ -2,6 +2,7 @@
 
 import json
 import subprocess
+import sys
 import time
 import uuid
 
@@ -9,7 +10,8 @@ import pytest
 from agent_fixtures import GIT_ENV, brief_bytes, git, make_repo, sha, write_profiles
 from fakes import DeclaringBroker, FakeClock, FakeStore
 from fleet_worker.agent import runner as agent_runner
-from fleet_worker.agent.profile import load_profiles
+from fleet_worker.agent import worktree
+from fleet_worker.agent.profile import Profile, load_profiles
 from fleet_worker.agent.runner import make_agent
 from fleet_worker.agent.tailnet import FolderTailnet, TailnetStore
 from fleet_worker.loop import JobFailed, Worker
@@ -28,12 +30,38 @@ def env(tmp_path, monkeypatch):
 
 
 def make_runner(
-    tmp_path, monkeypatch, mode="ok", **profile
+    tmp_path, monkeypatch, mode="ok", clock=time.monotonic, **profile
 ):  # not `setup`: pytest reserves that name
     monkeypatch.setenv("FAKE_CLAUDE_MODE", mode)
     repo, base = make_repo(tmp_path)
     profiles = load_profiles(write_profiles(tmp_path / "profiles.json", repo, tmp_path, **profile))
-    return make_agent(profiles, pr_lookup=lambda wt: PR, worker_name="laptop"), repo, base
+    runner = make_agent(profiles, pr_lookup=lambda wt: PR, worker_name="laptop", clock=clock)
+    return runner, repo, base
+
+
+class RunClock:
+    """A clock the test moves: each claude call takes `claude_seconds`, each usage-limit sleep its full step. It
+    records the time limit every run_command call was given."""
+
+    def __init__(self, monkeypatch, claude_seconds: float) -> None:
+        self.now, self.claude_seconds, self.given = 0.0, claude_seconds, []
+        real = agent_runner.run_command
+
+        def timed(cmd, stdin_text, cwd, env, seconds):
+            self.given.append(seconds)
+            ran = real(cmd, stdin_text, cwd, env, seconds)
+            if stdin_text:  # claude gets the prompt on stdin; the hand-back checks get none
+                self.now += self.claude_seconds
+            return ran
+
+        def sleep(step):
+            self.now += step
+
+        monkeypatch.setattr(agent_runner, "run_command", timed)
+        monkeypatch.setattr(agent_runner, "_sleep", sleep)
+
+    def __call__(self) -> float:
+        return self.now
 
 
 def run(runner, raw: bytes, job_id="agent-0123", model="claude-sonnet"):
@@ -62,7 +90,7 @@ def test_a_brief_runs_in_its_own_worktree_and_hands_back(env, monkeypatch):
         "model": "claude-sonnet", "pr": {"number": 7, "url": PR["url"]}, "head_commit": git("rev-parse", "HEAD", cwd=wt),
         "auto_merge": True, "check": {"passed": True, "summary": "all green"},
         "stamp": {"needed": False, "stamped": True, "resumes": 0}, "denied_calls": [], "denied_tools": [],
-        "report": "did the work", "session_id": hb["session_id"], "worker": "laptop",
+        "report": "did the work", "session_id": hb["session_id"], "worker": "laptop", "usage_wait_minutes": 0,
     }  # fmt: skip
     uuid.UUID(hb["session_id"])
     assert hb["head_commit"] != base  # the agent's commit is on the worktree's branch
@@ -120,6 +148,7 @@ def test_a_usage_limit_waits_then_resumes_the_same_session(env, monkeypatch):
     assert (
         slept == [1800] and hb["pr"]["number"] == 7
     )  # no JobFailed: the lease was held, no attempt spent
+    assert hb["usage_wait_minutes"] == 30  # the spec: a job that waited at the limit says so
     first, second = (c["args"] for c in calls(env))
     assert (
         second[second.index("--resume") + 1]
@@ -159,6 +188,75 @@ def test_the_time_limit_kills_claude(env, monkeypatch):
     with pytest.raises(JobFailed) as e:
         run(runner, brief_bytes(base))
     assert e.value.reason == "timeout" and time.monotonic() - started < 30
+
+
+def test_a_resume_after_the_usage_limit_gets_only_the_run_time_left(env, monkeypatch):
+    # waits are excluded, run time counts: 300 s limit, claude runs 100 s, waits 1800 s, runs 100 s more
+    clock = RunClock(monkeypatch, claude_seconds=100)
+    runner, _repo, base = make_runner(
+        env, monkeypatch, mode="usage-limit-once", clock=clock, usage_pause_minutes=30
+    )
+    run(runner, brief_bytes(base))
+    assert clock.given == [300, 200, 100]  # first try, the resume, the hand-back check
+
+
+def test_the_hand_back_checks_get_only_the_time_left(env, monkeypatch):
+    clock = RunClock(monkeypatch, claude_seconds=290)
+    runner, _repo, base = make_runner(env, monkeypatch, clock=clock)
+    run(runner, brief_bytes(base))
+    assert clock.given == [300, 10]
+
+
+def test_no_time_left_for_the_checks_fails_at_the_time_limit(env, monkeypatch):
+    clock = RunClock(monkeypatch, claude_seconds=300)
+    runner, _repo, base = make_runner(env, monkeypatch, clock=clock)
+    with pytest.raises(JobFailed) as e:
+        run(runner, brief_bytes(base))
+    assert (e.value.reason, e.value.retryable) == ("timeout", True) and clock.given == [300]
+
+
+def test_a_check_past_its_time_fails_as_timed_out(tmp_path):
+    slow = (sys.executable, "-c", "import time; time.sleep(60)")
+    profile = Profile("demo", tmp_path, tmp_path, tmp_path, handback_checks=(slow,))
+    started = time.monotonic()
+    passed, said = agent_runner.run_checks(profile, tmp_path, seconds=1)
+    assert not passed and "(timed out)" in said and time.monotonic() - started < 30
+
+
+def test_claude_missing_on_path_fails_retryable_and_pauses_the_worker(env, monkeypatch):
+    runner, _repo, base = make_runner(env, monkeypatch, claude=["no-such-claude-0b1c"])
+    with pytest.raises(JobFailed) as e:
+        run(runner, brief_bytes(base))
+    assert (e.value.reason, e.value.retryable) == ("model_error", True)
+    assert (
+        e.value.pause_seconds > 0
+    )  # a config fault on this worker must not burn the job elsewhere
+
+
+def test_claude_that_cannot_start_fails_retryable(env, monkeypatch):
+    runner, _repo, base = make_runner(env, monkeypatch)
+
+    def refuse(*a, **k):
+        raise PermissionError("not executable")
+
+    monkeypatch.setattr(agent_runner, "run_command", refuse)
+    with pytest.raises(JobFailed) as e:
+        run(runner, brief_bytes(base))
+    assert (e.value.reason, e.value.detail, e.value.retryable) == (
+        "model_error", "claude did not start (PermissionError)", True,
+    )  # fmt: skip
+
+
+def test_a_git_timeout_fails_retryable(tmp_path, monkeypatch):
+    def hang(cmd, **k):
+        raise subprocess.TimeoutExpired(cmd, 600)
+
+    monkeypatch.setattr(worktree.subprocess, "run", hang)
+    with pytest.raises(JobFailed) as e:
+        worktree.head(tmp_path)
+    assert (e.value.reason, e.value.detail, e.value.retryable) == (
+        "model_error", "git timed out", True,
+    )  # fmt: skip
 
 
 def test_a_failed_hand_back_check_fails_the_job(env, monkeypatch):

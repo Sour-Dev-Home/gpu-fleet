@@ -113,7 +113,8 @@ The hand-back, written by the worker into the inbox as `<job_id>.json` (its sha2
 broker at `/complete`), UTF-8 JSON, schema `agent-handback-v1`, fields: `schema`, `job_id`, `follow_up_of`, `profile`,
 `model`, `pr` (`{"number", "url"}` or null), `head_commit`, `auto_merge`, `check` (`{"passed", "summary"}`), `stamp`
 (`{"needed", "stamped", "resumes"}`), `denied_calls` (the agent's own list), `denied_tools` (tool names from claude's
-`permission_denials`), `report`, `session_id`, `worker`.
+`permission_denials`), `report`, `session_id`, `worker`, `usage_wait_minutes` (time the job waited at the usage
+limit with its lease held; 0 when it never waited).
 
 ---
 

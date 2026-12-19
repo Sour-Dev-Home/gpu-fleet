@@ -12,15 +12,20 @@ from ..loop import JobFailed
 
 
 def _git(*args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(
-        ["git", *args],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        check=False,
-        timeout=600,
-    )
+    """git, bounded at 10 minutes. A timeout (a stuck fetch, a locked index) is this machine's trouble, not the
+    job's: retryable. The detail names no path."""
+    try:
+        return subprocess.run(
+            ["git", *args],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+            timeout=600,
+        )
+    except subprocess.TimeoutExpired:
+        raise JobFailed("model_error", "git timed out", retryable=True) from None
 
 
 def has_commit(repo: Path, rev: str) -> bool:
