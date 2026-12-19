@@ -120,7 +120,7 @@ updated to point to it.
 | [0113](0113-the-export-writes-a-folder-the-mod-can-read.md) | The export also writes `<chapter>/scene-cards/<event>/`, named and typed the way the mod reads it (amends 0067) | Accepted |
 | [0114](0114-pass2-v7-movie-cues-are-full-sentences-and-a-cue-too-small-for-one-joins-its-neighbour.md) | Pass 2 v7: a movie cue is one full sentence, and a cue too small for one joins the nearest cue with room (amends 0105 and 0113) | Partly superseded by 0115 |
 | [0115](0115-pass2-v8-movie-cues-at-their-shot-one-per-moment-setup-only-cards.md) | Pass 2 v8: a movie cue sits at its shot, one cue per moment with no gap limit, and the card is the setup only (supersedes 0114 in part; amends 0113) | Accepted |
-| [0116](0116-a-scene-with-open-on-screen-answers-is-flagged-and-not-exported.md) | A scene whose cast has open on-screen answers is flagged and not exported (amends 0112 and 0113) | Proposed |
+| [0116](0116-a-scene-with-open-on-screen-answers-is-flagged-and-not-exported.md) | A scene whose cast has open on-screen answers is flagged and not exported (amends 0112 and 0113) | Accepted |
 
 The decisions by theme, with the reasoning in short form, are in [docs/decisions.md](../decisions.md).
 

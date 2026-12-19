@@ -1,6 +1,6 @@
 # 0116. A scene whose cast has open on-screen answers is flagged and not exported
 
-**Status:** Proposed
+**Status:** Accepted (maintainer, 2026-12-18)
 **Date:** 2026-12-18
 **Amends:** [0112](0112-claude-suggests-who-is-in-a-movie-scene.md) (an unanswered suggestion is no longer silent),
 [0113](0113-the-export-writes-a-folder-the-mod-can-read.md) (the export refuses such a scene)
