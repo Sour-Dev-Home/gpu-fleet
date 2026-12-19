@@ -6,6 +6,10 @@ Adds or removes worker tokens in the broker's live token registry and plans the 
   ./scripts/registry.ps1 add friend1,friend2 -Clearance open -MaxLeases 1
   ./scripts/registry.ps1 remove colab2
   ./scripts/registry.ps1 add laptop -Clearance open -DryRun                        # show the plan, change nothing
+  ./scripts/registry.ps1 add laptop -Clearance derived -Sha256 <64 hex>            # token made on the worker (ADR 0118)
+
+-Sha256 registers a token that was made on the worker's own machine (new-worker-token.ps1 there, into that machine's
+vault): only the hash it printed comes here, and this machine's vault is never read for it. One name per call.
 
 What it does:
   0. Checks it runs inside the repo (a wrong folder adds nothing), and that the fleet vault is reachable.
@@ -28,6 +32,7 @@ param(
   [ValidateSet('footage', 'derived', 'open')][string[]]$Clearance,
   [ValidateSet('worker', 'scaler', 'viewer')][string]$Role = 'worker',
   [ValidateRange(1, 1000)][int]$MaxLeases,
+  [string]$Sha256,
   [switch]$Yes,
   [switch]$DryRun
 )
@@ -74,6 +79,7 @@ try {
     Clearance = $Clearance; Role = $Role; Yes = $Yes; DryRun = $DryRun
   }
   if ($PSBoundParameters.ContainsKey('MaxLeases')) { $splat.MaxLeases = $MaxLeases }
+  if ($PSBoundParameters.ContainsKey('Sha256')) { $splat.Sha256 = $Sha256 }
   [void](Invoke-RegistryChange @splat)
 } catch {
   [Console]::Error.WriteLine("registry.ps1: $($_.Exception.Message)")

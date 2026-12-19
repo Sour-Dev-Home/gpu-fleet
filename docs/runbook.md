@@ -1214,14 +1214,19 @@ hand-back.
 
 ### One-time setup on the laptop
 
-1. Quit ProtonVPN, check `ssh desktop hostname` works with keys only (the remote-access setup).
-2. Register a worker token for the laptop: `./scripts/new-worker-token.ps1 -Name laptop -Clearance derived`, add the
-   printed entry to the registry (`./scripts/registry.ps1`) and deploy it. With `derived` only, a `bad_input` failure
-   is retried up to 3 times instead of ending at once (Q161); it fails fast, so that costs little.
-3. Clone the project (for Metaphor, the mod repo) and run its own Claude setup (`scripts/setup/claude.ps1`) into a
-   config folder of its own, e.g. `$env:LOCALAPPDATA\fleet\agent\claude-metaphor`. Sign that folder in to Claude Code
-   once: `$env:CLAUDE_CONFIG_DIR = '<that folder>'; claude` and `/login`.
-4. Add the worker's guards and this machine's folder denies:
+1. Quit ProtonVPN, check `ssh <desktop alias> "echo ok"` works with keys only (the remote-access setup; the laptop's
+   alias for the desktop is `home`).
+2. Register a worker token for the laptop, made on the laptop so it never leaves it (ADR 0118): there, set up the
+   `fleet` vault if it doesn't exist (`docs/secrets.md`) and run `./scripts/new-worker-token.ps1 -Name laptop -Clearance derived`.
+   Send only the printed entry to the desktop, which runs
+   `./scripts/registry.ps1 add laptop -Clearance derived -Sha256 <its sha256>` and deploys the plan. With `derived`
+   only, a `bad_input` failure is retried up to 3 times instead of ending at once (Q161); it fails fast, so that costs little.
+3. Clone the project (for Metaphor, the mod repo) and make a Claude config folder of its own for the agent, e.g.
+   `$env:LOCALAPPDATA\fleet\agent\claude-metaphor` (Metaphor's `scripts/setup/claude.ps1` takes no folder: create it
+   by hand; the project's settings come from the repo's own `.claude/` in each worktree). Sign that folder in to Claude
+   Code once: `$env:CLAUDE_CONFIG_DIR = '<that folder>'; claude` and `/login`. `gh auth login` too: the agent opens PRs.
+4. Add the worker's guards and this machine's folder denies, from inside `pwsh` (Windows PowerShell 5.1's
+   `pwsh -File` turns the `-DenyDir` list into one string):
    `./scripts/agent-worker/setup.ps1 -ConfigDir <that folder> -DenyDir '<game folder>', '<save folder>' -Python (Get-Command python).Source`.
    It is safe to run again; it keeps every other setting.
 5. Write the profile file, e.g. `$env:LOCALAPPDATA\fleet\agent\profiles.json` (it holds this machine's paths: never
@@ -1243,9 +1248,14 @@ hand-back.
      ]}}}
    ```
 
+   The worker runs `handback_checks` as a plain command: where `bash` on PATH is WSL's `C:\Windows\system32\bash.exe`
+   (as on the laptop), give Git Bash's full path instead, `"C:\\Program Files\\Git\\bin\\bash.exe"`. The `check` line is
+   only text in the agent's prompt; Claude Code runs it through its own Bash tool (pin it with
+   `CLAUDE_CODE_GIT_BASH_PATH` if needed).
+
 6. Start the worker (one job at a time):
-   `$env:FLEET_RUNNER = 'agent'; $env:FLEET_AGENT_PROFILES = '<profiles.json>'; $env:FLEET_AGENT_SUBMITTER = 'desktop'`,
-   plus `FLEET_BROKER_URL` and `FLEET_RESULTS_HOST` as for any worker, then
+   `$env:FLEET_RUNNER = 'agent'; $env:FLEET_AGENT_PROFILES = '<profiles.json>'; $env:FLEET_AGENT_SUBMITTER = 'home'`
+   (the laptop's SSH alias for the desktop), plus `FLEET_BROKER_URL` and `FLEET_RESULTS_HOST` as for any worker, then
    `./scripts/with-secrets.ps1 -Map @{ FLEET_WORKER_TOKEN = 'FLEET_WORKER_TOKEN_LAPTOP' } -- uv run --project worker fleet-worker`.
    Its start line lists `prompt_versions=agent-v1`. At start it removes the worktrees whose PR is merged or closed,
    and those of attempts that failed (or never handed back) without a PR more than 7 days ago; branches stay.

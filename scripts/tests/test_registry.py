@@ -512,6 +512,47 @@ def test_missing_vault_token_is_refused_before_anything_changes(shell, tmp_path)
     assert got["calls"] == ["read:13"]
 
 
+HASH = "9a" * 32  # a token made on another machine: only its SHA-256 reaches this one
+
+
+def test_add_by_hash_never_reads_the_vault(shell, tmp_path):
+    # The token stays in the worker machine's own vault (ADR 0118); the desktop registers its hash.
+    call = ADD.replace("-Clearance footage,open", f"-Clearance derived -Sha256 '{HASH}'")
+    got = orchestrate(shell, tmp_path, call, pin=13)
+    assert got["err"] is None
+    assert got["asks"] == []
+    laptop = json.loads(got["added"])["tokens"][-1]
+    assert laptop == {"name": "laptop", "sha256": HASH, "clearance": ["derived"]}
+    assert got["calls"] == ["read:13", "add", "plan"]
+
+
+@pytest.mark.parametrize(
+    ("change", "fragment"),
+    [
+        ("-Sha256 'ABC'", "64 lower-case hex"),
+        (f"-Sha256 '{HASH.upper()}'", "64 lower-case hex"),
+        (f"-Sha256 '{HASH}' -Names 'laptop','tablet'", "one name"),
+    ],
+)
+def test_add_by_hash_refusals_change_nothing(shell, tmp_path, change, fragment):
+    call = ADD.replace("-Clearance footage,open", f"-Clearance derived {change}")
+    if "-Names 'laptop','tablet'" in change:
+        call = call.replace("-Names 'laptop' ", "")
+    got = orchestrate(shell, tmp_path, call, pin=13)
+    assert fragment in (got["err"] or "")
+    assert got["calls"] in ([], ["read:13"])  # refused before any write
+    assert got["asks"] == []
+
+
+def test_add_by_hash_of_a_registered_token_is_refused(shell, tmp_path):
+    # the live fixture's `pc` entry carries the digest of 'tok-pc'; registering that hash again must fail
+    pc = hashlib.sha256(b"tok-pc").hexdigest()
+    call = ADD.replace("-Clearance footage,open", f"-Clearance derived -Sha256 '{pc}'")
+    got = orchestrate(shell, tmp_path, call, pin=13)
+    assert "already registered" in (got["err"] or "")
+    assert got["calls"] == ["read:13"]
+
+
 def test_remove_refuses_unknown_name_before_any_write(shell, tmp_path):
     call = "Invoke-RegistryChange -Action remove -Names 'ghost' -TfFleetPath $global:tf -Ports $ports -Yes 3>$null 6>$null"
     got = orchestrate(shell, tmp_path, call, pin=13)
