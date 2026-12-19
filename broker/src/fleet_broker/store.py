@@ -67,7 +67,11 @@ CREATE TABLE IF NOT EXISTS jobs (
     last_error       TEXT,                        -- "<reason>: <detail>" of the latest /fail (ADR 0039)
     scene            TEXT,                        -- counter id of the scene a footage job belongs to
     shot             INTEGER,                     -- its position in the scene (ADR 0039)
-    leased_at        DOUBLE PRECISION             -- broker wall clock when the latest lease was granted
+    leased_at        DOUBLE PRECISION,            -- broker wall clock when the latest lease was granted
+    transport        TEXT,                        -- NULL: input and result through the broker; 'tailnet' (ADR 0117)
+    requires         TEXT[],                      -- NULL: none; else every name must be in the lease's holds
+    pinned_to        TEXT,                        -- NULL: any worker; else only this registry token name
+    serial_group     TEXT                         -- NULL: none; at most one unexpired lease per group (ADR 0117)
 );
 """
 
@@ -92,6 +96,11 @@ MIGRATIONS = [
     # When the latest lease was granted (the claim's `now`); heartbeats do not move it. With
     # done_at it gives the service time, and the timeline's bars.
     ("leased_at", "DOUBLE PRECISION"),
+    # ADR 0117: agent jobs. 'tailnet': the broker holds only the brief's and the hand-back's hashes.
+    ("transport", "TEXT"),
+    ("requires", "TEXT[]"),  # names the lease's holds must all include
+    ("pinned_to", "TEXT"),  # a follow-up goes back to the worker that did the job
+    ("serial_group", "TEXT"),
 ]
 
 # Serves the claim: the oldest available job, in FIFO order, without sorting. Done and dead
@@ -125,6 +134,8 @@ AVAILABLE_SQL = """
       AND COALESCE(data_class, 'footage') = ANY(%(clearance)s)
       AND prompt_version = ANY(%(capabilities)s)
       AND model = ANY(%(models)s)
+      AND COALESCE(requires, '{}') <@ %(holds)s::text[]
+      AND (pinned_to IS NULL OR pinned_to = %(by)s)
 """
 
 # The per-token cap (ADR 0044): a token with max_leases holds at most that many unexpired leases.
@@ -161,7 +172,7 @@ FROM candidate
 WHERE jobs.job_id = candidate.job_id
 RETURNING jobs.job_id, input_sha256, model, prompt_version,
           lease_expires_at, attempts, context_sha256,
-          COALESCE(data_class, 'footage') AS data_class
+          COALESCE(data_class, 'footage') AS data_class, transport
 """
 
 
@@ -269,6 +280,7 @@ class Claim:
     attempts: int
     context_sha256: str | None = None
     data_class: str = "footage"  # the S3 key prefix (ADR 0025); a NULL in the table is footage
+    transport: str | None = None  # 'tailnet': no URLs, result declared by hash (ADR 0117)
 
 
 @dataclass(frozen=True)
@@ -386,6 +398,10 @@ class JobStore:
         batch: str | None = None,
         scene: str | None = None,
         shot: int | None = None,
+        transport: str | None = None,
+        requires: list[str] | None = None,
+        pinned_to: str | None = None,
+        serial_group: str | None = None,
     ) -> None:
         """Queue a job. Adding the same job_id again is a no-op (idempotent enqueue): the
         first enqueue time, and the first batch, scene and shot, stay. `scene` and `shot` order
@@ -393,8 +409,9 @@ class JobStore:
         with self.pool.connection() as conn:
             conn.execute(
                 "INSERT INTO jobs (job_id, input_sha256, model, prompt_version,"
-                " context_sha256, data_class, enqueued_at, batch, scene, shot)"
-                " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)"
+                " context_sha256, data_class, enqueued_at, batch, scene, shot,"
+                " transport, requires, pinned_to, serial_group)"
+                " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)"
                 " ON CONFLICT (job_id) DO NOTHING",
                 (
                     job_id,
@@ -407,6 +424,10 @@ class JobStore:
                     batch,
                     scene,
                     shot,
+                    transport,
+                    list(requires) if requires is not None else None,
+                    pinned_to,
+                    serial_group,
                 ),
             )
 
@@ -421,8 +442,8 @@ class JobStore:
         with self.pool.connection() as conn:
             rows = conn.execute(
                 f"SELECT job_id, {EFFECTIVE_STATE_SQL} AS state, attempts, result_key,"
-                " COALESCE(data_class, 'footage') AS data_class FROM jobs"
-                " WHERE job_id = ANY(%(ids)s)",
+                " COALESCE(data_class, 'footage') AS data_class, transport, result_sha256, done_by"
+                " FROM jobs WHERE job_id = ANY(%(ids)s)",
                 args,
             ).fetchall()
         return {r["job_id"]: r for r in rows}
@@ -436,6 +457,7 @@ class JobStore:
         models: Collection[str],
         leased_by: str | None = None,
         max_leases: int | None = None,
+        holds: Collection[str] = (),
     ) -> Claim | None:
         """Lease the oldest available job the caller may and can run, or None if there is none.
         `leased_by` is the caller's registry token name, recorded on the row (ADR 0038).
@@ -451,6 +473,9 @@ class JobStore:
         `max_leases` (ADR 0044): at most this many unexpired leases held by `leased_by` at once; at
         the cap the answer is None, the same as an empty queue. None: no cap. Capped claims of one
         token take turns under an advisory lock, so two at once cannot both pass the count.
+
+        `holds`: the requirement names the caller reports (ADR 0117); a job is leased only if its
+        `requires` are all among them, and a pinned job only to its `pinned_to` token.
         """
         if max_leases is not None and leased_by is None:
             raise ValueError("a lease cap needs the token's name (leased_by)")
@@ -486,6 +511,7 @@ class JobStore:
                         "expires": now + ttl_seconds,
                         "by": leased_by,
                         "max_leases": max_leases,
+                        "holds": list(holds),
                     },
                 ).fetchone()
         if row is None:
@@ -498,6 +524,7 @@ class JobStore:
         clearance: Collection[str],
         capabilities: Collection[str],
         models: Collection[str],
+        holds: Collection[str] = (),
     ) -> int:
         """How many jobs claim() would hand this caller now. Read-only, one COUNT (Q119)."""
         clearance, capabilities, models = list(clearance), list(capabilities), list(models)
@@ -512,6 +539,8 @@ class JobStore:
                     "clearance": clearance,
                     "capabilities": capabilities,
                     "models": models,
+                    "holds": list(holds),
+                    "by": None,  # a pinned job is never counted for the anonymous queue reader
                 },
             ).fetchone()
         return row["n"]
@@ -571,7 +600,7 @@ class JobStore:
             return conn.execute(
                 "SELECT state, input_sha256, model, prompt_version, context_sha256,"
                 " COALESCE(data_class, 'footage') AS data_class,"
-                " result_sha256, result_size FROM jobs"
+                " result_sha256, result_size, transport FROM jobs"
                 " WHERE job_id = %s AND lease_token = %s AND state IN ('leased', 'done')",
                 (job_id, _digest(lease_token)),
             ).fetchone()
