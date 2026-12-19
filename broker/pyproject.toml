@@ -31,6 +31,7 @@ fleet-results = "fleet_broker.results:main"
 fleet-progress = "fleet_broker.progress:main"
 fleet-timeline = "fleet_broker.timeline:main"
 fleet-dash = "fleet_broker.dash.cli:main"
+fleet-agent = "fleet_broker.agent:main"
 
 [dependency-groups]
 dev = [
