@@ -384,6 +384,7 @@ $global:enabledCalls = 0
 $ports = @{
   CheckLocation = { }
   CheckVault = { }
+  InitBackend = { }
   ServedVersion = { if ($global:servedJson) { $global:servedJson } else { ServedFor (PinNow) } }
   NewestEnabled = { if ($global:newest) { $global:newest } else { "$(PinNow)" } }
   ReadRegistry = { param($v) [void]$global:calls.Add("read:$v"); '__LIVE__' }
@@ -794,6 +795,32 @@ def test_a_locked_vault_adds_nothing_even_by_hash(shell, tmp_path):
     assert "vault is locked" in got["err"]
     assert got["calls"] == []
     assert "'worker_registry_version=13'" in got["pin"]
+
+
+def test_a_backend_that_cannot_init_adds_nothing(shell, tmp_path):
+    # 2026-12-19: a fresh worktree (no .terraform) wrote version 15, then the plan needed `terraform init`; an expired
+    # AWS login fails the same way. Init runs before the write, so either stops the run with nothing written.
+    call = ADD.replace(
+        "-Ports $ports",
+        "-Ports (With @{ InitBackend = { throw 'terraform init failed (exit 1)' } })",
+    )
+    got = orchestrate(shell, tmp_path, call, pin=13)
+    assert "terraform init failed" in got["err"]
+    assert got["calls"] == ["read:13"]  # read only: no add, no plan
+    assert "'worker_registry_version=13'" in got["pin"]
+
+
+def test_dry_run_needs_no_backend(shell, tmp_path):
+    call = ADD.replace("-Yes", "-DryRun").replace(
+        "-Ports $ports", "-Ports (With @{ InitBackend = { throw 'init must not run' } })"
+    )
+    got = orchestrate(shell, tmp_path, call, pin=13)
+    assert got["err"] is None
+
+
+def test_registry_script_inits_the_backend():
+    text = (ROOT / "scripts" / "registry.ps1").read_text(encoding="utf-8")
+    assert "InitBackend" in text and "init -input=false" in text
 
 
 def test_registry_script_checks_the_vault_port():
