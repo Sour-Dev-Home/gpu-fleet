@@ -21,11 +21,27 @@ _KEYS = _REQUIRED | {
     "time_limit_minutes",
     "usage_pause_minutes",
     "usage_max_wait_minutes",
+    "builds",
 }
 
 
 class BadProfiles(ValueError):
     pass
+
+
+@dataclass(frozen=True)
+class Build:
+    """A Local build (GLOSSARY): made on this machine from private files and the repo, keyed by its inputs."""
+
+    name: str
+    dir: Path  # where its key (<name>.key.json) and log (<name>.log) live
+    files: tuple[Path, ...] = ()  # private inputs (the game exe): hashed, never copied
+    repo_paths: tuple[str, ...] = ()  # repo inputs, read at the job's base commit (git blob ids)
+    command: tuple[
+        str, ...
+    ] = ()  # run in the job's worktree when the key changed; empty: nothing to build
+    rebuild_command: tuple[str, ...] = ()  # instead of `command` when a rebuild path changed
+    rebuild_paths: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -47,6 +63,7 @@ class Profile:
     usage_max_wait_minutes: float = (
         360.0  # past this, the job fails retryable and the worker pauses
     )
+    builds: tuple[Build, ...] = ()
 
     @property
     def hold(self) -> str:
@@ -57,6 +74,10 @@ def _strs(value, what: str) -> tuple[str, ...]:
     if not (isinstance(value, list) and value and all(isinstance(x, str) and x for x in value)):
         raise BadProfiles(f"{what} is a non-empty list of strings")
     return tuple(value)
+
+
+def _opt(b: dict, key: str, what: str) -> tuple[str, ...]:
+    return _strs(b[key], f"{what}: {key}") if b.get(key) else ()
 
 
 def _positive(value, what: str) -> float:
@@ -86,6 +107,36 @@ def load_profiles(path: Path) -> dict[str, Profile]:
         hooks = p.get("hooks_path")
         if hooks is not None and not (isinstance(hooks, str) and hooks):
             raise BadProfiles(f"profile {name}: hooks_path is a non-empty string")
+        build_list = p.get("builds", [])
+        if not isinstance(build_list, list):
+            raise BadProfiles(f"profile {name}: builds is a list")
+        parsed = []
+        for b in build_list:
+            what = f"profile {name}: build {b.get('name') if isinstance(b, dict) else b!r}"
+            if not isinstance(b, dict) or not (
+                isinstance(b.get("name"), str) and _NAME.fullmatch(b["name"])
+            ):
+                raise BadProfiles(f"{what}: a name of lowercase letters, digits and -")
+            if unknown := sorted(
+                set(b)
+                - {
+                    "name",
+                    "dir",
+                    "files",
+                    "repo_paths",
+                    "command",
+                    "rebuild_command",
+                    "rebuild_paths",
+                }
+            ):
+                raise BadProfiles(f"{what}: unknown keys {unknown}")
+            if not isinstance(b.get("dir"), str) or not (b.get("files") or b.get("repo_paths")):
+                raise BadProfiles(f"{what}: needs dir and at least one of files, repo_paths")
+            parsed.append(Build(b["name"], Path(b["dir"]), tuple(Path(f) for f in _opt(b, "files", what)),
+                                _opt(b, "repo_paths", what), _opt(b, "command", what),
+                                _opt(b, "rebuild_command", what), _opt(b, "rebuild_paths", what)))  # fmt: skip
+        if len({b.name for b in parsed}) != len(parsed):
+            raise BadProfiles(f"profile {name}: two builds share a name")
         out[name] = Profile(
             name=name,
             repo=Path(p["repo"]),
@@ -106,5 +157,6 @@ def load_profiles(path: Path) -> dict[str, Profile]:
             usage_max_wait_minutes=_positive(
                 p.get("usage_max_wait_minutes", 360), f"profile {name}: usage_max_wait_minutes"
             ),
+            builds=tuple(parsed),
         )
     return out

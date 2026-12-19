@@ -21,7 +21,7 @@ from pathlib import Path
 from ..describe import _LIMIT, child_env
 from ..loop import JobFailed, Runner
 from ..protocol import Job
-from . import worktree
+from . import builds, worktree
 from .brief import BadBrief, Brief, parse_brief
 from .github import gh_pr
 from .proc import run_command
@@ -326,6 +326,14 @@ def make_agent(
             session = str(uuid.uuid4())  # ours, so a crash still leaves a session id to resume
             registry.put(job.job_id, path=str(path), branch=branch, session_id=session, profile=profile.name,
                          model=job.model, repo=str(profile.repo))  # fmt: skip
+            wanted = {r.split(":", 1)[0] for r in brief.requires}
+            for b in profile.builds:
+                if b.name in wanted:
+                    # one shared deadline: a build takes at most the time left; a failure ends the job before claude
+                    builds.refresh(
+                        b, path, brief.base_commit, agent_env(profile), _left(deadline[0], clock)
+                    )
+                    keepalive()
             log.info("agent session started", extra={"job_id": job.job_id})
             prompt = (
                 PREAMBLE.format(branch=branch, check=profile.check or "the project's check")
@@ -347,5 +355,8 @@ def make_agent(
     agent.prompt_versions = frozenset({PROMPT_VERSION})
     agent.models = frozenset(MODEL_ALIASES)
     agent.wants_input = True
-    agent.holds = frozenset(p.hold for p in profiles.values())
+    agent.holds = frozenset(
+        {p.hold for p in profiles.values()}
+        | {h for p in profiles.values() for b in p.builds for h in builds.static_holds(b)}
+    )
     return agent

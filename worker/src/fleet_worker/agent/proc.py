@@ -30,6 +30,40 @@ def _group() -> dict:
     return {"start_new_session": True}
 
 
+def run_to_file(
+    cmd: Sequence[str], cwd: Path, env: dict[str, str], seconds: float, log_path: Path
+) -> int | None:
+    """Run with stdout and stderr into `log_path`; the exit code, or None when killed at the time limit."""
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    with log_path.open("w", encoding="utf-8") as log_file:
+        proc = subprocess.Popen(list(cmd), cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=log_file,
+                                stderr=subprocess.STDOUT, **_group())  # fmt: skip
+        _contain(proc)
+
+        def stop() -> None:
+            if proc.poll() is None:
+                kill_tree(proc)
+
+        with _LIVE_LOCK:
+            _LIVE[proc] = stop
+        deadline = time.monotonic() + seconds
+        try:
+            while True:
+                try:
+                    return proc.wait(max(0.0, min(WAIT_SLICE_SECONDS, deadline - time.monotonic())))
+                except subprocess.TimeoutExpired:
+                    if time.monotonic() >= deadline:
+                        kill_tree(proc)
+                        proc.wait()
+                        return None
+        finally:
+            if proc.poll() is None:
+                kill_tree(proc)
+                proc.wait()
+            with _LIVE_LOCK:
+                _LIVE.pop(proc, None)
+
+
 def run_command(
     cmd: Sequence[str], stdin_text: str, cwd: Path, env: dict[str, str], seconds: float
 ) -> Ran:
