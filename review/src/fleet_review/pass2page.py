@@ -6,7 +6,7 @@ import json
 import re
 from html import escape as esc
 
-from . import pass2rules
+from . import bible, pass2rules
 from .leftovers import clock
 from .pages import _page, count, fold, frame, kbd, snap
 from .pass2review import too_long
@@ -170,7 +170,8 @@ def _field(kind: str, word: str, seq: int, text: str, cap: int) -> str:
 
 def render(view, doc: dict, texts: dict | None, imp: dict | None, verdicts: dict | None,
            shots: dict[int, float], cfg: dict, sampled: frozenset = frozenset(), draft: dict | None = None,
-           wrong_elsewhere: bool = False, stale_draft: bool = False, base: str = "") -> str:  # fmt: skip
+           wrong_elsewhere: bool = False, stale_draft: bool = False, base: str = "",
+           open_seen: tuple[str, list[tuple[str, str]]] | None = None) -> str:  # fmt: skip
     scene = view.borders.scene
     sid = esc(scene, quote=True)
     lo, hi = view.start.value, view.end.value
@@ -303,6 +304,12 @@ def render(view, doc: dict, texts: dict | None, imp: dict | None, verdicts: dict
         if stale_draft
         else ""
     )
+    if open_seen:  # ADR 0116: the cast's on-screen answers are open; the scene is not exported until they are in
+        ch, items = open_seen
+        lost += (
+            f"<p class='note stale'><b>{esc(bible.open_line(items))}</b>"
+            f"<a href='{esc(bible.open_url(ch, items), quote=True)}'>Answer them on the cast page</a></p>"
+        )
     work = (
         f"<div class=p2 data-pass2='{sid}' data-reviewed={int(reviewed)} data-draft={int(bool(draft))} "
         f"data-wrong-elsewhere={int(wrong_elsewhere)} data-base='{esc(base, quote=True)}'>{stage}"
