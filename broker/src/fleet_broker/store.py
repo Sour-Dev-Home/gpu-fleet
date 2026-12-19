@@ -123,6 +123,15 @@ INDEXES = [
             " WHERE batch IS NOT NULL"
         ),
     ),
+    # SERIAL_WAITING_SQL runs on every claim (ADR 0117): this keeps it to the open serial jobs, a handful, however
+    # long the table grows. Jobs without a serial group (nearly all) stay out of it.
+    (
+        "jobs_open_serial_idx",
+        (
+            "CREATE INDEX IF NOT EXISTS jobs_open_serial_idx ON jobs (serial_group)"
+            " WHERE serial_group IS NOT NULL AND state IN ('queued', 'leased')"
+        ),
+    ),
 ]
 
 # Which jobs a caller may and can take now. One text, used by the claim and by the count that

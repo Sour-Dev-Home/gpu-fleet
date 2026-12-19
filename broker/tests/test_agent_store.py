@@ -83,3 +83,22 @@ def test_an_older_database_gains_the_agent_columns(db_url):
         db.execute(OLD_SCHEMA)
     s = make_store(db_url)
     assert {"transport", "requires", "pinned_to", "serial_group"} <= set(s.get("old"))
+
+
+def serial_index(db_url) -> list[str]:
+    with psycopg.connect(db_url) as db:
+        return [r[0] for r in db.execute(
+            "SELECT indexdef FROM pg_indexes WHERE tablename = 'jobs' AND indexname = 'jobs_open_serial_idx'"
+        )]  # fmt: skip
+
+
+def test_an_older_database_gains_the_open_serial_group_index_and_migrates_twice_cleanly(db_url):
+    # SERIAL_WAITING_SQL runs on every claim: a partial index keeps it to the few open serial jobs
+    with psycopg.connect(db_url, autocommit=True) as db:
+        db.execute(OLD_SCHEMA)
+    s = make_store(db_url)
+    s.migrate()  # a second start finds it by name and skips it
+    (indexdef,) = serial_index(db_url)
+    assert "(serial_group)" in indexdef and "serial_group IS NOT NULL" in indexdef
+    assert "'queued'" in indexdef and "'leased'" in indexdef
+    assert s.get("old")["state"] == "queued"  # add-only: the old row is untouched
