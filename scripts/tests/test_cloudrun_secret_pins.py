@@ -57,3 +57,20 @@ def test_each_pinned_secret_has_a_validated_variable_defaulting_to_latest() -> N
         block = block[: block.index("\n}\n")]
         assert 'default     = "latest"' in block, name
         assert '"^(latest|[1-9][0-9]*)$"' in block, name
+
+
+def test_the_live_stack_pins_the_secrets_it_serves() -> None:
+    # The live stack runs the worker token registry and Grafana export, so the admin and Grafana tokens are the
+    # pinned secrets it serves; "latest" there would make a new version live on the next cold start (ADR 0126).
+    wrapper = (FLEET.parents[2] / "scripts" / "tf-fleet.ps1").read_text(encoding="utf-8")
+    live = wrapper[wrapper.index("$LiveVars = @(") :]
+    live = live[: live.index("\n)")]
+    entries = re.findall(
+        r"^\s*'([a-z_]+)=([^']*)'", live, flags=re.MULTILINE
+    )  # code lines only, not comments
+    for name in ("admin_token_version", "grafana_token_version"):
+        values = [v for k, v in entries if k == name]
+        assert len(values) == 1, f"{name} must be set exactly once, got {values}"
+        assert re.fullmatch(r"[1-9][0-9]*", values[0]), (
+            f"{name} must be a version number, got {values[0]}"
+        )

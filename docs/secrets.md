@@ -82,7 +82,10 @@ time. The same steps work for `FLEET_ADMIN_TOKEN` (with `FLEET_ADMIN_TOKEN_PREVI
    `Remove-Secret -Vault fleet -Name FLEET_WORKER_TOKEN_PREVIOUS`.
 
 For a **leaked** token, skip the overlap: replace it and restart everything at once, so the leaked value stops
-working immediately. On Cloud Run (phase 4) the tokens live in Secret Manager, and step 2 is a new revision.
+working immediately. On Cloud Run (phase 4) the tokens live in Secret Manager at a pinned version (ADR 0126), so a
+new secret version alone changes nothing: add the version, plan with `-var admin_token_version=<n>` (or the
+Grafana pin) and review and apply it, record the number in `$LiveVars` in `scripts/tf-fleet.ps1`, then disable the
+leaked version.
 
 ### Named worker tokens (ADR 0029)
 One token per worker, each with its own clearance, so one can be revoked alone. The broker never holds the tokens,
