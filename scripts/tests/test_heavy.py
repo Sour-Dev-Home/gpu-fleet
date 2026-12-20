@@ -9,6 +9,7 @@ import sys
 import time
 from pathlib import Path
 
+import gitbash
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -227,7 +228,7 @@ def test_other_commands_are_left_alone():
     for cmd in (
         ["dotnet", "--version"],
         ["dotnet", "build-server", "shutdown"],
-        ["bash", "scripts/check.sh"],
+        ["bash", "scripts/check.sh"],  # bare-ok: data
     ):
         assert h.dotnet_args(cmd) == cmd
 
@@ -366,9 +367,7 @@ def test_powershell_entry_point_passes_exit_code_through(tmp_path):
 
 
 def test_bash_entry_point_passes_exit_code_through(tmp_path):
-    import shutil
-
-    bash = shutil.which("bash")
+    bash = gitbash.BASH
     if not bash:
         pytest.skip("bash is not installed")
     r = subprocess.run(
@@ -407,7 +406,7 @@ def test_with_shell_prepends_bash_for_sh_on_windows_only():
         h.with_shell(["scripts/check.sh"], "win32", lambda: None)
 
 
-@pytest.mark.parametrize("word", ["bash", "BASH.EXE", "sh", "Sh.exe"])
+@pytest.mark.parametrize("word", ["bash", "BASH.EXE", "sh", "Sh.exe"])  # bare-ok: data
 def test_with_shell_maps_a_bare_bash_to_git_bash_on_windows(word):
     # CreateProcess resolves a bare `bash` to System32's WSL launcher, which silently tests nothing.
     h = load_module()
@@ -433,13 +432,14 @@ def test_with_shell_leaves_an_explicit_bash_path_alone():
 
 def test_with_shell_bare_bash_unchanged_off_windows():
     h = load_module()
-    assert h.with_shell(["bash", "-c", "true"], "linux", lambda: "X") == ["bash", "-c", "true"]
+    cmd = ["bash", "-c", "true"]  # bare-ok: data
+    assert h.with_shell(cmd, "linux", lambda: "X") == cmd
 
 
 def test_with_shell_bare_bash_without_git_bash_raises():
     h = load_module()
     with pytest.raises(h.NoBash):
-        h.with_shell(["bash", "scripts/check.sh"], "win32", lambda: None)
+        h.with_shell(["bash", "scripts/check.sh"], "win32", lambda: None)  # bare-ok: data
 
 
 def test_find_bash_skips_wsl_and_store_stubs(tmp_path):
@@ -619,7 +619,7 @@ def test_powershell_5_is_refused(tmp_path):
 def test_bash_wrapper_skips_the_store_python_stub(tmp_path):
     import shutil
 
-    bash = shutil.which("bash")
+    bash = gitbash.BASH
     if not bash:
         pytest.skip("bash is not installed")
     stub = tmp_path / "WindowsApps"

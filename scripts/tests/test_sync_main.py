@@ -5,14 +5,14 @@ branch. When main is checked out in another worktree (the usual case here: the m
 happens in .claude/worktrees/*), `git switch main` fails, so the script must not try it.
 """
 
-import shutil
 import subprocess
 from pathlib import Path
 
+import gitbash
 import pytest
 
 SYNC = Path(__file__).resolve().parents[1] / "sync-main.sh"
-BASH = shutil.which("bash")
+BASH = gitbash.BASH
 
 pytestmark = pytest.mark.skipif(BASH is None, reason="needs bash")
 

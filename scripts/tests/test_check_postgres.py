@@ -10,10 +10,11 @@ import shutil
 import subprocess
 from pathlib import Path
 
+import gitbash
 import pytest
 
 CHECK_SH = Path(__file__).resolve().parents[1] / "check.sh"
-BASH = shutil.which("bash")
+BASH = gitbash.BASH
 pytestmark = pytest.mark.skipif(BASH is None, reason="needs bash")
 
 DOCKER = """#!/usr/bin/env bash

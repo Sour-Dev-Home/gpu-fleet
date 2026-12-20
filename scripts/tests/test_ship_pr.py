@@ -5,14 +5,14 @@ On 2026-12-19 ship-pr.sh was re-run while the branch's PR (#235) was being auto-
 check compares trees, not commits. Runs the real script in throwaway repos with a fake `gh` that records each call.
 """
 
-import shutil
 import subprocess
 from pathlib import Path
 
+import gitbash
 import pytest
 
 SHIP = Path(__file__).resolve().parents[1] / "ship-pr.sh"
-BASH = shutil.which("bash")
+BASH = gitbash.BASH
 
 pytestmark = pytest.mark.skipif(BASH is None, reason="needs bash")
 

@@ -5,10 +5,10 @@ API-only access, a token that cannot be root's, no LAN addresses in the reposito
 """
 
 import re
-import shutil
 import subprocess
 from pathlib import Path
 
+import gitbash
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -225,12 +225,14 @@ def test_cert_renewal_runs_weekly_and_restarts_only_on_a_new_cert():
     )  # no tailnet name committed
 
 
-@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+needs_bash = pytest.mark.skipif(gitbash.BASH is None, reason="needs Git Bash (not WSL's bash)")
+
+
+@needs_bash
 def test_cert_renewal_parses():
-    subprocess.run(["bash", "-n", "cert-renew.sh"], check=True, timeout=30, cwd=STACK)
+    subprocess.run([gitbash.BASH, "-n", "cert-renew.sh"], check=True, timeout=30, cwd=STACK)
 
 
-@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+@needs_bash
 def test_bootstrap_parses():
-    # A relative path: `bash` may be WSL's, which cannot read a Windows path given as an argument.
-    subprocess.run(["bash", "-n", "bootstrap.sh"], check=True, timeout=30, cwd=STACK)
+    subprocess.run([gitbash.BASH, "-n", "bootstrap.sh"], check=True, timeout=30, cwd=STACK)

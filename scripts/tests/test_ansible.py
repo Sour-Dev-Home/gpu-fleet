@@ -8,10 +8,10 @@ import importlib.util
 import json
 import re
 import shlex
-import shutil
 import subprocess
 from pathlib import Path
 
+import gitbash
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -394,7 +394,7 @@ def test_the_e2e_uses_only_dummy_inputs_and_the_maintainers_config():
 # The judging itself: the functions of e2e.sh, sourced without running the job, fed canned output. `bash` may be
 # WSL's, which cannot read a Windows path: a relative script path, with ansible/ as the working directory.
 
-needs_bash = pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+needs_bash = pytest.mark.skipif(gitbash.BASH is None, reason="needs Git Bash (not WSL's bash)")
 
 
 def judge(fn: str, *args: str) -> subprocess.CompletedProcess:
@@ -402,7 +402,7 @@ def judge(fn: str, *args: str) -> subprocess.CompletedProcess:
     # would turn \n into \r\n on Windows.
     script = "source ci/e2e.sh && " + " ".join(shlex.quote(a) for a in (fn, *args)) + "\n"
     return subprocess.run(
-        ["bash", "-s"],
+        [gitbash.BASH, "-s"],
         check=False,
         input=script.encode(),
         cwd=ANSIBLE,

@@ -174,6 +174,7 @@ def fake_bash(tmp_path, *parts):
 def test_wsl_bash_is_refused(shell, tmp_path, parts):
     d = fake_bash(tmp_path, *parts)
     out = tmp_path / "out"
+    # A bare "bash" on purpose: this tests that the script refuses WSL's bash, so it must not use gitbash.BASH.
     words = ["-OutDir", ps_quote(out), "--", "bash", "-c", ps_quote("exit 0")]
     r = run_script(shell, tmp_path, words, pre=f"$env:PATH = {ps_quote(d)} + ';' + $env:PATH")
     assert r.returncode != 0
