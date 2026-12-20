@@ -1,6 +1,7 @@
 """ADR 0130: one worker runs several agent jobs at once, each with its own lease and heartbeat thread, while its
 admission says there is room; a stop waits for all of them; a given-back lease is not a failure."""
 
+import logging
 import threading
 import time
 from pathlib import Path
@@ -193,6 +194,32 @@ def test_a_stop_takes_no_new_lease_and_waits_for_every_running_job():
     assert not t.is_alive()
     assert sorted(lease.job.job_id for lease, _ in p.broker.completed) == ["j1", "j2"]
     assert len(p.broker.leases) == 1  # the third was never leased
+
+
+def test_a_stop_says_which_jobs_it_waits_for_and_that_a_second_ctrl_c_abandons_them(caplog):
+    # 2026-12-20: a restart during a 20-minute agent job looked like a hung worker, a second Ctrl+C abandoned it.
+    release = threading.Event()
+    started = []
+
+    def runner(j, keepalive):
+        started.append(j.job_id)
+        release.wait(WAIT)
+        return b"x"
+
+    caplog.set_level(logging.WARNING)
+    p = Pool(runner, n=2, max_jobs=2)
+    t = threading.Thread(target=p.run)
+    t.start()
+    until(lambda: len(started) == 2, "two running")
+    p.stop.set()
+    until(
+        lambda: any("waiting for 2 running" in r.getMessage() for r in caplog.records),
+        "the stop warning",
+    )
+    msg = next(r.getMessage() for r in caplog.records if "waiting for 2 running" in r.getMessage())
+    assert "j1" in msg and "j2" in msg and "second Ctrl+C abandons" in msg
+    release.set()
+    t.join(WAIT)
 
 
 def test_a_given_back_lease_is_released_and_is_neither_an_outcome_nor_a_failure():
