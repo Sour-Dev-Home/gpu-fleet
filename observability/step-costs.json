@@ -1,5 +1,10 @@
 {
-  "_doc": "Heavy steps for scripts/heavy.py and scripts/hooks/heavy_guard.py (ADR 0122). cost_mb = measured_mb * 1.2 rounded up to 100. patterns are regexes (re.search) tried on one command segment with wrappers (bash, pwsh, python, env assignments) removed; a segment that starts with the gate is never matched.",
+  "_doc": "Heavy steps for scripts/heavy.py and scripts/hooks/heavy_guard.py (ADR 0122). cost_mb = measured_mb * 1.2 rounded up to 100. patterns are regexes (re.search) tried on one command segment with wrappers (bash, pwsh, python, env assignments) removed; a segment that starts with the gate is never matched. machines (ADR 0130): optional {host name or FLEET_MACHINE, lowercase: {step: cost_mb}}; a machine uses its own number, otherwise the highest known for the step (top level or any machine). The laptop's key is `laptop`: set FLEET_MACHINE=laptop there.",
+  "machines": {
+    "laptop": {
+      "mod-check-full": 5000
+    }
+  },
   "steps": {
     "check-full": {
       "measured_mb": 2495,

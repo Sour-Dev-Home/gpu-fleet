@@ -15,6 +15,7 @@ import contextlib
 import json
 import os
 import re
+import socket
 import subprocess
 import sys
 import time
@@ -27,8 +28,31 @@ EXIT_TIMEOUT = 75
 EXIT_USAGE = 2
 
 
+def load_doc():
+    return json.loads(COSTS_FILE.read_text(encoding="utf-8"))
+
+
 def load_costs():
-    return json.loads(COSTS_FILE.read_text(encoding="utf-8"))["steps"]
+    return load_doc()["steps"]
+
+
+def machine_name():
+    """This machine's name for the per-machine costs (ADR 0130): FLEET_MACHINE if set, else the host name, lowercased."""
+    return (os.environ.get("FLEET_MACHINE", "").strip() or socket.gethostname()).lower()
+
+
+def step_cost(doc, step, machine):
+    """A step's cost in MB for `machine` (ADR 0130): the machine's own number in the `machines` map if there is one,
+    else the highest number known for the step, from the top level or any machine. None if no one knows the step.
+    Until a step is measured on a machine, that machine takes the biggest known figure (the safe side)."""
+    machines = {k.lower(): v for k, v in (doc.get("machines") or {}).items()}
+    own = (machines.get(machine.lower()) or {}).get(step)
+    if own is not None:
+        return int(own)
+    known = [int(m[step]) for m in machines.values() if step in m]
+    if step in doc.get("steps", {}):
+        known.append(int(doc["steps"][step]["cost_mb"]))
+    return max(known) if known else None
 
 
 # ---- the machine ----
@@ -427,7 +451,8 @@ def main(argv):
         say("usage: heavy <step> [--max-wait-min N] -- <command...>")
         return EXIT_USAGE
     step, wait_min, cmd = parsed
-    costs = load_costs()
+    doc = load_doc()
+    costs = doc["steps"]
     if step not in costs:
         say(
             f"heavy: unknown step '{step}'. Known: {', '.join(sorted(costs))}. Measure a new step first (runbook, ADR 0122)."
@@ -438,7 +463,7 @@ def main(argv):
     except NoBash as e:
         say(str(e))
         return EXIT_USAGE
-    cost = int(costs[step]["cost_mb"])
+    cost = step_cost(doc, step, machine_name())
     d = gate_dir()
     poll = float(hook_value("POLL_S") or "5")
     # monotonic is right here: the deadline is this process's own. Ledger times (admitted_at) stay wall-clock.
