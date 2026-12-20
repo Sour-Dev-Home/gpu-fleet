@@ -19,7 +19,35 @@ def test_only_the_rotation_overlap_may_read_latest() -> None:
     assert len(literal) == 1, (
         f"{len(literal)} literal latest references; only the -previous overlap may keep one"
     )
-    assert "FLEET_ADMIN_TOKEN_PREVIOUS" in CLOUDRUN[literal[0] - 700 : literal[0]]
+    anchor = CLOUDRUN.index("for_each = var.rotation_in_progress")
+    block_end = CLOUDRUN.index("\n      }\n", anchor)  # closing brace of the dynamic "env" block
+    assert anchor < literal[0] < block_end, (
+        "the literal latest is outside the rotation overlap block"
+    )
+    assert "FLEET_ADMIN_TOKEN_PREVIOUS" in CLOUDRUN[anchor : literal[0]]
+
+
+# Which secret each pin must sit on: the env block holding `version = var.<name>` has to name this marker.
+PAIRINGS = {
+    "admin_token_version": '"fleet-admin-token"]',
+    "worker_token_version": 'FLEET_WORKER_TOKEN = "fleet-worker-token" }',
+    "grafana_token_version": "grafana_token_broker",
+}
+
+
+def test_each_pin_sits_on_its_own_secret() -> None:
+    for name, marker in PAIRINGS.items():
+        uses = [m.start() for m in re.finditer(rf"version\s*=\s*var\.{name}\b", CLOUDRUN)]
+        assert len(uses) == 1, name
+        starts = [
+            m.start()
+            for m in re.finditer(r'^\s*(?:dynamic "env"|env) \{', CLOUDRUN[: uses[0]], re.MULTILINE)
+        ]
+        block = CLOUDRUN[starts[-1] : uses[0]]
+        assert marker in block, f"var.{name} is not on the secret holding {marker}"
+        for other, other_marker in PAIRINGS.items():
+            if other != name:
+                assert other_marker not in block, f"var.{name} sits next to {other}'s secret"
 
 
 def test_each_pinned_secret_has_a_validated_variable_defaulting_to_latest() -> None:

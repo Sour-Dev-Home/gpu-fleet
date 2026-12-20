@@ -9,7 +9,8 @@ admin and Grafana tokens at `latest`.
 ADR 0045 pinned `fleet-worker-tokens` so that a new secret version reaches the broker only through a reviewed plan.
 Four other `secret_key_ref`s in `cloudrun.tf` still said `version = "latest"`: the legacy single worker token, the
 admin token, the broker's Grafana token, and the two `-previous` overlap secrets. With `latest`, adding a version
-changes what the next revision reads and no plan line shows it. The admin token is the one that matters most: it
+changes what every new instance reads, at startup, and no plan line shows it (Cloud Run resolves `latest` each time an
+instance starts, so a scale-from-zero picks up a new version with no revision at all). The admin token is the one that matters most: it
 gates every admin call, and the phase 9 drill list asks for its rotation to be a reviewed change.
 
 0045's scope only extends (same mechanism, more secrets), so this is an amendment with its own short ADR, not a
@@ -23,8 +24,16 @@ replacement.
   as for the registry. Until the maintainer sets them, a plan on the live stack shows no change.
 - The two `-previous` secrets stay at `latest`. They are read only while `rotation_in_progress` is true, and that
   flag's plan is itself the review of the overlap; a pin would add a variable that is set for a day.
-- Rotation becomes: add a new secret version, set `<name>_version`, plan, review, apply, verify, disable the old
-  version ([runbook](../runbook.md) "Rotating admin and worker tokens").
+- The GPU job's token (`infra/gcp/fleet/job.tf:106`) stays at `latest` on purpose: it is read per execution and
+  rotated without an apply (`infra/gcp/fleet/README.md:320`).
+- First pin: read the newest enabled version (`gcloud secrets versions list <secret> --filter=state=enabled
+  --sort-by=~name --limit=1`) and pin that number, so the plan shows only the version strings and one new revision.
+- Rotation becomes: put the old value in `-previous`, add the new version, pin the new number together with
+  `rotation_in_progress=true` in one plan, move the callers, turn the flag off, then disable the old version
+  ([runbook](../runbook.md) "Rotating admin and worker tokens").
+- Rollback: before the old version is disabled, set the pin back to the old number, plan and apply. Disabling it
+  ends rollback, since earlier revisions that reference it cannot start; if that happens, `gcloud secrets versions
+  enable N` brings it back.
 - A test (`scripts/tests/test_cloudrun_secret_pins.py`) fails if any reference in `cloudrun.tf` other than the
   `-previous` overlap is a literal `"latest"`.
 
@@ -35,7 +44,9 @@ replacement.
 - Setting the pins on the live stack starts one revision (`latest` to a number, same value).
 - Setting a pin back to a number whose version is disabled or destroyed makes the revision fail to start. That
   is the intended failure, not a silent fallback.
-- A bare `terraform` run without the wrapper plans `latest` and would unpin the live broker (as in 0045).
+- A bare `terraform` run without the wrapper plans `latest` and would unpin the live broker (as in 0045). This fails
+  open: the plan shows the version strings changing, but nothing stops an apply. Revisit with a `check` block or a
+  wrapper assertion if it is ever hit; not built now.
 
 ## Trade-offs
 | Chosen | Rejected | What we give up | Revisit when |
