@@ -38,7 +38,7 @@ def run_to_file(
     with log_path.open("w", encoding="utf-8") as log_file:
         proc = subprocess.Popen(list(cmd), cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=log_file,
                                 stderr=subprocess.STDOUT, **_group())  # fmt: skip
-        _contain(proc)
+        _contain(proc, Path(cmd[0]).name)
 
         def stop() -> None:
             if proc.poll() is None:
@@ -71,7 +71,7 @@ def run_command(
         list(cmd), cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         text=True, encoding="utf-8", errors="replace", **_group(),
     )  # fmt: skip
-    _contain(proc)
+    _contain(proc, Path(cmd[0]).name)
 
     def stop() -> None:
         if proc.poll() is None:
