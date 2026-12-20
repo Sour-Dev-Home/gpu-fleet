@@ -425,6 +425,9 @@ def make_agent(
         0
     ]  # agent jobs in flight on this worker; the loop runs one at a time today (ADR 0124)
     running_lock = threading.Lock()
+    pending: dict[
+        str, tuple[Profile, Path]
+    ] = {}  # job id -> the clean-up it needs (profile snapshot, cwd)
 
     def agent(
         job: Job,
@@ -440,10 +443,24 @@ def make_agent(
         finally:
             with running_lock:
                 running[0] -= 1
-                others = running[0] > 0
-            if "profile" in ctx:
-                # the hand-back is written (or the job raised); ADR 0124. The profile is this job's snapshot.
-                run_after_job(ctx["profile"], ctx["path"], others_running=others)
+                if "profile" in ctx:
+                    # ADR 0124: kept for after_delivery, which the loop calls once the result is delivered.
+                    # The profile is this job's snapshot.
+                    pending[job.job_id] = (ctx["profile"], ctx["path"])
+
+    def after_delivery(job: Job) -> None:
+        """ADR 0124: run (and forget) the clean-up this job recorded. Called by the loop after complete or fail."""
+        with running_lock:
+            todo = pending.pop(job.job_id, None)
+            others = running[0] > 0
+        if todo is None:
+            return
+        try:
+            run_after_job(todo[0], todo[1], others_running=others)
+        except Exception as e:  # noqa: BLE001 - nothing here may mask the job's result
+            log.warning(
+                "after-job: profile %s: clean-up failed (%s)", todo[0].name, type(e).__name__
+            )
 
     def _run(
         job: Job,
@@ -640,6 +657,7 @@ def make_agent(
     agent.prompt_versions = frozenset({PROMPT_VERSION})
     agent.models = frozenset(MODEL_ALIASES)
     agent.wants_input = True
+    agent.after_delivery = after_delivery
     agent.holds = frozenset(
         {p.hold for p in at_start.values()}
         | {h for p in at_start.values() for b in p.builds for h in builds.static_holds(b)}

@@ -419,6 +419,17 @@ class Worker:
                 max(0.0, self.clock() - started), job.model, job.prompt_version, outcome
             )
             self.lease = None
+            self._after_delivery(job)
+
+    def _after_delivery(self, job: Job) -> None:
+        """ADR 0124: the result is delivered (complete or fail was called, or delivery itself failed): let a runner
+        that has a clean-up hook run it. Logs and never raises: nothing here may mask the job's own result."""
+        try:
+            hook = getattr(self._target(job), "after_delivery", None)
+            if hook is not None:
+                hook(job)
+        except Exception as e:  # noqa: BLE001 - clean-up must never change the job's outcome
+            log.warning("after-delivery clean-up failed: %s", type(e).__name__)
 
     def process(self) -> Outcome:
         """Process the job in self.lease: reuse a stored result, or run, store and complete it.
