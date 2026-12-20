@@ -1,6 +1,6 @@
 # 0129. An agent job can stop for a decision, and reports its progress
 
-**Status:** Proposed
+**Status:** Accepted (maintainer, 2026-12-20)
 **Date:** 2026-12-20
 **Amends:** [0117](0117-claude-agent-briefs-run-as-fleet-jobs.md), [0119](0119-a-job-is-done-only-when-it-delivered-and-a-preflight-checks-the-machine.md)
 (the ways a job ends, and what the desktop sees while it runs)
