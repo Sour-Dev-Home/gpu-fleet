@@ -15,7 +15,7 @@ CONFIG = ROOT / "observability/alloy/config.alloy"
 SETUP = ROOT / "scripts/setup-alloy.ps1"
 ENVSCRIPT = ROOT / "scripts/grafana-env.ps1"
 
-COLLECTORS = ["cpu", "memory", "logical_disk", "net", "gpu"]
+COLLECTORS = ["cpu", "memory", "logical_disk", "net", "gpu", "process"]
 
 
 def strip_alloy(text: str) -> str:
@@ -27,7 +27,7 @@ def strip_ps(text: str) -> str:
     return re.sub(r"(?m)(^|\s)#.*$", "", text)
 
 
-def test_alloy_collects_exactly_the_five_windows_collectors():
+def test_alloy_collects_exactly_the_six_windows_collectors():
     cfg = strip_alloy(CONFIG.read_text(encoding="utf-8"))
     m = re.search(
         r'prometheus\.exporter\.windows\s+"\w+"\s*\{[^}]*enabled_collectors\s*=\s*\[(.*?)\]',
@@ -39,11 +39,13 @@ def test_alloy_collects_exactly_the_five_windows_collectors():
 
 
 # Every component the config may use. Each one was confirmed to have a reference page under
-# grafana.com/docs/alloy/latest/reference/components/ on 2026-11-26. `otelcol.processor.resource` is NOT here:
+# grafana.com/docs/alloy/latest/reference/components/ on 2026-11-26 (prometheus.relabel: documented there, added with
+# the process collector, ADR 0120). `otelcol.processor.resource` is NOT here:
 # its page is a 404 (it does not exist in Alloy; use otelcol.processor.transform).
 KNOWN_COMPONENTS = {
     "prometheus.exporter.windows",
     "prometheus.scrape",
+    "prometheus.relabel",
     "otelcol.receiver.prometheus",
     "otelcol.processor.transform",
     "otelcol.auth.basic",

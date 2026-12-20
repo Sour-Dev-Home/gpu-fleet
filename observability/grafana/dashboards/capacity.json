@@ -1,0 +1,111 @@
+{
+  "uid": "fleet-capacity",
+  "title": "Fleet PC capacity",
+  "description": "How much memory, CPU and GPU the desktop has left while several agents run (ADR 0120). Edit this file, not the UI. Import into Grafana Cloud with Dashboards > New > Import.",
+  "tags": ["fleet", "capacity"],
+  "editable": false,
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "1m",
+  "time": { "from": "now-3h", "to": "now" },
+  "timepicker": {},
+  "templating": {
+    "list": [
+      {
+        "name": "datasource", "label": "Data source", "type": "datasource", "query": "prometheus",
+        "current": {}, "hide": 0
+      },
+      {
+        "name": "reserve_gb", "label": "Reserve (GB)", "type": "textbox", "query": "4",
+        "description": "Memory kept free for the PC itself. Agents may only start heavy steps while free memory is above this.",
+        "current": { "text": "4", "value": "4" }, "hide": 0
+      }
+    ]
+  },
+  "annotations": { "list": [] },
+  "panels": [
+    {
+      "id": 1, "type": "stat", "title": "Free memory minus reserve",
+      "description": "Available physical memory minus the reserve. Positive: room for another heavy step. Negative: the PC is short.",
+      "gridPos": { "x": 0, "y": 0, "w": 6, "h": 5 },
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "targets": [{ "refId": "A", "expr": "(windows_memory_available_bytes - ${reserve_gb} * 1024 * 1024 * 1024) / 1024 / 1024 / 1024", "legendFormat": "GB of headroom" }],
+      "fieldConfig": { "defaults": {
+        "unit": "decgbytes", "decimals": 1,
+        "thresholds": { "mode": "absolute", "steps": [
+          { "color": "red", "value": null }, { "color": "yellow", "value": 0 }, { "color": "green", "value": 3 }
+        ] }
+      }, "overrides": [] },
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"] }, "colorMode": "background", "graphMode": "area", "textMode": "value_and_name" }
+    },
+    {
+      "id": 2, "type": "timeseries", "title": "Available memory vs reserve",
+      "description": "Physical memory the PC could hand out right now, against the reserve line. When the memory line dips under the reserve, agents are running too much at once.",
+      "gridPos": { "x": 6, "y": 0, "w": 18, "h": 9 },
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "targets": [
+        { "refId": "A", "expr": "windows_memory_available_bytes", "legendFormat": "Available memory" },
+        { "refId": "B", "expr": "vector(${reserve_gb} * 1024 * 1024 * 1024)", "legendFormat": "Reserve" }
+      ],
+      "fieldConfig": { "defaults": { "unit": "bytes", "min": 0, "custom": { "fillOpacity": 15, "lineWidth": 2 } },
+        "overrides": [
+          { "matcher": { "id": "byName", "options": "Reserve" }, "properties": [
+            { "id": "color", "value": { "mode": "fixed", "fixedColor": "red" } },
+            { "id": "custom.lineStyle", "value": { "fill": "dash", "dash": [10, 10] } },
+            { "id": "custom.fillOpacity", "value": 0 }
+          ] }
+        ] },
+      "options": { "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["min", "mean"] }, "tooltip": { "mode": "multi" } }
+    },
+    {
+      "id": 3, "type": "gauge", "title": "CPU busy now",
+      "description": "Share of CPU time spent on anything but idle, over the last 5 minutes.",
+      "gridPos": { "x": 0, "y": 5, "w": 6, "h": 4 },
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "targets": [{ "refId": "A", "expr": "100 * (1 - avg(rate(windows_cpu_time_total{mode=\"idle\"}[5m])))", "legendFormat": "CPU busy" }],
+      "fieldConfig": { "defaults": {
+        "unit": "percent", "min": 0, "max": 100,
+        "thresholds": { "mode": "absolute", "steps": [
+          { "color": "green", "value": null }, { "color": "yellow", "value": 70 }, { "color": "red", "value": 90 }
+        ] }
+      }, "overrides": [] },
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"] } }
+    },
+    {
+      "id": 4, "type": "timeseries", "title": "Memory held by program (private working set)",
+      "description": "Memory each kind of program holds for itself, stacked. Shows who takes the memory when agents run checks, builds or Ghidra. Grouped by program family (the list in observability/process-families.json).",
+      "gridPos": { "x": 0, "y": 9, "w": 24, "h": 10 },
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "targets": [{ "refId": "A", "expr": "sum by (family) (label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(windows_process_working_set_private_bytes, \"family\", \"claude\", \"process\", \"(?i)(claude)(#[0-9]+)?\"), \"family\", \"node\", \"process\", \"(?i)(node)(#[0-9]+)?\"), \"family\", \"python\", \"process\", \"(?i)(python|pytest|uv)(#[0-9]+)?\"), \"family\", \"dotnet\", \"process\", \"(?i)(dotnet|msbuild|vbcscompiler|testhost)(#[0-9]+)?\"), \"family\", \"java\", \"process\", \"(?i)(java)(#[0-9]+)?\"), \"family\", \"postgres\", \"process\", \"(?i)(postgres)(#[0-9]+)?\"), \"family\", \"docker\", \"process\", \"(?i)(com[.]docker[.]backend|vmmem|vmmemwsl)(#[0-9]+)?\"), \"family\", \"ollama\", \"process\", \"(?i)(ollama)(#[0-9]+)?\"), \"family\", \"shell\", \"process\", \"(?i)(pwsh|powershell|bash)(#[0-9]+)?\"), \"family\", \"other\", \"family\", \"^$\"))", "legendFormat": "{{family}}" }],
+      "fieldConfig": { "defaults": { "unit": "bytes", "min": 0, "custom": { "fillOpacity": 70, "lineWidth": 1, "stacking": { "mode": "normal", "group": "A" } } }, "overrides": [] },
+      "options": { "legend": { "displayMode": "table", "placement": "right", "calcs": ["max", "lastNotNull"] }, "tooltip": { "mode": "multi", "sort": "desc" } }
+    },
+    {
+      "id": 5, "type": "timeseries", "title": "CPU busy over time",
+      "description": "Percent of CPU time not idle, averaged over all cores.",
+      "gridPos": { "x": 0, "y": 19, "w": 12, "h": 8 },
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "targets": [{ "refId": "A", "expr": "100 * (1 - avg(rate(windows_cpu_time_total{mode=\"idle\"}[5m])))", "legendFormat": "CPU busy" }],
+      "fieldConfig": { "defaults": { "unit": "percent", "min": 0, "max": 100, "custom": { "fillOpacity": 15, "lineWidth": 2 } }, "overrides": [] },
+      "options": { "legend": { "displayMode": "list", "placement": "bottom", "calcs": [] }, "tooltip": { "mode": "multi" } }
+    },
+    {
+      "id": 6, "type": "timeseries", "title": "GPU dedicated memory in use",
+      "description": "Video memory in use on each graphics adapter (the large one is the card the local models use).",
+      "gridPos": { "x": 12, "y": 19, "w": 12, "h": 8 },
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "targets": [{ "refId": "A", "expr": "sum by (luid) (windows_gpu_adapter_memory_dedicated_bytes)", "legendFormat": "adapter {{luid}}" }],
+      "fieldConfig": { "defaults": { "unit": "bytes", "min": 0, "custom": { "fillOpacity": 15, "lineWidth": 2 } }, "overrides": [] },
+      "options": { "legend": { "displayMode": "list", "placement": "bottom", "calcs": [] }, "tooltip": { "mode": "multi" } }
+    },
+    {
+      "id": 7, "type": "timeseries", "title": "Running programs by kind",
+      "description": "How many processes of each kind are running (claude, node, python, dotnet, java ...).",
+      "gridPos": { "x": 0, "y": 27, "w": 24, "h": 8 },
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "targets": [{ "refId": "A", "expr": "count by (process) (windows_process_working_set_private_bytes)", "legendFormat": "{{process}}" }],
+      "fieldConfig": { "defaults": { "unit": "short", "min": 0, "custom": { "fillOpacity": 0, "lineWidth": 2 } }, "overrides": [] },
+      "options": { "legend": { "displayMode": "table", "placement": "right", "calcs": ["max"] }, "tooltip": { "mode": "multi", "sort": "desc" } }
+    }
+  ]
+}

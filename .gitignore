@@ -281,3 +281,6 @@ docs/decision-map.html
 
 # Subagent-driven development scratch (ledgers, briefs, reports): local only
 .superpowers/
+
+# Local memory measurements (scripts/measure-step.ps1, ADR 0120)
+.measure/
