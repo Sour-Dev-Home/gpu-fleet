@@ -719,3 +719,82 @@ named in the entry.
   per release, a broker compromise could force a downgrade to an older real release, and a long-running worker stays
   on the old version until restarted. Rejected: following the latest GitHub release and a background updater.
   [0095](adr/0095-worker-updates-from-a-broker-announced-release.md)
+
+## Agent jobs and capacity
+
+Added 2026-12-20 for ADRs 0117-0124.
+The trigger: on 2026-12-18 the desktop's free memory fell to about 4 GB of 31 GB while several Claude Code agents
+worked beside the game and the browser, and Claude Code killed background jobs twice. The answer is in two parts:
+move agent work to the laptop as fleet jobs, and admit the heavy steps only when measured memory allows. Numbers
+come from the [learning log](learning-log.md) (2026-12-19 and 2026-12-20) and the ADRs. Each entry names what we give up.
+
+### Agent jobs
+
+- **Where do agent briefs run?** Chosen: a new `agent-brief` job type, leased like any job, run on the laptop as
+  headless Claude Code in auto mode with the project's own config, in a named worktree. The brief and the hand-back
+  are `derived` text, so they cross the tailnet by SSH and the broker holds only hashes. Give up: the desktop must be on
+  to hand a job over or take its hand-back, a job type and a worker loop to build, and a Ghidra rebuild of about 10
+  minutes per machine after a build-script change. Claude usage does not move, since all
+  machines share one subscription. Rejected: a laptop session taking briefs by message, SSH from the main session,
+  homelab or cloud machines first, code-only jobs (3 of 16 recent agents, too little relief).
+  [0117](adr/0117-claude-agent-briefs-run-as-fleet-jobs.md)
+- **What if the agent fails after it ran?** Chosen: the job completes with a failed hand-back and a reason code,
+  not a broker failure. A `derived`-only token cannot end a job at the broker, so every broker failure would rerun the
+  agent on a new branch, up to three times, each able to open an auto-merge PR. Give up: the broker's own view of the
+  failure, since the job reads `done` there. Rejected: `/fail` with retries, and letting a `derived` token end a job.
+  [0117](adr/0117-claude-agent-briefs-run-as-fleet-jobs.md)
+- **When is an agent job done?** Chosen: `done` only with a PR for the branch and a passed check; otherwise `failed`
+  with `not_delivered` or `check_failed`. A profile preflight (short probe commands, 60 s each) fails a job in seconds
+  with `setup` when a tool is missing. The first real job ran 22 minutes and delivered nothing, yet read `done`.
+  Give up: a job that rightly ends without a PR reads as failed, and a setup fault is not retried elsewhere by itself.
+  Rejected: `done` on the hand-back stamp alone, a broker retry on another worker.
+  [0119](adr/0119-a-job-is-done-only-when-it-delivered-and-a-preflight-checks-the-machine.md)
+- **When does the preflight run?** Chosen: also once at worker start and after a profile reload, in the profile's
+  repo, as warnings only. A stale PATH then shows in the start-up log within seconds, not when the first job arrives
+  hours later. Give up: a broken profile does not stop the worker, the start-up run uses the checkout rather than a
+  fresh worktree, and only the last 200 characters of one output line are logged. Rejected: exiting on a failure
+  (a restart costs the vault password), and per-job checks only.
+  [0123](adr/0123-preflight-also-runs-at-worker-start.md)
+- **Does an edited profile need a restart?** Chosen: the worker checks the file's stat at each job start, re-reads
+  it on change and keeps the last good set on a bad edit, with one warning. Give up: a change to the set of
+  profiles, their holds or the token still needs a restart, because the broker routes by what was advertised at
+  start. Rejected: a file-watcher thread, a reload signal (Windows has none), reloading the token.
+  [0121](adr/0121-agent-profile-edits-apply-from-the-next-job.md)
+- **Where is a worker token made?** Chosen: on the worker's own machine; the desktop registers only its SHA-256
+  (`registry.ps1 add -Sha256`). The secret never crosses machines, chat or network, and the hash is not secret. Give
+  up: the desktop cannot check that a hash belongs to a real token, so a typo costs one failed worker start.
+  Rejected: making the token on the desktop and copying it over.
+  [0118](adr/0118-a-worker-token-is-made-on-its-own-machine.md)
+- **What cleans up after a job?** A job's C# build left a compiler server running on the laptop, holding memory the
+  next job needs. Chosen: an optional `after_job` list in each profile (for Metaphor, `dotnet build-server shutdown`),
+  run in order, 30 s each, after the hand-back is delivered. A failure only warns and never changes the outcome. The
+  commands are skipped if another agent job is running. Run after delivery, not before: before, a worker that dies
+  mid-clean-up loses a finished job of up to 2 hours and re-leases it, possibly opening a duplicate PR. Give up: the
+  next lease waits up to 30 s per command, a broken clean-up is easy to miss in the log, each profile names its own
+  clean-up, and a server may outlive a job until the last overlapping job ends. Rejected: worker code that knows .NET,
+  failing the job when clean-up fails, killing `dotnet.exe` by name (it would kill the maintainer's own builds), and
+  an agent-side build flag (the agent can run any command). [0124](adr/0124-agent-profiles-clean-up-after-each-job.md)
+
+### Capacity
+
+- **How many agents fit on the desktop?** Chosen: limit by measured free memory, not a fixed count. Phase 1 measures
+  with a 2 s local sampler (the private working set by program family), our own charts, and per-process metrics in
+  Alloy. Findings: Claude itself is cheap (15 processes held 1.9 GB); the heavy steps are the problem. The full
+  `check.sh` cost about 2.5 GB (2,495 MB) over 26 min 28 s; a clean C# build cost 3.0 to 3.8 GB; an uncapped build started one
+  node per core (16) and ran the PC out of memory. Give up: one more phase before agents are limited, and charts we
+  maintain. Rejected: gating on a guessed cost, screenshots of Grafana Cloud, all-process metrics, a 5 s scrape.
+  [0120](adr/0120-agent-concurrency-follows-measured-memory.md)
+- **What decides whether a heavy step starts?** Chosen: a gate, `scripts/heavy`. It admits a step when free memory
+  minus a 4 GB reserve minus the cost of steps still warming up covers the step's measured cost plus 20%. It reads the
+  local counter (Grafana is a minute late), waits up to 20 minutes, then exits 75 and suggests the laptop. C# builds
+  get `-m:4 -nodeReuse:false`. A user-level hook denies unwrapped heavy commands. The shape is CloudWatch target
+  tracking with a warm-up and a cooldown. Give up: a step can be refused on a day with more room; a late-peaking step
+  can dip into the reserve; the cap costs some speed on an idle PC (2 min 09 s against 1 min 40 s, on different
+  machines); one more hook to keep. Rejected: a fixed count, a Windows Job Object limit, automatic overflow to the
+  laptop, gating inside the worker only. [0122](adr/0122-heavy-steps-wait-for-free-memory.md)
+- **Why is every gated step measured first?** Chosen: costs live in one file, and an unknown step is refused. The mod's
+  own full check on the laptop was measured at 4,130 MB over 919 s (5.0 GB with margin); a later job saw about
+  2.9 GB, one sample, so 5.0 GB stays until a clean re-measure. Give up: a new heavy step waits for a measurement
+  before it can run. Rejected: reserving the full cost for the whole run, and a Windows Job Object limit per step (a
+  hard cap kills the step instead of waiting, and measured costs vary by up to 20%).
+  [0122](adr/0122-heavy-steps-wait-for-free-memory.md)
