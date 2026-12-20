@@ -83,6 +83,28 @@ def head(path: Path) -> str:
     return r.stdout.strip() if r.returncode == 0 else ""
 
 
+def save_and_push(path: Path, branch: str | None) -> bool:
+    """ADR 0129, a job that stops for a decision: commit what the agent left uncommitted (hooks skipped: this is a
+    snapshot, not a deliverable) and push the job branch, so the work is safe while the question waits. Never raises;
+    False when the push did not go (no remote, no network). No PR is opened here."""
+    try:
+        _git("-C", str(path), "add", "-A")
+        if _git("-C", str(path), "status", "--porcelain").stdout.strip():
+            _git(
+                "-C",
+                str(path),
+                "commit",
+                "--quiet",
+                "--no-verify",
+                "-m",
+                "wip: work so far, stopped for a decision",
+            )
+        target = f"HEAD:refs/heads/{branch}" if branch else "HEAD"
+        return _git("-C", str(path), "push", "--quiet", "origin", target).returncode == 0
+    except JobFailed:  # a git timeout
+        return False
+
+
 def remove(repo: Path, path: Path) -> bool:
     """Remove a worktree; its branch stays."""
     return _git("-C", str(repo), "worktree", "remove", "--force", str(path)).returncode == 0

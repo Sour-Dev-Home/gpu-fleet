@@ -385,7 +385,7 @@ def test_a_brief_this_worker_cannot_run_is_bad_input(env, monkeypatch, raw_of, d
 
 def test_the_runner_declares_what_the_broker_matches_on(env, monkeypatch):
     runner, _repo, _base = make_runner(env, monkeypatch)
-    assert runner.prompt_versions == frozenset({"agent-v1"})
+    assert runner.prompt_versions == frozenset({"agent-v1", "agent-v2"})  # v1 drains (ADR 0129)
     assert runner.models == frozenset({"claude-sonnet", "claude-opus"})
     assert runner.holds == frozenset({"profile:demo"}) and runner.wants_input is True
 

@@ -344,6 +344,9 @@ class Worker:
                 # lifetime: it asks for the download, which still checks the hash. None when the
                 # store has no input to give (the local DirStore): the runner then refuses.
                 extra = {"fetch_input": getattr(store, "fetch_input_to", None)}
+                if getattr(target, "wants_progress", False):
+                    # ADR 0129: the agent runner reports progress through the store (a tailnet store has it)
+                    extra["send_progress"] = getattr(store, "send_progress", None)
                 if getattr(target, "wants_context", False):
                     # Such a runner reads the job's context through the store too (a render chunk,
                     # ADR 0094). Pass 1 has none and is called exactly as before.

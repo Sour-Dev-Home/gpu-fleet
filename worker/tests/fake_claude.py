@@ -48,8 +48,40 @@ if mode == "usage-limit":
     print(json.dumps({"type": "result", "subtype": "success", "is_error": True,
                       "result": "Claude AI usage limit reached", "session_id": session}))  # fmt: skip
     sys.exit(1)
+if mode == "slow":
+    # a transcript the way Claude Code keeps one, with a secret in a tool input, then a pause for the progress reports
+    folder = Path(os.environ["CLAUDE_CONFIG_DIR"]) / "projects" / "some-encoded-cwd"
+    folder.mkdir(parents=True, exist_ok=True)
+    tool = lambda name, inp: {
+        "type": "assistant",
+        "message": {"content": [{"type": "tool_use", "name": name, "input": inp}]},
+    }
+    lines = [tool("Bash", {"command": "echo SECRET-MARKER"}),
+             tool("TodoWrite", {"todos": [{"content": "wire the thing", "status": "in_progress", "activeForm": "x"}]}),
+             tool("Edit", {"new_string": "SECRET-MARKER"})]  # fmt: skip
+    (folder / f"{session}.jsonl").write_text(
+        "\n".join(json.dumps(x) for x in lines) + "\n", encoding="utf-8"
+    )
+    time.sleep(float(os.environ.get("FAKE_CLAUDE_SLEEP", "1")))
+    mode = "ok"
 n = len(list(Path(".").glob("agent-*.txt")))
 Path(f"agent-{n}.txt").write_text("work\n", encoding="utf-8")
+if mode in ("decision", "bad-decision"):
+    # the agent commits one file and leaves another uncommitted, then stops to ask
+    subprocess.run(["git", "add", "agent-0.txt"], check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "wip: fake agent work"], check=True)
+    Path("notes.md").write_text("found something\n", encoding="utf-8")
+    decision = {"question": "Use the cheap or the exact method?", "options": ["cheap", "exact"],
+                "recommendation": "exact", "context": "exact costs two more hours"}  # fmt: skip
+    if mode == "bad-decision":
+        decision["options"] = []
+    print(json.dumps({
+        "type": "result", "subtype": "success", "is_error": False, "result": "asking", "session_id": session,
+        "structured_output": {"check": {"passed": False, "summary": "not run"}, "denied_calls": [],
+                              "report": "stopped to ask", "decision": decision},
+        "permission_denials": [],
+    }))  # fmt: skip
+    sys.exit(0)
 if mode in ("ok", "denied-call", "check-failed") or (mode == "stamp-on-resume" and resumed):
     Path(".stamp").write_text("stamped\n", encoding="utf-8")
 subprocess.run(["git", "add", "-A"], check=True)

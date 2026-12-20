@@ -132,3 +132,14 @@ class TailnetStore:
             except TailnetError as e:
                 raise TransientError(f"hand-back copy failed ({e})") from None
         self.declared = (hashlib.sha256(data).hexdigest(), len(data))
+
+    def send_progress(self, data: bytes) -> None:
+        """ADR 0129: `<job_id>.progress.json` into the same inbox. Not the result: nothing is declared, and a
+        failure raises TailnetError for the reporter to log and skip."""
+        job_id = self.lease.job.job_id
+        if not SAFE_NAME.fullmatch(job_id):
+            raise ValueError("job id is not a safe file name")
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / "progress.json"
+            src.write_bytes(data)
+            self.tailnet.send(src, f"{job_id}.progress.json")

@@ -24,7 +24,7 @@ from pathlib import Path
 from ..describe import _LIMIT, child_env
 from ..loop import JobFailed, Runner
 from ..protocol import Job
-from . import builds, worktree
+from . import builds, progress, worktree
 from .brief import BadBrief, Brief, parse_brief
 from .github import gh_pr
 from .proc import run_command
@@ -33,7 +33,8 @@ from .tailnet import SAFE_NAME
 
 log = logging.getLogger(__name__)
 
-PROMPT_VERSION = "agent-v1"
+PROMPT_VERSION = "agent-v2"  # ADR 0129: the preamble gained the decision policy
+ACCEPTED_VERSIONS = frozenset({"agent-v1", PROMPT_VERSION})  # agent-v1 jobs still drain
 MODEL_ALIASES = {
     "claude-sonnet": "sonnet",
     "claude-opus": "opus",
@@ -59,6 +60,22 @@ ANSWER_SCHEMA = {
         },
         "denied_calls": {"type": "array", "items": {"type": "string"}},
         "report": {"type": "string"},
+        # ADR 0129: set only to stop and ask; the worker then pushes the work so far and opens no PR
+        "decision": {
+            "type": "object",
+            "properties": {
+                "question": {"type": "string", "maxLength": 1000},
+                "options": {
+                    "type": "array",
+                    "items": {"type": "string", "maxLength": 500},
+                    "minItems": 1,
+                    "maxItems": 6,
+                },
+                "recommendation": {"type": "string", "maxLength": 1000},
+                "context": {"type": "string", "maxLength": 4000},
+            },
+            "required": ["question", "options", "recommendation", "context"],
+        },
     },
     "required": ["check", "denied_calls", "report"],
 }
@@ -67,8 +84,34 @@ PREAMBLE = (
     "subagent of the project's main session would: commit, run `{check}`, and open the PR the project's way. A "
     "denied tool call comes back to you as an error: adapt, and list each one in denied_calls. Your final answer "
     "fills the JSON schema you were given: whether the check passed and a one-line summary, the denied calls, and "
-    "your report.\n\n"
+    "your report. Decide within the brief's stated bounds. For anything outside them, or when the options differ "
+    "in cost, data class, scope or a hard-to-undo step, do not guess: stop and fill the optional `decision` "
+    "field (question, options, your recommendation, context). Your work so far is pushed without a PR and "
+    "the maintainer's answer resumes this session.\n\n"
 )
+DECISION_FIELDS = {"question": 1000, "recommendation": 1000, "context": 4000}
+MAX_OPTIONS, MAX_OPTION_CHARS = 6, 500
+
+
+def parse_decision(raw: object) -> dict | None:
+    """The `decision` object with only its four fields, or None when it breaks the schema's types or caps."""
+    if not isinstance(raw, dict):
+        return None
+    out: dict = {}
+    for name, cap in DECISION_FIELDS.items():
+        value = raw.get(name)
+        if not isinstance(value, str) or len(value) > cap:
+            return None
+        out[name] = value
+    options = raw.get("options")
+    if (
+        not isinstance(options, list)
+        or not 1 <= len(options) <= MAX_OPTIONS
+        or not all(isinstance(o, str) and len(o) <= MAX_OPTION_CHARS for o in options)
+    ):
+        return None
+    out["options"] = options
+    return {k: out[k] for k in ("question", "options", "recommendation", "context")}
 
 
 def agent_env(profile: Profile) -> dict[str, str]:
@@ -357,8 +400,10 @@ def _settle_checks(
 
 
 def _handback(job: Job, brief: Brief, profile: Profile, doc: dict, path: Path, session: str, pr: dict | None,
-              stamp: dict | None, worker: str, waited_seconds: float, outcome: str, reason: str | None) -> bytes:  # fmt: skip
-    """The job's result. outcome "done", or "failed" with a reason code, a `[a-z_]` code and never text: a
+              stamp: dict | None, worker: str, waited_seconds: float, outcome: str, reason: str | None,
+              decision: dict | None = None, pushed: bool = False) -> bytes:  # fmt: skip
+    """The job's result. outcome "done", "needs_decision" (ADR 0129: the `decision` and whether the work was pushed
+    are added, the reason is null), or "failed" with a reason code, a `[a-z_]` code and never text: a
     FAIL_REASONS name, or setup / not_delivered / check_failed (ADR 0119). A failure
     after the worktree exists completes the job with this instead of a /fail, so it is not rerun on a new branch and
     a follow-up can resume its session. stamp is None when the hand-back checks never ran."""
@@ -395,6 +440,8 @@ def _handback(job: Job, brief: Brief, profile: Profile, doc: dict, path: Path, s
         "outcome": outcome,
         "reason": reason,
     }
+    if outcome == "needs_decision":
+        out["decision"], out["pushed"] = decision, pushed
     return json.dumps(out, ensure_ascii=False, indent=2).encode("utf-8")
 
 
@@ -404,6 +451,7 @@ def make_agent(
     pr_lookup: Callable[[Path], dict | None] = gh_pr,
     worker_name: str | None = None,
     clock: Callable[[], float] = time.monotonic,
+    progress_interval: float = progress.INTERVAL_SECONDS,
 ) -> Runner:
     # A ProfileSource re-reads an edited file; each job takes one snapshot, so an edit applies from the next job
     # (ADR 0121). The advertised holds below come from the profiles at start: changing a hold needs a restart.
@@ -434,12 +482,13 @@ def make_agent(
         keepalive: Callable[[], None],
         /,
         fetch_input: Callable[[Path], None] | None = None,
+        send_progress: Callable[[bytes], None] | None = None,
     ) -> bytes:
         ctx: dict = {}  # filled once the job has a profile and a worktree path
         with running_lock:
             running[0] += 1
         try:
-            return _run(job, keepalive, fetch_input, ctx)
+            return _run(job, keepalive, fetch_input, send_progress, ctx)
         finally:
             with running_lock:
                 running[0] -= 1
@@ -466,6 +515,7 @@ def make_agent(
         job: Job,
         keepalive: Callable[[], None],
         fetch_input: Callable[[Path], None] | None,
+        send_progress: Callable[[bytes], None] | None,
         ctx: dict,
     ) -> bytes:
         before = version()
@@ -517,8 +567,10 @@ def make_agent(
                     "bad_input", "no kept worktree for the job followed up", retryable=False
                 )
             path, session, branch = Path(entry["path"]), entry["session_id"], entry.get("branch")
+            base = entry.get("base")  # a follow-up brief names none: the first attempt recorded it
             fresh = False
         else:
+            base = brief.base_commit
             path, branch = worktree.add(
                 profile.repo, profile.worktrees, job.job_id, brief.base_commit, profile.hooks_path
             )
@@ -527,7 +579,7 @@ def make_agent(
         ctx.update(profile=profile, path=path)
         # an attempt of its own: a rerun or a follow-up never merges into an older record (its PR, its outcome)
         attempt = registry.add(job.job_id, path=str(path), branch=branch, session_id=session, profile=profile.name,
-                               model=job.model, repo=str(profile.repo), follow_up_of=brief.follow_up_of)  # fmt: skip
+                               model=job.model, repo=str(profile.repo), follow_up_of=brief.follow_up_of, base=base)  # fmt: skip
 
         def abandon() -> None:
             """claude never ran in this attempt: forget it and, for a fresh worktree, remove it and its branch."""
@@ -598,8 +650,9 @@ def make_agent(
         waited = [0.0]  # seconds at the usage limit, kept as they pass
         seen: dict = {"doc": {}, "stamp": None}
 
-        def finish(outcome: str, reason: str | None, *, delivery: bool = False) -> bytes:
-            pr = pr_lookup(path)
+        def finish(outcome: str, reason: str | None, *, delivery: bool = False, decision: dict | None = None,
+                   pushed: bool = False) -> bytes:  # fmt: skip
+            pr = None if decision else pr_lookup(path)  # a decision opens no PR
             if (
                 delivery
             ):  # "done" is a PR and a passed check; the one gh lookup decides which failure it is
@@ -617,46 +670,74 @@ def make_agent(
                 "agent session ended", extra={"job_id": job.job_id, "status": reason or outcome}
             )
             return _handback(job, brief, profile, seen["doc"], path, session, pr, seen["stamp"], name, waited[0],
-                             outcome, reason)  # fmt: skip
+                             outcome, reason, decision, pushed)  # fmt: skip
 
-        # Spec failure table: from here a failure completes the job with a failure hand-back, so it is not rerun on a
-        # new branch (each able to open a PR) and a follow-up can resume the session. Two exceptions fail it instead:
-        # claude never started (nothing to keep), and the usage limit past its wait (capacity, not the brief).
-        try:
-            seen["doc"] = _claude(profile, job.model, session, path, prompt, deadline, clock, resume,
-                                  waited=waited)  # fmt: skip
-        except ClaudeNotStarted:
-            abandon()
-            raise
-        except UsageLimitExceeded:
-            raise  # the attempt stays recorded with its worktree; cleanup takes it after 7 days without a PR
-        except JobFailed as e:
-            return finish("failed", e.reason)
-        try:
-            keepalive()
-            _settle_checks(
-                job.job_id,
-                profile,
-                job.model,
-                session,
-                path,
-                deadline,
-                clock,
-                keepalive,
-                seen,
-                waited,
-            )
-        except UsageLimitExceeded:
-            raise
-        except JobFailed as e:
-            return finish("failed", e.reason)
-        if not seen["stamp"]["stamped"]:
-            return finish("failed", "bad_output")  # the checks still fail after MAX_RESUMES resumes
-        return finish("done", None, delivery=True)
+        def work() -> bytes:
+            # Spec failure table: from here a failure completes the job with a failure hand-back, so it is not rerun
+            # on a new branch (each able to open a PR) and a follow-up can resume the session. Two exceptions fail it
+            # instead: claude never started (nothing to keep), and the usage limit past its wait (capacity).
+            try:
+                seen["doc"] = _claude(profile, job.model, session, path, prompt, deadline, clock, resume,
+                                      waited=waited)  # fmt: skip
+            except ClaudeNotStarted:
+                abandon()
+                raise
+            except UsageLimitExceeded:
+                raise  # the attempt stays recorded with its worktree; cleanup takes it after 7 days without a PR
+            except JobFailed as e:
+                return finish("failed", e.reason)
+            answer = seen["doc"].get("structured_output")
+            if isinstance(answer, dict) and answer.get("decision") is not None:
+                # ADR 0129: the agent stopped to ask. Neither done nor failed: no PR, no checks, no resume loop.
+                decision = parse_decision(answer["decision"])
+                if decision is None:
+                    return finish("failed", "bad_output")
+                pushed = worktree.save_and_push(path, branch)
+                if not pushed:
+                    log.warning(
+                        "agent work could not be pushed for a decision",
+                        extra={"job_id": job.job_id},
+                    )
+                return finish("needs_decision", None, decision=decision, pushed=pushed)
+            try:
+                keepalive()
+                _settle_checks(
+                    job.job_id,
+                    profile,
+                    job.model,
+                    session,
+                    path,
+                    deadline,
+                    clock,
+                    keepalive,
+                    seen,
+                    waited,
+                )
+            except UsageLimitExceeded:
+                raise
+            except JobFailed as e:
+                return finish("failed", e.reason)
+            if not seen["stamp"]["stamped"]:
+                return finish(
+                    "failed", "bad_output"
+                )  # the checks still fail after MAX_RESUMES resumes
+            return finish("done", None, delivery=True)
 
-    agent.prompt_versions = frozenset({PROMPT_VERSION})
+        started = clock()
+        attempt_no = len(registry.attempts(job.job_id))
+
+        def build_report() -> bytes:
+            return progress.build_progress(job_id=job.job_id, attempt=attempt_no, elapsed=clock() - started,
+                                           config_dir=profile.claude_config_dir, session=session, cwd=path,
+                                           base=base)  # fmt: skip
+
+        with progress.reporting(build_report, send_progress, progress_interval, job.job_id):
+            return work()
+
+    agent.prompt_versions = ACCEPTED_VERSIONS
     agent.models = frozenset(MODEL_ALIASES)
     agent.wants_input = True
+    agent.wants_progress = True
     agent.after_delivery = after_delivery
     agent.holds = frozenset(
         {p.hold for p in at_start.values()}
