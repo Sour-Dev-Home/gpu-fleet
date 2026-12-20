@@ -2230,3 +2230,29 @@ target tracking: a metric, a target (free memory above a reserve), and scale-out
   preflight runs, and a test that keeps onboarding in step with `check.sh full`.
 - **Failure:** CI failed the gate PR on ruff EXE001 (a shebang without the executable bit): Windows has no x bit, so it
   passed locally. Guard: the `check-shebang-scripts-are-executable` pre-commit hook for Python files reads the git mode.
+
+## 2026-12-20: the first agent job that went all the way (ADR 0123)
+
+Built: the preflight also runs at worker start (ADR 0123, #249); the mod's own full check is a gated step of its own
+(5.0 GB, #248); `fleet-agent list` shows recent agent jobs from the desktop without asking the laptop (#250). The
+Metaphor mod made Node required and added `onboard.ps1 -Check` (its #2316, PR #2318), which the laptop's preflight now
+runs.
+
+- **Job 2 failed, correctly.** The brief asked the agent to stop if the module had nothing to dispose; it found
+  nothing and stopped after about a minute, with no commits. ADR 0119 labelled it `failed: not_delivered`, not a false
+  `done`, and the structured fields (unchanged head commit, no denied calls, the worker's one-line check note) told
+  "stopped by design" apart from "crashed" without reading the agent's prose. The issue was closed as not planned.
+- **Job 3 went all the way:** a fix, the mod's full check on the laptop, and a pull request with auto-merge on, in
+  19 min 16 s of agent time; the check itself ran about 13 min. Free memory fell from 20.2 GB to 17.3 GB at the lowest
+  (about 2.9 GB, during the check's WSL stage), below the 4.1 GB measured before the mod capped its own build at 4
+  nodes. One sample, and a smoke test overlapped part of it, so the gate keeps 5.0 GB until a clean re-measure.
+- **Failure caught before it shipped:** to make the new tools check safe on jobs based on older commits (whose
+  `onboard.ps1` has no `-Check`), the preflight step searches the script for the switch first. My pattern
+  `\[switch\]\$Check` missed the space in `[switch] $Check`, so the step would have skipped on every job: a check that
+  never runs looks exactly like one that passes. The smoke run on a current commit caught it; the pattern is now
+  `\[switch\]\s*\$Check`. Lesson: smoke-test a guard on the case where it must fire, not only where it must skip.
+- **Failure, three times:** builders edited files through `sed -i` or inline Python despite the rule and the briefs.
+  Repeating the rule did not stop it, so a user-level hook now refuses in-place `sed`/`perl` edits and inline Python
+  that writes files, with 30 allow and deny cases (text that only mentions `sed -i`, such as a commit message, passes).
+- **Leftover process:** the job's build left a C# compiler server (`VBCSCompiler`) running; `-nodeReuse:false` stops
+  MSBuild's nodes, not that server. Next: a per-profile clean-up step after each job (ADR 0124).
