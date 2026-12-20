@@ -121,6 +121,57 @@ def test_compare_bar_width_follows_the_drop_not_the_tree_peak(tmp_path):
     assert len(widths) == 2 and widths[0] == widths[1]
 
 
+# Under Git Bash, MSYS breaks the Windows parent links, so the step's own tree reads ~0 while free memory really falls.
+UNTRACKED = f"""{HEAD}
+2026-12-19T10:00:00.0000000+01:00,1,20000,32000,1,5,400,300,8000
+2026-12-19T10:00:30.0000000+01:00,4,15900,32000,2,80,500,300,12100
+2026-12-19T10:01:00.0000000+01:00,2,19000,32000,1,10,450,300,8000
+"""
+NOTE = (
+    "this step's own processes can't be tracked under Git Bash; the cost is the drop in free memory"
+)
+
+
+def html_of(tmp_path, name, text, args=(), page=None):
+    out = render(tmp_path, write(tmp_path, name, text), args=args)
+    return (out / (page or name.split("-2026")[0] + "-light.html")).read_text(encoding="utf-8")
+
+
+def test_a_step_whose_own_processes_cannot_be_tracked_is_costed_by_the_free_memory_drop(tmp_path):
+    html = html_of(tmp_path, "mod-check-20261219-100000.csv", UNTRACKED)
+    assert "this step: cost 4.0 GB" in html  # 20000 - 15900 = 4100 MB
+    assert NOTE in html
+    assert "peak 4 MB" not in html and "this step: peak" not in html
+    assert 'data-series="tree"' not in html  # the flat line near zero would mislead
+
+
+def test_a_normal_csv_keeps_the_peak_label_and_has_no_note(tmp_path):
+    html = html_of(tmp_path, "check-20261219-100000.csv", CSV)
+    assert "this step: peak 5.9 GB" in html and NOTE not in html
+
+
+def test_cost_option_forces_either_reading(tmp_path):
+    html = html_of(tmp_path, "mod-check-20261219-100000.csv", UNTRACKED, args=["--cost", "tree"])
+    assert "this step: peak 4 MB" in html and NOTE not in html
+    html = html_of(tmp_path, "check-20261219-100000.csv", CSV, args=["--cost", "free-drop"])
+    assert "this step: cost 10.7 GB" in html and NOTE in html
+
+
+def test_compare_says_not_tracked_instead_of_a_near_zero_own_peak(tmp_path):
+    html = html_of(
+        tmp_path,
+        "mod-check-20261219-100000.csv",
+        UNTRACKED,
+        args=["--compare"],
+        page="compare-light.html",
+    )
+    assert (
+        "4.0 GB" in html
+        and "own processes: not tracked" in html
+        and "own processes: 4 MB" not in html
+    )
+
+
 def test_an_older_csv_without_total_ram_still_draws(tmp_path):
     text = "\n".join(r.replace(",32000", "") for r in CSV.strip().splitlines()).replace(
         ",total_mb", ""

@@ -3,6 +3,7 @@
 //                                                                   with the PC's available memory and a reserve line
 //   node review/tools/measure-chart.mjs --compare a.csv b.csv ...  one bar per run: the drop in free memory, and its time
 //   options: --reserve <GB> (default 4)   --out <dir> (default .measure/charts)   --no-png (HTML only; Edge not needed)
+//            --cost auto|tree|free-drop (default auto: a step whose own peak is under 10% of the free-memory drop is costed by the drop)
 // The HTML holds an inline SVG and no absolute paths. The PNG is taken by headless Edge through cdp.mjs.
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
@@ -23,7 +24,19 @@ export function labelOf(path) {
   return basename(path).replace(/\.csv$/i, "").replace(/-\d{8}-\d{6}$/, "");
 }
 
-export function parseCsv(text, label = "run") {
+// Whose number is the step's cost? Under Git Bash, MSYS breaks the Windows parent links, so the step's own process
+// tree reads near zero while free memory really falls. "auto": the tree peak under 10% of a drop of at least 512 MB
+// means the tree was not tracked (a real tracked step is well above that: a C# build's tree was ~80% of its drop).
+// A step that really keeps its memory outside the tree (Docker's VM) can trip it, so --cost tree / free-drop override.
+export const UNTRACKED_RATIO = 0.1, UNTRACKED_MIN_DROP_MB = 512;
+export function isUntracked(run, cost = "auto") {
+  if (cost === "free-drop") return true;
+  if (cost === "tree") return false;
+  return run.drop >= UNTRACKED_MIN_DROP_MB && run.peakTree < UNTRACKED_RATIO * run.drop;
+}
+export const UNTRACKED_NOTE = "this step's own processes can't be tracked under Git Bash; the cost is the drop in free memory";
+
+export function parseCsv(text, label = "run", cost = "auto") {
   const lines = text.replace(/^﻿/, "").split(/\r?\n/).filter(l => l.trim());
   const cells = l => l.split(",").map(c => c.trim().replace(/^"|"$/g, ""));
   const head = cells(lines[0]);
@@ -36,7 +49,7 @@ export function parseCsv(text, label = "run") {
   const families = head.filter(h => h.endsWith("_ws_mb") && !FIXED.has(h)).map(h => h.slice(0, -6));
   const t0 = rows[0]?.timestamp ?? 0;
   const t = rows.map(r => (r.timestamp - t0) / 1000);
-  return {
+  const run = {
     label, rows, t, families,
     duration: t.length ? t[t.length - 1] : 0,
     peakTree: Math.max(0, ...rows.map(r => r.tree_ws_mb || 0)),
@@ -45,6 +58,8 @@ export function parseCsv(text, label = "run") {
     // the process tree: MSYS-orphaned processes, Docker's VM)
     drop: Math.max(0, (rows[0]?.available_mb ?? 0) - Math.min(...rows.map(r => r.available_mb ?? Infinity))),
   };
+  run.untracked = isUntracked(run, cost);
+  return run;
 }
 
 const THEMES = {
@@ -128,11 +143,19 @@ export function buildChartHtml(run, { theme = "light", reserveGb = 4, width = 14
     `<text class="halo" data-peak="all" x="${px + side}" y="${py - 12}" text-anchor="${anchor}" style="font-weight:600">all programs on the PC: ${fmtGb(totals[pi])}</text>`;
   // the step's own memory (the started command and everything it started) is its own line with its own peak
   const tree = rows.map(r => r.tree_ws_mb || 0);
-  g += `<polyline data-series="tree" fill="none" stroke="${c.tree}" stroke-width="3.5" points="${run.t.map((t, i) => `${x(t)},${y(tree[i])}`).join(" ")}"/>`;
-  const ti = tree.reduce((b, v, i) => (v > tree[b] ? i : b), 0), tx = x(run.t[ti]), ty = y(tree[ti]);
-  const tflip = tx > m.l + pw - 260;
-  g += `<circle cx="${tx}" cy="${ty}" r="6" fill="${c.tree}" stroke="${c.bg}" stroke-width="2"/>` +
-    `<text class="halo" data-peak="step" x="${tx + (tflip ? -12 : 12)}" y="${ty - 14}" text-anchor="${tflip ? "end" : "start"}" style="font-weight:600;fill:${c.tree}">this step: peak ${fmtGb(tree[ti])}</text>`;
+  if (run.untracked) {
+    // the tree line is not drawn (flat near zero, it would mislead); the cost is the free-memory drop, marked at its lowest point
+    const li = avail.reduce((b, v, i) => (v < avail[b] ? i : b), 0), lx0 = x(run.t[li]), ly0 = y(avail[li]);
+    const lflip = lx0 > m.l + pw - 400;
+    g += `<circle cx="${lx0}" cy="${ly0}" r="6" fill="${c.tree}" stroke="${c.bg}" stroke-width="2"/>` +
+      `<text class="halo" data-peak="step" x="${lx0 + (lflip ? -12 : 12)}" y="${ly0 + 30}" text-anchor="${lflip ? "end" : "start"}" style="font-weight:600;fill:${c.tree}">this step: cost ${fmtGb(run.drop)} (drop in free memory)</text>`;
+  } else {
+    g += `<polyline data-series="tree" fill="none" stroke="${c.tree}" stroke-width="3.5" points="${run.t.map((t, i) => `${x(t)},${y(tree[i])}`).join(" ")}"/>`;
+    const ti = tree.reduce((b, v, i) => (v > tree[b] ? i : b), 0), tx = x(run.t[ti]), ty = y(tree[ti]);
+    const tflip = tx > m.l + pw - 260;
+    g += `<circle cx="${tx}" cy="${ty}" r="6" fill="${c.tree}" stroke="${c.bg}" stroke-width="2"/>` +
+      `<text class="halo" data-peak="step" x="${tx + (tflip ? -12 : 12)}" y="${ty - 14}" text-anchor="${tflip ? "end" : "start"}" style="font-weight:600;fill:${c.tree}">this step: peak ${fmtGb(tree[ti])}</text>`;
+  }
   // installed RAM: the stack plus the free line should end near it
   if (totalRam > 0) {
     g += `<line data-series="total" x1="${m.l}" x2="${m.l + pw}" y1="${y(totalRam)}" y2="${y(totalRam)}" stroke="${c.mute}" stroke-width="1.5"/>` +
@@ -140,7 +163,7 @@ export function buildChartHtml(run, { theme = "light", reserveGb = 4, width = 14
   }
   g += `<text class="mute" x="${m.l}" y="${m.t - 12}">GB of physical memory (private working set), by program, all processes on the PC</text>`;
   // legend: the lines are named here, not on the plot, so no label sits on the data
-  const items = [[c.line, "available memory (free)", ""], [c.tree, "this step", ""], [c.reserve, "reserve", "10 7"], ...(totalRam > 0 ? [[c.mute, "total RAM", ""]] : [])];
+  const items = [[c.line, "available memory (free)", ""], ...(run.untracked ? [] : [[c.tree, "this step", ""]]), [c.reserve, "reserve", "10 7"], ...(totalRam > 0 ? [[c.mute, "total RAM", ""]] : [])];
   let lx = m.l;
   for (const [col, name, dash] of items) {
     g += `<line x1="${lx}" x2="${lx + 34}" y1="104" y2="104" stroke="${col}" stroke-width="3"${dash ? ` stroke-dasharray="${dash}"` : ""}/>` +
@@ -148,8 +171,10 @@ export function buildChartHtml(run, { theme = "light", reserveGb = 4, width = 14
     lx += 42 + name.length * 8.6 + 28;
   }
   const head = `<text class="title" x="${m.l}" y="46">${esc(run.label)}</text>` +
-    `<text class="sub mute" x="${m.l}" y="76">${fmtDuration(run.duration)}, peak ${fmtGb(run.peakTree)} for the step and everything it started, ` +
-    `the PC never below ${fmtGb(Math.min(...avail))} free</text>`;
+    `<text class="sub mute" x="${m.l}" y="76">${fmtDuration(run.duration)}, ` +
+    (run.untracked ? `cost ${fmtGb(run.drop)} (the drop in free memory), ` : `peak ${fmtGb(run.peakTree)} for the step and everything it started, `) +
+    `the PC never below ${fmtGb(Math.min(...avail))} free</text>` +
+    (run.untracked ? `<text class="mute" x="${m.l}" y="132" style="font-size:14px">${esc(UNTRACKED_NOTE)}</text>` : "");
   return page(theme, width, height, head + g, `${run.label}: memory`);
 }
 
@@ -173,7 +198,7 @@ export function buildCompareHtml(runs, { theme = "light", width = 1440 } = {}) {
     g += `<text x="${m.l - 14}" y="${yy + bh / 2 + 5}" text-anchor="end">${esc(r.label)}</text>` +
       `<rect data-run="${esc(r.label)}" x="${m.l}" y="${yy}" width="${Math.max(w, 2)}" height="${bh}" fill="${c.ramp[theme === "light" ? 1 : 4]}"/>` +
       `<text x="${m.l + w + 12}" y="${yy + bh / 2 + 5}"><tspan style="font-weight:600">${fmtGb(r.drop)}</tspan> <tspan class="mute">in ${fmtDuration(r.duration)}</tspan></text>` +
-      `<text class="mute" style="font-size:13px" x="${m.l + w + 12}" y="${yy + bh / 2 + 24}">own processes: ${fmtGb(r.peakTree)}</text>`;
+      `<text class="mute" style="font-size:13px" x="${m.l + w + 12}" y="${yy + bh / 2 + 24}">own processes: ${r.untracked ? "not tracked (Git Bash)" : fmtGb(r.peakTree)}</text>`;
   });
   const head = `<text class="title" x="40" y="46">What each step costs the PC in memory</text>` +
     `<text class="sub mute" x="40" y="76">The drop in free physical memory from the start of the step to its lowest point, and how long it ran</text>`;
@@ -181,17 +206,19 @@ export function buildCompareHtml(runs, { theme = "light", width = 1440 } = {}) {
 }
 
 async function main(argv) {
-  const files = [], opt = { reserve: 4, out: ".measure/charts", png: true, compare: false };
+  const files = [], opt = { reserve: 4, out: ".measure/charts", png: true, compare: false, cost: "auto" };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === "--reserve") opt.reserve = Number(argv[++i]);
     else if (a === "--out") opt.out = argv[++i];
     else if (a === "--no-png") opt.png = false;
     else if (a === "--compare") opt.compare = true;
+    else if (a === "--cost") opt.cost = argv[++i];
     else files.push(a);
   }
   if (!files.length) throw new Error("give one or more CSV files from scripts/measure-step.ps1");
-  const runs = files.map(f => parseCsv(readFileSync(f, "utf8"), labelOf(f)));
+  if (!["auto", "tree", "free-drop"].includes(opt.cost)) throw new Error("--cost is auto, tree or free-drop");
+  const runs = files.map(f => parseCsv(readFileSync(f, "utf8"), labelOf(f), opt.cost));
   const out = resolve(opt.out);
   mkdirSync(out, { recursive: true });
   const jobs = [];
