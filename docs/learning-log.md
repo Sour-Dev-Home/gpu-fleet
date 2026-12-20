@@ -2256,3 +2256,30 @@ runs.
   that writes files, with 30 allow and deny cases (text that only mentions `sed -i`, such as a commit message, passes).
 - **Leftover process:** the job's build left a C# compiler server (`VBCSCompiler`) running; `-nodeReuse:false` stops
   MSBuild's nodes, not that server. Next: a per-profile clean-up step after each job (ADR 0124).
+
+## 2026-12-20: sessions queue their own jobs, and the laptop runs two at once (ADRs 0128-0131)
+
+Built: a local relay that submits agent jobs for Claude sessions (ADR 0128, #262); jobs that stop to ask a question
+and report progress every 5 min (ADR 0129, #264); admission by predicted memory plus `after` dependencies between jobs
+(ADR 0130, #265, broker revision 00043); and laptop jobs that read the local game install at a pinned build (ADR 0131,
+#267). Job 6 was the first job a session queued by itself; it merged as mod PR #2371.
+
+- **Numbers:** the laptop has 32.4 GB, 19.7 GB free at idle. After the 4 GB reserve and 5.25 GB per job (the mod's
+  full check plus the agent's own processes), two jobs fit and a third waits; the worker admitted its first job at
+  18.5 GB free. The game is about 86 GB; the build is held by Steam's "only update when I launch" setting and checked
+  by build id at every job, which is cheaper than hashing the 340 MB exe.
+- **Failure: a test that passed on Windows and failed on Linux CI.** A fake pre-commit hook that should reject a
+  commit was written without the executable bit; git on Linux silently skips such a hook, so the commit went through.
+  Fixed with `chmod 0o755`, and builder briefs now say so. Lesson: a hook that is not executable is a hook that does
+  not exist, and nothing says so.
+- **Failure, twice: a bad merge fused two rows of the ADR index into one line.** One reached main. A check now fails
+  on conflict markers and on any index line holding more than one ADR link.
+- **Failure: a worker restart dropped a running job.** The first Ctrl+C waits for running jobs, silently, for up to
+  20 minutes; that looks hung, so a second Ctrl+C followed and abandoned the job. The broker re-offered it when its
+  lease expired, under the same id, so no duplicate. The first Ctrl+C now names the jobs it waits for and warns that a
+  second one abandons them (#268). Lesson: a safe slow path has to say that it is slow.
+- **Failure caught in review of my own follow-up list: a guard that failed open.** Before pushing work for a decision,
+  the worker asks gh whether the job has a PR. `gh pr view` answers "nothing" both for "no PR" and for a gh error, so
+  an outage read as "no PR", and the work-in-progress commit could land on a branch whose PR has auto-merge on. An
+  empty answer is now confirmed by a query that tells the two apart; when gh cannot say, the question still goes out
+  and nothing is pushed. Lesson: a lookup that returns "nothing" on error makes every guard built on it fail open.
