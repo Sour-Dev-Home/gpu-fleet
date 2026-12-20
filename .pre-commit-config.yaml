@@ -6,6 +6,8 @@ repos:
         args: [--maxkb=500]
       - id: detect-private-key
       - id: check-merge-conflict
+      - id: check-shebang-scripts-are-executable  # ruff EXE001 on Linux CI; Windows has no x bit
+        types: [python]
       - id: end-of-file-fixer
       - id: trailing-whitespace
       - id: check-yaml
