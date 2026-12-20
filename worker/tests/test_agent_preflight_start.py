@@ -54,7 +54,41 @@ def test_the_output_in_the_warning_is_bounded(env, monkeypatch, caplog):  # noqa
     code = "import sys; print('x' * 5000); sys.exit(1)"
     start(env, monkeypatch, caplog, level=logging.WARNING, preflight=[[sys.executable, "-c", code]])
     (warn,) = messages(caplog, logging.WARNING)
-    assert len(warn) < 1000
+    assert "x" * 200 in warn and "x" * 201 not in warn
+
+
+def test_only_the_last_non_empty_output_line_is_logged(env, monkeypatch, caplog):  # noqa: F811
+    code = "import sys\nfor w in ('first', 'second', 'last'): print(w + '-' + 'out')\nprint()\nsys.exit(3)"
+    start(env, monkeypatch, caplog, level=logging.WARNING, preflight=[[sys.executable, "-c", code]])
+    (warn,) = messages(caplog, logging.WARNING)
+    assert "(last output: last-out)" in warn
+    assert "first-out" not in warn and "second-out" not in warn
+
+
+def test_a_did_not_start_failure_logs_no_output(env, monkeypatch, caplog):  # noqa: F811
+    start(env, monkeypatch, caplog, level=logging.WARNING, preflight=[MISSING])
+    (warn,) = messages(caplog, logging.WARNING)
+    assert "last output" not in warn
+
+
+def test_a_missing_repo_directory_warns_once_without_the_restart_hint(env, monkeypatch, caplog):  # noqa: F811
+    gone = env / "no-such-repo"
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", "ok")
+    path = write_profiles(env / "profiles.json", gone, env, preflight=[GOOD, MISSING])
+    calls = counting_run_command(monkeypatch)
+    with caplog.at_level(logging.INFO):
+        make_agent(load_profiles(path), pr_lookup=lambda wt: PR, worker_name="laptop")
+    (warn,) = messages(caplog, logging.WARNING)
+    assert f"repo directory not found: {gone}" in warn and "profile demo" in warn
+    assert "restarted" not in warn
+    assert calls == []
+
+
+def test_a_line_before_the_loop_says_how_many_profiles_and_the_time_limit(env, monkeypatch, caplog):  # noqa: F811
+    start(env, monkeypatch, caplog, preflight=[GOOD])
+    assert "running preflight for 1 profiles (up to 60 s per command)" in messages(
+        caplog, logging.INFO
+    )
 
 
 def test_passing_checks_log_one_info_line_with_the_count_and_version(env, monkeypatch, caplog):  # noqa: F811

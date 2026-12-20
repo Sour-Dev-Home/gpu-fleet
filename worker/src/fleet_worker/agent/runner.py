@@ -43,7 +43,9 @@ SETUP_FAULT_PAUSE_SECONDS = (
     600.0  # claude missing on this worker: stop leasing a while, the job goes elsewhere
 )
 PREFLIGHT_SECONDS = 60.0  # per preflight command
-START_OUTPUT_CHARS = 300  # the tail of a failing command's output kept in the start-up warning
+START_OUTPUT_CHARS = (
+    200  # the last output line of a non-zero exit, kept in the local start-up warning
+)
 CHECK_OUTPUT_CHARS = 4000  # per failed check, what a resume shows the agent
 ANSWER_SCHEMA = {
     "type": "object",
@@ -224,11 +226,8 @@ def _preflight_failure(
     if ran.timed_out:
         return f"timed out after {PREFLIGHT_SECONDS:g}s", "", False
     if ran.returncode != 0:
-        return (
-            f"exit {ran.returncode}",
-            (ran.stdout + ran.stderr)[-START_OUTPUT_CHARS:].strip(),
-            False,
-        )
+        lines = [ln.strip() for ln in (ran.stdout + ran.stderr).splitlines() if ln.strip()]
+        return f"exit {ran.returncode}", (lines[-1][-START_OUTPUT_CHARS:] if lines else ""), False
     return None
 
 
@@ -245,7 +244,19 @@ def run_preflight(profile: Profile, cwd: Path) -> str | None:
 def preflight_at_start(profiles: dict[str, Profile], version: str) -> None:
     """ADR 0123: run every profile's preflight once, in its repo (there is no job worktree yet), and say what
     happened. Only reports: a failure never stops the worker; the per-job preflight still fails those jobs."""
+    log.info(
+        "running preflight for %d profiles (up to %g s per command)",
+        len(profiles),
+        PREFLIGHT_SECONDS,
+    )
     for name, profile in profiles.items():
+        if not profile.repo.is_dir():
+            log.warning(
+                "preflight skipped at start: profile %s: repo directory not found: %s",
+                name,
+                profile.repo,
+            )
+            continue
         passed = 0
         for cmd in profile.preflight:
             failed = _preflight_failure(profile, cmd, profile.repo, catch_all=True)
