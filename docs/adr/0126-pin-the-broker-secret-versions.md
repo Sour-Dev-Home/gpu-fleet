@@ -1,6 +1,6 @@
 # 0126. Pin the broker's other secret versions in Terraform
 
-**Status:** Proposed
+**Status:** Accepted (maintainer, 2026-12-20)
 **Date:** 2026-12-20
 **Amends:** [0045](0045-pin-the-worker-registry-version.md), which pinned only the worker registry and left the
 admin and Grafana tokens at `latest`.
