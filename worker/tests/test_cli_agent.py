@@ -63,6 +63,22 @@ def test_a_broken_registry_does_not_stop_an_agent_worker(tmp_path):
     assert runner.holds == frozenset({"profile:demo"})
 
 
+def test_a_startup_preflight_failure_warns_but_the_worker_still_builds(tmp_path, caplog):
+    repo, _ = make_repo(tmp_path)
+    profiles = write_profiles(
+        tmp_path / "p.json", repo, tmp_path, preflight=[["no-such-tool-0b1c", "--version"]]
+    )
+    env = ENV | {"FLEET_AGENT_PROFILES": str(profiles), "FLEET_AGENT_SUBMITTER": "desktop",
+                 "FLEET_RESULTS_DIR": str(tmp_path / "r")}  # fmt: skip
+    with caplog.at_level("WARNING"):
+        worker, clients = cli.build(
+            cli.Config(env)
+        )  # build() is what main() calls before the first lease
+    with clients:
+        assert worker.broker.holds == ["profile:demo"]
+    assert any("preflight failed at start" in r.getMessage() for r in caplog.records)
+
+
 def test_the_cli_runner_sees_a_profile_edit_on_the_next_job(tmp_path, monkeypatch):
     """cli._agent must hand make_agent the ProfileSource, not a one-off dict (ADR 0121)."""
     import os
