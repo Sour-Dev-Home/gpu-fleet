@@ -362,6 +362,9 @@ state lives in an S3 bucket in the account whose free plan ends about late Janua
 inside the repository and never writes a plaintext file. It prints the size and SHA-256 of each file: note them, and copy
 the folder to a second place (a USB drive or the cloud drive: the files are encrypted).
 
+**Old backups.** Backups made with Windows PowerShell 5.1 from a UTF-8 console before the BOM fix start with a byte
+order mark (`EF BB BF`); restore now strips it.
+
 **Not covered.** `infra/aws/bootstrap` keeps its state in a local file (it creates the state bucket, so it cannot
 use it) and is not backed up. Its few resources (the bucket and its settings) are recoverable by `terraform import`,
 so a lost file costs an hour, not data.

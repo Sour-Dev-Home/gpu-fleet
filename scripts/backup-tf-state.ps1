@@ -77,7 +77,22 @@ function Start-Native([string]$Exe, [string]$ArgString, [bool]$RedirIn, [bool]$R
   $psi.UseShellExecute = $false
   $psi.RedirectStandardInput = $RedirIn
   $psi.RedirectStandardOutput = $RedirOut
-  [System.Diagnostics.Process]::Start($psi)
+  # Windows PowerShell 5.1 (.NET Framework) builds the child's stdin writer from the console input code page and
+  # writes that encoding's preamble first: under a UTF-8 console (chcp 65001, a pwsh 7 parent) every byte stream
+  # to age starts with a BOM. Only in that case, set a preamble-free encoding while the child starts and restore
+  # it afterwards; we write raw bytes to BaseStream, so the encoding never touches the data.
+  $oldIn = $null
+  if ($RedirIn -and $PSVersionTable.PSEdition -eq 'Desktop') {
+    try {
+      $cur = [Console]::InputEncoding
+      if ($cur.GetPreamble().Length -gt 0) {
+        $oldIn = $cur
+        [Console]::InputEncoding = New-Object System.Text.UTF8Encoding $false
+      }
+    } catch { $oldIn = $null }  # no console attached: nothing to inherit
+  }
+  try { [System.Diagnostics.Process]::Start($psi) }
+  finally { if ($oldIn) { [Console]::InputEncoding = $oldIn } }
 }
 
 # Copies raw bytes from one stream to another; returns how many.
@@ -98,6 +113,14 @@ if ($Restore) {
     $pAge = Start-Native $Age ("-d -i $(Quote $Identity) -o $(Quote $tmp) $(Quote $File)") $false $false
     $pAge.WaitForExit()
     if ($pAge.ExitCode -ne 0) { throw 'age -d failed' }
+    # Backups made by Windows PowerShell 5.1 under a UTF-8 console before the BOM fix start with EF BB BF. A state
+    # file never legitimately starts with one, and terraform rejects it: strip exactly one.
+    $bytes = [System.IO.File]::ReadAllBytes($tmp)
+    if ($bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF) {
+      $rest = New-Object byte[] ($bytes.Length - 3)
+      [Array]::Copy($bytes, 3, $rest, 0, $rest.Length)
+      [System.IO.File]::WriteAllBytes($tmp, $rest)
+    }
     $tf =Start-Native $Terraform ("`"-chdir=$Stack`" state push $(Quote $tmp)") $false $false
     $tf.WaitForExit()
     if ($tf.ExitCode -ne 0) { throw "terraform state push failed for $Stack" }

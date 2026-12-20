@@ -85,7 +85,7 @@ def shell(request):
     return request.param
 
 
-def run(shell, tools, tmp_path, args, **env):
+def run(shell, tools, tmp_path, args, pre="", post="", **env):
     temp = tmp_path / "temp"
     temp.mkdir(exist_ok=True)
     return subprocess.run(
@@ -94,7 +94,7 @@ def run(shell, tools, tmp_path, args, **env):
             "-NoProfile",
             "-NonInteractive",
             "-Command",
-            f"& '{SCRIPT}' {args} -Terraform '{tools['tf']}' -Age '{tools['age']}'; exit $LASTEXITCODE",
+            f"{pre}& '{SCRIPT}' {args} -Terraform '{tools['tf']}' -Age '{tools['age']}'{post}; exit $LASTEXITCODE",
         ],
         capture_output=True,
         text=True,
@@ -111,8 +111,21 @@ def run(shell, tools, tmp_path, args, **env):
     )
 
 
-def backup(shell, tools, tmp_path, dest, stacks="'infra/aws/fleet','infra/homelab'", **env):
-    return run(shell, tools, tmp_path, f"-OutDir '{dest}' -Stacks {stacks}", **env)
+def backup(
+    shell, tools, tmp_path, dest, stacks="'infra/aws/fleet','infra/homelab'", pre="", post="", **env
+):
+    return run(
+        shell, tools, tmp_path, f"-OutDir '{dest}' -Stacks {stacks}", pre=pre, post=post, **env
+    )
+
+
+# Puts the shared console on UTF-8 for one run and puts it back, so no later test sees code page 65001. The
+# "CP-BEFORE/CP-AFTER" lines let a test check that the script itself leaves the code page as it found it.
+UTF8_PRE = (
+    "$o=[Console]::InputEncoding; [Console]::InputEncoding=[Text.Encoding]::UTF8; "
+    "Write-Output ('CP-BEFORE ' + [Console]::InputEncoding.CodePage); try { "
+)
+UTF8_POST = "; Write-Output ('CP-AFTER ' + [Console]::InputEncoding.CodePage) } finally { [Console]::InputEncoding=$o }"
 
 
 def test_refuses_a_folder_inside_the_repo_and_creates_nothing(shell, tools, tmp_path):
@@ -194,6 +207,57 @@ def test_backup_is_byte_exact(shell, tools, tmp_path):
     assert backup(shell, tools, tmp_path, dest, stacks="'infra/homelab'").returncode == 0
     body = next(dest.iterdir()).read_bytes().split(b":", 2)[2]
     assert base64.b64decode(body) == STATE
+
+
+def test_backup_adds_no_byte_order_mark_under_a_utf8_console(shell, tools, tmp_path):
+    # A parent that set a UTF-8 console (pwsh 7 profiles, `chcp 65001`) is inherited by the child: .NET then
+    # prefixes a BOM to the redirected stdin when its StreamWriter is closed. Force that state here, so the
+    # test no longer depends on which shell started pytest.
+    dest = tmp_path / "out"
+    proc = backup(
+        shell, tools, tmp_path, dest, stacks="'infra/homelab'", pre=UTF8_PRE, post=UTF8_POST
+    )
+    assert proc.returncode == 0, proc.stderr
+    body = next(dest.iterdir()).read_bytes().split(b":", 2)[2]
+    assert base64.b64decode(body) == STATE
+
+
+def test_backup_leaves_the_console_code_page_as_it_found_it(shell, tools, tmp_path):
+    dest = tmp_path / "out"
+    proc = backup(
+        shell, tools, tmp_path, dest, stacks="'infra/homelab'", pre=UTF8_PRE, post=UTF8_POST
+    )
+    assert proc.returncode == 0, proc.stderr
+    before = re.search(r"CP-BEFORE (\d+)", proc.stdout)
+    after = re.search(r"CP-AFTER (\d+)", proc.stdout)
+    assert before and after, proc.stdout
+    assert before.group(1) == after.group(1) == "65001"
+
+
+def test_restore_strips_a_byte_order_mark_from_an_old_backup(shell, tools, tmp_path):
+    # Backups made by 5.1 under a UTF-8 console before the fix start with EF BB BF; terraform rejects that.
+    bom_state = tmp_path / "bom-state.json"
+    bom_state.write_bytes(b"\xef\xbb\xbf" + STATE)
+    dest = tmp_path / "out"
+    assert (
+        backup(
+            shell, {**tools, "state": bom_state}, tmp_path, dest, stacks="'infra/homelab'"
+        ).returncode
+        == 0
+    )
+    assert base64.b64decode(next(dest.iterdir()).read_bytes().split(b":", 2)[2]).startswith(
+        b"\xef\xbb\xbf"
+    )
+    pushed = tmp_path / "pushed.json"
+    proc = run(
+        shell,
+        tools,
+        tmp_path,
+        f"-Restore -File '{next(dest.iterdir())}' -Stack infra/homelab -Identity '{tmp_path / 'key.txt'}'",
+        FAKE_PUSH_OUT=str(pushed),
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert pushed.read_bytes() == STATE
 
 
 def test_restore_is_byte_exact_and_removes_its_temp_file(shell, tools, tmp_path):
