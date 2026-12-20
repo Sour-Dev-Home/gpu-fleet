@@ -189,7 +189,12 @@ def follow_up(a: argparse.Namespace, env: dict[str, str]) -> int:
 _SHA12 = re.compile(r"[0-9a-f]{12}")
 _STATES = ("queued", "leased", "done", "dead", "cancelled", "unknown")
 _OUTCOMES = ("done", "failed")
-_PR_URL = re.compile(r"https://[A-Za-z0-9._~:/?#@!$&'()*+,;=%-]{1,200}")
+# The hand-back's pr.url is `gh pr view`'s url: https://github.com/<owner>/<repo>/pull/<n>. Only owner/repo#n is
+# printed, so a query, a fragment or another host never reaches the screen.
+_PR_URL = re.compile(
+    r"https://github\.com/([A-Za-z0-9._-]{1,100})/([A-Za-z0-9._-]{1,100})/pull/([0-9]{1,9})"
+)
+_WORKER = re.compile(r"[A-Za-z0-9._:/+@-]{1,64}")
 _COLUMNS = (
     "submitted",
     "job_id",
@@ -210,26 +215,45 @@ def _pick(value: object, pattern: re.Pattern[str]) -> str | None:
     return value if isinstance(value, str) and pattern.fullmatch(value) else None
 
 
+def _read_small(path: Path) -> bytes:
+    """The file's bytes; OSError if it cannot be read or is over MAX_BRIEF_BYTES (checked before reading)."""
+    if path.stat().st_size > MAX_BRIEF_BYTES:
+        raise OSError("over the size limit")
+    return path.read_bytes()
+
+
 def _list_row(env: dict[str, str], path: Path, state: dict | None) -> dict:
     sha = path.stem
     job_id = job_id_for(sha)
+    brief_ok = True
     try:
-        brief = json.loads(path.read_bytes())
-    except (OSError, ValueError):
-        brief = {}
+        brief = json.loads(_read_small(path))
+    except (OSError, ValueError, RecursionError):  # a bad file is one unreadable row, never a crash
+        brief, brief_ok = {}, False
     if not isinstance(brief, dict):
-        brief = {}
+        brief, brief_ok = {}, False
+    try:
+        submitted = time.strftime("%Y-%m-%d %H:%M", time.localtime(path.stat().st_mtime))
+    except OSError:
+        submitted = None
+    base = brief.get("base_commit")
+    base = base[:12] if isinstance(base, str) else None
     row: dict = {
-        "submitted": time.strftime("%Y-%m-%d %H:%M", time.localtime(path.stat().st_mtime)),
+        "submitted": submitted,
         "job_id": job_id,
+        "brief": "ok" if brief_ok else "unreadable",
         "profile": _pick(brief.get("profile"), _PROFILE),
-        "base": (_pick(str(brief.get("base_commit"))[:12], _SHA12) if brief.get("base_commit") else None),
+        "base": _pick(base, _SHA12),
         "state": None if state is None else (state.get("state") if state.get("state") in _STATES else "?"),
         "handback": None, "outcome": None, "reason": None, "check_passed": None, "pr": None, "worker": None,
     }  # fmt: skip
+    inbox_file = folder(env, "FLEET_AGENT_INBOX", "inbox") / f"{job_id}.json"
     try:
-        raw = (folder(env, "FLEET_AGENT_INBOX", "inbox") / f"{job_id}.json").read_bytes()
+        raw = _read_small(inbox_file)
+    except FileNotFoundError:
+        return row
     except OSError:
+        row["handback"] = "unreadable"
         return row
     expected = state.get("result_sha256") if state else None
     if expected is not None and hashlib.sha256(raw).hexdigest() != expected:
@@ -237,10 +261,10 @@ def _list_row(env: dict[str, str], path: Path, state: dict | None) -> dict:
         return row
     try:
         doc = json.loads(raw)
-    except ValueError:
+    except (ValueError, RecursionError):
         doc = None
     if not isinstance(doc, dict):
-        row["handback"] = "mismatch"
+        row["handback"] = "unreadable"
         return row
     row["handback"] = "ok" if expected is not None else "unverified"
     row["outcome"] = doc.get("outcome") if doc.get("outcome") in _OUTCOMES else None
@@ -251,19 +275,23 @@ def _list_row(env: dict[str, str], path: Path, state: dict | None) -> dict:
     pr = doc.get("pr")
     if isinstance(pr, dict):
         number = pr.get("number")
-        url = _pick(pr.get("url"), _PR_URL)
-        row["pr"] = url or (
-            str(number) if isinstance(number, int) and not isinstance(number, bool) else None
-        )
-    row["worker"] = _pick(doc.get("worker"), _NAME)
+        url = pr.get("url")
+        m = _PR_URL.fullmatch(url) if isinstance(url, str) else None
+        if m:
+            row["pr"] = f"{m[1]}/{m[2]}#{m[3]}"
+        elif isinstance(number, int) and not isinstance(number, bool) and 0 <= number < 10**9:
+            row["pr"] = f"#{number}"
+    row["worker"] = _pick(doc.get("worker"), _WORKER)
     return row
 
 
 def _cell(row: dict, col: str) -> str:
     if col == "check":
         return {True: "yes", False: "no", None: "-"}[row["check_passed"]]
-    if col == "outcome" and row["handback"] == "mismatch":
-        return "hand-back mismatch"
+    if col == "profile" and row["brief"] == "unreadable":
+        return "brief unreadable"
+    if col == "outcome" and row["handback"] in ("mismatch", "unreadable"):
+        return f"hand-back {row['handback']}"
     value = row.get(col)
     if value is None:
         return "-"
@@ -295,8 +323,9 @@ def list_jobs(a: argparse.Namespace, env: dict[str, str]) -> int:
             answers = transfer.job_states(base_url, token, ids, sign=False, allow_http=allow_http)
             states = {s["job_id"]: s for s in answers}
         except (UploadFailed, transfer.TransferError, ValueError, OSError, KeyError) as e:
+            # Only the type name: an error's text may carry a broker answer or a path, never printed here.
             print(
-                f"fleet-agent: the broker's states are not available ({e}); showing ?",
+                f"fleet-agent: the broker's states are not available ({type(e).__name__}); showing ?",
                 file=sys.stderr,
             )
             states = {i: {"state": "?"} for i in ids}
