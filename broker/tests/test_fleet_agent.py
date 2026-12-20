@@ -511,8 +511,10 @@ def test_list_an_oversized_inbox_file_is_unreadable_and_not_read(
     big = tmp_path / "in" / f"{ja}.json"
     big.write_bytes(b" " * (agent.MAX_BRIEF_BYTES + 1))
     reads = []
-    real = type(big).read_bytes
-    monkeypatch.setattr(type(big), "read_bytes", lambda self: reads.append(self.name) or real(self))
+    real = type(big).open
+    monkeypatch.setattr(
+        type(big), "open", lambda self, *a, **k: reads.append(self.name) or real(self, *a, **k)
+    )
     listed(monkeypatch, {ja: {"job_id": ja, "state": "done", "result_sha256": "0" * 64}})
     assert agent.main(["list"], env) == 0
     out = capsys.readouterr().out
