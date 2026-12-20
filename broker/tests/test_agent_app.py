@@ -91,6 +91,19 @@ def test_a_tailnet_job_needs_requirements(db_url):
     assert admin.post("/jobs", json=no_key).status_code == 422
 
 
+def test_a_tailnet_job_must_name_a_profile(db_url):
+    # The routing intent: the job waits for a worker holding that profile; a bare tool name does not say which.
+    admin = as_(make(db_url), ADMIN)
+    assert admin.post("/jobs", json=agent_job(requires=["ghidra"])).status_code == 422
+    assert (
+        admin.post("/jobs", json=agent_job("p1", requires=["ghidra", "profile:x"])).status_code
+        == 201
+    )
+    # not only for tailnet jobs: other transports may use any requirement
+    other = agent_job("o1", requires=["ghidra"]) | {"transport": None}
+    assert admin.post("/jobs", json=other).status_code == 201
+
+
 def test_requirements_are_not_repeated(db_url):
     admin = as_(make(db_url), ADMIN)
     r = admin.post("/jobs", json=agent_job(requires=["ghidra", "profile:metaphor", "ghidra"]))

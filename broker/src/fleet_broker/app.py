@@ -113,11 +113,14 @@ class NewJob(Strict):
     def _requires_make_sense(self) -> "NewJob":
         # Each name already has the Name shape and the list at most MAX_LIST items (above). Here: a repeated
         # name is a typo, and a tailnet job (an agent with a checkout and a shell) with no requirement could be
-        # leased by any worker, so it must name at least the profile it needs (ADR 0117).
+        # leased by any worker, so it must name the profile it needs: a `profile:` item (ADR 0117, 0127). This is a
+        # routing guard, not a security boundary: a worker declares what it holds itself.
         if self.requires is not None and len(set(self.requires)) != len(self.requires):
             raise ValueError("requires lists a name twice")
-        if self.transport == "tailnet" and not self.requires:
-            raise ValueError("a tailnet job needs a non-empty requires")
+        if self.transport == "tailnet" and not any(
+            r.startswith("profile:") for r in self.requires or []
+        ):
+            raise ValueError("a tailnet job needs a profile: item in requires")
         return self
 
 

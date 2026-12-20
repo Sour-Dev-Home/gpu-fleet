@@ -5,6 +5,7 @@
 **Amended by** [0119](0119-a-job-is-done-only-when-it-delivered-and-a-preflight-checks-the-machine.md) (2026-12-19): a hand-back is done only with a PR and a passed check; a profile preflight.
 **Amended by** [0121](0121-agent-profile-edits-apply-from-the-next-job.md) (2026-12-19): the profile file is re-read when it changes, from the next job.
 **Amended by** [0124](0124-agent-profiles-clean-up-after-each-job.md) (2026-12-20): a profile's `after_job` commands run after each job.
+**Amended by** [0127](0127-tailnet-jobs-must-name-a-profile.md) (2026-12-20): a tailnet job's `requires` must include a `profile:` item.
 **Design:** [2026-12-19-agent-jobs-design.md](../superpowers/specs/2026-12-19-agent-jobs-design.md)
 
 ## Context
