@@ -2,7 +2,13 @@
 started from that worktree is still running."""
 
 import importlib.util
+import io
+import json
+import os
+import sys
 from pathlib import Path
+
+import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 spec = importlib.util.spec_from_file_location(
@@ -77,3 +83,66 @@ def test_a_subagent_that_inherited_someone_elses_worktree_is_not_blamed_for_its_
     assert (
         guard.decide({"cwd": AWT}, [proc(10, exe=AWT + r"\x.exe")], me=99) == {}
     )  # no agent_id: cannot attribute
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        r"git -C C:\repo\.claude\worktrees\feat-x status",  # the path, then a space
+        r'python "C:\repo\.claude\worktrees\feat-x"',  # the path, then a quote
+        r"node --prefix=C:\repo\.claude\worktrees\feat-x run dev",  # after an =
+        r"serve C:\repo\.claude\worktrees\feat-x",  # at the end
+    ],
+)
+def test_the_worktree_path_counts_however_the_command_line_ends_it(cmd):
+    assert [p["pid"] for p in guard.leftovers([proc(13, cmd=cmd)], WT, me=99)] == [13]
+
+
+def test_the_worktree_path_inside_a_longer_path_is_not_a_match():
+    procs = [proc(14, cmd=r"copy D:\mirror\C:\repo\.claude\worktrees\feat-x\a.txt")]
+    assert guard.leftovers(procs, WT, me=99) == []
+
+
+def test_one_process_or_many_from_cim_become_the_same_rows():
+    one = '{"ProcessId": 5, "ParentProcessId": 1, "Name": "a.exe", "ExecutablePath": null, "CommandLine": null}'
+    assert guard.cim_rows(one) == [{"pid": 5, "ppid": 1, "name": "a.exe", "exe": None, "cmd": None}]
+    assert len(guard.cim_rows("[" + one + "," + one + "]")) == 2
+    assert guard.cim_rows("") == []
+
+
+def run_main(monkeypatch, capsys, stdin):
+    monkeypatch.setattr(sys, "stdin", io.StringIO(stdin))
+    code = guard.run()
+    out = capsys.readouterr()
+    return code, out.out, out.err
+
+
+def test_bad_input_fails_open_with_a_note_on_stderr(monkeypatch, capsys):
+    code, out, err = run_main(monkeypatch, capsys, "not json")
+    assert (code, out) == (0, "") and "failed open" in err
+
+
+def test_a_failing_process_listing_fails_open(monkeypatch, capsys):
+    def boom():
+        raise RuntimeError("cim unavailable")
+
+    monkeypatch.setattr(guard, "list_processes", boom)
+    code, out, err = run_main(monkeypatch, capsys, json.dumps(stop()))
+    assert (code, out) == (0, "") and "cim unavailable" in err
+
+
+def test_a_stop_outside_its_own_worktree_lists_no_processes(monkeypatch, capsys):
+    monkeypatch.setattr(guard, "list_processes", lambda: pytest.fail("listed processes"))
+    assert run_main(monkeypatch, capsys, json.dumps(stop(cwd=WT))) == (0, "", "")
+
+
+def test_a_leftover_prints_the_block(monkeypatch, capsys):
+    monkeypatch.setattr(guard, "list_processes", lambda: [proc(10, exe=AWT + r"\x.exe")])
+    code, out, _ = run_main(monkeypatch, capsys, json.dumps(stop()))
+    assert code == 0 and json.loads(out)["decision"] == "block"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the /proc listing is the Linux path")
+def test_the_proc_listing_finds_this_test_process():
+    mine = [p for p in guard.list_processes() if p["pid"] == os.getpid()]
+    assert len(mine) == 1 and mine[0]["ppid"] == os.getppid() and "pytest" in mine[0]["cmd"]

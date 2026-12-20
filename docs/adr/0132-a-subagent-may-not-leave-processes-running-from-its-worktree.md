@@ -35,7 +35,7 @@ Measured with a logging hook the same day:
 | Chosen | Rejected | What we give up | Revisit when |
 |---|---|---|---|
 | Only `agent-<agent_id>` worktrees | Every worktree under `.claude/worktrees` | Subagents working in a hand-made worktree, or without isolation, are not checked | A leftover comes from a non-isolated subagent |
-| Match by path in the exe or command line | Track the process tree the agent spawned | A process whose command line never names the worktree is missed | A leftover slips through this way |
+| Match by path in the exe or command line | Track the process tree the agent spawned, or read each process's working directory | A process that only has the worktree as its working directory (`npm run dev` run there) is missed: Windows' process API (CIM) does not expose it. So are protected processes whose command line CIM hides | A leftover slips through this way |
 | Block once, then warn | Block until clean | A stubborn process survives with a warning | Warnings are ignored |
 | Fail open | Fail closed | A broken guard checks nothing, silently apart from stderr | The guard breaks unnoticed |
 

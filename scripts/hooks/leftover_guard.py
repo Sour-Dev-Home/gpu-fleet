@@ -13,6 +13,7 @@ subagent.
 
 import json
 import os
+import re
 import subprocess
 import sys
 
@@ -49,14 +50,17 @@ def _ancestors(procs: list[dict], me: int) -> set[int]:
 
 def leftovers(procs: list[dict], worktree: str, me: int) -> list[dict]:
     """Processes whose executable or command line is inside the worktree, other than this hook and its ancestors."""
-    root = _norm(worktree) + "\\"
+    root = _norm(worktree)
+    # the path as a whole token: not inside a longer path before it, and ended by a separator, a space, a quote or
+    # the end, so `git -C <wt> status` and `"<wt>"` count, and a sibling worktree `<wt>2` does not
+    pattern = re.compile(r"(?<![\w\\])" + re.escape(root) + r"(?=$|[\\\s\"'])")
     mine = _ancestors(procs, me)
     found = []
     for p in procs:
         if p["pid"] in mine:
             continue
         exe, cmd = _norm(p.get("exe") or ""), _norm(p.get("cmd") or "")
-        if (exe + "\\").startswith(root) or root in cmd + "\\" or cmd.endswith(root[:-1]):
+        if (exe + "\\").startswith(root + "\\") or pattern.search(cmd):
             found.append(p)
     return found
 
@@ -97,23 +101,32 @@ def decide(payload: dict, procs: list[dict], me: int) -> dict:
     }
 
 
+def cim_rows(text: str) -> list[dict]:
+    """ConvertTo-Json output (one object, or a list of them) as process rows."""
+    rows = json.loads(text or "[]")
+    rows = rows if isinstance(rows, list) else [rows]
+    return [
+        {"pid": d.get("ProcessId"), "ppid": d.get("ParentProcessId"), "name": d.get("Name") or "?",
+         "exe": d.get("ExecutablePath"), "cmd": d.get("CommandLine")}
+        for d in rows
+    ]  # fmt: skip
+
+
 def list_processes() -> list[dict]:
+    """Every process with its parent, executable and command line. On Windows from CIM, which does not expose a
+    process's working directory: a process started with the worktree only as its cwd (`npm run dev` run there, with
+    no path in its command line) is not seen. Windows PowerShell writes a pipe in the OEM code page, so its output
+    is switched to UTF-8 first; otherwise a non-ASCII path would be mangled and its process missed."""
     if os.name == "nt":
         ps = (
-            "Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,Name,ExecutablePath,CommandLine"
-            " | ConvertTo-Json -Compress"
+            "[Console]::OutputEncoding = [Text.UTF8Encoding]::new(); Get-CimInstance Win32_Process"
+            " | Select-Object ProcessId,ParentProcessId,Name,ExecutablePath,CommandLine | ConvertTo-Json -Compress"
         )
         r = subprocess.run(
             ["powershell", "-NoProfile", "-NonInteractive", "-Command", ps],
             capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=20, check=True,
         )  # fmt: skip
-        rows = json.loads(r.stdout or "[]")
-        rows = rows if isinstance(rows, list) else [rows]
-        return [
-            {"pid": d.get("ProcessId"), "ppid": d.get("ParentProcessId"), "name": d.get("Name") or "?",
-             "exe": d.get("ExecutablePath"), "cmd": d.get("CommandLine")}
-            for d in rows
-        ]  # fmt: skip
+        return cim_rows(r.stdout)
     out = []
     for entry in os.listdir("/proc"):
         if not entry.isdigit():
@@ -141,9 +154,13 @@ def main():
         print(json.dumps(out))
 
 
-if __name__ == "__main__":
+def run() -> int:
     try:
         main()
     except Exception as e:  # noqa: BLE001  fail open, see the module docstring
         print(f"leftover_guard: failed open ({type(e).__name__}: {e})", file=sys.stderr)
-    sys.exit(0)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(run())
