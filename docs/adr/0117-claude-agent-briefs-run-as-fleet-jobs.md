@@ -8,6 +8,7 @@
 **Amended by** [0127](0127-tailnet-jobs-must-name-a-profile.md) (2026-12-20): a tailnet job's `requires` must include a `profile:` item.
 **Amended by** [0128](0128-a-local-relay-submits-agent-jobs.md) (2026-12-20): sessions submit through a local relay the maintainer starts.
 **Amended by** [0129](0129-an-agent-job-can-stop-for-a-decision-and-reports-progress.md) (2026-12-20): a job can stop for a decision; progress reports reach the desktop.
+**Amended by** [0131](0131-laptop-agent-jobs-read-the-local-game-install.md) (2026-12-20): metaphor jobs on the laptop may read the local game install.
 **Design:** [2026-12-19-agent-jobs-design.md](../superpowers/specs/2026-12-19-agent-jobs-design.md)
 
 ## Context
