@@ -78,3 +78,6 @@ Capping the nodes (`-m:4`) is what keeps a build from spawning one 130 MB node p
 - Ghidra is not gated yet: it has not been measured (a follow-up).
 - The build-server shutdown runs only when no other gated `dotnet` step is in the ledger, under the ledger lock and
   capped at 30 s. It can also stop an ungated build's shared compiler, which restarts on its next build.
+- `mod-check-full` added from a laptop measurement (4,130 MB in 919 s, mod commit 45ae27d8; cost 5000). It shares
+  `check.sh`'s command text with `check-full`, so the guard picks the step by `repo_marker` in the repo found from the
+  hook's `cwd`, and suggests the dearer step when it cannot tell.
