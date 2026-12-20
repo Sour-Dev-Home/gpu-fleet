@@ -1,6 +1,6 @@
 # 0128. A local relay submits agent jobs for Claude sessions
 
-**Status:** Proposed
+**Status:** Accepted (maintainer, 2026-12-20)
 **Date:** 2026-12-20
 **Amends:** [0117](0117-claude-agent-briefs-run-as-fleet-jobs.md) (who runs `fleet-agent submit`)
 
