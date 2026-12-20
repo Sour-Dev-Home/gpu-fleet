@@ -315,11 +315,17 @@ a disabled version and the revision fails, `gcloud secrets versions enable N --s
 
 **Last drilled.** Never against the live broker; the overlap logic is unit tested. Local rotation steps are in
 [secrets.md](secrets.md) and were not drilled either. Admin token pinned to a version: the pin variable is
-written and tested, and the live stack pins admin 2 and Grafana 1; the rotation drill has not been done.
+written and tested, and the live stack pins admin 2 and Grafana 1 (applied 2026-12-20 with broker image dbbed33,
+revision fleet-broker-00043); the rotation drill has not been done.
 
 ## Cloud Run rollback
 
 **When.** A new revision misbehaves.
+
+**Before rolling back past ADR 0130** (broker image dbbed33; the previous image was 5b58422, digest 08c1d4...):
+older images ignore the `after_jobs` and `not_before` columns, so they would lease a waiting dependent job at once,
+out of order. Check `fleet-agent list` for queued jobs with `after`, and cancel or wait them out first. The old code
+reads rows as dicts and names its columns, so it starts and serves normally on the newer schema.
 
 **Steps.** Roll forward to the old image, do not route traffic to an old revision:
 1. List the previous images in the registry (`gcloud artifacts docker images list <registry path>`; the path is
