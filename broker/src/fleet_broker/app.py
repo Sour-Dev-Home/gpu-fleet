@@ -28,7 +28,7 @@ import psycopg
 from fastapi import Depends, FastAPI, Header, HTTPException, Path, Query, Request, Response
 from fastapi.responses import JSONResponse
 from psycopg_pool import ConnectionPool
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from . import jsonlog, s3, telemetry
 from .auth import bearer_matches
@@ -108,6 +108,17 @@ class NewJob(Strict):
     requires: Annotated[list[Name], Field(max_length=MAX_LIST)] | None = None
     pinned_to: Name | None = None  # a registry token name: only that worker may lease it
     serial_group: Name | None = None
+
+    @model_validator(mode="after")
+    def _requires_make_sense(self) -> "NewJob":
+        # Each name already has the Name shape and the list at most MAX_LIST items (above). Here: a repeated
+        # name is a typo, and a tailnet job (an agent with a checkout and a shell) with no requirement could be
+        # leased by any worker, so it must name at least the profile it needs (ADR 0117).
+        if self.requires is not None and len(set(self.requires)) != len(self.requires):
+            raise ValueError("requires lists a name twice")
+        if self.transport == "tailnet" and not self.requires:
+            raise ValueError("a tailnet job needs a non-empty requires")
+        return self
 
 
 class LeaseIn(Strict):

@@ -14,7 +14,7 @@ LAPTOP = "laptop-worker-token-0123456789abcdefghi"  # a test value, not a secret
 REG = registry_json(
     entry("laptop", LAPTOP, ["derived", "open"]), entry("pc", PC, ["footage", "derived", "open"])
 )
-AGENT = {"capabilities": ["agent-v1"], "models": ["claude-sonnet"]}
+AGENT = {"capabilities": ["agent-v1"], "models": ["claude-sonnet"], "holds": ["profile:test"]}
 HANDBACK = b'{"schema": "agent-handback-v1"}'
 SHA = hashlib.sha256(HANDBACK).hexdigest()
 
@@ -41,7 +41,7 @@ def as_(app, token):
 def agent_job(job_id="a1", **kw):
     return {
         "job_id": job_id, "input_sha256": "b" * 64, "model": "claude-sonnet", "prompt_version": "agent-v1",
-        "data_class": "derived", "transport": "tailnet", **kw,
+        "data_class": "derived", "transport": "tailnet", "requires": ["profile:test"], **kw,
     }  # fmt: skip
 
 
@@ -79,6 +79,33 @@ def test_a_pinned_job_goes_only_to_its_worker(db_url):
     enqueue(app, agent_job(pinned_to="laptop"))
     assert as_(app, PC).post("/lease", json=AGENT).status_code == 204
     assert as_(app, LAPTOP).post("/lease", json=AGENT).status_code == 200
+
+
+def test_a_tailnet_job_needs_requirements(db_url):
+    # Without `requires` any worker could lease an agent job (a repo checkout and a shell) it was never set up for.
+    admin = as_(make(db_url), ADMIN)
+    for bad in ({"requires": []}, {"requires": None}):
+        r = admin.post("/jobs", json=agent_job(**bad))
+        assert r.status_code == 422, bad
+    no_key = {k: v for k, v in agent_job().items() if k != "requires"}
+    assert admin.post("/jobs", json=no_key).status_code == 422
+
+
+def test_requirements_are_not_repeated(db_url):
+    admin = as_(make(db_url), ADMIN)
+    r = admin.post("/jobs", json=agent_job(requires=["ghidra", "profile:metaphor", "ghidra"]))
+    assert r.status_code == 422
+    # not only for tailnet jobs
+    plain = agent_job(requires=["x", "x"]) | {"transport": None}
+    assert admin.post("/jobs", json=plain).status_code == 422
+
+
+def test_the_shapes_fleet_agent_sends_are_accepted(db_url):
+    admin = as_(make(db_url), ADMIN)
+    submit = agent_job("s1", requires=["ghidra", "profile:metaphor"], serial_group="geometry")
+    follow_up = agent_job("f1", requires=["profile:metaphor"], pinned_to="laptop", batch="agent")
+    for job in (submit, follow_up):
+        assert admin.post("/jobs", json=job).status_code == 201
 
 
 def test_only_tailnet_is_a_transport(db_url):
