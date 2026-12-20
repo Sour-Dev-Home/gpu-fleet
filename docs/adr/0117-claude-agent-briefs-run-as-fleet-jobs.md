@@ -3,6 +3,7 @@
 **Status:** Accepted (maintainer, 2026-12-19)
 **Date:** 2026-12-19
 **Amended by** [0119](0119-a-job-is-done-only-when-it-delivered-and-a-preflight-checks-the-machine.md) (2026-12-19): a hand-back is done only with a PR and a passed check; a profile preflight.
+**Amended by** [0121](0121-agent-profile-edits-apply-from-the-next-job.md) (2026-12-19): the profile file is re-read when it changes, from the next job.
 **Design:** [2026-12-19-agent-jobs-design.md](../superpowers/specs/2026-12-19-agent-jobs-design.md)
 
 ## Context

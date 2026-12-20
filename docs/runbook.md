@@ -1289,6 +1289,21 @@ usage limit (0 when it never did). Once the agent has run, a failure comes back 
 Exit codes of `wait`: 0 done, 4 outcome failed, 1 dead, cancelled, unknown or a hand-back that does not match, 3 its
 `--timeout`.
 
+
+### Editing the profile file (ADR 0121)
+
+Edit `profiles.json` while the worker runs: the next job uses the new version, with no restart (so no vault
+password). The worker checks the file's modified time and size when a job starts and re-reads it only if they
+changed. A job already running keeps the version it started with.
+
+- Which version a job used: the worker logs `agent profiles reloaded: version <12 hex>, profiles [...]` (and
+  `loaded` at start); that is the first 12 characters of the file's SHA-256. The newest such line before a job's
+  start is its version.
+- A bad edit (invalid JSON, a rejected key, no profile) is ignored: the worker keeps the last good version and logs
+  one warning with the error, `agent profiles file ... changed but is not usable`. Fix the file and save; the next
+  job loads it. A deleted or moved file is the same (one warning, last good kept).
+- Not applied without a restart: the holds the worker advertises (a profile's `hold`, a build's holds) are read at
+  start, and the worker token. A bad file at start still stops the worker.
 ### When it goes wrong
 
 | Symptom | What to do |

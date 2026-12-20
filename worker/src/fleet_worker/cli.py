@@ -146,7 +146,7 @@ def _render(config: "Config") -> Runner:
 
 
 def _agent(config: "Config") -> Runner:
-    from .agent.profile import BadProfiles, load_profiles
+    from .agent.profile import BadProfiles, ProfileSource
     from .agent.runner import make_agent
 
     path = config.agent_env.get("FLEET_AGENT_PROFILES", "").strip()
@@ -155,7 +155,8 @@ def _agent(config: "Config") -> Runner:
             "fleet-worker: the agent runner needs FLEET_AGENT_PROFILES (a profile file, ADR 0117)"
         )
     try:
-        profiles = load_profiles(Path(path))
+        source = ProfileSource(Path(path))
+        profiles = source.current()
     except BadProfiles as e:
         raise SystemExit(f"fleet-worker: FLEET_AGENT_PROFILES: {e}") from None
     from .agent import github, worktree
@@ -174,7 +175,7 @@ def _agent(config: "Config") -> Runner:
                 "removed the agent worktrees of %d jobs (PR merged or closed, or failed and stale)",
                 len(removed),
             )
-    return make_agent(profiles)
+    return make_agent(source)
 
 
 # Each entry builds its runner from the config, so runners that need a model server get one.

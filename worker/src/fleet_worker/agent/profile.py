@@ -6,10 +6,14 @@ code does not change.
       "hooks_path": "...", "check": "scripts/check.sh full", "handback_checks": [["bash", "..."]], "preflight": [["dotnet", "--version"]],
       "time_limit_minutes": 120, "usage_pause_minutes": 60, "usage_max_wait_minutes": 360}}}"""
 
+import hashlib
 import json
+import logging
 import re
 from dataclasses import dataclass
 from pathlib import Path
+
+log = logging.getLogger(__name__)
 
 _NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,39}")
 _REQUIRED = {"repo", "worktrees", "claude_config_dir"}
@@ -171,3 +175,63 @@ def load_profiles(path: Path) -> dict[str, Profile]:
             builds=tuple(parsed),
         )
     return out
+
+
+class ProfileSource:
+    """The profiles a job runs with (ADR 0121). Startup loads strictly (BadProfiles propagates). After that,
+    current() re-reads the file only when its (mtime_ns, size) changed; a bad, missing or empty file keeps the last
+    good set and warns once per changed version. A caller takes current() once per job and keeps that snapshot."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = Path(path)
+        self._seen = self._stat()
+        self._good = load_profiles(self.path)
+        self.fingerprint = self._fingerprint()
+        self._announce("loaded")
+
+    def _stat(self) -> tuple[int, int] | None:
+        try:
+            st = self.path.stat()
+        except OSError:
+            return None
+        return (st.st_mtime_ns, st.st_size)
+
+    def _fingerprint(self) -> str:
+        try:
+            return hashlib.sha256(self.path.read_bytes()).hexdigest()[:12]
+        except OSError:
+            return "unknown"
+
+    def _announce(self, what: str) -> None:
+        log.info(
+            "agent profiles %s: version %s, profiles %s",
+            what,
+            self.fingerprint,
+            sorted(self._good),
+        )
+
+    def current(self) -> dict[str, Profile]:
+        seen = self._stat()
+        if seen == self._seen:
+            return self._good
+        self._seen = seen
+        if seen is None:
+            log.warning(
+                "agent profiles file %s is missing; keeping version %s",
+                self.path.name,
+                self.fingerprint,
+            )
+            return self._good
+        try:
+            self._good = load_profiles(self.path)
+        except BadProfiles as e:
+            log.warning(
+                "agent profiles file %s changed but is not usable (%s); keeping version %s",
+                self.path.name,
+                e,
+                self.fingerprint,
+            )
+            return self._good
+        self.fingerprint = self._fingerprint()
+        self._announce("reloaded")
+        return self._good
