@@ -18,8 +18,20 @@ when the maintainer ran it by hand.
    because it runs a real `docker compose config`. The other Docker and PostgreSQL tests use stub programs and run.
    `scripts/tests` runs serially: under pytest-xdist the two fleet-lock tests in `test_installer_install.py`
    failed, because they contend for one machine-wide lock.
-3. It does not run `scripts/check.sh` (Docker, PostgreSQL, Terraform, images). Linux stays the full check.
-4. A test that cannot run on Windows says why in its own `skipif` reason; none is deselected one by one in the job.
+   uv is installed from the hash-pinned `.github/ci/requirements.txt` (as `windows-console` does), not the latest
+   setup-uv, and there is no cache: a cache would key on a lockfile that does not pin uv or pytest, and the worker's
+   dependencies download in well under the job's budget. Add one if the runs show the install is the slow part.
+   `scripts/tests/test_workflow_pins.py` fails if any workflow action is not pinned to a 40-character SHA or any
+   checkout lacks `persist-credentials: false`.
+3. The two jobs are not required checks yet. After the first green runs the maintainer adds `windows-worker` and
+   `windows-scripts` to the `main` ruleset; until then a Windows failure can land after auto-merge. `ship-pr.sh`
+   waits up to 40 min (`CI_WAIT_POLLS`, was 20) so it still watches them, and reports a failure if it sees one.
+4. `windows-console` (Ctrl+C and launcher tests) stays as it is. Its tests also run inside the new jobs
+   (`worker/tests/test_windows_console.py`, `test_installer_update.py`), so they run twice; the old job is the one
+   that fails when they are skipped. Fold it in (drop it, and add the no-skips check to the new jobs) once the new
+   jobs are required checks and have been stable.
+5. It does not run `scripts/check.sh` (Docker, PostgreSQL, Terraform, images). Linux stays the full check.
+6. A test that cannot run on Windows says why in its own `skipif` reason; none is deselected one by one in the job.
 
 ## Consequences
 - A Windows-only break in the worker or its tooling fails the PR instead of the next night's run.

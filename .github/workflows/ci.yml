@@ -170,10 +170,11 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12" # the installer's pinned Python (installer/windows/pins.json)
-      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-        with:
-          enable-cache: true
-          cache-dependency-glob: worker/uv.lock
+      - name: uv (the hash-pinned version, as windows-console; no cache, so nothing stale is reused)
+        # python -m pip: on Windows pip.exe cannot replace itself when the image has another pip than the one we pin.
+        run: |
+          python -m pip install --require-hashes -r .github/ci/requirements.txt
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Worker tests
         run: |
           uv run --frozen --project worker pytest worker -q -p no:cacheprovider
@@ -196,10 +197,10 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
-      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-        with:
-          enable-cache: true
-          cache-dependency-glob: .github/ci/requirements.txt
+      - name: uv (the hash-pinned version, as windows-console; no cache)
+        run: |
+          python -m pip install --require-hashes -r .github/ci/requirements.txt
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Repo tooling tests (scripts/tests)
         # Left out: test_alert_contact_point.py runs a real `docker compose config`; Linux CI covers it. The rest
         # need no Docker or PostgreSQL (their docker and uv are stubs). Serial, not xdist: on 2026-12-20
