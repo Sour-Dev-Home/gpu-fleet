@@ -74,7 +74,7 @@ not order them, and it does not wait for a merge.
 | A fixed ceiling of 3 | Memory only | A large machine can't use all its memory | Usage limits are measured per job |
 
 ## Implementation notes (2026-12-20)
-- **An exception to Q161.** A worker token cleared for `derived` or `footage`, holding the lease of a job that has an
+- **An exception to Q161** (approved by the maintainer, 2026-12-20). A worker token cleared for `derived` or `footage`, holding the lease of a job that has an
   `after` list, may end that job at once, not retryable, by reporting the fail reason `blocked_by_predecessor`
   (Q161 otherwise lets only a footage token's `bad_input` end a job). The clearance check comes first: a token cleared
   for `open` only gets 422 whatever the lease, even a stale one. Past it, a job without `after` gets 422, and a stale
