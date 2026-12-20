@@ -77,7 +77,19 @@ function Start-Native([string]$Exe, [string]$ArgString, [bool]$RedirIn, [bool]$R
   $psi.UseShellExecute = $false
   $psi.RedirectStandardInput = $RedirIn
   $psi.RedirectStandardOutput = $RedirOut
-  [System.Diagnostics.Process]::Start($psi)
+  # Windows PowerShell 5.1 (.NET Framework) builds the child's stdin writer from the console input code page and
+  # writes that encoding's preamble first: under a UTF-8 console (chcp 65001, a pwsh 7 parent) every byte stream
+  # to age starts with a BOM. Switch to a preamble-free code page (Latin-1) only while the child starts; we write
+  # raw bytes to BaseStream, so the code page never touches the data.
+  $oldIn = $null
+  if ($RedirIn) {
+    try {
+      $oldIn = [Console]::InputEncoding
+      [Console]::InputEncoding = [System.Text.Encoding]::GetEncoding(28591)
+    } catch { $oldIn = $null }  # no console attached: nothing to inherit
+  }
+  try { [System.Diagnostics.Process]::Start($psi) }
+  finally { if ($oldIn) { [Console]::InputEncoding = $oldIn } }
 }
 
 # Copies raw bytes from one stream to another; returns how many.

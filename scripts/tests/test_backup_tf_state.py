@@ -85,7 +85,7 @@ def shell(request):
     return request.param
 
 
-def run(shell, tools, tmp_path, args, **env):
+def run(shell, tools, tmp_path, args, pre="", **env):
     temp = tmp_path / "temp"
     temp.mkdir(exist_ok=True)
     return subprocess.run(
@@ -94,7 +94,7 @@ def run(shell, tools, tmp_path, args, **env):
             "-NoProfile",
             "-NonInteractive",
             "-Command",
-            f"& '{SCRIPT}' {args} -Terraform '{tools['tf']}' -Age '{tools['age']}'; exit $LASTEXITCODE",
+            f"{pre}& '{SCRIPT}' {args} -Terraform '{tools['tf']}' -Age '{tools['age']}'; exit $LASTEXITCODE",
         ],
         capture_output=True,
         text=True,
@@ -111,8 +111,8 @@ def run(shell, tools, tmp_path, args, **env):
     )
 
 
-def backup(shell, tools, tmp_path, dest, stacks="'infra/aws/fleet','infra/homelab'", **env):
-    return run(shell, tools, tmp_path, f"-OutDir '{dest}' -Stacks {stacks}", **env)
+def backup(shell, tools, tmp_path, dest, stacks="'infra/aws/fleet','infra/homelab'", pre="", **env):
+    return run(shell, tools, tmp_path, f"-OutDir '{dest}' -Stacks {stacks}", pre=pre, **env)
 
 
 def test_refuses_a_folder_inside_the_repo_and_creates_nothing(shell, tools, tmp_path):
@@ -192,6 +192,17 @@ def test_backup_is_byte_exact(shell, tools, tmp_path):
     # Non-ASCII bytes and a trailing LF must survive terraform -> age untouched (console code pages garbled them).
     dest = tmp_path / "out"
     assert backup(shell, tools, tmp_path, dest, stacks="'infra/homelab'").returncode == 0
+    body = next(dest.iterdir()).read_bytes().split(b":", 2)[2]
+    assert base64.b64decode(body) == STATE
+
+
+def test_backup_adds_no_byte_order_mark_under_a_utf8_console(shell, tools, tmp_path):
+    # A parent that set a UTF-8 console (pwsh 7 profiles, `chcp 65001`) is inherited by the child: .NET then
+    # prefixes a BOM to the redirected stdin when its StreamWriter is closed. Force that state here, so the
+    # test no longer depends on which shell started pytest.
+    pre = "[Console]::InputEncoding=[Text.Encoding]::UTF8; [Console]::OutputEncoding=[Text.Encoding]::UTF8; "
+    dest = tmp_path / "out"
+    assert backup(shell, tools, tmp_path, dest, stacks="'infra/homelab'", pre=pre).returncode == 0
     body = next(dest.iterdir()).read_bytes().split(b":", 2)[2]
     assert base64.b64decode(body) == STATE
 
