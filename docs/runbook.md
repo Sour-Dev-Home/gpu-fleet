@@ -662,7 +662,9 @@ command's exit code passes through. Unknown step names exit 2.
   lock still honours `--max-wait-min` and says so. The shutdown also stops the shared compiler of an ungated build (from
   an IDE, say), which then restarts on its next build; that is why it runs only when no gated dotnet step is left.
 - **A `.sh` step on Windows** (`scripts/heavy check-full -- scripts/check.sh`) is run with Git Bash; the gate skips
-  System32's WSL `bash.exe` and Store stubs and says so if no Git Bash is found.
+  System32's WSL `bash.exe` and Store stubs and says so if no Git Bash is found. A bare `bash`/`sh` first word
+  (`-- bash scripts/check.sh`) is mapped to Git Bash too: Windows resolves it to System32's bash, which is WSL and
+  silently tests nothing. An explicit path to a bash is left alone.
 - **`heavy.ps1` needs pwsh 7+.** Windows PowerShell 5.1 mangles quoted arguments, so the script refuses to run there
   (exit 2). From Git Bash use `scripts/heavy`.
 - **Environment:** `FLEET_GATE_RESERVE_GB` (default 4), `FLEET_GATE_DIR` (ledger folder; default

@@ -403,15 +403,21 @@ def find_bash(path=None, platform=sys.platform):
 
 
 def with_shell(cmd, platform=sys.platform, finder=find_bash):
-    """Windows cannot start a .sh directly (WinError 193): run it with Git Bash."""
-    if platform == "win32" and cmd[0].lower().endswith(".sh"):
+    """Windows cannot start a .sh directly (WinError 193): run it with Git Bash. A bare `bash`/`sh` is Git Bash too:
+    CreateProcess would resolve it to System32's bash, which is WSL. An explicit path to a bash is left alone."""
+    if platform != "win32":
+        return cmd
+    first = cmd[0].lower()
+    is_script = first.endswith(".sh")
+    is_bare_shell = first in ("bash", "bash.exe", "sh", "sh.exe")
+    if is_script or is_bare_shell:
         bash = finder()
         if not bash:
             raise NoBash(
-                "heavy: cannot run a .sh step on Windows: no Git Bash found (System32's WSL bash and Store stubs are "
-                "skipped). Install Git for Windows or put its bin folder on PATH."
+                "heavy: cannot run a bash/.sh step on Windows: no Git Bash found (System32's WSL bash and Store stubs "
+                "are skipped). Install Git for Windows or put its bin folder on PATH."
             )
-        return [bash, *cmd]
+        return [bash, *cmd[1:]] if is_bare_shell else [bash, *cmd]
     return cmd
 
 
