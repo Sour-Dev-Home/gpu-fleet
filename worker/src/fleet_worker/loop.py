@@ -743,6 +743,13 @@ class Worker:
                 job_ids[token] = job_id
                 t.start()
         finally:
+            if threads:  # an agent job can run 20+ minutes: say what the stop waits for, so it does not look hung
+                log.warning(
+                    "stopping: waiting for %d running job(s) to finish (%s); a second Ctrl+C abandons them and "
+                    "their leases expire",
+                    len(threads),
+                    ", ".join(sorted(job_ids[t] for t in threads)),
+                )
             while threads:  # a stop, or a fatal error: the jobs in hand finish first
                 for t in list(threads.values()):
                     t.join(timeout=0.2)
