@@ -105,7 +105,7 @@ def test_compare_bar_is_the_drop_in_free_memory_and_the_tree_peak_is_secondary(t
     html = (out / "compare-light.html").read_text(encoding="utf-8")
     bar = float(re.search(r'data-run="check"[^>]*width="([\d.]+)"', html).group(1))
     assert bar > 0
-    assert "10.7 GB" in html and "own processes: 5.9 GB" in html
+    assert "10.7 GB (11,000 MB)" in html and "own processes: 5.9 GB" in html
     assert "What each step costs the PC in memory" in html
     assert "drop in free physical memory" in html
 
@@ -119,6 +119,112 @@ def test_compare_bar_width_follows_the_drop_not_the_tree_peak(tmp_path):
     )
     widths = re.findall(r'data-run="[ab]"[^>]*width="([\d.]+)"', html)
     assert len(widths) == 2 and widths[0] == widths[1]
+
+
+# Under Git Bash, MSYS breaks the Windows parent links, so the step's own tree reads ~0 while free memory really falls.
+UNTRACKED = f"""{HEAD}
+2026-12-19T10:00:00.0000000+01:00,1,20000,32000,1,5,400,300,8000
+2026-12-19T10:00:30.0000000+01:00,4,15900,32000,2,80,500,300,12100
+2026-12-19T10:01:00.0000000+01:00,2,19000,32000,1,10,450,300,8000
+"""
+NOTE = (
+    "this step's own processes can't be tracked under Git Bash; the cost is the drop in free memory"
+)
+
+
+def html_of(tmp_path, name, text, args=(), page=None):
+    out = render(tmp_path, write(tmp_path, name, text), args=args)
+    return (out / (page or name.split("-2026")[0] + "-light.html")).read_text(encoding="utf-8")
+
+
+def test_a_step_whose_own_processes_cannot_be_tracked_is_costed_by_the_free_memory_drop(tmp_path):
+    html = html_of(tmp_path, "mod-check-20261219-100000.csv", UNTRACKED)
+    assert (
+        "this step: cost 4.0 GB (4,100 MB)" in html
+    )  # 20000 - 15900 = 4100 MB, GiB and the MB the ADRs quote
+    assert (
+        ", cost 4.0 GB (4,100 MB), the drop in free memory; the PC never below" in html
+    )  # title line
+    assert NOTE in html
+    assert "peak 4 MB" not in html and "this step: peak" not in html
+    assert 'data-series="tree"' not in html  # the flat line near zero would mislead
+
+
+def test_a_normal_csv_keeps_the_peak_label_and_has_no_note(tmp_path):
+    html = html_of(tmp_path, "check-20261219-100000.csv", CSV)
+    assert "this step: peak 5.9 GB" in html and NOTE not in html
+
+
+def test_cost_option_forces_either_reading(tmp_path):
+    html = html_of(tmp_path, "mod-check-20261219-100000.csv", UNTRACKED, args=["--cost", "tree"])
+    assert "this step: peak 4 MB" in html and NOTE not in html
+    html = html_of(tmp_path, "check-20261219-100000.csv", CSV, args=["--cost", "free-drop"])
+    assert "this step: cost 10.7 GB" in html and NOTE in html
+
+
+def test_compare_says_not_tracked_instead_of_a_near_zero_own_peak(tmp_path):
+    html = html_of(
+        tmp_path,
+        "mod-check-20261219-100000.csv",
+        UNTRACKED,
+        args=["--compare"],
+        page="compare-light.html",
+    )
+    assert (
+        "4.0 GB" in html
+        and "own processes: not tracked" in html
+        and "own processes: 4 MB" not in html
+    )
+
+
+def csv_with(drop_mb, tree_mb):
+    """Free memory 20000 -> 20000 - drop_mb -> 20000, and the tree peaking at tree_mb."""
+    return f"""{HEAD}
+2026-12-19T10:00:00.0000000+01:00,0,20000,32000,1,5,400,300,8000
+2026-12-19T10:00:30.0000000+01:00,{tree_mb},{20000 - drop_mb},32000,2,80,500,300,8000
+2026-12-19T10:01:00.0000000+01:00,0,20000,32000,1,10,450,300,8000
+"""
+
+
+@pytest.mark.parametrize(
+    ("drop_mb", "tree_mb", "untracked"),
+    [
+        (512, 1, True),  # the floor itself counts
+        (511, 1, False),  # one MB under it does not
+        (1000, 100, False),  # tree exactly 10% of the drop: tracked
+        (1000, 99, True),  # just under 10%: untracked
+    ],
+)
+def test_the_untracked_rule_boundaries(tmp_path, drop_mb, tree_mb, untracked):
+    html = html_of(tmp_path, "b-20261219-100000.csv", csv_with(drop_mb, tree_mb))
+    assert (NOTE in html) is untracked
+    assert ("this step: peak" not in html) is untracked
+
+
+@pytest.mark.parametrize("args", [["--cost", "bogus"], ["--cost"]])
+def test_a_bad_cost_option_fails_with_a_message(tmp_path, args):
+    f = write(tmp_path, "x-20261219-100000.csv", CSV)
+    r = subprocess.run(
+        ["node", str(TOOL), "--no-png", "--out", str(tmp_path / "o"), str(f), *args],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
+    )
+    assert r.returncode != 0 and "--cost is auto, tree or free-drop" in r.stderr
+
+
+def test_without_a_tree_column_the_note_does_not_blame_git_bash(tmp_path):
+    rows = [r.split(",") for r in UNTRACKED.strip().splitlines()]
+    i = rows[0].index("tree_ws_mb")
+    text = "\n".join(",".join(c for j, c in enumerate(r) if j != i) for r in rows)
+    html = html_of(tmp_path, "old-20261219-100000.csv", text)
+    assert "this step's own processes weren't tracked; the cost is the drop in free memory" in html
+    assert "Git Bash" not in html and "this step: cost 4.0 GB (4,100 MB)" in html
+    cmp_html = html_of(
+        tmp_path, "old-20261219-100000.csv", text, args=["--compare"], page="compare-light.html"
+    )
+    assert "own processes: not tracked" in cmp_html and "Git Bash" not in cmp_html
 
 
 def test_an_older_csv_without_total_ram_still_draws(tmp_path):
