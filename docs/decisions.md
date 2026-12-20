@@ -733,7 +733,8 @@ come from the [learning log](learning-log.md) (2026-12-19 and 2026-12-20) and th
 - **Where do agent briefs run?** Chosen: a new `agent-brief` job type, leased like any job, run on the laptop as
   headless Claude Code in auto mode with the project's own config, in a named worktree. The brief and the hand-back
   are `derived` text, so they cross the tailnet by SSH and the broker holds only hashes. Give up: the desktop must be on
-  to hand a job over or take its hand-back, and a build per project profile. Claude usage does not move, since all
+  to hand a job over or take its hand-back, a job type and a worker loop to build, and a Ghidra rebuild of about 10
+  minutes per machine after a build-script change. Claude usage does not move, since all
   machines share one subscription. Rejected: a laptop session taking briefs by message, SSH from the main session,
   homelab or cloud machines first, code-only jobs (3 of 16 recent agents, too little relief).
   [0117](adr/0117-claude-agent-briefs-run-as-fleet-jobs.md)
@@ -779,7 +780,7 @@ come from the [learning log](learning-log.md) (2026-12-19 and 2026-12-20) and th
 - **How many agents fit on the desktop?** Chosen: limit by measured free memory, not a fixed count. Phase 1 measures
   with a 2 s local sampler (the private working set by program family), our own charts, and per-process metrics in
   Alloy. Findings: Claude itself is cheap (15 processes held 1.9 GB); the heavy steps are the problem. The full
-  `check.sh` cost about 2.5 GB over 26 min 28 s; a clean C# build cost 3.0 to 3.8 GB; an uncapped build started one
+  `check.sh` cost about 2.5 GB (2,495 MB) over 26 min 28 s; a clean C# build cost 3.0 to 3.8 GB; an uncapped build started one
   node per core (16) and ran the PC out of memory. Give up: one more phase before agents are limited, and charts we
   maintain. Rejected: gating on a guessed cost, screenshots of Grafana Cloud, all-process metrics, a 5 s scrape.
   [0120](adr/0120-agent-concurrency-follows-measured-memory.md)
@@ -794,5 +795,6 @@ come from the [learning log](learning-log.md) (2026-12-19 and 2026-12-20) and th
 - **Why is every gated step measured first?** Chosen: costs live in one file, and an unknown step is refused. The mod's
   own full check on the laptop was measured at 4,130 MB over 919 s (5.0 GB with margin); a later job saw about
   2.9 GB, one sample, so 5.0 GB stays until a clean re-measure. Give up: a new heavy step waits for a measurement
-  before it can run.
+  before it can run. Rejected: reserving the full cost for the whole run, and a Windows Job Object limit per step (a
+  hard cap kills the step instead of waiting, and measured costs vary by up to 20%).
   [0122](adr/0122-heavy-steps-wait-for-free-memory.md)
