@@ -9,10 +9,11 @@ import shutil
 import subprocess
 from pathlib import Path
 
+import gitbash
 import pytest
 
 CHECK_SH = Path(__file__).resolve().parents[1] / "check.sh"
-BASH = shutil.which("bash")
+BASH = gitbash.BASH
 STUB = """#!/usr/bin/env bash
 # fails when a file pre-commit would check (tracked or intent-to-add) contains BAD
 if git ls-files -z | xargs -0 grep -l BAD >/dev/null 2>&1; then echo "stub: BAD found"; exit 1; fi
