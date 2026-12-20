@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# The memory gate (ADR 0122): scripts/heavy <step> [--max-wait-min N] -- <command...>. Passes every argument and the exit code through.
+d="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+if command -v uv >/dev/null 2>&1; then
+  exec uv run -q --no-project python "$d/heavy.py" "$@"
+fi
+# No uv: any python that is not the Microsoft Store stub (a WindowsApps path that opens the Store). On Git Bash
+# `python` is the real one; elsewhere `python3` comes first.
+case "$(uname -s)" in
+  MINGW* | MSYS* | CYGWIN*) candidates="python python3" ;;
+  *) candidates="python3 python" ;;
+esac
+for c in $candidates; do
+  # every match on PATH, not just the first: the stub can sit ahead of the real one
+  while IFS= read -r p; do
+    case "$p" in *[Ww]indows[Aa]pps*) continue ;; esac
+    exec "$p" "$d/heavy.py" "$@"
+  done < <(type -aP "$c" 2>/dev/null)
+done
+echo "heavy: no usable python or uv on PATH (the WindowsApps stub does not count)" >&2
+exit 127

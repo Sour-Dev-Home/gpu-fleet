@@ -2213,4 +2213,11 @@ target tracking: a metric, a target (free memory above a reserve), and scale-out
 - **The C# build capped at 4 nodes** (`-m:4 -nodeReuse:false`, no shared compiler): all tests passed in 63 s, and free memory
   fell by 2,357 MB (2.3 GB); its own processes peaked at 1.8 GB, with none left running afterwards. It was probably an
   incremental build, because the killed run had compiled part of it.
-- **Next:** a clean C# build on the laptop; then phase 2, the gate.
+- **Clean C# builds (all 13,388 tests passed each time):** laptop default nodes 3.8 GB in 1 min 40 s; laptop 4 nodes
+  with the shared compiler off 3.2 GB in 4 min 11 s; desktop 4 nodes with the shared compiler on 3.0 GB in 2 min 09 s.
+  Lesson: the first capped run changed two settings at once, so its 2.5x slowdown could not be pinned on either; the
+  third run changed one, and the shared compiler turned out to cost time, not memory. The incremental 2.3 GB above had
+  undercounted the real cost.
+- **Failure:** `pwsh -File measure-step.ps1 ... -- <command>` fails with "parameter name '' is ambiguous": under `-File`
+  PowerShell hands `--` to the script as a parameter. Run it from a pwsh prompt or with `-Command`.
+- **Next:** phase 2, the gate (ADR 0122, accepted 2026-12-19).
