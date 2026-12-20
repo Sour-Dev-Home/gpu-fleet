@@ -1,6 +1,6 @@
 # 0121. Agent profile edits apply from the next job, without a restart
 
-**Status:** Proposed
+**Status:** Accepted (maintainer, 2026-12-19)
 **Date:** 2026-12-19
 **Amends:** [0117](0117-claude-agent-briefs-run-as-fleet-jobs.md) (the profile file is read once at start)
 
