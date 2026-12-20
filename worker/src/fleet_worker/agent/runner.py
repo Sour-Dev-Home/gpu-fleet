@@ -311,6 +311,7 @@ def make_agent(
 ) -> Runner:
     # A ProfileSource re-reads an edited file; each job takes one snapshot, so an edit applies from the next job
     # (ADR 0121). The advertised holds below come from the profiles at start: changing a hold needs a restart.
+    source = profiles
     current = profiles.current if isinstance(profiles, ProfileSource) else (lambda: profiles)
     at_start = current()
     if not at_start:
@@ -324,6 +325,8 @@ def make_agent(
         fetch_input: Callable[[Path], None] | None = None,
     ) -> bytes:
         profiles = current()  # this job's snapshot: a later edit does not reach it
+        if isinstance(source, ProfileSource):
+            source.log_job(job.job_id)  # which version, and a warning if it is stale
         if not SAFE_NAME.fullmatch(job.job_id):
             raise JobFailed("bad_input", "job id is not a safe file name", retryable=False)
         if job.model not in MODEL_ALIASES:
@@ -339,6 +342,13 @@ def make_agent(
         except BadBrief as e:
             raise JobFailed("bad_input", f"brief: {e.code}", retryable=False) from None
         profile = profiles.get(brief.profile)
+        if profile is None and brief.profile in at_start:
+            # advertised at start, gone from the file now: the broker still routes it here, so retry (not permanent)
+            raise JobFailed(
+                "bad_input",
+                "the profile file changed: this profile was removed or renamed since the worker started",
+                retryable=True,
+            )
         if profile is None:
             raise JobFailed("bad_input", "brief names a profile this worker lacks", retryable=False)
         deadline = [clock() + profile.time_limit_minutes * 60]  # a usage-limit wait pushes it

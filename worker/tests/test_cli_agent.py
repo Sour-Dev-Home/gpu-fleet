@@ -61,3 +61,28 @@ def test_a_broken_registry_does_not_stop_an_agent_worker(tmp_path):
     (tmp_path / "wt" / "registry.json").write_text("{not json", encoding="utf-8")
     runner = cli.build_runner(cli.Config(ENV | {"FLEET_AGENT_PROFILES": str(profiles)}))
     assert runner.holds == frozenset({"profile:demo"})
+
+
+def test_the_cli_runner_sees_a_profile_edit_on_the_next_job(tmp_path, monkeypatch):
+    """cli._agent must hand make_agent the ProfileSource, not a one-off dict (ADR 0121)."""
+    import os
+
+    from agent_fixtures import GIT_ENV, brief_bytes, sha
+    from fleet_worker.loop import JobFailed
+    from fleet_worker.protocol import Job
+
+    for k, v in GIT_ENV.items():
+        monkeypatch.setenv(k, v)
+    repo, base = make_repo(tmp_path)
+    path = write_profiles(tmp_path / "p.json", repo, tmp_path)
+    runner = cli.build_runner(cli.Config(ENV | {"FLEET_AGENT_PROFILES": str(path)}))
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    before = path.stat().st_mtime_ns
+    path.write_text(
+        json.dumps({"profiles": {"renamed": doc["profiles"]["demo"]}}), encoding="utf-8"
+    )
+    os.utime(path, ns=(before + 10**9, before + 10**9))
+    raw = brief_bytes(base)
+    with pytest.raises(JobFailed, match="changed"):  # only a reloading runner knows "demo" is gone
+        runner(Job("agent-0123", sha(raw), "claude-sonnet", "agent-v1"), lambda: None,
+               fetch_input=lambda dest: dest.write_bytes(raw))  # fmt: skip

@@ -1289,7 +1289,6 @@ usage limit (0 when it never did). Once the agent has run, a failure comes back 
 Exit codes of `wait`: 0 done, 4 outcome failed, 1 dead, cancelled, unknown or a hand-back that does not match, 3 its
 `--timeout`.
 
-
 ### Editing the profile file (ADR 0121)
 
 Edit `profiles.json` while the worker runs: the next job uses the new version, with no restart (so no vault
@@ -1302,8 +1301,14 @@ changed. A job already running keeps the version it started with.
 - A bad edit (invalid JSON, a rejected key, no profile) is ignored: the worker keeps the last good version and logs
   one warning with the error, `agent profiles file ... changed but is not usable`. Fix the file and save; the next
   job loads it. A deleted or moved file is the same (one warning, last good kept).
-- Not applied without a restart: the holds the worker advertises (a profile's `hold`, a build's holds) are read at
-  start, and the worker token. A bad file at start still stops the worker.
+- Which version a job used: each job logs `job <id> uses agent profiles version <12 hex>`. While the file has
+  changed but is unusable, each job also logs a warning `running stale profile version X; the file changed at <time>
+  but can't be used: <error>`: fix the file.
+- Adding, removing or renaming a profile, or changing its worktrees, needs a restart: the broker routes by the holds
+  advertised at start, so a new profile gets no jobs, and a removed one is still leased and its jobs fail retryable
+  ("the profile file changed"). The reload logs a warning when the names or a worktrees path differ from the start.
+  The same goes for a build's holds and the worker token. A bad file at start still stops the worker.
+
 ### When it goes wrong
 
 | Symptom | What to do |

@@ -25,13 +25,18 @@ locked SecretStore. Profile edits are frequent while a project's setup is being 
 ## Consequences
 - Profile edits cost no restart and no password; the log line says which version a job used.
 - The hand-back could carry the fingerprint (for example `profiles_version` next to `session`); not done, the
-  schema is unchanged.
+  schema is unchanged. Meanwhile each job logs its version, and warns when it runs a stale one (the file changed
+  but cannot be used).
+- The file is read once per change and parsed and hashed from those same bytes; a stat before and after the read
+  guards against a write during it (the next job reads again). Any parse error, even an unexpected one, keeps the
+  last good set.
+- A leased job naming a profile advertised at start but gone now fails retryable, not permanently.
 - The token registry could use the same pattern later (stat, keep last good, warn once).
 
 ## Trade-offs
 | Chosen | Rejected | What we give up | Revisit when |
 |---|---|---|---|
-| Stat the file at each job start; re-parse only on change; keep last good on error | A file-watcher thread; a SIGHUP-style reload command; reloading the token too | A watcher or signal would apply an edit between jobs and could reject it early, at the price of a thread, a platform-specific signal (Windows has none) and races with a running job. We give up live `hold` changes and token rotation without a restart, and an edit made between a job's lease and its start is seen by that job | Holds change often, or the token can be read without a password prompt, or a second reloadable file appears |
+| Stat the file at each job start; re-parse only on change; keep last good on error | A file-watcher thread; a SIGHUP-style reload command; reloading the token too | A watcher or signal would apply an edit between jobs and could reject it early, at the price of a thread, a platform-specific signal (Windows has none) and races with a running job. We give up live changes to the set of profiles (add, remove, rename: the broker routes by the holds advertised at start, so a new profile gets no jobs and a removed one is leased and fails retryable), to a profile's `worktrees` (follow-ups of earlier jobs need the old path), to a build's holds, and token rotation, all without a restart (the reload warns about the first three), and an edit made between a job's lease and its start is seen by that job | Holds change often, or the token can be read without a password prompt, or a second reloadable file appears |
 
 ## Alternatives considered
 - **Watcher thread:** more moving parts, a race with a job that has begun, and nothing to gain: a worker only needs

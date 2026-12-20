@@ -10,6 +10,7 @@ import hashlib
 import json
 import logging
 import re
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -100,11 +101,25 @@ def _positive(value, what: str) -> float:
     return float(value)
 
 
+def _path(value, what: str) -> Path:
+    if not (isinstance(value, str) and value):
+        raise BadProfiles(f"{what} is a non-empty string (a path)")
+    return Path(value)
+
+
 def load_profiles(path: Path) -> dict[str, Profile]:
     try:
-        doc = json.loads(Path(path).read_text(encoding="utf-8"))
-    except (OSError, ValueError) as e:
+        data = Path(path).read_bytes()
+    except OSError as e:
         raise BadProfiles(f"{Path(path).name}: cannot read ({type(e).__name__})") from None
+    return load_profiles_from_bytes(data, Path(path).name)
+
+
+def load_profiles_from_bytes(data: bytes, file_name: str = "profiles") -> dict[str, Profile]:
+    try:
+        doc = json.loads(data.decode("utf-8"))
+    except ValueError as e:  # includes UnicodeDecodeError and JSONDecodeError
+        raise BadProfiles(f"{file_name}: cannot read ({type(e).__name__})") from None
     profiles = doc.get("profiles") if isinstance(doc, dict) else None
     if not isinstance(profiles, dict) or not profiles:
         raise BadProfiles('the file needs a non-empty "profiles" object')
@@ -121,6 +136,13 @@ def load_profiles(path: Path) -> dict[str, Profile]:
         hooks = p.get("hooks_path")
         if hooks is not None and not (isinstance(hooks, str) and hooks):
             raise BadProfiles(f"profile {name}: hooks_path is a non-empty string")
+        check = p.get("check", "")
+        if not isinstance(check, str):
+            raise BadProfiles(f"profile {name}: check is a string")
+        hb = p.get("handback_checks", [])
+        if not isinstance(hb, list):
+            raise BadProfiles(f"profile {name}: handback_checks is a list of argv lists")
+        handback = tuple(_strs(c, f"profile {name}: a hand-back check") for c in hb)
         build_list = p.get("builds", [])
         if not isinstance(build_list, list):
             raise BadProfiles(f"profile {name}: builds is a list")
@@ -145,7 +167,9 @@ def load_profiles(path: Path) -> dict[str, Profile]:
             ):
                 raise BadProfiles(f"{what}: unknown keys {unknown}")
             if not isinstance(b.get("dir"), str) or not (b.get("files") or b.get("repo_paths")):
-                raise BadProfiles(f"{what}: needs dir and at least one of files, repo_paths")
+                raise BadProfiles(
+                    f"{what}: needs dir (a string) and at least one of files, repo_paths"
+                )
             parsed.append(Build(b["name"], Path(b["dir"]), tuple(Path(f) for f in _opt(b, "files", what)),
                                 _opt(b, "repo_paths", what), _opt(b, "command", what),
                                 _opt(b, "rebuild_command", what), _opt(b, "rebuild_paths", what)))  # fmt: skip
@@ -153,15 +177,13 @@ def load_profiles(path: Path) -> dict[str, Profile]:
             raise BadProfiles(f"profile {name}: two builds share a name")
         out[name] = Profile(
             name=name,
-            repo=Path(p["repo"]),
-            worktrees=Path(p["worktrees"]),
-            claude_config_dir=Path(p["claude_config_dir"]),
+            repo=_path(p["repo"], f"profile {name}: repo"),
+            worktrees=_path(p["worktrees"], f"profile {name}: worktrees"),
+            claude_config_dir=_path(p["claude_config_dir"], f"profile {name}: claude_config_dir"),
             claude=_strs(p.get("claude", ["claude"]), f"profile {name}: claude"),
             hooks_path=hooks,
-            check=str(p.get("check", "")),
-            handback_checks=tuple(
-                _strs(c, f"profile {name}: a hand-back check") for c in p.get("handback_checks", [])
-            ),
+            check=check,
+            handback_checks=handback,
             preflight=_argv_lists(p.get("preflight", []), f"profile {name}: preflight"),
             time_limit_minutes=_positive(
                 p.get("time_limit_minutes", 120), f"profile {name}: time_limit_minutes"
@@ -180,13 +202,21 @@ def load_profiles(path: Path) -> dict[str, Profile]:
 class ProfileSource:
     """The profiles a job runs with (ADR 0121). Startup loads strictly (BadProfiles propagates). After that,
     current() re-reads the file only when its (mtime_ns, size) changed; a bad, missing or empty file keeps the last
-    good set and warns once per changed version. A caller takes current() once per job and keeps that snapshot."""
+    good set and warns once per changed version. A caller takes current() once per job and keeps that snapshot.
+    The profile names and worktrees at start are the baseline: the broker routes by the holds advertised then."""
 
     def __init__(self, path: Path) -> None:
         self.path = Path(path)
         self._seen = self._stat()
-        self._good = load_profiles(self.path)
-        self.fingerprint = self._fingerprint()
+        try:
+            data = self.path.read_bytes()
+        except OSError as e:
+            raise BadProfiles(f"{self.path.name}: cannot read ({type(e).__name__})") from None
+        self._good = load_profiles_from_bytes(data, self.path.name)
+        self.fingerprint = _fingerprint(data)
+        self.startup_names = frozenset(self._good)
+        self._startup_worktrees = {n: p.worktrees for n, p in self._good.items()}
+        self._stale: tuple[str, str] | None = None  # (when the file changed, why it cannot be used)
         self._announce("loaded")
 
     def _stat(self) -> tuple[int, int] | None:
@@ -196,12 +226,6 @@ class ProfileSource:
             return None
         return (st.st_mtime_ns, st.st_size)
 
-    def _fingerprint(self) -> str:
-        try:
-            return hashlib.sha256(self.path.read_bytes()).hexdigest()[:12]
-        except OSError:
-            return "unknown"
-
     def _announce(self, what: str) -> None:
         log.info(
             "agent profiles %s: version %s, profiles %s",
@@ -210,12 +234,58 @@ class ProfileSource:
             sorted(self._good),
         )
 
+    def _bad(self, seen, why: str) -> None:
+        when = time.strftime(
+            "%Y-%m-%d %H:%M:%S", time.localtime(seen[0] / 1e9 if seen else time.time())
+        )
+        self._stale = (when, why)
+        log.warning(
+            "agent profiles file %s changed but is not usable (%s); keeping version %s",
+            self.path.name,
+            why,
+            self.fingerprint,
+        )
+
+    def _warn_drift(self, new: dict[str, Profile]) -> None:
+        added, removed = (
+            sorted(set(new) - self.startup_names),
+            sorted(self.startup_names - set(new)),
+        )
+        if added or removed:
+            log.warning(
+                "agent profiles changed names since start: added %s (no jobs until a restart), removed %s "
+                "(their jobs fail retryable); the broker routes by the holds advertised at start",
+                added,
+                removed,
+            )
+        moved = sorted(
+            n for n, w in self._startup_worktrees.items() if n in new and new[n].worktrees != w
+        )
+        if moved:
+            log.warning(
+                "agent profiles %s: worktrees changed since start; follow-ups of earlier jobs need the old path "
+                "(restart to move it)",
+                moved,
+            )
+
+    def log_job(self, job_id: str) -> None:
+        """Say which version a job runs with, and warn if that is a stale one (the file changed but is unusable)."""
+        log.info("job %s uses agent profiles version %s", job_id, self.fingerprint)
+        if self._stale:
+            log.warning(
+                "job %s: running stale profile version %s; the file changed at %s but can't be used: %s",
+                job_id,
+                self.fingerprint,
+                *self._stale,
+            )
+
     def current(self) -> dict[str, Profile]:
         seen = self._stat()
         if seen == self._seen:
             return self._good
-        self._seen = seen
         if seen is None:
+            self._seen = seen
+            self._stale = (time.strftime("%Y-%m-%d %H:%M:%S"), "the file is missing")
             log.warning(
                 "agent profiles file %s is missing; keeping version %s",
                 self.path.name,
@@ -223,15 +293,30 @@ class ProfileSource:
             )
             return self._good
         try:
-            self._good = load_profiles(self.path)
-        except BadProfiles as e:
-            log.warning(
-                "agent profiles file %s changed but is not usable (%s); keeping version %s",
-                self.path.name,
-                e,
-                self.fingerprint,
-            )
+            data = self.path.read_bytes()
+        except OSError as e:
+            self._seen = seen
+            self._bad(seen, f"cannot read ({type(e).__name__})")
             return self._good
-        self.fingerprint = self._fingerprint()
+        if self._stat() != seen:
+            return (
+                self._good
+            )  # changed while we read: leave _seen alone so the next job reads again
+        self._seen = seen  # from here a bad version warns once, whatever the parse raises
+        try:
+            new = load_profiles_from_bytes(data, self.path.name)
+        except BadProfiles as e:
+            self._bad(seen, str(e))
+            return self._good
+        except Exception as e:
+            log.exception("agent profiles version %s: unexpected error", _fingerprint(data))
+            self._bad(seen, f"unexpected {type(e).__name__}")
+            return self._good
+        self._good, self.fingerprint, self._stale = new, _fingerprint(data), None
         self._announce("reloaded")
+        self._warn_drift(new)
         return self._good
+
+
+def _fingerprint(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()[:12]
