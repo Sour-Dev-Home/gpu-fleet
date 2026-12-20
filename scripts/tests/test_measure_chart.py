@@ -12,13 +12,11 @@ ROOT = Path(__file__).resolve().parents[2]
 TOOL = ROOT / "review" / "tools" / "measure-chart.mjs"
 pytestmark = pytest.mark.skipif(not shutil.which("node"), reason="Node is not installed")
 
-HEAD = (
-    "timestamp,tree_private_mb,available_mb,process_count,cpu_busy_pct,claude_mb,python_mb,other_mb"
-)
+HEAD = "timestamp,tree_ws_mb,available_mb,total_mb,process_count,cpu_busy_pct,claude_ws_mb,python_ws_mb,other_ws_mb"
 CSV = f"""{HEAD}
-2026-12-19T10:00:00.0000000+01:00,100,20000,3,5,400,300,8000
-2026-12-19T10:00:30.0000000+01:00,6000,9000,9,80,500,5200,8100
-2026-12-19T10:01:00.0000000+01:00,200,15000,4,10,450,400,8000
+2026-12-19T10:00:00.0000000+01:00,100,20000,32000,3,5,400,300,8000
+2026-12-19T10:00:30.0000000+01:00,6000,9000,32000,9,80,500,5200,8100
+2026-12-19T10:01:00.0000000+01:00,200,15000,32000,4,10,450,400,8000
 """
 
 
@@ -52,12 +50,18 @@ def test_the_chart_has_the_series_the_peak_and_the_reserve(tmp_path):
         'data-series="available"',
         'data-series="reserve"',
         'data-series="tree"',
+        'data-series="total"',
     ]:
         assert series in html
     # 500 + 5200 + 8100 MB, the stack at its highest: every program on the PC, "other" included
     assert "all programs on the PC: 13.5 GB" in html
-    assert "this step: peak 5.9 GB" in html  # tree_private_mb 6000, its own line and marker
+    assert "this step: peak 5.9 GB" in html  # tree_ws_mb 6000, its own line and marker
     assert "reserve 4 GB" in html
+    assert (
+        "total RAM 31.3 GB" in html
+    )  # total_mb 32000: the top line, so stack + free is read against it
+    assert "physical memory (private working set)" in html  # axis label
+    assert "available memory" in html  # legend
     assert (
         "1 min 00 s" in html and "5.9 GB for the step" in html
     )  # title line: duration and the step's peak
@@ -67,10 +71,10 @@ def test_the_chart_has_the_series_the_peak_and_the_reserve(tmp_path):
 
 def test_a_missing_family_column_is_left_out_not_a_crash(tmp_path):
     rows = [r.split(",") for r in CSV.strip().splitlines()]
-    drop = rows[0].index("python_mb")
+    drop = rows[0].index("python_ws_mb")
     text = "\n".join(
         ",".join(c for i, c in enumerate(r) if i != drop) for r in rows
-    )  # python_mb gone everywhere
+    )  # python_ws_mb gone everywhere
     out = render(tmp_path, write(tmp_path, "x-20261219-100000.csv", text), args=["--reserve", "6"])
     html = (out / "x-light.html").read_text(encoding="utf-8")
     assert 'data-family="python"' not in html and 'data-family="claude"' in html
@@ -86,3 +90,12 @@ def test_compare_draws_one_bar_per_run_with_peak_and_time(tmp_path):
     assert 'data-run="check"' in html and 'data-run="build"' in html
     assert "5.9 GB" in html and "2.0 GB" in html and "in 1 min 00 s" in html
     assert html.index('data-run="check"') < html.index('data-run="build"')  # biggest first
+
+
+def test_an_older_csv_without_total_ram_still_draws(tmp_path):
+    text = "\n".join(r.replace(",32000", "") for r in CSV.strip().splitlines()).replace(
+        ",total_mb", ""
+    )
+    out = render(tmp_path, write(tmp_path, "old-20261219-100000.csv", text))
+    html = (out / "old-light.html").read_text(encoding="utf-8")
+    assert 'data-series="total"' not in html and 'data-series="available"' in html

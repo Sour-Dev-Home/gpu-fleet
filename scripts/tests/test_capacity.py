@@ -189,3 +189,13 @@ def test_the_stacked_panel_maps_every_family_in_the_shared_list():
             for spelled in (n, n.upper(), f"{n}#2"):  # windows_exporter keeps the case and adds #N
                 hits = {f for f, rx in mapped if rx.match(spelled)}
                 assert hits == {family}, f"{spelled}: {hits}"
+
+
+def test_a_process_outside_every_family_is_labelled_other():
+    # the outermost label_replace gives family="other" to series whose family is still empty ("^$" matches the
+    # missing label), so the stacked panel keeps them instead of grouping them under a blank name
+    expr = next(e for e in exprs() if "sum by (family)" in e)
+    assert re.search(r'"family",\s*"other",\s*"family",\s*"\^\$"\)\)\s*$', expr), (
+        "the last label_replace must set family=other where family is empty"
+    )
+    assert expr.startswith("sum by (family) (label_replace(")

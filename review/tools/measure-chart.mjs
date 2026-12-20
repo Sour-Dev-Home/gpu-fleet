@@ -8,7 +8,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
-const FIXED = new Set(["timestamp", "tree_private_mb", "available_mb", "process_count", "cpu_busy_pct"]);
+const FIXED = new Set(["timestamp", "tree_ws_mb", "available_mb", "total_mb", "process_count", "cpu_busy_pct"]);
 const GB = mb => mb / 1024;
 const fmtGb = mb => mb < 1024 ? `${Math.round(mb)} MB` : `${GB(mb).toFixed(1)} GB`;
 const esc = s => String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
@@ -33,13 +33,13 @@ export function parseCsv(text, label = "run") {
     return o;
   });
   // A family is any <name>_mb column that is not one of the fixed ones; a CSV may lack some (older runs).
-  const families = head.filter(h => h.endsWith("_mb") && !FIXED.has(h)).map(h => h.slice(0, -3));
+  const families = head.filter(h => h.endsWith("_ws_mb") && !FIXED.has(h)).map(h => h.slice(0, -6));
   const t0 = rows[0]?.timestamp ?? 0;
   const t = rows.map(r => (r.timestamp - t0) / 1000);
   return {
     label, rows, t, families,
     duration: t.length ? t[t.length - 1] : 0,
-    peakTree: Math.max(0, ...rows.map(r => r.tree_private_mb || 0)),
+    peakTree: Math.max(0, ...rows.map(r => r.tree_ws_mb || 0)),
     minAvailable: Math.min(...rows.map(r => r.available_mb ?? Infinity)),
   };
 }
@@ -71,14 +71,15 @@ function niceStep(max, ticks) {
 // line, dashed reserve line, both peaks marked.
 export function buildChartHtml(run, { theme = "light", reserveGb = 4, width = 1440, height = 720 } = {}) {
   const c = THEMES[theme], rows = run.rows;
-  const m = { l: 90, r: 190, t: 135, b: 70 }, pw = width - m.l - m.r, ph = height - m.t - m.b;
-  const peakOf = f => Math.max(0, ...rows.map(r => r[`${f}_mb`] || 0));
+  const m = { l: 90, r: 200, t: 165, b: 70 }, pw = width - m.l - m.r, ph = height - m.t - m.b;
+  const peakOf = f => Math.max(0, ...rows.map(r => r[`${f}_ws_mb`] || 0));
   const fams = run.families.filter(f => peakOf(f) > 0).sort((a, b) => peakOf(b) - peakOf(a));
   const named = fams.filter(f => f !== "other"), ramp = c.ramp;
   const colour = f => f === "other" ? c.other : ramp[Math.min(named.indexOf(f), ramp.length - 1)];
-  const totals = rows.map(r => fams.reduce((s, f) => s + (r[`${f}_mb`] || 0), 0));
+  const totals = rows.map(r => fams.reduce((s, f) => s + (r[`${f}_ws_mb`] || 0), 0));
   const avail = rows.map(r => r.available_mb);
-  const yMax = Math.max(...totals, ...avail.filter(Number.isFinite), reserveGb * 1024, 1) * 1.08;
+  const totalRam = Math.max(0, ...rows.map(r => r.total_mb || 0));   // installed RAM; 0 for CSVs from before the column
+  const yMax = Math.max(...totals, ...avail.filter(Number.isFinite), reserveGb * 1024, totalRam, 1) * 1.08;
   const tMax = Math.max(run.duration, 1);
   const x = t => m.l + (t / tMax) * pw, y = mb => m.t + ph - (mb / yMax) * ph;
   let g = "";
@@ -94,7 +95,7 @@ export function buildChartHtml(run, { theme = "light", reserveGb = 4, width = 14
   // stacked areas, biggest family at the bottom
   let below = rows.map(() => 0);
   for (const f of fams) {
-    const top = rows.map((r, i) => below[i] + (r[`${f}_mb`] || 0));
+    const top = rows.map((r, i) => below[i] + (r[`${f}_ws_mb`] || 0));
     const pts = [...run.t.map((t, i) => `${x(t)},${y(top[i])}`), ...run.t.map((t, i) => `${x(t)},${y(below[i])}`).reverse()];
     g += `<polygon points="${pts.join(" ")}" fill="${colour(f)}" data-family="${esc(f)}"/>`;
     // direct label at the right edge, at the middle of the band, when the band is tall enough to read
@@ -104,27 +105,48 @@ export function buildChartHtml(run, { theme = "light", reserveGb = 4, width = 14
     }
     below = top;
   }
+  // free memory stacked on top of the programs: its top edge should come near the total RAM line; what is left
+  // between them is memory no program owns privately (shared, kernel, file cache)
+  if (totalRam > 0) {
+    const ftop = totals.map((v, i) => v + (Number.isFinite(avail[i]) ? avail[i] : 0));
+    const pts = [...run.t.map((t, i) => `${x(t)},${y(ftop[i])}`), ...run.t.map((t, i) => `${x(t)},${y(totals[i])}`).reverse()];
+    g += `<polygon data-series="free-band" points="${pts.join(" ")}" fill="${c.line}" fill-opacity="0.12" stroke="${c.mute}" stroke-width="1" stroke-dasharray="4 4"/>`;
+    const last = rows.length - 1, gapMid = (y(ftop[last]) + y(totalRam)) / 2;
+    if (y(ftop[last]) - y(totalRam) > 22) g += `<text class="mute" x="${m.l + 12}" y="${gapMid + 5}">between: shared, kernel and cache memory, owned by no program</text>`;
+    g += `<text class="mute" x="${m.l + pw + 12}" y="${(y(ftop[last]) + y(totals[last])) / 2 + 5}">free (stacked)</text>`;
+  }
   g += `<polyline data-series="available" fill="none" stroke="${c.line}" stroke-width="3" points="${run.t.map((t, i) => `${x(t)},${y(avail[i])}`).join(" ")}"/>`;
   g += `<line data-series="reserve" x1="${m.l}" x2="${m.l + pw}" y1="${y(reserveGb * 1024)}" y2="${y(reserveGb * 1024)}" stroke="${c.reserve}" stroke-width="2.5" stroke-dasharray="10 7"/>`;
   g += `<text x="${m.l + pw - 6}" y="${y(reserveGb * 1024) - 8}" text-anchor="end" fill="${c.reserve}" style="fill:${c.reserve}">reserve ${reserveGb} GB</text>`;
-  const li = avail.reduce((b, v, i) => (v < avail[b] ? i : b), 0);
-  g += `<text class="halo" x="${x(run.t[li]) + 8}" y="${y(avail[li]) - 16}">available memory <tspan class="mute">(lowest ${fmtGb(avail[li])})</tspan></text>`;
   // the peak of the stack: every program on the PC, including "other" (not only the agents' programs)
   const pi = totals.reduce((b, v, i) => (v > totals[b] ? i : b), 0), px = x(run.t[pi]), py = y(totals[pi]);
   const flip = px > m.l + pw - 330, side = flip ? -12 : 12, anchor = flip ? "end" : "start";
   g += `<circle cx="${px}" cy="${py}" r="6" fill="${c.bg}" stroke="${c.ink}" stroke-width="3"/>` +
     `<text class="halo" data-peak="all" x="${px + side}" y="${py - 12}" text-anchor="${anchor}" style="font-weight:600">all programs on the PC: ${fmtGb(totals[pi])}</text>`;
   // the step's own memory (the started command and everything it started) is its own line with its own peak
-  const tree = rows.map(r => r.tree_private_mb || 0);
+  const tree = rows.map(r => r.tree_ws_mb || 0);
   g += `<polyline data-series="tree" fill="none" stroke="${c.tree}" stroke-width="3.5" points="${run.t.map((t, i) => `${x(t)},${y(tree[i])}`).join(" ")}"/>`;
   const ti = tree.reduce((b, v, i) => (v > tree[b] ? i : b), 0), tx = x(run.t[ti]), ty = y(tree[ti]);
   const tflip = tx > m.l + pw - 260;
   g += `<circle cx="${tx}" cy="${ty}" r="6" fill="${c.tree}" stroke="${c.bg}" stroke-width="2"/>` +
     `<text class="halo" data-peak="step" x="${tx + (tflip ? -12 : 12)}" y="${ty - 14}" text-anchor="${tflip ? "end" : "start"}" style="font-weight:600;fill:${c.tree}">this step: peak ${fmtGb(tree[ti])}</text>`;
-  g += `<text class="mute" x="${m.l}" y="${m.t - 12}">Private memory by program, all processes on the PC (GB)</text>`;
+  // installed RAM: the stack plus the free line should end near it
+  if (totalRam > 0) {
+    g += `<line data-series="total" x1="${m.l}" x2="${m.l + pw}" y1="${y(totalRam)}" y2="${y(totalRam)}" stroke="${c.mute}" stroke-width="1.5"/>` +
+      `<text class="mute" x="${m.l + pw + 12}" y="${y(totalRam) + 5}">total RAM ${fmtGb(totalRam)}</text>`;
+  }
+  g += `<text class="mute" x="${m.l}" y="${m.t - 12}">GB of physical memory (private working set), by program, all processes on the PC</text>`;
+  // legend: the lines are named here, not on the plot, so no label sits on the data
+  const items = [[c.line, "available memory (free)", ""], [c.tree, "this step", ""], [c.reserve, "reserve", "10 7"], ...(totalRam > 0 ? [[c.mute, "total RAM", ""]] : [])];
+  let lx = m.l;
+  for (const [col, name, dash] of items) {
+    g += `<line x1="${lx}" x2="${lx + 34}" y1="104" y2="104" stroke="${col}" stroke-width="3"${dash ? ` stroke-dasharray="${dash}"` : ""}/>` +
+      `<text x="${lx + 42}" y="109">${name}</text>`;
+    lx += 42 + name.length * 8.6 + 28;
+  }
   const head = `<text class="title" x="${m.l}" y="46">${esc(run.label)}</text>` +
     `<text class="sub mute" x="${m.l}" y="76">${fmtDuration(run.duration)}, peak ${fmtGb(run.peakTree)} for the step and everything it started, ` +
-    `PC memory never below ${fmtGb(Math.min(...avail))} free</text>`;
+    `the PC never below ${fmtGb(Math.min(...avail))} free</text>`;
   return page(theme, width, height, head + g, `${run.label}: memory`);
 }
 
@@ -149,7 +171,7 @@ export function buildCompareHtml(runs, { theme = "light", width = 1440 } = {}) {
       `<text x="${m.l + w + 12}" y="${yy + bh / 2 + 5}"><tspan style="font-weight:600">${fmtGb(r.peakTree)}</tspan> <tspan class="mute">in ${fmtDuration(r.duration)}</tspan></text>`;
   });
   const head = `<text class="title" x="40" y="46">What each step costs in memory</text>` +
-    `<text class="sub mute" x="40" y="76">Peak private memory of the step and everything it started, and how long it ran</text>`;
+    `<text class="sub mute" x="40" y="76">Peak private working set of the step and everything it started, and how long it ran</text>`;
   return page(theme, width, height, head + g, "Step memory comparison");
 }
 

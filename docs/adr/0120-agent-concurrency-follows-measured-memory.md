@@ -12,9 +12,13 @@ of memory. The Claude processes are small (15 of them measured 1.9 GB), so the s
 ## Decision
 Limit by measured free memory. Two phases.
 1. **Measure (this change).**
-   - `scripts/measure-step.ps1` samples every 2 s: the step's process tree, the PC's private memory by program family
+   - `scripts/measure-step.ps1` samples every 2 s: the step's process tree, the PC's private working set (physical RAM) by program family
      (`observability/process-families.json`, the one list), CPU and available memory, into a git-ignored CSV.
      `review/tools/measure-chart.mjs` draws the CSVs (stacked memory, available line, reserve line; a compare view).
+     The sampler reads the private working set (`Win32_PerfFormattedData_PerfProc_Process.WorkingSetPrivate`, one query for all
+     processes, mapped by PID), not commit: commit includes page-file memory, so families plus free memory exceeded the
+     installed RAM in the first smoke chart (29.8 GB stacked, 7.1 GB free, 31.2 GB machine). A sample slower than the
+     interval is reported in the summary. Trade-off: two CIM queries per sample (tree, then memory) instead of one; a sample stays under the 2 s interval on the maintainer's PC.
      This is the measurement and portfolio source. A 2 s local sampler, because Alloy's 60 s scrape misses the peaks of a
      4-minute check.
    - Alloy gets the `process` collector, limited by an include regex to those programs, with a relabel step keeping one
