@@ -1,6 +1,6 @@
 # 0127. A tailnet job must name a profile
 
-**Status:** Proposed
+**Status:** Accepted (maintainer, 2026-12-20)
 **Date:** 2026-12-20
 **Amends:** [0117](0117-claude-agent-briefs-run-as-fleet-jobs.md) (what `POST /jobs` accepts for a tailnet job)
 
