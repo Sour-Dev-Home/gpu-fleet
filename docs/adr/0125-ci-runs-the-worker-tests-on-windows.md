@@ -1,6 +1,6 @@
 # 0125. CI runs the worker and tooling tests on Windows
 
-**Status:** Proposed
+**Status:** Accepted (maintainer, 2026-12-20)
 **Date:** 2026-12-20
 
 ## Context
@@ -12,9 +12,9 @@ when the maintainer ran it by hand.
 
 ## Decision
 1. Windows jobs in `ci.yml` on `windows-latest`, on every pull request and push to main, with pwsh as the
-   shell and the same pinned checkout, setup-python and setup-uv actions as the Linux jobs. `contents: read` only.
+   shell and the same pinned checkout and setup-python actions as the Linux jobs. `contents: read` only.
 2. Two parallel jobs: `windows-worker` runs the whole worker suite (`uv run --project worker pytest worker`) and
-   `windows-scripts` runs `scripts/tests`, each with uv's cache. `test_alert_contact_point.py` is left out by path
+   `windows-scripts` runs `scripts/tests`. `test_alert_contact_point.py` is left out by path
    because it runs a real `docker compose config`. The other Docker and PostgreSQL tests use stub programs and run.
    `scripts/tests` runs serially: under pytest-xdist the two fleet-lock tests in `test_installer_install.py`
    failed, because they contend for one machine-wide lock.
