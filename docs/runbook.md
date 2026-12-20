@@ -657,10 +657,19 @@ command's exit code passes through. Unknown step names exit 2.
   `uv run --project broker fleet-agent submit brief.md --profile <profile> --base <40-hex commit>`, then
   `fleet-agent wait <job id>` (see "Agent jobs on the laptop"). It is suggested, not automatic: the job needs a brief.
 - **C# builds** get `-m:4 -nodeReuse:false` when the command names no `-m`; the shared compiler stays on. After a
-  `dotnet` step, `dotnet build-server shutdown` runs only if no other `dotnet` step is left in the ledger.
+  `dotnet` step, `dotnet build-server shutdown` runs only if no other `dotnet` step is left in the ledger. It runs
+  under the ledger lock (so no gated dotnet step can start meanwhile) and is capped at 30 s; a gate waiting for that
+  lock still honours `--max-wait-min` and says so. The shutdown also stops the shared compiler of an ungated build (from
+  an IDE, say), which then restarts on its next build; that is why it runs only when no gated dotnet step is left.
+- **A `.sh` step on Windows** (`scripts/heavy check-full -- scripts/check.sh`) is run with Git Bash; the gate skips
+  System32's WSL `bash.exe` and Store stubs and says so if no Git Bash is found.
+- **`heavy.ps1` needs pwsh 7+.** Windows PowerShell 5.1 mangles quoted arguments, so the script refuses to run there
+  (exit 2). From Git Bash use `scripts/heavy`.
 - **Environment:** `FLEET_GATE_RESERVE_GB` (default 4), `FLEET_GATE_DIR` (ledger folder; default
-  `%LOCALAPPDATA%\fleet\gate`, file `admitted.json`: pid, step, cost_mb, admitted_at; entries of exited processes are dropped).
-  Tests only: `FLEET_GATE_TEST_FREE_MB`, `FLEET_GATE_TEST_POLL_S`, `FLEET_GATE_TEST_HOLD_MS`, `FLEET_GATE_TEST_SHUTDOWN_LOG`.
+  `%LOCALAPPDATA%\fleet\gate`, file `admitted.json`: pid, step, cost_mb, admitted_at, started; entries of exited
+  processes are dropped, and so are entries whose pid now belongs to a process with another creation time `started`).
+  Tests only, and only with `FLEET_GATE_TEST=1` also set (the gate warns on stderr when they are active):
+  `FLEET_GATE_TEST_FREE_MB`, `FLEET_GATE_TEST_POLL_S`, `FLEET_GATE_TEST_HOLD_MS`, `FLEET_GATE_TEST_SHUTDOWN_LOG`.
 - **A wait outlives a tool call's 2-minute timeout.** An agent runs a gated step in the background (`run_in_background`)
   and waits for its notice; a foreground call would be cut off while the gate is still queueing.
 - **Add a step:** measure it with `measure-step.ps1` (above, on the machine and alone first), then add a row to
@@ -670,7 +679,9 @@ command's exit code passes through. Unknown step names exit 2.
   mod's own check script.
 - **The guard hook** `scripts/hooks/heavy_guard.py` denies a Bash or PowerShell command that matches a step pattern and
   does not start with the gate (after any `cd ... &&`). It fails open (an error allows the command and prints one line to
-  stderr). It lives in the user-level `~/.claude/settings.json`, so it covers every project; add, with the path of
+  stderr). Known misses, by design (a borderline case is allowed, not blocked): a heredoc body is not scanned, so a
+  heavy command after a heredoc in the same call passes; `sudo` and `xargs` wrappers pass; a heavy command built by
+  a variable or `eval` passes. It lives in the user-level `~/.claude/settings.json`, so it covers every project; add, with the path of
   this repo's checkout:
 
 ```json

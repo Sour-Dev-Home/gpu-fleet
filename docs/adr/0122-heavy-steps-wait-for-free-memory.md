@@ -70,3 +70,11 @@ Capping the nodes (`-m:4`) is what keeps a build from spawning one 130 MB node p
 - **A Windows Job Object memory limit per step:** a hard cap kills the step at the limit instead of waiting before it
   starts, and the measured costs vary by up to 20%.
 - **Gate inside the fleet worker only:** the desktop's heavy steps run from Claude Code sessions, not the worker.
+
+## Implementation notes (2026-12-19)
+- The step is named `dotnet`, not `dotnet-build`: it covers `dotnet build|test|restore`.
+- Free memory is AvailPhys from `GlobalMemoryStatusEx`, the same counter as measure-step's Available MBytes. It is not
+  `FreePhysicalMemory`, which leaves out standby memory and would under-report what a step can use.
+- Ghidra is not gated yet: it has not been measured (a follow-up).
+- The build-server shutdown runs only when no other gated `dotnet` step is in the ledger, under the ledger lock and
+  capped at 30 s. It can also stop an ungated build's shared compiler, which restarts on its next build.

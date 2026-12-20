@@ -29,6 +29,7 @@ def load_module():
 def gate_env(tmp_path, free_mb, **extra):
     env = dict(os.environ)
     env.update(
+        FLEET_GATE_TEST="1",
         FLEET_GATE_DIR=str(tmp_path / "gate"),
         FLEET_GATE_TEST_FREE_MB=str(free_mb),
         FLEET_GATE_TEST_POLL_S="0.2",
@@ -162,7 +163,7 @@ def test_ledger_entry_has_fields_while_running(tmp_path):
         while time.time() < deadline and not ledger(tmp_path):
             time.sleep(0.1)
         (e,) = ledger(tmp_path)
-        assert set(e) == {"pid", "step", "cost_mb", "admitted_at"}
+        assert set(e) == {"pid", "step", "cost_mb", "admitted_at", "started"}
         assert (e["step"], e["cost_mb"]) == ("check-full", CHECK)
     finally:
         p.wait(timeout=30)
@@ -318,9 +319,9 @@ def test_parse_accepts_a_missing_double_dash_because_powershell_eats_it():
 def test_powershell_entry_point_passes_exit_code_through(tmp_path):
     import shutil
 
-    shell = shutil.which("pwsh") or shutil.which("powershell")
+    shell = shutil.which("pwsh")  # heavy.ps1 refuses Windows PowerShell 5.1
     if not shell:
-        pytest.skip("PowerShell is not installed")
+        pytest.skip("pwsh 7 is not installed")
     r = subprocess.run(
         [
             shell,
@@ -360,3 +361,238 @@ def test_bash_entry_point_passes_exit_code_through(tmp_path):
         check=False,
     )
     assert r.returncode == 3
+
+
+# ---- review round: .sh steps, lock deadline, pid reuse, test latch, small fixes ----
+
+
+def test_with_shell_prepends_bash_for_sh_on_windows_only():
+    h = load_module()
+    bash = "C:/Program Files/Git/bin/bash.exe"
+    assert h.with_shell(["scripts/check.sh", "full"], "win32", lambda: bash) == [
+        bash,
+        "scripts/check.sh",
+        "full",
+    ]
+    assert h.with_shell(["scripts/check.sh"], "linux", lambda: bash) == ["scripts/check.sh"]
+    assert h.with_shell(["python", "x.py"], "win32", lambda: bash) == ["python", "x.py"]
+    with pytest.raises(h.NoBash):
+        h.with_shell(["scripts/check.sh"], "win32", lambda: None)
+
+
+def test_find_bash_skips_wsl_and_store_stubs(tmp_path):
+    h = load_module()
+    sys32 = tmp_path / "Windows" / "System32"
+    apps = tmp_path / "WindowsApps"
+    git = tmp_path / "Git" / "bin"
+    for d in (sys32, apps, git):
+        d.mkdir(parents=True)
+        (d / "bash.exe").write_text("", encoding="utf-8")
+    path = os.pathsep.join([str(sys32), str(apps), str(git)])
+    assert h.find_bash(path, "win32") == str(git / "bash.exe")
+    assert h.find_bash(os.pathsep.join([str(sys32), str(apps)]), "win32") is None
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="a .sh cannot be started directly on Windows")
+def test_sh_step_runs_on_windows_and_passes_exit_code(tmp_path):
+    script = tmp_path / "step.sh"
+    script.write_text("echo from-sh\nexit 5\n", encoding="utf-8", newline="\n")
+    r = run_gate(tmp_path, 20000, "check-full", script.as_posix())
+    assert (r.returncode, "from-sh" in r.stdout) == (5, True)
+    assert "Traceback" not in r.stderr
+
+
+def test_unstartable_command_prints_a_message_not_a_traceback(tmp_path):
+    bad = tmp_path / "notexec.bin"
+    bad.write_text("not a program", encoding="utf-8")
+    r = run_gate(tmp_path, 20000, "check-full", str(bad))
+    assert r.returncode != 0 and "Traceback" not in r.stderr and "heavy:" in r.stderr
+    assert ledger(tmp_path) == []
+
+
+def test_lock_wait_has_a_deadline(tmp_path):
+    h = load_module()
+    d = tmp_path / "gate"
+    with (
+        h.ledger_lock(d),
+        pytest.raises(h.LockTimeout),
+        h.ledger_lock(d, deadline=time.monotonic() + 0.3),
+    ):
+        pass
+
+
+def test_gate_honours_max_wait_while_the_lock_is_held(tmp_path):
+    h = load_module()
+    with h.ledger_lock(tmp_path / "gate"):
+        r = run_gate(tmp_path, 20000, "check-full", *OK, wait_min=0.03)
+    assert r.returncode == 75
+    assert "lock" in r.stderr and "ran" not in r.stdout
+
+
+def test_shutdown_timeout_is_30_seconds(monkeypatch):
+    h = load_module()
+    seen = {}
+    monkeypatch.setattr(h.subprocess, "run", lambda *a, **k: seen.update(k))
+    h.shutdown_build_server([])
+    assert seen["timeout"] == 30
+
+
+def test_entry_records_process_creation_time(tmp_path):
+    h = load_module()
+    me = h.proc_start(os.getpid())
+    assert isinstance(me, int) and me > 0
+    p = subprocess.Popen(
+        gate_cmd("check-full", PY, "-c", "import time; time.sleep(3)"),
+        env=gate_env(tmp_path, 20000),
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    try:
+        deadline = time.time() + 20
+        while time.time() < deadline and not ledger(tmp_path):
+            time.sleep(0.1)
+        (e,) = ledger(tmp_path)
+        assert e["started"] == h.proc_start(e["pid"])
+    finally:
+        p.wait(timeout=30)
+
+
+def test_reused_pid_with_wrong_creation_time_is_dropped(tmp_path):
+    h = load_module()
+    d = tmp_path / "gate"
+    good = {**entry(), "started": h.proc_start(os.getpid())}
+    stale = {**entry(), "started": h.proc_start(os.getpid()) + 10_000_000}
+    seed(tmp_path, [good, stale])
+    assert h.read_ledger(d) == [good]
+
+
+def test_test_hooks_need_the_latch(monkeypatch, capsys):
+    h = load_module()
+    monkeypatch.setenv("FLEET_GATE_TEST_FREE_MB", "12345")
+    monkeypatch.delenv("FLEET_GATE_TEST", raising=False)
+    assert h.free_mb() != 12345
+    assert capsys.readouterr().err == ""
+    monkeypatch.setenv("FLEET_GATE_TEST", "1")
+    assert h.free_mb() == 12345
+    assert capsys.readouterr().err.count("test hook") == 1
+    h.free_mb()
+    assert capsys.readouterr().err == ""  # one warning, not one per read
+
+
+def test_refused_poll_does_not_rewrite_the_ledger(tmp_path, monkeypatch):
+    h = load_module()
+    monkeypatch.setenv("FLEET_GATE_TEST", "1")
+    monkeypatch.setenv("FLEET_GATE_TEST_FREE_MB", "100")
+    d = tmp_path / "gate"
+    seed(tmp_path, [entry(age_s=400)])
+    writes = []
+    monkeypatch.setattr(h, "write_ledger", lambda *a: writes.append(a))
+    assert h.try_admit(d, "check-full", CHECK, None)[0] is False
+    assert writes == []
+
+
+def test_refused_poll_persists_dropped_entries(tmp_path, monkeypatch):
+    h = load_module()
+    monkeypatch.setenv("FLEET_GATE_TEST", "1")
+    monkeypatch.setenv("FLEET_GATE_TEST_FREE_MB", "100")
+    seed(tmp_path, [{**entry(), "started": 1}])
+    assert h.try_admit(tmp_path / "gate", "check-full", CHECK, None)[0] is False
+    assert ledger(tmp_path) == []
+
+
+def test_release_failure_does_not_mask_the_exit_code(tmp_path):
+    code = (
+        "import importlib.util,sys\n"
+        f"s=importlib.util.spec_from_file_location('h', r'{HEAVY}'); h=importlib.util.module_from_spec(s); s.loader.exec_module(h)\n"
+        "h.write_ledger_orig=h.write_ledger\n"
+        "calls=[]\n"
+        "def w(d, e):\n"
+        "    calls.append(1)\n"
+        "    if len(calls) > 1: raise OSError('disk gone')\n"
+        "    return h.write_ledger_orig(d, e)\n"
+        "h.write_ledger=w\n"
+        "sys.exit(h.main(['check-full','--',sys.executable,'-c','import sys; sys.exit(7)']))\n"
+    )
+    r = subprocess.run(
+        [PY, "-c", code],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        env=gate_env(tmp_path, 20000),
+        check=False,
+    )
+    assert r.returncode == 7 and "Traceback" not in r.stderr and "release" in r.stderr
+
+
+@pytest.mark.parametrize("flag", ["-nr:true", "/nr:false", "-nodeReuse:true", "/nodereuse:true"])
+def test_existing_node_reuse_flag_is_respected(flag):
+    h = load_module()
+    out = h.dotnet_args(["dotnet", "build", flag, "x.slnx"])
+    assert out == ["dotnet", "build", "-m:4", flag, "x.slnx"]
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="PowerShell 5.1 exists on Windows only")
+def test_powershell_5_is_refused(tmp_path):
+    import shutil
+
+    ps5 = shutil.which("powershell")
+    if not ps5:
+        pytest.skip("Windows PowerShell is not installed")
+    r = subprocess.run(
+        [
+            ps5,
+            "-NoProfile",
+            "-Command",
+            f"& '{ROOT / 'scripts' / 'heavy.ps1'}' check-full -- '{PY}' -c 'import sys; sys.exit(4)'; exit $LASTEXITCODE",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        env=gate_env(tmp_path, 20000),
+        check=False,
+    )
+    assert r.returncode == 2 and "pwsh 7" in (r.stderr + r.stdout)
+
+
+def test_bash_wrapper_skips_the_store_python_stub(tmp_path):
+    import shutil
+
+    bash = shutil.which("bash")
+    if not bash:
+        pytest.skip("bash is not installed")
+    stub = tmp_path / "WindowsApps"
+    real = tmp_path / "real"
+    stub.mkdir()
+    real.mkdir()
+    for name in ("python", "python3"):
+        (stub / name).write_text(
+            "#!/bin/sh\necho STORE-STUB >&2\nexit 9\n", encoding="utf-8", newline="\n"
+        )
+    (real / "python").write_text(
+        f'#!/bin/sh\nexec "{Path(PY).as_posix()}" "$@"\n', encoding="utf-8", newline="\n"
+    )
+    for f in (*stub.iterdir(), *real.iterdir()):
+        f.chmod(0o755)
+    bin_dir = Path(bash).parent
+    dirs = [stub, real, bin_dir, bin_dir.parent / "usr" / "bin"]
+    env = gate_env(tmp_path, 20000)
+    env["PATH"] = os.pathsep.join(str(d) for d in dirs)
+    if shutil.which("uv", path=env["PATH"]):
+        pytest.skip("uv is on the minimal PATH; the wrapper would take the uv branch")
+    r = subprocess.run(
+        [
+            bash,
+            str(ROOT / "scripts" / "heavy"),
+            "check-full",
+            "--",
+            PY,
+            "-c",
+            "import sys; sys.exit(3)",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        env=env,
+        check=False,
+    )
+    assert "STORE-STUB" not in r.stderr and r.returncode == 3, r.stderr

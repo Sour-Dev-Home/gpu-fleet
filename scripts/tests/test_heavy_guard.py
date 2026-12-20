@@ -45,6 +45,17 @@ DENY = [
     ("Bash", "dotnet build x.slnx | tail -5"),
     ("Bash", "scripts/heavy dotnet -- dotnet build && dotnet test"),
     ("Bash", "echo hi; bash scripts/check.sh"),
+    ("Bash", "bash -c 'cd x && dotnet build'"),
+    ("PowerShell", 'pwsh -NoProfile -Command "Set-Location x; dotnet test"'),
+    ("Bash", "(cd x && dotnet build)"),
+    ("Bash", "{ cd x; dotnet build; }"),
+    ("Bash", "timeout 600 dotnet test"),
+    ("Bash", "timeout -k 5 10m dotnet test"),
+    ("Bash", "env FOO=1 dotnet build"),
+    ("Bash", "if true; then dotnet build; fi"),
+    ("Bash", "for f in a; do dotnet test; done"),
+    ("PowerShell", "& 'C:\\Program Files\\dotnet\\dotnet.exe' build"),
+    ("Bash", '"/c/Program Files/dotnet/dotnet.exe" build'),
 ]
 
 ALLOW = [
@@ -65,6 +76,12 @@ ALLOW = [
     ("Bash", "dotnet new console"),
     ("Bash", "git commit -F - <<'EOF'\nnote: dotnet build is slow\ndotnet test too\nEOF"),
     ("Bash", ""),
+    ("Bash", "uv run --project worker pytest"),
+    ("Bash", 'git commit -m "dotnet build fix"'),
+    ("Bash", "npx vitest"),
+    ("Bash", 'grep -n "dotnet build" f'),
+    ("Bash", "bash -c 'echo dotnet build'"),
+    ("Bash", "timeout 600 scripts/heavy dotnet -- dotnet build"),
 ]
 
 

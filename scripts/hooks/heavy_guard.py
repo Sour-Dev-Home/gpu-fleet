@@ -6,11 +6,13 @@ Reads the hook JSON on stdin. Denies by printing the permissionDecision JSON; al
 either way. Fails open: any internal error allows the command and prints one line to stderr. Stdlib only.
 
 Matching is deliberately shallow. It splits the command at && || ; | and newlines (outside quotes), skips cd,
-removes wrappers (bash, pwsh -Command, python, env assignments, &) and tests each segment's first program. A borderline
-case is allowed rather than blocked (ADR 0122 trade-off: a false match blocks a harmless command)."""
+removes wrappers (bash -c '...' is matched again as a whole command; pwsh -Command, python, env, timeout, env
+assignments, &, ( { ) } and then/do/else) and tests each segment's first program. A heredoc body is not scanned.
+A borderline case is allowed rather than blocked (ADR 0122 trade-off: a false match blocks a harmless command)."""
 
 import json
 import re
+import shlex
 import sys
 from pathlib import Path
 
@@ -19,7 +21,9 @@ COSTS_FILE = ROOT / "observability" / "step-costs.json"
 TOOLS = {"Bash", "PowerShell"}
 SHELLS = {"bash", "sh", "zsh", "pwsh", "powershell"}
 PYTHONS = {"python", "python3", "py"}
-PASSTHROUGH = {"time", "nohup", "command", "exec"}
+PASSTHROUGH = {"time", "nohup", "command", "exec"}  # env and timeout have their own handling
+TIMEOUT_VALUE_FLAGS = {"-k", "-s", "--kill-after", "--signal"}
+KEYWORDS = {"then", "do", "else", "elif", "if", "while", "until", "!"}
 CD = {"cd", "set-location", "pushd", "sl"}
 GATE = {"heavy", "heavy.ps1", "heavy.py"}
 FLAGS_WITH_VALUE = {"-executionpolicy", "-ep", "-workingdirectory", "-wd"}
@@ -59,45 +63,86 @@ def base(tok):
     return name.removesuffix(".exe")
 
 
-def normalize(seg, depth=0):
-    """The segment with wrappers removed; None for cd; a wrapped gate comes back as 'heavy ...'."""
-    for _ in range(30):
-        seg = seg.strip().lstrip("(&{ ").strip()
-        if not seg:
-            return None
-        tok, _, rest = seg.partition(" ")
-        rest = rest.strip()
-        name = base(tok)
-        if re.match(r"^[A-Za-z_]\w*=", tok) or name in PASSTHROUGH:
-            seg = rest
+def tokens_of(seg):
+    """Words with quotes kept together (a quoted path with spaces is one word); a broken quote falls back to split()."""
+    try:
+        return shlex.split(seg, posix=False)
+    except ValueError:
+        return seg.split()
+
+
+def unquote(text):
+    text = text.strip()
+    if len(text) >= 2 and text[0] == text[-1] and text[0] in "'\"":
+        return text[1:-1]
+    return text
+
+
+def strip_groups(toks):
+    """Drops leading ( { & and shell keywords (then, do, else, ...), and trailing ) }, from a segment's words."""
+    toks = list(toks)
+    while toks:
+        head = toks[0].lstrip("({")
+        if head != toks[0]:
+            toks[0] = head
+        if not toks[0] or toks[0] == "&" or toks[0].lower() in KEYWORDS:
+            toks.pop(0)
+            continue
+        break
+    while toks and toks[-1].rstrip(")}") != toks[-1]:
+        toks[-1] = toks[-1].rstrip(")}")
+        if not toks[-1]:
+            toks.pop()
+    return toks
+
+
+def unwrap(toks, steps, depth):
+    """(rest, step): the words of the program the segment runs, wrappers removed; or a step name found inside a
+    `bash -c '...'` string; or (None, None) for cd and empty segments."""
+    for _ in range(40):
+        toks = strip_groups(toks)
+        if not toks:
+            return None, None
+        name = base(toks[0])
+        if re.match(r"^[A-Za-z_]\w*=", toks[0]) or name in PASSTHROUGH:
+            toks = toks[1:]
+        elif name == "env":
+            toks = toks[1:]
+            while toks and (toks[0].startswith("-") or re.match(r"^[A-Za-z_]\w*=", toks[0])):
+                toks = toks[1:]
+        elif name == "timeout":
+            toks = toks[1:]
+            while toks and toks[0].startswith("-"):
+                toks = toks[2:] if toks[0] in TIMEOUT_VALUE_FLAGS else toks[1:]
+            if toks and re.match(r"^[\d.]+[smhd]?$", toks[0]):
+                toks = toks[1:]
         elif name in CD:
-            return None
+            return None, None
         elif name in SHELLS or name in PYTHONS:
-            seg = rest
-            while seg.startswith("-"):
-                flag, _, after = seg.partition(" ")
-                after = after.strip()
-                if name in SHELLS and flag.lower() in COMMAND_FLAGS:
-                    inner = after.strip("'\"")
-                    return normalize(inner, depth + 1) if depth < 3 else None
-                if flag.lower() in FLAGS_WITH_VALUE:
-                    after = after.partition(" ")[2].strip()
-                seg = after
+            toks = toks[1:]
+            while toks and toks[0].startswith("-"):
+                flag = toks[0].lower()
+                if name in SHELLS and flag in COMMAND_FLAGS:
+                    inner = unquote(" ".join(toks[1:]))
+                    return None, match_step(inner, steps, depth + 1) if depth < 3 else None
+                toks = toks[2:] if flag in FLAGS_WITH_VALUE else toks[1:]
         else:
-            return seg
-    return None
+            return toks, None
+    return None, None
 
 
-def match_step(command, steps):
+def match_step(command, steps, depth=0):
     """The step name of the first segment that is heavy and not wrapped, else None."""
     for seg in split_segments(command):
-        norm = normalize(seg)
-        if not norm:
+        rest, found = unwrap(tokens_of(seg), steps, depth)
+        if found:
+            return found
+        if not rest or base(rest[0]) in GATE:
             continue
-        if base(norm.split(None, 1)[0]) in GATE:
-            continue
+        # The program by its file name, so a quoted path with spaces still meets the patterns.
+        norm = " ".join([re.split(r"[\\/]", unquote(rest[0]))[-1], *rest[1:]])
         for name, step in steps.items():
-            if any(re.search(p, norm) for p in step["patterns"]):
+            if any(re.search(p, norm, re.IGNORECASE) for p in step["patterns"]):
                 return name
     return None
 
