@@ -67,7 +67,7 @@ def test_submit_writes_the_brief_by_its_hash_and_queues_a_tailnet_job(
     )  # fmt: skip
     assert doc["requires"] == ["ghidra", "profile:metaphor"]
     assert job == {
-        "job_id": f"agent-{sha[:20]}", "input_sha256": sha, "model": "claude-sonnet", "prompt_version": "agent-v1",
+        "job_id": f"agent-{sha[:20]}", "input_sha256": sha, "model": "claude-sonnet", "prompt_version": "agent-v2",
         "data_class": "derived", "transport": "tailnet", "requires": ["ghidra", "profile:metaphor"],
         "serial_group": "geometry", "batch": "agent",  # `fleet-progress agent` shows a dead job's reason
     }  # fmt: skip
@@ -246,7 +246,7 @@ def test_follow_up_pins_a_new_job_to_the_worker_that_did_the_first(
     )  # fmt: skip
     assert job == {
         "job_id": f"agent-{job['input_sha256'][:20]}", "input_sha256": job["input_sha256"], "model": "claude-opus",
-        "prompt_version": "agent-v1", "data_class": "derived", "transport": "tailnet",
+        "prompt_version": "agent-v2", "data_class": "derived", "transport": "tailnet",
         "requires": ["profile:metaphor"], "pinned_to": "laptop", "batch": "agent",
     }  # fmt: skip
     assert capsys.readouterr().out.strip() == job["job_id"]
@@ -717,3 +717,168 @@ def test_list_a_hand_back_is_unverified_when_the_broker_is_down(tmp_path, env, m
     assert agent.main(["list", "--json"], env) == 0
     row = json.loads(capsys.readouterr().out)[0]
     assert row["handback"] == "unverified" and row["outcome"] == "done"
+
+
+# --- ADR 0129: needs_decision, progress, watch ---
+
+DECISION_DOC = {
+    "outcome": "needs_decision", "reason": None, "worker": "laptop",
+    "decision": {"question": "Use cheap or exact?", "options": ["cheap", "exact"], "recommendation": "exact",
+                 "context": "exact costs two hours"},
+}  # fmt: skip
+PROGRESS = {
+    "schema": "agent-progress-v1", "elapsed_seconds": 750, "updated": "2026-12-20T10:00:00Z", "attempt": 1,
+    "tool_calls": 12, "last_tool": "Edit", "todo": "wire the thing", "commits": 3, "changed": [],
+}  # fmt: skip
+
+
+def put_progress(tmp_path, jid, doc=None):
+    (tmp_path / "in").mkdir(exist_ok=True)
+    body = json.dumps({"job_id": jid, **(doc or PROGRESS)})
+    (tmp_path / "in" / f"{jid}.progress.json").write_text(body, encoding="utf-8")
+
+
+def test_wait_on_needs_decision_exits_5(tmp_path, env, monkeypatch, capsys):
+    done_with(monkeypatch, handback(tmp_path, "agent-1", {"job_id": "agent-1", **DECISION_DOC}))
+    assert agent.main(["wait", "agent-1"], env, sleep=lambda s: None) == agent.EXIT_DECISION == 5
+    out = capsys.readouterr()
+    assert json.loads(out.out)["outcome"] == "needs_decision"
+    assert "needs a decision" in out.err and "cheap or exact" not in out.err
+
+
+@pytest.mark.parametrize(
+    "doc, code",
+    [
+        ({"outcome": "done"}, 0),
+        ({"outcome": "failed", "reason": "bad_output"}, 4),
+        (DECISION_DOC, 5),
+    ],
+)
+def test_watch_exits_with_the_outcome_and_needs_no_broker_token(
+    tmp_path, env, monkeypatch, capsys, doc, code
+):
+    monkeypatch.setattr(
+        transfer, "job_states", lambda *a, **k: pytest.fail("watch must not ask the broker")
+    )
+    env = {k: v for k, v in env.items() if k != "FLEET_ADMIN_TOKEN"}
+    put_progress(tmp_path, "agent-1")
+    slept = []
+
+    def sleep(seconds):
+        slept.append(seconds)
+        handback(tmp_path, "agent-1", {"job_id": "agent-1", **doc})  # the hand-back arrives
+
+    assert agent.main(["watch", "agent-1", "--interval", "7"], env, sleep=sleep) == code
+    out = capsys.readouterr().out
+    assert slept == [7]
+    assert (
+        "12m" in out and "Edit" in out and "3 commits" in out and "wire the thing" in out
+    )  # the progress line
+    assert f"outcome: {doc['outcome']}" in out
+    if code == 5:
+        assert "Use cheap or exact?" in out and "1. cheap" in out and "2. exact" in out
+        assert "recommendation: exact" in out
+    else:
+        assert "Use cheap or exact?" not in out
+
+
+def test_watch_without_progress_or_hand_back_says_so_and_keeps_waiting(tmp_path, env, capsys):
+    steps = iter([lambda: None, lambda: handback(tmp_path, "agent-1", {"outcome": "done"})])
+    assert agent.main(["watch", "agent-1"], env, sleep=lambda s: next(steps)()) == 0
+    assert "no progress report yet" in capsys.readouterr().out
+
+
+def test_watch_ignores_a_half_copied_hand_back(tmp_path, env):
+    (tmp_path / "in").mkdir()
+    (tmp_path / "in" / "agent-1.json").write_text('{"outcome": "do', encoding="utf-8")
+    arrives = iter([lambda: handback(tmp_path, "agent-1", {"outcome": "done"})])
+    assert agent.main(["watch", "agent-1"], env, sleep=lambda s: next(arrives)()) == 0
+
+
+def test_watch_exits_1_on_an_outcome_it_does_not_know(tmp_path, env, capsys):
+    handback(tmp_path, "agent-1", {"job_id": "agent-1", "outcome": "something_new"})
+    assert agent.main(["watch", "agent-1"], env, sleep=lambda s: None) == 1
+    assert "outcome: unknown" in capsys.readouterr().out
+    handback(tmp_path, "agent-2", {"job_id": "agent-2"})  # no outcome at all
+    assert agent.main(["watch", "agent-2"], env, sleep=lambda s: None) == 1
+
+
+def test_watch_has_a_default_timeout_of_24_hours(env, capsys):
+    ticks = {"now": 0.0}
+
+    def sleep(seconds):
+        ticks["now"] += seconds
+        assert ticks["now"] <= 25 * 3600, "watch has no default timeout"  # fail, never hang
+
+    # a job that died before the agent ran never gets a hand-back: watch must stop, with exit 3
+    code = agent.main(
+        ["watch", "agent-1", "--interval", "3600"], env, sleep=sleep, clock=lambda: ticks["now"]
+    )
+    assert code == 3 and ticks["now"] == 24 * 3600
+    assert "wait" in capsys.readouterr().err  # points at `wait` for dead or cancelled jobs
+
+
+def test_watch_gives_up_at_its_timeout(env):
+    now = iter([0.0, 30.0, 61.0, 61.0])
+    code = agent.main(
+        ["watch", "agent-1", "--timeout", "1"], env, sleep=lambda s: None, clock=lambda: next(now)
+    )
+    assert code == 3
+
+
+def test_watch_rejects_an_unsafe_job_id(env):
+    assert agent.main(["watch", "../x"], env, sleep=lambda s: None) == 2
+
+
+def test_list_shows_needs_decision_as_the_outcome(tmp_path, env, monkeypatch, capsys):
+    done_job(tmp_path, monkeypatch, DECISION_DOC)
+    assert agent.main(["list"], env) == 0
+    out = capsys.readouterr().out
+    assert "needs_decision" in out and "Use cheap" not in out  # the question is never in the table
+    assert agent.main(["list", "--json"], env) == 0
+    assert json.loads(capsys.readouterr().out)[0]["outcome"] == "needs_decision"
+
+
+def test_list_shows_the_latest_progress_of_a_running_job(tmp_path, env, monkeypatch, capsys):
+    sha = put_brief(tmp_path, 1, 1_700_000_000)
+    jid = agent.job_id_for(sha)
+    put_progress(tmp_path, jid)
+    listed(monkeypatch, {jid: {"job_id": jid, "state": "leased", "attempts": 1}})
+    assert agent.main(["list", "--json"], env) == 0
+    (row,) = json.loads(capsys.readouterr().out)
+    assert row["progress"] == {
+        "elapsed_seconds": 750,
+        "last_tool": "Edit",
+        "todo": "wire the thing",
+        "commits": 3,
+    }
+    assert agent.main(["list"], env) == 0
+    line = capsys.readouterr().out.splitlines()[-1]
+    assert "12m" in line and "Edit" in line and "wire the thing" in line and "3c" in line
+
+
+def test_list_shows_no_progress_for_a_job_with_a_hand_back(tmp_path, env, monkeypatch, capsys):
+    jid = done_job(tmp_path, monkeypatch, {"outcome": "done"})
+    put_progress(tmp_path, jid)  # a stale last report
+    assert agent.main(["list", "--json"], env) == 0
+    assert json.loads(capsys.readouterr().out)[0]["progress"] is None
+
+
+def test_list_progress_keeps_only_codes_numbers_and_one_clean_line(
+    tmp_path, env, monkeypatch, capsys
+):
+    sha = put_brief(tmp_path, 1, 1_700_000_000)
+    jid = agent.job_id_for(sha)
+    put_progress(tmp_path, jid, {**PROGRESS, "last_tool": "not a tool name!", "commits": "many",
+                                 "elapsed_seconds": -5, "todo": "line\x1b[31m one\ntwo", "changed": [{"file": MARK}]})  # fmt: skip
+    listed(monkeypatch, {jid: {"job_id": jid, "state": "leased", "attempts": 1}})
+    assert agent.main(["list", "--json"], env) == 0
+    out = capsys.readouterr().out
+    (row,) = json.loads(out)
+    assert row["progress"] == {
+        "elapsed_seconds": None,
+        "last_tool": None,
+        "todo": "line[31m onetwo",
+        "commits": None,
+    }
+    assert MARK not in out and "\\u001b" not in out

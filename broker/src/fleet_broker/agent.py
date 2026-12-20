@@ -1,8 +1,9 @@
 """fleet-agent (ADR 0117): hand a Claude Code brief to a fleet worker, wait for its hand-back, send a follow-up.
 
     fleet-agent submit BRIEF --profile P --base COMMIT [--model claude-sonnet] [--requires NAME ...] [--serial-group G]
-    fleet-agent wait JOB_ID [--interval SECONDS] [--timeout MINUTES]   (exit 4: the agent's outcome is failed)
-    fleet-agent follow-up JOB_ID MESSAGE
+    fleet-agent wait JOB_ID [--interval SECONDS] [--timeout MINUTES]   (exit 4: failed, 5: needs a decision)
+    fleet-agent watch JOB_ID [--interval SECONDS] [--timeout MINUTES]  (inbox files only, no token; same exits)
+    fleet-agent follow-up JOB_ID MESSAGE   (also how a needs_decision job is answered)
     fleet-agent list [--limit N] [--offline] [--json]   (the outbox's jobs, newest first; never prints text)
     fleet-agent relay --profile P [--profile Q ...] [--max-jobs 10] [--hours 12]   (ADR 0128: serves FLEET_AGENT_QUEUE)
 
@@ -25,7 +26,7 @@ from pathlib import Path
 from . import enqueue, transfer
 from .enqueue import UploadFailed
 
-PROMPT_VERSION = "agent-v1"
+PROMPT_VERSION = "agent-v2"  # ADR 0129; the worker still accepts agent-v1 jobs while old ones drain
 BRIEF_SCHEMA = "agent-brief-v1"
 MODELS = ("claude-sonnet", "claude-opus")
 # Every agent job's batch label: `fleet-progress agent` lists dead ones with their reason codes (a viewer cleared for
@@ -40,7 +41,14 @@ _COMMIT = re.compile(r"[0-9a-f]{40}")
 _PROFILE = re.compile(r"[a-z0-9][a-z0-9-]{0,39}")
 _NAME = re.compile(r"[A-Za-z0-9._:/+@-]{1,200}")  # the broker's Name (app.py NAME)
 _CODE = re.compile(r"[a-z_]{1,40}")  # a hand-back's reason: a failure code, never text
-EXIT_FAILED = 4  # wait: the hand-back's outcome is failed
+EXIT_FAILED = 4  # wait, watch: the hand-back's outcome is failed
+EXIT_DECISION = 5  # wait, watch: the agent stopped and needs a decision (ADR 0129)
+_FILE_ID = re.compile(
+    r"[A-Za-z0-9_][A-Za-z0-9._-]{0,199}"
+)  # a file name in the inbox: no separator, no drive
+_TOOL = re.compile(r"[A-Za-z0-9_:.-]{1,100}")
+TODO_CHARS = 200
+WATCH_TIMEOUT_MINUTES = 24 * 60.0  # a job that died before the agent ran never gets a hand-back
 
 
 class Refused(Exception):
@@ -175,7 +183,7 @@ def submit(a: argparse.Namespace, env: dict[str, str]) -> int:
 
 def wait(a: argparse.Namespace, env: dict[str, str], sleep, clock) -> int:
     """Exit 0: the hand-back's outcome is done. 4 (EXIT_FAILED): the agent ran and failed; the hand-back says why
-    (a reason code) and can be followed up. 1: dead, cancelled, unknown or a refused hand-back. 3: --timeout."""
+    (a reason code) and can be followed up. 5 (EXIT_DECISION): the agent stopped to ask; follow up with the answer. 1: dead, cancelled, unknown or a refused hand-back. 3: --timeout."""
     deadline = clock() + a.timeout * 60 if a.timeout else None
     while True:
         st = _state(env, a.job_id)
@@ -188,6 +196,10 @@ def wait(a: argparse.Namespace, env: dict[str, str], sleep, clock) -> int:
                 code = reason if isinstance(reason, str) and _CODE.fullmatch(reason) else "unknown"
                 print(f"fleet-agent: job {a.job_id} failed: {code}", file=sys.stderr)
                 return EXIT_FAILED
+            if doc.get("outcome") == "needs_decision":
+                print(f"fleet-agent: job {a.job_id} needs a decision; answer with fleet-agent follow-up",
+                      file=sys.stderr)  # fmt: skip
+                return EXIT_DECISION
             print(f"fleet-agent: job {a.job_id} done", file=sys.stderr)
             return 0
         if st["state"] in ("dead", "cancelled"):
@@ -593,7 +605,8 @@ class _Relay:
             if job_id in self.finished:
                 continue
             try:
-                state = _state(self.env, job_id)["state"]
+                snapshot = _state(self.env, job_id)
+                state = snapshot["state"]
                 state = state if state in _STATES else "unknown"
             except Exception as e:  # noqa: BLE001 (one failed poll is retried at the next interval)
                 seen = (job_id, type(e).__name__)  # the type only, once: a message may hold a body
@@ -611,8 +624,20 @@ class _Relay:
                 })  # fmt: skip
             except OSError:
                 continue
+            if state == "done":
+                self._announce_decision(job_id, snapshot)
             if state in ("done", "dead", "cancelled"):
                 self.finished.add(job_id)
+
+    def _announce_decision(self, job_id: str, snapshot: dict) -> None:
+        """ADR 0129: a done job whose hand-back says needs_decision. One line with the job id, never the question:
+        the hand-back is derived text and this window must not echo it. Never raises."""
+        try:
+            doc = read_handback(self.env, job_id, str(snapshot.get("result_sha256") or ""))
+            if doc.get("outcome") == "needs_decision":
+                print(f"{job_id}: needs a decision", flush=True)
+        except Exception:  # noqa: BLE001, S110 - a missing or unmatched hand-back is `wait`'s to report
+            pass
 
 
 def relay(a: argparse.Namespace, env: dict[str, str], sleep, clock) -> int:
@@ -650,7 +675,7 @@ def relay(a: argparse.Namespace, env: dict[str, str], sleep, clock) -> int:
 
 _SHA12 = re.compile(r"[0-9a-f]{12}")
 _STATES = ("queued", "leased", "done", "dead", "cancelled", "unknown")
-_OUTCOMES = ("done", "failed")
+_OUTCOMES = ("done", "failed", "needs_decision")
 # The hand-back's pr.url is `gh pr view`'s url: https://github.com/<owner>/<repo>/pull/<n>. Only owner/repo#n is
 # printed, so a query, a fragment or another host never reaches the screen.
 _PR_URL = re.compile(
@@ -668,6 +693,7 @@ _COLUMNS = (
     "check",
     "pr",
     "worker",
+    "progress",
 )
 
 
@@ -687,6 +713,110 @@ def _read_small(path: Path, limit: int = MAX_BRIEF_BYTES) -> bytes:
     if len(raw) > limit:
         raise OSError("over the size limit")
     return raw
+
+
+def _clean(value: object, cap: int) -> str | None:
+    """One printable line of at most `cap` characters, or None. Control characters (an escape sequence, a newline)
+    are dropped, so a progress file or hand-back cannot move the cursor or fake a table row."""
+    if not isinstance(value, str):
+        return None
+    text = "".join(ch for ch in value if ch.isprintable())[:cap]
+    return text or None
+
+
+def _count(value: object) -> int | None:
+    return (
+        value
+        if isinstance(value, int) and not isinstance(value, bool) and 0 <= value < 10**9
+        else None
+    )
+
+
+def read_progress(env: dict[str, str], job_id: str) -> dict | None:
+    """The latest `<job id>.progress.json` of a running job (ADR 0129), cut to four checked fields; None when there is
+    none or it cannot be read (a copy in flight, a bad file). Never raises."""
+    path = folder(env, "FLEET_AGENT_INBOX", "inbox") / f"{job_id}.progress.json"
+    try:
+        doc = json.loads(_read_small(path))
+    except (OSError, ValueError, RecursionError):
+        return None
+    if not isinstance(doc, dict):
+        return None
+    return {"elapsed_seconds": _count(doc.get("elapsed_seconds")), "last_tool": _pick(doc.get("last_tool"), _TOOL),
+            "todo": _clean(doc.get("todo"), TODO_CHARS), "commits": _count(doc.get("commits"))}  # fmt: skip
+
+
+def _progress_text(p: dict, *, long: bool) -> str:
+    parts = []
+    if p["elapsed_seconds"] is not None:
+        parts.append(f"{p['elapsed_seconds'] // 60}m" + (" elapsed" if long else ""))
+    if p["last_tool"]:
+        parts.append(f"last tool {p['last_tool']}" if long else p["last_tool"])
+    if p["commits"] is not None:
+        parts.append(f"{p['commits']} commits" if long else f"{p['commits']}c")
+    if p["todo"]:
+        parts.append(f"todo: {p['todo']}" if long else p["todo"][:60])
+    return (", " if long else " ").join(parts) or "-"
+
+
+def _read_inbox_handback(env: dict[str, str], job_id: str) -> dict | None:
+    """The hand-back in the inbox, unchecked against the broker (watch has no token); None until a complete one is
+    there, so a copy still in flight is read again next time."""
+    try:
+        doc = json.loads(_read_small(folder(env, "FLEET_AGENT_INBOX", "inbox") / f"{job_id}.json"))
+    except (OSError, ValueError, RecursionError):
+        return None
+    return doc if isinstance(doc, dict) else None
+
+
+def watch(a: argparse.Namespace, env: dict[str, str], sleep, clock) -> int:
+    """Print the job's progress every --interval seconds until its hand-back is in the inbox, then its outcome. Reads
+    inbox files only: no broker, no token. Exit codes as `wait`: 0 done, 4 failed, 5 needs_decision; 1: an outcome it does not
+    know; 3: --timeout (default 24 h; watch cannot see a dead or cancelled job, `wait` can)."""
+    if not _FILE_ID.fullmatch(a.job_id):
+        raise ValueError("the job id is a file name: letters, digits, . _ -")
+    deadline = clock() + a.timeout * 60 if a.timeout else None
+    while True:
+        doc = _read_inbox_handback(env, a.job_id)
+        if doc is not None:
+            return _print_outcome(a.job_id, doc)
+        p = read_progress(env, a.job_id)
+        print(
+            f"{a.job_id}: " + (_progress_text(p, long=True) if p else "no progress report yet"),
+            flush=True,
+        )
+        if deadline is not None and clock() >= deadline:
+            print(
+                f"fleet-agent: job {a.job_id} has no hand-back after {a.timeout:g} minutes; "
+                "`fleet-agent wait` shows a dead or cancelled job",
+                file=sys.stderr,
+            )
+            return 3
+        sleep(a.interval)
+
+
+def _print_outcome(job_id: str, doc: dict) -> int:
+    outcome = doc.get("outcome")
+    print(f"{job_id}: outcome: {outcome if outcome in _OUTCOMES else 'unknown'}", flush=True)
+    if outcome == "needs_decision":
+        d = doc.get("decision") if isinstance(doc.get("decision"), dict) else {}
+        print(f"question: {_clean(d.get('question'), 1000) or '-'}")
+        options = d.get("options") if isinstance(d.get("options"), list) else []
+        for n, option in enumerate(options[:6], 1):
+            print(f"  {n}. {_clean(option, 500) or '-'}")
+        print(f"recommendation: {_clean(d.get('recommendation'), 1000) or '-'}", flush=True)
+        print(f'answer with: fleet-agent follow-up {job_id} "<your decision>"', flush=True)
+        return EXIT_DECISION
+    if outcome == "failed":
+        reason = doc.get("reason")
+        print(
+            f"reason: {reason if isinstance(reason, str) and _CODE.fullmatch(reason) else 'unknown'}",
+            flush=True,
+        )
+        return EXIT_FAILED
+    if outcome == "done":
+        return 0
+    return 1  # an outcome this version does not know: never a success
 
 
 def _list_row(env: dict[str, str], path: Path, state: dict | None) -> dict:
@@ -713,11 +843,18 @@ def _list_row(env: dict[str, str], path: Path, state: dict | None) -> dict:
         "base": _pick(base, _SHA12),
         "state": None if state is None else (state.get("state") if state.get("state") in _STATES else "?"),
         "handback": None, "outcome": None, "reason": None, "check_passed": None, "pr": None, "worker": None,
+        "progress": None,
     }  # fmt: skip
     inbox_file = folder(env, "FLEET_AGENT_INBOX", "inbox") / f"{job_id}.json"
     try:
         raw = _read_small(inbox_file)
     except FileNotFoundError:
+        if row["state"] in (
+            None,
+            "?",
+            "leased",
+        ):  # still running (or unknown): the latest report, if any
+            row["progress"] = read_progress(env, job_id)
         return row
     except OSError:
         row["handback"] = "unreadable"
@@ -755,6 +892,8 @@ def _list_row(env: dict[str, str], path: Path, state: dict | None) -> dict:
 def _cell(row: dict, col: str) -> str:
     if col == "check":
         return {True: "yes", False: "no", None: "-"}[row["check_passed"]]
+    if col == "progress":
+        return _progress_text(row["progress"], long=False) if row["progress"] else "-"
     if col == "profile" and row["brief"] == "unreadable":
         return "brief unreadable"
     if col == "outcome" and row["handback"] in ("mismatch", "unreadable"):
@@ -843,6 +982,20 @@ def _parser() -> argparse.ArgumentParser:
         "--interval", type=float, default=30.0, help="seconds between polls (default 30)"
     )
     w.add_argument("--timeout", type=float, help="give up after this many minutes (exit 3)")
+    wt = sub.add_parser(
+        "watch",
+        help="print a job's progress until its hand-back is in the inbox (exit 4 failed, 5 needs a decision)",
+    )
+    wt.add_argument("job_id")
+    wt.add_argument(
+        "--interval", type=float, default=30.0, help="seconds between reports (default 30)"
+    )
+    wt.add_argument(
+        "--timeout",
+        type=float,
+        default=WATCH_TIMEOUT_MINUTES,
+        help="give up after this many minutes (exit 3; default 24 h)",
+    )
     f = sub.add_parser(
         "follow-up",
         help="send a note to the same session on the same worker; prints the new job id",
@@ -895,6 +1048,8 @@ def main(
             return follow_up(a, env)
         if a.command == "relay":
             return relay(a, env, sleep, clock)
+        if a.command == "watch":
+            return watch(a, env, sleep, clock)
         return wait(a, env, sleep, clock)
     except Refused as e:
         print(f"fleet-agent: {e}", file=sys.stderr)
