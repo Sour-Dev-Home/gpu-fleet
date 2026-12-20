@@ -48,6 +48,10 @@ class FakeBroker:
         self.refuse_heartbeats = False
         self.failed: list[tuple[Lease, str, str, bool]] = []
         self.refuse_fail = False
+        self.released: list[Lease] = []  # ADR 0130: leases given back without a fault
+
+    def release(self, lease: Lease) -> None:
+        self.released.append(lease)
 
     def fail(self, lease: Lease, reason: str, detail: str, retryable: bool) -> None:
         if self.refuse_fail:

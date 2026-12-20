@@ -4,6 +4,7 @@ the machine; the log stays in the build's folder. A failure names the build, nev
 
 import hashlib
 import json
+import threading
 from pathlib import Path
 
 from ..loop import JobFailed
@@ -59,12 +60,32 @@ def _state_path(build: Build) -> Path:
     return build.dir / f"{build.name}.key.json"
 
 
+_BUILD_LOCKS: dict[str, threading.Lock] = {}
+_BUILD_LOCKS_GUARD = threading.Lock()
+
+
 def refresh(
     build: Build,
     worktree_path: Path,
     base: str,
     env: dict[str, str],
     seconds: float = BUILD_SECONDS,
+) -> None:
+    """One build at a time per Local build, across the jobs of this worker (ADR 0130): a second job that needs the
+    same build waits, then finds its key already built. Its wait counts against `seconds` only through the caller's
+    deadline, as the build itself does."""
+    with _BUILD_LOCKS_GUARD:
+        lock = _BUILD_LOCKS.setdefault(f"{build.dir}|{build.name}", threading.Lock())
+    with lock:
+        _refresh(build, worktree_path, base, env, seconds)
+
+
+def _refresh(
+    build: Build,
+    worktree_path: Path,
+    base: str,
+    env: dict[str, str],
+    seconds: float,
 ) -> None:
     """Rebuild when the key changed. `seconds` is the job's time left (at most BUILD_SECONDS): a build that runs out
     fails the job retryable, since a slower machine or a shorter queue may fit it; a build that exits non-zero is

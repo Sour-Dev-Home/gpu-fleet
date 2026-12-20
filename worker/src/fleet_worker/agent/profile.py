@@ -11,6 +11,7 @@ import hashlib
 import json
 import logging
 import re
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -30,6 +31,7 @@ _KEYS = _REQUIRED | {
     "usage_pause_minutes",
     "usage_max_wait_minutes",
     "builds",
+    "peak_step",
 }
 
 
@@ -78,6 +80,9 @@ class Profile:
         360.0  # past this, the job fails retryable and the worker pauses
     )
     builds: tuple[Build, ...] = ()
+    # ADR 0130: the heaviest step a job of this profile runs (a key of observability/step-costs.json), from which the
+    # worker predicts the job's memory peak before it leases one. None: the agent's own process tree only.
+    peak_step: str | None = None
 
     @property
     def hold(self) -> str:
@@ -180,6 +185,13 @@ def load_profiles_from_bytes(data: bytes, file_name: str = "profiles") -> dict[s
                                 _opt(b, "rebuild_command", what), _opt(b, "rebuild_paths", what)))  # fmt: skip
         if len({b.name for b in parsed}) != len(parsed):
             raise BadProfiles(f"profile {name}: two builds share a name")
+        peak_step = p.get("peak_step")
+        if peak_step is not None and not (
+            isinstance(peak_step, str) and _NAME.fullmatch(peak_step)
+        ):
+            raise BadProfiles(
+                f"profile {name}: peak_step is a step name (lowercase letters, digits and -)"
+            )
         out[name] = Profile(
             name=name,
             repo=_path(p["repo"], f"profile {name}: repo"),
@@ -201,6 +213,7 @@ def load_profiles_from_bytes(data: bytes, file_name: str = "profiles") -> dict[s
                 p.get("usage_max_wait_minutes", 360), f"profile {name}: usage_max_wait_minutes"
             ),
             builds=tuple(parsed),
+            peak_step=peak_step,
         )
     return out
 
@@ -213,6 +226,7 @@ class ProfileSource:
 
     def __init__(self, path: Path) -> None:
         self.path = Path(path)
+        self._lock = threading.Lock()
         self._seen = self._stat()
         try:
             data = self.path.read_bytes()
@@ -286,6 +300,10 @@ class ProfileSource:
             )
 
     def current(self) -> dict[str, Profile]:
+        with self._lock:  # jobs start on several threads at once (ADR 0130): one reload at a time
+            return self._current()
+
+    def _current(self) -> dict[str, Profile]:
         seen = self._stat()
         if seen == self._seen:
             return self._good

@@ -2,12 +2,15 @@
 the same job gets agent/<job id>-2 and so on, so an old branch is never overwritten. The registry (registry.json beside
 the worktrees) records every attempt of a job on its own: its worktree, branch, session, PR and outcome. A rerun adds
 an attempt and never merges into an older one, and a follow-up resumes the newest attempt that has a session, in the
-same worktree. It names paths on this machine and never leaves it. One job at a time per worker: no locking."""
+same worktree. It names paths on this machine and never leaves it. Several jobs run at once on one worker (ADR 0130):
+creating a worktree and every registry read-modify-write take a process-wide lock."""
 
 import json
 import logging
 import os
+import re
 import subprocess
+import threading
 import time
 import uuid
 from collections.abc import Callable
@@ -44,6 +47,17 @@ def has_commit(repo: Path, rev: str) -> bool:
     return _git("-C", str(repo), "cat-file", "-e", f"{rev}^{{commit}}").returncode == 0
 
 
+def fetch_origin_main(repo: Path) -> str | None:
+    """Fetch origin and return the commit of origin/main (ADR 0130), or None if either step fails. Under the same lock
+    as add(): a fetch rewrites refs while another job's `worktree add` reads them."""
+    with _ADD_LOCK:
+        if _git("-C", str(repo), "fetch", "--quiet", "origin").returncode != 0:
+            return None
+        r = _git("-C", str(repo), "rev-parse", "--verify", "--quiet", "origin/main^{commit}")
+    out = r.stdout.strip()
+    return out if r.returncode == 0 and re.fullmatch(r"[0-9a-f]{40}", out) else None
+
+
 def _branch_exists(repo: Path, branch: str) -> bool:
     return (
         _git("-C", str(repo), "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}").returncode
@@ -51,8 +65,23 @@ def _branch_exists(repo: Path, branch: str) -> bool:
     )
 
 
+_ADD_LOCK = (
+    threading.Lock()
+)  # git takes its own locks (config, worktrees), and a failed one is a job lost: one at a time
+_REGISTRY_LOCK = (
+    threading.RLock()
+)  # every registry file read-modify-write, across the jobs of this worker
+
+
 def add(repo: Path, root: Path, job_id: str, base: str, hooks_path: str | None) -> tuple[Path, str]:
     """A new worktree for the job at `base`; (its path, its branch). Fetches origin once if `base` is unknown."""
+    with _ADD_LOCK:
+        return _add(repo, root, job_id, base, hooks_path)
+
+
+def _add(
+    repo: Path, root: Path, job_id: str, base: str, hooks_path: str | None
+) -> tuple[Path, str]:
     if not has_commit(repo, base):
         _git("-C", str(repo), "fetch", "--quiet", "origin")
         if not has_commit(repo, base):
@@ -207,7 +236,8 @@ class Registry:
         os.replace(tmp, self.path)
 
     def attempts(self, job_id: str) -> list[dict]:
-        found = self._read().get(job_id)
+        with _REGISTRY_LOCK:
+            found = self._read().get(job_id)
         return [a for a in found if isinstance(a, dict)] if isinstance(found, list) else []
 
     def latest(self, job_id: str) -> dict | None:
@@ -217,36 +247,47 @@ class Registry:
 
     def add(self, job_id: str, **fields) -> str:
         """Record a new attempt; its id."""
-        jobs = self._read()
-        attempt = uuid.uuid4().hex
-        jobs.setdefault(job_id, []).append({**fields, "attempt": attempt, "created": self.now()})
-        self._write(jobs)
+        with _REGISTRY_LOCK:
+            jobs = self._read()
+            attempt = uuid.uuid4().hex
+            jobs.setdefault(job_id, []).append(
+                {**fields, "attempt": attempt, "created": self.now()}
+            )
+            self._write(jobs)
         return attempt
 
     def update(self, job_id: str, attempt: str, **fields) -> None:
-        jobs = self._read()
-        for a in jobs.get(job_id, []):
-            if isinstance(a, dict) and a.get("attempt") == attempt:
-                a.update(fields)
-        self._write(jobs)
+        with _REGISTRY_LOCK:
+            jobs = self._read()
+            for a in jobs.get(job_id, []):
+                if isinstance(a, dict) and a.get("attempt") == attempt:
+                    a.update(fields)
+            self._write(jobs)
 
     def forget(self, job_id: str, attempt: str) -> None:
         self.drop([attempt])
 
     def drop(self, attempts) -> None:
         gone = set(attempts)
-        jobs = {
-            job_id: kept
-            for job_id, found in self._read().items()
-            if (kept := [a for a in found if isinstance(a, dict) and a.get("attempt") not in gone])
-        }
-        self._write(jobs)
+        with _REGISTRY_LOCK:
+            jobs = {
+                job_id: kept
+                for job_id, found in self._read().items()
+                if (
+                    kept := [
+                        a for a in found if isinstance(a, dict) and a.get("attempt") not in gone
+                    ]
+                )
+            }
+            self._write(jobs)
 
     def items(self) -> list[tuple[str, dict]]:
         """Every attempt as (job id, attempt), in record order."""
+        with _REGISTRY_LOCK:
+            read = self._read()
         return [
             (job_id, a)
-            for job_id, found in self._read().items()
+            for job_id, found in read.items()
             if isinstance(found, list)
             for a in found
             if isinstance(a, dict)

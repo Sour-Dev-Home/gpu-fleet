@@ -212,7 +212,7 @@ def test_main_logs_the_exit_reason(monkeypatch, caplog):
     seen = {}
     runner = SimpleNamespace(prompt_versions={"echo-v1"}, models={"echo"})
 
-    def fake_run(should_stop, sleep, on_outcome):
+    def fake_run(should_stop, sleep, on_outcome, on_activity=None):
         seen["stop_at_start"] = should_stop()
 
     fake = SimpleNamespace(runner=runner, run=fake_run)
@@ -376,7 +376,7 @@ def _stub_main(monkeypatch, fake_run):
 
 
 def test_main_exits_3_when_the_breaker_trips(monkeypatch):
-    def fake_run(should_stop, sleep, on_outcome):
+    def fake_run(should_stop, sleep, on_outcome, on_activity=None):
         for _ in range(3):
             on_outcome("failed")
         assert should_stop()
@@ -407,7 +407,7 @@ def _http_error(status: int) -> httpx.HTTPStatusError:
 
 
 def test_a_401_exits_with_its_own_status(monkeypatch, caplog):
-    def fake_run(should_stop, sleep, on_outcome):
+    def fake_run(should_stop, sleep, on_outcome, on_activity=None):
         raise _http_error(401)
 
     _stub_main(monkeypatch, fake_run)
@@ -417,7 +417,7 @@ def test_a_401_exits_with_its_own_status(monkeypatch, caplog):
 
 
 def test_other_http_errors_still_propagate(monkeypatch):
-    def fake_run(should_stop, sleep, on_outcome):
+    def fake_run(should_stop, sleep, on_outcome, on_activity=None):
         raise _http_error(403)
 
     _stub_main(monkeypatch, fake_run)

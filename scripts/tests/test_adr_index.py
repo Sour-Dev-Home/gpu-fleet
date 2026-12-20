@@ -25,7 +25,14 @@ def problems(adr_dir: Path) -> list[str]:
         if len(names) > 1:
             out.append(f"ADR number {num} used by several files: {', '.join(names)}")
     readme = adr_dir / "README.md"
-    linked = set(LINK_RE.findall(readme.read_text(encoding="utf-8")))
+    text = readme.read_text(encoding="utf-8")
+    for n, line in enumerate(text.splitlines(), 1):
+        if line.startswith(("<<<<<<<", "=======", ">>>>>>>")):
+            out.append(f"README.md line {n} is a merge conflict marker")
+        links = LINK_RE.findall(line)
+        if line.startswith("| [") and len(links) > 1:  # two rows fused by a bad conflict resolution
+            out.append(f"README.md line {n} holds {len(links)} index rows ({', '.join(links)})")
+    linked = set(LINK_RE.findall(text))
     files = {name for names in by_number.values() for name in names}
     for name in sorted(files - linked):
         out.append(f"{name} is not linked from README.md's index")
@@ -49,3 +56,14 @@ def test_detects_duplicate_gap_and_index_drift(tmp_path):
     assert not any("missing" in m for m in found)
     assert any("0003-c.md is not linked" in m for m in found)
     assert any("0009-z.md, which does not exist" in m for m in found)
+
+
+def test_detects_fused_rows_and_conflict_markers(tmp_path):
+    (tmp_path / "0001-a.md").write_text("x")
+    (tmp_path / "0002-b.md").write_text("x")
+    (tmp_path / "README.md").write_text(
+        "<<<<<<< HEAD\n| [0001](0001-a.md) | a, cut| [0002](0002-b.md) | b | Accepted |\n=======\n>>>>>>> 1 (x)\n"
+    )
+    found = problems(tmp_path)
+    assert sum("merge conflict marker" in m for m in found) == 3
+    assert any("line 2 holds 2 index rows" in m for m in found)

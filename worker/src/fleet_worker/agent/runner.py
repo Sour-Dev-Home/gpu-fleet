@@ -19,14 +19,16 @@ import threading
 import time
 import uuid
 from collections.abc import Callable, Sequence
+from datetime import UTC, datetime
 from pathlib import Path
 
 from ..describe import _LIMIT, child_env
 from ..loop import JobFailed, Runner
 from ..protocol import Job
-from . import builds, progress, worktree
-from .brief import BadBrief, Brief, parse_brief
-from .github import gh_pr
+from . import after, builds, progress, worktree
+from .admission import Admission
+from .brief import AFTER_BASE, BadBrief, Brief, parse_brief
+from .github import gh_agent_prs, gh_pr
 from .proc import run_command
 from .profile import Profile, ProfileSource
 from .tailnet import SAFE_NAME
@@ -398,15 +400,27 @@ def _settle_checks(
     seen: dict,
     waited: list[float],
     decisions: bool = False,
+    on_checked: Callable[[], None] | None = None,
+    on_resume: Callable[[], None] | None = None,
 ) -> None:
-    """Run the hand-back checks; on a failure resume the session with their output, at most MAX_RESUMES times.
+    """Run the hand-back checks (`on_checked` runs after each run of them, `on_resume` before each resume, ADR 0130); on a failure resume the session with their output, at most MAX_RESUMES times.
     Resumes count against the time limit (each gets only the time left on the shared deadline); usage waits during
     them do not. `seen` holds claude's last answer ("doc") and is given the stamp facts ("stamp") as they become
     known, so a failure part-way still hands back what happened; stamped is False when the checks still fail."""
-    passed, output = run_checks(profile, path, _left(deadline[0], clock))
+
+    def checked() -> tuple[bool, str]:
+        try:
+            return run_checks(profile, path, _left(deadline[0], clock))
+        finally:
+            if on_checked is not None:
+                on_checked()  # also when they could not run: nothing more of them is coming
+
+    passed, output = checked()
     seen["stamp"] = {"needed": not passed, "stamped": passed, "resumes": 0}
     while not passed and seen["stamp"]["resumes"] < MAX_RESUMES:
         seen["stamp"]["resumes"] += 1
+        if on_resume is not None:
+            on_resume()  # the checks will run again: they are the job's peak, so hold it again until they have
         # the output goes to claude only: it can quote the agent's work, so it is never logged
         log.info("agent session resumed for the hand-back checks", extra={"job_id": job_id})
         seen["doc"] = _claude(profile, model, session, path, RESUME_NOTE + output, deadline, clock, resume=True,
@@ -415,13 +429,13 @@ def _settle_checks(
         if decisions and _has_decision(seen["doc"]):
             # a stop in the middle of the hand-back checks: the work is delivered or it is not, so this is a failure
             raise JobFailed("bad_output", "decision during a check resume", retryable=False)
-        passed, output = run_checks(profile, path, _left(deadline[0], clock))
+        passed, output = checked()
         seen["stamp"]["stamped"] = passed
 
 
 def _handback(job: Job, brief: Brief, profile: Profile, doc: dict, path: Path, session: str, pr: dict | None,
               stamp: dict | None, worker: str, waited_seconds: float, outcome: str, reason: str | None,
-              decision: dict | None = None, pushed: bool = False) -> bytes:  # fmt: skip
+              decision: dict | None = None, pushed: bool = False, timing: dict | None = None) -> bytes:  # fmt: skip
     """The job's result. outcome "done", "needs_decision" (ADR 0129: the `decision` and whether the work was pushed
     are added, the reason is null), or "failed" with a reason code, a `[a-z_]` code and never text: a
     FAIL_REASONS name, or setup / not_delivered / check_failed (ADR 0119). A failure
@@ -462,6 +476,10 @@ def _handback(job: Job, brief: Brief, profile: Profile, doc: dict, path: Path, s
     }
     if outcome == "needs_decision":
         out["decision"], out["pushed"] = decision, pushed
+    if timing is not None:
+        out.update(
+            timing
+        )  # ADR 0130: started, finished (UTC ISO times) and elapsed_seconds, usage waits included
     return json.dumps(out, ensure_ascii=False, indent=2).encode("utf-8")
 
 
@@ -472,6 +490,10 @@ def make_agent(
     worker_name: str | None = None,
     clock: Callable[[], float] = time.monotonic,
     progress_interval: float = progress.INTERVAL_SECONDS,
+    admission: Admission | None = None,
+    wall: Callable[[], float] = time.time,
+    pr_list: Callable[[Path, str], list[dict] | None] = gh_agent_prs,
+    fetch_main: Callable[[Path], str | None] = worktree.fetch_origin_main,
 ) -> Runner:
     # A ProfileSource re-reads an edited file; each job takes one snapshot, so an edit applies from the next job
     # (ADR 0121). The advertised holds below come from the profiles at start: changing a hold needs a restart.
@@ -487,12 +509,16 @@ def make_agent(
     preflight_at_start(
         at_start, version()
     )  # ADR 0123: environment problems show in the start-up output
+    preflighted = [version()]  # the last profile version whose preflight was reported
     name = worker_name or socket.gethostname()
 
     running = [
         0
-    ]  # agent jobs in flight on this worker; the loop runs one at a time today (ADR 0124)
+    ]  # agent jobs in flight on this worker (ADR 0124); several at once with an admission (ADR 0130)
     running_lock = threading.Lock()
+    source_lock = (
+        threading.Lock()
+    )  # one job at a time takes the profile snapshot and runs a version's preflight
     pending: dict[
         str, tuple[Profile, Path]
     ] = {}  # job id -> the clean-up it needs (profile snapshot, cwd)
@@ -522,6 +548,9 @@ def make_agent(
         with running_lock:
             todo = pending.pop(job.job_id, None)
             others = running[0] > 0
+        if admission is not None:
+            # a job leased but not yet in `running` counts too: the admission knows every lease (this job is one)
+            others = others or admission.running() > 1
         if todo is None:
             return
         try:
@@ -538,14 +567,26 @@ def make_agent(
         send_progress: Callable[[bytes], None] | None,
         ctx: dict,
     ) -> bytes:
-        before = version()
-        profiles = current()  # this job's snapshot: a later edit does not reach it
-        if version() != before:
-            # A new profile version was just loaded, here at the start of a job: nothing of this job has begun, and
-            # jobs run one at a time on this thread, so no other job is in flight (ADR 0123).
-            preflight_at_start(profiles, version())
-        if isinstance(source, ProfileSource):
-            source.log_job(job.job_id)  # which version, and a warning if it is stale
+        job_started, wall_started = clock(), wall()
+
+        def timing() -> dict:
+            """ADR 0130: when this job began on this worker and when it handed back, and the seconds between."""
+            return {
+                "started": datetime.fromtimestamp(wall_started, UTC).isoformat(timespec="seconds"),
+                "finished": datetime.fromtimestamp(wall(), UTC).isoformat(timespec="seconds"),
+                "elapsed_seconds": round(max(0.0, clock() - job_started), 1),
+            }
+
+        with source_lock:  # jobs start on several threads: one takes the snapshot, and a reload's preflight, at a time
+            profiles = current()  # this job's snapshot: a later edit does not reach it
+            if version() != preflighted[0]:
+                # A version nobody has preflighted yet. The admission also reloads the file (on the main thread, before
+                # the lease), so this job may not be the one that loaded it: compare with the last version
+                # preflighted, not with a read taken a moment ago (ADR 0123). Other jobs may be running; it only reports.
+                preflighted[0] = version()
+                preflight_at_start(profiles, version())
+            if isinstance(source, ProfileSource):
+                source.log_job(job.job_id)  # which version, and a warning if it is stale
         if not SAFE_NAME.fullmatch(job.job_id):
             raise JobFailed("bad_input", "job id is not a safe file name", retryable=False)
         if job.model not in MODEL_ALIASES:
@@ -572,6 +613,9 @@ def make_agent(
             )
         if profile is None:
             raise JobFailed("bad_input", "brief names a profile this worker lacks", retryable=False)
+        if admission is not None:
+            # the job's own profile now says what it may need: replace the biggest guess made at the lease (ADR 0130)
+            admission.set_peak(job.job_id, admission.peak_mb(profile))
         deadline = [clock() + profile.time_limit_minutes * 60]  # a usage-limit wait pushes it
         registry = worktree.Registry(profile.worktrees / "registry.json")
         if brief.follow_up_of is not None:
@@ -591,8 +635,15 @@ def make_agent(
             fresh = False
         else:
             base = brief.base_commit
+            if base == AFTER_BASE:
+                # ADR 0130: the predecessors' PRs must be merged: origin/main then, else the lease goes back
+                # (ReleaseLease) or the job is blocked (JobFailed blocked_by_predecessor). Before any worktree.
+                base = after.resolve_base(
+                    profile.repo, brief.after, prs=pr_list, fetch_main=fetch_main
+                )
+                log.info("agent base taken from origin/main", extra={"job_id": job.job_id})
             path, branch = worktree.add(
-                profile.repo, profile.worktrees, job.job_id, brief.base_commit, profile.hooks_path
+                profile.repo, profile.worktrees, job.job_id, base, profile.hooks_path
             )
             session = str(uuid.uuid4())  # ours, so a crash still leaves a session id to resume
             fresh = True
@@ -640,6 +691,7 @@ def make_agent(
                         0.0,
                         "failed",
                         "setup",
+                        timing=timing(),
                     )
                     abandon()
                     log.info(
@@ -654,7 +706,7 @@ def make_agent(
                         builds.refresh(
                             b,
                             path,
-                            brief.base_commit,
+                            base,
                             agent_env(profile),
                             _left(deadline[0], clock),
                         )
@@ -697,7 +749,7 @@ def make_agent(
                 "agent session ended", extra={"job_id": job.job_id, "status": reason or outcome}
             )
             return _handback(job, brief, profile, seen["doc"], path, session, pr, seen["stamp"], name, waited[0],
-                             outcome, reason, decision, pushed)  # fmt: skip
+                             outcome, reason, decision, pushed, timing())  # fmt: skip
 
         def work() -> bytes:
             # Spec failure table: from here a failure completes the job with a failure hand-back, so it is not rerun
@@ -748,6 +800,9 @@ def make_agent(
                     seen,
                     waited,
                     decisions=decisions,
+                    # ADR 0130: the checks are the job's peak; once they have run, free memory shows it
+                    on_checked=(lambda: admission.reached(job.job_id)) if admission else None,
+                    on_resume=(lambda: admission.unreach(job.job_id)) if admission else None,
                 )
             except UsageLimitExceeded:
                 raise
@@ -775,6 +830,8 @@ def make_agent(
     agent.wants_input = True
     agent.wants_progress = True
     agent.after_delivery = after_delivery
+    if admission is not None:
+        agent.admission = admission  # ADR 0130: the loop leases while it says there is room
     agent.holds = frozenset(
         {p.hold for p in at_start.values()}
         | {h for p in at_start.values() for b in p.builds for h in builds.static_holds(b)}

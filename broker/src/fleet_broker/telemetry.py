@@ -200,7 +200,7 @@ class OtelMetrics(Metrics):
             self._service_time.record(max(0.0, done.done_at - done.leased_at), labels)
 
     def failed(self, reason: str, outcome: str, token: str = "") -> None:
-        # reason: 5 values, outcome: 2 ("requeued", "dead"), token: one per registry entry.
+        # reason: 6 values, outcome: 2 ("requeued", "dead"), token: one per registry entry.
         # Never the detail or the job id: free text and unbounded values are not labels.
         self._failed.add(1, {"reason": reason, "outcome": outcome, "token": token})
 

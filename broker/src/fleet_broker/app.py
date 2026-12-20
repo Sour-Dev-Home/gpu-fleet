@@ -77,7 +77,11 @@ Batch = Annotated[str, Field(pattern=BATCH)]
 # A counter id such as "ch1-s007", never a title; same rule as a batch (ADR 0039, GLOSSARY "Scene")
 Scene = Annotated[str, Field(pattern=BATCH)]
 Shot = Annotated[int, Field(ge=0, le=9999, strict=True)]  # an int, not "3" or true
-FailReason = Literal["bad_output", "bad_input", "model_error", "oom", "timeout"]
+FailReason = Literal[
+    "bad_output", "bad_input", "model_error", "oom", "timeout", "blocked_by_predecessor"
+]
+MAX_AFTER = 10  # ADR 0130: jobs one job may come after
+RELEASE_DELAY_SECONDS = 60.0  # ADR 0130: a released job is not offered again for this long
 # Printable ASCII only (space to tilde), at most 200 characters, may be empty
 FailDetail = Annotated[str, Field(max_length=200, pattern=r"^[ -~]*$")]
 
@@ -108,6 +112,17 @@ class NewJob(Strict):
     requires: Annotated[list[Name], Field(max_length=MAX_LIST)] | None = None
     pinned_to: Name | None = None  # a registry token name: only that worker may lease it
     serial_group: Name | None = None
+    # ADR 0130: leased only once every one of these jobs is done. 1 to MAX_AFTER existing ids, checked in add_job.
+    after: Annotated[list[Name], Field(min_length=1, max_length=MAX_AFTER)] | None = None
+
+    @model_validator(mode="after")
+    def _after_makes_sense(self) -> "NewJob":
+        if self.after is not None:
+            if len(set(self.after)) != len(self.after):
+                raise ValueError("after lists a job twice")
+            if self.job_id in self.after:
+                raise ValueError("a job cannot come after itself")
+        return self
 
     @model_validator(mode="after")
     def _requires_make_sense(self) -> "NewJob":
@@ -559,7 +574,19 @@ def create_app(
         return found
 
     @app.post("/jobs", status_code=201, dependencies=admin)
-    def add_job(job: NewJob, s: Store) -> None:
+    def add_job(job: NewJob, s: Store):
+        if job.after:
+            # ADR 0130: only jobs that exist, and a re-post changes nothing (ON CONFLICT DO NOTHING), so an id never
+            # refers forward and a cycle cannot be made. The ids are named in the answer: they are job ids, not text.
+            missing = sorted(set(job.after) - s.existing(job.after))
+            if missing:
+                return JSONResponse(
+                    status_code=422,
+                    content={
+                        "detail": f"after names jobs that do not exist: {', '.join(missing)}",
+                        "code": "after_unknown",
+                    },
+                )
         s.add(
             job.job_id,
             job.input_sha256,
@@ -575,7 +602,9 @@ def create_app(
             requires=job.requires,
             pinned_to=job.pinned_to,
             serial_group=job.serial_group,
+            after=job.after,
         )
+        return None
 
     @app.post("/jobs/{job_id}/requeue", dependencies=admin)
     def requeue_job(
@@ -859,6 +888,33 @@ def create_app(
         trusted = "footage" in who.clearance
         detail = failed.detail if trusted else ""  # Q162
         error = f"{failed.reason}: {detail}" if detail else failed.reason
+        if failed.reason == "blocked_by_predecessor":
+            # ADR 0130, an exception to Q161: a worker token with derived or footage clearance, holding the lease, may
+            # end a job that has an `after` list at once. A token cleared for `open` only (a volunteer) may not:
+            # 422. A job without `after` is untouched: 422 too.
+            if not ({"derived", "footage"} & set(who.clearance)):
+                return JSONResponse(
+                    status_code=422,
+                    content={
+                        "detail": "blocked_by_predecessor needs a token cleared for derived or footage",
+                        "code": "blocked_needs_clearance",
+                    },
+                )
+            outcome = s.block(failed.job_id, failed.lease_token, error)
+            if outcome is None:
+                raise HTTPException(status_code=409, detail="lease lost")
+            if outcome == "no_predecessor":
+                return JSONResponse(
+                    status_code=422,
+                    content={"detail": "the job has no predecessor", "code": "no_predecessor"},
+                )
+            log.info(
+                "job failed: %s, dead",
+                failed.reason,
+                extra={"token": who.name, "job_id": failed.job_id},
+            )
+            metrics.failed(failed.reason, "dead", who.name)
+            return
         # Q161: only a trusted token's bad_input may end a job at once
         retryable = failed.retryable or not (trusted and failed.reason == "bad_input")
         outcome = s.fail(failed.job_id, failed.lease_token, error, retryable)
@@ -872,6 +928,14 @@ def create_app(
             extra={"token": who.name, "job_id": failed.job_id},
         )
         metrics.failed(failed.reason, outcome, who.name)
+
+    @app.post("/release", status_code=204, dependencies=worker)
+    def release(ref: LeaseRef, s: Store):
+        """ADR 0130: the lease holder gives the job back without a fault (it waits on a predecessor's merge). The job
+        is queued again, the attempt the lease counted is taken off, and it is not offered for
+        RELEASE_DELAY_SECONDS. 204; 409 "lease lost" (the usual answer) when the lease is stale or gone."""
+        if not s.release(ref.job_id, ref.lease_token, clock(), RELEASE_DELAY_SECONDS):
+            raise HTTPException(status_code=409, detail="lease lost")
 
     def _signable(data_class: str, who: WorkerToken) -> bool:
         # Second guard (Q82), behind the AWS role's own scope: a token not cleared for a class

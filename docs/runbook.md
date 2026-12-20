@@ -1381,7 +1381,11 @@ hand-back.
    only text in the agent's prompt; Claude Code runs it through its own Bash tool (pin it with
    `CLAUDE_CODE_GIT_BASH_PATH` if needed).
 
-6. Start the worker (one job at a time):
+6. Start the worker (up to 3 jobs at once by predicted memory, ADR 0130; `--max-agent-jobs 1` or
+   `FLEET_MAX_AGENT_JOBS=1` is one at a time, and the most is 8). On the laptop also set `FLEET_MACHINE = 'laptop'`
+   (its key in `observability/step-costs.json`; the agent's own environment passes `FLEET_MACHINE` and
+   `FLEET_GATE_RESERVE_GB` on, which the gate inside its checks needs) and add `"peak_step": "mod-check-full"` to the
+   Metaphor profile; see "Several jobs at once" below:
    `$env:FLEET_RUNNER = 'agent'; $env:FLEET_AGENT_PROFILES = '<profiles.json>'; $env:FLEET_AGENT_SUBMITTER = 'home'`
    (the laptop's SSH alias for the desktop), plus `FLEET_BROKER_URL` and `FLEET_RESULTS_HOST` as for any worker, then
    `./scripts/with-secrets.ps1 -Map @{ FLEET_WORKER_TOKEN = 'FLEET_WORKER_TOKEN_LAPTOP' } -- uv run --project worker fleet-worker`.
@@ -1406,10 +1410,57 @@ Both need `FLEET_BROKER_URL` and `FLEET_ADMIN_TOKEN` (`./scripts/with-secrets.ps
 desktop user's home).
 
 `fleet-agent list [--limit N] [--offline] [--json]` shows the outbox's jobs, newest first (default 20): time, id,
-profile, base, broker state (`?` if the broker is unreachable), and the hand-back's outcome, reason, check, PR and
-worker. For a job still running it adds its latest progress (minutes elapsed, last tool, commits, current to-do). It
+profile, base, broker state (`?` if the broker is unreachable; `blocked by <id>` for a queued job whose predecessor is
+not done, see below), and the hand-back's outcome, reason, check, PR, worker and elapsed time (`1h02m`, `5m03s`). For a
+job still running it adds its latest progress (minutes elapsed, last tool, commits, current to-do). It
 prints ids, codes and that one to-do line only, never the brief or the hand-back text. It lists this desktop's outbox,
 so jobs submitted from another machine do not appear.
+
+#### Chains: `--after` (ADR 0130)
+
+A job can come after others, so a session queues a whole chain at once instead of waiting for each PR:
+
+```powershell
+$a = uv run --project broker fleet-agent submit part1.md --profile metaphor --base (git rev-parse origin/main)
+$b = uv run --project broker fleet-agent submit part2.md --profile metaphor --after $a    # base defaults to "after"
+```
+
+`--after <job id>` is repeatable (up to 10 existing jobs; the broker refuses an unknown id and a repeat, and an id can
+never point forward, so there are no cycles). The broker leases the job only once every `--after` job is `done`.
+`--base after` (the default when `--after` is given) means the base is the profile repo's `origin/main` once each
+predecessor's PR (branch `agent/<id>`, or `agent/<id>-N` after a rerun) is **merged**; with a 40-hex `--base` the job
+starts from that commit as before and only waits for the predecessors to be done.
+
+At lease the worker checks the PRs with `gh`: all merged, it fetches and starts from `origin/main`; one still open, it
+gives the lease back (`POST /release`: no attempt counted, the broker will not offer the job for a minute, the worker
+log says `job given back to the queue`); `gh` failing is not "unmerged": it gives the lease back too. A predecessor
+that has no PR (it failed, or stopped for a decision) or whose PR was closed unmerged blocks the job for good: it
+ends `dead` with `blocked_by_predecessor`, so it never loops. Nothing is cancelled for you: cancel or submit the chain
+again. `fleet-agent list` shows a waiting job as `blocked by <id>` (the first predecessor not done). Each predecessor's
+PRs are searched by branch name, so an old one is found; "no PR" blocks only when that search worked.
+
+#### Several jobs at once on one worker (ADR 0130)
+
+The agent worker takes as many jobs as memory allows, up to `--max-agent-jobs` (or `FLEET_MAX_AGENT_JOBS`, default
+3), each on its own thread with its own lease and heartbeat. Before each lease it checks that `free memory - reserve -
+the unreached peaks of its running jobs` covers the next job's predicted peak, and otherwise logs one line
+(`holding: <free> MB free, needs <n> MB ...`) and asks again 5 s later. A job's peak is its profile's `peak_step`
+cost from `observability/step-costs.json` plus 250 MB for the agent's own process tree; it counts in full until the
+job's hand-back checks have run, then free memory already shows it. Settings (worker environment):
+`FLEET_GATE_RESERVE_GB` (default 4), `FLEET_STEP_COSTS` (path of `step-costs.json`; default the one of the checkout the
+worker runs from), `FLEET_MACHINE` (this machine's key in its `machines` map; default the host name; the laptop's
+entry is `laptop`: set `FLEET_MACHINE=laptop` there). Add `"peak_step": "mod-check-full"` to the Metaphor profile.
+Without a `peak_step`, or with a step missing from the costs file, or with no costs file, the worker runs one agent job
+at a time and says why in one warning. A hold with nothing running for 10 minutes is a warning too, and at start a
+warning says if the machine's memory less the reserve could never fit a job. `--max-agent-jobs` is at most 8;
+`FLEET_MAX_AGENT_JOBS=1` is the way back to one at a time. A job whose hand-back checks fail and are re-run holds its
+peak again until they have run again. A running job counts as activity for `--idle-exit`. The first Ctrl+C takes no new lease and
+waits for every running job; the second kills every agent process and exits. While another job runs, a job's
+`after_job` clean-up is skipped (ADR 0124). Other runner types, and a worker with several runners in `FLEET_RUNNER`,
+keep one job at a time.
+
+The hand-back also carries `started` and `finished` (UTC, ISO) and `elapsed_seconds` (from the job's start on the
+worker to the hand-back, usage-limit waits included).
 
 #### The relay: sessions submit without the token (ADR 0128)
 
@@ -1433,11 +1484,16 @@ name gets `rejected-<8 hex>.result.json`. Two kinds, and any other key or type i
 
 ```json
 {"kind": "submit", "brief": "<text>", "base": "<40 hex>", "profile": "metaphor",
- "requires": ["ghidra"], "serial_group": "geometry", "model": "claude-sonnet"}
+ "requires": ["ghidra"], "serial_group": "geometry", "model": "claude-sonnet",
+ "after": ["agent-<20 hex>"]}
 {"kind": "follow_up", "job_id": "agent-...", "message": "<text>"}
 ```
 
-(`requires`, `serial_group` and `model` are optional.) A follow-up is accepted only for a job this relay submitted in
+(`requires`, `serial_group`, `model` and `after` are optional. `after` is a list of 1-10 different job ids of the form
+`agent-<20 hex>` that this relay submitted in this run (like a follow-up; after a relay restart, chain with
+`fleet-agent submit --after` by hand), and `"base": "after"` is accepted instead of 40 hex only when `after` is given,
+ADR 0130; a chain is posted by writing the second request with the first's job id once its result file shows it. A bad
+`after` is refused with nothing posted. The relay's `--max-jobs` counts every post.) A follow-up is accepted only for a job this relay submitted in
 this run, and its hand-back's profile must be in the allowlist too. The relay first claims each request by renaming it
 into `queue/work/<uuid>--<name>.json` and serves that file once; then it writes `queue/done/<name>.result.json`
 (`{"job_id": ...}` or `{"error": ...}`, plus `in_reply_to`) and moves the request into `queue/done/`. Errors name a
@@ -1537,7 +1593,8 @@ changed. A job already running keeps the version it started with.
 | `dead` with `model_error` | Most likely the usage limit (the detail `usage limit` is also in the worker's log), or claude could not start on the laptop. A job waits at the limit with its lease held and resumes its session; it fails only after `usage_max_wait_minutes` (6 h) of waiting, and the broker retries it up to 3 attempts, each in a new worktree (the old one is kept, recorded as its own attempt). After the window resets: `fleet-enqueue --requeue <id>`. |
 | `dead` with `bad_input` | The brief did not match its hash, names a profile or base commit the laptop lacks, or a local build failed: the build's log is `<builds folder>\<name>.log` on the laptop. A build failure removes the fresh worktree and branch (nothing ran in them). A `derived` token is retried up to 3 times first (Q161). |
 | `wait` says the hand-back does not match | Another attempt overwrote `<inbox>\<id>.json` (a lease expired mid-job and a rerun finished too). The broker's hash is the accepted one: look at the laptop's branch for the attempt that won. |
-| The job never leases | The laptop does not hold every requirement: compare `--requires` with the worker's start line, and check `--serial-group` (one job per group at a time). |
+| The job never leases | The laptop does not hold every requirement: compare `--requires` with the worker's start line, and check `--serial-group` (one job per group at a time), `--after` (`fleet-agent list` says `blocked by <id>`), and the worker log's `holding:` line (not enough free memory, or `--max-agent-jobs` reached). |
+| `dead` with `blocked_by_predecessor` | A job `--after` another ran when the predecessor had no PR (it failed or stopped for a decision) or its PR was closed unmerged. Fix or follow up the predecessor, merge it, then submit the dependent job again. |
 
 ## A chapter through pass 2 v2 (ADR 0067)
 **When:** a chapter's pass 1 results are fetched and you want the mod's `scene-card.json` per scene. Order:

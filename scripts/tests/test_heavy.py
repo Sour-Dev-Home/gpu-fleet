@@ -323,6 +323,47 @@ def test_step_costs_patterns_compile():
             re.compile(p)
 
 
+def test_machines_map_has_the_laptops_measured_mod_check_full():
+    doc = json.loads((ROOT / "observability" / "step-costs.json").read_text(encoding="utf-8"))
+    laptop = doc["machines"]["laptop"]
+    assert laptop == {"mod-check-full": 5000}  # ADR 0130: the number measured on the laptop
+    assert doc["steps"]["mod-check-full"]["cost_mb"] == 5000  # the top level stays as it was
+
+
+DOC = {
+    "steps": {"a": {"cost_mb": 3000}, "b": {"cost_mb": 1000}},
+    "machines": {"laptop": {"a": 5000}, "pc": {"a": 4000, "c": 700}},
+}
+
+
+def test_cost_lookup_prefers_the_machines_own_number():
+    h = load_module()
+    assert h.step_cost(DOC, "a", "laptop") == 5000
+    assert h.step_cost(DOC, "a", "pc") == 4000
+
+
+def test_cost_lookup_is_case_insensitive_on_the_machine_name():
+    assert load_module().step_cost(DOC, "a", "LAPTOP") == 5000
+
+
+def test_cost_lookup_falls_back_to_the_highest_known_number():
+    h = load_module()
+    assert h.step_cost(DOC, "a", "other") == 5000  # the top-level 3000, laptop 5000, pc 4000
+    assert h.step_cost(DOC, "c", "laptop") == 700  # only another machine knows it
+    assert h.step_cost(DOC, "b", "laptop") == 1000  # only the top level knows it
+    assert h.step_cost(DOC, "zzz", "laptop") is None
+
+
+def test_cost_lookup_without_a_machines_map():
+    assert load_module().step_cost({"steps": {"a": {"cost_mb": 3000}}}, "a", "x") == 3000
+
+
+def test_gate_names_the_machine_from_fleet_machine(monkeypatch):
+    h = load_module()
+    monkeypatch.setenv("FLEET_MACHINE", "Laptop")
+    assert h.machine_name() == "laptop"
+
+
 def test_step_costs_measured_values():
     assert (COSTS["check-full"]["measured_mb"], COSTS["dotnet"]["measured_mb"]) == (2495, 2992)
 

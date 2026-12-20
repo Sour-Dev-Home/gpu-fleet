@@ -5,6 +5,7 @@ fakes, phase 1 plugs in the HTTP broker client and phase 3 an S3 store behind pr
 """
 
 import logging
+import queue
 import random
 import threading
 import time
@@ -26,6 +27,24 @@ class LeaseLost(Exception):
 
 class TransientError(Exception):
     """The broker is unreachable or failing (network error, 5xx). Wait and try again."""
+
+
+POOL_POLL_SECONDS = (
+    5.0  # a worker that holds, or waits out a pause, asks again this often (ADR 0130)
+)
+
+
+class Admission(Protocol):
+    """What the pool needs of a runner's admission (fleet_worker.agent.admission.Admission, ADR 0130)."""
+
+    def admit(self) -> bool:
+        """May another job be leased now?"""
+
+    def begin(self, job_id: str) -> None:
+        """A lease arrived."""
+
+    def end(self, job_id: str) -> None:
+        """The job's thread is done."""
 
 
 RETRIES = 3  # after the first try: waits of 1, 2 and 4 seconds, each up to 50% longer
@@ -107,7 +126,9 @@ class InvalidResult(Exception):
     retried and the failure counts toward the dead-letter limit (ADR 0006)."""
 
 
-FAIL_REASONS = frozenset({"bad_output", "bad_input", "model_error", "oom", "timeout"})
+FAIL_REASONS = frozenset(
+    {"bad_output", "bad_input", "model_error", "oom", "timeout", "blocked_by_predecessor"}
+)
 _DETAIL_MAX = 200
 
 
@@ -129,6 +150,12 @@ class JobFailed(Exception):
         super().__init__(f"{reason}: {detail}")
         self.reason, self.detail, self.retryable = reason, detail, retryable
         self.pause_seconds = max(0.0, float(pause_seconds))
+
+
+class ReleaseLease(Exception):
+    """A runner's way to say "not yet" (ADR 0130): the job waits on something outside this worker (a predecessor's PR
+    to merge). The loop gives the lease back (POST /release): the broker queues the job again, counts no attempt, and
+    does not offer it for a minute. Neither a failure nor an outcome: no exit-policy activity."""
 
 
 class UnsupportedPromptVersion(SystemExit):
@@ -158,6 +185,9 @@ class Broker(Protocol):
 
     def fail(self, lease: Lease, reason: str, detail: str, retryable: bool) -> None:
         """Report that the runner could not do the job (Q151); raise LeaseLost if refused."""
+
+    def release(self, lease: Lease) -> None:
+        """Give the lease back without a fault (ADR 0130); raise LeaseLost if refused."""
 
 
 class ResultStore(Protocol):
@@ -214,6 +244,7 @@ _FAILURES = {
     ResultNotAccepted: "result_not_accepted",
     TransientError: "transient",
     JobFailed: "job_failed",
+    ReleaseLease: "released",
 }
 
 
@@ -390,6 +421,11 @@ class Worker:
         self.lease = self.broker.lease()
         if self.lease is None:
             return None  # no trace for an empty poll: an idle fleet would bury the real ones
+        return self._run_leased(asked)
+
+    def _run_leased(self, asked: int) -> Outcome:
+        """Process the job in self.lease (set by run_once, or by the pool for a lease it took itself)."""
+        assert self.lease is not None
         self.leased = True  # a lease arrived, whatever happens to the job (read by run())
         job = self.lease.job
         # One line per lease, so a console can time each job (start.ps1, ADR 0044). Labels only.
@@ -464,6 +500,11 @@ class Worker:
             except JobFailed as e:
                 self._report_failure(e)
                 raise
+            except ReleaseLease:
+                # ADR 0130: not yet (the job waits on a merge): the broker queues it again and counts no attempt
+                self._retry(lambda: self.broker.release(self.lease))
+                log.info("job given back to the queue", extra={"job_id": job.job_id})
+                raise
         self.validate(self.lease.job, result)  # raises InvalidResult: nothing stored or completed
         # The upload can outlast the lease too (a render chunk is up to 512 MiB, the TTL 60 s):
         # keep beating until the broker has the completion (ADR 0094).
@@ -489,6 +530,7 @@ class Worker:
         sleep: Callable[[float], None] = time.sleep,
         backoff: Backoff | None = None,
         on_outcome: Callable[[Polled], None] = lambda outcome: None,
+        on_activity: Callable[[], None] = lambda: None,
     ) -> None:
         """Process jobs until should_stop() is true. Back off with jitter while the queue is
         empty or the broker is failing (ADR 0008); ask again at once after real work.
@@ -499,6 +541,12 @@ class Worker:
         (GAVE_UP), "ran" for any other leased job that did not finish, None for an empty poll.
         """
         backoff = backoff or Backoff()
+        admission = getattr(self.runner, "admission", None)
+        if admission is not None:
+            # ADR 0130: an agent runner with admission takes as many jobs as memory allows, each on its own thread.
+            # Any other runner (and a MultiRunner, which has none) keeps the one job at a time below.
+            self._run_pool(admission, should_stop, sleep, backoff, on_outcome, on_activity)
+            return
         while not should_stop():
             # A lease that arrived is activity even when the job then fails: "idle" means no lease
             # (Q105), so a long job that ends in an error must not look like an idle worker.
@@ -528,6 +576,10 @@ class Worker:
                 leased(e)
                 sleep(max(backoff.next_delay(), e.pause_seconds))
                 continue
+            except ReleaseLease:
+                # ADR 0130: given back, not a job outcome. The broker holds the job off for a minute; wait here too
+                sleep(backoff.next_delay())
+                continue
             except TransientError as e:
                 log.warning("broker unavailable: %s", e)
                 leased(e)
@@ -538,3 +590,162 @@ class Worker:
                 sleep(backoff.next_delay())
             else:
                 backoff.reset()
+
+    def _sibling(self) -> "Worker":
+        """Another Worker with the same broker, stores, runner and settings, for one more job at once: it has its own
+        lease, its own heartbeat thread and its own `leased` flag (ADR 0130)."""
+        return Worker(
+            self.broker,
+            self.store,
+            self.runner,
+            clock=self.clock,
+            validate=self.validate,
+            heartbeat_poll_seconds=self.heartbeat_poll_seconds,
+            url_store=self.url_store,
+            tailnet_store=self.tailnet_store,
+            sleep=self._retry_sleep,
+            rng=self._retry_rng,
+            metrics=self.metrics,
+        )
+
+    def _run_pool(
+        self,
+        admission: Admission,
+        should_stop: Callable[[], bool],
+        sleep: Callable[[float], None],
+        backoff: Backoff,
+        on_outcome: Callable[[Polled], None],
+        on_activity: Callable[[], None],
+    ) -> None:
+        """ADR 0130: lease while the runner's admission says there is room, and run each job on its own thread, with
+        its own Worker (lease, heartbeat). The main thread leases, reaps the finished jobs and applies what run() does
+        for each kind of failure; it never runs a job itself. A stop (should_stop) takes no new lease and waits for
+        every running job, as it waits for the one job in hand otherwise. A fatal error (a refused result key, an
+        unsupported prompt version, a bug, a 401) stops leasing, lets the other jobs finish, then is raised."""
+        done: queue.SimpleQueue[tuple[str, str, Worker, Outcome | BaseException]] = (
+            queue.SimpleQueue()
+        )
+        # Keyed by lease token, not job id: a lease lost to a sleep or a stall leaves its thread running while the
+        # broker may hand the same job out again, and that second lease must never be mistaken for the first.
+        threads: dict[str, threading.Thread] = {}
+        job_ids: dict[str, str] = {}  # lease token -> job id, for the threads in `threads`
+        fatal: list[BaseException] = []
+        pause_until = (
+            0.0  # no lease before this (clock time): a failing job's backoff, a setup fault's pause
+        )
+
+        def run_job(w: Worker, asked: int) -> None:
+            assert w.lease is not None
+            token, job_id = w.lease.lease_token, w.lease.job.job_id
+            try:
+                result: Outcome | BaseException = w._run_leased(asked)
+            except BaseException as e:  # noqa: BLE001 - handed to the main thread, which decides
+                result = e
+            done.put((token, job_id, w, result))
+
+        def pause(seconds: float) -> None:
+            nonlocal pause_until
+            pause_until = max(pause_until, self.clock() + seconds)
+
+        def reap() -> None:
+            while True:
+                try:
+                    token, job_id, w, res = done.get_nowait()
+                except queue.Empty:
+                    return
+                threads.pop(token, None)
+                job_ids.pop(token, None)
+                admission.end(
+                    job_id
+                )  # a job id runs once at a time here (a duplicate lease is given back)
+                if not isinstance(res, BaseException):
+                    on_outcome(res)
+                    backoff.reset()
+                    continue
+
+                def leased(e: BaseException, w: Worker = w) -> None:
+                    if w.leased:
+                        on_outcome("failed" if isinstance(e, GAVE_UP) else "ran")
+
+                if isinstance(res, LeaseLost):
+                    log.warning("lease lost on %s; moving on", res)
+                    leased(res)
+                    backoff.reset()
+                elif isinstance(res, ResultRejected):
+                    log.error("broker refused the result key for job %s; stopping", res.job_id)
+                    fatal.append(res)
+                elif isinstance(res, JobFailed):
+                    log.warning("job reported failed (%s); moving on", res.reason)
+                    leased(res)
+                    pause(max(backoff.next_delay(), res.pause_seconds))
+                elif isinstance(
+                    res, InvalidResult | InvalidInput | UploadRefused | ResultNotAccepted
+                ):
+                    log.warning("job not completed, lease left to expire: %s", res)
+                    leased(res)
+                    pause(backoff.next_delay())
+                elif isinstance(res, ReleaseLease):
+                    pause(backoff.next_delay())  # given back, not an outcome
+                elif isinstance(res, TransientError):
+                    log.warning("broker unavailable: %s", res)
+                    leased(res)
+                    pause(backoff.next_delay())
+                else:
+                    fatal.append(res)  # a SystemExit, a bug: stop loudly, once the others are done
+
+        try:
+            while not should_stop() and not fatal:
+                reap()
+                if fatal or should_stop():
+                    break
+                if threads:
+                    on_activity()  # a running job is activity: --idle-exit must not count it as idle
+                if self.clock() < pause_until:
+                    sleep(POOL_POLL_SECONDS)
+                    continue
+                if not admission.admit():
+                    on_outcome(None)
+                    sleep(POOL_POLL_SECONDS)
+                    continue
+                w = self._sibling()
+                asked = time.time_ns()
+                try:
+                    w.lease = self.broker.lease()
+                except TransientError as e:
+                    log.warning("broker unavailable: %s", e)
+                    sleep(backoff.next_delay())
+                    continue
+                if w.lease is None:
+                    on_outcome(None)
+                    sleep(backoff.next_delay())
+                    continue
+                backoff.reset()
+                on_activity()  # a lease arrived
+                job_id, token = w.lease.job.job_id, w.lease.lease_token
+                if job_id in job_ids.values():
+                    # The same job again while this worker still runs the first lease of it (that lease was lost, say
+                    # after the laptop slept, and its thread has not noticed yet). Never run it twice: give it back.
+                    log.warning(
+                        "job leased again while still running here; giving it back",
+                        extra={"job_id": job_id},
+                    )
+                    try:
+                        self.broker.release(w.lease)
+                    except (LeaseLost, TransientError) as e:
+                        log.warning("could not give the duplicate lease back: %s", type(e).__name__)
+                    sleep(POOL_POLL_SECONDS)
+                    continue
+                admission.begin(job_id)
+                t = threading.Thread(
+                    target=run_job, args=(w, asked), name=f"job-{job_id}", daemon=True
+                )
+                threads[token] = t
+                job_ids[token] = job_id
+                t.start()
+        finally:
+            while threads:  # a stop, or a fatal error: the jobs in hand finish first
+                for t in list(threads.values()):
+                    t.join(timeout=0.2)
+                reap()
+        if fatal:
+            raise fatal[0]

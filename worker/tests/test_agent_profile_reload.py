@@ -270,6 +270,37 @@ def test_a_profile_removed_after_start_fails_retryable(env):  # noqa: F811
     assert ei.value.pause_seconds >= 60
 
 
+def test_an_edit_picked_up_by_the_admission_first_still_runs_the_preflight(env, monkeypatch):  # noqa: F811
+    """ADR 0130: the admission calls source.current() on the main thread, so the runner never sees the version change
+    between its own two reads. It compares against the last version it preflighted (ADR 0123)."""
+    from fleet_worker.agent import runner as agent_runner
+
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", "ok")
+    repo, base = make_repo(env)
+    path = write_profiles(env / "profiles.json", repo, env)
+    src = ProfileSource(path)
+    seen = []
+    real = agent_runner.preflight_at_start
+    monkeypatch.setattr(
+        agent_runner, "preflight_at_start", lambda p, v: seen.append(v) or real(p, v)
+    )
+    runner = make_agent(src, pr_lookup=lambda wt: PR, worker_name="laptop")
+    start_version = src.fingerprint
+    assert seen == [start_version]
+    d = doc_of(path)
+    d["profiles"]["demo"]["time_limit_minutes"] = 7
+    rewrite(path, d)
+    src.current()  # the admission's read, before any job
+    assert src.fingerprint != start_version
+    raw = brief_bytes(base)
+    runner(Job("agent-0123", sha(raw), "claude-sonnet", "agent-v1"), lambda: None,
+           fetch_input=lambda dest: dest.write_bytes(raw))  # fmt: skip
+    assert seen == [start_version, src.fingerprint]  # once for the new version
+    runner(Job("agent-0124", sha(raw), "claude-sonnet", "agent-v1"), lambda: None,
+           fetch_input=lambda dest: dest.write_bytes(raw))  # fmt: skip
+    assert len(seen) == 2  # and not again for the same one
+
+
 def test_a_profile_never_advertised_is_still_permanent(env):  # noqa: F811
     repo, base = make_repo(env)
     path = write_profiles(env / "profiles.json", repo, env)

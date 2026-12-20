@@ -101,6 +101,12 @@ MIGRATIONS = [
     ("requires", "TEXT[]"),  # names the lease's holds must all include
     ("pinned_to", "TEXT"),  # a follow-up goes back to the worker that did the job
     ("serial_group", "TEXT"),
+    # ADR 0130: ids of jobs that must be done before this one is leased; NULL: none. Only existing jobs can be named
+    # (checked at POST /jobs), and re-posting a job changes nothing, so an id never refers forward: no cycle.
+    ("after_jobs", "TEXT[]"),
+    # ADR 0130: a job given back by a worker (POST /release) is not offered again before this time (broker wall
+    # clock), so one that waits on a merge does not hold the head of the queue.
+    ("not_before", "DOUBLE PRECISION"),
 ]
 
 # Serves the claim: the oldest available job, in FIFO order, without sorting. Done and dead
@@ -145,6 +151,11 @@ AVAILABLE_SQL = """
       AND model = ANY(%(models)s)
       AND COALESCE(requires, '{}') <@ %(holds)s::text[]
       AND (pinned_to IS NULL OR pinned_to = %(by)s)
+      AND (not_before IS NULL OR not_before <= %(now)s)
+      AND (after_jobs IS NULL OR (
+          SELECT count(*) FROM jobs AS pre
+          WHERE pre.job_id = ANY(jobs.after_jobs) AND pre.state = 'done'
+      ) = cardinality(after_jobs))
 """
 
 # The per-token cap (ADR 0044): a token with max_leases holds at most that many unexpired leases.
@@ -459,16 +470,18 @@ class JobStore:
         requires: list[str] | None = None,
         pinned_to: str | None = None,
         serial_group: str | None = None,
+        after: list[str] | None = None,
     ) -> None:
         """Queue a job. Adding the same job_id again is a no-op (idempotent enqueue): the
         first enqueue time, and the first batch, scene and shot, stay. `scene` and `shot` order
-        a footage job within its cutscene (ADR 0039); they are not part of the result key."""
+        a footage job within its cutscene (ADR 0039); they are not part of the result key.
+        `after` (ADR 0130): job ids that must be done before this one is leased; the caller checked they exist."""
         with self.pool.connection() as conn:
             conn.execute(
                 "INSERT INTO jobs (job_id, input_sha256, model, prompt_version,"
                 " context_sha256, data_class, enqueued_at, batch, scene, shot,"
-                " transport, requires, pinned_to, serial_group)"
-                " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)"
+                " transport, requires, pinned_to, serial_group, after_jobs)"
+                " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)"
                 " ON CONFLICT (job_id) DO NOTHING",
                 (
                     job_id,
@@ -485,8 +498,17 @@ class JobStore:
                     list(requires) if requires is not None else None,
                     pinned_to,
                     serial_group,
+                    list(after) if after is not None else None,
                 ),
             )
+
+    def existing(self, job_ids: list[str]) -> set[str]:
+        """Which of these job ids exist (ADR 0130: `after` may name only jobs already in the table)."""
+        with self.pool.connection() as conn:
+            rows = conn.execute(
+                "SELECT job_id FROM jobs WHERE job_id = ANY(%s)", (list(job_ids),)
+            ).fetchall()
+        return {r["job_id"] for r in rows}
 
     def get(self, job_id: str) -> dict[str, Any] | None:
         with self.pool.connection() as conn:
@@ -762,6 +784,41 @@ class JobStore:
         if row is None:
             return None
         return "requeued" if row["state"] == "queued" else "dead"
+
+    def release(self, job_id: str, lease_token: str, now: float, delay_seconds: float) -> bool:
+        """ADR 0130: the lease holder gives the job back without a fault: it goes to 'queued', the attempt the claim
+        counted is taken off again, and it is not offered before now + delay (a job waiting on a merge must not hold
+        the head of the queue). False if the caller no longer holds the lease. One conditional UPDATE."""
+        with self.pool.connection() as conn:
+            row = conn.execute(
+                "UPDATE jobs SET state = 'queued', attempts = GREATEST(attempts - 1, 0),"
+                " lease_token = NULL, lease_expires_at = NULL, not_before = %s"
+                " WHERE job_id = %s AND lease_token = %s AND state = 'leased' RETURNING job_id",
+                (now + delay_seconds, job_id, _digest(lease_token)),
+            ).fetchone()
+        return row is not None
+
+    def block(
+        self, job_id: str, lease_token: str, last_error: str
+    ) -> Literal["blocked", "no_predecessor"] | None:
+        """ADR 0130: the lease holder reports that a predecessor will never merge: the job is dead at once. Only a job
+        that has an `after` list can be ended this way, so a token cannot kill an ordinary job (Q161); the app also
+        requires a derived or footage token. "blocked": done. "no_predecessor": the caller holds the lease but the job
+        has no `after`, nothing changed. None: the caller does not hold the lease."""
+        with self.pool.connection() as conn:
+            row = conn.execute(
+                "UPDATE jobs SET state = 'dead', last_error = %s"
+                " WHERE job_id = %s AND lease_token = %s AND state = 'leased'"
+                " AND after_jobs IS NOT NULL RETURNING job_id",
+                (last_error, job_id, _digest(lease_token)),
+            ).fetchone()
+            if row is not None:
+                return "blocked"
+            held = conn.execute(
+                "SELECT 1 FROM jobs WHERE job_id = %s AND lease_token = %s AND state = 'leased'",
+                (job_id, _digest(lease_token)),
+            ).fetchone()
+        return "no_predecessor" if held is not None else None
 
     def requeue(self, job_id: str, now: float) -> Literal["requeued", "not_dead"] | None:
         """The admin's way back from dead (ADR 0039, Q161): a dead job, or one that is dead only

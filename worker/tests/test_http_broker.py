@@ -60,6 +60,40 @@ def test_heartbeat_409_is_lease_lost():
         b.heartbeat(a_lease(received_at=1000.0))
 
 
+def test_release_posts_the_lease_and_409_is_lease_lost():
+    clock, seen = FakeClock(), []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append((request.url.path, json.loads(request.content)))
+        return httpx.Response(409 if len(seen) > 1 else 204)
+
+    client = httpx.Client(base_url="http://broker", transport=httpx.MockTransport(handler))
+    b = HttpBroker(client, {"v1"}, {"m"}, clock=clock, allow_http=True)
+    b.release(a_lease(received_at=1000.0))
+    assert seen == [("/release", {"job_id": "j0", "lease_token": "t"})]
+    with pytest.raises(LeaseLost):
+        b.release(a_lease(received_at=1000.0))
+
+
+def test_a_refused_blocked_by_predecessor_is_logged_and_does_not_raise(caplog):
+    body = {"code": "blocked_needs_clearance", "detail": "x"}
+    b = broker({"/fail": httpx.Response(422, json=body)}, FakeClock())
+    with caplog.at_level("ERROR"):
+        b.fail(a_lease(received_at=1000.0), "blocked_by_predecessor", "agent-1", False)
+    assert "blocked_needs_clearance" in caplog.text
+
+
+def test_any_other_422_from_fail_still_raises():
+    b = broker({"/fail": httpx.Response(422)}, FakeClock())
+    with pytest.raises(httpx.HTTPStatusError):
+        b.fail(a_lease(received_at=1000.0), "model_error", "x", True)
+
+
+def test_release_against_a_broker_without_the_route_is_not_an_error():
+    b = broker({"/release": httpx.Response(404)}, FakeClock())
+    b.release(a_lease(received_at=1000.0))  # the lease will expire instead
+
+
 @pytest.mark.parametrize("status", [429, 503])
 def test_rate_limited_or_busy_is_retried_later(status):
     # 429: the broker's per-token rate limit (docs/security.md); 503: a busy database (ADR 0016).

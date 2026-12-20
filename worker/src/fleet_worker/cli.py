@@ -40,6 +40,12 @@
   Durations are 90s, 15m, 11h. All three are off by default; a flag wins over its variable
   (ADR 0030).
 
+  FLEET_MAX_AGENT_JOBS
+                      same as --max-agent-jobs N: the agent runner takes at most N jobs at once (default 3),
+                      fewer when predicted memory is short (ADR 0130). FLEET_GATE_RESERVE_GB (default 4),
+                      FLEET_STEP_COSTS (a step-costs.json) and FLEET_MACHINE (this machine's name there)
+                      feed that prediction.
+
 The same image runs locally, in Compose, on Cloud Run or on Kubernetes: only these change.
 
 Exit status: 0 for a stop (a signal, --idle-exit, --stop-claiming-after), 3 when --max-consecutive-failures
@@ -73,6 +79,7 @@ from .url_store import UrlStore
 
 log = logging.getLogger("fleet_worker")
 _HOST = re.compile(r"^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$")  # a bare DNS name: no scheme, port, path
+MAX_AGENT_JOBS_LIMIT = 8  # the most --max-agent-jobs may be (ADR 0130)
 EXIT_BROKEN = 3  # --max-consecutive-failures tripped: something is wrong here or in the fleet
 EXIT_TOKEN_REFUSED = 4  # the broker answered 401: the token was revoked or is wrong
 EXIT_INTERRUPTED = 130  # a second Ctrl+C, or the console window closed (128 + SIGINT)
@@ -146,6 +153,7 @@ def _render(config: "Config") -> Runner:
 
 
 def _agent(config: "Config") -> Runner:
+    from .agent.admission import Admission, load_costs, machine_name, reserve_mb
     from .agent.profile import BadProfiles, ProfileSource
     from .agent.runner import make_agent
 
@@ -175,7 +183,23 @@ def _agent(config: "Config") -> Runner:
                 "removed the agent worktrees of %d jobs (PR merged or closed, or failed and stale)",
                 len(removed),
             )
-    return make_agent(source)
+    # ADR 0130: take as many jobs at once as predicted memory allows, up to --max-agent-jobs
+    env = config.admission_env
+    admission = Admission(
+        source.current,
+        max_jobs=config.max_agent_jobs,
+        reserve_mb=reserve_mb(env),
+        costs=load_costs(env),
+        machine=machine_name(env),
+    )
+    admission.check_start()
+    log.info(
+        "agent admission: up to %d jobs at once, %d MB reserve, machine %s",
+        admission.max_jobs,
+        admission.reserve_mb,
+        admission.machine,
+    )
+    return make_agent(source, admission=admission)
 
 
 # Each entry builds its runner from the config, so runners that need a model server get one.
@@ -207,6 +231,11 @@ def _parser() -> argparse.ArgumentParser:
         "--max-consecutive-failures",
         metavar="N",
         help="exit with status 3 after N leased jobs in a row failed here",
+    )
+    p.add_argument(
+        "--max-agent-jobs",
+        metavar="N",
+        help="the agent runner's ceiling: at most N agent jobs at once (default 3, ADR 0130)",
     )
     return p
 
@@ -281,6 +310,12 @@ class Config:
         self.cache_env = {k: env[k] for k in CACHE_ENV if k in env}
         # The agent runner's settings (ADR 0117): the profile file and the tailnet submitter; nothing else reaches it.
         self.agent_env = {k: v for k, v in env.items() if k.startswith("FLEET_AGENT_")}
+        # What the agent runner's admission reads (ADR 0130): the gate's reserve, the costs file, this machine's name
+        self.admission_env = {
+            k: env[k]
+            for k in ("FLEET_GATE_RESERVE_GB", "FLEET_STEP_COSTS", "FLEET_MACHINE")
+            if k in env
+        }
         self.model_url = env.get("FLEET_MODEL_URL", "")
         self.model = env.get("FLEET_MODEL", "qwen3:8b")
         self.allow_http = env.get("FLEET_ALLOW_HTTP") == "1"
@@ -299,6 +334,14 @@ class Config:
             args.max_consecutive_failures,
             env.get("FLEET_MAX_CONSECUTIVE_FAILURES"),
         )
+        self.max_agent_jobs = (
+            _count("--max-agent-jobs", args.max_agent_jobs, env.get("FLEET_MAX_AGENT_JOBS")) or 3
+        )
+        if self.max_agent_jobs > MAX_AGENT_JOBS_LIMIT:
+            raise SystemExit(
+                f"fleet-worker: --max-agent-jobs: at most {MAX_AGENT_JOBS_LIMIT} (every job spends the one Claude "
+                f"subscription), not {self.max_agent_jobs}"
+            )
 
     @property
     def results_mode(self) -> str:
@@ -493,6 +536,7 @@ def main(env: Mapping[str, str] = os.environ, argv: Sequence[str] = ()) -> int:
                 should_stop=lambda: stopper.should_stop() or policy.should_stop(),
                 sleep=stopper.sleep,
                 on_outcome=policy.record,
+                on_activity=policy.touch,
             )
     except httpx.HTTPStatusError as e:
         if e.response.status_code != 401:
