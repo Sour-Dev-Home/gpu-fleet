@@ -26,13 +26,14 @@ $ErrorActionPreference = 'Stop'
 $LiveVars = @(
   'grafana_export=true',
   'worker_token_registry=true',
-  # The fleet-worker-tokens version the broker serves (ADR 0045): bump it in a PR after adding a version. An urgent
-  # revoke can plan first with `-var worker_registry_version=<n>` (a later -var wins), then record it here.
-  'worker_registry_version=17',
   # The admin and Grafana token versions the broker serves (ADR 0126); a rotation sets these in a PR. The legacy
   # worker_token_version is unused while worker_token_registry is true.
   'admin_token_version=2',
-  'grafana_token_version=1'
+  'grafana_token_version=1',
+  # The fleet-worker-tokens version the broker serves (ADR 0045): bump it in a PR after adding a version. An urgent
+  # revoke can plan first with `-var worker_registry_version=<n>` (a later -var wins), then record it here.
+  # Keep it last: scripts/registry.ps1 rewrites this one line.
+  'worker_registry_version=17'
 )
 # Vault entries the stack's variables read.
 $SecretNames = @(

@@ -43,7 +43,8 @@ def test_the_token_reaches_the_broker_as_a_secret_env_only_when_exporting():
     assert m, "the token env must be gated on var.grafana_export"
     body = m.group(1)
     assert "google_secret_manager_secret.grafana_token_broker.secret_id" in body
-    assert "secret_key_ref" in body and 'version = "latest"' in body
+    # Pinned by a variable, not latest (ADR 0126): a new token version goes live only through a plan.
+    assert "secret_key_ref" in body and "version = var.grafana_token_version" in body
     assert "value =" not in body.replace("value_source", "")  # never a literal
 
 

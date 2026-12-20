@@ -277,7 +277,8 @@ moves the pin, and plans with the live image digests; it first checks that the b
 no newer enabled version exists, and it refuses unless the only change is the registry version (runbook "If a run is
 refused or interrupted" covers a stop mid-run). Then
 review the plan and `scripts/tf-fleet.ps1 apply tfplan` (ADR 0045); the next request with that token gets 401 once the new revision serves. Then disable and destroy the
-old versions, never the pinned one (`gcloud secrets versions disable N --secret=fleet-worker-tokens`, then `destroy`):
+old versions, never the pinned one (`gcloud secrets versions disable N --secret=fleet-worker-tokens`, a day later
+`gcloud secrets versions destroy N --secret=fleet-worker-tokens`):
 a pin set back to an old version would trust the revoked token again. Then `Remove-Secret -Vault fleet -Name
 FLEET_WORKER_TOKEN_<NAME>`. A new version alone changes nothing: the broker serves the pinned one.
 
