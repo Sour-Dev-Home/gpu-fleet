@@ -17,7 +17,7 @@ import socket
 import tempfile
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 
 from ..describe import _LIMIT, child_env
@@ -43,6 +43,9 @@ SETUP_FAULT_PAUSE_SECONDS = (
     600.0  # claude missing on this worker: stop leasing a while, the job goes elsewhere
 )
 PREFLIGHT_SECONDS = 60.0  # per preflight command
+START_OUTPUT_CHARS = (
+    200  # the last output line of a non-zero exit, kept in the local start-up warning
+)
 CHECK_OUTPUT_CHARS = 4000  # per failed check, what a resume shows the agent
 ANSWER_SCHEMA = {
     "type": "object",
@@ -207,20 +210,79 @@ def run_checks(profile: Profile, cwd: Path, seconds: float = CHECK_SECONDS) -> t
     return not failed, "\n\n".join(failed)
 
 
+def _preflight_failure(
+    profile: Profile, cmd: Sequence[str], cwd: Path, *, catch_all: bool = False
+) -> tuple[str, str, bool] | None:
+    """Run one preflight command. None when it passes; else (cause, output tail, did_not_start). The one runner
+    behind both the per-job check and the start-up report (ADR 0123). catch_all: a start-up report must never raise."""
+    try:
+        ran = run_command(cmd, "", cwd, agent_env(profile), PREFLIGHT_SECONDS)
+    except OSError as e:
+        return f"did not start ({type(e).__name__})", "", True
+    except Exception as e:
+        if not catch_all:
+            raise
+        return f"could not be run ({type(e).__name__})", "", False
+    if ran.timed_out:
+        return f"timed out after {PREFLIGHT_SECONDS:g}s", "", False
+    if ran.returncode != 0:
+        lines = [ln.strip() for ln in (ran.stdout + ran.stderr).splitlines() if ln.strip()]
+        return f"exit {ran.returncode}", (lines[-1][-START_OUTPUT_CHARS:] if lines else ""), False
+    return None
+
+
 def run_preflight(profile: Profile, cwd: Path) -> str | None:
     """Run the profile's preflight commands in the new worktree, before claude. None when all pass; else a short
     report naming the first failure (its command and exit code, never its output)."""
     for cmd in profile.preflight:
-        shown = " ".join(cmd)
-        try:
-            ran = run_command(cmd, "", cwd, agent_env(profile), PREFLIGHT_SECONDS)
-        except OSError as e:
-            return f"preflight failed: `{shown}` did not start ({type(e).__name__})"
-        if ran.timed_out:
-            return f"preflight failed: `{shown}` timed out after {PREFLIGHT_SECONDS:g}s"
-        if ran.returncode != 0:
-            return f"preflight failed: `{shown}` exit {ran.returncode}"
+        failed = _preflight_failure(profile, cmd, cwd)
+        if failed:
+            return f"preflight failed: `{' '.join(cmd)}` {failed[0]}"
     return None
+
+
+def preflight_at_start(profiles: dict[str, Profile], version: str) -> None:
+    """ADR 0123: run every profile's preflight once, in its repo (there is no job worktree yet), and say what
+    happened. Only reports: a failure never stops the worker; the per-job preflight still fails those jobs."""
+    log.info(
+        "running preflight for %d profiles (up to %g s per command)",
+        len(profiles),
+        PREFLIGHT_SECONDS,
+    )
+    for name, profile in profiles.items():
+        if not profile.repo.is_dir():
+            log.warning(
+                "preflight skipped at start: profile %s: repo directory not found: %s",
+                name,
+                profile.repo,
+            )
+            continue
+        passed = 0
+        for cmd in profile.preflight:
+            failed = _preflight_failure(profile, cmd, profile.repo, catch_all=True)
+            if failed is None:
+                passed += 1
+                continue
+            cause, tail, did_not_start = failed
+            hint = (
+                " and the worker restarted" if did_not_start else ""
+            )  # a missing program: a stale PATH
+            log.warning(
+                "preflight failed at start: profile %s: %s %s%s; jobs for this profile will fail at setup "
+                "until this is fixed%s",
+                name,
+                json.dumps(list(cmd), separators=(",", ":")),
+                cause,
+                f" (last output: {tail})" if tail else "",
+                hint,
+            )
+        log.info(
+            "preflight at start: profile %s (version %s): %d of %d checks passed",
+            name,
+            version,
+            passed,
+            len(profile.preflight),
+        )
 
 
 MAX_RESUMES = 2
@@ -316,6 +378,13 @@ def make_agent(
     at_start = current()
     if not at_start:
         raise SystemExit("fleet-worker: FLEET_AGENT_PROFILES names no profile")
+
+    def version() -> str:
+        return source.fingerprint if isinstance(source, ProfileSource) else "unversioned"
+
+    preflight_at_start(
+        at_start, version()
+    )  # ADR 0123: environment problems show in the start-up output
     name = worker_name or socket.gethostname()
 
     def agent(
@@ -324,7 +393,12 @@ def make_agent(
         /,
         fetch_input: Callable[[Path], None] | None = None,
     ) -> bytes:
+        before = version()
         profiles = current()  # this job's snapshot: a later edit does not reach it
+        if version() != before:
+            # A new profile version was just loaded, here at the start of a job: nothing of this job has begun, and
+            # jobs run one at a time on this thread, so no other job is in flight (ADR 0123).
+            preflight_at_start(profiles, version())
         if isinstance(source, ProfileSource):
             source.log_job(job.job_id)  # which version, and a warning if it is stale
         if not SAFE_NAME.fullmatch(job.job_id):

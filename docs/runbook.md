@@ -1335,6 +1335,9 @@ hand-back.
    `preflight` commands run in the new worktree before claude starts (60 s each): `dotnet --version` fails inside a
    repo with a `global.json` when the pinned .NET SDK is missing, so a laptop without it stops in seconds with
    `reason: setup` and the failed command named in the report, instead of after a 22-minute check that never ends.
+   The same commands also run once in the profile's `repo` at worker start and after a profile edit changes the
+   version (ADR 0123): read the start-up output for `preflight failed at start`; a `did not start` there usually
+   means the shell's PATH is stale, so open a fresh window and restart the worker.
    The worker runs `handback_checks` as a plain command: where `bash` on PATH is WSL's `C:\Windows\system32\bash.exe`
    (as on the laptop), give Git Bash's full path instead, `"C:\\Program Files\\Git\\bin\\bash.exe"`. The `check` line is
    only text in the agent's prompt; Claude Code runs it through its own Bash tool (pin it with
