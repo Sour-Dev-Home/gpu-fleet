@@ -1381,7 +1381,11 @@ hand-back.
    only text in the agent's prompt; Claude Code runs it through its own Bash tool (pin it with
    `CLAUDE_CODE_GIT_BASH_PATH` if needed).
 
-6. Start the worker (one job at a time):
+6. Start the worker (up to 3 jobs at once by predicted memory, ADR 0130; `--max-agent-jobs 1` or
+   `FLEET_MAX_AGENT_JOBS=1` is one at a time, and the most is 8). On the laptop also set `FLEET_MACHINE = 'laptop'`
+   (its key in `observability/step-costs.json`; the agent's own environment passes `FLEET_MACHINE` and
+   `FLEET_GATE_RESERVE_GB` on, which the gate inside its checks needs) and add `"peak_step": "mod-check-full"` to the
+   Metaphor profile; see "Several jobs at once" below:
    `$env:FLEET_RUNNER = 'agent'; $env:FLEET_AGENT_PROFILES = '<profiles.json>'; $env:FLEET_AGENT_SUBMITTER = 'home'`
    (the laptop's SSH alias for the desktop), plus `FLEET_BROKER_URL` and `FLEET_RESULTS_HOST` as for any worker, then
    `./scripts/with-secrets.ps1 -Map @{ FLEET_WORKER_TOKEN = 'FLEET_WORKER_TOKEN_LAPTOP' } -- uv run --project worker fleet-worker`.
@@ -1432,8 +1436,8 @@ gives the lease back (`POST /release`: no attempt counted, the broker will not o
 log says `job given back to the queue`); `gh` failing is not "unmerged": it gives the lease back too. A predecessor
 that has no PR (it failed, or stopped for a decision) or whose PR was closed unmerged blocks the job for good: it
 ends `dead` with `blocked_by_predecessor`, so it never loops. Nothing is cancelled for you: cancel or submit the chain
-again. `fleet-agent list` shows a waiting job as `blocked by <id>` (the first predecessor not done). The check looks at
-the repo's 300 most recent PRs.
+again. `fleet-agent list` shows a waiting job as `blocked by <id>` (the first predecessor not done). Each predecessor's
+PRs are searched by branch name, so an old one is found; "no PR" blocks only when that search worked.
 
 #### Several jobs at once on one worker (ADR 0130)
 
@@ -1445,8 +1449,12 @@ cost from `observability/step-costs.json` plus 250 MB for the agent's own proces
 job's hand-back checks have run, then free memory already shows it. Settings (worker environment):
 `FLEET_GATE_RESERVE_GB` (default 4), `FLEET_STEP_COSTS` (path of `step-costs.json`; default the one of the checkout the
 worker runs from), `FLEET_MACHINE` (this machine's key in its `machines` map; default the host name; the laptop's
-entry is `laptop`). Add `"peak_step": "mod-check-full"` to the Metaphor profile. Without a `peak_step`, or a step
-missing from the costs file, a job counts as 250 MB: the worker warns at start. The first Ctrl+C takes no new lease and
+entry is `laptop`: set `FLEET_MACHINE=laptop` there). Add `"peak_step": "mod-check-full"` to the Metaphor profile.
+Without a `peak_step`, or with a step missing from the costs file, or with no costs file, the worker runs one agent job
+at a time and says why in one warning. A hold with nothing running for 10 minutes is a warning too, and at start a
+warning says if the machine's memory less the reserve could never fit a job. `--max-agent-jobs` is at most 8;
+`FLEET_MAX_AGENT_JOBS=1` is the way back to one at a time. A job whose hand-back checks fail and are re-run holds its
+peak again until they have run again. A running job counts as activity for `--idle-exit`. The first Ctrl+C takes no new lease and
 waits for every running job; the second kills every agent process and exits. While another job runs, a job's
 `after_job` clean-up is skipped (ADR 0124). Other runner types, and a worker with several runners in `FLEET_RUNNER`,
 keep one job at a time.
@@ -1482,9 +1490,10 @@ name gets `rejected-<8 hex>.result.json`. Two kinds, and any other key or type i
 ```
 
 (`requires`, `serial_group`, `model` and `after` are optional. `after` is a list of 1-10 different job ids of the form
-`agent-<20 hex>`, and `"base": "after"` is accepted instead of 40 hex only when `after` is given, ADR 0130; a chain is
-posted by writing the second request with the first's job id once its result file shows it. A bad `after` is refused
-with nothing posted. The relay's `--max-jobs` counts every post.) A follow-up is accepted only for a job this relay submitted in
+`agent-<20 hex>` that this relay submitted in this run (like a follow-up; after a relay restart, chain with
+`fleet-agent submit --after` by hand), and `"base": "after"` is accepted instead of 40 hex only when `after` is given,
+ADR 0130; a chain is posted by writing the second request with the first's job id once its result file shows it. A bad
+`after` is refused with nothing posted. The relay's `--max-jobs` counts every post.) A follow-up is accepted only for a job this relay submitted in
 this run, and its hand-back's profile must be in the allowlist too. The relay first claims each request by renaming it
 into `queue/work/<uuid>--<name>.json` and serves that file once; then it writes `queue/done/<name>.result.json`
 (`{"job_id": ...}` or `{"error": ...}`, plus `in_reply_to`) and moves the request into `queue/done/`. Errors name a

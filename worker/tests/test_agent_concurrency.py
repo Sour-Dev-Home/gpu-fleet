@@ -2,16 +2,18 @@
 build, the after-job clean-up, the process list that Ctrl+C kills; and the worker's flags that size the pool."""
 
 import os
+import subprocess
 import sys
 import threading
 import time
+from types import SimpleNamespace
 
 import pytest
 from agent_fixtures import GIT_ENV, brief_bytes, make_repo, write_profiles
 from fleet_worker import cli
 from fleet_worker.agent import builds, proc, worktree
 from fleet_worker.agent.admission import Admission
-from fleet_worker.agent.profile import Build, load_profiles
+from fleet_worker.agent.profile import Build, ProfileSource, load_profiles
 from fleet_worker.agent.runner import make_agent
 from fleet_worker.loop import Worker
 from fleet_worker.protocol import Job
@@ -71,6 +73,64 @@ def test_several_worktrees_are_made_at_once(tmp_path, monkeypatch):
     )
     assert sorted(b for _, b in made) == [f"agent/agent-{i}" for i in range(5)]
     assert all(p.is_dir() for p, _ in made)
+
+
+class Overlap:
+    """Counts how many threads are inside a patched call at once."""
+
+    def __init__(self):
+        self.now = self.most = 0
+        self._lock = threading.Lock()
+
+    def enter(self):
+        with self._lock:
+            self.now += 1
+            self.most = max(self.most, self.now)
+        time.sleep(0.03)
+        with self._lock:
+            self.now -= 1
+
+
+def test_worktree_creation_and_the_origin_fetch_never_overlap(tmp_path, monkeypatch):
+    """_ADD_LOCK: `git worktree add`, its config writes and `fetch` rewrite shared refs and config files."""
+    seen = Overlap()
+
+    def fake_git(*args):
+        seen.enter()
+        out = "d" * 40 if "origin/main^{commit}" in args else ""
+        # a branch does not exist yet (rev-parse --verify refs/heads/...), everything else succeeds
+        code = 1 if args[2:4] == ("rev-parse", "--verify") and "refs/heads" in args[-1] else 0
+        return subprocess.CompletedProcess(args, code, stdout=out, stderr="")
+
+    monkeypatch.setattr(worktree, "_git", fake_git)
+
+    def add(i):
+        worktree.add(tmp_path / "repo", tmp_path / "wt", f"agent-{i}", "c" * 40, "hooks")
+
+    in_threads(5, lambda i: add(i) if i < 3 else worktree.fetch_origin_main(tmp_path / "repo"))
+    assert seen.most == 1
+
+
+def test_profile_reloads_from_several_jobs_never_overlap(tmp_path):
+    """ProfileSource's lock: one reload at a time."""
+    path = write_profiles(tmp_path / "p.json", tmp_path / "repo", tmp_path)
+    src = ProfileSource(path)
+    seen, counter = Overlap(), [0]
+
+    class Slow:
+        name = "p.json"
+
+        def stat(self):
+            counter[0] += 1  # every look finds a new version
+            return SimpleNamespace(st_mtime_ns=counter[0], st_size=counter[0])
+
+        def read_bytes(self):
+            seen.enter()
+            return path.read_bytes()
+
+    src.path = Slow()
+    in_threads(4, lambda i: src.current())
+    assert seen.most == 1
 
 
 def test_two_jobs_needing_the_same_local_build_build_it_once(tmp_path):
@@ -134,6 +194,59 @@ def test_the_clean_up_is_skipped_while_another_job_is_leased_even_before_it_star
     assert len(spy.after(OK)) == 1  # nobody else is leased now: it runs its own
 
 
+class SpyAdmission(Admission):
+    """Records what the runner tells the admission, in order."""
+
+    def __init__(self, *a, **k):
+        super().__init__(*a, **k)
+        self.events: list[str] = []
+
+    def set_peak(self, job_id, peak_mb):
+        self.events.append("set_peak")
+        super().set_peak(job_id, peak_mb)
+
+    def reached(self, job_id):
+        self.events.append("reached")
+        super().reached(job_id)
+
+    def unreach(self, job_id):
+        self.events.append("unreach")
+        super().unreach(job_id)
+
+
+@pytest.mark.parametrize(
+    ("mode", "events"),
+    [
+        ("ok", ["set_peak", "reached"]),  # the checks ran once: the peak is behind it
+        (
+            "stamp-on-resume",
+            ["set_peak", "reached", "unreach", "reached"],
+        ),  # M2: held again for the re-run
+    ],
+)
+def test_the_runner_tells_the_admission_about_the_peak_and_the_checks(
+    env,  # noqa: F811
+    monkeypatch,
+    mode,
+    events,
+):
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", mode)
+    repo, base = make_repo(env)
+    profiles = load_profiles(write_profiles(env / "profiles.json", repo, env, peak_step="heavy"))
+    adm = SpyAdmission(
+        lambda: profiles,
+        free=lambda: 10**6,
+        costs={"steps": {"heavy": {"cost_mb": 3000}}},
+        machine="m",
+    )
+    runner = make_agent(profiles, pr_lookup=lambda wt: PR, worker_name="laptop", admission=adm)
+    adm.begin("agent-0001")
+    assert adm.unreached_mb() == 3250
+    run_job(runner, brief_bytes(base), "agent-0001")
+    assert adm.events == events
+    assert adm.unreached_mb() == 0  # and it ends reached
+
+
 # ---- the flags and the wiring ----
 
 ENV = {
@@ -151,6 +264,14 @@ def test_max_agent_jobs_defaults_to_three_and_takes_a_flag_or_a_variable():
         cli.Config(ENV | {"FLEET_MAX_AGENT_JOBS": "5"}, ["--max-agent-jobs", "1"]).max_agent_jobs
         == 1
     )
+
+
+def test_max_agent_jobs_has_an_upper_limit_of_eight():
+    assert cli.Config(ENV, ["--max-agent-jobs", "8"]).max_agent_jobs == 8
+    with pytest.raises(SystemExit, match="at most 8"):
+        cli.Config(ENV, ["--max-agent-jobs", "9"])
+    with pytest.raises(SystemExit, match="at most 8"):
+        cli.Config(ENV | {"FLEET_MAX_AGENT_JOBS": "20"})
 
 
 @pytest.mark.parametrize("bad", ["0", "-1", "two", "1.5"])

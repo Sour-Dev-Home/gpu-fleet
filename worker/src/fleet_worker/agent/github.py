@@ -25,13 +25,16 @@ def _gh(args: list[str], cwd: Path) -> dict | None:
     return doc if isinstance(doc, dict) else None
 
 
-def gh_agent_prs(repo: Path) -> list[dict] | None:
-    """The repo's most recent PRs of any state as [{"number", "state", "head"}], or None when gh cannot say (ADR 0130:
-    a gh error is never "not merged"). A caller picks the agent branches out by name."""
+def gh_agent_prs(repo: Path, job_id: str) -> list[dict] | None:
+    """The PRs of one agent job's branches (agent/<id> and the rerun branches agent/<id>-N) in any state, as
+    [{"number", "state", "head"}]; [] when the query worked and found none; None when gh cannot say (ADR 0130: a gh
+    error is never "not merged"). One search by branch name, so a job's age does not matter: GitHub's `head:` qualifier
+    matches the branch name as a prefix, and the caller keeps only the exact agent/<id>(-N) names."""
     doc = _gh_json(
-        ["pr", "list", "--state", "all", "--limit", "300", "--json", "number,state,headRefName"],
+        ["pr", "list", "--state", "all", "--limit", "50", "--search", f"head:agent/{job_id}",
+         "--json", "number,state,headRefName"],
         repo,
-    )
+    )  # fmt: skip
     if not isinstance(doc, list):
         return None
     return [

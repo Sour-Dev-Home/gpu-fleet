@@ -401,19 +401,26 @@ def _settle_checks(
     waited: list[float],
     decisions: bool = False,
     on_checked: Callable[[], None] | None = None,
+    on_resume: Callable[[], None] | None = None,
 ) -> None:
-    """Run the hand-back checks (`on_checked` runs once they have run the first time, ADR 0130); on a failure resume the session with their output, at most MAX_RESUMES times.
+    """Run the hand-back checks (`on_checked` runs after each run of them, `on_resume` before each resume, ADR 0130); on a failure resume the session with their output, at most MAX_RESUMES times.
     Resumes count against the time limit (each gets only the time left on the shared deadline); usage waits during
     them do not. `seen` holds claude's last answer ("doc") and is given the stamp facts ("stamp") as they become
     known, so a failure part-way still hands back what happened; stamped is False when the checks still fail."""
-    try:
-        passed, output = run_checks(profile, path, _left(deadline[0], clock))
-    finally:
-        if on_checked is not None:
-            on_checked()  # also when they could not run: nothing more of them is coming
+
+    def checked() -> tuple[bool, str]:
+        try:
+            return run_checks(profile, path, _left(deadline[0], clock))
+        finally:
+            if on_checked is not None:
+                on_checked()  # also when they could not run: nothing more of them is coming
+
+    passed, output = checked()
     seen["stamp"] = {"needed": not passed, "stamped": passed, "resumes": 0}
     while not passed and seen["stamp"]["resumes"] < MAX_RESUMES:
         seen["stamp"]["resumes"] += 1
+        if on_resume is not None:
+            on_resume()  # the checks will run again: they are the job's peak, so hold it again until they have
         # the output goes to claude only: it can quote the agent's work, so it is never logged
         log.info("agent session resumed for the hand-back checks", extra={"job_id": job_id})
         seen["doc"] = _claude(profile, model, session, path, RESUME_NOTE + output, deadline, clock, resume=True,
@@ -422,7 +429,7 @@ def _settle_checks(
         if decisions and _has_decision(seen["doc"]):
             # a stop in the middle of the hand-back checks: the work is delivered or it is not, so this is a failure
             raise JobFailed("bad_output", "decision during a check resume", retryable=False)
-        passed, output = run_checks(profile, path, _left(deadline[0], clock))
+        passed, output = checked()
         seen["stamp"]["stamped"] = passed
 
 
@@ -485,7 +492,7 @@ def make_agent(
     progress_interval: float = progress.INTERVAL_SECONDS,
     admission: Admission | None = None,
     wall: Callable[[], float] = time.time,
-    pr_list: Callable[[Path], list[dict] | None] = gh_agent_prs,
+    pr_list: Callable[[Path, str], list[dict] | None] = gh_agent_prs,
     fetch_main: Callable[[Path], str | None] = worktree.fetch_origin_main,
 ) -> Runner:
     # A ProfileSource re-reads an edited file; each job takes one snapshot, so an edit applies from the next job
@@ -502,6 +509,7 @@ def make_agent(
     preflight_at_start(
         at_start, version()
     )  # ADR 0123: environment problems show in the start-up output
+    preflighted = [version()]  # the last profile version whose preflight was reported
     name = worker_name or socket.gethostname()
 
     running = [
@@ -570,11 +578,12 @@ def make_agent(
             }
 
         with source_lock:  # jobs start on several threads: one takes the snapshot, and a reload's preflight, at a time
-            before = version()
             profiles = current()  # this job's snapshot: a later edit does not reach it
-            if version() != before:
-                # A new profile version was just loaded, here at the start of a job: nothing of this job has begun
-                # (ADR 0123). Other jobs may be running; the preflight only reports.
+            if version() != preflighted[0]:
+                # A version nobody has preflighted yet. The admission also reloads the file (on the main thread, before
+                # the lease), so this job may not be the one that loaded it: compare with the last version
+                # preflighted, not with a read taken a moment ago (ADR 0123). Other jobs may be running; it only reports.
+                preflighted[0] = version()
                 preflight_at_start(profiles, version())
             if isinstance(source, ProfileSource):
                 source.log_job(job.job_id)  # which version, and a warning if it is stale
@@ -793,6 +802,7 @@ def make_agent(
                     decisions=decisions,
                     # ADR 0130: the checks are the job's peak; once they have run, free memory shows it
                     on_checked=(lambda: admission.reached(job.job_id)) if admission else None,
+                    on_resume=(lambda: admission.unreach(job.job_id)) if admission else None,
                 )
             except UsageLimitExceeded:
                 raise

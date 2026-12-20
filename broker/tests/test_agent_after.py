@@ -2,8 +2,11 @@
 and self-references, gives a lease back without counting an attempt, and ends a job whose predecessor will never merge."""
 
 from conftest import make_store
+from fleet_broker.app import DATA_CLASSES, create_app
+from fleet_broker.registry import parse_registry
 from fleet_broker.store import result_key_for
 from test_agent_app import AGENT, LAPTOP, as_, enqueue, make
+from test_token_registry import entry, registry_json
 from tokens import ADMIN
 
 NOW = 1_800_000_000.0
@@ -140,7 +143,7 @@ def test_block_ends_a_dependent_job_at_once(db_url):
     add(s, "b", after=["a"])
     finish(s, claim(s))
     got = claim(s)
-    assert s.block("b", got.lease_token, "blocked_by_predecessor: a") is True
+    assert s.block("b", got.lease_token, "blocked_by_predecessor: a") == "blocked"
     row = s.get("b")
     assert (row["state"], row["last_error"]) == ("dead", "blocked_by_predecessor: a")
 
@@ -150,7 +153,8 @@ def test_block_refuses_a_job_that_has_no_predecessor(db_url):
     s = make_store(db_url)
     add(s, "a")
     got = claim(s)
-    assert s.block("a", got.lease_token, "blocked_by_predecessor") is False
+    assert s.block("a", got.lease_token, "blocked_by_predecessor") == "no_predecessor"
+    assert s.block("a", "not-the-token", "blocked_by_predecessor") is None
     assert s.get("a")["state"] == "leased"
 
 
@@ -246,5 +250,46 @@ def test_blocked_by_predecessor_does_nothing_to_a_job_without_one(db_url):
     lease = w.post("/lease", json=AGENT).json()
     body = {"job_id": "a1", "lease_token": lease["lease_token"], "reason": "blocked_by_predecessor",
             "detail": "", "retryable": False}  # fmt: skip
-    assert w.post("/fail", json=body).status_code == 409
+    r = w.post("/fail", json=body)
+    assert (r.status_code, r.json()["code"]) == (
+        422,
+        "no_predecessor",
+    )  # not 409: the lease is fine
     assert make_store(db_url, migrate=False).get("a1")["state"] == "leased"
+
+
+def test_a_stale_lease_cannot_block_a_job(db_url):
+    app = make(db_url)
+    enqueue(app, agent_job("a1"))
+    enqueue(app, agent_job("b1", after=["a1"]))
+    w = as_(app, LAPTOP)
+    first = w.post("/lease", json=AGENT).json()
+    s = make_store(db_url, migrate=False)
+    s.complete("a1", first["lease_token"], result_key_for(s.get("a1")), now=NOW)
+    w.post("/lease", json=AGENT)
+    body = {"job_id": "b1", "lease_token": "x" * 22, "reason": "blocked_by_predecessor",
+            "detail": "", "retryable": False}  # fmt: skip
+    assert w.post("/fail", json=body).status_code == 409
+    assert s.get("b1")["state"] == "leased"
+
+
+def test_a_token_cleared_for_open_only_may_not_block_a_job(db_url):
+    # ADR 0130's exception to Q161 is for derived or footage tokens: a volunteer's open-only token keeps its limits
+    volunteer = "volunteer-worker-token-0123456789abcdefg"  # a test value, not a secret
+    reg = registry_json(
+        entry("laptop", LAPTOP, ["derived", "open"]), entry("vol", volunteer, ["open"])
+    )
+    app = create_app(db_url, "", ADMIN, (), registry=parse_registry(reg, DATA_CLASSES), ttl_seconds=60,
+                     clock=lambda: 1_800_000_000.0)  # fmt: skip
+    enqueue(app, agent_job("a1", data_class="open"))
+    enqueue(app, agent_job("b1", data_class="open", after=["a1"]))
+    s = make_store(db_url, migrate=False)
+    first = as_(app, volunteer).post("/lease", json=AGENT).json()
+    s.complete("a1", first["lease_token"], result_key_for(s.get("a1")), now=NOW)
+    second = as_(app, volunteer).post("/lease", json=AGENT).json()
+    assert second["job_id"] == "b1"
+    body = {"job_id": "b1", "lease_token": second["lease_token"], "reason": "blocked_by_predecessor",
+            "detail": "", "retryable": False}  # fmt: skip
+    r = as_(app, volunteer).post("/fail", json=body)
+    assert (r.status_code, r.json()["code"]) == (422, "blocked_needs_clearance")
+    assert s.get("b1")["state"] == "leased"  # untouched

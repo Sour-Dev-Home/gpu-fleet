@@ -125,10 +125,28 @@ def result(tmp_path, name):
     return json.loads((tmp_path / "queue" / "done" / f"{name}.result.json").read_text())
 
 
-def test_the_relay_accepts_after(tmp_path, env, posted):
-    request(tmp_path, "a", submit_doc(after=[PRE]))
+def test_the_relay_chains_onto_a_job_it_submitted_in_this_run(tmp_path, env, posted):
+    request(tmp_path, "a", submit_doc(base=BASE))
+    t = Time()
+    chained = []
+
+    def sleep(seconds):  # the session reads a's result, then writes b after it
+        t.sleep(seconds)
+        if not chained and (tmp_path / "queue" / "done" / "a.result.json").exists():
+            chained.append(result(tmp_path, "a")["job_id"])
+            request(tmp_path, "b", submit_doc(after=chained[:]))
+
+    assert (
+        agent.main(["relay", "--profile", "metaphor", "--hours", "0.01"], env, sleep, t.clock) == 0
+    )
+    assert len(posted) == 2 and posted[1]["after"] == [posted[0]["job_id"]]
+
+
+def test_the_relay_refuses_after_a_job_it_did_not_submit_in_this_run(tmp_path, env, posted):
+    request(tmp_path, "a", submit_doc(after=[PRE]))  # a well-formed id, but not one of this run's
     assert relay(env) == 0
-    assert posted[0]["after"] == [PRE]
+    assert posted == []
+    assert "this relay did not submit" in result(tmp_path, "a")["error"]
 
 
 @pytest.mark.parametrize(

@@ -530,6 +530,7 @@ class Worker:
         sleep: Callable[[float], None] = time.sleep,
         backoff: Backoff | None = None,
         on_outcome: Callable[[Polled], None] = lambda outcome: None,
+        on_activity: Callable[[], None] = lambda: None,
     ) -> None:
         """Process jobs until should_stop() is true. Back off with jitter while the queue is
         empty or the broker is failing (ADR 0008); ask again at once after real work.
@@ -544,7 +545,7 @@ class Worker:
         if admission is not None:
             # ADR 0130: an agent runner with admission takes as many jobs as memory allows, each on its own thread.
             # Any other runner (and a MultiRunner, which has none) keeps the one job at a time below.
-            self._run_pool(admission, should_stop, sleep, backoff, on_outcome)
+            self._run_pool(admission, should_stop, sleep, backoff, on_outcome, on_activity)
             return
         while not should_stop():
             # A lease that arrived is activity even when the job then fails: "idle" means no lease
@@ -614,14 +615,20 @@ class Worker:
         sleep: Callable[[float], None],
         backoff: Backoff,
         on_outcome: Callable[[Polled], None],
+        on_activity: Callable[[], None],
     ) -> None:
         """ADR 0130: lease while the runner's admission says there is room, and run each job on its own thread, with
         its own Worker (lease, heartbeat). The main thread leases, reaps the finished jobs and applies what run() does
         for each kind of failure; it never runs a job itself. A stop (should_stop) takes no new lease and waits for
         every running job, as it waits for the one job in hand otherwise. A fatal error (a refused result key, an
         unsupported prompt version, a bug, a 401) stops leasing, lets the other jobs finish, then is raised."""
-        done: queue.SimpleQueue[tuple[str, Worker, Outcome | BaseException]] = queue.SimpleQueue()
+        done: queue.SimpleQueue[tuple[str, str, Worker, Outcome | BaseException]] = (
+            queue.SimpleQueue()
+        )
+        # Keyed by lease token, not job id: a lease lost to a sleep or a stall leaves its thread running while the
+        # broker may hand the same job out again, and that second lease must never be mistaken for the first.
         threads: dict[str, threading.Thread] = {}
+        job_ids: dict[str, str] = {}  # lease token -> job id, for the threads in `threads`
         fatal: list[BaseException] = []
         pause_until = (
             0.0  # no lease before this (clock time): a failing job's backoff, a setup fault's pause
@@ -629,12 +636,12 @@ class Worker:
 
         def run_job(w: Worker, asked: int) -> None:
             assert w.lease is not None
-            job_id = w.lease.job.job_id
+            token, job_id = w.lease.lease_token, w.lease.job.job_id
             try:
                 result: Outcome | BaseException = w._run_leased(asked)
             except BaseException as e:  # noqa: BLE001 - handed to the main thread, which decides
                 result = e
-            done.put((job_id, w, result))
+            done.put((token, job_id, w, result))
 
         def pause(seconds: float) -> None:
             nonlocal pause_until
@@ -643,11 +650,14 @@ class Worker:
         def reap() -> None:
             while True:
                 try:
-                    job_id, w, res = done.get_nowait()
+                    token, job_id, w, res = done.get_nowait()
                 except queue.Empty:
                     return
-                threads.pop(job_id, None)
-                admission.end(job_id)
+                threads.pop(token, None)
+                job_ids.pop(token, None)
+                admission.end(
+                    job_id
+                )  # a job id runs once at a time here (a duplicate lease is given back)
                 if not isinstance(res, BaseException):
                     on_outcome(res)
                     backoff.reset()
@@ -688,6 +698,8 @@ class Worker:
                 reap()
                 if fatal or should_stop():
                     break
+                if threads:
+                    on_activity()  # a running job is activity: --idle-exit must not count it as idle
                 if self.clock() < pause_until:
                     sleep(POOL_POLL_SECONDS)
                     continue
@@ -708,12 +720,27 @@ class Worker:
                     sleep(backoff.next_delay())
                     continue
                 backoff.reset()
-                job_id = w.lease.job.job_id
+                on_activity()  # a lease arrived
+                job_id, token = w.lease.job.job_id, w.lease.lease_token
+                if job_id in job_ids.values():
+                    # The same job again while this worker still runs the first lease of it (that lease was lost, say
+                    # after the laptop slept, and its thread has not noticed yet). Never run it twice: give it back.
+                    log.warning(
+                        "job leased again while still running here; giving it back",
+                        extra={"job_id": job_id},
+                    )
+                    try:
+                        self.broker.release(w.lease)
+                    except (LeaseLost, TransientError) as e:
+                        log.warning("could not give the duplicate lease back: %s", type(e).__name__)
+                    sleep(POOL_POLL_SECONDS)
+                    continue
                 admission.begin(job_id)
                 t = threading.Thread(
                     target=run_job, args=(w, asked), name=f"job-{job_id}", daemon=True
                 )
-                threads[job_id] = t
+                threads[token] = t
+                job_ids[token] = job_id
                 t.start()
         finally:
             while threads:  # a stop, or a fatal error: the jobs in hand finish first

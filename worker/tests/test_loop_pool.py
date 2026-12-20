@@ -9,6 +9,7 @@ from fakes import FakeBroker, FakeClock, FakeStore, declares
 from fleet_worker.agent.admission import AGENT_TREE_MB, Admission
 from fleet_worker.agent.profile import Profile
 from fleet_worker.backoff import Backoff
+from fleet_worker.exit_policy import ExitPolicy
 from fleet_worker.loop import JobFailed, LeaseLost, ReleaseLease, ResultRejected, Worker
 from fleet_worker.protocol import Job, Lease
 
@@ -26,19 +27,18 @@ def lease_for(n: int, clock) -> Lease:
 class Pool:
     """A worker over a FakeBroker with `n` queued leases, and a runner that the test controls."""
 
-    def __init__(self, runner, n=2, max_jobs=3, free_mb=10**6, profiles=None):
+    def __init__(self, runner, n=2, max_jobs=3, free_mb=10**6, profiles=None, leases=None):
         self.clock, self.store = FakeClock(), FakeStore()
         self.broker = FakeBroker(
-            [lease_for(i, self.clock) for i in range(1, n + 1)], self.store, self.clock
+            leases or [lease_for(i, self.clock) for i in range(1, n + 1)], self.store, self.clock
         )
         self.free = [free_mb]
-        profiles = (
-            profiles
-            if profiles is not None
-            else {"demo": Profile("demo", Path("r"), Path("w"), Path("c"))}
-        )
+        if profiles is None:  # a measured profile, so the ceiling is not cut to one (ADR 0130)
+            profiles = {"demo": Profile("demo", Path("r"), Path("w"), Path("c"), peak_step="light")}
         self.admission = Admission(lambda: profiles, max_jobs=max_jobs, reserve_mb=0,
-                                   free=lambda: self.free[0], costs={}, machine="m")  # fmt: skip
+                                   free=lambda: self.free[0],
+                                   costs={"steps": {"light": {"cost_mb": 0}}}, machine="m")  # fmt: skip
+        self.activity: list = []
         runner.admission = self.admission
         self.worker = Worker(self.broker, self.store, declares(runner, "p-v1"), self.clock,
                              heartbeat_poll_seconds=0.01)  # fmt: skip
@@ -57,6 +57,7 @@ class Pool:
             sleep=self.sleep,
             backoff=backoff or Backoff(rng=lambda: 0.0),
             on_outcome=self.outcomes.append,
+            on_activity=lambda: self.activity.append(1),
         )
 
 
@@ -249,11 +250,15 @@ def test_a_lost_lease_does_not_stop_the_other_job():
 
 
 def test_a_fatal_error_stops_leasing_lets_the_other_job_finish_and_is_raised():
-    gate = threading.Event()
+    gate, j2_running = threading.Event(), threading.Event()
 
     def runner(j, keepalive):
         if j.job_id == "j1":
+            assert j2_running.wait(
+                WAIT
+            )  # j1 fails only once j2 is leased and running: no race with the leasing
             raise ResultRejected("j1")
+        j2_running.set()
         gate.wait(WAIT)
         return b"x"
 
@@ -261,13 +266,73 @@ def test_a_fatal_error_stops_leasing_lets_the_other_job_finish_and_is_raised():
     errors = []
     t = threading.Thread(target=lambda: _capture(p, errors))
     t.start()
-    until(lambda: p.admission.running() >= 1, "running")
+    until(lambda: j2_running.is_set(), "j2 running")
     time.sleep(0.2)
     assert t.is_alive()  # waiting for j2
     gate.set()
     t.join(WAIT)
     assert len(errors) == 1 and isinstance(errors[0], ResultRejected)
     assert [lease.job.job_id for lease, _ in p.broker.completed] == ["j2"]
+
+
+def test_a_job_leased_again_while_its_first_lease_still_runs_is_given_back_not_run_twice():
+    """The first lease of j1 was lost (the laptop slept) but its thread runs on; the broker hands j1 out again."""
+    clock = FakeClock()
+    first = lease_for(1, clock)
+    again = Lease(job=job(1), lease_token="t1-again", ttl_seconds=60.0, received_at=clock())
+    release_first, started = threading.Event(), []
+
+    def runner(j, keepalive):
+        started.append(j.job_id)
+        release_first.wait(WAIT)
+        return b"x"
+
+    p = Pool(runner, leases=[first, again, lease_for(2, clock)])
+    t = threading.Thread(target=p.run)
+    t.start()
+    until(
+        lambda: len(p.broker.released) == 1 and len(started) == 2,
+        "the duplicate given back, j2 running",
+    )
+    assert [(lease.job.job_id, lease.lease_token) for lease in p.broker.released] == [
+        ("j1", "t1-again")
+    ]
+    assert sorted(started) == ["j1", "j2"]  # j1 ran once
+    p.stop.set()
+    time.sleep(0.2)
+    assert t.is_alive()  # the stop still waits for the first lease's thread
+    release_first.set()
+    t.join(WAIT)
+    assert not t.is_alive()
+    assert sorted(lease.job.job_id for lease, _ in p.broker.completed) == ["j1", "j2"]
+
+
+def test_touch_keeps_the_idle_clock_from_running_out_without_touching_the_failure_count():
+    now = [0.0]
+    policy = ExitPolicy(idle_exit=100, clock=lambda: now[0], max_consecutive_failures=2)
+    policy.record("failed")
+    now[0] = 90
+    policy.touch()
+    now[0] = 150
+    assert policy.should_stop() is False  # 60 s since the touch, not 150
+    assert policy.failures == 1
+    now[0] = 191
+    assert policy.should_stop() is True
+
+
+def test_a_running_job_counts_as_activity_and_so_does_a_lease():
+    release = threading.Event()
+    p = Pool(lambda j, k: release.wait(WAIT) and b"x", n=1)
+    t = threading.Thread(target=p.run)
+    t.start()
+    until(lambda: p.admission.running() == 1, "running")
+    seen = len(p.activity)
+    until(lambda: len(p.activity) >= seen + 3, "activity polls while the job runs")
+    release.set()
+    until(lambda: len(p.broker.completed) == 1)
+    p.stop.set()
+    t.join(WAIT)
+    assert p.activity  # at least the lease itself
 
 
 def _capture(p, errors):

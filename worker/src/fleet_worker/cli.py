@@ -79,6 +79,7 @@ from .url_store import UrlStore
 
 log = logging.getLogger("fleet_worker")
 _HOST = re.compile(r"^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$")  # a bare DNS name: no scheme, port, path
+MAX_AGENT_JOBS_LIMIT = 8  # the most --max-agent-jobs may be (ADR 0130)
 EXIT_BROKEN = 3  # --max-consecutive-failures tripped: something is wrong here or in the fleet
 EXIT_TOKEN_REFUSED = 4  # the broker answered 401: the token was revoked or is wrong
 EXIT_INTERRUPTED = 130  # a second Ctrl+C, or the console window closed (128 + SIGINT)
@@ -191,6 +192,7 @@ def _agent(config: "Config") -> Runner:
         costs=load_costs(env),
         machine=machine_name(env),
     )
+    admission.check_start()
     log.info(
         "agent admission: up to %d jobs at once, %d MB reserve, machine %s",
         admission.max_jobs,
@@ -335,6 +337,11 @@ class Config:
         self.max_agent_jobs = (
             _count("--max-agent-jobs", args.max_agent_jobs, env.get("FLEET_MAX_AGENT_JOBS")) or 3
         )
+        if self.max_agent_jobs > MAX_AGENT_JOBS_LIMIT:
+            raise SystemExit(
+                f"fleet-worker: --max-agent-jobs: at most {MAX_AGENT_JOBS_LIMIT} (every job spends the one Claude "
+                f"subscription), not {self.max_agent_jobs}"
+            )
 
     @property
     def results_mode(self) -> str:
@@ -529,6 +536,7 @@ def main(env: Mapping[str, str] = os.environ, argv: Sequence[str] = ()) -> int:
                 should_stop=lambda: stopper.should_stop() or policy.should_stop(),
                 sleep=stopper.sleep,
                 on_outcome=policy.record,
+                on_activity=policy.touch,
             )
     except httpx.HTTPStatusError as e:
         if e.response.status_code != 401:

@@ -33,14 +33,17 @@ def resolve_base(
     repo: Path,
     after: Sequence[str],
     *,
-    prs: Callable[[Path], list[dict] | None] = gh_agent_prs,
+    prs: Callable[[Path, str], list[dict] | None] = gh_agent_prs,
     fetch_main: Callable[[Path], str | None] = worktree.fetch_origin_main,
 ) -> str:
-    """The commit a job after `after` starts from, or ReleaseLease (not yet), or JobFailed blocked_by_predecessor."""
-    listed = prs(repo)
-    if listed is None:
-        raise ReleaseLease  # gh could not say: not "unmerged", just unknown
-    verdicts = {pre: verdict(listed, pre) for pre in after}
+    """The commit a job after `after` starts from, or ReleaseLease (not yet), or JobFailed blocked_by_predecessor.
+    Each predecessor is looked up by its own branch name: "no PR" blocks only when that query itself worked."""
+    verdicts = {}
+    for pre in after:
+        listed = prs(repo, pre)
+        if listed is None:
+            raise ReleaseLease  # gh could not say: not "unmerged", just unknown
+        verdicts[pre] = verdict(listed, pre)
     for pre, v in verdicts.items():
         if v == "blocked":
             # the id only: a job id is not text of the brief or the work

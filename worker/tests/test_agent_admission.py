@@ -52,14 +52,9 @@ def test_the_predicted_peak_is_the_peak_step_cost_plus_the_agent_tree():
     assert a.peak_mb(profile(peak_step=None)) == AGENT_TREE_MB
 
 
-def test_an_unknown_step_counts_the_tree_only_and_warns_once(caplog):
+def test_an_unknown_step_counts_the_tree_only():
     a, _ = make(0)
-    with caplog.at_level(logging.WARNING):
-        assert a.peak_mb(profile(peak_step="nope")) == AGENT_TREE_MB
-        a.peak_mb(profile(peak_step="nope"))
-    assert [
-        r.getMessage().count("nope") for r in caplog.records if "peak_step" in r.getMessage()
-    ] == [1]
+    assert a.peak_mb(profile(peak_step="nope")) == AGENT_TREE_MB
 
 
 def test_admits_at_the_exact_limit_and_holds_one_megabyte_below():
@@ -150,6 +145,104 @@ def test_an_unreadable_free_memory_holds(caplog):
 
     a = Admission(lambda: {"demo": profile()}, free=broken, costs=COSTS, machine="box")
     assert a.admit() is False
+
+
+def capped(profiles, costs=COSTS, max_jobs=3):
+    return Admission(lambda: profiles, max_jobs=max_jobs, reserve_mb=0, free=lambda: 10**6,
+                     costs=costs, machine="box")  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    ("profiles", "costs", "why"),
+    [
+        ({"demo": profile(peak_step=None)}, COSTS, "no peak_step"),
+        ({"demo": profile(peak_step="nope")}, COSTS, "not in the step costs"),
+        ({"demo": profile()}, {}, "missing or empty"),
+        (
+            {"a": profile("a"), "b": profile("b", peak_step=None)},
+            COSTS,
+            "profile b has no peak_step",
+        ),
+    ],
+)
+def test_an_unmeasured_profile_or_costs_file_runs_one_job_at_a_time(profiles, costs, why, caplog):
+    a = capped(profiles, costs)
+    with caplog.at_level(logging.WARNING):
+        assert a.admit() is True  # the first one is fine
+        a.begin("j1")
+        assert a.admit() is False  # the second is not, whatever the memory
+        a.admit()
+    warned = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(warned) == 1 and why in warned[0] and "one agent job at a time" in warned[0]
+
+
+def test_a_measured_profile_keeps_the_full_ceiling():
+    a = capped({"demo": profile()})
+    a.begin("j1")
+    a.begin("j2")
+    assert a.admit() is True
+    a.begin("j3")
+    assert a.admit() is False  # the ceiling of 3, not the cut to 1
+
+
+def test_a_worker_that_could_never_admit_warns_at_start(caplog):
+    a = Admission(lambda: {"demo": profile()}, reserve_mb=4096, free=lambda: 0, costs=COSTS,
+                  machine="box", total=lambda: 4096 + NEED - 1)  # fmt: skip
+    with caplog.at_level(logging.WARNING):
+        a.check_start()
+    assert "could never admit" in caplog.text
+    caplog.clear()
+    b = Admission(lambda: {"demo": profile()}, reserve_mb=4096, free=lambda: 0, costs=COSTS,
+                  machine="box", total=lambda: 4096 + NEED)  # fmt: skip
+    with caplog.at_level(logging.WARNING):
+        b.check_start()
+    assert caplog.text == ""
+
+
+def test_a_hold_with_nothing_running_becomes_a_warning_after_ten_minutes(caplog):
+    now = [0.0]
+    a = Admission(lambda: {"demo": profile()}, reserve_mb=4096, free=lambda: 0, costs=COSTS,
+                  machine="box", clock=lambda: now[0])  # fmt: skip
+    with caplog.at_level(logging.INFO):
+        a.admit()
+        now[0] = 599
+        a.admit()
+        assert [r for r in caplog.records if r.levelno == logging.WARNING] == []
+        now[0] = 600
+        a.admit()
+        a.admit()
+    warned = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(warned) == 1 and "10 minutes" in warned[0] and "no agent job running" in warned[0]
+
+
+def test_a_hold_while_a_job_runs_is_never_that_warning(caplog):
+    now = [0.0]
+    a = Admission(lambda: {"demo": profile()}, reserve_mb=4096, free=lambda: 0, costs=COSTS,
+                  machine="box", clock=lambda: now[0])  # fmt: skip
+    a.begin("j1")
+    with caplog.at_level(logging.INFO):
+        a.admit()
+        now[0] = 10_000
+        a.admit()
+    assert [r for r in caplog.records if r.levelno == logging.WARNING] == []
+
+
+def test_a_resume_holds_the_peak_again_until_the_checks_have_run_again():
+    a, _ = make(10**6)
+    a.begin("j1")
+    a.set_peak("j1", 700)
+    a.reached("j1")
+    assert a.unreached_mb() == 0
+    a.unreach("j1")  # the session is resumed to fix a failed check: the checks run again
+    assert a.unreached_mb() == 700
+    a.reached("j1")
+    assert a.unreached_mb() == 0
+
+
+def test_unreach_of_an_unknown_job_does_nothing():
+    a, _ = make(10**6)
+    a.unreach("nope")
+    assert a.running() == 0
 
 
 def test_the_free_read_works_here():

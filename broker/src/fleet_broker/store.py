@@ -798,10 +798,13 @@ class JobStore:
             ).fetchone()
         return row is not None
 
-    def block(self, job_id: str, lease_token: str, last_error: str) -> bool:
-        """ADR 0130: the lease holder reports that a predecessor will never merge: the job is dead at once, from any
-        worker token. Only a job that has an `after` list can be ended this way, so a token cannot kill an ordinary
-        job (Q161). False if the caller no longer holds the lease or the job has no predecessor."""
+    def block(
+        self, job_id: str, lease_token: str, last_error: str
+    ) -> Literal["blocked", "no_predecessor"] | None:
+        """ADR 0130: the lease holder reports that a predecessor will never merge: the job is dead at once. Only a job
+        that has an `after` list can be ended this way, so a token cannot kill an ordinary job (Q161); the app also
+        requires a derived or footage token. "blocked": done. "no_predecessor": the caller holds the lease but the job
+        has no `after`, nothing changed. None: the caller does not hold the lease."""
         with self.pool.connection() as conn:
             row = conn.execute(
                 "UPDATE jobs SET state = 'dead', last_error = %s"
@@ -809,7 +812,13 @@ class JobStore:
                 " AND after_jobs IS NOT NULL RETURNING job_id",
                 (last_error, job_id, _digest(lease_token)),
             ).fetchone()
-        return row is not None
+            if row is not None:
+                return "blocked"
+            held = conn.execute(
+                "SELECT 1 FROM jobs WHERE job_id = %s AND lease_token = %s AND state = 'leased'",
+                (job_id, _digest(lease_token)),
+            ).fetchone()
+        return "no_predecessor" if held is not None else None
 
     def requeue(self, job_id: str, now: float) -> Literal["requeued", "not_dead"] | None:
         """The admin's way back from dead (ADR 0039, Q161): a dead job, or one that is dead only

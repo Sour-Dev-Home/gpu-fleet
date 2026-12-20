@@ -48,10 +48,12 @@ def has_commit(repo: Path, rev: str) -> bool:
 
 
 def fetch_origin_main(repo: Path) -> str | None:
-    """Fetch origin and return the commit of origin/main (ADR 0130), or None if either step fails."""
-    if _git("-C", str(repo), "fetch", "--quiet", "origin").returncode != 0:
-        return None
-    r = _git("-C", str(repo), "rev-parse", "--verify", "--quiet", "origin/main^{commit}")
+    """Fetch origin and return the commit of origin/main (ADR 0130), or None if either step fails. Under the same lock
+    as add(): a fetch rewrites refs while another job's `worktree add` reads them."""
+    with _ADD_LOCK:
+        if _git("-C", str(repo), "fetch", "--quiet", "origin").returncode != 0:
+            return None
+        r = _git("-C", str(repo), "rev-parse", "--verify", "--quiet", "origin/main^{commit}")
     out = r.stdout.strip()
     return out if r.returncode == 0 and re.fullmatch(r"[0-9a-f]{40}", out) else None
 

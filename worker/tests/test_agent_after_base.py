@@ -59,7 +59,10 @@ NEW = "d" * 40
 
 
 def resolve(prs, fetched=NEW, ids=(PRE,)):
-    return after.resolve_base(None, ids, prs=lambda repo: prs, fetch_main=lambda repo: fetched)
+    return after.resolve_base(
+        None, ids, prs=lambda repo, pre: prs if prs is None else [p for p in prs if pre in p["head"]],
+        fetch_main=lambda repo: fetched,
+    )  # fmt: skip
 
 
 def test_every_predecessor_merged_takes_origin_main():
@@ -89,7 +92,56 @@ def test_blocked_wins_over_open():
 
 def test_a_gh_error_is_not_unmerged_it_releases():
     with pytest.raises(ReleaseLease):
-        after.resolve_base(None, (PRE,), prs=lambda repo: None, fetch_main=lambda repo: NEW)
+        after.resolve_base(None, (PRE,), prs=lambda repo, pre: None, fetch_main=lambda repo: NEW)
+
+
+def test_a_gh_error_on_any_one_predecessor_releases_even_if_another_is_blocked():
+    def prs(repo, pre):
+        return None if pre == PRE2 else []  # PRE has no PR (would block), PRE2's query failed
+
+    with pytest.raises(ReleaseLease):
+        after.resolve_base(None, (PRE2, PRE), prs=prs, fetch_main=lambda repo: NEW)
+
+
+def test_each_predecessor_is_looked_up_by_its_own_branch_however_old_it_is():
+    asked = []
+
+    def prs(repo, pre):
+        asked.append(pre)
+        return [
+            pr(pre, "MERGED")
+        ]  # a predecessor from months ago: found because the query names it
+
+    assert after.resolve_base(None, (PRE, PRE2), prs=prs, fetch_main=lambda repo: NEW) == NEW
+    assert asked == [PRE, PRE2]
+
+
+def test_the_gh_query_names_the_branch_and_has_no_recency_window(monkeypatch):
+    from fleet_worker.agent import github
+
+    seen = []
+    monkeypatch.setattr(github, "_gh_json", lambda args, cwd: seen.append(args) or [
+        {"number": 4, "state": "MERGED", "headRefName": f"agent/{PRE}-2"}])  # fmt: skip
+    got = github.gh_agent_prs("repo", PRE)
+    assert got == [{"number": 4, "state": "MERGED", "head": f"agent/{PRE}-2"}]
+    (args,) = seen
+    assert args[args.index("--search") + 1] == f"head:agent/{PRE}"
+    assert "all" == args[args.index("--state") + 1]
+
+
+@pytest.mark.parametrize("answer", [None, {"message": "x"}, "text"])
+def test_the_gh_query_failing_is_none_not_an_empty_list(monkeypatch, answer):
+    from fleet_worker.agent import github
+
+    monkeypatch.setattr(github, "_gh_json", lambda args, cwd: answer)
+    assert github.gh_agent_prs("repo", PRE) is None
+
+
+def test_the_gh_query_finding_nothing_is_an_empty_list(monkeypatch):
+    from fleet_worker.agent import github
+
+    monkeypatch.setattr(github, "_gh_json", lambda args, cwd: [])
+    assert github.gh_agent_prs("repo", PRE) == []
 
 
 def test_a_failed_fetch_releases():
@@ -127,7 +179,7 @@ def runner_for(tmp_path, monkeypatch, prs):
     other = origin_for(repo, tmp_path)
     profiles = load_profiles(write_profiles(tmp_path / "profiles.json", repo, tmp_path))
     runner = make_agent(
-        profiles, pr_lookup=lambda wt: PR, worker_name="laptop", pr_list=lambda r: prs
+        profiles, pr_lookup=lambda wt: PR, worker_name="laptop", pr_list=lambda r, pre: prs
     )
     return runner, repo, base, other
 

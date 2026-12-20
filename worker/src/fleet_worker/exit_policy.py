@@ -64,6 +64,11 @@ class ExitPolicy:
         self.last_active = self.clock()
         self.failures = self.failures + 1 if outcome == "failed" else 0
 
+    def touch(self) -> None:
+        """A job is running, or was just leased (ADR 0130: several run at once): the worker is not idle. Unlike
+        record(), it leaves the failure count alone."""
+        self.last_active = self.clock()
+
     def should_stop(self) -> bool:
         limit = self.max_consecutive_failures
         if limit is not None and self.failures >= limit:

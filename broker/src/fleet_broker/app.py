@@ -889,9 +889,25 @@ def create_app(
         detail = failed.detail if trusted else ""  # Q162
         error = f"{failed.reason}: {detail}" if detail else failed.reason
         if failed.reason == "blocked_by_predecessor":
-            # ADR 0130: ends a dependent job at once from any worker token; a job without `after` is untouched (409)
-            if not s.block(failed.job_id, failed.lease_token, error):
+            # ADR 0130, an exception to Q161: a worker token with derived or footage clearance, holding the lease, may
+            # end a job that has an `after` list at once. A token cleared for `open` only (a volunteer) may not:
+            # 422. A job without `after` is untouched: 422 too.
+            if not ({"derived", "footage"} & set(who.clearance)):
+                return JSONResponse(
+                    status_code=422,
+                    content={
+                        "detail": "blocked_by_predecessor needs a token cleared for derived or footage",
+                        "code": "blocked_needs_clearance",
+                    },
+                )
+            outcome = s.block(failed.job_id, failed.lease_token, error)
+            if outcome is None:
                 raise HTTPException(status_code=409, detail="lease lost")
+            if outcome == "no_predecessor":
+                return JSONResponse(
+                    status_code=422,
+                    content={"detail": "the job has no predecessor", "code": "no_predecessor"},
+                )
             log.info(
                 "job failed: %s, dead",
                 failed.reason,

@@ -73,6 +73,21 @@ not order them, and it does not wait for a merge.
 | `after` checked by the broker, merge checked by the worker | A broker that knows about PRs | A lease can be taken and handed back while a PR waits for CI | The hand-backs become frequent |
 | A fixed ceiling of 3 | Memory only | A large machine can't use all its memory | Usage limits are measured per job |
 
+## Implementation notes (2026-12-20)
+- **An exception to Q161.** A worker token cleared for `derived` or `footage`, holding the lease of a job that has an
+  `after` list, may end that job at once, not retryable, by reporting the fail reason `blocked_by_predecessor`
+  (Q161 otherwise lets only a footage token's `bad_input` end a job). A token cleared for `open` only is refused (422);
+  so is a job without `after` (422); a stale lease gets the usual 409. The reason is narrow because the dependent job
+  is dead for good once a predecessor will never merge, and retrying would only loop. An admin `requeue` undoes it.
+- **Giving a lease back.** `POST /release` returns a lease to the queue without counting the attempt. The job is not
+  offered again for 60 s (`not_before`), so a job waiting for a merge does not hold the head of the queue.
+- **Unmeasured means one at a time.** If any profile has no `peak_step`, names a step the costs lack, or the costs
+  file is missing, the worker runs one agent job at a time and warns once: the prediction would otherwise be the
+  agent's 250 MB alone and admit the whole ceiling. `--max-agent-jobs` is at most 8.
+- **Predecessors are looked up by branch.** Each predecessor's PRs are searched by their branch name
+  (`agent/<id>`, `agent/<id>-N`), so an old predecessor is found however many PRs came after. "No PR" blocks only
+  when the search itself worked; a `gh` error gives the lease back.
+
 ## Alternatives considered
 - **Ask the laptop before each submit:** it puts capacity knowledge in every session. A pull queue already gives
   back-pressure, because the worker takes only what fits.

@@ -483,6 +483,11 @@ class _Relay:
         requires = doc.get("requires", [])
         after = doc.get("after", [])
         _check_submit(doc["base"], profile, model, requires, doc.get("serial_group"), after)
+        unknown = [a for a in after if a not in self.jobs]
+        if unknown:
+            # The same rule as a follow-up: a session chains onto what this relay submitted in this run. (The other
+            # choice, accepting the inbox's hand-backs, would need reading files and proves nothing about the id.)
+            raise Refused("after names a job this relay did not submit in this run")
         if profile not in self.a.profile:
             raise Refused(f"profile {profile} is not one of this relay's --profile values")
         text = _check_text(doc["brief"])
