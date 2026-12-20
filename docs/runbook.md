@@ -618,6 +618,31 @@ ADR 0041 recorded the lease start, or with times that do not add up) and says `t
 
 **Last drilled.** Unit tests and a synthetic sample only.
 
+## PC capacity: how much memory a step costs (ADR 0120)
+
+Several agents at once run short of memory on the desktop. Measure what each step costs before limiting anything.
+
+**Measure a step (the primary source).** In PowerShell:
+`./scripts/measure-step.ps1 -Label check-full -- "$env:ProgramFiles\Git\bin\bash.exe" scripts/check.sh full`. It samples every 2 s (`-IntervalSeconds`)
+the step's process tree, the whole PC's private working set (physical RAM) by program family, CPU, available and total memory, writes
+`.measure/<label>-<timestamp>.csv` (git-ignored) and prints one line: duration, peak tree MB, lowest available MB, exit
+code. It exits with the command's exit code. Give Git's bash by full path: on this PC WSL's `C:\Windows\System32\bash.exe`
+can come first on PATH, `check.sh` would run inside WSL, and its memory would sit in `vmmemWSL`, outside the measured
+tree; the script refuses that bash. A sample that fails is skipped and counted in the summary, never stops the command. Type it at a PowerShell prompt; a bare `--` after `pwsh -File` is not parsed
+the same way. Run a step alone first (a clean number), then with 2 and 3 agents going.
+
+**Draw it (portfolio images).** `node review/tools/measure-chart.mjs (Get-ChildItem .measure/check-full-*.csv).FullName` (PowerShell does not expand
+wildcards for native commands; in bash the plain `.measure/check-full-*.csv` works) writes
+`.measure/charts/<label>-light|dark.html` and `.png` (1440 px wide; needs Edge): private working set (physical RAM) stacked by program, the PC's
+available memory, a dashed reserve (`--reserve 4`). `--compare a.csv b.csv ...` draws one bar per step ("what each step
+costs"). `--no-png` writes the HTML only.
+
+**Grafana Cloud (the trend view, after Alloy is updated).** The process metrics need the new config: in an elevated
+`pwsh`, run `./scripts/setup-alloy.ps1` (it copies `observability/alloy/config.alloy` and restarts the service). Then
+Dashboards, New, Import, upload `observability/grafana/dashboards/capacity.json`, pick the Prometheus data source. The
+`reserve_gb` box on the dashboard sets the reserve line (default 4). A 60 s scrape misses a 4-minute check's peak: use
+the sampler for peaks, Grafana for the day's trend.
+
 ## Alerts and who gets them
 
 All alerts email the maintainer (ADR 0061). Cloud alerts use `TF_VAR_alert_email`; Grafana uses `FLEET_ALERT_EMAIL`.

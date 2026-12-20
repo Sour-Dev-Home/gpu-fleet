@@ -1,0 +1,14 @@
+{
+  "_comment": "The one list of programs agents start (ADR 0120). Read by scripts/measure-step.ps1 and review/tools/measure-chart.mjs; tests check the Alloy include regex in observability/alloy/config.alloy against it. Names are lower case, without .exe. Anything else counts as 'other'.",
+  "families": {
+    "claude": ["claude"],
+    "node": ["node"],
+    "python": ["python", "pytest", "uv"],
+    "dotnet": ["dotnet", "msbuild", "vbcscompiler", "testhost"],
+    "java": ["java"],
+    "postgres": ["postgres"],
+    "docker": ["com.docker.backend", "vmmem", "vmmemwsl"],
+    "ollama": ["ollama"],
+    "shell": ["pwsh", "powershell", "bash"]
+  }
+}
