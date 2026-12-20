@@ -92,6 +92,8 @@ def test_a_subagent_that_inherited_someone_elses_worktree_is_not_blamed_for_its_
         r'python "C:\repo\.claude\worktrees\feat-x"',  # the path, then a quote
         r"node --prefix=C:\repo\.claude\worktrees\feat-x run dev",  # after an =
         r"serve C:\repo\.claude\worktrees\feat-x",  # at the end
+        r"node C:\repo\.claude\worktrees\feat-x;echo",  # then punctuation
+        r"run(C:\repo\.claude\worktrees\feat-x)",
     ],
 )
 def test_the_worktree_path_counts_however_the_command_line_ends_it(cmd):

@@ -53,7 +53,7 @@ def leftovers(procs: list[dict], worktree: str, me: int) -> list[dict]:
     root = _norm(worktree)
     # the path as a whole token: not inside a longer path before it, and ended by a separator, a space, a quote or
     # the end, so `git -C <wt> status` and `"<wt>"` count, and a sibling worktree `<wt>2` does not
-    pattern = re.compile(r"(?<![\w\\])" + re.escape(root) + r"(?=$|[\\\s\"'])")
+    pattern = re.compile(r"(?<![\w\\])" + re.escape(root) + r"(?=$|[\\\s\"',;)\]>])")
     mine = _ancestors(procs, me)
     found = []
     for p in procs:
