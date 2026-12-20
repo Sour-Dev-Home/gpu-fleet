@@ -4,6 +4,7 @@ code does not change.
 
     {"profiles": {"metaphor": {"repo": "...", "worktrees": "...", "claude_config_dir": "...", "claude": ["claude"],
       "hooks_path": "...", "check": "scripts/check.sh full", "handback_checks": [["bash", "..."]], "preflight": [["dotnet", "--version"]],
+      "after_job": [["dotnet", "build-server", "shutdown"]],
       "time_limit_minutes": 120, "usage_pause_minutes": 60, "usage_max_wait_minutes": 360}}}"""
 
 import hashlib
@@ -24,6 +25,7 @@ _KEYS = _REQUIRED | {
     "check",
     "handback_checks",
     "preflight",
+    "after_job",
     "time_limit_minutes",
     "usage_pause_minutes",
     "usage_max_wait_minutes",
@@ -67,6 +69,9 @@ class Profile:
     preflight: tuple[
         tuple[str, ...], ...
     ] = ()  # run in the new worktree before claude; the first failure ends the job (reason "setup")
+    after_job: tuple[
+        tuple[str, ...], ...
+    ] = ()  # run in the job's worktree after each job (ADR 0124); a failure only warns
     time_limit_minutes: float = 120.0
     usage_pause_minutes: float = 60.0  # wait between tries at the usage limit (lease held)
     usage_max_wait_minutes: float = (
@@ -88,7 +93,7 @@ def _strs(value, what: str) -> tuple[str, ...]:
 def _argv_lists(value, what: str) -> tuple[tuple[str, ...], ...]:
     if not isinstance(value, list):
         raise BadProfiles(f"{what} is a list of argv lists")
-    return tuple(_strs(c, f"{what}: a preflight command") for c in value)
+    return tuple(_strs(c, f"{what}: a command") for c in value)
 
 
 def _opt(b: dict, key: str, what: str) -> tuple[str, ...]:
@@ -185,6 +190,7 @@ def load_profiles_from_bytes(data: bytes, file_name: str = "profiles") -> dict[s
             check=check,
             handback_checks=handback,
             preflight=_argv_lists(p.get("preflight", []), f"profile {name}: preflight"),
+            after_job=_argv_lists(p.get("after_job", []), f"profile {name}: after_job"),
             time_limit_minutes=_positive(
                 p.get("time_limit_minutes", 120), f"profile {name}: time_limit_minutes"
             ),
