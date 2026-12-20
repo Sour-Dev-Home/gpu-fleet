@@ -132,6 +132,7 @@ updated to point to it.
 | [0125](0125-ci-runs-the-worker-tests-on-windows.md) | CI runs the whole worker suite and `scripts/tests` on `windows-latest` (pwsh, hash-pinned uv) on every PR; not the full `check.sh`; free minutes on this public repo | Accepted |
 | [0126](0126-pin-the-broker-secret-versions.md) | The broker's admin, legacy worker and Grafana token versions are pinned by variables like the worker registry (amends 0045); the `-previous` overlap stays at latest | Accepted |
 | [0127](0127-tailnet-jobs-must-name-a-profile.md) | `POST /jobs` rejects a tailnet job whose `requires` has no `profile:` item, and a repeated name; a routing guard, not a security boundary (amends 0117) | Accepted |
+| [0128](0128-a-local-relay-submits-agent-jobs.md) | `fleet-agent relay`, started by the maintainer through the vault, submits agent jobs that sessions drop in a local queue folder; profile allowlist, job cap and lifetime; the token never reaches a session (amends 0117) | Accepted |
 
 The decisions by theme, with the reasoning in short form, are in [docs/decisions.md](../decisions.md).
 

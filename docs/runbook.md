@@ -1408,6 +1408,58 @@ profile, base, broker state (`?` if the broker is unreachable), and the hand-bac
 worker. It prints ids and codes only, never the brief or the hand-back text. It lists this desktop's outbox, so jobs
 submitted from another machine do not appear.
 
+#### The relay: sessions submit without the token (ADR 0128)
+
+Start it once per sitting; the token stays in its memory and it stops by itself after `--hours`:
+
+```powershell
+./scripts/with-secrets.ps1 -Names FLEET_BROKER_URL,FLEET_ADMIN_TOKEN -- uv run --project broker fleet-agent relay --profile metaphor
+```
+
+`--profile` is required and repeatable (the allowlist), `--max-jobs` (default 10, post attempts: submits and
+follow-ups together, counted before the post, so an unanswered post counts), `--hours` (default 12), `--poll` (queue
+scan, default 2 s), `--status-interval` (default 60 s). It fails at start without the token and exits 0 on Ctrl+C.
+Each request prints one line (`<file>: <job id>`, `<file>: refused: <reason>` or `<file>: unconfirmed: <job id>`),
+never the brief. It exits 2 if `queue`, `queue/done`, `queue/status` or `queue/work` is a symlink or junction (any
+reparse point), at start or later: it would redirect where the relay writes. Request files that are links are skipped.
+
+A session writes `<name>.tmp` into `FLEET_AGENT_QUEUE` (default `%LOCALAPPDATA%\fleet\agent\queue`), then renames it
+to `<name>.json`; `.tmp` files are ignored. The name must be unique (use a uuid): 1-100 of `A-Z a-z 0-9 . _ -`,
+starting with a letter or digit, not ending in `.result`. A name already served is refused and its result kept; a bad
+name gets `rejected-<8 hex>.result.json`. Two kinds, and any other key or type is refused:
+
+```json
+{"kind": "submit", "brief": "<text>", "base": "<40 hex>", "profile": "metaphor",
+ "requires": ["ghidra"], "serial_group": "geometry", "model": "claude-sonnet"}
+{"kind": "follow_up", "job_id": "agent-...", "message": "<text>"}
+```
+
+(`requires`, `serial_group` and `model` are optional.) A follow-up is accepted only for a job this relay submitted in
+this run, and its hand-back's profile must be in the allowlist too. The relay first claims each request by renaming it
+into `queue/work/<uuid>--<name>.json` and serves that file once; then it writes `queue/done/<name>.result.json`
+(`{"job_id": ...}` or `{"error": ...}`, plus `in_reply_to`) and moves the request into `queue/done/`. Errors name a
+fixed reason or an exception type, never a path or the brief; an unexpected failure before any post is
+`internal error: <Type>`. Every result has `in_reply_to`, the sha256 of the request file's bytes: compute the sha256
+of what you wrote and compare it, so you know the result is for your request and not a file someone else planted.
+
+If the broker did not answer the post, or the post raised, the job may still exist: the result is `{"job_id": ...,
+"error": "unconfirmed: ..."}`. That is not a refusal. Check `queue/status/<id>.json` (or `fleet-agent list`) before
+resubmitting; the relay polls that job like any other. An unconfirmed job whose status stays `unknown` was not queued
+and can be resubmitted under a new name. Every 60 s it writes `queue/status/<job_id>.json` (`state`, `updated`) for its
+own jobs, and stops writing one once the job is final (`done`, `dead` or `cancelled`). A failed poll prints
+`fleet-agent: status poll failed: <ExceptionType>` on stderr, once per job and type. Hand-backs still arrive in the
+inbox.
+
+If the relay dies, or filing a result fails, the claim stays in `queue/work/`. At the next start each leftover claim
+is filed as `{"error": "interrupted: it may have been posted; check queue/status or fleet-agent list --offline",
+"job_id": ...}` (the job id only if it was recorded before the post) and is never posted again. A recovered job id is
+polled for status only (at most `--max-jobs` of them); to follow it up, use `fleet-agent follow-up` by hand, because the
+relay accepts follow-ups only for jobs it posted in this run. Result and status
+files are written under a random temp name and renamed over the target, and a target that is a link is refused.
+Accepted residual: a loop running as the same user that swaps a folder for a junction between the relay's link check
+and its write can still win a tiny window. Such a process can already write those files directly; the relay only has to
+be no easier a path.
+
 The hand-back is `derived` text and stays on the two machines. Besides the report it carries `outcome` (`done` or
 `failed`) and `reason` (a failure code when failed), the PR and head commit, the check result, the stamp,
 `denied_calls` and `denied_tools`, the session id, the worker, and `usage_wait_minutes`: how long the job sat at the
