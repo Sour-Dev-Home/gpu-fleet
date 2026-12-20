@@ -4,6 +4,7 @@
     fleet-agent wait JOB_ID [--interval SECONDS] [--timeout MINUTES]   (exit 4: the agent's outcome is failed)
     fleet-agent follow-up JOB_ID MESSAGE
     fleet-agent list [--limit N] [--offline] [--json]   (the outbox's jobs, newest first; never prints text)
+    fleet-agent relay --profile P [--profile Q ...] [--max-jobs 10] [--hours 12]   (ADR 0128: serves FLEET_AGENT_QUEUE)
 
 The brief and the hand-back are `derived` text: they stay in this machine's outbox and inbox (FLEET_AGENT_OUTBOX,
 FLEET_AGENT_INBOX; default under LOCALAPPDATA, never in a repo) and the worker copies them over the tailnet by SSH.
@@ -102,31 +103,54 @@ def _read_brief(path: str) -> str:
     return text
 
 
-def submit(a: argparse.Namespace, env: dict[str, str]) -> int:
-    if not _COMMIT.fullmatch(a.base):
+def _check_submit(
+    base: str, profile: str, model: str, requires: list[str], serial_group: str | None
+) -> None:
+    """The arguments' checks, shared by `submit` and the relay (ADR 0128). ValueError names the argument."""
+    if not _COMMIT.fullmatch(base):
         raise ValueError("--base is a full 40-character commit id (git rev-parse origin/main)")
-    if not _PROFILE.fullmatch(a.profile):
+    if not _PROFILE.fullmatch(profile):
         raise ValueError("--profile is lowercase letters, digits and -")
-    if a.model not in MODELS:
+    if model not in MODELS:
         raise ValueError(f"--model is one of {', '.join(MODELS)}")
-    if len(a.requires) > MAX_REQUIRES or not all(_NAME.fullmatch(r) for r in a.requires):
+    if len(requires) > MAX_REQUIRES or not all(_NAME.fullmatch(r) for r in requires):
         raise ValueError(
             f"--requires takes up to {MAX_REQUIRES} names of A-Z a-z 0-9 . _ : / + @ -"
         )
-    if a.serial_group is not None and not _NAME.fullmatch(a.serial_group):
+    if serial_group is not None and not _NAME.fullmatch(serial_group):
         raise ValueError("--serial-group is a name of A-Z a-z 0-9 . _ : / + @ -")
-    text = _read_brief(a.brief)
+
+
+def _check_text(text: str) -> str:
+    if len(text.encode("utf-8")) > MAX_BRIEF_BYTES:
+        raise ValueError(f"the brief is over {MAX_BRIEF_BYTES} bytes")
+    if not text.strip():
+        raise ValueError("the brief is empty")
+    return text
+
+
+def _submit_job(env: dict[str, str], text: str, base: str, profile: str, model: str, requires: list[str],
+                serial_group: str | None) -> str:  # fmt: skip
+    """Write the brief to the outbox and post its job; returns the job id. The one path for CLI and relay."""
     transfer.broker_from_env(env)  # a missing token stops us before anything is written
-    requires = sorted({f"profile:{a.profile}", *a.requires})
-    doc = {"schema": BRIEF_SCHEMA, "profile": a.profile, "base_commit": a.base, "requires": requires,
+    requires = sorted({f"profile:{profile}", *requires})
+    doc = {"schema": BRIEF_SCHEMA, "profile": profile, "base_commit": base, "requires": requires,
            "text": text, "nonce": secrets.token_hex(8)}  # fmt: skip
     sha = write_brief(folder(env, "FLEET_AGENT_OUTBOX", "outbox"), doc)
-    job = {"job_id": job_id_for(sha), "input_sha256": sha, "model": a.model, "prompt_version": PROMPT_VERSION,
+    job = {"job_id": job_id_for(sha), "input_sha256": sha, "model": model, "prompt_version": PROMPT_VERSION,
            "data_class": "derived", "transport": "tailnet", "requires": requires, "batch": BATCH}  # fmt: skip
-    if a.serial_group is not None:
-        job["serial_group"] = a.serial_group
+    if serial_group is not None:
+        job["serial_group"] = serial_group
     _post(env, job)
-    print(job["job_id"], flush=True)
+    return job["job_id"]
+
+
+def submit(a: argparse.Namespace, env: dict[str, str]) -> int:
+    _check_submit(a.base, a.profile, a.model, a.requires, a.serial_group)
+    text = _read_brief(a.brief)
+    print(
+        _submit_job(env, text, a.base, a.profile, a.model, a.requires, a.serial_group), flush=True
+    )
     return 0
 
 
@@ -160,29 +184,183 @@ def wait(a: argparse.Namespace, env: dict[str, str], sleep, clock) -> int:
         sleep(a.interval)
 
 
-def follow_up(a: argparse.Namespace, env: dict[str, str]) -> int:
+def _follow_up_job(env: dict[str, str], job_id: str, message: str) -> str:
     """A note for the same session on the same worker: a new job pinned (pinned_to) to the worker that did the first,
-    which resumes that session in the kept worktree. Only a done job, whose hand-back is in the inbox, has one."""
-    if not a.message.strip():
+    which resumes that session in the kept worktree. Only a done job, whose hand-back is in the inbox, has one.
+    Returns the new job id. The one path for CLI and relay."""
+    if not message.strip():
         raise ValueError("the message is empty")
-    st = _state(env, a.job_id)
+    st = _state(env, job_id)
     if st["state"] != "done" or not st.get("done_by"):
-        raise Refused(f"job {a.job_id} is {st['state']}: only a done job can be followed up")
-    original = read_handback(env, a.job_id, str(st.get("result_sha256") or ""))
+        raise Refused(f"job {job_id} is {st['state']}: only a done job can be followed up")
+    original = read_handback(env, job_id, str(st.get("result_sha256") or ""))
     if original.get("reason") == "setup":
-        raise Refused(f"job {a.job_id} never ran (preflight failed): submit it again")
+        raise Refused(f"job {job_id} never ran (preflight failed): submit it again")
     profile, model = original.get("profile"), original.get("model")
     if not (isinstance(profile, str) and _PROFILE.fullmatch(profile)) or model not in MODELS:
-        raise Refused(f"the hand-back of job {a.job_id} names no profile or model")
+        raise Refused(f"the hand-back of job {job_id} names no profile or model")
     requires = [f"profile:{profile}"]
-    doc = {"schema": BRIEF_SCHEMA, "profile": profile, "follow_up_of": a.job_id, "message": a.message,
+    doc = {"schema": BRIEF_SCHEMA, "profile": profile, "follow_up_of": job_id, "message": message,
            "nonce": secrets.token_hex(8)}  # fmt: skip
     sha = write_brief(folder(env, "FLEET_AGENT_OUTBOX", "outbox"), doc)
     job = {"job_id": job_id_for(sha), "input_sha256": sha, "model": model, "prompt_version": PROMPT_VERSION,
            "data_class": "derived", "transport": "tailnet", "requires": requires, "pinned_to": st["done_by"],
            "batch": BATCH}  # fmt: skip
     _post(env, job)
-    print(job["job_id"], flush=True)
+    return job["job_id"]
+
+
+def follow_up(a: argparse.Namespace, env: dict[str, str]) -> int:
+    print(_follow_up_job(env, a.job_id, a.message), flush=True)
+    return 0
+
+
+_SUBMIT_KEYS = {"kind", "brief", "base", "profile", "requires", "serial_group", "model"}
+_FOLLOW_UP_KEYS = {"kind", "job_id", "message"}
+
+
+def _atomic_json(path: Path, doc: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.tmp")
+    tmp.write_text(json.dumps(doc), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def _parse_request(path: Path) -> dict:
+    """A queue file's request, or ValueError with a fixed reason: the file's content is derived text and is never
+    echoed, not even in a parse error."""
+    try:
+        raw = _read_small(path)
+    except OSError:
+        raise ValueError("the request file is unreadable or over the size limit") from None
+    try:
+        doc = json.loads(raw.decode("utf-8"))
+    except (ValueError, RecursionError):  # UnicodeDecodeError is a ValueError
+        raise ValueError("the request is not UTF-8 JSON") from None
+    if not isinstance(doc, dict):
+        raise ValueError("the request is not a JSON object")  # noqa: TRY004 (a refusal, caught as ValueError)
+    kind = doc.get("kind")
+    keys = (
+        {"submit": _SUBMIT_KEYS, "follow_up": _FOLLOW_UP_KEYS}.get(kind)
+        if isinstance(kind, str)
+        else None
+    )
+    if keys is None:
+        raise ValueError("kind is submit or follow_up")
+    if set(doc) - keys:
+        raise ValueError(f"a {kind} request takes only: {', '.join(sorted(keys))}")
+    required = {"submit": ("brief", "base", "profile"), "follow_up": ("job_id", "message")}[kind]
+    for key in required:
+        if not isinstance(doc.get(key), str):
+            raise ValueError(f"{key} is required and is text")  # noqa: TRY004
+    for key in ("serial_group", "model"):
+        if key in doc and not isinstance(doc[key], str):
+            raise ValueError(f"{key} is text")
+    if "requires" in doc and not (
+        isinstance(doc["requires"], list) and all(isinstance(r, str) for r in doc["requires"])
+    ):
+        raise ValueError("requires is a list of text")
+    return doc
+
+
+class _Relay:
+    def __init__(self, a: argparse.Namespace, env: dict[str, str]):
+        self.a, self.env = a, env
+        self.queue = folder(env, "FLEET_AGENT_QUEUE", "queue")
+        self.done = self.queue / "done"
+        self.status = self.queue / "status"
+        self.jobs: list[str] = []  # the ids this relay submitted, in order
+        self.finished: set[str] = set()  # ids whose last status is final
+
+    def handle(self, path: Path) -> str:
+        """The job id, or raises a refusal; the broker is called only after every check has passed."""
+        doc = _parse_request(path)
+        if doc["kind"] == "follow_up":
+            if doc["job_id"] not in self.jobs:
+                raise Refused("job_id is not a job this relay submitted in this run")
+            if len(self.jobs) >= self.a.max_jobs:
+                raise Refused(f"the relay's --max-jobs ({self.a.max_jobs}) is reached; restart it")
+            return _follow_up_job(self.env, doc["job_id"], doc["message"])
+        profile, model = doc["profile"], doc.get("model", "claude-sonnet")
+        requires = doc.get("requires", [])
+        _check_submit(doc["base"], profile, model, requires, doc.get("serial_group"))
+        if profile not in self.a.profile:
+            raise Refused(f"profile {profile} is not one of this relay's --profile values")
+        text = _check_text(doc["brief"])
+        if len(self.jobs) >= self.a.max_jobs:
+            raise Refused(f"the relay's --max-jobs ({self.a.max_jobs}) is reached; restart it")
+        return _submit_job(
+            self.env, text, doc["base"], profile, model, requires, doc.get("serial_group")
+        )
+
+    def serve(self, path: Path) -> None:
+        name = path.stem
+        try:
+            job_id = self.handle(path)
+            self.jobs.append(job_id)
+            outcome, line = {"job_id": job_id}, job_id
+        except (Refused, ValueError, UploadFailed, transfer.TransferError, OSError) as e:
+            reason = str(e) or type(e).__name__
+            outcome, line = {"error": reason}, f"refused: {reason}"
+        print(f"{path.name}: {line}", flush=True)
+        try:
+            _atomic_json(self.done / f"{name}.result.json", outcome)
+            os.replace(path, self.done / path.name)
+        except OSError as e:
+            print(
+                f"fleet-agent: could not file {path.name}: {type(e).__name__}",
+                file=sys.stderr,
+                flush=True,
+            )
+
+    def drain(self) -> None:
+        try:
+            files = sorted(p for p in self.queue.glob("*.json") if p.is_file())
+        except OSError:
+            return
+        for path in files:
+            self.serve(path)
+
+    def poll_status(self) -> None:
+        for job_id in self.jobs:
+            if job_id in self.finished:
+                continue
+            try:
+                state = _state(self.env, job_id)["state"]
+                state = state if state in _STATES else "unknown"
+                _atomic_json(self.status / f"{job_id}.json", {
+                    "state": state,
+                    "updated": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                })  # fmt: skip
+            except (UploadFailed, transfer.TransferError, ValueError, OSError, KeyError):
+                continue  # one failed poll is retried at the next interval
+            if state in ("done", "dead", "cancelled"):
+                self.finished.add(job_id)
+
+
+def relay(a: argparse.Namespace, env: dict[str, str], sleep, clock) -> int:
+    """ADR 0128: serve the queue folder until --hours pass or Ctrl+C. Exit 0 either way."""
+    transfer.broker_from_env(env)  # no token, no relay
+    for p in a.profile:
+        if not _PROFILE.fullmatch(p):
+            raise ValueError("--profile is lowercase letters, digits and -")
+    if a.max_jobs < 1 or a.hours <= 0 or a.poll <= 0 or a.status_interval <= 0:
+        raise ValueError("--max-jobs, --hours, --poll and --status-interval are positive")
+    r = _Relay(a, env)
+    r.queue.mkdir(parents=True, exist_ok=True)
+    deadline = clock() + a.hours * 3600
+    next_status = clock() + a.status_interval
+    print(f"fleet-agent relay: serving {r.queue} for {a.hours} h, profiles {', '.join(a.profile)}, "
+          f"at most {a.max_jobs} jobs", file=sys.stderr, flush=True)  # fmt: skip
+    try:
+        while clock() < deadline:
+            r.drain()
+            if clock() >= next_status:
+                r.poll_status()
+                next_status = clock() + a.status_interval
+            sleep(a.poll)
+    except KeyboardInterrupt:
+        print("fleet-agent relay: stopped", file=sys.stderr, flush=True)
     return 0
 
 
@@ -393,6 +571,26 @@ def _parser() -> argparse.ArgumentParser:
     ls.add_argument("--limit", type=int, default=20, help="how many jobs (default 20)")
     ls.add_argument("--offline", action="store_true", help="do not ask the broker for states")
     ls.add_argument("--json", action="store_true", help="a JSON array instead of a table")
+    rl = sub.add_parser(
+        "relay",
+        help="serve request files from the queue folder until --hours pass (ADR 0128); Ctrl+C stops it",
+    )
+    rl.add_argument(
+        "--profile", action="append", required=True, help="an allowed profile (repeatable)"
+    )
+    rl.add_argument(
+        "--max-jobs", type=int, default=10, help="submits and follow-ups per start (default 10)"
+    )
+    rl.add_argument("--hours", type=float, default=12.0, help="exit after this long (default 12)")
+    rl.add_argument(
+        "--poll", type=float, default=2.0, help="seconds between queue scans (default 2)"
+    )
+    rl.add_argument(
+        "--status-interval",
+        type=float,
+        default=60.0,
+        help="seconds between job state polls (default 60)",
+    )
     return p
 
 
@@ -411,6 +609,8 @@ def main(
             return list_jobs(a, env)
         if a.command == "follow-up":
             return follow_up(a, env)
+        if a.command == "relay":
+            return relay(a, env, sleep, clock)
         return wait(a, env, sleep, clock)
     except Refused as e:
         print(f"fleet-agent: {e}", file=sys.stderr)

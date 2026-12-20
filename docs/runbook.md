@@ -1379,6 +1379,33 @@ profile, base, broker state (`?` if the broker is unreachable), and the hand-bac
 worker. It prints ids and codes only, never the brief or the hand-back text. It lists this desktop's outbox, so jobs
 submitted from another machine do not appear.
 
+#### The relay: sessions submit without the token (ADR 0128)
+
+Start it once per sitting; the token stays in its memory and it stops by itself after `--hours`:
+
+```powershell
+./scripts/with-secrets.ps1 -Names FLEET_BROKER_URL,FLEET_ADMIN_TOKEN -- uv run --project broker fleet-agent relay --profile metaphor
+```
+
+`--profile` is required and repeatable (the allowlist), `--max-jobs` (default 10, submits and follow-ups together),
+`--hours` (default 12), `--poll` (queue scan, default 2 s), `--status-interval` (default 60 s). It fails at start
+without the token and exits 0 on Ctrl+C. Each request prints one line (`<file>: <job id>` or `<file>: refused:
+<reason>`), never the brief.
+
+A session writes `<name>.tmp` into `FLEET_AGENT_QUEUE` (default `%LOCALAPPDATA%\fleet\agent\queue`), then renames it
+to `<name>.json`; `.tmp` files are ignored. Two kinds, and any other key or type is refused:
+
+```json
+{"kind": "submit", "brief": "<text>", "base": "<40 hex>", "profile": "metaphor",
+ "requires": ["ghidra"], "serial_group": "geometry", "model": "claude-sonnet"}
+{"kind": "follow_up", "job_id": "agent-...", "message": "<text>"}
+```
+
+(`requires`, `serial_group` and `model` are optional.) A follow-up is accepted only for a job this relay submitted in
+this run. For each request the relay writes `queue/done/<name>.result.json` (`{"job_id": ...}` or `{"error": ...}`)
+and moves the request into `queue/done/`. Every 60 s it writes `queue/status/<job_id>.json` (`state`, `updated`) for
+its own jobs. Hand-backs still arrive in the inbox.
+
 The hand-back is `derived` text and stays on the two machines. Besides the report it carries `outcome` (`done` or
 `failed`) and `reason` (a failure code when failed), the PR and head commit, the check result, the stamp,
 `denied_calls` and `denied_tools`, the session id, the worker, and `usage_wait_minutes`: how long the job sat at the
