@@ -26,6 +26,11 @@ if ($IntervalSeconds -le 0) { throw 'measure-step.ps1: -IntervalSeconds must be 
 
 $exe = Get-Command $Run[0] -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
 if (-not $exe) { throw "measure-step.ps1: '$($Run[0])' is not an executable on PATH" }
+# WSL's bash comes before Git's on some PATHs: check.sh would then run inside WSL, and its memory would sit in
+# vmmemWSL, outside the process tree being measured.
+if ($exe.Source -match '(?i)\\(system32|sysnative|syswow64)\\bash\.exe$|\\WindowsApps\\bash\.exe$') {
+  throw "measure-step.ps1: '$($Run[0])' resolves to $($exe.Source), the WSL bash, whose memory is not in the measured tree. Give Git's bash instead: & `"`$env:ProgramFiles\Git\bin\bash.exe`" ..."
+}
 
 # Windows command-line quoting for one argument.
 function ConvertTo-Arg([string]$a) {
@@ -47,8 +52,21 @@ foreach ($f in $fams.PSObject.Properties) {
 }
 $familyNames += 'other'
 
+# Numbers in the CSV never depend on the culture: the renderer splits on commas and reads "." decimals.
+$inv = [Globalization.CultureInfo]::InvariantCulture
+function Format-Num([double]$v, [string]$fmt = '0.0') { $v.ToString($fmt, $inv) }
+
+# Processes seen in the tree so far, keyed "pid:creation ticks" (a reused PID has a new creation time). They keep
+# counting while they live, so orphans such as MSBuild nodes and VBCSCompiler outlast their parent.
+$tracked = New-Object System.Collections.Generic.HashSet[string]
+$sampleCalls = 0
+$failFirst = 0
+[void][int]::TryParse($env:MEASURE_STEP_TEST_FAIL_SAMPLES, [ref]$failFirst)   # test hook: fail the first N samples
+
 function Get-Sample([int]$rootPid) {
-  $all = @(Get-CimInstance Win32_Process -Property ProcessId, ParentProcessId, PrivatePageCount, Name)
+  $script:sampleCalls++
+  if ($script:sampleCalls -le $failFirst) { throw 'test: sampling failed' }
+  $all = @(Get-CimInstance Win32_Process -Property ProcessId, ParentProcessId, PrivatePageCount, Name, CreationDate)
   $children = @{}
   foreach ($p in $all) {
     $key = [int]$p.ParentProcessId
@@ -60,6 +78,10 @@ function Get-Sample([int]$rootPid) {
   $seen = New-Object System.Collections.Generic.HashSet[int]
   $queue = New-Object System.Collections.Generic.Queue[int]
   if ($byId.ContainsKey($rootPid)) { $queue.Enqueue($rootPid); [void]$seen.Add($rootPid) }
+  foreach ($p in $all) {   # earlier members of the tree that are still alive
+    $pid1 = [int]$p.ProcessId
+    if ($tracked.Contains("${pid1}:$($p.CreationDate.Ticks)") -and $seen.Add($pid1)) { $queue.Enqueue($pid1) }
+  }
   $bytes = [double]0
   while ($queue.Count -gt 0) {
     $id = $queue.Dequeue()
@@ -67,10 +89,12 @@ function Get-Sample([int]$rootPid) {
     if ($children.ContainsKey($id)) {
       foreach ($c in $children[$id]) {
         $cid = [int]$c.ProcessId
-        if ($cid -ne $id -and $seen.Add($cid)) { $queue.Enqueue($cid) }   # Add is false for a reused or repeated id
+        # A child created before its parent is a reused parent PID, not a child.
+        if ($cid -ne $id -and $c.CreationDate -ge $byId[$id].CreationDate -and $seen.Add($cid)) { $queue.Enqueue($cid) }
       }
     }
   }
+  foreach ($id in $seen) { [void]$tracked.Add("${id}:$($byId[$id].CreationDate.Ticks)") }
   $fam = [ordered]@{}
   foreach ($n in $familyNames) { $fam[$n] = [double]0 }
   foreach ($p in $all) {
@@ -102,25 +126,32 @@ $psi.Arguments = (@($Run | Select-Object -Skip 1) | ForEach-Object { ConvertTo-A
 $psi.UseShellExecute = $false      # no redirect: the child writes straight to this console
 $psi.WorkingDirectory = (Get-Location).Path
 $clock = [Diagnostics.Stopwatch]::StartNew()
+$skipped = 0
+# A failed sample (CIM hiccup, counter error) is skipped and counted; it never stops the measured command.
+function Add-Sample([int]$id) {
+  try { $rows.Add((Get-Sample $id)) } catch { $script:skipped++ }
+}
 $proc = [System.Diagnostics.Process]::Start($psi)
 try {
   do {
-    $rows.Add((Get-Sample $proc.Id))
+    Add-Sample $proc.Id
   } while (-not $proc.WaitForExit([int]($IntervalSeconds * 1000)))
   $proc.WaitForExit()
-  $rows.Add((Get-Sample $proc.Id))   # one more after it ended: the machine's memory once the tree is gone
+  Add-Sample $proc.Id   # one more after it ended: the machine's memory once the tree is gone
   $code = $proc.ExitCode
 } finally {
-  if (-not $proc.HasExited) { try { $proc.Kill() } catch { } }
+  # Ctrl+C or an abort: kill the whole tree, not only the root
+  if (-not $proc.HasExited) { & taskkill.exe /T /F /PID $proc.Id *> $null }
   $rows | ForEach-Object {
     $r = $_
-    $o = [ordered]@{ timestamp = $r.Time; tree_private_mb = $r.TreeMb; available_mb = $r.AvailableMb; process_count = $r.Count; cpu_busy_pct = $r.Cpu }
-    foreach ($n in $familyNames) { $o["${n}_mb"] = [math]::Round($r.Fam[$n] / 1MB, 1) }
+    $o = [ordered]@{ timestamp = $r.Time; tree_private_mb = (Format-Num $r.TreeMb); available_mb = (Format-Num $r.AvailableMb '0'); process_count = (Format-Num $r.Count '0'); cpu_busy_pct = (Format-Num $r.Cpu) }
+    foreach ($n in $familyNames) { $o["${n}_mb"] = Format-Num ($r.Fam[$n] / 1MB) }
     [pscustomobject]$o } |
     Export-Csv -Path $csv @typeInfo -Encoding UTF8
 }
 
 $peak = ($rows | Measure-Object TreeMb -Maximum).Maximum
 $low = ($rows | Measure-Object AvailableMb -Minimum).Minimum
-Write-Output ('measure-step: duration {0:N0} s, peak tree {1:N0} MB, lowest available {2:N0} MB, exit code {3}, samples {4}' -f $clock.Elapsed.TotalSeconds, $peak, $low, $code, $rows.Count)
+$skipNote = if ($skipped) { ", skipped $skipped samples" } else { '' }
+Write-Output ('measure-step: duration {0:N0} s, peak tree {1:N0} MB, lowest available {2:N0} MB, exit code {3}, samples {4}{5}' -f $clock.Elapsed.TotalSeconds, $peak, $low, $code, $rows.Count, $skipNote)
 exit $code

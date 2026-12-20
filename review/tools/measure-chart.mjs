@@ -10,7 +10,7 @@ import { pathToFileURL } from "node:url";
 
 const FIXED = new Set(["timestamp", "tree_private_mb", "available_mb", "process_count", "cpu_busy_pct"]);
 const GB = mb => mb / 1024;
-const fmtGb = mb => `${GB(mb).toFixed(1)} GB`;
+const fmtGb = mb => mb < 1024 ? `${Math.round(mb)} MB` : `${GB(mb).toFixed(1)} GB`;
 const esc = s => String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
 
 export function fmtDuration(s) {
@@ -45,8 +45,8 @@ export function parseCsv(text, label = "run") {
 }
 
 const THEMES = {
-  light: { bg: "#ffffff", ink: "#1b2733", mute: "#5b6875", grid: "#e3e8ee", line: "#1b2733", reserve: "#c0392b", ramp: ["#08306b", "#2171b5", "#4292c6", "#6baed6", "#9ecae1", "#c6dbef", "#deebf7"], other: "#b9c0c8" },
-  dark:  { bg: "#10161d", ink: "#e8edf2", mute: "#9aa7b4", grid: "#26303a", line: "#f1f5f9", reserve: "#ff7b6b", ramp: ["#deebf7", "#c6dbef", "#9ecae1", "#6baed6", "#4292c6", "#2171b5", "#08519c"], other: "#55606b" },
+  light: { bg: "#ffffff", ink: "#1b2733", mute: "#5b6875", grid: "#e3e8ee", line: "#1b2733", reserve: "#c0392b", tree: "#d35400", ramp: ["#08306b", "#2171b5", "#4292c6", "#6baed6", "#9ecae1", "#c6dbef", "#deebf7"], other: "#b9c0c8" },
+  dark:  { bg: "#10161d", ink: "#e8edf2", mute: "#9aa7b4", grid: "#26303a", line: "#f1f5f9", reserve: "#ff7b6b", tree: "#ffb74d", ramp: ["#deebf7", "#c6dbef", "#9ecae1", "#6baed6", "#4292c6", "#2171b5", "#08519c"], other: "#55606b" },
 };
 
 function css(th) {
@@ -67,7 +67,8 @@ function niceStep(max, ticks) {
   return [1, 2, 5, 10].map(m => m * p).find(s => s >= raw);
 }
 
-// One run: stacked areas by family (bottom = biggest), available memory line, dashed reserve line, peak marked.
+// One run: stacked areas by family (bottom = biggest, all processes on the PC), the step's own line, available memory
+// line, dashed reserve line, both peaks marked.
 export function buildChartHtml(run, { theme = "light", reserveGb = 4, width = 1440, height = 720 } = {}) {
   const c = THEMES[theme], rows = run.rows;
   const m = { l: 90, r: 190, t: 135, b: 70 }, pw = width - m.l - m.r, ph = height - m.t - m.b;
@@ -107,11 +108,19 @@ export function buildChartHtml(run, { theme = "light", reserveGb = 4, width = 14
   g += `<line data-series="reserve" x1="${m.l}" x2="${m.l + pw}" y1="${y(reserveGb * 1024)}" y2="${y(reserveGb * 1024)}" stroke="${c.reserve}" stroke-width="2.5" stroke-dasharray="10 7"/>`;
   g += `<text x="${m.l + pw - 6}" y="${y(reserveGb * 1024) - 8}" text-anchor="end" fill="${c.reserve}" style="fill:${c.reserve}">reserve ${reserveGb} GB</text>`;
   const li = avail.reduce((b, v, i) => (v < avail[b] ? i : b), 0);
-  g += `<text class="halo" x="${x(run.t[li]) + 8}" y="${y(avail[li]) - 10}">available memory <tspan class="mute">(lowest ${fmtGb(avail[li])})</tspan></text>`;
-  // the peak of everything the agents' programs held
+  g += `<text class="halo" x="${x(run.t[li]) + 8}" y="${y(avail[li]) - 16}">available memory <tspan class="mute">(lowest ${fmtGb(avail[li])})</tspan></text>`;
+  // the peak of the stack: every program on the PC, including "other" (not only the agents' programs)
   const pi = totals.reduce((b, v, i) => (v > totals[b] ? i : b), 0), px = x(run.t[pi]), py = y(totals[pi]);
+  const flip = px > m.l + pw - 330, side = flip ? -12 : 12, anchor = flip ? "end" : "start";
   g += `<circle cx="${px}" cy="${py}" r="6" fill="${c.bg}" stroke="${c.ink}" stroke-width="3"/>` +
-    `<text class="halo" data-peak="1" x="${px + (px > m.l + pw - 230 ? -12 : 12)}" y="${py - 12}" text-anchor="${px > m.l + pw - 230 ? "end" : "start"}" style="font-weight:600">peak ${fmtGb(totals[pi])}</text>`;
+    `<text class="halo" data-peak="all" x="${px + side}" y="${py - 12}" text-anchor="${anchor}" style="font-weight:600">all programs on the PC: ${fmtGb(totals[pi])}</text>`;
+  // the step's own memory (the started command and everything it started) is its own line with its own peak
+  const tree = rows.map(r => r.tree_private_mb || 0);
+  g += `<polyline data-series="tree" fill="none" stroke="${c.tree}" stroke-width="3.5" points="${run.t.map((t, i) => `${x(t)},${y(tree[i])}`).join(" ")}"/>`;
+  const ti = tree.reduce((b, v, i) => (v > tree[b] ? i : b), 0), tx = x(run.t[ti]), ty = y(tree[ti]);
+  const tflip = tx > m.l + pw - 260;
+  g += `<circle cx="${tx}" cy="${ty}" r="6" fill="${c.tree}" stroke="${c.bg}" stroke-width="2"/>` +
+    `<text class="halo" data-peak="step" x="${tx + (tflip ? -12 : 12)}" y="${ty - 14}" text-anchor="${tflip ? "end" : "start"}" style="font-weight:600;fill:${c.tree}">this step: peak ${fmtGb(tree[ti])}</text>`;
   g += `<text class="mute" x="${m.l}" y="${m.t - 12}">Private memory by program, all processes on the PC (GB)</text>`;
   const head = `<text class="title" x="${m.l}" y="46">${esc(run.label)}</text>` +
     `<text class="sub mute" x="${m.l}" y="76">${fmtDuration(run.duration)}, peak ${fmtGb(run.peakTree)} for the step and everything it started, ` +
@@ -126,11 +135,12 @@ export function buildCompareHtml(runs, { theme = "light", width = 1440 } = {}) {
   const max = Math.max(...runs.map(r => r.peakTree), 1) * 1.05;
   const sorted = [...runs].sort((a, b) => b.peakTree - a.peakTree);
   let g = "";
-  const step = niceStep(GB(max), 6);
-  for (let v = 0; v <= GB(max); v += step) {
-    const gx = m.l + (v * 1024 / max) * pw;
+  // small steps (under 1 GB) get an axis in MB, big ones in GB
+  const unit = max < 1024 ? 1 : 1024, uname = unit === 1 ? "MB" : "GB", step = niceStep(max / unit, 6);
+  for (let v = 0; v <= max / unit; v += step) {
+    const gx = m.l + (v * unit / max) * pw;
     g += `<line class="grid" x1="${gx}" x2="${gx}" y1="${m.t - 10}" y2="${height - m.b + 6}"/>` +
-      `<text class="mute" x="${gx}" y="${height - m.b + 30}" text-anchor="middle">${v} GB</text>`;
+      `<text class="mute" x="${gx}" y="${height - m.b + 30}" text-anchor="middle">${v} ${uname}</text>`;
   }
   sorted.forEach((r, i) => {
     const yy = m.t + i * (bh + gap), w = (r.peakTree / max) * pw;
@@ -139,7 +149,7 @@ export function buildCompareHtml(runs, { theme = "light", width = 1440 } = {}) {
       `<text x="${m.l + w + 12}" y="${yy + bh / 2 + 5}"><tspan style="font-weight:600">${fmtGb(r.peakTree)}</tspan> <tspan class="mute">in ${fmtDuration(r.duration)}</tspan></text>`;
   });
   const head = `<text class="title" x="40" y="46">What each step costs in memory</text>` +
-    `<text class="sub mute" x="40" y="76">Peak private memory of the step and everything it started (GB), and how long it ran</text>`;
+    `<text class="sub mute" x="40" y="76">Peak private memory of the step and everything it started, and how long it ran</text>`;
   return page(theme, width, height, head + g, "Step memory comparison");
 }
 

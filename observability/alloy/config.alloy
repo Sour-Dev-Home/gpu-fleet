@@ -22,13 +22,15 @@ prometheus.exporter.windows "pc" {
   }
 }
 
-// Keep only the process series the capacity dashboard reads. windows_exporter's process collector exports ~10
-// metric families per process; unfiltered that is a big share of Grafana Cloud Free's 10k active-series limit.
-// A plain `keep` on __name__ would also drop the host metrics, and RE2 has no negative lookahead, so a scratch
-// label marks the process families (rule 1), clears the mark on the two kept ones (rule 2), and the marked
-// rest is dropped (rule 3). Host collectors never get the mark.
-// Estimate of series added: ~60 matching processes at the busiest (15 claude, ~15 node, ~10 python, build tools,
-// postgres) x 2 kept metrics = ~120, plus churn (a restarted process is a new series for ~5 min): ~250 worst case.
+// Keep only the process series the capacity dashboard reads: windows_process_working_set_private_bytes (the CPU
+// time metric has a `mode` label, so 3 series per process, and nothing reads it: the sampler gets CPU from the
+// performance counter). A plain `keep` on __name__ would also drop the host metrics, and RE2 has no negative
+// lookahead, so a scratch label marks the process families (rule 1), the kept one clears the mark by setting it to
+// the empty string, which removes the label (rule 2), and the still-marked rest is dropped (rule 3). Host collectors
+// never get the mark, and no scratch label reaches the receiver (scripts/tests/test_capacity.py applies the rules).
+// Estimate of series added: about 45 matching processes at the busiest, 1 series each, plus churn from
+// short-lived bash/pwsh (one per Claude tool call; each new PID is a new series). How long Grafana counts a gone
+// series as active is not verified. Any local user can add series by naming a program node.exe; fine on this PC.
 prometheus.relabel "pc" {
   forward_to = [otelcol.receiver.prometheus.pc.receiver]
 
@@ -41,9 +43,9 @@ prometheus.relabel "pc" {
 
   rule {
     source_labels = ["__name__"]
-    regex         = "windows_process_(working_set_private_bytes|cpu_time_total)"
+    regex         = "windows_process_working_set_private_bytes"
     target_label  = "__fleet_drop"
-    replacement   = "0"
+    replacement   = ""
   }
 
   rule {

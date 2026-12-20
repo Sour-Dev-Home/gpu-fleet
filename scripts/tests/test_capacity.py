@@ -16,10 +16,7 @@ FAMILIES = json.loads(
     (ROOT / "observability" / "process-families.json").read_text(encoding="utf-8")
 )["families"]
 
-KEPT_PROCESS_METRICS = {
-    "windows_process_working_set_private_bytes",
-    "windows_process_cpu_time_total",
-}
+KEPT_PROCESS_METRICS = {"windows_process_working_set_private_bytes"}
 
 
 def collectors() -> set[str]:
@@ -78,12 +75,67 @@ def test_the_alloy_include_regex_and_the_shared_family_list_name_the_same_progra
     assert all(rx.search(n) for n in names)
 
 
-def test_only_two_process_metric_families_are_kept():
-    assert 'prometheus.relabel "pc"' in CONFIG
-    kept = re.search(r'regex\s*=\s*"windows_process_\(([^)]*)\)"', CONFIG)
-    assert (
-        kept and {f"windows_process_{n}" for n in kept.group(1).split("|")} == KEPT_PROCESS_METRICS
+def relabel_rules() -> list[dict]:
+    """The rules of prometheus.relabel "pc", parsed from config.alloy (defaults as in Prometheus relabelling)."""
+    block = CONFIG[CONFIG.index('prometheus.relabel "pc"') :]
+    block = block[: block.index('prometheus.scrape "pc"')]
+    rules = []
+    for body in re.findall(r"rule\s*\{(.*?)\}", block, flags=re.DOTALL):
+        attrs = dict(re.findall(r'(\w+)\s*=\s*(\[[^\]]*\]|"[^"]*")', body))
+        rules.append(
+            {
+                "source": re.findall(r'"([^"]*)"', attrs["source_labels"]),
+                "regex": attrs["regex"].strip('"'),
+                "target": attrs.get("target_label", '""').strip('"'),
+                "replacement": attrs.get("replacement", '"$1"').strip('"'),
+                "action": attrs.get("action", '"replace"').strip('"'),
+            }
+        )
+    return rules
+
+
+def apply_relabel(labels: dict) -> dict | None:
+    """Prometheus relabel semantics for replace and drop/keep: anchored regex, ';' joined sources, an empty
+    replacement removes the target label. Returns None when the series is dropped."""
+    labels = dict(labels)
+    for r in relabel_rules():
+        value = ";".join(labels.get(k, "") for k in r["source"])
+        m = re.fullmatch(r["regex"], value)
+        if r["action"] == "drop":
+            if m:
+                return None
+        elif r["action"] == "keep":
+            if not m:
+                return None
+        elif r["action"] == "replace":
+            if m:
+                out = m.expand(r["replacement"].replace("$1", "\\1"))
+                if out:
+                    labels[r["target"]] = out
+                else:
+                    labels.pop(r["target"], None)
+        else:
+            raise AssertionError(f"unmodelled action {r['action']}")
+    return labels
+
+
+def test_the_relabel_chain_keeps_host_metrics_and_one_process_metric_and_leaves_no_scratch_label():
+    assert len(relabel_rules()) == 3
+    host = ["windows_cpu_time_total", "windows_memory_available_bytes"]
+    for name in host:
+        out = apply_relabel({"__name__": name, "mode": "idle"})
+        assert out == {"__name__": name, "mode": "idle"}, name
+    for name in [
+        "windows_process_info",
+        "windows_process_cpu_time_total",
+        "windows_process_start_time",
+    ]:
+        assert apply_relabel({"__name__": name, "process": "node"}) is None, name
+    kept = apply_relabel(
+        {"__name__": "windows_process_working_set_private_bytes", "process": "node"}
     )
+    assert kept == {"__name__": "windows_process_working_set_private_bytes", "process": "node"}
+    assert not any(k.startswith("__fleet") for k in kept)
     scrape = CONFIG[CONFIG.index('prometheus.scrape "pc"') :]
     assert "prometheus.relabel.pc.receiver" in scrape.split("}")[0]
 
@@ -115,5 +167,25 @@ def test_the_panels_the_portfolio_shows_are_readable():
         assert panel["fieldConfig"]["defaults"].get("unit"), panel["title"]
         if panel["type"] == "timeseries":
             assert panel["options"]["legend"]["displayMode"] != "hidden", panel["title"]
-    stacked = next(p for p in DASHBOARD["panels"] if "sum by (process)" in p["targets"][0]["expr"])
+    stacked = next(p for p in DASHBOARD["panels"] if "sum by (family)" in p["targets"][0]["expr"])
     assert stacked["fieldConfig"]["defaults"]["custom"]["stacking"]["mode"] == "normal"
+    free = next(p for p in DASHBOARD["panels"] if p["title"] == "Free memory minus reserve")
+    assert free["fieldConfig"]["defaults"]["unit"] == "decgbytes"  # the expression yields GB
+
+
+def test_the_stacked_panel_maps_every_family_in_the_shared_list():
+    # label_replace(v, "family", "<family>", "process", "<regex>"): Prometheus anchors the regex.
+    expr = next(e for e in exprs() if "sum by (family)" in e)
+    calls = re.findall(
+        r'"family",\s*"([^"]+)",\s*"process",\s*"((?:[^"\\]|\\.)*)"\)', expr, flags=re.DOTALL
+    )
+    mapped = [(f, re.compile(f"^(?:{rx.removeprefix('(?i)')})$", re.IGNORECASE)) for f, rx in calls]
+    assert all(
+        rx.startswith("(?i)") for _, rx in calls
+    )  # windows_exporter keeps the program's case
+    assert {f for f, _ in mapped} == set(FAMILIES), "every family needs a mapping, and no other"
+    for family, names in FAMILIES.items():
+        for n in names:
+            for spelled in (n, n.upper(), f"{n}#2"):  # windows_exporter keeps the case and adds #N
+                hits = {f for f, rx in mapped if rx.match(spelled)}
+                assert hits == {family}, f"{spelled}: {hits}"

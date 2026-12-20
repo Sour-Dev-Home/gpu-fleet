@@ -31,7 +31,7 @@
       "datasource": { "type": "prometheus", "uid": "${datasource}" },
       "targets": [{ "refId": "A", "expr": "(windows_memory_available_bytes - ${reserve_gb} * 1024 * 1024 * 1024) / 1024 / 1024 / 1024", "legendFormat": "GB of headroom" }],
       "fieldConfig": { "defaults": {
-        "unit": "none", "decimals": 1,
+        "unit": "decgbytes", "decimals": 1,
         "thresholds": { "mode": "absolute", "steps": [
           { "color": "red", "value": null }, { "color": "yellow", "value": 0 }, { "color": "green", "value": 3 }
         ] }
@@ -73,10 +73,10 @@
     },
     {
       "id": 4, "type": "timeseries", "title": "Memory held by program (private working set)",
-      "description": "Memory each kind of program holds for itself, stacked. Shows who takes the memory when agents run checks, builds or Ghidra. Grouped by program name.",
+      "description": "Memory each kind of program holds for itself, stacked. Shows who takes the memory when agents run checks, builds or Ghidra. Grouped by program family (the list in observability/process-families.json).",
       "gridPos": { "x": 0, "y": 9, "w": 24, "h": 10 },
       "datasource": { "type": "prometheus", "uid": "${datasource}" },
-      "targets": [{ "refId": "A", "expr": "sum by (process) (windows_process_working_set_private_bytes)", "legendFormat": "{{process}}" }],
+      "targets": [{ "refId": "A", "expr": "sum by (family) (label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(windows_process_working_set_private_bytes, \"family\", \"claude\", \"process\", \"(?i)(claude)(#[0-9]+)?\"), \"family\", \"node\", \"process\", \"(?i)(node)(#[0-9]+)?\"), \"family\", \"python\", \"process\", \"(?i)(python|pytest|uv)(#[0-9]+)?\"), \"family\", \"dotnet\", \"process\", \"(?i)(dotnet|msbuild|vbcscompiler|testhost)(#[0-9]+)?\"), \"family\", \"java\", \"process\", \"(?i)(java)(#[0-9]+)?\"), \"family\", \"postgres\", \"process\", \"(?i)(postgres)(#[0-9]+)?\"), \"family\", \"docker\", \"process\", \"(?i)(com[.]docker[.]backend|vmmem|vmmemwsl)(#[0-9]+)?\"), \"family\", \"ollama\", \"process\", \"(?i)(ollama)(#[0-9]+)?\"), \"family\", \"shell\", \"process\", \"(?i)(pwsh|powershell|bash)(#[0-9]+)?\"))", "legendFormat": "{{family}}" }],
       "fieldConfig": { "defaults": { "unit": "bytes", "min": 0, "custom": { "fillOpacity": 70, "lineWidth": 1, "stacking": { "mode": "normal", "group": "A" } } }, "overrides": [] },
       "options": { "legend": { "displayMode": "table", "placement": "right", "calcs": ["max", "lastNotNull"] }, "tooltip": { "mode": "multi", "sort": "desc" } }
     },

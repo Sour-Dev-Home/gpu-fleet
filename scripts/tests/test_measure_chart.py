@@ -51,9 +51,12 @@ def test_the_chart_has_the_series_the_peak_and_the_reserve(tmp_path):
         'data-family="other"',
         'data-series="available"',
         'data-series="reserve"',
+        'data-series="tree"',
     ]:
         assert series in html
-    assert "peak 13.5 GB" in html  # 500 + 5200 + 8100 MB, the stack at its highest
+    # 500 + 5200 + 8100 MB, the stack at its highest: every program on the PC, "other" included
+    assert "all programs on the PC: 13.5 GB" in html
+    assert "this step: peak 5.9 GB" in html  # tree_private_mb 6000, its own line and marker
     assert "reserve 4 GB" in html
     assert (
         "1 min 00 s" in html and "5.9 GB for the step" in html
