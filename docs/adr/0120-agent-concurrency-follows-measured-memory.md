@@ -1,6 +1,6 @@
 # 0120. Agent concurrency follows measured memory, not a fixed count
 
-**Status:** Proposed
+**Status:** Accepted (maintainer, 2026-12-19)
 **Date:** 2026-12-19
 
 ## Context
