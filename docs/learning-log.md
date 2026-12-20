@@ -2220,4 +2220,13 @@ target tracking: a metric, a target (free memory above a reserve), and scale-out
   undercounted the real cost.
 - **Failure:** `pwsh -File measure-step.ps1 ... -- <command>` fails with "parameter name '' is ambiguous": under `-File`
   PowerShell hands `--` to the script as a parameter. Run it from a pwsh prompt or with `-Command`.
-- **Next:** phase 2, the gate (ADR 0122, accepted 2026-12-19).
+- **Done:** the gate (ADR 0122) merged as #246; the guard hook blocked a real unwrapped `dotnet build` on the desktop.
+- **Failure:** the first gated-cost measurement of the mod's own `check.sh full` on the laptop stopped after 13 s
+  (`npm: command not found`). The laptop was onboarded, but Windows had no Node: the mod's onboarding calls Node optional
+  ("only the docs tools need it"), while `check.sh full`, which every agent hand-back needs, has installed the docs
+  tools on each local run since 2026-11-19. Three lessons: our preflight list was written one failure at a time instead
+  of read from the mod's own tool list; two files declared what a contributor needs and drifted; and after onboarding we
+  checked the preflight, not the real job command. Proposed to the mod: Node required, an `onboard.ps1 -Check` mode the
+  preflight runs, and a test that keeps onboarding in step with `check.sh full`.
+- **Failure:** CI failed the gate PR on ruff EXE001 (a shebang without the executable bit): Windows has no x bit, so it
+  passed locally. Guard: the `check-shebang-scripts-are-executable` pre-commit hook for Python files reads the git mode.
