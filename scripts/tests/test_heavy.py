@@ -407,6 +407,41 @@ def test_with_shell_prepends_bash_for_sh_on_windows_only():
         h.with_shell(["scripts/check.sh"], "win32", lambda: None)
 
 
+@pytest.mark.parametrize("word", ["bash", "BASH.EXE", "sh", "Sh.exe"])
+def test_with_shell_maps_a_bare_bash_to_git_bash_on_windows(word):
+    # CreateProcess resolves a bare `bash` to System32's WSL launcher, which silently tests nothing.
+    h = load_module()
+    bash = "C:/Program Files/Git/bin/bash.exe"
+    assert h.with_shell([word, "scripts/check.sh"], "win32", lambda: bash) == [
+        bash,
+        "scripts/check.sh",
+    ]
+
+
+def test_with_shell_leaves_an_explicit_bash_path_alone():
+    h = load_module()
+    for word in (
+        "C:/Program Files/Git/bin/bash.exe",
+        "/usr/bin/bash",
+        "./bash",
+        "bashful",
+        "bash2",
+    ):
+        cmd = [word, "-c", "true"]
+        assert h.with_shell(cmd, "win32", lambda: "X") == cmd
+
+
+def test_with_shell_bare_bash_unchanged_off_windows():
+    h = load_module()
+    assert h.with_shell(["bash", "-c", "true"], "linux", lambda: "X") == ["bash", "-c", "true"]
+
+
+def test_with_shell_bare_bash_without_git_bash_raises():
+    h = load_module()
+    with pytest.raises(h.NoBash):
+        h.with_shell(["bash", "scripts/check.sh"], "win32", lambda: None)
+
+
 def test_find_bash_skips_wsl_and_store_stubs(tmp_path):
     h = load_module()
     sys32 = tmp_path / "Windows" / "System32"
