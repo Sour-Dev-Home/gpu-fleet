@@ -5,6 +5,7 @@ On 2026-12-19 ship-pr.sh was re-run while the branch's PR (#235) was being auto-
 check compares trees, not commits. Runs the real script in throwaway repos with a fake `gh` that records each call.
 """
 
+import re
 import subprocess
 from pathlib import Path
 
@@ -79,3 +80,13 @@ def test_a_branch_with_a_change_goes_on_to_github(repos):
     ship(work, bin_dir)  # the fake gh fails, which stops the script after its first call
     assert log.read_text().startswith("gh pr list")
     assert "feature" in git(origin, "branch", "--list")
+
+
+def test_the_ci_wait_covers_the_slowest_job_plus_queue_time():
+    # ADR 0125: the Windows scripts job takes about 10 min and queues; --auto is on before the wait, so a loop that
+    # gives up early leaves a PR merging unwatched. 15 s a poll, so 160 polls is 40 min.
+    text = SHIP.read_text(encoding="utf-8")
+    m = re.search(r"^CI_WAIT_POLLS=(\d+)\b", text, re.MULTILINE)
+    assert m, "ship-pr.sh must name the wait as CI_WAIT_POLLS"
+    assert int(m.group(1)) * 15 >= 40 * 60
+    assert 'seq 1 "$CI_WAIT_POLLS"' in text

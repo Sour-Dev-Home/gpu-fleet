@@ -50,7 +50,10 @@ fi
 # API errors ("GraphQL: Something went wrong"), and that must not read as "CI failed".
 # Buckets: pass, skipping, pending, fail, cancel. No checks yet = still registering.
 errors=0
-for _ in $(seq 1 80); do # about 20 minutes at 15 s
+# 160 polls x 15 s = 40 min: the slowest job (Windows scripts tests, about 10 min) plus runner queue time.
+# Auto-merge is already on, so giving up early would leave the PR merging unwatched.
+CI_WAIT_POLLS=160
+for _ in $(seq 1 "$CI_WAIT_POLLS"); do
   if ! buckets=$(gh pr checks "$pr" --json bucket --jq '[.[].bucket] | join(" ")' 2>/dev/null); then
     errors=$((errors + 1))
     [ $errors -lt 5 ] || { echo "PR #$pr: gh kept failing; check by hand" >&2; exit 1; }

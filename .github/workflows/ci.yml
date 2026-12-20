@@ -148,6 +148,67 @@ jobs:
             throw 'The launcher tests were skipped: on this runner they must run.'
           }
 
+  # The worker and the repo's tooling tests on native Windows (ADR 0125). Linux CI cannot see what only Windows breaks:
+  # a .sh step (WinError 193), npm vs npm.cmd (CreateProcess appends only .exe), path and line-ending handling.
+  # Not scripts/check.sh: it needs Docker and PostgreSQL. Public repo, so the 2x Windows minutes are free.
+  # Two jobs, so they run side by side: the worker suite took 2.4 min and scripts/tests 10 min on the maintainer's
+  # desktop. The runner's own time is unmeasured; tighten the timeouts after the first runs.
+  windows-worker:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      UV_PYTHON_DOWNLOADS: never # use setup-python's 3.12; fail loudly if missing
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12" # the installer's pinned Python (installer/windows/pins.json)
+      - name: uv (the hash-pinned version, as windows-console; no cache, so nothing stale is reused)
+        # python -m pip: on Windows pip.exe cannot replace itself when the image has another pip than the one we pin.
+        run: |
+          python -m pip install --require-hashes -r .github/ci/requirements.txt
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Worker tests
+        run: |
+          uv run --frozen --project worker pytest worker -q -p no:cacheprovider
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+  windows-scripts:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      UV_PYTHON_DOWNLOADS: never
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: uv (the hash-pinned version, as windows-console; no cache)
+        run: |
+          python -m pip install --require-hashes -r .github/ci/requirements.txt
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Repo tooling tests (scripts/tests)
+        # Left out: test_alert_contact_point.py runs a real `docker compose config`; Linux CI covers it. The rest
+        # need no Docker or PostgreSQL (their docker and uv are stubs). Serial, not xdist: on 2026-12-20
+        # test_installer_install's fleet-lock tests failed under -n 4 (they contend for one machine-wide lock).
+        run: |
+          uv run -q --no-project --python 3.12 --with pytest==9.2.0 pytest scripts/tests -q -p no:cacheprovider --ignore=scripts/tests/test_alert_contact_point.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
   # The review pages' JavaScript (ADR 0047): the Node unit check and the real-browser checks, which drive headless
   # Microsoft Edge over CDP against `fleet-review demo` data. A page fault found by hand on 2026-12-05 had these
   # checks available but nothing ran them. ubuntu-latest, not windows-latest: it ships Edge, costs half the
