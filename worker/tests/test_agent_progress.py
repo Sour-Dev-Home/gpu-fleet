@@ -73,6 +73,38 @@ def test_the_report_has_only_the_allowed_keys_and_never_a_tool_input(tmp_path):
     ]
 
 
+def test_the_tool_name_and_todo_are_cleaned_of_control_and_bidi_characters(tmp_path):
+    rlo, lri = (
+        chr(0x202E),
+        chr(0x2066),
+    )  # bidi override and isolate: they can reorder what a terminal shows
+    transcript(tmp_path, [
+        use("TodoWrite", {"todos": [{"content": f"ev{rlo}il{lri} \x1b[0m\ntitle", "status": "in_progress"}]}),
+        use(f"Ba\x1b[31md{rlo}tool", {}),
+    ])  # fmt: skip
+    repo, base = make_repo(tmp_path)
+    doc = json.loads(progress.build_progress(job_id="a", attempt=1, elapsed=0, config_dir=tmp_path / "cfg",
+                                             session="sess-1", cwd=repo, base=base))  # fmt: skip
+    assert doc["last_tool"] == "Ba31mdtool"  # only [A-Za-z0-9_:.-] survives
+    assert doc["todo"] == "evil [0mtitle"
+
+
+def test_the_progress_git_calls_never_take_the_index_lock(tmp_path, monkeypatch):
+    repo, base = make_repo(tmp_path)
+    seen = []
+    real = progress.subprocess.run
+
+    def spy(argv, **kw):
+        seen.append((argv, kw.get("env") or {}))
+        return real(argv, **kw)
+
+    monkeypatch.setattr(progress.subprocess, "run", spy)
+    progress.git_facts(repo, base)
+    assert seen and all(env.get("GIT_OPTIONAL_LOCKS") == "0" for _, env in seen)
+    assert not any("diff" in a for a, _ in seen)  # `git diff` refreshes (writes) the index
+    assert any("diff-index" in a for a, _ in seen)
+
+
 def test_changed_files_are_capped_at_fifty(tmp_path):
     repo, base = make_repo(tmp_path)
     for i in range(60):

@@ -84,23 +84,28 @@ def head(path: Path) -> str:
 
 
 def save_and_push(path: Path, branch: str | None) -> bool:
-    """ADR 0129, a job that stops for a decision: commit what the agent left uncommitted (hooks skipped: this is a
-    snapshot, not a deliverable) and push the job branch, so the work is safe while the question waits. Never raises;
-    False when the push did not go (no remote, no network). No PR is opened here."""
+    """ADR 0129, a job that stops for a decision: commit what the agent left uncommitted and push the job branch, so
+    the work is safe while the question waits. The profile's hooks run on that commit (private-info, secret and key
+    scans): `git add -A` can sweep up scratch files and logs. A hook that fixes files fails the commit once, so it is
+    added and tried again once. True only when the tree is committed and the push succeeded; otherwise nothing is
+    pushed, the work stays in the worktree on this machine and a follow-up resumes there. Never raises."""
+    c = ("-C", str(path))
     try:
-        _git("-C", str(path), "add", "-A")
-        if _git("-C", str(path), "status", "--porcelain").stdout.strip():
-            _git(
-                "-C",
-                str(path),
-                "commit",
-                "--quiet",
-                "--no-verify",
-                "-m",
-                "wip: work so far, stopped for a decision",
-            )
+        if _git(*c, "add", "-A").returncode != 0:
+            return False
+        status = _git(*c, "status", "--porcelain")
+        if status.returncode != 0:
+            return False
+        if status.stdout.strip():
+            subject = "chore(agent): work so far, stopped for a decision"
+            if _git(*c, "commit", "--quiet", "-m", subject).returncode != 0:
+                # a fixer hook edits files and fails the first commit: add its edits and try once more
+                if _git(*c, "add", "-A").returncode != 0:
+                    return False
+                if _git(*c, "commit", "--quiet", "-m", subject).returncode != 0:
+                    return False
         target = f"HEAD:refs/heads/{branch}" if branch else "HEAD"
-        return _git("-C", str(path), "push", "--quiet", "origin", target).returncode == 0
+        return _git(*c, "push", "--quiet", "origin", target).returncode == 0
     except JobFailed:  # a git timeout
         return False
 

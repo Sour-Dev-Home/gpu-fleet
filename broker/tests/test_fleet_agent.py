@@ -795,6 +795,29 @@ def test_watch_ignores_a_half_copied_hand_back(tmp_path, env):
     assert agent.main(["watch", "agent-1"], env, sleep=lambda s: next(arrives)()) == 0
 
 
+def test_watch_exits_1_on_an_outcome_it_does_not_know(tmp_path, env, capsys):
+    handback(tmp_path, "agent-1", {"job_id": "agent-1", "outcome": "something_new"})
+    assert agent.main(["watch", "agent-1"], env, sleep=lambda s: None) == 1
+    assert "outcome: unknown" in capsys.readouterr().out
+    handback(tmp_path, "agent-2", {"job_id": "agent-2"})  # no outcome at all
+    assert agent.main(["watch", "agent-2"], env, sleep=lambda s: None) == 1
+
+
+def test_watch_has_a_default_timeout_of_24_hours(env, capsys):
+    ticks = {"now": 0.0}
+
+    def sleep(seconds):
+        ticks["now"] += seconds
+        assert ticks["now"] <= 25 * 3600, "watch has no default timeout"  # fail, never hang
+
+    # a job that died before the agent ran never gets a hand-back: watch must stop, with exit 3
+    code = agent.main(
+        ["watch", "agent-1", "--interval", "3600"], env, sleep=sleep, clock=lambda: ticks["now"]
+    )
+    assert code == 3 and ticks["now"] == 24 * 3600
+    assert "wait" in capsys.readouterr().err  # points at `wait` for dead or cancelled jobs
+
+
 def test_watch_gives_up_at_its_timeout(env):
     now = iter([0.0, 30.0, 61.0, 61.0])
     code = agent.main(

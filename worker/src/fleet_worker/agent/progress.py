@@ -5,15 +5,18 @@ other than the to-do title. A failed build or copy warns once and is skipped: it
 
 import json
 import logging
+import os
+import re
+import subprocess
 import threading
+import unicodedata
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
-from .worktree import _git
-
 log = logging.getLogger(__name__)
+_TOOL_UNSAFE = re.compile(r"[^A-Za-z0-9_:.-]")
 
 PROGRESS_SCHEMA = "agent-progress-v1"
 INTERVAL_SECONDS = 300.0
@@ -68,7 +71,7 @@ def read_transcript(path: Path) -> tuple[int, str | None, str | None]:
                 if not isinstance(name, str):
                     continue
                 calls += 1
-                last = name[:MAX_TOOL_CHARS]
+                last = _TOOL_UNSAFE.sub("", name)[:MAX_TOOL_CHARS] or None
                 if name == "TodoWrite":
                     todo = _in_progress(block.get("input"))
     return calls, last, todo
@@ -80,21 +83,39 @@ def _in_progress(tool_input: object) -> str | None:
         if isinstance(item, dict) and item.get("status") == "in_progress":
             title = item.get("content")
             if isinstance(title, str):
-                return title[:MAX_TODO_CHARS]
+                # control and format characters (escape sequences, newlines, bidi overrides) never leave the laptop
+                clean = "".join(ch for ch in title if unicodedata.category(ch)[0] != "C")
+                return clean[:MAX_TODO_CHARS] or None
     return None
+
+
+def _git_readonly(cwd: Path, *args: str) -> subprocess.CompletedProcess:
+    """git that takes no optional locks, so a report can never race the agent's own commit for index.lock."""
+    return subprocess.run(
+        ["git", "-C", str(cwd), *args],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+        timeout=60,
+        env={**os.environ, "GIT_OPTIONAL_LOCKS": "0"},
+    )
 
 
 def git_facts(cwd: Path, base: str | None) -> tuple[int | None, list[dict]]:
     """(commits on the branch since the base, up to MAX_CHANGED {file, added, removed} against the base)."""
     if not base:
         return None, []
-    counted = _git("-C", str(cwd), "rev-list", "--count", f"{base}..HEAD")
+    counted = _git_readonly(cwd, "rev-list", "--count", f"{base}..HEAD")
     commits = (
         int(counted.stdout.strip())
         if counted.returncode == 0 and counted.stdout.strip().isdigit()
         else None
     )
-    stat = _git("-C", str(cwd), "diff", "--numstat", base)
+    stat = _git_readonly(
+        cwd, "diff-index", "--numstat", base
+    )  # unlike `git diff`, it never writes the index
     changed: list[dict] = []
     for row in stat.stdout.splitlines() if stat.returncode == 0 else []:
         parts = row.split("\t", 2)

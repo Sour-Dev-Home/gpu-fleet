@@ -86,6 +86,7 @@ def test_a_valid_submit_posts_a_tailnet_derived_job(tmp_path, env, posted, capsy
     assert job["requires"] == ["ghidra", "profile:metaphor"]
     assert (job["transport"], job["data_class"], job["batch"]) == ("tailnet", "derived", "agent")
     assert job["serial_group"] == "geometry" and job["model"] == "claude-sonnet"
+    assert job["prompt_version"] == "agent-v2"
     assert result(tmp_path, "a") == {"job_id": job["job_id"], "in_reply_to": sent_sha}  # N5
     assert (tmp_path / "queue" / "done" / "a.json").exists()
     assert not (tmp_path / "queue" / "a.json").exists()
@@ -197,6 +198,10 @@ def test_a_follow_up_for_a_job_this_relay_submitted_is_posted(tmp_path, env, pos
         agent.main(["relay", "--profile", "metaphor", "--hours", "0.01"], env, sleep, t.clock) == 0
     )
     assert len(posted) == 2 and posted[1]["pinned_to"] == "laptop"
+    assert [j["prompt_version"] for j in posted] == [
+        "agent-v2",
+        "agent-v2",
+    ]  # ADR 0129: both post paths
     assert result(tmp_path, "f") == {
         "job_id": posted[1]["job_id"],
         "in_reply_to": hashlib.sha256(
@@ -275,6 +280,57 @@ def test_status_files_are_written_every_interval(tmp_path, env, posted, monkeypa
     assert doc["state"] == "leased" and doc["updated"]
     assert 2 <= len(asked) <= 4
     assert not list((tmp_path / "queue" / "status").glob("*.tmp"))
+
+
+def done_state(tmp_path, monkeypatch, doc):
+    """The broker says done; the hand-back `doc` is in the inbox under its hash."""
+    raw = json.dumps(doc).encode()
+    (tmp_path / "in").mkdir(exist_ok=True)
+
+    def job_states(base_url, token, ids, *, sign, allow_http=False):
+        (tmp_path / "in" / f"{ids[0]}.json").write_bytes(raw)
+        return [{"job_id": ids[0], "state": "done", "done_by": "laptop",
+                 "result_sha256": hashlib.sha256(raw).hexdigest()}]  # fmt: skip
+
+    monkeypatch.setattr(transfer, "job_states", job_states)
+
+
+def test_a_done_job_that_needs_a_decision_is_announced_once_without_its_text(
+    tmp_path, env, posted, monkeypatch, capsys
+):
+    # ADR 0129: the relay window says a decision is waiting, and never echoes the derived question
+    request(tmp_path, "a", submit_doc())
+    question = {"question": "SECRET-QUESTION?", "options": ["SECRET-OPTION"], "recommendation": "SECRET-REC",
+                "context": "SECRET-CONTEXT"}  # fmt: skip
+    done_state(
+        tmp_path, monkeypatch, {"outcome": "needs_decision", "reason": None, "decision": question}
+    )
+    relay(env, hours="0.05")
+    out = capsys.readouterr()
+    assert out.out.count(f"{posted[0]['job_id']}: needs a decision") == 1
+    assert "SECRET" not in out.out + out.err
+
+
+def test_a_done_job_that_finished_normally_prints_no_decision_line(
+    tmp_path, env, posted, monkeypatch, capsys
+):
+    request(tmp_path, "a", submit_doc())
+    done_state(tmp_path, monkeypatch, {"outcome": "done", "reason": None})
+    relay(env, hours="0.05")
+    assert "needs a decision" not in capsys.readouterr().out
+
+
+def test_a_hand_back_that_cannot_be_read_does_not_stop_the_status_poll(
+    tmp_path, env, posted, monkeypatch
+):
+    request(tmp_path, "a", submit_doc())
+    monkeypatch.setattr(
+        transfer, "job_states",
+        lambda *a, **k: [{"job_id": posted[0]["job_id"], "state": "done", "result_sha256": "0" * 64}],
+    )  # fmt: skip
+    code, _ = relay(env, hours="0.05")
+    status = tmp_path / "queue" / "status" / f"{posted[0]['job_id']}.json"
+    assert code == 0 and json.loads(status.read_text())["state"] == "done"
 
 
 def test_a_status_poll_failure_does_not_stop_the_relay(tmp_path, env, posted, monkeypatch):

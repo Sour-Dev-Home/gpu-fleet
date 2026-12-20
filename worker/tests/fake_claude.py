@@ -42,6 +42,10 @@ if mode == "crash":
 if mode == "hang":
     time.sleep(600)
     sys.exit(0)
+if (
+    mode == "decision-on-resume"
+):  # no stamp at first, then a decision when the checks resume the session
+    mode = "decision" if resumed else "no-stamp"
 if mode == "usage-limit-once":
     mode = "ok" if resumed else "usage-limit"
 if mode == "usage-limit":
@@ -68,9 +72,21 @@ n = len(list(Path(".").glob("agent-*.txt")))
 Path(f"agent-{n}.txt").write_text("work\n", encoding="utf-8")
 if mode in ("decision", "bad-decision"):
     # the agent commits one file and leaves another uncommitted, then stops to ask
-    subprocess.run(["git", "add", "agent-0.txt"], check=True)
+    subprocess.run(["git", "add", f"agent-{n}.txt"], check=True)
     subprocess.run(["git", "commit", "-q", "-m", "wip: fake agent work"], check=True)
     Path("notes.md").write_text("found something\n", encoding="utf-8")
+    hook = os.environ.get(
+        "FAKE_CLAUDE_HOOK"
+    )  # a pre-commit hook the worker's commit will meet (core.hooksPath)
+    if hook:
+        Path("githooks").mkdir(exist_ok=True)
+        mark = os.environ.get("FAKE_CLAUDE_HOOK_MARK", "")
+        body = (
+            "exit 1" if hook == "reject" else f'[ -e "{mark}" ] && exit 0\ntouch "{mark}"\nexit 1'
+        )
+        Path("githooks/pre-commit").write_text(
+            f"#!/bin/sh\n{body}\n", encoding="utf-8", newline="\n"
+        )
     decision = {"question": "Use the cheap or the exact method?", "options": ["cheap", "exact"],
                 "recommendation": "exact", "context": "exact costs two more hours"}  # fmt: skip
     if mode == "bad-decision":

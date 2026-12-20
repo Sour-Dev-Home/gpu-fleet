@@ -79,6 +79,14 @@ ANSWER_SCHEMA = {
     },
     "required": ["check", "denied_calls", "report"],
 }
+LEGACY_VERSION = "agent-v1"
+PREAMBLE_V1 = (  # what an agent-v1 job still gets: no decision policy
+    "You are running headless as a fleet agent job, in a git worktree on branch {branch}. Work as a worktree "
+    "subagent of the project's main session would: commit, run `{check}`, and open the PR the project's way. A "
+    "denied tool call comes back to you as an error: adapt, and list each one in denied_calls. Your final answer "
+    "fills the JSON schema you were given: whether the check passed and a one-line summary, the denied calls, and "
+    "your report.\n\n"
+)
 PREAMBLE = (
     "You are running headless as a fleet agent job, in a git worktree on branch {branch}. Work as a worktree "
     "subagent of the project's main session would: commit, run `{check}`, and open the PR the project's way. A "
@@ -91,6 +99,11 @@ PREAMBLE = (
 )
 DECISION_FIELDS = {"question": 1000, "recommendation": 1000, "context": 4000}
 MAX_OPTIONS, MAX_OPTION_CHARS = 6, 500
+
+
+def _has_decision(doc: dict) -> bool:
+    answer = doc.get("structured_output")
+    return isinstance(answer, dict) and answer.get("decision") is not None
 
 
 def parse_decision(raw: object) -> dict | None:
@@ -368,6 +381,9 @@ RESUME_NOTE = (
     "missing stamp, stamp the change the project's way), commit, and answer the schema again.\n\n"
 )
 FOLLOW_UP_NOTE = "A follow-up from the project's main session about your PR:\n\n"
+DECISION_ANSWER_NOTE = (
+    "The maintainer's answer to the decision you stopped for. Continue from where you stopped:\n\n"
+)
 
 
 def _settle_checks(
@@ -381,6 +397,7 @@ def _settle_checks(
     keepalive: Callable[[], None],
     seen: dict,
     waited: list[float],
+    decisions: bool = False,
 ) -> None:
     """Run the hand-back checks; on a failure resume the session with their output, at most MAX_RESUMES times.
     Resumes count against the time limit (each gets only the time left on the shared deadline); usage waits during
@@ -395,6 +412,9 @@ def _settle_checks(
         seen["doc"] = _claude(profile, model, session, path, RESUME_NOTE + output, deadline, clock, resume=True,
                               waited=waited)  # fmt: skip
         keepalive()
+        if decisions and _has_decision(seen["doc"]):
+            # a stop in the middle of the hand-back checks: the work is delivered or it is not, so this is a failure
+            raise JobFailed("bad_output", "decision during a check resume", retryable=False)
         passed, output = run_checks(profile, path, _left(deadline[0], clock))
         seen["stamp"]["stamped"] = passed
 
@@ -596,7 +616,10 @@ def make_agent(
 
         if brief.follow_up_of is not None:
             log.info("agent session resumed for a follow-up", extra={"job_id": job.job_id})
-            prompt, resume = FOLLOW_UP_NOTE + brief.message, True
+            note = (
+                DECISION_ANSWER_NOTE if entry.get("outcome") == "needs_decision" else FOLLOW_UP_NOTE
+            )
+            prompt, resume = note + brief.message, True
         else:
             try:
                 problem = run_preflight(profile, path)
@@ -641,14 +664,18 @@ def make_agent(
                 abandon()
                 raise
             log.info("agent session started", extra={"job_id": job.job_id})
+            preamble = PREAMBLE_V1 if job.prompt_version == LEGACY_VERSION else PREAMBLE
             prompt = (
-                PREAMBLE.format(branch=branch, check=profile.check or "the project's check")
+                preamble.format(branch=branch, check=profile.check or "the project's check")
                 + brief.text
             )
             resume = False
 
         waited = [0.0]  # seconds at the usage limit, kept as they pass
         seen: dict = {"doc": {}, "stamp": None}
+        decisions = (
+            job.prompt_version != LEGACY_VERSION
+        )  # an agent-v1 job has no decision to give (ADR 0129)
 
         def finish(outcome: str, reason: str | None, *, delivery: bool = False, decision: dict | None = None,
                    pushed: bool = False) -> bytes:  # fmt: skip
@@ -686,12 +713,20 @@ def make_agent(
                 raise  # the attempt stays recorded with its worktree; cleanup takes it after 7 days without a PR
             except JobFailed as e:
                 return finish("failed", e.reason)
-            answer = seen["doc"].get("structured_output")
-            if isinstance(answer, dict) and answer.get("decision") is not None:
+            decision = None
+            if decisions and _has_decision(seen["doc"]):
                 # ADR 0129: the agent stopped to ask. Neither done nor failed: no PR, no checks, no resume loop.
-                decision = parse_decision(answer["decision"])
+                decision = parse_decision(seen["doc"]["structured_output"]["decision"])
                 if decision is None:
                     return finish("failed", "bad_output")
+                if pr_lookup(path) is not None:
+                    # a PR is open: the agent is delivering, so the stop is dropped and the normal path decides
+                    log.warning(
+                        "agent decision ignored: the job already has a PR",
+                        extra={"job_id": job.job_id},
+                    )
+                    decision = None
+            if decision is not None:
                 pushed = worktree.save_and_push(path, branch)
                 if not pushed:
                     log.warning(
@@ -712,6 +747,7 @@ def make_agent(
                     keepalive,
                     seen,
                     waited,
+                    decisions=decisions,
                 )
             except UsageLimitExceeded:
                 raise

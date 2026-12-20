@@ -30,12 +30,12 @@ def env(tmp_path, monkeypatch):
 
 
 def make_runner(
-    tmp_path, monkeypatch, mode="ok", clock=time.monotonic, **profile
+    tmp_path, monkeypatch, mode="ok", clock=time.monotonic, pr_lookup=lambda wt: PR, **profile
 ):  # not `setup`: pytest reserves that name
     monkeypatch.setenv("FAKE_CLAUDE_MODE", mode)
     repo, base = make_repo(tmp_path)
     profiles = load_profiles(write_profiles(tmp_path / "profiles.json", repo, tmp_path, **profile))
-    runner = make_agent(profiles, pr_lookup=lambda wt: PR, worker_name="laptop", clock=clock)
+    runner = make_agent(profiles, pr_lookup=pr_lookup, worker_name="laptop", clock=clock)
     return runner, repo, base
 
 
@@ -64,12 +64,12 @@ class RunClock:
         return self.now
 
 
-def run(runner, raw: bytes, job_id="agent-0123", model="claude-sonnet"):
+def run(runner, raw: bytes, job_id="agent-0123", model="claude-sonnet", prompt_version="agent-v2"):
     def fetch(dest):
         dest.write_bytes(raw)
 
     return json.loads(
-        runner(Job(job_id, sha(raw), model, "agent-v1"), lambda: None, fetch_input=fetch)
+        runner(Job(job_id, sha(raw), model, prompt_version), lambda: None, fetch_input=fetch)
     )
 
 

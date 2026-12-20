@@ -11,7 +11,18 @@ from fleet_worker.agent import worktree
 from fleet_worker.agent.profile import load_profiles
 from fleet_worker.agent.runner import make_agent
 from test_agent_followup import follow_up
-from test_agent_runner import calls, make_runner, run
+from test_agent_runner import PR, calls, run
+from test_agent_runner import make_runner as _make_runner
+
+
+def delivered(wt):
+    """The PR exists once the agent has delivered (the fake writes .stamp then); a decision stops before that."""
+    return PR if (wt / ".stamp").exists() else None
+
+
+def make_runner(tmp_path, monkeypatch, mode="ok", **profile):
+    return _make_runner(tmp_path, monkeypatch, mode=mode, pr_lookup=delivered, **profile)
+
 
 DECISION = {
     "question": "Use the cheap or the exact method?",
@@ -57,15 +68,110 @@ def test_a_valid_decision_hands_back_needs_decision_with_work_pushed_and_no_pr(e
     assert attempt["outcome"] == "needs_decision" and "pr" not in attempt
 
 
-def test_the_pr_lookup_is_never_made_for_a_decision(env, monkeypatch):
-    seen = []
+def decision_runner(env, monkeypatch, lookup, **profile):
     monkeypatch.setenv("FAKE_CLAUDE_MODE", "decision")
     repo, base = make_repo(env)
+    remote = with_remote(env, repo)
+    profiles = load_profiles(write_profiles(env / "profiles.json", repo, env, **profile))
+    return make_agent(profiles, pr_lookup=lookup, worker_name="laptop"), base, remote
+
+
+def test_a_decision_hands_back_no_pr_when_the_lookup_finds_none(env, monkeypatch):
+    seen = []
+    runner, base, _ = decision_runner(env, monkeypatch, lambda wt: seen.append(wt))
+    hb = run(runner, brief_bytes(base))
+    assert seen != []  # M3: the PR is always looked up
+    assert (hb["outcome"], hb["pr"]) == ("needs_decision", None)
+
+
+def test_a_decision_is_ignored_when_a_pr_already_exists(env, monkeypatch, caplog):
+    # a PR exists: the agent is delivering, so the decision is dropped and the normal path runs (and fails its check here)
+    pr = {"number": 9, "url": "https://github.invalid/o/r/pull/9", "auto_merge": False}
+    runner, base, remote = decision_runner(env, monkeypatch, lambda wt: pr)
+    with caplog.at_level("WARNING"):
+        hb = run(runner, brief_bytes(base), job_id="agent-q")
+    assert hb["outcome"] != "needs_decision" and "decision" not in hb
+    assert any("decision ignored" in r.getMessage() for r in caplog.records)
+    assert git("branch", "--list", cwd=remote) == ""  # nothing pushed on the decision's behalf
+
+
+def test_a_decision_during_a_check_resume_is_failed_bad_output(env, monkeypatch):
+    runner, repo, base = make_runner(env, monkeypatch, mode="decision-on-resume")
     with_remote(env, repo)
-    profiles = load_profiles(write_profiles(env / "profiles.json", repo, env))
-    runner = make_agent(profiles, pr_lookup=lambda wt: seen.append(wt), worker_name="laptop")
-    run(runner, brief_bytes(base))
-    assert seen == []
+    hb = run(runner, brief_bytes(base))
+    assert (hb["outcome"], hb["reason"]) == ("failed", "bad_output")
+    assert len(calls(env)) == 2  # the run, one resume: the decision ended it
+
+
+def test_an_agent_v1_job_ignores_a_decision_and_takes_the_old_path(env, monkeypatch):
+    runner, repo, base = make_runner(env, monkeypatch, mode="decision")
+    remote = with_remote(env, repo)
+    hb = run(runner, brief_bytes(base), job_id="agent-q", prompt_version="agent-v1")
+    # no .stamp: the old checks-and-PR path ran, resumed twice, and failed; nothing was pushed
+    assert hb["outcome"] == "failed" and "decision" not in hb
+    assert len(calls(env)) == 3  # the run and both hand-back-check resumes
+    assert git("branch", "--list", cwd=remote) == ""
+    assert "decision" not in calls(env)[0]["stdin"]  # the v1 preamble does not mention the stop
+
+
+def test_an_agent_v2_job_gets_the_decision_policy_and_a_v1_job_does_not(env, monkeypatch):
+    runner, _repo, base = make_runner(env, monkeypatch)
+    run(runner, brief_bytes(base), job_id="agent-a", prompt_version="agent-v1")
+    run(runner, brief_bytes(base), job_id="agent-b")
+    v1, v2 = calls(env)
+    assert "hard-to-undo" not in v1["stdin"] and "hard-to-undo" in v2["stdin"]
+
+
+def test_work_that_cannot_be_pushed_hands_back_pushed_false(env, monkeypatch):
+    # I1: a bad remote URL. A hand-back must never claim a push that did not happen.
+    runner, repo, base = make_runner(env, monkeypatch, mode="decision")
+    git("remote", "add", "origin", str(env / "no-such-remote.git"), cwd=repo)
+    hb = run(runner, brief_bytes(base))
+    assert (hb["outcome"], hb["pushed"]) == ("needs_decision", False)
+
+
+def test_a_pushed_decision_says_pushed_true(env, monkeypatch):
+    runner, repo, base = make_runner(env, monkeypatch, mode="decision")
+    with_remote(env, repo)
+    assert run(runner, brief_bytes(base))["pushed"] is True
+
+
+def test_a_rejecting_pre_commit_hook_stops_the_push(env, monkeypatch):
+    # C1: the profile's hooks guard the snapshot commit: when they refuse it, nothing is pushed
+    monkeypatch.setenv("FAKE_CLAUDE_HOOK", "reject")
+    runner, repo, base = make_runner(env, monkeypatch, mode="decision")
+    remote = with_remote(env, repo)
+    hb = run(runner, brief_bytes(base), job_id="agent-q")
+    assert (hb["outcome"], hb["pushed"]) == ("needs_decision", False)
+    assert git("branch", "--list", cwd=remote) == ""  # the remote has no branch at all
+    assert (env / "wt" / "agent-q" / "notes.md").exists()  # the work is still on the laptop
+
+
+def test_a_hook_that_fixes_files_and_fails_once_is_retried_once(env, monkeypatch):
+    mark = (env / "hook-ran").as_posix()
+    monkeypatch.setenv("FAKE_CLAUDE_HOOK", "flaky")
+    monkeypatch.setenv("FAKE_CLAUDE_HOOK_MARK", mark)
+    runner, repo, base = make_runner(env, monkeypatch, mode="decision")
+    remote = with_remote(env, repo)
+    hb = run(runner, brief_bytes(base), job_id="agent-q")
+    assert hb["pushed"] is True
+    assert "notes.md" in git("ls-tree", "-r", "--name-only", "agent/agent-q", cwd=remote)
+    subject = git("log", "-1", "--format=%s", "agent/agent-q", cwd=remote)
+    assert subject == "chore(agent): work so far, stopped for a decision"
+
+
+def test_the_follow_up_to_a_decision_gets_neutral_wording(env, monkeypatch):
+    runner, repo, base = make_runner(env, monkeypatch, mode="decision")
+    with_remote(env, repo)
+    run(runner, brief_bytes(base), job_id="agent-q")
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", "ok")
+    run(runner, follow_up("agent-q", "go with exact"), job_id="agent-r")
+    stdin = calls(env)[-1]["stdin"]
+    assert "go with exact" in stdin and "about your PR" not in stdin
+    run(
+        runner, follow_up("agent-r", "second note"), job_id="agent-s"
+    )  # after a normal outcome: the PR wording
+    assert "about your PR" in calls(env)[-1]["stdin"]
 
 
 def test_a_decision_skips_the_checks_and_the_resume_loop(env, monkeypatch):
@@ -131,7 +237,7 @@ def test_agent_v2_is_current_and_agent_v1_jobs_are_still_accepted(env, monkeypat
     runner, _repo, base = make_runner(env, monkeypatch)
     assert agent_runner.PROMPT_VERSION == "agent-v2"
     assert runner.prompt_versions == frozenset({"agent-v1", "agent-v2"})
-    assert run(runner, brief_bytes(base))["outcome"] == "done"  # run() sends an agent-v1 job
+    assert run(runner, brief_bytes(base), prompt_version="agent-v1")["outcome"] == "done"
 
 
 def test_a_follow_up_answers_a_decision_in_the_same_session_and_worktree(env, monkeypatch):

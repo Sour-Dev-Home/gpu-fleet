@@ -43,11 +43,12 @@ _NAME = re.compile(r"[A-Za-z0-9._:/+@-]{1,200}")  # the broker's Name (app.py NA
 _CODE = re.compile(r"[a-z_]{1,40}")  # a hand-back's reason: a failure code, never text
 EXIT_FAILED = 4  # wait, watch: the hand-back's outcome is failed
 EXIT_DECISION = 5  # wait, watch: the agent stopped and needs a decision (ADR 0129)
-_JOB_ID = re.compile(
+_FILE_ID = re.compile(
     r"[A-Za-z0-9_][A-Za-z0-9._-]{0,199}"
 )  # a file name in the inbox: no separator, no drive
 _TOOL = re.compile(r"[A-Za-z0-9_:.-]{1,100}")
 TODO_CHARS = 200
+WATCH_TIMEOUT_MINUTES = 24 * 60.0  # a job that died before the agent ran never gets a hand-back
 
 
 class Refused(Exception):
@@ -604,7 +605,8 @@ class _Relay:
             if job_id in self.finished:
                 continue
             try:
-                state = _state(self.env, job_id)["state"]
+                snapshot = _state(self.env, job_id)
+                state = snapshot["state"]
                 state = state if state in _STATES else "unknown"
             except Exception as e:  # noqa: BLE001 (one failed poll is retried at the next interval)
                 seen = (job_id, type(e).__name__)  # the type only, once: a message may hold a body
@@ -622,8 +624,20 @@ class _Relay:
                 })  # fmt: skip
             except OSError:
                 continue
+            if state == "done":
+                self._announce_decision(job_id, snapshot)
             if state in ("done", "dead", "cancelled"):
                 self.finished.add(job_id)
+
+    def _announce_decision(self, job_id: str, snapshot: dict) -> None:
+        """ADR 0129: a done job whose hand-back says needs_decision. One line with the job id, never the question:
+        the hand-back is derived text and this window must not echo it. Never raises."""
+        try:
+            doc = read_handback(self.env, job_id, str(snapshot.get("result_sha256") or ""))
+            if doc.get("outcome") == "needs_decision":
+                print(f"{job_id}: needs a decision", flush=True)
+        except Exception:  # noqa: BLE001, S110 - a missing or unmatched hand-back is `wait`'s to report
+            pass
 
 
 def relay(a: argparse.Namespace, env: dict[str, str], sleep, clock) -> int:
@@ -757,8 +771,9 @@ def _read_inbox_handback(env: dict[str, str], job_id: str) -> dict | None:
 
 def watch(a: argparse.Namespace, env: dict[str, str], sleep, clock) -> int:
     """Print the job's progress every --interval seconds until its hand-back is in the inbox, then its outcome. Reads
-    inbox files only: no broker, no token. Exit codes as `wait`: 0 done, 4 failed, 5 needs_decision; 3: --timeout."""
-    if not _JOB_ID.fullmatch(a.job_id):
+    inbox files only: no broker, no token. Exit codes as `wait`: 0 done, 4 failed, 5 needs_decision; 1: an outcome it does not
+    know; 3: --timeout (default 24 h; watch cannot see a dead or cancelled job, `wait` can)."""
+    if not _FILE_ID.fullmatch(a.job_id):
         raise ValueError("the job id is a file name: letters, digits, . _ -")
     deadline = clock() + a.timeout * 60 if a.timeout else None
     while True:
@@ -771,7 +786,11 @@ def watch(a: argparse.Namespace, env: dict[str, str], sleep, clock) -> int:
             flush=True,
         )
         if deadline is not None and clock() >= deadline:
-            print(f"fleet-agent: job {a.job_id} has no hand-back yet", file=sys.stderr)
+            print(
+                f"fleet-agent: job {a.job_id} has no hand-back after {a.timeout:g} minutes; "
+                "`fleet-agent wait` shows a dead or cancelled job",
+                file=sys.stderr,
+            )
             return 3
         sleep(a.interval)
 
@@ -795,7 +814,9 @@ def _print_outcome(job_id: str, doc: dict) -> int:
             flush=True,
         )
         return EXIT_FAILED
-    return 0
+    if outcome == "done":
+        return 0
+    return 1  # an outcome this version does not know: never a success
 
 
 def _list_row(env: dict[str, str], path: Path, state: dict | None) -> dict:
@@ -969,7 +990,12 @@ def _parser() -> argparse.ArgumentParser:
     wt.add_argument(
         "--interval", type=float, default=30.0, help="seconds between reports (default 30)"
     )
-    wt.add_argument("--timeout", type=float, help="give up after this many minutes (exit 3)")
+    wt.add_argument(
+        "--timeout",
+        type=float,
+        default=WATCH_TIMEOUT_MINUTES,
+        help="give up after this many minutes (exit 3; default 24 h)",
+    )
     f = sub.add_parser(
         "follow-up",
         help="send a note to the same session on the same worker; prints the new job id",
