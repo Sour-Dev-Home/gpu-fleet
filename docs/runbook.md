@@ -643,6 +643,49 @@ Dashboards, New, Import, upload `observability/grafana/dashboards/capacity.json`
 `reserve_gb` box on the dashboard sets the reserve line (default 4). A 60 s scrape misses a 4-minute check's peak: use
 the sampler for peaks, Grafana for the day's trend.
 
+## Heavy steps go through the gate (ADR 0122)
+
+A heavy step runs only when the PC has room: `scripts/heavy <step> [--max-wait-min N] -- <command...>` (PowerShell:
+`scripts/heavy.ps1 <step> [--max-wait-min N] -- <command...>`; PowerShell drops the first `--`, so the gate does not
+need it). Steps: `check-full` (`scripts/check.sh`, any args) and `dotnet` (`dotnet build|test|restore`), for example
+`scripts/heavy dotnet -- dotnet build Metaphor.slnx`. It admits the step when `free - reserve - warming >= cost`
+(free = available physical memory, warming = the cost of every step admitted under 3 minutes ago), polls every 5 s and
+prints `waiting: <free> MB free, <reserve> MB reserve, <warming> MB warming, needs <cost> MB` once a minute. The
+command's exit code passes through. Unknown step names exit 2.
+
+- **Exit 75** after `--max-wait-min` (default 20): no room. It prints the laptop overflow command (ADR 0117):
+  `uv run --project broker fleet-agent submit brief.md --profile <profile> --base <40-hex commit>`, then
+  `fleet-agent wait <job id>` (see "Agent jobs on the laptop"). It is suggested, not automatic: the job needs a brief.
+- **C# builds** get `-m:4 -nodeReuse:false` when the command names no `-m`; the shared compiler stays on. After a
+  `dotnet` step, `dotnet build-server shutdown` runs only if no other `dotnet` step is left in the ledger.
+- **Environment:** `FLEET_GATE_RESERVE_GB` (default 4), `FLEET_GATE_DIR` (ledger folder; default
+  `%LOCALAPPDATA%\fleet\gate`, file `admitted.json`: pid, step, cost_mb, admitted_at; entries of exited processes are dropped).
+  Tests only: `FLEET_GATE_TEST_FREE_MB`, `FLEET_GATE_TEST_POLL_S`, `FLEET_GATE_TEST_HOLD_MS`, `FLEET_GATE_TEST_SHUTDOWN_LOG`.
+- **A wait outlives a tool call's 2-minute timeout.** An agent runs a gated step in the background (`run_in_background`)
+  and waits for its notice; a foreground call would be cut off while the gate is still queueing.
+- **Add a step:** measure it with `measure-step.ps1` (above, on the machine and alone first), then add a row to
+  `observability/step-costs.json`: `measured_mb` (the CSV's drop in free memory), `cost_mb` (`measured_mb` x 1.2,
+  rounded up to 100), `source` (CSV name and machine) and `patterns` (regexes the guard tries on one command with
+  wrappers removed). `scripts/tests/test_heavy.py` checks the rule. Not yet measured, so refused: Ghidra, the Metaphor
+  mod's own check script.
+- **The guard hook** `scripts/hooks/heavy_guard.py` denies a Bash or PowerShell command that matches a step pattern and
+  does not start with the gate (after any `cd ... &&`). It fails open (an error allows the command and prints one line to
+  stderr). It lives in the user-level `~/.claude/settings.json`, so it covers every project; add, with the path of
+  this repo's checkout:
+
+```json
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash|PowerShell",
+        "hooks": [{ "type": "command", "command": "python <path to gpu-fleet>/scripts/hooks/heavy_guard.py" }]
+      }
+    ]
+  }
+}
+```
+
 ## Alerts and who gets them
 
 All alerts email the maintainer (ADR 0061). Cloud alerts use `TF_VAR_alert_email`; Grafana uses `FLEET_ALERT_EMAIL`.
