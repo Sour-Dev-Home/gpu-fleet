@@ -1,7 +1,10 @@
 """fleet-agent relay (ADR 0128): a request file in the queue folder becomes a job, or a refusal that posts nothing."""
 
 import hashlib
+import http.client
 import json
+import subprocess
+import sys
 
 import pytest
 from fleet_broker import agent, enqueue, transfer
@@ -295,3 +298,330 @@ def test_nothing_secret_is_written_to_the_queue_folder(tmp_path, env, posted):
         if p.is_file():
             data = p.read_text()
             assert ADMIN not in data and "broker.example" not in data
+
+
+# --- fix round (review of ADR 0128's relay) ---------------------------------------------------------------------
+
+
+GOOD_HANDBACK = {"schema": "agent-handback-v1", "profile": "metaphor", "model": "claude-sonnet"}
+
+
+def job_id_of(tmp_path):
+    return result(tmp_path, "a")["job_id"]
+
+
+def run_with_follow_up(tmp_path, env, monkeypatch, handback, *extra, bare_state=False):
+    """Submit request `a`; once it is filed drop follow-up `f`; the broker says `a` is done with `handback`."""
+    request(tmp_path, "a", submit_doc())
+    (tmp_path / "in").mkdir(exist_ok=True)
+    raw = json.dumps(handback).encode()
+
+    def job_states(base_url, token, ids, *, sign, allow_http=False):
+        (tmp_path / "in" / f"{ids[0]}.json").write_bytes(raw)
+        if bare_state:
+            return [{"job_id": ids[0]}]
+        return [{"job_id": ids[0], "state": "done", "done_by": "laptop",
+                 "result_sha256": hashlib.sha256(raw).hexdigest()}]  # fmt: skip
+
+    monkeypatch.setattr(transfer, "job_states", job_states)
+    t = Time()
+    seen = {}
+
+    def sleep(s):
+        t.sleep(s)
+        if "f" not in seen and (tmp_path / "queue" / "done" / "a.result.json").exists():
+            seen["f"] = 1
+            request(
+                tmp_path, "f", {"kind": "follow_up", "job_id": job_id_of(tmp_path), "message": "m"}
+            )
+
+    argv = ["relay", "--profile", "metaphor", "--hours", "0.01", *extra]
+    return agent.main(argv, env, sleep, t.clock)
+
+
+def test_a_request_whose_filing_fails_is_posted_once(tmp_path, env, posted, monkeypatch):
+    """I1: the result write raises every time; the request must not be re-posted at every scan."""
+
+    def broken(path, doc):
+        raise OSError("disk says no")
+
+    monkeypatch.setattr(agent, "_atomic_json", broken)
+    request(tmp_path, "a", submit_doc())
+    code, t = relay(env)
+    assert code == 0 and len(t.sleeps) > 5 and len(posted) == 1
+    assert not (tmp_path / "queue" / "a.json").exists()
+
+
+def test_an_existing_result_is_never_overwritten(tmp_path, env, posted):
+    """M1: a second request with the same name is refused and the first result stays."""
+    done = tmp_path / "queue" / "done"
+    done.mkdir(parents=True)
+    (done / "a.result.json").write_text('{"job_id": "agent-first"}')
+    request(tmp_path, "a", submit_doc())
+    relay(env)
+    assert posted == []
+    assert json.loads((done / "a.result.json").read_text()) == {"job_id": "agent-first"}
+    refused = list(done.glob("a-dup-*.result.json"))
+    assert len(refused) == 1 and "unique" in json.loads(refused[0].read_text())["error"]
+
+
+@pytest.mark.parametrize("name", ["a.result", "has space", ".hidden", "x" * 101, "-dash"])
+def test_a_badly_named_request_is_refused_and_cannot_hit_another_result(
+    tmp_path, env, posted, name
+):
+    """M1: `a.result.json` would otherwise write over request a's result."""
+    request(tmp_path, "a", submit_doc())
+    relay(env)
+    first = result(tmp_path, "a")
+    request(tmp_path, name, submit_doc())
+    relay(env)
+    assert result(tmp_path, "a") == first and len(posted) == 1
+    assert not (tmp_path / "queue" / f"{name}.json").exists()
+    rejected = list((tmp_path / "queue" / "done").glob("rejected-*.result.json"))
+    assert len(rejected) == 1 and "name" in json.loads(rejected[0].read_text())["error"]
+
+
+def test_an_unanswered_post_is_unconfirmed_counted_and_polled(tmp_path, env, monkeypatch):
+    """I2: status 0 may mean the broker inserted the job."""
+    calls = []
+    monkeypatch.setattr(
+        enqueue,
+        "post_job_with_retries",
+        lambda url, tok, job, allow_http=False: calls.append(job) or 0,
+    )
+    asked = []
+
+    def job_states(base_url, token, ids, *, sign, allow_http=False):
+        asked.append(ids[0])
+        return [{"job_id": ids[0], "state": "unknown"}]
+
+    monkeypatch.setattr(transfer, "job_states", job_states)
+    request(tmp_path, "a", submit_doc())
+    request(tmp_path, "b", submit_doc())
+    code, _ = relay(env, "--max-jobs", "1", hours="0.05")
+    assert code == 0 and len(calls) == 1  # the second request is refused: the attempt counted
+    a = result(tmp_path, "a")
+    assert a["job_id"] == calls[0]["job_id"] and a["error"].startswith("unconfirmed:")
+    assert "max-jobs" in result(tmp_path, "b")["error"]
+    assert asked and set(asked) == {a["job_id"]}
+    status = tmp_path / "queue" / "status" / f"{a['job_id']}.json"
+    assert json.loads(status.read_text())["state"] == "unknown"
+
+
+def test_a_follow_up_whose_post_is_unanswered_is_unconfirmed_too(tmp_path, env, monkeypatch):
+    calls = []
+
+    def post(url, tok, job, allow_http=False):
+        calls.append(job)
+        return 201 if len(calls) == 1 else 0
+
+    monkeypatch.setattr(enqueue, "post_job_with_retries", post)
+    assert run_with_follow_up(tmp_path, env, monkeypatch, GOOD_HANDBACK) == 0
+    f = result(tmp_path, "f")
+    assert f["job_id"] == calls[1]["job_id"] and f["error"].startswith("unconfirmed:")
+
+
+def test_the_cap_counts_follow_ups(tmp_path, env, posted, monkeypatch):
+    """M7."""
+    assert run_with_follow_up(tmp_path, env, monkeypatch, GOOD_HANDBACK, "--max-jobs", "1") == 0
+    assert len(posted) == 1 and "max-jobs" in result(tmp_path, "f")["error"]
+
+
+def test_a_follow_up_with_a_profile_outside_the_allowlist_is_refused(
+    tmp_path, env, posted, monkeypatch
+):
+    """M5: the hand-back is a file on disk; its profile is checked again."""
+    run_with_follow_up(tmp_path, env, monkeypatch, {**GOOD_HANDBACK, "profile": "other"})
+    assert len(posted) == 1 and "profile" in result(tmp_path, "f")["error"]
+
+
+@pytest.mark.parametrize("state", ["done", "dead", "cancelled"])
+def test_a_final_job_is_not_polled_again(tmp_path, env, posted, monkeypatch, state):
+    """M7: three intervals pass, the broker is asked once."""
+    asked = []
+
+    def job_states(base_url, token, ids, *, sign, allow_http=False):
+        asked.append(ids)
+        return [{"job_id": ids[0], "state": state}]
+
+    monkeypatch.setattr(transfer, "job_states", job_states)
+    request(tmp_path, "a", submit_doc())
+    relay(env, hours="0.05")
+    assert len(asked) == 1
+    status = tmp_path / "queue" / "status" / f"{posted[0]['job_id']}.json"
+    assert json.loads(status.read_text())["state"] == state
+
+
+def test_a_queue_with_a_symlinked_done_folder_stops_the_relay(tmp_path, env, posted, capsys):
+    """I3: nothing is moved through the link."""
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "settings.json").write_text("keep")
+    (tmp_path / "queue").mkdir()
+    try:
+        (tmp_path / "queue" / "done").symlink_to(outside, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks cannot be created here")
+    request(tmp_path, "settings", submit_doc(profile="other"))
+    code, _ = relay(env)
+    assert code == 2 and posted == []
+    assert sorted(p.name for p in outside.iterdir()) == ["settings.json"]
+    assert (outside / "settings.json").read_text() == "keep"
+    assert "link" in capsys.readouterr().err
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="mklink /J is Windows")
+def test_a_real_junction_as_done_stops_the_relay_and_moves_nothing(tmp_path, env, posted):
+    """I3 with the real thing: a junction needs no admin rights."""
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "settings.json").write_text("keep")
+    (tmp_path / "queue").mkdir()
+    made = subprocess.run(
+        ["cmd", "/c", "mklink", "/J", str(tmp_path / "queue" / "done"), str(outside)],
+        capture_output=True,
+        check=False,
+    )
+    if made.returncode != 0:
+        pytest.skip("junctions cannot be created here")
+    request(tmp_path, "settings", submit_doc(profile="other"))
+    code, _ = relay(env)
+    assert code == 2 and posted == []
+    assert sorted(p.name for p in outside.iterdir()) == ["settings.json"]
+    assert (tmp_path / "queue" / "settings.json").exists()
+
+
+@pytest.mark.parametrize("leaf", ["done", "status", "work"])
+def test_a_reparse_point_folder_stops_the_relay(tmp_path, env, posted, monkeypatch, capsys, leaf):
+    """I3: a Windows junction is no symlink; the helper that spots reparse points is patched here."""
+    real = agent._is_link
+    monkeypatch.setattr(agent, "_is_link", lambda p: p.name == leaf or real(p))
+    request(tmp_path, "a", submit_doc())
+    code, _ = relay(env)
+    assert code == 2 and posted == []
+    assert (tmp_path / "queue" / "a.json").exists()
+    assert "reparse" in capsys.readouterr().err
+
+
+def test_a_folder_that_turns_into_a_link_while_running_stops_the_relay(
+    tmp_path, env, posted, monkeypatch
+):
+    t = Time()
+    real = agent._is_link
+    flip = {"on": False}
+    monkeypatch.setattr(agent, "_is_link", lambda p: (flip["on"] and p.name == "done") or real(p))
+
+    def sleep(s):
+        t.sleep(s)
+        if t.now >= 4:
+            flip["on"] = True
+            request(tmp_path, "late", submit_doc())
+
+    code = agent.main(["relay", "--profile", "metaphor", "--hours", "0.01"], env, sleep, t.clock)
+    assert code == 2 and posted == []
+
+
+def test_the_link_check_reads_the_windows_reparse_attribute(tmp_path, monkeypatch):
+    class FakeStat:
+        st_file_attributes = 0x400  # FILE_ATTRIBUTE_REPARSE_POINT
+        st_mode = 0o040000
+
+    monkeypatch.setattr(agent.os, "lstat", lambda p: FakeStat())
+    assert agent._is_link(tmp_path)
+
+
+def test_a_symlinked_request_file_is_skipped(tmp_path, env, posted):
+    """I3: is_file() follows links; the target must be neither read nor moved."""
+    target = tmp_path / "secret.json"
+    target.write_text(json.dumps(submit_doc()))
+    (tmp_path / "queue").mkdir()
+    try:
+        (tmp_path / "queue" / "link.json").symlink_to(target)
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks cannot be created here")
+    relay(env)
+    assert posted == [] and target.exists()
+    assert (tmp_path / "queue" / "link.json").is_symlink()
+
+
+def test_a_reparse_point_request_file_is_skipped(tmp_path, env, posted, monkeypatch):
+    real = agent._is_link
+    monkeypatch.setattr(agent, "_is_link", lambda p: p.name == "j.json" or real(p))
+    p = request(tmp_path, "j", submit_doc())
+    relay(env)
+    assert posted == [] and p.exists()
+
+
+class Boom(Exception):
+    pass
+
+
+@pytest.mark.parametrize(
+    ("exc", "expected"),
+    [
+        (http.client.IncompleteRead(b"x"), "IncompleteRead"),
+        (Boom("secret-brief-marker"), "Boom"),
+    ],
+)
+def test_an_unexpected_error_is_that_requests_error_with_only_its_type(
+    tmp_path, env, monkeypatch, capsys, exc, expected
+):
+    """M3."""
+    calls = []
+
+    def post(url, tok, job, allow_http=False):
+        calls.append(job)
+        if len(calls) == 1:
+            raise exc
+        return 201
+
+    monkeypatch.setattr(enqueue, "post_job_with_retries", post)
+    request(tmp_path, "a", submit_doc())
+    request(tmp_path, "b", submit_doc())
+    code, _ = relay(env)
+    assert code == 0 and "job_id" in result(tmp_path, "b")
+    assert result(tmp_path, "a")["error"] == f"internal error: {expected}"
+    out = capsys.readouterr()
+    assert "secret-brief-marker" not in out.out + out.err
+
+
+def test_a_follow_up_survives_a_hand_back_that_is_no_object(tmp_path, env, posted, monkeypatch):
+    """M3: AttributeError on a JSON list."""
+    assert run_with_follow_up(tmp_path, env, monkeypatch, [1, 2]) == 0
+    assert result(tmp_path, "f")["error"] == "internal error: AttributeError"
+
+
+def test_a_follow_up_survives_a_broker_answer_without_a_state(tmp_path, env, posted, monkeypatch):
+    """M3: KeyError on st["state"]."""
+    assert run_with_follow_up(tmp_path, env, monkeypatch, GOOD_HANDBACK, bare_state=True) == 0
+    assert result(tmp_path, "f")["error"] == "internal error: KeyError"
+
+
+def test_an_oserror_never_puts_a_local_path_into_the_result_or_stdout(
+    tmp_path, env, monkeypatch, capsys
+):
+    """M4."""
+
+    def post(url, tok, job, allow_http=False):
+        raise OSError(2, "gone", "C:\\Users\\someone\\private\\file.json")
+
+    monkeypatch.setattr(enqueue, "post_job_with_retries", post)
+    request(tmp_path, "a", submit_doc())
+    relay(env)
+    out = capsys.readouterr()
+    text = (tmp_path / "queue" / "done" / "a.result.json").read_text() + out.out + out.err
+    assert "someone" not in text and "private" not in text
+    assert result(tmp_path, "a")["error"] == "file error: FileNotFoundError"
+
+
+def test_a_brief_just_under_the_limit_full_of_newlines_is_accepted(tmp_path, env, posted):
+    """M6: the JSON-escaped request is about twice the brief."""
+    request(tmp_path, "a", submit_doc(brief="\n" * (agent.MAX_BRIEF_BYTES - 10) + "x"))
+    relay(env)
+    assert len(posted) == 1 and "job_id" in result(tmp_path, "a")
+
+
+def test_a_brief_over_the_limit_is_still_refused(tmp_path, env, posted):
+    request(tmp_path, "a", submit_doc(brief="x" * (agent.MAX_BRIEF_BYTES + 1)))
+    relay(env)
+    assert posted == [] and "over" in result(tmp_path, "a")["error"]

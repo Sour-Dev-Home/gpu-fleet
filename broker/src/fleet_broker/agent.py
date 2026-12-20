@@ -16,8 +16,10 @@ import json
 import os
 import re
 import secrets
+import stat
 import sys
 import time
+import uuid
 from pathlib import Path
 
 from . import enqueue, transfer
@@ -30,6 +32,9 @@ MODELS = ("claude-sonnet", "claude-opus")
 # `derived`), which the job-state query does not carry.
 BATCH = "agent"
 MAX_BRIEF_BYTES = 1024 * 1024
+# A request is JSON: a brief of MAX_BRIEF_BYTES grows up to 6x when escaped (\u00XX per control byte); _check_text
+# enforces the brief's own limit.
+MAX_REQUEST_BYTES = 6 * MAX_BRIEF_BYTES + 4096
 MAX_REQUIRES = 31  # the broker takes 32 names, one of them the profile
 _COMMIT = re.compile(r"[0-9a-f]{40}")
 _PROFILE = re.compile(r"[a-z0-9][a-z0-9-]{0,39}")
@@ -65,9 +70,23 @@ def job_id_for(sha: str) -> str:
     return f"agent-{sha[:20]}"
 
 
-def _post(env: dict[str, str], job: dict) -> None:
+class Unconfirmed(Refused):
+    """The broker did not answer the POST (status 0): the job may or may not exist. Carries its id."""
+
+    def __init__(self, job_id: str):
+        super().__init__(
+            f"the broker did not answer POST /jobs; job {job_id} may be queued: check it before resubmitting"
+        )
+        self.job_id = job_id
+
+
+def _post(env: dict[str, str], job: dict, before_post=None) -> None:
     base_url, token, allow_http = transfer.broker_from_env(env)
+    if before_post is not None:
+        before_post()
     status = enqueue.post_job_with_retries(base_url, token, job, allow_http)
+    if status == 0:
+        raise Unconfirmed(job["job_id"])
     if status != 201:
         raise Refused(f"the broker answered {int(status)} to POST /jobs; the job is not queued")
 
@@ -130,7 +149,7 @@ def _check_text(text: str) -> str:
 
 
 def _submit_job(env: dict[str, str], text: str, base: str, profile: str, model: str, requires: list[str],
-                serial_group: str | None) -> str:  # fmt: skip
+                serial_group: str | None, before_post=None) -> str:  # fmt: skip
     """Write the brief to the outbox and post its job; returns the job id. The one path for CLI and relay."""
     transfer.broker_from_env(env)  # a missing token stops us before anything is written
     requires = sorted({f"profile:{profile}", *requires})
@@ -141,7 +160,7 @@ def _submit_job(env: dict[str, str], text: str, base: str, profile: str, model: 
            "data_class": "derived", "transport": "tailnet", "requires": requires, "batch": BATCH}  # fmt: skip
     if serial_group is not None:
         job["serial_group"] = serial_group
-    _post(env, job)
+    _post(env, job, before_post)
     return job["job_id"]
 
 
@@ -184,7 +203,8 @@ def wait(a: argparse.Namespace, env: dict[str, str], sleep, clock) -> int:
         sleep(a.interval)
 
 
-def _follow_up_job(env: dict[str, str], job_id: str, message: str) -> str:
+def _follow_up_job(env: dict[str, str], job_id: str, message: str, allowed: list[str] | None = None,
+                   before_post=None) -> str:  # fmt: skip
     """A note for the same session on the same worker: a new job pinned (pinned_to) to the worker that did the first,
     which resumes that session in the kept worktree. Only a done job, whose hand-back is in the inbox, has one.
     Returns the new job id. The one path for CLI and relay."""
@@ -199,6 +219,8 @@ def _follow_up_job(env: dict[str, str], job_id: str, message: str) -> str:
     profile, model = original.get("profile"), original.get("model")
     if not (isinstance(profile, str) and _PROFILE.fullmatch(profile)) or model not in MODELS:
         raise Refused(f"the hand-back of job {job_id} names no profile or model")
+    if allowed is not None and profile not in allowed:
+        raise Refused(f"profile {profile} is not one of this relay's --profile values")
     requires = [f"profile:{profile}"]
     doc = {"schema": BRIEF_SCHEMA, "profile": profile, "follow_up_of": job_id, "message": message,
            "nonce": secrets.token_hex(8)}  # fmt: skip
@@ -206,7 +228,7 @@ def _follow_up_job(env: dict[str, str], job_id: str, message: str) -> str:
     job = {"job_id": job_id_for(sha), "input_sha256": sha, "model": model, "prompt_version": PROMPT_VERSION,
            "data_class": "derived", "transport": "tailnet", "requires": requires, "pinned_to": st["done_by"],
            "batch": BATCH}  # fmt: skip
-    _post(env, job)
+    _post(env, job, before_post)
     return job["job_id"]
 
 
@@ -230,7 +252,7 @@ def _parse_request(path: Path) -> dict:
     """A queue file's request, or ValueError with a fixed reason: the file's content is derived text and is never
     echoed, not even in a parse error."""
     try:
-        raw = _read_small(path)
+        raw = _read_small(path, MAX_REQUEST_BYTES)
     except OSError:
         raise ValueError("the request file is unreadable or over the size limit") from None
     try:
@@ -263,14 +285,65 @@ def _parse_request(path: Path) -> dict:
     return doc
 
 
+_REQUEST_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}")
+_UNCONFIRMED = (
+    "unconfirmed: the broker did not answer; check queue/status/<id>.json before resubmitting"
+)
+
+
+class _Unsafe(Exception):
+    """A relay folder is a link, a reparse point or not a folder: the relay stops (exit 2)."""
+
+
+def _is_link(p: Path) -> bool:
+    """A symlink, or on Windows any reparse point (a junction is one, made without admin rights)."""
+    try:
+        if p.is_symlink():
+            return True
+        attrs = getattr(os.lstat(p), "st_file_attributes", 0)
+    except OSError:
+        return False
+    return bool(attrs & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+
+
+def _plain_file(p: Path) -> bool:
+    """A regular file that is not a link: lstat does not follow, unlike is_file()."""
+    try:
+        return stat.S_ISREG(os.lstat(p).st_mode) and not _is_link(p)
+    except OSError:
+        return False
+
+
 class _Relay:
     def __init__(self, a: argparse.Namespace, env: dict[str, str]):
         self.a, self.env = a, env
         self.queue = folder(env, "FLEET_AGENT_QUEUE", "queue")
         self.done = self.queue / "done"
         self.status = self.queue / "status"
-        self.jobs: list[str] = []  # the ids this relay submitted, in order
+        self.work = self.queue / "work"  # claimed requests: relay-owned, one uuid name each
+        self.attempts = 0  # posts tried, counted before the post: --max-jobs limits these
+        self.jobs: list[str] = []  # the ids this relay posted (or may have), in order
         self.finished: set[str] = set()  # ids whose last status is final
+
+    def check_dirs(self) -> None:
+        """Create the relay's folders; _Unsafe if one is a link or reparse point, which would redirect a move."""
+        for label, p in (("queue", self.queue), ("done", self.done), ("status", self.status),
+                         ("work", self.work)):  # fmt: skip
+            try:
+                if _is_link(p):
+                    raise _Unsafe(f"the {label} folder is a link or reparse point")
+                p.mkdir(parents=p is self.queue, exist_ok=True)
+            except OSError:
+                raise _Unsafe(f"the {label} folder cannot be made") from None
+            if _is_link(p) or not p.is_dir():
+                raise _Unsafe(f"the {label} folder is a link, a reparse point or not a folder")
+
+    def _attempt(self) -> None:
+        self.attempts += 1
+
+    def _cap(self) -> None:
+        if self.attempts >= self.a.max_jobs:
+            raise Refused(f"the relay's --max-jobs ({self.a.max_jobs}) is reached; restart it")
 
     def handle(self, path: Path) -> str:
         """The job id, or raises a refusal; the broker is called only after every check has passed."""
@@ -278,44 +351,86 @@ class _Relay:
         if doc["kind"] == "follow_up":
             if doc["job_id"] not in self.jobs:
                 raise Refused("job_id is not a job this relay submitted in this run")
-            if len(self.jobs) >= self.a.max_jobs:
-                raise Refused(f"the relay's --max-jobs ({self.a.max_jobs}) is reached; restart it")
-            return _follow_up_job(self.env, doc["job_id"], doc["message"])
+            self._cap()
+            return _follow_up_job(self.env, doc["job_id"], doc["message"], self.a.profile,
+                                  self._attempt)  # fmt: skip
         profile, model = doc["profile"], doc.get("model", "claude-sonnet")
         requires = doc.get("requires", [])
         _check_submit(doc["base"], profile, model, requires, doc.get("serial_group"))
         if profile not in self.a.profile:
             raise Refused(f"profile {profile} is not one of this relay's --profile values")
         text = _check_text(doc["brief"])
-        if len(self.jobs) >= self.a.max_jobs:
-            raise Refused(f"the relay's --max-jobs ({self.a.max_jobs}) is reached; restart it")
-        return _submit_job(
-            self.env, text, doc["base"], profile, model, requires, doc.get("serial_group")
-        )
+        self._cap()
+        return _submit_job(self.env, text, doc["base"], profile, model, requires,
+                           doc.get("serial_group"), self._attempt)  # fmt: skip
+
+    def _outcome(self, claimed: Path, valid: bool) -> tuple[dict, str]:
+        """The result document and the stdout line. Never raises except _Unsafe; reasons are fixed text or a type name."""
+        try:
+            if not valid:
+                raise Refused(
+                    "the request name is not 1-100 of A-Z a-z 0-9 . _ - (not .result at the end)"
+                )
+            if not _plain_file(claimed):
+                raise Refused("the request is not a plain file")
+            job_id = self.handle(claimed)
+            self.jobs.append(job_id)
+            return {"job_id": job_id}, job_id
+        except Unconfirmed as e:
+            self.jobs.append(
+                e.job_id
+            )  # status-polled like any job: the broker may have inserted it
+            return {"job_id": e.job_id, "error": _UNCONFIRMED}, f"unconfirmed: {e.job_id}"
+        except _Unsafe:
+            raise
+        except (Refused, ValueError, UploadFailed, transfer.TransferError) as e:
+            reason = str(e) or type(e).__name__
+        except OSError as e:  # its text holds local paths
+            reason = f"file error: {type(e).__name__}"
+        except Exception as e:  # noqa: BLE001 (one bad request never stops the relay; a type name only)
+            reason = f"internal error: {type(e).__name__}"
+        return {"error": reason}, f"refused: {reason}"
 
     def serve(self, path: Path) -> None:
-        name = path.stem
+        """Claim the request by renaming it into work/ and serve only that file, once: whatever fails after the
+        claim, the request is never seen again by the scan."""
+        self.check_dirs()
+        name = path.name[: -len(".json")]
+        valid = bool(_REQUEST_NAME.fullmatch(name)) and not name.endswith(".result")
+        claimed = self.work / f"{uuid.uuid4().hex}.json"
         try:
-            job_id = self.handle(path)
-            self.jobs.append(job_id)
-            outcome, line = {"job_id": job_id}, job_id
-        except (Refused, ValueError, UploadFailed, transfer.TransferError, OSError) as e:
-            reason = str(e) or type(e).__name__
-            outcome, line = {"error": reason}, f"refused: {reason}"
-        print(f"{path.name}: {line}", flush=True)
+            os.replace(path, claimed)
+        except OSError:
+            return  # held by another reader or gone: nothing was posted, the next scan tries again
+        key = name if valid else f"rejected-{uuid.uuid4().hex[:8]}"
+        shown = name if valid else "<invalid name>"
+        taken = valid and any(
+            os.path.lexists(self.done / f"{name}{suffix}") for suffix in (".json", ".result.json")
+        )
+        if taken:  # never overwrite an earlier request's result
+            key = f"{name}-dup-{uuid.uuid4().hex[:8]}"
+        outcome, line = self._outcome(claimed, valid and not taken)
+        if taken:
+            outcome, line = (
+                {"error": "a request with this name was served before; use a unique name"},
+                "refused: name reused",
+            )
+        print(f"{shown}.json: {line}", flush=True)
+        self.check_dirs()
         try:
-            _atomic_json(self.done / f"{name}.result.json", outcome)
-            os.replace(path, self.done / path.name)
+            _atomic_json(self.done / f"{key}.result.json", outcome)
+            os.replace(claimed, self.done / f"{key}.json")
         except OSError as e:
             print(
-                f"fleet-agent: could not file {path.name}: {type(e).__name__}",
+                f"fleet-agent: could not file {shown}.json: {type(e).__name__}",
                 file=sys.stderr,
                 flush=True,
             )
 
     def drain(self) -> None:
+        self.check_dirs()
         try:
-            files = sorted(p for p in self.queue.glob("*.json") if p.is_file())
+            files = sorted(p for p in self.queue.glob("*.json") if _plain_file(p))
         except OSError:
             return
         for path in files:
@@ -328,12 +443,16 @@ class _Relay:
             try:
                 state = _state(self.env, job_id)["state"]
                 state = state if state in _STATES else "unknown"
+            except Exception:  # noqa: BLE001, S112 (one failed poll is retried at the next interval)
+                continue
+            self.check_dirs()
+            try:
                 _atomic_json(self.status / f"{job_id}.json", {
                     "state": state,
                     "updated": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
                 })  # fmt: skip
-            except (UploadFailed, transfer.TransferError, ValueError, OSError, KeyError):
-                continue  # one failed poll is retried at the next interval
+            except OSError:
+                continue
             if state in ("done", "dead", "cancelled"):
                 self.finished.add(job_id)
 
@@ -347,11 +466,15 @@ def relay(a: argparse.Namespace, env: dict[str, str], sleep, clock) -> int:
     if a.max_jobs < 1 or a.hours <= 0 or a.poll <= 0 or a.status_interval <= 0:
         raise ValueError("--max-jobs, --hours, --poll and --status-interval are positive")
     r = _Relay(a, env)
-    r.queue.mkdir(parents=True, exist_ok=True)
+    try:
+        r.check_dirs()
+    except _Unsafe as e:
+        print(f"fleet-agent relay: refusing to run: {e}", file=sys.stderr, flush=True)
+        return 2
     deadline = clock() + a.hours * 3600
     next_status = clock() + a.status_interval
     print(f"fleet-agent relay: serving {r.queue} for {a.hours} h, profiles {', '.join(a.profile)}, "
-          f"at most {a.max_jobs} jobs", file=sys.stderr, flush=True)  # fmt: skip
+          f"at most {a.max_jobs} attempts", file=sys.stderr, flush=True)  # fmt: skip
     try:
         while clock() < deadline:
             r.drain()
@@ -359,6 +482,9 @@ def relay(a: argparse.Namespace, env: dict[str, str], sleep, clock) -> int:
                 r.poll_status()
                 next_status = clock() + a.status_interval
             sleep(a.poll)
+    except _Unsafe as e:
+        print(f"fleet-agent relay: stopping: {e}", file=sys.stderr, flush=True)
+        return 2
     except KeyboardInterrupt:
         print("fleet-agent relay: stopped", file=sys.stderr, flush=True)
     return 0
@@ -393,14 +519,14 @@ def _pick(value: object, pattern: re.Pattern[str]) -> str | None:
     return value if isinstance(value, str) and pattern.fullmatch(value) else None
 
 
-def _read_small(path: Path) -> bytes:
-    """The file's bytes; OSError if it cannot be read or is over MAX_BRIEF_BYTES. The stat is an early exit
+def _read_small(path: Path, limit: int = MAX_BRIEF_BYTES) -> bytes:
+    """The file's bytes; OSError if it cannot be read or is over `limit`. The stat is an early exit
     only; the read itself is capped, so a file that grows in between is never read whole."""
-    if path.stat().st_size > MAX_BRIEF_BYTES:
+    if path.stat().st_size > limit:
         raise OSError("over the size limit")
     with path.open("rb") as f:
-        raw = f.read(MAX_BRIEF_BYTES + 1)
-    if len(raw) > MAX_BRIEF_BYTES:
+        raw = f.read(limit + 1)
+    if len(raw) > limit:
         raise OSError("over the size limit")
     return raw
 

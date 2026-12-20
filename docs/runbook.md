@@ -1387,13 +1387,17 @@ Start it once per sitting; the token stays in its memory and it stops by itself 
 ./scripts/with-secrets.ps1 -Names FLEET_BROKER_URL,FLEET_ADMIN_TOKEN -- uv run --project broker fleet-agent relay --profile metaphor
 ```
 
-`--profile` is required and repeatable (the allowlist), `--max-jobs` (default 10, submits and follow-ups together),
-`--hours` (default 12), `--poll` (queue scan, default 2 s), `--status-interval` (default 60 s). It fails at start
-without the token and exits 0 on Ctrl+C. Each request prints one line (`<file>: <job id>` or `<file>: refused:
-<reason>`), never the brief.
+`--profile` is required and repeatable (the allowlist), `--max-jobs` (default 10, post attempts: submits and
+follow-ups together, counted before the post, so an unanswered post counts), `--hours` (default 12), `--poll` (queue
+scan, default 2 s), `--status-interval` (default 60 s). It fails at start without the token and exits 0 on Ctrl+C.
+Each request prints one line (`<file>: <job id>`, `<file>: refused: <reason>` or `<file>: unconfirmed: <job id>`),
+never the brief. It exits 2 if `queue`, `queue/done`, `queue/status` or `queue/work` is a symlink or junction (any
+reparse point), at start or later: it would redirect where the relay writes. Request files that are links are skipped.
 
 A session writes `<name>.tmp` into `FLEET_AGENT_QUEUE` (default `%LOCALAPPDATA%\fleet\agent\queue`), then renames it
-to `<name>.json`; `.tmp` files are ignored. Two kinds, and any other key or type is refused:
+to `<name>.json`; `.tmp` files are ignored. The name must be unique (use a uuid): 1-100 of `A-Z a-z 0-9 . _ -`,
+starting with a letter or digit, not ending in `.result`. A name already served is refused and its result kept; a bad
+name gets `rejected-<8 hex>.result.json`. Two kinds, and any other key or type is refused:
 
 ```json
 {"kind": "submit", "brief": "<text>", "base": "<40 hex>", "profile": "metaphor",
@@ -1402,9 +1406,16 @@ to `<name>.json`; `.tmp` files are ignored. Two kinds, and any other key or type
 ```
 
 (`requires`, `serial_group` and `model` are optional.) A follow-up is accepted only for a job this relay submitted in
-this run. For each request the relay writes `queue/done/<name>.result.json` (`{"job_id": ...}` or `{"error": ...}`)
-and moves the request into `queue/done/`. Every 60 s it writes `queue/status/<job_id>.json` (`state`, `updated`) for
-its own jobs. Hand-backs still arrive in the inbox.
+this run, and its hand-back's profile must be in the allowlist too. The relay first claims each request by renaming it
+into `queue/work/` and serves that file once; then it writes `queue/done/<name>.result.json` (`{"job_id": ...}` or
+`{"error": ...}`) and moves the request into `queue/done/`. Errors name a fixed reason or an exception type, never
+a path or the brief; an unexpected failure is `internal error: <Type>`.
+
+If the broker did not answer the post, the job may still exist: the result is `{"job_id": ..., "error":
+"unconfirmed: ..."}`. That is not a refusal. Check `queue/status/<id>.json` (or `fleet-agent list`) before
+resubmitting; the relay polls that job like any other. Every 60 s it writes `queue/status/<job_id>.json` (`state`,
+`updated`) for its own jobs, and stops writing one once the job is final (`done`, `dead` or `cancelled`). Hand-backs
+still arrive in the inbox.
 
 The hand-back is `derived` text and stays on the two machines. Besides the report it carries `outcome` (`done` or
 `failed`) and `reason` (a failure code when failed), the PR and head commit, the check result, the stamp,
