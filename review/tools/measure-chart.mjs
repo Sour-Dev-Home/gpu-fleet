@@ -14,7 +14,7 @@ const GB = mb => mb / 1024;
 const fmtGb = mb => mb < 1024 ? `${Math.round(mb)} MB` : `${GB(mb).toFixed(1)} GB`;
 // A cost or drop: GB (1024 MB) for reading, and the exact MB that the ADRs and the learning log quote.
 const fmtCost = mb => mb < 1024 ? fmtGb(mb) : `${fmtGb(mb)} (${Math.round(mb).toLocaleString("en-US")} MB)`;
-const esc =s => String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+const esc = s => String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
 
 export function fmtDuration(s) {
   s = Math.round(s);
@@ -37,6 +37,9 @@ export function isUntracked(run, cost = "auto") {
   return run.drop >= UNTRACKED_MIN_DROP_MB && run.peakTree < UNTRACKED_RATIO * run.drop;
 }
 export const UNTRACKED_NOTE = "this step's own processes can't be tracked under Git Bash; the cost is the drop in free memory";
+// An older CSV with no tree column was not necessarily run under Git Bash, so the note does not blame it.
+export const NO_TREE_NOTE = "this step's own processes weren't tracked; the cost is the drop in free memory";
+const noteOf = run => run.hasTree ? UNTRACKED_NOTE : NO_TREE_NOTE;
 
 export function parseCsv(text, label = "run", cost = "auto") {
   const lines = text.replace(/^﻿/, "").split(/\r?\n/).filter(l => l.trim());
@@ -52,7 +55,7 @@ export function parseCsv(text, label = "run", cost = "auto") {
   const t0 = rows[0]?.timestamp ?? 0;
   const t = rows.map(r => (r.timestamp - t0) / 1000);
   const run = {
-    label, rows, t, families,
+    label, rows, t, families, hasTree: head.includes("tree_ws_mb"),
     duration: t.length ? t[t.length - 1] : 0,
     peakTree: Math.max(0, ...rows.map(r => r.tree_ws_mb || 0)),
     minAvailable: Math.min(...rows.map(r => r.available_mb ?? Infinity)),
@@ -176,7 +179,7 @@ export function buildChartHtml(run, { theme = "light", reserveGb = 4, width = 14
     `<text class="sub mute" x="${m.l}" y="76">${fmtDuration(run.duration)}, ` +
     (run.untracked ? `cost ${fmtCost(run.drop)}, the drop in free memory; ` : `peak ${fmtGb(run.peakTree)} for the step and everything it started, `) +
     `the PC never below ${fmtGb(Math.min(...avail))} free</text>` +
-    (run.untracked ? `<text class="mute" x="${m.l}" y="132" style="font-size:14px">${esc(UNTRACKED_NOTE)}</text>` : "");
+    (run.untracked ? `<text class="mute" x="${m.l}" y="132" style="font-size:14px">${esc(noteOf(run))}</text>` : "");
   return page(theme, width, height, head + g, `${run.label}: memory`);
 }
 
@@ -200,7 +203,7 @@ export function buildCompareHtml(runs, { theme = "light", width = 1440 } = {}) {
     g += `<text x="${m.l - 14}" y="${yy + bh / 2 + 5}" text-anchor="end">${esc(r.label)}</text>` +
       `<rect data-run="${esc(r.label)}" x="${m.l}" y="${yy}" width="${Math.max(w, 2)}" height="${bh}" fill="${c.ramp[theme === "light" ? 1 : 4]}"/>` +
       `<text x="${m.l + w + 12}" y="${yy + bh / 2 + 5}"><tspan style="font-weight:600">${fmtCost(r.drop)}</tspan> <tspan class="mute">in ${fmtDuration(r.duration)}</tspan></text>` +
-      `<text class="mute" style="font-size:13px" x="${m.l + w + 12}" y="${yy + bh / 2 + 24}">own processes: ${r.untracked ? "not tracked (Git Bash)" : fmtGb(r.peakTree)}</text>`;
+      `<text class="mute" style="font-size:13px" x="${m.l + w + 12}" y="${yy + bh / 2 + 24}">own processes: ${r.untracked ? "not tracked" : fmtGb(r.peakTree)}</text>`;
   });
   const head = `<text class="title" x="40" y="46">What each step costs the PC in memory</text>` +
     `<text class="sub mute" x="40" y="76">The drop in free physical memory from the start of the step to its lowest point, and how long it ran</text>`;
