@@ -126,6 +126,7 @@ updated to point to it.
 | [0119](0119-a-job-is-done-only-when-it-delivered-and-a-preflight-checks-the-machine.md) | An agent job is `done` only with a PR and a passed check (else `not_delivered` / `check_failed`); a profile `preflight` fails a missing tool as `setup` before claude runs (amends 0117) | Accepted |
 | [0120](0120-agent-concurrency-follows-measured-memory.md) | Agent concurrency follows measured memory, not a fixed count: phase 1 measures (a 2 s local sampler, charts, process metrics in Alloy); phase 2 gates heavy steps on live free memory | Accepted |
 | [0121](0121-agent-profile-edits-apply-from-the-next-job.md) | The agent worker re-reads an edited profile file from the next job (stat check, last good kept on a bad edit, one warning, fingerprint logged); no restart (amends 0117) | Accepted |
+| [0122](0122-heavy-steps-wait-for-free-memory.md) | Heavy steps (check, C# build, Ghidra) run through a gate that admits them by free memory minus a 4 GB reserve and warming costs; C# builds capped at 4 nodes; a hook denies unwrapped heavy commands | Proposed |
 
 The decisions by theme, with the reasoning in short form, are in [docs/decisions.md](../decisions.md).
 
