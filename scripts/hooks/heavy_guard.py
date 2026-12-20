@@ -24,7 +24,7 @@ PYTHONS = {"python", "python3", "py"}
 PASSTHROUGH = {"time", "nohup", "command", "exec"}  # env and timeout have their own handling
 TIMEOUT_VALUE_FLAGS = {"-k", "-s", "--kill-after", "--signal"}
 KEYWORDS = {"then", "do", "else", "elif", "if", "while", "until", "!"}
-CD = {"cd", "set-location", "pushd", "sl"}
+CD = {"cd", "set-location", "push-location", "pushd", "sl"}
 GATE = {"heavy", "heavy.ps1", "heavy.py"}
 FLAGS_WITH_VALUE = {"-executionpolicy", "-ep", "-workingdirectory", "-wd"}
 COMMAND_FLAGS = {"-c", "-lc", "-command", "-cm"}
@@ -158,6 +158,11 @@ CD_PREFIX = re.compile(
 )
 
 
+SECOND_CD = re.compile(
+    r"(?:^|[;&|(])\s*(?:cd|set-location|push-location|pushd|sl)\b", re.IGNORECASE
+)
+
+
 def repo_root(cwd, command):
     """The nearest directory holding .git (folder or file) from the hook's cwd, moved first by a leading
     `cd <dir> &&`. None when unknown."""
@@ -167,8 +172,16 @@ def repo_root(cwd, command):
     m = CD_PREFIX.match(command)
     if m:
         target = unquote(m.group(1))
+        if target == "-" or any(c in target for c in "$~`"):
+            return None  # the shell would expand it to somewhere we cannot know
+        if target.startswith(("\\\\", "//")):
+            return None  # UNC: never touch the filesystem, an unreachable host can hang
+        if SECOND_CD.search(command[m.end() :]):
+            return None  # a later cd moves again
         target = re.sub(r"^/([A-Za-z])/", r"\1:/", target)  # Git Bash /c/x -> c:/x
         start = start / target  # an absolute target replaces the base
+        if not start.is_dir():
+            return None
     start = start.resolve()
     for d in (start, *start.parents):
         if (d / ".git").exists():
