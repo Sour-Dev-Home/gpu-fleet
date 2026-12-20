@@ -1385,7 +1385,8 @@ hand-back.
    `$env:FLEET_RUNNER = 'agent'; $env:FLEET_AGENT_PROFILES = '<profiles.json>'; $env:FLEET_AGENT_SUBMITTER = 'home'`
    (the laptop's SSH alias for the desktop), plus `FLEET_BROKER_URL` and `FLEET_RESULTS_HOST` as for any worker, then
    `./scripts/with-secrets.ps1 -Map @{ FLEET_WORKER_TOKEN = 'FLEET_WORKER_TOKEN_LAPTOP' } -- uv run --project worker fleet-worker`.
-   Its start line lists `prompt_versions=agent-v1`. At start it removes the worktrees whose PR is merged or closed,
+   Its start line lists `prompt_versions=agent-v1,agent-v2` (new jobs are `agent-v2`; `agent-v1` jobs still drain).
+   While a job runs it copies a progress report to the desktop every 5 minutes (below). At start it removes the worktrees whose PR is merged or closed,
    and those of attempts that failed (or never handed back) without a PR more than 7 days ago; branches stay.
 
 ### Submitting from the desktop
@@ -1394,7 +1395,8 @@ hand-back.
 $game = (Get-FileHash '<game folder>\METAPHOR.exe').Hash.Substring(0, 16).ToLower()
 $id = uv run --project broker fleet-agent submit brief.md --profile metaphor --base (git rev-parse origin/main) `
     --requires "game:$game" ghidra --serial-group geometry
-uv run --project broker fleet-agent wait $id          # prints the hand-back JSON; exit 4 when its outcome is failed
+uv run --project broker fleet-agent wait $id          # prints the hand-back JSON; exit 4 failed, 5 needs a decision
+uv run --project broker fleet-agent watch $id         # progress every 30 s until the hand-back; no token needed
 uv run --project broker fleet-agent follow-up $id "The merge queue reports a conflict in tools/Metaphor.FieldGeometry"
 ```
 
@@ -1405,8 +1407,9 @@ desktop user's home).
 
 `fleet-agent list [--limit N] [--offline] [--json]` shows the outbox's jobs, newest first (default 20): time, id,
 profile, base, broker state (`?` if the broker is unreachable), and the hand-back's outcome, reason, check, PR and
-worker. It prints ids and codes only, never the brief or the hand-back text. It lists this desktop's outbox, so jobs
-submitted from another machine do not appear.
+worker. For a job still running it adds its latest progress (minutes elapsed, last tool, commits, current to-do). It
+prints ids, codes and that one to-do line only, never the brief or the hand-back text. It lists this desktop's outbox,
+so jobs submitted from another machine do not appear.
 
 #### The relay: sessions submit without the token (ADR 0128)
 
@@ -1460,13 +1463,34 @@ Accepted residual: a loop running as the same user that swaps a folder for a jun
 and its write can still win a tiny window. Such a process can already write those files directly; the relay only has to
 be no easier a path.
 
-The hand-back is `derived` text and stays on the two machines. Besides the report it carries `outcome` (`done` or
-`failed`) and `reason` (a failure code when failed), the PR and head commit, the check result, the stamp,
+**Progress and watching (ADR 0129).** While a job runs, the worker copies `<job id>.progress.json` to the inbox every
+5 minutes, over the same SSH path as the hand-back. It holds: `schema`, `job_id`, `attempt`, `elapsed_seconds`,
+`updated`, `tool_calls`, `last_tool` (the tool's name only), `todo` (the in-progress to-do's title, 200 characters),
+`commits` since the base, and `changed` (up to 50 `{file, added, removed}`). It never holds file contents, tool inputs or
+outputs, the brief, or model text beyond the to-do title, and it never reaches the broker. A failed copy is logged once
+at WARNING and skipped; the job is unaffected. `fleet-agent watch <id> [--interval 30] [--timeout MIN]` prints it
+every `--interval` seconds until the hand-back is in the inbox, then the outcome (for `needs_decision`: the question,
+the options and the recommendation). It reads the inbox only, so it needs no broker token, and it does not check the
+hand-back against the broker's hash (`wait` does). A report up to 5 minutes old, or none yet on a new job, is normal.
+
+**A job that needs a decision.** An agent that meets something outside its brief's bounds (or options that differ in
+cost, data class, scope or a hard-to-undo step) stops with a `decision`: the hand-back has `outcome: needs_decision`,
+`reason: null`, `decision` (`question`, `options` of 1 to 6, `recommendation`, `context`) and `pushed`. The worker has
+committed what was uncommitted (a `wip:` commit) and pushed the job's branch, with no PR, no check and no resume loop.
+The job is `done` at the broker and is not rerun. Answer it with
+`fleet-agent follow-up <id> "Go with option 2, because ..."`: that resumes the same session in the same worktree, which
+the worker keeps 7 days like a failed attempt's. `pushed: false` means the push failed (no network, no remote): the work
+is still in the laptop's worktree. A malformed `decision` (wrong type, over a length cap, 0 or more than 6 options) comes
+back as `failed: bad_output`. To see whether the policy line needs tightening, count `needs_decision` hand-backs per
+profile: `fleet-agent list --json` and filter on `outcome`.
+
+The hand-back is `derived` text and stays on the two machines. Besides the report it carries `outcome` (`done`,
+`failed` or `needs_decision`) and `reason` (a failure code when failed), the PR and head commit, the check result, the stamp,
 `denied_calls` and `denied_tools`, the session id, the worker, and `usage_wait_minutes`: how long the job sat at the
 usage limit (0 when it never did). Once the agent has run, a failure comes back as a hand-back with `outcome: failed`
 (the job is `done` at the broker and is not rerun); `wait` prints `job <id> failed: <reason>` on stderr and exits 4.
-Exit codes of `wait`: 0 done, 4 outcome failed, 1 dead, cancelled, unknown or a hand-back that does not match, 3 its
-`--timeout`.
+Exit codes of `wait`: 0 done, 4 outcome failed, 5 outcome `needs_decision`, 1 dead, cancelled, unknown or a hand-back
+that does not match, 3 its `--timeout`. `watch` exits 0, 4 and 5 the same way, 3 at its `--timeout`, and 2 for a bad job id.
 
 ### Editing the profile file (ADR 0121)
 
@@ -1497,6 +1521,7 @@ changed. A job already running keeps the version it started with.
 | `wait` exits 4: `job <id> failed: not_delivered` or `check_failed` | The agent ended with no PR (`not_delivered`), or opened one whose check did not pass (`check_failed`). Read the report; send a `follow-up` or resume by hand as below. |
 | `wait` exits 4: `job <id> failed: bad_output` | The agent ran, but the hand-back check still failed after two resumes. The job is done at the broker (not rerun); the hand-back carries the PR if one was opened and the session id. Send the fix with `fleet-agent follow-up <id> "..."`, or resume by hand on the laptop with `claude --resume <session id>` in its worktree (`<worktrees>\registry.json` lists each attempt). |
 | `wait` exits 4: `failed: timeout` or `failed: model_error` | The time limit, or claude exited with an error, after the agent had started. As above: a follow-up resumes the same session in the same worktree. A failed attempt without a PR keeps its worktree 7 days, then the worker removes it at start (the branch stays). |
+| `wait` or `watch` exits 5: `needs a decision` | Not a failure: the agent asked. Read `decision` in the hand-back (`watch` prints it), answer with `fleet-agent follow-up <id> "..."`. The branch is pushed without a PR. |
 | `wait` says the job is `dead` (or `cancelled`) | `wait` shows no reason: read it with `fleet-progress agent` (every agent job is in batch `agent`; the viewer token needs `derived` in its clearance), which lists dead jobs with their reason codes. The cases below. |
 | `dead` with `model_error` | Most likely the usage limit (the detail `usage limit` is also in the worker's log), or claude could not start on the laptop. A job waits at the limit with its lease held and resumes its session; it fails only after `usage_max_wait_minutes` (6 h) of waiting, and the broker retries it up to 3 attempts, each in a new worktree (the old one is kept, recorded as its own attempt). After the window resets: `fleet-enqueue --requeue <id>`. |
 | `dead` with `bad_input` | The brief did not match its hash, names a profile or base commit the laptop lacks, or a local build failed: the build's log is `<builds folder>\<name>.log` on the laptop. A build failure removes the fresh worktree and branch (nothing ran in them). A `derived` token is retried up to 3 times first (Q161). |
