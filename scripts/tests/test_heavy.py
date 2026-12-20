@@ -420,7 +420,13 @@ def test_with_shell_maps_a_bare_bash_to_git_bash_on_windows(word):
 
 def test_with_shell_leaves_an_explicit_bash_path_alone():
     h = load_module()
-    for word in ("C:/Program Files/Git/bin/bash.exe", "/usr/bin/bash", "./bash"):
+    for word in (
+        "C:/Program Files/Git/bin/bash.exe",
+        "/usr/bin/bash",
+        "./bash",
+        "bashful",
+        "bash2",
+    ):
         cmd = [word, "-c", "true"]
         assert h.with_shell(cmd, "win32", lambda: "X") == cmd
 
