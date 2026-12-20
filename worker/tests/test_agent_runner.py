@@ -37,6 +37,8 @@ def make_runner(
     repo, base = make_repo(tmp_path)
     profiles = load_profiles(write_profiles(tmp_path / "profiles.json", repo, tmp_path, **profile))
     extra = {"wall": wall} if wall else {}
+    # no test asks the real gh: the job's PR list is empty unless a test says otherwise
+    extra.setdefault("pr_list", lambda repo, job_id: [])
     runner = make_agent(profiles, pr_lookup=pr_lookup, worker_name="laptop", clock=clock, **extra)
     return runner, repo, base
 
