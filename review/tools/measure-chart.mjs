@@ -1,7 +1,7 @@
 // Charts of scripts/measure-step.ps1 runs (ADR 0120), as self-contained HTML and PNG (light and dark, 1440 px wide).
 //   node review/tools/measure-chart.mjs run.csv [more.csv ...]    one chart per CSV: memory by program family, stacked,
 //                                                                   with the PC's available memory and a reserve line
-//   node review/tools/measure-chart.mjs --compare a.csv b.csv ...  one bar per run: peak memory of the step, and its time
+//   node review/tools/measure-chart.mjs --compare a.csv b.csv ...  one bar per run: the drop in free memory, and its time
 //   options: --reserve <GB> (default 4)   --out <dir> (default .measure/charts)   --no-png (HTML only; Edge not needed)
 // The HTML holds an inline SVG and no absolute paths. The PNG is taken by headless Edge through cdp.mjs.
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -41,6 +41,9 @@ export function parseCsv(text, label = "run") {
     duration: t.length ? t[t.length - 1] : 0,
     peakTree: Math.max(0, ...rows.map(r => r.tree_ws_mb || 0)),
     minAvailable: Math.min(...rows.map(r => r.available_mb ?? Infinity)),
+    // what the step costs the PC: free memory at the first sample minus its lowest point (includes what sits outside
+    // the process tree: MSYS-orphaned processes, Docker's VM)
+    drop: Math.max(0, (rows[0]?.available_mb ?? 0) - Math.min(...rows.map(r => r.available_mb ?? Infinity))),
   };
 }
 
@@ -150,12 +153,13 @@ export function buildChartHtml(run, { theme = "light", reserveGb = 4, width = 14
   return page(theme, width, height, head + g, `${run.label}: memory`);
 }
 
-// Several runs: one horizontal bar each, peak memory of the step; the run's time is written at the bar's end.
+// Several runs: one horizontal bar each, the drop in free memory (cost to the PC); the run's time and its own
+// processes' peak are written at the bar's end.
 export function buildCompareHtml(runs, { theme = "light", width = 1440 } = {}) {
   const c = THEMES[theme], m = { l: 330, r: 330, t: 110, b: 60 }, bh = 46, gap = 18;
   const height = m.t + runs.length * (bh + gap) + m.b, pw = width - m.l - m.r;
-  const max = Math.max(...runs.map(r => r.peakTree), 1) * 1.05;
-  const sorted = [...runs].sort((a, b) => b.peakTree - a.peakTree);
+  const max = Math.max(...runs.map(r => r.drop), 1) * 1.05;
+  const sorted = [...runs].sort((a, b) => b.drop - a.drop);
   let g = "";
   // small steps (under 1 GB) get an axis in MB, big ones in GB
   const unit = max < 1024 ? 1 : 1024, uname = unit === 1 ? "MB" : "GB", step = niceStep(max / unit, 6);
@@ -165,13 +169,14 @@ export function buildCompareHtml(runs, { theme = "light", width = 1440 } = {}) {
       `<text class="mute" x="${gx}" y="${height - m.b + 30}" text-anchor="middle">${v} ${uname}</text>`;
   }
   sorted.forEach((r, i) => {
-    const yy = m.t + i * (bh + gap), w = (r.peakTree / max) * pw;
+    const yy = m.t + i * (bh + gap), w = (r.drop / max) * pw;
     g += `<text x="${m.l - 14}" y="${yy + bh / 2 + 5}" text-anchor="end">${esc(r.label)}</text>` +
       `<rect data-run="${esc(r.label)}" x="${m.l}" y="${yy}" width="${Math.max(w, 2)}" height="${bh}" fill="${c.ramp[theme === "light" ? 1 : 4]}"/>` +
-      `<text x="${m.l + w + 12}" y="${yy + bh / 2 + 5}"><tspan style="font-weight:600">${fmtGb(r.peakTree)}</tspan> <tspan class="mute">in ${fmtDuration(r.duration)}</tspan></text>`;
+      `<text x="${m.l + w + 12}" y="${yy + bh / 2 + 5}"><tspan style="font-weight:600">${fmtGb(r.drop)}</tspan> <tspan class="mute">in ${fmtDuration(r.duration)}</tspan></text>` +
+      `<text class="mute" style="font-size:13px" x="${m.l + w + 12}" y="${yy + bh / 2 + 24}">own processes: ${fmtGb(r.peakTree)}</text>`;
   });
-  const head = `<text class="title" x="40" y="46">What each step costs in memory</text>` +
-    `<text class="sub mute" x="40" y="76">Peak private working set of the step and everything it started, and how long it ran</text>`;
+  const head = `<text class="title" x="40" y="46">What each step costs the PC in memory</text>` +
+    `<text class="sub mute" x="40" y="76">The drop in free physical memory from the start of the step to its lowest point, and how long it ran</text>`;
   return page(theme, width, height, head + g, "Step memory comparison");
 }
 

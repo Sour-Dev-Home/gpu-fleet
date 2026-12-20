@@ -22,6 +22,10 @@ param(
   [Parameter(ValueFromRemainingArguments)][string[]]$Run
 )
 $ErrorActionPreference = 'Stop'
+# Windows performance counters and process APIs: refuse at once elsewhere ($IsWindows exists from PowerShell 6; 5.1 is Windows).
+$onWindows = ($PSVersionTable.PSVersion.Major -lt 6) -or $IsWindows
+if ($env:MEASURE_STEP_TEST_PRETEND_NOT_WINDOWS) { $onWindows = $false }
+if (-not $onWindows) { throw 'measure-step.ps1: needs Windows (it reads Windows performance counters)' }
 if ($Run.Count -and $Run[0] -eq '--') { $Run = $Run[1..($Run.Count - 1)] }
 if (-not $Run -or $Run.Count -eq 0) { throw 'measure-step.ps1: give a command after --' }
 if ($IntervalSeconds -le 0) { throw 'measure-step.ps1: -IntervalSeconds must be above 0' }

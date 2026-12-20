@@ -2,6 +2,7 @@
 reserve line, copes with a missing family column, and the compare view has one bar per run. The Edge step (PNG) is
 the maintainer's machine, like capture.mjs; --no-png keeps it out of these tests."""
 
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -81,15 +82,43 @@ def test_a_missing_family_column_is_left_out_not_a_crash(tmp_path):
     assert "reserve 6 GB" in html
 
 
-def test_compare_draws_one_bar_per_run_with_peak_and_time(tmp_path):
+def test_compare_draws_one_bar_per_run_with_cost_and_time(tmp_path):
     a = write(tmp_path, "check-20261219-100000.csv", CSV)
-    b = write(tmp_path, "build-20261219-100100.csv", CSV.replace("6000", "2048"))
+    # b: free memory falls 30000 -> 28000 MB (2.0 GB drop) while its own tree peaks at 6000 (5.9 GB)
+    b_csv = (
+        CSV.replace(",20000,", ",30000,").replace(",9000,", ",28000,").replace(",15000,", ",29000,")
+    )
+    b = write(tmp_path, "build-20261219-100100.csv", b_csv)
     out = render(tmp_path, a, b, args=["--compare"])
     html = (out / "compare-light.html").read_text(encoding="utf-8")
     assert html.count("data-run=") == 2
     assert 'data-run="check"' in html and 'data-run="build"' in html
-    assert "5.9 GB" in html and "2.0 GB" in html and "in 1 min 00 s" in html
-    assert html.index('data-run="check"') < html.index('data-run="build"')  # biggest first
+    assert (
+        "10.7 GB" in html and "2.0 GB" in html and "in 1 min 00 s" in html
+    )  # the drops: 20000-9000, 30000-28000
+    assert html.index('data-run="check"') < html.index('data-run="build"')  # biggest cost first
+
+
+def test_compare_bar_is_the_drop_in_free_memory_and_the_tree_peak_is_secondary(tmp_path):
+    # tree peak 6000 MB (5.9 GB) but free memory fell 20000 -> 9000 MB (10.7 GB): MSYS and Docker's VM sit outside the tree
+    out = render(tmp_path, write(tmp_path, "check-20261219-100000.csv", CSV), args=["--compare"])
+    html = (out / "compare-light.html").read_text(encoding="utf-8")
+    bar = float(re.search(r'data-run="check"[^>]*width="([\d.]+)"', html).group(1))
+    assert bar > 0
+    assert "10.7 GB" in html and "own processes: 5.9 GB" in html
+    assert "What each step costs the PC in memory" in html
+    assert "drop in free physical memory" in html
+
+
+def test_compare_bar_width_follows_the_drop_not_the_tree_peak(tmp_path):
+    # same drop (11000 MB), tree peaks 6000 and 30000 MB: equal bars
+    a = write(tmp_path, "a-20261219-100000.csv", CSV)
+    b = write(tmp_path, "b-20261219-100100.csv", CSV.replace(",6000,", ",30000,"))
+    html = (render(tmp_path, a, b, args=["--compare"]) / "compare-light.html").read_text(
+        encoding="utf-8"
+    )
+    widths = re.findall(r'data-run="[ab]"[^>]*width="([\d.]+)"', html)
+    assert len(widths) == 2 and widths[0] == widths[1]
 
 
 def test_an_older_csv_without_total_ram_still_draws(tmp_path):

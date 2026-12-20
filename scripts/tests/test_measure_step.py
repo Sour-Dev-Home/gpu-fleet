@@ -6,6 +6,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -24,8 +25,16 @@ pytestmark = pytest.mark.skipif(not SHELLS, reason="PowerShell is not installed"
 
 
 @pytest.fixture(params=SHELLS, ids=lambda s: Path(s).stem.lower())
-def shell(request):
+def any_shell(request):
     return request.param
+
+
+@pytest.fixture
+def shell(any_shell):
+    # measure-step.ps1 reads Windows performance counters: every test that runs it for real is Windows-only
+    if sys.platform != "win32":
+        pytest.skip("measure-step.ps1 is Windows-only")
+    return any_shell
 
 
 def ps_quote(s):
@@ -271,3 +280,12 @@ def test_a_sample_slower_than_the_interval_is_reported(shell, tmp_path):
     assert r.returncode == 0, r.stdout + r.stderr
     summary = next(ln for ln in r.stdout.splitlines() if ln.startswith("measure-step:"))
     assert "longer than the 0.01 s interval" in summary
+
+
+def test_it_refuses_clearly_when_not_on_windows(any_shell, tmp_path):
+    # on Windows the script's own test hook pretends; elsewhere (CI's Linux) the real check fires
+    env = {**os.environ, "MEASURE_STEP_TEST_PRETEND_NOT_WINDOWS": "1"}
+    r = run_script(any_shell, tmp_path, ["-OutDir", ps_quote(tmp_path), "--", "whatever"], env=env)
+    assert r.returncode != 0
+    assert "needs Windows" in r.stdout + r.stderr
+    assert not list(tmp_path.glob("*.csv"))
