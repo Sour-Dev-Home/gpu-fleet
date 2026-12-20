@@ -197,7 +197,14 @@ def test_a_follow_up_for_a_job_this_relay_submitted_is_posted(tmp_path, env, pos
         agent.main(["relay", "--profile", "metaphor", "--hours", "0.01"], env, sleep, t.clock) == 0
     )
     assert len(posted) == 2 and posted[1]["pinned_to"] == "laptop"
-    assert result(tmp_path, "f")["job_id"] == posted[1]["job_id"]
+    assert result(tmp_path, "f") == {
+        "job_id": posted[1]["job_id"],
+        "in_reply_to": hashlib.sha256(
+            json.dumps(
+                {"kind": "follow_up", "job_id": posted[0]["job_id"], "message": "again"}
+            ).encode()
+        ).hexdigest(),
+    }
 
 
 @pytest.mark.parametrize(
@@ -930,3 +937,101 @@ def test_a_failed_status_poll_prints_its_type_once_per_job_and_type_and_never_a_
     assert err.count("fleet-agent: status poll failed: TransferError\n") == 1
     assert err.count("fleet-agent: status poll failed: KeyError\n") == 1
     assert "secret-brief-marker" not in err
+
+
+def test_a_planted_sidecar_job_id_is_not_a_job_this_relay_submitted(
+    tmp_path, env, posted, monkeypatch
+):
+    """I1: recovery polls a sidecar's job id, but a follow-up for it is refused and nothing is posted."""
+    jid = "agent-" + "a" * 20
+    plant_claim(tmp_path, "a", job_id=jid)
+    asked = []
+
+    def job_states(base_url, token, ids, *, sign, allow_http=False):
+        asked.append(ids[0])
+        return [{"job_id": ids[0], "state": "leased"}]
+
+    monkeypatch.setattr(transfer, "job_states", job_states)
+    request(tmp_path, "f", {"kind": "follow_up", "job_id": jid, "message": "hi"})
+    relay(env, hours="0.05")
+    assert posted == []
+    assert "this relay" in result(tmp_path, "f")["error"]
+    assert set(asked) == {jid}  # still status-polled
+
+
+def test_only_max_jobs_recovered_ids_are_polled_but_every_claim_is_filed(
+    tmp_path, env, posted, monkeypatch
+):
+    """I1: the cap on polled recovered ids."""
+    ids = {n: "agent-" + str(n) * 20 for n in (1, 2, 3)}
+    for n, jid in ids.items():
+        plant_claim(tmp_path, f"r{n}", job_id=jid, uid=str(n) * 32)
+    asked = []
+
+    def job_states(base_url, token, ids_, *, sign, allow_http=False):
+        asked.append(ids_[0])
+        return [{"job_id": ids_[0], "state": "leased"}]
+
+    monkeypatch.setattr(transfer, "job_states", job_states)
+    relay(env, "--max-jobs", "2", hours="0.05")
+    assert set(asked) == {ids[1], ids[2]}
+    for n in (1, 2, 3):
+        assert result(tmp_path, f"r{n}")["job_id"] == ids[n]
+    assert list((tmp_path / "queue" / "work").iterdir()) == []
+
+
+def test_a_lone_sidecar_is_deleted_not_filed_and_a_state_name_is_refused(tmp_path, env, posted):
+    """M1: work/<uid>--x.state.json with no claim; a request named foo.state."""
+    work = tmp_path / "queue" / "work"
+    work.mkdir(parents=True)
+    (work / f"{UID}--x.state.json").write_text(json.dumps({"job_id": "agent-" + "a" * 20}))
+    request(tmp_path, "foo.state", submit_doc())
+    relay(env)
+    assert posted == []
+    assert list(work.iterdir()) == []
+    done = tmp_path / "queue" / "done"
+    assert not list(done.glob("x*"))
+    assert not list(done.glob("foo.state*"))
+    (res,) = done.glob("rejected-*.result.json")
+    assert "request name" in json.loads(res.read_text())["error"]
+
+
+def test_a_sidecar_that_cannot_be_written_posts_nothing_and_keeps_the_attempt_count(
+    tmp_path, env, posted, monkeypatch
+):
+    """M3: the work/ write raises OSError once; request a is a file error, and with --max-jobs 1 b still posts."""
+    real = agent._atomic_json
+    calls = []
+
+    def flaky(path, doc):
+        if path.parent.name == "work" and not calls:
+            calls.append(path)
+            raise OSError("disk says no")
+        real(path, doc)
+
+    monkeypatch.setattr(agent, "_atomic_json", flaky)
+    request(tmp_path, "a", submit_doc())
+    request(tmp_path, "b", submit_doc())
+    relay(env, "--max-jobs", "1")
+    assert result(tmp_path, "a")["error"] == "file error: OSError"
+    assert "job_id" not in result(tmp_path, "a")
+    assert len(posted) == 1 and result(tmp_path, "b")["job_id"] == posted[0]["job_id"]
+
+
+def test_the_request_is_parsed_from_the_bytes_that_were_hashed(tmp_path, env, posted, monkeypatch):
+    """M4: the claim changes after the first read; in_reply_to and the post both stay the bytes read."""
+    sent = request(tmp_path, "a", submit_doc())
+    sha = hashlib.sha256(sent.read_bytes()).hexdigest()
+    real = agent._parse_request
+
+    def swapped(arg):
+        (claim,) = (tmp_path / "queue" / "work").glob("*--a.json")
+        claim.write_text(json.dumps(submit_doc(brief="changed after the read")))
+        return real(arg)
+
+    monkeypatch.setattr(agent, "_parse_request", swapped)
+    relay(env)
+    assert len(posted) == 1
+    assert result(tmp_path, "a")["in_reply_to"] == sha
+    out = list((tmp_path / "out").glob("*.json"))
+    assert len(out) == 1 and "changed after the read" not in out[0].read_text()

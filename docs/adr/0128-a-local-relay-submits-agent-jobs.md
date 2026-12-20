@@ -21,7 +21,7 @@ The admin token can also cancel jobs and do every other admin call, so handing i
    Two kinds:
    - `{"kind": "submit", "brief": "<text>", "base": "<40 hex>", "profile": "metaphor"}`, plus the optional
      `requires`, `serial_group` and `model` that `submit` takes;
-   - `{"kind": "follow_up", "job_id": "agent-...", "message": "<text>"}`, only for a job this relay submitted.
+   - `{"kind": "follow_up", "job_id": "agent-...", "message": "<text>"}`, only for a job this relay posted in this run (not one recovered from an earlier run).
 3. The relay applies the same checks as `submit` (40-hex base, brief at most 1 MiB of non-empty UTF-8, `requires`
    names, model), plus its own limits:
    - the profile must be one given with `--profile` at start (repeatable);
@@ -33,12 +33,15 @@ The admin token can also cancel jobs and do every other admin call, so handing i
    `queue/done/<name>.result.json` with the job id or the reason it refused, plus `in_reply_to` (the sha256 of the
    request's bytes, so a session can confirm a result is for its own request), then moves the claim to
    `queue/done/`. A refusal never posts anything.
-   - Names are 1-100 of `A-Z a-z 0-9 . _ -`, not ending in `.result`. A bad name gets `rejected-<8 hex>`, a reused
+   - Names are 1-100 of `A-Z a-z 0-9 . _ -`, not ending in `.result` or `.state`. A bad name gets `rejected-<8 hex>`, a reused
      name `<name>-dup-<8 hex>`; an existing result is never overwritten.
    - If the post raises or gets no answer, the result carries the job id and an `unconfirmed` error; the job may
      exist, and it is status-polled like any other.
    - If the relay dies or filing fails, the claim stays. At the next start each leftover claim is filed as
-     `{"error": "interrupted: ...", "job_id": <if known>}` and is never re-posted.
+     `{"error": "interrupted: ...", "job_id": <if known>}` and is never re-posted. A recovered job id is
+     status-polled only (at most `--max-jobs` of them) and is never a follow-up target: follow-ups are accepted
+     only for jobs this relay posted in this run, because a same-user process can plant a sidecar. A sidecar with
+     no claim is deleted; request names ending in `.result` or `.state` are refused.
    - Result and status files are written to a random, exclusively created temp name and renamed over the target; a
      link at the target is refused.
 5. Hand-backs still arrive in the inbox (`inbox/<job_id>.json`, ADR 0117), which a session reads without any token.

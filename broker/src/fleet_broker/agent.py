@@ -263,13 +263,11 @@ def _atomic_json(path: Path, doc: dict) -> None:
         raise
 
 
-def _parse_request(path: Path) -> dict:
-    """A queue file's request, or ValueError with a fixed reason: the file's content is derived text and is never
-    echoed, not even in a parse error."""
-    try:
-        raw = _read_small(path, MAX_REQUEST_BYTES)
-    except OSError:
-        raise ValueError("the request file is unreadable or over the size limit") from None
+def _parse_request(raw: bytes | None) -> dict:
+    """A queue file's request from the bytes read once (None: unreadable or too big), or ValueError with a fixed
+    reason: the file's content is derived text and is never echoed, not even in a parse error."""
+    if raw is None or len(raw) > MAX_REQUEST_BYTES:
+        raise ValueError("the request file is unreadable or over the size limit")
     try:
         doc = json.loads(raw.decode("utf-8"))
     except (ValueError, RecursionError):  # UnicodeDecodeError is a ValueError
@@ -313,21 +311,28 @@ _CLAIM = re.compile(
     r"([0-9a-f]{32})--([A-Za-z0-9._-]{1,106})\.json"
 )  # work/<uuid>--<name>[.state].json
 _JOB_ID = re.compile(r"agent-[0-9a-f]{20}")
+
+
+def _valid_name(name: str) -> bool:
+    """A request name the relay serves: .result and .state are its own file kinds, never a request's name."""
+    return bool(_REQUEST_NAME.fullmatch(name)) and not name.endswith((".result", ".state"))
+
+
 _HASH_LIMIT = 10 * MAX_REQUEST_BYTES
+
+
+def _read_plain(p: Path) -> bytes | None:
+    """A plain file's bytes, read once, or None if it is no plain file, unreadable or too big."""
+    try:
+        return _read_small(p, _HASH_LIMIT) if _plain_file(p) else None
+    except OSError:
+        return None
 
 
 def _sha256_file(p: Path) -> str | None:
     """sha256 of a plain file's bytes (a result's in_reply_to), or None if it is no plain file or too big."""
-    try:
-        if not _plain_file(p) or p.stat().st_size > _HASH_LIMIT:
-            return None
-        h = hashlib.sha256()
-        with p.open("rb") as f:
-            while chunk := f.read(1 << 20):
-                h.update(chunk)
-    except OSError:
-        return None
-    return h.hexdigest()
+    raw = _read_plain(p)
+    return None if raw is None else hashlib.sha256(raw).hexdigest()
 
 
 def _known_job_id(side: Path) -> str | None:
@@ -378,7 +383,12 @@ class _Relay:
         self.status = self.queue / "status"
         self.work = self.queue / "work"  # claimed requests: relay-owned, one uuid name each
         self.attempts = 0  # posts tried, counted before the post: --max-jobs limits these
-        self.jobs: list[str] = []  # the ids this relay posted (or may have), in order
+        self.jobs: list[
+            str
+        ] = []  # the ids this relay posted (or may have) in this run: follow-up targets
+        self.recovered: list[
+            str
+        ] = []  # ids from old sidecars, at most --max-jobs: polled, never follow-up targets
         self.finished: set[str] = set()  # ids whose last status is final
         self.sidecar: Path | None = None  # the claim in hand's state file (job id, once known)
         self.attempted: str | None = (
@@ -411,9 +421,10 @@ class _Relay:
         if self.attempts >= self.a.max_jobs:
             raise Refused(f"the relay's --max-jobs ({self.a.max_jobs}) is reached; restart it")
 
-    def handle(self, path: Path) -> str:
-        """The job id, or raises a refusal; the broker is called only after every check has passed."""
-        doc = _parse_request(path)
+    def handle(self, raw: bytes | None) -> str:
+        """The job id, or raises a refusal; the broker is called only after every check has passed. `raw` is the
+        claim's bytes, read once: the same buffer that was hashed."""
+        doc = _parse_request(raw)
         if doc["kind"] == "follow_up":
             if doc["job_id"] not in self.jobs:
                 raise Refused("job_id is not a job this relay submitted in this run")
@@ -430,17 +441,17 @@ class _Relay:
         return _submit_job(self.env, text, doc["base"], profile, model, requires,
                            doc.get("serial_group"), self._attempt)  # fmt: skip
 
-    def _outcome(self, claimed: Path, valid: bool) -> tuple[dict, str]:
+    def _outcome(self, raw: bytes | None, plain: bool, valid: bool) -> tuple[dict, str]:
         """The result document and the stdout line. Never raises except _Unsafe; reasons are fixed text or a type name."""
         self.attempted = None
         try:
             if not valid:
                 raise Refused(
-                    "the request name is not 1-100 of A-Z a-z 0-9 . _ - (not .result at the end)"
+                    "the request name is not 1-100 of A-Z a-z 0-9 . _ - (not .result or .state at the end)"
                 )
-            if not _plain_file(claimed):
+            if not plain:
                 raise Refused("the request is not a plain file")
-            job_id = self.handle(claimed)
+            job_id = self.handle(raw)
             self.jobs.append(job_id)
             return {"job_id": job_id}, job_id
         except _Unsafe:
@@ -476,7 +487,7 @@ class _Relay:
         the next start recovers it."""
         self.check_dirs()
         name = path.name[: -len(".json")]
-        valid = bool(_REQUEST_NAME.fullmatch(name)) and not name.endswith(".result")
+        valid = _valid_name(name)
         base = f"{uuid.uuid4().hex}--{name if valid else 'rejected'}"
         claimed = self.work / f"{base}.json"
         self.sidecar = self.work / f"{base}.state.json"
@@ -484,13 +495,15 @@ class _Relay:
             os.replace(path, claimed)
         except OSError:
             return  # held by another reader or gone: nothing was posted, the next scan tries again
-        in_reply_to = _sha256_file(claimed)
+        plain = _plain_file(claimed)
+        raw = _read_plain(claimed)  # read once: the hash and the parse use this same buffer
+        in_reply_to = None if raw is None else hashlib.sha256(raw).hexdigest()
         key = name if valid else f"rejected-{uuid.uuid4().hex[:8]}"
         shown = name if valid else "<invalid name>"
         taken = valid and self._taken(name)
         if taken:  # never overwrite an earlier request's result
             key = f"{name}-dup-{uuid.uuid4().hex[:8]}"
-        outcome, line = self._outcome(claimed, valid and not taken)
+        outcome, line = self._outcome(raw, plain, valid and not taken)
         if taken:
             outcome, line = (
                 {"error": "a request with this name was served before; use a unique name"},
@@ -526,8 +539,13 @@ class _Relay:
             if m:
                 by_uid.setdefault(m.group(1), []).append((m.group(2), p))
         for files in by_uid.values():
+            claims = [f for f in files if not f[0].endswith(".state")]
+            if not claims:  # a sidecar alone is no request: it is deleted, never filed
+                for _, p in files:
+                    _remove(p)
+                continue
             stem, claim = min(
-                files, key=lambda f: len(f[0])
+                claims, key=lambda f: len(f[0])
             )  # the sidecar is the claim's stem + ".state"
             side = next((p for s, p in files if s == f"{stem}.state"), None)
             self._recover_one(stem, claim, side)
@@ -537,8 +555,9 @@ class _Relay:
         outcome: dict = {"error": _INTERRUPTED, "in_reply_to": _sha256_file(claim)}
         if job_id is not None:
             outcome = {"job_id": job_id, **outcome}
-            self.jobs.append(job_id)
-        valid = bool(_REQUEST_NAME.fullmatch(stem)) and not stem.endswith(".result")
+            if len(self.recovered) < self.a.max_jobs:  # status only, never a follow-up target
+                self.recovered.append(job_id)
+        valid = _valid_name(stem)
         if stem == "rejected" or not valid:
             key = f"rejected-{uuid.uuid4().hex[:8]}"
         elif self._taken(stem):
@@ -570,7 +589,7 @@ class _Relay:
             self.serve(path)
 
     def poll_status(self) -> None:
-        for job_id in self.jobs:
+        for job_id in [*self.jobs, *self.recovered]:
             if job_id in self.finished:
                 continue
             try:

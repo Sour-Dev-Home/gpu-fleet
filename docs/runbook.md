@@ -1423,7 +1423,9 @@ inbox.
 
 If the relay dies, or filing a result fails, the claim stays in `queue/work/`. At the next start each leftover claim
 is filed as `{"error": "interrupted: it may have been posted; check queue/status or fleet-agent list --offline",
-"job_id": ...}` (the job id only if it was recorded before the post) and is never posted again. Result and status
+"job_id": ...}` (the job id only if it was recorded before the post) and is never posted again. A recovered job id is
+polled for status only (at most `--max-jobs` of them); to follow it up, use `fleet-agent follow-up` by hand, because the
+relay accepts follow-ups only for jobs it posted in this run. Result and status
 files are written under a random temp name and renamed over the target, and a target that is a link is refused.
 Accepted residual: a loop running as the same user that swaps a folder for a junction between the relay's link check
 and its write can still win a tiny window. Such a process can already write those files directly; the relay only has to
