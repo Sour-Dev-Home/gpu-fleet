@@ -87,6 +87,7 @@ if mode in ("decision", "bad-decision"):
         Path("githooks/pre-commit").write_text(
             f"#!/bin/sh\n{body}\n", encoding="utf-8", newline="\n"
         )
+        Path("githooks/pre-commit").chmod(0o755)  # git on Linux skips a hook that is not executable
     decision = {"question": "Use the cheap or the exact method?", "options": ["cheap", "exact"],
                 "recommendation": "exact", "context": "exact costs two more hours"}  # fmt: skip
     if mode == "bad-decision":
