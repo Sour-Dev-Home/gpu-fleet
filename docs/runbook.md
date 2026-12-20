@@ -675,8 +675,10 @@ command's exit code passes through. Unknown step names exit 2.
 - **Add a step:** measure it with `measure-step.ps1` (above, on the machine and alone first), then add a row to
   `observability/step-costs.json`: `measured_mb` (the CSV's drop in free memory), `cost_mb` (`measured_mb` x 1.2,
   rounded up to 100), `source` (CSV name and machine) and `patterns` (regexes the guard tries on one command with
-  wrappers removed). `scripts/tests/test_heavy.py` checks the rule. Not yet measured, so refused: Ghidra, the Metaphor
-  mod's own check script.
+  wrappers removed). `scripts/tests/test_heavy.py` checks the rule. Not yet measured, so refused: Ghidra.
+- **Per-repo check steps.** `check.sh` is the same command in gpu-fleet (`check-full`) and the Metaphor mod
+  (`mod-check-full`, 5000 MB). The guard picks by each step's `repo_marker` file at the repo root (found from the hook's
+  `cwd`, moved by a leading `cd <dir> &&`); when it cannot tell, it suggests `mod-check-full`. It denies either way.
 - **The guard hook** `scripts/hooks/heavy_guard.py` denies a Bash or PowerShell command that matches a step pattern and
   does not start with the gate (after any `cd ... &&`). It fails open (an error allows the command and prints one line to
   stderr). Known misses, by design (a borderline case is allowed, not blocked): a heredoc body is not scanned, so a

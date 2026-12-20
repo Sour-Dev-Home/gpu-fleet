@@ -11,8 +11,11 @@ ROOT = Path(__file__).resolve().parents[2]
 HOOK = ROOT / "scripts" / "hooks" / "heavy_guard.py"
 
 
-def run_hook(stdin, tool="Bash", raw=False):
-    payload = stdin if raw else json.dumps({"tool_name": tool, "tool_input": {"command": stdin}})
+def run_hook(stdin, tool="Bash", raw=False, cwd=None):
+    body = {"tool_name": tool, "tool_input": {"command": stdin}}
+    if cwd is not None:
+        body["cwd"] = str(cwd)
+    payload = stdin if raw else json.dumps(body)
     return subprocess.run(
         [sys.executable, str(HOOK)],
         input=payload,
@@ -132,3 +135,132 @@ def test_fails_open_when_costs_file_is_missing(tmp_path):
     )
     assert (r.returncode, r.stdout.strip()) == (0, "")
     assert r.stderr.strip().count("\n") == 0 and "heavy_guard" in r.stderr
+
+
+def fake_repo(base, name, marker, git_file=False):
+    repo = base / name
+    (repo / "scripts").mkdir(parents=True)
+    if git_file:
+        (repo / ".git").write_text("gitdir: elsewhere\n", encoding="utf-8")
+    else:
+        (repo / ".git").mkdir()
+    m = repo / marker
+    m.parent.mkdir(parents=True, exist_ok=True)
+    m.write_text("x", encoding="utf-8")
+    return repo
+
+
+def reason_of(r):
+    return json.loads(r.stdout)["hookSpecificOutput"]["permissionDecisionReason"]
+
+
+def suggested(reason):
+    return (
+        "mod-check-full"
+        if "mod-check-full" in reason
+        else "check-full"
+        if "check-full" in reason
+        else None
+    )
+
+
+def test_check_sh_in_mod_repo_suggests_mod_check_full(tmp_path):
+    repo = fake_repo(tmp_path, "mod", "Metaphor.slnx", git_file=True)
+    r = run_hook("scripts/check.sh full", cwd=repo / "scripts")
+    assert denied(r) and suggested(reason_of(r)) == "mod-check-full"
+
+
+def test_check_sh_in_fleet_repo_suggests_check_full(tmp_path):
+    repo = fake_repo(tmp_path, "fleet", "observability/step-costs.json")
+    r = run_hook("scripts/check.sh full", cwd=repo)
+    assert denied(r) and suggested(reason_of(r)) == "check-full"
+
+
+def test_cd_into_mod_repo_from_elsewhere_suggests_mod_check_full(tmp_path):
+    mod = fake_repo(tmp_path, "mod", "Metaphor.slnx")
+    other = fake_repo(tmp_path, "fleet", "observability/step-costs.json")
+    r = run_hook(f'cd "{mod.as_posix()}" && scripts/check.sh full', cwd=other)
+    assert denied(r) and suggested(reason_of(r)) == "mod-check-full"
+
+
+def test_cd_relative_into_fleet_repo_suggests_check_full(tmp_path):
+    fake_repo(tmp_path, "fleet", "observability/step-costs.json")
+    mod = fake_repo(tmp_path, "mod", "Metaphor.slnx")
+    r = run_hook("cd ../fleet && scripts/check.sh full", cwd=mod)
+    assert denied(r) and suggested(reason_of(r)) == "check-full"
+
+
+FLEET_MARKER = "observability/step-costs.json"
+
+
+def test_git_file_worktree_of_fleet_suggests_check_full(tmp_path):
+    repo = fake_repo(tmp_path, "fleet-wt", FLEET_MARKER, git_file=True)
+    r = run_hook("scripts/check.sh full", cwd=repo / "scripts")
+    assert denied(r) and suggested(reason_of(r)) == "check-full"
+
+
+def test_cd_absolute_into_fleet_from_mod_suggests_check_full(tmp_path):
+    mod = fake_repo(tmp_path, "mod", "Metaphor.slnx")
+    fleet = fake_repo(tmp_path, "fleet", FLEET_MARKER)
+    r = run_hook(f'cd "{fleet.as_posix()}" && scripts/check.sh full', cwd=mod)
+    assert denied(r) and suggested(reason_of(r)) == "check-full"
+
+
+def test_deep_cwd_in_fleet_suggests_check_full(tmp_path):
+    fleet = fake_repo(tmp_path, "fleet", FLEET_MARKER)
+    deep = fleet / "a" / "b" / "c" / "d"
+    deep.mkdir(parents=True)
+    r = run_hook("scripts/check.sh full", cwd=deep)
+    assert denied(r) and suggested(reason_of(r)) == "check-full"
+
+
+def test_nested_dir_without_git_uses_parent_repo(tmp_path):
+    fleet = fake_repo(tmp_path, "fleet", FLEET_MARKER)
+    nested = fleet / "x" / "y"
+    nested.mkdir(parents=True)
+    r = run_hook("scripts/check.sh full", cwd=nested)
+    assert denied(r) and suggested(reason_of(r)) == "check-full"
+
+
+@pytest.mark.parametrize(
+    "target",
+    ["$X", "~", "`x`", "-", "nope", "//host/share/x", "\\\\host\\share\\x"],
+)
+def test_unresolvable_cd_target_falls_back_to_mod_check_full(tmp_path, target):
+    fleet = fake_repo(tmp_path, "fleet", FLEET_MARKER)
+    for literal in ("$X", "~", "`x`"):  # real dirs, so only the character check can reject them
+        (fleet / literal).mkdir(exist_ok=True)
+    r = run_hook(f"cd {target} && scripts/check.sh full", cwd=fleet)
+    assert denied(r) and suggested(reason_of(r)) == "mod-check-full"
+
+
+@pytest.mark.parametrize("second", ["cd sub", "Set-Location sub", "Push-Location sub", "pushd sub"])
+def test_second_cd_falls_back_to_mod_check_full(tmp_path, second):
+    fleet = fake_repo(tmp_path, "fleet", FLEET_MARKER)
+    (fleet / "sub").mkdir()
+    r = run_hook(f"cd . && {second} && scripts/check.sh full", cwd=fleet)
+    assert denied(r) and suggested(reason_of(r)) == "mod-check-full"
+
+
+@pytest.mark.parametrize("cd", ["cd", "set-location", "push-location", "pushd"])
+def test_unwrap_treats_every_cd_alias_as_no_program(cd):
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("heavy_guard_mod", HOOK)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    assert mod.unwrap([cd, "somewhere"], {}, 0) == (None, None)
+
+
+@pytest.mark.parametrize("case", ["no_cwd", "no_git", "no_marker"])
+def test_unknown_repo_suggests_mod_check_full(tmp_path, case):
+    cwd = None
+    if case == "no_git":
+        (tmp_path / "plain").mkdir()
+        cwd = tmp_path / "plain"
+    if case == "no_marker":
+        repo = tmp_path / "bare"
+        (repo / ".git").mkdir(parents=True)
+        cwd = repo
+    r = run_hook("scripts/check.sh full", cwd=cwd)
+    assert denied(r) and suggested(reason_of(r)) == "mod-check-full"

@@ -5,6 +5,15 @@
       "measured_mb": 2495,
       "cost_mb": 3000,
       "source": "check-full-20261219-192219.csv (desktop)",
+      "repo_marker": "observability/step-costs.json",
+      "patterns": ["^(\\S*[\\\\/])?check\\.sh(\\s|$)"]
+    },
+    "mod-check-full": {
+      "measured_mb": 4130,
+      "cost_mb": 5000,
+      "source": "laptop-mod-check-full-20261219-234918.csv (laptop, mod commit 45ae27d8, passed, 919 s)",
+      "note": "Measured on the laptop with the mod's internal dotnet build uncapped. Same command text as check-full (scripts/check.sh full); the guard tells them apart by repo_marker.",
+      "repo_marker": "Metaphor.slnx",
       "patterns": ["^(\\S*[\\\\/])?check\\.sh(\\s|$)"]
     },
     "dotnet": {

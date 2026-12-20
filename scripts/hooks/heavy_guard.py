@@ -24,7 +24,7 @@ PYTHONS = {"python", "python3", "py"}
 PASSTHROUGH = {"time", "nohup", "command", "exec"}  # env and timeout have their own handling
 TIMEOUT_VALUE_FLAGS = {"-k", "-s", "--kill-after", "--signal"}
 KEYWORDS = {"then", "do", "else", "elif", "if", "while", "until", "!"}
-CD = {"cd", "set-location", "pushd", "sl"}
+CD = {"cd", "set-location", "push-location", "pushd", "sl"}
 GATE = {"heavy", "heavy.ps1", "heavy.py"}
 FLAGS_WITH_VALUE = {"-executionpolicy", "-ep", "-workingdirectory", "-wd"}
 COMMAND_FLAGS = {"-c", "-lc", "-command", "-cm"}
@@ -132,7 +132,8 @@ def unwrap(toks, steps, depth):
 
 
 def match_step(command, steps, depth=0):
-    """The step name of the first segment that is heavy and not wrapped, else None."""
+    """The step names matching the first segment that is heavy and not wrapped (several when two repos share a
+    command, like check.sh), else None."""
     for seg in split_segments(command):
         rest, found = unwrap(tokens_of(seg), steps, depth)
         if found:
@@ -141,10 +142,68 @@ def match_step(command, steps, depth=0):
             continue
         # The program by its file name, so a quoted path with spaces still meets the patterns.
         norm = " ".join([re.split(r"[\\/]", unquote(rest[0]))[-1], *rest[1:]])
-        for name, step in steps.items():
-            if any(re.search(p, norm, re.IGNORECASE) for p in step["patterns"]):
-                return name
+        names = [
+            n
+            for n, st in steps.items()
+            if any(re.search(p, norm, re.IGNORECASE) for p in st["patterns"])
+        ]
+        if names:
+            return names
     return None
+
+
+CD_PREFIX = re.compile(
+    r"""^\s*(?:cd|set-location|push-location|pushd)\s+(?:-(?:path|literalpath)\s+)?("[^"]+"|'[^']+'|[^\s;&|]+)\s*(?:&&|;)""",
+    re.IGNORECASE,
+)
+
+
+SECOND_CD = re.compile(
+    r"(?:^|[;&|(])\s*(?:cd|set-location|push-location|pushd|sl)\b", re.IGNORECASE
+)
+
+
+def repo_root(cwd, command):
+    """The nearest directory holding .git (folder or file) from the hook's cwd, moved first by a leading
+    `cd <dir> &&`. None when unknown."""
+    if not isinstance(cwd, str) or not cwd:
+        return None
+    start = Path(cwd)
+    m = CD_PREFIX.match(command)
+    if m:
+        target = unquote(m.group(1))
+        if target == "-" or any(c in target for c in "$~`"):
+            return None  # the shell would expand it to somewhere we cannot know
+        if target.startswith(("\\\\", "//")):
+            return None  # UNC: never touch the filesystem, an unreachable host can hang
+        if SECOND_CD.search(command[m.end() :]):
+            return None  # a later cd moves again
+        target = re.sub(r"^/([A-Za-z])/", r"\1:/", target)  # Git Bash /c/x -> c:/x
+        start = start / target  # an absolute target replaces the base
+        if not start.is_dir():
+            return None
+    start = start.resolve()
+    for d in (start, *start.parents):
+        if (d / ".git").exists():
+            return d
+    return None
+
+
+def pick_step(names, steps, cwd, command):
+    """One step from the matches. Two or more: the one whose repo_marker exists at the repo root; when that cannot
+    be told, the most expensive (the safe suggestion)."""
+    if len(names) == 1:
+        return names[0]
+    try:
+        root = repo_root(cwd, command)
+        if root:
+            for n in names:
+                marker = steps[n].get("repo_marker")
+                if marker and (root / marker).exists():
+                    return n
+    except Exception as e:  # noqa: BLE001  the lookup must never block; fall back to the safe choice
+        print(f"heavy_guard: repo lookup failed ({type(e).__name__}: {e})", file=sys.stderr)
+    return max(names, key=lambda n: steps[n]["cost_mb"])
 
 
 def deny(step):
@@ -175,9 +234,9 @@ def main():
     if not isinstance(command, str):
         raise TypeError("tool_input.command is not a string")
     steps = json.loads(COSTS_FILE.read_text(encoding="utf-8"))["steps"]
-    step = match_step(command, steps)
-    if step:
-        deny(step)
+    names = match_step(command, steps)
+    if names:
+        deny(pick_step(names, steps, data.get("cwd"), command))
 
 
 if __name__ == "__main__":

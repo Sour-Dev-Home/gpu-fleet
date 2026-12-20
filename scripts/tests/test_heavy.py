@@ -278,13 +278,40 @@ def test_a_dead_dotnet_entry_does_not_block_shutdown(tmp_path):
 def test_step_costs_schema_and_rule():
     assert COSTS, "no steps"
     for name, s in COSTS.items():
-        assert set(s) == {"measured_mb", "cost_mb", "source", "patterns"}, name
+        assert (
+            {"measured_mb", "cost_mb", "source", "patterns"}
+            <= set(s)
+            <= {
+                "measured_mb",
+                "cost_mb",
+                "source",
+                "patterns",
+                "repo_marker",
+                "note",
+            }
+        ), name
         assert isinstance(s["measured_mb"], int) and s["measured_mb"] > 0, name
         expected = (
             -(-(s["measured_mb"] * 12) // 1000) * 100
         )  # ceil(measured * 1.2 / 100) * 100, in integers
         assert s["cost_mb"] == expected, name
         assert "csv" in s["source"] and s["patterns"], name
+
+
+def test_mod_check_full_row():
+    s = COSTS["mod-check-full"]
+    assert (s["measured_mb"], s["cost_mb"]) == (4130, 5000)
+    assert "laptop" in s["source"] and "laptop-mod-check-full-20261219-234918.csv" in s["source"]
+    assert (
+        s["repo_marker"] == "Metaphor.slnx"
+        and COSTS["check-full"]["repo_marker"] == "observability/step-costs.json"
+    )
+
+
+def test_mod_check_full_is_admitted_and_run(tmp_path):
+    r = run_gate(tmp_path, 20000, "mod-check-full", *OK)
+    assert (r.returncode, "ran" in r.stdout) == (0, True)
+    assert ledger(tmp_path) == []
 
 
 def test_step_costs_patterns_compile():
