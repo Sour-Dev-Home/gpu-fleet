@@ -283,7 +283,8 @@ step 4 of the GCP README (`44 True`): a stray newline makes the broker reject it
 `admin_token_version` (the Grafana token and the legacy worker token have `grafana_token_version` and
 `worker_token_version`, rotated the same way), so a new secret version reaches a revision only through a plan. The
 variable defaults to `latest`; the live stack must pin a number in `$LiveVars` in `scripts/tf-fleet.ps1`. Until
-that number is set, the pin does nothing on the live broker.
+that number is set, the pin does nothing on the live broker. The rotation procedure is the one below, *Rotation with
+the overlap*; there is no other.
 
 *First-time pinning.* Before the first pin, run `gcloud secrets versions describe latest --secret=<secret>
 --format="value(name.basename())"` for each secret and pin that number (it is exactly what `latest` serves now; a
@@ -301,7 +302,7 @@ text sort of version names would put 9 after 10). The plan must show only the ve
 5. Move the callers (`FLEET_ADMIN_TOKEN` in the vault, then each tool that uses it); an authenticated admin call works
    with the new value and still with the old one through `-previous`.
 6. Turn `rotation_in_progress` off; plan and apply (the `-previous` refs go); an admin call with the old value gives 401. The broker has no read-only admin
-   endpoint (all are POST), and auth runs before the handler, so use `POST /jobs/<unknown-id>/cancel`: 401 means the
+   endpoint (all are POST), and auth runs before the handler, so use `POST /jobs/rotation-check/cancel` (any unknown id of 1-200 characters from `A-Za-z0-9._:/+@-`, or a valid token gets 422): 401 means the
    old token is rejected, a 404 means it still works. `/lease` proves nothing for admin tokens (it never accepts them);
    use it only for the old legacy worker token.
 7. Disable the old version, wait one day, destroy it, never the pinned one. Ship the pin change in a PR the same day.
@@ -311,8 +312,8 @@ apply. Disabling the old version ends rollback: earlier revisions that reference
 a disabled version and the revision fails, `gcloud secrets versions enable N --secret=<secret>` and re-apply.
 
 **Last drilled.** Never against the live broker; the overlap logic is unit tested. Local rotation steps are in
-[secrets.md](secrets.md) and were not drilled either. Admin token pinned to a version: never (variable written,
-live pin not set yet).
+[secrets.md](secrets.md) and were not drilled either. Admin token pinned to a version: the pin variable is
+written and tested; the live pin is not set and the rotation drill has not been done.
 
 ## Cloud Run rollback
 
