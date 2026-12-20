@@ -36,6 +36,33 @@ def test_a_bad_brief_names_what_is_wrong(raw, code):
     assert e.value.code == code
 
 
+def test_a_brief_may_come_after_jobs_with_the_after_base():
+    b = parse_brief(brief_bytes("after", after=["agent-1", "agent-2"]))
+    assert (b.base_commit, b.after) == ("after", ("agent-1", "agent-2"))
+    assert parse_brief(brief_bytes(BASE)).after == ()  # a brief without it is as before
+    assert (
+        parse_brief(brief_bytes(BASE, after=["agent-1"])).base_commit == BASE
+    )  # a commit base may name them too
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {},  # "after" with nothing to wait for
+        {"after": []},
+        {"after": "agent-1"},
+        {"after": [1]},
+        {"after": ["../x"]},
+        {"after": ["agent-1", "agent-1"]},
+        {"after": [f"agent-{n}" for n in range(11)]},
+    ],
+)
+def test_the_after_base_needs_a_good_after_list(extra):
+    with pytest.raises(BadBrief) as e:
+        parse_brief(brief_bytes("after", **extra))
+    assert e.value.code in ("after", "base_commit")
+
+
 def test_a_follow_up_brief_parses():
     raw = json.dumps({"schema": "agent-brief-v1", "profile": "demo", "follow_up_of": "agent-1",
                       "message": "fix the conflict", "nonce": "0" * 16}).encode()  # fmt: skip

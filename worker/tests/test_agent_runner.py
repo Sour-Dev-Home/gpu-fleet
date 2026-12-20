@@ -30,12 +30,14 @@ def env(tmp_path, monkeypatch):
 
 
 def make_runner(
-    tmp_path, monkeypatch, mode="ok", clock=time.monotonic, pr_lookup=lambda wt: PR, **profile
-):  # not `setup`: pytest reserves that name
+    tmp_path, monkeypatch, mode="ok", clock=time.monotonic, pr_lookup=lambda wt: PR, wall=None,
+    **profile
+):  # not `setup`: pytest reserves that name  # fmt: skip
     monkeypatch.setenv("FAKE_CLAUDE_MODE", mode)
     repo, base = make_repo(tmp_path)
     profiles = load_profiles(write_profiles(tmp_path / "profiles.json", repo, tmp_path, **profile))
-    runner = make_agent(profiles, pr_lookup=pr_lookup, worker_name="laptop", clock=clock)
+    extra = {"wall": wall} if wall else {}
+    runner = make_agent(profiles, pr_lookup=pr_lookup, worker_name="laptop", clock=clock, **extra)
     return runner, repo, base
 
 
@@ -85,6 +87,11 @@ def test_a_brief_runs_in_its_own_worktree_and_hands_back(env, monkeypatch):
     hb = run(runner, brief_bytes(base))
     wt = env / "wt" / "agent-0123"
     assert git("rev-parse", "--abbrev-ref", "HEAD", cwd=wt) == "agent/agent-0123"
+    assert {"started", "finished", "elapsed_seconds"} <= set(
+        hb
+    )  # ADR 0130; exact values in its own test
+    for key in ("started", "finished", "elapsed_seconds"):
+        del hb[key]
     assert hb == {
         "schema": "agent-handback-v1", "job_id": "agent-0123", "follow_up_of": None, "profile": "demo",
         "model": "claude-sonnet", "pr": {"number": 7, "url": PR["url"]}, "head_commit": git("rev-parse", "HEAD", cwd=wt),
@@ -101,6 +108,34 @@ def test_a_brief_runs_in_its_own_worktree_and_hands_back(env, monkeypatch):
     )
     uuid.UUID(hb["session_id"])
     assert hb["head_commit"] != base  # the agent's commit is on the worktree's branch
+
+
+def test_the_hand_back_says_when_the_job_began_ended_and_how_long_it_took(env, monkeypatch):
+    clock = RunClock(monkeypatch, claude_seconds=125)  # one claude call: 125 s on the job's clock
+    wall = iter([1_800_000_000.0, 1_800_000_127.0, 1_800_000_127.0, 1_800_000_127.0])
+    runner, _repo, base = make_runner(env, monkeypatch, clock=clock, wall=lambda: next(wall))
+    hb = run(runner, brief_bytes(base))
+    assert (hb["started"], hb["finished"], hb["elapsed_seconds"]) == (
+        "2027-01-15T08:00:00+00:00",
+        "2027-01-15T08:02:07+00:00",
+        125.0,
+    )
+
+
+def test_a_failure_hand_back_has_the_times_too(env, monkeypatch):
+    clock = RunClock(monkeypatch, claude_seconds=10)
+    runner, _repo, base = make_runner(env, monkeypatch, mode="crash", clock=clock)
+    hb = run(runner, brief_bytes(base))
+    assert hb["outcome"] == "failed" and hb["elapsed_seconds"] == 10.0
+
+
+def test_a_preflight_failure_hand_back_has_the_times_too(env, monkeypatch):
+    runner, _repo, base = make_runner(
+        env, monkeypatch, preflight=[[sys.executable, "-c", "raise SystemExit(3)"]]
+    )
+    hb = run(runner, brief_bytes(base))
+    assert (hb["reason"], hb["started"] <= hb["finished"]) == ("setup", True)
+    assert hb["elapsed_seconds"] >= 0
 
 
 def test_claude_gets_auto_mode_the_alias_the_config_dir_and_no_fleet_variables(env, monkeypatch):

@@ -6,7 +6,7 @@ import subprocess
 from pathlib import Path
 
 
-def _gh(args: list[str], cwd: Path) -> dict | None:
+def _gh_json(args: list[str], cwd: Path) -> object | None:
     try:
         r = subprocess.run(["gh", *args], cwd=cwd, capture_output=True, text=True, encoding="utf-8",
                            errors="replace", check=False, timeout=60)  # fmt: skip
@@ -15,10 +15,33 @@ def _gh(args: list[str], cwd: Path) -> dict | None:
     if r.returncode != 0:
         return None
     try:
-        doc = json.loads(r.stdout)
+        return json.loads(r.stdout)
     except ValueError:
         return None
+
+
+def _gh(args: list[str], cwd: Path) -> dict | None:
+    doc = _gh_json(args, cwd)
     return doc if isinstance(doc, dict) else None
+
+
+def gh_agent_prs(repo: Path) -> list[dict] | None:
+    """The repo's most recent PRs of any state as [{"number", "state", "head"}], or None when gh cannot say (ADR 0130:
+    a gh error is never "not merged"). A caller picks the agent branches out by name."""
+    doc = _gh_json(
+        ["pr", "list", "--state", "all", "--limit", "300", "--json", "number,state,headRefName"],
+        repo,
+    )
+    if not isinstance(doc, list):
+        return None
+    return [
+        {"number": d["number"], "state": d["state"], "head": d["headRefName"]}
+        for d in doc
+        if isinstance(d, dict)
+        and isinstance(d.get("number"), int)
+        and isinstance(d.get("state"), str)
+        and isinstance(d.get("headRefName"), str)
+    ]
 
 
 def gh_pr(worktree: Path) -> dict | None:

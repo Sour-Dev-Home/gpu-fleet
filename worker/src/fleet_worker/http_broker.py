@@ -174,6 +174,19 @@ class HttpBroker:
             return
         r.raise_for_status()
 
+    def release(self, lease: Lease) -> None:
+        """Give the lease back without a fault (ADR 0130): the job is queued again and no attempt is counted."""
+        r = self._post(
+            "/release", json={"job_id": lease.job.job_id, "lease_token": lease.lease_token}
+        )
+        if r.status_code == 409:
+            raise LeaseLost(lease.job.job_id)
+        if r.status_code in (404, 405):
+            # A broker from before /release: the lease expiring is the old behaviour (the attempt is counted)
+            log.warning("broker has no /release route; the lease will expire instead")
+            return
+        r.raise_for_status()
+
     def complete(
         self, lease: Lease, result_key: str, declared: tuple[str, int] | None = None
     ) -> None:

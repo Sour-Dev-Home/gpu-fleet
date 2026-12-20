@@ -1,0 +1,209 @@
+"""ADR 0130: a worker leases another agent job only while free memory, less the reserve and the unreached peaks of the
+jobs it already runs, covers the next job's predicted peak, and only below the ceiling."""
+
+import json
+import logging
+from pathlib import Path
+
+import pytest
+from fleet_worker.agent import admission
+from fleet_worker.agent.admission import AGENT_TREE_MB, Admission
+from fleet_worker.agent.profile import Profile, load_profiles_from_bytes
+
+COSTS = {
+    "steps": {"heavy": {"cost_mb": 5000}, "light": {"cost_mb": 1000}},
+    "machines": {"box": {"heavy": 4000}},
+}
+
+
+def profile(name="demo", peak_step="heavy"):
+    return Profile(name, Path("r"), Path("w"), Path("c"), peak_step=peak_step)
+
+
+class Free:
+    """The injected free-memory read."""
+
+    def __init__(self, mb):
+        self.mb = mb
+
+    def __call__(self):
+        return self.mb
+
+
+def make(free_mb, *, max_jobs=3, reserve=4096, profiles=None, machine="box"):
+    free = Free(free_mb)
+    profiles = profiles or {"demo": profile()}
+    return Admission(lambda: profiles, max_jobs=max_jobs, reserve_mb=reserve, free=free,
+                     costs=COSTS, machine=machine), free  # fmt: skip
+
+
+NEED = 4000 + AGENT_TREE_MB  # the machine's own number plus the agent tree
+
+
+def test_the_predicted_peak_is_the_peak_step_cost_plus_the_agent_tree():
+    a, _ = make(0)
+    assert a.peak_mb(profile()) == NEED
+    assert (
+        a.peak_mb(profile(peak_step="light")) == 1000 + AGENT_TREE_MB
+    )  # no entry for the box: the top level
+    assert (
+        make(0, machine="other")[0].peak_mb(profile()) == 5000 + AGENT_TREE_MB
+    )  # the highest known
+    assert a.peak_mb(profile(peak_step=None)) == AGENT_TREE_MB
+
+
+def test_an_unknown_step_counts_the_tree_only_and_warns_once(caplog):
+    a, _ = make(0)
+    with caplog.at_level(logging.WARNING):
+        assert a.peak_mb(profile(peak_step="nope")) == AGENT_TREE_MB
+        a.peak_mb(profile(peak_step="nope"))
+    assert [
+        r.getMessage().count("nope") for r in caplog.records if "peak_step" in r.getMessage()
+    ] == [1]
+
+
+def test_admits_at_the_exact_limit_and_holds_one_megabyte_below():
+    assert make(4096 + NEED)[0].admit() is True
+    assert make(4096 + NEED - 1)[0].admit() is False
+
+
+def test_the_reserve_is_subtracted():
+    assert make(NEED + 1000, reserve=1000)[0].admit() is True
+    assert make(NEED + 1000, reserve=1001)[0].admit() is False
+
+
+def test_a_running_jobs_unreached_peak_is_held_back():
+    a, free = make(20000)
+    a.begin("j1")  # the next job's biggest possible peak
+    assert a.unreached_mb() == NEED
+    free.mb = 4096 + 2 * NEED
+    assert a.admit() is True  # room for the second one too
+    free.mb = 4096 + 2 * NEED - 1
+    assert a.admit() is False  # j1 is still counted in full: free memory does not show it yet
+
+
+def test_a_peak_is_dropped_once_the_checks_have_run():
+    a, _ = make(4096 + NEED)  # room for exactly one more job
+    a.begin("j1")
+    assert a.admit() is False  # j1's cost is held
+    a.reached("j1")
+    assert a.unreached_mb() == 0
+    assert a.admit() is True  # free memory now shows j1, so its cost is not subtracted again
+
+
+def test_the_profiles_own_peak_replaces_the_biggest_guess():
+    profiles = {"big": profile("big"), "small": profile("small", peak_step="light")}
+    a, _ = make(20000, profiles=profiles)
+    a.begin("j1")
+    assert a.unreached_mb() == NEED  # not yet known: the biggest
+    a.set_peak("j1", a.peak_mb(profiles["small"]))
+    assert a.unreached_mb() == 1000 + AGENT_TREE_MB
+
+
+def test_set_peak_does_not_bring_a_reached_job_back():
+    a, _ = make(20000)
+    a.begin("j1")
+    a.reached("j1")
+    a.set_peak("j1", 9999)
+    assert a.unreached_mb() == 0
+
+
+def test_a_finished_job_is_forgotten():
+    a, _ = make(20000)
+    a.begin("j1")
+    a.end("j1")
+    assert (a.running(), a.unreached_mb()) == (0, 0)
+    a.end("j1")  # twice is harmless
+
+
+def test_the_ceiling_holds_whatever_the_memory():
+    a, _ = make(10**6, max_jobs=2)
+    a.begin("j1")
+    assert a.admit() is True
+    a.begin("j2")
+    assert a.admit() is False
+    a.reached("j1")
+    a.reached("j2")
+    assert a.admit() is False  # reached or not, two are running
+    a.end("j1")
+    assert a.admit() is True
+
+
+def test_one_info_line_per_change_of_state(caplog):
+    a, free = make(0)
+    with caplog.at_level(logging.INFO):
+        for _ in range(5):
+            a.admit()
+        free.mb = 10**6
+        a.admit()
+        a.admit()
+        free.mb = 0
+        a.admit()
+    lines = [r.getMessage() for r in caplog.records]
+    assert [ln.split(":")[0] for ln in lines] == ["holding", "admitting", "holding"]
+    assert "0 MB free, needs" in lines[0] and str(NEED) in lines[0]
+
+
+def test_an_unreadable_free_memory_holds(caplog):
+    def broken():
+        raise OSError("no reading")
+
+    a = Admission(lambda: {"demo": profile()}, free=broken, costs=COSTS, machine="box")
+    assert a.admit() is False
+
+
+def test_the_free_read_works_here():
+    assert admission.free_mb() > 0
+
+
+def test_the_reserve_comes_from_the_environment():
+    assert admission.reserve_mb({}) == 4096
+    assert admission.reserve_mb({"FLEET_GATE_RESERVE_GB": "1.5"}) == 1536
+    with pytest.raises(SystemExit):
+        admission.reserve_mb({"FLEET_GATE_RESERVE_GB": "lots"})
+
+
+def test_the_cost_lookup_matches_the_gates():
+    assert admission.step_cost(COSTS, "heavy", "BOX") == 4000
+    assert admission.step_cost(COSTS, "heavy", "other") == 5000
+    assert admission.step_cost(COSTS, "light", "box") == 1000
+    assert admission.step_cost(COSTS, "zzz", "box") is None
+    assert admission.step_cost({"steps": {"a": {"cost_mb": 3}}}, "a", "x") == 3
+
+
+def test_the_repos_step_costs_file_is_found_and_has_the_laptop_number():
+    doc = admission.load_costs({})
+    assert admission.step_cost(doc, "mod-check-full", "laptop") == 5000
+
+
+def test_a_missing_costs_file_warns_and_gives_an_empty_document(tmp_path, caplog):
+    with caplog.at_level(logging.WARNING):
+        assert admission.load_costs({"FLEET_STEP_COSTS": str(tmp_path / "nope.json")}) == {}
+    assert "unreadable" in caplog.text
+
+
+def test_costs_are_read_from_fleet_step_costs(tmp_path):
+    p = tmp_path / "c.json"
+    p.write_text(json.dumps(COSTS), encoding="utf-8")
+    assert admission.load_costs({"FLEET_STEP_COSTS": str(p)}) == COSTS
+
+
+def test_a_profile_may_name_its_peak_step():
+    raw = {"profiles": {"demo": {"repo": "r", "worktrees": "w", "claude_config_dir": "c",
+                                 "peak_step": "mod-check-full"}}}  # fmt: skip
+    assert load_profiles_from_bytes(json.dumps(raw).encode())["demo"].peak_step == "mod-check-full"
+    raw["profiles"]["demo"].pop("peak_step")
+    assert load_profiles_from_bytes(json.dumps(raw).encode())["demo"].peak_step is None
+
+
+@pytest.mark.parametrize("bad", ["Has Space", 5, "", "-x"])
+def test_a_bad_peak_step_is_refused(bad):
+    from fleet_worker.agent.profile import BadProfiles
+
+    raw = {
+        "profiles": {
+            "demo": {"repo": "r", "worktrees": "w", "claude_config_dir": "c", "peak_step": bad}
+        }
+    }
+    with pytest.raises(BadProfiles):
+        load_profiles_from_bytes(json.dumps(raw).encode())
