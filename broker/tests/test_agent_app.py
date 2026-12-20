@@ -99,6 +99,10 @@ def test_a_tailnet_job_must_name_a_profile(db_url):
         admin.post("/jobs", json=agent_job("p1", requires=["ghidra", "profile:x"])).status_code
         == 201
     )
+    # the name must have the worker's profile shape, else no worker could ever lease the job
+    for bad in ("profile:", "profile:Metaphor", "profile:-x", "profile:" + "a" * 41):
+        r = admin.post("/jobs", json=agent_job(requires=[bad]))
+        assert r.status_code == 422, bad
     # not only for tailnet jobs: other transports may use any requirement
     other = agent_job("o1", requires=["ghidra"]) | {"transport": None}
     assert admin.post("/jobs", json=other).status_code == 201

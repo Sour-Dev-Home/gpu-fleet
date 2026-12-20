@@ -118,7 +118,7 @@ class NewJob(Strict):
         if self.requires is not None and len(set(self.requires)) != len(self.requires):
             raise ValueError("requires lists a name twice")
         if self.transport == "tailnet" and not any(
-            r.startswith("profile:") for r in self.requires or []
+            PROFILE_ITEM.fullmatch(r) for r in self.requires or []
         ):
             raise ValueError("a tailnet job needs a profile: item in requires")
         return self
@@ -208,6 +208,9 @@ class DownloadUrlsIn(Strict):
 
 SIGNABLE = s3.SIGNABLE  # open and footage; never derived (ADR 0043, 0069)
 _SHA256 = re.compile(r"[0-9a-f]{64}")
+# A `profile:<name>` requires item. The name part is a copy of `_NAME` in worker/src/fleet_worker/agent/profile.py
+# (the broker does not import the worker): a name that cannot match it is a job no worker could ever lease.
+PROFILE_ITEM = re.compile(r"profile:[a-z0-9][a-z0-9-]{0,39}")
 _JOB_ID = re.compile(NAME)  # the same job-id rule as the path routes; length is checked beside it
 
 

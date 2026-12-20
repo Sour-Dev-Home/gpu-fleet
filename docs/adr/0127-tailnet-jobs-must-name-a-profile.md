@@ -15,7 +15,10 @@ omit it.
 1. `NewJob` rejects (422) a job with a repeated name in `requires`, for any transport: it is a typo.
 2. `NewJob` rejects (422) a `transport: "tailnet"` job whose `requires` has no item starting with `profile:`. A bare
    tool name such as `ghidra` is not enough: the routing intent is that the job waits for a worker with that profile.
-   Other items (`ghidra`) may follow the profile item.
+   Other items (`ghidra`) may follow the profile item. The item must fully match `profile:[a-z0-9][a-z0-9-]{0,39}`,
+   the worker's own profile-name shape (`profile.py`), so `profile:` or `profile:Metaphor` is refused: no worker
+   could ever lease it. The broker checks the name's shape only, not that the profile exists, because the broker has
+   no list of profiles.
 3. Rows already in the database are not re-validated; the check runs at submission only.
 
 **This is a routing guard, not a security boundary.** `holds` is declared by the worker itself in `LeaseIn`, so a
