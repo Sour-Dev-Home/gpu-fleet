@@ -277,20 +277,26 @@ removed.
 **Expected.** During the overlap both tokens work; afterwards only the new one does. Check stored secret bytes as in
 step 4 of the GCP README (`44 True`): a stray newline makes the broker reject its own workers.
 
-**Admin token pinned to a version (procedure; the pin is a later code change).** Today the admin token is read as
-`latest`, so adding a version changes what a new revision serves without any plan line. The worker registry is pinned
-(ADR 0045); do the same for `fleet-admin-token`, then rotation becomes a reviewed plan:
-1. Generate the new value in the vault (32 random bytes, no newline) and add it as a new version of `fleet-admin-token`
-   (stdin, as for the registry). Note the version number.
-2. Set the admin pin variable (to be added, like `worker_registry_version`) to that number in `scripts/tf-fleet.ps1`;
-   `tf plan "-out=tfplan"` must show only the pin and its new revision. Review (`infra-reviewer`), `tf apply tfplan`.
-3. Move the callers (`FLEET_ADMIN_TOKEN` in the vault, then each tool that uses it); check with an authenticated
-   admin call and `/lease` with the old value (401 once the old version is out).
-4. Disable the old version, wait one day, destroy it. Ship the one-line pin change in a PR the same day.
-Until the pin exists, use the `-previous` overlap above.
+**Admin token pinned to a version (ADR 0126).** The broker reads `fleet-admin-token` at the version in
+`admin_token_version` (the Grafana token and the legacy worker token have `grafana_token_version` and
+`worker_token_version`, rotated the same way), so a new secret version reaches a revision only through a plan. The
+variable defaults to `latest`; the live stack must pin a number in `$LiveVars` in `scripts/tf-fleet.ps1`. Until
+that number is set, the pin does nothing on the live broker. Steps:
+1. Add a new secret version: generate the value in the vault (32 random bytes, no newline) and add it as a new
+   version of `fleet-admin-token` (stdin, as for the registry). Note the version number.
+2. Set `admin_token_version=<n>` in `scripts/tf-fleet.ps1`.
+3. `tf plan "-out=tfplan"` must show only the version and its new revision.
+4. Review: `infra-reviewer`, then the maintainer.
+5. `tf apply tfplan`.
+6. Verify: move the callers (`FLEET_ADMIN_TOKEN` in the vault, then each tool that uses it); an authenticated admin
+   call works with the new value and `/lease` with the old one gives 401.
+7. Disable the old version, wait one day, destroy it, never the pinned one. Ship the one-line pin change in a PR the
+   same day.
+For a rotation with no gap for the callers, use the `-previous` overlap above first.
 
 **Last drilled.** Never against the live broker; the overlap logic is unit tested. Local rotation steps are in
-[secrets.md](secrets.md) and were not drilled either. Admin token pinned to a version: never (pin not written yet).
+[secrets.md](secrets.md) and were not drilled either. Admin token pinned to a version: never (variable written,
+live pin not set yet).
 
 ## Cloud Run rollback
 

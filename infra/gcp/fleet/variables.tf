@@ -182,6 +182,49 @@ variable "worker_registry_version" {
   }
 }
 
+variable "worker_token_version" {
+  description = <<-EOT
+    The fleet-worker-token version the broker serves while worker_token_registry is false (the legacy single
+    token; ADR 0126). The live stack should pin a number in scripts/tf-fleet.ps1; "latest" (the default) is for a
+    fresh clone and tests.
+  EOT
+  type        = string
+  default     = "latest"
+  validation {
+    condition     = can(regex("^(latest|[1-9][0-9]*)$", var.worker_token_version))
+    error_message = "worker_token_version must be \"latest\" or a Secret Manager version number."
+  }
+}
+
+variable "admin_token_version" {
+  description = <<-EOT
+    The fleet-admin-token version the broker serves (ADR 0126). The live stack should pin a number in
+    scripts/tf-fleet.ps1, so a rotation is a reviewed plan: add a version, set this, plan, apply. "latest" (the
+    default) is for a fresh clone and tests: a bare `terraform plan` on the live stack, without the wrapper
+    (ADR 0032), would unpin the broker.
+  EOT
+  type        = string
+  default     = "latest"
+  validation {
+    condition     = can(regex("^(latest|[1-9][0-9]*)$", var.admin_token_version))
+    error_message = "admin_token_version must be \"latest\" or a Secret Manager version number."
+  }
+}
+
+variable "grafana_token_version" {
+  description = <<-EOT
+    The version of the broker's Grafana token secret (grafana_token_broker) the broker serves when grafana_export
+    is true (ADR 0126). The live stack should pin a number in scripts/tf-fleet.ps1 so the 90-day rotation is a
+    reviewed plan. "latest" (the default) is for a fresh clone and tests.
+  EOT
+  type        = string
+  default     = "latest"
+  validation {
+    condition     = can(regex("^(latest|[1-9][0-9]*)$", var.grafana_token_version))
+    error_message = "grafana_token_version must be \"latest\" or a Secret Manager version number."
+  }
+}
+
 variable "rotation_in_progress" {
   description = <<-EOT
     True only while rotating the broker's tokens: passes the "-previous" secrets (empty until you add a version; the

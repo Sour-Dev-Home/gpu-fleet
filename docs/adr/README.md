@@ -130,6 +130,7 @@ updated to point to it.
 | [0123](0123-preflight-also-runs-at-worker-start.md) | The agent worker also runs each profile's preflight once at start (in its repo) and after a profile-version reload, and logs the result; a failure warns but never stops the worker (amends 0119) | Accepted |
 | [0124](0124-agent-profiles-clean-up-after-each-job.md) | A profile's optional `after_job` argv lists run (30 s each, in the job's worktree) after every job, skipped while another agent job runs; a failure only warns and never changes the outcome (amends 0117) | Accepted |
 | [0125](0125-ci-runs-the-worker-tests-on-windows.md) | CI runs the whole worker suite and `scripts/tests` on `windows-latest` (pwsh, hash-pinned uv) on every PR; not the full `check.sh`; free minutes on this public repo | Accepted |
+| [0126](0126-pin-the-broker-secret-versions.md) | The broker's admin, legacy worker and Grafana token versions are pinned by variables like the worker registry (amends 0045); the `-previous` overlap stays at latest | Proposed |
 | [0127](0127-tailnet-jobs-must-name-a-profile.md) | `POST /jobs` rejects a tailnet job whose `requires` has no `profile:` item, and a repeated name; a routing guard, not a security boundary (amends 0117) | Accepted |
 
 The decisions by theme, with the reasoning in short form, are in [docs/decisions.md](../decisions.md).

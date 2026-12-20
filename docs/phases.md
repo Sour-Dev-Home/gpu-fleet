@@ -32,8 +32,9 @@
   Phase 9 close-out drills (procedures and "Last drilled" lines are in [runbook.md](runbook.md); decided 2026-12-04):
   - [ ] Kill switch re-drill after 2026-12-25 (last drilled 2026-11-26, before the image and registry changes)
   - [ ] Cloud SQL point-in-time restore into a scratch instance (never drilled)
-  - [ ] Admin token rotation, with the admin token pinned to a Secret Manager version like the registry (procedure
-        written; the pin itself is a later code change)
+  - [ ] Admin token rotation, with the admin token pinned to a Secret Manager version like the registry (the pin
+        variable and procedure are written, ADR 0126; the live number is set in `scripts/tf-fleet.ps1` and the drill
+        is still open)
   - [ ] Cloud Run rollback with `gcloud run services update-traffic` (never drilled)
   - [ ] Terraform state backup: first run, and a restore into a scratch backend (never drilled; ADR 0062)
 - [ ] 10. Contributor mode: tokens, trust rules, docs; close the "before phase 10" items in docs/security.md
