@@ -3,6 +3,8 @@
 import hashlib
 import http.client
 import json
+import os
+import ssl
 import subprocess
 import sys
 
@@ -76,14 +78,15 @@ def result(tmp_path, name):
 
 
 def test_a_valid_submit_posts_a_tailnet_derived_job(tmp_path, env, posted, capsys):
-    request(tmp_path, "a", submit_doc(requires=["ghidra"], serial_group="geometry"))
+    sent = request(tmp_path, "a", submit_doc(requires=["ghidra"], serial_group="geometry"))
+    sent_sha = hashlib.sha256(sent.read_bytes()).hexdigest()
     code, _ = relay(env)
     assert code == 0
     job = posted[0]
     assert job["requires"] == ["ghidra", "profile:metaphor"]
     assert (job["transport"], job["data_class"], job["batch"]) == ("tailnet", "derived", "agent")
     assert job["serial_group"] == "geometry" and job["model"] == "claude-sonnet"
-    assert result(tmp_path, "a") == {"job_id": job["job_id"]}
+    assert result(tmp_path, "a") == {"job_id": job["job_id"], "in_reply_to": sent_sha}  # N5
     assert (tmp_path / "queue" / "done" / "a.json").exists()
     assert not (tmp_path / "queue" / "a.json").exists()
     sha = job["input_sha256"]
@@ -194,7 +197,7 @@ def test_a_follow_up_for_a_job_this_relay_submitted_is_posted(tmp_path, env, pos
         agent.main(["relay", "--profile", "metaphor", "--hours", "0.01"], env, sleep, t.clock) == 0
     )
     assert len(posted) == 2 and posted[1]["pinned_to"] == "laptop"
-    assert result(tmp_path, "f") == {"job_id": posted[1]["job_id"]}
+    assert result(tmp_path, "f")["job_id"] == posted[1]["job_id"]
 
 
 @pytest.mark.parametrize(
@@ -244,7 +247,9 @@ def test_a_broker_failure_is_that_requests_error_and_the_loop_goes_on(tmp_path, 
     request(tmp_path, "b", submit_doc())
     code, _ = relay(env)
     assert code == 0 and len(calls) == 2
-    assert "unreachable" in result(tmp_path, "a")["error"]
+    a = result(tmp_path, "a")  # an exception from the post: the job may exist (N3)
+    assert a["job_id"] == calls[0]["job_id"] and a["error"].startswith("unconfirmed:")
+    assert "unreachable" not in a["error"]
     assert "job_id" in result(tmp_path, "b")
 
 
@@ -339,17 +344,90 @@ def run_with_follow_up(tmp_path, env, monkeypatch, handback, *extra, bare_state=
     return agent.main(argv, env, sleep, t.clock)
 
 
-def test_a_request_whose_filing_fails_is_posted_once(tmp_path, env, posted, monkeypatch):
-    """I1: the result write raises every time; the request must not be re-posted at every scan."""
-
+def failing_done(real):
     def broken(path, doc):
-        raise OSError("disk says no")
+        if path.parent.name == "done":
+            raise OSError("disk says no")
+        real(path, doc)
 
-    monkeypatch.setattr(agent, "_atomic_json", broken)
+    return broken
+
+
+def test_a_request_whose_filing_fails_is_posted_once_and_stays_claimed(
+    tmp_path, env, posted, monkeypatch
+):
+    """I1 + N2: the result write raises every time; no re-post, and the claim keeps its name and job id."""
+    real = agent._atomic_json
+    monkeypatch.setattr(agent, "_atomic_json", failing_done(real))
     request(tmp_path, "a", submit_doc())
     code, t = relay(env)
     assert code == 0 and len(t.sleeps) > 5 and len(posted) == 1
     assert not (tmp_path / "queue" / "a.json").exists()
+    work = tmp_path / "queue" / "work"
+    assert len(list(work.glob("*--a.json"))) == 1
+    (state,) = work.glob("*--a.state.json")
+    assert json.loads(state.read_text())["job_id"] == posted[0]["job_id"]
+    # the next start recovers it: an interrupted result with the job id, never a second post
+    monkeypatch.setattr(agent, "_atomic_json", real)
+    relay(env)
+    got = result(tmp_path, "a")
+    assert got["job_id"] == posted[0]["job_id"] and got["error"].startswith("interrupted:")
+    assert len(posted) == 1 and list(work.iterdir()) == []
+    assert (tmp_path / "queue" / "done" / "a.json").exists()
+
+
+UID = "1" * 32
+
+
+def plant_claim(tmp_path, name, doc=None, job_id=None, uid=UID):
+    work = tmp_path / "queue" / "work"
+    work.mkdir(parents=True, exist_ok=True)
+    claim = work / f"{uid}--{name}.json"
+    claim.write_bytes(json.dumps(doc or submit_doc()).encode())
+    if job_id:
+        (work / f"{uid}--{name}.state.json").write_text(json.dumps({"job_id": job_id}))
+    return claim
+
+
+def test_a_claim_left_by_a_dead_relay_is_filed_as_interrupted_and_never_reposted(
+    tmp_path, env, posted, monkeypatch
+):
+    """N2: start-up recovery, with a known job id (polled) and without one."""
+    jid = "agent-" + "a" * 20
+    claim = plant_claim(tmp_path, "a", job_id=jid)
+    raw_sha = hashlib.sha256(claim.read_bytes()).hexdigest()
+    plant_claim(tmp_path, "b", uid="2" * 32)
+    asked = []
+
+    def job_states(base_url, token, ids, *, sign, allow_http=False):
+        asked.append(ids[0])
+        return [{"job_id": ids[0], "state": "leased"}]
+
+    monkeypatch.setattr(transfer, "job_states", job_states)
+    code, _ = relay(env, hours="0.05")
+    assert code == 0 and posted == []
+    a, b = result(tmp_path, "a"), result(tmp_path, "b")
+    assert (
+        a["job_id"] == jid and a["error"].startswith("interrupted:") and a["in_reply_to"] == raw_sha
+    )
+    assert "job_id" not in b and b["error"].startswith("interrupted:")
+    assert list((tmp_path / "queue" / "work").iterdir()) == []
+    assert (tmp_path / "queue" / "done" / "a.json").exists()
+    assert set(asked) == {jid}
+    assert (
+        json.loads((tmp_path / "queue" / "status" / f"{jid}.json").read_text())["state"] == "leased"
+    )
+
+
+def test_a_recovered_claim_never_overwrites_a_result_of_the_same_name(tmp_path, env, posted):
+    done = tmp_path / "queue" / "done"
+    done.mkdir(parents=True)
+    (done / "a.result.json").write_text('{"job_id": "agent-first"}')
+    plant_claim(tmp_path, "a")
+    relay(env)
+    assert json.loads((done / "a.result.json").read_text()) == {"job_id": "agent-first"}
+    (other,) = done.glob("a-dup-*.result.json")
+    assert json.loads(other.read_text())["error"].startswith("interrupted:")
 
 
 def test_an_existing_result_is_never_overwritten(tmp_path, env, posted):
@@ -557,16 +635,12 @@ class Boom(Exception):
 
 
 @pytest.mark.parametrize(
-    ("exc", "expected"),
-    [
-        (http.client.IncompleteRead(b"x"), "IncompleteRead"),
-        (Boom("secret-brief-marker"), "Boom"),
-    ],
+    "exc", [http.client.IncompleteRead(b"x"), Boom("secret-brief-marker"), ssl.SSLError("x")]
 )
-def test_an_unexpected_error_is_that_requests_error_with_only_its_type(
-    tmp_path, env, monkeypatch, capsys, exc, expected
+def test_a_post_that_raises_is_unconfirmed_with_its_job_id_and_polled(
+    tmp_path, env, monkeypatch, capsys, exc
 ):
-    """M3."""
+    """M3 + N3: after the attempt was counted, any exception from the post means the job may exist."""
     calls = []
 
     def post(url, tok, job, allow_http=False):
@@ -575,12 +649,43 @@ def test_an_unexpected_error_is_that_requests_error_with_only_its_type(
             raise exc
         return 201
 
+    asked = []
+
+    def job_states(base_url, token, ids, *, sign, allow_http=False):
+        asked.append(ids[0])
+        return [{"job_id": ids[0], "state": "unknown"}]
+
+    monkeypatch.setattr(transfer, "job_states", job_states)
     monkeypatch.setattr(enqueue, "post_job_with_retries", post)
     request(tmp_path, "a", submit_doc())
     request(tmp_path, "b", submit_doc())
-    code, _ = relay(env)
+    code, _ = relay(env, hours="0.05")
     assert code == 0 and "job_id" in result(tmp_path, "b")
-    assert result(tmp_path, "a")["error"] == f"internal error: {expected}"
+    a = result(tmp_path, "a")
+    assert a["job_id"] == calls[0]["job_id"] and a["error"].startswith("unconfirmed:")
+    assert calls[0]["job_id"] in asked
+    assert (tmp_path / "queue" / "status" / f"{a['job_id']}.json").exists()
+    out = capsys.readouterr()
+    assert "secret-brief-marker" not in out.out + out.err + a["error"]
+
+
+def test_an_exception_before_any_post_is_an_internal_error_without_a_job_id(
+    tmp_path, env, posted, monkeypatch, capsys
+):
+    """M3 + N3: nothing was posted, so nothing is unconfirmed."""
+
+    def boom(*a, **k):
+        raise Boom("secret-brief-marker")
+
+    monkeypatch.setattr(agent, "write_brief", boom)
+    request(tmp_path, "a", submit_doc())
+    relay(env)
+    assert posted == [] and result(tmp_path, "a") == {
+        "error": "internal error: Boom",
+        "in_reply_to": hashlib.sha256(
+            (tmp_path / "queue" / "done" / "a.json").read_bytes()
+        ).hexdigest(),
+    }
     out = capsys.readouterr()
     assert "secret-brief-marker" not in out.out + out.err
 
@@ -611,7 +716,15 @@ def test_an_oserror_never_puts_a_local_path_into_the_result_or_stdout(
     out = capsys.readouterr()
     text = (tmp_path / "queue" / "done" / "a.result.json").read_text() + out.out + out.err
     assert "someone" not in text and "private" not in text
-    assert result(tmp_path, "a")["error"] == "file error: FileNotFoundError"
+    assert result(tmp_path, "a")["error"].startswith("unconfirmed:")  # N3: raised by the post
+
+    def before_post(*a, **k):
+        raise OSError(2, "gone", "C:\\Users\\someone\\private\\file.json")
+
+    monkeypatch.setattr(agent, "write_brief", before_post)  # raised before any post: a file error
+    request(tmp_path, "b", submit_doc())
+    relay(env)
+    assert result(tmp_path, "b")["error"] == "file error: FileNotFoundError"
 
 
 def test_a_brief_just_under_the_limit_full_of_newlines_is_accepted(tmp_path, env, posted):
@@ -625,3 +738,195 @@ def test_a_brief_over_the_limit_is_still_refused(tmp_path, env, posted):
     request(tmp_path, "a", submit_doc(brief="x" * (agent.MAX_BRIEF_BYTES + 1)))
     relay(env)
     assert posted == [] and "over" in result(tmp_path, "a")["error"]
+
+
+# --- second fix round (N1-N6) ------------------------------------------------------------------------------------
+
+
+def victim_file(tmp_path):
+    victim = tmp_path / "victim.txt"
+    victim.write_text("keep")
+    return victim
+
+
+def link_to(victim, where):
+    try:
+        os.link(victim, where)
+    except (OSError, NotImplementedError):
+        pytest.skip("hard links cannot be created here")
+
+
+def test_a_hardlink_planted_at_the_old_temp_name_of_a_result_is_not_written_through(
+    tmp_path, env, monkeypatch
+):
+    """N1: done/.a.result.json.tmp was a predictable name; writing to it overwrote the victim."""
+    victim = victim_file(tmp_path)
+
+    def post(url, tok, job, allow_http=False):
+        link_to(victim, tmp_path / "queue" / "done" / ".a.result.json.tmp")
+        return 201
+
+    monkeypatch.setattr(enqueue, "post_job_with_retries", post)
+    request(tmp_path, "a", submit_doc())
+    relay(env)
+    assert victim.read_text() == "keep"
+    assert "job_id" in result(tmp_path, "a")
+
+
+def test_a_hardlink_planted_in_the_status_folder_is_not_written_through(
+    tmp_path, env, posted, monkeypatch
+):
+    """N1: both the old temp name and the final name of status/<id>.json."""
+    victim = victim_file(tmp_path)
+
+    def job_states(base_url, token, ids, *, sign, allow_http=False):
+        status = tmp_path / "queue" / "status"
+        for name in (f".{ids[0]}.json.tmp", f"{ids[0]}.json"):
+            if not (status / name).exists():
+                link_to(victim, status / name)
+        return [{"job_id": ids[0], "state": "leased"}]
+
+    monkeypatch.setattr(transfer, "job_states", job_states)
+    request(tmp_path, "a", submit_doc())
+    relay(env, hours="0.05")
+    assert victim.read_text() == "keep"
+    status = tmp_path / "queue" / "status" / f"{posted[0]['job_id']}.json"
+    assert json.loads(status.read_text())["state"] == "leased"  # replaced, not written through
+
+
+def test_atomic_json_replaces_a_hardlinked_destination_without_writing_through(tmp_path):
+    victim = victim_file(tmp_path)
+    dest = tmp_path / "d" / "x.json"
+    dest.parent.mkdir()
+    link_to(victim, dest)
+    agent._atomic_json(dest, {"a": 1})
+    assert victim.read_text() == "keep" and json.loads(dest.read_text()) == {"a": 1}
+
+
+def test_atomic_json_refuses_a_symlink_destination(tmp_path):
+    victim = victim_file(tmp_path)
+    dest = tmp_path / "x.json"
+    try:
+        dest.symlink_to(victim)
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks cannot be created here")
+    with pytest.raises(OSError, match="link"):
+        agent._atomic_json(dest, {"a": 1})
+    assert victim.read_text() == "keep"
+
+
+def test_atomic_json_refuses_a_reparse_point_destination(tmp_path, monkeypatch):
+    dest = tmp_path / "x.json"
+    dest.write_text("keep")
+    real = agent._is_link
+    monkeypatch.setattr(agent, "_is_link", lambda p: p.name == "x.json" or real(p))
+    with pytest.raises(OSError, match="link"):
+        agent._atomic_json(dest, {"a": 1})
+    assert dest.read_text() == "keep"
+
+
+def test_atomic_json_removes_its_temp_file_when_it_fails(tmp_path, monkeypatch):
+    def broken(src, dst):
+        raise OSError("no")
+
+    monkeypatch.setattr(agent.os, "replace", broken)
+    with pytest.raises(OSError, match="no"):
+        agent._atomic_json(tmp_path / "x.json", {"a": 1})
+    assert list(tmp_path.iterdir()) == []
+
+
+def flip_link(monkeypatch, leaf):
+    """Make `leaf` look like a link from the moment flag['on'] is set."""
+    real = agent._is_link
+    flag = {"on": False}
+    monkeypatch.setattr(agent, "_is_link", lambda p: (flag["on"] and p.name == leaf) or real(p))
+    return flag
+
+
+def test_done_turning_into_a_link_during_the_post_stops_the_relay_before_filing(
+    tmp_path, env, monkeypatch
+):
+    """N4: the check before filing."""
+    flag = flip_link(monkeypatch, "done")
+    jobs = []
+
+    def post(url, tok, job, allow_http=False):
+        jobs.append(job)
+        flag["on"] = True
+        return 201
+
+    monkeypatch.setattr(enqueue, "post_job_with_retries", post)
+    request(tmp_path, "a", submit_doc())
+    code, _ = relay(env)
+    assert code == 2 and len(jobs) == 1
+    assert list((tmp_path / "queue" / "done").iterdir()) == []
+
+
+def test_done_turning_into_a_link_after_a_request_stops_the_relay_before_the_next_claim(
+    tmp_path, env, posted, monkeypatch
+):
+    """N4: the check before the claim: request b is neither claimed nor posted."""
+    flag = flip_link(monkeypatch, "done")
+    real = agent._atomic_json
+
+    def flipping(path, doc):
+        real(path, doc)
+        if path.name == "a.result.json":
+            flag["on"] = True
+
+    monkeypatch.setattr(agent, "_atomic_json", flipping)
+    request(tmp_path, "a", submit_doc())
+    request(tmp_path, "b", submit_doc())
+    code, _ = relay(env)
+    assert code == 2 and len(posted) == 1
+    assert (tmp_path / "queue" / "b.json").exists()
+    assert list((tmp_path / "queue" / "work").iterdir()) == []
+
+
+def test_status_turning_into_a_link_during_a_poll_stops_the_relay_before_the_write(
+    tmp_path, env, posted, monkeypatch
+):
+    """N4: the check before the status write."""
+    flag = flip_link(monkeypatch, "status")
+
+    def job_states(base_url, token, ids, *, sign, allow_http=False):
+        flag["on"] = True
+        return [{"job_id": ids[0], "state": "leased"}]
+
+    monkeypatch.setattr(transfer, "job_states", job_states)
+    request(tmp_path, "a", submit_doc())
+    code, _ = relay(env, hours="0.05")
+    assert code == 2
+    assert list((tmp_path / "queue" / "status").iterdir()) == []
+
+
+def test_every_result_names_the_sha256_of_its_request_even_a_refusal(tmp_path, env, posted):
+    """N5."""
+    good = request(tmp_path, "a", submit_doc())
+    bad = request(tmp_path, "bad", b"{not json")
+    shas = {p.stem: hashlib.sha256(p.read_bytes()).hexdigest() for p in (good, bad)}
+    relay(env)
+    assert result(tmp_path, "a")["in_reply_to"] == shas["a"]
+    assert result(tmp_path, "bad")["in_reply_to"] == shas["bad"]
+
+
+def test_a_failed_status_poll_prints_its_type_once_per_job_and_type_and_never_a_body(
+    tmp_path, env, posted, monkeypatch, capsys
+):
+    """N6."""
+    calls = []
+
+    def job_states(base_url, token, ids, *, sign, allow_http=False):
+        calls.append(ids[0])
+        if len(calls) <= 3:
+            raise transfer.TransferError("secret-brief-marker body")
+        raise KeyError("secret-brief-marker body")
+
+    monkeypatch.setattr(transfer, "job_states", job_states)
+    request(tmp_path, "a", submit_doc())
+    relay(env, hours="0.1")
+    assert len(calls) >= 5
+    err = capsys.readouterr().err
+    assert err.count("fleet-agent: status poll failed: TransferError\n") == 1
+    assert err.count("fleet-agent: status poll failed: KeyError\n") == 1
+    assert "secret-brief-marker" not in err

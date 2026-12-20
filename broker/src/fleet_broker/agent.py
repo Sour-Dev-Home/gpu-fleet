@@ -83,7 +83,7 @@ class Unconfirmed(Refused):
 def _post(env: dict[str, str], job: dict, before_post=None) -> None:
     base_url, token, allow_http = transfer.broker_from_env(env)
     if before_post is not None:
-        before_post()
+        before_post(job["job_id"])  # the id is known before the post: the relay records it first
     status = enqueue.post_job_with_retries(base_url, token, job, allow_http)
     if status == 0:
         raise Unconfirmed(job["job_id"])
@@ -242,10 +242,25 @@ _FOLLOW_UP_KEYS = {"kind", "job_id", "message"}
 
 
 def _atomic_json(path: Path, doc: dict) -> None:
+    """Write `doc` to a random, exclusively created temp name beside `path`, then replace `path` with it. A
+    planted hard link or symlink at a predictable name is never written through; a destination that is a link is
+    refused, and a hard-linked one is swapped as a directory entry (the other name keeps its bytes)."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.tmp")
-    tmp.write_text(json.dumps(doc), encoding="utf-8")
-    os.replace(tmp, path)
+    if _is_link(path):
+        raise OSError("the destination is a link")
+    tmp = path.with_name(f".{uuid.uuid4().hex}.tmp")
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+    fd = os.open(tmp, flags, 0o600)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(json.dumps(doc).encode("utf-8"))
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
 
 
 def _parse_request(path: Path) -> dict:
@@ -291,6 +306,47 @@ _UNCONFIRMED = (
 )
 
 
+_INTERRUPTED = (
+    "interrupted: it may have been posted; check queue/status or fleet-agent list --offline"
+)
+_CLAIM = re.compile(
+    r"([0-9a-f]{32})--([A-Za-z0-9._-]{1,106})\.json"
+)  # work/<uuid>--<name>[.state].json
+_JOB_ID = re.compile(r"agent-[0-9a-f]{20}")
+_HASH_LIMIT = 10 * MAX_REQUEST_BYTES
+
+
+def _sha256_file(p: Path) -> str | None:
+    """sha256 of a plain file's bytes (a result's in_reply_to), or None if it is no plain file or too big."""
+    try:
+        if not _plain_file(p) or p.stat().st_size > _HASH_LIMIT:
+            return None
+        h = hashlib.sha256()
+        with p.open("rb") as f:
+            while chunk := f.read(1 << 20):
+                h.update(chunk)
+    except OSError:
+        return None
+    return h.hexdigest()
+
+
+def _known_job_id(side: Path) -> str | None:
+    """The job id a claim's sidecar recorded, only if it has the shape of one."""
+    try:
+        doc = json.loads(_read_small(side, 4096).decode("utf-8")) if _plain_file(side) else None
+    except (OSError, ValueError):
+        return None
+    jid = doc.get("job_id") if isinstance(doc, dict) else None
+    return jid if isinstance(jid, str) and _JOB_ID.fullmatch(jid) else None
+
+
+def _remove(p: Path) -> None:
+    try:
+        p.unlink()
+    except OSError:
+        pass
+
+
 class _Unsafe(Exception):
     """A relay folder is a link, a reparse point or not a folder: the relay stops (exit 2)."""
 
@@ -324,6 +380,11 @@ class _Relay:
         self.attempts = 0  # posts tried, counted before the post: --max-jobs limits these
         self.jobs: list[str] = []  # the ids this relay posted (or may have), in order
         self.finished: set[str] = set()  # ids whose last status is final
+        self.sidecar: Path | None = None  # the claim in hand's state file (job id, once known)
+        self.attempted: str | None = (
+            None  # the job id of this request's post, once the attempt hook ran
+        )
+        self.poll_errors: set[tuple[str, str]] = set()  # (job id, exception type) already reported
 
     def check_dirs(self) -> None:
         """Create the relay's folders; _Unsafe if one is a link or reparse point, which would redirect a move."""
@@ -338,8 +399,13 @@ class _Relay:
             if _is_link(p) or not p.is_dir():
                 raise _Unsafe(f"the {label} folder is a link, a reparse point or not a folder")
 
-    def _attempt(self) -> None:
+    def _attempt(self, job_id: str) -> None:
+        """Runs just before the post: records the job id beside the claim (so a restart knows it, N2), then counts
+        the attempt. A sidecar that cannot be written stops the request before anything is posted."""
+        if self.sidecar is not None:
+            _atomic_json(self.sidecar, {"job_id": job_id})
         self.attempts += 1
+        self.attempted = job_id
 
     def _cap(self) -> None:
         if self.attempts >= self.a.max_jobs:
@@ -366,6 +432,7 @@ class _Relay:
 
     def _outcome(self, claimed: Path, valid: bool) -> tuple[dict, str]:
         """The result document and the stdout line. Never raises except _Unsafe; reasons are fixed text or a type name."""
+        self.attempted = None
         try:
             if not valid:
                 raise Refused(
@@ -376,37 +443,51 @@ class _Relay:
             job_id = self.handle(claimed)
             self.jobs.append(job_id)
             return {"job_id": job_id}, job_id
-        except Unconfirmed as e:
-            self.jobs.append(
-                e.job_id
-            )  # status-polled like any job: the broker may have inserted it
-            return {"job_id": e.job_id, "error": _UNCONFIRMED}, f"unconfirmed: {e.job_id}"
         except _Unsafe:
             raise
-        except (Refused, ValueError, UploadFailed, transfer.TransferError) as e:
-            reason = str(e) or type(e).__name__
-        except OSError as e:  # its text holds local paths
-            reason = f"file error: {type(e).__name__}"
         except Exception as e:  # noqa: BLE001 (one bad request never stops the relay; a type name only)
-            reason = f"internal error: {type(e).__name__}"
+            if isinstance(e, Unconfirmed):
+                job_id = e.job_id
+            elif self.attempted is not None and not isinstance(e, Refused):
+                job_id = (
+                    self.attempted
+                )  # the post raised: the broker may have inserted the job (N3)
+            else:
+                job_id = None
+            if job_id is not None:
+                self.jobs.append(job_id)  # status-polled like any job
+                return {"job_id": job_id, "error": _UNCONFIRMED}, f"unconfirmed: {job_id}"
+            if isinstance(e, Refused | ValueError | UploadFailed | transfer.TransferError):
+                reason = str(e) or type(e).__name__
+            elif isinstance(e, OSError):  # its text holds local paths
+                reason = f"file error: {type(e).__name__}"
+            else:
+                reason = f"internal error: {type(e).__name__}"
         return {"error": reason}, f"refused: {reason}"
 
+    def _taken(self, name: str) -> bool:
+        return any(
+            os.path.lexists(self.done / f"{name}{suffix}") for suffix in (".json", ".result.json")
+        )
+
     def serve(self, path: Path) -> None:
-        """Claim the request by renaming it into work/ and serve only that file, once: whatever fails after the
-        claim, the request is never seen again by the scan."""
+        """Claim the request by renaming it into work/<uuid>--<name>.json and serve only that file, once: whatever
+        fails after the claim, the request is never seen again by the scan. If filing fails the claim stays, and
+        the next start recovers it."""
         self.check_dirs()
         name = path.name[: -len(".json")]
         valid = bool(_REQUEST_NAME.fullmatch(name)) and not name.endswith(".result")
-        claimed = self.work / f"{uuid.uuid4().hex}.json"
+        base = f"{uuid.uuid4().hex}--{name if valid else 'rejected'}"
+        claimed = self.work / f"{base}.json"
+        self.sidecar = self.work / f"{base}.state.json"
         try:
             os.replace(path, claimed)
         except OSError:
             return  # held by another reader or gone: nothing was posted, the next scan tries again
+        in_reply_to = _sha256_file(claimed)
         key = name if valid else f"rejected-{uuid.uuid4().hex[:8]}"
         shown = name if valid else "<invalid name>"
-        taken = valid and any(
-            os.path.lexists(self.done / f"{name}{suffix}") for suffix in (".json", ".result.json")
-        )
+        taken = valid and self._taken(name)
         if taken:  # never overwrite an earlier request's result
             key = f"{name}-dup-{uuid.uuid4().hex[:8]}"
         outcome, line = self._outcome(claimed, valid and not taken)
@@ -415,6 +496,7 @@ class _Relay:
                 {"error": "a request with this name was served before; use a unique name"},
                 "refused: name reused",
             )
+        outcome["in_reply_to"] = in_reply_to
         print(f"{shown}.json: {line}", flush=True)
         self.check_dirs()
         try:
@@ -426,6 +508,57 @@ class _Relay:
                 file=sys.stderr,
                 flush=True,
             )
+            return
+        _remove(self.sidecar)
+
+    def recover(self) -> None:
+        """At start: every claim a dead relay (or a failed filing) left in work/ is filed as interrupted and never
+        posted again. It may have been posted, so the result says to check; the sidecar's job id, if any, is
+        reported and status-polled."""
+        self.check_dirs()
+        try:
+            entries = sorted(self.work.iterdir())
+        except OSError:
+            return
+        by_uid: dict[str, list[tuple[str, Path]]] = {}
+        for p in entries:
+            m = _CLAIM.fullmatch(p.name)
+            if m:
+                by_uid.setdefault(m.group(1), []).append((m.group(2), p))
+        for files in by_uid.values():
+            stem, claim = min(
+                files, key=lambda f: len(f[0])
+            )  # the sidecar is the claim's stem + ".state"
+            side = next((p for s, p in files if s == f"{stem}.state"), None)
+            self._recover_one(stem, claim, side)
+
+    def _recover_one(self, stem: str, claim: Path, side: Path | None) -> None:
+        job_id = _known_job_id(side) if side is not None else None
+        outcome: dict = {"error": _INTERRUPTED, "in_reply_to": _sha256_file(claim)}
+        if job_id is not None:
+            outcome = {"job_id": job_id, **outcome}
+            self.jobs.append(job_id)
+        valid = bool(_REQUEST_NAME.fullmatch(stem)) and not stem.endswith(".result")
+        if stem == "rejected" or not valid:
+            key = f"rejected-{uuid.uuid4().hex[:8]}"
+        elif self._taken(stem):
+            key = f"{stem}-dup-{uuid.uuid4().hex[:8]}"
+        else:
+            key = stem
+        print(f"{stem}.json: interrupted: {job_id or 'no job id known'}", flush=True)
+        self.check_dirs()
+        try:
+            _atomic_json(self.done / f"{key}.result.json", outcome)
+            os.replace(claim, self.done / f"{key}.json")
+        except OSError as e:
+            print(
+                f"fleet-agent: could not file {stem}.json: {type(e).__name__}",
+                file=sys.stderr,
+                flush=True,
+            )
+            return
+        if side is not None:
+            _remove(side)
 
     def drain(self) -> None:
         self.check_dirs()
@@ -443,7 +576,13 @@ class _Relay:
             try:
                 state = _state(self.env, job_id)["state"]
                 state = state if state in _STATES else "unknown"
-            except Exception:  # noqa: BLE001, S112 (one failed poll is retried at the next interval)
+            except Exception as e:  # noqa: BLE001 (one failed poll is retried at the next interval)
+                seen = (job_id, type(e).__name__)  # the type only, once: a message may hold a body
+                if seen not in self.poll_errors:
+                    self.poll_errors.add(seen)
+                    print(
+                        f"fleet-agent: status poll failed: {seen[1]}", file=sys.stderr, flush=True
+                    )
                 continue
             self.check_dirs()
             try:
@@ -467,7 +606,7 @@ def relay(a: argparse.Namespace, env: dict[str, str], sleep, clock) -> int:
         raise ValueError("--max-jobs, --hours, --poll and --status-interval are positive")
     r = _Relay(a, env)
     try:
-        r.check_dirs()
+        r.recover()
     except _Unsafe as e:
         print(f"fleet-agent relay: refusing to run: {e}", file=sys.stderr, flush=True)
         return 2

@@ -1407,15 +1407,27 @@ name gets `rejected-<8 hex>.result.json`. Two kinds, and any other key or type i
 
 (`requires`, `serial_group` and `model` are optional.) A follow-up is accepted only for a job this relay submitted in
 this run, and its hand-back's profile must be in the allowlist too. The relay first claims each request by renaming it
-into `queue/work/` and serves that file once; then it writes `queue/done/<name>.result.json` (`{"job_id": ...}` or
-`{"error": ...}`) and moves the request into `queue/done/`. Errors name a fixed reason or an exception type, never
-a path or the brief; an unexpected failure is `internal error: <Type>`.
+into `queue/work/<uuid>--<name>.json` and serves that file once; then it writes `queue/done/<name>.result.json`
+(`{"job_id": ...}` or `{"error": ...}`, plus `in_reply_to`) and moves the request into `queue/done/`. Errors name a
+fixed reason or an exception type, never a path or the brief; an unexpected failure before any post is
+`internal error: <Type>`. Every result has `in_reply_to`, the sha256 of the request file's bytes: compute the sha256
+of what you wrote and compare it, so you know the result is for your request and not a file someone else planted.
 
-If the broker did not answer the post, the job may still exist: the result is `{"job_id": ..., "error":
-"unconfirmed: ..."}`. That is not a refusal. Check `queue/status/<id>.json` (or `fleet-agent list`) before
-resubmitting; the relay polls that job like any other. Every 60 s it writes `queue/status/<job_id>.json` (`state`,
-`updated`) for its own jobs, and stops writing one once the job is final (`done`, `dead` or `cancelled`). Hand-backs
-still arrive in the inbox.
+If the broker did not answer the post, or the post raised, the job may still exist: the result is `{"job_id": ...,
+"error": "unconfirmed: ..."}`. That is not a refusal. Check `queue/status/<id>.json` (or `fleet-agent list`) before
+resubmitting; the relay polls that job like any other. An unconfirmed job whose status stays `unknown` was not queued
+and can be resubmitted under a new name. Every 60 s it writes `queue/status/<job_id>.json` (`state`, `updated`) for its
+own jobs, and stops writing one once the job is final (`done`, `dead` or `cancelled`). A failed poll prints
+`fleet-agent: status poll failed: <ExceptionType>` on stderr, once per job and type. Hand-backs still arrive in the
+inbox.
+
+If the relay dies, or filing a result fails, the claim stays in `queue/work/`. At the next start each leftover claim
+is filed as `{"error": "interrupted: it may have been posted; check queue/status or fleet-agent list --offline",
+"job_id": ...}` (the job id only if it was recorded before the post) and is never posted again. Result and status
+files are written under a random temp name and renamed over the target, and a target that is a link is refused.
+Accepted residual: a loop running as the same user that swaps a folder for a junction between the relay's link check
+and its write can still win a tiny window. Such a process can already write those files directly; the relay only has to
+be no easier a path.
 
 The hand-back is `derived` text and stays on the two machines. Besides the report it carries `outcome` (`done` or
 `failed`) and `reason` (a failure code when failed), the PR and head commit, the check result, the stamp,
