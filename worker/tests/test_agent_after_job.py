@@ -1,0 +1,207 @@
+"""ADR 0124: a profile's after_job commands run after each job, once, and never change its outcome."""
+
+import json
+import logging
+import sys
+import threading
+
+import pytest
+from agent_fixtures import brief_bytes, make_repo, sha, write_profiles
+from fleet_worker.agent import runner as agent_runner
+from fleet_worker.agent.profile import BadProfiles, ProfileSource, load_profiles_from_bytes
+from fleet_worker.agent.runner import make_agent
+from fleet_worker.protocol import Job
+from test_agent_profile_reload import doc_of, rewrite
+from test_agent_runner import PR, env, make_runner, run  # noqa: F401 - env is a fixture
+
+OK = [sys.executable, "-c", "pass"]
+EXIT3 = [sys.executable, "-c", "import sys; sys.exit(3)"]
+NOPE = ["no-such-tool-0b1c", "--version"]
+SLOW = [sys.executable, "-c", "import time; time.sleep(60)"]
+SECRET_OUT = [sys.executable, "-c", "print('SECRET-' + 'OUTPUT'); import sys; sys.exit(4)"]
+
+
+def doc(after_job) -> bytes:
+    prof = {"repo": "r", "worktrees": "w", "claude_config_dir": "c"}
+    if after_job is not ...:
+        prof["after_job"] = after_job
+    return json.dumps({"profiles": {"demo": prof}}).encode()
+
+
+def test_after_job_parses_and_defaults_to_empty():
+    assert load_profiles_from_bytes(doc(...))["demo"].after_job == ()
+    got = load_profiles_from_bytes(doc([["dotnet", "build-server", "shutdown"], ["a"]]))
+    assert got["demo"].after_job == (("dotnet", "build-server", "shutdown"), ("a",))
+
+
+@pytest.mark.parametrize("bad", ["dotnet", [["ok"], "x"], [[]], [[1]], [[""]], {"a": 1}])
+def test_a_bad_after_job_names_the_profile_and_field(bad):
+    with pytest.raises(BadProfiles, match=r"profile demo: after_job"):
+        load_profiles_from_bytes(doc(bad))
+
+
+class Spy:
+    """Records, in order, the hand-back being written and each run_command call."""
+
+    def __init__(self, monkeypatch) -> None:
+        self.events: list = []
+        real_run, real_hand = agent_runner.run_command, agent_runner._handback
+
+        def run_command(cmd, stdin, cwd, env_, seconds):
+            self.events.append(("run", list(cmd), cwd, seconds))
+            return real_run(cmd, stdin, cwd, env_, seconds)
+
+        def handback(*a, **k):
+            self.events.append(("handback",))
+            return real_hand(*a, **k)
+
+        monkeypatch.setattr(agent_runner, "run_command", run_command)
+        monkeypatch.setattr(agent_runner, "_handback", handback)
+
+    def after(self, argv):
+        i = self.events.index(("handback",))
+        return [e for e in self.events[i + 1 :] if e[0] == "run" and e[1] == list(argv)]
+
+
+def infos(caplog):
+    return [
+        r.getMessage()
+        for r in caplog.records
+        if r.levelno == logging.INFO and "after-job" in r.getMessage()
+    ]
+
+
+def warns(caplog):
+    return [
+        r.getMessage()
+        for r in caplog.records
+        if r.levelno == logging.WARNING and "after-job" in r.getMessage()
+    ]
+
+
+def test_commands_run_in_order_after_a_done_hand_back_in_the_worktree(env, monkeypatch, caplog):  # noqa: F811
+    one, two = [*OK, "one"], [*OK, "two"]
+    runner, _repo, base = make_runner(env, monkeypatch, after_job=[one, two])
+    spy = Spy(monkeypatch)
+    with caplog.at_level(logging.INFO):
+        hb = run(runner, brief_bytes(base))
+    assert hb["outcome"] == "done"
+    first, second = spy.after(one), spy.after(two)
+    assert len(first) == len(second) == 1
+    assert spy.events.index(first[0]) < spy.events.index(second[0])
+    assert first[0][2] == env / "wt" / "agent-0123" and first[0][3] == 30.0
+    assert infos(caplog) == ["after-job: profile demo: 2 of 2 commands ran ok"]
+
+
+def test_commands_run_after_a_failed_job(env, monkeypatch):  # noqa: F811
+    runner, _repo, base = make_runner(env, monkeypatch, mode="crash", after_job=[OK])
+    spy = Spy(monkeypatch)
+    assert run(runner, brief_bytes(base))["outcome"] == "failed"
+    assert len(spy.after(OK)) == 1
+
+
+def test_commands_run_after_a_setup_failure_though_the_worktree_is_gone(env, monkeypatch, caplog):  # noqa: F811
+    runner, _repo, base = make_runner(env, monkeypatch, preflight=[EXIT3], after_job=[OK])
+    spy = Spy(monkeypatch)
+    with caplog.at_level(logging.INFO):
+        hb = run(runner, brief_bytes(base))
+    assert (hb["outcome"], hb["reason"]) == ("failed", "setup")
+    (ran,) = spy.after(OK)
+    assert ran[2].is_dir()  # the discarded worktree is not the cwd: the repo is
+    assert infos(caplog) == ["after-job: profile demo: 1 of 1 commands ran ok"]
+
+
+@pytest.mark.parametrize("bad", [EXIT3, NOPE, SECRET_OUT])
+def test_a_failing_command_warns_without_output_and_changes_nothing(env, monkeypatch, caplog, bad):  # noqa: F811
+    runner, _repo, base = make_runner(env, monkeypatch, after_job=[bad, OK])
+    spy = Spy(monkeypatch)
+    with caplog.at_level(logging.INFO):
+        hb = run(runner, brief_bytes(base))
+    assert hb["outcome"] == "done" and hb["reason"] is None
+    assert len(spy.after(OK)) == 1  # the next command still ran
+    (w,) = warns(caplog)
+    assert bad[0] in w and "SECRET-OUTPUT" not in w
+    assert infos(caplog) == ["after-job: profile demo: 1 of 2 commands ran ok"]
+    assert "SECRET-OUTPUT" not in caplog.text
+
+
+def test_a_timeout_warns_and_is_bounded(env, monkeypatch, caplog):  # noqa: F811
+    monkeypatch.setattr(agent_runner, "AFTER_JOB_SECONDS", 0.5)
+    runner, _repo, base = make_runner(env, monkeypatch, after_job=[SLOW])
+    with caplog.at_level(logging.INFO):
+        hb = run(runner, brief_bytes(base))
+    assert hb["outcome"] == "done"
+    (w,) = warns(caplog)
+    assert "timed out" in w
+
+
+def test_the_limit_is_thirty_seconds():
+    assert agent_runner.AFTER_JOB_SECONDS == 30.0
+
+
+def test_a_hot_reload_mid_job_does_not_change_that_jobs_commands(env, monkeypatch):  # noqa: F811
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", "ok")
+    repo, base = make_repo(env)
+    path = write_profiles(env / "profiles.json", repo, env, after_job=[[*OK, "old"]])
+    runner = make_agent(ProfileSource(path), pr_lookup=lambda wt: PR, worker_name="laptop")
+    spy = Spy(monkeypatch)
+    real_hand = agent_runner._handback
+
+    def edit_then_handback(*a, **k):
+        d = doc_of(path)
+        d["profiles"]["demo"]["after_job"] = [[*OK, "new"]]
+        rewrite(path, d)
+        return real_hand(*a, **k)
+
+    monkeypatch.setattr(agent_runner, "_handback", edit_then_handback)
+    raw = brief_bytes(base)
+    runner(
+        Job("agent-0001", sha(raw), "claude-sonnet", "agent-v1"),
+        lambda: None,
+        fetch_input=lambda d: d.write_bytes(raw),
+    )
+    assert [
+        e[1][-1]
+        for e in spy.events
+        if e[0] == "run" and e[1][:3] == OK[:3] and e[1][-1] in ("old", "new")
+    ] == ["old"]
+
+
+def test_it_is_skipped_while_another_agent_job_is_running(env, monkeypatch, caplog):  # noqa: F811
+    runner, _repo, base = make_runner(env, monkeypatch, after_job=[OK])
+    spy = Spy(monkeypatch)
+    raw = brief_bytes(base)
+    inside, release = threading.Event(), threading.Event()
+
+    def slow_fetch(dest):
+        inside.set()
+        assert release.wait(30)
+        dest.write_bytes(raw)
+
+    other = threading.Thread(
+        target=lambda: runner(
+            Job("agent-0002", sha(raw), "claude-sonnet", "agent-v1"),
+            lambda: None,
+            fetch_input=slow_fetch,
+        )
+    )
+    other.start()
+    try:
+        assert inside.wait(30)
+        with caplog.at_level(logging.INFO):
+            assert run(runner, raw)["outcome"] == "done"
+        assert spy.after(OK) == []
+        assert infos(caplog) == ["after-job: profile demo: skipped, another agent job is running"]
+    finally:
+        release.set()
+        other.join(60)
+    # the last job to end does the clean-up
+    assert len(spy.after(OK)) == 1
+
+
+def test_a_bad_brief_that_never_reached_a_worktree_runs_nothing(env, monkeypatch):  # noqa: F811
+    runner, _repo, _base = make_runner(env, monkeypatch, after_job=[OK])
+    spy = Spy(monkeypatch)
+    with pytest.raises(Exception):  # noqa: B017 - JobFailed bad_input
+        run(runner, b"{}")
+    assert [e for e in spy.events if e[0] == "run"] == []

@@ -15,6 +15,7 @@ import logging
 import shutil
 import socket
 import tempfile
+import threading
 import time
 import uuid
 from collections.abc import Callable, Sequence
@@ -43,6 +44,7 @@ SETUP_FAULT_PAUSE_SECONDS = (
     600.0  # claude missing on this worker: stop leasing a while, the job goes elsewhere
 )
 PREFLIGHT_SECONDS = 60.0  # per preflight command
+AFTER_JOB_SECONDS = 30.0  # per after_job command (ADR 0124)
 START_OUTPUT_CHARS = (
     200  # the last output line of a non-zero exit, kept in the local start-up warning
 )
@@ -241,6 +243,38 @@ def run_preflight(profile: Profile, cwd: Path) -> str | None:
     return None
 
 
+def run_after_job(profile: Profile, cwd: Path, *, others_running: bool) -> None:
+    """ADR 0124: run the profile's after_job commands (the snapshot the job ran with) in `cwd`, one 30 s try each.
+    Never raises and never touches the job's outcome. A failure warns with the argv and the cause, never the output.
+    Skipped while another agent job runs on this worker: its build may be using what these commands stop."""
+    if not profile.after_job:
+        return
+    if others_running:
+        log.info("after-job: profile %s: skipped, another agent job is running", profile.name)
+        return
+    if not cwd.is_dir():
+        cwd = profile.repo  # a setup failure removed the job's worktree
+    ok = 0
+    for cmd in profile.after_job:
+        try:
+            ran = run_command(cmd, "", cwd, agent_env(profile), AFTER_JOB_SECONDS)
+            if ran.timed_out:
+                cause = f"timed out after {AFTER_JOB_SECONDS:g}s"
+            elif ran.returncode != 0:
+                cause = f"exit {ran.returncode}"
+            else:
+                ok += 1
+                continue
+        except OSError as e:
+            cause = f"did not start ({type(e).__name__})"
+        except Exception as e:  # noqa: BLE001 - clean-up must never fail the job
+            cause = f"could not be run ({type(e).__name__})"
+        log.warning("after-job: profile %s: `%s` %s", profile.name, " ".join(cmd), cause)
+    log.info(
+        "after-job: profile %s: %d of %d commands ran ok", profile.name, ok, len(profile.after_job)
+    )
+
+
 def preflight_at_start(profiles: dict[str, Profile], version: str) -> None:
     """ADR 0123: run every profile's preflight once, in its repo (there is no job worktree yet), and say what
     happened. Only reports: a failure never stops the worker; the per-job preflight still fails those jobs."""
@@ -387,11 +421,35 @@ def make_agent(
     )  # ADR 0123: environment problems show in the start-up output
     name = worker_name or socket.gethostname()
 
+    running = [
+        0
+    ]  # agent jobs in flight on this worker; the loop runs one at a time today (ADR 0124)
+    running_lock = threading.Lock()
+
     def agent(
         job: Job,
         keepalive: Callable[[], None],
         /,
         fetch_input: Callable[[Path], None] | None = None,
+    ) -> bytes:
+        ctx: dict = {}  # filled once the job has a profile and a worktree path
+        with running_lock:
+            running[0] += 1
+        try:
+            return _run(job, keepalive, fetch_input, ctx)
+        finally:
+            with running_lock:
+                running[0] -= 1
+                others = running[0] > 0
+            if "profile" in ctx:
+                # the hand-back is written (or the job raised); ADR 0124. The profile is this job's snapshot.
+                run_after_job(ctx["profile"], ctx["path"], others_running=others)
+
+    def _run(
+        job: Job,
+        keepalive: Callable[[], None],
+        fetch_input: Callable[[Path], None] | None,
+        ctx: dict,
     ) -> bytes:
         before = version()
         profiles = current()  # this job's snapshot: a later edit does not reach it
@@ -449,6 +507,7 @@ def make_agent(
             )
             session = str(uuid.uuid4())  # ours, so a crash still leaves a session id to resume
             fresh = True
+        ctx.update(profile=profile, path=path)
         # an attempt of its own: a rerun or a follow-up never merges into an older record (its PR, its outcome)
         attempt = registry.add(job.job_id, path=str(path), branch=branch, session_id=session, profile=profile.name,
                                model=job.model, repo=str(profile.repo), follow_up_of=brief.follow_up_of)  # fmt: skip

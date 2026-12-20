@@ -128,6 +128,7 @@ updated to point to it.
 | [0121](0121-agent-profile-edits-apply-from-the-next-job.md) | The agent worker re-reads an edited profile file from the next job (stat check, last good kept on a bad edit, one warning, fingerprint logged); no restart (amends 0117) | Accepted |
 | [0122](0122-heavy-steps-wait-for-free-memory.md) | Heavy steps (check, C# build, Ghidra) run through a gate that admits them by free memory minus a 4 GB reserve and warming costs; C# builds capped at 4 nodes; a hook denies unwrapped heavy commands | Accepted |
 | [0123](0123-preflight-also-runs-at-worker-start.md) | The agent worker also runs each profile's preflight once at start (in its repo) and after a profile-version reload, and logs the result; a failure warns but never stops the worker (amends 0119) | Accepted |
+| [0124](0124-agent-profiles-clean-up-after-each-job.md) | A profile's optional `after_job` argv lists run (30 s each, in the job's worktree) after every job, skipped while another agent job runs; a failure only warns and never changes the outcome (amends 0117) | Accepted |
 
 The decisions by theme, with the reasoning in short form, are in [docs/decisions.md](../decisions.md).
 

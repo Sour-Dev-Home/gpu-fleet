@@ -1338,6 +1338,10 @@ hand-back.
    The same commands also run once in the profile's `repo` at worker start and after a profile edit changes the
    version (ADR 0123): read the start-up output for `preflight failed at start`; a `did not start` there usually
    means the shell's PATH is stale, so open a fresh window and restart the worker.
+   `after_job` (optional, ADR 0124) is a list of commands run after every job, 30 s each, in its worktree, for
+   clean-up that must not outlive the job: `"after_job": [["dotnet", "build-server", "shutdown"]]` stops the compiler
+   server a build leaves behind. A failure only warns (`after-job:` in the log, no output) and never changes the
+   job's outcome; it is skipped while another agent job is running.
    The worker runs `handback_checks` as a plain command: where `bash` on PATH is WSL's `C:\Windows\system32\bash.exe`
    (as on the laptop), give Git Bash's full path instead, `"C:\\Program Files\\Git\\bin\\bash.exe"`. The `check` line is
    only text in the agent's prompt; Claude Code runs it through its own Bash tool (pin it with
