@@ -2186,3 +2186,28 @@ which fill in the runbook's "Last drilled".
   earlier check had counted only 1, because it treated a person who speaks in a scene as answered there; a speaking
   line and a silent on-screen answer are separate records. After the answers and Confirm, the s006 re-run named him
   everywhere he appears. Nothing warned before pass 2 ran on a scene with open suggestions.
+
+## 2026-12-19: how many agents fit on the desktop (ADR 0120, Proposed)
+
+Built: per-process memory in Alloy and a "Fleet PC capacity" dashboard; `scripts/measure-step.ps1`, a 2 s sampler of
+one step's process tree and the whole PC; `review/tools/measure-chart.mjs`, which draws its CSVs. The idea is AWS
+target tracking: a metric, a target (free memory above a reserve), and scale-out (the laptop worker).
+
+- **Claude itself is cheap:** 15 claude processes held 1.9 GB of working set; one laptop agent job peaked at 250 MB
+  for its whole tree, and at 1,081 MB while it ran a 6-process `dotnet` build.
+- **The full gpu-fleet check (`scripts/check.sh`):** 26 min 28 s on the desktop, CPU 15% on average and 91% at the
+  peak. Free memory fell from 9.3 GB to 6.8 GB at the lowest, so the check costs about **2.5 GB**. Docker's Postgres VM
+  was 2.1 GB of it, outside the step's own process tree.
+- **The C# build of the Metaphor mod could not be measured here:** MSBuild started 16 nodes (one per logical CPU, about
+  130 MB each) plus a 631 MB compiler server, free memory ran critically low, and Claude Code killed the run. The 16
+  nodes stayed resident after the kill (`nodeReuse`) until stopped by id; free memory went from 5.6 GB back to 7.6 GB.
+- **Why "3 agents" felt like the limit:** about 9 GB free and a 4 GB reserve leave about 5 GB; two full checks fit, a
+  third does not, and one uncapped build is enough on its own. The heavy steps collide, not the agents.
+- **What went wrong first:**
+  - The sampler summed committed memory (private bytes) against physical free memory: the chart showed 29.8 GB of
+    programs plus 7.1 GB free on a 31.2 GB PC. It now uses the private working set, the same number Alloy sends.
+  - Under Git Bash, MSYS breaks Windows' parent links, so the step's own tree read near zero for 17 minutes while
+    tests ran. The drop in the PC's free memory is the reliable cost, and it is what the phase-2 gate will read.
+  - Two `test_backup_tf_state` cases for Windows PowerShell 5.1 failed (a BOM) only when the check was started from
+    pwsh 7; run from Git Bash they pass 32 of 32. The test should not depend on its parent shell.
+- **Next:** measure the C# build on the laptop and capped here (`-m:4 -nodeReuse:false`); then phase 2, the gate.
