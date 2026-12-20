@@ -1,6 +1,6 @@
 # 0122. Heavy steps wait for free memory, and a C# build is capped at 4 nodes
 
-**Status:** Proposed
+**Status:** Accepted (maintainer, 2026-12-19)
 **Date:** 2026-12-19
 **Builds on:** [0120](0120-agent-concurrency-follows-measured-memory.md) (phase 2, the gate)
 
@@ -46,7 +46,7 @@ Capping the nodes (`-m:4`) is what keeps a build from spawning one 130 MB node p
 4. **A guard, so a missed wrapper is caught:** a user-level Claude Code `PreToolUse` hook on Bash and PowerShell denies
    `dotnet build|test`, `scripts/check.sh` and `ghidra` commands that do not go through the gate, and says how to wrap
    them. It applies to every project on the desktop (the Metaphor sessions run the builds).
-5. **The laptop uses the same gate** for an agent job's hand-back checks (the worker wraps them), with its own costs
+5. **The laptop uses the same gate** for an agent job's hand-back checks (its profile wraps them in the gate), with its own costs
    once measured; until then it uses the desktop's.
 
 ## Consequences

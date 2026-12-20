@@ -2220,4 +2220,4 @@ target tracking: a metric, a target (free memory above a reserve), and scale-out
   undercounted the real cost.
 - **Failure:** `pwsh -File measure-step.ps1 ... -- <command>` fails with "parameter name '' is ambiguous": under `-File`
   PowerShell hands `--` to the script as a parameter. Run it from a pwsh prompt or with `-Command`.
-- **Next:** phase 2, the gate (ADR 0122, Proposed).
+- **Next:** phase 2, the gate (ADR 0122, accepted 2026-12-19).
