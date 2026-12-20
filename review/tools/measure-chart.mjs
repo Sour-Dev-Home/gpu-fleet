@@ -112,7 +112,7 @@ export function buildChartHtml(run, { theme = "light", reserveGb = 4, width = 14
     const pts = [...run.t.map((t, i) => `${x(t)},${y(ftop[i])}`), ...run.t.map((t, i) => `${x(t)},${y(totals[i])}`).reverse()];
     g += `<polygon data-series="free-band" points="${pts.join(" ")}" fill="${c.line}" fill-opacity="0.12" stroke="${c.mute}" stroke-width="1" stroke-dasharray="4 4"/>`;
     const last = rows.length - 1, gapMid = (y(ftop[last]) + y(totalRam)) / 2;
-    if (y(ftop[last]) - y(totalRam) > 22) g += `<text class="mute" x="${m.l + 12}" y="${gapMid + 5}">between: shared, kernel and cache memory, owned by no program</text>`;
+    if (y(ftop[last]) - y(totalRam) > 22) g += `<text class="mute" x="${m.l + 12}" y="${gapMid + 5}">in use but not private to one program (shared memory, kernel, drivers)</text>`;
     g += `<text class="mute" x="${m.l + pw + 12}" y="${(y(ftop[last]) + y(totals[last])) / 2 + 5}">free (stacked)</text>`;
   }
   g += `<polyline data-series="available" fill="none" stroke="${c.line}" stroke-width="3" points="${run.t.map((t, i) => `${x(t)},${y(avail[i])}`).join(" ")}"/>`;
