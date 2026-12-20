@@ -192,7 +192,7 @@ _OUTCOMES = ("done", "failed")
 # The hand-back's pr.url is `gh pr view`'s url: https://github.com/<owner>/<repo>/pull/<n>. Only owner/repo#n is
 # printed, so a query, a fragment or another host never reaches the screen.
 _PR_URL = re.compile(
-    r"https://github\.com/([A-Za-z0-9._-]{1,100})/([A-Za-z0-9._-]{1,100})/pull/([0-9]{1,9})"
+    r"https://github\.com/([A-Za-z0-9-]{1,39})/([A-Za-z0-9._-]{1,100})/pull/([0-9]{1,9})"
 )
 _WORKER = re.compile(r"[A-Za-z0-9._:/+@-]{1,64}")
 _COLUMNS = (
@@ -216,10 +216,15 @@ def _pick(value: object, pattern: re.Pattern[str]) -> str | None:
 
 
 def _read_small(path: Path) -> bytes:
-    """The file's bytes; OSError if it cannot be read or is over MAX_BRIEF_BYTES (checked before reading)."""
+    """The file's bytes; OSError if it cannot be read or is over MAX_BRIEF_BYTES. The stat is an early exit
+    only; the read itself is capped, so a file that grows in between is never read whole."""
     if path.stat().st_size > MAX_BRIEF_BYTES:
         raise OSError("over the size limit")
-    return path.read_bytes()
+    with path.open("rb") as f:
+        raw = f.read(MAX_BRIEF_BYTES + 1)
+    if len(raw) > MAX_BRIEF_BYTES:
+        raise OSError("over the size limit")
+    return raw
 
 
 def _list_row(env: dict[str, str], path: Path, state: dict | None) -> dict:
@@ -310,7 +315,16 @@ def list_jobs(a: argparse.Namespace, env: dict[str, str]) -> int:
         if outbox.is_dir()
         else []
     )
-    files.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+
+    def mtime(p: Path) -> float:
+        try:
+            return p.stat().st_mtime
+        except (
+            OSError
+        ):  # deleted or unreadable since the glob: it sorts last and shows as unreadable
+            return 0.0
+
+    files.sort(key=mtime, reverse=True)
     files = files[: a.limit]
     if not files:
         print("no agent jobs in the outbox" if not a.json else "[]", flush=True)

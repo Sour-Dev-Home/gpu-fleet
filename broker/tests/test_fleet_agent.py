@@ -489,10 +489,10 @@ def test_list_pr_from_a_real_url_and_without_one(tmp_path, env, monkeypatch, cap
     done_job(
         tmp_path,
         monkeypatch,
-        {"pr": {"number": 7, "url": "https://github.com/Sour-Dev.x/g_p-f/pull/12"}},
+        {"pr": {"number": 7, "url": "https://github.com/Sour-Dev-Home/g_p.f/pull/12"}},
     )
     assert agent.main(["list", "--json"], env) == 0
-    assert json.loads(capsys.readouterr().out)[0]["pr"] == "Sour-Dev.x/g_p-f#12"
+    assert json.loads(capsys.readouterr().out)[0]["pr"] == "Sour-Dev-Home/g_p.f#12"
 
 
 def test_list_pr_is_null_without_a_number_or_url(tmp_path, env, monkeypatch, capsys):
@@ -518,6 +518,66 @@ def test_list_an_oversized_inbox_file_is_unreadable_and_not_read(
     out = capsys.readouterr().out
     assert "hand-back unreadable" in out and jb in out and ja in out
     assert big.name not in reads
+
+
+def test_read_small_never_reads_more_than_the_limit_plus_one_even_if_stat_lies():
+    import io
+    from types import SimpleNamespace
+
+    asked = []
+
+    class Fake:
+        def stat(self):
+            return SimpleNamespace(st_size=10)  # small at the check; it grew before the read
+
+        def open(self, mode):
+            assert mode == "rb"
+            buf = io.BytesIO(b" " * (agent.MAX_BRIEF_BYTES * 3))
+            real = buf.read
+            buf.read = lambda n=-1: asked.append(n) or real(n)
+            return buf
+
+    with pytest.raises(OSError):
+        agent._read_small(Fake())
+    assert asked and all(0 <= n <= agent.MAX_BRIEF_BYTES + 1 for n in asked)
+
+
+def test_list_a_brief_that_cannot_be_stat_ed_still_lists_the_others(
+    tmp_path, env, monkeypatch, capsys
+):
+    a = put_brief(tmp_path, 1, 1_700_000_000)
+    b = put_brief(tmp_path, 2, 1_700_000_100)
+    listed(monkeypatch, {})
+    victim = f"{a}.json"
+    real = type(tmp_path).stat
+
+    def stat(self, *args, **kwargs):
+        if self.name == victim:
+            raise FileNotFoundError(victim)
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(type(tmp_path), "stat", stat)
+    assert agent.main(["list", "--json"], env) == 0
+    rows = json.loads(capsys.readouterr().out)
+    assert [r["job_id"] for r in rows] == [agent.job_id_for(b), agent.job_id_for(a)]
+
+
+def test_list_pr_owner_is_at_most_39_characters_with_no_dots_or_underscores(
+    tmp_path, env, monkeypatch, capsys
+):
+    long_owner = "a" * 40
+    done_job(
+        tmp_path,
+        monkeypatch,
+        {"pr": {"number": 7, "url": f"https://github.com/{long_owner}/r/pull/7"}},
+    )
+    assert agent.main(["list", "--json"], env) == 0
+    assert json.loads(capsys.readouterr().out)[0]["pr"] == "#7"
+    ok = "a" * 39
+    assert agent._PR_URL.fullmatch(f"https://github.com/{ok}/r/pull/7")
+    assert agent._PR_URL.fullmatch("https://github.com/Sour-Dev-Home/gpu-fleet/pull/12")
+    assert not agent._PR_URL.fullmatch("https://github.com/a.b/r/pull/7")
+    assert not agent._PR_URL.fullmatch("https://github.com/a_b/r/pull/7")
 
 
 @pytest.mark.parametrize("payload", ["[" * 200000, "{" * 200000, '{"a": ' * 100000])
