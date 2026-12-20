@@ -192,10 +192,11 @@ def _job_handle() -> int:
     return _job[0]
 
 
-def _contain(proc: subprocess.Popen) -> None:
+def _contain(proc: subprocess.Popen, program: str = "blender") -> None:
     """Windows: put the child in this process's Job Object (kill on close), so a worker killed from outside
     (Task Manager, TerminateProcess) takes Blender with it. Best effort: the registry still covers every stop that
-    runs Python. A helper Blender starts in its first instant, before this call, stays outside the job."""
+    runs Python. A helper Blender starts in its first instant, before this call, stays outside the job.
+    `program` names the child in the warning; a Microsoft Store app (e.g. Store pwsh) is refused (WinError 5)."""
     if not _USE_JOB:
         return
     try:
@@ -210,7 +211,9 @@ def _contain(proc: subprocess.Popen) -> None:
         finally:
             _kernel32.CloseHandle(handle)
     except OSError:
-        log.warning("could not tie blender to the worker's lifetime (job object)", exc_info=True)
+        log.warning(
+            "could not tie %s to the worker's lifetime (job object)", program, exc_info=True
+        )
 
 
 _kill_tree = kill_tree  # shared with the agent transport (proc.py); the name stays for the tests
