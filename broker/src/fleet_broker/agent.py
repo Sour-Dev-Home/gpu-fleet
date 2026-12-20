@@ -37,6 +37,10 @@ MAX_BRIEF_BYTES = 1024 * 1024
 # enforces the brief's own limit.
 MAX_REQUEST_BYTES = 6 * MAX_BRIEF_BYTES + 4096
 MAX_REQUIRES = 31  # the broker takes 32 names, one of them the profile
+MAX_AFTER = 10  # the broker's limit on `after` (ADR 0130)
+AFTER_BASE = (
+    "after"  # base_commit when the worker takes origin/main once the `after` jobs' PRs are merged
+)
 _COMMIT = re.compile(r"[0-9a-f]{40}")
 _PROFILE = re.compile(r"[a-z0-9][a-z0-9-]{0,39}")
 _NAME = re.compile(r"[A-Za-z0-9._:/+@-]{1,200}")  # the broker's Name (app.py NAME)
@@ -131,11 +135,28 @@ def _read_brief(path: str) -> str:
 
 
 def _check_submit(
-    base: str, profile: str, model: str, requires: list[str], serial_group: str | None
+    base: str,
+    profile: str,
+    model: str,
+    requires: list[str],
+    serial_group: str | None,
+    after: list[str] | None = None,
 ) -> None:
     """The arguments' checks, shared by `submit` and the relay (ADR 0128). ValueError names the argument."""
-    if not _COMMIT.fullmatch(base):
-        raise ValueError("--base is a full 40-character commit id (git rev-parse origin/main)")
+    after = after or []
+    if len(after) > MAX_AFTER or len(set(after)) != len(after):
+        raise ValueError(f"--after takes up to {MAX_AFTER} different job ids")
+    if not all(_JOB_ID.fullmatch(a) for a in after):
+        raise ValueError("--after takes job ids (agent-<20 hex>)")
+    if base == AFTER_BASE:
+        if not after:
+            raise ValueError(
+                '--base "after" needs --after (the jobs whose work the base must hold)'
+            )
+    elif not _COMMIT.fullmatch(base):
+        raise ValueError(
+            '--base is a full 40-character commit id (git rev-parse origin/main), or "after" with --after'
+        )
     if not _PROFILE.fullmatch(profile):
         raise ValueError("--profile is lowercase letters, digits and -")
     if model not in MODELS:
@@ -157,26 +178,36 @@ def _check_text(text: str) -> str:
 
 
 def _submit_job(env: dict[str, str], text: str, base: str, profile: str, model: str, requires: list[str],
-                serial_group: str | None, before_post=None) -> str:  # fmt: skip
-    """Write the brief to the outbox and post its job; returns the job id. The one path for CLI and relay."""
+                serial_group: str | None, before_post=None, after: list[str] | None = None) -> str:  # fmt: skip
+    """Write the brief to the outbox and post its job; returns the job id. The one path for CLI and relay.
+    `after` (ADR 0130) goes in the brief too (without it the worker cannot find the predecessors' branches)."""
     transfer.broker_from_env(env)  # a missing token stops us before anything is written
     requires = sorted({f"profile:{profile}", *requires})
     doc = {"schema": BRIEF_SCHEMA, "profile": profile, "base_commit": base, "requires": requires,
            "text": text, "nonce": secrets.token_hex(8)}  # fmt: skip
+    if after:
+        doc["after"] = list(after)  # only when given: a brief without it hashes as before
     sha = write_brief(folder(env, "FLEET_AGENT_OUTBOX", "outbox"), doc)
     job = {"job_id": job_id_for(sha), "input_sha256": sha, "model": model, "prompt_version": PROMPT_VERSION,
            "data_class": "derived", "transport": "tailnet", "requires": requires, "batch": BATCH}  # fmt: skip
     if serial_group is not None:
         job["serial_group"] = serial_group
+    if after:
+        job["after"] = list(after)
     _post(env, job, before_post)
     return job["job_id"]
 
 
 def submit(a: argparse.Namespace, env: dict[str, str]) -> int:
-    _check_submit(a.base, a.profile, a.model, a.requires, a.serial_group)
+    after = a.after or []
+    base = a.base or (AFTER_BASE if after else None)
+    if base is None:
+        raise ValueError("--base is required (a 40-character commit id)")
+    _check_submit(base, a.profile, a.model, a.requires, a.serial_group, after)
     text = _read_brief(a.brief)
     print(
-        _submit_job(env, text, a.base, a.profile, a.model, a.requires, a.serial_group), flush=True
+        _submit_job(env, text, base, a.profile, a.model, a.requires, a.serial_group, after=after),
+        flush=True,
     )
     return 0
 
@@ -249,7 +280,7 @@ def follow_up(a: argparse.Namespace, env: dict[str, str]) -> int:
     return 0
 
 
-_SUBMIT_KEYS = {"kind", "brief", "base", "profile", "requires", "serial_group", "model"}
+_SUBMIT_KEYS = {"kind", "brief", "base", "profile", "requires", "serial_group", "model", "after"}
 _FOLLOW_UP_KEYS = {"kind", "job_id", "message"}
 
 
@@ -307,6 +338,10 @@ def _parse_request(raw: bytes | None) -> dict:
         isinstance(doc["requires"], list) and all(isinstance(r, str) for r in doc["requires"])
     ):
         raise ValueError("requires is a list of text")
+    if "after" in doc and not (
+        isinstance(doc["after"], list) and all(isinstance(r, str) for r in doc["after"])
+    ):
+        raise ValueError("after is a list of text")
     return doc
 
 
@@ -445,13 +480,14 @@ class _Relay:
                                   self._attempt)  # fmt: skip
         profile, model = doc["profile"], doc.get("model", "claude-sonnet")
         requires = doc.get("requires", [])
-        _check_submit(doc["base"], profile, model, requires, doc.get("serial_group"))
+        after = doc.get("after", [])
+        _check_submit(doc["base"], profile, model, requires, doc.get("serial_group"), after)
         if profile not in self.a.profile:
             raise Refused(f"profile {profile} is not one of this relay's --profile values")
         text = _check_text(doc["brief"])
         self._cap()
         return _submit_job(self.env, text, doc["base"], profile, model, requires,
-                           doc.get("serial_group"), self._attempt)  # fmt: skip
+                           doc.get("serial_group"), self._attempt, after)  # fmt: skip
 
     def _outcome(self, raw: bytes | None, plain: bool, valid: bool) -> tuple[dict, str]:
         """The result document and the stdout line. Never raises except _Unsafe; reasons are fixed text or a type name."""
@@ -693,6 +729,7 @@ _COLUMNS = (
     "check",
     "pr",
     "worker",
+    "elapsed",
     "progress",
 )
 
@@ -819,16 +856,44 @@ def _print_outcome(job_id: str, doc: dict) -> int:
     return 1  # an outcome this version does not know: never a success
 
 
-def _list_row(env: dict[str, str], path: Path, state: dict | None) -> dict:
-    sha = path.stem
-    job_id = job_id_for(sha)
-    brief_ok = True
+def _brief_after(brief: dict) -> list[str]:
+    """The predecessor ids a brief names (ADR 0130), only those with the shape of a job id."""
+    after = brief.get("after")
+    if not isinstance(after, list):
+        return []
+    return [a for a in after[:MAX_AFTER] if isinstance(a, str) and _JOB_ID.fullmatch(a)]
+
+
+def _read_brief_doc(path: Path) -> dict | None:
     try:
         brief = json.loads(_read_small(path))
-    except (OSError, ValueError, RecursionError):  # a bad file is one unreadable row, never a crash
-        brief, brief_ok = {}, False
-    if not isinstance(brief, dict):
-        brief, brief_ok = {}, False
+    except (OSError, ValueError, RecursionError):
+        return None
+    return brief if isinstance(brief, dict) else None
+
+
+def _elapsed_text(seconds: object) -> str | None:
+    """`1h02m`, `5m03s` or `42s` for a hand-back's elapsed_seconds; None if it is not a sane number."""
+    if (
+        isinstance(seconds, bool)
+        or not isinstance(seconds, int | float)
+        or not 0 <= seconds < 10**7
+    ):
+        return None
+    s = int(seconds)
+    if s >= 3600:
+        return f"{s // 3600}h{s % 3600 // 60:02d}m"
+    return f"{s // 60}m{s % 60:02d}s" if s >= 60 else f"{s}s"
+
+
+def _list_row(
+    env: dict[str, str], path: Path, state: dict | None, states: dict | None = None
+) -> dict:
+    sha = path.stem
+    job_id = job_id_for(sha)
+    brief = _read_brief_doc(path)
+    brief_ok = brief is not None
+    brief = brief or {}
     try:
         submitted = time.strftime("%Y-%m-%d %H:%M", time.localtime(path.stat().st_mtime))
     except OSError:
@@ -843,8 +908,14 @@ def _list_row(env: dict[str, str], path: Path, state: dict | None) -> dict:
         "base": _pick(base, _SHA12),
         "state": None if state is None else (state.get("state") if state.get("state") in _STATES else "?"),
         "handback": None, "outcome": None, "reason": None, "check_passed": None, "pr": None, "worker": None,
-        "progress": None,
+        "progress": None, "blocked_by": None, "elapsed": None,
     }  # fmt: skip
+    if row["state"] == "queued" and states is not None:
+        # ADR 0130: a queued job waits while a predecessor is not done; name the first one that is not
+        for pre in _brief_after(brief):
+            if states.get(pre, {}).get("state") != "done":
+                row["blocked_by"] = pre
+                break
     inbox_file = folder(env, "FLEET_AGENT_INBOX", "inbox") / f"{job_id}.json"
     try:
         raw = _read_small(inbox_file)
@@ -886,6 +957,7 @@ def _list_row(env: dict[str, str], path: Path, state: dict | None) -> dict:
         elif isinstance(number, int) and not isinstance(number, bool) and 0 <= number < 10**9:
             row["pr"] = f"#{number}"
     row["worker"] = _pick(doc.get("worker"), _WORKER)
+    row["elapsed"] = _elapsed_text(doc.get("elapsed_seconds"))
     return row
 
 
@@ -896,6 +968,8 @@ def _cell(row: dict, col: str) -> str:
         return _progress_text(row["progress"], long=False) if row["progress"] else "-"
     if col == "profile" and row["brief"] == "unreadable":
         return "brief unreadable"
+    if col == "state" and row["blocked_by"]:
+        return f"blocked by {row['blocked_by']}"
     if col == "outcome" and row["handback"] in ("mismatch", "unreadable"):
         return f"hand-back {row['handback']}"
     value = row.get(col)
@@ -933,6 +1007,11 @@ def list_jobs(a: argparse.Namespace, env: dict[str, str]) -> int:
     states: dict[str, dict] = {}
     if not a.offline:
         ids = [job_id_for(p.stem) for p in files]
+        # ADR 0130: ask for each job's predecessors too, to say which one a queued job is blocked by
+        for p in files:
+            for pre in _brief_after(_read_brief_doc(p) or {}):
+                if pre not in ids:
+                    ids.append(pre)
         try:
             base_url, token, allow_http = transfer.broker_from_env(env)
             answers = transfer.job_states(base_url, token, ids, sign=False, allow_http=allow_http)
@@ -945,7 +1024,12 @@ def list_jobs(a: argparse.Namespace, env: dict[str, str]) -> int:
             )
             states = {i: {"state": "?"} for i in ids}
     rows = [
-        _list_row(env, p, None if a.offline else states.get(job_id_for(p.stem), {"state": "?"}))
+        _list_row(
+            env,
+            p,
+            None if a.offline else states.get(job_id_for(p.stem), {"state": "?"}),
+            None if a.offline else states,
+        )
         for p in files
     ]
     if a.json:
@@ -966,7 +1050,18 @@ def _parser() -> argparse.ArgumentParser:
     s = sub.add_parser("submit", help="queue a brief; prints the job id")
     s.add_argument("brief", help="a UTF-8 text file")
     s.add_argument("--profile", required=True, help="the worker's project profile, e.g. metaphor")
-    s.add_argument("--base", required=True, help="the commit the worktree starts from (40 hex)")
+    s.add_argument(
+        "--base",
+        help='the commit the worktree starts from (40 hex), or "after" (the default with --after): origin/main once '
+        "the --after jobs' PRs are merged",
+    )
+    s.add_argument(
+        "--after",
+        action="append",
+        default=[],
+        metavar="JOB_ID",
+        help="start only once this job is done and its PR merged (repeatable, up to 10; ADR 0130)",
+    )
     s.add_argument(
         "--model", default="claude-sonnet", help="claude-sonnet (default) or claude-opus"
     )
