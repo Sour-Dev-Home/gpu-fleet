@@ -27,7 +27,7 @@ from . import builds, worktree
 from .brief import BadBrief, Brief, parse_brief
 from .github import gh_pr
 from .proc import run_command
-from .profile import Profile
+from .profile import Profile, ProfileSource
 from .tailnet import SAFE_NAME
 
 log = logging.getLogger(__name__)
@@ -303,13 +303,18 @@ def _handback(job: Job, brief: Brief, profile: Profile, doc: dict, path: Path, s
 
 
 def make_agent(
-    profiles: dict[str, Profile],
+    profiles: dict[str, Profile] | ProfileSource,
     *,
     pr_lookup: Callable[[Path], dict | None] = gh_pr,
     worker_name: str | None = None,
     clock: Callable[[], float] = time.monotonic,
 ) -> Runner:
-    if not profiles:
+    # A ProfileSource re-reads an edited file; each job takes one snapshot, so an edit applies from the next job
+    # (ADR 0121). The advertised holds below come from the profiles at start: changing a hold needs a restart.
+    source = profiles
+    current = profiles.current if isinstance(profiles, ProfileSource) else (lambda: profiles)
+    at_start = current()
+    if not at_start:
         raise SystemExit("fleet-worker: FLEET_AGENT_PROFILES names no profile")
     name = worker_name or socket.gethostname()
 
@@ -319,6 +324,9 @@ def make_agent(
         /,
         fetch_input: Callable[[Path], None] | None = None,
     ) -> bytes:
+        profiles = current()  # this job's snapshot: a later edit does not reach it
+        if isinstance(source, ProfileSource):
+            source.log_job(job.job_id)  # which version, and a warning if it is stale
         if not SAFE_NAME.fullmatch(job.job_id):
             raise JobFailed("bad_input", "job id is not a safe file name", retryable=False)
         if job.model not in MODEL_ALIASES:
@@ -334,6 +342,15 @@ def make_agent(
         except BadBrief as e:
             raise JobFailed("bad_input", f"brief: {e.code}", retryable=False) from None
         profile = profiles.get(brief.profile)
+        if profile is None and brief.profile in at_start:
+            # advertised at start, gone from the file now: the broker still routes it here, so retry (not permanent)
+            raise JobFailed(
+                "bad_input",
+                "the profile file changed: this profile was removed or renamed since the worker started",
+                retryable=True,
+                # without a pause this worker re-leases it at once and the broker's 3 attempts go in seconds
+                pause_seconds=SETUP_FAULT_PAUSE_SECONDS,
+            )
         if profile is None:
             raise JobFailed("bad_input", "brief names a profile this worker lacks", retryable=False)
         deadline = [clock() + profile.time_limit_minutes * 60]  # a usage-limit wait pushes it
@@ -491,7 +508,7 @@ def make_agent(
     agent.models = frozenset(MODEL_ALIASES)
     agent.wants_input = True
     agent.holds = frozenset(
-        {p.hold for p in profiles.values()}
-        | {h for p in profiles.values() for b in p.builds for h in builds.static_holds(b)}
+        {p.hold for p in at_start.values()}
+        | {h for p in at_start.values() for b in p.builds for h in builds.static_holds(b)}
     )
     return agent
