@@ -1362,6 +1362,11 @@ Both need `FLEET_BROKER_URL` and `FLEET_ADMIN_TOKEN` (`./scripts/with-secrets.ps
 `FLEET_AGENT_INBOX`; on the laptop, `FLEET_AGENT_REMOTE_OUTBOX` / `_INBOX` name the same folders relative to the
 desktop user's home).
 
+`fleet-agent list [--limit N] [--offline] [--json]` shows the outbox's jobs, newest first (default 20): time, id,
+profile, base, broker state (`?` if the broker is unreachable), and the hand-back's outcome, reason, check, PR and
+worker. It prints ids and codes only, never the brief or the hand-back text. It lists this desktop's outbox, so jobs
+submitted from another machine do not appear.
+
 The hand-back is `derived` text and stays on the two machines. Besides the report it carries `outcome` (`done` or
 `failed`) and `reason` (a failure code when failed), the PR and head commit, the check result, the stamp,
 `denied_calls` and `denied_tools`, the session id, the worker, and `usage_wait_minutes`: how long the job sat at the

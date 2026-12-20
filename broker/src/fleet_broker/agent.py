@@ -3,6 +3,7 @@
     fleet-agent submit BRIEF --profile P --base COMMIT [--model claude-sonnet] [--requires NAME ...] [--serial-group G]
     fleet-agent wait JOB_ID [--interval SECONDS] [--timeout MINUTES]   (exit 4: the agent's outcome is failed)
     fleet-agent follow-up JOB_ID MESSAGE
+    fleet-agent list [--limit N] [--offline] [--json]   (the outbox's jobs, newest first; never prints text)
 
 The brief and the hand-back are `derived` text: they stay in this machine's outbox and inbox (FLEET_AGENT_OUTBOX,
 FLEET_AGENT_INBOX; default under LOCALAPPDATA, never in a repo) and the worker copies them over the tailnet by SSH.
@@ -185,6 +186,134 @@ def follow_up(a: argparse.Namespace, env: dict[str, str]) -> int:
     return 0
 
 
+_SHA12 = re.compile(r"[0-9a-f]{12}")
+_STATES = ("queued", "leased", "done", "dead", "cancelled", "unknown")
+_OUTCOMES = ("done", "failed")
+_PR_URL = re.compile(r"https://[A-Za-z0-9._~:/?#@!$&'()*+,;=%-]{1,200}")
+_COLUMNS = (
+    "submitted",
+    "job_id",
+    "profile",
+    "base",
+    "state",
+    "outcome",
+    "reason",
+    "check",
+    "pr",
+    "worker",
+)
+
+
+def _pick(value: object, pattern: re.Pattern[str]) -> str | None:
+    """The value only if it is a short code of the shape `pattern`; a hand-back or brief is derived text, so
+    anything else (free text) becomes None and is never printed."""
+    return value if isinstance(value, str) and pattern.fullmatch(value) else None
+
+
+def _list_row(env: dict[str, str], path: Path, state: dict | None) -> dict:
+    sha = path.stem
+    job_id = job_id_for(sha)
+    try:
+        brief = json.loads(path.read_bytes())
+    except (OSError, ValueError):
+        brief = {}
+    if not isinstance(brief, dict):
+        brief = {}
+    row: dict = {
+        "submitted": time.strftime("%Y-%m-%d %H:%M", time.localtime(path.stat().st_mtime)),
+        "job_id": job_id,
+        "profile": _pick(brief.get("profile"), _PROFILE),
+        "base": (_pick(str(brief.get("base_commit"))[:12], _SHA12) if brief.get("base_commit") else None),
+        "state": None if state is None else (state.get("state") if state.get("state") in _STATES else "?"),
+        "handback": None, "outcome": None, "reason": None, "check_passed": None, "pr": None, "worker": None,
+    }  # fmt: skip
+    try:
+        raw = (folder(env, "FLEET_AGENT_INBOX", "inbox") / f"{job_id}.json").read_bytes()
+    except OSError:
+        return row
+    expected = state.get("result_sha256") if state else None
+    if expected is not None and hashlib.sha256(raw).hexdigest() != expected:
+        row["handback"] = "mismatch"
+        return row
+    try:
+        doc = json.loads(raw)
+    except ValueError:
+        doc = None
+    if not isinstance(doc, dict):
+        row["handback"] = "mismatch"
+        return row
+    row["handback"] = "ok" if expected is not None else "unverified"
+    row["outcome"] = doc.get("outcome") if doc.get("outcome") in _OUTCOMES else None
+    row["reason"] = _pick(doc.get("reason"), _CODE)
+    check = doc.get("check")
+    passed = check.get("passed") if isinstance(check, dict) else None
+    row["check_passed"] = passed if isinstance(passed, bool) else None
+    pr = doc.get("pr")
+    if isinstance(pr, dict):
+        number = pr.get("number")
+        url = _pick(pr.get("url"), _PR_URL)
+        row["pr"] = url or (
+            str(number) if isinstance(number, int) and not isinstance(number, bool) else None
+        )
+    row["worker"] = _pick(doc.get("worker"), _NAME)
+    return row
+
+
+def _cell(row: dict, col: str) -> str:
+    if col == "check":
+        return {True: "yes", False: "no", None: "-"}[row["check_passed"]]
+    if col == "outcome" and row["handback"] == "mismatch":
+        return "hand-back mismatch"
+    value = row.get(col)
+    if value is None:
+        return "-"
+    return str(value)
+
+
+def list_jobs(a: argparse.Namespace, env: dict[str, str]) -> int:
+    """The jobs in the outbox, newest first, one line each: ids, enums, booleans, numbers, times and the PR
+    reference only. The brief's text and the hand-back's summary, report and check output are derived text and
+    are never printed. The broker is asked once for every state; if it fails, the state is `?`."""
+    if a.limit < 1:
+        raise ValueError("--limit is at least 1")
+    outbox = folder(env, "FLEET_AGENT_OUTBOX", "outbox")
+    files = (
+        [p for p in outbox.glob("*.json") if re.fullmatch(r"[0-9a-f]{64}", p.stem)]
+        if outbox.is_dir()
+        else []
+    )
+    files.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+    files = files[: a.limit]
+    if not files:
+        print("no agent jobs in the outbox" if not a.json else "[]", flush=True)
+        return 0
+    states: dict[str, dict] = {}
+    if not a.offline:
+        ids = [job_id_for(p.stem) for p in files]
+        try:
+            base_url, token, allow_http = transfer.broker_from_env(env)
+            answers = transfer.job_states(base_url, token, ids, sign=False, allow_http=allow_http)
+            states = {s["job_id"]: s for s in answers}
+        except (UploadFailed, transfer.TransferError, ValueError, OSError, KeyError) as e:
+            print(
+                f"fleet-agent: the broker's states are not available ({e}); showing ?",
+                file=sys.stderr,
+            )
+            states = {i: {"state": "?"} for i in ids}
+    rows = [
+        _list_row(env, p, None if a.offline else states.get(job_id_for(p.stem), {"state": "?"}))
+        for p in files
+    ]
+    if a.json:
+        print(json.dumps(rows, indent=2), flush=True)
+        return 0
+    table = [list(_COLUMNS)] + [[_cell(r, c) for c in _COLUMNS] for r in rows]
+    widths = [max(len(line[i]) for line in table) for i in range(len(_COLUMNS))]
+    for line in table:
+        print("  ".join(cell.ljust(w) for cell, w in zip(line, widths)).rstrip(), flush=True)
+    return 0
+
+
 def _parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="fleet-agent", description="Run a Claude Code brief on a fleet worker."
@@ -215,6 +344,12 @@ def _parser() -> argparse.ArgumentParser:
     )
     f.add_argument("job_id")
     f.add_argument("message")
+    ls = sub.add_parser(
+        "list", help="the jobs in the outbox, newest first (ids and outcomes, never text)"
+    )
+    ls.add_argument("--limit", type=int, default=20, help="how many jobs (default 20)")
+    ls.add_argument("--offline", action="store_true", help="do not ask the broker for states")
+    ls.add_argument("--json", action="store_true", help="a JSON array instead of a table")
     return p
 
 
@@ -229,6 +364,8 @@ def main(
     try:
         if a.command == "submit":
             return submit(a, env)
+        if a.command == "list":
+            return list_jobs(a, env)
         if a.command == "follow-up":
             return follow_up(a, env)
         return wait(a, env, sleep, clock)
