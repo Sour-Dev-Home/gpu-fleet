@@ -722,7 +722,7 @@ named in the entry.
 
 ## Agent jobs and capacity
 
-Added 2026-12-20 for ADRs 0117-0123. ADR 0124 was not on the main branch when this was written and is not covered.
+Added 2026-12-20 for ADRs 0117-0124.
 The trigger: on 2026-12-18 the desktop's free memory fell to about 4 GB of 31 GB while several Claude Code agents
 worked beside the game and the browser, and Claude Code killed background jobs twice. The answer is in two parts:
 move agent work to the laptop as fleet jobs, and admit the heavy steps only when measured memory allows. Numbers
@@ -764,6 +764,15 @@ come from the [learning log](learning-log.md) (2026-12-19 and 2026-12-20) and th
   up: the desktop cannot check that a hash belongs to a real token, so a typo costs one failed worker start.
   Rejected: making the token on the desktop and copying it over.
   [0118](adr/0118-a-worker-token-is-made-on-its-own-machine.md)
+- **What cleans up after a job?** A job's C# build left a compiler server running on the laptop, holding memory the
+  next job needs. Chosen: an optional `after_job` list in each profile (for Metaphor, `dotnet build-server shutdown`),
+  run in order, 30 s each, after the hand-back is delivered. A failure only warns and never changes the outcome. The
+  commands are skipped if another agent job is running. Run after delivery, not before: before, a worker that dies
+  mid-clean-up loses a finished job of up to 2 hours and re-leases it, possibly opening a duplicate PR. Give up: the
+  next lease waits up to 30 s per command, a broken clean-up is easy to miss in the log, each profile names its own
+  clean-up, and a server may outlive a job until the last overlapping job ends. Rejected: worker code that knows .NET,
+  failing the job when clean-up fails, killing `dotnet.exe` by name (it would kill the maintainer's own builds), and
+  an agent-side build flag (the agent can run any command). [0124](adr/0124-agent-profiles-clean-up-after-each-job.md)
 
 ### Capacity
 
