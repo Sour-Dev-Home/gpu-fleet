@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# The memory gate (ADR 0122): scripts/heavy <step> [--max-wait-min N] -- <command...>. Passes every argument and the exit code through.
+d="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+if command -v uv >/dev/null 2>&1; then
+  exec uv run -q --no-project python "$d/heavy.py" "$@"
+elif command -v python3 >/dev/null 2>&1; then
+  exec python3 "$d/heavy.py" "$@"
+else
+  exec python "$d/heavy.py" "$@"
+fi
